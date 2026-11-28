@@ -306,7 +306,10 @@ function testSchemaAndMigrationSafety() {
   assert(specializationMigration.includes('ADD COLUMN "certificateScope" TEXT NOT NULL DEFAULT \'BASE\''), 'scope migration must preserve ordinary certificate uniqueness')
   assert(specializationMigration.includes('SET "certificateScope" = exam."specializationProgramId"'), 'scope migration must backfill comprehensive certificates from their exam specialization')
   assert(specializationMigration.includes('AND c."comprehensiveExamId" = exam."id"'), 'scope backfill must follow the existing exam linkage')
-  assert(specializationMigration.includes('DO $certificate_guard
+  assert(specializationMigration.includes('RAISE EXCEPTION'), 'scope migration must reject historical certificates without a linked specialization')
+  assert(specializationMigration.includes('exam."id" IS NULL OR exam."specializationProgramId" IS NULL'), 'scope migration must detect missing exams and specializations')
+  assert(specializationMigration.indexOf('RAISE EXCEPTION') < specializationMigration.indexOf('DROP INDEX "Certificate_enrollmentId_type_key"'), 'scope migration must reject ambiguous rows before dropping the original unique index')
+  assert(specializationMigration.includes('DROP INDEX "Certificate_enrollmentId_type_key"'), 'scope migration must replace the old enrollment/type unique index')
   assert(specializationMigration.includes('CREATE UNIQUE INDEX "Certificate_enrollmentId_type_certificateScope_key"'), 'scope migration must enforce uniqueness for each specialty')
   assert(!specializationMigration.includes('DELETE FROM "Certificate"'), 'scope migration must not delete historical certificates')
 }
