@@ -6,6 +6,7 @@ import {
   buildComprehensiveAttemptSnapshot,
   ComprehensiveExamPhase2Error,
   isComprehensiveCertificateScopeConflict,
+  getComprehensiveQualificationErrorMessage,
   gradeComprehensiveAttempt,
   parseComprehensiveAttemptSnapshot,
   parseComprehensiveAttemptTerms,
