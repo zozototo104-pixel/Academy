@@ -17,6 +17,22 @@ WHERE c."type" = 'COMPREHENSIVE_EXAM'
   AND c."comprehensiveExamId" = exam."id"
   AND exam."specializationProgramId" IS NOT NULL;
 
+-- Fail closed if a historical comprehensive certificate cannot be scoped to a
+-- specialization. Otherwise it would remain BASE and bypass specialization dedupe.
+-- This guard runs inside the same transaction, before the original index drops.
+DO $
+BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM "Certificate" AS c
+    LEFT JOIN "ComprehensiveExam" AS exam ON exam."id" = c."comprehensiveExamId"
+    WHERE c."type" = 'COMPREHENSIVE_EXAM'
+      AND (exam."id" IS NULL OR exam."specializationProgramId" IS NULL)
+  ) THEN
+    RAISE EXCEPTION 'Cannot scope historical comprehensive certificate: missing exam specialization';
+  END IF;
+END $;
+
 -- Replace the broader unique index only after the new key has been filled.
 DROP INDEX "Certificate_enrollmentId_type_key";
 CREATE UNIQUE INDEX "Certificate_enrollmentId_type_certificateScope_key"
