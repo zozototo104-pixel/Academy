@@ -49,6 +49,16 @@ export function isComprehensiveCertificateScopeConflict(error: unknown): boolean
     ['enrollmentId', 'type', 'certificateScope'].every((field) => target.includes(field))
 }
 
+// The student submission keeps the exam result even when qualification fails.
+// Translate known certificate conflicts without exposing unexpected DB details.
+export function getComprehensiveQualificationErrorMessage(error: unknown): string | null {
+  const alreadyGraduate = 'موجود أصلاً كخريج في هذا التخصص'
+  if (error instanceof ComprehensiveExamPhase2Error) {
+    return error.code === 'CERTIFICATE_ALREADY_EXISTS' ? alreadyGraduate : error.message
+  }
+  return isComprehensiveCertificateScopeConflict(error) ? alreadyGraduate : null
+}
+
 export function normalizeComprehensiveNationalId(value: unknown): string {
   return normalizeDigits(String(value || '').trim())
     .replace(/[\s-]/g, '')
