@@ -20,7 +20,7 @@ WHERE c."type" = 'COMPREHENSIVE_EXAM'
 -- Fail closed if a historical comprehensive certificate cannot be scoped to a
 -- specialization. Otherwise it would remain BASE and bypass specialization dedupe.
 -- This guard runs inside the same transaction, before the original index drops.
-DO $
+DO $certificate_guard$
 BEGIN
   IF EXISTS (
     SELECT 1
@@ -31,7 +31,7 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'Cannot scope historical comprehensive certificate: missing exam specialization';
   END IF;
-END $;
+END $certificate_guard$;
 
 -- Replace the broader unique index only after the new key has been filled.
 DROP INDEX "Certificate_enrollmentId_type_key";
