@@ -5,6 +5,8 @@ import {
   buildComprehensiveAttemptDisplay,
   buildComprehensiveAttemptSnapshot,
   ComprehensiveExamPhase2Error,
+  isComprehensiveCertificateScopeConflict,
+  getComprehensiveQualificationErrorMessage,
   gradeComprehensiveAttempt,
   parseComprehensiveAttemptSnapshot,
   parseComprehensiveAttemptTerms,
@@ -17,6 +19,9 @@ export const runtime = 'nodejs'
 function phase2ErrorResponse(e: unknown, fallback: string) {
   if (e instanceof ComprehensiveExamPhase2Error) {
     return NextResponse.json({ error: e.message, code: e.code }, { status: e.status })
+  }
+  if (isComprehensiveCertificateScopeConflict(e)) {
+    return NextResponse.json({ error: 'موجود أصلاً كخريج في هذا التخصص', code: 'CERTIFICATE_ALREADY_EXISTS' }, { status: 409 })
   }
   console.error('comprehensive exam attempt error:', e)
   return NextResponse.json({ error: fallback }, { status: 500 })
@@ -278,11 +283,12 @@ export async function POST(req: NextRequest) {
         )
         qualified = true
         certificateSerial = result.certificate.serial
-      } catch (e: any) {
-        qualificationError =
-          e instanceof ComprehensiveExamPhase2Error
-            ? e.message
-            : 'تعذر إصدار الشهادة — راجع الإدارة'
+      } catch (e: unknown) {
+        qualificationError = getComprehensiveQualificationErrorMessage(e)
+        if (!qualificationError) {
+          console.error('comprehensive exam qualification error:', e)
+          qualificationError = 'تعذر إصدار الشهادة — راجع الإدارة'
+        }
       }
     } else if (graded.passed) {
       qualificationError = 'الامتحان بلا تخصص — تواصل مع الإدارة لإكمال التأهيل'
