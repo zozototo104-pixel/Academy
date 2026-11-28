@@ -283,11 +283,12 @@ export async function POST(req: NextRequest) {
         )
         qualified = true
         certificateSerial = result.certificate.serial
-      } catch (e: any) {
-        qualificationError =
-          e instanceof ComprehensiveExamPhase2Error
-            ? e.message
-            : 'تعذر إصدار الشهادة — راجع الإدارة'
+      } catch (e: unknown) {
+        qualificationError = getComprehensiveQualificationErrorMessage(e)
+        if (!qualificationError) {
+          console.error('comprehensive exam qualification error:', e)
+          qualificationError = 'تعذر إصدار الشهادة — راجع الإدارة'
+        }
       }
     } else if (graded.passed) {
       qualificationError = 'الامتحان بلا تخصص — تواصل مع الإدارة لإكمال التأهيل'
