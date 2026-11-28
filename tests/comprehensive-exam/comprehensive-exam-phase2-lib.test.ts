@@ -409,6 +409,14 @@ describe('qualification transaction', () => {
     expect(lib.isComprehensiveCertificateScopeConflict({ code: 'P2002', meta: { target: ['serial'] } })).toBe(false)
     expect(lib.isComprehensiveCertificateScopeConflict({ code: 'P2034' })).toBe(false)
   })
+  test('student qualification errors name same-specialization duplicates and hide unexpected database details', () => {
+    const duplicateMessage = 'موجود أصلاً كخريج في هذا التخصص'
+    const duplicate = new lib.ComprehensiveExamPhase2Error(409, 'CERTIFICATE_ALREADY_EXISTS', 'موجود أصلاً كخريج')
+    expect(lib.getComprehensiveQualificationErrorMessage(duplicate)).toBe(duplicateMessage)
+    expect(lib.getComprehensiveQualificationErrorMessage({ code: 'P2002', meta: { target: ['enrollmentId', 'type', 'certificateScope'] } })).toBe(duplicateMessage)
+    expect(lib.getComprehensiveQualificationErrorMessage({ code: 'P2002', meta: { target: ['serial'] } })).toBeNull()
+    expect(lib.getComprehensiveQualificationErrorMessage(new Error('private database detail'))).toBeNull()
+  })
   test('resolves the linked user by id first, even when the email differs', async () => {
     reset()
     users.push({ id: 'user-9', email: 'old@b.com', name: 'أحمد محمد', role: 'STUDENT', status: 'ACTIVE', country: null, phone: null })
