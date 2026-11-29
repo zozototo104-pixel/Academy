@@ -345,6 +345,7 @@ export async function POST(req: NextRequest) {
           createdAt: enrollment.createdAt,
           status: enrollment.status,
           extensionDays: enrollment.extensionDays,
+          renewedUntil: enrollment.renewedUntil,
         },
         program,
       })
@@ -367,7 +368,7 @@ export async function POST(req: NextRequest) {
     }
     if (action === 'READY_FOR_EXAM') {
       if (!programId || !semester) return NextResponse.json({ error: 'معرف البرنامج والفصل مطلوبان' }, { status: 400 })
-      const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } } })
+      const enrollment = await db.enrollment.findUnique({ include: { program: { select: studyPeriodFields } }, where: { userId_programId: { userId: user.id, programId } } })
       if (!enrollment || enrollmentArchiveMode(enrollment)) return NextResponse.json({ error: 'هذا التسجيل لا يقبل أنشطة دراسية جديدة.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
       const tuitionGate = await enforceSemesterTuitionGate(user.id, programId, Number(semester))
       if (!tuitionGate.ok) {
@@ -390,6 +391,7 @@ export async function POST(req: NextRequest) {
     }
 
     const enrollment = await db.enrollment.findUnique({
+      include: { program: { select: studyPeriodFields } },
       where: { userId_programId: { userId: user.id, programId } },
     })
     if (!enrollment) return NextResponse.json({ error: 'غير مسجل في البرنامج' }, { status: 403 })
