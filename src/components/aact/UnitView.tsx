@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 
 interface UnitData {
+  archiveMode?: 'GRADUATED' | 'EXPIRED' | null
   unit: {
     id: string
     order: number
@@ -88,7 +89,7 @@ export function UnitView() {
   }, [activeUnitId])
 
   const markComplete = async () => {
-    if (!data) return
+    if (!data || data.archiveMode) return
     setMarking(true)
     try {
       await api('/api/progress', {
@@ -288,7 +289,7 @@ export function UnitView() {
       )}
 
       {/* 12.2: امتحانات الفصول الدراسية من الكتب المقررة */}
-      {(data.semesterExams || (data.finalExam ? [data.finalExam] : [])).map((exam: any) => {
+      {!data.archiveMode && (data.semesterExams || (data.finalExam ? [data.finalExam] : [])).map((exam: any) => {
         const tuitionGate = exam.tuitionGate
         const tuitionLocked = Boolean(tuitionGate && !tuitionGate.allowed)
         return (
@@ -317,6 +318,10 @@ export function UnitView() {
         )
       })}
 
+      {data.archiveMode ? (
+        <p className="mt-8 rounded-xl bg-slate-50 p-4 text-sm font-bold text-slate-600">المحتوى متاح للمراجعة فقط — الأنشطة الأكاديمية لهذا التسجيل مغلقة.</p>
+      ) : (
+      <>
       {/* Actions */}
       <div className="mt-8 flex flex-col gap-3 rounded-2xl border border-[#c9a227]/40 bg-[#f7edd0]/30 p-5 sm:flex-row sm:items-center sm:justify-between">
         <div>
@@ -349,6 +354,8 @@ export function UnitView() {
         </Button>
       </div>
 
+      </>
+      )}
       {/* Nav footer */}
       <div className="mt-6 flex justify-between">
         <Button variant="ghost" onClick={() => openProgram(program.id, 'schedule')} className="text-[#0f2b46]">
