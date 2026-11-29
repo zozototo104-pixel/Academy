@@ -51,17 +51,17 @@ export default function AdminExtensionRequests() {
   const decide = async (row: ExtensionRequestRow, action: 'APPROVE' | 'REJECT') => {
     const requestId = row.id
     const days = Number(granted[requestId] ?? row.requestedDays)
-    if (action === 'APPROVE' && (!Number.isFinite(days) || days < 1 || days > 365)) {
+    if (action === 'APPROVE' && (!Number.isInteger(days) || days < 1 || days > 365)) {
       toast({ title: 'اكتب عدد الأيام الممنوحة (1–365) قبل الاعتماد', variant: 'destructive' })
       return
     }
     setBusy(requestId)
     try {
-      await api('/api/admin/extension-requests', {
+      const decision = await api<{ validUntil: string | null }>('/api/admin/extension-requests', {
         method: 'POST',
         body: JSON.stringify({ requestId, action, grantedDays: days, adminNote: note[requestId] || '' }),
       })
-      toast({ title: action === 'APPROVE' ? `تم اعتماد التمديد (${Math.floor(days)} يومًا)` : 'تم رفض طلب التمديد' })
+      toast({ title: decision.validUntil ? `اعتُمد التجديد حتى ${new Date(decision.validUntil).toLocaleString('ar-EG')}` : 'تم رفض طلب التمديد' })
       load()
     } catch (e: any) {
       toast({ title: e?.message || 'تعذر تنفيذ القرار', variant: 'destructive' })
