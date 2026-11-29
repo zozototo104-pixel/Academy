@@ -135,3 +135,72 @@ describe('التماس إعادة فتح امتحان الوحدة من شاشت
     expect(dash).toContain('<AssignmentReopenAppeal programId={a.programId} semester={a.semester} unitId={a.unitId ?? null} />')
   })
 })
+
+
+// Grade-review appeals are independent from requests to reopen an exam.
+describe('grade review after submission deadline', () => {
+  test('both grade appeal routes accept elapsed unsealed semesters and reject sealed results', async () => {
+    const attempt = {
+      id: 'graded-1', userId: 'u1', status: 'GRADED', appealStatus: 'NONE',
+      exam: { title: 'Exam', programId: 'p1', semester: 1, unit: { id: 'u1a', title: 'Unit', programId: 'p1', semester: 1 } },
+    }
+    const enrollment = {
+      id: 'enr1', userId: 'u1', programId: 'p1', status: 'ACTIVE', certificateNo: null,
+      createdAt: new Date(Date.now() - 60 * 86400000), extensionDays: 0, renewedUntil: null, program: PROGRAM,
+    }
+    let sealed = false
+    let closed = false
+    let writes = 0
+    const store = {
+      findUnique: async () => attempt,
+      update: async () => { writes++; return attempt },
+    }
+    const appealDb = {
+      enrollment: { findUnique: async () => enrollment },
+      enrollmentSemesterState: { findUnique: async () => closed ? { status: 'CLOSED' } : null },
+      semesterResultApproval: { findUnique: async () => sealed ? { id: 'approved' } : null },
+      programExamAttempt: store, examAttempt: store,
+      user: { findMany: async () => [] },
+      admissionApplication: { findFirst: async () => null },
+      notification: { create: async () => ({}) },
+      unit: { findMany: async () => UNITS },
+    }
+    mock.module('@/lib/db', () => ({ db: appealDb }))
+    mock.module('@/lib/notify', () => ({ notify: async () => {}, notifyAdmins: async () => {}, audit: async () => {} }))
+    mock.module('@/lib/supervisor-scope', () => ({
+      studentHasHumanSupervisor: async () => true,
+      assignedSupervisorForStudent: async () => ({ supervisorId: 'supervisor' }),
+      isAssignedStudent: async () => true,
+    }))
+    mock.module('@/lib/enrollment-completion', () => ({ registerGraduationRequest: async () => null }))
+    mock.module('@/lib/semester-raise-hooks', () => ({ matureSemesterRaisesAfterGrading: async () => {} }))
+    try {
+      const unit = await import('../../src/app/api/unit-exam/appeal/route')
+      const semester = await import('../../src/app/api/program-exam/appeal/route')
+      const { submissionWindowCheck } = await import('../../src/lib/semester-lifecycle')
+      const period = await submissionWindowCheck(appealDb, { enrollment, program: PROGRAM, semester: 1 })
+      expect(period.ok).toBe(false)
+      const post = () => new NextRequest('http://localhost/api/appeal', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ attemptId: attempt.id, reason: 'Please review the graded answer' }),
+      })
+      for (const route of [unit, semester]) {
+        sealed = false; closed = false
+        const before = writes
+        expect((await route.POST(post())).status).toBe(200)
+        expect(writes).toBe(before + 1)
+        sealed = true
+        let response = await route.POST(post())
+        expect(response.status).toBe(409)
+        expect((await response.json()).code).toBe('SEMESTER_CLOSED')
+        sealed = false; closed = true
+        response = await route.POST(post())
+        expect(response.status).toBe(409)
+        expect((await response.json()).code).toBe('SEMESTER_CLOSED')
+        expect(writes).toBe(before + 1)
+      }
+    } finally {
+      mock.module('@/lib/db', () => ({ db }))
+    }
+  })
+})
