@@ -452,7 +452,7 @@ export function AIChatView() {
 
       const d = await api<{ reply: string; messageId: string; agent?: string; engine?: string }>('/api/chat', {
         method: 'POST',
-        body: JSON.stringify({ message: text, mode: 'VOICE', context: unitCtx }),
+        body: JSON.stringify({ programId: useAppStore.getState().activeProgramId, message: text, mode: 'VOICE', context: unitCtx }),
       })
       const aiMsg: Msg = { id: d.messageId, role: 'assistant', content: d.reply, mode: 'VOICE', agent: d.agent || null, engine: d.engine || null, time: new Date().toLocaleTimeString('ar', { hour: '2-digit', minute: '2-digit' }) }
       let preparedVoiceUrl: string | null = null
