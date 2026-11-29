@@ -104,7 +104,7 @@ export async function GET(req: NextRequest) {
           completedUnits: true,
           finalScore: true,
           certificateNo: true,
-          extensionDays: true,
+          extensionDays: true, renewedUntil: true,
           followUpCount: true,
           createdAt: true,
           updatedAt: true,
