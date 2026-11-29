@@ -151,14 +151,25 @@ describe('grade review after submission deadline', () => {
     let sealed = false
     let closed = false
     let writes = 0
+    let humanSupervisor = true
+    let certified = false
+    let enrolled = true
     const store = {
       findUnique: async () => attempt,
       update: async () => { writes++; return attempt },
+      findMany: async ({ where, select }: any) => {
+        expect(where.userId).toBe('u1')
+        expect(where.status).toBe('GRADED')
+        expect(where.exam.unit?.programId ?? where.exam.programId).toBe('p1')
+        expect(select.answers).toBeUndefined()
+        const base = { ...attempt, score: 70, submittedAt: null, appealResponse: null }
+        return [base, { ...base, id: 'pending', appealStatus: 'PENDING' }, { ...base, id: 'reviewed', appealStatus: 'REVIEWED', appealResponse: 'Review complete', finalScore: 82 }]
+      },
     }
     const appealDb = {
-      enrollment: { findUnique: async () => enrollment },
-      enrollmentSemesterState: { findUnique: async () => closed ? { status: 'CLOSED' } : null },
-      semesterResultApproval: { findUnique: async () => sealed ? { id: 'approved' } : null },
+      enrollment: { findUnique: async () => enrolled ? { ...enrollment, status: certified ? 'CERTIFIED' : 'EXPIRED' } : null },
+      enrollmentSemesterState: { findUnique: async () => closed ? { status: 'CLOSED' } : null, findMany: async () => closed ? [{ semester: 1 }] : [] },
+      semesterResultApproval: { findUnique: async () => sealed ? { id: 'approved' } : null, findMany: async () => sealed ? [{ semester: 1 }] : [] },
       programExamAttempt: store, examAttempt: store,
       user: { findMany: async () => [] },
       admissionApplication: { findFirst: async () => null },
@@ -168,7 +179,7 @@ describe('grade review after submission deadline', () => {
     mock.module('@/lib/db', () => ({ db: appealDb }))
     mock.module('@/lib/notify', () => ({ notify: async () => {}, notifyAdmins: async () => {}, audit: async () => {} }))
     mock.module('@/lib/supervisor-scope', () => ({
-      studentHasHumanSupervisor: async () => true,
+      studentHasHumanSupervisor: async () => humanSupervisor,
       assignedSupervisorForStudent: async () => ({ supervisorId: 'supervisor' }),
       isAssignedStudent: async () => true,
     }))
@@ -180,6 +191,26 @@ describe('grade review after submission deadline', () => {
       const { submissionWindowCheck } = await import('../../src/lib/semester-lifecycle')
       const period = await submissionWindowCheck(appealDb, { enrollment, program: PROGRAM, semester: 1 })
       expect(period.ok).toBe(false)
+      const history = () => semester.GET(new NextRequest('http://localhost/api/program-exam/appeal?programId=p1'))
+      const historyResponse = await history()
+      expect(historyResponse.status).toBe(200)
+      const historyRows = (await historyResponse.json()).attempts
+      expect(historyRows).toHaveLength(6)
+      expect(historyRows.filter((row: any) => row.canAppeal).map((row: any) => row.kind)).toEqual(['UNIT', 'SEMESTER'])
+      expect(historyRows.find((row: any) => row.kind === 'SEMESTER' && row.status === 'REVIEWED').score).toBe(82)
+      expect(historyRows.filter((row: any) => row.status === 'REVIEWED').every((row: any) => row.response === 'Review complete')).toBe(true)
+      expect(writes).toBe(0)
+      sealed = true
+      expect((await (await history()).json()).attempts.every((row: any) => !row.canAppeal)).toBe(true)
+      sealed = false; closed = true
+      expect((await (await history()).json()).attempts.every((row: any) => !row.canAppeal)).toBe(true)
+      closed = false; certified = true
+      expect((await (await history()).json()).attempts.every((row: any) => !row.canAppeal)).toBe(true)
+      certified = false; humanSupervisor = false
+      expect((await (await history()).json()).attempts.filter((row: any) => row.canAppeal).map((row: any) => row.kind)).toEqual(['SEMESTER'])
+      humanSupervisor = true; enrolled = false
+      expect((await history()).status).toBe(404)
+      enrolled = true
       const post = () => new NextRequest('http://localhost/api/appeal', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ attemptId: attempt.id, reason: 'Please review the graded answer' }),
