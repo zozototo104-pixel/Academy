@@ -149,6 +149,10 @@ export async function POST(req: NextRequest) {
       where: { userId_programId: { userId: user.id, programId: exam.unit.programId } },
     })
     if (!enrollment) return NextResponse.json({ error: 'يجب التسجيل في البرنامج أولاً' }, { status: 403 })
+    const { enrollmentArchiveMode } = await import('@/lib/enrollment-status')
+    if (enrollmentArchiveMode(enrollment)) {
+      return NextResponse.json({ error: 'أُغلقت الأنشطة الأكاديمية لهذا التسجيل؛ النتائج السابقة متاحة للاطلاع.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
+    }
     if (!['ACTIVE', 'COMPLETED'].includes(enrollment.status)) {
       return NextResponse.json(
         { error: 'تسجيلك غير مفعل بعد — يجب أن تكون حالة التسجيل ACTIVE أو COMPLETED لتسليم الاختبارات', code: 'ENROLLMENT_NOT_ACTIVE' },
