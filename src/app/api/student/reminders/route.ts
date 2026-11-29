@@ -3,6 +3,8 @@ import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { buildEnrollmentReminder, REMINDER_ENROLLMENT_STATUSES } from '@/lib/student-reminders'
 
+import { renewableSemesters, studyDeadline } from '@/lib/semester-lifecycle'
+
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
@@ -19,7 +21,9 @@ export async function GET() {
     })
     const reminders: any[] = []
     for (const enrollment of enrollments) {
-      if (enrollment.status === 'EXPIRED') {
+      const now = new Date()
+      const deadline = studyDeadline(enrollment)
+      if (enrollment.status === 'EXPIRED' || (deadline && deadline <= now)) {
         reminders.push({
           enrollmentId: enrollment.id,
           programId: enrollment.programId,
@@ -34,12 +38,12 @@ export async function GET() {
         })
         continue
       }
-      reminders.push({ ...(await buildEnrollmentReminder(enrollment)), status: enrollment.status })
+      reminders.push({ ...(await buildEnrollmentReminder(enrollment)), status: enrollment.status, renewableSemesters: await renewableSemesters(db, enrollment, now) })
     }
     const requests = await db.programExtensionRequest.findMany({
       where: { userId: user.id },
       orderBy: { createdAt: 'desc' },
-      select: { id: true, enrollmentId: true, programId: true, requestedDays: true, reason: true, status: true, grantedDays: true, adminNote: true, createdAt: true, decidedAt: true },
+      select: { id: true, enrollmentId: true, programId: true, semester: true, validUntil: true, requestedDays: true, reason: true, status: true, grantedDays: true, adminNote: true, createdAt: true, decidedAt: true },
     })
     return NextResponse.json({ reminders, requests })
   } catch (e) {
