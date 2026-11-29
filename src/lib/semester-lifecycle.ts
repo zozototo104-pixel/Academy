@@ -55,7 +55,7 @@ async function loadUnits(client: AnyClient, programId: string) {
   return client.unit.findMany({
     where: { programId },
     select: { id: true, semester: true, order: true },
-  }).catch(() => [])
+  })
 }
 
 // إنشاء حالات الفصول المفتوحة بنوافذها إن غابت — لا يمسّ حالة قائمة
@@ -94,7 +94,7 @@ export async function getSemesterState(client: AnyClient, enrollmentId: string, 
   if (!store?.findUnique) return null
   return store.findUnique({
     where: { enrollmentId_semester: { enrollmentId, semester } },
-  }).catch(() => null)
+  })
 }
 
 // ختم الإغلاق داخل معاملة الاعتماد نفسها: الحالة والنتيجة والدرجة
@@ -116,6 +116,16 @@ export async function closeSemesterState(
   }).catch(() => null)
 }
 
+// Only approvals with a stored end are timed renewals. Older program
+// extensions continue to use their existing extensionDays.
+export async function renewalDeadlineFor(client: AnyClient, enrollmentId: string, semester: number): Promise<Date | null> {
+  const grant = await client.programExtensionRequest?.findFirst?.({
+    where: { enrollmentId, status: 'APPROVED', validUntil: { not: null }, OR: [{ semester }, { semester: null }] },
+    orderBy: { validUntil: 'desc' }, select: { validUntil: true },
+  })
+  return grant?.validUntil ? new Date(grant.validUntil) : null
+}
+
 // ===== حارس نوافذ التقديم (المرحلة 4، بندا 2 و5) =====
 // المحاولات والتسليمات تجري داخل فتراتها فقط: فصل مغلق ⟸ رفض قاطع؛
 // نافذة وحدة منتهية ⟸ رفض إلا بمنحة التماس إعادة فتح معتمدة (المرحلة
@@ -128,7 +138,7 @@ export type WindowVerdict =
 export async function submissionWindowCheck(
   client: AnyClient,
   args: {
-    enrollment: { id: string; userId?: string; createdAt: Date | string; extensionDays?: number | null; programId: string }
+    enrollment: { id: string; userId?: string; status?: string; certificateNo?: string | null; renewedUntil?: Date | null; createdAt: Date | string; extensionDays?: number | null; programId: string }
     program: ProgramLike
     semester: number
     unitId?: string | null
@@ -155,12 +165,31 @@ export async function submissionWindowCheck(
       }
     }
   }
+  const programEnd = args.enrollment.renewedUntil ?? getEnrollmentDeadline(new Date(args.enrollment.createdAt), args.program, args.enrollment.extensionDays ?? 0)
+  const archived = args.enrollment.status && enrollmentArchiveMode({ ...args.enrollment, status: args.enrollment.status }, now)
+  if (archived || (args.enrollment.status && !['ACTIVE', 'SUPERVISOR_ASSIGNED', 'COMPLETED'].includes(args.enrollment.status)) || (programEnd && now >= programEnd)) {
+    return { ok: false, code: 'SEMESTER_WINDOW_ENDED', message: 'انتهت الدراسة في هذا البرنامج.' }
+  }
   const state = await getSemesterState(client, args.enrollment.id, args.semester)
   if (state?.status === 'CLOSED') {
     return { ok: false, code: 'SEMESTER_CLOSED', message: 'أُغلق هذا الفصل واعتُمدت نتيجته؛ لا تُقبل محاولات أو تسليمات جديدة فيه.' }
   }
   if (getProgramMaxDays(args.program) == null) return { ok: true }
   const units = await loadUnits(client, args.enrollment.programId)
+  const renewal = await renewalDeadlineFor(client, args.enrollment.id, args.semester)
+  if (renewal && renewal > now) {
+    const approved = await client.semesterResultApproval.findUnique({
+      where: { enrollmentId_semester: { enrollmentId: args.enrollment.id, semester: args.semester } }, select: { id: true },
+    })
+    if (approved) return { ok: false, code: 'SEMESTER_CLOSED', message: 'اعتُمدت نتيجة هذا الفصل.' }
+    return { ok: true }
+  }
+  const semesterWindow = getSemesterWindows(new Date(args.enrollment.createdAt), args.program, units, args.enrollment.extensionDays || 0)
+    .find((w) => w.semester === args.semester)
+  const deadline = state?.submissionDeadline ? new Date(state.submissionDeadline) : semesterWindow?.endAt
+  if (deadline && now.getTime() > deadline.getTime()) {
+    return { ok: false, code: 'SEMESTER_WINDOW_ENDED', message: 'انتهت فترة هذا الفصل؛ لا تُقبل محاولات أو تسليمات جديدة.' }
+  }
   if (args.unitId) {
     const w = unitWindowFor(new Date(args.enrollment.createdAt), args.program, units, args.unitId, args.enrollment.extensionDays || 0)
     if (w && now.getTime() > w.endAt.getTime()) {
@@ -178,12 +207,6 @@ export async function submissionWindowCheck(
       }
     }
   }
-  const semesterWindow = getSemesterWindows(new Date(args.enrollment.createdAt), args.program, units, args.enrollment.extensionDays || 0)
-    .find((w) => w.semester === args.semester)
-  const deadline = state?.submissionDeadline ? new Date(state.submissionDeadline) : semesterWindow?.endAt
-  if (deadline && now.getTime() > deadline.getTime()) {
-    return { ok: false, code: 'SEMESTER_WINDOW_ENDED', message: 'انتهت فترة هذا الفصل؛ لا تُقبل محاولات أو تسليمات جديدة.' }
-  }
   return { ok: true }
 }
 
@@ -192,10 +215,10 @@ export async function windowContextFor(client: AnyClient, userId: string, progra
   const enrollment = await client.enrollment.findUnique({
     where: { userId_programId: { userId, programId } },
     select: {
-      id: true, userId: true, createdAt: true, extensionDays: true, programId: true,
+      id: true, userId: true, status: true, certificateNo: true, renewedUntil: true, createdAt: true, extensionDays: true, programId: true,
       program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
     },
-  }).catch(() => null)
+  })
   if (!enrollment) return null
   return { enrollment, program: (enrollment as any).program || {} }
 }
