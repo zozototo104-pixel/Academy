@@ -385,6 +385,7 @@ async function withDecisionLock<T>(
 export async function loadSemesterPeriod(
   client: AnyClient,
   input: {
+    enrollmentId?: string
     programId: string
     enrollmentCreatedAt: Date | string
     extensionDays?: number | null
@@ -408,7 +409,9 @@ export async function loadSemesterPeriod(
   const win = windows.find((w) => w.semester === input.semester)
   if (!win) return { endAt: null, ended: false }
   const now = input.now ?? new Date()
-  return { endAt: win.endAt, ended: now.getTime() > win.endAt.getTime() }
+  const renewal = input.enrollmentId ? await renewalDeadlineFor(client, input.enrollmentId, input.semester) : null
+  const endAt = renewal && renewal > win.endAt ? renewal : win.endAt
+  return { endAt, ended: now.getTime() > endAt.getTime() }
 }
 
 export type ClosureRight = {
