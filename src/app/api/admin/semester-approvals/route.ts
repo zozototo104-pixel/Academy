@@ -94,6 +94,7 @@ export async function GET(req: NextRequest) {
           createdAt: enrollment.createdAt,
           status: enrollment.status,
           extensionDays: enrollment.extensionDays,
+          renewedUntil: enrollment.renewedUntil,
         },
         program: enrollment.program,
         semester,
