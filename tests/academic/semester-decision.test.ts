@@ -470,3 +470,39 @@ describe('سباق النضج ضد السحب — طبقة التحديث الم
     expect(stored?.scoreAtRaise).toBeNull()
   })
 })
+
+describe('renewal supersedes only unapproved closure consent', () => {
+  test('semester and program renewals keep other enrollment and approved results untouched', async () => {
+    const { withdrawSupersededSemesterRaises } = await import('../../src/lib/semester-lifecycle')
+    const rows = [
+      { enrollmentId: 'enr-1', semester: 1, status: 'RAISED', scoreAtRaise: 82 },
+      { enrollmentId: 'enr-1', semester: 2, status: 'INTENT', scoreAtRaise: null },
+      { enrollmentId: 'enr-1', semester: 3, status: 'RAISED', scoreAtRaise: 94 },
+      { enrollmentId: 'enr-1', semester: 4, status: 'RAISED', scoreAtRaise: 77 },
+      { enrollmentId: 'enr-2', semester: 1, status: 'RAISED', scoreAtRaise: 88 },
+    ]
+    const matches = (row: typeof rows[number], where: any) =>
+      row.enrollmentId === where.enrollmentId && (where.semester === undefined || row.semester === where.semester) && where.status.in.includes(row.status)
+    const tx = {
+      semesterDecision: {
+        findMany: async ({ where }: any) => rows.filter(r => matches(r, where)).map(r => ({ semester: r.semester })),
+        updateMany: async ({ where, data }: any) => {
+          const matched = rows.filter(r => matches(r, where))
+          matched.forEach(r => Object.assign(r, data))
+          return { count: matched.length }
+        },
+      },
+      semesterResultApproval: { findUnique: async ({ where }: any) => where.enrollmentId_semester.semester === 3 ? { id: 'approved' } : null },
+      enrollmentSemesterState: { findUnique: async ({ where }: any) => where.enrollmentId_semester.semester === 4 ? { status: 'CLOSED' } : null },
+    } as any
+    const now = new Date('2026-03-05T12:00:00Z')
+    await withdrawSupersededSemesterRaises(tx, 'enr-1', 1, now)
+    expect(rows.map(r => r.status)).toEqual(['WITHDRAWN', 'INTENT', 'RAISED', 'RAISED', 'RAISED'])
+    expect(rows[0].scoreAtRaise).toBe(82)
+    expect(evaluateClosureRight({ decision: rows[0], periodEnded: false }).allowed).toBe(false)
+    await withdrawSupersededSemesterRaises(tx, 'enr-1', null, now)
+    expect(rows.map(r => r.status)).toEqual(['WITHDRAWN', 'WITHDRAWN', 'RAISED', 'RAISED', 'RAISED'])
+    expect(rows[2].scoreAtRaise).toBe(94)
+    expect(rows[4].scoreAtRaise).toBe(88)
+  })
+})
