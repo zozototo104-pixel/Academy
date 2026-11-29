@@ -764,6 +764,7 @@ export async function withdrawSemesterRaise(
       return { ok: false, code: 'SEMESTER_ALREADY_DECIDED' }
     }
     const period = await loadSemesterPeriod(tx, {
+      enrollmentId: input.enrollmentId,
       programId: enrollment.programId,
       enrollmentCreatedAt: enrollment.createdAt,
       extensionDays: enrollment.extensionDays,
