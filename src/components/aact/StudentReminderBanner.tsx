@@ -244,7 +244,7 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
                   )}
                   {requests.filter(q => q.enrollmentId === r.enrollmentId).filter((q, i, rows) => rows.findIndex(x => x.semester === q.semester) === i).filter(q => q.status !== 'PENDING' || !scopes.includes(q.semester)).map(q => (
                     <p key={q.id} className="mt-2 text-xs font-bold text-slate-700">
-                      {q.semester === null ? 'التماس البرنامج' : `التماس الفصل ${q.semester}`} — {q.status === 'PENDING' ? 'بانتظار القرار' : q.status === 'REJECTED' ? 'مرفوض' : q.status === 'APPROVED' ? (q.validUntil ? `مقبول حتى ${new Date(q.validUntil).toLocaleString('ar-EG', { timeZone: 'Asia/Gaza' })}` : 'مقبول') : q.status}{q.adminNote ? ` — ملاحظة الإدارة: ${q.adminNote}` : ''}
+                      {q.semester === null ? 'التماس البرنامج' : `التماس الفصل ${q.semester}`} — {q.status === 'PENDING' ? 'بانتظار القرار' : q.status === 'REJECTED' ? 'مرفوض' : q.status === 'SUPERSEDED' ? 'استُبدل بتجديد البرنامج' : q.status === 'APPROVED' ? (q.validUntil ? `مقبول حتى ${new Date(q.validUntil).toLocaleString('ar-EG', { timeZone: 'Asia/Gaza' })}` : 'مقبول') : q.status}{q.adminNote ? ` — ملاحظة الإدارة: ${q.adminNote}` : ''}
                     </p>
                   ))}
                   {scopes.map(scope => {
