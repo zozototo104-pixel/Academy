@@ -27,7 +27,7 @@ export async function matureSemesterRaisesAfterGrading(
           programId: true,
           createdAt: true,
           status: true,
-          extensionDays: true,
+          extensionDays: true, renewedUntil: true,
           program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
         },
       })
@@ -40,7 +40,7 @@ export async function matureSemesterRaisesAfterGrading(
           programId: true,
           createdAt: true,
           status: true,
-          extensionDays: true,
+          extensionDays: true, renewedUntil: true,
           program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
         },
       })
@@ -62,6 +62,7 @@ export async function matureSemesterRaisesAfterGrading(
           createdAt: enrollment.createdAt,
           status: enrollment.status,
           extensionDays: enrollment.extensionDays,
+          renewedUntil: enrollment.renewedUntil,
         },
         program: enrollment.program,
       })
