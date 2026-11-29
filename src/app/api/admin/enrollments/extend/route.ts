@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { notify, audit } from '@/lib/notify'
 
-import { lockStudyEnrollment, studyDeadline, renewalEnd, validateRenewalScope, withdrawSupersededSemesterRaises } from '@/lib/semester-lifecycle'
+import { lockStudyEnrollment, studyDeadline, renewalEnd, validateRenewalScope, withdrawSupersededSemesterRaises, supersedePendingSemesterRenewals } from '@/lib/semester-lifecycle'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -43,6 +43,7 @@ export async function POST(req: NextRequest) {
       } })
       await withdrawSupersededSemesterRaises(tx, enrollmentId, semester, now)
       if (semester === null) {
+        await supersedePendingSemesterRenewals(tx, enrollmentId, user.id, now)
         await tx.enrollment.update({ where: { id: enrollmentId }, data: { status: 'ACTIVE', renewedUntil: validUntil } })
       }
       return { ok: true as const, validUntil }
