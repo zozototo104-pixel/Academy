@@ -400,7 +400,7 @@ export async function GET(req: NextRequest) {
           baselineAt: new Date(e.createdAt),
           followUpCount: Number((e as any).followUpCount || 0),
         })
-        const deadline = getEnrollmentDeadline(new Date(e.createdAt), e.program, e.extensionDays || 0)
+        const deadline = e.renewedUntil ?? getEnrollmentDeadline(new Date(e.createdAt), e.program, e.extensionDays || 0)
         const thesisPending = grade ? grade.components.some((c) => (c.key === 'thesis' || c.key === 'defense') && !c.ready && !c.exempt) : false
         return {
           enrollmentId: e.id,
