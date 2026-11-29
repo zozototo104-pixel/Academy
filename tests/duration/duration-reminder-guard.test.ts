@@ -86,16 +86,16 @@ test('scoped renewal HTTP journey: submit, list, approve, reject, reopen and exp
     id, programId: 'program-' + id, userId: student.id, status, certificateNo: null,
     createdAt: new Date(Date.now() - age * day), extensionDays: 0, renewedUntil: null as Date | null, finalScore: 73, program,
   })
-  const a = enroll('a', 60), b = enroll('b', 60), c = enroll('c', 100, 'EXPIRED')
+  const a = enroll('a', 60), b = enroll('b', 60), c = enroll('c', 60), e = enroll('e', 60)
   const d = { ...enroll('d', 100, 'COMPLETED'), certificateNo: 'ISSUED-1' }
-  const rows = [a, b, c, d]
+  const rows = [a, b, c, d, e]
   const requests: any[] = []
   const notices: string[] = []
   const matches = (r: any, w: any) =>
     (w.id === undefined || r.id === w.id) &&
     (w.enrollmentId === undefined || r.enrollmentId === w.enrollmentId) &&
     (w.status === undefined || r.status === w.status) &&
-    (w.semester === undefined || r.semester === w.semester) &&
+    (w.semester === undefined || (w.semester?.not === null ? r.semester !== null : r.semester === w.semester)) &&
     (!w.validUntil?.gt || r.validUntil > w.validUntil.gt) &&
     (w.validUntil?.not !== null || !!r.validUntil) &&
     (!w.OR || w.OR.some((s: any) => r.semester === s.semester))
@@ -141,6 +141,7 @@ test('scoped renewal HTTP journey: submit, list, approve, reject, reopen and exp
   }))
   const studentRoute = await import('../../src/app/api/student/extension-requests/route')
   const adminRoute = await import('../../src/app/api/admin/extension-requests/route')
+  const directRoute = await import('../../src/app/api/admin/enrollments/extend/route')
   const { submissionWindowCheck, studyDeadline } = await import('../../src/lib/semester-lifecycle')
   const originalEnd = studyDeadline(a as any)
   const post = (body: object) => new NextRequest('http://localhost/api/renewal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
@@ -181,11 +182,25 @@ test('scoped renewal HTTP journey: submit, list, approve, reject, reopen and exp
   expect(requests.find(r => r.id === rejectedId).status).toBe('REJECTED')
   expect((await check(b)).ok).toBe(false)
   actor = student
+  // A pending semester request becomes stale when its program expires.
+  const stale = await submit(c.id, 1)
+  expect(stale.status).toBe(200)
+  const staleId = (await stale.json()).request.id
+  const other = await submit(b.id, 1)
+  expect(other.status).toBe(200)
+  const otherId = (await other.json()).request.id
+  const directStale = await submit(e.id, 1)
+  expect(directStale.status).toBe(200)
+  const directStaleId = (await directStale.json()).request.id
+  c.createdAt = new Date(Date.now() - 100 * day); c.status = 'EXPIRED'
+  e.createdAt = new Date(Date.now() - 100 * day); e.status = 'EXPIRED'
   const whole = await submit(c.id, null)
   expect(whole.status).toBe(200)
   const wholeId = (await whole.json()).request.id
   expect((await check(c)).ok).toBe(false)
   actor = admin
+  expect((await decide(staleId, 'APPROVE')).status).toBe(409)
+  expect(requests.find(r => r.id === staleId).status).toBe('PENDING')
   const wholeDecision = await decide(wholeId, 'APPROVE')
   expect(wholeDecision.status).toBe(200)
   const wholeEnd = new Date((await wholeDecision.json()).validUntil)
@@ -194,4 +209,19 @@ test('scoped renewal HTTP journey: submit, list, approve, reject, reopen and exp
   expect(c.finalScore).toBe(73)
   expect((await check(c)).ok).toBe(true)
   expect((await check(c, wholeEnd)).ok).toBe(false)
+  const superseded = requests.find(r => r.id === staleId)
+  expect(superseded.status).toBe('SUPERSEDED')
+  expect(superseded.decidedById).toBe(admin.id)
+  expect(superseded.reason).toBe('سبب دراسي موثق للتجديد')
+  expect(superseded.requestedDays).toBe(7)
+  expect((await decide(staleId, 'APPROVE')).status).toBe(409)
+  expect(requests.find(r => r.id === otherId).status).toBe('PENDING')
+  expect(requests.find(r => r.id === rejectedId).status).toBe('REJECTED')
+  expect(requests.find(r => r.id === id).status).toBe('APPROVED')
+  expect(requests.find(r => r.id === directStaleId).status).toBe('PENDING')
+  expect((await directRoute.POST(post({ enrollmentId: e.id, semester: null, days: 7 }))).status).toBe(200)
+  expect(requests.find(r => r.id === directStaleId).status).toBe('SUPERSEDED')
+  expect(e.status).toBe('ACTIVE')
+  expect((await check(e)).ok).toBe(true)
+  expect((await (await list()).json()).requests.map((r: any) => r.id)).toEqual([otherId])
 })
