@@ -257,6 +257,7 @@ export async function GET(req: NextRequest) {
         id: u.id,
         order: u.order,
         semester: u.semester,
+        progression: progressionBySemester.get(u.semester) ?? { open: false, reasons: ['تعذر التحقق من حالة الفصل السابق'] },
         title: u.title,
         summary: u.summary,
         hasExam: !!u.exam,
