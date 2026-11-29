@@ -83,7 +83,7 @@ export async function getSemesterStanding(
   args: {
     userId: string
     programId: string
-    enrollment: { createdAt: Date | string; status: string; extensionDays?: number | null }
+    enrollment: { createdAt: Date | string; status: string; renewedUntil?: Date | string | null; extensionDays?: number | null }
     program: { category?: string | null; maxStudyDays?: number | null; semestersCount?: number | null }
     semester: number
     now?: Date
