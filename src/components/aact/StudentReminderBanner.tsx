@@ -100,7 +100,7 @@ export default function StudentReminderBanner() {
     }
   }, [speaking])
 
-  const visible = reminders.filter((r) => r.status === 'EXPIRED' || r.pending.length > 0 || (r.daysLeft != null && r.daysLeft <= 10))
+  const visible = reminders.filter((r) => r.enrollmentId === enrollmentId && (r.status === 'EXPIRED' || !!r.renewableSemesters?.length || r.pending.length > 0 || (r.daysLeft != null && r.daysLeft <= 10)))
   const voiceText = visible
     .map((r) => {
       if (r.status === 'EXPIRED') return `أُغلق برنامج ${r.programTitle} لانتهاء مدته. يمكنك طلب تمديد بأسباب مقنعة.`
@@ -141,7 +141,7 @@ export default function StudentReminderBanner() {
     try {
       await api('/api/student/extension-requests', {
         method: 'POST',
-        body: JSON.stringify({ enrollmentId, requestedDays: Math.floor(days), reason: formReason.trim() }),
+        body: JSON.stringify({ enrollmentId, semester, requestedDays: Math.floor(days), reason: formReason.trim() }),
       })
       toast({ title: 'تم إرسال طلب التمديد — بانتظار قرار الأدمن' })
       setFormOpen(null)
@@ -166,7 +166,7 @@ export default function StudentReminderBanner() {
           <p className="text-sm font-black leading-6 text-red-700">تذكير دراسي — لا تؤجله</p>
           <div className="mt-2 space-y-3">
             {visible.map((r) => {
-              const pendingRequest = requests.find((q) => q.enrollmentId === r.enrollmentId && q.status === 'PENDING')
+              const scopes = r.status === 'EXPIRED' ? [null] : r.renewableSemesters ?? []
               return (
                 <div key={r.enrollmentId} className="rounded-2xl border border-red-200 bg-white p-3">
                   <p className="text-xs font-black leading-6 text-[#0f2b46]">{r.programTitle}</p>
@@ -190,9 +190,13 @@ export default function StudentReminderBanner() {
                       </ul>
                     </>
                   )}
-                  {pendingRequest ? (
-                    <p className="mt-2 text-xs font-black text-amber-700">طلب تمديدك ({pendingRequest.requestedDays} يومًا) معلق بانتظار قرار الأدمن.</p>
-                  ) : formOpen === r.enrollmentId ? (
+                  {scopes.map(scope => {
+                    const key = r.enrollmentId + '-' + (scope ?? 'program')
+                    const pendingRequest = requests.find(q => q.enrollmentId === r.enrollmentId && q.semester === scope && q.status === 'PENDING')
+                    const label = scope === null ? 'تجديد البرنامج' : `تجديد الفصل ${scope}`
+                    return <div key={key}>{pendingRequest ? (
+                    <p className="mt-2 text-xs font-black text-amber-700">طلب {label} ({pendingRequest.requestedDays} يومًا) معلق بانتظار قرار الأدمن.</p>
+                  ) : formOpen === key ? (
                     <div className="mt-3 space-y-2">
                       <div className="flex flex-wrap gap-2">
                         <Input type="number" min={1} max={365} className="h-9 w-32 text-xs" placeholder="أيام التمديد" value={formDays} onChange={(e) => setFormDays(e.target.value)} />
@@ -206,10 +210,11 @@ export default function StudentReminderBanner() {
                       </div>
                     </div>
                   ) : (
-                    <Button type="button" size="sm" variant="outline" onClick={() => setFormOpen(r.enrollmentId)} className="mt-2 h-9 border-red-300 text-xs font-black text-red-700 hover:bg-red-50">
-                      <AlertTriangle className="ml-1 h-3.5 w-3.5" /> طلب تمديد
+                    <Button type="button" size="sm" variant="outline" onClick={() => { setFormOpen(key); setSemester(scope); setFormDays(''); setFormReason('') }} className="mt-2 h-9 border-red-300 text-xs font-black text-red-700 hover:bg-red-50">
+                      <AlertTriangle className="ml-1 h-3.5 w-3.5" /> طلب {label}
                     </Button>
-                  )}
+                  )}</div>
+                  })}
                 </div>
               )
             })}
