@@ -1574,11 +1574,14 @@ export function DashboardView() {
                 <div className="flex flex-wrap gap-2">
                   {enrollments.map((e) => {
                     const prog = programs.find((p) => p.id === e.programId)
+                    const title = e.program?.titleAr || prog?.titleAr || 'برنامج'
                     const pending = e.status === 'PENDING_PAYMENT'
                     return (
                       <button
                         key={e.id}
-                        onClick={() => (pending ? toast({ title: 'التسجيل غير مفعل بعد', description: `أكمل سداد فاتورة «${prog?.titleAr || 'البرنامج'}» من تبويب «الدفعات» بالأسفل لفتح المحتوى` }) : open(e.programId))}
+                        type="button"
+                        aria-pressed={active?.program.id === e.programId}
+                        onClick={() => (pending ? toast({ title: 'التسجيل غير مفعل بعد', description: `أكمل سداد فاتورة «${title}» من تبويب «الدفعات» بالأسفل لفتح المحتوى` }) : open(e.programId))}
                         className={`rounded-full border px-4 py-2 text-xs font-extrabold transition-colors ${
                           pending
                             ? 'border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100'
@@ -1587,8 +1590,8 @@ export function DashboardView() {
                               : 'border-[#0f2b46]/15 bg-white text-[#0f2b46] hover:border-[#c9a227]'
                         }`}
                       >
-                        {prog?.titleAr || 'برنامج'}{' '}
-                        {e.status === 'COMPLETED' && '✓'}
+                        {title}{' '}
+                        {(e.status === 'CERTIFIED' || (e.status === 'COMPLETED' && e.certificateNo)) ? '· خريج' : e.status === 'EXPIRED' ? '· منتهي المدة' : e.status === 'COMPLETED' ? '· مكتمل' : ''}
                         {pending && <Banknote className="mr-1 inline h-3.5 w-3.5" />}
                       </button>
                     )
