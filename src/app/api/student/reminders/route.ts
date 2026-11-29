@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { buildEnrollmentReminder, REMINDER_ENROLLMENT_STATUSES } from '@/lib/student-reminders'
@@ -10,12 +10,13 @@ export const dynamic = 'force-dynamic'
 
 // GET /api/student/reminders — تذكيرات الطالب الحالية (منصة فقط، بلا إرسال):
 // مهامه المعلقة + مواعيد برامجه + طلبات التمديد الخاصة به.
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const user = await getCurrentUser()
     if (!user) return NextResponse.json({ error: 'يجب تسجيل الدخول أولًا' }, { status: 401 })
+    const enrollmentId = req.nextUrl.searchParams.get('enrollmentId')?.trim()
     const enrollments = await db.enrollment.findMany({
-      where: { userId: user.id, status: { in: [...REMINDER_ENROLLMENT_STATUSES, 'EXPIRED'] } },
+      where: { userId: user.id, ...(enrollmentId ? { id: enrollmentId } : {}), status: { in: [...REMINDER_ENROLLMENT_STATUSES, 'EXPIRED'] } },
       include: { program: { select: { id: true, titleAr: true, category: true, maxStudyDays: true, semestersCount: true } } },
       orderBy: { createdAt: 'asc' },
     })
@@ -41,7 +42,7 @@ export async function GET() {
       reminders.push({ ...(await buildEnrollmentReminder(enrollment)), status: enrollment.status, renewableSemesters: await renewableSemesters(db, enrollment, now) })
     }
     const requests = await db.programExtensionRequest.findMany({
-      where: { userId: user.id },
+      where: { userId: user.id, ...(enrollmentId ? { enrollmentId } : {}) },
       orderBy: { createdAt: 'desc' },
       select: { id: true, enrollmentId: true, programId: true, semester: true, validUntil: true, requestedDays: true, reason: true, status: true, grantedDays: true, adminNote: true, createdAt: true, decidedAt: true },
     })
