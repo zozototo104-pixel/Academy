@@ -56,6 +56,9 @@ jobs:
       - name: Install dependencies
         run: bun install
 
+      - name: Install Chromium for guide editor tests
+        run: bunx playwright install --with-deps --only-shell chromium
+
       - name: Run quality checks
         run: bun run quality
 
