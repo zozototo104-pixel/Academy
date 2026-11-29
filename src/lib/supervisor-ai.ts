@@ -1070,6 +1070,7 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
       }).catch(() => []) || [],
     ])
 
+    const enrollments = (enrollmentRows || []).filter((e: any) => !enrollmentArchiveMode(e))
     const enrolledProgramIds = Array.isArray(enrollments)
       ? enrollments.map((enr: any) => enr?.programId || enr?.program?.id).filter(Boolean)
       : []
