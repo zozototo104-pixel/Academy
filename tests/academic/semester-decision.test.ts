@@ -148,6 +148,8 @@ describe('loadSemesterPeriod — نافذة الفصل من تقسيم المد�
     const open = await loadSemesterPeriod(client, { ...base, now: OPEN_NOW })
     expect(open.ended).toBe(false)
     expect(open.endAt?.toISOString()).toBe('2026-02-15T00:00:00.000Z')
+    expect((await loadSemesterPeriod(client, { ...base, now: open.endAt! })).ended).toBe(true)
+    expect((await loadSemesterPeriod(client, { ...base, now: new Date(open.endAt!.getTime() - 1) })).ended).toBe(false)
     const ended = await loadSemesterPeriod(client, { ...base, now: ENDED_NOW })
     expect(ended.ended).toBe(true)
   })
