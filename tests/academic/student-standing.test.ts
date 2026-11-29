@@ -153,3 +153,32 @@ describe('student standing brief', () => {
     expect(standing.assignments.total).toBe(0)
   })
 })
+
+describe('effective renewal standing', () => {
+  test('a scoped grant updates unit and assignment windows without changing official results or other semesters', async () => {
+    const grantEnd = new Date('2026-09-26T12:00:00Z')
+    const now = new Date('2026-09-20T12:00:00Z')
+    let sealed = false
+    const client = {
+      ...fakeClient({}),
+      programExtensionRequest: {
+        findFirst: async ({ where }: any) => where.enrollmentId === 'enr-1' && where.status === 'APPROVED' && where.OR.some((s: any) => s.semester === 1) ? { validUntil: grantEnd } : null,
+      },
+      semesterResultApproval: { findUnique: async () => sealed ? { id: 'official' } : null },
+    }
+    const args = { enrollmentId: 'enr-1', userId: 'u-stalled', programId: 'p1', enrollment: { createdAt: CREATED, status: 'ACTIVE', extensionDays: 0 }, program: PROGRAM, semester: 1, now }
+    const opened = await getSemesterStanding(client, args)
+    expect(opened.semesterPeriod).toEqual({ endAt: grantEnd.toISOString(), ended: false })
+    expect(opened.units.rows.every(r => r.windowEndAt === grantEnd.toISOString() && r.windowEnded === false)).toBe(true)
+    expect(opened.assignments.rows[0].dueAt).toBe(grantEnd.toISOString())
+    expect(opened.units.rows[0].bestScore).toBe(80)
+    const other = await getSemesterStanding(client, { ...args, enrollmentId: 'enr-2' })
+    expect(other.semesterPeriod.ended).toBe(true)
+    const nextSemester = await getSemesterStanding(client, { ...args, semester: 2 })
+    expect(nextSemester.semesterPeriod.endAt).not.toBe(grantEnd.toISOString())
+    sealed = true
+    const closed = await getSemesterStanding(client, args)
+    expect(closed.semesterPeriod.ended).toBe(true)
+    expect(closed.units.rows[0].bestScore).toBe(80)
+  })
+})
