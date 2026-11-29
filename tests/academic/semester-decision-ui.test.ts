@@ -80,6 +80,14 @@ describe('حارس واجهة الوحدات عبر الفصول', () => {
     expect(dashboard).toContain('const reason = u.progression?.reasons?.[0]')
     expect(dashboard).not.toContain('if (!progression || progression.open) return null')
   })
+
+  test('فتح الوحدة من الجدول المنشور يمر بحارس الفصل أيضًا', () => {
+    const scheduleHandler = dashboard.split('const openStudyScheduleItem =')[1]?.split('const aiSupervisorAccess =')[0] || ''
+    expect(scheduleHandler).toContain('active?.units.find((candidate) => candidate.id === item.unitId)')
+    expect(scheduleHandler).toContain('if (unit) return openUnitGuarded(unit)')
+    expect(scheduleHandler).toContain('هذه الوحدة غير متاحة في البرنامج الحالي')
+    expect(scheduleHandler).not.toContain('return openUnit(item.unitId)')
+  })
 })
 
 const adminExtras = readFileSync(join(root, 'src/components/aact/AdminExtras.tsx'), 'utf8')
