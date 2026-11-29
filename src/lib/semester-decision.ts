@@ -228,6 +228,7 @@ export async function materializeDeadlineRaises(
           })
           if (fresh?.status !== 'ACTIVE' || !fresh.program) return false
           const period = await loadSemesterPeriod(tx, {
+            enrollmentId: enrollment.id,
             programId: fresh.programId,
             enrollmentCreatedAt: fresh.createdAt,
             extensionDays: fresh.extensionDays,
