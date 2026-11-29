@@ -503,7 +503,8 @@ export function DashboardView() {
   // السيرفر (القائمة ترجع 404 عند الإطفاء أو غياب برنامج مفعّل).
   useEffect(() => {
     let cancelled = false
-    fetch('/api/my/lectures', { cache: 'no-store' })
+    const query = active?.program.id ? '?programId=' + encodeURIComponent(active.program.id) : ''
+    fetch('/api/my/lectures' + query, { cache: 'no-store' })
       .then((res) => {
         if (!cancelled) setLecturesVisible(res.ok)
       })
@@ -511,7 +512,7 @@ export function DashboardView() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [active?.program.id])
 
   // تبويب دليل الدراسة يظهر فقط لطالب فعّال في دبلوم إدارة الموارد البشرية
   // وعند وجود فيديو دليل مفعّل (السيرفر يرجع 404 في غير ذلك، فيبقى التبويب مخفيًا).
