@@ -2150,7 +2150,7 @@ export function DashboardView() {
           ) : null}
 
           {/* 12.2: امتحانا الفصلين من الكتب المقررة */}
-          {decisionDialog && active?.decisionActive
+          {!active?.archiveMode && decisionDialog && active?.decisionActive
             ? (() => {
                 const exam = (active.semesterExams || []).find((e: any) => e.semester === decisionDialog.semester)
                 if (!exam?.decisionBrief) return null
@@ -2168,7 +2168,7 @@ export function DashboardView() {
                 )
               })()
             : null}
-          {programSection !== 'content' && active?.semesterExams && active.semesterExams.length > 0 && curriculumReady && (
+          {!active?.archiveMode && programSection !== 'content' && active?.semesterExams && active.semesterExams.length > 0 && curriculumReady && (
             active.semesterExams.map((exam: any, idx: number) => {
               // بوابة التسلسل: الاعتماد الرسمي يكفي حتى مع رسوب الفصل السابق.
               const readiness = exam.readiness
