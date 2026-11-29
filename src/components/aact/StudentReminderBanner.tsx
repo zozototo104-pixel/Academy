@@ -53,7 +53,7 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
   const [submitting, setSubmitting] = useState(false)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const autoPlayedRef = useRef(false)
-  const readSequence = useRef(0)
+  const readTracker = useRef({ sequence: 0 })
   const previousSnapshot = useRef<string | null>(null)
   const refreshRef = useRef(onRefreshStudy)
   const archiveRef = useRef(archiveMode)
@@ -64,10 +64,11 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
   }, [onRefreshStudy, archiveMode])
 
   const load = useCallback(async () => {
-    const sequence = ++readSequence.current
+    const tracker = readTracker.current
+    const sequence = ++tracker.sequence
     try {
       const data = await api<{ reminders: ReminderItem[]; requests: ExtensionRequest[] }>('/api/student/reminders?enrollmentId=' + encodeURIComponent(enrollmentId))
-      if (sequence !== readSequence.current) return
+      if (sequence !== tracker.sequence) return
       const nextReminders = (data.reminders || []).filter(r => r.enrollmentId === enrollmentId)
       const nextRequests = (data.requests || []).filter(r => r.enrollmentId === enrollmentId)
       const selected = nextReminders[0]
@@ -86,20 +87,21 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
       setLoadError(false)
       if (changed || archiveMismatch) refreshRef.current?.()
     } catch {
-      if (sequence === readSequence.current) setLoadError(true)
+      if (sequence === tracker.sequence) setLoadError(true)
     } finally {
-      if (sequence === readSequence.current) setLoaded(true)
+      if (sequence === tracker.sequence) setLoaded(true)
     }
   }, [enrollmentId])
 
   useEffect(() => {
+    const tracker = readTracker.current
     const refresh = () => { if (document.visibilityState === 'visible') void load() }
     const initial = setTimeout(() => void load(), 0)
     window.addEventListener('focus', refresh)
     document.addEventListener('visibilitychange', refresh)
     return () => {
       clearTimeout(initial)
-      ++readSequence.current
+      ++tracker.sequence
       window.removeEventListener('focus', refresh)
       document.removeEventListener('visibilitychange', refresh)
     }
