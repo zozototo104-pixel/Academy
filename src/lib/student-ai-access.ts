@@ -1,5 +1,7 @@
 import { db } from '@/lib/db'
 
+import { enrollmentArchiveMode, studyPeriodFields } from './enrollment-status'
+
 type AdmissionForAiAccess = {
   id: string
   status: string
@@ -8,7 +10,7 @@ type AdmissionForAiAccess = {
   payments: Array<{ purpose: string; status: string }>
 }
 
-const AI_ENABLED_STATUSES = new Set(['AWAITING_TUITION', 'SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED', 'CERTIFIED'])
+const AI_ENABLED_STATUSES = new Set(['AWAITING_TUITION', 'SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED'])
 const AI_SUPERVISION_MODES = new Set(['AI', 'HYBRID'])
 
 function applicationFeePaid(app: AdmissionForAiAccess) {
@@ -24,18 +26,19 @@ function reasonForBlockedStudentAi(app?: AdmissionForAiAccess | null): string {
   return 'المشرف الذكي غير متاح حالياً لهذا الحساب.'
 }
 
-export async function getStudentAiSupervisorAccess(userId: string): Promise<{ allowed: boolean; reason: string | null; admissionId: string | null }> {
+export async function getStudentAiSupervisorAccess(userId: string, programId?: string | null): Promise<{ allowed: boolean; reason: string | null; admissionId: string | null }> {
   const academicEnrollments = await db.enrollment.findMany({
     where: {
       userId,
-      status: { in: ['ACTIVE', 'COMPLETED'] },
+      ...(programId ? { programId } : {}),
+      status: { in: ['ACTIVE', 'COMPLETED', 'CERTIFIED', 'EXPIRED'] },
       program: { is: { category: { not: 'SERVICE' } } },
     },
-    select: { id: true, status: true, program: { select: { titleAr: true } } },
+    select: { id: true, programId: true, status: true, certificateNo: true, createdAt: true, extensionDays: true, renewedUntil: true, program: { select: { titleAr: true, ...studyPeriodFields } } },
   })
-  if (academicEnrollments.some((enrollment) => enrollment.status === 'ACTIVE')) return { allowed: true, reason: null, admissionId: null }
+  if (academicEnrollments.some((enrollment) => enrollment.status === 'ACTIVE' && !enrollmentArchiveMode(enrollment))) return { allowed: true, reason: null, admissionId: null }
 
-  const completedAcademicEnrollments = academicEnrollments.filter((enrollment) => enrollment.status === 'COMPLETED')
+  const completedAcademicEnrollments = academicEnrollments.filter((enrollment) => enrollment.status === 'COMPLETED' && !enrollmentArchiveMode(enrollment))
   if (completedAcademicEnrollments.length) {
     const completedIds = completedAcademicEnrollments.map((enrollment) => enrollment.id)
     const completedProgramTitles = completedAcademicEnrollments.map((enrollment) => enrollment.program.titleAr).filter(Boolean)
@@ -51,16 +54,21 @@ export async function getStudentAiSupervisorAccess(userId: string): Promise<{ al
       select: { enrollmentId: true, program: true },
     })
     const completedWithoutCertificate = completedAcademicEnrollments.some((enrollment) => !issuedCertificates.some((certificate) => (
-      certificate.enrollmentId === enrollment.id || certificate.program === enrollment.program.titleAr
+      certificate.enrollmentId === enrollment.id || (!certificate.enrollmentId && certificate.program === enrollment.program.titleAr)
     )))
     if (completedWithoutCertificate) return { allowed: true, reason: null, admissionId: null }
-    return { allowed: false, reason: 'المشرف الذكي متاح أثناء الدراسة وحتى إصدار الشهادة، وقد أُغلقت صلاحية المشرف بعد التخرج.', admissionId: null }
   }
 
+  const archivedIds = academicEnrollments.map(e => e.programId)
+  if (programId && archivedIds.includes(programId)) {
+    return { allowed: false, reason: 'أُغلق الإشراف لهذا التسجيل بعد التخرج أو انتهاء مدة البرنامج.', admissionId: null }
+  }
   const app = await db.admissionApplication.findFirst({
     where: {
       userId,
-      status: { notIn: ['REJECTED'] },
+      ...(programId ? { programId } : {}),
+      ...(archivedIds.length ? { AND: [{ programId: { notIn: archivedIds } }] } : {}),
+      status: { notIn: ['REJECTED', 'CERTIFIED'] },
       OR: [{ programRef: { is: null } }, { programRef: { is: { category: { not: 'SERVICE' } } } }],
     },
     orderBy: { createdAt: 'desc' },
@@ -72,7 +80,7 @@ export async function getStudentAiSupervisorAccess(userId: string): Promise<{ al
       payments: { select: { purpose: true, status: true } },
     },
   })
-  if (!app) return { allowed: false, reason: reasonForBlockedStudentAi(null), admissionId: null }
+  if (!app) return { allowed: false, reason: archivedIds.length ? 'أُغلق الإشراف بعد التخرج أو انتهاء مدة البرنامج.' : reasonForBlockedStudentAi(null), admissionId: null }
   const allowed = applicationFeePaid(app)
     && AI_ENABLED_STATUSES.has(app.status)
     && !!app.supervisorAt
@@ -80,14 +88,15 @@ export async function getStudentAiSupervisorAccess(userId: string): Promise<{ al
   return { allowed, reason: allowed ? null : reasonForBlockedStudentAi(app), admissionId: app.id }
 }
 
-export async function requireStudentAiSupervisorAccess(user: { id: string; role: string }) {
+export async function requireStudentAiSupervisorAccess(user: { id: string; role: string }, programId?: string | null) {
   // الزائر ليس طالبًا ولا طاقمًا: لا يمر من بوابة المشرف الذكي أبدًا
   // (الفحص القديم كان يسمح لأي دور غير STUDENT بالمرور افتراضيًا).
   if (user.role === 'VISITOR') return { allowed: false, reason: 'حساب زائر — لا يصل إلى المشرف الذكي', admissionId: null }
   if (user.role !== 'STUDENT') return { allowed: true, reason: null, admissionId: null }
-  const access = await getStudentAiSupervisorAccess(user.id)
+  const access = await getStudentAiSupervisorAccess(user.id, programId)
   if (!access.allowed) {
     const err: any = new Error('AI_SUPERVISOR_LOCKED')
+    err.code = 'AI_SUPERVISOR_LOCKED'
     err.status = 403
     err.reason = access.reason
     throw err
