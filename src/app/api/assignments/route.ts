@@ -10,6 +10,7 @@ import { storedSemesterApproval } from '@/lib/semester-approval'
 import { validateAdmissionFileSignature } from '@/lib/file-signature'
 import { submissionWindowCheck, windowContextFor } from '@/lib/semester-lifecycle'
 import { hasApprovedReopenGrant } from '@/lib/reopen-appeals'
+import { STUDY_READ_ENROLLMENT_STATUSES, enrollmentArchiveMode } from '@/lib/enrollment-status'
 
 const MAX_FILE_SIZE = 6 * 1024 * 1024
 const ALLOWED_MIME = new Set([
@@ -79,7 +80,7 @@ export async function GET(req: NextRequest) {
     const user = await requireUser()
     const programId = req.nextUrl.searchParams.get('programId') || undefined
     const enrollments = await db.enrollment.findMany({
-      where: { userId: user.id, status: { in: ['ACTIVE', 'COMPLETED'] }, ...(programId ? { programId } : {}) },
+      where: { userId: user.id, status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] }, ...(programId ? { programId } : {}) },
       select: { id: true, programId: true, createdAt: true, extensionDays: true },
     })
     const enrollmentMap = new Map(enrollments.map((e) => [e.programId, e]))
@@ -173,6 +174,7 @@ export async function POST(req: NextRequest) {
 
     const enrollment = await db.enrollment.findFirst({ where: { userId: user.id, programId: assignment.programId, status: { in: ['ACTIVE', 'COMPLETED'] } } })
     if (!enrollment) return NextResponse.json({ error: 'هذا الواجب خاص ببرنامج غير مسجل في حسابك' }, { status: 403 })
+    if (enrollmentArchiveMode(enrollment)) return NextResponse.json({ error: 'هذا التسجيل مؤرشف ولا يقبل تسليم واجبات جديدة.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
     const units = assignment.unitId ? await db.unit.findMany({
       where: { programId: assignment.programId },
       select: { id: true, semester: true, order: true },
