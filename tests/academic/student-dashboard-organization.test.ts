@@ -169,7 +169,7 @@ describe('student dashboard visual organization', () => {
       "toast({ title: 'المشرف الذكي غير مفعل بعد'",
       "navigate('chat')",
     ])
-    required(source, '<Button type="button" variant="outline" onClick={openAiSupervisor}')
+    required(source, '<Button disabled={!!active?.archiveMode} type="button" variant="outline" onClick={openAiSupervisor}')
   })
 
   test('adds a pulse notice and sound only behind explicit user action', () => {
