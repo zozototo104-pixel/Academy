@@ -943,8 +943,8 @@ export function DashboardView() {
   }
 
   const aiSupervisorAccess = studentSummary?.aiSupervisorAccess
-  const aiSupervisorAllowed = !!aiSupervisorAccess?.allowed
-  const aiSupervisorBlockedReason = aiSupervisorAccess?.reason || 'يتاح المشرف الذكي بعد سداد رسوم التقديم وتفعيل الإشراف من الإدارة.'
+  const aiSupervisorAllowed = !active?.archiveMode && !!aiSupervisorAccess?.allowed
+  const aiSupervisorBlockedReason = active?.archiveMode ? 'أُغلق الإشراف الأكاديمي لهذا البرنامج.' : aiSupervisorAccess?.reason || 'يتاح المشرف الذكي بعد سداد رسوم التقديم وتفعيل الإشراف من الإدارة.'
   const openAiSupervisor = () => {
     if (!aiSupervisorAllowed) {
       toast({ title: 'المشرف الذكي غير مفعل بعد', description: aiSupervisorBlockedReason, variant: 'destructive' })
