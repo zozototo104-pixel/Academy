@@ -63,7 +63,7 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
     archiveRef.current = archiveMode
   }, [onRefreshStudy, archiveMode])
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (forceRefreshStudy = false) => {
     const tracker = readTracker.current
     const sequence = ++tracker.sequence
     try {
@@ -85,11 +85,14 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
       setReminders(nextReminders)
       setRequests(nextRequests)
       setLoadError(false)
-      if (changed || archiveMismatch) refreshRef.current?.()
+      if (!forceRefreshStudy && (changed || archiveMismatch)) refreshRef.current?.()
     } catch {
       if (sequence === tracker.sequence) setLoadError(true)
     } finally {
-      if (sequence === tracker.sequence) setLoaded(true)
+      if (sequence === tracker.sequence) {
+        setLoaded(true)
+        if (forceRefreshStudy) refreshRef.current?.()
+      }
     }
   }, [enrollmentId])
 
@@ -212,7 +215,7 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
         </span>}
         <div className="min-w-0 flex-1">
           <p className="text-sm font-black leading-6 text-red-700">{expired ? 'تجديد البرنامج' : 'تذكير دراسي'}</p>
-          <Button type="button" size="sm" variant="outline" disabled={submitting} onClick={() => onRefreshStudy ? onRefreshStudy() : void load()} className="mt-2">تحديث حالة البرنامج والالتماسات</Button>
+          <Button type="button" size="sm" variant="outline" disabled={submitting} onClick={() => void load(true)} className="mt-2">تحديث حالة البرنامج والالتماسات</Button>
           <div className="mt-2 space-y-3">
             {visible.map((r) => {
               const scopes: (number | null)[] = r.status === 'EXPIRED' ? [null] : r.renewableSemesters ?? []
