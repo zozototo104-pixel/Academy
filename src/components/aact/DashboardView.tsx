@@ -29,7 +29,7 @@ import { StudentMercyPanel } from '@/components/aact/Mercy'
 import {
   BookOpen, ClipboardCheck, ChevronLeft, Loader2, Lock,
   Award, Bot, CheckCircle2, CircleDashed, Trophy, Banknote, FileText,
-  BookMarked, Hourglass, ScrollText, MessageCircle, Bell, ListChecks, Download, ExternalLink, Video,
+  BookMarked, Hourglass, ScrollText, MessageCircle, Bell, ListChecks, Download, ExternalLink, Video, PlayCircle,
 } from 'lucide-react'
 
 const STUDENT_STATUS_LABEL: Record<string, string> = {
@@ -1012,6 +1012,15 @@ export function DashboardView() {
   ].filter((item) => item.show)
 
   const primaryStudentCards = [
+    {
+      key: 'guide',
+      title: 'شرح خطوات الدراسة واجتياز الامتحانات في المنصة',
+      text: 'شاهد الفيديو لتتعلم كيف تدرس من المنصة خطوة بخطوة',
+      icon: <PlayCircle className="h-8 w-8 text-amber-600" />,
+      action: () => selectDashboardTab('guide'),
+      show: hasProgramDashboard && guideVisible,
+      tone: 'from-amber-50 to-white border-amber-100',
+    },
     {
       key: 'book',
       title: 'المقرر والكتاب',
