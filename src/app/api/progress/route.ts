@@ -419,8 +419,16 @@ export async function POST(req: NextRequest) {
     }
 
     // تحقق صارم: الوحدة يجب أن تنتمي فعلاً لهذا البرنامج (منع تجميع وحدات برامج أخرى)
-    const unit = await db.unit.findFirst({ where: { id: unitId, programId }, select: { id: true } })
+    const unit = await db.unit.findFirst({ where: { id: unitId, programId }, select: { id: true, semester: true } })
     if (!unit) return NextResponse.json({ error: 'الوحدة لا تنتمي لهذا البرنامج' }, { status: 400 })
+    const programWindow = await db.program.findUnique({
+      where: { id: programId }, select: { ...studyPeriodFields, semestersCount: true },
+    })
+    if (!programWindow) return NextResponse.json({ error: 'البرنامج غير موجود' }, { status: 404 })
+    // Reading remains available; recording new completion requires an
+    // open semester. Unit-specific appeal rules still apply to assessments.
+    const completionWindow = await submissionWindowCheck(db, { enrollment, program: programWindow, semester: unit.semester })
+    if (!completionWindow.ok) return NextResponse.json({ error: completionWindow.message, code: completionWindow.code }, { status: 403 })
 
     const completedUnits: string[] = JSON.parse(enrollment.completedUnits || '[]')
     if (!completedUnits.includes(unitId)) completedUnits.push(unitId)
