@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
+import { notifyAdmins, audit } from '@/lib/notify'
 
 import { lockStudyEnrollment, validateRenewalScope } from '@/lib/semester-lifecycle'
 
@@ -28,18 +29,25 @@ export async function POST(req: NextRequest) {
     if (semester !== null && (!Number.isInteger(semester) || semester < 1)) {
       return NextResponse.json({ error: 'رقم الفصل غير صالح' }, { status: 400 })
     }
-    return await db.$transaction(async tx => {
+    const result = await db.$transaction(async tx => {
       const enrollment = await lockStudyEnrollment(tx, enrollmentId)
-      if (!enrollment || enrollment.userId !== user.id) return NextResponse.json({ error: 'التسجيل غير موجود' }, { status: 403 })
+      if (!enrollment || enrollment.userId !== user.id) return { ok: false as const, status: 403, error: 'التسجيل غير موجود' }
       const error = await validateRenewalScope(tx, enrollment, semester, new Date())
-      if (error) return NextResponse.json({ error }, { status: 409 })
+      if (error) return { ok: false as const, status: 409, error }
       const existing = await tx.programExtensionRequest.findFirst({ where: { enrollmentId, semester, status: 'PENDING' } })
-      if (existing) return NextResponse.json({ error: 'لديك طلب معلق لهذا النطاق' }, { status: 409 })
+      if (existing) return { ok: true as const, request: existing, created: false }
       const request = await tx.programExtensionRequest.create({
         data: { enrollmentId, userId: user.id, programId: enrollment.programId, semester, requestedDays, reason },
       })
-      return NextResponse.json({ ok: true, request })
+      return { ok: true as const, request, created: true }
     })
+    if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
+    if (result.created) {
+      const scope = semester === null ? 'البرنامج' : `الفصل ${semester}`
+      await audit(user, 'EXTENSION_REQUEST_CREATED', 'ProgramExtensionRequest', result.request.id, `طلب تجديد ${scope}`)
+      await notifyAdmins('GENERAL', 'التماس تجديد جديد', `قدّم ${user.name} طلب تجديد ${scope} لمدة ${requestedDays} يومًا. راجع قائمة طلبات التمديد.`, '/?view=admin&tab=students')
+    }
+    return NextResponse.json({ ok: true, request: result.request })
   } catch (e) {
     console.error('extension request error', e)
     return NextResponse.json({ error: 'تعذر إرسال طلب التمديد' }, { status: 500 })
