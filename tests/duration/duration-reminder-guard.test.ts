@@ -165,6 +165,7 @@ test('scoped renewal HTTP journey: submit, list, approve, reject, reopen and exp
   const approval = await decide(id, 'APPROVE', 60)
   expect(approval.status).toBe(200)
   const end = new Date((await approval.json()).validUntil)
+  if (!originalEnd) throw new Error('Timed program must have an original study deadline')
   expect(end).toEqual(originalEnd)
   expect(requests.find(r => r.id === id).grantedDays).toBe(60)
   expect((await check(a)).ok).toBe(true)
