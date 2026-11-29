@@ -421,6 +421,7 @@ export async function approveSemesterResult(input: {
         }
       } else {
         const period = await loadSemesterPeriod(tx, {
+          enrollmentId: input.enrollmentId,
           programId: enrollment.programId,
           enrollmentCreatedAt: enrollment.createdAt,
           extensionDays: enrollment.extensionDays,
