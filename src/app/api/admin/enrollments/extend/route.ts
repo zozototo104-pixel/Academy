@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { notify, audit } from '@/lib/notify'
 
-import { lockStudyEnrollment, studyDeadline, renewalEnd, validateRenewalScope } from '@/lib/semester-lifecycle'
+import { lockStudyEnrollment, studyDeadline, renewalEnd, validateRenewalScope, withdrawSupersededSemesterRaises } from '@/lib/semester-lifecycle'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -41,6 +41,7 @@ export async function POST(req: NextRequest) {
         enrollmentId, programId: fresh.programId, userId: fresh.userId, semester, reason: 'تجديد إداري مباشر',
         status: 'APPROVED', grantedDays: days, requestedDays: days, validUntil, decidedAt: now, decidedById: user.id,
       } })
+      await withdrawSupersededSemesterRaises(tx, enrollmentId, semester, now)
       if (semester === null) {
         await tx.enrollment.update({ where: { id: enrollmentId }, data: { status: 'ACTIVE', renewedUntil: validUntil } })
       }
