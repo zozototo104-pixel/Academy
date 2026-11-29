@@ -183,6 +183,8 @@ export async function hasApprovedReopenGrant(
   client: AnyClient,
   args: { enrollmentId: string; unitId?: string | null; semester: number },
 ): Promise<boolean> {
+  const renewal = await renewalDeadlineFor(client, args.enrollmentId, args.semester)
+  if (renewal && renewal > new Date()) return true
   const store = (client as AnyClient)?.reopenAppeal
   if (!store?.findMany || !args.enrollmentId) return false
   const grants = await store.findMany({
