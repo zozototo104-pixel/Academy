@@ -1,5 +1,5 @@
 import { db } from '@/lib/db'
-import { STUDY_READ_ENROLLMENT_STATUSES } from '@/lib/enrollment-status'
+import { enrollmentArchiveMode, studyPeriodFields, STUDY_READ_ENROLLMENT_STATUSES } from '@/lib/enrollment-status'
 import { isLecturesEnabledForProgram } from './config'
 
 // Server-side access rules for student lecture endpoints. Every check runs
@@ -10,9 +10,9 @@ import { isLecturesEnabledForProgram } from './config'
 export async function getActiveLectureProgramIds(userId: string, includeArchived = false): Promise<string[]> {
   const enrollments = await db.enrollment.findMany({
     where: { userId, status: includeArchived ? { in: [...STUDY_READ_ENROLLMENT_STATUSES] } : 'ACTIVE' },
-    select: { programId: true },
+    include: { program: { select: studyPeriodFields } },
   })
-  return enrollments
+  return enrollments.filter(e => includeArchived || !enrollmentArchiveMode(e))
     .map((e: { programId: string }) => e.programId)
     .filter((id: string) => isLecturesEnabledForProgram(id))
 }
@@ -21,9 +21,9 @@ export async function canStudentAccessProgram(userId: string, programId: string,
   if (!isLecturesEnabledForProgram(programId)) return false
   const enrollment = await db.enrollment.findFirst({
     where: { userId, programId, status: includeArchived ? { in: [...STUDY_READ_ENROLLMENT_STATUSES] } : 'ACTIVE' },
-    select: { id: true },
+    include: { program: { select: studyPeriodFields } },
   })
-  return Boolean(enrollment)
+  return !!enrollment && (includeArchived || !enrollmentArchiveMode(enrollment))
 }
 
 // Shared include for session queries: only the series fields the public
