@@ -158,6 +158,15 @@ async function assessGraduationReadiness(
     admissionId: matchedAdmission?.id || null,
     client: tx,
   })
+  const pending = await tx.programExtensionRequest?.count?.({
+    where: { enrollmentId: enrollment.id, status: 'PENDING' },
+  }) ?? 0
+  if (pending) {
+    const reason = 'يوجد التماس تجديد معلّق لهذا التسجيل؛ يلزم البت فيه قبل المصادقة على التخرج أو إصدار الشهادة.'
+    return { financeError: null, eligibility: {
+      ...eligibility, ok: false, missing: [...eligibility.missing, reason], error: reason,
+    } }
+  }
   return { financeError: null, eligibility }
 }
 
@@ -202,7 +211,13 @@ export async function completeEnrollmentIfEligible(input: CompleteEnrollmentInpu
 }
 
 export async function completeEnrollmentIfEligibleInTransaction(tx: Tx, input: CompleteEnrollmentInput): Promise<CompleteEnrollmentResult> {
-  const context = await resolveCompletionContext(tx, input)
+  let context = await resolveCompletionContext(tx, input)
+  // Serialize issuance with a renewal request or its decision. The same
+  // enrollment row is locked by student submission and both admin renewal paths.
+  if (context.enrollment && typeof tx.$queryRaw === 'function') {
+    await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${context.enrollment.id} FOR UPDATE`
+    context = await resolveCompletionContext(tx, input)
+  }
   if (context.mismatch) {
     return { ok: false, completed: false, certificateIssued: false, status: 'NOT_ELIGIBLE', httpStatus: 422, code: 'REGISTRATION_MISMATCH', error: 'طلب الالتحاق لا يطابق التسجيل المرتبط بالطالب والبرنامج.' }
   }
