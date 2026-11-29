@@ -11,6 +11,7 @@ import { Loader2, Clock } from 'lucide-react'
 // ثابت، أو رفض مع ملاحظة. الاعتماد يعيد فتح البرنامج المغلق تلقائيًا.
 interface ExtensionRequestRow {
   id: string
+  semester: number | null
   requestedDays: number
   reason: string
   status: string
@@ -47,8 +48,9 @@ export default function AdminExtensionRequests() {
     return () => { cancelled = true }
   }, [])
 
-  const decide = async (requestId: string, action: 'APPROVE' | 'REJECT') => {
-    const days = Number(granted[requestId] || '')
+  const decide = async (row: ExtensionRequestRow, action: 'APPROVE' | 'REJECT') => {
+    const requestId = row.id
+    const days = Number(granted[requestId] ?? row.requestedDays)
     if (action === 'APPROVE' && (!Number.isFinite(days) || days < 1 || days > 365)) {
       toast({ title: 'اكتب عدد الأيام الممنوحة (1–365) قبل الاعتماد', variant: 'destructive' })
       return
@@ -78,7 +80,7 @@ export default function AdminExtensionRequests() {
         <div className="mt-3 space-y-3">
           {requests.map((r) => (
             <div key={r.id} className="rounded-xl border bg-white p-3">
-              <p className="text-xs font-black text-[#0f2b46]">{r.user.name} — {r.program.titleAr}</p>
+              <p className="text-xs font-black text-[#0f2b46]">{r.user.name} — {r.program.titleAr} · {r.semester === null ? 'البرنامج كاملًا' : `الفصل ${r.semester}`}</p>
               <p className="mt-1 text-xs font-bold leading-6 text-slate-600">
                 يطلب {r.requestedDays} يومًا — السبب: {r.reason}
                 {r.enrollment.status === 'EXPIRED' ? ' (البرنامج مغلق حاليًا — الاعتماد يعيد فتحه)' : ''}
@@ -90,7 +92,7 @@ export default function AdminExtensionRequests() {
                   max={365}
                   className="h-9 w-28 text-xs"
                   placeholder="أيام ممنوحة"
-                  value={granted[r.id] || String(r.requestedDays)}
+                  value={granted[r.id] ?? String(r.requestedDays)}
                   onChange={(e) => setGranted((prev) => ({ ...prev, [r.id]: e.target.value }))}
                 />
                 <Input
@@ -99,10 +101,10 @@ export default function AdminExtensionRequests() {
                   value={note[r.id] || ''}
                   onChange={(e) => setNote((prev) => ({ ...prev, [r.id]: e.target.value }))}
                 />
-                <Button type="button" size="sm" disabled={busy === r.id} onClick={() => decide(r.id, 'APPROVE')} className="h-9 bg-emerald-600 text-xs font-black hover:bg-emerald-700">
+                <Button type="button" size="sm" disabled={busy === r.id} onClick={() => decide(r, 'APPROVE')} className="h-9 bg-emerald-600 text-xs font-black hover:bg-emerald-700">
                   {busy === r.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'اعتماد'}
                 </Button>
-                <Button type="button" size="sm" variant="outline" disabled={busy === r.id} onClick={() => decide(r.id, 'REJECT')} className="h-9 text-xs font-black text-red-700">
+                <Button type="button" size="sm" variant="outline" disabled={busy === r.id} onClick={() => decide(r, 'REJECT')} className="h-9 text-xs font-black text-red-700">
                   رفض
                 </Button>
               </div>
