@@ -292,7 +292,7 @@ async function buildAcademicPreview(admission: { id: string; userId: string | nu
   const enrollment = await db.enrollment.findUnique({
     where: { userId_programId: { userId, programId } },
     select: {
-      id: true, status: true, createdAt: true, completedUnits: true, extensionDays: true,
+      id: true, status: true, createdAt: true, completedUnits: true, extensionDays: true, renewedUntil: true,
       program: { select: { titleAr: true, category: true, maxStudyDays: true } },
     },
   })
