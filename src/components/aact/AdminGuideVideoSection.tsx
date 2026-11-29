@@ -38,36 +38,50 @@ function formFromGuide(guide: StudentGuideVideo | null): GuideForm {
     : defaultForm()
 }
 
+function isSameMediaUrl(uploadUrl: string, savedUrl: string | null): boolean {
+  if (!savedUrl) return false
+  try {
+    const upload = new URL(uploadUrl)
+    const saved = new URL(savedUrl)
+    return upload.origin === saved.origin && upload.pathname === saved.pathname
+  } catch {
+    return uploadUrl === savedUrl.trim()
+  }
+}
+
 export function AdminGuideVideoSection() {
   const [form, setForm] = useState<GuideForm | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const [uploadStage, setUploadStage] = useState<'preparing' | 'uploading' | 'verifying'>('preparing')
   const uploadXhr = useRef<XMLHttpRequest | null>(null)
-  // Only new, unsaved uploads belong to this editor; never delete media
-  // already referenced by the saved guide.
+  // Lock synchronously, before React renders disabled controls or an await yields.
+  const operationInFlight = useRef(false)
+  // Only uploads never submitted for saving belong to this editor. An uncertain
+  // save response may still commit, so its media must never be cleaned here.
   const pendingMedia = useRef(new Map<string, string>())
   const previewVideo = form?.videoUrl ? guideVideoDescriptor(form.videoUrl) : null
 
-  // loading starts true (initial state) and is cleared only after the fetch
-  // resolves, so no setState runs synchronously inside an effect body.
+  // Explicit retry after a failed read. A failed read must never create an
+  // editable default form that could overwrite an existing saved guide.
   const load = async () => {
+    if (operationInFlight.current) return
+    setLoading(true)
+    setLoadError(null)
     try {
       const data = await api<{ guide: StudentGuideVideo | null }>('/api/admin/guide-video')
       setForm(formFromGuide(data.guide))
     } catch {
-      setForm(defaultForm())
+      setLoadError('تعذر تحميل إعدادات فيديو الدليل. أعد المحاولة قبل تعديلها.')
     } finally {
       setLoading(false)
     }
   }
 
-  // Same fetch as load(), but written as promise callbacks (the lectures-tab
-  // pattern): calling load() directly from the effect trips the
-  // set-state-in-effect rule, and the effect must not carry a stale
-  // exhaustive-deps suppression.
+  // Initial loading is already true; all effect state updates follow the request.
   useEffect(() => {
     let cancelled = false
     api<{ guide: StudentGuideVideo | null }>('/api/admin/guide-video')
@@ -75,7 +89,7 @@ export function AdminGuideVideoSection() {
         if (!cancelled) setForm(formFromGuide(data.guide))
       })
       .catch(() => {
-        if (!cancelled) setForm(defaultForm())
+        if (!cancelled) setLoadError('تعذر تحميل إعدادات فيديو الدليل. أعد المحاولة قبل تعديلها.')
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -85,19 +99,28 @@ export function AdminGuideVideoSection() {
     }
   }, [])
 
-  const cleanupMedia = async (url: string) => {
-    const key = pendingMedia.current.get(url)
-    if (!key) return
-    pendingMedia.current.delete(url)
-    await api(`/api/admin/announcements/media?key=${encodeURIComponent(key)}`, { method: 'DELETE' }).catch((error) => {
-      console.warn('Guide video temporary media cleanup failed:', error)
-    })
+  const cleanupAbandonedMedia = async (savedUrl: string | null) => {
+    for (const [url, key] of pendingMedia.current) {
+      if (isSameMediaUrl(url, savedUrl)) {
+        pendingMedia.current.delete(url)
+        continue
+      }
+      try {
+        await api(`/api/admin/announcements/media?key=${encodeURIComponent(key)}`, { method: 'DELETE' })
+        pendingMedia.current.delete(url)
+      } catch (error) {
+        console.warn('Guide video temporary media cleanup failed:', error)
+      }
+    }
   }
 
-  const updateForm = (patch: Partial<GuideForm>) => setForm((current) => ({ ...(current || defaultForm()), ...patch }))
+  const updateForm = (patch: Partial<GuideForm>) => {
+    if (operationInFlight.current || loading || loadError) return
+    setForm((current) => (current ? { ...current, ...patch } : current))
+  }
 
   const uploadVideo = async (file: File) => {
-    if (!form) return
+    if (!form || loading || loadError || operationInFlight.current) return
     const mimeType = String(file.type || '')
       .split(';')[0]
       .trim()
@@ -111,6 +134,7 @@ export function AdminGuideVideoSection() {
       return
     }
 
+    operationInFlight.current = true
     try {
       setUploading(true)
       setUploadProgress(null)
@@ -162,7 +186,6 @@ export function AdminGuideVideoSection() {
         }
       }
       pendingMedia.current.set(data.url, data.key)
-      if (form.videoUrl && form.videoUrl !== data.url) void cleanupMedia(form.videoUrl)
       setForm((current) => (current ? { ...current, videoUrl: data.url } : current))
       toast({ title: 'تم رفع الفيديو' })
     } catch (e: any) {
@@ -173,24 +196,37 @@ export function AdminGuideVideoSection() {
       setUploadProgress(null)
       setUploadStage('preparing')
       setUploading(false)
+      operationInFlight.current = false
     }
   }
 
   const save = async () => {
-    if (!form) return
+    if (!form || loading || loadError || operationInFlight.current) return
+    operationInFlight.current = true
+    const snapshot = { ...form }
+    // Even if the response is lost, this PUT can still persist its video.
+    // Query strings and playback fragments do not change the uploaded file.
+    for (const url of pendingMedia.current.keys()) {
+      if (isSameMediaUrl(url, snapshot.videoUrl)) pendingMedia.current.delete(url)
+    }
     try {
       setSaving(true)
-      await api('/api/admin/guide-video', {
+      const data = await api<{ guide: StudentGuideVideo }>('/api/admin/guide-video', {
         method: 'PUT',
-        body: JSON.stringify({ introText: form.introText, videoUrl: form.videoUrl || null, active: form.active }),
+        body: JSON.stringify({ introText: snapshot.introText, videoUrl: snapshot.videoUrl || null, active: snapshot.active }),
       })
-      toast({ title: 'تم حفظ فيديو دليل الطالب', description: 'سيظهر التبويب لطلاب دبلوم إدارة الموارد البشرية المسجلين ويدرسون.' })
-      pendingMedia.current.clear() // Saved media must never be cleaned as abandoned.
-      await load()
+      setForm(formFromGuide(data.guide))
+      toast({
+        title: 'تم حفظ فيديو دليل الطالب',
+        description: data.guide.active ? 'سيظهر التبويب لطلاب دبلوم إدارة الموارد البشرية المسجلين ويدرسون.' : 'الدليل غير مفعّل ولن يظهر للطلاب.',
+      })
+      // Defer deletion until the saved snapshot is known, while edits stay locked.
+      await cleanupAbandonedMedia(data.guide.videoUrl)
     } catch (e: any) {
       toast({ title: 'تعذر حفظ فيديو دليل الطالب', description: e.message, variant: 'destructive' })
     } finally {
       setSaving(false)
+      operationInFlight.current = false
     }
   }
 
@@ -207,9 +243,16 @@ export function AdminGuideVideoSection() {
           </p>
         </div>
 
-        {loading || !form ? (
+        {loading ? (
           <div className="flex h-24 items-center justify-center gap-2 text-sm font-black text-[#0f2b46]">
             <Loader2 className="h-5 w-5 animate-spin text-[#c9a227]" /> جاري تحميل فيديو الدليل...
+          </div>
+        ) : loadError || !form ? (
+          <div role="alert" className="space-y-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-800">
+            <p>{loadError || 'تعذر تحميل إعدادات فيديو الدليل.'}</p>
+            <Button type="button" variant="outline" onClick={() => void load()} className="font-bold">
+              إعادة المحاولة
+            </Button>
           </div>
         ) : (
           <>
@@ -218,6 +261,7 @@ export function AdminGuideVideoSection() {
               <Textarea
                 value={form.introText}
                 maxLength={5000}
+                disabled={saving || uploading}
                 onChange={(e) => updateForm({ introText: e.currentTarget.value })}
                 className="min-h-[150px] bg-white font-bold"
               />
@@ -233,7 +277,7 @@ export function AdminGuideVideoSection() {
                       type="file"
                       accept="video/mp4,video/webm,video/quicktime"
                       className="hidden"
-                      disabled={uploading}
+                      disabled={saving || uploading}
                       onChange={(e) => {
                         const file = e.currentTarget.files?.[0]
                         e.currentTarget.value = ''
@@ -282,10 +326,8 @@ export function AdminGuideVideoSection() {
                 )}
                 <Input
                   value={form.videoUrl}
-                  onChange={(e) => {
-                    if (form.videoUrl !== e.currentTarget.value) void cleanupMedia(form.videoUrl)
-                    updateForm({ videoUrl: e.currentTarget.value })
-                  }}
+                  disabled={saving || uploading}
+                  onChange={(e) => updateForm({ videoUrl: e.currentTarget.value })}
                   placeholder="أو الصق رابط فيديو (يوتيوب أو ملف mp4 مباشر)"
                   className="bg-white font-bold"
                   dir="ltr"
@@ -293,17 +335,16 @@ export function AdminGuideVideoSection() {
                 {form.videoUrl && (
                   <div className="relative overflow-hidden rounded-lg border border-[#0f2b46]/10">
                     {previewVideo ? (
-                      <LecturePlayer descriptor={previewVideo} title="معاينة فيديو دليل الطالب" />
+                      <LecturePlayer key={form.videoUrl} descriptor={previewVideo} title="معاينة فيديو دليل الطالب" />
                     ) : (
                       <p className="p-4 text-xs font-bold text-red-700">رابط الفيديو غير مدعوم للمعاينة.</p>
                     )}
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => {
-                        void cleanupMedia(form.videoUrl)
-                        updateForm({ videoUrl: '' })
-                      }}
+                      disabled={saving || uploading}
+                      aria-label="إزالة فيديو الدليل"
+                      onClick={() => updateForm({ videoUrl: '' })}
                       className="absolute left-2 top-2 h-7 w-7 p-0 text-xs font-bold"
                     >
                       <X className="h-4 w-4" />
@@ -314,7 +355,7 @@ export function AdminGuideVideoSection() {
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="flex items-center gap-2 rounded-xl border border-[#0f2b46]/10 bg-white px-3 py-2 text-xs font-black text-[#0f2b46]">
-                <input type="checkbox" checked={form.active} onChange={(e) => updateForm({ active: e.currentTarget.checked })} /> فعال
+                <input type="checkbox" checked={form.active} disabled={saving || uploading} onChange={(e) => updateForm({ active: e.currentTarget.checked })} /> فعال
               </label>
               <Button onClick={save} disabled={saving || uploading} className="bg-[#b22234] font-black text-white hover:bg-[#921b2a]">
                 {saving ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="ml-2 h-4 w-4" />}
