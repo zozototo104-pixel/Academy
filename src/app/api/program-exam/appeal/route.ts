@@ -4,7 +4,7 @@ import { requireUser } from '@/lib/auth'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { isAssignedStudent } from '@/lib/supervisor-scope'
-import { submissionWindowCheck, windowContextFor } from '@/lib/semester-lifecycle'
+import { getSemesterState, windowContextFor } from '@/lib/semester-lifecycle'
 
 // ===== 12.2 الاعتراض على نتيجة الامتحان (Appeal) — يُحوَّل للمراجعة اليدوية =====
 
@@ -33,14 +33,21 @@ export async function POST(req: NextRequest) {
     if (attempt.appealStatus === 'REVIEWED') {
       return NextResponse.json({ error: 'تمت مراجعة اعتراضك مسبقاً — اطّلع على الرد' }, { status: 409 })
     }
-    // دورة حياة الفصل (المرحلة 4): الاعتراض يُقبل ما دامت فترة فصله قائمة؛
-    // بعد إغلاق الفصل يُرفض خادميًا.
+    // مراجعة الدرجة المصححة لا تتطلب نافذة تسليم مفتوحة؛
+    // تُمنع بعد ختم نتيجة الفصل أو إصدار الشهادة فقط.
     {
       const examRef: any = (attempt as any).exam
       if (examRef?.programId && examRef?.semester) {
         const ctx = await windowContextFor(db, user.id, examRef.programId)
-        const period = ctx ? await submissionWindowCheck(db, { ...ctx, semester: examRef.semester }) : null
-        if (!period?.ok) {
+        if (!ctx) return NextResponse.json({ error: 'التسجيل الدراسي غير موجود', code: 'ENROLLMENT_NOT_FOUND' }, { status: 404 })
+        if (ctx.enrollment.status === 'CERTIFIED' || (ctx.enrollment.status === 'COMPLETED' && ctx.enrollment.certificateNo)) {
+          return NextResponse.json({ error: 'أُصدرت شهادة هذا البرنامج؛ تُراجع الإدارة للحالات الاستثنائية.', code: 'PROGRAM_CERTIFIED' }, { status: 409 })
+        }
+        const state = await getSemesterState(db, ctx.enrollment.id, examRef.semester)
+        const approval = await db.semesterResultApproval?.findUnique?.({
+          where: { enrollmentId_semester: { enrollmentId: ctx.enrollment.id, semester: examRef.semester } }, select: { id: true },
+        })
+        if (state?.status === 'CLOSED' || approval) {
           return NextResponse.json({ error: 'أُغلق الفصل واعتُمدت نتيجته؛ انتهت الاعتراضات العادية لهذا الفصل.', code: 'SEMESTER_CLOSED' }, { status: 409 })
         }
       }
