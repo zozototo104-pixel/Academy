@@ -88,6 +88,7 @@ export async function GET(req: NextRequest) {
     let standing: Awaited<ReturnType<typeof getSemesterStanding>> | null = null
     try {
       standing = await getSemesterStanding(db, {
+        enrollmentId,
         userId: enrollment.userId,
         programId: enrollment.programId,
         enrollment: {
