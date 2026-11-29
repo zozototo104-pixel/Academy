@@ -114,6 +114,7 @@ interface UnitInfo {
   id: string
   order: number
   semester?: number
+  progression?: { open: boolean; reasons: string[] }
   title: string
   summary?: string
   hasExam: boolean
