@@ -188,10 +188,10 @@ export async function POST(req: NextRequest) {
     }
 
     const enrollment = await db.enrollment.findUnique({
+      include: { program: { select: studyPeriodFields } },
       where: { userId_programId: { userId: user.id, programId: exam.programId } },
     })
     if (!enrollment) return NextResponse.json({ error: 'يجب التسجيل في البرنامج أولاً' }, { status: 403 })
-    const { enrollmentArchiveMode } = await import('@/lib/enrollment-status')
     if (enrollmentArchiveMode(enrollment)) {
       return NextResponse.json({ error: 'أُغلقت الأنشطة الأكاديمية لهذا التسجيل؛ النتائج السابقة متاحة للاطلاع.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
     }
