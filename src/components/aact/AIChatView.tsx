@@ -119,7 +119,7 @@ interface ThesisReview {
 }
 
 export function AIChatView() {
-  const { user, navigate, activeUnitId } = useAppStore()
+  const { user, navigate, activeProgramId, activeUnitId } = useAppStore()
   const { toast } = useToast()
   const { confirmAction, dialog: actionDialog } = useAdminActionDialog()
   const [messages, setMessages] = useState<Msg[]>([])
