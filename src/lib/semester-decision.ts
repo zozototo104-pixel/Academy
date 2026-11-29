@@ -1,3 +1,4 @@
+import { renewalDeadlineFor } from './semester-lifecycle'
 import { audit } from '@/lib/notify'
 import { getSemesterWindows } from '@/lib/semester-lifecycle'
 import { enqueueOutbox } from '@/lib/outbox'
