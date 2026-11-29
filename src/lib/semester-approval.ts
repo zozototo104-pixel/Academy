@@ -194,6 +194,20 @@ export async function collectSemesterApprovalBlockers(
       blockers.push({ code: 'REOPEN_APPEALS_PENDING', count: 1 })
     }
   }
+  // Pending renewal can still allow new academic work. Scope by this
+  // student's program and semester, never by the student alone.
+  const renewalStore = client.programExtensionRequest
+  if (renewalStore?.count) {
+    try {
+      const pending = await renewalStore.count({
+        where: { userId: args.userId, programId: args.programId, status: 'PENDING', OR: [{ semester: args.semester }, { semester: null }] },
+      })
+      if (pending) blockers.push({ code: 'RENEWAL_REQUESTS_PENDING', count: pending })
+    } catch {
+      // Failed reads cannot authorize an irreversible academic decision.
+      blockers.push({ code: 'RENEWAL_REQUESTS_PENDING', count: 1 })
+    }
+  }
   return blockers
 }
 
@@ -366,6 +380,10 @@ export async function approveSemesterResult(input: {
     return { ok: false, code: 'INVALID_SEMESTER_APPROVAL_INPUT' }
   }
   const outcome = (await db.$transaction(async (tx: AnyClient) => {
+    // Same lock order as renewal decisions: enrollment first, then semester.
+    if (typeof tx.$queryRaw === 'function') {
+      await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${input.enrollmentId} FOR UPDATE`
+    }
     const enrollment = await tx.enrollment.findUnique({
       where: { id: input.enrollmentId },
       select: {
