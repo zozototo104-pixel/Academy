@@ -1493,6 +1493,19 @@ export function DashboardView() {
             <div className="flex h-48 items-center justify-center rounded-2xl bg-slate-50">
               <Loader2 className="h-8 w-8 animate-spin text-[#c9a227]" />
             </div>
+          ) : active?.archiveMode ? (
+            <Card><CardContent className="space-y-4 p-5">
+              <h2 className="text-lg font-black">{active.program.titleAr} · {active.archiveMode === 'GRADUATED' ? 'خريج' : 'منتهي المدة'}</h2>
+              <p>{currentStudentAction?.text}</p>
+              {(active.program.books || []).map(book => <Button key={book.id} variant="outline" onClick={() => openBookResource(book)}>{book.title}</Button>)}
+              {displayStudyGuides.filter(g => g.programId === active.program.id).map(g => <details key={g.id}><summary>{g.title}</summary><p>{g.overview}</p>{g.sections.map((s, i) => <p key={i}><b>{s.title}</b> {s.summary}</p>)}</details>)}
+              {active.units.map(u => <div key={u.id}><Button variant="ghost" onClick={() => openUnitGuarded(u)}>{u.title}</Button>{u.bestScore != null && <span>نتيجة الاختبار {u.bestScore}%</span>}</div>)}
+              {active.semesterExams?.filter(e => e.bestScore != null).map(e => <p key={e.id}>{e.title} · {e.bestScore}%</p>)}
+              {assignments.filter(a => a.programId === active.program.id && a.submission).map(a => <p key={a.id}>{a.title} · {a.submission?.score ?? 'تم التسليم'} {a.submission?.feedback}</p>)}
+              {active.finalScore != null && <p>النتيجة النهائية {active.finalScore}%</p>}
+              <Button variant="outline" onClick={() => selectDashboardTab('transcript')}>السجل الأكاديمي</Button>
+              {active.archiveMode === 'GRADUATED' && <Button onClick={() => selectDashboardTab('certs')}>شهاداتي</Button>}
+            </CardContent></Card>
           ) : active ? (
             <Card className="border-[#0f2b46]/10">
               <CardContent className="p-5 sm:p-6">
