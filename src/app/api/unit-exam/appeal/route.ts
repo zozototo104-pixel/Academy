@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { notify, notifyAdmins } from '@/lib/notify'
 import { assignedSupervisorForStudent, studentHasHumanSupervisor } from '@/lib/supervisor-scope'
-import { submissionWindowCheck, windowContextFor } from '@/lib/semester-lifecycle'
+import { getSemesterState, windowContextFor } from '@/lib/semester-lifecycle'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -40,15 +40,21 @@ export async function POST(req: NextRequest) {
     if (attempt.appealStatus === 'REVIEWED') {
       return NextResponse.json({ error: 'تمت مراجعة التماسك مسبقًا — اطّلع على الرد' }, { status: 409 })
     }
-    // دورة حياة الفصل (المرحلة 4): التماس الوحدة يُقبل ما دامت فترة فصلها
-    // قائمة؛ بعد إغلاق الفصل تُرفض الالتماسات العادية خادميًا (تبقى قناة
-    // المراجعة الأكاديمية الاستثنائية للإدارة).
+    // مراجعة الدرجة المصححة لا تتطلب نافذة تسليم مفتوحة؛
+    // تُمنع بعد ختم نتيجة الفصل أو إصدار الشهادة فقط.
     {
       const unitRef = attempt.exam?.unit
       if (unitRef?.programId && unitRef?.semester) {
         const ctx = await windowContextFor(db, user.id, unitRef.programId)
-        const period = ctx ? await submissionWindowCheck(db, { ...ctx, semester: unitRef.semester }) : null
-        if (!period?.ok) {
+        if (!ctx) return NextResponse.json({ error: 'التسجيل الدراسي غير موجود', code: 'ENROLLMENT_NOT_FOUND' }, { status: 404 })
+        if (ctx.enrollment.status === 'CERTIFIED' || (ctx.enrollment.status === 'COMPLETED' && ctx.enrollment.certificateNo)) {
+          return NextResponse.json({ error: 'أُصدرت شهادة هذا البرنامج؛ تُراجع الإدارة للحالات الاستثنائية.', code: 'PROGRAM_CERTIFIED' }, { status: 409 })
+        }
+        const state = await getSemesterState(db, ctx.enrollment.id, unitRef.semester)
+        const approval = await db.semesterResultApproval?.findUnique?.({
+          where: { enrollmentId_semester: { enrollmentId: ctx.enrollment.id, semester: unitRef.semester } }, select: { id: true },
+        })
+        if (state?.status === 'CLOSED' || approval) {
           return NextResponse.json({ error: 'أُغلق الفصل واعتُمدت نتيجته؛ انتهت الالتماسات العادية لهذا الفصل.', code: 'SEMESTER_CLOSED' }, { status: 409 })
         }
       }
