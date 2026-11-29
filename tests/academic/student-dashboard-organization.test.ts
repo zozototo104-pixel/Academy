@@ -192,7 +192,7 @@ describe('student dashboard visual organization', () => {
       "api<{ memory: AcademicMemorySnapshot | null }>('/api/my/academic-memory')",
       "api<StudentDashboardSummary>('/api/my/dashboard-summary')",
       "api<{ deliverables: ServiceDeliverableRow[] }>('/api/service-deliverables')",
-      "fetch('/api/my/lectures', { cache: 'no-store' })",
+      "fetch('/api/my/lectures' + query, { cache: 'no-store' })",
       "fetch('/api/my/guide-video', { cache: 'no-store' })",
     ]) required(source, apiCall)
   })
