@@ -32,6 +32,12 @@ function defaultForm(): GuideForm {
   return { introText: DEFAULT_STUDENT_GUIDE_VIDEO_INTRO, videoUrl: '', active: false }
 }
 
+function formFromGuide(guide: StudentGuideVideo | null): GuideForm {
+  return guide
+    ? { introText: guide.introText || DEFAULT_STUDENT_GUIDE_VIDEO_INTRO, videoUrl: guide.videoUrl || '', active: guide.active }
+    : defaultForm()
+}
+
 export function AdminGuideVideoSection() {
   const [form, setForm] = useState<GuideForm | null>(null)
   const [loading, setLoading] = useState(true)
@@ -45,16 +51,12 @@ export function AdminGuideVideoSection() {
   const pendingMedia = useRef(new Map<string, string>())
   const previewVideo = form?.videoUrl ? guideVideoDescriptor(form.videoUrl) : null
 
+  // loading starts true (initial state) and is cleared only after the fetch
+  // resolves, so no setState runs synchronously inside an effect body.
   const load = async () => {
     try {
-      setLoading(true)
       const data = await api<{ guide: StudentGuideVideo | null }>('/api/admin/guide-video')
-      const guide = data.guide
-      setForm(
-        guide
-          ? { introText: guide.introText || DEFAULT_STUDENT_GUIDE_VIDEO_INTRO, videoUrl: guide.videoUrl || '', active: guide.active }
-          : defaultForm(),
-      )
+      setForm(formFromGuide(data.guide))
     } catch {
       setForm(defaultForm())
     } finally {
@@ -62,9 +64,25 @@ export function AdminGuideVideoSection() {
     }
   }
 
+  // Same fetch as load(), but written as promise callbacks (the lectures-tab
+  // pattern): calling load() directly from the effect trips the
+  // set-state-in-effect rule, and the effect must not carry a stale
+  // exhaustive-deps suppression.
   useEffect(() => {
-    void load()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    let cancelled = false
+    api<{ guide: StudentGuideVideo | null }>('/api/admin/guide-video')
+      .then((data) => {
+        if (!cancelled) setForm(formFromGuide(data.guide))
+      })
+      .catch(() => {
+        if (!cancelled) setForm(defaultForm())
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   const cleanupMedia = async (url: string) => {
