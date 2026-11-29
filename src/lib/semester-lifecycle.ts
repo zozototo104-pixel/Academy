@@ -301,6 +301,20 @@ export async function withdrawSupersededSemesterRaises(tx: Client, enrollmentId:
   })
 }
 
+// A whole-program renewal covers every unsealed semester in this enrollment.
+// Supersede only outstanding narrower requests in the same transaction;
+// retain their original reason and requested days, never mark them rejected.
+export async function supersedePendingSemesterRenewals(tx: Client, enrollmentId: string, actorId: string, now: Date) {
+  const result = await tx.programExtensionRequest.updateMany({
+    where: { enrollmentId, status: 'PENDING', semester: { not: null } },
+    data: {
+      status: 'SUPERSEDED', decidedById: actorId, decidedAt: now,
+      adminNote: 'استُبدل الالتماس بتجديد البرنامج كاملًا المعتمد من الإدارة.',
+    },
+  })
+  return result.count
+}
+
 export function renewalEnd(now: Date, days: number, semester: number | null, programEnd: Date | null) {
   const requested = addDays(now, days)
   return semester !== null && programEnd && programEnd < requested ? programEnd : requested
