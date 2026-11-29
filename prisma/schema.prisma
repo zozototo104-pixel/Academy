@@ -739,6 +739,7 @@ model Enrollment {
   status         String    @default("ACTIVE") // ACTIVE | COMPLETED
   completedUnits String    @default("[]") // JSON array of unit ids
   examReadiness  String    @default("[]") // JSON array of semester numbers the student explicitly marked ready for
+  renewedUntil   DateTime? // exact end of an approved program reopening
   extensionDays  Int       @default(0) // مجموع أيام التمديد الممنوحة من الأدمن (تُضاف للمدة القصوى)
   lastReminderAt DateTime? // آخر يوم أُرسل فيه تذكير يومي لهذا التسجيل (منع التكرار بنفس اليوم)
   followUpCount  Int       @default(0) // عدد رسائل متابعة الغياب المرسلة منذ آخر نشاط (خدمة المتابعة)
