@@ -44,6 +44,21 @@ describe('student dashboard visual organization', () => {
     expect(errors).toEqual([])
   })
 
+  test('certificate promise requires completed status even when a renewed ACTIVE enrollment retains its score', () => {
+    const tree = ts.createSourceFile(sourcePath, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+    const conditions: string[] = []
+    function visit(node: ts.Node) {
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && node.right.getText(tree).includes('رقم الشهادة سيصدر تلقائياً') && ts.isParenthesizedExpression(node.right)) conditions.push(node.left.getText(tree))
+      ts.forEachChild(node, visit)
+    }
+    visit(tree)
+    expect(conditions).toEqual(["active.status === 'COMPLETED' && active.finalScore != null"])
+    const evaluate = new Function('active', 'return ' + conditions[0])
+    expect(evaluate({ status: 'ACTIVE', finalScore: 73 })).toBe(false)
+    expect(evaluate({ status: 'COMPLETED', finalScore: 73 })).toBe(true)
+    expect(evaluate({ status: 'COMPLETED', finalScore: null })).toBe(false)
+  })
+
   test('keeps every original dashboard tab content mounted', () => {
     for (const tab of ['programs', 'supervision', 'lectures', 'guide', 'payments', 'deliverables', 'notifications', 'thesis', 'transcript', 'certs']) {
       required(source, `<TabsContent value="${tab}"`)
