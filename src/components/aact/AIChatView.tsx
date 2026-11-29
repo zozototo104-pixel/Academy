@@ -362,7 +362,7 @@ export function AIChatView() {
             'Content-Type': 'application/json',
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
-          body: JSON.stringify({ message: text, mode: 'TEXT', context: unitCtx, stream: true }),
+          body: JSON.stringify({ programId: useAppStore.getState().activeProgramId, message: text, mode: 'TEXT', context: unitCtx, stream: true }),
         })
         if (!res.ok || !res.body) {
           const data = await res.json().catch(() => ({}))
