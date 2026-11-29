@@ -3138,9 +3138,9 @@ export function AdminCertificatesTab() {
         ) : certs.length === 0 ? (
           <Card className="border-[#0f2b46]/10"><CardContent className="p-10 text-center text-sm text-slate-400">لا توجد شهادات مطابقة للبحث الحالي.</CardContent></Card>
         ) : (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {pagedCerts.map((c) => (
-              <Card key={c.serial} className={`w-full min-w-0 overflow-hidden bg-white ${c.valid === false ? 'border-red-200' : 'border-[#c9a227]/30'}`}>
+              <Card key={c.serial} className={`w-full min-w-0 overflow-hidden bg-white ${expandedCertificateId === c.serial ? 'sm:col-span-2 lg:col-span-3' : ''} ${c.valid === false ? 'border-red-200' : 'border-[#c9a227]/30'}`}>
                 <button type="button" aria-expanded={expandedCertificateId === c.serial} onClick={() => setExpandedCertificateId((previous) => previous === c.serial ? null : c.serial)} className="flex w-full min-w-0 flex-wrap items-center justify-between gap-2 p-3 text-right">
                   <span className="min-w-0 flex-1">
                     <span className="block break-words text-sm font-black text-[#0f2b46]">{c.holderName}</span>

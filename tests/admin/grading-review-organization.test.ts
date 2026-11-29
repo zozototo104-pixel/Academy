@@ -137,6 +137,10 @@ describe('تنظيم معاملات الشهادات والالتماسات عل
     expect(certificatesUi).toContain('expandedCertificateId === c.serial')
     expect(certificatesUi).toContain('expandedCandidateId === c.id')
   })
+  test('بطاقات الشهادات لا تتمدد: المقفلة بارتفاع محتواها والمفتوحة بعرض الصف كامل', () => {
+    expect(certificatesUi).toContain('grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-3')
+    expect(certificatesUi).toContain("expandedCertificateId === c.serial ? 'sm:col-span-2 lg:col-span-3' : ''")
+  })
   test('البحث في الطلاب يدعم الاسم الرسمي وفصل العرض عن اسم الحساب', () => {
     expect(studentsApi).toContain("nameWords.map((word)")
     expect(studentsApi).toContain('officialName: latestAdmission?.fullName')
