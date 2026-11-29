@@ -128,6 +128,8 @@ interface UnitInfo {
 }
 
 interface ProgressData {
+  enrollmentId: string
+  archiveMode: 'GRADUATED' | 'EXPIRED' | null
   program: {
     id: string
     slug: string
