@@ -96,3 +96,13 @@ describe('admin-approved timed renewals', () => {
     expect((await submissionWindowCheck(withGrant(), { ...base, enrollment, semester: 1, now })).ok).toBe(false)
   })
 })
+
+describe('sealed results and deadline boundary', () => {
+  test('a stored result blocks ordinary academic submissions even without a CLOSED lifecycle row', async () => {
+    const client = { ...makeClient(), semesterResultApproval: { findUnique: async () => ({ id: 'official' }) } }
+    expect(await submissionWindowCheck(client, { ...base, semester: 1, now: new Date('2026-01-10T00:00:00Z') })).toMatchObject({ ok: false, code: 'SEMESTER_CLOSED' })
+  })
+  test('the instant a semester ends is closed for new submissions', async () => {
+    expect(await submissionWindowCheck(makeClient(), { ...base, semester: 1, now: new Date('2026-02-15T00:00:00Z') })).toMatchObject({ ok: false, code: 'SEMESTER_WINDOW_ENDED' })
+  })
+})
