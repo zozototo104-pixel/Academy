@@ -554,6 +554,7 @@ export function AIChatView() {
     setVoiceState('IDLE')
     setMicLevel(0)
     const agent = new VoiceAgent({
+      programId: useAppStore.getState().activeProgramId ?? undefined,
       onSessionCreated: (sessionId) => pendingUsageSessions.current.set(sessionId, Date.now()),
       onState: (s) => setVoiceState(s),
       onLevel: (lvl) => setMicLevel((prev) => prev * 0.5 + lvl * 0.5),
