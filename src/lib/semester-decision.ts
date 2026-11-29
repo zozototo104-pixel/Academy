@@ -344,18 +344,20 @@ export async function getSemesterDecision(
  * on the real database: an advisory transaction lock keyed by the
  * pair. The approval guard takes the same lock inside its own
  * transaction, so approve/withdraw/record can never interleave.
- * A client without $queryRaw (test doubles) simply skips the lock —
+ * A client without $executeRaw (test doubles) simply skips the lock —
  * the status-conditioned updates still guard those paths. A lock
  * FAILURE on a capable client throws: a silently unlocked transition
- * is worse than a failed one. */
+ * is worse than a failed one. pg_advisory_xact_lock returns void, so
+ * the lock is executed, never read: Prisma cannot deserialize a void
+ * column via $queryRaw (P2010). */
 export async function lockSemesterDecision(
   client: AnyClient,
   enrollmentId: string,
   semester: number,
 ): Promise<void> {
-  if (!client?.$queryRaw) return
+  if (!client?.$executeRaw) return
   const key = `semester-decision:${enrollmentId}:${semester}`
-  await client.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`
+  await client.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`
 }
 
 /** Runs a decision transition under the pair lock when the client is
