@@ -612,34 +612,37 @@ export function DashboardView() {
     return () => { cancelled = true }
   }, [loadList])
 
-  const open = async (programId: string) => {
+  const open = async (programId: string, refreshStudy = false) => {
     const sequence = ++openSequence.current
-    setLoadingActive(true)
+    if (!refreshStudy) setLoadingActive(true)
     try {
       const d = await api<ProgressData>(`/api/progress?programId=${programId}`)
       if (sequence !== openSequence.current) return
       useAppStore.setState({ activeProgramId: programId })
       setActive(d)
-      setAssignments([])
-      setStudyGuides([])
-      setStudyScheduleItems([])
-      const returningToSchedule = useAppStore.getState().activeProgramId === programId
-        && new URLSearchParams(window.location.search).get('section') === 'schedule'
-      setProgramSection(returningToSchedule ? 'schedule' : 'academic')
+      setEnrollments(prev => prev.map(e => e.id === d.enrollmentId ? { ...e, status: d.status } : e))
+      if (!refreshStudy) {
+        setAssignments([])
+        setStudyGuides([])
+        setStudyScheduleItems([])
+        const returningToSchedule = new URLSearchParams(window.location.search).get('section') === 'schedule'
+        setProgramSection(returningToSchedule ? 'schedule' : 'academic')
+      }
       Promise.all([
-        api<{ assignments: StudentAssignment[] }>(`/api/assignments?programId=${programId}`).catch(() => ({ assignments: [] as StudentAssignment[] })),
-        api<{ guides: StudentStudyGuide[] }>(`/api/study-guides?programId=${programId}`).catch(() => ({ guides: [] as StudentStudyGuide[] })),
-        api<{ items: StudentStudyScheduleItem[] }>(`/api/study-schedule?programId=${programId}`).catch(() => ({ items: [] as StudentStudyScheduleItem[] })),
+        api<{ assignments: StudentAssignment[] }>(`/api/assignments?programId=${programId}`).catch(() => null),
+        api<{ guides: StudentStudyGuide[] }>(`/api/study-guides?programId=${programId}`).catch(() => null),
+        api<{ items: StudentStudyScheduleItem[] }>(`/api/study-schedule?programId=${programId}`).catch(() => null),
       ])
         .then(([a, g, schedule]) => {
           if (sequence !== openSequence.current) return
-          setAssignments(a.assignments || [])
-          setStudyGuides(g.guides || [])
-          setStudyScheduleItems(schedule.items || [])
+          if (a) setAssignments(a.assignments || [])
+          if (g) setStudyGuides(g.guides || [])
+          if (schedule) setStudyScheduleItems(schedule.items || [])
+          if (refreshStudy && (!a || !g || !schedule)) toast({ title: 'تعذر تحديث بعض بيانات الدراسة', description: 'حالة التسجيل محدّثة. أعد تحديث البرنامج لتحميل البيانات المتبقية.', variant: 'destructive' })
         })
         .catch(() => null)
     } catch (e: any) {
-      toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
+      if (sequence === openSequence.current) toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
     } finally {
       if (sequence === openSequence.current) setLoadingActive(false)
     }
