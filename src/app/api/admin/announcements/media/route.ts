@@ -3,6 +3,7 @@ import { getCurrentUser } from '@/lib/auth'
 import { validateAnnouncementMediaSignature } from '@/lib/file-signature'
 import { audit } from '@/lib/notify'
 import { canManageSiteAnnouncements, readSiteAnnouncements } from '@/lib/site-announcements'
+import { readStudentGuideVideo } from '@/lib/student-guide-video'
 import { createAnnouncementMediaStorageKey, createSignedStorageUrlForKey, deleteStoredFile, getStorageDownloadPathForKey, inspectUploadedAnnouncementMedia, storageErrorMessage, storeFileBuffer } from '@/lib/storage'
 
 // وسائط الإعلانات في حاوية R2 الخاصة نفسها: لا نجعل الحاوية عامة.
@@ -135,7 +136,8 @@ export async function POST(req: NextRequest) {
   }
 }
 
-// Remove only uploads abandoned by the editor. Published announcements are
+// Remove only uploads abandoned by the editor. Published announcements —
+// and the saved student guide video, which shares this upload flow — are
 // protected even when an administrator accidentally requests their media key.
 export async function DELETE(req: NextRequest) {
   try {
@@ -147,8 +149,12 @@ export async function DELETE(req: NextRequest) {
     }
     const mediaPath = getStorageDownloadPathForKey(key)
     const saved = await readSiteAnnouncements()
-    if (saved.some((item) => item.videoUrl?.includes(mediaPath) || item.imageUrls?.some((url) => url.includes(mediaPath)))) {
-      return NextResponse.json({ error: 'ملف مستخدم في إعلان محفوظ ولا يمكن حذفه' }, { status: 409 })
+    const guide = await readStudentGuideVideo()
+    if (
+      saved.some((item) => item.videoUrl?.includes(mediaPath) || item.imageUrls?.some((url) => url.includes(mediaPath))) ||
+      guide?.videoUrl?.includes(mediaPath)
+    ) {
+      return NextResponse.json({ error: 'ملف مستخدم في إعلان محفوظ أو في فيديو دليل الطالب ولا يمكن حذفه' }, { status: 409 })
     }
     await deleteStoredFile(key)
     return NextResponse.json({ ok: true })

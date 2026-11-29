@@ -45,10 +45,10 @@ describe('student dashboard visual organization', () => {
   })
 
   test('keeps every original dashboard tab content mounted', () => {
-    for (const tab of ['programs', 'supervision', 'lectures', 'payments', 'deliverables', 'notifications', 'thesis', 'transcript', 'certs']) {
+    for (const tab of ['programs', 'supervision', 'lectures', 'guide', 'payments', 'deliverables', 'notifications', 'thesis', 'transcript', 'certs']) {
       required(source, `<TabsContent value="${tab}"`)
     }
-    required(source, "const allowedTabs = ['programs', 'supervision', 'lectures', 'payments', 'deliverables', 'notifications', 'messages', 'thesis', 'transcript', 'certs']")
+    required(source, "const allowedTabs = ['programs', 'supervision', 'lectures', 'guide', 'payments', 'deliverables', 'notifications', 'messages', 'thesis', 'transcript', 'certs']")
   })
 
   test('adds a polished student command center without removing the existing tabs', () => {
@@ -83,6 +83,7 @@ describe('student dashboard visual organization', () => {
       'الرئيسية والمقرر والكتاب',
       'المشرف الذكي وحواراته ونقاط القوة',
       'المحاضرات واللقاءات',
+      'شرح خطوات الدراسة واجتياز الامتحانات في المنصة',
       'المدفوعات والرسوم',
       'المخرجات والخدمات',
       'الإشعارات والتنبيهات',
@@ -155,6 +156,7 @@ describe('student dashboard visual organization', () => {
       "api<StudentDashboardSummary>('/api/my/dashboard-summary')",
       "api<{ deliverables: ServiceDeliverableRow[] }>('/api/service-deliverables')",
       "fetch('/api/my/lectures', { cache: 'no-store' })",
+      "fetch('/api/my/guide-video', { cache: 'no-store' })",
     ]) required(source, apiCall)
   })
 })
