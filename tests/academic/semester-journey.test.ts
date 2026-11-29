@@ -287,6 +287,28 @@ describe('رحلة الطالب: اختيار → نضج → اعتماد', () =
     expect(state.semesterStates.get('enr1:1')?.status).toBe('CLOSED')
   })
 
+  test('pending request recovers on a targeted recheck without reapproval or withdrawal', async () => {
+    seedOmissions(state)
+    state.programAttempts = [gradedProgramAttempt('pa1', 'pe1', 80)]
+    state.gradeApprovals = [approvalFor('UNIT_EXAM', state.unitAttempts[0])]
+    const choice = await requestSemesterDecision(world.db, {
+      enrollmentId: 'enr1', userId: 'u1', programId: 'p1', semester: 1, intent: 'EARLY_FINISH', ...ctxFor(),
+    })
+    expect(choice.ok).toBe(true)
+    expect(state.decisions.get('enr1:1')?.status).toBe('INTENT')
+    // Simulate a previously saved approval whose maturity event was missed.
+    state.gradeApprovals.push(approvalFor('PROGRAM_EXAM', state.programAttempts[0]))
+    await matureSemesterRaisesAfterGrading(world.db, { enrollmentId: 'enr1', semester: 2 })
+    expect(state.decisions.get('enr1:1')?.status).toBe('INTENT')
+    await matureSemesterRaisesAfterGrading(world.db, { enrollmentId: 'enr1', semester: 1 })
+    const raised = state.decisions.get('enr1:1')
+    expect(raised?.status).toBe('RAISED')
+    expect(raised?.raiseSource).toBe('STUDENT')
+    await matureSemesterRaisesAfterGrading(world.db, { enrollmentId: 'enr1', semester: 1 })
+    expect(state.decisions.get('enr1:1')).toEqual(raised)
+    expect(state.approvals.size).toBe(0)
+  })
+
   test('J4: سحب الطلب ثم تصحيح متأخر — لا قيامة للمسحوب، والاعتماد مرفوض بلا رفع', async () => {
     seedOmissions(state)
     state.programAttempts = [gradedProgramAttempt('pa1', 'pe1', 80)]
