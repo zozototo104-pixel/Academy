@@ -855,24 +855,20 @@ export function DashboardView() {
   // فصل الوحدة من الحقل الذي يرجعه GET /api/progress (افتراضي 1 للتوافق).
   const unitSemesterOf = (u: UnitInfo) => u.semester ?? 1
 
-  // سبب قفل الوحدة، أو null إن كانت مفتوحة: الفصل الأول مفتوح دائمًا،
-  // وفصل ٢+ مقفل حتى يسمح حارس الانتقال لذلك الفصل. لا دليل إغلاق =
-  // لا قفل: الخادم هو الحاكم النهائي عند الفتح، وواجهة الوحدة تعرض
-  // سبب رفضه إن رفض.
+  // يستخدم كل صف نتيجة حارس الانتقال المحسوبة للخادم حتى لو لم
+  // يُنشر امتحان الفصل بعد. الحالة غير المعروفة تبقى مقفلة بوضوح.
   const unitLockedReason = (u: UnitInfo): string | null => {
     const semester = unitSemesterOf(u)
-    if (semester <= 1) return null
-    const progression = (active?.semesterExams || []).find((e) => e.semester === semester)?.progression
-    if (!progression || progression.open) return null
-    return `الفصل ${semesterLabel(semester)} — بيفتح بعد اعتماد نتيجة الفصل ${semesterLabel(semester - 1)}`
+    if (semester <= 1 || u.progression?.open === true) return null
+    const reason = u.progression?.reasons?.[0] || 'تعذر التحقق من حالة الفصل؛ حدّث الصفحة وأعد المحاولة'
+    return `الفصل ${semesterLabel(semester)} — ${reason}`
   }
 
   // يرجع true إن كانت الوحدة مقفلة، بعد عرض السبب في مكانه.
   const isUnitLocked = (u: UnitInfo): boolean => {
     const lockedReason = unitLockedReason(u)
     if (!lockedReason) return false
-    const progression = (active?.semesterExams || []).find((e) => e.semester === unitSemesterOf(u))?.progression
-    toast({ title: `الفصل ${semesterLabel(unitSemesterOf(u))} مقفل`, description: progression?.reasons?.[0] || lockedReason })
+    toast({ title: `الفصل ${semesterLabel(unitSemesterOf(u))} مقفل`, description: lockedReason })
     return true
   }
 
