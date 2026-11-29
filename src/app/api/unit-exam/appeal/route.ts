@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { notify, notifyAdmins } from '@/lib/notify'
 import { assignedSupervisorForStudent, studentHasHumanSupervisor } from '@/lib/supervisor-scope'
-import { getSemesterState, windowContextFor } from '@/lib/semester-lifecycle'
+import { submissionWindowCheck, windowContextFor } from '@/lib/semester-lifecycle'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -47,8 +47,8 @@ export async function POST(req: NextRequest) {
       const unitRef = attempt.exam?.unit
       if (unitRef?.programId && unitRef?.semester) {
         const ctx = await windowContextFor(db, user.id, unitRef.programId)
-        const state = ctx ? await getSemesterState(db, ctx.enrollment.id, unitRef.semester) : null
-        if (state?.status === 'CLOSED') {
+        const period = ctx ? await submissionWindowCheck(db, { ...ctx, semester: unitRef.semester }) : null
+        if (!period?.ok) {
           return NextResponse.json({ error: 'أُغلق الفصل واعتُمدت نتيجته؛ انتهت الالتماسات العادية لهذا الفصل.', code: 'SEMESTER_CLOSED' }, { status: 409 })
         }
       }
