@@ -405,6 +405,7 @@ export function DashboardView() {
   const [active, setActive] = useState<ProgressData | null>(null)
   const [decisionDialog, setDecisionDialog] = useState<{ semester: number; mode: 'ready' | 'raise' } | null>(null)
   const [decisionBusy, setDecisionBusy] = useState(false)
+  const openSequence = useRef(0)
   const [studyGuides, setStudyGuides] = useState<StudentStudyGuide[]>([])
   const [studyScheduleItems, setStudyScheduleItems] = useState<StudentStudyScheduleItem[]>([])
   const [assignments, setAssignments] = useState<StudentAssignment[]>([])
