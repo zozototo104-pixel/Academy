@@ -93,6 +93,10 @@ export async function GET(req: NextRequest) {
       where: { enrollmentId: { in: enrollments.map((e) => e.id) } },
       select: { enrollmentId: true, semester: true, decidedAt: true, updatedAt: true, createdAt: true },
     })
+    const renewals = await db.programExtensionRequest.findMany({
+      where: { enrollmentId: { in: enrollments.map(e => e.id) }, status: 'APPROVED', validUntil: { gt: new Date() } },
+      orderBy: { validUntil: 'desc' }, select: { enrollmentId: true, semester: true, validUntil: true },
+    })
     const openedAtByKey = new Map(approvalRows.map((ap) => [`${ap.enrollmentId}:${ap.semester}`, semesterOpenedAtFromApproval(ap)]))
 
     const units = await db.unit.findMany({
@@ -114,7 +118,9 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ assignments: assignments.map((a) => {
       const enrollment = enrollmentMap.get(a.programId)!
       const openedAt = openedAtByKey.get(`${enrollment.id}:${a.semester - 1}`) ?? null
-      return mapAssignment(a, enrollment, unitsByProgram.get(a.programId) || [], openedAt)
+      const mapped = mapAssignment(a, enrollment, unitsByProgram.get(a.programId) || [], openedAt)
+      const renewal = renewals.find(g => g.enrollmentId === enrollment.id && (g.semester === null || g.semester === a.semester))
+      return mapped && renewal?.validUntil ? { ...mapped, dueAt: renewal.validUntil } : mapped
     }).filter(Boolean) })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
