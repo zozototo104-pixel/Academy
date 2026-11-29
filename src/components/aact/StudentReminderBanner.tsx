@@ -31,6 +31,9 @@ interface ExtensionRequest {
   enrollmentId: string
   status: string
   requestedDays: number
+  validUntil?: string | null
+  grantedDays?: number | null
+  adminNote?: string | null
 }
 
 function fmtDate(value: string): string {
@@ -38,43 +41,77 @@ function fmtDate(value: string): string {
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('ar-EG')
 }
 
-export default function StudentReminderBanner({ enrollmentId }: { enrollmentId: string }) {
+export default function StudentReminderBanner({ enrollmentId, archiveMode, onRefreshStudy }: { enrollmentId: string; archiveMode?: 'GRADUATED' | 'EXPIRED' | null; onRefreshStudy?: () => void }) {
   const [reminders, setReminders] = useState<ReminderItem[]>([])
   const [requests, setRequests] = useState<ExtensionRequest[]>([])
   const [loaded, setLoaded] = useState(false)
+  const [loadError, setLoadError] = useState(false)
   const [speaking, setSpeaking] = useState(false)
   const [formOpen, setFormOpen] = useState<string | null>(null)
-  const [semester, setSemester] = useState<number | null>(null)
   const [formDays, setFormDays] = useState('')
   const [formReason, setFormReason] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const autoPlayedRef = useRef(false)
-
-  const load = useCallback(async () => {
-    try {
-      const data = await api<{ reminders: ReminderItem[]; requests: ExtensionRequest[] }>('/api/student/reminders')
-      setReminders(data.reminders || [])
-      setRequests(data.requests || [])
-    } catch {
-      // بلا شريط عند فشل التحميل — لا نكسر اللوحة بتذكير.
-    } finally {
-      setLoaded(true)
-    }
-  }, [])
+  const readSequence = useRef(0)
+  const previousSnapshot = useRef<string | null>(null)
+  const refreshRef = useRef(onRefreshStudy)
+  const archiveRef = useRef(archiveMode)
 
   useEffect(() => {
-    let cancelled = false
-    api<{ reminders: ReminderItem[]; requests: ExtensionRequest[] }>('/api/student/reminders')
-      .then((data) => {
-        if (cancelled) return
-        setReminders(data.reminders || [])
-        setRequests(data.requests || [])
+    refreshRef.current = onRefreshStudy
+    archiveRef.current = archiveMode
+  }, [onRefreshStudy, archiveMode])
+
+  const load = useCallback(async () => {
+    const sequence = ++readSequence.current
+    try {
+      const data = await api<{ reminders: ReminderItem[]; requests: ExtensionRequest[] }>('/api/student/reminders?enrollmentId=' + encodeURIComponent(enrollmentId))
+      if (sequence !== readSequence.current) return
+      const nextReminders = (data.reminders || []).filter(r => r.enrollmentId === enrollmentId)
+      const nextRequests = (data.requests || []).filter(r => r.enrollmentId === enrollmentId)
+      const selected = nextReminders[0]
+      const snapshot = JSON.stringify({
+        status: selected?.status,
+        eligible: selected?.renewableSemesters,
+        deadline: selected?.deadlineAt,
+        requests: nextRequests.map(r => [r.id, r.status, r.validUntil, !!r.validUntil && new Date(r.validUntil).getTime() > Date.now()]),
       })
-      .catch(() => {})
-      .finally(() => { if (!cancelled) setLoaded(true) })
-    return () => { cancelled = true }
-  }, [])
+      const changed = previousSnapshot.current !== null && previousSnapshot.current !== snapshot
+      const archiveMismatch = !!selected && archiveRef.current !== undefined &&
+        (selected.status === 'EXPIRED') !== (archiveRef.current === 'EXPIRED')
+      previousSnapshot.current = snapshot
+      setReminders(nextReminders)
+      setRequests(nextRequests)
+      setLoadError(false)
+      if (changed || archiveMismatch) refreshRef.current?.()
+    } catch {
+      if (sequence === readSequence.current) setLoadError(true)
+    } finally {
+      if (sequence === readSequence.current) setLoaded(true)
+    }
+  }, [enrollmentId])
+
+  useEffect(() => {
+    const refresh = () => { if (document.visibilityState === 'visible') void load() }
+    const initial = setTimeout(() => void load(), 0)
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      clearTimeout(initial)
+      ++readSequence.current
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [load])
+
+  const watchRenewal = requests.some(r => r.status === 'PENDING' || (r.status === 'APPROVED' && !!r.validUntil && new Date(r.validUntil).getTime() > Date.now())) ||
+    reminders.some(r => r.status === 'EXPIRED' || !!r.renewableSemesters?.length || (r.daysLeft != null && r.daysLeft <= 1))
+  useEffect(() => {
+    if (!watchRenewal) return
+    const timer = setInterval(() => { if (document.visibilityState === 'visible') void load() }, 60_000)
+    return () => clearInterval(timer)
+  }, [load, watchRenewal])
 
   const speakText = useCallback(async (text: string) => {
     if (speaking && audioRef.current) {
@@ -103,7 +140,7 @@ export default function StudentReminderBanner({ enrollmentId }: { enrollmentId: 
     }
   }, [speaking])
 
-  const visible = reminders.filter((r) => r.enrollmentId === enrollmentId && (r.status === 'EXPIRED' || !!r.renewableSemesters?.length || r.pending.length > 0 || (r.daysLeft != null && r.daysLeft <= 10)))
+  const visible = reminders.filter((r) => r.enrollmentId === enrollmentId && (r.status === 'EXPIRED' || !!r.renewableSemesters?.length || r.pending.length > 0 || (r.daysLeft != null && r.daysLeft <= 10) || requests.some(q => q.enrollmentId === r.enrollmentId)))
   const voiceText = visible
     .map((r) => {
       if (r.status === 'EXPIRED') return ''
@@ -128,31 +165,35 @@ export default function StudentReminderBanner({ enrollmentId }: { enrollmentId: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, voiceText])
 
-  if (!loaded || !visible.length) return null
+  if (!loaded) return <p role="status" className="mb-3 text-xs text-slate-500">جاري التحقق من حالة الدراسة والالتماسات...</p>
+  if (loadError) return <div role="alert" className="mb-4 rounded-xl border border-amber-200 p-3 text-xs text-amber-800">تعذر تحميل حالة الالتماسات. <Button type="button" size="sm" variant="outline" onClick={() => void load()}>إعادة المحاولة</Button></div>
+  if (!visible.length) return null
 
   const expired = visible[0].status === 'EXPIRED'
 
-  const submitRequest = async (enrollmentId: string) => {
+  const submitRequest = async (enrollmentId: string, semester: number | null) => {
+    if (submitting) return
     const days = Number(formDays)
     if (!Number.isInteger(days) || days < 1 || days > 365) {
       toast({ title: 'عدد أيام التمديد يجب أن يكون بين 1 و 365', variant: 'destructive' })
       return
     }
-    if (formReason.trim().length < 10) {
-      toast({ title: 'اكتب سببًا مقنعًا (10 أحرف على الأقل)', variant: 'destructive' })
+    if (formReason.trim().length < 10 || formReason.trim().length > 2000) {
+      toast({ title: 'اكتب سببًا مقنعًا من 10 إلى 2000 حرف', variant: 'destructive' })
       return
     }
     setSubmitting(true)
     try {
-      await api('/api/student/extension-requests', {
+      const result = await api<{ request: ExtensionRequest }>('/api/student/extension-requests', {
         method: 'POST',
         body: JSON.stringify({ enrollmentId, semester, requestedDays: days, reason: formReason.trim() }),
       })
-      toast({ title: 'تم إرسال طلب التمديد — بانتظار قرار الأدمن' })
+      setRequests(prev => [result.request, ...prev.filter(r => r.id !== result.request.id)])
+      toast({ title: 'تم إرسال الالتماس — بانتظار قرار الإدارة' })
       setFormOpen(null)
       setFormDays('')
       setFormReason('')
-      load()
+      await load()
     } catch (e: any) {
       toast({ title: e?.message || 'تعذر إرسال طلب التمديد', variant: 'destructive' })
     } finally {
@@ -169,9 +210,10 @@ export default function StudentReminderBanner({ enrollmentId }: { enrollmentId: 
         </span>}
         <div className="min-w-0 flex-1">
           <p className="text-sm font-black leading-6 text-red-700">{expired ? 'تجديد البرنامج' : 'تذكير دراسي'}</p>
+          <Button type="button" size="sm" variant="outline" disabled={submitting} onClick={() => onRefreshStudy ? onRefreshStudy() : void load()} className="mt-2">تحديث حالة البرنامج والالتماسات</Button>
           <div className="mt-2 space-y-3">
             {visible.map((r) => {
-              const scopes = r.status === 'EXPIRED' ? [null] : r.renewableSemesters ?? []
+              const scopes: (number | null)[] = r.status === 'EXPIRED' ? [null] : r.renewableSemesters ?? []
               return (
                 <div key={r.enrollmentId} className="rounded-2xl border border-red-200 bg-white p-3">
                   <p className="text-xs font-black leading-6 text-[#0f2b46]">{r.programTitle}</p>
@@ -195,6 +237,11 @@ export default function StudentReminderBanner({ enrollmentId }: { enrollmentId: 
                       </ul>
                     </>
                   )}
+                  {requests.filter(q => q.enrollmentId === r.enrollmentId).filter((q, i, rows) => rows.findIndex(x => x.semester === q.semester) === i).filter(q => q.status !== 'PENDING' || !scopes.includes(q.semester)).map(q => (
+                    <p key={q.id} className="mt-2 text-xs font-bold text-slate-700">
+                      {q.semester === null ? 'التماس البرنامج' : `التماس الفصل ${q.semester}`} — {q.status === 'PENDING' ? 'بانتظار القرار' : q.status === 'REJECTED' ? 'مرفوض' : q.status === 'APPROVED' ? (q.validUntil ? `مقبول حتى ${new Date(q.validUntil).toLocaleString('ar-EG', { timeZone: 'Asia/Gaza' })}` : 'مقبول') : q.status}{q.adminNote ? ` — ملاحظة الإدارة: ${q.adminNote}` : ''}
+                    </p>
+                  ))}
                   {scopes.map(scope => {
                     const key = r.enrollmentId + '-' + (scope ?? 'program')
                     const pendingRequest = requests.find(q => q.enrollmentId === r.enrollmentId && q.semester === scope && q.status === 'PENDING')
@@ -205,18 +252,18 @@ export default function StudentReminderBanner({ enrollmentId }: { enrollmentId: 
                     <div className="mt-3 space-y-2">
                       <div className="flex flex-wrap gap-2">
                         <Input type="number" min={1} max={365} className="h-9 w-32 text-xs" placeholder="أيام التمديد" value={formDays} onChange={(e) => setFormDays(e.target.value)} />
-                        <Input className="h-9 min-w-[220px] flex-1 text-xs" placeholder="سبب مقنع للتمديد..." value={formReason} onChange={(e) => setFormReason(e.target.value)} />
+                        <Input className="h-9 min-w-[220px] flex-1 text-xs" placeholder="سبب مقنع للتمديد..." maxLength={2000} disabled={submitting} value={formReason} onChange={(e) => setFormReason(e.target.value)} />
                       </div>
                       <div className="flex gap-2">
-                        <Button type="button" size="sm" disabled={submitting} onClick={() => submitRequest(r.enrollmentId)} className="h-9 bg-red-600 text-xs font-black hover:bg-red-700">
-                          {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'إرسال طلب التمديد'}
+                        <Button type="button" size="sm" disabled={submitting} onClick={() => submitRequest(r.enrollmentId, scope)} className="h-9 bg-red-600 text-xs font-black hover:bg-red-700">
+                          {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'إرسال الالتماس'}
                         </Button>
-                        <Button type="button" size="sm" variant="outline" onClick={() => setFormOpen(null)} className="h-9 text-xs font-black">إلغاء</Button>
+                        <Button type="button" size="sm" variant="outline" disabled={submitting} onClick={() => setFormOpen(null)} className="h-9 text-xs font-black">إلغاء</Button>
                       </div>
                     </div>
                   ) : (
-                    <Button type="button" size="sm" variant="outline" onClick={() => { setFormOpen(key); setSemester(scope); setFormDays(''); setFormReason('') }} className="mt-2 h-9 border-red-300 text-xs font-black text-red-700 hover:bg-red-50">
-                      <AlertTriangle className="ml-1 h-3.5 w-3.5" /> طلب {label}
+                    <Button type="button" size="sm" variant="outline" disabled={submitting} onClick={() => { setFormOpen(key); setFormDays(''); setFormReason('') }} className="mt-2 h-9 border-red-300 text-xs font-black text-red-700 hover:bg-red-50">
+                      <AlertTriangle className="ml-1 h-3.5 w-3.5" /> تقديم التماس {label}
                     </Button>
                   )}</div>
                   })}
