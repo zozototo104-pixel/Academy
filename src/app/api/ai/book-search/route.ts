@@ -1,3 +1,4 @@
+import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/auth'
 import { db } from '@/lib/db'
@@ -46,11 +47,12 @@ export async function POST(req: NextRequest) {
       userId: user.id,
       status: { in: ['ACTIVE', 'COMPLETED'] },
     },
-    select: { programId: true },
+    include: { program: { select: studyPeriodFields } },
   }).catch(() => [])
 
   const programIds = [...new Set(
     (Array.isArray(enrollments) ? enrollments : [])
+      .filter(enrollment => !enrollmentArchiveMode(enrollment))
       .map((enrollment: any) => String(enrollment?.programId || '').trim())
       .filter(Boolean)
   )]
