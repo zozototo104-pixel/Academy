@@ -1614,6 +1614,7 @@ export function DashboardView() {
               {active.semesterExams?.filter(e => e.bestScore != null).map(e => <p key={e.id}>{e.title} · {e.bestScore}%</p>)}
               {assignments.filter(a => a.programId === active.program.id && a.submission).map(a => <p key={a.id}>{a.title} · {a.submission?.score ?? 'تم التسليم'} {a.submission?.feedback}</p>)}
               {active.finalScore != null && <p>النتيجة النهائية {active.finalScore}%</p>}
+              <StudentGradeAppeals key={active.enrollmentId} programId={active.program.id} />
               <Button variant="outline" onClick={() => selectDashboardTab('transcript')}>السجل الأكاديمي</Button>
               {active.archiveMode === 'GRADUATED' && <Button onClick={() => selectDashboardTab('certs')}>شهاداتي</Button>}
             </CardContent></Card>
@@ -1683,6 +1684,7 @@ export function DashboardView() {
                 )}
 
                 <SemesterTrackingCard tracking={active.semesterTracking} />
+                <StudentGradeAppeals key={active.enrollmentId} programId={active.program.id} />
                 <StudentMercyPanel />
 
                 {active.status === 'COMPLETED' && active.finalScore != null && (
