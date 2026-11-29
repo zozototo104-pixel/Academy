@@ -2246,7 +2246,7 @@ export function DashboardView() {
             })
           )}
 
-          {(active?.pendingReviewExams || 0) > 0 && (
+          {!active?.archiveMode && (active?.pendingReviewExams || 0) > 0 && (
             <div className="rounded-xl border border-[#c9a227]/40 bg-[#f7edd0]/50 p-4 text-xs font-bold leading-relaxed text-[#5c4d1a]">
               امتحان مولّد بالذكاء الاصطناعي لهذا التخصص يقرأه المشرف الذكي الآن — بانتظار مراجعة الإدارة واعتماد أسئلته قبل نشره لك. ستصلك إشعار عند نشره.
             </div>
@@ -2278,11 +2278,11 @@ export function DashboardView() {
             </TabsContent>
 
             <TabsContent value="supervision" className="mt-6">
-              {dashboardTab === 'supervision' ? <StudentSupervisionTab /> : null}
+              {!active?.archiveMode && dashboardTab === 'supervision' ? <StudentSupervisionTab /> : null}
             </TabsContent>
 
             <TabsContent value="lectures" className="mt-6">
-              {dashboardTab === 'lectures' ? <StudentLectures /> : null}
+              {dashboardTab === 'lectures' ? <StudentLectures key={active?.program.id} programId={active?.program.id} /> : null}
             </TabsContent>
 
             <TabsContent value="guide" className="mt-6">
