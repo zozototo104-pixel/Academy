@@ -360,7 +360,7 @@ export function createZoomEmbedRunner(deps: ZoomEmbedRunnerDeps): { start: () =>
   return { start, cancel }
 }
 
-export function StudentLectures() {
+export function StudentLectures({ programId }: { programId?: string } = {}) {
   const { toast } = useToast()
   const user = useAppStore((s) => s.user)
   const [loading, setLoading] = useState(true)
