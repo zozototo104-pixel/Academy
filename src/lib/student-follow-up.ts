@@ -126,7 +126,7 @@ export async function processInactivityFollowUps(now = new Date()): Promise<{ ch
   const enrollments = await db.enrollment.findMany({
     where: { status: { in: [...FOLLOW_UP_ENROLLMENT_STATUSES] } },
     include: {
-      program: { select: { id: true, titleAr: true } },
+      program: { select: { id: true, titleAr: true, ...studyPeriodFields } },
       user: { select: { id: true, name: true, email: true, phone: true, lastActivityAt: true } },
     },
   })
@@ -134,6 +134,7 @@ export async function processInactivityFollowUps(now = new Date()): Promise<{ ch
   let needsIntervention = 0
   let returned = 0
   for (const enrollment of enrollments) {
+    if (enrollmentArchiveMode(enrollment, now)) continue
     const user = (enrollment as any).user as { id: string; name: string; email: string; phone: string | null; lastActivityAt: Date | null } | null
     if (!user) continue
     const followUpCount = Number((enrollment as any).followUpCount || 0)
