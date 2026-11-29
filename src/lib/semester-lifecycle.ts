@@ -292,6 +292,13 @@ export async function withdrawSupersededSemesterRaises(tx: Client, enrollmentId:
       data: { status: 'WITHDRAWN', withdrawnAt: now },
     })
   }
+  // A previously reviewed but not issued graduation request cannot authorize
+  // a certificate on the old academic facts after study is reopened. Preserve
+  // the score/snapshot for review; only reset the unissued authorization.
+  await tx.graduationRequest?.updateMany?.({
+    where: { enrollmentId, status: 'APPROVED' },
+    data: { status: 'PENDING', ready: false, decidedAt: null, decidedById: null, decisionNote: null },
+  })
 }
 
 export function renewalEnd(now: Date, days: number, semester: number | null, programEnd: Date | null) {
