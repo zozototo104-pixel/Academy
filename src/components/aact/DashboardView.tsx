@@ -2529,7 +2529,7 @@ export function DashboardView() {
           </Card>
 
           {/* AI chat latest */}
-          <Card className="border-[#0f2b46]/10">
+          {!active?.archiveMode && <Card className="border-[#0f2b46]/10">
             <CardContent className="p-5">
               <h2 className="mb-3 flex items-center gap-2 text-sm font-black text-[#0f2b46]">
                 <Bot className="h-5 w-5 text-[#c9a227]" /> آخر رسائل المشرف الذكي
@@ -2563,7 +2563,7 @@ export function DashboardView() {
                 </div>
               )}
             </CardContent>
-          </Card>
+          </Card>}
 
           {/* Certificate info */}
           <Card className="border-[#c9a227]/40 bg-[#f7edd0]/40">
