@@ -1339,13 +1339,13 @@ export function DashboardView() {
                 {!active?.units?.length && <p className="rounded-2xl bg-slate-50 p-4 text-center text-xs font-bold text-slate-500">تظهر الوحدات بعد تفعيل البرنامج.</p>}
               </div>
             </div>
-            <div className="rounded-[1.75rem] border border-[#0f2b46]/10 bg-white p-4 shadow-sm">
+            {!active?.archiveMode && <div className="rounded-[1.75rem] border border-[#0f2b46]/10 bg-white p-4 shadow-sm">
               <h3 className="text-sm font-black text-[#0f2b46]">نصيحة اليوم</h3>
               <p className="mt-3 rounded-2xl bg-[#fffaf0] p-3 text-xs font-bold leading-6 text-[#5c4d1a]">خصص وقتًا يوميًا للمراجعة. المعرفة تقوى بالممارسة المستمرة، والمشرف الذكي جاهز لمساعدتك عند الحاجة.</p>
               <Button type="button" onClick={openAiSupervisor} className="mt-3 w-full rounded-2xl bg-[#2f6df6] text-xs font-black text-white hover:bg-[#1e55d6]">
                 ابدأ محادثة جديدة
               </Button>
-            </div>
+            </div>}
           </div>
         </div>
 
@@ -1363,7 +1363,7 @@ export function DashboardView() {
               ))}
             </select>
           </div>
-          <div className="rounded-[2rem] border border-blue-100 bg-gradient-to-br from-blue-50 to-white p-4 shadow-sm">
+          {!active?.archiveMode && <div className="rounded-[2rem] border border-blue-100 bg-gradient-to-br from-blue-50 to-white p-4 shadow-sm">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <p className="text-[11px] font-black text-blue-500">المشرف الذكي</p>
@@ -1374,7 +1374,7 @@ export function DashboardView() {
             <Button type="button" onClick={openAiSupervisor} className="mt-4 w-full rounded-2xl bg-[#2f6df6] text-xs font-black text-white hover:bg-[#1e55d6]">
               ابدأ محادثة جديدة
             </Button>
-          </div>
+          </div>}
           <div className="rounded-[2rem] border border-[#0f2b46]/10 bg-white p-4 shadow-sm">
             <h3 className="text-sm font-black text-[#0f2b46]">إشعارات مهمة</h3>
             <div className="mt-3 space-y-2 text-xs font-bold text-slate-600">
@@ -1401,7 +1401,7 @@ export function DashboardView() {
                   <BookOpen className="ml-1 hidden h-3.5 w-3.5 sm:inline" /> برامجي
                 </TabsTrigger>
               )}
-              {hasProgramDashboard && (
+              {hasProgramDashboard && !active?.archiveMode && (
                 <TabsTrigger value="supervision" className="text-[11px] font-bold sm:text-sm">
                   <MessageCircle className="ml-1 hidden h-3.5 w-3.5 sm:inline" /> إشرافي
                 </TabsTrigger>
@@ -1430,7 +1430,7 @@ export function DashboardView() {
               <TabsTrigger value="messages" className="text-[11px] font-bold sm:text-sm">
                 <MessageCircle className="ml-1 hidden h-3.5 w-3.5 sm:inline" /> رسائل الإدارة
               </TabsTrigger>
-              {hasProgramDashboard && (
+              {hasProgramDashboard && !active?.archiveMode && (
                 <TabsTrigger value="thesis" className="text-[11px] font-bold sm:text-sm">
                   <FileText className="ml-1 hidden h-3.5 w-3.5 sm:inline" /> بحث التخرج
                 </TabsTrigger>
