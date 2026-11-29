@@ -244,6 +244,13 @@ export async function POST(req: NextRequest) {
       }
       const decision = SEMESTER_DECISION_ACTIVE
         ? await db.$transaction(async (tx) => {
+            if (typeof tx.$queryRaw === 'function') {
+              await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${fresh.enrollmentId} FOR UPDATE`
+            }
+            const renewalPending = (await tx.programExtensionRequest?.count?.({
+              where: { enrollmentId: fresh.enrollmentId, status: 'PENDING' },
+            }) ?? 0) > 0
+            if (renewalPending) return { count: 0, raiseNotAllowed: false, renewalPending: true }
             const initial = await liveGraduationRaiseGate(tx, fresh.enrollmentId)
             if (initial.semester == null) return { count: 0, raiseNotAllowed: true }
             await lockSemesterDecision(tx, fresh.enrollmentId, initial.semester)
@@ -255,6 +262,9 @@ export async function POST(req: NextRequest) {
             return { count: updated.count, raiseNotAllowed: false }
           })
         : { ...(await db.graduationRequest.updateMany(approvalWrite)), raiseNotAllowed: false }
+      if ('renewalPending' in decision && decision.renewalPending) {
+        return NextResponse.json({ error: 'يوجد التماس تجديد معلّق لهذا التسجيل؛ يلزم البت فيه قبل المصادقة على التخرج.', code: 'GRADUATION_RENEWAL_PENDING' }, { status: 409 })
+      }
       if (decision.raiseNotAllowed) {
         return NextResponse.json({
           error: 'لا يجوز اعتماد معاملة تخرج قبل رفع الطالب فصله الأخير أو انتهاء مدته النظامية.',
