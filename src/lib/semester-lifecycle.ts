@@ -1,5 +1,6 @@
-import { db } from './db'
-import { addDays, getProgramMaxDays, getSemesterUnitWindows, type UnitWindow } from './program-duration'
+import type { Prisma } from '@prisma/client'
+import { enrollmentArchiveMode } from './enrollment-status'
+import { addDays, getEnrollmentDeadline, getProgramMaxDays, getSemesterUnitWindows, type UnitWindow } from './program-duration'
 
 // دورة حياة الفصل (المرحلة 4): حالة محفوظة لكل (التحاق × فصل). النوافذ
 // مشتقة من نفس تقسيم المدة القائم في program-duration (المدة الكلية
