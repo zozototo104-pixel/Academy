@@ -765,7 +765,7 @@ export function AIChatView() {
     setReviewBusy(true)
     setReview(null)
     try {
-      const d = await api<{ review: ThesisReview }>('/api/supervisor/thesis-review', { method: 'POST', body: JSON.stringify({ title: reviewTitle, text: reviewText }) })
+      const d = await api<{ review: ThesisReview }>('/api/supervisor/thesis-review', { method: 'POST', body: JSON.stringify({ programId: activeProgramId, title: reviewTitle, text: reviewText }) })
       setReview(d.review)
       toast({ title: 'اكتمل التحليل', description: `تقييم المسودة: ${d.review.overallScore}/100` })
     } catch (e: any) {
