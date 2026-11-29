@@ -23,10 +23,10 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 // GET /api/chat — سجل المحادثة (نصي وصوتي مع النسخ المفرّغ)
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const user = await requireUser()
-    await requireStudentAiSupervisorAccess(user)
+    await requireStudentAiSupervisorAccess(user, req.nextUrl.searchParams.get('programId'))
     const messages = await db.chatMessage.findMany({
       where: { userId: user.id },
       orderBy: { createdAt: 'asc' },
@@ -48,11 +48,11 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   try {
     const user = await requireUser()
-    await requireStudentAiSupervisorAccess(user)
+    const { message, context, mode, stream, programId } = await req.json()
+    await requireStudentAiSupervisorAccess(user, typeof programId === 'string' ? programId : null)
     const limited = await enforceDatabaseApiRateLimit(req, 'chat', 12, 60 * 1000, user.id)
     if (limited) return limited
     const deadlineMs = deadlineFromNow(55_000)
-    const { message, context, mode, stream } = await req.json()
     const safeUiContext = wrapUntrustedUiContext(context)
     if (!message?.trim()) {
       return NextResponse.json({ error: 'الرسالة فارغة' }, { status: 400 })
