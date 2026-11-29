@@ -66,6 +66,22 @@ describe('مسار الطالب الخادمي', () => {
   })
 })
 
+describe('حارس واجهة الوحدات عبر الفصول', () => {
+  test('يحسب الخادم حالة الفصل لكل وحدة حتى بدون امتحان فصلي منشور', () => {
+    const progressionSemestersBlock = progressRoute.split('const progressionSemesters =')[1]?.split('const progressionEntries =')[0] || ''
+    expect(progressionSemestersBlock).toContain('...program.units.map((u) => u.semester)')
+    expect(progressRoute).toContain('progression: progressionBySemester.get(u.semester)')
+    expect(progressRoute).toContain('progression: progressionBySemester.get(exam.semester)')
+  })
+
+  test('الوحدة لا تظهر مفتوحة إن غابت حالة الانتقال أو رفضها الخادم', () => {
+    expect(dashboard).toContain('progression?: { open: boolean; reasons: string[] }')
+    expect(dashboard).toContain('if (semester <= 1 || u.progression?.open === true) return null')
+    expect(dashboard).toContain('const reason = u.progression?.reasons?.[0]')
+    expect(dashboard).not.toContain('if (!progression || progression.open) return null')
+  })
+})
+
 const adminExtras = readFileSync(join(root, 'src/components/aact/AdminExtras.tsx'), 'utf8')
 const approvalLib = readFileSync(join(root, 'src/lib/semester-approval.ts'), 'utf8')
 const decisionLib = readFileSync(join(root, 'src/lib/semester-decision.ts'), 'utf8')
