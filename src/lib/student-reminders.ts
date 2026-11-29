@@ -59,7 +59,7 @@ export interface EnrollmentReminder {
 export async function buildEnrollmentReminder(enrollment: any, now = new Date()): Promise<EnrollmentReminder> {
   const program = enrollment.program
   const maxDays = getProgramMaxDays(program)
-  const deadlineAt = getEnrollmentDeadline(enrollment.createdAt, program, enrollment.extensionDays || 0)
+  const deadlineAt = enrollment.renewedUntil ?? getEnrollmentDeadline(enrollment.createdAt, program, enrollment.extensionDays || 0)
   const daysLeft = deadlineAt ? daysLeftUntil(deadlineAt, now) : null
   const completedUnits = safeJsonArray(enrollment.completedUnits)
   const units = await db.unit.findMany({
