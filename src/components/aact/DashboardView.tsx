@@ -199,6 +199,7 @@ interface ProgressData {
     passed: boolean
     progression?: { open: boolean; reasons: string[] }
     decisionBrief?: SemesterDecisionBrief | null
+    activityWindow?: { open: boolean; message: string | null; canResume: boolean }
     readiness?: {
       semester: number
       readyMarked: boolean
@@ -408,6 +409,7 @@ export function DashboardView() {
   const [decisionDialog, setDecisionDialog] = useState<{ semester: number; mode: 'ready' | 'raise' } | null>(null)
   const [decisionBusy, setDecisionBusy] = useState(false)
   const openSequence = useRef(0)
+  const requestedProgramRef = useRef<string | null>(null)
   const [studyGuides, setStudyGuides] = useState<StudentStudyGuide[]>([])
   const [studyScheduleItems, setStudyScheduleItems] = useState<StudentStudyScheduleItem[]>([])
   const [assignments, setAssignments] = useState<StudentAssignment[]>([])
@@ -613,6 +615,8 @@ export function DashboardView() {
   }, [loadList])
 
   const open = async (programId: string, refreshStudy = false) => {
+    if (refreshStudy && requestedProgramRef.current !== programId) return
+    requestedProgramRef.current = programId
     const sequence = ++openSequence.current
     if (!refreshStudy) setLoadingActive(true)
     try {
@@ -642,7 +646,10 @@ export function DashboardView() {
         })
         .catch(() => null)
     } catch (e: any) {
-      if (sequence === openSequence.current) toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
+      if (sequence === openSequence.current) {
+        requestedProgramRef.current = useAppStore.getState().activeProgramId
+        toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
+      }
     } finally {
       if (sequence === openSequence.current) setLoadingActive(false)
     }
@@ -668,8 +675,12 @@ export function DashboardView() {
   // لا يجوز أن يترك طلب إغلاق مبكر محفوظًا بالخطأ.
   const markReadyForSemesterExam = async (semester: number) => {
     if (!active) return
+    const exam = (active.semesterExams || []).find((item) => item.semester === semester)
+    if (exam?.activityWindow?.open === false) {
+      toast({ title: 'الفصل غير متاح حاليًا', description: exam.activityWindow.message || 'راجع حالة الالتماس.', variant: 'destructive' })
+      return
+    }
     if (active.decisionActive) {
-      const exam = (active.semesterExams || []).find((item) => item.semester === semester)
       if (!exam?.decisionBrief) {
         toast({
           title: 'تعذر التحقق من حالة الفصل',
@@ -886,7 +897,7 @@ export function DashboardView() {
     const tuitionGate = exam.tuitionGate
     const tuitionLocked = Boolean(tuitionGate && !tuitionGate.allowed)
     const prereqLocked = exam.semester > 1 && exam.progression?.open !== true
-    const locked = prereqLocked || tuitionLocked || !readiness?.readyMarked
+    const locked = prereqLocked || tuitionLocked || !readiness?.readyMarked || (exam.activityWindow?.open === false && !exam.activityWindow.canResume)
     if (locked) return
     return openExam(exam.id, 'final')
   }
@@ -2121,7 +2132,7 @@ export function DashboardView() {
                             const tuitionGate = exam.tuitionGate
                             const tuitionLocked = Boolean(tuitionGate && !tuitionGate.allowed)
                             const prereqLocked = exam.semester > 1 && exam.progression?.open !== true
-                            const locked = prereqLocked || tuitionLocked || !exam.readiness?.readyMarked
+                            const locked = prereqLocked || tuitionLocked || !exam.readiness?.readyMarked || (exam.activityWindow?.open === false && !exam.activityWindow.canResume)
                             return (
                               <article key={exam.id} className="rounded-2xl border border-[#0f2b46]/10 bg-[#f8fafc] p-4">
                                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -2130,16 +2141,17 @@ export function DashboardView() {
                                     <p className="mt-1 text-[11px] font-bold leading-5 text-slate-500">{exam.questionCount} سؤال · {exam.durationMin} دقيقة · حد النجاح {exam.passScore}%</p>
                                     {exam.bestScore != null && <p className="mt-2 text-[11px] font-black text-[#a8841a]">أفضل نتيجة: {exam.bestScore}% {exam.passed ? '— ناجح' : ''}</p>}
                                     {exam.readiness && <p className="mt-2 text-[11px] font-bold text-slate-500">اختبارات الوحدات: {exam.readiness.passedUnitExamsCount}/{exam.readiness.unitExamsCount} · الواجبات: {exam.readiness.passedAssignmentsCount}/{exam.readiness.assignmentsCount}</p>}
+                                    {exam.activityWindow?.open === false && !exam.activityWindow.canResume && <p className="mt-2 text-[11px] font-bold text-amber-700">{exam.activityWindow.message}</p>}
                                     {tuitionLocked && tuitionGate?.message ? <p className="mt-2 rounded-xl bg-amber-50 p-2 text-[11px] font-bold text-amber-700">{tuitionGate.message}</p> : null}
                                   </div>
                                   <div className="flex shrink-0 flex-col gap-2">
-                                    {!prereqLocked && !tuitionLocked && !exam.readiness?.readyMarked ? (
+                                    {!prereqLocked && !tuitionLocked && exam.activityWindow?.open !== false && !exam.readiness?.readyMarked ? (
                                       <Button type="button" size="sm" onClick={() => markReadyForSemesterExam(exam.semester)} className="bg-emerald-600 text-xs font-black text-white hover:bg-emerald-700">
                                         جاهز للامتحان
                                       </Button>
                                     ) : null}
                                     <Button type="button" size="sm" onClick={() => handleSemesterExamAction(exam)} disabled={locked} className="bg-[#c9a227] text-xs font-black text-[#0f2b46] hover:bg-[#e0b83a] disabled:opacity-50">
-                                      {tuitionLocked ? 'مغلق لحين السداد' : exam.bestScore != null ? 'إعادة الامتحان' : 'ابدأ الامتحان'}
+                                      {tuitionLocked ? 'مغلق لحين السداد' : exam.activityWindow?.open === false ? (exam.activityWindow.canResume ? 'استئناف المحاولة' : 'الفصل مغلق') : exam.bestScore != null ? 'إعادة الامتحان' : 'ابدأ الامتحان'}
                                     </Button>
                                   </div>
                                 </div>
@@ -2204,7 +2216,7 @@ export function DashboardView() {
               const tuitionGate = exam.tuitionGate
               const tuitionLocked = Boolean(tuitionGate && !tuitionGate.allowed)
               const prereqLocked = exam.semester > 1 && exam.progression?.open !== true
-              const locked = prereqLocked || tuitionLocked || !readiness?.readyMarked
+              const locked = prereqLocked || tuitionLocked || !readiness?.readyMarked || (exam.activityWindow?.open === false && !exam.activityWindow.canResume)
               return (
                 <Card key={exam.id} className={`border-[#0f2b46]/15 bg-[#0f2b46] text-[#f5f0e1] ${locked ? 'opacity-80' : ''}`}>
                   <CardContent className="p-5 sm:p-6">
@@ -2217,7 +2229,7 @@ export function DashboardView() {
                             <Badge className="bg-amber-500/20 text-[9px] font-black text-amber-300 hover:bg-amber-500/20">
                               {prereqLocked
                                 ? `مقفل — ${exam.progression?.reasons?.[0] || 'يلزم اعتماد نتيجة الفصل السابق'}`
-                                : tuitionLocked ? 'مقفل لحين سداد الرسوم المستحقة' : 'مقفل — اضغط جاهز للامتحان أولاً'}
+                                : tuitionLocked ? 'مقفل لحين سداد الرسوم المستحقة' : exam.activityWindow?.open === false && !exam.activityWindow.canResume ? (exam.activityWindow.message || 'الفصل مغلق') : 'مقفل — اضغط جاهز للامتحان أولاً'}
                             </Badge>
                           )}
                         </div>
@@ -2243,7 +2255,7 @@ export function DashboardView() {
                         ) : null}
                       </div>
                       <div className="flex shrink-0 flex-col gap-2">
-                        {!prereqLocked && !tuitionLocked && !readiness?.readyMarked ? (
+                        {!prereqLocked && !tuitionLocked && exam.activityWindow?.open !== false && !readiness?.readyMarked ? (
                           <Button
                             onClick={() => markReadyForSemesterExam(exam.semester)}
                             className="bg-emerald-600 font-extrabold text-white hover:bg-emerald-700"
@@ -2257,7 +2269,7 @@ export function DashboardView() {
                           className="bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a] disabled:opacity-50"
                         >
                           <Hourglass className="ml-1 h-4 w-4" />
-                          {tuitionLocked ? 'مغلق لحين السداد' : exam.bestScore != null ? 'إعادة الامتحان' : 'ابدأ امتحان الفصل'}
+                          {tuitionLocked ? 'مغلق لحين السداد' : exam.activityWindow?.open === false ? (exam.activityWindow.canResume ? 'استئناف المحاولة' : 'الفصل مغلق') : exam.bestScore != null ? 'إعادة الامتحان' : 'ابدأ امتحان الفصل'}
                         </Button>
                       </div>
                     </div>
