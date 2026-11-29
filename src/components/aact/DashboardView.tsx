@@ -1251,7 +1251,7 @@ export function DashboardView() {
             <div className="rounded-[2rem] border border-red-100 bg-white p-4 shadow-sm">
               <div className="mb-3 flex items-center justify-between gap-2">
                 <h3 className="text-base font-black text-[#0f2b46]">المهام العاجلة</h3>
-                <span className="rounded-full bg-red-500 px-2 py-0.5 text-[11px] font-black text-white">{(pulseNotice ? 1 : 0) + assignments.filter((a) => !a.submitted).slice(0, 3).length}</span>
+                <span className="rounded-full bg-red-500 px-2 py-0.5 text-[11px] font-black text-white">{(pulseNotice ? 1 : 0) + assignments.filter((a) => !active?.archiveMode && !a.submitted).slice(0, 3).length}</span>
               </div>
               {pulseNotice ? (
                 <div className="mb-3 rounded-2xl border border-red-100 bg-red-50 p-3">
@@ -1278,7 +1278,7 @@ export function DashboardView() {
                 </div>
               ) : null}
               <div className="space-y-2">
-                {assignments.filter((a) => !a.submitted).slice(0, 3).map((assignment) => (
+                {assignments.filter((a) => !active?.archiveMode && !a.submitted).slice(0, 3).map((assignment) => (
                   <button key={assignment.id} type="button" onClick={() => openProgramWorkspace('content')} className="flex w-full items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-slate-50 p-3 text-right hover:bg-white">
                     <div className="min-w-0">
                       <p className="truncate text-xs font-black text-[#0f2b46]">{assignment.title}</p>
@@ -1287,7 +1287,7 @@ export function DashboardView() {
                     <FileText className="h-4 w-4 shrink-0 text-rose-500" />
                   </button>
                 ))}
-                {!pulseNotice && assignments.filter((a) => !a.submitted).length === 0 && (
+                {!pulseNotice && assignments.filter((a) => !active?.archiveMode && !a.submitted).length === 0 && (
                   <div className="rounded-2xl bg-emerald-50 p-3 text-center text-xs font-black text-emerald-700">لا توجد مهام عاجلة الآن</div>
                 )}
               </div>
