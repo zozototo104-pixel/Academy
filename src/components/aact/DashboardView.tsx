@@ -2387,7 +2387,7 @@ export function DashboardView() {
             </TabsContent>
 
             <TabsContent value="thesis" className="mt-6">
-              {dashboardTab === 'thesis' ? <ThesisTab /> : null}
+              {!active?.archiveMode && dashboardTab === 'thesis' ? <ThesisTab /> : null}
             </TabsContent>
 
             <TabsContent value="transcript" className="mt-6">
