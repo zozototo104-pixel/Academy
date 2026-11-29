@@ -113,6 +113,7 @@ function playStudentPulseTone() {
 interface UnitInfo {
   id: string
   order: number
+  semester?: number
   title: string
   summary?: string
   hasExam: boolean
@@ -846,6 +847,57 @@ export function DashboardView() {
     return openExam(exam.id, 'final')
   }
 
+  // اسم الفصل بالعربية للعرض: الأول / الثاني، ثم الرقم لما بعدهما.
+  const semesterLabel = (semester: number) =>
+    semester === 1 ? 'الأول' : semester === 2 ? 'الثاني' : `${semester}`
+
+  // فصل الوحدة من الحقل الذي يرجعه GET /api/progress (افتراضي 1 للتوافق).
+  const unitSemesterOf = (u: UnitInfo) => u.semester ?? 1
+
+  // سبب قفل الوحدة، أو null إن كانت مفتوحة: الفصل الأول مفتوح دائمًا،
+  // وفصل ٢+ مقفل حتى يسمح حارس الانتقال لذلك الفصل. لا دليل إغلاق =
+  // لا قفل: الخادم هو الحاكم النهائي عند الفتح، وواجهة الوحدة تعرض
+  // سبب رفضه إن رفض.
+  const unitLockedReason = (u: UnitInfo): string | null => {
+    const semester = unitSemesterOf(u)
+    if (semester <= 1) return null
+    const progression = (active?.semesterExams || []).find((e) => e.semester === semester)?.progression
+    if (!progression || progression.open) return null
+    return `الفصل ${semesterLabel(semester)} — بيفتح بعد اعتماد نتيجة الفصل ${semesterLabel(semester - 1)}`
+  }
+
+  // يرجع true إن كانت الوحدة مقفلة، بعد عرض السبب في مكانه.
+  const isUnitLocked = (u: UnitInfo): boolean => {
+    const lockedReason = unitLockedReason(u)
+    if (!lockedReason) return false
+    const progression = (active?.semesterExams || []).find((e) => e.semester === unitSemesterOf(u))?.progression
+    toast({ title: `الفصل ${semesterLabel(unitSemesterOf(u))} مقفل`, description: progression?.reasons?.[0] || lockedReason })
+    return true
+  }
+
+  // فتح وحدة مقفلة يعرض السبب بدل التنقل إلى صفحة فارغة.
+  const openUnitGuarded = (u: UnitInfo) => {
+    if (isUnitLocked(u)) return
+    return openUnit(u.id)
+  }
+
+  const openUnitExamGuarded = (u: UnitInfo) => {
+    if (isUnitLocked(u)) return
+    if (u.examId) return openExam(u.examId)
+  }
+
+  // تجميع الوحدات حسب الفصل لعرضها تحت عنواني الفصلين.
+  const unitsBySemester = (() => {
+    const groups = new Map<number, UnitInfo[]>()
+    for (const u of active?.units || []) {
+      const semester = unitSemesterOf(u)
+      const list = groups.get(semester) || []
+      list.push(u)
+      groups.set(semester, list)
+    }
+    return [...groups.entries()].sort((a, b) => a[0] - b[0]).map(([semester, units]) => ({ semester, units }))
+  })()
+
   const openStudyScheduleItem = (item: StudentStudyScheduleItem) => {
     if (item.unitId) return openUnit(item.unitId)
     if (item.examId) {
@@ -1232,14 +1284,16 @@ export function DashboardView() {
               <div className="space-y-2">
                 {(active?.units || []).slice(0, 4).map((unit, index) => {
                   const done = active?.completedUnits.includes(unit.id)
+                  const locked = unitLockedReason(unit) != null
                   return (
-                    <button key={unit.id} type="button" onClick={() => openUnit(unit.id)} className="flex w-full items-center gap-3 rounded-2xl border border-slate-100 bg-slate-50 p-3 text-right hover:bg-white">
-                      <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-black ${done ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'}`}>{index + 1}</span>
+                    <button key={unit.id} type="button" onClick={() => openUnitGuarded(unit)} className={`flex w-full items-center gap-3 rounded-2xl border border-slate-100 bg-slate-50 p-3 text-right hover:bg-white ${locked ? 'opacity-70' : ''}`}>
+                      <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-black ${done ? 'bg-emerald-100 text-emerald-700' : locked ? 'bg-slate-200 text-slate-500' : 'bg-blue-100 text-blue-700'}`}>{locked ? <Lock className="h-4 w-4" /> : index + 1}</span>
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-xs font-black text-[#0f2b46]">{unit.title}</p>
+                        <Badge variant="outline" className="mt-1 text-[9px] font-black">الفصل {semesterLabel(unit.semester ?? 1)}</Badge>
                         <Progress value={done ? 100 : 0} className="mt-2 h-1.5 bg-slate-200" />
                       </div>
-                      {done ? <CheckCircle2 className="h-4 w-4 text-emerald-600" /> : <ChevronLeft className="h-4 w-4 text-slate-400" />}
+                      {done ? <CheckCircle2 className="h-4 w-4 text-emerald-600" /> : locked ? <Lock className="h-4 w-4 text-slate-400" /> : <ChevronLeft className="h-4 w-4 text-slate-400" />}
                     </button>
                   )
                 })}
@@ -1918,49 +1972,63 @@ export function DashboardView() {
                   </TabsContent>
 
                   <TabsContent value="units" className="mt-0">
-                {/* Units */}
-                <div className="space-y-3">
-                  {active.units.map((u) => (
-                    <div
-                      key={u.id}
-                      className="flex flex-col gap-3 rounded-xl border border-slate-100 bg-white p-4 shadow-sm transition-colors hover:border-[#c9a227]/50 sm:flex-row sm:items-center"
-                    >
-                      <div
-                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-black ${
-                          u.completed ? 'bg-emerald-100 text-emerald-700' : 'bg-[#0f2b46] text-[#e0b83a]'
-                        }`}
-                      >
-                        {u.order}
-                      </div>
-                      <div className="flex-1">
-                        <div className="flex items-center gap-2">
-                          <h3 className="text-sm font-extrabold text-[#0f2b46]">{u.title}</h3>
-                          {u.completed ? (
-                            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                          ) : (
-                            <CircleDashed className="h-4 w-4 text-slate-300" />
-                          )}
-                        </div>
-                        <p className="mt-0.5 line-clamp-1 text-xs text-slate-500">{u.summary}</p>
-                        {u.bestScore != null && (
-                          <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-black ${
-                            u.examPassed ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
-                          }`}>
-                            أفضل نتيجة: {u.bestScore}% {u.examPassed ? '— ناجح ✓' : `(النجاح ${u.examPassScore}%)`}
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex shrink-0 gap-2">
-                        <Button size="sm" onClick={() => openUnit(u.id)} className="bg-[#0f2b46] font-bold text-[#f5f0e1] hover:bg-[#12365c]">
-                          <BookOpen className="ml-1 h-3.5 w-3.5" /> المحتوى
-                        </Button>
-                        {u.examId && (
-                          <Button size="sm" variant="outline" onClick={() => openExam(u.examId!)} className="border-[#c9a227] font-bold text-[#a8841a] hover:bg-[#f7edd0]">
-                            <ClipboardCheck className="ml-1 h-3.5 w-3.5" /> الاختبار
-                          </Button>
-                        )}
-                      </div>
-                    </div>
+                {/* Units — مجمّعة حسب الفصل، والمقفل يبيّن سببه في مكانه */}
+                <div className="space-y-5">
+                  {unitsBySemester.map(({ semester, units }) => (
+                    <section key={semester} className="space-y-3">
+                      <h3 className="text-sm font-black text-[#0f2b46]">الفصل {semesterLabel(semester)}</h3>
+                      {units.map((u) => {
+                        const lockedReason = unitLockedReason(u)
+                        const locked = lockedReason != null
+                        return (
+                          <div
+                            key={u.id}
+                            className={`flex flex-col gap-3 rounded-xl border p-4 shadow-sm transition-colors sm:flex-row sm:items-center ${locked ? 'border-slate-100 bg-slate-50 opacity-70' : 'border-slate-100 bg-white hover:border-[#c9a227]/50'}`}
+                          >
+                            <div
+                              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-black ${
+                                u.completed ? 'bg-emerald-100 text-emerald-700' : locked ? 'bg-slate-200 text-slate-500' : 'bg-[#0f2b46] text-[#e0b83a]'
+                              }`}
+                            >
+                              {locked ? <Lock className="h-4 w-4" /> : u.order}
+                            </div>
+                            <div className="flex-1">
+                              <div className="flex items-center gap-2">
+                                <h3 className="text-sm font-extrabold text-[#0f2b46]">{u.title}</h3>
+                                {u.completed ? (
+                                  <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                                ) : locked ? (
+                                  <Lock className="h-4 w-4 text-slate-400" />
+                                ) : (
+                                  <CircleDashed className="h-4 w-4 text-slate-300" />
+                                )}
+                              </div>
+                              <p className="mt-0.5 line-clamp-1 text-xs text-slate-500">{u.summary}</p>
+                              {locked && (
+                                <p className="mt-1 text-[11px] font-black leading-5 text-amber-700">{lockedReason}</p>
+                              )}
+                              {u.bestScore != null && (
+                                <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-black ${
+                                  u.examPassed ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
+                                }`}>
+                                  أفضل نتيجة: {u.bestScore}% {u.examPassed ? '— ناجح ✓' : `(النجاح ${u.examPassScore}%)`}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex shrink-0 gap-2">
+                              <Button size="sm" onClick={() => openUnitGuarded(u)} className={locked ? 'bg-slate-400 font-bold text-white hover:bg-slate-400' : 'bg-[#0f2b46] font-bold text-[#f5f0e1] hover:bg-[#12365c]'}>
+                                <BookOpen className="ml-1 h-3.5 w-3.5" /> المحتوى
+                              </Button>
+                              {u.examId && (
+                                <Button size="sm" variant="outline" onClick={() => openUnitExamGuarded(u)} className="border-[#c9a227] font-bold text-[#a8841a] hover:bg-[#f7edd0]">
+                                  <ClipboardCheck className="ml-1 h-3.5 w-3.5" /> الاختبار
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </section>
                   ))}
                 </div>
                   </TabsContent>

@@ -246,6 +246,7 @@ export async function GET(req: NextRequest) {
       units: program.units.map((u) => ({
         id: u.id,
         order: u.order,
+        semester: u.semester,
         title: u.title,
         summary: u.summary,
         hasExam: !!u.exam,

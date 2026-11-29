@@ -63,6 +63,7 @@ export function UnitView() {
   const { activeUnitId, navigate, openExam, openProgram } = useAppStore()
   const { toast } = useToast()
   const [data, setData] = useState<UnitData | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [marking, setMarking] = useState(false)
   const [speaking, setSpeaking] = useState(false)
@@ -75,9 +76,14 @@ export function UnitView() {
       return
     }
     setLoading(true)
+    setData(null)
+    setLoadError(null)
     api<UnitData>(`/api/unit?id=${activeUnitId}`)
       .then(setData)
-      .catch((e) => toast({ title: 'خطأ', description: e.message, variant: 'destructive' }))
+      .catch((e) => {
+        setLoadError(e?.message || 'تعذر تحميل الوحدة')
+        toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
+      })
       .finally(() => setLoading(false))
   }, [activeUnitId])
 
@@ -140,10 +146,21 @@ export function UnitView() {
   if (!data) {
     return (
       <div className="mx-auto max-w-3xl px-4 py-16 text-center text-slate-500">
-        الوحدة غير متاحة —{' '}
-        <button className="font-bold text-[#a8841a] underline" onClick={() => navigate('dashboard')}>
-          العودة للبوابة
-        </button>
+        {loadError ? (
+          <>
+            <p className="text-sm font-bold leading-7 text-slate-600">{loadError}</p>
+            <button className="mt-3 font-bold text-[#a8841a] underline" onClick={() => navigate('dashboard')}>
+              العودة للبوابة
+            </button>
+          </>
+        ) : (
+          <>
+            الوحدة غير متاحة —{' '}
+            <button className="font-bold text-[#a8841a] underline" onClick={() => navigate('dashboard')}>
+              العودة للبوابة
+            </button>
+          </>
+        )}
       </div>
     )
   }
