@@ -349,7 +349,7 @@ export function UnitView() {
         <p className="flex-1 text-xs leading-relaxed text-slate-600">
           لديك سؤال عن هذا المحتوى؟ المشرف الذكي جاهز للإجابة <strong>صوتاً وكتابة</strong> على مدار الساعة.
         </p>
-        <Button size="sm" onClick={() => navigate('chat')} className="bg-[#0f2b46] font-bold text-[#e0b83a] hover:bg-[#12365c]">
+        <Button size="sm" onClick={() => { useAppStore.setState({ activeProgramId: program.id }); navigate('chat') }} className="bg-[#0f2b46] font-bold text-[#e0b83a] hover:bg-[#12365c]">
           اسأل الآن
         </Button>
       </div>
