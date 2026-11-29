@@ -2614,6 +2614,8 @@ model ProgramExtensionRequest {
   user         User       @relation(fields: [userId], references: [id], onDelete: Restrict)
   programId    String
   program      Program    @relation(fields: [programId], references: [id], onDelete: Restrict)
+  semester     Int? // null for a whole-program request
+  validUntil   DateTime?
   requestedDays Int
   reason       String
   status       String     @default("PENDING") // PENDING | APPROVED | REJECTED
