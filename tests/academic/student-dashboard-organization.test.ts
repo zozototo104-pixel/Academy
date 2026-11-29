@@ -146,10 +146,21 @@ describe('student dashboard visual organization', () => {
     required(source, 'value={programContentTab} onValueChange={setProgramContentTab}')
     required(source, 'value="books"')
     required(source, 'value="exams"')
-    const navModel = source.slice(source.indexOf('const dashboardTabOptions'), source.indexOf('return ('))
-    expect(navModel.includes('api<')).toBe(false)
-    expect(navModel.includes('fetch(')).toBe(false)
-    expect(navModel.includes('localStorage')).toBe(false)
+    const navStart = source.indexOf('const dashboardTabOptions')
+    expect(navStart).toBeGreaterThan(-1)
+    const navEnd = source.indexOf('\n  return (', navStart)
+    expect(navEnd).toBeGreaterThan(navStart)
+    const navModel = source.slice(navStart, navEnd)
+    required(navModel, 'const primaryStudentCards = [')
+    const navigationCode = [
+      navModel,
+      functionBody('selectDashboardTab'),
+      functionBody('openProgramWorkspace'),
+      functionBody('scrollToDashboardContent'),
+    ].join('\n')
+    expect(navigationCode).not.toMatch(/\bapi\s*(?:<|\()/)
+    expect(navigationCode).not.toMatch(/\bfetch\s*\(/)
+    expect(navigationCode).not.toMatch(/\blocalStorage\b/)
   })
 
   test('keeps supervisor access behavior protected', () => {
