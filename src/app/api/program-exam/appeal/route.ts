@@ -4,7 +4,7 @@ import { requireUser } from '@/lib/auth'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { isAssignedStudent } from '@/lib/supervisor-scope'
-import { getSemesterState, windowContextFor } from '@/lib/semester-lifecycle'
+import { submissionWindowCheck, windowContextFor } from '@/lib/semester-lifecycle'
 
 // ===== 12.2 الاعتراض على نتيجة الامتحان (Appeal) — يُحوَّل للمراجعة اليدوية =====
 
@@ -39,8 +39,8 @@ export async function POST(req: NextRequest) {
       const examRef: any = (attempt as any).exam
       if (examRef?.programId && examRef?.semester) {
         const ctx = await windowContextFor(db, user.id, examRef.programId)
-        const state = ctx ? await getSemesterState(db, ctx.enrollment.id, examRef.semester) : null
-        if (state?.status === 'CLOSED') {
+        const period = ctx ? await submissionWindowCheck(db, { ...ctx, semester: examRef.semester }) : null
+        if (!period?.ok) {
           return NextResponse.json({ error: 'أُغلق الفصل واعتُمدت نتيجته؛ انتهت الاعتراضات العادية لهذا الفصل.', code: 'SEMESTER_CLOSED' }, { status: 409 })
         }
       }
