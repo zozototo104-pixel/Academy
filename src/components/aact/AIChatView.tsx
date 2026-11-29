@@ -227,7 +227,7 @@ export function AIChatView() {
   useEffect(() => {
     if (!user) return
     setLoadingHistory(true)
-    api<{ messages: any[] }>('/api/chat')
+    api<{ messages: any[] }>('/api/chat' + (activeProgramId ? '?programId=' + encodeURIComponent(activeProgramId) : ''))
       .then((d) => {
         setAccessLockedMessage(null)
         setMessages(d.messages.map((m) => ({
@@ -241,7 +241,7 @@ export function AIChatView() {
       })
       .catch((e: any) => setAccessLockedMessage(e?.message || 'المشرف الذكي غير مفعل لهذا الطالب بعد.'))
       .finally(() => setLoadingHistory(false))
-  }, [user])
+  }, [user, activeProgramId])
 
   useEffect(() => {
     const w = window as any
