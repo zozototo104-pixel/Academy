@@ -106,7 +106,7 @@ export default function StudentReminderBanner({ enrollmentId }: { enrollmentId: 
   const visible = reminders.filter((r) => r.enrollmentId === enrollmentId && (r.status === 'EXPIRED' || !!r.renewableSemesters?.length || r.pending.length > 0 || (r.daysLeft != null && r.daysLeft <= 10)))
   const voiceText = visible
     .map((r) => {
-      if (r.status === 'EXPIRED') return `أُغلق برنامج ${r.programTitle} لانتهاء مدته. يمكنك طلب تمديد بأسباب مقنعة.`
+      if (r.status === 'EXPIRED') return ''
       const items = r.pending.slice(0, 3).map((p) => `${p.title}`).join('، ')
       const deadline = r.daysLeft != null && r.daysLeft <= 10 ? ` باقي ${r.daysLeft} أيام على انتهاء برنامج ${r.programTitle}.` : ''
       return `${items ? `تذكير: ${items}.` : ''}${deadline}`
@@ -130,9 +130,11 @@ export default function StudentReminderBanner({ enrollmentId }: { enrollmentId: 
 
   if (!loaded || !visible.length) return null
 
+  const expired = visible[0].status === 'EXPIRED'
+
   const submitRequest = async (enrollmentId: string) => {
     const days = Number(formDays)
-    if (!Number.isFinite(days) || days < 1 || days > 365) {
+    if (!Number.isInteger(days) || days < 1 || days > 365) {
       toast({ title: 'عدد أيام التمديد يجب أن يكون بين 1 و 365', variant: 'destructive' })
       return
     }
@@ -144,7 +146,7 @@ export default function StudentReminderBanner({ enrollmentId }: { enrollmentId: 
     try {
       await api('/api/student/extension-requests', {
         method: 'POST',
-        body: JSON.stringify({ enrollmentId, semester, requestedDays: Math.floor(days), reason: formReason.trim() }),
+        body: JSON.stringify({ enrollmentId, semester, requestedDays: days, reason: formReason.trim() }),
       })
       toast({ title: 'تم إرسال طلب التمديد — بانتظار قرار الأدمن' })
       setFormOpen(null)
@@ -159,14 +161,14 @@ export default function StudentReminderBanner({ enrollmentId }: { enrollmentId: 
   }
 
   return (
-    <div className="mb-6 rounded-[2rem] border-2 border-red-500 bg-red-50 p-4 shadow-sm" role="alert">
+    <div className={`mb-6 rounded-[2rem] border-2 p-4 shadow-sm ${expired ? 'border-slate-200 bg-slate-50' : 'border-red-500 bg-red-50'}`} role={expired ? 'region' : 'alert'} aria-label={expired ? 'تجديد البرنامج' : 'تذكير دراسي'}>
       <div className="flex flex-wrap items-start gap-3">
-        <span className="relative mt-1 flex h-4 w-4 shrink-0">
+        {!expired && <span className="relative mt-1 flex h-4 w-4 shrink-0">
           <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-75" />
           <span className="relative inline-flex h-4 w-4 rounded-full bg-red-600" />
-        </span>
+        </span>}
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-black leading-6 text-red-700">تذكير دراسي — لا تؤجله</p>
+          <p className="text-sm font-black leading-6 text-red-700">{expired ? 'تجديد البرنامج' : 'تذكير دراسي'}</p>
           <div className="mt-2 space-y-3">
             {visible.map((r) => {
               const scopes = r.status === 'EXPIRED' ? [null] : r.renewableSemesters ?? []
