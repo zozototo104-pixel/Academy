@@ -32,6 +32,90 @@ import {
   BookMarked, Hourglass, ScrollText, MessageCircle, Bell, ListChecks, Download, ExternalLink, Video, PlayCircle,
 } from 'lucide-react'
 
+type GradeAppealAttempt = {
+  id: string; kind: 'UNIT' | 'SEMESTER'; title: string; unitTitle: string | null
+  semester: number; score: number | null; submittedAt: string | null
+  status: string; response: string | null; canAppeal: boolean; unavailableReason: string | null
+}
+
+// This panel reads graded attempts only, never exam questions or submission access.
+// Key the component by enrollment so switching programs discards the old form.
+export function StudentGradeAppeals({ programId }: { programId: string }) {
+  const [expanded, setExpanded] = useState(false)
+  const [rows, setRows] = useState<GradeAppealAttempt[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [selected, setSelected] = useState<string | null>(null)
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const generation = useRef(0)
+  const { toast } = useToast()
+  const load = useCallback(async () => {
+    const seq = ++generation.current
+    setLoading(true)
+    setError(null)
+    try {
+      const data = await api<{ attempts: GradeAppealAttempt[] }>(`/api/program-exam/appeal?programId=${encodeURIComponent(programId)}`)
+      if (seq === generation.current) setRows(data.attempts)
+    } catch (e: any) {
+      if (seq === generation.current) setError(e.message || 'تعذر تحميل نتائج الامتحانات')
+    } finally {
+      if (seq === generation.current) setLoading(false)
+    }
+  }, [programId])
+  useEffect(() => {
+    if (expanded) void load()
+    return () => { generation.current++ }
+  }, [expanded, load])
+  const submit = async (row: GradeAppealAttempt) => {
+    if (busy || !row.canAppeal || reason.trim().length < 10) return
+    const seq = generation.current
+    setBusy(true)
+    try {
+      await api(row.kind === 'UNIT' ? '/api/unit-exam/appeal' : '/api/program-exam/appeal', {
+        method: 'POST', body: JSON.stringify({ attemptId: row.id, reason: reason.trim() }),
+      })
+      if (seq !== generation.current) return
+      setRows(prev => prev.map(item => item.id === row.id && item.kind === row.kind ? { ...item, status: 'PENDING', canAppeal: false } : item))
+      setSelected(null)
+      setReason('')
+      toast({ title: 'تم إرسال طلب مراجعة الدرجة' })
+      await load()
+    } catch (e: any) {
+      if (seq === generation.current) {
+        toast({ title: 'تعذر إرسال الاعتراض', description: e.message, variant: 'destructive' })
+        await load()
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+  return <section className="mt-4 space-y-3 rounded-xl border border-slate-200 p-3" aria-label="مراجعة درجات الامتحانات">
+    <Button type="button" variant="outline" aria-expanded={expanded} disabled={busy} onClick={() => setExpanded(v => !v)}>نتائج الامتحانات والاعتراضات</Button>
+    {expanded && <>
+      <p className="text-xs text-slate-600">يمكنك مراجعة درجات المحاولات المصححة دون إعادة الامتحان، حتى بعد انتهاء مهلة الدراسة ما لم تُعتمد نتيجة الفصل.</p>
+      <Button type="button" size="sm" variant="outline" disabled={loading || busy} onClick={() => void load()}>تحديث النتائج</Button>
+      {loading && <p role="status">جاري تحميل النتائج...</p>}
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {!loading && !error && !rows.length && <p className="text-sm">لا توجد محاولات مصححة في هذا البرنامج.</p>}
+      {!error && rows.map(row => {
+        const key = row.kind + ':' + row.id
+        return <article key={key} className="space-y-2 break-words rounded-lg border p-3 text-sm">
+          <p className="font-bold">{row.title} — الفصل {row.semester}</p>
+          {row.unitTitle && <p>{row.unitTitle}</p>}
+          <p>{row.score == null ? 'الدرجة غير متاحة' : `الدرجة: ${row.score}%`}{row.submittedAt ? ` · ${new Date(row.submittedAt).toLocaleDateString('ar-EG')}` : ''}</p>
+          {row.status === 'PENDING' ? <p>طلب المراجعة قيد الدراسة</p> : row.status === 'REVIEWED' ? <p>تمت مراجعة الاعتراض — {row.response || 'راجع الإدارة للتفاصيل.'}</p> : row.canAppeal ? (
+            selected === key ? <div className="space-y-2">
+              <Textarea aria-label="سبب الاعتراض على الدرجة" value={reason} maxLength={2000} onChange={e => setReason(e.target.value)} disabled={busy} />
+              <div className="flex flex-wrap gap-2"><Button type="button" disabled={busy || loading || reason.trim().length < 10} onClick={() => void submit(row)}>إرسال طلب المراجعة</Button><Button type="button" variant="outline" disabled={busy} onClick={() => { setSelected(null); setReason('') }}>إلغاء</Button></div>
+            </div> : <Button type="button" size="sm" variant="outline" disabled={busy || loading} onClick={() => { setSelected(key); setReason('') }}>{row.kind === 'UNIT' ? 'التماس مراجعة درجة الوحدة' : 'اعتراض على درجة الفصل'}</Button>
+          ) : <p className="text-xs text-slate-600">{row.unavailableReason || 'المراجعة غير متاحة لهذه المحاولة.'}</p>}
+        </article>
+      })}
+    </>}
+  </section>
+}
+
 const STUDENT_STATUS_LABEL: Record<string, string> = {
   AWAITING_FEE: 'بانتظار رسوم التقديم',
   UNDER_REVIEW: 'قيد مراجعة الإدارة',
