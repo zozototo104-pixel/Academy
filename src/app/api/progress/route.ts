@@ -13,6 +13,7 @@ import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { SEMESTER_DECISION_ACTIVE, withdrawSemesterRaise } from '@/lib/semester-decision'
 import { getSemesterDecisionBrief, requestSemesterDecision } from '@/lib/semester-raise'
 import { canReadEnrollmentStudy, enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
+import { submissionWindowCheck } from '@/lib/semester-lifecycle'
 
 // GET /api/progress?programId=xxx — تفاصيل البرنامج مع وحداته وتقدم الطالب
 export async function GET(req: NextRequest) {
@@ -136,6 +137,15 @@ export async function GET(req: NextRequest) {
       }),
     )
     const progressionBySemester = new Map(progressionEntries)
+    const archiveMode = enrollmentArchiveMode(enrollment)
+    const activityByExam = new Map(await Promise.all(semesterExams.map(async exam => {
+      const verdict = await submissionWindowCheck(db, { enrollment, program, semester: exam.semester })
+        .catch(() => ({ ok: false as const, message: 'تعذر التحقق من نافذة الفصل. حدّث البرنامج وأعد المحاولة.' }))
+      const canResume = !archiveMode && !verdict.ok && !!(await db.programExamAttempt.findFirst({
+        where: { userId: user.id, examId: exam.id, status: 'STARTED' }, select: { id: true },
+      }).catch(() => null))
+      return [exam.id, { open: verdict.ok, message: verdict.ok ? null : verdict.message, canResume }] as const
+    })))
     // موجز قرار إنهاء الفصل لكل فصل (سجل القرار): وقائع النافذة وحالة
     // الطلب من مصدر الخادم الوحيد. يُحسب فقط عند تفعيل الميزة، ودفاعي
     // لكل فصل: أي فشل يترك الموجز فارغًا ولا يُسقط بقية التقدم.
@@ -217,7 +227,7 @@ export async function GET(req: NextRequest) {
       },
       progress,
       enrollmentId: enrollment.id,
-      archiveMode: enrollmentArchiveMode(enrollment),
+      archiveMode,
       certificateNo: enrollment.certificateNo,
       status: enrollment.status,
       finalScore: enrollment.finalScore,
@@ -244,6 +254,7 @@ export async function GET(req: NextRequest) {
           readiness: semesterReadiness.find((r) => r.semester === exam.semester) || null,
           progression: progressionBySemester.get(exam.semester) ?? { open: false, reasons: ['تعذر التحقق من حالة الفصل السابق'] },
           decisionBrief: decisionBriefs[examIndex] ?? null,
+          activityWindow: activityByExam.get(exam.id) ?? { open: false, message: 'تعذر التحقق من نافذة الفصل.', canResume: false },
           tuitionGate: {
             allowed,
             code: allowed ? null : exam.semester >= 2 ? 'TUITION_FULL_REQUIRED' : 'TUITION_HALF_REQUIRED',
@@ -371,8 +382,13 @@ export async function POST(req: NextRequest) {
     }
     if (action === 'READY_FOR_EXAM') {
       if (!programId || !semester) return NextResponse.json({ error: 'معرف البرنامج والفصل مطلوبان' }, { status: 400 })
-      const enrollment = await db.enrollment.findUnique({ include: { program: { select: studyPeriodFields } }, where: { userId_programId: { userId: user.id, programId } } })
+      const requestedSemester = Number(semester)
+      if (!Number.isInteger(requestedSemester) || requestedSemester < 1) return NextResponse.json({ error: 'رقم الفصل غير صالح' }, { status: 400 })
+      const enrollment = await db.enrollment.findUnique({ include: { program: { select: { ...studyPeriodFields, semestersCount: true } } }, where: { userId_programId: { userId: user.id, programId } } })
       if (!enrollment || enrollmentArchiveMode(enrollment)) return NextResponse.json({ error: 'هذا التسجيل لا يقبل أنشطة دراسية جديدة.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
+      if (enrollment.program.semestersCount != null && requestedSemester > enrollment.program.semestersCount) return NextResponse.json({ error: 'رقم الفصل غير صالح' }, { status: 400 })
+      const window = await submissionWindowCheck(db, { enrollment, program: enrollment.program, semester: requestedSemester })
+      if (!window.ok) return NextResponse.json({ error: window.message, code: window.code }, { status: 403 })
       const tuitionGate = await enforceSemesterTuitionGate(user.id, programId, Number(semester))
       if (!tuitionGate.ok) {
         return NextResponse.json({ error: tuitionGate.error, code: tuitionGate.code, tuitionPlan: tuitionGate.plan }, { status: 402 })
@@ -380,7 +396,6 @@ export async function POST(req: NextRequest) {
       // Semester 2+ needs an officially approved previous result,
       // whether PASSED or FAILED. The frozen readiness engine retains
       // its original semantics for semester 1.
-      const requestedSemester = Number(semester)
       const readiness = requestedSemester > 1
         ? await markSemesterReadyAfterApprovedResult(db, user.id, programId, requestedSemester)
         : await markSemesterReady(user.id, programId, requestedSemester)
