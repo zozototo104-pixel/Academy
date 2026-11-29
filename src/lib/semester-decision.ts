@@ -414,7 +414,7 @@ export async function loadSemesterPeriod(
   const now = input.now ?? new Date()
   const renewal = input.enrollmentId ? await renewalDeadlineFor(client, input.enrollmentId, input.semester) : null
   const endAt = renewal && renewal > win.endAt ? renewal : win.endAt
-  return { endAt, ended: now.getTime() > endAt.getTime() }
+  return { endAt, ended: now.getTime() >= endAt.getTime() }
 }
 
 export type ClosureRight = {
