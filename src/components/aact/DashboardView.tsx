@@ -747,7 +747,7 @@ export function DashboardView() {
         body: JSON.stringify({ action: 'READY_FOR_EXAM', programId: active.program.id, semester }),
       })
       toast({ title: 'تم تحديث جاهزية الامتحان', description: res.message })
-      await open(active.program.id)
+      await open(active.program.id, true)
       return true
     } catch (e: any) {
       toast({ title: 'تعذر تفعيل الامتحان', description: e.message, variant: 'destructive' })
@@ -805,7 +805,7 @@ export function DashboardView() {
               ? 'طلب الإنهاء المبكر محفوظ — يُرفع عند اكتمال تصحيح امتحان الفصل ودرجاتك المعلّقة.'
               : 'اخترت استكمال أعمال الفصل — لا تُرفع نتيجتك إلا بطلبك أو عند انتهاء فترة الفصل.',
       })
-      await open(active.program.id)
+      await open(active.program.id, true)
     } catch (e: any) {
       toast({
         title: readinessActivated ? 'تفعّل الامتحان لكن لم يُحفظ قرار الفصل' : 'تعذر حفظ القرار',
@@ -828,7 +828,7 @@ export function DashboardView() {
         body: JSON.stringify({ action: 'SEMESTER_DECISION_WITHDRAW', programId: active.program.id, semester }),
       })
       toast({ title: 'تم سحب طلب الرفع', description: 'يمكنك استكمال أعمال الفصل والرفع مجددًا قبل انتهاء فترته.' })
-      await open(active.program.id)
+      await open(active.program.id, true)
     } catch (e: any) {
       toast({ title: 'تعذر سحب الطلب', description: e.message, variant: 'destructive' })
     } finally {
@@ -853,7 +853,7 @@ export function DashboardView() {
       await api('/api/assignments', { method: 'POST', body: fd })
       setAssignmentDrafts((prev) => ({ ...prev, [assignmentId]: '' }))
       setAssignmentFiles((prev) => ({ ...prev, [assignmentId]: null }))
-      if (active) await open(active.program.id)
+      if (active) await open(active.program.id, true)
       window.setTimeout(() => window.scrollTo({ top: scrollBeforeSubmit, behavior: 'smooth' }), 80)
       toast({ title: 'تم تسليم الواجب', description: 'سيظهر في لوحة الإدارة للتصحيح والمراجعة' })
     } catch (e: any) {
