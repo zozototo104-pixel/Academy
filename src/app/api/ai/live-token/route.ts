@@ -27,9 +27,11 @@ async function handler(req: NextRequest) {
     const urlThesisId = req.nextUrl.searchParams.get('thesisId')
     let bodyPurpose: unknown = null
     let bodyThesisId: unknown = null
+    let programId = req.nextUrl.searchParams.get('programId')
     let bodySessionId: unknown = null
     if (req.method === 'POST') {
       const body = await req.json().catch(() => null) as any
+      if (typeof body?.programId === 'string') programId = body.programId
       bodyPurpose = body?.purpose
       bodyThesisId = body?.thesisId
       bodySessionId = body?.sessionId
@@ -39,7 +41,7 @@ async function handler(req: NextRequest) {
     // أكاديميًا لا يسكّ رموز SUPERVISOR من هذا المدخل أيضًا.
     if ((user as any).role === 'STUDENT' && purpose === 'SUPERVISOR') {
       try {
-        await requireStudentAiSupervisorAccess(user as any)
+        await requireStudentAiSupervisorAccess(user as any, programId)
       } catch (err: any) {
         if (err?.code === 'AI_SUPERVISOR_LOCKED' || err?.message === 'AI_SUPERVISOR_LOCKED') {
           return NextResponse.json({ error: err.reason, code: 'AI_SUPERVISOR_LOCKED' }, { status: 403 })
