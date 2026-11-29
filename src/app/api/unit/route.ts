@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { getStudentTuitionPlan } from '@/lib/tuition-installments'
+import { enrollmentArchiveMode } from '@/lib/enrollment-status'
 
 // GET /api/unit?id=xxx — محتوى الوحدة التدريبية للمسجلين فقط
 export async function GET(req: NextRequest) {
@@ -94,6 +95,7 @@ export async function GET(req: NextRequest) {
     const finalExam = semesterExams.filter((e) => e.questionCount > 0)[0] || null
 
     return NextResponse.json({
+      archiveMode: enrollmentArchiveMode(enrollment),
       unit: {
         id: unit.id,
         order: unit.order,
