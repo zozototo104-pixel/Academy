@@ -999,14 +999,14 @@ export function DashboardView() {
 
   const dashboardTabOptions = [
     { value: 'programs', label: 'الرئيسية والمقرر والكتاب', show: hasProgramDashboard },
-    { value: 'supervision', label: 'المشرف الذكي وحواراته ونقاط القوة', show: hasProgramDashboard },
+    { value: 'supervision', label: 'المشرف الذكي وحواراته ونقاط القوة', show: hasProgramDashboard && !active?.archiveMode },
     { value: 'lectures', label: 'المحاضرات واللقاءات', show: hasProgramDashboard && lecturesVisible },
     { value: 'guide', label: 'شرح خطوات الدراسة واجتياز الامتحانات في المنصة', show: hasProgramDashboard && guideVisible },
     { value: 'payments', label: 'المدفوعات والرسوم', show: true },
     { value: 'deliverables', label: 'المخرجات والخدمات', show: showDeliverablesTab },
     { value: 'notifications', label: 'الإشعارات والتنبيهات', show: true },
     { value: 'messages', label: 'رسائل الإدارة', show: true },
-    { value: 'thesis', label: 'بحث التخرج والمناقشة', show: hasProgramDashboard },
+    { value: 'thesis', label: 'بحث التخرج والمناقشة', show: hasProgramDashboard && !active?.archiveMode },
     { value: 'transcript', label: 'السجل الأكاديمي', show: hasProgramDashboard },
     { value: 'certs', label: 'الشهادات', show: hasProgramDashboard },
   ].filter((item) => item.show)
@@ -1018,7 +1018,7 @@ export function DashboardView() {
       text: 'شاهد الفيديو لتتعلم كيف تدرس من المنصة خطوة بخطوة',
       icon: <PlayCircle className="h-8 w-8 text-amber-600" />,
       action: () => selectDashboardTab('guide'),
-      show: hasProgramDashboard && guideVisible,
+      show: hasProgramDashboard && guideVisible && !active?.archiveMode,
       tone: 'from-amber-50 to-white border-amber-100',
     },
     {
@@ -1036,7 +1036,7 @@ export function DashboardView() {
       text: `${active?.units.length || 0} وحدة · ${assignments.length} واجب`,
       icon: <ClipboardCheck className="h-8 w-8 text-emerald-600" />,
       action: () => openProgramWorkspace('content'),
-      show: hasProgramDashboard,
+      show: !active?.archiveMode && hasProgramDashboard,
       tone: 'from-emerald-50 to-white border-emerald-100',
     },
     {
@@ -1054,7 +1054,7 @@ export function DashboardView() {
       text: `${active?.semesterExams?.length || 0} امتحان نهائي · اختبارات الوحدات داخل الوحدات`,
       icon: <ListChecks className="h-8 w-8 text-violet-600" />,
       action: () => openProgramWorkspace('content', 'exams'),
-      show: hasProgramDashboard,
+      show: !active?.archiveMode && hasProgramDashboard,
       tone: 'from-violet-50 to-white border-violet-100',
     },
     {
@@ -1063,7 +1063,7 @@ export function DashboardView() {
       text: publishedScheduleWeeks.length ? `${publishedScheduleWeeks.length} أسبوع منشور` : 'خطة الفصول والمواد',
       icon: <ScrollText className="h-8 w-8 text-sky-600" />,
       action: () => openProgramWorkspace('schedule'),
-      show: hasProgramDashboard,
+      show: !active?.archiveMode && hasProgramDashboard,
       tone: 'from-sky-50 to-white border-sky-100',
     },
     {
@@ -1105,14 +1105,14 @@ export function DashboardView() {
               <Bell className="h-4 w-4" />
               {!!studentSummary?.unread && <span className="absolute -right-1 -top-1 rounded-full bg-red-500 px-1.5 py-0.5 text-[10px] font-black text-white">{studentSummary.unread}</span>}
             </Button>
-            <Button type="button" variant="outline" onClick={openAiSupervisor} className="h-11 rounded-2xl border-[#c9a227]/40 bg-white px-3 text-xs font-black text-[#a8841a] hover:bg-[#fffaf0]">
+            <Button disabled={!!active?.archiveMode} type="button" variant="outline" onClick={openAiSupervisor} className="h-11 rounded-2xl border-[#c9a227]/40 bg-white px-3 text-xs font-black text-[#a8841a] hover:bg-[#fffaf0]">
               <Bot className="ml-1.5 h-4 w-4" /> المشرف الذكي
             </Button>
           </div>
         </div>
       </div>
 
-      <StudentReminderBanner />
+      {active && !loadingActive && active.archiveMode !== 'GRADUATED' && <StudentReminderBanner key={active.enrollmentId} enrollmentId={active.enrollmentId} />}
 
       {enrollmentsLoadError && (
         <div className="mb-5 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700" role="alert">
