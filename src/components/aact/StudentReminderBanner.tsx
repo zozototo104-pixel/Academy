@@ -21,10 +21,12 @@ interface ReminderItem {
   deadlineAt: string | null
   daysLeft: number | null
   pending: { kind: string; title: string; detail: string }[]
+  renewableSemesters?: number[]
   finalScore?: number | null
 }
 
 interface ExtensionRequest {
+  semester: number | null
   id: string
   enrollmentId: string
   status: string
@@ -36,12 +38,13 @@ function fmtDate(value: string): string {
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('ar-EG')
 }
 
-export default function StudentReminderBanner() {
+export default function StudentReminderBanner({ enrollmentId }: { enrollmentId: string }) {
   const [reminders, setReminders] = useState<ReminderItem[]>([])
   const [requests, setRequests] = useState<ExtensionRequest[]>([])
   const [loaded, setLoaded] = useState(false)
   const [speaking, setSpeaking] = useState(false)
   const [formOpen, setFormOpen] = useState<string | null>(null)
+  const [semester, setSemester] = useState<number | null>(null)
   const [formDays, setFormDays] = useState('')
   const [formReason, setFormReason] = useState('')
   const [submitting, setSubmitting] = useState(false)
