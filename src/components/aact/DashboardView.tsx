@@ -803,6 +803,11 @@ export function DashboardView() {
   }
 
   const currentStudentAction = (() => {
+    if (active?.archiveMode) return {
+      title: active.archiveMode === 'GRADUATED' ? 'تخرّجت من هذا البرنامج' : 'انتهت مدة هذا البرنامج',
+      text: active.archiveMode === 'GRADUATED' ? 'مواد البرنامج ونتائجك متاحة للمراجعة، وشهادتك في تبويب الشهادات.' : 'مواد البرنامج ونتائجك متاحة للمراجعة. يمكنك تقديم طلب تجديد مع توضيح السبب.',
+      tab: 'programs',
+    }
     if (studentSummary?.summary?.requiredAction) {
       const a = studentSummary.summary.requiredAction
       return { title: a.title, text: a.body, tab: a.target }
