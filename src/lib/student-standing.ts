@@ -10,6 +10,7 @@
 // تقديم ومواعيد فقط.
 
 import { daysLeftUntil, getEnrollmentDeadline, getSemesterUnitWindows } from './program-duration'
+import { getSemesterState, renewalDeadlineFor } from './semester-lifecycle'
 
 export type StandingUnitState = 'GRADED' | 'IN_PROGRESS' | 'NOT_STARTED'
 
@@ -81,6 +82,7 @@ const SAT_PROGRAM_ATTEMPT_STATUSES = new Set(['SUBMITTED', 'NEEDS_REVIEW', 'GRAD
 export async function getSemesterStanding(
   client: any,
   args: {
+    enrollmentId?: string
     userId: string
     programId: string
     enrollment: { createdAt: Date | string; status: string; renewedUntil?: Date | string | null; extensionDays?: number | null }
@@ -120,7 +122,21 @@ export async function getSemesterStanding(
     allUnits.map((u) => ({ id: u.id, semester: u.semester, order: u.order })),
     extensionDays,
   )
-  const windowByUnit = new Map(windows.map((w) => [w.unitId, w]))
+  const deadline = args.enrollment.renewedUntil ? new Date(args.enrollment.renewedUntil) : getEnrollmentDeadline(createdAt, args.program, extensionDays)
+  const programEnded = args.enrollment.status === 'EXPIRED' || (deadline != null && now >= deadline)
+  let renewedEnd: Date | null = null
+  if (args.enrollmentId && !programEnded) {
+    const where = { enrollmentId_semester: { enrollmentId: args.enrollmentId, semester: args.semester } }
+    const [grant, state, approval] = await Promise.all([
+      renewalDeadlineFor(client, args.enrollmentId, args.semester),
+      getSemesterState(client, args.enrollmentId, args.semester),
+      client.semesterResultApproval?.findUnique?.({ where, select: { id: true } }),
+    ])
+    if (grant && grant > now && !approval && state?.status !== 'CLOSED') {
+      renewedEnd = deadline && deadline < grant ? deadline : grant
+    }
+  }
+  const windowByUnit = new Map(windows.map(w => [w.unitId, w.semester === args.semester && renewedEnd ? { ...w, endAt: renewedEnd } : w]))
 
   const [unitAttempts, programExams, assignments]: [any[], any[], any[]] = await Promise.all([
     semesterExamIds.length
@@ -212,16 +228,14 @@ export async function getSemesterStanding(
       submitted: Boolean(sub),
       status: sub?.status ?? null,
       score: typeof sub?.score === 'number' ? sub.score : null,
-      dueAt: a.dueAt ? new Date(a.dueAt).toISOString() : null,
+      dueAt: renewedEnd ? renewedEnd.toISOString() : a.dueAt ? new Date(a.dueAt).toISOString() : null,
     }
   })
 
   const semesterWindowEnds = semesterUnits
     .map((u) => windowByUnit.get(u.id)?.endAt)
     .filter((d): d is Date => d instanceof Date)
-  const semesterEnd = semesterWindowEnds.length ? new Date(Math.max(...semesterWindowEnds.map((d) => d.getTime()))) : null
-
-  const deadline = args.enrollment.renewedUntil ? new Date(args.enrollment.renewedUntil) : getEnrollmentDeadline(createdAt, args.program, extensionDays)
+  const semesterEnd = renewedEnd ?? (semesterWindowEnds.length ? new Date(Math.max(...semesterWindowEnds.map((d) => d.getTime()))) : null)
 
   return {
     semester: args.semester,
@@ -229,7 +243,7 @@ export async function getSemesterStanding(
       status: args.enrollment.status,
       deadlineAt: deadline ? deadline.toISOString() : null,
       daysLeft: deadline ? daysLeftUntil(deadline, now) : null,
-      periodEnded: args.enrollment.status === 'EXPIRED' || (deadline != null && now.getTime() >= deadline.getTime()),
+      periodEnded: programEnded,
     },
     units: {
       total: semesterUnits.length,
