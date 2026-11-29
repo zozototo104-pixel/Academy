@@ -12,6 +12,7 @@ import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { SEMESTER_DECISION_ACTIVE, withdrawSemesterRaise } from '@/lib/semester-decision'
 import { getSemesterDecisionBrief, requestSemesterDecision } from '@/lib/semester-raise'
+import { canReadEnrollmentStudy, enrollmentArchiveMode } from '@/lib/enrollment-status'
 
 // GET /api/progress?programId=xxx — تفاصيل البرنامج مع وحداته وتقدم الطالب
 export async function GET(req: NextRequest) {
@@ -26,7 +27,7 @@ export async function GET(req: NextRequest) {
     if (!enrollment) {
       return NextResponse.json({ error: 'أنت غير مسجل في هذا البرنامج' }, { status: 403 })
     }
-    if (!['ACTIVE', 'COMPLETED'].includes(enrollment.status)) {
+    if (!canReadEnrollmentStudy(enrollment)) {
       return NextResponse.json(
         { error: 'تسجيلك غير مفعّل — افتح بوابة الدفعات لاستكمال السداد أو اعتماد الإعفاء', code: 'ENROLLMENT_NOT_ACTIVE' },
         { status: 403 }
@@ -213,6 +214,9 @@ export async function GET(req: NextRequest) {
         },
       },
       progress,
+      enrollmentId: enrollment.id,
+      archiveMode: enrollmentArchiveMode(enrollment),
+      certificateNo: enrollment.certificateNo,
       status: enrollment.status,
       finalScore: enrollment.finalScore,
       gradeProgress: {
@@ -294,6 +298,7 @@ export async function POST(req: NextRequest) {
         where: { userId_programId: { userId: user.id, programId } },
       })
       if (!enrollment) return NextResponse.json({ error: 'غير مسجل في البرنامج' }, { status: 403 })
+      if (enrollmentArchiveMode(enrollment)) return NextResponse.json({ error: 'هذا التسجيل مؤرشف.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
       const program = await db.program.findUnique({
         where: { id: programId },
         select: { category: true, maxStudyDays: true, semestersCount: true },
@@ -362,6 +367,8 @@ export async function POST(req: NextRequest) {
     }
     if (action === 'READY_FOR_EXAM') {
       if (!programId || !semester) return NextResponse.json({ error: 'معرف البرنامج والفصل مطلوبان' }, { status: 400 })
+      const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } } })
+      if (!enrollment || enrollmentArchiveMode(enrollment)) return NextResponse.json({ error: 'هذا التسجيل لا يقبل أنشطة دراسية جديدة.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
       const tuitionGate = await enforceSemesterTuitionGate(user.id, programId, Number(semester))
       if (!tuitionGate.ok) {
         return NextResponse.json({ error: tuitionGate.error, code: tuitionGate.code, tuitionPlan: tuitionGate.plan }, { status: 402 })
@@ -386,6 +393,7 @@ export async function POST(req: NextRequest) {
       where: { userId_programId: { userId: user.id, programId } },
     })
     if (!enrollment) return NextResponse.json({ error: 'غير مسجل في البرنامج' }, { status: 403 })
+    if (enrollmentArchiveMode(enrollment)) return NextResponse.json({ error: 'هذا التسجيل مؤرشف ولا يقبل تعديل التقدم الدراسي.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
     if (!['ACTIVE', 'COMPLETED'].includes(enrollment.status)) {
       return NextResponse.json({ error: 'تسجيلك غير مفعّل — افتح بوابة الدفعات لاستكمال السداد أو اعتماد الإعفاء', code: 'ENROLLMENT_NOT_ACTIVE' }, { status: 403 })
     }
