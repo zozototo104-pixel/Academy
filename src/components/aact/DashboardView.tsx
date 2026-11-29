@@ -1601,7 +1601,7 @@ export function DashboardView() {
                 <SemesterTrackingCard tracking={active.semesterTracking} />
                 <StudentMercyPanel />
 
-                {active.finalScore != null && (
+                {active.status === 'COMPLETED' && active.finalScore != null && (
                   <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-sm font-bold text-emerald-700">
                     <Award className="h-5 w-5" />
                     النتيجة النهائية: {active.finalScore}% — رقم الشهادة سيصدر تلقائياً (خلال 30 يوماً وفق اللوائح)
