@@ -12,6 +12,7 @@ export interface AgentCallbacks {
   onOutputStream?: (stream: MediaStream | null) => void
   onError?: (msg: string, code?: string, status?: number) => void
   /** سياق إضافي يرسل إلى جلسة Gemini Live، مثل سياق قاعة المناقشة أو الوحدة الدراسية. */
+  programId?: string
   context?: string
   /** Optional meeting-only endpoint; existing supervisor/defense sessions keep the default. */
   sessionEndpoint?: string
