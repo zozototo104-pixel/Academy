@@ -40,7 +40,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ vi
     if (!video || video.status !== 'PUBLISHED') {
       return NextResponse.json({ error: 'الفيديو غير موجود' }, { status: 404 })
     }
-    if (!(await canStudentAccessProgram(user.id, video.programId))) {
+    if (!(await canStudentAccessProgram(user.id, video.programId, true))) {
       return NextResponse.json({ error: 'الفيديو غير موجود' }, { status: 404 })
     }
 
