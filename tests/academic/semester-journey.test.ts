@@ -109,6 +109,12 @@ function makeWorld() {
         (state.noProgramExam && where.semester === 1 ? [] : PROGRAM_EXAMS).filter((e) => !where.semester || e.semester === where.semester),
     },
     programExamAttempt: {
+      findUnique: async ({ where }: any) => {
+        const attempt = state.programAttempts.find((a: any) => a.id === where.id)
+        if (!attempt) return null
+        const exam = PROGRAM_EXAMS.find((e) => e.id === attempt.examId)
+        return { ...attempt, answers: attempt.answers.filter((a: any) => a.points == null), exam: { programId: 'p1', semester: exam?.semester } }
+      },
       count: async ({ where }: any) => state.programAttempts.filter((a: any) => matchAttempt(a, where)).length,
       findMany: async ({ where }: any) => state.programAttempts.filter((a: any) => matchAttempt(a, where)),
     },
@@ -122,6 +128,16 @@ function makeWorld() {
     },
     thesisSubmission: { findFirst: async () => null },
     gradeApproval: {
+      findUnique: async ({ where }: any) => state.gradeApprovals.find((r: any) =>
+        r.targetType === where.targetType_attemptId.targetType && r.attemptId === where.targetType_attemptId.attemptId) ?? null,
+      upsert: async ({ where, create, update }: any) => {
+        const index = state.gradeApprovals.findIndex((r: any) =>
+          r.targetType === where.targetType_attemptId.targetType && r.attemptId === where.targetType_attemptId.attemptId)
+        const row = index < 0 ? { id: 'ga-' + state.gradeApprovals.length, ...create } : { ...state.gradeApprovals[index], ...update }
+        if (index < 0) state.gradeApprovals.push(row)
+        else state.gradeApprovals[index] = row
+        return row
+      },
       findMany: async ({ where }: any) => state.gradeApprovals.filter((r: any) => r.userId === where.userId && r.programId === where.programId && r.semester === where.semester),
     },
     semesterResultApproval: {
@@ -228,6 +244,7 @@ beforeEach(() => {
 
 
 const { requestSemesterDecision } = await import('../../src/lib/semester-raise')
+const { approveGrade } = await import('../../src/lib/grade-approval')
 const { withdrawSemesterRaise, materializeDeadlineRaises } = await import('../../src/lib/semester-decision')
 const { matureSemesterRaisesAfterGrading } = await import('../../src/lib/semester-raise-hooks')
 
@@ -254,8 +271,11 @@ describe('رحلة الطالب: اختيار → نضج → اعتماد', () =
     expect(state.decisions.get('enr1:1')?.status).toBe('INTENT')
     // J2: يجلس الامتحان ويُصحَّح وتُصادق درجته — حدث التصحيح ينضّج الطلب
     state.programAttempts = [gradedProgramAttempt('pa1', 'pe1', 80)]
-    state.gradeApprovals.push(approvalFor('PROGRAM_EXAM', state.programAttempts[0]))
+    // Grading alone cannot raise a request awaiting official grade approval.
     await matureSemesterRaisesAfterGrading(world.db, { enrollmentId: 'enr1' })
+    expect(state.decisions.get('enr1:1')?.status).toBe('INTENT')
+    const official = await approveGrade({ targetType: 'PROGRAM_EXAM', attemptId: 'pa1', actor: ADMIN })
+    expect(official.ok).toBe(true)
     const raised = state.decisions.get('enr1:1')
     expect(raised?.status).toBe('RAISED')
     expect(raised?.scoreAtRaise).toBe(57)
