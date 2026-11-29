@@ -117,6 +117,12 @@ export async function decideReopenAppeal(
   const appeal = await store.findUnique({ where: { id: args.appealId } }).catch(() => null)
   if (!appeal) return { ok: false, code: 'APPEAL_NOT_FOUND' }
   if (appeal.status !== 'PENDING') return { ok: false, code: 'APPEAL_ALREADY_DECIDED' }
+  if (args.approve) {
+    const context = await windowContextFor(client, appeal.userId, appeal.programId)
+    if (!context || !(await submissionWindowCheck(client, { ...context, semester: appeal.semester })).ok) {
+      return { ok: false, code: 'SEMESTER_CLOSED' }
+    }
+  }
   // تحديث مشروط بالحالة: جلسة أخرى حسمت أولًا ⟸ count=0 ونرفض بأمانة.
   const updated = await store.updateMany({
     where: { id: args.appealId, status: 'PENDING' },
