@@ -38,7 +38,7 @@ export async function GET(req: NextRequest) {
         programId: true,
         createdAt: true,
         status: true,
-        extensionDays: true,
+        extensionDays: true, renewedUntil: true,
         program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
       },
     })
