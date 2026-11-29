@@ -4,7 +4,7 @@ import { getCurrentUser } from '@/lib/auth'
 import { notify, audit } from '@/lib/notify'
 import { sendEmail, emailTemplate } from '@/lib/mailer'
 
-import { lockStudyEnrollment, renewalEnd, studyDeadline, validateRenewalScope } from '@/lib/semester-lifecycle'
+import { lockStudyEnrollment, renewalEnd, studyDeadline, validateRenewalScope, withdrawSupersededSemesterRaises } from '@/lib/semester-lifecycle'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -70,6 +70,7 @@ export async function POST(req: NextRequest) {
           adminNote: adminNote || null, decidedById: user.id, decidedAt: now },
       })
       if (!changed.count) return { error: 'هذا الطلب سبق البتّ فيه' }
+      if (approve) await withdrawSupersededSemesterRaises(tx, enrollment.id, request.semester, now)
       if (approve && request.semester === null) {
         await tx.enrollment.update({ where: { id: enrollment.id }, data: { status: 'ACTIVE', renewedUntil: validUntil } })
       }
