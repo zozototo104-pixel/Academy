@@ -295,6 +295,7 @@ export async function POST(req: NextRequest) {
       }
       if (!programId || !semester) return NextResponse.json({ error: 'معرف البرنامج والفصل مطلوبان' }, { status: 400 })
       const enrollment = await db.enrollment.findUnique({
+        include: { program: { select: studyPeriodFields } },
         where: { userId_programId: { userId: user.id, programId } },
       })
       if (!enrollment) return NextResponse.json({ error: 'غير مسجل في البرنامج' }, { status: 403 })
