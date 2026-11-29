@@ -30,6 +30,8 @@ function makeWorld() {
     gradeApprovals: [] as any[],
     approvals: new Map<string, any>(),
     throwOnApprovalRead: false,
+    renewalRequests: [] as Array<{ userId: string; programId: string; semester: number | null; status: string }>,
+    throwOnRenewalRead: false,
   }
   const inList = (v: string, cond: any) => !cond || !cond.in || cond.in.includes(v)
   const matchAttempt = (a: any, where: any) =>
@@ -80,6 +82,15 @@ function makeWorld() {
     thesisSubmission: { findFirst: async () => null },
     programAssignment: { findMany: async ({ where }: any) => where.semester === 1 ? [{ id: 'assignment-s1' }] : [] },
     assignmentSubmission: { count: async () => state.pendingAssignments, findMany: async () => [], findUnique: async () => null },
+    programExtensionRequest: {
+      count: async ({ where }: any) => {
+        if (state.throwOnRenewalRead) throw new Error('renewal read failed')
+        return state.renewalRequests.filter((r: any) =>
+          r.userId === where.userId && r.programId === where.programId && r.status === where.status &&
+          where.OR.some((scope: any) => r.semester === scope.semester),
+        ).length
+      },
+    },
     semesterResultApproval: {
       findUnique: async ({ where }: any) => {
         if (state.throwOnApprovalRead) throw new Error('table missing')
@@ -112,6 +123,51 @@ beforeEach(() => {
   world.state.gradeApprovals = []
   world.state.approvals = new Map()
   world.state.throwOnApprovalRead = false
+  world.state.renewalRequests = []
+  world.state.throwOnRenewalRead = false
+})
+
+describe('scoped renewal approval blockers', () => {
+  const scope = { userId: 'user-1', programId: 'program-1', semester: 1 }
+  const pending = { ...scope, status: 'PENDING' }
+  const decision = () => approveSemesterResult({ enrollmentId: 'enrollment-1', semester: 1, actor: ADMIN })
+
+  test('a pending semester renewal blocks final approval; rejection removes only that blocker', async () => {
+    const baseline = await decision()
+    world.state.renewalRequests = [{ ...pending }]
+    expect(await decision()).toEqual({ ok: false, code: 'SEMESTER_GRADES_INCOMPLETE', blockers: [{ code: 'RENEWAL_REQUESTS_PENDING', count: 1 }] })
+    world.state.renewalRequests[0].status = 'REJECTED'
+    expect(await collectSemesterApprovalBlockers(world.db, scope)).toEqual([])
+    expect(await decision()).toEqual(baseline)
+    expect(world.state.approvals.size).toBe(0)
+  })
+
+  test('semester renewal does not block another semester, program or student', async () => {
+    world.state.renewalRequests = [
+      { ...pending, semester: 2 },
+      { ...pending, programId: 'another-program' },
+      { ...pending, userId: 'another-student' },
+    ]
+    expect(await collectSemesterApprovalBlockers(world.db, scope)).toEqual([])
+  })
+
+  test('pending program renewal blocks both semesters of that enrollment', async () => {
+    world.state.renewalRequests = [{ ...pending, semester: null }]
+    expect(await collectSemesterApprovalBlockers(world.db, scope)).toEqual([{ code: 'RENEWAL_REQUESTS_PENDING', count: 1 }])
+    expect(await collectSemesterApprovalBlockers(world.db, { ...scope, semester: 2 })).toEqual([{ code: 'RENEWAL_REQUESTS_PENDING', count: 1 }])
+    expect(await collectSemesterApprovalBlockers(world.db, { ...scope, programId: 'other' })).toEqual([])
+  })
+
+  test('decided renewal requests do not remain pending blockers; grading still blocks', async () => {
+    world.state.renewalRequests = [{ ...pending, status: 'REJECTED' }, { ...pending, status: 'APPROVED' }]
+    world.state.pendingAssignments = 1
+    expect(await collectSemesterApprovalBlockers(world.db, scope)).toEqual([{ code: 'ASSIGNMENT_GRADING_PENDING', count: 1 }])
+  })
+
+  test('renewal database read failure prevents approval rather than treating the request as absent', async () => {
+    world.state.throwOnRenewalRead = true
+    expect(await collectSemesterApprovalBlockers(world.db, scope)).toEqual([{ code: 'RENEWAL_REQUESTS_PENDING', count: 1 }])
+  })
 })
 
 describe('حارس اعتماد نتيجة الفصل', () => {
