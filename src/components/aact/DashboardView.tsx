@@ -17,6 +17,7 @@ import { StudentSupervisionTab } from '@/components/aact/StudentSupervisionTab'
 import { StudentAdminMessages } from '@/components/aact/StudentAdminMessages'
 import StudentReminderBanner from '@/components/aact/StudentReminderBanner'
 import { StudentLectures } from '@/components/aact/StudentLectures'
+import { StudentGuideVideoTab } from '@/components/aact/StudentGuideVideoTab'
 import { SemesterTrackingCard, type StudentTrackingView } from '@/components/aact/SemesterTrackingCard'
 import {
   SemesterDecisionDialog,
@@ -428,6 +429,8 @@ export function DashboardView() {
   const [dashboardTab, setDashboardTab] = useState('programs')
   const [adminMessagesAdmissionId, setAdminMessagesAdmissionId] = useState<string | null>(null)
   const [lecturesVisible, setLecturesVisible] = useState(false)
+  const [guideVisible, setGuideVisible] = useState(false)
+  const [guideVideo, setGuideVideo] = useState<{ introText: string; videoUrl: string } | null>(null)
   const [programSection, setProgramSection] = useState('academic')
   const [programContentTab, setProgramContentTab] = useState('guides')
   const dashboardContentRef = useRef<HTMLDivElement | null>(null)
@@ -470,14 +473,14 @@ export function DashboardView() {
 
   useEffect(() => {
     const requestedTab = new URLSearchParams(window.location.search).get('tab')
-    const allowedTabs = ['programs', 'supervision', 'lectures', 'payments', 'deliverables', 'notifications', 'messages', 'thesis', 'transcript', 'certs']
+    const allowedTabs = ['programs', 'supervision', 'lectures', 'guide', 'payments', 'deliverables', 'notifications', 'messages', 'thesis', 'transcript', 'certs']
     if (requestedTab && allowedTabs.includes(requestedTab)) setDashboardTab(requestedTab)
   }, [])
 
   // قفزة تنبيه «الخبر العاجل» (Shell): فتح تبويب بعينه — رسائل الإدارة مع
   // معرّف المحادثة، أو تبويب الإشراف — مع التمرير للمحتوى.
   useEffect(() => {
-    const allowedTabs = ['programs', 'supervision', 'lectures', 'payments', 'deliverables', 'notifications', 'messages', 'thesis', 'transcript', 'certs']
+    const allowedTabs = ['programs', 'supervision', 'lectures', 'guide', 'payments', 'deliverables', 'notifications', 'messages', 'thesis', 'transcript', 'certs']
     const onOpenTab = (event: Event) => {
       const detail = (event as CustomEvent<any>).detail || {}
       if (detail.tab === 'messages' && detail.admissionId) setAdminMessagesAdmissionId(String(detail.admissionId))
@@ -503,6 +506,30 @@ export function DashboardView() {
     fetch('/api/my/lectures', { cache: 'no-store' })
       .then((res) => {
         if (!cancelled) setLecturesVisible(res.ok)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // تبويب دليل الدراسة يظهر فقط لطالب فعّال في دبلوم إدارة الموارد البشرية
+  // وعند وجود فيديو دليل مفعّل (السيرفر يرجع 404 في غير ذلك، فيبقى التبويب مخفيًا).
+  useEffect(() => {
+    let cancelled = false
+    fetch('/api/my/guide-video', { cache: 'no-store' })
+      .then(async (res) => {
+        if (cancelled) return
+        if (!res.ok) {
+          setGuideVisible(false)
+          setGuideVideo(null)
+          return
+        }
+        const data = await res.json().catch(() => null)
+        if (!cancelled && data?.guide?.videoUrl) {
+          setGuideVisible(true)
+          setGuideVideo({ introText: String(data.guide.introText || ''), videoUrl: String(data.guide.videoUrl) })
+        }
       })
       .catch(() => {})
     return () => {
@@ -974,6 +1001,7 @@ export function DashboardView() {
     { value: 'programs', label: 'الرئيسية والمقرر والكتاب', show: hasProgramDashboard },
     { value: 'supervision', label: 'المشرف الذكي وحواراته ونقاط القوة', show: hasProgramDashboard },
     { value: 'lectures', label: 'المحاضرات واللقاءات', show: hasProgramDashboard && lecturesVisible },
+    { value: 'guide', label: 'شرح خطوات الدراسة واجتياز الامتحانات في المنصة', show: hasProgramDashboard && guideVisible },
     { value: 'payments', label: 'المدفوعات والرسوم', show: true },
     { value: 'deliverables', label: 'المخرجات والخدمات', show: showDeliverablesTab },
     { value: 'notifications', label: 'الإشعارات والتنبيهات', show: true },
@@ -1372,6 +1400,11 @@ export function DashboardView() {
               {hasProgramDashboard && lecturesVisible && (
                 <TabsTrigger value="lectures" className="text-[11px] font-bold sm:text-sm">
                   <Video className="ml-1 hidden h-3.5 w-3.5 sm:inline" /> المحاضرات واللقاءات
+                </TabsTrigger>
+              )}
+              {hasProgramDashboard && guideVisible && (
+                <TabsTrigger value="guide" className="text-[11px] font-bold sm:text-sm">
+                  <BookOpen className="ml-1 hidden h-3.5 w-3.5 sm:inline" /> دليل الدراسة
                 </TabsTrigger>
               )}
               <TabsTrigger value="payments" className="text-[11px] font-bold sm:text-sm">
@@ -2241,6 +2274,12 @@ export function DashboardView() {
 
             <TabsContent value="lectures" className="mt-6">
               {dashboardTab === 'lectures' ? <StudentLectures /> : null}
+            </TabsContent>
+
+            <TabsContent value="guide" className="mt-6">
+              {dashboardTab === 'guide' && guideVideo ? (
+                <StudentGuideVideoTab introText={guideVideo.introText} videoUrl={guideVideo.videoUrl} />
+              ) : null}
             </TabsContent>
 
             <TabsContent value="payments" className="mt-6">

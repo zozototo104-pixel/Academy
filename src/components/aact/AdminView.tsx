@@ -76,6 +76,7 @@ const AdminStudyScheduleTab = dynamic(() => loadAdminStudyScheduleModule(), { ss
 const AdminLegacyGraduatesTab = dynamic(() => loadAdminLegacyGraduatesModule(), { ssr: false, loading: AdminTabLoader })
 const AdminComprehensiveExamTab = dynamic(() => loadAdminComprehensiveExamModule().then((m) => m.AdminComprehensiveExamTab), { ssr: false, loading: AdminTabLoader })
 const AdminAnnouncementsTab = dynamic(() => loadAdminAnnouncementsModule().then((m) => m.AdminAnnouncementsTab), { ssr: false, loading: AdminTabLoader })
+const AdminGuideVideoSection = dynamic(() => import('@/components/aact/AdminGuideVideoSection').then((m) => m.AdminGuideVideoSection), { ssr: false, loading: AdminTabLoader })
 const AdminLectures = dynamic(() => import('@/components/aact/AdminLectures').then((m) => m.AdminLectures), { ssr: false, loading: AdminTabLoader })
 const AdminMeetings = dynamic(() => import('@/components/aact/AdminMeetings').then((m) => m.AdminMeetings), { ssr: false, loading: AdminTabLoader })
 const AdminAiStageProfiles = dynamic(() => import('@/components/aact/AdminAiStageProfiles').then((m) => m.AdminAiStageProfiles), { ssr: false, loading: AdminTabLoader })
@@ -2732,6 +2733,7 @@ export function AdminView() {
         {/* الإعلانات */}
         <TabsContent value="announcements">
           <AdminAnnouncementsTab announcements={announcements} loading={announcementsLoading} onRefresh={reloadAnnouncements} />
+          <AdminGuideVideoSection />
         </TabsContent>
 
         {/* المحاضرات واللقاءات */}
