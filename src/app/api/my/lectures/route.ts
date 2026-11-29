@@ -19,6 +19,8 @@ export async function GET(req: NextRequest) {
     // No lecture-enabled program for this student: the lectures tab stays
     // hidden, so the list answers 404 exactly like a disabled feature.
     if (!programIds.length) {
+      const readable = await getActiveLectureProgramIds(user.id, true)
+      if (readable.some(id => !programId || id === programId)) return NextResponse.json({ sessions: [] })
       return NextResponse.json({ error: 'المحاضرات غير متاحة لبرامجك حاليًا' }, { status: 404 })
     }
 
