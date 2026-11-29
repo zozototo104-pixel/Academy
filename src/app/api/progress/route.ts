@@ -111,19 +111,29 @@ export async function GET(req: NextRequest) {
     // The student's exam buttons must reflect the exact same official
     // progression guard enforced by the exam-start endpoint, including
     // an APPROVED FAILED first semester (not an exam-passed shortcut).
-    const semesterProgression = await Promise.all(
-      semesterExams.map(async (e) => e.semester <= 1
-        ? { open: true, reasons: [] as string[] }
-        : progressionGate(db, {
-            id: enrollment.id,
-            userId: user.id,
-            programId,
-          }, e.semester, program.category).catch(() => ({
-            open: false,
-            reasons: ['تعذر التحقق من اعتماد نتيجة الفصل السابق'],
-          })),
-      )
+    // Gate each distinct semester with units, even when its semester exam
+    // has not been published yet. Otherwise those units appear unlocked
+    // despite the server-side progression guard rejecting their content.
+    const progressionSemesters = [...new Set([
+      ...semesterExams.map((e) => e.semester),
+      ...program.units.map((u) => u.semester),
+    ])]
+    const progressionEntries = await Promise.all(
+      progressionSemesters.map(async (semester) => {
+        const progression = semester <= 1
+          ? { open: true, reasons: [] as string[] }
+          : await progressionGate(db, {
+              id: enrollment.id,
+              userId: user.id,
+              programId,
+            }, semester, program.category).catch(() => ({
+              open: false,
+              reasons: ['تعذر التحقق من اعتماد نتيجة الفصل السابق'],
+            }))
+        return [semester, progression] as const
+      }),
     )
+    const progressionBySemester = new Map(progressionEntries)
     // موجز قرار إنهاء الفصل لكل فصل (سجل القرار): وقائع النافذة وحالة
     // الطلب من مصدر الخادم الوحيد. يُحسب فقط عند تفعيل الميزة، ودفاعي
     // لكل فصل: أي فشل يترك الموجز فارغًا ولا يُسقط بقية التقدم.
