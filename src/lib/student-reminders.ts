@@ -123,7 +123,7 @@ export async function buildEnrollmentReminder(enrollment: any, now = new Date())
 export function reminderText(reminder: EnrollmentReminder, userName: string): { title: string; body: string } {
   const lines: string[] = []
   if (reminder.deadlineAt && reminder.daysLeft != null && reminder.daysLeft <= 10 && reminder.daysLeft > 0) {
-    lines.push(`تنبيه مهم: باقي ${reminder.daysLeft} أيام على انتهاء مدة برنامج «${reminder.programTitle}» (${fmtDate(reminder.deadlineAt)})، وبعدها يُغلق البرنامج وتُرصَّد درجتك. إذا احتجت وقتًا إضافيًا، اطلب تمديدًا بأسباب مقنعة من لوحتك قبل انتهاء المدة.`)
+    lines.push(`تنبيه مهم: باقي ${reminder.daysLeft} أيام على انتهاء مدة برنامج «${reminder.programTitle}» (${fmtDate(reminder.deadlineAt)})، وبعدها يُغلق البرنامج وتُرصَّد درجتك. إذا احتجت وقتًا إضافيًا، اطلب تمديدًا بأسباب مقنعة من لوحتك بعد انتهاء المدة.`)
   }
   const top = reminder.pending.slice(0, 5)
   for (const item of top) {
@@ -160,10 +160,12 @@ export async function closeExpiredEnrollment(enrollment: any, now = new Date()):
   } catch (e) {
     console.error('close enrollment grade error', e)
   }
-  await db.enrollment.update({
-    where: { id: enrollment.id },
+  const closed = await db.enrollment.updateMany({
+    where: { id: enrollment.id, status: { in: [...REMINDER_ENROLLMENT_STATUSES] }, extensionDays: enrollment.extensionDays,
+      renewedUntil: enrollment.renewedUntil ?? null },
     data: { status: 'EXPIRED', ...(finalScore != null ? { finalScore } : {}) },
   })
+  if (!closed.count) return { closed: false, finalScore: null }
   await audit(null, 'ENROLLMENT_EXPIRED', 'Enrollment', enrollment.id, `أُغلق البرنامج لانتهاء المدة القصوى — الدرجة المرصودة: ${finalScore ?? 'لا يوجد'}`)
   const user = await db.user.findUnique({ where: { id: enrollment.userId }, select: { name: true, email: true } })
   const program = await db.program.findUnique({ where: { id: enrollment.programId }, select: { titleAr: true } })
@@ -185,8 +187,7 @@ export async function processDailyReminders(now = new Date()): Promise<{ checked
   for (const enrollment of enrollments) {
     const reminder = await buildEnrollmentReminder(enrollment, now)
     if (reminder.deadlineAt && reminder.daysLeft != null && reminder.daysLeft <= 0) {
-      await closeExpiredEnrollment(enrollment, now)
-      closed++
+      if ((await closeExpiredEnrollment(enrollment, now)).closed) closed++
       continue
     }
     const needsWarning = reminder.deadlineAt && reminder.daysLeft != null && reminder.daysLeft <= 10
