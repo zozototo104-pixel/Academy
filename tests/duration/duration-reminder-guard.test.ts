@@ -62,6 +62,7 @@ describe('duration + reminder guard', () => {
     expect(existsSync(join(root, 'src/app/api/student/extension-requests/route.ts'))).toBe(true)
     expect(existsSync(join(root, 'src/app/api/admin/extension-requests/route.ts'))).toBe(true)
     expect(read('src/app/api/student/extension-requests/route.ts')).toContain('PENDING')
-    expect(read('src/app/api/admin/extension-requests/route.ts')).toContain('EXPIRED')
+    expect(read('src/app/api/admin/extension-requests/route.ts')).toContain('validateRenewalScope(tx, enrollment, request.semester, now)')
+    expect(read('src/lib/semester-lifecycle.ts')).toContain("enrollment.status === 'EXPIRED'")
   })
 })
