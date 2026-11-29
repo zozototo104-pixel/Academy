@@ -221,7 +221,7 @@ export async function getSemesterStanding(
     .filter((d): d is Date => d instanceof Date)
   const semesterEnd = semesterWindowEnds.length ? new Date(Math.max(...semesterWindowEnds.map((d) => d.getTime()))) : null
 
-  const deadline = getEnrollmentDeadline(createdAt, args.program, extensionDays)
+  const deadline = args.enrollment.renewedUntil ? new Date(args.enrollment.renewedUntil) : getEnrollmentDeadline(createdAt, args.program, extensionDays)
 
   return {
     semester: args.semester,
