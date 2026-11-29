@@ -128,7 +128,11 @@ test('scoped renewal HTTP journey: submit, list, approve, reject, reopen and exp
     audit: async () => {}, notify: async () => {},
     notifyAdmins: async (_type: string, title: string) => { notices.push(title) },
   }))
-  mock.module('@/lib/mailer', () => ({ sendEmail: async () => {}, emailTemplate: () => '' }))
+  mock.module('@/lib/mailer', () => ({
+    sendEmail: async () => true,
+    sendEmailDetailed: async () => 'SENT' as const,
+    emailTemplate: () => '',
+  }))
   const studentRoute = await import('../../src/app/api/student/extension-requests/route')
   const adminRoute = await import('../../src/app/api/admin/extension-requests/route')
   const { submissionWindowCheck, studyDeadline } = await import('../../src/lib/semester-lifecycle')
