@@ -105,6 +105,32 @@ describe('student dashboard visual organization', () => {
     required(source, "action: () => selectDashboardTab('payments')")
   })
 
+  test('shows the study-guide video as the first primary card without moving the dropdown tab', () => {
+    const start = source.indexOf('const primaryStudentCards = [')
+    expect(start).toBeGreaterThan(-1)
+    const end = source.indexOf('].filter((item) => item.show)', start)
+    expect(end).toBeGreaterThan(start)
+    const block = source.slice(start, end)
+    const keys = [...block.matchAll(/key: '([^']+)'/g)].map((m) => m[1])
+    expect(keys).toEqual(['guide', 'book', 'units', 'lectures', 'exams', 'schedule', 'payments'])
+    // The guide card opens the guide tab on tap, behind the exact same gate as the tab.
+    required(block, "title: 'شرح خطوات الدراسة واجتياز الامتحانات في المنصة'")
+    required(block, "text: 'شاهد الفيديو لتتعلم كيف تدرس من المنصة خطوة بخطوة'")
+    required(block, "action: () => selectDashboardTab('guide')")
+    required(block, 'show: hasProgramDashboard && guideVisible')
+    // The dropdown tab stays 4th and the page still opens on programs — the
+    // video never opens by itself; the student taps the card or the tab.
+    const tabStart = source.indexOf('const dashboardTabOptions = [')
+    expect(tabStart).toBeGreaterThan(-1)
+    const tabEnd = source.indexOf('].filter((item) => item.show)', tabStart)
+    expect(tabEnd).toBeGreaterThan(tabStart)
+    const tabValues = [...source.slice(tabStart, tabEnd).matchAll(/\{ value: '([^']+)'/g)].map((m) => m[1])
+    expect(tabValues).toEqual(['programs', 'supervision', 'lectures', 'guide', 'payments', 'deliverables', 'notifications', 'messages', 'thesis', 'transcript', 'certs'])
+    required(source, "const [dashboardTab, setDashboardTab] = useState('programs')")
+    // Exactly one place switches to the guide tab: the card's tap action.
+    expect(source.split("selectDashboardTab('guide')").length - 1).toBe(1)
+  })
+
   test('keeps student navigation visual only without adding network calls', () => {
     requireAll(functionBody('selectDashboardTab'), [
       'setDashboardTab(tab)',
@@ -120,10 +146,21 @@ describe('student dashboard visual organization', () => {
     required(source, 'value={programContentTab} onValueChange={setProgramContentTab}')
     required(source, 'value="books"')
     required(source, 'value="exams"')
-    const navModel = source.slice(source.indexOf('const dashboardTabOptions'), source.indexOf('return ('))
-    expect(navModel.includes('api<')).toBe(false)
-    expect(navModel.includes('fetch(')).toBe(false)
-    expect(navModel.includes('localStorage')).toBe(false)
+    const navStart = source.indexOf('const dashboardTabOptions')
+    expect(navStart).toBeGreaterThan(-1)
+    const navEnd = source.indexOf('\n  return (', navStart)
+    expect(navEnd).toBeGreaterThan(navStart)
+    const navModel = source.slice(navStart, navEnd)
+    required(navModel, 'const primaryStudentCards = [')
+    const navigationCode = [
+      navModel,
+      functionBody('selectDashboardTab'),
+      functionBody('openProgramWorkspace'),
+      functionBody('scrollToDashboardContent'),
+    ].join('\n')
+    expect(navigationCode).not.toMatch(/\bapi\s*(?:<|\()/)
+    expect(navigationCode).not.toMatch(/\bfetch\s*\(/)
+    expect(navigationCode).not.toMatch(/\blocalStorage\b/)
   })
 
   test('keeps supervisor access behavior protected', () => {
