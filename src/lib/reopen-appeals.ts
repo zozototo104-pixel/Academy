@@ -1,5 +1,5 @@
 import { db } from './db'
-import { getSemesterState } from './semester-lifecycle'
+import { submissionWindowCheck, windowContextFor, renewalDeadlineFor } from './semester-lifecycle'
 import { enqueueOutbox } from './outbox'
 
 // التماسات إعادة الفتح (المرحلة 4) — نظام مستقل عن التماسات الدرجات:
@@ -43,12 +43,14 @@ export async function createReopenAppeal(
   // the lock. Clients without transactions (test doubles) keep the
   // previous sequential path.
   const createOnce = async (c: AnyClient): Promise<ReopenAppealResult> => {
-    const state = await getSemesterState(c, enrollment.id, semester)
-    if (state?.status === 'CLOSED') return { ok: false, code: 'SEMESTER_CLOSED' }
+    const context = await windowContextFor(c, args.userId, programId)
+    if (!context) return { ok: false, code: 'ENROLLMENT_NOT_FOUND' }
+    const period = await submissionWindowCheck(c, { ...context, semester })
+    if (!period.ok) return { ok: false, code: 'SEMESTER_CLOSED' }
     const store = (c as AnyClient)?.reopenAppeal
     if (!store?.create) return { ok: false, code: 'INVALID_INPUT' }
     const existing = await store.findFirst({
-      where: { enrollmentId: enrollment.id, unitId: unitId ?? undefined, status: 'PENDING' },
+      where: { enrollmentId: enrollment.id, semester, unitId, status: 'PENDING' },
       select: { id: true },
     }).catch(() => null)
     if (existing) return { ok: false, code: 'APPEAL_ALREADY_PENDING' }
