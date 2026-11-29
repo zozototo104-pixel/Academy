@@ -4,6 +4,8 @@ import { getCurrentUser } from '@/lib/auth'
 import { notify, audit } from '@/lib/notify'
 import { sendEmail, emailTemplate } from '@/lib/mailer'
 
+import { lockStudyEnrollment, renewalEnd, studyDeadline, validateRenewalScope } from '@/lib/semester-lifecycle'
+
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
@@ -31,8 +33,6 @@ export async function GET(req: NextRequest) {
 }
 
 // POST /api/admin/extension-requests — اعتماد أو رفض.
-// الاعتماد: تُضاف الأيام الممنوحة للتمديد، وإذا كان البرنامج مغلقًا (EXPIRED)
-// يُعاد فتحه (ACTIVE) وتُلغى الدرجة المرصودة حتى تُعاد حسابها عند الإغلاق أو الإكمال التالي.
 export async function POST(req: NextRequest) {
   try {
     const user = await getCurrentUser()
@@ -50,39 +50,41 @@ export async function POST(req: NextRequest) {
     })
     if (!request) return NextResponse.json({ error: 'الطلب غير موجود' }, { status: 404 })
     if (request.status !== 'PENDING') return NextResponse.json({ error: 'هذا الطلب سبق البتّ فيه' }, { status: 409 })
-    if (action === 'REJECT') {
-      await db.programExtensionRequest.update({ where: { id: requestId }, data: { status: 'REJECTED', adminNote: adminNote || null, decidedById: user.id, decidedAt: new Date() } })
-      await audit(user, 'EXTENSION_REQUEST_REJECTED', 'ProgramExtensionRequest', requestId, `رفض طلب تمديد ${request.requestedDays} يومًا للطالب ${request.user.name}`)
-      const title = `تمت مراجعة طلب تمديد برنامج «${request.program.titleAr}»`
-      const notifyBody = `للأسف، لم يُعتمد طلب تمديدك (${request.requestedDays} يومًا)${adminNote ? ` — ملاحظة الأدمن: ${adminNote}` : ''}.`
-      await notify(request.userId, 'GENERAL', title, notifyBody, '/?view=dashboard')
-      if (request.user.email) {
-        await sendEmail({ to: request.user.email, event: 'EXTENSION_REQUEST_DECISION', subject: title, html: emailTemplate(title, `<p>${notifyBody.replace(/[<>]/g, '')}</p>`) }).catch(() => {})
-      }
-      return NextResponse.json({ ok: true })
-    }
     const grantedDays = Number(body.grantedDays)
-    if (!Number.isFinite(grantedDays) || grantedDays < 1 || grantedDays > 365) {
+    const approve = action === 'APPROVE'
+    if (approve && (!Number.isInteger(grantedDays) || grantedDays < 1 || grantedDays > 365)) {
       return NextResponse.json({ error: 'عدد الأيام الممنوحة يجب أن يكون بين 1 و 365' }, { status: 400 })
     }
-    await db.$transaction([
-      db.programExtensionRequest.update({ where: { id: requestId }, data: { status: 'APPROVED', grantedDays: Math.floor(grantedDays), adminNote: adminNote || null, decidedById: user.id, decidedAt: new Date() } }),
-      db.enrollment.update({
-        where: { id: request.enrollmentId },
-        data: {
-          extensionDays: { increment: Math.floor(grantedDays) },
-          ...(request.enrollment.status === 'EXPIRED' ? { status: 'ACTIVE', finalScore: null } : {}),
-        },
-      }),
-    ])
-    await audit(user, 'EXTENSION_REQUEST_APPROVED', 'ProgramExtensionRequest', requestId, `اعتمد تمديد ${grantedDays} يومًا للطالب ${request.user.name} (كان يطلب ${request.requestedDays})`)
-    const title = `تم اعتماد تمديد برنامج «${request.program.titleAr}»`
-    const notifyBody = `تم اعتماد تمديد ${grantedDays} يومًا لبرنامجك${request.enrollment.status === 'EXPIRED' ? '، وأُعيد فتح البرنامج' : ''}${adminNote ? ` — ملاحظة الأدمن: ${adminNote}` : ''}.`
+    const result = await db.$transaction(async tx => {
+      const enrollment = await lockStudyEnrollment(tx, request.enrollmentId)
+      if (!enrollment) return { error: 'التسجيل غير موجود' }
+      const now = new Date()
+      if (approve) {
+        const error = await validateRenewalScope(tx, enrollment, request.semester, now)
+        if (error) return { error }
+      }
+      const validUntil = approve ? renewalEnd(now, grantedDays, request.semester, studyDeadline(enrollment)) : null
+      const changed = await tx.programExtensionRequest.updateMany({
+        where: { id: requestId, status: 'PENDING' },
+        data: { status: approve ? 'APPROVED' : 'REJECTED', grantedDays: approve ? grantedDays : null, validUntil,
+          adminNote: adminNote || null, decidedById: user.id, decidedAt: now },
+      })
+      if (!changed.count) return { error: 'هذا الطلب سبق البتّ فيه' }
+      if (approve && request.semester === null) {
+        await tx.enrollment.update({ where: { id: enrollment.id }, data: { status: 'ACTIVE', renewedUntil: validUntil } })
+      }
+      return { validUntil }
+    })
+    if (result.error) return NextResponse.json({ error: result.error }, { status: 409 })
+    const scope = request.semester === null ? 'البرنامج' : `الفصل ${request.semester}`
+    const title = `${approve ? 'قُبل' : 'رُفض'} تجديد ${scope} — ${request.program.titleAr}`
+    const notifyBody = [title, result.validUntil && `المهلة حتى ${result.validUntil.toLocaleString('ar-EG', { timeZone: 'Asia/Gaza' })}`, adminNote].filter(Boolean).join(' — ')
+    await audit(user, approve ? 'EXTENSION_REQUEST_APPROVED' : 'EXTENSION_REQUEST_REJECTED', 'ProgramExtensionRequest', requestId, notifyBody)
     await notify(request.userId, 'GENERAL', title, notifyBody, '/?view=dashboard')
     if (request.user.email) {
       await sendEmail({ to: request.user.email, event: 'EXTENSION_REQUEST_DECISION', subject: title, html: emailTemplate(title, `<p>${notifyBody.replace(/[<>]/g, '')}</p>`) }).catch(() => {})
     }
-    return NextResponse.json({ ok: true, grantedDays: Math.floor(grantedDays) })
+    return NextResponse.json({ ok: true, validUntil: result.validUntil })
   } catch (e) {
     console.error('admin extension decision error', e)
     return NextResponse.json({ error: 'تعذر تنفيذ القرار' }, { status: 500 })
