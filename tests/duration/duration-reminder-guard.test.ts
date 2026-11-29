@@ -144,6 +144,7 @@ test('scoped renewal HTTP journey: submit, list, approve, reject, reopen and exp
   const directRoute = await import('../../src/app/api/admin/enrollments/extend/route')
   const { submissionWindowCheck, studyDeadline } = await import('../../src/lib/semester-lifecycle')
   const originalEnd = studyDeadline(a as any)
+  if (!originalEnd) throw new Error('Duration fixture must have a program deadline')
   const post = (body: object) => new NextRequest('http://localhost/api/renewal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   const submit = (enrollmentId: string, semester: number | null) => studentRoute.POST(post({ enrollmentId, semester, requestedDays: 7, reason: 'سبب دراسي موثق للتجديد' }))
   const check = (e: typeof a, now = new Date()) => submissionWindowCheck(client, { enrollment: e, program, semester: 1, unitId: 'u1', now })
