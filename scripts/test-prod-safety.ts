@@ -333,6 +333,12 @@ function testAdmissionAdvisoryLockUsesExecuteRaw() {
   assert(admissionsRoute.includes('tx.$executeRaw`SELECT pg_advisory_xact_lock'), 'admissions POST must execute pg_advisory_xact_lock with executeRaw')
 }
 
+function testSemesterDecisionAdvisoryLockUsesExecuteRaw() {
+  const semesterDecision = file('src/lib/semester-decision.ts')
+  assert(!semesterDecision.includes('client.$queryRaw`SELECT pg_advisory_xact_lock'), 'semester decision lock must not read pg_advisory_xact_lock with queryRaw because it returns void')
+  assert(semesterDecision.includes('client.$executeRaw`SELECT pg_advisory_xact_lock'), 'semester decision lock must execute pg_advisory_xact_lock with executeRaw')
+}
+
 function testAactBackNavigationStaysInsideApp() {
   const store = file('src/lib/store.ts')
   assert(store.includes('aact: true'), 'app navigation history entries must be marked as internal')
@@ -506,6 +512,7 @@ async function main() {
   testDependencyPins()
   testPrismaDeployPreviewPushSkips()
   testAdmissionAdvisoryLockUsesExecuteRaw()
+  testSemesterDecisionAdvisoryLockUsesExecuteRaw()
   testAactBackNavigationStaysInsideApp()
   testDocumentationBackfillsUseDeadlineAndLargeOutputBudget()
   testSecurityBatchAFollowup()
