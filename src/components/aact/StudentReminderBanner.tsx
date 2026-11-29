@@ -223,7 +223,7 @@ export default function StudentReminderBanner({ enrollmentId }: { enrollmentId: 
             })}
           </div>
         </div>
-        <Button
+        {voiceText && <Button
           type="button"
           variant="outline"
           onClick={() => speakText(voiceText)}
@@ -232,7 +232,7 @@ export default function StudentReminderBanner({ enrollmentId }: { enrollmentId: 
         >
           {speaking ? <VolumeX className="ml-1.5 h-4 w-4" /> : <Volume2 className="ml-1.5 h-4 w-4" />}
           {speaking ? 'إيقاف الصوت' : 'استمع للتذكير'}
-        </Button>
+        </Button>}
       </div>
     </div>
   )
