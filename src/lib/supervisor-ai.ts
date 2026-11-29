@@ -895,7 +895,7 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
     const programExamStore = (db as any).programExam
     const programAssignmentStore = (db as any).programAssignment
 
-    const [profile, memory, recentMessages, channelMessages, admission, thesis, enrollments, activePrograms, unitAttempts, programAttempts, assignmentSubmissions] = await Promise.all([
+    const [profile, memory, recentMessages, channelMessages, admission, thesis, enrollmentRows, activePrograms, unitAttempts, programAttempts, assignmentSubmissions] = await Promise.all([
       userStore?.findUnique({
         where: { id: userId },
         select: { name: true, role: true, createdAt: true },
