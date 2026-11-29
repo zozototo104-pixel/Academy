@@ -860,6 +860,7 @@ export async function summarizeSemesterDecision(
   const [decision, period] = await Promise.all([
     getSemesterDecision(client, input.enrollmentId, input.semester),
     loadSemesterPeriod(client, {
+      enrollmentId: input.enrollmentId,
       programId: input.programId,
       enrollmentCreatedAt: input.enrollmentCreatedAt,
       extensionDays: input.extensionDays,
