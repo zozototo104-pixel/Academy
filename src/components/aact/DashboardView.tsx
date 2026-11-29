@@ -609,9 +609,12 @@ export function DashboardView() {
   }, [loadList])
 
   const open = async (programId: string) => {
+    const sequence = ++openSequence.current
     setLoadingActive(true)
     try {
       const d = await api<ProgressData>(`/api/progress?programId=${programId}`)
+      if (sequence !== openSequence.current) return
+      useAppStore.setState({ activeProgramId: programId })
       setActive(d)
       setAssignments([])
       setStudyGuides([])
@@ -625,6 +628,7 @@ export function DashboardView() {
         api<{ items: StudentStudyScheduleItem[] }>(`/api/study-schedule?programId=${programId}`).catch(() => ({ items: [] as StudentStudyScheduleItem[] })),
       ])
         .then(([a, g, schedule]) => {
+          if (sequence !== openSequence.current) return
           setAssignments(a.assignments || [])
           setStudyGuides(g.guides || [])
           setStudyScheduleItems(schedule.items || [])
@@ -633,7 +637,7 @@ export function DashboardView() {
     } catch (e: any) {
       toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
     } finally {
-      setLoadingActive(false)
+      if (sequence === openSequence.current) setLoadingActive(false)
     }
   }
 
