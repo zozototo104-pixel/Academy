@@ -1,3 +1,4 @@
+import { enrollmentArchiveMode } from './enrollment-status'
 import { buildScopedProgramCatalogSnapshot } from '@/lib/ai-context-builder'
 import type { AiKnowledgeScope } from '@/lib/ai-knowledge-policy'
 import { deriveMeetingStatus } from '@/lib/admin-meetings'
