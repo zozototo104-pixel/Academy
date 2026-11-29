@@ -109,6 +109,7 @@ export async function enqueueReadyGraduationAdminNotice(
     })
     if (!fresh?.program) return false
     const period = await loadSemesterPeriod(tx, {
+      enrollmentId: input.enrollmentId,
       programId: fresh.programId,
       enrollmentCreatedAt: fresh.createdAt,
       extensionDays: fresh.extensionDays,
