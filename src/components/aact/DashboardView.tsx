@@ -896,7 +896,12 @@ export function DashboardView() {
   })()
 
   const openStudyScheduleItem = (item: StudentStudyScheduleItem) => {
-    if (item.unitId) return openUnit(item.unitId)
+    if (item.unitId) {
+      const unit = active?.units.find((candidate) => candidate.id === item.unitId)
+      if (unit) return openUnitGuarded(unit)
+      toast({ title: 'هذه الوحدة غير متاحة في البرنامج الحالي' })
+      return
+    }
     if (item.examId) {
       const exam = (active?.semesterExams || []).find((candidate: any) => candidate.id === item.examId)
       if (exam) return handleSemesterExamAction(exam)
