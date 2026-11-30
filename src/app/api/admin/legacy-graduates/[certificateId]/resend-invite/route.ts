@@ -6,7 +6,7 @@ import { sendLegacyGraduatePasswordSetup } from '@/lib/legacy-graduates'
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-type RouteContext = { params: Promise<{ certificateId: string }> | { certificateId: string } }
+type RouteContext = { params: Promise<{ certificateId: string }> }
 
 // POST /api/admin/legacy-graduates/[certificateId]/resend-invite — إعادة إرسال رابط تعيين كلمة السر
 export async function POST(req: NextRequest, context: RouteContext) {
