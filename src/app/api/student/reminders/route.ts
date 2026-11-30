@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { buildEnrollmentReminder, REMINDER_ENROLLMENT_STATUSES } from '@/lib/student-reminders'
 
-import { renewableSemesters, studyDeadline } from '@/lib/semester-lifecycle'
+import { renewableSemesters, studyDeadline, validateRenewalScope } from '@/lib/semester-lifecycle'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -24,12 +24,14 @@ export async function GET(req: NextRequest) {
     for (const enrollment of enrollments) {
       const now = new Date()
       const deadline = studyDeadline(enrollment)
+      const canRenewProgram = !(await validateRenewalScope(db, enrollment, null, now))
       if (enrollment.status === 'EXPIRED' || (deadline && deadline <= now)) {
         reminders.push({
           enrollmentId: enrollment.id,
           programId: enrollment.programId,
           programTitle: enrollment.program.titleAr,
           status: 'EXPIRED',
+          canRenewProgram,
           maxDays: null,
           deadlineAt: null,
           daysLeft: null,
@@ -39,7 +41,7 @@ export async function GET(req: NextRequest) {
         })
         continue
       }
-      reminders.push({ ...(await buildEnrollmentReminder(enrollment)), status: enrollment.status, renewableSemesters: await renewableSemesters(db, enrollment, now) })
+      reminders.push({ ...(await buildEnrollmentReminder(enrollment)), status: enrollment.status, canRenewProgram, renewableSemesters: await renewableSemesters(db, enrollment, now) })
     }
     const requests = await db.programExtensionRequest.findMany({
       where: { userId: user.id, ...(enrollmentId ? { enrollmentId } : {}) },
