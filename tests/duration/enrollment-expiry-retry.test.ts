@@ -134,3 +134,23 @@ test('bounded reminder stages remain failed until a quarantined grade recovers',
   expect(rows.every(row => row.status === 'EXPIRED')).toBe(true)
   expect(notices).toEqual(['a', 'c', 'b'])
 })
+
+test('a busy reminder scan preserves its signal and the last failed stage health', async () => {
+  const { now, notices, client } = expirySweepFixture()
+  const { processDailyReminders } = await import('../../src/lib/student-reminders')
+  const { CronScanBusyError } = await import('../../src/lib/cron-scan')
+  const { runCronStage } = await import('../../src/lib/cron-stage')
+  client.setting.values.set('CRON_SCAN:student-reminders', JSON.stringify({
+    cursor: null, lease: 'other-worker', leaseUntil: Date.now() + 120_000,
+    lastSuccessAt: null, lastErrorAt: null, errors: 0,
+    sweep: 0, sweepErrors: 0, quarantine: [], quarantineEvicted: 0,
+  }))
+  const stageKey = 'CRON_STATUS:busy-reminder'
+  const lastSuccessAt = '2026-01-01T00:00:00.000Z'
+  client.setting.values.set(stageKey, JSON.stringify({ ok: false, errors: 2, lastSuccessAt, lastRunAt: lastSuccessAt }))
+  await expect(processDailyReminders(now)).rejects.toBeInstanceOf(CronScanBusyError)
+  const stage = await runCronStage(db, 'busy-reminder', () => processDailyReminders(now), result => result.errors)
+  expect(stage).toMatchObject({ ok: false, busy: true, errors: 2, lastSuccessAt, result: null })
+  expect(JSON.parse(client.setting.values.get(stageKey)!)).toMatchObject({ ok: false, errors: 2, lastSuccessAt })
+  expect(notices).toEqual([])
+})
