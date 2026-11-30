@@ -251,5 +251,18 @@ test('scoped renewal HTTP journey: submit, list, approve, reject, reopen and exp
   expect(early.finalScore).toBe(73)
   expect(early.extensionDays).toBe(0)
   expect((await check(early, addDays(extendedEnd, 3))).ok).toBe(false)
+
+  // An unlimited program must never become time-limited due to an extension.
+  const unlimited = { ...enroll('unlimited', 10), program: { ...program, category: 'CERTIFICATE', maxStudyDays: 0 } }
+  rows.push(unlimited)
+  expect(studyDeadline(unlimited as any)).toBeNull()
+  const beforeUnlimited = requests.length
+  actor = student
+  expect((await submit(unlimited.id, null)).status).toBe(409)
+  actor = admin
+  expect((await directRoute.POST(post({ enrollmentId: unlimited.id, semester: null, days: 7 }))).status).toBe(409)
+  expect(requests.length).toBe(beforeUnlimited)
+  expect(unlimited.renewedUntil).toBeNull()
+  expect(studyDeadline(unlimited as any)).toBeNull()
   expect((await (await list()).json()).requests.map((r: any) => r.id)).toEqual([otherId])
 })
