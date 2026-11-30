@@ -1,7 +1,7 @@
 import { db } from '@/lib/db'
 import { audit } from '@/lib/notify'
 import { enqueueOutbox } from '@/lib/outbox'
-import { CronScanPartialFailureError, runCursorScan, type ScanOptions, type ScanProgress } from '@/lib/cron-scan'
+import { CronScanBusyError, CronScanPartialFailureError, runCursorScan, type ScanOptions, type ScanProgress } from '@/lib/cron-scan'
 import { calculateFinalGrade } from '@/lib/final-grade'
 import { assignmentWindow, semesterOpenedAtFromApproval } from '@/lib/assignment-due-date'
 import {
@@ -246,6 +246,9 @@ export async function processDailyReminders(now = new Date(), options: ScanOptio
       },
     })
   } catch (error) {
+    // A different worker owns this scan. Preserve its authoritative health;
+    // runCronStage reports the skipped invocation without a success heartbeat.
+    if (error instanceof CronScanBusyError) throw error
     if (error instanceof CronScanPartialFailureError) {
       progress = error.progress
       errors = progress.errors
