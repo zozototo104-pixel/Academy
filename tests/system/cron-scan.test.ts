@@ -1,6 +1,5 @@
 import { expect, spyOn, test } from 'bun:test'
-import { CronScanPartialFailureError, runCursorScan } from '../../src/lib/cron-scan'
-import { runCronStage } from '../../src/lib/cron-stage'
+import { CronScanBusyError, CronScanPartialFailureError, runCursorScan } from '../../src/lib/cron-scan'
 import { settingStore } from '../helpers/setting-store'
 
 function scanWorld(ids = ['1', '2', '3', '4', '5']) {
@@ -138,16 +137,18 @@ test('losing the lease while quarantining stops before the next row and cannot o
 
 test('overlapping runs cannot process the same leased batch', async () => {
   const w = scanWorld()
-  const results = await Promise.all([runCursorScan(w.client, w.input), runCursorScan(w.client, w.input)])
-  expect(results.filter((r) => r.busy)).toHaveLength(1)
+  const results = await Promise.allSettled([runCursorScan(w.client, w.input), runCursorScan(w.client, w.input)])
+  expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+  const busy = results.find((r) => r.status === 'rejected') as PromiseRejectedResult
+  expect(busy.reason).toBeInstanceOf(CronScanBusyError)
+  expect(busy.reason.progress).toMatchObject({ busy: true, scanned: 0, errors: 0 })
   expect(w.processed).toEqual(['1', '2', '3', '4', '5'])
 })
 
-test('a delayed acquisition CAS loser reads the winner failure instead of overwriting stage health', async () => {
+test('a delayed acquisition CAS loser carries the winner failure in its busy signal', async () => {
   const w = scanWorld(['A', 'B', 'C'])
   const previousSuccess = '2026-01-01T00:00:00.000Z'
   w.client.setting.values.set('CRON_SCAN:test', JSON.stringify({ lastSuccessAt: previousSuccess }))
-  w.client.setting.values.set('CRON_STATUS:test', JSON.stringify({ ok: true, errors: 0, lastSuccessAt: previousSuccess }))
   const findUnique = w.client.setting.findUnique
   const updateMany = w.client.setting.updateMany
   let initialReads = 0
@@ -172,27 +173,19 @@ test('a delayed acquisition CAS loser reads the winner failure instead of overwr
     }
     return updateMany(args)
   }
-  const busyFailures: CronScanPartialFailureError[] = []
-  const work = async () => {
-    try {
-      return await runCursorScan(w.client, { ...w.input, limit: 2, process: async (row) => {
-        if (row.id === 'B') throw new Error('permanent row failure')
-        w.processed.push(row.id)
-      } })
-    } catch (error) {
-      if (error instanceof CronScanPartialFailureError && error.progress.busy) busyFailures.push(error)
-      throw error
-    }
-  }
-  const winner = runCronStage(w.client, 'test', work)
-  const loser = runCronStage(w.client, 'test', work)
-  expect((await winner).ok).toBe(false)
-  expect(JSON.parse(w.client.setting.values.get('CRON_STATUS:test')!).ok).toBe(false)
+  const work = () => runCursorScan(w.client, { ...w.input, limit: 2, process: async (row) => {
+    if (row.id === 'B') throw new Error('permanent row failure')
+    w.processed.push(row.id)
+  } }).catch((error) => error)
+  const winner = work()
+  const loser = work()
+  expect(await winner).toBeInstanceOf(CronScanPartialFailureError)
+  const failedState = w.client.setting.values.get('CRON_SCAN:test')
   releaseLoser()
-  expect(await loser).toMatchObject({ ok: false, errors: 1, lastSuccessAt: previousSuccess })
-  expect(busyFailures).toHaveLength(1)
-  expect(busyFailures[0].progress).toMatchObject({ busy: true, cursor: 'B', scanned: 0, errors: 1, quarantined: 1, lastSuccessAt: previousSuccess })
-  expect(JSON.parse(w.client.setting.values.get('CRON_STATUS:test')!)).toMatchObject({ ok: false, errors: 1, lastSuccessAt: previousSuccess })
+  const skipped = await loser
+  expect(skipped).toBeInstanceOf(CronScanBusyError)
+  expect(skipped.progress).toMatchObject({ busy: true, cursor: 'B', scanned: 0, errors: 1, quarantined: 1, lastSuccessAt: previousSuccess })
+  expect(w.client.setting.values.get('CRON_SCAN:test')).toBe(failedState)
   expect(w.processed).toEqual(['A'])
   expect(acquisitions).toBe(2)
 })
