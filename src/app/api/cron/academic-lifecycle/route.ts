@@ -24,24 +24,28 @@ async function run(request: NextRequest) {
   const stage = <T,>(name: string, work: () => Promise<T>, errorsOf?: (result: T) => number) =>
     runCronStage(db, `academic-lifecycle:${name}`, work, errorsOf)
   const dispatch = await stage('dispatch', () => dispatchOutboxBatch(db), (r) => r.errors + r.emailsFailed)
-  const escalated = await stage('escalated', () => escalateOverdueReopenAppeals(db))
-  const deadlineRaises = await stage('deadlineRaises', () => materializeDeadlineRaises(db, { budgetMs: 8_000 }))
+  // Five checkpointed scans share the route's 60s budget with dispatch and
+  // database overhead. Each resumes at its durable cursor on the next tick.
+  const scanBudget = { budgetMs: 4_000 }
+  const escalated = await stage('escalated', () => escalateOverdueReopenAppeals(db, new Date(), scanBudget))
+  const deadlineRaises = await stage('deadlineRaises', () => materializeDeadlineRaises(db, scanBudget))
   // A ready graduation record may predate the student's last-semester
   // raise; reconcile the official admin notice only AFTER that gate.
-  const readyGraduationNotices = await stage('readyGraduationNotices', () => reconcileReadyGraduationNotices(db, { budgetMs: 8_000 }))
-  const lapsed = await stage('lapsed', () => lapseOverdueMercy(db))
-  const warnings = await stage('warnings', () => scanDeadlineWarnings(db, new Date(), { budgetMs: 8_000 }))
+  const readyGraduationNotices = await stage('readyGraduationNotices', () => reconcileReadyGraduationNotices(db, scanBudget))
+  const lapsed = await stage('lapsed', () => lapseOverdueMercy(db, new Date(), scanBudget))
+  const warnings = await stage('warnings', () => scanDeadlineWarnings(db, new Date(), scanBudget))
   // Dispatch newly queued deadline/graduation notices in this round.
   const finalDispatch = (warnings.result?.warned || deadlineRaises.result || readyGraduationNotices.result || escalated.result || lapsed.result)
     ? await stage('finalDispatch', () => dispatchOutboxBatch(db), (r) => r.errors + r.emailsFailed)
     : null
   const stages = { dispatch, escalated, deadlineRaises, readyGraduationNotices, lapsed, warnings, finalDispatch }
   const errors = Object.values(stages).reduce((sum, value) => sum + (value?.errors || 0), 0)
+  const busy = Object.values(stages).some((value) => value?.busy)
   return NextResponse.json({
-    ok: errors === 0, status: errors ? 'PARTIAL_FAILURE' : 'OK', errors, stages,
+    ok: errors === 0 && !busy, status: errors ? 'PARTIAL_FAILURE' : busy ? 'BUSY' : 'OK', errors, busy, stages,
     dispatch: dispatch.result, escalated: escalated.result, deadlineRaises: deadlineRaises.result,
     readyGraduationNotices: readyGraduationNotices.result, lapsed: lapsed.result, warnings: warnings.result,
-  }, { status: errors ? 503 : 200 })
+  }, { status: errors ? 503 : busy ? 202 : 200 })
 }
 
 export async function GET(request: NextRequest) {
