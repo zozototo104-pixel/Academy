@@ -141,7 +141,10 @@ mock.module('@/lib/payments', () => ({
 }))
 
 mock.module('@/lib/storage', () => ({
-  storeFileBuffer: async () => ({ key: 'payment-proofs/proof.png', url: '/api/files/payment-proofs/proof.png' }),
+  storeFileBuffer: async ({ beforeWrite }: any) => {
+    await beforeWrite?.('payment-proofs/proof.png')
+    return { key: 'payment-proofs/proof.png', url: '/api/files/payment-proofs/proof.png' }
+  },
   storeFileBufferAtKey: async () => ({ key: 'payment-proofs/proof.png', url: '/api/files/payment-proofs/proof.png' }),
   storageErrorMessage: (e: any) => String(e?.message || e),
   deleteStoredFile: async () => true,
