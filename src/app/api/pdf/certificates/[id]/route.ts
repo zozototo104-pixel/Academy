@@ -9,7 +9,7 @@ import { readLegacyCertificateStoredFile, sniffLegacyCertificateMime, stampLegac
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-type RouteContext = { params: Promise<{ id: string }> | { id: string } }
+type RouteContext = { params: Promise<{ id: string }> }
 
 function certificateTypeLabel(type?: string | null) {
   const labels: Record<string, string> = {
