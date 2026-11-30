@@ -3,7 +3,6 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { calculateSemesterReadiness } from '@/lib/semester-readiness'
-import { progressionGate } from '@/lib/progression'
 import { enforceSemesterTuitionGate } from '@/lib/tuition-installments'
 import { EXAM_ATTEMPT_POLICY_SINCE, getExamMaxAttempts } from '@/lib/exam-attempt-policy'
 
@@ -62,6 +61,7 @@ export async function GET(req: NextRequest) {
     // The official progression policy is identical to exam start:
     // the preceding exam must have been sat and its result approved, not passed.
     if (exam.semester >= 2) {
+      const { progressionGate } = await import('@/lib/progression')
       const progression = await progressionGate(
         db, { id: enrollment.id, userId: user.id, programId: exam.programId },
         exam.semester, exam.program.category,
