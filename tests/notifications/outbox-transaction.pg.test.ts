@@ -67,3 +67,36 @@ pgTest('database leases serialize two simultaneous scans and persist their next 
   await runCursorScan(db, input)
   expect(processed).toEqual(['1', '2', '3'])
 })
+
+pgTest('a committed intent survives an interrupted local upload and reclaims its private file', async () => {
+  const parsed = new URL(url!)
+  if (parsed.hostname !== '127.0.0.1' || !parsed.pathname.startsWith('/academy_audit')) throw Error('Dedicated local database required')
+  const { storeFileBuffer, deleteStoredFile } = await import('../../src/lib/storage')
+  const { reconcileProofUploads, PROOF_INTENT_PREFIX } = await import('../../src/lib/payment-proof-write')
+  let storageKey = ''
+  try {
+    const object = await storeFileBuffer({
+      namespace: 'payment-proofs/' + randomUUID(), fileName: 'fixture.txt',
+      mimeType: 'text/plain', buffer: Buffer.from('fixture'),
+      beforeWrite: async key => {
+        storageKey = key
+        await db.setting.create({ data: { key: PROOF_INTENT_PREFIX + storageKey, value: '' } })
+        await expect(fs.stat(path.join('.data/private-uploads', storageKey))).rejects.toThrow()
+      },
+    })
+    expect(object.provider).toBe('local')
+    const file = path.join('.data/private-uploads', storageKey)
+    expect(await fs.readFile(file, 'utf8')).toBe('fixture')
+    const sweep = () => reconcileProofUploads(db, key => deleteStoredFile(key, true))
+    expect((await sweep()).checked).toBe(0)
+    await db.setting.update({ where: { key: PROOF_INTENT_PREFIX + storageKey }, data: { updatedAt: new Date(0) } })
+    expect(await sweep()).toEqual({ checked: 1, failed: 0 })
+    await expect(fs.stat(file)).rejects.toThrow()
+    expect(await db.setting.count({ where: { key: PROOF_INTENT_PREFIX + storageKey } })).toBe(0)
+  } finally {
+    if (storageKey) {
+      await deleteStoredFile(storageKey, true)
+      await db.setting.deleteMany({ where: { key: PROOF_INTENT_PREFIX + storageKey } })
+    }
+  }
+})
