@@ -69,3 +69,24 @@ describe('proof write recovery', () => {
     expect(w.pending).toEqual(['payment-proofs/other.pdf'])
   })
 })
+
+test('cleanup preserves linked files and retries unresolved interrupted uploads', async () => {
+  const { reconcileProofUploads } = await import('../../src/lib/payment-proof-write')
+  const pending = new Map(['linked', 'orphan', 'unknown'].map(id => ['payment-proofs/' + id, new Date(0)]))
+  const removed: string[] = []
+  const client = {
+    setting: {
+      findMany: async ({ where }: any) => [...pending].filter(([, at]) => at < where.updatedAt.lt).map(([storageKey]) => ({ key: 'payment-proof-upload:' + storageKey })),
+      deleteMany: async ({ where }: any) => pending.delete(where.key.slice('payment-proof-upload:'.length)),
+      updateMany: async ({ where, data }: any) => pending.set(where.key.slice('payment-proof-upload:'.length), data.updatedAt),
+    },
+    paymentProof: { findFirst: async ({ where }: any) => {
+      if (where.storageKey.endsWith('unknown')) throw Error('database unavailable')
+      return where.storageKey.endsWith('linked') ? { id: 'proof' } : null
+    } },
+  }
+  const result = await reconcileProofUploads(client, async key => { removed.push(key); return true })
+  expect(result).toEqual({ checked: 3, failed: 1 })
+  expect(removed).toEqual(['payment-proofs/orphan'])
+  expect([...pending.keys()]).toEqual(['payment-proofs/unknown'])
+})
