@@ -1,24 +1,89 @@
 name: CI
 
 on:
+  push:
+    branches: [fix/academy-audit-20261130]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DATABASE_URL: postgresql://unused@127.0.0.1:1/academy_audit
+      DIRECT_URL: postgresql://unused@127.0.0.1:1/academy_audit
+      NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
-      - run: bun install
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
       - run: bunx prisma generate
+      - name: Test audit regressions in isolated processes
+        run: bun run test:audit-regressions
+      - name: Verify production safety guards
+        run: bun run test:prod-safety
+      - name: Verify private file maintenance
+        run: bun run test:private-files-maintenance
+      - name: Enforce ESLint baseline
+        run: bun run lint
       - run: bun run test:outline-units
       - run: bun run test:gemini-live-rotation
       - name: Test Zoom rejoin, lecture lifecycle statuses, and admin-only deletion
         run: bun test --isolate tests/lectures/student-zoom-embed-hang.test.ts tests/lectures/lecture-admin-ui.test.ts tests/lectures/lecture-student.test.ts tests/admin/lecture-session-delete-dialog.test.ts
       - name: Test dynamic AI provider registration, routing and safe free-model filtering
         run: bun test --isolate tests/ai/router-manual-provider-order.test.ts
-      - run: bunx tsc --noEmit
+      - name: Check TypeScript
+        run: bun run typecheck
+
+  audit-postgres:
+    name: Audit regressions — isolated PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: audit
+          POSTGRES_PASSWORD: audit_ci_test_only
+          POSTGRES_DB: academy_audit_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U audit -d academy_audit_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://audit:audit_ci_test_only@127.0.0.1:5432/academy_audit_ci
+      DIRECT_URL: postgresql://audit:audit_ci_test_only@127.0.0.1:5432/academy_audit_ci
+      ACADEMY_AUDIT_TEST_DB: postgresql://audit:audit_ci_test_only@127.0.0.1:5432/academy_audit_ci
+      AACT_ALLOW_LOCAL_UPLOADS: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate
+      - name: Apply committed migrations to disposable database
+        run: bunx prisma migrate deploy
+      - name: Test admission and invoice atomicity
+        run: bun test tests/admissions/admission-fee-atomicity.pg.test.ts
+      - name: Test outbox transactions, leases, and upload recovery
+        run: bun test tests/notifications/outbox-transaction.pg.test.ts
+      - name: Test encrypted backup volume
+        run: bun test tests/backup/backup-volume.pg.test.ts
 
   backup-restore-postgres:
     name: Backup restore — isolated PostgreSQL
