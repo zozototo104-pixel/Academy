@@ -40,3 +40,37 @@ test('expiry retries after grade failure, publishes zero once and describes inco
   expect(finalScore).toBeNull()
   expect(notices[1].body).toContain('لا توجد درجة نهائية مكتملة')
 })
+
+test('a failing grade does not block later students and is retried across sweeps', async () => {
+  const now = new Date('2026-11-30')
+  const rows = ['a', 'b', 'c'].map(id => ({
+    id, userId: id, programId: 'p', status: 'ACTIVE', createdAt: new Date('2025-01-01'),
+    renewedUntil: new Date('2026-11-01'), extensionDays: 0, program: { titleAr: 'برنامج', maxStudyDays: 90 },
+  }))
+  const notices: string[] = []
+  unavailable = true
+  const empty = { findMany: async () => [] }
+  const client = {
+    setting: settingStore(), unit: empty, semesterResultApproval: empty, enrollmentSemesterState: empty,
+    programExtensionRequest: empty, programAssignment: empty, assignmentSubmission: empty, exam: empty, examAttempt: empty,
+    program: { findUnique: async () => rows[0].program },
+    enrollment: {
+      findMany: async ({ where, take }: any) => rows.filter(r => r.status === 'ACTIVE' && r.id > (where.id?.gt ?? '')).slice(0, take),
+      updateMany: async ({ where }: any) => {
+        const r = rows.find(row => row.id === where.id && row.status === 'ACTIVE')
+        if (r) r.status = 'EXPIRED'
+        return { count: r ? 1 : 0 }
+      },
+    },
+    notificationOutbox: { create: async ({ data }: any) => { notices.push(data.recipientUserId); return data } },
+    $transaction: async (fn: any) => fn(client),
+  }
+  Object.assign(db, client)
+  const { processDailyReminders } = await import('../../src/lib/student-reminders')
+  expect((await processDailyReminders(now)).gradeErrors).toBe(1)
+  expect(notices).toEqual(['a', 'c'])
+  expect((await processDailyReminders(now)).gradeErrors).toBe(1)
+  unavailable = false
+  expect((await processDailyReminders(now)).closed).toBe(1)
+  expect(notices).toEqual(['a', 'c', 'b'])
+})
