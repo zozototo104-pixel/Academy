@@ -164,9 +164,8 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
   const emailDue = await store.findMany({
     where: {
       status: 'SENT',
-      emailAttempts: { lt: MAX_EMAIL_ATTEMPTS },
       OR: [
-        { emailStatus: { in: ['PENDING', 'FAILED'] } },
+        { emailStatus: { in: ['PENDING', 'FAILED'] }, emailAttempts: { lt: MAX_EMAIL_ATTEMPTS } },
         { emailStatus: 'SENDING' },
       ],
     },
@@ -176,7 +175,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
   for (const row of emailDue) {
     if (emailClaimIsLive(row)) continue
     if (row.emailStatus !== 'SENDING' && row.emailStatus !== 'PENDING' && row.emailStatus !== 'FAILED') continue
-    if (!(Number(row.emailAttempts || 0) < MAX_EMAIL_ATTEMPTS)) continue
+    const recoveringLastAttempt = row.emailStatus === 'SENDING' && row.emailAttempts >= MAX_EMAIL_ATTEMPTS
     // A lookup outage is not an empty recipient list: leave the email
     // PENDING/FAILED for the next cron tick and continue with other events.
     // يحدث البحث قبل المطالبة عمدًا: انقطاع البحث لا يحرق محاولة ولا
@@ -194,7 +193,8 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
     // الموزّعين؛ استرداد مطالبة ميتة مشروط بمعرّفها المرصود (أو بختمها
     // القديم للصفوف السابقة لـE02).
     const claimId = `claim_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
-    const claimOr: any[] = [{ emailStatus: { in: ['PENDING', 'FAILED'] } }]
+    const claimOr: any[] = []
+    if (row.emailStatus !== 'SENDING') claimOr.push({ emailStatus: row.emailStatus, emailAttempts: row.emailAttempts })
     if (row.emailStatus === 'SENDING' && row.emailClaimId) {
       claimOr.push({ emailStatus: 'SENDING', emailClaimId: row.emailClaimId, emailClaimLeaseUntil: { lt: new Date() } })
     } else if (row.emailStatus === 'SENDING') {
@@ -204,7 +204,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
       where: { id: row.id, OR: claimOr },
       data: {
         emailStatus: 'SENDING',
-        emailAttempts: { increment: 1 },
+        ...(recoveringLastAttempt ? {} : { emailAttempts: { increment: 1 } }),
         emailClaimId: claimId,
         emailClaimLeaseUntil: new Date(Date.now() + EMAIL_CLAIM_LEASE_MS),
         lastError: legacyDeliveredIds.size ? row.lastError : null,
@@ -232,7 +232,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
       return true
     }
     const recipients = resolved.filter((r) => r.email)
-    if (!recipients.length) {
+    if (!recipients.length && !recoveringLastAttempt) {
       await finalizeClaim('SKIPPED', null)
       continue
     }
@@ -255,6 +255,15 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
           where: { outboxId: row.id, recipientUserId: { in: [...legacyDeliveredIds] }, status: 'PENDING' },
           data: { status: 'SENT', sentAt: new Date(), lastError: 'LEGACY_CHECKPOINT' },
         })
+      }
+      if (recoveringLastAttempt) {
+        // Reconcile only. The last worker may have reached SMTP before it died.
+        const rows = await ledger.findMany({ where: { outboxId: row.id } })
+        const needsReview = rows.some((entry: any) => !['SENT', 'SKIPPED'].includes(entry.status))
+        const delivered = rows.some((entry: any) => entry.status === 'SENT')
+        await finalizeClaim(needsReview ? 'FAILED' : delivered ? 'SENT' : 'SKIPPED',
+          needsReview ? 'FINAL_ATTEMPT_REQUIRES_REVIEW' : null)
+        continue
       }
       const due = await ledger.findMany({
         where: { outboxId: row.id, status: { in: ['PENDING', 'FAILED'] } },
@@ -307,7 +316,12 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
     } catch (error) {
       console.error('outbox recipient ledger unavailable', row.id, error)
       const checkpoint = legacyDeliveredIds.size ? '\n' + EMAIL_SENT_IDS_PREFIX + JSON.stringify([...legacyDeliveredIds]) : ''
-      await finalizeClaim('FAILED', 'RECIPIENT_LEDGER_UNAVAILABLE' + checkpoint, true)
+      if (recoveringLastAttempt) {
+        // Keep the lease recoverable even when the ledger itself is offline.
+        errors++
+      } else {
+        await finalizeClaim('FAILED', 'RECIPIENT_LEDGER_UNAVAILABLE' + checkpoint, true)
+      }
     }
   }
   return { platformSent, emailsSent, emailsFailed, errors }
