@@ -220,7 +220,10 @@ export async function processDailyReminders(now = new Date(), options: ScanOptio
           } catch (error) {
             gradeErrors++
             console.error('Enrollment expiry will be retried', enrollment.id, error)
-            throw error
+            // The failed transaction leaves the enrollment active. Every completed
+            // sweep starts again from the first active ID, so advance past this
+            // row and retry it next sweep without blocking the rest of the cohort.
+            errors++
           }
           return
         }
