@@ -22,6 +22,7 @@ export interface StoreFileInput {
   fileName: string
   mimeType?: string | null
   namespace: string
+  beforeWrite?: (storageKey: string) => Promise<void>
 }
 
 export interface StoreFileAtKeyInput {
