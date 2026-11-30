@@ -152,6 +152,7 @@ describe('grade review after submission deadline', () => {
     let closed = false
     let writes = 0
     let humanSupervisor = true
+    const notified: string[] = []
     let certified = false
     let enrolled = true
     const store = {
@@ -171,25 +172,26 @@ describe('grade review after submission deadline', () => {
       enrollmentSemesterState: { findUnique: async () => closed ? { status: 'CLOSED' } : null, findMany: async () => closed ? [{ semester: 1 }] : [] },
       semesterResultApproval: { findUnique: async () => sealed ? { id: 'approved' } : null, findMany: async () => sealed ? [{ semester: 1 }] : [] },
       programExamAttempt: store, examAttempt: store,
-      user: { findMany: async () => [] },
-      admissionApplication: { findFirst: async () => null },
+      user: {
+        findMany: async () => [],
+        findUnique: async ({ where }: any) => {
+          expect(['supervisor-p1', 'supervisor-p2']).toContain(where.id)
+          return { role: 'SUPERVISOR', status: 'ACTIVE' }
+        },
+      },
+      admissionApplication: {
+        // Newer assignment in a different program must never be used.
+        findFirst: async ({ where }: any) => {
+          expect(where.userId).toBe('u1')
+          if (where.programId === 'p1') return humanSupervisor ? { supervisorId: 'supervisor-p1', supervisionMode: 'HUMAN' } : { supervisorId: null }
+          return { supervisorId: 'supervisor-p2', supervisionMode: 'HUMAN' }
+        },
+      },
       notification: { create: async () => ({}) },
       unit: { findMany: async () => UNITS },
     }
     mock.module('@/lib/db', () => ({ db: appealDb }))
-    mock.module('@/lib/notify', () => ({ notify: async () => {}, notifyAdmins: async () => {}, audit: async () => {} }))
-    mock.module('@/lib/supervisor-scope', () => ({
-      studentHasHumanSupervisor: async (userId: string, programId: string) => {
-        expect(userId).toBe('u1'); expect(programId).toBe('p1')
-        return humanSupervisor
-      },
-      assignedHumanSupervisorForStudent: async (userId: string, programId: string) => {
-        expect(userId).toBe('u1'); expect(programId).toBe('p1')
-        return humanSupervisor ? { supervisorId: 'supervisor' } : null
-      },
-      assignedSupervisorForStudent: async () => ({ supervisorId: 'supervisor' }),
-      isAssignedStudent: async () => true,
-    }))
+    mock.module('@/lib/notify', () => ({ notify: async (id: string) => { notified.push(id) }, notifyAdmins: async () => {}, audit: async () => {} }))
     mock.module('@/lib/enrollment-completion', () => ({ registerGraduationRequest: async () => null }))
     mock.module('@/lib/semester-raise-hooks', () => ({ matureSemesterRaisesAfterGrading: async () => {} }))
     try {
@@ -222,6 +224,16 @@ describe('grade review after submission deadline', () => {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ attemptId: attempt.id, reason: 'Please review the graded answer' }),
       })
+      const status = () => unit.GET(new NextRequest('http://localhost/api/unit-exam/appeal?attemptId=graded-1'))
+      expect((await (await status()).json()).canAppeal).toBe(true)
+      humanSupervisor = false
+      expect((await (await status()).json()).canAppeal).toBe(false)
+      const denied = await unit.POST(post())
+      expect(denied.status).toBe(403)
+      expect((await denied.json()).code).toBe('NO_HUMAN_SUPERVISOR')
+      expect(writes).toBe(0)
+      expect(notified).toEqual([])
+      humanSupervisor = true
       for (const route of [unit, semester]) {
         sealed = false; closed = false
         const before = writes
@@ -237,6 +249,7 @@ describe('grade review after submission deadline', () => {
         expect((await response.json()).code).toBe('SEMESTER_CLOSED')
         expect(writes).toBe(before + 1)
       }
+      expect(notified).toEqual(['supervisor-p1'])
     } finally {
       mock.module('@/lib/db', () => ({ db }))
     }
