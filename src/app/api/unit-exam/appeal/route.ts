@@ -2,15 +2,14 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { notify, notifyAdmins } from '@/lib/notify'
-import { assignedHumanSupervisorForStudent, studentHasHumanSupervisor } from '@/lib/supervisor-scope'
+import { assignedHumanSupervisorForStudent } from '@/lib/supervisor-scope'
 import { getSemesterState, windowContextFor } from '@/lib/semester-lifecycle'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
 // التماس مراجعة تصحيح امتحان الوحدة — مرآة التماس الامتحان الفصلي،
-// بشرط هاريس: متاح فقط للطالب الذي له مشرف بشري معيّن (الذكاء لا
-// يراجع تصحيح نفسه)، ويُوجَّه الالتماس لذلك المشرف + إشعار للإدارة.
+// متاح لجميع الطلاب المؤهلين، ويُوجَّه للإدارة دائمًا وللمشرف البشري المعيّن للبرنامج إن وُجد.
 
 // POST /api/unit-exam/appeal — الطالب يقدّم الالتماس
 export async function POST(req: NextRequest) {
@@ -18,7 +17,7 @@ export async function POST(req: NextRequest) {
     const user = await requireUser()
     const { attemptId, reason } = await req.json().catch(() => ({}))
     if (!attemptId || !String(reason || '').trim()) {
-      return NextResponse.json({ error: 'اكتب سبب الالتماس بوضوح ليقيّمه مشرفك البشري' }, { status: 400 })
+      return NextResponse.json({ error: 'اكتب سبب الالتماس بوضوح لتراجعه الإدارة أو المشرف المختص' }, { status: 400 })
     }
     const dbAny = db as any
     const attempt: any = await dbAny.examAttempt.findUnique({
@@ -27,11 +26,6 @@ export async function POST(req: NextRequest) {
     })
     if (!attempt || attempt.userId !== user.id) {
       return NextResponse.json({ error: 'المحاولة غير موجودة' }, { status: 404 })
-    }
-    const programId = attempt.exam?.unit?.programId
-    const assigned = programId ? await assignedHumanSupervisorForStudent(user.id, programId) : null
-    if (!assigned) {
-      return NextResponse.json({ error: 'التماس المراجعة متاح عندما يكون لك مشرف بشري معيّن في هذا البرنامج — راسل الإدارة إن احتجت مراجعة', code: 'NO_HUMAN_SUPERVISOR' }, { status: 403 })
     }
     if (attempt.status !== 'GRADED') {
       return NextResponse.json({ error: 'لا يمكن تقديم التماس إلا على محاولة مصححة ومعتمدة', code: 'APPEAL_REQUIRES_GRADED_ATTEMPT' }, { status: 409 })
@@ -67,10 +61,12 @@ export async function POST(req: NextRequest) {
       data: { appealStatus: 'PENDING', appealReason: String(reason).trim().slice(0, 2000), appealedAt: new Date() },
     })
 
+    const programId = attempt.exam?.unit?.programId
+    const assigned = programId ? await assignedHumanSupervisorForStudent(user.id, programId).catch(() => null) : null
     if (assigned?.supervisorId) {
       await notify(assigned.supervisorId, 'GENERAL', 'التماس مراجعة جديد من طالبك', `${user.name} التمس مراجعة تصحيح «${attempt.exam.title}» (وحدة: ${attempt.exam.unit?.title || ''}) — الالتماس بانتظار بتّك في بوابتك.`, '/?view=supervisor')
     }
-    await notifyAdmins('GENERAL', 'التماس مراجعة على امتحان وحدة', `${user.name} التمس مراجعة تصحيح «${attempt.exam.title}» — وُجّه لمشرفه البشري للبتّ.`, 'admin')
+    await notifyAdmins('GENERAL', 'التماس مراجعة على امتحان وحدة', `${user.name} التمس مراجعة تصحيح «${attempt.exam.title}» — بانتظار المراجعة اليدوية من الإدارة أو المشرف المختص.`, 'admin')
 
     return NextResponse.json({ ok: true })
   } catch (e: any) {
@@ -89,15 +85,26 @@ export async function GET(req: NextRequest) {
     const dbAny = db as any
     const attempt: any = await dbAny.examAttempt.findUnique({
       where: { id: attemptId },
-      select: { id: true, userId: true, score: true, passed: true, status: true, appealStatus: true, appealReason: true, appealResponse: true, appealedAt: true, exam: { select: { unit: { select: { programId: true } } } } },
+      select: { id: true, userId: true, score: true, passed: true, status: true, appealStatus: true, appealReason: true, appealResponse: true, appealedAt: true, exam: { select: { unit: { select: { programId: true, semester: true } } } } },
     })
     if (!attempt || attempt.userId !== user.id) {
       return NextResponse.json({ error: 'المحاولة غير موجودة' }, { status: 404 })
     }
-    const programId = attempt.exam?.unit?.programId
-    const hasSupervisor = Boolean(programId && await studentHasHumanSupervisor(user.id, programId))
-    const { exam: _exam, ...appeal } = attempt
-    return NextResponse.json({ appeal, canAppeal: hasSupervisor && attempt.status === 'GRADED' && (attempt.appealStatus ?? 'NONE') === 'NONE' })
+    const { exam, ...appeal } = attempt
+    let canAppeal = attempt.status === 'GRADED' && (attempt.appealStatus ?? 'NONE') === 'NONE'
+    if (canAppeal && exam?.unit?.programId && exam.unit.semester) {
+      const ctx = await windowContextFor(db, user.id, exam.unit.programId)
+      if (!ctx || ctx.enrollment.status === 'CERTIFIED' || (ctx.enrollment.status === 'COMPLETED' && ctx.enrollment.certificateNo)) {
+        canAppeal = false
+      } else {
+        const state = await getSemesterState(db, ctx.enrollment.id, exam.unit.semester)
+        const approval = await db.semesterResultApproval?.findUnique?.({
+          where: { enrollmentId_semester: { enrollmentId: ctx.enrollment.id, semester: exam.unit.semester } }, select: { id: true },
+        })
+        canAppeal = state?.status !== 'CLOSED' && !approval
+      }
+    }
+    return NextResponse.json({ appeal, canAppeal })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول أولًا' }, { status: 401 })
     return NextResponse.json({ error: 'خطأ في تحميل حالة الالتماس' }, { status: 500 })
