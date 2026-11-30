@@ -514,6 +514,8 @@ export async function storeFileBuffer(input: StoreFileInput): Promise<StoredFile
   const namespace = cleanSegment(input.namespace, 'uploads')
   const key = `${namespace}/${isoDateFolder()}/${randomUUID()}-${digest}-${cleanFileName(input.fileName)}`
 
+  await input.beforeWrite?.(key)
+
   if (isPrivateStorageKey(key)) {
     // Private platform files must never be written to a public webroot or public S3 endpoint.
     const cfg = getS3Config()
