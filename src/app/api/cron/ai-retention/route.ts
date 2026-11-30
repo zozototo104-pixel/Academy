@@ -26,5 +26,7 @@ export async function GET(req: NextRequest) {
     console.error('[agent-upload] cron cleanup failed', error)
     return { checked: 0, removed: 0, linked: 0, failed: 1 }
   })
-  return NextResponse.json({ ok: true, ...result, agentUploads })
+  const proofUploads = await reconcileProofUploads(db, (key) => deleteStoredFile(key, true))
+  const ok = proofUploads.failed === 0 && agentUploads.failed === 0
+  return NextResponse.json({ ...result, ok, agentUploads, proofUploads }, { status: ok ? 200 : 503 })
 }
