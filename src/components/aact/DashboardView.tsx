@@ -521,9 +521,13 @@ export function DashboardView() {
   const [serviceDeliverablesLoading, setServiceDeliverablesLoading] = useState(true)
   const [dashboardTab, setDashboardTab] = useState('programs')
   const [adminMessagesAdmissionId, setAdminMessagesAdmissionId] = useState<string | null>(null)
-  const [lecturesVisible, setLecturesVisible] = useState(false)
-  const [guideVisible, setGuideVisible] = useState(false)
-  const [guideVideo, setGuideVideo] = useState<{ introText: string; videoUrl: string } | null>(null)
+  const [lectureAvailability, setLectureAvailability] = useState<{ programId?: string; visible: boolean } | null>(null)
+  const [guideAvailability, setGuideAvailability] = useState<{ programId: string; video: { introText: string; videoUrl: string } | null } | null>(null)
+  const selectedProgramId = active?.program.id
+  const selectedArchiveMode = active?.archiveMode
+  const lecturesVisible = lectureAvailability?.programId === selectedProgramId && lectureAvailability?.visible === true
+  const guideVideo = !selectedArchiveMode && guideAvailability?.programId === selectedProgramId ? guideAvailability?.video ?? null : null
+  const guideVisible = Boolean(guideVideo)
   const [programSection, setProgramSection] = useState('academic')
   const [programContentTab, setProgramContentTab] = useState('guides')
   const dashboardContentRef = useRef<HTMLDivElement | null>(null)
@@ -592,44 +596,38 @@ export function DashboardView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dashboardTab])
 
-  // تبويب المحاضرات يظهر فقط إذا كانت الميزة متاحة لبرامج الطالب فعليًا على
-  // السيرفر (القائمة ترجع 404 عند الإطفاء أو غياب برنامج مفعّل).
+  // Keep availability scoped to the selected program; ignore stale responses.
   useEffect(() => {
     let cancelled = false
-    const query = active?.program.id ? '?programId=' + encodeURIComponent(active.program.id) : ''
+    const query = selectedProgramId ? '?programId=' + encodeURIComponent(selectedProgramId) : ''
+    const finish = (visible: boolean) => {
+      if (cancelled) return
+      setLectureAvailability({ programId: selectedProgramId, visible })
+      if (!visible && selectedProgramId) setDashboardTab(tab => tab === 'lectures' ? 'programs' : tab)
+    }
     fetch('/api/my/lectures' + query, { cache: 'no-store' })
-      .then((res) => {
-        if (!cancelled) setLecturesVisible(res.ok)
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
-    }
-  }, [active?.program.id])
+      .then(res => finish(res.ok))
+      .catch(() => finish(false))
+    return () => { cancelled = true }
+  }, [selectedProgramId])
 
-  // تبويب دليل الدراسة يظهر فقط لطالب فعّال في دبلوم إدارة الموارد البشرية
-  // وعند وجود فيديو دليل مفعّل (السيرفر يرجع 404 في غير ذلك، فيبقى التبويب مخفيًا).
+  // The guide belongs to the selected program, not merely to the student's account.
   useEffect(() => {
+    if (!selectedProgramId || selectedArchiveMode) return
     let cancelled = false
-    fetch('/api/my/guide-video', { cache: 'no-store' })
-      .then(async (res) => {
-        if (cancelled) return
-        if (!res.ok) {
-          setGuideVisible(false)
-          setGuideVideo(null)
-          return
-        }
-        const data = await res.json().catch(() => null)
-        if (!cancelled && data?.guide?.videoUrl) {
-          setGuideVisible(true)
-          setGuideVideo({ introText: String(data.guide.introText || ''), videoUrl: String(data.guide.videoUrl) })
-        }
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
+    const finish = (video: { introText: string; videoUrl: string } | null) => {
+      if (cancelled) return
+      setGuideAvailability({ programId: selectedProgramId, video })
+      if (!video) setDashboardTab(tab => tab === 'guide' ? 'programs' : tab)
     }
-  }, [])
+    fetch('/api/my/guide-video?programId=' + encodeURIComponent(selectedProgramId), { cache: 'no-store' })
+      .then(async res => {
+        const data = res.ok ? await res.json().catch(() => null) : null
+        finish(data?.guide?.videoUrl ? { introText: String(data.guide.introText || ''), videoUrl: String(data.guide.videoUrl) } : null)
+      })
+      .catch(() => finish(null))
+    return () => { cancelled = true }
+  }, [selectedProgramId, selectedArchiveMode, active?.status])
 
   const displayStudyGuides = useMemo(() => studyGuides.map((guide) => ({
     ...guide,
