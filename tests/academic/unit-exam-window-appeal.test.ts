@@ -179,7 +179,14 @@ describe('grade review after submission deadline', () => {
     mock.module('@/lib/db', () => ({ db: appealDb }))
     mock.module('@/lib/notify', () => ({ notify: async () => {}, notifyAdmins: async () => {}, audit: async () => {} }))
     mock.module('@/lib/supervisor-scope', () => ({
-      studentHasHumanSupervisor: async () => humanSupervisor,
+      studentHasHumanSupervisor: async (userId: string, programId: string) => {
+        expect(userId).toBe('u1'); expect(programId).toBe('p1')
+        return humanSupervisor
+      },
+      assignedHumanSupervisorForStudent: async (userId: string, programId: string) => {
+        expect(userId).toBe('u1'); expect(programId).toBe('p1')
+        return humanSupervisor ? { supervisorId: 'supervisor' } : null
+      },
       assignedSupervisorForStudent: async () => ({ supervisorId: 'supervisor' }),
       isAssignedStudent: async () => true,
     }))
