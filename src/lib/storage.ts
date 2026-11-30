@@ -452,7 +452,7 @@ async function putToLocalStorage(input: { buffer: Buffer }, key: string, mimeTyp
 /** حذف ملف مخزّن بأفضل جهد، بلا رمي أبدًا: يرجع true إذا حُذف أو لم يكن موجودًا أصلًا.
  *  S3: طلب DELETE موقّع (حذف ملف غير موجود يرجع 404 ويُعامل كنجاح).
  *  محلي: حذف من مجلدي الرفع الخاص والعام، مع تجاهل عدم الوجود. */
-export async function deleteStoredFile(keyInput: string): Promise<boolean> {
+export async function deleteStoredFile(keyInput: string, confirmAbsent = false): Promise<boolean> {
   let key: string
   try {
     key = cleanStorageKey(keyInput)
