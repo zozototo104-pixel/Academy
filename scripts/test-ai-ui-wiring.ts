@@ -357,7 +357,7 @@ async function testStudentProgramNavigationInBrowser() {
       import { createRoot } from 'react-dom/client'
       import { DashboardView } from '../src/components/aact/DashboardView'
       import { useAppStore } from '../src/lib/store'
-      useAppStore.setState({ user: { id: 'qa-student', name: 'QA Student', email: 'qa@example.invalid', role: 'STUDENT' }, authChecked: true, view: 'dashboard', activeProgramId: 'active' })
+      useAppStore.setState({ user: { id: 'qa-student', name: 'طالب الاختبار محمد أحمد عبدالرحمن الطويل', email: 'qa@example.invalid', role: 'STUDENT' }, authChecked: true, view: 'dashboard', activeProgramId: 'active' })
       createRoot(document.getElementById('root')).render(<DashboardView />)
     `)
     const bundle = await Bun.build({
@@ -500,11 +500,49 @@ async function testStudentProgramNavigationInBrowser() {
       const expand = () => panel.getByRole('button', { name: 'نتائج الامتحانات والاعتراضات' }).click()
       const tabSelector = page.locator('select[aria-label="القائمة الكاملة لتبويبات بوابة الطالب"]')
       const guideOption = tabSelector.locator('option[value="guide"]')
+      const celebration = page.getByRole('region', { name: 'تهنئة التخرج' })
+      const assertDashboardGeometry = async (label: string) => {
+        const hero = page.getByTestId('student-dashboard-hero')
+        await expect(hero).toBeVisible()
+        const metrics = await page.evaluate(() => {
+          const root = document.querySelector<HTMLElement>('[data-testid="student-dashboard-layout"]')!
+          const hero = document.querySelector<HTMLElement>('[data-testid="student-dashboard-hero"]')!
+          const welcome = document.querySelector<HTMLElement>('[data-testid="student-dashboard-welcome"]')!
+          const progress = document.querySelector<HTMLElement>('[data-testid="student-dashboard-progress"]')!
+          const nav = document.querySelector<HTMLElement>('aside[aria-label="قائمة خدمات بوابة الطالب"]')!
+          const dropdown = document.querySelector<HTMLElement>('select[aria-label="القائمة الكاملة لتبويبات بوابة الطالب"]')!
+          const size = (el: HTMLElement) => {
+            const style = getComputedStyle(el)
+            return el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+          }
+          const h = hero.getBoundingClientRect()
+          const w = welcome.getBoundingClientRect()
+          const p = progress.getBoundingClientRect()
+          const fits = (r: DOMRect) => r.left >= h.left - 2 && r.right <= h.right + 2 && r.top >= h.top - 2 && r.bottom <= h.bottom + 2
+          const horizontal = Math.abs(w.top - p.top) < Math.max(w.height, p.height) && (w.right <= p.left + 2 || p.right <= w.left + 2)
+          const stacked = p.top >= w.bottom - 2 || w.top >= p.bottom - 2
+          return {
+            viewport: innerWidth, content: size(root), heroContent: size(hero), welcomeWidth: w.width, progressWidth: p.width,
+            containerName: getComputedStyle(root).containerName, heroContainer: getComputedStyle(hero).containerName,
+            fits: fits(w) && fits(p), horizontal, stacked,
+            overflow: Math.max(welcome.scrollWidth - welcome.clientWidth, progress.scrollWidth - progress.clientWidth),
+            navigationVisible: nav.getClientRects().length > 0,
+            dropdownVisible: dropdown.getClientRects().length > 0,
+          }
+        })
+        assert(metrics.containerName === 'dashboard' && metrics.heroContainer === 'student-hero', label + ': container CSS missing')
+        assert(metrics.fits && metrics.overflow <= 2 && metrics.welcomeWidth >= 180 && metrics.progressWidth >= 180, label + ': compressed or clipped welcome/progress: ' + JSON.stringify(metrics))
+        assert(metrics.heroContent >= 600 ? metrics.horizontal : metrics.stacked, label + ': wrong hero columns: ' + JSON.stringify(metrics))
+        assert(metrics.navigationVisible === (metrics.content >= 1100) && metrics.dropdownVisible !== metrics.navigationVisible, label + ': navigation lost or duplicated: ' + JSON.stringify(metrics))
+        console.log('STUDENT_DASHBOARD_GEOMETRY PASS ' + label + ': ' + JSON.stringify(metrics))
+      }
       try {
         const firstGuideRequest = page.waitForRequest(r => r.url().includes('/api/my/guide-video?programId=active'))
         await page.goto(`http://127.0.0.1:${server.port}/student`)
         await expect(programButton('active')).toHaveAttribute('aria-pressed', 'true')
         await expect(programButton('graduated')).toContainText('خريج')
+        await expect(celebration).toHaveCount(0)
+        await assertDashboardGeometry('active-' + viewport.width)
         await expect(page.getByText('رقم الشهادة سيصدر تلقائياً', { exact: false })).toHaveCount(0)
         const firstHistoryRequest = page.waitForRequest(r => r.url().includes('/api/program-exam/appeal?programId=active'))
         await expand()
@@ -514,6 +552,7 @@ async function testStudentProgramNavigationInBrowser() {
         // Switch while both old grade history and old assignments are in flight.
         await programButton('expired').click()
         await expect(programButton('expired')).toHaveAttribute('aria-pressed', 'true')
+        await expect(celebration).toHaveCount(0)
         const staleGuideResponse = page.waitForResponse(r => r.url().includes('/api/my/guide-video?programId=active'))
         releaseGuide()
         await staleGuideResponse
@@ -562,10 +601,37 @@ async function testStudentProgramNavigationInBrowser() {
         await expect(panel.getByRole('button', { name: 'اعتراض على درجة الفصل' })).toHaveCount(0)
         await expect(panel.getByText('QA Expired Semester Grade', { exact: false })).toHaveCount(0)
         await expect(programButton('graduated')).toHaveAttribute('aria-pressed', 'true')
+        await expect(celebration.getByRole('heading', { name: 'مبروك التخرج!' })).toBeVisible()
+        const celebrationStyle = await celebration.getByRole('heading').evaluate(el => {
+          const style = getComputedStyle(el)
+          return { size: parseFloat(style.fontSize), weight: Number(style.fontWeight) }
+        })
+        assert(celebrationStyle.size >= 30 && celebrationStyle.weight >= 700, 'graduation title is not large and bold')
+        await expect(celebration.getByText('QA Graduated Program', { exact: false })).toBeVisible()
+        await assertDashboardGeometry('graduated-' + viewport.width)
+        // Simulate laptops, zoomed browser windows, and a narrow host area inside
+        // an otherwise wide browser. Viewport-only breakpoint tests miss this.
+        if (viewport.width === 1280) {
+          for (const scenario of [{ width: 1024, host: 1024 }, { width: 1280, host: 950 }, { width: 1366, host: 1366 }, { width: 1366, host: 940 }, { width: 1440, host: 1100 }, { width: 1920, host: 1560 }]) {
+            await page.setViewportSize({ width: scenario.width, height: 800 })
+            await page.locator('#root').evaluate((el, host) => { el.style.width = host + 'px'; el.style.maxWidth = '100%'; el.style.marginInline = 'auto' }, scenario.host)
+            await assertDashboardGeometry(scenario.width + '-host-' + scenario.host)
+            await expect(celebration.getByRole('heading', { name: 'مبروك التخرج!' })).toBeVisible()
+            await page.evaluate(() => window.scrollTo(0, 0))
+            await page.screenshot({ path: 'test-results/student-program-browser/layout-' + scenario.width + '-' + scenario.host + '.png' })
+          }
+          await page.setViewportSize(viewport)
+          await page.locator('#root').evaluate(el => { el.style.width = ''; el.style.maxWidth = ''; el.style.marginInline = '' })
+        }
+        await celebration.getByRole('button', { name: 'شهاداتي', exact: true }).click()
+        await expect(tabSelector).toHaveValue('certs')
+        await page.evaluate(() => window.dispatchEvent(new CustomEvent('aact:dashboard-tab', { detail: { tab: 'programs' } })))
+        await expect(tabSelector).toHaveValue('programs')
         await page.screenshot({ path: `test-results/student-program-browser/${viewport.width}-graduated.png` })
 
         await programButton('active').click()
         await expect(programButton('active')).toHaveAttribute('aria-pressed', 'true')
+        await expect(celebration).toHaveCount(0)
         await expand()
         await expect(panel.getByText('QA Active Grade', { exact: false })).toBeVisible()
         await expect(panel.getByText('QA Graduated Grade', { exact: false })).toHaveCount(0)
@@ -611,7 +677,7 @@ async function testStudentProgramNavigationInBrowser() {
         await expect(guideOption).toHaveCount(0)
         await expect(page.getByText('QA selected program guide', { exact: true })).toHaveCount(0)
         assert(errors.length === 0, `student browser errors: ${errors.join('; ')}`)
-        console.log(`STUDENT_PROGRAM_BROWSER PASS ${viewport.width}x${viewport.height}: real DashboardView, delayed program/history requests, both appeal buttons, reviewed response, graduated protection, scoped guide, compact early extension, urgent reminder`)
+        console.log(`STUDENT_PROGRAM_BROWSER PASS ${viewport.width}x${viewport.height}: real DashboardView, delayed program/history requests, both appeal buttons, reviewed response, graduated protection, scoped guide, compact early extension, urgent reminder, responsive geometry, graduation banner`)
       } finally {
         releaseHistory()
         releaseAssignments()

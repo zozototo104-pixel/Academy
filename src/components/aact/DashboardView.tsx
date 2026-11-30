@@ -1201,16 +1201,16 @@ export function DashboardView() {
     },
   ].filter((item) => item.show)
 
-  const pulseNotice = currentStudentAction || (studentSummary?.unread
+  const pulseNotice = (active?.archiveMode === 'GRADUATED' ? null : currentStudentAction) || (studentSummary?.unread
     ? { title: 'إشعارات جديدة تحتاج قراءة', text: `لديك ${studentSummary.unread} إشعار غير مقروء داخل المنصة.`, tab: 'notifications' }
     : lecturesVisible && hasProgramDashboard
       ? { title: 'تابع اللقاءات والمحاضرات', text: 'عند نشر لقاء مباشر أو محاضرة ستجدها في قسم المحاضرات واللقاءات.', tab: 'lectures' }
       : null)
 
   return (
-    <div className="aact-fade-in mx-auto max-w-[1600px] px-3 py-5 sm:px-4 sm:py-8">
+    <div data-testid="student-dashboard-layout" className="aact-fade-in @container/dashboard mx-auto w-full min-w-0 max-w-[1600px] px-3 py-5 sm:px-4 sm:py-8">
       <div className="mb-5 rounded-[2rem] border border-white/80 bg-white/90 p-3 shadow-sm backdrop-blur">
-        <div className="grid gap-3 lg:grid-cols-[1fr_520px_auto] lg:items-center">
+        <div className="grid min-w-0 gap-3 @min-[1050px]/dashboard:grid-cols-[minmax(0,1fr)_minmax(0,420px)_auto] @min-[1050px]/dashboard:items-center">
           <div className="flex min-w-0 items-center gap-3">
             <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#0f2b46] via-[#1f4f86] to-[#2f6df6] text-lg font-black text-white shadow-sm">
               {(user.name || 'ط')[0]}
@@ -1220,11 +1220,11 @@ export function DashboardView() {
               <p className="mt-0.5 break-words text-xs font-bold text-slate-500">{hasStudyIdentity ? (hasProgramDashboard ? `${active?.program.titleAr || 'رحلتك التدريبية'} في مكان واحد` : 'طلبك الدراسي قيد المتابعة حتى تفعيل التسجيل') : 'طلباتك وخدماتك ومخرجاتك في مكان واحد'}</p>
             </div>
           </div>
-          <div className="hidden rounded-2xl border border-[#0f2b46]/10 bg-slate-50 px-4 py-3 text-xs font-bold text-slate-400 lg:flex lg:items-center lg:justify-between">
+          <div className="hidden rounded-2xl border border-[#0f2b46]/10 bg-slate-50 px-4 py-3 text-xs font-bold text-slate-400 @min-[1050px]/dashboard:flex @min-[1050px]/dashboard:items-center @min-[1050px]/dashboard:justify-between">
             <span>ابحث في محاضراتك وكتبك وواجباتك...</span>
             <span className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-400">Ctrl + K</span>
           </div>
-          <div className="flex flex-wrap justify-start gap-2 lg:justify-end">
+          <div className="flex flex-wrap justify-start gap-2 @min-[1050px]/dashboard:justify-end">
             <Button type="button" variant="outline" onClick={() => selectDashboardTab('notifications')} className="relative h-11 rounded-2xl border-slate-200 bg-white px-3 text-[#0f2b46] hover:bg-slate-50">
               <Bell className="h-4 w-4" />
               {!!studentSummary?.unread && <span className="absolute -right-1 -top-1 rounded-full bg-red-500 px-1.5 py-0.5 text-[10px] font-black text-white">{studentSummary.unread}</span>}
@@ -1235,6 +1235,24 @@ export function DashboardView() {
           </div>
         </div>
       </div>
+
+      {!loadingActive && active?.archiveMode === 'GRADUATED' && (
+        <section aria-label="تهنئة التخرج" className="mb-6 rounded-[2rem] border border-emerald-200 bg-gradient-to-br from-emerald-50 to-white p-5 shadow-sm sm:p-7">
+          <div className="flex min-w-0 flex-wrap items-center gap-4">
+            <Trophy aria-hidden="true" className="h-12 w-12 shrink-0 text-emerald-700" />
+            <div className="min-w-0 flex-1">
+              <h2 className="break-words text-3xl font-black leading-tight text-emerald-800 sm:text-4xl">مبروك التخرج!</h2>
+              <p className="mt-2 break-words text-base font-black text-[#0f2b46]">{user.name} — {active.program.titleAr}</p>
+              <p className="mt-1 text-sm font-bold leading-7 text-emerald-800">نبارك لك هذا الإنجاز. يمكنك الاطلاع على شهادتك وسجلك الأكاديمي.</p>
+              {active.finalScore != null && <p className="mt-2 text-sm font-black text-[#0f2b46]">النتيجة النهائية: {active.finalScore}%</p>}
+            </div>
+          </div>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Button type="button" onClick={() => selectDashboardTab('certs')} className="bg-emerald-700 font-black text-white hover:bg-emerald-800">شهاداتي</Button>
+            <Button type="button" variant="outline" onClick={() => selectDashboardTab('transcript')}>السجل الأكاديمي</Button>
+          </div>
+        </section>
+      )}
 
       {active && !loadingActive && active.archiveMode !== 'GRADUATED' && <StudentReminderBanner key={active.enrollmentId} enrollmentId={active.enrollmentId} archiveMode={active.archiveMode} onRefreshStudy={() => { if (useAppStore.getState().activeProgramId === active.program.id) void open(active.program.id, true) }} />}
 
@@ -1316,8 +1334,8 @@ export function DashboardView() {
         </details>
       )}
 
-      <section className="mb-6 grid gap-4 xl:grid-cols-[210px_minmax(0,1fr)_340px]">
-        <aside className="hidden rounded-[2rem] border border-[#0f2b46]/10 bg-white/95 p-3 shadow-sm xl:block" aria-label="قائمة خدمات بوابة الطالب">
+      <section className="mb-6 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 @min-[1100px]/dashboard:grid-cols-[200px_minmax(0,1fr)] @min-[1450px]/dashboard:grid-cols-[210px_minmax(0,1fr)_280px]">
+        <aside className="hidden min-w-0 rounded-[2rem] border border-[#0f2b46]/10 bg-white/95 p-3 shadow-sm @min-[1100px]/dashboard:block" aria-label="قائمة خدمات بوابة الطالب">
           <div className="mb-3 rounded-2xl bg-gradient-to-br from-[#f8fbff] to-[#eef4ff] p-3">
             <p className="text-[10px] font-black text-slate-400">القائمة الكاملة</p>
             <p className="mt-1 text-sm font-black text-[#0f2b46]">كل خدماتك محفوظة هنا</p>
@@ -1337,25 +1355,25 @@ export function DashboardView() {
           </div>
         </aside>
 
-        <div className="min-w-0 space-y-4">
-          <div className="min-w-0 grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,1.35fr)_320px]">
-            <div className="relative min-w-0 overflow-hidden rounded-[2rem] border border-blue-100 bg-gradient-to-br from-[#0f2b46] via-[#2856d6] to-[#6d5dfc] p-5 text-white shadow-sm sm:p-6">
+        <div className="@container/student-main min-w-0 space-y-4">
+          <div className="min-w-0 grid grid-cols-[minmax(0,1fr)] gap-4 @min-[960px]/student-main:grid-cols-[minmax(0,1fr)_300px]">
+            <div data-testid="student-dashboard-hero" className="@container/student-hero relative min-w-0 overflow-hidden rounded-[2rem] border border-blue-100 bg-gradient-to-br from-[#0f2b46] via-[#2856d6] to-[#6d5dfc] p-5 text-white shadow-sm sm:p-6">
               <div className="absolute -right-16 -top-16 h-44 w-44 rounded-full bg-white/10 blur-2xl" />
               <div className="absolute -bottom-20 left-8 h-56 w-56 rounded-full bg-[#c9a227]/20 blur-3xl" />
-              <div className="relative grid gap-5 md:grid-cols-[1fr_250px] md:items-center">
-                <div>
-                  <p className="text-[11px] font-black text-white/70">بوصلتك الدراسية</p>
-                  <h2 className="mt-2 text-2xl font-black leading-10 sm:text-3xl">مرحبًا مجددًا {user.name}</h2>
-                  <p className="mt-2 text-sm font-bold leading-7 text-white/85">واصل رحلتك نحو التميز. أهم ما تحتاجه اليوم ظاهر أمامك: الكتاب، الوحدات، اللقاءات، الواجبات، الامتحانات والجدول.</p>
-                  <div className="mt-4 rounded-2xl border border-white/20 bg-white/10 p-3 text-xs font-bold leading-6 text-white/85 backdrop-blur">
+              <div className="relative grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5 @min-[600px]/student-hero:grid-cols-[minmax(0,1fr)_minmax(0,240px)] @min-[600px]/student-hero:items-center">
+                <div data-testid="student-dashboard-welcome" className="min-w-0 break-words">
+                  <p className="text-[11px] font-black text-white/70">{active?.archiveMode === 'GRADUATED' ? 'سجل برنامجك' : 'بوصلتك الدراسية'}</p>
+                  <h2 className="mt-2 break-words text-2xl font-black leading-10 sm:text-3xl">مرحبًا مجددًا {user.name}</h2>
+                  <p className="mt-2 text-sm font-bold leading-7 text-white/85">{active?.archiveMode ? currentStudentAction?.text : 'واصل رحلتك نحو التميز. أهم ما تحتاجه اليوم ظاهر أمامك: الكتاب، الوحدات، اللقاءات، الواجبات، الامتحانات والجدول.'}</p>
+                  {!active?.archiveMode && <div className="mt-4 rounded-2xl border border-white/20 bg-white/10 p-3 text-xs font-bold leading-6 text-white/85 backdrop-blur">
                     العلم لا يكتمل إلا بالعمل المستمر، وأنت تسير في الطريق الصحيح.
-                  </div>
+                  </div>}
                 </div>
-                <div className="rounded-3xl border border-white/30 bg-white/95 p-4 text-[#0f2b46] shadow-lg">
+                <div data-testid="student-dashboard-progress" className="min-w-0 break-words rounded-3xl border border-white/30 bg-white/95 p-4 text-[#0f2b46] shadow-lg">
                   <p className="text-[11px] font-black text-slate-500">مستواك الأكاديمي الحالي</p>
                   <p className="mt-2 text-sm font-black">{active?.program.titleAr || 'برنامجك الدراسي'}</p>
                   <div className="mt-4 flex items-center gap-4">
-                    <div className="flex h-20 w-20 items-center justify-center rounded-full bg-gradient-to-br from-blue-100 to-violet-100 text-xl font-black text-[#2f6df6] ring-8 ring-blue-50">
+                    <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full @min-[600px]/student-hero:h-20 @min-[600px]/student-hero:w-20 bg-gradient-to-br from-blue-100 to-violet-100 text-xl font-black text-[#2f6df6] ring-8 ring-blue-50">
                       {active?.progress ?? 0}%
                     </div>
                     <div className="min-w-0 flex-1">
@@ -1418,13 +1436,13 @@ export function DashboardView() {
             </div>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4 2xl:grid-cols-6">
+          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 @min-[380px]/student-main:grid-cols-2 @min-[600px]/student-main:grid-cols-3 @min-[800px]/student-main:grid-cols-4 @min-[1150px]/student-main:grid-cols-6">
             {primaryStudentCards.map((card) => (
               <button
                 key={card.key}
                 type="button"
                 onClick={card.action}
-                className={`group min-h-[150px] rounded-3xl border bg-gradient-to-br ${card.tone} p-4 text-right shadow-sm transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c9a227] focus-visible:ring-offset-2`}
+                className={`group min-w-0 min-h-[150px] break-words rounded-3xl border bg-gradient-to-br ${card.tone} p-4 text-right shadow-sm transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c9a227] focus-visible:ring-offset-2`}
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="rounded-2xl bg-white p-3 shadow-sm">{card.icon}</div>
@@ -1438,8 +1456,8 @@ export function DashboardView() {
             ))}
           </div>
 
-          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 lg:grid-cols-3">
-            <div className="min-w-0 rounded-[1.75rem] border border-[#0f2b46]/10 bg-white p-4 shadow-sm lg:col-span-2">
+          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 @min-[660px]/student-main:grid-cols-3">
+            <div className="min-w-0 rounded-[1.75rem] border border-[#0f2b46]/10 bg-white p-4 shadow-sm @min-[660px]/student-main:col-span-2">
               <div className="mb-3 flex items-center justify-between">
                 <h3 className="text-sm font-black text-[#0f2b46]">الوحدات الأقرب لك</h3>
                 <Button type="button" variant="ghost" size="sm" onClick={() => openProgramWorkspace('content')} className="text-xs font-black text-[#2f6df6]">عرض الكل</Button>
@@ -1473,8 +1491,8 @@ export function DashboardView() {
           </div>
         </div>
 
-        <aside className="space-y-4">
-          <div className="rounded-[2rem] border border-[#0f2b46]/10 bg-white p-4 shadow-sm xl:hidden">
+        <aside className="min-w-0 space-y-4 @min-[1100px]/dashboard:col-start-2 @min-[1450px]/dashboard:col-start-auto">
+          <div className="rounded-[2rem] border border-[#0f2b46]/10 bg-white p-4 shadow-sm @min-[1100px]/dashboard:hidden">
             <p className="mb-2 text-[11px] font-black text-[#a8841a]">كل التبويبات</p>
             <select
               aria-label="القائمة الكاملة لتبويبات بوابة الطالب"
@@ -1515,9 +1533,9 @@ export function DashboardView() {
         </aside>
       </section>
 
-      <div className="grid gap-6 lg:grid-cols-[1fr_340px]">
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6 @min-[900px]/dashboard:grid-cols-[minmax(0,1fr)_300px]">
         {/* Main: tabs */}
-        <div ref={dashboardContentRef} id="student-dashboard-content">
+        <div ref={dashboardContentRef} id="student-dashboard-content" className="min-w-0">
           <Tabs value={dashboardTab} onValueChange={selectDashboardTab} dir="rtl">
             <TabsList className="hidden">
               {hasProgramDashboard && (

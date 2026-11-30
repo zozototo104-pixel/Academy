@@ -82,15 +82,35 @@ describe('student dashboard visual organization', () => {
     required(source, 'onValueChange={selectDashboardTab}')
   })
 
-  test('keeps the polished layout responsive for mobile and desktop', () => {
+  test('keeps the dashboard responsive to actual available content width instead of viewport-only breakpoints', () => {
     required(source, 'max-w-[1600px] px-3 py-5 sm:px-4 sm:py-8')
-    required(source, 'xl:grid-cols-[210px_minmax(0,1fr)_340px]')
-    required(source, 'lg:grid-cols-[minmax(0,1.35fr)_320px]')
-    required(source, 'md:grid-cols-[1fr_250px]')
-    required(source, 'sm:grid-cols-2 xl:grid-cols-4 2xl:grid-cols-6')
-    required(source, 'xl:hidden')
-    required(source, 'hidden rounded-[2rem]')
+    required(source, '@container/dashboard')
+    required(source, '@container/student-main')
+    required(source, '@container/student-hero')
+    required(source, '@min-[1100px]/dashboard:grid-cols-[200px_minmax(0,1fr)]')
+    required(source, '@min-[1450px]/dashboard:grid-cols-[210px_minmax(0,1fr)_280px]')
+    required(source, '@min-[960px]/student-main:grid-cols-[minmax(0,1fr)_300px]')
+    required(source, '@min-[600px]/student-hero:grid-cols-[minmax(0,1fr)_minmax(0,240px)]')
+    required(source, '@min-[380px]/student-main:grid-cols-2')
+    required(source, '@min-[800px]/student-main:grid-cols-4')
+    required(source, '@min-[1100px]/dashboard:hidden')
+    required(source, '@min-[1100px]/dashboard:block')
     required(source, 'from-[#0f2b46] via-[#2856d6] to-[#6d5dfc]')
+    expect(source).not.toContain('xl:grid-cols-[210px_minmax(0,1fr)_340px]')
+    expect(source).not.toContain('md:grid-cols-[1fr_250px]')
+  })
+
+  test('congratulates only the selected graduated enrollment with a prominent heading and certificate access', () => {
+    const start = source.indexOf("{!loadingActive && active?.archiveMode === 'GRADUATED' && (")
+    expect(start).toBeGreaterThan(-1)
+    const end = source.indexOf('</section>', start)
+    const celebration = source.slice(start, end)
+    required(celebration, 'aria-label="تهنئة التخرج"')
+    required(celebration, 'text-3xl font-black')
+    required(celebration, 'مبروك التخرج!')
+    required(celebration, 'active.program.titleAr')
+    required(celebration, "selectDashboardTab('certs')")
+    required(celebration, "selectDashboardTab('transcript')")
   })
 
   test('keeps all important student areas reachable from the dropdown', () => {
@@ -188,7 +208,7 @@ describe('student dashboard visual organization', () => {
   })
 
   test('adds a pulse notice and sound only behind explicit user action', () => {
-    required(source, 'const pulseNotice = currentStudentAction')
+    required(source, "const pulseNotice = (active?.archiveMode === 'GRADUATED' ? null : currentStudentAction)")
     required(source, 'animate-ping')
     required(source, 'onClick={playStudentPulseTone}')
     required(source, 'function playStudentPulseTone()')
