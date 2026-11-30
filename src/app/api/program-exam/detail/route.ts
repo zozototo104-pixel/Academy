@@ -2,14 +2,15 @@ import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-statu
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
-import { calculateSemesterReadiness, hasPassedFirstSemesterExam } from '@/lib/semester-readiness'
+import { calculateSemesterReadiness } from '@/lib/semester-readiness'
+import { progressionGate } from '@/lib/progression'
 import { enforceSemesterTuitionGate } from '@/lib/tuition-installments'
 import { EXAM_ATTEMPT_POLICY_SINCE, getExamMaxAttempts } from '@/lib/exam-attempt-policy'
 
 const COMPLETED_PROGRAM_ATTEMPT_STATUSES = ['GRADED', 'EXPIRED', 'NEEDS_REVIEW']
 
 // GET /api/program-exam/detail?examId=xxx — امتحان الفصل للمسجلين المفعّلين فقط
-// 12.2: الأسئلة المعتمدة من الإدارة فقط (PUBLISHED) + امتحان الفصل الثاني يتطلب اجتياز الفصل الأول
+// Published questions only; progression follows official semester approval.
 export async function GET(req: NextRequest) {
   try {
     const user = await requireUser()
@@ -58,12 +59,19 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: tuitionGate.error, code: tuitionGate.code, tuitionPlan: tuitionGate.plan }, { status: 402 })
     }
 
-    // 12.2: الامتحانان متسلسلان وفق آلة الحالات — اجتياز امتحان الفصل الأول شرط لفتح الفصل الثاني
-    if (exam.semester >= 2 && !(await hasPassedFirstSemesterExam(user.id, exam.programId))) {
-      return NextResponse.json(
-        { error: 'يجب اجتياز امتحان الفصل الدراسي الأول قبل فتح امتحان الفصل الثاني', code: 'SEM1_REQUIRED' },
-        { status: 403 },
+    // The official progression policy is identical to exam start:
+    // the preceding exam must have been sat and its result approved, not passed.
+    if (exam.semester >= 2) {
+      const progression = await progressionGate(
+        db, { id: enrollment.id, userId: user.id, programId: exam.programId },
+        exam.semester, exam.program.category,
       )
+      if (!progression.open) {
+        return NextResponse.json(
+          { error: progression.reasons[0] || 'يجب تقديم امتحان الفصل السابق واعتماد نتيجته.', code: 'PROGRESSION_LOCKED' },
+          { status: 403 },
+        )
+      }
     }
 
     const readiness = await calculateSemesterReadiness(user.id, exam.programId, exam.semester)
