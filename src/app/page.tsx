@@ -139,6 +139,7 @@ function PWARegister() {
 export default function Home() {
   const {
     view,
+    authTab,
     user,
     setUser,
     authChecked,
@@ -248,6 +249,7 @@ export default function Home() {
     const directRoute = routeStateFromLocation(window.location.pathname, window.location.search)
     useAppStore.setState({
       view: directRoute.view,
+      authTab: directRoute.authTab || 'login',
       mobileMenuOpen: false,
       programsFilter: directRoute.programsFilter || null,
       programDetailsId: directRoute.programDetailsId || null,
@@ -267,6 +269,7 @@ export default function Home() {
         const next = routeStateFromLocation(window.location.pathname, window.location.search)
         useAppStore.setState({
           view: next.view,
+          authTab: next.authTab || 'login',
           mobileMenuOpen: false,
           programsFilter: next.programsFilter || null,
           programDetailsId: next.programDetailsId || null,
@@ -375,7 +378,7 @@ export default function Home() {
             {effectiveView === 'programs' && <ProgramsView />}
             {effectiveView === 'program-detail' && <ProgramDetailsView />}
             {effectiveView === 'apply' && <ApplyView />}
-            {effectiveView === 'auth' && <AuthView />}
+            {effectiveView === 'auth' && <AuthView initialTab={authTab} />}
             {effectiveView === 'dashboard' && <DashboardView />}
             {effectiveView === 'unit' && <UnitView />}
             {effectiveView === 'exam' && <ExamView />}
