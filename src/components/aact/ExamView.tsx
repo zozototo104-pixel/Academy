@@ -167,7 +167,7 @@ export function ExamView() {
   const [appealReason, setAppealReason] = useState('')
   const [appealSent, setAppealSent] = useState(false)
   const [appealBusy, setAppealBusy] = useState(false)
-  // التماس مراجعة امتحان الوحدة: متاح فقط لمن له مشرف بشري معيّن
+  // التماس مراجعة امتحان الوحدة: متاح لكل طالب مؤهل للمراجعة اليدوية
   const [unitAppeal, setUnitAppeal] = useState<{ canAppeal: boolean; status: string; response: string | null } | null>(null)
   // نافذة الوحدة المنتهية: سياق الالتماس المرفق من مسار التفاصيل —
   // يُعرض زر الالتماس على شاشة الامتحان المغلق نفسها.
@@ -613,7 +613,7 @@ export function ExamView() {
     }
   }, [result, examStarted])
 
-  // حالة التماس امتحان الوحدة (يظهر الزر فقط إن كان للطالب مشرف بشري)
+  // حالة التماس امتحان الوحدة (يظهر الزر عند أهلية المحاولة للمراجعة)
   useEffect(() => {
     if (!result?.attemptId || activeExamKind === 'final') return
     let cancelled = false
@@ -642,7 +642,7 @@ export function ExamView() {
       })
       setAppealSent(true)
       setAppealOpen(false)
-      toast({ title: isFinal ? 'تم تقديم الاعتراض' : 'تم تقديم الالتماس', description: isFinal ? 'نقلك المشرف البشري/الإدارة — ستصل النتيجة النهائية عبر الإشعارات' : 'وصل التماسك لمشرفك البشري — بيصلك قراره عبر الإشعارات' })
+      toast({ title: isFinal ? 'تم تقديم الاعتراض' : 'تم تقديم الالتماس', description: isFinal ? 'نقلك المشرف البشري/الإدارة — ستصل النتيجة النهائية عبر الإشعارات' : 'تم تسجيل التماسك للمراجعة لدى الإدارة أو المشرف المختص — بيصلك القرار عبر الإشعارات' })
     } catch (e: any) {
       toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
     } finally {
@@ -860,24 +860,24 @@ export function ExamView() {
           </div>
         )}
 
-        {/* التماس مراجعة امتحان الوحدة — لمشرفك البشري فقط */}
+        {/* التماس مراجعة امتحان الوحدة — الإدارة أو المشرف المختص */}
         {activeExamKind !== 'final' && !result.preliminary && unitAppeal && (unitAppeal.canAppeal || unitAppeal.status === 'PENDING' || unitAppeal.status === 'REVIEWED') && (
           <div className="mt-4 rounded-xl border border-[#c9a227]/40 bg-[#f7edd0]/40 p-4">
             {appealSent || unitAppeal.status === 'PENDING' ? (
               <p className="flex items-center gap-2 text-xs font-black text-[#0f2b46]">
                 <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                التماسك قيد المراجعة عند مشرفك البشري — بيصلك قراره عبر الإشعارات
+                التماسك قيد المراجعة لدى الإدارة أو المشرف المختص — بيصلك القرار عبر الإشعارات
               </p>
             ) : unitAppeal.status === 'REVIEWED' ? (
               <p className="text-xs font-bold leading-relaxed text-[#0f2b46]">
                 <MessageSquareWarning className="ml-1 inline h-4 w-4 text-[#a8841a]" />
-                راجع مشرفك البشري التماسك: {unitAppeal.response || 'تمت المراجعة واعتُمدت النتيجة.'}
+                نتيجة المراجعة اليدوية لالتماسك: {unitAppeal.response || 'تمت المراجعة واعتُمدت النتيجة.'}
               </p>
             ) : (
               <>
                 <p className="text-xs font-bold leading-relaxed text-[#0f2b46]">
                   <MessageSquareWarning className="ml-1 inline h-4 w-4 text-[#a8841a]" />
-                  حاسس إن تصحيح الذكاء ظلمك بسؤال مقالي؟ التمس مراجعة من مشرفك البشري — بيراجع إجاباتك بنفسه وبيعدّل النتيجة إن لزم.
+                  حاسس إن تصحيح الذكاء ظلمك بسؤال مقالي؟ اطلب مراجعة يدوية من الإدارة أو المشرف المختص لتعديل النتيجة إن لزم.
                 </p>
                 <Button size="sm" onClick={() => setAppealOpen(true)} className="mt-2.5 bg-[#0f2b46] font-black text-[#e0b83a] hover:bg-[#12365c]">
                   <MessageSquareWarning className="ml-1.5 h-3.5 w-3.5" /> التماس مراجعة التصحيح
