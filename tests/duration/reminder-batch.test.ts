@@ -40,7 +40,7 @@ const db: any = {
   $transaction: async (work: any) => work(db),
 }
 mock.module('@/lib/db', () => ({ db }))
-mock.module('@/lib/notify', () => ({ audit: async () => {} }))
+mock.module('@/lib/notify', () => ({ audit: async () => {}, notify: async () => {}, notifyAdmins: async () => {} }))
 mock.module('@/lib/mailer', () => ({ sendEmailDetailed: async () => { throw new Error('worker must queue delivery') }, emailTemplate: () => '' }))
 mock.module('@/lib/final-grade', () => ({ calculateFinalGrade: async () => ({ score: 75 }) }))
 

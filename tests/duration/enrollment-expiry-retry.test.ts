@@ -18,7 +18,7 @@ const tx = {
 }
 const db: any = { $transaction: async (work: any) => work(tx) }
 mock.module('@/lib/db', () => ({ db }))
-mock.module('@/lib/notify', () => ({ notify: async () => {}, audit: async () => {} }))
+mock.module('@/lib/notify', () => ({ notify: async () => {}, audit: async () => {}, notifyAdmins: async () => {} }))
 mock.module('@/lib/final-grade', () => ({ calculateFinalGrade: async ({ userId }: any) => {
   if (unavailable && (userId === 'student' || userId === 'b')) throw new Error('temporary outage')
   return { score: calculated }
