@@ -38,6 +38,18 @@ export type ScanProgress = {
 
 export type ScanOptions = { limit?: number; budgetMs?: number }
 
+/** A leased scan did no work. Keep this distinct from a successful empty scan,
+ * including through workers whose public return value is only an activity count. */
+export class CronScanBusyError extends Error {
+  readonly progress: ScanProgress
+
+  constructor(key: string, progress: ScanProgress) {
+    super(`CRON_SCAN_BUSY:${key}`)
+    this.name = 'CronScanBusyError'
+    this.progress = { ...progress }
+  }
+}
+
 /** Delayed until the batch checkpoint is durable; callers still report failure
  * without logging arbitrary messages, row payloads or secrets from process(). */
 export class CronScanPartialFailureError extends Error {
@@ -86,6 +98,7 @@ export async function runCursorScan<Row extends { id: string }>(
     quarantined: state.quarantine.length, quarantineEvicted: state.quarantineEvicted,
   }
   const result = () => {
+    if (progress.busy) throw new CronScanBusyError(input.key, progress)
     if (progress.errors) throw new CronScanPartialFailureError(input.key, progress)
     return progress
   }
