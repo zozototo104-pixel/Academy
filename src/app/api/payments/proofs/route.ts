@@ -8,7 +8,7 @@ import { audit, notify } from '@/lib/notify'
 import { isAssignedStudent } from '@/lib/supervisor-scope'
 import { repairVerifiedStudentRecordOwnership, studentPaymentOwnershipWhere } from '@/lib/student-record-ownership'
 import { dollarsToCents, paymentAmountDollars } from '@/lib/money'
-import { writePaymentProof } from '@/lib/payment-proof-write'
+import { PROOF_INTENT_PREFIX, writePaymentProof } from '@/lib/payment-proof-write'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
