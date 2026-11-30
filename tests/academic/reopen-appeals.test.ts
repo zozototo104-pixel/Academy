@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from 'bun:test'
 import { NextRequest } from 'next/server'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { settingStore } from '../helpers/setting-store'
 
 // التماسات إعادة الفتح (المرحلة 4): إنشاء ضمن فصل قائم، بتّ إداري
 // مشروط بالحالة، تصعيد عند تأخر البتّ بلا رفض تلقائي، ومنع إغلاق
@@ -14,6 +15,7 @@ function makeWorld() {
       if (v === undefined) return true
       if (v === null) return row[k] === null || row[k] === undefined
       if (typeof v === 'object') {
+        if ('gt' in (v as any)) return row[k] > (v as any).gt
         if ('lt' in (v as any)) return new Date(row[k]).getTime() < new Date((v as any).lt).getTime()
         return true
       }
@@ -21,6 +23,7 @@ function makeWorld() {
     })
   const db: any = {
     $transaction: async (cb: any) => cb(db),
+    setting: settingStore(),
     user: { findUnique: async () => ({ role: state.role, name: 'مسؤول' }), findMany: async () => [{ id: 'u1', name: 'طالب تجريبي' }] },
     program: { findMany: async () => [{ id: 'p1', titleAr: 'برنامج أول' }, { id: 'p2', titleAr: 'برنامج ثان' }] },
     unit: { findUnique: async ({ where }: any) => (where.id === 'u1a' ? { id: 'u1a', programId: 'p1', semester: 1 } : null), findMany: async () => [] },
@@ -38,7 +41,11 @@ function makeWorld() {
       create: async ({ data }: any) => { const row = { id: `ap-${++state.seq}`, escalatedAt: null, ...data }; state.appeals.push(row); return row },
       findFirst: async ({ where }: any) => state.appeals.find((r: any) => match(r, where)) ?? null,
       findUnique: async ({ where }: any) => state.appeals.find((r: any) => r.id === where.id) ?? null,
-      findMany: async ({ where }: any) => state.appeals.filter((r: any) => match(r, where)),
+      findMany: async ({ where, orderBy, take }: any) => {
+        const rows = state.appeals.filter((r: any) => match(r, where))
+        if (orderBy?.id === 'asc') rows.sort((a: any, b: any) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+        return rows.slice(0, take ?? rows.length)
+      },
       count: async ({ where }: any) => state.appeals.filter((r: any) => match(r, where)).length,
       updateMany: async ({ where, data }: any) => {
         let count = 0
@@ -79,6 +86,7 @@ const { GET: getSupervisorAppeals } = await import('../../src/app/api/supervisor
 const { pathForView } = await import('../../src/lib/app-routes')
 
 function reset() {
+  world.db.setting.values.clear()
   world.state.appeals = []
   world.state.outbox = []
   world.state.closed = false
@@ -233,5 +241,138 @@ describe('التماسات إعادة الفتح', () => {
     expect(await escalateOverdueReopenAppeals(world.db, new Date('2026-01-11T00:00:00Z'))).toBe(0)
     const blockers = await collectSemesterApprovalBlockers(world.db, { userId: 'u1', programId: 'p1', semester: 1 })
     expect(blockers).toContainEqual({ code: 'REOPEN_APPEALS_PENDING', count: 1 })
+  })
+})
+
+const ESCALATION_SCAN_KEY = 'CRON_SCAN:reopen-appeal-escalation'
+const ESCALATION_NOW = new Date('2026-11-30T00:00:00Z')
+
+function overdueAppealsWorld(ids: string[], failing = new Set<string>()) {
+  const w = makeWorld()
+  w.state.appeals = ids.map((id) => ({
+    id, userId: `student-${id}`, semester: 1, status: 'PENDING', escalatedAt: null,
+    decisionDeadline: new Date('2026-11-28T00:00:00Z'),
+  }))
+  w.db.notificationOutbox.createMany = async ({ data }: any) => {
+    for (const notice of data) {
+      if (failing.has(notice.idempotencyKey.slice('reopen-appeal-escalated:'.length))) throw new Error('injected notice failure')
+    }
+    let count = 0
+    for (const notice of data) {
+      if (w.state.outbox.some((row: any) => row.idempotencyKey === notice.idempotencyKey)) continue
+      w.state.outbox.push({ id: `notice-${w.state.outbox.length}`, ...notice })
+      count++
+    }
+    return { count }
+  }
+  // An enqueue failure must also roll back escalatedAt. Scanner checkpoints
+  // are independent of this business transaction and survive its rollback.
+  w.db.$transaction = async (work: any) => {
+    const appeals = structuredClone(w.state.appeals)
+    const outbox = structuredClone(w.state.outbox)
+    try { return await work(w.db) } catch (error) {
+      w.state.appeals = appeals
+      w.state.outbox = outbox
+      throw error
+    }
+  }
+  return { ...w, failing, scanState: () => JSON.parse(w.db.setting.values.get(ESCALATION_SCAN_KEY)!) }
+}
+
+describe('durable overdue reopen appeal scan', () => {
+  test('a failed B notice rolls back its escalation while A and C proceed, then B retries once', async () => {
+    const w = overdueAppealsWorld(['C', 'B', 'A'], new Set(['B']))
+    const failure = await escalateOverdueReopenAppeals(w.db, ESCALATION_NOW).catch((error) => error)
+    expect(failure.message).toContain('CRON_SCAN_PARTIAL_FAILURE')
+    expect(failure.progress).toMatchObject({ scanned: 3, failed: 1, errors: 1, complete: true })
+    expect(w.state.appeals.find((row: any) => row.id === 'B').escalatedAt).toBeNull()
+    expect(w.state.appeals.filter((row: any) => row.escalatedAt).map((row: any) => row.id).sort()).toEqual(['A', 'C'])
+    expect(w.state.appeals.every((row: any) => row.status === 'PENDING')).toBe(true)
+    expect(w.state.outbox.map((row: any) => row.idempotencyKey)).toEqual(['reopen-appeal-escalated:A', 'reopen-appeal-escalated:C'])
+    expect(w.scanState()).toMatchObject({ cursor: null, errors: 1, lastSuccessAt: null })
+    expect(w.scanState().quarantine).toEqual([expect.objectContaining({ id: 'B', attempts: 1 })])
+
+    w.failing.clear()
+    expect(await escalateOverdueReopenAppeals(w.db, ESCALATION_NOW)).toBe(1)
+    expect(await escalateOverdueReopenAppeals(w.db, ESCALATION_NOW)).toBe(0)
+    expect(w.state.outbox.map((row: any) => row.idempotencyKey).sort()).toEqual(['reopen-appeal-escalated:A', 'reopen-appeal-escalated:B', 'reopen-appeal-escalated:C'])
+    expect(w.scanState()).toMatchObject({ errors: 0, quarantine: [] })
+    expect(w.scanState().lastSuccessAt).not.toBeNull()
+  })
+
+  test('more than 100 failing rows cannot starve a later appeal across bounded invocations', async () => {
+    const ids = Array.from({ length: 103 }, (_, i) => String(i).padStart(3, '0'))
+    const w = overdueAppealsWorld(ids, new Set(ids.slice(0, 102)))
+    const first = await escalateOverdueReopenAppeals(w.db, ESCALATION_NOW, { limit: 100 }).catch((error) => error)
+    expect(first.progress).toMatchObject({ scanned: 100, cursor: '099', complete: false, errors: 100 })
+    expect(w.scanState().cursor).toBe('099')
+    const second = await escalateOverdueReopenAppeals(w.db, ESCALATION_NOW, { limit: 100 }).catch((error) => error)
+    expect(second.progress).toMatchObject({ scanned: 3, failed: 2, complete: true, errors: 102, quarantined: 100, quarantineEvicted: 2 })
+    expect(w.state.appeals.find((row: any) => row.id === '102').escalatedAt).toEqual(ESCALATION_NOW)
+    expect(w.state.outbox.map((row: any) => row.idempotencyKey)).toEqual(['reopen-appeal-escalated:102'])
+    expect(w.scanState().lastSuccessAt).toBeNull()
+
+    w.failing.clear()
+    expect(await escalateOverdueReopenAppeals(w.db, ESCALATION_NOW)).toBe(102)
+    expect(w.state.outbox).toHaveLength(103)
+    expect(new Set(w.state.outbox.map((row: any) => row.idempotencyKey)).size).toBe(103)
+    expect(w.state.appeals.every((row: any) => row.status === 'PENDING')).toBe(true)
+    expect(w.scanState()).toMatchObject({ errors: 0, quarantine: [], quarantineEvicted: 0 })
+  })
+
+  test('lost checkpoint ownership stops before C and a successor preserves committed notices', async () => {
+    const w = overdueAppealsWorld(['A', 'B', 'C'])
+    const update = w.db.setting.updateMany
+    let successor = ''
+    w.db.setting.updateMany = async (args: any) => {
+      const next = JSON.parse(args.data.value)
+      if (next.cursor === 'B' && next.lease && !successor) {
+        const previous = w.scanState()
+        successor = JSON.stringify({ ...previous, lease: 'successor', leaseUntil: Date.now() + 120_000 })
+        w.db.setting.values.set(ESCALATION_SCAN_KEY, successor)
+      }
+      return update(args)
+    }
+    await expect(escalateOverdueReopenAppeals(w.db, ESCALATION_NOW)).rejects.toThrow('CRON_SCAN_LEASE_LOST')
+    expect(w.db.setting.values.get(ESCALATION_SCAN_KEY)).toBe(successor)
+    expect(w.state.appeals.map((row: any) => Boolean(row.escalatedAt))).toEqual([true, true, false])
+    expect(w.state.outbox).toHaveLength(2)
+
+    w.db.setting.values.set(ESCALATION_SCAN_KEY, JSON.stringify({ ...JSON.parse(successor), leaseUntil: 0 }))
+    expect(await escalateOverdueReopenAppeals(w.db, ESCALATION_NOW)).toBe(1)
+    expect(w.state.outbox.map((row: any) => row.idempotencyKey)).toEqual(['reopen-appeal-escalated:A', 'reopen-appeal-escalated:B', 'reopen-appeal-escalated:C'])
+  })
+
+  test('an overlapping invocation propagates busy instead of reporting a successful zero count', async () => {
+    const w = overdueAppealsWorld(['A'])
+    const transaction = w.db.$transaction
+    let started!: () => void
+    let release!: () => void
+    const entered = new Promise<void>((resolve) => { started = resolve })
+    const held = new Promise<void>((resolve) => { release = resolve })
+    w.db.$transaction = async (work: any) => { started(); await held; return transaction(work) }
+    const first = escalateOverdueReopenAppeals(w.db, ESCALATION_NOW)
+    await entered
+    try {
+      const busy = await escalateOverdueReopenAppeals(w.db, ESCALATION_NOW).catch((error) => error)
+      expect(busy.name).toBe('CronScanBusyError')
+      expect(busy.progress).toMatchObject({ busy: true, scanned: 0 })
+    } finally { release() }
+    expect(await first).toBe(1)
+    expect(w.state.outbox).toHaveLength(1)
+  })
+
+  test('a deadline extended after loading cannot be escalated by the stale row', async () => {
+    const w = overdueAppealsWorld(['A'])
+    const findMany = w.db.reopenAppeal.findMany
+    w.db.reopenAppeal.findMany = async (args: any) => {
+      const rows = await findMany(args)
+      w.state.appeals[0].decisionDeadline = new Date('2026-12-01T00:00:00Z')
+      return rows
+    }
+    expect(await escalateOverdueReopenAppeals(w.db, ESCALATION_NOW)).toBe(0)
+    expect(w.state.appeals[0].escalatedAt).toBeNull()
+    expect(w.state.appeals[0].status).toBe('PENDING')
+    expect(w.state.outbox).toHaveLength(0)
   })
 })
