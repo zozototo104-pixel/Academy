@@ -16,10 +16,11 @@ const tx = {
   program: { findUnique: async () => ({ titleAr: 'برنامج اختبار' }) },
   notificationOutbox: { create: async ({ data }: any) => { notices.push(data); return data } },
 }
-mock.module('@/lib/db', () => ({ db: { $transaction: async (work: any) => work(tx) } }))
+const db: any = { $transaction: async (work: any) => work(tx) }
+mock.module('@/lib/db', () => ({ db }))
 mock.module('@/lib/notify', () => ({ notify: async () => {}, audit: async () => {} }))
-mock.module('@/lib/final-grade', () => ({ calculateFinalGrade: async () => {
-  if (unavailable) throw new Error('temporary outage')
+mock.module('@/lib/final-grade', () => ({ calculateFinalGrade: async ({ userId }: any) => {
+  if (unavailable && (userId === 'student' || userId === 'b')) throw new Error('temporary outage')
   return { score: calculated }
 } }))
 
