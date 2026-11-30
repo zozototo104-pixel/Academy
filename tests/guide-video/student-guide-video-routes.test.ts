@@ -34,6 +34,45 @@ describe('student guide video route guards', () => {
     expect(route.match(/status: 404/g)?.length).toBeGreaterThanOrEqual(2)
   })
 
+  test('selected-program guide HTTP route rejects other programs and expired study even with ACTIVE status', async () => {
+    const { mock } = await import('bun:test')
+    const { NextRequest } = await import('next/server')
+    const { STUDENT_GUIDE_VIDEO_PROGRAM_ID } = await import('../../src/lib/student-guide-video-core')
+    let reads = 0
+    let age = 1
+    let signedIn = true
+    let guideActive = true
+    mock.module('@/lib/auth', () => ({
+      requireUser: async () => {
+        if (!signedIn) throw new Error('UNAUTHORIZED')
+        return { id: 'qa-guide-student', role: 'STUDENT' }
+      },
+    }))
+    mock.module('@/lib/db', () => ({
+      db: {
+        enrollment: { findFirst: async ({ where }: any) => {
+          reads++
+          expect(where).toEqual({ userId: 'qa-guide-student', programId: STUDENT_GUIDE_VIDEO_PROGRAM_ID, status: 'ACTIVE' })
+          return { id: 'qa-enrollment', status: 'ACTIVE', certificateNo: null, createdAt: new Date(Date.now() - age * 86400000), extensionDays: 0, renewedUntil: null, program: { category: 'DIPLOMA', maxStudyDays: 90 } }
+        } },
+        setting: { findUnique: async () => ({ value: JSON.stringify({ active: guideActive, introText: 'QA scoped guide', videoUrl: 'https://media.example.test/guide.mp4', updatedAt: '2026-11-29T10:00:00.000Z' }) }) },
+      },
+    }))
+    const { GET } = await import('../../src/app/api/my/guide-video/route')
+    const request = (programId: string) => GET(new NextRequest('http://localhost/api/my/guide-video?programId=' + encodeURIComponent(programId)))
+    expect((await request('another-program')).status).toBe(404)
+    expect(reads).toBe(0)
+    const own = await request(STUDENT_GUIDE_VIDEO_PROGRAM_ID)
+    expect(own.status).toBe(200)
+    expect((await own.json()).guide.introText).toBe('QA scoped guide')
+    age = 100
+    expect((await request(STUDENT_GUIDE_VIDEO_PROGRAM_ID)).status).toBe(404)
+    age = 1; guideActive = false
+    expect((await request(STUDENT_GUIDE_VIDEO_PROGRAM_ID)).status).toBe(404)
+    signedIn = false
+    expect((await request(STUDENT_GUIDE_VIDEO_PROGRAM_ID)).status).toBe(401)
+  })
+
   test('the student route never leaks storage keys', () => {
     const route = readFile('my/guide-video/route.ts')
     expect(route).not.toContain('storageKey')
