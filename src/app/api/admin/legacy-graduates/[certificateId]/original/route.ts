@@ -6,7 +6,7 @@ import { readLegacyCertificateStoredFile, sniffLegacyCertificateMime } from '@/l
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-type RouteContext = { params: Promise<{ certificateId: string }> | { certificateId: string } }
+type RouteContext = { params: Promise<{ certificateId: string }> }
 
 // GET — الملف الأصلي كما رُفع (قبل الختم)، حتى تعرضه نافذة الختم كخلفية
 // للوحة ضبط المواضع فيُسحب الـQR والرقم فوق الشهادة الحقيقية لا فوق فراغ.
