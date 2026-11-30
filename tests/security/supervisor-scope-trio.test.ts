@@ -114,6 +114,7 @@ mock.module('@/lib/db', () => ({
       },
       updateMany: async () => ({ count: 0 }),
     },
+    setting: { create: async () => ({}), deleteMany: async () => ({ count: 1 }) },
     paymentProof: {
       findUnique: async () => null,
       create: async ({ data }: any) => ({ id: 'proof-1', ...data }),
