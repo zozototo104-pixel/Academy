@@ -153,11 +153,12 @@ describe('grade review after submission deadline', () => {
     let writes = 0
     let humanSupervisor = true
     const notified: string[] = []
+    const adminNotices: string[] = []
     let certified = false
     let enrolled = true
     const store = {
       findUnique: async () => attempt,
-      update: async () => { writes++; return attempt },
+      update: async ({ data }: any) => { expect(data.appealStatus).toBe('PENDING'); writes++; return attempt },
       findMany: async ({ where, select }: any) => {
         expect(where.userId).toBe('u1')
         expect(where.status).toBe('GRADED')
@@ -180,18 +181,19 @@ describe('grade review after submission deadline', () => {
         },
       },
       admissionApplication: {
-        // Newer assignment in a different program must never be used.
+        // Emulate a newer unassigned admission and another program's supervisor.
         findFirst: async ({ where }: any) => {
           expect(where.userId).toBe('u1')
-          if (where.programId === 'p1') return humanSupervisor ? { supervisorId: 'supervisor-p1', supervisionMode: 'HUMAN' } : { supervisorId: null }
-          return { supervisorId: 'supervisor-p2', supervisionMode: 'HUMAN' }
+          if (where.programId !== 'p1') return { supervisorId: 'supervisor-p2', supervisionMode: 'HUMAN' }
+          if (where.supervisorId?.not !== null) return { supervisorId: null }
+          return humanSupervisor ? { supervisorId: 'supervisor-p1', supervisionMode: 'HUMAN' } : null
         },
       },
       notification: { create: async () => ({}) },
       unit: { findMany: async () => UNITS },
     }
     mock.module('@/lib/db', () => ({ db: appealDb }))
-    mock.module('@/lib/notify', () => ({ notify: async (id: string) => { notified.push(id) }, notifyAdmins: async () => {}, audit: async () => {} }))
+    mock.module('@/lib/notify', () => ({ notify: async (id: string) => { notified.push(id) }, notifyAdmins: async (_type: string, title: string) => { adminNotices.push(title) }, audit: async () => {} }))
     mock.module('@/lib/enrollment-completion', () => ({ registerGraduationRequest: async () => null }))
     mock.module('@/lib/semester-raise-hooks', () => ({ matureSemesterRaisesAfterGrading: async () => {} }))
     try {
@@ -216,7 +218,7 @@ describe('grade review after submission deadline', () => {
       closed = false; certified = true
       expect((await (await history()).json()).attempts.every((row: any) => !row.canAppeal)).toBe(true)
       certified = false; humanSupervisor = false
-      expect((await (await history()).json()).attempts.filter((row: any) => row.canAppeal).map((row: any) => row.kind)).toEqual(['SEMESTER'])
+      expect((await (await history()).json()).attempts.filter((row: any) => row.canAppeal).map((row: any) => row.kind)).toEqual(['UNIT', 'SEMESTER'])
       humanSupervisor = true; enrolled = false
       expect((await history()).status).toBe(404)
       enrolled = true
@@ -227,12 +229,20 @@ describe('grade review after submission deadline', () => {
       const status = () => unit.GET(new NextRequest('http://localhost/api/unit-exam/appeal?attemptId=graded-1'))
       expect((await (await status()).json()).canAppeal).toBe(true)
       humanSupervisor = false
-      expect((await (await status()).json()).canAppeal).toBe(false)
-      const denied = await unit.POST(post())
-      expect(denied.status).toBe(403)
-      expect((await denied.json()).code).toBe('NO_HUMAN_SUPERVISOR')
-      expect(writes).toBe(0)
+      expect((await (await status()).json()).canAppeal).toBe(true)
+      expect((await unit.POST(post())).status).toBe(200)
+      expect(writes).toBe(1)
       expect(notified).toEqual([])
+      expect(adminNotices).toEqual(['التماس مراجعة على امتحان وحدة'])
+      sealed = true
+      expect((await (await status()).json()).canAppeal).toBe(false)
+      expect((await unit.POST(post())).status).toBe(409)
+      sealed = false; closed = true
+      expect((await (await status()).json()).canAppeal).toBe(false)
+      closed = false; certified = true
+      expect((await (await status()).json()).canAppeal).toBe(false)
+      certified = false
+      expect(writes).toBe(1)
       humanSupervisor = true
       for (const route of [unit, semester]) {
         sealed = false; closed = false
@@ -250,6 +260,7 @@ describe('grade review after submission deadline', () => {
         expect(writes).toBe(before + 1)
       }
       expect(notified).toEqual(['supervisor-p1'])
+      expect(adminNotices).toEqual(['التماس مراجعة على امتحان وحدة', 'التماس مراجعة على امتحان وحدة'])
     } finally {
       mock.module('@/lib/db', () => ({ db }))
     }
