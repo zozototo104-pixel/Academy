@@ -1,6 +1,7 @@
 import { db } from '@/lib/db'
-import { notify, audit } from '@/lib/notify'
-import { sendEmail, emailTemplate } from '@/lib/mailer'
+import { audit } from '@/lib/notify'
+import { enqueueOutbox } from '@/lib/outbox'
+import { CronScanBusyError, CronScanPartialFailureError, runCursorScan, type ScanOptions, type ScanProgress } from '@/lib/cron-scan'
 import { calculateFinalGrade } from '@/lib/final-grade'
 import { assignmentWindow, semesterOpenedAtFromApproval } from '@/lib/assignment-due-date'
 import {
@@ -168,67 +169,93 @@ export function reminderText(reminder: EnrollmentReminder, userName: string): { 
   return { title, body: lines.join('\n') }
 }
 
-async function sendReminderEmail(to: string, name: string, title: string, body: string) {
-  try {
-    const paragraphs = body.split('\n').map((line) => `<p>${line.replace(/[<>]/g, '')}</p>`).join('')
-    await sendEmail({
-      to,
-      event: 'STUDENT_REMINDER',
-      subject: title,
-      html: emailTemplate(title, `<p>مرحبًا ${name}،</p>${paragraphs}`, { label: 'فتح لوحة الطالب', url: 'https://aactacademy.com/?view=dashboard' }),
+export async function closeExpiredEnrollment(enrollment: any): Promise<{ closed: boolean; finalScore: number | null }> {
+  // A transient calculation error leaves the enrollment eligible for the next run.
+  const { score: finalScore } = await calculateFinalGrade({ userId: enrollment.userId, programId: enrollment.programId })
+  const closed = await db.$transaction(async (tx) => {
+    const change = await tx.enrollment.updateMany({
+      where: { id: enrollment.id, status: { in: [...REMINDER_ENROLLMENT_STATUSES] },
+        extensionDays: enrollment.extensionDays, renewedUntil: enrollment.renewedUntil ?? null },
+      // An incomplete recalculation must not erase a previously stored grade.
+      data: { status: 'EXPIRED', ...(finalScore != null ? { finalScore } : {}) },
     })
-  } catch (e) {
-    console.error('student reminder email error', e)
-  }
+    if (!change.count) return false
+    const program = await tx.program.findUnique({ where: { id: enrollment.programId }, select: { titleAr: true } })
+    const gradeMessage = finalScore == null ? 'لا توجد درجة نهائية مكتملة بعد.' : `رُصدت درجتك النهائية (${finalScore}).`
+    await enqueueOutbox(tx, {
+      key: `enrollment-expired:${enrollment.id}:${enrollment.extensionDays}:${enrollment.renewedUntil?.getTime() ?? 0}`,
+      kind: 'GENERAL', recipientUserId: enrollment.userId,
+      title: `أُغلق برنامج «${program?.titleAr || ''}» لانتهاء مدته`,
+      body: `انتهت المدة القصوى لبرنامجك. ${gradeMessage} يمكنك طلب تمديد من لوحتك.`,
+      link: '/?view=dashboard',
+    })
+    return true
+  })
+  if (!closed) return { closed: false, finalScore: null }
+  await audit(null, 'ENROLLMENT_EXPIRED', 'Enrollment', enrollment.id, `انتهت مدة البرنامج — الدرجة: ${finalScore ?? 'غير مكتملة'}`)
+  return { closed, finalScore }
 }
 
-export async function closeExpiredEnrollment(enrollment: any, now = new Date()): Promise<{ closed: boolean; finalScore: number | null }> {
-  let finalScore: number | null = null
-  try {
-    const result = await calculateFinalGrade({ userId: enrollment.userId, programId: enrollment.programId })
-    finalScore = result.score ?? null
-  } catch (e) {
-    console.error('close enrollment grade error', e)
-  }
-  const closed = await db.enrollment.updateMany({
-    where: { id: enrollment.id, status: { in: [...REMINDER_ENROLLMENT_STATUSES] }, extensionDays: enrollment.extensionDays,
-      renewedUntil: enrollment.renewedUntil ?? null },
-    data: { status: 'EXPIRED', ...(finalScore != null ? { finalScore } : {}) },
-  })
-  if (!closed.count) return { closed: false, finalScore: null }
-  await audit(null, 'ENROLLMENT_EXPIRED', 'Enrollment', enrollment.id, `أُغلق البرنامج لانتهاء المدة القصوى — الدرجة المرصودة: ${finalScore ?? 'لا يوجد'}`)
-  const user = await db.user.findUnique({ where: { id: enrollment.userId }, select: { name: true, email: true } })
-  const program = await db.program.findUnique({ where: { id: enrollment.programId }, select: { titleAr: true } })
-  const title = `أُغلق برنامج «${program?.titleAr || ''}» لانتهاء مدته`
-  const body = `انتهت المدة القصوى لبرنامجك، فأُغلق البرنامج ورُصّدت درجتك الحالية${finalScore != null ? ` (${finalScore})` : ''}. إذا كان لديك سبب مقنع، يمكنك طلب تمديد من لوحتك وسيقرر الأدمن.`
-  await notify(enrollment.userId, 'GENERAL', title, body, '/?view=dashboard')
-  if (user?.email) await sendReminderEmail(user.email, user.name || 'الطالب', title, body)
-  return { closed: true, finalScore }
-}
-
-export async function processDailyReminders(now = new Date()): Promise<{ checked: number; reminded: number; closed: number; warned: number }> {
-  const enrollments = await db.enrollment.findMany({
-    where: { status: { in: [...REMINDER_ENROLLMENT_STATUSES] } },
-    include: { program: { select: { id: true, titleAr: true, category: true, maxStudyDays: true, semestersCount: true } }, user: { select: { id: true, name: true, email: true } } },
-  })
+export async function processDailyReminders(now = new Date(), options: ScanOptions = {}) {
   let reminded = 0
   let closed = 0
+  let gradeErrors = 0
   let warned = 0
-  for (const enrollment of enrollments) {
-    const reminder = await buildEnrollmentReminder(enrollment, now)
-    if (reminder.deadlineAt && reminder.deadlineAt <= now) {
-      if ((await closeExpiredEnrollment(enrollment, now)).closed) closed++
-      continue
+  let checked = 0
+  let errors = 0
+  let progress: ScanProgress | null = null
+  try {
+    progress = await runCursorScan<any>(db, {
+      key: 'student-reminders', batchSize: 100, budgetMs: 30_000, ...options,
+      load: (after, take) => db.enrollment.findMany({
+        where: { status: { in: [...REMINDER_ENROLLMENT_STATUSES] }, ...(after ? { id: { gt: after } } : {}) },
+        orderBy: { id: 'asc' }, take,
+        include: { program: { select: { id: true, titleAr: true, category: true, maxStudyDays: true, semestersCount: true } }, user: { select: { id: true, name: true, email: true } } },
+      }),
+      process: async (enrollment) => {
+        checked++
+        const reminder = await buildEnrollmentReminder(enrollment, now)
+        if (reminder.deadlineAt && reminder.deadlineAt <= now) {
+          try {
+            if ((await closeExpiredEnrollment(enrollment)).closed) closed++
+          } catch (error) {
+            gradeErrors++
+            // Let the scanner persist this failure before advancing. A later
+            // bounded invocation must still report the unresolved enrollment.
+            throw error
+          }
+          return
+        }
+        const needsWarning = reminder.deadlineAt && reminder.daysLeft != null && reminder.daysLeft <= 10
+        if (needsWarning) warned++
+        if (!reminder.pending.length && !needsWarning) return
+        if (enrollment.lastReminderAt && sameDay(new Date(enrollment.lastReminderAt), now)) return
+        const { title, body } = reminderText(reminder, enrollment.user?.name || 'الطالب')
+        // Queue and mark the day atomically. A restart cannot lose the email or
+        // generate a second platform reminder; delivery uses the recipient ledger.
+        await db.$transaction(async (tx) => {
+          const notice = await enqueueOutbox(tx, {
+            key: `student-reminder:${enrollment.id}:${now.toISOString().slice(0, 10)}`,
+            kind: 'STUDENT_REMINDER', recipientUserId: enrollment.userId,
+            title, body, link: '/?view=dashboard',
+          })
+          if (!notice) throw new Error('STUDENT_REMINDER_NOT_SAVED')
+          await tx.enrollment.update({ where: { id: enrollment.id }, data: { lastReminderAt: now } })
+        })
+        reminded++
+      },
+    })
+  } catch (error) {
+    // A different worker owns this scan. Preserve its authoritative health;
+    // runCronStage reports the skipped invocation without a success heartbeat.
+    if (error instanceof CronScanBusyError) throw error
+    if (error instanceof CronScanPartialFailureError) {
+      progress = error.progress
+      errors = progress.errors
+    } else {
+      errors = 1
     }
-    const needsWarning = reminder.deadlineAt && reminder.daysLeft != null && reminder.daysLeft <= 10
-    if (needsWarning) warned++
-    if (!reminder.pending.length && !needsWarning) continue
-    if (enrollment.lastReminderAt && sameDay(new Date(enrollment.lastReminderAt), now)) continue
-    const { title, body } = reminderText(reminder, enrollment.user?.name || 'الطالب')
-    await notify(enrollment.userId, 'GENERAL', title, body, '/?view=dashboard')
-    if (enrollment.user?.email) await sendReminderEmail(enrollment.user.email, enrollment.user.name || 'الطالب', title, body)
-    await db.enrollment.update({ where: { id: enrollment.id }, data: { lastReminderAt: now } })
-    reminded++
+    console.error('Student reminder batch will resume from its checkpoint', error)
   }
-  return { checked: enrollments.length, reminded, closed, warned }
+  return { checked, reminded, closed, warned, gradeErrors, errors, progress }
 }

@@ -43,7 +43,7 @@ mock.module('@/lib/supervisor-ai', () => ({
 }))
 
 const { POST } = await import('../../src/app/api/ai/book-search/route')
-const { buildGeminiLiveSetup } = await import('../../src/app/api/ai/gemini-live/session/route')
+const { buildGeminiLiveSetup } = await import('../../src/lib/gemini-live-setup')
 
 function bookSearchRequest(query: string) {
   return new NextRequest('http://localhost/api/ai/book-search', {

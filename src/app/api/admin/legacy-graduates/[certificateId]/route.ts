@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { deleteStoredFile } from '@/lib/storage'
 
-type RouteContext = { params: Promise<{ certificateId: string }> | { certificateId: string } }
+type RouteContext = { params: Promise<{ certificateId: string }> }
 
 export const runtime = 'nodejs'
 

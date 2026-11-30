@@ -59,7 +59,8 @@ mock.module('@/lib/gemini', () => ({
 
 const textAi = await import('../../src/lib/text-ai')
 const { dialectInstruction } = await import('../../src/lib/voice-dialect')
-const { POST, buildGeminiLiveSetup, buildGeminiLiveSdkConfig, cleanDialect } = await import('../../src/app/api/ai/gemini-live/session/route')
+const { POST } = await import('../../src/app/api/ai/gemini-live/session/route')
+const { buildGeminiLiveSetup, buildGeminiLiveSdkConfig, cleanDialect } = await import('../../src/lib/gemini-live-setup')
 const { createMeetingLiveVoiceSession } = await import('../../src/lib/meeting-assistant')
 
 const values = new Map<string, string>()

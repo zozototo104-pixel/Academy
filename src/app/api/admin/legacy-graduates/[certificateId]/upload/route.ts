@@ -20,7 +20,7 @@ function isPreview(value: unknown) {
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-type RouteContext = { params: Promise<{ certificateId: string }> | { certificateId: string } }
+type RouteContext = { params: Promise<{ certificateId: string }> }
 
 function stampedFileName(serial: string) {
   return `${String(serial || 'certificate').replace(/[^a-zA-Z0-9._-]+/g, '-')}-stamped.pdf`

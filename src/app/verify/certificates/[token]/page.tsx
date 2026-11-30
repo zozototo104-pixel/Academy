@@ -15,7 +15,7 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false, nocache: true },
 }
 
-type PageProps = { params: Promise<{ token: string }> | { token: string } }
+type PageProps = { params: Promise<{ token: string }> }
 
 function fmt(value: Date | string | null | undefined) {
   if (!value) return '—'

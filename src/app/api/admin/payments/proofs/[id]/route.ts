@@ -5,7 +5,7 @@ import { audit, notify } from '@/lib/notify'
 import { markInvoicePaid } from '@/lib/settle-payment'
 import { paymentAmountDollars } from '@/lib/money'
 
-type RouteContext = { params: Promise<{ id: string }> | { id: string } }
+type RouteContext = { params: Promise<{ id: string }> }
 
 function cleanText(value: unknown, max = 700) {
   return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max)

@@ -7,7 +7,7 @@ import { buildCertificateCredential, certificateSerialVerificationUrl, certifica
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-type RouteContext = { params: Promise<{ token: string }> | { token: string } }
+type RouteContext = { params: Promise<{ token: string }> }
 
 export async function GET(req: NextRequest, context: RouteContext) {
   try {

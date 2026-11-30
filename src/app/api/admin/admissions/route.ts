@@ -33,7 +33,7 @@ const STATUSES = [
   'THESIS', 'SCHEDULED', 'RESULT_APPROVED', 'CERTIFIED', 'REJECTED', 'PENDING',
 ]
 
-export const STATUS_LABEL: Record<string, string> = {
+const STATUS_LABEL: Record<string, string> = {
   AWAITING_FEE: 'بانتظار سداد رسوم التقديم (30$)',
   UNDER_REVIEW: 'قيد دراسة الإدارة',
   DOCUMENTS_NEED_REPLACEMENT: 'مطلوب استبدال مستندات',

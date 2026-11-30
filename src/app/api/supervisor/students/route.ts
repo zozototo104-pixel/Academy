@@ -403,7 +403,7 @@ async function buildAcademicPreview(admission: { id: string; userId: string | nu
   }
 }
 
-export async function GET(req?: NextRequest) {
+export async function GET(req: NextRequest) {
   try {
     const user = await requireUser()
     if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {

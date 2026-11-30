@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { redactDeep } from '@/lib/secret-crypto'
 import { processDailyReminders } from '@/lib/student-reminders'
 import { processInactivityFollowUps } from '@/lib/student-follow-up'
+import { runCronStage } from '@/lib/cron-stage'
+import { db } from '@/lib/db'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -23,17 +25,20 @@ export async function GET(request: NextRequest) {
     // Successful CRON requests were previously silent in runtime logs, making
     // it impossible to distinguish an empty cohort from a missed execution.
     console.info('student-reminders cron started')
-    const stats = await processDailyReminders()
+    const reminders = await runCronStage(db, 'student-reminders:daily', () => processDailyReminders(), (r) => r.errors)
+    const stats = reminders.result
     console.info('student-reminders daily enrollment pass completed', {
-      checked: stats.checked, warned: stats.warned, reminded: stats.reminded, expired: stats.closed,
+      checked: stats?.checked, warned: stats?.warned, reminded: stats?.reminded, expired: stats?.closed, gradeErrors: stats?.gradeErrors,
     })
-    let followUp: Awaited<ReturnType<typeof processInactivityFollowUps>> | null = null
-    try {
-      followUp = await processInactivityFollowUps()
-    } catch (e) {
-      console.error('inactivity follow-up cron error', e)
-    }
-    return NextResponse.json(redactDeep({ ok: true, ...stats, followUp }))
+    const followUp = request.nextUrl.searchParams.get('kind') === 'reminders' ? null
+      : await runCronStage(db, 'student-reminders:follow-up', () => processInactivityFollowUps())
+    const errors = reminders.errors + (followUp?.errors ?? 0)
+    const busy = reminders.busy || (followUp?.busy ?? false)
+    const ok = errors === 0 && !busy
+    return NextResponse.json(redactDeep({
+      ...stats, ok, status: errors ? 'PARTIAL_FAILURE' : busy ? 'BUSY' : 'OK', errors, busy,
+      followUp: followUp?.result ?? null, stages: { reminders, followUp },
+    }), { status: errors ? 503 : busy ? 202 : 200 })
   } catch (e) {
     console.error('student reminders cron error', e)
     return NextResponse.json(redactDeep({ error: 'تعذر تنفيذ التذكيرات اليومية' }), { status: 500 })

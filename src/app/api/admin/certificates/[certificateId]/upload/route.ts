@@ -30,7 +30,7 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 300
 const INLINE_PREVIEW_MAX_BYTES = 4 * 1024 * 1024
 
-type RouteContext = { params: Promise<{ certificateId: string }> | { certificateId: string } }
+type RouteContext = { params: Promise<{ certificateId: string }> }
 
 function stampedFileName(serial: string) {
   return `${String(serial || 'certificate').replace(/[^a-zA-Z0-9._-]+/g, '-')}-stamped.pdf`

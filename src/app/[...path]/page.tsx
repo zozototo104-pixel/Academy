@@ -1,14 +1,23 @@
 import type { Metadata } from 'next'
 import { db } from '@/lib/db'
 import { absoluteUrl, seoForPath } from '@/lib/seo'
-export { default } from '../page'
+import { isKnownAppPath } from '@/lib/app-routes'
+import { notFound } from 'next/navigation'
+import HomePage from '../page'
 
 type PageProps = { params: Promise<{ path?: string[] }> }
+
+export default async function AppRoutePage({ params }: PageProps) {
+  const { path = [] } = await params
+  if (!isKnownAppPath(`/${path.map(encodeURIComponent).join('/')}`)) notFound()
+  return <HomePage />
+}
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   const resolved = await params
   const parts = resolved.path || []
   const pathname = `/${parts.join('/')}`
+  if (!isKnownAppPath(`/${parts.map(encodeURIComponent).join('/')}`)) notFound()
 
   if (parts[0] === 'programs' && parts[1]) {
     const key = decodeURIComponent(parts[1])

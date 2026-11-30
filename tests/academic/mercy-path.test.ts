@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from 'bun:test'
+import { settingStore } from '../helpers/setting-store'
 
 // مسار الاسترحام الكامل (المرحلة 4): رسوب معتمد ومغلق ⟹ طلب ⟹ إسناد
 // نشاط بوزن ومهلة ≤ 7 أيام ⟹ تسليم ⟹ تصحيح حقيقي ⟹ إعادة حساب
@@ -52,6 +53,7 @@ function makeWorld(unitScore: number) {
     (!where.appealStatus || (where.appealStatus.not ? a.appealStatus !== where.appealStatus.not : a.appealStatus === where.appealStatus))
   const db: any = {
     $transaction: async (cb: any) => cb(db),
+    setting: settingStore(),
     user: { findUnique: async () => ({ role: state.role, name: 'مسؤول' }) },
     program: { findUnique: async () => ({ category: 'MASTERS', admissionRules: ADMISSION_RULES, semestersCount: 2, maxStudyDays: 180 }) },
     enrollment: {
@@ -126,6 +128,7 @@ function extendWorld(w: any) {
     Object.entries(where || {}).every(([k, v]: any) => {
       if (v === undefined) return true
       if (v && typeof v === 'object' && 'in' in v) return v.in.includes(row[k])
+      if (v && typeof v === 'object' && 'gt' in v) return row[k] > v.gt
       if (v && typeof v === 'object' && 'lt' in v) return new Date(row[k]).getTime() < new Date(v.lt).getTime()
       return row[k] === v
     })
@@ -137,7 +140,11 @@ function extendWorld(w: any) {
       return mercyRows.find((r) => r.enrollmentId === k.enrollmentId && r.semester === k.semester) ?? null
     },
     findFirst: async ({ where }: any) => mercyRows.find((r) => matchMercy(r, where)) ?? null,
-    findMany: async ({ where }: any) => mercyRows.filter((r) => matchMercy(r, where)),
+    findMany: async ({ where, orderBy, take }: any) => {
+      const rows = mercyRows.filter((r) => matchMercy(r, where))
+      if (orderBy?.id === 'asc') rows.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+      return rows.slice(0, take ?? rows.length)
+    },
     updateMany: async ({ where, data }: any) => {
       let count = 0
       for (const row of mercyRows) if (matchMercy(row, where)) { Object.assign(row, data); count++ }
@@ -344,5 +351,135 @@ describe('سباق إنشاء الاسترحام (تدقيق 2026-11-06)', () =>
     expect(raced).toEqual({ ok: false, code: 'MERCY_ALREADY_EXISTS' })
     client.mercyRequest.create = async () => { throw new Error('DB_DOWN') }
     await expect(requestMercy(client, { userId: 'u-race', programId: 'p-race', semester: 1 })).rejects.toThrow('DB_DOWN')
+  })
+})
+
+const LAPSE_SCAN_KEY = 'CRON_SCAN:mercy-lapse'
+const LAPSE_NOW = new Date('2026-11-30T00:00:00Z')
+
+function overdueMercyWorld(ids: string[], failing = new Set<string>()) {
+  const w = extendWorld(makeWorld(20))
+  for (const id of ids) w.state.mercyRows.push({
+    id, userId: `student-${id}`, semester: 1, status: 'ACTIVITY_ASSIGNED',
+    dueAt: new Date('2026-11-28T00:00:00Z'),
+  })
+  w.db.notificationOutbox.createMany = async ({ data }: any) => {
+    for (const notice of data) {
+      if (failing.has(notice.idempotencyKey.slice('mercy-lapsed:'.length))) throw new Error('injected notice failure')
+    }
+    let count = 0
+    for (const notice of data) {
+      if (w.state.outbox.some((row: any) => row.idempotencyKey === notice.idempotencyKey)) continue
+      w.state.outbox.push({ id: `notice-${w.state.outbox.length}`, ...notice })
+      count++
+    }
+    return { count }
+  }
+  // Roll back the business state together with its notice; the scanner's
+  // separate durable checkpoint remains outside this transaction.
+  w.db.$transaction = async (work: any) => {
+    const rows = structuredClone(w.state.mercyRows)
+    const outbox = structuredClone(w.state.outbox)
+    try { return await work(w.db) } catch (error) {
+      w.state.mercyRows.splice(0, w.state.mercyRows.length, ...rows)
+      w.state.outbox.splice(0, w.state.outbox.length, ...outbox)
+      throw error
+    }
+  }
+  return { ...w, failing, scanState: () => JSON.parse(w.db.setting.values.get(LAPSE_SCAN_KEY)!) }
+}
+
+describe('durable overdue mercy scan', () => {
+  test('a failed B notice rolls back B while A and C lapse, then B retries once', async () => {
+    const w = overdueMercyWorld(['C', 'B', 'A'], new Set(['B']))
+    const failure = await lapseOverdueMercy(w.db, LAPSE_NOW).catch((error) => error)
+    expect(failure.message).toContain('CRON_SCAN_PARTIAL_FAILURE')
+    expect(failure.progress).toMatchObject({ scanned: 3, failed: 1, errors: 1, complete: true })
+    expect(w.state.mercyRows.find((row: any) => row.id === 'B').status).toBe('ACTIVITY_ASSIGNED')
+    expect(w.state.mercyRows.filter((row: any) => row.status === 'LAPSED').map((row: any) => row.id).sort()).toEqual(['A', 'C'])
+    expect(w.state.outbox.map((row: any) => row.idempotencyKey)).toEqual(['mercy-lapsed:A', 'mercy-lapsed:C'])
+    expect(w.scanState()).toMatchObject({ cursor: null, errors: 1, lastSuccessAt: null })
+    expect(w.scanState().quarantine).toEqual([expect.objectContaining({ id: 'B', attempts: 1 })])
+
+    w.failing.clear()
+    expect(await lapseOverdueMercy(w.db, LAPSE_NOW)).toBe(1)
+    expect(await lapseOverdueMercy(w.db, LAPSE_NOW)).toBe(0)
+    expect(w.state.outbox.map((row: any) => row.idempotencyKey).sort()).toEqual(['mercy-lapsed:A', 'mercy-lapsed:B', 'mercy-lapsed:C'])
+    expect(w.scanState()).toMatchObject({ errors: 0, quarantine: [] })
+    expect(w.scanState().lastSuccessAt).not.toBeNull()
+  })
+
+  test('more than 100 failing rows cannot starve a later row across bounded invocations', async () => {
+    const ids = Array.from({ length: 103 }, (_, i) => String(i).padStart(3, '0'))
+    const w = overdueMercyWorld(ids, new Set(ids.slice(0, 102)))
+    const first = await lapseOverdueMercy(w.db, LAPSE_NOW, { limit: 100 }).catch((error) => error)
+    expect(first.progress).toMatchObject({ scanned: 100, cursor: '099', complete: false, errors: 100 })
+    expect(w.scanState().cursor).toBe('099')
+    const second = await lapseOverdueMercy(w.db, LAPSE_NOW, { limit: 100 }).catch((error) => error)
+    expect(second.progress).toMatchObject({ scanned: 3, failed: 2, complete: true, errors: 102, quarantined: 100, quarantineEvicted: 2 })
+    expect(w.state.mercyRows.find((row: any) => row.id === '102').status).toBe('LAPSED')
+    expect(w.state.outbox.map((row: any) => row.idempotencyKey)).toEqual(['mercy-lapsed:102'])
+    expect(w.scanState().lastSuccessAt).toBeNull()
+
+    w.failing.clear()
+    expect(await lapseOverdueMercy(w.db, LAPSE_NOW)).toBe(102)
+    expect(w.state.outbox).toHaveLength(103)
+    expect(new Set(w.state.outbox.map((row: any) => row.idempotencyKey)).size).toBe(103)
+    expect(w.scanState()).toMatchObject({ errors: 0, quarantine: [], quarantineEvicted: 0 })
+  })
+
+  test('lost checkpoint ownership stops before C and a successor preserves committed notices', async () => {
+    const w = overdueMercyWorld(['A', 'B', 'C'])
+    const update = w.db.setting.updateMany
+    let successor = ''
+    w.db.setting.updateMany = async (args: any) => {
+      const next = JSON.parse(args.data.value)
+      if (next.cursor === 'B' && next.lease && !successor) {
+        const previous = w.scanState()
+        successor = JSON.stringify({ ...previous, lease: 'successor', leaseUntil: Date.now() + 120_000 })
+        w.db.setting.values.set(LAPSE_SCAN_KEY, successor)
+      }
+      return update(args)
+    }
+    await expect(lapseOverdueMercy(w.db, LAPSE_NOW)).rejects.toThrow('CRON_SCAN_LEASE_LOST')
+    expect(w.db.setting.values.get(LAPSE_SCAN_KEY)).toBe(successor)
+    expect(w.state.mercyRows.map((row: any) => row.status)).toEqual(['LAPSED', 'LAPSED', 'ACTIVITY_ASSIGNED'])
+    expect(w.state.outbox).toHaveLength(2)
+
+    w.db.setting.values.set(LAPSE_SCAN_KEY, JSON.stringify({ ...JSON.parse(successor), leaseUntil: 0 }))
+    expect(await lapseOverdueMercy(w.db, LAPSE_NOW)).toBe(1)
+    expect(w.state.outbox.map((row: any) => row.idempotencyKey)).toEqual(['mercy-lapsed:A', 'mercy-lapsed:B', 'mercy-lapsed:C'])
+  })
+
+  test('an overlapping invocation propagates busy instead of reporting a successful zero count', async () => {
+    const w = overdueMercyWorld(['A'])
+    const transaction = w.db.$transaction
+    let started!: () => void
+    let release!: () => void
+    const entered = new Promise<void>((resolve) => { started = resolve })
+    const held = new Promise<void>((resolve) => { release = resolve })
+    w.db.$transaction = async (work: any) => { started(); await held; return transaction(work) }
+    const first = lapseOverdueMercy(w.db, LAPSE_NOW)
+    await entered
+    try {
+      const busy = await lapseOverdueMercy(w.db, LAPSE_NOW).catch((error) => error)
+      expect(busy.name).toBe('CronScanBusyError')
+      expect(busy.progress).toMatchObject({ busy: true, scanned: 0 })
+    } finally { release() }
+    expect(await first).toBe(1)
+    expect(w.state.outbox).toHaveLength(1)
+  })
+
+  test('a deadline extended after loading cannot be lapsed by the stale row', async () => {
+    const w = overdueMercyWorld(['A'])
+    const findMany = w.db.mercyRequest.findMany
+    w.db.mercyRequest.findMany = async (args: any) => {
+      const rows = await findMany(args)
+      w.state.mercyRows[0].dueAt = new Date('2026-12-01T00:00:00Z')
+      return rows
+    }
+    expect(await lapseOverdueMercy(w.db, LAPSE_NOW)).toBe(0)
+    expect(w.state.mercyRows[0].status).toBe('ACTIVITY_ASSIGNED')
+    expect(w.state.outbox).toHaveLength(0)
   })
 })

@@ -8,7 +8,7 @@ import { canReadEnrollmentStudy } from '@/lib/enrollment-status'
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-type RouteContext = { params: Promise<{ id: string }> | { id: string } }
+type RouteContext = { params: Promise<{ id: string }> }
 
 function safeFileName(value: string, fallback = 'aact-book') {
   return String(value || fallback)

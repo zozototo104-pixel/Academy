@@ -15,7 +15,7 @@ import {
   MapPin, Phone, ShieldCheck, Sparkles, UserRound, UserPlus,
 } from 'lucide-react'
 
-export function AuthView() {
+export function AuthView({ initialTab = 'login' }: { initialTab?: 'login' | 'register' }) {
   const { setUser, navigate } = useAppStore()
   const { toast } = useToast()
   const [loading, setLoading] = useState<'login' | 'register' | 'google' | null>(null)
@@ -208,7 +208,7 @@ export function AuthView() {
               <span className="h-px flex-1 bg-gradient-to-r from-transparent via-slate-200 to-slate-200" />
             </div>
 
-            <Tabs defaultValue="login" dir="rtl">
+            <Tabs key={initialTab} defaultValue={initialTab} dir="rtl">
               <TabsList className="grid h-12 w-full grid-cols-2 rounded-2xl bg-[#edf0f7] p-1">
                 <TabsTrigger value="login" className="rounded-xl text-sm font-black data-[state=active]:bg-[#1d2947] data-[state=active]:text-white">تسجيل الدخول</TabsTrigger>
                 <TabsTrigger value="register" className="rounded-xl text-sm font-black data-[state=active]:bg-[#bf1646] data-[state=active]:text-white">حساب جديد</TabsTrigger>

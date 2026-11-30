@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-type RouteContext = { params: Promise<{ id: string }> | { id: string } }
+type RouteContext = { params: Promise<{ id: string }> }
 
 // Legacy compatibility route: keep /api/books/:id/file working, but force it
 // through the canonical /download route where enrollment/admin checks live.

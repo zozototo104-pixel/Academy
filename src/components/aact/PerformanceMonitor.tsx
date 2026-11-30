@@ -1,12 +1,12 @@
 'use client'
 
+import { metricPath } from '@/lib/metric-path'
 import { useEffect } from 'react'
 
 function postMetric(metric: { name: string; value: number; id?: string; rating?: string; navigationType?: string }) {
   const body = JSON.stringify({
     ...metric,
-    path: `${window.location.pathname}${window.location.search}`,
-    url: window.location.href,
+    path: metricPath(window.location.pathname),
   })
 
   try {

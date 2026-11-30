@@ -71,7 +71,7 @@ async function readReopenAppeals(actor: { id: string; role: string }) {
 
 // GET /api/supervisor/appeals — التماسات مراجعة طلابه المعلّقة (وحدات + فصلي)
 // ?view=reopen returns read-only reopening appeals for those same students.
-export async function GET(req?: NextRequest) {
+export async function GET(req: NextRequest) {
   try {
     const actor = await requireSupervisor()
     if (req?.nextUrl.searchParams.get('view') === 'reopen') return await readReopenAppeals(actor)

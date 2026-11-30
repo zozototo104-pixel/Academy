@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, mock, test } from 'bun:test'
+import { settingStore } from '../helpers/setting-store'
 
 // ===== رحلة الطالب الكاملة عبر نظام قرار الفصل (الخطوة 6) =====
 // قانون المالك: العنصر غير المقدَّم ليس نهائيًا لمجرد أن المحرك
@@ -77,12 +78,14 @@ function makeWorld() {
     get createdAt() { return state.createdAt },
   }
   const db: any = {
+    setting: settingStore(),
     $transaction: async (cb: any) => cb(db),
     user: { findUnique: async () => ({ role: 'ADMIN', name: 'مسؤول' }) },
     program: { findUnique: async () => ({ category: 'DIPLOMA', admissionRules: null, semestersCount: 2 }) },
     enrollment: {
       findMany: async ({ where }: any) =>
-        where?.status === 'ACTIVE' && enrollmentRow.status === 'ACTIVE' ? [enrollmentRow] : [],
+        where?.status === 'ACTIVE' && enrollmentRow.status === 'ACTIVE' &&
+        (!where.id?.gt || enrollmentRow.id > where.id.gt) ? [enrollmentRow] : [],
       findUnique: async ({ where }: any) => {
         if (where.id) return where.id === 'enr1' ? enrollmentRow : null
         return enrollmentRow
@@ -230,6 +233,7 @@ function seedRaised(state: any) {
 const { state } = world
 
 beforeEach(() => {
+  world.db.setting.values.clear()
   state.createdAt = RECENT
   state.unitAttempts = []
   state.programAttempts = []

@@ -8,6 +8,7 @@
 //   ← انتقال مفتوح.
 // التشغيل: bun test tests/academic/lifecycle-journey.test.ts (منفردًا)
 import { describe, expect, mock, test } from 'bun:test'
+import { settingStore } from '../helpers/setting-store'
 
 let emailBehavior: 'SENT' | 'FAILED' = 'SENT'
 let emailSendCount = 0
@@ -348,8 +349,9 @@ describe('deadline warnings scan', () => {
     const createdAt = new Date()
     const client: any = {
       ...world.client,
+      setting: settingStore(),
       enrollmentSemesterState: {
-        findMany: async () => [{ enrollmentId: 'e1', semester: 1, submissionDeadline: new Date(Date.now() + semesterEndInDays * 86400000) }],
+        findMany: async () => [{ id: 's1', enrollmentId: 'e1', semester: 1, submissionDeadline: new Date(Date.now() + semesterEndInDays * 86400000) }],
       },
       enrollment: {
         findUnique: async () => ({ id: 'e1', userId: 'u1', programId: 'p1', createdAt, extensionDays: 0 }),
@@ -373,6 +375,38 @@ describe('deadline warnings scan', () => {
     const res = await scanDeadlineWarnings(client)
     expect(res.warned).toBe(0)
     expect(world.outboxRows.length).toBe(0)
+  })
+
+  test('the 201st open semester is reached and a resumed sweep never duplicates a warning', async () => {
+    const { client, world } = fakeScanWorld(1)
+    const deadline = new Date(Date.now() + 86400000)
+    const states = Array.from({ length: 201 }, (_, i) => ({
+      id: `state-${String(i).padStart(3, '0')}`, enrollmentId: `enr-${i}`, semester: 1, submissionDeadline: deadline,
+    }))
+    client.enrollmentSemesterState.findMany = async ({ where, take }: any) =>
+      states.filter((r) => !where.id || r.id > where.id.gt).slice(0, take)
+    client.enrollment.findUnique = async ({ where }: any) => ({
+      id: where.id, userId: where.id, programId: 'p1', createdAt: new Date(), extensionDays: 0,
+    })
+    const first = await scanDeadlineWarnings(client, new Date(), { limit: 200 })
+    expect(first.complete).toBe(false)
+    expect(first.scanned).toBe(200)
+    const second = await scanDeadlineWarnings(client)
+    expect(second.scanned).toBe(1)
+    expect(second.complete).toBe(true)
+    expect(world.outboxRows).toHaveLength(201)
+    await scanDeadlineWarnings(client)
+    expect(world.outboxRows).toHaveLength(201)
+  })
+
+  test('a failed warning write is quarantined and retried on the next full sweep', async () => {
+    const { client, world } = fakeScanWorld(1)
+    const create = client.notificationOutbox.create
+    client.notificationOutbox.create = async () => { throw new Error('write unavailable') }
+    await expect(scanDeadlineWarnings(client)).rejects.toThrow('CRON_SCAN_PARTIAL_FAILURE')
+    client.notificationOutbox.create = create
+    expect((await scanDeadlineWarnings(client)).warned).toBe(1)
+    expect(world.outboxRows).toHaveLength(1)
   })
 })
 

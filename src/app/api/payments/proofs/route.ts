@@ -3,11 +3,12 @@ import { createHash } from 'crypto'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { validateAdmissionFileSignature } from '@/lib/file-signature'
-import { storeFileBuffer, storageErrorMessage } from '@/lib/storage'
+import { storeFileBuffer, storageErrorMessage, deleteStoredFile } from '@/lib/storage'
 import { audit, notify } from '@/lib/notify'
 import { isAssignedStudent } from '@/lib/supervisor-scope'
 import { repairVerifiedStudentRecordOwnership, studentPaymentOwnershipWhere } from '@/lib/student-record-ownership'
 import { dollarsToCents, paymentAmountDollars } from '@/lib/money'
+import { PROOF_INTENT_PREFIX, writePaymentProof } from '@/lib/payment-proof-write'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -110,7 +111,7 @@ export async function POST(req: NextRequest) {
     const hash = checksum(buffer)
     const existing = await db.paymentProof.findUnique({
       where: { paymentId_checksum: { paymentId: payment.id, checksum: hash } },
-    }).catch(() => null)
+    })
     if (existing) return NextResponse.json({ ok: true, proof: proofPayload(existing), duplicate: true })
 
     const stored = await storeFileBuffer({
@@ -118,10 +119,12 @@ export async function POST(req: NextRequest) {
       fileName: file.name || `${payment.invoiceNo}-payment-proof`,
       mimeType: signature.mimeType,
       namespace: `payment-proofs/${payment.id}`,
+      beforeWrite: async (storageKey) => {
+        await db.setting.create({ data: { key: PROOF_INTENT_PREFIX + storageKey, value: '' } })
+      },
     })
 
-    const proof = await db.paymentProof.create({
-      data: {
+    const { proof, duplicate } = await writePaymentProof(db, {
         paymentId: payment.id,
         uploadedById: user.id,
         proofType,
@@ -136,8 +139,19 @@ export async function POST(req: NextRequest) {
         storageProvider: stored.provider,
         storageKey: stored.key,
         storageUrl: stored.url,
-      },
+      }, {
+        remove: deleteStoredFile,
+        pending: async (key) => {
+          console.error('Payment proof file requires reference verification and cleanup', key)
+          await audit({ id: user.id, name: user.name }, 'PAYMENT_PROOF_CLEANUP_PENDING', 'Payment', payment.id, key)
+        },
     })
+
+    if (proof.storageKey === stored.key) {
+      await db.setting.deleteMany({ where: { key: PROOF_INTENT_PREFIX + stored.key } })
+        .catch((error) => console.error('Proof upload marker retained for reconciliation', error))
+    }
+    if (duplicate) return NextResponse.json({ ok: true, proof: proofPayload(proof), duplicate: true })
 
     const admins = await db.user.findMany({ where: { role: 'ADMIN', status: 'ACTIVE' }, select: { id: true }, take: 20 }).catch(() => [])
     await Promise.all(admins.map((admin) => notify(admin.id, 'PAYMENT_PROOF_UPLOADED', 'إثبات دفع جديد', `تم رفع إثبات دفع للفاتورة ${payment.invoiceNo}`, '/admin?tab=finance')))

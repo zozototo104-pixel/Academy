@@ -122,7 +122,7 @@ describe('site announcements', () => {
   })
 
   test('public announcement media gets a signed redirect while private documents still require login', async () => {
-    const { __handleFileGetForTests } = await import('../../src/app/api/files/[...key]/route')
+    const { handleStorageFileGet: __handleFileGetForTests } = await import('../../src/lib/storage-file-handler')
     const mediaKey = 'announcements/media/2026-11-27/11111111-1111-4111-8111-111111111111-photo.png'
     const mediaUrl = `https://academy.example/api/files/${mediaKey}`
     const signedTtls: number[] = []

@@ -11,7 +11,7 @@ import {
 } from '../src/lib/prod-safety'
 import { canAccessStorageKeyWithClient } from '../src/lib/file-access-policy'
 import { getStorageDownloadPathForKey, isPrivateIp } from '../src/lib/storage'
-import { __handleFileGetForTests } from '../src/app/api/files/[...key]/route'
+import { handleStorageFileGet as __handleFileGetForTests } from '../src/lib/storage-file-handler'
 
 function assert(condition: unknown, message: string) {
   if (!condition) throw new Error(message)
@@ -98,7 +98,7 @@ function testPrivateStoragePolicy() {
   assert(storage.includes('getStorageDownloadPathForKey'), 'private upload result must point to controlled download route')
   assert(storage.includes("path.join(process.cwd(), 'public', 'uploads')"), 'private file reader must support legacy public/uploads fallback after authorization')
 
-  const route = file('src/app/api/files/[...key]/route.ts')
+  const route = file('src/lib/storage-file-handler.ts')
   assert(route.includes('const SIGNED_URL_TTL_SECONDS = 5 * 60'), 'file route must issue 5-minute signed URLs')
   assert(route.includes("readStoredFile({ provider: 'local', key })"), 'file route must serve authorized legacy local files through signed local downloads')
   assert(route.includes('canAccessStorageKey(key, user)'), 'file route must delegate authorization to the shared file access policy')

@@ -1,6 +1,7 @@
 import { db } from './db'
 import { submissionWindowCheck, windowContextFor, renewalDeadlineFor } from './semester-lifecycle'
 import { enqueueOutbox } from './outbox'
+import { runCursorScan, type ScanOptions } from './cron-scan'
 
 // التماسات إعادة الفتح (المرحلة 4) — نظام مستقل عن التماسات الدرجات:
 // الطالب يطلب إعادة فتح تسليم وحدة انتهت نافذتها ما دام فصلها قائمًا
@@ -153,31 +154,37 @@ export async function decideReopenAppeal(
 
 // تصعيد الالتماسات المتأخرة: تنبيه إداري واحد موثّق لكل التماس تجاوز
 // مهلة البتّ وما زال معلّقًا — لا رفض تلقائي ولا إغلاق قسري أبدًا.
-export async function escalateOverdueReopenAppeals(client: AnyClient, now = new Date()): Promise<number> {
+export async function escalateOverdueReopenAppeals(client: AnyClient, now = new Date(), options: ScanOptions = {}): Promise<number> {
   const store = (client as AnyClient)?.reopenAppeal
-  if (!store?.findMany) return 0
-  const overdue = await store.findMany({
-    where: { status: 'PENDING', decisionDeadline: { lt: now }, escalatedAt: null },
-    select: { id: true, semester: true, decisionDeadline: true },
-    take: 100,
-  }).catch(() => [])
+  if (!store?.findMany) throw new Error('REOPEN_APPEAL_SCAN_UNAVAILABLE')
   let count = 0
-  for (const appeal of overdue as any[]) {
-    const marked = await store.updateMany({
-      where: { id: appeal.id, status: 'PENDING', escalatedAt: null },
-      data: { escalatedAt: now },
-    }).catch(() => null)
-    if (marked?.count === 1) {
-      count++
-      await enqueueOutbox(client, {
-        key: `reopen-appeal-escalated:${appeal.id}`,
-        kind: 'REOPEN_APPEAL_ESCALATED',
-        recipientRole: 'ADMINS',
-        title: 'تصعيد: التماس إعادة فتح بلا بتّ',
-        body: `تجاوز التماس إعادة فتح (الفصل ${appeal.semester}) مهلة البتّ دون قرار — يحتاج بتًّا إداريًا.`,
-      }).catch(() => {})
-    }
-  }
+  await runCursorScan<any>(client, {
+    key: 'reopen-appeal-escalation', batchSize: 100, limit: 1_000, budgetMs: 8_000, ...options,
+    load: (after, take) => store.findMany({
+      where: { status: 'PENDING', decisionDeadline: { lt: now }, escalatedAt: null, ...(after ? { id: { gt: after } } : {}) },
+      select: { id: true, semester: true },
+      orderBy: { id: 'asc' }, take,
+    }),
+    process: async (appeal) => {
+      const changed = await client.$transaction(async (tx: AnyClient) => {
+        const marked = await tx.reopenAppeal.updateMany({
+          where: { id: appeal.id, status: 'PENDING', decisionDeadline: { lt: now }, escalatedAt: null },
+          data: { escalatedAt: now },
+        })
+        if (marked?.count !== 1) return false
+        const notice = await enqueueOutbox(tx, {
+          key: `reopen-appeal-escalated:${appeal.id}`,
+          kind: 'REOPEN_APPEAL_ESCALATED',
+          recipientRole: 'ADMINS',
+          title: 'تصعيد: التماس إعادة فتح بلا بتّ',
+          body: `تجاوز التماس إعادة فتح (الفصل ${appeal.semester}) مهلة البتّ دون قرار — يحتاج بتًّا إداريًا.`,
+        })
+        if (!notice) throw new Error('REOPEN_APPEAL_NOTICE_NOT_SAVED')
+        return true
+      })
+      if (changed) count++
+    },
+  })
   return count
 }
 

@@ -22,6 +22,7 @@ export interface StoreFileInput {
   fileName: string
   mimeType?: string | null
   namespace: string
+  beforeWrite?: (storageKey: string) => Promise<void>
 }
 
 export interface StoreFileAtKeyInput {
@@ -451,7 +452,7 @@ async function putToLocalStorage(input: { buffer: Buffer }, key: string, mimeTyp
 /** حذف ملف مخزّن بأفضل جهد، بلا رمي أبدًا: يرجع true إذا حُذف أو لم يكن موجودًا أصلًا.
  *  S3: طلب DELETE موقّع (حذف ملف غير موجود يرجع 404 ويُعامل كنجاح).
  *  محلي: حذف من مجلدي الرفع الخاص والعام، مع تجاهل عدم الوجود. */
-export async function deleteStoredFile(keyInput: string): Promise<boolean> {
+export async function deleteStoredFile(keyInput: string, confirmAbsent = false): Promise<boolean> {
   let key: string
   try {
     key = cleanStorageKey(keyInput)
@@ -465,6 +466,7 @@ export async function deleteStoredFile(keyInput: string): Promise<boolean> {
       return res.ok || res.status === 404
     }
   } catch {
+    if (confirmAbsent) return false
     // سقوط للمسار المحلي أدناه.
   }
   try {
@@ -478,7 +480,7 @@ export async function deleteStoredFile(keyInput: string): Promise<boolean> {
         if (e?.code !== 'ENOENT') throw e
       }
     }
-    return deleted
+    return deleted || (confirmAbsent && process.env.NODE_ENV !== 'production')
   } catch {
     return false
   }
@@ -511,6 +513,8 @@ export async function storeFileBuffer(input: StoreFileInput): Promise<StoredFile
   const digest = sha256Hex(input.buffer).slice(0, 16)
   const namespace = cleanSegment(input.namespace, 'uploads')
   const key = `${namespace}/${isoDateFolder()}/${randomUUID()}-${digest}-${cleanFileName(input.fileName)}`
+
+  await input.beforeWrite?.(key)
 
   if (isPrivateStorageKey(key)) {
     // Private platform files must never be written to a public webroot or public S3 endpoint.

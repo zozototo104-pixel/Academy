@@ -46,7 +46,7 @@ function getBook() {
   return new NextRequest('http://localhost/api/books/book-1/download', { method: 'GET' })
 }
 
-const context = { params: { id: 'book-1' } }
+const context = { params: Promise.resolve({ id: 'book-1' }) }
 
 const storedBook = {
   id: 'book-1',

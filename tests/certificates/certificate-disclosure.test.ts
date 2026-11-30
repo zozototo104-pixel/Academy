@@ -60,13 +60,13 @@ const { NextRequest } = await import('next/server')
 
 async function w3cBody(segment: string) {
   const req = new NextRequest(`https://example.test/api/verify/certificates/${encodeURIComponent(segment)}`)
-  const res = await w3cGET(req, { params: { token: segment } })
+  const res = await w3cGET(req, { params: Promise.resolve({ token: segment }) })
   const text = await res.text()
   return { status: res.status, text, json: JSON.parse(text) }
 }
 
 async function pageTree(segment: string) {
-  const el = await CertificateVerifyPage({ params: { token: segment } })
+  const el = await CertificateVerifyPage({ params: Promise.resolve({ token: segment }) })
   return JSON.stringify(el)
 }
 

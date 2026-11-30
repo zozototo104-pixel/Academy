@@ -6,7 +6,7 @@ import { ACADEMY_INFO, ADMISSION_FEES } from '@/lib/academyData'
 import { getSettingNum, nextInvoiceNo } from '@/lib/settings'
 import { notify, audit } from '@/lib/notify'
 import { emailAdminNewAdmissionRequest, emailAdmissionSubmitted, emailServiceRequestSubmitted } from '@/lib/mailer'
-import { getStorageDownloadPathForKey, storageErrorMessage, storeFileBuffer } from '@/lib/storage'
+import { getStorageDownloadPathForKey, storageErrorMessage, storeFileBuffer, deleteStoredFile } from '@/lib/storage'
 import { clientIpFromHeaders, enforceApiRateLimit } from '@/lib/rate-limit'
 import { buildServiceAdmissionDefaults, getServiceFlow, isCertificateEquivalencyFlow } from '@/lib/service-flows'
 import { parseAdmissionRules, REQUIRED_ADMISSION_DOCS, resolveAdmissionRequiredDocuments } from '@/lib/admission-required-documents'
@@ -24,7 +24,7 @@ import { withTimedResponse, withTiming } from '@/lib/timing'
 
 // المستندات الرسمية الإلزامية وفق دليل إجراءات وشروط الالتحاق.
 // المصدر التنفيذي المشترك مع ApplyView موجود في src/lib/admission-required-documents.ts.
-export const REQUIRED_DOCS = REQUIRED_ADMISSION_DOCS
+const REQUIRED_DOCS = REQUIRED_ADMISSION_DOCS
 
 const MAX_FILE_SIZE = 4 * 1024 * 1024 // 4MB لكل ملف
 const ALLOWED_MIME = [
@@ -66,7 +66,7 @@ type UploadedAdmissionFile = {
 // 2) سداد رسوم التقديم وحجز المقعد 30$ (غير مستردة) للبرامج الدراسية
 // 3) الملف يذهب للإدارة للدراسة وتعيين مشرف أو متابعة خدمة مهنية
 // 4) بعد موافقة الإدارة: يسدد الطالب الرسوم الدراسية كاملة للدخول للبرنامج
-export const STATUS_LABEL: Record<string, string> = {
+const STATUS_LABEL: Record<string, string> = {
   AWAITING_FEE: 'بانتظار سداد رسوم التقديم (30$)',
   UNDER_REVIEW: 'قيد دراسة الإدارة',
   DOCUMENTS_NEED_REPLACEMENT: 'مطلوب استبدال مستندات',
@@ -140,10 +140,9 @@ async function adminAdmissionEmailRecipients() {
   return Array.from(new Set(candidates.map(validEmail).filter(Boolean)))
 }
 
-async function readAdmissionPayload(req: NextRequest) {
+async function readAdmissionPayload(req: NextRequest, files: UploadedAdmissionFile[]) {
   const ct = req.headers.get('content-type') || ''
   let fields: Record<string, string> = {}
-  const files: UploadedAdmissionFile[] = []
 
   if (ct.includes('multipart/form-data')) {
     const form = await req.formData()
@@ -209,6 +208,23 @@ function uniqueAdmissionFiles(files: UploadedAdmissionFile[]) {
   })
 }
 
+async function cleanupUnlinkedAdmissionFiles(files: UploadedAdmissionFile[]) {
+  const keys = new Set(files.map((file) => file.storageKey).filter((key): key is string => !!key))
+  for (const key of keys) {
+    try {
+      const linked = await db.admissionDocument.findFirst({ where: { storageKey: key }, select: { id: true } })
+      if (linked) continue
+      if (await deleteStoredFile(key)) continue
+      await audit(null, 'ADMISSION_UPLOAD_CLEANUP_PENDING', 'AdmissionDocument', key, 'Unlinked upload could not be removed')
+      console.error('Admission upload requires cleanup', key)
+    } catch (error) {
+      // An ambiguous transaction response may have committed. Never remove
+      // uploaded bytes when the reference lookup itself is unavailable.
+      console.error('Admission upload requires reference verification', key, error)
+    }
+  }
+}
+
 function serializeExistingInvoice(payment: any) {
   return payment ? {
     invoiceNo: payment.invoiceNo,
@@ -218,11 +234,13 @@ function serializeExistingInvoice(payment: any) {
   } : null
 }
 
-async function createApplicationFeeInvoiceWithRetry(data: any) {
+async function withApplicationFeeRetry<T>(work: () => Promise<T>): Promise<T> {
   let lastError: any = null
   for (let attempt = 1; attempt <= 5; attempt++) {
     try {
-      return await db.payment.create({ data: { ...data, invoiceNo: await nextInvoiceNo() } })
+      // A uniqueness failure aborts a PostgreSQL transaction. Retry the whole
+      // admission + invoice operation, never a statement in the aborted tx.
+      return await work()
     } catch (error: any) {
       lastError = error
       if (error?.code !== 'P2002' || attempt === 5) throw error
@@ -234,11 +252,12 @@ async function createApplicationFeeInvoiceWithRetry(data: any) {
 // POST /api/admissions — تقديم طلب التحاق أو طلب خدمة مهنية (multipart/form-data)
 export async function POST(req: NextRequest) {
   return withTimedResponse(async () => {
+  const uploadedFiles: UploadedAdmissionFile[] = []
   try {
     const submitLimit = enforceApiRateLimit(req, 'admissions:submit', 8, 60 * 60 * 1000, clientIpFromHeaders(req.headers))
     if (submitLimit) return submitLimit
 
-    const { fields, files } = await readAdmissionPayload(req)
+    const { fields, files } = await readAdmissionPayload(req, uploadedFiles)
     const {
       fullName, fullNameEn, email, phone, country, nationalId, birthDate, address,
       education, program, programId, specializationProgramId, notes, acknowledged,
@@ -398,7 +417,7 @@ export async function POST(req: NextRequest) {
     }
 
     const selectedTitle = programRec?.titleAr || program.trim()
-    const admissionState = await withTiming('db_admissions_duplicate_or_create_application', () => db.$transaction(async (tx) => {
+    const admissionState = await withTiming('db_admissions_duplicate_or_create_application', () => withApplicationFeeRetry(() => db.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${submittedEmail} || ':' || ${programRec.id}))`
       const duplicateOpen = await tx.admissionApplication.findFirst({
         where: {
@@ -427,7 +446,28 @@ export async function POST(req: NextRequest) {
             data: { status: 'ABANDONED' },
           })
         } else {
-          return { duplicateOpen, app: null }
+          if (duplicateOpen.status === 'AWAITING_FEE' && !isServiceRequest) {
+            // Repair requests left without a fee by older versions. Share the
+            // admission row lock with /finalize so concurrent retries converge.
+            await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${duplicateOpen.id} FOR UPDATE`
+            const existingFee = await tx.payment.findFirst({
+              where: { admissionId: duplicateOpen.id, purpose: 'APPLICATION_FEE' },
+            })
+            const fee = existingFee || await tx.payment.create({ data: {
+              admissionId: duplicateOpen.id,
+              userId: duplicateOpen.userId || owner?.id || null,
+              invoiceNo: await nextInvoiceNo(tx),
+              purpose: 'APPLICATION_FEE',
+              description: `رسوم التقديم وحجز المقعد (غير مستردة) — ${duplicateOpen.program}`,
+              amount: appFee,
+              amountCents: dollarsToCents(appFee),
+              payerName: duplicateOpen.fullName,
+              payerEmail: duplicateOpen.email,
+              payerCountry: duplicateOpen.country,
+            } })
+            duplicateOpen.payments = [fee]
+          }
+          return { duplicateOpen, app: null, feeInvoice: null }
         }
       }
 
@@ -473,8 +513,22 @@ export async function POST(req: NextRequest) {
           },
         },
       })
-      return { duplicateOpen: null, app }
-    }))
+      // A direct study application cannot commit AWAITING_FEE without its
+      // invoice. A failed write rolls back the application and attached rows.
+      const feeInvoice = stagedUpload || isServiceRequest ? null : await tx.payment.create({ data: {
+        admissionId: app.id,
+        userId: owner?.id || null,
+        invoiceNo: await nextInvoiceNo(tx),
+        purpose: 'APPLICATION_FEE',
+        description: `رسوم التقديم وحجز المقعد (غير مستردة) — ${selectedTitle}`,
+        amount: appFee,
+        amountCents: dollarsToCents(appFee),
+        payerName: fullName.trim(),
+        payerEmail: submittedEmail,
+        payerCountry: country.trim(),
+      } })
+      return { duplicateOpen: null, app, feeInvoice }
+    })))
 
     if (admissionState.duplicateOpen) {
       const duplicateOpen = admissionState.duplicateOpen
@@ -522,17 +576,7 @@ export async function POST(req: NextRequest) {
     }
 
     // البرامج الدراسية لها فاتورة رسوم تقديم، أما الخدمات المهنية فتدخل مباشرة للمراجعة.
-    const feeInvoice = isServiceRequest ? null : await withTiming('db_admissions_payment_create', () => createApplicationFeeInvoiceWithRetry({
-      admissionId: app.id,
-      userId: owner?.id || null,
-      purpose: 'APPLICATION_FEE',
-      description: `رسوم التقديم وحجز المقعد (غير مستردة) — ${selectedTitle}`,
-      amount: appFee,
-      amountCents: dollarsToCents(appFee),
-      payerName: fullName.trim(),
-      payerEmail: submittedEmail,
-      payerCountry: country.trim(),
-    }))
+    const feeInvoice = admissionState.feeInvoice
 
     if (owner) {
       await withTiming('db_admissions_notify_owner', () => notify(
@@ -598,6 +642,10 @@ export async function POST(req: NextRequest) {
     if (e instanceof Response) return e
     console.error('admissions POST error:', e)
     return NextResponse.json({ error: 'حدث خطأ أثناء تقديم الطلب، حاول مرة أخرى' }, { status: 500 })
+  } finally {
+    // Rollback, validation rejection and duplicate submissions may all leave
+    // newly uploaded bytes without a document row. Keep committed files.
+    await cleanupUnlinkedAdmissionFiles(uploadedFiles)
   }
   })
 }

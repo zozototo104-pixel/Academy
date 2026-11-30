@@ -67,6 +67,7 @@ interface AppState {
   user: AppUser | null
   authChecked: boolean
   view: View
+  authTab: 'login' | 'register'
   activeProgramId: string | null
   programDetailsId: string | null
   programsFilter: string | null
@@ -97,6 +98,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   user: null,
   authChecked: false,
   view: 'home',
+  authTab: 'login',
   activeProgramId: null,
   programDetailsId: null,
   programsFilter: null,
@@ -139,6 +141,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     updateBrowserRoute(view, params)
     set({
       view,
+      authTab: view === 'auth' && params.tab === 'register' ? 'register' : 'login',
       mobileMenuOpen: false,
       programsFilter: null,
       ...(view !== 'program-detail' ? { programDetailsId: null } : {}),
@@ -154,6 +157,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     updateBrowserRoute(fallbackView, params)
     set({
       view: fallbackView,
+      authTab: fallbackView === 'auth' && params.tab === 'register' ? 'register' : 'login',
       mobileMenuOpen: false,
       activeProgramId: params.programId || null,
       activeUnitId: params.unitId || null,

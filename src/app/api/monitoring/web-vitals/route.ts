@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
-import { ratingForWebVital, safePath } from '@/lib/monitoring'
+import { metricPath } from '@/lib/metric-path'
+import { ratingForWebVital } from '@/lib/monitoring'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -58,7 +59,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid metric' }, { status: 400 })
     }
 
-    const path = safePath(payload.path || payload.url || '/')
+    const path = metricPath(payload.path || payload.url || '/')
     const rating = String(payload.rating || ratingForWebVital(name, value)).slice(0, 40)
     const nav = String(payload.navigationType || '').slice(0, 60)
     const id = String(payload.id || '').replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 80)

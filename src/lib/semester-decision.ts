@@ -2,6 +2,7 @@ import { renewalDeadlineFor } from './semester-lifecycle'
 import { audit } from '@/lib/notify'
 import { getSemesterWindows } from '@/lib/semester-lifecycle'
 import { enqueueOutbox } from '@/lib/outbox'
+import { runCursorScan, type ScanOptions } from '@/lib/cron-scan'
 
 // ===== قرار الطالب بشأن إنهاء الفصل — سجل القرار الوحيد وحق الإغلاق =====
 // The student's semester-finalization decision lives HERE and nowhere
@@ -142,19 +143,21 @@ export async function enqueueReadyGraduationAdminNotice(
  * approval records or repeating previously enqueued notifications. */
 export async function reconcileReadyGraduationNotices(
   client: AnyClient,
-  input: { limit?: number } = {},
+  input: ScanOptions = {},
 ): Promise<number> {
   if (!SEMESTER_DECISION_ACTIVE) return 0
-  const rows = await client.graduationRequest.findMany({
-    where: { status: 'PENDING', ready: true },
-    orderBy: { updatedAt: 'desc' },
-    take: input.limit ?? 100,
-    select: { enrollmentId: true },
-  })
   let checked = 0
-  for (const row of rows) {
-    if (await enqueueReadyGraduationAdminNotice(client, { enrollmentId: row.enrollmentId })) checked++
-  }
+  await runCursorScan<any>(client, {
+    key: 'graduation-notices', batchSize: 100, ...input,
+    load: (after, take) => client.graduationRequest.findMany({
+      where: { status: 'PENDING', ready: true, ...(after ? { id: { gt: after } } : {}) },
+      orderBy: { id: 'asc' }, take,
+      select: { id: true, enrollmentId: true },
+    }),
+    process: async (row) => {
+      if (await enqueueReadyGraduationAdminNotice(client, { enrollmentId: row.enrollmentId })) checked++
+    },
+  })
   return checked
 }
 
@@ -171,24 +174,19 @@ export async function reconcileReadyGraduationNotices(
  */
 export async function materializeDeadlineRaises(
   client: AnyClient,
-  input: { now?: Date; limit?: number } = {},
+  input: { now?: Date } & ScanOptions = {},
 ): Promise<number> {
   if (!SEMESTER_DECISION_ACTIVE) return 0
   if (!client?.enrollment?.findMany || !client?.semesterDecision?.findUnique) {
     throw new Error('SEMESTER_DEADLINE_SCAN_UNAVAILABLE')
   }
   const now = input.now ?? new Date()
-  const maxRaises = Math.min(500, Math.max(1, input.limit ?? 100))
-  const batchSize = 100
   let raised = 0
-  let cursor: string | undefined
-
-  while (raised < maxRaises) {
-    const enrollments: any[] = await client.enrollment.findMany({
-      where: { status: 'ACTIVE' },
-      orderBy: { id: 'asc' },
-      take: batchSize,
-      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+  await runCursorScan<any>(client, {
+    key: 'semester-deadline-raises', batchSize: 100, ...input,
+    load: (after, take) => client.enrollment.findMany({
+      where: { status: 'ACTIVE', ...(after ? { id: { gt: after } } : {}) },
+      orderBy: { id: 'asc' }, take,
       select: {
         id: true,
         userId: true,
@@ -198,13 +196,9 @@ export async function materializeDeadlineRaises(
         extensionDays: true,
         program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
       },
-    })
-    if (!enrollments.length) break
-    cursor = enrollments[enrollments.length - 1].id
-
-    for (const enrollment of enrollments) {
-      if (raised >= maxRaises) break
-      if (!enrollment.program) continue
+    }),
+    process: async (enrollment) => {
+      if (!enrollment.program) return
       const units: Array<{ id: string; semester: number; order: number }> = await client.unit.findMany({
         where: { programId: enrollment.programId },
         select: { id: true, semester: true, order: true },
@@ -214,7 +208,6 @@ export async function materializeDeadlineRaises(
         enrollment.extensionDays ?? 0,
       )
       for (const window of windows) {
-        if (raised >= maxRaises) break
         if (now.getTime() <= window.endAt.getTime()) continue
         const changed = await withDecisionLock(client, enrollment.id, window.semester, async (tx) => {
           // Re-read the deadline and extension under the decision lock.
@@ -302,9 +295,8 @@ export async function materializeDeadlineRaises(
         })
         if (changed) raised++
       }
-    }
-    if (enrollments.length < batchSize) break
-  }
+    },
+  })
   return raised
 }
 

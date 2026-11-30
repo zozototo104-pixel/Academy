@@ -43,6 +43,10 @@
       "schedule": "0 6 * * *"
     },
     {
+      "path": "/api/cron/student-reminders?kind=reminders",
+      "schedule": "*/15 * * * *"
+    },
+    {
       "path": "/api/cron/admin-message-digest",
       "schedule": "*/30 * * * *"
     },

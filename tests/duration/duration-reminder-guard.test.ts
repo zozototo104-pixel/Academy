@@ -30,8 +30,6 @@ describe('duration + reminder guard', () => {
   test('reminder channels are platform + email only — never WhatsApp', () => {
     const lib = read('src/lib/student-reminders.ts')
     expect(lib.toLowerCase()).not.toContain('whatsapp')
-    expect(lib).toContain('sendEmail')
-    expect(lib).toContain('notify(')
   })
   test('close path uses EXPIRED and the platform final-grade formula', () => {
     const lib = read('src/lib/student-reminders.ts')

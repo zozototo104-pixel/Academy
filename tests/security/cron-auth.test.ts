@@ -3,20 +3,123 @@
 // محادثات الذكاء القديمة. كل مسارات الكرون الأخرى تفشل مُغلقة.
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { NextRequest } from 'next/server'
+import { settingStore } from '../helpers/setting-store'
 
 let cleanupCalls = 0
+const healthDb = { setting: settingStore() }
+const healthCalls: string[] = []
+let followUpFails = false
+mock.module('@/lib/db', () => ({ db: healthDb }))
+mock.module('@/lib/student-reminders', () => ({ processDailyReminders: async () => {
+  healthCalls.push('reminders')
+  return { checked: 0, reminded: 0, closed: 0, warned: 0, gradeErrors: 0, errors: 0, progress: null }
+} }))
+mock.module('@/lib/student-follow-up', () => ({ processInactivityFollowUps: async () => {
+  healthCalls.push('follow-up')
+  if (followUpFails) throw new Error('synthetic follow-up outage')
+  return { checked: 0, sent: 0, needsIntervention: 0, returned: 0 }
+} }))
+mock.module('@/lib/outbox', () => ({ dispatchOutboxBatch: async () => {
+  healthCalls.push('dispatch')
+  return { errors: 0, emailsFailed: 0 }
+} }))
+mock.module('@/lib/reopen-appeals', () => ({ escalateOverdueReopenAppeals: async () => {
+  healthCalls.push('escalated'); return 0
+} }))
+mock.module('@/lib/mercy', () => ({ lapseOverdueMercy: async () => {
+  healthCalls.push('lapsed'); return 0
+} }))
+mock.module('@/lib/semester-decision', () => ({
+  materializeDeadlineRaises: async () => { healthCalls.push('deadlineRaises'); return 0 },
+  reconcileReadyGraduationNotices: async () => { healthCalls.push('readyGraduationNotices'); return 0 },
+}))
+mock.module('@/lib/lifecycle-scans', () => ({ scanDeadlineWarnings: async () => {
+  healthCalls.push('warnings'); return { warned: 0, errors: 0, busy: false }
+} }))
 mock.module('@/lib/ai-retention', () => ({
   cleanupOldAiConversations: async () => { cleanupCalls++; return { deletedConversations: 0, deletedMessages: 0 } },
 }))
 
+mock.module('@/lib/agent-upload-token', () => ({ cleanupExpiredAgentUploads: async () => ({ failed: 0 }) }))
+mock.module('@/lib/payment-proof-write', () => ({ reconcileProofUploads: async () => ({ checked: 0, failed: 0 }) }))
+
 const route = await import('@/app/api/cron/ai-retention/route')
+const remindersRoute = await import('@/app/api/cron/student-reminders/route')
+const lifecycleRoute = await import('@/app/api/cron/academic-lifecycle/route')
 
 const SAVED = { cron: process.env.CRON_SECRET, backup: process.env.BACKUP_CRON_SECRET }
 
 beforeEach(() => {
   cleanupCalls = 0
+  healthDb.setting.values.clear()
+  healthCalls.splice(0)
+  followUpFails = false
   delete process.env.CRON_SECRET
   delete process.env.BACKUP_CRON_SECRET
+})
+
+const lastHealthyRun = '2026-01-01T00:00:00.000Z'
+function holdStage(name: string, errors: number) {
+  const key = `CRON_STATUS:${name}`
+  const raw = JSON.stringify({
+    ok: errors === 0, errors, lastRunAt: lastHealthyRun, lastSuccessAt: lastHealthyRun,
+    lease: 'fixture-owner', leaseUntil: Date.now() + 120_000,
+  })
+  healthDb.setting.values.set(key, raw)
+  return { key, raw }
+}
+
+const cronRoutes = [
+  { name: 'reminders', path: 'student-reminders?kind=reminders', get: remindersRoute.GET, stage: 'student-reminders:daily', work: 'reminders' },
+  { name: 'academic lifecycle', path: 'academic-lifecycle', get: lifecycleRoute.GET, stage: 'academic-lifecycle:lapsed', work: 'lapsed' },
+]
+
+for (const cron of cronRoutes) {
+  describe(`${cron.name} preserves cron health semantics`, () => {
+    test('unauthorized requests do not execute stage work', async () => {
+      process.env.CRON_SECRET = 'fixture-secret'
+      const response = await cron.get(new NextRequest(`http://x/api/cron/${cron.path}`))
+      expect(response.status).toBe(401)
+      expect(healthCalls).toEqual([])
+      expect(healthDb.setting.values.size).toBe(0)
+    })
+
+    for (const errors of [0, 2]) {
+      test(`an overlapping invocation reports ${errors ? 'retained failure' : 'busy'} without refreshing success`, async () => {
+        process.env.CRON_SECRET = 'fixture-secret'
+        const held = holdStage(cron.stage, errors)
+        const response = await cron.get(new NextRequest(`http://x/api/cron/${cron.path}`, {
+          headers: { authorization: 'Bearer fixture-secret' },
+        }))
+        expect(response.status).toBe(errors ? 503 : 202)
+        expect(await response.json()).toMatchObject({ ok: false, busy: true, errors, status: errors ? 'PARTIAL_FAILURE' : 'BUSY' })
+        expect(healthCalls).not.toContain(cron.work)
+        expect(healthDb.setting.values.get(held.key)).toBe(held.raw)
+      })
+    }
+
+    test('an owned empty pass is a completed success', async () => {
+      process.env.CRON_SECRET = 'fixture-secret'
+      const response = await cron.get(new NextRequest(`http://x/api/cron/${cron.path}`, {
+        headers: { authorization: 'Bearer fixture-secret' },
+      }))
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ ok: true, busy: false, errors: 0, status: 'OK' })
+      expect(healthCalls).toContain(cron.work)
+      expect(JSON.parse(healthDb.setting.values.get(`CRON_STATUS:${cron.stage}`)!))
+        .toMatchObject({ ok: true, errors: 0, lease: null })
+    })
+  })
+}
+
+test('follow-up failure is included in the reminder route aggregate after daily stats', async () => {
+  process.env.CRON_SECRET = 'fixture-secret'
+  followUpFails = true
+  const response = await remindersRoute.GET(new NextRequest('http://x/api/cron/student-reminders', {
+    headers: { authorization: 'Bearer fixture-secret' },
+  }))
+  expect(response.status).toBe(503)
+  expect(await response.json()).toMatchObject({ ok: false, busy: false, errors: 1, status: 'PARTIAL_FAILURE' })
 })
 
 afterEach(() => {

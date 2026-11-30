@@ -291,3 +291,149 @@ describe('E02/E03 outbox email ledger', () => {
     }
   })
 })
+
+test('a recipient ledger outage retries the same event and delivers each pending recipient once', async () => {
+  const { client, outboxRows } = fakeWorld()
+  await enqueueAdminsEvent(client, 'ledger-outage')
+  outboxRows[0].emailAttempts = 4
+  const ledger = client.notificationOutboxRecipient
+  const create = ledger.createMany
+  ledger.createMany = async () => { throw new Error('temporary write failure') }
+  sentTo.length = 0
+  await dispatchOutboxBatch(client)
+  await dispatchOutboxBatch(client)
+  expect(outboxRows[0].emailStatus).toBe('FAILED')
+  expect(outboxRows[0].emailAttempts).toBe(4)
+  expect(outboxRows[0].emailClaimId).toBeNull()
+  expect(sentTo).toHaveLength(0)
+  ledger.createMany = create
+  await dispatchOutboxBatch(client)
+  await dispatchOutboxBatch(client)
+  expect(sentTo.sort()).toEqual(ADMINS.map(admin => admin.email).sort())
+  expect(outboxRows[0].emailStatus).toBe('SENT')
+  expect(outboxRows[0].emailAttempts).toBe(5)
+})
+
+test('an expired final lease reconciles recipient states without another SMTP attempt', async () => {
+  const { client, outboxRows, recipientRows } = fakeWorld()
+  await enqueueAdminsEvent(client, 'last-lease')
+  const row = outboxRows[0]
+  Object.assign(row, { status: 'SENT', emailStatus: 'SENDING', emailAttempts: 5,
+    emailClaimId: 'dead', emailClaimLeaseUntil: new Date(0) })
+  await client.notificationOutboxRecipient.createMany({ data: ADMINS.map(a => ({
+    outboxId: row.id, recipientUserId: a.id, email: a.email,
+  })), skipDuplicates: true })
+  recipientRows[0].status = 'SENT'
+  recipientRows[1].status = 'PROCESSING'
+  sentTo.length = 0
+  await dispatchOutboxBatch(client)
+  await dispatchOutboxBatch(client)
+  expect(recipientRows.map(r => r.status)).toEqual(['SENT', 'UNKNOWN', 'PENDING'])
+  expect(row.emailStatus).toBe('FAILED')
+  expect(row.lastError).toBe('FINAL_ATTEMPT_REQUIRES_REVIEW')
+  expect(row.emailAttempts).toBe(5)
+  expect(sentTo).toEqual([])
+})
+
+async function finalAttemptWorld(key: string) {
+  const world = fakeWorld()
+  await enqueueAdminsEvent(world.client, key)
+  const row = world.outboxRows[0]
+  Object.assign(row, { status: 'SENT', emailStatus: 'FAILED', emailAttempts: 4 })
+  await world.client.notificationOutboxRecipient.createMany({ data: ADMINS.map(admin => ({
+    outboxId: row.id, recipientUserId: admin.id, email: admin.email,
+    status: 'FAILED', attempts: 4, lastError: 'previous provider failure',
+  })), skipDuplicates: true })
+  return world
+}
+
+for (const outcome of ['FAILED', 'SENT'] as const) {
+  test(`a final ledger read outage after the fifth ${outcome} send retains the attempt and reconciles without resending`, async () => {
+    const { client, outboxRows, recipientRows } = await finalAttemptWorld(`late-read-${outcome}`)
+    const row = outboxRows[0]
+    const ledger = client.notificationOutboxRecipient
+    const findMany = ledger.findMany
+    let failedReads = 0
+    ledger.findMany = async (args: any) => {
+      if (!args.where.status && failedReads === 0) {
+        failedReads++
+        throw new Error('final ledger read timed out after provider outcomes were saved')
+      }
+      return findMany(args)
+    }
+    sentTo.length = 0
+    if (outcome === 'FAILED') ADMINS.forEach(admin => failFor.add(admin.email))
+    try {
+      const first = await dispatchOutboxBatch(client)
+      expect(first.errors).toBe(1)
+      expect(first.emailsSent).toBe(0)
+      expect(first.emailsFailed).toBe(0)
+      expect(failedReads).toBe(1)
+      expect(row.emailAttempts).toBe(5)
+      expect(row.emailStatus).toBe('SENDING')
+      expect(row.emailClaimId).toBeTruthy()
+      expect(row.emailClaimLeaseUntil.getTime()).toBeGreaterThan(Date.now())
+      expect(recipientRows.map(recipient => recipient.status)).toEqual(ADMINS.map(() => outcome))
+      expect(recipientRows.map(recipient => recipient.attempts)).toEqual([5, 5, 5])
+      expect(sentTo).toEqual(ADMINS.map(admin => admin.email))
+
+      const liveClaimId = row.emailClaimId
+      await dispatchOutboxBatch(client)
+      expect(row.emailClaimId).toBe(liveClaimId)
+      expect(row.emailAttempts).toBe(5)
+      expect(sentTo).toHaveLength(3)
+
+      row.emailClaimLeaseUntil = new Date(0)
+      const recovered = await dispatchOutboxBatch(client)
+      await dispatchOutboxBatch(client)
+      expect(recovered.errors).toBe(0)
+      expect(recovered.emailsSent).toBe(outcome === 'SENT' ? 1 : 0)
+      expect(recovered.emailsFailed).toBe(outcome === 'FAILED' ? 1 : 0)
+      expect(row.emailStatus).toBe(outcome)
+      expect(row.emailAttempts).toBe(5)
+      expect(row.lastError).toBe(outcome === 'FAILED' ? 'FINAL_ATTEMPT_REQUIRES_REVIEW' : null)
+      expect(row.emailClaimId).toBeNull()
+      expect(row.emailClaimLeaseUntil).toBeNull()
+      expect(recipientRows.map(recipient => recipient.attempts)).toEqual([5, 5, 5])
+      expect(sentTo).toEqual(ADMINS.map(admin => admin.email))
+    } finally {
+      failFor.clear()
+    }
+  })
+}
+
+test('a ledger failure between recipients retains the spent final attempt for review', async () => {
+  const { client, outboxRows, recipientRows } = await finalAttemptWorld('late-recipient-pick')
+  const row = outboxRows[0]
+  const ledger = client.notificationOutboxRecipient
+  const updateMany = ledger.updateMany
+  let failedPicks = 0
+  ledger.updateMany = async (args: any) => {
+    if (args.where.id === recipientRows[1].id && args.data.status === 'PROCESSING' && failedPicks === 0) {
+      failedPicks++
+      throw new Error('recipient claim failed after the previous recipient was sent')
+    }
+    return updateMany(args)
+  }
+  sentTo.length = 0
+  const first = await dispatchOutboxBatch(client)
+  expect(first.errors).toBe(1)
+  expect(failedPicks).toBe(1)
+  expect(row.emailAttempts).toBe(5)
+  expect(row.emailStatus).toBe('SENDING')
+  expect(recipientRows.map(recipient => recipient.status)).toEqual(['SENT', 'FAILED', 'FAILED'])
+  expect(recipientRows.map(recipient => recipient.attempts)).toEqual([5, 4, 4])
+  expect(sentTo).toEqual([ADMINS[0].email])
+
+  await dispatchOutboxBatch(client)
+  expect(sentTo).toEqual([ADMINS[0].email])
+  row.emailClaimLeaseUntil = new Date(0)
+  await dispatchOutboxBatch(client)
+  await dispatchOutboxBatch(client)
+  expect(row.emailStatus).toBe('FAILED')
+  expect(row.emailAttempts).toBe(5)
+  expect(row.lastError).toBe('FINAL_ATTEMPT_REQUIRES_REVIEW')
+  expect(row.emailClaimId).toBeNull()
+  expect(recipientRows.map(recipient => recipient.attempts)).toEqual([5, 4, 4])
+  expect(sentTo).toEqual([ADMINS[0].email])
+})

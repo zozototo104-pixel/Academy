@@ -5,6 +5,7 @@ import { escalateOverdueReopenAppeals } from '@/lib/reopen-appeals'
 import { lapseOverdueMercy } from '@/lib/mercy'
 import { scanDeadlineWarnings } from '@/lib/lifecycle-scans'
 import { materializeDeadlineRaises, reconcileReadyGraduationNotices } from '@/lib/semester-decision'
+import { runCronStage } from '@/lib/cron-stage'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -20,25 +21,31 @@ async function run(request: NextRequest) {
   if (!secret || request.headers.get('authorization') !== `Bearer ${secret}`) {
     return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
   }
-  const dispatch = await dispatchOutboxBatch(db as any).catch(() => ({ platformSent: 0, emailsSent: 0, emailsFailed: 0 }))
-  const escalated = await escalateOverdueReopenAppeals(db as any).catch(() => 0)
-  const deadlineRaises = await materializeDeadlineRaises(db as any).catch((error) => {
-    console.error('semester deadline referral failed', error)
-    return 0
-  })
+  const stage = <T,>(name: string, work: () => Promise<T>, errorsOf?: (result: T) => number) =>
+    runCronStage(db, `academic-lifecycle:${name}`, work, errorsOf)
+  const dispatch = await stage('dispatch', () => dispatchOutboxBatch(db), (r) => r.errors + r.emailsFailed)
+  // Five checkpointed scans share the route's 60s budget with dispatch and
+  // database overhead. Each resumes at its durable cursor on the next tick.
+  const scanBudget = { budgetMs: 4_000 }
+  const escalated = await stage('escalated', () => escalateOverdueReopenAppeals(db, new Date(), scanBudget))
+  const deadlineRaises = await stage('deadlineRaises', () => materializeDeadlineRaises(db, scanBudget))
   // A ready graduation record may predate the student's last-semester
   // raise; reconcile the official admin notice only AFTER that gate.
-  const readyGraduationNotices = await reconcileReadyGraduationNotices(db as any).catch((error) => {
-    console.error('graduation notice reconciliation failed', error)
-    return 0
-  })
-  const lapsed = await lapseOverdueMercy(db as any).catch(() => 0)
-  const warnings = await scanDeadlineWarnings(db as any).catch(() => ({ warned: 0, scanned: 0 }))
+  const readyGraduationNotices = await stage('readyGraduationNotices', () => reconcileReadyGraduationNotices(db, scanBudget))
+  const lapsed = await stage('lapsed', () => lapseOverdueMercy(db, new Date(), scanBudget))
+  const warnings = await stage('warnings', () => scanDeadlineWarnings(db, new Date(), scanBudget))
   // Dispatch newly queued deadline/graduation notices in this round.
-  if (warnings.warned > 0 || deadlineRaises > 0 || readyGraduationNotices > 0) {
-    await dispatchOutboxBatch(db as any).catch((error) => console.error('academic outbox dispatch failed', error))
-  }
-  return NextResponse.json({ ok: true, dispatch, escalated, deadlineRaises, readyGraduationNotices, lapsed, warnings })
+  const finalDispatch = (warnings.result?.warned || deadlineRaises.result || readyGraduationNotices.result || escalated.result || lapsed.result)
+    ? await stage('finalDispatch', () => dispatchOutboxBatch(db), (r) => r.errors + r.emailsFailed)
+    : null
+  const stages = { dispatch, escalated, deadlineRaises, readyGraduationNotices, lapsed, warnings, finalDispatch }
+  const errors = Object.values(stages).reduce((sum, value) => sum + (value?.errors || 0), 0)
+  const busy = Object.values(stages).some((value) => value?.busy)
+  return NextResponse.json({
+    ok: errors === 0 && !busy, status: errors ? 'PARTIAL_FAILURE' : busy ? 'BUSY' : 'OK', errors, busy, stages,
+    dispatch: dispatch.result, escalated: escalated.result, deadlineRaises: deadlineRaises.result,
+    readyGraduationNotices: readyGraduationNotices.result, lapsed: lapsed.result, warnings: warnings.result,
+  }, { status: errors ? 503 : busy ? 202 : 200 })
 }
 
 export async function GET(request: NextRequest) {
