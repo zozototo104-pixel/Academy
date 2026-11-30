@@ -22,6 +22,7 @@ interface ReminderItem {
   daysLeft: number | null
   pending: { kind: string; title: string; detail: string }[]
   renewableSemesters?: number[]
+  canRenewProgram?: boolean
   finalScore?: number | null
 }
 
@@ -75,6 +76,7 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
       const snapshot = JSON.stringify({
         status: selected?.status,
         eligible: selected?.renewableSemesters,
+        canRenewProgram: selected?.canRenewProgram,
         deadline: selected?.deadlineAt,
         requests: nextRequests.map(r => [r.id, r.status, r.validUntil, !!r.validUntil && new Date(r.validUntil).getTime() > Date.now()]),
       })
@@ -145,7 +147,8 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
     }
   }, [speaking])
 
-  const visible = reminders.filter((r) => r.enrollmentId === enrollmentId && (r.status === 'EXPIRED' || !!r.renewableSemesters?.length || r.pending.length > 0 || (r.daysLeft != null && r.daysLeft <= 10) || requests.some(q => q.enrollmentId === r.enrollmentId)))
+  const needsReminder = (r: ReminderItem) => r.status === 'EXPIRED' || !!r.renewableSemesters?.length || r.pending.length > 0 || (r.daysLeft != null && r.daysLeft <= 10)
+  const visible = reminders.filter((r) => r.enrollmentId === enrollmentId && (r.canRenewProgram || needsReminder(r) || requests.some(q => q.enrollmentId === r.enrollmentId)))
   const voiceText = visible
     .map((r) => {
       if (r.status === 'EXPIRED') return ''
@@ -175,6 +178,7 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
   if (!visible.length) return null
 
   const expired = visible[0].status === 'EXPIRED'
+  const urgent = !expired && visible.some(needsReminder)
 
   const submitRequest = async (enrollmentId: string, semester: number | null) => {
     if (submitting) return
@@ -207,18 +211,21 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
   }
 
   return (
-    <div className={`mb-6 rounded-[2rem] border-2 p-4 shadow-sm ${expired ? 'border-slate-200 bg-slate-50' : 'border-red-500 bg-red-50'}`} role={expired ? 'region' : 'alert'} aria-label={expired ? 'تجديد البرنامج' : 'تذكير دراسي'}>
+    <div className={`mb-6 rounded-[2rem] border-2 p-4 shadow-sm ${urgent ? 'border-red-500 bg-red-50' : 'border-slate-200 bg-slate-50'}`} role={urgent ? 'alert' : 'region'} aria-label={urgent ? 'تذكير دراسي' : 'تمديد أو تجديد البرنامج'}>
       <div className="flex flex-wrap items-start gap-3">
-        {!expired && <span className="relative mt-1 flex h-4 w-4 shrink-0">
+        {urgent && <span className="relative mt-1 flex h-4 w-4 shrink-0">
           <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-75" />
           <span className="relative inline-flex h-4 w-4 rounded-full bg-red-600" />
         </span>}
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-black leading-6 text-red-700">{expired ? 'تجديد البرنامج' : 'تذكير دراسي'}</p>
+          <p className="text-sm font-black leading-6 text-red-700">{expired ? 'تجديد البرنامج' : urgent ? 'تذكير دراسي' : 'تمديد مدة البرنامج'}</p>
           <Button type="button" size="sm" variant="outline" disabled={submitting} onClick={() => void load(true)} className="mt-2">تحديث حالة البرنامج والالتماسات</Button>
           <div className="mt-2 space-y-3">
             {visible.map((r) => {
-              const scopes: (number | null)[] = r.status === 'EXPIRED' ? [null] : r.renewableSemesters ?? []
+              const scopes: (number | null)[] = [
+                ...((r.canRenewProgram ?? (r.status === 'EXPIRED')) ? [null] : []),
+                ...(r.status === 'EXPIRED' ? [] : r.renewableSemesters ?? []),
+              ]
               return (
                 <div key={r.enrollmentId} className="rounded-2xl border border-red-200 bg-white p-3">
                   <p className="text-xs font-black leading-6 text-[#0f2b46]">{r.programTitle}</p>
@@ -250,7 +257,7 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
                   {scopes.map(scope => {
                     const key = r.enrollmentId + '-' + (scope ?? 'program')
                     const pendingRequest = requests.find(q => q.enrollmentId === r.enrollmentId && q.semester === scope && q.status === 'PENDING')
-                    const label = scope === null ? 'تجديد البرنامج' : `تجديد الفصل ${scope}`
+                    const label = scope === null ? (r.status === 'EXPIRED' ? 'تجديد البرنامج' : 'تمديد البرنامج') : `تجديد الفصل ${scope}`
                     return <div key={key}>{pendingRequest ? (
                     <p className="mt-2 text-xs font-black text-amber-700">طلب {label} ({pendingRequest.requestedDays} يومًا) معلق بانتظار قرار الأدمن.</p>
                   ) : formOpen === key ? (
