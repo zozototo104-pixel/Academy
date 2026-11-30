@@ -261,7 +261,8 @@ export async function validateRenewalScope(tx: Client, enrollment: Enrollment, s
   }
   const deadline = studyDeadline(enrollment)
   const expired = enrollment.status === 'EXPIRED' || Boolean(deadline && deadline <= now)
-  if (semester === null) return expired ? null : 'يمكن طلب تجديد البرنامج بعد انتهاء مدته.'
+  // Permit early extension without introducing a deadline for unlimited programs.
+  if (semester === null) return !deadline && !expired ? 'هذا البرنامج بلا مدة محددة للتمديد.' : null
   if (expired) return 'انتهت مدة البرنامج. قدّم طلب تجديد البرنامج.'
   const { lockSemesterDecision } = await import('./semester-decision')
   await lockSemesterDecision(tx, enrollment.id, semester)
@@ -316,6 +317,8 @@ export async function supersedePendingSemesterRenewals(tx: Client, enrollmentId:
 }
 
 export function renewalEnd(now: Date, days: number, semester: number | null, programEnd: Date | null) {
+  // Extend a running program from its existing deadline, not from today.
+  if (semester === null) return addDays(programEnd && programEnd > now ? programEnd : now, days)
   const requested = addDays(now, days)
-  return semester !== null && programEnd && programEnd < requested ? programEnd : requested
+  return programEnd && programEnd < requested ? programEnd : requested
 }
