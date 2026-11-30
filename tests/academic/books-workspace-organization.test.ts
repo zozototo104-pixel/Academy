@@ -1,3 +1,4 @@
+import { hasCompleteUnitArtifacts } from '@/lib/unit-artifact-completeness'
 import { beforeEach, describe, expect, it, mock, test } from 'bun:test'
 import { NextRequest } from 'next/server'
 import assert from 'node:assert/strict'
@@ -617,7 +618,7 @@ describe('unit content + sourced study guide atomic persistence', () => {
   test('empty guide evidence is repaired without touching the existing unit', async () => {
     generatedGuide = { id: 'guide-1', sourceKnowledgeIds: '[]', sections: '[]' }
     const before = { ...generatedUnit }
-    expect(outlineGeneration.hasCompleteUnitArtifacts(citedContent, generatedGuide)).toBe(false)
+    expect(hasCompleteUnitArtifacts(citedContent, generatedGuide)).toBe(false)
     const response = await generateOneUnit()
     expect(response.status).toBe(200)
     expect((await response.json()).repairedGuideOnly).toBe(true)
@@ -628,7 +629,7 @@ describe('unit content + sourced study guide atomic persistence', () => {
 
   test('complete referenced content and sourced guide skip safely', async () => {
     generatedGuide = { id: 'guide-1', sourceKnowledgeIds: '["kb-1"]', sections: '[{"title":"قسم موثق"}]' }
-    expect(outlineGeneration.hasCompleteUnitArtifacts(citedContent, generatedGuide)).toBe(true)
+    expect(hasCompleteUnitArtifacts(citedContent, generatedGuide)).toBe(true)
     const response = await generateOneUnit()
     expect((await response.json()).skipped).toBe('UNIT_ALREADY_HAS_REFERENCED_CONTENT')
     expect(generationCalls).toBe(0)

@@ -291,3 +291,20 @@ describe('E02/E03 outbox email ledger', () => {
     }
   })
 })
+
+test('a recipient ledger outage retries the same event and delivers each pending recipient once', async () => {
+  const { client, outboxRows } = fakeWorld()
+  await enqueueAdminsEvent(client, 'ledger-outage')
+  const ledger = client.notificationOutboxRecipient
+  const create = ledger.createMany
+  ledger.createMany = async () => { throw new Error('temporary write failure') }
+  sentTo.length = 0
+  await dispatchOutboxBatch(client)
+  expect(outboxRows[0].emailStatus).toBe('FAILED')
+  expect(sentTo).toHaveLength(0)
+  ledger.createMany = create
+  await dispatchOutboxBatch(client)
+  await dispatchOutboxBatch(client)
+  expect(sentTo.sort()).toEqual(ADMINS.map(admin => admin.email).sort())
+  expect(outboxRows[0].emailStatus).toBe('SENT')
+})

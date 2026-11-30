@@ -330,7 +330,7 @@ describe('appeals', () => {
     // Even if no admission applications exist at all, the admin queue must work.
     S.admissions = []
     asAdmin()
-    const adminList = await supervisorAppealsRoute.GET()
+    const adminList = await supervisorAppealsRoute.GET(req('/api/supervisor/appeals'))
     expect(adminList.status).toBe(200)
     expect((await adminList.json()).appeals.some((a: any) => a.id === 'AT2' && a.type === 'UNIT')).toBe(true)
     const resolved = await supervisorAppealsRoute.PATCH(req('/api/supervisor/appeals', 'PATCH', { type: 'UNIT', attemptId: 'AT2', action: 'REJECT', response: 'تمت المراجعة' }))
@@ -359,7 +359,7 @@ describe('appeals', () => {
     })
 
     asSupervisor()
-    const response = await supervisorAppealsRoute.GET()
+    const response = await supervisorAppealsRoute.GET(req('/api/supervisor/appeals'))
     expect(response.status).toBe(200)
     const { appeals } = await response.json()
     expect(appeals.filter((item: any) => item.type === 'UNIT').map((item: any) => item.id)).toEqual(['AT1'])
@@ -373,7 +373,7 @@ describe('appeals', () => {
     expect(notifications.some((n: any) => n.userId === 'sup-1')).toBe(true)
 
     asSupervisor()
-    const list = await supervisorAppealsRoute.GET()
+    const list = await supervisorAppealsRoute.GET(req('/api/supervisor/appeals'))
     const listBody = await list.json()
     expect(listBody.appeals.some((a: any) => a.id === 'AT1' && a.type === 'UNIT')).toBe(true)
 

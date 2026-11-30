@@ -218,28 +218,33 @@ export async function gradeMercyActivity(
 // انقضاء مهلة التسليم دون تسليم: الطلب ينقضي والرسوب الأصلي يبقى.
 export async function lapseOverdueMercy(client: AnyClient, now = new Date()): Promise<number> {
   const store = (client as AnyClient)?.mercyRequest
-  if (!store?.findMany) return 0
+  if (!store?.findMany) throw new Error('MERCY_SCAN_UNAVAILABLE')
   const overdue = await store.findMany({
     where: { status: 'ACTIVITY_ASSIGNED', dueAt: { lt: now } },
     select: { id: true, userId: true, semester: true },
     take: 100,
-  }).catch(() => [])
+  })
   let count = 0
   for (const mercy of overdue as any[]) {
-    const marked = await store.updateMany({
+    const changed = await client.$transaction(async (tx: AnyClient) => {
+    const marked = await tx.mercyRequest.updateMany({
       where: { id: mercy.id, status: 'ACTIVITY_ASSIGNED' },
       data: { status: 'LAPSED' },
-    }).catch(() => null)
+    })
     if (marked?.count === 1) {
-      count++
-      await enqueueOutbox(client, {
+      const notice = await enqueueOutbox(tx, {
         key: `mercy-lapsed:${mercy.id}`,
         kind: 'MERCY_LAPSED',
         recipientUserId: mercy.userId,
         title: 'انقضت مهلة النشاط العلاجي',
         body: `انتهت مهلة تسليم النشاط العلاجي (الفصل ${mercy.semester}) دون تسليم؛ تبقى نتيجة الفصل كما اعتُمدت.`,
-      }).catch(() => {})
+      })
+      if (!notice) throw new Error('MERCY_NOTICE_NOT_SAVED')
+      return true
     }
+    return false
+    })
+    if (changed) count++
   }
   return count
 }

@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from 'bun:test'
+import { settingStore } from '../helpers/setting-store'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -64,6 +65,7 @@ function sweepWorld(createdAt: Date) {
     program: { category: 'DIPLOMA', maxStudyDays: 90, semestersCount: 2 },
   }
   const db: any = {
+    setting: settingStore(),
     semesterDecision: {
       findUnique: async ({ where }: any) =>
         decisions.get(`${where.enrollmentId_semester.enrollmentId}:${where.enrollmentId_semester.semester}`) ?? null,
@@ -212,12 +214,27 @@ describe('إشعارات التخرج — لا تنبيه إداري قبل رف
     const graduation = { id: 'grad1', status: 'PENDING', ready: true, score: 72 }
     db.graduationRequest = {
       findUnique: async () => graduation,
-      findMany: async () => [{ enrollmentId: 'enr1' }],
+      findMany: async () => [{ id: 'grad1', enrollmentId: 'enr1' }],
     }
     expect(await reconcileReadyGraduationNotices(db)).toBe(1)
     expect(notices.has('graduation-ready-to-approve:enr1:grad1:72')).toBe(true)
     expect(await reconcileReadyGraduationNotices(db)).toBe(1)
     expect(notices.size).toBe(1)
+  })
+
+  test('reconciliation reaches request 101 across a durable batch boundary', async () => {
+    const { notices, db, enrollment } = sweepWorld(new Date('2026-01-01T00:00:00Z'))
+    const rows = Array.from({ length: 101 }, (_, i) => ({ id: `g${String(i).padStart(3, '0')}`, enrollmentId: `e${i}` }))
+    db.enrollment.findUnique = async ({ where }: any) => ({ ...enrollment, id: where.id })
+    db.graduationRequest = {
+      findUnique: async ({ where }: any) => ({ ...rows.find((r) => r.enrollmentId === where.enrollmentId), status: 'PENDING', ready: true, score: 72 }),
+      findMany: async ({ where, take }: any) => rows.filter((r) => !where.id || r.id > where.id.gt).slice(0, take),
+    }
+    expect(await reconcileReadyGraduationNotices(db, { limit: 100 })).toBe(100)
+    expect(await reconcileReadyGraduationNotices(db)).toBe(1)
+    expect(notices.size).toBe(101)
+    await reconcileReadyGraduationNotices(db)
+    expect(notices.size).toBe(101)
   })
 })
 

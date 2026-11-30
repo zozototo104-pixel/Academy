@@ -1,3 +1,4 @@
+import { buildGeminiLiveSetup, buildGeminiLiveSdkConfig, cleanDialect, withBookSearchInstruction, type SetupVariant } from '@/lib/gemini-live-setup'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/auth'
 import { db } from '@/lib/db'
@@ -23,7 +24,7 @@ import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { getSetting } from '@/lib/settings'
 import { redactSecrets } from '@/lib/secret-crypto'
 import { getGeminiLiveAllowance, reserveGeminiLiveUsage, type LivePurpose } from '@/lib/live-usage-guard'
-import { dialectInstruction, normalizeVoiceDialect, VOICE_DEFAULT_DIALECT } from '@/lib/voice-dialect'
+import { VOICE_DEFAULT_DIALECT } from '@/lib/voice-dialect'
 import { requireStudentAiSupervisorAccess } from '@/lib/student-ai-access'
 
 export const runtime = 'nodejs'
@@ -32,29 +33,6 @@ export const maxDuration = 30
 const LIVE_WS_BASE =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained'
 
-const BOOK_SEARCH_SYSTEM_INSTRUCTION =
-  'عندما يسأل الطالب عن مفهوم أو محتوى من كتبه المقررة، استدعِ search_course_books بسؤاله قبل الإجابة، واعتمد على المقاطع واذكر اسم الكتاب.'
-
-const BOOK_SEARCH_TOOL_DECLARATION = {
-  name: 'search_course_books',
-  description: 'ابحث في الكتب المقررة للطالب عن مقاطع تجيب سؤاله',
-  parameters: {
-    type: 'OBJECT',
-    properties: {
-      query: {
-        type: 'STRING',
-        description: 'سؤال الطالب أو المفهوم المطلوب البحث عنه في الكتب المقررة',
-      },
-    },
-    required: ['query'],
-  },
-}
-
-const GEMINI_LIVE_BOOK_SEARCH_TOOLS = [
-  { functionDeclarations: [BOOK_SEARCH_TOOL_DECLARATION] },
-]
-
-type SetupVariant = 'minimal' | 'generationConfig' | 'bare'
 
 function cleanModel(model: unknown): string {
   return normalizeGeminiModelName(model)
@@ -65,9 +43,6 @@ function cleanVoice(voice: unknown): string {
   return /^[A-Za-z][A-Za-z0-9_-]{1,40}$/.test(v) ? v : 'Charon'
 }
 
-export function cleanDialect(value: unknown): string {
-  return normalizeVoiceDialect(value)
-}
 
 function cleanVariant(v: unknown): SetupVariant {
   return v === 'generationConfig' || v === 'bare' ? v : 'minimal'
@@ -219,55 +194,6 @@ async function requestGeminiLiveToken(args: {
   return { token, payload, ms }
 }
 
-function speechConfigForVoice(voice: string) {
-  return {
-    voiceConfig: {
-      prebuiltVoiceConfig: {
-        voiceName: voice,
-      },
-    },
-  }
-}
-
-function withBookSearchInstruction(systemInstruction: string) {
-  const text = String(systemInstruction || '')
-  return text.includes(BOOK_SEARCH_SYSTEM_INSTRUCTION)
-    ? text
-    : `${text}\n${BOOK_SEARCH_SYSTEM_INSTRUCTION}`
-}
-
-function withDialectInstruction(systemInstruction: string, dialect: string) {
-  return `${dialectInstruction(dialect)}\n\n${withBookSearchInstruction(systemInstruction)}`.slice(0, 32000)
-}
-
-export function buildGeminiLiveSetup(variant: SetupVariant, model: string, systemInstruction: string, voice: string, dialect: string) {
-  const instruction = withDialectInstruction(systemInstruction, dialect)
-  const setup: Record<string, unknown> = {
-    model: `models/${model}`,
-    generationConfig: {
-      responseModalities: ['AUDIO'],
-      speechConfig: speechConfigForVoice(voice),
-    },
-    systemInstruction: {
-      parts: [{ text: instruction }],
-    },
-    inputAudioTranscription: {},
-    outputAudioTranscription: {},
-  }
-  if (variant !== 'bare') setup.tools = GEMINI_LIVE_BOOK_SEARCH_TOOLS
-  return { setup }
-}
-
-export function buildGeminiLiveSdkConfig(systemInstruction: string, voice: string, dialect: string) {
-  return {
-    responseModalities: ['AUDIO'],
-    speechConfig: speechConfigForVoice(voice),
-    inputAudioTranscription: {},
-    outputAudioTranscription: {},
-    systemInstruction: withDialectInstruction(systemInstruction, dialect),
-    tools: GEMINI_LIVE_BOOK_SEARCH_TOOLS,
-  }
-}
 
 export async function POST(req: NextRequest) {
   const user = await requireUser().catch(() => null)

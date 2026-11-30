@@ -55,14 +55,3 @@ export function ratingForWebVital(name: string, value: number): 'good' | 'needs-
       return 'unknown'
   }
 }
-
-export function safePath(value: unknown) {
-  const raw = String(value || '')
-  if (!raw) return '/'
-  try {
-    const url = raw.startsWith('http') ? new URL(raw) : new URL(raw, 'https://local.invalid')
-    return `${url.pathname}${url.search}`.slice(0, 300)
-  } catch {
-    return raw.replace(/[^a-zA-Z0-9/_?=&.-]/g, '').slice(0, 300) || '/'
-  }
-}

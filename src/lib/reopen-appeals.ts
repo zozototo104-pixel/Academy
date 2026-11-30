@@ -155,28 +155,33 @@ export async function decideReopenAppeal(
 // مهلة البتّ وما زال معلّقًا — لا رفض تلقائي ولا إغلاق قسري أبدًا.
 export async function escalateOverdueReopenAppeals(client: AnyClient, now = new Date()): Promise<number> {
   const store = (client as AnyClient)?.reopenAppeal
-  if (!store?.findMany) return 0
+  if (!store?.findMany) throw new Error('REOPEN_APPEAL_SCAN_UNAVAILABLE')
   const overdue = await store.findMany({
     where: { status: 'PENDING', decisionDeadline: { lt: now }, escalatedAt: null },
     select: { id: true, semester: true, decisionDeadline: true },
     take: 100,
-  }).catch(() => [])
+  })
   let count = 0
   for (const appeal of overdue as any[]) {
-    const marked = await store.updateMany({
+    const changed = await client.$transaction(async (tx: AnyClient) => {
+    const marked = await tx.reopenAppeal.updateMany({
       where: { id: appeal.id, status: 'PENDING', escalatedAt: null },
       data: { escalatedAt: now },
-    }).catch(() => null)
+    })
     if (marked?.count === 1) {
-      count++
-      await enqueueOutbox(client, {
+      const notice = await enqueueOutbox(tx, {
         key: `reopen-appeal-escalated:${appeal.id}`,
         kind: 'REOPEN_APPEAL_ESCALATED',
         recipientRole: 'ADMINS',
         title: 'تصعيد: التماس إعادة فتح بلا بتّ',
         body: `تجاوز التماس إعادة فتح (الفصل ${appeal.semester}) مهلة البتّ دون قرار — يحتاج بتًّا إداريًا.`,
-      }).catch(() => {})
+      })
+      if (!notice) throw new Error('REOPEN_APPEAL_NOTICE_NOT_SAVED')
+      return true
     }
+    return false
+    })
+    if (changed) count++
   }
   return count
 }

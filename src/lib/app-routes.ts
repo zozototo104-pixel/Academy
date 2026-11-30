@@ -120,6 +120,24 @@ export interface AppRouteState {
   agentPreviewId?: string | null
 }
 
+/** Route shapes rendered by the client application through the catch-all.
+ * Dedicated Next pages (programs, certificates, etc.) keep their own lookup
+ * and access rules; unknown extra segments must never render the home page. */
+export function isKnownAppPath(pathname: string): boolean {
+  let parts: string[]
+  try { parts = pathname.split('/').filter(Boolean).map(decodeURIComponent) } catch { return false }
+  if (!parts.length) return true
+  if (parts.some((part) => part.includes('/') || part.includes('\\') || part === '.' || part === '..')) return false
+  if (parts.length === 1) {
+    return ['programs', 'apply', 'login', 'auth', 'dashboard', 'chat', 'agent', 'admin',
+      'supervisor', 'verify', 'certificates', 'directory', 'about', 'contact', 'visitor'].includes(parts[0])
+  }
+  if (parts.length === 2) return ['programs', 'unit', 'exam'].includes(parts[0])
+  if (parts.length === 3) return (parts[0] === 'dashboard' && parts[1] === 'program')
+    || (parts[0] === 'admin' && ['students', 'agents'].includes(parts[1]))
+  return false
+}
+
 export function routeStateFromLocation(pathname: string, search: string): AppRouteState {
   const q = new URLSearchParams(search || '')
   const legacy = q.get('view')
@@ -158,6 +176,7 @@ export function routeStateFromLocation(pathname: string, search: string): AppRou
   if (first === 'admin') return { view: 'admin' as View }
   if (first === 'supervisor') return { view: 'supervisor' as View }
   if (first === 'verify' || first === 'certificates') return { view: 'verify' as View }
+  if (first === 'visitor') return { view: 'visitor' as View }
   if (first === 'directory') return { view: 'directory' as View }
   if (first === 'about') return { view: 'about' as View }
   if (first === 'contact') return { view: 'contact' as View }

@@ -42,6 +42,18 @@ const securityHeaders = [
     ].join(", "),
   },
   {
+    // Observe a narrow script policy before enforcement. Runtime reports use
+    // fixed route/source categories and never persist account URLs or tokens.
+    key: "Content-Security-Policy-Report-Only",
+    value: [
+      "base-uri 'self'",
+      "object-src 'none'",
+      "script-src 'self' 'unsafe-inline' https://source.zoom.us https://www.youtube.com https://s.ytimg.com",
+      "script-src-attr 'none'",
+      "report-uri /api/monitoring/csp",
+    ].join("; "),
+  },
+  {
     // Enforced CSP. Keep sources broad enough for current AI, camera/WebRTC, payments, Vercel assets, and blob media.
     key: "Content-Security-Policy",
     value: [

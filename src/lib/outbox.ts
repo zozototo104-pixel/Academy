@@ -28,18 +28,25 @@ export type OutboxEvent = {
 export async function enqueueOutbox(client: AnyClient, evt: OutboxEvent) {
   const store = (client as AnyClient)?.notificationOutbox
   if (!store?.create) return null
+  const data = {
+    idempotencyKey: evt.key,
+    kind: evt.kind,
+    recipientUserId: evt.recipientUserId ?? null,
+    recipientRole: evt.recipientRole ?? null,
+    title: evt.title,
+    body: evt.body,
+    link: evt.link ?? null,
+  }
+  if (store.createMany && store.findUnique) {
+    // ON CONFLICT DO NOTHING keeps an enclosing PostgreSQL transaction usable.
+    // Catching P2002 after create() would already have aborted that transaction.
+    await store.createMany({ data: [data], skipDuplicates: true })
+    const row = await store.findUnique({ where: { idempotencyKey: evt.key } })
+    if (!row) throw new Error('OUTBOX_EVENT_NOT_SAVED')
+    return row
+  }
   try {
-    return await store.create({
-      data: {
-        idempotencyKey: evt.key,
-        kind: evt.kind,
-        recipientUserId: evt.recipientUserId ?? null,
-        recipientRole: evt.recipientRole ?? null,
-        title: evt.title,
-        body: evt.body,
-        link: evt.link ?? null,
-      },
-    })
+    return await store.create({ data })
   } catch (e: any) {
     // مفتاح مكرر = الحدث مسجّل أصلًا: عدم التكرار يعمل، لا خطأ.
     if (e?.code === 'P2002' || /unique/i.test(String(e?.message || ''))) {
@@ -109,19 +116,20 @@ function emailClaimIsLive(row: any, now = Date.now()) {
   return !legacyEmailClaimIsStale(row, now)
 }
 
-export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): Promise<{ platformSent: number; emailsSent: number; emailsFailed: number }> {
+export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): Promise<{ platformSent: number; emailsSent: number; emailsFailed: number; errors: number }> {
   const store = (client as AnyClient)?.notificationOutbox
-  if (!store?.findMany) return { platformSent: 0, emailsSent: 0, emailsFailed: 0 }
+  if (!store?.findMany) throw new Error('OUTBOX_STORE_UNAVAILABLE')
   let platformSent = 0
   let emailsSent = 0
   let emailsFailed = 0
+  let errors = 0
 
   // ١) المنصة: إنشاء الإشعارات وانقلاب الحالة بمعاملة واحدة لكل حدث.
   const pending = await store.findMany({
     where: { status: 'PENDING' },
     orderBy: { createdAt: 'asc' },
     take: limit,
-  }).catch(() => [])
+  })
   for (const row of pending) {
     try {
       const recipients = await resolveRecipients(client, row)
@@ -143,6 +151,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
       })
       if (delivered) platformSent++
     } catch (e) {
+      errors++
       // A failed transaction rolls back both the status change and all
       // notifications. Leave the event PENDING for the next cron run.
       console.error('outbox platform dispatch failed', row.id, e)
@@ -163,7 +172,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
     },
     orderBy: { createdAt: 'asc' },
     take: limit,
-  }).catch(() => [])
+  })
   for (const row of emailDue) {
     if (emailClaimIsLive(row)) continue
     if (row.emailStatus !== 'SENDING' && row.emailStatus !== 'PENDING' && row.emailStatus !== 'FAILED') continue
@@ -173,13 +182,14 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
     // يحدث البحث قبل المطالبة عمدًا: انقطاع البحث لا يحرق محاولة ولا
     // يترك مطالبة معلّقة.
     const resolved = await resolveRecipients(client, row).catch((e: unknown) => {
+      errors++
       console.error('outbox email recipient lookup failed', row.id, e)
       return null
     })
     if (resolved === null) continue
     // مستلمو الترميز القديم المُسلَّمون فعلًا (يُقرؤون قبل المطالبة لأن
     // المطالبة تمسح lastError) — يُزرعون SENT في السجل عند التبنّي.
-    const legacyDeliveredIds = row.emailClaimId ? new Set<string>() : legacyDeliveredRecipientIds(row.lastError)
+    const legacyDeliveredIds = legacyDeliveredRecipientIds(row.lastError)
     // المطالبة الذرية بحقول مستقلة: انقلاب مشروط واحد فقط ينجح بين
     // الموزّعين؛ استرداد مطالبة ميتة مشروط بمعرّفها المرصود (أو بختمها
     // القديم للصفوف السابقة لـE02).
@@ -197,16 +207,22 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
         emailAttempts: { increment: 1 },
         emailClaimId: claimId,
         emailClaimLeaseUntil: new Date(Date.now() + EMAIL_CLAIM_LEASE_MS),
-        lastError: null,
+        lastError: legacyDeliveredIds.size ? row.lastError : null,
       },
-    }).catch(() => ({ count: 0 }))
+    }).catch((error: unknown) => {
+      errors++
+      console.error('outbox email claim failed', row.id, error)
+      return { count: 0 }
+    })
     if ((claim as any)?.count !== 1) continue
-    const finalizeClaim = async (finalStatus: string, finalError: string | null) => {
+    const finalizeClaim = async (finalStatus: string, finalError: string | null, retryLedger = false) => {
       const finalized = await store.updateMany({
         where: { id: row.id, emailStatus: 'SENDING', emailClaimId: claimId },
-        data: { emailStatus: finalStatus, lastError: finalError, emailClaimId: null, emailClaimLeaseUntil: null },
+        data: { emailStatus: finalStatus, lastError: finalError, emailClaimId: null, emailClaimLeaseUntil: null,
+          ...(retryLedger ? { emailAttempts: row.emailAttempts } : {}) },
       }).catch(() => ({ count: 0 }))
       if ((finalized as any)?.count !== 1) {
+        errors++
         // مطالبتنا استُردت أثناء الإرسال الطويل؛ المالك الجديد يحسم.
         console.error('outbox email finalize lost claim', row.id)
         return false
@@ -220,68 +236,79 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
       await finalizeClaim('SKIPPED', null)
       continue
     }
-    // تبنّي أيتام المطالبة الميتة: من كان PROCESSING حين مات عاملها
-    // نتيجته مجهولة بنيويًا (قُبلت ربما ولم تُحفظ) — يُقفل UNKNOWN ولا
-    // يُعاد إرساله تلقائيًا أبدًا.
-    await ledger.updateMany({
-      where: { outboxId: row.id, status: 'PROCESSING' },
-      data: { status: 'UNKNOWN', lastError: 'CLAIM_EXPIRED_WHILE_SENDING' },
-    }).catch(() => ({ count: 0 }))
-    // ضمان صفوف السجل لكل مستلم حالي (موجودة تبقى بحالتها: SENT لا
-    // يُرسل ثانية، وFAILED يُعاد ضمن هذه المطالبة، وUNKNOWN لا يُلمس).
-    await ledger.createMany({
-      data: recipients.map((r) => ({ outboxId: row.id, recipientUserId: r.id, email: r.email as string })),
-      skipDuplicates: true,
-    }).catch(() => {})
-    if (legacyDeliveredIds.size) {
+    try {
+      // تبنّي أيتام المطالبة الميتة: من كان PROCESSING حين مات عاملها
+      // نتيجته مجهولة بنيويًا (قُبلت ربما ولم تُحفظ) — يُقفل UNKNOWN ولا
+      // يُعاد إرساله تلقائيًا أبدًا.
       await ledger.updateMany({
-        where: { outboxId: row.id, recipientUserId: { in: [...legacyDeliveredIds] }, status: 'PENDING' },
-        data: { status: 'SENT', sentAt: new Date(), lastError: 'LEGACY_CHECKPOINT' },
-      }).catch(() => ({ count: 0 }))
-    }
-    const due = await ledger.findMany({
-      where: { outboxId: row.id, status: { in: ['PENDING', 'FAILED'] } },
-      orderBy: { createdAt: 'asc' },
-    }).catch(() => [])
-    for (const entry of due) {
-      const picked = await ledger.updateMany({
-        where: { id: entry.id, status: { in: ['PENDING', 'FAILED'] } },
-        data: { status: 'PROCESSING', attempts: { increment: 1 } },
-      }).catch(() => ({ count: 0 }))
-      if ((picked as any)?.count !== 1) continue
-      let sendError: string | null = null
-      const status = await sendEmailDetailed({
-        to: entry.email,
-        subject: row.title,
-        event: row.kind,
-        html: emailTemplate(row.title, row.body),
-      }).catch((e: any) => { sendError = String(e?.message || e); return 'FAILED' as const })
-      // نقطة الحفظ بعد قبول المزوّد مباشرة وقبل المستلم التالي: نتيجة
-      // هذا المستلم صارت دائمة في سجله، فموت العامل الآن لا يكرّره.
-      await ledger.update({
-        where: { id: entry.id },
-        data: status === 'SENT'
-          ? { status: 'SENT', sentAt: new Date(), lastError: null }
-          : status === 'SKIPPED'
-            ? { status: 'SKIPPED', lastError: null }
-            : { status: 'FAILED', lastError: (sendError || 'send failed').slice(0, 1000) },
-      }).catch((e: unknown) => {
-        // تعذّر حفظ النتيجة: يبقى الصف PROCESSING فيُقفل UNKNOWN عند
-        // استرداد المطالبة بدل أن يُعاد إرساله على عماه.
-        console.error('outbox email recipient checkpoint failed', row.id, entry.id, e)
+        where: { outboxId: row.id, status: 'PROCESSING' },
+        data: { status: 'UNKNOWN', lastError: 'CLAIM_EXPIRED_WHILE_SENDING' },
       })
+      // ضمان صفوف السجل لكل مستلم حالي (موجودة تبقى بحالتها: SENT لا
+      // يُرسل ثانية، وFAILED يُعاد ضمن هذه المطالبة، وUNKNOWN لا يُلمس).
+      await ledger.createMany({
+        data: recipients.map((r) => ({ outboxId: row.id, recipientUserId: r.id, email: r.email as string })),
+        skipDuplicates: true,
+      })
+      if (legacyDeliveredIds.size) {
+        await ledger.updateMany({
+          where: { outboxId: row.id, recipientUserId: { in: [...legacyDeliveredIds] }, status: 'PENDING' },
+          data: { status: 'SENT', sentAt: new Date(), lastError: 'LEGACY_CHECKPOINT' },
+        })
+      }
+      const due = await ledger.findMany({
+        where: { outboxId: row.id, status: { in: ['PENDING', 'FAILED'] } },
+        orderBy: { createdAt: 'asc' },
+      })
+      for (const entry of due) {
+        const picked = await ledger.updateMany({
+          where: { id: entry.id, status: { in: ['PENDING', 'FAILED'] } },
+          data: { status: 'PROCESSING', attempts: { increment: 1 } },
+        })
+        if ((picked as any)?.count !== 1) continue
+        let sendError: string | null = null
+        const status = await sendEmailDetailed({
+          to: entry.email,
+          subject: row.title,
+          event: row.kind,
+          html: emailTemplate(row.title, row.body),
+        }).catch((e: any) => { sendError = String(e?.message || e); return 'FAILED' as const })
+        // نقطة الحفظ بعد قبول المزوّد مباشرة وقبل المستلم التالي: نتيجة
+        // هذا المستلم صارت دائمة في سجله، فموت العامل الآن لا يكرّره.
+        await ledger.update({
+          where: { id: entry.id },
+          data: status === 'SENT'
+            ? { status: 'SENT', sentAt: new Date(), lastError: null }
+            : status === 'SKIPPED'
+              ? { status: 'SKIPPED', lastError: null }
+              : { status: 'FAILED', lastError: (sendError || 'send failed').slice(0, 1000) },
+        }).catch((e: unknown) => {
+          errors++
+          // تعذّر حفظ النتيجة: يبقى الصف PROCESSING فيُقفل UNKNOWN عند
+          // استرداد المطالبة بدل أن يُعاد إرساله على عماه.
+          console.error('outbox email recipient checkpoint failed', row.id, entry.id, e)
+        })
+      }
+      // الحسم من حالة السجل النهائية لا من ذاكرة الحلقة.
+      const finalRows = await ledger.findMany({ where: { outboxId: row.id } })
+      const recordedIds = new Set(finalRows.map((entry: any) => entry.recipientUserId))
+      if (recipients.some((recipient) => !recordedIds.has(recipient.id))) {
+        throw new Error('INCOMPLETE_RECIPIENT_LEDGER')
+      }
+      if (finalRows.some((entry: any) => entry.status === 'PENDING' || entry.status === 'PROCESSING')) {
+        // بقي عمل غير محسوم (صف تعذّر حفظ نتيجته): تبقى المطالبة حتى
+        // ينتهي عقدها فيُسترد ويُقفل المجهول UNKNOWN — لا حسم كاذب.
+        continue
+      }
+      const failedRow = finalRows.find((entry: any) => entry.status === 'FAILED')
+      const anyDelivered = finalRows.some((entry: any) => entry.status === 'SENT' || entry.status === 'UNKNOWN')
+      const finalStatus = failedRow ? 'FAILED' : anyDelivered ? 'SENT' : 'SKIPPED'
+      await finalizeClaim(finalStatus, failedRow ? String(failedRow.lastError || 'send failed').slice(0, 1000) : null)
+    } catch (error) {
+      console.error('outbox recipient ledger unavailable', row.id, error)
+      const checkpoint = legacyDeliveredIds.size ? '\n' + EMAIL_SENT_IDS_PREFIX + JSON.stringify([...legacyDeliveredIds]) : ''
+      await finalizeClaim('FAILED', 'RECIPIENT_LEDGER_UNAVAILABLE' + checkpoint, true)
     }
-    // الحسم من حالة السجل النهائية لا من ذاكرة الحلقة.
-    const finalRows = await ledger.findMany({ where: { outboxId: row.id } }).catch(() => [])
-    if (finalRows.some((entry: any) => entry.status === 'PENDING' || entry.status === 'PROCESSING')) {
-      // بقي عمل غير محسوم (صف تعذّر حفظ نتيجته): تبقى المطالبة حتى
-      // ينتهي عقدها فيُسترد ويُقفل المجهول UNKNOWN — لا حسم كاذب.
-      continue
-    }
-    const failedRow = finalRows.find((entry: any) => entry.status === 'FAILED')
-    const anyDelivered = finalRows.some((entry: any) => entry.status === 'SENT' || entry.status === 'UNKNOWN')
-    const finalStatus = failedRow ? 'FAILED' : anyDelivered ? 'SENT' : 'SKIPPED'
-    await finalizeClaim(finalStatus, failedRow ? String(failedRow.lastError || 'send failed').slice(0, 1000) : null)
   }
-  return { platformSent, emailsSent, emailsFailed }
+  return { platformSent, emailsSent, emailsFailed, errors }
 }

@@ -2443,9 +2443,9 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
     const adapter = discoveryAdapterFor(provider)
     if (adapter?.kind === 'static') {
       // Cloudflare Workers AI publishes no /models endpoint: the curated
-      // static list IS the discovered catalog for this provider.
+      // list supplies callable candidates without a remote discovery result.
       models = staticTextModelsForProvider(provider, s)
-      freeModelsCache.set(cacheKey, { at: now, models, capabilities: {}, discoveryOk: true, sourceCount: models.length })
+      freeModelsCache.set(cacheKey, { at: now, models, capabilities: {}, discoveryOk: true, sourceCount: 0 })
     } else {
       const allowPaid = isCustomTextAiProviderId(provider) && s.customProviders?.some((entry) => entry.id === provider && entry.allowPaid === true)
       const result = await fetchOpenAiCompatibleFreeModels(provider, baseUrl, key, allowPaid)
@@ -3148,7 +3148,7 @@ export async function textAiFreeModelsForProvider(providerValue: unknown, opts?:
     return { provider: concrete, models: [], discoveredCount: 0, staticCount: 0, message: 'المزوّد غير مفعل أو غير موجود.' }
   }
   const staticDefaults = staticTextModelsForProvider(concrete, s)
-  const discoveredRaw = await liveFreeModels(concrete, s, opts?.forceRefresh ? { forceRefresh: true } : undefined)
+  const discoveredRaw = discoveryAdapterFor(concrete)?.kind === 'static' ? [] : await liveFreeModels(concrete, s, opts?.forceRefresh ? { forceRefresh: true } : undefined)
   const nvidiaCompat = concrete === 'OPENAI_COMPAT' && isNvidiaOpenAiCompatibleBaseUrl(s.openaiCompatBaseUrl)
   const nvidiaDiscovered = nvidiaCompat && nvidiaDiscoverySucceeded(s)
   const alborihiDiscovered = concrete === 'ALBORIHI' && freeModelDiscoveryEntry(concrete, s)?.discoveryOk === true && discoveredRaw.length > 0
