@@ -208,7 +208,7 @@ describe('student dashboard visual organization', () => {
       "api<StudentDashboardSummary>('/api/my/dashboard-summary')",
       "api<{ deliverables: ServiceDeliverableRow[] }>('/api/service-deliverables')",
       "fetch('/api/my/lectures' + query, { cache: 'no-store' })",
-      "fetch('/api/my/guide-video', { cache: 'no-store' })",
+      "fetch('/api/my/guide-video?programId=' + encodeURIComponent(selectedProgramId), { cache: 'no-store' })",
     ]) required(source, apiCall)
   })
 })
