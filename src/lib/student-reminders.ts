@@ -1,7 +1,7 @@
 import { db } from '@/lib/db'
 import { audit } from '@/lib/notify'
 import { enqueueOutbox } from '@/lib/outbox'
-import { runCursorScan, type ScanOptions, type ScanProgress } from '@/lib/cron-scan'
+import { CronScanPartialFailureError, runCursorScan, type ScanOptions, type ScanProgress } from '@/lib/cron-scan'
 import { calculateFinalGrade } from '@/lib/final-grade'
 import { assignmentWindow, semesterOpenedAtFromApproval } from '@/lib/assignment-due-date'
 import {
@@ -176,7 +176,8 @@ export async function closeExpiredEnrollment(enrollment: any): Promise<{ closed:
     const change = await tx.enrollment.updateMany({
       where: { id: enrollment.id, status: { in: [...REMINDER_ENROLLMENT_STATUSES] },
         extensionDays: enrollment.extensionDays, renewedUntil: enrollment.renewedUntil ?? null },
-      data: { status: 'EXPIRED', finalScore },
+      // An incomplete recalculation must not erase a previously stored grade.
+      data: { status: 'EXPIRED', ...(finalScore != null ? { finalScore } : {}) },
     })
     if (!change.count) return false
     const program = await tx.program.findUnique({ where: { id: enrollment.programId }, select: { titleAr: true } })
@@ -219,11 +220,9 @@ export async function processDailyReminders(now = new Date(), options: ScanOptio
             if ((await closeExpiredEnrollment(enrollment)).closed) closed++
           } catch (error) {
             gradeErrors++
-            console.error('Enrollment expiry will be retried', enrollment.id, error)
-            // The failed transaction leaves the enrollment active. Every completed
-            // sweep starts again from the first active ID, so advance past this
-            // row and retry it next sweep without blocking the rest of the cohort.
-            errors++
+            // Let the scanner persist this failure before advancing. A later
+            // bounded invocation must still report the unresolved enrollment.
+            throw error
           }
           return
         }
@@ -247,7 +246,12 @@ export async function processDailyReminders(now = new Date(), options: ScanOptio
       },
     })
   } catch (error) {
-    errors++
+    if (error instanceof CronScanPartialFailureError) {
+      progress = error.progress
+      errors = progress.errors
+    } else {
+      errors = 1
+    }
     console.error('Student reminder batch will resume from its checkpoint', error)
   }
   return { checked, reminded, closed, warned, gradeErrors, errors, progress }
