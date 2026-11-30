@@ -50,7 +50,7 @@ const FILTERS: { key: string; label: string }[] = [
   { key: 'SERVICE', label: 'الخدمات المهنية' },
 ]
 
-function matchFilter(p: Program, f: string): boolean {
+export function matchFilter(p: { category: string }, f: string): boolean {
   if (f === 'ALL') return true
   if (f === 'DEGREES') return p.category === 'MASTERS' || p.category === 'DOCTORATE'
   return p.category === f
