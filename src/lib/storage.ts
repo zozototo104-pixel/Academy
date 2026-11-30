@@ -466,6 +466,7 @@ export async function deleteStoredFile(keyInput: string, confirmAbsent = false):
       return res.ok || res.status === 404
     }
   } catch {
+    if (confirmAbsent) return false
     // سقوط للمسار المحلي أدناه.
   }
   try {
