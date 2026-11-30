@@ -1,3 +1,4 @@
+import { settingStore } from '../helpers/setting-store'
 import { expect, mock, test } from 'bun:test'
 
 const notices: any[] = []
