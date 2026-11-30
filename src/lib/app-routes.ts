@@ -60,7 +60,7 @@ export function pathForView(view: View, params: Record<string, string | null | u
     case 'apply':
       return '/apply'
     case 'auth':
-      return '/login'
+      return params.tab === 'register' ? '/register' : '/login'
     case 'dashboard': {
       const id = params.programId || params.program
       const qs = new URLSearchParams()
@@ -110,6 +110,7 @@ export function pathForView(view: View, params: Record<string, string | null | u
 
 export interface AppRouteState {
   view: View
+  authTab?: 'login' | 'register'
   programsFilter?: string | null
   programDetailsId?: string | null
   activeProgramId?: string | null
@@ -129,10 +130,11 @@ export function isKnownAppPath(pathname: string): boolean {
   if (!parts.length) return true
   if (parts.some((part) => part.includes('/') || part.includes('\\') || part === '.' || part === '..')) return false
   if (parts.length === 1) {
-    return ['programs', 'apply', 'login', 'auth', 'dashboard', 'chat', 'agent', 'admin',
+    return ['programs', 'services', 'apply', 'login', 'register', 'auth', 'dashboard', 'chat', 'agent', 'admin',
       'supervisor', 'verify', 'certificates', 'directory', 'about', 'contact', 'visitor'].includes(parts[0])
   }
   if (parts.length === 2) return ['programs', 'unit', 'exam'].includes(parts[0])
+    || (parts[0] === 'verify' && parts[1] === 'certificates')
   if (parts.length === 3) return (parts[0] === 'dashboard' && parts[1] === 'program')
     || (parts[0] === 'admin' && ['students', 'agents'].includes(parts[1]))
   return false
@@ -140,6 +142,17 @@ export function isKnownAppPath(pathname: string): boolean {
 
 export function routeStateFromLocation(pathname: string, search: string): AppRouteState {
   const q = new URLSearchParams(search || '')
+  const parts = pathname.split('/').filter(Boolean).map((p) => decodeURIComponent(p))
+  const first = parts[0] || ''
+  const second = parts[1] || ''
+  const third = parts[2] || ''
+
+  // These public entry points have explicit behavior, even when an old
+  // bookmarked query string contains a different view or catalog filter.
+  if (parts.length === 1 && first === 'register') return { view: 'auth', authTab: 'register' }
+  if (parts.length === 1 && first === 'services') return { view: 'programs', programsFilter: 'SERVICE' }
+  if (parts.length === 2 && first === 'verify' && second === 'certificates') return { view: 'home' }
+
   const legacy = q.get('view')
   if (isValidAppView(legacy)) {
     return {
@@ -155,16 +168,11 @@ export function routeStateFromLocation(pathname: string, search: string): AppRou
     }
   }
 
-  const parts = pathname.split('/').filter(Boolean).map((p) => decodeURIComponent(p))
-  const first = parts[0] || ''
-  const second = parts[1] || ''
-  const third = parts[2] || ''
-
   if (!first) return { view: 'home' as View }
   if (first === 'programs' && second) return { view: 'program-detail' as View, programDetailsId: second }
   if (first === 'programs') return { view: 'programs' as View, programsFilter: q.get('filter') || null }
   if (first === 'apply') return { view: 'apply' as View }
-  if (first === 'login' || first === 'auth') return { view: 'auth' as View }
+  if (first === 'login' || first === 'auth') return { view: 'auth' as View, authTab: 'login' }
   if (first === 'dashboard' && second === 'program' && third) return { view: 'dashboard' as View, activeProgramId: third }
   if (first === 'dashboard') return { view: 'dashboard' as View }
   if (first === 'unit' && second) return { view: 'unit' as View, activeUnitId: second }
