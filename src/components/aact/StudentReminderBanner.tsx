@@ -148,7 +148,9 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
   }, [speaking])
 
   const needsReminder = (r: ReminderItem) => r.status === 'EXPIRED' || !!r.renewableSemesters?.length || r.pending.length > 0 || (r.daysLeft != null && r.daysLeft <= 10)
-  const visible = reminders.filter((r) => r.enrollmentId === enrollmentId && (r.canRenewProgram || needsReminder(r) || requests.some(q => q.enrollmentId === r.enrollmentId)))
+  const visible = reminders.filter((r) => r.enrollmentId === enrollmentId && (needsReminder(r) || requests.some(q => q.enrollmentId === r.enrollmentId)))
+  // Early extension is a routine action, not a reason to display a reminder.
+  const earlyExtension = reminders.find(r => r.enrollmentId === enrollmentId && r.status !== 'EXPIRED' && r.canRenewProgram)
   const voiceText = visible
     .map((r) => {
       if (r.status === 'EXPIRED') return ''
@@ -175,9 +177,9 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
 
   if (!loaded) return <p role="status" className="mb-3 text-xs text-slate-500">جاري التحقق من حالة الدراسة والالتماسات...</p>
   if (loadError) return <div role="alert" className="mb-4 rounded-xl border border-amber-200 p-3 text-xs text-amber-800">تعذر تحميل حالة الالتماسات. <Button type="button" size="sm" variant="outline" onClick={() => void load()}>إعادة المحاولة</Button></div>
-  if (!visible.length) return null
+  if (!visible.length && !earlyExtension) return null
 
-  const expired = visible[0].status === 'EXPIRED'
+  const expired = visible[0]?.status === 'EXPIRED'
   const urgent = !expired && visible.some(needsReminder)
 
   const submitRequest = async (enrollmentId: string, semester: number | null) => {
@@ -208,6 +210,40 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
     } finally {
       setSubmitting(false)
     }
+  }
+
+  const renderRenewalScope = (r: ReminderItem, scope: number | null, compact = false) => {
+    const key = r.enrollmentId + '-' + (scope ?? 'program')
+    const pendingRequest = requests.find(q => q.enrollmentId === r.enrollmentId && q.semester === scope && q.status === 'PENDING')
+    const label = scope === null ? (r.status === 'EXPIRED' ? 'تجديد البرنامج' : 'تمديد البرنامج') : `تجديد الفصل ${scope}`
+    return <div key={key}>{pendingRequest ? (
+    <p className="mt-2 text-xs font-black text-amber-700">طلب {label} ({pendingRequest.requestedDays} يومًا) معلق بانتظار قرار الأدمن.</p>
+  ) : formOpen === key ? (
+    <div className="mt-3 space-y-2">
+      <div className="flex flex-wrap gap-2">
+        <Input type="number" min={1} max={365} className="h-9 w-32 text-xs" placeholder="أيام التمديد" value={formDays} onChange={(e) => setFormDays(e.target.value)} />
+        <Input className="h-9 min-w-[220px] flex-1 text-xs" placeholder="سبب مقنع للتمديد..." maxLength={2000} disabled={submitting} value={formReason} onChange={(e) => setFormReason(e.target.value)} />
+      </div>
+      <div className="flex gap-2">
+        <Button type="button" size="sm" disabled={submitting} onClick={() => submitRequest(r.enrollmentId, scope)} className={`h-9 text-xs font-black ${compact ? 'bg-[#0f2b46] text-white hover:bg-[#12365c]' : 'bg-red-600 hover:bg-red-700'}`}>
+          {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'إرسال الالتماس'}
+        </Button>
+        <Button type="button" size="sm" variant="outline" disabled={submitting} onClick={() => setFormOpen(null)} className="h-9 text-xs font-black">إلغاء</Button>
+      </div>
+    </div>
+  ) : (
+    <Button type="button" size="sm" variant="outline" disabled={submitting} onClick={() => { setFormOpen(key); setFormDays(''); setFormReason('') }} className={compact ? 'h-8 border-slate-200 text-xs font-bold text-[#0f2b46] hover:bg-slate-50' : 'mt-2 h-9 border-red-300 text-xs font-black text-red-700 hover:bg-red-50'}>
+      {compact ? 'طلب تمديد البرنامج' : <><AlertTriangle className="ml-1 h-3.5 w-3.5" /> تقديم التماس {label}</>}
+    </Button>
+  )}</div>
+  }
+
+  if (!visible.length && earlyExtension) {
+    return (
+      <div className="mb-3" role="region" aria-label="طلب تمديد البرنامج">
+        {renderRenewalScope(earlyExtension, null, true)}
+      </div>
+    )
   }
 
   return (
@@ -254,31 +290,7 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
                       {q.semester === null ? 'التماس البرنامج' : `التماس الفصل ${q.semester}`} — {q.status === 'PENDING' ? 'بانتظار القرار' : q.status === 'REJECTED' ? 'مرفوض' : q.status === 'SUPERSEDED' ? 'استُبدل بتجديد البرنامج' : q.status === 'APPROVED' ? (q.validUntil ? `مقبول حتى ${new Date(q.validUntil).toLocaleString('ar-EG', { timeZone: 'Asia/Gaza' })}` : 'مقبول') : q.status}{q.adminNote ? ` — ملاحظة الإدارة: ${q.adminNote}` : ''}
                     </p>
                   ))}
-                  {scopes.map(scope => {
-                    const key = r.enrollmentId + '-' + (scope ?? 'program')
-                    const pendingRequest = requests.find(q => q.enrollmentId === r.enrollmentId && q.semester === scope && q.status === 'PENDING')
-                    const label = scope === null ? (r.status === 'EXPIRED' ? 'تجديد البرنامج' : 'تمديد البرنامج') : `تجديد الفصل ${scope}`
-                    return <div key={key}>{pendingRequest ? (
-                    <p className="mt-2 text-xs font-black text-amber-700">طلب {label} ({pendingRequest.requestedDays} يومًا) معلق بانتظار قرار الأدمن.</p>
-                  ) : formOpen === key ? (
-                    <div className="mt-3 space-y-2">
-                      <div className="flex flex-wrap gap-2">
-                        <Input type="number" min={1} max={365} className="h-9 w-32 text-xs" placeholder="أيام التمديد" value={formDays} onChange={(e) => setFormDays(e.target.value)} />
-                        <Input className="h-9 min-w-[220px] flex-1 text-xs" placeholder="سبب مقنع للتمديد..." maxLength={2000} disabled={submitting} value={formReason} onChange={(e) => setFormReason(e.target.value)} />
-                      </div>
-                      <div className="flex gap-2">
-                        <Button type="button" size="sm" disabled={submitting} onClick={() => submitRequest(r.enrollmentId, scope)} className="h-9 bg-red-600 text-xs font-black hover:bg-red-700">
-                          {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'إرسال الالتماس'}
-                        </Button>
-                        <Button type="button" size="sm" variant="outline" disabled={submitting} onClick={() => setFormOpen(null)} className="h-9 text-xs font-black">إلغاء</Button>
-                      </div>
-                    </div>
-                  ) : (
-                    <Button type="button" size="sm" variant="outline" disabled={submitting} onClick={() => { setFormOpen(key); setFormDays(''); setFormReason('') }} className="mt-2 h-9 border-red-300 text-xs font-black text-red-700 hover:bg-red-50">
-                      <AlertTriangle className="ml-1 h-3.5 w-3.5" /> تقديم التماس {label}
-                    </Button>
-                  )}</div>
-                  })}
+                  {scopes.map(scope => renderRenewalScope(r, scope))}
                 </div>
               )
             })}
