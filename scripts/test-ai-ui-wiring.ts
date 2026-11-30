@@ -367,7 +367,7 @@ async function testStudentProgramNavigationInBrowser() {
         setup(build) {
           build.onResolve({ filter: /^@\/components\/aact\/(DashboardExtras|StudentSupervisionTab|StudentAdminMessages|StudentLectures|StudentGuideVideoTab)$/ }, args => ({ path: args.path, namespace: 'unrelated-tabs' }))
           build.onLoad({ filter: /.*/, namespace: 'unrelated-tabs' }, () => ({
-            contents: 'export const PaymentsTab = () => null; export const ThesisTab = () => null; export const CertificatesTab = () => null; export const TranscriptTab = () => null; export const StudentSupervisionTab = () => null; export const StudentAdminMessages = () => null; export const StudentLectures = () => null; export const StudentGuideVideoTab = () => null;',
+            contents: 'export const PaymentsTab = () => null; export const ThesisTab = () => null; export const CertificatesTab = () => null; export const TranscriptTab = () => null; export const StudentSupervisionTab = () => null; export const StudentAdminMessages = () => null; export const StudentLectures = () => null; export const StudentGuideVideoTab = ({ introText }) => introText;',
             loader: 'js',
           }))
         },
@@ -420,6 +420,13 @@ async function testStudentProgramNavigationInBrowser() {
       const delayedAssignments = new Promise<void>(resolve => { releaseAssignments = resolve })
       let releaseProgress!: () => void
       const delayedProgress = new Promise<void>(resolve => { releaseProgress = resolve })
+      let releaseGuide!: () => void
+      const delayedGuide = new Promise<void>(resolve => { releaseGuide = resolve })
+      let holdGuide = true
+      let holdArchiveSwitch = false
+      let releaseArchiveSwitch!: () => void
+      const delayedArchiveSwitch = new Promise<void>(resolve => { releaseArchiveSwitch = resolve })
+      const renewalRequests: { id: string; enrollmentId: string; semester: null; status: string; requestedDays: number; reason: string }[] = []
       let holdHistory = true
       let holdAssignments = true
       let holdProgress = false
@@ -431,6 +438,7 @@ async function testStudentProgramNavigationInBrowser() {
         if (path === '/api/programs') return json({ programs: programs.filter(p => p.id === 'active') })
         if (path === '/api/my/enrollments') return json({ enrollments: programs.map(p => ({ id: 'enr-' + p.id, programId: p.id, status: statuses[p.id], certificateNo: p.id === 'graduated' ? 'QA-CERT' : null, program: p })) })
         if (path === '/api/progress') {
+          if (id === 'expired' && holdArchiveSwitch) { holdArchiveSwitch = false; await delayedArchiveSwitch }
           if (id === 'active' && holdProgress) { holdProgress = false; await delayedProgress }
           return json(progress(id))
         }
@@ -440,14 +448,34 @@ async function testStudentProgramNavigationInBrowser() {
         }
         if (path === '/api/study-guides') return json({ guides: [] })
         if (path === '/api/study-schedule') return json({ items: [] })
-        if (path === '/api/student/reminders') return json({ reminders: [], requests: [] })
+        if (path === '/api/student/reminders') {
+          const enrollmentId = url.searchParams.get('enrollmentId')
+          const reminders = enrollmentId === 'enr-active' ? [{
+            enrollmentId, programId: 'active', programTitle: titles.active, status: 'ACTIVE',
+            maxDays: 90, deadlineAt: new Date(Date.now() + 50 * 86400000).toISOString(),
+            daysLeft: 50, pending: [], renewableSemesters: [], canRenewProgram: true,
+          }] : []
+          return json({ reminders, requests: renewalRequests.filter(r => r.enrollmentId === enrollmentId) })
+        }
+        if (path === '/api/student/extension-requests' && route.request().method() === 'POST') {
+          const body = route.request().postDataJSON()
+          assert(body.enrollmentId === 'enr-active' && body.semester === null && body.requestedDays === 7, 'incorrect early extension scope or days')
+          const request = { id: 'renewal-1', status: 'PENDING', ...body }
+          renewalRequests.push(request)
+          return json({ ok: true, request })
+        }
         if (path === '/api/mercy') return json({ requests: [], eligible: [] })
         if (path === '/api/chat') return json({ messages: [] })
         if (path === '/api/my/academic-memory') return json({ memory: null })
         if (path === '/api/my/micro-credentials') return json({ earned: [], available: [] })
         if (path === '/api/my/dashboard-summary') return json(null)
         if (path === '/api/service-deliverables') return json({ deliverables: [] })
-        if (path === '/api/my/guide-video' || path === '/api/my/lectures') return json({}, 404)
+        if (path === '/api/my/guide-video') {
+          if (url.searchParams.get('programId') !== 'active') return json({}, 404)
+          if (holdGuide) { holdGuide = false; await delayedGuide }
+          return json({ guide: { introText: 'QA selected program guide', videoUrl: 'https://example.invalid/guide.mp4' } })
+        }
+        if (path === '/api/my/lectures') return json({}, 404)
         if (path === '/api/program-exam/appeal' || path === '/api/unit-exam/appeal') {
           if (route.request().method() === 'POST') {
             const body = route.request().postDataJSON()
@@ -469,7 +497,10 @@ async function testStudentProgramNavigationInBrowser() {
       const programButton = (id: string) => page.locator('button[aria-pressed]').filter({ hasText: titles[id] })
       const panel = page.getByRole('region', { name: 'مراجعة درجات الامتحانات' })
       const expand = () => panel.getByRole('button', { name: 'نتائج الامتحانات والاعتراضات' }).click()
+      const tabSelector = page.locator('select[aria-label="القائمة الكاملة لتبويبات بوابة الطالب"]')
+      const guideOption = tabSelector.locator('option[value="guide"]')
       try {
+        const firstGuideRequest = page.waitForRequest(r => r.url().includes('/api/my/guide-video?programId=active'))
         await page.goto(`http://127.0.0.1:${server.port}/student`)
         await expect(programButton('active')).toHaveAttribute('aria-pressed', 'true')
         await expect(programButton('graduated')).toContainText('خريج')
@@ -477,10 +508,15 @@ async function testStudentProgramNavigationInBrowser() {
         const firstHistoryRequest = page.waitForRequest(r => r.url().includes('/api/program-exam/appeal?programId=active'))
         await expand()
         await firstHistoryRequest
+        await firstGuideRequest
 
         // Switch while both old grade history and old assignments are in flight.
         await programButton('expired').click()
         await expect(programButton('expired')).toHaveAttribute('aria-pressed', 'true')
+        const staleGuideResponse = page.waitForResponse(r => r.url().includes('/api/my/guide-video?programId=active'))
+        releaseGuide()
+        await staleGuideResponse
+        await expect(guideOption).toHaveCount(0)
         await expect(page.getByText('QA assignment expired', { exact: false })).toBeVisible()
         await expand()
         await expect(panel.getByText('QA Expired Semester Grade', { exact: false })).toBeVisible()
@@ -532,12 +568,36 @@ async function testStudentProgramNavigationInBrowser() {
         await expand()
         await expect(panel.getByText('QA Active Grade', { exact: false })).toBeVisible()
         await expect(panel.getByText('QA Graduated Grade', { exact: false })).toHaveCount(0)
+        await expect(guideOption).toHaveCount(1)
+        const renewal = page.getByRole('region', { name: 'تمديد أو تجديد البرنامج' })
+        await renewal.getByRole('button', { name: 'تقديم التماس تمديد البرنامج' }).click()
+        await renewal.getByPlaceholder('أيام التمديد').fill('7')
+        await renewal.getByPlaceholder('سبب مقنع للتمديد...').fill('طلب تمديد دراسي قبل انتهاء المدة')
+        await renewal.getByRole('button', { name: 'إرسال الالتماس' }).click()
+        await expect(renewal.getByText('طلب تمديد البرنامج (7 يومًا) معلق بانتظار قرار الأدمن.')).toBeVisible()
+        assert(renewalRequests.length === 1, 'early extension must be submitted exactly once')
+
+        // Select the guide while a program change is in flight. Once the archive
+        // is committed, the hidden tab must reset to the programs workspace.
+        holdArchiveSwitch = true
+        const archiveRequest = page.waitForRequest(r => r.url().includes('/api/progress?programId=expired'))
+        await programButton('expired').click()
+        await archiveRequest
+        await page.evaluate(() => window.dispatchEvent(new CustomEvent('aact:dashboard-tab', { detail: { tab: 'guide' } })))
+        await expect(page.getByText('QA selected program guide', { exact: true })).toBeVisible()
+        releaseArchiveSwitch()
+        await expect(programButton('expired')).toHaveAttribute('aria-pressed', 'true')
+        await expect(tabSelector).toHaveValue('programs')
+        await expect(guideOption).toHaveCount(0)
+        await expect(page.getByText('QA selected program guide', { exact: true })).toHaveCount(0)
         assert(errors.length === 0, `student browser errors: ${errors.join('; ')}`)
-        console.log(`STUDENT_PROGRAM_BROWSER PASS ${viewport.width}x${viewport.height}: real DashboardView, delayed program/history requests, both appeal buttons, reviewed response, graduated protection`)
+        console.log(`STUDENT_PROGRAM_BROWSER PASS ${viewport.width}x${viewport.height}: real DashboardView, delayed program/history requests, both appeal buttons, reviewed response, graduated protection, scoped guide, early extension`)
       } finally {
         releaseHistory()
         releaseAssignments()
         releaseProgress()
+        releaseGuide()
+        releaseArchiveSwitch()
         await page.close()
       }
     }
