@@ -8,7 +8,8 @@ import { lockStudyEnrollment, studyDeadline, renewalEnd, validateRenewalScope, w
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-// POST /api/admin/enrollments/extend — تجديد إداري محدد النطاق بعد انتهاء المدة.
+// POST /api/admin/enrollments/extend — تمديد إداري مباشر قبل انتهاء البرنامج أو بعده.
+// يختار الأدمن الفترة كل مرة، بلا سقف تراكمي — قرار هاريس.
 // Existing extensionDays are historical; never redistribute them on renewal.
 export async function POST(req: NextRequest) {
   try {
