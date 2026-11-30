@@ -75,8 +75,11 @@ export async function GET(req?: NextRequest) {
   try {
     const actor = await requireSupervisor()
     if (req?.nextUrl.searchParams.get('view') === 'reopen') return await readReopenAppeals(actor)
-    const studentIds = await supervisorStudentIds(actor)
-    if (!studentIds.length) return NextResponse.json({ appeals: [] })
+    // Administration must see pending appeals even for direct enrollments
+    // without an admission application or an assigned supervisor.
+    if (actor.role !== 'ADMIN' && !(await supervisorStudentIds(actor)).length) {
+      return NextResponse.json({ appeals: [] })
+    }
     // A student can have multiple programmes with different supervisors.
     const assignedPairs = actor.role === 'ADMIN' ? [] : await db.admissionApplication.findMany({
       where: { supervisorId: actor.id, userId: { not: null }, programId: { not: null } },
@@ -84,10 +87,10 @@ export async function GET(req?: NextRequest) {
     })
     if (actor.role !== 'ADMIN' && !assignedPairs.length) return NextResponse.json({ appeals: [] })
     const unitScope = actor.role === 'ADMIN'
-      ? { userId: { in: studentIds } }
+      ? {}
       : { OR: assignedPairs.map((p) => ({ userId: p.userId!, exam: { unit: { programId: p.programId! } } })) }
     const programScope = actor.role === 'ADMIN'
-      ? { userId: { in: studentIds } }
+      ? {}
       : { OR: assignedPairs.map((p) => ({ userId: p.userId!, exam: { programId: p.programId! } })) }
     const dbAny = db as any
     const [unitAppeals, programAppeals] = await Promise.all([
