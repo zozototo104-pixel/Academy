@@ -456,7 +456,7 @@ export async function POST(req: NextRequest) {
             const fee = existingFee || await tx.payment.create({ data: {
               admissionId: duplicateOpen.id,
               userId: duplicateOpen.userId || owner?.id || null,
-              invoiceNo: await nextInvoiceNo(),
+              invoiceNo: await nextInvoiceNo(tx),
               purpose: 'APPLICATION_FEE',
               description: `رسوم التقديم وحجز المقعد (غير مستردة) — ${duplicateOpen.program}`,
               amount: appFee,
@@ -518,7 +518,7 @@ export async function POST(req: NextRequest) {
       const feeInvoice = stagedUpload || isServiceRequest ? null : await tx.payment.create({ data: {
         admissionId: app.id,
         userId: owner?.id || null,
-        invoiceNo: await nextInvoiceNo(),
+        invoiceNo: await nextInvoiceNo(tx),
         purpose: 'APPLICATION_FEE',
         description: `رسوم التقديم وحجز المقعد (غير مستردة) — ${selectedTitle}`,
         amount: appFee,
