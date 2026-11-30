@@ -88,7 +88,8 @@ test('scoped renewal HTTP journey: submit, list, approve, reject, reopen and exp
   })
   const a = enroll('a', 60), b = enroll('b', 60), c = enroll('c', 60), e = enroll('e', 60)
   const d = { ...enroll('d', 100, 'COMPLETED'), certificateNo: 'ISSUED-1' }
-  const rows = [a, b, c, d, e]
+  const early = enroll('early', 20)
+  const rows = [a, b, c, d, e, early]
   const requests: any[] = []
   const notices: string[] = []
   const matches = (r: any, w: any) =>
@@ -143,6 +144,7 @@ test('scoped renewal HTTP journey: submit, list, approve, reject, reopen and exp
   const adminRoute = await import('../../src/app/api/admin/extension-requests/route')
   const directRoute = await import('../../src/app/api/admin/enrollments/extend/route')
   const { submissionWindowCheck, studyDeadline } = await import('../../src/lib/semester-lifecycle')
+  const { addDays } = await import('../../src/lib/program-duration')
   const originalEnd = studyDeadline(a as any)
   if (!originalEnd) throw new Error('Duration fixture must have a program deadline')
   const post = (body: object) => new NextRequest('http://localhost/api/renewal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
@@ -225,5 +227,29 @@ test('scoped renewal HTTP journey: submit, list, approve, reject, reopen and exp
   expect(requests.find(r => r.id === directStaleId).status).toBe('SUPERSEDED')
   expect(e.status).toBe('ACTIVE')
   expect((await check(e)).ok).toBe(true)
+  expect((await (await list()).json()).requests.map((r: any) => r.id)).toEqual([otherId])
+
+  // The student may request a whole-program extension before expiry.
+  // Both admin approval and repeated direct extensions add to the existing
+  // end date, never replace remaining days with a shorter interval from today.
+  const earlyEnd = studyDeadline(early as any)
+  if (!earlyEnd) throw new Error('Expected a timed early renewal fixture')
+  actor = student
+  const earlyRequest = await submit(early.id, null)
+  expect(earlyRequest.status).toBe(200)
+  const earlyId = (await earlyRequest.json()).request.id
+  expect(early.renewedUntil).toBeNull()
+  actor = admin
+  const earlyApproval = await decide(earlyId, 'APPROVE', 7)
+  expect(earlyApproval.status).toBe(200)
+  const extendedEnd = addDays(earlyEnd, 7)
+  expect(new Date((await earlyApproval.json()).validUntil)).toEqual(extendedEnd)
+  expect(early.renewedUntil).toEqual(extendedEnd)
+  expect((await directRoute.POST(post({ enrollmentId: early.id, semester: null, days: 3 }))).status).toBe(200)
+  expect(early.renewedUntil).toEqual(addDays(extendedEnd, 3))
+  expect(early.status).toBe('ACTIVE')
+  expect(early.finalScore).toBe(73)
+  expect(early.extensionDays).toBe(0)
+  expect((await check(early, addDays(extendedEnd, 3))).ok).toBe(false)
   expect((await (await list()).json()).requests.map((r: any) => r.id)).toEqual([otherId])
 })
