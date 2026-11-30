@@ -308,3 +308,24 @@ test('a recipient ledger outage retries the same event and delivers each pending
   expect(sentTo.sort()).toEqual(ADMINS.map(admin => admin.email).sort())
   expect(outboxRows[0].emailStatus).toBe('SENT')
 })
+
+test('an expired final lease reconciles recipient states without another SMTP attempt', async () => {
+  const { client, outboxRows, recipientRows } = fakeWorld()
+  await enqueueAdminsEvent(client, 'last-lease')
+  const row = outboxRows[0]
+  Object.assign(row, { status: 'SENT', emailStatus: 'SENDING', emailAttempts: 5,
+    emailClaimId: 'dead', emailClaimLeaseUntil: new Date(0) })
+  await client.notificationOutboxRecipient.createMany({ data: ADMINS.map(a => ({
+    outboxId: row.id, recipientUserId: a.id, email: a.email,
+  })), skipDuplicates: true })
+  recipientRows[0].status = 'SENT'
+  recipientRows[1].status = 'PROCESSING'
+  sentTo.length = 0
+  await dispatchOutboxBatch(client)
+  await dispatchOutboxBatch(client)
+  expect(recipientRows.map(r => r.status)).toEqual(['SENT', 'UNKNOWN', 'PENDING'])
+  expect(row.emailStatus).toBe('FAILED')
+  expect(row.lastError).toBe('FINAL_ATTEMPT_REQUIRES_REVIEW')
+  expect(row.emailAttempts).toBe(5)
+  expect(sentTo).toEqual([])
+})
