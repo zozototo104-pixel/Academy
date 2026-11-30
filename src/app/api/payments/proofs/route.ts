@@ -147,6 +147,10 @@ export async function POST(req: NextRequest) {
         },
     })
 
+    if (proof.storageKey === stored.key) {
+      await db.setting.deleteMany({ where: { key: PROOF_INTENT_PREFIX + stored.key } })
+        .catch((error) => console.error('Proof upload marker retained for reconciliation', error))
+    }
     if (duplicate) return NextResponse.json({ ok: true, proof: proofPayload(proof), duplicate: true })
 
     const admins = await db.user.findMany({ where: { role: 'ADMIN', status: 'ACTIVE' }, select: { id: true }, take: 20 }).catch(() => [])
