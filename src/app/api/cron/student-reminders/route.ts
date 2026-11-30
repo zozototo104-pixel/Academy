@@ -32,11 +32,13 @@ export async function GET(request: NextRequest) {
     })
     const followUp = request.nextUrl.searchParams.get('kind') === 'reminders' ? null
       : await runCronStage(db, 'student-reminders:follow-up', () => processInactivityFollowUps())
-    const ok = reminders.ok && (followUp?.ok ?? true)
+    const errors = reminders.errors + (followUp?.errors ?? 0)
+    const busy = reminders.busy || (followUp?.busy ?? false)
+    const ok = errors === 0 && !busy
     return NextResponse.json(redactDeep({
-      ok, status: ok ? 'OK' : 'PARTIAL_FAILURE', ...stats,
+      ...stats, ok, status: errors ? 'PARTIAL_FAILURE' : busy ? 'BUSY' : 'OK', errors, busy,
       followUp: followUp?.result ?? null, stages: { reminders, followUp },
-    }), { status: ok ? 200 : 503 })
+    }), { status: errors ? 503 : busy ? 202 : 200 })
   } catch (e) {
     console.error('student reminders cron error', e)
     return NextResponse.json(redactDeep({ error: 'تعذر تنفيذ التذكيرات اليومية' }), { status: 500 })
