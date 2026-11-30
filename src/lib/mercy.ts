@@ -4,6 +4,7 @@ import { storedSemesterApproval } from './semester-approval'
 import { semesterExamsSat } from './progression'
 import { calculateSemesterAverages } from './semester-grade'
 import { enqueueOutbox } from './outbox'
+import { runCursorScan, type ScanOptions } from './cron-scan'
 
 // مسار الاسترحام والنشاط العلاجي (المرحلة 4، مبدأ 6) — بعد إغلاق فصل
 // بنتيجة «راسب» معتمدة فقط. نشاط عملي حقيقي واحد لكل فصل: يُسند بوزن
@@ -216,35 +217,36 @@ export async function gradeMercyActivity(
 }
 
 // انقضاء مهلة التسليم دون تسليم: الطلب ينقضي والرسوب الأصلي يبقى.
-export async function lapseOverdueMercy(client: AnyClient, now = new Date()): Promise<number> {
+export async function lapseOverdueMercy(client: AnyClient, now = new Date(), options: ScanOptions = {}): Promise<number> {
   const store = (client as AnyClient)?.mercyRequest
   if (!store?.findMany) throw new Error('MERCY_SCAN_UNAVAILABLE')
-  const overdue = await store.findMany({
-    where: { status: 'ACTIVITY_ASSIGNED', dueAt: { lt: now } },
-    select: { id: true, userId: true, semester: true },
-    take: 100,
-  })
   let count = 0
-  for (const mercy of overdue as any[]) {
-    const changed = await client.$transaction(async (tx: AnyClient) => {
-    const marked = await tx.mercyRequest.updateMany({
-      where: { id: mercy.id, status: 'ACTIVITY_ASSIGNED' },
-      data: { status: 'LAPSED' },
-    })
-    if (marked?.count === 1) {
-      const notice = await enqueueOutbox(tx, {
-        key: `mercy-lapsed:${mercy.id}`,
-        kind: 'MERCY_LAPSED',
-        recipientUserId: mercy.userId,
-        title: 'انقضت مهلة النشاط العلاجي',
-        body: `انتهت مهلة تسليم النشاط العلاجي (الفصل ${mercy.semester}) دون تسليم؛ تبقى نتيجة الفصل كما اعتُمدت.`,
+  await runCursorScan<any>(client, {
+    key: 'mercy-lapse', batchSize: 100, limit: 1_000, budgetMs: 8_000, ...options,
+    load: (after, take) => store.findMany({
+      where: { status: 'ACTIVITY_ASSIGNED', dueAt: { lt: now }, ...(after ? { id: { gt: after } } : {}) },
+      select: { id: true, userId: true, semester: true },
+      orderBy: { id: 'asc' }, take,
+    }),
+    process: async (mercy) => {
+      const changed = await client.$transaction(async (tx: AnyClient) => {
+        const marked = await tx.mercyRequest.updateMany({
+          where: { id: mercy.id, status: 'ACTIVITY_ASSIGNED', dueAt: { lt: now } },
+          data: { status: 'LAPSED' },
+        })
+        if (marked?.count !== 1) return false
+        const notice = await enqueueOutbox(tx, {
+          key: `mercy-lapsed:${mercy.id}`,
+          kind: 'MERCY_LAPSED',
+          recipientUserId: mercy.userId,
+          title: 'انقضت مهلة النشاط العلاجي',
+          body: `انتهت مهلة تسليم النشاط العلاجي (الفصل ${mercy.semester}) دون تسليم؛ تبقى نتيجة الفصل كما اعتُمدت.`,
+        })
+        if (!notice) throw new Error('MERCY_NOTICE_NOT_SAVED')
+        return true
       })
-      if (!notice) throw new Error('MERCY_NOTICE_NOT_SAVED')
-      return true
-    }
-    return false
-    })
-    if (changed) count++
-  }
+      if (changed) count++
+    },
+  })
   return count
 }
