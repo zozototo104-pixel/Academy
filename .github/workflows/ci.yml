@@ -29,7 +29,7 @@ jobs:
           bun-version: "1.4.5"
       - run: bun install --frozen-lockfile
       - run: bunx prisma generate
-      - name: Test audit regressions in isolated processes
+      - name: Test audit, lifecycle continuation, and cron health regressions in isolated processes
         run: bun run test:audit-regressions
       - name: Verify production safety guards
         run: bun run test:prod-safety
@@ -80,7 +80,7 @@ jobs:
         run: bunx prisma migrate deploy
       - name: Test admission and invoice atomicity
         run: bun test tests/admissions/admission-fee-atomicity.pg.test.ts
-      - name: Test outbox transactions, leases, and upload recovery
+      - name: Test outbox transactions, scan and stage leases, and upload recovery
         run: bun test tests/notifications/outbox-transaction.pg.test.ts
       - name: Test encrypted backup volume
         run: bun test tests/backup/backup-volume.pg.test.ts
