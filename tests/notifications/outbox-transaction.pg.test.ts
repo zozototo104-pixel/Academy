@@ -3,7 +3,8 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { afterAll, expect, mock, test } from 'bun:test'
 import { PrismaClient } from '@prisma/client'
-import { runCursorScan } from '../../src/lib/cron-scan'
+import { CronScanBusyError, runCursorScan } from '../../src/lib/cron-scan'
+import { runCronStage } from '../../src/lib/cron-stage'
 
 const url = process.env.ACADEMY_AUDIT_TEST_DB
 if (url) {
@@ -19,7 +20,10 @@ const event = { key: 'audit-pg:duplicate', kind: 'GENERAL', title: 'اختبار
 afterAll(async () => {
   if (url) {
     await db.notificationOutbox.deleteMany({ where: { idempotencyKey: { startsWith: 'audit-pg:' } } })
-    await db.setting.deleteMany({ where: { key: { in: ['AUDIT_PG_AFTER_ENQUEUE', 'CRON_SCAN:audit-pg'] } } })
+    await db.setting.deleteMany({ where: { key: { in: [
+      'AUDIT_PG_AFTER_ENQUEUE', 'CRON_SCAN:audit-pg', 'CRON_STATUS:audit-pg:stage-overlap',
+      'CRON_STATUS:audit-pg:late-success', 'CRON_STATUS:audit-pg:late-failure',
+    ] } } })
   }
   await db.$disconnect()
 })
@@ -60,13 +64,83 @@ pgTest('database leases serialize two simultaneous scans and persist their next 
   }
   const first = runCursorScan(db, input)
   await started
-  const concurrent = await runCursorScan(db, input)
+  const concurrent = await runCursorScan(db, input).catch((error) => error)
   release()
   await first
-  expect(concurrent.busy).toBe(true)
+  expect(concurrent).toBeInstanceOf(CronScanBusyError)
+  expect(concurrent.progress.busy).toBe(true)
   await runCursorScan(db, input)
   expect(processed).toEqual(['1', '2', '3'])
 })
+
+function deferred() {
+  let release!: () => void
+  const promise = new Promise<void>((resolve) => { release = resolve })
+  return { promise, release }
+}
+
+pgTest('a busy PostgreSQL stage cannot publish health while its owner fails', async () => {
+  const name = 'audit-pg:stage-overlap'
+  const key = `CRON_STATUS:${name}`
+  const lastSuccessAt = '2026-01-01T00:00:00.000Z'
+  const initial = JSON.stringify({ ok: true, errors: 0, lastSuccessAt, lastRunAt: lastSuccessAt })
+  await db.setting.upsert({ where: { key }, create: { key, value: initial }, update: { value: initial } })
+  const started = deferred()
+  const held = deferred()
+  const owner = runCronStage(db, name, async () => {
+    started.release()
+    await held.promise
+    throw new Error('synthetic stage failure')
+  })
+  try {
+    await started.promise
+    const before = (await db.setting.findUniqueOrThrow({ where: { key } })).value
+    let duplicateWork = false
+    const busy = await runCronStage(db, name, async () => { duplicateWork = true; return 0 })
+    expect(busy).toMatchObject({ ok: false, busy: true, errors: 0, lastSuccessAt })
+    expect(duplicateWork).toBe(false)
+    expect((await db.setting.findUniqueOrThrow({ where: { key } })).value).toBe(before)
+  } finally {
+    held.release()
+    await owner
+  }
+  expect(JSON.parse((await db.setting.findUniqueOrThrow({ where: { key } })).value))
+    .toMatchObject({ ok: false, errors: 1, lastSuccessAt, lease: null, leaseUntil: 0 })
+})
+
+for (const oldFails of [false, true]) {
+  pgTest(`PostgreSQL fences late ${oldFails ? 'failure' : 'success'} after stage lease takeover`, async () => {
+    const name = `audit-pg:${oldFails ? 'late-failure' : 'late-success'}`
+    const key = `CRON_STATUS:${name}`
+    await db.setting.deleteMany({ where: { key } })
+    const started = deferred()
+    const held = deferred()
+    const old = runCronStage(db, name, async () => {
+      started.release()
+      await held.promise
+      if (oldFails) throw new Error('old owner failed')
+      return 'old success'
+    })
+    let newestRaw = ''
+    try {
+      await started.promise
+      const state = JSON.parse((await db.setting.findUniqueOrThrow({ where: { key } })).value)
+      // Only this synthetic fixture lease is expired; no real clock or rows change.
+      await db.setting.update({ where: { key }, data: { value: JSON.stringify({ ...state, leaseUntil: 0 }) } })
+      const successor = await runCronStage(db, name, async () => {
+        if (!oldFails) throw new Error('new owner failed')
+        return 'new success'
+      })
+      expect(successor.ok).toBe(oldFails)
+      newestRaw = (await db.setting.findUniqueOrThrow({ where: { key } })).value
+    } finally {
+      held.release()
+      await old
+    }
+    expect((await old).busy).toBe(true)
+    expect((await db.setting.findUniqueOrThrow({ where: { key } })).value).toBe(newestRaw)
+  })
+}
 
 pgTest('a committed intent survives an interrupted local upload and reclaims its private file', async () => {
   const parsed = new URL(url!)
