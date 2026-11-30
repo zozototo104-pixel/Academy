@@ -107,9 +107,8 @@ export async function GET(req: NextRequest) {
     if (!attemptId && programId) {
       const ctx = await windowContextFor(db, user.id, programId)
       if (!ctx) return NextResponse.json({ error: 'التسجيل الدراسي غير موجود', code: 'ENROLLMENT_NOT_FOUND' }, { status: 404 })
-      const { studentHasHumanSupervisor } = await import('@/lib/supervisor-scope')
       const certified = ctx.enrollment.status === 'CERTIFIED' || (ctx.enrollment.status === 'COMPLETED' && Boolean(ctx.enrollment.certificateNo))
-      const [units, semesters, closed, approvals, humanSupervisor] = await Promise.all([
+      const [units, semesters, closed, approvals] = await Promise.all([
         db.examAttempt.findMany({
           where: { userId: user.id, status: 'GRADED', exam: { unit: { programId } } },
           select: { id: true, score: true, submittedAt: true, appealStatus: true, appealResponse: true, exam: { select: { title: true, unit: { select: { semester: true, title: true } } } } },
@@ -122,7 +121,6 @@ export async function GET(req: NextRequest) {
         }),
         db.enrollmentSemesterState.findMany({ where: { enrollmentId: ctx.enrollment.id, status: 'CLOSED' }, select: { semester: true } }),
         db.semesterResultApproval.findMany({ where: { enrollmentId: ctx.enrollment.id }, select: { semester: true } }),
-        studentHasHumanSupervisor(user.id, programId),
       ])
       const sealed = new Set([...closed, ...approvals].map(row => row.semester))
       const rows = [
@@ -130,8 +128,8 @@ export async function GET(req: NextRequest) {
         ...semesters.map(a => ({ id: a.id, kind: 'SEMESTER' as const, title: a.exam.title, unitTitle: null, semester: a.exam.semester, score: a.finalScore ?? a.score, submittedAt: a.submittedAt, status: a.appealStatus ?? 'NONE', response: a.appealResponse })),
       ].map(row => ({
         ...row,
-        canAppeal: !certified && !sealed.has(row.semester) && row.status === 'NONE' && (row.kind === 'SEMESTER' || humanSupervisor),
-        unavailableReason: certified ? 'أُصدرت شهادة البرنامج؛ تُراجع الإدارة للحالات الاستثنائية.' : sealed.has(row.semester) ? 'أُغلق الفصل واعتُمدت نتيجته.' : row.kind === 'UNIT' && !humanSupervisor ? 'تتوفر مراجعة امتحان الوحدة عند وجود مشرف بشري معيّن.' : null,
+        canAppeal: !certified && !sealed.has(row.semester) && row.status === 'NONE',
+        unavailableReason: certified ? 'أُصدرت شهادة البرنامج؛ تُراجع الإدارة للحالات الاستثنائية.' : sealed.has(row.semester) ? 'أُغلق الفصل واعتُمدت نتيجته.' : null,
       }))
       return NextResponse.json({ attempts: rows }, { headers: { 'Cache-Control': 'no-store' } })
     }
