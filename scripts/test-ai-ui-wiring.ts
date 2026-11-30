@@ -430,6 +430,7 @@ async function testStudentProgramNavigationInBrowser() {
       let holdHistory = true
       let holdAssignments = true
       let holdProgress = false
+      let remainingStudyDays = 50
       await page.route('**/api/**', async route => {
         const url = new URL(route.request().url())
         const path = url.pathname
@@ -452,8 +453,8 @@ async function testStudentProgramNavigationInBrowser() {
           const enrollmentId = url.searchParams.get('enrollmentId')
           const reminders = enrollmentId === 'enr-active' ? [{
             enrollmentId, programId: 'active', programTitle: titles.active, status: 'ACTIVE',
-            maxDays: 90, deadlineAt: new Date(Date.now() + 50 * 86400000).toISOString(),
-            daysLeft: 50, pending: [], renewableSemesters: [], canRenewProgram: true,
+            maxDays: 90, deadlineAt: new Date(Date.now() + remainingStudyDays * 86400000).toISOString(),
+            daysLeft: remainingStudyDays, pending: [], renewableSemesters: [], canRenewProgram: true,
           }] : []
           return json({ reminders, requests: renewalRequests.filter(r => r.enrollmentId === enrollmentId) })
         }
@@ -569,13 +570,32 @@ async function testStudentProgramNavigationInBrowser() {
         await expect(panel.getByText('QA Active Grade', { exact: false })).toBeVisible()
         await expect(panel.getByText('QA Graduated Grade', { exact: false })).toHaveCount(0)
         await expect(guideOption).toHaveCount(1)
+        const earlyExtension = page.getByRole('region', { name: 'طلب تمديد البرنامج' })
         const renewal = page.getByRole('region', { name: 'تمديد أو تجديد البرنامج' })
-        await renewal.getByRole('button', { name: 'تقديم التماس تمديد البرنامج' }).click()
-        await renewal.getByPlaceholder('أيام التمديد').fill('7')
-        await renewal.getByPlaceholder('سبب مقنع للتمديد...').fill('طلب تمديد دراسي قبل انتهاء المدة')
-        await renewal.getByRole('button', { name: 'إرسال الالتماس' }).click()
+        const urgentReminder = page.getByRole('alert', { name: 'تذكير دراسي' })
+        await expect(earlyExtension.getByRole('button', { name: 'طلب تمديد البرنامج', exact: true })).toBeVisible()
+        await expect(renewal).toHaveCount(0)
+        await expect(urgentReminder).toHaveCount(0)
+        await earlyExtension.getByRole('button', { name: 'طلب تمديد البرنامج', exact: true }).click()
+        await expect(earlyExtension.getByPlaceholder('أيام التمديد')).toBeVisible()
+        await earlyExtension.getByRole('button', { name: 'إلغاء' }).click()
+        await expect(earlyExtension.getByPlaceholder('أيام التمديد')).toHaveCount(0)
+        await earlyExtension.getByRole('button', { name: 'طلب تمديد البرنامج', exact: true }).click()
+        await earlyExtension.getByPlaceholder('أيام التمديد').fill('7')
+        await earlyExtension.getByPlaceholder('سبب مقنع للتمديد...').fill('طلب تمديد دراسي قبل انتهاء المدة')
+        await earlyExtension.getByRole('button', { name: 'إرسال الالتماس' }).click()
         await expect(renewal.getByText('طلب تمديد البرنامج (7 يومًا) معلق بانتظار قرار الأدمن.')).toBeVisible()
+        await expect(earlyExtension).toHaveCount(0)
         assert(renewalRequests.length === 1, 'early extension must be submitted exactly once')
+        // Restore the genuine urgent banner when the actual deadline approaches.
+        // Skip autoplay in this test; keep the existing manual voice button.
+        await page.evaluate(() => sessionStorage.setItem('reminder-voice-played', new Date().toISOString().slice(0, 10)))
+        remainingStudyDays = 5
+        await renewal.getByRole('button', { name: 'تحديث حالة البرنامج والالتماسات' }).click()
+        await expect(urgentReminder.getByText('تنبيه: باقي 5 أيام', { exact: false })).toBeVisible()
+        await expect(urgentReminder.getByRole('button', { name: 'استمع للتذكير' })).toBeVisible()
+        await expect(urgentReminder.getByText('طلب تمديد البرنامج (7 يومًا) معلق بانتظار قرار الأدمن.')).toBeVisible()
+        await expect(earlyExtension).toHaveCount(0)
 
         // Select the guide while a program change is in flight. Once the archive
         // is committed, the hidden tab must reset to the programs workspace.
@@ -591,7 +611,7 @@ async function testStudentProgramNavigationInBrowser() {
         await expect(guideOption).toHaveCount(0)
         await expect(page.getByText('QA selected program guide', { exact: true })).toHaveCount(0)
         assert(errors.length === 0, `student browser errors: ${errors.join('; ')}`)
-        console.log(`STUDENT_PROGRAM_BROWSER PASS ${viewport.width}x${viewport.height}: real DashboardView, delayed program/history requests, both appeal buttons, reviewed response, graduated protection, scoped guide, early extension`)
+        console.log(`STUDENT_PROGRAM_BROWSER PASS ${viewport.width}x${viewport.height}: real DashboardView, delayed program/history requests, both appeal buttons, reviewed response, graduated protection, scoped guide, compact early extension, urgent reminder`)
       } finally {
         releaseHistory()
         releaseAssignments()
