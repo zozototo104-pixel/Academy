@@ -186,11 +186,17 @@ describe('invite tokens', () => {
     expect(a).toMatch(/^[0-9a-f]{64}$/)
     expect(a).not.toBe(b)
   })
-  test('expiry is 7 days from now', () => {
+  test('expiry is exactly 7 days from the supplied time and defaults to the current time', () => {
+    const validityMs = 7 * 24 * 60 * 60 * 1000
+    const fixedNow = new Date('2026-11-30T08:00:00.000Z')
+    expect(lib.comprehensiveExamInviteExpiresAt(fixedNow).getTime()).toBe(fixedNow.getTime() + validityMs)
+
+    // The default clock reading occurs between these two observations.
     const before = Date.now()
     const exp = lib.comprehensiveExamInviteExpiresAt()
-    expect(exp.getTime() - before).toBeGreaterThan(7 * 24 * 60 * 60 * 1000 - 5000)
-    expect(exp.getTime() - before).toBeLessThanOrEqual(7 * 24 * 60 * 60 * 1000)
+    const after = Date.now()
+    expect(exp.getTime()).toBeGreaterThanOrEqual(before + validityMs)
+    expect(exp.getTime()).toBeLessThanOrEqual(after + validityMs)
   })
   test('constant-time comparison: equal, different, different length', () => {
     expect(lib.tokensEqual('abc123', 'abc123')).toBe(true)
