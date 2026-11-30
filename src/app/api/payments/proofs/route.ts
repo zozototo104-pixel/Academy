@@ -119,6 +119,9 @@ export async function POST(req: NextRequest) {
       fileName: file.name || `${payment.invoiceNo}-payment-proof`,
       mimeType: signature.mimeType,
       namespace: `payment-proofs/${payment.id}`,
+      beforeWrite: async (storageKey) => {
+        await db.setting.create({ data: { key: PROOF_INTENT_PREFIX + storageKey, value: '' } })
+      },
     })
 
     const { proof, duplicate } = await writePaymentProof(db, {
