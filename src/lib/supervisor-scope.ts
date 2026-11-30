@@ -72,7 +72,7 @@ export async function isAssignedStudent(actor: SupervisorActor, studentUserId: s
 // المشرف البشري المعيّن لطالب معيّن (أحدث طلب التحاق له مشرف) — أو null.
 export async function assignedSupervisorForStudent(studentUserId: string, programId?: string): Promise<{ supervisorId: string; supervisionMode: string | null } | null> {
   const app = await db.admissionApplication.findFirst({
-    where: { userId: studentUserId, ...(programId !== undefined ? { programId } : { supervisorId: { not: null } }) },
+    where: { userId: studentUserId, supervisorId: { not: null }, ...(programId !== undefined ? { programId } : {}) },
     orderBy: [{ supervisorAt: 'desc' }, { createdAt: 'desc' }],
     select: { supervisorId: true, supervisionMode: true },
   })
@@ -80,8 +80,7 @@ export async function assignedSupervisorForStudent(studentUserId: string, progra
   return { supervisorId: app.supervisorId, supervisionMode: app.supervisionMode ?? null }
 }
 
-// التماس مراجعة التصحيح متاح فقط لمن له مشرف بشري فعلي (مستخدم دوره
-// SUPERVISOR أو ADMIN معيّن عليه) — الذكاء لا يراجع تصحيح نفسه.
+// المشرف البشري المختص إن وُجد (SUPERVISOR أو ADMIN) — للإشعار والمراجعة، لا شرطًا لتقديم الالتماس.
 export async function assignedHumanSupervisorForStudent(studentUserId: string, programId?: string) {
   const assigned = await assignedSupervisorForStudent(studentUserId, programId)
   if (!assigned) return null
