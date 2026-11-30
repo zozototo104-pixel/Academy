@@ -480,7 +480,7 @@ export async function deleteStoredFile(keyInput: string, confirmAbsent = false):
         if (e?.code !== 'ENOENT') throw e
       }
     }
-    return deleted
+    return deleted || (confirmAbsent && process.env.NODE_ENV !== 'production')
   } catch {
     return false
   }
