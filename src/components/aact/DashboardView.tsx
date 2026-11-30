@@ -48,41 +48,45 @@ export function StudentGradeAppeals({ programId }: { programId: string }) {
   const [selected, setSelected] = useState<string | null>(null)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
-  const generation = useRef(0)
+  const generation = useRef({ sequence: 0 })
   const { toast } = useToast()
   const load = useCallback(async () => {
-    const seq = ++generation.current
+    const seq = ++generation.current.sequence
     setLoading(true)
     setError(null)
     try {
       const data = await api<{ attempts: GradeAppealAttempt[] }>(`/api/program-exam/appeal?programId=${encodeURIComponent(programId)}`)
-      if (seq === generation.current) setRows(data.attempts)
+      if (seq === generation.current.sequence) setRows(data.attempts)
     } catch (e: any) {
-      if (seq === generation.current) setError(e.message || 'تعذر تحميل نتائج الامتحانات')
+      if (seq === generation.current.sequence) setError(e.message || 'تعذر تحميل نتائج الامتحانات')
     } finally {
-      if (seq === generation.current) setLoading(false)
+      if (seq === generation.current.sequence) setLoading(false)
     }
   }, [programId])
   useEffect(() => {
-    if (expanded) void load()
-    return () => { generation.current++ }
+    const tracker = generation.current
+    const timer = expanded ? setTimeout(() => { void load() }, 0) : undefined
+    return () => {
+      if (timer !== undefined) clearTimeout(timer)
+      ++tracker.sequence
+    }
   }, [expanded, load])
   const submit = async (row: GradeAppealAttempt) => {
     if (busy || !row.canAppeal || reason.trim().length < 10) return
-    const seq = generation.current
+    const seq = generation.current.sequence
     setBusy(true)
     try {
       await api(row.kind === 'UNIT' ? '/api/unit-exam/appeal' : '/api/program-exam/appeal', {
         method: 'POST', body: JSON.stringify({ attemptId: row.id, reason: reason.trim() }),
       })
-      if (seq !== generation.current) return
+      if (seq !== generation.current.sequence) return
       setRows(prev => prev.map(item => item.id === row.id && item.kind === row.kind ? { ...item, status: 'PENDING', canAppeal: false } : item))
       setSelected(null)
       setReason('')
       toast({ title: 'تم إرسال طلب مراجعة الدرجة' })
       await load()
     } catch (e: any) {
-      if (seq === generation.current) {
+      if (seq === generation.current.sequence) {
         toast({ title: 'تعذر إرسال الاعتراض', description: e.message, variant: 'destructive' })
         await load()
       }
