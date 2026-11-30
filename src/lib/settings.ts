@@ -226,10 +226,11 @@ function isUniqueConstraintError(error: any) {
   return error?.code === 'P2002'
 }
 
-export async function nextInvoiceNo(): Promise<string> {
+export async function nextInvoiceNo(client: Pick<typeof db, 'payment'> = db): Promise<string> {
   const year = new Date().getFullYear()
   const prefix = `AACT-INV-${year}-`
-  const rows = await db.payment.findMany({
+  // Reuse the caller's transaction connection while allocating its invoice.
+  const rows = await client.payment.findMany({
     where: { invoiceNo: { startsWith: prefix } },
     select: { invoiceNo: true },
   })
@@ -239,7 +240,7 @@ export async function nextInvoiceNo(): Promise<string> {
   // نفحص الوجود فعلياً حتى لا نصطدم بقيد invoiceNo الفريد في قاعدة البيانات.
   for (let attempt = 0; attempt < 1000; attempt++) {
     const candidate = `${prefix}${pad(next + attempt)}`
-    const exists = await db.payment.findUnique({ where: { invoiceNo: candidate }, select: { id: true } })
+    const exists = await client.payment.findUnique({ where: { invoiceNo: candidate }, select: { id: true } })
     if (!exists) return candidate
   }
 
