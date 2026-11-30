@@ -122,7 +122,7 @@ export async function GET(req: NextRequest) {
         }),
         db.enrollmentSemesterState.findMany({ where: { enrollmentId: ctx.enrollment.id, status: 'CLOSED' }, select: { semester: true } }),
         db.semesterResultApproval.findMany({ where: { enrollmentId: ctx.enrollment.id }, select: { semester: true } }),
-        studentHasHumanSupervisor(user.id),
+        studentHasHumanSupervisor(user.id, programId),
       ])
       const sealed = new Set([...closed, ...approvals].map(row => row.semester))
       const rows = [
