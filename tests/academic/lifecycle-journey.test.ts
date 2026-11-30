@@ -399,11 +399,11 @@ describe('deadline warnings scan', () => {
     expect(world.outboxRows).toHaveLength(201)
   })
 
-  test('a failed warning write remains retryable at the same checkpoint', async () => {
+  test('a failed warning write is quarantined and retried on the next full sweep', async () => {
     const { client, world } = fakeScanWorld(1)
     const create = client.notificationOutbox.create
     client.notificationOutbox.create = async () => { throw new Error('write unavailable') }
-    await expect(scanDeadlineWarnings(client)).rejects.toThrow('write unavailable')
+    await expect(scanDeadlineWarnings(client)).rejects.toThrow('CRON_SCAN_PARTIAL_FAILURE')
     client.notificationOutbox.create = create
     expect((await scanDeadlineWarnings(client)).warned).toBe(1)
     expect(world.outboxRows).toHaveLength(1)
