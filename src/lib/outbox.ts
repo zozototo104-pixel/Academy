@@ -236,6 +236,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
       await finalizeClaim('SKIPPED', null)
       continue
     }
+    let sendingStarted = false
     try {
       // تبنّي أيتام المطالبة الميتة: من كان PROCESSING حين مات عاملها
       // نتيجته مجهولة بنيويًا (قُبلت ربما ولم تُحفظ) — يُقفل UNKNOWN ولا
@@ -276,6 +277,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
         })
         if ((picked as any)?.count !== 1) continue
         let sendError: string | null = null
+        sendingStarted = true
         const status = await sendEmailDetailed({
           to: entry.email,
           subject: row.title,
@@ -316,8 +318,10 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
     } catch (error) {
       console.error('outbox recipient ledger unavailable', row.id, error)
       const checkpoint = legacyDeliveredIds.size ? '\n' + EMAIL_SENT_IDS_PREFIX + JSON.stringify([...legacyDeliveredIds]) : ''
-      if (recoveringLastAttempt) {
-        // Keep the lease recoverable even when the ledger itself is offline.
+      if (recoveringLastAttempt || sendingStarted) {
+        // A provider attempt cannot be refunded by a later ledger failure.
+        // Keep the lease recoverable, including the fifth attempt, so its
+        // saved or uncertain outcomes are reconciled before finalization.
         errors++
       } else {
         await finalizeClaim('FAILED', 'RECIPIENT_LEDGER_UNAVAILABLE' + checkpoint, true)
