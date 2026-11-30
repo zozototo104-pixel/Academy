@@ -1,6 +1,7 @@
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
+import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import {
   STUDENT_GUIDE_VIDEO_PROGRAM_ID,
   guideVideoDescriptor,
@@ -11,14 +12,18 @@ import {
 // GET /api/my/guide-video — فيديو دليل الطالب لبرنامج إدارة الموارد البشرية فقط.
 // يرجع 404 عند غياب تسجيل نشط في البرنامج أو غياب دليل مفعّل، فيبقى التبويب
 // مخفيًا تمامًا بدل أن يظهر تبويبًا ميتًا.
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const user = await requireUser()
+    const programId = req.nextUrl.searchParams.get('programId')
+    if (programId && programId !== STUDENT_GUIDE_VIDEO_PROGRAM_ID) {
+      return NextResponse.json({ error: 'دليل الدراسة غير متاح لهذا البرنامج' }, { status: 404 })
+    }
     const enrollment = await db.enrollment.findFirst({
       where: { userId: user.id, programId: STUDENT_GUIDE_VIDEO_PROGRAM_ID, status: 'ACTIVE' },
-      select: { id: true },
+      select: { id: true, status: true, createdAt: true, extensionDays: true, renewedUntil: true, certificateNo: true, program: { select: studyPeriodFields } },
     })
-    if (!enrollment) {
+    if (!enrollment || enrollmentArchiveMode(enrollment)) {
       return NextResponse.json({ error: 'دليل الدراسة غير متاح لبرامجك حاليًا' }, { status: 404 })
     }
     const guide = await readStudentGuideVideo()

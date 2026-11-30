@@ -6,9 +6,9 @@ import { beforeEach, describe, expect, mock, test } from 'bun:test'
 // - A program question answered by students cannot be deleted.
 // - Grade review: the assigned supervisor can amend his student's
 //   AI-graded attempt; anyone else gets 403.
-// - Unit-exam appeals exist ONLY for students with a human supervisor
-//   and are resolved by that supervisor; program-exam appeal resolution
-//   is widened from admin-only to admin OR the assigned supervisor.
+// - Unit-exam appeals are available regardless of human supervision (2026-11-30).
+//   Administration receives all requests; the assigned supervisor is notified if present.
+//   Both reviews remain restricted to administration or the assigned supervisor.
 
 let currentUser: any = { id: 'sup-1', name: 'المشرف أول', role: 'SUPERVISOR' }
 let notifications: any[] = []
@@ -313,12 +313,39 @@ describe('grade review', () => {
 })
 
 describe('appeals', () => {
-  test('unit appeal is refused when the student has NO human supervisor', async () => {
+  test('unit appeal without a human supervisor reaches administration, not other supervisors', async () => {
+    // Direct enrollment, with no admission application or human assignment.
+    const attempt = S.unitAttempts.find((a: any) => a.id === 'AT2')
+    attempt.exam = { ...attempt.exam, unit: { ...attempt.exam.unit, semester: 1 } }
+    S.enrollments.push({ id: 'direct-stu-2', userId: 'stu-2', programId: 'P1', status: 'ACTIVE', certificateNo: null, createdAt: new Date(), extensionDays: 0, renewedUntil: null, program: S.programs[0] })
     asStudent('stu-2')
     const res = await unitAppealRoute.POST(req('/api/unit-exam/appeal', 'POST', { attemptId: 'AT2', reason: 'أراجع تصحيحي من فضلك' }))
-    expect(res.status).toBe(403)
-    const body = await res.json()
-    expect(body.code).toBe('NO_HUMAN_SUPERVISOR')
+    expect(res.status).toBe(200)
+    expect(S.unitAttempts.find((a: any) => a.id === 'AT2').appealStatus).toBe('PENDING')
+    expect(notifications).toEqual([])
+    expect(adminNotices.map(n => n.title)).toEqual(['التماس مراجعة على امتحان وحدة'])
+    asSupervisor()
+    const forbidden = await supervisorAppealsRoute.PATCH(req('/api/supervisor/appeals', 'PATCH', { type: 'UNIT', attemptId: 'AT2', action: 'REJECT', response: 'Review' }))
+    expect(forbidden.status).toBe(403)
+    // Even if no admission applications exist at all, the admin queue must work.
+    S.admissions = []
+    asAdmin()
+    const adminList = await supervisorAppealsRoute.GET()
+    expect(adminList.status).toBe(200)
+    expect((await adminList.json()).appeals.some((a: any) => a.id === 'AT2' && a.type === 'UNIT')).toBe(true)
+    const resolved = await supervisorAppealsRoute.PATCH(req('/api/supervisor/appeals', 'PATCH', { type: 'UNIT', attemptId: 'AT2', action: 'REJECT', response: 'تمت المراجعة' }))
+    expect(resolved.status).toBe(200)
+    expect(attempt.appealStatus).toBe('REVIEWED')
+    expect(attempt.reviewedById).toBe('admin-1')
+    expect(attempt.score).toBe(50)
+    expect(notifications.some(n => n.userId === 'stu-2')).toBe(true)
+    asStudent('stu-2')
+    const status = await unitAppealRoute.GET(req('/api/unit-exam/appeal?attemptId=AT2'))
+    expect(status.status).toBe(200)
+    const body = await status.json()
+    expect(body.appeal.appealStatus).toBe('REVIEWED')
+    expect(body.appeal.appealResponse).toBe('تمت المراجعة')
+    expect(body.canAppeal).toBe(false)
   })
 
   test('appeals list is scoped to the assigned student and program together', async () => {

@@ -4,7 +4,7 @@ import { requireAdmin } from '@/lib/auth'
 import { audit, notify } from '@/lib/notify'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { SEMESTER_DECISION_ACTIVE, isGraduationRaiseEligible, lockSemesterDecision, raiseGateOf, type RaiseGate } from '@/lib/semester-decision'
-import { getSemesterWindows } from '@/lib/semester-lifecycle'
+import { renewalDeadlineFor, getSemesterWindows } from '@/lib/semester-lifecycle'
 
 // معاملات التخرج: السجلّ المحفوظ الذي يوثّق فحص الأهلية والمصادقة الإدارية.
 // لا يصدر أي مسار شهادة برنامج دون طلب بحالة APPROVED هنا، والإصدار نفسه
@@ -44,12 +44,13 @@ async function liveGraduationRaiseGate(
   )
   const last = windows[windows.length - 1]
   if (!last) return { gate: null, semester: null }
+  const renewed = await renewalDeadlineFor(client, enrollmentId, last.semester)
   const decision = await client.semesterDecision.findUnique({
     where: { enrollmentId_semester: { enrollmentId, semester: last.semester } },
     select: { status: true, raiseSource: true },
   })
   return {
-    gate: raiseGateOf(decision, Date.now() > last.endAt.getTime()),
+    gate: raiseGateOf(decision, Date.now() > Math.max(last.endAt.getTime(), renewed?.getTime() ?? 0)),
     semester: last.semester,
   }
 }
@@ -98,6 +99,10 @@ export async function GET(req: NextRequest) {
           unitsByProgram.set(u.programId, list)
         }
         const decisionByKey = new Map(decisions.map((d) => [`${d.enrollmentId}:${d.semester}`, d]))
+        const renewals = await db.programExtensionRequest.findMany({
+          where: { enrollmentId: { in: enrollmentIds }, status: 'APPROVED', validUntil: { gt: new Date() } },
+          select: { enrollmentId: true, semester: true },
+        })
         const nowMs = Date.now()
         for (const r of requests) {
           const enr = enrollmentById.get(r.enrollmentId)
@@ -107,7 +112,7 @@ export async function GET(req: NextRequest) {
           if (!windows.length) continue
           const last = windows[windows.length - 1]
           const decision = decisionByKey.get(`${r.enrollmentId}:${last.semester}`) ?? null
-          gateByEnrollment.set(r.enrollmentId, raiseGateOf(decision, nowMs > last.endAt.getTime()))
+          gateByEnrollment.set(r.enrollmentId, raiseGateOf(decision, nowMs > last.endAt.getTime() && !renewals.some(g => g.enrollmentId === r.enrollmentId && (g.semester === null || g.semester === last.semester))))
         }
       } catch (error) {
         // A failed raise scan degrades the gate chips only — the list
@@ -239,6 +244,13 @@ export async function POST(req: NextRequest) {
       }
       const decision = SEMESTER_DECISION_ACTIVE
         ? await db.$transaction(async (tx) => {
+            if (typeof tx.$queryRaw === 'function') {
+              await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${fresh.enrollmentId} FOR UPDATE`
+            }
+            const renewalPending = (await tx.programExtensionRequest?.count?.({
+              where: { enrollmentId: fresh.enrollmentId, status: 'PENDING' },
+            }) ?? 0) > 0
+            if (renewalPending) return { count: 0, raiseNotAllowed: false, renewalPending: true }
             const initial = await liveGraduationRaiseGate(tx, fresh.enrollmentId)
             if (initial.semester == null) return { count: 0, raiseNotAllowed: true }
             await lockSemesterDecision(tx, fresh.enrollmentId, initial.semester)
@@ -250,6 +262,9 @@ export async function POST(req: NextRequest) {
             return { count: updated.count, raiseNotAllowed: false }
           })
         : { ...(await db.graduationRequest.updateMany(approvalWrite)), raiseNotAllowed: false }
+      if ('renewalPending' in decision && decision.renewalPending) {
+        return NextResponse.json({ error: 'يوجد التماس تجديد معلّق لهذا التسجيل؛ يلزم البت فيه قبل المصادقة على التخرج.', code: 'GRADUATION_RENEWAL_PENDING' }, { status: 409 })
+      }
       if (decision.raiseNotAllowed) {
         return NextResponse.json({
           error: 'لا يجوز اعتماد معاملة تخرج قبل رفع الطالب فصله الأخير أو انتهاء مدته النظامية.',

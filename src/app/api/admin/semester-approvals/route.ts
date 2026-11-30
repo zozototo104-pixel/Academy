@@ -38,13 +38,18 @@ export async function GET(req: NextRequest) {
         programId: true,
         createdAt: true,
         status: true,
-        extensionDays: true,
+        extensionDays: true, renewedUntil: true,
         program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
       },
     })
     if (!enrollment) {
       return NextResponse.json({ ok: false, code: 'ENROLLMENT_NOT_FOUND' }, { status: 404 })
     }
+    // Recover an existing pending early-finish request before rendering
+    // approval eligibility. The canonical maturity gate still checks every
+    // blocker and the student's saved consent under the decision lock.
+    const { matureSemesterRaisesAfterGrading } = await import('@/lib/semester-raise-hooks')
+    await matureSemesterRaisesAfterGrading(db, { enrollmentId, semester })
     const [blockers, approval] = await Promise.all([
       collectSemesterApprovalBlockers(db, {
         userId: enrollment.userId,
@@ -83,12 +88,14 @@ export async function GET(req: NextRequest) {
     let standing: Awaited<ReturnType<typeof getSemesterStanding>> | null = null
     try {
       standing = await getSemesterStanding(db, {
+        enrollmentId,
         userId: enrollment.userId,
         programId: enrollment.programId,
         enrollment: {
           createdAt: enrollment.createdAt,
           status: enrollment.status,
           extensionDays: enrollment.extensionDays,
+          renewedUntil: enrollment.renewedUntil,
         },
         program: enrollment.program,
         semester,

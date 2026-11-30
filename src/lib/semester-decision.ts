@@ -1,3 +1,4 @@
+import { renewalDeadlineFor } from './semester-lifecycle'
 import { audit } from '@/lib/notify'
 import { getSemesterWindows } from '@/lib/semester-lifecycle'
 import { enqueueOutbox } from '@/lib/outbox'
@@ -109,6 +110,7 @@ export async function enqueueReadyGraduationAdminNotice(
     })
     if (!fresh?.program) return false
     const period = await loadSemesterPeriod(tx, {
+      enrollmentId: input.enrollmentId,
       programId: fresh.programId,
       enrollmentCreatedAt: fresh.createdAt,
       extensionDays: fresh.extensionDays,
@@ -228,6 +230,7 @@ export async function materializeDeadlineRaises(
           })
           if (fresh?.status !== 'ACTIVE' || !fresh.program) return false
           const period = await loadSemesterPeriod(tx, {
+            enrollmentId: enrollment.id,
             programId: fresh.programId,
             enrollmentCreatedAt: fresh.createdAt,
             extensionDays: fresh.extensionDays,
@@ -385,6 +388,7 @@ async function withDecisionLock<T>(
 export async function loadSemesterPeriod(
   client: AnyClient,
   input: {
+    enrollmentId?: string
     programId: string
     enrollmentCreatedAt: Date | string
     extensionDays?: number | null
@@ -408,7 +412,9 @@ export async function loadSemesterPeriod(
   const win = windows.find((w) => w.semester === input.semester)
   if (!win) return { endAt: null, ended: false }
   const now = input.now ?? new Date()
-  return { endAt: win.endAt, ended: now.getTime() > win.endAt.getTime() }
+  const renewal = input.enrollmentId ? await renewalDeadlineFor(client, input.enrollmentId, input.semester) : null
+  const endAt = renewal && renewal > win.endAt ? renewal : win.endAt
+  return { endAt, ended: now.getTime() >= endAt.getTime() }
 }
 
 export type ClosureRight = {
@@ -545,6 +551,7 @@ async function recordSemesterIntentTx(
     return { ok: false, code: 'SEMESTER_ALREADY_DECIDED' }
   }
   const period = await loadSemesterPeriod(tx, {
+    enrollmentId: input.enrollmentId,
     programId: enrollment.programId,
     enrollmentCreatedAt: enrollment.createdAt,
     extensionDays: enrollment.extensionDays,
@@ -764,6 +771,7 @@ export async function withdrawSemesterRaise(
       return { ok: false, code: 'SEMESTER_ALREADY_DECIDED' }
     }
     const period = await loadSemesterPeriod(tx, {
+      enrollmentId: input.enrollmentId,
       programId: enrollment.programId,
       enrollmentCreatedAt: enrollment.createdAt,
       extensionDays: enrollment.extensionDays,
@@ -860,6 +868,7 @@ export async function summarizeSemesterDecision(
   const [decision, period] = await Promise.all([
     getSemesterDecision(client, input.enrollmentId, input.semester),
     loadSemesterPeriod(client, {
+      enrollmentId: input.enrollmentId,
       programId: input.programId,
       enrollmentCreatedAt: input.enrollmentCreatedAt,
       extensionDays: input.extensionDays,

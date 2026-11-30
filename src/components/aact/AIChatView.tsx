@@ -119,7 +119,7 @@ interface ThesisReview {
 }
 
 export function AIChatView() {
-  const { user, navigate, activeUnitId } = useAppStore()
+  const { user, navigate, activeProgramId, activeUnitId } = useAppStore()
   const { toast } = useToast()
   const { confirmAction, dialog: actionDialog } = useAdminActionDialog()
   const [messages, setMessages] = useState<Msg[]>([])
@@ -227,7 +227,7 @@ export function AIChatView() {
   useEffect(() => {
     if (!user) return
     setLoadingHistory(true)
-    api<{ messages: any[] }>('/api/chat')
+    api<{ messages: any[] }>('/api/chat' + (activeProgramId ? '?programId=' + encodeURIComponent(activeProgramId) : ''))
       .then((d) => {
         setAccessLockedMessage(null)
         setMessages(d.messages.map((m) => ({
@@ -241,7 +241,7 @@ export function AIChatView() {
       })
       .catch((e: any) => setAccessLockedMessage(e?.message || 'المشرف الذكي غير مفعل لهذا الطالب بعد.'))
       .finally(() => setLoadingHistory(false))
-  }, [user])
+  }, [user, activeProgramId])
 
   useEffect(() => {
     const w = window as any
@@ -362,7 +362,7 @@ export function AIChatView() {
             'Content-Type': 'application/json',
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
-          body: JSON.stringify({ message: text, mode: 'TEXT', context: unitCtx, stream: true }),
+          body: JSON.stringify({ programId: useAppStore.getState().activeProgramId, message: text, mode: 'TEXT', context: unitCtx, stream: true }),
         })
         if (!res.ok || !res.body) {
           const data = await res.json().catch(() => ({}))
@@ -452,7 +452,7 @@ export function AIChatView() {
 
       const d = await api<{ reply: string; messageId: string; agent?: string; engine?: string }>('/api/chat', {
         method: 'POST',
-        body: JSON.stringify({ message: text, mode: 'VOICE', context: unitCtx }),
+        body: JSON.stringify({ programId: useAppStore.getState().activeProgramId, message: text, mode: 'VOICE', context: unitCtx }),
       })
       const aiMsg: Msg = { id: d.messageId, role: 'assistant', content: d.reply, mode: 'VOICE', agent: d.agent || null, engine: d.engine || null, time: new Date().toLocaleTimeString('ar', { hour: '2-digit', minute: '2-digit' }) }
       let preparedVoiceUrl: string | null = null
@@ -554,6 +554,7 @@ export function AIChatView() {
     setVoiceState('IDLE')
     setMicLevel(0)
     const agent = new VoiceAgent({
+      programId: useAppStore.getState().activeProgramId ?? undefined,
       onSessionCreated: (sessionId) => pendingUsageSessions.current.set(sessionId, Date.now()),
       onState: (s) => setVoiceState(s),
       onLevel: (lvl) => setMicLevel((prev) => prev * 0.5 + lvl * 0.5),
@@ -765,7 +766,7 @@ export function AIChatView() {
     setReviewBusy(true)
     setReview(null)
     try {
-      const d = await api<{ review: ThesisReview }>('/api/supervisor/thesis-review', { method: 'POST', body: JSON.stringify({ title: reviewTitle, text: reviewText }) })
+      const d = await api<{ review: ThesisReview }>('/api/supervisor/thesis-review', { method: 'POST', body: JSON.stringify({ programId: activeProgramId, title: reviewTitle, text: reviewText }) })
       setReview(d.review)
       toast({ title: 'اكتمل التحليل', description: `تقييم المسودة: ${d.review.overallScore}/100` })
     } catch (e: any) {

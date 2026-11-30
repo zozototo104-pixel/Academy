@@ -3,10 +3,10 @@ import { db } from '@/lib/db'
 import { absoluteUrl, seoForPath } from '@/lib/seo'
 export { default } from '../page'
 
-type PageProps = { params: Promise<{ path?: string[] }> | { path?: string[] } }
+type PageProps = { params: Promise<{ path?: string[] }> }
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
-  const resolved = await Promise.resolve(params)
+  const resolved = await params
   const parts = resolved.path || []
   const pathname = `/${parts.join('/')}`
 

@@ -10,6 +10,7 @@ import { storedSemesterApproval } from '@/lib/semester-approval'
 import { validateAdmissionFileSignature } from '@/lib/file-signature'
 import { submissionWindowCheck, windowContextFor } from '@/lib/semester-lifecycle'
 import { hasApprovedReopenGrant } from '@/lib/reopen-appeals'
+import { STUDY_READ_ENROLLMENT_STATUSES, enrollmentArchiveMode } from '@/lib/enrollment-status'
 
 const MAX_FILE_SIZE = 6 * 1024 * 1024
 const ALLOWED_MIME = new Set([
@@ -79,7 +80,7 @@ export async function GET(req: NextRequest) {
     const user = await requireUser()
     const programId = req.nextUrl.searchParams.get('programId') || undefined
     const enrollments = await db.enrollment.findMany({
-      where: { userId: user.id, status: { in: ['ACTIVE', 'COMPLETED'] }, ...(programId ? { programId } : {}) },
+      where: { userId: user.id, status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] }, ...(programId ? { programId } : {}) },
       select: { id: true, programId: true, createdAt: true, extensionDays: true },
     })
     const enrollmentMap = new Map(enrollments.map((e) => [e.programId, e]))
@@ -91,6 +92,10 @@ export async function GET(req: NextRequest) {
     const approvalRows = await db.semesterResultApproval.findMany({
       where: { enrollmentId: { in: enrollments.map((e) => e.id) } },
       select: { enrollmentId: true, semester: true, decidedAt: true, updatedAt: true, createdAt: true },
+    })
+    const renewals = await db.programExtensionRequest.findMany({
+      where: { enrollmentId: { in: enrollments.map(e => e.id) }, status: 'APPROVED', validUntil: { gt: new Date() } },
+      orderBy: { validUntil: 'desc' }, select: { enrollmentId: true, semester: true, validUntil: true },
     })
     const openedAtByKey = new Map(approvalRows.map((ap) => [`${ap.enrollmentId}:${ap.semester}`, semesterOpenedAtFromApproval(ap)]))
 
@@ -113,7 +118,9 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ assignments: assignments.map((a) => {
       const enrollment = enrollmentMap.get(a.programId)!
       const openedAt = openedAtByKey.get(`${enrollment.id}:${a.semester - 1}`) ?? null
-      return mapAssignment(a, enrollment, unitsByProgram.get(a.programId) || [], openedAt)
+      const mapped = mapAssignment(a, enrollment, unitsByProgram.get(a.programId) || [], openedAt)
+      const renewal = renewals.find(g => g.enrollmentId === enrollment.id && (g.semester === null || g.semester === a.semester))
+      return mapped && renewal?.validUntil ? { ...mapped, dueAt: renewal.validUntil } : mapped
     }).filter(Boolean) })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
@@ -173,6 +180,7 @@ export async function POST(req: NextRequest) {
 
     const enrollment = await db.enrollment.findFirst({ where: { userId: user.id, programId: assignment.programId, status: { in: ['ACTIVE', 'COMPLETED'] } } })
     if (!enrollment) return NextResponse.json({ error: 'هذا الواجب خاص ببرنامج غير مسجل في حسابك' }, { status: 403 })
+    if (enrollmentArchiveMode({ ...enrollment, program: assignment.program })) return NextResponse.json({ error: 'هذا التسجيل مؤرشف ولا يقبل تسليم واجبات جديدة.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
     const units = assignment.unitId ? await db.unit.findMany({
       where: { programId: assignment.programId },
       select: { id: true, semester: true, order: true },

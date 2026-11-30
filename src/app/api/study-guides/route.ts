@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
+import { STUDY_READ_ENROLLMENT_STATUSES } from '@/lib/enrollment-status'
 import { cleanAcademicOutput, looksLikeBrokenGeneratedArabic, sanitizeAcademicList } from '@/lib/academic-output-quality'
 
 function jsonArray(value: string | null) {
@@ -60,7 +61,7 @@ export async function GET(req: NextRequest) {
     const user = await requireUser()
     const programId = req.nextUrl.searchParams.get('programId') || undefined
     const enrollments = await db.enrollment.findMany({
-      where: { userId: user.id, status: { in: ['ACTIVE', 'COMPLETED'] }, ...(programId ? { programId } : {}) },
+      where: { userId: user.id, status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] }, ...(programId ? { programId } : {}) },
       select: { programId: true },
     })
     const programIds = enrollments.map((e) => e.programId)

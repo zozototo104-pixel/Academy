@@ -2103,6 +2103,8 @@ const SEMESTER_BLOCKER_LABELS: Record<string, string> = {
   PROGRAM_EXAM_APPEAL_PENDING: 'التماسات امتحان فصل معلّقة',
   PROGRAM_EXAM_GRADES_UNAPPROVED: 'درجات امتحان فصل نهائية بلا اعتماد رسمي',
   ASSIGNMENT_GRADING_PENDING: 'واجبات مقدّمة بانتظار التصحيح',
+  REOPEN_APPEALS_PENDING: 'التماسات إعادة فتح معلّقة لهذا الفصل',
+  RENEWAL_REQUESTS_PENDING: 'التماسات تجديد معلّقة تؤثر على هذا الفصل',
   INVALID_SEMESTER: 'فصل غير صالح لهذا البرنامج',
 }
 

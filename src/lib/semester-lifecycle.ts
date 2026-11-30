@@ -1,5 +1,6 @@
-import { db } from './db'
-import { addDays, getProgramMaxDays, getSemesterUnitWindows, type UnitWindow } from './program-duration'
+import type { Prisma } from '@prisma/client'
+import { enrollmentArchiveMode } from './enrollment-status'
+import { addDays, getEnrollmentDeadline, getProgramMaxDays, getSemesterUnitWindows, type UnitWindow } from './program-duration'
 
 // دورة حياة الفصل (المرحلة 4): حالة محفوظة لكل (التحاق × فصل). النوافذ
 // مشتقة من نفس تقسيم المدة القائم في program-duration (المدة الكلية
@@ -55,7 +56,7 @@ async function loadUnits(client: AnyClient, programId: string) {
   return client.unit.findMany({
     where: { programId },
     select: { id: true, semester: true, order: true },
-  }).catch(() => [])
+  })
 }
 
 // إنشاء حالات الفصول المفتوحة بنوافذها إن غابت — لا يمسّ حالة قائمة
@@ -94,7 +95,7 @@ export async function getSemesterState(client: AnyClient, enrollmentId: string, 
   if (!store?.findUnique) return null
   return store.findUnique({
     where: { enrollmentId_semester: { enrollmentId, semester } },
-  }).catch(() => null)
+  })
 }
 
 // ختم الإغلاق داخل معاملة الاعتماد نفسها: الحالة والنتيجة والدرجة
@@ -116,6 +117,16 @@ export async function closeSemesterState(
   }).catch(() => null)
 }
 
+// Only approvals with a stored end are timed renewals. Older program
+// extensions continue to use their existing extensionDays.
+export async function renewalDeadlineFor(client: AnyClient, enrollmentId: string, semester: number): Promise<Date | null> {
+  const grant = await client.programExtensionRequest?.findFirst?.({
+    where: { enrollmentId, status: 'APPROVED', validUntil: { not: null }, OR: [{ semester }, { semester: null }] },
+    orderBy: { validUntil: 'desc' }, select: { validUntil: true },
+  })
+  return grant?.validUntil ? new Date(grant.validUntil) : null
+}
+
 // ===== حارس نوافذ التقديم (المرحلة 4، بندا 2 و5) =====
 // المحاولات والتسليمات تجري داخل فتراتها فقط: فصل مغلق ⟸ رفض قاطع؛
 // نافذة وحدة منتهية ⟸ رفض إلا بمنحة التماس إعادة فتح معتمدة (المرحلة
@@ -128,7 +139,7 @@ export type WindowVerdict =
 export async function submissionWindowCheck(
   client: AnyClient,
   args: {
-    enrollment: { id: string; userId?: string; createdAt: Date | string; extensionDays?: number | null; programId: string }
+    enrollment: { id: string; userId?: string; status?: string; certificateNo?: string | null; renewedUntil?: Date | null; createdAt: Date | string; extensionDays?: number | null; programId: string }
     program: ProgramLike
     semester: number
     unitId?: string | null
@@ -155,15 +166,31 @@ export async function submissionWindowCheck(
       }
     }
   }
+  const programEnd = args.enrollment.renewedUntil ?? getEnrollmentDeadline(new Date(args.enrollment.createdAt), args.program, args.enrollment.extensionDays ?? 0)
+  const archived = args.enrollment.status && enrollmentArchiveMode({ ...args.enrollment, status: args.enrollment.status, program: args.program }, now)
+  if (archived || (args.enrollment.status && !['ACTIVE', 'SUPERVISOR_ASSIGNED', 'COMPLETED'].includes(args.enrollment.status)) || (programEnd && now >= programEnd)) {
+    return { ok: false, code: 'SEMESTER_WINDOW_ENDED', message: 'انتهت الدراسة في هذا البرنامج.' }
+  }
   const state = await getSemesterState(client, args.enrollment.id, args.semester)
-  if (state?.status === 'CLOSED') {
+  const approved = await client.semesterResultApproval?.findUnique?.({
+    where: { enrollmentId_semester: { enrollmentId: args.enrollment.id, semester: args.semester } }, select: { id: true },
+  })
+  if (state?.status === 'CLOSED' || approved) {
     return { ok: false, code: 'SEMESTER_CLOSED', message: 'أُغلق هذا الفصل واعتُمدت نتيجته؛ لا تُقبل محاولات أو تسليمات جديدة فيه.' }
   }
   if (getProgramMaxDays(args.program) == null) return { ok: true }
   const units = await loadUnits(client, args.enrollment.programId)
+  const renewal = await renewalDeadlineFor(client, args.enrollment.id, args.semester)
+  if (renewal && renewal > now) return { ok: true }
+  const semesterWindow = getSemesterWindows(new Date(args.enrollment.createdAt), args.program, units, args.enrollment.extensionDays || 0)
+    .find((w) => w.semester === args.semester)
+  const deadline = state?.submissionDeadline ? new Date(state.submissionDeadline) : semesterWindow?.endAt
+  if (deadline && now.getTime() >= deadline.getTime()) {
+    return { ok: false, code: 'SEMESTER_WINDOW_ENDED', message: 'انتهت فترة هذا الفصل؛ لا تُقبل محاولات أو تسليمات جديدة.' }
+  }
   if (args.unitId) {
     const w = unitWindowFor(new Date(args.enrollment.createdAt), args.program, units, args.unitId, args.enrollment.extensionDays || 0)
-    if (w && now.getTime() > w.endAt.getTime()) {
+    if (w && now.getTime() >= w.endAt.getTime()) {
       // منحة إعادة فتح معتمدة لهذه الوحدة تستثني صاحبها من انتهاء النافذة
       // (داخل فترة الفصل القائمة فقط — يفحصها سطر نافذة الفصل أدناه).
       const grantStore = (client as AnyClient)?.reopenAppeal
@@ -178,12 +205,6 @@ export async function submissionWindowCheck(
       }
     }
   }
-  const semesterWindow = getSemesterWindows(new Date(args.enrollment.createdAt), args.program, units, args.enrollment.extensionDays || 0)
-    .find((w) => w.semester === args.semester)
-  const deadline = state?.submissionDeadline ? new Date(state.submissionDeadline) : semesterWindow?.endAt
-  if (deadline && now.getTime() > deadline.getTime()) {
-    return { ok: false, code: 'SEMESTER_WINDOW_ENDED', message: 'انتهت فترة هذا الفصل؛ لا تُقبل محاولات أو تسليمات جديدة.' }
-  }
   return { ok: true }
 }
 
@@ -192,10 +213,112 @@ export async function windowContextFor(client: AnyClient, userId: string, progra
   const enrollment = await client.enrollment.findUnique({
     where: { userId_programId: { userId, programId } },
     select: {
-      id: true, userId: true, createdAt: true, extensionDays: true, programId: true,
+      id: true, userId: true, status: true, certificateNo: true, renewedUntil: true, createdAt: true, extensionDays: true, programId: true,
       program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
     },
-  }).catch(() => null)
+  })
   if (!enrollment) return null
   return { enrollment, program: (enrollment as any).program || {} }
+}
+
+type Client = Prisma.TransactionClient
+const programFields = { category: true, maxStudyDays: true, semestersCount: true } as const
+
+export async function lockStudyEnrollment(tx: Client, enrollmentId: string) {
+  await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${enrollmentId} FOR UPDATE`
+  return tx.enrollment.findUnique({ where: { id: enrollmentId }, include: { program: { select: programFields } } })
+}
+
+type Enrollment = NonNullable<Awaited<ReturnType<typeof lockStudyEnrollment>>>
+
+export function studyDeadline(enrollment: Enrollment) {
+  return enrollment.renewedUntil ?? getEnrollmentDeadline(enrollment.createdAt, enrollment.program, enrollment.extensionDays)
+}
+
+// Academic approval seals the official result. A timed renewal acts on an
+// elapsed study window and never edits a semester result or its grades.
+export async function renewableSemesters(tx: Client, enrollment: Enrollment, now: Date) {
+  const end = studyDeadline(enrollment)
+  if (enrollmentArchiveMode(enrollment, now) || (end && end <= now)) return []
+  const [units, states, approvals, grants] = await Promise.all([
+    tx.unit.findMany({ where: { programId: enrollment.programId }, select: { id: true, semester: true, order: true } }),
+    tx.enrollmentSemesterState.findMany({ where: { enrollmentId: enrollment.id } }),
+    tx.semesterResultApproval.findMany({ where: { enrollmentId: enrollment.id }, select: { semester: true } }),
+    tx.programExtensionRequest.findMany({ where: { enrollmentId: enrollment.id, status: 'APPROVED', validUntil: { gt: now } }, select: { semester: true } }),
+  ])
+  const windows = getSemesterWindows(enrollment.createdAt, enrollment.program, units, enrollment.extensionDays)
+  return windows.filter(w => {
+    const state = states.find(s => s.semester === w.semester)
+    return (state?.submissionDeadline ?? w.endAt) <= now && state?.status !== 'CLOSED'
+      && !approvals.some(a => a.semester === w.semester)
+      && !grants.some(g => g.semester === null || g.semester === w.semester)
+  }).map(w => w.semester)
+}
+
+export async function validateRenewalScope(tx: Client, enrollment: Enrollment, semester: number | null, now: Date) {
+  if (!['ACTIVE', 'SUPERVISOR_ASSIGNED', 'EXPIRED'].includes(enrollment.status) || enrollment.certificateNo) {
+    return 'هذا التسجيل غير مؤهل للتجديد.'
+  }
+  const deadline = studyDeadline(enrollment)
+  const expired = enrollment.status === 'EXPIRED' || Boolean(deadline && deadline <= now)
+  // Permit early extension without introducing a deadline for unlimited programs.
+  if (semester === null) return !deadline && !expired ? 'هذا البرنامج بلا مدة محددة للتمديد.' : null
+  if (expired) return 'انتهت مدة البرنامج. قدّم طلب تجديد البرنامج.'
+  const { lockSemesterDecision } = await import('./semester-decision')
+  await lockSemesterDecision(tx, enrollment.id, semester)
+  const available = await renewableSemesters(tx, enrollment, now)
+  return available.includes(semester) ? null : 'يتاح التجديد بعد انتهاء مدة الفصل وقبل اعتماد نتيجته.'
+}
+
+// Approval of a renewal expresses continuation of study, not renewed
+// consent to close it. Preserve all sealed results and score snapshots;
+// withdraw only undecided, pre-renewal student intents and deadline raises.
+// Both renewal routes already hold the enrollment row lock.
+export async function withdrawSupersededSemesterRaises(tx: Client, enrollmentId: string, semester: number | null, now: Date) {
+  const { lockSemesterDecision } = await import('./semester-decision')
+  const rows = await tx.semesterDecision.findMany({
+    where: { enrollmentId, ...(semester === null ? {} : { semester }), status: { in: ['INTENT', 'RAISED'] } },
+    select: { semester: true }, orderBy: { semester: 'asc' },
+  })
+  for (const row of rows) {
+    await lockSemesterDecision(tx, enrollmentId, row.semester)
+    const where = { enrollmentId_semester: { enrollmentId, semester: row.semester } }
+    const [approval, state] = await Promise.all([
+      tx.semesterResultApproval.findUnique({ where, select: { id: true } }),
+      tx.enrollmentSemesterState.findUnique({ where, select: { status: true } }),
+    ])
+    if (approval || state?.status === 'CLOSED') continue
+    await tx.semesterDecision.updateMany({
+      where: { enrollmentId, semester: row.semester, status: { in: ['INTENT', 'RAISED'] } },
+      data: { status: 'WITHDRAWN', withdrawnAt: now },
+    })
+  }
+  // A previously reviewed but not issued graduation request cannot authorize
+  // a certificate on the old academic facts after study is reopened. Preserve
+  // the score/snapshot for review; only reset the unissued authorization.
+  await tx.graduationRequest?.updateMany?.({
+    where: { enrollmentId, status: 'APPROVED' },
+    data: { status: 'PENDING', ready: false, decidedAt: null, decidedById: null, decisionNote: null },
+  })
+}
+
+// A whole-program renewal covers every unsealed semester in this enrollment.
+// Supersede only outstanding narrower requests in the same transaction;
+// retain their original reason and requested days, never mark them rejected.
+export async function supersedePendingSemesterRenewals(tx: Client, enrollmentId: string, actorId: string, now: Date) {
+  const result = await tx.programExtensionRequest.updateMany({
+    where: { enrollmentId, status: 'PENDING', semester: { not: null } },
+    data: {
+      status: 'SUPERSEDED', decidedById: actorId, decidedAt: now,
+      adminNote: 'استُبدل الالتماس بتجديد البرنامج كاملًا المعتمد من الإدارة.',
+    },
+  })
+  return result.count
+}
+
+export function renewalEnd(now: Date, days: number, semester: number | null, programEnd: Date | null) {
+  // Extend a running program from its existing deadline, not from today.
+  if (semester === null) return addDays(programEnd && programEnd > now ? programEnd : now, days)
+  const requested = addDays(now, days)
+  return programEnd && programEnd < requested ? programEnd : requested
 }

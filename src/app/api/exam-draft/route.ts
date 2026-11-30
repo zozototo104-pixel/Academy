@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
+import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 
 type ExamType = 'UNIT' | 'PROGRAM'
 
@@ -52,7 +53,7 @@ function parseExpectedUpdatedAt(value: unknown) {
   return Number.isNaN(parsed.getTime()) ? null : parsed
 }
 
-async function assertExamAccess(userId: string, examId: string, examType: ExamType) {
+async function assertExamAccess(userId: string, examId: string, examType: ExamType, write = false) {
   if (examType === 'UNIT') {
     const exam = await db.exam.findUnique({
       where: { id: examId },
@@ -61,10 +62,11 @@ async function assertExamAccess(userId: string, examId: string, examType: ExamTy
     if (!exam) return { ok: false as const, status: 404, error: 'الاختبار غير موجود' }
     const enrollment = await db.enrollment.findUnique({
       where: { userId_programId: { userId, programId: exam.unit.programId } },
-      select: { status: true },
+      select: { status: true, certificateNo: true, createdAt: true, extensionDays: true, renewedUntil: true, program: { select: studyPeriodFields } },
     })
     if (!enrollment) return { ok: false as const, status: 403, error: 'يجب التسجيل في البرنامج أولاً' }
     if (enrollment.status === 'PENDING_PAYMENT') return { ok: false as const, status: 402, error: 'تسجيلك بانتظار سداد الفاتورة' }
+    if (write && enrollmentArchiveMode(enrollment)) return { ok: false as const, status: 403, error: 'أُغلقت الأنشطة الأكاديمية لهذا التسجيل.' }
     return { ok: true as const }
   }
 
@@ -76,10 +78,11 @@ async function assertExamAccess(userId: string, examId: string, examType: ExamTy
   if (exam.status !== 'READY') return { ok: false as const, status: 400, error: 'الاختبار غير متاح حالياً' }
   const enrollment = await db.enrollment.findUnique({
     where: { userId_programId: { userId, programId: exam.programId } },
-    select: { status: true },
+    select: { status: true, certificateNo: true, createdAt: true, extensionDays: true, renewedUntil: true, program: { select: studyPeriodFields } },
   })
   if (!enrollment) return { ok: false as const, status: 403, error: 'يجب التسجيل في البرنامج أولاً' }
   if (enrollment.status === 'PENDING_PAYMENT') return { ok: false as const, status: 402, error: 'تسجيلك بانتظار سداد الفاتورة' }
+  if (write && enrollmentArchiveMode(enrollment)) return { ok: false as const, status: 403, error: 'أُغلقت الأنشطة الأكاديمية لهذا التسجيل.' }
   return { ok: true as const }
 }
 
@@ -116,7 +119,7 @@ export async function POST(req: NextRequest) {
     const examType = normalizeExamType(body?.examType)
     if (!examId || !examType) return NextResponse.json({ error: 'معرف الاختبار ونوعه مطلوبان' }, { status: 400 })
 
-    const access = await assertExamAccess(user.id, examId, examType)
+    const access = await assertExamAccess(user.id, examId, examType, true)
     if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status })
 
     const answersJson = safeAnswersJson(body?.answers)

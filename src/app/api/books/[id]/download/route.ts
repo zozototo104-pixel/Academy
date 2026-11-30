@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { getFileStreamFromStorageOrBase64 } from '@/lib/storage'
 import { supervisorProgramIds } from '@/lib/supervisor-scope'
+import { canReadEnrollmentStudy } from '@/lib/enrollment-status'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -36,7 +37,7 @@ export async function GET(_req: NextRequest, context: RouteContext) {
         where: { userId_programId: { userId: user.id, programId: book.programId } },
         select: { status: true },
       })
-      let allowed = Boolean(enrollment && ['ACTIVE', 'COMPLETED'].includes(enrollment.status))
+      let allowed = Boolean(enrollment && canReadEnrollmentStudy(enrollment))
       // المشرف البشري: كتب برامج طلابه ضمن نطاقه (تعييناته وسلاسل محاضراته).
       if (!allowed && user.role === 'SUPERVISOR') {
         const programIds = await supervisorProgramIds({ id: user.id, name: user.name || '', role: user.role })

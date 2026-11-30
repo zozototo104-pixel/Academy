@@ -360,7 +360,7 @@ export function createZoomEmbedRunner(deps: ZoomEmbedRunnerDeps): { start: () =>
   return { start, cancel }
 }
 
-export function StudentLectures() {
+export function StudentLectures({ programId }: { programId?: string } = {}) {
   const { toast } = useToast()
   const user = useAppStore((s) => s.user)
   const [loading, setLoading] = useState(true)
@@ -457,12 +457,13 @@ export function StudentLectures() {
   const watchRequestRef = useRef(0)
 
   const fetchAll = useCallback(async () => {
+    const query = programId ? '?programId=' + encodeURIComponent(programId) : ''
     const [lec, vid] = await Promise.all([
-      api<{ sessions: PublicSession[] }>('/api/my/lectures'),
-      api<{ videos: VideoItem[] }>('/api/my/lecture-videos').catch(() => ({ videos: [] as VideoItem[] })),
+      api<{ sessions: PublicSession[] }>('/api/my/lectures' + query),
+      api<{ videos: VideoItem[] }>('/api/my/lecture-videos' + query).catch(() => ({ videos: [] as VideoItem[] })),
     ])
     return { sessions: lec.sessions || [], videos: vid.videos || [] }
-  }, [])
+  }, [programId])
 
   const load = useCallback(async () => {
     setLoading(true)

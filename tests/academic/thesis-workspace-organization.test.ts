@@ -58,7 +58,7 @@ if (thesisFn) {
 
 describe('AdminThesisTab workspace organization', () => {
   test('thesis draft review uses routed AI and rejects incomplete rubric scores', () => {
-    expect(thesisReview).toContain('await requireStudentAiSupervisorAccess(user)')
+    expect(thesisReview).toContain("await requireStudentAiSupervisorAccess(user, typeof programId === 'string' ? programId : null)")
     expect(thesisReview).toContain('await textAiCompleteJson({')
     expect(thesisReview).toContain("taskType: 'THESIS_REVIEW'")
     expect(thesisReview).not.toContain('getZAI()')

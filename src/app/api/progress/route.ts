@@ -12,6 +12,8 @@ import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { SEMESTER_DECISION_ACTIVE, withdrawSemesterRaise } from '@/lib/semester-decision'
 import { getSemesterDecisionBrief, requestSemesterDecision } from '@/lib/semester-raise'
+import { canReadEnrollmentStudy, enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
+import { submissionWindowCheck } from '@/lib/semester-lifecycle'
 
 // GET /api/progress?programId=xxx — تفاصيل البرنامج مع وحداته وتقدم الطالب
 export async function GET(req: NextRequest) {
@@ -21,12 +23,13 @@ export async function GET(req: NextRequest) {
     if (!programId) return NextResponse.json({ error: 'معرف البرنامج مطلوب' }, { status: 400 })
 
     const enrollment = await db.enrollment.findUnique({
+      include: { program: { select: studyPeriodFields } },
       where: { userId_programId: { userId: user.id, programId } },
     })
     if (!enrollment) {
       return NextResponse.json({ error: 'أنت غير مسجل في هذا البرنامج' }, { status: 403 })
     }
-    if (!['ACTIVE', 'COMPLETED'].includes(enrollment.status)) {
+    if (!canReadEnrollmentStudy(enrollment)) {
       return NextResponse.json(
         { error: 'تسجيلك غير مفعّل — افتح بوابة الدفعات لاستكمال السداد أو اعتماد الإعفاء', code: 'ENROLLMENT_NOT_ACTIVE' },
         { status: 403 }
@@ -134,6 +137,15 @@ export async function GET(req: NextRequest) {
       }),
     )
     const progressionBySemester = new Map(progressionEntries)
+    const archiveMode = enrollmentArchiveMode(enrollment)
+    const activityByExam = new Map(await Promise.all(semesterExams.map(async exam => {
+      const verdict = await submissionWindowCheck(db, { enrollment, program, semester: exam.semester })
+        .catch(() => ({ ok: false as const, message: 'تعذر التحقق من نافذة الفصل. حدّث البرنامج وأعد المحاولة.' }))
+      const canResume = !archiveMode && !verdict.ok && !!(await db.programExamAttempt.findFirst({
+        where: { userId: user.id, examId: exam.id, status: 'STARTED' }, select: { id: true },
+      }).catch(() => null))
+      return [exam.id, { open: verdict.ok, message: verdict.ok ? null : verdict.message, canResume }] as const
+    })))
     // موجز قرار إنهاء الفصل لكل فصل (سجل القرار): وقائع النافذة وحالة
     // الطلب من مصدر الخادم الوحيد. يُحسب فقط عند تفعيل الميزة، ودفاعي
     // لكل فصل: أي فشل يترك الموجز فارغًا ولا يُسقط بقية التقدم.
@@ -150,6 +162,7 @@ export async function GET(req: NextRequest) {
                   createdAt: enrollment.createdAt,
                   status: enrollment.status,
                   extensionDays: enrollment.extensionDays,
+                  renewedUntil: enrollment.renewedUntil,
                 },
                 program: {
                   category: program.category,
@@ -213,6 +226,9 @@ export async function GET(req: NextRequest) {
         },
       },
       progress,
+      enrollmentId: enrollment.id,
+      archiveMode,
+      certificateNo: enrollment.certificateNo,
       status: enrollment.status,
       finalScore: enrollment.finalScore,
       gradeProgress: {
@@ -238,6 +254,7 @@ export async function GET(req: NextRequest) {
           readiness: semesterReadiness.find((r) => r.semester === exam.semester) || null,
           progression: progressionBySemester.get(exam.semester) ?? { open: false, reasons: ['تعذر التحقق من حالة الفصل السابق'] },
           decisionBrief: decisionBriefs[examIndex] ?? null,
+          activityWindow: activityByExam.get(exam.id) ?? { open: false, message: 'تعذر التحقق من نافذة الفصل.', canResume: false },
           tuitionGate: {
             allowed,
             code: allowed ? null : exam.semester >= 2 ? 'TUITION_FULL_REQUIRED' : 'TUITION_HALF_REQUIRED',
@@ -291,9 +308,11 @@ export async function POST(req: NextRequest) {
       }
       if (!programId || !semester) return NextResponse.json({ error: 'معرف البرنامج والفصل مطلوبان' }, { status: 400 })
       const enrollment = await db.enrollment.findUnique({
+        include: { program: { select: studyPeriodFields } },
         where: { userId_programId: { userId: user.id, programId } },
       })
       if (!enrollment) return NextResponse.json({ error: 'غير مسجل في البرنامج' }, { status: 403 })
+      if (enrollmentArchiveMode(enrollment)) return NextResponse.json({ error: 'هذا التسجيل مؤرشف.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
       const program = await db.program.findUnique({
         where: { id: programId },
         select: { category: true, maxStudyDays: true, semestersCount: true },
@@ -340,6 +359,7 @@ export async function POST(req: NextRequest) {
           createdAt: enrollment.createdAt,
           status: enrollment.status,
           extensionDays: enrollment.extensionDays,
+          renewedUntil: enrollment.renewedUntil,
         },
         program,
       })
@@ -362,6 +382,13 @@ export async function POST(req: NextRequest) {
     }
     if (action === 'READY_FOR_EXAM') {
       if (!programId || !semester) return NextResponse.json({ error: 'معرف البرنامج والفصل مطلوبان' }, { status: 400 })
+      const requestedSemester = Number(semester)
+      if (!Number.isInteger(requestedSemester) || requestedSemester < 1) return NextResponse.json({ error: 'رقم الفصل غير صالح' }, { status: 400 })
+      const enrollment = await db.enrollment.findUnique({ include: { program: { select: { ...studyPeriodFields, semestersCount: true } } }, where: { userId_programId: { userId: user.id, programId } } })
+      if (!enrollment || enrollmentArchiveMode(enrollment)) return NextResponse.json({ error: 'هذا التسجيل لا يقبل أنشطة دراسية جديدة.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
+      if (enrollment.program.semestersCount != null && requestedSemester > enrollment.program.semestersCount) return NextResponse.json({ error: 'رقم الفصل غير صالح' }, { status: 400 })
+      const window = await submissionWindowCheck(db, { enrollment, program: enrollment.program, semester: requestedSemester })
+      if (!window.ok) return NextResponse.json({ error: window.message, code: window.code }, { status: 403 })
       const tuitionGate = await enforceSemesterTuitionGate(user.id, programId, Number(semester))
       if (!tuitionGate.ok) {
         return NextResponse.json({ error: tuitionGate.error, code: tuitionGate.code, tuitionPlan: tuitionGate.plan }, { status: 402 })
@@ -369,7 +396,6 @@ export async function POST(req: NextRequest) {
       // Semester 2+ needs an officially approved previous result,
       // whether PASSED or FAILED. The frozen readiness engine retains
       // its original semantics for semester 1.
-      const requestedSemester = Number(semester)
       const readiness = requestedSemester > 1
         ? await markSemesterReadyAfterApprovedResult(db, user.id, programId, requestedSemester)
         : await markSemesterReady(user.id, programId, requestedSemester)
@@ -383,16 +409,26 @@ export async function POST(req: NextRequest) {
     }
 
     const enrollment = await db.enrollment.findUnique({
+      include: { program: { select: studyPeriodFields } },
       where: { userId_programId: { userId: user.id, programId } },
     })
     if (!enrollment) return NextResponse.json({ error: 'غير مسجل في البرنامج' }, { status: 403 })
+    if (enrollmentArchiveMode(enrollment)) return NextResponse.json({ error: 'هذا التسجيل مؤرشف ولا يقبل تعديل التقدم الدراسي.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
     if (!['ACTIVE', 'COMPLETED'].includes(enrollment.status)) {
       return NextResponse.json({ error: 'تسجيلك غير مفعّل — افتح بوابة الدفعات لاستكمال السداد أو اعتماد الإعفاء', code: 'ENROLLMENT_NOT_ACTIVE' }, { status: 403 })
     }
 
     // تحقق صارم: الوحدة يجب أن تنتمي فعلاً لهذا البرنامج (منع تجميع وحدات برامج أخرى)
-    const unit = await db.unit.findFirst({ where: { id: unitId, programId }, select: { id: true } })
+    const unit = await db.unit.findFirst({ where: { id: unitId, programId }, select: { id: true, semester: true } })
     if (!unit) return NextResponse.json({ error: 'الوحدة لا تنتمي لهذا البرنامج' }, { status: 400 })
+    const programWindow = await db.program.findUnique({
+      where: { id: programId }, select: { ...studyPeriodFields, semestersCount: true },
+    })
+    if (!programWindow) return NextResponse.json({ error: 'البرنامج غير موجود' }, { status: 404 })
+    // Reading remains available; recording new completion requires an
+    // open semester. Unit-specific appeal rules still apply to assessments.
+    const completionWindow = await submissionWindowCheck(db, { enrollment, program: programWindow, semester: unit.semester })
+    if (!completionWindow.ok) return NextResponse.json({ error: completionWindow.message, code: completionWindow.code }, { status: 403 })
 
     const completedUnits: string[] = JSON.parse(enrollment.completedUnits || '[]')
     if (!completedUnits.includes(unitId)) completedUnits.push(unitId)

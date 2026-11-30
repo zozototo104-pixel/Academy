@@ -23,7 +23,7 @@ export async function POST(req: NextRequest) {
     if (!result.ok) {
       const status = result.code === 'SEMESTER_CLOSED' || result.code === 'APPEAL_ALREADY_PENDING' ? 409 : result.code === 'ENROLLMENT_NOT_FOUND' || result.code === 'UNIT_NOT_FOUND' ? 404 : 400
       const messages: Record<string, string> = {
-        SEMESTER_CLOSED: 'أُغلق الفصل واعتُمدت نتيجته؛ انتهت التماسات إعادة الفتح لهذا الفصل.',
+        SEMESTER_CLOSED: 'انتهت فترة التقديم في هذا الفصل. راجع حالة الفصل والبرنامج في لوحتك.',
         APPEAL_ALREADY_PENDING: 'لديك التماس إعادة فتح قيد البتّ لهذه الوحدة بالفعل.',
         ENROLLMENT_NOT_FOUND: 'لا تسجيل مطابقًا في هذا البرنامج.',
         UNIT_NOT_FOUND: 'الوحدة غير موجودة.',

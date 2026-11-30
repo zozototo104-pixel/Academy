@@ -60,11 +60,12 @@ export async function POST(req: NextRequest) {
       note: body?.note ? String(body.note) : null,
     })
     if (!result.ok) {
-      const status = result.code === 'FORBIDDEN' ? 403 : result.code === 'APPEAL_NOT_FOUND' ? 404 : result.code === 'APPEAL_ALREADY_DECIDED' ? 409 : 400
+      const status = result.code === 'FORBIDDEN' ? 403 : result.code === 'APPEAL_NOT_FOUND' ? 404 : ['APPEAL_ALREADY_DECIDED', 'SEMESTER_CLOSED'].includes(result.code) ? 409 : 400
       const messages: Record<string, string> = {
         FORBIDDEN: 'صلاحية إدارية مطلوبة للبتّ في الالتماسات.',
         APPEAL_NOT_FOUND: 'الالتماس غير موجود.',
         APPEAL_ALREADY_DECIDED: 'حُسم هذا الالتماس من جلسة أخرى.',
+        SEMESTER_CLOSED: 'انتهت فترة هذا الفصل. يُراجع طلب تجديد الفصل أو البرنامج أولًا.',
         INVALID_INPUT: 'بيانات البتّ ناقصة.',
       }
       return NextResponse.json({ error: messages[result.code] || 'تعذر البتّ في الالتماس', code: result.code }, { status })

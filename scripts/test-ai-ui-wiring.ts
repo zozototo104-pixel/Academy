@@ -339,7 +339,297 @@ async function testAdminActionDialogInBrowser() {
   }
 }
 
+// Real DashboardView + browser interactions, with a deterministic, isolated HTTP
+// fixture. Other dashboard tabs are outside this test and intentionally stubbed.
+// No production session, database, or network writes are used.
+async function testStudentProgramNavigationInBrowser() {
+  const { mkdtempSync, writeFileSync, mkdirSync, rmSync } = await import('node:fs')
+  const { chromium, expect } = await import('@playwright/test')
+  const { default: postcss } = await import('postcss')
+  const { default: tailwind } = await import('@tailwindcss/postcss')
+  const dir = mkdtempSync(join(process.cwd(), '.student-browser-'))
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined
+  let server: ReturnType<typeof Bun.serve> | undefined
+  try {
+    const entry = join(dir, 'fixture.tsx')
+    writeFileSync(entry, `
+      import React from 'react'
+      import { createRoot } from 'react-dom/client'
+      import { DashboardView } from '../src/components/aact/DashboardView'
+      import { useAppStore } from '../src/lib/store'
+      useAppStore.setState({ user: { id: 'qa-student', name: 'QA Student', email: 'qa@example.invalid', role: 'STUDENT' }, authChecked: true, view: 'dashboard', activeProgramId: 'active' })
+      createRoot(document.getElementById('root')).render(<DashboardView />)
+    `)
+    const bundle = await Bun.build({
+      entrypoints: [entry], target: 'browser', outdir: join(dir, 'dist'),
+      plugins: [{
+        name: 'student-browser-unrelated-tabs',
+        setup(build) {
+          build.onResolve({ filter: /^@\/components\/aact\/(DashboardExtras|StudentSupervisionTab|StudentAdminMessages|StudentLectures|StudentGuideVideoTab)$/ }, args => ({ path: args.path, namespace: 'unrelated-tabs' }))
+          build.onLoad({ filter: /.*/, namespace: 'unrelated-tabs' }, () => ({
+            contents: 'export const PaymentsTab = () => null; export const ThesisTab = () => null; export const CertificatesTab = () => null; export const TranscriptTab = () => null; export const StudentSupervisionTab = () => null; export const StudentAdminMessages = () => null; export const StudentLectures = () => null; export const StudentGuideVideoTab = ({ introText }) => introText;',
+            loader: 'js',
+          }))
+        },
+      }],
+    })
+    assert(bundle.success, `student fixture build failed: ${bundle.logs.join('\n')}`)
+    const js = await bundle.outputs.find(o => o.path.endsWith('.js'))!.text()
+    const css = await postcss([tailwind({ base: process.cwd() })]).process(file('src/app/globals.css'), { from: join(process.cwd(), 'src/app/globals.css') })
+    server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(req) {
+      const path = new URL(req.url).pathname
+      if (path === '/fixture.js') return new Response(js, { headers: { 'content-type': 'text/javascript' } })
+      if (path === '/fixture.css') return new Response(css.css, { headers: { 'content-type': 'text/css' } })
+      if (path.startsWith('/api/')) return new Response('Unexpected unmocked request', { status: 500 })
+      return new Response('<!doctype html><html lang="ar" dir="rtl"><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"></head><body><div id="root"></div><script type="module" src="/fixture.js"></script></body></html>', { headers: { 'content-type': 'text/html' } })
+    } })
+    browser = await chromium.launch({ headless: true })
+    mkdirSync('test-results/student-program-browser', { recursive: true })
+    for (const viewport of [{ width: 375, height: 812 }, { width: 1280, height: 800 }]) {
+      const page = await browser.newPage({ viewport, reducedMotion: 'reduce' })
+      page.setDefaultTimeout(15_000)
+      const errors: string[] = []
+      page.on('pageerror', e => errors.push(e.message))
+      const titles: Record<string, string> = { active: 'QA Active Program', expired: 'QA Expired Program', graduated: 'QA Graduated Program' }
+      const statuses: Record<string, string> = { active: 'ACTIVE', expired: 'EXPIRED', graduated: 'CERTIFIED' }
+      const archiveModes: Record<string, string | null> = { active: null, expired: 'EXPIRED', graduated: 'GRADUATED' }
+      const programs = Object.keys(titles).map(id => ({
+        id, slug: id, titleAr: titles[id], description: 'QA', category: 'DIPLOMA', hours: 60,
+        books: [], units: [], assignments: [], exams: [],
+        curriculumReadiness: { status: 'APPROVED', registrationStatus: 'OPEN', approved: true },
+      }))
+      const progress = (id: string) => ({
+        enrollmentId: 'enr-' + id, archiveMode: archiveModes[id], status: statuses[id],
+        program: programs.find(p => p.id === id), finalScore: 74, progress: id === 'active' ? 25 : 100,
+        units: [], completedUnits: [], semesterExams: [], decisionActive: false,
+      })
+      const row = (id: string, kind: 'UNIT' | 'SEMESTER', title: string, canAppeal: boolean) => ({
+        id, kind, title, unitTitle: kind === 'UNIT' ? 'QA Unit' : null, semester: 1, score: 74,
+        submittedAt: null, status: 'NONE', response: null as string | null, canAppeal,
+        unavailableReason: canAppeal ? null : 'أُصدرت شهادة البرنامج',
+      })
+      const history = {
+        active: [row('a-sem', 'SEMESTER', 'QA Active Grade', true)],
+        expired: [row('e-sem', 'SEMESTER', 'QA Expired Semester Grade', true), row('e-unit', 'UNIT', 'QA Expired Unit Grade', true)],
+        graduated: [row('g-sem', 'SEMESTER', 'QA Graduated Grade', false)],
+      }
+      const posted: { path: string; attemptId: string; reason: string }[] = []
+      let releaseHistory!: () => void
+      const delayedHistory = new Promise<void>(resolve => { releaseHistory = resolve })
+      let releaseAssignments!: () => void
+      const delayedAssignments = new Promise<void>(resolve => { releaseAssignments = resolve })
+      let releaseProgress!: () => void
+      const delayedProgress = new Promise<void>(resolve => { releaseProgress = resolve })
+      let releaseGuide!: () => void
+      const delayedGuide = new Promise<void>(resolve => { releaseGuide = resolve })
+      let holdGuide = true
+      let holdArchiveSwitch = false
+      let releaseArchiveSwitch!: () => void
+      const delayedArchiveSwitch = new Promise<void>(resolve => { releaseArchiveSwitch = resolve })
+      const renewalRequests: { id: string; enrollmentId: string; semester: null; status: string; requestedDays: number; reason: string }[] = []
+      let holdHistory = true
+      let holdAssignments = true
+      let holdProgress = false
+      let remainingStudyDays = 50
+      await page.route('**/api/**', async route => {
+        const url = new URL(route.request().url())
+        const path = url.pathname
+        const id = url.searchParams.get('programId') || 'active'
+        const json = async (data: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) })
+        if (path === '/api/programs') return json({ programs: programs.filter(p => p.id === 'active') })
+        if (path === '/api/my/enrollments') return json({ enrollments: programs.map(p => ({ id: 'enr-' + p.id, programId: p.id, status: statuses[p.id], certificateNo: p.id === 'graduated' ? 'QA-CERT' : null, program: p })) })
+        if (path === '/api/progress') {
+          if (id === 'expired' && holdArchiveSwitch) { holdArchiveSwitch = false; await delayedArchiveSwitch }
+          if (id === 'active' && holdProgress) { holdProgress = false; await delayedProgress }
+          return json(progress(id))
+        }
+        if (path === '/api/assignments') {
+          if (id === 'active' && holdAssignments) { holdAssignments = false; await delayedAssignments }
+          return json({ assignments: [{ id: 'assignment-' + id, programId: id, title: 'QA assignment ' + id, semester: 1, submitted: true, submission: { status: 'GRADED', score: 81 } }] })
+        }
+        if (path === '/api/study-guides') return json({ guides: [] })
+        if (path === '/api/study-schedule') return json({ items: [] })
+        if (path === '/api/student/reminders') {
+          const enrollmentId = url.searchParams.get('enrollmentId')
+          const reminders = enrollmentId === 'enr-active' ? [{
+            enrollmentId, programId: 'active', programTitle: titles.active, status: 'ACTIVE',
+            maxDays: 90, deadlineAt: new Date(Date.now() + remainingStudyDays * 86400000).toISOString(),
+            daysLeft: remainingStudyDays, pending: [], renewableSemesters: [], canRenewProgram: true,
+          }] : []
+          return json({ reminders, requests: renewalRequests.filter(r => r.enrollmentId === enrollmentId) })
+        }
+        if (path === '/api/student/extension-requests' && route.request().method() === 'POST') {
+          const body = route.request().postDataJSON()
+          assert(body.enrollmentId === 'enr-active' && body.semester === null && body.requestedDays === 7, 'incorrect early extension scope or days')
+          const request = { id: 'renewal-1', status: 'PENDING', ...body }
+          renewalRequests.push(request)
+          return json({ ok: true, request })
+        }
+        if (path === '/api/mercy') return json({ requests: [], eligible: [] })
+        if (path === '/api/chat') return json({ messages: [] })
+        if (path === '/api/my/academic-memory') return json({ memory: null })
+        if (path === '/api/my/micro-credentials') return json({ earned: [], available: [] })
+        if (path === '/api/my/dashboard-summary') return json(null)
+        if (path === '/api/service-deliverables') return json({ deliverables: [] })
+        if (path === '/api/my/guide-video') {
+          if (url.searchParams.get('programId') !== 'active') return json({}, 404)
+          if (holdGuide) { holdGuide = false; await delayedGuide }
+          return json({ guide: { introText: 'QA selected program guide', videoUrl: 'https://example.invalid/guide.mp4' } })
+        }
+        if (path === '/api/my/lectures') return json({}, 404)
+        if (path === '/api/program-exam/appeal' || path === '/api/unit-exam/appeal') {
+          if (route.request().method() === 'POST') {
+            const body = route.request().postDataJSON()
+            const attempt = history.expired.find(item => item.id === body.attemptId)
+            assert(attempt && attempt.canAppeal, 'appeal submission must target an eligible expired-program attempt')
+            assert(path === (attempt!.kind === 'UNIT' ? '/api/unit-exam/appeal' : '/api/program-exam/appeal'), 'wrong grade appeal endpoint')
+            assert(typeof body.reason === 'string' && body.reason.length >= 10, 'appeal reason missing')
+            posted.push({ path, ...body })
+            attempt!.status = 'PENDING'
+            attempt!.canAppeal = false
+            return json({ ok: true })
+          }
+          if (id === 'active' && holdHistory) { holdHistory = false; await delayedHistory }
+          return json({ attempts: history[id as keyof typeof history] || [] })
+        }
+        errors.push('Unexpected API: ' + path)
+        return json({ error: 'Unexpected fixture request' }, 500)
+      })
+      const programButton = (id: string) => page.locator('button[aria-pressed]').filter({ hasText: titles[id] })
+      const panel = page.getByRole('region', { name: 'مراجعة درجات الامتحانات' })
+      const expand = () => panel.getByRole('button', { name: 'نتائج الامتحانات والاعتراضات' }).click()
+      const tabSelector = page.locator('select[aria-label="القائمة الكاملة لتبويبات بوابة الطالب"]')
+      const guideOption = tabSelector.locator('option[value="guide"]')
+      try {
+        const firstGuideRequest = page.waitForRequest(r => r.url().includes('/api/my/guide-video?programId=active'))
+        await page.goto(`http://127.0.0.1:${server.port}/student`)
+        await expect(programButton('active')).toHaveAttribute('aria-pressed', 'true')
+        await expect(programButton('graduated')).toContainText('خريج')
+        await expect(page.getByText('رقم الشهادة سيصدر تلقائياً', { exact: false })).toHaveCount(0)
+        const firstHistoryRequest = page.waitForRequest(r => r.url().includes('/api/program-exam/appeal?programId=active'))
+        await expand()
+        await firstHistoryRequest
+        await firstGuideRequest
+
+        // Switch while both old grade history and old assignments are in flight.
+        await programButton('expired').click()
+        await expect(programButton('expired')).toHaveAttribute('aria-pressed', 'true')
+        const staleGuideResponse = page.waitForResponse(r => r.url().includes('/api/my/guide-video?programId=active'))
+        releaseGuide()
+        await staleGuideResponse
+        await expect(guideOption).toHaveCount(0)
+        await expect(page.getByText('QA assignment expired', { exact: false })).toBeVisible()
+        await expand()
+        await expect(panel.getByText('QA Expired Semester Grade', { exact: false })).toBeVisible()
+        const oldHistoryResponse = page.waitForResponse(r => r.url().includes('/api/program-exam/appeal?programId=active'))
+        releaseHistory()
+        releaseAssignments()
+        await oldHistoryResponse
+        await expect(panel.getByText('QA Active Grade', { exact: false })).toHaveCount(0)
+        await expect(page.getByText('QA assignment active', { exact: false })).toHaveCount(0)
+
+        for (const [label, title] of [['اعتراض على درجة الفصل', 'QA Expired Semester Grade'], ['التماس مراجعة درجة الوحدة', 'QA Expired Unit Grade']]) {
+          const attemptRow = panel.locator('article').filter({ hasText: title })
+          await attemptRow.getByRole('button', { name: label }).click()
+          await expect(attemptRow.getByRole('button', { name: 'إرسال طلب المراجعة' })).toBeDisabled()
+          await attemptRow.getByRole('textbox', { name: 'سبب الاعتراض على الدرجة' }).fill('طلب مراجعة الدرجة التجريبية')
+          await attemptRow.getByRole('button', { name: 'إرسال طلب المراجعة' }).click()
+          await expect(attemptRow.getByText('طلب المراجعة قيد الدراسة')).toBeVisible()
+          await expect(panel.getByRole('button', { name: 'تحديث النتائج' })).toBeEnabled()
+        }
+        assert(posted.length === 2 && posted[0].attemptId === 'e-sem' && posted[1].attemptId === 'e-unit', 'wrong or duplicate appeal submission')
+        history.expired[0].status = 'REVIEWED'
+        history.expired[0].response = 'QA reviewer response'
+        await panel.getByRole('button', { name: 'تحديث النتائج' }).click()
+        await expect(panel.getByText('QA reviewer response', { exact: false })).toBeVisible()
+        assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 2 && [...el.querySelectorAll('button, textarea')].every(c => { const r = c.getBoundingClientRect(); return r.left >= -2 && r.right <= innerWidth + 2 })), 'appeal controls overflow viewport')
+        await page.screenshot({ path: `test-results/student-program-browser/${viewport.width}-expired.png` })
+
+        // A slow request to open the active program must not win over a later
+        // click on the graduated program.
+        holdProgress = true
+        const slowRequest = page.waitForRequest(r => r.url().includes('/api/progress?programId=active'))
+        await programButton('active').click()
+        await slowRequest
+        await programButton('graduated').click()
+        await expect(programButton('graduated')).toHaveAttribute('aria-pressed', 'true')
+        const slowResponse = page.waitForResponse(r => r.url().includes('/api/progress?programId=active'))
+        releaseProgress()
+        await slowResponse
+        await expand()
+        await expect(panel.getByText('QA Graduated Grade', { exact: false })).toBeVisible()
+        await expect(panel.getByText('أُصدرت شهادة البرنامج')).toBeVisible()
+        await expect(panel.getByRole('button', { name: 'اعتراض على درجة الفصل' })).toHaveCount(0)
+        await expect(panel.getByText('QA Expired Semester Grade', { exact: false })).toHaveCount(0)
+        await expect(programButton('graduated')).toHaveAttribute('aria-pressed', 'true')
+        await page.screenshot({ path: `test-results/student-program-browser/${viewport.width}-graduated.png` })
+
+        await programButton('active').click()
+        await expect(programButton('active')).toHaveAttribute('aria-pressed', 'true')
+        await expand()
+        await expect(panel.getByText('QA Active Grade', { exact: false })).toBeVisible()
+        await expect(panel.getByText('QA Graduated Grade', { exact: false })).toHaveCount(0)
+        await expect(guideOption).toHaveCount(1)
+        const earlyExtension = page.getByRole('region', { name: 'طلب تمديد البرنامج' })
+        const renewal = page.getByRole('region', { name: 'تمديد أو تجديد البرنامج' })
+        const urgentReminder = page.getByRole('alert', { name: 'تذكير دراسي' })
+        await expect(earlyExtension.getByRole('button', { name: 'طلب تمديد البرنامج', exact: true })).toBeVisible()
+        await expect(renewal).toHaveCount(0)
+        await expect(urgentReminder).toHaveCount(0)
+        await earlyExtension.getByRole('button', { name: 'طلب تمديد البرنامج', exact: true }).click()
+        await expect(earlyExtension.getByPlaceholder('أيام التمديد')).toBeVisible()
+        await earlyExtension.getByRole('button', { name: 'إلغاء' }).click()
+        await expect(earlyExtension.getByPlaceholder('أيام التمديد')).toHaveCount(0)
+        await earlyExtension.getByRole('button', { name: 'طلب تمديد البرنامج', exact: true }).click()
+        await earlyExtension.getByPlaceholder('أيام التمديد').fill('7')
+        await earlyExtension.getByPlaceholder('سبب مقنع للتمديد...').fill('طلب تمديد دراسي قبل انتهاء المدة')
+        await earlyExtension.getByRole('button', { name: 'إرسال الالتماس' }).click()
+        await expect(renewal.getByText('طلب تمديد البرنامج (7 يومًا) معلق بانتظار قرار الأدمن.')).toBeVisible()
+        await expect(earlyExtension).toHaveCount(0)
+        assert(renewalRequests.length === 1, 'early extension must be submitted exactly once')
+        // Restore the genuine urgent banner when the actual deadline approaches.
+        // Skip autoplay in this test; keep the existing manual voice button.
+        await page.evaluate(() => sessionStorage.setItem('reminder-voice-played', new Date().toISOString().slice(0, 10)))
+        remainingStudyDays = 5
+        await renewal.getByRole('button', { name: 'تحديث حالة البرنامج والالتماسات' }).click()
+        await expect(urgentReminder.getByText('تنبيه: باقي 5 أيام', { exact: false })).toBeVisible()
+        await expect(urgentReminder.getByRole('button', { name: 'استمع للتذكير' })).toBeVisible()
+        await expect(urgentReminder.getByText('طلب تمديد البرنامج (7 يومًا) معلق بانتظار قرار الأدمن.')).toBeVisible()
+        await expect(earlyExtension).toHaveCount(0)
+
+        // Select the guide while a program change is in flight. Once the archive
+        // is committed, the hidden tab must reset to the programs workspace.
+        holdArchiveSwitch = true
+        const archiveRequest = page.waitForRequest(r => r.url().includes('/api/progress?programId=expired'))
+        await programButton('expired').click()
+        await archiveRequest
+        await page.evaluate(() => window.dispatchEvent(new CustomEvent('aact:dashboard-tab', { detail: { tab: 'guide' } })))
+        await expect(page.getByText('QA selected program guide', { exact: true })).toBeVisible()
+        releaseArchiveSwitch()
+        await expect(programButton('expired')).toHaveAttribute('aria-pressed', 'true')
+        await expect(tabSelector).toHaveValue('programs')
+        await expect(guideOption).toHaveCount(0)
+        await expect(page.getByText('QA selected program guide', { exact: true })).toHaveCount(0)
+        assert(errors.length === 0, `student browser errors: ${errors.join('; ')}`)
+        console.log(`STUDENT_PROGRAM_BROWSER PASS ${viewport.width}x${viewport.height}: real DashboardView, delayed program/history requests, both appeal buttons, reviewed response, graduated protection, scoped guide, compact early extension, urgent reminder`)
+      } finally {
+        releaseHistory()
+        releaseAssignments()
+        releaseProgress()
+        releaseGuide()
+        releaseArchiveSwitch()
+        await page.close()
+      }
+    }
+    console.log('STUDENT_PROGRAM_BROWSER: BOTH VIEWPORTS PASSED (mock HTTP, real dashboard and Chromium)')
+  } finally {
+    await browser?.close()
+    server?.stop(true)
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
 if (process.env.AACT_DIALOG_BROWSER === '1') {
-  testAdminActionDialogInBrowser().catch((error) => { console.error(error); process.exitCode = 1 })
+  testAdminActionDialogInBrowser().then(testStudentProgramNavigationInBrowser).catch((error) => { console.error(error); process.exitCode = 1 })
 }
 

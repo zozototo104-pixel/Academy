@@ -1,5 +1,5 @@
 import { db } from './db'
-import { getSemesterState } from './semester-lifecycle'
+import { submissionWindowCheck, windowContextFor, renewalDeadlineFor } from './semester-lifecycle'
 import { enqueueOutbox } from './outbox'
 
 // التماسات إعادة الفتح (المرحلة 4) — نظام مستقل عن التماسات الدرجات:
@@ -43,12 +43,14 @@ export async function createReopenAppeal(
   // the lock. Clients without transactions (test doubles) keep the
   // previous sequential path.
   const createOnce = async (c: AnyClient): Promise<ReopenAppealResult> => {
-    const state = await getSemesterState(c, enrollment.id, semester)
-    if (state?.status === 'CLOSED') return { ok: false, code: 'SEMESTER_CLOSED' }
+    const context = await windowContextFor(c, args.userId, programId)
+    if (!context) return { ok: false, code: 'ENROLLMENT_NOT_FOUND' }
+    const period = await submissionWindowCheck(c, { ...context, semester })
+    if (!period.ok) return { ok: false, code: 'SEMESTER_CLOSED' }
     const store = (c as AnyClient)?.reopenAppeal
     if (!store?.create) return { ok: false, code: 'INVALID_INPUT' }
     const existing = await store.findFirst({
-      where: { enrollmentId: enrollment.id, unitId: unitId ?? undefined, status: 'PENDING' },
+      where: { enrollmentId: enrollment.id, semester, unitId, status: 'PENDING' },
       select: { id: true },
     }).catch(() => null)
     if (existing) return { ok: false, code: 'APPEAL_ALREADY_PENDING' }
@@ -117,6 +119,12 @@ export async function decideReopenAppeal(
   const appeal = await store.findUnique({ where: { id: args.appealId } }).catch(() => null)
   if (!appeal) return { ok: false, code: 'APPEAL_NOT_FOUND' }
   if (appeal.status !== 'PENDING') return { ok: false, code: 'APPEAL_ALREADY_DECIDED' }
+  if (args.approve) {
+    const context = await windowContextFor(client, appeal.userId, appeal.programId)
+    if (!context || !(await submissionWindowCheck(client, { ...context, semester: appeal.semester })).ok) {
+      return { ok: false, code: 'SEMESTER_CLOSED' }
+    }
+  }
   // تحديث مشروط بالحالة: جلسة أخرى حسمت أولًا ⟸ count=0 ونرفض بأمانة.
   const updated = await store.updateMany({
     where: { id: args.appealId, status: 'PENDING' },
@@ -183,6 +191,8 @@ export async function hasApprovedReopenGrant(
   client: AnyClient,
   args: { enrollmentId: string; unitId?: string | null; semester: number },
 ): Promise<boolean> {
+  const renewal = await renewalDeadlineFor(client, args.enrollmentId, args.semester)
+  if (renewal && renewal > new Date()) return true
   const store = (client as AnyClient)?.reopenAppeal
   if (!store?.findMany || !args.enrollmentId) return false
   const grants = await store.findMany({

@@ -281,7 +281,7 @@ export async function POST(req: NextRequest) {
   const sessionLimit = enforceApiRateLimit(req, 'ai:gemini-live-session', 12, 10 * 60 * 1000, user.id)
   if (sessionLimit) return sessionLimit
 
-  let body: { model?: string; voice?: string; dialect?: string; context?: string; purpose?: string; testOnly?: boolean; setupVariant?: SetupVariant } = {}
+  let body: { programId?: string; model?: string; voice?: string; dialect?: string; context?: string; purpose?: string; testOnly?: boolean; setupVariant?: SetupVariant } = {}
   try {
     body = await req.json()
   } catch (error) {
@@ -291,7 +291,7 @@ export async function POST(req: NextRequest) {
   const purpose = cleanPurpose(body.purpose)
   if (user.role === 'STUDENT' && purpose === 'SUPERVISOR') {
     try {
-      await requireStudentAiSupervisorAccess(user)
+      await requireStudentAiSupervisorAccess(user, body.programId)
     } catch (err: any) {
       if (err?.code === 'AI_SUPERVISOR_LOCKED') {
         return NextResponse.json({ error: err.reason, code: 'AI_SUPERVISOR_LOCKED' }, { status: 403 })

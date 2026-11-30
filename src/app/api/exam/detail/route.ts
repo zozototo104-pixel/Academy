@@ -1,3 +1,4 @@
+import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
@@ -30,9 +31,13 @@ export async function GET(req: NextRequest) {
     if (exam.status !== 'READY') return NextResponse.json({ error: 'اختبار الوحدة غير منشور لأنه يحتوي أسئلة تحتاج مراجعة.' }, { status: 403 })
 
     const enrollment = await db.enrollment.findUnique({
+      include: { program: { select: studyPeriodFields } },
       where: { userId_programId: { userId: user.id, programId: exam.unit.programId } },
     })
     if (!enrollment) return NextResponse.json({ error: 'يجب التسجيل في البرنامج أولاً' }, { status: 403 })
+    if (enrollmentArchiveMode(enrollment)) {
+      return NextResponse.json({ error: 'أُغلقت الأنشطة الأكاديمية لهذا التسجيل؛ النتائج السابقة متاحة للاطلاع.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
+    }
     if (!['ACTIVE', 'COMPLETED'].includes(enrollment.status)) {
       return NextResponse.json(
         { error: 'تسجيلك غير مفعل بعد — يجب أن تكون حالة التسجيل ACTIVE أو COMPLETED لفتح الاختبارات', code: 'ENROLLMENT_NOT_ACTIVE' },

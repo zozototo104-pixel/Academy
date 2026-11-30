@@ -44,7 +44,8 @@ export type SemesterRaiseMaturity = RaiseMaturity & {
 }
 
 type StandingContext = {
-  enrollment: { createdAt: Date | string; status: string; extensionDays?: number | null }
+  enrollmentId?: string
+  enrollment: { createdAt: Date | string; status: string; renewedUntil?: Date | string | null; extensionDays?: number | null }
   program: { category?: string | null; maxStudyDays?: number | null; semestersCount?: number | null }
 }
 
@@ -62,6 +63,7 @@ async function loadMaturityFacts(
     // or "the average is missing": refuse the action and let the API
     // report a real error rather than saving an ambiguous decision.
     getSemesterStanding(client, {
+      enrollmentId: input.enrollmentId,
       userId: input.userId,
       programId: input.programId,
       enrollment: input.enrollment,

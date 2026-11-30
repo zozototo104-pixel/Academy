@@ -12,6 +12,7 @@ export interface AgentCallbacks {
   onOutputStream?: (stream: MediaStream | null) => void
   onError?: (msg: string, code?: string, status?: number) => void
   /** سياق إضافي يرسل إلى جلسة Gemini Live، مثل سياق قاعة المناقشة أو الوحدة الدراسية. */
+  programId?: string
   context?: string
   /** Optional meeting-only endpoint; existing supervisor/defense sessions keep the default. */
   sessionEndpoint?: string
@@ -369,6 +370,7 @@ export class GeminiLiveAgent {
     if (this.cb.voice) body.voice = this.cb.voice
     if (this.cb.dialect) body.dialect = this.cb.dialect
     if (this.cb.purpose) body.purpose = this.cb.purpose
+    if (this.cb.programId) body.programId = this.cb.programId
     if (this.cb.context) body.context = this.cb.context
     if (this.cb.sessionAction) body.action = this.cb.sessionAction
     const sessionRes = await fetch(this.cb.sessionEndpoint || '/api/ai/gemini-live/session', {

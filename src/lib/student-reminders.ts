@@ -2,12 +2,12 @@ import { db } from '@/lib/db'
 import { notify, audit } from '@/lib/notify'
 import { sendEmail, emailTemplate } from '@/lib/mailer'
 import { calculateFinalGrade } from '@/lib/final-grade'
+import { assignmentWindow, semesterOpenedAtFromApproval } from '@/lib/assignment-due-date'
 import {
   getProgramMaxDays,
   getEnrollmentDeadline,
   getSemesterUnitWindows,
   daysLeftUntil,
-  addDays,
 } from '@/lib/program-duration'
 
 // محرك التذكير اليومي + إغلاق البرنامج عند انتهاء المدة القصوى.
@@ -32,7 +32,7 @@ function sameDay(a: Date, b: Date): boolean {
 
 function fmtDate(d: Date): string {
   try {
-    return d.toLocaleDateString('ar-EG')
+    return d.toLocaleDateString('ar-EG', { timeZone: 'Asia/Gaza' })
   } catch {
     return d.toISOString().slice(0, 10)
   }
@@ -59,34 +59,57 @@ export interface EnrollmentReminder {
 export async function buildEnrollmentReminder(enrollment: any, now = new Date()): Promise<EnrollmentReminder> {
   const program = enrollment.program
   const maxDays = getProgramMaxDays(program)
-  const deadlineAt = getEnrollmentDeadline(enrollment.createdAt, program, enrollment.extensionDays || 0)
+  const deadlineAt = enrollment.renewedUntil ?? getEnrollmentDeadline(enrollment.createdAt, program, enrollment.extensionDays || 0)
   const daysLeft = deadlineAt ? daysLeftUntil(deadlineAt, now) : null
   const completedUnits = safeJsonArray(enrollment.completedUnits)
-  const units = await db.unit.findMany({
-    where: { programId: enrollment.programId, status: 'APPROVED' },
-    orderBy: [{ semester: 'asc' }, { order: 'asc' }],
-    select: { id: true, title: true, semester: true, order: true },
-  })
-  const windows = getSemesterUnitWindows(enrollment.createdAt, program, units, enrollment.extensionDays || 0)
-  const windowByUnit = new Map(windows.map((w) => [w.unitId, w]))
-  const unitWindows = windows.map((w) => ({
+  const [allUnits, approvals, closedStates, grants] = await Promise.all([
+    db.unit.findMany({
+      where: { programId: enrollment.programId },
+      orderBy: [{ semester: 'asc' }, { order: 'asc' }],
+      select: { id: true, title: true, semester: true, order: true, status: true },
+    }),
+    db.semesterResultApproval.findMany({
+      where: { enrollmentId: enrollment.id },
+      select: { semester: true, decidedAt: true, updatedAt: true, createdAt: true },
+    }),
+    db.enrollmentSemesterState.findMany({
+      where: { enrollmentId: enrollment.id, status: 'CLOSED' },
+      select: { semester: true },
+    }),
+    db.programExtensionRequest.findMany({
+      where: { enrollmentId: enrollment.id, status: 'APPROVED', validUntil: { gt: now } },
+      orderBy: { validUntil: 'desc' }, select: { semester: true, validUntil: true },
+    }),
+  ])
+  const units = allUnits.filter(u => u.status === 'APPROVED')
+  const closedSemesters = new Set([...approvals, ...closedStates].map(s => s.semester))
+  const renewedEnd = (semester: number): Date | null => {
+    if (closedSemesters.has(semester)) return null
+    const end = grants.find(g => g.semester === null || g.semester === semester)?.validUntil
+    if (!end) return null
+    return deadlineAt && deadlineAt < end ? deadlineAt : end
+  }
+  const windows = getSemesterUnitWindows(enrollment.createdAt, program, allUnits, enrollment.extensionDays || 0)
+    .map(w => ({ ...w, endAt: renewedEnd(w.semester) ?? w.endAt }))
+  const windowByUnit = new Map(windows.map(w => [w.unitId, w]))
+  const unitWindows = windows.filter(w => units.some(u => u.id === w.unitId)).map(w => ({
     ...w,
-    title: units.find((u) => u.id === w.unitId)?.title || '',
+    title: units.find(u => u.id === w.unitId)?.title || '',
   }))
   const pending: PendingItem[] = []
   for (const unit of units) {
-    if (completedUnits.includes(unit.id)) continue
+    if (completedUnits.includes(unit.id) || closedSemesters.has(unit.semester)) continue
     const w = windowByUnit.get(unit.id)
     const detail = w
-      ? daysLeftUntil(w.endAt, now) < 0
-        ? `انتهت نافذتها في ${fmtDate(w.endAt)} — أكملها الآن`
+      ? w.endAt <= now
+        ? `انتهت نافذتها في ${fmtDate(w.endAt)} — راجع أهلية الالتماس`
         : `نافذتها حتى ${fmtDate(w.endAt)}`
       : 'بانتظار الإكمال'
     pending.push({ kind: 'UNIT', title: unit.title, detail, link: '/?view=dashboard' })
   }
   const assignments = await db.programAssignment.findMany({
     where: { programId: enrollment.programId, status: 'PUBLISHED' },
-    select: { id: true, title: true, dueDays: true },
+    select: { id: true, title: true, dueDays: true, dueAt: true, semester: true, unitId: true },
   })
   const submissions = await db.assignmentSubmission.findMany({
     where: { userId: enrollment.userId, assignmentId: { in: assignments.map((a) => a.id) } },
@@ -94,18 +117,23 @@ export async function buildEnrollmentReminder(enrollment: any, now = new Date())
   })
   const submittedIds = new Set(submissions.filter((s) => s.status === 'SUBMITTED' || s.status === 'GRADED').map((s) => s.assignmentId))
   for (const a of assignments) {
-    if (submittedIds.has(a.id)) continue
-    const dueAt = a.dueDays ? addDays(new Date(enrollment.createdAt), a.dueDays) : null
+    if (submittedIds.has(a.id) || closedSemesters.has(a.semester)) continue
+    const openedAt = semesterOpenedAtFromApproval(approvals.find(ap => ap.semester === a.semester - 1))
+    const dueAt = renewedEnd(a.semester) ?? assignmentWindow({
+      enrolledAt: enrollment.createdAt, extensionDays: enrollment.extensionDays,
+      semester: a.semester, unitId: a.unitId, dueDays: a.dueDays, dueAtFixed: a.dueAt,
+      program, units: allUnits, semesterOpenedAt: openedAt,
+    }).dueAt
     const detail = dueAt
-      ? daysLeftUntil(dueAt, now) < 0
-        ? `انتهى موعده في ${fmtDate(dueAt)} — سلّمه الآن`
+      ? dueAt <= now
+        ? `انتهى موعده في ${fmtDate(dueAt)} — راجع أهلية الالتماس`
         : `آخر موعد ${fmtDate(dueAt)}`
       : 'بانتظار التسليم'
     pending.push({ kind: 'ASSIGNMENT', title: a.title, detail, link: '/?view=dashboard' })
   }
   const exams = await db.exam.findMany({
     where: { unit: { programId: enrollment.programId }, status: 'READY', questions: { some: {} } },
-    select: { id: true, title: true, unitId: true, unit: { select: { title: true } } },
+    select: { id: true, title: true, unitId: true, unit: { select: { title: true, semester: true } } },
   })
   const passedAttempts = await db.examAttempt.findMany({
     where: { userId: enrollment.userId, examId: { in: exams.map((e) => e.id) }, passed: true },
@@ -113,9 +141,11 @@ export async function buildEnrollmentReminder(enrollment: any, now = new Date())
   })
   const passedIds = new Set(passedAttempts.map((a) => a.examId))
   for (const exam of exams) {
-    if (passedIds.has(exam.id)) continue
+    if (passedIds.has(exam.id) || closedSemesters.has(exam.unit.semester)) continue
     if (completedUnits.includes(exam.unitId)) continue
-    pending.push({ kind: 'UNIT_EXAM', title: exam.unit?.title || exam.title, detail: 'أسئلة الوحدة بانتظار الحل', link: '/?view=dashboard' })
+    const w = windowByUnit.get(exam.unitId)
+    const detail = w && w.endAt <= now ? 'انتهت نافذة الوحدة — راجع أهلية الالتماس' : 'أسئلة الوحدة بانتظار الحل'
+    pending.push({ kind: 'UNIT_EXAM', title: exam.unit?.title || exam.title, detail, link: '/?view=dashboard' })
   }
   return { enrollmentId: enrollment.id, programId: enrollment.programId, programTitle: program.titleAr, maxDays, deadlineAt, daysLeft, unitWindows, pending }
 }
@@ -123,7 +153,7 @@ export async function buildEnrollmentReminder(enrollment: any, now = new Date())
 export function reminderText(reminder: EnrollmentReminder, userName: string): { title: string; body: string } {
   const lines: string[] = []
   if (reminder.deadlineAt && reminder.daysLeft != null && reminder.daysLeft <= 10 && reminder.daysLeft > 0) {
-    lines.push(`تنبيه مهم: باقي ${reminder.daysLeft} أيام على انتهاء مدة برنامج «${reminder.programTitle}» (${fmtDate(reminder.deadlineAt)})، وبعدها يُغلق البرنامج وتُرصَّد درجتك. إذا احتجت وقتًا إضافيًا، اطلب تمديدًا بأسباب مقنعة من لوحتك قبل انتهاء المدة.`)
+    lines.push(`تنبيه مهم: باقي ${reminder.daysLeft} أيام على انتهاء مدة برنامج «${reminder.programTitle}» (${fmtDate(reminder.deadlineAt)})، وبعدها يُغلق البرنامج وتُرصَّد درجتك. إذا احتجت وقتًا إضافيًا، اطلب تمديدًا بأسباب مقنعة من لوحتك بعد انتهاء المدة.`)
   }
   const top = reminder.pending.slice(0, 5)
   for (const item of top) {
@@ -160,10 +190,12 @@ export async function closeExpiredEnrollment(enrollment: any, now = new Date()):
   } catch (e) {
     console.error('close enrollment grade error', e)
   }
-  await db.enrollment.update({
-    where: { id: enrollment.id },
+  const closed = await db.enrollment.updateMany({
+    where: { id: enrollment.id, status: { in: [...REMINDER_ENROLLMENT_STATUSES] }, extensionDays: enrollment.extensionDays,
+      renewedUntil: enrollment.renewedUntil ?? null },
     data: { status: 'EXPIRED', ...(finalScore != null ? { finalScore } : {}) },
   })
+  if (!closed.count) return { closed: false, finalScore: null }
   await audit(null, 'ENROLLMENT_EXPIRED', 'Enrollment', enrollment.id, `أُغلق البرنامج لانتهاء المدة القصوى — الدرجة المرصودة: ${finalScore ?? 'لا يوجد'}`)
   const user = await db.user.findUnique({ where: { id: enrollment.userId }, select: { name: true, email: true } })
   const program = await db.program.findUnique({ where: { id: enrollment.programId }, select: { titleAr: true } })
@@ -184,9 +216,8 @@ export async function processDailyReminders(now = new Date()): Promise<{ checked
   let warned = 0
   for (const enrollment of enrollments) {
     const reminder = await buildEnrollmentReminder(enrollment, now)
-    if (reminder.deadlineAt && reminder.daysLeft != null && reminder.daysLeft <= 0) {
-      await closeExpiredEnrollment(enrollment, now)
-      closed++
+    if (reminder.deadlineAt && reminder.deadlineAt <= now) {
+      if ((await closeExpiredEnrollment(enrollment, now)).closed) closed++
       continue
     }
     const needsWarning = reminder.deadlineAt && reminder.daysLeft != null && reminder.daysLeft <= 10

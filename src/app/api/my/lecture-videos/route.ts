@@ -12,7 +12,7 @@ export async function GET(req: NextRequest) {
     if (!isLecturesEnabled()) {
       return NextResponse.json({ error: 'المحاضرات غير مفعّلة حاليًا' }, { status: 404 })
     }
-    let programIds = await getActiveLectureProgramIds(user.id)
+    let programIds = await getActiveLectureProgramIds(user.id, true)
     const programId = req.nextUrl.searchParams.get('programId')
     if (programId) programIds = programIds.filter((id) => id === programId)
     if (!programIds.length) return NextResponse.json({ videos: [] })

@@ -32,6 +32,94 @@ import {
   BookMarked, Hourglass, ScrollText, MessageCircle, Bell, ListChecks, Download, ExternalLink, Video, PlayCircle,
 } from 'lucide-react'
 
+type GradeAppealAttempt = {
+  id: string; kind: 'UNIT' | 'SEMESTER'; title: string; unitTitle: string | null
+  semester: number; score: number | null; submittedAt: string | null
+  status: string; response: string | null; canAppeal: boolean; unavailableReason: string | null
+}
+
+// This panel reads graded attempts only, never exam questions or submission access.
+// Key the component by enrollment so switching programs discards the old form.
+export function StudentGradeAppeals({ programId }: { programId: string }) {
+  const [expanded, setExpanded] = useState(false)
+  const [rows, setRows] = useState<GradeAppealAttempt[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [selected, setSelected] = useState<string | null>(null)
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const generation = useRef({ sequence: 0 })
+  const { toast } = useToast()
+  const load = useCallback(async () => {
+    const seq = ++generation.current.sequence
+    setLoading(true)
+    setError(null)
+    try {
+      const data = await api<{ attempts: GradeAppealAttempt[] }>(`/api/program-exam/appeal?programId=${encodeURIComponent(programId)}`)
+      if (seq === generation.current.sequence) setRows(data.attempts)
+    } catch (e: any) {
+      if (seq === generation.current.sequence) setError(e.message || 'تعذر تحميل نتائج الامتحانات')
+    } finally {
+      if (seq === generation.current.sequence) setLoading(false)
+    }
+  }, [programId])
+  useEffect(() => {
+    const tracker = generation.current
+    const timer = expanded ? setTimeout(() => { void load() }, 0) : undefined
+    return () => {
+      if (timer !== undefined) clearTimeout(timer)
+      ++tracker.sequence
+    }
+  }, [expanded, load])
+  const submit = async (row: GradeAppealAttempt) => {
+    if (busy || !row.canAppeal || reason.trim().length < 10) return
+    const seq = generation.current.sequence
+    setBusy(true)
+    try {
+      await api(row.kind === 'UNIT' ? '/api/unit-exam/appeal' : '/api/program-exam/appeal', {
+        method: 'POST', body: JSON.stringify({ attemptId: row.id, reason: reason.trim() }),
+      })
+      if (seq !== generation.current.sequence) return
+      setRows(prev => prev.map(item => item.id === row.id && item.kind === row.kind ? { ...item, status: 'PENDING', canAppeal: false } : item))
+      setSelected(null)
+      setReason('')
+      toast({ title: 'تم إرسال طلب مراجعة الدرجة' })
+      await load()
+    } catch (e: any) {
+      if (seq === generation.current.sequence) {
+        toast({ title: 'تعذر إرسال الاعتراض', description: e.message, variant: 'destructive' })
+        await load()
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+  return <section className="mt-4 space-y-3 rounded-xl border border-slate-200 p-3" aria-label="مراجعة درجات الامتحانات">
+    <Button type="button" variant="outline" aria-expanded={expanded} disabled={busy} onClick={() => setExpanded(v => !v)}>نتائج الامتحانات والاعتراضات</Button>
+    {expanded && <>
+      <p className="text-xs text-slate-600">يمكنك مراجعة درجات المحاولات المصححة دون إعادة الامتحان، حتى بعد انتهاء مهلة الدراسة ما لم تُعتمد نتيجة الفصل.</p>
+      <Button type="button" size="sm" variant="outline" disabled={loading || busy} onClick={() => void load()}>تحديث النتائج</Button>
+      {loading && <p role="status">جاري تحميل النتائج...</p>}
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {!loading && !error && !rows.length && <p className="text-sm">لا توجد محاولات مصححة في هذا البرنامج.</p>}
+      {!error && rows.map(row => {
+        const key = row.kind + ':' + row.id
+        return <article key={key} className="space-y-2 break-words rounded-lg border p-3 text-sm">
+          <p className="font-bold">{row.title} — الفصل {row.semester}</p>
+          {row.unitTitle && <p>{row.unitTitle}</p>}
+          <p>{row.score == null ? 'الدرجة غير متاحة' : `الدرجة: ${row.score}%`}{row.submittedAt ? ` · ${new Date(row.submittedAt).toLocaleDateString('ar-EG')}` : ''}</p>
+          {row.status === 'PENDING' ? <p>طلب المراجعة قيد الدراسة</p> : row.status === 'REVIEWED' ? <p>تمت مراجعة الاعتراض — {row.response || 'راجع الإدارة للتفاصيل.'}</p> : row.canAppeal ? (
+            selected === key ? <div className="space-y-2">
+              <Textarea aria-label="سبب الاعتراض على الدرجة" value={reason} maxLength={2000} onChange={e => setReason(e.target.value)} disabled={busy} />
+              <div className="flex flex-wrap gap-2"><Button type="button" disabled={busy || loading || reason.trim().length < 10} onClick={() => void submit(row)}>إرسال طلب المراجعة</Button><Button type="button" variant="outline" disabled={busy} onClick={() => { setSelected(null); setReason('') }}>إلغاء</Button></div>
+            </div> : <Button type="button" size="sm" variant="outline" disabled={busy || loading} onClick={() => { setSelected(key); setReason('') }}>{row.kind === 'UNIT' ? 'التماس مراجعة درجة الوحدة' : 'اعتراض على درجة الفصل'}</Button>
+          ) : <p className="text-xs text-slate-600">{row.unavailableReason || 'المراجعة غير متاحة لهذه المحاولة.'}</p>}
+        </article>
+      })}
+    </>}
+  </section>
+}
+
 const STUDENT_STATUS_LABEL: Record<string, string> = {
   AWAITING_FEE: 'بانتظار رسوم التقديم',
   UNDER_REVIEW: 'قيد مراجعة الإدارة',
@@ -128,6 +216,8 @@ interface UnitInfo {
 }
 
 interface ProgressData {
+  enrollmentId: string
+  archiveMode: 'GRADUATED' | 'EXPIRED' | null
   program: {
     id: string
     slug: string
@@ -197,6 +287,7 @@ interface ProgressData {
     passed: boolean
     progression?: { open: boolean; reasons: string[] }
     decisionBrief?: SemesterDecisionBrief | null
+    activityWindow?: { open: boolean; message: string | null; canResume: boolean }
     readiness?: {
       semester: number
       readyMarked: boolean
@@ -405,6 +496,8 @@ export function DashboardView() {
   const [active, setActive] = useState<ProgressData | null>(null)
   const [decisionDialog, setDecisionDialog] = useState<{ semester: number; mode: 'ready' | 'raise' } | null>(null)
   const [decisionBusy, setDecisionBusy] = useState(false)
+  const openSequence = useRef(0)
+  const requestedProgramRef = useRef<string | null>(null)
   const [studyGuides, setStudyGuides] = useState<StudentStudyGuide[]>([])
   const [studyScheduleItems, setStudyScheduleItems] = useState<StudentStudyScheduleItem[]>([])
   const [assignments, setAssignments] = useState<StudentAssignment[]>([])
@@ -428,9 +521,13 @@ export function DashboardView() {
   const [serviceDeliverablesLoading, setServiceDeliverablesLoading] = useState(true)
   const [dashboardTab, setDashboardTab] = useState('programs')
   const [adminMessagesAdmissionId, setAdminMessagesAdmissionId] = useState<string | null>(null)
-  const [lecturesVisible, setLecturesVisible] = useState(false)
-  const [guideVisible, setGuideVisible] = useState(false)
-  const [guideVideo, setGuideVideo] = useState<{ introText: string; videoUrl: string } | null>(null)
+  const [lectureAvailability, setLectureAvailability] = useState<{ programId?: string; visible: boolean } | null>(null)
+  const [guideAvailability, setGuideAvailability] = useState<{ programId: string; video: { introText: string; videoUrl: string } | null } | null>(null)
+  const selectedProgramId = active?.program.id
+  const selectedArchiveMode = active?.archiveMode
+  const lecturesVisible = lectureAvailability?.programId === selectedProgramId && lectureAvailability?.visible === true
+  const guideVideo = !selectedArchiveMode && guideAvailability?.programId === selectedProgramId ? guideAvailability?.video ?? null : null
+  const guideVisible = Boolean(guideVideo)
   const [programSection, setProgramSection] = useState('academic')
   const [programContentTab, setProgramContentTab] = useState('guides')
   const dashboardContentRef = useRef<HTMLDivElement | null>(null)
@@ -499,43 +596,38 @@ export function DashboardView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dashboardTab])
 
-  // تبويب المحاضرات يظهر فقط إذا كانت الميزة متاحة لبرامج الطالب فعليًا على
-  // السيرفر (القائمة ترجع 404 عند الإطفاء أو غياب برنامج مفعّل).
+  // Keep availability scoped to the selected program; ignore stale responses.
   useEffect(() => {
     let cancelled = false
-    fetch('/api/my/lectures', { cache: 'no-store' })
-      .then((res) => {
-        if (!cancelled) setLecturesVisible(res.ok)
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
+    const query = selectedProgramId ? '?programId=' + encodeURIComponent(selectedProgramId) : ''
+    const finish = (visible: boolean) => {
+      if (cancelled) return
+      setLectureAvailability({ programId: selectedProgramId, visible })
+      if (!visible && selectedProgramId) setDashboardTab(tab => tab === 'lectures' ? 'programs' : tab)
     }
-  }, [])
+    fetch('/api/my/lectures' + query, { cache: 'no-store' })
+      .then(res => finish(res.ok))
+      .catch(() => finish(false))
+    return () => { cancelled = true }
+  }, [selectedProgramId])
 
-  // تبويب دليل الدراسة يظهر فقط لطالب فعّال في دبلوم إدارة الموارد البشرية
-  // وعند وجود فيديو دليل مفعّل (السيرفر يرجع 404 في غير ذلك، فيبقى التبويب مخفيًا).
+  // The guide belongs to the selected program, not merely to the student's account.
   useEffect(() => {
+    if (!selectedProgramId || selectedArchiveMode) return
     let cancelled = false
-    fetch('/api/my/guide-video', { cache: 'no-store' })
-      .then(async (res) => {
-        if (cancelled) return
-        if (!res.ok) {
-          setGuideVisible(false)
-          setGuideVideo(null)
-          return
-        }
-        const data = await res.json().catch(() => null)
-        if (!cancelled && data?.guide?.videoUrl) {
-          setGuideVisible(true)
-          setGuideVideo({ introText: String(data.guide.introText || ''), videoUrl: String(data.guide.videoUrl) })
-        }
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
+    const finish = (video: { introText: string; videoUrl: string } | null) => {
+      if (cancelled) return
+      setGuideAvailability({ programId: selectedProgramId, video })
+      if (!video) setDashboardTab(tab => tab === 'guide' ? 'programs' : tab)
     }
-  }, [])
+    fetch('/api/my/guide-video?programId=' + encodeURIComponent(selectedProgramId), { cache: 'no-store' })
+      .then(async res => {
+        const data = res.ok ? await res.json().catch(() => null) : null
+        finish(data?.guide?.videoUrl ? { introText: String(data.guide.introText || ''), videoUrl: String(data.guide.videoUrl) } : null)
+      })
+      .catch(() => finish(null))
+    return () => { cancelled = true }
+  }, [selectedProgramId, selectedArchiveMode, active?.status])
 
   const displayStudyGuides = useMemo(() => studyGuides.map((guide) => ({
     ...guide,
@@ -608,32 +700,55 @@ export function DashboardView() {
     return () => { cancelled = true }
   }, [loadList])
 
-  const open = async (programId: string) => {
-    setLoadingActive(true)
+  const open = async (programId: string, refreshStudy = false) => {
+    if (refreshStudy && requestedProgramRef.current !== programId) return
+    requestedProgramRef.current = programId
+    const sequence = ++openSequence.current
+    if (!refreshStudy) setLoadingActive(true)
     try {
       const d = await api<ProgressData>(`/api/progress?programId=${programId}`)
+      if (sequence !== openSequence.current) return
+      const switched = Boolean(active && active.program.id !== programId)
+      if (switched) {
+        setGuideAvailability(null)
+        setLectureAvailability(null)
+      }
+      setDashboardTab(tab => {
+        if (d.archiveMode && ['guide', 'supervision', 'thesis'].includes(tab)) return 'programs'
+        // Availability must be rechecked for the new program before showing these tabs.
+        if (switched && ['guide', 'lectures'].includes(tab)) return 'programs'
+        return tab
+      })
+      useAppStore.setState({ activeProgramId: programId })
       setActive(d)
-      setAssignments([])
-      setStudyGuides([])
-      setStudyScheduleItems([])
-      const returningToSchedule = useAppStore.getState().activeProgramId === programId
-        && new URLSearchParams(window.location.search).get('section') === 'schedule'
-      setProgramSection(returningToSchedule ? 'schedule' : 'academic')
+      setEnrollments(prev => prev.map(e => e.id === d.enrollmentId ? { ...e, status: d.status } : e))
+      if (!refreshStudy) {
+        setAssignments([])
+        setStudyGuides([])
+        setStudyScheduleItems([])
+        const returningToSchedule = new URLSearchParams(window.location.search).get('section') === 'schedule'
+        setProgramSection(returningToSchedule ? 'schedule' : 'academic')
+      }
       Promise.all([
-        api<{ assignments: StudentAssignment[] }>(`/api/assignments?programId=${programId}`).catch(() => ({ assignments: [] as StudentAssignment[] })),
-        api<{ guides: StudentStudyGuide[] }>(`/api/study-guides?programId=${programId}`).catch(() => ({ guides: [] as StudentStudyGuide[] })),
-        api<{ items: StudentStudyScheduleItem[] }>(`/api/study-schedule?programId=${programId}`).catch(() => ({ items: [] as StudentStudyScheduleItem[] })),
+        api<{ assignments: StudentAssignment[] }>(`/api/assignments?programId=${programId}`).catch(() => null),
+        api<{ guides: StudentStudyGuide[] }>(`/api/study-guides?programId=${programId}`).catch(() => null),
+        api<{ items: StudentStudyScheduleItem[] }>(`/api/study-schedule?programId=${programId}`).catch(() => null),
       ])
         .then(([a, g, schedule]) => {
-          setAssignments(a.assignments || [])
-          setStudyGuides(g.guides || [])
-          setStudyScheduleItems(schedule.items || [])
+          if (sequence !== openSequence.current) return
+          if (a) setAssignments(a.assignments || [])
+          if (g) setStudyGuides(g.guides || [])
+          if (schedule) setStudyScheduleItems(schedule.items || [])
+          if (refreshStudy && (!a || !g || !schedule)) toast({ title: 'تعذر تحديث بعض بيانات الدراسة', description: 'حالة التسجيل محدّثة. أعد تحديث البرنامج لتحميل البيانات المتبقية.', variant: 'destructive' })
         })
         .catch(() => null)
     } catch (e: any) {
-      toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
+      if (sequence === openSequence.current) {
+        requestedProgramRef.current = useAppStore.getState().activeProgramId
+        toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
+      }
     } finally {
-      setLoadingActive(false)
+      if (sequence === openSequence.current) setLoadingActive(false)
     }
   }
 
@@ -645,7 +760,7 @@ export function DashboardView() {
         body: JSON.stringify({ action: 'READY_FOR_EXAM', programId: active.program.id, semester }),
       })
       toast({ title: 'تم تحديث جاهزية الامتحان', description: res.message })
-      await open(active.program.id)
+      await open(active.program.id, true)
       return true
     } catch (e: any) {
       toast({ title: 'تعذر تفعيل الامتحان', description: e.message, variant: 'destructive' })
@@ -657,8 +772,12 @@ export function DashboardView() {
   // لا يجوز أن يترك طلب إغلاق مبكر محفوظًا بالخطأ.
   const markReadyForSemesterExam = async (semester: number) => {
     if (!active) return
+    const exam = (active.semesterExams || []).find((item) => item.semester === semester)
+    if (exam?.activityWindow?.open === false) {
+      toast({ title: 'الفصل غير متاح حاليًا', description: exam.activityWindow.message || 'راجع حالة الالتماس.', variant: 'destructive' })
+      return
+    }
     if (active.decisionActive) {
-      const exam = (active.semesterExams || []).find((item) => item.semester === semester)
       if (!exam?.decisionBrief) {
         toast({
           title: 'تعذر التحقق من حالة الفصل',
@@ -699,7 +818,7 @@ export function DashboardView() {
               ? 'طلب الإنهاء المبكر محفوظ — يُرفع عند اكتمال تصحيح امتحان الفصل ودرجاتك المعلّقة.'
               : 'اخترت استكمال أعمال الفصل — لا تُرفع نتيجتك إلا بطلبك أو عند انتهاء فترة الفصل.',
       })
-      await open(active.program.id)
+      await open(active.program.id, true)
     } catch (e: any) {
       toast({
         title: readinessActivated ? 'تفعّل الامتحان لكن لم يُحفظ قرار الفصل' : 'تعذر حفظ القرار',
@@ -722,7 +841,7 @@ export function DashboardView() {
         body: JSON.stringify({ action: 'SEMESTER_DECISION_WITHDRAW', programId: active.program.id, semester }),
       })
       toast({ title: 'تم سحب طلب الرفع', description: 'يمكنك استكمال أعمال الفصل والرفع مجددًا قبل انتهاء فترته.' })
-      await open(active.program.id)
+      await open(active.program.id, true)
     } catch (e: any) {
       toast({ title: 'تعذر سحب الطلب', description: e.message, variant: 'destructive' })
     } finally {
@@ -747,7 +866,7 @@ export function DashboardView() {
       await api('/api/assignments', { method: 'POST', body: fd })
       setAssignmentDrafts((prev) => ({ ...prev, [assignmentId]: '' }))
       setAssignmentFiles((prev) => ({ ...prev, [assignmentId]: null }))
-      if (active) await open(active.program.id)
+      if (active) await open(active.program.id, true)
       window.setTimeout(() => window.scrollTo({ top: scrollBeforeSubmit, behavior: 'smooth' }), 80)
       toast({ title: 'تم تسليم الواجب', description: 'سيظهر في لوحة الإدارة للتصحيح والمراجعة' })
     } catch (e: any) {
@@ -803,6 +922,11 @@ export function DashboardView() {
   }
 
   const currentStudentAction = (() => {
+    if (active?.archiveMode) return {
+      title: active.archiveMode === 'GRADUATED' ? 'تخرّجت من هذا البرنامج' : 'انتهت مدة هذا البرنامج',
+      text: active.archiveMode === 'GRADUATED' ? 'مواد البرنامج ونتائجك متاحة للمراجعة، وشهادتك في تبويب الشهادات.' : 'مواد البرنامج ونتائجك متاحة للمراجعة. يمكنك تقديم طلب تجديد مع توضيح السبب.',
+      tab: 'programs',
+    }
     if (studentSummary?.summary?.requiredAction) {
       const a = studentSummary.summary.requiredAction
       return { title: a.title, text: a.body, tab: a.target }
@@ -870,7 +994,7 @@ export function DashboardView() {
     const tuitionGate = exam.tuitionGate
     const tuitionLocked = Boolean(tuitionGate && !tuitionGate.allowed)
     const prereqLocked = exam.semester > 1 && exam.progression?.open !== true
-    const locked = prereqLocked || tuitionLocked || !readiness?.readyMarked
+    const locked = prereqLocked || tuitionLocked || !readiness?.readyMarked || (exam.activityWindow?.open === false && !exam.activityWindow.canResume)
     if (locked) return
     return openExam(exam.id, 'final')
   }
@@ -943,8 +1067,8 @@ export function DashboardView() {
   }
 
   const aiSupervisorAccess = studentSummary?.aiSupervisorAccess
-  const aiSupervisorAllowed = !!aiSupervisorAccess?.allowed
-  const aiSupervisorBlockedReason = aiSupervisorAccess?.reason || 'يتاح المشرف الذكي بعد سداد رسوم التقديم وتفعيل الإشراف من الإدارة.'
+  const aiSupervisorAllowed = !active?.archiveMode && !!aiSupervisorAccess?.allowed
+  const aiSupervisorBlockedReason = active?.archiveMode ? 'أُغلق الإشراف الأكاديمي لهذا البرنامج.' : aiSupervisorAccess?.reason || 'يتاح المشرف الذكي بعد سداد رسوم التقديم وتفعيل الإشراف من الإدارة.'
   const openAiSupervisor = () => {
     if (!aiSupervisorAllowed) {
       toast({ title: 'المشرف الذكي غير مفعل بعد', description: aiSupervisorBlockedReason, variant: 'destructive' })
@@ -999,14 +1123,14 @@ export function DashboardView() {
 
   const dashboardTabOptions = [
     { value: 'programs', label: 'الرئيسية والمقرر والكتاب', show: hasProgramDashboard },
-    { value: 'supervision', label: 'المشرف الذكي وحواراته ونقاط القوة', show: hasProgramDashboard },
+    { value: 'supervision', label: 'المشرف الذكي وحواراته ونقاط القوة', show: hasProgramDashboard && !active?.archiveMode },
     { value: 'lectures', label: 'المحاضرات واللقاءات', show: hasProgramDashboard && lecturesVisible },
     { value: 'guide', label: 'شرح خطوات الدراسة واجتياز الامتحانات في المنصة', show: hasProgramDashboard && guideVisible },
     { value: 'payments', label: 'المدفوعات والرسوم', show: true },
     { value: 'deliverables', label: 'المخرجات والخدمات', show: showDeliverablesTab },
     { value: 'notifications', label: 'الإشعارات والتنبيهات', show: true },
     { value: 'messages', label: 'رسائل الإدارة', show: true },
-    { value: 'thesis', label: 'بحث التخرج والمناقشة', show: hasProgramDashboard },
+    { value: 'thesis', label: 'بحث التخرج والمناقشة', show: hasProgramDashboard && !active?.archiveMode },
     { value: 'transcript', label: 'السجل الأكاديمي', show: hasProgramDashboard },
     { value: 'certs', label: 'الشهادات', show: hasProgramDashboard },
   ].filter((item) => item.show)
@@ -1018,7 +1142,7 @@ export function DashboardView() {
       text: 'شاهد الفيديو لتتعلم كيف تدرس من المنصة خطوة بخطوة',
       icon: <PlayCircle className="h-8 w-8 text-amber-600" />,
       action: () => selectDashboardTab('guide'),
-      show: hasProgramDashboard && guideVisible,
+      show: hasProgramDashboard && guideVisible && !active?.archiveMode,
       tone: 'from-amber-50 to-white border-amber-100',
     },
     {
@@ -1036,7 +1160,7 @@ export function DashboardView() {
       text: `${active?.units.length || 0} وحدة · ${assignments.length} واجب`,
       icon: <ClipboardCheck className="h-8 w-8 text-emerald-600" />,
       action: () => openProgramWorkspace('content'),
-      show: hasProgramDashboard,
+      show: !active?.archiveMode && hasProgramDashboard,
       tone: 'from-emerald-50 to-white border-emerald-100',
     },
     {
@@ -1054,7 +1178,7 @@ export function DashboardView() {
       text: `${active?.semesterExams?.length || 0} امتحان نهائي · اختبارات الوحدات داخل الوحدات`,
       icon: <ListChecks className="h-8 w-8 text-violet-600" />,
       action: () => openProgramWorkspace('content', 'exams'),
-      show: hasProgramDashboard,
+      show: !active?.archiveMode && hasProgramDashboard,
       tone: 'from-violet-50 to-white border-violet-100',
     },
     {
@@ -1063,7 +1187,7 @@ export function DashboardView() {
       text: publishedScheduleWeeks.length ? `${publishedScheduleWeeks.length} أسبوع منشور` : 'خطة الفصول والمواد',
       icon: <ScrollText className="h-8 w-8 text-sky-600" />,
       action: () => openProgramWorkspace('schedule'),
-      show: hasProgramDashboard,
+      show: !active?.archiveMode && hasProgramDashboard,
       tone: 'from-sky-50 to-white border-sky-100',
     },
     {
@@ -1105,14 +1229,14 @@ export function DashboardView() {
               <Bell className="h-4 w-4" />
               {!!studentSummary?.unread && <span className="absolute -right-1 -top-1 rounded-full bg-red-500 px-1.5 py-0.5 text-[10px] font-black text-white">{studentSummary.unread}</span>}
             </Button>
-            <Button type="button" variant="outline" onClick={openAiSupervisor} className="h-11 rounded-2xl border-[#c9a227]/40 bg-white px-3 text-xs font-black text-[#a8841a] hover:bg-[#fffaf0]">
+            <Button disabled={!!active?.archiveMode} type="button" variant="outline" onClick={openAiSupervisor} className="h-11 rounded-2xl border-[#c9a227]/40 bg-white px-3 text-xs font-black text-[#a8841a] hover:bg-[#fffaf0]">
               <Bot className="ml-1.5 h-4 w-4" /> المشرف الذكي
             </Button>
           </div>
         </div>
       </div>
 
-      <StudentReminderBanner />
+      {active && !loadingActive && active.archiveMode !== 'GRADUATED' && <StudentReminderBanner key={active.enrollmentId} enrollmentId={active.enrollmentId} archiveMode={active.archiveMode} onRefreshStudy={() => { if (useAppStore.getState().activeProgramId === active.program.id) void open(active.program.id, true) }} />}
 
       {enrollmentsLoadError && (
         <div className="mb-5 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700" role="alert">
@@ -1148,7 +1272,7 @@ export function DashboardView() {
                   <div className="rounded-2xl bg-white p-3 text-center text-xs font-black text-slate-600">طلبات دراسة<br /><span className="text-lg text-[#0f2b46]">{studentSummary.summary.studyRequests || 0}</span></div>
                   <div className="rounded-2xl bg-white p-3 text-center text-xs font-black text-slate-600">دفعات مطلوبة<br /><span className="text-lg text-[#0f2b46]">{studentSummary.summary.unpaidPayments}</span></div>
                   <div className="rounded-2xl bg-white p-3 text-center text-xs font-black text-slate-600">حالة القبول<br /><span className="text-sm text-[#0f2b46]">{studentStatusLabel(studentSummary.summary.latestStudy?.status || studentSummary.summary.latestAdmission?.status)}</span></div>
-                  <div className="rounded-2xl bg-white p-3 text-center text-xs font-black text-slate-600">التسجيل الدراسي<br /><span className="text-sm text-[#0f2b46]">{hasProgramDashboard ? 'مفعل' : 'بانتظار الاعتماد'}</span></div>
+                  <div className="rounded-2xl bg-white p-3 text-center text-xs font-black text-slate-600">التسجيل الدراسي<br /><span className="text-sm text-[#0f2b46]">{active?.archiveMode === 'EXPIRED' ? 'منتهي المدة' : active?.archiveMode === 'GRADUATED' ? 'خريج' : hasProgramDashboard ? 'مفعل' : 'بانتظار الاعتماد'}</span></div>
                 </>
               ) : (
                 <>
@@ -1251,7 +1375,7 @@ export function DashboardView() {
             <div className="rounded-[2rem] border border-red-100 bg-white p-4 shadow-sm">
               <div className="mb-3 flex items-center justify-between gap-2">
                 <h3 className="text-base font-black text-[#0f2b46]">المهام العاجلة</h3>
-                <span className="rounded-full bg-red-500 px-2 py-0.5 text-[11px] font-black text-white">{(pulseNotice ? 1 : 0) + assignments.filter((a) => !a.submitted).slice(0, 3).length}</span>
+                <span className="rounded-full bg-red-500 px-2 py-0.5 text-[11px] font-black text-white">{(pulseNotice ? 1 : 0) + assignments.filter((a) => !active?.archiveMode && !a.submitted).slice(0, 3).length}</span>
               </div>
               {pulseNotice ? (
                 <div className="mb-3 rounded-2xl border border-red-100 bg-red-50 p-3">
@@ -1278,7 +1402,7 @@ export function DashboardView() {
                 </div>
               ) : null}
               <div className="space-y-2">
-                {assignments.filter((a) => !a.submitted).slice(0, 3).map((assignment) => (
+                {assignments.filter((a) => !active?.archiveMode && !a.submitted).slice(0, 3).map((assignment) => (
                   <button key={assignment.id} type="button" onClick={() => openProgramWorkspace('content')} className="flex w-full items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-slate-50 p-3 text-right hover:bg-white">
                     <div className="min-w-0">
                       <p className="truncate text-xs font-black text-[#0f2b46]">{assignment.title}</p>
@@ -1287,7 +1411,7 @@ export function DashboardView() {
                     <FileText className="h-4 w-4 shrink-0 text-rose-500" />
                   </button>
                 ))}
-                {!pulseNotice && assignments.filter((a) => !a.submitted).length === 0 && (
+                {!pulseNotice && assignments.filter((a) => !active?.archiveMode && !a.submitted).length === 0 && (
                   <div className="rounded-2xl bg-emerald-50 p-3 text-center text-xs font-black text-emerald-700">لا توجد مهام عاجلة الآن</div>
                 )}
               </div>
@@ -1339,13 +1463,13 @@ export function DashboardView() {
                 {!active?.units?.length && <p className="rounded-2xl bg-slate-50 p-4 text-center text-xs font-bold text-slate-500">تظهر الوحدات بعد تفعيل البرنامج.</p>}
               </div>
             </div>
-            <div className="rounded-[1.75rem] border border-[#0f2b46]/10 bg-white p-4 shadow-sm">
+            {!active?.archiveMode && <div className="rounded-[1.75rem] border border-[#0f2b46]/10 bg-white p-4 shadow-sm">
               <h3 className="text-sm font-black text-[#0f2b46]">نصيحة اليوم</h3>
               <p className="mt-3 rounded-2xl bg-[#fffaf0] p-3 text-xs font-bold leading-6 text-[#5c4d1a]">خصص وقتًا يوميًا للمراجعة. المعرفة تقوى بالممارسة المستمرة، والمشرف الذكي جاهز لمساعدتك عند الحاجة.</p>
               <Button type="button" onClick={openAiSupervisor} className="mt-3 w-full rounded-2xl bg-[#2f6df6] text-xs font-black text-white hover:bg-[#1e55d6]">
                 ابدأ محادثة جديدة
               </Button>
-            </div>
+            </div>}
           </div>
         </div>
 
@@ -1363,7 +1487,7 @@ export function DashboardView() {
               ))}
             </select>
           </div>
-          <div className="rounded-[2rem] border border-blue-100 bg-gradient-to-br from-blue-50 to-white p-4 shadow-sm">
+          {!active?.archiveMode && <div className="rounded-[2rem] border border-blue-100 bg-gradient-to-br from-blue-50 to-white p-4 shadow-sm">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <p className="text-[11px] font-black text-blue-500">المشرف الذكي</p>
@@ -1374,7 +1498,7 @@ export function DashboardView() {
             <Button type="button" onClick={openAiSupervisor} className="mt-4 w-full rounded-2xl bg-[#2f6df6] text-xs font-black text-white hover:bg-[#1e55d6]">
               ابدأ محادثة جديدة
             </Button>
-          </div>
+          </div>}
           <div className="rounded-[2rem] border border-[#0f2b46]/10 bg-white p-4 shadow-sm">
             <h3 className="text-sm font-black text-[#0f2b46]">إشعارات مهمة</h3>
             <div className="mt-3 space-y-2 text-xs font-bold text-slate-600">
@@ -1401,7 +1525,7 @@ export function DashboardView() {
                   <BookOpen className="ml-1 hidden h-3.5 w-3.5 sm:inline" /> برامجي
                 </TabsTrigger>
               )}
-              {hasProgramDashboard && (
+              {hasProgramDashboard && !active?.archiveMode && (
                 <TabsTrigger value="supervision" className="text-[11px] font-bold sm:text-sm">
                   <MessageCircle className="ml-1 hidden h-3.5 w-3.5 sm:inline" /> إشرافي
                 </TabsTrigger>
@@ -1430,7 +1554,7 @@ export function DashboardView() {
               <TabsTrigger value="messages" className="text-[11px] font-bold sm:text-sm">
                 <MessageCircle className="ml-1 hidden h-3.5 w-3.5 sm:inline" /> رسائل الإدارة
               </TabsTrigger>
-              {hasProgramDashboard && (
+              {hasProgramDashboard && !active?.archiveMode && (
                 <TabsTrigger value="thesis" className="text-[11px] font-bold sm:text-sm">
                   <FileText className="ml-1 hidden h-3.5 w-3.5 sm:inline" /> بحث التخرج
                 </TabsTrigger>
@@ -1463,11 +1587,14 @@ export function DashboardView() {
                 <div className="flex flex-wrap gap-2">
                   {enrollments.map((e) => {
                     const prog = programs.find((p) => p.id === e.programId)
+                    const title = e.program?.titleAr || prog?.titleAr || 'برنامج'
                     const pending = e.status === 'PENDING_PAYMENT'
                     return (
                       <button
                         key={e.id}
-                        onClick={() => (pending ? toast({ title: 'التسجيل غير مفعل بعد', description: `أكمل سداد فاتورة «${prog?.titleAr || 'البرنامج'}» من تبويب «الدفعات» بالأسفل لفتح المحتوى` }) : open(e.programId))}
+                        type="button"
+                        aria-pressed={active?.program.id === e.programId}
+                        onClick={() => (pending ? toast({ title: 'التسجيل غير مفعل بعد', description: `أكمل سداد فاتورة «${title}» من تبويب «الدفعات» بالأسفل لفتح المحتوى` }) : open(e.programId))}
                         className={`rounded-full border px-4 py-2 text-xs font-extrabold transition-colors ${
                           pending
                             ? 'border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100'
@@ -1476,8 +1603,8 @@ export function DashboardView() {
                               : 'border-[#0f2b46]/15 bg-white text-[#0f2b46] hover:border-[#c9a227]'
                         }`}
                       >
-                        {prog?.titleAr || 'برنامج'}{' '}
-                        {e.status === 'COMPLETED' && '✓'}
+                        {title}{' '}
+                        {(e.status === 'CERTIFIED' || (e.status === 'COMPLETED' && e.certificateNo)) ? '· خريج' : e.status === 'EXPIRED' ? '· منتهي المدة' : e.status === 'COMPLETED' ? '· مكتمل' : ''}
                         {pending && <Banknote className="mr-1 inline h-3.5 w-3.5" />}
                       </button>
                     )
@@ -1493,6 +1620,20 @@ export function DashboardView() {
             <div className="flex h-48 items-center justify-center rounded-2xl bg-slate-50">
               <Loader2 className="h-8 w-8 animate-spin text-[#c9a227]" />
             </div>
+          ) : active?.archiveMode ? (
+            <Card><CardContent className="space-y-4 p-5">
+              <h2 className="text-lg font-black">{active.program.titleAr} · {active.archiveMode === 'GRADUATED' ? 'خريج' : 'منتهي المدة'}</h2>
+              <p>{currentStudentAction?.text}</p>
+              {(active.program.books || []).map(book => <Button key={book.id} variant="outline" onClick={() => openBookResource(book)}>{book.title}</Button>)}
+              {displayStudyGuides.filter(g => g.programId === active.program.id).map(g => <details key={g.id}><summary>{g.title}</summary><p>{g.overview}</p>{g.sections.map((s, i) => <p key={i}><b>{s.title}</b> {s.summary}</p>)}</details>)}
+              {active.units.map(u => <div key={u.id}><Button variant="ghost" onClick={() => openUnitGuarded(u)}>{u.title}</Button>{u.bestScore != null && <span>نتيجة الاختبار {u.bestScore}%</span>}</div>)}
+              {active.semesterExams?.filter(e => e.bestScore != null).map(e => <p key={e.id}>{e.title} · {e.bestScore}%</p>)}
+              {assignments.filter(a => a.programId === active.program.id && a.submission).map(a => <p key={a.id}>{a.title} · {a.submission?.score ?? 'تم التسليم'} {a.submission?.feedback}</p>)}
+              {active.finalScore != null && <p>النتيجة النهائية {active.finalScore}%</p>}
+              <StudentGradeAppeals key={active.enrollmentId} programId={active.program.id} />
+              <Button variant="outline" onClick={() => selectDashboardTab('transcript')}>السجل الأكاديمي</Button>
+              {active.archiveMode === 'GRADUATED' && <Button onClick={() => selectDashboardTab('certs')}>شهاداتي</Button>}
+            </CardContent></Card>
           ) : active ? (
             <Card className="border-[#0f2b46]/10">
               <CardContent className="p-5 sm:p-6">
@@ -1559,9 +1700,10 @@ export function DashboardView() {
                 )}
 
                 <SemesterTrackingCard tracking={active.semesterTracking} />
+                <StudentGradeAppeals key={active.enrollmentId} programId={active.program.id} />
                 <StudentMercyPanel />
 
-                {active.finalScore != null && (
+                {active.status === 'COMPLETED' && active.finalScore != null && (
                   <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-sm font-bold text-emerald-700">
                     <Award className="h-5 w-5" />
                     النتيجة النهائية: {active.finalScore}% — رقم الشهادة سيصدر تلقائياً (خلال 30 يوماً وفق اللوائح)
@@ -2092,7 +2234,7 @@ export function DashboardView() {
                             const tuitionGate = exam.tuitionGate
                             const tuitionLocked = Boolean(tuitionGate && !tuitionGate.allowed)
                             const prereqLocked = exam.semester > 1 && exam.progression?.open !== true
-                            const locked = prereqLocked || tuitionLocked || !exam.readiness?.readyMarked
+                            const locked = prereqLocked || tuitionLocked || !exam.readiness?.readyMarked || (exam.activityWindow?.open === false && !exam.activityWindow.canResume)
                             return (
                               <article key={exam.id} className="rounded-2xl border border-[#0f2b46]/10 bg-[#f8fafc] p-4">
                                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -2101,16 +2243,17 @@ export function DashboardView() {
                                     <p className="mt-1 text-[11px] font-bold leading-5 text-slate-500">{exam.questionCount} سؤال · {exam.durationMin} دقيقة · حد النجاح {exam.passScore}%</p>
                                     {exam.bestScore != null && <p className="mt-2 text-[11px] font-black text-[#a8841a]">أفضل نتيجة: {exam.bestScore}% {exam.passed ? '— ناجح' : ''}</p>}
                                     {exam.readiness && <p className="mt-2 text-[11px] font-bold text-slate-500">اختبارات الوحدات: {exam.readiness.passedUnitExamsCount}/{exam.readiness.unitExamsCount} · الواجبات: {exam.readiness.passedAssignmentsCount}/{exam.readiness.assignmentsCount}</p>}
+                                    {exam.activityWindow?.open === false && !exam.activityWindow.canResume && <p className="mt-2 text-[11px] font-bold text-amber-700">{exam.activityWindow.message}</p>}
                                     {tuitionLocked && tuitionGate?.message ? <p className="mt-2 rounded-xl bg-amber-50 p-2 text-[11px] font-bold text-amber-700">{tuitionGate.message}</p> : null}
                                   </div>
                                   <div className="flex shrink-0 flex-col gap-2">
-                                    {!prereqLocked && !tuitionLocked && !exam.readiness?.readyMarked ? (
+                                    {!prereqLocked && !tuitionLocked && exam.activityWindow?.open !== false && !exam.readiness?.readyMarked ? (
                                       <Button type="button" size="sm" onClick={() => markReadyForSemesterExam(exam.semester)} className="bg-emerald-600 text-xs font-black text-white hover:bg-emerald-700">
                                         جاهز للامتحان
                                       </Button>
                                     ) : null}
                                     <Button type="button" size="sm" onClick={() => handleSemesterExamAction(exam)} disabled={locked} className="bg-[#c9a227] text-xs font-black text-[#0f2b46] hover:bg-[#e0b83a] disabled:opacity-50">
-                                      {tuitionLocked ? 'مغلق لحين السداد' : exam.bestScore != null ? 'إعادة الامتحان' : 'ابدأ الامتحان'}
+                                      {tuitionLocked ? 'مغلق لحين السداد' : exam.activityWindow?.open === false ? (exam.activityWindow.canResume ? 'استئناف المحاولة' : 'الفصل مغلق') : exam.bestScore != null ? 'إعادة الامتحان' : 'ابدأ الامتحان'}
                                     </Button>
                                   </div>
                                 </div>
@@ -2150,7 +2293,7 @@ export function DashboardView() {
           ) : null}
 
           {/* 12.2: امتحانا الفصلين من الكتب المقررة */}
-          {decisionDialog && active?.decisionActive
+          {!active?.archiveMode && decisionDialog && active?.decisionActive
             ? (() => {
                 const exam = (active.semesterExams || []).find((e: any) => e.semester === decisionDialog.semester)
                 if (!exam?.decisionBrief) return null
@@ -2168,14 +2311,14 @@ export function DashboardView() {
                 )
               })()
             : null}
-          {programSection !== 'content' && active?.semesterExams && active.semesterExams.length > 0 && curriculumReady && (
+          {!active?.archiveMode && programSection !== 'content' && active?.semesterExams && active.semesterExams.length > 0 && curriculumReady && (
             active.semesterExams.map((exam: any, idx: number) => {
               // بوابة التسلسل: الاعتماد الرسمي يكفي حتى مع رسوب الفصل السابق.
               const readiness = exam.readiness
               const tuitionGate = exam.tuitionGate
               const tuitionLocked = Boolean(tuitionGate && !tuitionGate.allowed)
               const prereqLocked = exam.semester > 1 && exam.progression?.open !== true
-              const locked = prereqLocked || tuitionLocked || !readiness?.readyMarked
+              const locked = prereqLocked || tuitionLocked || !readiness?.readyMarked || (exam.activityWindow?.open === false && !exam.activityWindow.canResume)
               return (
                 <Card key={exam.id} className={`border-[#0f2b46]/15 bg-[#0f2b46] text-[#f5f0e1] ${locked ? 'opacity-80' : ''}`}>
                   <CardContent className="p-5 sm:p-6">
@@ -2188,7 +2331,7 @@ export function DashboardView() {
                             <Badge className="bg-amber-500/20 text-[9px] font-black text-amber-300 hover:bg-amber-500/20">
                               {prereqLocked
                                 ? `مقفل — ${exam.progression?.reasons?.[0] || 'يلزم اعتماد نتيجة الفصل السابق'}`
-                                : tuitionLocked ? 'مقفل لحين سداد الرسوم المستحقة' : 'مقفل — اضغط جاهز للامتحان أولاً'}
+                                : tuitionLocked ? 'مقفل لحين سداد الرسوم المستحقة' : exam.activityWindow?.open === false && !exam.activityWindow.canResume ? (exam.activityWindow.message || 'الفصل مغلق') : 'مقفل — اضغط جاهز للامتحان أولاً'}
                             </Badge>
                           )}
                         </div>
@@ -2214,7 +2357,7 @@ export function DashboardView() {
                         ) : null}
                       </div>
                       <div className="flex shrink-0 flex-col gap-2">
-                        {!prereqLocked && !tuitionLocked && !readiness?.readyMarked ? (
+                        {!prereqLocked && !tuitionLocked && exam.activityWindow?.open !== false && !readiness?.readyMarked ? (
                           <Button
                             onClick={() => markReadyForSemesterExam(exam.semester)}
                             className="bg-emerald-600 font-extrabold text-white hover:bg-emerald-700"
@@ -2228,7 +2371,7 @@ export function DashboardView() {
                           className="bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a] disabled:opacity-50"
                         >
                           <Hourglass className="ml-1 h-4 w-4" />
-                          {tuitionLocked ? 'مغلق لحين السداد' : exam.bestScore != null ? 'إعادة الامتحان' : 'ابدأ امتحان الفصل'}
+                          {tuitionLocked ? 'مغلق لحين السداد' : exam.activityWindow?.open === false ? (exam.activityWindow.canResume ? 'استئناف المحاولة' : 'الفصل مغلق') : exam.bestScore != null ? 'إعادة الامتحان' : 'ابدأ امتحان الفصل'}
                         </Button>
                       </div>
                     </div>
@@ -2246,7 +2389,7 @@ export function DashboardView() {
             })
           )}
 
-          {(active?.pendingReviewExams || 0) > 0 && (
+          {!active?.archiveMode && (active?.pendingReviewExams || 0) > 0 && (
             <div className="rounded-xl border border-[#c9a227]/40 bg-[#f7edd0]/50 p-4 text-xs font-bold leading-relaxed text-[#5c4d1a]">
               امتحان مولّد بالذكاء الاصطناعي لهذا التخصص يقرأه المشرف الذكي الآن — بانتظار مراجعة الإدارة واعتماد أسئلته قبل نشره لك. ستصلك إشعار عند نشره.
             </div>
@@ -2278,11 +2421,11 @@ export function DashboardView() {
             </TabsContent>
 
             <TabsContent value="supervision" className="mt-6">
-              {dashboardTab === 'supervision' ? <StudentSupervisionTab /> : null}
+              {!active?.archiveMode && dashboardTab === 'supervision' ? <StudentSupervisionTab /> : null}
             </TabsContent>
 
             <TabsContent value="lectures" className="mt-6">
-              {dashboardTab === 'lectures' ? <StudentLectures /> : null}
+              {dashboardTab === 'lectures' ? <StudentLectures key={active?.program.id} programId={active?.program.id} /> : null}
             </TabsContent>
 
             <TabsContent value="guide" className="mt-6">
@@ -2387,7 +2530,7 @@ export function DashboardView() {
             </TabsContent>
 
             <TabsContent value="thesis" className="mt-6">
-              {dashboardTab === 'thesis' ? <ThesisTab /> : null}
+              {!active?.archiveMode && dashboardTab === 'thesis' ? <ThesisTab /> : null}
             </TabsContent>
 
             <TabsContent value="transcript" className="mt-6">
@@ -2529,7 +2672,7 @@ export function DashboardView() {
           </Card>
 
           {/* AI chat latest */}
-          <Card className="border-[#0f2b46]/10">
+          {!active?.archiveMode && <Card className="border-[#0f2b46]/10">
             <CardContent className="p-5">
               <h2 className="mb-3 flex items-center gap-2 text-sm font-black text-[#0f2b46]">
                 <Bot className="h-5 w-5 text-[#c9a227]" /> آخر رسائل المشرف الذكي
@@ -2563,7 +2706,7 @@ export function DashboardView() {
                 </div>
               )}
             </CardContent>
-          </Card>
+          </Card>}
 
           {/* Certificate info */}
           <Card className="border-[#c9a227]/40 bg-[#f7edd0]/40">

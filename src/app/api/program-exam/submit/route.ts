@@ -1,3 +1,4 @@
+import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
@@ -188,9 +189,13 @@ export async function POST(req: NextRequest) {
     }
 
     const enrollment = await db.enrollment.findUnique({
+      include: { program: { select: studyPeriodFields } },
       where: { userId_programId: { userId: user.id, programId: exam.programId } },
     })
     if (!enrollment) return NextResponse.json({ error: 'يجب التسجيل في البرنامج أولاً' }, { status: 403 })
+    if (enrollmentArchiveMode(enrollment)) {
+      return NextResponse.json({ error: 'أُغلقت الأنشطة الأكاديمية لهذا التسجيل؛ النتائج السابقة متاحة للاطلاع.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
+    }
     if (!['ACTIVE', 'COMPLETED'].includes(enrollment.status)) {
       return NextResponse.json(
         { error: 'تسجيلك غير مفعّل — افتح بوابة الدفعات لاستكمال السداد أو اعتماد الإعفاء', code: 'ENROLLMENT_NOT_ACTIVE' },

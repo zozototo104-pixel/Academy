@@ -225,6 +225,92 @@ describe('progression gate', () => {
     expect(gate.reasons).toEqual([])
   })
 
+  test('HTTP exam detail and start agree after approved failed S1; questions remain hidden until start', async () => {
+    const { NextRequest } = await import('next/server')
+    const cfg: Cfg = { states: { 1: 'CLOSED' }, approvals: { 1: 40 }, unitScore: { 1: 40 }, examScore: { 1: 40 }, examPassed: { 1: false }, examPassScore: 85 }
+    const program = { id: 'p1', titleAr: 'QA Program', category: 'DIPLOMA', maxStudyDays: 90, semestersCount: 2 }
+    const enrollment = { ...ENROLLMENT, status: 'ACTIVE', certificateNo: null, createdAt: new Date(Date.now() - 60 * 86400000), extensionDays: 0, finalScore: null, program }
+    const exam = { id: 'pe2', programId: 'p1', program, semester: 2, title: 'QA Semester 2', status: 'READY', passScore: 85, durationMin: 60,
+      questions: [{ id: 'q2', order: 1, type: 'MCQ', text: 'QA Question', options: '["A","B"]', correctAnswer: '0', points: 10 }] }
+    const client = fakeClient(cfg)
+    let attempt: { id: string; startedAt: Date; createdAt: Date } | null = null
+    let writes = 0
+    let ready = true
+    let tuitionOK = true
+    client.enrollment.findUnique = async () => enrollment
+    client.programExam.findUnique = async ({ where }: any) => where.id === 'pe2' ? exam : null
+    client.programExamAttempt.findFirst = async ({ where }: any) => where.examId === 'pe2' && where.status === 'STARTED' ? attempt : null
+    client.programExamAttempt.count = async () => 0
+    client.programExamAttempt.create = async ({ data }: any) => {
+      expect(data.userId).toBe('u1')
+      expect(data.examId).toBe('pe2')
+      expect(data.status).toBe('STARTED')
+      writes++
+      attempt = { id: 'started-pe2', startedAt: data.startedAt, createdAt: data.startedAt }
+      return attempt
+    }
+    client.book = { findMany: async () => [] }
+    client.$queryRaw = async () => []
+    client.$transaction = async (fn: any) => fn(client)
+    mock.module('@/lib/db', () => ({ db: client }))
+    mock.module('@/lib/auth', () => ({ requireUser: async () => ({ id: 'u1', name: 'QA student', role: 'STUDENT' }) }))
+    mock.module('@/lib/semester-readiness', () => ({
+      calculateSemesterReadiness: async () => ({ readyMarked: ready }),
+      hasPassedFirstSemesterExam: async () => false,
+    }))
+    mock.module('@/lib/tuition-installments', () => ({ enforceSemesterTuitionGate: async () => ({ ok: tuitionOK, error: 'Tuition required', code: 'TUITION_REQUIRED' }) }))
+    mock.module('@/lib/exam-attempt-policy', () => ({ EXAM_ATTEMPT_POLICY_SINCE: new Date('2026-10-17'), getExamMaxAttempts: async () => 3 }))
+    mock.module('@/lib/exam-attempt-notifications', () => ({ notifyAttemptNeedsReview: async () => {} }))
+    try {
+      const detailRoute = await import('../../src/app/api/program-exam/detail/route')
+      const startRoute = await import('../../src/app/api/program-exam/start/route')
+      const detail = () => detailRoute.GET(new NextRequest('http://localhost/api/program-exam/detail?examId=pe2'))
+      const start = () => startRoute.POST(new NextRequest('http://localhost/api/program-exam/start', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ examId: 'pe2' }),
+      }))
+      delete cfg.approvals![1]
+      for (const request of [detail, start]) {
+        const blocked = await request()
+        expect(blocked.status).toBe(403)
+        expect((await blocked.json()).code).toBe('PROGRESSION_LOCKED')
+      }
+      cfg.approvals![1] = 40
+      expect((await progressionGate(client, ENROLLMENT, 2, 'DIPLOMA')).open).toBe(true)
+      tuitionOK = false
+      expect((await detail()).status).toBe(402)
+      expect((await start()).status).toBe(402)
+      tuitionOK = true; ready = false
+      expect((await detail()).status).toBe(403)
+      expect((await start()).status).toBe(403)
+      expect(writes).toBe(0)
+      ready = true
+      const before = await detail()
+      expect(before.status).toBe(200)
+      const preview = await before.json()
+      expect(preview.exam.semester).toBe(2)
+      expect(preview.questions).toEqual([])
+      expect(writes).toBe(0)
+      const started = await start()
+      expect(started.status).toBe(200)
+      const startedBody = await started.json()
+      expect(startedBody.attempt.id).toBe('started-pe2')
+      const opened = await detail()
+      expect(opened.status).toBe(200)
+      const openedBody = await opened.json()
+      expect(openedBody.questions).toHaveLength(1)
+      expect(openedBody.questions[0].id).toBe('q2')
+      expect(openedBody.questions[0].correctAnswer).toBeUndefined()
+      const resumed = await start()
+      expect(resumed.status).toBe(200)
+      expect((await resumed.json()).attempt.id).toBe('started-pe2')
+      expect(writes).toBe(1)
+      expect(cfg.approvals![1]).toBe(40)
+      expect(cfg.examPassed![1]).toBe(false)
+    } finally {
+      mock.module('@/lib/db', () => ({ db: {} }))
+    }
+  })
+
   test('stale approval (grades changed after approval) stays locked', async () => {
     const client = fakeClient({ states: { 1: 'CLOSED' }, approvals: { 1: 80 }, unitScore: { 1: 70 }, examScore: { 1: 70 } })
     const gate = await progressionGate(client, ENROLLMENT, 2, 'DIPLOMA')

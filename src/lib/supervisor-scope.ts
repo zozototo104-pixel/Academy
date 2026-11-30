@@ -70,9 +70,9 @@ export async function isAssignedStudent(actor: SupervisorActor, studentUserId: s
 }
 
 // المشرف البشري المعيّن لطالب معيّن (أحدث طلب التحاق له مشرف) — أو null.
-export async function assignedSupervisorForStudent(studentUserId: string): Promise<{ supervisorId: string; supervisionMode: string | null } | null> {
+export async function assignedSupervisorForStudent(studentUserId: string, programId?: string): Promise<{ supervisorId: string; supervisionMode: string | null } | null> {
   const app = await db.admissionApplication.findFirst({
-    where: { userId: studentUserId, supervisorId: { not: null } },
+    where: { userId: studentUserId, supervisorId: { not: null }, ...(programId !== undefined ? { programId } : {}) },
     orderBy: [{ supervisorAt: 'desc' }, { createdAt: 'desc' }],
     select: { supervisorId: true, supervisionMode: true },
   })
@@ -80,11 +80,14 @@ export async function assignedSupervisorForStudent(studentUserId: string): Promi
   return { supervisorId: app.supervisorId, supervisionMode: app.supervisionMode ?? null }
 }
 
-// التماس مراجعة التصحيح متاح فقط لمن له مشرف بشري فعلي (مستخدم دوره
-// SUPERVISOR أو ADMIN معيّن عليه) — الذكاء لا يراجع تصحيح نفسه.
-export async function studentHasHumanSupervisor(studentUserId: string): Promise<boolean> {
-  const assigned = await assignedSupervisorForStudent(studentUserId)
-  if (!assigned) return false
+// المشرف البشري المختص إن وُجد (SUPERVISOR أو ADMIN) — للإشعار والمراجعة، لا شرطًا لتقديم الالتماس.
+export async function assignedHumanSupervisorForStudent(studentUserId: string, programId?: string) {
+  const assigned = await assignedSupervisorForStudent(studentUserId, programId)
+  if (!assigned) return null
   const supervisor = await db.user.findUnique({ where: { id: assigned.supervisorId }, select: { role: true, status: true } })
-  return Boolean(supervisor && (supervisor.role === 'SUPERVISOR' || supervisor.role === 'ADMIN'))
+  return supervisor && (supervisor.role === 'SUPERVISOR' || supervisor.role === 'ADMIN') ? assigned : null
+}
+
+export async function studentHasHumanSupervisor(studentUserId: string, programId?: string): Promise<boolean> {
+  return Boolean(await assignedHumanSupervisorForStudent(studentUserId, programId))
 }

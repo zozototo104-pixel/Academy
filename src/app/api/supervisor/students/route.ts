@@ -292,7 +292,7 @@ async function buildAcademicPreview(admission: { id: string; userId: string | nu
   const enrollment = await db.enrollment.findUnique({
     where: { userId_programId: { userId, programId } },
     select: {
-      id: true, status: true, createdAt: true, completedUnits: true, extensionDays: true,
+      id: true, status: true, createdAt: true, completedUnits: true, extensionDays: true, renewedUntil: true,
       program: { select: { titleAr: true, category: true, maxStudyDays: true } },
     },
   })
@@ -376,7 +376,7 @@ async function buildAcademicPreview(admission: { id: string; userId: string | nu
       submitted: Boolean(submission), status: submission?.status ?? null, score: submission?.score ?? null,
     }
   })
-  const deadline = getEnrollmentDeadline(new Date(enrollment.createdAt), enrollment.program, enrollment.extensionDays || 0)
+  const deadline = enrollment.renewedUntil ?? getEnrollmentDeadline(new Date(enrollment.createdAt), enrollment.program, enrollment.extensionDays || 0)
   const thesisPending = grade.components.some((c) => (c.key === 'thesis' || c.key === 'defense') && !c.ready && !c.exempt)
   return {
     previewMode: 'SUPERVISOR_ACADEMIC_READ_ONLY', studentName: admission.fullName, programId,

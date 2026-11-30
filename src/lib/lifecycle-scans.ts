@@ -1,4 +1,5 @@
 import { getSemesterWindows, unitWindowFor } from './semester-lifecycle'
+import { enrollmentArchiveMode } from './enrollment-status'
 import { enqueueOutbox } from './outbox'
 
 // ===== مسح تحذيرات المواعيد النهائية (المرحلة 6) =====
@@ -30,14 +31,14 @@ export async function scanDeadlineWarnings(
   for (const state of states as any[]) {
     const enrollment = await client.enrollment.findUnique({
       where: { id: state.enrollmentId },
-      select: { id: true, userId: true, programId: true, createdAt: true, extensionDays: true },
+      select: { id: true, userId: true, programId: true, status: true, certificateNo: true, renewedUntil: true, createdAt: true, extensionDays: true },
     }).catch(() => null)
     if (!enrollment) continue
     const program = await client.program.findUnique({
       where: { id: enrollment.programId },
       select: { category: true, maxStudyDays: true, semestersCount: true },
     }).catch(() => null)
-    if (!program) continue
+    if (!program || enrollmentArchiveMode({ ...enrollment, program }, now)) continue
     const units = await client.unit.findMany({
       where: { programId: enrollment.programId },
       select: { id: true, title: true, semester: true, order: true },

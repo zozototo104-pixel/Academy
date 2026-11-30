@@ -112,7 +112,7 @@ export async function approveGrade(input: {
   ) {
     return { ok: false, code: 'INVALID_GRADE_APPROVAL_INPUT' }
   }
-  return prisma.$transaction(async (tx: AnyClient) => {
+  const saved = await prisma.$transaction(async (tx: AnyClient) => {
     const actor = await tx.user.findUnique({
       where: { id: input.actor.id },
       select: { role: true },
@@ -164,8 +164,9 @@ export async function approveGrade(input: {
         : null
     // A transient read failure is not "no existing approval": abort
     // rather than writing a new audit event for an already-final grade.
+    const raiseContext = { userId: resolved.userId, programId: resolved.programId, semester: resolved.semester }
     if (existing && existing.score === resolved.score) {
-      return { ok: true, approval: existing, alreadyApproved: true } as const
+      return { ok: true, approval: existing, alreadyApproved: true, raiseContext } as const
     }
     const approval = await tx.gradeApproval.upsert({
       where: {
@@ -199,8 +200,18 @@ export async function approveGrade(input: {
       input.attemptId,
       `اعتماد درجة الطالب ${resolved.userId} — الدرجة المعتمدة ${resolved.score}`,
     )
-    return { ok: true, approval } as const
+    return { ok: true, approval, raiseContext } as const
   })
+  if (!saved.ok) return saved
+  const { raiseContext, ...result } = saved
+  // Recheck after commit, including retries of already-approved grades.
+  try {
+    const { matureSemesterRaisesAfterGrading } = await import('@/lib/semester-raise-hooks')
+    await matureSemesterRaisesAfterGrading(prisma, raiseContext)
+  } catch (error) {
+    console.error('semester raise after grade approval deferred', error)
+  }
+  return result
 }
 
 export interface BulkGradeApprovalItemResult {

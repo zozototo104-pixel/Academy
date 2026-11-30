@@ -1,3 +1,15 @@
+import { getEnrollmentDeadline } from './program-duration'
+
+export const studyPeriodFields = { maxStudyDays: true, category: true } as const
+type StudyEnrollment = {
+  status: string
+  certificateNo?: string | null
+  renewedUntil?: Date | string | null
+  createdAt?: Date | string
+  extensionDays?: number | null
+  program?: { maxStudyDays?: number | null; category?: string | null }
+}
+
 export const OPEN_ENROLLMENT_STATUSES = ['ACTIVE', 'SUPERVISOR_ASSIGNED', 'THESIS', 'COMPLETED', 'CERTIFIED'] as const
 export const REGISTERED_ONLY_STATUS = 'REGISTERED_ONLY'
 
@@ -16,4 +28,27 @@ export function buildAdminStudentsEnrollmentRelationFilter(status?: string | nul
   }
 
   return { some: { ...scoped, status: { in: [...OPEN_ENROLLMENT_STATUSES] } } }
+}
+
+// A completed enrollment without an issued certificate is a legacy state
+// that may still need academic completion. Do not lock it prematurely.
+export function enrollmentArchiveMode(enrollment: StudyEnrollment, now = new Date()): 'GRADUATED' | 'EXPIRED' | null {
+  if (enrollment.status === 'CERTIFIED' || (enrollment.status === 'COMPLETED' && Boolean(enrollment.certificateNo))) return 'GRADUATED'
+  if (enrollment.status === 'EXPIRED') return 'EXPIRED'
+  if (['ACTIVE', 'SUPERVISOR_ASSIGNED'].includes(enrollment.status)) {
+    const end = enrollment.renewedUntil ? new Date(enrollment.renewedUntil)
+      : enrollment.createdAt && enrollment.program ? getEnrollmentDeadline(new Date(enrollment.createdAt), enrollment.program, enrollment.extensionDays ?? 0) : null
+    if (end && end <= now) return 'EXPIRED'
+  }
+  return null
+}
+
+export const STUDY_READ_ENROLLMENT_STATUSES = ['ACTIVE', 'COMPLETED', 'CERTIFIED', 'EXPIRED'] as const
+
+export function canReadEnrollmentStudy(enrollment: { status: string }): boolean {
+  return (STUDY_READ_ENROLLMENT_STATUSES as readonly string[]).includes(enrollment.status)
+}
+
+export function canModifyEnrollmentStudy(enrollment: { status: string; certificateNo?: string | null }): boolean {
+  return !enrollmentArchiveMode(enrollment) && ['ACTIVE', 'COMPLETED'].includes(enrollment.status)
 }

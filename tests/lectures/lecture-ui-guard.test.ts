@@ -57,7 +57,7 @@ describe('student lectures UI guards', () => {
     expect(dashboard).toContain('lecturesVisible')
     expect(dashboard).toContain("fetch('/api/my/lectures'")
     expect(dashboard).toContain('value="lectures"')
-    expect(dashboard).toContain('<StudentLectures />')
+    expect(dashboard).toContain('<StudentLectures key={active?.program.id} programId={active?.program.id} />')
     expect(dashboard).toContain("'lectures'")
   })
 

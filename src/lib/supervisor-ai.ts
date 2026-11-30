@@ -1,3 +1,4 @@
+import { enrollmentArchiveMode } from './enrollment-status'
 import { buildScopedProgramCatalogSnapshot } from '@/lib/ai-context-builder'
 import type { AiKnowledgeScope } from '@/lib/ai-knowledge-policy'
 import { deriveMeetingStatus } from '@/lib/admin-meetings'
@@ -895,7 +896,7 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
     const programExamStore = (db as any).programExam
     const programAssignmentStore = (db as any).programAssignment
 
-    const [profile, memory, recentMessages, channelMessages, admission, thesis, enrollments, activePrograms, unitAttempts, programAttempts, assignmentSubmissions] = await Promise.all([
+    const [profile, memory, recentMessages, channelMessages, admission, thesis, enrollmentRows, activePrograms, unitAttempts, programAttempts, assignmentSubmissions] = await Promise.all([
       userStore?.findUnique({
         where: { id: userId },
         select: { name: true, role: true, createdAt: true },
@@ -1070,6 +1071,7 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
       }).catch(() => []) || [],
     ])
 
+    const enrollments = (enrollmentRows || []).filter((e: any) => !enrollmentArchiveMode(e))
     const enrolledProgramIds = Array.isArray(enrollments)
       ? enrollments.map((enr: any) => enr?.programId || enr?.program?.id).filter(Boolean)
       : []

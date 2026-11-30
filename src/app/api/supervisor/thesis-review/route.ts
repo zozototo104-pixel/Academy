@@ -10,8 +10,8 @@ import { summarizeDigestForPrompt } from '@/lib/thesis-context'
 export async function POST(req: NextRequest) {
   try {
     const user = await requireUser()
-    await requireStudentAiSupervisorAccess(user)
-    const { title, text } = await req.json()
+    const { title, text, programId } = await req.json()
+    await requireStudentAiSupervisorAccess(user, typeof programId === 'string' ? programId : null)
     const draft = String(text || '').trim()
     if (draft.length < 120) {
       return NextResponse.json(

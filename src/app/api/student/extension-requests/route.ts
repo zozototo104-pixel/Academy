@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
+import { notifyAdmins, audit } from '@/lib/notify'
+
+import { lockStudyEnrollment, validateRenewalScope } from '@/lib/semester-lifecycle'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -16,23 +19,35 @@ export async function POST(req: NextRequest) {
     const requestedDays = Number(body.requestedDays)
     const reason = String(body.reason || '').trim()
     if (!enrollmentId) return NextResponse.json({ error: 'التسجيل مطلوب' }, { status: 400 })
-    if (!Number.isFinite(requestedDays) || requestedDays < 1 || requestedDays > 365) {
+    if (!Number.isInteger(requestedDays) || requestedDays < 1 || requestedDays > 365) {
       return NextResponse.json({ error: 'عدد أيام التمديد يجب أن يكون بين 1 و 365' }, { status: 400 })
     }
     if (reason.length < 10 || reason.length > 2000) {
       return NextResponse.json({ error: 'اكتب سببًا مقنعًا (10 أحرف على الأقل)' }, { status: 400 })
     }
-    const enrollment = await db.enrollment.findFirst({ where: { id: enrollmentId, userId: user.id } })
-    if (!enrollment) return NextResponse.json({ error: 'التسجيل غير موجود' }, { status: 403 })
-    if (!['ACTIVE', 'SUPERVISOR_ASSIGNED', 'EXPIRED'].includes(enrollment.status)) {
-      return NextResponse.json({ error: 'لا يمكن طلب تمديد لهذا التسجيل حاليًا' }, { status: 400 })
+    const semester = body.semester ?? null
+    if (semester !== null && (!Number.isInteger(semester) || semester < 1)) {
+      return NextResponse.json({ error: 'رقم الفصل غير صالح' }, { status: 400 })
     }
-    const existing = await db.programExtensionRequest.findFirst({ where: { enrollmentId, status: 'PENDING' } })
-    if (existing) return NextResponse.json({ error: 'لديك طلب تمديد معلق لهذا البرنامج بالفعل' }, { status: 409 })
-    const created = await db.programExtensionRequest.create({
-      data: { enrollmentId, userId: user.id, programId: enrollment.programId, requestedDays: Math.floor(requestedDays), reason },
+    const result = await db.$transaction(async tx => {
+      const enrollment = await lockStudyEnrollment(tx, enrollmentId)
+      if (!enrollment || enrollment.userId !== user.id) return { ok: false as const, status: 403, error: 'التسجيل غير موجود' }
+      const error = await validateRenewalScope(tx, enrollment, semester, new Date())
+      if (error) return { ok: false as const, status: 409, error }
+      const existing = await tx.programExtensionRequest.findFirst({ where: { enrollmentId, semester, status: 'PENDING' } })
+      if (existing) return { ok: true as const, request: existing, created: false }
+      const request = await tx.programExtensionRequest.create({
+        data: { enrollmentId, userId: user.id, programId: enrollment.programId, semester, requestedDays, reason },
+      })
+      return { ok: true as const, request, created: true }
     })
-    return NextResponse.json({ ok: true, request: created })
+    if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
+    if (result.created) {
+      const scope = semester === null ? 'البرنامج' : `الفصل ${semester}`
+      await audit(user, 'EXTENSION_REQUEST_CREATED', 'ProgramExtensionRequest', result.request.id, `طلب تجديد ${scope}`)
+      await notifyAdmins('GENERAL', 'التماس تجديد جديد', `قدّم ${user.name} طلب تجديد ${scope} لمدة ${requestedDays} يومًا. راجع قائمة طلبات التمديد.`, '/?view=admin&tab=students')
+    }
+    return NextResponse.json({ ok: true, request: result.request })
   } catch (e) {
     console.error('extension request error', e)
     return NextResponse.json({ error: 'تعذر إرسال طلب التمديد' }, { status: 500 })

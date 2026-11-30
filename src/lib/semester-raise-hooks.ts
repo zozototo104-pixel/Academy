@@ -13,7 +13,7 @@ type AnyClient = any
 
 export async function matureSemesterRaisesAfterGrading(
   client: AnyClient,
-  input: { enrollmentId?: string | null; userId?: string | null; programId?: string | null },
+  input: { enrollmentId?: string | null; userId?: string | null; programId?: string | null; semester?: number },
 ): Promise<void> {
   try {
     if (!SEMESTER_DECISION_ACTIVE) return
@@ -27,7 +27,7 @@ export async function matureSemesterRaisesAfterGrading(
           programId: true,
           createdAt: true,
           status: true,
-          extensionDays: true,
+          extensionDays: true, renewedUntil: true,
           program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
         },
       })
@@ -40,14 +40,17 @@ export async function matureSemesterRaisesAfterGrading(
           programId: true,
           createdAt: true,
           status: true,
-          extensionDays: true,
+          extensionDays: true, renewedUntil: true,
           program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
         },
       })
     }
     if (!enrollment?.id || !enrollment.program) return
     const semestersCount = Math.min(6, Math.max(1, Number(enrollment.program.semestersCount || 2)))
-    for (let semester = 1; semester <= semestersCount; semester++) {
+    if (input.semester != null && (!Number.isInteger(input.semester) || input.semester < 1 || input.semester > semestersCount)) return
+    const firstSemester = input.semester ?? 1
+    const lastSemester = input.semester ?? semestersCount
+    for (let semester = firstSemester; semester <= lastSemester; semester++) {
       const decision = await getSemesterDecision(client, enrollment.id, semester).catch(() => null)
       if (decision?.status !== 'INTENT') continue
       await matureSemesterRaiseIfReady(client, {
@@ -59,6 +62,7 @@ export async function matureSemesterRaisesAfterGrading(
           createdAt: enrollment.createdAt,
           status: enrollment.status,
           extensionDays: enrollment.extensionDays,
+          renewedUntil: enrollment.renewedUntil,
         },
         program: enrollment.program,
       })

@@ -63,3 +63,46 @@ describe('حارس نوافذ التقديم', () => {
     expect(v.ok).toBe(true)
   })
 })
+
+describe('admin-approved timed renewals', () => {
+  const renewalEnd = new Date('2026-02-26T12:00:00Z')
+  const now = new Date('2026-02-21T12:00:00Z')
+  function withGrant(approvedSemester = false) {
+    return {
+      ...makeClient(),
+      programExtensionRequest: {
+        findFirst: async ({ where }: any) => where.enrollmentId === 'enr1' && where.OR.some((s: any) => s.semester === 1)
+          ? { validUntil: renewalEnd } : null,
+      },
+      semesterResultApproval: { findUnique: async () => approvedSemester ? { id: 'result' } : null },
+    }
+  }
+
+  test('a semester grant opens elapsed units only for its enrollment, through the approved end', async () => {
+    const check = (id: string, at: Date) => submissionWindowCheck(withGrant(), {
+      ...base, enrollment: { ...ENROLLMENT, id }, unitId: 'u1a', semester: 1, now: at,
+    })
+    expect((await check('enr1', now)).ok).toBe(true)
+    expect((await check('other', now)).ok).toBe(false)
+    expect((await check('enr1', renewalEnd)).ok).toBe(false)
+  })
+
+  test('a persisted semester result remains sealed even if its legacy state row is absent', async () => {
+    expect(await submissionWindowCheck(withGrant(true), { ...base, semester: 1, now })).toMatchObject({ ok: false, code: 'SEMESTER_CLOSED' })
+  })
+
+  test('program expiry prevails over an otherwise valid semester renewal', async () => {
+    const enrollment = { ...ENROLLMENT, status: 'ACTIVE', renewedUntil: now }
+    expect((await submissionWindowCheck(withGrant(), { ...base, enrollment, semester: 1, now })).ok).toBe(false)
+  })
+})
+
+describe('sealed results and deadline boundary', () => {
+  test('a stored result blocks ordinary academic submissions even without a CLOSED lifecycle row', async () => {
+    const client = { ...makeClient(), semesterResultApproval: { findUnique: async () => ({ id: 'official' }) } }
+    expect(await submissionWindowCheck(client, { ...base, semester: 1, now: new Date('2026-01-10T00:00:00Z') })).toMatchObject({ ok: false, code: 'SEMESTER_CLOSED' })
+  })
+  test('the instant a semester ends is closed for new submissions', async () => {
+    expect(await submissionWindowCheck(makeClient(), { ...base, semester: 1, now: new Date('2026-02-15T00:00:00Z') })).toMatchObject({ ok: false, code: 'SEMESTER_WINDOW_ENDED' })
+  })
+})

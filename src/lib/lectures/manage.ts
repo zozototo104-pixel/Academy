@@ -1,3 +1,4 @@
+import { enrollmentArchiveMode, studyPeriodFields } from '../enrollment-status'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { audit, notify } from '@/lib/notify'
@@ -58,12 +59,12 @@ export async function canManageProgram(actor: LectureActor, programId: string): 
 }
 
 export async function getProgramStudentIds(programId: string): Promise<string[]> {
-  const enrollments = (await db.enrollment.findMany({
+  const enrollments = await db.enrollment.findMany({
     where: { programId, status: 'ACTIVE' },
-    select: { userId: true },
-  })) as { userId: string }[]
+    include: { program: { select: studyPeriodFields } },
+  })
   const seen = new Set<string>()
-  for (const e of enrollments) seen.add(e.userId)
+  for (const e of enrollments) if (!enrollmentArchiveMode(e)) seen.add(e.userId)
   return [...seen]
 }
 

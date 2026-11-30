@@ -135,3 +135,134 @@ describe('التماس إعادة فتح امتحان الوحدة من شاشت
     expect(dash).toContain('<AssignmentReopenAppeal programId={a.programId} semester={a.semester} unitId={a.unitId ?? null} />')
   })
 })
+
+
+// Grade-review appeals are independent from requests to reopen an exam.
+describe('grade review after submission deadline', () => {
+  test('both grade appeal routes accept elapsed unsealed semesters and reject sealed results', async () => {
+    const attempt = {
+      id: 'graded-1', userId: 'u1', status: 'GRADED', appealStatus: 'NONE',
+      exam: { title: 'Exam', programId: 'p1', semester: 1, unit: { id: 'u1a', title: 'Unit', programId: 'p1', semester: 1 } },
+    }
+    const enrollment = {
+      id: 'enr1', userId: 'u1', programId: 'p1', status: 'ACTIVE', certificateNo: null,
+      createdAt: new Date(Date.now() - 60 * 86400000), extensionDays: 0, renewedUntil: null, program: PROGRAM,
+    }
+    let sealed = false
+    let closed = false
+    let writes = 0
+    let humanSupervisor = true
+    const notified: string[] = []
+    const adminNotices: string[] = []
+    let certified = false
+    let enrolled = true
+    const store = {
+      findUnique: async () => attempt,
+      update: async ({ data }: any) => { expect(data.appealStatus).toBe('PENDING'); writes++; return attempt },
+      findMany: async ({ where, select }: any) => {
+        expect(where.userId).toBe('u1')
+        expect(where.status).toBe('GRADED')
+        expect(where.exam.unit?.programId ?? where.exam.programId).toBe('p1')
+        expect(select.answers).toBeUndefined()
+        const base = { ...attempt, score: 70, submittedAt: null, appealResponse: null }
+        return [base, { ...base, id: 'pending', appealStatus: 'PENDING' }, { ...base, id: 'reviewed', appealStatus: 'REVIEWED', appealResponse: 'Review complete', finalScore: 82 }]
+      },
+    }
+    const appealDb = {
+      enrollment: { findUnique: async () => enrolled ? { ...enrollment, status: certified ? 'CERTIFIED' : 'EXPIRED' } : null },
+      enrollmentSemesterState: { findUnique: async () => closed ? { status: 'CLOSED' } : null, findMany: async () => closed ? [{ semester: 1 }] : [] },
+      semesterResultApproval: { findUnique: async () => sealed ? { id: 'approved' } : null, findMany: async () => sealed ? [{ semester: 1 }] : [] },
+      programExamAttempt: store, examAttempt: store,
+      user: {
+        findMany: async () => [],
+        findUnique: async ({ where }: any) => {
+          expect(['supervisor-p1', 'supervisor-p2']).toContain(where.id)
+          return { role: 'SUPERVISOR', status: 'ACTIVE' }
+        },
+      },
+      admissionApplication: {
+        // Emulate a newer unassigned admission and another program's supervisor.
+        findFirst: async ({ where }: any) => {
+          expect(where.userId).toBe('u1')
+          if (where.programId !== 'p1') return { supervisorId: 'supervisor-p2', supervisionMode: 'HUMAN' }
+          if (where.supervisorId?.not !== null) return { supervisorId: null }
+          return humanSupervisor ? { supervisorId: 'supervisor-p1', supervisionMode: 'HUMAN' } : null
+        },
+      },
+      notification: { create: async () => ({}) },
+      unit: { findMany: async () => UNITS },
+    }
+    mock.module('@/lib/db', () => ({ db: appealDb }))
+    mock.module('@/lib/notify', () => ({ notify: async (id: string) => { notified.push(id) }, notifyAdmins: async (_type: string, title: string) => { adminNotices.push(title) }, audit: async () => {} }))
+    mock.module('@/lib/enrollment-completion', () => ({ registerGraduationRequest: async () => null }))
+    mock.module('@/lib/semester-raise-hooks', () => ({ matureSemesterRaisesAfterGrading: async () => {} }))
+    try {
+      const unit = await import('../../src/app/api/unit-exam/appeal/route')
+      const semester = await import('../../src/app/api/program-exam/appeal/route')
+      const { submissionWindowCheck } = await import('../../src/lib/semester-lifecycle')
+      const period = await submissionWindowCheck(appealDb, { enrollment, program: PROGRAM, semester: 1 })
+      expect(period.ok).toBe(false)
+      const history = () => semester.GET(new NextRequest('http://localhost/api/program-exam/appeal?programId=p1'))
+      const historyResponse = await history()
+      expect(historyResponse.status).toBe(200)
+      const historyRows = (await historyResponse.json()).attempts
+      expect(historyRows).toHaveLength(6)
+      expect(historyRows.filter((row: any) => row.canAppeal).map((row: any) => row.kind)).toEqual(['UNIT', 'SEMESTER'])
+      expect(historyRows.find((row: any) => row.kind === 'SEMESTER' && row.status === 'REVIEWED').score).toBe(82)
+      expect(historyRows.filter((row: any) => row.status === 'REVIEWED').every((row: any) => row.response === 'Review complete')).toBe(true)
+      expect(writes).toBe(0)
+      sealed = true
+      expect((await (await history()).json()).attempts.every((row: any) => !row.canAppeal)).toBe(true)
+      sealed = false; closed = true
+      expect((await (await history()).json()).attempts.every((row: any) => !row.canAppeal)).toBe(true)
+      closed = false; certified = true
+      expect((await (await history()).json()).attempts.every((row: any) => !row.canAppeal)).toBe(true)
+      certified = false; humanSupervisor = false
+      expect((await (await history()).json()).attempts.filter((row: any) => row.canAppeal).map((row: any) => row.kind)).toEqual(['UNIT', 'SEMESTER'])
+      humanSupervisor = true; enrolled = false
+      expect((await history()).status).toBe(404)
+      enrolled = true
+      const post = () => new NextRequest('http://localhost/api/appeal', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ attemptId: attempt.id, reason: 'Please review the graded answer' }),
+      })
+      const status = () => unit.GET(new NextRequest('http://localhost/api/unit-exam/appeal?attemptId=graded-1'))
+      expect((await (await status()).json()).canAppeal).toBe(true)
+      humanSupervisor = false
+      expect((await (await status()).json()).canAppeal).toBe(true)
+      expect((await unit.POST(post())).status).toBe(200)
+      expect(writes).toBe(1)
+      expect(notified).toEqual([])
+      expect(adminNotices).toEqual(['التماس مراجعة على امتحان وحدة'])
+      sealed = true
+      expect((await (await status()).json()).canAppeal).toBe(false)
+      expect((await unit.POST(post())).status).toBe(409)
+      sealed = false; closed = true
+      expect((await (await status()).json()).canAppeal).toBe(false)
+      closed = false; certified = true
+      expect((await (await status()).json()).canAppeal).toBe(false)
+      certified = false
+      expect(writes).toBe(1)
+      humanSupervisor = true
+      for (const route of [unit, semester]) {
+        sealed = false; closed = false
+        const before = writes
+        expect((await route.POST(post())).status).toBe(200)
+        expect(writes).toBe(before + 1)
+        sealed = true
+        let response = await route.POST(post())
+        expect(response.status).toBe(409)
+        expect((await response.json()).code).toBe('SEMESTER_CLOSED')
+        sealed = false; closed = true
+        response = await route.POST(post())
+        expect(response.status).toBe(409)
+        expect((await response.json()).code).toBe('SEMESTER_CLOSED')
+        expect(writes).toBe(before + 1)
+      }
+      expect(notified).toEqual(['supervisor-p1'])
+      expect(adminNotices).toEqual(['التماس مراجعة على امتحان وحدة', 'التماس مراجعة على امتحان وحدة'])
+    } finally {
+      mock.module('@/lib/db', () => ({ db }))
+    }
+  })
+})
