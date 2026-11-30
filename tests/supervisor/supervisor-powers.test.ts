@@ -314,6 +314,10 @@ describe('grade review', () => {
 
 describe('appeals', () => {
   test('unit appeal without a human supervisor reaches administration, not other supervisors', async () => {
+    // Direct enrollment, with no admission application or human assignment.
+    const attempt = S.unitAttempts.find((a: any) => a.id === 'AT2')
+    attempt.exam = { ...attempt.exam, unit: { ...attempt.exam.unit, semester: 1 } }
+    S.enrollments.push({ id: 'direct-stu-2', userId: 'stu-2', programId: 'P1', status: 'ACTIVE', certificateNo: null, createdAt: new Date(), extensionDays: 0, renewedUntil: null, program: S.programs[0] })
     asStudent('stu-2')
     const res = await unitAppealRoute.POST(req('/api/unit-exam/appeal', 'POST', { attemptId: 'AT2', reason: 'أراجع تصحيحي من فضلك' }))
     expect(res.status).toBe(200)
@@ -323,10 +327,25 @@ describe('appeals', () => {
     asSupervisor()
     const forbidden = await supervisorAppealsRoute.PATCH(req('/api/supervisor/appeals', 'PATCH', { type: 'UNIT', attemptId: 'AT2', action: 'REJECT', response: 'Review' }))
     expect(forbidden.status).toBe(403)
+    // Even if no admission applications exist at all, the admin queue must work.
+    S.admissions = []
     asAdmin()
     const adminList = await supervisorAppealsRoute.GET()
     expect(adminList.status).toBe(200)
     expect((await adminList.json()).appeals.some((a: any) => a.id === 'AT2' && a.type === 'UNIT')).toBe(true)
+    const resolved = await supervisorAppealsRoute.PATCH(req('/api/supervisor/appeals', 'PATCH', { type: 'UNIT', attemptId: 'AT2', action: 'REJECT', response: 'تمت المراجعة' }))
+    expect(resolved.status).toBe(200)
+    expect(attempt.appealStatus).toBe('REVIEWED')
+    expect(attempt.reviewedById).toBe('admin-1')
+    expect(attempt.score).toBe(50)
+    expect(notifications.some(n => n.userId === 'stu-2')).toBe(true)
+    asStudent('stu-2')
+    const status = await unitAppealRoute.GET(req('/api/unit-exam/appeal?attemptId=AT2'))
+    expect(status.status).toBe(200)
+    const body = await status.json()
+    expect(body.appeal.appealStatus).toBe('REVIEWED')
+    expect(body.appeal.appealResponse).toBe('تمت المراجعة')
+    expect(body.canAppeal).toBe(false)
   })
 
   test('appeals list is scoped to the assigned student and program together', async () => {
