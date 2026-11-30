@@ -6,7 +6,7 @@ import { readStoredFile } from '@/lib/storage'
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-type RouteContext = { params: Promise<{ id: string }> | { id: string } }
+type RouteContext = { params: Promise<{ id: string }> }
 
 function fileSafe(value: unknown) {
   return String(value || 'payment-proof')
