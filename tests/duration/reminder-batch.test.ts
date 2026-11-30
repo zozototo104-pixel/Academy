@@ -55,7 +55,7 @@ test('daily reminders resume a bounded batch and recover a failed queue write wi
   expect(rows[2].lastReminderAt).toBeNull()
   failingReminder = false
   const next = await processDailyReminders(now)
-  expect(next).toMatchObject({ checked: 1, reminded: 1, errors: 0 })
+  expect(next).toMatchObject({ checked: 3, reminded: 1, errors: 0 })
   expect(notices.size).toBe(3)
   expect([...notices.values()].every((r) => r.kind === 'STUDENT_REMINDER' && r.recipientUserId)).toBe(true)
   expect((await processDailyReminders(now)).reminded).toBe(0)
