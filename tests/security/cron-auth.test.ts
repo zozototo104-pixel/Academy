@@ -9,6 +9,9 @@ mock.module('@/lib/ai-retention', () => ({
   cleanupOldAiConversations: async () => { cleanupCalls++; return { deletedConversations: 0, deletedMessages: 0 } },
 }))
 
+mock.module('@/lib/agent-upload-token', () => ({ cleanupExpiredAgentUploads: async () => ({ failed: 0 }) }))
+mock.module('@/lib/payment-proof-write', () => ({ reconcileProofUploads: async () => ({ checked: 0, failed: 0 }) }))
+
 const route = await import('@/app/api/cron/ai-retention/route')
 
 const SAVED = { cron: process.env.CRON_SECRET, backup: process.env.BACKUP_CRON_SECRET }
