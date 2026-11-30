@@ -708,6 +708,17 @@ export function DashboardView() {
     try {
       const d = await api<ProgressData>(`/api/progress?programId=${programId}`)
       if (sequence !== openSequence.current) return
+      const switched = Boolean(active && active.program.id !== programId)
+      if (switched) {
+        setGuideAvailability(null)
+        setLectureAvailability(null)
+      }
+      setDashboardTab(tab => {
+        if (d.archiveMode && ['guide', 'supervision', 'thesis'].includes(tab)) return 'programs'
+        // Availability must be rechecked for the new program before showing these tabs.
+        if (switched && ['guide', 'lectures'].includes(tab)) return 'programs'
+        return tab
+      })
       useAppStore.setState({ activeProgramId: programId })
       setActive(d)
       setEnrollments(prev => prev.map(e => e.id === d.enrollmentId ? { ...e, status: d.status } : e))
