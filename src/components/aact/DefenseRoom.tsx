@@ -1509,7 +1509,7 @@ ${recent || 'بدأت الجلسة للتو.'}
         {isStudent && messages.length === 0 ? (
           <Button onClick={start} disabled={busy || defenseUnderReview} className="w-full bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]">
             {busy ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <Video className="ml-2 h-4 w-4" />}
-            بدء الجلسة — يفتح خبير الذكاء الاصطناعي المناقشة (مع بدء التسجيل)
+            استدعاء المناقش الذكي وبدء التسجيل
           </Button>
         ) : isStudent && !finished ? (
           <>
