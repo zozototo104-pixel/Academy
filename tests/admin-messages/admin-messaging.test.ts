@@ -152,6 +152,23 @@ describe('admin messaging — scope, roles, audience, in-thread AI reply', () =>
     expect(createdMessages.length).toBe(0)
   })
 
+  test('email match cannot read or write another account or adopt an unlinked historical channel', async () => {
+    const route = await import('@/app/api/supervisor/messages/route')
+    currentUser = { id: 'other-student', role: 'STUDENT', email: 'student@example.com' }
+    for (const owner of ['student-1', null]) {
+      appUserId = owner
+      for (const scope of ['ADMIN','SUPERVISION']) {
+        expect((await route.GET(getRequest(scope))).status).toBe(403)
+        expect((await route.POST(postRequest({ admissionId: 'adm-1', content: 'unauthorized', scope }))).status).toBe(403)
+      }
+    }
+    expect(createdMessages).toHaveLength(0)
+    expect(findManyWhere).toHaveLength(0)
+    appUserId = 'student-1'
+    currentUser = { id: 'student-1', role: 'STUDENT', email: 'changed@example.com' }
+    expect((await route.GET(getRequest())).status).toBe(200)
+  })
+
   test('student reply in admin scope stays in the admin thread and notifies admins', async () => {
     const route = await import('@/app/api/supervisor/messages/route')
     currentUser = { id: 'student-1', role: 'STUDENT', email: 'student@example.com' }

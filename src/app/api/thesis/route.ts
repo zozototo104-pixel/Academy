@@ -197,10 +197,11 @@ export async function GET(req: NextRequest) {
     ]) : [null, []] as const
     const extensionRequests = pendingExtension ? [pendingExtension, ...recentExtensions.filter(item => item.id !== pendingExtension.id)].slice(0, 10) : recentExtensions
     const safeThesis = thesis ? {
-      ...thesis, versions: thesisHistoryLinks(thesis.versions || []),
+      ...thesis, recordingStorageKey: undefined, versions: thesisHistoryLinks(thesis.versions || []),
       fileUrl: thesis.fileStorageKey ? getStorageDownloadPathForKey(thesis.fileStorageKey) : null,
       downloadUrl: thesis.fileStorageKey ? getStorageDownloadPathForKey(thesis.fileStorageKey) : null,
-      recordingUrl: thesis.recordingStorageKey ? getStorageDownloadPathForKey(thesis.recordingStorageKey) : null,
+      recordingUrl: !thesis.defenseSessions?.length && (thesis.recordingStorageKey || thesis.recordingSize)
+        ? '/api/admin/defense-recording?' + new URLSearchParams({ thesisId: thesis.id }) : null,
     } : null
     return NextResponse.json({
       thesis: safeThesis,

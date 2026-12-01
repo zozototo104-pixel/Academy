@@ -115,7 +115,7 @@ export async function GET(req?: NextRequest) {
         ...safe, versions: thesisHistoryLinks(t.versions),
         fileUrl: fileStorageKey ? getStorageDownloadPathForKey(fileStorageKey) : null,
         downloadUrl: fileStorageKey ? getStorageDownloadPathForKey(fileStorageKey) : null,
-        recordingUrl: recordingStorageKey ? getStorageDownloadPathForKey(recordingStorageKey) : null,
+        recordingUrl: (recordingStorageKey || _legacyRecordingUrl || t.recordingSize) ? '/api/admin/defense-recording?' + new URLSearchParams({ thesisId: t.id }) : null,
         abstract: t.abstract?.length > 700 ? `${t.abstract.slice(0, 700)}...` : t.abstract,
         aiRecommendation: t.aiRecommendation?.length && t.aiRecommendation.length > 900 ? `${t.aiRecommendation.slice(0, 900)}...` : t.aiRecommendation,
         defenseMinutes: t.defenseMinutes?.length && t.defenseMinutes.length > 2500 ? `${t.defenseMinutes.slice(0, 2500)}...` : t.defenseMinutes,

@@ -29,7 +29,7 @@ export function isFileOwner(user: FileAccessUser, candidate?: { userId?: string 
 }
 
 export async function canAccessStorageKeyWithClient(client: FileAccessClient, key: string, user: FileAccessUser) {
-  if (normalizeStorageKeyForPolicy(key).toLowerCase().startsWith('defense-recordings/session/')) return false
+  if (normalizeStorageKeyForPolicy(key).toLowerCase().startsWith('defense-recordings/')) return false
   if (user.role === 'ADMIN') return true
   if (normalizeStorageKeyForPolicy(key).startsWith('backups/')) return false
 
@@ -67,12 +67,12 @@ export async function canAccessStorageKeyWithClient(client: FileAccessClient, ke
   if (assignment?.userId === user.id) return true
 
   const thesis = await client.thesisSubmission.findFirst({
-    where: { OR: [{ fileStorageKey: key }, { recordingStorageKey: key }, { versions: { some: { storageKey: key } } }, { drafts: { some: { storageKey: key } } }] },
+    where: { OR: [{ fileStorageKey: key }, { versions: { some: { storageKey: key } } }, { drafts: { some: { storageKey: key } } }] },
     select: { userId: true, admissionId: true, ...reviewerSelect, admission: { select: reviewAdmissionSelect } },
   })
   if (thesis?.userId === user.id) return true
-  // An assigned human supervisor may review the research file and recording
-  // only for this exact admission, not every program of the same student.
+  // Research files are scoped to the exact admission. Historical recordings
+  // use their dedicated authorization endpoint even under an old object key.
   if (thesis && canReviewResearch(thesis, user)) return true
 
   // وثائق الوكالة والاعتماد: بدون هذا الفرع كان إضافة البادئة الخاصة

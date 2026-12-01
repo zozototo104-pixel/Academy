@@ -2009,9 +2009,13 @@ pgTest('attempt archive, provider switching and optional advisory never reset hu
     await db.thesisSubmission.update({ where: { id }, data: { recordingStorageKey: null } })
     actor = supervisor
     const { handleStorageFileGet } = await import('@/lib/storage-file-handler')
-    for (const suffix of ['', '?download=1&expires=9999999999999&signature=not-a-real-signature']) {
-      const generic = await handleStorageFileGet(new NextRequest('https://academy.test/api/files/' + file.storageKey + suffix), { params: { key: file.storageKey!.split('/') } })
-      expect(generic.status).toBe(403)
+    for (const key of [file.storageKey!, 'defense-recordings/' + student.id + '/historic.webm']) {
+      for (const suffix of ['', '?download=1&expires=9999999999999&signature=not-a-real-signature']) {
+        const generic = await handleStorageFileGet(new NextRequest('https://academy.test/api/files/' + key + suffix), { params: { key: key.split('/') } })
+        expect(generic.status).toBe(403)
+      }
+      expect(await canAccessStorageKeyWithClient(db, key, admin)).toBe(false)
+      expect(await canAccessStorageKeyWithClient(db, key, student)).toBe(false)
     }
     expect((await read(entryId)).status).toBe(200)
     const originalRecording = defenseArchiveFiles.get(file.storageKey!)!
