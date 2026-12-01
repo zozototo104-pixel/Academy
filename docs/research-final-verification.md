@@ -33,6 +33,7 @@ The CI PostgreSQL job now creates a fresh loopback-only `academy_research_delive
 | reminder | manual and cron share attempt/revision/account key |
 | postpone, cancel, new appointment, provider switch | affected student and authorized staff, immutable decision/revision, no new fee |
 | human END | student and members present at start and end; no AI requirement |
+| legacy AI END or last answer | one student outbox row and closing record in the same transaction; no null-to-zero mark; late answer rejected; isolated regression added at 4eebc78, execution pending |
 | outcome, final result, re-defense | attempt/decision/student identity; no private reasons or automatic graduation |
 | graduation readiness | active admins only after eligibility and last-semester gate, request/score key |
 
