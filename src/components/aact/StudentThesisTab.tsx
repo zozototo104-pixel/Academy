@@ -213,7 +213,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
     if (!thesis || processingRef.current) return
     processingRef.current = true
     try {
-      await api(`/api/thesis/${thesis.id}/process-step`, { method: 'POST' })
+      await api(`/api/thesis/${thesis.id}/process-step`, { method: 'POST', body: JSON.stringify({ fileVersion: thesis.fileVersion }) })
     } catch {
       toast({ title: 'تعذر استئناف معالجة الملف', variant: 'destructive' })
     } finally { processingRef.current = false; load() }

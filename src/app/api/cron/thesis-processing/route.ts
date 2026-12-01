@@ -14,6 +14,14 @@ export async function GET(req: NextRequest) {
   // Remove expired temporary draft chunks only, never submitted drafts/files.
   const expired = await db.thesisDraftChunk.findMany({ where: { createdAt: { lt: new Date(Date.now() - 86400000) } }, select: { id: true }, take: 500 })
   if (expired.length) await db.thesisDraftChunk.deleteMany({ where: { id: { in: expired.map(row => row.id) }, createdAt: { lt: new Date(Date.now() - 86400000) } } })
+  // Reconcile abandoned leases even if no replacement is processed.
+  await db.$executeRaw`UPDATE "ThesisAnalysisAttempt" a
+    SET "state" = 'INTERRUPTED', "failureCode" = 'LEASE_OR_VERSION_LOST', "finishedAt" = NOW()
+    WHERE a."state" = 'STARTED' AND NOT EXISTS (
+      SELECT 1 FROM "ThesisSubmission" t WHERE t."id" = a."thesisId"
+      AND t."fileVersion" = a."fileVersion" AND t."extractionLockToken" = a."token"
+      AND t."extractionLockedUntil" > NOW()
+    )`
   const stopAt = Date.now() + 225_000
   const rows = await db.thesisSubmission.findMany({
     where: { extractionStatus: { in: pendingExtraction }, fileStorageKey: { not: null },

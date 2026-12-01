@@ -206,9 +206,10 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (action === 'REPROCESS') {
-      if (thesis.extractionStatus !== 'FAILED' || !thesis.fileStorageKey) return conflict()
+      if (thesis.extractionStatus !== 'FAILED' || !thesis.fileStorageKey || !Number.isSafeInteger(fileVersion) || fileVersion !== thesis.fileVersion) return conflict()
       const { processThesisStep } = await import('@/lib/thesis-processor')
-      await processThesisStep(id, true)
+      const result = await processThesisStep(id, true, admin.id, fileVersion)
+      if ('locked' in result) return conflict()
       await audit(admin, 'REPROCESS_THESIS', 'ThesisSubmission', id, thesis.title)
       return NextResponse.json({ ok: true })
     }
