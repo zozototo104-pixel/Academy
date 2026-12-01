@@ -104,15 +104,15 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
       passedEmails.length > 0
         ? await db.certificate.findMany({
             where: { type: 'COMPREHENSIVE_EXAM', comprehensiveExamId: id, user: { email: { in: passedEmails } } },
-            select: { id: true, serial: true, uploadedFileKey: true, stampedFileKey: true, qrPosition: true, qrSize: true, user: { select: { email: true } } },
+            select: { id: true, serial: true, valid: true, revokedAt: true, uploadedFileKey: true, stampedFileKey: true, qrPosition: true, qrSize: true, user: { select: { email: true } } },
           })
         : []
-    type ExamCertificateInfo = { serial: string; certificateId: string; uploadedFileKey: string | null; stampedFileKey: string | null; qrPosition: string | null; qrSize: string | null }
+    type ExamCertificateInfo = { serial: string; certificateId: string; valid: boolean; uploadedFileKey: string | null; stampedFileKey: string | null; qrPosition: string | null; qrSize: string | null }
     const certificateByEmail = new Map<string, ExamCertificateInfo>(
       certificates.map(
         (c: any): [string, ExamCertificateInfo] => [
           c.user.email,
-          { serial: c.serial, certificateId: c.id, uploadedFileKey: c.uploadedFileKey || null, stampedFileKey: c.stampedFileKey || null, qrPosition: c.qrPosition || null, qrSize: c.qrSize || null },
+          { serial: c.serial, certificateId: c.id, valid: c.valid === true && !c.revokedAt, uploadedFileKey: c.uploadedFileKey || null, stampedFileKey: c.stampedFileKey || null, qrPosition: c.qrPosition || null, qrSize: c.qrSize || null },
         ],
       ),
     )
