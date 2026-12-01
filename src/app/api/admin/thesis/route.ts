@@ -6,7 +6,7 @@ import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { notify, audit } from '@/lib/notify'
 import { getSettings } from '@/lib/settings'
-import { emailDefenseScheduled, emailThesisFinalRevision, emailThesisPlanDecision, emailThesisResultApproved } from '@/lib/mailer'
+import { emailThesisFinalRevision, emailThesisPlanDecision, emailThesisResultApproved } from '@/lib/mailer'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { getStorageDownloadPathForKey } from '@/lib/storage'
 import { matchesPlanVersion } from '@/lib/thesis-plan-history'
@@ -295,33 +295,15 @@ export async function PATCH(req: NextRequest) {
           }, select: { id: true } })
           feeTransactionId = fee.id
         }
-        await createScheduledDefenseSession(tx, scheduled, admin.id, { feeTransactionId, agentMemberSnapshot: member || null })
+        const session = await createScheduledDefenseSession(tx, scheduled, admin.id, { feeTransactionId, agentMemberSnapshot: member || null })
+        const notice = await enqueueOutbox(tx, { key: 'defense-initial-schedule:' + session.id + ':' + scheduled.userId,
+          kind: 'DEFENSE', recipientUserId: scheduled.userId, title: 'تم تحديد موعد مناقشتك',
+          body: 'تم تحديد موعد لمناقشة بحثك. الموعد: ' + session.scheduledAt.toISOString() + ' (UTC). راجع تسجيلك الدراسي في لوحة الطالب للتحقق من الموعد المحلي وأعضاء اللجنة وطريقة الانضمام. لا تعتمد على روابط قديمة.',
+          link: '/dashboard' })
+        if (!notice) throw Error('DEFENSE_INITIAL_NOTICE_NOT_SAVED')
         return scheduled
       })
-      await notify(
-        thesis.userId,
-        'DEFENSE',
-        'تم تحديد موعد مناقشتك',
-        `بمناسبة بحث «${thesis.title}»: حُدد موعد المناقشة ${new Date(defenseDate).toLocaleDateString('ar-EG')} أمام اللجنة المختصة (${committeeList.length} أعضاء${agentMember ? ' + عضو الوكيل الدولي' : ''}). ${updated.defenseLocation || ''} حظاً موفقاً!${updated.defenseMeetingUrl ? `\nرابط اجتماع المناقشة: ${updated.defenseMeetingUrl}` : ''}`,
-        'dashboard'
-      )
       await audit(admin, 'SCHEDULE_DEFENSE', 'ThesisSubmission', id, `${thesis.title} — ${defenseDate}`)
-      // بريد الموعد مع التوقيت المحلي للطالب ولجنة المناقشة
-      {
-        const student = await db.user.findUnique({ where: { id: thesis.userId }, select: { email: true, name: true, country: true } })
-        if (student?.email) {
-          let tzNote = 'حسب توقيت دولتك'
-          try {
-            tzNote = new Intl.DateTimeFormat('ar-EG', {
-              weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'UTC',
-            }).format(new Date(defenseDate)) + ' (بتوقيت UTC — ستظهر موعدك المحلي داخل القاعة)'
-          } catch (error) {
-            console.warn('Failed to format thesis defense time note.', error)
-          }
-          emailDefenseScheduled(student.email, student.name, thesis.title, new Date(defenseDate), committeeList, tzNote)
-            .catch((error) => { console.warn('Failed to send defense scheduled email.', error) })
-        }
-      }
       return NextResponse.json({ ok: true, thesis: updated })
     }
 
@@ -345,7 +327,7 @@ export async function PATCH(req: NextRequest) {
           thesis.userId,
           'DEFENSE',
           'رابط اجتماع مناقشتك جاهز',
-          `أضافت الإدارة رابط اجتماع خارجي لمناقشة بحث «${thesis.title}»${thesis.defenseDate ? ` (${new Date(thesis.defenseDate).toLocaleDateString('ar-EG')})` : ''} — افتح الرابط في موعد المناقشة:\n${parsed.value}`,
+          'حُدّث رابط اجتماع المناقشة. راجع تسجيلك الدراسي في لوحة الطالب عند الموعد للحصول على الرابط النافذ؛ لا تستخدم الروابط القديمة.',
           'dashboard'
         ).catch(() => {})
       }

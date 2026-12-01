@@ -54,7 +54,8 @@ export async function reconcileThesisEligibilityForEnrollment(client: Client, en
     const admins = await enqueueOutbox(tx, { ...notice, key: key + ':admins', recipientRole: 'ADMINS', title: 'طالب تأهل لبحث التخرج', link: '/admin' })
     if (!student || !admins) throw new Error('THESIS_ELIGIBILITY_NOTICE_NOT_SAVED')
     if (admission.supervisorId) {
-      const supervisor = await enqueueOutbox(tx, { ...notice, key: key + ':supervisor', recipientUserId: admission.supervisorId, link: '/supervisor' })
+      const supervisor = await enqueueOutbox(tx, { ...notice, key: key + ':supervisor', recipientUserId: admission.supervisorId,
+        body: 'تحدّثت أهلية أحد التسجيلات لمسار بحث التخرج. راجع لوحة الإشراف للتحقق من التعيينات النافذة.', link: '/supervisor' })
       if (!supervisor) throw new Error('THESIS_ELIGIBILITY_NOTICE_NOT_SAVED')
     }
     return true

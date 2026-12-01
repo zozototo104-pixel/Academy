@@ -265,7 +265,7 @@ export async function POST(req: NextRequest) {
       for (const recipientUserId of new Set([thesis.userId, ...session.members.map(m => m.userId)])) {
         const evt = await enqueueOutbox(tx, { key: 'defense-provider:' + session.id + ':' + input.requestId + ':' + recipientUserId,
           kind: 'DEFENSE', title: 'تغيير طريقة المناقشة', recipientUserId,
-          body: 'تغيّرت طريقة مناقشة بحث «' + thesis.title + '». راجع المنصة للانضمام إلى المحاولة نفسها. لا تتغير النتيجة أو الرسوم بسبب هذا الإجراء.',
+          body: 'تغيّرت طريقة مناقشة. راجع تسجيلك أو لوحة المناقشات للتحقق من صلاحية انضمامك وطريقة الاجتماع النافذة. لا تتغير النتيجة أو الرسوم بسبب هذا الإجراء.',
           link: recipientUserId === thesis.userId ? '/dashboard' : '/supervisor' })
         if (!evt) throw Error('DEFENSE_PROVIDER_NOTICE_NOT_SAVED')
       }

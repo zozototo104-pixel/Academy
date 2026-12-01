@@ -177,6 +177,13 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   expect((await decide(request({ ...schedule, defenseMeetingUrl: 'https://zoom.us/j/123' }))).status).toBe(200)
   const session = await db.defenseSession.findFirstOrThrow({ where: { thesisId: id } })
   expect(session).toMatchObject({ thesisId: id, admissionId: prefix, attempt: 1, fileVersion: 1, mode: 'ZOOM', state: 'SCHEDULED', committeeRevision: 0 })
+  const initialKey = 'defense-initial-schedule:' + session.id + ':' + student.id
+  const initialNotice = await db.notificationOutbox.findUniqueOrThrow({ where: { idempotencyKey: initialKey } })
+  expect(initialNotice.recipientUserId).toBe(student.id)
+  expect(initialNotice.body).toContain(session.scheduledAt.toISOString())
+  expect(initialNotice.body).not.toContain('https://zoom.us')
+  expect((await decide(request({ ...schedule, defenseMeetingUrl: 'https://zoom.us/j/123' }))).status).toBe(409)
+  expect(await db.notificationOutbox.count({ where: { idempotencyKey: initialKey } })).toBe(1)
   expect(await db.defenseCommitteeMember.count({ where: { sessionId: session.id } })).toBe(0)
   const committeeAction = (fields: object = {}) => configureDefenseCommittee(request({ sessionId: session.id, committeeRevision: 0,
     memberIds: [outsider.id], chairUserId: outsider.id, quorum: 1, reason: 'تعيين اللجنة بالهوية الفعلية', ...fields }))
@@ -2194,6 +2201,8 @@ pgTest('conditional and re-defense decisions preserve defended version, human ap
         expect(await db.defenseMemberEvaluation.count({where:{sessionId:session.id}})).toBe(1)
         const notices=await db.notificationOutbox.findMany({where:{idempotencyKey:{startsWith:'defense-outcome:'+session.id+':'}}})
         expect(notices.length).toBe(2);expect(JSON.stringify(notices)).not.toContain(decision.reason)
+        expect(JSON.stringify(notices)).not.toContain(decision.studentInstructions)
+        expect(new Set(notices.map(n=>n.recipientUserId))).toEqual(new Set([student.id,supervisor.id]))
         const resolve={...decision,requestId:key+'-resolve',kind:'',action:kind==='CONDITIONAL_PASS'?'CONFIRM_CONDITIONAL':'SCHEDULE_REDEFENSE',writtenScore:77,committeeConfirmedRevision:true,scheduledAt:new Date(Date.now()+86400000).toISOString(),mode:'ZOOM',meetingUrl:'https://zoom.us/j/123'}
         if(kind!=='REDEFENSE_REQUIRED'){
           expect((await outcome(request(resolve))).status).toBe(409)

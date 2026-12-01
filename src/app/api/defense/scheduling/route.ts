@@ -129,7 +129,9 @@ export async function POST(req: NextRequest) {
       for (const recipientUserId of recipients) {
         const event = await enqueueOutbox(tx, { key: 'defense-schedule:' + session.id + ':' + requestId + ':' + recipientUserId,
           kind: 'DEFENSE', title: labels[action], recipientUserId,
-          body: labels[action] + ' لبحث «' + thesis.title + '». ' + (next ? 'الموعد الجديد: ' + next.scheduledAt.toISOString() + ' (UTC). راجع الموعد المحلي في المنصة. يلزم اعتماد اللجنة وإصدار دعوات جديدة.' : 'لا يوجد موعد نافذ حالياً؛ راجع الإدارة. لا يمثل هذا القرار نتيجة أكاديمية.'),
+          body: recipientUserId === thesis.userId
+            ? labels[action] + '. ' + (next ? 'الموعد الجديد: ' + next.scheduledAt.toISOString() + ' (UTC). راجع الموعد المحلي في المنصة. يلزم اعتماد اللجنة وإصدار دعوات جديدة.' : 'لا يوجد موعد نافذ حالياً؛ راجع الإدارة. لا يمثل هذا القرار نتيجة أكاديمية.')
+            : 'حُدّث موعد إحدى المناقشات. راجع لوحة المناقشات للتحقق من التعيين والموعد النافذين وصلاحياتك الحالية.',
           link: recipientUserId === thesis.userId ? '/dashboard' : '/supervisor' })
         if (!event) throw Error('DEFENSE_SCHEDULE_NOTICE_NOT_SAVED')
       }

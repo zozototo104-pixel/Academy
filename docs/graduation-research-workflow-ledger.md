@@ -140,6 +140,11 @@ Release acceptance: 5 gates still open. The final-SHA green gate remains uncheck
 - Email retry rechecks active account, recipient role membership and exact address just before SMTP. Revoked admins and changed addresses are skipped, not replayed or redirected. Added regression. Existing WhatsApp/absence, historical rows and uncertainty handling unchanged. Real delivery remains unverified. 
 - b69396e: TypeScript/ESLint, Prisma rehearsal, bundle and Academic AI passed; CI/Build pending at check. New-head checks required. Remaining: provider document validation, optional AI participation acceptance, notification transition/delivery audit.
 
+## Notification confidentiality and initial appointment
+- First managed appointment now commits one attempt/student outbox event in the same transaction as the schedule and fee, with UTC date and a protected dashboard link, rather than an untracked direct mail plus platform notification. Replay cannot create another initial appointment or another initial notice. This intentionally replaces the initial *email delivery path*, not any WhatsApp template; delivery is queued, not asserted. Meeting-link update notifications no longer embed the external bearer-like link. 
+- Schedule changes, provider switches, result dispositions, supervisor report and eligibility notices no longer include research titles, excerpts, internal notes, student instructions or meeting links in staff-facing durable messages. Authoritative content remains on the protected pages. Synthetic tests assert initial event identity, duplicate prevention, confidential content exclusion and recipient sets. 
+- Real SMTP delivery, invitation handoff (secret only shown once to administration), remaining legacy link-update/decision delivery reliability, and graduation notice acceptance remain open. Original delivery audit item is still open; do not mark it verified on code inspection alone. Exact new-head CI pending.
+
 ## Release gate — all required (not counted as implementation)
 - [ ] All six workflows green on exact final SHA.
 - [ ] Below-50 eligible student, two programs/different supervisors, unauthorized title change, long scanned research with tables, browser closed, replace during analysis.

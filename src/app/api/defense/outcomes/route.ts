@@ -181,7 +181,9 @@ export async function POST(req:NextRequest) {
         details:JSON.stringify({decisionId:row.id,fileVersion,newSessionId,approvalId:approval.id})}})
       for(const recipientUserId of new Set([thesis.userId,...(thesis.admission.supervisorId?[thesis.admission.supervisorId]:[])])){
         const evt=await enqueueOutbox(tx,{key:'defense-outcome:'+sessionId+':'+requestId+':'+recipientUserId,kind:'DEFENSE',title:outcomeLabels[row.kind],
-          body:'بحث «'+thesis.title+'»: '+outcomeLabels[row.kind]+'. '+instructions+(newSessionId&&date?' الموعد الجديد: '+date.toISOString()+' (UTC).':''),
+          body:recipientUserId===thesis.userId
+            ? 'صدر قرار بشأن مناقشة بحثك. راجع تسجيلك الدراسي للاطلاع على القرار وتعليمات اللجنة والموعد النافذ إن وجد.'
+            : 'حُدّث قرار مناقشة. راجع لوحة المناقشات وفق تعيينك وصلاحياتك الحالية.',
           recipientUserId,link:recipientUserId===thesis.userId?'/dashboard':'/supervisor'})
         if(!evt)throw Error('DEFENSE_OUTCOME_NOTICE_NOT_SAVED')
       }

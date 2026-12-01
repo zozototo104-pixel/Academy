@@ -356,7 +356,7 @@ async function finishReport(thesis: ThesisSubmission, token: string, coverage: C
     if (humanRecipient) {
       await enqueueOutbox(tx, { key: (partial ? 'thesis-report-partial:' : 'thesis-report:') + thesis.id + ':' + saved.fileVersion + ':' + humanRecipient,
         kind: 'THESIS', recipientUserId: humanRecipient, title: partial ? 'تقرير بحث جزئي يحتاج استكمالاً' : 'تقرير بحث جاهز للمراجعة',
-        body: partial ? 'نسخة ' + saved.fileVersion + ': ' + partial : 'اكتمل تحليل نسخة ' + saved.fileVersion + ' من بحث «' + saved.title + '».', link: '/supervisor' })
+        body: 'تحدّث تقرير بحث. راجع لوحة الإشراف للتحقق من تعيينك الحالي والنسخة والتقرير المتاحين.', link: '/supervisor' })
     }
   })
   return { phase: status, missingPages: coverage.failures.map(item => item.page) }
