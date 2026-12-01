@@ -54,7 +54,7 @@ mock.module('@/lib/mailer', () => ({ ...mailerExports, emailDefenseScheduled: as
 const enrollment_completionExports = { ...await import('@/lib/enrollment-completion') }
 mock.module('@/lib/enrollment-completion', () => ({ ...enrollment_completionExports, registerGraduationRequest: async () => ({}) }))
 const storageExports = { ...await import('@/lib/storage') }
-mock.module('@/lib/storage', () => ({ ...storageExports, storeFileBuffer: async () => ({ key: 'thesis/' + prefix + '-new', provider: 'local', size: 10 }),
+mock.module('@/lib/storage', () => ({ ...storageExports, storeFileBuffer: async (input: Parameters<typeof storageExports.storeFileBuffer>[0]) => ({ key: input.fileName.startsWith('draft-fixture-') ? 'thesis/' + prefix + '-' + input.fileName : 'thesis/' + prefix + '-new', provider: 'local', size: 10 }),
   getStorageDownloadPathForKey: (key: string) => '/api/files/' + key, deleteStoredFile: async () => true,
   getFileBufferFromStorageOrBase64: async (input: Parameters<typeof storageExports.getFileBufferFromStorageOrBase64>[0]) => {
     const buffer = input.key ? fileBuffers.get(input.key) : undefined
@@ -1030,6 +1030,102 @@ pgTest('plan revisions preserve submitted text and record only decisions for the
       await db.thesisSubmission.deleteMany({ where: { id: thesisId } })
     }
     await db.thesisTopicRequest.deleteMany({ where: { admissionId: id } })
+    await db.enrollment.deleteMany({ where: { id } })
+    await db.admissionApplication.deleteMany({ where: { id } })
+    await db.program.deleteMany({ where: { id } })
+    await db.user.deleteMany({ where: { id: learner.id } })
+  }
+})
+
+
+const { GET: listDrafts, PATCH: reviewDraft } = await import('@/app/api/thesis/drafts/route')
+const { POST: uploadDraftChunk } = await import('@/app/api/thesis/drafts/upload-chunk/route')
+
+pgTest('draft uploads and reviews are independently scoped, versioned and leave the official research unchanged', async () => {
+  const id = prefix + '-drafts'
+  const learner = { id: id + '-student', role: 'STUDENT', name: 'طالب المسودات' }
+  await db.user.create({ data: { ...learner, email: learner.id + '@example.test', password: 'fixture' } })
+  await db.program.create({ data: { id, slug: id, titleAr: 'برنامج المسودات', category: 'MASTERS', description: 'اختبار' } })
+  await db.enrollment.create({ data: { id, userId: learner.id, programId: id, status: 'ACTIVE' } })
+  await db.admissionApplication.create({ data: { id, reference: id, userId: learner.id, supervisorId: supervisor.id, programId: id,
+    program: 'برنامج المسودات', fullName: learner.name, phone: '123', country: 'PS', education: 'MASTER', email: learner.id + '@example.test', status: 'THESIS' } })
+  await db.thesisSubmission.create({ data: { id, admissionId: id, userId: learner.id, title: 'أثر الرقمنة على الأداء المؤسسي',
+    abstract: 'خطة البحث المعتمدة', status: 'PLAN_APPROVED', planVersion: 1, fileVersion: 1,
+    fileStorageKey: 'thesis/' + id + '-official.pdf', fileName: 'official.pdf', extractionStatus: 'READY',
+    digest: { problem: 'التقرير النهائي' }, supervisorReadyVersion: 1,
+  } })
+  await db.thesisChunk.create({ data: { thesisId: id, index: 0, text: 'نص الملف النهائي' } })
+  deadlineGateIds.add(id)
+  const view = (page = 1) => listDrafts(new NextRequest('https://academy.test/api/thesis/drafts?thesisId=' + id + '&page=' + page))
+  function send(uploadId: string, opts: Record<string, string> = {}, content = '%PDF-draft') {
+    const fd = new FormData()
+    Object.entries({ thesisId: id, uploadId, total: '1', index: '0', planVersion: '1', titleRevision: '0',
+      fileName: 'draft-fixture-' + uploadId + '.pdf', studentNote: 'ملاحظات المسودة', ...opts }).forEach(([k, v]) => fd.set(k, v))
+    if (!opts.complete && !opts.cancel) fd.set('chunk', new File([content], 'draft.pdf', { type: 'application/pdf' }))
+    return uploadDraftChunk(new NextRequest('https://academy.test/api/thesis/drafts/upload-chunk', { method: 'POST', body: fd }))
+  }
+  const reviewOne = (draftId: string, version = 1, status = 'NEEDS_REVISION') => reviewDraft(request({ thesisId: id, draftId, version, status, note: 'تحتاج المنهجية توضيح العينة وأدوات القياس' }))
+  const original = await db.thesisSubmission.findUniqueOrThrow({ where: { id } })
+  try {
+    actor = outsider
+    expect((await view()).status).toBe(404)
+    expect((await send('upload-draft-one')).status).toBe(403)
+    actor = learner
+    expect((await (await view()).json()).canUpload).toBe(true)
+    expect((await send('upload-draft-one', { planVersion: '0' })).status).toBe(409)
+    expect((await send('upload-draft-one', { total: '6' })).status).toBe(400)
+    expect((await send('upload-draft-one', { complete: '1' })).status).toBe(400)
+    expect((await send('upload-draft-one')).status).toBe(200)
+    expect(await db.thesisDraft.count({ where: { thesisId: id } })).toBe(0)
+    const completed = await send('upload-draft-one', { complete: '1' })
+    expect(completed.status).toBe(200)
+    const draft = (await completed.json()).draft
+    expect(draft).toMatchObject({ version: 1, planVersion: 1, titleRevision: 0, status: 'PENDING' })
+    expect((await (await send('upload-draft-one', { complete: '1' })).json()).draft.id).toBe(draft.id)
+    expect(await db.thesisDraft.count({ where: { thesisId: id } })).toBe(1)
+    const key = (await db.thesisDraft.findUniqueOrThrow({ where: { id: draft.id } })).storageKey
+    expect(await canAccessStorageKeyWithClient(db, key, learner)).toBe(true)
+    expect(await canAccessStorageKeyWithClient(db, key, supervisor)).toBe(true)
+    expect(await canAccessStorageKeyWithClient(db, key, outsider)).toBe(false)
+    expect((await reviewOne(draft.id)).status).toBe(403)
+    actor = outsider
+    expect((await reviewOne(draft.id)).status).toBe(404)
+    actor = supervisor
+    expect((await reviewOne(draft.id, 99)).status).toBe(409)
+    expect((await reviewOne(draft.id)).status).toBe(200)
+    expect((await reviewOne(draft.id, 1, 'REVIEWED')).status).toBe(409)
+    actor = learner
+    expect((await (await view()).json()).drafts[0]).toMatchObject({ status: 'NEEDS_REVISION', reviewerId: supervisor.id })
+    expect((await send('upload-draft-two')).status).toBe(200)
+    const second = await send('upload-draft-two', { complete: '1' })
+    expect(second.status).toBe(200)
+    const newer = (await second.json()).draft
+    expect(newer.version).toBe(2)
+    expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).toEqual(original)
+    expect(await db.thesisChunk.count({ where: { thesisId: id, text: 'نص الملف النهائي' } })).toBe(1)
+    expect(await db.thesisFileVersion.count({ where: { thesisId: id } })).toBe(0)
+    expect(await db.thesisDraftChunk.count({ where: { thesisId: id } })).toBe(0)
+    expect(await db.notificationOutbox.count({ where: { idempotencyKey: 'thesis-draft:' + draft.id + ':reviewed' } })).toBe(1)
+    expect((await send('upload-draft-stale')).status).toBe(200)
+    await db.thesisSubmission.update({ where: { id }, data: { planVersion: 2 } })
+    expect((await send('upload-draft-stale', { complete: '1' })).status).toBe(409)
+    const historical = await (await view()).json()
+    expect(historical.drafts).toHaveLength(2)
+    expect(historical.drafts.every((item: { current: boolean }) => !item.current)).toBe(true)
+    actor = supervisor
+    expect((await reviewOne(newer.id, 2)).status).toBe(409)
+    actor = learner
+    expect((await send('upload-draft-stale', { cancel: '1' })).status).toBe(200)
+    await db.thesisSubmission.update({ where: { id }, data: { status: 'SCHEDULED' } })
+    expect((await send('upload-draft-closed', { planVersion: '2' })).status).toBe(409)
+    expect((await (await view()).json()).canUpload).toBe(false)
+  } finally {
+    actor = student
+    deadlineGateIds.delete(id)
+    const drafts = await db.thesisDraft.findMany({ where: { thesisId: id }, select: { id: true } })
+    for (const draft of drafts) await db.notificationOutbox.deleteMany({ where: { idempotencyKey: { startsWith: 'thesis-draft:' + draft.id + ':' } } })
+    await db.auditLog.deleteMany({ where: { entityId: { in: drafts.map(draft => draft.id) } } })
+    await db.thesisSubmission.deleteMany({ where: { id } })
     await db.enrollment.deleteMany({ where: { id } })
     await db.admissionApplication.deleteMany({ where: { id } })
     await db.program.deleteMany({ where: { id } })

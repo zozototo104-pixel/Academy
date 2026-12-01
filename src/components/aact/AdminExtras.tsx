@@ -7,6 +7,7 @@ import { ThesisFileReport, type ArchivedThesisFile } from '@/components/aact/The
 import { AdminThesisExtensions } from '@/components/aact/ThesisExtensions'
 import { StaffThesisTitles } from '@/components/aact/StaffThesisTitles'
 import { ThesisPlanHistory } from '@/components/aact/ThesisPlanHistory'
+import { ThesisDrafts } from '@/components/aact/ThesisDrafts'
 import { defenseModes, externalDefense, validCommitteeScore, type DefenseMode } from '@/lib/thesis-meeting'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -482,6 +483,7 @@ export function AdminThesisTab() {
                       </div>
                     ) : null}
                     <ThesisPlanHistory key={t.id} thesisId={t.id} updatedAt={t.updatedAt} />
+                    <ThesisDrafts key={'draft-' + t.id} thesisId={t.id} updatedAt={t.updatedAt} />
                     {t.reviewNotes?.length ? (
                       <div className="mt-2 rounded-xl border border-slate-100 bg-white p-3">
                         <p className="mb-2 text-[11px] font-black text-[#0f2b46]">سجل الملاحظات</p>

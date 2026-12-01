@@ -5,6 +5,7 @@ import { api } from '@/lib/store'
 import { ThesisFileReport } from '@/components/aact/ThesisFileReport'
 import { StaffThesisTitles } from '@/components/aact/StaffThesisTitles'
 import { ThesisPlanHistory } from '@/components/aact/ThesisPlanHistory'
+import { ThesisDrafts } from '@/components/aact/ThesisDrafts'
 import { useToast } from '@/hooks/use-toast'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -951,6 +952,7 @@ export function SupervisorView() {
                         <p>درجة البحث المكتوب: {t.writtenScore ?? '—'} · درجة المناقشة: {t.resultScore ?? '—'}</p>
                         {t.downloadUrl && <a className="underline" href={t.downloadUrl}>فتح ملف البحث</a>}
                         <ThesisPlanHistory key={t.id} thesisId={t.id} updatedAt={t.updatedAt} />
+                        <ThesisDrafts key={'draft-' + t.id} thesisId={t.id} updatedAt={t.updatedAt} />
                         <ThesisFileReport {...t} />
                         {t.reviewNote && <p>{t.reviewNote}</p>}
                         {t.status === 'SUBMITTED' && t.downloadUrl && <div className="space-y-2">

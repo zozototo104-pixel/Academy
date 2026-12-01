@@ -11,6 +11,9 @@ export async function GET(req: NextRequest) {
   if (!secret || req.headers.get('authorization') !== `Bearer ${secret}`) {
     return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
   }
+  // Remove expired temporary draft chunks only, never submitted drafts/files.
+  const expired = await db.thesisDraftChunk.findMany({ where: { createdAt: { lt: new Date(Date.now() - 86400000) } }, select: { id: true }, take: 500 })
+  if (expired.length) await db.thesisDraftChunk.deleteMany({ where: { id: { in: expired.map(row => row.id) }, createdAt: { lt: new Date(Date.now() - 86400000) } } })
   const stopAt = Date.now() + 225_000
   const rows = await db.thesisSubmission.findMany({
     where: { extractionStatus: { in: pendingExtraction }, fileStorageKey: { not: null },

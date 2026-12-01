@@ -8,18 +8,18 @@ Baseline 5cb69fe: six CI workflows passed; seven PostgreSQL research tests passe
 
 A check mark denotes implementation, not production acceptance. Counts are checklist items, not estimates of effort or percentages of release readiness. Remaining implementation and release gates are counted separately. Update the affected checkbox and counts in the same commit as each implementation; record actual CI results at the next verified head. Do not leave completed subtasks hidden inside unchecked compound items.
 
-## Progress at the last verified code head
+## Current implementation progress (verification head separately above)
 
 | Package | Implemented | Remaining |
 |---|---:|---:|
 | 1 — Academic foundation | 8 | 1 |
-| 2 — Titles and plans | 8 | 1 |
+| 2 — Titles and plans | 9 | 0 |
 | 3 — Files and scientific analysis | 2 | 4 |
 | 4 — Human supervision | 1 | 3 |
 | 5 — Defense lifecycle | 1 | 6 |
 | 6 — Results and graduation | 1 | 3 |
 | Notifications | 2 | 1 |
-| **Implementation total** | **23** | **19** |
+| **Implementation total** | **24** | **18** |
 
 Release acceptance: 5 gates still open. The final-SHA green gate remains unchecked until development is complete. This is not a deployment approval.
 
@@ -42,7 +42,7 @@ Release acceptance: 5 gates still open. The final-SHA green gate remains uncheck
 - [x] Optional-by-default title policy. Admin-only initial mandatory title decision for a unique active eligible research-required admission; explicit policy reference, admin attestation and reason required, no overwriting approved/pending titles or existing theses. Audited release preserves original approval and permits normal choice again; student/AI/delegated review cannot bypass an active decision. Additive migration, UI and regression; policy document itself must be verified by the authorized administrator; isolated PostgreSQL passed at 61a94b9 (17 tests); nullable semester-count mismatch corrected; all six workflows passed at verified head; staging pending.
 - [x] Formal post-upload title change bound to thesis ID, current file generation and previous title; explicit reason and version-aware authorized approval before any defense/evaluation history. Preserve old title, abstract, protected original file, digest, coverage and summary checkpoints in archive; reset active plan/file/analysis atomically and revoke stale upload/worker generation. Student and staff UI added, with protected version download and stale-decision warning. Pending changes block scheduling via the admission lock. Isolated PostgreSQL regression covers rejection, old approval preservation, stale worker, archived file access, reapproval and upload generation; passed at bd75919 (18 research tests, zero failures). TypeScript nullable thesis guard corrected at 5ee6c97; all six workflows passed at verified head. Staff-initiated post-upload suggestions now bind to exact current file generation; student choice is required and stale offers cannot be adopted. Added isolated PostgreSQL regression; passed at 9d59fcf (19 research tests, 0 failures); plan revision history implemented below. File generation may skip a number when a title change invalidates an upload; no file is lost. Staging pending.
 - [x] Immutable numbered plan submissions, version-specific administrative decisions, documented authors/dates/reasons, transactional audit and outbox; historical plan text captured without inventing approval or authorship. Scoped paginated plan history shown to student, assigned supervisor and administration; confidential notes excluded for students. PostgreSQL regression passed at `6237443` (20/20 research tests, six workflows green); staging pending.
-- [ ] Separate draft file submission/review, independent from final file and final analysis; explicit delegated plan review remains in human supervision package.
+- [x] Separate optional draft PDF/DOCX upload, 20MB chunked bound, immutable versioned files tied to title/plan generation, protected downloads and scoped human review, audited decisions and transactional notices. All three workspaces display draft history; stale uploads/reviews rejected; no mutation to official file, analysis, scores or defense readiness. Temporary expired chunks removed by existing cron. Regression added; new-head CI/staging pending. Delegated plan review remains in human supervision package.
 - [x] Student pre/post-upload title change UI and visible prior-title archive; separate extension UI implemented in foundation package. Actual browser workflow pending.
 
 ## 3 — Files and scientific analysis
