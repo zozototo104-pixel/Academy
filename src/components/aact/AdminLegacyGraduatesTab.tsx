@@ -13,7 +13,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Award, Download, Eye, FileArchive, FileSpreadsheet, Loader2, Mail, PenLine, Plus, RefreshCw, Search, ShieldOff, Trash2, Upload } from 'lucide-react'
 import { useAppStore } from '@/lib/store'
-import CertificateStampEditor, { CERTIFICATE_STAMP_FIELDS, DEFAULT_CERTIFICATE_STAMP_LAYOUT, parseCertificateStampLayout, type CertificateStampField, type CertificateStampLayout } from '@/components/aact/CertificateStampEditor'
+import CertificateStampEditor, { CertificateStudentNotifyButton, CERTIFICATE_STAMP_FIELDS, DEFAULT_CERTIFICATE_STAMP_LAYOUT, parseCertificateStampLayout, type CertificateStampField, type CertificateStampLayout } from '@/components/aact/CertificateStampEditor'
 
 type LegacyGraduateCertificate = {
   id: string
