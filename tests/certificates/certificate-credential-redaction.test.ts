@@ -210,7 +210,7 @@ describe('real Meta template request classification', () => {
     process.env.WHATSAPP_PHONE_NUMBER_ID = 'test-phone'
     try {
       for (const [status, code, retry] of [[401, 190, true], [403, 131005, true], [500, 131000, false]] as const) {
-        globalThis.fetch = (async () => new Response(JSON.stringify({ error: { code, message: 'provider rejected' } }), { status })) as typeof fetch
+        globalThis.fetch = Object.assign(async () => new Response(JSON.stringify({ error: { code, message: 'provider rejected' } }), { status }), { preconnect: fetchBefore.preconnect })
         try {
           await sendOfficialWhatsAppTemplate('970599000000', 'certificate_ready_ar', ['name', 'serial', 'https://example.test/cert'])
           throw new Error('expected rejection')
