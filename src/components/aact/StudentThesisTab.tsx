@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { api } from '@/lib/store'
 import { ThesisFileReport, type ArchivedThesisFile } from '@/components/aact/ThesisFileReport'
+import { StudentThesisExtensionPanel, type ThesisDeadlineInfo, type ThesisExtensionItem } from '@/components/aact/ThesisExtensions'
 import { defenseModes, type DefenseMode } from '@/lib/thesis-meeting'
 import { useToast } from '@/hooks/use-toast'
 import { Card, CardContent } from '@/components/ui/card'
@@ -85,6 +86,8 @@ interface ResearchTitleRequest {
 }
 
 interface ThesisPayload {
+  deadline?: ThesisDeadlineInfo | null
+  extensionRequests?: ThesisExtensionItem[]
   topics: ResearchTopic[]
   titleRequests: ResearchTitleRequest[]
   titleScopeClear: boolean
@@ -271,7 +274,11 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
   const planStageOpen = Boolean(gate?.open) && (!thesis || ['PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status))
   const titleStageOpen = Boolean(gate?.open) && (!thesis || ['PLAN_SUBMITTED', 'PLAN_APPROVED', 'PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status))
   const canSubmitPlan = planStageOpen && latestTitleRequest?.status !== 'PENDING' && Boolean(approvedTitle || thesis?.title)
-  const canSubmitFinal = Boolean(gate?.open && thesis && ['PLAN_APPROVED', 'FINAL_NEEDS_REVISION'].includes(thesis.status))
+  const deadline = data?.deadline ?? null
+  const canRequestExtension = Boolean(admission && ['SUPERVISOR_ASSIGNED', 'THESIS'].includes(admission.status) &&
+    data?.admissions.some(item => item.id === admission.id && item.enrollmentStatus === 'ACTIVE') &&
+    !['SCHEDULED', 'RESULT_APPROVED'].includes(thesis?.status || ''))
+  const canSubmitFinal = Boolean(gate?.open && !deadline?.expired && thesis && ['PLAN_APPROVED', 'FINAL_NEEDS_REVISION'].includes(thesis.status))
   const committee = committeeNames(thesis?.committee)
   const showDefense = !!thesis && (!!thesis.defenseDate || thesis.status === 'SCHEDULED' || thesis.status === 'RESULT_APPROVED')
   const extraction = thesis?.extractionStatus || null
@@ -304,9 +311,9 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
                 <User2 className="h-3.5 w-3.5 text-[#a8841a]" /> المشرف: {admission.supervisorName}
               </span>
             )}
-            {admission?.thesisDeadline && (
+            {deadline?.effective && (
               <span className="flex items-center gap-1.5">
-                <CalendarClock className="h-3.5 w-3.5 text-[#a8841a]" /> آخر مهلة لتسليم البحث: {fmtDate(admission.thesisDeadline)}
+                <CalendarClock className="h-3.5 w-3.5 text-[#a8841a]" /> آخر مهلة لتسليم البحث: {fmtDate(deadline.effective, true)}
               </span>
             )}
           </div>
@@ -332,6 +339,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
             </div>
           )}
           {gate?.open && <p className="text-xs font-bold text-emerald-700">استوفيت شروط فتح البحث — لا يُشترط نجاح المعدل التراكمي قبل البحث.</p>}
+          {admission && deadline?.effective && <StudentThesisExtensionPanel key={admission.id} admissionId={admission.id} deadline={deadline} requests={data?.extensionRequests || []} canRequest={canRequestExtension} onDone={load} />}
         </CardContent>
       </Card>
 
@@ -450,7 +458,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
                       if (f) void uploadFile(f)
                     }}
                   />
-                  <Button size="sm" variant="outline" disabled={uploadPct !== null || !gate?.open || (thesis.status === 'SUBMITTED' && Boolean(thesis.fileName))} onClick={() => fileInputRef.current?.click()} className="font-black">
+                  <Button size="sm" variant="outline" disabled={uploadPct !== null || !gate?.open || (thesis.status === 'SUBMITTED' && (Boolean(thesis.fileName) || Boolean(deadline?.expired)))} onClick={() => fileInputRef.current?.click()} className="font-black">
                     {uploadPct !== null ? <Loader2 className="ml-1 h-4 w-4 animate-spin" /> : <FileUp className="ml-1 h-4 w-4" />}
                     {uploadPct !== null ? `جارٍ الرفع… ${uploadPct}%` : thesis.fileName ? 'استبدال الملف' : 'رفع ملف البحث'}
                   </Button>

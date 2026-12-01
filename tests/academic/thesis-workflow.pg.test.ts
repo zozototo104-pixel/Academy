@@ -15,6 +15,7 @@ const supervisor = { id: prefix + '-supervisor', role: 'SUPERVISOR', name: 'مش
 const outsider = { id: prefix + '-other', role: 'SUPERVISOR', name: 'مشرف آخر' }
 const admin = { id: prefix + '-admin', name: 'الإدارة', role: 'ADMIN' }
 let actor = student
+const deadlineGateIds = new Set<string>()
 let summarize = async () => 'ملخص النص'
 const summaryInputs: string[] = []
 const fileBuffers = new Map<string, Buffer>()
@@ -22,7 +23,7 @@ let nativeOverride: ((pages: readonly number[]) => { page: number; text: string;
 let ocrOverride: ((pages: readonly number[]) => { page: number; text: string; textProvenance: 'VISION_OCR' }[]) | null = null
 mock.module('@/lib/db', () => ({ db }))
 const authExports = { ...await import('@/lib/auth') }
-mock.module('@/lib/auth', () => ({ ...authExports, requireUser: async () => actor, requireAdmin: async () => {
+mock.module('@/lib/auth', () => ({ ...authExports, getCurrentUser: async () => actor, requireUser: async () => actor, requireAdmin: async () => {
   if (actor !== admin) throw new Error('UNAUTHORIZED')
   return admin
 } }))
@@ -53,6 +54,11 @@ mock.module('@/lib/storage', () => ({ ...storageExports, storeFileBuffer: async 
   },
 }))
 
+const progressionExports = { ...await import('@/lib/progression') }
+mock.module('@/lib/progression', () => ({ ...progressionExports, thesisGate: async (...args: Parameters<typeof progressionExports.thesisGate>) => {
+  if (deadlineGateIds.has(args[1].id)) return { required: true, open: true, reasons: [], cumulative: 40 }
+  return progressionExports.thesisGate(...args)
+} }))
 const { processThesisStep, groupThesisSummaries } = await import('@/lib/thesis-processor')
 const { POST: review } = await import('@/app/api/supervisor/thesis-decision/route')
 const { PATCH: decide, GET: listTheses } = await import('@/app/api/admin/thesis/route')
@@ -60,6 +66,10 @@ const { POST: upload } = await import('@/app/api/thesis/upload-chunk/route')
 const { thesisScores } = await import('@/lib/final-grade')
 const { canAccessStorageKeyWithClient } = await import('@/lib/file-access-policy')
 const { reconcileThesisEligibilityForEnrollment } = await import('@/lib/thesis-eligibility-notices')
+const { POST: requestExtension } = await import('@/app/api/thesis/extensions/route')
+const { PATCH: decideExtension, GET: listExtensions } = await import('@/app/api/admin/thesis/extensions/route')
+const { GET: studentThesis, POST: submitThesis } = await import('@/app/api/thesis/route')
+const { readThesisDeadline, extendedThesisDeadline } = await import('@/lib/thesis-deadline')
 
 function request(body: object) {
   return new NextRequest('https://academy.test/api/test', { method: 'POST', body: JSON.stringify(body) })
@@ -338,5 +348,100 @@ pgTest('admin can search and page all research beyond the old 60-record limit', 
   } finally {
     actor = student
     await db.thesisSubmission.deleteMany({ where: { id: { startsWith: token } } })
+  }
+})
+
+
+pgTest('thesis extensions are scoped, reasoned, idempotent and enforce the final submission deadline', async () => {
+  const admissionId = prefix + '-extension'
+  const programId = admissionId
+  const enrollmentId = admissionId
+  const thesisId = admissionId
+  const original = new Date(Date.now() - 7 * 86400000)
+  const reason = 'احتاج إلى وقت إضافي لاستكمال مراجعة المراجع'
+  const requestIds: string[] = []
+  await db.program.create({ data: { id: programId, slug: programId, titleAr: 'برنامج اختبار التمديد', category: 'MASTERS', description: 'اختبار' } })
+  await db.enrollment.create({ data: { id: enrollmentId, userId: student.id, programId, status: 'ACTIVE', extensionDays: 3 } })
+  deadlineGateIds.add(enrollmentId)
+  await db.admissionApplication.create({ data: { id: admissionId, reference: admissionId, userId: student.id, supervisorId: supervisor.id,
+    programId, program: 'برنامج اختبار التمديد', fullName: student.name, phone: '123', country: 'PS', education: 'MASTER',
+    email: student.id + '@example.test', status: 'THESIS', thesisDeadline: original } })
+  const abstract = 'هذا ملخص طويل لبحث علمي مستقل يكفي لاختبار شروط التسليم النهائي.'
+  await db.thesisSubmission.create({ data: { id: thesisId, admissionId, userId: student.id, title: 'عنوان البحث', abstract,
+    status: 'PLAN_APPROVED', fileStorageKey: 'thesis/' + thesisId, fileVersion: 1 } })
+  const proposal = { admissionId, requestedDays: 15, reason }
+  const final = () => submitThesis(request({ admissionId, stage: 'FINAL', title: 'عنوان البحث', abstract }))
+  const load = () => studentThesis(new NextRequest('https://academy.test/api/thesis?admissionId=' + admissionId))
+  try {
+    actor = student
+    expect((await final()).status).toBe(409)
+    expect(await (await load()).json()).toMatchObject({ deadline: { expired: true, remainingDays: 0 }, extensionRequests: [] })
+    // Another program/admission cannot borrow this grant; no deadline is
+    // invented for an older admission whose stored deadline is null.
+    expect((await readThesisDeadline(db, { id: prefix, thesisDeadline: null }, enrollmentId)).effective).toBeNull()
+    actor = outsider
+    expect((await requestExtension(request(proposal))).status).toBe(403)
+    expect((await listExtensions(new NextRequest('https://academy.test/api/admin/thesis/extensions'))).status).toBe(403)
+    actor = student
+    expect((await requestExtension(request({ ...proposal, admissionId: 'foreign' }))).status).toBe(409)
+    expect((await requestExtension(request({ ...proposal, reason: 'قصير' }))).status).toBe(400)
+    const submitted = await Promise.all([requestExtension(request(proposal)), requestExtension(request(proposal))])
+    const payloads = await Promise.all(submitted.map(response => response.json()))
+    expect(submitted.every(response => response.status === 200)).toBe(true)
+    const first = payloads[0].request.id as string
+    requestIds.push(first)
+    expect(payloads[1].request.id).toBe(first)
+    expect(payloads.filter(payload => payload.created)).toHaveLength(1)
+    expect((await final()).status).toBe(409)
+    expect((await (await load()).json()).extensionRequests[0]).toMatchObject({ id: first, status: 'PENDING' })
+    expect(await db.notificationOutbox.count({ where: { idempotencyKey: { startsWith: 'thesis-extension:' + first } } })).toBe(2)
+    const rejection = { requestId: first, action: 'REJECT', adminNote: 'السبب غير كاف' }
+    expect((await decideExtension(request(rejection))).status).toBe(403)
+    actor = admin
+    expect((await decideExtension(request({ ...rejection, adminNote: '' }))).status).toBe(400)
+    expect((await decideExtension(request(rejection))).status).toBe(200)
+    expect((await decideExtension(request(rejection))).status).toBe(409)
+    actor = student
+    expect((await final()).status).toBe(409)
+    const next = await requestExtension(request({ ...proposal, requestedDays: 20 }))
+    expect(next.status).toBe(200)
+    const second = (await next.json()).request.id as string
+    requestIds.push(second)
+    actor = admin
+    const list = await listExtensions(new NextRequest('https://academy.test/api/admin/thesis/extensions?status=PENDING'))
+    expect(list.status).toBe(200)
+    expect((await list.json()).requests.some((item: { id: string }) => item.id === second)).toBe(true)
+    const approval = { requestId: second, action: 'APPROVE', grantedDays: 10, adminNote: 'اعتماد تمديد استثنائي' }
+    expect((await decideExtension(request(approval))).status).toBe(200)
+    expect((await decideExtension(request(approval))).status).toBe(409)
+    const granted = await db.thesisExtensionRequest.findUniqueOrThrow({ where: { id: second } })
+    expect(granted).toMatchObject({ status: 'APPROVED', grantedDays: 10, decidedById: admin.id, originalDeadline: original })
+    expect(granted.validUntil!.getTime() - granted.decidedAt!.getTime()).toBe(10 * 86400000)
+    const untouched = await db.enrollment.findUniqueOrThrow({ where: { id: enrollmentId } })
+    expect(untouched).toMatchObject({ extensionDays: 3, renewedUntil: null, status: 'ACTIVE' })
+    expect((await db.admissionApplication.findUniqueOrThrow({ where: { id: admissionId } })).thesisDeadline).toEqual(original)
+    expect((await readThesisDeadline(db, { id: admissionId, thesisDeadline: original }, prefix + '-eligibility')).expired).toBe(true)
+    actor = student
+    const loaded = await (await load()).json()
+    expect(loaded.deadline).toMatchObject({ expired: false, effective: granted.validUntil!.toISOString() })
+    expect(loaded.extensionRequests.some((item: { id: string; status: string }) => item.id === first && item.status === 'REJECTED')).toBe(true)
+    expect((await final()).status).toBe(200)
+    expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })).status).toBe('SUBMITTED')
+    await db.enrollment.update({ where: { id: enrollmentId }, data: { status: 'COMPLETED' } })
+    expect((await requestExtension(request(proposal))).status).toBe(409)
+    expect(await db.notificationOutbox.count({ where: { idempotencyKey: 'thesis-extension:' + second + ':decision' } })).toBe(1)
+    const fixed = new Date('2026-01-01T00:00:00Z')
+    expect(extendedThesisDeadline(new Date('2026-02-01T00:00:00Z'), 3, fixed).toISOString()).toBe('2026-02-04T00:00:00.000Z')
+  } finally {
+    actor = student
+    deadlineGateIds.delete(enrollmentId)
+    const requests = await db.thesisExtensionRequest.findMany({ where: { admissionId }, select: { id: true } })
+    for (const item of requests) if (!requestIds.includes(item.id)) requestIds.push(item.id)
+    for (const id of requestIds) await db.notificationOutbox.deleteMany({ where: { idempotencyKey: { startsWith: 'thesis-extension:' + id } } })
+    await db.thesisExtensionRequest.deleteMany({ where: { admissionId } })
+    await db.thesisSubmission.deleteMany({ where: { id: thesisId } })
+    await db.enrollment.deleteMany({ where: { id: enrollmentId } })
+    await db.admissionApplication.deleteMany({ where: { id: admissionId } })
+    await db.program.deleteMany({ where: { id: programId } })
   }
 })

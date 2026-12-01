@@ -9,7 +9,7 @@ Baseline 5cb69fe: six CI workflows passed; seven PostgreSQL research tests passe
 - [x] Submission tied to admission and study program; assigned supervisor access, protected archived files; no ambiguous latest-thesis defense selection.
 - [x] Automatic eligibility notice reconciliation from academic gate, independent of student actions, using old outbox keys (new implementation, CI pending).
 - [ ] Verify all AI/supervisor context and legacy/multi-program paths; preserve historical records.
-- [ ] Final submission deadline enforced server-side, student countdown, extension request, reasoned authorized decision; review deadline origin and existing program extension rules before enforcement.
+- [x] Final submission deadline enforced server-side; student remaining days, request/history, and separate admin decision queue with mandatory reason and per-enrollment extension. Preserves original admission deadline (including legacy null) and program/semester renewals. Extensions add 1–365 approved days per request from the later of effective deadline or decision date. Integration regression added; exact-head CI and staging acceptance pending.
 - [x] Server-side search/filter/pagination for all admin research records, including Arabic normalization, stable ordering, real total counts, and bounded pages; isolated PostgreSQL regression added (CI pending).
 - [ ] Explicit end-to-end student stage timeline with reasons/next action.
 
@@ -21,7 +21,7 @@ Baseline 5cb69fe: six CI workflows passed; seven PostgreSQL research tests passe
 - [ ] Mandatory title assignment only with explicit authorized reason and academic policy approval.
 - [ ] Formal post-upload title change with old title/plan/file/report archive and reapproval; never rewrite history.
 - [ ] Plan/abstract decisions, authors, dates, reasons and reviewed revision; separate draft submission/review.
-- [ ] Student title-change and extension UX.
+- [ ] Complete student title-change UX (including post-upload change); separate extension UI implemented in foundation package.
 
 ## 3 — Files and scientific analysis
 - [x] PDF/DOCX upload, final-file requirement, versioned archives, cron continuation, lease/version protection.

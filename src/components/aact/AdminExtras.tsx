@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { api, getToken } from '@/lib/store'
 import { ThesisFileReport, type ArchivedThesisFile } from '@/components/aact/ThesisFileReport'
+import { AdminThesisExtensions } from '@/components/aact/ThesisExtensions'
 import { defenseModes, externalDefense, validCommitteeScore, type DefenseMode } from '@/lib/thesis-meeting'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -365,6 +366,7 @@ export function AdminThesisTab() {
         )}
       </div>
 
+      <AdminThesisExtensions />
       <AdminListToolbar
         search={thesisSearch}
         onSearchChange={(v) => { setThesisSearch(v); setThesisPage(1) }}

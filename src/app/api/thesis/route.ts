@@ -176,11 +176,13 @@ export async function GET(req: NextRequest) {
         }))
       : null
     const deadline = admission && choice ? await readThesisDeadline(db, admission, choice.enrollment.id) : null
-    const extensionRequests = admission?.thesisDeadline && choice ? await db.thesisExtensionRequest.findMany({
-      where: { admissionId: admission.id, enrollmentId: choice.enrollment.id, userId: user.id },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 10,
-      select: { id: true, status: true, requestedDays: true, reason: true, grantedDays: true, validUntil: true, adminNote: true, createdAt: true, decidedAt: true },
-    }) : []
+    const extensionWhere = admission?.thesisDeadline && choice ? { admissionId: admission.id, enrollmentId: choice.enrollment.id, userId: user.id } : null
+    const extensionSelect = { id: true, status: true, requestedDays: true, reason: true, grantedDays: true, validUntil: true, adminNote: true, createdAt: true, decidedAt: true } as const
+    const [pendingExtension, recentExtensions] = extensionWhere ? await Promise.all([
+      db.thesisExtensionRequest.findFirst({ where: { ...extensionWhere, status: 'PENDING' }, select: extensionSelect }),
+      db.thesisExtensionRequest.findMany({ where: extensionWhere, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 10, select: extensionSelect }),
+    ]) : [null, []] as const
+    const extensionRequests = pendingExtension ? [pendingExtension, ...recentExtensions.filter(item => item.id !== pendingExtension.id)].slice(0, 10) : recentExtensions
     const safeThesis = thesis ? {
       ...thesis, versions: thesisHistoryLinks(thesis.versions || []),
       fileUrl: thesis.fileStorageKey ? getStorageDownloadPathForKey(thesis.fileStorageKey) : null,
