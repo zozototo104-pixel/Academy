@@ -300,7 +300,7 @@ export async function POST(req: NextRequest) {
           ...(legacyDefense ? { legacy: true } : {}),
         }
         await db.thesisSubmission.update({
-          where: { id: thesis.id },
+          where: { id: thesis.id, status: 'SCHEDULED' },
           data: { defenseStatus: 'NEEDS_REVIEW', aiScore: null, aiRecommendation: rec, defenseBreakdown: breakdown, defenseCompletedAt: new Date() },
         })
         await db.defenseMessage.create({
