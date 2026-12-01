@@ -15,7 +15,7 @@ Baseline 5cb69fe: six CI workflows passed; seven PostgreSQL research tests passe
 
 ## 2 — Titles and plans
 - [x] Optional academy title bank and student proposal; AI-generated admin bank; approval and rejection, lock approved title at final submission; formal pre-upload title changes.
-- [ ] Bind each title request directly to admission; safe legacy backfill only where unambiguous.
+- [x] Bind new title requests, reads, plan approval and corrected-title decisions to admission ID. Additive migration backfills only a single matching historical admission that predates the request; unresolved rows remain intact and require explicit audited administrative linking. Admin quality UI identifies and links unresolved requests. Regression added; exact-head CI and migration rehearsal pending.
 - [ ] Supervisor proposals/approval according to explicit delegated authority; student-targeted title suggestion.
 - [ ] Optional AI title assistance tailored to program and interests.
 - [ ] Mandatory title assignment only with explicit authorized reason and academic policy approval.

@@ -28,6 +28,7 @@ function matchWhere(row: any, where: any) {
 const db: any = {
   $transaction: async (fn: any) => fn(db),
   $queryRaw: async () => [{ id: 'locked-admission' }],
+  auditLog: { create: async ({ data }: any) => { calls.push('scope-audit:' + data.entityId); return data } },
   programExamAttempt: {
     findUnique: async () => ({
       id: 'attempt-1',
@@ -337,6 +338,7 @@ describe('academic B2 safety', () => {
     expect(requested.status).toBe(200)
     const request = (await json(requested)).request
     expect(request.proposedTitle).toBe(bankTopics[0].title)
+    expect(request.admissionId).toBe('adm-new')
     expect((await propose({ proposedTitle: 'طلب مكرر' })).status).toBe(409)
     expect((await post({ admissionId: 'adm-new', title: request.proposedTitle, topicRequestId: request.id })).status).toBe(409)
     expect((await decide(request.id, 'APPROVED')).status).toBe(200)
@@ -346,6 +348,29 @@ describe('academic B2 safety', () => {
     expect(submitted.status).toBe(200)
     expect(thesisRows[0].title).toBe(request.proposedTitle)
     expect((await decide(request.id, 'NEEDS_REVISION', { adminNote: 'سبب' })).status).toBe(409)
+  })
+
+  test('unlinked historical title is not adopted without explicit audited administrative binding', async () => {
+    thesisRows = []
+    titleRequests = [{ id: 'old-unlinked', userId: 'student-1', programId: 'program-new', admissionId: null,
+      status: 'APPROVED', proposedTitle: 'عنوان تاريخي', user: { name: 'طالب' } }]
+    const data = await json(await get('adm-new'))
+    expect(data.titleRequests).toEqual([])
+    expect(data.titleScopeClear).toBe(false)
+    expect((await post({ admissionId: 'adm-new', title: 'عنوان تاريخي', topicRequestId: 'old-unlinked' })).status).toBe(409)
+    expect((await propose({ proposedTitle: 'عنوان جديد' })).status).toBe(409)
+    const link = (admissionId: string, reason = 'بعد مراجعة السجل الأكاديمي') => topicAdminRoute.PATCH(new NextRequest('https://academy.test/api/admin/thesis-topics', {
+      method: 'PATCH', body: JSON.stringify({ action: 'LINK_ADMISSION', requestId: 'old-unlinked', admissionId, reason }),
+    }))
+    expect((await link('adm-old')).status).toBe(409)
+    expect((await link('adm-new', 'قصير')).status).toBe(400)
+    expect((await link('adm-new')).status).toBe(200)
+    expect(titleRequests[0]).toMatchObject({ admissionId: 'adm-new', status: 'APPROVED', proposedTitle: 'عنوان تاريخي' })
+    expect(calls).toContain('scope-audit:old-unlinked')
+    expect((await link('adm-new')).status).toBe(409)
+    expect((await json(await get('adm-old'))).titleRequests).toEqual([])
+    expect((await json(await get('adm-new'))).titleRequests[0].id).toBe('old-unlinked')
+    expect((await post({ admissionId: 'adm-new', title: 'عنوان تاريخي', topicRequestId: 'old-unlinked' })).status).toBe(200)
   })
 
   test('administrative corrected title preserves original proposal and permits only the new approved title', async () => {
@@ -361,6 +386,7 @@ describe('academic B2 safety', () => {
     expect(titleRequests[0].proposedTitle).toBe('مقترح الطالب')
     expect(titleRequests[0].status).toBe('NEEDS_REVISION')
     expect(approved.proposedTitle).toBe('عنوان معدل')
+    expect(approved.admissionId).toBe('adm-new')
     expect((await decide(request.id, 'APPROVED')).status).toBe(409)
     expect((await post({ admissionId: 'adm-new', title: 'مقترح الطالب', topicRequestId: request.id })).status).toBe(409)
     expect((await post({ admissionId: 'adm-new', title: approved.proposedTitle, topicRequestId: approved.id })).status).toBe(200)

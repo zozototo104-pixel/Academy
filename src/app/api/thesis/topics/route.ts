@@ -12,35 +12,48 @@ function clean(value: unknown, max = 2000) {
   return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max)
 }
 
-async function allowedProgramIdsForUser(userId: string) {
-  const enrollments = await db.enrollment.findMany({ where: { userId, status: { in: ['ACTIVE', 'COMPLETED'] } }, select: { programId: true } })
-  return enrollments.map((e) => e.programId)
-}
-
 export async function GET(req: NextRequest) {
   try {
     const user = await requireUser()
-    const requestedProgramId = req.nextUrl.searchParams.get('programId') || undefined
-    const allowedProgramIds = user.role === 'ADMIN' ? [] : await allowedProgramIdsForUser(user.id)
-    const programId = requestedProgramId || allowedProgramIds[0]
-    if (!programId) return NextResponse.json({ topics: [], requests: [], message: 'لا يوجد برنامج مسجل مرتبط بحسابك بعد.' })
-    if (user.role !== 'ADMIN' && !allowedProgramIds.includes(programId)) {
-      return NextResponse.json({ error: 'لا تملك وصولًا لهذا البرنامج' }, { status: 403 })
+    const requestedProgramId = req.nextUrl.searchParams.get('programId')
+    const requestedAdmissionId = req.nextUrl.searchParams.get('admissionId')
+    // A read may infer scope only for exactly one eligible registration.
+    if (user.role === 'ADMIN') {
+      const topics = requestedProgramId ? await db.thesisTopic.findMany({
+        where: { programId: requestedProgramId, status: 'APPROVED' },
+        select: { id: true, title: true, description: true, objectives: true, methodology: true, keywords: true, source: true },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      }) : []
+      return NextResponse.json({ programId: requestedProgramId, topics, requests: [] })
     }
-    const [topics, requests] = await Promise.all([
+    if (user.role !== 'STUDENT') return NextResponse.json({ error: 'المسار خاص بالطالب' }, { status: 403 })
+    const admissions = await db.admissionApplication.findMany({
+      where: { userId: user.id, status: { not: 'REJECTED' }, ...(requestedProgramId ? { programId: requestedProgramId } : {}), ...(requestedAdmissionId ? { id: requestedAdmissionId } : {}) },
+      include: { programRef: { select: { slug: true, category: true } } },
+    })
+    const choices = admissions.filter(admission => admission.programId && admission.programRef &&
+      admission.programRef.category !== 'SERVICE' && getServiceFlow(admission.programRef.slug)?.isStudyProgram !== false)
+    if (choices.length !== 1) {
+      return NextResponse.json({ topics: [], requests: [], error: 'حدد تسجيل البحث بشكل صريح' }, { status: requestedAdmissionId ? 403 : 409 })
+    }
+    const admission = choices[0]
+    const programId = admission.programId!
+    const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { status: true } })
+    if (!enrollment || !['ACTIVE', 'COMPLETED'].includes(enrollment.status)) return NextResponse.json({ error: 'لا تملك وصولًا لهذا التسجيل' }, { status: 403 })
+    const [topics, requests, unresolved] = await Promise.all([
       db.thesisTopic.findMany({
         where: { programId, status: 'APPROVED' },
         select: { id: true, title: true, description: true, objectives: true, methodology: true, keywords: true, source: true },
-        orderBy: [{ createdAt: 'desc' }],
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       }),
       db.thesisTopicRequest.findMany({
-        where: { userId: user.id, programId },
+        where: { userId: user.id, programId, admissionId: admission.id },
         include: { topic: { select: { title: true } } },
-        orderBy: [{ createdAt: 'desc' }],
-        take: 20,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20,
       }),
+      db.thesisTopicRequest.findFirst({ where: { userId: user.id, programId, admissionId: null }, select: { id: true } }),
     ])
-    return NextResponse.json({ programId, topics, requests })
+    return NextResponse.json({ programId, admissionId: admission.id, topics, requests, titleScopeClear: !unresolved })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'تسجيل الدخول مطلوب' }, { status: 401 })
     console.error('student thesis topics GET error:', e)
@@ -63,8 +76,8 @@ export async function POST(req: NextRequest) {
       include: { programRef: { select: { slug: true, category: true, semestersCount: true } } },
     })
     const admission = admissions.find(a => a.id === admissionId)
-    // The existing topic-request table is scoped by student and program.
-    // Never adopt an ambiguous title request for two admissions of that program.
+    // Admissions that share the same enrollment still require administrative
+    // resolution; a direct title link does not authorize duplicate degrees.
     if (!admission || admissions.length !== 1 || !admission.programRef ||
         admission.programRef.category === 'SERVICE' || getServiceFlow(admission.programRef.slug)?.isStudyProgram === false ||
         !['SUPERVISOR_ASSIGNED', 'THESIS'].includes(admission.status)) {
@@ -94,7 +107,9 @@ export async function POST(req: NextRequest) {
       if (!thesis && await tx.thesisSubmission.findFirst({ where: { userId: user.id, admissionId: null }, select: { id: true } })) {
         return { error: 'يوجد بحث تاريخي يحتاج ربطه بالتسجيل قبل تقديم عنوان جديد' } as const
       }
-      const latest = await tx.thesisTopicRequest.findFirst({ where: { userId: user.id, programId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
+      const unresolved = await tx.thesisTopicRequest.findFirst({ where: { userId: user.id, programId, admissionId: null }, select: { id: true } })
+      if (unresolved) return { error: 'يوجد طلب عنوان تاريخي غير مربوط بالتسجيل؛ اطلب من الإدارة تحديد التسجيل الصحيح' } as const
+      const latest = await tx.thesisTopicRequest.findFirst({ where: { userId: user.id, programId, admissionId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
       if (latest?.status === 'PENDING') return { error: 'يوجد طلب عنوان قيد المراجعة بالفعل' } as const
       if (latest?.status === 'APPROVED' && !thesis) return { error: 'لديك عنوان معتمد؛ اطلب من الإدارة إعادة فتح طلب العنوان' } as const
       let proposedTitle = clean(body?.proposedTitle, 260)
@@ -106,7 +121,7 @@ export async function POST(req: NextRequest) {
       if (!proposedTitle) return { error: 'عنوان البحث مطلوب' } as const
       if (thesis?.title === proposedTitle) return { error: 'العنوان المقترح هو نفسه عنوان البحث الحالي' } as const
       if (!rationale) return { error: 'وضح سبب اختيار العنوان' } as const
-      const request = await tx.thesisTopicRequest.create({ data: { userId: user.id, programId, topicId, proposedTitle, rationale, status: 'PENDING' } })
+      const request = await tx.thesisTopicRequest.create({ data: { userId: user.id, programId, admissionId, topicId, proposedTitle, rationale, status: 'PENDING' } })
       return { request } as const
     })
     if ('error' in outcome) return NextResponse.json({ error: outcome.error }, { status: 409 })

@@ -8,6 +8,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
 import { useAdminActionDialog } from './AdminActionDialog'
+import { LegacyThesisTitleScope } from './LegacyThesisTitleScope'
 import {
   AlertTriangle,
   Award,
@@ -2654,16 +2655,18 @@ export function AdminQualityTab() {
                         <div className="min-w-0 flex-1">
                           <p className="text-xs font-black leading-6 text-[#0f2b46]">{request.proposedTitle}</p>
                           <p className="text-[11px] font-bold leading-5 text-slate-500">الطالب: {request.user?.name || request.user?.email || 'غير محدد'} · الحالة: {request.status === 'APPROVED' ? 'معتمد' : request.status === 'REJECTED' ? 'مرفوض' : request.status === 'NEEDS_REVISION' ? 'يحتاج تعديل' : 'بانتظار الاعتماد'}</p>
+                          {request.admission?.reference && <p className="text-[11px] font-bold text-slate-600">التسجيل: {request.admission.reference}</p>}
                           {request.rationale ? <p className="mt-1 text-[11px] font-bold leading-5 text-slate-500">سبب الاختيار: {request.rationale}</p> : null}
                           {request.adminNote ? <p className="mt-1 text-[11px] font-bold leading-5 text-amber-700">ملاحظة الإدارة: {request.adminNote}</p> : null}
                         </div>
                         <div className="flex shrink-0 flex-wrap gap-1">
-                          {request.status === 'PENDING' ? <>
+                          {!request.admissionId && <LegacyThesisTitleScope requestId={request.id} candidates={request.linkCandidates || []} onLinked={loadThesisTopics} disabled={thesisTopicBusy} />}
+                          {request.admissionId && request.status === 'PENDING' ? <>
                             <Button size="sm" className="h-8 bg-emerald-600 px-2 text-[11px] font-black text-white hover:bg-emerald-700" disabled={thesisTopicBusy} onClick={() => updateThesisTopicRequestStatus(request.id, 'APPROVED')}>اعتماد</Button>
                             <Button size="sm" variant="outline" className="h-8 px-2 text-[11px] font-black" disabled={thesisTopicBusy} onClick={() => updateThesisTopicRequestStatus(request.id, 'APPROVED', request.proposedTitle)}>اعتماد بعنوان معدل</Button>
                           </> : null}
-                          {['PENDING', 'APPROVED'].includes(request.status) && <Button size="sm" variant="outline" className="h-8 px-2 text-[11px] font-black" disabled={thesisTopicBusy} onClick={() => updateThesisTopicRequestStatus(request.id, 'NEEDS_REVISION')}>{request.status === 'APPROVED' ? 'إعادة فتح العنوان' : 'طلب تعديل'}</Button>}
-                          {request.status === 'PENDING' && <Button size="sm" variant="outline" className="h-8 border-red-200 px-2 text-[11px] font-black text-red-700" disabled={thesisTopicBusy} onClick={() => updateThesisTopicRequestStatus(request.id, 'REJECTED')}>رفض</Button>}
+                          {request.admissionId && ['PENDING', 'APPROVED'].includes(request.status) && <Button size="sm" variant="outline" className="h-8 px-2 text-[11px] font-black" disabled={thesisTopicBusy} onClick={() => updateThesisTopicRequestStatus(request.id, 'NEEDS_REVISION')}>{request.status === 'APPROVED' ? 'إعادة فتح العنوان' : 'طلب تعديل'}</Button>}
+                          {request.admissionId && request.status === 'PENDING' && <Button size="sm" variant="outline" className="h-8 border-red-200 px-2 text-[11px] font-black text-red-700" disabled={thesisTopicBusy} onClick={() => updateThesisTopicRequestStatus(request.id, 'REJECTED')}>رفض</Button>}
                         </div>
                       </div>
                     </div>

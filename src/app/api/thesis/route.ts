@@ -156,15 +156,18 @@ export async function GET(req: NextRequest) {
       gate.open = false
       gate.reasons = ['يوجد بحث تاريخي غير مربوط ببرنامج محدد؛ راجع الإدارة لتحديد تسجيله الصحيح', ...gate.reasons]
     }
-    const titleScopeClear = Boolean(admission?.programId && choices.filter(c => c.admission.programId === admission.programId).length === 1)
-    const [topics, titleRequests] = admission?.programId && titleScopeClear ? await Promise.all([
+    const unresolvedTitle = admission?.programId ? await db.thesisTopicRequest.findFirst({ where: { userId: user.id, programId: admission.programId, admissionId: null }, select: { id: true } }) : null
+    const titleScopeClear = Boolean(admission?.programId && !unresolvedTitle && choices.filter(c => c.admission.programId === admission.programId).length === 1)
+    // Show only this admission's title records, even if a historical request
+    // blocks changes until an administrator has resolved its scope.
+    const [topics, titleRequests] = admission?.programId ? await Promise.all([
       db.thesisTopic.findMany({
         where: { programId: admission.programId, status: 'APPROVED' },
         select: { id: true, title: true, description: true, methodology: true, source: true },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       }),
       db.thesisTopicRequest.findMany({
-        where: { userId: user.id, programId: admission.programId },
+        where: { userId: user.id, programId: admission.programId, admissionId: admission.id },
         select: { id: true, proposedTitle: true, rationale: true, status: true, adminNote: true, createdAt: true, reviewedAt: true },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20,
       }),
@@ -280,8 +283,10 @@ export async function POST(req: NextRequest) {
           if (choices.filter(c => c.admission.programId === admission.programId).length !== 1) {
             return { error: 'يوجد أكثر من طلب التحاق لنفس البرنامج؛ راجع الإدارة لربط العنوان الصحيح', status: 409 } as const
           }
+          const unresolved = await tx.thesisTopicRequest.findFirst({ where: { userId: user.id, programId: admission.programId!, admissionId: null }, select: { id: true } })
+          if (unresolved) return { error: 'يوجد طلب عنوان تاريخي يحتاج ربطه بالتسجيل من الإدارة', status: 409 } as const
           const approved = await tx.thesisTopicRequest.findFirst({
-            where: { userId: user.id, programId: admission.programId! },
+            where: { userId: user.id, programId: admission.programId!, admissionId: admission.id },
             orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             select: { id: true, status: true, proposedTitle: true },
           })

@@ -51,12 +51,21 @@ export async function GET(req: NextRequest) {
       }),
       db.thesisTopicRequest.findMany({
         where: programId ? { programId } : undefined,
-        include: { program: { select: { titleAr: true } }, user: { select: { name: true, email: true } }, topic: { select: { title: true } } },
+        include: { program: { select: { titleAr: true } }, user: { select: { name: true, email: true } }, topic: { select: { title: true } }, admission: { select: { id: true, reference: true, status: true } } },
         orderBy: [{ createdAt: 'desc' }],
         take: 100,
       }),
     ])
-    return NextResponse.json({ programs, topics, requests })
+    const unresolved = requests.filter(request => !request.admissionId)
+    const admissions = unresolved.length ? await db.admissionApplication.findMany({
+      where: { OR: unresolved.map(request => ({ userId: request.userId, programId: request.programId })) },
+      select: { id: true, userId: true, programId: true, reference: true, status: true, createdAt: true },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    }) : []
+    return NextResponse.json({ programs, topics, requests: requests.map(request => ({
+      ...request,
+      linkCandidates: request.admissionId ? [] : admissions.filter(admission => admission.userId === request.userId && admission.programId === request.programId),
+    })) })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
     console.error('admin thesis topics GET error:', e)
@@ -149,6 +158,31 @@ export async function PATCH(req: NextRequest) {
   try {
     const admin = await requireAdmin()
     const body = await req.json()
+    if (body?.action === 'LINK_ADMISSION') {
+      const requestId = clean(body.requestId, 120)
+      const admissionId = clean(body.admissionId, 120)
+      const reason = clean(body.reason, 1500)
+      if (!requestId || !admissionId || reason.length < 10) return NextResponse.json({ error: 'حدد التسجيل وأدخل سببًا موثقًا للربط' }, { status: 400 })
+      const linked = await db.$transaction(async tx => {
+        const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "AdmissionApplication" WHERE "id" = ${admissionId} FOR UPDATE`
+        if (locked.length !== 1) return false
+        const [request, admission] = await Promise.all([
+          tx.thesisTopicRequest.findUnique({ where: { id: requestId } }),
+          tx.admissionApplication.findUnique({ where: { id: admissionId }, select: { id: true, userId: true, programId: true, reference: true } }),
+        ])
+        if (!request || request.admissionId !== null || !admission || admission.userId !== request.userId || admission.programId !== request.programId) return false
+        const changed = await tx.thesisTopicRequest.updateMany({ where: { id: requestId, admissionId: null, userId: request.userId, programId: request.programId }, data: { admissionId } })
+        if (changed.count !== 1) return false
+        // The scope correction and audit must commit together. No previous
+        // title, decision, score or file is edited by this operation.
+        await tx.auditLog.create({ data: { actorId: admin.id, actorName: admin.name || 'الإدارة',
+          action: 'LINK_THESIS_TOPIC_ADMISSION', entity: 'ThesisTopicRequest', entityId: requestId,
+          details: 'التسجيل ' + admission.reference + ' (' + admissionId + '): ' + reason,
+        } })
+        return true
+      })
+      return linked ? NextResponse.json({ ok: true }) : NextResponse.json({ error: 'تعذر الربط: تحقق من تطابق الطالب والبرنامج وأن الطلب غير مربوط' }, { status: 409 })
+    }
     if (body?.requestId) {
       const requestId = clean(body.requestId, 120)
       const status = clean(body.status, 40)
@@ -165,12 +199,14 @@ export async function PATCH(req: NextRequest) {
           where: { userId: candidate.userId, programId: candidate.programId, status: { not: 'REJECTED' } },
           select: { id: true, status: true },
         })
-        if (admissions.length !== 1 || !['SUPERVISOR_ASSIGNED', 'THESIS'].includes(admissions[0].status)) {
+        if (!candidate.admissionId || admissions.length !== 1 || admissions[0].id !== candidate.admissionId || !['SUPERVISOR_ASSIGNED', 'THESIS'].includes(admissions[0].status)) {
           return { error: 'لا يمكن مراجعة عنوان غير مربوط بتسجيل نشط وغير ملتبس' } as const
         }
-        const admissionId = admissions[0].id
+        const admissionId = candidate.admissionId
         const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "AdmissionApplication" WHERE "id" = ${admissionId} AND "userId" = ${candidate.userId} FOR UPDATE`
         if (locked.length !== 1) return { error: 'تغيّر التسجيل؛ أعد تحميل الطلب' } as const
+        const currentAdmission = await tx.admissionApplication.findUnique({ where: { id: admissionId }, select: { userId: true, programId: true, status: true } })
+        if (!currentAdmission || currentAdmission.userId !== candidate.userId || currentAdmission.programId !== candidate.programId || !['SUPERVISOR_ASSIGNED', 'THESIS'].includes(currentAdmission.status)) return { error: 'تغيّر نطاق التسجيل؛ أعد تحميل الطلب' } as const
         const enrollment = await tx.enrollment.findUnique({
           where: { userId_programId: { userId: candidate.userId, programId: candidate.programId } },
           select: { status: true },
@@ -183,8 +219,10 @@ export async function PATCH(req: NextRequest) {
         if (status === 'APPROVED' && thesis && !titleChangeable) {
           return { error: 'لا يمكن اعتماد تغيير العنوان بعد رفع الملف النهائي أو جدولة المناقشة' } as const
         }
+        const unresolved = await tx.thesisTopicRequest.findFirst({ where: { userId: candidate.userId, programId: candidate.programId, admissionId: null }, select: { id: true } })
+        if (unresolved) return { error: 'يجب ربط طلبات العنوان التاريخية أولًا' } as const
         const latest = await tx.thesisTopicRequest.findFirst({
-          where: { userId: candidate.userId, programId: candidate.programId },
+          where: { userId: candidate.userId, programId: candidate.programId, admissionId },
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         })
         if (!latest || latest.id !== requestId ||
@@ -199,13 +237,13 @@ export async function PATCH(req: NextRequest) {
         // Keep the student's original title in its original row. An admin
         // correction creates a new approved request with a documented reason.
         const updated = await tx.thesisTopicRequest.updateMany({
-          where: { id: latest.id, status: latest.status },
+          where: { id: latest.id, admissionId, status: latest.status },
           data: { status: correction ? 'NEEDS_REVISION' : status, adminNote: adminNote || null, reviewedById: admin.id, reviewedAt: now },
         })
         if (updated.count !== 1) return { error: 'حُسم الطلب بالتزامن؛ أعد التحميل' } as const
         const reqItem = correction
           ? await tx.thesisTopicRequest.create({
-              data: { userId: latest.userId, programId: latest.programId, proposedTitle: approvedTitle, rationale: latest.rationale,
+              data: { userId: latest.userId, programId: latest.programId, admissionId, proposedTitle: approvedTitle, rationale: latest.rationale,
                 status: 'APPROVED', adminNote, reviewedById: admin.id, reviewedAt: now },
               include: { user: { select: { name: true, email: true } } },
             })

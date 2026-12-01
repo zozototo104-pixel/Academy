@@ -1738,6 +1738,9 @@ model ThesisTopicRequest {
   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   programId    String
   program      Program  @relation(fields: [programId], references: [id], onDelete: Cascade)
+  // Nullable only for unresolved historical requests; new requests require scope.
+  admissionId  String?
+  admission    AdmissionApplication? @relation(fields: [admissionId], references: [id], onDelete: SetNull)
   topicId      String?
   topic        ThesisTopic? @relation(fields: [topicId], references: [id], onDelete: SetNull)
   proposedTitle String
@@ -1752,6 +1755,7 @@ model ThesisTopicRequest {
   @@index([userId, status])
   @@index([programId, status])
   @@index([topicId])
+  @@index([admissionId, createdAt])
 }
 
 model DefenseMessage {
@@ -1884,6 +1888,7 @@ model AdmissionApplication {
   createdAt  DateTime @default(now())
   theses     ThesisSubmission[]
   thesisExtensionRequests ThesisExtensionRequest[]
+  thesisTopicRequests ThesisTopicRequest[]
   payments   Payment[]
   certificates Certificate[]
   files      AdmissionDocument[]
