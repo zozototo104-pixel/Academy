@@ -38,7 +38,7 @@ function ttlSeconds(value: string) {
 async function canUseDefenseRoomTurn(thesisId: string, user: CurrentUser): Promise<boolean> {
   const thesis = await db.thesisSubmission.findUnique({
     where: { id: thesisId },
-    select: { id: true, userId: true },
+    select: { id: true, userId: true, admissionId: true },
   })
   if (!thesis) return false
   // نفس بوابة القاعة: أدمن، الطالب صاحب البحث، أو مشرفه المسند فقط
