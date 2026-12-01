@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '@/lib/store'
 import { ThesisFileReport } from '@/components/aact/ThesisFileReport'
+import { StaffThesisTitles } from '@/components/aact/StaffThesisTitles'
 import { useToast } from '@/hooks/use-toast'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -939,6 +940,7 @@ export function SupervisorView() {
                 </TabsContent>
 
                 <TabsContent value="thesis" className="space-y-3">
+                  <StaffThesisTitles key={selected.id} admissionId={selected.id} />
                   <Card><CardContent className="p-5">
                     <h3 className="mb-3 text-base font-black text-[#0f2b46]"><Video className="ml-1 inline h-4 w-4 text-[#a8841a]" /> بحث التخرج والمناقشة</h3>
                     {selected.theses.length ? <div className="grid gap-3 md:grid-cols-2">{selected.theses.map((t: any) => (

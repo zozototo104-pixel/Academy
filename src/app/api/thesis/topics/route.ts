@@ -53,7 +53,9 @@ export async function GET(req: NextRequest) {
       }),
       db.thesisTopicRequest.findFirst({ where: { userId: user.id, programId, admissionId: null }, select: { id: true } }),
     ])
-    return NextResponse.json({ programId, admissionId: admission.id, topics, requests, titleScopeClear: !unresolved })
+    const suggestions = await db.thesisTitleSuggestion.findMany({ where: { userId: user.id, programId, admissionId: admission.id, status: 'OFFERED' },
+      select: { id: true, title: true, rationale: true, proposedByName: true, proposedByRole: true, createdAt: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 30 })
+    return NextResponse.json({ programId, admissionId: admission.id, topics, requests, suggestions, titleScopeClear: !unresolved })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'تسجيل الدخول مطلوب' }, { status: 401 })
     console.error('student thesis topics GET error:', e)

@@ -76,6 +76,13 @@ interface ResearchTopic {
   methodology?: string | null
   source: string
 }
+interface ResearchTitleSuggestion {
+  id: string
+  title: string
+  rationale: string
+  proposedByName: string
+  proposedByRole: string
+}
 interface ResearchTitleRequest {
   id: string
   proposedTitle: string
@@ -91,6 +98,7 @@ interface ThesisPayload {
   extensionRequests?: ThesisExtensionItem[]
   topics: ResearchTopic[]
   titleRequests: ResearchTitleRequest[]
+  titleSuggestions?: ResearchTitleSuggestion[]
   titleScopeClear: boolean
   thesis: ThesisData | null
   thesisPlan: {
@@ -499,6 +507,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
           programId={admission.programId}
           topics={data?.topics || []}
           requests={data?.titleRequests || []}
+          suggestions={data?.titleSuggestions || []}
           scopeClear={Boolean(data?.titleScopeClear)}
           fileLocked={Boolean(thesis?.fileName || thesis?.downloadUrl)}
           existingTitle={thesis?.title}
@@ -642,11 +651,12 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
   )
 }
 
-function ThesisTitleChoice({ admissionId, programId, topics, requests, scopeClear, fileLocked, existingTitle, onDone }: {
+function ThesisTitleChoice({ admissionId, programId, topics, requests, suggestions, scopeClear, fileLocked, existingTitle, onDone }: {
   admissionId: string
   programId: string
   topics: ResearchTopic[]
   requests: ResearchTitleRequest[]
+  suggestions: ResearchTitleSuggestion[]
   scopeClear: boolean
   fileLocked: boolean
   existingTitle?: string
@@ -658,15 +668,16 @@ function ThesisTitleChoice({ admissionId, programId, topics, requests, scopeClea
   const [proposedTitle, setProposedTitle] = useState('')
   const [rationale, setRationale] = useState('')
   const [busy, setBusy] = useState(false)
-  const selectedTopic = topics.find(t => t.id === topicId)
+  const selectedTopic = topics.find(t => 'bank:' + t.id === topicId)
+  const selectedSuggestion = suggestions.find(t => 'staff:' + t.id === topicId)
   const canPropose = scopeClear && !fileLocked && latest?.status !== 'PENDING' && (latest?.status !== 'APPROVED' || Boolean(existingTitle))
   const labels: Record<string, string> = { PENDING: 'بانتظار الاعتماد', APPROVED: 'معتمد', NEEDS_REVISION: 'يحتاج تعديلًا', REJECTED: 'مرفوض' }
   const submit = async () => {
-    if (!canPropose || (!selectedTopic && !proposedTitle.trim()) || !rationale.trim()) return
+    if (!canPropose || (!selectedTopic && !selectedSuggestion && !proposedTitle.trim()) || !rationale.trim()) return
     setBusy(true)
     try {
       await api('/api/thesis/topics', {
-        method: 'POST', body: JSON.stringify({ admissionId, programId, topicId: topicId || undefined, proposedTitle: proposedTitle.trim(), rationale: rationale.trim() }),
+        method: 'POST', body: JSON.stringify({ admissionId, programId, topicId: selectedTopic?.id, suggestionId: selectedSuggestion?.id, proposedTitle: proposedTitle.trim(), rationale: rationale.trim() }),
       })
       toast({ title: 'تم تقديم مقترح عنوان البحث', description: 'ستظهر نتيجة المراجعة هنا قبل إرسال الخطة.' })
       onDone()
@@ -692,16 +703,20 @@ function ThesisTitleChoice({ admissionId, programId, topics, requests, scopeClea
             <Label htmlFor="research-topic">اختر عنوانًا مقترحًا أو اكتب عنوانك</Label>
             <select id="research-topic" value={topicId} onChange={e => setTopicId(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white p-2 text-sm">
               <option value="">اقتراح عنوان خاص بي</option>
-              {topics.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}
+              {topics.map(t => <option key={'bank:' + t.id} value={'bank:' + t.id}>{t.title}</option>)}
+              {suggestions.map(t => <option key={'staff:' + t.id} value={'staff:' + t.id}>{t.title} — مقترح خاص من {t.proposedByName}</option>)}
             </select>
           </div>
           {selectedTopic ? <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
             {selectedTopic.description && <p>{selectedTopic.description}</p>}
             {selectedTopic.methodology && <p className="mt-1">المنهجية المقترحة: {selectedTopic.methodology}</p>}
+          </div> : selectedSuggestion ? <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
+            <p>مقترح اختياري من {selectedSuggestion.proposedByName} ({selectedSuggestion.proposedByRole === 'ADMIN' ? 'الإدارة' : 'المشرف'})</p>
+            <p>{selectedSuggestion.rationale}</p>
           </div> : <Input value={proposedTitle} onChange={e => setProposedTitle(e.target.value)} maxLength={260} placeholder="عنوان البحث الذي تقترحه" />}
           <Label>سبب اختيار العنوان</Label>
           <Textarea value={rationale} onChange={e => setRationale(e.target.value)} maxLength={1500} rows={3} placeholder="وضح أهمية الموضوع وملاءمته لتخصصك" />
-          <Button onClick={submit} disabled={busy || (!selectedTopic && !proposedTitle.trim()) || !rationale.trim()} className="w-full bg-[#0f2b46] text-white">
+          <Button onClick={submit} disabled={busy || (!selectedTopic && !selectedSuggestion && !proposedTitle.trim()) || !rationale.trim()} className="w-full bg-[#0f2b46] text-white">
             {busy ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : null}{existingTitle ? 'طلب اعتماد عنوان بديل' : 'إرسال العنوان للاعتماد'}
           </Button>
         </>}
