@@ -4,6 +4,7 @@ import { db } from '@/lib/db'
 import { currentDefenseSession, defenseStartWindow, type SessionResearch } from '@/lib/defense-sessions'
 import { defenseGuestInviteProblem, findInviteByToken, issueGuestSecret, verifyGuestSecret } from '@/lib/defense-invites'
 import { lockedResearch, ResearchError } from '@/lib/thesis-supervision'
+import { closeDefenseConnections, observeDefenseConnection, sealStaleDefenseConnections, DEFENSE_HEARTBEAT_WINDOW_MS } from '@/lib/defense-connection-evidence'
 
 type Actor = { id: string; role: string; name: string | null }
 type Session = { id: string; thesisId: string; admissionId: string | null; fileVersion: number; planVersion: number; state: string;
@@ -77,11 +78,16 @@ export async function managedDefenseRoom(thesisId: string, user: Actor | null, b
       // Allow a previously joined participant to receive the terminal status,
       // but never return room data or accept new media signals after completion.
       if (session.state === 'COMPLETED' && ['read','heartbeat','leave'].includes(action)) {
+        await closeDefenseConnections(tx, session.id, 'SESSION_COMPLETED', { peerId })
         await tx.defenseParticipant.deleteMany({ where: { ...scope, peerId, ...identity } })
         return { ...meta, ok: true, participants: [], signals: [], messages: [] }
       }
       if (!openAttempt(thesis, session)) return deny('القاعة غير متاحة', 409)
-      const now = new Date(), cutoff = new Date(now.getTime() - 15000)
+      const now = new Date(), cutoff = new Date(now.getTime() - DEFENSE_HEARTBEAT_WINDOW_MS)
+      if (action === 'join' || action === 'heartbeat') await sealStaleDefenseConnections(tx, session.id, now)
+      const observe = (role: string, nameSnapshot: string) => observeDefenseConnection(tx, {
+        sessionId: session.id, peerId, ...identity, role, nameSnapshot, committeeRevision: session.committeeRevision,
+      }, now)
       if (action === 'join') {
         const existing = await tx.defenseParticipant.findUnique({ where: { peerId } })
         if (existing && (existing.sessionId !== session.id || existing.thesisId !== thesisId ||
@@ -92,8 +98,17 @@ export async function managedDefenseRoom(thesisId: string, user: Actor | null, b
           session.members.some(m => m.userId === user!.id) ? 'COMMITTEE' : 'OBSERVER'
         const fields = { ...identity, name, role, tz: text(body.tz).slice(0,60) || null, guestSecretHash: guestCredentials?.secretHash ?? null, lastSeenAt: now }
         participant = await tx.defenseParticipant.upsert({ where: { peerId }, create: { ...scope, peerId, ...fields }, update: fields })
+        await observe(role, name)
         if (guest) await tx.defenseGuestInvite.update({ where: { id: guest.id }, data: { lastJoinedAt: now } })
         return { ...meta, ok: true, peerId: participant.peerId, ...(guestCredentials ? { guestSecret: guestCredentials.secret } : {}) }
+      }
+      if (action === 'heartbeat' && participant) {
+        const role = guest ? guest.role : user!.role === 'STUDENT' ? 'STUDENT' :
+          session.members.some(m => m.userId === user!.id) ? 'COMMITTEE' : 'OBSERVER'
+        const name = (guest?.name || user?.name || 'مشارك').slice(0,80)
+        await tx.defenseParticipant.updateMany({ where: { ...scope, peerId, ...identity }, data: { lastSeenAt: now, role, name } })
+        await observe(role, name)
+        return { ...meta, ok: true }
       }
       // Recheck active membership and unrevoked invitation on every data exchange.
       const online = await tx.defenseParticipant.findMany({ where: { ...scope, lastSeenAt: { gte: cutoff } }, orderBy: { joinedAt: 'asc' } })
@@ -101,10 +116,6 @@ export async function managedDefenseRoom(thesisId: string, user: Actor | null, b
       const invites = await tx.defenseGuestInvite.findMany({ where: { ...scope, id: { in: online.flatMap(p => p.guestInviteId ? [p.guestInviteId] : []) }, revokedAt: null, expiresAt: { gt: now } } })
       const valid = online.filter(p => p.userId ? users.some(u => u.id === p.userId && managedRoomUserAllowed(thesis, session, u)) : invites.some(i => i.id === p.guestInviteId))
       const peers = new Set(valid.map(p => p.peerId))
-      if (action === 'heartbeat') {
-        await tx.defenseParticipant.updateMany({ where: { ...scope, peerId, ...identity }, data: { lastSeenAt: now } })
-        return { ...meta, ok: true }
-      }
       if (action === 'read') {
         const rows = await tx.defenseSignal.findMany({ where: { ...scope, toPeer: peerId, consumed: false, fromPeer: { in: [...peers].filter(id => id !== peerId) } }, orderBy: { createdAt: 'asc' }, take: 60 })
         if (rows.length) await tx.defenseSignal.updateMany({ where: { ...scope, id: { in: rows.map(r => r.id) }, toPeer: peerId }, data: { consumed: true } })
@@ -112,6 +123,7 @@ export async function managedDefenseRoom(thesisId: string, user: Actor | null, b
           signals: rows.map(s => ({ id: s.id, from: s.fromPeer, to: s.toPeer, type: s.type, payload: JSON.parse(s.payload) })), messages: [] }
       }
       if (action === 'leave') {
+        await closeDefenseConnections(tx, session.id, 'LEFT', { peerId })
         await tx.defenseParticipant.deleteMany({ where: { ...scope, peerId, ...identity } })
         return { ...meta, ok: true }
       }

@@ -253,6 +253,7 @@ pgTest('managed room isolates attempt peers, signals, guest invitations and TURN
   const { createScheduledDefenseSession } = await import('@/lib/defense-sessions')
   const initial = await fixture('-managed-room')
   const id = initial.id
+  try {
   const scheduled = await db.thesisSubmission.update({ where: { id }, data: {
     status: 'SCHEDULED', extractionStatus: 'READY', supervisorReadyVersion: 1, defenseDate: new Date(), defenseMode: 'ACADEMY',
   } })
@@ -277,11 +278,22 @@ pgTest('managed room isolates attempt peers, signals, guest invitations and TURN
   expect((await act({ action: 'access', sessionId: old.id })).status).toBe(409)
   expect((await act({ action: 'join', peerId: studentPeer, sessionId: '' })).status).toBe(409)
   expect((await act({ action: 'join', peerId: studentPeer })).status).toBe(200)
+  expect(await db.defenseConnectionSpan.count({ where: { sessionId: session.id, peerId: studentPeer } })).toBe(1)
   expect((await act({ action: 'join', peerId: oldPeer })).status).toBe(409)
   expect((await read(studentPeer, old.id)).status).toBe(409)
   const before = await (await read(studentPeer)).json()
   expect(before.participants.map((p: { peerId: string }) => p.peerId)).toEqual([studentPeer])
   expect(before.signals).toEqual([])
+  const lastObserved = new Date(Date.now() - 30_000)
+  await db.defenseConnectionSpan.updateMany({ where: { sessionId: session.id, peerId: studentPeer }, data: { joinedAt: lastObserved, lastSeenAt: lastObserved } })
+  await db.defenseParticipant.updateMany({ where: { sessionId: session.id, peerId: studentPeer }, data: { lastSeenAt: lastObserved } })
+  expect((await act({ action: 'heartbeat', peerId: studentPeer })).status).toBe(200)
+  const spans = await db.defenseConnectionSpan.findMany({ where: { sessionId: session.id, peerId: studentPeer }, orderBy: { joinedAt: 'asc' } })
+  expect(spans).toHaveLength(2)
+  expect(spans[0]).toMatchObject({ closeReason: 'HEARTBEAT_GAP', endedAt: lastObserved, lastSeenAt: lastObserved })
+  expect(spans[1].endedAt).toBeNull()
+  expect(await db.defenseAttendanceEvent.count({ where: { sessionId: session.id } })).toBe(0)
+  expect(await db.defenseIncident.count({ where: { sessionId: session.id } })).toBe(0)
   expect((await act({ action: 'signal', peerId: studentPeer, to: oldPeer, type: 'OFFER', payload: {} })).status).toBe(404)
   actor = outsider
   expect((await act({ action: 'join', peerId: memberPeer, name: 'forged', role: 'AGENT' })).status).toBe(200)
@@ -302,7 +314,38 @@ pgTest('managed room isolates attempt peers, signals, guest invitations and TURN
   expect(managedRoomCanUseTurn(scope, scope.defenseSessions[0], session.id, student, null)).toBe(true)
   expect(managedRoomCanUseTurn(scope, scope.defenseSessions[0], session.id, supervisor, null)).toBe(false)
   expect(managedRoomCanUseTurn(scope, scope.defenseSessions[0], session.id, null, formerInvite.invite)).toBe(false)
-  await db.defenseGuestInvite.update({ where: { id: currentInvite.invite.id }, data: { revokedAt: new Date() } })
+  const { GET: attendanceRead, POST: reportIncident } = await import('@/app/api/defense/attendance/route')
+  const attendance = () => attendanceRead(new NextRequest('https://academy.test/api/defense/attendance?' + new URLSearchParams({ sessionId: session.id })))
+  const report = { sessionId: session.id, requestId: crypto.randomUUID(), kind: 'TECHNICAL_INTERRUPTION',
+    studentPresence: 'UNKNOWN', memberIds: [outsider.id], reason: 'انقطع الاتصال أثناء التجهيز', confirmedObservation: true,
+    committeeRevision: 1, lifecycleRevision: 0 }
+  actor = student
+  expect((await attendance()).status).toBe(404)
+  expect((await reportIncident(request(report))).status).toBe(403)
+  actor = supervisor
+  expect((await attendance()).status).toBe(404)
+  expect((await reportIncident(request(report))).status).toBe(404)
+  actor = outsider
+  expect((await reportIncident(request({ ...report, confirmedObservation: false }))).status).toBe(400)
+  expect((await reportIncident(request({ ...report, committeeRevision: 0 }))).status).toBe(409)
+  expect((await reportIncident(request({ ...report, kind: 'STUDENT_NOT_PRESENT' }))).status).toBe(409)
+  expect((await reportIncident(request(report))).status).toBe(200)
+  const repeated = await reportIncident(request(report))
+  expect(repeated.status).toBe(200)
+  expect((await repeated.json()).duplicate).toBe(true)
+  expect((await reportIncident(request({ ...report, reason: 'وصف مختلف لنفس الطلب' }))).status).toBe(409)
+  expect(await db.defenseIncident.count({ where: { sessionId: session.id } })).toBe(1)
+  const evidence = await (await attendance()).json()
+  expect(evidence.spanCount).toBeGreaterThanOrEqual(4)
+  expect(evidence.incidentCount).toBe(1)
+  expect(JSON.stringify(evidence)).not.toContain(credentials.guestSecret)
+  expect(JSON.stringify(evidence)).not.toContain(currentInvite.token)
+  expect((await db.defenseSession.findUniqueOrThrow({ where: { id: session.id } })).state).toBe('SCHEDULED')
+  expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).resultScore).toBeNull()
+  const { DELETE: revokeGuest } = await import('@/app/api/admin/defense-invites/route')
+  actor = admin
+  expect((await revokeGuest(request({ id: currentInvite.invite.id }))).status).toBe(200)
+  expect((await db.defenseConnectionSpan.findFirstOrThrow({ where: { sessionId: session.id, peerId: guestPeer } })).closeReason).toBe('INVITE_REVOKED')
   expect((await guestAct({ action: 'heartbeat', peerId: guestPeer, guestSecret: credentials.guestSecret })).status).toBe(403)
   await db.defenseCommitteeMember.deleteMany({ where: { sessionId: session.id, userId: outsider.id } })
   actor = outsider
@@ -314,8 +357,12 @@ pgTest('managed room isolates attempt peers, signals, guest invitations and TURN
   const terminal = await act({ action: 'heartbeat', peerId: studentPeer })
   expect(terminal.status).toBe(200)
   expect((await terminal.json()).managedState).toBe('COMPLETED')
+  expect(await db.defenseConnectionSpan.count({ where: { sessionId: session.id, peerId: studentPeer, endedAt: null } })).toBe(0)
   expect((await act({ action: 'access' })).status).toBe(409)
-  actor = admin
+  } finally {
+    actor = admin
+    await db.thesisSubmission.deleteMany({ where: { id } })
+  }
 })
 
 pgTest('admin revision notes are version scoped and updating a note does not demand another upload', async () => {

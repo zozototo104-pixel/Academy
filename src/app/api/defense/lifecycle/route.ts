@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { currentDefenseSession, defenseStartWindow } from '@/lib/defense-sessions'
+import { closeDefenseConnections } from '@/lib/defense-connection-evidence'
 import { cleanResearchText as clean, lockedResearch, ResearchError } from '@/lib/thesis-supervision'
 
 export const dynamic = 'force-dynamic'
@@ -33,7 +34,8 @@ export async function POST(req: NextRequest) {
         members: { include: { user: { select: { id: true, role: true, status: true } } } },
       } })
       if (!session || (actor.role !== 'ADMIN' && session.chairUserId !== actor.id)) throw new ResearchError('الإجراء لرئيس اللجنة أو الإدارة فقط', 403)
-      if (!currentDefenseSession(session, thesis) || thesis.admission?.userId !== thesis.userId ||
+      const latest = await tx.defenseSession.findFirst({ where: { thesisId: thesis.id }, orderBy: { attempt: 'desc' }, select: { id: true } })
+      if (latest?.id !== session.id || !currentDefenseSession(session, thesis) || thesis.admission?.userId !== thesis.userId ||
           session.committeeRevision !== committeeRevision || session.lifecycleRevision !== revision ||
           !session.configuredAt || !session.chairUserId || session.quorum == null ||
           (phase === 'START' ? session.state !== 'SCHEDULED' || !!thesis.defenseStatus || !!thesis.defenseCompletedAt
@@ -52,6 +54,7 @@ export async function POST(req: NextRequest) {
         state: phase === 'START' ? 'IN_PROGRESS' : 'COMPLETED', lifecycleRevision: { increment: 1 },
         ...(phase === 'START' ? { startedAt: now } : { endedAt: now }),
       }, select: { id: true, state: true, lifecycleRevision: true, startedAt: true, endedAt: true } })
+      if (phase === 'END') await closeDefenseConnections(tx, sessionId, 'SESSION_COMPLETED')
       const attendance = session.members.filter(m => memberIds.includes(m.userId)).map(m => m.nameSnapshot).join('، ')
       await tx.thesisSubmission.update({ where: { id: thesis.id }, data: phase === 'START'
         ? { defenseStatus: 'IN_PROGRESS' }

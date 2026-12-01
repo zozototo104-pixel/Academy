@@ -160,6 +160,7 @@ export function DefenseRoom({
   const [participants, setParticipants] = useState<Participant[]>([])
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({})
   const [connected, setConnected] = useState(false)
+  const [connectionInterrupted, setConnectionInterrupted] = useState(false)
 
   // ===== إتمام القاعة: خوادم ICE/TURN + شاشة تجهيز الأجهزة + كتم المايك + مشاركة الشاشة + جودة الاتصال =====
   const [preJoin, setPreJoin] = useState(false)
@@ -675,14 +676,19 @@ ${recent || 'بدأت الجلسة للتو.'}
   const startPolling = useCallback(() => {
     if (pollRef.current) return
     let polling = false
-    const closeTransport = () => {
+    let lastContact = Date.now()
+    let activeTimer: ReturnType<typeof setInterval> | null = null
+    const isCurrentPoll = () => !!activeTimer && pollRef.current === activeTimer
+    const closeTransport = (reconnect = false) => {
       if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null }
       peersRef.current.forEach(pc => pc.close()); peersRef.current.clear()
       streamRef.current?.getTracks().forEach(track => track.stop()); streamRef.current = null
       screenStreamRef.current?.getTracks().forEach(track => track.stop()); screenStreamRef.current = null
       setParticipants([]); setRemoteStreams({}); setPeerStates({}); setConnected(false); setRoomOpen(false); setSharing(false); setDeviceReady(false)
+      pendingIceRef.current.clear(); processedSignalIdsRef.current.clear()
       myPeerId.current = ''; guestSecretRef.current = null
-      try { sessionStorage.removeItem(roomSessionKey) } catch {}
+      setConnectionInterrupted(reconnect); setResumeHint(reconnect)
+      if (!reconnect) { try { sessionStorage.removeItem(roomSessionKey) } catch {} }
     }
     const tick = async () => {
       if (polling) return
@@ -692,14 +698,15 @@ ${recent || 'بدأت الجلسة للتو.'}
           method: 'POST',
           body: JSON.stringify(roomBody({ thesisId: thesisIdRef.current, peerId: myPeerId.current, action: 'heartbeat' })),
         })
-        if (!pollRef.current) return
+        if (!isCurrentPoll()) return
         if (sessionIdRef.current && heartbeat.managedState === 'COMPLETED') {
           setManagedState('COMPLETED'); setFinished(true); closeTransport(); return
         }
         const d = await api<{ participants: Participant[]; signals: any[]; messages: DefenseMsg[]; defenseStatus?: string; managedSession?: boolean; managedState?: string | null }>(
           `/api/defense/room?thesisId=${encodeURIComponent(thesisIdRef.current)}&peerId=${encodeURIComponent(myPeerId.current)}${sessionIdRef.current ? '&sessionId=' + encodeURIComponent(sessionIdRef.current) : ''}${guestInviteToken ? `&guestSecret=${encodeURIComponent(guestSecretRef.current || '')}` : ''}`
         )
-        if (!pollRef.current) return
+        if (!isCurrentPoll()) return
+        lastContact = Date.now(); setConnectionInterrupted(false)
         setManagedRoom(d.managedSession === true)
         setManagedState(d.managedState ?? null)
         if (d.managedSession && d.managedState === 'COMPLETED') { setFinished(true); closeTransport(); return }
@@ -739,15 +746,25 @@ ${recent || 'بدأت الجلسة للتو.'}
           }
         }
       } catch (error) {
+        if (!isCurrentPoll()) return
         const status = (error as { status?: number })?.status
-        if (sessionIdRef.current && (status === 401 || status === 403 || status === 409)) {
-          closeTransport()
-          toast({ title: 'أُغلقت قاعة هذه المحاولة', description: 'تغيرت صلاحية الدخول أو انتهت المحاولة. حدّث الصفحة قبل إعادة الانضمام.', variant: 'destructive' })
+        if (sessionIdRef.current) {
+          if (status === 401 || status === 403 || status === 409) {
+            closeTransport()
+            toast({ title: 'أُغلقت قاعة هذه المحاولة', description: 'تغيرت صلاحية الدخول أو انتهت المحاولة. حدّث الصفحة قبل إعادة الانضمام.', variant: 'destructive' })
+          } else {
+            setConnectionInterrupted(true)
+            if (Date.now() - lastContact > 15_000) {
+              closeTransport(true)
+              toast({ title: 'انقطع الاتصال بالقاعة', description: 'يمكنك العودة إلى المحاولة نفسها دون إعادة بدء المناقشة أو اعتبار الانقطاع غياباً.' })
+            }
+          }
         }
       } finally { polling = false }
     }
-    pollRef.current = setInterval(tick, 2000)
-    tick()
+    activeTimer = setInterval(tick, 2000)
+    pollRef.current = activeTimer
+    void tick()
   }, [processSignals, getOrCreatePeer, speak, roomBody, guestInviteToken, roomSessionKey, toast])
 
   // ===== دخول القاعة: كاميرا + مايك + انضمام للغرفة =====
@@ -800,6 +817,7 @@ ${recent || 'بدأت الجلسة للتو.'}
   const joinNow = useCallback(async () => {
     setPreJoin(false)
     setResumeHint(false)
+    setConnectionInterrupted(false)
     try { sessionStorage.setItem(roomSessionKey, new Date().toISOString()) } catch {}
     setRoomOpen(true)
     if (streamRef.current) {
@@ -844,6 +862,7 @@ ${recent || 'بدأت الجلسة للتو.'}
       setRoomOpen(false)
       setConnected(false)
       setResumeHint(false)
+      setConnectionInterrupted(false)
       try { sessionStorage.removeItem(roomSessionKey) } catch {}
       if (pollRef.current) {
         clearInterval(pollRef.current)
@@ -1551,6 +1570,7 @@ ${recent || 'بدأت الجلسة للتو.'}
         {managedRoom === null ? <p className="text-center text-xs text-white">جارٍ التحقق من نوع الجلسة…</p> : managedRoom ? (
           <div className="space-y-2 text-white">
             <p className="text-xs font-bold">مناقشة بشرية — {managedState === 'IN_PROGRESS' ? 'بدأت بقرار اللجنة' : managedState === 'COMPLETED' ? 'انتهت بقرار اللجنة' : 'بانتظار قرار رئيس اللجنة'}</p>
+            {connectionInterrupted && <p role="status" className="rounded bg-amber-100 p-2 text-xs font-bold text-amber-900">تعذر تحديث الاتصال؛ نحاول استعادته. هذا لا يثبت الغياب ولا يغيّر حالة المناقشة.</p>}
             <p className="text-xs text-white/70">لا يلزم المناقش الذكي للبدء أو الإنهاء. توثيق الحضور والمحضر من لوحة اللجنة. التسجيل والذكاء المرتبطان بهوية المحاولة قيد التطوير.</p>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" onClick={toggleCam}>{camOn ? 'إيقاف الكاميرا' : 'تشغيل الكاميرا'}</Button>

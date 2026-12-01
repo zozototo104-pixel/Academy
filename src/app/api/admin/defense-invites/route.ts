@@ -4,6 +4,7 @@ import { requireAdmin } from '@/lib/auth'
 import { audit } from '@/lib/notify'
 import { createDefenseGuestInvite, defenseGuestInviteProblem } from '@/lib/defense-invites'
 import { loadDefenseRoomResearch, managedGuestLinkValid } from '@/lib/managed-defense-room'
+import { closeDefenseConnections } from '@/lib/defense-connection-evidence'
 
 // إدارة دعوات المناقشين الخارجيين لقاعة المناقشة (أدمن فقط).
 // الرابط النصي يُعاد مرة واحدة عند الإنشاء — المخزّن هاشه فقط فلا يمكن استرجاعه لاحقاً.
@@ -110,9 +111,13 @@ export async function DELETE(req: NextRequest) {
     const invite = await db.defenseGuestInvite.findUnique({ where: { id } })
     if (!invite) return NextResponse.json({ error: 'الدعوة غير موجودة' }, { status: 404 })
     if (!invite.revokedAt) {
-      await db.defenseGuestInvite.update({ where: { id }, data: { revokedAt: new Date() } })
-      // إنهاء أي جلسة ضيف جارية بهذه الدعوة
-      await db.defenseParticipant.deleteMany({ where: { guestInviteId: id } }).catch(() => {})
+      await db.$transaction(async tx => {
+        // Serialize against managed room access without altering the admission.
+        await tx.$queryRaw`SELECT id FROM "ThesisSubmission" WHERE id = ${invite.thesisId} FOR UPDATE`
+        await tx.defenseGuestInvite.updateMany({ where: { id, revokedAt: null }, data: { revokedAt: new Date() } })
+        if (invite.sessionId) await closeDefenseConnections(tx, invite.sessionId, 'INVITE_REVOKED', { guestInviteId: id })
+        await tx.defenseParticipant.deleteMany({ where: { guestInviteId: id } })
+      })
     }
     await audit(admin, 'REVOKE_DEFENSE_GUEST_INVITE', 'ThesisSubmission', invite.thesisId, invite.name)
     return NextResponse.json({ ok: true })

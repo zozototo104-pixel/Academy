@@ -72,7 +72,7 @@ function CommitteeEditor({ session, initialCandidates, refresh }: { session: Ses
   return <div className="space-y-2 text-xs">
     <p className="font-bold">المحاولة {session.attempt} · نسخة الملف {session.fileVersion} · {new Date(session.scheduledAt).toLocaleString('ar-EG')}</p>
     <p className="break-all">معرّف الجلسة: {session.id}</p>
-    <p>هذه الحسابات تخوّل أصحابها الاطلاع على أسئلة التحضير المعتمدة لهذه الجلسة فقط. يمكن لرئيس اللجنة أو الإدارة توثيق الحضور والبدء والإنهاء بشرياً. دخول القاعة والدعوات مرتبطان بهوية المحاولة. الحضور الآلي والتسجيل المرتبط بالمحاولة ما زالا قيد التطوير.</p>
+    <p>هذه الحسابات تخوّل أصحابها الاطلاع على أسئلة التحضير المعتمدة لهذه الجلسة فقط. يمكن لرئيس اللجنة أو الإدارة توثيق الحضور والبدء والإنهاء بشرياً. دخول القاعة والدعوات مرتبطان بهوية المحاولة. سجل الاتصال دليل تقني مساعد فقط؛ لا يُعدّ حضوراً أو غياباً أكاديمياً. تسجيل المناقشة المرتبط بالمحاولة قيد التطوير.</p>
     <p>{session.committeeRevision ? 'اللجنة المحفوظة — مراجعة ' + session.committeeRevision : 'لم تُعتمد حسابات اللجنة بعد'}</p>
     {session.canConfigure && <>
       <Input aria-label="بحث عن حساب عضو اللجنة" value={search} onChange={e => setSearch(e.target.value)} disabled={busy} placeholder="الاسم أو البريد" />
@@ -100,6 +100,7 @@ function CommitteeEditor({ session, initialCandidates, refresh }: { session: Ses
     {error && <p role="alert" className="text-red-700">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     <HumanLifecycle key={session.id + ':' + session.lifecycleRevision + ':' + session.committeeRevision} session={session} refresh={refresh} />
+    <AttendanceEvidence key={'attendance:' + session.id + ':' + session.lifecycleRevision + ':' + session.committeeRevision} session={session} />
   </div>
 }
 
@@ -148,6 +149,7 @@ function CommitteeQuestions({ sessionId, onChanged }: { sessionId: string; onCha
   return <div className="space-y-2 border p-2">
     {error ? <p role="alert">{error}</p> : !data ? <p>جارٍ التحميل...</p> : <>
       <HumanLifecycle key={data.session.id + ':' + data.session.lifecycleRevision} session={data.session} refresh={onChanged} />
+      {data.session.canOperate && <AttendanceEvidence key={'attendance:' + data.session.id + ':' + data.session.lifecycleRevision + ':' + data.session.committeeRevision} session={data.session} />}
       <p>نسخة {data.session.fileVersion} — {data.count} سؤال معتمد. لا تُعرض للطالب.</p>
       {data.questions.map(item => <div key={item.id} className="rounded bg-slate-50 p-2"><p className="font-bold">{item.question}</p><p>{item.focus}</p>{item.expectedDiscussion && <p className="whitespace-pre-wrap">نقاط المناقشة: {item.expectedDiscussion}</p>}</div>)}
       {data.count > data.pageSize && <div className="flex gap-2"><Button type="button" size="sm" disabled={data.page <= 1} onClick={() => { setData(null); setPage(data.page - 1) }}>السابق</Button>
@@ -192,4 +194,109 @@ function HumanLifecycle({ session, refresh }: { session: Session; refresh: () =>
     <Button type="button" size="sm" disabled={!ready || busy} onClick={() => void submit()}>{phase === 'START' ? 'توثيق الحضور وبدء الجلسة' : 'توثيق الحضور وإنهاء الجلسة'}</Button>
     {error && <p role="alert" className="text-red-700">{error}</p>}
   </div>
+}
+
+
+const incidentLabels: Record<string, string> = {
+  STUDENT_NOT_PRESENT: 'عدم حضور الطالب (ملاحظة بشرية)',
+  NO_QUORUM: 'عدم تحقق نصاب اللجنة',
+  TECHNICAL_INTERRUPTION: 'انقطاع أو عطل تقني',
+}
+const presenceLabels: Record<string, string> = { PRESENT: 'حاضر', NOT_PRESENT: 'غير حاضر حسب المشاهدة', UNKNOWN: 'لم أتحقق' }
+const roleLabels: Record<string, string> = { STUDENT: 'طالب', COMMITTEE: 'عضو لجنة', AGENT: 'ضيف الوكيل', OBSERVER: 'مراقب إداري' }
+const closeLabels: Record<string, string> = { LEFT: 'مغادرة', HEARTBEAT_GAP: 'فجوة اتصال', IDENTITY_REVISION: 'تغيّر التعيين', SESSION_COMPLETED: 'إتمام الجلسة', MEMBERSHIP_REVOKED: 'إلغاء العضوية', INVITE_REVOKED: 'إلغاء الدعوة' }
+type EvidenceData = {
+  spanCount: number; spanPage: number; incidentCount: number; incidentPage: number; pageSize: number
+  spans: { id: string; nameSnapshot: string; role: string; joinedAt: string; lastSeenAt: string; endedAt: string | null; closeReason: string | null; recentHeartbeat: boolean }[]
+  incidents: { id: string; kind: string; studentPresence: string; reason: string; recordedByName: string; createdAt: string }[]
+}
+function AttendanceEvidence({ session }: { session: Session }) {
+  const [open, setOpen] = useState(false)
+  const [data, setData] = useState<EvidenceData | null>(null)
+  const [spanPage, setSpanPage] = useState(1)
+  const [incidentPage, setIncidentPage] = useState(1)
+  const [reload, setReload] = useState(0)
+  const [kind, setKind] = useState('TECHNICAL_INTERRUPTION')
+  const [presence, setPresence] = useState('UNKNOWN')
+  const [members, setMembers] = useState<string[]>([])
+  const [reason, setReason] = useState('')
+  const [confirmed, setConfirmed] = useState(false)
+  const [requestId, setRequestId] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    api<EvidenceData>('/api/defense/attendance?' + new URLSearchParams({ sessionId: session.id, spanPage: String(spanPage), incidentPage: String(incidentPage) }))
+      .then(value => { if (!cancelled) { setData(value); setError('') } })
+      .catch(err => { if (!cancelled) { setData(null); setError(errorText(err)) } })
+    return () => { cancelled = true }
+  }, [session.id, open, spanPage, incidentPage, reload])
+  function refresh() { setData(null); setReload(v => v + 1) }
+  function edit() { setRequestId(''); setConfirmed(false); setNotice('') }
+  async function save() {
+    if (busy || !confirmed || reason.trim().length < 10) return
+    setBusy(true); setError(''); setNotice('')
+    const key = requestId || crypto.randomUUID()
+    setRequestId(key)
+    try {
+      await api('/api/defense/attendance', { method: 'POST', body: JSON.stringify({ sessionId: session.id, requestId: key,
+        kind, studentPresence: presence, memberIds: members, reason, confirmedObservation: confirmed,
+        committeeRevision: session.committeeRevision, lifecycleRevision: session.lifecycleRevision }) })
+      setReason(''); setConfirmed(false); setMembers([]); setPresence('UNKNOWN'); setRequestId('')
+      setNotice('حُفظت الواقعة للمراجعة دون تغيير النتيجة أو فرض رسوم.')
+      setIncidentPage(1); refresh()
+    } catch (err) { setError(errorText(err)) } finally { setBusy(false) }
+  }
+  return <section className="space-y-2 rounded border p-2 text-xs" dir="rtl">
+    <Button type="button" variant="outline" size="sm" aria-expanded={open} onClick={() => { setOpen(!open); setData(null); setError('') }}>سجل الاتصال والوقائع البشرية</Button>
+    {open && <>
+      <p>لا يثبت الاتصال وحده حضور المناقشة؛ لا يُحسب انقطاع الشبكة غياباً، ولا تُستنتج منه درجة أو رسوم أو عقوبة. في الجلسة الخارجية يعتمد التوثيق على المشاهدة البشرية.</p>
+      <Button type="button" size="sm" variant="outline" onClick={refresh}>تحديث سجل الاتصال</Button>
+      {!data && !error && <p>جارٍ التحميل...</p>}
+      {data && <>
+        <p className="font-bold">فترات الاتصال المرصودة: {data.spanCount}</p>
+        {!data.spans.length && <p>لا توجد بيانات اتصال مرصودة؛ لا يعني ذلك عدم الحضور.</p>}
+        {data.spans.map(span => <div key={span.id} className="rounded bg-slate-50 p-2">
+          <p>{span.nameSnapshot} — {roleLabels[span.role] || span.role}</p>
+          <p>أول رصد: {new Date(span.joinedAt).toLocaleString('ar-EG')} · آخر رصد: {new Date(span.lastSeenAt).toLocaleString('ar-EG')}</p>
+          <p>{span.endedAt ? closeLabels[span.closeReason || ''] || 'انتهت الفترة' : span.recentHeartbeat ? 'نبض اتصال حديث' : 'لا يوجد نبض حديث'}</p>
+        </div>)}
+        {data.spanCount > data.pageSize && <div className="flex gap-2">
+          <Button type="button" size="sm" disabled={data.spanPage <= 1} onClick={() => { setData(null); setSpanPage(data.spanPage - 1) }}>اتصالات سابقة</Button>
+          <Button type="button" size="sm" disabled={data.spanPage * data.pageSize >= data.spanCount} onClick={() => { setData(null); setSpanPage(data.spanPage + 1) }}>اتصالات تالية</Button>
+        </div>}
+        <p className="font-bold">الوقائع الموثقة بشرياً: {data.incidentCount}</p>
+        {data.incidents.map(item => <div key={item.id} className="rounded border p-2">
+          <p>{incidentLabels[item.kind] || item.kind} — {presenceLabels[item.studentPresence] || item.studentPresence}</p>
+          <p className="whitespace-pre-wrap">{item.reason}</p>
+          <p>{item.recordedByName} · {new Date(item.createdAt).toLocaleString('ar-EG')}</p>
+        </div>)}
+        {data.incidentCount > data.pageSize && <div className="flex gap-2">
+          <Button type="button" size="sm" disabled={data.incidentPage <= 1} onClick={() => { setData(null); setIncidentPage(data.incidentPage - 1) }}>وقائع سابقة</Button>
+          <Button type="button" size="sm" disabled={data.incidentPage * data.pageSize >= data.incidentCount} onClick={() => { setData(null); setIncidentPage(data.incidentPage + 1) }}>وقائع تالية</Button>
+        </div>}
+      </>}
+      {session.canOperate && <div className="space-y-2 rounded border p-2">
+        <p className="font-bold">توثيق واقعة للمراجعة — ليس قراراً نهائياً</p>
+        <select aria-label="نوع واقعة المناقشة" className="w-full rounded border p-2" value={kind} disabled={busy} onChange={e => { edit(); setKind(e.target.value); setPresence('UNKNOWN') }}>
+          {Object.entries(incidentLabels).filter(([key]) => key !== 'STUDENT_NOT_PRESENT' || session.state === 'SCHEDULED').map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select>
+        <select aria-label="مشاهدة حضور الطالب" className="w-full rounded border p-2" value={presence} disabled={busy} onChange={e => { edit(); setPresence(e.target.value) }}>
+          {Object.entries(presenceLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select>
+        <p>أعضاء اللجنة الذين تحققت من حضورهم:</p>
+        {session.members.map(member => <label className="flex gap-2" key={member.userId}>
+          <input type="checkbox" checked={members.includes(member.userId)} disabled={busy} onChange={e => { edit(); const checked = e.target.checked; setMembers(old => checked ? [...old, member.userId] : old.filter(id => id !== member.userId)) }} />
+          {member.nameSnapshot}
+        </label>)}
+        <Textarea aria-label="وصف الواقعة المشاهدة" placeholder="الوقائع التي تحققت منها وسبب التوثيق" value={reason} maxLength={2000} disabled={busy} onChange={e => { edit(); setReason(e.target.value) }} />
+        <label className="flex gap-2"><input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />أؤكد أن هذا التوثيق ملاحظة بشرية وليس استنتاجاً آلياً من انقطاع الاتصال</label>
+        <Button type="button" size="sm" disabled={busy || !confirmed || reason.trim().length < 10 || (kind === 'STUDENT_NOT_PRESENT' && presence !== 'NOT_PRESENT')} onClick={() => void save()}>حفظ الواقعة للمراجعة</Button>
+      </div>}
+      {error && <p role="alert" className="text-red-700">{error}</p>}
+      {notice && <p role="status">{notice}</p>}
+    </>}
+  </section>
 }

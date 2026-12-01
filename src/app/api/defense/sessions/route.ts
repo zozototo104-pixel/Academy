@@ -5,20 +5,21 @@ import { requireUser } from '@/lib/auth'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { cleanResearchText as clean, lockedResearch, ResearchError } from '@/lib/thesis-supervision'
 import { currentDefenseSession } from '@/lib/defense-sessions'
+import { closeDefenseConnections } from '@/lib/defense-connection-evidence'
 
 export const dynamic = 'force-dynamic'
 const headers = { 'Cache-Control': 'no-store, private' }
 const reply = (body: unknown) => NextResponse.json(body, { headers })
 const thesisSelect = { id: true, admissionId: true, fileVersion: true, planVersion: true, title: true, status: true,
   defenseDate: true, defenseMode: true, defenseMeetingUrl: true, defenseLocation: true, extractionCoverage: true,
-  userId: true, defenseStatus: true, defenseCompletedAt: true, admission: { select: { userId: true } } } as const
+  userId: true, defenseStatus: true, defenseCompletedAt: true, defenseSessions: { orderBy: { attempt: 'desc' }, take: 1, select: { id: true } }, admission: { select: { userId: true } } } as const
 const memberSelect = { userId: true, nameSnapshot: true } as const
 const sessionSelect = { id: true, thesisId: true, admissionId: true, fileVersion: true, planVersion: true, attempt: true, title: true,
   state: true, scheduledAt: true, mode: true, reportGeneration: true, committeeRevision: true, chairUserId: true, quorum: true,
   configuredAt: true, startedAt: true, endedAt: true, lifecycleRevision: true, members: { select: memberSelect, orderBy: { userId: 'asc' as const } }, thesis: { select: thesisSelect } } as const
 type Session = Prisma.DefenseSessionGetPayload<{ select: typeof sessionSelect }>
 function current(session: Session) {
-  return currentDefenseSession(session, session.thesis) && session.thesis.admission?.userId === session.thesis.userId
+  return session.thesis.defenseSessions[0]?.id === session.id && currentDefenseSession(session, session.thesis) && session.thesis.admission?.userId === session.thesis.userId
 }
 function publicSession(session: Session, actor: { id: string; role: string }) {
   return { id: session.id, thesisId: session.thesisId, title: session.title, attempt: session.attempt, fileVersion: session.fileVersion,
@@ -111,6 +112,10 @@ export async function POST(req: NextRequest) {
       const users = await tx.user.findMany({ where: { id: { in: memberIds, not: thesis.userId }, role: { in: ['ADMIN','SUPERVISOR'] }, status: 'ACTIVE' },
         select: { id: true, name: true } })
       if (users.length !== memberIds.length) throw new ResearchError('أحد حسابات اللجنة غير صالح أو غير نشط', 409)
+      for (const removed of session.members.filter(m => !memberIds.includes(m.userId))) {
+        await closeDefenseConnections(tx, sessionId, 'MEMBERSHIP_REVOKED', { userId: removed.userId })
+        await tx.defenseParticipant.deleteMany({ where: { sessionId, userId: removed.userId } })
+      }
       await tx.defenseCommitteeMember.deleteMany({ where: { sessionId } })
       await tx.defenseCommitteeMember.createMany({ data: users.map(user => ({ sessionId, userId: user.id, nameSnapshot: user.name })) })
       const updated = await tx.defenseSession.update({ where: { id: sessionId, committeeRevision: revision }, data: {

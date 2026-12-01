@@ -3502,6 +3502,8 @@ model DefenseSession {
   endedAt DateTime?
   lifecycleRevision Int @default(0)
   attendanceEvents DefenseAttendanceEvent[]
+  connectionSpans DefenseConnectionSpan[]
+  incidents DefenseIncident[]
   createdById String
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -3541,4 +3543,44 @@ model DefenseAttendanceEvent {
   createdAt DateTime @default(now())
 
   @@unique([sessionId, phase])
+}
+
+// Server-observed connection evidence, not proof of academic attendance.
+model DefenseConnectionSpan {
+  id String @id @default(cuid())
+  sessionId String
+  session DefenseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  peerId String
+  userId String?
+  guestInviteId String?
+  role String
+  nameSnapshot String
+  committeeRevision Int
+  joinedAt DateTime
+  lastSeenAt DateTime
+  endedAt DateTime?
+  closeReason String?
+
+  @@index([sessionId, peerId, endedAt])
+  @@index([sessionId, joinedAt])
+}
+
+// Human observations are separate from connection telemetry and academic decisions.
+model DefenseIncident {
+  id String @id @default(cuid())
+  sessionId String
+  session DefenseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  requestId String
+  kind String
+  studentPresence String
+  memberUserIds Json
+  reason String
+  committeeRevision Int
+  lifecycleRevision Int
+  recordedById String
+  recordedByName String
+  createdAt DateTime @default(now())
+
+  @@unique([sessionId, requestId])
+  @@index([sessionId, createdAt])
 }
