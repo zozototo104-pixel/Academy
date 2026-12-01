@@ -33,15 +33,22 @@ function scoreLabel(score: number | null): string {
   return score == null ? 'غير متاح — يحتاج مراجعة اللجنة البشرية' : `${score}/100`
 }
 
+// Never resolve a mutation against the newest thesis of a multi-program
+// student. Old single-thesis clients may continue without a selector.
+async function ownedDefenseThesis(userId: string, thesisId: string) {
+  if (thesisId) return db.thesisSubmission.findFirst({ where: { id: thesisId, userId } })
+  const candidates = await db.thesisSubmission.findMany({ where: { userId }, select: { id: true }, take: 2 })
+  if (candidates.length !== 1) return null
+  return db.thesisSubmission.findFirst({ where: { id: candidates[0].id, userId } })
+}
+
 // GET /api/defense — حالة قاعة المناقشة للطالب الحالي
-export async function GET() {
+export async function GET(req?: NextRequest) {
   try {
     const user = await requireUser()
-    const thesis = await db.thesisSubmission.findFirst({
-      where: { userId: user.id },
-      orderBy: { createdAt: 'desc' },
-    })
-    if (!thesis) return NextResponse.json({ error: 'لا يوجد بحث تخرج بعد' }, { status: 404 })
+    const thesisId = req?.nextUrl.searchParams.get('thesisId') || ''
+    const thesis = await ownedDefenseThesis(user.id, thesisId)
+    if (!thesis) return NextResponse.json({ error: 'حدد بحث التخرج الخاص بهذا التسجيل أولًا' }, { status: 404 })
     if (thesis.status !== 'SCHEDULED' || !thesis.defenseDate) {
       return NextResponse.json({ error: 'لم تُجدول مناقشتك بعد — انتظر إشعار الجدولة' }, { status: 400 })
     }
@@ -80,7 +87,7 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   try {
     const user = await requireUser()
-    const { action, text, userText, aiText, model, dataUrl, mime, durationSec } = await req.json()
+    const { action, text, userText, aiText, model, dataUrl, mime, durationSec, thesisId } = await req.json()
     const limited = enforceUserAiRateLimit(
       req,
       action === 'save-recording' ? AI_RATE_LIMITS.defenseRecording : AI_RATE_LIMITS.defense,
@@ -88,11 +95,9 @@ export async function POST(req: NextRequest) {
     )
     if (limited) return limited
 
-    const thesis = await db.thesisSubmission.findFirst({
-      where: { userId: user.id },
-      orderBy: { createdAt: 'desc' },
-    })
-    if (!thesis) return NextResponse.json({ error: 'لا يوجد بحث تخرج بعد' }, { status: 404 })
+    if (thesisId != null && typeof thesisId !== 'string') return NextResponse.json({ error: 'معرّف البحث غير صالح' }, { status: 400 })
+    const thesis = await ownedDefenseThesis(user.id, thesisId || '')
+    if (!thesis) return NextResponse.json({ error: 'حدد بحث التخرج الخاص بهذا التسجيل أولًا' }, { status: 404 })
     if (thesis.status !== 'SCHEDULED') {
       return NextResponse.json({ error: 'مناقشتك غير مجدولة' }, { status: 400 })
     }
