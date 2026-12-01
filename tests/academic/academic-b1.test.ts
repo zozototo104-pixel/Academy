@@ -591,7 +591,7 @@ describe('academic B1 safety', () => {
 })
 
 describe('selected defense thesis', () => {
-  test('an unknown explicit thesis ID cannot resolve to the current student's other defense', async () => {
+  test('an unknown explicit thesis ID cannot resolve to another defense of the same student', async () => {
     const res = await defenseRoute.POST(new NextRequest('https://academy.test/api/defense', {
       method: 'POST', body: JSON.stringify({ action: 'start', thesisId: 'another-thesis' }),
     }))
