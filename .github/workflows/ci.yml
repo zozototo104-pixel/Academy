@@ -33,6 +33,8 @@ jobs:
         run: bun run test:audit-regressions
       - name: Verify certificate disclosure and student notification
         run: bun run test:certificate-disclosure
+      - name: Verify certificate email retry and legacy email routing
+        run: bun test tests/auth/notification-email-routing.test.ts
       - name: Verify WhatsApp inbound claims and certificate delivery webhook
         run: bun run test:whatsapp-webhook-claim
       - name: Verify existing comprehensive exam template delivery
