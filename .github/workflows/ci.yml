@@ -31,6 +31,8 @@ jobs:
       - run: bunx prisma generate
       - name: Test audit, lifecycle continuation, and cron health regressions in isolated processes
         run: bun run test:audit-regressions
+      - name: Verify certificate disclosure and student notification
+        run: bun run test:certificate-disclosure
       - name: Verify production safety guards
         run: bun run test:prod-safety
       - name: Verify private file maintenance
