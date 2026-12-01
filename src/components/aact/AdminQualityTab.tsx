@@ -1216,18 +1216,28 @@ export function AdminQualityTab() {
     }
   }
 
-  const updateThesisTopicRequestStatus = async (requestId: string, status: string) => {
+  const updateThesisTopicRequestStatus = async (requestId: string, status: string, originalTitle?: string) => {
     let adminNote = ''
-    if (status === 'NEEDS_REVISION' || status === 'REJECTED') {
+    let approvedTitle: string | undefined
+    if (originalTitle !== undefined) {
+      const revised = await promptAction({ title: 'اعتماد عنوان معدل', description: 'سيُحفظ العنوان الأصلي في سجل الطلبات، ويُعتمد العنوان الجديد للخطة.', fieldLabel: 'العنوان المعتمد', defaultValue: originalTitle, confirmLabel: 'متابعة', tone: 'info' })
+      if (revised === null || !revised.trim()) return
+      approvedTitle = revised.trim()
+    }
+    if (status === 'NEEDS_REVISION' || status === 'REJECTED' || approvedTitle !== undefined) {
       const noteInput = await promptAction({ title: 'ملاحظة للطالب', description: 'اكتب الملاحظة التي ستظهر للطالب مع قرار الطلب.', fieldLabel: 'الملاحظة', defaultValue: '', multiline: true, confirmLabel: 'اعتماد الملاحظة', tone: 'info' })
       if (noteInput === null) return
+      if (!noteInput.trim()) {
+        await alertAction({ title: 'سبب القرار مطلوب', description: 'أدخل سبب التعديل أو الرفض حتى يظهر للطالب.', tone: 'warning' })
+        return
+      }
       adminNote = noteInput
     }
     setThesisTopicBusy(true)
     try {
       await api('/api/admin/thesis-topics', {
         method: 'PATCH',
-        body: JSON.stringify({ requestId, status, adminNote }),
+        body: JSON.stringify({ requestId, status, adminNote, approvedTitle }),
       })
       await loadThesisTopics()
     } catch (e: any) {
@@ -2648,9 +2658,12 @@ export function AdminQualityTab() {
                           {request.adminNote ? <p className="mt-1 text-[11px] font-bold leading-5 text-amber-700">ملاحظة الإدارة: {request.adminNote}</p> : null}
                         </div>
                         <div className="flex shrink-0 flex-wrap gap-1">
-                          {request.status !== 'APPROVED' ? <Button size="sm" className="h-8 bg-emerald-600 px-2 text-[11px] font-black text-white hover:bg-emerald-700" disabled={thesisTopicBusy} onClick={() => updateThesisTopicRequestStatus(request.id, 'APPROVED')}>اعتماد</Button> : null}
-                          <Button size="sm" variant="outline" className="h-8 px-2 text-[11px] font-black" disabled={thesisTopicBusy} onClick={() => updateThesisTopicRequestStatus(request.id, 'NEEDS_REVISION')}>طلب تعديل</Button>
-                          <Button size="sm" variant="outline" className="h-8 border-red-200 px-2 text-[11px] font-black text-red-700" disabled={thesisTopicBusy} onClick={() => updateThesisTopicRequestStatus(request.id, 'REJECTED')}>رفض</Button>
+                          {request.status === 'PENDING' ? <>
+                            <Button size="sm" className="h-8 bg-emerald-600 px-2 text-[11px] font-black text-white hover:bg-emerald-700" disabled={thesisTopicBusy} onClick={() => updateThesisTopicRequestStatus(request.id, 'APPROVED')}>اعتماد</Button>
+                            <Button size="sm" variant="outline" className="h-8 px-2 text-[11px] font-black" disabled={thesisTopicBusy} onClick={() => updateThesisTopicRequestStatus(request.id, 'APPROVED', request.proposedTitle)}>اعتماد بعنوان معدل</Button>
+                          </> : null}
+                          {['PENDING', 'APPROVED'].includes(request.status) && <Button size="sm" variant="outline" className="h-8 px-2 text-[11px] font-black" disabled={thesisTopicBusy} onClick={() => updateThesisTopicRequestStatus(request.id, 'NEEDS_REVISION')}>{request.status === 'APPROVED' ? 'إعادة فتح العنوان' : 'طلب تعديل'}</Button>}
+                          {request.status === 'PENDING' && <Button size="sm" variant="outline" className="h-8 border-red-200 px-2 text-[11px] font-black text-red-700" disabled={thesisTopicBusy} onClick={() => updateThesisTopicRequestStatus(request.id, 'REJECTED')}>رفض</Button>}
                         </div>
                       </div>
                     </div>
