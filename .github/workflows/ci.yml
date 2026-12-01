@@ -43,6 +43,10 @@ jobs:
         run: bun run test:prod-safety
       - name: Verify private file maintenance
         run: bun run test:private-files-maintenance
+      - name: Verify graduation research eligibility, admission scope and file submission
+        run: bun run test:progression-gates && bun run test:mercy-progression && bun run test:academic-b1 && bun run test:academic-b2
+      - name: Verify research room and private file access
+        run: bun run test:defense-guests && bun run test:security-audit && bun run test:storage-privacy && bun run test:chunk-upload-bounds && bun run test:replaced-files-cleanup
       - name: Enforce ESLint baseline
         run: bun run lint
       - run: bun run test:outline-units
