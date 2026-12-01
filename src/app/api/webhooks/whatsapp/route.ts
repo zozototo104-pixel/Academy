@@ -869,7 +869,15 @@ export async function POST(req: NextRequest) {
   // واردة — سجل التدقيق يبقى كما هو في فرع «لا رسائل» أدناه.
   const payloadSummary = summarizeNonMessageWhatsAppPayload(payload)
   if (payloadSummary.statusUpdates.length) {
-    await applyWhatsAppDeliveryStatuses(extractWhatsAppStatusUpdates(payload)).catch((error) => {
+    const statusUpdates = extractWhatsAppStatusUpdates(payload)
+    try {
+      await applyCertificateNoticeStatuses(statusUpdates)
+    } catch (error) {
+      // Do not acknowledge an unpersisted certificate receipt: Meta retries.
+      console.warn('Certificate notice delivery receipt failed:', String(error).slice(0, 300))
+      return NextResponse.json({ ok: false, error: 'Certificate delivery receipt temporarily unavailable' }, { status: 503 })
+    }
+    await applyWhatsAppDeliveryStatuses(statusUpdates).catch((error) => {
       console.warn('WhatsApp delivery status apply failed:', String(error).slice(0, 300))
     })
   }
