@@ -8,7 +8,7 @@ import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { getServiceFlow } from '@/lib/service-flows'
 import { enqueueOutbox } from '@/lib/outbox'
 import { getStorageDownloadPathForKey } from '@/lib/storage'
-import { matchesUploadedTitleChange } from '@/lib/thesis-title-change-policy'
+import { matchesUploadedTitleChange, thesisTitleOfferScope } from '@/lib/thesis-title-change-policy'
 
 export const dynamic = 'force-dynamic'
 const clean = (value: unknown, max: number) => typeof value === 'string' ? value.trim().slice(0, max) : ''
@@ -43,6 +43,7 @@ export async function GET(req: NextRequest) {
       canReview: actor.role === 'ADMIN' || hasDelegatedTitleAuthority(admission, actor.id), suggestions, requests,
       research: thesis ? { id: thesis.id, title: thesis.title, status: thesis.status, fileVersion: thesis.fileVersion, downloadUrl: thesis.fileStorageKey ? getStorageDownloadPathForKey(thesis.fileStorageKey) : null } : null,
       canApproveUploadedChange: Boolean(thesis && requests[0]?.changeFromThesisId && matchesUploadedTitleChange(thesis, requests[0])),
+      offerScope: thesisTitleOfferScope(thesis),
       canAssignMandatory: actor.role === 'ADMIN' && activeStatuses.includes(admission.status) && !thesis && !legacyTitle && !legacyThesis && !['PENDING', 'APPROVED'].includes(requests[0]?.status || ''),
       canRevokeMandatory: actor.role === 'ADMIN' && activeStatuses.includes(admission.status) && isMandatoryThesisTitle(requests[0]) && !['SCHEDULED', 'RESULT_APPROVED'].includes(thesis?.status || ''),
     })
@@ -114,14 +115,18 @@ export async function POST(req: NextRequest) {
         return { ok: true } as const
       }
       if (await tx.thesisTopicRequest.findFirst({ where: { ...scope, mandatoryPolicyRef: { not: null }, mandatoryRevokedAt: null }, select: { id: true } })) return { error: 'يوجد عنوان إلزامي نافذ؛ يلزم إلغاء الإلزام بقرار إداري قبل اقتراح بديل', status: 409 } as const
-      const thesis = await tx.thesisSubmission.findFirst({ where: { userId: scope.userId, admissionId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { title: true, status: true, fileStorageKey: true } })
-      if (thesis && (!['PLAN_SUBMITTED', 'PLAN_APPROVED', 'PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status) || thesis.fileStorageKey || thesis.title === title)) return { error: 'لا يمكن اقتراح تغيير مباشر لبحث مرفوع أو مجدول أو عنوانه مطابق', status: 409 } as const
-      const existing = await tx.thesisTitleSuggestion.findFirst({ where: { ...scope, status: 'OFFERED', title, proposedById: actor.id } })
+      const thesis = await tx.thesisSubmission.findFirst({ where: { userId: scope.userId, admissionId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
+      const offerScope = thesisTitleOfferScope(thesis)
+      if (!offerScope || thesis?.title === title) return { error: 'حالة البحث لا تسمح باقتراح عنوان بديل أو العنوان مطابق', status: 409 } as const
+      if (offerScope.changeFromThesisId) {
+        if (body.postUploadChange !== true || body.thesisId !== offerScope.changeFromThesisId || body.fileVersion !== offerScope.changeFromFileVersion) return { error: 'حدد نسخة البحث المرفوعة التي راجعتها قبل اقتراح التغيير', status: 409 } as const
+      } else if (body.postUploadChange === true) return { error: 'تغيّرت حالة البحث؛ أعد تحميل التسجيل', status: 409 } as const
+      const existing = await tx.thesisTitleSuggestion.findFirst({ where: { ...scope, ...offerScope, status: 'OFFERED', title, proposedById: actor.id } })
       if (existing) return { ok: true, suggestion: existing } as const
-      const suggestion = await tx.thesisTitleSuggestion.create({ data: { ...scope, title, rationale, proposedById: actor.id, proposedByName: actor.name || actor.role, proposedByRole: actor.role } })
+      const suggestion = await tx.thesisTitleSuggestion.create({ data: { ...scope, ...offerScope, title, rationale, proposedById: actor.id, proposedByName: actor.name || actor.role, proposedByRole: actor.role } })
       await recordAudit('SUGGEST_THESIS_TITLE', 'ThesisTitleSuggestion', suggestion.id, title + ' — ' + rationale)
       if (!(await enqueueOutbox(tx, { key: 'thesis-title-suggestion:' + suggestion.id, kind: 'THESIS', recipientUserId: scope.userId,
-        title: 'مقترح اختياري لعنوان بحثك', body: 'مقترح للتسجيل ' + admission.reference + ': ' + title + '. لا يتغير عنوانك دون اختيارك واعتماد الطلب.', link: '/dashboard',
+        title: 'مقترح اختياري لعنوان بحثك', body: 'مقترح للتسجيل ' + admission.reference + ': ' + title + (offerScope.changeFromThesisId ? ' (تغيير اختياري للنسخة ' + offerScope.changeFromFileVersion + ')' : '') + '. لا يتغير عنوانك دون اختيارك واعتماد الطلب.', link: '/dashboard',
       }))) throw new Error('TITLE_SUGGESTION_NOTICE_NOT_SAVED')
       return { ok: true, suggestion } as const
     })

@@ -10,7 +10,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/hooks/use-toast'
 import { isMandatoryThesisTitle } from '@/lib/thesis-title-authority'
 
-type Offer = { id: string; title: string; rationale: string; status: string; proposedById: string; proposedByName: string }
+type Offer = { id: string; title: string; rationale: string; status: string; proposedById: string; proposedByName: string; changeFromThesisId?: string | null; changeFromFileVersion?: number | null; changeFromTitle?: string | null }
 type TitleRequest = { id: string; proposedTitle: string; rationale?: string; status: string; adminNote?: string; mandatoryPolicyRef?: string | null; mandatoryRevokedAt?: string | null; mandatoryRevocationReason?: string | null; changeFromThesisId?: string | null; changeFromFileVersion?: number | null; changeFromTitle?: string | null }
 type Workspace = {
   admission: { id: string; reference: string; fullName: string; program: string; status: string; supervisorName?: string }
@@ -19,6 +19,7 @@ type Workspace = {
   canAssignMandatory: boolean; canRevokeMandatory: boolean
   research?: { id: string; title: string; status: string; fileVersion: number; downloadUrl?: string | null } | null
   canApproveUploadedChange?: boolean
+  offerScope: { changeFromThesisId: string | null; changeFromFileVersion: number | null; changeFromTitle: string | null } | null
 }
 
 export function StaffThesisTitles({ admissionId }: { admissionId?: string }) {
@@ -96,10 +97,11 @@ export function StaffThesisTitles({ admissionId }: { admissionId?: string }) {
           onClick={() => void act('SET_DELEGATION', { enabled: !workspace.delegated })}>
           {workspace.delegated ? 'سحب تفويض الاعتماد' : 'تفويض المشرف باعتماد العنوان'}
         </Button>}
-        {active && !isMandatoryThesisTitle(latest) && <div className="space-y-2 border-t pt-3">
-          <Label htmlFor="staff-title">عنوان اختياري مقترح لهذا الطالب</Label>
+        {active && workspace.offerScope && !isMandatoryThesisTitle(latest) && <div className="space-y-2 border-t pt-3">
+          <Label htmlFor="staff-title">{workspace.offerScope.changeFromThesisId ? 'اقتراح تغيير اختياري لعنوان البحث المرفوع' : 'عنوان اختياري مقترح لهذا الطالب'}</Label>
+          {workspace.offerScope.changeFromThesisId && <p className="text-xs text-amber-800">يخص هذا المقترح النسخة {workspace.offerScope.changeFromFileVersion} من «{workspace.offerScope.changeFromTitle}». لا يغيّر البحث أو يوقفه بمجرد إرساله.</p>}
           <Input id="staff-title" value={title} onChange={e => setTitle(e.target.value)} maxLength={260} disabled={busy} />
-          <Button type="button" size="sm" disabled={busy || !title.trim() || !sufficientReason} onClick={() => void act('SUGGEST', { title: title.trim() })}>إرسال المقترح الاختياري</Button>
+          <Button type="button" size="sm" disabled={busy || !title.trim() || !sufficientReason} onClick={() => void act('SUGGEST', { title: title.trim(), ...(workspace.offerScope?.changeFromThesisId ? { postUploadChange: true, thesisId: workspace.offerScope.changeFromThesisId, fileVersion: workspace.offerScope.changeFromFileVersion } : {}) })}>إرسال المقترح الاختياري</Button>
         </div>}
         {(workspace.canAssignMandatory || workspace.canRevokeMandatory || isMandatoryThesisTitle(latest)) && <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
           <p className="font-bold text-amber-900">استثناء: قرار أكاديمي بعنوان إلزامي</p>
@@ -123,6 +125,7 @@ export function StaffThesisTitles({ admissionId }: { admissionId?: string }) {
           {workspace.suggestions.map(item => <div key={item.id} className="space-y-1 rounded-lg border p-2 text-xs">
             <p className="font-bold">{item.title} · {labels[item.status] || item.status}</p>
             <p>{item.proposedByName} — {item.rationale}</p>
+            {item.changeFromThesisId && <p className="text-xs text-amber-800">مقترح للنسخة {item.changeFromFileVersion} من «{item.changeFromTitle}»{item.status === 'OFFERED' && (workspace.offerScope?.changeFromThesisId !== item.changeFromThesisId || workspace.offerScope?.changeFromFileVersion !== item.changeFromFileVersion || workspace.offerScope?.changeFromTitle !== item.changeFromTitle) ? ' — النسخة لم تعد متاحة للاختيار' : ''}</p>}
             {active && item.status === 'OFFERED' && (workspace.isAdmin || item.proposedById === workspace.actorId) && <Button type="button" size="sm" variant="outline" disabled={busy || !sufficientReason} onClick={() => void act('WITHDRAW', { suggestionId: item.id })}>سحب المقترح</Button>}
           </div>)}
         </div>

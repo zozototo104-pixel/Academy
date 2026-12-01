@@ -1934,6 +1934,9 @@ model ThesisTitleSuggestion {
   proposedByRole String
   status       String   @default("OFFERED") // OFFERED | ACCEPTED | WITHDRAWN
   acceptedRequestId String?
+  changeFromThesisId String?
+  changeFromFileVersion Int?
+  changeFromTitle String?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 

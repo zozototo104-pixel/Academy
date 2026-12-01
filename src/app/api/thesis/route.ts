@@ -9,7 +9,7 @@ import { thesisGate } from '@/lib/progression'
 import type { Prisma } from '@prisma/client'
 import { getServiceFlow } from '@/lib/service-flows'
 import { getStorageDownloadPathForKey } from '@/lib/storage'
-import { canChangeUploadedThesisTitle } from '@/lib/thesis-title-change-policy'
+import { canChangeUploadedThesisTitle, thesisTitleOfferScope } from '@/lib/thesis-title-change-policy'
 
 function jsonArray(value: unknown, fallback: any[] = []) {
   if (Array.isArray(value)) return value
@@ -173,8 +173,9 @@ export async function GET(req: NextRequest) {
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20,
       }),
     ]) : [[], []]
-    const titleSuggestions = admission?.programId ? await db.thesisTitleSuggestion.findMany({
-      where: { admissionId: admission.id, userId: user.id, programId: admission.programId, status: 'OFFERED' },
+    const offerScope = thesis && thesis.admissionId !== admission?.id ? null : thesisTitleOfferScope(thesis)
+    const titleSuggestions = admission?.programId && offerScope ? await db.thesisTitleSuggestion.findMany({
+      where: { admissionId: admission.id, userId: user.id, programId: admission.programId, status: 'OFFERED', ...offerScope },
       select: { id: true, title: true, rationale: true, proposedByName: true, proposedByRole: true, createdAt: true },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 30,
     }) : []

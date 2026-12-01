@@ -33,3 +33,18 @@ export function matchesUploadedTitleChange(thesis: Research, request: {
   return canChangeUploadedThesisTitle(thesis) && request.changeFromThesisId === thesis.id &&
     request.changeFromFileVersion === thesis.fileVersion && request.changeFromTitle === thesis.title
 }
+
+
+const preUploadTitleChangeStatuses = ['PLAN_SUBMITTED', 'PLAN_APPROVED', 'PLAN_NEEDS_REVISION', 'NEEDS_REVISION']
+
+// Null means no safe offer at this stage. Unversioned offers belong only to
+// pre-upload selection; a post-upload offer must match all three coordinates.
+export function thesisTitleOfferScope(thesis?: Research | null) {
+  if (!thesis || (!thesis.fileStorageKey && preUploadTitleChangeStatuses.includes(thesis.status))) {
+    return { changeFromThesisId: null, changeFromFileVersion: null, changeFromTitle: null }
+  }
+  if (canChangeUploadedThesisTitle(thesis)) {
+    return { changeFromThesisId: thesis.id, changeFromFileVersion: thesis.fileVersion, changeFromTitle: thesis.title }
+  }
+  return null
+}

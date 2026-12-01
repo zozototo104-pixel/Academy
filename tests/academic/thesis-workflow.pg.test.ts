@@ -892,3 +892,73 @@ pgTest('post-upload title change is version-bound and archives the previous rese
     await db.user.deleteMany({ where: { id: { in: [learner.id, decisionAdmin.id] } } })
   }
 })
+
+
+pgTest('staff post-upload title offers remain optional and cannot be adopted for a different file generation', async () => {
+  const id = prefix + '-uploaded-offer'
+  const learner = { id: id + '-student', role: 'STUDENT', name: 'طالب مقترحات التغيير' }
+  const reason = 'مقترح لتطوير إشكالية البحث وفق مراجعة الملف'
+  const oldTitle = 'أثر التقنية على أداء المؤسسات'
+  const suggestedTitle = 'قياس أثر الأتمتة على جودة الخدمات المؤسسية'
+  await db.user.create({ data: { ...learner, email: learner.id + '@example.test', password: 'fixture' } })
+  await db.program.create({ data: { id, slug: id, titleAr: 'برنامج المقترحات بعد الرفع', category: 'MASTERS', description: 'اختبار' } })
+  await db.enrollment.create({ data: { id, userId: learner.id, programId: id, status: 'ACTIVE' } })
+  await db.admissionApplication.create({ data: { id, reference: id, userId: learner.id, supervisorId: supervisor.id, programId: id,
+    program: 'برنامج المقترحات بعد الرفع', fullName: learner.name, phone: '123', country: 'PS', education: 'MASTER', email: learner.id + '@example.test', status: 'THESIS' } })
+  await db.thesisSubmission.create({ data: { id, admissionId: id, userId: learner.id, title: oldTitle, abstract: 'خطة البحث الأصلية',
+    status: 'PLAN_APPROVED', fileStorageKey: 'thesis/' + id, fileVersion: 1, fileName: 'original.pdf', extractionStatus: 'READY' } })
+  deadlineGateIds.add(id)
+  const act = (fields: object = {}) => titleAction(request({ admissionId: id, action: 'SUGGEST', title: suggestedTitle, rationale: reason,
+    postUploadChange: true, thesisId: id, fileVersion: 1, ...fields }))
+  const accept = (suggestionId: string, fileVersion: number) => proposeTitle(request({ admissionId: id, programId: id, suggestionId,
+    proposedTitle: 'محاولة تغيير المقترح', rationale: reason, postUploadChange: true, thesisId: id, fileVersion }))
+  const view = () => studentThesis(new NextRequest('https://academy.test/api/thesis?admissionId=' + id))
+  try {
+    actor = outsider
+    expect((await act()).status).toBe(403)
+    actor = supervisor
+    expect((await act({ postUploadChange: false })).status).toBe(409)
+    expect((await act({ fileVersion: 99 })).status).toBe(409)
+    const result = await act()
+    expect(result.status).toBe(200)
+    const first = (await result.json()).suggestion
+    expect(first).toMatchObject({ changeFromThesisId: id, changeFromFileVersion: 1, changeFromTitle: oldTitle, status: 'OFFERED' })
+    expect(await db.thesisTopicRequest.count({ where: { admissionId: id } })).toBe(0)
+    actor = learner
+    expect((await (await view()).json()).titleSuggestions.map((item: { id: string }) => item.id)).toEqual([first.id])
+    await db.thesisSubmission.update({ where: { id }, data: { fileVersion: 2, fileStorageKey: 'thesis/' + id + '-updated' } })
+    expect((await (await view()).json()).titleSuggestions).toEqual([])
+    expect((await accept(first.id, 2)).status).toBe(409)
+    actor = supervisor
+    const fresh = await act({ fileVersion: 2 })
+    expect(fresh.status).toBe(200)
+    const second = (await fresh.json()).suggestion
+    expect(second.id).not.toBe(first.id)
+    expect(second.changeFromFileVersion).toBe(2)
+    actor = learner
+    expect((await (await view()).json()).titleSuggestions.map((item: { id: string }) => item.id)).toEqual([second.id])
+    const chosen = await accept(second.id, 2)
+    expect(chosen.status).toBe(200)
+    const proposed = (await chosen.json()).request
+    expect(proposed).toMatchObject({ status: 'PENDING', proposedTitle: suggestedTitle, changeFromThesisId: id, changeFromFileVersion: 2 })
+    expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).toMatchObject({ title: oldTitle, status: 'PLAN_APPROVED', fileVersion: 2 })
+    expect(await db.thesisFileVersion.count({ where: { thesisId: id } })).toBe(0)
+    expect(await db.thesisTitleSuggestion.findUniqueOrThrow({ where: { id: first.id } })).toMatchObject({ status: 'OFFERED', acceptedRequestId: null })
+    expect(await db.thesisTitleSuggestion.findUniqueOrThrow({ where: { id: second.id } })).toMatchObject({ status: 'ACCEPTED', acceptedRequestId: proposed.id })
+  } finally {
+    actor = student
+    deadlineGateIds.delete(id)
+    const offers = await db.thesisTitleSuggestion.findMany({ where: { admissionId: id }, select: { id: true } })
+    const requests = await db.thesisTopicRequest.findMany({ where: { admissionId: id }, select: { id: true } })
+    for (const item of offers) await db.notificationOutbox.deleteMany({ where: { idempotencyKey: 'thesis-title-suggestion:' + item.id } })
+    for (const item of requests) await db.notificationOutbox.deleteMany({ where: { idempotencyKey: { startsWith: 'thesis-title-change:' + item.id + ':' } } })
+    await db.auditLog.deleteMany({ where: { entityId: { in: offers.map(item => item.id) } } })
+    await db.thesisTopicRequest.deleteMany({ where: { admissionId: id } })
+    await db.thesisTitleSuggestion.deleteMany({ where: { admissionId: id } })
+    await db.thesisSubmission.deleteMany({ where: { id } })
+    await db.enrollment.deleteMany({ where: { id } })
+    await db.admissionApplication.deleteMany({ where: { id } })
+    await db.program.deleteMany({ where: { id } })
+    await db.user.deleteMany({ where: { id: learner.id } })
+  }
+})

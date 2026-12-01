@@ -5,7 +5,7 @@ import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { thesisGate } from '@/lib/progression'
 import { getServiceFlow } from '@/lib/service-flows'
 import { isMandatoryThesisTitle, isReleasedMandatoryTitle } from '@/lib/thesis-title-authority'
-import { canChangeUploadedThesisTitle } from '@/lib/thesis-title-change-policy'
+import { canChangeUploadedThesisTitle, thesisTitleOfferScope } from '@/lib/thesis-title-change-policy'
 import { enqueueOutbox } from '@/lib/outbox'
 import { audit, notify, notifyAdmins } from '@/lib/notify'
 
@@ -56,8 +56,10 @@ export async function GET(req: NextRequest) {
       }),
       db.thesisTopicRequest.findFirst({ where: { userId: user.id, programId, admissionId: null }, select: { id: true } }),
     ])
-    const suggestions = await db.thesisTitleSuggestion.findMany({ where: { userId: user.id, programId, admissionId: admission.id, status: 'OFFERED' },
-      select: { id: true, title: true, rationale: true, proposedByName: true, proposedByRole: true, createdAt: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 30 })
+    const thesis = await db.thesisSubmission.findFirst({ where: { userId: user.id, admissionId: admission.id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
+    const offerScope = thesisTitleOfferScope(thesis)
+    const suggestions = offerScope ? await db.thesisTitleSuggestion.findMany({ where: { userId: user.id, programId, admissionId: admission.id, status: 'OFFERED', ...offerScope },
+      select: { id: true, title: true, rationale: true, proposedByName: true, proposedByRole: true, createdAt: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 30 }) : []
     return NextResponse.json({ programId, admissionId: admission.id, topics, requests, suggestions, titleScopeClear: !unresolved })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'تسجيل الدخول مطلوب' }, { status: 401 })
@@ -127,7 +129,8 @@ export async function POST(req: NextRequest) {
       if (latest?.status === 'PENDING') return { error: 'يوجد طلب عنوان قيد المراجعة بالفعل' } as const
       if (latest?.status === 'APPROVED' && !thesis && !isReleasedMandatoryTitle(latest)) return { error: 'لديك عنوان معتمد؛ اطلب من الإدارة إعادة فتح طلب العنوان' } as const
       let proposedTitle = clean(body?.proposedTitle, 260)
-      const suggestion = suggestionId ? await tx.thesisTitleSuggestion.findFirst({ where: { id: suggestionId, admissionId, userId: user.id, programId, status: 'OFFERED' } }) : null
+      const offerScope = thesisTitleOfferScope(thesis)
+      const suggestion = suggestionId && offerScope ? await tx.thesisTitleSuggestion.findFirst({ where: { id: suggestionId, admissionId, userId: user.id, programId, status: 'OFFERED', ...offerScope } }) : null
       if (suggestionId && !suggestion) return { error: 'المقترح غير متاح لهذا التسجيل' } as const
       if (suggestion) proposedTitle = suggestion.title
       if (topicId) {
