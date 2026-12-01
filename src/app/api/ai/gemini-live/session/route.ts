@@ -26,7 +26,6 @@ import { redactSecrets } from '@/lib/secret-crypto'
 import { getGeminiLiveAllowance, reserveGeminiLiveUsage, type LivePurpose } from '@/lib/live-usage-guard'
 import { VOICE_DEFAULT_DIALECT } from '@/lib/voice-dialect'
 import { requireStudentAiSupervisorAccess } from '@/lib/student-ai-access'
-import { buildDefenseOnlyContextForStudent, buildDefenseLiveSystemInstruction } from '@/lib/defense-agent-context'
 
 export const runtime = 'nodejs'
 export const maxDuration = 30
@@ -227,7 +226,10 @@ export async function POST(req: NextRequest) {
     }
   }
   let defenseContext = ''
+  let defenseInstruction = ''
   if (purpose === 'DISCUSSION') {
+    // Only discussion sessions need the defense module and its dependencies.
+    const { buildDefenseOnlyContextForStudent, buildDefenseLiveSystemInstruction } = await import('@/lib/defense-agent-context')
     if (user.role === 'ADMIN' && body.testOnly === true) {
       // Provider diagnostic only; never retrieve a student's research.
       defenseContext = 'اختبار تقني صوتي تجريبي دون بيانات أي طالب أو بحث حقيقي.'
@@ -241,6 +243,7 @@ export async function POST(req: NextRequest) {
       if (!defense) return NextResponse.json({ error: 'لا توجد مناقشة مجدولة ببحثك المحدد وجاهز للتحليل', code: 'DEFENSE_NOT_SCHEDULED' }, { status: 403 })
       defenseContext = defense.context
     }
+    defenseInstruction = buildDefenseLiveSystemInstruction(defenseContext)
   }
   // وضع الاختبار يتخطى فحص الرصيد والحجز كليهما ويصك توكناً حقيقياً عند
   // المزوّد (وإن رُمي بعدها) — لا يملكه إلا أدمن. غير الأدمن كان يستطيع
@@ -280,7 +283,7 @@ export async function POST(req: NextRequest) {
     'هذه جلسة Gemini Live صوت إلى صوت حقيقية عبر WebSocket. ' +
     'استجب بصوت طبيعي قصير، وتوقف بعد فكرة أو سؤال واحد حتى تمنح الطالب فرصة المقاطعة والرد.'
   const systemInstruction = purpose === 'DISCUSSION'
-    ? buildDefenseLiveSystemInstruction(ragContext) + '\n\n' + extra
+    ? defenseInstruction + '\n\n' + extra
     : withBookSearchInstruction(buildVoiceSystemPrompt(mergeContext(ragContext, [body.context, extra].filter(Boolean).join('\n'))))
 
   await auditLiveKnowledgeSession({
