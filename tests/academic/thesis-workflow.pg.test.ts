@@ -55,7 +55,7 @@ mock.module('@/lib/storage', () => ({ ...storageExports, storeFileBuffer: async 
 
 const { processThesisStep, groupThesisSummaries } = await import('@/lib/thesis-processor')
 const { POST: review } = await import('@/app/api/supervisor/thesis-decision/route')
-const { PATCH: decide } = await import('@/app/api/admin/thesis/route')
+const { PATCH: decide, GET: listTheses } = await import('@/app/api/admin/thesis/route')
 const { POST: upload } = await import('@/app/api/thesis/upload-chunk/route')
 const { thesisScores } = await import('@/lib/final-grade')
 const { canAccessStorageKeyWithClient } = await import('@/lib/file-access-policy')
@@ -304,5 +304,39 @@ pgTest('automatic eligibility checks the scoped academic gate and queues each re
     expect(await events()).toHaveLength(3)
   } finally {
     await db.thesisSubmission.updateMany({ where: { id: { in: prior.map(row => row.id) } }, data: { admissionId: prefix } })
+  }
+})
+
+pgTest('admin can search and page all research beyond the old 60-record limit', async () => {
+  const token = prefix + '-pagination'
+  await db.thesisSubmission.createMany({ data: Array.from({ length: 65 }, (_, i) => ({
+    id: token + '-' + i, admissionId: prefix, userId: student.id, title: 'أبحاث ' + token, abstract: 'Pagination fixture',
+    status: i === 0 ? 'RESULT_APPROVED' : 'PLAN_SUBMITTED',
+    createdAt: new Date(2026, 0, 1, 0, i),
+  })) })
+  const list = (params: Record<string, string>) => listTheses(new NextRequest('https://academy.test/api/admin/thesis?' + new URLSearchParams(params)))
+  actor = admin
+  try {
+    const result = await list({ q: 'ابحاث ' + token, page: '7', pageSize: '10', status: 'ALL' })
+    expect(result.status).toBe(200)
+    const payload = await result.json()
+    expect(payload.pagination).toMatchObject({ filtered: 65, page: 7, pageSize: 10 })
+    expect(payload.pagination.total).toBeGreaterThanOrEqual(65)
+    expect(payload.theses.map((item: { id: string }) => item.id)).toEqual([4, 3, 2, 1, 0].map(i => token + '-' + i))
+    const active = await (await list({ q: token, status: 'ACTIVE', page: '999', pageSize: '10' })).json()
+    expect(active.pagination).toMatchObject({ filtered: 64, page: 7 })
+    expect(active.theses).toHaveLength(4)
+    expect(active.theses.every((item: { status: string }) => item.status !== 'RESULT_APPROVED')).toBe(true)
+    const approved = await (await list({ q: token, status: 'RESULT_APPROVED' })).json()
+    expect(approved.pagination.filtered).toBe(1)
+    expect(approved.theses[0].id).toBe(token + '-0')
+    const literal = await (await list({ q: token + '%' })).json()
+    expect(literal.pagination.filtered).toBe(0)
+    expect((await list({ pageSize: '101' })).status).toBe(400)
+    actor = outsider
+    expect((await list({ q: token })).status).toBe(403)
+  } finally {
+    actor = student
+    await db.thesisSubmission.deleteMany({ where: { id: { startsWith: token } } })
   }
 })

@@ -106,7 +106,7 @@ describe('AdminThesisTab workspace organization', () => {
   // The reviewed version field is an intentional API contract change in ccc99762.
   test('keeps the sensitive operation bodies hash-identical', () => {
     expect(frozenHashes).toEqual({
-      load: 'e0b23d1979929ac4fd9bb184ef9d9a4504ef70c274be1f333e18c390a320f884',
+      load: sha(norm('() => setReload(value => value + 1)')),
       schedule: '9d70d36b8b79291e726c50dea32652691a12571637faf0e3f48e2e534c493563',
       reprocessThesis: 'b2c25cccf245dcc29f989bff0d4d3c9462dae188359979f6ac9b3c4e8235dffb',
       thesisAction: 'd8646b453e82be7d5086d5219aa7fb612595cff653e6b80ead414ee69d21ccb5',
@@ -124,7 +124,10 @@ describe('AdminThesisTab workspace organization', () => {
 
   test('keeps the thesis API surface identical (full call expressions)', () => {
     expect(apiCalls.length).toBe(6)
-    expect(sha([...apiCalls].sort().join('||'))).toBe('5465cf66a038081f51b415186d67c508c9ed224deaa339a5133f5400a4de05a3')
+    const pageRead = "api<ThesisListResponse>('/api/admin/thesis?' + requestKey)"
+    expect(apiCalls.filter(call => call === pageRead)).toHaveLength(1)
+    const compatibleCalls = apiCalls.map(call => call === pageRead ? "api<{ theses: Thesis[] }>('/api/admin/thesis')" : call)
+    expect(sha(compatibleCalls.sort().join('||'))).toBe('5465cf66a038081f51b415186d67c508c9ed224deaa339a5133f5400a4de05a3')
   })
 
   test('adds exactly one thesis detail selection state and no index-based selection', () => {
@@ -160,13 +163,18 @@ describe('AdminThesisTab workspace organization', () => {
     required(thesisBlock, 'الإجراءات والقرارات')
   })
 
-  test('keeps the existing local search, filter, and paging contracts', () => {
-    required(thesisBlock, 'matchesAdminSearch(thesisSearch')
-    required(thesisBlock, 'pageItems(filteredTheses, thesisPage, thesisPageSize)')
-    required(thesisBlock, 'safePage(filteredTheses.length, thesisPageSize, thesisPage)')
-    required(thesisBlock, "const active = !['RESULT_APPROVED'].includes(t.status)")
-    required(thesisBlock, "api<{ theses: Thesis[] }>('/api/admin/thesis')")
-    expect(thesisBlock.includes('/api/admin/thesis?')).toBe(false)
+  test('uses bounded server-side search, status filtering and paging without stale responses', () => {
+    required(thesisBlock, 'new URLSearchParams({')
+    required(thesisBlock, "api<ThesisListResponse>('/api/admin/thesis?' + requestKey)")
+    required(thesisBlock, 'total={pagination.filtered} onPageChange={setThesisPage}')
+    required(thesisBlock, 'const pagedTheses = theses')
+    required(thesisBlock, 'if (cancelled) return')
+    required(thesisBlock, 'setLoadedKey(requestKey)')
+    const route = fs.readFileSync(path.join(root, 'src/app/api/admin/thesis/route.ts'), 'utf8')
+    expect(route).toContain('Prisma.TransactionIsolationLevel.RepeatableRead')
+    expect(route).toContain('pageSize > 100')
+    expect(route).toContain('ORDER BY t."createdAt" DESC, t.id DESC OFFSET')
+    expect(route).not.toContain('take: 60')
   })
 
   test('keeps all academic statuses and decision actions', () => {
@@ -235,12 +243,13 @@ describe('AdminThesisTab workspace organization', () => {
     ]) required(thesisBlock, stateName)
   })
 
-  test('adds loaded-data summary without pretending to show academy-wide totals', () => {
-    required(thesisBlock, 'ضمن الأبحاث المحمّلة')
-    required(thesisBlock, 'loadedActiveCount')
-    required(thesisBlock, 'loadedScheduledCount')
-    required(thesisBlock, 'loadedApprovedResultsCount')
-    required(thesisBlock, '{pagedTheses.length} ظاهرة في الصفحة الحالية')
+  test('displays academy-wide counts returned by the server, not page counts', () => {
+    required(thesisBlock, 'إجمالي الأكاديمية')
+    required(thesisBlock, 'pagination.total')
+    required(thesisBlock, 'pagination.active')
+    required(thesisBlock, 'pagination.scheduled')
+    required(thesisBlock, 'pagination.approved')
+    required(thesisBlock, 'pagedTheses.length} ظاهرة في الصفحة الحالية')
   })
 
   test('guards against broken JSX template literal leakage', () => {

@@ -120,6 +120,18 @@ function formatArabicDate(value?: string | null): string {
   return date.toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long' })
 }
 
+interface ThesisListMeta {
+  total: number
+  filtered: number
+  page: number
+  pageSize: number
+  active: number
+  scheduled: number
+  approved: number
+}
+
+type ThesisListResponse = { theses: Thesis[]; pagination: ThesisListMeta }
+
 export function AdminThesisTab() {
   const { toast } = useToast()
   const { promptAction, dialog: actionDialog } = useAdminActionDialog()
@@ -150,23 +162,41 @@ export function AdminThesisTab() {
   const [thesisPageSize, setThesisPageSize] = useState(10)
   const [expandedThesisId, setExpandedThesisId] = useState<string | null>(null)
 
-  const load = () => {
-    setLoading(true)
-    setLoadError(null)
-    api<{ theses: Thesis[] }>('/api/admin/thesis')
-      .then((d) => {
-        setTheses(Array.isArray(d.theses) ? d.theses : [])
-        setLoadError(null)
-      })
-      .catch((e) => {
-        setTheses([])
-        const msg = e?.message || 'حدث خطأ أثناء تحميل بيانات المناقشات'
-        setLoadError(msg)
-        toast({ title: 'تعذر تحميل أبحاث التخرج', description: msg, variant: 'destructive' })
-      })
-      .finally(() => setLoading(false))
-  }
-  useEffect(load, [])
+  const [pagination, setPagination] = useState<ThesisListMeta>({ total: 0, filtered: 0, page: 1, pageSize: 10, active: 0, scheduled: 0, approved: 0 })
+  const [reload, setReload] = useState(0)
+  const [loadedKey, setLoadedKey] = useState('')
+  const requestKey = new URLSearchParams({
+    q: thesisSearch, status: thesisStatusFilter, page: String(thesisPage), pageSize: String(thesisPageSize),
+  }).toString()
+  const load = () => setReload(value => value + 1)
+
+  // Keep the search input mounted while fetching; discard stale responses.
+  useEffect(() => {
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      setLoading(true)
+      setLoadError(null)
+      api<ThesisListResponse>('/api/admin/thesis?' + requestKey)
+        .then(d => {
+          if (cancelled) return
+          setTheses(Array.isArray(d.theses) ? d.theses : [])
+          setPagination(d.pagination)
+        })
+        .catch(e => {
+          if (cancelled) return
+          setTheses([])
+          const msg = e?.message || 'حدث خطأ أثناء تحميل بيانات المناقشات'
+          setLoadError(msg)
+          toast({ title: 'تعذر تحميل أبحاث التخرج', description: msg, variant: 'destructive' })
+        })
+        .finally(() => {
+          if (cancelled) return
+          setLoadedKey(requestKey)
+          setLoading(false)
+        })
+    }, 200)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [requestKey, reload, toast])
 
   const schedule = async () => {
     if (!sched) return
@@ -280,31 +310,16 @@ export function AdminThesisTab() {
     }
   }
 
-  const filteredTheses = useMemo(() => theses.filter((t) => {
-    const active = !['RESULT_APPROVED'].includes(t.status)
-    const statusOk = thesisStatusFilter === 'ALL' || (thesisStatusFilter === 'ACTIVE' && active) || t.status === thesisStatusFilter
-    return statusOk && matchesAdminSearch(thesisSearch, [t.title, t.abstract, t.status, t.user?.name, t.user?.email, t.admission?.program, t.admission?.reference])
-  }), [theses, thesisSearch, thesisStatusFilter])
-  const pagedTheses = pageItems(filteredTheses, thesisPage, thesisPageSize)
-  const currentThesisPage = safePage(filteredTheses.length, thesisPageSize, thesisPage)
-  const loadedActiveCount = theses.filter((t) => !['RESULT_APPROVED'].includes(t.status)).length
-  const loadedScheduledCount = theses.filter((t) => t.status === 'SCHEDULED').length
-  const loadedApprovedResultsCount = theses.filter((t) => t.status === 'RESULT_APPROVED').length
+  const pagedTheses = theses
+  const currentThesisPage = pagination.page
+  const pendingList = loading || loadedKey !== requestKey
 
   // إنهاء اختيار البحث أثناء الرسم عندما يخرج من الصفحة الحالية (بحث/فلتر/ترقيم/تحديث) — النمط المعتمد من مرحلة الكتب، دون أثر جانبي أو تحذير lint
   if (expandedThesisId && !pagedTheses.some((t) => t.id === expandedThesisId)) {
     setExpandedThesisId(null)
   }
 
-  if (loading) return (
-    <Card className="mt-4 border-[#0f2b46]/10">
-      <CardContent className="flex h-48 flex-col items-center justify-center gap-3 text-center">
-        <Loader2 className="h-8 w-8 animate-spin text-[#c9a227]" />
-        <p className="text-sm font-black text-[#0f2b46]">جاري تحميل أبحاث التخرج والمناقشات...</p>
-        <p className="text-xs font-bold text-slate-400">يتم الآن جلب الملخصات فقط بدون تحميل تسجيلات الفيديو الثقيلة.</p>
-      </CardContent>
-    </Card>
-  )
+
 
   const ST: Record<string, { label: string; cls: string }> = {
     PLAN_SUBMITTED: { label: 'خطة البحث قيد المراجعة', cls: 'bg-amber-100 text-amber-700' },
@@ -333,15 +348,15 @@ export function AdminThesisTab() {
           </Button>
         </div>
         {!loadError && (
-          <div className="grid gap-2 sm:grid-cols-4" aria-label="ملخص الأبحاث المحملة">
+          <div className="grid gap-2 sm:grid-cols-4" aria-label="ملخص جميع أبحاث التخرج">
             {[
-              ['الأبحاث المحمّلة', theses.length],
-              ['النشطة ضمن المحمّل', loadedActiveCount],
-              ['المناقشات المجدولة', loadedScheduledCount],
-              ['النتائج المعتمدة', loadedApprovedResultsCount],
+              ['جميع الأبحاث', pagination.total],
+              ['الأبحاث النشطة', pagination.active],
+              ['المناقشات المجدولة', pagination.scheduled],
+              ['النتائج المعتمدة', pagination.approved],
             ].map(([label, value]) => (
               <div key={String(label)} className="rounded-xl border border-slate-100 bg-slate-50 px-3 py-2">
-                <p className="text-[10px] font-black text-slate-400">ضمن الأبحاث المحمّلة</p>
+                <p className="text-[10px] font-black text-slate-400">إجمالي الأكاديمية</p>
                 <p className="mt-1 text-lg font-black text-[#0f2b46]">{value}</p>
                 <p className="text-[11px] font-bold text-slate-500">{label}</p>
               </div>
@@ -361,6 +376,8 @@ export function AdminThesisTab() {
           { value: 'PLAN_SUBMITTED', label: 'خطة قيد المراجعة' },
           { value: 'PLAN_NEEDS_REVISION', label: 'خطة تحتاج تعديل' },
           { value: 'PLAN_APPROVED', label: 'خطة معتمدة' },
+          { value: 'FINAL_NEEDS_REVISION', label: 'بحث نهائي يحتاج تعديلًا' },
+          { value: 'NEEDS_REVISION', label: 'بحث قديم يحتاج تعديلًا' },
           { value: 'SUBMITTED', label: 'بحث نهائي مسلم' },
           { value: 'SCHEDULED', label: 'مجدول' },
           { value: 'RESULT_APPROVED', label: 'نتيجة معتمدة' },
@@ -368,15 +385,17 @@ export function AdminThesisTab() {
         ]}
         pageSize={thesisPageSize}
         onPageSizeChange={(v) => { setThesisPageSize(v); setThesisPage(1) }}
-        total={theses.length}
-        filtered={filteredTheses.length}
+        total={pagination.total}
+        filtered={pagination.filtered}
         label="بحث"
       />
       <p className="rounded-xl border border-[#0f2b46]/10 bg-white px-3 py-2 text-xs font-bold text-slate-500">
-        ضمن الأبحاث المحمّلة: {theses.length} إجماليًا · {filteredTheses.length} مطابقة للبحث/الفلتر · {pagedTheses.length} ظاهرة في الصفحة الحالية.
+        جميع الأبحاث: {pagination.total} إجماليًا · {pagination.filtered} مطابقة للبحث/الفلتر · {pendingList ? '…' : pagedTheses.length} ظاهرة في الصفحة الحالية.
       </p>
 
-      {loadError ? (
+      {pendingList ? (
+        <Card className="border-[#0f2b46]/10"><CardContent className="flex items-center justify-center gap-2 p-10 text-sm font-bold text-slate-500"><Loader2 className="h-5 w-5 animate-spin" /> جاري تحميل أبحاث التخرج...</CardContent></Card>
+      ) : loadError ? (
         <Card className="border-red-100 bg-red-50">
           <CardContent className="p-6 text-center">
             <XCircle className="mx-auto mb-2 h-8 w-8 text-red-500" />
@@ -387,9 +406,9 @@ export function AdminThesisTab() {
             </Button>
           </CardContent>
         </Card>
-      ) : theses.length === 0 ? (
+      ) : pagination.total === 0 ? (
         <Card className="border-[#0f2b46]/10"><CardContent className="p-10 text-center text-sm text-slate-400">لا توجد أبحاث تخرج مسلَّمة بعد</CardContent></Card>
-      ) : filteredTheses.length === 0 ? (
+      ) : pagination.filtered === 0 ? (
         <Card className="border-[#0f2b46]/10"><CardContent className="p-10 text-center text-sm text-slate-400">لا توجد أبحاث مطابقة للبحث أو الفلتر الحالي.</CardContent></Card>
       ) : (
         <>
@@ -621,7 +640,7 @@ export function AdminThesisTab() {
             </Card>
           )
         })}
-        <AdminPager page={currentThesisPage} pageSize={thesisPageSize} total={filteredTheses.length} onPageChange={setThesisPage} label="بحث" />
+        <AdminPager page={currentThesisPage} pageSize={thesisPageSize} total={pagination.filtered} onPageChange={setThesisPage} label="بحث" />
         </>
       )}
 

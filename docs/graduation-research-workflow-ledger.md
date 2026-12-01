@@ -10,7 +10,7 @@ Baseline 5cb69fe: six CI workflows passed; seven PostgreSQL research tests passe
 - [x] Automatic eligibility notice reconciliation from academic gate, independent of student actions, using old outbox keys (new implementation, CI pending).
 - [ ] Verify all AI/supervisor context and legacy/multi-program paths; preserve historical records.
 - [ ] Final submission deadline enforced server-side, student countdown, extension request, reasoned authorized decision; review deadline origin and existing program extension rules before enforcement.
-- [ ] Server-side search/filter/pagination for all admin research records (current limit 60).
+- [x] Server-side search/filter/pagination for all admin research records, including Arabic normalization, stable ordering, real total counts, and bounded pages; isolated PostgreSQL regression added (CI pending).
 - [ ] Explicit end-to-end student stage timeline with reasons/next action.
 
 ## 2 — Titles and plans

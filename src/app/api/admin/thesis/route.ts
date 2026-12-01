@@ -1,5 +1,6 @@
 import { defenseModes, externalDefense, validCommitteeScore } from '@/lib/thesis-meeting'
 import { NextRequest, NextResponse } from 'next/server'
+import { Prisma } from '@prisma/client'
 import { thesisHistoryLinks, thesisHistorySelect } from '@/lib/thesis-file-history'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
@@ -12,13 +13,47 @@ import { getStorageDownloadPathForKey } from '@/lib/storage'
 export const dynamic = 'force-dynamic'
 
 // GET /api/admin/thesis — كل أبحاث التخرج (لجدولة المناقشات واللجان)
-export async function GET() {
+export async function GET(req?: NextRequest) {
   try {
     await requireAdmin()
-    const rows = await db.thesisSubmission.findMany({
-      orderBy: { createdAt: 'desc' },
-      take: 60,
-      select: {
+    const params = req?.nextUrl.searchParams ?? new URLSearchParams()
+    const requestedPage = Number(params.get('page') ?? 1)
+    const pageSize = Number(params.get('pageSize') ?? 60)
+    const status = params.get('status') ?? 'ALL'
+    const statuses = ['ALL', 'ACTIVE', 'PLAN_SUBMITTED', 'PLAN_NEEDS_REVISION', 'PLAN_APPROVED', 'FINAL_NEEDS_REVISION', 'NEEDS_REVISION', 'SUBMITTED', 'SCHEDULED', 'RESULT_APPROVED']
+    if (!Number.isSafeInteger(requestedPage) || requestedPage < 1 || !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100 || !statuses.includes(status)) {
+      return NextResponse.json({ error: 'معايير عرض الأبحاث غير صالحة' }, { status: 400 })
+    }
+    // Match the previous Arabic UI normalization; use literal substring search.
+    const search = (params.get('q') || '').slice(0, 200).toLowerCase()
+      .replace(/[\u064B-\u065F\u0670]/g, '').replace(/[إأآا]/g, 'ا')
+      .replace(/ى/g, 'ي').replace(/ة/g, 'ه').trim()
+    const diacritics = '[\u064B-\u065F\u0670]'
+    const statusFilter = status === 'ALL' ? Prisma.sql`TRUE`
+      : status === 'ACTIVE' ? Prisma.sql`t.status <> 'RESULT_APPROVED'` : Prisma.sql`t.status = ${status}`
+    const searchFilter = !search ? Prisma.sql`TRUE` : Prisma.sql`EXISTS (
+      SELECT 1 FROM unnest(ARRAY[t.title, t.abstract, t.status, u.name, u.email, a.program, a.reference]) AS candidate(value)
+      WHERE strpos(translate(regexp_replace(lower(coalesce(candidate.value, '')), ${diacritics}, '', 'g'), 'إأآاىة', 'اااايه'), ${search}) > 0
+    )`
+    const from = Prisma.sql`FROM "ThesisSubmission" t
+      LEFT JOIN "User" u ON u.id = t."userId"
+      LEFT JOIN "AdmissionApplication" a ON a.id = t."admissionId"
+      WHERE (${statusFilter}) AND (${searchFilter})`
+    // Count and read from a single database snapshot; fetch only the page.
+    const { rows, pagination } = await db.$transaction(async tx => {
+      const grouped = await tx.thesisSubmission.groupBy({ by: ['status'], _count: { _all: true } })
+      const total = grouped.reduce((sum, item) => sum + item._count._all, 0)
+      const approved = grouped.find(item => item.status === 'RESULT_APPROVED')?._count._all ?? 0
+      const scheduled = grouped.find(item => item.status === 'SCHEDULED')?._count._all ?? 0
+      const [count] = await tx.$queryRaw<{ count: number }[]>`SELECT count(*)::int AS count ${from}`
+      const filtered = count?.count ?? 0
+      const page = Math.min(requestedPage, Math.max(1, Math.ceil(filtered / pageSize)))
+      const ids = await tx.$queryRaw<{ id: string }[]>`SELECT t.id ${from}
+        ORDER BY t."createdAt" DESC, t.id DESC OFFSET ${(page - 1) * pageSize} LIMIT ${pageSize}`
+      const rows = await tx.thesisSubmission.findMany({
+        where: { id: { in: ids.map(row => row.id) } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: {
         id: true,
         title: true,
         abstract: true,
@@ -52,8 +87,10 @@ export async function GET() {
         updatedAt: true,
         user: { select: { id: true, name: true, email: true, country: true } },
         admission: { select: { id: true, reference: true, program: true, status: true, approvedAt: true, thesisDeadline: true } },
-      },
-    })
+        },
+      })
+      return { rows, pagination: { total, filtered, page, pageSize, active: total - approved, scheduled, approved } }
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
     const theses = rows.map((t) => {
       const { fileStorageKey, recordingStorageKey, fileUrl: _legacyFileUrl, recordingUrl: _legacyRecordingUrl, ...safe } = t
       return {
@@ -68,7 +105,7 @@ export async function GET() {
         // مهم: لا نعيد recordingData هنا لأنه فيديو Base64 ثقيل جداً ويؤخر فتح تبويب الإدارة.
       }
     })
-    return NextResponse.json({ theses })
+    return NextResponse.json({ theses, pagination })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') {
       return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 403 })
