@@ -3507,6 +3507,9 @@ model DefenseSession {
   incidents DefenseIncident[]
   scheduleDecisions DefenseScheduleDecision[]
   archiveEntries DefenseSessionArchive[]
+  evaluationPolicy String?
+  memberEvaluations DefenseMemberEvaluation[]
+  evaluationApproval DefenseEvaluationApproval?
   feeTransactionId String? // immutable reference, never inferred for historical attempts
   agentMemberSnapshot String?
   closedAt DateTime?
@@ -3604,6 +3607,8 @@ model DefenseScheduleDecision {
   actorName String
   previousState String
   newSessionId String?
+  incidentId String? @unique
+  incidentDisposition String?
   createdAt DateTime @default(now())
 
   @@unique([sessionId, requestId])
@@ -3634,4 +3639,43 @@ model DefenseSessionArchive {
 
   @@unique([sessionId, requestId])
   @@index([sessionId, createdAt])
+}
+
+
+// Immutable individual human assessments. Historic marks are not reconstructed.
+model DefenseMemberEvaluation {
+  id String @id @default(cuid())
+  sessionId String
+  session DefenseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  userId String
+  nameSnapshot String
+  requestId String
+  payloadHash String
+  rubricVersion String
+  criteria Json
+  score Int
+  note String
+  committeeRevision Int
+  lifecycleRevision Int
+  createdAt DateTime @default(now())
+
+  @@unique([sessionId, userId])
+  @@unique([sessionId, requestId])
+}
+
+model DefenseEvaluationApproval {
+  id String @id @default(cuid())
+  sessionId String @unique
+  session DefenseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  requestId String
+  payloadHash String
+  rubricVersion String
+  evaluationIds Json
+  score Int
+  reason String
+  actorId String
+  actorName String
+  committeeRevision Int
+  lifecycleRevision Int
+  createdAt DateTime @default(now())
 }

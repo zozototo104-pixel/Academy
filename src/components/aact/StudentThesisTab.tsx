@@ -195,6 +195,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
   const load = useCallback(() => {
     api<ThesisPayload>('/api/thesis' + (admissionId ? '?admissionId=' + encodeURIComponent(admissionId) : ''))
       .then((d) => {
+        if (['CANCELLED','POSTPONED'].includes(d.thesis?.defenseSessions?.[0]?.state || '') || (d.thesis?.defenseMode && d.thesis.defenseMode !== 'ACADEMY')) setRoomOpen(false)
         setData(d)
         setLoadError('')
       })
@@ -308,7 +309,6 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
   const committee = committeeNames(thesis?.committee)
   const showDefense = !!thesis && (!!thesis.defenseDate || thesis.status === 'SCHEDULED' || thesis.status === 'RESULT_APPROVED')
   const inactiveDefense = ['CANCELLED','POSTPONED'].includes(thesis?.defenseSessions?.[0]?.state || '')
-  useEffect(() => { if (inactiveDefense || (thesis?.defenseMode && thesis.defenseMode !== 'ACADEMY')) setRoomOpen(false) }, [inactiveDefense, thesis?.defenseMode])
   const extraction = thesis?.extractionStatus || null
   const processing = !!extraction && ['UPLOADED', 'EXTRACTING', 'ANALYZING'].includes(extraction)
   const journey = deriveThesisJourney({ admissionStatus: admission?.status, enrollmentStatus: data?.admissions?.find(item => item.id === admission?.id)?.enrollmentStatus, gate, titleRequest: latestTitleRequest, thesis, titleScopeClear: data?.titleScopeClear, deadlineExpired: deadline?.expired })
@@ -653,7 +653,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
       )}
 
       {/* نافذة قاعة المناقشة */}
-      <Dialog open={roomOpen} onOpenChange={setRoomOpen}>
+      <Dialog open={roomOpen && !inactiveDefense && (!thesis?.defenseMode || thesis.defenseMode === 'ACADEMY')} onOpenChange={setRoomOpen}>
         <DialogContent className="max-h-[95vh] max-w-4xl overflow-y-auto" dir="rtl">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 font-black text-[#0f2b46]">

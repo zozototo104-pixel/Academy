@@ -240,7 +240,32 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   actor = supervisor
   expect((await lifecycle({ action: 'END', lifecycleRevision: 1, minutes: 'أتمت اللجنة البشرية المناقشة دون ذكاء اصطناعي.' })).status).toBe(200)
   expect(await db.defenseAttendanceEvent.count({ where: { sessionId: session.id } })).toBe(2)
+  const { POST: evaluate, GET: readEvaluation } = await import('@/app/api/defense/evaluations/route')
+  const assessment = { sessionId:session.id, action:'SUBMIT', requestId:prefix+'-rubric', committeeRevision:2, lifecycleRevision:2,
+    note:'تقييم بشري مستقل لجميع المعايير', confirmed:true, criteria:{ methodology:9.2,results:9.2,contribution:9.2,literature:9.2,presentation:9.2 } }
+  const approval = { ...assessment, action:'APPROVE', requestId:prefix+'-aggregate', expectedScore:92 }
+  const read = () => readEvaluation(new NextRequest('https://academy.test/api/defense/evaluations?sessionId='+session.id))
+  actor = student
+  expect((await read()).status).toBe(404)
+  expect((await evaluate(request(assessment))).status).toBe(404)
+  actor = outsider
+  expect((await evaluate(request(assessment))).status).toBe(404)
   actor = admin
+  expect((await decide(request({ ...result, sessionId: session.id }))).status).toBe(409)
+  expect((await evaluate(request(approval))).status).toBe(409)
+  actor = supervisor
+  expect((await evaluate(request({ ...assessment,criteria:{ methodology:10 } }))).status).toBe(400)
+  expect((await evaluate(request({ ...assessment,lifecycleRevision:1 }))).status).toBe(409)
+  expect((await evaluate(request(approval))).status).toBe(403)
+  expect((await evaluate(request(assessment))).status).toBe(200)
+  expect((await (await evaluate(request(assessment))).json()).duplicate).toBe(true)
+  expect((await evaluate(request({ ...assessment,note:'تغيير تقييم محفوظ ممنوع' }))).status).toBe(409)
+  expect((await (await read()).json()).own.score).toBe(92)
+  actor = admin
+  expect((await evaluate(request({ ...approval,expectedScore:91 }))).status).toBe(409)
+  expect((await evaluate(request(approval))).status).toBe(200)
+  expect((await (await evaluate(request(approval))).json()).duplicate).toBe(true)
+  expect((await decide(request({ ...result,sessionId:session.id,resultScore:100 }))).status).toBe(409)
   expect((await decide(request(result))).status).toBe(409)
   expect((await decide(request({ ...result, sessionId: session.id }))).status).toBe(200)
   expect((await decide(request(result))).status).toBe(409)
@@ -1709,11 +1734,20 @@ pgTest('scheduling pays only the explicitly selected approved agency and rolls b
       committeeRevision: configured.committeeRevision, reason: 'سبب إداري سري لا يرسل للطالب', confirmed: true }
     expect((await changeSchedule(request(postpone))).status).toBe(403)
     actor = admin
+    const { POST: incidentReport } = await import('@/app/api/defense/attendance/route')
+    const observed = await incidentReport(request({ sessionId:first.id,requestId:prefix+'-technical',kind:'TECHNICAL_INTERRUPTION',
+      studentPresence:'PRESENT',memberIds:[supervisor.id],reason:'انقطاع تقني موثق أثناء الاتصال',confirmedObservation:true,
+      committeeRevision:configured.committeeRevision,lifecycleRevision:0 }))
+    expect(observed.status).toBe(200)
+    const incidentId = (await observed.json()).id
+    expect((await changeSchedule(request({ ...postpone,incidentId,incidentDisposition:'UNEXCUSED_ABSENCE' }))).status).toBe(409)
+    Object.assign(postpone,{ incidentId,incidentDisposition:'TECHNICAL_INTERRUPTION' })
     expect((await changeSchedule(request({ ...postpone, lifecycleRevision: 99 }))).status).toBe(409)
     expect((await changeSchedule(request(postpone))).status).toBe(200)
     expect((await (await changeSchedule(request(postpone))).json()).duplicate).toBe(true)
     expect((await changeSchedule(request({ ...postpone, reason: 'سبب جديد مختلف عن القرار' }))).status).toBe(409)
     expect((await db.defenseSession.findUniqueOrThrow({ where: { id: first.id } })).state).toBe('POSTPONED')
+    expect(await db.defenseScheduleDecision.findUniqueOrThrow({ where:{ incidentId } })).toMatchObject({ incidentDisposition:'TECHNICAL_INTERRUPTION',action:'POSTPONE' })
     expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).defenseDate).toBeNull()
     expect((await db.defenseGuestInvite.findUniqueOrThrow({ where: { id: guest.invite.id } })).revokedAt).not.toBeNull()
     expect((await db.defenseConnectionSpan.findFirstOrThrow({ where: { sessionId: first.id } })).closeReason).toBe('POSTPONED')
@@ -1722,7 +1756,7 @@ pgTest('scheduling pays only the explicitly selected approved agency and rolls b
     const notices = await db.notificationOutbox.findMany({ where: { idempotencyKey: { startsWith: 'defense-schedule:' + first.id + ':' } } })
     expect(notices).toHaveLength(2)
     expect(JSON.stringify(notices)).not.toContain(postpone.reason)
-    const reschedule = { ...postpone, requestId: prefix + '-reschedule', action: 'RESCHEDULE', lifecycleRevision: 1,
+    const reschedule = { ...postpone, incidentId:undefined, incidentDisposition:undefined, requestId: prefix + '-reschedule', action: 'RESCHEDULE', lifecycleRevision: 1,
       scheduledAt: new Date(Date.now() + 86400000).toISOString(), mode: 'ZOOM', meetingUrl: 'https://zoom.us/j/123' }
     expect((await changeSchedule(request({ ...reschedule, meetingUrl: 'http://invalid.test' }))).status).toBe(400)
     const reopened = await changeSchedule(request(reschedule))
@@ -1735,7 +1769,7 @@ pgTest('scheduling pays only the explicitly selected approved agency and rolls b
     expect(await db.revenueShareTransaction.count({ where: { defenseThesisId: id } })).toBe(1)
     expect((await db.revenueShareTransaction.findUniqueOrThrow({ where: { id: fee.id } })).amount).toBe(77)
     expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).resultScore).toBeNull()
-    const cancel = { ...postpone, sessionId: newSessionId, requestId: prefix + '-cancel', action: 'CANCEL', committeeRevision: 0 }
+    const cancel = { ...postpone, incidentId:undefined, incidentDisposition:undefined, sessionId: newSessionId, requestId: prefix + '-cancel', action: 'CANCEL', committeeRevision: 0 }
     expect((await changeSchedule(request({ ...cancel, lifecycleRevision: 0 }))).status).toBe(200)
     expect((await db.defenseSession.findUniqueOrThrow({ where: { id: newSessionId } })).state).toBe('CANCELLED')
     expect(await db.defenseScheduleDecision.count({ where: { session: { thesisId: id } } })).toBe(3)

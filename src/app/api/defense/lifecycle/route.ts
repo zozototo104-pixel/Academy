@@ -4,6 +4,7 @@ import { requireUser } from '@/lib/auth'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { currentDefenseSession, defenseStartWindow } from '@/lib/defense-sessions'
 import { closeDefenseConnections } from '@/lib/defense-connection-evidence'
+import { MEMBER_RUBRIC_VERSION } from '@/lib/defense-member-rubric'
 import { cleanResearchText as clean, lockedResearch, ResearchError } from '@/lib/thesis-supervision'
 
 export const dynamic = 'force-dynamic'
@@ -46,6 +47,14 @@ export async function POST(req: NextRequest) {
       const activeMembers = new Set(session.members.filter(m => m.user.status === 'ACTIVE' && ['ADMIN','SUPERVISOR'].includes(m.user.role)).map(m => m.userId))
       if (!memberIds.includes(session.chairUserId) || memberIds.length < session.quorum || memberIds.some(id => !activeMembers.has(id))) {
         throw new ResearchError('حضور رئيس اللجنة والنصاب من الحسابات المعيّنة النشطة مطلوب', 409)
+      }
+      if (phase === 'END' && session.evaluationPolicy === MEMBER_RUBRIC_VERSION) {
+        const opening = await tx.defenseAttendanceEvent.findUnique({ where: { sessionId_phase: { sessionId, phase: 'START' } } })
+        const openingIds = Array.isArray(opening?.memberUserIds) ? opening.memberUserIds : []
+        if (!opening?.studentPresent || opening.committeeRevision !== committeeRevision ||
+            memberIds.filter(id => openingIds.includes(id)).length < session.quorum || !openingIds.includes(session.chairUserId)) {
+          throw new ResearchError('لا يتحقق نصاب الأعضاء الموثقين في البدء والإنهاء؛ وثق الواقعة أو أجّل الجلسة',409)
+        }
       }
       const now = new Date()
       const event = await tx.defenseAttendanceEvent.create({ data: { sessionId, phase, committeeRevision,

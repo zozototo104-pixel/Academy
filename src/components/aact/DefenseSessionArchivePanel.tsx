@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '@/lib/store'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -37,6 +37,28 @@ function ArchiveWorkspace({ sessionId, onChanged }: { sessionId: string; onChang
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const speech = useRef<SpeechSynthesisUtterance | null>(null)
+  const [speakingId, setSpeakingId] = useState('')
+  useEffect(() => () => { if (speech.current && typeof window !== 'undefined' && 'speechSynthesis' in window) { window.speechSynthesis.cancel(); speech.current = null } }, [])
+  function stopSpeech() {
+    if (speech.current && 'speechSynthesis' in window) window.speechSynthesis.cancel()
+    speech.current = null; setSpeakingId('')
+  }
+  function readQuestion(entry: Entry) {
+    if (entry.kind !== 'AI_QUESTION' || !entry.text || !data?.canAsk) return
+    stopSpeech()
+    if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') { setError('القراءة الصوتية غير متاحة على جهازك. يمكنك قراءة السؤال بنفسك.'); return }
+    const utterance = new SpeechSynthesisUtterance(entry.text)
+    utterance.lang = 'ar'; utterance.rate = 0.95
+    // Prefer an on-device Arabic voice. Do not send the question to a cloud TTS service.
+    const voice = window.speechSynthesis.getVoices().find(v => v.localService && /^ar(?:-|$)/i.test(v.lang))
+    if (!voice) { setError('لا يوجد صوت عربي محلي على هذا الجهاز. اقرأ السؤال بنفسك؛ لا يتأثر التقييم.'); return }
+    utterance.voice = voice
+    speech.current = utterance; setSpeakingId(entry.id); setError('')
+    utterance.onend = () => { if (speech.current === utterance) { speech.current = null; setSpeakingId('') } }
+    utterance.onerror = () => { if (speech.current === utterance) { speech.current = null; setSpeakingId(''); setError('تعذرت القراءة الصوتية؛ استمر بالمناقشة البشرية.') } }
+    try { window.speechSynthesis.speak(utterance) } catch { stopSpeech(); setError('تعذرت القراءة الصوتية؛ استمر بالمناقشة البشرية.') }
+  }
   useEffect(() => {
     if (!open) return
     let cancelled = false
@@ -52,7 +74,7 @@ function ArchiveWorkspace({ sessionId, onChanged }: { sessionId: string; onChang
   ] : []
   const selected = actions.includes(action) ? action : actions[0] || ''
   function edit() { setConfirmed(false); setRequestId(''); setError(''); setNotice('') }
-  function refresh() { setData(null); setReload(v => v + 1) }
+  function refresh() { stopSpeech(); setData(null); setReload(v => v + 1) }
   const ready = !!data && confirmed && (selected === 'MINUTES' ? minutes.trim().length >= 10 :
     selected === 'RECORDING' ? !!file && file.size > 0 && file.size <= data.maxRecordingBytes :
     selected === 'AI_QUESTION' ? !!focus :
@@ -61,7 +83,7 @@ function ArchiveWorkspace({ sessionId, onChanged }: { sessionId: string; onChang
   async function save() {
     if (!data || !ready || busy) return
     const key = requestId || crypto.randomUUID()
-    setRequestId(key); setBusy(true); setError(''); setNotice('')
+    stopSpeech(); setRequestId(key); setBusy(true); setError(''); setNotice('')
     const input = { sessionId, requestId: key, committeeRevision: data.committeeRevision, lifecycleRevision: data.lifecycleRevision, confirmed: true }
     try {
       if (selected === 'RECORDING') {
@@ -84,7 +106,7 @@ function ArchiveWorkspace({ sessionId, onChanged }: { sessionId: string; onChang
     finally { setBusy(false) }
   }
   return <section className="space-y-2 rounded border p-2 text-xs" dir="rtl">
-    <Button type="button" size="sm" variant="outline" aria-expanded={open} disabled={busy} onClick={() => { setOpen(!open); setData(null) }}>أرشيف المحاولة وتغيير طريقة المناقشة والذكاء الاختياري</Button>
+    <Button type="button" size="sm" variant="outline" aria-expanded={open} disabled={busy} onClick={() => { stopSpeech(); setOpen(!open); setData(null) }}>أرشيف المحاولة وتغيير طريقة المناقشة والذكاء الاختياري</Button>
     {open && <>
       <p>هذا الأرشيف خاص بالإدارة ورئيس اللجنة المعيّن. لا يعرض للطالب الاقتراحات السرية أو أسباب القرارات.</p>
       <Button type="button" size="sm" variant="outline" disabled={busy} onClick={refresh}>تحديث الأرشيف والحالة</Button>
@@ -95,11 +117,12 @@ function ArchiveWorkspace({ sessionId, onChanged }: { sessionId: string; onChang
         {data.entries.map(entry => <div key={entry.id} className="rounded bg-slate-50 p-2">
           <p className="font-bold">{labels[entry.kind] || entry.kind} — {entry.createdByName} · {new Date(entry.createdAt).toLocaleString('ar-EG')}</p>
           {entry.text && <p className="whitespace-pre-wrap break-words">{entry.text}</p>}
+          {entry.kind === 'AI_QUESTION' && data.canAsk && <Button type="button" size="sm" variant="outline" onClick={() => speakingId === entry.id ? stopSpeech() : readQuestion(entry)}>{speakingId === entry.id ? 'إيقاف قراءة السؤال' : 'قراءة السؤال صوتياً على جهازي'}</Button>}
           {entry.kind === 'RECORDING' && <a className="underline" href={'/api/defense/archive?' + new URLSearchParams({ sessionId, entryId: entry.id })}>تنزيل التسجيل ({Math.round((entry.size || 0)/1024)} كيلوبايت)</a>}
         </div>)}
         {data.total > data.pageSize && <div className="flex gap-2">
-          <Button type="button" size="sm" disabled={busy || data.page <= 1} onClick={() => { setData(null); setPage(data.page - 1) }}>السابق</Button>
-          <Button type="button" size="sm" disabled={busy || data.page * data.pageSize >= data.total} onClick={() => { setData(null); setPage(data.page + 1) }}>التالي</Button>
+          <Button type="button" size="sm" disabled={busy || data.page <= 1} onClick={() => { stopSpeech(); setData(null); setPage(data.page - 1) }}>السابق</Button>
+          <Button type="button" size="sm" disabled={busy || data.page * data.pageSize >= data.total} onClick={() => { stopSpeech(); setData(null); setPage(data.page + 1) }}>التالي</Button>
         </div>}
         {!!actions.length && <div className="space-y-2 rounded border p-2">
           <select aria-label="إجراء أرشيف المحاولة" value={selected} disabled={busy} className="w-full rounded border p-2" onChange={e => { edit(); setAction(e.target.value) }}>
@@ -120,7 +143,7 @@ function ArchiveWorkspace({ sessionId, onChanged }: { sessionId: string; onChang
             <Textarea aria-label="سبب تغيير طريقة المناقشة" value={reason} maxLength={2000} disabled={busy} onChange={e => { edit(); setReason(e.target.value) }} />
           </>}
           {selected === 'AI_QUESTION' && <>
-            <p>اقتراح نصي اختياري لرئيس اللجنة من سياق البحث فقط. لا يتصل بالصوت ولا يعتمد درجات. عند تعذر الذكاء تستمر المناقشة البشرية.</p>
+            <p>اقتراح نصي اختياري من سياق البحث فقط، ويمكن لرئيس اللجنة تشغيل قراءة محلية للسؤال يدوياً. لا يستمع إلى الطالب ولا يعتمد درجات. عند تعذر الذكاء أو الصوت تستمر المناقشة البشرية.</p>
             <select aria-label="محور السؤال الذكي" value={focus} disabled={busy} className="w-full rounded border p-2" onChange={e => { edit(); setFocus(e.target.value) }}>
               {Object.entries(focuses).map(([value,label]) => <option key={value} value={value}>{label}</option>)}
             </select>

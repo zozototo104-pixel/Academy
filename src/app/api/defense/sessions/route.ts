@@ -78,9 +78,9 @@ export async function GET(req: NextRequest) {
       }
       // A supervisor has a separate committee queue; this is not a general student assignment.
       if (actor.role !== 'SUPERVISOR') throw new ResearchError('حدد البحث أو الجلسة', 400)
-      const rows = await tx.defenseSession.findMany({ where: { state: { in: ['SCHEDULED','IN_PROGRESS'] }, configuredAt: { not: null }, members: { some: { userId: actor.id } }, thesis: { status: 'SCHEDULED' } },
+      const rows = await tx.defenseSession.findMany({ where: { state: { in: ['SCHEDULED','IN_PROGRESS','COMPLETED'] }, configuredAt: { not: null }, members: { some: { userId: actor.id } }, thesis: { status: 'SCHEDULED' } },
         select: sessionSelect, orderBy: [{ scheduledAt: 'asc' }, { id: 'asc' }] })
-      const valid = rows.filter(current)
+      const valid = rows.filter(session => current(session) || (session.state === 'COMPLETED' && session.thesis.defenseSessions[0]?.id === session.id && session.admissionId === session.thesis.admissionId && session.fileVersion === session.thesis.fileVersion && session.planVersion === session.thesis.planVersion && session.thesis.admission?.userId === session.thesis.userId))
       const actualPage = Math.min(page, Math.max(1, Math.ceil(valid.length / 20)))
       return { sessions: valid.slice((actualPage - 1) * 20, actualPage * 20).map(session => publicSession(session, actor)), count: valid.length, page: actualPage, pageSize: 20 }
     }, { isolationLevel: 'RepeatableRead' })

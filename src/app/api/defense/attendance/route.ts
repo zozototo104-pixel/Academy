@@ -53,13 +53,14 @@ export async function GET(req: NextRequest) {
             committeeRevision: true, joinedAt: true, lastSeenAt: true, endedAt: true, closeReason: true } }),
         tx.defenseIncident.findMany({ where: { sessionId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           skip: (incidentPage - 1) * pageSize, take: pageSize, select: { id: true, kind: true, studentPresence: true,
-            memberUserIds: true, reason: true, recordedByName: true, createdAt: true } }),
+            memberUserIds: true, reason: true, recordedByName: true, createdAt: true, committeeRevision: true, lifecycleRevision: true } }),
       ])
+      const decisions = await tx.defenseScheduleDecision.findMany({ where: { sessionId, incidentId: { in: incidents.map(item => item.id) } }, select: { incidentId: true, action: true, incidentDisposition: true } })
       const open = latest?.id === session.id && ['SCHEDULED','IN_PROGRESS'].includes(session.state)
       const now = Date.now()
       return { sessionId, mode: session.mode, state: session.state, spanCount, spanPage, incidentCount, incidentPage, pageSize,
         spans: spans.map(span => ({ ...span, recentHeartbeat: open && !span.endedAt &&
-          now - span.lastSeenAt.getTime() <= DEFENSE_HEARTBEAT_WINDOW_MS })), incidents }
+          now - span.lastSeenAt.getTime() <= DEFENSE_HEARTBEAT_WINDOW_MS })), incidents: incidents.map(item => ({ ...item, decision: decisions.find(d => d.incidentId === item.id) || null })) }
     }, { isolationLevel: 'RepeatableRead' })
     return reply(data)
   } catch (error) { return fail(error) }

@@ -8,6 +8,7 @@ import { currentDefenseSession, createScheduledDefenseSession, defenseReportGene
 import { defenseModes, externalDefense } from '@/lib/thesis-meeting'
 import { closeDefenseConnections } from '@/lib/defense-connection-evidence'
 import { enqueueOutbox } from '@/lib/outbox'
+import { validIncidentDisposition } from '@/lib/defense-incident-disposition'
 
 export const dynamic = 'force-dynamic'
 const headers = { 'Cache-Control': 'private, no-store' }
@@ -21,6 +22,10 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => null)
     const sessionId = clean(body?.sessionId), requestId = clean(body?.requestId), reason = clean(body?.reason), action = clean(body?.action)
     const revision = body?.lifecycleRevision, committeeRevision = body?.committeeRevision
+    const incidentId = clean(body?.incidentId), incidentDisposition = clean(body?.incidentDisposition)
+    if (Boolean(incidentId) !== Boolean(incidentDisposition) || incidentId.length > 120 || (incidentId && !['POSTPONE','CANCEL'].includes(action))) {
+      throw new ResearchError('اربط الواقعة بتصنيفها وقرار التأجيل أو الإلغاء فقط', 400)
+    }
     if (!sessionId || sessionId.length > 120 || !/^[a-zA-Z0-9_-]{16,100}$/.test(requestId) || !Object.hasOwn(labels, action) ||
         !Number.isSafeInteger(revision) || revision < 0 || !Number.isSafeInteger(committeeRevision) || committeeRevision < 0 ||
         reason.length < 10 || reason.length > 2000 || body?.confirmed !== true) {
@@ -49,7 +54,7 @@ export async function POST(req: NextRequest) {
       if (mode === 'ONSITE') meetingUrl = null
       else location = null
     }
-    const payloadHash = createHash('sha256').update(JSON.stringify([action, reason, revision, committeeRevision, date?.toISOString() ?? null, mode, meetingUrl, location])).digest('hex')
+    const payloadHash = createHash('sha256').update(JSON.stringify([action, reason, revision, committeeRevision, date?.toISOString() ?? null, mode, meetingUrl, location, ...(incidentId ? [incidentId, incidentDisposition] : [])])).digest('hex')
     const result = await db.$transaction(async tx => {
       const anchor = await tx.defenseSession.findUnique({ where: { id: sessionId }, select: { thesisId: true } })
       if (!anchor) throw new ResearchError('المحاولة غير موجودة', 404)
@@ -83,6 +88,15 @@ export async function POST(req: NextRequest) {
           throw new ResearchError('تحتاج النسخة الحالية لاعتماد الجاهزية', 409)
         }
       }
+      if (incidentId) {
+        const incident = await tx.defenseIncident.findFirst({ where: { id: incidentId, sessionId,
+          committeeRevision, lifecycleRevision: revision } })
+        if (!incident || !validIncidentDisposition(incident, incidentDisposition) ||
+            (incident.kind === 'STUDENT_NOT_PRESENT' && session.state !== 'SCHEDULED') ||
+            await tx.defenseScheduleDecision.findUnique({ where: { incidentId }, select: { id: true } })) {
+          throw new ResearchError('الواقعة لا تطابق المحاولة الحالية أو التصنيف أو سبق البت فيها', 409)
+        }
+      }
       if (session.feeTransactionId) {
         const fee = await tx.revenueShareTransaction.findUnique({ where: { id: session.feeTransactionId }, select: { defenseThesisId: true, type: true } })
         if (!fee || fee.defenseThesisId !== thesis.id || fee.type !== 'COMMITTEE_FEE') throw new ResearchError('راجع ارتباط مستحق الوكيل قبل القرار', 409)
@@ -106,9 +120,10 @@ export async function POST(req: NextRequest) {
       const decision = await tx.defenseScheduleDecision.create({ data: {
         sessionId, requestId, action, reason, actorId: actor.id, actorName: actor.name || 'الإدارة',
         previousState: session.state, newSessionId: next?.id ?? null, payloadHash,
+        incidentId: incidentId || null, incidentDisposition: incidentDisposition || null,
       } })
       await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name || 'الإدارة', action: 'DEFENSE_' + action,
-        entity: 'DefenseSession', entityId: session.id, details: JSON.stringify({ decisionId: decision.id, newSessionId: next?.id ?? null, feeTransactionId: session.feeTransactionId }) } })
+        entity: 'DefenseSession', entityId: session.id, details: JSON.stringify({ decisionId: decision.id, newSessionId: next?.id ?? null, feeTransactionId: session.feeTransactionId, incidentId: incidentId || null, incidentDisposition: incidentDisposition || null }) } })
       // Do not disclose the administrative reason or old meeting credentials.
       const recipients = new Set([thesis.userId, ...session.members.map(m => m.userId), ...(thesis.admission.supervisorId ? [thesis.admission.supervisorId] : [])])
       for (const recipientUserId of recipients) {
@@ -143,7 +158,7 @@ export async function GET(req: NextRequest) {
       const page = Math.min(requested, Math.max(1, Math.ceil(total / 10)))
       const attempts = await tx.defenseSession.findMany({ where: { thesisId }, orderBy: { attempt: 'desc' }, skip: (page - 1) * 10, take: 10,
         select: { id: true, attempt: true, state: true, scheduledAt: true, closedAt: true, mode: true,
-          scheduleDecisions: { orderBy: { createdAt: 'asc' }, select: { id: true, action: true, reason: true, actorName: true, createdAt: true } } },
+          scheduleDecisions: { orderBy: { createdAt: 'asc' }, select: { id: true, action: true, reason: true, actorName: true, createdAt: true, incidentId: true, incidentDisposition: true } } },
       })
       return { total, page, attempts: attempts.map(({ scheduleDecisions, ...item }) => ({ ...item, decisions: scheduleDecisions })) }
     }, { isolationLevel: 'RepeatableRead' }))

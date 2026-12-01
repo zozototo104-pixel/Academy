@@ -12,6 +12,7 @@ import { getStorageDownloadPathForKey } from '@/lib/storage'
 import { matchesPlanVersion } from '@/lib/thesis-plan-history'
 import { lockedResearch, decideResearchPlan, ResearchError } from '@/lib/thesis-supervision'
 import { createScheduledDefenseSession, currentDefenseSession } from '@/lib/defense-sessions'
+import { MEMBER_RUBRIC_VERSION, eligibleDefenseEvaluators, aggregateMemberEvaluations } from '@/lib/defense-member-rubric'
 
 export const dynamic = 'force-dynamic'
 
@@ -75,7 +76,7 @@ export async function GET(req?: NextRequest) {
         committee: true,
         agentMember: true,
         defenseMeetingUrl: true, defenseMode: true, defenseLocation: true, defenseAttendance: true,
-        defenseSessions: { orderBy: { attempt: 'desc' }, take: 1, select: { id: true, state: true, fileVersion: true } },
+        defenseSessions: { orderBy: { attempt: 'desc' }, take: 1, select: { id: true, state: true, fileVersion: true, evaluationPolicy: true, evaluationApproval: { select: { score: true } } } },
         writtenScore: true, writtenScoreCommitteeRecorded: true, fileVersion: true, supervisorReadyVersion: true, versions: thesisHistorySelect,
         defenseStatus: true,
         reviewNote: true,
@@ -358,7 +359,7 @@ export async function PATCH(req: NextRequest) {
       const updated = await db.$transaction(async tx => {
         const current = await lockedResearch(tx, id)
         if (current.status !== 'SCHEDULED' || current.fileVersion !== fileVersion || current.admissionId !== thesis.admissionId) throw new ResearchError('تغيّرت نسخة البحث', 409)
-        const session = await tx.defenseSession.findFirst({ where: { thesisId: id }, orderBy: { attempt: 'desc' }, include: { attendanceEvents: true } })
+        const session = await tx.defenseSession.findFirst({ where: { thesisId: id }, orderBy: { attempt: 'desc' }, include: { attendanceEvents: true, members: true, memberEvaluations: true, evaluationApproval: true } })
         let attendance = String(defenseAttendance || '').trim().slice(0, 1000)
         let minutes = current.defenseMinutes || ''
         if (session) {
@@ -368,6 +369,15 @@ export async function PATCH(req: NextRequest) {
               !session.attendanceEvents.some(event => event.phase === 'START' && event.committeeRevision === session.committeeRevision) ||
               !session.attendanceEvents.some(event => event.phase === 'END' && event.committeeRevision === session.committeeRevision)) {
             throw new ResearchError('أكمل الجلسة البشرية المحددة ووثّق النصاب قبل اعتماد النتيجة', 409)
+          }
+          if (session.evaluationPolicy) {
+            const approval = session.evaluationApproval
+            const aggregate = aggregateMemberEvaluations(eligibleDefenseEvaluators(session),session.memberEvaluations,session.committeeRevision,session.lifecycleRevision)
+            if (session.evaluationPolicy !== MEMBER_RUBRIC_VERSION || !approval || !aggregate || approval.rubricVersion !== MEMBER_RUBRIC_VERSION ||
+                approval.committeeRevision !== session.committeeRevision || approval.lifecycleRevision !== session.lifecycleRevision ||
+                JSON.stringify(approval.evaluationIds) !== JSON.stringify(aggregate.evaluationIds) || approval.score !== aggregate.score || resultScore !== aggregate.score) {
+              throw new ResearchError('يلزم اعتماد تقييمات أعضاء اللجنة والدرجة المجمعة المطابقة قبل تسجيل النتيجة',409)
+            }
           }
           attendance = current.defenseAttendance || ''
           minutes = session.attendanceEvents.find(event => event.phase === 'END')?.minutes || ''

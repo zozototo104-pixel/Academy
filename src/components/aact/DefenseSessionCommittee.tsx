@@ -9,6 +9,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { DefenseSessionArchivePanel } from '@/components/aact/DefenseSessionArchivePanel'
+import { incidentDispositions } from '@/lib/defense-incident-disposition'
+import { DefenseMemberEvaluationPanel } from '@/components/aact/DefenseMemberEvaluationPanel'
 
 type Member = { userId: string; nameSnapshot: string }
 type Candidate = { id: string; name: string; email: string }
@@ -102,9 +104,10 @@ function CommitteeEditor({ session, initialCandidates, refresh }: { session: Ses
     {error && <p role="alert" className="text-red-700">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     <HumanLifecycle key={session.id + ':' + session.lifecycleRevision + ':' + session.committeeRevision} session={session} refresh={refresh} />
-    <AttendanceEvidence key={'attendance:' + session.id + ':' + session.lifecycleRevision + ':' + session.committeeRevision} session={session} />
+    <AttendanceEvidence key={'attendance:' + session.id + ':' + session.lifecycleRevision + ':' + session.committeeRevision} session={session} onChanged={refresh} />
     <ScheduleControls key={'schedule:' + session.id + ':' + session.lifecycleRevision + ':' + session.committeeRevision} session={session} refresh={refresh} />
     <DefenseSessionArchivePanel sessionId={session.id} onChanged={refresh} />
+    <DefenseMemberEvaluationPanel sessionId={session.id} onChanged={refresh} />
   </div>
 }
 
@@ -130,12 +133,13 @@ export function AssignedDefenseSessions() {
       {!queue.count && <p>لا توجد جلسات معينة لهذا الحساب.</p>}
       {queue.sessions.map(session => <div key={session.id} className="rounded border p-2">
         <p>{session.title} — المحاولة {session.attempt} — {new Date(session.scheduledAt).toLocaleString('ar-EG')}</p>
-        <Button type="button" size="sm" variant="outline" aria-expanded={selected === session.id} onClick={() => setSelected(selected === session.id ? '' : session.id)}>أسئلة التحضير المعتمدة — سرية</Button>
-        {session.mode === 'ACADEMY' && <Button type="button" size="sm" variant="outline" onClick={() => setRoomId(roomId === session.id ? '' : session.id)}>{roomId === session.id ? 'إغلاق القاعة' : 'دخول القاعة بصفتي عضواً'}</Button>}
+        {session.state !== 'COMPLETED' && <Button type="button" size="sm" variant="outline" aria-expanded={selected === session.id} onClick={() => setSelected(selected === session.id ? '' : session.id)}>أسئلة التحضير المعتمدة — سرية</Button>}
+        {session.state === 'COMPLETED' && <DefenseMemberEvaluationPanel sessionId={session.id} />}
+        {session.state !== 'COMPLETED' && session.mode === 'ACADEMY' && <Button type="button" size="sm" variant="outline" onClick={() => setRoomId(roomId === session.id ? '' : session.id)}>{roomId === session.id ? 'إغلاق القاعة' : 'دخول القاعة بصفتي عضواً'}</Button>}
         {session.mode !== 'ACADEMY' && session.meetingUrl && <a href={session.meetingUrl} target="_blank" rel="noreferrer" className="block underline">الانضمام إلى الاجتماع الخارجي الحالي</a>}
         {session.mode === 'ONSITE' && session.location && <p>مكان المناقشة: {session.location}</p>}
-        {session.mode === 'ACADEMY' && roomId === session.id && <DefenseRoom key={session.id} thesis={{ id: session.thesisId, title: session.title, abstract: '', defenseDate: session.scheduledAt, committee: JSON.stringify(session.members.map(m => m.nameSnapshot)) }} mode="committee" expectedSessionId={session.id} onFinished={() => { setRoomId(''); setReload(v => v + 1) }} />}
-        {selected === session.id && <CommitteeQuestions key={session.id} sessionId={session.id} onChanged={() => { setQueue(null); setSelected(''); setReload(v => v + 1) }} />}
+        {session.state !== 'COMPLETED' && session.mode === 'ACADEMY' && roomId === session.id && <DefenseRoom key={session.id} thesis={{ id: session.thesisId, title: session.title, abstract: '', defenseDate: session.scheduledAt, committee: JSON.stringify(session.members.map(m => m.nameSnapshot)) }} mode="committee" expectedSessionId={session.id} onFinished={() => { setRoomId(''); setReload(v => v + 1) }} />}
+        {session.state !== 'COMPLETED' && selected === session.id && <CommitteeQuestions key={session.id} sessionId={session.id} onChanged={() => { setQueue(null); setSelected(''); setReload(v => v + 1) }} />}
       </div>)}
       {queue.count > queue.pageSize && <div className="flex gap-2"><Button type="button" size="sm" disabled={queue.page <= 1} onClick={() => { setQueue(null); setSelected(''); setPage(queue.page - 1) }}>السابق</Button>
         <Button type="button" size="sm" disabled={queue.page * queue.pageSize >= queue.count} onClick={() => { setQueue(null); setSelected(''); setPage(queue.page + 1) }}>التالي</Button></div>}
@@ -216,9 +220,9 @@ const closeLabels: Record<string, string> = { LEFT: 'مغادرة', HEARTBEAT_GA
 type EvidenceData = {
   spanCount: number; spanPage: number; incidentCount: number; incidentPage: number; pageSize: number
   spans: { id: string; nameSnapshot: string; role: string; joinedAt: string; lastSeenAt: string; endedAt: string | null; closeReason: string | null; recentHeartbeat: boolean }[]
-  incidents: { id: string; kind: string; studentPresence: string; reason: string; recordedByName: string; createdAt: string }[]
+  incidents: { id: string; kind: string; studentPresence: string; reason: string; recordedByName: string; createdAt: string; committeeRevision: number; lifecycleRevision: number; decision: { action: string; incidentDisposition: string | null } | null }[]
 }
-function AttendanceEvidence({ session }: { session: Session }) {
+function AttendanceEvidence({ session, onChanged }: { session: Session; onChanged?: () => void }) {
   const [open, setOpen] = useState(false)
   const [data, setData] = useState<EvidenceData | null>(null)
   const [spanPage, setSpanPage] = useState(1)
@@ -280,6 +284,7 @@ function AttendanceEvidence({ session }: { session: Session }) {
           <p>{incidentLabels[item.kind] || item.kind} — {presenceLabels[item.studentPresence] || item.studentPresence}</p>
           <p className="whitespace-pre-wrap">{item.reason}</p>
           <p>{item.recordedByName} · {new Date(item.createdAt).toLocaleString('ar-EG')}</p>
+          {item.decision ? <p>القرار: {dispositionLabels[item.decision.incidentDisposition || ''] || item.decision.incidentDisposition} — {item.decision.action === 'POSTPONE' ? 'تأجيل' : 'إلغاء'}</p> : onChanged && session.canManageSchedule && session.canOperate && item.committeeRevision === session.committeeRevision && item.lifecycleRevision === session.lifecycleRevision && <IncidentDecision session={session} incident={item} onChanged={onChanged} />}
         </div>)}
         {data.incidentCount > data.pageSize && <div className="flex gap-2">
           <Button type="button" size="sm" disabled={data.incidentPage <= 1} onClick={() => { setData(null); setIncidentPage(data.incidentPage - 1) }}>وقائع سابقة</Button>
@@ -390,4 +395,48 @@ function ScheduleControls({ session, refresh }: { session: Session; refresh: () 
     </>}
     {error && <p role="alert" className="text-red-700">{error}</p>}
   </section>
+}
+
+
+const dispositionLabels: Record<string,string> = {
+  EXCUSED_ABSENCE: 'غياب بعذر مقبول', UNEXCUSED_ABSENCE: 'غياب دون عذر مقبول',
+  NO_QUORUM: 'عدم تحقق النصاب', TECHNICAL_INTERRUPTION: 'عطل تقني (ليس غياباً)',
+}
+function IncidentDecision({ session, incident, onChanged }: { session: Session; incident: EvidenceData['incidents'][number]; onChanged: () => void }) {
+  const choices = incidentDispositions[incident.kind] || []
+  const [disposition, setDisposition] = useState(choices[0] || '')
+  const [action, setAction] = useState('POSTPONE')
+  const [reason, setReason] = useState('')
+  const [confirmed, setConfirmed] = useState(false)
+  const [requestId, setRequestId] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  function edit() { setRequestId(''); setConfirmed(false); setError('') }
+  async function save() {
+    if (busy || !confirmed || !choices.includes(disposition) || reason.trim().length < 10) return
+    const key = requestId || crypto.randomUUID()
+    setRequestId(key); setBusy(true); setError('')
+    try {
+      await api('/api/defense/scheduling', { method: 'POST', body: JSON.stringify({
+        sessionId: session.id, requestId: key, action, reason, confirmed, incidentId: incident.id, incidentDisposition: disposition,
+        committeeRevision: session.committeeRevision, lifecycleRevision: session.lifecycleRevision,
+      }) })
+      onChanged()
+    } catch (err) { setError(errorText(err)) } finally { setBusy(false) }
+  }
+  if (!choices.length || (incident.kind === 'STUDENT_NOT_PRESENT' && session.state !== 'SCHEDULED')) return null
+  return <details className="space-y-2 border-t pt-2">
+    <summary className="font-bold">البت الإداري في هذه الواقعة</summary>
+    <p>هذا القرار لا يفرض عقوبة أو رسوماً ولا يغير درجة الطالب. يمكن تحديد موعد جديد بعد التأجيل أو الإلغاء.</p>
+    <select aria-label="تصنيف الواقعة المعتمد" value={disposition} disabled={busy} className="w-full rounded border p-2" onChange={e => { edit(); setDisposition(e.target.value) }}>
+      {choices.map(value => <option key={value} value={value}>{dispositionLabels[value]}</option>)}
+    </select>
+    <select aria-label="إجراء الموعد بعد الواقعة" value={action} disabled={busy} className="w-full rounded border p-2" onChange={e => { edit(); setAction(e.target.value) }}>
+      <option value="POSTPONE">تأجيل المناقشة</option><option value="CANCEL">إلغاء الموعد</option>
+    </select>
+    <Textarea aria-label="مبررات البت في الواقعة" value={reason} disabled={busy} maxLength={2000} onChange={e => { edit(); setReason(e.target.value) }} />
+    <label className="flex gap-2"><input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />راجعت الواقعة وأؤكد التصنيف والقرار</label>
+    <Button type="button" size="sm" disabled={busy || !confirmed || reason.trim().length < 10} onClick={() => void save()}>اعتماد القرار وحفظ السجل</Button>
+    {error && <p role="alert">{error}</p>}
+  </details>
 }

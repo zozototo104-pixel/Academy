@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client'
+import { MEMBER_RUBRIC_VERSION } from '@/lib/defense-member-rubric'
 
 export type SessionResearch = {
   id: string; admissionId: string | null; fileVersion: number; planVersion: number; title: string
@@ -20,6 +21,7 @@ export async function createScheduledDefenseSession(tx: Prisma.TransactionClient
     attempt: (previous?.attempt ?? 0) + 1, title: thesis.title, scheduledAt: thesis.defenseDate, mode: thesis.defenseMode,
     meetingUrl: thesis.defenseMeetingUrl, location: thesis.defenseLocation, reportGeneration: defenseReportGeneration(thesis), createdById,
     feeTransactionId: fee?.feeTransactionId ?? null, agentMemberSnapshot: fee?.agentMemberSnapshot ?? null,
+    evaluationPolicy: MEMBER_RUBRIC_VERSION,
   } })
 }
 export function currentDefenseSession(session: {

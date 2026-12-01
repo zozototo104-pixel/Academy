@@ -78,7 +78,7 @@ interface Thesis {
   defenseMode?: DefenseMode
   defenseLocation?: string | null
   defenseAttendance?: string | null
-  defenseSessions?: { id: string; state: string; fileVersion: number }[]
+  defenseSessions?: { id: string; state: string; fileVersion: number; evaluationPolicy?: string | null; evaluationApproval?: { score: number } | null }[]
   writtenScoreCommitteeRecorded?: boolean
   writtenScore?: number | null
   defenseMeetingUrl?: string | null
@@ -314,7 +314,7 @@ export function AdminThesisTab() {
       const full = { ...thesis, defenseMinutes }
       if (forResult) {
         setResulting(full)
-        setScore('')
+        setScore(thesis.defenseSessions?.[0]?.evaluationApproval ? String(thesis.defenseSessions[0].evaluationApproval.score) : '')
         setWrittenScore('')
         setAttendance(thesis.defenseAttendance || '')
         setMinutes(defenseMinutes || '')
@@ -670,7 +670,7 @@ export function AdminThesisTab() {
                           className="w-full justify-center bg-[#c9a227] font-bold text-[#0f2b46] hover:bg-[#e0b83a]">
                           <Video className="ml-1 h-3.5 w-3.5" /> دخول قاعة المناقشة
                         </Button>}
-                        <Button size="sm" disabled={busy || (!!t.defenseSessions?.length && t.defenseSessions[0].state !== 'COMPLETED')} onClick={() => void openMinutes(t, true)}
+                        <Button size="sm" disabled={busy || (!!t.defenseSessions?.length && (t.defenseSessions[0].state !== 'COMPLETED' || (!!t.defenseSessions[0].evaluationPolicy && !t.defenseSessions[0].evaluationApproval)))} onClick={() => void openMinutes(t, true)}
                           className="w-full justify-center bg-emerald-600 font-bold text-white hover:bg-emerald-700">
                           <CheckCircle2 className="ml-1 h-3.5 w-3.5" /> تسجيل النتيجة
                         </Button>
@@ -756,7 +756,7 @@ export function AdminThesisTab() {
               <label>محضر المناقشة<Textarea readOnly={!!resulting?.defenseSessions?.length} value={minutes} onChange={e => setMinutes(e.target.value)} /></label>
               <label>درجة البحث المكتوب (من 100)<Input type="number" min="0" max="100" value={writtenScore} onChange={e => setWrittenScore(e.target.value)} /></label>
               <Label>درجة المناقشة (من 100)</Label>
-              <Input type="number" min="0" max="100" value={score} onChange={(e) => setScore(e.target.value)} />
+              <Input type="number" min="0" max="100" readOnly={!!resulting?.defenseSessions?.[0]?.evaluationPolicy} value={score} onChange={(e) => setScore(e.target.value)} />
             </div>
             <div className="space-y-1.5">
               <Label>القرار</Label>
