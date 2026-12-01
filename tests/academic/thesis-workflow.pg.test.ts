@@ -2141,7 +2141,37 @@ pgTest('attempt archive, provider switching and optional advisory never reset hu
     expect(JSON.stringify(publicRoom.messages)).not.toContain('كيف تبرر')
     expect(JSON.stringify(publicRoom.messages)).not.toContain(freshId)
     expect(await db.defenseSessionArchive.count({ where: { sessionId: session.id, kind: 'AI_QUESTION_PUBLIC' } })).toBe(1)
+    // The live station submits only a chair-attested public question, not
+    // the provider's raw transcript. Stale revision or another peer is denied.
+    const voicePeer = chairPeer + '-new'
+    const studentPeer = peerId + '-new'
+    const livePublish = { action: 'publish-advisory', sessionId: session.id, peerId: voicePeer,
+      committeeRevision: 1, lifecycleRevision: 3, requestId: prefix + '-live-public', confirmed: true,
+      content: 'ما حدود تعميم هذه النتائج؟', privateTranscript: 'PRIVATE_LIVE_RAW_TRANSCRIPT' }
+    const beforePublishAdmission = await db.admissionApplication.findUniqueOrThrow({ where: { id: scheduled.admissionId! }, select: { status: true } })
+    try {
+      await db.admissionApplication.update({ where: { id: scheduled.admissionId! }, data: { status: 'SCHEDULED' } })
+      expect((await managedDefenseRoom(id, supervisor, livePublish)).status).toBe(403)
+      expect((await managedDefenseRoom(id, supervisor, { sessionId: session.id, action: 'join', peerId: voicePeer })).status).toBe(200)
+      expect((await managedDefenseRoom(id, student, { ...livePublish, peerId: studentPeer })).status).toBe(403)
+      expect((await managedDefenseRoom(id, supervisor, { ...livePublish, lifecycleRevision: 1 })).status).toBe(409)
+      expect((await managedDefenseRoom(id, supervisor, { ...livePublish, confirmed: false })).status).toBe(400)
+      expect((await managedDefenseRoom(id, supervisor, livePublish)).status).toBe(200)
+      expect((await (await managedDefenseRoom(id, supervisor, livePublish)).json()).duplicate).toBe(true)
+      expect((await managedDefenseRoom(id, supervisor, { ...livePublish, content: 'محتوى مختلف' })).status).toBe(409)
+      const publicAfterVoice = await (await managedDefenseRoom(id, student, { sessionId: session.id, peerId: studentPeer }, true)).json()
+      expect(publicAfterVoice.messages).toHaveLength(3)
+      expect(publicAfterVoice.messages.some((m: { role: string; content: string }) => m.role === 'AI_QUESTION_PUBLIC' && m.content === livePublish.content)).toBe(true)
+      expect(JSON.stringify(publicAfterVoice)).not.toContain('PRIVATE_LIVE_RAW_TRANSCRIPT')
+      const publicEntry = await db.defenseSessionArchive.findUniqueOrThrow({ where: { sessionId_requestId: { sessionId: session.id, requestId: 'live-question:' + livePublish.requestId } } })
+      expect(JSON.stringify(publicEntry)).not.toContain('PRIVATE_LIVE_RAW_TRANSCRIPT')
+      expect(await db.defenseSessionArchive.count({ where: { sessionId: session.id, kind: 'AI_QUESTION_PUBLIC' } })).toBe(2)
+    } finally {
+      await db.admissionApplication.update({ where: { id: scheduled.admissionId! }, data: beforePublishAdmission })
+      await managedDefenseRoom(id, supervisor, { sessionId: session.id, action: 'leave', peerId: voicePeer })
+    }
     expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).resultScore).toBeNull()
+    expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).aiScore).toBeNull()
     const list = await (await read()).json()
     expect(list.entries.some((entry: { kind: string; text: string }) => entry.kind === 'ROOM_MESSAGE' && entry.text === roomMessage.content)).toBe(true)
     expect(JSON.stringify(list)).not.toContain(file.storageKey)

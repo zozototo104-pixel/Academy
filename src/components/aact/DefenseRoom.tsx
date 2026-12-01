@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Textarea } from '@/components/ui/textarea'
 import { ManagedDefenseVoicePanel } from '@/components/aact/ManagedDefenseVoicePanel'
+import { PublicDefenseQuestionPlayback } from '@/components/aact/PublicDefenseQuestionPlayback'
 import type { ManagedDefenseVoiceScope } from '@/lib/managed-defense-voice'
 import { AcademyLogo } from '@/components/aact/Shell'
 import {
@@ -1559,6 +1560,8 @@ ${recent || 'بدأت الجلسة للتو.'}
               return <div key={m.id} className="rounded-lg bg-white/10 px-3 py-2 text-xs text-white">
                 <p className="font-bold text-[#e0b83a]">{m.role === 'AI_QUESTION_PUBLIC' ? 'سؤال بموافقة اللجنة — ' : ''}{m.senderName || 'مشارك'} · {new Date(m.createdAt).toLocaleTimeString('ar')}</p>
                 <p className="whitespace-pre-wrap break-words">{m.content}</p>
+                {m.role === 'AI_QUESTION_PUBLIC' && connected && !finished && !connectionInterrupted &&
+                  <PublicDefenseQuestionPlayback key={m.id + ':' + activeRoomSessionId} text={m.content} />}
               </div>
             }
             const isAi = m.role === 'AI_EXPERT'

@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
+import { api } from '@/lib/store'
 import { GeminiLiveAgent } from '@/lib/voice/geminiLiveAgent'
 import type { ManagedDefenseVoiceScope } from '@/lib/managed-defense-voice'
 
@@ -34,6 +36,10 @@ export function ManagedDefenseVoicePanel({ thesisId, scope }: { thesisId: string
   const [active, setActive] = useState(false)
   const [status, setStatus] = useState('')
   const [question, setQuestion] = useState('')
+  const [publicDraft, setPublicDraft] = useState<{ content: string; requestId: string } | null>(null)
+  const [publicConfirmed, setPublicConfirmed] = useState(false)
+  const [publishing, setPublishing] = useState(false)
+  const [publicationStatus, setPublicationStatus] = useState('')
   useEffect(() => () => { dispose(current.current); current.current = null }, [])
   function stop(message = 'أُوقف المستشار الصوتي؛ تستمر المناقشة البشرية.') {
     const item = current.current
@@ -42,8 +48,9 @@ export function ManagedDefenseVoicePanel({ thesisId, scope }: { thesisId: string
     setActive(false); setConfirmed(false); setStatus(message)
   }
   async function start() {
-    if (!confirmed || current.current) return
-    setQuestion(''); setActive(true); setStatus('جارٍ الاتصال الصوتي الاختياري...')
+    if (!confirmed || current.current || publishing) return
+    setQuestion(''); setPublicDraft(null); setPublicConfirmed(false); setPublicationStatus('')
+    setActive(true); setStatus('جارٍ الاتصال الصوتي الاختياري...')
     let item: Running
     const agent = new GeminiLiveAgent({
       purpose: 'DISCUSSION', thesisId, managedDefenseScope: scope, voice: 'Aoede',
@@ -66,12 +73,43 @@ export function ManagedDefenseVoicePanel({ thesisId, scope }: { thesisId: string
     try { await agent.start() }
     catch { if (current.current === item) stop('المستشار الصوتي غير متاح. تابع المناقشة البشرية دون أي أثر على التقييم.') }
   }
+  async function publish() {
+    if (active || publishing || !publicDraft || !publicDraft.content.trim() || !publicConfirmed) return
+    const draft = publicDraft
+    setPublishing(true); setPublicationStatus('')
+    try {
+      await api('/api/defense/room', { method: 'POST', body: JSON.stringify({
+        thesisId, ...scope, action: 'publish-advisory', requestId: draft.requestId,
+        content: draft.content, confirmed: true,
+      }) })
+      setPublicDraft(null); setPublicConfirmed(false)
+      setPublicationStatus('نُشر النص الذي راجعته في القاعة لجميع المشاركين دون تغيير أي علامة.')
+    } catch {
+      setPublicationStatus('تعذر نشر السؤال؛ يمكنك إعادة المحاولة دون تكرار الحفظ. تستمر المناقشة البشرية.')
+    } finally { setPublishing(false) }
+  }
   return <div className="space-y-2 rounded border border-white/20 p-2 text-xs">
     <p className="font-bold">استشارة صوتية مباشرة اختيارية — رئيس اللجنة فقط</p>
     <p>استعمل سماعات الرأس وتحدث بنفسك. يُرسل ميكروفونك وسياق هذا البحث إلى مزوّد الذكاء؛ لا تُرسل مسارات صوت المشاركين أو المحاضر السرية أو العلامات. تجنب التقاط أصوات الآخرين عبر الميكروفون. الصوت والاقتراح على جهازك، ولا يبثان تلقائياً للطالب. راجع السؤال قبل طرحه بنفسك في القاعة. لا يؤثر الإيقاف أو التعطل في الدرجات أو سير المناقشة.</p>
     {!active && <label className="flex gap-2"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />أوافق على الاستشارة واستخدام الميكروفون لهذا الغرض.</label>}
-    <Button type="button" size="sm" variant="outline" disabled={!active && !confirmed} onClick={() => active ? stop() : void start()}>{active ? 'إيقاف المستشار الصوتي' : 'بدء استشارة صوتية (دقيقتان كحد أقصى)'}</Button>
+    <Button type="button" size="sm" variant="outline" disabled={publishing || (!active && !confirmed)} onClick={() => active ? stop() : void start()}>{active ? 'إيقاف المستشار الصوتي' : 'بدء استشارة صوتية (دقيقتان كحد أقصى)'}</Button>
     {status && <p role="status">{status}</p>}
     {question && <p className="whitespace-pre-wrap break-words">اقتراح خاص للمراجعة: {question}</p>}
+    {!active && question && !publicDraft && <Button type="button" variant="outline" size="sm" disabled={publishing}
+      onClick={() => { setPublicDraft({ content: question, requestId: crypto.randomUUID() }); setPublicConfirmed(false); setPublicationStatus('') }}>
+      مراجعة سؤال الاستشارة للنشر العام
+    </Button>}
+    {publicDraft && !active && <div className="space-y-2 rounded border p-2">
+      <p>مسودة عامة منفصلة: احذف أي إجابات نموذجية أو معلومات سرية. سيظهر النص التالي للطالب والضيوف وأعضاء اللجنة.</p>
+      <Textarea aria-label="السؤال العام بعد مراجعة رئيس اللجنة" maxLength={1500} value={publicDraft.content} disabled={publishing}
+        onChange={event => { setPublicDraft({ content: event.target.value, requestId: crypto.randomUUID() }); setPublicConfirmed(false) }} />
+      <label className="flex gap-2"><input type="checkbox" checked={publicConfirmed} disabled={publishing}
+        onChange={event => setPublicConfirmed(event.target.checked)} />راجعت النص وأوافق على إظهاره لجميع المشاركين.</label>
+      <Button type="button" size="sm" disabled={publishing || !publicConfirmed || !publicDraft.content.trim()}
+        onClick={() => void publish()}>{publishing ? 'جارٍ النشر…' : 'نشر السؤال العام'}</Button>
+      <Button type="button" size="sm" variant="outline" disabled={publishing}
+        onClick={() => { setPublicDraft(null); setPublicConfirmed(false) }}>إلغاء المسودة</Button>
+    </div>}
+    {publicationStatus && <p role="status">{publicationStatus}</p>}
   </div>
 }

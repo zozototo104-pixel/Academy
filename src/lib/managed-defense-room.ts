@@ -4,7 +4,7 @@ import { db } from '@/lib/db'
 import { currentDefenseSession, defenseStartWindow, type SessionResearch } from '@/lib/defense-sessions'
 import { defenseGuestInviteProblem, findInviteByToken, issueGuestSecret, verifyGuestSecret } from '@/lib/defense-invites'
 import { lockedResearch, ResearchError } from '@/lib/thesis-supervision'
-import { archiveHash } from '@/lib/defense-archive'
+import { appendArchiveEntry, archiveHash } from '@/lib/defense-archive'
 import { isManagedDefenseVoiceChair } from '@/lib/managed-defense-voice'
 import { closeDefenseConnections, observeDefenseConnection, sealStaleDefenseConnections, DEFENSE_HEARTBEAT_WINDOW_MS } from '@/lib/defense-connection-evidence'
 
@@ -133,6 +133,37 @@ export async function managedDefenseRoom(thesisId: string, user: Actor | null, b
         return { ...meta, advisorScope, participants: valid.map(p => ({ peerId: p.peerId, name: p.name, role: p.role, tz: p.tz, joinedAt: p.joinedAt })),
           signals: rows.map(s => ({ id: s.id, from: s.fromPeer, to: s.toPeer, type: s.type, payload: JSON.parse(s.payload) })),
           messages: messages.reverse().map(m => ({ id: m.id, role: m.kind, content: m.text || '', senderName: m.createdByName, createdAt: m.createdAt })) }
+      }
+      if (action === 'publish-advisory') {
+        // Only the connected chair may attest to the PUBLIC wording of a live
+        // consultation. No private transcript or client audio is accepted.
+        if (guest || !user || !participant || !peers.has(peerId) || !isManagedDefenseVoiceChair(session, user)) return deny()
+        if (session.committeeRevision !== body.committeeRevision || session.lifecycleRevision !== body.lifecycleRevision ||
+            thesis.admission?.status !== 'SCHEDULED' || thesis.defenseStatus !== 'IN_PROGRESS' ||
+            thesis.extractionStatus !== 'READY' || thesis.supervisorReadyVersion !== thesis.fileVersion ||
+            session.title !== thesis.title || session.meetingUrl !== thesis.defenseMeetingUrl || session.location !== thesis.defenseLocation) {
+          return deny('تغيّرت محاولة المناقشة؛ أعد مراجعة السؤال', 409)
+        }
+        const content = text(body.content), key = text(body.requestId)
+        if (body.confirmed !== true || !content || content.length > 1500 || !/^[a-zA-Z0-9_-]{16,80}$/.test(key)) {
+          return deny('راجع النص العام وأكد نشره صراحة', 400)
+        }
+        const requestId = 'live-question:' + key
+        const payloadHash = archiveHash(['CHAIR_LIVE_REVIEW', user.id, session.committeeRevision, session.lifecycleRevision, content])
+        const prior = await tx.defenseSessionArchive.findUnique({ where: { sessionId_requestId: { sessionId: session.id, requestId } } })
+        if (prior) {
+          if (prior.kind !== 'AI_QUESTION_PUBLIC' || prior.createdById !== user.id || prior.payloadHash !== payloadHash) return deny('معرف السؤال مستخدم لمحتوى آخر', 409)
+          return { ...meta, ok: true, messageId: prior.id, duplicate: true }
+        }
+        const recent = await tx.defenseSessionArchive.count({ where: { sessionId: session.id, kind: 'AI_QUESTION_PUBLIC',
+          createdById: user.id, createdAt: { gte: new Date(now.getTime() - 60_000) } } })
+        if (recent >= 5) return deny('تم بلوغ حد نشر الأسئلة في الدقيقة', 429)
+        const saved = await appendArchiveEntry(tx, { sessionId: session.id, requestId,
+          committeeRevision: session.committeeRevision, lifecycleRevision: session.lifecycleRevision }, user, {
+          kind: 'AI_QUESTION_PUBLIC', payloadHash, text: content,
+          metadata: { source: 'CHAIR_ATTESTED_LIVE_REVIEW', humanApproved: true, publicRoomMessage: true, advisoryOnly: true },
+        })
+        return { ...meta, ok: true, messageId: saved.id, duplicate: false }
       }
       if (action === 'message') {
         if (session.state !== 'IN_PROGRESS' || !peers.has(peerId) || !participant) return deny('المراسلة متاحة للمشاركين المتصلين أثناء المناقشة فقط', 409)
