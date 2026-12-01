@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
 import { toast } from '@/hooks/use-toast'
-import CertificateStampEditor, { parseCertificateStampLayout, serializeCertificateStampLayout as serializeStampLayout, type CertificateStampField, type CertificateStampLayout } from '@/components/aact/CertificateStampEditor'
+import CertificateStampEditor, { CertificateStudentNotifyButton, parseCertificateStampLayout, serializeCertificateStampLayout as serializeStampLayout, type CertificateStampField, type CertificateStampLayout } from '@/components/aact/CertificateStampEditor'
 import { useAdminActionDialog } from './AdminActionDialog'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Badge } from '@/components/ui/badge'
@@ -1543,7 +1543,7 @@ type CandidateInvitation = {
   lastSentAt: string | null
   inviteUrl?: string | null
 }
-type CandidateAttempt = { id: string; status: string; score: number | null; passed: boolean | null; startedAt: string; submittedAt: string | null; certificateSerial?: string | null; certificateId?: string | null; certificateUploadedFileKey?: string | null; certificateStampedFileKey?: string | null; certificateQrPosition?: string | null; certificateQrSize?: string | null }
+type CandidateAttempt = { id: string; status: string; score: number | null; passed: boolean | null; startedAt: string; submittedAt: string | null; certificateSerial?: string | null; certificateId?: string | null; certificateUploadedFileKey?: string | null; certificateStampedFileKey?: string | null; certificateValid?: boolean | null; certificateQrPosition?: string | null; certificateQrSize?: string | null }
 type CandidateItem = {
   id: string
   fullName: string
@@ -2022,6 +2022,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                       <Button size="sm" onClick={() => uploadCertFile(c)} disabled={busy === `cert-upload-${c.id}`}>
                         {busy === `cert-upload-${c.id}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />} حفظ المختوم
                       </Button>
+                      {c.attempt.certificateId && c.attempt.certificateValid && c.attempt.certificateUploadedFileKey && c.attempt.certificateStampedFileKey && <CertificateStudentNotifyButton certificateId={c.attempt.certificateId} source="comprehensive" examId={examId} candidateId={c.id} disabled={Boolean(busy)} />}
                     </div>
                   </div>
                 )}

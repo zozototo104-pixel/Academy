@@ -479,11 +479,20 @@ export async function checkOfficialWhatsAppTemplate(
 // missing management permissions never block an otherwise valid send.
 // Pass headerImageUrl when the template carries an IMAGE header — Meta
 // rejects the send with #132012 when the header component is missing.
+// Preserve existing template errors and messages, but expose the structured
+// HTTP rejection to the certificate sender. Transport exceptions are not
+// classified as definite rejections.
+export class WhatsAppTemplateRequestError extends Error {
+  constructor(message: string, public readonly httpStatus: number, public readonly errorCode: unknown, public readonly hasMessageId: boolean) {
+    super(message)
+  }
+}
+
 export async function sendOfficialWhatsAppTemplate(
   to: string,
   templateName: string,
   bodyParameters: string[],
-  options?: { phoneNumberId?: string; languageCode?: string; wabaId?: string; headerImageUrl?: string },
+  options?: { phoneNumberId?: string; languageCode?: string; wabaId?: string; headerImageUrl?: string; callbackData?: string },
 ) {
   const config = getWhatsAppCloudConfig(options?.phoneNumberId)
   if (!config) {
@@ -525,6 +534,7 @@ export async function sendOfficialWhatsAppTemplate(
     messaging_product: 'whatsapp',
     to,
     type: 'template',
+    ...(options?.callbackData ? { biz_opaque_callback_data: options.callbackData } : {}),
     template: {
       name,
       language: { code: language },
@@ -539,17 +549,19 @@ export async function sendOfficialWhatsAppTemplate(
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(body),
+    ...(options?.callbackData ? { signal: AbortSignal.timeout(25000) } : {}),
   })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
+    const rejected = (message: string) => new WhatsAppTemplateRequestError(message, response.status, data?.error?.code, Boolean(data?.messages?.some?.((item: { id?: string }) => item?.id)))
     if (Number(data?.error?.code) === 132001) {
-      throw new Error(`Meta #132001: القالب "${name}" غير موجود باللغة "${language}" في حساب واتساب المرسل — طابق الاسم واللغة وحساب WABA مع Meta`)
+      throw rejected(`Meta #132001: القالب "${name}" غير موجود باللغة "${language}" في حساب واتساب المرسل — طابق الاسم واللغة وحساب WABA مع Meta`)
     }
     if (Number(data?.error?.code) === 132012) {
-      throw new Error(`Meta #132012: صيغة أحد بارامترات القالب "${name}" لا تطابق القالب المعتمد — تحقق من هيدر الصورة (IMAGE) وبارامترات الجسم بالترتيب`)
+      throw rejected(`Meta #132012: صيغة أحد بارامترات القالب "${name}" لا تطابق القالب المعتمد — تحقق من هيدر الصورة (IMAGE) وبارامترات الجسم بالترتيب`)
     }
     const message = data?.error?.message || data?.error?.code || `WhatsApp template send failed with status ${response.status}`
-    throw new Error(String(message).slice(0, 500))
+    throw rejected(String(message).slice(0, 500))
   }
   return data
 }

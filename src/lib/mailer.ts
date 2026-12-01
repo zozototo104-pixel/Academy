@@ -142,6 +142,98 @@ async function sendWithResend(input: SendEmailInput): Promise<boolean> {
 
 export type EmailDeliveryStatus = 'SENT' | 'SKIPPED' | 'FAILED'
 
+// Certificate notices have a durable per-channel claim. Unlike the legacy
+// mailer, they must distinguish an explicit rejection from an uncertain
+// send, and must never fall back to another provider after an uncertain send.
+export type CertificateNoticeEmailStatus = 'SENT' | 'RETRYABLE' | 'UNKNOWN'
+
+export function isDefinitiveSmtpRejection(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const e = error as { code?: unknown; command?: unknown; responseCode?: unknown; syscall?: unknown; errno?: unknown }
+  const code = String(e.code || '').toUpperCase()
+  const command = String(e.command || '').toUpperCase()
+  // Nodemailer reports DNS and authentication failures before submitting mail.
+  if (code === 'EDNS' || code === 'EAUTH') return true
+  // A connect syscall failure is pre-delivery. A generic socket/timeout error
+  // (even with command CONN) can instead mean the final SMTP reply was lost.
+  if (command === 'CONN' && (code === 'ECONNREFUSED' || e.errno === 'ECONNREFUSED' || e.syscall === 'connect')) return true
+  const reply = e.responseCode
+  if (typeof reply !== 'number' || !Number.isInteger(reply) || reply < 400 || reply >= 600) return false
+  return (code === 'EENVELOPE' && /^(MAIL FROM|RCPT TO)(?:\s|$)/.test(command)) ||
+    (code === 'EMESSAGE' && /^DATA(?:\s|$)/.test(command))
+}
+
+export function classifyCertificateResendResponse(status: number, body: unknown): CertificateNoticeEmailStatus {
+  const data = body && typeof body === 'object' ? body as { id?: unknown; name?: unknown; message?: unknown; statusCode?: unknown } : {}
+  const accepted = typeof data.id === 'string' && data.id.trim().length > 0
+  if (status >= 200 && status < 300) return accepted ? 'SENT' : 'UNKNOWN'
+  // Only a structured rejection from the provider, without acceptance ID,
+  // is retryable. 408, 409, 5xx, malformed replies and transport errors are
+  // deliberately not treated as evidence that no email was submitted.
+  if (!accepted && [400, 401, 402, 403, 404, 405, 413, 415, 422, 429].includes(status) &&
+      typeof data.message === 'string' &&
+      (typeof data.name === 'string' || data.statusCode === status)) return 'RETRYABLE'
+  return 'UNKNOWN'
+}
+
+export async function sendCertificateNoticeEmail(input: SendEmailInput): Promise<CertificateNoticeEmailStatus> {
+  // The administrator has confirmed this exact recipient. Do not resolve
+  // notificationEmail again or accept a list of recipients.
+  const finish = async (status: CertificateNoticeEmailStatus, detail: string, skipped = false) => {
+    await db.emailLog.create({ data: {
+      to: input.to, subject: input.subject, event: input.event,
+      status: status === 'SENT' ? 'SENT' : skipped ? 'SKIPPED' : 'FAILED',
+      error: detail,
+    } }).catch(() => { console.warn('Certificate notice email audit failed') })
+    return status
+  }
+  if (hasAactTestRecipient(input.to) || !/^[^\s@,;<>:"()[\]\\]+@[^\s@,;<>:"()[\]\\]+\.[^\s@,;<>:"()[\]\\]+$/.test(input.to)) {
+    return finish('RETRYABLE', 'CERTIFICATE_EMAIL_RECIPIENT_BLOCKED', true)
+  }
+  let smtpRejected = false
+  const cfg = await getSmtpConfig()
+  if (cfg.enabled) {
+    try {
+      const transport = nodemailer.createTransport({
+        host: cfg.host, port: cfg.port, secure: cfg.secure,
+        auth: { user: cfg.user, pass: cfg.pass },
+        connectionTimeout: 10000, greetingTimeout: 10000, socketTimeout: 25000,
+      })
+      const result = await transport.sendMail({
+        from: '"' + cfg.fromName + '" <' + cfg.from + '>',
+        to: input.to, subject: input.subject, html: input.html, text: input.text || plainText(input.html),
+      })
+      const matches = (value: unknown) => typeof value === 'string' && value.trim().toLowerCase() === input.to.toLowerCase()
+      const accepted = Array.isArray(result.accepted) ? result.accepted : []
+      const rejected = Array.isArray(result.rejected) ? result.rejected : []
+      if (accepted.some(matches)) return finish('SENT', 'CERTIFICATE_EMAIL_SMTP_ACCEPTED')
+      smtpRejected = accepted.length === 0 && rejected.some(matches)
+      if (!smtpRejected) return finish('UNKNOWN', 'CERTIFICATE_EMAIL_SMTP_UNCONFIRMED')
+    } catch (error) {
+      smtpRejected = isDefinitiveSmtpRejection(error)
+      if (!smtpRejected) return finish('UNKNOWN', 'CERTIFICATE_EMAIL_SMTP_UNCONFIRMED')
+    }
+  }
+  // Fallback is safe only if SMTP was not attempted or definitely rejected
+  // this single-recipient message. Never send a second copy on timeout.
+  try {
+    const { apiKey, from } = await getResendConfig()
+    if (!apiKey || !from) return finish('RETRYABLE',
+      smtpRejected ? 'CERTIFICATE_EMAIL_SMTP_REJECTED_NO_FALLBACK' : 'CERTIFICATE_EMAIL_NOT_CONFIGURED', !smtpRejected)
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from, to: [input.to], subject: input.subject, html: input.html, text: input.text || plainText(input.html) }),
+      signal: AbortSignal.timeout(25000),
+    })
+    const data = await res.json().catch(() => null)
+    const status = classifyCertificateResendResponse(res.status, data)
+    return finish(status, 'CERTIFICATE_EMAIL_RESEND_' + status + (smtpRejected ? '_AFTER_SMTP_REJECTION' : ''))
+  } catch {
+    return finish('UNKNOWN', 'CERTIFICATE_EMAIL_RESEND_UNCONFIRMED')
+  }
+}
+
 export async function sendEmailDetailed(rawInput: SendEmailInput): Promise<EmailDeliveryStatus> {
   if (hasAactTestRecipient(rawInput.to)) {
     await db.emailLog.create({ data: { to: rawInput.to, subject: rawInput.subject, event: rawInput.event, status: 'SKIPPED', error: 'AACT_TEST_RECIPIENT_BLOCKED' } }).catch((error) => { console.warn('Failed to log blocked test email.', error) })

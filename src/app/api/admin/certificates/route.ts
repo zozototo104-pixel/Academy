@@ -6,6 +6,244 @@ import { emailCertificateIssued } from '@/lib/mailer'
 import { adminPaginationMeta, cleanAdminQuery, parseAdminPagination } from '@/lib/admin-query'
 import { completeEnrollmentIfEligible } from '@/lib/enrollment-completion'
 
+import { createHash } from 'node:crypto'
+import { certificateNoticeCallback, certificateNoticeKey, certificateNoticeReceiptKey, createCertificateNoticeLedger, dispatchCertificateNotice, isDefinitiveWhatsAppRejection, noticeCanSend, noticeView, reconcileCertificateNoticeReceipt, type NoticeChannel, type NoticeOutcome, type NoticeView } from '@/lib/certificate-identity'
+import { certificateVerificationUrl } from '@/lib/w3c/certificate-credential'
+
+type CertificateNoticeSource = 'regular' | 'comprehensive' | 'legacy'
+type CertificateNoticeSelection = { source: CertificateNoticeSource; examId?: string; candidateId?: string }
+class CertificateNoticeError extends Error {
+  constructor(public status: number, message: string) { super(message) }
+}
+
+const certificateNoticeTemplate = process.env.CERTIFICATE_NOTICE_WHATSAPP_TEMPLATE?.trim() || 'certificate_ready_ar'
+const certificateNoticeLedger = createCertificateNoticeLedger(db)
+
+// The signed webhook writes the current claim directly. Reconcile an
+// opaque-message receipt as a fallback for Meta events without callback data.
+async function readCertificateWhatsAppNotice(id: string) {
+  return reconcileCertificateNoticeReceipt(certificateNoticeLedger, id, async messageId => {
+    const [receipt, archived] = await Promise.all([
+      certificateNoticeLedger.read(certificateNoticeReceiptKey(messageId)),
+      db.whatsAppConversationMessage.findFirst({ where: { whatsappMessageId: messageId, direction: 'OUTBOUND' }, select: { status: true } }),
+    ])
+    if (archived?.status === 'READ' || archived?.status === 'DELIVERED') return archived.status
+    return receipt || archived?.status || null
+  })
+}
+
+function certificateNoticeSelection(req: NextRequest): CertificateNoticeSelection {
+  const source = req.nextUrl.searchParams.get('source')
+  if (source !== 'regular' && source !== 'comprehensive' && source !== 'legacy') {
+    throw new CertificateNoticeError(400, 'مصدر بطاقة الشهادة غير صالح')
+  }
+  const examId = req.nextUrl.searchParams.get('examId') || undefined
+  const candidateId = req.nextUrl.searchParams.get('candidateId') || undefined
+  if (source === 'comprehensive' && (!examId || !candidateId)) {
+    throw new CertificateNoticeError(400, 'معرّف الامتحان والمرشح مطلوبان')
+  }
+  return { source, examId, candidateId }
+}
+
+async function loadCertificateNotice(id: string, selection: CertificateNoticeSelection) {
+  const { normalizePhone, normalizePhoneToInternationalWaId, SUPPORTED_COUNTRIES } = await import('@/lib/admission-validation')
+  const { hasAactTestRecipient } = await import('@/lib/prod-safety')
+  const cert = await db.certificate.findUnique({
+    where: { id },
+    select: {
+      id: true, type: true, legacy: true, comprehensiveExamId: true, serial: true, qrToken: true,
+      holderName: true, valid: true, revokedAt: true, uploadedFileKey: true, stampedFileKey: true, country: true,
+      user: { select: { id: true, role: true, email: true, notificationEmail: true, phone: true, country: true } },
+    },
+  })
+  if (!cert) throw new CertificateNoticeError(404, 'الشهادة غير موجودة')
+  const matches = selection.source === 'regular'
+    ? cert.type === 'PROGRAM_COMPLETION' && !cert.legacy && !cert.comprehensiveExamId
+    : selection.source === 'legacy'
+      ? cert.type === 'PROGRAM_COMPLETION' && cert.legacy && !cert.comprehensiveExamId
+      : cert.type === 'COMPREHENSIVE_EXAM' && !cert.legacy && cert.comprehensiveExamId === selection.examId
+  if (!matches) throw new CertificateNoticeError(404, 'الشهادة لا تتبع البطاقة المحددة')
+  const name = cert.holderName.replace(/\s+/g, ' ').trim()
+  if (!cert.valid || cert.revokedAt || !cert.uploadedFileKey || !cert.stampedFileKey || !cert.qrToken || !cert.serial || !name) {
+    throw new CertificateNoticeError(409, 'الإشعار متاح فقط لشهادة صالحة رُفعت وحُفظت مختومة')
+  }
+  const owner = cert.user
+  if (!owner || owner.role !== 'STUDENT') throw new CertificateNoticeError(409, 'الشهادة غير مرتبطة بحساب طالب صالح للإشعار')
+  if (selection.source === 'comprehensive') {
+    const candidate = await db.comprehensiveExamCandidate.findFirst({
+      where: { id: selection.candidateId, examId: selection.examId, userId: owner.id,
+        attempts: { some: { status: 'GRADED', passed: true, examId: selection.examId } } },
+      select: { id: true },
+    })
+    if (!candidate) throw new CertificateNoticeError(409, 'شهادة الامتحان لا تطابق المرشح الناجح المرتبط بها')
+  }
+  if (hasAactTestRecipient(owner.email)) throw new CertificateNoticeError(409, 'لا يرسل إشعار الشهادة إلى حساب تجريبي')
+  // The very same helper encodes the QR in stampLegacyCertificatePdf.
+  const url = certificateVerificationUrl(cert)
+  const parsed = new URL(url)
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    throw new CertificateNoticeError(409, 'رابط الشهادة الرسمي غير مهيأ عبر HTTPS')
+  }
+  const address = String(owner.notificationEmail || owner.email || '').trim()
+  const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address) && !hasAactTestRecipient(address) ? address : null
+  const normalized = normalizePhone(owner.phone || '')
+  const country = owner.country || cert.country
+  const knownCountry = Boolean(country && country !== 'أخرى' && SUPPORTED_COUNTRIES.includes(country))
+  const digits = normalized.startsWith('+') || knownCountry ? normalizePhoneToInternationalWaId(normalized, country) : ''
+  const phone = /^[1-9]\d{7,14}$/.test(digits) ? digits : null
+  const parameters: [string, string, string] = [name, cert.serial, url]
+  const revision = createHash('sha256').update(JSON.stringify([
+    cert.id, cert.stampedFileKey, cert.uploadedFileKey, parameters, owner.id, owner.email, email, phone, selection,
+  ])).digest('hex')
+  return { cert, parameters, email, phone, revision }
+}
+type CertificateNoticeContext = Awaited<ReturnType<typeof loadCertificateNotice>>
+
+function certificateNoticeResponse(ctx: CertificateNoticeContext, email: NoticeView, whatsapp: NoticeView) {
+  return NextResponse.json({
+    certificateId: ctx.cert.id, holderName: ctx.cert.holderName, serial: ctx.cert.serial,
+    revision: ctx.revision, emailAddress: ctx.email, whatsappNumber: ctx.phone ? '+' + ctx.phone : null,
+    email, whatsapp,
+  }, { headers: { 'Cache-Control': 'no-store' } })
+}
+
+function certificateNoticeReadiness(view: NoticeView, reason: string | null): NoticeView {
+  return reason && noticeCanSend(view) ? { status: 'BLOCKED', message: reason } : view
+}
+
+async function certificateNoticeStatus(req: NextRequest) {
+  const id = req.nextUrl.searchParams.get('certificateId') || ''
+  if (!id) throw new CertificateNoticeError(400, 'معرّف الشهادة مطلوب')
+  const ctx = await loadCertificateNotice(id, certificateNoticeSelection(req))
+  const { isEmailDeliveryConfigured } = await import('@/lib/mailer')
+  const { getWhatsAppCloudConfig } = await import('@/lib/whatsapp-cloud')
+  const [emailState, whatsappState, emailConfigured] = await Promise.all([
+    certificateNoticeLedger.read(certificateNoticeKey(id, 'email')),
+    readCertificateWhatsAppNotice(id),
+    isEmailDeliveryConfigured(),
+  ])
+  return certificateNoticeResponse(ctx,
+    certificateNoticeReadiness(noticeView(emailState), !ctx.email ? 'لا يوجد بريد صالح للطالب' : !emailConfigured ? 'خدمة البريد غير مهيأة' : null),
+    certificateNoticeReadiness(noticeView(whatsappState), !ctx.phone ? 'لا يوجد رقم واتساب دولي صالح للطالب' : !getWhatsAppCloudConfig() ? 'خدمة واتساب غير مهيأة' : null),
+  )
+}
+
+async function certificateNoticeSend(req: NextRequest, body: { certificateId?: unknown; revision?: unknown; confirmed?: unknown; whatsappConsent?: unknown }, admin: { id: string; name?: string | null }) {
+  if (!req.headers.get('content-type')?.includes('application/json')) {
+    throw new CertificateNoticeError(415, 'طلب JSON مطلوب')
+  }
+  if (body.confirmed !== true || typeof body.certificateId !== 'string' || !body.certificateId ||
+      typeof body.revision !== 'string' || !/^[a-f0-9]{64}$/.test(body.revision)) {
+    throw new CertificateNoticeError(400, 'يجب تأكيد بيانات الإشعار أولًا')
+  }
+  const { checkDatabaseRateLimit, rateLimitJson } = await import('@/lib/rate-limit')
+  const limit = await checkDatabaseRateLimit('certificate-notify:admin:' + admin.id, 60, 60_000)
+  if (!limit.ok) return rateLimitJson(limit)
+  const ctx = await loadCertificateNotice(body.certificateId, certificateNoticeSelection(req))
+  if (ctx.revision !== body.revision) {
+    throw new CertificateNoticeError(409, 'تغيّرت بيانات الشهادة أو الطالب؛ أعد فتح الإشعار للتأكيد')
+  }
+  const { emailTemplate, infoRows, isEmailDeliveryConfigured, sendCertificateNoticeEmail } = await import('@/lib/mailer')
+  const { checkOfficialWhatsAppTemplate, getWhatsAppCloudConfig, sendOfficialWhatsAppTemplate, WhatsAppTemplateRequestError } = await import('@/lib/whatsapp-cloud')
+  const config = getWhatsAppCloudConfig()
+  const [name, serial, url] = ctx.parameters
+  const text = [
+    'عزيزي/عزيزتي ' + name + '،',
+    'مبارك لكم التخرج، تم توثيق وتصديق شهادتكم لدى الأكاديمية الأمريكية للاستشارات والتدريب (AACT).',
+    'الرقم التسلسلي للشهادة: ' + serial,
+    'رابط التحقق من الشهادة: ' + url,
+    'يمكنكم التحقق من صحة الشهادة بإدخال الرقم التسلسلي في صفحة التحقق من الشهادات، أو مسح رمز QR المثبت على شهادتكم.',
+    'نتمنى لكم دوام التوفيق والنجاح.',
+  ].join('\n\n')
+  const safeName = name.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[c])
+  const run = async (channel: NoticeChannel, prepare: () => Promise<string | null>, send: (claimId: string) => Promise<NoticeOutcome>) => {
+    try {
+      if (channel === 'whatsapp') await readCertificateWhatsAppNotice(ctx.cert.id)
+      return await dispatchCertificateNotice(certificateNoticeLedger, certificateNoticeKey(ctx.cert.id, channel), prepare, send)
+    }
+    catch {
+      return { view: { status: 'UNKNOWN', message: 'تعذر التحقق من سجل الإرسال؛ راجع السجل قبل إعادة الإرسال.' } as NoticeView, newlySent: false, providerMessageId: undefined }
+    }
+  }
+  const [emailResult, whatsappResult] = await Promise.all([
+    run('email', async () => {
+      if (!ctx.email) return 'لا يوجد بريد صالح للطالب'
+      return await isEmailDeliveryConfigured() ? null : 'خدمة البريد غير مهيأة'
+    }, async () => {
+      const delivery = await sendCertificateNoticeEmail({
+        to: ctx.email!, identityMail: true, event: 'CERTIFICATE_VERIFIED',
+        subject: 'توثيق وتصديق الشهادة — الأكاديمية الأمريكية للاستشارات والتدريب', text,
+        html: emailTemplate('توثيق وتصديق الشهادة',
+          '<p>عزيزي/عزيزتي <strong>' + safeName + '</strong>،</p><p>مبارك لكم التخرج، تم توثيق وتصديق شهادتكم لدى الأكاديمية الأمريكية للاستشارات والتدريب (AACT).</p>' +
+          infoRows([{ label: 'الرقم التسلسلي للشهادة', value: serial }, { label: 'رابط التحقق', value: url }]) +
+          '<p>يمكنكم التحقق من صحة الشهادة بإدخال الرقم التسلسلي في صفحة التحقق من الشهادات، أو مسح رمز QR المثبت على شهادتكم.</p><p>نتمنى لكم دوام التوفيق والنجاح.</p>',
+          { label: 'التحقق من الشهادة', url }),
+      })
+      if (delivery === 'SENT') return { status: 'SENT' }
+      if (delivery === 'RETRYABLE') return { status: 'RETRYABLE', message: 'لم يقبل مزود البريد الرسالة؛ تحقق من إعدادات البريد وعنوان الطالب ثم أعد المحاولة.' }
+      return { status: 'UNKNOWN', message: 'تعذر تأكيد إرسال البريد؛ راجع سجل البريد قبل إعادة الإرسال.' }
+    }),
+    run('whatsapp', async () => {
+      if (body.whatsappConsent !== true) return 'يجب تأكيد موافقة الطالب على تلقي إشعارات واتساب'
+      if (!ctx.phone) return 'لا يوجد رقم واتساب دولي صالح للطالب'
+      if (!config) return 'خدمة واتساب غير مهيأة'
+      const row = await db.setting.findUnique({ where: { key: 'COMPREHENSIVE_EXAM_WHATSAPP_WABA_ID' }, select: { value: true } })
+      const wabaId = String(row?.value || process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || '').trim()
+      if (wabaId) {
+        const check = await checkOfficialWhatsAppTemplate(certificateNoticeTemplate, 'ar', wabaId, { bodyParameterCount: 3 })
+        if (check.checked && !check.ok) return check.message
+        if (check.checked && check.headerFormat === 'IMAGE') return 'قالب الشهادة يجب أن يستخدم رأسًا نصيًا ثابتًا دون صورة'
+      }
+      return null
+    }, async (claimId) => {
+      try {
+        const result = await sendOfficialWhatsAppTemplate(ctx.phone!, certificateNoticeTemplate, ctx.parameters, {
+          languageCode: 'ar', callbackData: certificateNoticeCallback(ctx.cert.id, claimId),
+        })
+        const providerMessageId = String(result?.messages?.[0]?.id || '').trim()
+        if (!providerMessageId) return { status: 'UNKNOWN', message: 'لم تُرجع Meta معرّف رسالة؛ راجع سجل المزوّد قبل إعادة الإرسال.' }
+        return { status: 'SENT', providerMessageId }
+      } catch (error) {
+        if (error instanceof WhatsAppTemplateRequestError &&
+            isDefinitiveWhatsAppRejection(error.httpStatus, error.errorCode, error.hasMessageId)) {
+          return { status: 'RETRYABLE', message: 'رفضت Meta طلب الإرسال (رمز ' + String(error.errorCode) + '). صحّح السبب ثم أعد المحاولة.' }
+        }
+        return { status: 'UNKNOWN', message: 'تعذر تأكيد إرسال واتساب؛ راجع سجل Meta قبل أي إعادة إرسال.' }
+      }
+    }),
+  ])
+  if (whatsappResult.newlySent && ctx.phone) {
+    const { recordWhatsAppOutboundMessage } = await import('@/lib/whatsapp-conversations')
+    await recordWhatsAppOutboundMessage({
+      waId: ctx.phone, phoneNumberId: config?.phoneNumberId || null, displayName: name,
+      text: 'قالب إشعار الشهادة — الرقم التسلسلي: ' + serial,
+      sender: 'SYSTEM', whatsappMessageId: whatsappResult.providerMessageId || null,
+      sentById: admin.id, sentByName: admin.name || 'Admin', rawType: 'template',
+      meta: { certificateNoticeId: ctx.cert.id, templateName: certificateNoticeTemplate },
+    }).catch(() => { console.warn('Certificate notice WhatsApp archive failed') })
+  }
+  // Read after the archive write too, closing the early-webhook race.
+  let whatsappView = whatsappResult.view
+  try {
+    const raw = await readCertificateWhatsAppNotice(ctx.cert.id)
+    // Retain a request-local BLOCKED reason if no durable claim was made.
+    const durable = noticeView(raw)
+    if (!noticeCanSend(durable) || whatsappView.status !== 'BLOCKED') whatsappView = durable
+  } catch { /* preserve the already-known per-request result */ }
+  await db.auditLog.create({ data: {
+    actorId: admin.id, actorName: admin.name || 'Admin', action: 'NOTIFY_CERTIFICATE_STUDENT',
+    entity: 'Certificate', entityId: ctx.cert.id,
+    details: serial + ' — email=' + emailResult.view.status + '; whatsapp=' + whatsappView.status + '; whatsappConsent=' + (body.whatsappConsent === true),
+  } }).catch(() => { console.warn('Certificate notice audit failed') })
+  return certificateNoticeResponse(ctx, emailResult.view, whatsappView)
+}
+
+function certificateNoticeErrorResponse(error: unknown) {
+  if (error instanceof CertificateNoticeError) return NextResponse.json({ error: error.message }, { status: error.status })
+  console.error('Certificate notification request failed')
+  return NextResponse.json({ error: 'تعذر إتمام طلب الإشعار؛ افتح حالة الإشعار قبل إعادة المحاولة' }, { status: 500 })
+}
+
 function cleanOptional(value: unknown) {
   const text = String(value ?? '').trim().replace(/\s+/g, ' ')
   return text || null
@@ -23,6 +261,10 @@ export async function GET(req: NextRequest) {
   try {
     await requireAdmin()
     const sp = req.nextUrl.searchParams
+    if (sp.get('action') === 'notify-student') {
+      try { return await certificateNoticeStatus(req) }
+      catch (error) { return certificateNoticeErrorResponse(error) }
+    }
     const { page, pageSize, skip, take } = parseAdminPagination(sp, { pageSize: 25, maxPageSize: 100 })
     const search = cleanAdminQuery(sp.get('search'))
     const type = cleanAdminQuery(sp.get('type'))
@@ -115,7 +357,12 @@ export async function PATCH(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const admin = await requireAdmin()
-    const { admissionId, holderName, program, country, userId, enrollmentId } = await req.json()
+    const body = await req.json()
+    if (body?.action === 'notify-student') {
+      try { return await certificateNoticeSend(req, body, admin) }
+      catch (error) { return certificateNoticeErrorResponse(error) }
+    }
+    const { admissionId, holderName, program, country, userId, enrollmentId } = body
 
     const app = admissionId
       ? await db.admissionApplication.findUnique({ where: { id: admissionId } })

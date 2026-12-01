@@ -717,6 +717,8 @@ export async function __processWhatsAppEventForTests(eventId: string) {
 type WhatsAppDeliveryStatusUpdate = {
   id: string
   status: string
+  callbackData?: string
+  phoneNumberId?: string
   errors: Array<{ code: any; title: any; message: any }>
 }
 
@@ -731,6 +733,8 @@ function extractWhatsAppStatusUpdates(payload: any): WhatsAppDeliveryStatusUpdat
         updates.push({
           id,
           status: String(status?.status || ''),
+          callbackData: typeof status?.biz_opaque_callback_data === 'string' ? status.biz_opaque_callback_data : undefined,
+          phoneNumberId: String(value?.metadata?.phone_number_id || '').trim(),
           errors: Array.isArray(status?.errors)
             ? status.errors.map((e: any) => ({ code: e?.code ?? null, title: e?.title ?? null, message: e?.message ?? null })).slice(0, 3)
             : [],
@@ -739,6 +743,49 @@ function extractWhatsAppStatusUpdates(payload: any): WhatsAppDeliveryStatusUpdat
     }
   }
   return updates
+}
+
+// Separate from the general conversation archive. A certificate callback
+// can arrive before its outbound row exists, or even before the HTTP send
+// completes. Only statuses from this configured sender and the signed POST
+// may settle that claim. Missing callback data uses the opaque message ID.
+async function applyCertificateNoticeStatuses(updates: WhatsAppDeliveryStatusUpdate[]) {
+  const expected = expectedWhatsAppPhoneNumberId()
+  if (!expected) return
+  const { applyCertificateNoticeDelivery, certificateNoticeReceiptKey, createCertificateNoticeLedger,
+    isNoticeDeliveryStatus, recordCertificateNoticeReceipt, CERTIFICATE_NOTICE_RECEIPT_PREFIX } = await import('@/lib/certificate-identity')
+  const ledger = createCertificateNoticeLedger(db)
+  let wroteReceipt = false
+  for (const update of updates) {
+    if (update.phoneNumberId !== expected || !update.id || update.id.length > 512) continue
+    const incoming = update.status.toUpperCase()
+    if (!isNoticeDeliveryStatus(incoming)) continue
+    if (update.callbackData?.startsWith('aact-cert-notice-v1:')) {
+      await applyCertificateNoticeDelivery(ledger, update.callbackData, update.id, incoming)
+      // Keep a receipt as well, so an early callback cannot leave an
+      // inconsistent archive if the HTTP request later saves the row.
+      await recordCertificateNoticeReceipt(ledger, certificateNoticeReceiptKey(update.id), incoming)
+      wroteReceipt = true
+      continue
+    }
+    // For a callback-less status, ignore unrelated archived messages.
+    // Unarchived terminal statuses may precede a certificate HTTP response.
+    if (incoming === 'SENT') continue
+    const row = await db.whatsAppConversationMessage.findFirst({
+      where: { whatsappMessageId: update.id, direction: 'OUTBOUND' },
+      select: { meta: true },
+    })
+    if (row && !(row.meta as { certificateNoticeId?: string } | null)?.certificateNoticeId) continue
+    await recordCertificateNoticeReceipt(ledger, certificateNoticeReceiptKey(update.id), incoming)
+    wroteReceipt = true
+  }
+  // Bound orphan receipt retention. Their values contain a status only;
+  // no student information or certificate verification URL is persisted.
+  if (wroteReceipt && Math.random() < 0.02) {
+    await db.setting.deleteMany({
+      where: { key: { startsWith: CERTIFICATE_NOTICE_RECEIPT_PREFIX }, updatedAt: { lt: new Date(Date.now() - 90 * 86400000) } },
+    }).catch(() => {})
+  }
 }
 
 const WHATSAPP_DELIVERY_RANK: Record<string, number> = { SENT: 1, DELIVERED: 2, READ: 3 }
@@ -822,7 +869,15 @@ export async function POST(req: NextRequest) {
   // واردة — سجل التدقيق يبقى كما هو في فرع «لا رسائل» أدناه.
   const payloadSummary = summarizeNonMessageWhatsAppPayload(payload)
   if (payloadSummary.statusUpdates.length) {
-    await applyWhatsAppDeliveryStatuses(extractWhatsAppStatusUpdates(payload)).catch((error) => {
+    const statusUpdates = extractWhatsAppStatusUpdates(payload)
+    try {
+      await applyCertificateNoticeStatuses(statusUpdates)
+    } catch (error) {
+      // Do not acknowledge an unpersisted certificate receipt: Meta retries.
+      console.warn('Certificate notice delivery receipt failed:', String(error).slice(0, 300))
+      return NextResponse.json({ ok: false, error: 'Certificate delivery receipt temporarily unavailable' }, { status: 503 })
+    }
+    await applyWhatsAppDeliveryStatuses(statusUpdates).catch((error) => {
       console.warn('WhatsApp delivery status apply failed:', String(error).slice(0, 300))
     })
   }

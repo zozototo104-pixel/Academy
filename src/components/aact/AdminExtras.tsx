@@ -13,7 +13,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
 import { CertificateDialog, CertificateData } from '@/components/aact/CertificateDialog'
-import CertificateStampEditor, { parseCertificateStampLayout, serializeCertificateStampLayout as serializeStampLayout, type CertificateStampField, type CertificateStampLayout } from '@/components/aact/CertificateStampEditor'
+import CertificateStampEditor, { CertificateStudentNotifyButton, parseCertificateStampLayout, serializeCertificateStampLayout as serializeStampLayout, type CertificateStampField, type CertificateStampLayout } from '@/components/aact/CertificateStampEditor'
 import { AdminAITab } from '@/components/aact/AdminAITab'
 import { AdminListToolbar, AdminPager, matchesAdminSearch, pageItems, safePage } from '@/components/aact/AdminListTools'
 import { RefreshPaymentAmountButton } from '@/components/aact/RefreshPaymentAmountButton'
@@ -3213,6 +3213,7 @@ export function AdminCertificatesTab() {
                         <Button size="sm" onClick={() => uploadRegularCertFile(c)} disabled={Boolean(certUploadBusy)}>
                           {certUploadBusy === `cert-upload-${c.serial}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />} حفظ المختوم
                         </Button>
+                        {c.id && c.valid !== false && !c.revokedAt && c.uploadedFileKey && c.stampedFileKey && <CertificateStudentNotifyButton certificateId={c.id} source="regular" disabled={Boolean(certUploadBusy)} />}
                       </div>
                     </div>
                   )}

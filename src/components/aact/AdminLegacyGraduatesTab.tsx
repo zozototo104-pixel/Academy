@@ -13,7 +13,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Award, Download, Eye, FileArchive, FileSpreadsheet, Loader2, Mail, PenLine, Plus, RefreshCw, Search, ShieldOff, Trash2, Upload } from 'lucide-react'
 import { useAppStore } from '@/lib/store'
-import CertificateStampEditor, { CERTIFICATE_STAMP_FIELDS, DEFAULT_CERTIFICATE_STAMP_LAYOUT, parseCertificateStampLayout, type CertificateStampField, type CertificateStampLayout } from '@/components/aact/CertificateStampEditor'
+import CertificateStampEditor, { CertificateStudentNotifyButton, CERTIFICATE_STAMP_FIELDS, DEFAULT_CERTIFICATE_STAMP_LAYOUT, parseCertificateStampLayout, type CertificateStampField, type CertificateStampLayout } from '@/components/aact/CertificateStampEditor'
 
 type LegacyGraduateCertificate = {
   id: string
@@ -745,6 +745,7 @@ export default function AdminLegacyGraduatesTab() {
                 <div className="flex flex-wrap gap-2">
                   <Button size="sm" variant="outline" onClick={() => { if (cert.user?.id) openStudentPreview(cert.user.id); else setProfileFor(cert) }} className="gap-1"><Eye className="h-3.5 w-3.5" /> عرض</Button>
                   <Button size="sm" variant="outline" onClick={() => openUpload(cert)} className="gap-1"><Upload className="h-3.5 w-3.5" /> رفع/ختم</Button>
+                  {cert.valid && cert.uploadedFileKey && cert.stampedFileKey && <CertificateStudentNotifyButton certificateId={cert.id} source="legacy" disabled={Boolean(busy)} />}
                   <Button size="sm" variant="outline" onClick={() => window.open(`/api/pdf/certificates/${encodeURIComponent(cert.serial)}`, '_blank')} className="gap-1"><Download className="h-3.5 w-3.5" /> تحميل PDF</Button>
                   <Button size="sm" variant="outline" onClick={() => resendInvite(cert)} disabled={busy === `invite:${cert.id}`} className="gap-1"><Mail className="h-3.5 w-3.5" /> إرسال التفعيل</Button>
                   <Button size="sm" variant="outline" onClick={() => openEdit(cert)} className="gap-1"><PenLine className="h-3.5 w-3.5" /> تعديل</Button>
