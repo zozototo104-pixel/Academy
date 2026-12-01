@@ -445,3 +445,45 @@ pgTest('thesis extensions are scoped, reasoned, idempotent and enforce the final
     await db.program.deleteMany({ where: { id: programId } })
   }
 })
+
+
+const { buildHumanSupervisorAssignedStudentsContext } = await import('@/lib/human-supervisor-context')
+const { findScheduledStudentDefense } = await import('@/lib/defense-agent-context')
+
+pgTest('assigned supervisor and defense contexts isolate different program research and private messages', async () => {
+  const other = prefix + '-scope-other'
+  const second = prefix + '-scope-second'
+  const own = prefix + '-scope-own'
+  const hiddenTitle = 'PRIVATE_SECOND_PROGRAM_RESEARCH_' + prefix
+  const visibleTitle = 'ASSIGNED_RESEARCH_' + prefix
+  const hiddenMessage = 'PRIVATE_SECOND_PROGRAM_MESSAGE_' + prefix
+  const visibleMessage = 'ASSIGNED_MESSAGE_' + prefix
+  await db.program.create({ data: { id: other, slug: other, titleAr: 'برنامج منفصل', category: 'MASTERS', description: 'اختبار' } })
+  await db.admissionApplication.create({ data: { id: second, reference: second, userId: student.id, supervisorId: outsider.id,
+    programId: other, program: 'برنامج منفصل', fullName: student.name, phone: '123', country: 'PS', education: 'MASTER', email: student.id + '@example.test', status: 'THESIS' } })
+  await db.thesisSubmission.create({ data: { id: second, admissionId: second, userId: student.id, title: hiddenTitle, abstract: 'محتوى اختبار', status: 'SCHEDULED', defenseDate: new Date(), extractionStatus: 'READY' } })
+  await db.thesisSubmission.create({ data: { id: own, admissionId: prefix, userId: student.id, title: visibleTitle, abstract: 'محتوى اختبار', status: 'SCHEDULED', defenseDate: new Date(), extractionStatus: 'READY' } })
+  await db.supervisorChannelMessage.createMany({ data: [
+    { id: second, admissionId: second, studentId: student.id, supervisorId: outsider.id, senderRole: 'STUDENT', scope: 'SUPERVISION', content: hiddenMessage },
+    { id: own, admissionId: prefix, studentId: student.id, supervisorId: supervisor.id, senderRole: 'STUDENT', scope: 'SUPERVISION', content: visibleMessage },
+  ] })
+  try {
+    const context = await buildHumanSupervisorAssignedStudentsContext(supervisor.id)
+    expect(context).toContain(visibleTitle)
+    expect(context).toContain(visibleMessage)
+    expect(context).not.toContain(hiddenTitle)
+    expect(context).not.toContain(hiddenMessage)
+    expect(await findScheduledStudentDefense(student.id)).toBeNull()
+    expect((await findScheduledStudentDefense(student.id, second))?.id).toBe(second)
+    expect(await findScheduledStudentDefense(outsider.id, second)).toBeNull()
+    await db.thesisSubmission.deleteMany({ where: { id: own } })
+    const after = await buildHumanSupervisorAssignedStudentsContext(supervisor.id)
+    expect(after).not.toContain(hiddenTitle)
+    expect(after).not.toContain(hiddenMessage)
+  } finally {
+    await db.supervisorChannelMessage.deleteMany({ where: { id: { in: [own, second] } } })
+    await db.thesisSubmission.deleteMany({ where: { id: { in: [own, second] } } })
+    await db.admissionApplication.deleteMany({ where: { id: second } })
+    await db.program.deleteMany({ where: { id: other } })
+  }
+})

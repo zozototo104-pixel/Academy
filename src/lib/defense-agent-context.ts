@@ -45,9 +45,14 @@ export function buildDefenseOnlyContextForTest(input: { thesisTitle: string; dig
 export async function findScheduledStudentDefense(userId: string, thesisId?: string | null) {
   const where: any = { userId, status: 'SCHEDULED' }
   if (thesisId) where.id = thesisId
+  else {
+    const candidates = await db.thesisSubmission.findMany({ where, select: { id: true }, take: 2 })
+    // Multiple scheduled research records require explicit selection.
+    if (candidates.length !== 1) return null
+    where.id = candidates[0].id
+  }
   return db.thesisSubmission.findFirst({
     where,
-    orderBy: { defenseDate: 'asc' },
     include: {
       admission: { select: { program: true, programRef: { select: { titleAr: true, titleEn: true, category: true } } } },
       chunks: { where: { status: { not: 'FAILED' } }, orderBy: { index: 'asc' }, select: { index: true, summary: true, text: true, pageStart: true, pageEnd: true } },

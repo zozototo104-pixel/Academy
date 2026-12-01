@@ -39,8 +39,8 @@ async function buildStudentCard(app: any) {
         assignments: { where: { status: 'PUBLISHED' }, orderBy: [{ semester: 'asc' }, { createdAt: 'desc' }], select: { id: true, title: true, semester: true, type: true, points: true, weight: true, dueDays: true, dueAt: true, status: true } },
       },
     }) : null,
-    userId ? db.programExamAttempt.findMany({
-      where: { userId, ...(programId ? { exam: { programId } } : {}) },
+    userId && programId ? db.programExamAttempt.findMany({
+      where: { userId, exam: { programId } },
       orderBy: { createdAt: 'desc' },
       take: 100,
       include: {
@@ -48,8 +48,8 @@ async function buildStudentCard(app: any) {
         answers: { include: { question: { select: { text: true, modelAnswer: true, correctAnswer: true, cognitiveSkill: true, sourceBookTitle: true, points: true } } } },
       },
     }) : [],
-    userId ? db.examAttempt.findMany({
-      where: { userId, ...(programId ? { exam: { unit: { programId } } } : {}) },
+    userId && programId ? db.examAttempt.findMany({
+      where: { userId, exam: { unit: { programId } } },
       orderBy: { submittedAt: 'desc' },
       take: 100,
       include: {
@@ -70,7 +70,7 @@ async function buildStudentCard(app: any) {
       include: { attempts: { where: { studentId: userId }, orderBy: { submittedAt: 'desc' }, take: 3 } },
     }) : [],
     userId ? db.supervisorChannelMessage.findMany({
-      where: { scope: 'SUPERVISION', OR: [{ admissionId: app.id }, { studentId: userId }] },
+      where: { scope: 'SUPERVISION', admissionId: app.id, studentId: userId },
       orderBy: { createdAt: 'desc' },
       take: 3,
     }) : [],

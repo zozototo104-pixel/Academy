@@ -5,7 +5,7 @@ import { requireUser } from '@/lib/auth'
 import { textAiComplete, textAiCompleteJson } from '@/lib/text-ai'
 import { notify, audit } from '@/lib/notify'
 import { storeFileBuffer, storageErrorMessage } from '@/lib/storage'
-import { buildSupervisorContext, mergeContext, buildSupervisorPersonaBlock, updateStudentAcademicMemory } from '@/lib/supervisor-ai'
+import { mergeContext, buildSupervisorPersonaBlock, updateStudentAcademicMemory } from '@/lib/supervisor-ai'
 import { AI_RATE_LIMITS, base64DecodedSize, enforceUserAiRateLimit } from '@/lib/ai-rate-limits'
 import { buildThesisDefenseContextFromDb, getThesisDigest, summarizeDigestForPrompt } from '@/lib/thesis-context'
 import { scoreDefenseBreakdown } from '@/lib/thesis-defense-score'
@@ -134,9 +134,8 @@ export async function POST(req: NextRequest) {
       const digest = legacyDefense ? null : await getThesisDigest(thesis.id)
       const digestContext = legacyDefense ? thesis.abstract : summarizeDigestForPrompt(digest, 6000)
       const wholeThesisContext = legacyDefense ? '' : await buildThesisDefenseContextFromDb(thesis.id, { thesisTitle: thesis.title, focusQuery: 'افتتاح المناقشة: مشكلة البحث والمنهجية والنتائج والإسهام ونقاط الضعف', maxChars: 18000 })
-      const rag = await buildSupervisorContext(user.id, { scope: 'DEFENSE_EXAMINER', query: `${thesis.title} ${digestContext.slice(0, 500)}` }).catch(() => '')
       const defenseAcademicContext = mergeContext(
-        rag,
+        '',
         legacyDefense
           ? `وضع المشرف الحالي: عضو لجنة مناقشة بحث تخرج.\nعنوان البحث: ${thesis.title}.\nهذه مناقشة قديمة بدون ملف البحث المعالج؛ استخدم العنوان والملخص الكامل فقط.\nملخص البحث:\n${thesis.abstract}`
           : `وضع المشرف الحالي: عضو لجنة مناقشة بحث تخرج.\nتصرف مثل مناقش بشري قرأ البحث كله.\n${wholeThesisContext}`
@@ -190,9 +189,8 @@ export async function POST(req: NextRequest) {
       const focusQuery = `${lastQuestion?.content || ''} ${answer} ${DEFENSE_CRITERIA_LABELS[criterion]} ${criterion}`
       const wholeThesisContext = legacyDefense ? '' : await buildThesisDefenseContextFromDb(thesis.id, { thesisTitle: thesis.title, focusQuery, maxChars: 18000 })
       const thesisContextForEval = legacyDefense ? thesis.abstract : summarizeDigestForPrompt(digest, 4500)
-      const rag = await buildSupervisorContext(user.id, { scope: 'DEFENSE_EXAMINER', query: `${thesis.title} ${lastQuestion?.content || ''} ${answer}` }).catch(() => '')
       const defenseAcademicContext = mergeContext(
-        rag,
+        '',
         legacyDefense
           ? `وضع المشرف الحالي: عضو لجنة مناقشة بحث تخرج.\nعنوان البحث: ${thesis.title}.\nمناقشة قديمة بدون ملف البحث؛ استخدم الملخص الكامل فقط.\nملخص البحث:\n${thesis.abstract}\n\nالسؤال الحالي: ${lastQuestion?.content || 'غير محدد'}.\nقيّم وفق معيار ${criterion} (${DEFENSE_CRITERIA_LABELS[criterion]}).`
           : `وضع المشرف الحالي: عضو لجنة مناقشة بحث تخرج.\nتصرف مثل مناقش بشري قرأ البحث كاملًا. لا تقيّم خارج ملف البحث.\n${wholeThesisContext}\n\nالسؤال الحالي: ${lastQuestion?.content || 'غير محدد'}.\nإجابة الطالب بين حدود التقييم فقط. قيّم وفق معيار ${criterion} (${DEFENSE_CRITERIA_LABELS[criterion]}).`
@@ -313,9 +311,8 @@ export async function POST(req: NextRequest) {
       const scores = studentMsgs.map((m) => finiteScore(m.score))
       const weighted = scoreDefenseBreakdown(DEFENSE_CRITERIA.map((criterion, index) => ({ criterion, score0to10: scores[index] ?? null })))
       const aiScore = weighted.score
-      const rag = await buildSupervisorContext(user.id, { scope: 'DEFENSE_EXAMINER', query: `${thesis.title} جلسة مناقشة منتهية مبكراً` }).catch(() => '')
       const defenseAcademicContext = mergeContext(
-        rag,
+        '',
         `وضع المشرف الحالي: عضو لجنة مناقشة بحث تخرج.\nعنوان البحث: ${thesis.title}.\nالجلسة انتهت مبكراً؛ اربط التوصية بملف الطالب ونتائجه وبحثه دون إصدار قرار نهائي بدلاً من اللجنة البشرية.`
       )
       const rec = await aiRecommendation(thesis.title, user.name, aiScore, scores.length, 'جلسة مبتورة — أنهى الطالب الجلسة مبكراً.', defenseAcademicContext)
@@ -614,12 +611,12 @@ async function aiLiveNote(title: string, abstract: string, thesisId: string, use
       .join('\n')
     if (`${dialog} ${latest}`.length < 45) return null
 
-    const rag = await buildSupervisorContext(userId, { scope: 'DEFENSE_EXAMINER', query: `${title} ${latest}` })
+    const researchContext = await buildThesisDefenseContextFromDb(thesisId, { thesisTitle: title, focusQuery: latest, maxChars: 10000 })
     const text = await textAiComplete({
       system: `${buildSupervisorPersonaBlock('DEFENSE')}\n\nأنت المستشار الذكي حاضر كعضو لجنة مناقشة فعلي بصوت داخل القاعة. لا تكتفي بطرح أسئلة؛ تفاعل مع كلام الطالب كما يفعل عضو اللجنة: قاطع بلطف عند الحاجة، علّق، أبدِ رأياً أكاديمياً، صحح مسار الإجابة، ثم اطرح سؤال متابعة قصيراً عند اللزوم. القرار النهائي يبقى للجنة البشرية. ترجع نصاً عربياً فقط بدون Markdown.`,
       history: [{
         role: 'user',
-        text: `${rag ? mergeContext(rag) + '\n\n' : ''}بحث: «${title}» — الملخص: ${abstract.slice(0, 900)}
+        text: `${researchContext}\n\nبحث: «${title}» — الملخص: ${abstract.slice(0, 900)}
 
 آخر كلام مباشر قاله الطالب الآن:
 ${latest || 'غير متوفر'}

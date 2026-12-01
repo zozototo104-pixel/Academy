@@ -34,16 +34,6 @@ function scoreAssignedStudent(row: AssignedAdmissionRow, query?: string | null):
   return q.split(/\s+/).filter((token) => token.length >= 3).reduce((score, token) => score + (haystack.includes(token) ? 1 : 0), 0)
 }
 
-function formatJsonArray(value?: string | null, max = 8): string[] {
-  if (!value) return []
-  try {
-    const parsed = JSON.parse(value)
-    return Array.isArray(parsed) ? parsed.map((x) => compactText(String(x || ''), 180)).filter(Boolean).slice(-max) : []
-  } catch {
-    return []
-  }
-}
-
 function formatBook(book: any, index: number): string {
   const title = book?.title || book?.titleEn || 'كتاب بلا عنوان'
   const desc = book?.description ? ` — وصف: ${compactText(book.description, 180)}` : ''
@@ -75,52 +65,41 @@ function formatProgramAcademicContext(program: any): string {
   return [books, units, guides, knowledge, safeExamSignals].filter(Boolean).join('\n')
 }
 
-function formatStudentMemory(memory: any): string {
-  if (!memory) return ''
-  const lines = [
-    memory.profileDigest ? `ملخص أكاديمي: ${compactText(memory.profileDigest, 320)}` : '',
-    formatJsonArray(memory.strengths).length ? `نقاط قوة: ${formatJsonArray(memory.strengths).join(' | ')}` : '',
-    formatJsonArray(memory.weaknesses).length ? `نقاط ضعف: ${formatJsonArray(memory.weaknesses).join(' | ')}` : '',
-    formatJsonArray(memory.conceptsToReview).length ? `مفاهيم للمراجعة: ${formatJsonArray(memory.conceptsToReview).join(' | ')}` : '',
-    formatJsonArray(memory.recommendedNextActions).length ? `خطوات مقترحة: ${formatJsonArray(memory.recommendedNextActions).join(' | ')}` : '',
-    memory.lastConversationSummary ? `آخر خلاصة محادثة: ${compactText(memory.lastConversationSummary, 260)}` : '',
-    formatJsonArray(memory.examSignals).length ? `إشارات امتحانية: ${formatJsonArray(memory.examSignals).join(' | ')}` : '',
-    formatJsonArray(memory.thesisSignals).length ? `إشارات بحث/مناقشة: ${formatJsonArray(memory.thesisSignals).join(' | ')}` : '',
-  ].filter(Boolean)
-  return lines.length ? lines.join('\n') : ''
-}
-
-async function loadSupervisorAssessments(studentIds: string[], supervisorId: string) {
-  if (!studentIds.length) return []
-  return db.supervisorAssessment.findMany({
-    where: { studentId: { in: studentIds }, OR: [{ supervisorId }, { supervisorId: null }] },
-    orderBy: { updatedAt: 'desc' },
-    take: 20,
-    select: {
-      title: true,
-      type: true,
-      semester: true,
-      status: true,
-      passScore: true,
-      totalPoints: true,
-      studentId: true,
-      attempts: {
-        orderBy: { submittedAt: 'desc' },
-        take: 3,
-        select: { status: true, score: true, passed: true, feedback: true, submittedAt: true, gradedAt: true },
-      },
-    },
-  }).catch(() => [])
-}
-
-async function loadSupervisorMessages(studentIds: string[], supervisorId: string) {
-  if (!studentIds.length) return []
-  return db.supervisorChannelMessage.findMany({
-    where: { studentId: { in: studentIds }, scope: 'SUPERVISION', OR: [{ supervisorId }, { supervisorId: null }] },
-    orderBy: { createdAt: 'desc' },
-    take: 30,
-    select: { studentId: true, senderRole: true, mode: true, content: true, createdAt: true },
-  }).catch(() => [])
+// Account-wide memory and unscoped legacy chat cannot establish that a
+// supervisor is authorized for a particular program. Keep them in storage,
+// but retrieve only the explicit admission/program records here.
+async function loadAssignedAcademicRecords(row: AssignedAdmissionRow, supervisorId: string) {
+  const userId = row.userId
+  const programId = row.programId
+  if (!userId || !programId) return { unitAttempts: [], programAttempts: [], assignments: [], assessments: [], messages: [] }
+  const [unitAttempts, programAttempts, assignments, assessments, messages] = await Promise.all([
+    db.examAttempt.findMany({
+      where: { userId, exam: { unit: { programId } } }, orderBy: { submittedAt: 'desc' }, take: 6,
+      select: { score: true, passed: true, status: true, feedback: true, submittedAt: true, exam: { select: { title: true, unit: { select: { title: true } } } } },
+    }).catch(() => []),
+    db.programExamAttempt.findMany({
+      where: { userId, exam: { programId } }, orderBy: { createdAt: 'desc' }, take: 6,
+      select: { score: true, passed: true, status: true, feedback: true, finalScore: true, appealStatus: true, submittedAt: true, exam: { select: { title: true, semester: true } } },
+    }).catch(() => []),
+    db.assignmentSubmission.findMany({
+      where: { userId, assignment: { programId } }, orderBy: { submittedAt: 'desc' }, take: 6,
+      select: { status: true, score: true, feedback: true, submittedAt: true, assignment: { select: { title: true, type: true, semester: true } } },
+    }).catch(() => []),
+    db.supervisorAssessment.findMany({
+      where: { admissionId: row.id, studentId: userId, OR: [{ supervisorId }, { supervisorId: null }] },
+      orderBy: { updatedAt: 'desc' }, take: 20,
+      select: { title: true, type: true, semester: true, status: true, passScore: true, attempts: {
+        where: { studentId: userId }, orderBy: { submittedAt: 'desc' }, take: 3,
+        select: { status: true, score: true, passed: true, feedback: true, submittedAt: true },
+      } },
+    }).catch(() => []),
+    db.supervisorChannelMessage.findMany({
+      where: { admissionId: row.id, studentId: userId, scope: 'SUPERVISION', OR: [{ supervisorId }, { supervisorId: null }] },
+      orderBy: { createdAt: 'desc' }, take: 6,
+      select: { senderRole: true, mode: true, content: true, createdAt: true },
+    }).catch(() => []),
+  ])
+  return { unitAttempts, programAttempts, assignments, assessments, messages }
 }
 
 export async function buildHumanSupervisorAssignedStudentsContext(supervisorId: string, query?: string | null): Promise<string> {
@@ -139,24 +118,10 @@ export async function buildHumanSupervisorAssignedStudentsContext(supervisorId: 
       program: true,
       status: true,
       userId: true,
+      programId: true,
       supervisorAt: true,
       thesisDeadline: true,
       approvedAt: true,
-      user: {
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          phone: true,
-          country: true,
-          academicMemory: true,
-          chatMessages: { orderBy: { createdAt: 'desc' }, take: 6, select: { role: true, content: true, mode: true, createdAt: true } },
-          examAttempts: { orderBy: { submittedAt: 'desc' }, take: 6, select: { score: true, passed: true, status: true, feedback: true, submittedAt: true, exam: { select: { title: true, unit: { select: { title: true } } } } } },
-          programExamAttempts: { orderBy: { createdAt: 'desc' }, take: 6, select: { score: true, passed: true, status: true, feedback: true, finalScore: true, appealStatus: true, submittedAt: true, exam: { select: { title: true, semester: true, booksUsed: true } } } },
-          assignmentSubmissions: { orderBy: { submittedAt: 'desc' }, take: 6, select: { status: true, score: true, feedback: true, submittedAt: true, assignment: { select: { title: true, type: true, semester: true } } } },
-          theses: { orderBy: { updatedAt: 'desc' }, take: 3, select: { title: true, status: true, aiScore: true, resultScore: true, passed: true, reviewNote: true, updatedAt: true } },
-        },
-      },
       programRef: {
         select: {
           titleAr: true,
@@ -173,7 +138,7 @@ export async function buildHumanSupervisorAssignedStudentsContext(supervisorId: 
           questionBankItems: { where: { status: 'APPROVED' }, orderBy: [{ qualityScore: 'desc' }, { updatedAt: 'desc' }], take: 14, select: { sourceEvidence: true, sourceBookTitle: true, sourceLocator: true, cognitiveSkill: true, difficulty: true, type: true } },
         },
       },
-      theses: { orderBy: { updatedAt: 'desc' }, take: 3, select: { title: true, status: true, aiScore: true, resultScore: true, passed: true, reviewNote: true, updatedAt: true } },
+      theses: { orderBy: { updatedAt: 'desc' }, take: 3, select: { userId: true, title: true, status: true, aiScore: true, resultScore: true, passed: true, reviewNote: true, updatedAt: true } },
     },
   }).catch(() => [])
 
@@ -184,44 +149,31 @@ export async function buildHumanSupervisorAssignedStudentsContext(supervisorId: 
     .sort((a, b) => (b.score - a.score) || String(a.row.fullName || '').localeCompare(String(b.row.fullName || ''), 'ar'))
   const selected = ranked.filter((item) => item.score > 0).slice(0, 6)
   const rows = (selected.length ? selected : ranked.slice(0, 8)).map((item) => item.row)
-  const studentIds = rows.map((row) => row.userId).filter(Boolean) as string[]
-  const [assessments, messages] = await Promise.all([
-    loadSupervisorAssessments(studentIds, supervisorId),
-    loadSupervisorMessages(studentIds, supervisorId),
-  ])
+  const records = await Promise.all(rows.map(row => loadAssignedAcademicRecords(row, supervisorId)))
 
   const blocks = rows.map((row, index) => {
-    const studentId = row.userId
-    const user = row.user
     const program = row.programRef
-    const memory = formatStudentMemory(user?.academicMemory)
-    const examAttempts = user?.examAttempts?.length
-      ? `امتحانات الوحدات المسلّمة:\n${user.examAttempts.map((a: any) => `- ${a.exam?.title || 'امتحان'} / ${a.exam?.unit?.title || 'وحدة'} — ${a.status}${a.score != null ? ` — ${a.score}` : ''}${a.passed != null ? ` — ${a.passed ? 'ناجح' : 'غير ناجح'}` : ''}${a.feedback ? ` — تغذية: ${compactText(a.feedback, 180)}` : ''}`).join('\n')}`
-      : ''
-    const programAttempts = user?.programExamAttempts?.length
-      ? `امتحانات البرنامج بعد التسليم:\n${user.programExamAttempts.map((a: any) => `- ${a.exam?.title || 'امتحان برنامج'} — فصل ${a.exam?.semester || 'غير محدد'} — ${a.status}${a.score != null ? ` — الدرجة ${a.score}` : ''}${a.finalScore != null ? ` — النهائية ${a.finalScore}` : ''}${a.passed != null ? ` — ${a.passed ? 'ناجح' : 'غير ناجح'}` : ''}${a.feedback ? ` — تغذية: ${compactText(a.feedback, 180)}` : ''}${a.appealStatus && a.appealStatus !== 'NONE' ? ` — اعتراض: ${a.appealStatus}` : ''}`).join('\n')}`
-      : ''
-    const assignments = user?.assignmentSubmissions?.length
-      ? `الواجبات المسلّمة:\n${user.assignmentSubmissions.map((s: any) => `- ${s.assignment?.title || 'واجب'} (${s.assignment?.type || 'نوع'}) — ${s.status}${s.score != null ? ` — ${s.score}` : ''}${s.feedback ? ` — تغذية: ${compactText(s.feedback, 160)}` : ''}`).join('\n')}`
-      : ''
-    const humanAssessments = assessments.filter((a: any) => a.studentId === studentId)
-    const assessmentBlock = humanAssessments.length
-      ? `اختبارات/تقييمات المشرف البشري دون مفاتيح إجابات:\n${humanAssessments.map((a: any) => `- ${a.title} (${a.type}) — ${a.status} — نجاح من ${a.passScore}%${a.attempts?.length ? ` — آخر محاولات: ${a.attempts.map((t: any) => `${t.status}${t.score != null ? `/${t.score}` : ''}${t.passed != null ? `/${t.passed ? 'ناجح' : 'غير ناجح'}` : ''}`).join(' | ')}` : ''}`).join('\n')}`
-      : ''
-    const messageBlock = messages.filter((m: any) => m.studentId === studentId).slice(0, 6).length
-      ? `آخر رسائل قناة الإشراف:\n${messages.filter((m: any) => m.studentId === studentId).slice(0, 6).map((m: any) => `- ${m.senderRole}${m.mode === 'VOICE' ? ' صوت' : ''}: ${compactText(m.content, 180)}`).join('\n')}`
-      : ''
-    const theses = (row.theses?.length ? row.theses : user?.theses || []).length
-      ? `بحث التخرج:\n${(row.theses?.length ? row.theses : user?.theses || []).map((t: any) => `- ${t.title} — ${t.status}${t.resultScore != null ? ` — نتيجة ${t.resultScore}` : ''}${t.aiScore != null ? ` — تقييم ذكي ${t.aiScore}` : ''}${t.reviewNote ? ` — ملاحظة: ${compactText(t.reviewNote, 160)}` : ''}`).join('\n')}`
-      : ''
-
+    const scoped = records[index]
+    const examAttempts = scoped.unitAttempts.length
+      ? 'امتحانات الوحدات المسلّمة:\n' + scoped.unitAttempts.map(a => '- ' + (a.exam?.title || 'امتحان') + ' — ' + a.status + (a.score != null ? ' — ' + a.score : '') + (a.feedback ? ' — تغذية: ' + compactText(a.feedback, 180) : '')).join('\n') : ''
+    const programAttempts = scoped.programAttempts.length
+      ? 'امتحانات البرنامج بعد التسليم:\n' + scoped.programAttempts.map(a => '- ' + (a.exam?.title || 'امتحان برنامج') + ' — ' + a.status + (a.score != null ? ' — الدرجة ' + a.score : '') + (a.finalScore != null ? ' — النهائية ' + a.finalScore : '') + (a.feedback ? ' — تغذية: ' + compactText(a.feedback, 180) : '')).join('\n') : ''
+    const assignments = scoped.assignments.length
+      ? 'الواجبات المسلّمة:\n' + scoped.assignments.map(a => '- ' + (a.assignment?.title || 'واجب') + ' — ' + a.status + (a.score != null ? ' — ' + a.score : '') + (a.feedback ? ' — تغذية: ' + compactText(a.feedback, 160) : '')).join('\n') : ''
+    const assessmentBlock = scoped.assessments.length
+      ? 'اختبارات/تقييمات المشرف البشري دون مفاتيح إجابات:\n' + scoped.assessments.map(a => '- ' + a.title + ' — ' + a.status + ' — نجاح من ' + a.passScore + '%' + (a.attempts.length ? ' — آخر محاولات: ' + a.attempts.map(t => t.status + (t.score != null ? '/' + t.score : '')).join(' | ') : '')).join('\n') : ''
+    const messageBlock = scoped.messages.length
+      ? 'آخر رسائل قناة الإشراف:\n' + scoped.messages.map(m => '- ' + m.senderRole + (m.mode === 'VOICE' ? ' صوت' : '') + ': ' + compactText(m.content, 180)).join('\n') : ''
+    const ownTheses = (row.theses || []).filter((t: any) => t.userId === row.userId)
+    const theses = ownTheses.length ? 'بحث التخرج:\n' + ownTheses.map((t: any) => '- ' + t.title + ' — ' + t.status +
+      (t.resultScore != null ? ' — نتيجة ' + t.resultScore : '') + (t.aiScore != null ? ' — تقييم ذكي ' + t.aiScore : '') +
+      (t.reviewNote ? ' — ملاحظة: ' + compactText(t.reviewNote, 160) : '')).join('\n') : ''
     return [
       `طالب معيّن ${index + 1}: ${row.fullName} — مرجع ${row.reference} — حالة الطلب ${row.status}`,
       `بيانات التواصل: ${row.email}${row.phone ? ` — ${row.phone}` : ''}${row.country ? ` — ${row.country}` : ''}`,
       `البرنامج: ${row.programRef?.titleAr || row.program}${row.programRef?.category ? ` — ${row.programRef.category}` : ''}${row.thesisDeadline ? ` — مهلة البحث ${new Date(row.thesisDeadline).toLocaleDateString('ar-EG')}` : ''}`,
-      `حدود الوصول: هذا الطالب ظاهر لأن admission.supervisorId يساوي حساب المشرف الحالي. لا تستخدم بيانات طلاب آخرين غير واردين هنا. لا تكشف مفاتيح إجابات أو إجابات نموذجية قبل التسليم.`,
+      `حدود الوصول: هذا التسجيل ظاهر لأن admission.supervisorId يساوي حساب المشرف الحالي. لا تستخدم بيانات تسجيل آخر ولو كان للطالب نفسه. لا تكشف مفاتيح إجابات أو إجابات نموذجية قبل التسليم.`,
       program ? formatProgramAcademicContext(program) : '',
-      memory ? `ذاكرة الطالب الأكاديمية:\n${memory}` : '',
       examAttempts,
       programAttempts,
       assignments,
