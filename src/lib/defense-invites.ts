@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { isAssignedStudent } from '@/lib/supervisor-scope'
+import { db } from '@/lib/db'
 
 // دعوات المناقشين الخارجيين لقاعة المناقشة + بوابة دخول القاعة.
 // قرار حارس 2026-10-30: حاضرون المناقشة هم مشرف الطالب الخاص + مناقشون خارجيون
