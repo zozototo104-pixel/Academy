@@ -22,22 +22,28 @@ const workspace = {
 test.beforeAll(() => {
   directory = mkdtempSync(join(tmpdir(), 'aact-supervision-'))
   const output = join(directory, 'fixture.js')
-  execFileSync('bun', ['build', 'tests/fixtures/thesis-supervision-browser.tsx', '--target=browser', '--format=iife', '--outfile=' + output], { stdio: 'pipe' })
+  execFileSync('bun', ['build', 'tests/fixtures/thesis-supervision-browser.tsx', '--target=browser', '--format=esm', '--define', 'process.env.NODE_ENV="production"', '--outfile=' + output], { stdio: 'pipe' })
   bundle = readFileSync(output, 'utf8')
 })
 test.afterAll(() => { if (directory) rmSync(directory, { recursive: true, force: true }) })
 
 async function openFixture(page: Page, finalReview = false) {
   const posts: Record<string, unknown>[] = []
+  const pageErrors: string[] = []
+  let workspaceRequests = 0
+  page.on('pageerror', error => pageErrors.push(error.stack || error.message))
   const fixture = finalReview ? { ...workspace, status: 'SUBMITTED', canPlan: false,
     staffResearch: { ...research, status: 'SUBMITTED', extractionStatus: 'READY', downloadUrl: '/fixture.pdf' } } : workspace
   // Every request is intercepted: no real account, DB, notifications or network.
   await page.route('**/*', async route => {
     const req = route.request(), url = new URL(req.url())
     if (url.origin !== origin) return route.abort()
-    if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html lang="ar" dir="rtl"><body><div id="root"></div><script src="/fixture.js"></script></body></html>' })
-    if (url.pathname === '/fixture.js') return route.fulfill({ contentType: 'application/javascript', body: bundle })
-    if (url.pathname === '/api/thesis/supervision' && req.method() === 'GET') return route.fulfill({ json: fixture })
+    if (url.pathname === '/') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module" src="/fixture.js"></script></body></html>' })
+    if (url.pathname === '/fixture.js') return route.fulfill({ contentType: 'application/javascript; charset=utf-8', body: bundle })
+    if (url.pathname === '/api/thesis/supervision' && req.method() === 'GET') {
+      workspaceRequests++
+      return route.fulfill({ contentType: 'application/json; charset=utf-8', body: JSON.stringify(fixture) })
+    }
     if (req.method() === 'POST' && ['/api/thesis/supervision', '/api/supervisor/thesis-decision'].includes(url.pathname)) {
       posts.push(req.postDataJSON())
       return route.fulfill({ json: { ok: true } })
@@ -45,7 +51,18 @@ async function openFixture(page: Page, finalReview = false) {
     return route.abort()
   })
   await page.goto(origin)
-  await expect(page.getByLabel('نوع السجل')).toBeVisible()
+  try {
+    // First distinguish a module/runtime failure from the actual privacy assertions.
+    expect(await page.evaluate(() => document.characterSet)).toBe('UTF-8')
+    await expect.poll(() => workspaceRequests).toBeGreaterThan(0)
+    await expect(page.getByLabel('نوع السجل')).toBeVisible()
+    expect(pageErrors).toEqual([])
+  } catch (error) {
+    const rendered = await page.locator('body').innerText().catch(() => '(unavailable)')
+    throw new Error('Supervision fixture failed to mount; requests=' + workspaceRequests
+      + '\\nBrowser errors: ' + JSON.stringify(pageErrors)
+      + '\\nRendered text: ' + rendered + '\\n' + String(error))
+  }
   return posts
 }
 
