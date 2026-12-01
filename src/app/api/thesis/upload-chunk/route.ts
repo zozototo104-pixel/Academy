@@ -88,6 +88,11 @@ export async function POST(req: NextRequest) {
       await cleanupUpload(uploadId, user.id, thesisId)
       return NextResponse.json({ ok: true, cancelled: true })
     }
+    const requestedVersion = form.get('fileVersion')
+    const hasVersion = requestedVersion !== null
+    if ((thesis.titleRevision > 0 && !hasVersion) || (hasVersion && (typeof requestedVersion !== 'string' || !/^\d+$/.test(requestedVersion) || Number(requestedVersion) !== thesis.fileVersion))) {
+      return NextResponse.json({ error: 'تغيّرت نسخة البحث؛ ابدأ رفعًا جديدًا بعد تحديث الصفحة' }, { status: 409 })
+    }
     if (!complete) {
       const blob = form.get('chunk')
       if (!(blob instanceof File)) return NextResponse.json({ error: 'جزء الملف مفقود' }, { status: 400 })
@@ -99,20 +104,24 @@ export async function POST(req: NextRequest) {
       // إعادة إرساله) + هذا الجزء لا يجوز أن يتجاوز حد الملف الكلي.
       const storedRows = await db.thesisUploadChunk.findMany({
         where: { uploadId, userId: user.id, thesisId },
-        select: { index: true, data: true },
+        select: { index: true, data: true, fileVersion: true },
       })
+      if (storedRows.some(row => row.fileVersion != null && row.fileVersion !== thesis.fileVersion)) return NextResponse.json({ error: 'أجزاء الرفع تخص نسخة سابقة' }, { status: 409 })
       const storedBytes = storedRows
         .filter((row) => row.index !== index)
         .reduce((sum, row) => sum + Buffer.from(row.data, 'base64').byteLength, 0)
       if (storedBytes + buffer.byteLength > MAX_SIZE) return NextResponse.json({ error: 'حجم الملف يتجاوز 20MB' }, { status: 413 })
       await db.thesisUploadChunk.upsert({
         where: { uploadId_index: { uploadId, index } },
-        create: { uploadId, userId: user.id, thesisId, index, data: buffer.toString('base64') },
-        update: { userId: user.id, thesisId, data: buffer.toString('base64') },
+        create: { uploadId, userId: user.id, thesisId, index, data: buffer.toString('base64'), fileVersion: thesis.fileVersion },
+        update: { userId: user.id, thesisId, data: buffer.toString('base64'), fileVersion: thesis.fileVersion },
       })
       return NextResponse.json({ ok: true, index })
     }
     const rows = await db.thesisUploadChunk.findMany({ where: { uploadId, userId: user.id, thesisId }, orderBy: { index: 'asc' } })
+    if (rows.some(row => row.fileVersion != null ? row.fileVersion !== thesis.fileVersion : thesis.titleRevision > 0 || hasVersion)) {
+      return NextResponse.json({ error: 'أجزاء الرفع لا تطابق نسخة البحث الحالية' }, { status: 409 })
+    }
     if (rows.length !== total) {
       await cleanupUpload(uploadId, user.id, thesisId)
       return NextResponse.json({ error: `لم تصل كل أجزاء الملف (${rows.length}/${total})` }, { status: 400 })
@@ -155,7 +164,7 @@ export async function POST(req: NextRequest) {
         }
       }
       const updatedRows = await tx.thesisSubmission.updateMany({
-        where: { id: thesisId, userId: user.id, admissionId: thesis.admissionId, status: thesis.status, fileStorageKey: previousFileKey, updatedAt: thesis.updatedAt },
+        where: { id: thesisId, userId: user.id, admissionId: thesis.admissionId, status: thesis.status, fileVersion: thesis.fileVersion, fileStorageKey: previousFileKey, updatedAt: thesis.updatedAt },
         data: {
           fileVersion: { increment: 1 },
           fileUploadedAt: new Date(),

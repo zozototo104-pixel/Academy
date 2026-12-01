@@ -4,6 +4,9 @@ import { audit, notify } from '@/lib/notify'
 import { emailThesisTopicDecision } from '@/lib/mailer'
 import { hasDelegatedTitleAuthority, isMandatoryThesisTitle } from '@/lib/thesis-title-authority'
 import type { SupervisorActor } from '@/lib/supervisor-scope'
+import { matchesUploadedTitleChange } from '@/lib/thesis-title-change-policy'
+import { archiveUploadedThesisForTitleChange } from '@/lib/thesis-title-change'
+import { enqueueOutbox } from '@/lib/outbox'
 
 function clean(value: unknown, max = 3000) {
   return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max)
@@ -42,11 +45,20 @@ export async function reviewThesisTitleRequest(admin: SupervisorActor, body: any
       select: { status: true },
     })
     if (enrollment?.status !== 'ACTIVE') return { error: 'التسجيل غير نشط' } as const
-    const thesis = await tx.thesisSubmission.findFirst({
-      where: { userId: candidate.userId, admissionId }, orderBy: { createdAt: 'desc' }, select: { id: true, status: true, title: true, fileStorageKey: true },
+    let thesis = await tx.thesisSubmission.findFirst({
+      where: { userId: candidate.userId, admissionId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     })
+    const postUploadChange = Boolean(candidate.changeFromThesisId)
+    if (status === 'APPROVED' && postUploadChange) {
+      if (!thesis || adminNote.length < 10 || body.fileVersion !== candidate.changeFromFileVersion ||
+          !matchesUploadedTitleChange(thesis, candidate)) return { error: 'يلزم مراجعة النسخة المحددة وتوثيق سبب اعتماد تغيير العنوان (10 أحرف على الأقل)' } as const
+      const lockedResearch = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "ThesisSubmission" WHERE "id" = ${thesis.id} AND "userId" = ${candidate.userId} AND "admissionId" = ${admissionId} FOR UPDATE`
+      if (lockedResearch.length !== 1) return { error: 'تغيّر البحث أثناء المراجعة' } as const
+      thesis = await tx.thesisSubmission.findUnique({ where: { id: thesis.id } })
+      if (!thesis || !matchesUploadedTitleChange(thesis, candidate) || (approvedTitle || candidate.proposedTitle) === thesis.title) return { error: 'تغيّرت النسخة أو العنوان؛ يلزم طلب جديد للنسخة الحالية' } as const
+    }
     const titleChangeable = thesis && ['PLAN_SUBMITTED', 'PLAN_APPROVED', 'PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status) && !thesis.fileStorageKey
-    if (status === 'APPROVED' && thesis && !titleChangeable) {
+    if (status === 'APPROVED' && thesis && !titleChangeable && !postUploadChange) {
       return { error: 'لا يمكن اعتماد تغيير العنوان بعد رفع الملف النهائي أو جدولة المناقشة' } as const
     }
     const unresolved = await tx.thesisTopicRequest.findFirst({ where: { userId: candidate.userId, programId: candidate.programId, admissionId: null }, select: { id: true } })
@@ -75,7 +87,9 @@ export async function reviewThesisTitleRequest(admin: SupervisorActor, body: any
     const reqItem = correction
       ? await tx.thesisTopicRequest.create({
           data: { userId: latest.userId, programId: latest.programId, admissionId, proposedTitle: approvedTitle, rationale: latest.rationale,
-            status: 'APPROVED', adminNote, reviewedById: admin.id, reviewedAt: now },
+            status: 'APPROVED', adminNote, reviewedById: admin.id, reviewedAt: now,
+            ...(postUploadChange ? { changeFromThesisId: latest.changeFromThesisId, changeFromFileVersion: latest.changeFromFileVersion, changeFromTitle: latest.changeFromTitle } : {}),
+          },
           include: { user: { select: { name: true, email: true } } },
         })
       : await tx.thesisTopicRequest.findUniqueOrThrow({
@@ -85,23 +99,37 @@ export async function reviewThesisTitleRequest(admin: SupervisorActor, body: any
       // Approval changes the authoritative title only after the request
       // decision. Reopen the plan so its methodology is approved again.
       const note = 'اعتماد تغيير عنوان البحث من «' + thesis.title + '» إلى «' + reqItem.proposedTitle + '». يجب إعادة تقديم الخطة.' + (adminNote ? ' ' + adminNote : '')
-      const changed = await tx.thesisSubmission.updateMany({
-        where: { id: thesis.id, userId: candidate.userId, admissionId, status: thesis.status, title: thesis.title, fileStorageKey: null },
-        data: { title: reqItem.proposedTitle, status: 'PLAN_NEEDS_REVISION', reviewNote: note, reviewedAt: now },
-      })
-      if (changed.count !== 1) throw new Error('THESIS_TITLE_SCOPE_CONFLICT')
+      if (postUploadChange) {
+        await archiveUploadedThesisForTitleChange(tx, thesis, reqItem, note, now)
+      } else {
+        const changed = await tx.thesisSubmission.updateMany({
+          where: { id: thesis.id, userId: candidate.userId, admissionId, status: thesis.status, title: thesis.title, fileStorageKey: null },
+          data: { title: reqItem.proposedTitle, status: 'PLAN_NEEDS_REVISION', reviewNote: note, reviewedAt: now },
+        })
+        if (changed.count !== 1) throw new Error('THESIS_TITLE_SCOPE_CONFLICT')
+      }
       await tx.thesisReviewNote.create({ data: {
         thesisId: thesis.id, stage: 'PLAN', action: 'APPROVE_TITLE_CHANGE', note,
         authorId: admin.id, authorName: admin.name || 'الإدارة', visibleToStudent: true,
       } })
     }
-    return { request: reqItem, oldTitle: latest.proposedTitle } as const
+    if (postUploadChange) {
+      await tx.auditLog.create({ data: { actorId: admin.id, actorName: admin.name || admin.role,
+        action: 'REVIEW_POST_UPLOAD_TITLE_CHANGE', entity: 'ThesisTopicRequest', entityId: reqItem.id,
+        details: status + ': ' + latest.changeFromTitle + ' → ' + reqItem.proposedTitle + '. ' + adminNote,
+      } })
+      if (!(await enqueueOutbox(tx, { key: 'thesis-title-change:' + reqItem.id + ':decision:' + status, kind: 'THESIS',
+        recipientUserId: reqItem.userId, title: 'قرار طلب تغيير عنوان البحث المرفوع',
+        body: status === 'APPROVED' ? 'أُرشفت نسخة البحث السابقة. أعد تقديم الخطة بالعنوان المعتمد: ' + reqItem.proposedTitle + '. ' + adminNote : 'لم يتغير البحث الحالي. ' + adminNote, link: '/dashboard',
+      }))) throw new Error('THESIS_TITLE_CHANGE_NOTICE_NOT_SAVED')
+    }
+    return { request: reqItem, oldTitle: latest.proposedTitle, postUploadChange } as const
   })
   if ('error' in outcome) return NextResponse.json({ error: outcome.error }, { status: 409 })
   const reqItem = outcome.request
   await audit({ id: admin.id, name: admin.name }, 'REVIEW_THESIS_TOPIC', 'ThesisTopicRequest', reqItem.id,
     `${status}: ${outcome.oldTitle} → ${reqItem.proposedTitle}. ${adminNote}`)
-  await notify(reqItem.userId, 'THESIS', 'قرار عنوان بحث التخرج', `${reqItem.proposedTitle} — ${status === 'APPROVED' ? 'معتمد' : status === 'REJECTED' ? 'مرفوض' : 'يحتاج تعديلًا'}${adminNote ? ': ' + adminNote : ''}`, '/dashboard')
+  if (!outcome.postUploadChange) await notify(reqItem.userId, 'THESIS', 'قرار عنوان بحث التخرج', `${reqItem.proposedTitle} — ${status === 'APPROVED' ? 'معتمد' : status === 'REJECTED' ? 'مرفوض' : 'يحتاج تعديلًا'}${adminNote ? ': ' + adminNote : ''}`, '/dashboard')
   if (reqItem.user?.email) {
     await emailThesisTopicDecision(reqItem.user.email, reqItem.user.name || 'الطالب',
       reqItem.proposedTitle, reqItem.status, reqItem.adminNote || undefined).catch(error => console.warn('Thesis topic decision email failed', error))

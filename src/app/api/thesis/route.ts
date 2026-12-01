@@ -9,6 +9,7 @@ import { thesisGate } from '@/lib/progression'
 import type { Prisma } from '@prisma/client'
 import { getServiceFlow } from '@/lib/service-flows'
 import { getStorageDownloadPathForKey } from '@/lib/storage'
+import { canChangeUploadedThesisTitle } from '@/lib/thesis-title-change-policy'
 
 function jsonArray(value: unknown, fallback: any[] = []) {
   if (Array.isArray(value)) return value
@@ -168,7 +169,7 @@ export async function GET(req: NextRequest) {
       }),
       db.thesisTopicRequest.findMany({
         where: { userId: user.id, programId: admission.programId, admissionId: admission.id },
-        select: { id: true, proposedTitle: true, rationale: true, status: true, adminNote: true, createdAt: true, reviewedAt: true, mandatoryPolicyRef: true, mandatoryRevokedAt: true, mandatoryRevocationReason: true },
+        select: { id: true, proposedTitle: true, rationale: true, status: true, adminNote: true, createdAt: true, reviewedAt: true, mandatoryPolicyRef: true, mandatoryRevokedAt: true, mandatoryRevocationReason: true, changeFromThesisId: true, changeFromFileVersion: true, changeFromTitle: true },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20,
       }),
     ]) : [[], []]
@@ -207,6 +208,7 @@ export async function GET(req: NextRequest) {
       titleRequests,
       titleSuggestions,
       titleScopeClear,
+      canRequestUploadedTitleChange: Boolean(titleScopeClear && gate?.open && thesis?.admissionId === admission?.id && canChangeUploadedThesisTitle(thesis)),
       admissions: choices.map(({ admission: a, enrollment }) => ({ id: a.id, reference: a.reference, programId: a.programId, programTitle: a.programRef?.titleAr || a.program, enrollmentStatus: enrollment.status })),
       admission: admission
         ? {

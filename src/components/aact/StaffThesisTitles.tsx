@@ -11,7 +11,7 @@ import { useToast } from '@/hooks/use-toast'
 import { isMandatoryThesisTitle } from '@/lib/thesis-title-authority'
 
 type Offer = { id: string; title: string; rationale: string; status: string; proposedById: string; proposedByName: string }
-type TitleRequest = { id: string; proposedTitle: string; rationale?: string; status: string; adminNote?: string; mandatoryPolicyRef?: string | null; mandatoryRevokedAt?: string | null; mandatoryRevocationReason?: string | null }
+type TitleRequest = { id: string; proposedTitle: string; rationale?: string; status: string; adminNote?: string; mandatoryPolicyRef?: string | null; mandatoryRevokedAt?: string | null; mandatoryRevocationReason?: string | null; changeFromThesisId?: string | null; changeFromFileVersion?: number | null; changeFromTitle?: string | null }
 type Workspace = {
   admission: { id: string; reference: string; fullName: string; program: string; status: string; supervisorName?: string }
   isAdmin: boolean; actorId: string; delegated: boolean; canDelegate: boolean; canReview: boolean
@@ -130,9 +130,10 @@ export function StaffThesisTitles({ admissionId }: { admissionId?: string }) {
           {workspace.requests.map(item => <div key={item.id} className="space-y-1 rounded-lg border p-2 text-xs">
             <p className="font-bold">{item.proposedTitle} · {labels[item.status] || item.status}</p>
             <p>{item.rationale}</p>{item.adminNote && <p>القرار: {item.adminNote}</p>}
+            {item.changeFromThesisId && <p className="text-amber-800">تغيير بعد الرفع: من «{item.changeFromTitle}» — النسخة {item.changeFromFileVersion}. اعتماد الطلب يؤرشف الملف والخطة ويعيد فتح الخطة الجديدة.</p>}
             {item.mandatoryPolicyRef && <p>مرجع الإلزام: {item.mandatoryPolicyRef}{item.mandatoryRevokedAt ? ' — أُلغي الإلزام: ' + (item.mandatoryRevocationReason || '') : ' — نافذ'}</p>}
             {active && item.id === latest?.id && item.status === 'PENDING' && workspace.canReview && <div className="flex flex-wrap gap-2">
-              <Button type="button" size="sm" disabled={busy} onClick={() => void act('REVIEW', { requestId: item.id, status: 'APPROVED', adminNote: reason.trim() })}>اعتماد</Button>
+              <Button type="button" size="sm" disabled={busy || (Boolean(item.changeFromThesisId) && !sufficientReason)} onClick={() => void act('REVIEW', { requestId: item.id, status: 'APPROVED', adminNote: reason.trim(), fileVersion: item.changeFromFileVersion })}>{item.changeFromThesisId ? 'اعتماد تغيير وأرشفة' : 'اعتماد'}</Button>
               <Button type="button" size="sm" variant="outline" disabled={busy || !sufficientReason} onClick={() => void act('REVIEW', { requestId: item.id, status: 'NEEDS_REVISION', adminNote: reason.trim() })}>طلب تعديل</Button>
               <Button type="button" size="sm" variant="outline" disabled={busy || !sufficientReason} onClick={() => void act('REVIEW', { requestId: item.id, status: 'REJECTED', adminNote: reason.trim() })}>رفض مسبب</Button>
             </div>}

@@ -1603,6 +1603,7 @@ model ThesisSubmission {
   fileMime String?
   fileSize Int?
   fileVersion Int @default(0)
+  titleRevision Int @default(0) // increments only on archived post-upload title changes
   fileUploadedAt DateTime?
   versions ThesisFileVersion[]
   writtenScore Float?
@@ -1655,6 +1656,10 @@ model ThesisFileVersion {
   extractionStatus String?
   extractionError String?
   digest Json?
+  archivedTitle String?
+  archivedAbstract String?
+  titleChangeRequestId String?
+  researchSnapshot Json?
 
   @@unique([thesisId, version])
   @@index([storageKey])
@@ -1685,6 +1690,7 @@ model ThesisUploadChunk {
   thesisId  String
   index     Int
   data      String
+  fileVersion Int? // null only for historical upload chunks
   createdAt DateTime @default(now())
 
   @@unique([uploadId, index])
@@ -1754,6 +1760,9 @@ model ThesisTopicRequest {
   mandatoryRevokedAt DateTime?
   mandatoryRevokedById String?
   mandatoryRevocationReason String?
+  changeFromThesisId String?
+  changeFromFileVersion Int?
+  changeFromTitle String?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 

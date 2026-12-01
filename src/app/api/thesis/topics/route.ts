@@ -5,6 +5,8 @@ import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { thesisGate } from '@/lib/progression'
 import { getServiceFlow } from '@/lib/service-flows'
 import { isMandatoryThesisTitle, isReleasedMandatoryTitle } from '@/lib/thesis-title-authority'
+import { canChangeUploadedThesisTitle } from '@/lib/thesis-title-change-policy'
+import { enqueueOutbox } from '@/lib/outbox'
 import { audit, notify, notifyAdmins } from '@/lib/notify'
 
 export const runtime = 'nodejs'
@@ -98,6 +100,8 @@ export async function POST(req: NextRequest) {
     const suggestionId = clean(body?.suggestionId, 120) || null
     if (topicId && suggestionId) return NextResponse.json({ error: 'اختر مصدر عنوان واحدًا' }, { status: 400 })
     const rationale = clean(body?.rationale, 1500)
+    const postUploadChange = body?.postUploadChange === true
+    if (postUploadChange && (typeof body.thesisId !== 'string' || !Number.isSafeInteger(body.fileVersion) || body.fileVersion < 1 || rationale.length < 10)) return NextResponse.json({ error: 'حدد نسخة البحث المطلوب تغيير عنوانها وسببًا واضحًا' }, { status: 400 })
     const outcome = await db.$transaction(async tx => {
       const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "AdmissionApplication" WHERE "id" = ${admissionId} AND "userId" = ${user.id} FOR UPDATE`
       if (locked.length !== 1) return { error: 'تعذر التحقق من التسجيل' } as const
@@ -105,8 +109,12 @@ export async function POST(req: NextRequest) {
       const active = await tx.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { id: true, status: true } })
       if (!current || current.userId !== user.id || current.programId !== programId || !['SUPERVISOR_ASSIGNED', 'THESIS'].includes(current.status) ||
           !active || active.id !== enrollment.id || active.status !== 'ACTIVE') return { error: 'تغيّرت حالة التسجيل؛ أعد تحميل الصفحة' } as const
-      const thesis = await tx.thesisSubmission.findFirst({ where: { userId: user.id, admissionId }, orderBy: { createdAt: 'desc' }, select: { id: true, status: true, title: true, fileStorageKey: true } })
-      if (thesis && (!['PLAN_SUBMITTED', 'PLAN_APPROVED', 'PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status) || thesis.fileStorageKey)) {
+      const thesis = await tx.thesisSubmission.findFirst({ where: { userId: user.id, admissionId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
+      if (postUploadChange) {
+        if (!canChangeUploadedThesisTitle(thesis) || thesis?.id !== body.thesisId || thesis.fileVersion !== body.fileVersion) {
+          return { error: 'تغيّرت نسخة البحث أو حالته؛ لا يمكن تقديم طلب التغيير لهذه النسخة' } as const
+        }
+      } else if (thesis && (!['PLAN_SUBMITTED', 'PLAN_APPROVED', 'PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status) || thesis.fileStorageKey)) {
         return { error: 'تغيير العنوان بعد رفع ملف البحث يحتاج معالجة النسخة مع الإدارة؛ لا يُعدل العنوان تلقائيًا' } as const
       }
       if (!thesis && await tx.thesisSubmission.findFirst({ where: { userId: user.id, admissionId: null }, select: { id: true } })) {
@@ -130,7 +138,14 @@ export async function POST(req: NextRequest) {
       if (!proposedTitle) return { error: 'عنوان البحث مطلوب' } as const
       if (thesis?.title === proposedTitle) return { error: 'العنوان المقترح هو نفسه عنوان البحث الحالي' } as const
       if (!rationale) return { error: 'وضح سبب اختيار العنوان' } as const
-      const request = await tx.thesisTopicRequest.create({ data: { userId: user.id, programId, admissionId, topicId, proposedTitle, rationale, status: 'PENDING' } })
+      const request = await tx.thesisTopicRequest.create({ data: { userId: user.id, programId, admissionId, topicId, proposedTitle, rationale, status: 'PENDING',
+        ...(postUploadChange && thesis ? { changeFromThesisId: thesis.id, changeFromFileVersion: thesis.fileVersion, changeFromTitle: thesis.title } : {}),
+      } })
+      if (postUploadChange) {
+        const notice = { kind: 'THESIS', title: 'طلب تغيير عنوان بعد رفع البحث', body: 'طلب تغيير العنوان من «' + thesis!.title + '» إلى «' + proposedTitle + '» للنسخة ' + thesis!.fileVersion + '.' }
+        if (!(await enqueueOutbox(tx, { ...notice, key: 'thesis-title-change:' + request.id + ':admins', recipientRole: 'ADMINS', link: '/admin' }))) throw new Error('THESIS_TITLE_CHANGE_NOTICE_NOT_SAVED')
+        if (admission.supervisorId && !(await enqueueOutbox(tx, { ...notice, key: 'thesis-title-change:' + request.id + ':supervisor', recipientUserId: admission.supervisorId, link: '/supervisor' }))) throw new Error('THESIS_TITLE_CHANGE_NOTICE_NOT_SAVED')
+      }
       if (suggestion) {
         const accepted = await tx.thesisTitleSuggestion.updateMany({ where: { id: suggestion.id, status: 'OFFERED' }, data: { status: 'ACCEPTED', acceptedRequestId: request.id } })
         if (accepted.count !== 1) throw new Error('TITLE_SUGGESTION_CONFLICT')
@@ -140,8 +155,10 @@ export async function POST(req: NextRequest) {
     if ('error' in outcome) return NextResponse.json({ error: outcome.error }, { status: 409 })
     const { request } = outcome
     await audit({ id: user.id, name: user.name }, 'SUBMIT_THESIS_TOPIC', 'ThesisTopicRequest', request.id, request.proposedTitle)
-    await notifyAdmins('THESIS', 'طلب اعتماد عنوان بحث', `قدم الطالب ${user.name} عنوان بحث للمراجعة: ${request.proposedTitle}`, '/admin')
-    await notify(admission.supervisorId, 'THESIS', 'مقترح عنوان بحث لطالبك', request.proposedTitle, '/supervisor')
+    if (!postUploadChange) {
+      await notifyAdmins('THESIS', 'طلب اعتماد عنوان بحث', `قدم الطالب ${user.name} عنوان بحث للمراجعة: ${request.proposedTitle}`, '/admin')
+      await notify(admission.supervisorId, 'THESIS', 'مقترح عنوان بحث لطالبك', request.proposedTitle, '/supervisor')
+    }
     return NextResponse.json({ ok: true, request })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'تسجيل الدخول مطلوب' }, { status: 401 })

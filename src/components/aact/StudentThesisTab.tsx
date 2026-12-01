@@ -96,6 +96,9 @@ interface ResearchTitleRequest {
   mandatoryPolicyRef?: string | null
   mandatoryRevokedAt?: string | null
   mandatoryRevocationReason?: string | null
+  changeFromThesisId?: string | null
+  changeFromFileVersion?: number | null
+  changeFromTitle?: string | null
 }
 
 interface ThesisPayload {
@@ -105,6 +108,7 @@ interface ThesisPayload {
   titleRequests: ResearchTitleRequest[]
   titleSuggestions?: ResearchTitleSuggestion[]
   titleScopeClear: boolean
+  canRequestUploadedTitleChange?: boolean
   thesis: ThesisData | null
   thesisPlan: {
     title: string
@@ -231,6 +235,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
         const slice = file.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE)
         const fd = new FormData()
         fd.set('thesisId', thesis.id)
+        fd.set('fileVersion', String(thesis.fileVersion ?? 0))
         fd.set('uploadId', uploadId)
         fd.set('index', String(i))
         fd.set('total', String(total))
@@ -242,6 +247,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
       }
       const done = new FormData()
       done.set('thesisId', thesis.id)
+      done.set('fileVersion', String(thesis.fileVersion ?? 0))
       done.set('uploadId', uploadId)
       done.set('total', String(total))
       done.set('fileName', file.name)
@@ -286,7 +292,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
   const latestTitleRequest = data?.titleRequests?.[0] || null
   const approvedTitle = latestTitleRequest?.status === 'APPROVED' ? latestTitleRequest : null
   const planStageOpen = Boolean(gate?.open) && (!thesis || ['PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status))
-  const titleStageOpen = Boolean(gate?.open) && (!thesis || ['PLAN_SUBMITTED', 'PLAN_APPROVED', 'PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status))
+  const titleStageOpen = Boolean(gate?.open) && (!thesis || ['PLAN_SUBMITTED', 'PLAN_APPROVED', 'PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status) || data?.canRequestUploadedTitleChange || latestTitleRequest?.changeFromThesisId)
   const canSubmitPlan = planStageOpen && latestTitleRequest?.status !== 'PENDING' && Boolean(approvedTitle || thesis?.title)
   const deadline = data?.deadline ?? null
   const canRequestExtension = Boolean(admission && ['SUPERVISOR_ASSIGNED', 'THESIS'].includes(admission.status) &&
@@ -524,6 +530,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
           suggestions={data?.titleSuggestions || []}
           scopeClear={Boolean(data?.titleScopeClear)}
           fileLocked={Boolean(thesis?.fileName || thesis?.downloadUrl)}
+          uploadedChange={data?.canRequestUploadedTitleChange && thesis ? { thesisId: thesis.id, fileVersion: thesis.fileVersion ?? 0 } : undefined}
           existingTitle={thesis?.title}
           onDone={load}
         />
@@ -665,7 +672,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
   )
 }
 
-function ThesisTitleChoice({ admissionId, programId, topics, requests, suggestions, scopeClear, fileLocked, existingTitle, onDone }: {
+function ThesisTitleChoice({ admissionId, programId, topics, requests, suggestions, scopeClear, fileLocked, uploadedChange, existingTitle, onDone }: {
   admissionId: string
   programId: string
   topics: ResearchTopic[]
@@ -673,6 +680,7 @@ function ThesisTitleChoice({ admissionId, programId, topics, requests, suggestio
   suggestions: ResearchTitleSuggestion[]
   scopeClear: boolean
   fileLocked: boolean
+  uploadedChange?: { thesisId: string; fileVersion: number }
   existingTitle?: string
   onDone: () => void
 }) {
@@ -684,14 +692,14 @@ function ThesisTitleChoice({ admissionId, programId, topics, requests, suggestio
   const [busy, setBusy] = useState(false)
   const selectedTopic = topics.find(t => 'bank:' + t.id === topicId)
   const selectedSuggestion = suggestions.find(t => 'staff:' + t.id === topicId)
-  const canPropose = scopeClear && !fileLocked && !isMandatoryThesisTitle(latest) && latest?.status !== 'PENDING' && (latest?.status !== 'APPROVED' || Boolean(existingTitle) || isReleasedMandatoryTitle(latest))
+  const canPropose = scopeClear && (!fileLocked || Boolean(uploadedChange)) && !isMandatoryThesisTitle(latest) && latest?.status !== 'PENDING' && (latest?.status !== 'APPROVED' || Boolean(existingTitle) || isReleasedMandatoryTitle(latest))
   const labels: Record<string, string> = { PENDING: 'بانتظار الاعتماد', APPROVED: 'معتمد', NEEDS_REVISION: 'يحتاج تعديلًا', REJECTED: 'مرفوض' }
   const submit = async () => {
-    if (!canPropose || (!selectedTopic && !selectedSuggestion && !proposedTitle.trim()) || !rationale.trim()) return
+    if (!canPropose || (!selectedTopic && !selectedSuggestion && !proposedTitle.trim()) || !rationale.trim() || (uploadedChange && rationale.trim().length < 10)) return
     setBusy(true)
     try {
       await api('/api/thesis/topics', {
-        method: 'POST', body: JSON.stringify({ admissionId, programId, topicId: selectedTopic?.id, suggestionId: selectedSuggestion?.id, proposedTitle: proposedTitle.trim(), rationale: rationale.trim() }),
+        method: 'POST', body: JSON.stringify({ admissionId, programId, topicId: selectedTopic?.id, suggestionId: selectedSuggestion?.id, proposedTitle: proposedTitle.trim(), rationale: rationale.trim(), ...(uploadedChange ? { postUploadChange: true, ...uploadedChange } : {}) }),
       })
       toast({ title: 'تم تقديم مقترح عنوان البحث', description: 'ستظهر نتيجة المراجعة هنا قبل إرسال الخطة.' })
       onDone()
@@ -705,18 +713,19 @@ function ThesisTitleChoice({ admissionId, programId, topics, requests, suggestio
         <h4 className="text-sm font-black text-[#0f2b46]">اختيار واعتماد عنوان البحث</h4>
         <p className="text-xs font-semibold text-slate-600">عناوين الأكاديمية اختيارية افتراضيًا، إلا عند صدور قرار أكاديمي إلزامي صريح لهذا التسجيل.</p>
         {!scopeClear && <p className="text-xs font-bold text-amber-700">يوجد التباس في تسجيل البرنامج؛ راجع الإدارة قبل تغيير العنوان.</p>}
-        {fileLocked && <p className="text-xs text-amber-700">بعد رفع الملف، يظل العنوان ثابتًا لحماية النسخة المرفوعة.</p>}
+        {fileLocked && <p className="text-xs text-amber-700">{uploadedChange ? 'يمكن تقديم طلب رسمي لتغيير العنوان. تبقى النسخة الحالية كما هي حتى الموافقة؛ عند الاعتماد تُحفظ في الأرشيف وتُعاد مراجعة الخطة والملف الجديد.' : 'بعد رفع الملف، يظل العنوان ثابتًا لحماية النسخة المرفوعة.'}</p>}
         {existingTitle && !fileLocked && <p className="text-xs text-slate-600">طلب تغيير العنوان لا يغيّر الخطة المعتمدة إلا بعد موافقة الإدارة، وعندها تعاد مراجعة الخطة.</p>}
         {latest && <div className="space-y-1 rounded-lg bg-slate-50 p-3 text-xs">
           <Badge variant="outline">{labels[latest.status] || latest.status}</Badge>
           <p className="font-bold text-[#0f2b46]">{latest.proposedTitle}</p>
+          {latest.changeFromThesisId && <p>طلب تغيير من «{latest.changeFromTitle}» — نسخة {latest.changeFromFileVersion}</p>}
           {latest.adminNote && <p className="whitespace-pre-wrap text-slate-600">{latest.adminNote}</p>}
           {isReleasedMandatoryTitle(latest) && <p className="text-emerald-800">أُلغي الإلزام: {latest.mandatoryRevocationReason}. يبقى العنوان السابق معتمدًا واختياريًا، وأي تغيير يحتاج اعتمادًا.</p>}
         </div>}
         {canPropose && <>
-          <ThesisTitleAssistance admissionId={admissionId} disabled={busy} onChoose={topic => {
+          {!uploadedChange && <ThesisTitleAssistance admissionId={admissionId} disabled={busy} onChoose={topic => {
             setTopicId(''); setProposedTitle(topic.title)
-          }} />
+          }} />}
           <div className="space-y-1">
             <Label htmlFor="research-topic">اختر عنوانًا مقترحًا أو اكتب عنوانك</Label>
             <select id="research-topic" value={topicId} onChange={e => setTopicId(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white p-2 text-sm">
@@ -734,11 +743,11 @@ function ThesisTitleChoice({ admissionId, programId, topics, requests, suggestio
           </div> : <Input value={proposedTitle} onChange={e => setProposedTitle(e.target.value)} maxLength={260} placeholder="عنوان البحث الذي تقترحه" />}
           <Label>سبب اختيار العنوان</Label>
           <Textarea value={rationale} onChange={e => setRationale(e.target.value)} maxLength={1500} rows={3} placeholder="وضح أهمية الموضوع وملاءمته لتخصصك" />
-          <Button onClick={submit} disabled={busy || (!selectedTopic && !selectedSuggestion && !proposedTitle.trim()) || !rationale.trim()} className="w-full bg-[#0f2b46] text-white">
+          <Button onClick={submit} disabled={busy || (!selectedTopic && !selectedSuggestion && !proposedTitle.trim()) || !rationale.trim() || (Boolean(uploadedChange) && rationale.trim().length < 10)} className="w-full bg-[#0f2b46] text-white">
             {busy ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : null}{existingTitle ? 'طلب اعتماد عنوان بديل' : 'إرسال العنوان للاعتماد'}
           </Button>
         </>}
-        {latest?.status === 'PENDING' && <p className="text-xs text-amber-700">انتظر قرار الإدارة قبل إرسال الخطة.</p>}
+        {latest?.status === 'PENDING' && <p className="text-xs text-amber-700">{latest.changeFromThesisId ? 'طلب التغيير قيد المراجعة؛ لم يتغير البحث المرفوع.' : 'انتظر قرار الإدارة قبل إرسال الخطة.'}</p>}
         {requests.length > 1 && <details className="text-xs text-slate-600">
           <summary className="cursor-pointer font-bold">سجل مقترحات العنوان السابقة</summary>
           {requests.slice(1).map(r => <div key={r.id} className="mt-2 rounded-lg bg-slate-50 p-2">

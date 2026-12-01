@@ -2655,6 +2655,7 @@ export function AdminQualityTab() {
                         <div className="min-w-0 flex-1">
                           <p className="text-xs font-black leading-6 text-[#0f2b46]">{request.proposedTitle}</p>
                           <p className="text-[11px] font-bold leading-5 text-slate-500">الطالب: {request.user?.name || request.user?.email || 'غير محدد'} · الحالة: {request.status === 'APPROVED' ? 'معتمد' : request.status === 'REJECTED' ? 'مرفوض' : request.status === 'NEEDS_REVISION' ? 'يحتاج تعديل' : 'بانتظار الاعتماد'}</p>
+                          {request.changeFromThesisId && <p className="text-xs text-amber-800">طلب تغيير بعد رفع النسخة {request.changeFromFileVersion} من «{request.changeFromTitle}». راجع الملف والطلب في لوحة بحث التخرج قبل الاعتماد.</p>}
                           {request.admission?.reference && <p className="text-[11px] font-bold text-slate-600">التسجيل: {request.admission.reference}</p>}
                           {request.mandatoryPolicyRef && <p className="text-xs font-bold text-amber-800">قرار إلزامي: {request.mandatoryPolicyRef}{request.mandatoryRevokedAt ? ' — أُلغي الإلزام: ' + (request.mandatoryRevocationReason || '') : ' — لإلغاء الإلزام راجع لوحة بحث التخرج'}</p>}
                           {request.rationale ? <p className="mt-1 text-[11px] font-bold leading-5 text-slate-500">سبب الاختيار: {request.rationale}</p> : null}
@@ -2662,7 +2663,7 @@ export function AdminQualityTab() {
                         </div>
                         <div className="flex shrink-0 flex-wrap gap-1">
                           {!request.admissionId && <LegacyThesisTitleScope requestId={request.id} candidates={request.linkCandidates || []} onLinked={loadThesisTopics} disabled={thesisTopicBusy} />}
-                          {request.admissionId && request.status === 'PENDING' ? <>
+                          {request.admissionId && !request.changeFromThesisId && request.status === 'PENDING' ? <>
                             <Button size="sm" className="h-8 bg-emerald-600 px-2 text-[11px] font-black text-white hover:bg-emerald-700" disabled={thesisTopicBusy} onClick={() => updateThesisTopicRequestStatus(request.id, 'APPROVED')}>اعتماد</Button>
                             <Button size="sm" variant="outline" className="h-8 px-2 text-[11px] font-black" disabled={thesisTopicBusy} onClick={() => updateThesisTopicRequestStatus(request.id, 'APPROVED', request.proposedTitle)}>اعتماد بعنوان معدل</Button>
                           </> : null}

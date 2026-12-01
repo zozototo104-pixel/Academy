@@ -5,7 +5,7 @@ import { isMandatoryThesisTitle } from '@/lib/thesis-title-authority'
 import type { SupervisorActor } from '@/lib/supervisor-scope'
 
 type Scope = { admissionId: string; userId: string; programId: string }
-type Program = { category: string; semestersCount: number }
+type Program = { category: string; semestersCount: number | null }
 type Input = {
   action: 'ASSIGN_MANDATORY' | 'REVOKE_MANDATORY'
   title: string

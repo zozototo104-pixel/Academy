@@ -9,6 +9,9 @@ export type ArchivedThesisFile = {
   extractionStatus: string | null
   extractionError?: string | null
   digest: Partial<ThesisDigest> | null
+  archivedTitle?: string | null
+  archivedAbstract?: string | null
+  titleChangeRequestId?: string | null
 }
 
 function Report({ digest }: { digest?: Partial<ThesisDigest> | null }) {
@@ -42,6 +45,11 @@ export function ThesisFileReport({ digest, versions = [], fileVersion, extractio
     {versions.length > 0 && <details><summary className="cursor-pointer font-bold">النسخ السابقة ({versions.length})</summary>
       {versions.map(v => <div key={v.version} className="my-2 rounded-lg border p-2">
         <a href={v.downloadUrl} className="underline">النسخة {v.version} · {v.fileName || 'ملف البحث'}</a>
+        {v.titleChangeRequestId && <div className="space-y-1 rounded bg-slate-50 p-2">
+          <p className="font-bold">نسخة مؤرشفة بسبب تغيير العنوان</p>
+          <p>{v.archivedTitle}</p>
+          {v.archivedAbstract && <details><summary>الخطة / الملخص السابق</summary><p className="whitespace-pre-wrap">{v.archivedAbstract}</p></details>}
+        </div>}
         <p>{v.uploadedAt ? 'رُفعت ' : 'أُرشفت '}{new Date(v.uploadedAt || v.archivedAt).toLocaleDateString('ar-EG')}</p>
         {v.extractionError && <p className="font-bold text-red-700">{v.extractionError}</p>}
         {v.digest && v.extractionStatus !== 'READY' && <p className="font-bold text-amber-700">تقرير جزئي للنسخة السابقة.</p>}
