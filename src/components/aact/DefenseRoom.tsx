@@ -47,7 +47,8 @@ function getRecognition(): SpeechRecognitionLike | null {
 
 interface DefenseMsg {
   id: string
-  role: string // AI_EXPERT | STUDENT | SYSTEM | TRANSCRIPT | AI_NOTE
+  role: string // AI_EXPERT | STUDENT | SYSTEM | TRANSCRIPT | AI_NOTE | ROOM_MESSAGE
+  senderName?: string
   content: string
   score?: number | null
   createdAt: string
@@ -152,6 +153,8 @@ export function DefenseRoom({
   const [finished, setFinished] = useState(thesis.defenseStatus === 'COMPLETED')
   const [managedRoom, setManagedRoom] = useState<boolean | null>(expectedSessionId ? true : null)
   const [managedState, setManagedState] = useState<string | null>(null)
+  const [roomDraft, setRoomDraft] = useState<{ sessionId: string; requestId: string; content: string } | null>(null)
+  const [roomChatBusy, setRoomChatBusy] = useState(false)
   const [aiScore, setAiScore] = useState<number | null>(thesis.aiScore ?? null)
   const [aiRec, setAiRec] = useState<string | null>(thesis.aiRecommendation ?? null)
   const [minutes, setMinutes] = useState<string | null>(thesis.defenseMinutes ?? null)
@@ -270,6 +273,22 @@ export function DefenseRoom({
     },
     [guestInviteToken]
   )
+
+  async function sendRoomMessage() {
+    const draft = roomDraft
+    if (!draft || !managedRoom || managedState !== 'IN_PROGRESS' || !connected || roomChatBusy ||
+        draft.sessionId !== sessionIdRef.current || !draft.content.trim() || !myPeerId.current) return
+    setRoomChatBusy(true)
+    try {
+      await api('/api/defense/room', { method: 'POST', body: JSON.stringify(roomBody({
+        thesisId: thesisIdRef.current, peerId: myPeerId.current, action: 'message',
+        requestId: draft.requestId, content: draft.content,
+      })) })
+      setRoomDraft(current => current?.requestId === draft.requestId ? null : current)
+    } catch (error) {
+      toast({ title: 'تعذر إرسال الرسالة', description: error instanceof Error ? error.message : 'أعد المحاولة؛ لن يتكرر الحفظ بنفس معرف الرسالة.', variant: 'destructive' })
+    } finally { setRoomChatBusy(false) }
+  }
 
   const cleanupRecordingMixer = useCallback(() => {
     recordingAudioNodesRef.current.forEach((node) => { try { node.disconnect() } catch {} })
@@ -1493,7 +1512,7 @@ ${recent || 'بدأت الجلسة للتو.'}
         {messages.length === 0 ? (
           <div className="py-8 text-center text-xs font-bold text-white/50">
             <Video className="mx-auto mb-2 h-8 w-8 text-white/30" />
-            {isStudent
+            {managedRoom ? 'تظهر هنا الرسائل العامة للمشاركين في هذه المحاولة فقط.' : isStudent
               ? 'يمكنك مناقشة البحث مع اللجنة مباشرة، أو استدعاء المناقش الذكي لطرح أسئلته.'
               : 'انتظر بدء الجلسة من الطالب — ستظهر الأسئلة والإجابات والملاحظات الحية هنا'}
           </div>
@@ -1527,6 +1546,12 @@ ${recent || 'بدأت الجلسة للتو.'}
                   </div>
                 </div>
               )
+            }
+            if (m.role === 'ROOM_MESSAGE') {
+              return <div key={m.id} className="rounded-lg bg-white/10 px-3 py-2 text-xs text-white">
+                <p className="font-bold text-[#e0b83a]">{m.senderName || 'مشارك'} · {new Date(m.createdAt).toLocaleTimeString('ar')}</p>
+                <p className="whitespace-pre-wrap break-words">{m.content}</p>
+              </div>
             }
             const isAi = m.role === 'AI_EXPERT'
             return (
@@ -1571,7 +1596,16 @@ ${recent || 'بدأت الجلسة للتو.'}
           <div className="space-y-2 text-white">
             <p className="text-xs font-bold">مناقشة بشرية — {managedState === 'IN_PROGRESS' ? 'بدأت بقرار اللجنة' : managedState === 'COMPLETED' ? 'انتهت بقرار اللجنة' : 'بانتظار قرار رئيس اللجنة'}</p>
             {connectionInterrupted && <p role="status" className="rounded bg-amber-100 p-2 text-xs font-bold text-amber-900">تعذر تحديث الاتصال؛ نحاول استعادته. هذا لا يثبت الغياب ولا يغيّر حالة المناقشة.</p>}
-            <p className="text-xs text-white/70">لا يلزم المناقش الذكي للبدء أو الإنهاء. توثيق الحضور والمحضر من لوحة اللجنة. التسجيل والذكاء المرتبطان بهوية المحاولة قيد التطوير.</p>
+            <p className="text-xs text-white/70">لا يلزم المناقش الذكي للبدء أو الإنهاء. توثيق الحضور والمحضر من لوحة اللجنة. تُحفظ الرسائل العامة في أرشيف المحاولة؛ لا تضع فيها ملاحظات سرية. تظهر آخر 80 رسالة هنا.</p>
+            {managedState === 'IN_PROGRESS' && connected && !finished && <div className="space-y-1">
+              <Textarea aria-label="رسالة عامة للمشاركين في المناقشة" placeholder="رسالة عامة لكل المشاركين" maxLength={2000}
+                value={roomDraft?.sessionId === sessionIdRef.current ? roomDraft?.content || '' : ''} disabled={roomChatBusy}
+                onChange={e => { const sessionId = sessionIdRef.current; if (sessionId) setRoomDraft({ sessionId, requestId: crypto.randomUUID(), content: e.target.value }) }}
+                className="bg-white/10 text-white" />
+              <Button size="sm" disabled={roomChatBusy || roomDraft?.sessionId !== sessionIdRef.current || !roomDraft?.content.trim()} onClick={() => void sendRoomMessage()}>
+                {roomChatBusy ? 'جارٍ الإرسال' : 'إرسال رسالة عامة'}
+              </Button>
+            </div>}
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" onClick={toggleCam}>{camOn ? 'إيقاف الكاميرا' : 'تشغيل الكاميرا'}</Button>
               <Button size="sm" variant="outline" onClick={toggleMicMute}>{micOn ? 'كتم الميكروفون' : 'فتح الميكروفون'}</Button>

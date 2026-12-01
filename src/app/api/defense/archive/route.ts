@@ -41,13 +41,17 @@ export async function GET(req: NextRequest) {
       const entry = await db.$transaction(async tx => {
         await readArchiveScope(tx, sessionId, actor)
         const row = await tx.defenseSessionArchive.findFirst({ where: { id: entryId, sessionId, kind: 'RECORDING' },
-          select: { storageProvider: true, storageKey: true, mimeType: true, size: true } })
+          select: { storageProvider: true, storageKey: true, mimeType: true, size: true, metadata: true } })
         if (!row?.storageKey || !row.storageProvider || !row.mimeType) throw new ResearchError('التسجيل غير متاح', 404)
         return row
       }, { isolationLevel: 'RepeatableRead' })
       const stored = await readStoredFile({ provider: entry.storageProvider, key: entry.storageKey, mimeType: entry.mimeType,
         maxBytes: MAX_SESSION_RECORDING_BYTES, timeoutMs: 25000 })
-      if (!stored || stored.buffer.length !== entry.size || !recordingMimeValid(stored.buffer, entry.mimeType!)) throw new ResearchError('التسجيل غير متاح', 404)
+      const expectedDigest = entry.metadata && typeof entry.metadata === 'object' && !Array.isArray(entry.metadata) ? entry.metadata.sha256 : null
+      if (!stored || stored.buffer.length !== entry.size || !recordingMimeValid(stored.buffer, entry.mimeType!) ||
+          typeof expectedDigest !== 'string' || createHash('sha256').update(stored.buffer).digest('hex') !== expectedDigest) {
+        throw new ResearchError('التسجيل غير متاح أو لا يطابق النسخة المؤرشفة', 404)
+      }
       return new NextResponse(new Uint8Array(stored.buffer), { headers: { ...headers, 'Content-Type': entry.mimeType!,
         'Content-Length': String(stored.buffer.length), 'Content-Disposition': 'attachment; filename="defense-recording.' + (entry.mimeType === 'video/mp4' ? 'mp4' : 'webm') + '"' } })
     }

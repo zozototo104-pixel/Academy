@@ -4,6 +4,7 @@ import { db } from '@/lib/db'
 import { currentDefenseSession, defenseStartWindow, type SessionResearch } from '@/lib/defense-sessions'
 import { defenseGuestInviteProblem, findInviteByToken, issueGuestSecret, verifyGuestSecret } from '@/lib/defense-invites'
 import { lockedResearch, ResearchError } from '@/lib/thesis-supervision'
+import { archiveHash } from '@/lib/defense-archive'
 import { closeDefenseConnections, observeDefenseConnection, sealStaleDefenseConnections, DEFENSE_HEARTBEAT_WINDOW_MS } from '@/lib/defense-connection-evidence'
 
 type Actor = { id: string; role: string; name: string | null }
@@ -119,8 +120,38 @@ export async function managedDefenseRoom(thesisId: string, user: Actor | null, b
       if (action === 'read') {
         const rows = await tx.defenseSignal.findMany({ where: { ...scope, toPeer: peerId, consumed: false, fromPeer: { in: [...peers].filter(id => id !== peerId) } }, orderBy: { createdAt: 'asc' }, take: 60 })
         if (rows.length) await tx.defenseSignal.updateMany({ where: { ...scope, id: { in: rows.map(r => r.id) }, toPeer: peerId }, data: { consumed: true } })
+        // Only the public human chat for this attempt is returned. Private
+        // archive entries, legacy AI messages and evaluations are never mixed in.
+        const messages = peers.has(peerId) ? await tx.defenseSessionArchive.findMany({
+          where: { sessionId: session.id, kind: 'ROOM_MESSAGE' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 80,
+          select: { id: true, text: true, createdByName: true, createdAt: true },
+        }) : []
         return { ...meta, participants: valid.map(p => ({ peerId: p.peerId, name: p.name, role: p.role, tz: p.tz, joinedAt: p.joinedAt })),
-          signals: rows.map(s => ({ id: s.id, from: s.fromPeer, to: s.toPeer, type: s.type, payload: JSON.parse(s.payload) })), messages: [] }
+          signals: rows.map(s => ({ id: s.id, from: s.fromPeer, to: s.toPeer, type: s.type, payload: JSON.parse(s.payload) })),
+          messages: messages.reverse().map(m => ({ id: m.id, role: 'ROOM_MESSAGE', content: m.text || '', senderName: m.createdByName, createdAt: m.createdAt })) }
+      }
+      if (action === 'message') {
+        if (session.state !== 'IN_PROGRESS' || !peers.has(peerId) || !participant) return deny('المراسلة متاحة للمشاركين المتصلين أثناء المناقشة فقط', 409)
+        const content = text(body.content), key = text(body.requestId)
+        if (!content || content.length > 2000 || !/^[a-zA-Z0-9_-]{16,100}$/.test(key)) return deny('أدخل رسالة من 1 إلى 2000 حرف ومعرف طلب صالح', 400)
+        // Prefix is reserved; the private archive API cannot accept this request key.
+        const requestId = 'room-message:' + key
+        const senderId = guest ? 'guest:' + guest.id : user!.id
+        const payloadHash = archiveHash(['ROOM_MESSAGE', senderId, content])
+        const previous = await tx.defenseSessionArchive.findUnique({ where: { sessionId_requestId: { sessionId: session.id, requestId } } })
+        if (previous) {
+          if (previous.kind !== 'ROOM_MESSAGE' || previous.createdById !== senderId || previous.payloadHash !== payloadHash) return deny('معرف الرسالة مستخدم لمحتوى آخر', 409)
+          return { ...meta, ok: true, messageId: previous.id, duplicate: true }
+        }
+        const recent = await tx.defenseSessionArchive.count({ where: { sessionId: session.id, kind: 'ROOM_MESSAGE',
+          createdById: senderId, createdAt: { gte: new Date(now.getTime() - 60_000) } } })
+        if (recent >= 30) return deny('تم بلوغ حد الرسائل في الدقيقة', 429)
+        const saved = await tx.defenseSessionArchive.create({ data: { sessionId: session.id, requestId, kind: 'ROOM_MESSAGE', payloadHash,
+          text: content, createdById: senderId, createdByName: participant.name,
+          metadata: { senderRole: participant.role, publicRoomMessage: true },
+          committeeRevision: session.committeeRevision, lifecycleRevision: session.lifecycleRevision } })
+        return { ...meta, ok: true, messageId: saved.id, duplicate: false }
       }
       if (action === 'leave') {
         await closeDefenseConnections(tx, session.id, 'LEFT', { peerId })

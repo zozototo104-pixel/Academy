@@ -86,6 +86,8 @@ Release acceptance: 5 gates still open. The final-SHA green gate remains uncheck
 
   - Optional audio follow-up: explicit on-device Arabic text-to-speech for the committee's advisory question, with cancel and no cloud TTS fallback. No microphone, automatic AI participation or grading. This is local playback, not a live voice examiner joined to the meeting. Real audio/video acceptance remains open.
 
+  - Attempt chat and recording integrity follow-up: public human room messages are append-only and bound to the exact in-progress session, with server-attributed participant identity, idempotency, per-actor rate limit and no AI or grades. Only the last 80 public messages are polled; the private paginated archive retains the entire history and never exposes confidential entries to participants. UI separates the public draft by attempt. Storage downloads also verify the saved SHA-256, not just size and file signature. Extended isolated PostgreSQL regression for spoofing, unauthorized access, replay, privacy, provider switch/rejoin and tampered recording. Exact-head CI pending; legacy adoption and real video/storage acceptance remain open. No compound checklist item marked complete.
+
 ## 6 — Results and graduation
 - [x] Separate written and defense committee marks; AI advisory only; graduation request and existing certificate gate; version-specific result.
 - [ ] Per-member rubric evaluation and authorized aggregation/approval; verify completed session, valid attendance and pass decision consistency with program rules.

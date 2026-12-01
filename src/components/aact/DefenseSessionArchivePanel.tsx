@@ -12,7 +12,7 @@ type ArchiveData = {
   canAttach: boolean; canSwitch: boolean; canAsk: boolean; minutes: { minutes: string | null; createdAt: string } | null
   entries: Entry[]; page: number; total: number; pageSize: number; maxRecordingBytes: number
 }
-const labels: Record<string,string> = { MINUTES: 'محضر إضافي', RECORDING: 'تسجيل', SWITCH_PROVIDER: 'تغيير طريقة الاجتماع', AI_QUESTION: 'سؤال ذكي استشاري' }
+const labels: Record<string,string> = { MINUTES: 'محضر إضافي', RECORDING: 'تسجيل', SWITCH_PROVIDER: 'تغيير طريقة الاجتماع', AI_QUESTION: 'سؤال ذكي استشاري', ROOM_MESSAGE: 'رسالة عامة في القاعة' }
 const modes = { ACADEMY: 'قاعة الأكاديمية', ZOOM: 'Zoom', MEET: 'Google Meet', EXTERNAL: 'اجتماع خارجي', ONSITE: 'حضوري' }
 const focuses = { METHODOLOGY: 'المنهجية', RESULTS: 'النتائج', CONTRIBUTION: 'الإسهام', LITERATURE: 'الأدبيات', PRESENTATION: 'العرض' }
 
@@ -108,7 +108,7 @@ function ArchiveWorkspace({ sessionId, onChanged }: { sessionId: string; onChang
   return <section className="space-y-2 rounded border p-2 text-xs" dir="rtl">
     <Button type="button" size="sm" variant="outline" aria-expanded={open} disabled={busy} onClick={() => { stopSpeech(); setOpen(!open); setData(null) }}>أرشيف المحاولة وتغيير طريقة المناقشة والذكاء الاختياري</Button>
     {open && <>
-      <p>هذا الأرشيف خاص بالإدارة ورئيس اللجنة المعيّن. لا يعرض للطالب الاقتراحات السرية أو أسباب القرارات.</p>
+      <p>هذا الأرشيف خاص بالإدارة ورئيس اللجنة المعيّن، ويضم الرسائل العامة التي ظهرت للمشاركين. لا يعرض للطالب الاقتراحات السرية أو أسباب القرارات.</p>
       <Button type="button" size="sm" variant="outline" disabled={busy} onClick={refresh}>تحديث الأرشيف والحالة</Button>
       {!data && !error && <p>جارٍ التحميل...</p>}
       {data && <>
