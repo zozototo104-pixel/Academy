@@ -117,6 +117,11 @@ export async function applyCertificateNoticeDelivery(
 }
 // Status receipts cover a webhook without opaque callback data (including
 // a FAILED event that arrives before the outbound conversation is archived).
+export const CERTIFICATE_NOTICE_RECEIPT_PREFIX = 'CERTIFICATE_NOTICE_RECEIPT_V1:'
+// The provider ID is opaque; no phone, student data or certificate token is stored.
+export function certificateNoticeReceiptKey(messageId: string) {
+  return CERTIFICATE_NOTICE_RECEIPT_PREFIX + messageId
+}
 export async function recordCertificateNoticeReceipt(ledger: NoticeLedger, key: string, incoming: NoticeDeliveryStatus) {
   for (let i = 0; i < 8; i++) {
     const raw = await ledger.read(key)
@@ -172,7 +177,7 @@ export async function dispatchCertificateNotice(
     }
     // A verified webhook may already have resolved this claim. Never
     // overwrite it with the later HTTP outcome.
-    return { view: noticeView(await ledger.read(key)), newlySent: false }
+    return { view: noticeView(await ledger.read(key)), newlySent: outcome.status === 'SENT', providerMessageId: outcome.providerMessageId }
   } catch {
     return { view: { status: 'UNKNOWN', message: NOTICE_UNKNOWN_MESSAGE }, newlySent: false }
   }
