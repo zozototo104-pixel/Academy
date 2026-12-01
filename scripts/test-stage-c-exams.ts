@@ -17,6 +17,7 @@ type DiplomaFixture = {
   examPassScore?: number
   researchRequired?: boolean
   researchUnapproved?: boolean
+  defenseScore?: number
   researchScore?: number | null
   twoSemesterExams?: boolean
   secondSemesterMissing?: boolean
@@ -92,7 +93,7 @@ function mockDiplomaClient(programAttemptScores: number[], options: DiplomaFixtu
     thesisSubmission: {
       findFirst: async () => options.researchScore == null ? null : {
         status: 'RESULT_APPROVED', passed: true,
-        resultScore: options.researchScore, aiScore: options.researchScore,
+        writtenScore: options.researchScore, resultScore: options.defenseScore ?? options.researchScore, aiScore: null,
       },
     },
     enrollment: {
@@ -182,9 +183,11 @@ async function testFinalGradeBehaviorWithMockData() {
 
   const approvedResearch = await evaluateProgramCertificateEligibility({
     userId: 'student-1', programId: 'program-1',
-    client: mockDiplomaClient([90], { researchRequired: true, researchScore: 80 }),
+    client: mockDiplomaClient([90], { researchRequired: true, researchScore: 80, defenseScore: 95 }),
   })
   assert(approvedResearch.ok, 'الدبلوم الذي يتطلب بحثًا يستحق الشهادة بعد اعتماد البحث والفصلي والمعدل')
+
+  assert(approvedResearch.score === 92, 'يُحتسب بحث الدبلوم من درجة البحث المكتوب التي اعتمدتها اللجنة عند غياب المناقش الذكي')
 
   const legacyWithoutResearch = await evaluateProgramCertificateEligibility({
     userId: 'student-1', programId: 'program-1',
