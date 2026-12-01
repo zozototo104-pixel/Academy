@@ -1,4 +1,4 @@
-import { randomBytes } from 'crypto'
+import { createHash, randomBytes } from 'crypto'
 import { Prisma } from '@prisma/client'
 
 type Tx = Prisma.TransactionClient
