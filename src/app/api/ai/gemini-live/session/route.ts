@@ -26,6 +26,7 @@ import { redactSecrets } from '@/lib/secret-crypto'
 import { getGeminiLiveAllowance, reserveGeminiLiveUsage, type LivePurpose } from '@/lib/live-usage-guard'
 import { VOICE_DEFAULT_DIALECT } from '@/lib/voice-dialect'
 import { requireStudentAiSupervisorAccess } from '@/lib/student-ai-access'
+import { buildDefenseOnlyContextForStudent, buildDefenseLiveSystemInstruction } from '@/lib/defense-agent-context'
 
 export const runtime = 'nodejs'
 export const maxDuration = 30
@@ -207,7 +208,7 @@ export async function POST(req: NextRequest) {
   const sessionLimit = enforceApiRateLimit(req, 'ai:gemini-live-session', 12, 10 * 60 * 1000, user.id)
   if (sessionLimit) return sessionLimit
 
-  let body: { programId?: string; model?: string; voice?: string; dialect?: string; context?: string; purpose?: string; testOnly?: boolean; setupVariant?: SetupVariant } = {}
+  let body: { programId?: string; thesisId?: string; model?: string; voice?: string; dialect?: string; context?: string; purpose?: string; testOnly?: boolean; setupVariant?: SetupVariant } = {}
   try {
     body = await req.json()
   } catch (error) {
@@ -225,14 +226,20 @@ export async function POST(req: NextRequest) {
       throw err
     }
   }
-  if (user.role === 'STUDENT' && purpose === 'DISCUSSION') {
-    const latestThesis = await db.thesisSubmission.findFirst({
-      where: { userId: user.id },
-      orderBy: { createdAt: 'desc' },
-      select: { id: true, status: true },
-    })
-    if (!latestThesis || latestThesis.status !== 'SCHEDULED') {
-      return NextResponse.json({ error: 'قاعة المناقشة متاحة فقط بعد جدولة مناقشتك', code: 'DEFENSE_NOT_SCHEDULED' }, { status: 403 })
+  let defenseContext = ''
+  if (purpose === 'DISCUSSION') {
+    if (user.role === 'ADMIN' && body.testOnly === true) {
+      // Provider diagnostic only; never retrieve a student's research.
+      defenseContext = 'اختبار تقني صوتي تجريبي دون بيانات أي طالب أو بحث حقيقي.'
+    } else {
+      if (user.role !== 'STUDENT') return NextResponse.json({ error: 'الجلسة الصوتية الخاصة بالبحث متاحة لصاحب البحث فقط' }, { status: 403 })
+      const thesisId = typeof body.thesisId === 'string' ? body.thesisId.trim() : ''
+      if (!thesisId || thesisId.length > 128) {
+        return NextResponse.json({ error: 'حدد البحث المطلوب للمناقشة الصوتية', code: 'DEFENSE_THESIS_REQUIRED' }, { status: 400 })
+      }
+      const defense = await buildDefenseOnlyContextForStudent(user.id, thesisId)
+      if (!defense) return NextResponse.json({ error: 'لا توجد مناقشة مجدولة ببحثك المحدد وجاهز للتحليل', code: 'DEFENSE_NOT_SCHEDULED' }, { status: 403 })
+      defenseContext = defense.context
     }
   }
   // وضع الاختبار يتخطى فحص الرصيد والحجز كليهما ويصك توكناً حقيقياً عند
@@ -265,14 +272,16 @@ export async function POST(req: NextRequest) {
   const dialect = cleanDialect(body.dialect || defaultDialect || VOICE_DEFAULT_DIALECT)
   const setupVariant = cleanVariant(body.setupVariant)
   const liveScope = resolveAiKnowledgeScope({ role: user.role, purpose })
-  const liveQuery = String(body.context || '')
-  const ragContext = await buildSupervisorContext(user.id, { scope: liveScope, query: liveQuery })
+  // Client-supplied discussion context is not an academic record. The
+  // discussion prompt uses only server-authorized research, not generic RAG.
+  const liveQuery = purpose === 'DISCUSSION' ? '' : String(body.context || '')
+  const ragContext = purpose === 'DISCUSSION' ? defenseContext : await buildSupervisorContext(user.id, { scope: liveScope, query: liveQuery })
   const extra =
     'هذه جلسة Gemini Live صوت إلى صوت حقيقية عبر WebSocket. ' +
     'استجب بصوت طبيعي قصير، وتوقف بعد فكرة أو سؤال واحد حتى تمنح الطالب فرصة المقاطعة والرد.'
-  const systemInstruction = withBookSearchInstruction(buildVoiceSystemPrompt(
-    mergeContext(ragContext, [body.context, extra].filter(Boolean).join('\n'))
-  ))
+  const systemInstruction = purpose === 'DISCUSSION'
+    ? buildDefenseLiveSystemInstruction(ragContext) + '\n\n' + extra
+    : withBookSearchInstruction(buildVoiceSystemPrompt(mergeContext(ragContext, [body.context, extra].filter(Boolean).join('\n'))))
 
   await auditLiveKnowledgeSession({
     userId: user.id,
@@ -286,8 +295,8 @@ export async function POST(req: NextRequest) {
     voice,
   })
 
-  const setup = buildGeminiLiveSetup(setupVariant, model, systemInstruction, voice, dialect)
-  const sdkConfig = buildGeminiLiveSdkConfig(systemInstruction, voice, dialect)
+  const setup = buildGeminiLiveSetup(setupVariant, model, systemInstruction, voice, dialect, purpose !== 'DISCUSSION')
+  const sdkConfig = buildGeminiLiveSdkConfig(systemInstruction, voice, dialect, purpose !== 'DISCUSSION')
 
   const now = Date.now()
   const sessionLimitMinutes = allowance?.sessionLimitMinutes || 10

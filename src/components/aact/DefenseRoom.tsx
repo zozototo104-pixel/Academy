@@ -516,6 +516,7 @@ ${recent || 'بدأت الجلسة للتو.'}
       onSessionCreated: (sessionId) => pendingLiveUsageSessions.current.set(sessionId, Date.now()),
       context: buildDefenseVoiceContext(initialMessages, processedContext),
       purpose: 'DISCUSSION',
+      thesisId: thesis.id,
       // صوت أخف من Charon الافتراضي حتى لا يظهر صوت الرجل الفصيح داخل المناقشة.
       voice: 'Aoede',
       logEndpoint: '/api/defense',

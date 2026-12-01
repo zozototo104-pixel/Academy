@@ -59,7 +59,9 @@ const db: any = {
     return []
   },
   enrollment: { count: async () => 0 },
-  thesisSubmission: { findFirst: async () => latestThesisStatus ? { id: 'thesis-1', status: latestThesisStatus, createdAt: new Date() } : null },
+  thesisSubmission: { findFirst: async ({ where }: any) => latestThesisStatus === where.status && where.id === 'thesis-1' && where.userId === 'student-1' ? {
+    id: 'thesis-1', title: 'بحث الطالب المحدد', status: latestThesisStatus, createdAt: new Date(), defenseDate: new Date(), extractionStatus: 'READY', digest: { problem: 'مشكلة البحث' }, chunks: [], admission: null,
+  } : null },
   setting: { findUnique: async () => null, findMany: async () => [] },
   auditLog: { create: async () => ({}) },
   aiLiveUsage: {
@@ -268,14 +270,14 @@ describe('Admin Gemini Live minutes and classified errors', () => {
     expect(operations.usageWrites).toBe(0)
   })
 
-  test('student without supervisor AI access can start discussion voice when latest thesis is scheduled', async () => {
+  test('student without supervisor AI access can request discussion voice for the exact scheduled thesis', async () => {
     studentAiAllowed = false
     latestThesisStatus = 'SCHEDULED'
 
     // بلا testOnly: وضع الاختبار صار للإدارة فقط (إصلاح تدقيق 2026-11-06)
     // وقصد الاختبار هو بوابة المناقشة للطالب لا وضع الاختبار.
     const response = await POST(new NextRequest('http://localhost/api/ai/gemini-live/session', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ purpose: 'DISCUSSION' }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ purpose: 'DISCUSSION', thesisId: 'thesis-1' }),
     }))
 
     expect(response.status).not.toBe(403)
@@ -285,16 +287,36 @@ describe('Admin Gemini Live minutes and classified errors', () => {
     expect(sessions.size).toBe(0)
   })
 
-  test('student whose latest thesis is not scheduled cannot start discussion voice', async () => {
+  test('student whose selected thesis is not scheduled cannot start discussion voice', async () => {
     latestThesisStatus = 'DRAFT'
 
     const response = await POST(new NextRequest('http://localhost/api/ai/gemini-live/session', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ purpose: 'DISCUSSION' }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ purpose: 'DISCUSSION', thesisId: 'thesis-1' }),
     }))
     const payload = await response.json()
 
     expect(response.status).toBe(403)
     expect(payload.code).toBe('DEFENSE_NOT_SCHEDULED')
+  })
+
+  test('discussion cannot mint tokens for a missing or foreign thesis and does not expose book search', async () => {
+    latestThesisStatus = 'SCHEDULED'
+    const send = (body: object) => POST(new NextRequest('http://localhost/api/ai/gemini-live/session', {
+      method: 'POST', body: JSON.stringify({ purpose: 'DISCUSSION', ...body }),
+    }))
+    expect((await send({})).status).toBe(400)
+    expect((await send({ thesisId: 'foreign-thesis' })).status).toBe(403)
+    currentUser = { id: 'another-student', role: 'STUDENT' }
+    expect((await send({ thesisId: 'thesis-1' })).status).toBe(403)
+    expect(sessions.size).toBe(0)
+    expect(operations.usageWrites).toBe(0)
+    const { buildGeminiLiveSetup, buildGeminiLiveSdkConfig } = await import('@/lib/gemini-live-setup')
+    const setup = buildGeminiLiveSetup('minimal', 'model', 'specific research', 'Charon', 'ar-PS', false)
+    expect(setup.setup.tools).toBeUndefined()
+    expect(JSON.stringify(setup)).not.toContain('search_course_books')
+    const sdk = buildGeminiLiveSdkConfig('specific research', 'Charon', 'ar-PS', false)
+    expect(sdk.tools).toHaveLength(0)
+    expect(sdk.systemInstruction).not.toContain('search_course_books')
   })
 
   test('other Gemini failures do not classify as a minutes purchase case', () => {
