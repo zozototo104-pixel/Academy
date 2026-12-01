@@ -628,7 +628,7 @@ export function AdminThesisTab() {
                     )}
                     {t.status === 'SCHEDULED' && (
                       <>
-                        {(!t.defenseMode || t.defenseMode === 'ACADEMY') && <DefenseInvitesManager key={t.id} thesisId={t.id} initialMeetingUrl={t.defenseMeetingUrl} />}
+                        {(!t.defenseMode || t.defenseMode === 'ACADEMY') && <DefenseInvitesManager key={t.defenseSessions?.[0]?.id || t.id} thesisId={t.id} sessionId={t.defenseSessions?.[0]?.id} initialMeetingUrl={t.defenseMeetingUrl} />}
                         {t.defenseMeetingUrl && <a href={t.defenseMeetingUrl} target="_blank" rel="noreferrer" className="text-center underline">فتح رابط الاجتماع</a>}
                         {(!t.defenseMode || t.defenseMode === 'ACADEMY') && <Button size="sm" disabled={busy} onClick={() => setRoomThesis(t)}
                           className="w-full justify-center bg-[#c9a227] font-bold text-[#0f2b46] hover:bg-[#e0b83a]">
@@ -758,6 +758,7 @@ export function AdminThesisTab() {
                 defenseMinutes: roomThesis.defenseMinutes,
               }}
               mode="committee"
+              expectedSessionId={roomThesis.defenseSessions?.[0]?.id}
               onFinished={load}
             />
           )}

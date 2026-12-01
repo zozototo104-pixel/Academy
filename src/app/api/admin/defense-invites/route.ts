@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { audit } from '@/lib/notify'
 import { createDefenseGuestInvite, defenseGuestInviteProblem } from '@/lib/defense-invites'
+import { loadDefenseRoomResearch, managedGuestLinkValid } from '@/lib/managed-defense-room'
 
 // إدارة دعوات المناقشين الخارجيين لقاعة المناقشة (أدمن فقط).
 // الرابط النصي يُعاد مرة واحدة عند الإنشاء — المخزّن هاشه فقط فلا يمكن استرجاعه لاحقاً.
@@ -11,6 +12,7 @@ function publicInvite(invite: any) {
   return {
     id: invite.id,
     thesisId: invite.thesisId,
+    sessionId: invite.sessionId ?? null,
     name: invite.name,
     role: invite.role,
     expiresAt: invite.expiresAt,
@@ -26,8 +28,11 @@ export async function GET(req: NextRequest) {
     await requireAdmin()
     const thesisId = req.nextUrl.searchParams.get('thesisId')
     if (!thesisId) return NextResponse.json({ error: 'معرف البحث مطلوب' }, { status: 400 })
+    const thesis = await loadDefenseRoomResearch(db, thesisId)
+    if (!thesis) return NextResponse.json({ error: 'البحث غير موجود' }, { status: 404 })
+    const session = thesis.defenseSessions?.[0]
     const invites = await db.defenseGuestInvite.findMany({
-      where: { thesisId },
+      where: { thesisId, sessionId: session?.id ?? null },
       orderBy: { createdAt: 'desc' },
       take: 50,
     })
@@ -49,11 +54,12 @@ export async function POST(req: NextRequest) {
     const name = String(body.name || '').trim().slice(0, 80)
     const role = body.role === 'AGENT' ? 'AGENT' : 'COMMITTEE'
     if (!thesisId || !name) return NextResponse.json({ error: 'اسم المناقش ومعرف البحث مطلوبان' }, { status: 400 })
-    const thesis = await db.thesisSubmission.findUnique({
-      where: { id: thesisId },
-      select: { id: true, title: true, defenseDate: true },
-    })
+    const thesis = await loadDefenseRoomResearch(db, thesisId)
     if (!thesis) return NextResponse.json({ error: 'البحث غير موجود' }, { status: 404 })
+    const session = thesis.defenseSessions?.[0]
+    if (session ? body.sessionId !== session.id || !managedGuestLinkValid(thesis, session, { thesisId, sessionId: session.id }) : !!body.sessionId) {
+      return NextResponse.json({ error: 'حدد محاولة المناقشة الحالية قبل إنشاء الدعوة' }, { status: 409 })
+    }
 
     // الانتهاء الافتراضي: يومان بعد موعد المناقشة (أو ٧ أيام من الآن إن لم تُجدول بعد)، بسقف ٣٠ يوماً
     let expiresAt: Date
@@ -72,6 +78,7 @@ export async function POST(req: NextRequest) {
 
     const { invite, token } = await createDefenseGuestInvite(db as any, {
       thesisId,
+      sessionId: session?.id ?? null,
       name,
       role,
       expiresAt,

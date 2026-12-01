@@ -21,7 +21,7 @@ interface DefenseInvite {
 // أدوات المناقشة الخارجية لقاعة مناقشة واحدة: رابط اجتماع خارجي (Zoom/Meet)
 // يُحفظ وحده دون إعادة جدولة، ودعوات مناقشين خارجيين بروابط شخصية
 // (تُعرض مرة واحدة عند الإنشاء)، انتهاء تلقائي، وإلغاء فوري.
-export function DefenseInvitesManager({ thesisId, initialMeetingUrl }: { thesisId: string; initialMeetingUrl?: string | null }) {
+export function DefenseInvitesManager({ thesisId, sessionId, initialMeetingUrl }: { thesisId: string; sessionId?: string | null; initialMeetingUrl?: string | null }) {
   const { toast } = useToast()
   const [meetingUrl, setMeetingUrl] = useState(initialMeetingUrl || '')
   const [savingUrl, setSavingUrl] = useState(false)
@@ -49,7 +49,7 @@ export function DefenseInvitesManager({ thesisId, initialMeetingUrl }: { thesisI
     try {
       const d = await api<{ url: string }>('/api/admin/defense-invites', {
         method: 'POST',
-        body: JSON.stringify({ thesisId, name: name.trim(), role }),
+        body: JSON.stringify({ thesisId, sessionId, name: name.trim(), role }),
       })
       setCreatedUrl(d.url || '')
       setName('')

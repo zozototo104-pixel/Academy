@@ -1,6 +1,9 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import dynamic from 'next/dynamic'
+
+const DefenseRoom = dynamic(() => import('@/components/aact/DefenseRoom').then(mod => mod.DefenseRoom), { ssr: false })
 import { api } from '@/lib/store'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -8,7 +11,7 @@ import { Textarea } from '@/components/ui/textarea'
 
 type Member = { userId: string; nameSnapshot: string }
 type Candidate = { id: string; name: string; email: string }
-type Session = { id: string; thesisId: string; title: string; attempt: number; fileVersion: number; scheduledAt: string; state: string;
+type Session = { id: string; thesisId: string; title: string; attempt: number; fileVersion: number; scheduledAt: string; state: string; mode?: string;
   committeeRevision: number; lifecycleRevision: number; startedAt?: string | null; endedAt?: string | null; chairUserId: string | null; quorum: number | null; members: Member[]; current: boolean; canConfigure: boolean; canOperate: boolean }
 type AdminData = { session: Session | null; candidates: Candidate[] }
 type Queue = { sessions: Session[]; count: number; page: number; pageSize: number }
@@ -69,7 +72,7 @@ function CommitteeEditor({ session, initialCandidates, refresh }: { session: Ses
   return <div className="space-y-2 text-xs">
     <p className="font-bold">المحاولة {session.attempt} · نسخة الملف {session.fileVersion} · {new Date(session.scheduledAt).toLocaleString('ar-EG')}</p>
     <p className="break-all">معرّف الجلسة: {session.id}</p>
-    <p>هذه الحسابات تخوّل أصحابها الاطلاع على أسئلة التحضير المعتمدة لهذه الجلسة فقط. يمكن لرئيس اللجنة أو الإدارة توثيق الحضور والبدء والإنهاء بشرياً. ربط اتصال الفيديو والدعوات بالجلسة ما زال قيد التطوير.</p>
+    <p>هذه الحسابات تخوّل أصحابها الاطلاع على أسئلة التحضير المعتمدة لهذه الجلسة فقط. يمكن لرئيس اللجنة أو الإدارة توثيق الحضور والبدء والإنهاء بشرياً. دخول القاعة والدعوات مرتبطان بهوية المحاولة. الحضور الآلي والتسجيل المرتبط بالمحاولة ما زالا قيد التطوير.</p>
     <p>{session.committeeRevision ? 'اللجنة المحفوظة — مراجعة ' + session.committeeRevision : 'لم تُعتمد حسابات اللجنة بعد'}</p>
     {session.canConfigure && <>
       <Input aria-label="بحث عن حساب عضو اللجنة" value={search} onChange={e => setSearch(e.target.value)} disabled={busy} placeholder="الاسم أو البريد" />
@@ -106,6 +109,7 @@ export function AssignedDefenseSessions() {
   const [queue, setQueue] = useState<Queue | null>(null)
   const [reload, setReload] = useState(0)
   const [selected, setSelected] = useState('')
+  const [roomId, setRoomId] = useState('')
   const [error, setError] = useState('')
   useEffect(() => {
     if (!open) return
@@ -115,12 +119,14 @@ export function AssignedDefenseSessions() {
     return () => { cancelled = true }
   }, [open, page, reload])
   return <div className="mb-4 space-y-2 rounded-xl border bg-white p-3 text-xs" dir="rtl">
-    <Button type="button" variant="outline" size="sm" aria-expanded={open} onClick={() => { setOpen(!open); setSelected(''); setQueue(null); setError('') }}>جلسات المناقشة التي أُعيّنت في لجنتها</Button>
+    <Button type="button" variant="outline" size="sm" aria-expanded={open} onClick={() => { setOpen(!open); setSelected(''); setRoomId(''); setQueue(null); setError('') }}>جلسات المناقشة التي أُعيّنت في لجنتها</Button>
     {open && (error ? <p role="alert">{error}</p> : !queue ? <p>جارٍ التحميل...</p> : <>
       {!queue.count && <p>لا توجد جلسات معينة لهذا الحساب.</p>}
       {queue.sessions.map(session => <div key={session.id} className="rounded border p-2">
         <p>{session.title} — المحاولة {session.attempt} — {new Date(session.scheduledAt).toLocaleString('ar-EG')}</p>
         <Button type="button" size="sm" variant="outline" aria-expanded={selected === session.id} onClick={() => setSelected(selected === session.id ? '' : session.id)}>أسئلة التحضير المعتمدة — سرية</Button>
+        {session.mode === 'ACADEMY' && <Button type="button" size="sm" variant="outline" onClick={() => setRoomId(roomId === session.id ? '' : session.id)}>{roomId === session.id ? 'إغلاق القاعة' : 'دخول القاعة بصفتي عضواً'}</Button>}
+        {roomId === session.id && <DefenseRoom key={session.id} thesis={{ id: session.thesisId, title: session.title, abstract: '', defenseDate: session.scheduledAt, committee: JSON.stringify(session.members.map(m => m.nameSnapshot)) }} mode="committee" expectedSessionId={session.id} onFinished={() => { setRoomId(''); setReload(v => v + 1) }} />}
         {selected === session.id && <CommitteeQuestions key={session.id} sessionId={session.id} onChanged={() => { setQueue(null); setSelected(''); setReload(v => v + 1) }} />}
       </div>)}
       {queue.count > queue.pageSize && <div className="flex gap-2"><Button type="button" size="sm" disabled={queue.page <= 1} onClick={() => { setQueue(null); setSelected(''); setPage(queue.page - 1) }}>السابق</Button>

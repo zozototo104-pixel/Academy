@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
+import { managedDefenseRoom } from '@/lib/managed-defense-room'
 import {
   canEnterDefenseRoom,
   defenseGuestInviteProblem,
@@ -117,6 +118,9 @@ export async function GET(req: NextRequest) {
     if (!thesisId) return NextResponse.json({ error: 'معرف البحث مطلوب' }, { status: 400 })
 
     const user = await getCurrentUser()
+    const managed = await loadThesis(thesisId)
+    if (managed?.defenseSessions?.length) return managedDefenseRoom(thesisId, user, { peerId, guestSecret, sessionId: req.nextUrl.searchParams.get('sessionId') }, true)
+    if (req.nextUrl.searchParams.get('sessionId')) return NextResponse.json({ error: 'المحاولة غير متاحة' }, { status: 409 })
     let actor: Actor
     let thesis: any
     if (user) {
@@ -220,6 +224,14 @@ export async function POST(req: NextRequest) {
     }
     const currentPeerId = normalizePeerId(peerId)
     if (!thesisId || !action) return NextResponse.json({ error: 'بيانات ناقصة' }, { status: 400 })
+    const managed = await loadThesis(thesisId)
+    if (managed?.defenseSessions?.length) return managedDefenseRoom(thesisId, user, body)
+    if (body.sessionId) return NextResponse.json({ error: 'المحاولة غير متاحة' }, { status: 409 })
+    if (body.action === 'access') {
+      if (user && managed && await canEnterDefenseRoom(managed, user)) return NextResponse.json({ sessionId: null, managedSession: false })
+      if (body.inviteToken && managed) { await guestActorForThesis(String(body.inviteToken), thesisId); return NextResponse.json({ sessionId: null, managedSession: false }) }
+      return NextResponse.json({ error: 'لا تملك صلاحية الوصول لهذه القاعة' }, { status: 403 })
+    }
 
     // انضمام ضيف برابط دعوة (بلا حساب): الهوية والاسم والدور من الدعوة نفسها
     if (!user && action === 'join') {

@@ -41,12 +41,13 @@ export function defenseGuestInviteProblem(invite: any): 'NOT_FOUND' | 'REVOKED' 
 
 export async function createDefenseGuestInvite(
   db: any,
-  input: { thesisId: string; name: string; role?: string; expiresAt: Date; createdById?: string | null },
+  input: { thesisId: string; sessionId?: string | null; name: string; role?: string; expiresAt: Date; createdById?: string | null },
 ): Promise<{ invite: any; token: string }> {
   const token = generateDefenseGuestToken()
   const invite = await db.defenseGuestInvite.create({
     data: {
       thesisId: input.thesisId,
+      sessionId: input.sessionId ?? null,
       name: input.name,
       role: input.role === 'AGENT' ? 'AGENT' : 'COMMITTEE',
       tokenHash: hashDefenseToken(token),

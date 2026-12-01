@@ -246,6 +246,78 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   expect(await thesisScores(db, student.id, null, 'another-program')).toEqual({ research: null, defense: null })
 })
 
+pgTest('managed room isolates attempt peers, signals, guest invitations and TURN authorization', async () => {
+  const { GET: roomRead, POST: roomAction } = await import('@/app/api/defense/room/route')
+  const { managedDefenseRoom, loadDefenseRoomResearch, managedRoomCanUseTurn } = await import('@/lib/managed-defense-room')
+  const { createDefenseGuestInvite } = await import('@/lib/defense-invites')
+  const { createScheduledDefenseSession } = await import('@/lib/defense-sessions')
+  const initial = await fixture('-managed-room')
+  const id = initial.id
+  const scheduled = await db.thesisSubmission.update({ where: { id }, data: {
+    status: 'SCHEDULED', extractionStatus: 'READY', supervisorReadyVersion: 1, defenseDate: new Date(), defenseMode: 'ACADEMY',
+  } })
+  const old = await db.$transaction(tx => createScheduledDefenseSession(tx, scheduled, admin.id))
+  await db.defenseSession.update({ where: { id: old.id }, data: { state: 'CANCELLED' } })
+  const next = await db.$transaction(tx => createScheduledDefenseSession(tx, scheduled, admin.id))
+  const session = await db.defenseSession.update({ where: { id: next.id }, data: {
+    chairUserId: outsider.id, quorum: 1, configuredAt: new Date(), committeeRevision: 1,
+    members: { create: { userId: outsider.id, nameSnapshot: outsider.name } },
+  } })
+  const studentPeer = prefix + '-room-student', memberPeer = prefix + '-room-member', oldPeer = prefix + '-room-old', guestPeer = prefix + '-room-guest'
+  await db.defenseParticipant.create({ data: { thesisId: id, sessionId: old.id, peerId: oldPeer, userId: student.id, name: 'old', role: 'STUDENT' } })
+  await db.defenseSignal.create({ data: { thesisId: id, sessionId: old.id, fromPeer: oldPeer, toPeer: studentPeer, type: 'OFFER', payload: '{}' } })
+  const formerInvite = await createDefenseGuestInvite(db, { thesisId: id, sessionId: old.id, name: 'ضيف سابق', expiresAt: new Date(Date.now() + 3600000), createdById: admin.id })
+  const currentInvite = await createDefenseGuestInvite(db, { thesisId: id, sessionId: session.id, name: 'ضيف حالي', expiresAt: new Date(Date.now() + 3600000), createdById: admin.id })
+  const act = (fields: object) => roomAction(request({ thesisId: id, sessionId: session.id, ...fields }))
+  const read = (peerId: string, sessionId = session.id) => roomRead(new NextRequest('https://academy.test/api/defense/room?' + new URLSearchParams({ thesisId: id, sessionId, peerId })))
+  const guestAct = (fields: object, reading = false) => managedDefenseRoom(id, null, { sessionId: session.id, ...fields }, reading)
+  actor = supervisor
+  expect((await act({ action: 'access' })).status).toBe(403)
+  actor = student
+  expect((await act({ action: 'access', sessionId: old.id })).status).toBe(409)
+  expect((await act({ action: 'join', peerId: studentPeer, sessionId: '' })).status).toBe(409)
+  expect((await act({ action: 'join', peerId: studentPeer })).status).toBe(200)
+  expect((await act({ action: 'join', peerId: oldPeer })).status).toBe(409)
+  expect((await read(studentPeer, old.id)).status).toBe(409)
+  const before = await (await read(studentPeer)).json()
+  expect(before.participants.map((p: { peerId: string }) => p.peerId)).toEqual([studentPeer])
+  expect(before.signals).toEqual([])
+  expect((await act({ action: 'signal', peerId: studentPeer, to: oldPeer, type: 'OFFER', payload: {} })).status).toBe(404)
+  actor = outsider
+  expect((await act({ action: 'join', peerId: memberPeer, name: 'forged', role: 'AGENT' })).status).toBe(200)
+  expect((await act({ action: 'signal', peerId: memberPeer, to: studentPeer, type: 'OFFER', payload: { scoped: true } })).status).toBe(200)
+  actor = student
+  const scoped = await (await read(studentPeer)).json()
+  expect(scoped.signals).toHaveLength(1)
+  expect(scoped.signals[0].payload).toEqual({ scoped: true })
+  expect(scoped.participants.find((p: { peerId: string }) => p.peerId === memberPeer)).toMatchObject({ role: 'COMMITTEE', name: outsider.name })
+  expect((await guestAct({ action: 'join', peerId: guestPeer, inviteToken: formerInvite.token })).status).toBe(403)
+  const joined = await guestAct({ action: 'join', peerId: guestPeer, inviteToken: currentInvite.token })
+  expect(joined.status).toBe(200)
+  const credentials = await joined.json()
+  expect(typeof credentials.guestSecret).toBe('string')
+  const scope = await loadDefenseRoomResearch(db, id)
+  if (!scope || !scope.defenseSessions[0]) throw Error('missing fixture scope')
+  expect(managedRoomCanUseTurn(scope, scope.defenseSessions[0], old.id, student, null)).toBe(false)
+  expect(managedRoomCanUseTurn(scope, scope.defenseSessions[0], session.id, student, null)).toBe(true)
+  expect(managedRoomCanUseTurn(scope, scope.defenseSessions[0], session.id, supervisor, null)).toBe(false)
+  expect(managedRoomCanUseTurn(scope, scope.defenseSessions[0], session.id, null, formerInvite.invite)).toBe(false)
+  await db.defenseGuestInvite.update({ where: { id: currentInvite.invite.id }, data: { revokedAt: new Date() } })
+  expect((await guestAct({ action: 'heartbeat', peerId: guestPeer, guestSecret: credentials.guestSecret })).status).toBe(403)
+  await db.defenseCommitteeMember.deleteMany({ where: { sessionId: session.id, userId: outsider.id } })
+  actor = outsider
+  expect((await read(memberPeer)).status).toBe(403)
+  actor = student
+  const remaining = await (await read(studentPeer)).json()
+  expect(remaining.participants.map((p: { peerId: string }) => p.peerId)).toEqual([studentPeer])
+  await db.defenseSession.update({ where: { id: session.id }, data: { state: 'COMPLETED' } })
+  const terminal = await act({ action: 'heartbeat', peerId: studentPeer })
+  expect(terminal.status).toBe(200)
+  expect((await terminal.json()).managedState).toBe('COMPLETED')
+  expect((await act({ action: 'access' })).status).toBe(409)
+  actor = admin
+})
+
 pgTest('admin revision notes are version scoped and updating a note does not demand another upload', async () => {
   const thesis = await fixture('-admin-revision')
   actor = admin

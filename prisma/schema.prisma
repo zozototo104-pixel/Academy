@@ -2762,6 +2762,8 @@ model ProgramAnswer {
 model DefenseParticipant {
   id         String           @id @default(cuid())
   thesisId   String
+  sessionId String?
+  session DefenseSession? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   thesis     ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
   peerId     String           @unique
   userId     String?
@@ -2772,12 +2774,15 @@ model DefenseParticipant {
   tz         String?
   joinedAt   DateTime         @default(now())
   lastSeenAt DateTime         @default(now())
+  @@index([sessionId, thesisId])
 }
 
 // دعوة مناقش خارجي لقاعة المناقشة: رابط شخصي بلا حساب، الهاش فقط يُخزّن
 model DefenseGuestInvite {
   id           String           @id @default(cuid())
   thesisId     String
+  sessionId String?
+  session DefenseSession? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   thesis       ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
   name         String
   role         String           @default("COMMITTEE") // COMMITTEE | AGENT
@@ -2789,18 +2794,22 @@ model DefenseGuestInvite {
   createdAt    DateTime         @default(now())
 
   @@index([thesisId])
+  @@index([sessionId, thesisId])
 }
 
 // إشارات WebRTC (Offer/Answer/ICE) بين المشاركين عبر الخادم
 model DefenseSignal {
   id        String   @id @default(cuid())
   thesisId  String
+  sessionId String?
+  session DefenseSession? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   fromPeer  String
   toPeer    String? // null = بث للجميع
   type      String   // OFFER | ANSWER | ICE | BYE
   payload   String
   consumed  Boolean  @default(false)
   createdAt DateTime @default(now())
+  @@index([sessionId, thesisId])
 }
 
 model AdmissionDocument {
@@ -3496,6 +3505,9 @@ model DefenseSession {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   members DefenseCommitteeMember[]
+  participants DefenseParticipant[]
+  signals DefenseSignal[]
+  guestInvites DefenseGuestInvite[]
 
   @@unique([thesisId, attempt])
   @@index([thesisId, state])

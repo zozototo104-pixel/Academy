@@ -104,14 +104,15 @@ describe('AdminThesisTab workspace organization', () => {
     expect(errors).toEqual([])
   })
 
-  // The reviewed version field is an intentional API contract change in ccc99762.
+  // The reviewed version field and completed-session selector are intentional API contract changes.
+  // The 77a8357 result request adds only sessionId; all other operation hashes remain frozen.
   test('keeps the sensitive operation bodies hash-identical', () => {
     expect(frozenHashes).toEqual({
       load: sha(norm('() => setReload(value => value + 1)')),
       schedule: '9d70d36b8b79291e726c50dea32652691a12571637faf0e3f48e2e534c493563',
       reprocessThesis: 'b2c25cccf245dcc29f989bff0d4d3c9462dae188359979f6ac9b3c4e8235dffb',
       thesisAction: 'd8646b453e82be7d5086d5219aa7fb612595cff653e6b80ead414ee69d21ccb5',
-      recordResult: 'b2becca11d9a070e8f8d2122a122df94e51ed56e1d292de5623126ec0efb24c6',
+      recordResult: 'a780284b9826e28c33082d362393eb437b32902a26ad7dc0dd58d2d89511482e',
     })
   })
 
@@ -128,7 +129,7 @@ describe('AdminThesisTab workspace organization', () => {
     const pageRead = "api<ThesisListResponse>('/api/admin/thesis?' + requestKey)"
     expect(apiCalls.filter(call => call === pageRead)).toHaveLength(1)
     const compatibleCalls = apiCalls.map(call => call === pageRead ? "api<{ theses: Thesis[] }>('/api/admin/thesis')" : call.replace('planVersion: thesis.planVersion, ', '').replace("action: 'REPROCESS', fileVersion: thesis.fileVersion", "action: 'REPROCESS'"))
-    expect(sha(compatibleCalls.sort().join('||'))).toBe('5465cf66a038081f51b415186d67c508c9ed224deaa339a5133f5400a4de05a3')
+    expect(sha(compatibleCalls.sort().join('||'))).toBe('d52fea75f291c2a7b9e265ce5edd0fa34909de77a6227c0feb931ba0ed9df3dd')
   })
 
   test('adds exactly one thesis detail selection state and no index-based selection', () => {
@@ -208,7 +209,11 @@ describe('AdminThesisTab workspace organization', () => {
     required(thesisBlock, 'agentMember,')
     required(thesisBlock, "action: 'RESULT'")
     required(thesisBlock, 'id: thesis.id, action, fileVersion: thesis.fileVersion, planVersion: thesis.planVersion, reviewNote')
-    required(thesisBlock, "action: 'RESULT', fileVersion: resulting.fileVersion")
+    required(thesisBlock, "action: 'RESULT', fileVersion: resulting.fileVersion, sessionId: resulting.defenseSessions?.[0]?.id")
+    const route = fs.readFileSync(path.join(root, 'src/app/api/admin/thesis/route.ts'), 'utf8')
+    expect(route).toContain("session.id !== sessionId || session.state !== 'COMPLETED'")
+    expect(route).toContain("session.attendanceEvents.some(event => event.phase === 'START'")
+    expect(route).toContain("session.attendanceEvents.some(event => event.phase === 'END'")
     required(thesisBlock, "action: 'REPROCESS', fileVersion: thesis.fileVersion")
     required(thesisBlock, 'setRoomThesis(t)')
     required(thesisBlock, 'setShowRecording(t)')

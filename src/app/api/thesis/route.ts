@@ -98,6 +98,7 @@ const studentThesisSelect = {
   committee: true,
   agentMember: true,
   defenseMeetingUrl: true, defenseMode: true, defenseLocation: true, defenseAttendance: true,
+  defenseSessions: { orderBy: { attempt: 'desc' as const }, take: 1, select: { id: true, state: true } },
         revisionRequestedVersion: true, writtenScore: true, fileVersion: true, supervisorReadyVersion: true, versions: thesisHistorySelect,
   defenseStatus: true,
   aiScore: true,

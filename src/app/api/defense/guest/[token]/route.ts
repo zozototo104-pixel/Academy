@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { defenseGuestInviteProblem, findInviteByToken } from '@/lib/defense-invites'
+import { loadDefenseRoomResearch, managedGuestLinkValid } from '@/lib/managed-defense-room'
 
 // تحقق علني من رابط دعوة مناقش خارجي — الرابط نفسه هو الاعتماد.
 // الدعوة غير الصالحة لا تكشف أي تفاصيل عن المناقشة.
@@ -11,6 +12,11 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ tok
     const problem = defenseGuestInviteProblem(invite)
     if (problem) {
       return NextResponse.json({ status: problem }, { status: problem === 'NOT_FOUND' ? 404 : 410 })
+    }
+    const scope = await loadDefenseRoomResearch(db, invite.thesisId)
+    const session = scope?.defenseSessions?.[0]
+    if (!scope || (session ? !managedGuestLinkValid(scope, session, invite) : !!invite.sessionId)) {
+      return NextResponse.json({ status: 'REVOKED' }, { status: 410, headers: { 'Cache-Control': 'no-store' } })
     }
     const thesis = await db.thesisSubmission.findUnique({
       where: { id: invite.thesisId },
@@ -42,6 +48,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ tok
       expiresAt: invite.expiresAt,
       thesis: {
         id: thesis.id,
+        sessionId: session?.id ?? null,
         title: thesis.title,
         abstract: thesis.abstract,
         defenseDate: thesis.defenseDate,
@@ -51,7 +58,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ tok
         defenseMeetingUrl: meetingUrlOpen ? thesis.defenseMeetingUrl : null,
       },
       studentName: thesis.user?.name || 'الطالب',
-    })
+    }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (e) {
     console.error('defense guest validate error:', e)
     return NextResponse.json({ status: 'ERROR' }, { status: 500 })

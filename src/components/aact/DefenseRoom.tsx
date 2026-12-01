@@ -129,10 +129,12 @@ export function DefenseRoom({
   onFinished,
   mode = 'student',
   guestInviteToken,
+  expectedSessionId,
 }: {
   thesis: DefenseThesis
   onFinished?: () => void
   guestInviteToken?: string
+  expectedSessionId?: string | null
   mode?: 'student' | 'committee'
 }) {
   const { toast } = useToast()
@@ -148,7 +150,7 @@ export function DefenseRoom({
   const [lastScore, setLastScore] = useState<number | null>(null)
   const defenseUnderReview = thesis.defenseStatus === 'NEEDS_REVIEW' || thesis.needsReview === true
   const [finished, setFinished] = useState(thesis.defenseStatus === 'COMPLETED')
-  const [managedRoom, setManagedRoom] = useState<boolean | null>(null)
+  const [managedRoom, setManagedRoom] = useState<boolean | null>(expectedSessionId ? true : null)
   const [managedState, setManagedState] = useState<string | null>(null)
   const [aiScore, setAiScore] = useState<number | null>(thesis.aiScore ?? null)
   const [aiRec, setAiRec] = useState<string | null>(thesis.aiRecommendation ?? null)
@@ -244,8 +246,9 @@ export function DefenseRoom({
   const processedSignalIdsRef = useRef<Set<string>>(new Set())
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const thesisIdRef = useRef(thesis.id)
+  const sessionIdRef = useRef<string | null>(expectedSessionId ?? null)
   const wakeLockRef = useRef<any>(null)
-  const roomSessionKey = useMemo(() => `aact-defense-room:${thesis.id}:${mode}`, [thesis.id, mode])
+  const roomSessionKey = useMemo(() => `aact-defense-room:${thesis.id}:${expectedSessionId || 'legacy'}:${mode}`, [thesis.id, expectedSessionId, mode])
 
   const committee = useMemo(() => parseCommitteeNames(thesis.committee), [thesis.committee])
   const thesisTitle = useMemo(() => safeText(thesis.title, 'بحث تخرج بدون عنوان'), [thesis.title])
@@ -255,10 +258,11 @@ export function DefenseRoom({
   const guestSecretRef = useRef<string | null>(null)
   const roomBody = useCallback(
     (extra: Record<string, any>) => {
-      if (!guestInviteToken) return extra
+      const scoped = { ...extra, sessionId: sessionIdRef.current || undefined }
+      if (!guestInviteToken) return scoped
       return {
-        ...extra,
-        ...(extra.action === 'join'
+        ...scoped,
+        ...(['access','join'].includes(String(extra.action))
           ? { inviteToken: guestInviteToken }
           : { guestSecret: guestSecretRef.current || undefined }),
       }
@@ -334,18 +338,9 @@ export function DefenseRoom({
   useEffect(() => {
     const w = window as any
     setSttSupported(!!(w.SpeechRecognition || w.webkitSpeechRecognition))
-    api<{ iceServers: RTCIceServer[]; hasTurn: boolean }>(
-      `/api/webrtc/config?thesisId=${encodeURIComponent(thesis.id)}${guestInviteToken ? `&inviteToken=${encodeURIComponent(guestInviteToken)}` : ''}`
-    )
-      .then((d) => {
-        if (d.iceServers?.length) {
-          iceServersRef.current = d.iceServers
-          setIceServers(d.iceServers)
-          setHasTurn(!!d.hasTurn)
-        }
-      })
-      .catch(() => {})
     return () => {
+      if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null }
+      peersRef.current.forEach(pc => pc.close()); peersRef.current.clear()
       recognitionRef.current?.abort()
       transcriptRecRef.current?.abort()
       liveAdvisorRef.current?.stop()
@@ -679,18 +674,35 @@ ${recent || 'بدأت الجلسة للتو.'}
   // حلقة الاستطلاع: نبض + مشاركون + إشارات + رسائل
   const startPolling = useCallback(() => {
     if (pollRef.current) return
+    let polling = false
+    const closeTransport = () => {
+      if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null }
+      peersRef.current.forEach(pc => pc.close()); peersRef.current.clear()
+      streamRef.current?.getTracks().forEach(track => track.stop()); streamRef.current = null
+      screenStreamRef.current?.getTracks().forEach(track => track.stop()); screenStreamRef.current = null
+      setParticipants([]); setRemoteStreams({}); setPeerStates({}); setConnected(false); setRoomOpen(false); setSharing(false); setDeviceReady(false)
+      myPeerId.current = ''; guestSecretRef.current = null
+      try { sessionStorage.removeItem(roomSessionKey) } catch {}
+    }
     const tick = async () => {
+      if (polling) return
+      polling = true
       try {
-        await api('/api/defense/room', {
+        const heartbeat = await api<{ managedState?: string }>('/api/defense/room', {
           method: 'POST',
           body: JSON.stringify(roomBody({ thesisId: thesisIdRef.current, peerId: myPeerId.current, action: 'heartbeat' })),
         })
+        if (!pollRef.current) return
+        if (sessionIdRef.current && heartbeat.managedState === 'COMPLETED') {
+          setManagedState('COMPLETED'); setFinished(true); closeTransport(); return
+        }
         const d = await api<{ participants: Participant[]; signals: any[]; messages: DefenseMsg[]; defenseStatus?: string; managedSession?: boolean; managedState?: string | null }>(
-          `/api/defense/room?thesisId=${thesisIdRef.current}&peerId=${myPeerId.current}${guestInviteToken ? `&guestSecret=${encodeURIComponent(guestSecretRef.current || '')}` : ''}`
+          `/api/defense/room?thesisId=${encodeURIComponent(thesisIdRef.current)}&peerId=${encodeURIComponent(myPeerId.current)}${sessionIdRef.current ? '&sessionId=' + encodeURIComponent(sessionIdRef.current) : ''}${guestInviteToken ? `&guestSecret=${encodeURIComponent(guestSecretRef.current || '')}` : ''}`
         )
+        if (!pollRef.current) return
         setManagedRoom(d.managedSession === true)
         setManagedState(d.managedState ?? null)
-        if (d.managedSession && d.managedState === 'COMPLETED') setFinished(true)
+        if (d.managedSession && d.managedState === 'COMPLETED') { setFinished(true); closeTransport(); return }
         setParticipants(d.participants || [])
         const incomingMessages = d.messages || []
         setMessages((prev) => {
@@ -726,15 +738,36 @@ ${recent || 'بدأت الجلسة للتو.'}
             })
           }
         }
-      } catch {}
+      } catch (error) {
+        const status = (error as { status?: number })?.status
+        if (sessionIdRef.current && (status === 401 || status === 403 || status === 409)) {
+          closeTransport()
+          toast({ title: 'أُغلقت قاعة هذه المحاولة', description: 'تغيرت صلاحية الدخول أو انتهت المحاولة. حدّث الصفحة قبل إعادة الانضمام.', variant: 'destructive' })
+        }
+      } finally { polling = false }
     }
     pollRef.current = setInterval(tick, 2000)
     tick()
-  }, [processSignals, getOrCreatePeer, speak, roomBody, guestInviteToken])
+  }, [processSignals, getOrCreatePeer, speak, roomBody, guestInviteToken, roomSessionKey, toast])
 
   // ===== دخول القاعة: كاميرا + مايك + انضمام للغرفة =====
   // ===== شاشة التجهيز (Pre-join): معاينة الكاميرا والمايك قبل الانضمام — كما في قاعات الاجتماعات الاحترافية =====
   const openPreJoin = useCallback(async () => {
+    try {
+      const scope = await api<{ sessionId: string | null; managedSession: boolean; managedState?: string }>('/api/defense/room', {
+        method: 'POST', body: JSON.stringify(roomBody({ thesisId: thesisIdRef.current, action: 'access' })),
+      })
+      sessionIdRef.current = scope.sessionId
+      setManagedRoom(scope.managedSession); setManagedState(scope.managedState ?? null)
+      const params = new URLSearchParams({ thesisId: thesisIdRef.current })
+      if (scope.sessionId) params.set('sessionId', scope.sessionId)
+      if (guestInviteToken) params.set('inviteToken', guestInviteToken)
+      const ice = await api<{ iceServers: RTCIceServer[]; hasTurn: boolean }>('/api/webrtc/config?' + params)
+      if (ice.iceServers?.length) { iceServersRef.current = ice.iceServers; setIceServers(ice.iceServers); setHasTurn(!!ice.hasTurn) }
+    } catch (error) {
+      toast({ title: 'القاعة غير متاحة', description: error instanceof Error ? error.message : 'تحقق من موعد المناقشة وصلاحياتك', variant: 'destructive' })
+      return
+    }
     setPreJoin(true)
     if (!streamRef.current) {
       try {
@@ -761,7 +794,7 @@ ${recent || 'بدأت الجلسة للتو.'}
         })
       }
     }
-  }, [isStudent, toast])
+  }, [isStudent, toast, roomBody, guestInviteToken])
 
   // الانضمام الفعلي للقاعة بعد التجهيز
   const joinNow = useCallback(async () => {
@@ -798,6 +831,8 @@ ${recent || 'بدأت الجلسة للتو.'}
     } catch (e: any) {
       setRoomOpen(false)
       setConnected(false)
+      streamRef.current?.getTracks().forEach(track => track.stop()); streamRef.current = null
+      setDeviceReady(false)
       try { sessionStorage.removeItem(roomSessionKey) } catch {}
       toast({ title: 'تعذر الانضمام للقاعة', description: e.message, variant: 'destructive' })
     }
@@ -1276,12 +1311,13 @@ ${recent || 'بدأت الجلسة للتو.'}
           </div>
           <Button
             onClick={() => {
+              if (finished && (managedRoom || expectedSessionId)) { onFinished?.(); return }
               if (finished) { setRoomOpen(true); setConnected(true); startPolling() }
-              else openPreJoin()
+              else void openPreJoin()
             }}
             className="bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]"
           >
-            <Video className="ml-2 h-4 w-4" /> {finished ? (isStudent ? 'مراجعة الجلسة والمحضر' : 'عرض سجل الجلسة') : resumeHint ? 'العودة إلى القاعة' : 'الدخول إلى القاعة'}
+            <Video className="ml-2 h-4 w-4" /> {finished ? (managedRoom || expectedSessionId ? 'تحديث حالة المناقشة المكتملة' : isStudent ? 'مراجعة الجلسة والمحضر' : 'عرض سجل الجلسة') : resumeHint ? 'العودة إلى القاعة' : 'الدخول إلى القاعة'}
           </Button>
         </div>
       </div>

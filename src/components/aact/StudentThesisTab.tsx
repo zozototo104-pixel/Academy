@@ -48,6 +48,7 @@ interface ThesisData {
   supervisorReadyVersion?: number | null
   versions?: ArchivedThesisFile[]
   defenseMode?: DefenseMode
+  defenseSessions?: { id: string; state: string }[]
   defenseLocation?: string | null
   defenseAttendance?: string | null
   writtenScore?: number | null
@@ -657,6 +658,8 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
           </DialogHeader>
           {thesis && roomOpen && (
             <DefenseRoom
+              key={thesis.defenseSessions?.[0]?.id || thesis.id}
+              expectedSessionId={thesis.defenseSessions?.[0]?.id}
               thesis={{
                 id: thesis.id,
                 title: thesis.title,

@@ -4,6 +4,7 @@ import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { unsealSettingSecret } from '@/lib/secret-crypto'
 import { canEnterDefenseRoom, defenseGuestInviteProblem, findInviteByToken } from '@/lib/defense-invites'
+import { loadDefenseRoomResearch, managedRoomCanUseTurn } from '@/lib/managed-defense-room'
 
 // GET /api/webrtc/config?thesisId=... — خوادم ICE/TURN لقاعات الفيديو كونفرنس
 // STUN متاح للمستخدم المسجل، أما TURN فيُعاد فقط لمن يملك حق دخول قاعة مناقشة محددة.
@@ -35,14 +36,13 @@ function ttlSeconds(value: string) {
   return Math.max(60, Math.min(3600, Math.floor(parsed)))
 }
 
-async function canUseDefenseRoomTurn(thesisId: string, user: CurrentUser): Promise<boolean> {
-  const thesis = await db.thesisSubmission.findUnique({
-    where: { id: thesisId },
-    select: { id: true, userId: true, admissionId: true },
-  })
+async function canUseDefenseRoomTurn(thesisId: string, sessionId: string, user: CurrentUser | null, invite: any): Promise<boolean> {
+  const thesis = await loadDefenseRoomResearch(db, thesisId)
   if (!thesis) return false
-  // نفس بوابة القاعة: أدمن، الطالب صاحب البحث، أو مشرفه المسند فقط
-  return canEnterDefenseRoom(thesis, user)
+  const session = thesis.defenseSessions?.[0]
+  if (session) return managedRoomCanUseTurn(thesis, session, sessionId, user, invite)
+  if (sessionId || invite?.sessionId) return false
+  return invite ? !defenseGuestInviteProblem(invite) && invite.thesisId === thesisId : !!user && await canEnterDefenseRoom(thesis, user)
 }
 
 function buildTemporaryTurnCredentials(secret: string, userId: string, thesisId: string, ttl: number) {
@@ -57,7 +57,7 @@ export async function GET(req: NextRequest) {
     const user = await getCurrentUser()
     const inviteToken = req.nextUrl.searchParams.get('inviteToken')?.trim() || ''
     let guestInvite: any = null
-    if (!user) {
+    if (inviteToken || !user) {
       if (!inviteToken) return NextResponse.json({ error: 'تسجيل الدخول مطلوب' }, { status: 401 })
       // ضيف مدعو: رمز الدعوة الصالح لهذه الأطروحة هو الاعتماد
       const thesisIdParam = req.nextUrl.searchParams.get('thesisId')?.trim() || ''
@@ -97,22 +97,22 @@ export async function GET(req: NextRequest) {
     const iceServers: RTCIceServer[] = [{ urls: stuns }]
 
     const thesisId = req.nextUrl.searchParams.get('thesisId')?.trim() || ''
-    const authorizedForTurn = guestInvite
-      ? guestInvite.thesisId === thesisId
-      : !!thesisId && !!user && (await canUseDefenseRoomTurn(thesisId, user))
+    const sessionId = req.nextUrl.searchParams.get('sessionId')?.trim() || ''
+    const authorizedForTurn = !!thesisId && await canUseDefenseRoomTurn(thesisId, sessionId, user, guestInvite)
     const credentialSubject = guestInvite ? `guest:${guestInvite.id}` : user?.id || ''
 
     if (turnUrl && authorizedForTurn) {
       const urls = turnTcp ? [turnUrl, turnTcp] : [turnUrl]
       if (turnRestSecret) {
-        const temp = buildTemporaryTurnCredentials(turnRestSecret, credentialSubject, thesisId, ttl)
+        const temp = buildTemporaryTurnCredentials(turnRestSecret, credentialSubject, sessionId || thesisId, ttl)
         iceServers.push({ urls, username: temp.username, credential: temp.credential })
         return NextResponse.json(
           { iceServers, hasTurn: true, iceTransportPolicy: 'all', turnAuth: 'TEMPORARY', turnExpiresAt: temp.expiresAt },
           { headers: { 'Cache-Control': 'no-store' } }
         )
       }
-      if (turnUser && turnPass) {
+      // Static shared credentials cannot be revoked or scoped to a managed attempt.
+      if (!sessionId && turnUser && turnPass) {
         iceServers.push({ urls, username: turnUser, credential: turnPass })
         return NextResponse.json(
           { iceServers, hasTurn: true, iceTransportPolicy: 'all', turnAuth: 'STATIC_LEGACY' },
