@@ -136,12 +136,12 @@ async function findThesisForAdmission(client: ThesisClient, userId: string, admi
 }
 
 // GET /api/thesis — بحث التخرج الخاص بالمستخدم + بيانات طلب الالتحاق والمهلة
-export async function GET(req?: NextRequest) {
+export async function GET(req: NextRequest) {
   try {
     const user = await getCurrentUser()
     if (!user) return NextResponse.json({ thesis: null, admission: null })
     const { choices, allowLegacyAdoption } = await studyAdmissions(user.id)
-    const requested = req?.nextUrl.searchParams.get('admissionId')
+    const requested = req.nextUrl.searchParams.get('admissionId')
     const choice = requested ? choices.find(c => c.admission.id === requested) : choices[0]
     if (requested && !choice) return NextResponse.json({ error: 'طلب الالتحاق لا يخص تسجيلك الدراسي' }, { status: 404 })
     const admission = choice?.admission || null
@@ -238,7 +238,7 @@ export async function POST(req: NextRequest) {
       const current = await tx.admissionApplication.findUnique({ where: { id: admission.id }, select: { userId: true, programId: true, status: true } })
       const active = await tx.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId: admission.programId! } }, select: { id: true, status: true } })
       if (!current || current.userId !== user.id || current.programId !== admission.programId ||
-          !SUBMISSION_ADMISSION_STATUSES.includes(current.status) || active?.id !== enrollment.id || active.status !== 'ACTIVE') {
+          !SUBMISSION_ADMISSION_STATUSES.includes(current.status) || !active || active.id !== enrollment.id || active.status !== 'ACTIVE') {
         return { error: 'تغيّرت حالة التسجيل؛ أعد تحميل الصفحة', status: 409 } as const
       }
       const resolved = await findThesisForAdmission(tx, user.id, admission.id, allowLegacyAdoption)
