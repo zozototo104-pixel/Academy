@@ -1310,3 +1310,118 @@ pgTest('failure of optional AI question generation does not prevent the complete
     await db.auditLog.deleteMany({ where: { entityId: questionId } })
   } finally { actor = student; privateQuestionUnavailable = false }
 })
+
+
+const { GET: supervisionWorkspace, POST: supervisionAction } = await import('@/app/api/thesis/supervision/route')
+
+pgTest('research workspace separates delegated plan decisions, private recommendations and AI-only human reviewer access', async () => {
+  const id = prefix + '-human-review'
+  const learner = { id: id + '-student', role: 'STUDENT', name: 'طالب الإشراف البحثي' }
+  const title = 'تقييم منهجية البحث ومراجعة النتائج'
+  const key = 'thesis/' + id + '.pdf'
+  const secret = 'INTERNAL_RESEARCH_' + id
+  const confidentialScoreNote = 'WRITTEN_RECOMMENDATION_' + id
+  const reason = 'تعيين ومراجعة علمية مستقلة وفق الصلاحيات'
+  await db.user.create({ data: { ...learner, email: learner.id + '@example.test', password: 'fixture' } })
+  await db.program.create({ data: { id, slug: id, titleAr: 'برنامج الإشراف البحثي', category: 'MASTERS', description: 'اختبار' } })
+  await db.enrollment.create({ data: { id, userId: learner.id, programId: id, status: 'ACTIVE' } })
+  await db.admissionApplication.create({ data: { id, reference: id, userId: learner.id, supervisorId: supervisor.id, supervisionMode: 'HYBRID',
+    supervisorAt: new Date(Date.now() - 60_000), programId: id, program: 'برنامج الإشراف البحثي', fullName: learner.name, phone: '123',
+    country: 'PS', education: 'MASTER', email: learner.id + '@example.test', status: 'THESIS' } })
+  await db.thesisSubmission.create({ data: { id, admissionId: id, userId: learner.id, title, abstract: 'خطة مراجعة منهجية البحث والنتائج',
+    status: 'PLAN_SUBMITTED', planVersion: 1 } })
+  await db.thesisPlanRevision.create({ data: { thesisId: id, version: 1, title, abstract: 'خطة مراجعة منهجية البحث والنتائج', origin: 'SUBMITTED', authorId: learner.id } })
+  deadlineGateIds.add(id)
+  const view = () => supervisionWorkspace(new NextRequest('https://academy.test/api/thesis/supervision?thesisId=' + id))
+  const queue = () => supervisionWorkspace(new NextRequest('https://academy.test/api/thesis/supervision?page=1'))
+  const act = (fields: object) => supervisionAction(request({ thesisId: id, planVersion: 1, fileVersion: 0, note: reason, ...fields }))
+  try {
+    actor = outsider
+    expect((await view()).status).toBe(404)
+    expect((await act({ action: 'MESSAGE' })).status).toBe(404)
+    actor = supervisor
+    expect((await act({ action: 'APPROVE_PLAN' })).status).toBe(403)
+    expect((await act({ action: 'GRANT_PLAN' })).status).toBe(403)
+    actor = admin
+    expect((await act({ action: 'GRANT_PLAN' })).status).toBe(200)
+    actor = supervisor
+    expect((await (await view()).json()).canPlan).toBe(true)
+    expect((await act({ action: 'APPROVE_PLAN', planVersion: 99 })).status).toBe(409)
+    expect((await act({ action: 'APPROVE_PLAN' })).status).toBe(200)
+    expect(await db.thesisReviewNote.findFirst({ where: { thesisId: id, action: 'APPROVE_PLAN' } })).toMatchObject({ authorId: supervisor.id, planVersion: 1 })
+    expect((await act({ action: 'INTERNAL_NOTE', note: secret })).status).toBe(200)
+    actor = learner
+    expect((await act({ action: 'MESSAGE', note: 'أحتاج مراجعة المنهجية مع المشرف' })).status).toBe(200)
+    expect((await act({ action: 'INTERNAL_NOTE', note: secret })).status).toBe(403)
+    expect(await (await view()).text()).not.toContain(secret)
+    actor = admin
+    expect((await act({ action: 'REVOKE_PLAN' })).status).toBe(200)
+    actor = supervisor
+    expect((await act({ action: 'REQUEST_PLAN_REVISION' })).status).toBe(403)
+    // AI-only supervision does not turn into ordinary human supervision.
+    await db.admissionApplication.update({ where: { id }, data: { supervisionMode: 'AI', supervisorId: null, supervisorAt: new Date() } })
+    await db.thesisSubmission.update({ where: { id }, data: { status: 'SUBMITTED', fileVersion: 1, fileStorageKey: key, fileName: 'research.pdf',
+      extractionStatus: 'READY', digest: { problem: 'التقرير العلمي' } } })
+    actor = supervisor
+    expect((await view()).status).toBe(404)
+    expect(await canAccessStorageKeyWithClient(db, key, supervisor)).toBe(false)
+    actor = admin
+    expect((await act({ action: 'ASSIGN_REVIEWER', fileVersion: 1, reviewerId: learner.id })).status).toBe(409)
+    expect((await act({ action: 'ASSIGN_REVIEWER', fileVersion: 1, reviewerId: outsider.id })).status).toBe(200)
+    expect(await db.admissionApplication.findUniqueOrThrow({ where: { id } })).toMatchObject({ supervisorId: null, supervisionMode: 'AI' })
+    actor = outsider
+    expect((await (await queue()).json()).assignments.map((row: { id: string }) => row.id)).toContain(id)
+    expect(await canAccessStorageKeyWithClient(db, key, outsider)).toBe(true)
+    expect((await planHistory(new NextRequest('https://academy.test/api/thesis/plan-history?thesisId=' + id))).status).toBe(200)
+    expect((await preparation(new NextRequest('https://academy.test/api/supervisor/thesis-preparation?thesisId=' + id))).status).toBe(200)
+    const scoped = await (await view()).json()
+    expect(scoped.staffResearch).toMatchObject({ id, fileVersion: 1, downloadUrl: '/api/files/' + key })
+    expect(scoped.canPlan).toBe(false)
+    expect(scoped.canRecommend).toBe(true)
+    expect(scoped.canPropose).toBe(false)
+    expect(JSON.stringify(scoped)).toContain(secret)
+    expect((await act({ action: 'WRITTEN_RECOMMENDATION', fileVersion: 99, score: 87, recommendation: 'READY' })).status).toBe(409)
+    expect((await act({ action: 'WRITTEN_RECOMMENDATION', fileVersion: 1, score: 101, recommendation: 'READY' })).status).toBe(400)
+    const before = await db.thesisSubmission.findUniqueOrThrow({ where: { id } })
+    expect((await act({ action: 'WRITTEN_RECOMMENDATION', fileVersion: 1, score: 87, recommendation: 'READY', note: confidentialScoreNote })).status).toBe(200)
+    expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).toEqual(before)
+    expect((await act({ action: 'DEFENSE_PROPOSAL', fileVersion: 1, date: new Date(Date.now() + 86400000).toISOString(), mode: 'ZOOM', committee: ['عضو اللجنة'] })).status).toBe(400)
+    expect((await review(request({ id, action: 'READY', fileVersion: 1 }))).status).toBe(200)
+    const ready = await db.thesisSubmission.findUniqueOrThrow({ where: { id } })
+    expect((await act({ action: 'DEFENSE_PROPOSAL', fileVersion: 1, date: new Date(Date.now() + 86400000).toISOString(), mode: 'ZOOM', committee: ['عضو اللجنة'] })).status).toBe(200)
+    expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).toEqual(ready)
+    expect(ready).toMatchObject({ status: 'SUBMITTED', writtenScore: null, resultScore: null, defenseDate: null, supervisorReadyVersion: 1 })
+    expect(await db.thesisSupervisionEntry.count({ where: { thesisId: id, visibleToStudent: false } })).toBe(3)
+    actor = learner
+    const publicView = await (await view()).json()
+    expect(publicView.entries).toHaveLength(1)
+    expect(publicView.staffResearch).toBeNull()
+    expect(JSON.stringify(publicView)).not.toContain(secret)
+    expect(JSON.stringify(publicView)).not.toContain(confidentialScoreNote)
+    expect((await act({ action: 'WRITTEN_RECOMMENDATION', fileVersion: 1, score: 50, recommendation: 'READY' })).status).toBe(403)
+    actor = admin
+    expect((await act({ action: 'REVOKE_REVIEWER', fileVersion: 1 })).status).toBe(200)
+    actor = outsider
+    expect((await view()).status).toBe(404)
+    expect((await preparation(new NextRequest('https://academy.test/api/supervisor/thesis-preparation?thesisId=' + id))).status).toBe(404)
+    expect(await canAccessStorageKeyWithClient(db, key, outsider)).toBe(false)
+    expect((await (await queue()).json()).assignments.map((row: { id: string }) => row.id)).not.toContain(id)
+    actor = admin
+    expect((await act({ action: 'ASSIGN_REVIEWER', fileVersion: 1, reviewerId: outsider.id })).status).toBe(200)
+    await db.admissionApplication.update({ where: { id }, data: { supervisorAt: new Date(Date.now() + 1000) } })
+    actor = outsider
+    expect((await view()).status).toBe(404)
+    expect(await canAccessStorageKeyWithClient(db, key, outsider)).toBe(false)
+    expect(await db.auditLog.count({ where: { entityId: id, action: { in: ['THESIS_ASSIGN_REVIEWER','THESIS_REVOKE_REVIEWER','THESIS_GRANT_PLAN','THESIS_REVOKE_PLAN'] } } })).toBe(5)
+  } finally {
+    actor = student
+    deadlineGateIds.delete(id)
+    await db.notificationOutbox.deleteMany({ where: { idempotencyKey: { contains: id } } })
+    await db.auditLog.deleteMany({ where: { entityId: id } })
+    await db.thesisSubmission.deleteMany({ where: { id } })
+    await db.enrollment.deleteMany({ where: { id } })
+    await db.admissionApplication.deleteMany({ where: { id } })
+    await db.program.deleteMany({ where: { id } })
+    await db.user.deleteMany({ where: { id: learner.id } })
+  }
+})

@@ -4,7 +4,7 @@ Scope: feat/graduation-research-workflow, PR #235. Original plan: audit of main 
 
 Baseline 5cb69fe: six CI workflows passed; seven PostgreSQL research tests passed.
 
-**Last verified code head: `6c2139f4a59d003c1ad1b1f5c79bc50982810b3c` — all six workflows successful, 21/21 isolated PostgreSQL research tests passed.** [CI run and research regression logs](https://github.com/zozototo104-pixel/Academy/actions/runs/46663949907/job/142700670731).
+**Last verified code head: `929bb0589fa847266ef4af042c056aa05ea8f096` — all six workflows successful; 24/24 research tests passed (including the source-evidence unit test and PostgreSQL integration regressions).** [CI run and research regression logs](https://github.com/zozototo104-pixel/Academy/actions/runs/46669532502/job/142720631502). The previous preparation-route syntax error is fixed; no checks were disabled.
 
 A check mark denotes implementation, not production acceptance. Counts are checklist items, not estimates of effort or percentages of release readiness. Remaining implementation and release gates are counted separately. Update the affected checkbox and counts in the same commit as each implementation; record actual CI results at the next verified head. Do not leave completed subtasks hidden inside unchecked compound items.
 
@@ -15,11 +15,11 @@ A check mark denotes implementation, not production acceptance. Counts are check
 | 1 — Academic foundation | 8 | 1 |
 | 2 — Titles and plans | 9 | 0 |
 | 3 — Files and scientific analysis | 5 | 1 |
-| 4 — Human supervision | 1 | 3 |
+| 4 — Human supervision | 4 | 0 |
 | 5 — Defense lifecycle | 1 | 6 |
 | 6 — Results and graduation | 1 | 3 |
 | Notifications | 2 | 1 |
-| **Implementation total** | **27** | **15** |
+| **Implementation total** | **30** | **12** |
 
 Release acceptance: 5 gates still open. The final-SHA green gate remains unchecked until development is complete. This is not a deployment approval.
 
@@ -49,15 +49,15 @@ Release acceptance: 5 gates still open. The final-SHA green gate remains uncheck
 - [x] PDF/DOCX upload, final-file requirement, versioned archives, cron continuation, lease/version protection.
 - [x] Page coverage, confirmed blank versus unreadable, retry individual missing pages, partial status/report and visible page numbers; no silent truncation of long source lines or synthesis inputs.
 - [ ] Real-provider OCR/PDF/DOCX/Arabic/table tests and recovery after closing browser; validate synthesis against source evidence.
-- [x] Structured scientific preparation report: existing problem/objectives/method/tools/findings/contribution digest plus full-source, bounded, durable group executive summaries, methodology/literature/data-results/title/citation assessments, strengths/weaknesses and advisory readiness. Exact normalized excerpts are matched to extracted chunks; pages are derived server-side, DOCX segments are not represented as physical pages, and unsupported citations are flagged. No plagiarism classifier, grading or automatic academic approval. Previous versions preserved. Regression added; CI and real-provider acceptance pending.
-- [x] Persistent confidential preparation question bank scoped to research/file version and analysis generation; independently generated optional AI suggestions with source checks, human questions and audited approval/retirement. Only administration and the assigned human supervisor have access; student-facing digest and AI context never receive question records. Direct authenticated committee access remains explicitly part of the independent-session/committee-identity item below (no authorization by name). Historical questions preserved. Regression added; CI/staging pending.
-- [x] Live-refresh progress display in supervisor/admin workspace: extraction coverage, blank/missing pages, chunk analysis, synthesis, scientific groups and optional question progress. Durable per-lease analysis attempts with version, initiator, phase, completion/failure/interruption; retry resumes valid checkpoints and is version-bound; cron reconciles expired leases. Retain existing version-scoped coverage and worker as canonical job state instead of a duplicate job scheduler. Regression added; CI/staging pending.
+- [x] Structured scientific preparation report: existing problem/objectives/method/tools/findings/contribution digest plus full-source, bounded, durable group executive summaries, methodology/literature/data-results/title/citation assessments, strengths/weaknesses and advisory readiness. Exact normalized excerpts are matched to extracted chunks; pages are derived server-side, DOCX segments are not represented as physical pages, and unsupported citations are flagged. No plagiarism classifier, grading or automatic academic approval. Previous versions preserved. Regression passed at `929bb05`; real-provider acceptance pending.
+- [x] Persistent confidential preparation question bank scoped to research/file version and analysis generation; independently generated optional AI suggestions with source checks, human questions and audited approval/retirement. Only administration and the assigned human supervisor have access; student-facing digest and AI context never receive question records. Direct authenticated committee access remains explicitly part of the independent-session/committee-identity item below (no authorization by name). Historical questions preserved. Regression passed at `929bb05`; staging pending.
+- [x] Live-refresh progress display in supervisor/admin workspace: extraction coverage, blank/missing pages, chunk analysis, synthesis, scientific groups and optional question progress. Durable per-lease analysis attempts with version, initiator, phase, completion/failure/interruption; retry resumes valid checkpoints and is version-bound; cron reconciles expired leases. Retain existing version-scoped coverage and worker as canonical job state instead of a duplicate job scheduler. Regression passed at `929bb05`; staging pending.
 
 ## 4 — Human supervision
 - [x] Scoped file and prior versions, basic digest, version-specific readiness/revision decisions.
-- [ ] Full workspace: plan and title review, drafts, detailed report, phase/version-linked correspondence and internal notes.
-- [ ] Explicit reviewer assignment for AI-only supervision; permissions and audit.
-- [ ] Scientific written score/recommendation by authorized supervisor/committee; meeting/committee proposals; confidential question bank.
+- [x] Full research workspace: existing title review, draft/history and scientific report; independent, audited delegation of version-specific plan approval/revision using the same administrative transition; paginated phase/plan/file-version-linked correspondence and internal notes. Confidential entries excluded from student views. Integration regression added; new-head CI/staging pending.
+- [x] Explicit admin assignment/revocation of a research-only active human reviewer for AI-only admissions; no general supervision assignment. Grant tied to exact thesis/admission and invalidated by reassignment timestamp or mode change. Separate reviewer queue; scoped file/archive/draft/history/report/preparation/readiness access; audit and notification. Does not grant title approval or generic student academic access. Integration regression added; CI/staging pending.
+- [x] Authorized supervisor/reviewer/admin written score and scientific recommendation, plus proposed defense date/mode/committee after readiness, stored as immutable confidential version-scoped advisory entries; admin notified. No automatic grading, scheduling, fee or student disclosure. Confidential question bank integrated. Committee identities and access remain in the defense-session package, as explicitly scoped there. Integration regression added; CI/staging pending.
 
 ## 5 — Defense lifecycle
 - [x] Academy/Zoom/Meet/other/onsite modes; readiness gating; manual attendance/minutes/scores without AI for external/onsite.

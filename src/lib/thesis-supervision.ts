@@ -3,6 +3,7 @@ import { canReviewResearch, canDecideResearchPlan } from '@/lib/thesis-review-ac
 import { captureLegacyPlan, matchesPlanVersion } from '@/lib/thesis-plan-history'
 import { enqueueOutbox } from '@/lib/outbox'
 import { stripPostgresForbiddenChars } from '@/lib/postgres-text'
+import { getServiceFlow } from '@/lib/service-flows'
 
 export type ResearchActor = { id: string; name: string; role: string }
 export class ResearchError extends Error { constructor(message: string, public status: number) { super(message) } }
@@ -31,6 +32,8 @@ export async function lockedResearch(tx: Prisma.TransactionClient, id: string) {
 export async function requireActiveResearch(tx: Prisma.TransactionClient, current: Awaited<ReturnType<typeof lockedResearch>>) {
   const admission = current.admission
   if (!admission?.programId || admission.userId !== current.userId || !['SUPERVISOR_ASSIGNED','THESIS'].includes(admission.status)) throw new ResearchError('يلزم تسجيل دراسي نشط ومحدد', 409)
+  const program = await tx.program.findUnique({ where: { id: admission.programId }, select: { slug: true, category: true } })
+  if (!program || program.category === 'SERVICE' || getServiceFlow(program.slug)?.isStudyProgram === false) throw new ResearchError('هذا التسجيل ليس برنامجاً دراسياً', 409)
   const count = await tx.admissionApplication.count({ where: { userId: current.userId, programId: admission.programId, status: { not: 'REJECTED' } } })
   const enrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: current.userId, programId: admission.programId } }, select: { status: true, certificateNo: true } })
   if (count !== 1 || enrollment?.status !== 'ACTIVE' || enrollment.certificateNo) throw new ResearchError('التسجيل غير نشط أو ملتبس', 409)

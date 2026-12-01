@@ -38,22 +38,23 @@ export function ThesisSupervision({ thesisId, updatedAt, reviewerWorkspace = fal
   const [kind, setKind] = useState('MESSAGE')
   const [reviewerId, setReviewerId] = useState('')
   const [candidateSearch, setCandidateSearch] = useState('')
+  const [candidateQuery, setCandidateQuery] = useState('')
   const [score, setScore] = useState('')
   const [recommendation, setRecommendation] = useState('READY')
   const [date, setDate] = useState('')
   const [mode, setMode] = useState('ACADEMY')
   const [committee, setCommittee] = useState('')
-  const key = [thesisId, updatedAt || '', page, reload, candidateSearch].join(':')
+  const key = [thesisId, updatedAt || '', page, reload, candidateQuery].join(':')
   const workspace = loadedKey === key ? data : null
   useEffect(() => {
     if (!open) return
     let cancelled = false
-    api<Workspace>('/api/thesis/supervision?' + new URLSearchParams({ thesisId, page: String(page), reviewerQuery: candidateSearch }))
+    api<Workspace>('/api/thesis/supervision?' + new URLSearchParams({ thesisId, page: String(page), reviewerQuery: candidateQuery }))
       .then(value => { if (!cancelled) { setData(value); setError('') } })
       .catch(err => { if (!cancelled) { setData(null); setError(err instanceof Error ? err.message : 'تعذر تحميل مساحة البحث') } })
       .finally(() => { if (!cancelled) setLoadedKey(key) })
     return () => { cancelled = true }
-  }, [open, thesisId, page, key, candidateSearch])
+  }, [open, thesisId, page, key, candidateQuery])
   async function act(action: string, fields: Record<string, unknown> = {}) {
     if (!workspace || busy) return
     setBusy(true); setActionError(''); setNotice('')
@@ -90,7 +91,8 @@ export function ThesisSupervision({ thesisId, updatedAt, reviewerWorkspace = fal
         <p className="font-bold">صلاحيات التعيين والتفويض — الإدارة فقط</p>
         <p>تعيين مراجع للبحث لا يغيّر نمط الإشراف الأكاديمي العام. تفويض اعتماد الخطة مستقل عن تفويض العنوان.</p>
         {workspace.canAssign && <>
-          <Input aria-label="بحث عن المراجع" placeholder="ابحث عن مشرف بشري نشط" value={candidateSearch} onChange={e => { setCandidateSearch(e.target.value); setReviewerId('') }} disabled={busy} />
+          <Input aria-label="بحث عن المراجع" placeholder="ابحث عن مشرف بشري نشط" value={candidateSearch} onChange={e => setCandidateSearch(e.target.value)} disabled={busy} />
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setCandidateQuery(candidateSearch.trim()); setReviewerId('') }}>بحث</Button>
           <select aria-label="المراجع البشري" className="w-full rounded border p-2" value={reviewerId} onChange={e => setReviewerId(e.target.value)} disabled={busy}>
             <option value="">اختر المراجع</option>{workspace.candidates.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
