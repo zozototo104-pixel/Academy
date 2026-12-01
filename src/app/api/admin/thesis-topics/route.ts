@@ -177,10 +177,11 @@ export async function PATCH(req: NextRequest) {
         })
         if (enrollment?.status !== 'ACTIVE') return { error: 'التسجيل غير نشط' } as const
         const thesis = await tx.thesisSubmission.findFirst({
-          where: { userId: candidate.userId, admissionId }, orderBy: { createdAt: 'desc' }, select: { status: true },
+          where: { userId: candidate.userId, admissionId }, orderBy: { createdAt: 'desc' }, select: { id: true, status: true, title: true, fileStorageKey: true },
         })
-        if (thesis && !['PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status)) {
-          return { error: 'العنوان مقفل مع الخطة الحالية؛ أعد فتح الخطة رسمياً قبل تعديل العنوان' } as const
+        const titleChangeable = thesis && ['PLAN_SUBMITTED', 'PLAN_APPROVED', 'PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status) && !thesis.fileStorageKey
+        if (status === 'APPROVED' && thesis && !titleChangeable) {
+          return { error: 'لا يمكن اعتماد تغيير العنوان بعد رفع الملف النهائي أو جدولة المناقشة' } as const
         }
         const latest = await tx.thesisTopicRequest.findFirst({
           where: { userId: candidate.userId, programId: candidate.programId },
@@ -189,6 +190,9 @@ export async function PATCH(req: NextRequest) {
         if (!latest || latest.id !== requestId ||
             (latest.status !== 'PENDING' && !(latest.status === 'APPROVED' && status === 'NEEDS_REVISION'))) {
           return { error: 'لا يمكن تعديل طلب قديم أو محسوم؛ أعد تحميل الطلبات' } as const
+        }
+        if (latest.status === 'APPROVED' && thesis && !['PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status)) {
+          return { error: 'العنوان معتمد ضمن الخطة؛ افتح مراجعة الخطة أو انتظر طلب تغيير رسميًا' } as const
         }
         const now = new Date()
         const correction = status === 'APPROVED' && approvedTitle && approvedTitle !== latest.proposedTitle
@@ -208,6 +212,20 @@ export async function PATCH(req: NextRequest) {
           : await tx.thesisTopicRequest.findUniqueOrThrow({
               where: { id: latest.id }, include: { user: { select: { name: true, email: true } } },
             })
+        if (status === 'APPROVED' && thesis && thesis.title !== reqItem.proposedTitle) {
+          // Approval changes the authoritative title only after the request
+          // decision. Reopen the plan so its methodology is approved again.
+          const note = 'اعتماد تغيير عنوان البحث من «' + thesis.title + '» إلى «' + reqItem.proposedTitle + '». يجب إعادة تقديم الخطة.' + (adminNote ? ' ' + adminNote : '')
+          const changed = await tx.thesisSubmission.updateMany({
+            where: { id: thesis.id, userId: candidate.userId, admissionId, status: thesis.status, title: thesis.title, fileStorageKey: null },
+            data: { title: reqItem.proposedTitle, status: 'PLAN_NEEDS_REVISION', reviewNote: note, reviewedAt: now },
+          })
+          if (changed.count !== 1) throw new Error('THESIS_TITLE_SCOPE_CONFLICT')
+          await tx.thesisReviewNote.create({ data: {
+            thesisId: thesis.id, stage: 'PLAN', action: 'APPROVE_TITLE_CHANGE', note,
+            authorId: admin.id, authorName: admin.name || 'الإدارة', visibleToStudent: true,
+          } })
+        }
         return { request: reqItem, oldTitle: latest.proposedTitle } as const
       })
       if ('error' in outcome) return NextResponse.json({ error: outcome.error }, { status: 409 })
@@ -237,6 +255,7 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ ok: true, topic })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
+    if (e?.message === 'THESIS_TITLE_SCOPE_CONFLICT') return NextResponse.json({ error: 'تغيّرت الخطة أو رُفع الملف بالتزامن؛ أعد تحميل الطلب' }, { status: 409 })
     console.error('admin thesis topics PATCH error:', e)
     return NextResponse.json({ error: 'تعذر تحديث عنوان بحث التخرج' }, { status: 500 })
   }
