@@ -1869,6 +1869,41 @@ pgTest('historical messages stay read-only, cannot be erased at legacy start, an
   }
 })
 
+pgTest('legacy defense completion is atomic, deduplicated and never treats missing marks as zero', async () => {
+  const { POST: legacyDefense } = await import('@/app/api/defense/route')
+  const { id } = await fixture('-legacy-completion-notice')
+  const key = `thesis:${id}:legacy-defense-completion`
+  try {
+    actor = student
+    await db.thesisSubmission.update({ where: { id }, data: {
+      status: 'SCHEDULED', extractionStatus: 'READY', defenseDate: new Date(), defenseStatus: 'IN_PROGRESS',
+    } })
+    await db.defenseMessage.createMany({ data: Array.from({ length: 5 }, (_, index) => ({
+      thesisId: id, role: 'STUDENT', content: 'إجابة اختبار', score: index === 2 ? null : 7,
+    })) })
+    const finish = () => legacyDefense(request({ thesisId: id, action: 'end' }))
+    const responses = await Promise.all([finish(), finish()])
+    expect(responses.map(response => response.status).sort()).toEqual([200, 409].sort())
+    const saved = await db.thesisSubmission.findUniqueOrThrow({ where: { id } })
+    expect(saved.defenseStatus).toBe('NEEDS_REVIEW')
+    expect(saved.aiScore).toBeNull()
+    expect(saved.resultScore).toBeNull()
+    expect(saved.passed).toBeNull()
+    expect(saved.defenseBreakdown).toMatchObject({ answeredCriteria: 4, requiredCriteria: 5, needsReview: true })
+    expect(await db.defenseMessage.count({ where: { thesisId: id, role: 'SYSTEM' } })).toBe(1)
+    const events = await db.notificationOutbox.findMany({ where: { idempotencyKey: key } })
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({ recipientUserId: student.id, kind: 'DEFENSE', status: 'PENDING' })
+    expect(events[0].body).not.toContain('إجابة اختبار')
+    expect((await finish()).status).toBe(400)
+    expect(await db.notificationOutbox.count({ where: { idempotencyKey: key } })).toBe(1)
+  } finally {
+    actor = admin
+    await db.notificationOutbox.deleteMany({ where: { idempotencyKey: key } })
+    await db.thesisSubmission.deleteMany({ where: { id } })
+  }
+})
+
 pgTest('legacy minutes survive result approval and stale edits cannot replace the full record', async () => {
   actor = admin
   const { id } = await fixture('-legacy-minutes')
