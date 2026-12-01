@@ -4,6 +4,7 @@ import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { deleteStoredFile, storeFileBuffer, storageErrorMessage } from '@/lib/storage'
+import { readThesisDeadline, thesisDeadlineError } from '@/lib/thesis-deadline'
 
 export const runtime = 'nodejs'
 export const maxDuration = 300
@@ -139,6 +140,20 @@ export async function POST(req: NextRequest) {
     }
     const previousFileKey = thesis.fileStorageKey || null
     const updated = await db.$transaction(async (tx) => {
+      // A legacy SUBMITTED row without a file becomes a final delivery at
+      // upload. Prevent that older path from bypassing the deadline gate.
+      // Uploading a file in PLAN_APPROVED/FINAL_NEEDS_REVISION is preparatory;
+      // the formal FINAL submission still checks the deadline under lock.
+      if (thesis.status === 'SUBMITTED' && !previousFileKey && thesis.admissionId) {
+        const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "AdmissionApplication" WHERE id = ${thesis.admissionId} AND "userId" = ${user.id} FOR UPDATE`
+        if (locked.length !== 1) return { conflict: true as const }
+        const admission = await tx.admissionApplication.findUnique({ where: { id: thesis.admissionId }, select: { id: true, thesisDeadline: true, programId: true } })
+        if (admission?.thesisDeadline) {
+          const enrollment = admission.programId ? await tx.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId: admission.programId } }, select: { id: true, status: true } }) : null
+          if (!enrollment || enrollment.status !== 'ACTIVE') return { conflict: true as const }
+          if ((await readThesisDeadline(tx, admission, enrollment.id)).expired) return { conflict: true as const, deadlineExpired: true as const }
+        }
+      }
       const updatedRows = await tx.thesisSubmission.updateMany({
         where: { id: thesisId, userId: user.id, admissionId: thesis.admissionId, status: thesis.status, fileStorageKey: previousFileKey, updatedAt: thesis.updatedAt },
         data: {
@@ -181,7 +196,7 @@ export async function POST(req: NextRequest) {
     if ('conflict' in updated) {
       if (stored.key !== previousFileKey) await deleteStoredFile(stored.key).catch(() => false)
       await cleanupUpload(uploadId, user.id, thesisId).catch(() => {})
-      return NextResponse.json({ error: 'تغيّرت حالة البحث أو نسخته أثناء الرفع؛ أعد تحميل الصفحة' }, { status: 409 })
+      return NextResponse.json({ error: 'deadlineExpired' in updated ? thesisDeadlineError : 'تغيّرت حالة البحث أو نسخته أثناء الرفع؛ أعد تحميل الصفحة' }, { status: 409 })
     }
     return NextResponse.json({ ok: true, thesis: updated.thesis })
   } catch (error: any) {

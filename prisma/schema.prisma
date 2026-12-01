@@ -1883,6 +1883,7 @@ model AdmissionApplication {
   thesisDeadline  DateTime? // القبول + 6 أشهر كحد أقصى
   createdAt  DateTime @default(now())
   theses     ThesisSubmission[]
+  thesisExtensionRequests ThesisExtensionRequest[]
   payments   Payment[]
   certificates Certificate[]
   files      AdmissionDocument[]
@@ -1895,6 +1896,29 @@ model AdmissionApplication {
   @@index([supervisorId])
   @@index([userId])
   @@index([specializationProgramId])
+}
+
+model ThesisExtensionRequest {
+  id              String   @id @default(cuid())
+  admissionId     String
+  admission       AdmissionApplication @relation(fields: [admissionId], references: [id], onDelete: Cascade)
+  enrollmentId    String
+  userId          String
+  programId       String
+  originalDeadline DateTime
+  requestedDays   Int
+  reason          String
+  status          String   @default("PENDING") // PENDING | APPROVED | REJECTED
+  grantedDays     Int?
+  validUntil      DateTime?
+  adminNote       String?
+  decidedById     String?
+  decidedAt       DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([admissionId, enrollmentId, status])
+  @@index([status, createdAt])
 }
 
 model TuitionInstallmentAppeal {

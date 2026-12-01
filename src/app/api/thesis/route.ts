@@ -4,6 +4,7 @@ import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { notify, audit } from '@/lib/notify'
 import { enqueueOutbox } from '@/lib/outbox'
+import { readThesisDeadline, thesisDeadlineError } from '@/lib/thesis-deadline'
 import { thesisGate } from '@/lib/progression'
 import type { Prisma } from '@prisma/client'
 import { getServiceFlow } from '@/lib/service-flows'
@@ -174,6 +175,12 @@ export async function GET(req: NextRequest) {
           orderBy: { updatedAt: 'desc' },
         }))
       : null
+    const deadline = admission && choice ? await readThesisDeadline(db, admission, choice.enrollment.id) : null
+    const extensionRequests = admission?.thesisDeadline && choice ? await db.thesisExtensionRequest.findMany({
+      where: { admissionId: admission.id, enrollmentId: choice.enrollment.id, userId: user.id },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 10,
+      select: { id: true, status: true, requestedDays: true, reason: true, grantedDays: true, validUntil: true, adminNote: true, createdAt: true, decidedAt: true },
+    }) : []
     const safeThesis = thesis ? {
       ...thesis, versions: thesisHistoryLinks(thesis.versions || []),
       fileUrl: thesis.fileStorageKey ? getStorageDownloadPathForKey(thesis.fileStorageKey) : null,
@@ -184,6 +191,8 @@ export async function GET(req: NextRequest) {
       thesis: safeThesis,
       thesisPlan,
       thesisGate: gate,
+      deadline,
+      extensionRequests,
       topics,
       titleRequests,
       titleScopeClear,
@@ -236,7 +245,7 @@ export async function POST(req: NextRequest) {
       // No uniqueness migration or destructive backfill of historical theses.
       const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "AdmissionApplication" WHERE "id" = ${admission.id} AND "userId" = ${user.id} FOR UPDATE`
       if (locked.length !== 1) return { error: 'تعذر التحقق من التسجيل', status: 409 } as const
-      const current = await tx.admissionApplication.findUnique({ where: { id: admission.id }, select: { userId: true, programId: true, status: true, supervisorId: true } })
+      const current = await tx.admissionApplication.findUnique({ where: { id: admission.id }, select: { id: true, userId: true, programId: true, status: true, supervisorId: true, thesisDeadline: true } })
       const active = await tx.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId: admission.programId! } }, select: { id: true, status: true } })
       if (!current || current.userId !== user.id || current.programId !== admission.programId ||
           !SUBMISSION_ADMISSION_STATUSES.includes(current.status) || !active || active.id !== enrollment.id || active.status !== 'ACTIVE') {
@@ -280,6 +289,8 @@ export async function POST(req: NextRequest) {
         }
       }
       if (requestedStage === 'FINAL') {
+        const deadline = await readThesisDeadline(tx, current, active.id)
+        if (deadline.expired) return { error: thesisDeadlineError, status: 409 } as const
         if (existing!.title !== values.title) return { error: 'عنوان البحث المعتمد لا يتغير عند التسليم النهائي؛ اطلب تعديل الخطة من الإدارة', status: 409 } as const
         if (existing!.revisionRequestedVersion != null && existing!.fileVersion <= existing!.revisionRequestedVersion) {
           return { error: 'ارفع النسخة المعدّلة قبل إعادة التسليم', status: 409 } as const
