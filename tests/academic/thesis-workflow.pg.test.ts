@@ -267,6 +267,10 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   expect((await (await evaluate(request(approval))).json()).duplicate).toBe(true)
   expect((await decide(request({ ...result,sessionId:session.id,resultScore:100 }))).status).toBe(409)
   expect((await decide(request(result))).status).toBe(409)
+  await db.defenseSession.update({ where: { id: session.id }, data: { reportGeneration: 'stale-verified-report' } })
+  expect((await decide(request({ ...result, sessionId: session.id }))).status).toBe(409)
+  expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).status).toBe('SCHEDULED')
+  await db.defenseSession.update({ where: { id: session.id }, data: { reportGeneration: session.reportGeneration } })
   expect((await decide(request({ ...result, sessionId: session.id }))).status).toBe(200)
   expect((await decide(request(result))).status).toBe(409)
   const final = await db.thesisSubmission.findUniqueOrThrow({ where: { id } })
@@ -1985,6 +1989,29 @@ pgTest('attempt archive, provider switching and optional advisory never reset hu
     expect(rejoined.messages).toHaveLength(1)
     expect(rejoined.messages[0].content).toBe(roomMessage.content)
     expect(JSON.stringify(rejoined.messages)).not.toContain('كيف تبرر')
+    // An old private proposal cannot become public after a provider revision.
+    const oldProposal = await db.defenseSessionArchive.findFirstOrThrow({ where: { sessionId: session.id, kind: 'AI_QUESTION' } })
+    const publishAction = { action: 'AI_QUESTION_PUBLISH', lifecycleRevision: 3, requestId: prefix + '-publish',
+      sourceId: oldProposal.id, publicText: 'ما مبررات اختيار المنهج؟' }
+    expect((await act(publishAction)).status).toBe(409)
+    const fresh = await act({ ...aiAction, lifecycleRevision: 3, requestId: prefix + '-fresh-ai' })
+    expect(fresh.status).toBe(200)
+    const freshId = (await fresh.json()).entryId
+    const publish = { ...publishAction, sourceId: freshId }
+    expect((await act({ ...publish, confirmed: false })).status).toBe(400)
+    actor = student
+    expect((await act(publish)).status).toBe(404)
+    actor = supervisor
+    expect((await act(publish)).status).toBe(200)
+    expect((await (await act({ ...publish, requestId: prefix + '-publish-retry' })).json()).duplicate).toBe(true)
+    expect((await act({ ...publish, publicText: 'نص آخر' })).status).toBe(409)
+    const publicRoom = await (await managedDefenseRoom(id, student, { sessionId: session.id, peerId: peerId + '-new' }, true)).json()
+    expect(publicRoom.messages).toHaveLength(2)
+    expect(publicRoom.messages.some((m: { role: string; content: string }) => m.role === 'AI_QUESTION_PUBLIC' && m.content === publish.publicText)).toBe(true)
+    expect(JSON.stringify(publicRoom.messages)).not.toContain('كيف تبرر')
+    expect(JSON.stringify(publicRoom.messages)).not.toContain(freshId)
+    expect(await db.defenseSessionArchive.count({ where: { sessionId: session.id, kind: 'AI_QUESTION_PUBLIC' } })).toBe(1)
+    expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).resultScore).toBeNull()
     const list = await (await read()).json()
     expect(list.entries.some((entry: { kind: string; text: string }) => entry.kind === 'ROOM_MESSAGE' && entry.text === roomMessage.content)).toBe(true)
     expect(JSON.stringify(list)).not.toContain(file.storageKey)

@@ -1550,9 +1550,9 @@ ${recent || 'بدأت الجلسة للتو.'}
                 </div>
               )
             }
-            if (m.role === 'ROOM_MESSAGE') {
+            if (m.role === 'ROOM_MESSAGE' || m.role === 'AI_QUESTION_PUBLIC') {
               return <div key={m.id} className="rounded-lg bg-white/10 px-3 py-2 text-xs text-white">
-                <p className="font-bold text-[#e0b83a]">{m.senderName || 'مشارك'} · {new Date(m.createdAt).toLocaleTimeString('ar')}</p>
+                <p className="font-bold text-[#e0b83a]">{m.role === 'AI_QUESTION_PUBLIC' ? 'سؤال بموافقة اللجنة — ' : ''}{m.senderName || 'مشارك'} · {new Date(m.createdAt).toLocaleTimeString('ar')}</p>
                 <p className="whitespace-pre-wrap break-words">{m.content}</p>
               </div>
             }

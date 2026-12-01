@@ -6,18 +6,47 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 
-type Entry = { id: string; kind: string; text: string | null; size: number | null; createdByName: string; createdAt: string }
+type Entry = { id: string; kind: string; text: string | null; size: number | null; createdByName: string; createdAt: string; committeeRevision: number; lifecycleRevision: number }
 type ArchiveData = {
   sessionId: string; state: string; mode: string; committeeRevision: number; lifecycleRevision: number
-  canAttach: boolean; canSwitch: boolean; canAsk: boolean; minutes: { minutes: string | null; createdAt: string } | null
+  canAttach: boolean; canSwitch: boolean; canAsk: boolean; canPublishQuestion: boolean; minutes: { minutes: string | null; createdAt: string } | null
   entries: Entry[]; page: number; total: number; pageSize: number; maxRecordingBytes: number
 }
-const labels: Record<string,string> = { MINUTES: 'محضر إضافي', RECORDING: 'تسجيل', SWITCH_PROVIDER: 'تغيير طريقة الاجتماع', AI_QUESTION: 'سؤال ذكي استشاري', ROOM_MESSAGE: 'رسالة عامة في القاعة' }
+const labels: Record<string,string> = { MINUTES: 'محضر إضافي', RECORDING: 'تسجيل', SWITCH_PROVIDER: 'تغيير طريقة الاجتماع', AI_QUESTION: 'سؤال ذكي استشاري خاص', AI_QUESTION_PUBLIC: 'سؤال راجعته اللجنة ونشرته للمشاركين', ROOM_MESSAGE: 'رسالة عامة في القاعة' }
 const modes = { ACADEMY: 'قاعة الأكاديمية', ZOOM: 'Zoom', MEET: 'Google Meet', EXTERNAL: 'اجتماع خارجي', ONSITE: 'حضوري' }
 const focuses = { METHODOLOGY: 'المنهجية', RESULTS: 'النتائج', CONTRIBUTION: 'الإسهام', LITERATURE: 'الأدبيات', PRESENTATION: 'العرض' }
 
 export function DefenseSessionArchivePanel({ sessionId, onChanged }: { sessionId: string; onChanged?: () => void }) {
   return <ArchiveWorkspace key={sessionId} sessionId={sessionId} onChanged={onChanged} />
+}
+function PublishAdvisoryQuestion({ entry, data, onPublished }: { entry: Entry; data: ArchiveData; onPublished: () => void }) {
+  const [open, setOpen] = useState(false)
+  const [publicText, setPublicText] = useState('')
+  const [confirmed, setConfirmed] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function publish() {
+    if (!confirmed || !publicText.trim() || busy) return
+    setBusy(true); setError('')
+    try {
+      await api('/api/defense/archive', { method: 'POST', body: JSON.stringify({
+        action: 'AI_QUESTION_PUBLISH', sessionId: data.sessionId, requestId: crypto.randomUUID(),
+        sourceId: entry.id, publicText, confirmed: true, committeeRevision: data.committeeRevision, lifecycleRevision: data.lifecycleRevision,
+      }) })
+      setOpen(false); setPublicText(''); setConfirmed(false); onPublished()
+    } catch (err) { setError(err instanceof Error ? err.message : 'تعذر نشر السؤال') } finally { setBusy(false) }
+  }
+  return <div className="mt-2 space-y-2 rounded border p-2">
+    <Button type="button" size="sm" variant="outline" aria-expanded={open} disabled={busy} onClick={() => { setOpen(!open); setPublicText(''); setConfirmed(false); setError('') }}>مراجعة سؤال للنشر في القاعة</Button>
+    {open && <>
+      <p>النص التالي سيظهر للطالب والضيوف وأعضاء اللجنة المتصلين. لا يُنشر الاقتراح الخاص تلقائياً ولا تُعتمد درجة منه.</p>
+      <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setPublicText((entry.text || '').slice(0,1500)); setConfirmed(false) }}>نسخ الاقتراح إلى مسودة عامة للمراجعة</Button>
+      <Textarea aria-label="السؤال العام الذي راجعته اللجنة" value={publicText} maxLength={1500} disabled={busy} onChange={e => { setPublicText(e.target.value); setConfirmed(false) }} />
+      <label className="flex gap-2"><input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />راجعت هذا النص وأوافق على إظهاره لجميع المشاركين.</label>
+      <Button type="button" size="sm" disabled={busy || !confirmed || !publicText.trim()} onClick={() => void publish()}>{busy ? 'جارٍ النشر...' : 'نشر السؤال العام'}</Button>
+      {error && <p role="alert">{error}</p>}
+    </>}
+  </div>
 }
 function ArchiveWorkspace({ sessionId, onChanged }: { sessionId: string; onChanged?: () => void }) {
   const [open, setOpen] = useState(false)
@@ -118,6 +147,8 @@ function ArchiveWorkspace({ sessionId, onChanged }: { sessionId: string; onChang
           <p className="font-bold">{labels[entry.kind] || entry.kind} — {entry.createdByName} · {new Date(entry.createdAt).toLocaleString('ar-EG')}</p>
           {entry.text && <p className="whitespace-pre-wrap break-words">{entry.text}</p>}
           {entry.kind === 'AI_QUESTION' && data.canAsk && <Button type="button" size="sm" variant="outline" onClick={() => speakingId === entry.id ? stopSpeech() : readQuestion(entry)}>{speakingId === entry.id ? 'إيقاف قراءة السؤال' : 'قراءة السؤال صوتياً على جهازي'}</Button>}
+          {entry.kind === 'AI_QUESTION' && data.canPublishQuestion && entry.committeeRevision === data.committeeRevision && entry.lifecycleRevision === data.lifecycleRevision &&
+            <PublishAdvisoryQuestion key={entry.id + ':' + data.lifecycleRevision + ':' + data.committeeRevision} entry={entry} data={data} onPublished={() => { setNotice('نُشر النص الذي راجعته اللجنة دون تعديل الدرجة.'); setPage(1); refresh() }} />}
           {entry.kind === 'RECORDING' && <a className="underline" href={'/api/defense/archive?' + new URLSearchParams({ sessionId, entryId: entry.id })}>تنزيل التسجيل ({Math.round((entry.size || 0)/1024)} كيلوبايت)</a>}
         </div>)}
         {data.total > data.pageSize && <div className="flex gap-2">

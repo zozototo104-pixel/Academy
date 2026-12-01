@@ -15,7 +15,7 @@ export type OutcomeSession = Prisma.DefenseSessionGetPayload<{ include: typeof o
 export function approvedHumanOutcomeScore(session: OutcomeSession) {
   const approval = session.evaluationApproval
   const aggregate = aggregateMemberEvaluations(eligibleDefenseEvaluators(session),session.memberEvaluations,session.committeeRevision,session.lifecycleRevision)
-  if (session.state !== 'COMPLETED' || !session.startedAt || !session.endedAt ||
+  if (session.state !== 'COMPLETED' || !session.startedAt || !session.endedAt || session.endedAt < session.startedAt ||
       session.evaluationPolicy !== MEMBER_RUBRIC_VERSION || !approval || !aggregate ||
       approval.rubricVersion !== MEMBER_RUBRIC_VERSION || approval.committeeRevision !== session.committeeRevision ||
       approval.lifecycleRevision !== session.lifecycleRevision || approval.score !== aggregate.score ||

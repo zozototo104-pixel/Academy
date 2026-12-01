@@ -72,10 +72,11 @@ export async function GET(req: NextRequest) {
       ])
       const page = Math.min(requested, Math.max(1, Math.ceil(total / pageSize)))
       const entries = await tx.defenseSessionArchive.findMany({ where: { sessionId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        skip: (page - 1) * pageSize, take: pageSize, select: { id: true, kind: true, text: true, mimeType: true, size: true, createdByName: true, createdAt: true } })
+        skip: (page - 1) * pageSize, take: pageSize, select: { id: true, kind: true, text: true, mimeType: true, size: true, createdByName: true, createdAt: true, committeeRevision: true, lifecycleRevision: true } })
       return { sessionId, state: session.state, mode: session.mode, committeeRevision: session.committeeRevision, lifecycleRevision: session.lifecycleRevision,
         canAttach: mayAttachMaterial(session) && !!session.admissionId && session.admissionId === session.thesis.admissionId,
         canSwitch: current, canAsk: current && session.state === 'IN_PROGRESS' && thesis.extractionStatus === 'READY',
+        canPublishQuestion: current && session.state === 'IN_PROGRESS' && session.mode === 'ACADEMY',
         minutes, total, page, pageSize, maxRecordingBytes: MAX_SESSION_RECORDING_BYTES, entries }
     }, { isolationLevel: 'RepeatableRead' }))
   } catch (error) { return fail(error) }
@@ -161,7 +162,31 @@ export async function POST(req: NextRequest) {
     if (!body || body.confirmed !== true) throw new ResearchError('يلزم تأكيد الإجراء صراحة', 400)
     const input = parseInput(body)
     const action = clean(body.action), reason = clean(body.reason), focus = clean(body.focus)
-    if (!['MINUTES','SWITCH_PROVIDER','AI_QUESTION'].includes(action)) throw new ResearchError('إجراء غير صالح', 400)
+    if (!['MINUTES','SWITCH_PROVIDER','AI_QUESTION','AI_QUESTION_PUBLISH'].includes(action)) throw new ResearchError('إجراء غير صالح', 400)
+    if (action === 'AI_QUESTION_PUBLISH') {
+      // Publication is a distinct, explicitly confirmed HUMAN action. Never
+      // expose the raw private AI response, preparation notes or evaluations.
+      const sourceId = clean(body.sourceId), publicText = clean(body.publicText)
+      if (!sourceId || sourceId.length > 120 || !publicText || publicText.length > 1500) throw new ResearchError('حدد السؤال واكتب النص العام الذي راجعته اللجنة', 400)
+      const publication = { ...input, requestId: 'publish-ai-' + archiveHash(sourceId) }
+      const hash = archiveHash([action, input.committeeRevision, input.lifecycleRevision, sourceId, publicText])
+      const result = await db.$transaction(async tx => {
+        const { session, thesis } = await lockArchiveScope(tx, input, actor)
+        const prior = await priorArchiveEntry(tx, publication, actor, hash)
+        if (prior) return { entryId: prior.id, duplicate: true }
+        requireArchiveRevision(session, input)
+        await requireCurrentArchiveSession(tx, session, thesis)
+        if (session.state !== 'IN_PROGRESS' || session.mode !== 'ACADEMY') throw new ResearchError('نشر السؤال متاح أثناء المناقشة البشرية داخل القاعة فقط', 409)
+        const source = await tx.defenseSessionArchive.findFirst({ where: { id: sourceId, sessionId: session.id,
+          kind: 'AI_QUESTION', committeeRevision: session.committeeRevision, lifecycleRevision: session.lifecycleRevision },
+          select: { id: true } })
+        if (!source) throw new ResearchError('السؤال الخاص لا يطابق المحاولة ومراجعتها الحالية', 409)
+        const entry = await appendArchiveEntry(tx, publication, actor, { kind: 'AI_QUESTION_PUBLIC', payloadHash: hash,
+          text: publicText, metadata: { sourceId: source.id, humanApproved: true, publicRoomMessage: true, advisoryOnly: true } })
+        return { entryId: entry.id, duplicate: false }
+      })
+      return reply({ ok: true, ...result })
+    }
     if (action === 'AI_QUESTION') {
       if (!Object.hasOwn(focusLabels, focus)) throw new ResearchError('حدد محور السؤال', 400)
       const hash = archiveHash([action, input.committeeRevision, input.lifecycleRevision, focus])

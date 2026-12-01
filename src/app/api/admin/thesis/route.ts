@@ -11,7 +11,7 @@ import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { getStorageDownloadPathForKey } from '@/lib/storage'
 import { matchesPlanVersion } from '@/lib/thesis-plan-history'
 import { lockedResearch, decideResearchPlan, ResearchError } from '@/lib/thesis-supervision'
-import { createScheduledDefenseSession, currentDefenseSession } from '@/lib/defense-sessions'
+import { createScheduledDefenseSession, currentDefenseSession, defenseReportGeneration } from '@/lib/defense-sessions'
 import { MEMBER_RUBRIC_VERSION, eligibleDefenseEvaluators, aggregateMemberEvaluations } from '@/lib/defense-member-rubric'
 import { archiveHash } from '@/lib/defense-archive'
 
@@ -373,6 +373,12 @@ export async function PATCH(req: NextRequest) {
           }
           if (session.outcomeDecisions.length) throw new ResearchError('أكمل مسار القرار الموثق لهذه المحاولة بدلاً من اعتماد نتيجة مباشرة',409)
           if (session.evaluationPolicy) {
+            if (current.admission?.userId !== current.userId || current.admission.status !== 'SCHEDULED' ||
+                !current.defenseCompletedAt || session.endedAt < session.startedAt || session.title !== current.title ||
+                session.reportGeneration !== defenseReportGeneration(current) || session.mode !== current.defenseMode ||
+                session.meetingUrl !== current.defenseMeetingUrl || session.location !== current.defenseLocation) {
+              throw new ResearchError('تغيّر تسجيل البحث أو بيانات النسخة التي نوقشت؛ راجع المحاولة والتقييم المعتمد',409)
+            }
             const approval = session.evaluationApproval
             const aggregate = aggregateMemberEvaluations(eligibleDefenseEvaluators(session),session.memberEvaluations,session.committeeRevision,session.lifecycleRevision)
             if (session.evaluationPolicy !== MEMBER_RUBRIC_VERSION || !approval || !aggregate || approval.rubricVersion !== MEMBER_RUBRIC_VERSION ||

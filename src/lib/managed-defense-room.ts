@@ -120,16 +120,16 @@ export async function managedDefenseRoom(thesisId: string, user: Actor | null, b
       if (action === 'read') {
         const rows = await tx.defenseSignal.findMany({ where: { ...scope, toPeer: peerId, consumed: false, fromPeer: { in: [...peers].filter(id => id !== peerId) } }, orderBy: { createdAt: 'asc' }, take: 60 })
         if (rows.length) await tx.defenseSignal.updateMany({ where: { ...scope, id: { in: rows.map(r => r.id) }, toPeer: peerId }, data: { consumed: true } })
-        // Only the public human chat for this attempt is returned. Private
-        // archive entries, legacy AI messages and evaluations are never mixed in.
+        // Only public messages and explicitly human-approved public questions
+        // are returned. Private suggestions and evaluations are never mixed in.
         const messages = peers.has(peerId) ? await tx.defenseSessionArchive.findMany({
-          where: { sessionId: session.id, kind: 'ROOM_MESSAGE' },
+          where: { sessionId: session.id, kind: { in: ['ROOM_MESSAGE','AI_QUESTION_PUBLIC'] } },
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 80,
-          select: { id: true, text: true, createdByName: true, createdAt: true },
+          select: { id: true, kind: true, text: true, createdByName: true, createdAt: true },
         }) : []
         return { ...meta, participants: valid.map(p => ({ peerId: p.peerId, name: p.name, role: p.role, tz: p.tz, joinedAt: p.joinedAt })),
           signals: rows.map(s => ({ id: s.id, from: s.fromPeer, to: s.toPeer, type: s.type, payload: JSON.parse(s.payload) })),
-          messages: messages.reverse().map(m => ({ id: m.id, role: 'ROOM_MESSAGE', content: m.text || '', senderName: m.createdByName, createdAt: m.createdAt })) }
+          messages: messages.reverse().map(m => ({ id: m.id, role: m.kind, content: m.text || '', senderName: m.createdByName, createdAt: m.createdAt })) }
       }
       if (action === 'message') {
         if (session.state !== 'IN_PROGRESS' || !peers.has(peerId) || !participant) return deny('المراسلة متاحة للمشاركين المتصلين أثناء المناقشة فقط', 409)
