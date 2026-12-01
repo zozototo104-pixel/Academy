@@ -57,7 +57,8 @@ export async function GET(req: NextRequest) {
       db.thesisTopicRequest.findFirst({ where: { userId: user.id, programId, admissionId: null }, select: { id: true } }),
     ])
     const thesis = await db.thesisSubmission.findFirst({ where: { userId: user.id, admissionId: admission.id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
-    const offerScope = thesisTitleOfferScope(thesis)
+    const hasDefense = thesis && await db.defenseSession.findFirst({where:{thesisId:thesis.id},select:{id:true}})
+    const offerScope = hasDefense ? null : thesisTitleOfferScope(thesis)
     const suggestions = offerScope ? await db.thesisTitleSuggestion.findMany({ where: { userId: user.id, programId, admissionId: admission.id, status: 'OFFERED', ...offerScope },
       select: { id: true, title: true, rationale: true, proposedByName: true, proposedByRole: true, createdAt: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 30 }) : []
     return NextResponse.json({ programId, admissionId: admission.id, topics, requests, suggestions, titleScopeClear: !unresolved })
@@ -113,6 +114,7 @@ export async function POST(req: NextRequest) {
           !active || active.id !== enrollment.id || active.status !== 'ACTIVE') return { error: 'تغيّرت حالة التسجيل؛ أعد تحميل الصفحة' } as const
       const thesis = await tx.thesisSubmission.findFirst({ where: { userId: user.id, admissionId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
       if (postUploadChange) {
+        if (thesis && await tx.defenseSession.findFirst({where:{thesisId:thesis.id},select:{id:true}})) return { error: 'لا يمكن تغيير عنوان بحث سبق عرضه على لجنة المناقشة ضمن مسار التعديلات' } as const
         if (!thesis || !canChangeUploadedThesisTitle(thesis) || thesis.id !== body.thesisId || thesis.fileVersion !== body.fileVersion) {
           return { error: 'تغيّرت نسخة البحث أو حالته؛ لا يمكن تقديم طلب التغيير لهذه النسخة' } as const
         }

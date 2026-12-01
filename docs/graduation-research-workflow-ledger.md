@@ -4,7 +4,7 @@ Scope: feat/graduation-research-workflow, PR #235. Original plan: audit of main 
 
 Baseline 5cb69fe: six CI workflows passed; seven PostgreSQL research tests passed.
 
-**Last verified code head: `d2986cbd0d4835c24c06861b99621a00f08a7b9c` — all six workflows successful.** [CI](https://github.com/zozototo104-pixel/Academy/actions/runs/46688628736), [build](https://github.com/zozototo104-pixel/Academy/actions/runs/46688628472). Scheduling, postponement, cancellation, private notices and fee idempotency passed. On 052c0bf, isolated PostgreSQL, migration drift, AI router and bundle passed; full TypeScript job passed but ESLint rejected a conditional hook after early returns in StudentThesisTab, causing three workflow failures. Corrected via response-driven room closure in this batch, no lint suppression. New exact-head CI pending.
+**Last verified code head: `d2986cbd0d4835c24c06861b99621a00f08a7b9c` — all six workflows successful.** [CI](https://github.com/zozototo104-pixel/Academy/actions/runs/46688628736), [build](https://github.com/zozototo104-pixel/Academy/actions/runs/46688628472). Scheduling, postponement, cancellation, private notices and fee idempotency passed. On 052c0bf, isolated PostgreSQL, migration drift, AI router and bundle passed; full TypeScript job passed but ESLint rejected a conditional hook after early returns in StudentThesisTab, causing three workflow failures. Corrected via response-driven room closure in this batch, no lint suppression. On 4cbd6ac, CI, TypeScript/ESLint, migration drift, AI router and bundle are green; build still running at this check. New exact-head CI pending.
 
 A check mark denotes implementation, not production acceptance. Counts are checklist items, not estimates of effort or percentages of release readiness. Remaining implementation and release gates are counted separately. Update the affected checkbox and counts in the same commit as each implementation; record actual CI results at the next verified head. Do not leave completed subtasks hidden inside unchecked compound items.
 
@@ -17,9 +17,9 @@ A check mark denotes implementation, not production acceptance. Counts are check
 | 3 — Files and scientific analysis | 5 | 1 |
 | 4 — Human supervision | 4 | 0 |
 | 5 — Defense lifecycle | 4 | 3 |
-| 6 — Results and graduation | 1 | 3 |
+| 6 — Results and graduation | 2 | 2 |
 | Notifications | 2 | 1 |
-| **Implementation total** | **33** | **9** |
+| **Implementation total** | **34** | **8** |
 
 Release acceptance: 5 gates still open. The final-SHA green gate remains unchecked until development is complete. This is not a deployment approval.
 
@@ -90,7 +90,8 @@ Release acceptance: 5 gates still open. The final-SHA green gate remains uncheck
 - [x] Separate written and defense committee marks; AI advisory only; graduation request and existing certificate gate; version-specific result.
 - [ ] Per-member rubric evaluation and authorized aggregation/approval; verify completed session, valid attendance and pass decision consistency with program rules.
   - Implemented on new attempts only: existing five weighted rubric criteria, individually immutable member submissions limited to documented start/end attendees, arithmetic mean with administrator approval, closing requires a common documented quorum at both phases (new policy only), final RESULT checks exact approved score, revisions and evaluation IDs. No AI marks, no change to program weights or graduation threshold. Legacy attempts without a policy stay unchanged. Remaining: confirm committee aggregation and pass/disposition policy with owner, validate against program rules and support audited correction/re-defense; exact-head CI and staging pending. Do not promote this compound item yet.
-- [ ] Distinguish pass, conditional pass after revisions, revision required, re-defense, not passed; formal reopening and re-defense without losing history.
+- [x] Distinguish pass, conditional pass after revisions, revision required, re-defense, not passed; formal reopening and re-defense without losing history.
+  - Implemented pending outcome decision and resolution records bound to exact completed attempt and approved human aggregate. Conditional pass requires a newer submitted, analyzed, human-approved and archived version plus explicit committee attestation and written score; revision-required and re-defense-required paths preserve completed attempts and reuse the original fee reference. Direct final pass/not-pass now records a formal decision for new-policy sessions. Private administrative reasons and student instructions are separate; notifications transactional. Active unique enrollment, issued certificate and stale decision checks; title change after defense blocked. Explicit reopening of a new-policy NOT_PASSED decision is now supported as a separate immutable phase, after checking the original marks, approved aggregate, admission, enrollment lock and absence of an issued certificate. Passed and unscoped historical results cannot be reopened through this path. Old failed marks remain in the first decision. Re-defense creates a separate attempt with a fresh committee and the original fee reference. Historical reconciliation and actual staging remain separate gates. New-head CI and browser checks pending. No new numeric pass threshold introduced; the existing graduation eligibility engine continues to determine certificate eligibility.
 - [ ] Verify historical marks/certificates and fees on a migration rehearsal.
 
 ## Notifications

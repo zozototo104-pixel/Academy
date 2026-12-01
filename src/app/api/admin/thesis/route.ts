@@ -13,6 +13,7 @@ import { matchesPlanVersion } from '@/lib/thesis-plan-history'
 import { lockedResearch, decideResearchPlan, ResearchError } from '@/lib/thesis-supervision'
 import { createScheduledDefenseSession, currentDefenseSession } from '@/lib/defense-sessions'
 import { MEMBER_RUBRIC_VERSION, eligibleDefenseEvaluators, aggregateMemberEvaluations } from '@/lib/defense-member-rubric'
+import { archiveHash } from '@/lib/defense-archive'
 
 export const dynamic = 'force-dynamic'
 
@@ -76,7 +77,7 @@ export async function GET(req?: NextRequest) {
         committee: true,
         agentMember: true,
         defenseMeetingUrl: true, defenseMode: true, defenseLocation: true, defenseAttendance: true,
-        defenseSessions: { orderBy: { attempt: 'desc' }, take: 1, select: { id: true, state: true, fileVersion: true, evaluationPolicy: true, evaluationApproval: { select: { score: true } } } },
+        defenseSessions: { orderBy: { attempt: 'desc' }, take: 1, select: { id: true, state: true, fileVersion: true, evaluationPolicy: true, evaluationApproval: { select: { score: true } }, outcomeDecisions: { select: { kind: true, phase: true } } } },
         writtenScore: true, writtenScoreCommitteeRecorded: true, fileVersion: true, supervisorReadyVersion: true, versions: thesisHistorySelect,
         defenseStatus: true,
         reviewNote: true,
@@ -359,7 +360,7 @@ export async function PATCH(req: NextRequest) {
       const updated = await db.$transaction(async tx => {
         const current = await lockedResearch(tx, id)
         if (current.status !== 'SCHEDULED' || current.fileVersion !== fileVersion || current.admissionId !== thesis.admissionId) throw new ResearchError('تغيّرت نسخة البحث', 409)
-        const session = await tx.defenseSession.findFirst({ where: { thesisId: id }, orderBy: { attempt: 'desc' }, include: { attendanceEvents: true, members: true, memberEvaluations: true, evaluationApproval: true } })
+        const session = await tx.defenseSession.findFirst({ where: { thesisId: id }, orderBy: { attempt: 'desc' }, include: { attendanceEvents: true, members: true, memberEvaluations: true, evaluationApproval: true, outcomeDecisions: true } })
         let attendance = String(defenseAttendance || '').trim().slice(0, 1000)
         let minutes = current.defenseMinutes || ''
         if (session) {
@@ -370,6 +371,7 @@ export async function PATCH(req: NextRequest) {
               !session.attendanceEvents.some(event => event.phase === 'END' && event.committeeRevision === session.committeeRevision)) {
             throw new ResearchError('أكمل الجلسة البشرية المحددة ووثّق النصاب قبل اعتماد النتيجة', 409)
           }
+          if (session.outcomeDecisions.length) throw new ResearchError('أكمل مسار القرار الموثق لهذه المحاولة بدلاً من اعتماد نتيجة مباشرة',409)
           if (session.evaluationPolicy) {
             const approval = session.evaluationApproval
             const aggregate = aggregateMemberEvaluations(eligibleDefenseEvaluators(session),session.memberEvaluations,session.committeeRevision,session.lifecycleRevision)
@@ -388,6 +390,16 @@ export async function PATCH(req: NextRequest) {
           if (minutes.length > 12000) throw new ResearchError('الحد الأقصى للمحضر المعدل 12000 حرف', 400)
         }
         if (!attendance || !minutes) throw new ResearchError('أدخل أسماء الحاضرين ومحضر المناقشة', 400)
+        if (session?.evaluationPolicy === MEMBER_RUBRIC_VERSION && session.evaluationApproval) {
+          await tx.defenseOutcomeDecision.create({ data: {
+            sessionId:session.id,phase:'DECISION',kind:passed?'PASSED':'NOT_PASSED',requestId:'final-result-'+session.id,
+            payloadHash:archiveHash([session.id,fileVersion,writtenScore,resultScore,passed,safeReviewNote]),
+            fileVersion,planVersion:session.planVersion,committeeRevision:session.committeeRevision,lifecycleRevision:session.lifecycleRevision,
+            defenseScore:resultScore,writtenScore,evaluationApprovalId:session.evaluationApproval.id,reason:safeReviewNote,
+            studentInstructions:passed?'تم اعتماد اجتياز المناقشة؛ يخضع التخرج لشروط البرنامج.':'تم اعتماد عدم اجتياز المناقشة؛ راجع الإدارة.',
+            attendanceSnapshot:attendance,minutesSnapshot:minutes,actorId:admin.id,actorName:admin.name||'الإدارة',
+          } })
+        }
         const result = await tx.thesisSubmission.update({
           where: { id, status: 'SCHEDULED', fileVersion },
           data: { status: 'RESULT_APPROVED', defenseStatus: 'COMPLETED', defenseCompletedAt: current.defenseCompletedAt || new Date(),

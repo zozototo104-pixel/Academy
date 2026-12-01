@@ -11,6 +11,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { DefenseSessionArchivePanel } from '@/components/aact/DefenseSessionArchivePanel'
 import { incidentDispositions } from '@/lib/defense-incident-disposition'
 import { DefenseMemberEvaluationPanel } from '@/components/aact/DefenseMemberEvaluationPanel'
+import { DefenseOutcomePanel } from '@/components/aact/DefenseOutcomePanel'
 
 type Member = { userId: string; nameSnapshot: string }
 type Candidate = { id: string; name: string; email: string }
@@ -108,6 +109,7 @@ function CommitteeEditor({ session, initialCandidates, refresh }: { session: Ses
     <ScheduleControls key={'schedule:' + session.id + ':' + session.lifecycleRevision + ':' + session.committeeRevision} session={session} refresh={refresh} />
     <DefenseSessionArchivePanel sessionId={session.id} onChanged={refresh} />
     <DefenseMemberEvaluationPanel sessionId={session.id} onChanged={refresh} />
+    <DefenseOutcomePanel key={session.id} sessionId={session.id} onChanged={refresh} />
   </div>
 }
 
@@ -368,7 +370,7 @@ function ScheduleControls({ session, refresh }: { session: Session; refresh: () 
       {history.attempts.map(item => <div key={item.id} className="rounded bg-slate-50 p-2">
         <p>المحاولة {item.attempt} — {scheduleStateLabels[item.state] || item.state} — {new Date(item.scheduledAt).toLocaleString('ar-EG')}</p>
         {item.decisions.map(d => <div key={d.id} className="border-t pt-1"><p>{d.actorName} · {new Date(d.createdAt).toLocaleString('ar-EG')}</p><p className="whitespace-pre-wrap">{d.reason}</p></div>)}
-        {item.id !== session.id && <DefenseSessionArchivePanel sessionId={item.id} />}
+        {item.id !== session.id && <><DefenseSessionArchivePanel sessionId={item.id} /><DefenseOutcomePanel sessionId={item.id} /></>}
       </div>)}
       <div className="flex gap-2">
         <Button type="button" size="sm" disabled={history.page <= 1} onClick={() => { setHistory(null); setHistoryPage(history.page - 1) }}>السابق</Button>

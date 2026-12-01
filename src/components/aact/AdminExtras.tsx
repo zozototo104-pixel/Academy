@@ -78,7 +78,7 @@ interface Thesis {
   defenseMode?: DefenseMode
   defenseLocation?: string | null
   defenseAttendance?: string | null
-  defenseSessions?: { id: string; state: string; fileVersion: number; evaluationPolicy?: string | null; evaluationApproval?: { score: number } | null }[]
+  defenseSessions?: { id: string; state: string; fileVersion: number; evaluationPolicy?: string | null; evaluationApproval?: { score: number } | null; outcomeDecisions?: { phase: string; kind: string }[] }[]
   writtenScoreCommitteeRecorded?: boolean
   writtenScore?: number | null
   defenseMeetingUrl?: string | null
@@ -644,7 +644,7 @@ export function AdminThesisTab() {
                           طلب تعديل البحث النهائي
                         </Button>
                         {t.supervisorReadyVersion !== t.fileVersion && <Button size="sm" variant="outline" disabled={busy || t.extractionStatus !== 'READY'} onClick={() => approveReadiness(t)}>اعتماد جاهزية نسخة البحث</Button>}
-                        <Button size="sm" disabled={busy || t.extractionStatus !== 'READY' || t.supervisorReadyVersion !== t.fileVersion} onClick={() => { setSched(t); setDate(''); setMembers(''); setAgentMember(''); setAgencyId(''); setAgencies([]); setAgencyError(''); setMode('ACADEMY'); setMeetingLink(t.defenseMeetingUrl || ''); setLocation('') }}
+                        <Button size="sm" disabled={busy || !!t.defenseSessions?.length || t.extractionStatus !== 'READY' || t.supervisorReadyVersion !== t.fileVersion} onClick={() => { setSched(t); setDate(''); setMembers(''); setAgentMember(''); setAgencyId(''); setAgencies([]); setAgencyError(''); setMode('ACADEMY'); setMeetingLink(t.defenseMeetingUrl || ''); setLocation('') }}
                           className="w-full justify-center bg-[#0f2b46] font-bold text-[#f5f0e1] hover:bg-[#12365c]">
                           <Gavel className="ml-1 h-3.5 w-3.5" /> جدولة المناقشة
                         </Button>
@@ -670,7 +670,7 @@ export function AdminThesisTab() {
                           className="w-full justify-center bg-[#c9a227] font-bold text-[#0f2b46] hover:bg-[#e0b83a]">
                           <Video className="ml-1 h-3.5 w-3.5" /> دخول قاعة المناقشة
                         </Button>}
-                        <Button size="sm" disabled={busy || (!!t.defenseSessions?.length && (t.defenseSessions[0].state !== 'COMPLETED' || (!!t.defenseSessions[0].evaluationPolicy && !t.defenseSessions[0].evaluationApproval)))} onClick={() => void openMinutes(t, true)}
+                        <Button size="sm" disabled={busy || (!!t.defenseSessions?.length && (t.defenseSessions[0].state !== 'COMPLETED' || !!t.defenseSessions[0].outcomeDecisions?.length || (!!t.defenseSessions[0].evaluationPolicy && !t.defenseSessions[0].evaluationApproval)))} onClick={() => void openMinutes(t, true)}
                           className="w-full justify-center bg-emerald-600 font-bold text-white hover:bg-emerald-700">
                           <CheckCircle2 className="ml-1 h-3.5 w-3.5" /> تسجيل النتيجة
                         </Button>

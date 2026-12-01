@@ -7,7 +7,8 @@ type Change = { id: string; proposedTitle: string; changeFromThesisId: string | 
 // original binary by its existing protected storage key; invalidate the
 // worker lease and upload generation in the same transaction.
 export async function archiveUploadedThesisForTitleChange(tx: Prisma.TransactionClient, thesis: ThesisSubmission, change: Change, note: string, now: Date) {
-  if (!matchesUploadedTitleChange(thesis, change) || thesis.title === change.proposedTitle || !thesis.fileStorageKey) throw new Error('THESIS_TITLE_SCOPE_CONFLICT')
+  if (!matchesUploadedTitleChange(thesis, change) || thesis.title === change.proposedTitle || !thesis.fileStorageKey ||
+      await tx.defenseSession.findFirst({ where: { thesisId: thesis.id }, select: { id: true } })) throw new Error('THESIS_TITLE_SCOPE_CONFLICT')
   const summaries = await tx.thesisChunk.findMany({
     where: { thesisId: thesis.id }, orderBy: { index: 'asc' },
     select: { index: true, pageStart: true, pageEnd: true, status: true, summary: true, attempts: true },

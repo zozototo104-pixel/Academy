@@ -271,6 +271,7 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   expect((await decide(request(result))).status).toBe(409)
   const final = await db.thesisSubmission.findUniqueOrThrow({ where: { id } })
   expect(final).toMatchObject({ defenseStatus: 'COMPLETED', status: 'RESULT_APPROVED', aiScore: null, defenseMode: 'ZOOM' })
+  expect(await db.defenseOutcomeDecision.findUniqueOrThrow({where:{sessionId_phase:{sessionId:session.id,phase:'DECISION'}}})).toMatchObject({kind:'PASSED',defenseScore:92,writtenScore:74,fileVersion:1})
   expect((await db.defenseSession.findUniqueOrThrow({ where: { id: session.id } })).state).toBe('COMPLETED')
   actor = supervisor
   expect((await questions()).status).toBe(404)
@@ -1872,5 +1873,76 @@ pgTest('attempt archive, provider switching and optional advisory never reset hu
     actor = admin
     await db.thesisSubmission.deleteMany({ where: { id } })
     defenseArchiveFiles.clear()
+  }
+})
+
+
+pgTest('conditional and re-defense decisions preserve defended version, human approval and fee history', async () => {
+  const {POST: outcome,GET: readOutcome}=await import('@/app/api/defense/outcomes/route')
+  const {createScheduledDefenseSession}=await import('@/lib/defense-sessions')
+  const {MEMBER_RUBRIC_VERSION}=await import('@/lib/defense-member-rubric')
+  const key=prefix+'-outcome'
+  const enrollment=await db.enrollment.create({data:{id:key,userId:student.id,programId:prefix,status:'ACTIVE'}})
+  const previousAdmission=await db.admissionApplication.findUniqueOrThrow({where:{id:prefix},select:{status:true}})
+  try{
+    for(const scenario of ['CONDITIONAL_PASS','REVISION_REQUIRED','REDEFENSE_REQUIRED','REOPEN_FAILED']){
+      const kind=scenario==='REOPEN_FAILED'?'REDEFENSE_REQUIRED':scenario
+      const thesis=await fixture('-outcome-'+scenario)
+      try{
+        await db.admissionApplication.update({where:{id:prefix},data:{status:'SCHEDULED'}})
+        const now=new Date()
+        const scheduled=await db.thesisSubmission.update({where:{id:thesis.id},data:{status:'SCHEDULED',extractionStatus:'READY',supervisorReadyVersion:1,defenseDate:now,defenseMode:'ONSITE',defenseLocation:'قاعة',defenseStatus:'COMPLETED',defenseCompletedAt:now,defenseMinutes:'محضر اللجنة الرسمي',defenseAttendance:'اللجنة والطالب'}})
+        const created=await db.$transaction(tx=>createScheduledDefenseSession(tx,scheduled,admin.id))
+        const session=await db.defenseSession.update({where:{id:created.id},data:{state:'COMPLETED',startedAt:now,endedAt:now,configuredAt:now,chairUserId:supervisor.id,quorum:1,committeeRevision:1,lifecycleRevision:2,members:{create:{userId:supervisor.id,nameSnapshot:supervisor.name}}}})
+        await db.defenseAttendanceEvent.createMany({data:['START','END'].map(phase=>({sessionId:session.id,phase,committeeRevision:1,memberUserIds:[supervisor.id],studentPresent:true,recordedById:admin.id,reason:'توثيق الحضور البشري',minutes:phase==='END'?'محضر اللجنة الرسمي':null}))})
+        const evaluation=await db.defenseMemberEvaluation.create({data:{sessionId:session.id,userId:supervisor.id,nameSnapshot:supervisor.name,requestId:key+'-evaluation',payloadHash:'fixture',rubricVersion:MEMBER_RUBRIC_VERSION,criteria:{methodology:8,results:8,contribution:8,literature:8,presentation:8},score:80,note:'تقييم اللجنة',committeeRevision:1,lifecycleRevision:2}})
+        await db.defenseEvaluationApproval.create({data:{sessionId:session.id,requestId:key+'-approval',payloadHash:'fixture',rubricVersion:MEMBER_RUBRIC_VERSION,evaluationIds:[evaluation.id],score:80,reason:'اعتماد التقييم',actorId:admin.id,actorName:admin.name,committeeRevision:1,lifecycleRevision:2}})
+        if(scenario==='REOPEN_FAILED'){
+          actor=admin
+          const failed=await decide(request({id:thesis.id,action:'RESULT',fileVersion:1,sessionId:session.id,resultScore:80,writtenScore:70,passed:false,reviewNote:'قرار عدم الاجتياز'}))
+          expect(failed.status).toBe(200)
+          expect((await db.thesisSubmission.findUniqueOrThrow({where:{id:thesis.id}})).passed).toBe(false)
+        }
+        const decision={sessionId:session.id,requestId:key+'-decision',action:scenario==='REOPEN_FAILED'?'REOPEN_FAILED':'DECIDE',kind,reason:'سبب إداري سري مستقل',studentInstructions:'تعليمات التعديلات الموجهة للطالب',fileVersion:1,committeeRevision:1,lifecycleRevision:2,confirmed:true}
+        actor=student
+        expect((await outcome(request(decision))).status).toBe(403)
+        expect((await readOutcome(new NextRequest('https://academy.test/api/defense/outcomes?sessionId='+session.id))).status).toBe(403)
+        actor=admin
+        expect((await outcome(request({...decision,fileVersion:0}))).status).toBe(409)
+        expect((await outcome(request(decision))).status).toBe(200)
+        expect((await (await outcome(request(decision))).json()).duplicate).toBe(true)
+        const reopened=await db.thesisSubmission.findUniqueOrThrow({where:{id:thesis.id}})
+        expect(reopened).toMatchObject({status:kind==='REDEFENSE_REQUIRED'?'SUBMITTED':'FINAL_NEEDS_REVISION',passed:null,resultScore:null,defenseDate:null,defenseMinutes:null})
+        expect((await db.defenseSession.findUniqueOrThrow({where:{id:session.id}})).state).toBe('COMPLETED')
+        expect(await db.defenseMemberEvaluation.count({where:{sessionId:session.id}})).toBe(1)
+        const notices=await db.notificationOutbox.findMany({where:{idempotencyKey:{startsWith:'defense-outcome:'+session.id+':'}}})
+        expect(notices.length).toBe(2);expect(JSON.stringify(notices)).not.toContain(decision.reason)
+        const resolve={...decision,requestId:key+'-resolve',kind:'',action:kind==='CONDITIONAL_PASS'?'CONFIRM_CONDITIONAL':'SCHEDULE_REDEFENSE',writtenScore:77,committeeConfirmedRevision:true,scheduledAt:new Date(Date.now()+86400000).toISOString(),mode:'ZOOM',meetingUrl:'https://zoom.us/j/123'}
+        if(kind!=='REDEFENSE_REQUIRED'){
+          expect((await outcome(request(resolve))).status).toBe(409)
+          await db.thesisFileVersion.create({data:{thesisId:thesis.id,version:1,storageKey:scheduled.fileStorageKey!}})
+          await db.thesisSubmission.update({where:{id:thesis.id},data:{status:'SUBMITTED',fileVersion:2,supervisorReadyVersion:2,extractionStatus:'READY',fileStorageKey:'thesis/'+key+'-revised'}})
+          resolve.fileVersion=2
+        }
+        const resolved=await outcome(request(resolve))
+        expect(resolved.status).toBe(200)
+        expect((await (await outcome(request(resolve))).json()).duplicate).toBe(true)
+        const current=await db.thesisSubmission.findUniqueOrThrow({where:{id:thesis.id}})
+        if(kind==='CONDITIONAL_PASS')expect(current).toMatchObject({status:'RESULT_APPROVED',passed:true,writtenScore:77,resultScore:80})
+        else {
+          expect(current).toMatchObject({status:'SCHEDULED',passed:null,resultScore:null,defenseStatus:null})
+          const next=await db.defenseSession.findFirstOrThrow({where:{thesisId:thesis.id},orderBy:{attempt:'desc'}})
+          expect(next).toMatchObject({attempt:2,committeeRevision:0,state:'SCHEDULED',feeTransactionId:null})
+          expect(next.id).not.toBe(session.id)
+        }
+        expect(await db.defenseOutcomeDecision.count({where:{sessionId:session.id}})).toBe(scenario==='REOPEN_FAILED'?3:2)
+        if(scenario==='REOPEN_FAILED')expect(await db.defenseOutcomeDecision.findUniqueOrThrow({where:{sessionId_phase:{sessionId:session.id,phase:'DECISION'}}})).toMatchObject({kind:'NOT_PASSED',writtenScore:70,defenseScore:80})
+        expect(await db.revenueShareTransaction.count({where:{defenseThesisId:thesis.id}})).toBe(0)
+      }finally{actor=admin;await db.thesisSubmission.deleteMany({where:{id:thesis.id}})}
+    }
+  }finally{
+    actor=admin
+    await db.admissionApplication.update({where:{id:prefix},data:previousAdmission})
+    await db.enrollment.deleteMany({where:{id:enrollment.id}})
   }
 })

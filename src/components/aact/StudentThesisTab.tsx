@@ -48,7 +48,7 @@ interface ThesisData {
   supervisorReadyVersion?: number | null
   versions?: ArchivedThesisFile[]
   defenseMode?: DefenseMode
-  defenseSessions?: { id: string; state: string }[]
+  defenseSessions?: { id: string; state: string; outcomeDecisions?: { kind: string; phase: string; studentInstructions: string; fileVersion: number; createdAt: string }[] }[]
   defenseLocation?: string | null
   defenseAttendance?: string | null
   writtenScoreCommitteeRecorded?: boolean
@@ -195,7 +195,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
   const load = useCallback(() => {
     api<ThesisPayload>('/api/thesis' + (admissionId ? '?admissionId=' + encodeURIComponent(admissionId) : ''))
       .then((d) => {
-        if (['CANCELLED','POSTPONED'].includes(d.thesis?.defenseSessions?.[0]?.state || '') || (d.thesis?.defenseMode && d.thesis.defenseMode !== 'ACADEMY')) setRoomOpen(false)
+        if (['CANCELLED','POSTPONED','COMPLETED'].includes(d.thesis?.defenseSessions?.[0]?.state || '') || (d.thesis?.defenseMode && d.thesis.defenseMode !== 'ACADEMY')) setRoomOpen(false)
         setData(d)
         setLoadError('')
       })
@@ -307,8 +307,11 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
     !['SCHEDULED', 'RESULT_APPROVED'].includes(thesis?.status || ''))
   const canSubmitFinal = Boolean(gate?.open && !deadline?.expired && thesis && ['PLAN_APPROVED', 'FINAL_NEEDS_REVISION'].includes(thesis.status))
   const committee = committeeNames(thesis?.committee)
-  const showDefense = !!thesis && (!!thesis.defenseDate || thesis.status === 'SCHEDULED' || thesis.status === 'RESULT_APPROVED')
-  const inactiveDefense = ['CANCELLED','POSTPONED'].includes(thesis?.defenseSessions?.[0]?.state || '')
+  const outcomes = thesis?.defenseSessions?.[0]?.outcomeDecisions || []
+  const lastOutcome = outcomes.at(-1)
+  const pendingOutcome = !!lastOutcome && ['CONDITIONAL_PASS','REVISION_REQUIRED','REDEFENSE_REQUIRED'].includes(lastOutcome.kind)
+  const showDefense = !!thesis && (!!thesis.defenseDate || thesis.status === 'SCHEDULED' || thesis.status === 'RESULT_APPROVED' || pendingOutcome)
+  const inactiveDefense = pendingOutcome || ['CANCELLED','POSTPONED','COMPLETED'].includes(thesis?.defenseSessions?.[0]?.state || '')
   const extraction = thesis?.extractionStatus || null
   const processing = !!extraction && ['UPLOADED', 'EXTRACTING', 'ANALYZING'].includes(extraction)
   const journey = deriveThesisJourney({ admissionStatus: admission?.status, enrollmentStatus: data?.admissions?.find(item => item.id === admission?.id)?.enrollmentStatus, gate, titleRequest: latestTitleRequest, thesis, titleScopeClear: data?.titleScopeClear, deadlineExpired: deadline?.expired })
@@ -587,7 +590,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
             </h4>
             <div className="space-y-1.5 text-xs font-bold text-white/85">
               <p className="flex items-center gap-1.5">
-                <CalendarClock className="h-4 w-4 text-[#e0b83a]" /> {inactiveDefense ? (thesis.defenseSessions?.[0]?.state === 'CANCELLED' ? 'أُلغي الموعد السابق — لا يوجد موعد نافذ' : 'تأجلت المناقشة — بانتظار موعد جديد') : <>الموعد: {fmtDate(thesis.defenseDate, true)}</>}
+                <CalendarClock className="h-4 w-4 text-[#e0b83a]" /> {pendingOutcome ? 'المحاولة السابقة مكتملة؛ يلزم تنفيذ القرار أدناه' : thesis.defenseSessions?.[0]?.state === 'COMPLETED' ? 'انتهت المحاولة' : inactiveDefense ? (thesis.defenseSessions?.[0]?.state === 'CANCELLED' ? 'أُلغي الموعد السابق — لا يوجد موعد نافذ' : 'تأجلت المناقشة — بانتظار موعد جديد') : <>الموعد: {fmtDate(thesis.defenseDate, true)}</>}
               </p>
               <p>طريقة المناقشة: {defenseModes[thesis.defenseMode || 'ACADEMY']} {thesis.defenseLocation}</p>
               {committee.length > 0 && (
@@ -637,6 +640,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
                 <p className="mt-2 whitespace-pre-wrap break-words text-xs font-semibold leading-relaxed text-white/85">{thesis.defenseMinutes}</p>
               </details>
             )}
+            {pendingOutcome && lastOutcome && <div className="rounded-xl bg-white/10 p-3 text-xs leading-relaxed"><p className="font-black text-[#e0b83a]">{lastOutcome.kind === 'CONDITIONAL_PASS' ? 'اجتياز مشروط بإقرار التعديلات' : lastOutcome.kind === 'REVISION_REQUIRED' ? 'تعديلات جوهرية ثم إعادة المناقشة' : 'إعادة المناقشة مطلوبة'}</p><p className="whitespace-pre-wrap">{lastOutcome.studentInstructions}</p><p>ليست نتيجة تخرج نهائية. راجع إجراءات النسخة والموعد في المنصة.</p></div>}
             {thesis.status === 'RESULT_APPROVED' && thesis.resultScore != null && (
               <div className="flex items-center gap-3 rounded-xl bg-white/10 p-3">
                 <span className="text-2xl font-black text-[#e0b83a]">{thesis.resultScore}</span>

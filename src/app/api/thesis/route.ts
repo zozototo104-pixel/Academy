@@ -98,7 +98,7 @@ const studentThesisSelect = {
   committee: true,
   agentMember: true,
   defenseMeetingUrl: true, defenseMode: true, defenseLocation: true, defenseAttendance: true,
-  defenseSessions: { orderBy: { attempt: 'desc' as const }, take: 1, select: { id: true, state: true } },
+  defenseSessions: { orderBy: { attempt: 'desc' as const }, take: 1, select: { id: true, state: true, outcomeDecisions: { orderBy: { createdAt: 'asc' as const }, select: { kind: true, phase: true, studentInstructions: true, fileVersion: true, createdAt: true } } } },
         revisionRequestedVersion: true, writtenScore: true, writtenScoreCommitteeRecorded: true, fileVersion: true, supervisorReadyVersion: true, versions: thesisHistorySelect,
   defenseStatus: true,
   aiScore: true,

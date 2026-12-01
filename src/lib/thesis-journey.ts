@@ -19,7 +19,7 @@ type JourneyFacts = {
     extractionError?: string | null
     defenseDate?: string | null
     defenseStatus?: string | null
-    defenseSessions?: { state: string }[]
+    defenseSessions?: { state: string; outcomeDecisions?: {kind:string}[] }[]
     defenseCompletedAt?: string | null
     passed?: boolean | null
   } | null
@@ -31,6 +31,8 @@ export function deriveThesisJourney(facts: JourneyFacts): JourneyStage[] {
   const final = ['SUBMITTED', 'SCHEDULED', 'RESULT_APPROVED'].includes(status)
   const result = status === 'RESULT_APPROVED'
   const scheduled = status === 'SCHEDULED' || result
+  const outcome = t?.defenseSessions?.[0]?.outcomeDecisions?.at(-1)?.kind
+  const pendingOutcome = ['CONDITIONAL_PASS','REVISION_REQUIRED','REDEFENSE_REQUIRED'].includes(outcome || '')
   const inactiveDefense = ['CANCELLED','POSTPONED'].includes(t?.defenseSessions?.[0]?.state || '')
   const planApproved = ['PLAN_APPROVED', 'FINAL_NEEDS_REVISION', 'SUBMITTED', 'SCHEDULED', 'RESULT_APPROVED'].includes(status)
   const titleApproved = facts.titleRequest?.status === 'APPROVED'
@@ -78,8 +80,8 @@ export function deriveThesisJourney(facts: JourneyFacts): JourneyStage[] {
     completeDefense ? 'اكتملت الجلسة وفق السجل.' : t?.defenseStatus === 'NEEDS_REVIEW' ? 'تحتاج الجلسة مراجعة اللجنة البشرية.' :
     result ? 'توجد نتيجة تاريخية؛ تفاصيل اكتمال الجلسة غير موثقة هنا.' :
     'تنعقد المناقشة حسب الموعد والطريقة المعتمدة؛ الذكاء ليس شرطًا لاكتمال الدرجة البشرية.')
-  add('result', 'اعتماد النتيجة النهائية', result ? t?.passed === true ? 'DONE' : 'ATTENTION' : completeDefense ? 'CURRENT' : 'BLOCKED',
-    result ? t?.passed === false ? 'تم تسجيل عدم الاجتياز؛ راجع الإدارة لمعرفة الإجراء التالي.' :
+  add('result', 'اعتماد النتيجة النهائية', pendingOutcome ? 'ATTENTION' : result ? t?.passed === true ? 'DONE' : 'ATTENTION' : completeDefense ? 'CURRENT' : 'BLOCKED',
+    pendingOutcome ? outcome === 'CONDITIONAL_PASS' ? 'الاجتياز مشروط بإقرار التعديلات؛ لم تعتمد نتيجة التخرج.' : 'يلزم تنفيذ قرار اللجنة وإعادة المناقشة.' : result ? t?.passed === false ? 'تم تسجيل عدم الاجتياز؛ راجع الإدارة لمعرفة الإجراء التالي.' :
       t?.passed === true ? 'النتيجة المعتمدة: مجتاز.' : 'تم اعتماد نتيجة؛ قرار الاجتياز غير محدد.' : 'تعتمد الإدارة نتيجة اللجنة بعد اكتمال المناقشة.')
   const certified = facts.admissionStatus === 'CERTIFIED'
   add('graduation', 'معاملة التخرج والشهادة', certified ? 'DONE' : result && t?.passed === true ? 'CURRENT' : 'BLOCKED',

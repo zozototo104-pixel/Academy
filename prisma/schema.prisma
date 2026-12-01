@@ -3510,6 +3510,7 @@ model DefenseSession {
   evaluationPolicy String?
   memberEvaluations DefenseMemberEvaluation[]
   evaluationApproval DefenseEvaluationApproval?
+  outcomeDecisions DefenseOutcomeDecision[]
   feeTransactionId String? // immutable reference, never inferred for historical attempts
   agentMemberSnapshot String?
   closedAt DateTime?
@@ -3678,4 +3679,35 @@ model DefenseEvaluationApproval {
   committeeRevision Int
   lifecycleRevision Int
   createdAt DateTime @default(now())
+}
+
+
+// Formal decisions are append-only. A later resolution never overwrites the
+// original decision, defended file version, attendance or human evaluations.
+model DefenseOutcomeDecision {
+  id String @id @default(cuid())
+  sessionId String
+  session DefenseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  phase String
+  kind String
+  requestId String
+  payloadHash String
+  fileVersion Int
+  planVersion Int
+  committeeRevision Int
+  lifecycleRevision Int
+  defenseScore Float
+  writtenScore Float?
+  evaluationApprovalId String
+  reason String
+  studentInstructions String
+  attendanceSnapshot String?
+  minutesSnapshot String?
+  newSessionId String?
+  actorId String
+  actorName String
+  createdAt DateTime @default(now())
+
+  @@unique([sessionId, phase])
+  @@unique([sessionId, requestId])
 }
