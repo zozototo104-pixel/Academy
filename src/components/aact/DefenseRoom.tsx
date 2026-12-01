@@ -519,7 +519,7 @@ ${recent || 'بدأت الجلسة للتو.'}
       // صوت أخف من Charon الافتراضي حتى لا يظهر صوت الرجل الفصيح داخل المناقشة.
       voice: 'Aoede',
       logEndpoint: '/api/defense',
-      logExtra: { action: 'live-turn' },
+      logExtra: { action: 'live-turn', thesisId: thesis.id },
       onState: (s) => {
         setLiveAdvisorState(s)
         setSpeaking(s === 'AI_SPEAKING')
@@ -904,7 +904,7 @@ ${recent || 'بدأت الجلسة للتو.'}
         })
         await api('/api/defense', {
           method: 'POST',
-          body: JSON.stringify({ action: 'save-recording', dataUrl, mime: 'video/webm', durationSec }),
+          body: JSON.stringify({ thesisId: thesisIdRef.current, action: 'save-recording', dataUrl, mime: 'video/webm', durationSec }),
         })
         setRecState('SAVED')
         if (showToast) toast({ title: 'أُرشيف تسجيل الجلسة', description: 'حُفظ فيديو الجلسة مع صوت الطالب والمشرف الذكي وأعضاء اللجنة المتصلين' })
@@ -952,7 +952,7 @@ ${recent || 'بدأت الجلسة للتو.'}
           aiInterjectingRef.current = true
           lastInterjectionAtRef.current = now
         }
-        api<{ ok: boolean; note?: DefenseMsg | null }>('/api/defense', { method: 'POST', body: JSON.stringify({ action: 'transcript', text: spokenChunk }) })
+        api<{ ok: boolean; note?: DefenseMsg | null }>('/api/defense', { method: 'POST', body: JSON.stringify({ thesisId: thesisIdRef.current, action: 'transcript', text: spokenChunk }) })
           .then((d) => {
             if (!d.note) return
             setMessages((prev) => (prev.some((m) => m.id === d.note!.id) ? prev : [...prev, d.note!]))
@@ -986,7 +986,7 @@ ${recent || 'بدأت الجلسة للتو.'}
     try {
       const d = await api<{ messages: DefenseMsg[] }>('/api/defense', {
         method: 'POST',
-        body: JSON.stringify({ action: 'start' }),
+        body: JSON.stringify({ thesisId: thesisIdRef.current, action: 'start' }),
       })
       setMessages(d.messages)
       // شغّل المشرف الصوتي المتدفق مع بداية المناقشة؛ هذا يستخدم Gemini Live صوت-إلى-صوت بدل قراءة TTS آلية.
@@ -1017,7 +1017,7 @@ ${recent || 'بدأت الجلسة للتو.'}
     try {
       const d = await api<{ messages: DefenseMsg[]; completed?: boolean; aiScore?: number; aiRecommendation?: string; minutes?: string }>('/api/defense', {
         method: 'POST',
-        body: JSON.stringify({ action: 'answer', text: answer }),
+        body: JSON.stringify({ thesisId: thesisIdRef.current, action: 'answer', text: answer }),
       })
       setMessages(d.messages)
       const studentMsg = [...d.messages].reverse().find((m) => m.role === 'STUDENT')
@@ -1048,7 +1048,7 @@ ${recent || 'بدأت الجلسة للتو.'}
     try {
       const d = await api<{ messages: DefenseMsg[]; aiScore?: number; aiRecommendation?: string; minutes?: string }>('/api/defense', {
         method: 'POST',
-        body: JSON.stringify({ action: 'end' }),
+        body: JSON.stringify({ thesisId: thesisIdRef.current, action: 'end' }),
       })
       setMessages(d.messages)
       setFinished(true)
