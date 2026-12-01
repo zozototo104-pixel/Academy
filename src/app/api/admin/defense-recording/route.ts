@@ -20,7 +20,7 @@ export async function GET(req: NextRequest) {
 
     // المشرف لا يطّلع إلا على تسجيلات طلابه المعيّنين عليه — الدور وحده لا يكفي.
     if (user.role === 'SUPERVISOR') {
-      const allowed = await isAssignedStudent({ id: user.id, name: user.name, role: user.role }, thesis.userId)
+      const allowed = await canEnterDefenseRoom(thesis, user)
       if (!allowed) return NextResponse.json({ error: 'هذا التسجيل لا يخص أحد طلابك' }, { status: 403 })
     }
 
