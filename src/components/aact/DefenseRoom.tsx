@@ -9,6 +9,8 @@ import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Textarea } from '@/components/ui/textarea'
+import { ManagedDefenseVoicePanel } from '@/components/aact/ManagedDefenseVoicePanel'
+import type { ManagedDefenseVoiceScope } from '@/lib/managed-defense-voice'
 import { AcademyLogo } from '@/components/aact/Shell'
 import {
   Bot, Video, VideoOff, Mic, MicOff, Send, Loader2, Gavel, Users2,
@@ -155,6 +157,7 @@ export function DefenseRoom({
   const [managedState, setManagedState] = useState<string | null>(null)
   const [roomDraft, setRoomDraft] = useState<{ sessionId: string; requestId: string; content: string } | null>(null)
   const [roomChatBusy, setRoomChatBusy] = useState(false)
+  const [advisorScope, setAdvisorScope] = useState<ManagedDefenseVoiceScope | null>(null)
   // Transport callbacks retain a ref; rendering uses the verified state.
   const [activeRoomSessionId, setActiveRoomSessionId] = useState<string | null>(expectedSessionId ?? null)
   const [aiScore, setAiScore] = useState<number | null>(thesis.aiScore ?? null)
@@ -723,13 +726,14 @@ ${recent || 'بدأت الجلسة للتو.'}
         if (sessionIdRef.current && heartbeat.managedState === 'COMPLETED') {
           setManagedState('COMPLETED'); setFinished(true); closeTransport(); return
         }
-        const d = await api<{ participants: Participant[]; signals: any[]; messages: DefenseMsg[]; defenseStatus?: string; managedSession?: boolean; managedState?: string | null }>(
+        const d = await api<{ participants: Participant[]; signals: any[]; messages: DefenseMsg[]; defenseStatus?: string; managedSession?: boolean; managedState?: string | null; advisorScope?: ManagedDefenseVoiceScope | null }>(
           `/api/defense/room?thesisId=${encodeURIComponent(thesisIdRef.current)}&peerId=${encodeURIComponent(myPeerId.current)}${sessionIdRef.current ? '&sessionId=' + encodeURIComponent(sessionIdRef.current) : ''}${guestInviteToken ? `&guestSecret=${encodeURIComponent(guestSecretRef.current || '')}` : ''}`
         )
         if (!isCurrentPoll()) return
         lastContact = Date.now(); setConnectionInterrupted(false)
         setManagedRoom(d.managedSession === true)
         setManagedState(d.managedState ?? null)
+        setAdvisorScope(d.advisorScope ?? null)
         if (d.managedSession && d.managedState === 'COMPLETED') { setFinished(true); closeTransport(); return }
         setParticipants(d.participants || [])
         const incomingMessages = d.messages || []
@@ -769,6 +773,7 @@ ${recent || 'بدأت الجلسة للتو.'}
       } catch (error) {
         if (!isCurrentPoll()) return
         const status = (error as { status?: number })?.status
+        setAdvisorScope(null)
         if (sessionIdRef.current) {
           if (status === 401 || status === 403 || status === 409) {
             closeTransport()
@@ -1600,6 +1605,8 @@ ${recent || 'بدأت الجلسة للتو.'}
             <p className="text-xs font-bold">مناقشة بشرية — {managedState === 'IN_PROGRESS' ? 'بدأت بقرار اللجنة' : managedState === 'COMPLETED' ? 'انتهت بقرار اللجنة' : 'بانتظار قرار رئيس اللجنة'}</p>
             {connectionInterrupted && <p role="status" className="rounded bg-amber-100 p-2 text-xs font-bold text-amber-900">تعذر تحديث الاتصال؛ نحاول استعادته. هذا لا يثبت الغياب ولا يغيّر حالة المناقشة.</p>}
             <p className="text-xs text-white/70">لا يلزم المناقش الذكي للبدء أو الإنهاء. توثيق الحضور والمحضر من لوحة اللجنة. تُحفظ الرسائل العامة في أرشيف المحاولة؛ لا تضع فيها ملاحظات سرية. تظهر آخر 80 رسالة هنا.</p>
+            {advisorScope && connected && !connectionInterrupted && !finished && managedState === 'IN_PROGRESS' && advisorScope.sessionId === activeRoomSessionId &&
+              <ManagedDefenseVoicePanel key={advisorScope.sessionId + ':' + advisorScope.peerId + ':' + advisorScope.committeeRevision + ':' + advisorScope.lifecycleRevision} thesisId={thesis.id} scope={advisorScope} />}
             {managedState === 'IN_PROGRESS' && connected && !finished && <div className="space-y-1">
               <Textarea aria-label="رسالة عامة للمشاركين في المناقشة" placeholder="رسالة عامة لكل المشاركين" maxLength={2000}
                 value={roomDraft?.sessionId === activeRoomSessionId ? roomDraft?.content || '' : ''} disabled={roomChatBusy}

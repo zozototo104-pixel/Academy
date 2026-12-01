@@ -128,6 +128,9 @@ Release acceptance: 5 gates still open. The final-SHA green gate remains uncheck
 
 - On 51a9a29 the isolated historical rehearsal passed. CI's failing production-safety static assertion expected the old generic recording URL despite the new dedicated route. Updated the guard to require the dedicated authenticated route, account/attempt/supervisor checks, and denial of generic recording namespace. No production guard weakened. Exact-head rerun pending.
 
+## Optional managed live advisory follow-up
+- Added explicit private Gemini Live voice consultation for the connected authenticated chair of the current active Academy attempt. Server checks admission, report/file/plan, membership, peer heartbeat, committee/lifecycle revision and READY research; rechecks after provider response and caps token expiry at two minutes. No general RAG, course search, automatic public broadcast, remote audio-track forwarding, or general voice transcript logging. The chair reviews and personally relays any question. Explicit microphone consent, local stop/error/unmount/timer, independent usage settlement; no human lifecycle or grade dependency. Tests cover authorized and denied scope with synthetic research. Real provider/audio operation and direct room-wide AI participation remain unverified; original AI item stays open. Exact-head CI pending.
+
 ## Release gate — all required (not counted as implementation)
 - [ ] All six workflows green on exact final SHA.
 - [ ] Below-50 eligible student, two programs/different supervisors, unauthorized title change, long scanned research with tables, browser closed, replace during analysis.

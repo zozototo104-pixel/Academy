@@ -1963,6 +1963,34 @@ pgTest('attempt archive, provider switching and optional advisory never reset hu
     const guest = await createDefenseGuestInvite(db, { thesisId: id, sessionId: session.id, name: 'ضيف', expiresAt: new Date(Date.now() + 3600000) })
     const peerId = prefix + '-archive-peer'
     expect((await managedDefenseRoom(id, student, { sessionId: session.id, action: 'join', peerId })).status).toBe(200)
+    const { loadManagedDefenseVoiceContext, parseManagedDefenseVoiceScope } = await import('@/lib/managed-defense-voice')
+    const chairPeer = prefix + '-advisory-chair'
+    const scope = { sessionId: session.id, peerId: chairPeer, committeeRevision: 1, lifecycleRevision: 1 }
+    expect(parseManagedDefenseVoiceScope({ ...scope, lifecycleRevision: '1' })).toBeNull()
+    expect(await loadManagedDefenseVoiceContext(supervisor, id, scope, db)).toBeNull()
+    expect((await managedDefenseRoom(id, supervisor, { sessionId: session.id, action: 'join', peerId: chairPeer })).status).toBe(200)
+    const chairPoll = await (await managedDefenseRoom(id, supervisor, { sessionId: session.id, peerId: chairPeer }, true)).json()
+    expect(chairPoll.advisorScope).toEqual(scope)
+    expect((await (await managedDefenseRoom(id, student, { sessionId: session.id, peerId }, true)).json()).advisorScope).toBeNull()
+    expect(await loadManagedDefenseVoiceContext(student, id, { ...scope, peerId }, db)).toBeNull()
+    expect(await loadManagedDefenseVoiceContext(outsider, id, scope, db)).toBeNull()
+    expect(await loadManagedDefenseVoiceContext(admin, id, scope, db)).toBeNull()
+    expect(await loadManagedDefenseVoiceContext(supervisor, id, { ...scope, committeeRevision: 0 }, db)).toBeNull()
+    expect(await loadManagedDefenseVoiceContext(supervisor, id, { ...scope, peerId }, db)).toBeNull()
+    await db.thesisSubmission.update({ where: { id }, data: { digest: { summary: 'SYNTHETIC_CHAIR_CONTEXT_ONLY' } } })
+    const previousAdmission = await db.admissionApplication.findUniqueOrThrow({ where: { id: scheduled.admissionId! }, select: { status: true } })
+    try {
+      await db.admissionApplication.update({ where: { id: scheduled.admissionId! }, data: { status: 'SCHEDULED' } })
+      const prepared = await loadManagedDefenseVoiceContext(supervisor, id, scope, db)
+      expect(prepared?.revision).toHaveLength(64)
+      expect(prepared?.context).toContain(scheduled.title)
+      expect(await loadManagedDefenseVoiceContext(supervisor, id, { ...scope, lifecycleRevision: 0 }, db)).toBeNull()
+      await db.defenseParticipant.updateMany({ where: { peerId: chairPeer }, data: { lastSeenAt: new Date(Date.now() - 120000) } })
+      expect(await loadManagedDefenseVoiceContext(supervisor, id, scope, db)).toBeNull()
+    } finally {
+      await db.admissionApplication.update({ where: { id: scheduled.admissionId! }, data: previousAdmission })
+      await managedDefenseRoom(id, supervisor, { sessionId: session.id, action: 'leave', peerId: chairPeer })
+    }
     const act = (fields: object) => archiveAction(request({ sessionId: session.id, committeeRevision: 1, lifecycleRevision: 1, confirmed: true, ...fields }))
     const read = (entryId?: string, sessionId = session.id) => archiveRead(new NextRequest('https://academy.test/api/defense/archive?' + new URLSearchParams({ sessionId, ...(entryId ? { entryId } : {}) })))
     const upload = (body: Uint8Array, requestId = prefix + '-recording', mime = 'video/webm') => archiveUpload(new NextRequest('https://academy.test/api/defense/archive?' + new URLSearchParams({ sessionId: session.id,

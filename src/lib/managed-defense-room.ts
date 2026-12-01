@@ -5,6 +5,7 @@ import { currentDefenseSession, defenseStartWindow, type SessionResearch } from 
 import { defenseGuestInviteProblem, findInviteByToken, issueGuestSecret, verifyGuestSecret } from '@/lib/defense-invites'
 import { lockedResearch, ResearchError } from '@/lib/thesis-supervision'
 import { archiveHash } from '@/lib/defense-archive'
+import { isManagedDefenseVoiceChair } from '@/lib/managed-defense-voice'
 import { closeDefenseConnections, observeDefenseConnection, sealStaleDefenseConnections, DEFENSE_HEARTBEAT_WINDOW_MS } from '@/lib/defense-connection-evidence'
 
 type Actor = { id: string; role: string; name: string | null }
@@ -127,7 +128,9 @@ export async function managedDefenseRoom(thesisId: string, user: Actor | null, b
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 80,
           select: { id: true, kind: true, text: true, createdByName: true, createdAt: true },
         }) : []
-        return { ...meta, participants: valid.map(p => ({ peerId: p.peerId, name: p.name, role: p.role, tz: p.tz, joinedAt: p.joinedAt })),
+        const advisorScope = !guest && peers.has(peerId) && isManagedDefenseVoiceChair(session, user) && thesis.extractionStatus === 'READY'
+          ? { sessionId: session.id, peerId, committeeRevision: session.committeeRevision, lifecycleRevision: session.lifecycleRevision } : null
+        return { ...meta, advisorScope, participants: valid.map(p => ({ peerId: p.peerId, name: p.name, role: p.role, tz: p.tz, joinedAt: p.joinedAt })),
           signals: rows.map(s => ({ id: s.id, from: s.fromPeer, to: s.toPeer, type: s.type, payload: JSON.parse(s.payload) })),
           messages: messages.reverse().map(m => ({ id: m.id, role: m.kind, content: m.text || '', senderName: m.createdByName, createdAt: m.createdAt })) }
       }
