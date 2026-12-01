@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
+import { thesisGate } from '@/lib/progression'
+import { getServiceFlow } from '@/lib/service-flows'
+import { audit, notify, notifyAdmins } from '@/lib/notify'
 
 export const runtime = 'nodejs'
 
@@ -10,7 +13,7 @@ function clean(value: unknown, max = 2000) {
 }
 
 async function allowedProgramIdsForUser(userId: string) {
-  const enrollments = await db.enrollment.findMany({ where: { userId }, select: { programId: true } })
+  const enrollments = await db.enrollment.findMany({ where: { userId, status: { in: ['ACTIVE', 'COMPLETED'] } }, select: { programId: true } })
   return enrollments.map((e) => e.programId)
 }
 
@@ -50,30 +53,64 @@ export async function POST(req: NextRequest) {
     const user = await requireUser()
     const limited = enforceApiRateLimit(req, 'student-thesis-topic-request', 6, 60 * 1000, user.id)
     if (limited) return limited
+    if (user.role !== 'STUDENT') return NextResponse.json({ error: 'اقتراح العنوان متاح للطالب فقط' }, { status: 403 })
     const body = await req.json()
     const programId = clean(body?.programId, 120)
-    const allowedProgramIds = await allowedProgramIdsForUser(user.id)
-    if (!programId || !allowedProgramIds.includes(programId)) {
-      return NextResponse.json({ error: 'اختر برنامجًا مسجلًا في حسابك' }, { status: 400 })
-    }
-    const topicId = body?.topicId ? String(body.topicId) : null
-    let proposedTitle = clean(body?.proposedTitle, 260)
-    if (topicId) {
-      const topic = await db.thesisTopic.findFirst({ where: { id: topicId, programId, status: 'APPROVED' }, select: { title: true } })
-      if (!topic) return NextResponse.json({ error: 'العنوان المختار غير متاح' }, { status: 404 })
-      proposedTitle = topic.title
-    }
-    if (!proposedTitle) return NextResponse.json({ error: 'عنوان البحث مطلوب' }, { status: 400 })
-    const request = await db.thesisTopicRequest.create({
-      data: {
-        userId: user.id,
-        programId,
-        topicId,
-        proposedTitle,
-        rationale: clean(body?.rationale, 1500) || null,
-        status: 'PENDING',
-      },
+    const admissionId = clean(body?.admissionId, 120)
+    if (!programId || !admissionId) return NextResponse.json({ error: 'حدد التسجيل الدراسي الخاص بالبحث' }, { status: 400 })
+    const admissions = await db.admissionApplication.findMany({
+      where: { userId: user.id, programId, status: { not: 'REJECTED' } },
+      include: { programRef: { select: { slug: true, category: true, semestersCount: true } } },
     })
+    const admission = admissions.find(a => a.id === admissionId)
+    // The existing topic-request table is scoped by student and program.
+    // Never adopt an ambiguous title request for two admissions of that program.
+    if (!admission || admissions.length !== 1 || !admission.programRef ||
+        admission.programRef.category === 'SERVICE' || getServiceFlow(admission.programRef.slug)?.isStudyProgram === false ||
+        !['SUPERVISOR_ASSIGNED', 'THESIS'].includes(admission.status)) {
+      return NextResponse.json({ error: 'تعذر تحديد تسجيل بحث نشط وغير ملتبس؛ راجع الإدارة' }, { status: 403 })
+    }
+    const enrollment = await db.enrollment.findUnique({
+      where: { userId_programId: { userId: user.id, programId } },
+      select: { id: true, status: true },
+    })
+    if (!enrollment || enrollment.status !== 'ACTIVE') return NextResponse.json({ error: 'التسجيل غير نشط' }, { status: 403 })
+    const gate = await thesisGate(db, { id: enrollment.id, userId: user.id, programId }, admission.programRef, { forSubmission: true })
+    if (!gate.open) return NextResponse.json({ error: gate.reasons[0] || 'مسار البحث مغلق', code: 'THESIS_GATE_CLOSED' }, { status: 403 })
+
+    const topicId = clean(body?.topicId, 120) || null
+    const rationale = clean(body?.rationale, 1500)
+    const outcome = await db.$transaction(async tx => {
+      const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "AdmissionApplication" WHERE "id" = ${admissionId} AND "userId" = ${user.id} FOR UPDATE`
+      if (locked.length !== 1) return { error: 'تعذر التحقق من التسجيل' } as const
+      const current = await tx.admissionApplication.findUnique({ where: { id: admissionId }, select: { userId: true, programId: true, status: true } })
+      const active = await tx.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { id: true, status: true } })
+      if (!current || current.userId !== user.id || current.programId !== programId || !['SUPERVISOR_ASSIGNED', 'THESIS'].includes(current.status) ||
+          !active || active.id !== enrollment.id || active.status !== 'ACTIVE') return { error: 'تغيّرت حالة التسجيل؛ أعد تحميل الصفحة' } as const
+      const thesis = await tx.thesisSubmission.findFirst({ where: { userId: user.id, admissionId }, orderBy: { createdAt: 'desc' }, select: { id: true, status: true, title: true } })
+      if (thesis && !['PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status)) return { error: 'العنوان مقفل؛ اطلب من الإدارة إعادة فتح الخطة أولاً' } as const
+      if (!thesis && await tx.thesisSubmission.findFirst({ where: { userId: user.id, admissionId: null }, select: { id: true } })) {
+        return { error: 'يوجد بحث تاريخي يحتاج ربطه بالتسجيل قبل تقديم عنوان جديد' } as const
+      }
+      const latest = await tx.thesisTopicRequest.findFirst({ where: { userId: user.id, programId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
+      if (latest?.status === 'PENDING') return { error: 'يوجد طلب عنوان قيد المراجعة بالفعل' } as const
+      if (latest?.status === 'APPROVED' && !thesis) return { error: 'لديك عنوان معتمد؛ اطلب من الإدارة إعادة فتح طلب العنوان' } as const
+      let proposedTitle = clean(body?.proposedTitle, 260)
+      if (topicId) {
+        const topic = await tx.thesisTopic.findFirst({ where: { id: topicId, programId, status: 'APPROVED' }, select: { title: true } })
+        if (!topic) return { error: 'العنوان المختار غير متاح' } as const
+        proposedTitle = topic.title
+      }
+      if (!proposedTitle) return { error: 'عنوان البحث مطلوب' } as const
+      if (!rationale) return { error: 'وضح سبب اختيار العنوان' } as const
+      const request = await tx.thesisTopicRequest.create({ data: { userId: user.id, programId, topicId, proposedTitle, rationale, status: 'PENDING' } })
+      return { request } as const
+    })
+    if ('error' in outcome) return NextResponse.json({ error: outcome.error }, { status: 409 })
+    const { request } = outcome
+    await audit({ id: user.id, name: user.name }, 'SUBMIT_THESIS_TOPIC', 'ThesisTopicRequest', request.id, request.proposedTitle)
+    await notifyAdmins('THESIS', 'طلب اعتماد عنوان بحث', `قدم الطالب ${user.name} عنوان بحث للمراجعة: ${request.proposedTitle}`, '/admin')
+    await notify(admission.supervisorId, 'THESIS', 'مقترح عنوان بحث لطالبك', request.proposedTitle, '/supervisor')
     return NextResponse.json({ ok: true, request })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'تسجيل الدخول مطلوب' }, { status: 401 })
