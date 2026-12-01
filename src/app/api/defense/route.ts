@@ -321,7 +321,7 @@ export async function POST(req: NextRequest) {
       const rec = await aiRecommendation(thesis.title, user.name, aiScore, scores.length, 'جلسة مبتورة — أنهى الطالب الجلسة مبكراً.', defenseAcademicContext)
       const minutes = await aiMinutes(thesis.id, thesis.title, user.name, thesis.defenseDate, defenseAcademicContext)
       await db.thesisSubmission.update({
-        where: { id: thesis.id },
+        where: { id: thesis.id, status: 'SCHEDULED' },
         data: { defenseStatus: 'COMPLETED', aiScore, aiRecommendation: rec, defenseBreakdown: { ...(weighted as any), ...(legacyDefense ? { legacy: true } : {}) }, defenseMinutes: minutes, defenseCompletedAt: new Date() },
       })
       await db.defenseMessage.create({
