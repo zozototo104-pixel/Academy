@@ -63,7 +63,7 @@ const fakeDb: any = {
   },
   supervisorChannelMessage: { findMany: async () => [] },
   thesisSubmission: {
-    findUnique: async () => ({ id: 'th-1', userId: 'stu-1', recordingStorageProvider: 's3', recordingStorageKey: 'k', recordingUrl: null, recordingData: null, recordingMime: 'video/webm' }),
+    findUnique: async () => ({ id: 'th-1', userId: 'stu-1', admissionId: 'app-1', recordingStorageProvider: 's3', recordingStorageKey: 'k', recordingUrl: null, recordingData: null, recordingMime: 'video/webm' }),
   },
   payment: {
     findUnique: async (args: any) => {
