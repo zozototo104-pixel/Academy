@@ -162,7 +162,7 @@ export async function POST(req: NextRequest) {
       } })
       await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name || actor.role,
         action: 'REVIEW_THESIS_PREPARATION_QUESTION', entity: 'ThesisPreparationQuestion', entityId: row.id,
-        details: decision + ' for file version ' + version })
+        details: decision + ' for file version ' + version } })
       return row.id
     })
     return NextResponse.json({ ok: true, id: result }, { headers: { 'Cache-Control': 'no-store, private' } })
