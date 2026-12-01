@@ -279,6 +279,7 @@ export async function POST(req: NextRequest) {
         // Previously submitted plans keep their existing title. A first plan
         // or a changed title must use the latest formally approved request.
         const needsTitleApproval = !existing || existing.title !== values.title
+        if (needsTitleApproval && existing?.fileStorageKey) return { error: 'لا يمكن تغيير عنوان بحث له ملف مرفوع قبل حفظ نسخته السابقة؛ راجع الإدارة', status: 409 } as const
         if (needsTitleApproval || topicRequestId) {
           if (choices.filter(c => c.admission.programId === admission.programId).length !== 1) {
             return { error: 'يوجد أكثر من طلب التحاق لنفس البرنامج؛ راجع الإدارة لربط العنوان الصحيح', status: 409 } as const
