@@ -1,5 +1,7 @@
 /// <reference types="bun-types" />
 import { beforeEach, describe, expect, mock, test } from 'bun:test'
+import { NextRequest } from 'next/server'
+import { certificateNoticeCallback, certificateNoticeKey, certificateNoticeReceiptKey, createCertificateNoticeLedger, dispatchCertificateNotice, noticeView, reconcileCertificateNoticeReceipt } from '../../src/lib/certificate-identity'
 
 // Guard: WhatsApp inbound event claim + delivery statuses.
 // - An event stuck in PROCESSING longer than the stale threshold (its
@@ -32,12 +34,37 @@ function applyData(row: any, data: any) {
   }
 }
 
+let noticeSettings: Map<string, string>
+let failNoticeStore = false
+let validSignature = true
 let events: Map<string, any>
 let conversationMessages: any[]
 let eventUpdateCalls: any[]
 let humanActive = true
 
 const db: any = {
+  setting: {
+    findUnique: async ({ where }: any) => {
+      if (failNoticeStore) throw new Error('db unavailable')
+      const value = noticeSettings.get(where.key)
+      return value === undefined ? null : { value }
+    },
+    createMany: async ({ data }: any) => {
+      let count = 0
+      for (const item of data) {
+        if (noticeSettings.has(item.key)) continue
+        noticeSettings.set(item.key, item.value)
+        count++
+      }
+      return { count }
+    },
+    updateMany: async ({ where, data }: any) => {
+      if (noticeSettings.get(where.key) !== where.value) return { count: 0 }
+      noticeSettings.set(where.key, data.value)
+      return { count: 1 }
+    },
+    deleteMany: async () => ({ count: 0 }),
+  },
   auditLog: { create: async () => ({}) },
   whatsAppInboundEvent: {
     updateMany: async ({ where, data }: any) => {
@@ -87,7 +114,7 @@ mock.module('@/lib/whatsapp-cloud', () => ({
   sendOfficialWhatsAppReadReceipt: async () => null,
   sendOfficialWhatsAppText: async () => ({ messages: [{ id: 'wamid.out' }] }),
   sendOfficialWhatsAppTypingIndicator: async () => null,
-  verifyWhatsAppSignature: () => true,
+  verifyWhatsAppSignature: () => validSignature,
 }))
 mock.module('@/lib/whatsapp-conversations', () => ({
   isWhatsAppConversationHumanActive: async () => humanActive,
@@ -121,6 +148,9 @@ function makeEvent(id: string, status: string, updatedAt: Date) {
 }
 
 beforeEach(() => {
+  noticeSettings = new Map()
+  failNoticeStore = false
+  validSignature = true
   events = new Map()
   conversationMessages = []
   eventUpdateCalls = []
@@ -206,5 +236,85 @@ describe('WhatsApp delivery statuses', () => {
       { id: 'wamid.out-1', status: 'played', errors: [] },
     ])
     expect(conversationMessages[0].status).toBe('SENT')
+  })
+})
+
+describe('certificate notification receipts through the real webhook POST', () => {
+  const id = 'cert-webhook'
+  const key = certificateNoticeKey(id, 'whatsapp')
+  const ledger = createCertificateNoticeLedger(db)
+
+  async function postStatus(messageId: string, status: string, callbackData?: string, phoneNumberId = 'pn-cert') {
+    const before = process.env.WHATSAPP_PHONE_NUMBER_ID
+    process.env.WHATSAPP_PHONE_NUMBER_ID = 'pn-cert'
+    try {
+      const payload = { object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
+        messaging_product: 'whatsapp', metadata: { phone_number_id: phoneNumberId },
+        statuses: [{ id: messageId, status, recipient_id: '970599000000', timestamp: '1780000000',
+          ...(callbackData ? { biz_opaque_callback_data: callbackData } : {}),
+          ...(status === 'failed' ? { errors: [{ code: 131042, title: 'Payment issue' }] } : {}),
+        }],
+      } }] }] }
+      return await route.POST(new NextRequest('https://academy.example.test/api/webhooks/whatsapp', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      }))
+    } finally {
+      if (before === undefined) delete process.env.WHATSAPP_PHONE_NUMBER_ID
+      else process.env.WHATSAPP_PHONE_NUMBER_ID = before
+    }
+  }
+
+  test('FAILED before HTTP acceptance is durable without an outbound archive; retry can succeed', async () => {
+    const first = await dispatchCertificateNotice(ledger, key, async () => null, async claim => {
+      const result = await postStatus('wamid.first', 'failed', certificateNoticeCallback(id, claim))
+      expect(result.status).toBe(200)
+      return { status: 'SENT', providerMessageId: 'wamid.first' }
+    })
+    expect(first.view.status).toBe('RETRYABLE')
+    let calls = 0
+    const run = () => dispatchCertificateNotice(ledger, key, async () => null, async () => {
+      calls++
+      return { status: 'SENT', providerMessageId: 'wamid.second' }
+    })
+    await run()
+    await run()
+    expect(calls).toBe(1)
+    expect(noticeView(await ledger.read(key)).status).toBe('SENT')
+  })
+
+  test('an early terminal status without callback data is reconciled by its exact provider ID', async () => {
+    await dispatchCertificateNotice(ledger, key, async () => null, async () => {
+      expect((await postStatus('wamid.no-callback', 'failed')).status).toBe(200)
+      return { status: 'SENT', providerMessageId: 'wamid.no-callback' }
+    })
+    const raw = await reconcileCertificateNoticeReceipt(ledger, id, messageId => ledger.read(certificateNoticeReceiptKey(messageId)))
+    expect(noticeView(raw).status).toBe('RETRYABLE')
+    expect(noticeView(raw).deliveryStatus).toBe('FAILED')
+  })
+
+  test('wrong sender or invalid signature cannot unlock a successful claim', async () => {
+    let callback = ''
+    await dispatchCertificateNotice(ledger, key, async () => null, async claim => {
+      callback = certificateNoticeCallback(id, claim)
+      return { status: 'SENT', providerMessageId: 'wamid.signed' }
+    })
+    expect((await postStatus('wamid.signed', 'failed', callback, 'wrong-phone')).status).toBe(200)
+    expect(noticeView(await ledger.read(key)).status).toBe('SENT')
+    validSignature = false
+    expect((await postStatus('wamid.signed', 'failed', callback)).status).toBe(401)
+    expect(noticeView(await ledger.read(key)).status).toBe('SENT')
+  })
+
+  test('unpersisted certificate callback is not acknowledged and can be replayed', async () => {
+    let callback = ''
+    await dispatchCertificateNotice(ledger, key, async () => null, async claim => {
+      callback = certificateNoticeCallback(id, claim)
+      return { status: 'SENT', providerMessageId: 'wamid.retry' }
+    })
+    failNoticeStore = true
+    expect((await postStatus('wamid.retry', 'failed', callback)).status).toBe(503)
+    failNoticeStore = false
+    expect((await postStatus('wamid.retry', 'failed', callback)).status).toBe(200)
+    expect(noticeView(await ledger.read(key)).status).toBe('RETRYABLE')
   })
 })
