@@ -2,25 +2,46 @@
 
 Scope: feat/graduation-research-workflow, PR #235. Original plan: audit of main at 75fecad, supplied in full by the owner on 2026-12-01. No merge, production migration or deployment without approval. Preserve existing academic rules and historical awards. No AI examiner is required for a defense or full human committee marks; absence-notification changes are outside this branch.
 
-Baseline 5cb69fe: six CI workflows passed; seven PostgreSQL research tests passed. A check mark below means the feature is present in code, not that live acceptance testing is complete. A pending item is not silently discarded.
+Baseline 5cb69fe: six CI workflows passed; seven PostgreSQL research tests passed.
+
+**Last verified code head: `62374435f3d211492728b10c721cd96d461a20b4` — all six workflows successful, 20/20 isolated PostgreSQL research tests passed.** [CI run and research regression logs](https://github.com/zozototo104-pixel/Academy/actions/runs/46661973620/job/142693691317).
+
+A check mark denotes implementation, not production acceptance. Counts are checklist items, not estimates of effort or percentages of release readiness. Remaining implementation and release gates are counted separately. Update the affected checkbox and counts in the same commit as each implementation; record actual CI results at the next verified head. Do not leave completed subtasks hidden inside unchecked compound items.
+
+## Progress at the last verified code head
+
+| Package | Implemented | Remaining |
+|---|---:|---:|
+| 1 — Academic foundation | 8 | 1 |
+| 2 — Titles and plans | 8 | 1 |
+| 3 — Files and scientific analysis | 2 | 4 |
+| 4 — Human supervision | 1 | 3 |
+| 5 — Defense lifecycle | 1 | 6 |
+| 6 — Results and graduation | 1 | 3 |
+| Notifications | 2 | 1 |
+| **Implementation total** | **23** | **19** |
+
+Release acceptance: 5 gates still open. The final-SHA green gate remains unchecked until development is complete. This is not a deployment approval.
 
 ## 1 — Academic foundation
 - [x] Canonical research gate; below-50 pre-research average allowed if other requirements are met; missing rules snapshot fails closed.
 - [x] Submission tied to admission and study program; assigned supervisor access, protected archived files; no ambiguous latest-thesis defense selection.
-- [x] Automatic eligibility notice reconciliation from academic gate, independent of student actions, using old outbox keys (new implementation, CI pending).
-- [ ] AI/supervisor scope audit: restrict human supervisor academic context and card preview to assigned admission/program, pair student assistant thesis with displayed admission, isolate text defense to selected thesis, reject ambiguous scheduled defense. Integration regression added (CI pending). Alternate Gemini session now requires owned scheduled thesis ID, uses server-only thesis context and disables generic course-book tools; browser sends selected thesis ID. Voice regression added (CI pending). Still audit remaining channel/file/legacy paths; unscoped historical data retained but omitted from assigned-supervisor context.
-- [x] Final submission deadline enforced server-side; student remaining days, request/history, and separate admin decision queue with mandatory reason and per-enrollment extension. Preserves original admission deadline (including legacy null) and program/semester renewals. Extensions add 1–365 approved days per request from the later of effective deadline or decision date. Integration regression added; exact-head CI and staging acceptance pending.
-- [x] Server-side search/filter/pagination for all admin research records, including Arabic normalization, stable ordering, real total counts, and bounded pages; isolated PostgreSQL regression added (CI pending).
-- [x] Student 12-stage journey timeline with explicit reasons, blocked/pending/revision states, and historical uncertainty; derived from scoped API facts without granting permissions. Regression added; CI and staging pending.
+- [x] Automatic eligibility notice reconciliation from academic gate, independent of student actions, using old outbox keys; isolated regression included in verified head.
+- [x] AI/supervisor scope: human supervisor academic context and card preview restricted to assigned admission/program; student assistant thesis paired with displayed admission; text defense isolated to selected thesis; ambiguous scheduled defense selection rejected. Integration regression passed at verified head.
+- [x] Alternate Gemini session requires owned scheduled thesis ID, uses server-only thesis context and disables generic course-book tools; browser sends selected thesis ID. Voice regression passed at verified head.
+- [ ] Finish residual channel/file/legacy scope audit; preserve unscoped historical data without exposing it to unrelated registrations.
+- [x] Final submission deadline enforced server-side; student remaining days, request/history, and separate admin decision queue with mandatory reason and per-enrollment extension. Preserves original admission deadline (including legacy null) and program/semester renewals. Extensions add 1–365 approved days per request from the later of effective deadline or decision date. Integration regression passed at verified head; staging acceptance pending.
+- [x] Server-side search/filter/pagination for all admin research records, including Arabic normalization, stable ordering, real total counts, and bounded pages; isolated PostgreSQL regression passed at verified head.
+- [x] Student 12-stage journey timeline with explicit reasons, blocked/pending/revision states, and historical uncertainty; derived from scoped API facts without granting permissions. Regression passed at verified head; staging pending.
 
 ## 2 — Titles and plans
 - [x] Optional academy title bank and student proposal; AI-generated admin bank; approval and rejection, lock approved title at final submission; formal pre-upload title changes.
-- [x] Bind new title requests, reads, plan approval and corrected-title decisions to admission ID. Additive migration backfills only a single matching historical admission that predates the request; unresolved rows remain intact and require explicit audited administrative linking. Admin quality UI identifies and links unresolved requests. Regression added; exact-head CI and migration rehearsal pending.
+- [x] Bind new title requests, reads, plan approval and corrected-title decisions to admission ID. Additive migration backfills only a single matching historical admission that predates the request; unresolved rows remain intact and require explicit audited administrative linking. Admin quality UI identifies and links unresolved requests. Regression and migration drift checks passed at verified head; historical-data rehearsal pending.
 - [x] Optional admission-specific staff title suggestions, with separate offers, student choice, audit and deduplicated notification. Admin can explicitly grant/revoke title-review authority for the assigned supervisor; reassignment invalidates the grant. Shared review transition, staff/student/admin UI, and isolated PostgreSQL regression added; PostgreSQL/CI passed at fe56e71 (14 research tests, 0 failures); staging pending. Mandatory assignment is a separate remaining item.
 - [x] Optional student AI title assistance, scoped to the owned eligible admission and its curriculum plus voluntarily entered interests. Existing configured AI routing, bounded validated proposals, rate limit and manual fallback; no auto-approval, no persistent request until explicit student submission. Parser and isolated PostgreSQL authorization/provider-failure regressions passed at 2d1da86 (16 tests); real-provider/staging acceptance pending.
-- [x] Optional-by-default title policy. Admin-only initial mandatory title decision for a unique active eligible research-required admission; explicit policy reference, admin attestation and reason required, no overwriting approved/pending titles or existing theses. Audited release preserves original approval and permits normal choice again; student/AI/delegated review cannot bypass an active decision. Additive migration, UI and regression; policy document itself must be verified by the authorized administrator; isolated PostgreSQL passed at 61a94b9 (17 tests); nullable semester-count TypeScript mismatch corrected in next patch; final CI/staging pending.
-- [x] Formal post-upload title change bound to thesis ID, current file generation and previous title; explicit reason and version-aware authorized approval before any defense/evaluation history. Preserve old title, abstract, protected original file, digest, coverage and summary checkpoints in archive; reset active plan/file/analysis atomically and revoke stale upload/worker generation. Student and staff UI added, with protected version download and stale-decision warning. Pending changes block scheduling via the admission lock. Isolated PostgreSQL regression covers rejection, old approval preservation, stale worker, archived file access, reapproval and upload generation; passed at bd75919 (18 research tests, zero failures). TypeScript nullable thesis guard corrected at 5ee6c97; rerun pending. Staff-initiated post-upload suggestions now bind to exact current file generation; student choice is required and stale offers cannot be adopted. Added isolated PostgreSQL regression; passed at 9d59fcf (19 research tests, 0 failures); plan revision history implemented below. File generation may skip a number when a title change invalidates an upload; no file is lost. Staging pending.
-- [x] Immutable numbered plan submissions, version-specific administrative decisions, documented authors/dates/reasons, transactional audit and outbox; historical plan text is captured without inventing approval or authorship. Scoped paginated plan history shown to student, assigned supervisor and administration; confidential notes excluded for students. Regression added; CI and staging pending.
+- [x] Optional-by-default title policy. Admin-only initial mandatory title decision for a unique active eligible research-required admission; explicit policy reference, admin attestation and reason required, no overwriting approved/pending titles or existing theses. Audited release preserves original approval and permits normal choice again; student/AI/delegated review cannot bypass an active decision. Additive migration, UI and regression; policy document itself must be verified by the authorized administrator; isolated PostgreSQL passed at 61a94b9 (17 tests); nullable semester-count mismatch corrected; all six workflows passed at verified head; staging pending.
+- [x] Formal post-upload title change bound to thesis ID, current file generation and previous title; explicit reason and version-aware authorized approval before any defense/evaluation history. Preserve old title, abstract, protected original file, digest, coverage and summary checkpoints in archive; reset active plan/file/analysis atomically and revoke stale upload/worker generation. Student and staff UI added, with protected version download and stale-decision warning. Pending changes block scheduling via the admission lock. Isolated PostgreSQL regression covers rejection, old approval preservation, stale worker, archived file access, reapproval and upload generation; passed at bd75919 (18 research tests, zero failures). TypeScript nullable thesis guard corrected at 5ee6c97; all six workflows passed at verified head. Staff-initiated post-upload suggestions now bind to exact current file generation; student choice is required and stale offers cannot be adopted. Added isolated PostgreSQL regression; passed at 9d59fcf (19 research tests, 0 failures); plan revision history implemented below. File generation may skip a number when a title change invalidates an upload; no file is lost. Staging pending.
+- [x] Immutable numbered plan submissions, version-specific administrative decisions, documented authors/dates/reasons, transactional audit and outbox; historical plan text captured without inventing approval or authorship. Scoped paginated plan history shown to student, assigned supervisor and administration; confidential notes excluded for students. PostgreSQL regression passed at `6237443` (20/20 research tests, six workflows green); staging pending.
 - [ ] Separate draft file submission/review, independent from final file and final analysis; explicit delegated plan review remains in human supervision package.
 - [x] Student pre/post-upload title change UI and visible prior-title archive; separate extension UI implemented in foundation package. Actual browser workflow pending.
 
@@ -55,10 +76,10 @@ Baseline 5cb69fe: six CI workflows passed; seven PostgreSQL research tests passe
 
 ## Notifications
 - [x] Title proposal and decision; thesis readiness/revision; result; existing graduation event flow.
-- [x] Automatic eligibility, final submission supervisor/admin, report completion/partial admin via transactional outbox (new changes; pending CI).
+- [x] Automatic eligibility, final submission supervisor/admin, report completion/partial admin via transactional outbox (implementation and CI verified; delivery audit remains open).
 - [ ] Audit delivery and idempotency of every remaining transition; committee invitation/reminder and graduation recipients; no replacement of existing WhatsApp templates.
 
-## Release gate — all required
+## Release gate — all required (not counted as implementation)
 - [ ] All six workflows green on exact final SHA.
 - [ ] Below-50 eligible student, two programs/different supervisors, unauthorized title change, long scanned research with tables, browser closed, replace during analysis.
 - [ ] Real AI and video failures; no-AI human defense; postponement without duplicate fees; missing quorum/connection loss; re-defense.
