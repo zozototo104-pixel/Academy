@@ -152,6 +152,19 @@ export async function GET(req: NextRequest) {
       gate.open = false
       gate.reasons = ['يوجد بحث تاريخي غير مربوط ببرنامج محدد؛ راجع الإدارة لتحديد تسجيله الصحيح', ...gate.reasons]
     }
+    const titleScopeClear = Boolean(admission?.programId && choices.filter(c => c.admission.programId === admission.programId).length === 1)
+    const [topics, titleRequests] = admission?.programId && titleScopeClear ? await Promise.all([
+      db.thesisTopic.findMany({
+        where: { programId: admission.programId, status: 'APPROVED' },
+        select: { id: true, title: true, description: true, methodology: true, source: true },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      }),
+      db.thesisTopicRequest.findMany({
+        where: { userId: user.id, programId: admission.programId },
+        select: { id: true, proposedTitle: true, rationale: true, status: true, adminNote: true, createdAt: true, reviewedAt: true },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20,
+      }),
+    ]) : [[], []]
     const thesisPlan = admission?.programId
       ? mapThesisPlan(await db.programStudyGuide.findFirst({
           where: { programId: admission.programId, semester: 3, status: 'PUBLISHED' },
@@ -168,6 +181,9 @@ export async function GET(req: NextRequest) {
       thesis: safeThesis,
       thesisPlan,
       thesisGate: gate,
+      topics,
+      titleRequests,
+      titleScopeClear,
       admissions: choices.map(({ admission: a, enrollment }) => ({ id: a.id, reference: a.reference, programId: a.programId, programTitle: a.programRef?.titleAr || a.program, enrollmentStatus: enrollment.status })),
       admission: admission
         ? {
@@ -195,7 +211,7 @@ export async function POST(req: NextRequest) {
     const user = await getCurrentUser()
     if (!user) return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
     if (user.role !== 'STUDENT') return NextResponse.json({ error: 'تسليم البحث متاح للطالب صاحب التسجيل فقط' }, { status: 403 })
-    const { title, abstract, fileNote, stage, admissionId } = await req.json()
+    const { title, abstract, fileNote, stage, admissionId, topicRequestId } = await req.json()
     const requestedStage = String(stage || 'FINAL').toUpperCase()
     if (!['PLAN', 'FINAL'].includes(requestedStage)) {
       return NextResponse.json({ error: 'مرحلة تسليم غير صحيحة' }, { status: 400 })
@@ -258,6 +274,24 @@ export async function POST(req: NextRequest) {
         abstract: abstract.trim().slice(0, 4000),
         fileNote: typeof fileNote === 'string' ? fileNote.trim().slice(0, 600) || null : null,
         reviewNote: null, status: nextStatus,
+      }
+      if (requestedStage === 'PLAN') {
+        // Previously submitted plans keep their existing title. A first plan
+        // or a changed title must use the latest formally approved request.
+        const needsTitleApproval = !existing || existing.title !== values.title
+        if (needsTitleApproval || topicRequestId) {
+          if (choices.filter(c => c.admission.programId === admission.programId).length !== 1) {
+            return { error: 'يوجد أكثر من طلب التحاق لنفس البرنامج؛ راجع الإدارة لربط العنوان الصحيح', status: 409 } as const
+          }
+          const approved = await tx.thesisTopicRequest.findFirst({
+            where: { userId: user.id, programId: admission.programId! },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            select: { id: true, status: true, proposedTitle: true },
+          })
+          if (!approved || approved.status !== 'APPROVED' || approved.id !== topicRequestId || approved.proposedTitle !== values.title) {
+            return { error: 'اعتمد عنوان البحث أولاً ثم أرسل الخطة بالعنوان المعتمد', status: 409 } as const
+          }
+        }
       }
       if (requestedStage === 'FINAL') {
         if (existing!.title !== values.title) return { error: 'عنوان البحث المعتمد لا يتغير عند التسليم النهائي؛ اطلب تعديل الخطة من الإدارة', status: 409 } as const
