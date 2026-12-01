@@ -1,0 +1,65 @@
+# Graduation research workflow — implementation ledger
+
+Scope: feat/graduation-research-workflow, PR #235. Original plan: audit of main at 75fecad, supplied in full by the owner on 2026-12-01. No merge, production migration or deployment without approval. Preserve existing academic rules and historical awards. No AI examiner is required for a defense or full human committee marks; absence-notification changes are outside this branch.
+
+Baseline 5cb69fe: six CI workflows passed; seven PostgreSQL research tests passed. A check mark below means the feature is present in code, not that live acceptance testing is complete. A pending item is not silently discarded.
+
+## 1 — Academic foundation
+- [x] Canonical research gate; below-50 pre-research average allowed if other requirements are met; missing rules snapshot fails closed.
+- [x] Submission tied to admission and study program; assigned supervisor access, protected archived files; no ambiguous latest-thesis defense selection.
+- [x] Automatic eligibility notice reconciliation from academic gate, independent of student actions, using old outbox keys (new implementation, CI pending).
+- [ ] Verify all AI/supervisor context and legacy/multi-program paths; preserve historical records.
+- [ ] Final submission deadline enforced server-side, student countdown, extension request, reasoned authorized decision; review deadline origin and existing program extension rules before enforcement.
+- [ ] Server-side search/filter/pagination for all admin research records (current limit 60).
+- [ ] Explicit end-to-end student stage timeline with reasons/next action.
+
+## 2 — Titles and plans
+- [x] Optional academy title bank and student proposal; AI-generated admin bank; approval and rejection, lock approved title at final submission; formal pre-upload title changes.
+- [ ] Bind each title request directly to admission; safe legacy backfill only where unambiguous.
+- [ ] Supervisor proposals/approval according to explicit delegated authority; student-targeted title suggestion.
+- [ ] Optional AI title assistance tailored to program and interests.
+- [ ] Mandatory title assignment only with explicit authorized reason and academic policy approval.
+- [ ] Formal post-upload title change with old title/plan/file/report archive and reapproval; never rewrite history.
+- [ ] Plan/abstract decisions, authors, dates, reasons and reviewed revision; separate draft submission/review.
+- [ ] Student title-change and extension UX.
+
+## 3 — Files and scientific analysis
+- [x] PDF/DOCX upload, final-file requirement, versioned archives, cron continuation, lease/version protection.
+- [x] Page coverage, confirmed blank versus unreadable, retry individual missing pages, partial status/report and visible page numbers; no silent truncation of long source lines or synthesis inputs.
+- [ ] Real-provider OCR/PDF/DOCX/Arabic/table tests and recovery after closing browser; validate synthesis against source evidence.
+- [ ] Structured scientific preparation report: executive summary, problem, methodology suitability, tools, literature, data/results alignment, contribution, strengths, weaknesses, evidence/page references, title-content consistency, citation/reference quality, readiness recommendation; no unsupported plagiarism verdict.
+- [ ] Persistent per-version committee-only question bank; distinguish student-visible feedback from confidential committee material.
+- [ ] Complete progress display for supervisor/admin and durable analysis/retry history; validate whether a distinct job table is needed rather than duplicating durable state.
+
+## 4 — Human supervision
+- [x] Scoped file and prior versions, basic digest, version-specific readiness/revision decisions.
+- [ ] Full workspace: plan and title review, drafts, detailed report, phase/version-linked correspondence and internal notes.
+- [ ] Explicit reviewer assignment for AI-only supervision; permissions and audit.
+- [ ] Scientific written score/recommendation by authorized supervisor/committee; meeting/committee proposals; confidential question bank.
+
+## 5 — Defense lifecycle
+- [x] Academy/Zoom/Meet/other/onsite modes; readiness gating; manual attendance/minutes/scores without AI for external/onsite.
+- [ ] Independent session identity for every attempt; committee member identity, chair, quorum, attendance and authorized start/end/time window.
+- [ ] Human-only Academy room; AI opt-in, failures must not halt human defense or affect grades.
+- [ ] Cancel/postpone/reschedule with fee idempotency and audit; no duplicate agent entitlement.
+- [ ] Disconnection, rejoin and provider switch without deleting history or restarting evaluation; external/onsite minutes/recording upload.
+- [ ] Preserve prior messages, attendance, minutes, recordings, decisions and evaluations per session; secure expiring invitations scoped to session.
+- [ ] Absence handling for defense lifecycle; absence notification fix explicitly out of branch.
+
+## 6 — Results and graduation
+- [x] Separate written and defense committee marks; AI advisory only; graduation request and existing certificate gate; version-specific result.
+- [ ] Per-member rubric evaluation and authorized aggregation/approval; verify completed session, valid attendance and pass decision consistency with program rules.
+- [ ] Distinguish pass, conditional pass after revisions, revision required, re-defense, not passed; formal reopening and re-defense without losing history.
+- [ ] Verify historical marks/certificates and fees on a migration rehearsal.
+
+## Notifications
+- [x] Title proposal and decision; thesis readiness/revision; result; existing graduation event flow.
+- [x] Automatic eligibility, final submission supervisor/admin, report completion/partial admin via transactional outbox (new changes; pending CI).
+- [ ] Audit delivery and idempotency of every remaining transition; committee invitation/reminder and graduation recipients; no replacement of existing WhatsApp templates.
+
+## Release gate — all required
+- [ ] All six workflows green on exact final SHA.
+- [ ] Below-50 eligible student, two programs/different supervisors, unauthorized title change, long scanned research with tables, browser closed, replace during analysis.
+- [ ] Real AI and video failures; no-AI human defense; postponement without duplicate fees; missing quorum/connection loss; re-defense.
+- [ ] Staging student/supervisor/admin journeys, authorization review, historical data rehearsal, final grades and certificate without altering previous graduates.
+- [ ] Owner approval for merge/release. Keep draft and production untouched until then.

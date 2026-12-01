@@ -59,6 +59,7 @@ const { PATCH: decide } = await import('@/app/api/admin/thesis/route')
 const { POST: upload } = await import('@/app/api/thesis/upload-chunk/route')
 const { thesisScores } = await import('@/lib/final-grade')
 const { canAccessStorageKeyWithClient } = await import('@/lib/file-access-policy')
+const { reconcileThesisEligibilityForEnrollment } = await import('@/lib/thesis-eligibility-notices')
 
 function request(body: object) {
   return new NextRequest('https://academy.test/api/test', { method: 'POST', body: JSON.stringify(body) })
@@ -81,6 +82,7 @@ afterAll(async () => {
   if (url) {
     await db.notificationOutbox.deleteMany({ where: { idempotencyKey: { contains: prefix } } })
     await db.thesisSubmission.deleteMany({ where: { userId: student.id } })
+    await db.enrollment.deleteMany({ where: { id: prefix + '-eligibility' } })
     await db.admissionApplication.deleteMany({ where: { id: prefix } })
     await db.program.deleteMany({ where: { id: prefix } })
     await db.user.deleteMany({ where: { id: { in: [student.id, supervisor.id, outsider.id] } } })
@@ -97,6 +99,7 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   expect(report.extractionStatus).toBe('READY')
   expect(report.digest).toMatchObject({ problem: 'إشكالية النسخة' })
   expect(await db.notificationOutbox.count({ where: { recipientUserId: supervisor.id, kind: 'THESIS' } })).toBe(1)
+  expect(await db.notificationOutbox.count({ where: { idempotencyKey: 'thesis-report:' + id + ':1:admins', recipientRole: 'ADMINS' } })).toBe(1)
   const decision = { id, fileVersion: 1, action: 'READY' }
   actor = admin
   const schedule = { id, fileVersion: 1, action: 'SCHEDULE', defenseDate: new Date().toISOString(), committee: '["عضو اللجنة"]', defenseMode: 'ZOOM' }
@@ -266,4 +269,40 @@ pgTest('a long source line reaches analysis in full and long synthesis inputs ar
     expect(groups.every(group => group.input.length <= 24000)).toBe(true)
     expect(groups.map(group => group.input).join('\n\n')).toBe(summaries.map(chunk => '#' + chunk.index + '\n' + chunk.summary).join('\n\n'))
   } finally { nativeOverride = null; ocrOverride = null }
+})
+
+pgTest('automatic eligibility checks the scoped academic gate and queues each recipient only once', async () => {
+  const enrollmentId = prefix + '-eligibility'
+  await db.enrollment.create({ data: { id: enrollmentId, userId: student.id, programId: prefix, status: 'ACTIVE' } })
+  // Use a separate admission/program so this test cannot change the approved
+  // defense from the earlier integration test.
+  await db.admissionApplication.update({ where: { id: prefix }, data: { status: 'SUPERVISOR_ASSIGNED' } })
+  const prior = await db.thesisSubmission.findMany({ where: { admissionId: prefix, status: 'RESULT_APPROVED' }, select: { id: true } })
+  // The eligibility worker must not announce an already completed defense.
+  const open = async () => ({ required: true, open: true, reasons: [], cumulative: 40 })
+  expect(await reconcileThesisEligibilityForEnrollment(db, enrollmentId, open)).toBe(false)
+  // Temporarily detach only these isolated test fixtures to exercise the
+  // pre-research transition; no real student data is involved.
+  await db.thesisSubmission.updateMany({ where: { id: { in: prior.map(row => row.id) } }, data: { admissionId: null } })
+  try {
+    const key = 'thesis-eligible:' + enrollmentId
+    const events = () => db.notificationOutbox.findMany({ where: { idempotencyKey: { startsWith: key } } })
+    // The real gate rejects the missing frozen academic snapshot.
+    expect(await reconcileThesisEligibilityForEnrollment(db, enrollmentId)).toBe(false)
+    expect(await events()).toHaveLength(0)
+    const denied = async () => ({ required: true, open: false, reasons: ['missing approval'], cumulative: null })
+    expect(await reconcileThesisEligibilityForEnrollment(db, enrollmentId, denied)).toBe(false)
+    expect(await events()).toHaveLength(0)
+    expect(await reconcileThesisEligibilityForEnrollment(db, enrollmentId, open)).toBe(true)
+    expect(await reconcileThesisEligibilityForEnrollment(db, enrollmentId, open)).toBe(true)
+    const rows = await events()
+    expect(rows).toHaveLength(3)
+    expect(rows.map(row => row.recipientUserId).filter(Boolean).sort()).toEqual([student.id, supervisor.id].sort())
+    expect(rows.some(row => row.recipientRole === 'ADMINS')).toBe(true)
+    await db.enrollment.update({ where: { id: enrollmentId }, data: { status: 'COMPLETED' } })
+    expect(await reconcileThesisEligibilityForEnrollment(db, enrollmentId, open)).toBe(false)
+    expect(await events()).toHaveLength(3)
+  } finally {
+    await db.thesisSubmission.updateMany({ where: { id: { in: prior.map(row => row.id) } }, data: { admissionId: prefix } })
+  }
 })

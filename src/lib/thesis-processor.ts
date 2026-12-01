@@ -309,6 +309,9 @@ async function finishReport(thesis: ThesisSubmission, token: string, coverage: C
       select: { title: true, fileVersion: true, userId: true, admission: { select: { userId: true, supervisorId: true } } },
     })
     const admission = saved.admission
+    await enqueueOutbox(tx, { key: (partial ? 'thesis-report-partial:' : 'thesis-report:') + thesis.id + ':' + saved.fileVersion + ':admins',
+      kind: 'THESIS', recipientRole: 'ADMINS', title: partial ? 'تقرير بحث جزئي يحتاج استكمالاً' : 'تقرير بحث جاهز للمراجعة',
+      body: 'بحث «' + saved.title + '» — نسخة ' + saved.fileVersion + (partial ? ': ' + partial : ': اكتمل التحليل.'), link: '/admin' })
     if (admission?.supervisorId && admission.userId === saved.userId) {
       await enqueueOutbox(tx, { key: (partial ? 'thesis-report-partial:' : 'thesis-report:') + thesis.id + ':' + saved.fileVersion + ':' + admission.supervisorId,
         kind: 'THESIS', recipientUserId: admission.supervisorId, title: partial ? 'تقرير بحث جزئي يحتاج استكمالاً' : 'تقرير بحث جاهز للمراجعة',

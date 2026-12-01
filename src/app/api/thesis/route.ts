@@ -3,6 +3,7 @@ import { thesisHistoryLinks, thesisHistorySelect } from '@/lib/thesis-file-histo
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { notify, audit } from '@/lib/notify'
+import { enqueueOutbox } from '@/lib/outbox'
 import { thesisGate } from '@/lib/progression'
 import type { Prisma } from '@prisma/client'
 import { getServiceFlow } from '@/lib/service-flows'
@@ -229,31 +230,13 @@ export async function POST(req: NextRequest) {
     const gate = await submissionGate(user.id, choice)
     if (!gate.open) return NextResponse.json({ error: gate.reasons[0] || 'شروط التأهل غير مكتملة', code: 'THESIS_GATE_CLOSED', reasons: gate.reasons }, { status: 403 })
 
-    if (gate.required) {
-      const { enqueueOutbox, dispatchOutboxBatch } = await import('@/lib/outbox')
-      const notice = {
-        kind: 'THESIS_ELIGIBLE', title: 'تأهل لبدء مسار الرسالة',
-        body: 'اكتملت الفصول واعتمدت نتائجها وقُدمت الامتحانات المطلوبة — يمكنك الآن بدء مسار رسالة التخرج.',
-        link: '/dashboard',
-      }
-      await enqueueOutbox(db as any, { key: 'thesis-eligible:' + enrollment.id + ':student', recipientUserId: user.id, ...notice }).catch(() => {})
-      await enqueueOutbox(db as any, {
-        ...notice, key: 'thesis-eligible:' + enrollment.id + ':admins', recipientRole: 'ADMINS',
-        title: 'طالب تأهل لمسار الرسالة', body: 'طالب أكمل فصوله بنتائج معتمدة وتأهل لبدء مسار الرسالة.', link: '/admin',
-      }).catch(() => {})
-      if (admission.supervisorId) await enqueueOutbox(db as any, {
-        key: 'thesis-eligible:' + enrollment.id + ':supervisor', recipientUserId: admission.supervisorId, ...notice,
-      }).catch(() => {})
-      await dispatchOutboxBatch(db as any).catch(() => {})
-    }
-
     const nextStatus = requestedStage === 'PLAN' ? 'PLAN_SUBMITTED' : 'SUBMITTED'
     const submission = await db.$transaction(async tx => {
       // Serialize the first submission and later revisions for this admission.
       // No uniqueness migration or destructive backfill of historical theses.
       const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "AdmissionApplication" WHERE "id" = ${admission.id} AND "userId" = ${user.id} FOR UPDATE`
       if (locked.length !== 1) return { error: 'تعذر التحقق من التسجيل', status: 409 } as const
-      const current = await tx.admissionApplication.findUnique({ where: { id: admission.id }, select: { userId: true, programId: true, status: true } })
+      const current = await tx.admissionApplication.findUnique({ where: { id: admission.id }, select: { userId: true, programId: true, status: true, supervisorId: true } })
       const active = await tx.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId: admission.programId! } }, select: { id: true, status: true } })
       if (!current || current.userId !== user.id || current.programId !== admission.programId ||
           !SUBMISSION_ADMISSION_STATUSES.includes(current.status) || !active || active.id !== enrollment.id || active.status !== 'ACTIVE') {
@@ -318,6 +301,12 @@ export async function POST(req: NextRequest) {
       if (!thesis) throw new Error('THESIS_SCOPE_CONFLICT')
       if (current.status === 'SUPERVISOR_ASSIGNED') {
         await tx.admissionApplication.update({ where: { id: admission.id }, data: { status: 'THESIS' } })
+      }
+      if (requestedStage === 'FINAL') {
+        const key = 'thesis-final-submitted:' + thesis.id + ':' + thesis.fileVersion
+        const event = { kind: 'THESIS', title: 'تسليم بحث تخرج نهائي للمراجعة', body: 'سُلّمت النسخة ' + thesis.fileVersion + ' من بحث «' + thesis.title + '».' }
+        if (current.supervisorId) await enqueueOutbox(tx, { ...event, key: key + ':supervisor', recipientUserId: current.supervisorId, link: '/supervisor' })
+        await enqueueOutbox(tx, { ...event, key: key + ':admins', recipientRole: 'ADMINS', link: '/admin' })
       }
       return { thesis } as const
     })
