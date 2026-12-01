@@ -6,7 +6,7 @@
 // The admin drags the QR code and the serial number anywhere on the
 // live preview and resizes with the gold handle; the layout (free x/y
 // percentages) is what the upload routes stamp onto the file.
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -16,6 +16,129 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 // Keep this UI's layout conversion pure so it cannot pull Node modules into
 // Next.js client bundles. The upload routes normalize the layout again.
 import type { LegacyStampLayout, StampTextField } from '@/lib/legacy-certificate-files'
+import { BellRing, Loader2 } from 'lucide-react'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { toast } from '@/hooks/use-toast'
+import type { NoticeView } from '@/lib/certificate-identity'
+
+type CertificateNoticeSource = 'regular' | 'comprehensive' | 'legacy'
+type CertificateNoticeData = {
+  certificateId: string; holderName: string; serial: string; revision: string;
+  emailAddress: string | null; whatsappNumber: string | null;
+  email: NoticeView; whatsapp: NoticeView;
+}
+const NOTICE_LABELS: Record<NoticeView['status'], string> = {
+  READY: 'جاهز للإرسال', BLOCKED: 'غير متاح حاليًا', SENDING: 'قيد الإرسال',
+  SENT: 'تم قبول الإرسال لدى المزوّد', RETRYABLE: 'لم يُرسل — يمكن إعادة المحاولة',
+  UNKNOWN: 'الإرسال غير مؤكد — يحتاج مراجعة',
+}
+const certificateNoticeSendable = (view: NoticeView) => view.status === 'READY' || view.status === 'RETRYABLE'
+
+function CertificateNoticeDeliveryStatus({ label, address, state }: { label: string; address: string | null; state: NoticeView }) {
+  return <div className="rounded-lg border border-slate-200 p-3 text-xs space-y-1">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <strong>{label}</strong>
+      <span className={state.status === 'SENT' ? 'font-bold text-emerald-700' : state.status === 'UNKNOWN' || state.status === 'BLOCKED' ? 'font-bold text-amber-800' : 'font-bold text-slate-600'}>{NOTICE_LABELS[state.status]}</span>
+    </div>
+    <div dir="ltr" className="break-all text-right text-slate-600">{address || '—'}</div>
+    {state.message && <p className="leading-5 text-slate-600">{state.message}</p>}
+    {state.at && <p className="text-slate-500">آخر تحديث: {new Date(state.at).toLocaleString('ar')}</p>}
+  </div>
+}
+
+// The same notification control is used by all three certificate upload views.
+export function CertificateStudentNotifyButton({ certificateId, source, examId, candidateId, disabled }: {
+  certificateId: string; source: CertificateNoticeSource; examId?: string; candidateId?: string; disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [consent, setConsent] = useState(false)
+  const [data, setData] = useState<CertificateNoticeData | null>(null)
+  const [error, setError] = useState('')
+  const inFlight = useRef(false)
+  const readInFlight = useRef(false)
+  const query = new URLSearchParams({ action: 'notify-student', certificateId, source, ...(examId ? { examId } : {}), ...(candidateId ? { candidateId } : {}) })
+  const endpoint = '/api/admin/certificates?' + query.toString()
+
+  async function request(method: 'GET' | 'POST', body?: object): Promise<CertificateNoticeData> {
+    const response = await fetch(endpoint, {
+      method, cache: 'no-store', credentials: 'same-origin',
+      ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+    })
+    const payload = await response.json().catch(() => null)
+    if (!response.ok || !payload?.email || !payload?.whatsapp || typeof payload.revision !== 'string') {
+      throw new Error(payload?.error || 'تعذر قراءة حالة الإشعار')
+    }
+    return payload as CertificateNoticeData
+  }
+
+  async function load() {
+    if (inFlight.current || readInFlight.current) return
+    readInFlight.current = true
+    setLoading(true); setError(''); setConsent(false); setData(null)
+    try { setData(await request('GET')) }
+    catch (e) { setError(e instanceof Error ? e.message : 'تعذر تحميل بيانات الإشعار') }
+    finally { readInFlight.current = false; setLoading(false) }
+  }
+
+  async function send() {
+    if (inFlight.current || readInFlight.current || !data) return
+    const emailReady = certificateNoticeSendable(data.email)
+    const whatsappReady = certificateNoticeSendable(data.whatsapp)
+    if ((!emailReady && !whatsappReady) || (whatsappReady && !consent)) return
+    inFlight.current = true; setSending(true); setError('')
+    try {
+      const result = await request('POST', { action: 'notify-student', certificateId, confirmed: true, revision: data.revision, whatsappConsent: consent })
+      setData(result); setConsent(false)
+      if (result.email.status === 'SENT' && result.whatsapp.status === 'SENT') {
+        toast({ title: 'تم قبول إشعار الطالب عبر البريد وواتساب' })
+      } else if (result.email.status === 'SENT' || result.whatsapp.status === 'SENT') {
+        toast({ title: 'أُرسل الإشعار عبر قناة واحدة', description: 'راجع نتيجة القناة الأخرى داخل النافذة.' })
+      } else {
+        toast({ title: 'لم يتأكد الإرسال', description: 'راجع حالة كل قناة قبل إعادة المحاولة.', variant: 'destructive' })
+      }
+    } catch (e) {
+      setData(null); setConsent(false)
+      setError((e instanceof Error ? e.message : 'تعذر الاتصال') + ' — اضغط تحديث الحالة قبل أي محاولة أخرى.')
+    } finally { inFlight.current = false; setSending(false) }
+  }
+
+  const emailReady = Boolean(data && certificateNoticeSendable(data.email))
+  const whatsappReady = Boolean(data && certificateNoticeSendable(data.whatsapp))
+  const label = emailReady && whatsappReady ? 'إرسال البريد وواتساب' : whatsappReady ? 'إرسال واتساب' : emailReady ? 'إرسال البريد الإلكتروني' : 'إرسال الإشعار'
+  return <>
+    <Button type="button" size="sm" variant="outline" disabled={disabled} className="gap-1 border-emerald-300 text-emerald-800" onClick={() => { setOpen(true); void load() }}>
+      <BellRing className="h-3.5 w-3.5" /> إشعار الطالب
+    </Button>
+    <Dialog open={open} onOpenChange={next => { if (!inFlight.current) setOpen(next) }}>
+      <DialogContent dir="rtl" className="max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>إشعار الطالب بتوثيق وتصديق الشهادة</DialogTitle>
+          <DialogDescription>يرسل النظام إشعارًا رسميًا يتضمن الرقم التسلسلي ورابط التحقق نفسه الموجود داخل QR. لا تُرسل القناة التي سبق قبول إرسالها مرة أخرى.</DialogDescription>
+        </DialogHeader>
+        {loading && <p className="flex items-center gap-2 text-sm text-slate-600"><Loader2 className="h-4 w-4 animate-spin" /> جارٍ تحميل بيانات الطالب…</p>}
+        {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">{error}</p>}
+        {data && <div className="space-y-3" aria-live="polite">
+          <div className="rounded-lg bg-slate-50 p-3 text-sm"><strong>{data.holderName}</strong><p dir="ltr" className="break-all text-right font-mono text-xs text-slate-600">{data.serial}</p></div>
+          <CertificateNoticeDeliveryStatus label="البريد الإلكتروني" address={data.emailAddress} state={data.email} />
+          <CertificateNoticeDeliveryStatus label="واتساب" address={data.whatsappNumber} state={data.whatsapp} />
+          {whatsappReady && <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-3 text-xs leading-5">
+            <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} disabled={sending} className="mt-1 h-4 w-4 shrink-0" />
+            <span>أؤكد أن رقم واتساب يخص الطالب وأنه وافق على تلقي إشعارات الأكاديمية عبر واتساب.</span>
+          </label>}
+          {(data.email.status === 'UNKNOWN' || data.whatsapp.status === 'UNKNOWN') && <p className="text-xs leading-5 text-amber-800">راجع سجل البريد أو Meta عند عدم تأكيد النتيجة. لا يعيد النظام إرسال هذه القناة تلقائيًا.</p>}
+        </div>}
+        <DialogFooter className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" onClick={() => void load()} disabled={loading || sending}>تحديث الحالة</Button>
+          <Button type="button" onClick={() => void send()} disabled={!data || loading || sending || (!emailReady && !whatsappReady) || (whatsappReady && !consent)}>
+            {sending && <Loader2 className="ml-1 h-4 w-4 animate-spin" />}{sending ? 'جارٍ الإرسال…' : label}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </>
+}
 
 export type CertificateStampField = 'holderName' | 'program' | 'grade' | 'issuedAt' | 'serial' | 'legacySerial' | 'qr'
 export type CertificateStampTextField = StampTextField
