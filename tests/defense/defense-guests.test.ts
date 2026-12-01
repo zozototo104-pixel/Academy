@@ -21,7 +21,7 @@ let signalSeq = 0
 function reset() {
   currentUser = null
   theses = [
-    { id: 't1', userId: 'student-1', title: 'بحث التخرج الأول', abstract: 'ملخص', defenseStatus: null, defenseDate: new Date(Date.now() + 86400000), committee: '["د. خارجي"]', agentMember: null, defenseMeetingUrl: null },
+    { id: 't1', userId: 'student-1', admissionId: 'a1', title: 'بحث التخرج الأول', abstract: 'ملخص', defenseStatus: null, defenseDate: new Date(Date.now() + 86400000), committee: '["د. خارجي"]', agentMember: null, defenseMeetingUrl: null },
   ]
   applications = [{ id: 'a1', supervisorId: 'sup-1', userId: 'student-1' }]
   participants = []
@@ -40,7 +40,7 @@ const dbMock: any = {
   admissionApplication: {
     findFirst: async ({ where }: any) =>
       applications.find(
-        (a) => (where.supervisorId === undefined || a.supervisorId === where.supervisorId) && (where.userId === undefined || a.userId === where.userId),
+        (a) => (where.id === undefined || a.id === where.id) && (where.supervisorId === undefined || a.supervisorId === where.supervisorId) && (where.userId === undefined || a.userId === where.userId),
       ) ?? null,
   },
   defenseParticipant: {
@@ -456,5 +456,23 @@ describe('صفحة تحقق الضيف وبيانات TURN', () => {
     const revoked = await seedInvite('ملغي', { revoked: true })
     const bad = await configRoute.GET(new NextRequest(`http://x/api/webrtc/config?thesisId=t1&inviteToken=${encodeURIComponent(revoked.token)}`))
     expect(bad.status).toBe(403)
+  })
+})
+
+describe('defense supervision is scoped to the exact admission', () => {
+  test('supervisor of a second program cannot enter this defense or obtain TURN credentials', async () => {
+    applications.push({ id: 'a2', supervisorId: 'sup-2', userId: 'student-1' })
+    currentUser = OTHER_SUP
+    expect((await getRoom('thesisId=t1')).status).toBe(403)
+    expect((await postRoom({ thesisId: 't1', peerId: 'cross-program', action: 'join' })).status).toBe(403)
+    const denied = await configRoute.GET(new NextRequest('http://x/api/webrtc/config?thesisId=t1'))
+    expect((await denied.json()).hasTurn).toBe(false)
+  })
+  test('an unlinked historical defense needs administrative reconciliation before supervisor access', async () => {
+    theses[0].admissionId = null
+    currentUser = ASSIGNED_SUP
+    expect((await getRoom('thesisId=t1')).status).toBe(403)
+    currentUser = ADMIN
+    expect((await getRoom('thesisId=t1')).status).toBe(200)
   })
 })
