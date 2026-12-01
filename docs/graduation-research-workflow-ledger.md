@@ -74,6 +74,8 @@ Release acceptance: 5 gates still open. The final-SHA green gate remains uncheck
 - [ ] Preserve prior messages, attendance, minutes, recordings, decisions and evaluations per session; secure expiring invitations scoped to session.
 - [ ] Absence handling for defense lifecycle; absence notification fix explicitly out of branch.
 
+  - Human lifecycle follow-up (new-head CI pending): manual chair/admin attendance attestations at start and end, mandatory student/chair/quorum, start window −15 min to +3 h, version/revision checks and atomic audit; immutable start/end events with minutes. New managed results require the exact completed session and use recorded minutes rather than replacement free text. Legacy records remain intact. Admin and chair UI provide manual start/end. Managed Academy room now exposes human-only camera/microphone/screen controls and committee-controlled status; legacy AI mutations, legacy history reads and legacy recording overwrites are blocked for managed sessions. Regression checks student cannot start/end through the old route. Remaining: room/invite/signal identity and authorization, automatic connection evidence, attempt-bound recording and safe optional AI, per-member grading and cancellation/rejoin. No compound checkbox changed.
+
 ## 6 — Results and graduation
 - [x] Separate written and defense committee marks; AI advisory only; graduation request and existing certificate gate; version-specific result.
 - [ ] Per-member rubric evaluation and authorized aggregation/approval; verify completed session, valid attendance and pass decision consistency with program rules.

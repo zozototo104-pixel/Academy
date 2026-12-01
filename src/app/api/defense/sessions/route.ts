@@ -15,16 +15,18 @@ const thesisSelect = { id: true, admissionId: true, fileVersion: true, planVersi
 const memberSelect = { userId: true, nameSnapshot: true } as const
 const sessionSelect = { id: true, thesisId: true, admissionId: true, fileVersion: true, planVersion: true, attempt: true, title: true,
   state: true, scheduledAt: true, mode: true, reportGeneration: true, committeeRevision: true, chairUserId: true, quorum: true,
-  configuredAt: true, members: { select: memberSelect, orderBy: { userId: 'asc' as const } }, thesis: { select: thesisSelect } } as const
+  configuredAt: true, startedAt: true, endedAt: true, lifecycleRevision: true, members: { select: memberSelect, orderBy: { userId: 'asc' as const } }, thesis: { select: thesisSelect } } as const
 type Session = Prisma.DefenseSessionGetPayload<{ select: typeof sessionSelect }>
 function current(session: Session) {
   return currentDefenseSession(session, session.thesis) && session.thesis.admission?.userId === session.thesis.userId
 }
-function publicSession(session: Session) {
+function publicSession(session: Session, actor: { id: string; role: string }) {
   return { id: session.id, thesisId: session.thesisId, title: session.title, attempt: session.attempt, fileVersion: session.fileVersion,
     planVersion: session.planVersion, state: session.state, scheduledAt: session.scheduledAt, mode: session.mode,
     committeeRevision: session.committeeRevision, chairUserId: session.chairUserId, quorum: session.quorum, members: session.members,
-    configuredAt: session.configuredAt, current: current(session), canConfigure: current(session) && !session.thesis.defenseStatus && !session.thesis.defenseCompletedAt }
+    configuredAt: session.configuredAt, startedAt: session.startedAt, endedAt: session.endedAt, lifecycleRevision: session.lifecycleRevision,
+    current: current(session), canOperate: current(session) && !!session.configuredAt && (actor.role === 'ADMIN' || actor.id === session.chairUserId),
+    canConfigure: actor.role === 'ADMIN' && current(session) && session.state === 'SCHEDULED' && !session.thesis.defenseStatus && !session.thesis.defenseCompletedAt }
 }
 function fail(error: unknown) {
   if (error instanceof ResearchError) return NextResponse.json({ error: error.message }, { status: error.status, headers })
@@ -53,7 +55,7 @@ export async function GET(req: NextRequest) {
         const candidates = current(session) ? await tx.user.findMany({ where: { role: { in: ['SUPERVISOR','ADMIN'] }, status: 'ACTIVE',
           id: { not: session.thesis.userId }, ...(search ? { OR: [{ name: { contains: search, mode: 'insensitive' } }, { email: { contains: search, mode: 'insensitive' } }] } : {}) },
           orderBy: [{ name: 'asc' }, { id: 'asc' }], select: { id: true, name: true, email: true }, take: 50 }) : []
-        return { session: publicSession(session), candidates }
+        return { session: publicSession(session, actor), candidates }
       }
       if (sessionId) {
         const session = await tx.defenseSession.findUnique({ where: { id: sessionId }, select: sessionSelect })
@@ -68,15 +70,15 @@ export async function GET(req: NextRequest) {
         const actualPage = Math.min(page, Math.max(1, Math.ceil(count / 10)))
         const questions = await tx.thesisPreparationQuestion.findMany({ where, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
           skip: (actualPage - 1) * 10, take: 10, select: { id: true, question: true, focus: true, expectedDiscussion: true, evidence: true } })
-        return { session: publicSession(session), questions, count, page: actualPage, pageSize: 10 }
+        return { session: publicSession(session, actor), questions, count, page: actualPage, pageSize: 10 }
       }
       // A supervisor has a separate committee queue; this is not a general student assignment.
       if (actor.role !== 'SUPERVISOR') throw new ResearchError('حدد البحث أو الجلسة', 400)
-      const rows = await tx.defenseSession.findMany({ where: { state: 'SCHEDULED', configuredAt: { not: null }, members: { some: { userId: actor.id } }, thesis: { status: 'SCHEDULED' } },
+      const rows = await tx.defenseSession.findMany({ where: { state: { in: ['SCHEDULED','IN_PROGRESS'] }, configuredAt: { not: null }, members: { some: { userId: actor.id } }, thesis: { status: 'SCHEDULED' } },
         select: sessionSelect, orderBy: [{ scheduledAt: 'asc' }, { id: 'asc' }] })
       const valid = rows.filter(current)
       const actualPage = Math.min(page, Math.max(1, Math.ceil(valid.length / 20)))
-      return { sessions: valid.slice((actualPage - 1) * 20, actualPage * 20).map(publicSession), count: valid.length, page: actualPage, pageSize: 20 }
+      return { sessions: valid.slice((actualPage - 1) * 20, actualPage * 20).map(session => publicSession(session, actor)), count: valid.length, page: actualPage, pageSize: 20 }
     }, { isolationLevel: 'RepeatableRead' })
     return reply(result)
   } catch (error) { return fail(error) }

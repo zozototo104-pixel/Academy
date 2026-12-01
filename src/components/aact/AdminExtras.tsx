@@ -78,6 +78,7 @@ interface Thesis {
   defenseMode?: DefenseMode
   defenseLocation?: string | null
   defenseAttendance?: string | null
+  defenseSessions?: { id: string; state: string; fileVersion: number }[]
   writtenScore?: number | null
   defenseMeetingUrl?: string | null
   defenseStatus?: string | null
@@ -307,7 +308,7 @@ export function AdminThesisTab() {
     try {
       await api('/api/admin/thesis', {
         method: 'PATCH',
-        body: JSON.stringify({ id: resulting.id, action: 'RESULT', fileVersion: resulting.fileVersion, resultScore: Number(score), writtenScore: Number(writtenScore), defenseAttendance: attendance, defenseMinutes: minutes, passed: passed === 'true', reviewNote }),
+        body: JSON.stringify({ id: resulting.id, action: 'RESULT', fileVersion: resulting.fileVersion, sessionId: resulting.defenseSessions?.[0]?.id, resultScore: Number(score), writtenScore: Number(writtenScore), defenseAttendance: attendance, defenseMinutes: minutes, passed: passed === 'true', reviewNote }),
       })
       toast({ title: 'تم اعتماد النتيجة', description: 'أُبلغ الطالب بالنتيجة وتحديث حالة طلبه' })
       setResulting(null)
@@ -524,7 +525,7 @@ export function AdminThesisTab() {
                         — اللجنة: {committee.length ? committee.join('، ') : 'لم تُحفظ أسماء اللجنة'}
                         {t.agentMember ? ` + عضو الوكيل (${t.agentMember})` : ''}
                       </p>
-                      <DefenseSessionCommittee key={'committee-' + t.id} thesisId={t.id} />
+                      <DefenseSessionCommittee key={'committee-' + t.id} thesisId={t.id} onChanged={load} />
                       </>
                     )}
                     {/* نتيجة جلسة المناقشة المرئية وخبير الذكاء الاصطناعي */}
@@ -633,7 +634,7 @@ export function AdminThesisTab() {
                           className="w-full justify-center bg-[#c9a227] font-bold text-[#0f2b46] hover:bg-[#e0b83a]">
                           <Video className="ml-1 h-3.5 w-3.5" /> دخول قاعة المناقشة
                         </Button>}
-                        <Button size="sm" disabled={busy} onClick={() => { setResulting(t); setScore(''); setWrittenScore(''); setAttendance(''); setMinutes(t.defenseMinutes || ''); setPassed('true') }}
+                        <Button size="sm" disabled={busy || (!!t.defenseSessions?.length && t.defenseSessions[0].state !== 'COMPLETED')} onClick={() => { setResulting(t); setScore(''); setWrittenScore(''); setAttendance(t.defenseAttendance || ''); setMinutes(t.defenseMinutes || ''); setPassed('true') }}
                           className="w-full justify-center bg-emerald-600 font-bold text-white hover:bg-emerald-700">
                           <CheckCircle2 className="ml-1 h-3.5 w-3.5" /> تسجيل النتيجة
                         </Button>

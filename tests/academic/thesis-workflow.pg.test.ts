@@ -101,6 +101,7 @@ const { processThesisStep, groupThesisSummaries } = await import('@/lib/thesis-p
 const { POST: review } = await import('@/app/api/supervisor/thesis-decision/route')
 const { PATCH: decide, GET: listTheses } = await import('@/app/api/admin/thesis/route')
 const { GET: defenseSessions, POST: configureDefenseCommittee } = await import('@/app/api/defense/sessions/route')
+const { POST: defenseLifecycle } = await import('@/app/api/defense/lifecycle/route')
 const { POST: upload } = await import('@/app/api/thesis/upload-chunk/route')
 const { thesisScores } = await import('@/lib/final-grade')
 const { canAccessStorageKeyWithClient } = await import('@/lib/file-access-policy')
@@ -204,11 +205,37 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   expect((await decide(request({ ...result, fileVersion: 0 }))).status).toBe(409)
   expect((await decide(request({ id, action: 'REQUEST_FINAL_REVISION', fileVersion: 1, reviewNote: 'ملاحظة متأخرة' }))).status).toBe(409)
   expect((await decide(request({ ...result, writtenScore: null }))).status).toBe(400)
-  expect((await decide(request(result))).status).toBe(200)
+  expect((await decide(request({ ...result, sessionId: session.id }))).status).toBe(409)
+  const lifecycle = (fields: object = {}) => defenseLifecycle(request({ sessionId: session.id, action: 'START', committeeRevision: 2,
+    lifecycleRevision: 0, memberIds: [supervisor.id], studentPresent: true, reason: 'وثقت اللجنة الحضور الفعلي', ...fields }))
+  actor = student
+  expect((await lifecycle()).status).toBe(403)
+  const { POST: legacyDefenseAction } = await import('@/app/api/defense/route')
+  const legacyStart = await legacyDefenseAction(request({ thesisId: id, action: 'start' }))
+  expect(legacyStart.status).toBe(409)
+  expect((await legacyStart.json()).code).toBe('MANAGED_DEFENSE')
+  actor = outsider
+  expect((await lifecycle()).status).toBe(403)
+  actor = supervisor
+  expect((await lifecycle({ memberIds: [outsider.id] })).status).toBe(409)
+  expect((await lifecycle({ studentPresent: false })).status).toBe(400)
+  expect((await lifecycle({ committeeRevision: 1 })).status).toBe(409)
+  expect((await lifecycle()).status).toBe(200)
+  expect((await lifecycle()).status).toBe(409)
+  actor = student
+  expect((await legacyDefenseAction(request({ thesisId: id, action: 'end' }))).status).toBe(409)
+  actor = admin
+  expect((await decide(request({ ...result, sessionId: session.id }))).status).toBe(409)
+  actor = supervisor
+  expect((await lifecycle({ action: 'END', lifecycleRevision: 1, minutes: 'أتمت اللجنة البشرية المناقشة دون ذكاء اصطناعي.' })).status).toBe(200)
+  expect(await db.defenseAttendanceEvent.count({ where: { sessionId: session.id } })).toBe(2)
+  actor = admin
+  expect((await decide(request(result))).status).toBe(409)
+  expect((await decide(request({ ...result, sessionId: session.id }))).status).toBe(200)
   expect((await decide(request(result))).status).toBe(409)
   const final = await db.thesisSubmission.findUniqueOrThrow({ where: { id } })
   expect(final).toMatchObject({ defenseStatus: 'COMPLETED', status: 'RESULT_APPROVED', aiScore: null, defenseMode: 'ZOOM' })
-  expect((await db.defenseSession.findUniqueOrThrow({ where: { id: session.id } })).state).toBe('LEGACY_RESULT_RECORDED')
+  expect((await db.defenseSession.findUniqueOrThrow({ where: { id: session.id } })).state).toBe('COMPLETED')
   actor = supervisor
   expect((await questions()).status).toBe(404)
   actor = admin

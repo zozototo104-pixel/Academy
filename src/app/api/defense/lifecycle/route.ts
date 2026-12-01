@@ -1,0 +1,70 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { db } from '@/lib/db'
+import { requireUser } from '@/lib/auth'
+import { enforceApiRateLimit } from '@/lib/rate-limit'
+import { currentDefenseSession, defenseStartWindow } from '@/lib/defense-sessions'
+import { cleanResearchText as clean, lockedResearch, ResearchError } from '@/lib/thesis-supervision'
+
+export const dynamic = 'force-dynamic'
+const headers = { 'Cache-Control': 'private, no-store' }
+const reply = (body: unknown, status = 200) => NextResponse.json(body, { status, headers })
+export async function POST(req: NextRequest) {
+  try {
+    const actor = await requireUser()
+    if (!['ADMIN','SUPERVISOR'].includes(actor.role)) throw new ResearchError('الإجراء لرئيس اللجنة أو الإدارة فقط', 403)
+    const limited = enforceApiRateLimit(req, 'defense-human-lifecycle', 30, 60_000, actor.id)
+    if (limited) return limited
+    const body = await req.json().catch(() => null)
+    const sessionId = clean(body?.sessionId), phase = body?.action, reason = clean(body?.reason), minutes = clean(body?.minutes)
+    const memberIds: string[] = Array.isArray(body?.memberIds) ? body.memberIds.map(clean) : []
+    const revision = body?.lifecycleRevision, committeeRevision = body?.committeeRevision
+    if (!sessionId || sessionId.length > 120 || !['START','END'].includes(phase) ||
+        !Number.isSafeInteger(revision) || revision < 0 || !Number.isSafeInteger(committeeRevision) ||
+        memberIds.length < 1 || memberIds.length > 6 || memberIds.some(id => !id || id.length > 120) ||
+        new Set(memberIds).size !== memberIds.length || body?.studentPresent !== true ||
+        reason.length < 10 || reason.length > 2000 || (phase === 'END' && (minutes.length < 10 || minutes.length > 12000))) {
+      throw new ResearchError('حدد الحضور الفعلي للطالب والأعضاء وسبب التوثيق ومحضر الإنهاء', 400)
+    }
+    const result = await db.$transaction(async tx => {
+      const anchor = await tx.defenseSession.findUnique({ where: { id: sessionId }, select: { thesisId: true } })
+      if (!anchor) throw new ResearchError('الجلسة غير موجودة', 404)
+      const thesis = await lockedResearch(tx, anchor.thesisId)
+      const session = await tx.defenseSession.findUnique({ where: { id: sessionId }, include: {
+        members: { include: { user: { select: { id: true, role: true, status: true } } } },
+      } })
+      if (!session || (actor.role !== 'ADMIN' && session.chairUserId !== actor.id)) throw new ResearchError('الإجراء لرئيس اللجنة أو الإدارة فقط', 403)
+      if (!currentDefenseSession(session, thesis) || thesis.admission?.userId !== thesis.userId ||
+          session.committeeRevision !== committeeRevision || session.lifecycleRevision !== revision ||
+          !session.configuredAt || !session.chairUserId || session.quorum == null ||
+          (phase === 'START' ? session.state !== 'SCHEDULED' || !!thesis.defenseStatus || !!thesis.defenseCompletedAt
+            : session.state !== 'IN_PROGRESS' || !session.startedAt || thesis.defenseStatus !== 'IN_PROGRESS')) {
+        throw new ResearchError('تغيّرت الجلسة أو حالة اللجنة؛ حدّث الصفحة', 409)
+      }
+      if (phase === 'START' && !defenseStartWindow(session.scheduledAt)) throw new ResearchError('خارج نافذة بدء المناقشة', 409)
+      const activeMembers = new Set(session.members.filter(m => m.user.status === 'ACTIVE' && ['ADMIN','SUPERVISOR'].includes(m.user.role)).map(m => m.userId))
+      if (!memberIds.includes(session.chairUserId) || memberIds.length < session.quorum || memberIds.some(id => !activeMembers.has(id))) {
+        throw new ResearchError('حضور رئيس اللجنة والنصاب من الحسابات المعيّنة النشطة مطلوب', 409)
+      }
+      const now = new Date()
+      const event = await tx.defenseAttendanceEvent.create({ data: { sessionId, phase, committeeRevision,
+        memberUserIds: memberIds, studentPresent: true, recordedById: actor.id, reason, minutes: phase === 'END' ? minutes : null } })
+      const updated = await tx.defenseSession.update({ where: { id: sessionId, lifecycleRevision: revision }, data: {
+        state: phase === 'START' ? 'IN_PROGRESS' : 'COMPLETED', lifecycleRevision: { increment: 1 },
+        ...(phase === 'START' ? { startedAt: now } : { endedAt: now }),
+      }, select: { id: true, state: true, lifecycleRevision: true, startedAt: true, endedAt: true } })
+      const attendance = session.members.filter(m => memberIds.includes(m.userId)).map(m => m.nameSnapshot).join('، ')
+      await tx.thesisSubmission.update({ where: { id: thesis.id }, data: phase === 'START'
+        ? { defenseStatus: 'IN_PROGRESS' }
+        : { defenseStatus: 'COMPLETED', defenseCompletedAt: now, defenseMinutes: minutes, defenseAttendance: attendance + '، الطالب' } })
+      await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'HUMAN_DEFENSE_' + phase,
+        entity: 'DefenseSession', entityId: sessionId, details: JSON.stringify({ eventId: event.id, memberIds, committeeRevision, reason }) } })
+      return updated
+    })
+    return reply({ ok: true, ...result })
+  } catch (error) {
+    if (error instanceof ResearchError) return reply({ error: error.message }, error.status)
+    if (error instanceof Error && error.message === 'UNAUTHORIZED') return reply({ error: 'تسجيل الدخول مطلوب' }, 401)
+    console.error('defense lifecycle operation failed')
+    return reply({ error: 'تعذر تنفيذ إجراء المناقشة' }, 500)
+  }
+}

@@ -66,6 +66,7 @@ export async function GET(req?: NextRequest) {
         committee: true,
         agentMember: true,
         defenseMeetingUrl: true, defenseMode: true, defenseLocation: true, defenseAttendance: true,
+        defenseSessions: { orderBy: { attempt: 'desc' }, take: 1, select: { id: true, state: true, fileVersion: true } },
         writtenScore: true, fileVersion: true, supervisorReadyVersion: true, versions: thesisHistorySelect,
         defenseStatus: true,
         reviewNote: true,
@@ -136,7 +137,7 @@ function parseDefenseMeetingUrl(raw: unknown): { ok: true; value: string | null 
 export async function PATCH(req: NextRequest) {
   try {
     const admin = await requireAdmin()
-    const { id, action, defenseDate, committee, agentMember, resultScore, passed, reviewNote, defenseMeetingUrl, defenseMode = 'ACADEMY', defenseLocation, fileVersion, writtenScore, defenseAttendance, defenseMinutes, planVersion } = await req.json()
+    const { id, action, defenseDate, committee, agentMember, resultScore, passed, reviewNote, defenseMeetingUrl, defenseMode = 'ACADEMY', defenseLocation, fileVersion, writtenScore, defenseAttendance, defenseMinutes, planVersion, sessionId } = await req.json()
     const safeReviewNote = String(reviewNote || '').trim().slice(0, 2000)
     const thesis = await db.thesisSubmission.findUnique({
       where: { id },
@@ -327,21 +328,32 @@ export async function PATCH(req: NextRequest) {
       if (!validCommitteeScore(resultScore) || !validCommitteeScore(writtenScore) || typeof passed !== 'boolean') {
         return NextResponse.json({ error: 'درجتا البحث والمناقشة من 0 إلى 100 وقرار اللجنة مطلوبة' }, { status: 400 })
       }
-      const attendance = String(defenseAttendance || '').trim().slice(0, 1000)
-      const minutes = String(defenseMinutes || thesis.defenseMinutes || '').trim().slice(0, 12000)
-      if (!attendance || !minutes) return NextResponse.json({ error: 'أدخل أسماء الحاضرين ومحضر المناقشة' }, { status: 400 })
       const updated = await db.$transaction(async tx => {
+        const current = await lockedResearch(tx, id)
+        if (current.status !== 'SCHEDULED' || current.fileVersion !== fileVersion || current.admissionId !== thesis.admissionId) throw new ResearchError('تغيّرت نسخة البحث', 409)
+        const session = await tx.defenseSession.findFirst({ where: { thesisId: id }, orderBy: { attempt: 'desc' }, include: { attendanceEvents: true } })
+        let attendance = String(defenseAttendance || '').trim().slice(0, 1000)
+        let minutes = String(defenseMinutes || current.defenseMinutes || '').trim().slice(0, 12000)
+        if (session) {
+          if (session.id !== sessionId || session.state !== 'COMPLETED' || !session.startedAt || !session.endedAt ||
+              session.admissionId !== current.admissionId || session.fileVersion !== current.fileVersion || session.planVersion !== current.planVersion ||
+              session.scheduledAt.getTime() !== current.defenseDate?.getTime() || current.defenseStatus !== 'COMPLETED' ||
+              !session.attendanceEvents.some(event => event.phase === 'START' && event.committeeRevision === session.committeeRevision) ||
+              !session.attendanceEvents.some(event => event.phase === 'END' && event.committeeRevision === session.committeeRevision)) {
+            throw new ResearchError('أكمل الجلسة البشرية المحددة ووثّق النصاب قبل اعتماد النتيجة', 409)
+          }
+          attendance = current.defenseAttendance || ''
+          minutes = session.attendanceEvents.find(event => event.phase === 'END')?.minutes || ''
+        }
+        if (!attendance || !minutes) throw new ResearchError('أدخل أسماء الحاضرين ومحضر المناقشة', 400)
         const result = await tx.thesisSubmission.update({
           where: { id, status: 'SCHEDULED', fileVersion },
-          data: { status: 'RESULT_APPROVED', defenseStatus: 'COMPLETED', defenseCompletedAt: thesis.defenseCompletedAt || new Date(),
+          data: { status: 'RESULT_APPROVED', defenseStatus: 'COMPLETED', defenseCompletedAt: current.defenseCompletedAt || new Date(),
             writtenScore, resultScore, passed, defenseAttendance: attendance, defenseMinutes: minutes, reviewedAt: new Date() },
         })
         if (thesis.admissionId) await tx.admissionApplication.update({
           where: { id: thesis.admissionId, userId: thesis.userId }, data: { status: 'RESULT_APPROVED' },
         })
-        // Preserve the legacy result pathway until the structured evaluation
-        // package is integrated; never manufacture attendance or a completed session.
-        await tx.defenseSession.updateMany({ where: { thesisId: id, state: 'SCHEDULED', fileVersion }, data: { state: 'LEGACY_RESULT_RECORDED' } })
         await tx.thesisReviewNote.create({ data: { thesisId: id, stage: 'RESULT', action: 'RESULT_NOTE', authorId: admin.id,
           authorName: admin.name, note: `البحث المكتوب: ${writtenScore}/100، المناقشة: ${resultScore}/100. ${safeReviewNote}` } })
         return result

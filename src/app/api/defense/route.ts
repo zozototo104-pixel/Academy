@@ -36,10 +36,10 @@ function scoreLabel(score: number | null): string {
 // Never resolve a mutation against the newest thesis of a multi-program
 // student. Old single-thesis clients may continue without a selector.
 async function ownedDefenseThesis(userId: string, thesisId: string) {
-  if (thesisId) return db.thesisSubmission.findFirst({ where: { id: thesisId, userId } })
+  if (thesisId) return db.thesisSubmission.findFirst({ where: { id: thesisId, userId }, include: { defenseSessions: { orderBy: { attempt: 'desc' }, take: 1, select: { id: true, state: true } } } })
   const candidates = await db.thesisSubmission.findMany({ where: { userId }, select: { id: true }, take: 2 })
   if (candidates.length !== 1) return null
-  return db.thesisSubmission.findFirst({ where: { id: candidates[0].id, userId } })
+  return db.thesisSubmission.findFirst({ where: { id: candidates[0].id, userId }, include: { defenseSessions: { orderBy: { attempt: 'desc' }, take: 1, select: { id: true, state: true } } } })
 }
 
 // GET /api/defense — حالة قاعة المناقشة للطالب الحالي
@@ -52,7 +52,7 @@ export async function GET(req?: NextRequest) {
     if (thesis.status !== 'SCHEDULED' || !thesis.defenseDate) {
       return NextResponse.json({ error: 'لم تُجدول مناقشتك بعد — انتظر إشعار الجدولة' }, { status: 400 })
     }
-    const messages = await db.defenseMessage.findMany({
+    const messages = thesis.defenseSessions?.length ? [] : await db.defenseMessage.findMany({
       where: { thesisId: thesis.id },
       orderBy: { createdAt: 'asc' },
     })
@@ -101,6 +101,9 @@ export async function POST(req: NextRequest) {
     if (thesis.status !== 'SCHEDULED') {
       return NextResponse.json({ error: 'مناقشتك غير مجدولة' }, { status: 400 })
     }
+    // A managed attempt is controlled by the authenticated human lifecycle.
+    // Do not let the legacy AI endpoint start/end it, delete history or overwrite recordings.
+    if (thesis.defenseSessions?.length) return NextResponse.json({ error: 'هذه جلسة بشرية مستقلة؛ يتولى رئيس اللجنة أو الإدارة بدءها وإنهاءها. مسارات الذكاء والتسجيل القديمة غير متاحة لهذه المحاولة.', code: 'MANAGED_DEFENSE' }, { status: 409 })
     const legacyDefense = thesis.status === 'SCHEDULED' && thesis.extractionStatus == null && !thesis.fileStorageKey
     if (['start', 'answer', 'end'].includes(String(action)) && !legacyDefense && thesis.extractionStatus !== 'READY') {
       return NextResponse.json({ error: 'يجب رفع البحث ومعالجته قبل المناقشة' }, { status: 409 })

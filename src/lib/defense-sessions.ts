@@ -24,9 +24,14 @@ export async function createScheduledDefenseSession(tx: Prisma.TransactionClient
 export function currentDefenseSession(session: {
   thesisId: string; admissionId: string | null; fileVersion: number; planVersion: number; state: string; scheduledAt: Date; reportGeneration: string | null
 }, thesis: SessionResearch) {
-  return Boolean(session.state === 'SCHEDULED' && thesis.status === 'SCHEDULED' && session.admissionId &&
+  return Boolean(['SCHEDULED','IN_PROGRESS'].includes(session.state) && thesis.status === 'SCHEDULED' && session.admissionId &&
     session.thesisId === thesis.id && session.admissionId === thesis.admissionId &&
     session.fileVersion === thesis.fileVersion && session.planVersion === thesis.planVersion &&
     session.scheduledAt.getTime() === thesis.defenseDate?.getTime() &&
     session.reportGeneration === defenseReportGeneration(thesis))
+}
+
+export function defenseStartWindow(scheduledAt: Date, now = new Date()) {
+  const elapsed = now.getTime() - scheduledAt.getTime()
+  return elapsed >= -15 * 60_000 && elapsed <= 3 * 60 * 60_000
 }

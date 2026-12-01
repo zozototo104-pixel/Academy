@@ -148,6 +148,8 @@ export function DefenseRoom({
   const [lastScore, setLastScore] = useState<number | null>(null)
   const defenseUnderReview = thesis.defenseStatus === 'NEEDS_REVIEW' || thesis.needsReview === true
   const [finished, setFinished] = useState(thesis.defenseStatus === 'COMPLETED')
+  const [managedRoom, setManagedRoom] = useState<boolean | null>(null)
+  const [managedState, setManagedState] = useState<string | null>(null)
   const [aiScore, setAiScore] = useState<number | null>(thesis.aiScore ?? null)
   const [aiRec, setAiRec] = useState<string | null>(thesis.aiRecommendation ?? null)
   const [minutes, setMinutes] = useState<string | null>(thesis.defenseMinutes ?? null)
@@ -683,9 +685,12 @@ ${recent || 'بدأت الجلسة للتو.'}
           method: 'POST',
           body: JSON.stringify(roomBody({ thesisId: thesisIdRef.current, peerId: myPeerId.current, action: 'heartbeat' })),
         })
-        const d = await api<{ participants: Participant[]; signals: any[]; messages: DefenseMsg[]; defenseStatus?: string }>(
+        const d = await api<{ participants: Participant[]; signals: any[]; messages: DefenseMsg[]; defenseStatus?: string; managedSession?: boolean; managedState?: string | null }>(
           `/api/defense/room?thesisId=${thesisIdRef.current}&peerId=${myPeerId.current}${guestInviteToken ? `&guestSecret=${encodeURIComponent(guestSecretRef.current || '')}` : ''}`
         )
+        setManagedRoom(d.managedSession === true)
+        setManagedState(d.managedState ?? null)
+        if (d.managedSession && d.managedState === 'COMPLETED') setFinished(true)
         setParticipants(d.participants || [])
         const incomingMessages = d.messages || []
         setMessages((prev) => {
@@ -1341,8 +1346,8 @@ ${recent || 'بدأت الجلسة للتو.'}
           </span>
         </div>
 
-        {/* خبير الذكاء الاصطناعي — عضو فعلي في القاعة */}
-        <div className={`relative aspect-video overflow-hidden rounded-xl bg-gradient-to-bl from-[#12365c] to-[#0a1f36] ${(speaking || liveAdvisorOn) ? 'ring-2 ring-emerald-400' : 'ring-1 ring-white/20'}`}>
+        {/* Old AI tile is only available in the legacy room. */}
+        {managedRoom === false && <div className={`relative aspect-video overflow-hidden rounded-xl bg-gradient-to-bl from-[#12365c] to-[#0a1f36] ${(speaking || liveAdvisorOn) ? 'ring-2 ring-emerald-400' : 'ring-1 ring-white/20'}`}>
           <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 px-2 text-center">
             <div className={`rounded-full bg-[#c9a227] p-3 text-[#0f2b46] ${(speaking || liveAdvisorState === 'AI_SPEAKING') ? 'animate-pulse' : ''}`}>
               <Bot className="h-6 w-6" />
@@ -1355,7 +1360,7 @@ ${recent || 'بدأت الجلسة للتو.'}
               </div>
             )}
           </div>
-        </div>
+        </div>}
 
         {/* المشاركون المتصلون فعلياً عبر WebRTC */}
         {others.map((p) => {
@@ -1507,7 +1512,19 @@ ${recent || 'بدأت الجلسة للتو.'}
             المناقشة قيد مراجعة اللجنة
           </div>
         )}
-        {isStudent && messages.length === 0 ? (
+        {managedRoom === null ? <p className="text-center text-xs text-white">جارٍ التحقق من نوع الجلسة…</p> : managedRoom ? (
+          <div className="space-y-2 text-white">
+            <p className="text-xs font-bold">مناقشة بشرية — {managedState === 'IN_PROGRESS' ? 'بدأت بقرار اللجنة' : managedState === 'COMPLETED' ? 'انتهت بقرار اللجنة' : 'بانتظار قرار رئيس اللجنة'}</p>
+            <p className="text-xs text-white/70">لا يلزم المناقش الذكي للبدء أو الإنهاء. توثيق الحضور والمحضر من لوحة اللجنة. التسجيل والذكاء المرتبطان بهوية المحاولة قيد التطوير.</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" onClick={toggleCam}>{camOn ? 'إيقاف الكاميرا' : 'تشغيل الكاميرا'}</Button>
+              <Button size="sm" variant="outline" onClick={toggleMicMute}>{micOn ? 'كتم الميكروفون' : 'فتح الميكروفون'}</Button>
+              <Button size="sm" variant="outline" onClick={toggleScreenShare}>{sharing ? 'إنهاء مشاركة الشاشة' : 'مشاركة الشاشة'}</Button>
+              <Button size="sm" variant="outline" onClick={() => void leaveRoom()}>خروج من القاعة</Button>
+              {onFinished && <Button size="sm" onClick={() => { void leaveRoom(true); onFinished() }}>تحديث حالة البحث</Button>}
+            </div>
+          </div>
+        ) : isStudent && messages.length === 0 ? (
           <Button onClick={start} disabled={busy || defenseUnderReview} className="w-full bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]">
             {busy ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <Video className="ml-2 h-4 w-4" />}
             استدعاء المناقش الذكي وبدء التسجيل
@@ -1585,7 +1602,7 @@ ${recent || 'بدأت الجلسة للتو.'}
             )}
           </div>
         )}
-        {!isStudent && !finished && messages.length > 0 && (
+        {managedRoom === false && !isStudent && !finished && messages.length > 0 && (
           <div className="space-y-2">
             <Button size="sm" onClick={() => { const lastAi = [...messages].reverse().find((m) => m.role === 'AI_EXPERT'); if (lastAi) speak(lastAi.content, { force: true }) }}
               className="w-full bg-white/10 font-bold text-white hover:bg-white/20">

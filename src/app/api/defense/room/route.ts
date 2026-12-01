@@ -98,7 +98,7 @@ async function createDirectedOrFanoutSignal(params: {
 }
 
 async function loadThesis(thesisId: string) {
-  return db.thesisSubmission.findUnique({ where: { id: thesisId } })
+  return db.thesisSubmission.findUnique({ where: { id: thesisId }, include: { defenseSessions: { orderBy: { attempt: 'desc' }, take: 1, select: { id: true, state: true } } } })
 }
 
 // ممثل ضيف من دعوة: يتحقق من صلاحية الدعوة وتطابق الأطروحة
@@ -177,7 +177,8 @@ export async function GET(req: NextRequest) {
     // Fetch the latest messages, not the oldest ones. Keep a deterministic
     // tie-breaker for messages written within the same timestamp and return
     // chronological order to the room polling client.
-    const messages = (await db.defenseMessage.findMany({
+    const managedSession = thesis.defenseSessions?.[0] ?? null
+    const messages = managedSession ? [] : (await db.defenseMessage.findMany({
       where: { thesisId },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 60,
@@ -194,6 +195,8 @@ export async function GET(req: NextRequest) {
       signals: signals.map((s) => ({ id: s.id, from: s.fromPeer, to: s.toPeer, type: s.type, payload: JSON.parse(s.payload || '{}') })),
       messages,
       defenseStatus: thesis.defenseStatus,
+      managedSession: Boolean(managedSession),
+      managedState: managedSession?.state ?? null,
     })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
