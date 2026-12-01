@@ -66,9 +66,13 @@ export async function canAccessStorageKeyWithClient(client: FileAccessClient, ke
 
   const thesis = await client.thesisSubmission.findFirst({
     where: { OR: [{ fileStorageKey: key }, { recordingStorageKey: key }] },
-    select: { userId: true },
+    select: { userId: true, admission: { select: { userId: true, supervisorId: true } } },
   })
   if (thesis?.userId === user.id) return true
+  // An assigned human supervisor may review the research file and recording
+  // only for this exact admission, not every program of the same student.
+  if (user.role === 'SUPERVISOR' && thesis?.admission?.userId === thesis?.userId &&
+      thesis?.admission?.supervisorId === user.id) return true
 
   // وثائق الوكالة والاعتماد: بدون هذا الفرع كان إضافة البادئة الخاصة
   // وحدها تقفل الباب على صاحب الطلب نفسه (فحص 2026-11-18) — الملكية
