@@ -4,7 +4,7 @@ Scope: feat/graduation-research-workflow, PR #235. Original plan: audit of main 
 
 Baseline 5cb69fe: six CI workflows passed; seven PostgreSQL research tests passed.
 
-**Last verified code head: `62374435f3d211492728b10c721cd96d461a20b4` — all six workflows successful, 20/20 isolated PostgreSQL research tests passed.** [CI run and research regression logs](https://github.com/zozototo104-pixel/Academy/actions/runs/46661973620/job/142693691317).
+**Last verified code head: `6c2139f4a59d003c1ad1b1f5c79bc50982810b3c` — all six workflows successful, 21/21 isolated PostgreSQL research tests passed.** [CI run and research regression logs](https://github.com/zozototo104-pixel/Academy/actions/runs/46663949907/job/142700670731).
 
 A check mark denotes implementation, not production acceptance. Counts are checklist items, not estimates of effort or percentages of release readiness. Remaining implementation and release gates are counted separately. Update the affected checkbox and counts in the same commit as each implementation; record actual CI results at the next verified head. Do not leave completed subtasks hidden inside unchecked compound items.
 
@@ -14,12 +14,12 @@ A check mark denotes implementation, not production acceptance. Counts are check
 |---|---:|---:|
 | 1 — Academic foundation | 8 | 1 |
 | 2 — Titles and plans | 9 | 0 |
-| 3 — Files and scientific analysis | 2 | 4 |
+| 3 — Files and scientific analysis | 5 | 1 |
 | 4 — Human supervision | 1 | 3 |
 | 5 — Defense lifecycle | 1 | 6 |
 | 6 — Results and graduation | 1 | 3 |
 | Notifications | 2 | 1 |
-| **Implementation total** | **24** | **18** |
+| **Implementation total** | **27** | **15** |
 
 Release acceptance: 5 gates still open. The final-SHA green gate remains unchecked until development is complete. This is not a deployment approval.
 
@@ -42,16 +42,16 @@ Release acceptance: 5 gates still open. The final-SHA green gate remains uncheck
 - [x] Optional-by-default title policy. Admin-only initial mandatory title decision for a unique active eligible research-required admission; explicit policy reference, admin attestation and reason required, no overwriting approved/pending titles or existing theses. Audited release preserves original approval and permits normal choice again; student/AI/delegated review cannot bypass an active decision. Additive migration, UI and regression; policy document itself must be verified by the authorized administrator; isolated PostgreSQL passed at 61a94b9 (17 tests); nullable semester-count mismatch corrected; all six workflows passed at verified head; staging pending.
 - [x] Formal post-upload title change bound to thesis ID, current file generation and previous title; explicit reason and version-aware authorized approval before any defense/evaluation history. Preserve old title, abstract, protected original file, digest, coverage and summary checkpoints in archive; reset active plan/file/analysis atomically and revoke stale upload/worker generation. Student and staff UI added, with protected version download and stale-decision warning. Pending changes block scheduling via the admission lock. Isolated PostgreSQL regression covers rejection, old approval preservation, stale worker, archived file access, reapproval and upload generation; passed at bd75919 (18 research tests, zero failures). TypeScript nullable thesis guard corrected at 5ee6c97; all six workflows passed at verified head. Staff-initiated post-upload suggestions now bind to exact current file generation; student choice is required and stale offers cannot be adopted. Added isolated PostgreSQL regression; passed at 9d59fcf (19 research tests, 0 failures); plan revision history implemented below. File generation may skip a number when a title change invalidates an upload; no file is lost. Staging pending.
 - [x] Immutable numbered plan submissions, version-specific administrative decisions, documented authors/dates/reasons, transactional audit and outbox; historical plan text captured without inventing approval or authorship. Scoped paginated plan history shown to student, assigned supervisor and administration; confidential notes excluded for students. PostgreSQL regression passed at `6237443` (20/20 research tests, six workflows green); staging pending.
-- [x] Separate optional draft PDF/DOCX upload, 20MB chunked bound, immutable versioned files tied to title/plan generation, protected downloads and scoped human review, audited decisions and transactional notices. All three workspaces display draft history; stale uploads/reviews rejected; no mutation to official file, analysis, scores or defense readiness. Temporary expired chunks removed by existing cron. Regression added; new-head CI/staging pending. Delegated plan review remains in human supervision package.
+- [x] Separate optional draft PDF/DOCX upload, 20MB chunked bound, immutable versioned files tied to title/plan generation, protected downloads and scoped human review, audited decisions and transactional notices. All three workspaces display draft history; stale uploads/reviews rejected; no mutation to official file, analysis, scores or defense readiness. Temporary expired chunks removed by existing cron. PostgreSQL regression passed at `6c2139f` (21/21 research tests, six workflows green); staging pending. Delegated plan review remains in human supervision package.
 - [x] Student pre/post-upload title change UI and visible prior-title archive; separate extension UI implemented in foundation package. Actual browser workflow pending.
 
 ## 3 — Files and scientific analysis
 - [x] PDF/DOCX upload, final-file requirement, versioned archives, cron continuation, lease/version protection.
 - [x] Page coverage, confirmed blank versus unreadable, retry individual missing pages, partial status/report and visible page numbers; no silent truncation of long source lines or synthesis inputs.
 - [ ] Real-provider OCR/PDF/DOCX/Arabic/table tests and recovery after closing browser; validate synthesis against source evidence.
-- [ ] Structured scientific preparation report: executive summary, problem, methodology suitability, tools, literature, data/results alignment, contribution, strengths, weaknesses, evidence/page references, title-content consistency, citation/reference quality, readiness recommendation; no unsupported plagiarism verdict.
-- [ ] Persistent per-version committee-only question bank; distinguish student-visible feedback from confidential committee material.
-- [ ] Complete progress display for supervisor/admin and durable analysis/retry history; validate whether a distinct job table is needed rather than duplicating durable state.
+- [x] Structured scientific preparation report: existing problem/objectives/method/tools/findings/contribution digest plus full-source, bounded, durable group executive summaries, methodology/literature/data-results/title/citation assessments, strengths/weaknesses and advisory readiness. Exact normalized excerpts are matched to extracted chunks; pages are derived server-side, DOCX segments are not represented as physical pages, and unsupported citations are flagged. No plagiarism classifier, grading or automatic academic approval. Previous versions preserved. Regression added; CI and real-provider acceptance pending.
+- [x] Persistent confidential preparation question bank scoped to research/file version and analysis generation; independently generated optional AI suggestions with source checks, human questions and audited approval/retirement. Only administration and the assigned human supervisor have access; student-facing digest and AI context never receive question records. Direct authenticated committee access remains explicitly part of the independent-session/committee-identity item below (no authorization by name). Historical questions preserved. Regression added; CI/staging pending.
+- [x] Live-refresh progress display in supervisor/admin workspace: extraction coverage, blank/missing pages, chunk analysis, synthesis, scientific groups and optional question progress. Durable per-lease analysis attempts with version, initiator, phase, completion/failure/interruption; retry resumes valid checkpoints and is version-bound; cron reconciles expired leases. Retain existing version-scoped coverage and worker as canonical job state instead of a duplicate job scheduler. Regression added; CI/staging pending.
 
 ## 4 — Human supervision
 - [x] Scoped file and prior versions, basic digest, version-specific readiness/revision decisions.
@@ -61,7 +61,7 @@ Release acceptance: 5 gates still open. The final-SHA green gate remains uncheck
 
 ## 5 — Defense lifecycle
 - [x] Academy/Zoom/Meet/other/onsite modes; readiness gating; manual attendance/minutes/scores without AI for external/onsite.
-- [ ] Independent session identity for every attempt; committee member identity, chair, quorum, attendance and authorized start/end/time window.
+- [ ] Independent session identity for every attempt; committee member identity, chair, quorum, attendance and authorized start/end/time window; grant authenticated committee members only their session/version's approved preparation questions without exposing them to students.
 - [ ] Human-only Academy room; AI opt-in, failures must not halt human defense or affect grades.
 - [ ] Cancel/postpone/reschedule with fee idempotency and audit; no duplicate agent entitlement.
 - [ ] Disconnection, rejoin and provider switch without deleting history or restarting evaluation; external/onsite minutes/recording upload.

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, mock, test } from 'bun:test'
-import { PrismaClient } from '@prisma/client'
+import { Prisma, PrismaClient } from '@prisma/client'
 import { NextRequest } from 'next/server'
 import { PDFDocument } from 'pdf-lib'
 
@@ -27,10 +27,40 @@ mock.module('@/lib/auth', () => ({ ...authExports, getCurrentUser: async () => a
   if (actor !== admin) throw new Error('UNAUTHORIZED')
   return admin
 } }))
+let scientificUnavailable = false
+let privateQuestionUnavailable = false
+const reportInputs: string[] = []
+const privateInputs: string[] = []
+const synthesisInputs: string[] = []
+const privateMarker = 'PRIVATE_EXPECTED_DISCUSSION_' + prefix
+function fixtureScientificOutput(index: number, quote: string) {
+  const finding = { assessment: 'ملاحظة علمية تستند إلى النص المستخرج', evidence: [{ chunkIndex: index, quote, pageStart: 999 }] }
+  return {
+    executiveSummary: finding, methodologySuitability: { ...finding, evidence: [{ chunkIndex: index, quote: 'اقتباس مختلق غير موجود في المصدر' }] },
+    literatureEvaluation: finding, resultsAlignment: finding, titleConsistency: finding, citationQuality: finding,
+    strengths: [finding], weaknesses: [finding], readiness: { ...finding, level: 'READY_FOR_HUMAN_REVIEW' },
+  }
+}
 const text_aiExports = { ...await import('@/lib/text-ai') }
 mock.module('@/lib/text-ai', () => ({ ...text_aiExports, textAiComplete: (input: { history: { text: string }[] }) => {
   summaryInputs.push(input.history.map(item => item.text).join('\n')); return summarize()
-}, textAiCompleteJson: async () => {
+}, textAiCompleteJson: async (input: Parameters<typeof text_aiExports.textAiCompleteJson>[0]) => {
+  const text = input.history.map(item => item.text).join('\n')
+  const match = text.match(/# (\d+)\n([^\n]+)/)
+  const index = Number(match?.[1] ?? 0), quote = (match?.[2] || 'نص الاختبار').trim().slice(0, 60)
+  if (text.startsWith('SCIENTIFIC_SOURCE_GROUP')) {
+    reportInputs.push(text)
+    if (scientificUnavailable) throw new Error('private provider diagnostic')
+    return JSON.stringify(fixtureScientificOutput(index, quote))
+  }
+  if (text.startsWith('PRIVATE_QUESTION_GROUP')) {
+    privateInputs.push(text)
+    if (privateQuestionUnavailable) throw new Error('private provider diagnostic')
+    const question = { question: 'كيف تبرر اختيار المنهجية العلمية للبحث؟', focus: 'المنهجية',
+      expectedDiscussion: privateMarker, evidence: [{ chunkIndex: index, quote }] }
+    return JSON.stringify({ questions: [question, { ...question, question: 'سؤال يستند إلى اقتباس غير موجود', evidence: [{ chunkIndex: index, quote: 'اقتباس مختلق غير موجود في المصدر' }] }] })
+  }
+  synthesisInputs.push(text)
   return JSON.stringify({ problem: 'إشكالية النسخة', keyFindings: ['نتيجة'] })
 } }))
 let titleAssistReply: () => Promise<string> = async () => JSON.stringify({ topics: [] })
@@ -112,8 +142,7 @@ afterAll(async () => {
 pgTest('report, scoped review, external scheduling and committee marks work without an AI examiner', async () => {
   const thesis = await fixture('-manual')
   const id = thesis.id
-  await processThesisStep(id)
-  await processThesisStep(id)
+  await runToTerminal(id)
   const report = await db.thesisSubmission.findUniqueOrThrow({ where: { id } })
   expect(report.extractionStatus).toBe('READY')
   expect(report.digest).toMatchObject({ problem: 'إشكالية النسخة' })
@@ -192,6 +221,7 @@ pgTest('revision upload archives the old file and invalidates an in-flight analy
   expect(current).toMatchObject({ fileVersion: 2, extractionStatus: 'UPLOADED', extractionCoverage: null, digest: null, chunks: [] })
   expect(current.versions).toHaveLength(1)
   expect(current.versions[0]).toMatchObject({ version: 1, storageKey: thesis.fileStorageKey })
+  expect(await db.thesisAnalysisAttempt.findFirst({ where: { thesisId: thesis.id, fileVersion: 1 } })).toMatchObject({ state: 'INTERRUPTED', failureCode: 'LEASE_OR_VERSION_LOST' })
   expect(await canAccessStorageKeyWithClient(db, thesis.fileStorageKey!, supervisor)).toBe(true)
   expect(await canAccessStorageKeyWithClient(db, thesis.fileStorageKey!, outsider)).toBe(false)
 })
@@ -1131,4 +1161,152 @@ pgTest('draft uploads and reviews are independently scoped, versioned and leave 
     await db.program.deleteMany({ where: { id } })
     await db.user.deleteMany({ where: { id: learner.id } })
   }
+})
+
+
+const { GET: preparation, POST: questionAction } = await import('@/app/api/supervisor/thesis-preparation/route')
+const { verifyScientificGroup, verifyPreparationQuestions, planScientificSourceGroups, scientificSourceInput, assembleScientificReport } = await import('@/lib/thesis-scientific-report')
+
+test('scientific evidence uses actual source coordinates and rejects invented quotes or question references', () => {
+  const text = 'تستخدم الدراسة المقابلات شبه المنظمة وتحليل النتائج'
+  const quote = 'تستخدم الدراسة المقابلات'
+  const source = { index: 7, text, pageStart: 12, pageEnd: 12 }
+  const raw = fixtureScientificOutput(7, quote)
+  const group = verifyScientificGroup(raw, [source])
+  expect(group.executiveSummary.evidence).toEqual([{ chunkIndex: 7, quote, pageStart: 12, pageEnd: 12 }])
+  expect(group.methodologySuitability).toMatchObject({ evidence: [], unmatchedEvidenceCount: 1 })
+  const unsupported = verifyScientificGroup({ ...raw, readiness: { ...raw.readiness, evidence: [{ chunkIndex: 8, quote }] } }, [source])
+  expect(unsupported.readiness.level).toBe('INSUFFICIENT_EVIDENCE')
+  const docx = verifyScientificGroup(raw, [{ ...source, pageStart: null, pageEnd: null }])
+  expect(docx.executiveSummary.evidence[0].pageStart).toBeNull()
+  const report = assembleScientificReport({ fileVersion: 2, title: 'بحث', groups: [group],
+    sourceCoverage: { unit: 'PDF_PAGES', total: 3, read: 2, missingPages: [3], complete: false } })
+  expect(report.recommendation).toBe('INSUFFICIENT_EVIDENCE')
+  expect(JSON.stringify(report)).not.toContain(privateMarker)
+  const question = { question: 'كيف اخترت المقابلات في هذه الدراسة؟', focus: 'المنهجية', expectedDiscussion: privateMarker,
+    evidence: [{ chunkIndex: 7, quote }] }
+  const checked = verifyPreparationQuestions({ questions: [question, { ...question, evidence: [{ chunkIndex: 999, quote }] }] }, [source])
+  expect(checked.questions).toHaveLength(1)
+  expect(checked.discarded).toBe(1)
+  expect(checked.questions[0].evidence[0].pageStart).toBe(12)
+  const chunks = Array.from({ length: 19 }, (_, index) => ({ index, text: 'س'.repeat(3900) + 'نهاية-' + index, pageStart: index + 1, pageEnd: index + 1 }))
+  const groups = planScientificSourceGroups(chunks)
+  expect(groups.flatMap(item => item.indexes)).toEqual(chunks.map(item => item.index))
+  expect(groups.map(item => scientificSourceInput(chunks.filter(c => item.indexes.includes(c.index)))).join('\n\n')).toBe(
+    chunks.map(item => '# ' + item.index + '\n' + item.text).join('\n\n'))
+})
+
+pgTest('scientific report resumes durable checkpoints and keeps versioned committee preparation private', async () => {
+  const id = prefix + '-scientific'
+  const learner = { id: id + '-student', role: 'STUDENT', name: 'طالب التحليل العلمي' }
+  const title = 'دراسة أثر المنهجية على النتائج'
+  const source = 'تستخدم الدراسة المقابلات شبه المنظمة وتحليل النتائج'
+  await db.user.create({ data: { ...learner, email: learner.id + '@example.test', password: 'fixture' } })
+  await db.program.create({ data: { id, slug: id, titleAr: 'برنامج التحليل العلمي', category: 'MASTERS', description: 'اختبار' } })
+  await db.enrollment.create({ data: { id, userId: learner.id, programId: id, status: 'ACTIVE' } })
+  await db.admissionApplication.create({ data: { id, reference: id, userId: learner.id, supervisorId: supervisor.id, programId: id,
+    program: 'برنامج التحليل العلمي', fullName: learner.name, phone: '123', country: 'PS', education: 'MASTER', email: learner.id + '@example.test', status: 'THESIS' } })
+  await db.thesisSubmission.create({ data: { id, admissionId: id, userId: learner.id, title, abstract: 'خطة البحث',
+    status: 'SUBMITTED', fileStorageKey: 'thesis/' + id + '.pdf', fileName: 'research.pdf', fileVersion: 1,
+    extractionStatus: 'ANALYZING', extractionTotalPages: 1, extractionPagesDone: 1, pageCount: 1,
+    extractionCoverage: { fileVersion: 1, cursor: 1, blankPages: [], failures: [], synthesis: [] },
+    chunks: { create: { index: 0, text: source, pageStart: 1, pageEnd: 1 } },
+  } })
+  deadlineGateIds.add(id)
+  const view = (version?: number) => preparation(new NextRequest('https://academy.test/api/supervisor/thesis-preparation?thesisId=' + id + (version === undefined ? '' : '&fileVersion=' + version)))
+  const act = (fields: object) => questionAction(request({ thesisId: id, fileVersion: 1, ...fields }))
+  const question = { action: 'ADD', focus: 'النتائج', question: 'ما حدود الاستدلال من عينة الدراسة؟', expectedDiscussion: 'إجابة بشرية سرية ' + privateMarker }
+  const synthesisBefore = synthesisInputs.length
+  try {
+    await processThesisStep(id)
+    await processThesisStep(id)
+    expect(synthesisInputs.length).toBe(synthesisBefore + 1)
+    scientificUnavailable = true
+    await expect(processThesisStep(id)).rejects.toThrow()
+    scientificUnavailable = false
+    const failed = await loadThesis(id)
+    expect(failed.extractionStatus).toBe('FAILED')
+    expect(failed.extractionError).not.toContain('private provider diagnostic')
+    expect(await db.thesisAnalysisAttempt.count({ where: { thesisId: id, state: 'FAILED' } })).toBe(1)
+    expect(await processThesisStep(id, true, admin.id, 99)).toEqual({ locked: true })
+    const complete = await runToTerminal(id, true)
+    expect(complete.extractionStatus).toBe('READY')
+    expect(synthesisInputs.length).toBe(synthesisBefore + 1)
+    expect(complete.digest).toMatchObject({ scientificReport: { fileVersion: 1, title, sourceCoverage: { unit: 'PDF_PAGES', total: 1, read: 1, complete: true },
+      groups: [{ executiveSummary: { evidence: [{ chunkIndex: 0, pageStart: 1 }] }, methodologySuitability: { evidence: [], unmatchedEvidenceCount: 1 } }] } })
+    expect(JSON.stringify(complete.digest)).not.toContain(privateMarker)
+    expect(JSON.stringify(complete.extractionCoverage)).not.toContain(privateMarker)
+    expect(reportInputs.at(-1)).toContain(source)
+    expect(reportInputs.at(-1)).not.toContain(privateMarker)
+    expect(privateInputs.at(-1)).toContain(source)
+    expect(await db.thesisAnalysisAttempt.count({ where: { thesisId: id, trigger: 'RETRY', state: 'COMPLETED' } })).toBe(1)
+    expect(await db.thesisPreparationQuestion.count({ where: { thesisId: id, origin: 'AI' } })).toBe(1)
+    actor = learner
+    expect((await view()).status).toBe(403)
+    expect((await act(question)).status).toBe(403)
+    const studentView = await studentThesis(new NextRequest('https://academy.test/api/thesis?admissionId=' + id))
+    expect(studentView.status).toBe(200)
+    const payload = await studentView.text()
+    expect(payload).toContain('scientificReport')
+    expect(payload).not.toContain(privateMarker)
+    expect(payload).not.toContain('preparationQuestions')
+    actor = outsider
+    expect((await view()).status).toBe(404)
+    expect((await act(question)).status).toBe(404)
+    actor = supervisor
+    const scoped = await (await view()).json()
+    expect(scoped.progress).toMatchObject({ phase: 'READY', scientificGroupsDone: 1, questionGroupsDone: 1, discardedQuestions: 1, reportAvailable: true })
+    expect(scoped.questions[0]).toMatchObject({ origin: 'AI', status: 'DRAFT', current: true, expectedDiscussion: privateMarker })
+    expect(JSON.stringify(scoped.attempts)).not.toContain('token')
+    expect((await act({ ...question, fileVersion: 99 })).status).toBe(409)
+    const manual = await act(question)
+    expect(manual.status).toBe(200)
+    const manualId = (await manual.json()).id
+    expect((await act({ action: 'REVIEW', questionId: manualId, status: 'APPROVED' })).status).toBe(200)
+    expect((await act({ action: 'REVIEW', questionId: manualId, status: 'RETIRED', note: '' })).status).toBe(400)
+    expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: 'SUBMITTED', supervisorReadyVersion: null, writtenScore: null, resultScore: null })
+    await db.thesisFileVersion.create({ data: { thesisId: id, version: 1, storageKey: complete.fileStorageKey!, fileName: 'research.pdf',
+      extractionStatus: 'READY', digest: complete.digest as Prisma.InputJsonValue } })
+    await db.thesisSubmission.update({ where: { id }, data: { fileVersion: 2, fileStorageKey: 'thesis/' + id + '-new.pdf',
+      extractionStatus: 'UPLOADED', extractionCoverage: Prisma.DbNull, digest: Prisma.DbNull } })
+    expect((await (await view()).json()).questions).toEqual([])
+    const archive = await (await view(1)).json()
+    expect(archive.questions).toHaveLength(2)
+    expect(archive.questions.every((item: { current: boolean }) => !item.current)).toBe(true)
+    expect(archive.canEdit).toBe(false)
+    expect(archive.attemptCount).toBeGreaterThan(0)
+    expect((await act({ action: 'REVIEW', questionId: manualId, status: 'RETIRED', note: 'استبعاد بسبب تغير النسخة' })).status).toBe(409)
+  } finally {
+    actor = student
+    scientificUnavailable = false
+    deadlineGateIds.delete(id)
+    const questions = await db.thesisPreparationQuestion.findMany({ where: { thesisId: id }, select: { id: true } })
+    await db.auditLog.deleteMany({ where: { entityId: { in: questions.map(item => item.id) } } })
+    await db.notificationOutbox.deleteMany({ where: { idempotencyKey: { contains: id } } })
+    await db.thesisSubmission.deleteMany({ where: { id } })
+    await db.enrollment.deleteMany({ where: { id } })
+    await db.admissionApplication.deleteMany({ where: { id } })
+    await db.program.deleteMany({ where: { id } })
+    await db.user.deleteMany({ where: { id: learner.id } })
+  }
+})
+
+pgTest('failure of optional AI question generation does not prevent the completed report or human questions', async () => {
+  const thesis = await fixture('-questions-unavailable')
+  privateQuestionUnavailable = true
+  try {
+    const report = await runToTerminal(thesis.id)
+    expect(report.extractionStatus).toBe('READY')
+    expect(report.digest).toMatchObject({ scientificReport: { fileVersion: 1 } })
+    expect(report.extractionCoverage).toMatchObject({ questionGroups: [{ status: 'UNAVAILABLE', accepted: 0 }] })
+    expect(await db.thesisPreparationQuestion.count({ where: { thesisId: thesis.id } })).toBe(0)
+    actor = supervisor
+    const added = await questionAction(request({ thesisId: thesis.id, fileVersion: 1, action: 'ADD',
+      question: 'ما حدود تطبيق منهجية البحث على مجتمع الدراسة؟', focus: 'المنهجية' }))
+    expect(added.status).toBe(200)
+    const questionId = (await added.json()).id
+    expect(await db.thesisPreparationQuestion.findUniqueOrThrow({ where: { id: questionId } })).toMatchObject({ origin: 'HUMAN', status: 'DRAFT' })
+    expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesis.id } })).toMatchObject({ extractionStatus: 'READY', supervisorReadyVersion: null, resultScore: null })
+    await db.auditLog.deleteMany({ where: { entityId: questionId } })
+  } finally { actor = student; privateQuestionUnavailable = false }
 })
