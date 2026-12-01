@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import type { Prisma } from '@prisma/client'
 import { getCurrentUser } from '@/lib/auth'
 import { managedDefenseRoom } from '@/lib/managed-defense-room'
 import {
@@ -44,10 +45,10 @@ type Actor =
   | { kind: 'user'; user: { id: string; role: string; name: string | null } }
   | { kind: 'guest'; invite: any }
 
-async function requireOwnedParticipant(thesisId: string, peerId: string, actor: Actor) {
+async function requireOwnedParticipant(thesisId: string, peerId: string, actor: Actor, client: Prisma.TransactionClient = db) {
   assertValidPeerId(peerId)
-  const participant = await db.defenseParticipant.findFirst({
-    where: { thesisId, peerId },
+  const participant = await client.defenseParticipant.findFirst({
+    where: { thesisId, peerId, sessionId: null },
     select: { id: true, peerId: true, userId: true, guestInviteId: true, guestSecretHash: true },
   })
   if (!participant) throw new Error('FORBIDDEN_PEER')
@@ -69,43 +70,43 @@ async function createDirectedOrFanoutSignal(params: {
   toPeer?: string | null
   type: string
   payload: unknown
-}) {
+}, client: Prisma.TransactionClient = db) {
   const { thesisId, fromPeer, toPeer, type } = params
   if (!SIGNAL_TYPES.has(type)) throw new Error('BAD_SIGNAL_TYPE')
   const payload = serializeSignalPayload(params.payload)
 
   if (toPeer) {
-    const target = await db.defenseParticipant.findFirst({
-      where: { thesisId, peerId: toPeer },
+    const target = await client.defenseParticipant.findFirst({
+      where: { thesisId, sessionId: null, peerId: toPeer },
       select: { id: true },
     })
     if (!target) throw new Error('UNKNOWN_TARGET_PEER')
-    await db.defenseSignal.create({
+    await client.defenseSignal.create({
       data: { thesisId, fromPeer, toPeer, type, payload },
     })
     return 1
   }
 
   const cutoff = new Date(Date.now() - ONLINE_WINDOW_MS)
-  const recipients = await db.defenseParticipant.findMany({
-    where: { thesisId, peerId: { not: fromPeer }, lastSeenAt: { gte: cutoff } },
+  const recipients = await client.defenseParticipant.findMany({
+    where: { thesisId, sessionId: null, peerId: { not: fromPeer }, lastSeenAt: { gte: cutoff } },
     select: { peerId: true },
   })
   if (recipients.length === 0) return 0
-  await db.defenseSignal.createMany({
+  await client.defenseSignal.createMany({
     data: recipients.map((recipient) => ({ thesisId, fromPeer, toPeer: recipient.peerId, type, payload })),
   })
   return recipients.length
 }
 
-async function loadThesis(thesisId: string) {
-  return db.thesisSubmission.findUnique({ where: { id: thesisId }, include: { defenseSessions: { orderBy: { attempt: 'desc' }, take: 1, select: { id: true, state: true } } } })
+async function loadThesis(thesisId: string, client: Prisma.TransactionClient = db) {
+  return client.thesisSubmission.findUnique({ where: { id: thesisId }, include: { defenseSessions: { orderBy: { attempt: 'desc' }, take: 1, select: { id: true, state: true } } } })
 }
 
 // ممثل ضيف من دعوة: يتحقق من صلاحية الدعوة وتطابق الأطروحة
-async function guestActorForThesis(token: string, thesisId: string): Promise<Actor> {
-  const invite = await findInviteByToken(db as any, token)
-  if (defenseGuestInviteProblem(invite) || invite.thesisId !== thesisId) throw new Error('GUEST_INVALID')
+async function guestActorForThesis(token: string, thesisId: string, client: Prisma.TransactionClient = db): Promise<Actor> {
+  const invite = await findInviteByToken(client, token)
+  if (defenseGuestInviteProblem(invite) || invite.thesisId !== thesisId || invite.sessionId) throw new Error('GUEST_INVALID')
   return { kind: 'guest', invite }
 }
 
@@ -138,13 +139,13 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
       }
       const participant = await db.defenseParticipant.findFirst({
-        where: { thesisId, peerId },
+        where: { thesisId, peerId, sessionId: null },
         select: { id: true, guestInviteId: true, guestSecretHash: true },
       })
       if (!participant?.guestInviteId) throw new Error('FORBIDDEN_PEER')
       assertGuestSecret(participant, guestSecret)
       const invite = await db.defenseGuestInvite.findUnique({ where: { id: participant.guestInviteId } })
-      if (!invite || defenseGuestInviteProblem(invite) || invite.thesisId !== thesisId) throw new Error('GUEST_INVALID')
+      if (!invite || defenseGuestInviteProblem(invite) || invite.thesisId !== thesisId || invite.sessionId) throw new Error('GUEST_INVALID')
       actor = { kind: 'guest', invite }
       thesis = await loadThesis(thesisId)
       if (!thesis) return NextResponse.json({ error: 'لا تملك صلاحية الوصول لهذه القاعة' }, { status: 403 })
@@ -152,7 +153,7 @@ export async function GET(req: NextRequest) {
 
     const cutoff = new Date(Date.now() - ONLINE_WINDOW_MS)
     const participants = await db.defenseParticipant.findMany({
-      where: { thesisId, lastSeenAt: { gte: cutoff } },
+      where: { thesisId, sessionId: null, lastSeenAt: { gte: cutoff } },
       orderBy: { joinedAt: 'asc' },
     })
 
@@ -162,6 +163,7 @@ export async function GET(req: NextRequest) {
       const rows = await db.defenseSignal.findMany({
         where: {
           thesisId,
+          sessionId: null,
           consumed: false,
           fromPeer: { not: peerId },
           toPeer: peerId,
@@ -172,7 +174,7 @@ export async function GET(req: NextRequest) {
       signals = rows
       if (rows.length > 0) {
         await db.defenseSignal.updateMany({
-          where: { id: { in: rows.map((r) => r.id) }, toPeer: peerId },
+          where: { id: { in: rows.map((r) => r.id) }, toPeer: peerId, sessionId: null },
           data: { consumed: true },
         })
       }
@@ -226,62 +228,69 @@ export async function POST(req: NextRequest) {
     if (!thesisId || !action) return NextResponse.json({ error: 'بيانات ناقصة' }, { status: 400 })
     const managed = await loadThesis(thesisId)
     if (managed?.defenseSessions?.length) return managedDefenseRoom(thesisId, user, body)
-    if (body.sessionId) return NextResponse.json({ error: 'المحاولة غير متاحة' }, { status: 409 })
-    if (body.action === 'access') {
-      if (user && managed && await canEnterDefenseRoom(managed, user)) return NextResponse.json({ sessionId: null, managedSession: false })
-      if (body.inviteToken && managed) { await guestActorForThesis(String(body.inviteToken), thesisId); return NextResponse.json({ sessionId: null, managedSession: false }) }
-      return NextResponse.json({ error: 'لا تملك صلاحية الوصول لهذه القاعة' }, { status: 403 })
-    }
-
-    // انضمام ضيف برابط دعوة (بلا حساب): الهوية والاسم والدور من الدعوة نفسها
-    if (!user && action === 'join') {
-      const actor = await guestActorForThesis(String(body.inviteToken || ''), thesisId)
-      if (actor.kind !== 'guest') throw new Error('GUEST_INVALID')
-      const invite = actor.invite
-      if (!currentPeerId) return NextResponse.json({ error: 'معرف الاتصال مطلوب' }, { status: 400 })
-      assertValidPeerId(currentPeerId)
-      const existingPeer = await db.defenseParticipant.findUnique({
-        where: { peerId: currentPeerId },
-        select: { thesisId: true, userId: true, guestInviteId: true },
-      })
-      if (existingPeer && (existingPeer.thesisId !== thesisId || existingPeer.guestInviteId !== invite.id)) {
-        return NextResponse.json({ error: 'معرف الاتصال مستخدم في جلسة أخرى' }, { status: 409 })
+    // Serialize legacy writes with administrative adoption; recheck after
+    // locking the original research. A stale request cannot write to the new attempt.
+    return await db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "ThesisSubmission" WHERE id = ${thesisId} FOR UPDATE`
+      const currentLegacy = await loadThesis(thesisId, tx)
+      if (currentLegacy?.defenseSessions?.length) return NextResponse.json({ error: 'تغيّرت هوية المحاولة؛ أعد الدخول', code: 'MANAGED_DEFENSE' }, { status: 409 })
+      if (body.sessionId) return NextResponse.json({ error: 'المحاولة غير متاحة' }, { status: 409 })
+      if (body.action === 'access') {
+        if (user && currentLegacy && await canEnterDefenseRoom(currentLegacy, user, tx)) return NextResponse.json({ sessionId: null, managedSession: false })
+        if (body.inviteToken && currentLegacy) { await guestActorForThesis(String(body.inviteToken), thesisId, tx); return NextResponse.json({ sessionId: null, managedSession: false }) }
+        return NextResponse.json({ error: 'لا تملك صلاحية الوصول لهذه القاعة' }, { status: 403 })
       }
-      const { secret, secretHash } = issueGuestSecret()
-      const tz = String(body.tz || '').slice(0, 60) || null
-      const p = await db.defenseParticipant.upsert({
-        where: { peerId: currentPeerId },
-        update: { name: invite.name, role: invite.role, tz, userId: null, guestInviteId: invite.id, guestSecretHash: secretHash, lastSeenAt: new Date() },
-        create: { thesisId, peerId: currentPeerId, userId: null, guestInviteId: invite.id, guestSecretHash: secretHash, name: invite.name, role: invite.role, tz },
-      })
-      await db.defenseGuestInvite.update({ where: { id: invite.id }, data: { lastJoinedAt: new Date() } }).catch(() => {})
-      await db.defenseParticipant.deleteMany({
-        where: { thesisId, lastSeenAt: { lt: new Date(Date.now() - 5 * 60000) } },
-      })
-      return NextResponse.json({ ok: true, peerId: p.peerId, guestSecret: secret, name: invite.name, role: invite.role })
-    }
 
-    if (!user) {
-      // باقي إجراءات الضيوف تمر عبر توثيق المشارك أدناه بعد تحميل الأطروحة من الدعوة
-      if (!currentPeerId) return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
-      const participant = await db.defenseParticipant.findFirst({
-        where: { thesisId, peerId: currentPeerId },
-        select: { id: true, guestInviteId: true, guestSecretHash: true },
-      })
-      if (!participant?.guestInviteId) return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
-      assertGuestSecret(participant, body.guestSecret)
-      const invite = await db.defenseGuestInvite.findUnique({ where: { id: participant.guestInviteId } })
-      if (!invite || defenseGuestInviteProblem(invite) || invite.thesisId !== thesisId) throw new Error('GUEST_INVALID')
-      const actor: Actor = { kind: 'guest', invite }
-      return await handleAction(body, actor, thesisId, currentPeerId, null)
-    }
+      // انضمام ضيف برابط دعوة (بلا حساب): الهوية والاسم والدور من الدعوة نفسها
+      if (!user && action === 'join') {
+        const actor = await guestActorForThesis(String(body.inviteToken || ''), thesisId, tx)
+        if (actor.kind !== 'guest') throw new Error('GUEST_INVALID')
+        const invite = actor.invite
+        if (!currentPeerId) return NextResponse.json({ error: 'معرف الاتصال مطلوب' }, { status: 400 })
+        assertValidPeerId(currentPeerId)
+        const existingPeer = await tx.defenseParticipant.findUnique({
+          where: { peerId: currentPeerId },
+          select: { thesisId: true, userId: true, guestInviteId: true, sessionId: true },
+        })
+        if (existingPeer && (existingPeer.sessionId || existingPeer.thesisId !== thesisId || existingPeer.guestInviteId !== invite.id)) {
+          return NextResponse.json({ error: 'معرف الاتصال مستخدم في جلسة أخرى' }, { status: 409 })
+        }
+        const { secret, secretHash } = issueGuestSecret()
+        const tz = String(body.tz || '').slice(0, 60) || null
+        const p = await tx.defenseParticipant.upsert({
+          where: { peerId: currentPeerId },
+          update: { name: invite.name, role: invite.role, tz, userId: null, guestInviteId: invite.id, guestSecretHash: secretHash, lastSeenAt: new Date() },
+          create: { thesisId, peerId: currentPeerId, userId: null, guestInviteId: invite.id, guestSecretHash: secretHash, name: invite.name, role: invite.role, tz },
+        })
+        await tx.defenseGuestInvite.update({ where: { id: invite.id }, data: { lastJoinedAt: new Date() } }).catch(() => {})
+        await tx.defenseParticipant.deleteMany({
+          where: { thesisId, sessionId: null, lastSeenAt: { lt: new Date(Date.now() - 5 * 60000) } },
+        })
+        return NextResponse.json({ ok: true, peerId: p.peerId, guestSecret: secret, name: invite.name, role: invite.role })
+      }
 
-    const thesis = await loadThesis(thesisId)
-    if (!thesis || !(await canEnterDefenseRoom(thesis, user))) {
-      return NextResponse.json({ error: 'لا تملك صلاحية الوصول لهذه القاعة' }, { status: 403 })
-    }
-    const actor: Actor = { kind: 'user', user }
-    return await handleAction(body, actor, thesisId, currentPeerId, user)
+      if (!user) {
+        // باقي إجراءات الضيوف تمر عبر توثيق المشارك أدناه بعد تحميل الأطروحة من الدعوة
+        if (!currentPeerId) return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
+        const participant = await tx.defenseParticipant.findFirst({
+          where: { thesisId, peerId: currentPeerId, sessionId: null },
+          select: { id: true, guestInviteId: true, guestSecretHash: true },
+        })
+        if (!participant?.guestInviteId) return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
+        assertGuestSecret(participant, body.guestSecret)
+        const invite = await tx.defenseGuestInvite.findUnique({ where: { id: participant.guestInviteId } })
+        if (!invite || defenseGuestInviteProblem(invite) || invite.thesisId !== thesisId || invite.sessionId) throw new Error('GUEST_INVALID')
+        const actor: Actor = { kind: 'guest', invite }
+        return await handleAction(body, actor, thesisId, currentPeerId, null, tx)
+      }
+
+      const thesis = await loadThesis(thesisId, tx)
+      if (!thesis || !(await canEnterDefenseRoom(thesis, user, tx))) {
+        return NextResponse.json({ error: 'لا تملك صلاحية الوصول لهذه القاعة' }, { status: 403 })
+      }
+      const actor: Actor = { kind: 'user', user }
+      return await handleAction(body, actor, thesisId, currentPeerId, user, tx)
+    })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
     if (e?.message === 'GUEST_INVALID') return NextResponse.json({ error: 'رابط الدعوة غير صالح أو منتهٍ أو ملغي' }, { status: 403 })
@@ -295,7 +304,7 @@ export async function POST(req: NextRequest) {
   }
 }
 
-async function handleAction(body: any, actor: Actor, thesisId: string, currentPeerId: string, user: { id: string; role: string; name: string | null } | null) {
+async function handleAction(body: any, actor: Actor, thesisId: string, currentPeerId: string, user: { id: string; role: string; name: string | null } | null, client: Prisma.TransactionClient) {
   const action = body.action as string
 
   if (action === 'join') {
@@ -303,11 +312,11 @@ async function handleAction(body: any, actor: Actor, thesisId: string, currentPe
     if (!user) throw new Error('GUEST_INVALID')
     if (!currentPeerId) return NextResponse.json({ error: 'معرف الاتصال مطلوب' }, { status: 400 })
     assertValidPeerId(currentPeerId)
-    const existingPeer = await db.defenseParticipant.findUnique({
+    const existingPeer = await client.defenseParticipant.findUnique({
       where: { peerId: currentPeerId },
-      select: { thesisId: true, userId: true },
+      select: { thesisId: true, userId: true, sessionId: true },
     })
-    if (existingPeer && (existingPeer.thesisId !== thesisId || existingPeer.userId !== user.id)) {
+    if (existingPeer && (existingPeer.sessionId || existingPeer.thesisId !== thesisId || existingPeer.userId !== user.id)) {
       return NextResponse.json({ error: 'معرف الاتصال مستخدم في جلسة أخرى' }, { status: 409 })
     }
     // الدور يُحسب خادمياً من حساب المستخدم — لا يُقبل دور من العميل (منع انتحال صفة اللجنة)
@@ -315,24 +324,24 @@ async function handleAction(body: any, actor: Actor, thesisId: string, currentPe
       .slice(0, 80)
     const role = user.role === 'STUDENT' ? 'STUDENT' : user.role === 'SUPERVISOR' && ['COMMITTEE', 'AGENT'].includes(body.role) ? body.role : 'COMMITTEE'
     const tz = String(body.tz || '').slice(0, 60) || null
-    const p = await db.defenseParticipant.upsert({
+    const p = await client.defenseParticipant.upsert({
       where: { peerId: currentPeerId },
       update: { name, role, tz, userId: user.id, guestInviteId: null, guestSecretHash: null, lastSeenAt: new Date() },
       create: { thesisId, peerId: currentPeerId, userId: user.id, guestInviteId: null, guestSecretHash: null, name, role, tz },
     })
     // تنظيف المشاركين القدماء غير النشطين لهذا البحث
-    await db.defenseParticipant.deleteMany({
-      where: { thesisId, lastSeenAt: { lt: new Date(Date.now() - 5 * 60000) } },
+    await client.defenseParticipant.deleteMany({
+      where: { thesisId, sessionId: null, lastSeenAt: { lt: new Date(Date.now() - 5 * 60000) } },
     })
     return NextResponse.json({ ok: true, peerId: p.peerId })
   }
 
   if (action === 'heartbeat') {
     if (!currentPeerId) return NextResponse.json({ error: 'معرف الاتصال مطلوب' }, { status: 400 })
-    const participant = await requireOwnedParticipant(thesisId, currentPeerId, actor)
+    const participant = await requireOwnedParticipant(thesisId, currentPeerId, actor, client)
     if (actor.kind === 'guest') assertGuestSecret(participant, body.guestSecret)
-    await db.defenseParticipant.updateMany({
-      where: { peerId: currentPeerId, thesisId, ...(actor.kind === 'user' ? { userId: actor.user.id } : { guestInviteId: actor.invite.id }) },
+    await client.defenseParticipant.updateMany({
+      where: { peerId: currentPeerId, thesisId, sessionId: null, ...(actor.kind === 'user' ? { userId: actor.user.id } : { guestInviteId: actor.invite.id }) },
       data: { lastSeenAt: new Date() },
     })
     return NextResponse.json({ ok: true })
@@ -340,19 +349,19 @@ async function handleAction(body: any, actor: Actor, thesisId: string, currentPe
 
   if (action === 'leave') {
     if (!currentPeerId) return NextResponse.json({ error: 'معرف الاتصال مطلوب' }, { status: 400 })
-    const participant = await requireOwnedParticipant(thesisId, currentPeerId, actor)
+    const participant = await requireOwnedParticipant(thesisId, currentPeerId, actor, client)
     if (actor.kind === 'guest') assertGuestSecret(participant, body.guestSecret)
     // بث مغادرة للجميع كنسخ موجهة حتى لا يستهلكها أول مشارك فقط
-    await createDirectedOrFanoutSignal({ thesisId, fromPeer: currentPeerId, type: 'BYE', payload: {} })
-    await db.defenseParticipant.deleteMany({
-      where: { peerId: currentPeerId, thesisId, ...(actor.kind === 'user' ? { userId: actor.user.id } : { guestInviteId: actor.invite.id }) },
+    await createDirectedOrFanoutSignal({ thesisId, fromPeer: currentPeerId, type: 'BYE', payload: {} }, client)
+    await client.defenseParticipant.deleteMany({
+      where: { peerId: currentPeerId, thesisId, sessionId: null, ...(actor.kind === 'user' ? { userId: actor.user.id } : { guestInviteId: actor.invite.id }) },
     })
     return NextResponse.json({ ok: true })
   }
 
   if (action === 'signal') {
     if (!currentPeerId) return NextResponse.json({ error: 'معرف الاتصال مطلوب' }, { status: 400 })
-    const participant = await requireOwnedParticipant(thesisId, currentPeerId, actor)
+    const participant = await requireOwnedParticipant(thesisId, currentPeerId, actor, client)
     if (actor.kind === 'guest') assertGuestSecret(participant, body.guestSecret)
     const { type, payload, to } = body as { type: string; payload: any; to?: string | null }
     const toPeer = normalizePeerId(to)
@@ -362,7 +371,7 @@ async function handleAction(body: any, actor: Actor, thesisId: string, currentPe
       toPeer: toPeer || null,
       type,
       payload,
-    })
+    }, client)
     return NextResponse.json({ ok: true, delivered })
   }
 

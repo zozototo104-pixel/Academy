@@ -1675,6 +1675,61 @@ pgTest('research workspace separates delegated plan decisions, private recommend
 })
 
 
+pgTest('adopt only verified untouched legacy future appointments without new fees, inferred members or historical rewrites', async () => {
+  const { POST: legacyDefense } = await import('@/app/api/defense/route')
+  const { id } = await fixture('-legacy-adopt')
+  const previous = await db.admissionApplication.findUniqueOrThrow({ where: { id: prefix }, select: { status: true } })
+  const enrollmentId = prefix + '-legacy-adopt-enrollment'
+  try {
+    await db.admissionApplication.update({ where: { id: prefix }, data: { status: 'SCHEDULED' } })
+    await db.enrollment.create({ data: { id: enrollmentId, userId: student.id, programId: prefix, status: 'ACTIVE' } })
+    const original = await db.thesisSubmission.update({ where: { id }, data: {
+      status: 'SCHEDULED', extractionStatus: 'READY', supervisorReadyVersion: 1, defenseDate: new Date(Date.now() + 86400000),
+      defenseMode: 'ZOOM', defenseMeetingUrl: 'https://zoom.us/j/123', committee: 'اسم تاريخي لا يثبت هوية الحساب',
+    } })
+    const preview = () => defenseSessions(new NextRequest('https://academy.test/api/defense/sessions?thesisId=' + id))
+    actor = student
+    expect((await preview()).status).toBe(404)
+    expect((await legacyDefense(request({ thesisId: id, action: 'save-recording', dataUrl: 'data:video/webm;base64,AAAA' }))).status).toBe(409)
+    actor = admin
+    const check = (await (await preview()).json()).legacyAdoption
+    expect(check.eligible).toBe(true)
+    const body = { action: 'ADOPT_LEGACY_APPOINTMENT', thesisId: id, revision: check.revision, confirmed: true, reason: 'تم التحقق من الموعد والنسخة والتسجيل' }
+    actor = supervisor
+    expect((await configureDefenseCommittee(request(body))).status).toBe(403)
+    actor = admin
+    const marker = await db.defenseMessage.create({ data: { thesisId: id, role: 'SYSTEM', content: 'سجل سابق' } })
+    expect((await configureDefenseCommittee(request(body))).status).toBe(409)
+    expect((await (await preview()).json()).legacyAdoption.eligible).toBe(false)
+    await db.defenseMessage.delete({ where: { id: marker.id } }) // isolated fixture only
+    await db.thesisSubmission.update({ where: { id }, data: { agentMember: 'وكيل قديم' } })
+    expect((await (await preview()).json()).legacyAdoption.eligible).toBe(false)
+    await db.thesisSubmission.update({ where: { id }, data: { agentMember: null } })
+    const next = (await (await preview()).json()).legacyAdoption
+    expect(next.eligible).toBe(true)
+    expect((await configureDefenseCommittee(request({ ...body, revision: check.revision }))).status).toBe(409)
+    const adopted = await configureDefenseCommittee(request({ ...body, revision: next.revision }))
+    expect(adopted.status).toBe(200)
+    const sessionId = (await adopted.json()).sessionId
+    const session = await db.defenseSession.findUniqueOrThrow({ where: { id: sessionId } })
+    expect(session).toMatchObject({ thesisId: id, admissionId: prefix, attempt: 1, fileVersion: 1, state: 'SCHEDULED',
+      scheduledAt: original.defenseDate, feeTransactionId: null, chairUserId: null, committeeRevision: 0, mode: 'ZOOM' })
+    expect(await db.defenseCommitteeMember.count({ where: { sessionId } })).toBe(0)
+    expect(await db.revenueShareTransaction.count({ where: { defenseThesisId: id } })).toBe(0)
+    expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).toMatchObject({ defenseDate: original.defenseDate, committee: original.committee, resultScore: null, passed: null })
+    expect((await configureDefenseCommittee(request({ ...body, revision: next.revision }))).status).toBe(409)
+    expect(await db.defenseSession.count({ where: { thesisId: id } })).toBe(1)
+    expect(await db.auditLog.count({ where: { entityId: sessionId, action: 'ADOPT_LEGACY_DEFENSE_APPOINTMENT' } })).toBe(1)
+    actor = student
+    expect((await legacyDefense(request({ thesisId: id, action: 'start' }))).status).toBe(409)
+  } finally {
+    actor = admin
+    await db.thesisSubmission.deleteMany({ where: { id } })
+    await db.enrollment.deleteMany({ where: { id: enrollmentId } })
+    await db.admissionApplication.update({ where: { id: prefix }, data: previous })
+  }
+})
+
 pgTest('historical messages stay read-only, cannot be erased at legacy start, and are never attributed to a managed attempt', async () => {
   const { POST: legacyDefense } = await import('@/app/api/defense/route')
   const { createScheduledDefenseSession } = await import('@/lib/defense-sessions')

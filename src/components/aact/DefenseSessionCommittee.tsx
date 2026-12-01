@@ -17,7 +17,8 @@ type Member = { userId: string; nameSnapshot: string }
 type Candidate = { id: string; name: string; email: string }
 type Session = { id: string; thesisId: string; title: string; attempt: number; fileVersion: number; scheduledAt: string; state: string; mode?: string; meetingUrl?: string | null; location?: string | null;
   committeeRevision: number; lifecycleRevision: number; startedAt?: string | null; endedAt?: string | null; chairUserId: string | null; quorum: number | null; members: Member[]; current: boolean; canConfigure: boolean; canOperate: boolean; canManageSchedule: boolean; closedAt?: string | null }
-type AdminData = { session: Session | null; candidates: Candidate[] }
+type LegacyAdoption = { eligible: boolean; reasons: string[]; revision: string; scheduledAt: string | null; fileVersion: number; mode: string }
+type AdminData = { session: Session | null; candidates: Candidate[]; legacyAdoption?: LegacyAdoption | null }
 type Queue = { sessions: Session[]; count: number; page: number; pageSize: number }
 type Question = { id: string; question: string; focus: string; expectedDiscussion?: string | null }
 type QuestionPage = { session: Session; questions: Question[]; count: number; page: number; pageSize: number }
@@ -38,10 +39,41 @@ export function DefenseSessionCommittee({ thesisId, onChanged }: { thesisId: str
   }, [thesisId, open, reload])
   return <div className="space-y-2 rounded border bg-white p-2" dir="rtl">
     <Button type="button" size="sm" variant="outline" aria-expanded={open} onClick={() => { setOpen(!open); setData(null); setError('') }}>هوية الجلسة وتعيين حسابات اللجنة</Button>
-    {open && (error ? <p role="alert">{error}</p> : !data ? <p>جارٍ التحميل...</p> : !data.session ? <p>موعد تاريخي بلا هوية جلسة مستقلة؛ لم تُستنتج لجنة من الأسماء المحفوظة.</p> :
+    {open && (error ? <p role="alert">{error}</p> : !data ? <p>جارٍ التحميل...</p> : !data.session ? <div className="space-y-2"><p>موعد تاريخي بلا هوية جلسة مستقلة؛ لم تُستنتج لجنة من الأسماء المحفوظة.</p>
+      {data.legacyAdoption && <LegacyAppointmentAdoption key={data.legacyAdoption.revision} thesisId={thesisId} check={data.legacyAdoption}
+        onChanged={() => { setData(null); setReload(v => v + 1); onChanged?.() }} />}</div> :
       <CommitteeEditor key={data.session.id + ':' + data.session.committeeRevision} session={data.session} initialCandidates={data.candidates}
         refresh={() => { setData(null); setReload(v => v + 1); onChanged?.() }} />)}
     {open && <LegacyDefenseEvidence key={thesisId} thesisId={thesisId} />}
+  </div>
+}
+
+function LegacyAppointmentAdoption({ thesisId, check, onChanged }: { thesisId: string; check: LegacyAdoption; onChanged: () => void }) {
+  const [confirmed, setConfirmed] = useState(false)
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function adopt() {
+    if (!check.eligible || !confirmed || reason.trim().length < 10 || busy) return
+    setBusy(true); setError('')
+    try {
+      await api('/api/defense/sessions', { method: 'POST', body: JSON.stringify({ action: 'ADOPT_LEGACY_APPOINTMENT',
+        thesisId, revision: check.revision, confirmed, reason }) })
+      onChanged()
+    } catch (err) { setError(errorText(err)) } finally { setBusy(false) }
+  }
+  return <div className="space-y-2 rounded border p-2 text-xs">
+    <p className="font-bold">تسوية موعد قديم لم يبدأ</p>
+    {check.scheduledAt && <p>الموعد: {new Date(check.scheduledAt).toLocaleString('ar-EG')} · النسخة {check.fileVersion} · {check.mode}</p>}
+    {!check.eligible ? <><p className="text-amber-700">لا يمكن التسوية الآلية؛ تُحفظ البيانات للمراجعة الفردية.</p>
+      <ul className="list-disc pr-4">{check.reasons.map(item => <li key={item}>{item}</li>)}</ul></> : <>
+      <p>ينشأ معرّف محاولة مستقل دون تغيير الموعد أو الدرجات أو الرسوم. يلزم تعيين اللجنة بالحسابات الفعلية بعد التسوية.</p>
+      <Textarea value={reason} maxLength={2000} onChange={e => setReason(e.target.value)} placeholder="سبب اعتماد الموعد التاريخي" disabled={busy} />
+      <label className="flex gap-2"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} disabled={busy} />
+        تحققت من التسجيل والنسخة والموعد ومن عدم بدء أي مناقشة أو استحقاق رسوم سابق.</label>
+      <Button type="button" size="sm" disabled={!confirmed || reason.trim().length < 10 || busy} onClick={() => void adopt()}>{busy ? 'جارٍ الاعتماد...' : 'اعتماد هوية الموعد المحفوظ'}</Button>
+    </>}
+    {error && <p role="alert">{error}</p>}
   </div>
 }
 

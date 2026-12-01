@@ -434,6 +434,9 @@ export async function POST(req: NextRequest) {
 
     // ===== 12.3: أرشفة تسجيل الجلسة (فيديو + صوت) في ملف الطالب =====
     if (action === 'save-recording') {
+      if (!['IN_PROGRESS','COMPLETED','NEEDS_REVIEW'].includes(thesis.defenseStatus || '')) {
+        return NextResponse.json({ error: 'لا يمكن رفع تسجيل قبل بدء جلسة المناقشة', status: 'NOT_STARTED' }, { status: 409 })
+      }
       if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) {
         return NextResponse.json({ error: 'بيانات التسجيل غير صالحة' }, { status: 400 })
       }
@@ -459,8 +462,9 @@ export async function POST(req: NextRequest) {
       } catch (storageError) {
         return NextResponse.json({ error: storageErrorMessage(storageError) }, { status: 500 })
       }
-      await db.thesisSubmission.update({
-        where: { id: thesis.id },
+      const attached = await db.thesisSubmission.updateMany({
+        where: { id: thesis.id, userId: user.id, admissionId: thesis.admissionId, fileVersion: thesis.fileVersion,
+          planVersion: thesis.planVersion, defenseSessions: { none: {} }, defenseStatus: { in: ['IN_PROGRESS','COMPLETED','NEEDS_REVIEW'] } },
         data: {
           recordingData: null,
           recordingStorageProvider: stored.provider,
@@ -471,6 +475,7 @@ export async function POST(req: NextRequest) {
           recordingDurationSec: Number(durationSec) > 0 ? Math.round(Number(durationSec)) : null,
         },
       })
+      if (attached.count !== 1) return NextResponse.json({ error: 'تغيّرت المحاولة؛ لم يُربط التسجيل بالسجل الجديد', code: 'DEFENSE_RECORDING_STALE' }, { status: 409 })
       await audit({ id: user.id, name: user.name }, 'ARCHIVE_DEFENSE_RECORDING', 'ThesisSubmission', thesis.id, `أرشفة تسجيل جلسة المناقشة (${Math.round(size / 1024)} ك.ب)`)
       return NextResponse.json({ ok: true, size })
     }

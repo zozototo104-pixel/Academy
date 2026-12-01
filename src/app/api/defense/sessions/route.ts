@@ -4,7 +4,11 @@ import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { cleanResearchText as clean, lockedResearch, ResearchError } from '@/lib/thesis-supervision'
-import { currentDefenseSession, defenseStartWindow } from '@/lib/defense-sessions'
+import { currentDefenseSession, defenseStartWindow, createScheduledDefenseSession } from '@/lib/defense-sessions'
+import { defenseModes, externalDefense } from '@/lib/thesis-meeting'
+import { getServiceFlow } from '@/lib/service-flows'
+import { archiveHash } from '@/lib/defense-archive'
+import { researchScopeRevision } from '@/lib/thesis-supervision'
 import { closeDefenseConnections } from '@/lib/defense-connection-evidence'
 
 export const dynamic = 'force-dynamic'
@@ -44,6 +48,51 @@ function pageParam(req: NextRequest) {
   return page
 }
 
+type LegacyResearch = Awaited<ReturnType<typeof lockedResearch>>
+async function legacyAdoptionCheck(tx: Prisma.TransactionClient, thesis: LegacyResearch) {
+  const reasons: string[] = []
+  const admission = thesis.admission
+  const date = thesis.defenseDate
+  if (thesis.status !== 'SCHEDULED' || !date || date.getTime() <= Date.now() + 15 * 60_000) reasons.push('الموعد ليس مستقبلياً قبل نافذة الدخول')
+  if (!admission?.programId || admission.userId !== thesis.userId || admission.status !== 'SCHEDULED') {
+    reasons.push('التسجيل الدراسي غير محدد أو غير مجدول')
+  } else {
+    const program = await tx.program.findUnique({ where: { id: admission.programId }, select: { slug: true, category: true } })
+    const registrations = await tx.admissionApplication.count({ where: { userId: thesis.userId, programId: admission.programId, status: { not: 'REJECTED' } } })
+    const enrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: thesis.userId, programId: admission.programId } },
+      select: { status: true, certificateNo: true, finalScore: true } })
+    if (!program || program.category === 'SERVICE' || getServiceFlow(program.slug)?.isStudyProgram === false ||
+        registrations !== 1 || enrollment?.status !== 'ACTIVE' || enrollment.certificateNo || enrollment.finalScore != null) reasons.push('التسجيل ملتبس أو مكتمل أو غير نشط')
+  }
+  if (!thesis.fileStorageKey || thesis.fileVersion < 1 || thesis.extractionStatus !== 'READY' || thesis.supervisorReadyVersion !== thesis.fileVersion) {
+    reasons.push('النسخة الحالية ليست معالجة ومعتمدة الجاهزية')
+  }
+  if (!Object.hasOwn(defenseModes, thesis.defenseMode)) reasons.push('طريقة المناقشة غير معروفة')
+  if (externalDefense(thesis.defenseMode) || thesis.defenseMeetingUrl) {
+    try { const link = new URL(thesis.defenseMeetingUrl || ''); if (link.protocol !== 'https:' || link.username || link.password) throw Error('invalid') }
+    catch { reasons.push('رابط الاجتماع غير آمن أو مفقود') }
+  }
+  if (thesis.defenseMode === 'ONSITE' && !thesis.defenseLocation?.trim()) reasons.push('مكان المناقشة الحضورية غير محدد')
+  if (thesis.defenseStatus || thesis.defenseCompletedAt || thesis.defenseMinutes || thesis.defenseAttendance ||
+      thesis.recordingData || thesis.recordingStorageKey || thesis.recordingUrl || thesis.recordingSize != null ||
+      thesis.aiScore != null || thesis.aiRecommendation || thesis.defenseBreakdown != null || thesis.resultScore != null ||
+      thesis.passed != null || thesis.writtenScore != null || thesis.writtenScoreCommitteeRecorded) reasons.push('توجد آثار مناقشة أو تقييم تاريخي؛ يلزم التحقق الفردي')
+  const scope = { thesisId: thesis.id }
+  const [sessions, messages, peers, signals, invites, fees, pending] = await Promise.all([
+    tx.defenseSession.count({ where: scope }), tx.defenseMessage.count({ where: scope }),
+    tx.defenseParticipant.count({ where: scope }), tx.defenseSignal.count({ where: scope }),
+    tx.defenseGuestInvite.count({ where: scope }), tx.revenueShareTransaction.count({ where: { defenseThesisId: thesis.id } }),
+    tx.thesisTopicRequest.count({ where: { changeFromThesisId: thesis.id, status: 'PENDING' } }),
+  ])
+  if (sessions) reasons.push('توجد محاولة مستقلة بالفعل')
+  if (messages || peers || signals || invites) reasons.push('توجد رسائل أو اتصالات أو دعوات تاريخية؛ لا تُنقل تلقائياً')
+  if (fees || thesis.agentMember) reasons.push('توجد مستحقات أو تمثيل وكالة يحتاج تسوية موثقة؛ لا تُنشأ رسوم جديدة')
+  if (pending) reasons.push('يوجد طلب تغيير عنوان معلق')
+  return { eligible: reasons.length === 0, reasons, revision: archiveHash([researchScopeRevision(thesis), date?.toISOString(),
+    thesis.fileVersion, thesis.planVersion, thesis.defenseMode, thesis.defenseMeetingUrl, thesis.defenseLocation, sessions, messages, peers, signals, invites, fees, pending]),
+    scheduledAt: date, fileVersion: thesis.fileVersion, mode: thesis.defenseMode }
+}
+
 export async function GET(req: NextRequest) {
   try {
     const actor = await requireUser()
@@ -79,7 +128,13 @@ export async function GET(req: NextRequest) {
             metadata: hasManaged ? null : metadata }
         }
         const session = await tx.defenseSession.findFirst({ where: { thesisId }, orderBy: { attempt: 'desc' }, select: sessionSelect })
-        if (!session) return { session: null, candidates: [] }
+        if (!session) {
+          const thesis = await tx.thesisSubmission.findUnique({ where: { id: thesisId }, include: {
+            admission: { select: { id: true, userId: true, programId: true, status: true, supervisorId: true, supervisionMode: true, supervisorAt: true } },
+            user: { select: { id: true, name: true, email: true } },
+          } })
+          return { session: null, candidates: [], legacyAdoption: thesis ? await legacyAdoptionCheck(tx, thesis) : null }
+        }
         const candidates = current(session) ? await tx.user.findMany({ where: { role: { in: ['SUPERVISOR','ADMIN'] }, status: 'ACTIVE',
           id: { not: session.thesis.userId }, ...(search ? { OR: [{ name: { contains: search, mode: 'insensitive' } }, { email: { contains: search, mode: 'insensitive' } }] } : {}) },
           orderBy: [{ name: 'asc' }, { id: 'asc' }], select: { id: true, name: true, email: true }, take: 50 }) : []
@@ -119,6 +174,23 @@ export async function POST(req: NextRequest) {
     const limited = enforceApiRateLimit(req, 'defense-committee-configuration', 30, 60_000, actor.id)
     if (limited) return limited
     const body = await req.json().catch(() => null)
+    if (body?.action === 'ADOPT_LEGACY_APPOINTMENT') {
+      const thesisId = clean(body.thesisId), reason = clean(body.reason), revision = clean(body.revision)
+      if (!thesisId || thesisId.length > 120 || !/^[a-f0-9]{64}$/.test(revision) || reason.length < 10 || reason.length > 2000 || body.confirmed !== true) {
+        throw new ResearchError('أكد الموعد والتسجيل والنسخة وأدخل سبب التسوية', 400)
+      }
+      const result = await db.$transaction(async tx => {
+        const thesis = await lockedResearch(tx, thesisId)
+        const check = await legacyAdoptionCheck(tx, thesis)
+        if (!check.eligible || check.revision !== revision) throw new ResearchError('تغيّر الموعد أو ظهرت آثار تاريخية؛ أعد المراجعة: ' + check.reasons.join('؛ '), 409)
+        const session = await createScheduledDefenseSession(tx, thesis, actor.id)
+        await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'ADOPT_LEGACY_DEFENSE_APPOINTMENT',
+          entity: 'DefenseSession', entityId: session.id, details: JSON.stringify({ thesisId, admissionId: thesis.admissionId,
+            fileVersion: thesis.fileVersion, planVersion: thesis.planVersion, scheduledAt: thesis.defenseDate, reason, revision, noNewFee: true }) } })
+        return { sessionId: session.id }
+      })
+      return reply({ ok: true, ...result })
+    }
     const sessionId = clean(body?.sessionId), chairUserId = clean(body?.chairUserId), reason = clean(body?.reason)
     const memberIds: string[] = Array.isArray(body?.memberIds) ? body.memberIds.map(clean) : []
     const revision = body?.committeeRevision, quorum = body?.quorum

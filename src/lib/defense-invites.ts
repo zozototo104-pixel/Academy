@@ -60,12 +60,12 @@ export async function createDefenseGuestInvite(
 
 // بوابة دخول قاعة المناقشة لمستخدمي المنصة:
 // الأدمن دائماً، الطالب لقاعته فقط، المشرف لطلابه المسندين فقط — الباقي عبر دعوة ضيف.
-export async function canEnterDefenseRoom(thesis: { userId: string; admissionId?: string | null }, user: { id: string; role: string; name?: string | null }): Promise<boolean> {
+export async function canEnterDefenseRoom(thesis: { userId: string; admissionId?: string | null }, user: { id: string; role: string; name?: string | null }, client: Pick<typeof db, 'admissionApplication'> = db): Promise<boolean> {
   if (user.role === 'ADMIN') return true
   if (user.role === 'STUDENT') return thesis.userId === user.id
   if (user.role === 'SUPERVISOR' && thesis.admissionId) {
     // A supervisor in one program cannot enter another program's defense.
-    return !!(await db.admissionApplication.findFirst({
+    return !!(await client.admissionApplication.findFirst({
       where: { id: thesis.admissionId, userId: thesis.userId, supervisorId: user.id }, select: { id: true },
     }))
   }
