@@ -39,10 +39,10 @@ mock.module('@/lib/book-reader', () => ({ ...bookReaderExports,
   transcribeScannedDocumentWithVision: async (buffer: Buffer, pages: readonly number[], deadline?: number) => ocrOverride ? ocrOverride(pages) : bookReaderExports.transcribeScannedDocumentWithVision(buffer, pages, deadline),
 }))
 const notifyExports = { ...await import('@/lib/notify') }
-mock.module('@/lib/notify', () => ({ ...notifyExports, audit: async () => {}, notify: async () => {} }))
+mock.module('@/lib/notify', () => ({ ...notifyExports, audit: async () => {}, notify: async () => {}, notifyAdmins: async () => {} }))
 const mailerExports = { ...await import('@/lib/mailer') }
 mock.module('@/lib/mailer', () => ({ ...mailerExports, emailDefenseScheduled: async () => {}, emailThesisFinalRevision: async () => {},
-  emailThesisResultApproved: async () => {}, emailThesisPlanDecision: async () => {} }))
+  emailThesisResultApproved: async () => {}, emailThesisPlanDecision: async () => {}, emailThesisTopicDecision: async () => {} }))
 const enrollment_completionExports = { ...await import('@/lib/enrollment-completion') }
 mock.module('@/lib/enrollment-completion', () => ({ ...enrollment_completionExports, registerGraduationRequest: async () => ({}) }))
 const storageExports = { ...await import('@/lib/storage') }
@@ -506,4 +506,93 @@ test('student timeline distinguishes pending title, deadline, incomplete analysi
   expect(state({ gate, thesis: { status: 'RESULT_APPROVED', passed: false } }, 'result')).toBe('ATTENTION')
   expect(state({ gate, thesis: { status: 'RESULT_APPROVED', passed: true } }, 'graduation')).toBe('CURRENT')
   expect(state({ gate, thesis: { status: 'RESULT_APPROVED' } }, 'analysis')).toBe('HISTORICAL')
+})
+
+
+const { GET: staffTitles, POST: titleAction } = await import('@/app/api/supervisor/thesis-titles/route')
+const { POST: proposeTitle } = await import('@/app/api/thesis/topics/route')
+const { hasDelegatedTitleAuthority } = await import('@/lib/thesis-title-authority')
+
+test('title approval delegation expires on reassignment and is specific to the supervisor', () => {
+  const granted = new Date('2026-11-01T10:00:00Z')
+  const scope = { supervisorId: supervisor.id, supervisorAt: new Date('2026-10-01'), titleApprovalSupervisorId: supervisor.id, titleApprovalGrantedAt: granted }
+  expect(hasDelegatedTitleAuthority(scope, supervisor.id)).toBe(true)
+  expect(hasDelegatedTitleAuthority(scope, outsider.id)).toBe(false)
+  expect(hasDelegatedTitleAuthority({ ...scope, supervisorAt: new Date('2026-11-02') }, supervisor.id)).toBe(false)
+  expect(hasDelegatedTitleAuthority({ ...scope, supervisorId: outsider.id }, supervisor.id)).toBe(false)
+})
+
+pgTest('optional staff title offers preserve student choice and require explicit scoped delegation for review', async () => {
+  const id = prefix + '-title-offer'
+  const reason = 'عنوان مقترح مناسب للتخصص الأكاديمي'
+  const title = 'دراسة تطبيقية للابتكار المؤسسي'
+  await db.user.create({ data: { ...admin, email: admin.id + '@example.test', password: 'fixture' } })
+  await db.program.create({ data: { id, slug: id, titleAr: 'برنامج العناوين', category: 'MASTERS', description: 'اختبار' } })
+  await db.enrollment.create({ data: { id, userId: student.id, programId: id, status: 'ACTIVE' } })
+  deadlineGateIds.add(id)
+  await db.admissionApplication.create({ data: { id, reference: id, userId: student.id, supervisorId: supervisor.id,
+    programId: id, program: 'برنامج العناوين', fullName: student.name, phone: '123', country: 'PS', education: 'MASTER', email: student.id + '@example.test',
+    status: 'THESIS', supervisorAt: new Date() } })
+  const call = (body: object) => titleAction(request({ admissionId: id, rationale: reason, ...body }))
+  const get = () => staffTitles(new NextRequest('https://academy.test/api/supervisor/thesis-titles?admissionId=' + id))
+  try {
+    actor = outsider
+    expect((await get()).status).toBe(404)
+    expect((await call({ action: 'SUGGEST', title })).status).toBe(403)
+    actor = supervisor
+    expect((await call({ action: 'SET_DELEGATION', enabled: true })).status).toBe(403)
+    const offer = await call({ action: 'SUGGEST', title })
+    expect(offer.status).toBe(200)
+    const suggestionId = (await offer.json()).suggestion.id as string
+    expect((await (await call({ action: 'SUGGEST', title })).json()).suggestion.id).toBe(suggestionId)
+    expect(await db.thesisTopicRequest.count({ where: { admissionId: id } })).toBe(0)
+    expect(await db.thesisSubmission.count({ where: { admissionId: id } })).toBe(0)
+    expect(await db.notificationOutbox.count({ where: { idempotencyKey: 'thesis-title-suggestion:' + suggestionId } })).toBe(1)
+    actor = admin
+    const anotherOffer = await call({ action: 'SUGGEST', title: 'عنوان إداري اختياري آخر' })
+    expect(anotherOffer.status).toBe(200)
+    actor = student
+    const view = await (await studentThesis(new NextRequest('https://academy.test/api/thesis?admissionId=' + id))).json()
+    expect(view.titleSuggestions).toHaveLength(2)
+    const rejected = await proposeTitle(request({ admissionId: id, programId: id, suggestionId: 'foreign', rationale: reason }))
+    expect(rejected.status).toBe(409)
+    const picked = await proposeTitle(request({ admissionId: id, programId: id, suggestionId, proposedTitle: 'محاولة تبديل العنوان', rationale: reason }))
+    expect(picked.status).toBe(200)
+    const pickedRequest = (await picked.json()).request
+    expect(pickedRequest).toMatchObject({ admissionId: id, proposedTitle: title, status: 'PENDING' })
+    expect((await db.thesisTitleSuggestion.findUniqueOrThrow({ where: { id: suggestionId } })).acceptedRequestId).toBe(pickedRequest.id)
+    actor = supervisor
+    const reviewRequest = { action: 'REVIEW', requestId: pickedRequest.id, status: 'APPROVED' }
+    expect((await call(reviewRequest)).status).toBe(409)
+    actor = admin
+    expect((await call({ action: 'SET_DELEGATION', enabled: true })).status).toBe(200)
+    actor = supervisor
+    expect((await (await get()).json()).canReview).toBe(true)
+    actor = admin
+    expect((await call({ action: 'SET_DELEGATION', enabled: false })).status).toBe(200)
+    actor = supervisor
+    expect((await call(reviewRequest)).status).toBe(409)
+    actor = admin
+    expect((await call({ action: 'SET_DELEGATION', enabled: true })).status).toBe(200)
+    actor = outsider
+    expect((await call(reviewRequest)).status).toBe(403)
+    actor = supervisor
+    expect((await call(reviewRequest)).status).toBe(200)
+    expect(await db.thesisTopicRequest.findUniqueOrThrow({ where: { id: pickedRequest.id } })).toMatchObject({ status: 'APPROVED', reviewedById: supervisor.id })
+    expect(await db.thesisSubmission.count({ where: { admissionId: id } })).toBe(0)
+    expect(await db.auditLog.count({ where: { entityId: id, action: 'GRANT_THESIS_TITLE_APPROVAL' } })).toBe(2)
+    expect(await db.auditLog.count({ where: { entityId: id, action: 'REVOKE_THESIS_TITLE_APPROVAL' } })).toBe(1)
+  } finally {
+    actor = student
+    deadlineGateIds.delete(id)
+    const offers = await db.thesisTitleSuggestion.findMany({ where: { admissionId: id }, select: { id: true } })
+    for (const offer of offers) await db.notificationOutbox.deleteMany({ where: { idempotencyKey: 'thesis-title-suggestion:' + offer.id } })
+    await db.auditLog.deleteMany({ where: { OR: [{ entityId: id }, { entityId: { in: offers.map(item => item.id) } }] } })
+    await db.thesisTopicRequest.deleteMany({ where: { admissionId: id } })
+    await db.thesisTitleSuggestion.deleteMany({ where: { admissionId: id } })
+    await db.enrollment.deleteMany({ where: { id } })
+    await db.admissionApplication.deleteMany({ where: { id } })
+    await db.program.deleteMany({ where: { id } })
+    await db.user.deleteMany({ where: { id: admin.id } })
+  }
 })
