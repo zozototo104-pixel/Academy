@@ -16,7 +16,7 @@ class CertificateNoticeError extends Error {
   constructor(public status: number, message: string) { super(message) }
 }
 
-const certificateNoticeTemplate = process.env.CERTIFICATE_NOTICE_WHATSAPP_TEMPLATE?.trim() || 'certificate_verified_ar'
+const certificateNoticeTemplate = process.env.CERTIFICATE_NOTICE_WHATSAPP_TEMPLATE?.trim() || 'certificate_ready_ar'
 const certificateNoticeLedger: NoticeLedger = {
   async read(key) {
     return (await db.setting.findUnique({ where: { key }, select: { value: true } }))?.value ?? null
