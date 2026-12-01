@@ -1,0 +1,28 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { db } from '@/lib/db'
+import { pendingExtraction, processThesisStep } from '@/lib/thesis-processor'
+
+export const runtime = 'nodejs'
+export const dynamic = 'force-dynamic'
+export const maxDuration = 300
+
+export async function GET(req: NextRequest) {
+  const secret = process.env.CRON_SECRET
+  if (!secret || req.headers.get('authorization') !== `Bearer ${secret}`) {
+    return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
+  }
+  const stopAt = Date.now() + 225_000
+  const rows = await db.thesisSubmission.findMany({
+    where: { extractionStatus: { in: pendingExtraction }, fileStorageKey: { not: null },
+      OR: [{ extractionLockedUntil: null }, { extractionLockedUntil: { lt: new Date() } }] },
+    orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }], take: 25, select: { id: true },
+  })
+  let failed = 0
+  let processed = 0
+  for (const row of rows) {
+    if (Date.now() >= stopAt) break
+    try { await processThesisStep(row.id); processed++ }
+    catch { failed++ }
+  }
+  return NextResponse.json({ processed, failed }, { status: failed ? 500 : 200 })
+}

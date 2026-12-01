@@ -140,8 +140,11 @@ export async function POST(req: NextRequest) {
     const previousFileKey = thesis.fileStorageKey || null
     const updated = await db.$transaction(async (tx) => {
       const updatedRows = await tx.thesisSubmission.updateMany({
-        where: { id: thesisId, userId: user.id, admissionId: thesis.admissionId, status: thesis.status, fileStorageKey: previousFileKey },
+        where: { id: thesisId, userId: user.id, admissionId: thesis.admissionId, status: thesis.status, fileStorageKey: previousFileKey, updatedAt: thesis.updatedAt },
         data: {
+          fileVersion: { increment: 1 },
+          fileUploadedAt: new Date(),
+          supervisorReadyVersion: null,
           fileStorageProvider: stored.provider,
           fileStorageKey: stored.key,
           fileUrl: stored.url,
@@ -161,6 +164,13 @@ export async function POST(req: NextRequest) {
         },
       })
       if (updatedRows.count !== 1) return { conflict: true as const }
+      if (previousFileKey) {
+        await tx.thesisFileVersion.create({ data: {
+          thesisId, storageKey: previousFileKey, version: thesis.fileVersion,
+          fileName: thesis.fileName, uploadedAt: thesis.fileUploadedAt,
+          extractionStatus: thesis.extractionStatus, digest: thesis.digest ?? Prisma.DbNull,
+        } })
+      }
       // Only the winner may erase the prior extraction. An upload racing
       // with final submission, scheduling or another upload cannot do so.
       await tx.thesisChunk.deleteMany({ where: { thesisId } })
@@ -171,11 +181,6 @@ export async function POST(req: NextRequest) {
       if (stored.key !== previousFileKey) await deleteStoredFile(stored.key).catch(() => false)
       await cleanupUpload(uploadId, user.id, thesisId).catch(() => {})
       return NextResponse.json({ error: 'تغيّرت حالة البحث أو نسخته أثناء الرفع؛ أعد تحميل الصفحة' }, { status: 409 })
-    }
-    // النسخة السابقة من ملف الأطروحة تُحذف من التخزين بعد تثبيت الجديدة —
-    // تنظيف جانبي آمن لا يُفشل الرفع إن تعذر.
-    if (previousFileKey && previousFileKey !== stored.key) {
-      await deleteStoredFile(previousFileKey).catch(() => false)
     }
     return NextResponse.json({ ok: true, thesis: updated.thesis })
   } catch (error: any) {

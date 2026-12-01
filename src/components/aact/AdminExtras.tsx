@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { api, getToken } from '@/lib/store'
+import { ThesisFileReport, type ArchivedThesisFile } from '@/components/aact/ThesisFileReport'
+import { defenseModes, externalDefense, validCommitteeScore, type DefenseMode } from '@/lib/thesis-meeting'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -61,6 +63,13 @@ interface Thesis {
   defenseDate?: string | null
   committee?: string | null
   agentMember?: string | null
+  fileVersion?: number
+  supervisorReadyVersion?: number | null
+  versions?: ArchivedThesisFile[]
+  defenseMode?: DefenseMode
+  defenseLocation?: string | null
+  defenseAttendance?: string | null
+  writtenScore?: number | null
   defenseMeetingUrl?: string | null
   defenseStatus?: string | null
   aiScore?: number | null
@@ -123,7 +132,13 @@ export function AdminThesisTab() {
   const [agentMember, setAgentMember] = useState('')
   const [busy, setBusy] = useState(false)
   const [resulting, setResulting] = useState<Thesis | null>(null)
-  const [score, setScore] = useState('85')
+  const [score, setScore] = useState('')
+  const [writtenScore, setWrittenScore] = useState('')
+  const [attendance, setAttendance] = useState('')
+  const [minutes, setMinutes] = useState('')
+  const [mode, setMode] = useState<DefenseMode>('ACADEMY')
+  const [meetingLink, setMeetingLink] = useState('')
+  const [location, setLocation] = useState('')
   const [passed, setPassed] = useState('true')
   // 12.3: دخول الإدارة للقاعة كعضو لجنة + محضر الجلسة + التسجيل المؤرشف
   const [roomThesis, setRoomThesis] = useState<Thesis | null>(null)
@@ -162,7 +177,7 @@ export function AdminThesisTab() {
         body: JSON.stringify({
           id: sched.id,
           action: 'SCHEDULE',
-          defenseDate: date,
+          defenseDate: new Date(date).toISOString(), fileVersion: sched.fileVersion, defenseMode: mode, defenseLocation: location, defenseMeetingUrl: meetingLink,
           committee: JSON.stringify(members.split(/[,،\n]/).map((s) => s.trim()).filter(Boolean)),
           agentMember,
         }),
@@ -181,7 +196,7 @@ export function AdminThesisTab() {
     setBusy(true)
     try {
       await api('/api/admin/thesis', { method: 'PATCH', body: JSON.stringify({ id: thesis.id, action: 'REPROCESS' }) })
-      toast({ title: 'تمت إعادة تفعيل معالجة البحث', description: 'يمكن للطالب أو الإدارة تشغيل خطوات المعالجة من جديد.' })
+      toast({ title: 'تمت إعادة تفعيل معالجة البحث', description: 'استؤنفت معالجة النسخة في الخلفية.' })
       load()
     } catch (e: any) {
       toast({ title: 'تعذر إعادة المعالجة', description: e.message, variant: 'destructive' })
@@ -227,6 +242,16 @@ export function AdminThesisTab() {
     }
   }
 
+  async function approveReadiness(thesis: Thesis) {
+    setBusy(true)
+    try {
+      await api('/api/supervisor/thesis-decision', { method: 'POST', body: JSON.stringify({ id: thesis.id, fileVersion: thesis.fileVersion, action: 'READY' }) })
+      load()
+    } catch (error) {
+      toast({ title: error instanceof Error ? error.message : 'تعذر اعتماد الجاهزية', variant: 'destructive' })
+    } finally { setBusy(false) }
+  }
+
   const recordResult = async () => {
     if (!resulting) return
     const reviewNote = await promptAction({
@@ -243,7 +268,7 @@ export function AdminThesisTab() {
     try {
       await api('/api/admin/thesis', {
         method: 'PATCH',
-        body: JSON.stringify({ id: resulting.id, action: 'RESULT', resultScore: parseFloat(score), passed: passed === 'true', reviewNote }),
+        body: JSON.stringify({ id: resulting.id, action: 'RESULT', resultScore: Number(score), writtenScore: Number(writtenScore), defenseAttendance: attendance, defenseMinutes: minutes, passed: passed === 'true', reviewNote }),
       })
       toast({ title: 'تم اعتماد النتيجة', description: 'أُبلغ الطالب بالنتيجة وتحديث حالة طلبه' })
       setResulting(null)
@@ -401,7 +426,7 @@ export function AdminThesisTab() {
                     <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-500">
                       {t.defenseDate && (
                         <span className="inline-flex items-center rounded-full bg-blue-50 px-2 py-1 text-blue-700">
-                          <CalendarClock className="ml-1 h-3 w-3" /> {formatArabicDate(t.defenseDate)}
+                          <CalendarClock className="ml-1 h-3 w-3" /> {formatArabicDate(t.defenseDate)} · {defenseModes[t.defenseMode || 'ACADEMY']} {t.defenseLocation}
                         </span>
                       )}
                       {t.status === 'RESULT_APPROVED' && (
@@ -469,22 +494,23 @@ export function AdminThesisTab() {
                       </>
                     )}
                     {/* نتيجة جلسة المناقشة المرئية وخبير الذكاء الاصطناعي */}
-                    {t.aiScore != null && (
+                    {(t.fileVersion || t.fileUrl || t.aiScore != null || t.status === 'SCHEDULED' || t.defenseMinutes) ? (
                       <>
                       <p className="mt-3 text-[11px] font-black text-[#0f2b46]">الملف والمعالجة والتحليل</p>
                       <div className="mt-2 rounded-xl border border-[#c9a227]/40 bg-[#f7edd0]/60 p-3">
-                        <p className="flex flex-wrap items-center gap-2 text-xs font-black text-[#0f2b46]">
+                        {t.aiScore != null && <p className="flex flex-wrap items-center gap-2 text-xs font-black text-[#0f2b46]">
                           <Bot className="h-4 w-4 text-[#a8841a]" />
                           تقييم خبير الذكاء الاصطناعي: {t.aiScore}/100
                           <Badge className={t.aiScore >= 60 ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : 'bg-amber-100 text-amber-700 hover:bg-amber-100'}>
                             {t.aiScore >= 80 ? 'توصية بالقبول' : t.aiScore >= 60 ? 'قبول مع ملاحظات' : 'يحتاج مراجعة'}
                           </Badge>
                           {t.defenseStatus === 'COMPLETED' && <span className="text-[10px] font-bold text-slate-500">انتهت الجلسة</span>}
-                        </p>
+                        </p>}
                         <p className="mt-1.5 text-[11px] font-bold text-slate-600">معالجة الملف: {t.extractionStatus || 'غير مرفوع'}{t.pageCount ? ` · ${t.pageCount} صفحة` : ''}{t.wordCount ? ` · ${t.wordCount} كلمة` : ''}</p>
                         {t.status === 'SCHEDULED' && !t.extractionStatus && !(t.fileUrl || t.downloadUrl || t.fileStorageKey) && <Badge className="bg-amber-100 text-amber-700 hover:bg-amber-100">مناقشة بدون ملف البحث</Badge>}
                         {t.extractionError && <p className="mt-1 text-[11px] font-bold text-red-600">خطأ المعالجة: {t.extractionError}</p>}
-                        {t.digest && <pre className="mt-2 max-h-32 overflow-auto rounded-xl bg-slate-50 p-2 text-[10px] text-slate-600">{JSON.stringify(t.digest, null, 2).slice(0, 1200)}</pre>}
+                        <ThesisFileReport {...t} />
+                        {t.supervisorReadyVersion != null && <p>اعتُمدت جاهزية النسخة {t.supervisorReadyVersion} للمناقشة.</p>}
                         {t.defenseBreakdown && <pre className="mt-2 max-h-24 overflow-auto rounded-xl bg-amber-50 p-2 text-[10px] text-[#5c4d1a]">{JSON.stringify(t.defenseBreakdown, null, 2).slice(0, 900)}</pre>}
                         {t.aiRecommendation && (
                           <p className="mt-1.5 whitespace-pre-line text-[11px] font-semibold leading-relaxed text-[#5c4d1a]">{t.aiRecommendation}</p>
@@ -498,7 +524,7 @@ export function AdminThesisTab() {
                           )}
                           {t.defenseMinutes && (
                             <Button size="sm" variant="outline" disabled={busy} onClick={() => setMinutesThesis(t)} className="h-7 border-[#a8841a]/40 bg-white/60 text-[10px] font-black text-[#a8841a]">
-                              <FileSignature className="ml-1 h-3 w-3" /> محضر الجلسة التلقائي
+                              <FileSignature className="ml-1 h-3 w-3" /> محضر الجلسة
                             </Button>
                           )}
                           {t.recordingSize && (
@@ -509,10 +535,10 @@ export function AdminThesisTab() {
                         </div>
                       </div>
                       </>
-                    )}
+                    ) : null}
                     {t.status === 'RESULT_APPROVED' && (
                       <p className={`mt-2 text-xs font-black ${t.passed ? 'text-emerald-600' : 'text-red-500'}`}>
-                        النتيجة: {t.resultScore} — {t.passed ? 'مجتاز' : 'غير مجتاز'}
+                        البحث المكتوب: {t.writtenScore ?? '—'} · المناقشة: {t.resultScore} — {t.passed ? 'مجتاز' : 'غير مجتاز'}
                       </p>
                     )}
                       </div>
@@ -545,7 +571,8 @@ export function AdminThesisTab() {
                           className="w-full justify-center border-amber-200 font-bold text-amber-700 hover:bg-amber-50">
                           طلب تعديل البحث النهائي
                         </Button>
-                        <Button size="sm" disabled={busy} onClick={() => { setSched(t); setDate(''); setMembers(''); setAgentMember('') }}
+                        {t.supervisorReadyVersion !== t.fileVersion && <Button size="sm" variant="outline" disabled={busy || t.extractionStatus !== 'READY'} onClick={() => approveReadiness(t)}>اعتماد جاهزية نسخة البحث</Button>}
+                        <Button size="sm" disabled={busy || t.extractionStatus !== 'READY' || t.supervisorReadyVersion !== t.fileVersion} onClick={() => { setSched(t); setDate(''); setMembers(''); setAgentMember(''); setMode('ACADEMY'); setMeetingLink(t.defenseMeetingUrl || ''); setLocation('') }}
                           className="w-full justify-center bg-[#0f2b46] font-bold text-[#f5f0e1] hover:bg-[#12365c]">
                           <Gavel className="ml-1 h-3.5 w-3.5" /> جدولة المناقشة
                         </Button>
@@ -565,11 +592,13 @@ export function AdminThesisTab() {
                     )}
                     {t.status === 'SCHEDULED' && (
                       <>
-                        <Button size="sm" disabled={busy} onClick={() => setRoomThesis(t)}
+                        {(!t.defenseMode || t.defenseMode === 'ACADEMY') && <DefenseInvitesManager key={t.id} thesisId={t.id} initialMeetingUrl={t.defenseMeetingUrl} />}
+                        {t.defenseMeetingUrl && <a href={t.defenseMeetingUrl} target="_blank" rel="noreferrer" className="text-center underline">فتح رابط الاجتماع</a>}
+                        {(!t.defenseMode || t.defenseMode === 'ACADEMY') && <Button size="sm" disabled={busy} onClick={() => setRoomThesis(t)}
                           className="w-full justify-center bg-[#c9a227] font-bold text-[#0f2b46] hover:bg-[#e0b83a]">
                           <Video className="ml-1 h-3.5 w-3.5" /> دخول قاعة المناقشة
-                        </Button>
-                        <Button size="sm" disabled={busy} onClick={() => setResulting(t)}
+                        </Button>}
+                        <Button size="sm" disabled={busy} onClick={() => { setResulting(t); setScore(''); setWrittenScore(''); setAttendance(''); setMinutes(t.defenseMinutes || ''); setPassed('true') }}
                           className="w-full justify-center bg-emerald-600 font-bold text-white hover:bg-emerald-700">
                           <CheckCircle2 className="ml-1 h-3.5 w-3.5" /> تسجيل النتيجة
                         </Button>
@@ -608,9 +637,15 @@ export function AdminThesisTab() {
           <div className="space-y-3.5">
             <div className="space-y-1.5">
               <Label>تاريخ المناقشة *</Label>
-              <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+              <Input type="datetime-local" value={date} onChange={(e) => setDate(e.target.value)} />
             </div>
             <div className="space-y-1.5">
+              <Label htmlFor="defense-mode">طريقة المناقشة</Label>
+              <select id="defense-mode" value={mode} onChange={e => setMode(e.target.value as DefenseMode)} className="w-full rounded-md border p-2">
+                {Object.entries(defenseModes).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+              </select>
+              {externalDefense(mode) && <label>رابط الاجتماع<Input type="url" value={meetingLink} onChange={e => setMeetingLink(e.target.value)} /></label>}
+              {mode === 'ONSITE' && <label>مكان المناقشة<Input value={location} onChange={e => setLocation(e.target.value)} /></label>}
               <Label>أعضاء اللجنة المتخصصة * (افصل بفاصلة)</Label>
               <Input value={members} onChange={(e) => setMembers(e.target.value)}
                 placeholder="د. أحمد سمير، د. منى عبد الله، أ. خالد يوسف" />
@@ -619,11 +654,11 @@ export function AdminThesisTab() {
               <Label>عضو من الوكيل الدولي (اختياري — يسجل 100$ مستحقات تلقائياً)</Label>
               <Input value={agentMember} onChange={(e) => setAgentMember(e.target.value)} placeholder="اسم العضو من جهة الوكيل" />
             </div>
-            <Button onClick={schedule} disabled={busy} className="w-full bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
+            <Button onClick={schedule} disabled={busy || !date || !members.trim() || (externalDefense(mode) && !meetingLink.trim()) || (mode === 'ONSITE' && !location.trim())} className="w-full bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
               {busy ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <Gavel className="ml-2 h-4 w-4" />}
               تأكيد الجدولة وإشعار الطالب
             </Button>
-            {sched && <DefenseInvitesManager key={sched.id} thesisId={sched.id} initialMeetingUrl={sched.defenseMeetingUrl} />}
+
           </div>
         </DialogContent>
       </Dialog>
@@ -637,7 +672,10 @@ export function AdminThesisTab() {
           </DialogHeader>
           <div className="space-y-3.5">
             <div className="space-y-1.5">
-              <Label>الدرجة (من 100)</Label>
+              <label>الحاضرون<Input value={attendance} onChange={e => setAttendance(e.target.value)} /></label>
+              <label>محضر المناقشة<Textarea value={minutes} onChange={e => setMinutes(e.target.value)} /></label>
+              <label>درجة البحث المكتوب (من 100)<Input type="number" min="0" max="100" value={writtenScore} onChange={e => setWrittenScore(e.target.value)} /></label>
+              <Label>درجة المناقشة (من 100)</Label>
               <Input type="number" min="0" max="100" value={score} onChange={(e) => setScore(e.target.value)} />
             </div>
             <div className="space-y-1.5">
@@ -650,7 +688,7 @@ export function AdminThesisTab() {
                 </SelectContent>
               </Select>
             </div>
-            <Button onClick={recordResult} disabled={busy} className="w-full bg-emerald-600 font-extrabold text-white hover:bg-emerald-700">
+            <Button onClick={recordResult} disabled={busy || !attendance.trim() || !minutes.trim() || !score || !writtenScore || !validCommitteeScore(Number(score)) || !validCommitteeScore(Number(writtenScore))} className="w-full bg-emerald-600 font-extrabold text-white hover:bg-emerald-700">
               {busy ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="ml-2 h-4 w-4" />}
               اعتماد النتيجة وإشعار الطالب
             </Button>

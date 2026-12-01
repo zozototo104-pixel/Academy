@@ -31,7 +31,7 @@ interface Fixture {
   programAttempts: Record<string, { score: number; passed: boolean }[]>
   assignments: AssignmentRow[]
   submissions: Record<string, { status: string; score: number }>
-  thesis: { status: string; resultScore: number | null; aiScore: number | null; passed: boolean; defenseStatus: string | null } | null
+  thesis: { status: string; resultScore: number | null; writtenScore: number | null; passed: boolean; defenseStatus: string | null } | null
 }
 
 function fakeClient(fx: Fixture) {
@@ -245,7 +245,7 @@ const baseMasters: Fixture = {
   programAttempts: { pe1: [{ score: 70, passed: true }], pe2: [{ score: 90, passed: true }] },
   assignments: [],
   submissions: {},
-  thesis: { status: 'RESULT_APPROVED', resultScore: 85, aiScore: 75, passed: true, defenseStatus: 'DONE' },
+  thesis: { status: 'RESULT_APPROVED', resultScore: 85, writtenScore: 75, passed: true, defenseStatus: 'DONE' },
 }
 
 describe('معدلات الفصول — ماجستير (خريطة معتمدة موقّعة لكل فصل)', () => {

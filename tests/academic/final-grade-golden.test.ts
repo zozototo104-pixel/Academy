@@ -36,7 +36,7 @@ interface Fixture {
   programAttempts: ProgramAttemptRow[]
   assignments: AssignmentRow[]
   submissions: Record<string, SubmissionRow>
-  thesis: { status: string; resultScore: number | null; aiScore: number | null; passed: boolean; defenseStatus: string | null } | null
+  thesis: { status: string; resultScore: number | null; writtenScore: number | null; passed: boolean; defenseStatus: string | null } | null
 }
 
 function fakeClient(fx: Fixture) {
@@ -154,7 +154,7 @@ const mastersParts = {
     { examId: 'm-pe1', score: 70, passed: true },
     { examId: 'm-pe2', score: 85, passed: true },
   ] as ProgramAttemptRow[],
-  thesis: { status: 'RESULT_APPROVED', resultScore: 88, aiScore: 92, passed: true, defenseStatus: 'DONE' },
+  thesis: { status: 'RESULT_APPROVED', resultScore: 88, writtenScore: 92, passed: true, defenseStatus: 'DONE' },
 }
 
 const baseFixture: Fixture = {
@@ -265,7 +265,7 @@ describe('ذهبي ٢ — دبلوم بنمط أوزان يوسف 10/0/0/10', ()
 // Case 3 — MASTERS, approved signed formula (10/20/10/20/25/15), enrollment
 // created AFTER approvedFormulaAt → the approved weights bind.
 //   s1 quizzes 80 → 8 | s1 exam 70 → 14 | s2 quizzes 90 → 9 | s2 exam 85 → 17
-//   thesis research = aiScore 92 → 23 | defense = resultScore 88 → 13.2
+//   thesis research = writtenScore 92 → 23 | defense = resultScore 88 → 13.2
 //   total = 84.2
 // ---------------------------------------------------------------------------
 describe('ذهبي ٣ — ماجستير بمعادلة معتمدة موقّعة', () => {

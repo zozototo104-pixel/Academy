@@ -296,16 +296,16 @@ export async function assignmentAverage(client: DbClient, userId: string, progra
   return complete ? percent : { score: percent, complete: false, gradedComplete }
 }
 
-export async function thesisScores(client: DbClient, userId: string, admissionId?: string | null) {
+export async function thesisScores(client: DbClient, userId: string, admissionId: string | null | undefined, programId: string) {
   const thesis = await client.thesisSubmission.findFirst({
-    where: admissionId ? { admissionId } : { userId },
+    where: { userId, admission: { userId, programId }, ...(admissionId ? { admissionId } : {}) },
     orderBy: { updatedAt: 'desc' },
-    select: { status: true, resultScore: true, aiScore: true, passed: true, defenseStatus: true },
+    select: { status: true, resultScore: true, writtenScore: true, passed: true, defenseStatus: true },
   })
   const approved = thesis?.status === 'RESULT_APPROVED' && thesis.passed === true && typeof thesis.resultScore === 'number'
   if (!approved) return { research: null as number | null, defense: null as number | null }
   const defense = clampPercent(thesis!.resultScore as number)
-  const research = typeof thesis!.aiScore === 'number' ? clampPercent(thesis!.aiScore) : defense
+  const research = typeof thesis!.writtenScore === 'number' ? clampPercent(thesis!.writtenScore) : null
   return { research, defense }
 }
 
@@ -355,7 +355,7 @@ export async function calculateFinalGrade(input: {
   await unitQuizAverage(client, input.userId, input.programId, missing)
   await programExamAverage(client, input.userId, input.programId, missing)
   const assignmentScores = await assignmentAverage(client, input.userId, input.programId, missing, false)
-  const thesis = await thesisScores(client, input.userId, input.admissionId)
+  const thesis = await thesisScores(client, input.userId, input.admissionId, input.programId)
 
   let components: FinalGradeComponent[]
   if (category === 'DOCTORATE') {

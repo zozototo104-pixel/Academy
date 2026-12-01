@@ -36,6 +36,7 @@ const txMock: any = {
     findMany: async () => state.supersededDocKeys.map((storageKey) => ({ storageKey })),
     deleteMany: async () => ({ count: state.supersededDocKeys.length }),
   },
+  thesisFileVersion: { create: async ({ data }: any) => { state.archived = data } },
   thesisChunk: { deleteMany: async () => ({ count: 0 }) },
   thesisUploadChunk: { deleteMany: async () => ({ count: 0 }) },
   thesisSubmission: {
@@ -189,7 +190,7 @@ describe('وثائق الالتحاق المستبدلة', () => {
 })
 
 describe('ملف الأطروحة المعاد رفعه', () => {
-  test('إكمال رفع جديد يحذف النسخة السابقة من التخزين', async () => {
+  test('إكمال رفع جديد يحفظ الملف السابق بنسخة مؤرشفة', async () => {
     currentUser = STUDENT
     const form = new FormData()
     form.set('thesisId', 'thesis-1')
@@ -201,7 +202,8 @@ describe('ملف الأطروحة المعاد رفعه', () => {
     form.set('mimeType', 'application/pdf')
     const res = await thesisUpload.POST(new NextRequest('http://localhost/api/thesis/upload-chunk', { method: 'POST', body: form }))
     expect(res.status).toBe(200)
-    expect(deleted).toEqual(['thesis/old-thesis.pdf'])
+    expect(deleted).toEqual([])
+    expect(state.archived.storageKey).toBe('thesis/old-thesis.pdf')
   })
 
   test('أول رفع لملف أطروحة (لا مفتاح سابق) لا يحذف شيئاً', async () => {

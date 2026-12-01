@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '@/lib/store'
+import { ThesisFileReport } from '@/components/aact/ThesisFileReport'
 import { useToast } from '@/hooks/use-toast'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -159,6 +160,8 @@ function fileBlobToBase64(blob: Blob): Promise<{ data: string; mime: string }> {
 
 export function SupervisorView() {
   const { toast } = useToast()
+  const [reviewDrafts, setReviewDrafts] = useState<Record<string, string>>({})
+  const [reviewBusy, setReviewBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [mainSection, setMainSection] = useState<'students' | 'lectures' | 'content' | 'review'>('students')
   useEffect(() => {
@@ -233,6 +236,18 @@ export function SupervisorView() {
     } finally {
       setLoading(false)
     }
+  }
+
+  async function reviewThesis(id: string, fileVersion: number, action: 'READY' | 'REQUEST_FINAL_REVISION') {
+    setReviewBusy(true)
+    try {
+      await api('/api/supervisor/thesis-decision', { method: 'POST', body: JSON.stringify({ id, fileVersion, action, note: reviewDrafts[id] || '' }) })
+      setReviewDrafts(prev => ({ ...prev, [id]: '' }))
+      await load()
+      toast({ title: 'حُفظ قرار المراجعة' })
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'تعذر حفظ القرار', variant: 'destructive' })
+    } finally { setReviewBusy(false) }
   }
 
   const loadDetails = async (admissionId: string) => {
@@ -930,7 +945,15 @@ export function SupervisorView() {
                       <div key={t.id} className="rounded-2xl border border-slate-100 bg-slate-50 p-4 text-xs font-bold leading-6 text-slate-600">
                         <p className="font-black text-[#0f2b46]">{t.title}</p>
                         <p>الحالة: {t.status} — آخر تحديث: {dateAr(t.updatedAt)}</p>
-                        <p>تقييم الذكاء: {t.aiScore ?? '—'} — قرار اللجنة: {t.resultScore ?? '—'}</p>
+                        <p>درجة البحث المكتوب: {t.writtenScore ?? '—'} · درجة المناقشة: {t.resultScore ?? '—'}</p>
+                        {t.downloadUrl && <a className="underline" href={t.downloadUrl}>فتح ملف البحث</a>}
+                        <ThesisFileReport {...t} />
+                        {t.reviewNote && <p>{t.reviewNote}</p>}
+                        {t.status === 'SUBMITTED' && t.downloadUrl && <div className="space-y-2">
+                          <label>ملاحظات المراجعة<textarea className="block w-full rounded border p-2" value={reviewDrafts[t.id] || ''} onChange={e => setReviewDrafts(prev => ({ ...prev, [t.id]: e.target.value }))} /></label>
+                          <Button disabled={reviewBusy || t.extractionStatus !== 'READY' || t.supervisorReadyVersion === t.fileVersion} onClick={() => reviewThesis(t.id, t.fileVersion, 'READY')}>اعتماد جاهزية البحث</Button>
+                          <Button variant="outline" disabled={reviewBusy || !reviewDrafts[t.id]?.trim()} onClick={() => reviewThesis(t.id, t.fileVersion, 'REQUEST_FINAL_REVISION')}>طلب نسخة معدّلة</Button>
+                        </div>}
                       </div>
                     ))}</div> : <p className="rounded-2xl bg-slate-50 p-5 text-center text-sm font-bold text-slate-500">لم يرفع الطالب بحث تخرج بعد.</p>}
                   </CardContent></Card>

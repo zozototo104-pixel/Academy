@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { thesisHistoryLinks, thesisHistorySelect } from '@/lib/thesis-file-history'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { calculateFinalGrade } from '@/lib/final-grade'
 import { getStudentSemesterTracking } from '@/lib/student-tracking'
+import { getStorageDownloadPathForKey } from '@/lib/storage'
 import { getEnrollmentDeadline, daysLeftUntil } from '@/lib/program-duration'
 
 function pct(n: number, d: number) {
@@ -257,7 +259,10 @@ async function buildStudentCard(app: any) {
       createdAt: x.createdAt,
       attempts: x.attempts,
     })),
-    theses: app.theses || [],
+    theses: (app.theses || []).filter((t: { userId: string }) => t.userId === app.userId).map((t: any) => ({
+      ...t, downloadUrl: t.fileStorageKey ? getStorageDownloadPathForKey(t.fileStorageKey) : null,
+      versions: thesisHistoryLinks(t.versions || []),
+    })),
     messagesPreview: messages.reverse().map((m: any) => ({ id: m.id, senderRole: m.senderRole, content: m.content, mode: m.mode, createdAt: m.createdAt })),
     metrics: {
       avgScore,
@@ -427,7 +432,7 @@ export async function GET(req: NextRequest) {
       take: 80,
       include: {
         supervisor: { select: { id: true, name: true, role: true } },
-        theses: { orderBy: { updatedAt: 'desc' }, take: 5, select: { id: true, title: true, status: true, aiScore: true, resultScore: true, passed: true, defenseDate: true, defenseMeetingUrl: true, updatedAt: true } },
+        theses: { orderBy: { updatedAt: 'desc' }, take: 5, select: { id: true, title: true, userId: true, fileStorageKey: true, fileVersion: true, digest: true, extractionStatus: true, versions: thesisHistorySelect, supervisorReadyVersion: true, reviewNote: true, writtenScore: true, status: true, aiScore: true, resultScore: true, passed: true, defenseDate: true, defenseMeetingUrl: true, updatedAt: true } },
       },
     })
     const students = await Promise.all(apps.map(buildStudentCard))

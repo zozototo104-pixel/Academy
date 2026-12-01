@@ -683,6 +683,7 @@ async function createAcademicAndFinancialJourney(
       aiRecommendation: 'البحث مؤهل ومقبول ضمن رحلة الاختبار.',
       defenseCompletedAt: new Date(),
       defenseMinutes: 'محضر QA يؤكد معرفة الطالب بالمنهج والبحث.',
+      writtenScore: 88,
       resultScore: 91,
       passed: true,
       reviewedAt: new Date(),

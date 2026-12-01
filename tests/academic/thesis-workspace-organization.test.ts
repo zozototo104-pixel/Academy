@@ -106,10 +106,10 @@ describe('AdminThesisTab workspace organization', () => {
   test('keeps the sensitive operation bodies hash-identical', () => {
     expect(frozenHashes).toEqual({
       load: 'e0b23d1979929ac4fd9bb184ef9d9a4504ef70c274be1f333e18c390a320f884',
-      schedule: 'ddf9c3470ce16a3e536095330a7253070405d4ce44b383027e7e3113f57d8d01',
-      reprocessThesis: '77a4d2b1e71c9763bc97d3e91f9c4a9d89f7f01eef5751fb0f6e621b87d8bdf9',
+      schedule: '9d70d36b8b79291e726c50dea32652691a12571637faf0e3f48e2e534c493563',
+      reprocessThesis: 'b2c25cccf245dcc29f989bff0d4d3c9462dae188359979f6ac9b3c4e8235dffb',
       thesisAction: 'f2a48c0cc1498ed3b930de2736cf8d3924618be6c995e2ffbab1a679e02aa19b',
-      recordResult: '4d13bacb618c5701c2735ee1f4229c28519fc10a3fc3e8661107c6b2cc59f17f',
+      recordResult: '0bfa4164f485ff9353ec91b1fabc0ffeef32937385ce4e0d76d0923c9b2c61c1',
     })
   })
 
@@ -122,8 +122,8 @@ describe('AdminThesisTab workspace organization', () => {
   })
 
   test('keeps the thesis API surface identical (full call expressions)', () => {
-    expect(apiCalls.length).toBe(5)
-    expect(sha([...apiCalls].sort().join('||'))).toBe('79ed6edf2b865091c447573fec37781fa89c6414501b421a1fbb0e827798f904')
+    expect(apiCalls.length).toBe(6)
+    expect(sha([...apiCalls].sort().join('||'))).toBe('e4e757f0655b627937fc7d1aa8328fe5481d4d064a985982b924033bb46c7504')
   })
 
   test('adds exactly one thesis detail selection state and no index-based selection', () => {

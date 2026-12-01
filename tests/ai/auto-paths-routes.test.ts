@@ -122,8 +122,8 @@ const PURPOSE_AUDIT: Array<{ file: string; purpose: string; taskType: string; ta
   { file: 'src/app/api/admin/assignments/suggest/route.ts', purpose: 'GENERATION', taskType: 'ASSIGNMENT_SUGGEST' },
   { file: 'src/app/api/admin/study-schedule/generate/route.ts', purpose: 'GENERATION', taskType: 'STUDY_SCHEDULE' },
   { file: 'src/app/api/supervisor/thesis-review/route.ts', purpose: 'ANALYSIS', taskType: 'THESIS_REVIEW' },
-  { file: 'src/app/api/thesis/[id]/process-step/route.ts', purpose: 'ANALYSIS', taskType: 'THESIS_CHUNK_SUMMARY' },
-  { file: 'src/app/api/thesis/[id]/process-step/route.ts', purpose: 'ANALYSIS', taskType: 'THESIS_DIGEST' },
+  { file: 'src/lib/thesis-processor.ts', purpose: 'ANALYSIS', taskType: 'THESIS_CHUNK_SUMMARY' },
+  { file: 'src/lib/thesis-processor.ts', purpose: 'ANALYSIS', taskType: 'THESIS_DIGEST' },
 ]
 
 describe('per-route purpose audit (step 7i)', () => {

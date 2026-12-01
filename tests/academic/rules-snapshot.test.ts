@@ -65,7 +65,7 @@ function makeWorld(formula: typeof W1) {
     programAssignment: { findMany: async () => [] },
     assignmentSubmission: { findMany: async () => [] },
     thesisSubmission: {
-      findFirst: async () => ({ status: 'RESULT_APPROVED', passed: true, resultScore: 80, aiScore: 90, defenseStatus: 'DONE' }),
+      findFirst: async () => ({ status: 'RESULT_APPROVED', passed: true, resultScore: 80, writtenScore: 90, aiScore: null, defenseStatus: 'DONE' }),
     },
   }
   return { state, client }

@@ -65,7 +65,7 @@ export async function canAccessStorageKeyWithClient(client: FileAccessClient, ke
   if (assignment?.userId === user.id) return true
 
   const thesis = await client.thesisSubmission.findFirst({
-    where: { OR: [{ fileStorageKey: key }, { recordingStorageKey: key }] },
+    where: { OR: [{ fileStorageKey: key }, { recordingStorageKey: key }, { versions: { some: { storageKey: key } } }] },
     select: { userId: true, admission: { select: { userId: true, supervisorId: true } } },
   })
   if (thesis?.userId === user.id) return true

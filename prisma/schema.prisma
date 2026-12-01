@@ -1601,6 +1601,15 @@ model ThesisSubmission {
   fileName String?
   fileMime String?
   fileSize Int?
+  fileVersion Int @default(0)
+  fileUploadedAt DateTime?
+  versions ThesisFileVersion[]
+  writtenScore Float?
+  defenseMode String @default("ACADEMY")
+  defenseLocation String?
+  defenseAttendance String?
+  revisionRequestedVersion Int?
+  supervisorReadyVersion Int?
   defenseBreakdown Json?
   status      String   @default("SUBMITTED") // SUBMITTED | SCHEDULED | RESULT_APPROVED | NEEDS_REVISION
   defenseDate DateTime?
@@ -1631,6 +1640,22 @@ model ThesisSubmission {
   reviewedAt  DateTime?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+}
+
+model ThesisFileVersion {
+  id String @id @default(cuid())
+  thesisId String
+  thesis ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
+  version Int
+  fileName String?
+  storageKey String
+  uploadedAt DateTime?
+  archivedAt DateTime @default(now())
+  extractionStatus String?
+  digest Json?
+
+  @@unique([thesisId, version])
+  @@index([storageKey])
 }
 
 model ThesisChunk {

@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { api } from '@/lib/store'
+import { ThesisFileReport, type ArchivedThesisFile } from '@/components/aact/ThesisFileReport'
+import { defenseModes, type DefenseMode } from '@/lib/thesis-meeting'
 import { useToast } from '@/hooks/use-toast'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -32,6 +34,15 @@ interface ThesisData {
   defenseDate?: string | null
   committee?: string | null
   agentMember?: string | null
+  digest?: ArchivedThesisFile['digest']
+  revisionRequestedVersion?: number | null
+  fileVersion?: number
+  supervisorReadyVersion?: number | null
+  versions?: ArchivedThesisFile[]
+  defenseMode?: DefenseMode
+  defenseLocation?: string | null
+  defenseAttendance?: string | null
+  writtenScore?: number | null
   defenseMeetingUrl?: string | null
   defenseStatus?: string | null
   aiScore?: number | null
@@ -167,30 +178,22 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
 
   const thesis = data?.thesis ?? null
 
-  // دفع معالجة الملف (استخراج/تحليل) خطوة بخطوة حتى الجاهزية أو الفشل
-  const kickProcessing = useCallback(async () => {
+  const extractionStatus = thesis?.extractionStatus
+  useEffect(() => {
+    if (!['UPLOADED', 'EXTRACTING', 'ANALYZING'].includes(extractionStatus || '')) return
+    const timer = window.setInterval(load, 15000)
+    return () => window.clearInterval(timer)
+  }, [extractionStatus, load])
+
+  async function kickProcessing() {
     if (!thesis || processingRef.current) return
     processingRef.current = true
     try {
-      for (let i = 0; i < 24; i++) {
-        const d = await api<{ thesis?: { extractionStatus?: string } }>(`/api/thesis/${thesis.id}/process-step`, { method: 'POST' })
-        const st = d?.thesis?.extractionStatus
-        if (!st || st === 'READY' || st === 'FAILED') break
-        await new Promise((r) => setTimeout(r, 1200))
-      }
+      await api(`/api/thesis/${thesis.id}/process-step`, { method: 'POST' })
     } catch {
-      // الخطأ يظهر من حالة الاستخراج بعد إعادة التحميل
-    } finally {
-      processingRef.current = false
-      load()
-    }
-  }, [thesis, load])
-
-  useEffect(() => {
-    if (thesis && ['UPLOADED', 'EXTRACTING', 'ANALYZING'].includes(thesis.extractionStatus || '')) {
-      void kickProcessing()
-    }
-  }, [thesis, kickProcessing])
+      toast({ title: 'تعذر استئناف معالجة الملف', variant: 'destructive' })
+    } finally { processingRef.current = false; load() }
+  }
 
   const uploadFile = async (file: File) => {
     if (!thesis) return
@@ -393,6 +396,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
               </div>
             )}
 
+            <ThesisFileReport {...thesis} />
             {/* ملف البحث والمعالجة */}
             {UPLOADABLE.includes(thesis.status) && (
               <div className="space-y-2.5 border-t border-dashed pt-3">
@@ -478,7 +482,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
           key={`${thesis?.id || 'new'}-${canSubmitFinal ? 'FINAL' : 'PLAN'}-${thesis?.updatedAt || ''}-${approvedTitle?.id || ''}-${approvedTitle?.proposedTitle || ''}`}
           stage={canSubmitFinal ? 'FINAL' : 'PLAN'}
           admissionId={admission.id}
-          finalFileReady={!canSubmitFinal || Boolean(thesis?.downloadUrl)}
+          finalFileReady={!canSubmitFinal || Boolean(thesis?.downloadUrl && (thesis.revisionRequestedVersion == null || (thesis.fileVersion ?? 0) > thesis.revisionRequestedVersion))}
           topicRequestId={!canSubmitFinal ? approvedTitle?.id : undefined}
           initialTitle={canSubmitFinal ? thesis?.title || '' : approvedTitle?.proposedTitle || thesis?.title || ''}
           initialAbstract={thesis?.abstract || ''}
@@ -511,6 +515,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
               <p className="flex items-center gap-1.5">
                 <CalendarClock className="h-4 w-4 text-[#e0b83a]" /> الموعد: {fmtDate(thesis.defenseDate, true)}
               </p>
+              <p>طريقة المناقشة: {defenseModes[thesis.defenseMode || 'ACADEMY']} {thesis.defenseLocation}</p>
               {committee.length > 0 && (
                 <p className="flex items-start gap-1.5">
                   <Users2 className="mt-0.5 h-4 w-4 shrink-0 text-[#e0b83a]" /> اللجنة: {committee.join('، ')}
@@ -524,16 +529,16 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
               )}
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button onClick={() => setRoomOpen(true)} className="bg-[#c9a227] font-black text-black hover:bg-[#e0b83a]">
+              {(!thesis.defenseMode || thesis.defenseMode === 'ACADEMY') && <Button onClick={() => setRoomOpen(true)} className="bg-[#c9a227] font-black text-black hover:bg-[#e0b83a]">
                 <Video className="ml-1 h-4 w-4" /> دخول قاعة المناقشة
-              </Button>
+              </Button>}
               {thesis.defenseMeetingUrl && (
                 <a
                   href={thesis.defenseMeetingUrl}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-1.5 rounded-md border border-white/40 px-3 py-2 text-xs font-black text-white transition hover:bg-white/10">
-                  <ExternalLink className="h-4 w-4" /> الاجتماع الخارجي (Zoom)
+                  <ExternalLink className="h-4 w-4" /> دخول الاجتماع الخارجي
                 </a>
               )}
               {thesis.recordingUrl && (
@@ -563,6 +568,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
                 <span className="text-2xl font-black text-[#e0b83a]">{thesis.resultScore}</span>
                 <span className="text-xs font-bold leading-relaxed">
                   الدرجة النهائية للمناقشة
+                  {thesis.writtenScore != null && <p>درجة البحث المكتوب: {thesis.writtenScore}/100</p>}
                   <br />
                   {thesis.passed ? 'النتيجة: ناجح — مبارك!' : 'النتيجة: لم يجتز — راجع ملاحظات اللجنة أعلاه'}
                 </span>

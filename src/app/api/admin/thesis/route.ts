@@ -1,5 +1,6 @@
-import { Prisma } from '@prisma/client'
+import { defenseModes, externalDefense, validCommitteeScore } from '@/lib/thesis-meeting'
 import { NextRequest, NextResponse } from 'next/server'
+import { thesisHistoryLinks, thesisHistorySelect } from '@/lib/thesis-file-history'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { notify, audit } from '@/lib/notify'
@@ -25,7 +26,8 @@ export async function GET() {
         defenseDate: true,
         committee: true,
         agentMember: true,
-        defenseMeetingUrl: true,
+        defenseMeetingUrl: true, defenseMode: true, defenseLocation: true, defenseAttendance: true,
+        writtenScore: true, fileVersion: true, supervisorReadyVersion: true, versions: thesisHistorySelect,
         defenseStatus: true,
         reviewNote: true,
         reviewNotes: { orderBy: { createdAt: 'desc' }, take: 10 },
@@ -55,7 +57,7 @@ export async function GET() {
     const theses = rows.map((t) => {
       const { fileStorageKey, recordingStorageKey, fileUrl: _legacyFileUrl, recordingUrl: _legacyRecordingUrl, ...safe } = t
       return {
-        ...safe,
+        ...safe, versions: thesisHistoryLinks(t.versions),
         fileUrl: fileStorageKey ? getStorageDownloadPathForKey(fileStorageKey) : null,
         downloadUrl: fileStorageKey ? getStorageDownloadPathForKey(fileStorageKey) : null,
         recordingUrl: recordingStorageKey ? getStorageDownloadPathForKey(recordingStorageKey) : null,
@@ -93,7 +95,7 @@ function parseDefenseMeetingUrl(raw: unknown): { ok: true; value: string | null 
 export async function PATCH(req: NextRequest) {
   try {
     const admin = await requireAdmin()
-    const { id, action, defenseDate, committee, agentMember, resultScore, passed, reviewNote, defenseMeetingUrl } = await req.json()
+    const { id, action, defenseDate, committee, agentMember, resultScore, passed, reviewNote, defenseMeetingUrl, defenseMode = 'ACADEMY', defenseLocation, fileVersion, writtenScore, defenseAttendance, defenseMinutes } = await req.json()
     const safeReviewNote = String(reviewNote || '').trim().slice(0, 2000)
     const thesis = await db.thesisSubmission.findUnique({
       where: { id },
@@ -117,12 +119,13 @@ export async function PATCH(req: NextRequest) {
       }).catch(() => {})
     }
 
+    const conflict = () => NextResponse.json({ error: 'تغيّرت حالة البحث؛ حدّث الصفحة وراجع النسخة الحالية' }, { status: 409 })
     if (action === 'APPROVE_PLAN') {
       if (thesis.status !== 'PLAN_SUBMITTED') {
         return NextResponse.json({ error: 'لا توجد خطة بحث بانتظار الاعتماد لهذا الطالب' }, { status: 400 })
       }
       const updated = await db.thesisSubmission.update({
-        where: { id },
+        where: { id, status: thesis.status },
         data: { status: 'PLAN_APPROVED', reviewNote: safeReviewNote || null, reviewedAt: new Date() },
       })
       await notify(
@@ -147,7 +150,7 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ error: 'هذا الإجراء خاص بخطة البحث' }, { status: 400 })
       }
       const updated = await db.thesisSubmission.update({
-        where: { id },
+        where: { id, status: thesis.status },
         data: { status: 'PLAN_NEEDS_REVISION', reviewNote: safeReviewNote || null, reviewedAt: new Date() },
       })
       await notify(
@@ -168,27 +171,11 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (action === 'REPROCESS') {
-      if (thesis.defenseStatus === 'COMPLETED') return NextResponse.json({ error: 'لا يمكن إعادة معالجة بحث بعد اكتمال المناقشة' }, { status: 409 })
-      const updated = await db.$transaction(async (tx) => {
-        await tx.thesisChunk.deleteMany({ where: { thesisId: id } })
-        return tx.thesisSubmission.update({
-          where: { id },
-          data: {
-            extractionStatus: 'UPLOADED',
-            extractionError: null,
-            extractionPagesDone: 0,
-            extractionTotalPages: null,
-            extractionLockedUntil: null,
-            extractionLockToken: null,
-            pageCount: null,
-            wordCount: null,
-            digest: Prisma.JsonNull,
-            extractedAt: null,
-          },
-        })
-      })
+      if (thesis.extractionStatus !== 'FAILED' || !thesis.fileStorageKey) return conflict()
+      const { processThesisStep } = await import('@/lib/thesis-processor')
+      await processThesisStep(id, true)
       await audit(admin, 'REPROCESS_THESIS', 'ThesisSubmission', id, thesis.title)
-      return NextResponse.json({ ok: true, thesis: updated })
+      return NextResponse.json({ ok: true })
     }
 
     if (action === 'REQUEST_FINAL_REVISION') {
@@ -196,8 +183,8 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ error: 'هذا الإجراء خاص بالبحث النهائي بعد تسليمه' }, { status: 400 })
       }
       const updated = await db.thesisSubmission.update({
-        where: { id },
-        data: { status: 'FINAL_NEEDS_REVISION', reviewNote: safeReviewNote || null, reviewedAt: new Date() },
+        where: { id, status: thesis.status, fileVersion: thesis.fileVersion },
+        data: { status: 'FINAL_NEEDS_REVISION', supervisorReadyVersion: null, revisionRequestedVersion: thesis.fileVersion, reviewNote: safeReviewNote || null, reviewedAt: new Date() },
       })
       await notify(
         thesis.userId,
@@ -221,60 +208,50 @@ export async function PATCH(req: NextRequest) {
     if (action === 'SCHEDULE') {
       let committeeList: string[] = []
       try { committeeList = JSON.parse(committee || '[]') } catch (error) { console.warn('Failed to parse thesis defense committee JSON.', error) }
-      committeeList = committeeList.filter((s: string) => s.trim()).slice(0, 6)
-      if (committeeList.length === 0 || !defenseDate) {
+      if (thesis.status !== 'SUBMITTED') return conflict()
+      if (!thesis.fileStorageKey || thesis.extractionStatus !== 'READY' || thesis.supervisorReadyVersion !== thesis.fileVersion || fileVersion !== thesis.fileVersion) {
+        return NextResponse.json({ error: 'أكمل تحليل النسخة واعتماد جاهزيتها قبل جدولة المناقشة' }, { status: 409 })
+      }
+      if (!Array.isArray(committeeList)) committeeList = []
+      committeeList = committeeList.filter(s => typeof s === 'string' && s.trim()).map(s => s.trim()).slice(0, 6)
+      if (!committeeList.length || !defenseDate || !Number.isFinite(new Date(defenseDate).getTime())) {
         return NextResponse.json({ error: 'تاريخ المناقشة وأعضاء اللجنة مطلوبون' }, { status: 400 })
       }
-      let meetingUrlValue: string | null | undefined
-      if (defenseMeetingUrl !== undefined) {
-        const parsed = parseDefenseMeetingUrl(defenseMeetingUrl)
-        if (!parsed.ok) return NextResponse.json({ error: 'رابط الاجتماع الخارجي غير صالح — يجب أن يبدأ بـ https' }, { status: 400 })
-        meetingUrlValue = parsed.value
+      if (typeof defenseMode !== 'string' || !Object.hasOwn(defenseModes, defenseMode)) {
+        return NextResponse.json({ error: 'اختر طريقة مناقشة صالحة' }, { status: 400 })
       }
-      const updated = await db.thesisSubmission.update({
-        where: { id },
-        data: {
-          status: 'SCHEDULED',
-          defenseDate: new Date(defenseDate),
-          committee: JSON.stringify(committeeList),
-          agentMember: agentMember?.trim() || null,
-          ...(meetingUrlValue !== undefined ? { defenseMeetingUrl: meetingUrlValue } : {}),
-        },
-      })
-      // عضو من الوكيل الدولي في اللجنة → مستحق 100$ وفق العقد
-      if (agentMember?.trim()) {
-        const agent = await db.agentApplication.findFirst({
-          where: { kind: 'AGENCY', status: 'APPROVED' },
+      const link = parseDefenseMeetingUrl(defenseMeetingUrl ?? thesis.defenseMeetingUrl)
+      const location = String(defenseLocation || '').trim().slice(0, 500)
+      if (!link.ok || (externalDefense(defenseMode) && !link.value) || (defenseMode === 'ONSITE' && !location)) {
+        return NextResponse.json({ error: 'أدخل رابط الاجتماع أو مكان المناقشة بحسب الطريقة المختارة' }, { status: 400 })
+      }
+      const member = String(agentMember || '').trim()
+      const settings = member ? await getSettings() : null
+      const updated = await db.$transaction(async tx => {
+        const scheduled = await tx.thesisSubmission.update({
+          where: { id, status: 'SUBMITTED', extractionStatus: 'READY', supervisorReadyVersion: fileVersion, fileVersion },
+          data: { status: 'SCHEDULED', defenseDate: new Date(defenseDate), committee: JSON.stringify(committeeList),
+            agentMember: member || null, defenseMode, defenseLocation: defenseMode === 'ONSITE' ? location : null,
+            defenseMeetingUrl: defenseMode === 'ONSITE' ? null : link.value },
         })
-        if (agent) {
-          const settings = await getSettings()
-          const fee = parseFloat(settings.COMMITTEE_MEMBER_FEE || '100')
-          const dueDate = new Date()
-          dueDate.setDate(dueDate.getDate() + 14)
-          await db.revenueShareTransaction.create({
-            data: {
-              agentId: agent.id,
-              type: 'COMMITTEE_FEE',
-              description: `مشاركة في لجنة مناقشة بحث «${thesis.title.slice(0, 60)}» — 100$ وفق العقد`,
-              amount: fee,
-              dueDate,
-              programCountry: thesis.user.country || null,
-            },
-          })
+        if (thesis.admissionId) await tx.admissionApplication.update({
+          where: { id: thesis.admissionId, userId: thesis.userId }, data: { status: 'SCHEDULED' },
+        })
+        if (member && settings) {
+          const agent = await tx.agentApplication.findFirst({ where: { kind: 'AGENCY', status: 'APPROVED' } })
+          if (agent) await tx.revenueShareTransaction.create({ data: {
+            agentId: agent.id, type: 'COMMITTEE_FEE', description: `مشاركة في لجنة مناقشة بحث «${thesis.title.slice(0, 60)}»`,
+            amount: parseFloat(settings.COMMITTEE_MEMBER_FEE || '100'), dueDate: new Date(Date.now() + 14 * 86400000),
+            programCountry: thesis.user.country || null,
+          } })
         }
-      }
-      // تحديث حالة الطلب إلى مجدول للمناقشة
-      if (thesis.admissionId) {
-        await db.admissionApplication.update({
-          where: { id: thesis.admissionId },
-          data: { status: 'SCHEDULED' },
-        }).catch((error) => { console.warn('Failed to update admission status after defense scheduling.', error) })
-      }
+        return scheduled
+      })
       await notify(
         thesis.userId,
         'DEFENSE',
         'تم تحديد موعد مناقشتك',
-        `بمناسبة بحث «${thesis.title}»: حُدد موعد المناقشة ${new Date(defenseDate).toLocaleDateString('ar-EG')} أمام اللجنة المختصة (${committeeList.length} أعضاء${agentMember ? ' + عضو الوكيل الدولي' : ''}). حظاً موفقاً!${updated.defenseMeetingUrl ? `\nرابط الاجتماع الخارجي للمناقشة (بديل جاهز عند أي عطل باتصال القاعة): ${updated.defenseMeetingUrl}` : ''}`,
+        `بمناسبة بحث «${thesis.title}»: حُدد موعد المناقشة ${new Date(defenseDate).toLocaleDateString('ar-EG')} أمام اللجنة المختصة (${committeeList.length} أعضاء${agentMember ? ' + عضو الوكيل الدولي' : ''}). ${updated.defenseLocation || ''} حظاً موفقاً!${updated.defenseMeetingUrl ? `\nرابط اجتماع المناقشة: ${updated.defenseMeetingUrl}` : ''}`,
         'dashboard'
       )
       await audit(admin, 'SCHEDULE_DEFENSE', 'ThesisSubmission', id, `${thesis.title} — ${defenseDate}`)
@@ -301,8 +278,9 @@ export async function PATCH(req: NextRequest) {
     if (action === 'SET_DEFENSE_MEETING_URL') {
       const parsed = parseDefenseMeetingUrl(defenseMeetingUrl)
       if (!parsed.ok) return NextResponse.json({ error: 'رابط الاجتماع الخارجي غير صالح — يجب أن يبدأ بـ https' }, { status: 400 })
+      if (externalDefense(thesis.defenseMode) && !parsed.value) return NextResponse.json({ error: 'رابط الاجتماع مطلوب لهذه المناقشة' }, { status: 400 })
       const updated = await db.thesisSubmission.update({
-        where: { id },
+        where: { id, status: thesis.status, defenseMode: thesis.defenseMode },
         data: { defenseMeetingUrl: parsed.value },
       })
       if (parsed.value) {
@@ -310,7 +288,7 @@ export async function PATCH(req: NextRequest) {
           thesis.userId,
           'DEFENSE',
           'رابط اجتماع مناقشتك جاهز',
-          `أضافت الإدارة رابط اجتماع خارجي لمناقشة بحث «${thesis.title}»${thesis.defenseDate ? ` (${new Date(thesis.defenseDate).toLocaleDateString('ar-EG')})` : ''} — استعمله إذا تعذر اتصال قاعة المنصة:\n${parsed.value}`,
+          `أضافت الإدارة رابط اجتماع خارجي لمناقشة بحث «${thesis.title}»${thesis.defenseDate ? ` (${new Date(thesis.defenseDate).toLocaleDateString('ar-EG')})` : ''} — افتح الرابط في موعد المناقشة:\n${parsed.value}`,
           'dashboard'
         ).catch(() => {})
       }
@@ -320,18 +298,27 @@ export async function PATCH(req: NextRequest) {
 
     // اعتماد نتيجة المناقشة
     if (action === 'RESULT') {
-      if (resultScore === undefined || passed === undefined) {
-        return NextResponse.json({ error: 'الدرجة والنتيجة مطلوبتان' }, { status: 400 })
+      if (thesis.status !== 'SCHEDULED') return conflict()
+      if (!validCommitteeScore(resultScore) || !validCommitteeScore(writtenScore) || typeof passed !== 'boolean') {
+        return NextResponse.json({ error: 'درجتا البحث والمناقشة من 0 إلى 100 وقرار اللجنة مطلوبة' }, { status: 400 })
       }
-      const updated = await db.thesisSubmission.update({
-        where: { id },
-        data: { status: 'RESULT_APPROVED', resultScore, passed, reviewedAt: new Date() },
+      const attendance = String(defenseAttendance || '').trim().slice(0, 1000)
+      const minutes = String(defenseMinutes || thesis.defenseMinutes || '').trim().slice(0, 12000)
+      if (!attendance || !minutes) return NextResponse.json({ error: 'أدخل أسماء الحاضرين ومحضر المناقشة' }, { status: 400 })
+      const updated = await db.$transaction(async tx => {
+        const result = await tx.thesisSubmission.update({
+          where: { id, status: 'SCHEDULED' },
+          data: { status: 'RESULT_APPROVED', defenseStatus: 'COMPLETED', defenseCompletedAt: thesis.defenseCompletedAt || new Date(),
+            writtenScore, resultScore, passed, defenseAttendance: attendance, defenseMinutes: minutes, reviewedAt: new Date() },
+        })
+        if (thesis.admissionId) await tx.admissionApplication.update({
+          where: { id: thesis.admissionId, userId: thesis.userId }, data: { status: 'RESULT_APPROVED' },
+        })
+        await tx.thesisReviewNote.create({ data: { thesisId: id, stage: 'RESULT', action: 'RESULT_NOTE', authorId: admin.id,
+          authorName: admin.name, note: `البحث المكتوب: ${writtenScore}/100، المناقشة: ${resultScore}/100. ${safeReviewNote}` } })
+        return result
       })
       if (thesis.admissionId) {
-        await db.admissionApplication.update({
-          where: { id: thesis.admissionId },
-          data: { status: 'RESULT_APPROVED' },
-        }).catch(() => {})
         if (passed) {
           const admission = await db.admissionApplication.findUnique({
             where: { id: thesis.admissionId },
@@ -356,11 +343,10 @@ export async function PATCH(req: NextRequest) {
         'DEFENSE',
         passed ? 'مبروك — اجتزت مناقشة بحثك!' : 'نتيجة المناقشة',
         passed
-          ? `تم اعتماد نتيجة مناقشة بحث «${thesis.title}» بدرجة ${resultScore}. بعد سداد الرسوم الدراسية الكاملة تُصدر شهادتك خلال 30 يوماً كحد أقصى.`
+          ? `تم اعتماد نتيجة مناقشة بحث «${thesis.title}» بدرجة ${resultScore}. درجة البحث المكتوب ${writtenScore}. تُراجع أهلية التخرج وفق نتائج البرنامج والرسوم.`
           : `نتيجة مناقشة «${thesis.title}»: لم تُعتمد النتيجة (الدرجة ${resultScore}). يرجى مراجعة مشرفك الأكاديمي لتعديلات البحث.`,
         'dashboard'
       )
-      await saveReviewHistory('RESULT', 'RESULT_NOTE', safeReviewNote || `نتيجة المناقشة: ${resultScore} - ${passed ? 'مجتاز' : 'غير مجتاز'}`, true)
       if (thesis.user?.email) {
         emailThesisResultApproved(thesis.user.email, thesis.user.name || 'الطالب', thesis.title, Number(resultScore), Boolean(passed)).catch(() => {})
       }
@@ -373,6 +359,7 @@ export async function PATCH(req: NextRequest) {
     if (e?.message === 'UNAUTHORIZED') {
       return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 403 })
     }
+    if (e?.code === 'P2025') return NextResponse.json({ error: 'تغيّرت حالة البحث؛ حدّث الصفحة' }, { status: 409 })
     console.error('admin thesis PATCH error:', e)
     return NextResponse.json({ error: 'تعذر التحديث' }, { status: 500 })
   }

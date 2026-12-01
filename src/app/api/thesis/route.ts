@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { thesisHistoryLinks, thesisHistorySelect } from '@/lib/thesis-file-history'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { notify, audit } from '@/lib/notify'
@@ -91,7 +92,8 @@ const studentThesisSelect = {
   defenseDate: true,
   committee: true,
   agentMember: true,
-  defenseMeetingUrl: true,
+  defenseMeetingUrl: true, defenseMode: true, defenseLocation: true, defenseAttendance: true,
+        revisionRequestedVersion: true, writtenScore: true, fileVersion: true, supervisorReadyVersion: true, versions: thesisHistorySelect,
   defenseStatus: true,
   aiScore: true,
   aiRecommendation: true,
@@ -104,7 +106,7 @@ const studentThesisSelect = {
   resultScore: true,
   passed: true,
   extractionStatus: true,
-  extractionError: true,
+  extractionError: true, extractionPagesDone: true, extractionTotalPages: true,
   pageCount: true,
   wordCount: true,
   digest: true,
@@ -172,7 +174,7 @@ export async function GET(req: NextRequest) {
         }))
       : null
     const safeThesis = thesis ? {
-      ...thesis,
+      ...thesis, versions: thesisHistoryLinks(thesis.versions || []),
       fileUrl: thesis.fileStorageKey ? getStorageDownloadPathForKey(thesis.fileStorageKey) : null,
       downloadUrl: thesis.fileStorageKey ? getStorageDownloadPathForKey(thesis.fileStorageKey) : null,
       recordingUrl: thesis.recordingStorageKey ? getStorageDownloadPathForKey(thesis.recordingStorageKey) : null,
@@ -296,6 +298,9 @@ export async function POST(req: NextRequest) {
       }
       if (requestedStage === 'FINAL') {
         if (existing!.title !== values.title) return { error: 'عنوان البحث المعتمد لا يتغير عند التسليم النهائي؛ اطلب تعديل الخطة من الإدارة', status: 409 } as const
+        if (existing!.revisionRequestedVersion != null && existing!.fileVersion <= existing!.revisionRequestedVersion) {
+          return { error: 'ارفع النسخة المعدّلة قبل إعادة التسليم', status: 409 } as const
+        }
         if (!existing!.fileStorageKey) return { error: 'ارفع ملف البحث النهائي قبل تسليمه للمراجعة', status: 409 } as const
       }
       let thesis
