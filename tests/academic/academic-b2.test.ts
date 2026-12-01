@@ -8,6 +8,7 @@ let storedReadResult: { buffer: Buffer; mimeType: string } | null = null
 let certificate: any
 let thesisRows: any[] = []
 let titleRequests: any[] = []
+let thesisNotes: any[] = []
 const bankTopics = [{ id: 'topic-new', programId: 'program-new', title: 'عنوان معتمد من البنك', status: 'APPROVED', source: 'ADMIN' }, { id: 'topic-old', programId: 'program-old', title: 'عنوان لبرنامج آخر', status: 'APPROVED', source: 'ADMIN' }]
 let singleAdmission = false
 let gateOpen = true
@@ -63,6 +64,7 @@ const db: any = {
       return row
     },
   },
+  thesisReviewNote: { create: async ({ data }: any) => { thesisNotes.push(data); return data } },
   thesisTopic: {
     findMany: async ({ where }: any) => bankTopics.filter(row => matchWhere(row, where)),
     findFirst: async ({ where }: any) => bankTopics.find(row => matchWhere(row, where)) || null,
@@ -199,6 +201,7 @@ beforeEach(() => {
   appealUpdateCount = 1
   singleAdmission = false
   titleRequests = []
+  thesisNotes = []
   gateOpen = true
   completedEnrollment = false
   storedReadResult = { buffer: Buffer.from('webm-data'), mimeType: 'video/webm' }
@@ -361,5 +364,42 @@ describe('academic B2 safety', () => {
     expect((await decide(request.id, 'APPROVED')).status).toBe(409)
     expect((await post({ admissionId: 'adm-new', title: 'مقترح الطالب', topicRequestId: request.id })).status).toBe(409)
     expect((await post({ admissionId: 'adm-new', title: approved.proposedTitle, topicRequestId: approved.id })).status).toBe(200)
+  })
+
+  test('a formal title change on an approved plan requires admin approval and reopens the plan without changing its file', async () => {
+    const thesis = thesisRows.find(t => t.id === 'thesis-new')!
+    thesis.status = 'PLAN_APPROVED'
+    thesis.fileStorageKey = null
+    const originalTitle = thesis.title
+    const proposed = await propose({ proposedTitle: 'عنوان بديل للبحث' })
+    expect(proposed.status).toBe(200)
+    const request = (await json(proposed)).request
+    expect(thesis.title).toBe(originalTitle)
+    expect(thesis.status).toBe('PLAN_APPROVED')
+    const approved = await decide(request.id, 'APPROVED')
+    expect(approved.status).toBe(200)
+    expect(thesis.title).toBe('عنوان بديل للبحث')
+    expect(thesis.status).toBe('PLAN_NEEDS_REVISION')
+    expect(thesisNotes[0].action).toBe('APPROVE_TITLE_CHANGE')
+    expect(thesisNotes[0].note).toContain(originalTitle)
+    expect((await post({ admissionId: 'adm-new', title: originalTitle })).status).toBe(409)
+    expect((await post({ admissionId: 'adm-new', title: thesis.title, topicRequestId: request.id })).status).toBe(200)
+  })
+
+  test('a file uploaded before title approval prevents mixing an old document and a new title', async () => {
+    const thesis = thesisRows.find(t => t.id === 'thesis-new')!
+    thesis.status = 'PLAN_APPROVED'
+    thesis.fileStorageKey = null
+    const originalTitle = thesis.title
+    const requested = await propose({ proposedTitle: 'عنوان بديل قبل الرفع' })
+    expect(requested.status).toBe(200)
+    const request = (await json(requested)).request
+    thesis.fileStorageKey = 'thesis/original.pdf'
+    expect((await decide(request.id, 'APPROVED')).status).toBe(409)
+    expect(thesis.title).toBe(originalTitle)
+    expect(thesis.fileStorageKey).toBe('thesis/original.pdf')
+    expect(titleRequests[0].status).toBe('PENDING')
+    expect((await decide(request.id, 'REJECTED', { adminNote: 'احتفظ بالنسخة الأصلية' })).status).toBe(200)
+    expect((await propose({ proposedTitle: 'عنوان جديد بعد الرفع' })).status).toBe(409)
   })
 })
