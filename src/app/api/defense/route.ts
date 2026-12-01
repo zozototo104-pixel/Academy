@@ -233,6 +233,7 @@ export async function POST(req: NextRequest) {
 
       const answerState = await db.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT "id" FROM "ThesisSubmission" WHERE "id" = ${thesis.id} FOR UPDATE`
+        if (!await tx.thesisSubmission.findFirst({ where: activeLegacyDefenseWhere(thesis), select: { id: true } })) return null
         const history = await tx.defenseMessage.findMany({
           where: { thesisId: thesis.id, role: { in: ['AI_EXPERT', 'STUDENT'] } },
           orderBy: { createdAt: 'asc' },
@@ -245,6 +246,7 @@ export async function POST(req: NextRequest) {
         })
         return { history, lastQuestion, answeredCount, studentMessageId: studentMessage.id }
       })
+      if (!answerState) return staleLegacyDefense()
       const { history, lastQuestion, answeredCount } = answerState
 
       const criterion = DEFENSE_CRITERIA[Math.min(answeredCount, DEFENSE_CRITERIA.length - 1)]
@@ -260,10 +262,13 @@ export async function POST(req: NextRequest) {
       )
       const result = await aiEvaluate(thesis.title, thesisContextForEval.slice(0, 2000), lastQuestion?.content || '', answer, answeredCount + 1, QUESTIONS_COUNT, defenseAcademicContext, criterion)
 
-      await db.defenseMessage.update({
-        where: { id: answerState.studentMessageId },
-        data: { score: result.score },
+      const scoreSaved = await db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM "ThesisSubmission" WHERE id = ${thesis.id} FOR UPDATE`
+        if (!await tx.thesisSubmission.findFirst({ where: activeLegacyDefenseWhere(thesis), select: { id: true } })) return false
+        await tx.defenseMessage.update({ where: { id: answerState.studentMessageId }, data: { score: result.score } })
+        return true
       })
+      if (!scoreSaved) return staleLegacyDefense()
 
       if (answeredCount + 1 >= QUESTIONS_COUNT) {
         // آخر إجابة → ختام الجلسة والتوصية والمحضر التلقائي
@@ -309,9 +314,13 @@ export async function POST(req: NextRequest) {
           result.feedback ? `تعليق اللجنة: ${result.feedback}` : '',
           result.nextQuestion,
         ].filter(Boolean).join('\n\n')
-        await db.defenseMessage.create({
-          data: { thesisId: thesis.id, role: 'AI_EXPERT', content: interactiveReply },
+        const replied = await db.$transaction(async tx => {
+          await tx.$queryRaw`SELECT id FROM "ThesisSubmission" WHERE id = ${thesis.id} FOR UPDATE`
+          if (!await tx.thesisSubmission.findFirst({ where: activeLegacyDefenseWhere(thesis), select: { id: true } })) return false
+          await tx.defenseMessage.create({ data: { thesisId: thesis.id, role: 'AI_EXPERT', content: interactiveReply } })
+          return true
         })
+        if (!replied) return staleLegacyDefense()
       }
 
       const messages = await db.defenseMessage.findMany({ where: { thesisId: thesis.id }, orderBy: { createdAt: 'asc' } })
