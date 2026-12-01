@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { notify, audit } from '@/lib/notify'
-import { getExamsGate } from '@/lib/exam-gate'
+import { thesisGate } from '@/lib/progression'
+import type { Prisma } from '@prisma/client'
 import { getServiceFlow } from '@/lib/service-flows'
 import { getStorageDownloadPathForKey } from '@/lib/storage'
 
@@ -25,24 +26,42 @@ function isStudyAdmission(admission: any) {
   return flow ? flow.isStudyProgram : admission.programRef?.category !== 'SERVICE'
 }
 
-async function findLatestStudyAdmission(user: { id: string; email: string }, includeSupervisor = false) {
-  const admissions = await db.admissionApplication.findMany({
-    where: { OR: [{ userId: user.id }, { email: user.email }], status: { not: 'REJECTED' } },
+const SUBMISSION_ADMISSION_STATUSES = ['SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED']
+type ThesisClient = typeof db | Prisma.TransactionClient
+
+async function studyAdmissions(userId: string) {
+  // Match the linked account, not an email shared with an older application.
+  // Keep all study admissions for detecting an ambiguous unlinked legacy thesis.
+  const admissions = (await db.admissionApplication.findMany({
+    where: { userId, status: { not: 'REJECTED' } },
     orderBy: { createdAt: 'desc' },
-    take: 12,
     include: {
-      programRef: { select: { id: true, slug: true, category: true } },
-      ...(includeSupervisor ? { supervisor: { select: { name: true } } } : {}),
+      programRef: { select: { id: true, slug: true, category: true, semestersCount: true, titleAr: true } },
+      supervisor: { select: { name: true } },
     },
-  })
-  const admission = admissions.find(isStudyAdmission) || null
-  if (!admission?.programId) return { admission: null, enrollment: null }
-  const enrollment = await db.enrollment.findUnique({
-    where: { userId_programId: { userId: user.id, programId: admission.programId } },
-    select: { id: true, status: true },
-  })
-  if (!enrollment || !['ACTIVE', 'COMPLETED'].includes(enrollment.status)) return { admission: null, enrollment: null }
-  return { admission, enrollment }
+  })).filter(isStudyAdmission)
+  const choices = []
+  for (const admission of admissions) {
+    if (!admission.programId) continue
+    const enrollment = await db.enrollment.findUnique({
+      where: { userId_programId: { userId, programId: admission.programId } },
+      select: { id: true, status: true },
+    })
+    if (enrollment && ['ACTIVE', 'COMPLETED'].includes(enrollment.status)) choices.push({ admission, enrollment })
+  }
+  // Prefer an active registration when no explicit choice is supplied.
+  choices.sort((a, b) => Number(b.enrollment.status === 'ACTIVE') - Number(a.enrollment.status === 'ACTIVE'))
+  return { choices, allowLegacyAdoption: admissions.length === 1 && choices.length === 1 }
+}
+
+type StudyChoice = Awaited<ReturnType<typeof studyAdmissions>>['choices'][number]
+async function submissionGate(userId: string, choice: StudyChoice) {
+  const { admission, enrollment } = choice
+  if (enrollment.status !== 'ACTIVE' || !SUBMISSION_ADMISSION_STATUSES.includes(admission.status)) {
+    return { required: true, open: false, reasons: ['تسليم البحث متاح بعد التسجيل النهائي وللتسجيلات النشطة فقط'], cumulative: null }
+  }
+  return thesisGate(db, { id: enrollment.id, userId, programId: admission.programId! },
+    admission.programRef || {}, { forSubmission: true })
 }
 
 function mapThesisPlan(guide: any) {
@@ -98,38 +117,41 @@ const studentThesisSelect = {
   updatedAt: true,
 } as const
 
-async function adoptLegacyThesisForAdmission(userId: string, admissionId: string) {
-  const legacy = await db.thesisSubmission.findFirst({
-    where: { userId, admissionId: null },
-    orderBy: { createdAt: 'desc' },
-    select: studentThesisSelect,
-  })
-  if (!legacy) return null
-  const adopted = await db.thesisSubmission.updateMany({
-    where: { id: legacy.id, userId, admissionId: null },
-    data: { admissionId },
-  })
-  if (adopted.count !== 1) return null
-  return { ...legacy, admissionId }
-}
-
-async function findThesisForAdmission(userId: string, admissionId: string) {
-  const thesis = await db.thesisSubmission.findFirst({
+async function findThesisForAdmission(client: ThesisClient, userId: string, admissionId: string, allowLegacyAdoption: boolean) {
+  const thesis = await client.thesisSubmission.findFirst({
     where: { userId, admissionId },
     orderBy: { createdAt: 'desc' },
     select: studentThesisSelect,
   })
-  return thesis || adoptLegacyThesisForAdmission(userId, admissionId)
+  if (thesis) return { thesis, ambiguousLegacy: false }
+  const legacy = await client.thesisSubmission.findFirst({
+    where: { userId, admissionId: null },
+    orderBy: { createdAt: 'desc' },
+    select: studentThesisSelect,
+  })
+  if (!legacy) return { thesis: null, ambiguousLegacy: false }
+  if (!allowLegacyAdoption) return { thesis: null, ambiguousLegacy: true }
+  // A read never changes academic history; the scoped submission adopts it atomically.
+  return { thesis: legacy, ambiguousLegacy: false }
 }
 
 // GET /api/thesis — بحث التخرج الخاص بالمستخدم + بيانات طلب الالتحاق والمهلة
-export async function GET() {
+export async function GET(req?: NextRequest) {
   try {
     const user = await getCurrentUser()
     if (!user) return NextResponse.json({ thesis: null, admission: null })
-    const { admission } = await findLatestStudyAdmission(user, true)
-    const thesis = admission ? await findThesisForAdmission(user.id, admission.id) : null
-    const gate = await getExamsGate(user.id, admission?.programId)
+    const { choices, allowLegacyAdoption } = await studyAdmissions(user.id)
+    const requested = req?.nextUrl.searchParams.get('admissionId')
+    const choice = requested ? choices.find(c => c.admission.id === requested) : choices[0]
+    if (requested && !choice) return NextResponse.json({ error: 'طلب الالتحاق لا يخص تسجيلك الدراسي' }, { status: 404 })
+    const admission = choice?.admission || null
+    const resolved = admission ? await findThesisForAdmission(db, user.id, admission.id, allowLegacyAdoption) : { thesis: null, ambiguousLegacy: false }
+    const thesis = resolved.thesis
+    const gate = choice ? await submissionGate(user.id, choice) : null
+    if (gate && resolved.ambiguousLegacy) {
+      gate.open = false
+      gate.reasons = ['يوجد بحث تاريخي غير مربوط ببرنامج محدد؛ راجع الإدارة لتحديد تسجيله الصحيح', ...gate.reasons]
+    }
     const thesisPlan = admission?.programId
       ? mapThesisPlan(await db.programStudyGuide.findFirst({
           where: { programId: admission.programId, semester: 3, status: 'PUBLISHED' },
@@ -145,12 +167,15 @@ export async function GET() {
     return NextResponse.json({
       thesis: safeThesis,
       thesisPlan,
-      examsGate: gate,
+      thesisGate: gate,
+      admissions: choices.map(({ admission: a, enrollment }) => ({ id: a.id, reference: a.reference, programId: a.programId, programTitle: a.programRef?.titleAr || a.program, enrollmentStatus: enrollment.status })),
       admission: admission
         ? {
             id: admission.id,
             reference: admission.reference,
-            program: admission.program,
+            program: { titleAr: admission.programRef?.titleAr || admission.program },
+            programId: admission.programId,
+            enrollmentId: choice?.enrollment.id,
             status: admission.status,
             approvedAt: admission.approvedAt,
             thesisDeadline: admission.thesisDeadline,
@@ -169,133 +194,102 @@ export async function POST(req: NextRequest) {
   try {
     const user = await getCurrentUser()
     if (!user) return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
-    const { title, abstract, fileNote, stage } = await req.json()
+    if (user.role !== 'STUDENT') return NextResponse.json({ error: 'تسليم البحث متاح للطالب صاحب التسجيل فقط' }, { status: 403 })
+    const { title, abstract, fileNote, stage, admissionId } = await req.json()
     const requestedStage = String(stage || 'FINAL').toUpperCase()
     if (!['PLAN', 'FINAL'].includes(requestedStage)) {
       return NextResponse.json({ error: 'مرحلة تسليم غير صحيحة' }, { status: 400 })
     }
-    if (!title?.trim() || !abstract?.trim() || abstract.trim().length < 50) {
-      return NextResponse.json(
-        { error: 'عنوان البحث وملخص لا يقل عن 50 حرفاً مطلوبان' },
-        { status: 400 }
-      )
+    if (typeof title !== 'string' || !title.trim() || typeof abstract !== 'string' || abstract.trim().length < 50) {
+      return NextResponse.json({ error: 'عنوان البحث وملخص لا يقل عن 50 حرفاً مطلوبان' }, { status: 400 })
     }
-    const { admission, enrollment } = await findLatestStudyAdmission(user, false)
+    const { choices, allowLegacyAdoption } = await studyAdmissions(user.id)
+    if (!admissionId && choices.length > 1) return NextResponse.json({ error: 'حدد التسجيل الدراسي الذي يخصه البحث' }, { status: 409 })
+    const choice = admissionId ? choices.find(c => c.admission.id === admissionId) : choices[0]
+    if (!choice) return NextResponse.json({ error: 'تسليم البحث متاح بعد التسجيل النهائي في البرنامج' }, { status: 403 })
+    const { admission, enrollment } = choice
+    const gate = await submissionGate(user.id, choice)
+    if (!gate.open) return NextResponse.json({ error: gate.reasons[0] || 'شروط التأهل غير مكتملة', code: 'THESIS_GATE_CLOSED', reasons: gate.reasons }, { status: 403 })
 
-    // بوابة 1: لا تسليم بحث قبل التسجيل النهائي (سداد كامل + قبول إدارة) — إغلاق باب تجاوز الدفع
-    // (SCHEDULED/RESULT_APPROVED لمن لديه بحث مسلم مسبقاً — منع التعديل يبقى من حالة البحث أدناه)
-    if (!admission || !['SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED'].includes(admission.status)) {
-      return NextResponse.json(
-        { error: 'تسليم البحث متاح بعد التسجيل النهائي في البرنامج (سداد الرسوم وموافقة الإدارة)' },
-        { status: 403 }
-      )
-    }
-
-    // بوابة الانتقال للرسالة (المرحلة 5): حيث توجد بصمة دورة حياة،
-    // مسار الرسالة لا يفتح إلا باكتمال الفصول واعتماد نتائجها
-    // وتراكميٍّ من المعتمد فقط أكبر تمامًا من العتبة. عند أول انفتاح
-    // يُشعر الطالب والإدارة والمشرف عبر سجل الأحداث الصادرة (مفتاح
-    // عدم تكرار = مرة واحدة لكل التحاق).
-    if (enrollment?.id && admission.programId) {
-      const { thesisGate } = await import('@/lib/progression')
-      const program = await db.program.findUnique({
-        where: { id: admission.programId },
-        select: { category: true, semestersCount: true },
-      })
-      const tGate = await thesisGate(
-        db as any,
-        { id: enrollment.id, userId: user.id, programId: admission.programId },
-        program || {},
-      ).catch(() => ({ required: true, open: false, reasons: ['تعذر التحقق من أهلية الرسالة؛ أعد المحاولة لاحقًا'], cumulative: null }))
-      if (tGate.required && !tGate.open) {
-        return NextResponse.json(
-          { error: `مسار الرسالة غير مفتوح بعد: ${tGate.reasons[0] || 'شروط التأهل غير مكتملة'}.`, code: 'THESIS_GATE_CLOSED', reasons: tGate.reasons },
-          { status: 403 }
-        )
+    if (gate.required) {
+      const { enqueueOutbox, dispatchOutboxBatch } = await import('@/lib/outbox')
+      const notice = {
+        kind: 'THESIS_ELIGIBLE', title: 'تأهل لبدء مسار الرسالة',
+        body: 'اكتملت الفصول واعتمدت نتائجها وقُدمت الامتحانات المطلوبة — يمكنك الآن بدء مسار رسالة التخرج.',
+        link: '/dashboard',
       }
-      if (tGate && tGate.required && tGate.open) {
-        const { enqueueOutbox, dispatchOutboxBatch } = await import('@/lib/outbox')
-        const base = {
-          kind: 'THESIS_ELIGIBLE',
-          title: 'تأهل لبدء مسار الرسالة',
-          body: 'اكتملت فصولك واعتُمدت نتائجها وتجاوز معدّلك التراكمي العتبة — يمكنك الآن بدء مسار رسالة التخرج من بوابتك.',
-          link: '/dashboard',
-        }
-        await enqueueOutbox(db as any, { key: `thesis-eligible:${enrollment.id}:student`, recipientUserId: user.id, ...base }).catch(() => {})
-        await enqueueOutbox(db as any, {
-          key: `thesis-eligible:${enrollment.id}:admins`,
-          recipientRole: 'ADMINS',
-          kind: 'THESIS_ELIGIBLE',
-          title: 'طالب تأهل لمسار الرسالة',
-          body: 'طالب أكمل فصوله بنتائج معتمدة وتأهل لبدء مسار الرسالة.',
-          link: '/admin',
-        }).catch(() => {})
-        const supervisorId = (admission as any).supervisorId
-        if (supervisorId) {
-          await enqueueOutbox(db as any, { key: `thesis-eligible:${enrollment.id}:supervisor`, recipientUserId: supervisorId, ...base }).catch(() => {})
-        }
-        await dispatchOutboxBatch(db as any).catch(() => {})
-      }
+      await enqueueOutbox(db as any, { key: 'thesis-eligible:' + enrollment.id + ':student', recipientUserId: user.id, ...notice }).catch(() => {})
+      await enqueueOutbox(db as any, {
+        ...notice, key: 'thesis-eligible:' + enrollment.id + ':admins', recipientRole: 'ADMINS',
+        title: 'طالب تأهل لمسار الرسالة', body: 'طالب أكمل فصوله بنتائج معتمدة وتأهل لبدء مسار الرسالة.', link: '/admin',
+      }).catch(() => {})
+      if (admission.supervisorId) await enqueueOutbox(db as any, {
+        key: 'thesis-eligible:' + enrollment.id + ':supervisor', recipientUserId: admission.supervisorId, ...notice,
+      }).catch(() => {})
+      await dispatchOutboxBatch(db as any).catch(() => {})
     }
 
-    // بوابة 2 (وفق مسار المنصة الرسمي): إنهاء جميع الامتحانات أولاً ثم تسليم البحث الذي يُناقش عبر الفيديو
-    const gate = await getExamsGate(user.id, admission.programId)
-    if (gate.hasAnyExam && !gate.complete) {
-      const names = gate.missing.map((m) => m.title).join('، ')
-      return NextResponse.json(
-        { error: `يجب اجتياز جميع الامتحانات أولاً قبل تسليم بحث التخرج — المتبقي: ${names}` },
-        { status: 403 }
-      )
-    }
-
-    const existing = await findThesisForAdmission(user.id, admission.id)
-    if (existing && ['SCHEDULED', 'RESULT_APPROVED'].includes(existing.status)) {
-      return NextResponse.json({ error: 'بحثك قيد المناقشة أو تم اعتماد نتيجته — لا يمكن التعديل الآن' }, { status: 400 })
-    }
-    if (requestedStage === 'FINAL' && (!existing || !['PLAN_APPROVED', 'FINAL_NEEDS_REVISION'].includes(existing.status))) {
-      return NextResponse.json({ error: 'لا يمكن تسليم البحث النهائي قبل اعتماد خطة البحث من الإدارة/المشرف' }, { status: 403 })
-    }
-    if (requestedStage === 'PLAN' && existing && !['PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(existing.status)) {
-      return NextResponse.json({ error: 'لا يمكن إعادة تسليم الخطة إلا إذا طلبت الإدارة تعديلها' }, { status: 403 })
-    }
     const nextStatus = requestedStage === 'PLAN' ? 'PLAN_SUBMITTED' : 'SUBMITTED'
-    let thesis
-    if (existing) {
-      const updated = await db.thesisSubmission.updateMany({
-        where: { id: existing.id, userId: user.id, admissionId: admission.id },
-        data: {
-          title: title.trim().slice(0, 300),
-          abstract: abstract.trim().slice(0, 4000),
-          fileNote: fileNote?.trim().slice(0, 600) || null,
-          reviewNote: null,
-          status: nextStatus,
-        },
-      })
-      if (updated.count !== 1) return NextResponse.json({ error: 'تعذر تحديث رسالة البحث لهذا الطلب تحديداً' }, { status: 409 })
-      thesis = await db.thesisSubmission.findFirst({ where: { id: existing.id, userId: user.id, admissionId: admission.id } })
-    } else {
-      thesis = await db.thesisSubmission.create({
-        data: {
-          userId: user.id,
-          admissionId: admission.id,
-          title: title.trim().slice(0, 300),
-          abstract: abstract.trim().slice(0, 4000),
-          fileNote: fileNote?.trim().slice(0, 600) || null,
-          reviewNote: null,
-          status: nextStatus,
-        },
-      })
-    }
-    if (admission.status === 'SUPERVISOR_ASSIGNED') {
-      await db.admissionApplication.update({ where: { id: admission.id }, data: { status: 'THESIS' } })
-    }
+    const submission = await db.$transaction(async tx => {
+      // Serialize the first submission and later revisions for this admission.
+      // No uniqueness migration or destructive backfill of historical theses.
+      const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "AdmissionApplication" WHERE "id" = ${admission.id} AND "userId" = ${user.id} FOR UPDATE`
+      if (locked.length !== 1) return { error: 'تعذر التحقق من التسجيل', status: 409 } as const
+      const current = await tx.admissionApplication.findUnique({ where: { id: admission.id }, select: { userId: true, programId: true, status: true } })
+      const active = await tx.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId: admission.programId! } }, select: { id: true, status: true } })
+      if (!current || current.userId !== user.id || current.programId !== admission.programId ||
+          !SUBMISSION_ADMISSION_STATUSES.includes(current.status) || active?.id !== enrollment.id || active.status !== 'ACTIVE') {
+        return { error: 'تغيّرت حالة التسجيل؛ أعد تحميل الصفحة', status: 409 } as const
+      }
+      const resolved = await findThesisForAdmission(tx, user.id, admission.id, allowLegacyAdoption)
+      if (resolved.ambiguousLegacy) return { error: 'يوجد بحث تاريخي غير مربوط بهذا التسجيل؛ راجع الإدارة', status: 409 } as const
+      const existing = resolved.thesis
+      if (existing && ['SCHEDULED', 'RESULT_APPROVED'].includes(existing.status)) {
+        return { error: 'بحثك قيد المناقشة أو تم اعتماد نتيجته — لا يمكن التعديل الآن', status: 409 } as const
+      }
+      if (requestedStage === 'FINAL' && (!existing || !['PLAN_APPROVED', 'FINAL_NEEDS_REVISION'].includes(existing.status))) {
+        return { error: 'لا يمكن تسليم البحث النهائي قبل اعتماد خطة البحث', status: 403 } as const
+      }
+      if (requestedStage === 'PLAN' && existing && !['PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(existing.status)) {
+        return { error: 'لا يمكن إعادة تسليم الخطة إلا إذا طلبت الإدارة تعديلها', status: 403 } as const
+      }
+      const values = {
+        title: title.trim().slice(0, 300),
+        abstract: abstract.trim().slice(0, 4000),
+        fileNote: typeof fileNote === 'string' ? fileNote.trim().slice(0, 600) || null : null,
+        reviewNote: null, status: nextStatus,
+      }
+      if (requestedStage === 'FINAL') {
+        if (existing!.title !== values.title) return { error: 'عنوان البحث المعتمد لا يتغير عند التسليم النهائي؛ اطلب تعديل الخطة من الإدارة', status: 409 } as const
+        if (!existing!.fileStorageKey) return { error: 'ارفع ملف البحث النهائي قبل تسليمه للمراجعة', status: 409 } as const
+      }
+      let thesis
+      if (existing) {
+        const updated = await tx.thesisSubmission.updateMany({
+          where: { id: existing.id, userId: user.id, admissionId: existing.admissionId, status: existing.status,
+            ...(existing.updatedAt ? { updatedAt: existing.updatedAt } : {}) },
+          data: { ...values, admissionId: admission.id },
+        })
+        if (updated.count !== 1) return { error: 'تغيّرت حالة البحث؛ أعد تحميل الصفحة', status: 409 } as const
+        thesis = await tx.thesisSubmission.findFirst({ where: { id: existing.id, userId: user.id, admissionId: admission.id } })
+      } else {
+        thesis = await tx.thesisSubmission.create({ data: { ...values, userId: user.id, admissionId: admission.id } })
+      }
+      if (!thesis) throw new Error('THESIS_SCOPE_CONFLICT')
+      if (current.status === 'SUPERVISOR_ASSIGNED') {
+        await tx.admissionApplication.update({ where: { id: admission.id }, data: { status: 'THESIS' } })
+      }
+      return { thesis } as const
+    })
+    if ('error' in submission) return NextResponse.json({ error: submission.error }, { status: submission.status })
+    const { thesis } = submission
     await notify(
       user.id,
       'THESIS',
       requestedStage === 'PLAN' ? 'تم استلام خطة بحث التخرج' : 'تم استلام بحث التخرج النهائي',
       requestedStage === 'PLAN'
-        ? `خطة بحث «${thesis.title}» قيد المراجعة الأكاديمية. بعد اعتماد الخطة يمكنك تسليم البحث النهائي.`
-        : `بحث «${thesis.title}» قيد المراجعة الأكاديمية. ستُبلّغ بموعد المناقشة أمام اللجنة المختصة — علماً أن المهلة القصوى 3-6 أشهر من تاريخ القبول.`,
+        ? `خطة بحث «${thesis.title}» قيد المراجعة الأكاديمية. بعد اعتماد الخطة يمكنك رفع البحث وتسليمه للمراجعة.`
+        : `بحث «${thesis.title}» قيد المراجعة الأكاديمية. ستُبلّغ بموعد المناقشة أمام اللجنة المختصة`,
       'dashboard'
     )
     await audit({ id: user.id, name: user.name }, 'SUBMIT_THESIS', 'ThesisSubmission', thesis.id, thesis.title)
