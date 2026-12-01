@@ -23,7 +23,7 @@ function reset() {
   theses = [
     { id: 't1', userId: 'student-1', admissionId: 'a1', title: 'بحث التخرج الأول', abstract: 'ملخص', defenseStatus: null, defenseDate: new Date(Date.now() + 86400000), committee: '["د. خارجي"]', agentMember: null, defenseMeetingUrl: null },
   ]
-  applications = [{ id: 'a1', supervisorId: 'sup-1', userId: 'student-1' }]
+  applications = [{ id: 'a1', supervisorId: 'sup-1', userId: 'student-1' }, { id: 'a2', supervisorId: 'sup-2', userId: 'student-1' }]
   participants = []
   signals = []
   messages = []
