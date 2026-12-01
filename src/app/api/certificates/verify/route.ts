@@ -186,7 +186,7 @@ async function buildCertificateAcademicRecord(cert: { userId?: string | null; ad
       title: thesis.title,
       status: thesis.status,
       defenseStatus: thesis.defenseStatus,
-      score: thesis.resultScore ?? thesis.aiScore,
+      score: thesis.resultScore,
       passed: thesis.passed,
       defenseDate: toIso(thesis.defenseDate),
       completedAt: toIso(thesis.defenseCompletedAt),
