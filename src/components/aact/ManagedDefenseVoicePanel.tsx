@@ -8,7 +8,12 @@ import type { ManagedDefenseVoiceScope } from '@/lib/managed-defense-voice'
 type Running = { agent: GeminiLiveAgent; timer: ReturnType<typeof setTimeout> | null; reservations: Map<string, number>; active: boolean }
 function settle(sessionId: string, startedAt: number) {
   let token = ''
-  try { token = localStorage.getItem('aact_token') || '' } catch {}
+  try {
+    token = localStorage.getItem('aact_token') || ''
+  } catch {
+    // Cookie authentication is still available when browser storage is blocked.
+    token = ''
+  }
   void fetch('/api/ai/live-usage', { method: 'POST', keepalive: true,
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
     body: JSON.stringify({ sessionId, actualSeconds: Math.ceil((Date.now() - startedAt) / 1000) }),

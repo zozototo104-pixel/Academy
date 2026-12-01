@@ -131,6 +131,9 @@ Release acceptance: 5 gates still open. The final-SHA green gate remains uncheck
 ## Optional managed live advisory follow-up
 - Added explicit private Gemini Live voice consultation for the connected authenticated chair of the current active Academy attempt. Server checks admission, report/file/plan, membership, peer heartbeat, committee/lifecycle revision and READY research; rechecks after provider response and caps token expiry at two minutes. No general RAG, course search, automatic public broadcast, remote audio-track forwarding, or general voice transcript logging. The chair reviews and personally relays any question. Explicit microphone consent, local stop/error/unmount/timer, independent usage settlement; no human lifecycle or grade dependency. Tests cover authorized and denied scope with synthetic research. Real provider/audio operation and direct room-wide AI participation remain unverified; original AI item stays open. Exact-head CI pending.
 
+## CI repair — optional voice panel
+- Exact head 4dde800: Prisma drift (including historical rehearsal), Academic AI router, bundle, isolated PostgreSQL audit and backup-restore passed. CI and Build failed at ESLint: 127 warnings, ceiling 126, due to one new empty catch in ManagedDefenseVoicePanel.tsx. TypeScript full-check job did not reach the compiler because Setup Bun returned HTTP 500. Replaced the empty catch with an explicit token fallback; no suppression or warning-ceiling change. New exact-head verification required. The attempted residual scope/recipient batch was not published; its items remain open.
+
 ## Release gate — all required (not counted as implementation)
 - [ ] All six workflows green on exact final SHA.
 - [ ] Below-50 eligible student, two programs/different supervisors, unauthorized title change, long scanned research with tables, browser closed, replace during analysis.
