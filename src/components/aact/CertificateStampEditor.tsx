@@ -120,7 +120,7 @@ export function CertificateStudentNotifyButton({ certificateId, source, examId, 
       <DialogContent dir="rtl" className="max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>إشعار الطالب بتوثيق وتصديق الشهادة</DialogTitle>
-          <DialogDescription>يرسل النظام إشعارًا رسميًا يتضمن الرقم التسلسلي ورابط التحقق نفسه الموجود داخل QR. لا تُرسل القناة التي سبق قبول إرسالها مرة أخرى.</DialogDescription>
+          <DialogDescription>يرسل النظام إشعارًا رسميًا يتضمن الرقم التسلسلي ورابط التحقق نفسه الموجود داخل QR. تُعاد محاولة القناة التي تأكد فشلها فقط، دون تكرار القنوات الناجحة أو غير المؤكدة.</DialogDescription>
         </DialogHeader>
         {loading && <p className="flex items-center gap-2 text-sm text-slate-600"><Loader2 className="h-4 w-4 animate-spin" /> جارٍ تحميل بيانات الطالب…</p>}
         {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">{error}</p>}
