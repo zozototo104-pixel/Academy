@@ -143,7 +143,7 @@ export async function POST(req: NextRequest) {
       )
       const opening = await aiOpening(thesis.title, digestContext, defenseAcademicContext)
       await db.thesisSubmission.update({
-        where: { id: thesis.id },
+        where: { id: thesis.id, status: 'SCHEDULED' },
         data: { defenseStatus: 'IN_PROGRESS' },
       })
       await db.defenseMessage.create({
