@@ -66,7 +66,7 @@ async function resolveRecipients(client: AnyClient, row: any): Promise<Array<{ i
   }
   if (row.recipientUserId) {
     const user = await client.user.findUnique({
-      where: { id: row.recipientUserId },
+      where: { id: row.recipientUserId, status: 'ACTIVE' },
       select: { id: true, email: true, name: true },
     })
     if (!user || isAactTestEmail(user.email)) return []
@@ -271,6 +271,14 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
         orderBy: { createdAt: 'asc' },
       })
       for (const entry of due) {
+        // A saved delivery record is not a permanent grant. Recheck current
+        // identity and address before retrying. Never redirect an old email.
+        const current = await resolveRecipients(client, row)
+        if (!current.some(r => r.id === entry.recipientUserId && r.email === entry.email)) {
+          await ledger.updateMany({ where: { id: entry.id, status: { in: ['PENDING','FAILED'] } },
+            data: { status: 'SKIPPED', lastError: 'RECIPIENT_SCOPE_OR_ADDRESS_CHANGED' } })
+          continue
+        }
         const picked = await ledger.updateMany({
           where: { id: entry.id, status: { in: ['PENDING', 'FAILED'] } },
           data: { status: 'PROCESSING', attempts: { increment: 1 } },

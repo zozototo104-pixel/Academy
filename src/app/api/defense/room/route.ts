@@ -5,6 +5,7 @@ import { getCurrentUser } from '@/lib/auth'
 import { managedDefenseRoom } from '@/lib/managed-defense-room'
 import {
   canEnterDefenseRoom,
+  legacyDefenseAdmissionMatches,
   defenseGuestInviteProblem,
   findInviteByToken,
   issueGuestSecret,
@@ -148,7 +149,7 @@ export async function GET(req: NextRequest) {
       if (!invite || defenseGuestInviteProblem(invite) || invite.thesisId !== thesisId || invite.sessionId) throw new Error('GUEST_INVALID')
       actor = { kind: 'guest', invite }
       thesis = await loadThesis(thesisId)
-      if (!thesis) return NextResponse.json({ error: 'لا تملك صلاحية الوصول لهذه القاعة' }, { status: 403 })
+      if (!thesis || !await legacyDefenseAdmissionMatches(thesis)) return NextResponse.json({ error: 'لا تملك صلاحية الوصول لهذه القاعة' }, { status: 403 })
     }
 
     const cutoff = new Date(Date.now() - ONLINE_WINDOW_MS)
@@ -235,6 +236,9 @@ export async function POST(req: NextRequest) {
       const currentLegacy = await loadThesis(thesisId, tx)
       if (currentLegacy?.defenseSessions?.length) return NextResponse.json({ error: 'تغيّرت هوية المحاولة؛ أعد الدخول', code: 'MANAGED_DEFENSE' }, { status: 409 })
       if (body.sessionId) return NextResponse.json({ error: 'المحاولة غير متاحة' }, { status: 409 })
+      if (!currentLegacy || (user?.role !== 'ADMIN' && !await legacyDefenseAdmissionMatches(currentLegacy, tx))) {
+        return NextResponse.json({ error: 'لا تملك صلاحية الوصول لهذه القاعة' }, { status: 403 })
+      }
       if (body.action === 'access') {
         if (user && currentLegacy && await canEnterDefenseRoom(currentLegacy, user, tx)) return NextResponse.json({ sessionId: null, managedSession: false })
         if (body.inviteToken && currentLegacy) { await guestActorForThesis(String(body.inviteToken), thesisId, tx); return NextResponse.json({ sessionId: null, managedSession: false }) }

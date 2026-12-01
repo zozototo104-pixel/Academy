@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { defenseGuestInviteProblem, findInviteByToken } from '@/lib/defense-invites'
+import { defenseGuestInviteProblem, findInviteByToken, legacyDefenseAdmissionMatches } from '@/lib/defense-invites'
 import { loadDefenseRoomResearch, managedGuestLinkValid } from '@/lib/managed-defense-room'
 
 // تحقق علني من رابط دعوة مناقش خارجي — الرابط نفسه هو الاعتماد.
@@ -17,7 +17,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ tok
     }
     const scope = await loadDefenseRoomResearch(tx, invite.thesisId)
     const session = scope?.defenseSessions?.[0]
-    if (!scope || (session ? !managedGuestLinkValid(scope, session, invite) : !!invite.sessionId)) {
+    if (!scope || (session ? !managedGuestLinkValid(scope, session, invite) : !!invite.sessionId || !await legacyDefenseAdmissionMatches(scope, tx))) {
       return NextResponse.json({ status: 'REVOKED' }, { status: 410, headers: { 'Cache-Control': 'no-store' } })
     }
     const thesis = await tx.thesisSubmission.findUnique({

@@ -58,11 +58,18 @@ export async function createDefenseGuestInvite(
   return { invite, token }
 }
 
+// A linked historical admission must match the original research owner.
+export async function legacyDefenseAdmissionMatches(thesis: { userId: string; admissionId?: string | null }, client: Pick<typeof db, 'admissionApplication'> = db) {
+  return !thesis.admissionId || !!(await client.admissionApplication.findFirst({
+    where: { id: thesis.admissionId, userId: thesis.userId }, select: { id: true },
+  }))
+}
+
 // بوابة دخول قاعة المناقشة لمستخدمي المنصة:
 // الأدمن دائماً، الطالب لقاعته فقط، المشرف لطلابه المسندين فقط — الباقي عبر دعوة ضيف.
 export async function canEnterDefenseRoom(thesis: { userId: string; admissionId?: string | null }, user: { id: string; role: string; name?: string | null }, client: Pick<typeof db, 'admissionApplication'> = db): Promise<boolean> {
   if (user.role === 'ADMIN') return true
-  if (user.role === 'STUDENT') return thesis.userId === user.id
+  if (user.role === 'STUDENT') return thesis.userId === user.id && await legacyDefenseAdmissionMatches(thesis, client)
   if (user.role === 'SUPERVISOR' && thesis.admissionId) {
     // A supervisor in one program cannot enter another program's defense.
     return !!(await client.admissionApplication.findFirst({

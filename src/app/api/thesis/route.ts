@@ -132,13 +132,15 @@ async function findThesisForAdmission(client: ThesisClient, userId: string, admi
     select: studentThesisSelect,
   })
   if (thesis) return { thesis, ambiguousLegacy: false }
-  const legacy = await client.thesisSubmission.findFirst({
-    where: { userId, admissionId: null },
-    orderBy: { createdAt: 'desc' },
-    select: studentThesisSelect,
+  const legacyRows = await client.thesisSubmission.findMany({
+    where: { userId, admissionId: null }, orderBy: { createdAt: 'desc' }, take: 2, select: studentThesisSelect,
   })
-  if (!legacy) return { thesis: null, ambiguousLegacy: false }
-  if (!allowLegacyAdoption) return { thesis: null, ambiguousLegacy: true }
+  if (!legacyRows.length) return { thesis: null, ambiguousLegacy: false }
+  if (!allowLegacyAdoption || legacyRows.length !== 1) return { thesis: null, ambiguousLegacy: true }
+  const legacy = legacyRows[0]
+  const admission = await client.admissionApplication.findUnique({ where: { id: admissionId }, select: { userId: true, createdAt: true } })
+  // A later admission is not proof of the old thesis's original registration.
+  if (!admission || admission.userId !== userId || admission.createdAt > legacy.createdAt) return { thesis: null, ambiguousLegacy: true }
   // A read never changes academic history; the scoped submission adopts it atomically.
   return { thesis: legacy, ambiguousLegacy: false }
 }

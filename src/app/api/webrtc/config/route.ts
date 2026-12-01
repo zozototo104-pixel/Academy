@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { unsealSettingSecret } from '@/lib/secret-crypto'
-import { canEnterDefenseRoom, defenseGuestInviteProblem, findInviteByToken } from '@/lib/defense-invites'
+import { canEnterDefenseRoom, defenseGuestInviteProblem, findInviteByToken, legacyDefenseAdmissionMatches } from '@/lib/defense-invites'
 import { loadDefenseRoomResearch, managedRoomCanUseTurn } from '@/lib/managed-defense-room'
 
 // GET /api/webrtc/config?thesisId=... — خوادم ICE/TURN لقاعات الفيديو كونفرنس
@@ -41,7 +41,7 @@ async function canUseDefenseRoomTurn(thesisId: string, sessionId: string, user: 
   if (!thesis) return false
   const session = thesis.defenseSessions?.[0]
   if (session) return managedRoomCanUseTurn(thesis, session, sessionId, user, invite)
-  if (sessionId || invite?.sessionId) return false
+  if (sessionId || invite?.sessionId || !await legacyDefenseAdmissionMatches(thesis)) return false
   return invite ? !defenseGuestInviteProblem(invite) && invite.thesisId === thesisId : !!user && await canEnterDefenseRoom(thesis, user)
 }
 

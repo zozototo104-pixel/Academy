@@ -269,6 +269,21 @@ describe('E02/E03 outbox email ledger', () => {
     expect(outboxRows[0].emailStatus).toBe('SENT')
   })
 
+  test('retry skips removed administrators and previous email addresses', async () => {
+    const { client, outboxRows, recipientRows } = fakeWorld()
+    await enqueueAdminsEvent(client, 'recipient-scope')
+    const row = outboxRows[0]
+    row.status = 'SENT'; row.emailStatus = 'FAILED'; row.emailAttempts = 1
+    for (const admin of ADMINS) recipientRows.push({ id: 'old-' + admin.id, outboxId: row.id, recipientUserId: admin.id,
+      email: admin.email, status: 'FAILED', attempts: 1, lastError: 'previous failure', createdAt: new Date() })
+    client.user.findMany = async () => [{ ...ADMINS[0], email: 'new-address@example.com' }, ADMINS[2]]
+    sentTo.length = 0
+    await dispatchOutboxBatch(client)
+    expect(sentTo).toEqual([ADMINS[2].email])
+    expect(recipientRows.map(r => r.status)).toEqual(['SKIPPED','SKIPPED','SENT'])
+    await dispatchOutboxBatch(client)
+    expect(sentTo).toHaveLength(1)
+  })
   test('mailer failure marks only that recipient FAILED and the event FAILED with a plain error', async () => {
     const { client, outboxRows, recipientRows } = fakeWorld()
     await enqueueAdminsEvent(client, 'e02-fail-one')

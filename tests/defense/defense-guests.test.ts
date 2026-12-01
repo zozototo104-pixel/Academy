@@ -481,6 +481,21 @@ describe('defense supervision is scoped to the exact admission', () => {
     const denied = await configRoute.GET(new NextRequest('http://x/api/webrtc/config?thesisId=t1'))
     expect((await denied.json()).hasTurn).toBe(false)
   })
+  test('contradictory historical admission denies prior owner and guest access', async () => {
+    const { token } = await seedInvite()
+    applications[0].userId = 'different-student'
+    currentUser = OWNER
+    expect((await getRoom('thesisId=t1')).status).toBe(403)
+    expect((await postRoom({ thesisId: 't1', peerId: 'conflict-owner', action: 'join' })).status).toBe(403)
+    currentUser = null
+    expect((await postRoom({ thesisId: 't1', peerId: 'conflict-guest', action: 'join', inviteToken: token })).status).toBe(403)
+    expect((await guestRoute.GET(new NextRequest('http://x/api/defense/guest/' + token), { params: Promise.resolve({ token }) })).status).toBe(410)
+    settings = [{ key: 'TURN_URL', value: 'turn:turn.example.com:3478' }, { key: 'TURN_USERNAME', value: 'aact' }, { key: 'TURN_CREDENTIAL', value: 'fixture' }]
+    const ice = await configRoute.GET(new NextRequest('http://x/api/webrtc/config?thesisId=t1&inviteToken=' + token))
+    expect((await ice.json()).hasTurn).toBe(false)
+    expect(participants).toHaveLength(0)
+    expect(theses[0].admissionId).toBe('a1')
+  })
   test('an unlinked historical defense needs administrative reconciliation before supervisor access', async () => {
     theses[0].admissionId = null
     currentUser = ASSIGNED_SUP

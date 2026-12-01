@@ -12,14 +12,14 @@ A check mark denotes implementation, not production acceptance. Counts are check
 
 | Package | Implemented | Remaining |
 |---|---:|---:|
-| 1 — Academic foundation | 8 | 1 |
+| 1 — Academic foundation | 9 | 0 |
 | 2 — Titles and plans | 9 | 0 |
 | 3 — Files and scientific analysis | 5 | 1 |
 | 4 — Human supervision | 4 | 0 |
 | 5 — Defense lifecycle | 6 | 1 |
 | 6 — Results and graduation | 4 | 0 |
 | Notifications | 2 | 1 |
-| **Implementation total** | **38** | **4** |
+| **Implementation total** | **39** | **3** |
 
 Release acceptance: 5 gates still open. The final-SHA green gate remains unchecked until development is complete. This is not a deployment approval.
 
@@ -29,7 +29,8 @@ Release acceptance: 5 gates still open. The final-SHA green gate remains uncheck
 - [x] Automatic eligibility notice reconciliation from academic gate, independent of student actions, using old outbox keys; isolated regression included in verified head.
 - [x] AI/supervisor scope: human supervisor academic context and card preview restricted to assigned admission/program; student assistant thesis paired with displayed admission; text defense isolated to selected thesis; ambiguous scheduled defense selection rejected. Integration regression passed at verified head.
 - [x] Alternate Gemini session requires owned scheduled thesis ID, uses server-only thesis context and disables generic course-book tools; browser sends selected thesis ID. Voice regression passed at verified head.
-- [ ] Finish residual channel/file/legacy scope audit; preserve unscoped historical data without exposing it to unrelated registrations.
+- [x] Finish residual channel/file/legacy scope audit; preserve unscoped historical data without exposing it to unrelated registrations.
+  - **Implementation audit closed:** exact linked identity across research channels, review, version/download history, room/invitations/TURN/voice and protected recordings; residual contradictory admission checks for legacy access and conservative single-row historical adoption. Synthetic regression coverage added. Historical records unchanged; exact-head CI and staging authorization remain required.
 - [x] Final submission deadline enforced server-side; student remaining days, request/history, and separate admin decision queue with mandatory reason and per-enrollment extension. Preserves original admission deadline (including legacy null) and program/semester renewals. Extensions add 1–365 approved days per request from the later of effective deadline or decision date. Integration regression passed at verified head; staging acceptance pending.
 - [x] Server-side search/filter/pagination for all admin research records, including Arabic normalization, stable ordering, real total counts, and bounded pages; isolated PostgreSQL regression passed at verified head.
 - [x] Student 12-stage journey timeline with explicit reasons, blocked/pending/revision states, and historical uncertainty; derived from scoped API facts without granting permissions. Regression passed at verified head; staging pending.
@@ -133,6 +134,11 @@ Release acceptance: 5 gates still open. The final-SHA green gate remains uncheck
 
 ## CI repair — optional voice panel
 - Exact head 4dde800: Prisma drift (including historical rehearsal), Academic AI router, bundle, isolated PostgreSQL audit and backup-restore passed. CI and Build failed at ESLint: 127 warnings, ceiling 126, due to one new empty catch in ManagedDefenseVoicePanel.tsx. TypeScript full-check job did not reach the compiler because Setup Bun returned HTTP 500. Replaced the empty catch with an explicit token fallback; no suppression or warning-ceiling change. New exact-head verification required. The attempted residual scope/recipient batch was not published; its items remain open.
+
+## Residual scope and recipient retry review
+- Recovered interrupted work on b69396e; closed the original implementation scope item, not staging acceptance. Rechecked linked identity for files, legacy rooms, guest/TURN and AI context; reject ambiguous or later-registration historical fallback; no guessed identities or deletions.
+- Email retry rechecks active account, recipient role membership and exact address just before SMTP. Revoked admins and changed addresses are skipped, not replayed or redirected. Added regression. Existing WhatsApp/absence, historical rows and uncertainty handling unchanged. Real delivery remains unverified. 
+- b69396e: TypeScript/ESLint, Prisma rehearsal, bundle and Academic AI passed; CI/Build pending at check. New-head checks required. Remaining: provider document validation, optional AI participation acceptance, notification transition/delivery audit.
 
 ## Release gate — all required (not counted as implementation)
 - [ ] All six workflows green on exact final SHA.

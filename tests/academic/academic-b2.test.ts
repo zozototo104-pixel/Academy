@@ -52,6 +52,7 @@ const db: any = {
       calls.push(`thesis.findFirst:${where?.admissionId || 'none'}`)
       return thesisRows.find((row) => matchWhere(row, where)) || null
     },
+    findMany: async ({ where, take }: any) => thesisRows.filter(row => matchWhere(row, where)).slice(0, take),
     updateMany: async ({ where, data }: any) => {
       calls.push(`thesis.updateMany:${where.id}:${where.admissionId}:${data.status}`)
       const row = thesisRows.find((item) => matchWhere(item, where))
@@ -270,7 +271,7 @@ describe('academic B2 safety', () => {
 
   test('unlinked legacy thesis is readable without mutation and adopted only for an unambiguous admission on submission', async () => {
     singleAdmission = true
-    thesisRows = [{ id: 'thesis-legacy', userId: 'student-1', admissionId: null, title: 'رسالة قديمة', abstract: plan.abstract, status: 'PLAN_NEEDS_REVISION' }]
+    thesisRows = [{ id: 'thesis-legacy', userId: 'student-1', admissionId: null, title: 'رسالة قديمة', abstract: plan.abstract, createdAt: new Date('2026-03-01'), status: 'PLAN_NEEDS_REVISION' }]
     const loaded = await get()
     expect(loaded.status).toBe(200)
     expect((await json(loaded)).thesis.id).toBe('thesis-legacy')
@@ -283,7 +284,7 @@ describe('academic B2 safety', () => {
   })
 
   test('an unlinked legacy thesis with two programs is never silently attached or duplicated', async () => {
-    thesisRows = [{ id: 'thesis-legacy', userId: 'student-1', admissionId: null, title: 'رسالة قديمة', abstract: plan.abstract, status: 'PLAN_NEEDS_REVISION' }]
+    thesisRows = [{ id: 'thesis-legacy', userId: 'student-1', admissionId: null, title: 'رسالة قديمة', abstract: plan.abstract, createdAt: new Date('2026-03-01'), status: 'PLAN_NEEDS_REVISION' }]
     const loaded = await get('adm-new')
     const payload = await json(loaded)
     expect(payload.thesis).toBeNull()
@@ -293,6 +294,18 @@ describe('academic B2 safety', () => {
     expect(thesisRows[0].admissionId).toBeNull()
   })
 
+  test('later admission or multiple old theses require administrative reconciliation', async () => {
+    singleAdmission = true
+    const legacy = { id: 'thesis-old-unlinked', userId: 'student-1', admissionId: null, title: 'رسالة قديمة',
+      abstract: plan.abstract, status: 'PLAN_NEEDS_REVISION', createdAt: new Date('2025-12-01') }
+    thesisRows = [legacy]
+    expect((await json(await get())).thesis).toBeNull()
+    expect((await post({ admissionId: 'adm-new' })).status).toBe(409)
+    thesisRows = [{ ...legacy, createdAt: new Date('2026-03-01') }, { ...legacy, id: 'thesis-other', createdAt: new Date('2026-04-01') }]
+    expect((await json(await get())).thesis).toBeNull()
+    expect((await post({ admissionId: 'adm-new' })).status).toBe(409)
+    expect(thesisRows.every(row => row.admissionId === null)).toBe(true)
+  })
   test('explicit admission selection isolates both reads and writes; foreign admission is rejected', async () => {
     expect((await post()).status).toBe(409)
     expect((await get('foreign-admission')).status).toBe(404)

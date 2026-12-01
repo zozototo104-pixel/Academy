@@ -512,6 +512,33 @@ pgTest('revision upload archives the old file and invalidates an in-flight analy
   expect(await canAccessStorageKeyWithClient(db, thesis.fileStorageKey!, outsider)).toBe(false)
 })
 
+pgTest('contradictory admission cannot grant file or legacy AI context access', async () => {
+  const thesis = await fixture('-scope-conflict')
+  const conflicting = prefix + '-conflict-admission'
+  try {
+    await db.admissionApplication.create({ data: { id: conflicting, reference: conflicting, userId: outsider.id, supervisorId: supervisor.id,
+      programId: prefix, program: 'برنامج', fullName: outsider.name, phone: '123', country: 'PS', education: 'MASTER', email: outsider.id + '@example.test' } })
+    await db.thesisSubmission.update({ where: { id: thesis.id }, data: { admissionId: conflicting, status: 'SCHEDULED',
+      defenseDate: new Date(), extractionStatus: 'READY' } })
+    const { GET: defenseContext } = await import('@/app/api/defense/context/route')
+    const { GET: oldDefense } = await import('@/app/api/defense/route')
+    const { buildDefenseOnlyContextForStudent } = await import('@/lib/defense-agent-context')
+    const req = new NextRequest('https://academy.test/api/defense?thesisId=' + thesis.id)
+    actor = student
+    expect(await canAccessStorageKeyWithClient(db, thesis.fileStorageKey!, student)).toBe(false)
+    expect(await canAccessStorageKeyWithClient(db, thesis.fileStorageKey!, supervisor)).toBe(false)
+    expect((await defenseContext(req)).status).toBe(404)
+    expect((await oldDefense(req)).status).toBe(404)
+    expect(await buildDefenseOnlyContextForStudent(student.id, thesis.id)).toBeNull()
+    expect(await canAccessStorageKeyWithClient(db, thesis.fileStorageKey!, admin)).toBe(true)
+    expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesis.id } })).admissionId).toBe(conflicting)
+  } finally {
+    actor = admin
+    await db.thesisSubmission.deleteMany({ where: { id: thesis.id } })
+    await db.admissionApplication.deleteMany({ where: { id: conflicting } })
+  }
+})
+
 async function pdfFixture(suffix: string, blankSecond = false) {
   const pdf = await PDFDocument.create()
   pdf.addPage().drawText('Visible research text on page one')

@@ -36,10 +36,11 @@ function scoreLabel(score: number | null): string {
 // Never resolve a mutation against the newest thesis of a multi-program
 // student. Old single-thesis clients may continue without a selector.
 async function ownedDefenseThesis(userId: string, thesisId: string) {
-  if (thesisId) return db.thesisSubmission.findFirst({ where: { id: thesisId, userId }, include: { defenseSessions: { orderBy: { attempt: 'desc' }, take: 1, select: { id: true, state: true } } } })
-  const candidates = await db.thesisSubmission.findMany({ where: { userId }, select: { id: true }, take: 2 })
+  const ownerScope = { userId, OR: [{ admissionId: null }, { admission: { userId } }] }
+  if (thesisId) return db.thesisSubmission.findFirst({ where: { id: thesisId, ...ownerScope }, include: { defenseSessions: { orderBy: { attempt: 'desc' }, take: 1, select: { id: true, state: true } } } })
+  const candidates = await db.thesisSubmission.findMany({ where: ownerScope, select: { id: true }, take: 2 })
   if (candidates.length !== 1) return null
-  return db.thesisSubmission.findFirst({ where: { id: candidates[0].id, userId }, include: { defenseSessions: { orderBy: { attempt: 'desc' }, take: 1, select: { id: true, state: true } } } })
+  return db.thesisSubmission.findFirst({ where: { id: candidates[0].id, ...ownerScope }, include: { defenseSessions: { orderBy: { attempt: 'desc' }, take: 1, select: { id: true, state: true } } } })
 }
 
 // GET /api/defense — حالة قاعة المناقشة للطالب الحالي

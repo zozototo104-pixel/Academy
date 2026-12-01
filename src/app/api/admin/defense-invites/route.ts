@@ -87,6 +87,9 @@ export async function POST(req: NextRequest) {
           latest.lifecycleRevision !== session?.lifecycleRevision || latest.mode !== session?.mode : !!body.sessionId)) {
         throw new ResearchError('تغيّرت طريقة الاجتماع أو المحاولة؛ حدّث الصفحة قبل إنشاء الدعوة', 409)
       }
+      if (current.admissionId && !await tx.admissionApplication.findFirst({ where: { id: current.admissionId, userId: current.userId }, select: { id: true } })) {
+        throw new ResearchError('تعارض نطاق التسجيل؛ لا يمكن إصدار دعوة قبل تصحيحه', 409)
+      }
       return createDefenseGuestInvite(tx, { thesisId, sessionId: latest?.id ?? null, name, role, expiresAt, createdById: admin.id })
     })
     await audit(admin, 'CREATE_DEFENSE_GUEST_INVITE', 'ThesisSubmission', thesisId, `${name} — ${thesis.title}`)
@@ -96,7 +99,7 @@ export async function POST(req: NextRequest) {
       invite: publicInvite(invite),
       token,
       url: `${base}/defense/guest/${token}`,
-    })
+    }, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED' || e?.message === 'FORBIDDEN') {
       return NextResponse.json({ error: 'صلاحيات غير كافية' }, { status: 403 })

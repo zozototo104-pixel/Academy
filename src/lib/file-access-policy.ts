@@ -70,7 +70,7 @@ export async function canAccessStorageKeyWithClient(client: FileAccessClient, ke
     where: { OR: [{ fileStorageKey: key }, { versions: { some: { storageKey: key } } }, { drafts: { some: { storageKey: key } } }] },
     select: { userId: true, admissionId: true, ...reviewerSelect, admission: { select: reviewAdmissionSelect } },
   })
-  if (thesis?.userId === user.id) return true
+  if (thesis?.userId === user.id && (!thesis.admissionId || thesis.admission?.userId === user.id)) return true
   // Research files are scoped to the exact admission. Historical recordings
   // use their dedicated authorization endpoint even under an old object key.
   if (thesis && canReviewResearch(thesis, user)) return true

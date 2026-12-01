@@ -43,7 +43,7 @@ export function buildDefenseOnlyContextForTest(input: { thesisTitle: string; dig
 }
 
 export async function findScheduledStudentDefense(userId: string, thesisId?: string | null) {
-  const where: any = { userId, status: 'SCHEDULED' }
+  const where: any = { userId, status: 'SCHEDULED', OR: [{ admissionId: null }, { admission: { userId } }] }
   if (thesisId) where.id = thesisId
   else {
     const candidates = await db.thesisSubmission.findMany({ where, select: { id: true }, take: 2 })

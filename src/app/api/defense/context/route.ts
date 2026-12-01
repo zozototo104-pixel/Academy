@@ -8,7 +8,7 @@ export async function GET(req: NextRequest) {
     const user = await requireUser()
     const thesisId = String(req.nextUrl.searchParams.get('thesisId') || '').trim()
     if (!thesisId) return NextResponse.json({ error: 'معرف البحث مطلوب' }, { status: 400 })
-    const thesis = await db.thesisSubmission.findFirst({ where: { id: thesisId, userId: user.id }, select: { id: true, status: true, title: true, extractionStatus: true, defenseSessions: { take: 1, select: { id: true } } } })
+    const thesis = await db.thesisSubmission.findFirst({ where: { id: thesisId, userId: user.id, OR: [{ admissionId: null }, { admission: { userId: user.id } }] }, select: { id: true, status: true, title: true, extractionStatus: true, defenseSessions: { take: 1, select: { id: true } } } })
     if (!thesis) return NextResponse.json({ error: 'البحث غير موجود' }, { status: 404 })
     if (thesis.defenseSessions?.length) return NextResponse.json({ error: 'المساعدة الذكية للمحاولة الجديدة اختيارية من لوحة اللجنة' }, { status: 409 })
     if (thesis.status !== 'SCHEDULED') return NextResponse.json({ error: 'المناقشة غير مجدولة' }, { status: 409 })
