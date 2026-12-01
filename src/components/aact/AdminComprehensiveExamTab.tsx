@@ -2022,6 +2022,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                       <Button size="sm" onClick={() => uploadCertFile(c)} disabled={busy === `cert-upload-${c.id}`}>
                         {busy === `cert-upload-${c.id}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />} حفظ المختوم
                       </Button>
+                      {c.attempt.certificateId && c.attempt.certificateValid && c.attempt.certificateUploadedFileKey && c.attempt.certificateStampedFileKey && <CertificateStudentNotifyButton certificateId={c.attempt.certificateId} source="comprehensive" examId={examId} candidateId={c.id} disabled={Boolean(busy)} />}
                     </div>
                   </div>
                 )}
