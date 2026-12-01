@@ -265,8 +265,9 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
   const plan = data?.thesisPlan ?? null
   const latestTitleRequest = data?.titleRequests?.[0] || null
   const approvedTitle = latestTitleRequest?.status === 'APPROVED' ? latestTitleRequest : null
-  const titleStageOpen = Boolean(gate?.open) && (!thesis || ['PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status))
-  const canSubmitPlan = titleStageOpen && latestTitleRequest?.status !== 'PENDING' && Boolean(approvedTitle || thesis?.title)
+  const planStageOpen = Boolean(gate?.open) && (!thesis || ['PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status))
+  const titleStageOpen = Boolean(gate?.open) && (!thesis || ['PLAN_SUBMITTED', 'PLAN_APPROVED', 'PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status))
+  const canSubmitPlan = planStageOpen && latestTitleRequest?.status !== 'PENDING' && Boolean(approvedTitle || thesis?.title)
   const canSubmitFinal = Boolean(gate?.open && thesis && ['PLAN_APPROVED', 'FINAL_NEEDS_REVISION'].includes(thesis.status))
   const committee = committeeNames(thesis?.committee)
   const showDefense = !!thesis && (!!thesis.defenseDate || thesis.status === 'SCHEDULED' || thesis.status === 'RESULT_APPROVED')
@@ -465,6 +466,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
           topics={data?.topics || []}
           requests={data?.titleRequests || []}
           scopeClear={Boolean(data?.titleScopeClear)}
+          fileLocked={Boolean(thesis?.fileName || thesis?.downloadUrl)}
           existingTitle={thesis?.title}
           onDone={load}
         />
@@ -604,12 +606,13 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
   )
 }
 
-function ThesisTitleChoice({ admissionId, programId, topics, requests, scopeClear, existingTitle, onDone }: {
+function ThesisTitleChoice({ admissionId, programId, topics, requests, scopeClear, fileLocked, existingTitle, onDone }: {
   admissionId: string
   programId: string
   topics: ResearchTopic[]
   requests: ResearchTitleRequest[]
   scopeClear: boolean
+  fileLocked: boolean
   existingTitle?: string
   onDone: () => void
 }) {
@@ -620,7 +623,7 @@ function ThesisTitleChoice({ admissionId, programId, topics, requests, scopeClea
   const [rationale, setRationale] = useState('')
   const [busy, setBusy] = useState(false)
   const selectedTopic = topics.find(t => t.id === topicId)
-  const canPropose = scopeClear && latest?.status !== 'PENDING' && (latest?.status !== 'APPROVED' || Boolean(existingTitle))
+  const canPropose = scopeClear && !fileLocked && latest?.status !== 'PENDING' && (latest?.status !== 'APPROVED' || Boolean(existingTitle))
   const labels: Record<string, string> = { PENDING: 'بانتظار الاعتماد', APPROVED: 'معتمد', NEEDS_REVISION: 'يحتاج تعديلًا', REJECTED: 'مرفوض' }
   const submit = async () => {
     if (!canPropose || (!selectedTopic && !proposedTitle.trim()) || !rationale.trim()) return
@@ -641,6 +644,8 @@ function ThesisTitleChoice({ admissionId, programId, topics, requests, scopeClea
         <h4 className="text-sm font-black text-[#0f2b46]">اختيار واعتماد عنوان البحث</h4>
         <p className="text-xs font-semibold text-slate-600">عناوين الأكاديمية مقترحات اختيارية، ويمكنك اقتراح عنوان من اختيارك.</p>
         {!scopeClear && <p className="text-xs font-bold text-amber-700">يوجد التباس في تسجيل البرنامج؛ راجع الإدارة قبل تغيير العنوان.</p>}
+        {fileLocked && <p className="text-xs text-amber-700">بعد رفع الملف، يظل العنوان ثابتًا لحماية النسخة المرفوعة.</p>}
+        {existingTitle && !fileLocked && <p className="text-xs text-slate-600">طلب تغيير العنوان لا يغيّر الخطة المعتمدة إلا بعد موافقة الإدارة، وعندها تعاد مراجعة الخطة.</p>}
         {latest && <div className="space-y-1 rounded-lg bg-slate-50 p-3 text-xs">
           <Badge variant="outline">{labels[latest.status] || latest.status}</Badge>
           <p className="font-bold text-[#0f2b46]">{latest.proposedTitle}</p>
