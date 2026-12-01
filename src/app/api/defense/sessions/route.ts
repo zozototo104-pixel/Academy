@@ -16,7 +16,7 @@ const thesisSelect = { id: true, admissionId: true, fileVersion: true, planVersi
 const memberSelect = { userId: true, nameSnapshot: true } as const
 const sessionSelect = { id: true, thesisId: true, admissionId: true, fileVersion: true, planVersion: true, attempt: true, title: true,
   state: true, scheduledAt: true, mode: true, reportGeneration: true, committeeRevision: true, chairUserId: true, quorum: true,
-  configuredAt: true, startedAt: true, endedAt: true, lifecycleRevision: true, members: { select: memberSelect, orderBy: { userId: 'asc' as const } }, thesis: { select: thesisSelect } } as const
+  configuredAt: true, startedAt: true, endedAt: true, closedAt: true, lifecycleRevision: true, members: { select: memberSelect, orderBy: { userId: 'asc' as const } }, thesis: { select: thesisSelect } } as const
 type Session = Prisma.DefenseSessionGetPayload<{ select: typeof sessionSelect }>
 function current(session: Session) {
   return session.thesis.defenseSessions[0]?.id === session.id && currentDefenseSession(session, session.thesis) && session.thesis.admission?.userId === session.thesis.userId
@@ -27,6 +27,7 @@ function publicSession(session: Session, actor: { id: string; role: string }) {
     committeeRevision: session.committeeRevision, chairUserId: session.chairUserId, quorum: session.quorum, members: session.members,
     configuredAt: session.configuredAt, startedAt: session.startedAt, endedAt: session.endedAt, lifecycleRevision: session.lifecycleRevision,
     current: current(session), canOperate: current(session) && !!session.configuredAt && (actor.role === 'ADMIN' || actor.id === session.chairUserId),
+    canManageSchedule: actor.role === 'ADMIN' && session.thesis.defenseSessions[0]?.id === session.id && session.thesis.status === 'SCHEDULED' && ['SCHEDULED','IN_PROGRESS','CANCELLED','POSTPONED'].includes(session.state),
     canConfigure: actor.role === 'ADMIN' && current(session) && session.state === 'SCHEDULED' && !session.thesis.defenseStatus && !session.thesis.defenseCompletedAt }
 }
 function fail(error: unknown) {

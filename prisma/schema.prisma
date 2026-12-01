@@ -1993,6 +1993,7 @@ model RevenueShareTransaction {
   id             String   @id @default(cuid())
   agentId        String
   agent          AgentApplication @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  defenseThesisId String? @unique // one original committee fee per research; historical fees remain unlinked
   type           String   // REVENUE_SHARE (25%) | COMMITTEE_FEE (100$)
   description    String
   amount         Float    // المبلغ المستحق للوكيل
@@ -3504,6 +3505,10 @@ model DefenseSession {
   attendanceEvents DefenseAttendanceEvent[]
   connectionSpans DefenseConnectionSpan[]
   incidents DefenseIncident[]
+  scheduleDecisions DefenseScheduleDecision[]
+  feeTransactionId String? // immutable reference, never inferred for historical attempts
+  agentMemberSnapshot String?
+  closedAt DateTime?
   createdById String
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -3579,6 +3584,25 @@ model DefenseIncident {
   lifecycleRevision Int
   recordedById String
   recordedByName String
+  createdAt DateTime @default(now())
+
+  @@unique([sessionId, requestId])
+  @@index([sessionId, createdAt])
+}
+
+// The previous attempt and the financial record remain immutable across scheduling decisions.
+model DefenseScheduleDecision {
+  id String @id @default(cuid())
+  sessionId String
+  session DefenseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  requestId String
+  action String
+  payloadHash String
+  reason String
+  actorId String
+  actorName String
+  previousState String
+  newSessionId String?
   createdAt DateTime @default(now())
 
   @@unique([sessionId, requestId])

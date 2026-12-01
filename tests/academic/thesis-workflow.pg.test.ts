@@ -1680,6 +1680,60 @@ pgTest('scheduling pays only the explicitly selected approved agency and rolls b
     expect((await decide(request({ ...schedule, agencyId: ids[1] }))).status).toBe(409)
     expect(await db.revenueShareTransaction.findMany({ where: { agentId: { in: ids } }, select: { agentId: true, amount: true } }))
       .toEqual([{ agentId: ids[1], amount: 77 }])
+    const { POST: changeSchedule, GET: scheduleHistory } = await import('@/app/api/defense/scheduling/route')
+    const { createDefenseGuestInvite } = await import('@/lib/defense-invites')
+    const { managedDefenseRoom } = await import('@/lib/managed-defense-room')
+    const first = await db.defenseSession.findFirstOrThrow({ where: { thesisId: id } })
+    const fee = await db.revenueShareTransaction.findUniqueOrThrow({ where: { defenseThesisId: id } })
+    expect(first.feeTransactionId).toBe(fee.id)
+    const configured = await db.defenseSession.update({ where: { id: first.id }, data: {
+      chairUserId: supervisor.id, quorum: 1, configuredAt: new Date(), committeeRevision: 1,
+      members: { create: { userId: supervisor.id, nameSnapshot: supervisor.name } },
+    } })
+    const guest = await createDefenseGuestInvite(db, { thesisId: id, sessionId: first.id, name: 'عضو خارجي', expiresAt: new Date(Date.now() + 3600000) })
+    actor = student
+    const peerId = prefix + '-reschedule-peer'
+    expect((await managedDefenseRoom(id, student, { sessionId: first.id, action: 'join', peerId })).status).toBe(200)
+    const postpone = { sessionId: first.id, requestId: prefix + '-postpone', action: 'POSTPONE', lifecycleRevision: 0,
+      committeeRevision: configured.committeeRevision, reason: 'سبب إداري سري لا يرسل للطالب', confirmed: true }
+    expect((await changeSchedule(request(postpone))).status).toBe(403)
+    actor = admin
+    expect((await changeSchedule(request({ ...postpone, lifecycleRevision: 99 }))).status).toBe(409)
+    expect((await changeSchedule(request(postpone))).status).toBe(200)
+    expect((await (await changeSchedule(request(postpone))).json()).duplicate).toBe(true)
+    expect((await changeSchedule(request({ ...postpone, reason: 'سبب جديد مختلف عن القرار' }))).status).toBe(409)
+    expect((await db.defenseSession.findUniqueOrThrow({ where: { id: first.id } })).state).toBe('POSTPONED')
+    expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).defenseDate).toBeNull()
+    expect((await db.defenseGuestInvite.findUniqueOrThrow({ where: { id: guest.invite.id } })).revokedAt).not.toBeNull()
+    expect((await db.defenseConnectionSpan.findFirstOrThrow({ where: { sessionId: first.id } })).closeReason).toBe('POSTPONED')
+    expect((await managedDefenseRoom(id, student, { sessionId: first.id, action: 'heartbeat', peerId })).status).toBe(409)
+    expect((await decide(request({ ...schedule, agencyId: ids[1] }))).status).toBe(409)
+    const notices = await db.notificationOutbox.findMany({ where: { idempotencyKey: { startsWith: 'defense-schedule:' + first.id + ':' } } })
+    expect(notices).toHaveLength(2)
+    expect(JSON.stringify(notices)).not.toContain(postpone.reason)
+    const reschedule = { ...postpone, requestId: prefix + '-reschedule', action: 'RESCHEDULE', lifecycleRevision: 1,
+      scheduledAt: new Date(Date.now() + 86400000).toISOString(), mode: 'ZOOM', meetingUrl: 'https://zoom.us/j/123' }
+    expect((await changeSchedule(request({ ...reschedule, meetingUrl: 'http://invalid.test' }))).status).toBe(400)
+    const reopened = await changeSchedule(request(reschedule))
+    expect(reopened.status).toBe(200)
+    const newSessionId = (await reopened.json()).newSessionId
+    expect(newSessionId).not.toBe(first.id)
+    expect((await (await changeSchedule(request(reschedule))).json()).newSessionId).toBe(newSessionId)
+    expect(await db.defenseSession.findUniqueOrThrow({ where: { id: newSessionId } })).toMatchObject({ attempt: 2, state: 'SCHEDULED',
+      mode: 'ZOOM', feeTransactionId: fee.id, committeeRevision: 0, configuredAt: null })
+    expect(await db.revenueShareTransaction.count({ where: { defenseThesisId: id } })).toBe(1)
+    expect((await db.revenueShareTransaction.findUniqueOrThrow({ where: { id: fee.id } })).amount).toBe(77)
+    expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).resultScore).toBeNull()
+    const cancel = { ...postpone, sessionId: newSessionId, requestId: prefix + '-cancel', action: 'CANCEL', committeeRevision: 0 }
+    expect((await changeSchedule(request({ ...cancel, lifecycleRevision: 0 }))).status).toBe(200)
+    expect((await db.defenseSession.findUniqueOrThrow({ where: { id: newSessionId } })).state).toBe('CANCELLED')
+    expect(await db.defenseScheduleDecision.count({ where: { session: { thesisId: id } } })).toBe(3)
+    expect(await db.revenueShareTransaction.count({ where: { defenseThesisId: id } })).toBe(1)
+    const historyReq = () => new NextRequest('https://academy.test/api/defense/scheduling?thesisId=' + id)
+    expect((await (await scheduleHistory(historyReq())).json()).attempts).toHaveLength(2)
+    actor = student
+    expect((await scheduleHistory(historyReq())).status).toBe(403)
+    actor = admin
   } finally {
     await db.revenueShareTransaction.deleteMany({ where: { agentId: { in: ids } } })
     await db.agentApplication.deleteMany({ where: { id: { in: ids } } })

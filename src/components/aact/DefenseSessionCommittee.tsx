@@ -12,7 +12,7 @@ import { Textarea } from '@/components/ui/textarea'
 type Member = { userId: string; nameSnapshot: string }
 type Candidate = { id: string; name: string; email: string }
 type Session = { id: string; thesisId: string; title: string; attempt: number; fileVersion: number; scheduledAt: string; state: string; mode?: string;
-  committeeRevision: number; lifecycleRevision: number; startedAt?: string | null; endedAt?: string | null; chairUserId: string | null; quorum: number | null; members: Member[]; current: boolean; canConfigure: boolean; canOperate: boolean }
+  committeeRevision: number; lifecycleRevision: number; startedAt?: string | null; endedAt?: string | null; chairUserId: string | null; quorum: number | null; members: Member[]; current: boolean; canConfigure: boolean; canOperate: boolean; canManageSchedule: boolean; closedAt?: string | null }
 type AdminData = { session: Session | null; candidates: Candidate[] }
 type Queue = { sessions: Session[]; count: number; page: number; pageSize: number }
 type Question = { id: string; question: string; focus: string; expectedDiscussion?: string | null }
@@ -72,6 +72,7 @@ function CommitteeEditor({ session, initialCandidates, refresh }: { session: Ses
   return <div className="space-y-2 text-xs">
     <p className="font-bold">المحاولة {session.attempt} · نسخة الملف {session.fileVersion} · {new Date(session.scheduledAt).toLocaleString('ar-EG')}</p>
     <p className="break-all">معرّف الجلسة: {session.id}</p>
+    <p>حالة المحاولة: {scheduleStateLabels[session.state] || session.state}</p>
     <p>هذه الحسابات تخوّل أصحابها الاطلاع على أسئلة التحضير المعتمدة لهذه الجلسة فقط. يمكن لرئيس اللجنة أو الإدارة توثيق الحضور والبدء والإنهاء بشرياً. دخول القاعة والدعوات مرتبطان بهوية المحاولة. سجل الاتصال دليل تقني مساعد فقط؛ لا يُعدّ حضوراً أو غياباً أكاديمياً. تسجيل المناقشة المرتبط بالمحاولة قيد التطوير.</p>
     <p>{session.committeeRevision ? 'اللجنة المحفوظة — مراجعة ' + session.committeeRevision : 'لم تُعتمد حسابات اللجنة بعد'}</p>
     {session.canConfigure && <>
@@ -101,6 +102,7 @@ function CommitteeEditor({ session, initialCandidates, refresh }: { session: Ses
     {notice && <p role="status">{notice}</p>}
     <HumanLifecycle key={session.id + ':' + session.lifecycleRevision + ':' + session.committeeRevision} session={session} refresh={refresh} />
     <AttendanceEvidence key={'attendance:' + session.id + ':' + session.lifecycleRevision + ':' + session.committeeRevision} session={session} />
+    <ScheduleControls key={'schedule:' + session.id + ':' + session.lifecycleRevision + ':' + session.committeeRevision} session={session} refresh={refresh} />
   </div>
 }
 
@@ -298,5 +300,87 @@ function AttendanceEvidence({ session }: { session: Session }) {
       {error && <p role="alert" className="text-red-700">{error}</p>}
       {notice && <p role="status">{notice}</p>}
     </>}
+  </section>
+}
+
+
+const scheduleStateLabels: Record<string, string> = {
+  SCHEDULED: 'مجدولة', IN_PROGRESS: 'جارية', COMPLETED: 'مكتملة',
+  CANCELLED: 'ملغاة', POSTPONED: 'مؤجلة', RESCHEDULED: 'استبدلت بموعد جديد',
+}
+const scheduleModeLabels: Record<string, string> = { ACADEMY: 'قاعة الأكاديمية', ZOOM: 'Zoom', MEET: 'Google Meet', EXTERNAL: 'اجتماع خارجي', ONSITE: 'حضوري' }
+function ScheduleControls({ session, refresh }: { session: Session; refresh: () => void }) {
+  const terminal = ['CANCELLED','POSTPONED'].includes(session.state)
+  const [action, setAction] = useState(terminal ? 'RESCHEDULE' : 'POSTPONE')
+  const [date, setDate] = useState('')
+  const [mode, setMode] = useState(session.mode || 'ACADEMY')
+  const [url, setUrl] = useState('')
+  const [location, setLocation] = useState('')
+  const [reason, setReason] = useState('')
+  const [confirmed, setConfirmed] = useState(false)
+  const [requestId, setRequestId] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [history, setHistory] = useState<{ attempts: { id: string; attempt: number; state: string; scheduledAt: string; closedAt?: string | null; decisions: { id: string; action: string; reason: string; actorName: string; createdAt: string }[] }[]; total: number; page: number } | null>(null)
+  const [historyPage, setHistoryPage] = useState(1)
+  useEffect(() => {
+    if (!historyOpen) return
+    let cancelled = false
+    api<NonNullable<typeof history>>('/api/defense/scheduling?' + new URLSearchParams({ thesisId: session.thesisId, page: String(historyPage) }))
+      .then(value => { if (!cancelled) setHistory(value) })
+      .catch(err => { if (!cancelled) setError(errorText(err)) })
+    return () => { cancelled = true }
+  }, [historyOpen, historyPage, session.id, session.thesisId, session.lifecycleRevision])
+  function edit() { setConfirmed(false); setRequestId(''); setError('') }
+  const external = ['ZOOM','MEET','EXTERNAL'].includes(mode)
+  const ready = confirmed && reason.trim().length >= 10 && (action !== 'RESCHEDULE' ||
+    (!!date && (!external || !!url.trim()) && (mode !== 'ONSITE' || !!location.trim())))
+  async function save() {
+    if (!ready || busy || !session.canManageSchedule) return
+    setBusy(true); setError('')
+    const key = requestId || crypto.randomUUID()
+    setRequestId(key)
+    try {
+      await api('/api/defense/scheduling', { method: 'POST', body: JSON.stringify({
+        sessionId: session.id, requestId: key, action, reason, confirmed,
+        lifecycleRevision: session.lifecycleRevision, committeeRevision: session.committeeRevision,
+        ...(action === 'RESCHEDULE' ? { scheduledAt: new Date(date).toISOString(), mode, meetingUrl: url.trim(), location: location.trim() } : {}),
+      }) })
+      refresh()
+    } catch (err) { setError(errorText(err)) } finally { setBusy(false) }
+  }
+  return <section className="space-y-2 rounded border p-2" dir="rtl">
+    <p className="font-bold">إدارة موعد المناقشة وسجل المحاولات</p>
+    <Button type="button" size="sm" variant="outline" aria-expanded={historyOpen} onClick={() => { setHistoryOpen(!historyOpen); setHistory(null) }}>سجل المواعيد السابقة</Button>
+    {historyOpen && (!history ? <p>جارٍ التحميل...</p> : <>
+      {history.attempts.map(item => <div key={item.id} className="rounded bg-slate-50 p-2">
+        <p>المحاولة {item.attempt} — {scheduleStateLabels[item.state] || item.state} — {new Date(item.scheduledAt).toLocaleString('ar-EG')}</p>
+        {item.decisions.map(d => <div key={d.id} className="border-t pt-1"><p>{d.actorName} · {new Date(d.createdAt).toLocaleString('ar-EG')}</p><p className="whitespace-pre-wrap">{d.reason}</p></div>)}
+      </div>)}
+      <div className="flex gap-2">
+        <Button type="button" size="sm" disabled={history.page <= 1} onClick={() => { setHistory(null); setHistoryPage(history.page - 1) }}>السابق</Button>
+        <Button type="button" size="sm" disabled={history.page * 10 >= history.total} onClick={() => { setHistory(null); setHistoryPage(history.page + 1) }}>التالي</Button>
+      </div>
+    </>)}
+    {session.canManageSchedule && <>
+      <p>يبقى سجل المحاولة السابقة والمستحق المالي كما هو. الموعد الجديد يحتاج اعتماد اللجنة ودعوات جديدة. لا رسوم جديدة ولا استرداد تلقائي، ولا قرار رسوب بسبب التأجيل أو الإلغاء.</p>
+      <select aria-label="قرار موعد المناقشة" value={action} className="w-full rounded border p-2" disabled={busy} onChange={e => { edit(); setAction(e.target.value) }}>
+        {!terminal && <><option value="POSTPONE">تأجيل دون تحديد موعد</option><option value="CANCEL">إلغاء الموعد</option></>}
+        {session.state !== 'IN_PROGRESS' && <option value="RESCHEDULE">إعادة الجدولة</option>}
+      </select>
+      {action === 'RESCHEDULE' && <>
+        <label className="block">الموعد الجديد حسب توقيت جهازك<Input aria-label="موعد المناقشة الجديد" type="datetime-local" value={date} disabled={busy} onChange={e => { edit(); setDate(e.target.value) }} /></label>
+        <select aria-label="طريقة المناقشة الجديدة" value={mode} className="w-full rounded border p-2" disabled={busy} onChange={e => { edit(); setMode(e.target.value); setUrl(''); setLocation('') }}>
+          {Object.entries(scheduleModeLabels).map(([value,label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+        {mode !== 'ONSITE' && <Input aria-label="رابط الاجتماع الجديد" placeholder={external ? 'رابط HTTPS مطلوب' : 'رابط احتياطي اختياري'} value={url} disabled={busy} onChange={e => { edit(); setUrl(e.target.value) }} />}
+        {mode === 'ONSITE' && <Input aria-label="مكان المناقشة الجديد" value={location} maxLength={500} disabled={busy} onChange={e => { edit(); setLocation(e.target.value) }} />}
+      </>}
+      <Textarea aria-label="سبب قرار موعد المناقشة" placeholder="سبب إداري سري (10 أحرف على الأقل)" maxLength={2000} value={reason} disabled={busy} onChange={e => { edit(); setReason(e.target.value) }} />
+      <label className="flex gap-2"><input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />أؤكد القرار وإغلاق الدعوات السابقة دون تغيير الدرجة أو المستحق المالي</label>
+      <Button type="button" size="sm" disabled={!ready || busy} onClick={() => void save()}>حفظ قرار الموعد</Button>
+    </>}
+    {error && <p role="alert" className="text-red-700">{error}</p>}
   </section>
 }

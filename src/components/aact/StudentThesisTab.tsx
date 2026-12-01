@@ -307,6 +307,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
   const canSubmitFinal = Boolean(gate?.open && !deadline?.expired && thesis && ['PLAN_APPROVED', 'FINAL_NEEDS_REVISION'].includes(thesis.status))
   const committee = committeeNames(thesis?.committee)
   const showDefense = !!thesis && (!!thesis.defenseDate || thesis.status === 'SCHEDULED' || thesis.status === 'RESULT_APPROVED')
+  const inactiveDefense = ['CANCELLED','POSTPONED'].includes(thesis?.defenseSessions?.[0]?.state || '')
   const extraction = thesis?.extractionStatus || null
   const processing = !!extraction && ['UPLOADED', 'EXTRACTING', 'ANALYZING'].includes(extraction)
   const journey = deriveThesisJourney({ admissionStatus: admission?.status, enrollmentStatus: data?.admissions?.find(item => item.id === admission?.id)?.enrollmentStatus, gate, titleRequest: latestTitleRequest, thesis, titleScopeClear: data?.titleScopeClear, deadlineExpired: deadline?.expired })
@@ -585,7 +586,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
             </h4>
             <div className="space-y-1.5 text-xs font-bold text-white/85">
               <p className="flex items-center gap-1.5">
-                <CalendarClock className="h-4 w-4 text-[#e0b83a]" /> الموعد: {fmtDate(thesis.defenseDate, true)}
+                <CalendarClock className="h-4 w-4 text-[#e0b83a]" /> {inactiveDefense ? (thesis.defenseSessions?.[0]?.state === 'CANCELLED' ? 'أُلغي الموعد السابق — لا يوجد موعد نافذ' : 'تأجلت المناقشة — بانتظار موعد جديد') : <>الموعد: {fmtDate(thesis.defenseDate, true)}</>}
               </p>
               <p>طريقة المناقشة: {defenseModes[thesis.defenseMode || 'ACADEMY']} {thesis.defenseLocation}</p>
               {committee.length > 0 && (
@@ -601,10 +602,10 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
               )}
             </div>
             <div className="flex flex-wrap gap-2">
-              {(!thesis.defenseMode || thesis.defenseMode === 'ACADEMY') && <Button onClick={() => setRoomOpen(true)} className="bg-[#c9a227] font-black text-black hover:bg-[#e0b83a]">
+              {!inactiveDefense && (!thesis.defenseMode || thesis.defenseMode === 'ACADEMY') && <Button onClick={() => setRoomOpen(true)} className="bg-[#c9a227] font-black text-black hover:bg-[#e0b83a]">
                 <Video className="ml-1 h-4 w-4" /> دخول قاعة المناقشة
               </Button>}
-              {thesis.defenseMeetingUrl && (
+              {!inactiveDefense && thesis.defenseMeetingUrl && (
                 <a
                   href={thesis.defenseMeetingUrl}
                   target="_blank"
@@ -659,7 +660,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
             </DialogTitle>
             <DialogDescription>{thesis?.title}</DialogDescription>
           </DialogHeader>
-          {thesis && roomOpen && (
+          {thesis && roomOpen && !inactiveDefense && (
             <DefenseRoom
               key={thesis.defenseSessions?.[0]?.id || thesis.id}
               expectedSessionId={thesis.defenseSessions?.[0]?.id}

@@ -89,7 +89,7 @@ export function DefenseInvitesManager({ thesisId, sessionId, initialMeetingUrl }
     try {
       await api('/api/admin/thesis', {
         method: 'PATCH',
-        body: JSON.stringify({ id: thesisId, action: 'SET_DEFENSE_MEETING_URL', defenseMeetingUrl: meetingUrl }),
+        body: JSON.stringify({ id: thesisId, action: 'SET_DEFENSE_MEETING_URL', sessionId, defenseMeetingUrl: meetingUrl }),
       })
       toast({
         title: meetingUrl.trim() ? 'حُفظ رابط الاجتماع الخارجي' : 'أُزيل رابط الاجتماع الخارجي',

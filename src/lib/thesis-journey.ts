@@ -19,6 +19,7 @@ type JourneyFacts = {
     extractionError?: string | null
     defenseDate?: string | null
     defenseStatus?: string | null
+    defenseSessions?: { state: string }[]
     defenseCompletedAt?: string | null
     passed?: boolean | null
   } | null
@@ -30,6 +31,7 @@ export function deriveThesisJourney(facts: JourneyFacts): JourneyStage[] {
   const final = ['SUBMITTED', 'SCHEDULED', 'RESULT_APPROVED'].includes(status)
   const result = status === 'RESULT_APPROVED'
   const scheduled = status === 'SCHEDULED' || result
+  const inactiveDefense = ['CANCELLED','POSTPONED'].includes(t?.defenseSessions?.[0]?.state || '')
   const planApproved = ['PLAN_APPROVED', 'FINAL_NEEDS_REVISION', 'SUBMITTED', 'SCHEDULED', 'RESULT_APPROVED'].includes(status)
   const titleApproved = facts.titleRequest?.status === 'APPROVED'
   const open = facts.gate?.open === true
@@ -68,9 +70,9 @@ export function deriveThesisJourney(facts: JourneyFacts): JourneyStage[] {
     status === 'SUBMITTED' && ready ? 'CURRENT' : status === 'FINAL_NEEDS_REVISION' ? 'ATTENTION' : 'BLOCKED',
     reviewed ? 'اعتمد المراجع جاهزية النسخة الحالية.' : scheduled ? 'توجد جدولة أو نتيجة سابقة؛ لا نؤكد اعتماد نسخة بلا سجل مطابق.' :
       status === 'FINAL_NEEDS_REVISION' ? 'استكمل التعديلات المطلوبة.' : 'يلزم تسليم البحث واكتمال التحليل ومراجعة بشرية.')
-  add('schedule', 'جدولة المناقشة', scheduled && t?.defenseDate ? 'DONE' : result ? 'HISTORICAL' :
+  add('schedule', 'جدولة المناقشة', inactiveDefense ? 'ATTENTION' : scheduled && t?.defenseDate ? 'DONE' : result ? 'HISTORICAL' :
     status === 'SUBMITTED' && reviewed ? 'CURRENT' : 'BLOCKED',
-    scheduled && t?.defenseDate ? 'تم تحديد موعد المناقشة.' : 'تحدد الإدارة الموعد والطريقة واللجنة بعد اعتماد الجاهزية.')
+    inactiveDefense ? 'لا يوجد موعد نافذ؛ تحدد الإدارة موعداً جديداً بعد الإلغاء أو التأجيل.' : scheduled && t?.defenseDate ? 'تم تحديد موعد المناقشة.' : 'تحدد الإدارة الموعد والطريقة واللجنة بعد اعتماد الجاهزية.')
   add('defense', 'تنفيذ المناقشة', completeDefense ? 'DONE' : result ? 'HISTORICAL' :
     t?.defenseStatus === 'NEEDS_REVIEW' ? 'ATTENTION' : status === 'SCHEDULED' && t?.defenseDate ? 'CURRENT' : 'BLOCKED',
     completeDefense ? 'اكتملت الجلسة وفق السجل.' : t?.defenseStatus === 'NEEDS_REVIEW' ? 'تحتاج الجلسة مراجعة اللجنة البشرية.' :

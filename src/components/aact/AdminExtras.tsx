@@ -560,9 +560,10 @@ export function AdminThesisTab() {
                         — اللجنة: {committee.length ? committee.join('، ') : 'لم تُحفظ أسماء اللجنة'}
                         {t.agentMember ? ` + عضو الوكيل (${t.agentMember})` : ''}
                       </p>
-                      <DefenseSessionCommittee key={'committee-' + t.id} thesisId={t.id} onChanged={load} />
                       </>
                     )}
+                    {(t.status === 'SCHEDULED' || !!t.defenseSessions?.length) && <DefenseSessionCommittee key={'committee-' + (t.defenseSessions?.[0]?.id || t.id)} thesisId={t.id} onChanged={load} />}
+                    {['CANCELLED','POSTPONED'].includes(t.defenseSessions?.[0]?.state || '') && <p className="text-xs font-bold text-amber-800">{t.defenseSessions?.[0]?.state === 'CANCELLED' ? 'الموعد ملغى' : 'الموعد مؤجل'} — استخدم إدارة موعد المناقشة أعلاه لتحديد موعد جديد.</p>}
                     {/* نتيجة جلسة المناقشة المرئية وخبير الذكاء الاصطناعي */}
                     {(t.fileVersion || t.fileUrl || t.aiScore != null || t.status === 'SCHEDULED' || t.defenseMinutes) ? (
                       <>
@@ -661,7 +662,7 @@ export function AdminThesisTab() {
                         تحديث ملاحظة تعديل البحث النهائي
                       </Button>
                     )}
-                    {t.status === 'SCHEDULED' && (
+                    {t.status === 'SCHEDULED' && t.defenseDate && !['CANCELLED','POSTPONED'].includes(t.defenseSessions?.[0]?.state || '') && (
                       <>
                         {(!t.defenseMode || t.defenseMode === 'ACADEMY') && <DefenseInvitesManager key={t.defenseSessions?.[0]?.id || t.id} thesisId={t.id} sessionId={t.defenseSessions?.[0]?.id} initialMeetingUrl={t.defenseMeetingUrl} />}
                         {t.defenseMeetingUrl && <a href={t.defenseMeetingUrl} target="_blank" rel="noreferrer" className="text-center underline">فتح رابط الاجتماع</a>}

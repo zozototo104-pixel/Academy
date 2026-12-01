@@ -11,7 +11,7 @@ import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { getStorageDownloadPathForKey } from '@/lib/storage'
 import { matchesPlanVersion } from '@/lib/thesis-plan-history'
 import { lockedResearch, decideResearchPlan, ResearchError } from '@/lib/thesis-supervision'
-import { createScheduledDefenseSession } from '@/lib/defense-sessions'
+import { createScheduledDefenseSession, currentDefenseSession } from '@/lib/defense-sessions'
 
 export const dynamic = 'force-dynamic'
 
@@ -265,6 +265,9 @@ export async function PATCH(req: NextRequest) {
           })
           if (pending) throw new Error('THESIS_TITLE_CHANGE_PENDING')
         }
+        if (await tx.defenseSession.findFirst({ where: { thesisId: id }, select: { id: true } })) {
+          throw new ResearchError('استخدم إعادة جدولة المحاولة السابقة؛ لا تنشئ رسماً أو موعداً أولياً جديداً', 409)
+        }
         const scheduled = await tx.thesisSubmission.update({
           where: { id, status: 'SUBMITTED', extractionStatus: 'READY', supervisorReadyVersion: fileVersion, fileVersion },
           data: { status: 'SCHEDULED', defenseDate: new Date(defenseDate), committee: JSON.stringify(committeeList),
@@ -274,19 +277,21 @@ export async function PATCH(req: NextRequest) {
         if (thesis.admissionId) await tx.admissionApplication.update({
           where: { id: thesis.admissionId, userId: thesis.userId }, data: { status: 'SCHEDULED' },
         })
+        let feeTransactionId: string | null = null
         if (member && settings) {
           const [agent] = await tx.$queryRaw<{ id: string; committeeFee: number | null }[]>
             `SELECT id, "committeeFee" FROM "AgentApplication" WHERE id = ${agencyId} AND kind = 'AGENCY' AND status = 'APPROVED' FOR SHARE`
           if (!agent) throw new ResearchError('الوكالة المحددة غير معتمدة؛ حدّث القائمة', 409)
           const amount = agent.committeeFee ?? Number(settings.COMMITTEE_MEMBER_FEE || '100')
           if (!Number.isFinite(amount) || amount < 0) throw new ResearchError('قيمة مستحق اللجنة غير صالحة', 409)
-          await tx.revenueShareTransaction.create({ data: {
-            agentId: agent.id, type: 'COMMITTEE_FEE', description: `مشاركة في لجنة مناقشة بحث «${thesis.title.slice(0, 60)}»`,
+          const fee = await tx.revenueShareTransaction.create({ data: {
+            agentId: agent.id, defenseThesisId: id, type: 'COMMITTEE_FEE', description: `مشاركة في لجنة مناقشة بحث «${thesis.title.slice(0, 60)}»`,
             amount, dueDate: new Date(Date.now() + 14 * 86400000),
             programCountry: thesis.user.country || null,
-          } })
+          }, select: { id: true } })
+          feeTransactionId = fee.id
         }
-        await createScheduledDefenseSession(tx, scheduled, admin.id)
+        await createScheduledDefenseSession(tx, scheduled, admin.id, { feeTransactionId, agentMemberSnapshot: member || null })
         return scheduled
       })
       await notify(
@@ -321,9 +326,15 @@ export async function PATCH(req: NextRequest) {
       const parsed = parseDefenseMeetingUrl(defenseMeetingUrl)
       if (!parsed.ok) return NextResponse.json({ error: 'رابط الاجتماع الخارجي غير صالح — يجب أن يبدأ بـ https' }, { status: 400 })
       if (externalDefense(thesis.defenseMode) && !parsed.value) return NextResponse.json({ error: 'رابط الاجتماع مطلوب لهذه المناقشة' }, { status: 400 })
-      const updated = await db.thesisSubmission.update({
-        where: { id, status: thesis.status, defenseMode: thesis.defenseMode },
-        data: { defenseMeetingUrl: parsed.value },
+      const updated = await db.$transaction(async tx => {
+        const current = await lockedResearch(tx, id)
+        const session = await tx.defenseSession.findFirst({ where: { thesisId: id }, orderBy: { attempt: 'desc' } })
+        if (session) {
+          if (session.id !== sessionId || !currentDefenseSession(session, current)) throw new ResearchError('حدد المحاولة الحالية قبل تحديث الرابط', 409)
+          await tx.defenseSession.update({ where: { id: session.id }, data: { meetingUrl: parsed.value } })
+        } else if (sessionId) throw new ResearchError('المحاولة غير متاحة', 409)
+        if (externalDefense(current.defenseMode) && !parsed.value) throw new ResearchError('رابط الاجتماع مطلوب لهذه المناقشة', 400)
+        return tx.thesisSubmission.update({ where: { id, status: current.status, defenseMode: current.defenseMode }, data: { defenseMeetingUrl: parsed.value } })
       })
       if (parsed.value) {
         await notify(
