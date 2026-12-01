@@ -3,7 +3,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { textAiComplete, textAiCompleteJson } from '@/lib/text-ai'
-import { notify, audit } from '@/lib/notify'
+import { audit } from '@/lib/notify'
+import { enqueueOutbox } from '@/lib/outbox'
+import type { Prisma } from '@prisma/client'
 import { storeFileBuffer, storageErrorMessage } from '@/lib/storage'
 import { mergeContext, buildSupervisorPersonaBlock, updateStudentAcademicMemory } from '@/lib/supervisor-ai'
 import { AI_RATE_LIMITS, base64DecodedSize, enforceUserAiRateLimit } from '@/lib/ai-rate-limits'
@@ -25,6 +27,7 @@ type DefenseEvaluation = { score: number | null; feedback: string; nextQuestion:
 const AI_UNAVAILABLE_MESSAGE = 'المساعد غير متاح حالياً، حاول بعد قليل'
 
 function finiteScore(value: unknown): number | null {
+  if (value == null) return null
   const score = Number(value)
   return Number.isFinite(score) ? Math.max(0, Math.min(10, score)) : null
 }
@@ -41,6 +44,47 @@ async function ownedDefenseThesis(userId: string, thesisId: string) {
   const candidates = await db.thesisSubmission.findMany({ where: ownerScope, select: { id: true }, take: 2 })
   if (candidates.length !== 1) return null
   return db.thesisSubmission.findFirst({ where: { id: candidates[0].id, ...ownerScope }, include: { defenseSessions: { orderBy: { attempt: 'desc' }, take: 1, select: { id: true, state: true } } } })
+}
+
+type LegacyDefenseThesis = NonNullable<Awaited<ReturnType<typeof ownedDefenseThesis>>>
+
+function activeLegacyDefenseWhere(thesis: LegacyDefenseThesis): Prisma.ThesisSubmissionWhereInput {
+  return {
+    id: thesis.id, userId: thesis.userId, admissionId: thesis.admissionId,
+    status: 'SCHEDULED', defenseStatus: 'IN_PROGRESS', defenseDate: thesis.defenseDate,
+    fileVersion: thesis.fileVersion, planVersion: thesis.planVersion,
+    defenseCompletedAt: null, resultScore: null, passed: null, defenseSessions: { none: {} },
+    OR: [{ admissionId: null }, { admission: { userId: thesis.userId } }],
+  }
+}
+
+// Persist the terminal state, closing message and deduplicated notice together.
+async function completeLegacyDefense(
+  thesis: LegacyDefenseThesis,
+  data: Prisma.ThesisSubmissionUpdateManyMutationInput,
+  message: { role: 'SYSTEM' | 'AI_EXPERT'; content: string },
+  needsReview: boolean,
+) {
+  return db.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "ThesisSubmission" WHERE id = ${thesis.id} FOR UPDATE`
+    const changed = await tx.thesisSubmission.updateMany({ where: activeLegacyDefenseWhere(thesis), data })
+    if (changed.count !== 1) return false
+    await tx.defenseMessage.create({ data: { thesisId: thesis.id, ...message } })
+    const event = await enqueueOutbox(tx, {
+      key: `thesis:${thesis.id}:legacy-defense-completion`, kind: 'DEFENSE', recipientUserId: thesis.userId,
+      title: 'انتهت جلسة المناقشة',
+      body: needsReview
+        ? 'أحيلت جلسة المناقشة إلى المراجعة البشرية. تابع حالة البحث من حسابك.'
+        : 'حُفظت جلسة المناقشة للمراجعة. تابع حالة البحث من حسابك؛ لم تُعتمد نتيجة نهائية بعد.',
+      link: 'dashboard',
+    })
+    if (!event) throw new Error('LEGACY_DEFENSE_OUTBOX_NOT_SAVED')
+    return true
+  })
+}
+
+function staleLegacyDefense() {
+  return NextResponse.json({ error: 'تغيّرت حالة جلسة المناقشة؛ حدّث الصفحة لمراجعة السجل المحفوظ.', code: 'LEGACY_DEFENSE_STALE' }, { status: 409 })
 }
 
 // GET /api/defense — حالة قاعة المناقشة للطالب الحالي
@@ -236,20 +280,15 @@ export async function POST(req: NextRequest) {
           ? 'تحتاج هذه المناقشة إلى مراجعة بشرية قبل اعتماد النتيجة، لأن سؤالاً أو أكثر من الأسئلة المكتملة لم يحصل على تقييم آلي صالح.'
           : await aiRecommendation(thesis.title, user.name, aiScore, scores.length, result.feedback, defenseAcademicContext)
         const minutes = await aiMinutes(thesis.id, thesis.title, user.name, thesis.defenseDate, defenseAcademicContext)
-        await db.thesisSubmission.update({
-          where: { id: thesis.id, status: 'SCHEDULED' },
-          data: {
+        const closed = await completeLegacyDefense(thesis, {
             defenseStatus: needsHumanReview ? 'NEEDS_REVIEW' : 'COMPLETED',
             aiScore: needsHumanReview ? null : aiScore,
             aiRecommendation: rec,
             defenseBreakdown: { ...(weighted as any), ...(legacyDefense ? { legacy: true } : {}) },
             defenseMinutes: minutes,
             defenseCompletedAt: new Date(),
-          },
-        })
-        await db.defenseMessage.create({
-          data: { thesisId: thesis.id, role: 'AI_EXPERT', content: `شكراً لك. انتهت أسئلة اللجنة.\n\n${result.feedback}\n\n${rec}` },
-        })
+          }, { role: 'AI_EXPERT', content: `شكراً لك. انتهت أسئلة اللجنة.\n\n${result.feedback}\n\n${rec}` }, needsHumanReview)
+        if (!closed) return staleLegacyDefense()
         if (aiScore != null) {
           await updateStudentAcademicMemory(user.id, {
             kind: 'DEFENSE',
@@ -264,13 +303,6 @@ export async function POST(req: NextRequest) {
             nextActions: ['مراجعة محضر المناقشة وتنفيذ ملاحظات اللجنة قبل الاعتماد النهائي'],
           }).catch(() => {})
         }
-        await notify(
-          user.id,
-          'DEFENSE',
-          'انتهت جلسة المناقشة',
-          `أنهيت أسئلة اللجنة عبر الفيديو كونفرنس — تقييم خبير الذكاء الاصطناعي: ${scoreLabel(aiScore)}. تُعرض توصية خبير الذكاء على اللجنة لاعتماد النتيجة النهائية.`,
-          'dashboard'
-        )
         await audit({ id: user.id, name: user.name }, 'COMPLETE_DEFENSE', 'ThesisSubmission', thesis.id, `تقييم AI: ${scoreLabel(aiScore)}`)
       } else {
         const interactiveReply = [
@@ -316,14 +348,8 @@ export async function POST(req: NextRequest) {
           noRebalance: true,
           ...(legacyDefense ? { legacy: true } : {}),
         }
-        await db.thesisSubmission.update({
-          where: { id: thesis.id, status: 'SCHEDULED' },
-          data: { defenseStatus: 'NEEDS_REVIEW', aiScore: null, aiRecommendation: rec, defenseBreakdown: breakdown, defenseCompletedAt: new Date() },
-        })
-        await db.defenseMessage.create({
-          data: { thesisId: thesis.id, role: 'SYSTEM', content: `أنهى الطالب الجلسة قبل اكتمال معايير المناقشة — الحالة: تحتاج مراجعة بشرية — لا توجد علامة آلية.` },
-        })
-        await notify(user.id, 'DEFENSE', 'أنهيت جلسة المناقشة', 'انتهت الجلسة قبل تغطية المعايير الخمسة؛ أحيلت للمراجعة البشرية دون علامة آلية.', 'dashboard')
+        const closed = await completeLegacyDefense(thesis, { defenseStatus: 'NEEDS_REVIEW', aiScore: null, aiRecommendation: rec, defenseBreakdown: breakdown, defenseCompletedAt: new Date() }, { role: 'SYSTEM', content: `أنهى الطالب الجلسة قبل اكتمال معايير المناقشة — الحالة: تحتاج مراجعة بشرية — لا توجد علامة آلية.` }, true)
+        if (!closed) return staleLegacyDefense()
         const messages = await db.defenseMessage.findMany({ where: { thesisId: thesis.id }, orderBy: { createdAt: 'asc' } })
         return NextResponse.json({ ok: true, messages, completed: false, needsReview: true, aiScore: null, aiRecommendation: rec, minutes: null })
       }
@@ -336,13 +362,8 @@ export async function POST(req: NextRequest) {
       )
       const rec = await aiRecommendation(thesis.title, user.name, aiScore, scores.length, 'جلسة مبتورة — أنهى الطالب الجلسة مبكراً.', defenseAcademicContext)
       const minutes = await aiMinutes(thesis.id, thesis.title, user.name, thesis.defenseDate, defenseAcademicContext)
-      await db.thesisSubmission.update({
-        where: { id: thesis.id, status: 'SCHEDULED' },
-        data: { defenseStatus: 'COMPLETED', aiScore, aiRecommendation: rec, defenseBreakdown: { ...(weighted as any), ...(legacyDefense ? { legacy: true } : {}) }, defenseMinutes: minutes, defenseCompletedAt: new Date() },
-      })
-      await db.defenseMessage.create({
-        data: { thesisId: thesis.id, role: 'SYSTEM', content: `أنهى الطالب الجلسة — تقييم على الأسئلة المجاب عنها: ${scoreLabel(aiScore)} — تم توليد محضر الجلسة وأرشفته في ملف البحث` },
-      })
+      const closed = await completeLegacyDefense(thesis, { defenseStatus: 'COMPLETED', aiScore, aiRecommendation: rec, defenseBreakdown: { ...(weighted as any), ...(legacyDefense ? { legacy: true } : {}) }, defenseMinutes: minutes, defenseCompletedAt: new Date() }, { role: 'SYSTEM', content: `أنهى الطالب الجلسة — تقييم على الأسئلة المجاب عنها: ${scoreLabel(aiScore)} — تم توليد محضر الجلسة وأرشفته في ملف البحث` }, false)
+      if (!closed) return staleLegacyDefense()
       if (aiScore != null) {
         await updateStudentAcademicMemory(user.id, {
           kind: 'DEFENSE',
@@ -356,7 +377,6 @@ export async function POST(req: NextRequest) {
           nextActions: ['مراجعة سبب إنهاء الجلسة مبكراً وتحديد هل يحتاج الطالب إلى موعد متابعة'],
         }).catch(() => {})
       }
-      await notify(user.id, 'DEFENSE', 'أنهيت جلسة المناقشة', `تقييم أولي ${scoreLabel(aiScore)} — محضر الجلسة تولّد تلقائياً وأُرشف في ملف بحثك مع تسجيل الجلسة.`, 'dashboard')
       const messages = await db.defenseMessage.findMany({ where: { thesisId: thesis.id }, orderBy: { createdAt: 'asc' } })
       return NextResponse.json({ ok: true, messages, completed: true, aiScore, aiRecommendation: rec, minutes })
     }
