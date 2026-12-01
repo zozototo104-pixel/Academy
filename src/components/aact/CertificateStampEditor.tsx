@@ -35,10 +35,15 @@ const NOTICE_LABELS: Record<NoticeView['status'], string> = {
 const certificateNoticeSendable = (view: NoticeView) => view.status === 'READY' || view.status === 'RETRYABLE'
 
 function CertificateNoticeDeliveryStatus({ label, address, state }: { label: string; address: string | null; state: NoticeView }) {
+  const deliveryLabel = state.status === 'SENT' && state.deliveryStatus === 'READ' ? 'قرأ الطالب الرسالة'
+    : state.status === 'SENT' && state.deliveryStatus === 'DELIVERED' ? 'تم تسليم الرسالة'
+    : state.status === 'SENT' && state.deliveryStatus === 'SENT' ? 'أرسلت Meta الرسالة — بانتظار التسليم'
+    : state.status === 'RETRYABLE' && state.deliveryStatus === 'FAILED' ? 'فشل التسليم — يمكن إعادة المحاولة'
+    : NOTICE_LABELS[state.status]
   return <div className="rounded-lg border border-slate-200 p-3 text-xs space-y-1">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <strong>{label}</strong>
-      <span className={state.status === 'SENT' ? 'font-bold text-emerald-700' : state.status === 'UNKNOWN' || state.status === 'BLOCKED' ? 'font-bold text-amber-800' : 'font-bold text-slate-600'}>{NOTICE_LABELS[state.status]}</span>
+      <span className={state.status === 'SENT' ? 'font-bold text-emerald-700' : state.status === 'UNKNOWN' || state.status === 'BLOCKED' ? 'font-bold text-amber-800' : 'font-bold text-slate-600'}>{deliveryLabel}</span>
     </div>
     <div dir="ltr" className="break-all text-right text-slate-600">{address || '—'}</div>
     {state.message && <p className="leading-5 text-slate-600">{state.message}</p>}
