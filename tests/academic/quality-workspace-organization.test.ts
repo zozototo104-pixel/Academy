@@ -130,12 +130,12 @@ const BASELINE_FUNCTIONS: Record<string, string> = {
   "sendMailTest": "d5d528df4455cb0a6fb9faf1801a7a064130add285569b1f760886d304dfc132",
   "loadThesisTopics": "0a3ee81b81427c157078ed1571597901e9d2717279f3a4a53980d10fd44eb56b",
   "updateThesisTopicStatus": "20fc4ec1b4022de832039348a351fc8efd6e7f0526e3177d89d1129eab746973",
-  "updateThesisTopicRequestStatus": "7e4082cb37b943b156dc94289c77a994ba780b833b6d2840f202b38d5daa772e",
+  "updateThesisTopicRequestStatus": "29df81c9b7b7c31e9a48e314c1f54bdd35dc0e9356c25652eac107415905a8f6",
   "openThesisTopicDialog": "03ebfc6feb0ceaf91bc15b482200581c5759b15c28358641a17190ff21ec6194",
   "submitThesisTopicAction": "6bea4d8f334bbccdecfd7460a27ddc5974f0addb9f819012ac6de8a2085e4368"
 }
 const BASELINE_STATES: string[] = ["catalogBusy", "catalogImportOpen", "catalogImportText", "dailyTasks", "dailyTasksLoading", "dailyTasksOpen", "data", "error", "examGenerationDialog", "examImportApproveNow", "examImportItems", "examImportOpen", "importApproveNow", "importQuestionsOpen", "importText", "launchHealth", "launchHealthLoading", "launchHealthOpen", "loading", "mailStatus", "mailStatusLoading", "mailStatusOpen", "mailTestEmail", "mailTestSending", "manualQuestion", "manualQuestionOpen", "questionBankBusyId", "questionBankItems", "questionBankOpen", "questionBankProgram", "questionBankStats", "readinessBusyId", "readinessItems", "reviewBusyId", "reviewItems", "selectedExamId", "selectedExamQuestionIds", "selectedStudent", "storageReport", "storageReportLoading", "studentBusyId", "studentPaymentFilter", "studentPreview", "studentPreviewLoading", "studentPreviewOpen", "studentPreviewProgramId", "studentPreviewPrograms", "studentProgramFilter", "studentSearch", "studentStatus", "studentThesisFilter", "students", "studentsLoading", "studentsOpen", "thesisGenerateCount", "thesisProgramId", "thesisTopicBusy", "thesisTopicDescription", "thesisTopicDialogOpen", "thesisTopicList", "thesisTopicLoading", "thesisTopicMode", "thesisTopicRequests", "thesisTopicTitle", "unitBusyId", "unitDeleteTarget", "unitGenerationResult", "unitRegenerateDrafts", "unitReviewItems", "unitReviewOpen", "unitReviewProgram", "unitSuggestionConflict", "unitSuggestionModeBusy"]
-const API_DIGEST = '62f087a07bb8dd26eb58d5278246e64762aceaff531db9f678dd4ff514d18ac8'
+const API_DIGEST = '3282e62155d3ad6699e2a12d0f1e86625d70338c1e34a5280538f0f5a4618a37'
 const DISPATCH_DIGEST = '23fea5a336c6ab90eef60656135c298fad22a28f57fc6440b56254e723561529'
 
 const WORKSPACES: Array<{ id: string; title: string; cards: string[] }> = [
