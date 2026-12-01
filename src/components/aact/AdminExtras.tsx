@@ -8,6 +8,7 @@ import { AdminThesisExtensions } from '@/components/aact/ThesisExtensions'
 import { StaffThesisTitles } from '@/components/aact/StaffThesisTitles'
 import { ThesisPlanHistory } from '@/components/aact/ThesisPlanHistory'
 import { ThesisDrafts } from '@/components/aact/ThesisDrafts'
+import { ThesisSupervision } from '@/components/aact/ThesisSupervision'
 import { ThesisPreparation } from '@/components/aact/ThesisPreparation'
 import { defenseModes, externalDefense, validCommitteeScore, type DefenseMode } from '@/lib/thesis-meeting'
 import { useToast } from '@/hooks/use-toast'
@@ -485,6 +486,7 @@ export function AdminThesisTab() {
                     ) : null}
                     <ThesisPlanHistory key={t.id} thesisId={t.id} updatedAt={t.updatedAt} />
                     <ThesisDrafts key={'draft-' + t.id} thesisId={t.id} updatedAt={t.updatedAt} />
+                    <ThesisSupervision key={'supervision-' + t.id} thesisId={t.id} updatedAt={t.updatedAt} />
                     {t.reviewNotes?.length ? (
                       <div className="mt-2 rounded-xl border border-slate-100 bg-white p-3">
                         <p className="mb-2 text-[11px] font-black text-[#0f2b46]">سجل الملاحظات</p>

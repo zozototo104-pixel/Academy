@@ -1650,6 +1650,7 @@ model ThesisSubmission {
   planDelegateGrantedAt DateTime?
   planDelegateAdmissionId String?
   supervisionEntries ThesisSupervisionEntry[]
+  @@index([researchReviewerId])
   resultScore Float?
   passed      Boolean?
   reviewedAt  DateTime?

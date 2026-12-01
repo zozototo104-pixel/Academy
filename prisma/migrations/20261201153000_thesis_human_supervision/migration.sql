@@ -15,3 +15,5 @@ CREATE TABLE "ThesisSupervisionEntry" (
 );
 CREATE INDEX "ThesisSupervisionEntry_thesisId_createdAt_idx" ON "ThesisSupervisionEntry"("thesisId","createdAt");
 ALTER TABLE "ThesisSupervisionEntry" ADD CONSTRAINT "ThesisSupervisionEntry_thesisId_fkey" FOREIGN KEY ("thesisId") REFERENCES "ThesisSubmission"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+CREATE INDEX "ThesisSubmission_researchReviewerId_idx" ON "ThesisSubmission"("researchReviewerId");

@@ -9,6 +9,7 @@ import { deriveThesisJourney, type JourneyState } from '@/lib/thesis-journey'
 import { ThesisTitleAssistance } from '@/components/aact/ThesisTitleAssistance'
 import { ThesisPlanHistory } from '@/components/aact/ThesisPlanHistory'
 import { ThesisDrafts } from '@/components/aact/ThesisDrafts'
+import { ThesisSupervision } from '@/components/aact/ThesisSupervision'
 import { isMandatoryThesisTitle, isReleasedMandatoryTitle } from '@/lib/thesis-title-authority'
 import { defenseModes, type DefenseMode } from '@/lib/thesis-meeting'
 import { useToast } from '@/hooks/use-toast'
@@ -450,6 +451,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
 
             <ThesisPlanHistory key={thesis.id} thesisId={thesis.id} updatedAt={thesis.updatedAt} />
             <ThesisDrafts key={'draft-' + thesis.id} thesisId={thesis.id} updatedAt={thesis.updatedAt} />
+            <ThesisSupervision key={'supervision-' + thesis.id} thesisId={thesis.id} updatedAt={thesis.updatedAt} />
             <ThesisFileReport {...thesis} />
             {/* ملف البحث والمعالجة */}
             {UPLOADABLE.includes(thesis.status) && (

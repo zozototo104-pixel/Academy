@@ -6,6 +6,7 @@ import { ThesisFileReport } from '@/components/aact/ThesisFileReport'
 import { StaffThesisTitles } from '@/components/aact/StaffThesisTitles'
 import { ThesisPlanHistory } from '@/components/aact/ThesisPlanHistory'
 import { ThesisDrafts } from '@/components/aact/ThesisDrafts'
+import { ThesisSupervision, AssignedResearchReviews } from '@/components/aact/ThesisSupervision'
 import { ThesisPreparation } from '@/components/aact/ThesisPreparation'
 import { useToast } from '@/hooks/use-toast'
 import { Card, CardContent } from '@/components/ui/card'
@@ -526,6 +527,7 @@ export function SupervisorView() {
       </div>
 
       {mainSection === 'students' && (<>
+      <AssignedResearchReviews />
       <SupervisorFollowUpBoard onOpenStudent={(userId, admissionId) => {
         const match = students.find((s) => (userId && s.userId === userId) || (admissionId && s.id === admissionId))
         if (match) setSelectedId(match.id)
@@ -954,6 +956,7 @@ export function SupervisorView() {
                         {t.downloadUrl && <a className="underline" href={t.downloadUrl}>فتح ملف البحث</a>}
                         <ThesisPlanHistory key={t.id} thesisId={t.id} updatedAt={t.updatedAt} />
                         <ThesisDrafts key={'draft-' + t.id} thesisId={t.id} updatedAt={t.updatedAt} />
+                        <ThesisSupervision key={'supervision-' + t.id} thesisId={t.id} updatedAt={t.updatedAt} />
                         <ThesisFileReport {...t} />
                         <ThesisPreparation key={'preparation-' + t.id} thesisId={t.id} updatedAt={t.updatedAt} />
                         {t.reviewNote && <p>{t.reviewNote}</p>}

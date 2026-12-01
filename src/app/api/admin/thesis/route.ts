@@ -11,7 +11,6 @@ import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { getStorageDownloadPathForKey } from '@/lib/storage'
 import { matchesPlanVersion } from '@/lib/thesis-plan-history'
 import { lockedResearch, decideResearchPlan, ResearchError } from '@/lib/thesis-supervision'
-import { enqueueOutbox } from '@/lib/outbox'
 
 export const dynamic = 'force-dynamic'
 
