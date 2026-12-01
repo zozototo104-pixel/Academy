@@ -98,6 +98,8 @@ jobs:
         run: bunx prisma migrate deploy
       - name: Verify research version races, reviewer scope and manual committee grades
         run: bun test tests/academic/thesis-workflow.pg.test.ts
+      - name: Verify research analysis leases in a non-UTC PostgreSQL session
+        run: ACADEMY_AUDIT_TEST_DB="${ACADEMY_AUDIT_TEST_DB}?options=-c%20TimeZone%3DAsia%2FGaza" bun test tests/academic/thesis-workflow.pg.test.ts -t "partial OCR never counts"
       - name: Test admission and invoice atomicity
         run: bun test tests/admissions/admission-fee-atomicity.pg.test.ts
       - name: Test outbox transactions, scan and stage leases, and upload recovery

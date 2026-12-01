@@ -464,18 +464,17 @@ pgTest('a long source line reaches analysis in full and long synthesis inputs ar
 
 pgTest('automatic eligibility checks the scoped academic gate and queues each recipient only once', async () => {
   const enrollmentId = prefix + '-eligibility'
-  await db.enrollment.create({ data: { id: enrollmentId, userId: student.id, programId: prefix, status: 'ACTIVE' } })
-  // Use a separate admission/program so this test cannot change the approved
-  // defense from the earlier integration test.
-  await db.admissionApplication.update({ where: { id: prefix }, data: { status: 'SUPERVISOR_ASSIGNED' } })
-  const prior = await db.thesisSubmission.findMany({ where: { admissionId: prefix, status: 'RESULT_APPROVED' }, select: { id: true } })
-  // The eligibility worker must not announce an already completed defense.
-  const open = async () => ({ required: true, open: true, reasons: [], cumulative: 40 })
-  expect(await reconcileThesisEligibilityForEnrollment(db, enrollmentId, open)).toBe(false)
-  // Temporarily detach only these isolated test fixtures to exercise the
-  // pre-research transition; no real student data is involved.
-  await db.thesisSubmission.updateMany({ where: { id: { in: prior.map(row => row.id) } }, data: { admissionId: null } })
+  await db.program.create({ data: { id: enrollmentId, slug: enrollmentId, titleAr: 'برنامج التأهل', category: 'MASTERS', description: 'اختبار' } })
   try {
+    await db.enrollment.create({ data: { id: enrollmentId, userId: student.id, programId: enrollmentId, status: 'ACTIVE' } })
+    await db.admissionApplication.create({ data: { id: enrollmentId, reference: enrollmentId, programId: enrollmentId,
+      userId: student.id, supervisorId: supervisor.id, program: 'برنامج التأهل', fullName: student.name, phone: '123',
+      country: 'PS', education: 'MASTER', email: student.id + '@example.test', status: 'SUPERVISOR_ASSIGNED' } })
+    const open = async () => ({ required: true, open: true, reasons: [], cumulative: 40 })
+    const approved = await db.thesisSubmission.create({ data: { userId: student.id, admissionId: enrollmentId,
+      title: 'بحث سابق', abstract: 'اختبار', status: 'RESULT_APPROVED' } })
+    expect(await reconcileThesisEligibilityForEnrollment(db, enrollmentId, open)).toBe(false)
+    await db.thesisSubmission.delete({ where: { id: approved.id } })
     const key = 'thesis-eligible:' + enrollmentId
     const events = () => db.notificationOutbox.findMany({ where: { idempotencyKey: { startsWith: key } } })
     // The real gate rejects the missing frozen academic snapshot.
@@ -494,7 +493,10 @@ pgTest('automatic eligibility checks the scoped academic gate and queues each re
     expect(await reconcileThesisEligibilityForEnrollment(db, enrollmentId, open)).toBe(false)
     expect(await events()).toHaveLength(3)
   } finally {
-    await db.thesisSubmission.updateMany({ where: { id: { in: prior.map(row => row.id) } }, data: { admissionId: prefix } })
+    await db.thesisSubmission.deleteMany({ where: { admissionId: enrollmentId } })
+    await db.admissionApplication.deleteMany({ where: { id: enrollmentId } })
+    await db.enrollment.deleteMany({ where: { id: enrollmentId } })
+    await db.program.delete({ where: { id: enrollmentId } })
   }
 })
 
@@ -551,7 +553,7 @@ pgTest('thesis extensions are scoped, reasoned, idempotent and enforce the final
   await db.thesisSubmission.create({ data: { id: thesisId, admissionId, userId: student.id, title: 'عنوان البحث', abstract,
     status: 'PLAN_APPROVED', fileStorageKey: 'thesis/' + thesisId, fileVersion: 1 } })
   const proposal = { admissionId, requestedDays: 15, reason }
-  const final = () => submitThesis(request({ admissionId, stage: 'FINAL', title: 'عنوان البحث', abstract }))
+  const final = (fileVersion = 1) => submitThesis(request({ admissionId, stage: 'FINAL', thesisId, fileVersion, title: 'عنوان البحث', abstract }))
   const load = () => studentThesis(new NextRequest('https://academy.test/api/thesis?admissionId=' + admissionId))
   try {
     actor = student
@@ -606,7 +608,10 @@ pgTest('thesis extensions are scoped, reasoned, idempotent and enforce the final
     const loaded = await (await load()).json()
     expect(loaded.deadline).toMatchObject({ expired: false, effective: granted.validUntil!.toISOString() })
     expect(loaded.extensionRequests.some((item: { id: string; status: string }) => item.id === first && item.status === 'REJECTED')).toBe(true)
-    expect((await final()).status).toBe(200)
+    await db.thesisSubmission.update({ where: { id: thesisId }, data: { fileVersion: 2, fileStorageKey: 'thesis/replacement' } })
+    expect((await final(1)).status).toBe(409)
+    expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })).status).toBe('PLAN_APPROVED')
+    expect((await final(2)).status).toBe(200)
     expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })).status).toBe('SUBMITTED')
     await db.enrollment.update({ where: { id: enrollmentId }, data: { status: 'COMPLETED' } })
     expect((await requestExtension(request(proposal))).status).toBe(409)
@@ -1582,5 +1587,54 @@ pgTest('research workspace separates delegated plan decisions, private recommend
     await db.admissionApplication.deleteMany({ where: { id } })
     await db.program.deleteMany({ where: { id } })
     await db.user.deleteMany({ where: { id: learner.id } })
+  }
+})
+
+
+pgTest('legacy minutes survive result approval and stale edits cannot replace the full record', async () => {
+  actor = admin
+  const { id } = await fixture('-legacy-minutes')
+  const original = 'محضر اللجنة '.repeat(1300)
+  await db.thesisSubmission.update({ where: { id }, data: { status: 'SCHEDULED', defenseMinutes: original } })
+  const result = { id, action: 'RESULT', fileVersion: 1, writtenScore: 70, resultScore: 75, passed: false, defenseAttendance: 'اللجنة' }
+  const list = await (await listTheses(new NextRequest('https://academy.test/api/admin/thesis'))).json()
+  const preview = list.theses.find((row: { id: string }) => row.id === id).defenseMinutes
+  expect(preview).not.toBe(original)
+  expect((await decide(request({ ...result, defenseMinutes: preview }))).status).toBe(409)
+  const full = await (await listTheses(new NextRequest('https://academy.test/api/admin/thesis?minutesFor=' + id))).json()
+  expect(full.defenseMinutes).toBe(original)
+  expect((await decide(request({ ...result, previousMinutes: 'outdated', defenseMinutes: 'changed' }))).status).toBe(409)
+  expect((await decide(request({ ...result, previousMinutes: full.defenseMinutes, defenseMinutes: full.defenseMinutes }))).status).toBe(200)
+  expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).toMatchObject({
+    defenseMinutes: original, writtenScore: 70, writtenScoreCommitteeRecorded: true,
+  })
+})
+
+pgTest('scheduling pays only the explicitly selected approved agency and rolls back an invalid selection', async () => {
+  actor = admin
+  const { id } = await fixture('-agency')
+  const ids = ['first', 'selected', 'revoked'].map(suffix => prefix + '-agency-' + suffix)
+  await db.agentApplication.createMany({ data: ids.map((agencyId, i) => ({
+    id: agencyId, orgName: agencyId, repName: 'مندوب', email: 'agency@example.test', phone: '123',
+    country: 'PS', status: i === 2 ? 'REVOKED' : 'APPROVED', committeeFee: i === 1 ? 77 : 90,
+  })) })
+  try {
+    await db.thesisSubmission.update({ where: { id }, data: { extractionStatus: 'READY', supervisorReadyVersion: 1 } })
+    const schedule = { id, action: 'SCHEDULE', defenseDate: new Date().toISOString(), fileVersion: 1,
+      defenseMode: 'ACADEMY', committee: JSON.stringify(['لجنة']), agentMember: 'العضو الممثل' }
+    const choices = await (await listTheses(new NextRequest('https://academy.test/api/admin/thesis?choices=agencies'))).json()
+    const options = choices.agencies.map((agency: { id: string }) => agency.id)
+    expect(options).toContain(ids[1])
+    expect(options).not.toContain(ids[2])
+    expect((await decide(request(schedule))).status).toBe(400)
+    expect((await decide(request({ ...schedule, agencyId: ids[2] }))).status).toBe(409)
+    expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).status).toBe('SUBMITTED')
+    expect((await decide(request({ ...schedule, agencyId: ids[1] }))).status).toBe(200)
+    expect((await decide(request({ ...schedule, agencyId: ids[1] }))).status).toBe(409)
+    expect(await db.revenueShareTransaction.findMany({ where: { agentId: { in: ids } }, select: { agentId: true, amount: true } }))
+      .toEqual([{ agentId: ids[1], amount: 77 }])
+  } finally {
+    await db.revenueShareTransaction.deleteMany({ where: { agentId: { in: ids } } })
+    await db.agentApplication.deleteMany({ where: { id: { in: ids } } })
   }
 })

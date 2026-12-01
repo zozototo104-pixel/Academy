@@ -10,3 +10,7 @@ export function externalDefense(mode: string) {
 export function validCommitteeScore(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100
 }
+
+export function writtenScoreLabel(committeeRecorded?: boolean) {
+  return committeeRecorded ? 'درجة البحث المكتوب المعتمدة من اللجنة' : 'درجة البحث المكتوب التاريخية (المصدر غير موثّق)'
+}

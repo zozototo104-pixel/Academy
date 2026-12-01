@@ -313,13 +313,18 @@ describe('academic B2 safety', () => {
   test('final submission requires a stored file and the approved title', async () => {
     const target = thesisRows.find(row => row.id === 'thesis-new')!
     target.status = 'PLAN_APPROVED'
-    expect((await post({ admissionId: 'adm-new', stage: 'FINAL', title: target.title })).status).toBe(409)
+    target.fileVersion = 2
+    const viewed = { thesisId: target.id, fileVersion: 2 }
+    expect((await post({ admissionId: 'adm-new', ...viewed, stage: 'FINAL', title: target.title })).status).toBe(409)
     target.fileStorageKey = 'thesis/final.pdf'
-    expect((await post({ admissionId: 'adm-new', stage: 'FINAL', title: 'عنوان غير معتمد' })).status).toBe(409)
+    expect((await post({ admissionId: 'adm-new', ...viewed, stage: 'FINAL', title: 'عنوان غير معتمد' })).status).toBe(409)
     expect(target.status).toBe('PLAN_APPROVED')
-    expect((await post({ admissionId: 'adm-new', stage: 'FINAL', title: target.title })).status).toBe(200)
+    for (const stale of [{ fileVersion: 1 }, { fileVersion: undefined }, { thesisId: 'other-thesis' }]) {
+      expect((await post({ admissionId: 'adm-new', ...viewed, ...stale, stage: 'FINAL', title: target.title })).status).toBe(409)
+    }
+    expect((await post({ admissionId: 'adm-new', ...viewed, stage: 'FINAL', title: target.title })).status).toBe(200)
     expect(target.status).toBe('SUBMITTED')
-    expect((await post({ admissionId: 'adm-new', stage: 'FINAL', title: target.title })).status).toBe(403)
+    expect((await post({ admissionId: 'adm-new', ...viewed, stage: 'FINAL', title: target.title })).status).toBe(403)
   })
 
   const propose = (values: Record<string, unknown> = {}) => topicRoute.POST(new NextRequest('https://academy.test/api/thesis/topics', {

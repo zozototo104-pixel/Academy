@@ -99,7 +99,7 @@ const studentThesisSelect = {
   agentMember: true,
   defenseMeetingUrl: true, defenseMode: true, defenseLocation: true, defenseAttendance: true,
   defenseSessions: { orderBy: { attempt: 'desc' as const }, take: 1, select: { id: true, state: true } },
-        revisionRequestedVersion: true, writtenScore: true, fileVersion: true, supervisorReadyVersion: true, versions: thesisHistorySelect,
+        revisionRequestedVersion: true, writtenScore: true, writtenScoreCommitteeRecorded: true, fileVersion: true, supervisorReadyVersion: true, versions: thesisHistorySelect,
   defenseStatus: true,
   aiScore: true,
   aiRecommendation: true,
@@ -240,7 +240,7 @@ export async function POST(req: NextRequest) {
     const user = await getCurrentUser()
     if (!user) return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
     if (user.role !== 'STUDENT') return NextResponse.json({ error: 'تسليم البحث متاح للطالب صاحب التسجيل فقط' }, { status: 403 })
-    const { title, abstract, fileNote, stage, admissionId, topicRequestId, planVersion } = await req.json()
+    const { title, abstract, fileNote, stage, admissionId, topicRequestId, planVersion, fileVersion, thesisId } = await req.json()
     const requestedStage = String(stage || 'FINAL').toUpperCase()
     if (!['PLAN', 'FINAL'].includes(requestedStage)) {
       return NextResponse.json({ error: 'مرحلة تسليم غير صحيحة' }, { status: 400 })
@@ -316,6 +316,9 @@ export async function POST(req: NextRequest) {
         }
       }
       if (requestedStage === 'FINAL') {
+        if (thesisId !== existing!.id || !Number.isSafeInteger(fileVersion) || fileVersion !== existing!.fileVersion) {
+          return { error: 'تغيّرت نسخة البحث؛ حدّث الصفحة وراجع الملف قبل تأكيد تسليمه', status: 409 } as const
+        }
         const deadline = await readThesisDeadline(tx, current, active.id)
         if (deadline.expired) return { error: thesisDeadlineError, status: 409 } as const
         if (existing!.title !== values.title) return { error: 'عنوان البحث المعتمد لا يتغير عند التسليم النهائي؛ اطلب تعديل الخطة من الإدارة', status: 409 } as const
@@ -330,6 +333,7 @@ export async function POST(req: NextRequest) {
       if (existing) {
         const updated = await tx.thesisSubmission.updateMany({
           where: { id: existing.id, userId: user.id, admissionId: existing.admissionId, status: existing.status,
+            ...(requestedStage === 'FINAL' ? { fileVersion } : {}),
             ...(existing.updatedAt ? { updatedAt: existing.updatedAt } : {}) },
           data: { ...values, ...planChange, admissionId: admission.id },
         })

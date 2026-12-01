@@ -11,7 +11,7 @@ import { ThesisPlanHistory } from '@/components/aact/ThesisPlanHistory'
 import { ThesisDrafts } from '@/components/aact/ThesisDrafts'
 import { ThesisSupervision } from '@/components/aact/ThesisSupervision'
 import { isMandatoryThesisTitle, isReleasedMandatoryTitle } from '@/lib/thesis-title-authority'
-import { defenseModes, type DefenseMode } from '@/lib/thesis-meeting'
+import { writtenScoreLabel, defenseModes, type DefenseMode } from '@/lib/thesis-meeting'
 import { useToast } from '@/hooks/use-toast'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -51,6 +51,7 @@ interface ThesisData {
   defenseSessions?: { id: string; state: string }[]
   defenseLocation?: string | null
   defenseAttendance?: string | null
+  writtenScoreCommitteeRecorded?: boolean
   writtenScore?: number | null
   defenseMeetingUrl?: string | null
   defenseStatus?: string | null
@@ -547,12 +548,14 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
       {/* نموذج التسليم */}
       {admission && (canSubmitPlan || canSubmitFinal) && (
         <ThesisSubmitForm
-          key={`${thesis?.id || 'new'}-${canSubmitFinal ? 'FINAL' : 'PLAN'}-${thesis?.updatedAt || ''}-${approvedTitle?.id || ''}-${approvedTitle?.proposedTitle || ''}`}
+          key={`${thesis?.id || 'new'}-${canSubmitFinal ? 'FINAL' : 'PLAN'}-${thesis?.planVersion ?? 0}-${thesis?.fileVersion ?? 0}-${approvedTitle?.id || ''}-${approvedTitle?.proposedTitle || ''}`}
           stage={canSubmitFinal ? 'FINAL' : 'PLAN'}
           admissionId={admission.id}
           finalFileReady={!canSubmitFinal || Boolean(thesis?.downloadUrl && (thesis.revisionRequestedVersion == null || (thesis.fileVersion ?? 0) > thesis.revisionRequestedVersion))}
           topicRequestId={!canSubmitFinal ? approvedTitle?.id : undefined}
           planVersion={thesis?.planVersion ?? 0}
+          thesisId={thesis?.id}
+          fileVersion={thesis?.fileVersion}
           initialTitle={canSubmitFinal ? thesis?.title || '' : approvedTitle?.proposedTitle || thesis?.title || ''}
           initialAbstract={thesis?.abstract || ''}
           onDone={load}
@@ -637,7 +640,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
                 <span className="text-2xl font-black text-[#e0b83a]">{thesis.resultScore}</span>
                 <span className="text-xs font-bold leading-relaxed">
                   الدرجة النهائية للمناقشة
-                  {thesis.writtenScore != null && <p>درجة البحث المكتوب: {thesis.writtenScore}/100</p>}
+                  {thesis.writtenScore != null && <p>{writtenScoreLabel(thesis.writtenScoreCommitteeRecorded)}: {thesis.writtenScore}/100</p>}
                   <br />
                   {thesis.passed ? 'النتيجة: ناجح — مبارك!' : 'النتيجة: لم يجتز — راجع ملاحظات اللجنة أعلاه'}
                 </span>
@@ -778,6 +781,8 @@ function ThesisSubmitForm({
   finalFileReady,
   topicRequestId,
   planVersion,
+  thesisId,
+  fileVersion,
   initialTitle,
   initialAbstract,
   onDone,
@@ -787,6 +792,8 @@ function ThesisSubmitForm({
   finalFileReady: boolean
   topicRequestId?: string
   planVersion: number
+  thesisId?: string
+  fileVersion?: number
   initialTitle: string
   initialAbstract: string
   onDone: () => void
@@ -807,7 +814,7 @@ function ThesisSubmitForm({
     try {
       await api('/api/thesis', {
         method: 'POST',
-        body: JSON.stringify({ title: title.trim(), abstract: abstract.trim(), fileNote: fileNote.trim(), stage, admissionId, topicRequestId, ...(stage === 'PLAN' ? { planVersion } : {}) }),
+        body: JSON.stringify({ title: title.trim(), abstract: abstract.trim(), fileNote: fileNote.trim(), stage, admissionId, topicRequestId, ...(stage === 'PLAN' ? { planVersion } : { thesisId, fileVersion }) }),
       })
       toast({
         title: stage === 'PLAN' ? 'سُلّمت خطة البحث' : 'سُلّم البحث النهائي',
@@ -840,7 +847,7 @@ function ThesisSubmitForm({
         </div>
         <Button onClick={submit} disabled={busy || !finalFileReady} className="w-full bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
           {busy ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <FileUp className="ml-2 h-4 w-4" />}
-          {stage === 'PLAN' ? 'إرسال الخطة للاعتماد' : 'إرسال البحث النهائي'}
+          {stage === 'PLAN' ? 'إرسال الخطة للاعتماد' : fileVersion ? `تأكيد تسليم النسخة ${fileVersion} من البحث` : 'إرسال البحث النهائي'}
         </Button>
         {stage === 'FINAL' && (
           <p className="text-[11px] font-bold leading-relaxed text-slate-400">ارفع ملف البحث النهائي (PDF/DOCX) قبل التسليم. لا يمكن استبدال النسخة المسلّمة إلا بطلب مراجعة من الإدارة.</p>

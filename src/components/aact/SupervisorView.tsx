@@ -1,5 +1,6 @@
 'use client'
 
+import { writtenScoreLabel } from '@/lib/thesis-meeting'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '@/lib/store'
 import { ThesisFileReport } from '@/components/aact/ThesisFileReport'
@@ -954,7 +955,7 @@ export function SupervisorView() {
                       <div key={t.id} className="rounded-2xl border border-slate-100 bg-slate-50 p-4 text-xs font-bold leading-6 text-slate-600">
                         <p className="font-black text-[#0f2b46]">{t.title}</p>
                         <p>الحالة: {t.status} — آخر تحديث: {dateAr(t.updatedAt)}</p>
-                        <p>درجة البحث المكتوب: {t.writtenScore ?? '—'} · درجة المناقشة: {t.resultScore ?? '—'}</p>
+                        <p>{t.writtenScore == null ? 'درجة البحث المكتوب' : writtenScoreLabel(t.writtenScoreCommitteeRecorded)}: {t.writtenScore ?? '—'} · درجة المناقشة: {t.resultScore ?? '—'}</p>
                         {t.downloadUrl && <a className="underline" href={t.downloadUrl}>فتح ملف البحث</a>}
                         <ThesisPlanHistory key={t.id} thesisId={t.id} updatedAt={t.updatedAt} />
                         <ThesisDrafts key={'draft-' + t.id} thesisId={t.id} updatedAt={t.updatedAt} />

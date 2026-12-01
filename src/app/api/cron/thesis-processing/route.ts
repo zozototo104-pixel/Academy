@@ -16,11 +16,11 @@ export async function GET(req: NextRequest) {
   if (expired.length) await db.thesisDraftChunk.deleteMany({ where: { id: { in: expired.map(row => row.id) }, createdAt: { lt: new Date(Date.now() - 86400000) } } })
   // Reconcile abandoned leases even if no replacement is processed.
   await db.$executeRaw`UPDATE "ThesisAnalysisAttempt" a
-    SET "state" = 'INTERRUPTED', "failureCode" = 'LEASE_OR_VERSION_LOST', "finishedAt" = NOW()
+    SET "state" = 'INTERRUPTED', "failureCode" = 'LEASE_OR_VERSION_LOST', "finishedAt" = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
     WHERE a."state" = 'STARTED' AND NOT EXISTS (
       SELECT 1 FROM "ThesisSubmission" t WHERE t."id" = a."thesisId"
       AND t."fileVersion" = a."fileVersion" AND t."extractionLockToken" = a."token"
-      AND t."extractionLockedUntil" > NOW()
+      AND t."extractionLockedUntil" > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
     )`
   const stopAt = Date.now() + 225_000
   const rows = await db.thesisSubmission.findMany({

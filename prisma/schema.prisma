@@ -1611,6 +1611,7 @@ model ThesisSubmission {
   draftChunks ThesisDraftChunk[]
   fileUploadedAt DateTime?
   versions ThesisFileVersion[]
+  writtenScoreCommitteeRecorded Boolean @default(false)
   writtenScore Float?
   defenseMode String @default("ACADEMY")
   defenseLocation String?

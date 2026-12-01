@@ -75,7 +75,7 @@ function coverageError(coverage: Coverage) {
 // Replacing the file or reclaiming the lease invalidates every pending write.
 async function ownedWrite<T>(id: string, token: string, version: number, work: (tx: Prisma.TransactionClient) => Promise<T>) {
   return db.$transaction(async tx => {
-    const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "ThesisSubmission" WHERE "id" = ${id} AND "extractionLockToken" = ${token} AND "fileVersion" = ${version} AND "extractionLockedUntil" > NOW() FOR UPDATE`
+    const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "ThesisSubmission" WHERE "id" = ${id} AND "extractionLockToken" = ${token} AND "fileVersion" = ${version} AND "extractionLockedUntil" > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') FOR UPDATE`
     if (!rows.length) throw new Error('THESIS_LEASE_LOST')
     return work(tx)
   })

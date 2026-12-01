@@ -11,7 +11,7 @@ import { ThesisDrafts } from '@/components/aact/ThesisDrafts'
 import { ThesisSupervision } from '@/components/aact/ThesisSupervision'
 import { ThesisPreparation } from '@/components/aact/ThesisPreparation'
 import { DefenseSessionCommittee } from '@/components/aact/DefenseSessionCommittee'
-import { defenseModes, externalDefense, validCommitteeScore, type DefenseMode } from '@/lib/thesis-meeting'
+import { writtenScoreLabel, defenseModes, externalDefense, validCommitteeScore, type DefenseMode } from '@/lib/thesis-meeting'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -79,6 +79,7 @@ interface Thesis {
   defenseLocation?: string | null
   defenseAttendance?: string | null
   defenseSessions?: { id: string; state: string; fileVersion: number }[]
+  writtenScoreCommitteeRecorded?: boolean
   writtenScore?: number | null
   defenseMeetingUrl?: string | null
   defenseStatus?: string | null
@@ -140,6 +141,7 @@ interface ThesisListMeta {
   approved: number
 }
 
+type CommitteeAgency = { id: string; orgName: string; country: string; contractNo: string | null }
 type ThesisListResponse = { theses: Thesis[]; pagination: ThesisListMeta }
 
 export function AdminThesisTab() {
@@ -152,6 +154,9 @@ export function AdminThesisTab() {
   const [date, setDate] = useState('')
   const [members, setMembers] = useState('')
   const [agentMember, setAgentMember] = useState('')
+  const [agencyId, setAgencyId] = useState('')
+  const [agencies, setAgencies] = useState<CommitteeAgency[]>([])
+  const [agencyError, setAgencyError] = useState('')
   const [busy, setBusy] = useState(false)
   const [resulting, setResulting] = useState<Thesis | null>(null)
   const [score, setScore] = useState('')
@@ -208,6 +213,16 @@ export function AdminThesisTab() {
     return () => { cancelled = true; window.clearTimeout(timer) }
   }, [requestKey, reload, toast])
 
+  const scheduledThesisId = sched?.id
+  useEffect(() => {
+    if (!scheduledThesisId) return
+    let cancelled = false
+    api<{ agencies: CommitteeAgency[] }>('/api/admin/thesis?choices=agencies')
+      .then(d => { if (!cancelled) setAgencies(d.agencies) })
+      .catch(() => { if (!cancelled) setAgencyError('تعذر تحميل الوكالات. أعد فتح الجدولة للمحاولة مجددًا.') })
+    return () => { cancelled = true }
+  }, [scheduledThesisId])
+
   const schedule = async () => {
     if (!sched) return
     setBusy(true)
@@ -219,10 +234,10 @@ export function AdminThesisTab() {
           action: 'SCHEDULE',
           defenseDate: new Date(date).toISOString(), fileVersion: sched.fileVersion, defenseMode: mode, defenseLocation: location, defenseMeetingUrl: meetingLink,
           committee: JSON.stringify(members.split(/[,،\n]/).map((s) => s.trim()).filter(Boolean)),
-          agentMember,
+          agentMember, agencyId: agentMember.trim() ? agencyId : undefined,
         }),
       })
-      toast({ title: 'تمت الجدولة', description: 'حُدد موعد المناقشة وأُبلغ الطالب — وإن أُضيف عضو وكيل سُجل مستحقه 100$ تلقائياً' })
+      toast({ title: 'تمت الجدولة', description: 'حُدد موعد المناقشة وأُبلغ الطالب' })
       setSched(null)
       load()
     } catch (e: any) {
@@ -292,6 +307,26 @@ export function AdminThesisTab() {
     } finally { setBusy(false) }
   }
 
+  async function openMinutes(thesis: Thesis, forResult: boolean) {
+    setBusy(true)
+    try {
+      const { defenseMinutes } = await api<{ defenseMinutes: string | null }>('/api/admin/thesis?minutesFor=' + encodeURIComponent(thesis.id))
+      const full = { ...thesis, defenseMinutes }
+      if (forResult) {
+        setResulting(full)
+        setScore('')
+        setWrittenScore('')
+        setAttendance(thesis.defenseAttendance || '')
+        setMinutes(defenseMinutes || '')
+        setPassed('true')
+      } else {
+        setMinutesThesis(full)
+      }
+    } catch (e) {
+      toast({ title: 'تعذر تحميل محضر المناقشة الكامل', description: e instanceof Error ? e.message : '', variant: 'destructive' })
+    } finally { setBusy(false) }
+  }
+
   const recordResult = async () => {
     if (!resulting) return
     const reviewNote = await promptAction({
@@ -308,7 +343,7 @@ export function AdminThesisTab() {
     try {
       await api('/api/admin/thesis', {
         method: 'PATCH',
-        body: JSON.stringify({ id: resulting.id, action: 'RESULT', fileVersion: resulting.fileVersion, sessionId: resulting.defenseSessions?.[0]?.id, resultScore: Number(score), writtenScore: Number(writtenScore), defenseAttendance: attendance, defenseMinutes: minutes, passed: passed === 'true', reviewNote }),
+        body: JSON.stringify({ id: resulting.id, action: 'RESULT', fileVersion: resulting.fileVersion, sessionId: resulting.defenseSessions?.[0]?.id, resultScore: Number(score), writtenScore: Number(writtenScore), defenseAttendance: attendance, defenseMinutes: minutes, previousMinutes: resulting.defenseMinutes, passed: passed === 'true', reviewNote }),
       })
       toast({ title: 'تم اعتماد النتيجة', description: 'أُبلغ الطالب بالنتيجة وتحديث حالة طلبه' })
       setResulting(null)
@@ -559,7 +594,7 @@ export function AdminThesisTab() {
                             </a>
                           )}
                           {t.defenseMinutes && (
-                            <Button size="sm" variant="outline" disabled={busy} onClick={() => setMinutesThesis(t)} className="h-7 border-[#a8841a]/40 bg-white/60 text-[10px] font-black text-[#a8841a]">
+                            <Button size="sm" variant="outline" disabled={busy} onClick={() => void openMinutes(t, false)} className="h-7 border-[#a8841a]/40 bg-white/60 text-[10px] font-black text-[#a8841a]">
                               <FileSignature className="ml-1 h-3 w-3" /> محضر الجلسة
                             </Button>
                           )}
@@ -574,7 +609,7 @@ export function AdminThesisTab() {
                     ) : null}
                     {t.status === 'RESULT_APPROVED' && (
                       <p className={`mt-2 text-xs font-black ${t.passed ? 'text-emerald-600' : 'text-red-500'}`}>
-                        البحث المكتوب: {t.writtenScore ?? '—'} · المناقشة: {t.resultScore} — {t.passed ? 'مجتاز' : 'غير مجتاز'}
+                        {t.writtenScore == null ? 'درجة البحث المكتوب' : writtenScoreLabel(t.writtenScoreCommitteeRecorded)}: {t.writtenScore ?? '—'} · المناقشة: {t.resultScore} — {t.passed ? 'مجتاز' : 'غير مجتاز'}
                       </p>
                     )}
                       </div>
@@ -608,7 +643,7 @@ export function AdminThesisTab() {
                           طلب تعديل البحث النهائي
                         </Button>
                         {t.supervisorReadyVersion !== t.fileVersion && <Button size="sm" variant="outline" disabled={busy || t.extractionStatus !== 'READY'} onClick={() => approveReadiness(t)}>اعتماد جاهزية نسخة البحث</Button>}
-                        <Button size="sm" disabled={busy || t.extractionStatus !== 'READY' || t.supervisorReadyVersion !== t.fileVersion} onClick={() => { setSched(t); setDate(''); setMembers(''); setAgentMember(''); setMode('ACADEMY'); setMeetingLink(t.defenseMeetingUrl || ''); setLocation('') }}
+                        <Button size="sm" disabled={busy || t.extractionStatus !== 'READY' || t.supervisorReadyVersion !== t.fileVersion} onClick={() => { setSched(t); setDate(''); setMembers(''); setAgentMember(''); setAgencyId(''); setAgencies([]); setAgencyError(''); setMode('ACADEMY'); setMeetingLink(t.defenseMeetingUrl || ''); setLocation('') }}
                           className="w-full justify-center bg-[#0f2b46] font-bold text-[#f5f0e1] hover:bg-[#12365c]">
                           <Gavel className="ml-1 h-3.5 w-3.5" /> جدولة المناقشة
                         </Button>
@@ -634,14 +669,14 @@ export function AdminThesisTab() {
                           className="w-full justify-center bg-[#c9a227] font-bold text-[#0f2b46] hover:bg-[#e0b83a]">
                           <Video className="ml-1 h-3.5 w-3.5" /> دخول قاعة المناقشة
                         </Button>}
-                        <Button size="sm" disabled={busy || (!!t.defenseSessions?.length && t.defenseSessions[0].state !== 'COMPLETED')} onClick={() => { setResulting(t); setScore(''); setWrittenScore(''); setAttendance(t.defenseAttendance || ''); setMinutes(t.defenseMinutes || ''); setPassed('true') }}
+                        <Button size="sm" disabled={busy || (!!t.defenseSessions?.length && t.defenseSessions[0].state !== 'COMPLETED')} onClick={() => void openMinutes(t, true)}
                           className="w-full justify-center bg-emerald-600 font-bold text-white hover:bg-emerald-700">
                           <CheckCircle2 className="ml-1 h-3.5 w-3.5" /> تسجيل النتيجة
                         </Button>
                       </>
                     )}
                     {t.status === 'RESULT_APPROVED' && (t.defenseMinutes || t.recordingSize) && (
-                      <Button size="sm" variant="outline" disabled={busy} onClick={() => setMinutesThesis(t)} className="w-full justify-center border-[#c9a227]/40 text-[10px] font-bold text-[#a8841a]">
+                      <Button size="sm" variant="outline" disabled={busy} onClick={() => void openMinutes(t, false)} className="w-full justify-center border-[#c9a227]/40 text-[10px] font-bold text-[#a8841a]">
                         <FileSignature className="ml-1 h-3 w-3" /> محضر الجلسة
                       </Button>
                     )}
@@ -687,10 +722,18 @@ export function AdminThesisTab() {
                 placeholder="د. أحمد سمير، د. منى عبد الله، أ. خالد يوسف" />
             </div>
             <div className="space-y-1.5">
-              <Label>عضو من الوكيل الدولي (اختياري — يسجل 100$ مستحقات تلقائياً)</Label>
+              <Label>عضو من الوكالة الدولية (اختياري)</Label>
               <Input value={agentMember} onChange={(e) => setAgentMember(e.target.value)} placeholder="اسم العضو من جهة الوكيل" />
+              {agentMember.trim() && <>
+                <Label htmlFor="committee-agency">الوكالة المستحقة لرسوم اللجنة</Label>
+                <select id="committee-agency" value={agencyId} onChange={e => setAgencyId(e.target.value)} className="w-full rounded-md border p-2">
+                  <option value="">اختر الوكالة المعتمدة</option>
+                  {agencies.map(a => <option key={a.id} value={a.id}>{a.orgName} — {a.country}{a.contractNo ? ' — ' + a.contractNo : ''}</option>)}
+                </select>
+                {agencyError && <p role="alert">{agencyError}</p>}
+              </>}
             </div>
-            <Button onClick={schedule} disabled={busy || !date || !members.trim() || (externalDefense(mode) && !meetingLink.trim()) || (mode === 'ONSITE' && !location.trim())} className="w-full bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
+            <Button onClick={schedule} disabled={busy || !date || !members.trim() || (!!agentMember.trim() && !agencyId) || (externalDefense(mode) && !meetingLink.trim()) || (mode === 'ONSITE' && !location.trim())} className="w-full bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
               {busy ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <Gavel className="ml-2 h-4 w-4" />}
               تأكيد الجدولة وإشعار الطالب
             </Button>
@@ -708,8 +751,8 @@ export function AdminThesisTab() {
           </DialogHeader>
           <div className="space-y-3.5">
             <div className="space-y-1.5">
-              <label>الحاضرون<Input value={attendance} onChange={e => setAttendance(e.target.value)} /></label>
-              <label>محضر المناقشة<Textarea value={minutes} onChange={e => setMinutes(e.target.value)} /></label>
+              <label>الحاضرون<Input readOnly={!!resulting?.defenseSessions?.length} value={attendance} onChange={e => setAttendance(e.target.value)} /></label>
+              <label>محضر المناقشة<Textarea readOnly={!!resulting?.defenseSessions?.length} value={minutes} onChange={e => setMinutes(e.target.value)} /></label>
               <label>درجة البحث المكتوب (من 100)<Input type="number" min="0" max="100" value={writtenScore} onChange={e => setWrittenScore(e.target.value)} /></label>
               <Label>درجة المناقشة (من 100)</Label>
               <Input type="number" min="0" max="100" value={score} onChange={(e) => setScore(e.target.value)} />

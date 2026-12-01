@@ -20,6 +20,15 @@ export async function GET(req?: NextRequest) {
   try {
     await requireAdmin()
     const params = req?.nextUrl.searchParams ?? new URLSearchParams()
+    if (params.has('minutesFor')) {
+      const thesis = await db.thesisSubmission.findUnique({ where: { id: params.get('minutesFor') || '' }, select: { defenseMinutes: true } })
+      return thesis ? NextResponse.json(thesis) : NextResponse.json({ error: 'البحث غير موجود' }, { status: 404 })
+    }
+    if (params.get('choices') === 'agencies') {
+      const agencies = await db.agentApplication.findMany({ where: { kind: 'AGENCY', status: 'APPROVED' },
+        select: { id: true, orgName: true, country: true, contractNo: true }, orderBy: [{ orgName: 'asc' }, { id: 'asc' }] })
+      return NextResponse.json({ agencies })
+    }
     const requestedPage = Number(params.get('page') ?? 1)
     const pageSize = Number(params.get('pageSize') ?? 60)
     const status = params.get('status') ?? 'ALL'
@@ -67,7 +76,7 @@ export async function GET(req?: NextRequest) {
         agentMember: true,
         defenseMeetingUrl: true, defenseMode: true, defenseLocation: true, defenseAttendance: true,
         defenseSessions: { orderBy: { attempt: 'desc' }, take: 1, select: { id: true, state: true, fileVersion: true } },
-        writtenScore: true, fileVersion: true, supervisorReadyVersion: true, versions: thesisHistorySelect,
+        writtenScore: true, writtenScoreCommitteeRecorded: true, fileVersion: true, supervisorReadyVersion: true, versions: thesisHistorySelect,
         defenseStatus: true,
         reviewNote: true,
         reviewNotes: { orderBy: { createdAt: 'desc' }, take: 10 },
@@ -137,7 +146,7 @@ function parseDefenseMeetingUrl(raw: unknown): { ok: true; value: string | null 
 export async function PATCH(req: NextRequest) {
   try {
     const admin = await requireAdmin()
-    const { id, action, defenseDate, committee, agentMember, resultScore, passed, reviewNote, defenseMeetingUrl, defenseMode = 'ACADEMY', defenseLocation, fileVersion, writtenScore, defenseAttendance, defenseMinutes, planVersion, sessionId } = await req.json()
+    const { id, action, defenseDate, committee, agentMember, agencyId, resultScore, passed, reviewNote, defenseMeetingUrl, defenseMode = 'ACADEMY', defenseLocation, fileVersion, writtenScore, defenseAttendance, defenseMinutes, planVersion, sessionId, previousMinutes } = await req.json()
     const safeReviewNote = String(reviewNote || '').trim().slice(0, 2000)
     const thesis = await db.thesisSubmission.findUnique({
       where: { id },
@@ -240,6 +249,9 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ error: 'أدخل رابط الاجتماع أو مكان المناقشة بحسب الطريقة المختارة' }, { status: 400 })
       }
       const member = String(agentMember || '').trim()
+      if (member ? typeof agencyId !== 'string' || !agencyId.trim() : !!agencyId) {
+        throw new ResearchError('حدد الوكالة المعتمدة واسم العضو الممثل لها معًا', 400)
+      }
       const settings = member ? await getSettings() : null
       const updated = await db.$transaction(async tx => {
         // Use the same lock order as title decisions. Neither scheduling nor
@@ -263,10 +275,14 @@ export async function PATCH(req: NextRequest) {
           where: { id: thesis.admissionId, userId: thesis.userId }, data: { status: 'SCHEDULED' },
         })
         if (member && settings) {
-          const agent = await tx.agentApplication.findFirst({ where: { kind: 'AGENCY', status: 'APPROVED' } })
-          if (agent) await tx.revenueShareTransaction.create({ data: {
+          const [agent] = await tx.$queryRaw<{ id: string; committeeFee: number | null }[]>
+            `SELECT id, "committeeFee" FROM "AgentApplication" WHERE id = ${agencyId} AND kind = 'AGENCY' AND status = 'APPROVED' FOR SHARE`
+          if (!agent) throw new ResearchError('الوكالة المحددة غير معتمدة؛ حدّث القائمة', 409)
+          const amount = agent.committeeFee ?? Number(settings.COMMITTEE_MEMBER_FEE || '100')
+          if (!Number.isFinite(amount) || amount < 0) throw new ResearchError('قيمة مستحق اللجنة غير صالحة', 409)
+          await tx.revenueShareTransaction.create({ data: {
             agentId: agent.id, type: 'COMMITTEE_FEE', description: `مشاركة في لجنة مناقشة بحث «${thesis.title.slice(0, 60)}»`,
-            amount: parseFloat(settings.COMMITTEE_MEMBER_FEE || '100'), dueDate: new Date(Date.now() + 14 * 86400000),
+            amount, dueDate: new Date(Date.now() + 14 * 86400000),
             programCountry: thesis.user.country || null,
           } })
         }
@@ -333,7 +349,7 @@ export async function PATCH(req: NextRequest) {
         if (current.status !== 'SCHEDULED' || current.fileVersion !== fileVersion || current.admissionId !== thesis.admissionId) throw new ResearchError('تغيّرت نسخة البحث', 409)
         const session = await tx.defenseSession.findFirst({ where: { thesisId: id }, orderBy: { attempt: 'desc' }, include: { attendanceEvents: true } })
         let attendance = String(defenseAttendance || '').trim().slice(0, 1000)
-        let minutes = String(defenseMinutes || current.defenseMinutes || '').trim().slice(0, 12000)
+        let minutes = current.defenseMinutes || ''
         if (session) {
           if (session.id !== sessionId || session.state !== 'COMPLETED' || !session.startedAt || !session.endedAt ||
               session.admissionId !== current.admissionId || session.fileVersion !== current.fileVersion || session.planVersion !== current.planVersion ||
@@ -344,12 +360,17 @@ export async function PATCH(req: NextRequest) {
           }
           attendance = current.defenseAttendance || ''
           minutes = session.attendanceEvents.find(event => event.phase === 'END')?.minutes || ''
+        } else if (typeof defenseMinutes === 'string' && defenseMinutes !== minutes) {
+          // A legacy client can send an abbreviated list preview. Edits require the full original.
+          if ((previousMinutes ?? '') !== minutes) throw new ResearchError('تغيّر محضر المناقشة؛ أعد فتح النموذج لمراجعته كاملاً', 409)
+          minutes = defenseMinutes.trim()
+          if (minutes.length > 12000) throw new ResearchError('الحد الأقصى للمحضر المعدل 12000 حرف', 400)
         }
         if (!attendance || !minutes) throw new ResearchError('أدخل أسماء الحاضرين ومحضر المناقشة', 400)
         const result = await tx.thesisSubmission.update({
           where: { id, status: 'SCHEDULED', fileVersion },
           data: { status: 'RESULT_APPROVED', defenseStatus: 'COMPLETED', defenseCompletedAt: current.defenseCompletedAt || new Date(),
-            writtenScore, resultScore, passed, defenseAttendance: attendance, defenseMinutes: minutes, reviewedAt: new Date() },
+            writtenScore, writtenScoreCommitteeRecorded: true, resultScore, passed, defenseAttendance: attendance, defenseMinutes: minutes, reviewedAt: new Date() },
         })
         if (thesis.admissionId) await tx.admissionApplication.update({
           where: { id: thesis.admissionId, userId: thesis.userId }, data: { status: 'RESULT_APPROVED' },
