@@ -258,3 +258,14 @@ describe('AdminThesisTab workspace organization', () => {
     expect(thesisBlock.includes('>$')).toBe(false)
   })
 })
+
+
+describe('research supervision form scope', () => {
+  test('keys unsent form state by thesis identity and sends the administrative revision', () => {
+    const component = fs.readFileSync(path.join(root, 'src/components/aact/ThesisSupervision.tsx'), 'utf8')
+    expect(component).toContain('<ThesisSupervisionWorkspace key={props.thesisId} {...props} />')
+    expect(component).toContain('scopeRevision: workspace.scopeRevision')
+    const result = ts.transpileModule(component, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 }, reportDiagnostics: true, fileName: 'ThesisSupervision.tsx' })
+    expect((result.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error)).toEqual([])
+  })
+})

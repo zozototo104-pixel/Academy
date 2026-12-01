@@ -6,7 +6,7 @@ import { getStorageDownloadPathForKey } from '@/lib/storage'
 import { thesisHistorySelect, thesisHistoryLinks } from '@/lib/thesis-file-history'
 import { enqueueOutbox } from '@/lib/outbox'
 import { canReviewResearch, canDecideResearchPlan, isResearchReviewer } from '@/lib/thesis-review-access'
-import { lockedResearch, requireActiveResearch, requireResearchStaff, reviewStages, researchStage, decideResearchPlan, cleanResearchText as clean, ResearchError } from '@/lib/thesis-supervision'
+import { lockedResearch, activeResearchProblem, requireActiveResearch, requireResearchStaff, reviewStages, researchStage, researchScopeRevision, decideResearchPlan, cleanResearchText as clean, ResearchError } from '@/lib/thesis-supervision'
 import { defenseModes, validCommitteeScore } from '@/lib/thesis-meeting'
 
 export const dynamic = 'force-dynamic'
@@ -46,7 +46,7 @@ export async function GET(req: NextRequest) {
         id: true, userId: true, admissionId: true, title: true, abstract: true, status: true, planVersion: true, fileVersion: true,
         researchReviewerId: true, researchReviewerAdmissionId: true, researchReviewerAssignedAt: true,
         planDelegateId: true, planDelegateGrantedAt: true, planDelegateAdmissionId: true,
-        admission: { select: { id: true, userId: true, supervisorId: true, supervisorAt: true, supervisionMode: true, reference: true, program: true, status: true } },
+        admission: { select: { id: true, userId: true, programId: true, supervisorId: true, supervisorAt: true, supervisionMode: true, reference: true, program: true, status: true } },
         extractionStatus: true, extractionError: true, digest: true, versions: thesisHistorySelect,
         fileStorageKey: true, supervisorReadyVersion: true, updatedAt: true,
       } })
@@ -63,7 +63,7 @@ export async function GET(req: NextRequest) {
       const reviewerActive = row.researchReviewerId && isResearchReviewer(row, { id: row.researchReviewerId, role: 'SUPERVISOR' })
       const assignedReviewer = reviewerActive ? await tx.user.findFirst({ where: { id: row.researchReviewerId!, role: 'SUPERVISOR', status: 'ACTIVE' }, select: { id: true, name: true } }) : null
       const admin = actor.role === 'ADMIN'
-      const active = Boolean(row.admission?.userId === row.userId && ['SUPERVISOR_ASSIGNED','THESIS'].includes(row.admission.status) && reviewStages.includes(row.status))
+      const active = reviewStages.includes(row.status) && (await activeResearchProblem(tx, row)) === null
       const canAssign = admin && active && row.admission?.supervisionMode === 'AI' && !row.admission.supervisorId
       const canDelegate = admin && active && Boolean(row.admission?.supervisorId)
       const reviewerQuery = clean(params.get('reviewerQuery')).slice(0, 100)
@@ -71,9 +71,9 @@ export async function GET(req: NextRequest) {
       return {
         id, title: row.title, status: row.status, planVersion: row.planVersion, fileVersion: row.fileVersion, total, page: currentPage, pageSize: 15, entries,
         isStudent: student, canMessage: active, canPlan: active && canDecideResearchPlan(row, actor),
-        canRecommend: staff && active && row.status === 'SUBMITTED' && row.extractionStatus === 'READY' && Boolean(row.fileStorageKey),
-        canPropose: staff && active && row.status === 'SUBMITTED' && row.extractionStatus === 'READY' && row.supervisorReadyVersion === row.fileVersion && Boolean(row.fileStorageKey),
-        canAssign, canDelegate, candidates, assignedReviewer,
+        canRecommend: staff && active && row.status === 'SUBMITTED' && row.extractionStatus === 'READY' && row.fileVersion > 0 && Boolean(row.fileStorageKey),
+        canPropose: staff && active && row.status === 'SUBMITTED' && row.extractionStatus === 'READY' && row.fileVersion > 0 && row.supervisorReadyVersion === row.fileVersion && Boolean(row.fileStorageKey),
+        canAssign, canDelegate, candidates, assignedReviewer, scopeRevision: admin ? researchScopeRevision(row) : null,
         hasReviewerGrant: admin && Boolean(row.researchReviewerId), hasPlanGrant: admin && Boolean(row.planDelegateId),
         delegated: Boolean(row.admission?.supervisorId && canDecideResearchPlan(row, { role: 'SUPERVISOR', id: row.admission.supervisorId })),
         staffResearch: staff ? { id, title: row.title, abstract: row.abstract, admissionId: row.admissionId, status: row.status, planVersion: row.planVersion,
@@ -100,6 +100,7 @@ export async function POST(req: NextRequest) {
       if (!student) requireResearchStaff(row, actor)
       if (administrative) {
         if (actor.role !== 'ADMIN') throw new ResearchError('الإجراء من صلاحيات الإدارة فقط', 403)
+        if (body.planVersion !== row.planVersion || body.fileVersion !== row.fileVersion || body.scopeRevision !== researchScopeRevision(row)) throw new ResearchError('تغيّر نطاق البحث أو التعيين؛ حدّث الصفحة قبل القرار', 409)
         if (note.length < 10) throw new ResearchError('اكتب سبباً واضحاً للقرار', 400)
         if (action === 'ASSIGN_REVIEWER' || action === 'GRANT_PLAN') {
           await requireActiveResearch(tx, row)

@@ -20,11 +20,16 @@ type Entry = { id: string; planVersion: number; fileVersion: number; stage: stri
   proposedScore?: number | null; recommendation?: string | null; proposedDate?: string | null; proposedMode?: string | null; proposedCommittee?: string[] | null; createdAt: string }
 type Workspace = { id: string; title: string; status: string; planVersion: number; fileVersion: number; total: number; page: number; pageSize: number; entries: Entry[];
   isStudent: boolean; canMessage: boolean; canPlan: boolean; canRecommend: boolean; canPropose: boolean; canAssign: boolean; canDelegate: boolean;
-  hasReviewerGrant: boolean; hasPlanGrant: boolean; candidates: Candidate[]; assignedReviewer?: Candidate | null; delegated: boolean; staffResearch?: Research | null }
+  hasReviewerGrant: boolean; hasPlanGrant: boolean; scopeRevision?: string | null; candidates: Candidate[]; assignedReviewer?: Candidate | null; delegated: boolean; staffResearch?: Research | null }
 const labels: Record<string, string> = { MESSAGE: 'مراسلة بحثية', INTERNAL_NOTE: 'ملاحظة داخلية سرية', WRITTEN_RECOMMENDATION: 'توصية ودرجة مكتوبة مقترحة', DEFENSE_PROPOSAL: 'مقترح موعد ولجنة',
   PLAN: 'الخطة', FINAL: 'البحث النهائي', DEFENSE: 'المناقشة', RESULT: 'النتيجة', READY: 'يوصى بالجاهزية', NEEDS_REVISION: 'يحتاج تعديلاً', NOT_READY: 'غير جاهز' }
 const modes = Object.entries(defenseModes)
-export function ThesisSupervision({ thesisId, updatedAt, reviewerWorkspace = false }: { thesisId: string; updatedAt?: string | null; reviewerWorkspace?: boolean }) {
+type SupervisionProps = { thesisId: string; updatedAt?: string | null; reviewerWorkspace?: boolean }
+export function ThesisSupervision(props: SupervisionProps) {
+  // Never carry unsent notes, reviewer selection, grades or proposals across research IDs.
+  return <ThesisSupervisionWorkspace key={props.thesisId} {...props} />
+}
+function ThesisSupervisionWorkspace({ thesisId, updatedAt, reviewerWorkspace = false }: SupervisionProps) {
   const [open, setOpen] = useState(reviewerWorkspace)
   const [page, setPage] = useState(1)
   const [reload, setReload] = useState(0)
@@ -63,10 +68,10 @@ export function ThesisSupervision({ thesisId, updatedAt, reviewerWorkspace = fal
         await api('/api/supervisor/thesis-decision', { method: 'POST', body: JSON.stringify({ id: thesisId, fileVersion: workspace.fileVersion, action, note: note.trim() }) })
       } else {
         await api('/api/thesis/supervision', { method: 'POST', body: JSON.stringify({
-          thesisId, action, planVersion: workspace.planVersion, fileVersion: workspace.fileVersion, note: note.trim(), ...fields,
+          thesisId, action, planVersion: workspace.planVersion, fileVersion: workspace.fileVersion, scopeRevision: workspace.scopeRevision, note: note.trim(), ...fields,
         }) })
       }
-      setNote(''); setPage(1); setReload(value => value + 1); setNotice('تم حفظ الإجراء')
+      setNote(''); setReviewerId(''); setScore(''); setDate(''); setCommittee(''); setKind('MESSAGE'); setPage(1); setReload(value => value + 1); setNotice('تم حفظ الإجراء')
     } catch (err) { setActionError(err instanceof Error ? err.message : 'تعذر حفظ الإجراء'); setReload(value => value + 1) }
     finally { setBusy(false) }
   }

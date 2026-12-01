@@ -1334,7 +1334,11 @@ pgTest('research workspace separates delegated plan decisions, private recommend
   deadlineGateIds.add(id)
   const view = () => supervisionWorkspace(new NextRequest('https://academy.test/api/thesis/supervision?thesisId=' + id))
   const queue = () => supervisionWorkspace(new NextRequest('https://academy.test/api/thesis/supervision?page=1'))
-  const act = (fields: object) => supervisionAction(request({ thesisId: id, planVersion: 1, fileVersion: 0, note: reason, ...fields }))
+  const act = async (fields: { action: string; [key: string]: unknown }) => {
+    const scopeRevision = actor === admin && ['ASSIGN_REVIEWER','REVOKE_REVIEWER','GRANT_PLAN','REVOKE_PLAN'].includes(fields.action)
+      ? (await (await view()).json()).scopeRevision : undefined
+    return supervisionAction(request({ thesisId: id, planVersion: 1, fileVersion: 0, note: reason, scopeRevision, ...fields }))
+  }
   try {
     actor = outsider
     expect((await view()).status).toBe(404)
@@ -1343,7 +1347,13 @@ pgTest('research workspace separates delegated plan decisions, private recommend
     expect((await act({ action: 'APPROVE_PLAN' })).status).toBe(403)
     expect((await act({ action: 'GRANT_PLAN' })).status).toBe(403)
     actor = admin
+    const oldScope = (await (await view()).json()).scopeRevision
+    expect((await act({ action: 'GRANT_PLAN', planVersion: 99 })).status).toBe(409)
+    expect((await act({ action: 'GRANT_PLAN', scopeRevision: undefined })).status).toBe(409)
+    await db.admissionApplication.update({ where: { id }, data: { supervisorAt: new Date() } })
+    expect((await act({ action: 'GRANT_PLAN', scopeRevision: oldScope })).status).toBe(409)
     expect((await act({ action: 'GRANT_PLAN' })).status).toBe(200)
+    expect((await act({ action: 'REVOKE_PLAN', scopeRevision: oldScope })).status).toBe(409)
     actor = supervisor
     expect((await (await view()).json()).canPlan).toBe(true)
     expect((await act({ action: 'APPROVE_PLAN', planVersion: 99 })).status).toBe(409)
@@ -1354,6 +1364,13 @@ pgTest('research workspace separates delegated plan decisions, private recommend
     expect((await act({ action: 'MESSAGE', note: 'أحتاج مراجعة المنهجية مع المشرف' })).status).toBe(200)
     expect((await act({ action: 'INTERNAL_NOTE', note: secret })).status).toBe(403)
     expect(await (await view()).text()).not.toContain(secret)
+    actor = admin
+    await db.enrollment.update({ where: { id }, data: { status: 'COMPLETED' } })
+    expect(await (await view()).json()).toMatchObject({ canDelegate: false, canAssign: false, canMessage: false, canPlan: false, hasPlanGrant: true })
+    actor = supervisor
+    expect((await (await view()).json()).canMessage).toBe(false)
+    expect((await act({ action: 'MESSAGE' })).status).toBe(409)
+    await db.enrollment.update({ where: { id }, data: { status: 'ACTIVE' } })
     actor = admin
     expect((await act({ action: 'REVOKE_PLAN' })).status).toBe(200)
     actor = supervisor

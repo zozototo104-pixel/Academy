@@ -29,14 +29,27 @@ export async function lockedResearch(tx: Prisma.TransactionClient, id: string) {
   if (!current || current.admissionId !== anchor.admissionId || current.userId !== anchor.userId) throw new ResearchError('تغيّر نطاق البحث', 409)
   return current
 }
-export async function requireActiveResearch(tx: Prisma.TransactionClient, current: Awaited<ReturnType<typeof lockedResearch>>) {
+type ResearchRegistration = { userId: string; admission: { programId: string | null; userId: string | null; status: string } | null }
+export async function activeResearchProblem(tx: Prisma.TransactionClient, current: ResearchRegistration): Promise<string | null> {
   const admission = current.admission
-  if (!admission?.programId || admission.userId !== current.userId || !['SUPERVISOR_ASSIGNED','THESIS'].includes(admission.status)) throw new ResearchError('يلزم تسجيل دراسي نشط ومحدد', 409)
+  if (!admission?.programId || admission.userId !== current.userId || !['SUPERVISOR_ASSIGNED','THESIS'].includes(admission.status)) return 'يلزم تسجيل دراسي نشط ومحدد'
   const program = await tx.program.findUnique({ where: { id: admission.programId }, select: { slug: true, category: true } })
-  if (!program || program.category === 'SERVICE' || getServiceFlow(program.slug)?.isStudyProgram === false) throw new ResearchError('هذا التسجيل ليس برنامجاً دراسياً', 409)
+  if (!program || program.category === 'SERVICE' || getServiceFlow(program.slug)?.isStudyProgram === false) return 'هذا التسجيل ليس برنامجاً دراسياً'
   const count = await tx.admissionApplication.count({ where: { userId: current.userId, programId: admission.programId, status: { not: 'REJECTED' } } })
   const enrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: current.userId, programId: admission.programId } }, select: { status: true, certificateNo: true } })
-  if (count !== 1 || enrollment?.status !== 'ACTIVE' || enrollment.certificateNo) throw new ResearchError('التسجيل غير نشط أو ملتبس', 409)
+  if (count !== 1 || enrollment?.status !== 'ACTIVE' || enrollment.certificateNo) return 'التسجيل غير نشط أو ملتبس'
+  return null
+}
+export async function requireActiveResearch(tx: Prisma.TransactionClient, current: ResearchRegistration) {
+  const problem = await activeResearchProblem(tx, current)
+  if (problem) throw new ResearchError(problem, 409)
+}
+// Bind administration decisions to both research and assignment state.
+export function researchScopeRevision(row: { updatedAt: Date; admissionId: string | null; admission: {
+  supervisorId: string | null; supervisionMode: string | null; supervisorAt: Date | null; status: string
+} | null }) {
+  return JSON.stringify([row.updatedAt.toISOString(), row.admissionId, row.admission?.supervisorId ?? null,
+    row.admission?.supervisionMode ?? null, row.admission?.supervisorAt?.toISOString() ?? null, row.admission?.status ?? null])
 }
 export async function decideResearchPlan(tx: Prisma.TransactionClient, actor: ResearchActor,
   current: Awaited<ReturnType<typeof lockedResearch>>, action: string, version: unknown, suppliedNote: string) {
