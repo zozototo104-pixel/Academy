@@ -146,7 +146,7 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (action === 'REQUEST_PLAN_REVISION') {
-      if (!['PLAN_SUBMITTED', 'PLAN_APPROVED'].includes(thesis.status)) {
+      if (!['PLAN_SUBMITTED', 'PLAN_APPROVED', 'PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status)) {
         return NextResponse.json({ error: 'هذا الإجراء خاص بخطة البحث' }, { status: 400 })
       }
       const updated = await db.thesisSubmission.update({
@@ -179,12 +179,15 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (action === 'REQUEST_FINAL_REVISION') {
-      if (!['SUBMITTED', 'SCHEDULED'].includes(thesis.status)) {
-        return NextResponse.json({ error: 'هذا الإجراء خاص بالبحث النهائي بعد تسليمه' }, { status: 400 })
-      }
+      // A scheduled defense must not be silently cancelled by a revision request.
+      // Only the pre-scheduling workflow exposes this action in the admin UI.
+      if (!['SUBMITTED', 'FINAL_NEEDS_REVISION'].includes(thesis.status) || !Number.isInteger(fileVersion) || fileVersion !== thesis.fileVersion) return conflict()
+      const requestedVersion = thesis.status === 'FINAL_NEEDS_REVISION'
+        ? thesis.revisionRequestedVersion ?? thesis.fileVersion
+        : thesis.fileVersion
       const updated = await db.thesisSubmission.update({
-        where: { id, status: thesis.status, fileVersion: thesis.fileVersion },
-        data: { status: 'FINAL_NEEDS_REVISION', supervisorReadyVersion: null, revisionRequestedVersion: thesis.fileVersion, reviewNote: safeReviewNote || null, reviewedAt: new Date() },
+        where: { id, status: thesis.status, fileVersion },
+        data: { status: 'FINAL_NEEDS_REVISION', supervisorReadyVersion: null, revisionRequestedVersion: requestedVersion, reviewNote: safeReviewNote || null, reviewedAt: new Date() },
       })
       await notify(
         thesis.userId,
@@ -298,7 +301,7 @@ export async function PATCH(req: NextRequest) {
 
     // اعتماد نتيجة المناقشة
     if (action === 'RESULT') {
-      if (thesis.status !== 'SCHEDULED') return conflict()
+      if (thesis.status !== 'SCHEDULED' || !Number.isInteger(fileVersion) || fileVersion !== thesis.fileVersion) return conflict()
       if (!validCommitteeScore(resultScore) || !validCommitteeScore(writtenScore) || typeof passed !== 'boolean') {
         return NextResponse.json({ error: 'درجتا البحث والمناقشة من 0 إلى 100 وقرار اللجنة مطلوبة' }, { status: 400 })
       }
@@ -307,7 +310,7 @@ export async function PATCH(req: NextRequest) {
       if (!attendance || !minutes) return NextResponse.json({ error: 'أدخل أسماء الحاضرين ومحضر المناقشة' }, { status: 400 })
       const updated = await db.$transaction(async tx => {
         const result = await tx.thesisSubmission.update({
-          where: { id, status: 'SCHEDULED' },
+          where: { id, status: 'SCHEDULED', fileVersion },
           data: { status: 'RESULT_APPROVED', defenseStatus: 'COMPLETED', defenseCompletedAt: thesis.defenseCompletedAt || new Date(),
             writtenScore, resultScore, passed, defenseAttendance: attendance, defenseMinutes: minutes, reviewedAt: new Date() },
         })

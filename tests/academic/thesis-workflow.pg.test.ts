@@ -88,9 +88,11 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   expect((await review(request(decision))).status).toBe(200)
   actor = admin
   expect((await decide(request(schedule))).status).toBe(400)
-  const result = { id, action: 'RESULT', passed: true, resultScore: 92, writtenScore: 74, defenseMinutes: 'ناقشت اللجنة النتائج.', defenseAttendance: 'اللجنة والطالب' }
+  const result = { id, action: 'RESULT', fileVersion: 1, passed: true, resultScore: 92, writtenScore: 74, defenseMinutes: 'ناقشت اللجنة النتائج.', defenseAttendance: 'اللجنة والطالب' }
   expect((await decide(request(result))).status).toBe(409)
   expect((await decide(request({ ...schedule, defenseMeetingUrl: 'https://zoom.us/j/123' }))).status).toBe(200)
+  expect((await decide(request({ ...result, fileVersion: 0 }))).status).toBe(409)
+  expect((await decide(request({ id, action: 'REQUEST_FINAL_REVISION', fileVersion: 1, reviewNote: 'ملاحظة متأخرة' }))).status).toBe(409)
   expect((await decide(request({ ...result, writtenScore: null }))).status).toBe(400)
   expect((await decide(request(result))).status).toBe(200)
   expect((await decide(request(result))).status).toBe(409)
@@ -101,6 +103,23 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   await db.thesisSubmission.update({ where: { id }, data: { aiScore: 1 } })
   expect(await grades()).toEqual({ research: 74, defense: 92 })
   expect(await thesisScores(db, student.id, null, 'another-program')).toEqual({ research: null, defense: null })
+})
+
+pgTest('admin revision notes are version scoped and updating a note does not demand another upload', async () => {
+  const thesis = await fixture('-admin-revision')
+  actor = admin
+  const decision = { id: thesis.id, action: 'REQUEST_FINAL_REVISION', fileVersion: 1, reviewNote: 'عدّل المنهجية' }
+  expect((await decide(request({ ...decision, fileVersion: 0 }))).status).toBe(409)
+  expect((await decide(request(decision))).status).toBe(200)
+  await db.thesisSubmission.update({ where: { id: thesis.id }, data: { fileVersion: 2 } })
+  expect((await decide(request(decision))).status).toBe(409)
+  expect((await decide(request({ ...decision, fileVersion: 2, reviewNote: 'ملاحظة توضيحية' }))).status).toBe(200)
+  expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesis.id } })).toMatchObject({
+    fileVersion: 2, revisionRequestedVersion: 1, status: 'FINAL_NEEDS_REVISION', reviewNote: 'ملاحظة توضيحية',
+  })
+  await db.thesisSubmission.update({ where: { id: thesis.id }, data: { status: 'PLAN_NEEDS_REVISION' } })
+  expect((await decide(request({ id: thesis.id, action: 'REQUEST_PLAN_REVISION', reviewNote: 'توضيح الخطة' }))).status).toBe(200)
+  expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesis.id } })).toMatchObject({ status: 'PLAN_NEEDS_REVISION', reviewNote: 'توضيح الخطة' })
 })
 
 pgTest('revision upload archives the old file and invalidates an in-flight analysis', async () => {

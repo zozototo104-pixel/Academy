@@ -224,7 +224,7 @@ export function AdminThesisTab() {
     try {
       await api('/api/admin/thesis', {
         method: 'PATCH',
-        body: JSON.stringify({ id: thesis.id, action, reviewNote }),
+        body: JSON.stringify({ id: thesis.id, action, fileVersion: thesis.fileVersion, reviewNote }),
       })
       toast({
         title: action === 'APPROVE_PLAN' ? 'تم اعتماد الخطة' : action === 'REQUEST_FINAL_REVISION' ? 'تم طلب تعديل البحث النهائي' : 'تم طلب تعديل الخطة',
@@ -268,7 +268,7 @@ export function AdminThesisTab() {
     try {
       await api('/api/admin/thesis', {
         method: 'PATCH',
-        body: JSON.stringify({ id: resulting.id, action: 'RESULT', resultScore: Number(score), writtenScore: Number(writtenScore), defenseAttendance: attendance, defenseMinutes: minutes, passed: passed === 'true', reviewNote }),
+        body: JSON.stringify({ id: resulting.id, action: 'RESULT', fileVersion: resulting.fileVersion, resultScore: Number(score), writtenScore: Number(writtenScore), defenseAttendance: attendance, defenseMinutes: minutes, passed: passed === 'true', reviewNote }),
       })
       toast({ title: 'تم اعتماد النتيجة', description: 'أُبلغ الطالب بالنتيجة وتحديث حالة طلبه' })
       setResulting(null)
