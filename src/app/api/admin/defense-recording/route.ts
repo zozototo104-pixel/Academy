@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { readStoredFile } from '@/lib/storage'
-import { isAssignedStudent } from '@/lib/supervisor-scope'
+import { canEnterDefenseRoom } from '@/lib/defense-invites'
 
 const MAX_DEFENSE_RECORDING_BYTES = 350 * 1024 * 1024
 
