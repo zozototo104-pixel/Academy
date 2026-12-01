@@ -3,8 +3,6 @@ import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { textAiCompleteJson } from '@/lib/text-ai'
 import { requireStudentAiSupervisorAccess } from '@/lib/student-ai-access'
-import { buildSupervisorContext, mergeContext } from '@/lib/supervisor-ai'
-import { summarizeDigestForPrompt } from '@/lib/thesis-context'
 
 // POST /api/supervisor/thesis-review — تحليل وتدقيق مسودة بحث التخرج وتقديم ملاحظات علمية
 export async function POST(req: NextRequest) {
@@ -20,16 +18,11 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    const ragContext = await buildSupervisorContext(user.id)
-    const readyThesis = await db.thesisSubmission.findFirst({ where: { userId: user.id, extractionStatus: 'READY' }, orderBy: { updatedAt: 'desc' }, select: { title: true, digest: true, chunks: { where: { status: 'ANALYZED' }, orderBy: { index: 'asc' }, take: 12, select: { index: true, summary: true } } } })
-    const reviewText = readyThesis
-      ? `Digest البحث الكامل:\n${summarizeDigestForPrompt(readyThesis.digest, 7000)}\n\nملخصات المقاطع:\n${readyThesis.chunks.map((chunk) => `#${chunk.index}: ${chunk.summary || ''}`).join('\n').slice(0, 6000)}`
-      : `النص:\n"""${draft.slice(0, 9000)}"""`
     const raw = await textAiCompleteJson({
       system: 'أنت مشرف أكاديمي محترف يراجع مسودات أبحاث التخرج لطلاب الدراسات العليا. تراجع بدقة علمية وبنّاءة بالعربية الفصحى، وترجع JSON فقط.',
-      history: [{ role: 'user', text: `${ragContext ? mergeContext(ragContext) + '\n\n' : ''}راجع مسودة بحث التخرج التالية وقدم تقييماً علمياً معمقاً:
-العنوان: ${String(readyThesis?.title || title || 'غير محدد').slice(0, 200)}
-${reviewText}
+      history: [{ role: 'user', text: `راجع مسودة بحث التخرج التالية وقدم تقييماً علمياً معمقاً:
+العنوان: ${String(title || 'غير محدد').slice(0, 200)}
+${draft.slice(0, 9000)}
 
 راجع بعناية: (1) وضوح الإشكالية وفرضيات البحث (2) ملاءمة المنهجية وأدوات جمع البيانات (3) تغطية الأدبيات والمراجع (4) صحة التحليل ودقة النتائج وربطها بالإشكالية (5) التطبيق العملي والتوصيات (6) اللغة والتنظيم والتوثيق.
 
@@ -88,7 +81,7 @@ ${reviewText}
     const weightedScore = Object.entries(weights).reduce((sum, [key, weight]) => sum + scores[key] * weight, 0) / 100
 
     const feedback =
-      `تحليل مسودة البحث «${String(readyThesis?.title || title || 'بدون عنوان')}»\n\n` +
+      `تحليل مسودة البحث «${String(title || 'بدون عنوان')}»\n\n` +
       `التقييم العام: ${Math.round(weightedScore)}/100 — ${parsed.verdict || ''}\n\n` +
       `نقاط القوة:\n${(parsed.strengths || []).map((s: string) => `- ${s}`).join('\n')}\n\n` +
       `ملاحظات جوهرية:\n${(parsed.weaknesses || []).map((s: string) => `- ${s}`).join('\n')}\n\n` +
