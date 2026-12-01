@@ -154,6 +154,7 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
           shaped.attempt.certificateId = certInfo?.certificateId || null
           shaped.attempt.certificateUploadedFileKey = certInfo?.uploadedFileKey || null
           shaped.attempt.certificateStampedFileKey = certInfo?.stampedFileKey || null
+          shaped.attempt.certificateValid = certInfo?.valid ?? null
           shaped.attempt.certificateQrPosition = certInfo?.qrPosition || null
           shaped.attempt.certificateQrSize = certInfo?.qrSize || null
         }
