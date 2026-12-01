@@ -7,6 +7,7 @@ import { ThesisFileReport, type ArchivedThesisFile } from '@/components/aact/The
 import { StudentThesisExtensionPanel, type ThesisDeadlineInfo, type ThesisExtensionItem } from '@/components/aact/ThesisExtensions'
 import { deriveThesisJourney, type JourneyState } from '@/lib/thesis-journey'
 import { ThesisTitleAssistance } from '@/components/aact/ThesisTitleAssistance'
+import { isMandatoryThesisTitle, isReleasedMandatoryTitle } from '@/lib/thesis-title-authority'
 import { defenseModes, type DefenseMode } from '@/lib/thesis-meeting'
 import { useToast } from '@/hooks/use-toast'
 import { Card, CardContent } from '@/components/ui/card'
@@ -92,6 +93,9 @@ interface ResearchTitleRequest {
   adminNote?: string | null
   createdAt: string
   reviewedAt?: string | null
+  mandatoryPolicyRef?: string | null
+  mandatoryRevokedAt?: string | null
+  mandatoryRevocationReason?: string | null
 }
 
 interface ThesisPayload {
@@ -500,6 +504,15 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
         </Card>
       )}
 
+      {isMandatoryThesisTitle(latestTitleRequest) && latestTitleRequest && <Card className="border-amber-200 bg-amber-50" dir="rtl">
+        <CardContent className="space-y-1 p-4 text-sm">
+          <h4 className="font-bold text-amber-900">عنوان معيّن بقرار أكاديمي إلزامي</h4>
+          <p className="font-bold">{latestTitleRequest.proposedTitle}</p>
+          <p>مرجع القرار: {latestTitleRequest.mandatoryPolicyRef}</p>
+          <p>السبب: {latestTitleRequest.rationale}</p>
+          <p className="text-xs">يمكنك إعداد الخطة بهذا العنوان. لمراجعة الإلزام، تواصل مع الإدارة؛ لا يلغيه اقتراح عنوان بديل.</p>
+        </CardContent>
+      </Card>}
       {/* اختيار العنوان واعتماده قبل خطة البحث */}
       {admission && titleStageOpen && (
         <ThesisTitleChoice
@@ -671,7 +684,7 @@ function ThesisTitleChoice({ admissionId, programId, topics, requests, suggestio
   const [busy, setBusy] = useState(false)
   const selectedTopic = topics.find(t => 'bank:' + t.id === topicId)
   const selectedSuggestion = suggestions.find(t => 'staff:' + t.id === topicId)
-  const canPropose = scopeClear && !fileLocked && latest?.status !== 'PENDING' && (latest?.status !== 'APPROVED' || Boolean(existingTitle))
+  const canPropose = scopeClear && !fileLocked && !isMandatoryThesisTitle(latest) && latest?.status !== 'PENDING' && (latest?.status !== 'APPROVED' || Boolean(existingTitle) || isReleasedMandatoryTitle(latest))
   const labels: Record<string, string> = { PENDING: 'بانتظار الاعتماد', APPROVED: 'معتمد', NEEDS_REVISION: 'يحتاج تعديلًا', REJECTED: 'مرفوض' }
   const submit = async () => {
     if (!canPropose || (!selectedTopic && !selectedSuggestion && !proposedTitle.trim()) || !rationale.trim()) return
@@ -690,7 +703,7 @@ function ThesisTitleChoice({ admissionId, programId, topics, requests, suggestio
     <Card className="border-[#0f2b46]/10 bg-white">
       <CardContent className="space-y-3 p-5">
         <h4 className="text-sm font-black text-[#0f2b46]">اختيار واعتماد عنوان البحث</h4>
-        <p className="text-xs font-semibold text-slate-600">عناوين الأكاديمية مقترحات اختيارية، ويمكنك اقتراح عنوان من اختيارك.</p>
+        <p className="text-xs font-semibold text-slate-600">عناوين الأكاديمية اختيارية افتراضيًا، إلا عند صدور قرار أكاديمي إلزامي صريح لهذا التسجيل.</p>
         {!scopeClear && <p className="text-xs font-bold text-amber-700">يوجد التباس في تسجيل البرنامج؛ راجع الإدارة قبل تغيير العنوان.</p>}
         {fileLocked && <p className="text-xs text-amber-700">بعد رفع الملف، يظل العنوان ثابتًا لحماية النسخة المرفوعة.</p>}
         {existingTitle && !fileLocked && <p className="text-xs text-slate-600">طلب تغيير العنوان لا يغيّر الخطة المعتمدة إلا بعد موافقة الإدارة، وعندها تعاد مراجعة الخطة.</p>}
@@ -698,6 +711,7 @@ function ThesisTitleChoice({ admissionId, programId, topics, requests, suggestio
           <Badge variant="outline">{labels[latest.status] || latest.status}</Badge>
           <p className="font-bold text-[#0f2b46]">{latest.proposedTitle}</p>
           {latest.adminNote && <p className="whitespace-pre-wrap text-slate-600">{latest.adminNote}</p>}
+          {isReleasedMandatoryTitle(latest) && <p className="text-emerald-800">أُلغي الإلزام: {latest.mandatoryRevocationReason}. يبقى العنوان السابق معتمدًا واختياريًا، وأي تغيير يحتاج اعتمادًا.</p>}
         </div>}
         {canPropose && <>
           <ThesisTitleAssistance admissionId={admissionId} disabled={busy} onChoose={topic => {
@@ -730,6 +744,7 @@ function ThesisTitleChoice({ admissionId, programId, topics, requests, suggestio
           {requests.slice(1).map(r => <div key={r.id} className="mt-2 rounded-lg bg-slate-50 p-2">
             <p className="font-bold">{r.proposedTitle} — {labels[r.status] || r.status}</p>
             {r.adminNote && <p>{r.adminNote}</p>}
+            {r.mandatoryPolicyRef && <p>مرجع قرار الإلزام: {r.mandatoryPolicyRef}{r.mandatoryRevokedAt ? ' — أُلغي الإلزام: ' + (r.mandatoryRevocationReason || '') : ''}</p>}
           </div>)}
         </details>}
       </CardContent>

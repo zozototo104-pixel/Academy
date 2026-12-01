@@ -6,6 +6,7 @@ import { thesisGate } from '@/lib/progression'
 import { getServiceFlow } from '@/lib/service-flows'
 import { geminiCompleteJson } from '@/lib/gemini'
 import { parseAssistedThesisTitles } from '@/lib/thesis-title-assistance'
+import { isMandatoryThesisTitle, isReleasedMandatoryTitle } from '@/lib/thesis-title-authority'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -49,11 +50,11 @@ export async function POST(req: NextRequest) {
     const [thesis, latest, unlinked, legacy] = await Promise.all([
       db.thesisSubmission.findFirst({ where: { userId: user.id, admissionId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         select: { title: true, status: true, fileStorageKey: true } }),
-      db.thesisTopicRequest.findFirst({ where: { userId: user.id, programId, admissionId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { status: true } }),
+      db.thesisTopicRequest.findFirst({ where: { userId: user.id, programId, admissionId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { status: true, mandatoryPolicyRef: true, mandatoryRevokedAt: true } }),
       db.thesisTopicRequest.findFirst({ where: { userId: user.id, programId, admissionId: null }, select: { id: true } }),
       db.thesisSubmission.findFirst({ where: { userId: user.id, admissionId: null }, select: { id: true } }),
     ])
-    if (unlinked || (!thesis && legacy) || latest?.status === 'PENDING' || (!thesis && latest?.status === 'APPROVED') ||
+    if (unlinked || (!thesis && legacy) || isMandatoryThesisTitle(latest) || latest?.status === 'PENDING' || (!thesis && latest?.status === 'APPROVED' && !isReleasedMandatoryTitle(latest)) ||
         (thesis && (thesis.fileStorageKey || !['PLAN_SUBMITTED', 'PLAN_APPROVED', 'PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status)))) {
       return NextResponse.json({ error: 'لا يمكن اقتراح عنوان جديد في الحالة الحالية؛ راجع سجل الاعتماد أو الإدارة' }, { status: 409 })
     }

@@ -686,3 +686,84 @@ pgTest('AI title assistance uses only the owned eligible program and remains opt
     await db.program.deleteMany({ where: { id: { in: [id, otherId] } } })
   }
 })
+
+
+pgTest('mandatory title needs an explicit admin academic decision, cannot be bypassed, and release preserves approval', async () => {
+  const id = prefix + '-mandatory-title'
+  const learner = { id: id + '-student', role: 'STUDENT', name: 'طالب اختبار الإلزام' }
+  const decisionAdmin = { id: id + '-admin', role: 'ADMIN', name: 'إدارة اختبار الإلزام' }
+  const title = 'أثر الإدارة الرقمية في تحسين الخدمات المؤسسية'
+  const rationale = 'قرار أكاديمي موثق يحدد مجال البحث لهذا التسجيل'
+  const policyReference = 'TEST-ACADEMIC-DECISION-001'
+  const abstract = 'ملخص خطة البحث العلمي في مجال الإدارة الرقمية وتطوير جودة الخدمات المؤسسية.'
+  await db.user.createMany({ data: [learner, decisionAdmin].map(u => ({ ...u, email: u.id + '@example.test', password: 'fixture' })) })
+  await db.program.create({ data: { id, slug: id, titleAr: 'برنامج اختبار الإلزام', category: 'MASTERS', description: 'اختبار' } })
+  await db.enrollment.create({ data: { id, userId: learner.id, programId: id, status: 'ACTIVE' } })
+  await db.admissionApplication.create({ data: { id, reference: id, userId: learner.id, supervisorId: supervisor.id,
+    programId: id, program: 'برنامج اختبار الإلزام', fullName: learner.name, phone: '123', country: 'PS', education: 'MASTER',
+    email: learner.id + '@example.test', status: 'THESIS', supervisorAt: new Date() } })
+  deadlineGateIds.add(id)
+  const assign = { action: 'ASSIGN_MANDATORY', title, policyReference, policyConfirmed: true }
+  const act = (body: object) => titleAction(request({ admissionId: id, rationale, ...body }))
+  const propose = () => proposeTitle(request({ admissionId: id, programId: id, proposedTitle: 'عنوان بديل مستقل مناسب للتخصص', rationale }))
+  const load = () => studentThesis(new NextRequest('https://academy.test/api/thesis?admissionId=' + id))
+  try {
+    actor = supervisor
+    expect((await act(assign)).status).toBe(403)
+    actor = decisionAdmin
+    expect((await act({ ...assign, policyConfirmed: false })).status).toBe(400)
+    expect((await act({ ...assign, policyReference: '' })).status).toBe(400)
+    expect(await db.thesisTopicRequest.count({ where: { admissionId: id } })).toBe(0)
+    const result = await act(assign)
+    expect(result.status).toBe(200)
+    const mandated = (await result.json()).request
+    expect(mandated).toMatchObject({ admissionId: id, proposedTitle: title, status: 'APPROVED', mandatoryPolicyRef: policyReference, reviewedById: decisionAdmin.id })
+    expect((await act(assign)).status).toBe(409)
+    expect(await db.thesisTopicRequest.count({ where: { admissionId: id } })).toBe(1)
+    expect(await db.thesisSubmission.count({ where: { admissionId: id } })).toBe(0)
+    expect(await db.notificationOutbox.count({ where: { idempotencyKey: 'thesis-mandatory-title:' + mandated.id + ':assigned' } })).toBe(1)
+    expect((await act({ action: 'REVIEW', requestId: mandated.id, status: 'NEEDS_REVISION', adminNote: rationale })).status).toBe(409)
+    actor = supervisor
+    expect((await act({ action: 'REVOKE_MANDATORY', requestId: mandated.id })).status).toBe(403)
+    expect((await act({ action: 'SUGGEST', title: 'عنوان مختلف' })).status).toBe(409)
+    actor = learner
+    expect((await (await load()).json()).titleRequests[0]).toMatchObject({ mandatoryPolicyRef: policyReference, proposedTitle: title })
+    expect((await propose()).status).toBe(409)
+    const aiCalls = titleAssistInputs.length
+    expect((await assistTitles(request({ admissionId: id, interests: 'التحول الرقمي وجودة المؤسسات' }))).status).toBe(409)
+    expect(titleAssistInputs.length).toBe(aiCalls)
+    const plan = (newTitle: string, topicRequestId?: string) => submitThesis(request({ admissionId: id, title: newTitle, abstract, stage: 'PLAN', topicRequestId }))
+    expect((await plan('عنوان بديل', mandated.id)).status).toBe(409)
+    expect((await plan(title)).status).toBe(409)
+    actor = decisionAdmin
+    expect((await act({ action: 'REVOKE_MANDATORY', requestId: mandated.id })).status).toBe(200)
+    expect((await act({ action: 'REVOKE_MANDATORY', requestId: mandated.id })).status).toBe(409)
+    const released = await db.thesisTopicRequest.findUniqueOrThrow({ where: { id: mandated.id } })
+    expect(released).toMatchObject({ proposedTitle: title, status: 'APPROVED', reviewedById: decisionAdmin.id,
+      mandatoryPolicyRef: policyReference, mandatoryRevokedById: decisionAdmin.id, mandatoryRevocationReason: rationale })
+    expect(released.mandatoryRevokedAt).not.toBeNull()
+    expect(await db.auditLog.count({ where: { entityId: mandated.id, action: 'ASSIGN_MANDATORY_THESIS_TITLE' } })).toBe(1)
+    expect(await db.auditLog.count({ where: { entityId: mandated.id, action: 'REVOKE_MANDATORY_THESIS_TITLE' } })).toBe(1)
+    actor = learner
+    expect((await plan(title, mandated.id)).status).toBe(200)
+    expect((await db.thesisSubmission.findFirst({ where: { admissionId: id } }))?.title).toBe(title)
+    const alternate = await propose()
+    expect(alternate.status).toBe(200)
+    expect((await alternate.json()).request.status).toBe('PENDING')
+    actor = decisionAdmin
+    expect((await act(assign)).status).toBe(409)
+    expect((await db.thesisSubmission.findFirst({ where: { admissionId: id } }))?.title).toBe(title)
+  } finally {
+    actor = student
+    deadlineGateIds.delete(id)
+    const requests = await db.thesisTopicRequest.findMany({ where: { admissionId: id }, select: { id: true } })
+    for (const item of requests) await db.notificationOutbox.deleteMany({ where: { idempotencyKey: { startsWith: 'thesis-mandatory-title:' + item.id + ':' } } })
+    await db.auditLog.deleteMany({ where: { entityId: { in: requests.map(item => item.id) } } })
+    await db.thesisSubmission.deleteMany({ where: { admissionId: id } })
+    await db.thesisTopicRequest.deleteMany({ where: { admissionId: id } })
+    await db.enrollment.deleteMany({ where: { id } })
+    await db.admissionApplication.deleteMany({ where: { id } })
+    await db.program.deleteMany({ where: { id } })
+    await db.user.deleteMany({ where: { id: { in: [learner.id, decisionAdmin.id] } } })
+  }
+})

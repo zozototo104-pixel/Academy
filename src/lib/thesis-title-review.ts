@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { audit, notify } from '@/lib/notify'
 import { emailThesisTopicDecision } from '@/lib/mailer'
-import { hasDelegatedTitleAuthority } from '@/lib/thesis-title-authority'
+import { hasDelegatedTitleAuthority, isMandatoryThesisTitle } from '@/lib/thesis-title-authority'
 import type { SupervisorActor } from '@/lib/supervisor-scope'
 
 function clean(value: unknown, max = 3000) {
@@ -55,6 +55,7 @@ export async function reviewThesisTitleRequest(admin: SupervisorActor, body: any
       where: { userId: candidate.userId, programId: candidate.programId, admissionId },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     })
+    if (isMandatoryThesisTitle(latest)) return { error: 'العنوان إلزامي بقرار أكاديمي؛ يلزم إجراء إلغاء الإلزام من الإدارة أولًا' } as const
     if (!latest || latest.id !== requestId ||
         (latest.status !== 'PENDING' && !(latest.status === 'APPROVED' && status === 'NEEDS_REVISION'))) {
       return { error: 'لا يمكن تعديل طلب قديم أو محسوم؛ أعد تحميل الطلبات' } as const

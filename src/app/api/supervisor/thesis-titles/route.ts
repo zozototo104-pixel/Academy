@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireSupervisor } from '@/lib/supervisor-scope'
-import { hasDelegatedTitleAuthority } from '@/lib/thesis-title-authority'
+import { hasDelegatedTitleAuthority, isMandatoryThesisTitle } from '@/lib/thesis-title-authority'
+import { decideMandatoryThesisTitle } from '@/lib/thesis-mandatory-title'
 import { reviewThesisTitleRequest } from '@/lib/thesis-title-review'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { getServiceFlow } from '@/lib/service-flows'
@@ -25,9 +26,12 @@ export async function GET(req: NextRequest) {
     })
     if (!admission?.userId || !admission.programId) return NextResponse.json({ error: 'التسجيل غير متاح ضمن صلاحياتك' }, { status: 404 })
     const where = { admissionId: admission.id, userId: admission.userId, programId: admission.programId }
-    const [suggestions, requests] = await Promise.all([
+    const [suggestions, requests, thesis, legacyTitle, legacyThesis] = await Promise.all([
       db.thesisTitleSuggestion.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50 }),
       db.thesisTopicRequest.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20 }),
+      db.thesisSubmission.findFirst({ where: { admissionId: admission.id, userId: admission.userId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true, status: true } }),
+      db.thesisTopicRequest.findFirst({ where: { userId: admission.userId, programId: admission.programId, admissionId: null }, select: { id: true } }),
+      db.thesisSubmission.findFirst({ where: { userId: admission.userId, admissionId: null }, select: { id: true } }),
     ])
     return NextResponse.json({ admission: { id: admission.id, reference: admission.reference, fullName: admission.fullName, program: admission.program,
       status: admission.status, supervisorName: admission.supervisor?.name || null },
@@ -35,6 +39,8 @@ export async function GET(req: NextRequest) {
       delegated: hasDelegatedTitleAuthority(admission, admission.supervisorId || ''),
       canDelegate: admission.supervisor?.role === 'SUPERVISOR' && admission.supervisor.status === 'ACTIVE',
       canReview: actor.role === 'ADMIN' || hasDelegatedTitleAuthority(admission, actor.id), suggestions, requests,
+      canAssignMandatory: actor.role === 'ADMIN' && activeStatuses.includes(admission.status) && !thesis && !legacyTitle && !legacyThesis && !['PENDING', 'APPROVED'].includes(requests[0]?.status || ''),
+      canRevokeMandatory: actor.role === 'ADMIN' && activeStatuses.includes(admission.status) && isMandatoryThesisTitle(requests[0]) && !['SCHEDULED', 'RESULT_APPROVED'].includes(thesis?.status || ''),
     })
   } catch (error) {
     if (error instanceof Error && error.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإشراف مطلوبة' }, { status: 403 })
@@ -54,18 +60,18 @@ export async function POST(req: NextRequest) {
     const action = body?.action
     const rationale = clean(body?.rationale, 1500)
     const title = clean(body?.title, 260)
-    if (!admissionId || !['SUGGEST', 'WITHDRAW', 'SET_DELEGATION'].includes(action) || rationale.length < 10 ||
+    if (!admissionId || !['SUGGEST', 'WITHDRAW', 'SET_DELEGATION', 'ASSIGN_MANDATORY', 'REVOKE_MANDATORY'].includes(action) || rationale.length < 10 ||
         (action === 'SUGGEST' && !title) || (action === 'SET_DELEGATION' && typeof body.enabled !== 'boolean')) {
       return NextResponse.json({ error: 'حدد الإجراء والتسجيل واكتب سببًا واضحًا' }, { status: 400 })
     }
-    if (action === 'SET_DELEGATION' && actor.role !== 'ADMIN') return NextResponse.json({ error: 'التفويض من صلاحيات الإدارة وحدها' }, { status: 403 })
+    if (['SET_DELEGATION', 'ASSIGN_MANDATORY', 'REVOKE_MANDATORY'].includes(action) && actor.role !== 'ADMIN') return NextResponse.json({ error: 'التفويض من صلاحيات الإدارة وحدها' }, { status: 403 })
     const result = await db.$transaction(async tx => {
       const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "AdmissionApplication" WHERE id = ${admissionId} FOR UPDATE`
       if (locked.length !== 1) return { error: 'التسجيل غير موجود', status: 404 } as const
       const admission = await tx.admissionApplication.findUnique({
         where: { id: admissionId },
         select: { id: true, userId: true, programId: true, status: true, supervisorId: true, reference: true,
-          programRef: { select: { slug: true, category: true } }, supervisor: { select: { role: true, status: true } } },
+          programRef: { select: { slug: true, category: true, semestersCount: true } }, supervisor: { select: { role: true, status: true } } },
       })
       if (!admission?.userId || !admission.programId || !admission.programRef ||
           (actor.role !== 'ADMIN' && admission.supervisorId !== actor.id)) return { error: 'التسجيل خارج نطاق صلاحياتك', status: 403 } as const
@@ -76,6 +82,13 @@ export async function POST(req: NextRequest) {
         const enrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: scope.userId, programId: scope.programId } }, select: { status: true, certificateNo: true } })
         const count = await tx.admissionApplication.count({ where: { userId: scope.userId, programId: scope.programId, status: { not: 'REJECTED' } } })
         if (count !== 1 || enrollment?.status !== 'ACTIVE' || enrollment.certificateNo || !activeStatuses.includes(admission.status)) return { error: 'التسجيل غير نشط أو ملتبس', status: 409 } as const
+      }
+      if (action === 'ASSIGN_MANDATORY' || action === 'REVOKE_MANDATORY') {
+        return await decideMandatoryThesisTitle(tx, actor, scope, admission.programRef, {
+          action, title: typeof body.title === 'string' ? body.title.trim() : '', rationale,
+          policyReference: typeof body.policyReference === 'string' ? body.policyReference.trim() : '',
+          policyConfirmed: body.policyConfirmed === true, requestId: clean(body.requestId, 120),
+        })
       }
       const recordAudit = (name: string, entity: string, id: string, details: string) => tx.auditLog.create({ data: {
         actorId: actor.id, actorName: actor.name || actor.role, action: name, entity, entityId: id, details,
@@ -96,6 +109,7 @@ export async function POST(req: NextRequest) {
         await recordAudit('WITHDRAW_THESIS_TITLE_SUGGESTION', 'ThesisTitleSuggestion', suggestion.id, rationale)
         return { ok: true } as const
       }
+      if (await tx.thesisTopicRequest.findFirst({ where: { ...scope, mandatoryPolicyRef: { not: null }, mandatoryRevokedAt: null }, select: { id: true } })) return { error: 'يوجد عنوان إلزامي نافذ؛ يلزم إلغاء الإلزام بقرار إداري قبل اقتراح بديل', status: 409 } as const
       const thesis = await tx.thesisSubmission.findFirst({ where: { userId: scope.userId, admissionId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { title: true, status: true, fileStorageKey: true } })
       if (thesis && (!['PLAN_SUBMITTED', 'PLAN_APPROVED', 'PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status) || thesis.fileStorageKey || thesis.title === title)) return { error: 'لا يمكن اقتراح تغيير مباشر لبحث مرفوع أو مجدول أو عنوانه مطابق', status: 409 } as const
       const existing = await tx.thesisTitleSuggestion.findFirst({ where: { ...scope, status: 'OFFERED', title, proposedById: actor.id } })

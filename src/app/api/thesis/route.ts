@@ -168,7 +168,7 @@ export async function GET(req: NextRequest) {
       }),
       db.thesisTopicRequest.findMany({
         where: { userId: user.id, programId: admission.programId, admissionId: admission.id },
-        select: { id: true, proposedTitle: true, rationale: true, status: true, adminNote: true, createdAt: true, reviewedAt: true },
+        select: { id: true, proposedTitle: true, rationale: true, status: true, adminNote: true, createdAt: true, reviewedAt: true, mandatoryPolicyRef: true, mandatoryRevokedAt: true, mandatoryRevocationReason: true },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20,
       }),
     ]) : [[], []]
@@ -279,6 +279,13 @@ export async function POST(req: NextRequest) {
         abstract: abstract.trim().slice(0, 4000),
         fileNote: typeof fileNote === 'string' ? fileNote.trim().slice(0, 600) || null : null,
         reviewNote: null, status: nextStatus,
+      }
+      const mandatoryTitle = await tx.thesisTopicRequest.findFirst({
+        where: { userId: user.id, programId: admission.programId!, admissionId: admission.id, mandatoryPolicyRef: { not: null }, mandatoryRevokedAt: null },
+        select: { proposedTitle: true, id: true, status: true },
+      })
+      if (mandatoryTitle && (mandatoryTitle.status !== 'APPROVED' || mandatoryTitle.proposedTitle !== values.title || (requestedStage === 'PLAN' && !existing && topicRequestId !== mandatoryTitle.id))) {
+        return { error: 'يجب الالتزام بالعنوان المعتمد في القرار الأكاديمي النافذ', status: 409 } as const
       }
       if (requestedStage === 'PLAN') {
         // Previously submitted plans keep their existing title. A first plan

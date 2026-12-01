@@ -1749,6 +1749,11 @@ model ThesisTopicRequest {
   adminNote    String?
   reviewedById String?
   reviewedAt   DateTime?
+  // Only an explicit administrative policy decision sets this reference.
+  mandatoryPolicyRef String?
+  mandatoryRevokedAt DateTime?
+  mandatoryRevokedById String?
+  mandatoryRevocationReason String?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 

@@ -8,13 +8,15 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/hooks/use-toast'
+import { isMandatoryThesisTitle } from '@/lib/thesis-title-authority'
 
 type Offer = { id: string; title: string; rationale: string; status: string; proposedById: string; proposedByName: string }
-type TitleRequest = { id: string; proposedTitle: string; rationale?: string; status: string; adminNote?: string }
+type TitleRequest = { id: string; proposedTitle: string; rationale?: string; status: string; adminNote?: string; mandatoryPolicyRef?: string | null; mandatoryRevokedAt?: string | null; mandatoryRevocationReason?: string | null }
 type Workspace = {
   admission: { id: string; reference: string; fullName: string; program: string; status: string; supervisorName?: string }
   isAdmin: boolean; actorId: string; delegated: boolean; canDelegate: boolean; canReview: boolean
   suggestions: Offer[]; requests: TitleRequest[]
+  canAssignMandatory: boolean; canRevokeMandatory: boolean
 }
 
 export function StaffThesisTitles({ admissionId }: { admissionId?: string }) {
@@ -27,6 +29,8 @@ export function StaffThesisTitles({ admissionId }: { admissionId?: string }) {
   const [error, setError] = useState('')
   const [title, setTitle] = useState('')
   const [reason, setReason] = useState('')
+  const [policyReference, setPolicyReference] = useState('')
+  const [policyConfirmed, setPolicyConfirmed] = useState(false)
   const [busy, setBusy] = useState(false)
   const lookup = admissionId ? 'admissionId=' + encodeURIComponent(admissionId) : query ? 'reference=' + encodeURIComponent(query) : ''
   const key = lookup + ':' + reload
@@ -49,7 +53,7 @@ export function StaffThesisTitles({ admissionId }: { admissionId?: string }) {
       await api('/api/supervisor/thesis-titles', { method: 'POST', body: JSON.stringify({
         admissionId: workspace.admission.id, action, rationale: reason.trim(), ...fields,
       }) })
-      setTitle(''); setReason(''); setReload(value => value + 1)
+      setTitle(''); setReason(''); setPolicyReference(''); setPolicyConfirmed(false); setReload(value => value + 1)
       toast({ title: 'تم حفظ إجراء العنوان' })
     } catch (err) {
       toast({ title: 'تعذر حفظ الإجراء', description: err instanceof Error ? err.message : 'أعد المحاولة', variant: 'destructive' })
@@ -70,7 +74,7 @@ export function StaffThesisTitles({ admissionId }: { admissionId?: string }) {
       {!admissionId && <form className="space-y-2" onSubmit={event => {
         event.preventDefault()
         if (!reference.trim() || busy) return
-        setQuery(reference.trim()); setTitle(''); setReason(''); setReload(value => value + 1)
+        setQuery(reference.trim()); setTitle(''); setReason(''); setPolicyReference(''); setPolicyConfirmed(false); setReload(value => value + 1)
       }}>
         <Label htmlFor="staff-title-reference">رقم طلب الالتحاق</Label>
         <div className="flex gap-2">
@@ -90,10 +94,26 @@ export function StaffThesisTitles({ admissionId }: { admissionId?: string }) {
           onClick={() => void act('SET_DELEGATION', { enabled: !workspace.delegated })}>
           {workspace.delegated ? 'سحب تفويض الاعتماد' : 'تفويض المشرف باعتماد العنوان'}
         </Button>}
-        {active && <div className="space-y-2 border-t pt-3">
+        {active && !isMandatoryThesisTitle(latest) && <div className="space-y-2 border-t pt-3">
           <Label htmlFor="staff-title">عنوان اختياري مقترح لهذا الطالب</Label>
           <Input id="staff-title" value={title} onChange={e => setTitle(e.target.value)} maxLength={260} disabled={busy} />
           <Button type="button" size="sm" disabled={busy || !title.trim() || !sufficientReason} onClick={() => void act('SUGGEST', { title: title.trim() })}>إرسال المقترح الاختياري</Button>
+        </div>}
+        {(workspace.canAssignMandatory || workspace.canRevokeMandatory || isMandatoryThesisTitle(latest)) && <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
+          <p className="font-bold text-amber-900">استثناء: قرار أكاديمي بعنوان إلزامي</p>
+          {isMandatoryThesisTitle(latest) && latest && <>
+            <p>{latest.proposedTitle} — مرجع القرار: {latest.mandatoryPolicyRef}</p>
+            <p className="text-xs">السبب: {latest.rationale}</p>
+            {workspace.canRevokeMandatory && <Button type="button" variant="outline" size="sm" disabled={busy || !sufficientReason} onClick={() => void act('REVOKE_MANDATORY', { requestId: latest.id })}>إلغاء الإلزام مع حفظ الاعتماد</Button>}
+          </>}
+          {workspace.canAssignMandatory && <>
+            <p className="text-xs text-amber-900">لا تستخدم هذا الإجراء إلا عند وجود قرار أكاديمي نافذ يجيز الإلزام لهذا التسجيل. اكتب العنوان والسبب في الحقول أعلاه، ثم وثّق المرجع.</p>
+            <Label htmlFor="mandatory-title-policy">مرجع قرار الجهة الأكاديمية المختصة</Label>
+            <Input id="mandatory-title-policy" value={policyReference} onChange={event => { setPolicyReference(event.target.value); setPolicyConfirmed(false) }} maxLength={240} disabled={busy} />
+            <label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={policyConfirmed} onChange={event => setPolicyConfirmed(event.target.checked)} disabled={busy} />أؤكد صدور قرار أكاديمي معتمد يجيز إلزام هذا الطالب بهذا العنوان.</label>
+            <Button type="button" variant="outline" size="sm" disabled={busy || !sufficientReason || title.trim().length < 5 || policyReference.trim().length < 3 || !policyConfirmed}
+              onClick={() => void act('ASSIGN_MANDATORY', { title: title.trim(), policyReference: policyReference.trim(), policyConfirmed })}>تسجيل القرار الإلزامي واعتماد العنوان</Button>
+          </>}
         </div>}
         <div className="space-y-2 border-t pt-3">
           <p className="font-bold">المقترحات الخاصة بهذا التسجيل</p>
@@ -110,6 +130,7 @@ export function StaffThesisTitles({ admissionId }: { admissionId?: string }) {
           {workspace.requests.map(item => <div key={item.id} className="space-y-1 rounded-lg border p-2 text-xs">
             <p className="font-bold">{item.proposedTitle} · {labels[item.status] || item.status}</p>
             <p>{item.rationale}</p>{item.adminNote && <p>القرار: {item.adminNote}</p>}
+            {item.mandatoryPolicyRef && <p>مرجع الإلزام: {item.mandatoryPolicyRef}{item.mandatoryRevokedAt ? ' — أُلغي الإلزام: ' + (item.mandatoryRevocationReason || '') : ' — نافذ'}</p>}
             {active && item.id === latest?.id && item.status === 'PENDING' && workspace.canReview && <div className="flex flex-wrap gap-2">
               <Button type="button" size="sm" disabled={busy} onClick={() => void act('REVIEW', { requestId: item.id, status: 'APPROVED', adminNote: reason.trim() })}>اعتماد</Button>
               <Button type="button" size="sm" variant="outline" disabled={busy || !sufficientReason} onClick={() => void act('REVIEW', { requestId: item.id, status: 'NEEDS_REVISION', adminNote: reason.trim() })}>طلب تعديل</Button>

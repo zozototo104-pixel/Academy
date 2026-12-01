@@ -4,6 +4,7 @@ import { requireUser } from '@/lib/auth'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { thesisGate } from '@/lib/progression'
 import { getServiceFlow } from '@/lib/service-flows'
+import { isMandatoryThesisTitle, isReleasedMandatoryTitle } from '@/lib/thesis-title-authority'
 import { audit, notify, notifyAdmins } from '@/lib/notify'
 
 export const runtime = 'nodejs'
@@ -114,8 +115,9 @@ export async function POST(req: NextRequest) {
       const unresolved = await tx.thesisTopicRequest.findFirst({ where: { userId: user.id, programId, admissionId: null }, select: { id: true } })
       if (unresolved) return { error: 'يوجد طلب عنوان تاريخي غير مربوط بالتسجيل؛ اطلب من الإدارة تحديد التسجيل الصحيح' } as const
       const latest = await tx.thesisTopicRequest.findFirst({ where: { userId: user.id, programId, admissionId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
+      if (isMandatoryThesisTitle(latest)) return { error: 'العنوان معيّن بقرار أكاديمي إلزامي؛ يلزم قرار إداري لإلغاء الإلزام' } as const
       if (latest?.status === 'PENDING') return { error: 'يوجد طلب عنوان قيد المراجعة بالفعل' } as const
-      if (latest?.status === 'APPROVED' && !thesis) return { error: 'لديك عنوان معتمد؛ اطلب من الإدارة إعادة فتح طلب العنوان' } as const
+      if (latest?.status === 'APPROVED' && !thesis && !isReleasedMandatoryTitle(latest)) return { error: 'لديك عنوان معتمد؛ اطلب من الإدارة إعادة فتح طلب العنوان' } as const
       let proposedTitle = clean(body?.proposedTitle, 260)
       const suggestion = suggestionId ? await tx.thesisTitleSuggestion.findFirst({ where: { id: suggestionId, admissionId, userId: user.id, programId, status: 'OFFERED' } }) : null
       if (suggestionId && !suggestion) return { error: 'المقترح غير متاح لهذا التسجيل' } as const
