@@ -4,7 +4,7 @@ import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { cleanResearchText as clean, lockedResearch, ResearchError } from '@/lib/thesis-supervision'
-import { currentDefenseSession } from '@/lib/defense-sessions'
+import { currentDefenseSession, defenseStartWindow } from '@/lib/defense-sessions'
 import { closeDefenseConnections } from '@/lib/defense-connection-evidence'
 
 export const dynamic = 'force-dynamic'
@@ -15,7 +15,7 @@ const thesisSelect = { id: true, admissionId: true, fileVersion: true, planVersi
   userId: true, defenseStatus: true, defenseCompletedAt: true, defenseSessions: { orderBy: { attempt: 'desc' }, take: 1, select: { id: true } }, admission: { select: { userId: true } } } as const
 const memberSelect = { userId: true, nameSnapshot: true } as const
 const sessionSelect = { id: true, thesisId: true, admissionId: true, fileVersion: true, planVersion: true, attempt: true, title: true,
-  state: true, scheduledAt: true, mode: true, reportGeneration: true, committeeRevision: true, chairUserId: true, quorum: true,
+  state: true, scheduledAt: true, mode: true, meetingUrl: true, location: true, reportGeneration: true, committeeRevision: true, chairUserId: true, quorum: true,
   configuredAt: true, startedAt: true, endedAt: true, closedAt: true, lifecycleRevision: true, members: { select: memberSelect, orderBy: { userId: 'asc' as const } }, thesis: { select: thesisSelect } } as const
 type Session = Prisma.DefenseSessionGetPayload<{ select: typeof sessionSelect }>
 function current(session: Session) {
@@ -24,6 +24,8 @@ function current(session: Session) {
 function publicSession(session: Session, actor: { id: string; role: string }) {
   return { id: session.id, thesisId: session.thesisId, title: session.title, attempt: session.attempt, fileVersion: session.fileVersion,
     planVersion: session.planVersion, state: session.state, scheduledAt: session.scheduledAt, mode: session.mode,
+    meetingUrl: current(session) && session.configuredAt && (session.state === 'IN_PROGRESS' || defenseStartWindow(session.scheduledAt)) ? session.meetingUrl : null,
+    location: current(session) && session.mode === 'ONSITE' ? session.location : null,
     committeeRevision: session.committeeRevision, chairUserId: session.chairUserId, quorum: session.quorum, members: session.members,
     configuredAt: session.configuredAt, startedAt: session.startedAt, endedAt: session.endedAt, lifecycleRevision: session.lifecycleRevision,
     current: current(session), canOperate: current(session) && !!session.configuredAt && (actor.role === 'ADMIN' || actor.id === session.chairUserId),

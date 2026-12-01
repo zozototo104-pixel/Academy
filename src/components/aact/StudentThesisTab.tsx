@@ -207,10 +207,10 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
 
   const extractionStatus = thesis?.extractionStatus
   useEffect(() => {
-    if (!['UPLOADED', 'EXTRACTING', 'ANALYZING'].includes(extractionStatus || '')) return
+    if (!['UPLOADED', 'EXTRACTING', 'ANALYZING'].includes(extractionStatus || '') && !(thesis?.status === 'SCHEDULED' && thesis.defenseSessions?.length)) return
     const timer = window.setInterval(load, 15000)
     return () => window.clearInterval(timer)
-  }, [extractionStatus, load])
+  }, [extractionStatus, thesis?.status, thesis?.defenseSessions?.length, load])
 
   async function kickProcessing() {
     if (!thesis || processingRef.current) return
@@ -308,6 +308,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
   const committee = committeeNames(thesis?.committee)
   const showDefense = !!thesis && (!!thesis.defenseDate || thesis.status === 'SCHEDULED' || thesis.status === 'RESULT_APPROVED')
   const inactiveDefense = ['CANCELLED','POSTPONED'].includes(thesis?.defenseSessions?.[0]?.state || '')
+  useEffect(() => { if (inactiveDefense || (thesis?.defenseMode && thesis.defenseMode !== 'ACADEMY')) setRoomOpen(false) }, [inactiveDefense, thesis?.defenseMode])
   const extraction = thesis?.extractionStatus || null
   const processing = !!extraction && ['UPLOADED', 'EXTRACTING', 'ANALYZING'].includes(extraction)
   const journey = deriveThesisJourney({ admissionStatus: admission?.status, enrollmentStatus: data?.admissions?.find(item => item.id === admission?.id)?.enrollmentStatus, gate, titleRequest: latestTitleRequest, thesis, titleScopeClear: data?.titleScopeClear, deadlineExpired: deadline?.expired })
@@ -660,7 +661,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
             </DialogTitle>
             <DialogDescription>{thesis?.title}</DialogDescription>
           </DialogHeader>
-          {thesis && roomOpen && !inactiveDefense && (
+          {thesis && roomOpen && !inactiveDefense && (!thesis.defenseMode || thesis.defenseMode === 'ACADEMY') && (
             <DefenseRoom
               key={thesis.defenseSessions?.[0]?.id || thesis.id}
               expectedSessionId={thesis.defenseSessions?.[0]?.id}

@@ -21,7 +21,7 @@ export function loadDefenseRoomResearch(client: Prisma.TransactionClient, thesis
   return client.thesisSubmission.findUnique({ where: { id: thesisId }, include: scopeInclude })
 }
 function sameAttempt(thesis: Research, session: Session) {
-  return thesis.admission?.userId === thesis.userId && currentDefenseSession({ ...session, state: 'SCHEDULED' }, thesis)
+  return thesis.admission?.userId === thesis.userId && session.mode === thesis.defenseMode && currentDefenseSession({ ...session, state: 'SCHEDULED' }, thesis)
 }
 function openAttempt(thesis: Research, session: Session) {
   return sameAttempt(thesis, session) && !!session.configuredAt && session.mode === 'ACADEMY' &&

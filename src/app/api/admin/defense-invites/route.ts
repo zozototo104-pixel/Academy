@@ -5,6 +5,7 @@ import { audit } from '@/lib/notify'
 import { createDefenseGuestInvite, defenseGuestInviteProblem } from '@/lib/defense-invites'
 import { loadDefenseRoomResearch, managedGuestLinkValid } from '@/lib/managed-defense-room'
 import { closeDefenseConnections } from '@/lib/defense-connection-evidence'
+import { lockedResearch, ResearchError } from '@/lib/thesis-supervision'
 
 // إدارة دعوات المناقشين الخارجيين لقاعة المناقشة (أدمن فقط).
 // الرابط النصي يُعاد مرة واحدة عند الإنشاء — المخزّن هاشه فقط فلا يمكن استرجاعه لاحقاً.
@@ -77,13 +78,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'تاريخ الانتهاء أبعد من الحد الأقصى (٣٠ يوماً)' }, { status: 400 })
     }
 
-    const { invite, token } = await createDefenseGuestInvite(db as any, {
-      thesisId,
-      sessionId: session?.id ?? null,
-      name,
-      role,
-      expiresAt,
-      createdById: admin.id,
+    const { invite, token } = await db.$transaction(async tx => {
+      if (session) await lockedResearch(tx, thesisId)
+      else await tx.$queryRaw`SELECT id FROM "ThesisSubmission" WHERE id = ${thesisId} FOR UPDATE`
+      const current = await loadDefenseRoomResearch(tx, thesisId)
+      const latest = current?.defenseSessions?.[0]
+      if (!current || (latest ? body.sessionId !== latest.id || !managedGuestLinkValid(current, latest, { thesisId, sessionId: latest.id }) ||
+          latest.lifecycleRevision !== session?.lifecycleRevision || latest.mode !== session?.mode : !!body.sessionId)) {
+        throw new ResearchError('تغيّرت طريقة الاجتماع أو المحاولة؛ حدّث الصفحة قبل إنشاء الدعوة', 409)
+      }
+      return createDefenseGuestInvite(tx, { thesisId, sessionId: latest?.id ?? null, name, role, expiresAt, createdById: admin.id })
     })
     await audit(admin, 'CREATE_DEFENSE_GUEST_INVITE', 'ThesisSubmission', thesisId, `${name} — ${thesis.title}`)
     const base = (process.env.NEXT_PUBLIC_APP_URL || '').replace(/\/$/, '')
@@ -97,6 +101,7 @@ export async function POST(req: NextRequest) {
     if (e?.message === 'UNAUTHORIZED' || e?.message === 'FORBIDDEN') {
       return NextResponse.json({ error: 'صلاحيات غير كافية' }, { status: 403 })
     }
+    if (e instanceof ResearchError) return NextResponse.json({ error: e.message }, { status: e.status })
     console.error('defense invites POST error:', e)
     return NextResponse.json({ error: 'خطأ في إنشاء الدعوة' }, { status: 500 })
   }

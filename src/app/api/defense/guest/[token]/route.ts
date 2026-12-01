@@ -8,17 +8,19 @@ import { loadDefenseRoomResearch, managedGuestLinkValid } from '@/lib/managed-de
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ token: string }> }) {
   try {
     const { token } = await params
-    const invite = await findInviteByToken(db as any, token)
+    // The invite and meeting destination must be read from the same snapshot.
+    return await db.$transaction(async tx => {
+    const invite = await findInviteByToken(tx, token)
     const problem = defenseGuestInviteProblem(invite)
     if (problem) {
       return NextResponse.json({ status: problem }, { status: problem === 'NOT_FOUND' ? 404 : 410 })
     }
-    const scope = await loadDefenseRoomResearch(db, invite.thesisId)
+    const scope = await loadDefenseRoomResearch(tx, invite.thesisId)
     const session = scope?.defenseSessions?.[0]
     if (!scope || (session ? !managedGuestLinkValid(scope, session, invite) : !!invite.sessionId)) {
       return NextResponse.json({ status: 'REVOKED' }, { status: 410, headers: { 'Cache-Control': 'no-store' } })
     }
-    const thesis = await db.thesisSubmission.findUnique({
+    const thesis = await tx.thesisSubmission.findUnique({
       where: { id: invite.thesisId },
       select: {
         id: true,
@@ -59,6 +61,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ tok
       },
       studentName: thesis.user?.name || 'الطالب',
     }, { headers: { 'Cache-Control': 'no-store' } })
+    }, { isolationLevel: 'RepeatableRead' })
   } catch (e) {
     console.error('defense guest validate error:', e)
     return NextResponse.json({ status: 'ERROR' }, { status: 500 })

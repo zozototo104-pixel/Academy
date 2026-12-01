@@ -3506,6 +3506,7 @@ model DefenseSession {
   connectionSpans DefenseConnectionSpan[]
   incidents DefenseIncident[]
   scheduleDecisions DefenseScheduleDecision[]
+  archiveEntries DefenseSessionArchive[]
   feeTransactionId String? // immutable reference, never inferred for historical attempts
   agentMemberSnapshot String?
   closedAt DateTime?
@@ -3603,6 +3604,32 @@ model DefenseScheduleDecision {
   actorName String
   previousState String
   newSessionId String?
+  createdAt DateTime @default(now())
+
+  @@unique([sessionId, requestId])
+  @@index([sessionId, createdAt])
+}
+
+
+// Append-only artifacts, including provider changes and optional AI suggestions.
+// Historical thesis-level material stays untouched until explicit reconciliation.
+model DefenseSessionArchive {
+  id String @id @default(cuid())
+  sessionId String
+  session DefenseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  requestId String
+  kind String
+  payloadHash String
+  text String?
+  metadata Json?
+  storageKey String? @unique
+  storageProvider String?
+  mimeType String?
+  size Int?
+  committeeRevision Int
+  lifecycleRevision Int
+  createdById String
+  createdByName String
   createdAt DateTime @default(now())
 
   @@unique([sessionId, requestId])

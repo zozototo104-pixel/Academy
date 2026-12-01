@@ -4,7 +4,7 @@ Scope: feat/graduation-research-workflow, PR #235. Original plan: audit of main 
 
 Baseline 5cb69fe: six CI workflows passed; seven PostgreSQL research tests passed.
 
-**Last verified code head: `0c03dfd604a49550447077d4ff779b848a4e9c4e` — all six workflows successful.** [CI](https://github.com/zozototo104-pixel/Academy/actions/runs/46683472383), [build](https://github.com/zozototo104-pixel/Academy/actions/runs/46683473037). Attempt isolation, human lifecycle, connection evidence, incident records, privacy and prior eligibility fixture correction passed the isolated suites. No checks disabled. New scheduling batch awaiting CI.
+**Last verified code head: `d2986cbd0d4835c24c06861b99621a00f08a7b9c` — all six workflows successful.** [CI](https://github.com/zozototo104-pixel/Academy/actions/runs/46688628736), [build](https://github.com/zozototo104-pixel/Academy/actions/runs/46688628472). Scheduling, postponement, cancellation, private notices and fee idempotency passed. New archive/provider/advisory batch awaiting exact-head CI.
 
 A check mark denotes implementation, not production acceptance. Counts are checklist items, not estimates of effort or percentages of release readiness. Remaining implementation and release gates are counted separately. Update the affected checkbox and counts in the same commit as each implementation; record actual CI results at the next verified head. Do not leave completed subtasks hidden inside unchecked compound items.
 
@@ -16,10 +16,10 @@ A check mark denotes implementation, not production acceptance. Counts are check
 | 2 — Titles and plans | 9 | 0 |
 | 3 — Files and scientific analysis | 5 | 1 |
 | 4 — Human supervision | 4 | 0 |
-| 5 — Defense lifecycle | 2 | 5 |
+| 5 — Defense lifecycle | 3 | 4 |
 | 6 — Results and graduation | 1 | 3 |
 | Notifications | 2 | 1 |
-| **Implementation total** | **31** | **11** |
+| **Implementation total** | **32** | **10** |
 
 Release acceptance: 5 gates still open. The final-SHA green gate remains unchecked until development is complete. This is not a deployment approval.
 
@@ -70,7 +70,7 @@ Release acceptance: 5 gates still open. The final-SHA green gate remains uncheck
   - Implemented first three linked subparts (new-head CI pending): additive session identity created atomically with new scheduling; explicit active account membership, chair and configurable quorum with revision check and audit; separate admin/supervisor UI and read-only approved question access bound to exact current session, admission, plan/file version and report generation. Students and unrelated supervisors are denied; revoked memberships lose access. Existing free-text committee names and historical records are preserved, not automatically linked. Current result path labels session `LEGACY_RESULT_RECORDED` without manufacturing attendance/completion. Remaining: wire room/provider/guest access to session identity, actual attendance, enforced quorum/start/end/time window, historical session adoption and full result integration. Do not count compound item complete.
 - [ ] Human-only Academy room; AI opt-in, failures must not halt human defense or affect grades.
 - [x] Cancel/postpone/reschedule with fee idempotency and audit; no duplicate agent entitlement. New managed attempts retain previous schedule, immutable decisions, attendance and connection evidence; old invitations revoked; fresh attempt requires explicit committee configuration. Original fee is linked to the research using a unique nullable key; rescheduling reuses the original reference without automatic refund, amount change or duplicate entitlement. Historical fees are not inferred. Completed or unarchived legacy material blocks destructive changes. Admin/student UI and transactional outbox notices exclude confidential administrative reason. Expanded isolated regression; new-head CI and historical reconciliation rehearsal pending.
-- [ ] Disconnection, rejoin and provider switch without deleting history or restarting evaluation; external/onsite minutes/recording upload.
+- [x] Disconnection, rejoin and provider switch without deleting history or restarting evaluation; external/onsite minutes/recording upload. Managed attempt retains identity, original start, committee, attendance, grades and financial entitlement; changing provider invalidates old invitations and stale signals and retains technical evidence. New private append-only recording (20MB per MP4/WebM part) and supplemental minutes route supports external/onsite sessions. Admin/chair archive UI and isolated regressions added; exact-head CI and real video/storage rehearsal pending.
 - [ ] Preserve prior messages, attendance, minutes, recordings, decisions and evaluations per session; secure expiring invitations scoped to session.
 - [ ] Absence handling for defense lifecycle; absence notification fix explicitly out of branch.
 
@@ -81,6 +81,8 @@ Release acceptance: 5 gates still open. The final-SHA green gate remains uncheck
   - Connection evidence and incident follow-up: server-observed per-peer spans (join/heartbeat/gap/leave, assignment and invitation revocation, completion) with last observed time rather than fabricated duration. Client signals network interruption and returns to the pinned attempt without restarting the evaluation. Admin/chair review uses a paginated scoped connection/incident log; technical interruption, observed nonattendance and missing quorum require explicit human observations, version/revision and idempotent request checks. A report does not change academic status, scores, fees or attendance notifications. Superseded session identities are rejected by committee and lifecycle routes. Existing absence-notification logic is untouched. PostgreSQL regression expanded; fixed scheduled room test fixture cleanup that previously interfered with the eligibility test. Rebased on parallel head `4b392a0` without replacing its grade/fee changes. New-head verification pending; cancellation/rescheduling decisions, historical recording and optional AI remain open.
 
   - Scheduling follow-up: implemented explicit cancel, postpone and new appointment actions, revision checks, immutable idempotent administrative decision and history, session-specific meeting link updates, and student/administrator state visibility. For cancelled/postponed sessions retain the academic SCHEDULED lifecycle status (no automatic grade, failure or graduation transition) but clear the active date/link and use the latest attempt state as authority. Financial reversal, old unscoped fee associations, and actual provider migration are separate acceptance work. Do not count the still-open historical archive, provider switch, optional AI, or absence disposition item complete merely because technical evidence exists.
+
+  - Archive, provider and optional advisory follow-up: immutable session-bound recording and supplemental minutes, provider transitions audited with private reason, old invites revoked and old signaling marked consumed, no change to academic evaluation or fees. Authorized committee links and student provider refresh added. Private bounded recording upload/download only for administration/assigned chair; legacy recording remains unchanged. Optional committee-requested text question from scoped research only, no grade or lifecycle mutation and 503 on provider failure; legacy student examiner context blocked for managed attempts. Historical archive reconciliation, automatic browser recording, live optional voice examiner, per-member evaluation and formal absence disposition remain open. New database regression added; no real provider/media testing claimed.
 
 ## 6 — Results and graduation
 - [x] Separate written and defense committee marks; AI advisory only; graduation request and existing certificate gate; version-specific result.

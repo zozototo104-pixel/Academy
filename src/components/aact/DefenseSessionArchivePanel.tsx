@@ -1,0 +1,136 @@
+'use client'
+
+import { useEffect, useState } from 'react'
+import { api } from '@/lib/store'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
+
+type Entry = { id: string; kind: string; text: string | null; size: number | null; createdByName: string; createdAt: string }
+type ArchiveData = {
+  sessionId: string; state: string; mode: string; committeeRevision: number; lifecycleRevision: number
+  canAttach: boolean; canSwitch: boolean; canAsk: boolean; minutes: { minutes: string | null; createdAt: string } | null
+  entries: Entry[]; page: number; total: number; pageSize: number; maxRecordingBytes: number
+}
+const labels: Record<string,string> = { MINUTES: 'محضر إضافي', RECORDING: 'تسجيل', SWITCH_PROVIDER: 'تغيير طريقة الاجتماع', AI_QUESTION: 'سؤال ذكي استشاري' }
+const modes = { ACADEMY: 'قاعة الأكاديمية', ZOOM: 'Zoom', MEET: 'Google Meet', EXTERNAL: 'اجتماع خارجي', ONSITE: 'حضوري' }
+const focuses = { METHODOLOGY: 'المنهجية', RESULTS: 'النتائج', CONTRIBUTION: 'الإسهام', LITERATURE: 'الأدبيات', PRESENTATION: 'العرض' }
+
+export function DefenseSessionArchivePanel({ sessionId, onChanged }: { sessionId: string; onChanged?: () => void }) {
+  return <ArchiveWorkspace key={sessionId} sessionId={sessionId} onChanged={onChanged} />
+}
+function ArchiveWorkspace({ sessionId, onChanged }: { sessionId: string; onChanged?: () => void }) {
+  const [open, setOpen] = useState(false)
+  const [data, setData] = useState<ArchiveData | null>(null)
+  const [page, setPage] = useState(1)
+  const [reload, setReload] = useState(0)
+  const [action, setAction] = useState('MINUTES')
+  const [minutes, setMinutes] = useState('')
+  const [reason, setReason] = useState('')
+  const [mode, setMode] = useState('ACADEMY')
+  const [meetingUrl, setMeetingUrl] = useState('')
+  const [location, setLocation] = useState('')
+  const [focus, setFocus] = useState('METHODOLOGY')
+  const [file, setFile] = useState<File | null>(null)
+  const [confirmed, setConfirmed] = useState(false)
+  const [requestId, setRequestId] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    api<ArchiveData>('/api/defense/archive?' + new URLSearchParams({ sessionId, page: String(page) }))
+      .then(value => { if (!cancelled) { setData(value); setError('') } })
+      .catch(err => { if (!cancelled) { setData(null); setError(err instanceof Error ? err.message : 'تعذر تحميل الأرشيف') } })
+    return () => { cancelled = true }
+  }, [open, page, reload, sessionId])
+  const actions = data ? [
+    ...(data.canAttach ? ['MINUTES','RECORDING'] : []),
+    ...(data.canSwitch ? ['SWITCH_PROVIDER'] : []),
+    ...(data.canAsk ? ['AI_QUESTION'] : []),
+  ] : []
+  const selected = actions.includes(action) ? action : actions[0] || ''
+  function edit() { setConfirmed(false); setRequestId(''); setError(''); setNotice('') }
+  function refresh() { setData(null); setReload(v => v + 1) }
+  const ready = !!data && confirmed && (selected === 'MINUTES' ? minutes.trim().length >= 10 :
+    selected === 'RECORDING' ? !!file && file.size > 0 && file.size <= data.maxRecordingBytes :
+    selected === 'AI_QUESTION' ? !!focus :
+    selected === 'SWITCH_PROVIDER' && mode !== data.mode && reason.trim().length >= 10 &&
+    (!['ZOOM','MEET','EXTERNAL'].includes(mode) || !!meetingUrl.trim()) && (mode !== 'ONSITE' || !!location.trim()))
+  async function save() {
+    if (!data || !ready || busy) return
+    const key = requestId || crypto.randomUUID()
+    setRequestId(key); setBusy(true); setError(''); setNotice('')
+    const input = { sessionId, requestId: key, committeeRevision: data.committeeRevision, lifecycleRevision: data.lifecycleRevision, confirmed: true }
+    try {
+      if (selected === 'RECORDING') {
+        if (!file) return
+        const mime = file.name.toLowerCase().endsWith('.mp4') ? 'video/mp4' : file.name.toLowerCase().endsWith('.webm') ? 'video/webm' : ''
+        if (!mime) throw Error('اختر ملف MP4 أو WebM')
+        const params = new URLSearchParams(Object.entries(input).map(([k,v]) => [k,String(v)]))
+        const response = await fetch('/api/defense/archive?' + params, { method: 'PUT', body: file, headers: { 'Content-Type': mime } })
+        const result = await response.json().catch(() => ({}))
+        if (!response.ok) throw Error(result.error || 'تعذر رفع التسجيل')
+      } else {
+        await api('/api/defense/archive', { method: 'POST', body: JSON.stringify({ ...input, action: selected,
+          ...(selected === 'MINUTES' ? { reason: minutes } : selected === 'AI_QUESTION' ? { focus } : { reason, mode, meetingUrl, location }) }) })
+      }
+      setMinutes(''); setReason(''); setMeetingUrl(''); setLocation(''); setFile(null); setConfirmed(false); setRequestId('')
+      setNotice('حُفظ الإجراء في أرشيف هذه المحاولة دون تغيير الدرجة.')
+      setPage(1); refresh()
+      if (selected === 'SWITCH_PROVIDER') onChanged?.()
+    } catch (err) { setError(err instanceof Error ? err.message : 'تعذر حفظ الإجراء') }
+    finally { setBusy(false) }
+  }
+  return <section className="space-y-2 rounded border p-2 text-xs" dir="rtl">
+    <Button type="button" size="sm" variant="outline" aria-expanded={open} disabled={busy} onClick={() => { setOpen(!open); setData(null) }}>أرشيف المحاولة وتغيير طريقة المناقشة والذكاء الاختياري</Button>
+    {open && <>
+      <p>هذا الأرشيف خاص بالإدارة ورئيس اللجنة المعيّن. لا يعرض للطالب الاقتراحات السرية أو أسباب القرارات.</p>
+      <Button type="button" size="sm" variant="outline" disabled={busy} onClick={refresh}>تحديث الأرشيف والحالة</Button>
+      {!data && !error && <p>جارٍ التحميل...</p>}
+      {data && <>
+        {data.minutes?.minutes && <details><summary>المحضر الرسمي عند إنهاء الجلسة</summary><p className="whitespace-pre-wrap">{data.minutes.minutes}</p></details>}
+        <p>المواد المؤرشفة: {data.total}</p>
+        {data.entries.map(entry => <div key={entry.id} className="rounded bg-slate-50 p-2">
+          <p className="font-bold">{labels[entry.kind] || entry.kind} — {entry.createdByName} · {new Date(entry.createdAt).toLocaleString('ar-EG')}</p>
+          {entry.text && <p className="whitespace-pre-wrap break-words">{entry.text}</p>}
+          {entry.kind === 'RECORDING' && <a className="underline" href={'/api/defense/archive?' + new URLSearchParams({ sessionId, entryId: entry.id })}>تنزيل التسجيل ({Math.round((entry.size || 0)/1024)} كيلوبايت)</a>}
+        </div>)}
+        {data.total > data.pageSize && <div className="flex gap-2">
+          <Button type="button" size="sm" disabled={busy || data.page <= 1} onClick={() => { setData(null); setPage(data.page - 1) }}>السابق</Button>
+          <Button type="button" size="sm" disabled={busy || data.page * data.pageSize >= data.total} onClick={() => { setData(null); setPage(data.page + 1) }}>التالي</Button>
+        </div>}
+        {!!actions.length && <div className="space-y-2 rounded border p-2">
+          <select aria-label="إجراء أرشيف المحاولة" value={selected} disabled={busy} className="w-full rounded border p-2" onChange={e => { edit(); setAction(e.target.value) }}>
+            {actions.map(value => <option key={value} value={value}>{labels[value]}</option>)}
+          </select>
+          {selected === 'MINUTES' && <Textarea aria-label="محضر إضافي للمحاولة" value={minutes} maxLength={12000} disabled={busy} onChange={e => { edit(); setMinutes(e.target.value) }} placeholder="محضر إضافي لا يستبدل محضر الإنهاء الرسمي" />}
+          {selected === 'RECORDING' && <>
+            <Input aria-label="ملف تسجيل المحاولة" type="file" accept=".mp4,.webm,video/mp4,video/webm" disabled={busy} onChange={e => { edit(); setFile(e.target.files?.[0] || null) }} />
+            <p>{file ? file.name : 'ارفع تسجيل الاجتماع الذي لديك إذن بحفظه'} — الحد 20 ميجابايت لكل ملف. يمكن إرفاق أكثر من جزء.</p>
+          </>}
+          {selected === 'SWITCH_PROVIDER' && <>
+            <p>ستغلق اتصالات القاعة والدعوات السابقة دون حذف سجلها أو إعادة بدء التقييم. تبقى المحاولة واللجنة والحضور والمستحق المالي كما هي.</p>
+            <select aria-label="طريقة الاجتماع البديلة" value={mode} disabled={busy} className="w-full rounded border p-2" onChange={e => { edit(); setMode(e.target.value); setMeetingUrl(''); setLocation('') }}>
+              {Object.entries(modes).map(([value,label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+            {mode !== 'ONSITE' ? <Input aria-label="رابط الاجتماع البديل" value={meetingUrl} disabled={busy} onChange={e => { edit(); setMeetingUrl(e.target.value) }} /> :
+              <Input aria-label="مكان الاجتماع البديل" value={location} disabled={busy} onChange={e => { edit(); setLocation(e.target.value) }} />}
+            <Textarea aria-label="سبب تغيير طريقة المناقشة" value={reason} maxLength={2000} disabled={busy} onChange={e => { edit(); setReason(e.target.value) }} />
+          </>}
+          {selected === 'AI_QUESTION' && <>
+            <p>اقتراح نصي اختياري لرئيس اللجنة من سياق البحث فقط. لا يتصل بالصوت ولا يعتمد درجات. عند تعذر الذكاء تستمر المناقشة البشرية.</p>
+            <select aria-label="محور السؤال الذكي" value={focus} disabled={busy} className="w-full rounded border p-2" onChange={e => { edit(); setFocus(e.target.value) }}>
+              {Object.entries(focuses).map(([value,label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </>}
+          <label className="flex gap-2"><input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />{selected === 'RECORDING' ? 'أؤكد أن لدي إذنًا لحفظ التسجيل في الأرشيف الأكاديمي' : selected === 'AI_QUESTION' ? 'أطلب هذا الاقتراح النصي اختيارياً دون أثر أكاديمي' : 'أؤكد حفظ الإجراء لهذه المحاولة المحددة'}</label>
+          <Button type="button" size="sm" disabled={!ready || busy} onClick={() => void save()}>{busy ? 'جارٍ الحفظ...' : selected === 'AI_QUESTION' ? 'اقتراح سؤال للجنة' : 'حفظ الإجراء'}</Button>
+        </div>}
+      </>}
+      {error && <p role="alert" className="text-red-700">{error}</p>}
+      {notice && <p role="status">{notice}</p>}
+    </>}
+  </section>
+}

@@ -8,10 +8,11 @@ import { api } from '@/lib/store'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { DefenseSessionArchivePanel } from '@/components/aact/DefenseSessionArchivePanel'
 
 type Member = { userId: string; nameSnapshot: string }
 type Candidate = { id: string; name: string; email: string }
-type Session = { id: string; thesisId: string; title: string; attempt: number; fileVersion: number; scheduledAt: string; state: string; mode?: string;
+type Session = { id: string; thesisId: string; title: string; attempt: number; fileVersion: number; scheduledAt: string; state: string; mode?: string; meetingUrl?: string | null; location?: string | null;
   committeeRevision: number; lifecycleRevision: number; startedAt?: string | null; endedAt?: string | null; chairUserId: string | null; quorum: number | null; members: Member[]; current: boolean; canConfigure: boolean; canOperate: boolean; canManageSchedule: boolean; closedAt?: string | null }
 type AdminData = { session: Session | null; candidates: Candidate[] }
 type Queue = { sessions: Session[]; count: number; page: number; pageSize: number }
@@ -73,7 +74,7 @@ function CommitteeEditor({ session, initialCandidates, refresh }: { session: Ses
     <p className="font-bold">المحاولة {session.attempt} · نسخة الملف {session.fileVersion} · {new Date(session.scheduledAt).toLocaleString('ar-EG')}</p>
     <p className="break-all">معرّف الجلسة: {session.id}</p>
     <p>حالة المحاولة: {scheduleStateLabels[session.state] || session.state}</p>
-    <p>هذه الحسابات تخوّل أصحابها الاطلاع على أسئلة التحضير المعتمدة لهذه الجلسة فقط. يمكن لرئيس اللجنة أو الإدارة توثيق الحضور والبدء والإنهاء بشرياً. دخول القاعة والدعوات مرتبطان بهوية المحاولة. سجل الاتصال دليل تقني مساعد فقط؛ لا يُعدّ حضوراً أو غياباً أكاديمياً. تسجيل المناقشة المرتبط بالمحاولة قيد التطوير.</p>
+    <p>هذه الحسابات تخوّل أصحابها الاطلاع على أسئلة التحضير المعتمدة لهذه الجلسة فقط. يمكن لرئيس اللجنة أو الإدارة توثيق الحضور والبدء والإنهاء بشرياً. دخول القاعة والدعوات مرتبطان بهوية المحاولة. سجل الاتصال دليل تقني مساعد فقط؛ لا يُعدّ حضوراً أو غياباً أكاديمياً. يمكن إرفاق تسجيلات ومحاضر مستقلة وتغيير طريقة الاجتماع من أرشيف المحاولة.</p>
     <p>{session.committeeRevision ? 'اللجنة المحفوظة — مراجعة ' + session.committeeRevision : 'لم تُعتمد حسابات اللجنة بعد'}</p>
     {session.canConfigure && <>
       <Input aria-label="بحث عن حساب عضو اللجنة" value={search} onChange={e => setSearch(e.target.value)} disabled={busy} placeholder="الاسم أو البريد" />
@@ -103,6 +104,7 @@ function CommitteeEditor({ session, initialCandidates, refresh }: { session: Ses
     <HumanLifecycle key={session.id + ':' + session.lifecycleRevision + ':' + session.committeeRevision} session={session} refresh={refresh} />
     <AttendanceEvidence key={'attendance:' + session.id + ':' + session.lifecycleRevision + ':' + session.committeeRevision} session={session} />
     <ScheduleControls key={'schedule:' + session.id + ':' + session.lifecycleRevision + ':' + session.committeeRevision} session={session} refresh={refresh} />
+    <DefenseSessionArchivePanel sessionId={session.id} onChanged={refresh} />
   </div>
 }
 
@@ -124,12 +126,15 @@ export function AssignedDefenseSessions() {
   return <div className="mb-4 space-y-2 rounded-xl border bg-white p-3 text-xs" dir="rtl">
     <Button type="button" variant="outline" size="sm" aria-expanded={open} onClick={() => { setOpen(!open); setSelected(''); setRoomId(''); setQueue(null); setError('') }}>جلسات المناقشة التي أُعيّنت في لجنتها</Button>
     {open && (error ? <p role="alert">{error}</p> : !queue ? <p>جارٍ التحميل...</p> : <>
+      <Button type="button" size="sm" variant="outline" onClick={() => { setRoomId(''); setSelected(''); setQueue(null); setReload(v => v + 1) }}>تحديث الجلسات وطريقة الاجتماع</Button>
       {!queue.count && <p>لا توجد جلسات معينة لهذا الحساب.</p>}
       {queue.sessions.map(session => <div key={session.id} className="rounded border p-2">
         <p>{session.title} — المحاولة {session.attempt} — {new Date(session.scheduledAt).toLocaleString('ar-EG')}</p>
         <Button type="button" size="sm" variant="outline" aria-expanded={selected === session.id} onClick={() => setSelected(selected === session.id ? '' : session.id)}>أسئلة التحضير المعتمدة — سرية</Button>
         {session.mode === 'ACADEMY' && <Button type="button" size="sm" variant="outline" onClick={() => setRoomId(roomId === session.id ? '' : session.id)}>{roomId === session.id ? 'إغلاق القاعة' : 'دخول القاعة بصفتي عضواً'}</Button>}
-        {roomId === session.id && <DefenseRoom key={session.id} thesis={{ id: session.thesisId, title: session.title, abstract: '', defenseDate: session.scheduledAt, committee: JSON.stringify(session.members.map(m => m.nameSnapshot)) }} mode="committee" expectedSessionId={session.id} onFinished={() => { setRoomId(''); setReload(v => v + 1) }} />}
+        {session.mode !== 'ACADEMY' && session.meetingUrl && <a href={session.meetingUrl} target="_blank" rel="noreferrer" className="block underline">الانضمام إلى الاجتماع الخارجي الحالي</a>}
+        {session.mode === 'ONSITE' && session.location && <p>مكان المناقشة: {session.location}</p>}
+        {session.mode === 'ACADEMY' && roomId === session.id && <DefenseRoom key={session.id} thesis={{ id: session.thesisId, title: session.title, abstract: '', defenseDate: session.scheduledAt, committee: JSON.stringify(session.members.map(m => m.nameSnapshot)) }} mode="committee" expectedSessionId={session.id} onFinished={() => { setRoomId(''); setReload(v => v + 1) }} />}
         {selected === session.id && <CommitteeQuestions key={session.id} sessionId={session.id} onChanged={() => { setQueue(null); setSelected(''); setReload(v => v + 1) }} />}
       </div>)}
       {queue.count > queue.pageSize && <div className="flex gap-2"><Button type="button" size="sm" disabled={queue.page <= 1} onClick={() => { setQueue(null); setSelected(''); setPage(queue.page - 1) }}>السابق</Button>
@@ -151,6 +156,7 @@ function CommitteeQuestions({ sessionId, onChanged }: { sessionId: string; onCha
   return <div className="space-y-2 border p-2">
     {error ? <p role="alert">{error}</p> : !data ? <p>جارٍ التحميل...</p> : <>
       <HumanLifecycle key={data.session.id + ':' + data.session.lifecycleRevision} session={data.session} refresh={onChanged} />
+      {data.session.canOperate && <DefenseSessionArchivePanel sessionId={data.session.id} onChanged={onChanged} />}
       {data.session.canOperate && <AttendanceEvidence key={'attendance:' + data.session.id + ':' + data.session.lifecycleRevision + ':' + data.session.committeeRevision} session={data.session} />}
       <p>نسخة {data.session.fileVersion} — {data.count} سؤال معتمد. لا تُعرض للطالب.</p>
       {data.questions.map(item => <div key={item.id} className="rounded bg-slate-50 p-2"><p className="font-bold">{item.question}</p><p>{item.focus}</p>{item.expectedDiscussion && <p className="whitespace-pre-wrap">نقاط المناقشة: {item.expectedDiscussion}</p>}</div>)}
@@ -357,6 +363,7 @@ function ScheduleControls({ session, refresh }: { session: Session; refresh: () 
       {history.attempts.map(item => <div key={item.id} className="rounded bg-slate-50 p-2">
         <p>المحاولة {item.attempt} — {scheduleStateLabels[item.state] || item.state} — {new Date(item.scheduledAt).toLocaleString('ar-EG')}</p>
         {item.decisions.map(d => <div key={d.id} className="border-t pt-1"><p>{d.actorName} · {new Date(d.createdAt).toLocaleString('ar-EG')}</p><p className="whitespace-pre-wrap">{d.reason}</p></div>)}
+        {item.id !== session.id && <DefenseSessionArchivePanel sessionId={item.id} />}
       </div>)}
       <div className="flex gap-2">
         <Button type="button" size="sm" disabled={history.page <= 1} onClick={() => { setHistory(null); setHistoryPage(history.page - 1) }}>السابق</Button>

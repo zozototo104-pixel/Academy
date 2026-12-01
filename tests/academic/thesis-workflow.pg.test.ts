@@ -84,8 +84,19 @@ mock.module('@/lib/mailer', () => ({ ...mailerExports, emailDefenseScheduled: as
 const enrollment_completionExports = { ...await import('@/lib/enrollment-completion') }
 mock.module('@/lib/enrollment-completion', () => ({ ...enrollment_completionExports, registerGraduationRequest: async () => ({}) }))
 const storageExports = { ...await import('@/lib/storage') }
-mock.module('@/lib/storage', () => ({ ...storageExports, storeFileBuffer: async (input: Parameters<typeof storageExports.storeFileBuffer>[0]) => ({ key: input.fileName.startsWith('draft-fixture-') ? 'thesis/' + prefix + '-' + input.fileName : 'thesis/' + prefix + '-new', provider: 'local', size: 10 }),
-  getStorageDownloadPathForKey: (key: string) => '/api/files/' + key, deleteStoredFile: async () => true,
+const defenseArchiveFiles = new Map<string, { buffer: Buffer; mimeType: string }>()
+mock.module('@/lib/storage', () => ({ ...storageExports, storeFileBuffer: async (input: Parameters<typeof storageExports.storeFileBuffer>[0]) => {
+  if (input.namespace.startsWith('defense-recordings/session/')) {
+    const key = input.namespace + '/' + crypto.randomUUID() + '-' + input.fileName
+    await input.beforeWrite?.(key)
+    const mimeType = input.mimeType || 'video/webm'
+    defenseArchiveFiles.set(key, { buffer: input.buffer, mimeType })
+    return { key, provider: 'local', url: '/api/files/' + key, size: input.buffer.length, mimeType }
+  }
+  return { key: input.fileName.startsWith('draft-fixture-') ? 'thesis/' + prefix + '-' + input.fileName : 'thesis/' + prefix + '-new', provider: 'local', size: 10 }
+},
+  readStoredFile: async (input: Parameters<typeof storageExports.readStoredFile>[0]) => input.key && defenseArchiveFiles.has(input.key) ? defenseArchiveFiles.get(input.key)! : storageExports.readStoredFile(input),
+  getStorageDownloadPathForKey: (key: string) => '/api/files/' + key, deleteStoredFile: async (key: string) => { defenseArchiveFiles.delete(key); return true },
   getFileBufferFromStorageOrBase64: async (input: Parameters<typeof storageExports.getFileBufferFromStorageOrBase64>[0]) => {
     const buffer = input.key ? fileBuffers.get(input.key) : undefined
     return buffer ? { buffer, mimeType: 'application/pdf' } : storageExports.getFileBufferFromStorageOrBase64(input)
@@ -1737,5 +1748,95 @@ pgTest('scheduling pays only the explicitly selected approved agency and rolls b
   } finally {
     await db.revenueShareTransaction.deleteMany({ where: { agentId: { in: ids } } })
     await db.agentApplication.deleteMany({ where: { id: { in: ids } } })
+  }
+})
+
+
+pgTest('attempt archive, provider switching and optional advisory never reset human evaluation', async () => {
+  const { GET: archiveRead, POST: archiveAction, PUT: archiveUpload } = await import('@/app/api/defense/archive/route')
+  const { createScheduledDefenseSession } = await import('@/lib/defense-sessions')
+  const { createDefenseGuestInvite } = await import('@/lib/defense-invites')
+  const { managedDefenseRoom } = await import('@/lib/managed-defense-room')
+  const { GET: legacyContext } = await import('@/app/api/defense/context/route')
+  const originalSummarize = summarize
+  const initial = await fixture('-archive-provider')
+  const id = initial.id
+  try {
+    const scheduled = await db.thesisSubmission.update({ where: { id }, data: {
+      status: 'SCHEDULED', extractionStatus: 'READY', supervisorReadyVersion: 1, defenseDate: new Date(), defenseMode: 'ACADEMY',
+    } })
+    const created = await db.$transaction(tx => createScheduledDefenseSession(tx, scheduled, admin.id))
+    const session = await db.defenseSession.update({ where: { id: created.id }, data: {
+      chairUserId: supervisor.id, quorum: 1, configuredAt: new Date(), committeeRevision: 1,
+      members: { create: { userId: supervisor.id, nameSnapshot: supervisor.name } },
+    } })
+    const startAt = new Date()
+    await db.defenseSession.update({ where: { id: session.id }, data: { state: 'IN_PROGRESS', startedAt: startAt, lifecycleRevision: 1 } })
+    await db.thesisSubmission.update({ where: { id }, data: { defenseStatus: 'IN_PROGRESS' } })
+    const guest = await createDefenseGuestInvite(db, { thesisId: id, sessionId: session.id, name: 'ضيف', expiresAt: new Date(Date.now() + 3600000) })
+    const peerId = prefix + '-archive-peer'
+    expect((await managedDefenseRoom(id, student, { sessionId: session.id, action: 'join', peerId })).status).toBe(200)
+    const act = (fields: object) => archiveAction(request({ sessionId: session.id, committeeRevision: 1, lifecycleRevision: 1, confirmed: true, ...fields }))
+    const read = (entryId?: string, sessionId = session.id) => archiveRead(new NextRequest('https://academy.test/api/defense/archive?' + new URLSearchParams({ sessionId, ...(entryId ? { entryId } : {}) })))
+    const upload = (body: Uint8Array, requestId = prefix + '-recording', mime = 'video/webm') => archiveUpload(new NextRequest('https://academy.test/api/defense/archive?' + new URLSearchParams({ sessionId: session.id,
+      requestId, committeeRevision: '1', lifecycleRevision: '1', confirmed: 'true' }), { method: 'PUT', headers: { 'Content-Type': mime }, body: new Uint8Array(body).buffer }))
+    actor = student
+    expect((await read()).status).toBe(404)
+    expect((await legacyContext(new NextRequest('https://academy.test/api/defense/context?thesisId=' + id))).status).toBe(409)
+    expect((await act({ action: 'MINUTES', requestId: prefix + '-minutes', reason: 'محضر إضافي خاص بالمحاولة' })).status).toBe(404)
+    actor = outsider
+    expect((await read()).status).toBe(404)
+    actor = supervisor
+    const minutes = { action: 'MINUTES', requestId: prefix + '-minutes', reason: 'محضر إضافي خاص بالمحاولة' }
+    const saved = await act(minutes)
+    expect(saved.status).toBe(200)
+    expect((await (await act(minutes)).json()).duplicate).toBe(true)
+    expect((await act({ ...minutes, reason: 'محضر مختلف لنفس الطلب' })).status).toBe(409)
+    const bytes = new Uint8Array([0x1a,0x45,0xdf,0xa3,1,2,3,4,5,6,7,8,9,10,11,12])
+    expect((await upload(new Uint8Array(16), prefix + '-invalid')).status).toBe(400)
+    const uploaded = await upload(bytes)
+    expect(uploaded.status).toBe(200)
+    const entryId = (await uploaded.json()).entryId
+    expect((await (await upload(bytes)).json()).duplicate).toBe(true)
+    const file = await db.defenseSessionArchive.findUniqueOrThrow({ where: { id: entryId } })
+    expect(await canAccessStorageKeyWithClient(db, file.storageKey!, student)).toBe(false)
+    expect((await read(entryId)).status).toBe(200)
+    actor = student
+    expect((await read(entryId)).status).toBe(404)
+    actor = supervisor
+    const switchAction = { action: 'SWITCH_PROVIDER', requestId: prefix + '-switch', mode: 'ZOOM',
+      meetingUrl: 'https://zoom.us/j/12345', reason: 'تعذر الاتصال المستمر بالقاعة' }
+    expect((await act({ ...switchAction, meetingUrl: 'http://invalid.test' })).status).toBe(400)
+    expect((await act(switchAction)).status).toBe(200)
+    expect((await (await act(switchAction)).json()).duplicate).toBe(true)
+    const updated = await db.defenseSession.findUniqueOrThrow({ where: { id: session.id } })
+    expect(updated).toMatchObject({ id: session.id, mode: 'ZOOM', state: 'IN_PROGRESS', startedAt: startAt, lifecycleRevision: 2, committeeRevision: 1 })
+    expect(await db.defenseSession.count({ where: { thesisId: id } })).toBe(1)
+    expect((await db.defenseGuestInvite.findUniqueOrThrow({ where: { id: guest.invite.id } })).revokedAt).not.toBeNull()
+    expect((await db.defenseConnectionSpan.findFirstOrThrow({ where: { sessionId: session.id, peerId } })).closeReason).toBe('PROVIDER_SWITCH')
+    expect((await managedDefenseRoom(id, student, { sessionId: session.id, action: 'join', peerId })).status).toBe(409)
+    const aiAction = { action: 'AI_QUESTION', lifecycleRevision: 2, requestId: prefix + '-ai', focus: 'METHODOLOGY' }
+    summarize = async () => { throw Error('provider failure') }
+    expect((await act(aiAction)).status).toBe(503)
+    expect(await db.defenseSessionArchive.count({ where: { sessionId: session.id, kind: 'AI_QUESTION' } })).toBe(0)
+    expect((await db.defenseSession.findUniqueOrThrow({ where: { id: session.id } })).state).toBe('IN_PROGRESS')
+    summarize = async () => 'كيف تبرر اختيار المنهجية المستخدمة في البحث؟'
+    expect((await act(aiAction)).status).toBe(200)
+    expect((await (await act(aiAction)).json()).duplicate).toBe(true)
+    expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).aiScore).toBeNull()
+    expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).resultScore).toBeNull()
+    expect((await act({ ...switchAction, lifecycleRevision: 2, requestId: prefix + '-return', mode: 'ACADEMY', meetingUrl: '' })).status).toBe(200)
+    expect((await managedDefenseRoom(id, student, { sessionId: session.id, action: 'join', peerId: peerId + '-new' })).status).toBe(200)
+    expect((await db.defenseSession.findUniqueOrThrow({ where: { id: session.id } })).startedAt).toEqual(startAt)
+    expect(await db.defenseSessionArchive.count({ where: { sessionId: session.id } })).toBe(5)
+    const list = await (await read()).json()
+    expect(JSON.stringify(list)).not.toContain(file.storageKey)
+    expect((await read(entryId)).status).toBe(200)
+    expect(await db.revenueShareTransaction.count({ where: { defenseThesisId: id } })).toBe(0)
+  } finally {
+    summarize = originalSummarize
+    actor = admin
+    await db.thesisSubmission.deleteMany({ where: { id } })
+    defenseArchiveFiles.clear()
   }
 })
