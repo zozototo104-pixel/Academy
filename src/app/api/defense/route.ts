@@ -220,7 +220,7 @@ export async function POST(req: NextRequest) {
           : await aiRecommendation(thesis.title, user.name, aiScore, scores.length, result.feedback, defenseAcademicContext)
         const minutes = await aiMinutes(thesis.id, thesis.title, user.name, thesis.defenseDate, defenseAcademicContext)
         await db.thesisSubmission.update({
-          where: { id: thesis.id },
+          where: { id: thesis.id, status: 'SCHEDULED' },
           data: {
             defenseStatus: needsHumanReview ? 'NEEDS_REVIEW' : 'COMPLETED',
             aiScore: needsHumanReview ? null : aiScore,
