@@ -120,7 +120,7 @@ export async function applyCertificateNoticeDelivery(
 export const CERTIFICATE_NOTICE_RECEIPT_PREFIX = 'CERTIFICATE_NOTICE_RECEIPT_V1:'
 // The provider ID is opaque; no phone, student data or certificate token is stored.
 export function certificateNoticeReceiptKey(messageId: string) {
-  return CERTIFICATE_NOTICE_RECEIPT_PREFIX + messageId
+  return CERTIFICATE_NOTICE_RECEIPT_PREFIX + createHash('sha256').update(messageId).digest('hex')
 }
 export async function recordCertificateNoticeReceipt(ledger: NoticeLedger, key: string, incoming: NoticeDeliveryStatus) {
   for (let i = 0; i < 8; i++) {
