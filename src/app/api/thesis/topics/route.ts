@@ -111,7 +111,7 @@ export async function POST(req: NextRequest) {
           !active || active.id !== enrollment.id || active.status !== 'ACTIVE') return { error: 'تغيّرت حالة التسجيل؛ أعد تحميل الصفحة' } as const
       const thesis = await tx.thesisSubmission.findFirst({ where: { userId: user.id, admissionId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
       if (postUploadChange) {
-        if (!canChangeUploadedThesisTitle(thesis) || thesis?.id !== body.thesisId || thesis.fileVersion !== body.fileVersion) {
+        if (!thesis || !canChangeUploadedThesisTitle(thesis) || thesis.id !== body.thesisId || thesis.fileVersion !== body.fileVersion) {
           return { error: 'تغيّرت نسخة البحث أو حالته؛ لا يمكن تقديم طلب التغيير لهذه النسخة' } as const
         }
       } else if (thesis && (!['PLAN_SUBMITTED', 'PLAN_APPROVED', 'PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status) || thesis.fileStorageKey)) {
