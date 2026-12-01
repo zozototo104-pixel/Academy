@@ -9,6 +9,7 @@ let certificate: any
 let thesisRows: any[] = []
 let titleRequests: any[] = []
 let thesisNotes: any[] = []
+const outboxRows: any[] = []
 const bankTopics = [{ id: 'topic-new', programId: 'program-new', title: 'عنوان معتمد من البنك', status: 'APPROVED', source: 'ADMIN' }, { id: 'topic-old', programId: 'program-old', title: 'عنوان لبرنامج آخر', status: 'APPROVED', source: 'ADMIN' }]
 let singleAdmission = false
 let gateOpen = true
@@ -65,6 +66,14 @@ const db: any = {
       thesisRows.push(row)
       return row
     },
+  },
+  notificationOutbox: {
+    createMany: async ({data}:any) => {
+      for(const row of data) if(!outboxRows.some(x=>x.idempotencyKey===row.idempotencyKey)) outboxRows.push({...row,id:'outbox-'+outboxRows.length})
+      return {count:data.length}
+    },
+    create: async ({data}:any) => { outboxRows.push(data); return data },
+    findUnique: async ({where}:any) => outboxRows.find(row=>row.idempotencyKey===where.idempotencyKey)||null,
   },
   thesisPlanRevision: { upsert: async () => ({}), create: async ({ data }: any) => data },
   thesisReviewNote: { create: async ({ data }: any) => { thesisNotes.push(data); return data } },
@@ -202,6 +211,7 @@ async function json(res: Response) {
 
 beforeEach(() => {
   calls.splice(0, calls.length)
+  outboxRows.length = 0
   appealUpdateCount = 1
   singleAdmission = false
   titleRequests = []

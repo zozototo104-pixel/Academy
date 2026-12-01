@@ -115,7 +115,7 @@ export async function POST(req: NextRequest) {
           if (!reviewer) throw new ResearchError('اختر مراجعاً بشرياً نشطاً', 409)
           await tx.thesisSubmission.update({ where: { id }, data: { researchReviewerId: reviewer.id, researchReviewerAdmissionId: row.admissionId, researchReviewerAssignedAt: now } })
           const event = await audit((row.researchReviewerId || 'none') + ' → ' + reviewer.id + ': ' + note)
-          if (!(await enqueueOutbox(tx, { key: 'thesis-reviewer:' + id + ':' + event.id, kind: 'THESIS', recipientUserId: reviewer.id, title: 'تعيينك مراجعاً بشرياً للبحث', body: 'تعيين للمراجعة البحثية فقط: «' + row.title + '».', link: '/supervisor' }))) throw new Error('REVIEWER_NOTICE_NOT_SAVED')
+          if (!(await enqueueOutbox(tx, { key: 'thesis-reviewer:' + id + ':' + event.id, kind: 'THESIS', recipientUserId: reviewer.id, title: 'تعيينك مراجعاً بشرياً للبحث', body: 'راجع لوحة الإشراف للتحقق من التعيين البحثي النافذ.', link: '/supervisor' }))) throw new Error('REVIEWER_NOTICE_NOT_SAVED')
         } else if (action === 'REVOKE_REVIEWER') {
           await tx.thesisSubmission.update({ where: { id }, data: { researchReviewerId: null, researchReviewerAdmissionId: null, researchReviewerAssignedAt: null } })
           await audit((row.researchReviewerId || 'none') + ': ' + note)
@@ -162,7 +162,7 @@ export async function POST(req: NextRequest) {
       } })
       // Notifications contain no confidential scores, question content or internal notes.
       const event = { key: 'thesis-supervision:' + id + ':' + entry.id, kind: 'THESIS', title: 'تحديث في مساحة البحث',
-        body: 'تحديث للنسخة ' + row.fileVersion + ' من بحث «' + row.title + '». راجع مساحة البحث.' }
+        body: 'تحديث في مساحة البحث. راجع التعيين والتسجيل النافذين داخل المنصة.' }
       if (visible && !student) {
         if (!(await enqueueOutbox(tx, { ...event, recipientUserId: row.userId, link: '/dashboard' }))) throw new Error('RESEARCH_NOTICE_NOT_SAVED')
       } else if (student || action === 'WRITTEN_RECOMMENDATION' || action === 'DEFENSE_PROPOSAL') {

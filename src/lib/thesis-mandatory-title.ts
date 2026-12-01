@@ -80,7 +80,7 @@ export async function decideMandatoryThesisTitle(tx: Prisma.TransactionClient, a
   }))) throw new Error('MANDATORY_TITLE_NOTICE_NOT_SAVED')
   const admission = await tx.admissionApplication.findUnique({ where: { id: scope.admissionId }, select: { supervisorId: true } })
   if (admission?.supervisorId && !(await enqueueOutbox(tx, { key: 'thesis-mandatory-title:' + request.id + ':supervisor', kind: 'THESIS',
-    recipientUserId: admission.supervisorId, title: 'تعيين عنوان بحث بقرار أكاديمي', body: input.title + ' — ' + input.policyReference, link: '/supervisor',
+    recipientUserId: admission.supervisorId, title: 'تعيين عنوان بحث بقرار أكاديمي', body: 'صدر قرار عنوان لأحد التسجيلات. راجع صلاحيات الإشراف والقرار داخل المنصة.', link: '/supervisor',
   }))) throw new Error('MANDATORY_TITLE_NOTICE_NOT_SAVED')
   return { ok: true, request } as const
 }

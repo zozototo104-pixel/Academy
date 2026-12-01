@@ -20,6 +20,8 @@ The preparation command creates exactly two synthetic accounts, one 12-page mixe
 
 The CI PostgreSQL job now creates a fresh loopback-only `academy_research_delivery_smoke` database, applies migrations, and runs `scripts/research-delivery-smoke.ts`. It starts a local SMTP sink on an ephemeral port and exercises the real nodemailer transport and outbox. Test addresses are reserved .test addresses, never real accounts. It verifies simultaneous dispatch, confirmed notification address, active administrator selection, disabled account denial, a definitive SMTP rejection that is retried, and a message received by the sink whose final acknowledgement is lost. The latter must remain UNKNOWN in the ledger and must never be sent again. CI evidence is required; this test does not establish external mailbox delivery or validate every historical direct sender.
 
+**Recorded evidence:** the loopback SMTP integration passed on aad1e0d in [CI job 142976584002](https://github.com/zozototo104-pixel/Academy/actions/runs/46740660197/job/142976584002). This verifies the transport fixture only. Remaining legacy direct completion paths and real external delivery require their own verification.
+
 ## Notification transition audit
 
 | Transition | Expected recipient / deduplication evidence |

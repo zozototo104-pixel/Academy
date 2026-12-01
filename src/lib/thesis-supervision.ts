@@ -60,6 +60,7 @@ export async function decideResearchPlan(tx: Prisma.TransactionClient, actor: Re
   if (!allowed.includes(current.status)) throw new ResearchError('حالة البحث لا تسمح بمراجعة الخطة', 400)
   if (!matchesPlanVersion(current.planVersion, version)) throw new ResearchError('تغيّرت مراجعة الخطة؛ حدّث الصفحة', 409)
   if (!approving && current.planVersion > 0 && !suppliedNote) throw new ResearchError('اكتب سبب طلب تعديل الخطة', 400)
+  if (!approving && current.status === 'PLAN_NEEDS_REVISION' && (current.reviewNote || '') === suppliedNote) return current
   const note = suppliedNote || (approving ? 'تم اعتماد خطة البحث' : 'خطة البحث تحتاج تعديلًا')
   await captureLegacyPlan(tx, current)
   const updated = await tx.thesisSubmission.update({ where: { id: current.id },
@@ -70,7 +71,7 @@ export async function decideResearchPlan(tx: Prisma.TransactionClient, actor: Re
   } })
   if (!(await enqueueOutbox(tx, { key: 'thesis-plan-decision:' + current.id + ':' + decision.id, kind: 'THESIS', recipientUserId: current.userId,
     title: approving ? 'تم اعتماد خطة بحث التخرج' : 'خطة البحث تحتاج تعديلًا',
-    body: 'مراجعة الخطة ' + current.planVersion + ' — «' + current.title + '». ' + note, link: '/dashboard' }))) throw new Error('THESIS_PLAN_NOTICE_NOT_SAVED')
+    body: 'راجع قرار الخطة وملاحظات المراجعة في تسجيلك الدراسي داخل لوحة الطالب.', link: '/dashboard' }))) throw new Error('THESIS_PLAN_NOTICE_NOT_SAVED')
   await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name || actor.role,
     action: approving ? 'APPROVE_THESIS_PLAN' : 'REQUEST_THESIS_PLAN_REVISION', entity: 'ThesisSubmission', entityId: current.id,
     details: 'Plan version ' + current.planVersion + ': ' + note } })

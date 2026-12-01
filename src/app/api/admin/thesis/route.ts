@@ -4,9 +4,8 @@ import { Prisma } from '@prisma/client'
 import { thesisHistoryLinks, thesisHistorySelect } from '@/lib/thesis-file-history'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
-import { notify, audit } from '@/lib/notify'
+import { audit } from '@/lib/notify'
 import { getSettings } from '@/lib/settings'
-import { emailThesisFinalRevision, emailThesisPlanDecision, emailThesisResultApproved } from '@/lib/mailer'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { getStorageDownloadPathForKey } from '@/lib/storage'
 import { matchesPlanVersion } from '@/lib/thesis-plan-history'
@@ -158,22 +157,6 @@ export async function PATCH(req: NextRequest) {
     })
     if (!thesis) return NextResponse.json({ error: 'البحث غير موجود' }, { status: 404 })
 
-    const saveReviewHistory = async (stage: string, noteAction: string, note: string, visibleToStudent = true) => {
-      const cleanNote = String(note || '').trim()
-      if (!cleanNote) return
-      await db.thesisReviewNote.create({
-        data: {
-          thesisId: id,
-          stage,
-          action: noteAction,
-          note: cleanNote,
-          authorId: admin.id,
-          authorName: admin.name || 'الإدارة',
-          visibleToStudent,
-        },
-      }).catch(() => {})
-    }
-
     const conflict = () => NextResponse.json({ error: 'تغيّرت حالة البحث؛ حدّث الصفحة وراجع النسخة الحالية' }, { status: 409 })
     if (action === 'APPROVE_PLAN' || action === 'REQUEST_PLAN_REVISION') {
       const approving = action === 'APPROVE_PLAN'
@@ -189,7 +172,6 @@ export async function PATCH(req: NextRequest) {
         return decideResearchPlan(tx, admin, current, action, planVersion, safeReviewNote)
       })
       if (!updated) return conflict()
-      if (thesis.user?.email) emailThesisPlanDecision(thesis.user.email, thesis.user.name || 'الطالب', thesis.title, approving).catch(() => {})
       return NextResponse.json({ ok: true, thesis: updated })
     }
 
@@ -206,27 +188,28 @@ export async function PATCH(req: NextRequest) {
       // A scheduled defense must not be silently cancelled by a revision request.
       // Only the pre-scheduling workflow exposes this action in the admin UI.
       if (!['SUBMITTED', 'FINAL_NEEDS_REVISION'].includes(thesis.status) || !Number.isInteger(fileVersion) || fileVersion !== thesis.fileVersion) return conflict()
-      const requestedVersion = thesis.status === 'FINAL_NEEDS_REVISION'
-        ? thesis.revisionRequestedVersion ?? thesis.fileVersion
-        : thesis.fileVersion
-      const updated = await db.thesisSubmission.update({
-        where: { id, status: thesis.status, fileVersion },
-        data: { status: 'FINAL_NEEDS_REVISION', supervisorReadyVersion: null, revisionRequestedVersion: requestedVersion, reviewNote: safeReviewNote || null, reviewedAt: new Date() },
+      const updated = await db.$transaction(async tx => {
+        const current = await lockedResearch(tx,id)
+        if (current.admissionId !== thesis.admissionId || current.userId !== thesis.userId ||
+            !['SUBMITTED','FINAL_NEEDS_REVISION'].includes(current.status) || current.fileVersion !== fileVersion) {
+          throw new ResearchError('تغيّرت نسخة البحث أو نطاقه',409)
+        }
+        const requestedVersion = current.status === 'FINAL_NEEDS_REVISION'
+          ? current.revisionRequestedVersion ?? current.fileVersion : current.fileVersion
+        if (current.status === 'FINAL_NEEDS_REVISION' && current.revisionRequestedVersion === requestedVersion &&
+            (current.reviewNote || '') === safeReviewNote) return current
+        const saved = await tx.thesisSubmission.update({ where:{id},
+          data:{status:'FINAL_NEEDS_REVISION',supervisorReadyVersion:null,revisionRequestedVersion:requestedVersion,
+            reviewNote:safeReviewNote || null,reviewedAt:new Date()} })
+        const decision = await tx.thesisReviewNote.create({data:{thesisId:id,stage:'FINAL',
+          action:'REQUEST_FINAL_REVISION',note:safeReviewNote || 'البحث النهائي يحتاج تعديلًا',
+          authorId:admin.id,authorName:admin.name || 'الإدارة',visibleToStudent:true}})
+        const notice = await enqueueOutbox(tx,{key:'thesis-admin-final-revision:'+id+':'+fileVersion+':'+decision.id,
+          kind:'THESIS',recipientUserId:current.userId,title:'البحث النهائي يحتاج تعديلًا',
+          body:'راجع ملاحظات تعديل البحث في تسجيلك الدراسي عبر لوحة الطالب.',link:'/dashboard'})
+        if(!notice) throw Error('THESIS_REVISION_NOTICE_NOT_SAVED')
+        return saved
       })
-      await notify(
-        thesis.userId,
-        'THESIS',
-        'البحث النهائي يحتاج تعديلًا',
-        safeReviewNote
-          ? `البحث النهائي «${thesis.title}» يحتاج تعديلًا قبل المناقشة. ملاحظة الإدارة/المشرف: ${safeReviewNote}`
-          : `البحث النهائي «${thesis.title}» يحتاج تعديلًا قبل المناقشة. راجع ملاحظات الإدارة/المشرف داخل المنصة.`,
-        'dashboard'
-      )
-      await saveReviewHistory('FINAL', 'REQUEST_FINAL_REVISION', safeReviewNote || 'البحث النهائي يحتاج تعديلًا')
-      if (thesis.user?.email) {
-        emailThesisFinalRevision(thesis.user.email, thesis.user.name || 'الطالب', thesis.title, safeReviewNote || null)
-          .catch((error) => { console.warn('Failed to send thesis final revision email.', error) })
-      }
       await audit(admin, 'REQUEST_THESIS_FINAL_REVISION', 'ThesisSubmission', id, thesis.title)
       return NextResponse.json({ ok: true, thesis: updated })
     }
@@ -320,17 +303,16 @@ export async function PATCH(req: NextRequest) {
           await tx.defenseSession.update({ where: { id: session.id }, data: { meetingUrl: parsed.value } })
         } else if (sessionId) throw new ResearchError('المحاولة غير متاحة', 409)
         if (externalDefense(current.defenseMode) && !parsed.value) throw new ResearchError('رابط الاجتماع مطلوب لهذه المناقشة', 400)
-        return tx.thesisSubmission.update({ where: { id, status: current.status, defenseMode: current.defenseMode }, data: { defenseMeetingUrl: parsed.value } })
+        if (current.defenseMeetingUrl === parsed.value) return current
+        const saved = await tx.thesisSubmission.update({ where: { id, status: current.status, defenseMode: current.defenseMode }, data: { defenseMeetingUrl: parsed.value } })
+        const event = await tx.auditLog.create({ data:{actorId:admin.id,actorName:admin.name || 'الإدارة',
+          action:'CHANGE_DEFENSE_MEETING_LINK',entity:'ThesisSubmission',entityId:id,details:'تحديث بيانات رابط المناقشة'} })
+        const notice = await enqueueOutbox(tx,{key:'defense-link:'+id+':'+event.id,kind:'DEFENSE',
+          recipientUserId:current.userId,title:'تحديث بيانات اجتماع المناقشة',
+          body:'راجع تسجيلك الدراسي في لوحة الطالب للتحقق من رابط الاجتماع النافذ. لا تستخدم الروابط القديمة.',link:'/dashboard'})
+        if(!notice) throw Error('DEFENSE_LINK_NOTICE_NOT_SAVED')
+        return saved
       })
-      if (parsed.value) {
-        await notify(
-          thesis.userId,
-          'DEFENSE',
-          'رابط اجتماع مناقشتك جاهز',
-          'حُدّث رابط اجتماع المناقشة. راجع تسجيلك الدراسي في لوحة الطالب عند الموعد للحصول على الرابط النافذ؛ لا تستخدم الروابط القديمة.',
-          'dashboard'
-        ).catch(() => {})
-      }
       await audit(admin, 'SET_DEFENSE_MEETING_URL', 'ThesisSubmission', id, parsed.value ? 'تم ضبط رابط اجتماع خارجي' : 'أزيل رابط الاجتماع الخارجي')
       return NextResponse.json({ ok: true, thesis: updated })
     }
@@ -423,15 +405,13 @@ export async function PATCH(req: NextRequest) {
         })
         await tx.thesisReviewNote.create({ data: { thesisId: id, stage: 'RESULT', action: 'RESULT_NOTE', authorId: admin.id,
           authorName: admin.name, note: `البحث المكتوب: ${writtenScore}/100، المناقشة: ${resultScore}/100. ${safeReviewNote}` } })
-        const managedNotice = session?.evaluationPolicy === MEMBER_RUBRIC_VERSION
-        if (managedNotice && session) {
-          const notice = await enqueueOutbox(tx, { key: 'defense-final-result:' + session.id + ':' + current.userId,
-            kind: 'DEFENSE', recipientUserId: current.userId, title: 'اعتماد نتيجة المناقشة',
-            body: 'اعتُمدت نتيجة مناقشة بحثك. راجع تسجيلك الدراسي المحدد في لوحة الطالب للاطلاع على القرار والدرجات. اجتياز المناقشة لا يعني إصدار شهادة التخرج.',
-            link: '/dashboard' })
-          if (!notice) throw Error('DEFENSE_RESULT_NOTICE_NOT_SAVED')
-        }
-        return { thesis: result, managedNotice }
+        const notice = await enqueueOutbox(tx, {
+          key: 'defense-final-result:' + (session?.id || 'legacy:'+id+':'+fileVersion) + ':' + current.userId,
+          kind: 'DEFENSE', recipientUserId: current.userId, title: 'اعتماد نتيجة المناقشة',
+          body: 'اعتُمدت نتيجة مناقشة بحثك. راجع تسجيلك الدراسي المحدد في لوحة الطالب للاطلاع على القرار والدرجات. اجتياز المناقشة لا يعني إصدار شهادة التخرج.',
+          link: '/dashboard' })
+        if (!notice) throw Error('DEFENSE_RESULT_NOTICE_NOT_SAVED')
+        return { thesis: result }
       })
       if (thesis.admissionId) {
         if (passed) {
@@ -452,20 +432,6 @@ export async function PATCH(req: NextRequest) {
             })
           }
         }
-      }
-      if (!updated.managedNotice) {
-        await notify(
-        thesis.userId,
-        'DEFENSE',
-        passed ? 'مبروك — اجتزت مناقشة بحثك!' : 'نتيجة المناقشة',
-        passed
-          ? `تم اعتماد نتيجة مناقشة بحث «${thesis.title}» بدرجة ${resultScore}. درجة البحث المكتوب ${writtenScore}. تُراجع أهلية التخرج وفق نتائج البرنامج والرسوم.`
-          : `نتيجة مناقشة «${thesis.title}»: لم تُعتمد النتيجة (الدرجة ${resultScore}). يرجى مراجعة مشرفك الأكاديمي لتعديلات البحث.`,
-        'dashboard'
-      )
-      if (thesis.user?.email) {
-        emailThesisResultApproved(thesis.user.email, thesis.user.name || 'الطالب', thesis.title, Number(resultScore), Boolean(passed)).catch(() => {})
-      }
       }
       await audit(admin, 'APPROVE_RESULT', 'ThesisSubmission', id, `${thesis.title} — ${resultScore} ${passed ? 'ناجح' : 'غير مجتاز'}`)
       return NextResponse.json({ ok: true, thesis: updated.thesis })

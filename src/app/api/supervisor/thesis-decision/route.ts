@@ -33,9 +33,9 @@ export async function POST(req: NextRequest) {
       const body = `${decision} ${fileVersion} من بحث «${thesis.title}». ${message}`
       await tx.thesisReviewNote.create({ data: { thesisId: id, stage: 'FINAL', action, note: body,
         authorId: actor.id, authorName: actor.name } })
-      const event = { kind: 'THESIS', title: decision, body, key: `thesis-review:${id}:${fileVersion}:${action}` }
-      await enqueueOutbox(tx, { ...event, recipientUserId: thesis.userId, link: '/dashboard' })
-      await enqueueOutbox(tx, { ...event, key: event.key + ':admins', recipientRole: 'ADMINS', link: '/admin' })
+      const event = { kind: 'THESIS', title: decision, body:'صدر قرار مراجعة نسخة بحث. راجع التسجيل والصلاحيات النافذة داخل المنصة.', key: `thesis-review:${id}:${fileVersion}:${action}` }
+      if(!(await enqueueOutbox(tx, { ...event, recipientUserId: thesis.userId, link: '/dashboard' }))) throw Error('THESIS_REVIEW_NOTICE_NOT_SAVED')
+      if(!(await enqueueOutbox(tx, { ...event, key: event.key + ':admins', recipientRole: 'ADMINS', link: '/admin' }))) throw Error('THESIS_REVIEW_NOTICE_NOT_SAVED')
       return true
     })
     return saved ? NextResponse.json({ ok: true }) : NextResponse.json({ error: 'النسخة أو التعيين أو حالة البحث تغيّرت' }, { status: 409 })

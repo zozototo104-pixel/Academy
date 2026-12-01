@@ -475,6 +475,12 @@ pgTest('admin revision notes are version scoped and updating a note does not dem
   const decision = { id: thesis.id, action: 'REQUEST_FINAL_REVISION', fileVersion: 1, reviewNote: 'عدّل المنهجية' }
   expect((await decide(request({ ...decision, fileVersion: 0 }))).status).toBe(409)
   expect((await decide(request(decision))).status).toBe(200)
+  expect((await decide(request(decision))).status).toBe(200)
+  const notices = await db.notificationOutbox.findMany({where:{idempotencyKey:{startsWith:'thesis-admin-final-revision:'+thesis.id+':'}}})
+  expect(notices).toHaveLength(1)
+  expect(notices[0].recipientUserId).toBe(thesis.userId)
+  expect(notices[0].body).not.toContain(decision.reviewNote)
+  expect(await db.thesisReviewNote.count({where:{thesisId:thesis.id,action:'REQUEST_FINAL_REVISION'}})).toBe(1)
   await db.thesisSubmission.update({ where: { id: thesis.id }, data: { fileVersion: 2 } })
   expect((await decide(request(decision))).status).toBe(409)
   expect((await decide(request({ ...decision, fileVersion: 2, reviewNote: 'ملاحظة توضيحية' }))).status).toBe(200)
@@ -1349,6 +1355,8 @@ pgTest('plan revisions preserve submitted text and record only decisions for the
     expect((await decidePlan('APPROVE_PLAN')).status).toBe(409)
     expect((await decidePlan('REQUEST_PLAN_REVISION', 1, '')).status).toBe(400)
     expect((await decidePlan('REQUEST_PLAN_REVISION', 1, 'حدد العينة ومعايير التحليل')).status).toBe(200)
+    expect((await decidePlan('REQUEST_PLAN_REVISION', 1, 'حدد العينة ومعايير التحليل')).status).toBe(200)
+    expect(await db.notificationOutbox.count({where:{idempotencyKey:{startsWith:'thesis-plan-decision:'+thesisId+':'}}})).toBe(1)
     actor = learner
     expect((await submit(secondText, 0)).status).toBe(409)
     const next = await submit(secondText, 1)

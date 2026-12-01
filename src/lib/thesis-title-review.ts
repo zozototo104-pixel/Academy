@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { audit, notify } from '@/lib/notify'
-import { emailThesisTopicDecision } from '@/lib/mailer'
+import { audit } from '@/lib/notify'
 import { hasDelegatedTitleAuthority, isMandatoryThesisTitle } from '@/lib/thesis-title-authority'
 import type { SupervisorActor } from '@/lib/supervisor-scope'
 import { matchesUploadedTitleChange } from '@/lib/thesis-title-change-policy'
@@ -120,21 +119,16 @@ export async function reviewThesisTitleRequest(admin: SupervisorActor, body: any
         action: 'REVIEW_POST_UPLOAD_TITLE_CHANGE', entity: 'ThesisTopicRequest', entityId: reqItem.id,
         details: status + ': ' + latest.changeFromTitle + ' → ' + reqItem.proposedTitle + '. ' + adminNote,
       } })
-      if (!(await enqueueOutbox(tx, { key: 'thesis-title-change:' + reqItem.id + ':decision:' + status, kind: 'THESIS',
-        recipientUserId: reqItem.userId, title: 'قرار طلب تغيير عنوان البحث المرفوع',
-        body: status === 'APPROVED' ? 'أُرشفت نسخة البحث السابقة. أعد تقديم الخطة بالعنوان المعتمد: ' + reqItem.proposedTitle + '. ' + adminNote : 'لم يتغير البحث الحالي. ' + adminNote, link: '/dashboard',
-      }))) throw new Error('THESIS_TITLE_CHANGE_NOTICE_NOT_SAVED')
     }
+    if (!(await enqueueOutbox(tx, { key: (postUploadChange?'thesis-title-change:':'thesis-title-request:') + reqItem.id + ':decision:' + status, kind: 'THESIS',
+      recipientUserId: reqItem.userId, title: postUploadChange?'قرار طلب تغيير عنوان البحث المرفوع':'قرار عنوان بحث التخرج',
+      body:'راجع قرار العنوان وملاحظاته في تسجيلك الدراسي داخل لوحة الطالب.',link:'/dashboard',
+    }))) throw Error('THESIS_TITLE_DECISION_NOTICE_NOT_SAVED')
     return { request: reqItem, oldTitle: latest.proposedTitle, postUploadChange } as const
   })
   if ('error' in outcome) return NextResponse.json({ error: outcome.error }, { status: 409 })
   const reqItem = outcome.request
   await audit({ id: admin.id, name: admin.name }, 'REVIEW_THESIS_TOPIC', 'ThesisTopicRequest', reqItem.id,
     `${status}: ${outcome.oldTitle} → ${reqItem.proposedTitle}. ${adminNote}`)
-  if (!outcome.postUploadChange) await notify(reqItem.userId, 'THESIS', 'قرار عنوان بحث التخرج', `${reqItem.proposedTitle} — ${status === 'APPROVED' ? 'معتمد' : status === 'REJECTED' ? 'مرفوض' : 'يحتاج تعديلًا'}${adminNote ? ': ' + adminNote : ''}`, '/dashboard')
-  if (reqItem.user?.email) {
-    await emailThesisTopicDecision(reqItem.user.email, reqItem.user.name || 'الطالب',
-      reqItem.proposedTitle, reqItem.status, reqItem.adminNote || undefined).catch(error => console.warn('Thesis topic decision email failed', error))
-  }
   return NextResponse.json({ ok: true, request: reqItem })
 }

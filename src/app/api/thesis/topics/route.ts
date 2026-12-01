@@ -7,7 +7,7 @@ import { getServiceFlow } from '@/lib/service-flows'
 import { isMandatoryThesisTitle, isReleasedMandatoryTitle } from '@/lib/thesis-title-authority'
 import { canChangeUploadedThesisTitle, thesisTitleOfferScope } from '@/lib/thesis-title-change-policy'
 import { enqueueOutbox } from '@/lib/outbox'
-import { audit, notify, notifyAdmins } from '@/lib/notify'
+import { audit } from '@/lib/notify'
 
 export const runtime = 'nodejs'
 
@@ -108,7 +108,7 @@ export async function POST(req: NextRequest) {
     const outcome = await db.$transaction(async tx => {
       const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "AdmissionApplication" WHERE "id" = ${admissionId} AND "userId" = ${user.id} FOR UPDATE`
       if (locked.length !== 1) return { error: 'تعذر التحقق من التسجيل' } as const
-      const current = await tx.admissionApplication.findUnique({ where: { id: admissionId }, select: { userId: true, programId: true, status: true } })
+      const current = await tx.admissionApplication.findUnique({ where: { id: admissionId }, select: { userId: true, programId: true, status: true, supervisorId: true } })
       const active = await tx.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { id: true, status: true } })
       if (!current || current.userId !== user.id || current.programId !== programId || !['SUPERVISOR_ASSIGNED', 'THESIS'].includes(current.status) ||
           !active || active.id !== enrollment.id || active.status !== 'ACTIVE') return { error: 'تغيّرت حالة التسجيل؛ أعد تحميل الصفحة' } as const
@@ -146,11 +146,11 @@ export async function POST(req: NextRequest) {
       const request = await tx.thesisTopicRequest.create({ data: { userId: user.id, programId, admissionId, topicId, proposedTitle, rationale, status: 'PENDING',
         ...(postUploadChange && thesis ? { changeFromThesisId: thesis.id, changeFromFileVersion: thesis.fileVersion, changeFromTitle: thesis.title } : {}),
       } })
-      if (postUploadChange) {
-        const notice = { kind: 'THESIS', title: 'طلب تغيير عنوان بعد رفع البحث', body: 'طلب تغيير العنوان من «' + thesis!.title + '» إلى «' + proposedTitle + '» للنسخة ' + thesis!.fileVersion + '.' }
-        if (!(await enqueueOutbox(tx, { ...notice, key: 'thesis-title-change:' + request.id + ':admins', recipientRole: 'ADMINS', link: '/admin' }))) throw new Error('THESIS_TITLE_CHANGE_NOTICE_NOT_SAVED')
-        if (admission.supervisorId && !(await enqueueOutbox(tx, { ...notice, key: 'thesis-title-change:' + request.id + ':supervisor', recipientUserId: admission.supervisorId, link: '/supervisor' }))) throw new Error('THESIS_TITLE_CHANGE_NOTICE_NOT_SAVED')
-      }
+      const notice = { kind:'THESIS',title:postUploadChange?'طلب تغيير عنوان بعد رفع البحث':'طلب اعتماد عنوان بحث',
+        body:'يوجد طلب عنوان بحث جديد. راجع لوحة المراجعة للتحقق من التسجيل والتعيين النافذين.' }
+      const noticeKey=(postUploadChange?'thesis-title-change:':'thesis-title-request:')+request.id
+      if(!(await enqueueOutbox(tx,{...notice,key:noticeKey+':admins',recipientRole:'ADMINS',link:'/admin'}))) throw Error('THESIS_TITLE_NOTICE_NOT_SAVED')
+      if(current.supervisorId && !(await enqueueOutbox(tx,{...notice,key:noticeKey+':supervisor',recipientUserId:current.supervisorId,link:'/supervisor'}))) throw Error('THESIS_TITLE_NOTICE_NOT_SAVED')
       if (suggestion) {
         const accepted = await tx.thesisTitleSuggestion.updateMany({ where: { id: suggestion.id, status: 'OFFERED' }, data: { status: 'ACCEPTED', acceptedRequestId: request.id } })
         if (accepted.count !== 1) throw new Error('TITLE_SUGGESTION_CONFLICT')
@@ -160,10 +160,6 @@ export async function POST(req: NextRequest) {
     if ('error' in outcome) return NextResponse.json({ error: outcome.error }, { status: 409 })
     const { request } = outcome
     await audit({ id: user.id, name: user.name }, 'SUBMIT_THESIS_TOPIC', 'ThesisTopicRequest', request.id, request.proposedTitle)
-    if (!postUploadChange) {
-      await notifyAdmins('THESIS', 'طلب اعتماد عنوان بحث', `قدم الطالب ${user.name} عنوان بحث للمراجعة: ${request.proposedTitle}`, '/admin')
-      await notify(admission.supervisorId, 'THESIS', 'مقترح عنوان بحث لطالبك', request.proposedTitle, '/supervisor')
-    }
     return NextResponse.json({ ok: true, request })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'تسجيل الدخول مطلوب' }, { status: 401 })

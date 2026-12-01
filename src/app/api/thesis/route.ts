@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { thesisHistoryLinks, thesisHistorySelect } from '@/lib/thesis-file-history'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
-import { notify, audit } from '@/lib/notify'
+import { audit } from '@/lib/notify'
 import { enqueueOutbox } from '@/lib/outbox'
 import { readThesisDeadline, thesisDeadlineError } from '@/lib/thesis-deadline'
 import { thesisGate } from '@/lib/progression'
@@ -352,23 +352,19 @@ export async function POST(req: NextRequest) {
       }
       if (requestedStage === 'FINAL') {
         const key = 'thesis-final-submitted:' + thesis.id + ':' + thesis.fileVersion
-        const event = { kind: 'THESIS', title: 'تسليم بحث تخرج نهائي للمراجعة', body: 'سُلّمت النسخة ' + thesis.fileVersion + ' من بحث «' + thesis.title + '».' }
-        if (current.supervisorId) await enqueueOutbox(tx, { ...event, key: key + ':supervisor', recipientUserId: current.supervisorId, link: '/supervisor' })
-        await enqueueOutbox(tx, { ...event, key: key + ':admins', recipientRole: 'ADMINS', link: '/admin' })
+        const event = { kind: 'THESIS', title: 'تسليم بحث تخرج نهائي للمراجعة', body: 'سُلّمت نسخة بحث للمراجعة. راجع التعيينات والملفات النافذة داخل المنصة.' }
+        if (current.supervisorId && !(await enqueueOutbox(tx, { ...event, key: key + ':supervisor', recipientUserId: current.supervisorId, link: '/supervisor' }))) throw Error('THESIS_SUBMISSION_NOTICE_NOT_SAVED')
+        if (!(await enqueueOutbox(tx, { ...event, key: key + ':admins', recipientRole: 'ADMINS', link: '/admin' }))) throw Error('THESIS_SUBMISSION_NOTICE_NOT_SAVED')
       }
+      const studentNotice = await enqueueOutbox(tx,{
+        key:(requestedStage==='PLAN'?'thesis-plan-submitted:'+thesis.id+':'+thesis.planVersion:'thesis-final-submitted:'+thesis.id+':'+thesis.fileVersion)+':student',
+        kind:'THESIS',recipientUserId:user.id,title:requestedStage==='PLAN'?'تم استلام خطة بحث التخرج':'تم استلام بحث التخرج النهائي',
+        body:'تم استلام تسليمك للمراجعة الأكاديمية. تابع حالة تسجيلك ونسختك عبر لوحة الطالب.',link:'/dashboard'})
+      if(!studentNotice) throw Error('THESIS_SUBMISSION_NOTICE_NOT_SAVED')
       return { thesis } as const
     })
     if ('error' in submission) return NextResponse.json({ error: submission.error }, { status: submission.status })
     const { thesis } = submission
-    await notify(
-      user.id,
-      'THESIS',
-      requestedStage === 'PLAN' ? 'تم استلام خطة بحث التخرج' : 'تم استلام بحث التخرج النهائي',
-      requestedStage === 'PLAN'
-        ? `خطة بحث «${thesis.title}» قيد المراجعة الأكاديمية. بعد اعتماد الخطة يمكنك رفع البحث وتسليمه للمراجعة.`
-        : `بحث «${thesis.title}» قيد المراجعة الأكاديمية. ستُبلّغ بموعد المناقشة أمام اللجنة المختصة`,
-      'dashboard'
-    )
     await audit({ id: user.id, name: user.name }, 'SUBMIT_THESIS', 'ThesisSubmission', thesis.id, thesis.title)
     return NextResponse.json({ ok: true, thesis })
   } catch (e) {
