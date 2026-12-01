@@ -20,8 +20,8 @@ export const scientificGroupOutputSchema = z.object({
   strengths: z.array(rawFinding).max(8),
   weaknesses: z.array(rawFinding).max(8),
   readiness: rawFinding.extend({ level: recommendationLevel }),
-  questions: z.array(rawQuestion).max(5),
 })
+export const preparationQuestionOutputSchema = z.object({ questions: z.array(rawQuestion).max(5) })
 const verifiedEvidence = rawEvidence.extend({
   pageStart: z.number().int().positive().nullable(),
   pageEnd: z.number().int().positive().nullable(),
@@ -43,7 +43,6 @@ export const verifiedScientificGroupSchema = z.object({
   strengths: z.array(verifiedFinding),
   weaknesses: z.array(verifiedFinding),
   readiness: verifiedFinding.extend({ level: recommendationLevel }),
-  discardedQuestions: z.number().int().nonnegative(),
 })
 export type ScientificGroup = z.infer<typeof verifiedScientificGroupSchema>
 export type ScientificEvidence = z.infer<typeof verifiedEvidence>
@@ -81,17 +80,22 @@ export function scientificSourceInput(sources: readonly Source[]) {
   if (input.length > 24000) throw new Error('THESIS_SCIENTIFIC_SOURCE_LIMIT')
   return input
 }
-export function parseScientificOutput(text: string) {
+function parseJson(text: string): unknown {
   const match = text.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
-  return scientificGroupOutputSchema.parse(JSON.parse(match ? match[1] : text))
+  return JSON.parse(match ? match[1] : text)
+}
+export function parseScientificOutput(text: string) {
+  return scientificGroupOutputSchema.parse(parseJson(text))
+}
+export function parsePreparationQuestions(text: string) {
+  return preparationQuestionOutputSchema.parse(parseJson(text))
 }
 // Only attest that the excerpt occurs in extracted text. No model-provided
 // page numbers are trusted. An excerpt is not proof of the interpretation.
-export function verifyScientificGroup(raw: unknown, sources: readonly Source[]) {
-  const result = scientificGroupOutputSchema.parse(raw)
+function evidenceVerifier(sources: readonly Source[]) {
   if (!sources.length || new Set(sources.map(s => s.index)).size !== sources.length) throw new Error('THESIS_SCIENTIFIC_SOURCE_MISSING')
   const map = new Map(sources.map(source => [source.index, source]))
-  function check(refs: z.infer<typeof rawEvidence>[]) {
+  return function check(refs: z.infer<typeof rawEvidence>[]) {
     const evidence: ScientificEvidence[] = []
     const seen = new Set<string>()
     let unmatchedEvidenceCount = 0
@@ -111,21 +115,16 @@ export function verifyScientificGroup(raw: unknown, sources: readonly Source[]) 
     }
     return { evidence, unmatchedEvidenceCount }
   }
+}
+export function verifyScientificGroup(raw: unknown, sources: readonly Source[]) {
+  const result = scientificGroupOutputSchema.parse(raw)
+  const check = evidenceVerifier(sources)
   function finding(item: z.infer<typeof rawFinding>) {
     const assessment = stripPostgresForbiddenChars(item.assessment).trim()
     if (!assessment) throw new Error('THESIS_SCIENTIFIC_ASSESSMENT_EMPTY')
     return { assessment, ...check(item.evidence) }
   }
   const readiness = finding(result.readiness)
-  const questions = result.questions.flatMap(item => {
-    const refs = check(item.evidence)
-    const question = stripPostgresForbiddenChars(item.question).trim()
-    const focus = stripPostgresForbiddenChars(item.focus).trim()
-    const expectedDiscussion = stripPostgresForbiddenChars(item.expectedDiscussion).trim()
-    return refs.evidence.length && !refs.unmatchedEvidenceCount && question.length >= 10 && focus && expectedDiscussion
-      ? [{ question, focus, expectedDiscussion, evidence: refs.evidence }] : []
-  })
-  // Questions and expected discussion never enter the public report/checkpoint.
   const group = verifiedScientificGroupSchema.parse({
     from: sources[0].index, to: sources[sources.length - 1].index,
     executiveSummary: finding(result.executiveSummary),
@@ -138,9 +137,21 @@ export function verifyScientificGroup(raw: unknown, sources: readonly Source[]) 
     weaknesses: result.weaknesses.map(finding),
     readiness: { ...readiness,
       level: readiness.evidence.length && !readiness.unmatchedEvidenceCount ? result.readiness.level : 'INSUFFICIENT_EVIDENCE' },
-    discardedQuestions: result.questions.length - questions.length,
   })
-  return { group, questions }
+  return group
+}
+export function verifyPreparationQuestions(raw: unknown, sources: readonly Source[]) {
+  const result = preparationQuestionOutputSchema.parse(raw)
+  const check = evidenceVerifier(sources)
+  const questions = result.questions.flatMap(item => {
+    const refs = check(item.evidence)
+    const question = stripPostgresForbiddenChars(item.question).trim()
+    const focus = stripPostgresForbiddenChars(item.focus).trim()
+    const expectedDiscussion = stripPostgresForbiddenChars(item.expectedDiscussion).trim()
+    return refs.evidence.length && !refs.unmatchedEvidenceCount && question.length >= 10 && focus && expectedDiscussion
+      ? [{ question, focus, expectedDiscussion, evidence: refs.evidence }] : []
+  })
+  return { questions, discarded: result.questions.length - questions.length }
 }
 export function assembleScientificReport(input: {
   fileVersion: number; title: string; sourceCoverage: ThesisScientificReport['sourceCoverage']; groups: ScientificGroup[]

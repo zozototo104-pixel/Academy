@@ -19,6 +19,6 @@ CREATE TABLE "ThesisPreparationQuestion" (
  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" TIMESTAMP(3) NOT NULL,
  CONSTRAINT "ThesisPreparationQuestion_pkey" PRIMARY KEY ("id")
 );
-CREATE UNIQUE INDEX "ThesisPreparationQuestion_thesisId_fileVersion_generation_sour_key" ON "ThesisPreparationQuestion"("thesisId","fileVersion","generation","sourceKey");
-CREATE INDEX "ThesisPreparationQuestion_thesisId_fileVersion_createdAt_idx" ON "ThesisPreparationQuestion"("thesisId","fileVersion","createdAt");
+CREATE UNIQUE INDEX "ThesisPreparationQuestion_generation_source_key" ON "ThesisPreparationQuestion"("thesisId","fileVersion","generation","sourceKey");
+CREATE INDEX "ThesisPreparationQuestion_version_created_idx" ON "ThesisPreparationQuestion"("thesisId","fileVersion","createdAt");
 ALTER TABLE "ThesisPreparationQuestion" ADD CONSTRAINT "ThesisPreparationQuestion_thesisId_fkey" FOREIGN KEY ("thesisId") REFERENCES "ThesisSubmission"("id") ON DELETE CASCADE ON UPDATE CASCADE;

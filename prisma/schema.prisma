@@ -1714,8 +1714,8 @@ model ThesisPreparationQuestion {
   reviewNote String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
-  @@unique([thesisId, fileVersion, generation, sourceKey])
-  @@index([thesisId, fileVersion, createdAt])
+  @@unique([thesisId, fileVersion, generation, sourceKey], map: "ThesisPreparationQuestion_generation_source_key")
+  @@index([thesisId, fileVersion, createdAt], map: "ThesisPreparationQuestion_version_created_idx")
 }
 
 model ThesisChunk {
