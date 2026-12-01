@@ -16,7 +16,7 @@ import { DefenseOutcomePanel } from '@/components/aact/DefenseOutcomePanel'
 type Member = { userId: string; nameSnapshot: string }
 type Candidate = { id: string; name: string; email: string }
 type Session = { id: string; thesisId: string; title: string; attempt: number; fileVersion: number; scheduledAt: string; state: string; mode?: string; meetingUrl?: string | null; location?: string | null;
-  committeeRevision: number; lifecycleRevision: number; startedAt?: string | null; endedAt?: string | null; chairUserId: string | null; quorum: number | null; members: Member[]; current: boolean; canConfigure: boolean; canOperate: boolean; canManageSchedule: boolean; closedAt?: string | null }
+  committeeRevision: number; lifecycleRevision: number; startedAt?: string | null; endedAt?: string | null; chairUserId: string | null; quorum: number | null; members: Member[]; current: boolean; canConfigure: boolean; canOperate: boolean; canManageSchedule: boolean; canRemindCommittee?: boolean; closedAt?: string | null }
 type LegacyAdoption = { eligible: boolean; reasons: string[]; revision: string; scheduledAt: string | null; fileVersion: number; mode: string }
 type AdminData = { session: Session | null; candidates: Candidate[]; legacyAdoption?: LegacyAdoption | null }
 type Queue = { sessions: Session[]; count: number; page: number; pageSize: number }
@@ -157,6 +157,17 @@ function CommitteeEditor({ session, initialCandidates, refresh }: { session: Ses
       refresh()
     } catch (err) { setError(errorText(err)) } finally { setBusy(false) }
   }
+  async function remind() {
+    if (busy || !session.canRemindCommittee) return
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const result = await api<{ added: number; duplicate: boolean }>('/api/defense/sessions', { method: 'POST', body: JSON.stringify({
+        action: 'REMIND_COMMITTEE', sessionId: session.id, committeeRevision: session.committeeRevision,
+        lifecycleRevision: session.lifecycleRevision, confirmed: true,
+      }) })
+      setNotice(result.duplicate ? 'التذكير لهذه المراجعة محفوظ مسبقاً؛ لم يُكرر.' : 'أُدرج تذكير اللجنة في قائمة الإرسال المحمية: ' + result.added + ' مستلم.')
+    } catch (err) { setError(errorText(err)) } finally { setBusy(false) }
+  }
   const selected = candidates.find(item => item.id === candidate)
   return <div className="space-y-2 text-xs">
     <p className="font-bold">المحاولة {session.attempt} · نسخة الملف {session.fileVersion} · {new Date(session.scheduledAt).toLocaleString('ar-EG')}</p>
@@ -187,6 +198,10 @@ function CommitteeEditor({ session, initialCandidates, refresh }: { session: Ses
         onClick={() => void save()}>اعتماد حسابات اللجنة والنصاب</Button>
     </>}
     {!session.canConfigure && <p>لا يمكن تعديل التعيين بعد بدء المناقشة أو تغير النسخة.</p>}
+    {session.canRemindCommittee && <div className="space-y-1 rounded border p-2">
+      <p>تذكير اختياري خلال 24 ساعة قبل الموعد. لا يتكرر للمراجعة نفسها ولا يتضمن رابطاً سرياً أو بيانات البحث.</p>
+      <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void remind()}>إدراج تذكير لأعضاء اللجنة الحاليين</Button>
+    </div>}
     {error && <p role="alert" className="text-red-700">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     <HumanLifecycle key={session.id + ':' + session.lifecycleRevision + ':' + session.committeeRevision} session={session} refresh={refresh} />

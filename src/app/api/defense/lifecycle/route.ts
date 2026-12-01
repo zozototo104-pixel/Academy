@@ -5,6 +5,7 @@ import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { currentDefenseSession, defenseStartWindow } from '@/lib/defense-sessions'
 import { closeDefenseConnections } from '@/lib/defense-connection-evidence'
 import { MEMBER_RUBRIC_VERSION } from '@/lib/defense-member-rubric'
+import { enqueueOutbox } from '@/lib/outbox'
 import { cleanResearchText as clean, lockedResearch, ResearchError } from '@/lib/thesis-supervision'
 
 export const dynamic = 'force-dynamic'
@@ -48,6 +49,7 @@ export async function POST(req: NextRequest) {
       if (!memberIds.includes(session.chairUserId) || memberIds.length < session.quorum || memberIds.some(id => !activeMembers.has(id))) {
         throw new ResearchError('حضور رئيس اللجنة والنصاب من الحسابات المعيّنة النشطة مطلوب', 409)
       }
+      let evaluationRecipients: string[] = []
       if (phase === 'END' && session.evaluationPolicy === MEMBER_RUBRIC_VERSION) {
         const opening = await tx.defenseAttendanceEvent.findUnique({ where: { sessionId_phase: { sessionId, phase: 'START' } } })
         const openingIds = Array.isArray(opening?.memberUserIds) ? opening.memberUserIds : []
@@ -55,6 +57,7 @@ export async function POST(req: NextRequest) {
             memberIds.filter(id => openingIds.includes(id)).length < session.quorum || !openingIds.includes(session.chairUserId)) {
           throw new ResearchError('لا يتحقق نصاب الأعضاء الموثقين في البدء والإنهاء؛ وثق الواقعة أو أجّل الجلسة',409)
         }
+        evaluationRecipients = memberIds.filter(id => openingIds.includes(id))
       }
       const now = new Date()
       const event = await tx.defenseAttendanceEvent.create({ data: { sessionId, phase, committeeRevision,
@@ -70,6 +73,21 @@ export async function POST(req: NextRequest) {
         : { defenseStatus: 'COMPLETED', defenseCompletedAt: now, defenseMinutes: minutes, defenseAttendance: attendance + '، الطالب' } })
       await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'HUMAN_DEFENSE_' + phase,
         entity: 'DefenseSession', entityId: sessionId, details: JSON.stringify({ eventId: event.id, memberIds, committeeRevision, reason }) } })
+      for (const id of evaluationRecipients) {
+        const member = session.members.find(m => m.userId === id)!
+        const notice = await enqueueOutbox(tx, { key: 'defense-evaluation-ready:' + sessionId + ':' + updated.lifecycleRevision + ':' + id,
+          kind: 'DEFENSE', recipientUserId: id, title: 'تقييم المناقشة البشري',
+          body: 'تم توثيق انتهاء مناقشة كنت ضمن أعضائها الحاضرين في البدء والإنهاء. راجع لوحة المناقشات لتسجيل تقييمك الفردي؛ لا يُطلب تقييم من الذكاء الاصطناعي.',
+          link: member.user.role === 'ADMIN' ? '/?view=admin' : '/supervisor' })
+        if (!notice) throw Error('DEFENSE_EVALUATION_NOTICE_NOT_SAVED')
+      }
+      if (phase === 'END' && session.evaluationPolicy === MEMBER_RUBRIC_VERSION) {
+        const notice = await enqueueOutbox(tx, { key: 'defense-human-ended:' + sessionId + ':' + updated.lifecycleRevision + ':' + thesis.userId,
+          kind: 'DEFENSE', recipientUserId: thesis.userId, title: 'انتهاء المناقشة البشرية',
+          body: 'تم توثيق انتهاء المناقشة البشرية. النتيجة بانتظار تقييم اللجنة واعتمادها؛ لا تعني هذه الرسالة النجاح أو الرسوب أو إصدار شهادة.',
+          link: '/dashboard' })
+        if (!notice) throw Error('DEFENSE_END_NOTICE_NOT_SAVED')
+      }
       return updated
     })
     return reply({ ok: true, ...result })

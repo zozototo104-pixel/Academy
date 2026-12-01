@@ -163,7 +163,7 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   expect(await db.notificationOutbox.count({ where: { idempotencyKey: 'thesis-report:' + id + ':1:admins', recipientRole: 'ADMINS' } })).toBe(1)
   const decision = { id, fileVersion: 1, action: 'READY' }
   actor = admin
-  const schedule = { id, fileVersion: 1, action: 'SCHEDULE', defenseDate: new Date().toISOString(), committee: '["عضو اللجنة"]', defenseMode: 'ZOOM' }
+  const schedule = { id, fileVersion: 1, action: 'SCHEDULE', defenseDate: new Date(Date.now() + 5 * 60_000).toISOString(), committee: '["عضو اللجنة"]', defenseMode: 'ZOOM' }
   expect((await decide(request(schedule))).status).toBe(409)
   actor = outsider
   expect((await review(request(decision))).status).toBe(409)
@@ -208,7 +208,22 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   expect(JSON.stringify(questionData)).not.toContain('PRIVATE_STALE_DEFENSE_QUESTION')
   actor = admin
   expect((await committeeAction({ committeeRevision: 1, memberIds: [supervisor.id], chairUserId: supervisor.id })).status).toBe(200)
+  const committeeNotices = await db.notificationOutbox.findMany({ where: { idempotencyKey: { startsWith: 'defense-committee:' + session.id + ':' } } })
+  expect(committeeNotices).toHaveLength(3)
+  expect(committeeNotices.filter(n => n.recipientUserId === outsider.id)).toHaveLength(2)
+  expect(committeeNotices.filter(n => n.recipientUserId === supervisor.id)).toHaveLength(1)
+  expect(JSON.stringify(committeeNotices)).not.toContain('PRIVATE_APPROVED_DEFENSE_QUESTION')
+  expect(JSON.stringify(committeeNotices)).not.toContain('تعيين اللجنة بالهوية الفعلية')
+  expect(JSON.stringify(committeeNotices)).not.toContain('https://zoom.us')
+  const reminder = { action: 'REMIND_COMMITTEE', sessionId: session.id, committeeRevision: 2, lifecycleRevision: 0, confirmed: true }
+  expect((await configureDefenseCommittee(request({ ...reminder, committeeRevision: 1 }))).status).toBe(409)
+  expect((await configureDefenseCommittee(request({ ...reminder, confirmed: false }))).status).toBe(400)
+  expect(await (await configureDefenseCommittee(request(reminder))).json()).toMatchObject({ added: 1, duplicate: false })
+  expect(await (await configureDefenseCommittee(request(reminder))).json()).toMatchObject({ added: 0, duplicate: true })
+  const reminderNotices = await db.notificationOutbox.findMany({ where: { idempotencyKey: { startsWith: 'defense-committee-reminder:' + session.id + ':' } } })
+  expect(reminderNotices.map(n => n.recipientUserId)).toEqual([supervisor.id])
   actor = outsider
+  expect((await configureDefenseCommittee(request(reminder))).status).toBe(403)
   expect((await questions()).status).toBe(404)
   actor = supervisor
   expect((await questions()).status).toBe(200)
@@ -238,8 +253,21 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   actor = admin
   expect((await decide(request({ ...result, sessionId: session.id }))).status).toBe(409)
   actor = supervisor
-  expect((await lifecycle({ action: 'END', lifecycleRevision: 1, minutes: 'أتمت اللجنة البشرية المناقشة دون ذكاء اصطناعي.' })).status).toBe(200)
+  const beforeHumanEnd = summaryInputs.length
+  const priorSummarize = summarize
+  summarize = async () => { throw Error('AI intentionally unavailable during human end') }
+  try {
+    expect((await lifecycle({ action: 'END', lifecycleRevision: 1, minutes: 'أتمت اللجنة البشرية المناقشة دون ذكاء اصطناعي.' })).status).toBe(200)
+  } finally { summarize = priorSummarize }
+  expect(summaryInputs.length).toBe(beforeHumanEnd)
   expect(await db.defenseAttendanceEvent.count({ where: { sessionId: session.id } })).toBe(2)
+  const evaluationNotices = await db.notificationOutbox.findMany({ where: { idempotencyKey: { startsWith: 'defense-evaluation-ready:' + session.id + ':' } } })
+  expect(evaluationNotices.map(n => n.recipientUserId)).toEqual([supervisor.id])
+  const endNotice = await db.notificationOutbox.findFirstOrThrow({ where: { idempotencyKey: { startsWith: 'defense-human-ended:' + session.id + ':' } } })
+  expect(endNotice.recipientUserId).toBe(student.id)
+  expect(endNotice.body).not.toContain('أتمت اللجنة البشرية')
+  expect((await lifecycle({ action: 'END', lifecycleRevision: 1, minutes: 'إعادة إرسال إنهاء المحاولة نفسها' })).status).toBe(409)
+  expect(await db.notificationOutbox.count({ where: { idempotencyKey: { startsWith: 'defense-evaluation-ready:' + session.id + ':' } } })).toBe(1)
   const { POST: evaluate, GET: readEvaluation } = await import('@/app/api/defense/evaluations/route')
   const assessment = { sessionId:session.id, action:'SUBMIT', requestId:prefix+'-rubric', committeeRevision:2, lifecycleRevision:2,
     note:'تقييم بشري مستقل لجميع المعايير', confirmed:true, criteria:{ methodology:9.2,results:9.2,contribution:9.2,literature:9.2,presentation:9.2 } }

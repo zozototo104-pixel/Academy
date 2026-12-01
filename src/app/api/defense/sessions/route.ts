@@ -10,6 +10,7 @@ import { getServiceFlow } from '@/lib/service-flows'
 import { archiveHash } from '@/lib/defense-archive'
 import { researchScopeRevision } from '@/lib/thesis-supervision'
 import { closeDefenseConnections } from '@/lib/defense-connection-evidence'
+import { enqueueOutbox } from '@/lib/outbox'
 
 export const dynamic = 'force-dynamic'
 const headers = { 'Cache-Control': 'no-store, private' }
@@ -25,6 +26,12 @@ type Session = Prisma.DefenseSessionGetPayload<{ select: typeof sessionSelect }>
 function current(session: Session) {
   return session.thesis.defenseSessions[0]?.id === session.id && currentDefenseSession(session, session.thesis) && session.thesis.admission?.userId === session.thesis.userId
 }
+function reminderWindow(session: Session, now = Date.now()) {
+  const remaining = session.scheduledAt.getTime() - now
+  return current(session) && session.state === 'SCHEDULED' && !!session.configuredAt && !session.thesis.defenseStatus &&
+    remaining > 0 && remaining <= 24 * 60 * 60_000
+}
+function committeeNoticeLink(role: string) { return role === 'ADMIN' ? '/?view=admin' : '/supervisor' }
 function publicSession(session: Session, actor: { id: string; role: string }) {
   return { id: session.id, thesisId: session.thesisId, title: session.title, attempt: session.attempt, fileVersion: session.fileVersion,
     planVersion: session.planVersion, state: session.state, scheduledAt: session.scheduledAt, mode: session.mode,
@@ -32,7 +39,7 @@ function publicSession(session: Session, actor: { id: string; role: string }) {
     location: current(session) && session.mode === 'ONSITE' ? session.location : null,
     committeeRevision: session.committeeRevision, chairUserId: session.chairUserId, quorum: session.quorum, members: session.members,
     configuredAt: session.configuredAt, startedAt: session.startedAt, endedAt: session.endedAt, lifecycleRevision: session.lifecycleRevision,
-    current: current(session), canOperate: current(session) && !!session.configuredAt && (actor.role === 'ADMIN' || actor.id === session.chairUserId),
+    current: current(session), canRemindCommittee: actor.role === 'ADMIN' && reminderWindow(session), canOperate: current(session) && !!session.configuredAt && (actor.role === 'ADMIN' || actor.id === session.chairUserId),
     canManageSchedule: actor.role === 'ADMIN' && session.thesis.defenseSessions[0]?.id === session.id && session.thesis.status === 'SCHEDULED' && ['SCHEDULED','IN_PROGRESS','CANCELLED','POSTPONED'].includes(session.state),
     canConfigure: actor.role === 'ADMIN' && current(session) && session.state === 'SCHEDULED' && !session.thesis.defenseStatus && !session.thesis.defenseCompletedAt }
 }
@@ -191,6 +198,41 @@ export async function POST(req: NextRequest) {
       })
       return reply({ ok: true, ...result })
     }
+    if (body?.action === 'REMIND_COMMITTEE') {
+      const sessionId = clean(body.sessionId), committeeRevision = body.committeeRevision, lifecycleRevision = body.lifecycleRevision
+      if (!sessionId || sessionId.length > 120 || !Number.isSafeInteger(committeeRevision) || committeeRevision < 1 ||
+          !Number.isSafeInteger(lifecycleRevision) || lifecycleRevision < 0 || body.confirmed !== true) {
+        throw new ResearchError('حدد الجلسة ومراجعتها وأكد التذكير', 400)
+      }
+      const result = await db.$transaction(async tx => {
+        const anchor = await tx.defenseSession.findUnique({ where: { id: sessionId }, select: { thesisId: true } })
+        if (!anchor) throw new ResearchError('الجلسة غير موجودة', 404)
+        await lockedResearch(tx, anchor.thesisId)
+        const session = await tx.defenseSession.findUnique({ where: { id: sessionId }, select: sessionSelect })
+        if (!session || !reminderWindow(session) || session.committeeRevision !== committeeRevision || session.lifecycleRevision !== lifecycleRevision) {
+          throw new ResearchError('التذكير للمحاولة الحالية خلال 24 ساعة قبل الموعد؛ حدّث الصفحة', 409)
+        }
+        const users = await tx.user.findMany({ where: { id: { in: session.members.map(m => m.userId) },
+          status: 'ACTIVE', role: { in: ['ADMIN','SUPERVISOR'] } }, select: { id: true, role: true } })
+        if (!users.length || !users.some(u => u.id === session.chairUserId)) throw new ResearchError('راجع حسابات اللجنة النشطة قبل إرسال التذكير', 409)
+        const key = 'defense-committee-reminder:' + session.id + ':' + committeeRevision + ':' + lifecycleRevision + ':'
+        let added = 0
+        for (const user of users) {
+          const exists = await tx.notificationOutbox.findUnique({ where: { idempotencyKey: key + user.id }, select: { id: true } })
+          if (exists) continue
+          // Generic wording contains no title, meeting credentials or private reason.
+          const event = await enqueueOutbox(tx, { key: key + user.id, recipientUserId: user.id, kind: 'DEFENSE',
+            title: 'تذكير بموعد مناقشة', body: 'راجع لوحة المناقشات للتحقق من موعدك وتعيينك الحالي ووقت الانضمام. لا يُعد هذا التذكير إثبات حضور.',
+            link: committeeNoticeLink(user.role) })
+          if (!event) throw Error('DEFENSE_COMMITTEE_REMINDER_NOT_SAVED')
+          added++
+        }
+        if (added) await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'REMIND_DEFENSE_COMMITTEE',
+          entity: 'DefenseSession', entityId: session.id, details: JSON.stringify({ committeeRevision, lifecycleRevision, added }) } })
+        return { added, duplicate: added === 0 }
+      })
+      return reply({ ok: true, ...result })
+    }
     const sessionId = clean(body?.sessionId), chairUserId = clean(body?.chairUserId), reason = clean(body?.reason)
     const memberIds: string[] = Array.isArray(body?.memberIds) ? body.memberIds.map(clean) : []
     const revision = body?.committeeRevision, quorum = body?.quorum
@@ -209,7 +251,7 @@ export async function POST(req: NextRequest) {
           session.committeeRevision !== revision) throw new ResearchError('تغيّرت الجلسة أو اللجنة أو بدأت المناقشة', 409)
       // A name alone is never an authorization grant.
       const users = await tx.user.findMany({ where: { id: { in: memberIds, not: thesis.userId }, role: { in: ['ADMIN','SUPERVISOR'] }, status: 'ACTIVE' },
-        select: { id: true, name: true } })
+        select: { id: true, name: true, role: true } })
       if (users.length !== memberIds.length) throw new ResearchError('أحد حسابات اللجنة غير صالح أو غير نشط', 409)
       for (const removed of session.members.filter(m => !memberIds.includes(m.userId))) {
         await closeDefenseConnections(tx, sessionId, 'MEMBERSHIP_REVOKED', { userId: removed.userId })
@@ -223,6 +265,18 @@ export async function POST(req: NextRequest) {
       await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'CONFIGURE_DEFENSE_COMMITTEE',
         entity: 'DefenseSession', entityId: sessionId, details: JSON.stringify({ previous: session.members.map(m => m.userId),
           members: memberIds, previousChair: session.chairUserId, chair: chairUserId, previousQuorum: session.quorum, quorum, reason }) } })
+      const removedIds = session.members.filter(m => !memberIds.includes(m.userId)).map(m => m.userId)
+      const removedUsers = removedIds.length ? await tx.user.findMany({ where: { id: { in: removedIds }, status: 'ACTIVE',
+        role: { in: ['ADMIN','SUPERVISOR'] } }, select: { id: true, role: true } }) : []
+      for (const user of [...users, ...removedUsers]) {
+        const removed = removedIds.includes(user.id)
+        const event = await enqueueOutbox(tx, { key: 'defense-committee:' + sessionId + ':' + updated.committeeRevision + ':' + user.id,
+          kind: 'DEFENSE', recipientUserId: user.id, title: 'تحديث تعيين لجنة المناقشة',
+          body: removed ? 'تغيّر أحد تعييناتك في لجنة المناقشة. راجع لوحة المناقشات لمعرفة التعيينات النافذة.' :
+            'حُدّث تعيينك في لجنة المناقشة. راجع لوحة المناقشات لمعرفة المحاولة والموعد وصلاحياتك الحالية.',
+          link: committeeNoticeLink(user.role) })
+        if (!event) throw Error('DEFENSE_COMMITTEE_NOTICE_NOT_SAVED')
+      }
       return updated
     })
     return reply({ ok: true, ...result })

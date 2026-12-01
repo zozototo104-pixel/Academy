@@ -760,6 +760,7 @@ export function AdminThesisTab() {
             </div>
             <div className="space-y-1.5">
               <Label>القرار</Label>
+              <p className="text-xs text-muted-foreground">اجتياز المناقشة قرار اللجنة، وليس اعتماد التخرج أو إصدار الشهادة. تُراجع أهلية التخرج وفق الأوزان المعتمدة والمعدل التراكمي الأعلى من 50% وبقية الشروط الأكاديمية والمالية. لا تضاف علامة للذكاء الاصطناعي.</p>
               <Select value={passed} onValueChange={setPassed}>
                 <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
