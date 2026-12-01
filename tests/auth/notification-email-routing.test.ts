@@ -70,6 +70,25 @@ mock.module('@/lib/db', () => ({ db: dbMock }))
 
 const mailer = await import('@/lib/mailer')
 
+describe('durable research notice delivery', () => {
+  const input = { to: 'old@student.com', subject: 'إشعار بحث', event: 'DEFENSE', html: '<p>اختبار</p>', deliveryPolicy: 'DURABLE_EXACT' as const }
+  test('ledger-selected recipient is exact; confirmed SMTP success is recorded once', async () => {
+    configureSmtp(); configureResend()
+    smtpSend = async () => ({ accepted: [input.to], rejected: [] })
+    expect(await mailer.sendEmailDetailed(input)).toBe('SENT')
+    expect(smtpInput?.to).toBe(input.to)
+    expect(smtpCalls).toBe(1); expect(resendCalls).toBe(0)
+    expect(logs[0].error).toBe('RESEARCH_OUTBOX_EMAIL_SMTP_ACCEPTED')
+  })
+  test('lost SMTP acknowledgment is UNKNOWN; never sends through fallback', async () => {
+    configureSmtp(); configureResend()
+    smtpSend = async () => { throw smtpError('ETIMEDOUT', 'DATA') }
+    expect(await mailer.sendEmailDetailed(input)).toBe('UNKNOWN')
+    expect(smtpCalls).toBe(1); expect(resendCalls).toBe(0)
+    expect(logs[0].error).toBe('RESEARCH_OUTBOX_EMAIL_SMTP_UNCONFIRMED')
+  })
+})
+
 describe('notification email routing in sendEmailDetailed', () => {
   test('ordinary platform mail is delivered to the confirmed notification email, not the full login mailbox', async () => {
     logs.length = 0

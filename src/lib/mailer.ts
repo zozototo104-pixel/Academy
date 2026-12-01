@@ -176,15 +176,15 @@ export function classifyCertificateResendResponse(status: number, body: unknown)
   return 'UNKNOWN'
 }
 
-export async function sendCertificateNoticeEmail(input: SendEmailInput): Promise<CertificateNoticeEmailStatus> {
+async function sendClaimedExactEmail(input: SendEmailInput, auditPrefix: 'CERTIFICATE_EMAIL' | 'RESEARCH_OUTBOX_EMAIL'): Promise<CertificateNoticeEmailStatus> {
   // The administrator has confirmed this exact recipient. Do not resolve
   // notificationEmail again or accept a list of recipients.
   const finish = async (status: CertificateNoticeEmailStatus, detail: string, skipped = false) => {
     await db.emailLog.create({ data: {
       to: input.to, subject: input.subject, event: input.event,
       status: status === 'SENT' ? 'SENT' : skipped ? 'SKIPPED' : 'FAILED',
-      error: detail,
-    } }).catch(() => { console.warn('Certificate notice email audit failed') })
+      error: detail.replace(/^CERTIFICATE_EMAIL/, auditPrefix),
+    } }).catch(() => { console.warn('Claimed notice email audit failed') })
     return status
   }
   if (hasAactTestRecipient(input.to) || !/^[^\s@,;<>:"()[\]\\]+@[^\s@,;<>:"()[\]\\]+\.[^\s@,;<>:"()[\]\\]+$/.test(input.to)) {
@@ -234,7 +234,22 @@ export async function sendCertificateNoticeEmail(input: SendEmailInput): Promise
   }
 }
 
-export async function sendEmailDetailed(rawInput: SendEmailInput): Promise<EmailDeliveryStatus> {
+export async function sendCertificateNoticeEmail(input: SendEmailInput): Promise<CertificateNoticeEmailStatus> {
+  return sendClaimedExactEmail(input, 'CERTIFICATE_EMAIL')
+}
+
+type DurableEmailInput = SendEmailInput & { deliveryPolicy: 'DURABLE_EXACT' }
+export function sendEmailDetailed(rawInput: DurableEmailInput): Promise<EmailDeliveryStatus | 'UNKNOWN'>
+export function sendEmailDetailed(rawInput: SendEmailInput): Promise<EmailDeliveryStatus>
+export async function sendEmailDetailed(rawInput: SendEmailInput & { deliveryPolicy?: 'DURABLE_EXACT' }): Promise<EmailDeliveryStatus | 'UNKNOWN'> {
+  // The durable research ledger has already selected and revalidated the
+  // actual notification mailbox. Do not reroute it a second time, or fall
+  // back/retry when SMTP acceptance is uncertain.
+  if (rawInput.deliveryPolicy === 'DURABLE_EXACT') {
+    if (hasAactTestRecipient(rawInput.to)) return 'SKIPPED'
+    const status = await sendClaimedExactEmail(rawInput, 'RESEARCH_OUTBOX_EMAIL')
+    return status === 'RETRYABLE' ? 'FAILED' : status
+  }
   if (hasAactTestRecipient(rawInput.to)) {
     await db.emailLog.create({ data: { to: rawInput.to, subject: rawInput.subject, event: rawInput.event, status: 'SKIPPED', error: 'AACT_TEST_RECIPIENT_BLOCKED' } }).catch((error) => { console.warn('Failed to log blocked test email.', error) })
     return 'SKIPPED'

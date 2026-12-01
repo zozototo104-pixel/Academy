@@ -10,11 +10,12 @@ import { describe, expect, mock, test } from 'bun:test'
 
 const sentTo: string[] = []
 const failFor = new Set<string>()
+const uncertainFor = new Set<string>()
 mock.module('@/lib/db', () => ({ db: {} }))
 mock.module('@/lib/mailer', () => ({
   sendEmailDetailed: async ({ to }: { to: string }) => {
     sentTo.push(to)
-    return failFor.has(to) ? 'FAILED' : 'SENT'
+    return uncertainFor.has(to) ? 'UNKNOWN' : failFor.has(to) ? 'FAILED' : 'SENT'
   },
   emailTemplate: (title: string, body: string) => `<p>${title}</p><p>${body}</p>`,
 }))
@@ -269,6 +270,35 @@ describe('E02/E03 outbox email ledger', () => {
     expect(outboxRows[0].emailStatus).toBe('SENT')
   })
 
+  test('research ledger stores the actual mailbox and never retries ambiguous acceptance', async () => {
+    const { client, outboxRows, recipientRows } = fakeWorld()
+    const mailbox = 'confirmed-mailbox@example.com'
+    client.user.findUnique = async () => ({ id: 'student', email: 'login@example.com', notificationEmail: mailbox, name: 'طالب' })
+    await enqueueOutbox(client, { key: 'research-uncertain', kind: 'DEFENSE', recipientUserId: 'student', title: 'موعد', body: 'رسالة' })
+    sentTo.length = 0; uncertainFor.add(mailbox)
+    try {
+      await dispatchOutboxBatch(client)
+      await dispatchOutboxBatch(client)
+      expect(sentTo).toEqual([mailbox])
+      expect(recipientRows[0]).toMatchObject({ email: mailbox, status: 'UNKNOWN', attempts: 1 })
+      expect(outboxRows[0]).toMatchObject({ emailStatus: 'FAILED', emailAttempts: 5, lastError: 'RECIPIENT_DELIVERY_UNKNOWN_REQUIRES_REVIEW' })
+    } finally { uncertainFor.delete(mailbox) }
+  })
+  test('changed notification mailbox never replays an earlier research delivery', async () => {
+    const { client, recipientRows } = fakeWorld()
+    let address = 'first-confirmed@example.com'
+    client.user.findUnique = async () => ({ id: 'student', email: 'login@example.com', notificationEmail: address, name: 'طالب' })
+    await enqueueOutbox(client, { key: 'research-address', kind: 'THESIS', recipientUserId: 'student', title: 'تقرير', body: 'رسالة' })
+    sentTo.length = 0; failFor.add(address)
+    try {
+      await dispatchOutboxBatch(client)
+      expect(recipientRows[0].status).toBe('FAILED')
+      address = 'later-confirmed@example.com'
+      await dispatchOutboxBatch(client)
+      expect(sentTo).toEqual(['first-confirmed@example.com'])
+      expect(recipientRows[0]).toMatchObject({ status: 'SKIPPED', email: 'first-confirmed@example.com' })
+    } finally { failFor.delete('first-confirmed@example.com') }
+  })
   test('retry skips removed administrators and previous email addresses', async () => {
     const { client, outboxRows, recipientRows } = fakeWorld()
     await enqueueAdminsEvent(client, 'recipient-scope')

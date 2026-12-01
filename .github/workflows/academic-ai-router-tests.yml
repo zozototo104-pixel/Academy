@@ -56,6 +56,8 @@ jobs:
       - run: bunx tsx scripts/test-assessments-from-units.ts
       - run: bunx tsx scripts/test-essay-grading.ts
       - run: bunx tsx scripts/test-thesis-stage3.ts
+      - name: Synthetic real PDF and DOCX reader smoke (no provider secrets)
+        run: bunx tsx scripts/research-document-smoke.ts
       - run: bunx tsx scripts/test-book-read-lock.ts
       - run: bunx tsx scripts/test-book-chunk-analysis.ts
       - run: bunx tsx scripts/test-book-enrich.ts

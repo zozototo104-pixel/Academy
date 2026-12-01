@@ -56,21 +56,32 @@ export async function enqueueOutbox(client: AnyClient, evt: OutboxEvent) {
   }
 }
 
+function durableResearchEmail(row: { kind: string }) {
+  return ['THESIS','THESIS_ELIGIBLE','DEFENSE','GRADUATION_READY_FOR_REVIEW'].includes(row.kind)
+}
+function actualRecipient(row: { kind: string }, user: { id: string; email: string; notificationEmail?: string | null; name: string | null }) {
+  return { id: user.id, name: user.name, email: durableResearchEmail(row) ? user.notificationEmail || user.email : user.email }
+}
+function plainNoticeHtml(value: unknown) {
+  return String(value || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
+    .replace(/\n/g, '<br>')
+}
+
 async function resolveRecipients(client: AnyClient, row: any): Promise<Array<{ id: string; email: string | null; name: string | null }>> {
   if (row.recipientRole === 'ADMINS') {
     const admins = await client.user.findMany({
       where: { role: 'ADMIN', status: 'ACTIVE' },
-      select: { id: true, email: true, name: true },
+      select: { id: true, email: true, name: true, notificationEmail: true },
     })
-    return admins.filter((a: any) => !isAactTestEmail(a.email))
+    return admins.filter((a: any) => !isAactTestEmail(a.email)).map((a: any) => actualRecipient(row, a))
   }
   if (row.recipientUserId) {
     const user = await client.user.findUnique({
       where: { id: row.recipientUserId, status: 'ACTIVE' },
-      select: { id: true, email: true, name: true },
+      select: { id: true, email: true, name: true, notificationEmail: true },
     })
     if (!user || isAactTestEmail(user.email)) return []
-    return [user]
+    return [actualRecipient(row, user)]
   }
   return []
 }
@@ -215,11 +226,11 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
       return { count: 0 }
     })
     if ((claim as any)?.count !== 1) continue
-    const finalizeClaim = async (finalStatus: string, finalError: string | null, retryLedger = false) => {
+    const finalizeClaim = async (finalStatus: string, finalError: string | null, retryLedger = false, requiresManualReview = false) => {
       const finalized = await store.updateMany({
         where: { id: row.id, emailStatus: 'SENDING', emailClaimId: claimId },
         data: { emailStatus: finalStatus, lastError: finalError, emailClaimId: null, emailClaimLeaseUntil: null,
-          ...(retryLedger ? { emailAttempts: row.emailAttempts } : {}) },
+          ...(requiresManualReview ? { emailAttempts: MAX_EMAIL_ATTEMPTS } : retryLedger ? { emailAttempts: row.emailAttempts } : {}) },
       }).catch(() => ({ count: 0 }))
       if ((finalized as any)?.count !== 1) {
         errors++
@@ -232,7 +243,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
       return true
     }
     const recipients = resolved.filter((r) => r.email)
-    if (!recipients.length && !recoveringLastAttempt) {
+    if (!recipients.length && !recoveringLastAttempt && !durableResearchEmail(row)) {
       await finalizeClaim('SKIPPED', null)
       continue
     }
@@ -286,12 +297,14 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
         if ((picked as any)?.count !== 1) continue
         let sendError: string | null = null
         sendingStarted = true
-        const status = await sendEmailDetailed({
-          to: entry.email,
-          subject: row.title,
-          event: row.kind,
-          html: emailTemplate(row.title, row.body),
-        }).catch((e: any) => { sendError = String(e?.message || e); return 'FAILED' as const })
+        const input = { to: entry.email, subject: row.title, event: row.kind,
+          html: emailTemplate(row.title, durableResearchEmail(row) ? plainNoticeHtml(row.body) : row.body) }
+        const status = await (durableResearchEmail(row)
+          ? sendEmailDetailed({ ...input, deliveryPolicy: 'DURABLE_EXACT' })
+          : sendEmailDetailed(input)).catch((e: any) => {
+          sendError = durableResearchEmail(row) ? 'RESEARCH_EMAIL_TRANSPORT_UNCONFIRMED' : String(e?.message || e)
+          return durableResearchEmail(row) ? 'UNKNOWN' as const : 'FAILED' as const
+        })
         // نقطة الحفظ بعد قبول المزوّد مباشرة وقبل المستلم التالي: نتيجة
         // هذا المستلم صارت دائمة في سجله، فموت العامل الآن لا يكرّره.
         await ledger.update({
@@ -300,7 +313,9 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
             ? { status: 'SENT', sentAt: new Date(), lastError: null }
             : status === 'SKIPPED'
               ? { status: 'SKIPPED', lastError: null }
-              : { status: 'FAILED', lastError: (sendError || 'send failed').slice(0, 1000) },
+              : status === 'UNKNOWN'
+                ? { status: 'UNKNOWN', lastError: 'RECIPIENT_DELIVERY_UNCONFIRMED' }
+                : { status: 'FAILED', lastError: (sendError || 'send failed').slice(0, 1000) },
         }).catch((e: unknown) => {
           errors++
           // تعذّر حفظ النتيجة: يبقى الصف PROCESSING فيُقفل UNKNOWN عند
@@ -320,9 +335,14 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
         continue
       }
       const failedRow = finalRows.find((entry: any) => entry.status === 'FAILED')
-      const anyDelivered = finalRows.some((entry: any) => entry.status === 'SENT' || entry.status === 'UNKNOWN')
-      const finalStatus = failedRow ? 'FAILED' : anyDelivered ? 'SENT' : 'SKIPPED'
-      await finalizeClaim(finalStatus, failedRow ? String(failedRow.lastError || 'send failed').slice(0, 1000) : null)
+      const uncertain = durableResearchEmail(row) && finalRows.some((entry: any) => entry.status === 'UNKNOWN')
+      const anyDelivered = finalRows.some((entry: any) => entry.status === 'SENT' || (!durableResearchEmail(row) && entry.status === 'UNKNOWN'))
+      const finalStatus = failedRow || uncertain ? 'FAILED' : anyDelivered ? 'SENT' : 'SKIPPED'
+      // Never label uncertainty as success. Definitively failed recipients
+      // may still retry; UNKNOWN recipients remain untouched. Once only
+      // unknowns remain, close automatic attempts and require manual review.
+      await finalizeClaim(finalStatus, uncertain ? 'RECIPIENT_DELIVERY_UNKNOWN_REQUIRES_REVIEW' :
+        failedRow ? String(failedRow.lastError || 'send failed').slice(0, 1000) : null, false, uncertain && !failedRow)
     } catch (error) {
       console.error('outbox recipient ledger unavailable', row.id, error)
       const checkpoint = legacyDeliveredIds.size ? '\n' + EMAIL_SENT_IDS_PREFIX + JSON.stringify([...legacyDeliveredIds]) : ''
