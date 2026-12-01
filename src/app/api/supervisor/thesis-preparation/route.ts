@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { canReviewResearch, reviewerSelect, reviewAdmissionSelect } from '@/lib/thesis-review-access'
 import { requireSupervisor, type SupervisorActor } from '@/lib/supervisor-scope'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { stripPostgresForbiddenChars } from '@/lib/postgres-text'
@@ -37,10 +38,10 @@ async function scopedThesis(tx: Prisma.TransactionClient, actor: SupervisorActor
     extractionStatus: true, extractionError: true, extractionCoverage: true, extractionLockToken: true, extractionLockedUntil: true,
     extractionPagesDone: true, extractionTotalPages: true, pageCount: true, extractedAt: true,
     defenseStatus: true, defenseCompletedAt: true, digest: true,
-    admission: { select: { supervisorId: true, userId: true } },
+    ...reviewerSelect, admission: { select: reviewAdmissionSelect },
   } })
   if (!thesis || thesis.userId !== anchor.userId || thesis.admissionId !== anchor.admissionId ||
-      (actor.role !== 'ADMIN' && !(actor.role === 'SUPERVISOR' && thesis.admission?.userId === thesis.userId && thesis.admission?.supervisorId === actor.id))) {
+      !canReviewResearch(thesis, actor)) {
     throw new ScopeError('البحث غير متاح ضمن صلاحياتك', 404)
   }
   return thesis

@@ -1,4 +1,5 @@
 import { db } from '@/lib/db'
+import { canReviewResearch, reviewerSelect, reviewAdmissionSelect } from '@/lib/thesis-review-access'
 import { normalizeStorageKeyForPolicy } from '@/lib/prod-safety'
 
 export type FileAccessUser = { id: string; email?: string | null; role?: string | null }
@@ -66,13 +67,12 @@ export async function canAccessStorageKeyWithClient(client: FileAccessClient, ke
 
   const thesis = await client.thesisSubmission.findFirst({
     where: { OR: [{ fileStorageKey: key }, { recordingStorageKey: key }, { versions: { some: { storageKey: key } } }, { drafts: { some: { storageKey: key } } }] },
-    select: { userId: true, admission: { select: { userId: true, supervisorId: true } } },
+    select: { userId: true, admissionId: true, ...reviewerSelect, admission: { select: reviewAdmissionSelect } },
   })
   if (thesis?.userId === user.id) return true
   // An assigned human supervisor may review the research file and recording
   // only for this exact admission, not every program of the same student.
-  if (user.role === 'SUPERVISOR' && thesis?.admission?.userId === thesis?.userId &&
-      thesis?.admission?.supervisorId === user.id) return true
+  if (thesis && canReviewResearch(thesis, user)) return true
 
   // وثائق الوكالة والاعتماد: بدون هذا الفرع كان إضافة البادئة الخاصة
   // وحدها تقفل الباب على صاحب الطلب نفسه (فحص 2026-11-18) — الملكية

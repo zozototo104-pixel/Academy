@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
+import { canReviewResearch, reviewerSelect, reviewAdmissionSelect } from '@/lib/thesis-review-access'
 
 export const dynamic = 'force-dynamic'
 
@@ -14,11 +15,11 @@ export async function GET(req: NextRequest) {
       const thesis = await tx.thesisSubmission.findUnique({
         where: { id: thesisId },
         select: { id: true, userId: true, admissionId: true, planVersion: true,
-          admission: { select: { userId: true, supervisorId: true } } },
+          ...reviewerSelect, admission: { select: reviewAdmissionSelect } },
       })
       if (!thesis) return null
       const student = actor.role === 'STUDENT' && actor.id === thesis.userId
-      const supervisor = actor.role === 'SUPERVISOR' && thesis.admission?.userId === thesis.userId && thesis.admission?.supervisorId === actor.id
+      const supervisor = canReviewResearch(thesis, actor)
       if (!student && !supervisor && actor.role !== 'ADMIN') return null
       const where = { thesisId }
       const total = await tx.thesisPlanRevision.count({ where })

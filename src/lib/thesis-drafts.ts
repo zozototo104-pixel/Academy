@@ -1,5 +1,6 @@
 import type { Prisma, ThesisDraft } from '@prisma/client'
 import { db } from '@/lib/db'
+import { canReviewResearch, reviewerSelect, reviewAdmissionSelect } from '@/lib/thesis-review-access'
 import { thesisGate } from '@/lib/progression'
 import { getServiceFlow } from '@/lib/service-flows'
 import { getStorageDownloadPathForKey } from '@/lib/storage'
@@ -32,8 +33,8 @@ export async function draftScope(tx: Client, actor: DraftActor, thesisId: string
   }
   const thesis = await tx.thesisSubmission.findUnique({
     where: { id: thesisId },
-    select: { id: true, admissionId: true, userId: true, title: true, status: true, planVersion: true, titleRevision: true,
-      admission: { select: { id: true, userId: true, supervisorId: true, programId: true, status: true,
+    select: { id: true, admissionId: true, userId: true, title: true, status: true, planVersion: true, titleRevision: true, ...reviewerSelect,
+      admission: { select: { id: true, ...reviewAdmissionSelect, programId: true, status: true,
         programRef: { select: { slug: true, category: true, semestersCount: true } } } },
     },
   })
@@ -41,7 +42,7 @@ export async function draftScope(tx: Client, actor: DraftActor, thesisId: string
   if (!thesis || !admission?.programId || !admission.programRef || thesis.admissionId !== anchor.admissionId ||
       thesis.userId !== anchor.userId || admission.userId !== thesis.userId ||
       !(actor.role === 'ADMIN' || (actor.role === 'STUDENT' && actor.id === thesis.userId) ||
-        (actor.role === 'SUPERVISOR' && actor.id === admission.supervisorId))) {
+        canReviewResearch(thesis, actor))) {
     throw new DraftError('البحث غير متاح ضمن صلاحياتك', 404)
   }
   return { thesis, admission, programId: admission.programId, program: admission.programRef }

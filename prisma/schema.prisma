@@ -1643,6 +1643,13 @@ model ThesisSubmission {
   chunks ThesisChunk[]
   analysisAttempts ThesisAnalysisAttempt[]
   preparationQuestions ThesisPreparationQuestion[]
+  researchReviewerId String?
+  researchReviewerAdmissionId String?
+  researchReviewerAssignedAt DateTime?
+  planDelegateId String?
+  planDelegateGrantedAt DateTime?
+  planDelegateAdmissionId String?
+  supervisionEntries ThesisSupervisionEntry[]
   resultScore Float?
   passed      Boolean?
   reviewedAt  DateTime?
@@ -1673,6 +1680,30 @@ model ThesisFileVersion {
 
 // One durable record for each acquired processing lease. STARTED records
 // with expired leases are interrupted attempts, not successful analyses.
+// Research-only supervision history. Proposed scores and sessions are
+// advisory, never the approved grade or the official defense appointment.
+model ThesisSupervisionEntry {
+  id String @id @default(cuid())
+  thesisId String
+  thesis ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
+  planVersion Int
+  fileVersion Int
+  stage String
+  kind String // MESSAGE | INTERNAL_NOTE | WRITTEN_RECOMMENDATION | DEFENSE_PROPOSAL
+  note String
+  authorId String
+  authorName String
+  authorRole String
+  visibleToStudent Boolean @default(false)
+  proposedScore Float?
+  recommendation String?
+  proposedDate DateTime?
+  proposedMode String?
+  proposedCommittee Json?
+  createdAt DateTime @default(now())
+  @@index([thesisId, createdAt])
+}
+
 model ThesisAnalysisAttempt {
   id String @id @default(cuid())
   thesisId String

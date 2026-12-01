@@ -11,6 +11,7 @@ import { fixArabicPdfText } from '@/lib/arabic-pdf-text'
 import { stripPostgresForbiddenChars } from '@/lib/postgres-text'
 import { textAiComplete, textAiCompleteJson } from '@/lib/text-ai'
 import { thesisDigestSchema, type ThesisDigest } from '@/lib/thesis-digest'
+import { isResearchReviewer, reviewerSelect, reviewAdmissionSelect } from '@/lib/thesis-review-access'
 import { assembleScientificReport, planScientificSourceGroups, scientificSourceInput, parseScientificOutput, verifiedScientificGroupSchema, verifyScientificGroup, parsePreparationQuestions, verifyPreparationQuestions } from '@/lib/thesis-scientific-report'
 
 const MAX_CHARS = 4000
@@ -344,15 +345,17 @@ async function finishReport(thesis: ThesisSubmission, token: string, coverage: C
     const saved = await tx.thesisSubmission.update({
       where: { id: thesis.id }, data: { digest: parsed ? json(parsed) : Prisma.JsonNull, extractionCoverage: json(coverage),
         extractionStatus: status, extractedAt: new Date(), extractionError: partial },
-      select: { title: true, fileVersion: true, userId: true, admission: { select: { userId: true, supervisorId: true } } },
+      select: { title: true, fileVersion: true, userId: true, admissionId: true, ...reviewerSelect, admission: { select: reviewAdmissionSelect } },
     })
     const admission = saved.admission
     await enqueueOutbox(tx, { key: (partial ? 'thesis-report-partial:' : 'thesis-report:') + thesis.id + ':' + saved.fileVersion + ':admins',
       kind: 'THESIS', recipientRole: 'ADMINS', title: partial ? 'تقرير بحث جزئي يحتاج استكمالاً' : 'تقرير بحث جاهز للمراجعة',
       body: 'بحث «' + saved.title + '» — نسخة ' + saved.fileVersion + (partial ? ': ' + partial : ': اكتمل التحليل.'), link: '/admin' })
-    if (admission?.supervisorId && admission.userId === saved.userId) {
-      await enqueueOutbox(tx, { key: (partial ? 'thesis-report-partial:' : 'thesis-report:') + thesis.id + ':' + saved.fileVersion + ':' + admission.supervisorId,
-        kind: 'THESIS', recipientUserId: admission.supervisorId, title: partial ? 'تقرير بحث جزئي يحتاج استكمالاً' : 'تقرير بحث جاهز للمراجعة',
+    const assignedReviewer = saved.researchReviewerId && isResearchReviewer(saved, { id: saved.researchReviewerId, role: 'SUPERVISOR' }) ? saved.researchReviewerId : null
+    const humanRecipient = admission?.userId === saved.userId ? admission.supervisorId || assignedReviewer : null
+    if (humanRecipient) {
+      await enqueueOutbox(tx, { key: (partial ? 'thesis-report-partial:' : 'thesis-report:') + thesis.id + ':' + saved.fileVersion + ':' + humanRecipient,
+        kind: 'THESIS', recipientUserId: humanRecipient, title: partial ? 'تقرير بحث جزئي يحتاج استكمالاً' : 'تقرير بحث جاهز للمراجعة',
         body: partial ? 'نسخة ' + saved.fileVersion + ': ' + partial : 'اكتمل تحليل نسخة ' + saved.fileVersion + ' من بحث «' + saved.title + '».', link: '/supervisor' })
     }
   })

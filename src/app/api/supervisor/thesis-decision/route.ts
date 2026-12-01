@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { requireSupervisor } from '@/lib/supervisor-scope'
 import { db } from '@/lib/db'
 import { enqueueOutbox } from '@/lib/outbox'
+import { canReviewResearch, reviewerSelect, reviewAdmissionSelect } from '@/lib/thesis-review-access'
 
 export async function POST(req: NextRequest) {
   try {
@@ -16,7 +17,11 @@ export async function POST(req: NextRequest) {
       const thesis = await tx.thesisSubmission.findUnique({ where: { id }, select: { userId: true, title: true, admissionId: true } })
       if (!thesis?.admissionId) return false
       const authorized = await tx.$queryRaw<Array<{ supervisorId: string | null }>>`SELECT "supervisorId" FROM "AdmissionApplication" WHERE "id" = ${thesis.admissionId} AND "userId" = ${thesis.userId} FOR UPDATE`
-      if (!authorized.length || (actor.role !== 'ADMIN' && authorized[0].supervisorId !== actor.id)) return false
+      if (!authorized.length) return false
+      const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "ThesisSubmission" WHERE id = ${id} FOR UPDATE`
+      if (locked.length !== 1) return false
+      const current = await tx.thesisSubmission.findUnique({ where: { id }, select: { userId: true, admissionId: true, ...reviewerSelect, admission: { select: reviewAdmissionSelect } } })
+      if (!current || current.admissionId !== thesis.admissionId || current.userId !== thesis.userId || !canReviewResearch(current, actor)) return false
       const updated = await tx.thesisSubmission.updateMany({
         where: { id, admissionId: thesis.admissionId, userId: thesis.userId, status: 'SUBMITTED', fileVersion, fileStorageKey: { not: null },
           ...(!revision ? { extractionStatus: 'READY', OR: [{ supervisorReadyVersion: null }, { supervisorReadyVersion: { not: fileVersion } }] } : {}) },
