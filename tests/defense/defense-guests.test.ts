@@ -34,6 +34,13 @@ function reset() {
 }
 
 const dbMock: any = {
+  $transaction: async (work: (tx: typeof dbMock) => Promise<unknown>) => work(dbMock),
+  $queryRaw: async (sql: TemplateStringsArray, thesisId: string) => {
+    if (!sql.join('?').includes('FROM "ThesisSubmission" WHERE id = ? FOR UPDATE')) {
+      throw new Error('Unexpected query in defense guest fixture')
+    }
+    return theses.filter(row => row.id === thesisId).map(row => ({ id: row.id }))
+  },
   thesisSubmission: {
     findUnique: async ({ where }: any) => theses.find((t) => t.id === where.id) ?? null,
   },
@@ -133,6 +140,12 @@ const dbMock: any = {
       const row = { id: `inv-${++inviteSeq}`, createdAt: new Date(), revokedAt: null, lastJoinedAt: null, ...data }
       invites.push(row)
       return row
+    },
+    updateMany: async ({ where, data }: any) => {
+      const row = invites.find(invite => invite.id === where.id && invite.revokedAt === where.revokedAt)
+      if (!row) return { count: 0 }
+      Object.assign(row, data)
+      return { count: 1 }
     },
     update: async ({ where, data }: any) => {
       const row = invites.find((i) => i.id === where.id)
