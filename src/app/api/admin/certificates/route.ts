@@ -340,7 +340,12 @@ export async function PATCH(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const admin = await requireAdmin()
-    const { admissionId, holderName, program, country, userId, enrollmentId } = await req.json()
+    const body = await req.json()
+    if (body?.action === 'notify-student') {
+      try { return await certificateNoticeSend(req, body, admin) }
+      catch (error) { return certificateNoticeErrorResponse(error) }
+    }
+    const { admissionId, holderName, program, country, userId, enrollmentId } = body
 
     const app = admissionId
       ? await db.admissionApplication.findUnique({ where: { id: admissionId } })
