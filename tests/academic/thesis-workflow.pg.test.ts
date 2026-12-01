@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, mock, test } from 'bun:test'
 import { PrismaClient } from '@prisma/client'
 import { NextRequest } from 'next/server'
+import { PDFDocument } from 'pdf-lib'
 
 const url = process.env.ACADEMY_AUDIT_TEST_DB
 if (url && (new URL(url).hostname !== '127.0.0.1' || !new URL(url).pathname.startsWith('/academy_audit'))) {
@@ -15,6 +16,10 @@ const outsider = { id: prefix + '-other', role: 'SUPERVISOR', name: 'مشرف آ
 const admin = { id: prefix + '-admin', name: 'الإدارة', role: 'ADMIN' }
 let actor = student
 let summarize = async () => 'ملخص النص'
+const summaryInputs: string[] = []
+const fileBuffers = new Map<string, Buffer>()
+let nativeOverride: ((pages: readonly number[]) => { page: number; text: string; textProvenance: 'NATIVE_TEXT' }[]) | null = null
+let ocrOverride: ((pages: readonly number[]) => { page: number; text: string; textProvenance: 'VISION_OCR' }[]) | null = null
 mock.module('@/lib/db', () => ({ db }))
 const authExports = { ...await import('@/lib/auth') }
 mock.module('@/lib/auth', () => ({ ...authExports, requireUser: async () => actor, requireAdmin: async () => {
@@ -22,7 +27,16 @@ mock.module('@/lib/auth', () => ({ ...authExports, requireUser: async () => acto
   return admin
 } }))
 const text_aiExports = { ...await import('@/lib/text-ai') }
-mock.module('@/lib/text-ai', () => ({ ...text_aiExports, textAiComplete: () => summarize(), textAiCompleteJson: async () => '{"problem":"إشكالية النسخة","keyFindings":["نتيجة"]}' }))
+mock.module('@/lib/text-ai', () => ({ ...text_aiExports, textAiComplete: (input: { history: { text: string }[] }) => {
+  summaryInputs.push(input.history.map(item => item.text).join('\n')); return summarize()
+}, textAiCompleteJson: async () => {
+  return JSON.stringify({ problem: 'إشكالية النسخة', keyFindings: ['نتيجة'] })
+} }))
+const bookReaderExports = { ...await import('@/lib/book-reader') }
+mock.module('@/lib/book-reader', () => ({ ...bookReaderExports,
+  extractNumberedPdfPages: async (buffer: Buffer, pages: readonly number[], strict?: boolean) => nativeOverride ? nativeOverride(pages) : bookReaderExports.extractNumberedPdfPages(buffer, pages, strict),
+  transcribeScannedDocumentWithVision: async (buffer: Buffer, pages: readonly number[], deadline?: number) => ocrOverride ? ocrOverride(pages) : bookReaderExports.transcribeScannedDocumentWithVision(buffer, pages, deadline),
+}))
 const notifyExports = { ...await import('@/lib/notify') }
 mock.module('@/lib/notify', () => ({ ...notifyExports, audit: async () => {}, notify: async () => {} }))
 const mailerExports = { ...await import('@/lib/mailer') }
@@ -32,9 +46,14 @@ const enrollment_completionExports = { ...await import('@/lib/enrollment-complet
 mock.module('@/lib/enrollment-completion', () => ({ ...enrollment_completionExports, registerGraduationRequest: async () => ({}) }))
 const storageExports = { ...await import('@/lib/storage') }
 mock.module('@/lib/storage', () => ({ ...storageExports, storeFileBuffer: async () => ({ key: 'thesis/' + prefix + '-new', provider: 'local', size: 10 }),
-  getStorageDownloadPathForKey: (key: string) => '/api/files/' + key, deleteStoredFile: async () => true }))
+  getStorageDownloadPathForKey: (key: string) => '/api/files/' + key, deleteStoredFile: async () => true,
+  getFileBufferFromStorageOrBase64: async (input: Parameters<typeof storageExports.getFileBufferFromStorageOrBase64>[0]) => {
+    const buffer = input.key ? fileBuffers.get(input.key) : undefined
+    return buffer ? { buffer, mimeType: 'application/pdf' } : storageExports.getFileBufferFromStorageOrBase64(input)
+  },
+}))
 
-const { processThesisStep } = await import('@/lib/thesis-processor')
+const { processThesisStep, groupThesisSummaries } = await import('@/lib/thesis-processor')
 const { POST: review } = await import('@/app/api/supervisor/thesis-decision/route')
 const { PATCH: decide } = await import('@/app/api/admin/thesis/route')
 const { POST: upload } = await import('@/app/api/thesis/upload-chunk/route')
@@ -55,6 +74,7 @@ async function fixture(suffix: string) {
   return db.thesisSubmission.create({ data: { id: prefix + suffix, admissionId: prefix, userId: student.id,
     title: 'عنوان', abstract: 'ملخص', status: 'SUBMITTED', fileStorageKey: 'thesis/' + prefix + suffix,
     fileVersion: 1, fileName: 'research.pdf', extractionStatus: 'ANALYZING', extractionTotalPages: 1, extractionPagesDone: 1,
+    extractionCoverage: { fileVersion: 1, cursor: 1, failures: [], blankPages: [], synthesis: [] },
     chunks: { create: { index: 0, text: 'نص الاختبار' } } } })
 }
 afterAll(async () => {
@@ -147,9 +167,103 @@ pgTest('revision upload archives the old file and invalidates an in-flight analy
     summarize = async () => 'ملخص جديد'
   }
   const current = await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesis.id }, include: { versions: true, chunks: true } })
-  expect(current).toMatchObject({ fileVersion: 2, extractionStatus: 'UPLOADED', digest: null, chunks: [] })
+  expect(current).toMatchObject({ fileVersion: 2, extractionStatus: 'UPLOADED', extractionCoverage: null, digest: null, chunks: [] })
   expect(current.versions).toHaveLength(1)
   expect(current.versions[0]).toMatchObject({ version: 1, storageKey: thesis.fileStorageKey })
   expect(await canAccessStorageKeyWithClient(db, thesis.fileStorageKey!, supervisor)).toBe(true)
   expect(await canAccessStorageKeyWithClient(db, thesis.fileStorageKey!, outsider)).toBe(false)
+})
+
+async function pdfFixture(suffix: string, blankSecond = false) {
+  const pdf = await PDFDocument.create()
+  pdf.addPage().drawText('Visible research text on page one')
+  const second = pdf.addPage()
+  if (!blankSecond) second.drawText('Visible research text on page two')
+  const key = 'thesis/' + prefix + suffix
+  fileBuffers.set(key, Buffer.from(await pdf.save()))
+  return db.thesisSubmission.create({ data: { id: prefix + suffix, userId: student.id, admissionId: prefix,
+    title: 'Coverage', abstract: 'Coverage test', status: 'SUBMITTED', fileStorageKey: key, fileMime: 'application/pdf',
+    fileVersion: 1, extractionStatus: 'UPLOADED',
+  } })
+}
+
+const emptyNative = (pages: readonly number[]) => pages.map(page => ({ page, text: '', textProvenance: 'NATIVE_TEXT' as const }))
+const ocrText = (page: number, text = 'Readable academic research evidence on page ' + page) => ({ page, text, textProvenance: 'VISION_OCR' as const })
+const loadThesis = (id: string) => db.thesisSubmission.findUniqueOrThrow({ where: { id }, include: { chunks: { orderBy: { index: 'asc' } } } })
+
+async function runToTerminal(id: string, retry = false) {
+  for (let i = 0; i < 20; i++) {
+    await processThesisStep(id, retry && i === 0)
+    const current = await loadThesis(id)
+    if (['READY', 'FAILED'].includes(current.extractionStatus || '')) return current
+  }
+  throw new Error('Thesis processing did not converge')
+}
+
+pgTest('partial OCR never counts a missing page as read or labels the partial report READY', async () => {
+  const thesis = await pdfFixture('-partial-ocr')
+  nativeOverride = emptyNative
+  const calls: number[][] = []
+  ocrOverride = pages => { calls.push([...pages]); return pages.includes(1) ? [ocrText(1)] : [] }
+  try {
+    await processThesisStep(thesis.id)
+    expect(await loadThesis(thesis.id)).toMatchObject({ extractionPagesDone: 1, extractionTotalPages: 2, extractionStatus: 'EXTRACTING' })
+    const result = await runToTerminal(thesis.id)
+    expect(calls).toEqual([[1, 2], [2], [2]])
+    expect(result).toMatchObject({ extractionStatus: 'FAILED', extractionPagesDone: 1, extractionTotalPages: 2 })
+    expect(result.extractionError).toContain('الصفحات 2')
+    expect(result.digest).not.toBeNull()
+    expect(result.extractionCoverage).toMatchObject({ fileVersion: 1, failures: [{ page: 2, attempts: 3 }] })
+    expect(await db.notificationOutbox.count({ where: { idempotencyKey: { startsWith: 'thesis-report:' + thesis.id } } })).toBe(0)
+  } finally { nativeOverride = null; ocrOverride = null }
+})
+
+pgTest('a genuinely blank PDF page is counted separately, not as an OCR failure', async () => {
+  const thesis = await pdfFixture('-blank-page', true)
+  nativeOverride = emptyNative
+  const calls: number[][] = []
+  ocrOverride = pages => { calls.push([...pages]); return pages.map(page => ocrText(page)) }
+  try {
+    const result = await runToTerminal(thesis.id)
+    expect(calls).toEqual([[1]])
+    expect(result).toMatchObject({ extractionStatus: 'READY', extractionPagesDone: 2, extractionTotalPages: 2, extractionError: null })
+    expect(result.extractionCoverage).toMatchObject({ blankPages: [2], failures: [] })
+    expect(result.chunks.every(chunk => chunk.pageStart === 1)).toBe(true)
+  } finally { nativeOverride = null; ocrOverride = null }
+})
+
+pgTest('a missing page is recovered by an individual retry and the final report covers both pages', async () => {
+  const thesis = await pdfFixture('-retry-page')
+  nativeOverride = emptyNative
+  const calls: number[][] = []
+  ocrOverride = pages => { calls.push([...pages]); return pages.length > 1 ? [ocrText(2)] : pages.map(page => ocrText(page)) }
+  try {
+    const result = await runToTerminal(thesis.id)
+    expect(calls).toEqual([[1, 2], [1]])
+    expect(result).toMatchObject({ extractionStatus: 'READY', extractionPagesDone: 2, extractionTotalPages: 2, extractionError: null })
+    expect(result.extractionCoverage).toMatchObject({ failures: [] })
+    expect(result.chunks.map(chunk => [chunk.index, chunk.pageStart])).toEqual([[0, 1], [1, 2]])
+  } finally { nativeOverride = null; ocrOverride = null }
+})
+
+pgTest('a long source line reaches analysis in full and long synthesis inputs are grouped without slicing', async () => {
+  const thesis = await pdfFixture('-long-line', true)
+  const marker = 'END_OF_SOURCE_7013'
+  const line = 'Research methods include interviews, surveys, and independently reviewed evidence. '.repeat(90) + marker
+  expect(line.length).toBeGreaterThan(6000)
+  summaryInputs.length = 0
+  nativeOverride = pages => pages.map(page => ({ page, text: page === 1 ? line : '', textProvenance: 'NATIVE_TEXT' as const }))
+  ocrOverride = pages => pages.map(page => ocrText(page, line))
+  try {
+    const result = await runToTerminal(thesis.id)
+    expect(result.extractionStatus).toBe('READY')
+    expect(result.chunks.map(chunk => chunk.text).join('')).toBe(line)
+    expect(result.chunks.every(chunk => chunk.text.length <= 4000)).toBe(true)
+    expect(summaryInputs.some(input => input.includes(marker))).toBe(true)
+    const summaries = Array.from({ length: 17 }, (_, index) => ({ index, summary: 'S'.repeat(1700) + 'END_' + index }))
+    const groups = groupThesisSummaries(summaries)
+    expect(groups.length).toBeGreaterThan(1)
+    expect(groups.every(group => group.input.length <= 24000)).toBe(true)
+    expect(groups.map(group => group.input).join('\n\n')).toBe(summaries.map(chunk => '#' + chunk.index + '\n' + chunk.summary).join('\n\n'))
+  } finally { nativeOverride = null; ocrOverride = null }
 })

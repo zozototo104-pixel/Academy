@@ -7,6 +7,7 @@ export type ArchivedThesisFile = {
   uploadedAt: string | null
   archivedAt: string
   extractionStatus: string | null
+  extractionError?: string | null
   digest: Partial<ThesisDigest> | null
 }
 
@@ -26,18 +27,24 @@ function Report({ digest }: { digest?: Partial<ThesisDigest> | null }) {
   </details>
 }
 
-export function ThesisFileReport({ digest, versions = [], fileVersion }: {
+export function ThesisFileReport({ digest, versions = [], fileVersion, extractionStatus, extractionError }: {
   digest?: Partial<ThesisDigest> | null
   versions?: ArchivedThesisFile[]
   fileVersion?: number
+  extractionStatus?: string | null
+  extractionError?: string | null
 }) {
   return <div className="space-y-2 text-xs leading-6">
     {!!fileVersion && <p>نسخة البحث الحالية {fileVersion}</p>}
+    {extractionError && <p role="status" className="font-bold text-red-700">{extractionError}</p>}
+    {digest && extractionStatus !== 'READY' && <p className="font-bold text-amber-700">تقرير جزئي — لا يُعد اعتماداً لاكتمال قراءة الملف.</p>}
     <Report digest={digest} />
     {versions.length > 0 && <details><summary className="cursor-pointer font-bold">النسخ السابقة ({versions.length})</summary>
       {versions.map(v => <div key={v.version} className="my-2 rounded-lg border p-2">
         <a href={v.downloadUrl} className="underline">النسخة {v.version} · {v.fileName || 'ملف البحث'}</a>
         <p>{v.uploadedAt ? 'رُفعت ' : 'أُرشفت '}{new Date(v.uploadedAt || v.archivedAt).toLocaleDateString('ar-EG')}</p>
+        {v.extractionError && <p className="font-bold text-red-700">{v.extractionError}</p>}
+        {v.digest && v.extractionStatus !== 'READY' && <p className="font-bold text-amber-700">تقرير جزئي للنسخة السابقة.</p>}
         {v.digest ? <Report digest={v.digest} /> : <p>لم يكتمل تقرير هذه النسخة قبل استبدالها.</p>}
       </div>)}
     </details>}

@@ -432,7 +432,7 @@ export async function GET(req: NextRequest) {
       take: 80,
       include: {
         supervisor: { select: { id: true, name: true, role: true } },
-        theses: { orderBy: { updatedAt: 'desc' }, take: 5, select: { id: true, title: true, userId: true, fileStorageKey: true, fileVersion: true, digest: true, extractionStatus: true, versions: thesisHistorySelect, supervisorReadyVersion: true, reviewNote: true, writtenScore: true, status: true, aiScore: true, resultScore: true, passed: true, defenseDate: true, defenseMeetingUrl: true, updatedAt: true } },
+        theses: { orderBy: { updatedAt: 'desc' }, take: 5, select: { id: true, title: true, userId: true, fileStorageKey: true, fileVersion: true, digest: true, extractionStatus: true, extractionError: true, versions: thesisHistorySelect, supervisorReadyVersion: true, reviewNote: true, writtenScore: true, status: true, aiScore: true, resultScore: true, passed: true, defenseDate: true, defenseMeetingUrl: true, updatedAt: true } },
       },
     })
     const students = await Promise.all(apps.map(buildStudentCard))

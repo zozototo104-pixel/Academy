@@ -1590,6 +1590,7 @@ model ThesisSubmission {
   fileUrl             String?
   extractionStatus String? // UPLOADED | EXTRACTING | ANALYZING | READY | FAILED
   extractionError  String?
+  extractionCoverage Json? // version-scoped PDF coverage and synthesis checkpoints
   extractionLockedUntil DateTime?
   extractionLockToken String?
   extractionPagesDone Int? @default(0)
@@ -1652,6 +1653,7 @@ model ThesisFileVersion {
   uploadedAt DateTime?
   archivedAt DateTime @default(now())
   extractionStatus String?
+  extractionError String?
   digest Json?
 
   @@unique([thesisId, version])

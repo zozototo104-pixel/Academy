@@ -76,7 +76,7 @@ export function planBookChunks(pages: readonly ExtractedBookPage[], minChars = 2
 }
 
 /** PDFParse v2 supports `partial` (1-based page numbers); never flatten pages into one document. */
-export async function extractNumberedPdfPages(buffer: Buffer, pageNumbers: readonly number[]): Promise<ExtractedBookPage[]> {
+export async function extractNumberedPdfPages(buffer: Buffer, pageNumbers: readonly number[], requireExactPage = false): Promise<ExtractedBookPage[]> {
   const worker = await import('pdf-parse/worker')
   const { PDFParse } = await import('pdf-parse')
   const parser = new PDFParse({ data: new Uint8Array(buffer), CanvasFactory: (worker as any).CanvasFactory } as any)
@@ -85,7 +85,9 @@ export async function extractNumberedPdfPages(buffer: Buffer, pageNumbers: reado
     for (const page of pageNumbers) {
       try {
         const result = await parser.getText({ partial: [page] })
-        const raw = (result as any).pages?.find((entry: any) => entry.num === page)?.text ?? (result as any).pages?.[0]?.text ?? result.text ?? ''
+        const exact = (result as any).pages?.filter((entry: any) => entry.num === page) || []
+        if (requireExactPage && (exact.length !== 1 || typeof exact[0].text !== 'string')) throw new Error('NATIVE_PAGE_MISSING_OR_AMBIGUOUS')
+        const raw = exact[0]?.text ?? (result as any).pages?.[0]?.text ?? result.text ?? ''
         pages.push({ page, text: String(raw).trim(), textProvenance: 'NATIVE_TEXT' })
       } catch (error) {
         // One corrupt page must not cancel 297 otherwise readable pages. OCR

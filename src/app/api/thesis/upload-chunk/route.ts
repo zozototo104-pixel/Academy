@@ -153,6 +153,7 @@ export async function POST(req: NextRequest) {
           fileSize: stored.size || buffer.byteLength,
           extractionStatus: 'UPLOADED',
           extractionError: null,
+          extractionCoverage: Prisma.DbNull,
           extractionPagesDone: 0,
           extractionTotalPages: null,
           extractionLockedUntil: null,
@@ -168,7 +169,7 @@ export async function POST(req: NextRequest) {
         await tx.thesisFileVersion.create({ data: {
           thesisId, storageKey: previousFileKey, version: thesis.fileVersion,
           fileName: thesis.fileName, uploadedAt: thesis.fileUploadedAt,
-          extractionStatus: thesis.extractionStatus, digest: thesis.digest ?? Prisma.DbNull,
+          extractionStatus: thesis.extractionStatus, extractionError: thesis.extractionError, digest: thesis.digest ?? Prisma.DbNull,
         } })
       }
       // Only the winner may erase the prior extraction. An upload racing
