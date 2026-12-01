@@ -66,7 +66,8 @@ interface ThesisPayload {
     activities: string[]
     discussionQuestions: string[]
   } | null
-  examsGate: { hasAnyExam: boolean; complete: boolean; missing: Array<{ title: string }> } | null
+  thesisGate: { required: boolean; open: boolean; reasons: string[]; cumulative: number | null } | null
+  admissions: Array<{ id: string; reference?: string | null; programTitle: string; enrollmentStatus: string }>
   admission: {
     id: string
     reference?: string | null
@@ -118,6 +119,11 @@ function fmtSize(bytes?: number | null) {
 
 // صفحة بحث التخرج للطالب: الخطة والتسليم ورفع الملف ومعالجته والمناقشة والنتيجة.
 export function StudentThesisTab() {
+  const [selectedAdmissionId, setSelectedAdmissionId] = useState('')
+  return <StudentThesisWorkspace key={selectedAdmissionId || 'default'} admissionId={selectedAdmissionId} onSelectAdmission={setSelectedAdmissionId} />
+}
+
+function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionId: string; onSelectAdmission: (id: string) => void }) {
   const { toast } = useToast()
   const [data, setData] = useState<ThesisPayload | null>(null)
   const [loading, setLoading] = useState(true)
@@ -128,14 +134,14 @@ export function StudentThesisTab() {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   const load = useCallback(() => {
-    api<ThesisPayload>('/api/thesis')
+    api<ThesisPayload>('/api/thesis' + (admissionId ? '?admissionId=' + encodeURIComponent(admissionId) : ''))
       .then((d) => {
         setData(d)
         setLoadError('')
       })
       .catch((e: any) => setLoadError(e.message || 'تعذر تحميل بيانات البحث'))
       .finally(() => setLoading(false))
-  }, [])
+  }, [admissionId])
   useEffect(load, [load])
 
   const thesis = data?.thesis ?? null
@@ -234,10 +240,10 @@ export function StudentThesisTab() {
   }
 
   const admission = data?.admission ?? null
-  const gate = data?.examsGate ?? null
+  const gate = data?.thesisGate ?? null
   const plan = data?.thesisPlan ?? null
-  const canSubmitPlan = !thesis || ['PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status)
-  const canSubmitFinal = thesis && ['PLAN_APPROVED', 'FINAL_NEEDS_REVISION'].includes(thesis.status)
+  const canSubmitPlan = Boolean(gate?.open) && (!thesis || ['PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status))
+  const canSubmitFinal = Boolean(gate?.open && thesis && ['PLAN_APPROVED', 'FINAL_NEEDS_REVISION'].includes(thesis.status))
   const committee = committeeNames(thesis?.committee)
   const showDefense = !!thesis && (!!thesis.defenseDate || thesis.status === 'SCHEDULED' || thesis.status === 'RESULT_APPROVED')
   const extraction = thesis?.extractionStatus || null
@@ -276,19 +282,28 @@ export function StudentThesisTab() {
               </span>
             )}
           </div>
+          {(data?.admissions?.length || 0) > 1 && (
+            <div className="space-y-1.5">
+              <Label htmlFor="thesis-admission">التسجيل الدراسي</Label>
+              <select id="thesis-admission" value={admission?.id || ''} onChange={e => onSelectAdmission(e.target.value)} disabled={uploadPct !== null || roomOpen} className="w-full rounded-lg border border-slate-200 bg-white p-2 text-sm">
+                {data?.admissions.map(a => <option key={a.id} value={a.id}>{a.programTitle}{a.reference ? ' — ' + a.reference : ''}{a.enrollmentStatus === 'COMPLETED' ? ' (مكتمل)' : ''}</option>)}
+              </select>
+            </div>
+          )}
           {!admission && (
             <p className="rounded-xl bg-amber-50 p-3 text-xs font-bold leading-relaxed text-amber-800 ring-1 ring-amber-200">
               يظهر مسار بحث التخرج بعد إتمام التسجيل النهائي في البرنامج (سداد الرسوم واعتماد الإدارة وتعيين المشرف).
             </p>
           )}
-          {gate?.hasAnyExam && !gate.complete && (
+          {gate && !gate.open && (
             <div className="rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200">
               <p className="flex items-center gap-1.5 text-xs font-black text-amber-800">
-                <AlertTriangle className="h-4 w-4" /> تسليم البحث يتطلب اجتياز جميع الامتحانات أولاً
+                <AlertTriangle className="h-4 w-4" /> مسار التسليم غير مفتوح حاليًا
               </p>
-              {gate.missing.length > 0 && (
-                <p className="mt-1 text-[11px] font-bold leading-relaxed text-amber-700">المتبقي: {gate.missing.map((m) => m.title).join('، ')}</p>
-              )}
+              {gate.reasons.map((reason, index) => <p key={index} className="mt-1 text-[11px] font-bold leading-relaxed text-amber-700">{reason}</p>)}
+            </div>
+          )}
+          {gate?.open && <p className="text-xs font-bold text-emerald-700">استوفيت شروط فتح البحث — لا يُشترط نجاح المعدل التراكمي قبل البحث.</p>}
             </div>
           )}
         </CardContent>
@@ -408,7 +423,7 @@ export function StudentThesisTab() {
                       if (f) void uploadFile(f)
                     }}
                   />
-                  <Button size="sm" variant="outline" disabled={uploadPct !== null} onClick={() => fileInputRef.current?.click()} className="font-black">
+                  <Button size="sm" variant="outline" disabled={uploadPct !== null || !gate?.open || (thesis.status === 'SUBMITTED' && Boolean(thesis.fileName))} onClick={() => fileInputRef.current?.click()} className="font-black">
                     {uploadPct !== null ? <Loader2 className="ml-1 h-4 w-4 animate-spin" /> : <FileUp className="ml-1 h-4 w-4" />}
                     {uploadPct !== null ? `جارٍ الرفع… ${uploadPct}%` : thesis.fileName ? 'استبدال الملف' : 'رفع ملف البحث'}
                   </Button>
@@ -424,6 +439,8 @@ export function StudentThesisTab() {
         <ThesisSubmitForm
           key={`${thesis?.id || 'new'}-${canSubmitFinal ? 'FINAL' : 'PLAN'}-${thesis?.updatedAt || ''}`}
           stage={canSubmitFinal ? 'FINAL' : 'PLAN'}
+          admissionId={admission.id}
+          finalFileReady={!canSubmitFinal || Boolean(thesis?.downloadUrl)}
           initialTitle={thesis?.title || ''}
           initialAbstract={thesis?.abstract || ''}
           onDone={load}
@@ -552,11 +569,15 @@ export function StudentThesisTab() {
 
 function ThesisSubmitForm({
   stage,
+  admissionId,
+  finalFileReady,
   initialTitle,
   initialAbstract,
   onDone,
 }: {
   stage: 'PLAN' | 'FINAL'
+  admissionId: string
+  finalFileReady: boolean
   initialTitle: string
   initialAbstract: string
   onDone: () => void
@@ -572,11 +593,12 @@ function ThesisSubmitForm({
       toast({ title: 'بيانات ناقصة', description: 'العنوان مطلوب والملخص لا يقل عن 50 حرفاً', variant: 'destructive' })
       return
     }
+    if (stage === 'FINAL' && !finalFileReady) return
     setBusy(true)
     try {
       await api('/api/thesis', {
         method: 'POST',
-        body: JSON.stringify({ title: title.trim(), abstract: abstract.trim(), fileNote: fileNote.trim(), stage }),
+        body: JSON.stringify({ title: title.trim(), abstract: abstract.trim(), fileNote: fileNote.trim(), stage, admissionId }),
       })
       toast({
         title: stage === 'PLAN' ? 'سُلّمت خطة البحث' : 'سُلّم البحث النهائي',
@@ -596,7 +618,8 @@ function ThesisSubmitForm({
         <h4 className="text-sm font-black text-[#0f2b46]">{stage === 'PLAN' ? 'تسليم خطة البحث' : 'تسليم البحث النهائي'}</h4>
         <div className="space-y-1.5">
           <Label>عنوان البحث *</Label>
-          <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="عنوان بحث التخرج" maxLength={300} />
+          <Input value={title} onChange={(e) => setTitle(e.target.value)} readOnly={stage === 'FINAL'} placeholder="عنوان بحث التخرج" maxLength={300} />
+          {stage === 'FINAL' && <p className="text-[11px] text-slate-500">العنوان المعتمد ثابت؛ اطلب من الإدارة إعادة فتح الخطة إذا احتجت تعديله.</p>}
         </div>
         <div className="space-y-1.5">
           <Label>ملخص البحث * (50 حرفاً على الأقل — {abstract.trim().length} حرف)</Label>
@@ -606,12 +629,12 @@ function ThesisSubmitForm({
           <Label>ملاحظة للإدارة (اختياري)</Label>
           <Input value={fileNote} onChange={(e) => setFileNote(e.target.value)} maxLength={600} />
         </div>
-        <Button onClick={submit} disabled={busy} className="w-full bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
+        <Button onClick={submit} disabled={busy || !finalFileReady} className="w-full bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
           {busy ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <FileUp className="ml-2 h-4 w-4" />}
           {stage === 'PLAN' ? 'إرسال الخطة للاعتماد' : 'إرسال البحث النهائي'}
         </Button>
         {stage === 'FINAL' && (
-          <p className="text-[11px] font-bold leading-relaxed text-slate-400">بعد الإرسال يظهر هنا قسم رفع ملف البحث النهائي (PDF/DOCX) ليُحلَّل قبل المناقشة.</p>
+          <p className="text-[11px] font-bold leading-relaxed text-slate-400">ارفع ملف البحث النهائي (PDF/DOCX) قبل التسليم. لا يمكن استبدال النسخة المسلّمة إلا بطلب مراجعة من الإدارة.</p>
         )}
       </CardContent>
     </Card>
