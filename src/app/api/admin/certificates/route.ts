@@ -143,7 +143,7 @@ async function certificateNoticeSend(req: NextRequest, body: { certificateId?: u
   if (ctx.revision !== body.revision) {
     throw new CertificateNoticeError(409, 'تغيّرت بيانات الشهادة أو الطالب؛ أعد فتح الإشعار للتأكيد')
   }
-  const { emailTemplate, infoRows, isEmailDeliveryConfigured, sendEmailDetailed } = await import('@/lib/mailer')
+  const { emailTemplate, infoRows, isEmailDeliveryConfigured, sendCertificateNoticeEmail } = await import('@/lib/mailer')
   const { checkOfficialWhatsAppTemplate, getWhatsAppCloudConfig, sendOfficialWhatsAppTemplate, WhatsAppTemplateRequestError } = await import('@/lib/whatsapp-cloud')
   const config = getWhatsAppCloudConfig()
   const [name, serial, url] = ctx.parameters
@@ -170,7 +170,7 @@ async function certificateNoticeSend(req: NextRequest, body: { certificateId?: u
       if (!ctx.email) return 'لا يوجد بريد صالح للطالب'
       return await isEmailDeliveryConfigured() ? null : 'خدمة البريد غير مهيأة'
     }, async () => {
-      const delivery = await sendEmailDetailed({
+      const delivery = await sendCertificateNoticeEmail({
         to: ctx.email!, identityMail: true, event: 'CERTIFICATE_VERIFIED',
         subject: 'توثيق وتصديق الشهادة — الأكاديمية الأمريكية للاستشارات والتدريب', text,
         html: emailTemplate('توثيق وتصديق الشهادة',
@@ -180,7 +180,7 @@ async function certificateNoticeSend(req: NextRequest, body: { certificateId?: u
           { label: 'التحقق من الشهادة', url }),
       })
       if (delivery === 'SENT') return { status: 'SENT' }
-      if (delivery === 'SKIPPED') return { status: 'RETRYABLE', message: 'لم يرسل البريد؛ تحقق من إعدادات البريد وبيانات الطالب.' }
+      if (delivery === 'RETRYABLE') return { status: 'RETRYABLE', message: 'لم يقبل مزود البريد الرسالة؛ تحقق من إعدادات البريد وعنوان الطالب ثم أعد المحاولة.' }
       return { status: 'UNKNOWN', message: 'تعذر تأكيد إرسال البريد؛ راجع سجل البريد قبل إعادة الإرسال.' }
     }),
     run('whatsapp', async () => {
