@@ -5,6 +5,7 @@ import dynamic from 'next/dynamic'
 import { api } from '@/lib/store'
 import { ThesisFileReport, type ArchivedThesisFile } from '@/components/aact/ThesisFileReport'
 import { StudentThesisExtensionPanel, type ThesisDeadlineInfo, type ThesisExtensionItem } from '@/components/aact/ThesisExtensions'
+import { deriveThesisJourney, type JourneyState } from '@/lib/thesis-journey'
 import { defenseModes, type DefenseMode } from '@/lib/thesis-meeting'
 import { useToast } from '@/hooks/use-toast'
 import { Card, CardContent } from '@/components/ui/card'
@@ -283,6 +284,9 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
   const showDefense = !!thesis && (!!thesis.defenseDate || thesis.status === 'SCHEDULED' || thesis.status === 'RESULT_APPROVED')
   const extraction = thesis?.extractionStatus || null
   const processing = !!extraction && ['UPLOADED', 'EXTRACTING', 'ANALYZING'].includes(extraction)
+  const journey = deriveThesisJourney({ admissionStatus: admission?.status, enrollmentStatus: data?.admissions?.find(item => item.id === admission?.id)?.enrollmentStatus, gate, titleRequest: latestTitleRequest, thesis, titleScopeClear: data?.titleScopeClear, deadlineExpired: deadline?.expired })
+  const journeyLabels: Record<JourneyState, string> = { DONE: 'مكتمل', CURRENT: 'متاح / قيد الإجراء', BLOCKED: 'مغلق', ATTENTION: 'يحتاج إجراء', HISTORICAL: 'سجل سابق' }
+  const journeyColors: Record<JourneyState, string> = { DONE: 'text-emerald-700 bg-emerald-50', CURRENT: 'text-blue-800 bg-blue-50', BLOCKED: 'text-slate-600 bg-slate-100', ATTENTION: 'text-amber-800 bg-amber-50', HISTORICAL: 'text-slate-700 bg-slate-100' }
 
   return (
     <div className="space-y-4">
@@ -340,6 +344,24 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
           )}
           {gate?.open && <p className="text-xs font-bold text-emerald-700">استوفيت شروط فتح البحث — لا يُشترط نجاح المعدل التراكمي قبل البحث.</p>}
           {admission && deadline?.effective && <StudentThesisExtensionPanel key={admission.id} admissionId={admission.id} deadline={deadline} requests={data?.extensionRequests || []} canRequest={canRequestExtension} onDone={load} />}
+        </CardContent>
+      </Card>
+
+      <Card className="border-[#0f2b46]/10 bg-white" dir="rtl">
+        <CardContent className="space-y-3 p-4">
+          <h4 className="text-sm font-black text-[#0f2b46]">رحلة بحث التخرج</h4>
+          <p className="text-xs text-slate-600">تُعرض حالة المراحل لهذا التسجيل من بيانات الأكاديمية؛ لا يفتح هذا العرض صلاحيات التسليم أو المناقشة.</p>
+          <ol className="grid gap-2 sm:grid-cols-2">
+            {journey.map((stage, index) => (
+              <li key={stage.id} className="rounded-lg border border-slate-200 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="text-xs font-black text-[#0f2b46]">{index + 1}. {stage.title}</span>
+                  <span className={'rounded px-2 py-1 text-[10px] font-bold ' + journeyColors[stage.state]}>{journeyLabels[stage.state]}</span>
+                </div>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">{stage.detail}</p>
+              </li>
+            ))}
+          </ol>
         </CardContent>
       </Card>
 

@@ -11,7 +11,7 @@ Baseline 5cb69fe: six CI workflows passed; seven PostgreSQL research tests passe
 - [ ] AI/supervisor scope audit: restrict human supervisor academic context and card preview to assigned admission/program, pair student assistant thesis with displayed admission, isolate text defense to selected thesis, reject ambiguous scheduled defense. Integration regression added (CI pending). Still audit alternate Gemini session and remaining channel/file/legacy paths; unscoped historical data retained but omitted from assigned-supervisor context.
 - [x] Final submission deadline enforced server-side; student remaining days, request/history, and separate admin decision queue with mandatory reason and per-enrollment extension. Preserves original admission deadline (including legacy null) and program/semester renewals. Extensions add 1–365 approved days per request from the later of effective deadline or decision date. Integration regression added; exact-head CI and staging acceptance pending.
 - [x] Server-side search/filter/pagination for all admin research records, including Arabic normalization, stable ordering, real total counts, and bounded pages; isolated PostgreSQL regression added (CI pending).
-- [ ] Explicit end-to-end student stage timeline with reasons/next action.
+- [x] Student 12-stage journey timeline with explicit reasons, blocked/pending/revision states, and historical uncertainty; derived from scoped API facts without granting permissions. Regression added; CI and staging pending.
 
 ## 2 — Titles and plans
 - [x] Optional academy title bank and student proposal; AI-generated admin bank; approval and rejection, lock approved title at final submission; formal pre-upload title changes.

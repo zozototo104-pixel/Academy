@@ -487,3 +487,23 @@ pgTest('assigned supervisor and defense contexts isolate different program resea
     await db.program.deleteMany({ where: { id: other } })
   }
 })
+
+
+const { deriveThesisJourney } = await import('@/lib/thesis-journey')
+
+test('student timeline distinguishes pending title, deadline, incomplete analysis, old readiness and history', () => {
+  const gate = { open: true, reasons: [] }
+  const state = (facts: Parameters<typeof deriveThesisJourney>[0], stage: string) => deriveThesisJourney(facts).find(item => item.id === stage)?.state
+  expect(deriveThesisJourney({ gate }).length).toBe(12)
+  expect(state({ gate, titleRequest: { status: 'PENDING' } }, 'titleApproval')).toBe('CURRENT')
+  expect(state({ gate, titleScopeClear: false }, 'title')).toBe('BLOCKED')
+  expect(state({ gate, deadlineExpired: true, thesis: { status: 'PLAN_APPROVED' } }, 'submission')).toBe('ATTENTION')
+  const partial = { gate, thesis: { status: 'SUBMITTED', downloadUrl: '/file', fileVersion: 2, supervisorReadyVersion: 1, extractionStatus: 'FAILED' } }
+  expect(state(partial, 'analysis')).toBe('ATTENTION')
+  expect(state(partial, 'review')).toBe('BLOCKED')
+  expect(state({ ...partial, thesis: { ...partial.thesis, extractionStatus: 'READY' } }, 'review')).toBe('CURRENT')
+  expect(state({ ...partial, thesis: { ...partial.thesis, extractionStatus: 'READY', supervisorReadyVersion: 2 } }, 'review')).toBe('DONE')
+  expect(state({ gate, thesis: { status: 'RESULT_APPROVED', passed: false } }, 'result')).toBe('ATTENTION')
+  expect(state({ gate, thesis: { status: 'RESULT_APPROVED', passed: true } }, 'graduation')).toBe('CURRENT')
+  expect(state({ gate, thesis: { status: 'RESULT_APPROVED' } }, 'analysis')).toBe('HISTORICAL')
+})
