@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [fix/academy-audit-20261130, feat/certificate-student-notification]
+    branches: [fix/academy-audit-20261130, feat/certificate-student-notification, feat/graduation-research-workflow]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -51,6 +51,8 @@ jobs:
         run: bun test --isolate tests/lectures/student-zoom-embed-hang.test.ts tests/lectures/lecture-admin-ui.test.ts tests/lectures/lecture-student.test.ts tests/admin/lecture-session-delete-dialog.test.ts
       - name: Test dynamic AI provider registration, routing and safe free-model filtering
         run: bun test --isolate tests/ai/router-manual-provider-order.test.ts
+      - name: Verify research eligibility, enrollment isolation, and defense permissions
+        run: bun test tests/academic/progression-gates.test.ts && bun test tests/academic/academic-b2.test.ts && bun test tests/defense/defense-guests.test.ts && bun test tests/academic/academic-b1.test.ts && bun test tests/uploads/chunk-upload-bounds.test.ts && bun test tests/files/replaced-files-cleanup.test.ts
       - name: Check TypeScript
         run: bun run typecheck
 
