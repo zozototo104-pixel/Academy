@@ -7,6 +7,8 @@ let appealUpdateCount = 1
 let storedReadResult: { buffer: Buffer; mimeType: string } | null = null
 let certificate: any
 let thesisRows: any[] = []
+let titleRequests: any[] = []
+const bankTopics = [{ id: 'topic-new', programId: 'program-new', title: 'عنوان معتمد من البنك', status: 'APPROVED', source: 'ADMIN' }, { id: 'topic-old', programId: 'program-old', title: 'عنوان لبرنامج آخر', status: 'APPROVED', source: 'ADMIN' }]
 let singleAdmission = false
 let gateOpen = true
 let completedEnrollment = false
@@ -61,6 +63,31 @@ const db: any = {
       return row
     },
   },
+  thesisTopic: {
+    findMany: async ({ where }: any) => bankTopics.filter(row => matchWhere(row, where)),
+    findFirst: async ({ where }: any) => bankTopics.find(row => matchWhere(row, where)) || null,
+  },
+  thesisTopicRequest: {
+    findMany: async ({ where }: any) => [...titleRequests].reverse().filter(row => matchWhere(row, where)),
+    findFirst: async ({ where }: any) => [...titleRequests].reverse().find(row => matchWhere(row, where)) || null,
+    findUnique: async ({ where }: any) => titleRequests.find(row => matchWhere(row, where)) || null,
+    findUniqueOrThrow: async ({ where }: any) => {
+      const row = titleRequests.find(r => matchWhere(r, where))
+      if (!row) throw new Error('Missing title request')
+      return row
+    },
+    create: async ({ data }: any) => {
+      const row = { id: 'request-' + (titleRequests.length + 1), ...data, createdAt: new Date(), user: { name: 'طالب', email: 'student@example.test' } }
+      titleRequests.push(row)
+      return row
+    },
+    updateMany: async ({ where, data }: any) => {
+      const row = titleRequests.find(r => matchWhere(r, where))
+      if (!row) return { count: 0 }
+      Object.assign(row, data)
+      return { count: 1 }
+    },
+  },
   admissionApplication: {
     // نطاق المشرف (supervisor-scope): في عالم هذا الاختبار الطالب student-1
     // معيّن على supervisor-1 — اختبار التسجيل يختبر مسار التخزين الخارجي
@@ -69,10 +96,10 @@ const db: any = {
       if (where?.userId === 'student-1' && where?.supervisorId === 'supervisor-1' && (!where.id || where.id === 'adm-new')) return { id: 'adm-new' }
       return null
     },
-    findMany: async () => ([
+    findMany: async (args: any = {}) => ([
       { id: 'adm-new', userId: 'student-1', email: 'student@example.test', status: 'THESIS', programId: 'program-new', program: 'برنامج جديد', reference: 'NEW', approvedAt: new Date(), thesisDeadline: null, createdAt: new Date('2026-02-01'), programRef: { id: 'program-new', slug: 'new', category: 'DIPLOMA' } },
       { id: 'adm-old', userId: 'student-1', email: 'student@example.test', status: 'THESIS', programId: 'program-old', program: 'برنامج قديم', reference: 'OLD', approvedAt: new Date(), thesisDeadline: null, createdAt: new Date('2026-01-01'), programRef: { id: 'program-old', slug: 'old', category: 'DIPLOMA' } },
-    ]).slice(0, singleAdmission ? 1 : 2),
+    ]).slice(0, singleAdmission ? 1 : 2).filter(row => matchWhere(row, args.where)),
     findUnique: async ({ where }: any) => (await db.admissionApplication.findMany()).find((a: any) => a.id === where.id) || null,
     update: async ({ where, data }: any) => { calls.push(`admission.update:${where.id}:${data.status}`); return { id: where.id, ...data } },
   },
@@ -109,6 +136,7 @@ mock.module('@/lib/auth', () => ({
   ...realAuth,
   requireAdmin: async () => ({ id: 'admin-1', name: 'مدير', role: 'ADMIN' }),
   getCurrentUser: async () => currentUser,
+  requireUser: async () => currentUser,
 }))
 
 const realEnrollmentCompletion = await import('../../src/lib/enrollment-completion')
@@ -121,6 +149,7 @@ mock.module('@/lib/enrollment-completion', () => ({
 const realNotify = await import('../../src/lib/notify')
 mock.module('@/lib/notify', () => ({
   ...realNotify,
+  notifyAdmins: async () => {},
   notify: async (...args: any[]) => { calls.push(`notify:${args[0]}:${args[2]}`) },
   audit: async (...args: any[]) => { calls.push(`audit:${args[1]}:${args[3]}`) },
 }))
@@ -151,6 +180,10 @@ mock.module('@/lib/w3c/certificate-credential', () => ({ ...realCertificateCrede
 const realCertificateEligibility = await import('../../src/lib/certificate-eligibility')
 mock.module('@/lib/certificate-eligibility', () => ({ ...realCertificateEligibility, evaluateCertificateRecordEligibility: async () => ({ ok: true, gradeLabel: 'امتياز' }) }))
 
+const realMailer = await import('../../src/lib/mailer')
+mock.module('@/lib/mailer', () => ({ ...realMailer, emailThesisTopicDecision: async () => {} }))
+const topicRoute = await import('../../src/app/api/thesis/topics/route')
+const topicAdminRoute = await import('../../src/app/api/admin/thesis-topics/route')
 const appealsRoute = await import('../../src/app/api/admin/appeals/route')
 const defenseRecordingRoute = await import('../../src/app/api/admin/defense-recording/route')
 const adminCertificatesRoute = await import('../../src/app/api/admin/certificates/route')
@@ -165,6 +198,7 @@ beforeEach(() => {
   calls.splice(0, calls.length)
   appealUpdateCount = 1
   singleAdmission = false
+  titleRequests = []
   gateOpen = true
   completedEnrollment = false
   storedReadResult = { buffer: Buffer.from('webm-data'), mimeType: 'video/webm' }
@@ -230,7 +264,7 @@ describe('academic B2 safety', () => {
     expect(loaded.status).toBe(200)
     expect((await json(loaded)).thesis.id).toBe('thesis-legacy')
     expect(thesisRows[0].admissionId).toBeNull()
-    const submitted = await post({ admissionId: 'adm-new' })
+    const submitted = await post({ admissionId: 'adm-new', title: 'رسالة قديمة' })
     expect(submitted.status).toBe(200)
     expect((await json(submitted)).thesis.id).toBe('thesis-legacy')
     expect(thesisRows).toHaveLength(1)
@@ -254,7 +288,7 @@ describe('academic B2 safety', () => {
     expect((await post({ admissionId: 'foreign-admission' })).status).toBe(403)
     const loaded = await get('adm-old')
     expect((await json(loaded)).thesis.id).toBe('thesis-old')
-    const res = await post({ admissionId: 'adm-old' })
+    const res = await post({ admissionId: 'adm-old', title: 'رسالة قديمة' })
     expect(res.status).toBe(200)
     expect((await json(res)).thesis.id).toBe('thesis-old')
     expect(thesisRows.find(row => row.id === 'thesis-new')?.title).toBe('رسالة جديدة')
@@ -280,5 +314,52 @@ describe('academic B2 safety', () => {
     expect((await post({ admissionId: 'adm-new', stage: 'FINAL', title: target.title })).status).toBe(200)
     expect(target.status).toBe('SUBMITTED')
     expect((await post({ admissionId: 'adm-new', stage: 'FINAL', title: target.title })).status).toBe(403)
+  })
+
+  const propose = (values: Record<string, unknown> = {}) => topicRoute.POST(new NextRequest('https://academy.test/api/thesis/topics', {
+    method: 'POST', body: JSON.stringify({ admissionId: 'adm-new', programId: 'program-new', rationale: 'موضوع مناسب للتخصص', ...values }),
+  }))
+  const decide = (requestId: string, status: string, values: Record<string, unknown> = {}) => topicAdminRoute.PATCH(new NextRequest('https://academy.test/api/admin/thesis-topics', {
+    method: 'PATCH', body: JSON.stringify({ requestId, status, ...values }),
+  }))
+
+  test('new title request must be approved before creating a plan; selected bank title is authoritative', async () => {
+    thesisRows = []
+    expect((await post({ admissionId: 'adm-new' })).status).toBe(409)
+    gateOpen = false
+    expect((await propose({ proposedTitle: 'عنوان خاص' })).status).toBe(403)
+    gateOpen = true
+    expect((await propose({ topicId: 'topic-old' })).status).toBe(409)
+    const requested = await propose({ topicId: 'topic-new', proposedTitle: 'عنوان مختلف' })
+    expect(requested.status).toBe(200)
+    const request = (await json(requested)).request
+    expect(request.proposedTitle).toBe(bankTopics[0].title)
+    expect((await propose({ proposedTitle: 'طلب مكرر' })).status).toBe(409)
+    expect((await post({ admissionId: 'adm-new', title: request.proposedTitle, topicRequestId: request.id })).status).toBe(409)
+    expect((await decide(request.id, 'APPROVED')).status).toBe(200)
+    expect((await post({ admissionId: 'adm-new', title: 'عنوان غير معتمد', topicRequestId: request.id })).status).toBe(409)
+    expect((await post({ admissionId: 'adm-old', title: request.proposedTitle, topicRequestId: request.id })).status).toBe(409)
+    const submitted = await post({ admissionId: 'adm-new', title: request.proposedTitle, topicRequestId: request.id })
+    expect(submitted.status).toBe(200)
+    expect(thesisRows[0].title).toBe(request.proposedTitle)
+    expect((await decide(request.id, 'NEEDS_REVISION', { adminNote: 'سبب' })).status).toBe(409)
+  })
+
+  test('administrative corrected title preserves original proposal and permits only the new approved title', async () => {
+    thesisRows = []
+    const original = await propose({ proposedTitle: 'مقترح الطالب' })
+    expect(original.status).toBe(200)
+    const request = (await json(original)).request
+    expect((await decide(request.id, 'APPROVED', { approvedTitle: 'عنوان معدل' })).status).toBe(400)
+    const corrected = await decide(request.id, 'APPROVED', { approvedTitle: 'عنوان معدل', adminNote: 'تحديد نطاق البحث' })
+    expect(corrected.status).toBe(200)
+    const approved = (await json(corrected)).request
+    expect(titleRequests).toHaveLength(2)
+    expect(titleRequests[0].proposedTitle).toBe('مقترح الطالب')
+    expect(titleRequests[0].status).toBe('NEEDS_REVISION')
+    expect(approved.proposedTitle).toBe('عنوان معدل')
+    expect((await decide(request.id, 'APPROVED')).status).toBe(409)
+    expect((await post({ admissionId: 'adm-new', title: 'مقترح الطالب', topicRequestId: request.id })).status).toBe(409)
+    expect((await post({ admissionId: 'adm-new', title: approved.proposedTitle, topicRequestId: approved.id })).status).toBe(200)
   })
 })
