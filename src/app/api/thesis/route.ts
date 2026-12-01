@@ -40,7 +40,7 @@ async function studyAdmissions(userId: string) {
       supervisor: { select: { name: true } },
     },
   })).filter(isStudyAdmission)
-  const choices = []
+  const choices: Array<{ admission: (typeof admissions)[number]; enrollment: { id: string; status: string } }> = []
   for (const admission of admissions) {
     if (!admission.programId) continue
     const enrollment = await db.enrollment.findUnique({
