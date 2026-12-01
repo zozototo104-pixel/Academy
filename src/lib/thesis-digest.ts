@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { thesisScientificReportSchema } from '@/lib/thesis-scientific-report'
 
 export const thesisDigestSchema = z.object({
   problem: z.string().default(''),
@@ -12,6 +13,7 @@ export const thesisDigestSchema = z.object({
   referencesCount: z.number().int().min(0).default(0),
   weaknesses: z.array(z.string()).default([]),
   sectionMap: z.array(z.object({ title: z.string(), chunkFrom: z.number().int(), chunkTo: z.number().int() })).default([]),
+  scientificReport: thesisScientificReportSchema.optional(),
 })
 
 export type ThesisDigest = z.infer<typeof thesisDigestSchema>

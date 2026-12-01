@@ -1641,6 +1641,8 @@ model ThesisSubmission {
   defenseGuestInvites DefenseGuestInvite[]
   reviewNotes ThesisReviewNote[]
   chunks ThesisChunk[]
+  analysisAttempts ThesisAnalysisAttempt[]
+  preparationQuestions ThesisPreparationQuestion[]
   resultScore Float?
   passed      Boolean?
   reviewedAt  DateTime?
@@ -1667,6 +1669,53 @@ model ThesisFileVersion {
 
   @@unique([thesisId, version])
   @@index([storageKey])
+}
+
+// One durable record for each acquired processing lease. STARTED records
+// with expired leases are interrupted attempts, not successful analyses.
+model ThesisAnalysisAttempt {
+  id String @id @default(cuid())
+  thesisId String
+  thesis ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
+  fileVersion Int
+  token String @unique
+  trigger String // PROCESS | RETRY
+  actorId String?
+  beforePhase String?
+  afterPhase String?
+  state String @default("STARTED") // STARTED | COMPLETED | FAILED | INTERRUPTED
+  progress Json?
+  failureCode String?
+  startedAt DateTime @default(now())
+  finishedAt DateTime?
+  @@index([thesisId, fileVersion, startedAt])
+}
+
+// Private preparation material. Never include this relation in student
+// projections, public digests, archives returned to students or AI contexts.
+model ThesisPreparationQuestion {
+  id String @id @default(cuid())
+  thesisId String
+  thesis ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
+  fileVersion Int
+  generation String // per-analysis generation, or MANUAL
+  sourceKey String
+  origin String // AI | HUMAN
+  question String
+  focus String
+  expectedDiscussion String?
+  evidence Json?
+  status String @default("DRAFT") // DRAFT | APPROVED | RETIRED
+  authorId String?
+  authorName String?
+  reviewedById String?
+  reviewedByName String?
+  reviewedAt DateTime?
+  reviewNote String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([thesisId, fileVersion, generation, sourceKey])
+  @@index([thesisId, fileVersion, createdAt])
 }
 
 model ThesisChunk {
