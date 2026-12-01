@@ -1675,6 +1675,43 @@ pgTest('research workspace separates delegated plan decisions, private recommend
 })
 
 
+pgTest('historical messages stay read-only, cannot be erased at legacy start, and are never attributed to a managed attempt', async () => {
+  const { POST: legacyDefense } = await import('@/app/api/defense/route')
+  const { createScheduledDefenseSession } = await import('@/lib/defense-sessions')
+  const { id } = await fixture('-legacy-evidence')
+  try {
+    const scheduled = await db.thesisSubmission.update({ where: { id }, data: {
+      status: 'SCHEDULED', extractionStatus: 'READY', defenseDate: new Date(), defenseStatus: null,
+      defenseMinutes: 'محضر تاريخي لا يُستبدل', committee: 'اسم قديم غير مرتبط بحساب',
+    } })
+    const marker = 'LEGACY_EVIDENCE_' + prefix
+    const historical = await db.defenseMessage.create({ data: { thesisId: id, role: 'STUDENT', content: marker, score: 7 } })
+    const getEvidence = () => defenseSessions(new NextRequest('https://academy.test/api/defense/sessions?' + new URLSearchParams({ thesisId: id, legacy: '1' })))
+    actor = student
+    expect((await getEvidence()).status).toBe(404)
+    const blocked = await legacyDefense(request({ thesisId: id, action: 'start' }))
+    expect(blocked.status).toBe(409)
+    expect((await blocked.json()).code).toBe('LEGACY_DEFENSE_HISTORY')
+    actor = supervisor
+    expect((await getEvidence()).status).toBe(404)
+    actor = admin
+    const original = await (await getEvidence()).json()
+    expect(original.metadata.defenseMinutes).toBe(scheduled.defenseMinutes)
+    expect(original.messages).toHaveLength(1)
+    expect(original.messages[0]).toMatchObject({ id: historical.id, content: marker, score: 7 })
+    expect(original.hasManaged).toBe(false)
+    await db.$transaction(tx => createScheduledDefenseSession(tx, scheduled, admin.id))
+    const separated = await (await getEvidence()).json()
+    expect(separated.hasManaged).toBe(true)
+    expect(separated.metadata).toBeNull()
+    expect(separated.messages[0].id).toBe(historical.id)
+    expect(await db.defenseMessage.count({ where: { thesisId: id } })).toBe(1)
+  } finally {
+    actor = admin
+    await db.thesisSubmission.deleteMany({ where: { id } })
+  }
+})
+
 pgTest('legacy minutes survive result approval and stale edits cannot replace the full record', async () => {
   actor = admin
   const { id } = await fixture('-legacy-minutes')
@@ -1847,6 +1884,12 @@ pgTest('attempt archive, provider switching and optional advisory never reset hu
     expect((await (await upload(bytes)).json()).duplicate).toBe(true)
     const file = await db.defenseSessionArchive.findUniqueOrThrow({ where: { id: entryId } })
     expect(await canAccessStorageKeyWithClient(db, file.storageKey!, student)).toBe(false)
+    expect(await canAccessStorageKeyWithClient(db, file.storageKey!, admin)).toBe(false)
+    const { handleStorageFileGet } = await import('@/lib/storage-file-handler')
+    for (const suffix of ['', '?download=1&expires=9999999999999&signature=not-a-real-signature']) {
+      const generic = await handleStorageFileGet(new NextRequest('https://academy.test/api/files/' + file.storageKey + suffix), { params: { key: file.storageKey!.split('/') } })
+      expect(generic.status).toBe(403)
+    }
     expect((await read(entryId)).status).toBe(200)
     const originalRecording = defenseArchiveFiles.get(file.storageKey!)!
     const tamperedRecording = Buffer.from(originalRecording.buffer)

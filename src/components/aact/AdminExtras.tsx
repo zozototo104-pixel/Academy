@@ -562,7 +562,7 @@ export function AdminThesisTab() {
                       </p>
                       </>
                     )}
-                    {(t.status === 'SCHEDULED' || !!t.defenseSessions?.length) && <DefenseSessionCommittee key={'committee-' + (t.defenseSessions?.[0]?.id || t.id)} thesisId={t.id} onChanged={load} />}
+                    {(t.status === 'SCHEDULED' || t.status === 'RESULT_APPROVED' || !!t.defenseSessions?.length) && <DefenseSessionCommittee key={'committee-' + (t.defenseSessions?.[0]?.id || t.id)} thesisId={t.id} onChanged={load} />}
                     {['CANCELLED','POSTPONED'].includes(t.defenseSessions?.[0]?.state || '') && <p className="text-xs font-bold text-amber-800">{t.defenseSessions?.[0]?.state === 'CANCELLED' ? 'الموعد ملغى' : 'الموعد مؤجل'} — استخدم إدارة موعد المناقشة أعلاه لتحديد موعد جديد.</p>}
                     {/* نتيجة جلسة المناقشة المرئية وخبير الذكاء الاصطناعي */}
                     {(t.fileVersion || t.fileUrl || t.aiScore != null || t.status === 'SCHEDULED' || t.defenseMinutes) ? (

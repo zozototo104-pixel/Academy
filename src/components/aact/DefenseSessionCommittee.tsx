@@ -41,6 +41,59 @@ export function DefenseSessionCommittee({ thesisId, onChanged }: { thesisId: str
     {open && (error ? <p role="alert">{error}</p> : !data ? <p>جارٍ التحميل...</p> : !data.session ? <p>موعد تاريخي بلا هوية جلسة مستقلة؛ لم تُستنتج لجنة من الأسماء المحفوظة.</p> :
       <CommitteeEditor key={data.session.id + ':' + data.session.committeeRevision} session={data.session} initialCandidates={data.candidates}
         refresh={() => { setData(null); setReload(v => v + 1); onChanged?.() }} />)}
+    {open && <LegacyDefenseEvidence key={thesisId} thesisId={thesisId} />}
+  </div>
+}
+
+type LegacyEvidence = { messages: { id: string; role: string; content: string; createdAt: string; score: number | null }[];
+  count: number; page: number; pageSize: number; hasManaged: boolean; hasRecording: boolean;
+  metadata: { defenseDate: string | null; defenseStatus: string | null; defenseCompletedAt: string | null;
+    committee: string | null; defenseAttendance: string | null; defenseMinutes: string | null;
+    resultScore: number | null; writtenScore: number | null; passed: boolean | null } | null }
+
+function LegacyDefenseEvidence({ thesisId }: { thesisId: string }) {
+  const [open, setOpen] = useState(false)
+  const [page, setPage] = useState(1)
+  const [data, setData] = useState<LegacyEvidence | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    api<LegacyEvidence>('/api/defense/sessions?' + new URLSearchParams({ thesisId, legacy: '1', page: String(page) }))
+      .then(value => { if (!cancelled) { setData(value); setError('') } })
+      .catch(err => { if (!cancelled) { setData(null); setError(errorText(err)) } })
+    return () => { cancelled = true }
+  }, [thesisId, open, page])
+  return <div className="space-y-2 rounded border p-2 text-xs">
+    <Button type="button" size="sm" variant="outline" aria-expanded={open} onClick={() => { setOpen(!open); setData(null); setError('') }}>السجل التاريخي غير المنسوب لمحاولة — للإدارة فقط</Button>
+    {open && <>
+      <p>عرض للقراءة فقط. لا يُستنتج الحضور أو هوية اللجنة أو نتيجة جديدة من السجلات القديمة.</p>
+      {error ? <p role="alert">{error}</p> : !data ? <p>جارٍ التحميل...</p> : <>
+        {data.hasManaged && <p className="text-amber-700">توجد محاولات مستقلة؛ لا تُنسب الرسائل التاريخية لأي منها. لا نعرض حقول البحث الحالية بوصفها سجلًا تاريخيًا.</p>}
+        {data.metadata && <div className="space-y-1">
+          {data.metadata.defenseDate && <p>الموعد المحفوظ: {new Date(data.metadata.defenseDate).toLocaleString('ar-EG')}</p>}
+          {data.metadata.defenseStatus && <p>الحالة المحفوظة: {data.metadata.defenseStatus}</p>}
+          {data.metadata.defenseCompletedAt && <p>وقت الإكمال المسجل: {new Date(data.metadata.defenseCompletedAt).toLocaleString('ar-EG')}</p>}
+          {data.metadata.committee && <p className="break-words">أسماء اللجنة التاريخية: {data.metadata.committee}</p>}
+          {data.metadata.defenseAttendance && <p className="whitespace-pre-wrap">الحضور المحفوظ: {data.metadata.defenseAttendance}</p>}
+          {data.metadata.defenseMinutes && <details><summary>المحضر الكامل المحفوظ</summary><p className="whitespace-pre-wrap break-words">{data.metadata.defenseMinutes}</p></details>}
+          {data.metadata.writtenScore != null && <p>علامة البحث المحفوظة: {data.metadata.writtenScore}</p>}
+          {data.metadata.resultScore != null && <p>علامة المناقشة المحفوظة: {data.metadata.resultScore}</p>}
+          {data.metadata.passed != null && <p>القرار المسجل: {data.metadata.passed ? 'اجتاز' : 'لم يجتز'}</p>}
+          {data.hasRecording && <a className="underline" href={'/api/admin/defense-recording?' + new URLSearchParams({ thesisId })} target="_blank" rel="noreferrer">عرض التسجيل التاريخي</a>}
+        </div>}
+        <p>عدد الرسائل التاريخية: {data.count}</p>
+        {data.messages.map(message => <div key={message.id} className="rounded bg-slate-50 p-2">
+          <p className="font-bold">{message.role} · {new Date(message.createdAt).toLocaleString('ar-EG')}</p>
+          <p className="whitespace-pre-wrap break-words">{message.content}</p>
+          {message.score != null && <p>التقييم القديم المسجل: {message.score}</p>}
+        </div>)}
+        {data.count > data.pageSize && <div className="flex gap-2">
+          <Button type="button" size="sm" disabled={data.page <= 1} onClick={() => { setData(null); setPage(data.page - 1) }}>السابق</Button>
+          <Button type="button" size="sm" disabled={data.page * data.pageSize >= data.count} onClick={() => { setData(null); setPage(data.page + 1) }}>التالي</Button>
+        </div>}
+      </>}
+    </>}
   </div>
 }
 

@@ -133,7 +133,12 @@ export async function POST(req: NextRequest) {
       if (thesis.defenseStatus === 'NEEDS_REVIEW') {
         return NextResponse.json({ error: 'مناقشتك بانتظار مراجعة اللجنة ولا يمكن إعادة تشغيلها أو حذف رسائلها. تواصل مع الإدارة لمتابعة القرار.', code: 'DEFENSE_NEEDS_REVIEW' }, { status: 409 })
       }
-      await db.defenseMessage.deleteMany({ where: { thesisId: thesis.id } })
+      // A legacy status can be missing even when real messages exist.
+      // Never erase them to make a new AI session look fresh.
+      const historical = await db.defenseMessage.findFirst({ where: { thesisId: thesis.id }, select: { id: true } })
+      if (historical || thesis.defenseCompletedAt || thesis.defenseMinutes || thesis.recordingStorageKey || thesis.recordingData || thesis.recordingUrl || thesis.resultScore != null || thesis.passed != null) {
+        return NextResponse.json({ error: 'يوجد سجل سابق محفوظ؛ راجع الإدارة قبل بدء محاولة جديدة.', code: 'LEGACY_DEFENSE_HISTORY' }, { status: 409 })
+      }
       const digest = legacyDefense ? null : await getThesisDigest(thesis.id)
       const digestContext = legacyDefense ? thesis.abstract : summarizeDigestForPrompt(digest, 6000)
       const wholeThesisContext = legacyDefense ? '' : await buildThesisDefenseContextFromDb(thesis.id, { thesisTitle: thesis.title, focusQuery: 'افتتاح المناقشة: مشكلة البحث والمنهجية والنتائج والإسهام ونقاط الضعف', maxChars: 18000 })
@@ -144,20 +149,30 @@ export async function POST(req: NextRequest) {
           : `وضع المشرف الحالي: عضو لجنة مناقشة بحث تخرج.\nتصرف مثل مناقش بشري قرأ البحث كله.\n${wholeThesisContext}`
       )
       const opening = await aiOpening(thesis.title, digestContext, defenseAcademicContext)
-      await db.thesisSubmission.update({
-        where: { id: thesis.id, status: 'SCHEDULED' },
-        data: { defenseStatus: 'IN_PROGRESS' },
+      const started = await db.$transaction(async tx => {
+        // Recheck after the provider call. Do not race a new managed session,
+        // a second legacy start, or another archival write.
+        await tx.$queryRaw`SELECT id FROM "ThesisSubmission" WHERE id = ${thesis.id} FOR UPDATE`
+        const fresh = await tx.thesisSubmission.findUnique({ where: { id: thesis.id }, select: {
+          userId: true, admissionId: true, status: true, defenseStatus: true, defenseDate: true,
+          fileVersion: true, planVersion: true, defenseMinutes: true, defenseCompletedAt: true,
+          recordingStorageKey: true, recordingData: true, recordingUrl: true, resultScore: true, passed: true,
+          defenseSessions: { take: 1, select: { id: true } },
+        } })
+        if (!fresh || fresh.userId !== user.id || fresh.admissionId !== thesis.admissionId || fresh.status !== 'SCHEDULED' ||
+            fresh.defenseStatus || fresh.defenseDate?.getTime() !== thesis.defenseDate?.getTime() ||
+            fresh.fileVersion !== thesis.fileVersion || fresh.planVersion !== thesis.planVersion ||
+            fresh.defenseSessions.length || fresh.defenseCompletedAt || fresh.defenseMinutes ||
+            fresh.recordingStorageKey || fresh.recordingData || fresh.recordingUrl || fresh.resultScore != null || fresh.passed != null ||
+            await tx.defenseMessage.findFirst({ where: { thesisId: thesis.id }, select: { id: true } })) return false
+        await tx.thesisSubmission.update({ where: { id: thesis.id }, data: { defenseStatus: 'IN_PROGRESS' } })
+        await tx.defenseMessage.createMany({ data: [
+          { thesisId: thesis.id, role: 'SYSTEM', content: `بدأت جلسة المناقشة عبر الفيديو كونفرنس — ${QUESTIONS_COUNT} أسئلة من لجنة المناقشة وخبير الذكاء الاصطناعي` },
+          { thesisId: thesis.id, role: 'AI_EXPERT', content: opening },
+        ] })
+        return true
       })
-      await db.defenseMessage.create({
-        data: {
-          thesisId: thesis.id,
-          role: 'SYSTEM',
-          content: `بدأت جلسة المناقشة عبر الفيديو كونفرنس — ${QUESTIONS_COUNT} أسئلة من لجنة المناقشة وخبير الذكاء الاصطناعي`,
-        },
-      })
-      await db.defenseMessage.create({
-        data: { thesisId: thesis.id, role: 'AI_EXPERT', content: opening },
-      })
+      if (!started) return NextResponse.json({ error: 'تغيّرت حالة الجلسة؛ حدّث الصفحة دون إعادة بدء المحاولة.', code: 'DEFENSE_START_STALE' }, { status: 409 })
       await audit({ id: user.id, name: user.name }, 'START_DEFENSE', 'ThesisSubmission', thesis.id, thesis.title)
       const messages = await db.defenseMessage.findMany({ where: { thesisId: thesis.id }, orderBy: { createdAt: 'asc' } })
       return NextResponse.json({ ok: true, messages })

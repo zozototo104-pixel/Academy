@@ -54,6 +54,30 @@ export async function GET(req: NextRequest) {
     const result = await db.$transaction(async tx => {
       if (thesisId) {
         if (actor.role !== 'ADMIN') throw new ResearchError('جلسة المناقشة غير متاحة', 404)
+        if (req.nextUrl.searchParams.get('legacy') === '1') {
+          // Historical evidence remains attached to the original research, not
+          // retroactively attributed to a managed attempt or committee.
+          const row = await tx.thesisSubmission.findUnique({ where: { id: thesisId }, select: {
+            id: true, title: true, status: true, defenseDate: true, defenseStatus: true,
+            defenseCompletedAt: true, committee: true, defenseAttendance: true, defenseMinutes: true,
+            resultScore: true, writtenScore: true, passed: true,
+            defenseSessions: { take: 1, select: { id: true } },
+          } })
+          if (!row) throw new ResearchError('البحث غير موجود', 404)
+          const where = { thesisId: row.id }
+          const count = await tx.defenseMessage.count({ where })
+          const actualPage = Math.min(page, Math.max(1, Math.ceil(count / 20)))
+          const messages = await tx.defenseMessage.findMany({ where, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            skip: (actualPage - 1) * 20, take: 20, select: { id: true, role: true, content: true, createdAt: true, score: true } })
+          const hasManaged = row.defenseSessions.length > 0
+          const hasRecording = !hasManaged && !!(await tx.thesisSubmission.findFirst({ where: { id: row.id,
+            OR: [{ recordingStorageKey: { not: null } }, { recordingData: { not: null } }, { recordingUrl: { not: null } }] }, select: { id: true } }))
+          const { defenseSessions: _sessions, ...metadata } = row
+          return { messages, count, page: actualPage, pageSize: 20, hasManaged, hasRecording,
+            // Thesis-level fields may have been updated for a later attempt.
+            // Never present those fields as historical facts in that case.
+            metadata: hasManaged ? null : metadata }
+        }
         const session = await tx.defenseSession.findFirst({ where: { thesisId }, orderBy: { attempt: 'desc' }, select: sessionSelect })
         if (!session) return { session: null, candidates: [] }
         const candidates = current(session) ? await tx.user.findMany({ where: { role: { in: ['SUPERVISOR','ADMIN'] }, status: 'ACTIVE',

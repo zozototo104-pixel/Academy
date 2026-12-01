@@ -29,6 +29,7 @@ export function isFileOwner(user: FileAccessUser, candidate?: { userId?: string 
 }
 
 export async function canAccessStorageKeyWithClient(client: FileAccessClient, key: string, user: FileAccessUser) {
+  if (normalizeStorageKeyForPolicy(key).toLowerCase().startsWith('defense-recordings/session/')) return false
   if (user.role === 'ADMIN') return true
   if (normalizeStorageKeyForPolicy(key).startsWith('backups/')) return false
 
