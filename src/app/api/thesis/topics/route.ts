@@ -87,8 +87,10 @@ export async function POST(req: NextRequest) {
       const active = await tx.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { id: true, status: true } })
       if (!current || current.userId !== user.id || current.programId !== programId || !['SUPERVISOR_ASSIGNED', 'THESIS'].includes(current.status) ||
           !active || active.id !== enrollment.id || active.status !== 'ACTIVE') return { error: 'تغيّرت حالة التسجيل؛ أعد تحميل الصفحة' } as const
-      const thesis = await tx.thesisSubmission.findFirst({ where: { userId: user.id, admissionId }, orderBy: { createdAt: 'desc' }, select: { id: true, status: true, title: true } })
-      if (thesis && !['PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status)) return { error: 'العنوان مقفل؛ اطلب من الإدارة إعادة فتح الخطة أولاً' } as const
+      const thesis = await tx.thesisSubmission.findFirst({ where: { userId: user.id, admissionId }, orderBy: { createdAt: 'desc' }, select: { id: true, status: true, title: true, fileStorageKey: true } })
+      if (thesis && (!['PLAN_SUBMITTED', 'PLAN_APPROVED', 'PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status) || thesis.fileStorageKey)) {
+        return { error: 'تغيير العنوان بعد رفع ملف البحث يحتاج معالجة النسخة مع الإدارة؛ لا يُعدل العنوان تلقائيًا' } as const
+      }
       if (!thesis && await tx.thesisSubmission.findFirst({ where: { userId: user.id, admissionId: null }, select: { id: true } })) {
         return { error: 'يوجد بحث تاريخي يحتاج ربطه بالتسجيل قبل تقديم عنوان جديد' } as const
       }
@@ -102,6 +104,7 @@ export async function POST(req: NextRequest) {
         proposedTitle = topic.title
       }
       if (!proposedTitle) return { error: 'عنوان البحث مطلوب' } as const
+      if (thesis?.title === proposedTitle) return { error: 'العنوان المقترح هو نفسه عنوان البحث الحالي' } as const
       if (!rationale) return { error: 'وضح سبب اختيار العنوان' } as const
       const request = await tx.thesisTopicRequest.create({ data: { userId: user.id, programId, topicId, proposedTitle, rationale, status: 'PENDING' } })
       return { request } as const
