@@ -767,3 +767,128 @@ pgTest('mandatory title needs an explicit admin academic decision, cannot be byp
     await db.user.deleteMany({ where: { id: { in: [learner.id, decisionAdmin.id] } } })
   }
 })
+
+
+pgTest('post-upload title change is version-bound and archives the previous research without stale writes', async () => {
+  const id = prefix + '-title-change'
+  const learner = { id: id + '-student', role: 'STUDENT', name: 'طالب تغيير العنوان' }
+  const decisionAdmin = { id: id + '-admin', role: 'ADMIN', name: 'إدارة اختبار تغيير العنوان' }
+  const oldTitle = 'تقييم أثر التحول الرقمي في أداء المؤسسات'
+  const newTitle = 'تقييم كفاءة الإدارة الرقمية في الخدمات العامة'
+  const reason = 'تغيير مجال الدراسة بعد مراجعة المنهجية ومصادر البيانات'
+  const abstract = 'الخطة الأصلية للبحث العلمي وتتضمن المنهجية والأهداف ومبررات الدراسة التطبيقية.'
+  const oldKey = 'thesis/' + id + '/original.pdf'
+  await db.user.createMany({ data: [learner, decisionAdmin].map(u => ({ ...u, email: u.id + '@example.test', password: 'fixture' })) })
+  await db.program.create({ data: { id, slug: id, titleAr: 'برنامج تغيير العنوان', category: 'MASTERS', description: 'اختبار' } })
+  await db.enrollment.create({ data: { id, userId: learner.id, programId: id, status: 'ACTIVE' } })
+  await db.admissionApplication.create({ data: { id, reference: id, userId: learner.id, supervisorId: supervisor.id,
+    programId: id, program: 'برنامج تغيير العنوان', fullName: learner.name, phone: '123', country: 'PS', education: 'MASTER',
+    email: learner.id + '@example.test', status: 'THESIS', supervisorAt: new Date() } })
+  const priorApproval = await db.thesisTopicRequest.create({ data: { admissionId: id, userId: learner.id, programId: id,
+    proposedTitle: oldTitle, status: 'APPROVED', reviewedById: decisionAdmin.id, reviewedAt: new Date(Date.now() - 10000),
+    createdAt: new Date(Date.now() - 10000),
+  } })
+  await db.thesisSubmission.create({ data: {
+    id, admissionId: id, userId: learner.id, title: oldTitle, abstract, status: 'SUBMITTED',
+    fileStorageKey: oldKey, fileVersion: 1, fileName: 'original.pdf', fileMime: 'application/pdf',
+    extractionStatus: 'READY', supervisorReadyVersion: 1, extractionPagesDone: 1, extractionTotalPages: 1,
+    digest: { problem: 'تقرير النسخة الأصلية' }, extractionCoverage: { fileVersion: 1, cursor: 1, failures: [], blankPages: [], synthesis: [] },
+    chunks: { create: { index: 0, text: 'نص البحث السابق', summary: 'ملخص سابق', status: 'ANALYZED' } },
+  } })
+  deadlineGateIds.add(id)
+  const propose = (fields: object = {}) => proposeTitle(request({ admissionId: id, programId: id, proposedTitle: newTitle, rationale: reason, postUploadChange: true, thesisId: id, fileVersion: 1, ...fields }))
+  const decideTitle = (requestId: string, status: string, fields: object = {}) => titleAction(request({ action: 'REVIEW', admissionId: id, requestId, status, adminNote: reason, fileVersion: 1, ...fields }))
+  const view = () => studentThesis(new NextRequest('https://academy.test/api/thesis?admissionId=' + id))
+  let finish: ((summary: string) => void) | undefined
+  let worker: Promise<unknown> | undefined
+  try {
+    actor = learner
+    expect((await (await view()).json()).canRequestUploadedTitleChange).toBe(true)
+    expect((await propose({ postUploadChange: false })).status).toBe(409)
+    expect((await propose({ fileVersion: 99 })).status).toBe(409)
+    const initial = await propose()
+    expect(initial.status).toBe(200)
+    const first = (await initial.json()).request
+    expect(first).toMatchObject({ changeFromThesisId: id, changeFromFileVersion: 1, changeFromTitle: oldTitle, status: 'PENDING' })
+    expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).title).toBe(oldTitle)
+    expect(await db.thesisFileVersion.count({ where: { thesisId: id } })).toBe(0)
+    actor = admin
+    expect((await decide(request({ id, action: 'SCHEDULE', fileVersion: 1, defenseDate: new Date(Date.now() + 86400000).toISOString(), committee: JSON.stringify(['عضو']), defenseMode: 'ACADEMY' }))).status).toBe(409)
+    actor = supervisor
+    expect((await decideTitle(first.id, 'APPROVED')).status).toBe(409)
+    actor = decisionAdmin
+    expect((await decideTitle(first.id, 'APPROVED', { fileVersion: 99 })).status).toBe(409)
+    expect((await decideTitle(first.id, 'REJECTED')).status).toBe(200)
+    expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).toMatchObject({ title: oldTitle, abstract, fileStorageKey: oldKey, fileVersion: 1, supervisorReadyVersion: 1, extractionStatus: 'READY' })
+    actor = learner
+    const next = await propose()
+    expect(next.status).toBe(200)
+    const second = (await next.json()).request
+    // An old worker still analyzing the same file must lose its lease once
+    // the approved title change removes that file from the active research.
+    await db.thesisSubmission.update({ where: { id }, data: { extractionStatus: 'ANALYZING', supervisorReadyVersion: null } })
+    await db.thesisChunk.updateMany({ where: { thesisId: id }, data: { status: 'EXTRACTED' } })
+    await db.thesisUploadChunk.create({ data: { thesisId: id, userId: learner.id, uploadId: id + '-stale', index: 0, fileVersion: 1, data: Buffer.from('%PDF-stale').toString('base64') } })
+    let started!: () => void
+    const waiting = new Promise<void>(resolve => { started = resolve })
+    summarize = () => { started(); return new Promise(resolve => { finish = resolve }) }
+    worker = processThesisStep(id)
+    await waiting
+    actor = decisionAdmin
+    expect((await decideTitle(second.id, 'APPROVED')).status).toBe(200)
+    finish?.('نتيجة متأخرة من النسخة القديمة')
+    await worker.catch(() => {})
+    worker = undefined
+    const archived = await db.thesisSubmission.findUniqueOrThrow({ where: { id }, include: { versions: true, chunks: true } })
+    expect(archived).toMatchObject({ title: newTitle, abstract: '', status: 'PLAN_NEEDS_REVISION', fileVersion: 2, titleRevision: 1,
+      fileStorageKey: null, digest: null, extractionStatus: null, extractionLockToken: null, supervisorReadyVersion: null, chunks: [] })
+    expect(archived.versions).toHaveLength(1)
+    expect(archived.versions[0]).toMatchObject({ storageKey: oldKey, version: 1, archivedTitle: oldTitle, archivedAbstract: abstract,
+      titleChangeRequestId: second.id, digest: { problem: 'تقرير النسخة الأصلية' }, researchSnapshot: { supervisorReadyVersion: null, summaries: [{ index: 0, summary: 'ملخص سابق' }] } })
+    expect(await db.thesisUploadChunk.count({ where: { thesisId: id } })).toBe(0)
+    expect(await db.thesisTopicRequest.findUniqueOrThrow({ where: { id: priorApproval.id } })).toMatchObject({ proposedTitle: oldTitle, status: 'APPROVED' })
+    expect(await db.auditLog.count({ where: { entityId: second.id, action: 'REVIEW_POST_UPLOAD_TITLE_CHANGE' } })).toBe(1)
+    expect(await db.notificationOutbox.count({ where: { idempotencyKey: 'thesis-title-change:' + second.id + ':decision:APPROVED' } })).toBe(1)
+    expect(await canAccessStorageKeyWithClient(db, oldKey, learner)).toBe(true)
+    expect(await canAccessStorageKeyWithClient(db, oldKey, supervisor)).toBe(true)
+    expect(await canAccessStorageKeyWithClient(db, oldKey, outsider)).toBe(false)
+    actor = learner
+    const loaded = await (await view()).json()
+    expect(loaded.thesis.versions[0]).toMatchObject({ archivedTitle: oldTitle, archivedAbstract: abstract, downloadUrl: '/api/files/' + oldKey })
+    expect((await submitThesis(request({ admissionId: id, title: oldTitle, abstract, stage: 'PLAN', topicRequestId: priorApproval.id }))).status).toBe(409)
+    expect((await submitThesis(request({ admissionId: id, title: newTitle, abstract, stage: 'PLAN', topicRequestId: second.id }))).status).toBe(200)
+    actor = admin
+    expect((await decide(request({ id, action: 'APPROVE_PLAN' }))).status).toBe(200)
+    actor = learner
+    const oldUpload = new FormData()
+    Object.entries({ thesisId: id, uploadId: id + '-stale', total: '1', complete: '1', fileVersion: '1', fileName: 'old.pdf', mimeType: 'application/pdf' }).forEach(([k, v]) => oldUpload.set(k, v))
+    expect((await upload(new NextRequest('https://academy.test/upload', { method: 'POST', body: oldUpload }))).status).toBe(409)
+    oldUpload.delete('fileVersion')
+    expect((await upload(new NextRequest('https://academy.test/upload', { method: 'POST', body: oldUpload }))).status).toBe(409)
+    const fresh = new FormData()
+    Object.entries({ thesisId: id, uploadId: id + '-fresh', total: '1', index: '0', fileVersion: '2', fileName: 'new.pdf', mimeType: 'application/pdf' }).forEach(([k, v]) => fresh.set(k, v))
+    fresh.set('chunk', new File(['%PDF-new'], 'new.pdf', { type: 'application/pdf' }))
+    expect((await upload(new NextRequest('https://academy.test/upload', { method: 'POST', body: fresh }))).status).toBe(200)
+    const complete = new FormData()
+    Object.entries({ thesisId: id, uploadId: id + '-fresh', total: '1', complete: '1', fileVersion: '2', fileName: 'new.pdf', mimeType: 'application/pdf' }).forEach(([k, v]) => complete.set(k, v))
+    expect((await upload(new NextRequest('https://academy.test/upload', { method: 'POST', body: complete }))).status).toBe(200)
+    expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).toMatchObject({ title: newTitle, fileVersion: 3, extractionStatus: 'UPLOADED', status: 'PLAN_APPROVED' })
+    expect(await db.thesisFileVersion.count({ where: { thesisId: id } })).toBe(1)
+  } finally {
+    finish?.('ملخص اختبار')
+    if (worker) await worker.catch(() => {})
+    summarize = async () => 'ملخص جديد'
+    actor = student
+    deadlineGateIds.delete(id)
+    const requests = await db.thesisTopicRequest.findMany({ where: { admissionId: id }, select: { id: true } })
+    for (const item of requests) await db.notificationOutbox.deleteMany({ where: { idempotencyKey: { startsWith: 'thesis-title-change:' + item.id + ':' } } })
+    await db.auditLog.deleteMany({ where: { entityId: { in: requests.map(item => item.id) } } })
+    await db.thesisUploadChunk.deleteMany({ where: { thesisId: id } })
+    await db.thesisSubmission.deleteMany({ where: { id } })
+    await db.thesisTopicRequest.deleteMany({ where: { admissionId: id } })
+    await db.enrollment.deleteMany({ where: { id } })
+    await db.admissionApplication.deleteMany({ where: { id } })
+    await db.program.deleteMany({ where: { id } })
+    await db.user.deleteMany({ where: { id: { in: [learner.id, decisionAdmin.id] } } })
+  }
+})

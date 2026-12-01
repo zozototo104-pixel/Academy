@@ -17,6 +17,8 @@ type Workspace = {
   isAdmin: boolean; actorId: string; delegated: boolean; canDelegate: boolean; canReview: boolean
   suggestions: Offer[]; requests: TitleRequest[]
   canAssignMandatory: boolean; canRevokeMandatory: boolean
+  research?: { id: string; title: string; status: string; fileVersion: number; downloadUrl?: string | null } | null
+  canApproveUploadedChange?: boolean
 }
 
 export function StaffThesisTitles({ admissionId }: { admissionId?: string }) {
@@ -130,10 +132,13 @@ export function StaffThesisTitles({ admissionId }: { admissionId?: string }) {
           {workspace.requests.map(item => <div key={item.id} className="space-y-1 rounded-lg border p-2 text-xs">
             <p className="font-bold">{item.proposedTitle} · {labels[item.status] || item.status}</p>
             <p>{item.rationale}</p>{item.adminNote && <p>القرار: {item.adminNote}</p>}
-            {item.changeFromThesisId && <p className="text-amber-800">تغيير بعد الرفع: من «{item.changeFromTitle}» — النسخة {item.changeFromFileVersion}. اعتماد الطلب يؤرشف الملف والخطة ويعيد فتح الخطة الجديدة.</p>}
+            {item.changeFromThesisId && <div className="space-y-1 text-amber-800">
+              <p>تغيير بعد الرفع: من «{item.changeFromTitle}» — النسخة {item.changeFromFileVersion}. اعتماد الطلب يؤرشف الملف والخطة ويعيد فتح الخطة الجديدة.</p>
+              {item.status === 'PENDING' && item.id === latest?.id && (workspace.canApproveUploadedChange && workspace.research?.downloadUrl ? <a className="font-bold underline" href={workspace.research.downloadUrl} target="_blank" rel="noreferrer">مراجعة ملف النسخة المحددة قبل الاعتماد</a> : <p className="font-bold">تغيّرت النسخة أو حالة البحث. ارفض الطلب أو اطلب تعديله؛ لا يمكن اعتماده.</p>)}
+            </div>}
             {item.mandatoryPolicyRef && <p>مرجع الإلزام: {item.mandatoryPolicyRef}{item.mandatoryRevokedAt ? ' — أُلغي الإلزام: ' + (item.mandatoryRevocationReason || '') : ' — نافذ'}</p>}
             {active && item.id === latest?.id && item.status === 'PENDING' && workspace.canReview && <div className="flex flex-wrap gap-2">
-              <Button type="button" size="sm" disabled={busy || (Boolean(item.changeFromThesisId) && !sufficientReason)} onClick={() => void act('REVIEW', { requestId: item.id, status: 'APPROVED', adminNote: reason.trim(), fileVersion: item.changeFromFileVersion })}>{item.changeFromThesisId ? 'اعتماد تغيير وأرشفة' : 'اعتماد'}</Button>
+              <Button type="button" size="sm" disabled={busy || (Boolean(item.changeFromThesisId) && (!sufficientReason || !workspace.canApproveUploadedChange))} onClick={() => void act('REVIEW', { requestId: item.id, status: 'APPROVED', adminNote: reason.trim(), fileVersion: item.changeFromFileVersion })}>{item.changeFromThesisId ? 'اعتماد تغيير وأرشفة' : 'اعتماد'}</Button>
               <Button type="button" size="sm" variant="outline" disabled={busy || !sufficientReason} onClick={() => void act('REVIEW', { requestId: item.id, status: 'NEEDS_REVISION', adminNote: reason.trim() })}>طلب تعديل</Button>
               <Button type="button" size="sm" variant="outline" disabled={busy || !sufficientReason} onClick={() => void act('REVIEW', { requestId: item.id, status: 'REJECTED', adminNote: reason.trim() })}>رفض مسبب</Button>
             </div>}

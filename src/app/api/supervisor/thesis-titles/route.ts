@@ -7,6 +7,8 @@ import { reviewThesisTitleRequest } from '@/lib/thesis-title-review'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { getServiceFlow } from '@/lib/service-flows'
 import { enqueueOutbox } from '@/lib/outbox'
+import { getStorageDownloadPathForKey } from '@/lib/storage'
+import { matchesUploadedTitleChange } from '@/lib/thesis-title-change-policy'
 
 export const dynamic = 'force-dynamic'
 const clean = (value: unknown, max: number) => typeof value === 'string' ? value.trim().slice(0, max) : ''
@@ -29,7 +31,7 @@ export async function GET(req: NextRequest) {
     const [suggestions, requests, thesis, legacyTitle, legacyThesis] = await Promise.all([
       db.thesisTitleSuggestion.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50 }),
       db.thesisTopicRequest.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20 }),
-      db.thesisSubmission.findFirst({ where: { admissionId: admission.id, userId: admission.userId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true, status: true } }),
+      db.thesisSubmission.findFirst({ where: { admissionId: admission.id, userId: admission.userId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
       db.thesisTopicRequest.findFirst({ where: { userId: admission.userId, programId: admission.programId, admissionId: null }, select: { id: true } }),
       db.thesisSubmission.findFirst({ where: { userId: admission.userId, admissionId: null }, select: { id: true } }),
     ])
@@ -39,6 +41,8 @@ export async function GET(req: NextRequest) {
       delegated: hasDelegatedTitleAuthority(admission, admission.supervisorId || ''),
       canDelegate: admission.supervisor?.role === 'SUPERVISOR' && admission.supervisor.status === 'ACTIVE',
       canReview: actor.role === 'ADMIN' || hasDelegatedTitleAuthority(admission, actor.id), suggestions, requests,
+      research: thesis ? { id: thesis.id, title: thesis.title, status: thesis.status, fileVersion: thesis.fileVersion, downloadUrl: thesis.fileStorageKey ? getStorageDownloadPathForKey(thesis.fileStorageKey) : null } : null,
+      canApproveUploadedChange: Boolean(thesis && requests[0]?.changeFromThesisId && matchesUploadedTitleChange(thesis, requests[0])),
       canAssignMandatory: actor.role === 'ADMIN' && activeStatuses.includes(admission.status) && !thesis && !legacyTitle && !legacyThesis && !['PENDING', 'APPROVED'].includes(requests[0]?.status || ''),
       canRevokeMandatory: actor.role === 'ADMIN' && activeStatuses.includes(admission.status) && isMandatoryThesisTitle(requests[0]) && !['SCHEDULED', 'RESULT_APPROVED'].includes(thesis?.status || ''),
     })

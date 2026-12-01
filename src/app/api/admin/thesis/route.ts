@@ -268,6 +268,17 @@ export async function PATCH(req: NextRequest) {
       const member = String(agentMember || '').trim()
       const settings = member ? await getSettings() : null
       const updated = await db.$transaction(async tx => {
+        // Use the same lock order as title decisions. Neither scheduling nor
+        // approval may overtake a pending post-upload title change.
+        if (thesis.admissionId) {
+          const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "AdmissionApplication" WHERE id = ${thesis.admissionId} AND "userId" = ${thesis.userId} FOR UPDATE`
+          if (locked.length !== 1) throw new Error('THESIS_TITLE_SCOPE_CONFLICT')
+          const pending = await tx.thesisTopicRequest.findFirst({
+            where: { admissionId: thesis.admissionId, userId: thesis.userId, changeFromThesisId: id, status: 'PENDING' },
+            select: { id: true },
+          })
+          if (pending) throw new Error('THESIS_TITLE_CHANGE_PENDING')
+        }
         const scheduled = await tx.thesisSubmission.update({
           where: { id, status: 'SUBMITTED', extractionStatus: 'READY', supervisorReadyVersion: fileVersion, fileVersion },
           data: { status: 'SCHEDULED', defenseDate: new Date(defenseDate), committee: JSON.stringify(committeeList),
@@ -399,6 +410,8 @@ export async function PATCH(req: NextRequest) {
     if (e?.message === 'UNAUTHORIZED') {
       return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 403 })
     }
+    if (e?.message === 'THESIS_TITLE_CHANGE_PENDING') return NextResponse.json({ error: 'يجب البت في طلب تغيير عنوان البحث قبل جدولة المناقشة' }, { status: 409 })
+    if (e?.message === 'THESIS_TITLE_SCOPE_CONFLICT') return NextResponse.json({ error: 'تغيّر تسجيل البحث؛ حدّث الصفحة' }, { status: 409 })
     if (e?.code === 'P2025') return NextResponse.json({ error: 'تغيّرت حالة البحث؛ حدّث الصفحة' }, { status: 409 })
     console.error('admin thesis PATCH error:', e)
     return NextResponse.json({ error: 'تعذر التحديث' }, { status: 500 })
