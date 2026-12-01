@@ -303,7 +303,25 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   expect((await decide(request({ ...result, sessionId: session.id }))).status).toBe(409)
   expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).status).toBe('SCHEDULED')
   await db.defenseSession.update({ where: { id: session.id }, data: { reportGeneration: session.reportGeneration } })
-  expect((await decide(request({ ...result, sessionId: session.id }))).status).toBe(200)
+  // Even a valid human approval cannot overwrite a completed historic award.
+  expect((await decide(request({ ...result, sessionId: session.id }))).status).toBe(409)
+  const enrollment = await db.enrollment.create({ data: { id: prefix + '-manual-result-enrollment', userId: student.id, programId: prefix, status: 'COMPLETED', finalScore: 83, certificateNo: prefix + '-historical' } })
+  try {
+    const certificate = await db.certificate.create({ data: { serial: prefix + '-historical', qrToken: prefix + '-historical-qr',
+      type: 'PROGRAM_COMPLETION', holderName: student.name, program: 'برنامج', grade: '83%', userId: student.id,
+      admissionId: prefix, enrollmentId: enrollment.id, legacy: true } })
+    try {
+      expect((await decide(request({ ...result, sessionId: session.id }))).status).toBe(409)
+      expect(await db.enrollment.findUniqueOrThrow({ where: { id: enrollment.id } })).toEqual(enrollment)
+      expect(await db.certificate.findUniqueOrThrow({ where: { id: certificate.id } })).toEqual(certificate)
+      expect(await db.defenseOutcomeDecision.count({ where: { sessionId: session.id } })).toBe(0)
+      // Even an erroneously reactivated enrollment cannot bypass an issued award.
+      await db.enrollment.update({ where: { id: enrollment.id }, data: { status: 'ACTIVE', finalScore: null, certificateNo: null } })
+      expect((await decide(request({ ...result, sessionId: session.id }))).status).toBe(409)
+      expect(await db.certificate.findUniqueOrThrow({ where: { id: certificate.id } })).toEqual(certificate)
+    } finally { await db.certificate.delete({ where: { id: certificate.id } }) } // isolated synthetic data only
+    expect((await decide(request({ ...result, sessionId: session.id }))).status).toBe(200)
+  } finally { await db.enrollment.delete({ where: { id: enrollment.id } }) }
   expect((await decide(request(result))).status).toBe(409)
   const final = await db.thesisSubmission.findUniqueOrThrow({ where: { id } })
   const resultNotice = await db.notificationOutbox.findUniqueOrThrow({ where: { idempotencyKey: 'defense-final-result:' + session.id + ':' + student.id } })

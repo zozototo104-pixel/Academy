@@ -15,6 +15,7 @@ import { createScheduledDefenseSession, currentDefenseSession, defenseReportGene
 import { MEMBER_RUBRIC_VERSION, eligibleDefenseEvaluators, aggregateMemberEvaluations } from '@/lib/defense-member-rubric'
 import { archiveHash } from '@/lib/defense-archive'
 import { enqueueOutbox } from '@/lib/outbox'
+import { getServiceFlow } from '@/lib/service-flows'
 
 export const dynamic = 'force-dynamic'
 
@@ -379,6 +380,29 @@ export async function PATCH(req: NextRequest) {
                 session.reportGeneration !== defenseReportGeneration(current) || session.mode !== current.defenseMode ||
                 session.meetingUrl !== current.defenseMeetingUrl || session.location !== current.defenseLocation) {
               throw new ResearchError('تغيّر تسجيل البحث أو بيانات النسخة التي نوقشت؛ راجع المحاولة والتقييم المعتمد',409)
+            }
+            // Match the reopening path's certificate and registration guard.
+            // A completed/issued historical award must never be rewritten by
+            // a pending managed result, even if attendance and marks match.
+            const programId = current.admission.programId
+            if (!programId || current.resultScore != null || current.passed != null ||
+                current.writtenScore != null || current.writtenScoreCommitteeRecorded) {
+              throw new ResearchError('التسجيل غير محدد أو توجد نتيجة سابقة؛ يلزم مراجعة مستقلة',409)
+            }
+            const program = await tx.program.findUnique({ where: { id: programId }, select: { category: true, slug: true } })
+            if (!program || program.category === 'SERVICE' || getServiceFlow(program.slug)?.isStudyProgram === false) {
+              throw new ResearchError('هذا التسجيل ليس برنامجاً دراسياً',409)
+            }
+            const anchor = await tx.enrollment.findUnique({ where: { userId_programId: { userId: current.userId, programId } }, select: { id: true } })
+            if (!anchor) throw new ResearchError('التسجيل الدراسي غير موجود',409)
+            await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${anchor.id} FOR UPDATE`
+            const enrollment = await tx.enrollment.findUnique({ where: { id: anchor.id }, select: { id: true, status: true, certificateNo: true, finalScore: true } })
+            const registrations = await tx.admissionApplication.count({ where: { userId: current.userId, programId, status: { not: 'REJECTED' } } })
+            const award = await tx.certificate.findFirst({ where: { enrollmentId: anchor.id }, select: { id: true } })
+            const graduation = await tx.graduationRequest.findUnique({ where: { enrollmentId: anchor.id }, select: { status: true, certificateId: true } })
+            if (!enrollment || enrollment.status !== 'ACTIVE' || enrollment.certificateNo || enrollment.finalScore != null ||
+                registrations !== 1 || award || graduation?.status === 'ISSUED' || graduation?.certificateId) {
+              throw new ResearchError('التسجيل غير نشط أو ملتبس أو له نتيجة تخرج محفوظة؛ لا يمكن تغييرها',409)
             }
             const approval = session.evaluationApproval
             const aggregate = aggregateMemberEvaluations(eligibleDefenseEvaluators(session),session.memberEvaluations,session.committeeRevision,session.lifecycleRevision)

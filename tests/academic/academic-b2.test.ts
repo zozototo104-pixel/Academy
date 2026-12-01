@@ -213,7 +213,7 @@ beforeEach(() => {
   thesisRows = [
     { id: 'thesis-old', userId: 'student-1', admissionId: 'adm-old', title: 'رسالة قديمة', abstract: 'ملخص قديم طويل جداً للاختبار', status: 'PLAN_NEEDS_REVISION' },
     { id: 'thesis-new', userId: 'student-1', admissionId: 'adm-new', title: 'رسالة جديدة', abstract: 'ملخص جديد طويل جداً للاختبار', status: 'PLAN_NEEDS_REVISION' },
-    { id: 'thesis-rec', userId: 'student-1', admissionId: 'adm-new', title: 'تسجيل', status: 'RESULT_APPROVED', recordingStorageProvider: 's3', recordingStorageKey: 'defense/rec.webm', recordingUrl: null, recordingMime: 'video/webm' },
+    { id: 'thesis-rec', userId: 'student-1', admissionId: 'adm-new', title: 'تسجيل', status: 'RESULT_APPROVED', recordingStorageProvider: 's3', recordingStorageKey: 'defense/rec.webm', recordingUrl: null, recordingMime: 'video/webm', defenseSessions: [] },
   ]
 })
 
@@ -237,6 +237,11 @@ describe('academic B2 safety', () => {
     expect(res.status).toBe(200)
     expect(res.headers.get('content-type')).toBe('video/webm')
     expect(calls).toContain('readStoredFile:s3:defense/rec.webm')
+    const row = thesisRows.find(item => item.id === 'thesis-rec')!
+    row.defenseSessions = [{ id: 'managed-attempt' }]
+    const before = calls.filter(call => call.startsWith('readStoredFile:')).length
+    expect((await defenseRecordingRoute.GET(new NextRequest('https://academy.test/api/admin/defense-recording?thesisId=thesis-rec'))).status).toBe(403)
+    expect(calls.filter(call => call.startsWith('readStoredFile:'))).toHaveLength(before)
   })
 
   test('admin revokes certificate with mandatory reason and verification shows revoked date', async () => {
