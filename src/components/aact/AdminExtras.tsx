@@ -10,6 +10,7 @@ import { ThesisPlanHistory } from '@/components/aact/ThesisPlanHistory'
 import { ThesisDrafts } from '@/components/aact/ThesisDrafts'
 import { ThesisSupervision } from '@/components/aact/ThesisSupervision'
 import { ThesisPreparation } from '@/components/aact/ThesisPreparation'
+import { DefenseSessionCommittee } from '@/components/aact/DefenseSessionCommittee'
 import { defenseModes, externalDefense, validCommitteeScore, type DefenseMode } from '@/lib/thesis-meeting'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -523,6 +524,7 @@ export function AdminThesisTab() {
                         — اللجنة: {committee.length ? committee.join('، ') : 'لم تُحفظ أسماء اللجنة'}
                         {t.agentMember ? ` + عضو الوكيل (${t.agentMember})` : ''}
                       </p>
+                      <DefenseSessionCommittee key={'committee-' + t.id} thesisId={t.id} />
                       </>
                     )}
                     {/* نتيجة جلسة المناقشة المرئية وخبير الذكاء الاصطناعي */}

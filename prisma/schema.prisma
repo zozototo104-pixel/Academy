@@ -48,6 +48,7 @@ model User {
   paymentProofUploads PaymentProof[] @relation("PaymentProofUploader")
   paymentProofReviews PaymentProof[] @relation("PaymentProofReviewer")
   theses         ThesisSubmission[]
+  defenseCommitteeMemberships DefenseCommitteeMember[]
   supervisedAdmissions AdmissionApplication[] @relation("Supervisor")
   ownedAdmissions      AdmissionApplication[] @relation("AdmissionOwner")
   comprehensiveExamCandidates ComprehensiveExamCandidate[] @relation("ComprehensiveExamCandidateUser")
@@ -1636,6 +1637,7 @@ model ThesisSubmission {
   recordingMime    String?
   recordingSize    Int?
   recordingDurationSec Int?
+  defenseSessions DefenseSession[]
   defenseMessages  DefenseMessage[]
   defenseParticipants DefenseParticipant[]
   defenseGuestInvites DefenseGuestInvite[]
@@ -3462,4 +3464,48 @@ model ComprehensiveExamAnswer {
 
   @@unique([attemptId, questionId])
   @@index([attemptId])
+}
+
+
+// Independent, additive defense attempt identity. Historical thesis fields
+// remain intact until each legacy channel is explicitly migrated.
+model DefenseSession {
+  id String @id @default(cuid())
+  thesisId String
+  thesis ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
+  admissionId String?
+  fileVersion Int
+  planVersion Int
+  attempt Int
+  title String
+  scheduledAt DateTime
+  mode String
+  meetingUrl String?
+  location String?
+  reportGeneration String?
+  state String @default("SCHEDULED")
+  committeeRevision Int @default(0)
+  chairUserId String?
+  quorum Int?
+  configuredAt DateTime?
+  createdById String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  members DefenseCommitteeMember[]
+
+  @@unique([thesisId, attempt])
+  @@index([thesisId, state])
+}
+
+model DefenseCommitteeMember {
+  id String @id @default(cuid())
+  sessionId String
+  session DefenseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  nameSnapshot String
+  createdAt DateTime @default(now())
+
+  @@unique([sessionId, userId])
+  @@index([userId, sessionId])
 }

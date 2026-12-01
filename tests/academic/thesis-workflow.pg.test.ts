@@ -100,6 +100,7 @@ mock.module('@/lib/progression', () => ({ ...progressionExports, thesisGate: asy
 const { processThesisStep, groupThesisSummaries } = await import('@/lib/thesis-processor')
 const { POST: review } = await import('@/app/api/supervisor/thesis-decision/route')
 const { PATCH: decide, GET: listTheses } = await import('@/app/api/admin/thesis/route')
+const { GET: defenseSessions, POST: configureDefenseCommittee } = await import('@/app/api/defense/sessions/route')
 const { POST: upload } = await import('@/app/api/thesis/upload-chunk/route')
 const { thesisScores } = await import('@/lib/final-grade')
 const { canAccessStorageKeyWithClient } = await import('@/lib/file-access-policy')
@@ -162,6 +163,44 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   const result = { id, action: 'RESULT', fileVersion: 1, passed: true, resultScore: 92, writtenScore: 74, defenseMinutes: 'ناقشت اللجنة النتائج.', defenseAttendance: 'اللجنة والطالب' }
   expect((await decide(request(result))).status).toBe(409)
   expect((await decide(request({ ...schedule, defenseMeetingUrl: 'https://zoom.us/j/123' }))).status).toBe(200)
+  const session = await db.defenseSession.findFirstOrThrow({ where: { thesisId: id } })
+  expect(session).toMatchObject({ thesisId: id, admissionId: prefix, attempt: 1, fileVersion: 1, mode: 'ZOOM', state: 'SCHEDULED', committeeRevision: 0 })
+  expect(await db.defenseCommitteeMember.count({ where: { sessionId: session.id } })).toBe(0)
+  const committeeAction = (fields: object = {}) => configureDefenseCommittee(request({ sessionId: session.id, committeeRevision: 0,
+    memberIds: [outsider.id], chairUserId: outsider.id, quorum: 1, reason: 'تعيين اللجنة بالهوية الفعلية', ...fields }))
+  const questions = () => defenseSessions(new NextRequest('https://academy.test/api/defense/sessions?sessionId=' + session.id))
+  await db.thesisPreparationQuestion.createMany({ data: [
+    { thesisId: id, fileVersion: 1, generation: 'MANUAL', sourceKey: 'approved-human', origin: 'HUMAN', question: 'سؤال معتمد للجنة فقط', focus: 'منهجية', expectedDiscussion: 'PRIVATE_APPROVED_DEFENSE_QUESTION', status: 'APPROVED' },
+    { thesisId: id, fileVersion: 1, generation: 'MANUAL', sourceKey: 'draft', origin: 'HUMAN', question: 'PRIVATE_DRAFT_DEFENSE_QUESTION', focus: 'منهجية', status: 'DRAFT' },
+    { thesisId: id, fileVersion: 1, generation: 'stale-generation', sourceKey: 'old-ai', origin: 'AI', question: 'PRIVATE_STALE_DEFENSE_QUESTION', focus: 'منهجية', status: 'APPROVED' },
+  ] })
+  actor = outsider
+  expect((await questions()).status).toBe(404)
+  expect((await committeeAction()).status).toBe(403)
+  actor = admin
+  expect((await committeeAction({ memberIds: [student.id], chairUserId: student.id })).status).toBe(409)
+  expect((await committeeAction({ quorum: 2 })).status).toBe(400)
+  expect((await committeeAction()).status).toBe(200)
+  expect((await committeeAction()).status).toBe(409)
+  actor = supervisor
+  expect((await questions()).status).toBe(404)
+  actor = student
+  expect((await questions()).status).toBe(404)
+  actor = outsider
+  const questionResponse = await questions()
+  expect(questionResponse.status).toBe(200)
+  const questionData = await questionResponse.json()
+  expect(questionData.questions).toHaveLength(1)
+  expect(JSON.stringify(questionData)).toContain('PRIVATE_APPROVED_DEFENSE_QUESTION')
+  expect(JSON.stringify(questionData)).not.toContain('PRIVATE_DRAFT_DEFENSE_QUESTION')
+  expect(JSON.stringify(questionData)).not.toContain('PRIVATE_STALE_DEFENSE_QUESTION')
+  actor = admin
+  expect((await committeeAction({ committeeRevision: 1, memberIds: [supervisor.id], chairUserId: supervisor.id })).status).toBe(200)
+  actor = outsider
+  expect((await questions()).status).toBe(404)
+  actor = supervisor
+  expect((await questions()).status).toBe(200)
+  actor = admin
   expect((await decide(request({ ...result, fileVersion: 0 }))).status).toBe(409)
   expect((await decide(request({ id, action: 'REQUEST_FINAL_REVISION', fileVersion: 1, reviewNote: 'ملاحظة متأخرة' }))).status).toBe(409)
   expect((await decide(request({ ...result, writtenScore: null }))).status).toBe(400)
@@ -169,6 +208,10 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   expect((await decide(request(result))).status).toBe(409)
   const final = await db.thesisSubmission.findUniqueOrThrow({ where: { id } })
   expect(final).toMatchObject({ defenseStatus: 'COMPLETED', status: 'RESULT_APPROVED', aiScore: null, defenseMode: 'ZOOM' })
+  expect((await db.defenseSession.findUniqueOrThrow({ where: { id: session.id } })).state).toBe('LEGACY_RESULT_RECORDED')
+  actor = supervisor
+  expect((await questions()).status).toBe(404)
+  actor = admin
   const grades = () => thesisScores(db, student.id, prefix, prefix)
   expect(await grades()).toEqual({ research: 74, defense: 92 })
   await db.thesisSubmission.update({ where: { id }, data: { aiScore: 1 } })

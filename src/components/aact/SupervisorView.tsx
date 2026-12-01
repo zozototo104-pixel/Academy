@@ -8,6 +8,7 @@ import { ThesisPlanHistory } from '@/components/aact/ThesisPlanHistory'
 import { ThesisDrafts } from '@/components/aact/ThesisDrafts'
 import { ThesisSupervision, AssignedResearchReviews } from '@/components/aact/ThesisSupervision'
 import { ThesisPreparation } from '@/components/aact/ThesisPreparation'
+import { AssignedDefenseSessions } from '@/components/aact/DefenseSessionCommittee'
 import { useToast } from '@/hooks/use-toast'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -528,6 +529,7 @@ export function SupervisorView() {
 
       {mainSection === 'students' && (<>
       <AssignedResearchReviews />
+      <AssignedDefenseSessions />
       <SupervisorFollowUpBoard onOpenStudent={(userId, admissionId) => {
         const match = students.find((s) => (userId && s.userId === userId) || (admissionId && s.id === admissionId))
         if (match) setSelectedId(match.id)

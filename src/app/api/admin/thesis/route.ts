@@ -11,6 +11,7 @@ import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { getStorageDownloadPathForKey } from '@/lib/storage'
 import { matchesPlanVersion } from '@/lib/thesis-plan-history'
 import { lockedResearch, decideResearchPlan, ResearchError } from '@/lib/thesis-supervision'
+import { createScheduledDefenseSession } from '@/lib/defense-sessions'
 
 export const dynamic = 'force-dynamic'
 
@@ -268,6 +269,7 @@ export async function PATCH(req: NextRequest) {
             programCountry: thesis.user.country || null,
           } })
         }
+        await createScheduledDefenseSession(tx, scheduled, admin.id)
         return scheduled
       })
       await notify(
@@ -337,6 +339,9 @@ export async function PATCH(req: NextRequest) {
         if (thesis.admissionId) await tx.admissionApplication.update({
           where: { id: thesis.admissionId, userId: thesis.userId }, data: { status: 'RESULT_APPROVED' },
         })
+        // Preserve the legacy result pathway until the structured evaluation
+        // package is integrated; never manufacture attendance or a completed session.
+        await tx.defenseSession.updateMany({ where: { thesisId: id, state: 'SCHEDULED', fileVersion }, data: { state: 'LEGACY_RESULT_RECORDED' } })
         await tx.thesisReviewNote.create({ data: { thesisId: id, stage: 'RESULT', action: 'RESULT_NOTE', authorId: admin.id,
           authorName: admin.name, note: `البحث المكتوب: ${writtenScore}/100، المناقشة: ${resultScore}/100. ${safeReviewNote}` } })
         return result
