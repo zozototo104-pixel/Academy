@@ -239,9 +239,13 @@ export async function sendCertificateNoticeEmail(input: SendEmailInput): Promise
 }
 
 type DurableEmailInput = SendEmailInput & { deliveryPolicy: 'DURABLE_EXACT' }
-export function sendEmailDetailed(rawInput: DurableEmailInput): Promise<EmailDeliveryStatus | 'UNKNOWN'>
-export function sendEmailDetailed(rawInput: SendEmailInput): Promise<EmailDeliveryStatus>
-export async function sendEmailDetailed(rawInput: SendEmailInput & { deliveryPolicy?: 'DURABLE_EXACT' }): Promise<EmailDeliveryStatus | 'UNKNOWN'> {
+type DetailedEmailSender = {
+  (rawInput: DurableEmailInput): Promise<EmailDeliveryStatus | 'UNKNOWN'>
+  (rawInput: SendEmailInput): Promise<EmailDeliveryStatus>
+}
+// One implementation, two type-only call signatures. The ordinary branch
+// never returns UNKNOWN; only the explicit durable policy may do so.
+async function sendEmailDetailedImpl(rawInput: SendEmailInput & { deliveryPolicy?: 'DURABLE_EXACT' }): Promise<EmailDeliveryStatus | 'UNKNOWN'> {
   // The durable research ledger has already selected and revalidated the
   // actual notification mailbox. Do not reroute it a second time, or fall
   // back/retry when SMTP acceptance is uncertain.
@@ -314,6 +318,8 @@ export async function sendEmailDetailed(rawInput: SendEmailInput & { deliveryPol
     return 'FAILED'
   }
 }
+
+export const sendEmailDetailed = sendEmailDetailedImpl as DetailedEmailSender
 
 export async function sendEmail(input: SendEmailInput): Promise<boolean> {
   return (await sendEmailDetailed(input)) === 'SENT'

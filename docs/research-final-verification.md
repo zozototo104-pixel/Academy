@@ -16,6 +16,10 @@ bunx tsx scripts/research-document-smoke.ts --resume
 
 The preparation command creates exactly two synthetic accounts, one 12-page mixed native/scanned PDF with three Arabic table image pages and one Arabic DOCX with a table. The resume command uses the actual production processing functions and local file storage, with bounded steps and source-evidence checks. It neither reads student data nor dispatches queued notifications. Stop/restart between steps to test recovery. No real student files are permitted. Record the exact code SHA, provider/model used, all 12 page markers and OCR table values, DOCX value, report coverage and validated citations. An unsuccessful or unrun rehearsal is not a pass. The fixture proves multi-batch processing, not all large real-world document layouts; add larger staging examples and manually compare synthesis meaning with sources before release.
 
+## Isolated real SMTP integration check
+
+The CI PostgreSQL job now creates a fresh loopback-only `academy_research_delivery_smoke` database, applies migrations, and runs `scripts/research-delivery-smoke.ts`. It starts a local SMTP sink on an ephemeral port and exercises the real nodemailer transport and outbox. Test addresses are reserved .test addresses, never real accounts. It verifies simultaneous dispatch, confirmed notification address, active administrator selection, disabled account denial, a definitive SMTP rejection that is retried, and a message received by the sink whose final acknowledgement is lost. The latter must remain UNKNOWN in the ledger and must never be sent again. CI evidence is required; this test does not establish external mailbox delivery or validate every historical direct sender.
+
 ## Notification transition audit
 
 | Transition | Expected recipient / deduplication evidence |

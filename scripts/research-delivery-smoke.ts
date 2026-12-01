@@ -1,0 +1,161 @@
+import { strict as assert } from 'node:assert'
+import { createServer, type Socket } from 'node:net'
+import type { AddressInfo } from 'node:net'
+
+const url = new URL(process.env.DATABASE_URL || '')
+if (url.hostname !== '127.0.0.1' || url.pathname !== '/academy_research_delivery_smoke' ||
+    process.env.DIRECT_URL !== process.env.DATABASE_URL || process.env.NODE_ENV === 'production') {
+  throw Error('Only a fresh disposable loopback research-delivery database is permitted')
+}
+if (['RESEND_API_KEY','SMTP_HOST','SMTP_PASS','SMTP_USER'].some(key => process.env[key])) {
+  throw Error('External mail environment configuration is prohibited')
+}
+const addresses = {
+  student: 'research-confirmed@student.example.test',
+  admin: 'research-active@admin.example.test',
+  disabled: 'research-disabled@student.example.test',
+  rejected: 'research-retry@student.example.test',
+  uncertain: 'research-unknown@student.example.test',
+}
+const allowed = new Set(Object.values(addresses))
+const delivered = new Map<string, number>()
+const rejectedOnce = new Set<string>()
+const sockets = new Set<Socket>()
+
+// A real TCP SMTP sink, not a mock of nodemailer. All recipient addresses
+// are explicitly allowlisted fixture mailboxes; no relay or onward delivery.
+const server = createServer(socket => {
+  sockets.add(socket)
+  socket.setEncoding('utf8')
+  socket.setTimeout(30_000, () => socket.destroy())
+  socket.on('error', () => { socket.destroy() })
+  socket.on('close', () => sockets.delete(socket))
+  let pending = '', recipient = '', inData = false
+  const reply = (line: string) => socket.write(line + '\r\n')
+  reply('220 loopback.test ESMTP fixture')
+  socket.on('data', data => {
+    pending += String(data)
+    if (pending.length > 1024*1024) { socket.destroy(); return }
+    for (;;) {
+      const end = pending.indexOf('\r\n')
+      if (end < 0) break
+      const line = pending.slice(0,end)
+      pending = pending.slice(end+2)
+      if (inData) {
+        if (line !== '.') continue
+        inData = false
+        delivered.set(recipient,(delivered.get(recipient)||0)+1)
+        if (recipient===addresses.uncertain) {
+          // The sink has already accepted the message bytes. The sender
+          // cannot prove acceptance because the final reply never arrives.
+          socket.destroy()
+          return
+        }
+        reply('250 2.0.0 queued locally')
+        continue
+      }
+      if (/^(EHLO|HELO)\s/i.test(line)) { reply('250-loopback.test\r\n250 AUTH PLAIN'); continue }
+      if (/^AUTH PLAIN(?:\s|$)/i.test(line)) { reply('235 2.7.0 authenticated'); continue }
+      if (/^MAIL FROM:/i.test(line)) { recipient=''; reply('250 2.1.0 sender OK'); continue }
+      if (/^RCPT TO:/i.test(line)) {
+        recipient = (line.match(/<([^>]+)>/)?.[1]||'').toLowerCase()
+        if (!allowed.has(recipient)) { reply('550 5.1.1 fixture address denied'); continue }
+        if (recipient===addresses.rejected && !rejectedOnce.has(recipient)) {
+          rejectedOnce.add(recipient); reply('450 4.2.0 synthetic temporary refusal'); continue
+        }
+        reply('250 2.1.5 recipient OK'); continue
+      }
+      if (/^DATA$/i.test(line) && allowed.has(recipient)) { inData=true; reply('354 end with dot'); continue }
+      if (/^RSET$/i.test(line)) { recipient=''; inData=false; reply('250 reset'); continue }
+      if (/^QUIT$/i.test(line)) { socket.end('221 closing\r\n'); return }
+      if (/^NOOP$/i.test(line)) { reply('250 OK'); continue }
+      reply('500 unsupported fixture command')
+    }
+  })
+})
+
+async function main() {
+  await new Promise<void>((resolve,reject) => {
+    server.once('error',reject)
+    server.listen(0,'127.0.0.1',resolve)
+  })
+  const { db } = await import('@/lib/db')
+  try {
+    assert.equal(await db.user.count(),0,'fresh fixture database required')
+    assert.equal(await db.notificationOutbox.count(),0)
+    const settings = {
+      SMTP_HOST:'127.0.0.1', SMTP_PORT:String((server.address() as AddressInfo).port),
+      SMTP_USER:'fixture@sender.example.test', SMTP_PASS:'fixture-only-password',
+      SMTP_FROM:'fixture@sender.example.test', SMTP_NAME:'Local SMTP fixture',
+      SMTP_ENABLED:'1', RESEND_API_KEY:'', MAIL_FROM:'', RESEND_FROM:'',
+    }
+    for (const [key,value] of Object.entries(settings)) await db.setting.upsert({where:{key},create:{key,value},update:{value}})
+    const ids={student:'smoke-student',admin:'smoke-admin',disabled:'smoke-disabled',rejected:'smoke-rejected',uncertain:'smoke-uncertain'}
+    await db.user.createMany({data:[
+      {id:ids.student,role:'STUDENT',email:'research-login@student.example.test',notificationEmail:addresses.student,status:'ACTIVE',name:'Synthetic student',password:'not-a-login'},
+      {id:ids.admin,role:'ADMIN',email:addresses.admin,status:'ACTIVE',name:'Synthetic admin',password:'not-a-login'},
+      {id:ids.disabled,role:'STUDENT',email:addresses.disabled,status:'INACTIVE',name:'Synthetic disabled',password:'not-a-login'},
+      {id:ids.rejected,role:'STUDENT',email:addresses.rejected,status:'ACTIVE',name:'Synthetic retry',password:'not-a-login'},
+      {id:ids.uncertain,role:'STUDENT',email:addresses.uncertain,status:'ACTIVE',name:'Synthetic uncertain',password:'not-a-login'},
+    ]})
+    const { enqueueOutbox,dispatchOutboxBatch } = await import('@/lib/outbox')
+    const events=[
+      {key:'smoke-eligibility',kind:'THESIS_ELIGIBLE',recipientUserId:ids.student},
+      {key:'smoke-report',kind:'THESIS',recipientUserId:ids.student},
+      {key:'smoke-defense',kind:'DEFENSE',recipientUserId:ids.student},
+      {key:'smoke-graduation',kind:'GRADUATION_READY_FOR_REVIEW',recipientRole:'ADMINS' as const},
+      {key:'smoke-disabled-notice',kind:'DEFENSE',recipientUserId:ids.disabled},
+      {key:'smoke-rejected-notice',kind:'DEFENSE',recipientUserId:ids.rejected},
+      {key:'smoke-unknown-notice',kind:'DEFENSE',recipientUserId:ids.uncertain},
+    ]
+    for (const event of events) {
+      const input={...event,title:'Synthetic research notice',body:'Fixture only, no student data',link:'/dashboard'}
+      await enqueueOutbox(db,input)
+      await enqueueOutbox(db,input)
+    }
+    assert.equal(await db.notificationOutbox.count(),events.length)
+    await Promise.all([dispatchOutboxBatch(db),dispatchOutboxBatch(db)])
+    const load=(key:string)=>db.notificationOutbox.findUniqueOrThrow({where:{idempotencyKey:key},include:{recipients:true}})
+    const first=await load('smoke-unknown-notice')
+    assert.equal(first.emailStatus,'FAILED')
+    assert.equal(first.lastError,'RECIPIENT_DELIVERY_UNKNOWN_REQUIRES_REVIEW')
+    assert.equal(first.recipients[0]?.status,'UNKNOWN')
+    assert.equal((await load('smoke-rejected-notice')).recipients[0]?.status,'FAILED')
+    await dispatchOutboxBatch(db)
+    await dispatchOutboxBatch(db)
+    assert.equal(delivered.get(addresses.student),3)
+    assert.equal(delivered.get(addresses.admin),1)
+    assert.equal(delivered.get(addresses.rejected),1)
+    assert.equal(delivered.get(addresses.uncertain),1)
+    assert.equal(delivered.get(addresses.disabled),undefined)
+    for (const key of ['smoke-eligibility','smoke-report','smoke-defense','smoke-graduation','smoke-rejected-notice']) {
+      const event=await load(key)
+      assert.equal(event.emailStatus,'SENT')
+      assert.equal(event.recipients.length,1)
+      assert.equal(event.recipients[0]?.status,'SENT')
+    }
+    const student=await load('smoke-defense')
+    assert.equal(student.recipients[0]?.email,addresses.student)
+    const skipped=await load('smoke-disabled-notice')
+    assert.equal(skipped.emailStatus,'SKIPPED')
+    assert.equal(skipped.recipients.length,0)
+    const unknown=await load('smoke-unknown-notice')
+    assert.equal(unknown.recipients[0]?.status,'UNKNOWN')
+    assert.equal(unknown.recipients[0]?.attempts,1)
+    assert.equal(await db.notification.count({where:{userId:ids.student}}),3)
+    assert.equal(await db.notification.count({where:{userId:ids.admin}}),1)
+    assert.equal(await db.notification.count({where:{userId:ids.disabled}}),0)
+    assert.equal(await db.notification.count({where:{userId:ids.rejected}}),1)
+    assert.equal(await db.notification.count({where:{userId:ids.uncertain}}),1)
+    console.log('PASS: real loopback SMTP and PostgreSQL: exact recipients, no duplicate dispatch, explicit rejection retry, unknown acceptance never replayed')
+  } finally {
+    await db.$disconnect()
+  }
+}
+main().catch(error=>{
+  console.error('Research delivery smoke failed:',error instanceof Error?error.message:'unknown error')
+  process.exitCode=1
+}).finally(()=>{
+  for(const socket of sockets) socket.destroy()
+  server.close()
+})

@@ -104,6 +104,16 @@ jobs:
         run: bun test tests/admissions/admission-fee-atomicity.pg.test.ts
       - name: Test outbox transactions, scan and stage leases, and upload recovery
         run: bun test tests/notifications/outbox-transaction.pg.test.ts
+      - name: Verify actual research mail transport against isolated loopback SMTP sink
+        env:
+          DATABASE_URL: postgresql://audit:audit_ci_test_only@127.0.0.1:5432/academy_research_delivery_smoke
+          DIRECT_URL: postgresql://audit:audit_ci_test_only@127.0.0.1:5432/academy_research_delivery_smoke
+          PGPASSWORD: audit_ci_test_only
+          NODE_ENV: test
+        run: |
+          psql -h 127.0.0.1 -U audit -d academy_audit_ci -v ON_ERROR_STOP=1 -c 'CREATE DATABASE academy_research_delivery_smoke;'
+          bunx prisma migrate deploy
+          bunx tsx scripts/research-delivery-smoke.ts
       - name: Test encrypted backup volume
         run: bun test tests/backup/backup-volume.pg.test.ts
 
