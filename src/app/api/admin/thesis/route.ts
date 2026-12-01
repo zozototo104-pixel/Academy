@@ -9,6 +9,8 @@ import { getSettings } from '@/lib/settings'
 import { emailDefenseScheduled, emailThesisFinalRevision, emailThesisPlanDecision, emailThesisResultApproved } from '@/lib/mailer'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { getStorageDownloadPathForKey } from '@/lib/storage'
+import { captureLegacyPlan, matchesPlanVersion } from '@/lib/thesis-plan-history'
+import { enqueueOutbox } from '@/lib/outbox'
 
 export const dynamic = 'force-dynamic'
 
@@ -57,6 +59,7 @@ export async function GET(req?: NextRequest) {
         id: true,
         title: true,
         abstract: true,
+        planVersion: true,
         status: true,
         defenseDate: true,
         committee: true,
@@ -132,7 +135,7 @@ function parseDefenseMeetingUrl(raw: unknown): { ok: true; value: string | null 
 export async function PATCH(req: NextRequest) {
   try {
     const admin = await requireAdmin()
-    const { id, action, defenseDate, committee, agentMember, resultScore, passed, reviewNote, defenseMeetingUrl, defenseMode = 'ACADEMY', defenseLocation, fileVersion, writtenScore, defenseAttendance, defenseMinutes } = await req.json()
+    const { id, action, defenseDate, committee, agentMember, resultScore, passed, reviewNote, defenseMeetingUrl, defenseMode = 'ACADEMY', defenseLocation, fileVersion, writtenScore, defenseAttendance, defenseMinutes, planVersion } = await req.json()
     const safeReviewNote = String(reviewNote || '').trim().slice(0, 2000)
     const thesis = await db.thesisSubmission.findUnique({
       where: { id },
@@ -157,53 +160,48 @@ export async function PATCH(req: NextRequest) {
     }
 
     const conflict = () => NextResponse.json({ error: 'تغيّرت حالة البحث؛ حدّث الصفحة وراجع النسخة الحالية' }, { status: 409 })
-    if (action === 'APPROVE_PLAN') {
-      if (thesis.status !== 'PLAN_SUBMITTED') {
-        return NextResponse.json({ error: 'لا توجد خطة بحث بانتظار الاعتماد لهذا الطالب' }, { status: 400 })
-      }
-      const updated = await db.thesisSubmission.update({
-        where: { id, status: thesis.status },
-        data: { status: 'PLAN_APPROVED', reviewNote: safeReviewNote || null, reviewedAt: new Date() },
+    if (action === 'APPROVE_PLAN' || action === 'REQUEST_PLAN_REVISION') {
+      const approving = action === 'APPROVE_PLAN'
+      const allowed = approving ? ['PLAN_SUBMITTED'] : ['PLAN_SUBMITTED', 'PLAN_APPROVED', 'PLAN_NEEDS_REVISION', 'NEEDS_REVISION']
+      if (!allowed.includes(thesis.status)) return NextResponse.json({ error: 'حالة البحث لا تسمح بمراجعة الخطة' }, { status: 400 })
+      if (!matchesPlanVersion(thesis.planVersion, planVersion)) return conflict()
+      if (!approving && thesis.planVersion > 0 && !safeReviewNote) return NextResponse.json({ error: 'اكتب سبب طلب تعديل الخطة' }, { status: 400 })
+      const note = safeReviewNote || (approving ? 'تم اعتماد خطة البحث' : 'خطة البحث تحتاج تعديلًا')
+      const status = approving ? 'PLAN_APPROVED' : 'PLAN_NEEDS_REVISION'
+      const updated = await db.$transaction(async tx => {
+        if (thesis.admissionId) {
+          const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "AdmissionApplication" WHERE id = ${thesis.admissionId} AND "userId" = ${thesis.userId} FOR UPDATE`
+          if (locked.length !== 1) return null
+        }
+        const lockedResearch = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "ThesisSubmission" WHERE id = ${id} FOR UPDATE`
+        if (lockedResearch.length !== 1) return null
+        const current = await tx.thesisSubmission.findUnique({ where: { id } })
+        if (!current || current.admissionId !== thesis.admissionId || current.userId !== thesis.userId ||
+            current.status !== thesis.status || current.planVersion !== thesis.planVersion ||
+            current.updatedAt.getTime() !== thesis.updatedAt.getTime()) return null
+        await captureLegacyPlan(tx, current)
+        const changed = await tx.thesisSubmission.updateMany({
+          where: { id, admissionId: current.admissionId, userId: current.userId, status: current.status, planVersion: current.planVersion, updatedAt: current.updatedAt },
+          data: { status, reviewNote: safeReviewNote || null, reviewedAt: new Date() },
+        })
+        if (changed.count !== 1) throw new Error('THESIS_PLAN_SCOPE_CONFLICT')
+        const decision = await tx.thesisReviewNote.create({ data: {
+          thesisId: id, stage: 'PLAN', planVersion: current.planVersion, action, note,
+          authorId: admin.id, authorName: admin.name || 'الإدارة', visibleToStudent: true,
+        } })
+        if (!(await enqueueOutbox(tx, {
+          key: 'thesis-plan-decision:' + decision.id, kind: 'THESIS', recipientUserId: current.userId,
+          title: approving ? 'تم اعتماد خطة بحث التخرج' : 'خطة البحث تحتاج تعديلًا',
+          body: 'مراجعة الخطة ' + current.planVersion + ' — «' + current.title + '». ' + note, link: '/dashboard',
+        }))) throw new Error('THESIS_PLAN_NOTICE_NOT_SAVED')
+        await tx.auditLog.create({ data: { actorId: admin.id, actorName: admin.name || 'الإدارة',
+          action: approving ? 'APPROVE_THESIS_PLAN' : 'REQUEST_THESIS_PLAN_REVISION', entity: 'ThesisSubmission', entityId: id,
+          details: 'Plan version ' + current.planVersion + ': ' + note,
+        } })
+        return tx.thesisSubmission.findUniqueOrThrow({ where: { id } })
       })
-      await notify(
-        thesis.userId,
-        'THESIS',
-        'تم اعتماد خطة بحث التخرج',
-        safeReviewNote
-          ? `تم اعتماد خطة بحث «${thesis.title}». ملاحظة الإدارة/المشرف: ${safeReviewNote}`
-          : `تم اعتماد خطة بحث «${thesis.title}». يمكنك الآن متابعة إعداد البحث النهائي وتسليمه من بوابة الطالب.`,
-        'dashboard'
-      )
-      await saveReviewHistory('PLAN', 'APPROVE_PLAN', safeReviewNote || 'تم اعتماد خطة البحث')
-      if (thesis.user?.email) {
-        emailThesisPlanDecision(thesis.user.email, thesis.user.name || 'الطالب', thesis.title, true).catch(() => {})
-      }
-      await audit(admin, 'APPROVE_THESIS_PLAN', 'ThesisSubmission', id, thesis.title)
-      return NextResponse.json({ ok: true, thesis: updated })
-    }
-
-    if (action === 'REQUEST_PLAN_REVISION') {
-      if (!['PLAN_SUBMITTED', 'PLAN_APPROVED', 'PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status)) {
-        return NextResponse.json({ error: 'هذا الإجراء خاص بخطة البحث' }, { status: 400 })
-      }
-      const updated = await db.thesisSubmission.update({
-        where: { id, status: thesis.status },
-        data: { status: 'PLAN_NEEDS_REVISION', reviewNote: safeReviewNote || null, reviewedAt: new Date() },
-      })
-      await notify(
-        thesis.userId,
-        'THESIS',
-        'خطة البحث تحتاج تعديلًا',
-        safeReviewNote
-          ? `خطة بحث «${thesis.title}» تحتاج تعديلًا قبل اعتمادها. ملاحظة الإدارة/المشرف: ${safeReviewNote}`
-          : `خطة بحث «${thesis.title}» تحتاج تعديلًا قبل اعتمادها. راجع ملاحظات الإدارة/المشرف داخل المنصة.`,
-        'dashboard'
-      )
-      await saveReviewHistory('PLAN', 'REQUEST_PLAN_REVISION', safeReviewNote || 'خطة البحث تحتاج تعديلًا')
-      if (thesis.user?.email) {
-        emailThesisPlanDecision(thesis.user.email, thesis.user.name || 'الطالب', thesis.title, false).catch(() => {})
-      }
-      await audit(admin, 'REQUEST_THESIS_PLAN_REVISION', 'ThesisSubmission', id, thesis.title)
+      if (!updated) return conflict()
+      if (thesis.user?.email) emailThesisPlanDecision(thesis.user.email, thesis.user.name || 'الطالب', thesis.title, approving).catch(() => {})
       return NextResponse.json({ ok: true, thesis: updated })
     }
 
@@ -410,6 +408,7 @@ export async function PATCH(req: NextRequest) {
     if (e?.message === 'UNAUTHORIZED') {
       return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 403 })
     }
+    if (e?.message === 'THESIS_PLAN_SCOPE_CONFLICT') return NextResponse.json({ error: 'تغيّرت مراجعة الخطة؛ حدّث الصفحة' }, { status: 409 })
     if (e?.message === 'THESIS_TITLE_CHANGE_PENDING') return NextResponse.json({ error: 'يجب البت في طلب تغيير عنوان البحث قبل جدولة المناقشة' }, { status: 409 })
     if (e?.message === 'THESIS_TITLE_SCOPE_CONFLICT') return NextResponse.json({ error: 'تغيّر تسجيل البحث؛ حدّث الصفحة' }, { status: 409 })
     if (e?.code === 'P2025') return NextResponse.json({ error: 'تغيّرت حالة البحث؛ حدّث الصفحة' }, { status: 409 })

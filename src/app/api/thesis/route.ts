@@ -10,6 +10,7 @@ import type { Prisma } from '@prisma/client'
 import { getServiceFlow } from '@/lib/service-flows'
 import { getStorageDownloadPathForKey } from '@/lib/storage'
 import { canChangeUploadedThesisTitle, thesisTitleOfferScope } from '@/lib/thesis-title-change-policy'
+import { captureLegacyPlan, recordSubmittedPlan, matchesPlanVersion } from '@/lib/thesis-plan-history'
 
 function jsonArray(value: unknown, fallback: any[] = []) {
   if (Array.isArray(value)) return value
@@ -88,6 +89,7 @@ const studentThesisSelect = {
   admissionId: true,
   title: true,
   abstract: true,
+  planVersion: true,
   fileNote: true,
   reviewNote: true,
   reviewNotes: { where: { visibleToStudent: true }, orderBy: { createdAt: 'desc' }, take: 10 },
@@ -237,7 +239,7 @@ export async function POST(req: NextRequest) {
     const user = await getCurrentUser()
     if (!user) return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
     if (user.role !== 'STUDENT') return NextResponse.json({ error: 'تسليم البحث متاح للطالب صاحب التسجيل فقط' }, { status: 403 })
-    const { title, abstract, fileNote, stage, admissionId, topicRequestId } = await req.json()
+    const { title, abstract, fileNote, stage, admissionId, topicRequestId, planVersion } = await req.json()
     const requestedStage = String(stage || 'FINAL').toUpperCase()
     if (!['PLAN', 'FINAL'].includes(requestedStage)) {
       return NextResponse.json({ error: 'مرحلة تسليم غير صحيحة' }, { status: 400 })
@@ -274,6 +276,7 @@ export async function POST(req: NextRequest) {
       if (requestedStage === 'FINAL' && (!existing || !['PLAN_APPROVED', 'FINAL_NEEDS_REVISION'].includes(existing.status))) {
         return { error: 'لا يمكن تسليم البحث النهائي قبل اعتماد خطة البحث', status: 403 } as const
       }
+      if (requestedStage === 'PLAN' && !matchesPlanVersion(existing?.planVersion ?? 0, planVersion)) return { error: 'تغيّرت مراجعة الخطة؛ أعد تحميل الصفحة قبل التسليم', status: 409 } as const
       if (requestedStage === 'PLAN' && existing && !['PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(existing.status)) {
         return { error: 'لا يمكن إعادة تسليم الخطة إلا إذا طلبت الإدارة تعديلها', status: 403 } as const
       }
@@ -321,18 +324,21 @@ export async function POST(req: NextRequest) {
         if (!existing!.fileStorageKey) return { error: 'ارفع ملف البحث النهائي قبل تسليمه للمراجعة', status: 409 } as const
       }
       let thesis
+      if (existing && requestedStage === 'PLAN') await captureLegacyPlan(tx, existing)
+      const planChange = requestedStage === 'PLAN' ? { planVersion: (existing?.planVersion ?? 0) + 1 } : {}
       if (existing) {
         const updated = await tx.thesisSubmission.updateMany({
           where: { id: existing.id, userId: user.id, admissionId: existing.admissionId, status: existing.status,
             ...(existing.updatedAt ? { updatedAt: existing.updatedAt } : {}) },
-          data: { ...values, admissionId: admission.id },
+          data: { ...values, ...planChange, admissionId: admission.id },
         })
         if (updated.count !== 1) return { error: 'تغيّرت حالة البحث؛ أعد تحميل الصفحة', status: 409 } as const
         thesis = await tx.thesisSubmission.findFirst({ where: { id: existing.id, userId: user.id, admissionId: admission.id } })
       } else {
-        thesis = await tx.thesisSubmission.create({ data: { ...values, userId: user.id, admissionId: admission.id } })
+        thesis = await tx.thesisSubmission.create({ data: { ...values, ...planChange, userId: user.id, admissionId: admission.id } })
       }
       if (!thesis) throw new Error('THESIS_SCOPE_CONFLICT')
+      if (requestedStage === 'PLAN') await recordSubmittedPlan(tx, thesis, user.id, topicRequestId)
       if (current.status === 'SUPERVISOR_ASSIGNED') {
         await tx.admissionApplication.update({ where: { id: admission.id }, data: { status: 'THESIS' } })
       }

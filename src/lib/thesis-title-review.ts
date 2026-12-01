@@ -7,6 +7,7 @@ import type { SupervisorActor } from '@/lib/supervisor-scope'
 import { matchesUploadedTitleChange } from '@/lib/thesis-title-change-policy'
 import { archiveUploadedThesisForTitleChange } from '@/lib/thesis-title-change'
 import { enqueueOutbox } from '@/lib/outbox'
+import { captureLegacyPlan } from '@/lib/thesis-plan-history'
 
 function clean(value: unknown, max = 3000) {
   return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max)
@@ -99,6 +100,7 @@ export async function reviewThesisTitleRequest(admin: SupervisorActor, body: any
       // Approval changes the authoritative title only after the request
       // decision. Reopen the plan so its methodology is approved again.
       const note = 'اعتماد تغيير عنوان البحث من «' + thesis.title + '» إلى «' + reqItem.proposedTitle + '». يجب إعادة تقديم الخطة.' + (adminNote ? ' ' + adminNote : '')
+      await captureLegacyPlan(tx, thesis)
       if (postUploadChange) {
         await archiveUploadedThesisForTitleChange(tx, thesis, reqItem, note, now)
       } else {
@@ -109,7 +111,7 @@ export async function reviewThesisTitleRequest(admin: SupervisorActor, body: any
         if (changed.count !== 1) throw new Error('THESIS_TITLE_SCOPE_CONFLICT')
       }
       await tx.thesisReviewNote.create({ data: {
-        thesisId: thesis.id, stage: 'PLAN', action: 'APPROVE_TITLE_CHANGE', note,
+        thesisId: thesis.id, stage: 'PLAN', planVersion: thesis.planVersion ?? 0, action: 'APPROVE_TITLE_CHANGE', note,
         authorId: admin.id, authorName: admin.name || 'الإدارة', visibleToStudent: true,
       } })
     }

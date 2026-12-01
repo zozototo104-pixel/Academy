@@ -1604,6 +1604,8 @@ model ThesisSubmission {
   fileSize Int?
   fileVersion Int @default(0)
   titleRevision Int @default(0) // increments only on archived post-upload title changes
+  planVersion Int @default(0) // 0 denotes pre-versioning research
+  planVersions ThesisPlanRevision[]
   fileUploadedAt DateTime?
   versions ThesisFileVersion[]
   writtenScore Float?
@@ -1698,11 +1700,30 @@ model ThesisUploadChunk {
   @@index([createdAt])
 }
 
+// Immutable submitted plan snapshots. Version zero is captured legacy text,
+// not evidence of a prior formal approval.
+model ThesisPlanRevision {
+  id String @id @default(cuid())
+  thesisId String
+  thesis ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
+  version Int
+  title String
+  abstract String
+  fileNote String?
+  titleRequestId String?
+  authorId String?
+  origin String // SUBMITTED | LEGACY_SNAPSHOT
+  createdAt DateTime @default(now())
+
+  @@unique([thesisId, version])
+}
+
 model ThesisReviewNote {
   id        String   @id @default(cuid())
   thesisId  String
   thesis    ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
   stage     String   // PLAN | FINAL | RESULT | GENERAL
+  planVersion Int? // null for historical or non-plan decisions
   action    String   // APPROVE_PLAN | REQUEST_PLAN_REVISION | REQUEST_FINAL_REVISION | RESULT_NOTE
   note      String
   authorId  String?
