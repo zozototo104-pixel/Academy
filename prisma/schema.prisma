@@ -1606,6 +1606,8 @@ model ThesisSubmission {
   titleRevision Int @default(0) // increments only on archived post-upload title changes
   planVersion Int @default(0) // 0 denotes pre-versioning research
   planVersions ThesisPlanRevision[]
+  drafts ThesisDraft[]
+  draftChunks ThesisDraftChunk[]
   fileUploadedAt DateTime?
   versions ThesisFileVersion[]
   writtenScore Float?
@@ -1702,6 +1704,48 @@ model ThesisUploadChunk {
 
 // Immutable submitted plan snapshots. Version zero is captured legacy text,
 // not evidence of a prior formal approval.
+// Optional research drafts are never the official submission or analysis input.
+model ThesisDraft {
+  id String @id @default(cuid())
+  thesisId String
+  thesis ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
+  uploadId String
+  version Int
+  planVersion Int
+  titleRevision Int
+  title String
+  storageKey String
+  fileName String
+  mimeType String
+  size Int
+  studentNote String?
+  status String @default("PENDING") // PENDING | REVIEWED | NEEDS_REVISION
+  reviewNote String?
+  reviewerId String?
+  reviewerName String?
+  reviewedAt DateTime?
+  createdAt DateTime @default(now())
+  @@unique([thesisId, uploadId])
+  @@unique([thesisId, version])
+  @@index([storageKey])
+}
+
+model ThesisDraftChunk {
+  id String @id @default(cuid())
+  thesisId String
+  thesis ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
+  uploadId String
+  index Int
+  total Int
+  planVersion Int
+  titleRevision Int
+  data String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([thesisId, uploadId, index])
+  @@index([thesisId, createdAt])
+}
+
 model ThesisPlanRevision {
   id String @id @default(cuid())
   thesisId String
