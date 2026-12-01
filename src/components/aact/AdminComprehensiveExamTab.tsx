@@ -1543,7 +1543,7 @@ type CandidateInvitation = {
   lastSentAt: string | null
   inviteUrl?: string | null
 }
-type CandidateAttempt = { id: string; status: string; score: number | null; passed: boolean | null; startedAt: string; submittedAt: string | null; certificateSerial?: string | null; certificateId?: string | null; certificateUploadedFileKey?: string | null; certificateStampedFileKey?: string | null; certificateQrPosition?: string | null; certificateQrSize?: string | null }
+type CandidateAttempt = { id: string; status: string; score: number | null; passed: boolean | null; startedAt: string; submittedAt: string | null; certificateSerial?: string | null; certificateId?: string | null; certificateUploadedFileKey?: string | null; certificateStampedFileKey?: string | null; certificateValid?: boolean | null; certificateQrPosition?: string | null; certificateQrSize?: string | null }
 type CandidateItem = {
   id: string
   fullName: string
