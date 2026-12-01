@@ -324,7 +324,7 @@ export async function POST(req: NextRequest) {
         if (!existing!.fileStorageKey) return { error: 'ارفع ملف البحث النهائي قبل تسليمه للمراجعة', status: 409 } as const
       }
       let thesis
-      if (existing && requestedStage === 'PLAN') await captureLegacyPlan(tx, existing)
+      if (existing) await captureLegacyPlan(tx, existing)
       const planChange = requestedStage === 'PLAN' ? { planVersion: (existing?.planVersion ?? 0) + 1 } : {}
       if (existing) {
         const updated = await tx.thesisSubmission.updateMany({

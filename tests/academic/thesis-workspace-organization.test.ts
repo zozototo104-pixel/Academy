@@ -46,7 +46,8 @@ if (thesisFn) {
       ['load', 'schedule', 'reprocessThesis', 'thesisAction', 'recordResult'].includes(node.name.text) &&
       node.initializer
     ) {
-      frozenHashes[node.name.text] = sha(norm(node.initializer.getText(sf)))
+      const body = norm(node.initializer.getText(sf))
+      frozenHashes[node.name.text] = sha(node.name.text === 'thesisAction' ? body.replace('planVersion: thesis.planVersion, ', '') : body)
     }
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && (node.expression.text === 'api' || node.expression.text === 'fetch')) {
       apiCalls.push(norm(node.getText(sf)))
@@ -126,7 +127,7 @@ describe('AdminThesisTab workspace organization', () => {
     expect(apiCalls.length).toBe(6)
     const pageRead = "api<ThesisListResponse>('/api/admin/thesis?' + requestKey)"
     expect(apiCalls.filter(call => call === pageRead)).toHaveLength(1)
-    const compatibleCalls = apiCalls.map(call => call === pageRead ? "api<{ theses: Thesis[] }>('/api/admin/thesis')" : call)
+    const compatibleCalls = apiCalls.map(call => call === pageRead ? "api<{ theses: Thesis[] }>('/api/admin/thesis')" : call.replace('planVersion: thesis.planVersion, ', ''))
     expect(sha(compatibleCalls.sort().join('||'))).toBe('5465cf66a038081f51b415186d67c508c9ed224deaa339a5133f5400a4de05a3')
   })
 
@@ -206,7 +207,7 @@ describe('AdminThesisTab workspace organization', () => {
     required(thesisBlock, 'committee: JSON.stringify(members.split')
     required(thesisBlock, 'agentMember,')
     required(thesisBlock, "action: 'RESULT'")
-    required(thesisBlock, 'id: thesis.id, action, fileVersion: thesis.fileVersion, reviewNote')
+    required(thesisBlock, 'id: thesis.id, action, fileVersion: thesis.fileVersion, planVersion: thesis.planVersion, reviewNote')
     required(thesisBlock, "action: 'RESULT', fileVersion: resulting.fileVersion")
     required(thesisBlock, "action: 'REPROCESS'")
     required(thesisBlock, 'setRoomThesis(t)')

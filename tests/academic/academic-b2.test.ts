@@ -65,6 +65,7 @@ const db: any = {
       return row
     },
   },
+  thesisPlanRevision: { upsert: async () => ({}), create: async ({ data }: any) => data },
   thesisReviewNote: { create: async ({ data }: any) => { thesisNotes.push(data); return data } },
   thesisTopic: {
     findMany: async ({ where }: any) => bankTopics.filter(row => matchWhere(row, where)),

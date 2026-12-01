@@ -190,7 +190,7 @@ export async function PATCH(req: NextRequest) {
           authorId: admin.id, authorName: admin.name || 'الإدارة', visibleToStudent: true,
         } })
         if (!(await enqueueOutbox(tx, {
-          key: 'thesis-plan-decision:' + decision.id, kind: 'THESIS', recipientUserId: current.userId,
+          key: 'thesis-plan-decision:' + id + ':' + decision.id, kind: 'THESIS', recipientUserId: current.userId,
           title: approving ? 'تم اعتماد خطة بحث التخرج' : 'خطة البحث تحتاج تعديلًا',
           body: 'مراجعة الخطة ' + current.planVersion + ' — «' + current.title + '». ' + note, link: '/dashboard',
         }))) throw new Error('THESIS_PLAN_NOTICE_NOT_SAVED')

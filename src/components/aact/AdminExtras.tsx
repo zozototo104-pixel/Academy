@@ -6,6 +6,7 @@ import { api, getToken } from '@/lib/store'
 import { ThesisFileReport, type ArchivedThesisFile } from '@/components/aact/ThesisFileReport'
 import { AdminThesisExtensions } from '@/components/aact/ThesisExtensions'
 import { StaffThesisTitles } from '@/components/aact/StaffThesisTitles'
+import { ThesisPlanHistory } from '@/components/aact/ThesisPlanHistory'
 import { defenseModes, externalDefense, validCommitteeScore, type DefenseMode } from '@/lib/thesis-meeting'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -59,6 +60,8 @@ interface Thesis {
   id: string
   title: string
   abstract: string
+  planVersion?: number
+  updatedAt?: string
   reviewNote?: string | null
   reviewNotes?: ThesisReviewNoteItem[]
   status: string
@@ -256,7 +259,7 @@ export function AdminThesisTab() {
     try {
       await api('/api/admin/thesis', {
         method: 'PATCH',
-        body: JSON.stringify({ id: thesis.id, action, fileVersion: thesis.fileVersion, reviewNote }),
+        body: JSON.stringify({ id: thesis.id, action, fileVersion: thesis.fileVersion, planVersion: thesis.planVersion, reviewNote }),
       })
       toast({
         title: action === 'APPROVE_PLAN' ? 'تم اعتماد الخطة' : action === 'REQUEST_FINAL_REVISION' ? 'تم طلب تعديل البحث النهائي' : 'تم طلب تعديل الخطة',
@@ -478,6 +481,7 @@ export function AdminThesisTab() {
                         <span className="font-black">ملاحظة الإدارة/المشرف:</span> {t.reviewNote}
                       </div>
                     ) : null}
+                    <ThesisPlanHistory key={t.id} thesisId={t.id} updatedAt={t.updatedAt} />
                     {t.reviewNotes?.length ? (
                       <div className="mt-2 rounded-xl border border-slate-100 bg-white p-3">
                         <p className="mb-2 text-[11px] font-black text-[#0f2b46]">سجل الملاحظات</p>

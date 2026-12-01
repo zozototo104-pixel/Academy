@@ -7,6 +7,7 @@ import { ThesisFileReport, type ArchivedThesisFile } from '@/components/aact/The
 import { StudentThesisExtensionPanel, type ThesisDeadlineInfo, type ThesisExtensionItem } from '@/components/aact/ThesisExtensions'
 import { deriveThesisJourney, type JourneyState } from '@/lib/thesis-journey'
 import { ThesisTitleAssistance } from '@/components/aact/ThesisTitleAssistance'
+import { ThesisPlanHistory } from '@/components/aact/ThesisPlanHistory'
 import { isMandatoryThesisTitle, isReleasedMandatoryTitle } from '@/lib/thesis-title-authority'
 import { defenseModes, type DefenseMode } from '@/lib/thesis-meeting'
 import { useToast } from '@/hooks/use-toast'
@@ -31,6 +32,7 @@ interface ThesisData {
   id: string
   title: string
   abstract: string
+  planVersion?: number
   fileNote?: string | null
   status: string
   reviewNote?: string | null
@@ -445,6 +447,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
               </div>
             )}
 
+            <ThesisPlanHistory key={thesis.id} thesisId={thesis.id} updatedAt={thesis.updatedAt} />
             <ThesisFileReport {...thesis} />
             {/* ملف البحث والمعالجة */}
             {UPLOADABLE.includes(thesis.status) && (
@@ -544,6 +547,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
           admissionId={admission.id}
           finalFileReady={!canSubmitFinal || Boolean(thesis?.downloadUrl && (thesis.revisionRequestedVersion == null || (thesis.fileVersion ?? 0) > thesis.revisionRequestedVersion))}
           topicRequestId={!canSubmitFinal ? approvedTitle?.id : undefined}
+          planVersion={thesis?.planVersion ?? 0}
           initialTitle={canSubmitFinal ? thesis?.title || '' : approvedTitle?.proposedTitle || thesis?.title || ''}
           initialAbstract={thesis?.abstract || ''}
           onDone={load}
@@ -766,6 +770,7 @@ function ThesisSubmitForm({
   admissionId,
   finalFileReady,
   topicRequestId,
+  planVersion,
   initialTitle,
   initialAbstract,
   onDone,
@@ -774,6 +779,7 @@ function ThesisSubmitForm({
   admissionId: string
   finalFileReady: boolean
   topicRequestId?: string
+  planVersion: number
   initialTitle: string
   initialAbstract: string
   onDone: () => void
@@ -794,7 +800,7 @@ function ThesisSubmitForm({
     try {
       await api('/api/thesis', {
         method: 'POST',
-        body: JSON.stringify({ title: title.trim(), abstract: abstract.trim(), fileNote: fileNote.trim(), stage, admissionId, topicRequestId }),
+        body: JSON.stringify({ title: title.trim(), abstract: abstract.trim(), fileNote: fileNote.trim(), stage, admissionId, topicRequestId, ...(stage === 'PLAN' ? { planVersion } : {}) }),
       })
       toast({
         title: stage === 'PLAN' ? 'سُلّمت خطة البحث' : 'سُلّم البحث النهائي',

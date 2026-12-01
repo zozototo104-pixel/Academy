@@ -84,7 +84,7 @@ function request(body: object) {
 }
 beforeAll(async () => {
   if (!url) return
-  await db.user.createMany({ data: [student, supervisor, outsider].map(u => ({ ...u, email: u.id + '@example.test', password: 'fixture' })) })
+  await db.user.createMany({ data: [student, supervisor, outsider, admin].map(u => ({ ...u, email: u.id + '@example.test', password: 'fixture' })) })
   await db.program.create({ data: { id: prefix, slug: prefix, titleAr: 'برنامج', category: 'MASTERS', description: 'اختبار' } })
   await db.admissionApplication.create({ data: { id: prefix, reference: prefix, userId: student.id, supervisorId: supervisor.id,
     programId: prefix, program: 'برنامج', fullName: student.name, phone: '123', country: 'PS', education: 'MASTER', email: student.id + '@example.test' } })
@@ -103,7 +103,8 @@ afterAll(async () => {
     await db.enrollment.deleteMany({ where: { id: prefix + '-eligibility' } })
     await db.admissionApplication.deleteMany({ where: { id: prefix } })
     await db.program.deleteMany({ where: { id: prefix } })
-    await db.user.deleteMany({ where: { id: { in: [student.id, supervisor.id, outsider.id] } } })
+    await db.auditLog.deleteMany({ where: { actorId: admin.id } })
+    await db.user.deleteMany({ where: { id: { in: [student.id, supervisor.id, outsider.id, admin.id] } } })
   }
   await db.$disconnect()
 })
@@ -534,7 +535,6 @@ pgTest('optional staff title offers preserve student choice and require explicit
   const id = prefix + '-title-offer'
   const reason = 'عنوان مقترح مناسب للتخصص الأكاديمي'
   const title = 'دراسة تطبيقية للابتكار المؤسسي'
-  await db.user.create({ data: { ...admin, email: admin.id + '@example.test', password: 'fixture' } })
   await db.program.create({ data: { id, slug: id, titleAr: 'برنامج العناوين', category: 'MASTERS', description: 'اختبار' } })
   await db.enrollment.create({ data: { id, userId: student.id, programId: id, status: 'ACTIVE' } })
   deadlineGateIds.add(id)
@@ -601,7 +601,6 @@ pgTest('optional staff title offers preserve student choice and require explicit
     await db.enrollment.deleteMany({ where: { id } })
     await db.admissionApplication.deleteMany({ where: { id } })
     await db.program.deleteMany({ where: { id } })
-    await db.user.deleteMany({ where: { id: admin.id } })
   }
 })
 
@@ -858,7 +857,7 @@ pgTest('post-upload title change is version-bound and archives the previous rese
     expect((await submitThesis(request({ admissionId: id, title: oldTitle, abstract, stage: 'PLAN', topicRequestId: priorApproval.id }))).status).toBe(409)
     expect((await submitThesis(request({ admissionId: id, title: newTitle, abstract, stage: 'PLAN', topicRequestId: second.id }))).status).toBe(200)
     actor = admin
-    expect((await decide(request({ id, action: 'APPROVE_PLAN' }))).status).toBe(200)
+    expect((await decide(request({ id, action: 'APPROVE_PLAN', planVersion: 1 }))).status).toBe(200)
     actor = learner
     const oldUpload = new FormData()
     Object.entries({ thesisId: id, uploadId: id + '-stale', total: '1', complete: '1', fileVersion: '1', fileName: 'old.pdf', mimeType: 'application/pdf' }).forEach(([k, v]) => oldUpload.set(k, v))
@@ -956,6 +955,81 @@ pgTest('staff post-upload title offers remain optional and cannot be adopted for
     await db.thesisTopicRequest.deleteMany({ where: { admissionId: id } })
     await db.thesisTitleSuggestion.deleteMany({ where: { admissionId: id } })
     await db.thesisSubmission.deleteMany({ where: { id } })
+    await db.enrollment.deleteMany({ where: { id } })
+    await db.admissionApplication.deleteMany({ where: { id } })
+    await db.program.deleteMany({ where: { id } })
+    await db.user.deleteMany({ where: { id: learner.id } })
+  }
+})
+
+
+const { GET: planHistory } = await import('@/app/api/thesis/plan-history/route')
+
+pgTest('plan revisions preserve submitted text and record only decisions for the reviewed version', async () => {
+  const id = prefix + '-plan-history'
+  const learner = { id: id + '-student', role: 'STUDENT', name: 'طالب سجل الخطط' }
+  const title = 'دراسة تطوير جودة الخدمات المؤسسية'
+  const firstText = 'الخطة الأولى تتضمن وصف مشكلة البحث وأهدافه ومنهجية دراسة المؤسسات وتحليل البيانات.'
+  const secondText = 'الخطة الثانية تضيف عينة محددة ومعايير واضحة لتحليل النتائج ومقارنة أداء المؤسسات.'
+  await db.user.create({ data: { ...learner, email: learner.id + '@example.test', password: 'fixture' } })
+  await db.program.create({ data: { id, slug: id, titleAr: 'برنامج سجل الخطط', category: 'MASTERS', description: 'اختبار' } })
+  await db.enrollment.create({ data: { id, userId: learner.id, programId: id, status: 'ACTIVE' } })
+  await db.admissionApplication.create({ data: { id, reference: id, userId: learner.id, supervisorId: supervisor.id, programId: id,
+    program: 'برنامج سجل الخطط', fullName: learner.name, phone: '123', country: 'PS', education: 'MASTER',
+    email: learner.id + '@example.test', status: 'THESIS' } })
+  const approved = await db.thesisTopicRequest.create({ data: { admissionId: id, userId: learner.id, programId: id, proposedTitle: title, status: 'APPROVED' } })
+  deadlineGateIds.add(id)
+  let thesisId = ''
+  const submit = (abstract: string, planVersion: number) => submitThesis(request({ admissionId: id, title, abstract, stage: 'PLAN', topicRequestId: approved.id, planVersion }))
+  const decidePlan = (action: string, version?: number, reviewNote?: string) => decide(request({ id: thesisId, action, planVersion: version, reviewNote }))
+  const history = () => planHistory(new NextRequest('https://academy.test/api/thesis/plan-history?thesisId=' + thesisId))
+  try {
+    actor = learner
+    const first = await submit(firstText, 0)
+    expect(first.status).toBe(200)
+    const row = (await first.json()).thesis
+    thesisId = row.id
+    expect(row.planVersion).toBe(1)
+    actor = admin
+    expect((await decidePlan('APPROVE_PLAN')).status).toBe(409)
+    expect((await decidePlan('REQUEST_PLAN_REVISION', 1, '')).status).toBe(400)
+    expect((await decidePlan('REQUEST_PLAN_REVISION', 1, 'حدد العينة ومعايير التحليل')).status).toBe(200)
+    actor = learner
+    expect((await submit(secondText, 0)).status).toBe(409)
+    const next = await submit(secondText, 1)
+    expect(next.status).toBe(200)
+    expect((await next.json()).thesis.planVersion).toBe(2)
+    actor = admin
+    expect((await decidePlan('APPROVE_PLAN', 1)).status).toBe(409)
+    expect((await decidePlan('APPROVE_PLAN', 2, 'تمت مراجعة العينة والمنهج')).status).toBe(200)
+    const revisions = await db.thesisPlanRevision.findMany({ where: { thesisId }, orderBy: { version: 'asc' } })
+    expect(revisions).toHaveLength(2)
+    expect(revisions[0]).toMatchObject({ version: 1, abstract: firstText, authorId: learner.id, origin: 'SUBMITTED' })
+    expect(revisions[1]).toMatchObject({ version: 2, abstract: secondText, authorId: learner.id, origin: 'SUBMITTED' })
+    const notes = await db.thesisReviewNote.findMany({ where: { thesisId, stage: 'PLAN' }, orderBy: { planVersion: 'asc' } })
+    expect(notes).toHaveLength(2)
+    expect(notes[0]).toMatchObject({ planVersion: 1, action: 'REQUEST_PLAN_REVISION', authorId: admin.id })
+    expect(notes[1]).toMatchObject({ planVersion: 2, action: 'APPROVE_PLAN', authorId: admin.id })
+    await db.thesisReviewNote.create({ data: { thesisId, stage: 'PLAN', planVersion: 2, action: 'GENERAL', note: 'ملاحظة داخلية', visibleToStudent: false } })
+    actor = learner
+    const mine = await (await history()).json()
+    expect(mine.total).toBe(2)
+    expect(mine.revisions[0].decisions).toHaveLength(1)
+    expect(mine.revisions[1].abstract).toBe(firstText)
+    actor = supervisor
+    expect((await (await history()).json()).revisions[0].decisions).toHaveLength(2)
+    actor = outsider
+    expect((await history()).status).toBe(404)
+    expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })).toMatchObject({ status: 'PLAN_APPROVED', planVersion: 2, abstract: secondText, fileVersion: 0 })
+  } finally {
+    actor = student
+    deadlineGateIds.delete(id)
+    if (thesisId) {
+      await db.notificationOutbox.deleteMany({ where: { idempotencyKey: { startsWith: 'thesis-plan-decision:' + thesisId + ':' } } })
+      await db.auditLog.deleteMany({ where: { entityId: thesisId } })
+      await db.thesisSubmission.deleteMany({ where: { id: thesisId } })
+    }
+    await db.thesisTopicRequest.deleteMany({ where: { admissionId: id } })
     await db.enrollment.deleteMany({ where: { id } })
     await db.admissionApplication.deleteMany({ where: { id } })
     await db.program.deleteMany({ where: { id } })
