@@ -1,4 +1,5 @@
 import type { ThesisDigest } from '@/lib/thesis-digest'
+import { ThesisScientificReport } from '@/components/aact/ThesisScientificReport'
 
 export type ArchivedThesisFile = {
   version: number
@@ -27,6 +28,8 @@ function Report({ digest }: { digest?: Partial<ThesisDigest> | null }) {
       const text = Array.isArray(value) ? value.filter(v => typeof v === 'string').join('، ') : value
       return typeof text === 'string' && text ? <div key={label} className="mt-2"><dt className="font-bold">{label}</dt><dd>{text}</dd></div> : null
     })}</dl>
+    {typeof digest.referencesCount === 'number' && <p>عدد المراجع (تقديري): {digest.referencesCount}</p>}
+    <ThesisScientificReport value={digest.scientificReport} />
   </details>
 }
 

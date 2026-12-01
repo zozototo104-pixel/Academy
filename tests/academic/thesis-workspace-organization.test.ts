@@ -47,7 +47,7 @@ if (thesisFn) {
       node.initializer
     ) {
       const body = norm(node.initializer.getText(sf))
-      frozenHashes[node.name.text] = sha(node.name.text === 'thesisAction' ? body.replace('planVersion: thesis.planVersion, ', '') : body)
+      frozenHashes[node.name.text] = sha(node.name.text === 'thesisAction' ? body.replace('planVersion: thesis.planVersion, ', '') : node.name.text === 'reprocessThesis' ? body.replace("action: 'REPROCESS', fileVersion: thesis.fileVersion", "action: 'REPROCESS'") : body)
     }
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && (node.expression.text === 'api' || node.expression.text === 'fetch')) {
       apiCalls.push(norm(node.getText(sf)))
@@ -127,7 +127,7 @@ describe('AdminThesisTab workspace organization', () => {
     expect(apiCalls.length).toBe(6)
     const pageRead = "api<ThesisListResponse>('/api/admin/thesis?' + requestKey)"
     expect(apiCalls.filter(call => call === pageRead)).toHaveLength(1)
-    const compatibleCalls = apiCalls.map(call => call === pageRead ? "api<{ theses: Thesis[] }>('/api/admin/thesis')" : call.replace('planVersion: thesis.planVersion, ', ''))
+    const compatibleCalls = apiCalls.map(call => call === pageRead ? "api<{ theses: Thesis[] }>('/api/admin/thesis')" : call.replace('planVersion: thesis.planVersion, ', '').replace("action: 'REPROCESS', fileVersion: thesis.fileVersion", "action: 'REPROCESS'"))
     expect(sha(compatibleCalls.sort().join('||'))).toBe('5465cf66a038081f51b415186d67c508c9ed224deaa339a5133f5400a4de05a3')
   })
 
@@ -209,7 +209,7 @@ describe('AdminThesisTab workspace organization', () => {
     required(thesisBlock, "action: 'RESULT'")
     required(thesisBlock, 'id: thesis.id, action, fileVersion: thesis.fileVersion, planVersion: thesis.planVersion, reviewNote')
     required(thesisBlock, "action: 'RESULT', fileVersion: resulting.fileVersion")
-    required(thesisBlock, "action: 'REPROCESS'")
+    required(thesisBlock, "action: 'REPROCESS', fileVersion: thesis.fileVersion")
     required(thesisBlock, 'setRoomThesis(t)')
     required(thesisBlock, 'setShowRecording(t)')
     required(thesisBlock, 'setMinutesThesis(t)')

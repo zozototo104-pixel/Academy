@@ -6,6 +6,7 @@ import { ThesisFileReport } from '@/components/aact/ThesisFileReport'
 import { StaffThesisTitles } from '@/components/aact/StaffThesisTitles'
 import { ThesisPlanHistory } from '@/components/aact/ThesisPlanHistory'
 import { ThesisDrafts } from '@/components/aact/ThesisDrafts'
+import { ThesisPreparation } from '@/components/aact/ThesisPreparation'
 import { useToast } from '@/hooks/use-toast'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -954,6 +955,7 @@ export function SupervisorView() {
                         <ThesisPlanHistory key={t.id} thesisId={t.id} updatedAt={t.updatedAt} />
                         <ThesisDrafts key={'draft-' + t.id} thesisId={t.id} updatedAt={t.updatedAt} />
                         <ThesisFileReport {...t} />
+                        <ThesisPreparation key={'preparation-' + t.id} thesisId={t.id} updatedAt={t.updatedAt} />
                         {t.reviewNote && <p>{t.reviewNote}</p>}
                         {t.status === 'SUBMITTED' && t.downloadUrl && <div className="space-y-2">
                           <label>ملاحظات المراجعة<textarea className="block w-full rounded border p-2" value={reviewDrafts[t.id] || ''} onChange={e => setReviewDrafts(prev => ({ ...prev, [t.id]: e.target.value }))} /></label>

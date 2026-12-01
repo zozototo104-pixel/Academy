@@ -8,6 +8,7 @@ import { AdminThesisExtensions } from '@/components/aact/ThesisExtensions'
 import { StaffThesisTitles } from '@/components/aact/StaffThesisTitles'
 import { ThesisPlanHistory } from '@/components/aact/ThesisPlanHistory'
 import { ThesisDrafts } from '@/components/aact/ThesisDrafts'
+import { ThesisPreparation } from '@/components/aact/ThesisPreparation'
 import { defenseModes, externalDefense, validCommitteeScore, type DefenseMode } from '@/lib/thesis-meeting'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -231,7 +232,7 @@ export function AdminThesisTab() {
   const reprocessThesis = async (thesis: Thesis) => {
     setBusy(true)
     try {
-      await api('/api/admin/thesis', { method: 'PATCH', body: JSON.stringify({ id: thesis.id, action: 'REPROCESS' }) })
+      await api('/api/admin/thesis', { method: 'PATCH', body: JSON.stringify({ id: thesis.id, action: 'REPROCESS', fileVersion: thesis.fileVersion }) })
       toast({ title: 'تمت إعادة تفعيل معالجة البحث', description: 'استؤنفت معالجة النسخة في الخلفية.' })
       load()
     } catch (e: any) {
@@ -539,6 +540,7 @@ export function AdminThesisTab() {
                         {t.status === 'SCHEDULED' && !t.extractionStatus && !(t.fileUrl || t.downloadUrl || t.fileStorageKey) && <Badge className="bg-amber-100 text-amber-700 hover:bg-amber-100">مناقشة بدون ملف البحث</Badge>}
                         {t.extractionError && <p className="mt-1 text-[11px] font-bold text-red-600">خطأ المعالجة: {t.extractionError}</p>}
                         <ThesisFileReport {...t} />
+                        <ThesisPreparation key={'preparation-' + t.id} thesisId={t.id} updatedAt={t.updatedAt} />
                         {t.supervisorReadyVersion != null && <p>اعتُمدت جاهزية النسخة {t.supervisorReadyVersion} للمناقشة.</p>}
                         {t.defenseBreakdown && <pre className="mt-2 max-h-24 overflow-auto rounded-xl bg-amber-50 p-2 text-[10px] text-[#5c4d1a]">{JSON.stringify(t.defenseBreakdown, null, 2).slice(0, 900)}</pre>}
                         {t.aiRecommendation && (
