@@ -172,6 +172,11 @@ export async function GET(req: NextRequest) {
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20,
       }),
     ]) : [[], []]
+    const titleSuggestions = admission?.programId ? await db.thesisTitleSuggestion.findMany({
+      where: { admissionId: admission.id, userId: user.id, programId: admission.programId, status: 'OFFERED' },
+      select: { id: true, title: true, rationale: true, proposedByName: true, proposedByRole: true, createdAt: true },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 30,
+    }) : []
     const thesisPlan = admission?.programId
       ? mapThesisPlan(await db.programStudyGuide.findFirst({
           where: { programId: admission.programId, semester: 3, status: 'PUBLISHED' },
@@ -200,6 +205,7 @@ export async function GET(req: NextRequest) {
       extensionRequests,
       topics,
       titleRequests,
+      titleSuggestions,
       titleScopeClear,
       admissions: choices.map(({ admission: a, enrollment }) => ({ id: a.id, reference: a.reference, programId: a.programId, programTitle: a.programRef?.titleAr || a.program, enrollmentStatus: enrollment.status })),
       admission: admission

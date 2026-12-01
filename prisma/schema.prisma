@@ -1889,6 +1889,9 @@ model AdmissionApplication {
   theses     ThesisSubmission[]
   thesisExtensionRequests ThesisExtensionRequest[]
   thesisTopicRequests ThesisTopicRequest[]
+  thesisTitleSuggestions ThesisTitleSuggestion[]
+  titleApprovalSupervisorId String?
+  titleApprovalGrantedAt DateTime?
   payments   Payment[]
   certificates Certificate[]
   files      AdmissionDocument[]
@@ -1901,6 +1904,26 @@ model AdmissionApplication {
   @@index([supervisorId])
   @@index([userId])
   @@index([specializationProgramId])
+}
+
+// Optional staff offers never replace a student's approved title.
+model ThesisTitleSuggestion {
+  id           String   @id @default(cuid())
+  admissionId  String
+  admission    AdmissionApplication @relation(fields: [admissionId], references: [id], onDelete: Cascade)
+  userId       String
+  programId    String
+  title        String
+  rationale    String
+  proposedById String
+  proposedByName String
+  proposedByRole String
+  status       String   @default("OFFERED") // OFFERED | ACCEPTED | WITHDRAWN
+  acceptedRequestId String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([admissionId, status, createdAt])
 }
 
 model ThesisExtensionRequest {

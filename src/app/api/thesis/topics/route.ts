@@ -92,6 +92,8 @@ export async function POST(req: NextRequest) {
     if (!gate.open) return NextResponse.json({ error: gate.reasons[0] || 'مسار البحث مغلق', code: 'THESIS_GATE_CLOSED' }, { status: 403 })
 
     const topicId = clean(body?.topicId, 120) || null
+    const suggestionId = clean(body?.suggestionId, 120) || null
+    if (topicId && suggestionId) return NextResponse.json({ error: 'اختر مصدر عنوان واحدًا' }, { status: 400 })
     const rationale = clean(body?.rationale, 1500)
     const outcome = await db.$transaction(async tx => {
       const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "AdmissionApplication" WHERE "id" = ${admissionId} AND "userId" = ${user.id} FOR UPDATE`
@@ -113,6 +115,9 @@ export async function POST(req: NextRequest) {
       if (latest?.status === 'PENDING') return { error: 'يوجد طلب عنوان قيد المراجعة بالفعل' } as const
       if (latest?.status === 'APPROVED' && !thesis) return { error: 'لديك عنوان معتمد؛ اطلب من الإدارة إعادة فتح طلب العنوان' } as const
       let proposedTitle = clean(body?.proposedTitle, 260)
+      const suggestion = suggestionId ? await tx.thesisTitleSuggestion.findFirst({ where: { id: suggestionId, admissionId, userId: user.id, programId, status: 'OFFERED' } }) : null
+      if (suggestionId && !suggestion) return { error: 'المقترح غير متاح لهذا التسجيل' } as const
+      if (suggestion) proposedTitle = suggestion.title
       if (topicId) {
         const topic = await tx.thesisTopic.findFirst({ where: { id: topicId, programId, status: 'APPROVED' }, select: { title: true } })
         if (!topic) return { error: 'العنوان المختار غير متاح' } as const
@@ -122,6 +127,10 @@ export async function POST(req: NextRequest) {
       if (thesis?.title === proposedTitle) return { error: 'العنوان المقترح هو نفسه عنوان البحث الحالي' } as const
       if (!rationale) return { error: 'وضح سبب اختيار العنوان' } as const
       const request = await tx.thesisTopicRequest.create({ data: { userId: user.id, programId, admissionId, topicId, proposedTitle, rationale, status: 'PENDING' } })
+      if (suggestion) {
+        const accepted = await tx.thesisTitleSuggestion.updateMany({ where: { id: suggestion.id, status: 'OFFERED' }, data: { status: 'ACCEPTED', acceptedRequestId: request.id } })
+        if (accepted.count !== 1) throw new Error('TITLE_SUGGESTION_CONFLICT')
+      }
       return { request } as const
     })
     if ('error' in outcome) return NextResponse.json({ error: outcome.error }, { status: 409 })

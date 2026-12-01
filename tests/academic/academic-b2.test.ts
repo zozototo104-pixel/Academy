@@ -70,6 +70,7 @@ const db: any = {
     findMany: async ({ where }: any) => bankTopics.filter(row => matchWhere(row, where)),
     findFirst: async ({ where }: any) => bankTopics.find(row => matchWhere(row, where)) || null,
   },
+  thesisTitleSuggestion: { findMany: async () => [] },
   thesisTopicRequest: {
     findMany: async ({ where }: any) => [...titleRequests].reverse().filter(row => matchWhere(row, where)),
     findFirst: async ({ where }: any) => [...titleRequests].reverse().find(row => matchWhere(row, where)) || null,
