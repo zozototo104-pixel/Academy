@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [fix/academy-audit-20261130]
+    branches: [fix/academy-audit-20261130, feat/certificate-student-notification]
   pull_request:
     branches: [main]
   workflow_dispatch:
