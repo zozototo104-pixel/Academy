@@ -244,6 +244,10 @@ export async function GET(req: NextRequest) {
   try {
     await requireAdmin()
     const sp = req.nextUrl.searchParams
+    if (sp.get('action') === 'notify-student') {
+      try { return await certificateNoticeStatus(req) }
+      catch (error) { return certificateNoticeErrorResponse(error) }
+    }
     const { page, pageSize, skip, take } = parseAdminPagination(sp, { pageSize: 25, maxPageSize: 100 })
     const search = cleanAdminQuery(sp.get('search'))
     const type = cleanAdminQuery(sp.get('type'))
