@@ -197,7 +197,7 @@ export async function evaluateProgramCertificateEligibility(input: {
     if (program?.category === 'DIPLOMA' && declaresGraduationResearch(program.admissionRules) &&
         !requiredKeys.includes('thesis')) {
       const thesis = await client.thesisSubmission.findFirst({
-        where: admissionId ? { admissionId } : { userId: resolvedUserId },
+        where: { userId: resolvedUserId, admission: { userId: resolvedUserId, programId: resolvedProgramId }, ...(admissionId ? { admissionId } : {}) },
         orderBy: { updatedAt: 'desc' },
         select: { status: true, passed: true, resultScore: true },
       })
