@@ -1953,6 +1953,11 @@ pgTest('conditional and re-defense decisions preserve defended version, human ap
   const previousAdmission=await db.admissionApplication.findUniqueOrThrow({where:{id:prefix},select:{status:true}})
   try{
     for(const scenario of ['CONDITIONAL_PASS','REVISION_REQUIRED','REDEFENSE_REQUIRED','REOPEN_FAILED']){
+      // Four independent fixtures execute within milliseconds, unlike separate
+      // administrative decisions in production. Reset only this fixture user's
+      // outcome bucket between scenarios; real route limits remain unchanged.
+      const rateStore = (globalThis as unknown as { __aactRateLimit?: Map<string, unknown> }).__aactRateLimit
+      rateStore?.delete('defense-outcomes:subject:' + admin.id.toLowerCase())
       const kind=scenario==='REOPEN_FAILED'?'REDEFENSE_REQUIRED':scenario
       const thesis=await fixture('-outcome-'+scenario)
       try{

@@ -155,6 +155,8 @@ export function DefenseRoom({
   const [managedState, setManagedState] = useState<string | null>(null)
   const [roomDraft, setRoomDraft] = useState<{ sessionId: string; requestId: string; content: string } | null>(null)
   const [roomChatBusy, setRoomChatBusy] = useState(false)
+  // Transport callbacks retain a ref; rendering uses the verified state.
+  const [activeRoomSessionId, setActiveRoomSessionId] = useState<string | null>(expectedSessionId ?? null)
   const [aiScore, setAiScore] = useState<number | null>(thesis.aiScore ?? null)
   const [aiRec, setAiRec] = useState<string | null>(thesis.aiRecommendation ?? null)
   const [minutes, setMinutes] = useState<string | null>(thesis.defenseMinutes ?? null)
@@ -794,6 +796,7 @@ ${recent || 'بدأت الجلسة للتو.'}
         method: 'POST', body: JSON.stringify(roomBody({ thesisId: thesisIdRef.current, action: 'access' })),
       })
       sessionIdRef.current = scope.sessionId
+      setActiveRoomSessionId(scope.sessionId)
       setManagedRoom(scope.managedSession); setManagedState(scope.managedState ?? null)
       const params = new URLSearchParams({ thesisId: thesisIdRef.current })
       if (scope.sessionId) params.set('sessionId', scope.sessionId)
@@ -1599,10 +1602,10 @@ ${recent || 'بدأت الجلسة للتو.'}
             <p className="text-xs text-white/70">لا يلزم المناقش الذكي للبدء أو الإنهاء. توثيق الحضور والمحضر من لوحة اللجنة. تُحفظ الرسائل العامة في أرشيف المحاولة؛ لا تضع فيها ملاحظات سرية. تظهر آخر 80 رسالة هنا.</p>
             {managedState === 'IN_PROGRESS' && connected && !finished && <div className="space-y-1">
               <Textarea aria-label="رسالة عامة للمشاركين في المناقشة" placeholder="رسالة عامة لكل المشاركين" maxLength={2000}
-                value={roomDraft?.sessionId === sessionIdRef.current ? roomDraft?.content || '' : ''} disabled={roomChatBusy}
+                value={roomDraft?.sessionId === activeRoomSessionId ? roomDraft?.content || '' : ''} disabled={roomChatBusy}
                 onChange={e => { const sessionId = sessionIdRef.current; if (sessionId) setRoomDraft({ sessionId, requestId: crypto.randomUUID(), content: e.target.value }) }}
                 className="bg-white/10 text-white" />
-              <Button size="sm" disabled={roomChatBusy || roomDraft?.sessionId !== sessionIdRef.current || !roomDraft?.content.trim()} onClick={() => void sendRoomMessage()}>
+              <Button size="sm" disabled={roomChatBusy || !activeRoomSessionId || roomDraft?.sessionId !== activeRoomSessionId || !roomDraft?.content.trim()} onClick={() => void sendRoomMessage()}>
                 {roomChatBusy ? 'جارٍ الإرسال' : 'إرسال رسالة عامة'}
               </Button>
             </div>}
