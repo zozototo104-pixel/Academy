@@ -33,6 +33,14 @@ mock.module('@/lib/text-ai', () => ({ ...text_aiExports, textAiComplete: (input:
 }, textAiCompleteJson: async () => {
   return JSON.stringify({ problem: 'إشكالية النسخة', keyFindings: ['نتيجة'] })
 } }))
+let titleAssistReply: () => Promise<string> = async () => JSON.stringify({ topics: [] })
+const titleAssistInputs: string[] = []
+const geminiExports = { ...await import('@/lib/gemini') }
+mock.module('@/lib/gemini', () => ({ ...geminiExports, geminiCompleteJson: async (opts: Parameters<typeof geminiExports.geminiCompleteJson>[0]) => {
+  if (opts.taskType !== 'THESIS_TOPICS') throw new Error('Unexpected Gemini task in title assistance test')
+  titleAssistInputs.push(opts.history.map(turn => turn.text).join('\n'))
+  return titleAssistReply()
+} }))
 const bookReaderExports = { ...await import('@/lib/book-reader') }
 mock.module('@/lib/book-reader', () => ({ ...bookReaderExports,
   extractNumberedPdfPages: async (buffer: Buffer, pages: readonly number[], strict?: boolean) => nativeOverride ? nativeOverride(pages) : bookReaderExports.extractNumberedPdfPages(buffer, pages, strict),
@@ -594,5 +602,87 @@ pgTest('optional staff title offers preserve student choice and require explicit
     await db.admissionApplication.deleteMany({ where: { id } })
     await db.program.deleteMany({ where: { id } })
     await db.user.deleteMany({ where: { id: admin.id } })
+  }
+})
+
+
+const { parseAssistedThesisTitles } = await import('@/lib/thesis-title-assistance')
+const { POST: assistTitles } = await import('@/app/api/thesis/topics/assist/route')
+const exampleTitle = {
+  title: 'أثر التحول الرقمي في جودة الأداء المؤسسي',
+  rationale: 'يلائم التخصص والاهتمام بأداء المؤسسات الصغيرة',
+  methodology: 'دراسة حالة باستخدام المقابلات والاستبيانات',
+}
+
+test('AI title assistance accepts only bounded distinct structured proposals and never a model decision', () => {
+  const result = parseAssistedThesisTitles(JSON.stringify({ topics: [
+    { ...exampleTitle, status: 'APPROVED', adminNote: 'fake' },
+    { ...exampleTitle, title: 'اثر التحول الرقمي في جودة الأداء المؤسسي' },
+    { ...exampleTitle, title: 'س'.repeat(261) },
+    { ...exampleTitle, methodology: {} },
+    { ...exampleTitle, title: 'تقييم أثر الأتمتة في كفاءة الخدمات العامة' },
+  ] }))
+  expect(result).toEqual([exampleTitle, { ...exampleTitle, title: 'تقييم أثر الأتمتة في كفاءة الخدمات العامة' }])
+  expect(() => parseAssistedThesisTitles('provider output')).toThrow()
+  expect(() => parseAssistedThesisTitles(JSON.stringify({ topics: [exampleTitle] }), exampleTitle.title)).toThrow()
+  expect(() => parseAssistedThesisTitles(JSON.stringify({ status: 'APPROVED' }))).toThrow()
+})
+
+pgTest('AI title assistance uses only the owned eligible program and remains optional on provider failure', async () => {
+  const id = prefix + '-title-ai'
+  const otherId = id + '-other'
+  const ownProgram = 'AI_OWN_CURRICULUM_' + prefix
+  const privateProgram = 'AI_OTHER_CURRICULUM_' + prefix
+  const interests = 'أثر التحول الرقمي على المؤسسات الصغيرة'
+  await db.program.createMany({ data: [
+    { id, slug: id, titleAr: ownProgram, category: 'MASTERS', description: 'الإدارة والتطوير المؤسسي' },
+    { id: otherId, slug: otherId, titleAr: privateProgram, category: 'MASTERS', description: 'تخصص آخر' },
+  ] })
+  await db.enrollment.create({ data: { id, userId: student.id, programId: id, status: 'ACTIVE' } })
+  await db.admissionApplication.createMany({ data: [
+    { id, reference: id, userId: student.id, programId: id, program: ownProgram, fullName: student.name, phone: '123', country: 'PS', education: 'MASTER', email: student.id + '@example.test', status: 'THESIS' },
+    { id: otherId, reference: otherId, userId: student.id, programId: otherId, program: privateProgram, fullName: student.name, phone: '123', country: 'PS', education: 'MASTER', email: student.id + '@example.test', status: 'THESIS' },
+  ] })
+  deadlineGateIds.add(id)
+  const call = (fields: object = {}) => assistTitles(request({ admissionId: id, interests, ...fields }))
+  const previousCount = titleAssistInputs.length
+  try {
+    actor = outsider
+    expect((await call()).status).toBe(403)
+    actor = student
+    expect((await call({ admissionId: 'foreign' })).status).toBe(403)
+    expect((await call({ programId: otherId })).status).toBe(403)
+    expect((await call({ admissionId: otherId })).status).toBe(403)
+    expect(titleAssistInputs.length).toBe(previousCount)
+    titleAssistReply = async () => JSON.stringify({ topics: [exampleTitle] })
+    const response = await call()
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ topics: [exampleTitle], advisoryOnly: true })
+    expect(titleAssistInputs.at(-1)).toContain(ownProgram)
+    expect(titleAssistInputs.at(-1)).toContain(interests)
+    expect(titleAssistInputs.at(-1)).not.toContain(privateProgram)
+    expect(titleAssistInputs.at(-1)).not.toContain(student.id)
+    expect(titleAssistInputs.at(-1)).not.toContain(student.id + '@example.test')
+    expect(await db.thesisTopicRequest.count({ where: { admissionId: id } })).toBe(0)
+    expect(await db.thesisTitleSuggestion.count({ where: { admissionId: id } })).toBe(0)
+    expect(await db.thesisTopic.count({ where: { programId: id } })).toBe(0)
+    titleAssistReply = async () => { throw new Error('private provider diagnostic') }
+    const failed = await call()
+    expect(failed.status).toBe(503)
+    expect(await failed.text()).not.toContain('private provider diagnostic')
+    expect(await db.thesisTopicRequest.count({ where: { admissionId: id } })).toBe(0)
+    const manual = await proposeTitle(request({ admissionId: id, programId: id, proposedTitle: exampleTitle.title, rationale: exampleTitle.rationale }))
+    expect(manual.status).toBe(200)
+    expect((await manual.json()).request.status).toBe('PENDING')
+  } finally {
+    actor = student
+    deadlineGateIds.delete(id)
+    titleAssistReply = async () => JSON.stringify({ topics: [] })
+    await db.thesisTopicRequest.deleteMany({ where: { admissionId: id } })
+    await db.thesisTitleSuggestion.deleteMany({ where: { admissionId: id } })
+    await db.thesisTopic.deleteMany({ where: { programId: id } })
+    await db.enrollment.deleteMany({ where: { id } })
+    await db.admissionApplication.deleteMany({ where: { id: { in: [id, otherId] } } })
+    await db.program.deleteMany({ where: { id: { in: [id, otherId] } } })
   }
 })

@@ -6,6 +6,7 @@ import { api } from '@/lib/store'
 import { ThesisFileReport, type ArchivedThesisFile } from '@/components/aact/ThesisFileReport'
 import { StudentThesisExtensionPanel, type ThesisDeadlineInfo, type ThesisExtensionItem } from '@/components/aact/ThesisExtensions'
 import { deriveThesisJourney, type JourneyState } from '@/lib/thesis-journey'
+import { ThesisTitleAssistance } from '@/components/aact/ThesisTitleAssistance'
 import { defenseModes, type DefenseMode } from '@/lib/thesis-meeting'
 import { useToast } from '@/hooks/use-toast'
 import { Card, CardContent } from '@/components/ui/card'
@@ -699,6 +700,9 @@ function ThesisTitleChoice({ admissionId, programId, topics, requests, suggestio
           {latest.adminNote && <p className="whitespace-pre-wrap text-slate-600">{latest.adminNote}</p>}
         </div>}
         {canPropose && <>
+          <ThesisTitleAssistance admissionId={admissionId} disabled={busy} onChoose={topic => {
+            setTopicId(''); setProposedTitle(topic.title)
+          }} />
           <div className="space-y-1">
             <Label htmlFor="research-topic">اختر عنوانًا مقترحًا أو اكتب عنوانك</Label>
             <select id="research-topic" value={topicId} onChange={e => setTopicId(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white p-2 text-sm">
