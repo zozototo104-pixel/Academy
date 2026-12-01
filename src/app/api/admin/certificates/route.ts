@@ -7,7 +7,7 @@ import { adminPaginationMeta, cleanAdminQuery, parseAdminPagination } from '@/li
 import { completeEnrollmentIfEligible } from '@/lib/enrollment-completion'
 
 import { createHash } from 'node:crypto'
-import { certificateNoticeKey, dispatchCertificateNotice, noticeCanSend, noticeView, type NoticeChannel, type NoticeLedger, type NoticeOutcome, type NoticeView } from '@/lib/certificate-identity'
+import { certificateNoticeCallback, certificateNoticeKey, certificateNoticeReceiptKey, createCertificateNoticeLedger, dispatchCertificateNotice, isDefinitiveWhatsAppRejection, noticeCanSend, noticeView, reconcileCertificateNoticeReceipt, type NoticeChannel, type NoticeOutcome, type NoticeView } from '@/lib/certificate-identity'
 import { certificateVerificationUrl } from '@/lib/w3c/certificate-credential'
 
 type CertificateNoticeSource = 'regular' | 'comprehensive' | 'legacy'
@@ -17,16 +17,19 @@ class CertificateNoticeError extends Error {
 }
 
 const certificateNoticeTemplate = process.env.CERTIFICATE_NOTICE_WHATSAPP_TEMPLATE?.trim() || 'certificate_ready_ar'
-const certificateNoticeLedger: NoticeLedger = {
-  async read(key) {
-    return (await db.setting.findUnique({ where: { key }, select: { value: true } }))?.value ?? null
-  },
-  async insert(key, value) {
-    return (await db.setting.createMany({ data: [{ key, value }], skipDuplicates: true })).count === 1
-  },
-  async compareAndSet(key, previous, value) {
-    return (await db.setting.updateMany({ where: { key, value: previous }, data: { value } })).count === 1
-  },
+const certificateNoticeLedger = createCertificateNoticeLedger(db)
+
+// The signed webhook writes the current claim directly. Reconcile an
+// opaque-message receipt as a fallback for Meta events without callback data.
+async function readCertificateWhatsAppNotice(id: string) {
+  return reconcileCertificateNoticeReceipt(certificateNoticeLedger, id, async messageId => {
+    const [receipt, archived] = await Promise.all([
+      certificateNoticeLedger.read(certificateNoticeReceiptKey(messageId)),
+      db.whatsAppConversationMessage.findFirst({ where: { whatsappMessageId: messageId, direction: 'OUTBOUND' }, select: { status: true } }),
+    ])
+    if (archived?.status === 'READ' || archived?.status === 'DELIVERED') return archived.status
+    return receipt || archived?.status || null
+  })
 }
 
 function certificateNoticeSelection(req: NextRequest): CertificateNoticeSelection {
@@ -116,7 +119,7 @@ async function certificateNoticeStatus(req: NextRequest) {
   const { getWhatsAppCloudConfig } = await import('@/lib/whatsapp-cloud')
   const [emailState, whatsappState, emailConfigured] = await Promise.all([
     certificateNoticeLedger.read(certificateNoticeKey(id, 'email')),
-    certificateNoticeLedger.read(certificateNoticeKey(id, 'whatsapp')),
+    readCertificateWhatsAppNotice(id),
     isEmailDeliveryConfigured(),
   ])
   return certificateNoticeResponse(ctx,
@@ -141,7 +144,7 @@ async function certificateNoticeSend(req: NextRequest, body: { certificateId?: u
     throw new CertificateNoticeError(409, 'تغيّرت بيانات الشهادة أو الطالب؛ أعد فتح الإشعار للتأكيد')
   }
   const { emailTemplate, infoRows, isEmailDeliveryConfigured, sendEmailDetailed } = await import('@/lib/mailer')
-  const { checkOfficialWhatsAppTemplate, getWhatsAppCloudConfig, sendOfficialWhatsAppTemplate } = await import('@/lib/whatsapp-cloud')
+  const { checkOfficialWhatsAppTemplate, getWhatsAppCloudConfig, sendOfficialWhatsAppTemplate, WhatsAppTemplateRequestError } = await import('@/lib/whatsapp-cloud')
   const config = getWhatsAppCloudConfig()
   const [name, serial, url] = ctx.parameters
   const text = [
@@ -153,8 +156,11 @@ async function certificateNoticeSend(req: NextRequest, body: { certificateId?: u
     'نتمنى لكم دوام التوفيق والنجاح.',
   ].join('\n\n')
   const safeName = name.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' } as Record<string, string>)[c])
-  const run = async (channel: NoticeChannel, prepare: () => Promise<string | null>, send: () => Promise<NoticeOutcome>) => {
-    try { return await dispatchCertificateNotice(certificateNoticeLedger, certificateNoticeKey(ctx.cert.id, channel), prepare, send) }
+  const run = async (channel: NoticeChannel, prepare: () => Promise<string | null>, send: (claimId: string) => Promise<NoticeOutcome>) => {
+    try {
+      if (channel === 'whatsapp') await readCertificateWhatsAppNotice(ctx.cert.id)
+      return await dispatchCertificateNotice(certificateNoticeLedger, certificateNoticeKey(ctx.cert.id, channel), prepare, send)
+    }
     catch {
       return { view: { status: 'UNKNOWN', message: 'تعذر التحقق من سجل الإرسال؛ راجع السجل قبل إعادة الإرسال.' } as NoticeView, newlySent: false, providerMessageId: undefined }
     }
@@ -189,16 +195,18 @@ async function certificateNoticeSend(req: NextRequest, body: { certificateId?: u
         if (check.checked && check.headerFormat === 'IMAGE') return 'قالب الشهادة يجب أن يستخدم رأسًا نصيًا ثابتًا دون صورة'
       }
       return null
-    }, async () => {
+    }, async (claimId) => {
       try {
-        const result = await sendOfficialWhatsAppTemplate(ctx.phone!, certificateNoticeTemplate, ctx.parameters, { languageCode: 'ar' })
+        const result = await sendOfficialWhatsAppTemplate(ctx.phone!, certificateNoticeTemplate, ctx.parameters, {
+          languageCode: 'ar', callbackData: certificateNoticeCallback(ctx.cert.id, claimId),
+        })
         const providerMessageId = String(result?.messages?.[0]?.id || '').trim()
         if (!providerMessageId) return { status: 'UNKNOWN', message: 'لم تُرجع Meta معرّف رسالة؛ راجع سجل المزوّد قبل إعادة الإرسال.' }
         return { status: 'SENT', providerMessageId }
       } catch (error) {
-        const message = error instanceof Error ? error.message : ''
-        if (message.includes('Meta #132001:') || message.includes('Meta #132012:')) {
-          return { status: 'RETRYABLE', message: 'رفضت Meta القالب أو متغيراته؛ تحقق من الاسم واللغة والمتغيرات ثم أعد المحاولة.' }
+        if (error instanceof WhatsAppTemplateRequestError &&
+            isDefinitiveWhatsAppRejection(error.httpStatus, error.errorCode, error.hasMessageId)) {
+          return { status: 'RETRYABLE', message: 'رفضت Meta طلب الإرسال (رمز ' + String(error.errorCode) + '). صحّح السبب ثم أعد المحاولة.' }
         }
         return { status: 'UNKNOWN', message: 'تعذر تأكيد إرسال واتساب؛ راجع سجل Meta قبل أي إعادة إرسال.' }
       }
@@ -211,14 +219,23 @@ async function certificateNoticeSend(req: NextRequest, body: { certificateId?: u
       text: 'قالب إشعار الشهادة — الرقم التسلسلي: ' + serial,
       sender: 'SYSTEM', whatsappMessageId: whatsappResult.providerMessageId || null,
       sentById: admin.id, sentByName: admin.name || 'Admin', rawType: 'template',
+      meta: { certificateNoticeId: ctx.cert.id, templateName: certificateNoticeTemplate },
     }).catch(() => { console.warn('Certificate notice WhatsApp archive failed') })
   }
+  // Read after the archive write too, closing the early-webhook race.
+  let whatsappView = whatsappResult.view
+  try {
+    const raw = await readCertificateWhatsAppNotice(ctx.cert.id)
+    // Retain a request-local BLOCKED reason if no durable claim was made.
+    const durable = noticeView(raw)
+    if (!noticeCanSend(durable) || whatsappView.status !== 'BLOCKED') whatsappView = durable
+  } catch { /* preserve the already-known per-request result */ }
   await db.auditLog.create({ data: {
     actorId: admin.id, actorName: admin.name || 'Admin', action: 'NOTIFY_CERTIFICATE_STUDENT',
     entity: 'Certificate', entityId: ctx.cert.id,
-    details: serial + ' — email=' + emailResult.view.status + '; whatsapp=' + whatsappResult.view.status + '; whatsappConsent=' + (body.whatsappConsent === true),
+    details: serial + ' — email=' + emailResult.view.status + '; whatsapp=' + whatsappView.status + '; whatsappConsent=' + (body.whatsappConsent === true),
   } }).catch(() => { console.warn('Certificate notice audit failed') })
-  return certificateNoticeResponse(ctx, emailResult.view, whatsappResult.view)
+  return certificateNoticeResponse(ctx, emailResult.view, whatsappView)
 }
 
 function certificateNoticeErrorResponse(error: unknown) {
