@@ -14,6 +14,7 @@ import { lockedResearch, decideResearchPlan, ResearchError } from '@/lib/thesis-
 import { createScheduledDefenseSession, currentDefenseSession, defenseReportGeneration } from '@/lib/defense-sessions'
 import { MEMBER_RUBRIC_VERSION, eligibleDefenseEvaluators, aggregateMemberEvaluations } from '@/lib/defense-member-rubric'
 import { archiveHash } from '@/lib/defense-archive'
+import { enqueueOutbox } from '@/lib/outbox'
 
 export const dynamic = 'force-dynamic'
 
@@ -416,7 +417,15 @@ export async function PATCH(req: NextRequest) {
         })
         await tx.thesisReviewNote.create({ data: { thesisId: id, stage: 'RESULT', action: 'RESULT_NOTE', authorId: admin.id,
           authorName: admin.name, note: `البحث المكتوب: ${writtenScore}/100، المناقشة: ${resultScore}/100. ${safeReviewNote}` } })
-        return result
+        const managedNotice = session?.evaluationPolicy === MEMBER_RUBRIC_VERSION
+        if (managedNotice && session) {
+          const notice = await enqueueOutbox(tx, { key: 'defense-final-result:' + session.id + ':' + current.userId,
+            kind: 'DEFENSE', recipientUserId: current.userId, title: 'اعتماد نتيجة المناقشة',
+            body: 'اعتُمدت نتيجة مناقشة بحثك. راجع تسجيلك الدراسي المحدد في لوحة الطالب للاطلاع على القرار والدرجات. اجتياز المناقشة لا يعني إصدار شهادة التخرج.',
+            link: '/dashboard' })
+          if (!notice) throw Error('DEFENSE_RESULT_NOTICE_NOT_SAVED')
+        }
+        return { thesis: result, managedNotice }
       })
       if (thesis.admissionId) {
         if (passed) {
@@ -438,7 +447,8 @@ export async function PATCH(req: NextRequest) {
           }
         }
       }
-      await notify(
+      if (!updated.managedNotice) {
+        await notify(
         thesis.userId,
         'DEFENSE',
         passed ? 'مبروك — اجتزت مناقشة بحثك!' : 'نتيجة المناقشة',
@@ -450,8 +460,9 @@ export async function PATCH(req: NextRequest) {
       if (thesis.user?.email) {
         emailThesisResultApproved(thesis.user.email, thesis.user.name || 'الطالب', thesis.title, Number(resultScore), Boolean(passed)).catch(() => {})
       }
+      }
       await audit(admin, 'APPROVE_RESULT', 'ThesisSubmission', id, `${thesis.title} — ${resultScore} ${passed ? 'ناجح' : 'غير مجتاز'}`)
-      return NextResponse.json({ ok: true, thesis: updated })
+      return NextResponse.json({ ok: true, thesis: updated.thesis })
     }
 
     return NextResponse.json({ error: 'إجراء غير معروف' }, { status: 400 })

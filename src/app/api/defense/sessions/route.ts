@@ -11,6 +11,7 @@ import { archiveHash } from '@/lib/defense-archive'
 import { researchScopeRevision } from '@/lib/thesis-supervision'
 import { closeDefenseConnections } from '@/lib/defense-connection-evidence'
 import { enqueueOutbox } from '@/lib/outbox'
+import { queueDefenseCommitteeReminder } from '@/lib/defense-reminders'
 
 export const dynamic = 'force-dynamic'
 const headers = { 'Cache-Control': 'no-store, private' }
@@ -204,33 +205,7 @@ export async function POST(req: NextRequest) {
           !Number.isSafeInteger(lifecycleRevision) || lifecycleRevision < 0 || body.confirmed !== true) {
         throw new ResearchError('حدد الجلسة ومراجعتها وأكد التذكير', 400)
       }
-      const result = await db.$transaction(async tx => {
-        const anchor = await tx.defenseSession.findUnique({ where: { id: sessionId }, select: { thesisId: true } })
-        if (!anchor) throw new ResearchError('الجلسة غير موجودة', 404)
-        await lockedResearch(tx, anchor.thesisId)
-        const session = await tx.defenseSession.findUnique({ where: { id: sessionId }, select: sessionSelect })
-        if (!session || !reminderWindow(session) || session.committeeRevision !== committeeRevision || session.lifecycleRevision !== lifecycleRevision) {
-          throw new ResearchError('التذكير للمحاولة الحالية خلال 24 ساعة قبل الموعد؛ حدّث الصفحة', 409)
-        }
-        const users = await tx.user.findMany({ where: { id: { in: session.members.map(m => m.userId) },
-          status: 'ACTIVE', role: { in: ['ADMIN','SUPERVISOR'] } }, select: { id: true, role: true } })
-        if (!users.length || !users.some(u => u.id === session.chairUserId)) throw new ResearchError('راجع حسابات اللجنة النشطة قبل إرسال التذكير', 409)
-        const key = 'defense-committee-reminder:' + session.id + ':' + committeeRevision + ':' + lifecycleRevision + ':'
-        let added = 0
-        for (const user of users) {
-          const exists = await tx.notificationOutbox.findUnique({ where: { idempotencyKey: key + user.id }, select: { id: true } })
-          if (exists) continue
-          // Generic wording contains no title, meeting credentials or private reason.
-          const event = await enqueueOutbox(tx, { key: key + user.id, recipientUserId: user.id, kind: 'DEFENSE',
-            title: 'تذكير بموعد مناقشة', body: 'راجع لوحة المناقشات للتحقق من موعدك وتعيينك الحالي ووقت الانضمام. لا يُعد هذا التذكير إثبات حضور.',
-            link: committeeNoticeLink(user.role) })
-          if (!event) throw Error('DEFENSE_COMMITTEE_REMINDER_NOT_SAVED')
-          added++
-        }
-        if (added) await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'REMIND_DEFENSE_COMMITTEE',
-          entity: 'DefenseSession', entityId: session.id, details: JSON.stringify({ committeeRevision, lifecycleRevision, added }) } })
-        return { added, duplicate: added === 0 }
-      })
+      const result = await queueDefenseCommitteeReminder(db, sessionId, { id: actor.id, name: actor.name, committeeRevision, lifecycleRevision })
       return reply({ ok: true, ...result })
     }
     const sessionId = clean(body?.sessionId), chairUserId = clean(body?.chairUserId), reason = clean(body?.reason)

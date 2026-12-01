@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { readStoredFile } from '@/lib/storage'
 import { canEnterDefenseRoom } from '@/lib/defense-invites'
+import { normalizeStorageKeyForPolicy } from '@/lib/prod-safety'
 
 const MAX_DEFENSE_RECORDING_BYTES = 350 * 1024 * 1024
 
@@ -15,8 +16,20 @@ export async function GET(req: NextRequest) {
     const thesisId = req.nextUrl.searchParams.get('thesisId')
     if (!thesisId) return NextResponse.json({ error: 'معرف البحث مطلوب' }, { status: 400 })
 
-    const thesis = await db.thesisSubmission.findUnique({ where: { id: thesisId } })
+    const thesis = await db.thesisSubmission.findUnique({ where: { id: thesisId },
+      include: { defenseSessions: { take: 1, select: { id: true } } } })
     if (!thesis) return NextResponse.json({ error: 'البحث غير موجود' }, { status: 404 })
+
+    // Historical thesis-level recordings are not attributed to managed attempts.
+    // When both exist, only administration may reconcile the unscoped original.
+    if (user.role === 'SUPERVISOR' && thesis.defenseSessions.length) return NextResponse.json({ error: 'راجع الإدارة للسجل التاريخي غير المنسوب لمحاولة' }, { status: 403 })
+    // Never let a managed recording be fetched through the historical endpoint.
+    const references = [thesis.recordingStorageKey, thesis.recordingUrl]
+    if (references.some(value => {
+      let decoded = String(value || '')
+      try { decoded = decodeURIComponent(decoded) } catch { return true }
+      return /(?:^|\/)defense-recordings\/session\//i.test(normalizeStorageKeyForPolicy(decoded))
+    })) return NextResponse.json({ error: 'استخدم أرشيف المحاولة المحمي' }, { status: 403 })
 
     // المشرف لا يطّلع إلا على تسجيلات طلابه المعيّنين عليه — الدور وحده لا يكفي.
     if (user.role === 'SUPERVISOR') {

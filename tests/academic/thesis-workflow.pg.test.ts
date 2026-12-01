@@ -222,6 +222,10 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   expect(await (await configureDefenseCommittee(request(reminder))).json()).toMatchObject({ added: 0, duplicate: true })
   const reminderNotices = await db.notificationOutbox.findMany({ where: { idempotencyKey: { startsWith: 'defense-committee-reminder:' + session.id + ':' } } })
   expect(reminderNotices.map(n => n.recipientUserId)).toEqual([supervisor.id])
+  const { queueDefenseCommitteeReminder, scanDefenseCommitteeReminders } = await import('@/lib/defense-reminders')
+  expect(await queueDefenseCommitteeReminder(db, session.id)).toMatchObject({ added: 0, duplicate: true })
+  await scanDefenseCommitteeReminders(db, new Date(), { limit: 100, budgetMs: 4000 })
+  expect(await db.notificationOutbox.count({ where: { idempotencyKey: { startsWith: 'defense-committee-reminder:' + session.id + ':' } } })).toBe(1)
   actor = outsider
   expect((await configureDefenseCommittee(request(reminder))).status).toBe(403)
   expect((await questions()).status).toBe(404)
@@ -302,6 +306,12 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   expect((await decide(request({ ...result, sessionId: session.id }))).status).toBe(200)
   expect((await decide(request(result))).status).toBe(409)
   const final = await db.thesisSubmission.findUniqueOrThrow({ where: { id } })
+  const resultNotice = await db.notificationOutbox.findUniqueOrThrow({ where: { idempotencyKey: 'defense-final-result:' + session.id + ':' + student.id } })
+  expect(resultNotice.recipientUserId).toBe(student.id)
+  expect(resultNotice.body).not.toContain('92')
+  expect(resultNotice.body).not.toContain('74')
+  expect(resultNotice.body).not.toContain('ناقشت اللجنة')
+  expect(await queueDefenseCommitteeReminder(db, session.id)).toMatchObject({ added: 0, duplicate: false })
   expect(final).toMatchObject({ defenseStatus: 'COMPLETED', status: 'RESULT_APPROVED', aiScore: null, defenseMode: 'ZOOM' })
   expect(await db.defenseOutcomeDecision.findUniqueOrThrow({where:{sessionId_phase:{sessionId:session.id,phase:'DECISION'}}})).toMatchObject({kind:'PASSED',defenseScore:92,writtenScore:74,fileVersion:1})
   expect((await db.defenseSession.findUniqueOrThrow({ where: { id: session.id } })).state).toBe('COMPLETED')
@@ -1972,6 +1982,14 @@ pgTest('attempt archive, provider switching and optional advisory never reset hu
     const file = await db.defenseSessionArchive.findUniqueOrThrow({ where: { id: entryId } })
     expect(await canAccessStorageKeyWithClient(db, file.storageKey!, student)).toBe(false)
     expect(await canAccessStorageKeyWithClient(db, file.storageKey!, admin)).toBe(false)
+    const { GET: historicalRecording } = await import('@/app/api/admin/defense-recording/route')
+    const historicalReq = new NextRequest('https://academy.test/api/admin/defense-recording?thesisId=' + id)
+    expect((await historicalRecording(historicalReq)).status).toBe(403)
+    actor = admin
+    await db.thesisSubmission.update({ where: { id }, data: { recordingStorageKey: file.storageKey } })
+    expect((await historicalRecording(historicalReq)).status).toBe(403)
+    await db.thesisSubmission.update({ where: { id }, data: { recordingStorageKey: null } })
+    actor = supervisor
     const { handleStorageFileGet } = await import('@/lib/storage-file-handler')
     for (const suffix of ['', '?download=1&expires=9999999999999&signature=not-a-real-signature']) {
       const generic = await handleStorageFileGet(new NextRequest('https://academy.test/api/files/' + file.storageKey + suffix), { params: { key: file.storageKey!.split('/') } })
