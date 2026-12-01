@@ -304,8 +304,6 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
             </div>
           )}
           {gate?.open && <p className="text-xs font-bold text-emerald-700">استوفيت شروط فتح البحث — لا يُشترط نجاح المعدل التراكمي قبل البحث.</p>}
-            </div>
-          )}
         </CardContent>
       </Card>
 
