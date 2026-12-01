@@ -103,13 +103,14 @@ describe('AdminThesisTab workspace organization', () => {
     expect(errors).toEqual([])
   })
 
+  // The reviewed version field is an intentional API contract change in ccc99762.
   test('keeps the sensitive operation bodies hash-identical', () => {
     expect(frozenHashes).toEqual({
       load: 'e0b23d1979929ac4fd9bb184ef9d9a4504ef70c274be1f333e18c390a320f884',
       schedule: '9d70d36b8b79291e726c50dea32652691a12571637faf0e3f48e2e534c493563',
       reprocessThesis: 'b2c25cccf245dcc29f989bff0d4d3c9462dae188359979f6ac9b3c4e8235dffb',
-      thesisAction: 'f2a48c0cc1498ed3b930de2736cf8d3924618be6c995e2ffbab1a679e02aa19b',
-      recordResult: '0bfa4164f485ff9353ec91b1fabc0ffeef32937385ce4e0d76d0923c9b2c61c1',
+      thesisAction: 'd8646b453e82be7d5086d5219aa7fb612595cff653e6b80ead414ee69d21ccb5',
+      recordResult: 'b2becca11d9a070e8f8d2122a122df94e51ed56e1d292de5623126ec0efb24c6',
     })
   })
 
@@ -123,7 +124,7 @@ describe('AdminThesisTab workspace organization', () => {
 
   test('keeps the thesis API surface identical (full call expressions)', () => {
     expect(apiCalls.length).toBe(6)
-    expect(sha([...apiCalls].sort().join('||'))).toBe('e4e757f0655b627937fc7d1aa8328fe5481d4d064a985982b924033bb46c7504')
+    expect(sha([...apiCalls].sort().join('||'))).toBe('5465cf66a038081f51b415186d67c508c9ed224deaa339a5133f5400a4de05a3')
   })
 
   test('adds exactly one thesis detail selection state and no index-based selection', () => {
@@ -197,6 +198,8 @@ describe('AdminThesisTab workspace organization', () => {
     required(thesisBlock, 'committee: JSON.stringify(members.split')
     required(thesisBlock, 'agentMember,')
     required(thesisBlock, "action: 'RESULT'")
+    required(thesisBlock, 'id: thesis.id, action, fileVersion: thesis.fileVersion, reviewNote')
+    required(thesisBlock, "action: 'RESULT', fileVersion: resulting.fileVersion")
     required(thesisBlock, "action: 'REPROCESS'")
     required(thesisBlock, 'setRoomThesis(t)')
     required(thesisBlock, 'setShowRecording(t)')
