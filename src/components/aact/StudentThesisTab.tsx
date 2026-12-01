@@ -56,7 +56,27 @@ interface ThesisData {
   updatedAt: string
 }
 
+interface ResearchTopic {
+  id: string
+  title: string
+  description?: string | null
+  methodology?: string | null
+  source: string
+}
+interface ResearchTitleRequest {
+  id: string
+  proposedTitle: string
+  rationale?: string | null
+  status: string
+  adminNote?: string | null
+  createdAt: string
+  reviewedAt?: string | null
+}
+
 interface ThesisPayload {
+  topics: ResearchTopic[]
+  titleRequests: ResearchTitleRequest[]
+  titleScopeClear: boolean
   thesis: ThesisData | null
   thesisPlan: {
     title: string
@@ -70,6 +90,7 @@ interface ThesisPayload {
   admissions: Array<{ id: string; reference?: string | null; programTitle: string; enrollmentStatus: string }>
   admission: {
     id: string
+    programId: string
     reference?: string | null
     status: string
     thesisDeadline?: string | null
@@ -242,7 +263,10 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
   const admission = data?.admission ?? null
   const gate = data?.thesisGate ?? null
   const plan = data?.thesisPlan ?? null
-  const canSubmitPlan = Boolean(gate?.open) && (!thesis || ['PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status))
+  const latestTitleRequest = data?.titleRequests?.[0] || null
+  const approvedTitle = latestTitleRequest?.status === 'APPROVED' ? latestTitleRequest : null
+  const titleStageOpen = Boolean(gate?.open) && (!thesis || ['PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status))
+  const canSubmitPlan = titleStageOpen && latestTitleRequest?.status !== 'PENDING' && Boolean(approvedTitle || thesis?.title)
   const canSubmitFinal = Boolean(gate?.open && thesis && ['PLAN_APPROVED', 'FINAL_NEEDS_REVISION'].includes(thesis.status))
   const committee = committeeNames(thesis?.committee)
   const showDefense = !!thesis && (!!thesis.defenseDate || thesis.status === 'SCHEDULED' || thesis.status === 'RESULT_APPROVED')
@@ -432,14 +456,29 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
         </Card>
       )}
 
+      {/* اختيار العنوان واعتماده قبل خطة البحث */}
+      {admission && titleStageOpen && (
+        <ThesisTitleChoice
+          key={admission.id + ':' + (latestTitleRequest?.id || 'new') + ':' + (latestTitleRequest?.status || '')}
+          admissionId={admission.id}
+          programId={admission.programId}
+          topics={data?.topics || []}
+          requests={data?.titleRequests || []}
+          scopeClear={Boolean(data?.titleScopeClear)}
+          existingTitle={thesis?.title}
+          onDone={load}
+        />
+      )}
+
       {/* نموذج التسليم */}
       {admission && (canSubmitPlan || canSubmitFinal) && (
         <ThesisSubmitForm
-          key={`${thesis?.id || 'new'}-${canSubmitFinal ? 'FINAL' : 'PLAN'}-${thesis?.updatedAt || ''}`}
+          key={`${thesis?.id || 'new'}-${canSubmitFinal ? 'FINAL' : 'PLAN'}-${thesis?.updatedAt || ''}-${approvedTitle?.id || ''}-${approvedTitle?.proposedTitle || ''}`}
           stage={canSubmitFinal ? 'FINAL' : 'PLAN'}
           admissionId={admission.id}
           finalFileReady={!canSubmitFinal || Boolean(thesis?.downloadUrl)}
-          initialTitle={thesis?.title || ''}
+          topicRequestId={!canSubmitFinal ? approvedTitle?.id : undefined}
+          initialTitle={canSubmitFinal ? thesis?.title || '' : approvedTitle?.proposedTitle || thesis?.title || ''}
           initialAbstract={thesis?.abstract || ''}
           onDone={load}
         />
@@ -447,7 +486,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
       {thesis?.status === 'PLAN_SUBMITTED' && (
         <Card className="border-[#0f2b46]/10 bg-[#fbf8ef]">
           <CardContent className="p-4 text-center text-xs font-bold leading-relaxed text-slate-600">
-            خطتك بانتظار اعتماد الإدارة/المشرف — ستظهر هنا ملاحظاتهم وقرارهم فور صدوره، وبعد الاعتماد يمكنك تسليم البحث النهائي ورفع ملفه.
+            خطتك بانتظار اعتماد الإدارة/المشرف — ستظهر هنا ملاحظاتهم وقرارهم فور صدوره، وبعد الاعتماد يمكنك رفع ملف البحث النهائي ثم تسليمه.
           </CardContent>
         </Card>
       )}
@@ -565,10 +604,84 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
   )
 }
 
+function ThesisTitleChoice({ admissionId, programId, topics, requests, scopeClear, existingTitle, onDone }: {
+  admissionId: string
+  programId: string
+  topics: ResearchTopic[]
+  requests: ResearchTitleRequest[]
+  scopeClear: boolean
+  existingTitle?: string
+  onDone: () => void
+}) {
+  const { toast } = useToast()
+  const latest = requests[0]
+  const [topicId, setTopicId] = useState('')
+  const [proposedTitle, setProposedTitle] = useState('')
+  const [rationale, setRationale] = useState('')
+  const [busy, setBusy] = useState(false)
+  const selectedTopic = topics.find(t => t.id === topicId)
+  const canPropose = scopeClear && latest?.status !== 'PENDING' && (latest?.status !== 'APPROVED' || Boolean(existingTitle))
+  const labels: Record<string, string> = { PENDING: 'بانتظار الاعتماد', APPROVED: 'معتمد', NEEDS_REVISION: 'يحتاج تعديلًا', REJECTED: 'مرفوض' }
+  const submit = async () => {
+    if (!canPropose || (!selectedTopic && !proposedTitle.trim()) || !rationale.trim()) return
+    setBusy(true)
+    try {
+      await api('/api/thesis/topics', {
+        method: 'POST', body: JSON.stringify({ admissionId, programId, topicId: topicId || undefined, proposedTitle: proposedTitle.trim(), rationale: rationale.trim() }),
+      })
+      toast({ title: 'تم تقديم مقترح عنوان البحث', description: 'ستظهر نتيجة المراجعة هنا قبل إرسال الخطة.' })
+      onDone()
+    } catch (e: any) {
+      toast({ title: 'تعذر تقديم العنوان', description: e.message, variant: 'destructive' })
+    } finally { setBusy(false) }
+  }
+  return (
+    <Card className="border-[#0f2b46]/10 bg-white">
+      <CardContent className="space-y-3 p-5">
+        <h4 className="text-sm font-black text-[#0f2b46]">اختيار واعتماد عنوان البحث</h4>
+        <p className="text-xs font-semibold text-slate-600">عناوين الأكاديمية مقترحات اختيارية، ويمكنك اقتراح عنوان من اختيارك.</p>
+        {!scopeClear && <p className="text-xs font-bold text-amber-700">يوجد التباس في تسجيل البرنامج؛ راجع الإدارة قبل تغيير العنوان.</p>}
+        {latest && <div className="space-y-1 rounded-lg bg-slate-50 p-3 text-xs">
+          <Badge variant="outline">{labels[latest.status] || latest.status}</Badge>
+          <p className="font-bold text-[#0f2b46]">{latest.proposedTitle}</p>
+          {latest.adminNote && <p className="whitespace-pre-wrap text-slate-600">{latest.adminNote}</p>}
+        </div>}
+        {canPropose && <>
+          <div className="space-y-1">
+            <Label htmlFor="research-topic">اختر عنوانًا مقترحًا أو اكتب عنوانك</Label>
+            <select id="research-topic" value={topicId} onChange={e => setTopicId(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white p-2 text-sm">
+              <option value="">اقتراح عنوان خاص بي</option>
+              {topics.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}
+            </select>
+          </div>
+          {selectedTopic ? <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
+            {selectedTopic.description && <p>{selectedTopic.description}</p>}
+            {selectedTopic.methodology && <p className="mt-1">المنهجية المقترحة: {selectedTopic.methodology}</p>}
+          </div> : <Input value={proposedTitle} onChange={e => setProposedTitle(e.target.value)} maxLength={260} placeholder="عنوان البحث الذي تقترحه" />}
+          <Label>سبب اختيار العنوان</Label>
+          <Textarea value={rationale} onChange={e => setRationale(e.target.value)} maxLength={1500} rows={3} placeholder="وضح أهمية الموضوع وملاءمته لتخصصك" />
+          <Button onClick={submit} disabled={busy || (!selectedTopic && !proposedTitle.trim()) || !rationale.trim()} className="w-full bg-[#0f2b46] text-white">
+            {busy ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : null}{existingTitle ? 'طلب اعتماد عنوان بديل' : 'إرسال العنوان للاعتماد'}
+          </Button>
+        </>}
+        {latest?.status === 'PENDING' && <p className="text-xs text-amber-700">انتظر قرار الإدارة قبل إرسال الخطة.</p>}
+        {requests.length > 1 && <details className="text-xs text-slate-600">
+          <summary className="cursor-pointer font-bold">سجل مقترحات العنوان السابقة</summary>
+          {requests.slice(1).map(r => <div key={r.id} className="mt-2 rounded-lg bg-slate-50 p-2">
+            <p className="font-bold">{r.proposedTitle} — {labels[r.status] || r.status}</p>
+            {r.adminNote && <p>{r.adminNote}</p>}
+          </div>)}
+        </details>}
+      </CardContent>
+    </Card>
+  )
+}
+
 function ThesisSubmitForm({
   stage,
   admissionId,
   finalFileReady,
+  topicRequestId,
   initialTitle,
   initialAbstract,
   onDone,
@@ -576,12 +689,13 @@ function ThesisSubmitForm({
   stage: 'PLAN' | 'FINAL'
   admissionId: string
   finalFileReady: boolean
+  topicRequestId?: string
   initialTitle: string
   initialAbstract: string
   onDone: () => void
 }) {
   const { toast } = useToast()
-  const [title, setTitle] = useState(initialTitle)
+  const title = initialTitle
   const [abstract, setAbstract] = useState(initialAbstract)
   const [fileNote, setFileNote] = useState('')
   const [busy, setBusy] = useState(false)
@@ -596,7 +710,7 @@ function ThesisSubmitForm({
     try {
       await api('/api/thesis', {
         method: 'POST',
-        body: JSON.stringify({ title: title.trim(), abstract: abstract.trim(), fileNote: fileNote.trim(), stage, admissionId }),
+        body: JSON.stringify({ title: title.trim(), abstract: abstract.trim(), fileNote: fileNote.trim(), stage, admissionId, topicRequestId }),
       })
       toast({
         title: stage === 'PLAN' ? 'سُلّمت خطة البحث' : 'سُلّم البحث النهائي',
@@ -616,7 +730,7 @@ function ThesisSubmitForm({
         <h4 className="text-sm font-black text-[#0f2b46]">{stage === 'PLAN' ? 'تسليم خطة البحث' : 'تسليم البحث النهائي'}</h4>
         <div className="space-y-1.5">
           <Label>عنوان البحث *</Label>
-          <Input value={title} onChange={(e) => setTitle(e.target.value)} readOnly={stage === 'FINAL'} placeholder="عنوان بحث التخرج" maxLength={300} />
+          <Input value={title} readOnly placeholder="عنوان بحث التخرج" maxLength={300} />
           {stage === 'FINAL' && <p className="text-[11px] text-slate-500">العنوان المعتمد ثابت؛ اطلب من الإدارة إعادة فتح الخطة إذا احتجت تعديله.</p>}
         </div>
         <div className="space-y-1.5">
