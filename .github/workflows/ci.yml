@@ -33,6 +33,10 @@ jobs:
         run: bun run test:audit-regressions
       - name: Verify certificate disclosure and student notification
         run: bun run test:certificate-disclosure
+      - name: Verify WhatsApp inbound claims and certificate delivery webhook
+        run: bun run test:whatsapp-webhook-claim
+      - name: Verify existing comprehensive exam template delivery
+        run: bun test tests/comprehensive-exam/comprehensive-exam-phase2-send.test.ts
       - name: Verify production safety guards
         run: bun run test:prod-safety
       - name: Verify private file maintenance
