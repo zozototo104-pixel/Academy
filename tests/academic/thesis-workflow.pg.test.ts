@@ -2554,83 +2554,301 @@ pgTest('conditional and re-defense decisions preserve defended version, human ap
   }
 })
 
-// One student, one admission, one enrollment and one evolving thesis.
-// The previous academic stages are synthetic persisted fixtures, but the
-// research gate, decisions, uploads, processor, committee and graduation
-// services below are the actual application paths, not fabricated results.
+// One student from public registration through actual academic decisions,
+// research and certificate. Only course materials and staff accounts are
+// fixtures. Real Next.js route handlers own every student state transition.
+// External email, AI responses, and request-local cookie transport are doubles.
 pgTest('continuous full student research journey through certificate issuance', async () => {
   const id = prefix + '-continuous'
-  const learner = { id: id + '-student', role: 'STUDENT', name: 'QA Continuous Research Student' }
+  const learner = { id: id + '-pending', role: 'STUDENT', name: 'طالب اختبار أكاديمي' }
+  const email = id + '@example.test'
+  const password = 'QA-Only-Password!42'
   const title = 'دراسة أثر الحوكمة على الأداء المؤسسي'
   const abstract = 'تدرس الخطة أثر الحوكمة على الأداء المؤسسي باستخدام المقابلات وتحليل البيانات وتوضح العينة والمنهج والأهداف.'
   const rationale = 'موضوع بحث مرتبط بالتخصص ويتيح دراسة تطبيقية واضحة.'
-  const { captureEnrollmentSnapshot } = await import('@/lib/rules-snapshot')
-  const { calculateSemesterAverages } = await import('@/lib/semester-grade')
   const { calculateFinalGrade } = await import('@/lib/final-grade')
   const { POST: evaluate } = await import('@/app/api/defense/evaluations/route')
   const { POST: graduate } = await import('@/app/api/admin/graduation-requests/route')
   const { completeEnrollmentIfEligible } = enrollment_completionExports
-  const scope = { enrollmentId: id, admissionId: id, userId: learner.id, programId: id }
-  const studentView = () => studentThesis(new NextRequest('https://academy.test/api/thesis?admissionId=' + id))
+  const { POST: register } = await import('@/app/api/auth/register/route')
+  const { POST: login } = await import('@/app/api/auth/login/route')
+  const { GET: verifyEmail } = await import('@/app/api/auth/verify-email/route')
+  const { POST: admit } = await import('@/app/api/admissions/route')
+  const { PATCH: admitDecision } = await import('@/app/api/admin/admissions/route')
+  const { POST: checkout } = await import('@/app/api/payments/checkout/route')
+  const { POST: uploadProof } = await import('@/app/api/payments/proofs/route')
+  const { PATCH: reviewProof } = await import('@/app/api/admin/payments/proofs/[id]/route')
+  const { PATCH: directConfirm } = await import('@/app/api/admin/payments/route')
+  const { POST: tuitionAppeal } = await import('@/app/api/tuition-appeals/route')
+  const { PATCH: tuitionDecision } = await import('@/app/api/admin/tuition-appeals/route')
+  const { POST: installment } = await import('@/app/api/payments/installment/route')
+  const { POST: progress } = await import('@/app/api/progress/route')
+  const { GET: unitExam } = await import('@/app/api/exam/detail/route')
+  const { POST: submitUnitExam } = await import('@/app/api/exam/submit/route')
+  const { GET: readDraft, POST: saveDraft } = await import('@/app/api/exam-draft/route')
+  const { POST: submitAssignment } = await import('@/app/api/assignments/route')
+  const { PATCH: gradeAssignment } = await import('@/app/api/admin/assignments/route')
+  const { POST: startProgramExam } = await import('@/app/api/program-exam/start/route')
+  const { POST: submitProgramExam } = await import('@/app/api/program-exam/submit/route')
+  const { POST: examAppeal, PATCH: reviewExamAppeal } = await import('@/app/api/program-exam/appeal/route')
+  const { POST: approveGrade } = await import('@/app/api/admin/grade-approvals/route')
+  const { POST: approveSemester } = await import('@/app/api/admin/semester-approvals/route')
+  let admissionId = ''
+  let enrollmentId = ''
+  const scope = { enrollmentId: '', admissionId: '', userId: '', programId: id }
+  const studentView = () => studentThesis(new NextRequest('https://academy.test/api/thesis?admissionId=' + admissionId))
   const check = async (response: Response, label: string, status = 200) => {
     const body = await response.json().catch(() => ({}))
-    expect(response.status, label + ': ' + JSON.stringify(body).slice(0, 500)).toBeDefined()
     expect(response.status, label + ': ' + JSON.stringify(body).slice(0, 500)).toBe(status)
     return body
   }
-  const ownedIds = new Set<string>([id, learner.id])
+  const ownedIds = new Set<string>([id])
   const bufferKeys = new Set<string>()
   let thesisId = ''
+  const savedAppUrl = process.env.NEXT_PUBLIC_APP_URL
+  if (!url || process.env.VERCEL_ENV === 'production' || new URL(url).hostname !== '127.0.0.1') throw Error('Isolated journey only')
+  if (Object.keys(process.env).some(key => /^(AACT_S3_|SMTP_|RESEND_API_KEY$|STRIPE_SECRET_KEY$|PAYPAL_CLIENT_SECRET$)/.test(key) && process.env[key])) throw Error('External credentials prohibited in isolated journey')
+  process.env.NEXT_PUBLIC_APP_URL = 'https://academy.test'
   realGraduationScope = id
+  realGraduationIds.add(id)
+  realAuthJourney = true
   // Reset only test actors' in-memory rate buckets between independent cases.
   const rateStore = (globalThis as unknown as { __aactRateLimit?: Map<string, unknown> }).__aactRateLimit
   if (rateStore) for (const key of rateStore.keys()) {
     if ([admin.id, supervisor.id, outsider.id].some(subject => key.endsWith(':subject:' + subject.toLowerCase()))) rateStore.delete(key)
   }
   try {
-    await db.user.create({ data: { ...learner, email: learner.id + '@example.test', password: 'fixture' } })
-    const program = await db.program.create({ data: { id, slug: id, titleAr: 'برنامج رحلة البحث المتصلة', category: 'MASTERS',
-      description: 'اختبار مستقل', semestersCount: 2, price: 0 } })
-    const enrollment = await db.enrollment.create({ data: { id, userId: learner.id, programId: id, status: 'ACTIVE' } })
-    await db.admissionApplication.create({ data: { id, reference: id, userId: learner.id, supervisorId: supervisor.id,
-      supervisorAt: new Date(), programId: id, program: program.titleAr, fullName: learner.name, phone: '123',
-      country: 'PS', education: 'MASTER', email: learner.id + '@example.test', status: 'SUPERVISOR_ASSIGNED',
-      thesisDeadline: new Date(Date.now() + 30 * 86400000) } })
-    expect(await captureEnrollmentSnapshot(db, enrollment, 'ENROLLMENT')).not.toBeNull()
+    // Staff and published academic content are fixture inputs, never results.
+    for (const staff of [admin, supervisor, outsider]) {
+      const account = await db.user.findUniqueOrThrow({ where: { id: staff.id } })
+      await db.user.update({ where: { id: staff.id }, data: { password: authExports.hashPassword(password) } })
+      actor = staff
+      await check(await login(request({ email: account.email, password })), 'staff sign in')
+    }
+    const program = await db.program.create({ data: { id, slug: id, titleAr: 'برنامج رحلة الطالب المتصلة', category: 'MASTERS',
+      description: 'منهاج اصطناعي للاختبار فقط', semestersCount: 2, maxStudyDays: 180, price: 1200,
+      admissionRules: { requiredDocuments: ['DEGREE', 'ID', 'PHOTO', 'CV'] },
+      academicApproved: true, academicApprovedAt: new Date(), academicApprovedById: admin.id, academicReadinessStatus: 'APPROVED', registrationStatus: 'OPEN' } })
+    const curriculum = []
+    for (const semester of [1, 2]) {
+      const unit = await db.unit.create({ data: { programId: id, semester, order: 1,
+        title: 'QA وحدة الفصل ' + semester, content: JSON.stringify([{ heading: 'الحوكمة', body: 'الرقابة والمساءلة وإدارة المخاطر' }]), status: 'APPROVED' } })
+      const quiz = await db.exam.create({ data: { unitId: unit.id, title: 'QA quiz ' + semester, status: 'READY', passScore: 60,
+        questions: { create: { order: 1, type: 'MCQ', text: 'ما مبدأ الحوكمة؟', options: '["المساءلة","تجاهل الرقابة"]', correctAnswer: '0', points: 100 } } }, include: { questions: true } })
+      const exam = await db.programExam.create({ data: { programId: id, semester, title: 'QA semester ' + semester,
+        status: 'READY', totalPoints: 100, passScore: 60, questions: { create: { order: 1, type: 'MCQ', text: 'ما هدف الرقابة؟',
+          options: '["تحسين الأداء","إلغاء المساءلة"]', correctAnswer: '0', points: 100, status: 'PUBLISHED' } } }, include: { questions: true } })
+      const assignment = await db.programAssignment.create({ data: { programId: id, semester, title: 'واجب الحوكمة ' + semester,
+        description: 'حلل أثر المساءلة على المخاطر المؤسسية', type: 'CASE_STUDY', status: 'PUBLISHED', points: 100, weight: 20 } })
+      curriculum.push({ semester, unit, quiz, exam, assignment })
+    }
+
     actor = learner
-    const proposal = () => proposeTitle(request({ admissionId: id, programId: id, proposedTitle: title, rationale }))
+    verificationLink = ''
+    const registered = await check(await register(new NextRequest('https://academy.test/api/auth/register', {
+      method: 'POST', headers: { 'x-aact-register-form': 'web', 'host': 'academy.test', 'origin': 'https://academy.test', 'content-type': 'application/json' },
+      body: JSON.stringify({ name: learner.name, email, password, phone: '+15550100101', country: 'كندا' }),
+    })), 'public student registration')
+    learner.id = registered.user.id
+    ownedIds.add(learner.id)
+    expect(registered.requiresEmailVerification).toBe(true)
+    expect(verificationLink).toContain('/api/auth/verify-email?token=')
+    expect((await check(await login(request({ email, password })), 'unverified login refused', 403)).code).toBe('EMAIL_NOT_VERIFIED')
+    const verification = await verifyEmail(new NextRequest(verificationLink))
+    expect(verification.headers.get('location')).toContain('email_verified=1')
+    expect((await db.user.findUniqueOrThrow({ where: { id: learner.id } })).emailVerifiedAt).not.toBeNull()
+    expect((await check(await login(request({ email, password })), 'student verified login')).user.id).toBe(learner.id)
+    expect(journeyCookies.has(learner.id)).toBe(true)
+    expect(await db.session.count({ where: { userId: learner.id } })).toBe(1)
+    console.log('PLATFORM 1/6: registration, email verification and persisted authenticated session')
+
+    async function documentBytes(label: string) {
+      const doc = await PDFDocument.create()
+      doc.addPage().drawText('Synthetic QA only: ' + label)
+      return new Uint8Array(await doc.save())
+    }
+    const form = new FormData()
+    Object.entries({ fullName: learner.name, fullNameEn: 'Test Academic Student', email, phone: '+15550100101',
+      country: 'كندا', nationalId: 'QA-123456789', birthDate: '1990-01-01', address: 'Synthetic test address',
+      education: 'BACHELOR', program: program.titleAr, programId: id, acknowledged: 'true' }).forEach(([key, value]) => form.set(key, value))
+    for (const type of ['DEGREE', 'ID', 'PHOTO', 'CV']) form.set('doc_' + type, new File([await documentBytes(type)], 'qa-' + type + '.pdf', { type: 'application/pdf' }))
+    const admission = await check(await admit(new NextRequest('https://academy.test/api/admissions', { method: 'POST', body: form })), 'student applies with four documents')
+    const storedAdmission = await db.admissionApplication.findUniqueOrThrow({ where: { reference: admission.reference } })
+    admissionId = storedAdmission.id
+    scope.admissionId = admissionId
+    scope.userId = learner.id
+    realGraduationIds.add(admissionId)
+    ownedIds.add(admissionId)
+    expect(storedAdmission).toMatchObject({ userId: learner.id, programId: id, status: 'AWAITING_FEE' })
+    expect(await db.admissionDocument.count({ where: { admissionId } })).toBe(4)
+    const appFee = await db.payment.findFirstOrThrow({ where: { admissionId, purpose: 'APPLICATION_FEE' } })
+    actor = admin
+    await check(await admitDecision(request({ id: admissionId, status: 'AWAITING_TUITION' })), 'admission before application fee refused', 400)
+
+    // Real manual payment path, but never real money: student chooses a
+    // payment method, uploads a generated receipt, admin rejects/accepts it.
+    const pay = async (payment: { id: string; invoiceNo: string; amount: number }, rejectFirst = false) => {
+      ownedIds.add(payment.id)
+      actor = learner
+      await check(await checkout(request({ invoiceNo: payment.invoiceNo, method: 'DIRECT_PAYMENT' })), 'select manual payment')
+      const uploadReceipt = async (suffix: string) => {
+        const data = new FormData()
+        data.set('paymentId', payment.id)
+        data.set('amount', String(payment.amount))
+        data.set('file', new File([await documentBytes(payment.id + suffix)], 'qa-receipt.pdf', { type: 'application/pdf' }))
+        const proof = (await check(await uploadProof(new NextRequest('https://academy.test/api/payments/proofs', { method: 'POST', body: data })), 'student uploads payment proof')).proof
+        ownedIds.add(proof.id)
+        expect(proof.status).toBe('PENDING')
+        return proof
+      }
+      let proof = await uploadReceipt('-first')
+      actor = admin
+      await check(await directConfirm(request({ id: payment.id })), 'cannot bypass pending proof', 409)
+      if (rejectFirst) {
+        await check(await reviewProof(request({ action: 'REJECT', reason: 'إثبات تجريبي يحتاج نسخة أوضح' }), { params: Promise.resolve({ id: proof.id }) }), 'reject proof')
+        expect((await db.payment.findUniqueOrThrow({ where: { id: payment.id } })).status).toBe('UNPAID')
+        actor = learner
+        proof = await uploadReceipt('-replacement')
+        actor = admin
+      }
+      const paid = await check(await reviewProof(request({ action: 'ACCEPT', reason: 'مطابقة إيصال اصطناعي في قاعدة الاختبار' }), { params: Promise.resolve({ id: proof.id }) }), 'approve proof and settle invoice')
+      expect(paid.receiptNo).toBeTruthy()
+      expect((await db.payment.findUniqueOrThrow({ where: { id: payment.id } })).status).toBe('PAID')
+      await check(await reviewProof(request({ action: 'ACCEPT' }), { params: Promise.resolve({ id: proof.id }) }), 'cannot settle same proof twice', 409)
+      actor = learner
+    }
+    await pay(appFee, true)
+    expect((await db.admissionApplication.findUniqueOrThrow({ where: { id: admissionId } })).status).toBe('UNDER_REVIEW')
+    actor = admin
+    await check(await admitDecision(request({ id: admissionId, supervisorId: supervisor.id })), 'assign human supervisor')
+    await check(await admitDecision(request({ id: admissionId, status: 'AWAITING_TUITION' })), 'real admission approval creates tuition invoice')
+    const tuition = await db.payment.findFirstOrThrow({ where: { admissionId, purpose: 'TUITION' } })
+    expect(tuition.amount).toBe(1200)
+    actor = learner
+    const appeal = (await check(await tuitionAppeal(request({ admissionId, requestedInitialAmount: 300,
+      proposedSchedule: '300 ثم 300 ثم 600', reason: 'أطلب تقسيم الرسوم الدراسية على ثلاث دفعات.' })), 'student requests installment plan')).appeal
+    ownedIds.add(appeal.id)
+    expect(appeal.status).toBe('PENDING')
+    await check(await installment(request({ admissionId, amount: 300 })), 'installment cannot precede approval', 400)
+    actor = admin
+    await check(await tuitionDecision(request({ id: appeal.id, decision: 'APPROVE', approvedInitialAmount: 300,
+      firstSemesterRequiredAmount: 600, finalRequiredAmount: 1200, adminNote: 'اعتماد خطة الدفعات الاختبارية' })), 'admin approves installment plan')
+    actor = learner
+    const makeInstallment = async (amount: number) => (await check(await installment(request({ admissionId, amount })), 'student creates installment')).payment
+    await pay(await makeInstallment(300))
+    const enrollment = await db.enrollment.findUniqueOrThrow({ where: { userId_programId: { userId: learner.id, programId: id } } })
+    enrollmentId = enrollment.id
+    scope.enrollmentId = enrollmentId
+    realGraduationIds.add(enrollmentId)
+    ownedIds.add(enrollmentId)
+    expect(enrollment.status).toBe('ACTIVE')
+    expect((await db.enrollmentRulesSnapshot.findUniqueOrThrow({ where: { enrollmentId } })).basis).toBe('ENROLLMENT')
+    expect(await db.enrollmentSemesterState.count({ where: { enrollmentId } })).toBe(2)
+    const ready = (semester: number) => progress(request({ programId: id, semester, action: 'READY_FOR_EXAM' }))
+    expect((await check(await ready(1), 'first semester fee gate before half paid', 402)).code).toBe('TUITION_HALF_REQUIRED')
+    await pay(await makeInstallment(300))
+    expect((await db.payment.findMany({ where: { admissionId, purpose: 'TUITION_INSTALLMENT', status: 'PAID' } })).reduce((sum, p) => sum + p.amount, 0)).toBe(600)
+    console.log('PLATFORM 2/6: documents, fee rejection/resubmission, admission, installments and tuition gate')
+
+    const proposal = () => proposeTitle(request({ admissionId, programId: id, proposedTitle: title, rationale }))
     expect((await check(await studentView(), 'before academic eligibility')).thesisGate.open).toBe(false)
     await check(await proposal(), 'title blocked before approved semesters', 403)
-    expect(await reconcileThesisEligibilityForEnrollment(db, id)).toBe(false)
+    expect(await reconcileThesisEligibilityForEnrollment(db, enrollmentId)).toBe(false)
     expect((await completeEnrollmentIfEligible(scope)).ok).toBe(false)
-    // Persist two previously completed academic semesters, then calculate
-    // the stored approvals using the same semester engine the gate rechecks.
-    for (const semester of [1, 2]) {
-      const score = semester === 1 ? 80 : 90
-      const unit = await db.unit.create({ data: { programId: id, semester, order: 1,
-        title: 'QA وحدة الفصل ' + semester, content: '[]', status: 'APPROVED' } })
-      const quiz = await db.exam.create({ data: { unitId: unit.id, title: 'QA quiz ' + semester, status: 'READY', passScore: 60,
-        questions: { create: { order: 1, type: 'MCQ', text: 'QA question', options: '["A","B"]', correctAnswer: '0', points: 100 } } } })
-      await db.examAttempt.create({ data: { userId: learner.id, examId: quiz.id, status: 'GRADED', score, passed: true, submittedAt: new Date() } })
-      const exam = await db.programExam.create({ data: { programId: id, semester, title: 'QA semester ' + semester,
-        status: 'READY', passScore: 60, questions: { create: { order: 1, type: 'MCQ', text: 'QA question',
-          options: '["A","B"]', correctAnswer: '0', points: 100, status: 'PUBLISHED' } } } })
-      await db.programExamAttempt.create({ data: { userId: learner.id, examId: exam.id, status: 'GRADED', score, finalScore: score,
-        passed: true, submittedAt: new Date() } })
+    const unitDetail = (examId: string) => unitExam(new NextRequest('https://academy.test/api/exam/detail?examId=' + examId))
+    const approve = async (attemptId: string, targetType: 'UNIT_EXAM' | 'PROGRAM_EXAM') => {
+      ownedIds.add(attemptId)
+      actor = admin
+      await check(await approveGrade(request({ targetType, attemptId, note: 'مصادقة درجة من المحاولة المسلمة' })), 'approve actual attempt grade')
+      actor = learner
     }
-    const averages = await calculateSemesterAverages({ userId: learner.id, programId: id, client: db })
-    for (const semester of averages.semesters) {
-      if (semester.average == null) throw Error('Missing actual semester average')
-      await db.semesterResultApproval.create({ data: { enrollmentId: id, semester: semester.semester,
-        status: 'APPROVED', score: semester.average, decidedById: admin.id, decidedAt: new Date() } })
-      await db.enrollmentSemesterState.create({ data: { enrollmentId: id, semester: semester.semester, status: 'CLOSED',
-        openedAt: enrollment.createdAt, closedAt: new Date(), result: 'PASSED', approvedScore: semester.average } })
-      await db.semesterDecision.create({ data: { enrollmentId: id, semester: semester.semester, status: 'DECIDED', decidedAt: new Date() } })
+    await check(await unitDetail(curriculum[1].quiz.id), 'second semester locked before first approved result', 403)
+    for (const { semester, unit, quiz, exam, assignment } of curriculum) {
+      if (semester === 2) {
+        expect((await check(await ready(2), 'second semester locked by remaining tuition', 402)).code).toBe('TUITION_FULL_REQUIRED')
+        await pay(await makeInstallment(600))
+      }
+      actor = learner
+      await check(await progress(request({ programId: id, unitId: unit.id })), 'record study unit completion')
+      const assignmentForm = new FormData()
+      assignmentForm.set('assignmentId', assignment.id)
+      assignmentForm.set('answerText', 'المساءلة والرقابة الداخلية تقللان المخاطر وترفعان جودة الأداء المؤسسي.')
+      assignmentForm.set('file', new File([await documentBytes('coursework ' + semester)], 'assignment.pdf', { type: 'application/pdf' }))
+      let work = (await check(await submitAssignment(new NextRequest('https://academy.test/api/assignments', { method: 'POST', body: assignmentForm })), 'student submits assignment file')).submission
+      ownedIds.add(work.id)
+      actor = admin
+      await check(await gradeAssignment(request({ submissionId: work.id, status: 'NEEDS_REVISION', feedback: 'يرجى إضافة مثال تطبيقي.' })), 'assignment revision requested')
+      actor = learner
+      work = (await check(await submitAssignment(request({ assignmentId: assignment.id, answerText: 'مثال تطبيقي: ضبط الصلاحيات ومراجعة المؤشرات ومخاطر الاحتيال.' })), 'student revises assignment')).submission
+      actor = admin
+      await check(await gradeAssignment(request({ submissionId: work.id, status: 'GRADED', score: 85, feedback: 'اكتملت الإجابة التطبيقية.' })), 'human grades submitted assignment')
+      actor = learner
+      const qid = quiz.questions[0].id
+      await check(await unitDetail(quiz.id), 'start unit exam')
+      const firstAttempt = await db.examAttempt.findFirstOrThrow({ where: { userId: learner.id, examId: quiz.id, status: 'STARTED' } })
+      const wrong = [{ questionId: qid, selectedOption: 1 }]
+      const correct = [{ questionId: qid, selectedOption: 0 }]
+      const draft = await check(await saveDraft(request({ examId: quiz.id, examType: 'UNIT', answers: wrong, current: 0 })), 'save exam draft')
+      expect(draft.updatedAt).toBeTruthy()
+      await check(await unitDetail(quiz.id), 'reopen running exam')
+      expect(await db.examAttempt.count({ where: { userId: learner.id, examId: quiz.id, status: 'STARTED' } })).toBe(1)
+      const resumed = await check(await readDraft(new NextRequest('https://academy.test/api/exam-draft?examType=UNIT&examId=' + quiz.id)), 'resume saved exam answers')
+      expect(resumed.draft.answers).toEqual(wrong)
+      const failed = await check(await submitUnitExam(request({ examId: quiz.id, answers: wrong })), 'submit failing unit attempt')
+      expect(failed).toMatchObject({ attemptId: firstAttempt.id, passed: false, score: 0 })
+      expect(JSON.stringify(failed.results)).not.toContain('correctAnswerText')
+      await approve(failed.attemptId, 'UNIT_EXAM')
+      await check(await unitDetail(quiz.id), 'retry failed unit exam')
+      const passed = await check(await submitUnitExam(request({ examId: quiz.id, answers: correct })), 'submit correct unit answers')
+      expect(passed.passed).toBe(true)
+      expect(passed.attemptId).not.toBe(failed.attemptId)
+      await approve(passed.attemptId, 'UNIT_EXAM')
+      await check(await unitDetail(quiz.id), 'passed exam cannot restart', 409)
+      expect(await db.examDraft.count({ where: { userId: learner.id, examId: quiz.id } })).toBe(0)
+      console.log('PLATFORM coursework semester ' + semester + ': study, revision, fail, resume, retry and official grade approvals')
+
+      await check(await startProgramExam(request({ examId: exam.id })), 'semester exam requires readiness', 403)
+      await check(await ready(semester), 'student marks ready for semester exam')
+      await check(await startProgramExam(request({ examId: exam.id })), 'start semester exam')
+      const examQ = exam.questions[0].id
+      const first = await check(await submitProgramExam(request({ examId: exam.id, answers: [{ questionId: examQ, selectedOption: 1 }] })), 'submit failing semester exam')
+      expect(first.passed).toBe(false)
+      await check(await examAppeal(request({ attemptId: first.attemptId, reason: 'أطلب مراجعة تصحيح إجابتي قبل المحاولة التالية.' })), 'student submits result appeal')
+      actor = outsider
+      await check(await reviewExamAppeal(request({ attemptId: first.attemptId, action: 'REJECT', response: 'غير مخول' })), 'unassigned reviewer refused', 403)
+      actor = admin
+      await check(await approveSemester(request({ enrollmentId, semester })), 'pending appeal prevents semester closure', 409)
+      actor = supervisor
+      await check(await reviewExamAppeal(request({ attemptId: first.attemptId, action: 'REJECT', response: 'تمت مراجعة الإجابة وهي غير صحيحة.' })), 'assigned supervisor resolves appeal')
+      expect((await db.programExamAttempt.findUniqueOrThrow({ where: { id: first.attemptId } })).appealStatus).toBe('REVIEWED')
+      await approve(first.attemptId, 'PROGRAM_EXAM')
+      await check(await startProgramExam(request({ examId: exam.id })), 'start second semester exam attempt')
+      const passedExam = await check(await submitProgramExam(request({ examId: exam.id, answers: [{ questionId: examQ, selectedOption: 0 }] })), 'pass semester exam after appeal')
+      expect(passedExam.passed).toBe(true)
+      await approve(passedExam.attemptId, 'PROGRAM_EXAM')
+      actor = admin
+      await check(await approveSemester(request({ enrollmentId, semester })), 'admin cannot close without student raise', 409)
+      actor = learner
+      const decision = await check(await progress(request({ programId: id, semester, action: 'SEMESTER_DECISION', intent: 'EARLY_FINISH', consentToZeros: true })), 'student raises semester')
+      expect(decision.decision.status).toBe('RAISED')
+      actor = admin
+      await check(await approveSemester(request({ enrollmentId, semester, note: 'اعتماد المعدل المحتسب من درجات فعلية' })), 'admin approves computed semester result')
+      const state = await db.enrollmentSemesterState.findUniqueOrThrow({ where: { enrollmentId_semester: { enrollmentId, semester } } })
+      expect(state.status).toBe('CLOSED')
+      expect(state.approvedScore).toBeGreaterThan(50)
+      expect((await db.semesterDecision.findUniqueOrThrow({ where: { enrollmentId_semester: { enrollmentId, semester } } })).status).toBe('DECIDED')
+      actor = learner
+      await check(await unitDetail(quiz.id), 'closed semester cannot reopen through ordinary exam start', 403)
+      if (semester === 1) console.log('PLATFORM 3/6: first semester coursework, failed exams, appeal, retry and formal closure')
+      else console.log('PLATFORM 4/6: second semester opened only after first decision and full payment, then closed')
     }
+    expect((await db.enrollment.findUniqueOrThrow({ where: { id: enrollmentId } })).status).toBe('ACTIVE')
+    expect(await db.certificate.count({ where: { enrollmentId } })).toBe(0)
     expect((await check(await studentView(), 'eligible student')).thesisGate.open).toBe(true)
-    expect(await reconcileThesisEligibilityForEnrollment(db, id)).toBe(true)
-    expect(await reconcileThesisEligibilityForEnrollment(db, id)).toBe(true)
-    expect(await db.notificationOutbox.count({ where: { idempotencyKey: { startsWith: 'thesis-eligible:' + id + ':' } } })).toBe(3)
+    expect(await reconcileThesisEligibilityForEnrollment(db, enrollmentId)).toBe(true)
+    expect(await reconcileThesisEligibilityForEnrollment(db, enrollmentId)).toBe(true)
+    expect(await db.notificationOutbox.count({ where: { idempotencyKey: { startsWith: 'thesis-eligible:' + enrollmentId + ':' } } })).toBe(3)
+    console.log('PLATFORM 5/6: canonical academic and research eligibility without forged grades')
     console.log('JOURNEY 1/8: actual academic eligibility and deduplicated notices')
     // Title choice and approval are real student/staff endpoint calls.
     const proposed = (await check(await proposal(), 'student title')).request
@@ -2641,7 +2859,7 @@ pgTest('continuous full student research journey through certificate issuance', 
     await check(await titleAction(request({ action: 'REVIEW', requestId: proposed.id, status: 'APPROVED' })), 'approve title')
     expect((await db.thesisTopicRequest.findUniqueOrThrow({ where: { id: proposed.id } })).status).toBe('APPROVED')
     actor = learner
-    const plan = (planVersion: number, text: string) => submitThesis(request({ admissionId: id, title, abstract: text,
+    const plan = (planVersion: number, text: string) => submitThesis(request({ admissionId, title, abstract: text,
       stage: 'PLAN', topicRequestId: proposed.id, planVersion }))
     thesisId = (await check(await plan(0, abstract), 'submit plan')).thesis.id
     ownedIds.add(thesisId)
@@ -2689,7 +2907,7 @@ pgTest('continuous full student research journey through certificate issuance', 
       else data.set('chunk', new File([new Uint8Array(bytes)], 'research.pdf', { type: 'application/pdf' }))
       return upload(new NextRequest('https://academy.test/api/thesis/upload-chunk', { method: 'POST', body: data }))
     }
-    const final = (fileVersion: number, suppliedTitle = title) => submitThesis(request({ admissionId: id, thesisId, title: suppliedTitle,
+    const final = (fileVersion: number, suppliedTitle = title) => submitThesis(request({ admissionId, thesisId, title: suppliedTitle,
       abstract: revised.abstract, stage: 'FINAL', fileVersion }))
     const uploadAndProcess = async (previous: number) => {
       actor = learner
@@ -2765,66 +2983,88 @@ pgTest('continuous full student research journey through certificate issuance', 
       passed: true, resultScore: 92, writtenScore: 74, reviewNote: 'اعتماد نتيجة اللجنة البشرية.' })), 'approve final result')
     const result = await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })
     expect(result).toMatchObject({ status: 'RESULT_APPROVED', passed: true, writtenScore: 74, resultScore: 92, aiScore: null })
-    expect(await thesisScores(db, learner.id, id, id)).toEqual({ research: 74, defense: 92 })
+    expect(await thesisScores(db, learner.id, admissionId, id)).toEqual({ research: 74, defense: 92 })
     expect((await db.defenseSession.findUniqueOrThrow({ where: { id: session.id } })).state).toBe('COMPLETED')
     console.log('JOURNEY 6/8: human attendance, evaluation and distinct written/defense marks')
     // Real automatic graduation registration, administrative approval and
     // issuance with its independent fresh eligibility check.
-    const grade = await calculateFinalGrade({ userId: learner.id, programId: id, admissionId: id, client: db })
+    const grade = await calculateFinalGrade({ userId: learner.id, programId: id, admissionId, client: db })
     expect(grade.earnedScore).toBeGreaterThan(50)
-    const graduation = await db.graduationRequest.findUniqueOrThrow({ where: { enrollmentId: id } })
+    const graduation = await db.graduationRequest.findUniqueOrThrow({ where: { enrollmentId } })
     ownedIds.add(graduation.id)
     expect(graduation).toMatchObject({ ready: true, status: 'PENDING' })
     expect(graduation.score).toBe(grade.score ?? grade.earnedScore)
-    expect(await db.certificate.count({ where: { enrollmentId: id } })).toBe(0)
+    expect(await db.certificate.count({ where: { enrollmentId } })).toBe(0)
     expect((await completeEnrollmentIfEligible(scope)).code).toBe('ADMIN_GRADUATION_APPROVAL_REQUIRED')
     await check(await graduate(request({ action: 'APPROVE', requestId: graduation.id, note: 'اعتماد معاملة رحلة الاختبار.' })), 'administrative graduation approval')
     console.log('JOURNEY 7/8: actual cumulative grade and graduation approval')
-    const issued = await completeEnrollmentIfEligible(scope)
-    expect(issued.ok, issued.error).toBe(true)
-    expect(issued.certificateIssued).toBe(true)
-    expect(issued.certificate).toMatchObject({ userId: learner.id, admissionId: id, enrollmentId: id, type: 'PROGRAM_COMPLETION' })
+    const { POST: issueCertificate } = await import('@/app/api/admin/certificates/route')
+    const issued = await check(await issueCertificate(request(scope)), 'issue real certificate through admin API')
+    expect(issued.ok).toBe(true)
+    expect(issued.certificate).toMatchObject({ userId: learner.id, admissionId, enrollmentId, type: 'PROGRAM_COMPLETION' })
     expect(issued.certificate.qrToken).toBeTruthy()
     ownedIds.add(issued.certificate.id)
-    expect((await db.enrollment.findUniqueOrThrow({ where: { id } })).status).toBe('COMPLETED')
-    expect((await db.admissionApplication.findUniqueOrThrow({ where: { id } })).status).toBe('CERTIFIED')
-    expect((await db.graduationRequest.findUniqueOrThrow({ where: { enrollmentId: id } })).status).toBe('ISSUED')
-    const repeated = await completeEnrollmentIfEligible(scope)
-    expect(repeated.certificateIssued).toBe(false)
+    expect((await db.enrollment.findUniqueOrThrow({ where: { id: enrollmentId } })).status).toBe('COMPLETED')
+    expect((await db.admissionApplication.findUniqueOrThrow({ where: { id: admissionId } })).status).toBe('CERTIFIED')
+    expect((await db.graduationRequest.findUniqueOrThrow({ where: { enrollmentId } })).status).toBe('ISSUED')
+    const repeated = await check(await issueCertificate(request(scope)), 'repeat certificate request')
     expect(repeated.certificate.id).toBe(issued.certificate.id)
-    expect(await db.certificate.count({ where: { enrollmentId: id } })).toBe(1)
+    expect(await db.certificate.count({ where: { enrollmentId } })).toBe(1)
     await check(await decide(request({ id: thesisId, action: 'RESULT', fileVersion: 2, sessionId: session.id,
       passed: false, resultScore: 0, writtenScore: 0 })), 'issued result cannot be rewritten', 409)
     expect(await db.certificate.findUniqueOrThrow({ where: { id: issued.certificate.id } })).toEqual(issued.certificate)
+    const { GET: verifyCertificate } = await import('@/app/api/certificates/verify/route')
+    const verification = await check(await verifyCertificate(new NextRequest('https://academy.test/api/certificates/verify?token=' + encodeURIComponent(issued.certificate.qrToken))), 'public QR verification')
+    expect(verification.valid).toBe(true)
+    expect((await db.enrollment.findUniqueOrThrow({ where: { id: enrollmentId } })).certificateNo).toBe(issued.certificate.serial)
+    actor = learner
+    await check(await progress(request({ programId: id, unitId: curriculum[0].unit.id })), 'graduate cannot edit study progress', 403)
+    actor = admin
     console.log('JOURNEY 8/8: certificate issued once, QR identity and immutable result')
+    console.log('PLATFORM 6/6: same student completed research, defense, graduation and QR certificate')
   } finally {
-    actor = student
+    // Unique synthetic identifiers, never a bulk database reset.
+    realAuthJourney = false
     realGraduationScope = ''
+    realGraduationIds.clear()
+    actor = student
+    journeyCookies.clear()
+    verificationLink = ''
+    if (savedAppUrl === undefined) delete process.env.NEXT_PUBLIC_APP_URL
+    else process.env.NEXT_PUBLIC_APP_URL = savedAppUrl
     for (const key of bufferKeys) fileBuffers.delete(key)
-    // Never delete anything outside this synthetic student's enrollment.
-    const theses = await db.thesisSubmission.findMany({ where: { admissionId: id, userId: learner.id }, select: { id: true } })
-    for (const row of theses) {
-      ownedIds.add(row.id)
-      for (const session of await db.defenseSession.findMany({ where: { thesisId: row.id }, select: { id: true } })) ownedIds.add(session.id)
-      for (const draft of await db.thesisDraft.findMany({ where: { thesisId: row.id }, select: { id: true } })) ownedIds.add(draft.id)
+    const ownedStudent = await db.user.findUnique({ where: { email } })
+    if (ownedStudent) {
+      const admissions = await db.admissionApplication.findMany({ where: { programId: id, userId: ownedStudent.id }, select: { id: true } })
+      const enrollments = await db.enrollment.findMany({ where: { programId: id, userId: ownedStudent.id }, select: { id: true } })
+      const admissionIds = admissions.map(a => a.id), enrollmentIds = enrollments.map(e => e.id)
+      const theses = await db.thesisSubmission.findMany({ where: { admissionId: { in: admissionIds }, userId: ownedStudent.id }, select: { id: true } })
+      const thesisIds = theses.map(t => t.id)
+      const payments = await db.payment.findMany({ where: { admissionId: { in: admissionIds }, userId: ownedStudent.id }, select: { id: true } })
+      const paymentIds = payments.map(p => p.id)
+      const relatedIds = [...ownedIds, ownedStudent.id, ...admissionIds, ...enrollmentIds, ...thesisIds, ...paymentIds]
+      for (const row of await db.defenseSession.findMany({ where: { thesisId: { in: thesisIds } }, select: { id: true } })) relatedIds.push(row.id)
+      for (const row of await db.thesisDraft.findMany({ where: { thesisId: { in: thesisIds } }, select: { id: true } })) relatedIds.push(row.id)
+      await db.notificationOutbox.deleteMany({ where: { OR: [{ recipientUserId: ownedStudent.id }, ...relatedIds.map(key => ({ idempotencyKey: { contains: key } }))] } })
+      await db.auditLog.deleteMany({ where: { OR: [{ actorId: ownedStudent.id }, { entityId: { in: relatedIds } }] } })
+      await db.notification.deleteMany({ where: { body: { contains: learner.name } } })
+      await db.certificate.deleteMany({ where: { enrollmentId: { in: enrollmentIds } } })
+      await db.graduationRequest.deleteMany({ where: { enrollmentId: { in: enrollmentIds } } })
+      await db.thesisSubmission.deleteMany({ where: { id: { in: thesisIds }, userId: ownedStudent.id } })
+      await db.thesisTopicRequest.deleteMany({ where: { admissionId: { in: admissionIds }, userId: ownedStudent.id } })
+      await db.payment.deleteMany({ where: { id: { in: paymentIds }, userId: ownedStudent.id } })
+      await db.tuitionInstallmentAppeal.deleteMany({ where: { admissionId: { in: admissionIds }, userId: ownedStudent.id } })
+      await db.gradeApproval.deleteMany({ where: { userId: ownedStudent.id, programId: id } })
+      await db.examAttempt.deleteMany({ where: { userId: ownedStudent.id } })
+      await db.programExamAttempt.deleteMany({ where: { userId: ownedStudent.id } })
+      await db.semesterDecision.deleteMany({ where: { enrollmentId: { in: enrollmentIds } } })
+      await db.semesterResultApproval.deleteMany({ where: { enrollmentId: { in: enrollmentIds } } })
+      await db.enrollmentSemesterState.deleteMany({ where: { enrollmentId: { in: enrollmentIds } } })
+      await db.enrollmentRulesSnapshot.deleteMany({ where: { enrollmentId: { in: enrollmentIds } } })
+      await db.admissionApplication.deleteMany({ where: { id: { in: admissionIds }, userId: ownedStudent.id } })
+      await db.enrollment.deleteMany({ where: { id: { in: enrollmentIds }, userId: ownedStudent.id } })
+      await db.user.deleteMany({ where: { id: ownedStudent.id, email } })
     }
-    await db.notificationOutbox.deleteMany({ where: { OR: [{ recipientUserId: learner.id },
-      ...Array.from(ownedIds, key => ({ idempotencyKey: { contains: key } }))] } })
-    await db.auditLog.deleteMany({ where: { entityId: { in: [...ownedIds] } } })
-    await db.certificate.deleteMany({ where: { enrollmentId: id } })
-    await db.graduationRequest.deleteMany({ where: { enrollmentId: id } })
-    await db.thesisSubmission.deleteMany({ where: { admissionId: id, userId: learner.id } })
-    await db.thesisTopicRequest.deleteMany({ where: { admissionId: id, userId: learner.id } })
-    await db.examAttempt.deleteMany({ where: { userId: learner.id } })
-    await db.programExamAttempt.deleteMany({ where: { userId: learner.id } })
-    await db.semesterDecision.deleteMany({ where: { enrollmentId: id } })
-    await db.semesterResultApproval.deleteMany({ where: { enrollmentId: id } })
-    await db.enrollmentSemesterState.deleteMany({ where: { enrollmentId: id } })
-    await db.enrollmentRulesSnapshot.deleteMany({ where: { enrollmentId: id } })
-    await db.admissionApplication.deleteMany({ where: { id, userId: learner.id } })
-    await db.enrollment.deleteMany({ where: { id, userId: learner.id } })
     await db.program.deleteMany({ where: { id, slug: id } })
-    await db.user.deleteMany({ where: { id: learner.id } })
   }
-}, 90000)
-
+}, 120000)
