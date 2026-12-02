@@ -2135,6 +2135,25 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                   </Button>
                 </div>
 
+                {editingCandidate?.id === c.id && (
+                  <div className="mt-3 space-y-3 rounded-xl border border-teal-200 bg-teal-50 p-3">
+                    <p className="font-bold text-teal-900 text-sm">تعديل بيانات المرشح</p>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="space-y-1"><Label htmlFor={`edit-name-${c.id}`}>الاسم الكامل</Label><Input id={`edit-name-${c.id}`} value={editingCandidate.fullName} disabled={editingCandidate.identityLocked || !!busy} onChange={e => setEditingCandidate(prev => prev ? { ...prev, fullName: e.target.value } : null)} /></div>
+                      <div className="space-y-1"><Label htmlFor={`edit-national-${c.id}`}>رقم الهوية</Label><Input id={`edit-national-${c.id}`} dir="ltr" value={editingCandidate.nationalId} disabled={editingCandidate.identityLocked || !!busy} onChange={e => setEditingCandidate(prev => prev ? { ...prev, nationalId: e.target.value } : null)} /></div>
+                      <div className="space-y-1"><Label htmlFor={`edit-email-${c.id}`}>البريد الإلكتروني</Label><Input id={`edit-email-${c.id}`} type="email" dir="ltr" value={editingCandidate.email} disabled={!!busy} onChange={e => setEditingCandidate(prev => prev ? { ...prev, email: e.target.value } : null)} /><p className="text-[11px] text-slate-600">عند تغييره يجب أن يطابق البريد المؤكد لحساب الطالب نفسه.</p></div>
+                      <div className="space-y-1"><Label htmlFor={`edit-phone-${c.id}`}>رقم الموبايل</Label><Input id={`edit-phone-${c.id}`} type="tel" dir="ltr" value={editingCandidate.phone} disabled={!!busy} onChange={e => setEditingCandidate(prev => prev ? { ...prev, phone: e.target.value } : null)} /></div>
+                    </div>
+                    {editingCandidate.identityLocked && <p className="text-xs text-slate-600">بدأت محاولة الامتحان؛ الاسم والهوية محميان، ويمكن تصحيح بيانات التواصل.</p>}
+                    <div className="space-y-1"><Label htmlFor={`edit-reason-${c.id}`}>سبب التصحيح *</Label><Textarea id={`edit-reason-${c.id}`} value={editingCandidate.reason} disabled={!!busy} rows={2} onChange={e => setEditingCandidate(prev => prev ? { ...prev, reason: e.target.value } : null)} /></div>
+                    <p className="text-xs text-slate-600">لا تتغير الرسوم أو النتيجة أو الشهادة. عند تصحيح البيانات تُلغى الدعوات غير المستخدمة؛ يمكنك إصدار دعوة جديدة عند الحاجة.</p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" disabled={!!busy || editingCandidate.reason.trim().length < 6} onClick={saveCandidateEdit}>{busy === `edit-${c.id}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />} حفظ التعديلات</Button>
+                      <Button size="sm" variant="outline" disabled={!!busy} onClick={() => setEditingCandidate(null)}>إلغاء</Button>
+                    </div>
+                  </div>
+                )}
+
                 {paymentCandidateId === c.id && c.submittedBy === 'ADMIN' && c.status === 'APPROVED' && c.manualPayment?.status !== 'PAID' && (
                   <div className="mt-2 space-y-2 rounded-xl border border-teal-200 bg-teal-50 p-3">
                     <p className="text-xs font-black text-teal-900">تسجيل سداد استلمته الإدارة فعلياً — سيصدر رقم فاتورة وإيصال رسمي</p>
