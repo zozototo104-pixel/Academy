@@ -123,3 +123,69 @@ test('final readiness does not copy an unsent internal note into the student not
   expect(posts[0]).toMatchObject({ action: 'READY', note: '', id: 'fixture-research' })
   expect(JSON.stringify(posts)).not.toContain(secret)
 })
+
+async function openStudentFixture(page: Page, kind: 'historical' | 'CONDITIONAL_PASS' | 'REVISION_REQUIRED' | 'REDEFENSE_REQUIRED') {
+  const errors: string[] = []
+  const mutations: string[] = []
+  let loaded = 0
+  page.on('pageerror', e => errors.push(e.message))
+  const historical = kind === 'historical'
+  const status = historical ? 'RESULT_APPROVED' : kind === 'REDEFENSE_REQUIRED' ? 'SUBMITTED' : 'FINAL_NEEDS_REVISION'
+  const studentThesis = {
+    ...research, status, defenseMode: 'ACADEMY',
+    defenseDate: null, defenseStatus: null, defenseCompletedAt: null,
+    resultScore: historical ? 85 : null, writtenScore: historical ? 80 : null, passed: null,
+    defenseSessions: historical ? [] : [{ id: 'completed-attempt', state: 'COMPLETED',
+      outcomeDecisions: [{ kind, phase: 'DECISION', studentInstructions: 'تعليمات اللجنة للاختبار', fileVersion: 1, createdAt: research.updatedAt }] }],
+  }
+  const admission = { id: 'fixture-admission', programId: 'fixture-program',
+    status: historical ? 'RESULT_APPROVED' : 'THESIS', program: { titleAr: 'برنامج اختباري' } }
+  const payload = { thesis: studentThesis, admission, admissions: [{ id: admission.id, programTitle: 'برنامج اختباري', enrollmentStatus: 'ACTIVE' }],
+    thesisGate: { required: true, open: true, reasons: [], cumulative: 60 }, thesisPlan: null,
+    titleRequests: [], topics: [], titleScopeClear: true, deadline: null }
+  await page.route('**/*', async route => {
+    const req = route.request(), url = new URL(req.url())
+    if (url.origin !== origin) return route.abort()
+    if (req.method() !== 'GET') { mutations.push(req.method() + ' ' + url.pathname); return route.abort() }
+    if (url.pathname === '/student') return route.fulfill({ contentType: 'text/html; charset=utf-8',
+      body: '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module" src="/fixture.js"></script></body></html>' })
+    if (url.pathname === '/fixture.js') return route.fulfill({ contentType: 'application/javascript; charset=utf-8', body: bundle })
+    if (url.pathname === '/api/thesis') { loaded++; return route.fulfill({ json: payload }) }
+    return route.abort()
+  })
+  await page.goto(origin + '/student')
+  try {
+    await expect.poll(() => loaded).toBeGreaterThan(0)
+    await expect(page.getByRole('heading', { name: 'رحلة بحث التخرج', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'مناقشة بحث التخرج', exact: true })).toBeVisible()
+  } catch (error) {
+    throw new Error('Student fixture failed; requests=' + loaded + '\nBrowser errors: ' + JSON.stringify(errors) + '\n' + String(error))
+  }
+  return { errors, mutations }
+}
+
+test('student historical grade with null verdict is not displayed as failure', async ({ page }) => {
+  const { errors, mutations } = await openStudentFixture(page, 'historical')
+  await expect(page.getByText(/النتيجة: قرار الاجتياز غير محدد — راجع الإدارة/)).toBeVisible()
+  await expect(page.getByText('85', { exact: true })).toBeVisible()
+  await expect(page.getByText(/النتيجة: لم يجتز/)).toHaveCount(0)
+  await expect(page.getByRole('listitem').filter({ hasText: 'اعتماد النتيجة النهائية' })).toContainText('قرار الاجتياز غير محدد')
+  expect(errors).toEqual([])
+  expect(mutations).toEqual([])
+})
+
+for (const kind of ['CONDITIONAL_PASS', 'REVISION_REQUIRED', 'REDEFENSE_REQUIRED'] as const) {
+  test('student journey preserves completed attempt and pending decision: ' + kind, async ({ page }) => {
+    const { errors, mutations } = await openStudentFixture(page, kind)
+    const stage = page.getByRole('listitem').filter({ hasText: 'تنفيذ المناقشة' })
+    await expect(stage).toContainText('مكتمل')
+    await expect(stage).not.toContainText('مغلق')
+    await expect(stage).toContainText('اكتملت المحاولة السابقة')
+    await expect(page.getByRole('listitem').filter({ hasText: 'اعتماد النتيجة النهائية' })).toContainText('يحتاج إجراء')
+    await expect(page.getByText('تعليمات اللجنة للاختبار', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'دخول قاعة المناقشة' })).toHaveCount(0)
+    await expect(page.getByText(/النتيجة: لم يجتز/)).toHaveCount(0)
+    expect(errors).toEqual([])
+    expect(mutations).toEqual([])
+  })
+}
