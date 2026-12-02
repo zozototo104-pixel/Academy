@@ -2084,6 +2084,12 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                       </Button>
                     </>
                   )}
+                  {c.submittedBy === 'ADMIN' && !c.admissionApplicationId && (
+                    <Button size="sm" variant="outline" disabled={!!busy} onClick={() => setEditingCandidate({
+                      id: c.id, updatedAt: c.updatedAt, fullName: c.fullName, nationalId: c.nationalId,
+                      email: c.email, phone: c.phone || '', reason: '', identityLocked: !!c.attempt,
+                    })}>تعديل بيانات المرشح</Button>
+                  )}
                   {c.submittedBy === 'ADMIN' && (
                     <Button size="sm" variant="outline" onClick={() => resendAccountSetup(c)} disabled={busy === `setup-${c.id}`}>
                       إعادة إرسال تعليمات الدخول
