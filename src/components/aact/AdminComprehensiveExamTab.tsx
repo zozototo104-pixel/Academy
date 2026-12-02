@@ -1599,6 +1599,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
   const [idFile, setIdFile] = useState<File | null>(null)
   const [creating, setCreating] = useState(false)
   const [paymentCandidateId, setPaymentCandidateId] = useState<string | null>(null)
+  const [editingCandidate, setEditingCandidate] = useState<{ id: string; updatedAt: string; fullName: string; nationalId: string; email: string; phone: string; reason: string; identityLocked: boolean } | null>(null)
   const [paidAmount, setPaidAmount] = useState('')
   const [paidNote, setPaidNote] = useState('تم استلام المبلغ لدى الإدارة مباشرة')
   const [rejectReasonById, setRejectReasonById] = useState<Record<string, string>>({})
