@@ -23,6 +23,7 @@ export interface CertificateData {
   valid?: boolean
   revokedAt?: string | null
   revokedReason?: string | null
+  restoreBlockedReason?: string | null
   legacy?: boolean | null
   comprehensiveExamId?: string | null
   uploadedFileKey?: string | null
