@@ -350,11 +350,13 @@ export async function PATCH(req: NextRequest) {
               (cert.userId && enrollment.userId !== cert.userId)) {
             return conflict('تعذر إثبات ارتباط الشهادة بسجل التخرج الأصلي المكتمل')
           }
-          if (cert.admissionId) {
-            const admission = await tx.admissionApplication.findUnique({ where: { id: cert.admissionId } })
-            if (!admission || admission.userId !== enrollment.userId || admission.programId !== enrollment.programId) {
-              return conflict('بيانات الالتحاق لا تطابق سجل التخرج الأصلي')
-            }
+          // An absent original admission must never fall back to a newer
+          // application (and its possibly unrelated financial scholarship).
+          if (!cert.admissionId) return conflict('تعذر تحديد طلب الالتحاق الأصلي للشهادة؛ يلزم التحقق الإداري من الربط قبل إعادة الاعتماد')
+          const admission = await tx.admissionApplication.findUnique({ where: { id: cert.admissionId } })
+          if (!admission || admission.userId !== enrollment.userId || admission.programId !== enrollment.programId ||
+              admission.status !== 'CERTIFIED') {
+            return conflict('طلب الالتحاق الأصلي لا يطابق سجل التخرج المعتمد')
           }
           const { evaluateProgramCertificateEligibility } = await import('@/lib/certificate-eligibility')
           const eligibility = await evaluateProgramCertificateEligibility({
