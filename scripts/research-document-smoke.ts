@@ -88,6 +88,7 @@ async function prepare() {
   try {
     assert.equal(await db.user.count(), 0, 'must start with a fresh disposable database')
     assert.equal(await db.thesisSubmission.count(), 0)
+    assert.equal(await db.aiUsageLog.count(), 0, 'Fresh provider usage ledger required')
     const { pdf, docx } = await nativeSmoke()
     for (const [suffix, bytes, mime] of [['pdf',pdf,'application/pdf'],['docx',docx,DOCX]] as const) {
       const id = prefix + '-' + suffix
@@ -171,12 +172,17 @@ async function resume() {
       assert.equal(report.sourceCoverage.read,report.sourceCoverage.total)
       assert.deepEqual(report.sourceCoverage.missingPages,[])
       const byIndex=new Map(row.chunks.map(c=>[c.index,c]))
+      const coveredIndexes=report.groups.flatMap(group => row.chunks.filter(c => c.index >= group.from && c.index <= group.to).map(c => c.index))
+      assert.deepEqual(coveredIndexes,row.chunks.map(c=>c.index),'scientific groups must cover every source chunk once in order')
+      assert.ok(row.chunks.every(chunk=>chunk.status==='ANALYZED' && chunk.summary?.trim()),'every source chunk must have a completed summary')
       let evidenceCount=0
       for (const group of report.groups) {
         const findings=[group.executiveSummary,group.methodologySuitability,group.literatureEvaluation,group.resultsAlignment,group.titleConsistency,group.citationQuality,group.readiness,...group.strengths,...group.weaknesses]
         for(const finding of findings) for(const evidence of finding.evidence) {
           const chunk=byIndex.get(evidence.chunkIndex)
           assert.ok(chunk && normalize(chunk.text).includes(normalize(evidence.quote)),'report quote not grounded')
+          assert.equal(evidence.pageStart,chunk.pageStart,'evidence start page must match the stored source')
+          assert.equal(evidence.pageEnd,chunk.pageEnd,'evidence end page must match the stored source')
           evidenceCount++
         }
       }
@@ -201,6 +207,15 @@ async function resume() {
         assert.ok(text.includes('AACTDOCX7419') && text.includes(normalize('المجموعة ب')))
       }
       console.log('PASS: '+id+'; complete report, verified source quotes='+evidenceCount)
+    }
+    // The real router records successful calls with actual provider/model.
+    // Require these records instead of trusting a requested configuration.
+    const calls=await db.aiUsageLog.findMany({where:{taskType:{in:['VISION','THESIS_CHUNK_SUMMARY','THESIS_DIGEST']}},select:{provider:true,model:true,taskType:true}})
+    for(const task of ['VISION','THESIS_CHUNK_SUMMARY','THESIS_DIGEST']) {
+      const observed=calls.filter(call=>call.taskType===task)
+      assert.ok(observed.length>0 && observed.every(call=>call.provider && call.provider!=='UNKNOWN' && call.model && call.model!=='unknown'),'Actual provider evidence missing for '+task)
+      const models=[...new Set(observed.map(call=>call.provider+':'+call.model))]
+      console.log('Verified provider task '+task+': '+models.join(', ')+'; successful calls='+observed.length)
     }
     console.log('PASS: real-provider synthetic research pipeline, server-only resumable processing')
   } finally { await db.$disconnect() }
