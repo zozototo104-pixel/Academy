@@ -25,6 +25,13 @@ type JourneyFacts = {
   } | null
 }
 
+// A missing historical committee verdict is not a failed verdict.
+export function thesisResultLabel(passed?: boolean | null): string {
+  return passed === true ? 'النتيجة: ناجح — مبارك!' :
+    passed === false ? 'النتيجة: لم يجتز — راجع ملاحظات اللجنة أعلاه' :
+    'النتيجة: قرار الاجتياز غير محدد — راجع الإدارة'
+}
+
 export function deriveThesisJourney(facts: JourneyFacts): JourneyStage[] {
   const t = facts.thesis
   const status = t?.status || ''
@@ -42,7 +49,13 @@ export function deriveThesisJourney(facts: JourneyFacts): JourneyStage[] {
   const freshFile = file && (t?.revisionRequestedVersion == null || (t?.fileVersion ?? 0) > t.revisionRequestedVersion)
   const ready = file && t?.extractionStatus === 'READY'
   const reviewed = ready && typeof t?.fileVersion === 'number' && t.fileVersion > 0 && t.supervisorReadyVersion === t.fileVersion
-  const completeDefense = t?.defenseStatus === 'COMPLETED' && Boolean(t.defenseCompletedAt)
+  const completedAttempt = t?.defenseSessions?.[0]?.state === 'COMPLETED'
+  const completeDefense = completedAttempt || (t?.defenseStatus === 'COMPLETED' && Boolean(t.defenseCompletedAt))
+  const pendingInstruction = outcome === 'CONDITIONAL_PASS'
+    ? 'اكتملت المحاولة السابقة؛ قدّم النسخة المعدلة لاعتماد اللجنة، ولا يلزم موعد جديد لإقرار الاجتياز المشروط.'
+    : outcome === 'REVISION_REQUIRED'
+      ? 'اكتملت المحاولة السابقة؛ استكمل تعديل البحث واعتماد جاهزيته ثم أعد المناقشة.'
+      : 'اكتملت المحاولة السابقة؛ بانتظار تحديد موعد إعادة المناقشة.'
   const stages: JourneyStage[] = []
   const add = (id: string, title: string, state: JourneyState, detail: string) => stages.push({ id, title, state, detail })
   add('eligibility', 'التأهل الأكاديمي', open ? 'DONE' : t ? 'HISTORICAL' : 'BLOCKED',
@@ -72,16 +85,16 @@ export function deriveThesisJourney(facts: JourneyFacts): JourneyStage[] {
     status === 'SUBMITTED' && ready ? 'CURRENT' : status === 'FINAL_NEEDS_REVISION' ? 'ATTENTION' : 'BLOCKED',
     reviewed ? 'اعتمد المراجع جاهزية النسخة الحالية.' : scheduled ? 'توجد جدولة أو نتيجة سابقة؛ لا نؤكد اعتماد نسخة بلا سجل مطابق.' :
       status === 'FINAL_NEEDS_REVISION' ? 'استكمل التعديلات المطلوبة.' : 'يلزم تسليم البحث واكتمال التحليل ومراجعة بشرية.')
-  add('schedule', 'جدولة المناقشة', inactiveDefense ? 'ATTENTION' : scheduled && t?.defenseDate ? 'DONE' : result ? 'HISTORICAL' :
+  add('schedule', 'جدولة المناقشة', pendingOutcome && completedAttempt ? outcome === 'CONDITIONAL_PASS' ? 'DONE' : 'ATTENTION' : inactiveDefense ? 'ATTENTION' : scheduled && t?.defenseDate ? 'DONE' : result ? 'HISTORICAL' :
     status === 'SUBMITTED' && reviewed ? 'CURRENT' : 'BLOCKED',
-    inactiveDefense ? 'لا يوجد موعد نافذ؛ تحدد الإدارة موعداً جديداً بعد الإلغاء أو التأجيل.' : scheduled && t?.defenseDate ? 'تم تحديد موعد المناقشة.' : 'تحدد الإدارة الموعد والطريقة واللجنة بعد اعتماد الجاهزية.')
+    pendingOutcome && completedAttempt ? pendingInstruction : inactiveDefense ? 'لا يوجد موعد نافذ؛ تحدد الإدارة موعداً جديداً بعد الإلغاء أو التأجيل.' : scheduled && t?.defenseDate ? 'تم تحديد موعد المناقشة.' : 'تحدد الإدارة الموعد والطريقة واللجنة بعد اعتماد الجاهزية.')
   add('defense', 'تنفيذ المناقشة', completeDefense ? 'DONE' : result ? 'HISTORICAL' :
     t?.defenseStatus === 'NEEDS_REVIEW' ? 'ATTENTION' : status === 'SCHEDULED' && t?.defenseDate ? 'CURRENT' : 'BLOCKED',
-    completeDefense ? 'اكتملت الجلسة وفق السجل.' : t?.defenseStatus === 'NEEDS_REVIEW' ? 'تحتاج الجلسة مراجعة اللجنة البشرية.' :
+    completeDefense ? pendingOutcome ? pendingInstruction : 'اكتملت الجلسة وفق السجل.' : t?.defenseStatus === 'NEEDS_REVIEW' ? 'تحتاج الجلسة مراجعة اللجنة البشرية.' :
     result ? 'توجد نتيجة تاريخية؛ تفاصيل اكتمال الجلسة غير موثقة هنا.' :
     'تنعقد المناقشة حسب الموعد والطريقة المعتمدة؛ الذكاء ليس شرطًا لاكتمال الدرجة البشرية.')
   add('result', 'اعتماد النتيجة النهائية', pendingOutcome ? 'ATTENTION' : result ? t?.passed === true ? 'DONE' : 'ATTENTION' : completeDefense ? 'CURRENT' : 'BLOCKED',
-    pendingOutcome ? outcome === 'CONDITIONAL_PASS' ? 'الاجتياز مشروط بإقرار التعديلات؛ لم تعتمد نتيجة التخرج.' : 'يلزم تنفيذ قرار اللجنة وإعادة المناقشة.' : result ? t?.passed === false ? 'تم تسجيل عدم الاجتياز؛ راجع الإدارة لمعرفة الإجراء التالي.' :
+    pendingOutcome ? pendingInstruction + ' لم تعتمد نتيجة نهائية بعد.' : result ? t?.passed === false ? 'تم تسجيل عدم الاجتياز؛ راجع الإدارة لمعرفة الإجراء التالي.' :
       t?.passed === true ? 'النتيجة المعتمدة: مجتاز.' : 'تم اعتماد نتيجة؛ قرار الاجتياز غير محدد.' : 'تعتمد الإدارة نتيجة اللجنة بعد اكتمال المناقشة.')
   const certified = facts.admissionStatus === 'CERTIFIED'
   add('graduation', 'معاملة التخرج والشهادة', certified ? 'DONE' : result && t?.passed === true ? 'CURRENT' : 'BLOCKED',
