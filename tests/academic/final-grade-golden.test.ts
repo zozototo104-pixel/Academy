@@ -170,6 +170,43 @@ const baseFixture: Fixture = {
   thesis: null,
 }
 
+describe('certificate restoration uses the original admission financial scope', () => {
+  test('a newer paid application or scholarship cannot satisfy the original unpaid admission', async () => {
+    const { evaluateProgramCertificateEligibility } = await import('@/lib/certificate-eligibility')
+    const client = fakeClient({ ...baseFixture, enrollment: {
+      createdAt: new Date('2026-08-15T00:00:00Z'), status: 'COMPLETED', finalScore: 85,
+    } })
+    client.program.findUnique = async () => ({ category: 'DIPLOMA', admissionRules: null, price: 100 })
+    client.enrollment.findUnique = async () => ({
+      id: 'enrollment-original', status: 'COMPLETED', finalScore: 85,
+      certificateNo: 'AACT-C-TEST', createdAt: new Date('2026-08-15T00:00:00Z'),
+    })
+    let fallbackCalls = 0
+    client.admissionApplication = {
+      findUnique: async ({ where }: any) => ({ scholarshipFull: where.id === 'admission-newer' }),
+      findFirst: async () => { fallbackCalls++; return { scholarshipFull: true } },
+    }
+    const original = { admissionId: 'admission-original', enrollmentId: 'enrollment-original', purpose: 'TUITION', status: 'PENDING', amount: 100 }
+    const newer = { ...original, admissionId: 'admission-newer', status: 'PAID' }
+    client.payment = {
+      findMany: async ({ where }: any) => [original, newer].filter(row =>
+        where.OR.some((filter: any) => Object.entries(filter).every(([key, value]) => (row as any)[key] === value)),
+      ),
+    }
+    const check = () => evaluateProgramCertificateEligibility({
+      userId: 'student-1', programId: 'program-1', admissionId: 'admission-original',
+      client, strictAdmissionPayments: true,
+    })
+    const denied = await check()
+    expect(denied.ok).toBe(false)
+    expect(denied.missing).toContain('الرسوم المدفوعة')
+    expect(fallbackCalls).toBe(0)
+    original.status = 'PAID'
+    expect((await check()).ok).toBe(true)
+    expect(fallbackCalls).toBe(0)
+  })
+})
+
 async function grade(fx: Fixture) {
   return calculateFinalGrade({ userId: 'student-1', programId: 'program-1', client: fakeClient(fx) })
 }
