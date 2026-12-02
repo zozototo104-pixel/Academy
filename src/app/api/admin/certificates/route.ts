@@ -295,7 +295,7 @@ export async function GET(req: NextRequest) {
       }),
       db.certificate.count({ where }),
     ])
-    return NextResponse.json({ certificates, total, pagination: adminPaginationMeta(page, pageSize, total) })
+    return NextResponse.json({ certificates: certificates.map(cert => ({ ...cert, restoreBlockedReason: certificateRestorationBlockReason(cert) })), total, pagination: adminPaginationMeta(page, pageSize, total) })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') {
       return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 403 })
