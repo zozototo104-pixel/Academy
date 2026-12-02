@@ -7,6 +7,7 @@ import { reviewThesisTitleRequest } from '@/lib/thesis-title-review'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { getServiceFlow } from '@/lib/service-flows'
 import { enqueueOutbox } from '@/lib/outbox'
+import { graduationResearchRequirement, readEnrollmentSnapshot } from '@/lib/rules-snapshot'
 import { getStorageDownloadPathForKey } from '@/lib/storage'
 import { matchesUploadedTitleChange, thesisTitleOfferScope } from '@/lib/thesis-title-change-policy'
 
@@ -84,9 +85,16 @@ export async function POST(req: NextRequest) {
       const flow = getServiceFlow(admission.programRef.slug)
       if (flow ? !flow.isStudyProgram : admission.programRef.category === 'SERVICE') return { error: 'هذا التسجيل ليس برنامجًا دراسيًا', status: 409 } as const
       if (!(action === 'SET_DELEGATION' && body.enabled === false)) {
-        const enrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: scope.userId, programId: scope.programId } }, select: { status: true, certificateNo: true } })
+        const enrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: scope.userId, programId: scope.programId } }, select: { id: true, status: true, certificateNo: true } })
         const count = await tx.admissionApplication.count({ where: { userId: scope.userId, programId: scope.programId, status: { not: 'REJECTED' } } })
         if (count !== 1 || enrollment?.status !== 'ACTIVE' || enrollment.certificateNo || !activeStatuses.includes(admission.status)) return { error: 'التسجيل غير نشط أو ملتبس', status: 409 } as const
+        // Staff title invitations must not initiate a research workflow for
+        // a registration with a verified no-research academic requirement.
+        // Withdrawal/revocation remain available for historical correction.
+        if (['SUGGEST', 'ASSIGN_MANDATORY', 'SET_DELEGATION'].includes(action)) {
+          const required = graduationResearchRequirement(await readEnrollmentSnapshot(tx, enrollment.id), admission.programRef.category)
+          if (required === false) return { error: 'هذا التسجيل لا يتطلب بحث تخرج', status: 409 } as const
+        }
       }
       if (action === 'ASSIGN_MANDATORY' || action === 'REVOKE_MANDATORY') {
         return await decideMandatoryThesisTitle(tx, actor, scope, admission.programRef, {
