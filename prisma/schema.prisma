@@ -3507,6 +3507,7 @@ model DefenseSession {
   incidents DefenseIncident[]
   scheduleDecisions DefenseScheduleDecision[]
   archiveEntries DefenseSessionArchive[]
+  recordingUploadChunks DefenseRecordingUploadChunk[]
   evaluationPolicy String?
   memberEvaluations DefenseMemberEvaluation[]
   evaluationApproval DefenseEvaluationApproval?
@@ -3524,6 +3525,23 @@ model DefenseSession {
 
   @@unique([thesisId, attempt])
   @@index([thesisId, state])
+}
+
+// Temporary, private recording transport. Only a verified complete file becomes an archive entry.
+model DefenseRecordingUploadChunk {
+  sessionId String
+  session DefenseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  requestId String
+  index Int
+  actorId String
+  manifestHash String
+  partSha256 String
+  data Bytes
+  createdAt DateTime @default(now())
+
+  @@id([sessionId, requestId, index])
+  @@index([sessionId, actorId])
+  @@index([createdAt])
 }
 
 model DefenseCommitteeMember {
