@@ -50,6 +50,7 @@ function candidateShape(c: any) {
     reviewedById: c.reviewedById,
     reviewedAt: c.reviewedAt,
     createdAt: c.createdAt,
+    updatedAt: c.updatedAt,
     invitation: invitation
       ? {
           id: invitation.id,
