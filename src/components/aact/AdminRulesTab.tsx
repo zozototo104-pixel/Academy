@@ -40,6 +40,7 @@ const GRADING_COMPONENT_CHOICES: Record<string, Array<{ key: string; label: stri
     { key: 'assignments', label: 'الواجبات والأنشطة' },
     { key: 'final_exam', label: 'الامتحان النهائي' },
     { key: 'thesis', label: 'بحث التخرج' },
+    { key: 'defense', label: 'المناقشة النهائية' },
   ],
   MASTERS: [
     { key: 'semester1_quizzes', label: 'اختبارات وحدات الفصل الأول' },
@@ -369,11 +370,16 @@ export function AdminRulesTab() {
   const gradingChoices = GRADING_COMPONENT_CHOICES[selected?.category || ''] || []
   const gradingFormula = draft.academicProfile?.finalEvaluationFormula || []
   const gradingKeys = gradingFormula.map((item) => item.key || '')
+  const hasResearchComponent = gradingKeys.includes('thesis')
+  const hasDefenseComponent = gradingKeys.includes('defense')
+  const advancedDegree = selected?.category === 'MASTERS' || selected?.category === 'DOCTORATE'
   const gradingFormulaValid = gradingChoices.length > 0 && gradingFormula.length > 0
     && gradingFormula.every((item) => gradingChoices.some((choice) => choice.key === item.key) && item.label.trim() && Number.isFinite(item.weight) && item.weight > 0)
     && new Set(gradingKeys).size === gradingKeys.length
     && Math.abs(gradingFormula.reduce((sum, item) => sum + item.weight, 0) - 100) < 0.000001
-    && gradingChoices.filter((choice) => choice.key !== 'thesis').every((choice) => gradingKeys.includes(choice.key))
+    && gradingChoices.filter((choice) => choice.key !== 'thesis' && choice.key !== 'defense').every((choice) => gradingKeys.includes(choice.key))
+    && (!hasDefenseComponent || hasResearchComponent)
+    && (!advancedDegree || hasResearchComponent === hasDefenseComponent)
   const gradingFormulaApproved = gradingFormulaValid &&
     draft.academicProfile?.approvedFormulaSignature === gradingFormulaSignature(gradingFormula)
   const serviceDocOptions = selectedFlow ? getServiceDocumentOptions(selectedFlow) : []
@@ -1574,6 +1580,7 @@ export function AdminRulesTab() {
                       </div>
                     ))}
                     {!(draft.academicProfile?.finalEvaluationFormula || []).length && <p className="text-[11px] font-bold text-slate-400">اتركها فارغة ليستخدم النظام معادلة التقييم التلقائية من الدليل.</p>}
+                    {gradingFormulaValid && <p className="rounded-lg bg-slate-50 p-2 text-xs font-bold text-slate-700">{hasResearchComponent ? 'مسار التخرج: يتطلب بحث تخرج' + (hasDefenseComponent ? ' ومناقشة' : '') : 'مسار التخرج: دون بحث تخرج أو مناقشة'}. يسري التوزيع بعد اعتماده وحفظ القواعد على التسجيلات الجديدة، ولا يبدل لقطة تسجيل سابق.</p>}
                     {gradingFormula.length > 0 && gradingChoices.length > 0 && (
                       <div className="flex flex-wrap items-center gap-3">
                         <Button
@@ -1590,9 +1597,9 @@ export function AdminRulesTab() {
                           {gradingFormulaApproved ? 'المعادلة معتمدة' : 'اعتماد توزيع العلامات'}
                         </Button>
                         <p className="text-[11px] text-slate-600">
-                          {gradingFormulaApproved ? 'تم اعتماد هذا التوزيع في المسودة. اضغط حفظ القواعد لتثبيته.' :
+                          {gradingFormulaApproved ? 'تم اعتماد هذا التوزيع في المسودة. اضغط حفظ القواعد لتثبيته للتسجيلات الجديدة.' :
                             gradingFormulaValid ? 'التوزيع جاهز للاعتماد. لا يؤثر على أي طالب قبل الحفظ.' :
-                            'يلزم ربط جميع المكونات الأساسية مرة واحدة، وأن يكون مجموع الأوزان 100%.'}
+                            'اربط مكونات الدراسة الأساسية مرة واحدة، ومجموع الأوزان 100%. المناقشة تتطلب بحثًا؛ وفي الماجستير والدكتوراه يضاف البحث والمناقشة معًا أو يحذفان معًا.'}
                         </p>
                       </div>
                     )}
