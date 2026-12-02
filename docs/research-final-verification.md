@@ -10,17 +10,18 @@ Use a trusted staging machine with a new local PostgreSQL database named `academ
 bunx prisma generate
 bunx prisma migrate deploy
 bunx tsx scripts/research-document-smoke.ts --prepare
-# Exit/restart the process; no browser is needed.
+bunx tsx scripts/research-document-smoke.ts --checkpoint
+# Exit/restart after the first four pages have been checkpointed; no browser is needed.
 bunx tsx scripts/research-document-smoke.ts --resume
 ```
 
-The preparation command creates exactly two synthetic accounts, one 12-page mixed native/scanned PDF with three Arabic table image pages and one Arabic DOCX with a table. The resume command uses the actual production processing functions and local file storage, with bounded steps and source-evidence checks. It neither reads student data nor dispatches queued notifications. Stop/restart between steps to test recovery. No real student files are permitted. Record the exact code SHA, provider/model used, all 12 page markers and OCR table values, DOCX value, report coverage and validated citations. An unsuccessful or unrun rehearsal is not a pass. The fixture proves multi-batch processing, not all large real-world document layouts; add larger staging examples and manually compare synthesis meaning with sources before release.
+The preparation command creates exactly two synthetic accounts, one 12-page mixed native/scanned PDF with three Arabic table image pages and one Arabic DOCX with a table. The checkpoint command executes one real processing batch and verifies a persisted four-page cursor, original source chunk and completed analysis attempt. The resume command requires that checkpoint, uses the actual production processing functions and local file storage, and verifies that the original source chunks and report generation survive the restart, with bounded steps and source-evidence checks. It neither reads student data nor dispatches queued notifications. Stop/restart between steps to test recovery. No real student files are permitted. Record the exact code SHA, provider/model used, all 12 page markers and OCR table values, DOCX value, report coverage and validated citations. An unsuccessful or unrun rehearsal is not a pass. The fixture proves multi-batch processing, not all large real-world document layouts; add larger staging examples and manually compare synthesis meaning with sources before release.
 
 ## Isolated real SMTP integration check
 
 The CI PostgreSQL job now creates a fresh loopback-only `academy_research_delivery_smoke` database, applies migrations, and runs `scripts/research-delivery-smoke.ts`. It starts a local SMTP sink on an ephemeral port and exercises the real nodemailer transport and outbox. Test addresses are reserved .test addresses, never real accounts. It verifies simultaneous dispatch, confirmed notification address, active administrator selection, disabled account denial, a definitive SMTP rejection that is retried, and a message received by the sink whose final acknowledgement is lost. The latter must remain UNKNOWN in the ledger and must never be sent again. CI evidence is required; this test does not establish external mailbox delivery or validate every historical direct sender.
 
-**Recorded evidence:** the loopback SMTP integration passed on aad1e0d in [CI job 142976584002](https://github.com/zozototo104-pixel/Academy/actions/runs/46740660197/job/142976584002). This verifies the transport fixture only. Remaining legacy direct completion paths and real external delivery require their own verification.
+**Recorded evidence:** the loopback SMTP integration passed on aad1e0d in [CI job 142976584002](https://github.com/zozototo104-pixel/Academy/actions/runs/46740660197/job/142976584002). This verifies the transport fixture only. On 59fcc66, the legacy closure and delayed-answer regressions passed in [isolated PostgreSQL job 142986119012](https://github.com/zozototo104-pixel/Academy/actions/runs/46742551919/job/142986119012), as did the original loopback transport smoke. A follow-up extends the real SMTP fixture to verify a refused address is not retried or redirected after a mailbox change and a withdrawn administrator is not retried. New-head CI and actual external delivery are still required.
 
 ## Notification transition audit
 
@@ -33,7 +34,7 @@ The CI PostgreSQL job now creates a fresh loopback-only `academy_research_delive
 | reminder | manual and cron share attempt/revision/account key |
 | postpone, cancel, new appointment, provider switch | affected student and authorized staff, immutable decision/revision, no new fee |
 | human END | student and members present at start and end; no AI requirement |
-| legacy AI END or last answer | one student outbox row and closing record in the same transaction; no null-to-zero mark; late answer rejected; isolated regression added at 4eebc78, execution pending |
+| legacy AI END or last answer | one student outbox row and closing record in the same transaction; no null-to-zero mark; late answer rejected; both isolated regressions passed on 59fcc66 |
 | outcome, final result, re-defense | attempt/decision/student identity; no private reasons or automatic graduation |
 | graduation readiness | active admins only after eligibility and last-semester gate, request/score key |
 
