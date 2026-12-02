@@ -29,6 +29,9 @@ export async function GET(req: NextRequest) {
     })
     if (!admission?.userId || !admission.programId) return NextResponse.json({ error: 'التسجيل غير متاح ضمن صلاحياتك' }, { status: 404 })
     const where = { admissionId: admission.id, userId: admission.userId, programId: admission.programId }
+    const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId: admission.userId, programId: admission.programId } }, select: { id: true, status: true, certificateNo: true } })
+    const researchRequired = enrollment ? graduationResearchRequirement(await readEnrollmentSnapshot(db, enrollment.id)) : null
+    const canInitiateResearch = researchRequired === true && enrollment?.status === 'ACTIVE' && !enrollment.certificateNo && activeStatuses.includes(admission.status)
     const [suggestions, requests, thesis, legacyTitle, legacyThesis] = await Promise.all([
       db.thesisTitleSuggestion.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50 }),
       db.thesisTopicRequest.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20 }),
@@ -40,12 +43,13 @@ export async function GET(req: NextRequest) {
       status: admission.status, supervisorName: admission.supervisor?.name || null },
       isAdmin: actor.role === 'ADMIN', actorId: actor.id,
       delegated: hasDelegatedTitleAuthority(admission, admission.supervisorId || ''),
-      canDelegate: admission.supervisor?.role === 'SUPERVISOR' && admission.supervisor.status === 'ACTIVE',
-      canReview: actor.role === 'ADMIN' || hasDelegatedTitleAuthority(admission, actor.id), suggestions, requests,
+      researchRequired, canInitiateResearch,
+      canDelegate: canInitiateResearch && admission.supervisor?.role === 'SUPERVISOR' && admission.supervisor.status === 'ACTIVE',
+      canReview: canInitiateResearch && (actor.role === 'ADMIN' || hasDelegatedTitleAuthority(admission, actor.id)), suggestions, requests,
       research: thesis ? { id: thesis.id, title: thesis.title, status: thesis.status, fileVersion: thesis.fileVersion, downloadUrl: thesis.fileStorageKey ? getStorageDownloadPathForKey(thesis.fileStorageKey) : null } : null,
-      canApproveUploadedChange: Boolean(thesis && requests[0]?.changeFromThesisId && matchesUploadedTitleChange(thesis, requests[0])),
-      offerScope: thesisTitleOfferScope(thesis),
-      canAssignMandatory: actor.role === 'ADMIN' && activeStatuses.includes(admission.status) && !thesis && !legacyTitle && !legacyThesis && !['PENDING', 'APPROVED'].includes(requests[0]?.status || ''),
+      canApproveUploadedChange: canInitiateResearch && Boolean(thesis && requests[0]?.changeFromThesisId && matchesUploadedTitleChange(thesis, requests[0])),
+      offerScope: canInitiateResearch ? thesisTitleOfferScope(thesis) : null,
+      canAssignMandatory: canInitiateResearch && actor.role === 'ADMIN' && activeStatuses.includes(admission.status) && !thesis && !legacyTitle && !legacyThesis && !['PENDING', 'APPROVED'].includes(requests[0]?.status || ''),
       canRevokeMandatory: actor.role === 'ADMIN' && activeStatuses.includes(admission.status) && isMandatoryThesisTitle(requests[0]) && !['SCHEDULED', 'RESULT_APPROVED'].includes(thesis?.status || ''),
     })
   } catch (error) {
@@ -88,12 +92,12 @@ export async function POST(req: NextRequest) {
         const enrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: scope.userId, programId: scope.programId } }, select: { id: true, status: true, certificateNo: true } })
         const count = await tx.admissionApplication.count({ where: { userId: scope.userId, programId: scope.programId, status: { not: 'REJECTED' } } })
         if (count !== 1 || enrollment?.status !== 'ACTIVE' || enrollment.certificateNo || !activeStatuses.includes(admission.status)) return { error: 'التسجيل غير نشط أو ملتبس', status: 409 } as const
-        // Staff title invitations must not initiate a research workflow for
-        // a registration with a verified no-research academic requirement.
+        // New research actions require positively verified frozen rules.
+        // Unknown rules and verified exemptions must both fail closed.
         // Withdrawal/revocation remain available for historical correction.
         if (['SUGGEST', 'ASSIGN_MANDATORY', 'SET_DELEGATION'].includes(action)) {
           const required = graduationResearchRequirement(await readEnrollmentSnapshot(tx, enrollment.id), admission.programRef.category)
-          if (required === false) return { error: 'هذا التسجيل لا يتطلب بحث تخرج', status: 409 } as const
+          if (required !== true) return { error: required === false ? 'هذا التسجيل لا يتطلب بحث تخرج' : 'تعذر التحقق من قواعد الالتحاق المثبتة؛ راجع الإدارة قبل بدء أي إجراء بحثي', status: 409 } as const
         }
       }
       if (action === 'ASSIGN_MANDATORY' || action === 'REVOKE_MANDATORY') {
