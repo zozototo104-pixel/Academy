@@ -959,14 +959,19 @@ async function createServiceAndContact(admin: { id: string; name: string }, stam
 // Server-reported Neon identity, not a comparison of connection string labels.
 // Never return credentials, hostnames, user records or migration contents.
 async function verifyJourneyQaDatabase() {
-  if (process.env.VERCEL_ENV !== 'preview' || process.env.AACT_PREVIEW_DB_ISOLATED !== 'true') return false
+  if (process.env.VERCEL_ENV !== 'preview' || process.env.AACT_PREVIEW_DB_ISOLATED !== 'true') return null
+  const expected = process.env.AACT_QA_DB_IDENTITY?.trim()
+  if (!expected || !/^[a-z0-9-]+:br-[a-z0-9-]+:[a-zA-Z0-9_-]+$/.test(expected)) return null
   const [identity] = await db.$queryRaw<Array<{ project_id: string | null; branch_id: string | null; database_name: string }>>`
     SELECT current_setting('neon.project_id', true) AS project_id,
            current_setting('neon.branch_id', true) AS branch_id,
            current_database() AS database_name
   `
-  return identity?.project_id === 'muddy-boat-52214354' &&
-    identity.branch_id === 'br-shiny-sunset-b1iiu9k5' && identity.database_name === 'neondb'
+  if (!identity?.project_id || !identity.branch_id || !identity.database_name) return null
+  const actual = [identity.project_id, identity.branch_id, identity.database_name].join(':')
+  if (actual !== expected) return null
+  const { createHash } = await import('node:crypto')
+  return createHash('sha256').update(actual).digest('hex')
 }
 
 export async function GET(req: NextRequest) {
