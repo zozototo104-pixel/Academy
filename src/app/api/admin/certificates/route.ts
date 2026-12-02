@@ -9,6 +9,7 @@ import { completeEnrollmentIfEligible } from '@/lib/enrollment-completion'
 import { createHash } from 'node:crypto'
 import { certificateNoticeCallback, certificateNoticeKey, certificateNoticeReceiptKey, createCertificateNoticeLedger, dispatchCertificateNotice, isDefinitiveWhatsAppRejection, noticeCanSend, noticeView, reconcileCertificateNoticeReceipt, type NoticeChannel, type NoticeOutcome, type NoticeView } from '@/lib/certificate-identity'
 import { certificateVerificationUrl } from '@/lib/w3c/certificate-credential'
+import { certificateRestorationBlockReason } from '@/lib/certificate-identity'
 
 type CertificateNoticeSource = 'regular' | 'comprehensive' | 'legacy'
 type CertificateNoticeSelection = { source: CertificateNoticeSource; examId?: string; candidateId?: string }
