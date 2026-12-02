@@ -44,9 +44,6 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
     const { id, candidateId } = await ctx.params
     const candidate = await loadCandidate(id, candidateId)
     if (!candidate) return NextResponse.json({ error: 'المرشح غير موجود' }, { status: 404 })
-    if (candidate.status !== 'PENDING_REVIEW') {
-      return NextResponse.json({ error: 'هذا المرشح رُوجع سابقاً — لا يمكن إعادة مراجعته' }, { status: 409 })
-    }
     let body: any = {}
     try {
       body = await req.json()
@@ -54,6 +51,64 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
       body = {}
     }
     const action = String(body?.action || '')
+    if (action === 'edit') {
+      const reason = cleanText(body?.reason, 300)
+      if (reason.length < 6) return NextResponse.json({ error: 'أدخل سبب التصحيح (6 أحرف على الأقل)' }, { status: 400 })
+      const expected = typeof body?.expectedUpdatedAt === 'string' ? new Date(body.expectedUpdatedAt) : null
+      if (!expected || !Number.isFinite(expected.getTime())) return NextResponse.json({ error: 'حدّث بطاقة المرشح قبل تعديلها' }, { status: 409 })
+      const result = await db.$transaction(async tx => {
+        const fail = (status: number, code: string, message: string): never => { throw new ComprehensiveExamPhase2Error(status, code, message) }
+        await tx.$queryRaw`SELECT id FROM "ComprehensiveExamCandidate" WHERE id = ${candidateId} AND "examId" = ${id} FOR UPDATE`
+        const fresh = await tx.comprehensiveExamCandidate.findFirst({ where: { id: candidateId, examId: id } })
+        if (!fresh || fresh.submittedBy !== 'ADMIN' || fresh.admissionApplicationId) return fail(409, 'EDIT_NOT_ALLOWED', 'تعديل البيانات متاح فقط لمرشح أدخلته الإدارة مباشرة')
+        if (fresh.updatedAt.getTime() !== expected.getTime()) return fail(409, 'CANDIDATE_CHANGED', 'تغيّرت بيانات المرشح — حدّث القائمة')
+        const checked = validateComprehensiveCandidateInput({
+          fullName: body.fullName ?? fresh.fullName, nationalId: body.nationalId ?? fresh.nationalId,
+          email: body.email ?? fresh.email, phone: body.phone ?? fresh.phone,
+        })
+        if (!checked.ok) return fail(400, 'INVALID_CANDIDATE', checked.errors.join('؛ '))
+        const next = checked.data
+        const identityChanged = next.fullName !== fresh.fullName || next.nationalId !== fresh.nationalId
+        const emailChanged = next.email !== fresh.email
+        const phoneChanged = next.phone !== fresh.phone
+        const user = fresh.userId ? await tx.user.findUnique({ where: { id: fresh.userId }, select: { id: true, role: true, email: true, emailVerifiedAt: true, phone: true } }) : null
+        if (!user || user.role !== 'STUDENT') return fail(409, 'CANDIDATE_USER_MISSING', 'تعذر إثبات حساب الطالب المرتبط — راجع الربط أولاً')
+        if (emailChanged && (next.email !== user.email.trim().toLowerCase() || !user.emailVerifiedAt)) return fail(409, 'ACCOUNT_EMAIL_MISMATCH', 'غيّر بريد حساب الطالب عبر مسار التحقق أولاً؛ لا يمكن تغيير عنوان الدخول من بطاقة المرشح')
+        if (identityChanged) {
+          const attempts = await tx.comprehensiveExamAttempt.count({ where: { candidateId: fresh.id } })
+          if (attempts) return fail(409, 'IDENTITY_LOCKED', 'لا يمكن تغيير الاسم أو الهوية بعد بدء محاولة الامتحان؛ صححها عبر الإجراء الإداري المخصص')
+          const certificate = await tx.certificate.findFirst({ where: { type: 'COMPREHENSIVE_EXAM', userId: user.id, comprehensiveExamId: id }, select: { id: true } })
+          if (certificate) return fail(409, 'IDENTITY_LOCKED', 'لا يمكن تغيير الهوية بعد إصدار الشهادة')
+        }
+        if (identityChanged || emailChanged) {
+          const duplicate = await tx.comprehensiveExamCandidate.findFirst({
+            where: { examId: id, id: { not: fresh.id }, status: { not: 'REJECTED' }, OR: [{ nationalId: next.nationalId }, { email: { equals: next.email, mode: 'insensitive' } }] },
+            select: { id: true },
+          })
+          if (duplicate) return fail(409, 'CANDIDATE_DUPLICATE', 'توجد بيانات مرشح آخر مطابقة في الامتحان نفسه')
+        }
+        if (!identityChanged && !emailChanged && !phoneChanged) return { candidate: fresh, revokedInvitations: 0, accountPhoneUpdated: false }
+        const updated = await tx.comprehensiveExamCandidate.update({ where: { id: fresh.id }, data: next })
+        // Only synchronize a phone originally copied from this candidate, or
+        // a missing phone. Never replace a different established profile phone.
+        const accountPhoneUpdated = phoneChanged && (!user.phone || user.phone === fresh.phone)
+        if (accountPhoneUpdated) await tx.user.update({ where: { id: user.id }, data: { phone: next.phone } })
+        // An invitation sent to an erroneous contact is a security risk.
+        // Revoke only unused links; retain all historical/started attempts.
+        const revoked = (phoneChanged || emailChanged || identityChanged)
+          ? await tx.comprehensiveExamInvitation.updateMany({ where: { candidateId: fresh.id, status: 'PENDING' }, data: { status: 'REVOKED' } })
+          : { count: 0 }
+        await tx.auditLog.create({ data: { actorId: admin.id, actorName: admin.name || 'Admin',
+          action: 'EDIT_ADMIN_COMPREHENSIVE_CANDIDATE', entity: 'ComprehensiveExamCandidate', entityId: fresh.id,
+          details: JSON.stringify({ reason, before: { fullName: fresh.fullName, nationalId: fresh.nationalId, email: fresh.email, phone: fresh.phone }, after: next, accountPhoneUpdated, revokedInvitations: revoked.count }),
+        } })
+        return { candidate: updated, revokedInvitations: revoked.count, accountPhoneUpdated }
+      }, { isolationLevel: 'Serializable', timeout: 20000 })
+      return NextResponse.json({ ok: true, candidate: { id: result.candidate.id, fullName: result.candidate.fullName, nationalId: result.candidate.nationalId, email: result.candidate.email, phone: result.candidate.phone, updatedAt: result.candidate.updatedAt }, revokedInvitations: result.revokedInvitations, accountPhoneUpdated: result.accountPhoneUpdated })
+    }
+    if (candidate.status !== 'PENDING_REVIEW') {
+      return NextResponse.json({ error: 'هذا المرشح رُوجع سابقاً — لا يمكن إعادة مراجعته' }, { status: 409 })
+    }
     if (action !== 'approve' && action !== 'reject') {
       return NextResponse.json({ error: 'الإجراء غير معروف — المسموح: approve أو reject' }, { status: 400 })
     }
