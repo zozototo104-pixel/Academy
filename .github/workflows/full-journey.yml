@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   graduation-research-journey:
-    name: Full student research journey — eligibility to certificate
+    name: Authenticated full student journey — registration to certificate
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Keep real academic state transitions on a disposable database. This
