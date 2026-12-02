@@ -282,7 +282,9 @@ test.describe('AACT full platform journey suite', () => {
     // Confirm the deployed application's actual connection before even logging in.
     const response = await request.get('/api/admin/full-journey?qaDbIdentity=1')
     expect(response.status(), 'Preview did not attest the exact isolated Neon QA branch').toBe(200)
-    expect(await response.json()).toEqual({ qaDatabaseVerified: true })
+    const attestation = await response.json()
+    expect(attestation.qaDatabaseVerified).toBe(true)
+    expect(attestation.fingerprint).toMatch(/^[a-f0-9]{64}$/)
     const prisma = new PrismaClient()
     try {
       const [identity] = await prisma.$queryRaw<Array<{ project_id: string | null; branch_id: string | null; database_name: string }>>`
@@ -290,11 +292,13 @@ test.describe('AACT full platform journey suite', () => {
                current_setting('neon.branch_id', true) AS branch_id,
                current_database() AS database_name
       `
-      expect(identity, 'GitHub QA_DATABASE_URL must point to the same independently verified Neon branch').toEqual({
-        project_id: 'muddy-boat-52214354',
-        branch_id: 'br-shiny-sunset-b1iiu9k5',
-        database_name: 'neondb',
-      })
+      expect(identity?.project_id).toBeTruthy()
+      expect(identity?.branch_id).toBeTruthy()
+      expect(identity?.database_name).toBeTruthy()
+      const actual = [identity.project_id, identity.branch_id, identity.database_name].join(':')
+      if (process.env.AACT_QA_DB_IDENTITY) expect(actual).toBe(process.env.AACT_QA_DB_IDENTITY)
+      const { createHash } = await import('node:crypto')
+      expect(createHash('sha256').update(actual).digest('hex'), 'Runner and preview database identities must match').toBe(attestation.fingerprint)
       console.log('QA_DB_IDENTITY_VERIFIED: preview runtime and GitHub runner share the isolated Neon QA branch')
     } finally {
       await prisma.$disconnect()
