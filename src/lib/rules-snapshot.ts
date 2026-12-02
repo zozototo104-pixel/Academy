@@ -82,6 +82,15 @@ function parseSnapshot(row: any): EnrollmentSnapshot | null {
   }
 }
 
+// null means unverified rules, NOT a graduation-research exemption.
+// Never infer a research requirement from an unrelated registration.
+export function graduationResearchRequirement(snapshot: EnrollmentSnapshot | null, category?: string | null): boolean | null {
+  if (!snapshot?.requirements.requiredComponents.length || !snapshot.weights) return null
+  return category === 'MASTERS' || category === 'DOCTORATE' ||
+    snapshot.requirements.requiredComponents.includes('thesis') ||
+    Number(snapshot.weights.thesis || 0) > 0
+}
+
 export async function readEnrollmentSnapshot(client: DbClient, enrollmentId: string): Promise<EnrollmentSnapshot | null> {
   const store = (client as any)?.enrollmentRulesSnapshot
   if (!store?.findUnique) return null
