@@ -67,7 +67,53 @@ function plainNoticeHtml(value: unknown) {
     .replace(/\n/g, '<br>')
 }
 
+// A queued reminder is an invitation to a CURRENT appointment, not a
+// permanent grant. Revalidate its exact revisions and membership before
+// platform delivery and every email attempt. Other historical notices
+// (including removal notices) intentionally retain their original recipients.
+async function currentCommitteeReminderRecipient(client: AnyClient, row: any): Promise<boolean> {
+  const match = /^defense-committee-reminder:([^:]+):(\d+):(\d+):(.+)$/.exec(String(row.idempotencyKey || ''))
+  if (!match || row.recipientRole || match[4] !== row.recipientUserId) return false
+  const committeeRevision = Number(match[2]), lifecycleRevision = Number(match[3])
+  if (!Number.isSafeInteger(committeeRevision) || committeeRevision < 1 || !Number.isSafeInteger(lifecycleRevision)) return false
+  const now = new Date()
+  const session = await client.defenseSession.findFirst({
+    where: {
+      id: match[1], state: 'SCHEDULED', committeeRevision, lifecycleRevision,
+      configuredAt: { not: null }, scheduledAt: { gt: now, lte: new Date(now.getTime() + 24 * 60 * 60_000) },
+    },
+    select: {
+      id: true, admissionId: true, fileVersion: true, planVersion: true, reportGeneration: true,
+      title: true, scheduledAt: true, mode: true, meetingUrl: true, location: true, chairUserId: true, quorum: true,
+      members: { where: { user: { status: 'ACTIVE', role: { in: ['ADMIN', 'SUPERVISOR'] } } }, select: { userId: true } },
+      thesis: { select: {
+        userId: true, admissionId: true, status: true, fileVersion: true, planVersion: true, title: true,
+        extractionCoverage: true, defenseDate: true, defenseMode: true, defenseMeetingUrl: true, defenseLocation: true,
+        defenseStatus: true, defenseCompletedAt: true,
+        admission: { select: { userId: true, status: true } },
+        defenseSessions: { orderBy: { attempt: 'desc' }, take: 1, select: { id: true } },
+      } },
+    },
+  })
+  if (!session) return false
+  const thesis = session.thesis, coverage = thesis.extractionCoverage
+  const generation = coverage && typeof coverage === 'object' && !Array.isArray(coverage) &&
+    coverage.fileVersion === thesis.fileVersion && typeof coverage.reportGeneration === 'string' ? coverage.reportGeneration : null
+  const activeMembers = new Set<string>(session.members.map((member: { userId: string }) => member.userId))
+  return Boolean(session.admissionId && session.admissionId === thesis.admissionId &&
+    thesis.admission?.userId === thesis.userId && thesis.admission?.status === 'SCHEDULED' &&
+    thesis.status === 'SCHEDULED' && !thesis.defenseStatus && !thesis.defenseCompletedAt &&
+    thesis.defenseSessions[0]?.id === session.id && session.fileVersion === thesis.fileVersion &&
+    session.planVersion === thesis.planVersion && session.reportGeneration === generation &&
+    session.title === thesis.title && session.scheduledAt.getTime() === thesis.defenseDate?.getTime() &&
+    session.mode === thesis.defenseMode && session.meetingUrl === thesis.defenseMeetingUrl && session.location === thesis.defenseLocation &&
+    session.quorum && activeMembers.size >= session.quorum && session.chairUserId &&
+    activeMembers.has(session.chairUserId) && activeMembers.has(row.recipientUserId))
+}
+
 async function resolveRecipients(client: AnyClient, row: any): Promise<Array<{ id: string; email: string | null; name: string | null }>> {
+  if (row.kind === 'DEFENSE' && String(row.idempotencyKey || '').startsWith('defense-committee-reminder:') &&
+      !await currentCommitteeReminderRecipient(client, row)) return []
   if (row.recipientRole === 'ADMINS') {
     const admins = await client.user.findMany({
       where: { role: 'ADMIN', status: 'ACTIVE' },
