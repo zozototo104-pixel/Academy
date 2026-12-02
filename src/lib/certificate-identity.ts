@@ -18,6 +18,28 @@ export function createCertificateQrToken() {
   return randomBytes(16).toString('hex')
 }
 
+// Shared structural gate for admin list actions and server-side restoration.
+// Academic, financial and relationship checks still run transactionally on restore.
+export function certificateRestorationBlockReason(cert: {
+  valid?: boolean | null; revokedAt?: Date | string | null; revokedById?: string | null;
+  revokedReason?: string | null; agentId?: string | null; type?: string | null;
+  legacy?: boolean | null; admissionId?: string | null;
+  comprehensiveExamId?: string | null; userId?: string | null;
+}): string | null {
+  if (cert.valid && !cert.revokedAt) return 'الشهادة سارية بالفعل'
+  if (!cert.revokedAt || !cert.revokedById || !cert.revokedReason?.trim() || cert.agentId ||
+      !['PROGRAM_COMPLETION', 'COMPREHENSIVE_EXAM'].includes(cert.type || '')) {
+    return 'هذه الشهادة لا تقبل إعادة الاعتماد من هذا المسار؛ راجع سبب الإيقاف الأصلي'
+  }
+  if (!cert.legacy && cert.type === 'PROGRAM_COMPLETION' && !cert.admissionId) {
+    return 'تعذر تحديد طلب الالتحاق الأصلي للشهادة؛ يلزم التحقق الإداري من الربط قبل إعادة الاعتماد'
+  }
+  if (cert.type === 'COMPREHENSIVE_EXAM' && (!cert.comprehensiveExamId || !cert.userId)) {
+    return 'تعذر ربط الشهادة بالامتحان والطالب'
+  }
+  return null
+}
+
 // Durable, per-certificate/channel delivery claims. An uncertain provider
 // response must not cause a second delivery on a browser retry.
 export type NoticeChannel = 'email' | 'whatsapp'
