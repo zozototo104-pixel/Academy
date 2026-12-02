@@ -976,10 +976,10 @@ async function verifyJourneyQaDatabase() {
 
 export async function GET(req: NextRequest) {
   // Deliberately read-only and usable before the first login/session write.
-  // Only a boolean is exposed; production and any other branch fail closed.
+  // Only a non-secret hash is exposed after verification; production fails closed.
   if (req.nextUrl.searchParams.get('qaDbIdentity') === '1') {
-    const verified = await verifyJourneyQaDatabase().catch(() => false)
-    return NextResponse.json({ qaDatabaseVerified: verified }, { status: verified ? 200 : 403, headers: { 'Cache-Control': 'no-store' } })
+    const fingerprint = await verifyJourneyQaDatabase().catch(() => null)
+    return NextResponse.json({ qaDatabaseVerified: !!fingerprint, ...(fingerprint ? { fingerprint } : {}) }, { status: fingerprint ? 200 : 403, headers: { 'Cache-Control': 'no-store' } })
   }
   try {
     await requireAdmin()
