@@ -157,6 +157,7 @@ const { GET: defenseSessions, POST: configureDefenseCommittee } = await import('
 const { POST: defenseLifecycle } = await import('@/app/api/defense/lifecycle/route')
 const { POST: upload } = await import('@/app/api/thesis/upload-chunk/route')
 const { thesisScores } = await import('@/lib/final-grade')
+const { captureEnrollmentSnapshot } = await import('@/lib/rules-snapshot')
 const { canAccessStorageKeyWithClient } = await import('@/lib/file-access-policy')
 const { reconcileThesisEligibilityForEnrollment } = await import('@/lib/thesis-eligibility-notices')
 const { POST: requestExtension } = await import('@/app/api/thesis/extensions/route')
@@ -1009,6 +1010,31 @@ pgTest('optional staff title offers preserve student choice and require explicit
     expect((await call({ action: 'SUGGEST', title })).status).toBe(403)
     actor = supervisor
     expect((await call({ action: 'SET_DELEGATION', enabled: true })).status).toBe(403)
+    // The real staff gate must not trust the mocked submission gate when
+    // this registration has no confirmed frozen rules.
+    expect((await call({ action: 'SUGGEST', title })).status).toBe(409)
+    expect(await db.thesisTitleSuggestion.count({ where: { admissionId: id } })).toBe(0)
+    expect((await (await get()).json())).toMatchObject({ researchRequired: null, canInitiateResearch: false, offerScope: null })
+    actor = admin
+    expect((await call({ action: 'SET_DELEGATION', enabled: true })).status).toBe(409)
+    expect((await call({ action: 'ASSIGN_MANDATORY', title, policyConfirmed: true, policyReference: 'QA-RULES' })).status).toBe(409)
+    expect((await call({ action: 'SET_DELEGATION', enabled: false })).status).toBe(200)
+    const enrollment = await db.enrollment.findUniqueOrThrow({ where: { id } })
+    expect(await captureEnrollmentSnapshot(db, enrollment, 'ENROLLMENT')).not.toBeNull()
+    const frozen = await db.enrollmentRulesSnapshot.findUniqueOrThrow({ where: { enrollmentId: id } })
+    // Simulate an exempt registration in this isolated fixture only.
+    await db.enrollmentRulesSnapshot.update({ where: { enrollmentId: id }, data: {
+      weightsJson: JSON.stringify({ semester1_quizzes: 20, semester1_exam: 30, semester2_quizzes: 20, semester2_exam: 30 }),
+      requirementsJson: JSON.stringify({ semestersCount: 2, requiredComponents: ['semester1_exam', 'semester2_exam'] }),
+    } })
+    expect((await call({ action: 'SUGGEST', title })).status).toBe(409)
+    expect((await call({ action: 'SET_DELEGATION', enabled: true })).status).toBe(409)
+    expect((await (await get()).json())).toMatchObject({ researchRequired: false, canInitiateResearch: false, offerScope: null })
+    expect(await db.thesisTitleSuggestion.count({ where: { admissionId: id } })).toBe(0)
+    await db.enrollmentRulesSnapshot.update({ where: { enrollmentId: id }, data: {
+      weightsJson: frozen.weightsJson, requirementsJson: frozen.requirementsJson,
+    } })
+    actor = supervisor
     const offer = await call({ action: 'SUGGEST', title })
     expect(offer.status).toBe(200)
     const suggestionId = (await offer.json()).suggestion.id as string
@@ -1049,7 +1075,15 @@ pgTest('optional staff title offers preserve student choice and require explicit
     expect(await db.thesisTopicRequest.findUniqueOrThrow({ where: { id: pickedRequest.id } })).toMatchObject({ status: 'APPROVED', reviewedById: supervisor.id })
     expect(await db.thesisSubmission.count({ where: { admissionId: id } })).toBe(0)
     expect(await db.auditLog.count({ where: { entityId: id, action: 'GRANT_THESIS_TITLE_APPROVAL' } })).toBe(2)
-    expect(await db.auditLog.count({ where: { entityId: id, action: 'REVOKE_THESIS_TITLE_APPROVAL' } })).toBe(1)
+    expect(await db.auditLog.count({ where: { entityId: id, action: 'REVOKE_THESIS_TITLE_APPROVAL' } })).toBe(2)
+    // An old offer remains withdrawable even if its academic rules cannot be verified.
+    const spare = (await anotherOffer.json()).suggestion.id
+    const noticeCount = await db.notificationOutbox.count({ where: { idempotencyKey: 'thesis-title-suggestion:' + spare } })
+    await db.enrollmentRulesSnapshot.delete({ where: { enrollmentId: id } })
+    actor = admin
+    expect((await call({ action: 'WITHDRAW', suggestionId: spare })).status).toBe(200)
+    expect((await db.thesisTitleSuggestion.findUniqueOrThrow({ where: { id: spare } })).status).toBe('WITHDRAWN')
+    expect(await db.notificationOutbox.count({ where: { idempotencyKey: 'thesis-title-suggestion:' + spare } })).toBe(noticeCount)
   } finally {
     actor = student
     deadlineGateIds.delete(id)
@@ -1058,6 +1092,7 @@ pgTest('optional staff title offers preserve student choice and require explicit
     await db.auditLog.deleteMany({ where: { OR: [{ entityId: id }, { entityId: { in: offers.map(item => item.id) } }] } })
     await db.thesisTopicRequest.deleteMany({ where: { admissionId: id } })
     await db.thesisTitleSuggestion.deleteMany({ where: { admissionId: id } })
+    await db.enrollmentRulesSnapshot.deleteMany({ where: { enrollmentId: id } })
     await db.enrollment.deleteMany({ where: { id } })
     await db.admissionApplication.deleteMany({ where: { id } })
     await db.program.deleteMany({ where: { id } })
@@ -1162,6 +1197,7 @@ pgTest('mandatory title needs an explicit admin academic decision, cannot be byp
     programId: id, program: 'برنامج اختبار الإلزام', fullName: learner.name, phone: '123', country: 'PS', education: 'MASTER',
     email: learner.id + '@example.test', status: 'THESIS', supervisorAt: new Date() } })
   deadlineGateIds.add(id)
+  expect(await captureEnrollmentSnapshot(db, await db.enrollment.findUniqueOrThrow({ where: { id } }), 'ENROLLMENT')).not.toBeNull()
   const assign = { action: 'ASSIGN_MANDATORY', title, policyReference, policyConfirmed: true }
   const act = (body: object) => titleAction(request({ admissionId: id, rationale, ...body }))
   const propose = () => proposeTitle(request({ admissionId: id, programId: id, proposedTitle: 'عنوان بديل مستقل مناسب للتخصص', rationale }))
@@ -1220,6 +1256,7 @@ pgTest('mandatory title needs an explicit admin academic decision, cannot be byp
     await db.auditLog.deleteMany({ where: { entityId: { in: requests.map(item => item.id) } } })
     await db.thesisSubmission.deleteMany({ where: { admissionId: id } })
     await db.thesisTopicRequest.deleteMany({ where: { admissionId: id } })
+    await db.enrollmentRulesSnapshot.deleteMany({ where: { enrollmentId: id } })
     await db.enrollment.deleteMany({ where: { id } })
     await db.admissionApplication.deleteMany({ where: { id } })
     await db.program.deleteMany({ where: { id } })
@@ -1255,6 +1292,7 @@ pgTest('post-upload title change is version-bound and archives the previous rese
     chunks: { create: { index: 0, text: 'نص البحث السابق', summary: 'ملخص سابق', status: 'ANALYZED' } },
   } })
   deadlineGateIds.add(id)
+  expect(await captureEnrollmentSnapshot(db, await db.enrollment.findUniqueOrThrow({ where: { id } }), 'ENROLLMENT')).not.toBeNull()
   const propose = (fields: object = {}) => proposeTitle(request({ admissionId: id, programId: id, proposedTitle: newTitle, rationale: reason, postUploadChange: true, thesisId: id, fileVersion: 1, ...fields }))
   const decideTitle = (requestId: string, status: string, fields: object = {}) => titleAction(request({ action: 'REVIEW', admissionId: id, requestId, status, adminNote: reason, fileVersion: 1, ...fields }))
   const view = () => studentThesis(new NextRequest('https://academy.test/api/thesis?admissionId=' + id))
@@ -1345,6 +1383,7 @@ pgTest('post-upload title change is version-bound and archives the previous rese
     await db.thesisUploadChunk.deleteMany({ where: { thesisId: id } })
     await db.thesisSubmission.deleteMany({ where: { id } })
     await db.thesisTopicRequest.deleteMany({ where: { admissionId: id } })
+    await db.enrollmentRulesSnapshot.deleteMany({ where: { enrollmentId: id } })
     await db.enrollment.deleteMany({ where: { id } })
     await db.admissionApplication.deleteMany({ where: { id } })
     await db.program.deleteMany({ where: { id } })
@@ -1367,6 +1406,7 @@ pgTest('staff post-upload title offers remain optional and cannot be adopted for
   await db.thesisSubmission.create({ data: { id, admissionId: id, userId: learner.id, title: oldTitle, abstract: 'خطة البحث الأصلية',
     status: 'PLAN_APPROVED', fileStorageKey: 'thesis/' + id, fileVersion: 1, fileName: 'original.pdf', extractionStatus: 'READY' } })
   deadlineGateIds.add(id)
+  expect(await captureEnrollmentSnapshot(db, await db.enrollment.findUniqueOrThrow({ where: { id } }), 'ENROLLMENT')).not.toBeNull()
   const act = (fields: object = {}) => titleAction(request({ admissionId: id, action: 'SUGGEST', title: suggestedTitle, rationale: reason,
     postUploadChange: true, thesisId: id, fileVersion: 1, ...fields }))
   const accept = (suggestionId: string, fileVersion: number) => proposeTitle(request({ admissionId: id, programId: id, suggestionId,
@@ -1415,6 +1455,7 @@ pgTest('staff post-upload title offers remain optional and cannot be adopted for
     await db.thesisTopicRequest.deleteMany({ where: { admissionId: id } })
     await db.thesisTitleSuggestion.deleteMany({ where: { admissionId: id } })
     await db.thesisSubmission.deleteMany({ where: { id } })
+    await db.enrollmentRulesSnapshot.deleteMany({ where: { enrollmentId: id } })
     await db.enrollment.deleteMany({ where: { id } })
     await db.admissionApplication.deleteMany({ where: { id } })
     await db.program.deleteMany({ where: { id } })
