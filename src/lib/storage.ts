@@ -524,7 +524,10 @@ export async function storeFileBuffer(input: StoreFileInput): Promise<StoredFile
     }
     const s3 = await putToS3CompatibleStorage(input, key, mimeType)
     if (s3) return { ...s3, url: namespace.startsWith('representatives-private/') ? '' : getStorageDownloadPathForKey(key) }
-    if (process.env.NODE_ENV === 'production') throw new Error('PRIVATE_FILE_STORAGE_NOT_CONFIGURED')
+    // Private namespaces refuse local storage in production — unless the
+    // explicit experiment-only flag is on (isolated browser journey runs on
+    // a disposable database with no S3). Mirrors putToLocalStorage's guard.
+    if (process.env.NODE_ENV === 'production' && process.env.AACT_ALLOW_LOCAL_UPLOADS !== 'true') throw new Error('PRIVATE_FILE_STORAGE_NOT_CONFIGURED')
     return putToLocalStorage(input, key, mimeType)
   }
   const s3 = await putToS3CompatibleStorage(input, key, mimeType)
