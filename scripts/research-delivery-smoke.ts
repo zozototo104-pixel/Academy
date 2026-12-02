@@ -249,7 +249,67 @@ async function main() {
     assert.equal(delivered.get(addresses.admin),3)
     assert.equal(await db.notification.count({ where: { userId: ids.admin } }),adminBefore+1)
     assert.equal(await db.notification.count({ where: { userId: committeeId } }),1)
+    // A second attempt exercises a real cancellation-versus-email-retry
+    // race. A definitive refusal first leaves a retryable ledger entry.
+    const raceId = sessionId + '-race'
+    await db.defenseSession.create({ data: {
+      id: raceId, thesisId: researchId, admissionId: researchId,
+      fileVersion: 1, planVersion: 1, attempt: 2, title: 'Synthetic research',
+      scheduledAt, mode: 'ACADEMY', state: 'SCHEDULED', reportGeneration: 'fixture-generation',
+      committeeRevision: 1, lifecycleRevision: 0, chairUserId: ids.admin, quorum: 1,
+      configuredAt: new Date(), createdById: ids.admin,
+      members: { create: [{ userId: ids.admin, nameSnapshot: 'Synthetic chair' }] },
+    } })
+    const raceKey = 'defense-committee-reminder:' + raceId + ':1:0:' + ids.admin
+    refuseInitially.add(addresses.admin)
+    assert.equal((await queueDefenseCommitteeReminder(db, raceId)).added, 1)
+    await dispatchOutboxBatch(db)
+    const beforeRace = await load(raceKey)
+    assert.equal(beforeRace.emailStatus, 'FAILED')
+    assert.equal(beforeRace.recipients[0]?.attempts, 1)
+    assert.equal(delivered.get(addresses.admin), 3)
+    const platformBeforeRace = await db.notification.count({ where: { userId: ids.admin } })
+    let releaseCancel!: () => void
+    let acquired!: () => void
+    const release = new Promise<void>(resolve => { releaseCancel = resolve })
+    const locked = new Promise<void>(resolve => { acquired = resolve })
+    const cancellation = db.$transaction(async tx => {
+      // Exact production lock order used by lockedResearch().
+      await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${researchId} FOR UPDATE`
+      await tx.$queryRaw`SELECT id FROM "ThesisSubmission" WHERE id = ${researchId} FOR UPDATE`
+      acquired()
+      await release
+      await tx.defenseSession.update({ where: { id: raceId }, data: { state: 'CANCELLED', lifecycleRevision: 1 } })
+    }, { timeout: 20_000 })
+    await Promise.race([locked, cancellation.then(() => { throw Error('Cancellation did not acquire its locks') })])
+    const retry = dispatchOutboxBatch(db)
+    try {
+      // Confirm genuine overlap in PostgreSQL, not an arbitrary sleep:
+      // the retry worker must wait for the held research admission lock.
+      let waiting = false
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const rows = await db.$queryRaw<{ waiting: boolean }[]>`SELECT EXISTS (
+          SELECT 1 FROM pg_stat_activity
+          WHERE datname = current_database() AND pid <> pg_backend_pid()
+          AND wait_event_type = 'Lock' AND query LIKE '%AdmissionApplication%' AND query LIKE '%FOR UPDATE%'
+        ) AS waiting`
+        if (rows[0]?.waiting) { waiting = true; break }
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      assert.equal(waiting, true, 'Email claim must wait for the cancellation transaction')
+    } finally {
+      releaseCancel()
+      await Promise.all([cancellation, retry])
+    }
+    const cancelled = await load(raceKey)
+    assert.equal(cancelled.emailStatus, 'SKIPPED')
+    assert.equal(cancelled.recipients[0]?.status, 'SKIPPED')
+    assert.equal(cancelled.recipients[0]?.attempts, 1)
+    assert.equal((await queueDefenseCommitteeReminder(db, raceId)).added, 0)
+    assert.equal(await db.notification.count({ where: { userId: ids.admin } }), platformBeforeRace)
+    assert.equal(delivered.get(addresses.admin), 3)
     console.log('PASS: real loopback SMTP and PostgreSQL: exact recipients, no duplicate dispatch, explicit rejection retry, unknown acceptance never replayed, changed mailbox and withdrawn admin never retried, removed committee member and postponed appointment suppressed')
+    console.log('PASS: concurrent cancellation wins the locked email-retry decision; no additional SMTP delivery')
   } finally {
     await db.$disconnect()
   }
