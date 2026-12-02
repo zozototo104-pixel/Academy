@@ -35,7 +35,10 @@ afterEach(async () => {
 
 describe('private-namespace local uploads', () => {
   test('admissions document stores locally when the experiment flag is on', async () => {
-    process.env.NODE_ENV = 'production'
+    // Direct assignment fails the project's type check: @types/node marks
+    // process.env.NODE_ENV readonly. Object.assign writes the same value
+    // at runtime without tripping TS2540.
+    Object.assign(process.env, { NODE_ENV: 'production' })
     process.env.AACT_ALLOW_LOCAL_UPLOADS = 'true'
     const stored = await storeFileBuffer({
       buffer: Buffer.from('%PDF-1.4 synthetic QA only'),
@@ -49,7 +52,7 @@ describe('private-namespace local uploads', () => {
   })
 
   test('admissions document still refuses local storage in production without the flag', async () => {
-    process.env.NODE_ENV = 'production'
+    Object.assign(process.env, { NODE_ENV: 'production' })
     delete process.env.AACT_ALLOW_LOCAL_UPLOADS
     await expect(storeFileBuffer({
       buffer: Buffer.from('%PDF-1.4 synthetic QA only'),
