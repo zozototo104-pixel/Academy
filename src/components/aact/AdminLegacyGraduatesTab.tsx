@@ -756,7 +756,9 @@ export default function AdminLegacyGraduatesTab() {
                   <Button size="sm" variant="outline" onClick={() => window.open(`/api/pdf/certificates/${encodeURIComponent(cert.serial)}`, '_blank')} className="gap-1"><Download className="h-3.5 w-3.5" /> تحميل PDF</Button>
                   <Button size="sm" variant="outline" onClick={() => resendInvite(cert)} disabled={busy === `invite:${cert.id}`} className="gap-1"><Mail className="h-3.5 w-3.5" /> إرسال التفعيل</Button>
                   <Button size="sm" variant="outline" onClick={() => openEdit(cert)} className="gap-1"><PenLine className="h-3.5 w-3.5" /> تعديل</Button>
-                  {cert.valid ? <Button size="sm" variant="destructive" onClick={() => revoke(cert)} disabled={busy === `revoke:${cert.id}`} className="gap-1"><ShieldOff className="h-3.5 w-3.5" /> إلغاء</Button> : null}
+                  {cert.valid ? <Button size="sm" variant="destructive" onClick={() => revoke(cert)} disabled={Boolean(busy)} className="gap-1"><ShieldOff className="h-3.5 w-3.5" /> إلغاء</Button> : cert.restoreBlockedReason === null ? (
+                    <Button size="sm" variant="outline" onClick={() => revoke(cert, true)} disabled={Boolean(busy)} className="border-emerald-200 text-emerald-700">إلغاء قرار الإلغاء وإعادة الاعتماد</Button>
+                  ) : cert.restoreBlockedReason ? <p className="text-xs text-slate-600">{cert.restoreBlockedReason}</p> : null}
                   <Button size="sm" variant="outline" onClick={() => removeGraduate(cert)} disabled={busy === `delete:${cert.id}`} className="gap-1 border-red-200 text-red-700 hover:bg-red-50"><Trash2 className="h-3.5 w-3.5" /> حذف</Button>
                 </div>
               </div>
