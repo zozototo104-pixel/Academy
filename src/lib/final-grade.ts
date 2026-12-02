@@ -52,7 +52,7 @@ const DEFAULT_WEIGHTS: Record<string, GradeWeights> = {
   DOCTORATE: { reading_quizzes: 8, reading_exam: 12, analysis_quizzes: 8, analysis_exam: 12, thesis: 40, defense: 20 },
 }
 const ALLOWED_COMPONENT_KEYS: Record<string, string[]> = {
-  DIPLOMA: ['quizzes', 'assignments', 'final_exam', 'thesis'],
+  DIPLOMA: ['quizzes', 'assignments', 'final_exam', 'thesis', 'defense'],
   MASTERS: ['semester1_quizzes', 'semester1_exam', 'semester2_quizzes', 'semester2_exam', 'thesis', 'defense'],
   DOCTORATE: ['reading_quizzes', 'reading_exam', 'analysis_quizzes', 'analysis_exam', 'thesis', 'defense'],
 }
@@ -84,7 +84,13 @@ export function resolveGradeWeights(category: string, admissionRules: unknown): 
     }
     weights[key] = value
   }
-  if (Object.keys(defaults).some((key) => !(key in weights)) ||
+  // Approved admission rules may include or omit research. Retain category
+  // defaults only for registrations without an applicable approved formula.
+  const research = (weights.thesis || 0) > 0
+  const defense = (weights.defense || 0) > 0
+  const advanced = category === 'MASTERS' || category === 'DOCTORATE'
+  if (Object.keys(defaults).filter(key => key !== 'thesis' && key !== 'defense').some(key => !(key in weights)) ||
+      (defense && !research) || (advanced && research !== defense) ||
       Math.abs(Object.values(weights).reduce((sum, n) => sum + n, 0) - 100) > 0.000001) {
     return fallback('ASSESSMENT_FORMULA_INVALID')
   }
@@ -355,7 +361,9 @@ export async function calculateFinalGrade(input: {
   await unitQuizAverage(client, input.userId, input.programId, missing)
   await programExamAverage(client, input.userId, input.programId, missing)
   const assignmentScores = await assignmentAverage(client, input.userId, input.programId, missing, false)
-  const thesis = await thesisScores(client, input.userId, input.admissionId, input.programId)
+  const thesis = weight('thesis') > 0 || weight('defense') > 0
+    ? await thesisScores(client, input.userId, input.admissionId, input.programId)
+    : { research: null, defense: null }
 
   let components: FinalGradeComponent[]
   if (category === 'DOCTORATE') {
@@ -364,8 +372,8 @@ export async function calculateFinalGrade(input: {
       component('reading_exam', 'اختبار مرحلة القراءات المتقدمة', weight('reading_exam'), await programExamAverage(client, input.userId, input.programId, missing, 1)),
       component('analysis_quizzes', 'اختبارات/حالات التطبيق والتحليل', weight('analysis_quizzes'), await unitQuizAverage(client, input.userId, input.programId, missing, 2)),
       component('analysis_exam', 'اختبار مرحلة التطبيق والتحليل', weight('analysis_exam'), await programExamAverage(client, input.userId, input.programId, missing, 2)),
-      component('thesis', 'الأطروحة المهنية', weight('thesis'), thesis.research),
-      component('defense', 'المناقشة النهائية', weight('defense'), thesis.defense),
+      ...(weight('thesis') > 0 ? [component('thesis', 'الأطروحة المهنية', weight('thesis'), thesis.research)] : []),
+      ...(weight('defense') > 0 ? [component('defense', 'المناقشة النهائية', weight('defense'), thesis.defense)] : []),
     ]
   } else if (category === 'MASTERS') {
     components = [
@@ -373,8 +381,8 @@ export async function calculateFinalGrade(input: {
       component('semester1_exam', 'امتحان الفصل الأول', weight('semester1_exam'), await programExamAverage(client, input.userId, input.programId, missing, 1)),
       component('semester2_quizzes', 'اختبارات الفصل الثاني القصيرة', weight('semester2_quizzes'), await unitQuizAverage(client, input.userId, input.programId, missing, 2)),
       component('semester2_exam', 'امتحان الفصل الثاني', weight('semester2_exam'), await programExamAverage(client, input.userId, input.programId, missing, 2)),
-      component('thesis', 'بحث التخرج المهني', weight('thesis'), thesis.research),
-      component('defense', 'المناقشة النهائية', weight('defense'), thesis.defense),
+      ...(weight('thesis') > 0 ? [component('thesis', 'بحث التخرج المهني', weight('thesis'), thesis.research)] : []),
+      ...(weight('defense') > 0 ? [component('defense', 'المناقشة النهائية', weight('defense'), thesis.defense)] : []),
     ]
   } else {
     components = [
@@ -382,6 +390,7 @@ export async function calculateFinalGrade(input: {
       component('assignments', 'واجبات أو أنشطة تطبيقية', weight('assignments'), assignmentScores ?? await assignmentAverage(client, input.userId, input.programId, missing, true)),
       component('final_exam', 'الاختبار النهائي', weight('final_exam'), await programExamAverage(client, input.userId, input.programId, missing)),
       ...(weight('thesis') > 0 ? [component('thesis', 'بحث تخرج', weight('thesis'), thesis.research)] : []),
+      ...(weight('defense') > 0 ? [component('defense', 'المناقشة النهائية', weight('defense'), thesis.defense)] : []),
     ]
   }
 
