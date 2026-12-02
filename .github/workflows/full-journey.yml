@@ -51,22 +51,159 @@ jobs:
         run: |
           bunx prisma generate
           bunx prisma migrate deploy
-      - name: Run continuous student graduation research journey
+      - name: Run continuous journey AND every research lifecycle regression
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p test-results/research-journey
-          bun test tests/academic/thesis-workflow.pg.test.ts -t 'continuous full student research journey through certificate issuance' 2>&1 | tee test-results/research-journey/results.txt
+          bun test tests/academic/thesis-workflow.pg.test.ts 2>&1 | tee test-results/research-journey/results.txt
           for stage in {1..8}; do
             grep -F "JOURNEY ${stage}/8:" test-results/research-journey/results.txt >/dev/null
           done
+          # Prevent a missing database or an accidentally filtered suite from
+          # reporting a green journey. Future additional cases are welcome.
+          count=$(sed -nE 's/^[[:space:]]*([0-9]+) pass[[:space:]]*$/\1/p' test-results/research-journey/results.txt | tail -1)
+          test "${count:-0}" -ge 39
+      - name: Verify research leases and partial OCR in a non-UTC session
+        run: |
+          set -euo pipefail
+          ACADEMY_AUDIT_TEST_DB="${ACADEMY_AUDIT_TEST_DB}?options=-c%20TimeZone%3DAsia%2FGaza" bun test tests/academic/thesis-workflow.pg.test.ts -t "partial OCR never counts" 2>&1 | tee test-results/research-journey/timezone.txt
+      - name: Verify transactional outbox, concurrent claims and recovery
+        run: |
+          set -euo pipefail
+          bun test tests/notifications/outbox-transaction.pg.test.ts 2>&1 | tee test-results/research-journey/outbox.txt
+      - name: Verify actual research mail delivery against a local SMTP sink
+        env:
+          DATABASE_URL: postgresql://audit:audit_ci_test_only@127.0.0.1:5432/academy_research_delivery_smoke
+          DIRECT_URL: postgresql://audit:audit_ci_test_only@127.0.0.1:5432/academy_research_delivery_smoke
+          PGPASSWORD: audit_ci_test_only
+          NODE_ENV: test
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U audit -d academy_audit_journey -v ON_ERROR_STOP=1 -c 'CREATE DATABASE academy_research_delivery_smoke;'
+          bunx prisma migrate deploy
+          bunx tsx scripts/research-delivery-smoke.ts 2>&1 | tee test-results/research-journey/smtp.txt
       - name: Upload isolated research journey report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: graduation-research-journey-report
-          path: test-results/research-journey/results.txt
+          path: test-results/research-journey/
           if-no-files-found: warn
+
+  research-mechanisms:
+    name: Research mechanisms — ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [academic-rules-and-results, privacy-and-defense, documents-and-workspaces]
+    env:
+      CI: true
+      DATABASE_URL: postgresql://unused@127.0.0.1:1/academy_audit
+      DIRECT_URL: postgresql://unused@127.0.0.1:1/academy_audit
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate
+      - name: Check academic gates, frozen rules, final marks and certificate authorization
+        if: matrix.group == 'academic-rules-and-results'
+        run: |
+          bun run test:progression-gates
+          bun run test:mercy-progression
+          bun run test:academic-b1
+          bun run test:academic-b2
+          bun run test:rules-snapshot
+          bun run test:semester-grade
+          bun run test:final-grade-golden
+          bun run test:final-grade-cap
+          bun run test:graduation-approval
+          bun run test:certificate-disclosure
+          bun test tests/academic/defense-member-rubric.test.ts
+      - name: Check scoped defense access, protected storage, notifications and production safety
+        if: matrix.group == 'privacy-and-defense'
+        run: |
+          bun run test:defense-guests
+          bun run test:security-audit
+          bun run test:storage-privacy
+          bun run test:chunk-upload-bounds
+          bun run test:replaced-files-cleanup
+          bun run test:supervisor-scope
+          bun run test:supervisor-context-identity
+          bun run test:platform-agent-defense-routing
+          bun run test:cron-auth
+          bun run test:outbox-email-ledger
+          bun test tests/auth/notification-email-routing.test.ts
+          bun test tests/admin-messages/admin-messaging.test.ts
+          bun test tests/ai/admin-voice.test.ts
+          bun test tests/ai/auto-paths-routes.test.ts
+          bun run test:prod-safety
+          bun run test:full-journey-authz
+      - name: Check scientific report, actual native PDF and DOCX readers, and workspace wiring
+        if: matrix.group == 'documents-and-workspaces'
+        run: |
+          bunx tsx scripts/test-thesis-stage3.ts
+          bunx tsx scripts/research-document-smoke.ts
+          bunx tsx scripts/test-stage-c-exams.ts
+          bun run test:thesis-workspace-organization
+          bun run test:quality-workspace-organization
+          bun run test:student-dashboard-organization
+      - name: Install Chromium for actual React component regression tests
+        if: matrix.group == 'documents-and-workspaces'
+        run: bunx playwright install --with-deps chromium
+      - name: Check confidential drafts and student timeline in Chromium
+        if: matrix.group == 'documents-and-workspaces'
+        run: bunx playwright test --config=playwright.supervision.config.ts
+
+  research-historical-rehearsal:
+    name: Research historical awards and fee migration rehearsal
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: academy
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CI: true
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/academy?schema=public
+      DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/academy?schema=public
+      SHADOW_URL: postgresql://postgres:postgres@127.0.0.1:5432/academy_shadow?schema=public
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - name: Check committed migrations match the schema
+        run: |
+          psql -h 127.0.0.1 -U postgres -d academy -v ON_ERROR_STOP=1 -c 'CREATE DATABASE academy_shadow;'
+          bunx prisma validate
+          bunx prisma migrate diff --from-migrations prisma/migrations --to-schema-datamodel prisma/schema.prisma --shadow-database-url "$SHADOW_URL" --exit-code
+      - name: Rehearse migrations over historical synthetic awards and fees twice
+        run: bash scripts/test-graduation-migration-rehearsal.sh
+
+  # Real AI provider OCR/synthesis, external mailbox receipts and real
+  # camera/media acceptance require separate authorized staging evidence.
+  # Do not present these isolated checks as those external release gates.
   full-journey:
     name: End-to-end platform business journey
     runs-on: ubuntu-latest
