@@ -89,7 +89,43 @@ function testHistoricalVerdictAndCompletedAttemptJourney() {
   assert.equal(stage(unknownCompletion, 'defense').state, 'HISTORICAL')
 }
 
-for (const fn of [testWeightedDefenseScoreRedistributesMissingCriterion, testNullSecondDefenseQuestionKeepsThirdAsContribution, testFakePdfDocxRejectedByMagicBytes, testRelevantArabicChunksUsesArabicNormalization, testDigestZodSchema, testHistoricalVerdictAndCompletedAttemptJourney]) {
+function testScientificReportStructuredContract() {
+  const schema = scientificGroupResponseJsonSchema
+  assert.equal(schema.type, 'object')
+  assert.deepEqual([...schema.required].sort(), Object.keys(scientificGroupOutputSchema.shape).sort())
+  assert.deepEqual([...schema.required].sort(), Object.keys(schema.properties).sort())
+  assert.equal(schema.properties.strengths.type, 'array')
+  assert.equal(schema.properties.readiness.properties.level.type, 'string')
+  const quote = 'The measured sample contained 6301 participants.'
+  const source = { index: 4, text: quote, pageStart: 1, pageEnd: 1 }
+  const finding = { assessment: 'Evidence-based observation', evidence: [{ chunkIndex: 4, quote }] }
+  const raw = {
+    executiveSummary: finding, methodologySuitability: finding, literatureEvaluation: finding,
+    resultsAlignment: finding, titleConsistency: finding, citationQuality: finding,
+    strengths: [finding], weaknesses: [], readiness: { ...finding, level: 'READY_FOR_HUMAN_REVIEW' },
+  }
+  const parsed = parseScientificOutput(JSON.stringify(raw))
+  assert.throws(() => parseScientificOutput(JSON.stringify([raw])))
+  const { readiness: _missing, ...incomplete } = raw
+  assert.throws(() => parseScientificOutput(JSON.stringify(incomplete)))
+  const verified = verifyScientificGroup(parsed, [source])
+  assert.equal(verified.executiveSummary.evidence[0].quote, quote)
+  assert.equal(verified.executiveSummary.evidence[0].pageStart, 1)
+  const invented = verifyScientificGroup({ ...raw, readiness: {
+    ...raw.readiness, evidence: [{ chunkIndex: 4, quote: 'This quotation was fabricated.' }],
+  } }, [source])
+  assert.equal(invented.readiness.unmatchedEvidenceCount, 1)
+  assert.equal(invented.readiness.evidence.length, 0)
+  assert.equal(invented.readiness.level, 'INSUFFICIENT_EVIDENCE')
+  const report = assembleScientificReport({
+    fileVersion: 2, title: 'Synthetic', groups: [invented],
+    sourceCoverage: { unit: 'PDF_PAGES', total: 1, read: 1, missingPages: [], complete: true },
+  })
+  assert.equal(report.fileVersion, 2)
+  assert.equal(report.recommendation, 'INSUFFICIENT_EVIDENCE')
+}
+
+for (const fn of [testWeightedDefenseScoreRedistributesMissingCriterion, testNullSecondDefenseQuestionKeepsThirdAsContribution, testFakePdfDocxRejectedByMagicBytes, testRelevantArabicChunksUsesArabicNormalization, testDigestZodSchema, testHistoricalVerdictAndCompletedAttemptJourney, testScientificReportStructuredContract]) {
   fn()
   console.log(`✓ ${fn.name}`)
 }
