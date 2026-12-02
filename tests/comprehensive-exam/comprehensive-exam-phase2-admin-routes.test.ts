@@ -49,18 +49,21 @@ const fakeDb: any = {
       const row =
         candidates.find(
           (c) =>
-            (!where?.id || c.id === where.id) &&
+            (!where?.id || (typeof where.id === 'object' ? c.id !== where.id.not : c.id === where.id)) &&
             (!where?.examId || c.examId === where.examId) &&
             (!where?.nationalId || c.nationalId === where.nationalId) &&
             (!where?.status?.not || c.status !== where.status.not) &&
-            (!where?.id?.not || c.id !== where.id.not),
+            (!where?.id?.not || c.id !== where.id.not) &&
+            (!where?.OR || where.OR.some((cond: any) =>
+              (cond.nationalId !== undefined && c.nationalId === cond.nationalId) ||
+              (cond.email?.equals !== undefined && c.email.toLowerCase() === cond.email.equals.toLowerCase()))),
         ) || null
       if (!row) return null
       if (include?.exam) {
         const exam = exams.find((e) => e.id === row.examId)
         return { ...row, exam: exam ? { id: exam.id, programId: exam.programId, specializationProgramId: exam.specializationProgramId, title: exam.title, status: exam.status } : null }
       }
-      return row
+      return { ...row }
     },
     findMany: async ({ where }: any = {}) => {
       const rows = candidates.filter((c) => !where?.examId || c.examId === where.examId)
@@ -112,13 +115,13 @@ const fakeDb: any = {
       return row
     },
     updateMany: async ({ where, data }: any) => {
-      const row = invitations.find((i) => i.id === where?.id && (!where.status || i.status === where.status))
-      if (!row) return { count: 0 }
-      Object.assign(row, data, { updatedAt: new Date() })
-      return { count: 1 }
+      const rows = invitations.filter((i) => (!where?.id || i.id === where.id) && (!where?.candidateId || i.candidateId === where.candidateId) && (!where?.status || i.status === where.status))
+      for (const row of rows) Object.assign(row, data, { updatedAt: new Date() })
+      return { count: rows.length }
     },
   },
   comprehensiveExamAttempt: {
+    count: async ({ where }: any) => attempts.filter(a => a.candidateId === where.candidateId).length,
     findFirst: async ({ where }: any = {}) =>
       attempts.find(
         (a) =>
