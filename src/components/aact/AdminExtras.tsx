@@ -2695,26 +2695,33 @@ export function AdminCertificatesTab() {
     }
   }
 
-  const revokeCertificate = async (certificate: CertificateData) => {
+  const changeCertificateValidity = async (certificate: CertificateData, restoring = false) => {
     const id = certificate.id
     if (!id) {
-      toast({ title: 'تعذر الإلغاء', description: 'معرّف الشهادة غير متوفر في السجل الحالي.', variant: 'destructive' })
+      toast({ title: 'تعذر تغيير حالة الشهادة', description: 'معرّف الشهادة غير متوفر في السجل الحالي.', variant: 'destructive' })
       return
     }
-    const reasonInput = await promptAction({ title: 'إلغاء الشهادة', description: `اكتب سبب إلغاء الشهادة ${certificate.serial}. ستبقى معلّمة كملغاة في صفحة التحقق.`, fieldLabel: 'سبب الإلغاء', defaultValue: '', multiline: true, required: true, minLength: 6, confirmLabel: 'متابعة الإلغاء', tone: 'danger' })
+    const reasonInput = await promptAction({
+      title: restoring ? 'إلغاء قرار الإلغاء وإعادة اعتماد الشهادة' : 'إلغاء الشهادة',
+      description: restoring ? `اكتب سبب إعادة اعتماد الشهادة ${certificate.serial}. سيبقى رقمها ورمز التحقق وتاريخ إصدارها كما هي، مع توثيق القرار في سجل التدقيق.` : `اكتب سبب إلغاء الشهادة ${certificate.serial}. ستبقى معلّمة كملغاة في صفحة التحقق.`,
+      fieldLabel: restoring ? 'سبب إعادة الاعتماد' : 'سبب الإلغاء',
+      defaultValue: '', multiline: true, required: true, minLength: 6,
+      confirmLabel: restoring ? 'إعادة اعتماد الشهادة' : 'متابعة الإلغاء',
+      tone: restoring ? 'success' : 'danger',
+    })
     if (reasonInput === null) return
     const reason = reasonInput.trim()
     if (reason.length < 6) {
-      toast({ title: 'سبب الإلغاء إلزامي', description: 'اكتب سبباً واضحاً لا يقل عن 6 أحرف.', variant: 'destructive' })
+      toast({ title: 'السبب إلزامي', description: 'اكتب سبباً واضحاً لا يقل عن 6 أحرف.', variant: 'destructive' })
       return
     }
     setBusy(true)
     try {
-      await api('/api/admin/certificates', { method: 'PATCH', body: JSON.stringify({ id, reason }) })
-      toast({ title: 'تم إلغاء الشهادة', description: 'أصبحت صفحة التحقق تعرض أن الشهادة ملغاة مع تاريخ الإلغاء.' })
-      load()
+      await api('/api/admin/certificates', { method: 'PATCH', body: JSON.stringify({ id, reason, action: restoring ? 'restore' : 'revoke' }) })
+      toast({ title: restoring ? 'تمت إعادة اعتماد الشهادة' : 'تم إلغاء الشهادة', description: restoring ? 'تمت استعادة الشهادة الأصلية دون تغيير رقمها أو رمز التحقق.' : 'أصبحت صفحة التحقق تعرض أن الشهادة ملغاة مع تاريخ الإلغاء.' })
+      await load()
     } catch (e: any) {
-      toast({ title: 'تعذر إلغاء الشهادة', description: e.message, variant: 'destructive' })
+      toast({ title: restoring ? 'تعذرت إعادة اعتماد الشهادة' : 'تعذر إلغاء الشهادة', description: e.message, variant: 'destructive' })
     } finally {
       setBusy(false)
     }
