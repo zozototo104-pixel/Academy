@@ -13,6 +13,7 @@ const outboxRows: any[] = []
 const bankTopics = [{ id: 'topic-new', programId: 'program-new', title: 'عنوان معتمد من البنك', status: 'APPROVED', source: 'ADMIN' }, { id: 'topic-old', programId: 'program-old', title: 'عنوان لبرنامج آخر', status: 'APPROVED', source: 'ADMIN' }]
 let singleAdmission = false
 let gateOpen = true
+let frozenResearch: boolean | null = true
 let completedEnrollment = false
 let currentUser: any
 
@@ -121,6 +122,14 @@ const db: any = {
   enrollment: {
     findUnique: async ({ where }: any) => ({ id: `enroll-${where.userId_programId.programId}`, status: completedEnrollment ? 'COMPLETED' : 'ACTIVE' }),
   },
+  enrollmentRulesSnapshot: {
+    findUnique: async ({ where }: any) => frozenResearch === null ? null : ({
+      id: 'snapshot-' + where.enrollmentId, enrollmentId: where.enrollmentId,
+      weightsJson: JSON.stringify(frozenResearch ? { quizzes: 20, assignments: 20, final_exam: 40, thesis: 20 } : { quizzes: 20, assignments: 20, final_exam: 60 }),
+      requirementsJson: JSON.stringify({ semestersCount: 2, requiredComponents: frozenResearch ? ['final_exam', 'thesis'] : ['final_exam'] }),
+      weightSource: 'academic_profile', capturedAt: new Date('2026-01-01'), basis: 'ENROLLMENT',
+    }),
+  },
   program: {
     // بوابة الرسالة (خطة دورة التخرج، المرحلة 5) تقرأ البرنامج لفحص بوابته؛
     // عالم هذا الاختبار برامجه دبلومات كما في تجهيزات القبول أعلاه
@@ -178,7 +187,7 @@ mock.module('@/lib/storage', () => ({
 
 const realProgression = await import('../../src/lib/progression')
 mock.module('@/lib/progression', () => ({ ...realProgression, thesisGate: async () => ({
-  required: false, open: gateOpen, reasons: gateOpen ? [] : ['الفصل غير معتمد'], cumulative: 40,
+  required: frozenResearch !== false, open: gateOpen && frozenResearch === true, reasons: gateOpen && frozenResearch === true ? [] : ['تعذر التحقق من أهلية البحث'], cumulative: 40,
 }) }))
 const realExamGate = await import('../../src/lib/exam-gate')
 mock.module('@/lib/exam-gate', () => ({ ...realExamGate, getExamsGate: async () => ({ hasAnyExam: false, complete: true, missing: [] }) }))
@@ -217,6 +226,7 @@ beforeEach(() => {
   titleRequests = []
   thesisNotes = []
   gateOpen = true
+  frozenResearch = true
   completedEnrollment = false
   storedReadResult = { buffer: Buffer.from('webm-data'), mimeType: 'video/webm' }
   currentUser = { id: 'student-1', name: 'طالب', email: 'student@example.test', role: 'STUDENT' }
@@ -406,6 +416,24 @@ describe('academic B2 safety', () => {
     expect((await json(await get('adm-old'))).titleRequests).toEqual([])
     expect((await json(await get('adm-new'))).titleRequests[0].id).toBe('old-unlinked')
     expect((await post({ admissionId: 'adm-new', title: 'عنوان تاريخي', topicRequestId: 'old-unlinked' })).status).toBe(200)
+  })
+
+  test('title review cannot write a decision or research notice for an unverified or exempt registration', async () => {
+    thesisRows = []
+    const proposed = await propose({ proposedTitle: 'عنوان اختبار الصلاحية' })
+    expect(proposed.status).toBe(200)
+    const request = (await json(proposed)).request
+    const eventCount = outboxRows.length
+    for (const requirement of [null, false]) {
+      frozenResearch = requirement
+      expect((await decide(request.id, 'APPROVED')).status).toBe(409)
+      expect((await decide(request.id, 'NEEDS_REVISION', { adminNote: 'مراجعة' })).status).toBe(409)
+      expect(titleRequests[0].status).toBe('PENDING')
+      expect(outboxRows).toHaveLength(eventCount)
+      expect(thesisRows).toHaveLength(0)
+    }
+    frozenResearch = true
+    expect((await decide(request.id, 'APPROVED')).status).toBe(200)
   })
 
   test('administrative corrected title preserves original proposal and permits only the new approved title', async () => {
