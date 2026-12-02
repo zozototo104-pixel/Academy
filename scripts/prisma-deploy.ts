@@ -34,6 +34,17 @@ const explicitMutationAllowed = hasExplicitMutationFlag && (isIsolatedPreview ||
 if (process.env.VERCEL_ENV !== 'production' && mutatesDatabase && !explicitMutationAllowed) {
   console.log('skipped')
   console.log('prisma-deploy: no database change was made. Automatic migration runs only on Vercel production; for an isolated preview database set AACT_PREVIEW_DB_ISOLATED=true, and for a local database pass --migrate/--push explicitly outside Vercel/CI (a shell carrying VERCEL_ENV counts as a Vercel context, not a local one).')
+  // Automatic builds still need a fresh client, even when database writes are forbidden.
+  // Prisma generate reads the checked-out schema and does not connect to the database.
+  if (args.size === 0) {
+    const result = spawnSync('npx', ['prisma', 'generate', '--schema', 'prisma/schema.prisma'], {
+      stdio: 'inherit',
+      shell: process.platform === 'win32',
+      env: process.env,
+    })
+    if (result.status !== 0) process.exit(result.status || 1)
+    console.log('Prisma client generated from the current schema; database mutation skipped.')
+  }
   process.exit(0)
 }
 
