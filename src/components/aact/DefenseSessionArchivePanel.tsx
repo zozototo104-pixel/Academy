@@ -119,10 +119,29 @@ function ArchiveWorkspace({ sessionId, onChanged }: { sessionId: string; onChang
         if (!file) return
         const mime = file.name.toLowerCase().endsWith('.mp4') ? 'video/mp4' : file.name.toLowerCase().endsWith('.webm') ? 'video/webm' : ''
         if (!mime) throw Error('اختر ملف MP4 أو WebM')
-        const params = new URLSearchParams(Object.entries(input).map(([k,v]) => [k,String(v)]))
-        const response = await fetch('/api/defense/archive?' + params, { method: 'PUT', body: file, headers: { 'Content-Type': mime } })
-        const result = await response.json().catch(() => ({}))
-        if (!response.ok) throw Error(result.error || 'تعذر رفع التسجيل')
+        const chunkSize = 2 * 1024 * 1024
+        const total = Math.ceil(file.size / chunkSize)
+        const digest = async (blob: Blob) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())), b => b.toString(16).padStart(2, '0')).join('')
+        const fileSha256 = await digest(file)
+        const manifest = { ...input, fileSize: file.size, total, fileSha256 }
+        const send = async (fields: Record<string, string | number | boolean>, body?: Blob) => {
+          const params = new URLSearchParams(Object.entries({ ...manifest, ...fields }).map(([k,v]) => [k,String(v)]))
+          const response = await fetch('/api/defense/archive?' + params, { method: 'PUT', body, headers: { 'Content-Type': mime } })
+          const result = await response.json().catch(() => ({}))
+          if (!response.ok || !result.ok) throw Error(result.error || 'تعذر رفع التسجيل؛ أعد المحاولة لاستكمال الأجزاء')
+          return result
+        }
+        let archived = false
+        for (let index = 0; index < total; index++) {
+          const part = file.slice(index * chunkSize, Math.min(file.size, (index + 1) * chunkSize))
+          setNotice('جارٍ رفع الجزء ' + (index + 1) + ' من ' + total)
+          const result = await send({ uploadAction: 'chunk', index, partSha256: await digest(part) }, part)
+          if (result.entryId) { archived = true; break }
+        }
+        if (!archived) {
+          setNotice('جارٍ التحقق من التسجيل وتجميعه')
+          await send({ uploadAction: 'complete' })
+        }
       } else {
         await api('/api/defense/archive', { method: 'POST', body: JSON.stringify({ ...input, action: selected,
           ...(selected === 'MINUTES' ? { reason: minutes } : selected === 'AI_QUESTION' ? { focus } : { reason, mode, meetingUrl, location }) }) })
