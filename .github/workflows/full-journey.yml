@@ -1,6 +1,9 @@
 name: Platform Full Journey Suite
 
 on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
     inputs:
       base_url:
@@ -13,6 +16,7 @@ permissions:
 
 jobs:
   graduation-research-journey:
+    if: github.event_name == 'workflow_dispatch'
     name: Authenticated full student journey — registration to certificate
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -95,6 +99,7 @@ jobs:
           if-no-files-found: warn
 
   research-mechanisms:
+    if: github.event_name == 'workflow_dispatch'
     name: Research mechanisms — ${{ matrix.group }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -165,6 +170,7 @@ jobs:
         run: bunx playwright test --config=playwright.supervision.config.ts
 
   research-historical-rehearsal:
+    if: github.event_name == 'workflow_dispatch'
     name: Research historical awards and fee migration rehearsal
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -282,7 +288,7 @@ jobs:
             sleep 2
           done
           curl -fsS http://127.0.0.1:3000/api/deploy-info >/dev/null
-          bunx playwright test --config=playwright.config.ts tests/e2e/full-journey.spec.ts --grep "isolated continuous Chromium student journey" --retries=0 --reporter=list 2>&1 | tee test-results/continuous-browser/checkpoints.txt
+          bunx playwright test --config=playwright.config.ts tests/e2e/full-journey.spec.ts --grep "isolated continuous Chromium student journey" --retries=0 --reporter=list --output=test-results/browser-playwright 2>&1 | tee test-results/continuous-browser/checkpoints.txt
           for stage in {1..6}; do
             grep -F "BROWSER_PLATFORM ${stage}/6:" test-results/continuous-browser/checkpoints.txt >/dev/null
           done
@@ -298,6 +304,7 @@ jobs:
           if-no-files-found: warn
 
   full-journey:
+    if: github.event_name == 'workflow_dispatch'
     name: Deployed QA preview smoke and legacy fixture regressions
     runs-on: ubuntu-latest
     timeout-minutes: 15
