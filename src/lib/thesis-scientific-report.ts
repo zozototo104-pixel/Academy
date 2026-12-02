@@ -21,6 +21,47 @@ export const scientificGroupOutputSchema = z.object({
   weaknesses: z.array(rawFinding).max(8),
   readiness: rawFinding.extend({ level: recommendationLevel }),
 })
+// Gemini's supported JSON Schema subset describes the response structure.
+// Zod remains authoritative for trimmed strings, length limits and evidence;
+// a provider's structured-output mode is not a substitute for validation.
+const scientificEvidenceJson = {
+  type: 'object', additionalProperties: false, required: ['chunkIndex', 'quote'],
+  properties: {
+    chunkIndex: { type: 'integer', minimum: 0, description: 'Exact source chunk index' },
+    quote: { type: 'string', description: 'Verbatim source quotation, 8–350 characters' },
+  },
+}
+const scientificFindingJson = {
+  type: 'object', additionalProperties: false, required: ['assessment', 'evidence'],
+  properties: {
+    assessment: { type: 'string', description: 'Concise assessment, 1–1600 characters' },
+    evidence: { type: 'array', maxItems: 4, items: scientificEvidenceJson },
+  },
+}
+export const scientificGroupResponseJsonSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: Object.keys(scientificGroupOutputSchema.shape),
+  properties: {
+    executiveSummary: scientificFindingJson,
+    methodologySuitability: scientificFindingJson,
+    literatureEvaluation: scientificFindingJson,
+    resultsAlignment: scientificFindingJson,
+    titleConsistency: scientificFindingJson,
+    citationQuality: scientificFindingJson,
+    strengths: { type: 'array', maxItems: 3, items: scientificFindingJson },
+    weaknesses: { type: 'array', maxItems: 3, items: scientificFindingJson },
+    readiness: {
+      ...scientificFindingJson,
+      required: [...scientificFindingJson.required, 'level'],
+      properties: {
+        ...scientificFindingJson.properties,
+        level: { type: 'string', enum: recommendationLevel.options },
+      },
+    },
+  },
+}
+
 export const preparationQuestionOutputSchema = z.object({ questions: z.array(rawQuestion).max(5) })
 const verifiedEvidence = rawEvidence.extend({
   pageStart: z.number().int().positive().nullable(),
