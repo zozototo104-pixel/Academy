@@ -36,11 +36,24 @@ async function run(request: NextRequest) {
   const lapsed = await stage('lapsed', () => lapseOverdueMercy(db, new Date(), scanBudget))
   const warnings = await stage('warnings', () => scanDeadlineWarnings(db, new Date(), scanBudget))
   const defenseReminders = await stage('defenseReminders', () => scanDefenseCommitteeReminders(db, new Date(), scanBudget))
+  // Purge only expired temporary recording bytes, never finalized archives.
+  // Bound each pass to avoid a large deletion monopolizing the cron budget.
+  const recordingCleanup = await stage('recordingCleanup', async () => {
+    const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000)
+    const expired = await db.defenseRecordingUploadChunk.findMany({
+      where: { createdAt: { lt: cutoff } }, orderBy: { createdAt: 'asc' }, take: 25,
+      select: { sessionId: true, requestId: true, index: true },
+    })
+    if (!expired.length) return { count: 0 }
+    return db.defenseRecordingUploadChunk.deleteMany({
+      where: { createdAt: { lt: cutoff }, OR: expired },
+    })
+  })
   // Dispatch newly queued deadline/graduation notices in this round.
   const finalDispatch = (warnings.result?.warned || deadlineRaises.result || readyGraduationNotices.result || escalated.result || lapsed.result || defenseReminders.result?.added)
     ? await stage('finalDispatch', () => dispatchOutboxBatch(db), (r) => r.errors + r.emailsFailed)
     : null
-  const stages = { dispatch, escalated, deadlineRaises, readyGraduationNotices, lapsed, warnings, defenseReminders, finalDispatch }
+  const stages = { dispatch, escalated, deadlineRaises, readyGraduationNotices, lapsed, warnings, defenseReminders, recordingCleanup, finalDispatch }
   const errors = Object.values(stages).reduce((sum, value) => sum + (value?.errors || 0), 0)
   const busy = Object.values(stages).some((value) => value?.busy)
   return NextResponse.json({
