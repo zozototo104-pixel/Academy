@@ -296,7 +296,7 @@ test.describe('AACT full platform journey suite', () => {
       expect(identity?.branch_id).toBeTruthy()
       expect(identity?.database_name).toBeTruthy()
       const actual = [identity.project_id, identity.branch_id, identity.database_name].join(':')
-      if (process.env.AACT_QA_DB_IDENTITY) expect(actual).toBe(process.env.AACT_QA_DB_IDENTITY)
+      expect(actual).toBe(requiredEnv('AACT_QA_DB_IDENTITY'))
       const { createHash } = await import('node:crypto')
       expect(createHash('sha256').update(actual).digest('hex'), 'Runner and preview database identities must match').toBe(attestation.fingerprint)
       console.log('QA_DB_IDENTITY_VERIFIED: preview runtime and GitHub runner share the isolated Neon QA branch')
@@ -924,6 +924,11 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     expect((await db.enrollment.findUniqueOrThrow({ where: { id: enrollmentId } })).status).toBe('ACTIVE')
     expect(await db.certificate.count({ where: { enrollmentId } })).toBe(0)
     expect((await check(await studentView(), 'eligible student')).thesisGate.open).toBe(true)
+    const cronSecret = requiredEnv('CRON_SECRET')
+    const cron = (name: 'thesis-eligibility' | 'thesis-processing') =>
+      learnerPage.request.get('/api/cron/' + name, { headers: { authorization: 'Bearer ' + cronSecret }, timeout: 240_000 })
+    await check(await cron('thesis-eligibility'), 'scheduled eligibility reconciliation')
+    await check(await cron('thesis-eligibility'), 'repeat eligibility reconciliation without duplicate notices')
     expect(await db.notificationOutbox.count({ where: { idempotencyKey: { startsWith: 'thesis-eligible:' + enrollmentId + ':' } } })).toBe(3)
     console.log('BROWSER_PLATFORM 5/6: canonical academic and research eligibility without forged grades')
     console.log('BROWSER_RESEARCH 1/8: actual academic eligibility and deduplicated notices')
@@ -992,7 +997,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
       await check(await final(uploaded.fileVersion), 'submit official file')
       let processed = await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })
       for (let step = 0; step < 24 && processed.extractionStatus !== 'READY'; step++) {
-        await check(await route('POST', '/api/thesis/' + thesisId + '/process-step')({ fileVersion: uploaded.fileVersion }), 'process uploaded thesis through actual HTTP route')
+        await check(await cron('thesis-processing'), 'resume uploaded thesis using the real scheduled processor')
         processed = await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })
         if (processed.extractionStatus === 'FAILED') throw Error('Research processor reported incomplete/failed coverage')
       }
