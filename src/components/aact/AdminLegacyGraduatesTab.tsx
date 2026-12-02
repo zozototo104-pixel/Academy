@@ -512,20 +512,26 @@ export default function AdminLegacyGraduatesTab() {
     }
   }
 
-  async function revoke(cert: LegacyGraduateCertificate) {
-    const reason = await promptAction({ title: 'إلغاء شهادة خريج', description: `الشهادة: ${cert.serial}`, fieldLabel: 'سبب الإلغاء', defaultValue: 'إلغاء إداري', required: true, confirmLabel: 'إلغاء الشهادة', tone: 'danger' })
+  async function revoke(cert: LegacyGraduateCertificate, restoring = false) {
+    const reason = await promptAction({
+      title: restoring ? 'إلغاء قرار الإلغاء وإعادة اعتماد الشهادة' : 'إلغاء شهادة خريج',
+      description: `الشهادة: ${cert.serial}`,
+      fieldLabel: restoring ? 'سبب إعادة الاعتماد' : 'سبب الإلغاء',
+      defaultValue: restoring ? '' : 'إلغاء إداري', required: true, minLength: restoring ? 6 : 1,
+      confirmLabel: restoring ? 'إعادة اعتماد الشهادة' : 'إلغاء الشهادة', tone: restoring ? 'success' : 'danger',
+    })
     if (reason == null) return
     setBusy(`revoke:${cert.id}`)
     try {
-      await jsonOrThrow(await fetch('/api/admin/legacy-graduates', {
+      await jsonOrThrow(await fetch(restoring ? '/api/admin/certificates' : '/api/admin/legacy-graduates', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: cert.id, action: 'revoke', reason }),
-      }), 'تعذر إلغاء الشهادة')
-      toast({ title: 'تم إلغاء الشهادة', description: cert.serial })
+        body: JSON.stringify({ id: cert.id, action: restoring ? 'restore' : 'revoke', reason }),
+      }), restoring ? 'تعذرت إعادة اعتماد الشهادة' : 'تعذر إلغاء الشهادة')
+      toast({ title: restoring ? 'تمت إعادة اعتماد الشهادة' : 'تم إلغاء الشهادة', description: cert.serial })
       await load()
     } catch (error: any) {
-      toast({ title: 'فشل إلغاء الشهادة', description: String(error?.message || error), variant: 'destructive' })
+      toast({ title: restoring ? 'فشلت إعادة اعتماد الشهادة' : 'فشل إلغاء الشهادة', description: String(error?.message || error), variant: 'destructive' })
     } finally {
       setBusy(null)
     }
