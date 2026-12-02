@@ -16,10 +16,14 @@ const addresses = {
   disabled: 'research-disabled@student.example.test',
   rejected: 'research-retry@student.example.test',
   uncertain: 'research-unknown@student.example.test',
+  changed: 'research-old@student.example.test',
+  replacement: 'research-new@student.example.test',
+  withdrawnAdmin: 'research-withdrawn@admin.example.test',
 }
 const allowed = new Set(Object.values(addresses))
 const delivered = new Map<string, number>()
 const rejectedOnce = new Set<string>()
+const refuseInitially = new Set<string>([addresses.rejected, addresses.changed, addresses.withdrawnAdmin])
 const sockets = new Set<Socket>()
 
 // A real TCP SMTP sink, not a mock of nodemailer. All recipient addresses
@@ -60,7 +64,7 @@ const server = createServer(socket => {
       if (/^RCPT TO:/i.test(line)) {
         recipient = (line.match(/<([^>]+)>/)?.[1]||'').toLowerCase()
         if (!allowed.has(recipient)) { reply('550 5.1.1 fixture address denied'); continue }
-        if (recipient===addresses.rejected && !rejectedOnce.has(recipient)) {
+        if (refuseInitially.has(recipient) && !rejectedOnce.has(recipient)) {
           rejectedOnce.add(recipient); reply('450 4.2.0 synthetic temporary refusal'); continue
         }
         reply('250 2.1.5 recipient OK'); continue
@@ -147,7 +151,40 @@ async function main() {
     assert.equal(await db.notification.count({where:{userId:ids.disabled}}),0)
     assert.equal(await db.notification.count({where:{userId:ids.rejected}}),1)
     assert.equal(await db.notification.count({where:{userId:ids.uncertain}}),1)
-    console.log('PASS: real loopback SMTP and PostgreSQL: exact recipients, no duplicate dispatch, explicit rejection retry, unknown acceptance never replayed')
+    // Test authority/address changes against the actual transport, not merely
+    // a mocked mailer. Both old addresses receive a definitive refusal first.
+    const changedId='smoke-changed-address', withdrawnId='smoke-withdrawn-admin'
+    await db.user.createMany({data:[
+      {id:changedId,role:'STUDENT',email:'research-changed-login@student.example.test',notificationEmail:addresses.changed,status:'ACTIVE',name:'Synthetic changed mailbox',password:'not-a-login'},
+      {id:withdrawnId,role:'ADMIN',email:addresses.withdrawnAdmin,status:'ACTIVE',name:'Synthetic withdrawn administrator',password:'not-a-login'},
+    ]})
+    await enqueueOutbox(db,{key:'smoke-address-change',kind:'DEFENSE',recipientUserId:changedId,title:'Synthetic private notice',body:'Fixture only',link:'/dashboard'})
+    await enqueueOutbox(db,{key:'smoke-admin-withdrawal',kind:'GRADUATION_READY_FOR_REVIEW',recipientRole:'ADMINS',title:'Synthetic admin notice',body:'Fixture only',link:'/dashboard'})
+    await dispatchOutboxBatch(db)
+    assert.equal((await load('smoke-address-change')).recipients[0]?.status,'FAILED')
+    assert.equal((await load('smoke-admin-withdrawal')).recipients.find(r=>r.recipientUserId===withdrawnId)?.status,'FAILED')
+    assert.ok(rejectedOnce.has(addresses.changed) && rejectedOnce.has(addresses.withdrawnAdmin))
+    assert.equal(delivered.get(addresses.admin),2)
+    await db.user.update({where:{id:changedId},data:{notificationEmail:addresses.replacement}})
+    await db.user.update({where:{id:withdrawnId},data:{role:'STUDENT'}})
+    await Promise.all([dispatchOutboxBatch(db),dispatchOutboxBatch(db)])
+    await dispatchOutboxBatch(db)
+    const changed=await load('smoke-address-change')
+    assert.equal(changed.emailStatus,'SKIPPED')
+    assert.equal(changed.recipients.length,1)
+    assert.equal(changed.recipients[0]?.email,addresses.changed)
+    assert.equal(changed.recipients[0]?.status,'SKIPPED')
+    assert.equal(changed.recipients[0]?.attempts,1)
+    const withdrawn=await load('smoke-admin-withdrawal')
+    assert.equal(withdrawn.emailStatus,'SENT')
+    assert.equal(withdrawn.recipients.length,2)
+    assert.equal(withdrawn.recipients.find(r=>r.recipientUserId===withdrawnId)?.status,'SKIPPED')
+    assert.equal(withdrawn.recipients.find(r=>r.recipientUserId===ids.admin)?.status,'SENT')
+    assert.equal(delivered.get(addresses.changed),undefined)
+    assert.equal(delivered.get(addresses.replacement),undefined)
+    assert.equal(delivered.get(addresses.withdrawnAdmin),undefined)
+    assert.equal(delivered.get(addresses.admin),2)
+    console.log('PASS: real loopback SMTP and PostgreSQL: exact recipients, no duplicate dispatch, explicit rejection retry, unknown acceptance never replayed, changed mailbox and withdrawn admin never retried')
   } finally {
     await db.$disconnect()
   }
