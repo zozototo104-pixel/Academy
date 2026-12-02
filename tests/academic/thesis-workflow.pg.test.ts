@@ -22,11 +22,31 @@ const fileBuffers = new Map<string, Buffer>()
 let nativeOverride: ((pages: readonly number[]) => { page: number; text: string; textProvenance: 'NATIVE_TEXT' }[]) | null = null
 let ocrOverride: ((pages: readonly number[]) => { page: number; text: string; textProvenance: 'VISION_OCR' }[]) | null = null
 mock.module('@/lib/db', () => ({ db }))
+// Route-handler integration has no Next.js request-local cookie context.
+// The full journey uses real persisted session tokens and the actual auth
+// resolver; only the transport of cookies between requests is simulated.
+let realAuthJourney = false
+const journeyCookies = new Map<string, string>()
+const nextHeadersExports = { ...await import('next/headers') }
+mock.module('next/headers', () => ({
+  ...nextHeadersExports,
+  headers: async () => new Headers(),
+  cookies: async () => ({
+    get: (name: string) => name === 'aact_session' && journeyCookies.has(actor.id) ? { name, value: journeyCookies.get(actor.id)! } : undefined,
+    set: (name: string, value: string) => { if (name === 'aact_session') journeyCookies.set(actor.id, value) },
+    delete: (name: string) => { if (name === 'aact_session') journeyCookies.delete(actor.id) },
+  }),
+}))
 const authExports = { ...await import('@/lib/auth') }
-mock.module('@/lib/auth', () => ({ ...authExports, getCurrentUser: async () => actor, requireUser: async () => actor, requireAdmin: async () => {
-  if (actor !== admin) throw new Error('UNAUTHORIZED')
-  return admin
-} }))
+mock.module('@/lib/auth', () => ({ ...authExports,
+  getCurrentUser: async () => realAuthJourney ? authExports.getCurrentUser() : actor,
+  requireUser: async () => realAuthJourney ? authExports.requireUser() : actor,
+  requireAdmin: async () => {
+    if (realAuthJourney) return authExports.requireAdmin()
+    if (actor !== admin) throw new Error('UNAUTHORIZED')
+    return admin
+  },
+}))
 let scientificUnavailable = false
 let privateQuestionUnavailable = false
 const reportInputs: string[] = []
