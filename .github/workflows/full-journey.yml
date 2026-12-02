@@ -207,8 +207,98 @@ jobs:
   # Real AI provider OCR/synthesis, external mailbox receipts and real
   # camera/media acceptance require separate authorized staging evidence.
   # Do not present these isolated checks as those external release gates.
+  continuous-browser-journey:
+    name: Continuous Chromium journey — registration to verified certificate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # No QA secrets or live providers. This job owns its entire PostgreSQL
+    # instance and local application; no generated grades or result fixtures.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: audit
+          POSTGRES_PASSWORD: audit_browser_fixture_only
+          POSTGRES_DB: academy_audit_browser
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U audit -d academy_audit_browser"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CI: true
+      DATABASE_URL: postgresql://audit:audit_browser_fixture_only@127.0.0.1:5432/academy_audit_browser
+      DIRECT_URL: postgresql://audit:audit_browser_fixture_only@127.0.0.1:5432/academy_audit_browser
+      BROWSER_JOURNEY_LOCAL: "1"
+      E2E_BASE_URL: http://127.0.0.1:3000
+      NEXT_PUBLIC_APP_URL: http://127.0.0.1:3000
+      AACT_ALLOW_LOCAL_UPLOADS: "true"
+      AACT_FILE_SIGNING_SECRET: disposable-browser-fixture-signing-key
+      AACT_UPLOAD_TOKEN_SECRET: disposable-browser-fixture-upload-key
+      SMTP_HOST: 127.0.0.1
+      SMTP_PORT: "2526"
+      SMTP_USER: fixture@sender.example.test
+      SMTP_PASS: fixture-only-password
+      SMTP_FROM: fixture@sender.example.test
+      SMTP_ENABLED: "1"
+      AI_TEXT_PROVIDER: OPENAI
+      AI_AUTO_MODE_ENABLED: "false"
+      AI_ACADEMIC_ALLOWLIST: OPENAI:gpt-5-mini
+      AI_ACADEMIC_ALLOWLIST_STRICT: "true"
+      AI_PROVIDER_FALLBACK_ORDER_ENABLED: "false"
+      OPENAI_API_KEY: fixture-only-model-key
+      OPENAI_TEXT_MODEL: gpt-5-mini
+      OPENAI_BASE_URL: http://127.0.0.1:4318/v1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - name: Migrate only the disposable browser database
+        run: |
+          bunx prisma generate
+          bunx prisma migrate deploy
+      - run: bunx playwright install chromium --with-deps
+      - name: Build the actual Next.js application
+        run: |
+          bunx next build
+          cp -r .next/static .next/standalone/.next/
+          cp -r public .next/standalone/
+      - name: Run browser actions and actual HTTP business transitions
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p test-results/continuous-browser
+          HOSTNAME=127.0.0.1 PORT=3000 node .next/standalone/server.js > /tmp/academy-browser-server.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..60}; do
+            if curl -fsS http://127.0.0.1:3000/api/deploy-info >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:3000/api/deploy-info >/dev/null
+          bunx playwright test --config=playwright.config.ts tests/e2e/full-journey.spec.ts --grep "isolated continuous Chromium student journey" --retries=0 --reporter=list 2>&1 | tee test-results/continuous-browser/checkpoints.txt
+          for stage in {1..6}; do
+            grep -F "BROWSER_PLATFORM ${stage}/6:" test-results/continuous-browser/checkpoints.txt >/dev/null
+          done
+          for stage in {1..8}; do
+            grep -F "BROWSER_RESEARCH ${stage}/8:" test-results/continuous-browser/checkpoints.txt >/dev/null
+          done
+      - name: Publish checkpoint evidence from the synthetic browser run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: continuous-browser-journey-checkpoints
+          path: test-results/continuous-browser/checkpoints.txt
+          if-no-files-found: warn
+
   full-journey:
-    name: End-to-end platform business journey
+    name: Deployed QA preview smoke and legacy fixture regressions
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: qa-e2e
