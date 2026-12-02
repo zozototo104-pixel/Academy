@@ -3800,6 +3800,9 @@ async function callGemini(key: string, model: string, opts: TextAiCallOpts): Pro
       generationConfig: {
         maxOutputTokens: opts.maxOutputTokens ?? (opts.json ? 4096 : 2048),
         responseMimeType: opts.json ? 'application/json' : undefined,
+        ...(opts.json && opts.geminiResponseJsonSchema
+          ? { responseJsonSchema: opts.geminiResponseJsonSchema }
+          : {}),
       },
     }),
   }, providerAttemptTimeoutMs(opts), opts.deadlineMs)
