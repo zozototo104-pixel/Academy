@@ -1093,7 +1093,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     const verifyCertificate = route('GET', '/api/certificates/verify')
     const verification = await check(await verifyCertificate(new Request('http://127.0.0.1:3000/api/certificates/verify?token=' + encodeURIComponent(issued.certificate.qrToken))), 'public QR verification')
     expect(verification.valid).toBe(true)
-    await learnerPage.goto('/verify?token=' + encodeURIComponent(issued.certificate.qrToken))
+    await learnerPage.goto('/?view=verify&token=' + encodeURIComponent(issued.certificate.qrToken))
     await expect(learnerPage.getByText('الشهادة صحيحة وموثقة', { exact: true })).toBeVisible()
     expect((await db.enrollment.findUniqueOrThrow({ where: { id: enrollmentId } })).certificateNo).toBe(issued.certificate.serial)
     actor = learner
