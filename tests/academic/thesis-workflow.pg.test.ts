@@ -355,6 +355,7 @@ pgTest('report, scoped review, external scheduling and committee marks work with
 pgTest('managed room isolates attempt peers, signals, guest invitations and TURN authorization', async () => {
   const { GET: roomRead, POST: roomAction } = await import('@/app/api/defense/room/route')
   const { managedDefenseRoom, loadDefenseRoomResearch, managedRoomCanUseTurn } = await import('@/lib/managed-defense-room')
+  const { sealStaleDefenseConnections, DEFENSE_HEARTBEAT_WINDOW_MS } = await import('@/lib/defense-connection-evidence')
   const { createDefenseGuestInvite } = await import('@/lib/defense-invites')
   const { createScheduledDefenseSession } = await import('@/lib/defense-sessions')
   const initial = await fixture('-managed-room')
@@ -393,6 +394,12 @@ pgTest('managed room isolates attempt peers, signals, guest invitations and TURN
   const lastObserved = new Date(Date.now() - 30_000)
   await db.defenseConnectionSpan.updateMany({ where: { sessionId: session.id, peerId: studentPeer }, data: { joinedAt: lastObserved, lastSeenAt: lastObserved } })
   await db.defenseParticipant.updateMany({ where: { sessionId: session.id, peerId: studentPeer }, data: { lastSeenAt: lastObserved } })
+  await db.$transaction(async tx => {
+    await tx.$executeRaw`SET LOCAL TIME ZONE 'Asia/Gaza'`
+    const boundary = lastObserved.getTime() + DEFENSE_HEARTBEAT_WINDOW_MS
+    expect(await sealStaleDefenseConnections(tx, session.id, new Date(boundary))).toBe(0)
+    expect(await sealStaleDefenseConnections(tx, session.id, new Date(boundary + 1))).toBe(1)
+  })
   expect((await act({ action: 'heartbeat', peerId: studentPeer })).status).toBe(200)
   const spans = await db.defenseConnectionSpan.findMany({ where: { sessionId: session.id, peerId: studentPeer }, orderBy: { joinedAt: 'asc' } })
   expect(spans).toHaveLength(2)

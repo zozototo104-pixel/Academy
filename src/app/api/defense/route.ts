@@ -5,7 +5,7 @@ import { requireUser } from '@/lib/auth'
 import { textAiComplete, textAiCompleteJson } from '@/lib/text-ai'
 import { audit } from '@/lib/notify'
 import { enqueueOutbox } from '@/lib/outbox'
-import type { Prisma } from '@prisma/client'
+import type { DefenseMessage, Prisma } from '@prisma/client'
 import { storeFileBuffer, storageErrorMessage } from '@/lib/storage'
 import { mergeContext, buildSupervisorPersonaBlock, updateStudentAcademicMemory } from '@/lib/supervisor-ai'
 import { AI_RATE_LIMITS, base64DecodedSize, enforceUserAiRateLimit } from '@/lib/ai-rate-limits'
@@ -91,7 +91,7 @@ async function appendActiveLegacyMessages(
   return db.$transaction(async tx => {
     await tx.$queryRaw`SELECT id FROM "ThesisSubmission" WHERE id = ${thesis.id} FOR UPDATE`
     if (!await tx.thesisSubmission.findFirst({ where: activeLegacyDefenseWhere(thesis), select: { id: true } })) return null
-    const created = []
+    const created: DefenseMessage[] = []
     for (const message of messages) {
       created.push(await tx.defenseMessage.create({ data: { thesisId: thesis.id, ...message } }))
     }

@@ -41,5 +41,6 @@ export function sealStaleDefenseConnections(tx: Prisma.TransactionClient, sessio
   const cutoff = new Date(now.getTime() - DEFENSE_HEARTBEAT_WINDOW_MS)
   return tx.$executeRaw`UPDATE "DefenseConnectionSpan"
     SET "endedAt" = "lastSeenAt", "closeReason" = 'HEARTBEAT_GAP'
-    WHERE "sessionId" = ${sessionId} AND "endedAt" IS NULL AND "lastSeenAt" < ${cutoff}`
+    WHERE "sessionId" = ${sessionId} AND "endedAt" IS NULL
+      AND "lastSeenAt" < (${cutoff}::timestamptz AT TIME ZONE 'UTC')`
 }
