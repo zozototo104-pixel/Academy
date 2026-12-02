@@ -168,7 +168,7 @@ describe('student dashboard visual organization', () => {
 
   test('keeps student navigation visual only without adding network calls', () => {
     requireAll(functionBody('selectDashboardTab'), [
-      'setDashboardTab(tab)',
+      "setDashboardTab(tab === 'thesis' && !showResearchTab ? 'programs' : tab)",
       'scrollToDashboardContent()',
     ])
     requireAll(functionBody('openProgramWorkspace'), [
@@ -196,6 +196,24 @@ describe('student dashboard visual organization', () => {
     expect(navigationCode).not.toMatch(/\bapi\s*(?:<|\()/)
     expect(navigationCode).not.toMatch(/\bfetch\s*\(/)
     expect(navigationCode).not.toMatch(/\blocalStorage\b/)
+  })
+
+  test('research tab is visible only for the currently selected verified research enrollment', () => {
+    const match = source.match(/const showResearchTab = ([^\n]+)/)
+    expect(match).not.toBeNull()
+    const visible = new Function('hasProgramDashboard', 'active', 'return ' + match![1])
+    expect(visible(true, { researchRequired: true, archiveMode: null })).toBe(true)
+    expect(visible(true, { researchRequired: false, archiveMode: null })).toBe(false)
+    expect(visible(true, { researchRequired: null, archiveMode: null })).toBe(false)
+    expect(visible(true, { researchRequired: true, archiveMode: 'GRADUATED' })).toBe(false)
+    expect(visible(true, null)).toBe(false)
+    required(source, "show: showResearchTab")
+    required(source, "if (tab === 'thesis' && d.researchRequired !== true) return 'programs'")
+    required(source, "{showResearchTab && dashboardTab === 'thesis' ? <ThesisTab /> : null}")
+    const navigate = new Function('tab', 'showResearchTab', 'return ' + functionBody('selectDashboardTab').match(/setDashboardTab\(([^\n]+)\)/)![1])
+    expect(navigate('thesis', false)).toBe('programs')
+    expect(navigate('thesis', true)).toBe('thesis')
+    expect(navigate('certs', false)).toBe('certs')
   })
 
   test('keeps supervisor access behavior protected', () => {
