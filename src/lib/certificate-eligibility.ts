@@ -100,6 +100,7 @@ export async function evaluateProgramCertificateEligibility(input: {
   programId?: string | null
   admissionId?: string | null
   client?: CertificateEligibilityDbClient
+  strictAdmissionPayments?: boolean
 }): Promise<ProgramCertificateEligibility> {
   const client = input.client || db
   const userId = input.userId || null
