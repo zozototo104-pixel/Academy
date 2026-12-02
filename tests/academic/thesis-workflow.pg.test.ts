@@ -2520,3 +2520,278 @@ pgTest('conditional and re-defense decisions preserve defended version, human ap
     await db.enrollment.deleteMany({where:{id:enrollment.id}})
   }
 })
+
+// One student, one admission, one enrollment and one evolving thesis.
+// The previous academic stages are synthetic persisted fixtures, but the
+// research gate, decisions, uploads, processor, committee and graduation
+// services below are the actual application paths, not fabricated results.
+pgTest('continuous full student research journey through certificate issuance', async () => {
+  const id = prefix + '-continuous'
+  const learner = { id: id + '-student', role: 'STUDENT', name: 'QA Continuous Research Student' }
+  const title = 'دراسة أثر الحوكمة على الأداء المؤسسي'
+  const abstract = 'تدرس الخطة أثر الحوكمة على الأداء المؤسسي باستخدام المقابلات وتحليل البيانات وتوضح العينة والمنهج والأهداف.'
+  const rationale = 'موضوع بحث مرتبط بالتخصص ويتيح دراسة تطبيقية واضحة.'
+  const { captureEnrollmentSnapshot } = await import('@/lib/rules-snapshot')
+  const { calculateSemesterAverages } = await import('@/lib/semester-grade')
+  const { calculateFinalGrade } = await import('@/lib/final-grade')
+  const { POST: evaluate } = await import('@/app/api/defense/evaluations/route')
+  const { POST: graduate } = await import('@/app/api/admin/graduation-requests/route')
+  const { completeEnrollmentIfEligible } = enrollment_completionExports
+  const scope = { enrollmentId: id, admissionId: id, userId: learner.id, programId: id }
+  const studentView = () => studentThesis(new NextRequest('https://academy.test/api/thesis?admissionId=' + id))
+  const check = async (response: Response, label: string, status = 200) => {
+    const body = await response.json().catch(() => ({}))
+    expect(response.status, label + ': ' + JSON.stringify(body).slice(0, 500)).toBeDefined()
+    expect(response.status, label + ': ' + JSON.stringify(body).slice(0, 500)).toBe(status)
+    return body
+  }
+  const ownedIds = new Set<string>([id, learner.id])
+  const bufferKeys = new Set<string>()
+  let thesisId = ''
+  realGraduationScope = id
+  // Reset only test actors' in-memory rate buckets between independent cases.
+  const rateStore = (globalThis as unknown as { __aactRateLimit?: Map<string, unknown> }).__aactRateLimit
+  if (rateStore) for (const key of rateStore.keys()) {
+    if ([admin.id, supervisor.id, outsider.id].some(subject => key.endsWith(':subject:' + subject.toLowerCase()))) rateStore.delete(key)
+  }
+  try {
+    await db.user.create({ data: { ...learner, email: learner.id + '@example.test', password: 'fixture' } })
+    const program = await db.program.create({ data: { id, slug: id, titleAr: 'برنامج رحلة البحث المتصلة', category: 'MASTERS',
+      description: 'اختبار مستقل', semestersCount: 2, price: 0 } })
+    const enrollment = await db.enrollment.create({ data: { id, userId: learner.id, programId: id, status: 'ACTIVE' } })
+    await db.admissionApplication.create({ data: { id, reference: id, userId: learner.id, supervisorId: supervisor.id,
+      supervisorAt: new Date(), programId: id, program: program.titleAr, fullName: learner.name, phone: '123',
+      country: 'PS', education: 'MASTER', email: learner.id + '@example.test', status: 'SUPERVISOR_ASSIGNED',
+      thesisDeadline: new Date(Date.now() + 30 * 86400000) } })
+    expect(await captureEnrollmentSnapshot(db, enrollment, 'ENROLLMENT')).not.toBeNull()
+    actor = learner
+    const proposal = () => proposeTitle(request({ admissionId: id, programId: id, proposedTitle: title, rationale }))
+    expect((await check(await studentView(), 'before academic eligibility')).thesisGate.open).toBe(false)
+    await check(await proposal(), 'title blocked before approved semesters', 403)
+    expect(await reconcileThesisEligibilityForEnrollment(db, id)).toBe(false)
+    expect((await completeEnrollmentIfEligible(scope)).ok).toBe(false)
+    // Persist two previously completed academic semesters, then calculate
+    // the stored approvals using the same semester engine the gate rechecks.
+    for (const semester of [1, 2]) {
+      const score = semester === 1 ? 80 : 90
+      const unit = await db.unit.create({ data: { programId: id, semester, order: 1,
+        title: 'QA وحدة الفصل ' + semester, content: '[]', status: 'APPROVED' } })
+      const quiz = await db.exam.create({ data: { unitId: unit.id, title: 'QA quiz ' + semester, status: 'READY', passScore: 60,
+        questions: { create: { order: 1, type: 'MCQ', text: 'QA question', options: '["A","B"]', correctAnswer: '0', points: 100 } } } })
+      await db.examAttempt.create({ data: { userId: learner.id, examId: quiz.id, status: 'GRADED', score, passed: true, submittedAt: new Date() } })
+      const exam = await db.programExam.create({ data: { programId: id, semester, title: 'QA semester ' + semester,
+        status: 'READY', passScore: 60, questions: { create: { order: 1, type: 'MCQ', text: 'QA question',
+          options: '["A","B"]', correctAnswer: '0', points: 100, status: 'PUBLISHED' } } } })
+      await db.programExamAttempt.create({ data: { userId: learner.id, examId: exam.id, status: 'GRADED', score, finalScore: score,
+        passed: true, submittedAt: new Date() } })
+    }
+    const averages = await calculateSemesterAverages({ userId: learner.id, programId: id, client: db })
+    for (const semester of averages.semesters) {
+      if (semester.average == null) throw Error('Missing actual semester average')
+      await db.semesterResultApproval.create({ data: { enrollmentId: id, semester: semester.semester,
+        status: 'APPROVED', score: semester.average, decidedById: admin.id, decidedAt: new Date() } })
+      await db.enrollmentSemesterState.create({ data: { enrollmentId: id, semester: semester.semester, status: 'CLOSED',
+        openedAt: enrollment.createdAt, closedAt: new Date(), result: 'PASSED', approvedScore: semester.average } })
+      await db.semesterDecision.create({ data: { enrollmentId: id, semester: semester.semester, status: 'DECIDED', decidedAt: new Date() } })
+    }
+    expect((await check(await studentView(), 'eligible student')).thesisGate.open).toBe(true)
+    expect(await reconcileThesisEligibilityForEnrollment(db, id)).toBe(true)
+    expect(await reconcileThesisEligibilityForEnrollment(db, id)).toBe(true)
+    expect(await db.notificationOutbox.count({ where: { idempotencyKey: { startsWith: 'thesis-eligible:' + id + ':' } } })).toBe(3)
+    console.log('JOURNEY 1/8: actual academic eligibility and deduplicated notices')
+    // Title choice and approval are real student/staff endpoint calls.
+    const proposed = (await check(await proposal(), 'student title')).request
+    ownedIds.add(proposed.id)
+    actor = outsider
+    await check(await titleAction(request({ action: 'REVIEW', requestId: proposed.id, status: 'APPROVED' })), 'foreign supervisor cannot approve', 403)
+    actor = admin
+    await check(await titleAction(request({ action: 'REVIEW', requestId: proposed.id, status: 'APPROVED' })), 'approve title')
+    expect((await db.thesisTopicRequest.findUniqueOrThrow({ where: { id: proposed.id } })).status).toBe('APPROVED')
+    actor = learner
+    const plan = (planVersion: number, text: string) => submitThesis(request({ admissionId: id, title, abstract: text,
+      stage: 'PLAN', topicRequestId: proposed.id, planVersion }))
+    thesisId = (await check(await plan(0, abstract), 'submit plan')).thesis.id
+    ownedIds.add(thesisId)
+    actor = admin
+    await check(await decide(request({ id: thesisId, action: 'REQUEST_PLAN_REVISION', planVersion: 1, reviewNote: 'حدد معايير العينة والتحليل.' })), 'request plan revision')
+    actor = learner
+    await check(await plan(0, abstract), 'reject stale plan', 409)
+    const revised = (await check(await plan(1, abstract + ' تشمل العينة ثلاثين مؤسسة.'), 'resubmit plan')).thesis
+    actor = admin
+    await check(await decide(request({ id: thesisId, action: 'APPROVE_PLAN', planVersion: revised.planVersion, reviewNote: 'اعتماد الخطة المعدلة.' })), 'approve revised plan')
+    expect(await db.thesisPlanRevision.count({ where: { thesisId } })).toBe(2)
+    console.log('JOURNEY 2/8: title and versioned plan approval')
+    // A real two-page PDF is uploaded through the chunk routes; only the
+    // external storage adapter and AI model responses are test doubles.
+    const pdf = await PDFDocument.create()
+    for (let page = 1; page <= 2; page++) {
+      const p = pdf.addPage()
+      for (let line = 0; line < 10; line++) {
+        p.drawText('Research evidence page ' + page + ' line ' + line + ': governance, methodology and results.', { x: 40, y: 750 - line * 24, size: 10 })
+      }
+    }
+    const bytes = await pdf.save()
+    function draftUpload(complete = false) {
+      const data = new FormData()
+      Object.entries({ thesisId, uploadId: id + '-draft', total: '1', index: '0', planVersion: String(revised.planVersion),
+        titleRevision: '0', fileName: 'draft-fixture-' + id + '.pdf', studentNote: 'مسودة بحث أولى' }).forEach(([key, value]) => data.set(key, value))
+      if (complete) data.set('complete', '1')
+      else data.set('chunk', new File([new Uint8Array(bytes)], 'draft.pdf', { type: 'application/pdf' }))
+      return uploadDraftChunk(new NextRequest('https://academy.test/api/thesis/drafts/upload-chunk', { method: 'POST', body: data }))
+    }
+    actor = learner
+    await check(await draftUpload(), 'upload draft chunk')
+    const draft = (await check(await draftUpload(true), 'finish draft')).draft
+    ownedIds.add(draft.id)
+    actor = supervisor
+    await check(await reviewDraft(request({ thesisId, draftId: draft.id, version: draft.version, status: 'NEEDS_REVISION',
+      note: 'يرجى توضيح تحليل النتائج قبل النسخة النهائية.' })), 'supervisor reviews draft')
+    expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })).fileVersion).toBe(0)
+    console.log('JOURNEY 3/8: draft upload and supervisor feedback')
+    function finalUpload(version: number, complete = false) {
+      const data = new FormData()
+      Object.entries({ thesisId, uploadId: id + '-file-' + version, total: '1', index: '0', fileVersion: String(version),
+        fileName: 'draft-fixture-' + id + '-final-' + version + '.pdf', mimeType: 'application/pdf' }).forEach(([key, value]) => data.set(key, value))
+      if (complete) data.set('complete', '1')
+      else data.set('chunk', new File([new Uint8Array(bytes)], 'research.pdf', { type: 'application/pdf' }))
+      return upload(new NextRequest('https://academy.test/api/thesis/upload-chunk', { method: 'POST', body: data }))
+    }
+    const final = (fileVersion: number, suppliedTitle = title) => submitThesis(request({ admissionId: id, thesisId, title: suppliedTitle,
+      abstract: revised.abstract, stage: 'FINAL', fileVersion }))
+    const uploadAndProcess = async (previous: number) => {
+      actor = learner
+      await check(await finalUpload(previous), 'upload official chunk')
+      const uploaded = (await check(await finalUpload(previous, true), 'finish official upload')).thesis
+      expect(uploaded.fileVersion).toBe(previous + 1)
+      fileBuffers.set(uploaded.fileStorageKey, Buffer.from(bytes))
+      bufferKeys.add(uploaded.fileStorageKey)
+      await check(await final(uploaded.fileVersion, title + ' تغيير غير معتمد'), 'reject unauthorized title change', 409)
+      await check(await final(uploaded.fileVersion), 'submit official file')
+      const processed = await runToTerminal(thesisId)
+      expect(processed.extractionStatus).toBe('READY')
+      expect(processed.extractionPagesDone).toBe(2)
+      expect(processed.extractionTotalPages).toBe(2)
+      expect(processed.digest).toMatchObject({ scientificReport: { fileVersion: previous + 1, sourceCoverage: { complete: true, total: 2, read: 2 } } })
+      return processed
+    }
+    actor = learner
+    await check(await final(0), 'final submission without file is blocked', 409)
+    await uploadAndProcess(0)
+    actor = supervisor
+    await check(await review(request({ id: thesisId, fileVersion: 1, action: 'REQUEST_FINAL_REVISION', note: 'وسع تفسير النتائج وأعد رفع النسخة.' })), 'request final revision')
+    actor = learner
+    await check(await final(1), 'cannot resubmit unchanged file', 409)
+    const processed = await uploadAndProcess(1)
+    expect(processed.fileVersion).toBe(2)
+    expect(await db.thesisFileVersion.count({ where: { thesisId, version: 1 } })).toBe(1)
+    expect(processed.supervisorReadyVersion).toBeNull()
+    console.log('JOURNEY 4/8: final PDF, full analysis, revision and version isolation')
+    // Private committee preparation and explicit version-bound readiness.
+    actor = supervisor
+    const question = await check(await questionAction(request({ thesisId, fileVersion: 2, action: 'ADD',
+      focus: 'المنهجية', question: 'كيف تبرر اختيار منهج البحث؟', expectedDiscussion: privateMarker })), 'add private question')
+    ownedIds.add(question.id)
+    await check(await questionAction(request({ thesisId, fileVersion: 2, action: 'REVIEW', questionId: question.id, status: 'APPROVED' })), 'approve committee question')
+    actor = learner
+    expect(JSON.stringify(await check(await studentView(), 'student research view'))).not.toContain(privateMarker)
+    actor = admin
+    const schedule = { id: thesisId, fileVersion: 2, action: 'SCHEDULE', defenseMode: 'ZOOM',
+      defenseDate: new Date(Date.now() + 5 * 60000).toISOString(), committee: JSON.stringify([supervisor.name]), defenseMeetingUrl: 'https://zoom.us/j/123' }
+    await check(await decide(request(schedule)), 'scheduling before readiness', 409)
+    actor = outsider
+    await check(await review(request({ id: thesisId, fileVersion: 2, action: 'READY' })), 'foreign readiness refused', 409)
+    actor = supervisor
+    await check(await review(request({ id: thesisId, fileVersion: 1, action: 'READY' })), 'stale readiness refused', 409)
+    await check(await review(request({ id: thesisId, fileVersion: 2, action: 'READY' })), 'approve actual version')
+    actor = admin
+    await check(await decide(request(schedule)), 'schedule external defense')
+    const session = await db.defenseSession.findFirstOrThrow({ where: { thesisId } })
+    ownedIds.add(session.id)
+    expect(session).toMatchObject({ state: 'SCHEDULED', mode: 'ZOOM', fileVersion: 2 })
+    await check(await configureDefenseCommittee(request({ sessionId: session.id, committeeRevision: 0,
+      memberIds: [supervisor.id], chairUserId: supervisor.id, quorum: 1, reason: 'تعيين اللجنة البشرية الفعلية' })), 'configure committee')
+    console.log('JOURNEY 5/8: scoped readiness, private questions and scheduled defense')
+    const lifecycle = (action: string, lifecycleRevision: number, studentPresent = true) => defenseLifecycle(request({
+      sessionId: session.id, action, committeeRevision: 1, lifecycleRevision, memberIds: [supervisor.id],
+      studentPresent, reason: 'توثيق الحضور الفعلي', ...(action === 'END' ? { minutes: 'ناقشت اللجنة البشرية المنهج والنتائج دون مشاركة مناقش آلي.' } : {}),
+    }))
+    actor = learner
+    await check(await lifecycle('START', 0), 'student cannot start committee session', 403)
+    actor = supervisor
+    await check(await lifecycle('START', 0, false), 'start without student attendance refused', 400)
+    await check(await lifecycle('START', 0), 'human committee starts')
+    await check(await lifecycle('END', 1), 'human committee completes')
+    expect(await db.defenseAttendanceEvent.count({ where: { sessionId: session.id } })).toBe(2)
+    const assessment = { sessionId: session.id, action: 'SUBMIT', requestId: id + '-assessment', committeeRevision: 1,
+      lifecycleRevision: 2, confirmed: true, note: 'تقييم بشري مستقل', criteria: { methodology: 9.2, results: 9.2,
+        contribution: 9.2, literature: 9.2, presentation: 9.2 } }
+    await check(await evaluate(request(assessment)), 'submit human evaluation')
+    actor = admin
+    await check(await evaluate(request({ ...assessment, action: 'APPROVE', requestId: id + '-approve', expectedScore: 92 })), 'approve committee marks')
+    await check(await decide(request({ id: thesisId, action: 'RESULT', fileVersion: 2, sessionId: session.id,
+      passed: true, resultScore: 92, writtenScore: 74, reviewNote: 'اعتماد نتيجة اللجنة البشرية.' })), 'approve final result')
+    const result = await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })
+    expect(result).toMatchObject({ status: 'RESULT_APPROVED', passed: true, writtenScore: 74, resultScore: 92, aiScore: null })
+    expect(await thesisScores(db, learner.id, id, id)).toEqual({ research: 74, defense: 92 })
+    expect((await db.defenseSession.findUniqueOrThrow({ where: { id: session.id } })).state).toBe('COMPLETED')
+    console.log('JOURNEY 6/8: human attendance, evaluation and distinct written/defense marks')
+    // Real automatic graduation registration, administrative approval and
+    // issuance with its independent fresh eligibility check.
+    const grade = await calculateFinalGrade({ userId: learner.id, programId: id, admissionId: id, client: db })
+    expect(grade.earnedScore).toBeGreaterThan(50)
+    const graduation = await db.graduationRequest.findUniqueOrThrow({ where: { enrollmentId: id } })
+    ownedIds.add(graduation.id)
+    expect(graduation).toMatchObject({ ready: true, status: 'PENDING' })
+    expect(graduation.score).toBe(grade.score ?? grade.earnedScore)
+    expect(await db.certificate.count({ where: { enrollmentId: id } })).toBe(0)
+    expect((await completeEnrollmentIfEligible(scope)).code).toBe('ADMIN_GRADUATION_APPROVAL_REQUIRED')
+    await check(await graduate(request({ action: 'APPROVE', requestId: graduation.id, note: 'اعتماد معاملة رحلة الاختبار.' })), 'administrative graduation approval')
+    console.log('JOURNEY 7/8: actual cumulative grade and graduation approval')
+    const issued = await completeEnrollmentIfEligible(scope)
+    expect(issued.ok, issued.error).toBe(true)
+    expect(issued.certificateIssued).toBe(true)
+    expect(issued.certificate).toMatchObject({ userId: learner.id, admissionId: id, enrollmentId: id, type: 'PROGRAM_COMPLETION' })
+    expect(issued.certificate.qrToken).toBeTruthy()
+    ownedIds.add(issued.certificate.id)
+    expect((await db.enrollment.findUniqueOrThrow({ where: { id } })).status).toBe('COMPLETED')
+    expect((await db.admissionApplication.findUniqueOrThrow({ where: { id } })).status).toBe('CERTIFIED')
+    expect((await db.graduationRequest.findUniqueOrThrow({ where: { enrollmentId: id } })).status).toBe('ISSUED')
+    const repeated = await completeEnrollmentIfEligible(scope)
+    expect(repeated.certificateIssued).toBe(false)
+    expect(repeated.certificate.id).toBe(issued.certificate.id)
+    expect(await db.certificate.count({ where: { enrollmentId: id } })).toBe(1)
+    await check(await decide(request({ id: thesisId, action: 'RESULT', fileVersion: 2, sessionId: session.id,
+      passed: false, resultScore: 0, writtenScore: 0 })), 'issued result cannot be rewritten', 409)
+    expect(await db.certificate.findUniqueOrThrow({ where: { id: issued.certificate.id } })).toEqual(issued.certificate)
+    console.log('JOURNEY 8/8: certificate issued once, QR identity and immutable result')
+  } finally {
+    actor = student
+    realGraduationScope = ''
+    for (const key of bufferKeys) fileBuffers.delete(key)
+    // Never delete anything outside this synthetic student's enrollment.
+    const theses = await db.thesisSubmission.findMany({ where: { admissionId: id, userId: learner.id }, select: { id: true } })
+    for (const row of theses) {
+      ownedIds.add(row.id)
+      for (const session of await db.defenseSession.findMany({ where: { thesisId: row.id }, select: { id: true } })) ownedIds.add(session.id)
+      for (const draft of await db.thesisDraft.findMany({ where: { thesisId: row.id }, select: { id: true } })) ownedIds.add(draft.id)
+    }
+    await db.notificationOutbox.deleteMany({ where: { OR: [{ recipientUserId: learner.id },
+      ...Array.from(ownedIds, key => ({ idempotencyKey: { contains: key } }))] } })
+    await db.auditLog.deleteMany({ where: { entityId: { in: [...ownedIds] } } })
+    await db.certificate.deleteMany({ where: { enrollmentId: id } })
+    await db.graduationRequest.deleteMany({ where: { enrollmentId: id } })
+    await db.thesisSubmission.deleteMany({ where: { admissionId: id, userId: learner.id } })
+    await db.thesisTopicRequest.deleteMany({ where: { admissionId: id, userId: learner.id } })
+    await db.examAttempt.deleteMany({ where: { userId: learner.id } })
+    await db.programExamAttempt.deleteMany({ where: { userId: learner.id } })
+    await db.semesterDecision.deleteMany({ where: { enrollmentId: id } })
+    await db.semesterResultApproval.deleteMany({ where: { enrollmentId: id } })
+    await db.enrollmentSemesterState.deleteMany({ where: { enrollmentId: id } })
+    await db.enrollmentRulesSnapshot.deleteMany({ where: { enrollmentId: id } })
+    await db.admissionApplication.deleteMany({ where: { id, userId: learner.id } })
+    await db.enrollment.deleteMany({ where: { id, userId: learner.id } })
+    await db.program.deleteMany({ where: { id, slug: id } })
+    await db.user.deleteMany({ where: { id: learner.id } })
+  }
+}, 90000)
+
