@@ -4548,7 +4548,8 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   // different, transient answer and records nothing.
   const autoResolution = resolveAutoCandidates({
     autoMode: s.autoMode && effectiveOpts.skipAutoSelection !== true,
-    ranking: s.autoRankings[effectiveOpts.purpose || 'CHAT'] || [],
+    ranking: (s.autoRankings[effectiveOpts.purpose || 'CHAT'] || []).filter(candidate =>
+      !effectiveOpts.geminiResponseJsonSchema || structuredReportCandidateAllowed(s, candidate.provider as ConcreteProvider, candidate.model)),
     purpose: effectiveOpts.purpose,
     taskType: effectiveOpts.taskType,
     excludeProviders: [...excluded],
