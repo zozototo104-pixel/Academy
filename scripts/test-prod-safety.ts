@@ -214,7 +214,7 @@ async function testFileAccessPolicyBehavior() {
 function testOfficialSettingsDeploymentHook() {
   const pkg = JSON.parse(file('package.json'))
   const build = String(pkg.scripts?.build || '')
-  assert(build.includes('tsx scripts/prisma-deploy.ts && tsx scripts/migrate-official-ai-settings.ts'), 'official AI settings migration must run immediately after prisma deploy')
+  assert(/tsx scripts\/prisma-deploy\.ts( --migrate)? && tsx scripts\/migrate-official-ai-settings\.ts/.test(build), 'official AI settings migration must run immediately after prisma deploy')
   assert(pkg.scripts?.['settings:migrate:official-ai'] === 'tsx scripts/migrate-official-ai-settings.ts', 'package.json must expose official settings migration script')
 }
 
