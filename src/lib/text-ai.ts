@@ -4194,6 +4194,17 @@ export function __testApplyModelRestrictionForTests(models: string[], provider: 
   return applyModelRestriction(models, provider, restrictToModels)
 }
 
+// For a schema-bound scientific report, intersect the router's candidate
+// pool with the configured academic allowlist. Do not override paid,
+// health, cooldown, stage restrictions or the AUTO qualified ranking.
+// Models retired for a particular test key are not globally blacklisted.
+function structuredReportCandidateAllowed(s: Settings, provider: ConcreteProvider, model: string): boolean {
+  return providerModelListContains(s.academicAllowlist, provider, model)
+    && academicModelAllowed(provider, model)
+    && modelCapabilityAllowed(model)
+    && !/computer[-_. ]?use/i.test(model)
+}
+
 function strictCandidateModelsForRequest(s: Settings, provider: ConcreteProvider, models: string[], taskLevel: TextAiTaskLevel, verifierCall: boolean, autoOverride = false): string[] {
   // Auto's qualified ranking replaces manual model selections. The
   // independence and payment checks still run on the actual candidates.
