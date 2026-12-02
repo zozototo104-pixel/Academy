@@ -7,6 +7,7 @@ import { matchesUploadedTitleChange } from '@/lib/thesis-title-change-policy'
 import { archiveUploadedThesisForTitleChange } from '@/lib/thesis-title-change'
 import { enqueueOutbox } from '@/lib/outbox'
 import { captureLegacyPlan } from '@/lib/thesis-plan-history'
+import { graduationResearchRequirement, readEnrollmentSnapshot } from '@/lib/rules-snapshot'
 
 function clean(value: unknown, max = 3000) {
   return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max)
@@ -42,9 +43,11 @@ export async function reviewThesisTitleRequest(admin: SupervisorActor, body: any
     if (admin.role !== 'ADMIN' && !hasDelegatedTitleAuthority(currentAdmission, admin.id)) return { error: 'لا يوجد تفويض نافذ لاعتماد عنوان هذا التسجيل' } as const
     const enrollment = await tx.enrollment.findUnique({
       where: { userId_programId: { userId: candidate.userId, programId: candidate.programId } },
-      select: { status: true },
+      select: { id: true, status: true },
     })
     if (enrollment?.status !== 'ACTIVE') return { error: 'التسجيل غير نشط' } as const
+    const researchRequired = graduationResearchRequirement(await readEnrollmentSnapshot(tx, enrollment.id))
+    if (researchRequired !== true) return { error: researchRequired === false ? 'هذا التسجيل لا يتطلب بحث تخرج' : 'تعذر التحقق من قواعد الالتحاق المثبتة؛ راجع الإدارة قبل اعتماد عنوان بحث' } as const
     let thesis = await tx.thesisSubmission.findFirst({
       where: { userId: candidate.userId, admissionId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     })
