@@ -3012,7 +3012,7 @@ pgTest('continuous full student research journey through certificate issuance', 
     expect(await db.certificate.count({ where: { enrollmentId } })).toBe(1)
     await check(await decide(request({ id: thesisId, action: 'RESULT', fileVersion: 2, sessionId: session.id,
       passed: false, resultScore: 0, writtenScore: 0 })), 'issued result cannot be rewritten', 409)
-    expect(await db.certificate.findUniqueOrThrow({ where: { id: issued.certificate.id } })).toEqual(issued.certificate)
+    expect(JSON.parse(JSON.stringify(await db.certificate.findUniqueOrThrow({ where: { id: issued.certificate.id } })))).toEqual(issued.certificate)
     const { GET: verifyCertificate } = await import('@/app/api/certificates/verify/route')
     const verification = await check(await verifyCertificate(new NextRequest('https://academy.test/api/certificates/verify?token=' + encodeURIComponent(issued.certificate.qrToken))), 'public QR verification')
     expect(verification.valid).toBe(true)
