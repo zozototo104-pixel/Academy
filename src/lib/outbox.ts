@@ -351,16 +351,25 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
       for (const entry of due) {
         // A saved delivery record is not a permanent grant. Recheck current
         // identity and address before retrying. Never redirect an old email.
-        const current = await resolveRecipients(client, row)
-        if (!current.some(r => r.id === entry.recipientUserId && r.email === entry.email)) {
-          await ledger.updateMany({ where: { id: entry.id, status: { in: ['PENDING','FAILED'] } },
-            data: { status: 'SKIPPED', lastError: 'RECIPIENT_SCOPE_OR_ADDRESS_CHANGED' } })
-          continue
+        const pickRecipient = async (tx: AnyClient, lockReminder: boolean) => {
+          // Linearization point: cancellation and the durable decision to start
+          // an SMTP attempt use the same registration/research locks. Never hold
+          // a database transaction open across an external network send.
+          const current = lockReminder && !await lockCommitteeReminderScope(tx, row)
+            ? [] : await resolveRecipients(tx, row)
+          if (!current.some(r => r.id === entry.recipientUserId && r.email === entry.email)) {
+            await tx.notificationOutboxRecipient.updateMany({ where: { id: entry.id, status: { in: ['PENDING','FAILED'] } },
+              data: { status: 'SKIPPED', lastError: 'RECIPIENT_SCOPE_OR_ADDRESS_CHANGED' } })
+            return { count: 0 }
+          }
+          return tx.notificationOutboxRecipient.updateMany({
+            where: { id: entry.id, status: { in: ['PENDING', 'FAILED'] } },
+            data: { status: 'PROCESSING', attempts: { increment: 1 } },
+          })
         }
-        const picked = await ledger.updateMany({
-          where: { id: entry.id, status: { in: ['PENDING', 'FAILED'] } },
-          data: { status: 'PROCESSING', attempts: { increment: 1 } },
-        })
+        const picked = isCommitteeReminder(row)
+          ? await client.$transaction((tx: AnyClient) => pickRecipient(tx, true))
+          : await pickRecipient(client, false)
         if ((picked as any)?.count !== 1) continue
         let sendError: string | null = null
         sendingStarted = true
