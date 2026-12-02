@@ -145,6 +145,34 @@ function parseDefenseMeetingUrl(raw: unknown): { ok: true; value: string | null 
   }
 }
 
+// Apply one registration/award guard to initial scheduling and every result,
+// including historical attempts without a managed committee session.
+async function requireMutableDefenseRegistration(tx: Prisma.TransactionClient,
+  current: Awaited<ReturnType<typeof lockedResearch>>, action: 'SCHEDULE' | 'RESULT') {
+  const admission = current.admission
+  const allowed = action === 'SCHEDULE' ? ['THESIS', 'SUPERVISOR_ASSIGNED'] : ['SCHEDULED']
+  if (!current.admissionId || !admission?.programId || admission.userId !== current.userId || !allowed.includes(admission.status)) {
+    throw new ResearchError('يلزم تسجيل دراسي نشط ومحدد بالحالة الصحيحة؛ لا يمكن تعديل سجل خريج أو بحث تاريخي غير مربوط', 409)
+  }
+  const programId = admission.programId
+  const program = await tx.program.findUnique({ where: { id: programId }, select: { category: true, slug: true } })
+  if (!program || program.category === 'SERVICE' || getServiceFlow(program.slug)?.isStudyProgram === false) {
+    throw new ResearchError('هذا التسجيل ليس برنامجاً دراسياً',409)
+  }
+  const anchor = await tx.enrollment.findUnique({ where: { userId_programId: { userId: current.userId, programId } }, select: { id: true } })
+  if (!anchor) throw new ResearchError('التسجيل الدراسي غير موجود',409)
+  await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${anchor.id} FOR UPDATE`
+  const enrollment = await tx.enrollment.findUnique({ where: { id: anchor.id }, select: { id: true, status: true, certificateNo: true, finalScore: true } })
+  const registrations = await tx.admissionApplication.count({ where: { userId: current.userId, programId, status: { not: 'REJECTED' } } })
+  const award = await tx.certificate.findFirst({ where: { OR: [{ enrollmentId: anchor.id }, { admissionId: current.admissionId, type: 'PROGRAM_COMPLETION' }] }, select: { id: true } })
+  const graduation = await tx.graduationRequest.findUnique({ where: { enrollmentId: anchor.id }, select: { status: true, certificateId: true } })
+  if (!enrollment || enrollment.status !== 'ACTIVE' || enrollment.certificateNo || enrollment.finalScore != null ||
+      registrations !== 1 || award || graduation?.status === 'ISSUED' || graduation?.certificateId) {
+    throw new ResearchError('التسجيل غير نشط أو ملتبس أو له نتيجة تخرج محفوظة؛ لا يمكن تغييرها',409)
+  }
+
+}
+
 // PATCH /api/admin/thesis — جدولة مناقشة (لجنة + تاريخ) أو اعتماد النتيجة
 export async function PATCH(req: NextRequest) {
   try {
@@ -227,6 +255,8 @@ export async function PATCH(req: NextRequest) {
       if (!committeeList.length || !defenseDate || !Number.isFinite(new Date(defenseDate).getTime())) {
         return NextResponse.json({ error: 'تاريخ المناقشة وأعضاء اللجنة مطلوبون' }, { status: 400 })
       }
+      const scheduledAt = new Date(defenseDate)
+      if (scheduledAt.getTime() <= Date.now()) return NextResponse.json({ error: 'حدد موعداً مستقبلياً للمناقشة' }, { status: 400 })
       if (typeof defenseMode !== 'string' || !Object.hasOwn(defenseModes, defenseMode)) {
         return NextResponse.json({ error: 'اختر طريقة مناقشة صالحة' }, { status: 400 })
       }
@@ -243,27 +273,32 @@ export async function PATCH(req: NextRequest) {
       const updated = await db.$transaction(async tx => {
         // Use the same lock order as title decisions. Neither scheduling nor
         // approval may overtake a pending post-upload title change.
-        if (thesis.admissionId) {
-          const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "AdmissionApplication" WHERE id = ${thesis.admissionId} AND "userId" = ${thesis.userId} FOR UPDATE`
-          if (locked.length !== 1) throw new Error('THESIS_TITLE_SCOPE_CONFLICT')
-          const pending = await tx.thesisTopicRequest.findFirst({
-            where: { admissionId: thesis.admissionId, userId: thesis.userId, changeFromThesisId: id, status: 'PENDING' },
-            select: { id: true },
-          })
-          if (pending) throw new Error('THESIS_TITLE_CHANGE_PENDING')
-        }
+        const current = await lockedResearch(tx, id)
+        if (current.admissionId !== thesis.admissionId || current.userId !== thesis.userId ||
+            current.status !== 'SUBMITTED' || current.fileVersion !== fileVersion ||
+            current.extractionStatus !== 'READY' || current.supervisorReadyVersion !== fileVersion ||
+            !current.fileStorageKey || current.defenseStatus || current.defenseCompletedAt ||
+            current.resultScore != null || current.passed != null) throw new ResearchError('تغيّرت حالة البحث أو نسخته', 409)
+        await requireMutableDefenseRegistration(tx, current, 'SCHEDULE')
+        if (scheduledAt.getTime() <= Date.now()) throw new ResearchError('حدد موعداً مستقبلياً للمناقشة', 400)
+        const pending = await tx.thesisTopicRequest.findFirst({
+          where: { admissionId: current.admissionId!, userId: current.userId, changeFromThesisId: id, status: 'PENDING' },
+          select: { id: true },
+        })
+        if (pending) throw new Error('THESIS_TITLE_CHANGE_PENDING')
         if (await tx.defenseSession.findFirst({ where: { thesisId: id }, select: { id: true } })) {
           throw new ResearchError('استخدم إعادة جدولة المحاولة السابقة؛ لا تنشئ رسماً أو موعداً أولياً جديداً', 409)
         }
         const scheduled = await tx.thesisSubmission.update({
           where: { id, status: 'SUBMITTED', extractionStatus: 'READY', supervisorReadyVersion: fileVersion, fileVersion },
-          data: { status: 'SCHEDULED', defenseDate: new Date(defenseDate), committee: JSON.stringify(committeeList),
+          data: { status: 'SCHEDULED', defenseDate: scheduledAt, committee: JSON.stringify(committeeList),
             agentMember: member || null, defenseMode, defenseLocation: defenseMode === 'ONSITE' ? location : null,
             defenseMeetingUrl: defenseMode === 'ONSITE' ? null : link.value },
         })
-        if (thesis.admissionId) await tx.admissionApplication.update({
-          where: { id: thesis.admissionId, userId: thesis.userId }, data: { status: 'SCHEDULED' },
+        const admissionChanged = await tx.admissionApplication.updateMany({
+          where: { id: current.admissionId!, userId: current.userId, status: current.admission!.status }, data: { status: 'SCHEDULED' },
         })
+        if (admissionChanged.count !== 1) throw new ResearchError('تغيّرت حالة التسجيل', 409)
         let feeTransactionId: string | null = null
         if (member && settings) {
           const [agent] = await tx.$queryRaw<{ id: string; committeeFee: number | null }[]>
@@ -326,6 +361,8 @@ export async function PATCH(req: NextRequest) {
       const updated = await db.$transaction(async tx => {
         const current = await lockedResearch(tx, id)
         if (current.status !== 'SCHEDULED' || current.fileVersion !== fileVersion || current.admissionId !== thesis.admissionId) throw new ResearchError('تغيّرت نسخة البحث', 409)
+        await requireMutableDefenseRegistration(tx, current, 'RESULT')
+        if (current.resultScore != null || current.passed != null) throw new ResearchError('توجد نتيجة سابقة؛ يلزم مراجعة مستقلة', 409)
         const session = await tx.defenseSession.findFirst({ where: { thesisId: id }, orderBy: { attempt: 'desc' }, include: { attendanceEvents: true, members: true, memberEvaluations: true, evaluationApproval: true, outcomeDecisions: true } })
         let attendance = String(defenseAttendance || '').trim().slice(0, 1000)
         let minutes = current.defenseMinutes || ''
@@ -348,25 +385,9 @@ export async function PATCH(req: NextRequest) {
             // Match the reopening path's certificate and registration guard.
             // A completed/issued historical award must never be rewritten by
             // a pending managed result, even if attendance and marks match.
-            const programId = current.admission.programId
-            if (!programId || current.resultScore != null || current.passed != null ||
+            if (current.resultScore != null || current.passed != null ||
                 current.writtenScore != null || current.writtenScoreCommitteeRecorded) {
               throw new ResearchError('التسجيل غير محدد أو توجد نتيجة سابقة؛ يلزم مراجعة مستقلة',409)
-            }
-            const program = await tx.program.findUnique({ where: { id: programId }, select: { category: true, slug: true } })
-            if (!program || program.category === 'SERVICE' || getServiceFlow(program.slug)?.isStudyProgram === false) {
-              throw new ResearchError('هذا التسجيل ليس برنامجاً دراسياً',409)
-            }
-            const anchor = await tx.enrollment.findUnique({ where: { userId_programId: { userId: current.userId, programId } }, select: { id: true } })
-            if (!anchor) throw new ResearchError('التسجيل الدراسي غير موجود',409)
-            await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${anchor.id} FOR UPDATE`
-            const enrollment = await tx.enrollment.findUnique({ where: { id: anchor.id }, select: { id: true, status: true, certificateNo: true, finalScore: true } })
-            const registrations = await tx.admissionApplication.count({ where: { userId: current.userId, programId, status: { not: 'REJECTED' } } })
-            const award = await tx.certificate.findFirst({ where: { enrollmentId: anchor.id }, select: { id: true } })
-            const graduation = await tx.graduationRequest.findUnique({ where: { enrollmentId: anchor.id }, select: { status: true, certificateId: true } })
-            if (!enrollment || enrollment.status !== 'ACTIVE' || enrollment.certificateNo || enrollment.finalScore != null ||
-                registrations !== 1 || award || graduation?.status === 'ISSUED' || graduation?.certificateId) {
-              throw new ResearchError('التسجيل غير نشط أو ملتبس أو له نتيجة تخرج محفوظة؛ لا يمكن تغييرها',409)
             }
             const approval = session.evaluationApproval
             const aggregate = aggregateMemberEvaluations(eligibleDefenseEvaluators(session),session.memberEvaluations,session.committeeRevision,session.lifecycleRevision)
@@ -400,9 +421,10 @@ export async function PATCH(req: NextRequest) {
           data: { status: 'RESULT_APPROVED', defenseStatus: 'COMPLETED', defenseCompletedAt: current.defenseCompletedAt || new Date(),
             writtenScore, writtenScoreCommitteeRecorded: true, resultScore, passed, defenseAttendance: attendance, defenseMinutes: minutes, reviewedAt: new Date() },
         })
-        if (thesis.admissionId) await tx.admissionApplication.update({
-          where: { id: thesis.admissionId, userId: thesis.userId }, data: { status: 'RESULT_APPROVED' },
+        const admissionChanged = await tx.admissionApplication.updateMany({
+          where: { id: current.admissionId!, userId: current.userId, status: 'SCHEDULED' }, data: { status: 'RESULT_APPROVED' },
         })
+        if (admissionChanged.count !== 1) throw new ResearchError('تغيّرت حالة التسجيل', 409)
         await tx.thesisReviewNote.create({ data: { thesisId: id, stage: 'RESULT', action: 'RESULT_NOTE', authorId: admin.id,
           authorName: admin.name, note: `البحث المكتوب: ${writtenScore}/100، المناقشة: ${resultScore}/100. ${safeReviewNote}` } })
         const notice = await enqueueOutbox(tx, {
