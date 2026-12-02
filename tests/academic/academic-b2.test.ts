@@ -283,6 +283,66 @@ describe('academic B2 safety', () => {
     expect(payload.certificate.revokedAt).toBeTruthy()
   })
 
+  test('restoration refuses missing original admission, incomplete revocation and administrative cascade', async () => {
+    Object.assign(certificate, { valid: false, revokedAt: new Date(), revokedById: 'admin-1', revokedReason: 'إلغاء بالخطأ', admissionId: null })
+    const restore = () => adminCertificatesRoute.PATCH(new NextRequest('https://academy.test/api/admin/certificates', {
+      method: 'PATCH', body: JSON.stringify({ id: certificate.id, action: 'restore', reason: 'تصحيح قرار إداري' }),
+    }))
+    const absent = await restore()
+    expect(absent.status).toBe(409)
+    expect((await json(absent)).error).toContain('طلب الالتحاق الأصلي')
+    expect(certificate.valid).toBe(false)
+    certificate.admissionId = 'adm-new'
+    certificate.revokedById = null
+    expect((await restore()).status).toBe(409)
+    certificate.revokedById = 'admin-1'
+    certificate.agentId = 'revoked-agency'
+    expect((await restore()).status).toBe(409)
+    expect(certificate.valid).toBe(false)
+  })
+
+  test('legacy restoration preserves original certificate and records prior revocation, with no repeat', async () => {
+    const before = { serial: certificate.serial, qrToken: certificate.qrToken, issuedAt: certificate.issuedAt, grade: certificate.grade, stampedFileKey: 'legacy/file.pdf' }
+    Object.assign(certificate, before, { legacy: true, valid: false, revokedAt: new Date(), revokedById: 'admin-1', revokedReason: 'إلغاء بالخطأ' })
+    const original = { ...certificate }
+    const auditRows: any[] = []
+    const oldTransaction = db.$transaction
+    db.$transaction = async (fn: any) => fn({
+      certificate: {
+        updateMany: async ({ where, data }: any) => {
+          if (!matchWhere(certificate, where)) return { count: 0 }
+          Object.assign(certificate, data)
+          return { count: 1 }
+        },
+        findUniqueOrThrow: async () => ({ ...certificate }),
+      },
+      auditLog: { create: async ({ data }: any) => { auditRows.push(data); return data } },
+    })
+    try {
+      const restore = (reason: string) => adminCertificatesRoute.PATCH(new NextRequest('https://academy.test/api/admin/certificates', {
+        method: 'PATCH', body: JSON.stringify({ id: certificate.id, action: 'restore', reason }),
+      }))
+      expect((await restore('')).status).toBe(400)
+      expect((await restore('تصحيح قرار إداري')).status).toBe(200)
+      expect(certificate.valid).toBe(true)
+      expect(certificate.revokedAt).toBeNull()
+      expect(certificate.revokedById).toBeNull()
+      expect(certificate.revokedReason).toBeNull()
+      for (const [key, value] of Object.entries(before)) expect(certificate[key]).toEqual(value)
+      expect(auditRows).toHaveLength(1)
+      expect(auditRows[0].action).toBe('RESTORE_CERTIFICATE')
+      expect(JSON.parse(auditRows[0].details).previousRevocation.reason).toBe(original.revokedReason)
+      const verified = await json(await verifyCertificateRoute.GET(new NextRequest('https://academy.test/api/certificates/verify?serial=AACT-C-2026-00001')))
+      expect(verified.valid).toBe(true)
+      expect(verified.certificate.revokedAt).toBeNull()
+      expect(verified.certificate.statusLabel).toBe('سارية')
+      expect((await restore('تصحيح قرار إداري')).status).toBe(409)
+      expect(auditRows).toHaveLength(1)
+    } finally {
+      db.$transaction = oldTransaction
+    }
+  })
+
   const plan = { stage: 'PLAN', title: 'عنوان محدث للبحث', abstract: 'هذا ملخص طويل بما يكفي لاجتياز شرط الخمسين حرفاً ويخص التسجيل المحدد فقط.' }
   const post = (values: Record<string, unknown> = {}) => thesisRoute.POST(new NextRequest('https://academy.test/api/thesis', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...plan, ...values }),
