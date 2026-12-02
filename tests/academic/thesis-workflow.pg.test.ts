@@ -2629,7 +2629,7 @@ pgTest('continuous full student research journey through certificate issuance', 
       description: 'منهاج اصطناعي للاختبار فقط', semestersCount: 2, maxStudyDays: 180, price: 1200,
       admissionRules: { requiredDocuments: ['DEGREE', 'ID', 'PHOTO', 'CV'] },
       academicApproved: true, academicApprovedAt: new Date(), academicApprovedById: admin.id, academicReadinessStatus: 'APPROVED', registrationStatus: 'OPEN' } })
-    const curriculum = []
+    const curriculum: Array<{ semester: number; unit: { id: string }; quiz: { id: string; questions: Array<{ id: string }> }; exam: { id: string; questions: Array<{ id: string }> }; assignment: { id: string } }> = []
     for (const semester of [1, 2]) {
       const unit = await db.unit.create({ data: { programId: id, semester, order: 1,
         title: 'QA وحدة الفصل ' + semester, content: JSON.stringify([{ heading: 'الحوكمة', body: 'الرقابة والمساءلة وإدارة المخاطر' }]), status: 'APPROVED' } })
