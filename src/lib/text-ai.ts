@@ -177,6 +177,9 @@ export interface TextAiCallOpts {
   temperature?: number
   maxOutputTokens?: number
   json?: boolean
+  // Optional provider schema for a specific JSON task. The caller's validate
+  // callback remains mandatory for interpreting the output.
+  geminiResponseJsonSchema?: Record<string, unknown>
   // Scoped to book enrichment when APINEX's structured-output compatibility fails.
   apinexPromptOnlyJson?: boolean
   routerPolicy?: TextAiRouterPolicy
