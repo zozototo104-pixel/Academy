@@ -10,6 +10,10 @@ let thesisMaintenanceFailure = ''
 const thesisJobs: string[] = []
 const healthDb = {
   setting: settingStore(),
+  defenseRecordingUploadChunk: {
+    findMany: async () => [],
+    deleteMany: async () => ({ count: 0 }),
+  },
   thesisDraftChunk: {
     findMany: async () => {
       if (thesisMaintenanceFailure === 'find') throw Error('fixture lookup failure')
