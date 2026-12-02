@@ -333,13 +333,8 @@ export async function PATCH(req: NextRequest) {
 
     if (body.action === 'restore') {
       if (revocationReason.length < 6) return NextResponse.json({ error: 'سبب إعادة اعتماد الشهادة إلزامي (6 أحرف على الأقل)' }, { status: 400 })
-      if (cert.valid && !cert.revokedAt) return NextResponse.json({ error: 'الشهادة سارية بالفعل' }, { status: 409 })
-      // Only reverse an explicit individual certificate revocation, never a
-      // suspension/cascade from an agent or accreditation decision.
-      if (!cert.revokedAt || !cert.revokedById || !cert.revokedReason || cert.agentId ||
-          !['PROGRAM_COMPLETION', 'COMPREHENSIVE_EXAM'].includes(cert.type)) {
-        return NextResponse.json({ error: 'هذه الشهادة لا تقبل إعادة الاعتماد من هذا المسار؛ راجع سبب الإيقاف الأصلي' }, { status: 409 })
-      }
+      const blocked = certificateRestorationBlockReason(cert)
+      if (blocked) return NextResponse.json({ error: blocked }, { status: 409 })
 
       return await db.$transaction(async (tx) => {
         const conflict = (error: string) => NextResponse.json({ error }, { status: 409 })
