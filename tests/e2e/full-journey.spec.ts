@@ -611,7 +611,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
         target = parsed.pathname + parsed.search
         if (input.headers.get('content-type')?.startsWith('multipart/form-data')) {
           const multipart: Record<string, string | { name: string; mimeType: string; buffer: Buffer }> = {}
-          for (const [key, value] of (await input.formData()).entries()) {
+          for (const [key, value] of (await input.formData()).entries() as unknown as Iterable<[string, string | File]>) {
             multipart[key] = typeof value === 'string' ? value : { name: value.name, mimeType: value.type, buffer: Buffer.from(await value.arrayBuffer()) }
           }
           return page.request.fetch(target, { method, multipart, timeout: 90_000 })
