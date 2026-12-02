@@ -52,8 +52,21 @@ export async function GET(req: NextRequest) {
           typeof expectedDigest !== 'string' || createHash('sha256').update(stored.buffer).digest('hex') !== expectedDigest) {
         throw new ResearchError('التسجيل غير متاح أو لا يطابق النسخة المؤرشفة', 404)
       }
-      return new NextResponse(new Uint8Array(stored.buffer), { headers: { ...headers, 'Content-Type': entry.mimeType!,
-        'Content-Length': String(stored.buffer.length), 'Content-Disposition': 'attachment; filename="defense-recording.' + (entry.mimeType === 'video/mp4' ? 'mp4' : 'webm') + '"' } })
+      // Verify the complete bounded archive before emitting any bytes. Stream
+      // the verified content in small chunks to avoid the function's buffered
+      // response limit; no unverified bytes or public storage URL are exposed.
+      const verifiedBytes = stored.buffer
+      let offset = 0
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (offset >= verifiedBytes.length) { controller.close(); return }
+          const end = Math.min(offset + 64 * 1024, verifiedBytes.length)
+          controller.enqueue(new Uint8Array(verifiedBytes.subarray(offset, end)))
+          offset = end
+        },
+      })
+      return new NextResponse(stream, { headers: { ...headers, 'Content-Type': entry.mimeType!,
+        'Content-Disposition': 'attachment; filename="defense-recording.' + (entry.mimeType === 'video/mp4' ? 'mp4' : 'webm') + '"' } })
     }
     const requested = Number(req.nextUrl.searchParams.get('page') || 1)
     if (!Number.isSafeInteger(requested) || requested < 1 || requested > 100000) throw new ResearchError('رقم الصفحة غير صالح', 400)
