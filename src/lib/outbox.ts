@@ -71,6 +71,26 @@ function plainNoticeHtml(value: unknown) {
 // permanent grant. Revalidate its exact revisions and membership before
 // platform delivery and every email attempt. Other historical notices
 // (including removal notices) intentionally retain their original recipients.
+function isCommitteeReminder(row: any) {
+  return row.kind === 'DEFENSE' && String(row.idempotencyKey || '').startsWith('defense-committee-reminder:')
+}
+
+// Use the same admission -> thesis lock order as lockedResearch(), which
+// serializes cancellation, rescheduling and committee changes. Do not lock
+// outbox first: the cancellation path may enqueue events under the research lock.
+async function lockCommitteeReminderScope(tx: AnyClient, row: any) {
+  const match = /^defense-committee-reminder:([^:]+):(\d+):(\d+):(.+)$/.exec(String(row.idempotencyKey || ''))
+  if (!match) return false
+  const anchor = await tx.defenseSession.findUnique({ where: { id: match[1] }, select: { thesisId: true } })
+  if (!anchor) return false
+  const research = await tx.thesisSubmission.findUnique({ where: { id: anchor.thesisId }, select: { userId: true, admissionId: true } })
+  if (!research?.admissionId) return false
+  const admissions = await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${research.admissionId} AND "userId" = ${research.userId} FOR UPDATE`
+  if (admissions.length !== 1) return false
+  const theses = await tx.$queryRaw`SELECT id FROM "ThesisSubmission" WHERE id = ${anchor.thesisId} AND "admissionId" = ${research.admissionId} AND "userId" = ${research.userId} FOR UPDATE`
+  return theses.length === 1
+}
+
 async function currentCommitteeReminderRecipient(client: AnyClient, row: any): Promise<boolean> {
   const match = /^defense-committee-reminder:([^:]+):(\d+):(\d+):(.+)$/.exec(String(row.idempotencyKey || ''))
   if (!match || row.recipientRole || match[4] !== row.recipientUserId) return false
@@ -112,8 +132,7 @@ async function currentCommitteeReminderRecipient(client: AnyClient, row: any): P
 }
 
 async function resolveRecipients(client: AnyClient, row: any): Promise<Array<{ id: string; email: string | null; name: string | null }>> {
-  if (row.kind === 'DEFENSE' && String(row.idempotencyKey || '').startsWith('defense-committee-reminder:') &&
-      !await currentCommitteeReminderRecipient(client, row)) return []
+  if (isCommitteeReminder(row) && !await currentCommitteeReminderRecipient(client, row)) return []
   if (row.recipientRole === 'ADMINS') {
     const admins = await client.user.findMany({
       where: { role: 'ADMIN', status: 'ACTIVE' },
@@ -189,8 +208,10 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
   })
   for (const row of pending) {
     try {
-      const recipients = await resolveRecipients(client, row)
       const delivered = await client.$transaction(async (tx: AnyClient) => {
+        // Resolve reminder validity while holding the same lock as cancellation.
+        const recipients = isCommitteeReminder(row) && !await lockCommitteeReminderScope(tx, row)
+          ? [] : await resolveRecipients(tx, row)
         // Claim before creating notifications, with a conditional write inside
         // the same transaction. Concurrent dispatchers can see the same PENDING
         // row, but only one can transition it to SENT.
