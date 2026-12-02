@@ -57,6 +57,9 @@ jobs:
           set -euo pipefail
           mkdir -p test-results/research-journey
           bun test tests/academic/thesis-workflow.pg.test.ts 2>&1 | tee test-results/research-journey/results.txt
+          for stage in {1..6}; do
+            grep -F "PLATFORM ${stage}/6:" test-results/research-journey/results.txt >/dev/null
+          done
           for stage in {1..8}; do
             grep -F "JOURNEY ${stage}/8:" test-results/research-journey/results.txt >/dev/null
           done
