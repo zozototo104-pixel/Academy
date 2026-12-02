@@ -261,6 +261,33 @@ jobs:
       - name: Validate E2E base URL allowlist
         run: bash scripts/validate-e2e-base-url.sh "${E2E_BASE_URL}"
 
+      - name: Attest QA runtime and runner Neon identity before authentication
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun -e '
+            import { PrismaClient } from "@prisma/client";
+            const db = new PrismaClient();
+            const expected = { project_id: "muddy-boat-52214354", branch_id: "br-shiny-sunset-b1iiu9k5", database_name: "neondb" };
+            try {
+              const headers: Record<string, string> = {};
+              if (process.env.VERCEL_AUTOMATION_BYPASS_SECRET) headers["x-vercel-protection-bypass"] = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
+              const base = process.env.E2E_BASE_URL!.replace(/\/+$/, "");
+              const info = await fetch(base + "/api/deploy-info", { headers, redirect: "error" });
+              const version = (await info.json()).version;
+              if (!info.ok || version?.env !== "preview" || version?.commit !== process.env.GITHUB_SHA) throw new Error("Wrong preview deployment");
+              const runtime = await fetch(base + "/api/admin/full-journey?qaDbIdentity=1", { headers, redirect: "error" });
+              if (!runtime.ok || (await runtime.json()).qaDatabaseVerified !== true) throw new Error("Preview is not the verified Neon QA branch");
+              const rows = await db.$queryRaw`SELECT current_setting(${"neon.project_id"}, true) AS project_id, current_setting(${"neon.branch_id"}, true) AS branch_id, current_database() AS database_name`;
+              const identity = (rows as Array<typeof expected>)[0];
+              if (!identity || Object.entries(expected).some(([key, value]) => identity[key as keyof typeof expected] !== value)) throw new Error("Runner does not use verified QA branch");
+              console.log("QA_DB_IDENTITY_VERIFIED: same Neon project, branch and database; preview matches workflow commit");
+            } catch {
+              console.error("QA isolation or exact-commit attestation failed; refusing to authenticate or write.");
+              process.exitCode = 1;
+            } finally { await db.$disconnect(); }
+          '
+
       - name: Verify deployed QA preview matches workflow commit
         run: bash scripts/e2e-strict-preflight.sh
 
