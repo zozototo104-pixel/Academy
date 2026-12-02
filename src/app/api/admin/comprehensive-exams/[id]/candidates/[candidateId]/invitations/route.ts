@@ -119,6 +119,14 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
     const token = createComprehensiveExamInviteToken()
     const expiresAt = comprehensiveExamInviteExpiresAt()
     const result = await db.$transaction(async (tx) => {
+      // Serialize contact corrections with invitation issuance. A request
+      // prepared before a correction must not create a link for stale data.
+      await tx.$queryRaw`SELECT id FROM "ComprehensiveExamCandidate" WHERE id = ${candidate.id} FOR UPDATE`
+      const currentCandidate = await tx.comprehensiveExamCandidate.findFirst({ where: { id: candidate.id, examId: id } })
+      if (!currentCandidate || currentCandidate.status !== 'APPROVED' ||
+          currentCandidate.updatedAt.getTime() !== candidate.updatedAt.getTime()) {
+        throw new ComprehensiveExamPhase2Error(409, 'CANDIDATE_CHANGED', 'تغيّرت بيانات المرشح — حدّث القائمة وأصدر الدعوة مجدداً')
+      }
       const readyExam = await tx.comprehensiveExam.findFirst({ where: { id: exam.id, status: 'READY' }, select: { id: true } })
       if (!readyExam) throw new ComprehensiveExamPhase2Error(409, 'EXAM_NOT_READY', 'أُلغي نشر الامتحان أثناء إصدار الدعوة')
       const live = await tx.comprehensiveExamInvitation.findFirst({
