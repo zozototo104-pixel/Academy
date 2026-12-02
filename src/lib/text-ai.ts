@@ -4003,6 +4003,18 @@ export function __testNvidiaCompatSmartFilterSmokeForTests(): { models: string[]
 async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts): Promise<{ text: string; jsonOk?: boolean; retriedJson?: boolean }> {
   const first = await callProvider(provider, s, key, model, opts)
   if (!opts.json) return { text: first }
+  if (opts.geminiResponseJsonSchema) {
+    // Do not extract objects from arrays, repair broken structure or rewrite
+    // literal quotations in schema-bound reports. Validate the exact response.
+    try {
+      const parsed: unknown = JSON.parse(first)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('ROOT_OBJECT_REQUIRED')
+      return { text: first, jsonOk: true }
+    } catch {
+      const error = Object.assign(new Error('SCHEMA_VALIDATION_FAILED: expected one JSON object'), { code: 'SCHEMA_VALIDATION_FAILED' })
+      throw error
+    }
+  }
   const repaired = tryRepairJsonText(first)
   if (repaired.ok) return { text: repaired.text, jsonOk: true }
 
