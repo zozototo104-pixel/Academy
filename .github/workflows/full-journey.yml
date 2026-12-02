@@ -238,6 +238,7 @@ jobs:
       DATABASE_URL: postgresql://audit:audit_browser_fixture_only@127.0.0.1:5432/academy_audit_browser
       DIRECT_URL: postgresql://audit:audit_browser_fixture_only@127.0.0.1:5432/academy_audit_browser
       BROWSER_JOURNEY_LOCAL: "1"
+      CRON_SECRET: disposable-browser-cron-only
       E2E_BASE_URL: http://127.0.0.1:3000
       NEXT_PUBLIC_APP_URL: http://127.0.0.1:3000
       AACT_ALLOW_LOCAL_UPLOADS: "true"
@@ -321,6 +322,7 @@ jobs:
       E2E_ALLOWED_BASE_URLS: ${{ vars.QA_ALLOWED_BASE_URLS }}
       E2E_QA_ONLY: "1"
       E2E_ENFORCE_COMMIT_MATCH: "1"
+      AACT_QA_DB_IDENTITY: ${{ vars.AACT_QA_DB_IDENTITY }}
 
     steps:
       - name: Checkout repository
@@ -345,7 +347,7 @@ jobs:
         run: |
           set -euo pipefail
           missing=0
-          for name in E2E_BASE_URL E2E_ADMIN_EMAIL E2E_ADMIN_PASSWORD DATABASE_URL; do
+          for name in E2E_BASE_URL E2E_ADMIN_EMAIL E2E_ADMIN_PASSWORD DATABASE_URL AACT_QA_DB_IDENTITY; do
             if [ -z "${!name:-}" ]; then
               echo "Missing required value: $name"
               missing=1
@@ -366,8 +368,9 @@ jobs:
             import { PrismaClient } from "@prisma/client";
             import { createHash } from "node:crypto";
             const db = new PrismaClient();
-            const expected = process.env.AACT_QA_DB_IDENTITY;
+            const expected = process.env.AACT_QA_DB_IDENTITY?.trim();
             try {
+              if (!expected || !/^[a-z0-9-]+:br-[a-z0-9-]+:[a-zA-Z0-9_-]+$/.test(expected)) throw new Error("Independent QA identity is required");
               const headers: Record<string, string> = {};
               if (process.env.VERCEL_AUTOMATION_BYPASS_SECRET) headers["x-vercel-protection-bypass"] = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
               const base = process.env.E2E_BASE_URL!.replace(/\/+$/, "");
@@ -381,7 +384,7 @@ jobs:
               const identity = (rows as Array<{ project_id: string | null; branch_id: string | null; database_name: string }>)[0];
               if (!identity?.project_id || !identity.branch_id || !identity.database_name) throw new Error("Missing Neon identity");
               const actual = [identity.project_id, identity.branch_id, identity.database_name].join(":");
-              if (expected && actual !== expected) throw new Error("Runner differs from configured QA identity");
+              if (actual !== expected) throw new Error("Runner differs from configured QA identity");
               if (createHash("sha256").update(actual).digest("hex") !== attestation.fingerprint) throw new Error("Runner differs from preview runtime QA identity");
               console.log("QA_DB_IDENTITY_VERIFIED: same Neon project, branch and database; preview matches workflow commit");
             } catch {
