@@ -956,7 +956,26 @@ async function createServiceAndContact(admin: { id: string; name: string }, stam
   return { service, serviceInvoice, servicePaid, deliverable, contact }
 }
 
-export async function GET() {
+// Server-reported Neon identity, not a comparison of connection string labels.
+// Never return credentials, hostnames, user records or migration contents.
+async function verifyJourneyQaDatabase() {
+  if (process.env.VERCEL_ENV !== 'preview' || process.env.AACT_PREVIEW_DB_ISOLATED !== 'true') return false
+  const [identity] = await db.$queryRaw<Array<{ project_id: string | null; branch_id: string | null; database_name: string }>>`
+    SELECT current_setting('neon.project_id', true) AS project_id,
+           current_setting('neon.branch_id', true) AS branch_id,
+           current_database() AS database_name
+  `
+  return identity?.project_id === 'muddy-boat-52214354' &&
+    identity.branch_id === 'br-shiny-sunset-b1iiu9k5' && identity.database_name === 'neondb'
+}
+
+export async function GET(req: NextRequest) {
+  // Deliberately read-only and usable before the first login/session write.
+  // Only a boolean is exposed; production and any other branch fail closed.
+  if (req.nextUrl.searchParams.get('qaDbIdentity') === '1') {
+    const verified = await verifyJourneyQaDatabase().catch(() => false)
+    return NextResponse.json({ qaDatabaseVerified: verified }, { status: verified ? 200 : 403, headers: { 'Cache-Control': 'no-store' } })
+  }
   try {
     await requireAdmin()
     const recent = await db.auditLog.findMany({
