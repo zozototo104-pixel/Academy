@@ -5,7 +5,7 @@ import dynamic from 'next/dynamic'
 import { api } from '@/lib/store'
 import { ThesisFileReport, type ArchivedThesisFile } from '@/components/aact/ThesisFileReport'
 import { StudentThesisExtensionPanel, type ThesisDeadlineInfo, type ThesisExtensionItem } from '@/components/aact/ThesisExtensions'
-import { deriveThesisJourney, type JourneyState } from '@/lib/thesis-journey'
+import { deriveThesisJourney, thesisResultLabel, type JourneyState } from '@/lib/thesis-journey'
 import { ThesisTitleAssistance } from '@/components/aact/ThesisTitleAssistance'
 import { ThesisPlanHistory } from '@/components/aact/ThesisPlanHistory'
 import { ThesisDrafts } from '@/components/aact/ThesisDrafts'
@@ -648,7 +648,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
                   الدرجة النهائية للمناقشة
                   {thesis.writtenScore != null && <p>{writtenScoreLabel(thesis.writtenScoreCommitteeRecorded)}: {thesis.writtenScore}/100</p>}
                   <br />
-                  {thesis.passed ? 'النتيجة: ناجح — مبارك!' : 'النتيجة: لم يجتز — راجع ملاحظات اللجنة أعلاه'}
+                  {thesisResultLabel(thesis.passed)}
                 </span>
               </div>
             )}
