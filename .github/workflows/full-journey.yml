@@ -12,6 +12,61 @@ permissions:
   contents: read
 
 jobs:
+  graduation-research-journey:
+    name: Full student research journey — eligibility to certificate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Keep real academic state transitions on a disposable database. This
+    # job intentionally has no QA/production credentials or external providers.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: audit
+          POSTGRES_PASSWORD: audit_ci_test_only
+          POSTGRES_DB: academy_audit_journey
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U audit -d academy_audit_journey"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CI: true
+      DATABASE_URL: postgresql://audit:audit_ci_test_only@127.0.0.1:5432/academy_audit_journey
+      DIRECT_URL: postgresql://audit:audit_ci_test_only@127.0.0.1:5432/academy_audit_journey
+      ACADEMY_AUDIT_TEST_DB: postgresql://audit:audit_ci_test_only@127.0.0.1:5432/academy_audit_journey
+      AACT_ALLOW_LOCAL_UPLOADS: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Generate Prisma and apply committed migrations
+        run: |
+          bunx prisma generate
+          bunx prisma migrate deploy
+      - name: Run continuous student graduation research journey
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p test-results/research-journey
+          bun test tests/academic/thesis-workflow.pg.test.ts -t 'continuous full student research journey through certificate issuance' 2>&1 | tee test-results/research-journey/results.txt
+          for stage in {1..8}; do
+            grep -F "JOURNEY ${stage}/8:" test-results/research-journey/results.txt >/dev/null
+          done
+      - name: Upload isolated research journey report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: graduation-research-journey-report
+          path: test-results/research-journey/results.txt
+          if-no-files-found: warn
   full-journey:
     name: End-to-end platform business journey
     runs-on: ubuntu-latest
