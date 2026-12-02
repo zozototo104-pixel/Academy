@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { __resetTextAiStateForTests, textAiComplete, textAiDiagnostics } from '../src/lib/text-ai'
+import { __resetTextAiStateForTests, textAiComplete, textAiCompleteJson, textAiDiagnostics } from '../src/lib/text-ai'
+import { scientificGroupResponseJsonSchema, parseScientificOutput } from '../src/lib/thesis-scientific-report'
 
 type FetchCall = { url: string; init?: RequestInit }
 
