@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from 'bun:test'
 mock.module('@/lib/db', () => ({ db: {} }))
 const { calculateFinalGrade } = await import('../../src/lib/final-grade')
 const { calculateSemesterAverages } = await import('../../src/lib/semester-grade')
-const { captureEnrollmentSnapshot, ensureEnrollmentSnapshot } = await import('../../src/lib/rules-snapshot')
+const { captureEnrollmentSnapshot, ensureEnrollmentSnapshot, graduationResearchRequirement } = await import('../../src/lib/rules-snapshot')
 const { gradingFormulaSignature } = await import('../../src/lib/program-tracks')
 
 // T1 — شرط إغلاق المرحلة الثالثة (قرار المالك 2026-11-05): تغيير الأوزان
@@ -119,6 +119,35 @@ describe('لقطة قواعد الالتحاق المجمّدة', () => {
     const second = await captureEnrollmentSnapshot(client, ENROLLMENT, 'ENROLLMENT')
     expect(second?.weights).toEqual(first?.weights)
     expect(state.snapshots.size).toBe(1)
+  })
+
+  test('adding/removing research in approved admission rules affects new enrollments only', async () => {
+    const withoutResearch = [
+      { key: 'semester1_quizzes', label: 'اختبارات الفصل الأول', weight: 20 },
+      { key: 'semester1_exam', label: 'امتحان الفصل الأول', weight: 30 },
+      { key: 'semester2_quizzes', label: 'اختبارات الفصل الثاني', weight: 20 },
+      { key: 'semester2_exam', label: 'امتحان الفصل الثاني', weight: 30 },
+    ]
+    const { state, client } = makeWorld(W1)
+    const before = await captureEnrollmentSnapshot(client, ENROLLMENT, 'ENROLLMENT')
+    expect(graduationResearchRequirement(before)).toBe(true)
+    state.admissionRules = rules(withoutResearch, '2026-07-01T00:00:00Z')
+    const second = { ...ENROLLMENT, id: 'enr2', createdAt: new Date('2026-08-01T00:00:00Z') }
+    const exempt = await captureEnrollmentSnapshot(client, second, 'ENROLLMENT')
+    expect(exempt?.weightSource).toBe('academic_profile')
+    expect(exempt?.requirements.requiredComponents).toEqual(['semester1_exam', 'semester2_exam'])
+    expect(graduationResearchRequirement(exempt)).toBe(false)
+    expect(graduationResearchRequirement(await ensureEnrollmentSnapshot(client, ENROLLMENT))).toBe(true)
+    // Same program now reintroduces research; its previously exempt cohort remains exempt.
+    state.admissionRules = rules(W2, '2026-09-01T00:00:00Z')
+    const third = { ...ENROLLMENT, id: 'enr3', createdAt: new Date('2026-10-01T00:00:00Z') }
+    expect(graduationResearchRequirement(await captureEnrollmentSnapshot(client, third, 'ENROLLMENT'))).toBe(true)
+    expect(await ensureEnrollmentSnapshot(client, second)).toEqual(exempt)
+    expect(await ensureEnrollmentSnapshot(client, ENROLLMENT)).toEqual(before)
+    expect(graduationResearchRequirement(null)).toBeNull()
+    expect(graduationResearchRequirement({ ...exempt!, weights: {} })).toBeNull()
+    expect(graduationResearchRequirement({ ...exempt!, requirements: { ...exempt!.requirements, requiredComponents: [] } })).toBeNull()
+    expect(state.snapshots.size).toBe(3)
   })
 
   test('الاستكمال عند أول احتساب يُعلَّم BACKFILL بأمانة', async () => {
