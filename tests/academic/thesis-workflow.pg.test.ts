@@ -693,6 +693,53 @@ pgTest('automatic eligibility checks the scoped academic gate and queues each re
   }
 })
 
+pgTest('graduation readiness queues only lawful final-semester admin notices and rolls back failed writes', async () => {
+  const { enqueueReadyGraduationAdminNotice } = await import('@/lib/semester-decision')
+  const id = prefix + '-graduation-notice'
+  const now = new Date('2026-01-02T12:00:00Z')
+  const eventPrefix = 'graduation-ready-to-approve:' + id + ':'
+  const events = () => db.notificationOutbox.findMany({ where: { idempotencyKey: { startsWith: eventPrefix } }, orderBy: { createdAt: 'asc' } })
+  const notice = (expectedSemester = 2) => enqueueReadyGraduationAdminNotice(db, { enrollmentId: id, expectedSemester, now })
+  try {
+    await db.program.create({ data: { id, slug: id, titleAr: 'برنامج اختبار التخرج', description: 'Synthetic fixture', category: 'MASTERS', semestersCount: 2, maxStudyDays: 100 } })
+    await db.enrollment.create({ data: { id, userId: student.id, programId: id, status: 'ACTIVE', createdAt: new Date('2026-01-01T12:00:00Z') } })
+    const graduation = await db.graduationRequest.create({ data: { id, enrollmentId: id, userId: student.id, programId: id, status: 'PENDING', ready: true, score: 80 } })
+    expect(await notice()).toBe(false)
+    expect(await events()).toHaveLength(0)
+    await db.semesterDecision.create({ data: { enrollmentId: id, semester: 2, status: 'RAISED', raiseSource: 'DEADLINE' } })
+    expect(await notice()).toBe(false)
+    expect(await events()).toHaveLength(0)
+    await db.semesterDecision.update({ where: { enrollmentId_semester: { enrollmentId: id, semester: 2 } }, data: { raiseSource: 'STUDENT' } })
+    expect(await notice(1)).toBe(false)
+    await db.graduationRequest.update({ where: { id }, data: { ready: false } })
+    expect(await notice()).toBe(false)
+    await db.graduationRequest.update({ where: { id }, data: { ready: true } })
+    await expect(db.$transaction(async tx => {
+      expect(await enqueueReadyGraduationAdminNotice(tx, { enrollmentId: id, expectedSemester: 2, now })).toBe(true)
+      throw Error('synthetic graduation notice transaction rollback')
+    })).rejects.toThrow('synthetic graduation notice transaction rollback')
+    expect(await events()).toHaveLength(0)
+    await Promise.all([notice(), notice(), notice()])
+    const first = await events()
+    expect(first).toHaveLength(1)
+    expect(first[0]).toMatchObject({
+      idempotencyKey: eventPrefix + graduation.id + ':80', kind: 'GRADUATION_READY_FOR_REVIEW',
+      recipientRole: 'ADMINS', recipientUserId: null, status: 'PENDING',
+    })
+    expect(first[0].body).not.toContain(student.id)
+    await db.graduationRequest.update({ where: { id }, data: { status: 'APPROVED', score: 90 } })
+    expect(await notice()).toBe(false)
+    expect(await events()).toHaveLength(1)
+    expect(await db.certificate.count({ where: { enrollmentId: id } })).toBe(0)
+  } finally {
+    await db.notificationOutbox.deleteMany({ where: { idempotencyKey: { startsWith: eventPrefix } } })
+    await db.semesterDecision.deleteMany({ where: { enrollmentId: id } })
+    await db.graduationRequest.deleteMany({ where: { enrollmentId: id } })
+    await db.enrollment.deleteMany({ where: { id } })
+    await db.program.deleteMany({ where: { id } })
+  }
+})
+
 pgTest('admin can search and page all research beyond the old 60-record limit', async () => {
   const token = prefix + '-pagination'
   await db.thesisSubmission.createMany({ data: Array.from({ length: 65 }, (_, i) => ({
