@@ -1020,6 +1020,9 @@ export async function POST() {
       )
     }
     const adminUser = await requireAdmin()
+    if (process.env.VERCEL_ENV === 'preview' && !(await verifyJourneyQaDatabase().catch(() => null))) {
+      return NextResponse.json({ ok: false, error: 'QA database identity not verified' }, { status: 403, headers: { 'Cache-Control': 'no-store' } })
+    }
     const admin = { id: adminUser.id, name: adminUser.name || 'QA Admin' }
     const stamp = runStamp()
     const startedAt = Date.now()
