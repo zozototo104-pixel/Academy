@@ -370,7 +370,41 @@ export async function PATCH(req: NextRequest) {
               candidate: { examId: cert.comprehensiveExamId, userId: cert.userId, status: 'APPROVED' } },
             select: { id: true },
           })
-          if (!passed) return conflict('لا توجد محاولة ناجحة ومعتمدة للطالب في هذا الامتحان')
+          if (!passed) {
+            // Historical qualification allowed a null candidate.userId and
+            // looked up an existing student by email. Reconstruct only the
+            // exact original issuance, using its immutable audit entry,
+            // account/enrollment, exam, specialty, name, grade and date.
+            // A matching email or a newer successful attempt alone is never enough.
+            const user = await tx.user.findUnique({ where: { id: cert.userId }, select: { id: true, email: true, role: true } })
+            const enrollment = cert.enrollmentId ? await tx.enrollment.findUnique({ where: { id: cert.enrollmentId }, select: { userId: true, programId: true, status: true } }) : null
+            const originalExam = await tx.comprehensiveExam.findUnique({ where: { id: cert.comprehensiveExamId }, select: { programId: true } })
+            if (!user || user.role !== 'STUDENT' || !enrollment || enrollment.userId !== user.id ||
+                enrollment.status !== 'COMPLETED' || enrollment.programId !== originalExam?.programId) {
+              return conflict('تعذر إثبات هوية صاحب الشهادة التاريخية')
+            }
+            const candidates = await tx.comprehensiveExamAttempt.findMany({
+              where: {
+                examId: cert.comprehensiveExamId, status: 'GRADED', passed: true,
+                submittedAt: { lte: cert.issuedAt },
+                candidate: { examId: cert.comprehensiveExamId, userId: null, status: 'APPROVED',
+                  email: { equals: user.email.trim().toLowerCase(), mode: 'insensitive' }, fullName: cert.holderName,
+                  createdAt: { lte: cert.issuedAt } },
+              },
+              select: { id: true, score: true, candidate: { select: { id: true, email: true } } },
+            })
+            const matching = candidates.filter(a => a.score !== null && cert.grade === `${a.score}%`)
+            const issuance = await tx.auditLog.findMany({
+              where: { action: 'QUALIFY_COMPREHENSIVE_EXAM', entity: 'Certificate', entityId: cert.id },
+              select: { details: true },
+            })
+            if (matching.length !== 1 || issuance.length !== 1 ||
+                issuance[0].details !== `${cert.serial} — ${cert.holderName} — ${matching[0].candidate.email.trim().toLowerCase()} — امتحان شامل ${matching[0].score}% — التخصص: ${cert.program}`) {
+              return conflict('تعذر إثبات المرشح والمحاولة الأصليين من سجل إصدار الشهادة؛ راجع الربط التاريخي يدوياً')
+            }
+            // Do not backfill a candidate identity from mutable contact
+            // data. The historical certificate alone is restored below.
+          }
         }
 
         const changed = await tx.certificate.updateMany({
