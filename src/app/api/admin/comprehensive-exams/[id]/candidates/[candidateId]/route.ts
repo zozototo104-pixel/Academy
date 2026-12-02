@@ -9,6 +9,7 @@ import {
   ComprehensiveExamPhase2Error,
   isComprehensiveCertificateScopeConflict,
   qualifyComprehensiveExamCandidate,
+  validateComprehensiveCandidateInput,
   sendComprehensiveCandidatePasswordSetup,
 } from '@/lib/comprehensive-exam-phase2'
 
