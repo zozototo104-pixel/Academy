@@ -1,4 +1,4 @@
-import { readEnrollmentSnapshot } from './rules-snapshot'
+import { graduationResearchRequirement, readEnrollmentSnapshot } from './rules-snapshot'
 import { semesterApprovalState, storedSemesterApproval } from './semester-approval'
 import { compositionWeights } from './semester-grade'
 import { calculateSemesterReadiness } from './semester-readiness'
@@ -160,6 +160,7 @@ async function gateContext(client: AnyClient, enrollmentId: string) {
   const snapshot = await readEnrollmentSnapshot(client, enrollmentId).catch(() => null)
   return {
     snapshotAvailable: snapshot !== null,
+    researchRequired: graduationResearchRequirement(snapshot),
     threshold: snapshot?.passThreshold ?? 50,
     requiredComponents: snapshot?.requirements?.requiredComponents ?? [],
     weights: snapshot?.weights ?? null,
@@ -273,11 +274,10 @@ export async function thesisGate(
   // A missing/corrupt frozen rules record is not evidence of an exemption.
   // Keep an existing historical record readable, but do not open a new
   // research submission until the actual academic rules can be verified.
-  if (!ctx.snapshotAvailable || !ctx.weights || !ctx.requiredComponents.length) {
+  if (!ctx.snapshotAvailable || !ctx.weights || !ctx.requiredComponents.length || ctx.researchRequired === null) {
     return { open: false, reasons: ['تعذر التحقق من لقطة القواعد الأكاديمية لهذا التسجيل؛ راجع الإدارة'], required: true, cumulative: null }
   }
-  const required = category === 'MASTERS' || category === 'DOCTORATE' ||
-    ctx.requiredComponents.includes('thesis') || Number(ctx.weights.thesis || 0) > 0
+  const required = ctx.researchRequired
   // A registration without a graduation research requirement bypasses the
   // research graduation gate, but cannot initiate the research workflow.
   if (!required) return options?.forSubmission
