@@ -1179,6 +1179,66 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     await check(await lifecycle('START', 0), 'human committee starts')
     await check(await lifecycle('END', 1), 'human committee completes')
     expect(await db.defenseAttendanceEvent.count({ where: { sessionId: session.id } })).toBe(2)
+    // Exercise real HTTP transport and local private storage at the exact
+    // advertised boundary; this synthetic WebM-header fixture tests bytes,
+    // not video decoding, live cameras or a deployed Vercel/S3 environment.
+    const { createHash } = await import('node:crypto')
+    const recordingDigest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+    const recordingBytes = Buffer.alloc(20 * 1024 * 1024, 0x35)
+    Buffer.from([0x1a, 0x45, 0xdf, 0xa3]).copy(recordingBytes)
+    const recordingPartSize = 2 * 1024 * 1024
+    const recordingRequestId = crypto.randomUUID()
+    const recordingHash = recordingDigest(recordingBytes)
+    const recordingScope = { sessionId: session.id, requestId: recordingRequestId, committeeRevision: '1',
+      lifecycleRevision: '2', confirmed: 'true', total: '10', fileSize: String(recordingBytes.length), fileSha256: recordingHash }
+    const chairPage = await actorPage(supervisor)
+    const uploadRecording = (fields: Record<string, string>, data?: Buffer, page = chairPage) =>
+      page.request.put('/api/defense/archive?' + new URLSearchParams({ ...recordingScope, ...fields }), {
+        headers: { 'Content-Type': 'video/webm' }, ...(data ? { data } : {}), timeout: 90_000,
+      })
+    const sendRecordingPart = (index: number, fields: Record<string, string> = {}, page = chairPage) => {
+      const data = recordingBytes.subarray(index * recordingPartSize, (index + 1) * recordingPartSize)
+      return uploadRecording({ uploadAction: 'chunk', index: String(index), partSha256: recordingDigest(data), ...fields }, data, page)
+    }
+    await check(await sendRecordingPart(0, {}, learnerPage), 'student cannot attach committee recording', 404)
+    await check(await uploadRecording({ uploadAction: 'complete', fileSize: String(recordingBytes.length + 1), total: '11' }), 'reject over-20-MiB manifest', 400)
+    await check(await sendRecordingPart(0), 'first recording part')
+    await check(await uploadRecording({ uploadAction: 'complete' }), 'incomplete recording is not archived', 409)
+    expect((await check(await sendRecordingPart(0), 'resume already verified part')).duplicate).toBe(true)
+    for (let index = 1; index < 10; index++) await check(await sendRecordingPart(index), 'recording part ' + (index + 1))
+    const archivedRecording = await check(await uploadRecording({ uploadAction: 'complete' }), 'assemble exact 20 MiB recording')
+    expect((await check(await uploadRecording({ uploadAction: 'complete' }), 'repeat completion')).entryId).toBe(archivedRecording.entryId)
+    const archiveUrl = '/api/defense/archive?' + new URLSearchParams({ sessionId: session.id, entryId: archivedRecording.entryId })
+    expect((await learnerPage.request.get(archiveUrl)).status()).toBe(404)
+    const recordedDownload = await chairPage.request.get(archiveUrl, { timeout: 90_000 })
+    expect(recordedDownload.status()).toBe(200)
+    const receivedRecording = await recordedDownload.body()
+    expect(receivedRecording.byteLength).toBe(20 * 1024 * 1024)
+    expect(recordingDigest(receivedRecording)).toBe(recordingHash)
+    expect(await db.defenseSessionArchive.count({ where: { sessionId: session.id, kind: 'RECORDING' } })).toBe(1)
+    expect(await db.defenseRecordingUploadChunk.count({ where: { sessionId: session.id } })).toBe(0)
+    // No upload retry is necessary to trigger expiration: run the authenticated
+    // lifecycle scheduler against old and fresh parts in the disposable DB.
+    const abandonedRequest = crypto.randomUUID(), freshRequest = crypto.randomUUID()
+    await db.defenseRecordingUploadChunk.createMany({ data: [
+      { sessionId: session.id, requestId: abandonedRequest, index: 0, actorId: supervisor.id,
+        manifestHash: recordingHash, partSha256: recordingHash, data: Buffer.from([1]), createdAt: new Date(Date.now() - 25 * 60 * 60_000) },
+      { sessionId: session.id, requestId: freshRequest, index: 0, actorId: supervisor.id,
+        manifestHash: recordingHash, partSha256: recordingHash, data: Buffer.from([2]) },
+    ] })
+    const cleanupRoute = '/api/cron/academic-lifecycle'
+    expect((await chairPage.request.get(cleanupRoute)).status()).toBe(401)
+    await check(await chairPage.request.get(cleanupRoute, {
+      headers: { authorization: 'Bearer ' + cronSecret }, timeout: 90_000,
+    }), 'authenticated lifecycle expiry of abandoned recording chunks')
+    expect(await db.defenseRecordingUploadChunk.count({ where: { sessionId: session.id, requestId: abandonedRequest } })).toBe(0)
+    expect(await db.defenseRecordingUploadChunk.count({ where: { sessionId: session.id, requestId: freshRequest } })).toBe(1)
+    expect(await db.defenseSessionArchive.count({ where: { sessionId: session.id, kind: 'RECORDING' } })).toBe(1)
+    const retainedDownload = await chairPage.request.get(archiveUrl, { timeout: 90_000 })
+    expect(retainedDownload.status()).toBe(200)
+    expect(recordingDigest(await retainedDownload.body())).toBe(recordingHash)
+    console.log('BROWSER_RECORDING: exact 20 MiB HTTP upload/download, duplicate suppression and authenticated expiry passed')
+
     const assessment = { sessionId: session.id, action: 'SUBMIT', requestId: id + '-assessment', committeeRevision: 1,
       lifecycleRevision: 2, confirmed: true, note: 'تقييم بشري مستقل', criteria: { methodology: 9.2, results: 9.2,
         contribution: 9.2, literature: 9.2, presentation: 9.2 } }
