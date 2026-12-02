@@ -222,3 +222,46 @@ describe('certificate email exact delivery and retry classification', () => {
     expect(resendCalls).toBe(0)
   })
 })
+
+describe('SMTP enablement without saved database settings', () => {
+  // Regression: the isolated Chromium journey runs against a fresh database
+  // with no SMTP rows and configures SMTP purely through the environment.
+  // getSmtpConfig used to read SMTP_ENABLED only from the database, so an
+  // absent row disabled SMTP and the verification email was never sent.
+  function configureEnvSmtp(enabled: string) {
+    process.env.SMTP_ENABLED = enabled
+    process.env.SMTP_HOST = 'smtp.example.test'
+    process.env.SMTP_PORT = '2526'
+    process.env.SMTP_USER = 'sender@example.test'
+    process.env.SMTP_PASS = 'fake-password'
+    process.env.SMTP_FROM = 'sender@example.test'
+  }
+
+  test('env-only SMTP stays enabled when no database row exists', async () => {
+    configureEnvSmtp('1')
+    const cfg = await mailer.getSmtpConfig()
+    expect(cfg.enabled).toBe(true)
+    expect(cfg.host).toBe('smtp.example.test')
+    expect(cfg.port).toBe(2526)
+    smtpSend = async () => ({ accepted: ['learner@example.test'], rejected: [] })
+    expect(await mailer.sendEmail({ to: 'learner@example.test', subject: 'تأكيد', event: 'EMAIL_VERIFICATION', html: '<p>اختبار</p>', identityMail: true })).toBe(true)
+    expect(smtpCalls).toBe(1)
+    expect(resendCalls).toBe(0)
+  })
+
+  test('env SMTP_ENABLED=0 disables SMTP when no database row exists', async () => {
+    configureEnvSmtp('0')
+    expect((await mailer.getSmtpConfig()).enabled).toBe(false)
+    expect(await mailer.sendEmail({ to: 'learner@example.test', subject: 'تأكيد', event: 'EMAIL_VERIFICATION', html: '<p>اختبار</p>', identityMail: true })).toBe(false)
+    expect(smtpCalls).toBe(0)
+  })
+
+  test('a saved database row still wins over the environment', async () => {
+    configureEnvSmtp('1')
+    configRows.push({ key: 'SMTP_ENABLED', value: '0' })
+    expect((await mailer.getSmtpConfig()).enabled).toBe(false)
+    configRows.splice(configRows.findIndex(row => row.key === 'SMTP_ENABLED'), 1)
+    configRows.push({ key: 'SMTP_ENABLED', value: '1' })
+    expect((await mailer.getSmtpConfig()).enabled).toBe(true)
+  })
+})

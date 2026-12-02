@@ -102,7 +102,12 @@ export async function getSmtpConfig(): Promise<SmtpConfig> {
   const pass = unsealSettingSecret(map.SMTP_PASS) || env('SMTP_PASS') || ''
   const from = map.SMTP_FROM || env('SMTP_FROM') || user
   const fromName = map.SMTP_NAME || env('SMTP_NAME') || 'الأكاديمية الأمريكية للاستشارات والتدريب'
-  const enabledSetting = map.SMTP_ENABLED !== '' ? map.SMTP_ENABLED === '1' : true
+  // A saved database row wins (admin-panel control). Otherwise the
+  // environment decides: a fresh database — isolated journey, disposable
+  // QA — has no SMTP rows, so env-only SMTP must stay enabled. Absent
+  // everywhere, SMTP stays enabled when host/user/pass are configured.
+  const enabledRaw = map.SMTP_ENABLED ?? env('SMTP_ENABLED')
+  const enabledSetting = enabledRaw !== '' ? enabledRaw === '1' : true
   return { host, port, secure: port === 465, user, pass, from, fromName, enabled: enabledSetting && !!host && !!user && !!pass }
 }
 
