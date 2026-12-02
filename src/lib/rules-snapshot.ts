@@ -27,19 +27,18 @@ export function effectiveGradeWeights(
   return policy
 }
 
-// المتطلبات المعلنة مشتقة من نفس قاعدة بوابات الأهلية: للماجستير
-// والدكتوراه مجموعة ثابتة، وللدبلوم الامتحان النهائي + الرسالة إن كان
-// لها وزن في الخريطة المحسومة لهذا الالتحاق.
+// Admission rules decide research via the effective approved weight map.
+// Category supplies the semester-exam keys and legacy default weights only.
 export function declaredRequirements(
   category: string,
   weights: GradeWeights,
   semestersCount: number | null | undefined,
 ): { semestersCount: number | null; requiredComponents: string[] } {
-  if (category === 'MASTERS') return { semestersCount: semestersCount ?? null, requiredComponents: ['semester1_exam', 'semester2_exam', 'thesis', 'defense'] }
-  if (category === 'DOCTORATE') return { semestersCount: semestersCount ?? null, requiredComponents: ['reading_exam', 'analysis_exam', 'thesis', 'defense'] }
+  const exams = category === 'MASTERS' ? ['semester1_exam', 'semester2_exam']
+    : category === 'DOCTORATE' ? ['reading_exam', 'analysis_exam'] : ['final_exam']
   return {
     semestersCount: semestersCount ?? null,
-    requiredComponents: ['final_exam', ...((weights.thesis || 0) > 0 ? ['thesis'] : [])],
+    requiredComponents: [...exams, ...((weights.thesis || 0) > 0 ? ['thesis'] : []), ...((weights.defense || 0) > 0 ? ['defense'] : [])],
   }
 }
 
@@ -84,11 +83,14 @@ function parseSnapshot(row: any): EnrollmentSnapshot | null {
 
 // null means unverified rules, NOT a graduation-research exemption.
 // Never infer a research requirement from an unrelated registration.
-export function graduationResearchRequirement(snapshot: EnrollmentSnapshot | null, category?: string | null): boolean | null {
-  if (!snapshot?.requirements.requiredComponents.length || !snapshot.weights) return null
-  return category === 'MASTERS' || category === 'DOCTORATE' ||
-    snapshot.requirements.requiredComponents.includes('thesis') ||
-    Number(snapshot.weights.thesis || 0) > 0
+export function graduationResearchRequirement(snapshot: EnrollmentSnapshot | null, _category?: string | null): boolean | null {
+  if (!snapshot?.requirements.requiredComponents.length || !snapshot.weights ||
+      !Object.keys(snapshot.weights).length ||
+      Object.values(snapshot.weights).some(weight => typeof weight !== 'number' || !Number.isFinite(weight) || weight < 0) ||
+      Math.abs(Object.values(snapshot.weights).reduce((sum, weight) => sum + weight, 0) - 100) > 0.000001) return null
+  return snapshot.requirements.requiredComponents.includes('thesis') ||
+    snapshot.requirements.requiredComponents.includes('defense') ||
+    Number(snapshot.weights.thesis || 0) > 0 || Number(snapshot.weights.defense || 0) > 0
 }
 
 export async function readEnrollmentSnapshot(client: DbClient, enrollmentId: string): Promise<EnrollmentSnapshot | null> {
