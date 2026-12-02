@@ -6,6 +6,7 @@ import { audit } from '@/lib/notify'
 import { enqueueOutbox } from '@/lib/outbox'
 import { readThesisDeadline, thesisDeadlineError } from '@/lib/thesis-deadline'
 import { thesisGate } from '@/lib/progression'
+import { graduationResearchRequirement, readEnrollmentSnapshot } from '@/lib/rules-snapshot'
 import type { Prisma } from '@prisma/client'
 import { getServiceFlow } from '@/lib/service-flows'
 import { getStorageDownloadPathForKey } from '@/lib/storage'
@@ -52,7 +53,12 @@ async function studyAdmissions(userId: string) {
       where: { userId_programId: { userId, programId: admission.programId } },
       select: { id: true, status: true },
     })
-    if (enrollment && ['ACTIVE', 'COMPLETED'].includes(enrollment.status)) choices.push({ admission, enrollment })
+    if (!enrollment || !['ACTIVE', 'COMPLETED'].includes(enrollment.status)) continue
+    // No-research registrations are never offered in the research selector.
+    // Keep unresolved historical registrations readable; their submission
+    // gate fails closed until an academic snapshot can be verified.
+    if (graduationResearchRequirement(await readEnrollmentSnapshot(db, enrollment.id)) === false) continue
+    choices.push({ admission, enrollment })
   }
   // Prefer an active registration when no explicit choice is supplied.
   choices.sort((a, b) => Number(b.enrollment.status === 'ACTIVE') - Number(a.enrollment.status === 'ACTIVE'))
