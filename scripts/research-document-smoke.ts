@@ -93,11 +93,45 @@ async function prepare() {
       const id = prefix + '-' + suffix
       const user = await db.user.create({ data: { id, name: 'طالب اصطناعي', email: id + '@aact.test', password: 'not-a-login', role: 'STUDENT' } })
       const file = await storeFileBuffer({ buffer: bytes, fileName: 'synthetic.' + suffix, mimeType: mime, namespace: 'thesis/' + prefix })
+      assert.equal(file.provider, 'local', 'only private local synthetic files are permitted')
       await db.thesisSubmission.create({ data: { id, userId: user.id, title: 'بحث اصطناعي للتحقق من معالجة الملفات', abstract: 'Synthetic fixture only',
         status: 'SUBMITTED', fileVersion: 1, fileName: 'synthetic.'+suffix, fileMime: mime, fileSize: bytes.length,
         fileStorageKey: file.key, fileStorageProvider: file.provider, fileUrl: file.url, extractionStatus: 'UPLOADED' } })
     }
     console.log('Prepared synthetic fixtures; exit process before --resume. No notifications dispatched.')
+  } finally { await db.$disconnect() }
+}
+// Run the real first processing batch in a separate process. A successful
+// prepare alone proves nothing about restarting an in-progress extraction.
+async function checkpoint() {
+  assertIsolatedLiveEnvironment()
+  const { db } = await import('@/lib/db')
+  const { processThesisStep } = await import('@/lib/thesis-processor')
+  try {
+    const ids = ['pdf','docx'].map(ext=>prefix+'-'+ext)
+    assert.equal(await db.user.count(),2)
+    assert.equal(await db.user.count({where:{id:{in:ids},email:{endsWith:'@aact.test'}}}),2)
+    assert.equal(await db.thesisSubmission.count(),2)
+    const id=prefix+'-pdf'
+    const before=await db.thesisSubmission.findUniqueOrThrow({where:{id}})
+    assert.equal(before.userId,id)
+    assert.equal(before.fileVersion,1)
+    assert.equal(before.fileStorageProvider,'local')
+    assert.ok(before.fileStorageKey?.startsWith('thesis/'+prefix+'/'))
+    assert.equal(before.extractionStatus,'UPLOADED','start with a freshly prepared synthetic PDF')
+    assert.equal(await db.thesisChunk.count({where:{thesisId:id}}),0)
+    await processThesisStep(id,false,undefined,1)
+    const after=await db.thesisSubmission.findUniqueOrThrow({where:{id},include:{chunks:true}})
+    const coverage=after.extractionCoverage as {cursor?:number;fileVersion?:number;reportGeneration?:string}|null
+    assert.equal(after.extractionStatus,'EXTRACTING')
+    assert.equal(after.extractionTotalPages,PAGES)
+    assert.equal(coverage?.fileVersion,1)
+    assert.equal(coverage?.cursor,4,'first batch must leave a persisted, incomplete checkpoint')
+    assert.ok(coverage?.reportGeneration)
+    assert.equal(after.extractionLockToken,null)
+    assert.ok(after.chunks.some(c=>c.pageStart===1 && normalize(c.text).includes(marker(1))))
+    assert.equal(await db.thesisAnalysisAttempt.count({where:{thesisId:id,fileVersion:1,state:'COMPLETED'}}),1)
+    console.log('PASS: first PDF batch persisted; exit process before --resume')
   } finally { await db.$disconnect() }
 }
 async function resume() {
@@ -110,12 +144,19 @@ async function resume() {
     assert.equal(await db.user.count(), 2)
     assert.equal(await db.user.count({where:{id:{in:ids},email:{endsWith:'@aact.test'}}}),2)
     assert.equal(await db.thesisSubmission.count(),2)
+    const initialPdf=await db.thesisSubmission.findUniqueOrThrow({where:{id:prefix+'-pdf'},include:{chunks:true}})
+    const initialCoverage=initialPdf.extractionCoverage as {cursor?:number;fileVersion?:number;reportGeneration?:string}|null
+    assert.equal(initialCoverage?.fileVersion,1)
+    assert.ok((initialCoverage?.cursor??0)>=4 && initialCoverage?.reportGeneration,'run --checkpoint in a separate process before --resume')
+    assert.ok(initialPdf.chunks.some(c=>c.pageStart===1 && normalize(c.text).includes(marker(1))))
+    const checkpointChunks=new Map(initialPdf.chunks.map(c=>[c.id,c.text]))
     const until = Date.now()+20*60_000
     for (const id of ids) {
       let steps=0
       while (steps++ < 120 && Date.now()<until) {
         const before=await db.thesisSubmission.findUniqueOrThrow({where:{id}})
         assert.equal(before.userId,id); assert.equal(before.fileVersion,1)
+        assert.equal(before.fileStorageProvider,'local')
         assert.ok(before.fileStorageKey?.startsWith('thesis/'+prefix+'/'))
         if (before.extractionStatus==='READY') break
         if (before.extractionStatus==='FAILED') throw Error('Provider or source failure; inspect coverage and correct staging configuration before retry')
@@ -142,6 +183,11 @@ async function resume() {
       assert.ok(evidenceCount>0,'no verifiable source evidence')
       if(id.endsWith('-pdf')) {
         assert.equal(report.sourceCoverage.total,PAGES)
+        const finalCoverage=row.extractionCoverage as {reportGeneration?:string}|null
+        assert.equal(finalCoverage?.reportGeneration,initialCoverage?.reportGeneration,'resume must preserve the report generation')
+        const finalChunks=new Map(row.chunks.map(c=>[c.id,c.text]))
+        for(const [chunkId,source] of checkpointChunks) assert.equal(finalChunks.get(chunkId),source,'persisted source chunk was lost or replaced')
+        assert.ok(await db.thesisAnalysisAttempt.count({where:{thesisId:id,fileVersion:1,state:'COMPLETED'}})>1)
         for(let page=1;page<=PAGES;page++) {
           const text=normalize(row.chunks.filter(c=>c.pageStart===page).map(c=>c.text).join(' '))
           assert.ok(text.includes(marker(page)),'source marker missing at page '+page)
@@ -163,6 +209,7 @@ async function resume() {
 async function main() {
   const mode=process.argv[2]
   if(mode==='--prepare') return prepare()
+  if(mode==='--checkpoint') return checkpoint()
   if(mode==='--resume') return resume()
   if(mode) throw Error('Unknown mode')
   await nativeSmoke()
