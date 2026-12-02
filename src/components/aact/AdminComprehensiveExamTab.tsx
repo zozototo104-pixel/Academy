@@ -1684,6 +1684,26 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
     }
   }
 
+  const saveCandidateEdit = async () => {
+    const draft = editingCandidate
+    if (!draft || busy || draft.reason.trim().length < 6) return
+    setBusy(`edit-${draft.id}`)
+    try {
+      const result = await jsonOrThrow(await fetch(`/api/admin/comprehensive-exams/${examId}/candidates/${draft.id}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'edit', fullName: draft.fullName, nationalId: draft.nationalId, email: draft.email, phone: draft.phone, reason: draft.reason, expectedUpdatedAt: draft.updatedAt }),
+      }), 'تعذر تعديل بيانات المرشح')
+      setEditingCandidate(null)
+      setInviteUrlByCandidate(prev => { const next = { ...prev }; delete next[draft.id]; return next })
+      setInvitationsByCandidate(prev => { const next = { ...prev }; delete next[draft.id]; return next })
+      setShowInvitations(prev => ({ ...prev, [draft.id]: false }))
+      toast({ title: 'تم تصحيح بيانات المرشح', description: result.revokedInvitations ? 'أُلغيت الدعوات غير المستخدمة لحماية المرشح. أصدر دعوة جديدة بالبيانات الصحيحة عند الحاجة.' : 'حُفظت البيانات دون تغيير النتيجة أو السداد أو الشهادة.' })
+      await loadCandidates()
+    } catch (e: any) {
+      toast({ title: 'تعذر تعديل بيانات المرشح', description: e.message || 'راجع البيانات وحاول مجدداً', variant: 'destructive' })
+    } finally { setBusy(null) }
+  }
+
   const resendAccountSetup = async (c: CandidateItem) => {
     setBusy(`setup-${c.id}`)
     try {
