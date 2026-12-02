@@ -805,6 +805,41 @@ async function cleanupFullJourneyByStamp(stamp: string) {
   const counts: Record<string, number> = {}
   const remember = (name: string, result: { count: number }) => { counts[name] = result.count }
 
+  // Recording probes use only uniquely named synthetic attempts in the
+  // independently verified QA database. Remove the object BEFORE the
+  // cascading deletion of the database reference, and fail on uncertainty.
+  if (student && program) {
+    const prefix = 'qa-recording-' + stamp + '-'
+    const sessions = await db.defenseSession.findMany({
+      where: { id: { startsWith: prefix }, thesisId: { in: thesisIds },
+        thesis: { userId: student.id, admission: { userId: student.id, programId: program.id } } },
+      select: { id: true, archiveEntries: { where: { kind: 'RECORDING' },
+        select: { storageKey: true, storageProvider: true } } },
+    })
+    if (sessions.length) {
+      if (!(await verifyJourneyQaDatabase())) throw new Error('Recording fixture cleanup requires attested QA preview')
+      const { deleteStoredFile } = await import('@/lib/storage')
+      let removed = 0
+      for (const session of sessions) {
+        if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(session.id.slice(prefix.length))) {
+          throw new Error('Invalid QA recording session identity')
+        }
+        for (const entry of session.archiveEntries) {
+          if (entry.storageProvider !== 's3' || !entry.storageKey?.startsWith('defense-recordings/session/' + session.id + '/') ||
+              entry.storageKey.split('/').some(segment => segment === '.' || segment === '..')) {
+            throw new Error('Unexpected QA recording storage scope')
+          }
+          if (!await deleteStoredFile(entry.storageKey, true)) throw new Error('QA recording object deletion failed; retaining database reference')
+          removed++
+        }
+      }
+      counts.recordingObjects = removed
+      remember('recordingAuditLogs', await db.auditLog.deleteMany({ where: {
+        entity: 'DefenseSession', entityId: { in: sessions.map(session => session.id) }, action: 'DEFENSE_ARCHIVE_RECORDING',
+      } }))
+    }
+  }
+
   remember('contactMessages', await db.contactMessage.deleteMany({ where: { subject: contactSubject } }))
   remember('emailLogs', await db.emailLog.deleteMany({ where: { OR: [{ to: email }, { subject: { contains: stamp } }] } }))
   remember('auditLogs', await db.auditLog.deleteMany({

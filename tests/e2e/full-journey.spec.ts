@@ -438,10 +438,97 @@ test.describe('AACT full platform journey suite', () => {
 
     const reopenAppeals = await verifyReopenAppealJourney(page, prisma, setup, admin.token, studentLogin.token)
 
+    // This describe block already attests the runner and deployed QA Neon
+    // identities before login. Recheck the exact synthetic fixture and commit
+    // before creating a completed transport-only attempt. No real student,
+    // grade, committee appointment or external notification is modified.
+    expect(process.env.E2E_QA_ONLY).toBe('1')
+    const deploymentInfo = await page.request.get('/api/deploy-info', { maxRedirects: 0 })
+    expect(deploymentInfo.status()).toBe(200)
+    const deployment = (await deploymentInfo.json()).version
+    expect(deployment.env).toBe('preview')
+    expect(deployment.commit).toBe(requiredEnv('GITHUB_SHA'))
+    const stamp = String(setup.stamp)
+    expect(stamp).toMatch(/^\d{14}$/)
+    const research = await prisma.thesisSubmission.findUniqueOrThrow({
+      where: { id: setup.academicJourney.thesis.id },
+      include: { user: { select: { id: true, email: true } }, admission: { select: { id: true, userId: true, programId: true } } },
+    })
+    expect(research.user.id).toBe(setup.student.id)
+    expect(research.user.email).toBe('qa.fulljourney.' + stamp + '@aact.test')
+    expect(setup.program.slug).toBe('qa-full-journey-' + stamp)
+    expect(research.admission).toMatchObject({ id: setup.admission.id, userId: setup.student.id, programId: setup.program.id })
+    const { createHash, randomBytes, randomUUID } = await import('node:crypto')
+    const sessionId = 'qa-recording-' + stamp + '-' + randomUUID()
+    const startedAt = new Date(Date.now() - 120_000)
+    const endedAt = new Date(Date.now() - 60_000)
+    expect(await prisma.defenseSession.count({ where: { thesisId: research.id } })).toBe(0)
+    await prisma.defenseSession.create({ data: {
+      id: sessionId, thesisId: research.id, admissionId: research.admissionId,
+      fileVersion: research.fileVersion, planVersion: research.planVersion, attempt: 1,
+      title: research.title, scheduledAt: startedAt, mode: 'ZOOM', state: 'COMPLETED',
+      startedAt, endedAt, committeeRevision: 1, lifecycleRevision: 2, createdById: admin.user.id,
+    } })
+    // Random bytes defeat response compression; the WebM magic is synthetic.
+    // This is a byte-transport test, not a video-decoding or camera test.
+    const size = 20 * 1024 * 1024, partSize = 2 * 1024 * 1024
+    const bytes = randomBytes(size)
+    Buffer.from([0x1a, 0x45, 0xdf, 0xa3]).copy(bytes)
+    const sha = (data: Uint8Array) => createHash('sha256').update(data).digest('hex')
+    const digest = sha(bytes), requestId = randomUUID()
+    const manifest = { sessionId, requestId, committeeRevision: '1', lifecycleRevision: '2',
+      confirmed: 'true', total: '10', fileSize: String(size), fileSha256: digest }
+    const put = (fields: Record<string, string>, token: string, data?: Buffer) =>
+      page.request.put('/api/defense/archive?' + new URLSearchParams({ ...manifest, ...fields }), {
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'video/webm' },
+        ...(data ? { data } : {}), maxRedirects: 0, timeout: 90_000,
+      })
+    const uploadPart = (index: number, token = admin.token, fields: Record<string, string> = {}) => {
+      const data = bytes.subarray(index * partSize, (index + 1) * partSize)
+      return put({ uploadAction: 'chunk', index: String(index), partSha256: sha(data), ...fields }, token, data)
+    }
+    const complete = () => put({ uploadAction: 'complete' }, admin.token)
+    expect((await uploadPart(0, studentLogin.token)).status()).toBe(404)
+    expect((await uploadPart(0, admin.token, { partSha256: '0'.repeat(64) })).status()).toBe(400)
+    expect((await uploadPart(0)).status()).toBe(200)
+    expect((await complete()).status()).toBe(409)
+    const repeatedPart = await uploadPart(0)
+    expect(repeatedPart.status()).toBe(200)
+    expect((await repeatedPart.json()).duplicate).toBe(true)
+    for (let index = 1; index < 10; index++) {
+      const uploaded = await uploadPart(index)
+      expect(uploaded.status(), 'Vercel recording part ' + (index + 1)).toBe(200)
+    }
+    const finalized = await complete()
+    expect(finalized.status()).toBe(200)
+    const archived = await finalized.json()
+    expect(archived.ok).toBe(true)
+    expect(archived.entryId).toBeTruthy()
+    const repeat = await complete()
+    expect(repeat.status()).toBe(200)
+    expect(await repeat.json()).toMatchObject({ ok: true, entryId: archived.entryId, duplicate: true })
+    const entry = await prisma.defenseSessionArchive.findUniqueOrThrow({ where: { id: archived.entryId } })
+    expect(entry).toMatchObject({ sessionId, kind: 'RECORDING', size, storageProvider: 's3' })
+    expect(entry.storageKey?.startsWith('defense-recordings/session/' + sessionId + '/')).toBe(true)
+    expect(await prisma.defenseSessionArchive.count({ where: { sessionId, kind: 'RECORDING' } })).toBe(1)
+    expect(await prisma.defenseRecordingUploadChunk.count({ where: { sessionId } })).toBe(0)
+    const url = '/api/defense/archive?' + new URLSearchParams({ sessionId, entryId: archived.entryId })
+    expect((await page.request.get(url, { headers: { Authorization: 'Bearer ' + studentLogin.token }, maxRedirects: 0 })).status()).toBe(404)
+    const download = await page.request.get(url, { headers: { Authorization: 'Bearer ' + admin.token }, maxRedirects: 0, timeout: 90_000 })
+    expect(download.status()).toBe(200)
+    expect(download.headers()['cache-control']).toContain('no-store')
+    const received = await download.body()
+    expect(received.byteLength).toBe(size)
+    expect(sha(received)).toBe(digest)
+    await download.dispose()
+    const recordingPreview = { bytes: size, parts: 10, matchedSha256: true, provider: 's3', duplicateSuppressed: true, studentDenied: true }
+    console.log('VERCEL_RECORDING_20_MIB_VERIFIED: external object storage, exact bytes/hash, duplicate suppression and authorization')
+
     const report = {
       generatedAt: new Date().toISOString(),
       setup,
       reopenAppeals,
+      recordingPreview,
       exam: {
         generated: true,
         generation: examGen,
