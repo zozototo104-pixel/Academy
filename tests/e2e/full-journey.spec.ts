@@ -277,6 +277,30 @@ function md(report: any) {
 test.describe('AACT full platform journey suite', () => {
   test.setTimeout(300_000)
 
+  test.beforeAll(async ({ request }) => {
+    expect(process.env.E2E_QA_ONLY, 'QA-only browser test required').toBe('1')
+    // Confirm the deployed application's actual connection before even logging in.
+    const response = await request.get('/api/admin/full-journey?qaDbIdentity=1')
+    expect(response.status(), 'Preview did not attest the exact isolated Neon QA branch').toBe(200)
+    expect(await response.json()).toEqual({ qaDatabaseVerified: true })
+    const prisma = new PrismaClient()
+    try {
+      const [identity] = await prisma.$queryRaw<Array<{ project_id: string | null; branch_id: string | null; database_name: string }>>`
+        SELECT current_setting('neon.project_id', true) AS project_id,
+               current_setting('neon.branch_id', true) AS branch_id,
+               current_database() AS database_name
+      `
+      expect(identity, 'GitHub QA_DATABASE_URL must point to the same independently verified Neon branch').toEqual({
+        project_id: 'muddy-boat-52214354',
+        branch_id: 'br-shiny-sunset-b1iiu9k5',
+        database_name: 'neondb',
+      })
+      console.log('QA_DB_IDENTITY_VERIFIED: preview runtime and GitHub runner share the isolated Neon QA branch')
+    } finally {
+      await prisma.$disconnect()
+    }
+  })
+
   test('unauthenticated visitors cannot create or delete academic journey fixtures', async ({ request }) => {
     const create = await request.post('/api/admin/full-journey', { data: {} })
     expect([401, 403], `Unauthenticated journey creation returned ${create.status()}`).toContain(create.status())
