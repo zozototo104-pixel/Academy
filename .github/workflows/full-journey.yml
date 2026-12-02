@@ -267,8 +267,9 @@ jobs:
           set -euo pipefail
           bun -e '
             import { PrismaClient } from "@prisma/client";
+            import { createHash } from "node:crypto";
             const db = new PrismaClient();
-            const expected = { project_id: "muddy-boat-52214354", branch_id: "br-shiny-sunset-b1iiu9k5", database_name: "neondb" };
+            const expected = process.env.AACT_QA_DB_IDENTITY;
             try {
               const headers: Record<string, string> = {};
               if (process.env.VERCEL_AUTOMATION_BYPASS_SECRET) headers["x-vercel-protection-bypass"] = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
@@ -277,10 +278,14 @@ jobs:
               const version = (await info.json()).version;
               if (!info.ok || version?.env !== "preview" || version?.commit !== process.env.GITHUB_SHA) throw new Error("Wrong preview deployment");
               const runtime = await fetch(base + "/api/admin/full-journey?qaDbIdentity=1", { headers, redirect: "error" });
-              if (!runtime.ok || (await runtime.json()).qaDatabaseVerified !== true) throw new Error("Preview is not the verified Neon QA branch");
+              const attestation = await runtime.json();
+              if (!runtime.ok || attestation.qaDatabaseVerified !== true || !/^[a-f0-9]{64}$/.test(attestation.fingerprint ?? "")) throw new Error("Preview is not the verified Neon QA branch");
               const rows = await db.$queryRaw`SELECT current_setting(${"neon.project_id"}, true) AS project_id, current_setting(${"neon.branch_id"}, true) AS branch_id, current_database() AS database_name`;
-              const identity = (rows as Array<typeof expected>)[0];
-              if (!identity || Object.entries(expected).some(([key, value]) => identity[key as keyof typeof expected] !== value)) throw new Error("Runner does not use verified QA branch");
+              const identity = (rows as Array<{ project_id: string | null; branch_id: string | null; database_name: string }>)[0];
+              if (!identity?.project_id || !identity.branch_id || !identity.database_name) throw new Error("Missing Neon identity");
+              const actual = [identity.project_id, identity.branch_id, identity.database_name].join(":");
+              if (expected && actual !== expected) throw new Error("Runner differs from configured QA identity");
+              if (createHash("sha256").update(actual).digest("hex") !== attestation.fingerprint) throw new Error("Runner differs from preview runtime QA identity");
               console.log("QA_DB_IDENTITY_VERIFIED: same Neon project, branch and database; preview matches workflow commit");
             } catch {
               console.error("QA isolation or exact-commit attestation failed; refusing to authenticate or write.");
