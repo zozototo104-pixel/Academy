@@ -83,6 +83,22 @@ async function completeLegacyDefense(
   })
 }
 
+// All legacy live messages must serialize with terminal state changes.
+async function appendActiveLegacyMessages(
+  thesis: LegacyDefenseThesis,
+  messages: { role: 'TRANSCRIPT' | 'AI_NOTE'; content: string }[],
+) {
+  return db.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "ThesisSubmission" WHERE id = ${thesis.id} FOR UPDATE`
+    if (!await tx.thesisSubmission.findFirst({ where: activeLegacyDefenseWhere(thesis), select: { id: true } })) return null
+    const created = []
+    for (const message of messages) {
+      created.push(await tx.defenseMessage.create({ data: { thesisId: thesis.id, ...message } }))
+    }
+    return created
+  })
+}
+
 function staleLegacyDefense() {
   return NextResponse.json({ error: 'تغيّرت حالة جلسة المناقشة؛ حدّث الصفحة لمراجعة السجل المحفوظ.', code: 'LEGACY_DEFENSE_STALE' }, { status: 409 })
 }
@@ -397,9 +413,8 @@ export async function POST(req: NextRequest) {
       }
       const transcriptText = String(text || '').trim()
       if (!transcriptText) return NextResponse.json({ error: 'نص التفريغ فارغ' }, { status: 400 })
-      await db.defenseMessage.create({
-        data: { thesisId: thesis.id, role: 'TRANSCRIPT', content: transcriptText.slice(0, 3000) },
-      })
+      const transcript = await appendActiveLegacyMessages(thesis, [{ role: 'TRANSCRIPT', content: transcriptText.slice(0, 3000) }])
+      if (!transcript) return staleLegacyDefense()
 
       // لا نترك الواجهة تنتظر طلباً ثانياً؛ بعد حفظ كلام الطالب نولّد مداخلة اللجنة هنا مباشرة.
       let savedNote: any = null
@@ -417,9 +432,9 @@ export async function POST(req: NextRequest) {
           new Promise<string | null>((resolve) => setTimeout(() => resolve(AI_UNAVAILABLE_MESSAGE), 4500)),
         ])
         if (note) {
-          savedNote = await db.defenseMessage.create({
-            data: { thesisId: thesis.id, role: 'AI_NOTE', content: note },
-          })
+          const notes = await appendActiveLegacyMessages(thesis, [{ role: 'AI_NOTE', content: note }])
+          if (!notes) return staleLegacyDefense()
+          savedNote = notes[0]
         }
       }
       return NextResponse.json({ ok: true, note: savedNote })
@@ -432,10 +447,9 @@ export async function POST(req: NextRequest) {
       }
       const note = await aiLiveNote(thesis.title, thesis.abstract, thesis.id, user.id)
       if (note) {
-        const saved = await db.defenseMessage.create({
-          data: { thesisId: thesis.id, role: 'AI_NOTE', content: note },
-        })
-        return NextResponse.json({ ok: true, note: saved })
+        const notes = await appendActiveLegacyMessages(thesis, [{ role: 'AI_NOTE', content: note }])
+        if (!notes) return staleLegacyDefense()
+        return NextResponse.json({ ok: true, note: notes[0] })
       }
       return NextResponse.json({ ok: true, note: null })
     }
@@ -447,17 +461,11 @@ export async function POST(req: NextRequest) {
       }
       const u = String(userText || '').trim()
       const a = String(aiText || '').trim()
-      const created: any[] = []
-      if (u) {
-        created.push(await db.defenseMessage.create({
-          data: { thesisId: thesis.id, role: 'TRANSCRIPT', content: `محادثة صوتية مباشرة: ${u.slice(0, 3000)}` },
-        }))
-      }
-      if (a) {
-        created.push(await db.defenseMessage.create({
-          data: { thesisId: thesis.id, role: 'AI_NOTE', content: `مداخلة صوتية مباشرة: ${a.slice(0, 3000)}` },
-        }))
-      }
+      const messages: { role: 'TRANSCRIPT' | 'AI_NOTE'; content: string }[] = []
+      if (u) messages.push({ role: 'TRANSCRIPT', content: `محادثة صوتية مباشرة: ${u.slice(0, 3000)}` })
+      if (a) messages.push({ role: 'AI_NOTE', content: `مداخلة صوتية مباشرة: ${a.slice(0, 3000)}` })
+      const created = await appendActiveLegacyMessages(thesis, messages)
+      if (!created) return staleLegacyDefense()
       await audit({ id: user.id, name: user.name }, 'DEFENSE_LIVE_VOICE_TURN', 'ThesisSubmission', thesis.id, `${String(model || 'Gemini Live')} — ${u.slice(0, 120)}`).catch(() => {})
       return NextResponse.json({ ok: true, messages: created })
     }
