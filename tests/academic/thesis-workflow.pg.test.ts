@@ -1945,6 +1945,52 @@ pgTest('a late AI answer cannot mutate a legacy defense closed for human review'
   }
 })
 
+pgTest('late legacy voice notes cannot be appended to a closed defense', async () => {
+  const { POST: legacyDefense } = await import('@/app/api/defense/route')
+  const { id } = await fixture('-legacy-late-voice')
+  const key = `thesis:${id}:legacy-defense-completion`
+  const originalSummarize = summarize
+  let release = () => {}
+  let started = () => {}
+  const providerStarted = new Promise<void>(resolve => { started = resolve })
+  const providerRelease = new Promise<void>(resolve => { release = resolve })
+  let pending: Promise<Response> | undefined
+  try {
+    actor = student
+    await db.thesisSubmission.update({ where: { id }, data: {
+      status: 'SCHEDULED', extractionStatus: 'READY', defenseDate: new Date(), defenseStatus: 'IN_PROGRESS',
+    } })
+    const live = await legacyDefense(request({ thesisId: id, action: 'live-turn', userText: 'تفريغ مسموح', aiText: 'ملاحظة مسموحة' }))
+    expect(live.status).toBe(200)
+    summarize = async () => {
+      started()
+      await providerRelease
+      return 'مداخلة متأخرة من المستشار الذكي لا يجوز أن تدخل سجل المناقشة بعد إغلاقها'
+    }
+    pending = legacyDefense(request({ thesisId: id, action: 'ai-note' }))
+    await Promise.race([providerStarted, pending.then(() => { throw Error('Expected pending voice note') })])
+    expect((await legacyDefense(request({ thesisId: id, action: 'end' }))).status).toBe(200)
+    release()
+    expect((await pending).status).toBe(409)
+    expect(await db.defenseMessage.count({ where: { thesisId: id, role: 'AI_NOTE' } })).toBe(1)
+    const count = await db.defenseMessage.count({ where: { thesisId: id } })
+    for (const body of [
+      { action: 'live-turn', userText: 'متأخر', aiText: 'متأخر' },
+      { action: 'transcript', text: 'تفريغ متأخر' },
+      { action: 'ai-note' },
+    ]) expect((await legacyDefense(request({ thesisId: id, ...body }))).status).toBe(400)
+    expect(await db.defenseMessage.count({ where: { thesisId: id } })).toBe(count)
+    expect(await db.notificationOutbox.count({ where: { idempotencyKey: key } })).toBe(1)
+  } finally {
+    release()
+    if (pending) await pending.catch(() => {})
+    summarize = originalSummarize
+    actor = admin
+    await db.notificationOutbox.deleteMany({ where: { idempotencyKey: key } })
+    await db.thesisSubmission.deleteMany({ where: { id } })
+  }
+})
+
 pgTest('legacy minutes survive result approval and stale edits cannot replace the full record', async () => {
   actor = admin
   const { id } = await fixture('-legacy-minutes')
