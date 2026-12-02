@@ -311,7 +311,7 @@ describe('academic B2 safety', () => {
       certificate: {
         updateMany: async ({ where, data }: any) => {
           if (!matchWhere(certificate, where)) return { count: 0 }
-          Object.assign(certificate, data)
+          certificate = { ...certificate, ...data }
           return { count: 1 }
         },
         findUniqueOrThrow: async () => ({ ...certificate }),
