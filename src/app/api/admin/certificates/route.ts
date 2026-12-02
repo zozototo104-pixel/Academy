@@ -330,6 +330,68 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ ok: true, certificate: updated })
     }
 
+    if (body.action === 'restore') {
+      if (revocationReason.length < 6) return NextResponse.json({ error: 'سبب إعادة اعتماد الشهادة إلزامي (6 أحرف على الأقل)' }, { status: 400 })
+      if (cert.valid && !cert.revokedAt) return NextResponse.json({ error: 'الشهادة سارية بالفعل' }, { status: 409 })
+      // Only reverse an explicit individual certificate revocation, never a
+      // suspension/cascade from an agent or accreditation decision.
+      if (!cert.revokedAt || !cert.revokedById || !cert.revokedReason || cert.agentId ||
+          !['PROGRAM_COMPLETION', 'COMPREHENSIVE_EXAM'].includes(cert.type)) {
+        return NextResponse.json({ error: 'هذه الشهادة لا تقبل إعادة الاعتماد من هذا المسار؛ راجع سبب الإيقاف الأصلي' }, { status: 409 })
+      }
+
+      return await db.$transaction(async (tx) => {
+        const conflict = (error: string) => NextResponse.json({ error }, { status: 409 })
+        if (!cert.legacy && cert.type === 'PROGRAM_COMPLETION') {
+          const enrollment = cert.enrollmentId
+            ? await tx.enrollment.findUnique({ where: { id: cert.enrollmentId } })
+            : await tx.enrollment.findFirst({ where: { certificateNo: cert.serial, ...(cert.userId ? { userId: cert.userId } : {}) } })
+          if (!enrollment || enrollment.status !== 'COMPLETED' || enrollment.certificateNo !== cert.serial ||
+              (cert.userId && enrollment.userId !== cert.userId)) {
+            return conflict('تعذر إثبات ارتباط الشهادة بسجل التخرج الأصلي المكتمل')
+          }
+          if (cert.admissionId) {
+            const admission = await tx.admissionApplication.findUnique({ where: { id: cert.admissionId } })
+            if (!admission || admission.userId !== enrollment.userId || admission.programId !== enrollment.programId) {
+              return conflict('بيانات الالتحاق لا تطابق سجل التخرج الأصلي')
+            }
+          }
+          const { evaluateProgramCertificateEligibility } = await import('@/lib/certificate-eligibility')
+          const eligibility = await evaluateProgramCertificateEligibility({
+            userId: enrollment.userId, programId: enrollment.programId, admissionId: cert.admissionId, client: tx,
+          })
+          if (!eligibility.ok) return conflict(eligibility.error || 'الشهادة لا تستوفي شروط الاعتماد الأكاديمية والمالية')
+        } else if (cert.type === 'COMPREHENSIVE_EXAM') {
+          if (!cert.comprehensiveExamId || !cert.userId) return conflict('تعذر ربط الشهادة بالامتحان والطالب')
+          const exam = await tx.comprehensiveExam.findUnique({ where: { id: cert.comprehensiveExamId }, select: { specializationProgramId: true } })
+          if (!exam || !exam.specializationProgramId || exam.specializationProgramId !== cert.certificateScope) {
+            return conflict('تخصص الشهادة لا يطابق الامتحان الشامل الأصلي')
+          }
+          const passed = await tx.comprehensiveExamAttempt.findFirst({
+            where: { examId: cert.comprehensiveExamId, status: 'GRADED', passed: true,
+              candidate: { examId: cert.comprehensiveExamId, userId: cert.userId, status: 'APPROVED' } },
+            select: { id: true },
+          })
+          if (!passed) return conflict('لا توجد محاولة ناجحة ومعتمدة للطالب في هذا الامتحان')
+        }
+
+        const changed = await tx.certificate.updateMany({
+          where: { id: cert.id, valid: cert.valid, revokedAt: cert.revokedAt,
+            revokedById: cert.revokedById, revokedReason: cert.revokedReason },
+          data: { valid: true, revokedAt: null, revokedReason: null, revokedById: null },
+        })
+        if (changed.count !== 1) return conflict('تغيرت حالة الشهادة؛ حدّث الصفحة وأعد المحاولة')
+        await tx.auditLog.create({ data: {
+          actorId: admin.id, actorName: admin.name || 'Admin', action: 'RESTORE_CERTIFICATE',
+          entity: 'Certificate', entityId: cert.id,
+          details: JSON.stringify({ serial: cert.serial, restoreReason: revocationReason,
+            previousRevocation: { at: cert.revokedAt, reason: cert.revokedReason, actorId: cert.revokedById } }),
+        } })
+        const certificate = await tx.certificate.findUniqueOrThrow({ where: { id: cert.id } })
+        return NextResponse.json({ ok: true, certificate })
+      }, { isolationLevel: 'Serializable', timeout: 20000 })
+    }
+
     if (!revocationReason) return NextResponse.json({ error: 'سبب إلغاء الشهادة إلزامي' }, { status: 400 })
     if (!cert.valid) return NextResponse.json({ error: 'الشهادة ملغاة مسبقاً' }, { status: 409 })
 
