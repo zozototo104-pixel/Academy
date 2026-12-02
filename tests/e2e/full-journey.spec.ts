@@ -957,7 +957,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
       academicReadinessStatus: 'APPROVED', registrationStatus: 'OPEN' } })
     actor = admin
     await check(await route('PUT', '/api/admin/program-rules')({ programId: exemptProgramId, rules: exemptRules }), 'save approved no-research admission rules through administration')
-    const exemptCurriculum = []
+    const exemptCurriculum: Array<{ semester: number; unit: { id: string }; quiz: { id: string; questions: Array<{ id: string }> }; exam: { id: string; questions: Array<{ id: string }> } }> = []
     for (const semester of [1, 2]) {
       const unit = await db.unit.create({ data: { programId: exemptProgramId, semester, order: 1, title: 'QA exempt unit ' + semester,
         content: JSON.stringify([{ heading: 'الحوكمة', body: 'الرقابة والمساءلة وإدارة المخاطر' }]), status: 'APPROVED' } })
