@@ -3292,8 +3292,10 @@ export function AdminCertificatesTab() {
                     <Button size="sm" variant="outline" disabled={busy} className="w-full border-slate-200 font-bold text-[#0f2b46]" onClick={() => editCertificateEnglishFields(c)}>تعديل الحقول الإنجليزية</Button>
                     {c.valid !== false && !c.revokedAt ? (
                       <Button size="sm" variant="outline" disabled={busy} className="w-full border-red-200 font-bold text-red-600" onClick={() => changeCertificateValidity(c)}><XCircle className="ml-1 h-3.5 w-3.5" /> إلغاء الشهادة</Button>
-                    ) : c.revokedAt && (c.type === 'PROGRAM_COMPLETION' || c.type === 'COMPREHENSIVE_EXAM') ? (
+                    ) : c.restoreBlockedReason === null ? (
                       <Button size="sm" variant="outline" disabled={busy} className="w-full border-emerald-200 font-bold text-emerald-700" onClick={() => changeCertificateValidity(c, true)}>إلغاء قرار الإلغاء وإعادة اعتماد الشهادة</Button>
+                    ) : c.restoreBlockedReason ? (
+                      <p className="text-xs text-slate-600">{c.restoreBlockedReason}</p>
                     ) : null}
                   </div>
                   {!c.legacy && !c.comprehensiveExamId && c.type === 'PROGRAM_COMPLETION' && (
