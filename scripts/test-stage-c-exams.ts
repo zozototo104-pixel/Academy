@@ -280,7 +280,11 @@ function testDefenseIncompleteCriteriaNeedsReview() {
   const defense = file('src/app/api/defense/route.ts')
   assert(defense.includes('{ requireAllCriteria: true }'), 'defense scoring must require all five criteria')
   assert(defense.includes('const incompleteCriteria = criteriaCovered.length < DEFENSE_CRITERIA.length'), 'defense must detect incomplete criteria coverage')
-  assert(defense.includes("if (incompleteCriteria)") && defense.includes("data: { defenseStatus: 'NEEDS_REVIEW', aiScore: null"), 'early defense ending must become NEEDS_REVIEW')
+  const incompleteBranch = defense.slice(defense.indexOf('if (incompleteCriteria)'), defense.indexOf('const scores = studentMsgs.map'))
+  assert(incompleteBranch.includes("completeLegacyDefense(thesis, { defenseStatus: 'NEEDS_REVIEW', aiScore: null") && incompleteBranch.includes('if (!closed) return staleLegacyDefense()'), 'early defense ending must atomically become NEEDS_REVIEW without an AI grade')
+  const completion = defense.slice(defense.indexOf('async function completeLegacyDefense('), defense.indexOf('function staleLegacyDefense()'))
+  assert(completion.includes('db.$transaction') && completion.includes('activeLegacyDefenseWhere(thesis)') && completion.includes('if (changed.count !== 1) return false') && completion.includes('await enqueueOutbox(tx,'), 'legacy defense completion and its unique notification must commit together')
+  assert(defense.includes('if (value == null) return null'), 'a missing AI grade must never be coerced to zero')
   assert(defense.includes('weightedForEnd = scoreDefenseBreakdown(criteriaScores, { requireAllCriteria: true })') && defense.includes('noRebalance: true'), 'early defense ending must not rebalance partial scores')
   assert(defense.includes('reason: \'DEFENSE_CRITERIA_INCOMPLETE\''), 'defense breakdown must record incomplete criteria reason')
 }
