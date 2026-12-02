@@ -12,7 +12,7 @@ import { stripPostgresForbiddenChars } from '@/lib/postgres-text'
 import { textAiComplete, textAiCompleteJson } from '@/lib/text-ai'
 import { thesisDigestSchema, type ThesisDigest } from '@/lib/thesis-digest'
 import { isResearchReviewer, reviewerSelect, reviewAdmissionSelect } from '@/lib/thesis-review-access'
-import { assembleScientificReport, planScientificSourceGroups, scientificSourceInput, parseScientificOutput, verifiedScientificGroupSchema, verifyScientificGroup, parsePreparationQuestions, verifyPreparationQuestions } from '@/lib/thesis-scientific-report'
+import { assembleScientificReport, planScientificSourceGroups, scientificSourceInput, scientificGroupResponseJsonSchema, parseScientificOutput, verifiedScientificGroupSchema, verifyScientificGroup, parsePreparationQuestions, verifyPreparationQuestions } from '@/lib/thesis-scientific-report'
 
 const MAX_CHARS = 4000
 const MAX_SYNTHESIS_INPUT = 24000
