@@ -932,7 +932,133 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     expect(await db.notificationOutbox.count({ where: { idempotencyKey: { startsWith: 'thesis-eligible:' + enrollmentId + ':' } } })).toBe(3)
     console.log('BROWSER_PLATFORM 5/6: canonical academic and research eligibility without forged grades')
     console.log('BROWSER_RESEARCH 1/8: actual academic eligibility and deduplicated notices')
-    // Title choice and approval are real student/staff endpoint calls.
+    // The SAME student starts and completes a second master's registration
+    // with an approved no-research formula while the first research program
+    // is still active. Only curriculum is seeded. All business mutations use
+    // the actual application routes and independent authenticated actors.
+    const exemptProgramId = id + '-without-research'
+    const exemptTitle = 'QA برنامج دون بحث'
+    const { gradingFormulaSignature } = await import('../../src/lib/program-tracks')
+    const exemptFormula = [
+      { key: 'semester1_quizzes', label: 'اختبارات الفصل الأول', weight: 20, description: '' },
+      { key: 'semester1_exam', label: 'امتحان الفصل الأول', weight: 30, description: '' },
+      { key: 'semester2_quizzes', label: 'اختبارات الفصل الثاني', weight: 20, description: '' },
+      { key: 'semester2_exam', label: 'امتحان الفصل الثاني', weight: 30, description: '' },
+    ]
+    const exemptRules = { requiredDocuments: ['DEGREE', 'ID', 'PHOTO', 'CV'], academicProfile: {
+      finalEvaluationFormula: exemptFormula,
+      approvedFormulaSignature: gradingFormulaSignature(exemptFormula),
+      approvedFormulaAt: new Date(Date.now() - 60_000).toISOString(),
+      thesisRequirement: 'لا يتطلب هذا البرنامج بحث تخرج أو مناقشة',
+    } }
+    await db.program.create({ data: { id: exemptProgramId, slug: exemptProgramId, titleAr: exemptTitle, category: 'MASTERS',
+      description: 'منهاج اصطناعي للاختبار دون بحث', semestersCount: 2, maxStudyDays: 180, price: 1200,
+      academicApproved: true, academicApprovedAt: new Date(), academicApprovedById: admin.id,
+      academicReadinessStatus: 'APPROVED', registrationStatus: 'OPEN' } })
+    actor = admin
+    await check(await route('PUT', '/api/admin/program-rules')({ programId: exemptProgramId, rules: exemptRules }), 'save approved no-research admission rules through administration')
+    const exemptCurriculum = []
+    for (const semester of [1, 2]) {
+      const unit = await db.unit.create({ data: { programId: exemptProgramId, semester, order: 1, title: 'QA exempt unit ' + semester,
+        content: JSON.stringify([{ heading: 'الحوكمة', body: 'الرقابة والمساءلة وإدارة المخاطر' }]), status: 'APPROVED' } })
+      const quiz = await db.exam.create({ data: { unitId: unit.id, title: 'QA exempt quiz ' + semester, status: 'READY', passScore: 60,
+        questions: { create: { order: 1, type: 'MCQ', text: 'ما مبدأ الحوكمة؟', options: '["المساءلة","تجاهل الرقابة"]', correctAnswer: '0', points: 100 } } }, include: { questions: true } })
+      const exam = await db.programExam.create({ data: { programId: exemptProgramId, semester, title: 'QA exempt exam ' + semester,
+        status: 'READY', totalPoints: 100, passScore: 60, questions: { create: { order: 1, type: 'MCQ', text: 'ما هدف الرقابة؟',
+          options: '["تحسين الأداء","إلغاء المساءلة"]', correctAnswer: '0', points: 100, status: 'PUBLISHED' } } }, include: { questions: true } })
+      exemptCurriculum.push({ semester, unit, quiz, exam })
+    }
+    actor = learner
+    const exemptForm = new FormData()
+    Object.entries({ fullName: learner.name, fullNameEn: 'Test Academic Student', email, phone: '+15550100101',
+      country: 'كندا', nationalId: 'QA-123456789', birthDate: '1990-01-01', address: 'Synthetic test address',
+      education: 'BACHELOR', program: exemptTitle, programId: exemptProgramId, acknowledged: 'true' }).forEach(([key, value]) => exemptForm.set(key, value))
+    for (const type of ['DEGREE', 'ID', 'PHOTO', 'CV']) exemptForm.set('doc_' + type, new File([await documentBytes(type)], 'qa-' + type + '.pdf', { type: 'application/pdf' }))
+    const exemptApplied = await check(await admit(new Request('http://127.0.0.1:3000/api/admissions', { method: 'POST', body: exemptForm })), 'same student applies to the exempt program')
+    const exemptAdmission = await db.admissionApplication.findUniqueOrThrow({ where: { reference: exemptApplied.reference } })
+    expect(exemptAdmission.userId).toBe(learner.id)
+    const exemptAdmissionId = exemptAdmission.id
+    await pay(await db.payment.findFirstOrThrow({ where: { admissionId: exemptAdmissionId, purpose: 'APPLICATION_FEE' } }))
+    actor = admin
+    await check(await admitDecision(request({ id: exemptAdmissionId, supervisorId: supervisor.id })), 'assign second enrollment supervisor')
+    await check(await admitDecision(request({ id: exemptAdmissionId, status: 'AWAITING_TUITION' })), 'approve exempt program admission')
+    await pay(await db.payment.findFirstOrThrow({ where: { admissionId: exemptAdmissionId, purpose: 'TUITION' } }))
+    const exemptEnrollment = await db.enrollment.findUniqueOrThrow({ where: { userId_programId: { userId: learner.id, programId: exemptProgramId } } })
+    const exemptEnrollmentId = exemptEnrollment.id
+    const exemptScope = { enrollmentId: exemptEnrollmentId, admissionId: exemptAdmissionId, userId: learner.id, programId: exemptProgramId }
+    expect(exemptEnrollment.status).toBe('ACTIVE')
+    const exemptSnapshot = await db.enrollmentRulesSnapshot.findUniqueOrThrow({ where: { enrollmentId: exemptEnrollmentId } })
+    expect(JSON.parse(exemptSnapshot.requirementsJson).requiredComponents).toEqual(['semester1_exam', 'semester2_exam'])
+    const progressView = (programId: string) => route('GET', '/api/progress')(new Request('http://127.0.0.1:3000/api/progress?programId=' + programId))
+    expect((await check(await progressView(exemptProgramId), 'exempt progress')).researchRequired).toBe(false)
+    expect((await check(await progressView(id), 'research progress')).researchRequired).toBe(true)
+    await check(await studentThesis(new Request('http://127.0.0.1:3000/api/thesis?admissionId=' + exemptAdmissionId)), 'exempt admission not in research workspace', 404)
+    expect((await check(await studentView(), 'research selector excludes exempt program')).admissions.map((item: { id: string }) => item.id)).toEqual([admissionId])
+    await check(await proposeTitle(request({ admissionId: exemptAdmissionId, programId: exemptProgramId, proposedTitle: title, rationale })), 'exempt student cannot start title proposal', 403)
+    await check(await submitThesis(request({ admissionId: exemptAdmissionId, title, abstract, stage: 'PLAN', planVersion: 0 })), 'exempt student cannot start plan', 403)
+    actor = supervisor
+    await check(await titleAction(request({ action: 'SUGGEST', admissionId: exemptAdmissionId, title, rationale })), 'staff cannot invite exempt student to research', 409)
+    actor = admin
+    await check(await titleAction(request({ action: 'SUGGEST', admissionId: exemptAdmissionId, title, rationale })), 'admin cannot invite exempt student to research', 409)
+    actor = learner
+    await learnerPage.goto('/?view=dashboard')
+    const exemptButton = learnerPage.getByRole('button', { name: exemptTitle, exact: true })
+    await exemptButton.click()
+    await expect(exemptButton).toHaveAttribute('aria-pressed', 'true')
+    await expect(learnerPage.getByRole('button', { name: 'بحث التخرج والمناقشة', exact: true })).toHaveCount(0)
+    await learnerPage.getByRole('button', { name: program.titleAr, exact: true }).click()
+    await expect(learnerPage.getByRole('button', { name: 'بحث التخرج والمناقشة', exact: true })).toBeVisible()
+    console.log('BROWSER_NO_RESEARCH 1/3: real second enrollment, isolated rules, UI and forbidden research entry')
+    // Use the same authenticated browser and actual exams; no direct result writes.
+    for (const { semester, unit, quiz, exam } of exemptCurriculum) {
+      actor = learner
+      await check(await progress(request({ programId: exemptProgramId, unitId: unit.id })), 'complete exempt study unit')
+      await check(await unitDetail(quiz.id), 'start exempt quiz')
+      const quizResult = await check(await route('POST', '/api/exam/submit')(request({ examId: quiz.id, answers: [{ questionId: quiz.questions[0].id, selectedOption: 0 }] })), 'submit exempt quiz')
+      expect(quizResult.passed).toBe(true)
+      await approve(quizResult.attemptId, 'UNIT_EXAM')
+      await check(await progress(request({ programId: exemptProgramId, semester, action: 'READY_FOR_EXAM' })), 'mark exempt semester ready')
+      await check(await startProgramExam(request({ examId: exam.id })), 'start exempt semester exam')
+      const examResult = await check(await route('POST', '/api/program-exam/submit')(request({ examId: exam.id, answers: [{ questionId: exam.questions[0].id, selectedOption: 0 }] })), 'submit exempt semester exam')
+      expect(examResult.passed).toBe(true)
+      await approve(examResult.attemptId, 'PROGRAM_EXAM')
+      await check(await progress(request({ programId: exemptProgramId, semester, action: 'SEMESTER_DECISION', intent: 'EARLY_FINISH', consentToZeros: true })), 'raise exempt semester')
+      actor = admin
+      await check(await approveSemester(request({ enrollmentId: exemptEnrollmentId, semester, note: 'اعتماد نتيجة اختبار البرنامج دون بحث' })), 'approve exempt semester')
+      expect((await db.enrollmentSemesterState.findUniqueOrThrow({ where: { enrollmentId_semester: { enrollmentId: exemptEnrollmentId, semester } } })).status).toBe('CLOSED')
+    }
+    actor = learner
+    await check(await cron('thesis-eligibility'), 'scheduler must not invite exempt registration')
+    await check(await cron('thesis-eligibility'), 'repeat scheduler without research notices')
+    const exemptResearchEvents = () => db.notificationOutbox.count({ where: { OR: [
+      { idempotencyKey: { startsWith: 'thesis-eligible:' + exemptEnrollmentId + ':' } },
+      { recipientUserId: learner.id, kind: { in: ['THESIS', 'THESIS_ELIGIBLE', 'DEFENSE'] }, body: { contains: exemptTitle } },
+    ] } })
+    expect(await exemptResearchEvents()).toBe(0)
+    expect(await db.thesisSubmission.count({ where: { admissionId: exemptAdmissionId } })).toBe(0)
+    expect(await db.thesisTopicRequest.count({ where: { admissionId: exemptAdmissionId } })).toBe(0)
+    expect(await db.thesisTitleSuggestion.count({ where: { admissionId: exemptAdmissionId } })).toBe(0)
+    const exemptGraduation = await db.graduationRequest.findUniqueOrThrow({ where: { enrollmentId: exemptEnrollmentId } })
+    expect(exemptGraduation).toMatchObject({ ready: true, status: 'PENDING' })
+    expect(exemptGraduation.score).toBeGreaterThan(50)
+    expect((await db.enrollment.findUniqueOrThrow({ where: { id: enrollmentId } })).status).toBe('ACTIVE')
+    expect(await db.certificate.count({ where: { enrollmentId } })).toBe(0)
+    console.log('BROWSER_NO_RESEARCH 2/3: actual approved coursework, no research records or notices, independent graduation')
+    actor = admin
+    await check(await graduate(request({ action: 'APPROVE', requestId: exemptGraduation.id, note: 'اعتماد التخرج دون بحث وفق لقطة القواعد' })), 'approve exempt graduation')
+    const exemptIssued = await check(await route('POST', '/api/admin/certificates')(request(exemptScope)), 'issue exempt certificate')
+    expect(exemptIssued.certificate).toMatchObject({ userId: learner.id, admissionId: exemptAdmissionId, enrollmentId: exemptEnrollmentId })
+    expect((await db.enrollment.findUniqueOrThrow({ where: { id: exemptEnrollmentId } })).status).toBe('COMPLETED')
+    expect(await exemptResearchEvents()).toBe(0)
+    expect(await db.certificate.count({ where: { enrollmentId } })).toBe(0)
+    const exemptVerification = await check(await route('GET', '/api/certificates/verify')(new Request('http://127.0.0.1:3000/api/certificates/verify?token=' + encodeURIComponent(exemptIssued.certificate.qrToken))), 'verify exempt certificate')
+    expect(exemptVerification.valid).toBe(true)
+    actor = learner
+    await learnerPage.goto('/?view=verify&token=' + encodeURIComponent(exemptIssued.certificate.qrToken))
+    await expect(learnerPage.getByText('الشهادة صحيحة وموثقة', { exact: true })).toBeVisible()
+    expect(await db.notificationOutbox.count({ where: { idempotencyKey: { startsWith: 'thesis-eligible:' + enrollmentId + ':' } } })).toBe(3)
+    console.log('BROWSER_NO_RESEARCH 3/3: certificate verified without research, other program remains active')
+        // Title choice and approval are real student/staff endpoint calls.
     const proposed = (await check(await proposal(), 'student title')).request
     actor = outsider
     await check(await titleAction(request({ action: 'REVIEW', requestId: proposed.id, status: 'APPROVED' })), 'foreign supervisor cannot approve', 403)
