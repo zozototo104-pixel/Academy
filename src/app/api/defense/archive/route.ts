@@ -97,41 +97,124 @@ export async function GET(req: NextRequest) {
 
 // Manual upload is bounded before storage, authenticated and explicitly attributed.
 // This endpoint never changes the official grade, minutes or lifecycle.
+const RECORDING_PART_BYTES = 2 * 1024 * 1024
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+const validSha256 = (value: string) => /^[a-f0-9]{64}$/.test(value)
+
+async function readRecordingBody(req: NextRequest, limit: number) {
+  const len = Number(req.headers.get('content-length') || 0)
+  if (len > limit) throw new ResearchError('حجم بيانات التسجيل يتجاوز الحد المسموح', 413)
+  if (!req.body) throw new ResearchError('ملف التسجيل مطلوب', 400)
+  const reader = req.body.getReader()
+  const chunks: Buffer[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      total += chunk.value.byteLength
+      if (total > limit) { await reader.cancel(); throw new ResearchError('حجم بيانات التسجيل يتجاوز الحد المسموح', 413) }
+      chunks.push(Buffer.from(chunk.value))
+    }
+  } finally { reader.releaseLock() }
+  return Buffer.concat(chunks, total)
+}
+
 export async function PUT(req: NextRequest) {
   let candidateKey: string | undefined
   try {
     const actor = await requireUser()
-    const limited = enforceApiRateLimit(req, 'defense-archive-upload', 10, 60_000, actor.id)
-    if (limited) return limited
     const params = req.nextUrl.searchParams
+    const action = params.get('uploadAction') || 'legacy'
+    if (!['legacy','chunk','complete'].includes(action)) throw new ResearchError('إجراء رفع غير صالح', 400)
+    const limited = enforceApiRateLimit(req, 'defense-archive-upload', 40, 60_000, actor.id)
+    if (limited) return limited
     const input = parseInput({ sessionId: params.get('sessionId'), requestId: params.get('requestId'),
       committeeRevision: params.has('committeeRevision') ? Number(params.get('committeeRevision')) : NaN,
       lifecycleRevision: params.has('lifecycleRevision') ? Number(params.get('lifecycleRevision')) : NaN })
     const mime = (req.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()
     if (params.get('confirmed') !== 'true' || !['video/webm','video/mp4'].includes(mime)) throw new ResearchError('أكد الإذن بالتسجيل واختر فيديو WebM أو MP4', 400)
-    const len = Number(req.headers.get('content-length') || 0)
-    if (len > MAX_SESSION_RECORDING_BYTES) throw new ResearchError('الحد الأقصى للتسجيل 20 ميجابايت', 413)
-    await db.$transaction(async tx => {
-      const { session } = await lockArchiveScope(tx, input, actor)
-      // Retry may use the original revision after a later provider switch.
-      if (!mayAttachMaterial(session)) throw new ResearchError('لم تُوثق بداية هذه المحاولة', 409)
-    })
-    if (!req.body) throw new ResearchError('ملف التسجيل مطلوب', 400)
-    const reader = req.body.getReader()
-    const chunks: Buffer[] = []
-    let total = 0
-    try {
-      for (;;) {
-        const chunk = await reader.read()
-        if (chunk.done) break
-        total += chunk.value.byteLength
-        if (total > MAX_SESSION_RECORDING_BYTES) { await reader.cancel(); throw new ResearchError('الحد الأقصى للتسجيل 20 ميجابايت', 413) }
-        chunks.push(Buffer.from(chunk.value))
+    const scope = { sessionId: input.sessionId, requestId: input.requestId }
+    let bytes: Buffer
+    if (action === 'legacy') {
+      // Retain compatibility for existing small clients; the browser uses chunks.
+      await db.$transaction(async tx => {
+        const { session } = await lockArchiveScope(tx, input, actor)
+        if (!mayAttachMaterial(session)) throw new ResearchError('لم تُوثق بداية هذه المحاولة', 409)
+      })
+      bytes = await readRecordingBody(req, MAX_SESSION_RECORDING_BYTES)
+    } else {
+      const fileSize = Number(params.get('fileSize'))
+      const count = Number(params.get('total'))
+      const fileHash = params.get('fileSha256') || ''
+      if (!Number.isSafeInteger(fileSize) || fileSize < 12 || fileSize > MAX_SESSION_RECORDING_BYTES ||
+          !Number.isSafeInteger(count) || count !== Math.ceil(fileSize / RECORDING_PART_BYTES) || !validSha256(fileHash)) {
+        throw new ResearchError('بيانات حجم التسجيل أو بصمته غير صالحة', 400)
       }
-    } finally { reader.releaseLock() }
-    const bytes = Buffer.concat(chunks, total)
+      const manifest = archiveHash([input.sessionId, input.requestId, actor.id, input.committeeRevision, input.lifecycleRevision, mime, fileSize, count, fileHash])
+      const finalHash = archiveHash(['RECORDING', input.committeeRevision, input.lifecycleRevision, mime, fileHash])
+      const checkScope = async () => db.$transaction(async tx => {
+        const { session } = await lockArchiveScope(tx, input, actor)
+        const prior = await priorArchiveEntry(tx, input, actor, finalHash)
+        if (prior) return prior
+        requireArchiveRevision(session, input)
+        if (!mayAttachMaterial(session)) throw new ResearchError('لا يمكن إرفاق تسجيل بهذه المحاولة', 409)
+        return null
+      })
+      const already = await checkScope()
+      if (already) return reply({ ok: true, entryId: already.id, duplicate: true })
+      if (action === 'chunk') {
+        const indexText = params.get('index') || ''
+        const index = Number(indexText)
+        const partHash = params.get('partSha256') || ''
+        if (!/^\d+$/.test(indexText) || !Number.isSafeInteger(index) || index < 0 || index >= count || !validSha256(partHash)) {
+          throw new ResearchError('رقم الجزء أو بصمته غير صالح', 400)
+        }
+        const expectedBytes = Math.min(RECORDING_PART_BYTES, fileSize - index * RECORDING_PART_BYTES)
+        const part = await readRecordingBody(req, expectedBytes)
+        if (part.length !== expectedBytes || sha256(part) !== partHash) throw new ResearchError('الجزء لا يطابق الحجم أو البصمة', 400)
+        return reply(await db.$transaction(async tx => {
+          const { session } = await lockArchiveScope(tx, input, actor)
+          const prior = await priorArchiveEntry(tx, input, actor, finalHash)
+          if (prior) return { ok: true, entryId: prior.id, duplicate: true }
+          requireArchiveRevision(session, input)
+          if (!mayAttachMaterial(session)) throw new ResearchError('تغيّرت صلاحية الإرفاق', 409)
+          await tx.defenseRecordingUploadChunk.deleteMany({ where: { sessionId: input.sessionId, actorId: actor.id, createdAt: { lt: new Date(Date.now() - 24 * 60 * 60 * 1000) } } })
+          const existing = await tx.defenseRecordingUploadChunk.findMany({ where: scope, select: { actorId: true, manifestHash: true, index: true, partSha256: true } })
+          if (existing.some(row => row.actorId !== actor.id || row.manifestHash !== manifest)) throw new ResearchError('معرف الرفع مرتبط بملف أو مستخدم مختلف', 409)
+          const same = existing.find(row => row.index === index)
+          if (same) {
+            if (same.partSha256 !== partHash) throw new ResearchError('لا يمكن استبدال جزء سبق التحقق منه', 409)
+            return { ok: true, index, duplicate: true }
+          }
+          if (!existing.length) {
+            const active = await tx.defenseRecordingUploadChunk.findMany({ where: { sessionId: input.sessionId, actorId: actor.id }, distinct: ['requestId'], select: { requestId: true }, take: 3 })
+            if (active.length >= 3) throw new ResearchError('توجد عمليات رفع معلقة؛ استكملها أو انتظر انتهاء صلاحيتها', 429)
+          }
+          await tx.defenseRecordingUploadChunk.create({ data: { ...scope, index, actorId: actor.id, manifestHash: manifest, partSha256: partHash, data: part } })
+          return { ok: true, index, duplicate: false }
+        }))
+      }
+      const assembled = await db.$transaction(async tx => {
+        const { session } = await lockArchiveScope(tx, input, actor)
+        const prior = await priorArchiveEntry(tx, input, actor, finalHash)
+        if (prior) return { entryId: prior.id } as const
+        requireArchiveRevision(session, input)
+        if (!mayAttachMaterial(session)) throw new ResearchError('تغيّرت صلاحية الإرفاق', 409)
+        const rows = await tx.defenseRecordingUploadChunk.findMany({ where: scope, orderBy: { index: 'asc' } })
+        if (rows.some(row => row.actorId !== actor.id || row.manifestHash !== manifest)) throw new ResearchError('معرف الرفع لا يخص هذا الملف', 409)
+        if (rows.length !== count || rows.some((row, index) => row.index !== index ||
+          row.data.byteLength !== Math.min(RECORDING_PART_BYTES, fileSize - index * RECORDING_PART_BYTES) ||
+          sha256(row.data) !== row.partSha256)) throw new ResearchError('أجزاء التسجيل ناقصة أو غير سليمة', 409)
+        const buffer = Buffer.concat(rows.map(row => Buffer.from(row.data)))
+        if (buffer.length !== fileSize || sha256(buffer) !== fileHash) throw new ResearchError('بصمة التسجيل النهائي غير مطابقة', 400)
+        return { buffer } as const
+      }, { timeout: 15000 })
+      if ('entryId' in assembled) return reply({ ok: true, entryId: assembled.entryId, duplicate: true })
+      bytes = assembled.buffer
+    }
     if (!recordingMimeValid(bytes, mime)) throw new ResearchError('صيغة الفيديو لا تطابق محتوى الملف', 400)
-    const digest = createHash('sha256').update(bytes).digest('hex')
+    const digest = sha256(bytes)
     const hash = archiveHash(['RECORDING', input.committeeRevision, input.lifecycleRevision, mime, digest])
     const previous = await db.$transaction(async tx => {
       const { session } = await lockArchiveScope(tx, input, actor)
@@ -151,6 +234,7 @@ export async function PUT(req: NextRequest) {
       if (!mayAttachMaterial(session)) throw new ResearchError('تغيّرت صلاحية الإرفاق', 409)
       const entry = await appendArchiveEntry(tx, input, actor, { kind: 'RECORDING', payloadHash: hash, metadata: { sha256: digest, permissionConfirmed: true },
         storageKey: stored.key, storageProvider: stored.provider, mimeType: mime, size: bytes.length })
+      if (action === 'complete') await tx.defenseRecordingUploadChunk.deleteMany({ where: { ...scope, actorId: actor.id } })
       return { entryId: entry.id, duplicate: false }
     })
     if (!result.duplicate) candidateKey = undefined
