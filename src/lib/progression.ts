@@ -278,9 +278,11 @@ export async function thesisGate(
   }
   const required = category === 'MASTERS' || category === 'DOCTORATE' ||
     ctx.requiredComponents.includes('thesis') || Number(ctx.weights.thesis || 0) > 0
-  // Elective research must satisfy the same submission gate if a student
-  // chooses to start it; this does not make research a graduation requirement.
-  if (!required && !options?.forSubmission) return { open: true, reasons: [], required: false, cumulative: null }
+  // A registration without a graduation research requirement bypasses the
+  // research graduation gate, but cannot initiate the research workflow.
+  if (!required) return options?.forSubmission
+    ? { open: false, reasons: ['هذا التسجيل لا يتطلب بحث تخرج'], required: false, cumulative: null }
+    : { open: true, reasons: [], required: false, cumulative: null }
   let footprint: boolean
   try {
     footprint = await hasLifecycleFootprint(client, enrollment.id)
