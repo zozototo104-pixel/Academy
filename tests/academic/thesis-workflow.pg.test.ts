@@ -145,7 +145,7 @@ afterAll(async () => {
   if (url) {
     await db.notificationOutbox.deleteMany({ where: { idempotencyKey: { contains: prefix } } })
     await db.thesisSubmission.deleteMany({ where: { userId: student.id } })
-    await db.enrollment.deleteMany({ where: { id: prefix + '-eligibility' } })
+    await db.enrollment.deleteMany({ where: { id: { in: [prefix + '-eligibility', prefix + '-manual-schedule-enrollment', prefix + '-legacy-minutes-enrollment', prefix + '-agency-enrollment'] } } })
     await db.admissionApplication.deleteMany({ where: { id: prefix } })
     await db.program.deleteMany({ where: { id: prefix } })
     await db.auditLog.deleteMany({ where: { actorId: admin.id } })
@@ -176,6 +176,8 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   expect((await decide(request(schedule))).status).toBe(400)
   const result = { id, action: 'RESULT', fileVersion: 1, passed: true, resultScore: 92, writtenScore: 74, defenseMinutes: 'ناقشت اللجنة النتائج.', defenseAttendance: 'اللجنة والطالب' }
   expect((await decide(request(result))).status).toBe(409)
+  await db.admissionApplication.update({ where: { id: prefix }, data: { status: 'THESIS' } })
+  const scheduledEnrollment = await db.enrollment.create({ data: { id: prefix + '-manual-schedule-enrollment', userId: student.id, programId: prefix, status: 'ACTIVE' } })
   expect((await decide(request({ ...schedule, defenseMeetingUrl: 'https://zoom.us/j/123' }))).status).toBe(200)
   const session = await db.defenseSession.findFirstOrThrow({ where: { thesisId: id } })
   expect(session).toMatchObject({ thesisId: id, admissionId: prefix, attempt: 1, fileVersion: 1, mode: 'ZOOM', state: 'SCHEDULED', committeeRevision: 0 })
@@ -313,6 +315,7 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   expect((await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).status).toBe('SCHEDULED')
   await db.defenseSession.update({ where: { id: session.id }, data: { reportGeneration: session.reportGeneration } })
   // Even a valid human approval cannot overwrite a completed historic award.
+  await db.enrollment.delete({ where: { id: scheduledEnrollment.id } })
   expect((await decide(request({ ...result, sessionId: session.id }))).status).toBe(409)
   const enrollment = await db.enrollment.create({ data: { id: prefix + '-manual-result-enrollment', userId: student.id, programId: prefix, status: 'COMPLETED', finalScore: 83, certificateNo: prefix + '-historical' } })
   try {
@@ -2045,9 +2048,69 @@ pgTest('late legacy voice notes cannot be appended to a closed defense', async (
   }
 })
 
+pgTest('initial scheduling and legacy results cannot reopen certified or unlinked research', async () => {
+  actor = admin
+  const key = prefix + '-closed-award-guard'
+  const oldAdmission = await db.admissionApplication.findUniqueOrThrow({ where: { id: prefix }, select: { status: true } })
+  const initial = await fixture('-closed-award-schedule')
+  const legacy = await fixture('-closed-award-result')
+  const unlinked = await fixture('-unlinked-schedule')
+  const schedule = { action: 'SCHEDULE', fileVersion: 1, defenseDate: new Date(Date.now() + 86400000).toISOString(),
+    committee: '["لجنة"]', defenseMode: 'ACADEMY' }
+  const result = { id: legacy.id, action: 'RESULT', fileVersion: 1, writtenScore: 80, resultScore: 90,
+    passed: true, defenseAttendance: 'اللجنة', defenseMinutes: 'محضر سابق' }
+  try {
+    await db.thesisSubmission.updateMany({ where: { id: { in: [initial.id, unlinked.id] } }, data: { extractionStatus: 'READY', supervisorReadyVersion: 1 } })
+    await db.thesisSubmission.update({ where: { id: unlinked.id }, data: { admissionId: null } })
+    await db.thesisSubmission.update({ where: { id: legacy.id }, data: { status: 'SCHEDULED', defenseMinutes: 'محضر سابق' } })
+    const oldInitial = await db.thesisSubmission.findUniqueOrThrow({ where: { id: initial.id } })
+    const oldLegacy = await db.thesisSubmission.findUniqueOrThrow({ where: { id: legacy.id } })
+    const oldUnlinked = await db.thesisSubmission.findUniqueOrThrow({ where: { id: unlinked.id } })
+    const noticesBefore = await db.notificationOutbox.count()
+    await db.admissionApplication.update({ where: { id: prefix }, data: { status: 'CERTIFIED' } })
+    const enrollment = await db.enrollment.create({ data: { id: key, userId: student.id, programId: prefix,
+      status: 'COMPLETED', certificateNo: key, finalScore: 83 } })
+    const certificate = await db.certificate.create({ data: { serial: key, qrToken: key + '-qr', type: 'PROGRAM_COMPLETION',
+      holderName: student.name, program: 'برنامج', grade: '83%', userId: student.id, admissionId: prefix, enrollmentId: enrollment.id, legacy: true } })
+    const certified = await db.admissionApplication.findUniqueOrThrow({ where: { id: prefix } })
+    expect((await decide(request({ ...schedule, id: initial.id }))).status).toBe(409)
+    expect((await decide(request(result))).status).toBe(409)
+    expect(await db.admissionApplication.findUniqueOrThrow({ where: { id: prefix } })).toEqual(certified)
+    expect(await db.enrollment.findUniqueOrThrow({ where: { id: key } })).toEqual(enrollment)
+    expect(await db.certificate.findUniqueOrThrow({ where: { id: certificate.id } })).toEqual(certificate)
+    // Even inconsistent legacy state must not override the linked award.
+    await db.enrollment.update({ where: { id: key }, data: { status: 'ACTIVE', finalScore: null, certificateNo: null } })
+    await db.admissionApplication.update({ where: { id: prefix }, data: { status: 'THESIS' } })
+    expect((await decide(request({ ...schedule, id: initial.id }))).status).toBe(409)
+    await db.admissionApplication.update({ where: { id: prefix }, data: { status: 'SCHEDULED' } })
+    expect((await decide(request(result))).status).toBe(409)
+    expect(await db.certificate.findUniqueOrThrow({ where: { id: certificate.id } })).toEqual(certificate)
+    await db.certificate.delete({ where: { id: certificate.id } }) // disposable fixture only
+    await db.admissionApplication.update({ where: { id: prefix }, data: { status: 'THESIS' } })
+    expect((await decide(request({ ...schedule, id: unlinked.id }))).status).toBe(409)
+    expect((await decide(request({ ...schedule, id: initial.id, defenseDate: new Date(Date.now() - 86400000).toISOString() }))).status).toBe(400)
+    await db.enrollment.delete({ where: { id: key } })
+    expect((await decide(request({ ...schedule, id: initial.id }))).status).toBe(409)
+    expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id: initial.id } })).toEqual(oldInitial)
+    expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id: legacy.id } })).toEqual(oldLegacy)
+    expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id: unlinked.id } })).toEqual(oldUnlinked)
+    expect(await db.defenseSession.count({ where: { thesisId: { in: [initial.id, legacy.id, unlinked.id] } } })).toBe(0)
+    expect(await db.revenueShareTransaction.count({ where: { defenseThesisId: { in: [initial.id, legacy.id, unlinked.id] } } })).toBe(0)
+    expect(await db.notificationOutbox.count()).toBe(noticesBefore)
+  } finally {
+    await db.certificate.deleteMany({ where: { serial: key } })
+    await db.enrollment.deleteMany({ where: { id: key } })
+    await db.thesisSubmission.deleteMany({ where: { id: { in: [initial.id, legacy.id, unlinked.id] } } })
+    await db.admissionApplication.update({ where: { id: prefix }, data: oldAdmission })
+  }
+})
+
 pgTest('legacy minutes survive result approval and stale edits cannot replace the full record', async () => {
   actor = admin
   const { id } = await fixture('-legacy-minutes')
+  await db.admissionApplication.update({ where: { id: prefix }, data: { status: 'SCHEDULED' } })
+  const enrollment = await db.enrollment.create({ data: { id: prefix + '-legacy-minutes-enrollment', userId: student.id, programId: prefix, status: 'ACTIVE' } })
+  try {
   const original = 'محضر اللجنة '.repeat(1300)
   await db.thesisSubmission.update({ where: { id }, data: { status: 'SCHEDULED', defenseMinutes: original } })
   const result = { id, action: 'RESULT', fileVersion: 1, writtenScore: 70, resultScore: 75, passed: false, defenseAttendance: 'اللجنة' }
@@ -2062,11 +2125,14 @@ pgTest('legacy minutes survive result approval and stale edits cannot replace th
   expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).toMatchObject({
     defenseMinutes: original, writtenScore: 70, writtenScoreCommitteeRecorded: true,
   })
+  } finally { await db.enrollment.delete({ where: { id: enrollment.id } }) }
 })
 
 pgTest('scheduling pays only the explicitly selected approved agency and rolls back an invalid selection', async () => {
   actor = admin
   const { id } = await fixture('-agency')
+  await db.admissionApplication.update({ where: { id: prefix }, data: { status: 'THESIS' } })
+  const enrollment = await db.enrollment.create({ data: { id: prefix + '-agency-enrollment', userId: student.id, programId: prefix, status: 'ACTIVE' } })
   const ids = ['first', 'selected', 'revoked'].map(suffix => prefix + '-agency-' + suffix)
   await db.agentApplication.createMany({ data: ids.map((agencyId, i) => ({
     id: agencyId, orgName: agencyId, repName: 'مندوب', email: 'agency@example.test', phone: '123',
@@ -2074,7 +2140,7 @@ pgTest('scheduling pays only the explicitly selected approved agency and rolls b
   })) })
   try {
     await db.thesisSubmission.update({ where: { id }, data: { extractionStatus: 'READY', supervisorReadyVersion: 1 } })
-    const schedule = { id, action: 'SCHEDULE', defenseDate: new Date().toISOString(), fileVersion: 1,
+    const schedule = { id, action: 'SCHEDULE', defenseDate: new Date(Date.now() + 5 * 60_000).toISOString(), fileVersion: 1,
       defenseMode: 'ACADEMY', committee: JSON.stringify(['لجنة']), agentMember: 'العضو الممثل' }
     const choices = await (await listTheses(new NextRequest('https://academy.test/api/admin/thesis?choices=agencies'))).json()
     const options = choices.agencies.map((agency: { id: string }) => agency.id)
@@ -2153,6 +2219,7 @@ pgTest('scheduling pays only the explicitly selected approved agency and rolls b
   } finally {
     await db.revenueShareTransaction.deleteMany({ where: { agentId: { in: ids } } })
     await db.agentApplication.deleteMany({ where: { id: { in: ids } } })
+    await db.enrollment.delete({ where: { id: enrollment.id } })
   }
 })
 
