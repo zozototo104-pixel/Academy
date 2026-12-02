@@ -3290,7 +3290,11 @@ export function AdminCertificatesTab() {
                   <div className="mt-3 grid gap-2">
                     <Button size="sm" variant="outline" className="w-full border-[#c9a227] font-bold text-[#a8841a]" onClick={() => { setSelected(c); setOpen(true) }}><FileDown className="ml-1 h-3.5 w-3.5" /> عرض / طباعة</Button>
                     <Button size="sm" variant="outline" disabled={busy} className="w-full border-slate-200 font-bold text-[#0f2b46]" onClick={() => editCertificateEnglishFields(c)}>تعديل الحقول الإنجليزية</Button>
-                    {c.valid !== false && <Button size="sm" variant="outline" disabled={busy} className="w-full border-red-200 font-bold text-red-600" onClick={() => revokeCertificate(c)}><XCircle className="ml-1 h-3.5 w-3.5" /> إلغاء الشهادة</Button>}
+                    {c.valid !== false && !c.revokedAt ? (
+                      <Button size="sm" variant="outline" disabled={busy} className="w-full border-red-200 font-bold text-red-600" onClick={() => changeCertificateValidity(c)}><XCircle className="ml-1 h-3.5 w-3.5" /> إلغاء الشهادة</Button>
+                    ) : c.revokedAt && (c.type === 'PROGRAM_COMPLETION' || c.type === 'COMPREHENSIVE_EXAM') ? (
+                      <Button size="sm" variant="outline" disabled={busy} className="w-full border-emerald-200 font-bold text-emerald-700" onClick={() => changeCertificateValidity(c, true)}>إلغاء قرار الإلغاء وإعادة اعتماد الشهادة</Button>
+                    ) : null}
                   </div>
                   {!c.legacy && !c.comprehensiveExamId && c.type === 'PROGRAM_COMPLETION' && (
                     <div className="mt-2 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
