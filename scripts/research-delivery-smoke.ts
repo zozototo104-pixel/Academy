@@ -184,7 +184,72 @@ async function main() {
     assert.equal(delivered.get(addresses.replacement),undefined)
     assert.equal(delivered.get(addresses.withdrawnAdmin),undefined)
     assert.equal(delivered.get(addresses.admin),2)
-    console.log('PASS: real loopback SMTP and PostgreSQL: exact recipients, no duplicate dispatch, explicit rejection retry, unknown acceptance never replayed, changed mailbox and withdrawn admin never retried')
+    // Exercise the actual reminder producer and transport, not a synthetic
+    // event alone. A removed member can remain an ACTIVE supervisor.
+    const committeeMailbox = 'research-committee@supervisor.example.test'
+    allowed.add(committeeMailbox)
+    refuseInitially.add(committeeMailbox)
+    const committeeId = 'smoke-reminder-member', researchId = 'smoke-reminder-research'
+    const sessionId = 'smoke-reminder-session'
+    const scheduledAt = new Date(Date.now() + 60 * 60_000)
+    await db.user.create({ data: {
+      id: committeeId, role: 'SUPERVISOR', email: committeeMailbox, status: 'ACTIVE',
+      name: 'Synthetic committee member', password: 'not-a-login',
+    } })
+    await db.program.create({ data: { id: researchId, slug: researchId, titleAr: 'Synthetic programme', description: 'Fixture only', category: 'MASTERS' } })
+    await db.admissionApplication.create({ data: {
+      id: researchId, reference: researchId, fullName: 'Synthetic student',
+      email: 'research-login@student.example.test', phone: '123', country: 'PS',
+      education: 'MASTER', program: 'Synthetic programme', programId: researchId,
+      userId: ids.student, status: 'SCHEDULED',
+    } })
+    await db.thesisSubmission.create({ data: {
+      id: researchId, userId: ids.student, admissionId: researchId,
+      title: 'Synthetic research', abstract: 'Fixture only', status: 'SCHEDULED',
+      fileVersion: 1, planVersion: 1, defenseMode: 'ACADEMY', defenseDate: scheduledAt,
+      extractionCoverage: { fileVersion: 1, reportGeneration: 'fixture-generation' },
+    } })
+    await db.defenseSession.create({ data: {
+      id: sessionId, thesisId: researchId, admissionId: researchId,
+      fileVersion: 1, planVersion: 1, attempt: 1, title: 'Synthetic research',
+      scheduledAt, mode: 'ACADEMY', state: 'SCHEDULED', reportGeneration: 'fixture-generation',
+      committeeRevision: 1, lifecycleRevision: 0, chairUserId: ids.admin, quorum: 1,
+      configuredAt: new Date(), createdById: ids.admin,
+      members: { create: [
+        { userId: ids.admin, nameSnapshot: 'Synthetic chair' },
+        { userId: committeeId, nameSnapshot: 'Synthetic member' },
+      ] },
+    } })
+    const { queueDefenseCommitteeReminder } = await import('@/lib/defense-reminders')
+    const key = (revision: number, userId: string) => 'defense-committee-reminder:' + sessionId + ':' + revision + ':0:' + userId
+    assert.equal((await queueDefenseCommitteeReminder(db,sessionId)).added,2)
+    assert.equal((await queueDefenseCommitteeReminder(db,sessionId)).added,0)
+    const adminBefore = await db.notification.count({ where: { userId: ids.admin } })
+    await dispatchOutboxBatch(db)
+    assert.equal((await load(key(1,ids.admin))).emailStatus,'SENT')
+    assert.equal((await load(key(1,committeeId))).recipients[0]?.status,'FAILED')
+    assert.equal(delivered.get(addresses.admin),3)
+    assert.ok(rejectedOnce.has(committeeMailbox))
+    await db.$transaction(async tx => {
+      await tx.defenseCommitteeMember.deleteMany({ where: { sessionId, userId: committeeId } })
+      await tx.defenseSession.update({ where: { id: sessionId }, data: { committeeRevision: 2 } })
+    })
+    assert.equal((await queueDefenseCommitteeReminder(db,sessionId)).added,1)
+    // The second notice has not been dispatched when the appointment is postponed.
+    await db.defenseSession.update({ where: { id: sessionId }, data: { state: 'POSTPONED', lifecycleRevision: 1 } })
+    await Promise.all([dispatchOutboxBatch(db),dispatchOutboxBatch(db)])
+    const removed = await load(key(1,committeeId))
+    assert.equal(removed.emailStatus,'SKIPPED')
+    assert.equal(removed.recipients[0]?.status,'SKIPPED')
+    assert.equal(removed.recipients[0]?.attempts,1)
+    const postponed = await load(key(2,ids.admin))
+    assert.equal(postponed.emailStatus,'SKIPPED')
+    assert.equal(postponed.recipients.length,0)
+    assert.equal(delivered.get(committeeMailbox),undefined)
+    assert.equal(delivered.get(addresses.admin),3)
+    assert.equal(await db.notification.count({ where: { userId: ids.admin } }),adminBefore+1)
+    assert.equal(await db.notification.count({ where: { userId: committeeId } }),1)
+    console.log('PASS: real loopback SMTP and PostgreSQL: exact recipients, no duplicate dispatch, explicit rejection retry, unknown acceptance never replayed, changed mailbox and withdrawn admin never retried, removed committee member and postponed appointment suppressed')
   } finally {
     await db.$disconnect()
   }
