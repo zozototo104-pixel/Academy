@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { strict as assert } from 'node:assert'
 import { thesisDigestSchema } from '../src/lib/thesis-digest'
+import { scientificGroupResponseJsonSchema, scientificGroupOutputSchema, parseScientificOutput, verifyScientificGroup, assembleScientificReport } from '../src/lib/thesis-scientific-report'
 import { scoreDefenseBreakdown } from '../src/lib/thesis-defense-score'
 import { deriveThesisJourney, thesisResultLabel } from '../src/lib/thesis-journey'
 
