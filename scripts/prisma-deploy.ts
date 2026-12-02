@@ -23,8 +23,7 @@ const mutatesDatabase = args.size === 0 || args.has('--migrate') || args.has('--
 // بوابة الأمان العليا: الترحيل التلقائي (بلا أعلام) لا يعمل إلا في إنتاج Vercel.
 // لكن التشغيل الصريح بعلم (--migrate/--push/--force-push) مسموح في حالتين
 // مقصودتين أصلاً في منطق السكربت بالأسفل: قاعدة Preview معزولة مُعلنة، أو
-// تشغيل محلي بيد المشغّل خارج Vercel وCI. وقاعدة Preview المعزولة مصرّح لها
-// بالترحيل بمجرد العلم نفسه (AACT_PREVIEW_DB_ISOLATED=true)، فأمر البناء يبقى
+// تشغيل محلي بيد المشغّل خارج Vercel وCI. وقاعدة Preview المعزولة تحتاج العلم والتحقق من هوية Neon الفعلية، فأمر البناء يبقى
 // بلا أعلام ويصل الترحيل إليها عبر shouldRunMigrateDeploy بالأسفل. سابقاً كانت
 // البوابة تقتل حتى هذه الحالات بصمت ('skipped') فبدت خطوات التشغيل الموثقة معطّلة.
 const hasExplicitMutationFlag = args.has('--migrate') || args.has('--push') || args.has('--force-push')
@@ -32,9 +31,8 @@ const isCiRun = String(process.env.CI || '').toLowerCase() === 'true' || String(
 const isIsolatedPreview = process.env.VERCEL_ENV === 'preview' && String(process.env.AACT_PREVIEW_DB_ISOLATED || '').toLowerCase() === 'true'
 const isLocalOperatorRun = !process.env.VERCEL && !process.env.VERCEL_ENV && !isCiRun
 const explicitMutationAllowed = hasExplicitMutationFlag && (isIsolatedPreview || isLocalOperatorRun)
-// The isolated-preview flag itself authorizes migration for that database, so the
-// build command carries no flag: CI/local behaviour and the prod-safety build-order
-// assertion stay exactly as they were, while the isolated preview finally migrates.
+// The flag permits the read-only attestation, not migration itself. The build
+// command stays unchanged; no preview mutation may precede successful attestation.
 const isolatedPreviewMigrationAllowed = isIsolatedPreview
 
 if (process.env.VERCEL_ENV !== 'production' && mutatesDatabase && !explicitMutationAllowed && !isolatedPreviewMigrationAllowed) {
@@ -71,9 +69,40 @@ function resolveDatabaseUrl() {
   )
 }
 
-const env = {
+const env: NodeJS.ProcessEnv = {
   ...process.env,
   DATABASE_URL: resolveDatabaseUrl(),
+}
+
+// Prisma CLI uses directUrl for migration operations. Pin both datasource
+// variables to the exact attested connection in Preview, so the CLI cannot
+// silently choose another inherited DIRECT_URL after the read-only check.
+if (isIsolatedPreview) env.DIRECT_URL = env.DATABASE_URL
+
+async function attestPreviewMigrationTarget() {
+  const expected = process.env.AACT_QA_DB_IDENTITY?.trim()
+  const runtimeUrl = process.env.DATABASE_URL?.trim()
+  const migrationUrl = env.DIRECT_URL?.trim()
+  if (!expected || !/^[a-z0-9-]+:br-[a-z0-9-]+:[a-zA-Z0-9_-]+$/.test(expected) ||
+      !runtimeUrl || !/^postgres(ql)?:\/\//i.test(runtimeUrl) || !migrationUrl) {
+    throw new Error('QA migration identity or explicit connection missing')
+  }
+  const { PrismaClient } = await import('@prisma/client')
+  for (const datasourceUrl of new Set([runtimeUrl, migrationUrl])) {
+    const client = new PrismaClient({ datasourceUrl })
+    try {
+      const [identity] = await client.$queryRaw<Array<{ project_id: string | null; branch_id: string | null; database_name: string }>>`
+        SELECT current_setting('neon.project_id', true) AS project_id,
+               current_setting('neon.branch_id', true) AS branch_id,
+               current_database() AS database_name
+      `
+      if (!identity?.project_id || !identity.branch_id || !identity.database_name ||
+          [identity.project_id, identity.branch_id, identity.database_name].join(':') !== expected) {
+        throw new Error('QA migration identity mismatch')
+      }
+    } finally { await client.$disconnect() }
+  }
+  console.log('QA_MIGRATION_IDENTITY_VERIFIED: runtime and exact migration connection match configured isolated QA.')
 }
 
 function run(command: string, args: string[]) {
@@ -140,27 +169,38 @@ function shouldRunMigrateDeploy(args: Set<string>) {
   return args.has('--migrate')
 }
 
-run('npx', ['prisma', 'generate'])
-
-const runMigrateDeploy = shouldRunMigrateDeploy(args)
-if (runMigrateDeploy) {
-  assertMigrationsAvailableForDeploy()
-  run('npx', ['prisma', 'migrate', 'deploy', '--schema', 'prisma/schema.prisma'])
-  process.exit(0)
-}
-
-if (args.has('--push')) {
-  run('npx', ['prisma', 'db', 'push'])
-  process.exit(0)
-}
-
-if (args.has('--force-push')) {
-  if (process.env.AACT_CONFIRM_DATA_LOSS !== 'YES') {
-    console.error('Refusing destructive db push. Set AACT_CONFIRM_DATA_LOSS=YES to allow --accept-data-loss.')
-    process.exit(1)
+async function main() {
+  if (isIsolatedPreview && !process.env.AACT_QA_DB_IDENTITY?.trim()) {
+    throw new Error('Missing independent QA database identity')
   }
-  run('npx', ['prisma', 'db', 'push', '--accept-data-loss'])
-  process.exit(0)
-}
+  run('npx', ['prisma', 'generate'])
+  if (isIsolatedPreview && mutatesDatabase) await attestPreviewMigrationTarget()
 
-console.log('Prisma client generated. No schema mutation was run. Use --migrate, --push, or --force-push explicitly when needed.')
+  const runMigrateDeploy = shouldRunMigrateDeploy(args)
+  if (runMigrateDeploy) {
+    assertMigrationsAvailableForDeploy()
+    run('npx', ['prisma', 'migrate', 'deploy', '--schema', 'prisma/schema.prisma'])
+    process.exit(0)
+  }
+
+  if (args.has('--push')) {
+    run('npx', ['prisma', 'db', 'push'])
+    process.exit(0)
+  }
+
+  if (args.has('--force-push')) {
+    if (process.env.AACT_CONFIRM_DATA_LOSS !== 'YES') {
+      console.error('Refusing destructive db push. Set AACT_CONFIRM_DATA_LOSS=YES to allow --accept-data-loss.')
+      process.exit(1)
+    }
+    run('npx', ['prisma', 'db', 'push', '--accept-data-loss'])
+    process.exit(0)
+  }
+
+  console.log('Prisma client generated. No schema mutation was run. Use --migrate, --push, or --force-push explicitly when needed.')
+}
+main().catch(() => {
+  // Avoid logging URLs, credentials or database driver diagnostics.
+  console.error('Prisma deploy refused: preview database identity could not be verified or deployment preparation failed.')
+  process.exitCode = 1
+})
