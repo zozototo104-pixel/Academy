@@ -296,6 +296,9 @@ jobs:
           for stage in {1..8}; do
             grep -F "BROWSER_RESEARCH ${stage}/8:" test-results/continuous-browser/checkpoints.txt >/dev/null
           done
+          for stage in {1..3}; do
+            grep -F "BROWSER_NO_RESEARCH ${stage}/3:" test-results/continuous-browser/checkpoints.txt >/dev/null
+          done
       - name: Publish checkpoint evidence from the synthetic browser run
         if: always()
         uses: actions/upload-artifact@v4
