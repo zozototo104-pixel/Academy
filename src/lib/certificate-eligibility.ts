@@ -158,7 +158,7 @@ export async function evaluateProgramCertificateEligibility(input: {
     ? await client.admissionApplication.findUnique({ where: { id: admissionId }, select: { scholarshipFull: true } })
     : await client.admissionApplication.findFirst({ where: { userId: resolvedUserId, programId: resolvedProgramId }, orderBy: { createdAt: 'desc' }, select: { scholarshipFull: true } })
   const paymentFilters = [
-    ...(enrollment?.id ? [{ enrollmentId: enrollment.id }] : []),
+    ...(enrollment?.id ? [{ enrollmentId: enrollment.id, ...(input.strictAdmissionPayments ? { admissionId: null } : {}) }] : []),
     ...(admissionId ? [{ admissionId }] : []),
   ]
   const payments = paymentFilters.length
