@@ -483,7 +483,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
   const database = new URL(requiredEnv('DATABASE_URL'))
   if (database.hostname !== '127.0.0.1' || database.pathname !== '/academy_audit_browser' ||
       process.env.DIRECT_URL !== process.env.DATABASE_URL || process.env.E2E_BASE_URL !== 'http://127.0.0.1:3000' ||
-      process.env.VERCEL_ENV || process.env.NODE_ENV === 'production') throw Error('Disposable local browser journey only')
+      process.env.VERCEL_ENV || process.env.CI !== 'true') throw Error('Disposable local browser journey only')
   const db = new PrismaClient()
   const prefix = 'browser-' + crypto.randomUUID()
   const { PDFDocument } = await import('pdf-lib')
