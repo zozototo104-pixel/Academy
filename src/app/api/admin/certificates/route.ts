@@ -360,7 +360,7 @@ export async function PATCH(req: NextRequest) {
           }
           const { evaluateProgramCertificateEligibility } = await import('@/lib/certificate-eligibility')
           const eligibility = await evaluateProgramCertificateEligibility({
-            userId: enrollment.userId, programId: enrollment.programId, admissionId: cert.admissionId, client: tx,
+            userId: enrollment.userId, programId: enrollment.programId, admissionId: cert.admissionId, client: tx, strictAdmissionPayments: true,
           })
           if (!eligibility.ok) return conflict(eligibility.error || 'الشهادة لا تستوفي شروط الاعتماد الأكاديمية والمالية')
         } else if (cert.type === 'COMPREHENSIVE_EXAM') {
