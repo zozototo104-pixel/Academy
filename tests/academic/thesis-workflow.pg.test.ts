@@ -84,7 +84,14 @@ const mailerExports = { ...await import('@/lib/mailer') }
 mock.module('@/lib/mailer', () => ({ ...mailerExports, emailDefenseScheduled: async () => {}, emailThesisFinalRevision: async () => {},
   emailThesisResultApproved: async () => {}, emailThesisPlanDecision: async () => {}, emailThesisTopicDecision: async () => {} }))
 const enrollment_completionExports = { ...await import('@/lib/enrollment-completion') }
-mock.module('@/lib/enrollment-completion', () => ({ ...enrollment_completionExports, registerGraduationRequest: async () => ({}) }))
+// The continuous student journey exercises the real graduation transaction.
+// Other narrowly scoped research fixtures must not create graduation records.
+let realGraduationScope = ''
+mock.module('@/lib/enrollment-completion', () => ({ ...enrollment_completionExports,
+  registerGraduationRequest: async (input: Parameters<typeof enrollment_completionExports.registerGraduationRequest>[0]) =>
+    realGraduationScope && (input.enrollmentId === realGraduationScope || input.admissionId === realGraduationScope)
+      ? enrollment_completionExports.registerGraduationRequest(input) : { registered: false },
+}))
 const storageExports = { ...await import('@/lib/storage') }
 const defenseArchiveFiles = new Map<string, { buffer: Buffer; mimeType: string }>()
 mock.module('@/lib/storage', () => ({ ...storageExports, storeFileBuffer: async (input: Parameters<typeof storageExports.storeFileBuffer>[0]) => {
