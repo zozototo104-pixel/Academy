@@ -4745,6 +4745,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       if (!eligibleFamily(model)) noteNoCandidate(provider, model, sameProviderAlborihiReview && alborihiModelFamily(s, model) === 'unknown' ? 'FAMILY_UNKNOWN' : 'SAME_FAMILY_AS_GENERATOR')
     }
     const baseModels = candidateModels
+      .filter((model) => !effectiveOpts.geminiResponseJsonSchema || structuredReportCandidateAllowed(s, provider, model))
       .filter(eligibleFamily)
       .filter((model) => effectiveOpts.skipAutoSelection || modelSupportsVisionAttachment(provider, model, modelCapabilitiesFor(provider, s, model), attachments))
     const orderedModels = stickyFirst && usableSticky && usableSticky.provider === provider && baseModels.includes(usableSticky.model)
