@@ -28,6 +28,7 @@ type LegacyGraduateCertificate = {
   country?: string | null
   issuedAt: string
   valid: boolean
+  restoreBlockedReason?: string | null
   legacySerial?: string | null
   uploadedFileKey?: string | null
   uploadedMime?: string | null
