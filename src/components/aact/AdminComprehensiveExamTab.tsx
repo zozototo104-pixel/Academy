@@ -1557,7 +1557,9 @@ type CandidateItem = {
   status: string
   rejectedReason: string | null
   submittedBy: string
+  admissionApplicationId?: string | null
   createdAt: string
+  updatedAt: string
   serviceFeePaid?: boolean | null
   manualPayment?: { id: string; status: string; amount: number; invoiceNo: string; receiptNo: string | null } | null
   inviteBlockedReason?: 'EXAM_NOT_READY' | 'PAYMENT_REQUIRED' | null
