@@ -1,0 +1,120 @@
+name: Research provider smoke (Task 2)
+
+# Manual-only isolated rehearsal of the real Gemini provider path
+# (docs/research-final-verification.md, "Real provider rehearsal").
+# Runs scripts/research-document-smoke.ts --prepare / --checkpoint /
+# --resume as separate steps (separate processes) against a fresh,
+# disposable Postgres 16 service database. No production database, no
+# production settings, no merge. Dispatch only after the staging Gemini
+# test key is stored as a repository secret named GEMINI_API_KEY:
+#   gh workflow run research-provider-smoke.yml --repo zozototo104-pixel/Academy --ref feat/graduation-research-workflow
+on:
+  workflow_dispatch:
+
+jobs:
+  provider-smoke:
+    name: Research provider smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: research_smoke
+          POSTGRES_PASSWORD: research_provider_smoke_test_only
+          POSTGRES_DB: academy_research_provider_smoke
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U research_smoke -d academy_research_provider_smoke"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://research_smoke:research_provider_smoke_test_only@127.0.0.1:5432/academy_research_provider_smoke
+      DIRECT_URL: postgresql://research_smoke:research_provider_smoke_test_only@127.0.0.1:5432/academy_research_provider_smoke
+      NODE_ENV: development
+      ACADEMY_RESEARCH_LIVE_SMOKE: "1"
+      AACT_ALLOW_LOCAL_UPLOADS: "true"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fail fast if the staging Gemini secret is missing
+        shell: bash
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "${GEMINI_API_KEY:-}" ]; then
+            echo "::error::GEMINI_API_KEY repository secret is not set. Add the staging Gemini test key as a repository secret named GEMINI_API_KEY (repo Settings -> Secrets and variables -> Actions), then re-run this workflow."
+            exit 1
+          fi
+          echo "Staging Gemini secret is present (value never printed)."
+
+      - name: Prove test-database isolation before any write or migration
+        shell: bash
+        env:
+          PGPASSWORD: research_provider_smoke_test_only
+        run: |
+          set -euo pipefail
+          node <<'NODE_EOF'
+          const { URL } = require('node:url');
+          const db = new URL(process.env.DATABASE_URL || '');
+          const direct = new URL(process.env.DIRECT_URL || '');
+          if (db.hostname !== '127.0.0.1' || db.pathname !== '/academy_research_provider_smoke') throw new Error('DATABASE_URL must be the 127.0.0.1 academy_research_provider_smoke service database');
+          if (direct.href !== db.href) throw new Error('DIRECT_URL must match DATABASE_URL');
+          if (process.env.NODE_ENV === 'production') throw new Error('NODE_ENV must not be production');
+          const banned = Object.keys(process.env).filter((k) => /^AACT_S3_|^SMTP_|^RESEND_API_KEY$/.test(k) && process.env[k]);
+          if (banned.length) throw new Error('External storage/mail configuration is prohibited: ' + banned.join(','));
+          const leak = Object.entries(process.env).filter(([, v]) => /neon\.tech|amazonaws|ep-[a-z0-9-]+\./i.test(v || ''));
+          if (leak.length) throw new Error('A Neon/production host appears in the environment');
+          console.log('Isolation proof: 127.0.0.1-only academy_research_provider_smoke, no external hosts, NODE_ENV=development');
+          NODE_EOF
+          tables="$(psql -h 127.0.0.1 -U research_smoke -d academy_research_provider_smoke -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'")"
+          test "$tables" = "0" || { echo "::error::Service database is not fresh ($tables tables present)"; exit 1; }
+          echo "Service database is fresh (0 tables) before migration."
+
+      - name: Check Python 3 and DejaVu Sans
+        shell: bash
+        run: |
+          python3 --version
+          fc-list | grep -i "DejaVu Sans" | head -3
+          test -n "$(fc-list | grep -i 'DejaVu Sans')" || { echo "::error::DejaVu Sans font is missing"; exit 1; }
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Generate Prisma client
+        run: bunx prisma generate
+
+      - name: Verify Prisma 6.19.2 engines (hash c2990dca)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bunx prisma -v | tee prisma-version.txt
+          grep -F "6.19.2" prisma-version.txt
+          grep -F "c2990dca591cba766e3b7ef5d9e8a84796e47ab7" prisma-version.txt
+          echo "Prisma 6.19.2 engines verified (c2990dca)."
+
+      - name: Apply migrations to the disposable service database only
+        run: bunx prisma migrate deploy
+
+      - name: Prepare synthetic fixtures (--prepare)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: bunx tsx scripts/research-document-smoke.ts --prepare
+
+      - name: Checkpoint after the first batch (--checkpoint)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: bunx tsx scripts/research-document-smoke.ts --checkpoint
+
+      - name: Resume after restart (--resume)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: bunx tsx scripts/research-document-smoke.ts --resume
