@@ -115,6 +115,13 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     const newToken = createComprehensiveExamInviteToken()
     const newExpiresAt = comprehensiveExamInviteExpiresAt()
     const next = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "ComprehensiveExamCandidate" WHERE id = ${candidateId} FOR UPDATE`
+      const currentCandidate = await tx.comprehensiveExamCandidate.findFirst({ where: { id: candidateId, examId: id } })
+      if (!currentCandidate || currentCandidate.status !== 'APPROVED' ||
+          currentCandidate.email !== invitation.candidate.email || currentCandidate.phone !== invitation.candidate.phone ||
+          currentCandidate.fullName !== invitation.candidate.fullName) {
+        throw new ComprehensiveExamPhase2Error(409, 'CANDIDATE_CHANGED', 'تغيّرت بيانات المرشح — حدّث القائمة قبل تجديد الدعوة')
+      }
       const readyExam = await tx.comprehensiveExam.findFirst({ where: { id: exam.id, status: 'READY' }, select: { id: true } })
       if (!readyExam) throw new ComprehensiveExamPhase2Error(409, 'EXAM_NOT_READY', 'أُلغي نشر الامتحان أثناء تجديد الدعوة')
       // Revalidate the original row *inside* the serializable transaction:
