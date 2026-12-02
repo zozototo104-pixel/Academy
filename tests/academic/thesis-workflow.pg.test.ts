@@ -2387,10 +2387,47 @@ pgTest('attempt archive, provider switching and optional advisory never reset hu
     expect(JSON.stringify(chat.messages)).not.toContain('اسم مزور')
     const bytes = new Uint8Array([0x1a,0x45,0xdf,0xa3,1,2,3,4,5,6,7,8,9,10,11,12])
     expect((await upload(new Uint8Array(16), prefix + '-invalid')).status).toBe(400)
-    const uploaded = await upload(bytes)
-    expect(uploaded.status).toBe(200)
-    const entryId = (await uploaded.json()).entryId
-    expect((await (await upload(bytes)).json()).duplicate).toBe(true)
+    const { createHash } = await import('node:crypto')
+    const hash = (body: Uint8Array) => createHash('sha256').update(body).digest('hex')
+    const partSize = 2 * 1024 * 1024
+    const recording = new Uint8Array(5 * 1024 * 1024 + 19)
+    recording.set(bytes)
+    const manifest = { sessionId: session.id, requestId: prefix + '-recording', committeeRevision: '1', lifecycleRevision: '1',
+      confirmed: 'true', total: '3', fileSize: String(recording.length), fileSha256: hash(recording) }
+    const chunkRequest = (fields: Record<string,string>, body?: Uint8Array) => archiveUpload(new NextRequest(
+      'https://academy.test/api/defense/archive?' + new URLSearchParams({ ...manifest, ...fields }),
+      { method: 'PUT', headers: { 'Content-Type': 'video/webm' }, ...(body ? { body: new Uint8Array(body).buffer } : {}) }))
+    const part = (index: number) => recording.slice(index * partSize, Math.min(recording.length, (index + 1) * partSize))
+    const sendPart = (index: number, body = part(index), fields: Record<string,string> = {}) =>
+      chunkRequest({ uploadAction: 'chunk', index: String(index), partSha256: hash(body), ...fields }, body)
+    const complete = () => chunkRequest({ uploadAction: 'complete' })
+    actor = student
+    expect((await sendPart(0)).status).toBe(404)
+    actor = outsider
+    expect((await sendPart(0)).status).toBe(404)
+    actor = supervisor
+    expect((await sendPart(0, part(0), { partSha256: '0'.repeat(64) })).status).toBe(400)
+    expect((await sendPart(0, part(0), { lifecycleRevision: '0' })).status).toBe(409)
+    expect((await sendPart(0)).status).toBe(200)
+    expect((await (await sendPart(0)).json()).duplicate).toBe(true)
+    const altered = part(0); altered[20] ^= 1
+    expect((await sendPart(0, altered)).status).toBe(409)
+    expect((await complete()).status).toBe(409)
+    expect((await sendPart(2)).status).toBe(200)
+    expect((await sendPart(1)).status).toBe(200)
+    const uploaded = await Promise.all([complete(), complete()])
+    expect(uploaded.map(response => response.status)).toEqual([200, 200])
+    const results = await Promise.all(uploaded.map(response => response.json()))
+    const entryId = results[0].entryId
+    expect(results[1].entryId).toBe(entryId)
+    expect(results.filter(result => !result.duplicate)).toHaveLength(1)
+    expect(await db.defenseSessionArchive.count({ where: { sessionId: session.id, kind: 'RECORDING' } })).toBe(1)
+    expect(await db.defenseRecordingUploadChunk.count({ where: { sessionId: session.id } })).toBe(0)
+    expect((await (await complete()).json()).duplicate).toBe(true)
+    expect((await (await upload(recording)).json()).duplicate).toBe(true)
+    const downloaded = await read(entryId)
+    expect(downloaded.status).toBe(200)
+    expect(hash(new Uint8Array(await downloaded.arrayBuffer()))).toBe(manifest.fileSha256)
     const file = await db.defenseSessionArchive.findUniqueOrThrow({ where: { id: entryId } })
     expect(await canAccessStorageKeyWithClient(db, file.storageKey!, student)).toBe(false)
     expect(await canAccessStorageKeyWithClient(db, file.storageKey!, admin)).toBe(false)
