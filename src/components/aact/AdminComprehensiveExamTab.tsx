@@ -2268,8 +2268,8 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
         )}
         <Dialog open={!!reconcileDraft} onOpenChange={open => { if (!open && !busy) setReconcileDraft(null) }}>
           {reconcileDraft && (
-            <DialogContent dir="rtl" className="max-h-[85dvh] w-[calc(100%-2rem)] max-w-lg overflow-y-auto">
-              <DialogHeader>
+            <DialogContent dir="rtl" showCloseButton={false} className="max-h-[85dvh] overflow-y-auto">
+              <DialogHeader className="text-right">
                 <DialogTitle>تسوية نتيجة {reconcileDraft.channel === 'email' ? 'البريد' : 'واتساب'}</DialogTitle>
                 <DialogDescription>تحقق من سجل المزود لهذه الدعوة تحديداً. انتهاء المهلة أو غياب السجل ليس دليلاً على عدم القبول. لا تُرسل هذه العملية أي رسالة.</DialogDescription>
               </DialogHeader>
