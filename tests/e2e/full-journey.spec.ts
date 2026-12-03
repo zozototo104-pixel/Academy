@@ -787,7 +787,16 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
 
     actor = learner
     const learnerPage = await actorPage(learner)
-    const auditViewports = [320, 390, 414, 1024, 1366, 1920]
+    const responsiveAuditSizes = [{ width: 360, height: 800 }, { width: 390, height: 844 },
+      { width: 414, height: 896 }, { width: 768, height: 1024 }, { width: 1024, height: 768 },
+      { width: 1280, height: 720 }, { width: 1366, height: 768 }]
+    // Preserve the report's exact seven dimensions in every targeted probe;
+    // retain the previous extreme-width and breakpoint coverage as well.
+    const auditViewports = [...responsiveAuditSizes, { width: 320, height: 844 }, { width: 1920, height: 844 }]
+    const reportSizesPlus = (...widths: number[]) => [
+      ...responsiveAuditSizes,
+      ...widths.filter(width => !responsiveAuditSizes.some(size => size.width === width)).map(width => ({ width, height: 900 })),
+    ]
     async function fitWidth(locator: import('@playwright/test').Locator, label: string) {
       await expect(async () => {
         await expect(locator).toBeVisible({ timeout: 3000 })
