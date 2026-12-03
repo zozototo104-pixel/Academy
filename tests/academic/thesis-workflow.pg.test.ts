@@ -1988,7 +1988,7 @@ pgTest('historical messages stay read-only, cannot be erased at legacy start, an
     expect((await getEvidence()).status).toBe(404)
     const blocked = await legacyDefense(request({ thesisId: id, action: 'start' }))
     expect(blocked.status).toBe(409)
-    expect((await blocked.json()).code).toBe('LEGACY_DEFENSE_HISTORY')
+    expect((await blocked.json()).code).toBe('HUMAN_DEFENSE_REQUIRED')
     actor = supervisor
     expect((await getEvidence()).status).toBe(404)
     actor = admin
