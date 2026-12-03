@@ -12,7 +12,8 @@ import {
   createComprehensiveExamInviteToken,
   ComprehensiveExamPhase2Error,
   resolveComprehensiveInviteCountry,
-  sendComprehensiveExamInvite,
+  comprehensiveInvitePendingWhere,
+  dispatchComprehensiveExamInvite,
 } from '@/lib/comprehensive-exam-phase2'
 
 export const runtime = 'nodejs'
@@ -133,7 +134,7 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
       // A durable dispatch reservation survives the database transaction. Do not
       // create another invitation while a previous transport outcome is unknown.
       const sending = await tx.comprehensiveExamInvitation.findFirst({
-        where: { candidateId: candidate.id, OR: [{ emailStatus: 'SENDING' }, { whatsappStatus: 'SENDING' }] },
+        where: { candidateId: candidate.id, OR: comprehensiveInvitePendingWhere() },
         select: { id: true },
       })
       if (sending) throw new ComprehensiveExamPhase2Error(409, 'INVITATION_SENDING', 'إرسال دعوة سابقة قيد التنفيذ أو يحتاج تحققًا من التسليم؛ حدّث القائمة قبل إصدار دعوة أخرى')
@@ -143,7 +144,7 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
       })
       if (live) return { live, invitation: null }
       const invitation = await tx.comprehensiveExamInvitation.create({
-        data: { candidateId: candidate.id, token, expiresAt, status: 'PENDING', emailStatus: 'SENDING', whatsappStatus: 'SENDING', createdById: admin.id },
+        data: { candidateId: candidate.id, token, expiresAt, status: 'PENDING', emailStatus: 'NOT_ATTEMPTED', whatsappStatus: 'NOT_ATTEMPTED', createdById: admin.id },
       })
       return { live: null, invitation }
     }, { isolationLevel: 'Serializable' })
@@ -153,7 +154,7 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
     const invitation = result.invitation!
     const inviteUrl = buildComprehensiveExamInviteUrl(token)
     const country = await resolveComprehensiveInviteCountry(candidate)
-    const delivery = await sendComprehensiveExamInvite({
+    const { updated, delivery } = await dispatchComprehensiveExamInvite(invitation.id, candidate.id, {
       fullName: candidate.fullName,
       email: candidate.email,
       phone: candidate.phone || '',
@@ -163,34 +164,6 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
       inviteUrl,
       expiresAt,
       country,
-    }, async email => {
-      const saved = await db.comprehensiveExamInvitation.updateMany({
-        where: { id: invitation.id, candidateId: candidate.id, emailStatus: 'SENDING', whatsappStatus: 'SENDING' },
-        data: { emailStatus: email.status, emailError: email.error || null },
-      })
-      if (saved.count !== 1) throw new ComprehensiveExamPhase2Error(409, 'INVITATION_CHANGED', 'تعذر تثبيت نتيجة البريد — راجع حالة الدعوة قبل أي إجراء جديد')
-    })
-    // The email checkpoint is authoritative. A delayed sender must never
-    // overwrite a subsequently reconciled channel or its evidence.
-    const updated = await db.comprehensiveExamInvitation.update({
-      where: {
-        id: invitation.id,
-        candidateId: candidate.id,
-        emailStatus: delivery.email.status,
-        emailError: delivery.email.error || null,
-        whatsappStatus: 'SENDING',
-        whatsappError: null,
-      },
-      data: {
-        whatsappStatus: delivery.whatsapp.status,
-        whatsappError: delivery.whatsapp.error || null,
-        lastSentAt: new Date(),
-      },
-    }).catch((error: unknown) => {
-      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2025') {
-        throw new ComprehensiveExamPhase2Error(409, 'INVITATION_CHANGED', 'تغيرت نتيجة الإرسال أثناء الحفظ — راجع سجل الدعوة قبل أي إجراء جديد')
-      }
-      throw error
     })
     await audit(
       { id: admin.id, name: admin.name },
