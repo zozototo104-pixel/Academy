@@ -735,6 +735,64 @@ for (const action of ['issue', 'renew'] as const) {
   })
 }
 
+test('signed receipt correlation survives early arrival, replays, mismatches and final HTTP persistence', async () => {
+  const { applyComprehensiveInviteWhatsAppReceipt } = await import('../../src/lib/comprehensive-exam-phase2')
+  const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1', phone: '+12025550100' })
+  payments.push({ id: 'paid-fixture', comprehensiveExamCandidateId: c.id, purpose: 'SERVICE_FEE', status: 'PAID', amount: 50 })
+  const issue = () => invitationsRoute.POST(new NextRequest('http://localhost/x', { method: 'POST' }), ctx('exam-1', c.id))
+  beforeInviteWhatsApp = async () => {
+    const row = invitations[0]
+    const receipt = { callbackData: sentInviteCallbacks[0], id: 'mock-invite-1', phoneNumberId: 'synthetic-meta-sender', recipientId: '12025550100', status: 'delivered' }
+    expect(row).toMatchObject({ emailStatus: 'SENT', whatsappStatus: 'SENDING', lastSentAt: null })
+    expect(receipt.callbackData).toMatch(/^aact-exam-invite-v1:inv-[0-9]+:[a-f0-9]{32}$/)
+    expect(receipt.callbackData).not.toContain(row.token)
+    expect(await applyComprehensiveInviteWhatsAppReceipt({ ...receipt, phoneNumberId: 'wrong-sender' })).toBe(false)
+    expect(await applyComprehensiveInviteWhatsAppReceipt({ ...receipt, recipientId: '12025550101' })).toBe(false)
+    expect(await applyComprehensiveInviteWhatsAppReceipt({ ...receipt, callbackData: receipt.callbackData.replace(row.id, 'wrong-invitation') })).toBe(false)
+    expect(await applyComprehensiveInviteWhatsAppReceipt({ ...receipt, callbackData: receipt.callbackData.slice(0, -32) + '0'.repeat(32) })).toBe(false)
+    expect(row.whatsappStatus).toBe('SENDING')
+    expect(await applyComprehensiveInviteWhatsAppReceipt(receipt)).toBe(true)
+    expect(await applyComprehensiveInviteWhatsAppReceipt(receipt)).toBe(true)
+    expect(await applyComprehensiveInviteWhatsAppReceipt({ ...receipt, status: 'sent' })).toBe(true)
+    expect(await applyComprehensiveInviteWhatsAppReceipt({ ...receipt, status: 'failed' })).toBe(true)
+    expect(await applyComprehensiveInviteWhatsAppReceipt({ ...receipt, id: 'other-provider-id', status: 'read' })).toBe(false)
+    expect(row).toMatchObject({ emailStatus: 'SENT', whatsappStatus: 'DELIVERED', lastSentAt: null })
+    const revoked = await invitationRoute.POST(new NextRequest('http://localhost/x', { method: 'POST', body: JSON.stringify({ action: 'revoke' }) }),
+      { params: Promise.resolve({ id: 'exam-1', candidateId: c.id, invitationId: row.id }) })
+    expect(revoked.status).toBe(200)
+    expect(await applyComprehensiveInviteWhatsAppReceipt({ ...receipt, status: 'read' })).toBe(true)
+    expect(row).toMatchObject({ status: 'REVOKED', emailStatus: 'SENT', whatsappStatus: 'READ', lastSentAt: null })
+  }
+  const response = await issue()
+  expect(response.status).toBe(201)
+  expect((await response.json()).delivery.whatsapp.status).toBe('READ')
+  expect(invitations[0]).toMatchObject({ status: 'REVOKED', emailStatus: 'SENT', whatsappStatus: 'READ' })
+  expect(invitations[0].lastSentAt).toBeInstanceOf(Date)
+  expect(sentInviteRecipients).toHaveLength(1)
+})
+
+test('a receipt settles an interrupted final write without an archive or a second submission', async () => {
+  const { applyComprehensiveInviteWhatsAppReceipt } = await import('../../src/lib/comprehensive-exam-phase2')
+  const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1', phone: '+12025550100' })
+  payments.push({ id: 'paid-fixture', comprehensiveExamCandidateId: c.id, purpose: 'SERVICE_FEE', status: 'PAID', amount: 50 })
+  const issue = () => invitationsRoute.POST(new NextRequest('http://localhost/x', { method: 'POST' }), ctx('exam-1', c.id))
+  beforeInviteWhatsApp = async () => { throw new Error('synthetic connection loss after submission') }
+  failInviteFinalWrite = true
+  expect((await issue()).status).toBe(500)
+  expect(invitations[0]).toMatchObject({ emailStatus: 'SENT', whatsappStatus: 'SENDING', lastSentAt: null })
+  expect(archivedWhatsApps).toHaveLength(0)
+  failInviteFinalWrite = false
+  const receipt = { callbackData: sentInviteCallbacks[0], id: 'mock-invite-1', phoneNumberId: 'synthetic-meta-sender', recipientId: '12025550100', status: 'failed' }
+  expect(await applyComprehensiveInviteWhatsAppReceipt(receipt)).toBe(true)
+  expect(await applyComprehensiveInviteWhatsAppReceipt({ ...receipt, status: 'sent' })).toBe(true)
+  expect(invitations[0]).toMatchObject({ emailStatus: 'SENT', whatsappStatus: 'DELIVERY_FAILED', lastSentAt: null })
+  expect(sentInviteRecipients).toHaveLength(1)
+  const repeated = await issue()
+  expect(repeated.status).toBe(409)
+  expect((await repeated.json()).code).toBe('LIVE_INVITATION_EXISTS')
+  expect(sentInviteRecipients).toHaveLength(1)
+})
+
 test('ambiguous WhatsApp response persists unresolved reservation and prevents another invitation', async () => {
   const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1', phone: '+12025550100' })
   payments.push({ id: 'paid-fixture', comprehensiveExamCandidateId: c.id, purpose: 'SERVICE_FEE', status: 'PAID', amount: 50 })
