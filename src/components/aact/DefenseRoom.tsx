@@ -1206,6 +1206,7 @@ ${recent || 'بدأت الجلسة للتو.'}
     streamRef.current?.getVideoTracks().forEach((t) => (t.enabled = next))
   }
 
+  const screenSharePending = useRef(false)
   const privateVoiceLock = useRef(false)
   const [privateVoiceActive, setPrivateVoiceActive] = useState(false)
   const beginPrivateVoice = useCallback(() => {
@@ -1248,10 +1249,9 @@ ${recent || 'بدأت الجلسة للتو.'}
     }, 150)
   }, [])
 
-  const screenSharePending = useRef(false)
   const screenShareSupported = typeof navigator !== 'undefined' &&
     typeof navigator.mediaDevices?.getDisplayMedia === 'function'
-  const toggleScreenShare = useCallback(async () => {
+  const toggleScreenShare = async () => {
     if (privateVoiceLock.current || screenSharePending.current || !myPeerId.current || !pollRef.current) return
     const peerAtRequest = myPeerId.current
     const pollAtRequest = pollRef.current
@@ -1291,10 +1291,11 @@ ${recent || 'بدأت الجلسة للتو.'}
         setSharing(false)
         void restoreCameraTrack()
       })
+      let failedReplacements = 0
       for (const [, pc] of peersRef.current) {
         if (!isCurrentRoom() || screenStreamRef.current !== currentDisplay) return
         const sender = pc.getSenders().find(s => s.track?.kind === 'video')
-        try { await sender?.replaceTrack(screenTrack) } catch {}
+        try { if (sender) await sender.replaceTrack(screenTrack); else failedReplacements++ } catch { failedReplacements++ }
       }
       if (!isCurrentRoom() || screenStreamRef.current !== currentDisplay || screenTrack.readyState !== 'live') return
       setSharing(true)
@@ -1304,7 +1305,9 @@ ${recent || 'بدأت الجلسة للتو.'}
           videoRef.current.play().catch(() => {})
         }
       }, 150)
-      toast({ title: 'مشاركة الشاشة تعمل', description: 'يتلقى المشاركون المتصلون شاشتك الآن — لا تعرض معلومات سرية.' })
+      toast(failedReplacements > 0
+        ? { title: 'مشاركة الشاشة بدأت جزئيًا', description: 'تعذر تحديث الفيديو لبعض المشاركين. أوقف المشاركة وأعدها أو استخدم طريقة الاجتماع المعتمدة.' }
+        : { title: 'مشاركة الشاشة تعمل', description: 'يتلقى المشاركون المتصلون شاشتك الآن — لا تعرض معلومات سرية.' })
     } catch {
       if (display && screenStreamRef.current === display) {
         screenStreamRef.current = null
@@ -1315,7 +1318,7 @@ ${recent || 'بدأت الجلسة للتو.'}
     } finally {
       screenSharePending.current = false
     }
-  }, [restoreCameraTrack, toast])
+  }
 
   const answeredCount = messages.filter((m) => m.role === 'STUDENT').length
   const inProgress = messages.length > 0 && !finished
