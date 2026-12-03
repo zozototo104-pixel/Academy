@@ -16,6 +16,14 @@ Baseline 5cb69fe: six CI workflows passed; seven PostgreSQL research tests passe
 
 A check mark denotes implementation, not production acceptance. Counts are checklist items, not estimates of effort or percentages of release readiness. Remaining implementation and release gates are counted separately. Update the affected checkbox and counts in the same commit as each implementation; record actual CI results at the next verified head. Do not leave completed subtasks hidden inside unchecked compound items.
 
+## Independent audit remediation checkpoint — 2026-12-03
+
+Candidate contact correction and comprehensive exam invitations now serialize on the candidate row. Both issue and renew reserve channel states as `SENDING` before leaving the transaction. While either channel remains `SENDING`, contact edits and new/renewed invitations fail closed, including after link revocation. This does not assert delivery; the normal send result replaces the reservation with the individual channel outcome. The UI distinguishes provider acceptance from inbox delivery. Mock-transport regression scenarios were added for edits during issuance/renewal and for unresolved dispatch after revocation. Actual PostgreSQL concurrency and browser verification on the final SHA remain required.
+
+**Operational release blocker:** a process interruption or failed persistence after provider submission can leave `SENDING` unresolved. Do not automatically retry or clear that state, and do not assume revocation cancels an already submitted message. Before release, provide and rehearse an audited recovery procedure that establishes the original sender has stopped, checks provider acceptance evidence, revokes any unusable link, records an honest terminal outcome and only then permits correction and a deliberately new invitation. Do not perform ad hoc database updates on QA or production. No real recipients were contacted during this remediation.
+
+Login contrast and RTL defense date presentation fixes are code changes only; the real-device acceptance matrix remains open. The owner-approved optional private chair advisor and approved public question playback are retained; no independent AI examiner or AI grade is required.
+
 ## Current implementation progress (verification head separately above)
 
 | Package | Implemented | Remaining |
