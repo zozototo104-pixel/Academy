@@ -303,7 +303,7 @@ jobs:
           for stage in {1..3}; do
             grep -F "BROWSER_NO_RESEARCH ${stage}/3:" test-results/continuous-browser/checkpoints.txt >/dev/null
           done
-          for checkpoint in PUBLIC SUPERVISOR FILENAME SCHEDULED ACCOUNT_SETTINGS DRAFT_ARCHIVE SCHEDULING_CLOSE CHAT_ASSIGNMENT PASSWORD_RESET; do
+          for checkpoint in PUBLIC SUPERVISOR FILENAME SCHEDULED ACCOUNT_SETTINGS DRAFT_ARCHIVE SCHEDULING_CLOSE CHAT_ASSIGNMENT PASSWORD_RESET ROUTE_STATE; do
             grep -F "BROWSER_AUDIT_UI_${checkpoint}:" test-results/continuous-browser/checkpoints.txt >/dev/null
           done
       - name: Publish synthetic audit screenshots
