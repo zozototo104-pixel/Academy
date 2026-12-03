@@ -1571,7 +1571,9 @@ type CandidateItem = {
   attempt: CandidateAttempt | null
 }
 
-const CHANNEL_LABEL: Record<string, string> = { SENT: 'قبلته جهة الإرسال', SKIPPED: 'تخطّى', FAILED: 'فشل', NOT_CONFIGURED: 'غير مهيأ', SENDING: 'قيد الإرسال / بانتظار التحقق' }
+const CHANNEL_LABEL: Record<string, string> = { SENT: 'قبلته جهة الإرسال', SKIPPED: 'تخطّى', FAILED: 'فشل', NOT_CONFIGURED: 'غير مهيأ', SENDING: 'قيد الإرسال / حجز سابق', NOT_ATTEMPTED: 'لم تبدأ محاولة الإرسال', UNKNOWN: 'قبول المزود غير محسوم' }
+const isInviteDispatchPending = (status?: string | null) => status === 'SENDING' || status === 'NOT_ATTEMPTED' || status === 'UNKNOWN'
+const canReconcileInviteChannel = (status?: string | null) => status === 'SENDING' || status === 'UNKNOWN'
 
 function DeliveryLine({ label, status, error }: { label: string; status: string | null; error: string | null }) {
   const shown = status || '—'
@@ -2010,7 +2012,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
         <div className="space-y-2">
           {candidates.map((c) => {
             const inv = c.invitation
-            const dispatchPending = c.invitationDispatchPending === true || inv?.emailStatus === 'SENDING' || inv?.whatsappStatus === 'SENDING'
+            const dispatchPending = c.invitationDispatchPending === true || isInviteDispatchPending(inv?.emailStatus) || isInviteDispatchPending(inv?.whatsappStatus)
             // الرابط يظهر هنا بعد الإصدار/التجديد مباشرة؛ والروابط القديمة تظهر في قائمة «عرض الدعوات».
             const inviteUrl = inviteUrlByCandidate[c.id]
             const needsQualify = c.attempt?.status === 'GRADED' && c.attempt?.passed && !c.attempt?.certificateSerial
@@ -2237,7 +2239,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                         {new Date(iv.expiresAt).toLocaleDateString('ar-EG')}
                         <DeliveryLine label="البريد" status={iv.emailStatus} error={iv.emailError} />
                         <DeliveryLine label="واتساب" status={iv.whatsappStatus} error={iv.whatsappError} />
-                        {(iv.emailStatus === 'SENDING' || iv.whatsappStatus === 'SENDING') && (
+                        {(isInviteDispatchPending(iv.emailStatus) || isInviteDispatchPending(iv.whatsappStatus)) && (
                           <div className="mt-2 space-y-2 rounded-md border border-amber-200 p-2">
                             {!iv.lastSentAt ? (
                               <p role="status" className="text-amber-800">لم يُثبت انتهاء منفذ الإرسال. يلزم تحقق تقني؛ لا يمكن فك الحجز أو إعادة الإرسال من هذه الواجهة.</p>
@@ -2245,7 +2247,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                               <p className="text-amber-800">ألغِ الرابط أولاً قبل تسوية نتيجة الإرسال المجهولة.</p>
                             ) : (
                               <div className="flex flex-wrap gap-2">
-                                {(['email', 'whatsapp'] as const).filter(channel => (channel === 'email' ? iv.emailStatus : iv.whatsappStatus) === 'SENDING').map(channel => (
+                                {(['email', 'whatsapp'] as const).filter(channel => canReconcileInviteChannel(channel === 'email' ? iv.emailStatus : iv.whatsappStatus)).map(channel => (
                                   <Button key={channel} size="sm" variant="outline" disabled={!!busy || !iv.updatedAt} className="h-auto min-h-10 max-w-full whitespace-normal" onClick={() => setReconcileDraft({ candidateId: c.id, invitation: iv, channel, provider: channel === 'whatsapp' ? 'META' : '', outcome: '', evidenceRef: '', evidenceVerified: false })}>
                                     تسوية نتيجة {channel === 'email' ? 'البريد' : 'واتساب'}
                                   </Button>
