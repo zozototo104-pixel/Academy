@@ -34,6 +34,7 @@ function invitationShape(inv: any, inviteUrl?: string) {
     whatsappStatus: inv.whatsappStatus,
     whatsappError: inv.whatsappError,
     lastSentAt: inv.lastSentAt,
+    updatedAt: inv.updatedAt,
     createdAt: inv.createdAt,
     ...(inviteUrl ? { inviteUrl } : {}),
   }
