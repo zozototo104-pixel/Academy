@@ -1078,6 +1078,34 @@ pgTest('optional staff title offers preserve student choice and require explicit
     await db.enrollmentRulesSnapshot.update({ where: { enrollmentId: id }, data: {
       weightsJson: frozen.weightsJson, requirementsJson: frozen.requirementsJson,
     } })
+    // Enrollment has a unique student/program identity, but two applications
+    // can point to it. Both supervisors must see the write gate closed.
+    const duplicateId = id + '-duplicate'
+    await db.admissionApplication.create({ data: {
+      id: duplicateId, reference: duplicateId, userId: student.id, supervisorId: outsider.id,
+      programId: id, program: 'برنامج العناوين', fullName: student.name, phone: '123', country: 'PS',
+      education: 'MASTER', email: student.id + '@example.test', status: 'THESIS', supervisorAt: new Date(),
+    } })
+    try {
+      actor = supervisor
+      expect((await (await get()).json())).toMatchObject({ ambiguousRegistration: true, canInitiateResearch: false, canReview: false, offerScope: null })
+      expect((await call({ action: 'SUGGEST', title })).status).toBe(409)
+      actor = outsider
+      const duplicate = await staffTitles(new NextRequest('https://academy.test/api/supervisor/thesis-titles?admissionId=' + duplicateId))
+      expect(duplicate.status).toBe(200)
+      expect(await duplicate.json()).toMatchObject({ ambiguousRegistration: true, canInitiateResearch: false, offerScope: null })
+      actor = student
+      for (const ambiguousId of [id, duplicateId]) {
+        const view = await (await studentThesis(new NextRequest('https://academy.test/api/thesis?admissionId=' + ambiguousId))).json()
+        expect(view.thesisGate.open).toBe(false)
+        expect(view.titleScopeClear).toBe(false)
+        expect((await submitThesis(request({ admissionId: ambiguousId, stage: 'PLAN', title, abstract: 'ملخص طويل لاختبار منع الالتباس في تسجيل البحث العلمي لنفس البرنامج الدراسي.' }))).status).toBe(403)
+      }
+      expect(await db.thesisSubmission.count({ where: { admissionId: { in: [id, duplicateId] } } })).toBe(0)
+      expect(await db.thesisTitleSuggestion.count({ where: { admissionId: { in: [id, duplicateId] } } })).toBe(0)
+    } finally {
+      await db.admissionApplication.delete({ where: { id: duplicateId } })
+    }
     actor = supervisor
     const offer = await call({ action: 'SUGGEST', title })
     expect(offer.status).toBe(200)
@@ -3083,9 +3111,28 @@ pgTest('continuous full student research journey through certificate issuance', 
         contribution: 9.2, literature: 9.2, presentation: 9.2 } }
     await check(await evaluate(request(assessment)), 'submit human evaluation')
     actor = admin
-    await check(await evaluate(request({ ...assessment, action: 'APPROVE', requestId: id + '-approve', expectedScore: 92 })), 'approve committee marks')
-    await check(await decide(request({ id: thesisId, action: 'RESULT', fileVersion: 2, sessionId: session.id,
-      passed: true, resultScore: 92, writtenScore: 74, reviewNote: 'اعتماد نتيجة اللجنة البشرية.' })), 'approve final result')
+    // A member who becomes inactive AFTER their authentic submission must
+    // not lose that evidence or be replaced by an invented mark.
+    const originalEvaluation = await db.defenseMemberEvaluation.findFirstOrThrow({ where: { sessionId: session.id, userId: supervisor.id } })
+    const priorSupervisor = await db.user.findUniqueOrThrow({ where: { id: supervisor.id }, select: { status: true } })
+    const resultInput = { id: thesisId, action: 'RESULT', fileVersion: 2, sessionId: session.id,
+      passed: true, resultScore: 92, writtenScore: 74, reviewNote: 'اعتماد نتيجة اللجنة البشرية.' }
+    try {
+      await db.user.update({ where: { id: supervisor.id }, data: { status: 'DISABLED' } })
+      await check(await evaluate(request({ ...assessment, action: 'APPROVE', requestId: id + '-approve', expectedScore: 92 })), 'approve existing historical committee evidence')
+      expect(await db.defenseMemberEvaluation.findUniqueOrThrow({ where: { id: originalEvaluation.id } })).toEqual(originalEvaluation)
+      const beforeResult = await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })
+      await db.enrollment.update({ where: { id: enrollmentId }, data: { status: 'SUSPENDED' } })
+      try {
+        await check(await decide(request(resultInput)), 'inactive registration cannot receive result', 409)
+        expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })).toEqual(beforeResult)
+      } finally {
+        await db.enrollment.update({ where: { id: enrollmentId }, data: { status: 'ACTIVE' } })
+      }
+      await check(await decide(request(resultInput)), 'approve final result from unchanged authentic committee marks')
+    } finally {
+      await db.user.update({ where: { id: supervisor.id }, data: priorSupervisor })
+    }
     const result = await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })
     expect(result).toMatchObject({ status: 'RESULT_APPROVED', passed: true, writtenScore: 74, resultScore: 92, aiScore: null })
     expect(await thesisScores(db, learner.id, admissionId, id)).toEqual({ research: 74, defense: 92 })
@@ -3121,6 +3168,40 @@ pgTest('continuous full student research journey through certificate issuance', 
     const { GET: verifyCertificate } = await import('@/app/api/certificates/verify/route')
     const verification = await check(await verifyCertificate(new NextRequest('https://academy.test/api/certificates/verify?token=' + encodeURIComponent(issued.certificate.qrToken))), 'public QR verification')
     expect(verification.valid).toBe(true)
+    // Restore the SAME award, with its original QR and official grade.
+    // An unrelated unpaid invoice carrying another application ID must not
+    // block restoration merely because it also references this enrollment.
+    const { PATCH: changeCertificate } = await import('@/app/api/admin/certificates/route')
+    const awardId = issued.certificate.id
+    const originalAward = await db.certificate.findUniqueOrThrow({ where: { id: awardId } })
+    const historicalEnrollment = await db.enrollment.findUniqueOrThrow({ where: { id: enrollmentId } })
+    const historicalAdmission = await db.admissionApplication.findUniqueOrThrow({ where: { id: admissionId } })
+    const otherAdmissionId = id + '-unrelated-admission'
+    await db.admissionApplication.create({ data: {
+      id: otherAdmissionId, reference: otherAdmissionId, userId: learner.id, programId: id,
+      program: historicalAdmission.program, fullName: learner.name, phone: '123', country: 'PS',
+      education: 'MASTER', email, status: 'REJECTED',
+    } })
+    const unrelatedPayment = { id: id + '-unrelated-invoice', invoiceNo: id + '-unrelated-invoice', userId: learner.id,
+      admissionId: otherAdmissionId, enrollmentId, purpose: 'OTHER', description: 'Synthetic unrelated invoice', amount: 17, amountCents: 1700, status: 'UNPAID' }
+    await db.payment.create({ data: unrelatedPayment })
+    const linkedPayment = await db.payment.create({ data: { ...unrelatedPayment, id: id + '-linked-unpaid',
+      invoiceNo: id + '-linked-unpaid', admissionId, description: 'Synthetic linked unpaid invoice' } })
+    await check(await changeCertificate(request({ id: awardId, reason: 'إيقاف تجريبي معزول' })), 'revoke fixture award')
+    const restore = () => changeCertificate(request({ id: awardId, action: 'restore', reason: 'استرداد تجريبي موثق' }))
+    await check(await restore(), 'linked unpaid invoice prevents restoration', 409)
+    expect((await db.certificate.findUniqueOrThrow({ where: { id: awardId } })).valid).toBe(false)
+    await db.payment.delete({ where: { id: linkedPayment.id } })
+    const restored = await check(await restore(), 'unrelated invoice does not block historical award restoration')
+    expect(restored.certificate).toMatchObject({ id: awardId, serial: originalAward.serial, qrToken: originalAward.qrToken, grade: originalAward.grade, valid: true })
+    expect(await db.certificate.findUniqueOrThrow({ where: { id: awardId } })).toEqual(originalAward)
+    expect(await db.enrollment.findUniqueOrThrow({ where: { id: enrollmentId } })).toEqual(historicalEnrollment)
+    expect(await db.admissionApplication.findUniqueOrThrow({ where: { id: admissionId } })).toEqual(historicalAdmission)
+    expect((await db.payment.findUniqueOrThrow({ where: { id: unrelatedPayment.id } })).status).toBe('UNPAID')
+    expect(await db.certificate.count({ where: { enrollmentId } })).toBe(1)
+    expect(await db.auditLog.count({ where: { entityId: awardId, action: 'RESTORE_CERTIFICATE' } })).toBe(1)
+    const restoredVerification = await check(await verifyCertificate(new NextRequest('https://academy.test/api/certificates/verify?token=' + encodeURIComponent(originalAward.qrToken))), 'original QR still verifies after restore')
+    expect(restoredVerification.valid).toBe(true)
     expect((await db.enrollment.findUniqueOrThrow({ where: { id: enrollmentId } })).certificateNo).toBe(issued.certificate.serial)
     actor = learner
     await check(await progress(request({ programId: id, unitId: curriculum[0].unit.id })), 'graduate cannot edit study progress', 403)
