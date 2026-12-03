@@ -1330,9 +1330,15 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     await expect(supervisorControl).toContainText(supervisor.name)
     for (const { width, height } of reportSizesPlus(640, 820)) {
       await settingsAuditPage.setViewportSize({ width, height })
-      await fitWidth(supervisorControl, 'admission supervisor at ' + width)
-      expect((await supervisorControl.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(180)
-      await supervisorControl.click({ trial: true })
+      // A responsive render can replace the control between measurements.
+      // Retry the complete assertion, never accept a missing or undersized control.
+      await expect(async () => {
+        await supervisorControl.click({ trial: true, timeout: 3000 })
+        await fitWidth(supervisorControl, 'admission supervisor at ' + width)
+        const box = await supervisorControl.boundingBox({ timeout: 3000 })
+        expect(box, 'supervisor control must remain rendered at ' + width).not.toBeNull()
+        expect(box!.width, 'supervisor control width at ' + width).toBeGreaterThanOrEqual(180)
+      }).toPass({ timeout: 30000, intervals: [250, 500, 1000] })
     }
     if (settingsViewport) await settingsAuditPage.setViewportSize(settingsViewport)
     console.log('BROWSER_AUDIT_UI_ACCOUNT_SETTINGS: all roles account navigation; payment, TURN and admission supervisor actionability without writes')
@@ -1368,8 +1374,18 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
       await resetButtons.nth(1).click()
       await expect(resetInput).toHaveValue('')
       await resetInput.fill('Synthetic-second-confirmed-42!')
-      await settingsAuditPage.getByRole('button', { name: 'حفظ', exact: true }).click()
-      await expect.poll(() => passwordRequests.length).toBe(1)
+      await expect(resetInput).toHaveValue('Synthetic-second-confirmed-42!')
+      const resetSave = settingsAuditPage.getByRole('button', { name: 'حفظ', exact: true })
+      await expect(resetSave).toHaveCount(1)
+      await expect(resetSave).toBeEnabled()
+      await resetSave.scrollIntoViewIfNeeded()
+      await resetSave.click({ trial: true })
+      await expect(resetInput).toHaveValue('Synthetic-second-confirmed-42!')
+      await expect(resetSave).toBeEnabled()
+      // Keep the real UI click and exact PATCH assertion; a failed request must
+      // remain a failure, not be replaced by a direct API call or a second click.
+      await resetSave.click()
+      await expect.poll(() => passwordRequests.length, { message: 'Saving the selected second account must issue exactly one intercepted PATCH' }).toBe(1)
       expect(passwordRequests[0]).toMatchObject({ action: 'reset-supervisor-password', id: 'password-audit-second', password: 'Synthetic-second-confirmed-42!' })
       await expect(resetInput).toHaveCount(0)
     } finally {
