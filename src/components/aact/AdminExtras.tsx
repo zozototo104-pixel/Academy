@@ -1317,28 +1317,36 @@ export function AdminFinanceTab() {
   }
 
 
-  const approveWaiver = async (payment: PaymentRow) => {
-    const waiver = payment.waiverCodes?.find((w) => w.status === 'VERIFIED') || payment.waiverCodes?.[0]
+  const approveWaiver = async (payment: PaymentRow, resume = false) => {
+    if (waiverBusy === payment.id) return
+    const waiver = resume
+      ? payment.waiverCodes?.find(w => w.status === 'APPROVED')
+      : payment.waiverCodes?.find(w => w.status === 'VERIFIED') || payment.waiverCodes?.[0]
     if (!waiver) return
+    if (resume && (payment.purpose !== 'ACCREDITATION' || !payment.agent || payment.agent.status !== 'APPROVED' || !['PAID', 'WAIVED'].includes(payment.status))) return
     const ok = await confirmAction({
-      title: `اعتماد ${waiverLabel(waiver.waiverType)}`,
-      description: 'سيتم تطبيق الإعفاء مالياً. الإعفاء الكامل يحول الفاتورة إلى معفاة وليس مدفوعة، والإعفاء الجزئي يخفض المبلغ المتبقي فقط.',
-      confirmLabel: 'اعتماد الإعفاء',
+      title: resume ? 'استكمال إصدار شهادة الاعتماد' : `اعتماد ${waiverLabel(waiver.waiverType)}`,
+      description: resume ? 'يتحقق النظام من الفاتورة المرتبطة والشهادة الموجودة. لا يُطبّق الإعفاء مرة أخرى ولا تُكرر الشهادة أو إشعار إصدارها.'
+        : 'سيتم تطبيق الإعفاء مالياً. الإعفاء الكامل يحول الفاتورة إلى معفاة وليس مدفوعة، والإعفاء الجزئي يخفض المبلغ المتبقي فقط.',
+      confirmLabel: resume ? 'تحقق واستكمل الإصدار' : 'اعتماد الإعفاء',
       tone: 'success',
     })
     if (!ok) return
+    setWaiverBusy(payment.id)
     try {
       const decision = await api<{ organizationWarning?: string }>('/api/admin/payments/waivers', {
         method: 'PATCH', body: JSON.stringify({ action: 'APPROVE', waiverId: waiver.id }),
       })
       toast({
-        title: decision.organizationWarning ? 'تم الاعتماد المالي — مراجعة سجل المنحة مطلوبة' : 'تم اعتماد الإعفاء',
-        description: decision.organizationWarning || 'تم تحديث الفاتورة وتسجيل القرار في سجل التدقيق.',
+        title: decision.organizationWarning ? 'تم الاعتماد المالي — مراجعة سجل المنحة مطلوبة' : resume ? 'انتهى التحقق من مسار إصدار الشهادة' : 'تم اعتماد الإعفاء',
+        description: decision.organizationWarning || (resume ? 'تحقق من الشهادة في سجل الاعتمادات.' : 'تم تحديث الفاتورة وتسجيل القرار في سجل التدقيق.'),
         variant: decision.organizationWarning ? 'destructive' : undefined,
       })
-      load()
     } catch (e: any) {
-      toast({ title: 'تعذر اعتماد الإعفاء', description: e.message, variant: 'destructive' })
+      toast({ title: resume ? 'تعذر استكمال إصدار الشهادة' : 'تعذر اعتماد الإعفاء', description: e.message, variant: 'destructive' })
+    } finally {
+      await load()
+      setWaiverBusy(current => current === payment.id ? null : current)
     }
   }
 
