@@ -1343,12 +1343,12 @@ ${recent || 'بدأت الجلسة للتو.'}
             </h3>
             <p className="mt-1.5 text-xs leading-relaxed text-white/80">
               مناقشتك تتم داخل المنصة عبر قاعة فيديو كونفرنس متعددة الأطراف: يجتمع الطالب مع أعضاء اللجنة.
-              يمكن استدعاء المناقش الذكي اختيارياً — موعدك:{' '}
+              المناقشة بشرية؛ لرئيس اللجنة استشارة صوتية خاصة عند الحاجة — موعدك:{' '}
               <strong>{safeArabicDate(thesis.defenseDate)}</strong>
               {' '}— اللجنة: {committee.join('، ') || 'ستُعلن'}{thesis.agentMember ? ` + عضو الوكيل` : ''}
             </p>
             {finished && aiScore != null && (
-              <p className="mt-1.5 text-xs font-black text-[#e0b83a]">انتهت جلستك — تقييم خبير الذكاء: {aiScore}/100 (النتيجة النهائية لدى اللجنة البشرية)</p>
+              <p className="mt-1.5 text-xs font-black text-[#e0b83a]">انتهت جلستك — تقييم آلي تاريخي: {aiScore}/100 (النتيجة النهائية لدى اللجنة البشرية)</p>
             )}
             {resumeHint && !finished && (
               <p className="mt-3 rounded-xl border border-[#e0b83a]/40 bg-[#e0b83a]/15 p-3 text-[11px] font-bold leading-5 text-[#fff3c4]">
@@ -1392,7 +1392,7 @@ ${recent || 'بدأت الجلسة للتو.'}
         <div className="flex items-center gap-2">
           {isStudent && recState === 'RECORDING' && (
             <Badge className="gap-1 bg-red-500/20 text-[9px] font-black text-red-300 hover:bg-red-500/20">
-              <Disc className="h-3 w-3 animate-pulse" /> تسجيل الجلسة كامل: الطالب + المشرف الذكي + أعضاء اللجنة
+              <Disc className="h-3 w-3 animate-pulse" /> تسجيل الجلسة البشرية
             </Badge>
           )}
           <Badge className="bg-white/10 text-[10px] text-white hover:bg-white/10">
@@ -1428,22 +1428,6 @@ ${recent || 'بدأت الجلسة للتو.'}
             {isStudent ? 'أنت (الباحث)' : 'أنت (اللجنة)'}{fmtTz(Intl.DateTimeFormat().resolvedOptions().timeZone) && ` · ${fmtTz(Intl.DateTimeFormat().resolvedOptions().timeZone)}`}
           </span>
         </div>
-
-        {/* Old AI tile is only available in the legacy room. */}
-        {managedRoom === false && <div className={`relative aspect-video overflow-hidden rounded-xl bg-gradient-to-bl from-[#12365c] to-[#0a1f36] ${(speaking || liveAdvisorOn) ? 'ring-2 ring-emerald-400' : 'ring-1 ring-white/20'}`}>
-          <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 px-2 text-center">
-            <div className={`rounded-full bg-[#c9a227] p-3 text-[#0f2b46] ${(speaking || liveAdvisorState === 'AI_SPEAKING') ? 'animate-pulse' : ''}`}>
-              <Bot className="h-6 w-6" />
-            </div>
-            <span className="text-[10px] font-black text-white">المستشار الذكي (AI)</span>
-            <span className="text-[9px] text-[#e0b83a]">{liveAdvisorLabel}</span>
-            {liveAdvisorOn && (
-              <div className="mt-1 h-1.5 w-20 overflow-hidden rounded-full bg-white/10">
-                <div className="h-full rounded-full bg-emerald-400 transition-all" style={{ width: `${Math.min(100, Math.round(liveAdvisorLevel * 100))}%` }} />
-              </div>
-            )}
-          </div>
-        </div>}
 
         {/* المشاركون المتصلون فعلياً عبر WebRTC */}
         {others.map((p) => {
@@ -1495,7 +1479,7 @@ ${recent || 'بدأت الجلسة للتو.'}
       {/* شفافية دور المستشار الذكي + القرار للجنة البشرية */}
       <div className="mx-3 mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[10px] font-bold leading-relaxed text-emerald-200">
         <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-        المستشار الذكي (ذكاء اصطناعي) حاضر كعضو فعلي بصفة استشارية: تفريغ حي، تحليل إجابات الطالب، وملاحظات للجنة —
+        المناقشة بشرية بالكامل. الاستشارة الذكية اختيارية وخاصة برئيس اللجنة؛ لا يتدخل الذكاء تلقائياً ولا يحتسب الدرجات —
         القرار والتقييم النهائي للبحث يبقى بيد أعضاء اللجنة البشرية وتُعتمد النتيجة من الإدارة.
       </div>
 
@@ -1503,7 +1487,7 @@ ${recent || 'بدأت الجلسة للتو.'}
       {finished && aiScore != null && (
         <div className="mx-3 mb-3 space-y-2">
           <div className="rounded-xl border border-[#c9a227]/40 bg-[#f7edd0] p-4 text-xs leading-relaxed text-[#0f2b46]">
-            <p className="flex items-center gap-1.5 font-black"><Sparkles className="h-4 w-4 text-[#a8841a]" /> انتهت جلسة المناقشة — تقييم خبير الذكاء الاصطناعي: {aiScore}/100</p>
+            <p className="flex items-center gap-1.5 font-black"><Sparkles className="h-4 w-4 text-[#a8841a]" /> انتهت جلسة المناقشة — تقييم آلي تاريخي (ليس درجة اللجنة): {aiScore}/100</p>
             {aiRec && <p className="mt-1.5 whitespace-pre-line text-[11px] font-semibold text-[#5c4d1a]">{aiRec}</p>}
             <p className="mt-1.5 text-[10px] font-bold text-slate-500">تُعرض التوصية على لجنة المناقشة لاعتماد النتيجة النهائية من الإدارة.</p>
           </div>
