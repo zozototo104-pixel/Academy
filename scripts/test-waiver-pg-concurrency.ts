@@ -989,6 +989,7 @@ async function main(): Promise<number> {
   await scenarioE(db, approvePaymentWaiver)
   await scenarioF(db, approvePaymentWaiver, markInvoicePaid)
   await scenarioG(db, approvePaymentWaiver)
+  await scenarioAccreditationRecovery(db, approvePaymentWaiver, databaseUrl)
   if (failures.length) {
     console.error(`\nWAIVER_PG_CONCURRENCY: FAILED — ${failures.length} assertion(s) failed`)
     return 1
