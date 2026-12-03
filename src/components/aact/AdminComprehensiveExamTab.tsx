@@ -1571,7 +1571,7 @@ type CandidateItem = {
   attempt: CandidateAttempt | null
 }
 
-const CHANNEL_LABEL: Record<string, string> = { SENT: 'قبلته جهة الإرسال', SKIPPED: 'تخطّى', FAILED: 'فشل', NOT_CONFIGURED: 'غير مهيأ', SENDING: 'قيد الإرسال / حجز سابق', NOT_ATTEMPTED: 'لم تبدأ محاولة الإرسال', UNKNOWN: 'قبول المزود غير محسوم' }
+const CHANNEL_LABEL: Record<string, string> = { SENT: 'قبلته جهة الإرسال', SKIPPED: 'تخطّى', FAILED: 'فشل', NOT_CONFIGURED: 'غير مهيأ', SENDING: 'قيد الإرسال / حجز سابق', NOT_ATTEMPTED: 'لم تبدأ محاولة الإرسال', UNKNOWN: 'قبول المزود غير محسوم', DELIVERED: 'أكد واتساب وصول الرسالة', READ: 'أكد واتساب قراءة الرسالة', DELIVERY_FAILED: 'قبل المزود الطلب وفشل التسليم' }
 const isInviteDispatchPending = (status?: string | null) => status === 'SENDING' || status === 'NOT_ATTEMPTED' || status === 'UNKNOWN'
 const canReconcileInviteChannel = (status?: string | null) => status === 'SENDING' || status === 'UNKNOWN'
 
