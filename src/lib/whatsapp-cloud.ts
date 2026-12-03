@@ -492,7 +492,7 @@ export async function sendOfficialWhatsAppTemplate(
   to: string,
   templateName: string,
   bodyParameters: string[],
-  options?: { phoneNumberId?: string; languageCode?: string; wabaId?: string; headerImageUrl?: string; callbackData?: string; beforeRequest?: () => void },
+  options?: { phoneNumberId?: string; languageCode?: string; wabaId?: string; headerImageUrl?: string; callbackData?: string; beforeRequest?: () => void | Promise<void> },
 ) {
   const config = getWhatsAppCloudConfig(options?.phoneNumberId)
   if (!config) {
@@ -544,7 +544,7 @@ export async function sendOfficialWhatsAppTemplate(
 
   // Optional durable caller boundary: validation/preflight has completed,
   // and a transport failure from this point onward may be ambiguous.
-  options?.beforeRequest?.()
+  await options?.beforeRequest?.()
   const response = await fetch(`https://graph.facebook.com/${config.graphVersion}/${config.phoneNumberId}/messages`, {
     method: 'POST',
     headers: {
