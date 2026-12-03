@@ -2090,7 +2090,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                     </>
                   )}
                   {c.submittedBy === 'ADMIN' && !c.admissionApplicationId && (
-                    <Button size="sm" variant="outline" disabled={!!busy || inv?.emailStatus === 'SENDING' || inv?.whatsappStatus === 'SENDING'} onClick={() => setEditingCandidate({
+                    <Button size="sm" variant="outline" disabled={!!busy || dispatchPending} onClick={() => setEditingCandidate({
                       id: c.id, updatedAt: c.updatedAt, fullName: c.fullName, nationalId: c.nationalId,
                       email: c.email, phone: c.phone || '', reason: '', identityLocked: !!c.attempt,
                     })}>تعديل بيانات المرشح</Button>
