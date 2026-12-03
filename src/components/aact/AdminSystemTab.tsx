@@ -1340,19 +1340,21 @@ export function AdminSystemTab() {
             </div>
           )}
           <div className="grid gap-3 rounded-2xl border border-[#0f2b46]/10 bg-[#f8fafc] p-4 sm:grid-cols-2">
-            <div className="flex items-center justify-between rounded-xl border border-[#0f2b46]/10 bg-white px-4 py-3 sm:col-span-2">
-              <div>
+            <div className="flex min-w-0 flex-col items-stretch gap-3 rounded-xl border border-[#0f2b46]/10 bg-white px-3 py-3 sm:col-span-2 sm:px-4 xl:flex-row xl:items-center xl:justify-between">
+              <div className="min-w-0">
                 <p className="text-xs font-black text-[#0f2b46]">وضع الدفع العام</p>
                 <p className="text-[10px] leading-relaxed text-slate-500">
                   SANDBOX = محاكاة داخل المنصة (للتجربة) · LIVE = دفع حقيقي عبر المزودين المفعّلين
                 </p>
               </div>
-              <div className="flex overflow-hidden rounded-lg border border-[#0f2b46]/15">
+              <div role="group" aria-label="وضع الدفع العام" className="grid w-full shrink-0 grid-cols-2 overflow-hidden rounded-lg border border-[#0f2b46]/15 xl:w-auto">
                 {['SANDBOX', 'LIVE'].map((m) => (
                   <button
                     key={m}
+                    type="button"
+                    aria-pressed={currentPaymentMode === m}
                     onClick={() => set('PAYMENT_MODE', m)}
-                    className={`px-4 py-2 text-[11px] font-black transition-colors ${currentPaymentMode === m ? 'bg-[#0f2b46] text-[#e0b83a]' : 'bg-white text-slate-500 hover:bg-slate-50'}`}
+                    className={`min-h-11 min-w-0 px-2 py-2 text-[11px] font-black transition-colors ${currentPaymentMode === m ? 'bg-[#0f2b46] text-[#e0b83a]' : 'bg-white text-slate-500 hover:bg-slate-50'}`}
                   >
                     {m}
                   </button>
