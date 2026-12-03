@@ -1432,7 +1432,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     await expect(supervisorPage.getByText('لا يمكن اقتراح عنوان أو تغييره بعد جدولة المناقشة، حفاظًا على البحث المعتمد.', { exact: true })).toBeVisible()
     await expect(supervisorPage.getByRole('button', { name: 'إرسال المقترح الاختياري', exact: true })).toHaveCount(0)
     if (supervisorViewport) await supervisorPage.setViewportSize(supervisorViewport)
-    await supervisorPage.getByText('لا يمكن اقتراح عنوان أو تغييره بعد جدولة المناقشة، حفاظًا على البحث المعتمد.', { exact: true }).screenshot({ path: testInfo.outputPath('audit-scheduled-title-restriction.png') })
+    await captureAudit(supervisorPage.getByText('لا يمكن اقتراح عنوان أو تغييره بعد جدولة المناقشة، حفاظًا على البحث المعتمد.', { exact: true }), 'scheduled title restriction', 'audit-scheduled-title-restriction.png')
     console.log('BROWSER_AUDIT_UI_SCHEDULED: title restriction explained and unavailable action absent after scheduling')
     console.log('BROWSER_RESEARCH 5/8: scoped readiness, private questions and scheduled defense')
     const lifecycle = (action: string, lifecycleRevision: number, studentPresent = true) => defenseLifecycle(request({
