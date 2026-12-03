@@ -2062,15 +2062,20 @@ pgTest('adopt only verified untouched legacy future appointments without new fee
   try {
     await db.admissionApplication.update({ where: { id: prefix }, data: { status: 'SCHEDULED' } })
     await db.enrollment.create({ data: { id: enrollmentId, userId: student.id, programId: prefix, status: 'ACTIVE' } })
-    const original = await db.thesisSubmission.update({ where: { id }, data: {
+    await db.thesisSubmission.update({ where: { id }, data: {
       status: 'SCHEDULED', extractionStatus: 'READY', supervisorReadyVersion: 1, defenseDate: new Date(Date.now() + 86400000),
-      defenseMode: 'ZOOM', defenseMeetingUrl: 'https://zoom.us/j/123', committee: 'اسم تاريخي لا يثبت هوية الحساب',
+      defenseMode: 'ZOOM', defenseMeetingUrl: 'https://zoom.us/pricing', committee: 'اسم تاريخي لا يثبت هوية الحساب',
     } })
     const preview = () => defenseSessions(new NextRequest('https://academy.test/api/defense/sessions?thesisId=' + id))
     actor = student
     expect((await preview()).status).toBe(404)
     expect((await legacyDefense(request({ thesisId: id, action: 'save-recording', dataUrl: 'data:video/webm;base64,AAAA' }))).status).toBe(409)
     actor = admin
+    const invalid = (await (await preview()).json()).legacyAdoption
+    expect(invalid.eligible).toBe(false)
+    expect((await configureDefenseCommittee(request({ action: 'ADOPT_LEGACY_APPOINTMENT', thesisId: id, revision: invalid.revision, confirmed: true, reason: 'محاولة اختبار رابط غير صالح' }))).status).toBe(409)
+    expect(await db.defenseSession.count({ where: { thesisId: id } })).toBe(0)
+    const original = await db.thesisSubmission.update({ where: { id }, data: { defenseMeetingUrl: 'https://zoom.us/j/12345678901' } })
     const check = (await (await preview()).json()).legacyAdoption
     expect(check.eligible).toBe(true)
     const body = { action: 'ADOPT_LEGACY_APPOINTMENT', thesisId: id, revision: check.revision, confirmed: true, reason: 'تم التحقق من الموعد والنسخة والتسجيل' }
