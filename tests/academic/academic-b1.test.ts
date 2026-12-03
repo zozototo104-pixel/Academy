@@ -514,7 +514,8 @@ describe('academic B1 safety', () => {
     }))
     const payload = await body(res as any)
     expect(res.status).toBe(409)
-    expect(payload.code).toBe('DEFENSE_NEEDS_REVIEW')
+    // Independent legacy examination is now denied in every state, including review.
+    expect(payload.code).toBe('HUMAN_DEFENSE_REQUIRED')
     expect(calls).not.toContain('defense.deleteMany')
     expect(defenseMessages).toHaveLength(1)
   })
