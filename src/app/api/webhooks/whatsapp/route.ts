@@ -880,7 +880,8 @@ export async function POST(req: NextRequest) {
       if (inviteUpdates.length) {
         const { applyComprehensiveInviteWhatsAppReceipt } = await import('@/lib/comprehensive-exam-phase2')
         for (const update of inviteUpdates) {
-          if (await applyComprehensiveInviteWhatsAppReceipt(update)) generalUpdates.push(update)
+          // Invitation archive status follows the same monotonic receipt as its row.
+          await applyComprehensiveInviteWhatsAppReceipt(update)
         }
       }
       await applyCertificateNoticeStatuses(statusUpdates.filter(update => !update.callbackData?.startsWith('aact-exam-invite-v1:')))
