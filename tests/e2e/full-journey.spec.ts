@@ -789,14 +789,25 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     const learnerPage = await actorPage(learner)
     const auditViewports = [320, 390, 414, 1024, 1366, 1920]
     async function fitWidth(locator: import('@playwright/test').Locator, label: string) {
-      await expect(locator).toBeVisible()
-      const size = await locator.evaluate(el => {
-        const box = el.getBoundingClientRect()
-        return { left: box.left, right: box.right, viewport: window.innerWidth, client: el.clientWidth, scroll: el.scrollWidth }
-      })
-      expect(size.left, label + ' begins outside the viewport').toBeGreaterThanOrEqual(-2)
-      expect(size.right, label + ' extends outside the viewport').toBeLessThanOrEqual(size.viewport + 2)
-      expect(size.scroll, label + ' has clipped horizontal content').toBeLessThanOrEqual(size.client + 2)
+      await expect(async () => {
+        await expect(locator).toBeVisible({ timeout: 3000 })
+        const size = await locator.evaluate(el => {
+          const box = el.getBoundingClientRect()
+          return { left: box.left, right: box.right, viewport: window.innerWidth, client: el.clientWidth, scroll: el.scrollWidth }
+        }, undefined, { timeout: 3000 })
+        expect(size.left, label + ' begins outside the viewport').toBeGreaterThanOrEqual(-2)
+        expect(size.right, label + ' extends outside the viewport').toBeLessThanOrEqual(size.viewport + 2)
+        expect(size.scroll, label + ' has clipped horizontal content').toBeLessThanOrEqual(size.client + 2)
+      }).toPass({ timeout: 15000, intervals: [250, 500, 1000] })
+    }
+    // Hydration can replace an initially visible node. Re-resolve the locator
+    // on every attempt and require a successful screenshot with the same fit
+    // assertions; do not skip evidence or suppress persistent layout failures.
+    async function captureAudit(locator: import('@playwright/test').Locator, label: string, filename: string) {
+      await expect(async () => {
+        await fitWidth(locator, label)
+        await locator.screenshot({ path: testInfo.outputPath(filename), animations: 'disabled', timeout: 5000 })
+      }).toPass({ timeout: 30000, intervals: [250, 500, 1000] })
     }
     // Exercise the real Next.js/CSS bundle on each audited viewport, not an unstyled component harness.
     const originalViewport = learnerPage.viewportSize()
