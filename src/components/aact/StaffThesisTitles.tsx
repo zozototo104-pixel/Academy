@@ -146,7 +146,17 @@ export function StaffThesisTitles({ admissionId }: { admissionId?: string }) {
               <Button type="button" size="sm" variant="outline" disabled={busy || !sufficientReason} onClick={() => void act('REVIEW', { requestId: item.id, status: 'REJECTED', adminNote: reason.trim() })}>رفض مسبب</Button>
             </div>}
           </div>)}
-          {!workspace.canReview && <p className="text-xs text-amber-800">يمكنك اقتراح عنوان، لكن اعتماد الطلب يحتاج تفويضًا من الإدارة.</p>}
+          {(!active || !workspace.offerScope || isMandatoryThesisTitle(latest)) ? (
+            <p role="status" className="text-xs text-amber-800">
+              {workspace.admission.status === 'SCHEDULED' || workspace.research?.status === 'SCHEDULED'
+                ? 'لا يمكن اقتراح عنوان أو تغييره بعد جدولة المناقشة، حفاظًا على البحث المعتمد.'
+                : isMandatoryThesisTitle(latest)
+                  ? 'يوجد قرار أكاديمي ملزم بالعنوان؛ لا تتاح المقترحات الاختيارية ما دام نافذًا.'
+                  : !active
+                    ? 'حالة التسجيل الحالية لا تسمح باقتراح عنوان جديد.'
+                    : 'مرحلة البحث الحالية لا تسمح باقتراح تغيير للعنوان.'}
+            </p>
+          ) : !workspace.canReview && <p className="text-xs text-amber-800">يمكنك اقتراح عنوان اختياري، لكن اعتماد الطلب يحتاج تفويضًا من الإدارة.</p>}
         </div>
       </>}
     </CardContent>
