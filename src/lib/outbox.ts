@@ -177,18 +177,59 @@ async function currentTitleNoticeRecipient(client: AnyClient, row: any) {
   return row.recipientUserId === (notice.role === 'supervisor' ? admission.supervisorId : source.userId)
 }
 
+// A waitlist opening is actionable only while the campaign remains open
+// and the recipient still holds this exact invitation. Treat old queued
+// records as actionable notices too, not unconditional historical mail.
+function isWaitlistOpening(row: any) {
+  return row.kind === 'SCHOLARSHIP_WAITLIST_OPENING'
+}
+function waitlistOpeningKey(row: any) {
+  return /^waitlist-opening:([^:]+):((?:rel|open):.+)$/.exec(String(row.idempotencyKey || ''))
+}
+async function lockWaitlistOpeningScope(tx: AnyClient, row: any) {
+  const match = waitlistOpeningKey(row)
+  if (!match) return false
+  const entry = await tx.scholarshipWaitlistEntry.findUnique({
+    where: { id: match[1] }, select: { definitionId: true },
+  })
+  if (!entry) return false
+  const locked = await tx.$queryRaw`SELECT id FROM "ScholarshipDefinition" WHERE id = ${entry.definitionId} FOR UPDATE`
+  return locked.length === 1
+}
+async function currentWaitlistOpeningRecipient(client: AnyClient, row: any): Promise<boolean> {
+  const match = waitlistOpeningKey(row)
+  if (!match || !row.recipientUserId || row.recipientRole) return false
+  if (process.env.SCHOLARSHIP_ORGANIZATION_ENABLED !== '1') return false
+  const entry = await client.scholarshipWaitlistEntry.findUnique({
+    where: { id: match[1] },
+    select: { userId: true, status: true, releaseKey: true, programId: true,
+      definition: { select: { active: true, startsAt: true, endsAt: true,
+        programs: { select: { programId: true, seats: true } } } } },
+  })
+  if (!entry || entry.userId !== row.recipientUserId || entry.status !== 'NOTIFIED' || entry.releaseKey !== match[2]) return false
+  const campaign = entry.definition
+  const now = Date.now()
+  return Boolean(campaign?.active &&
+    (!campaign.startsAt || new Date(campaign.startsAt).getTime() <= now) &&
+    (!campaign.endsAt || new Date(campaign.endsAt).getTime() >= now) &&
+    campaign.programs.some((program: { programId: string; seats: number | null }) =>
+      program.programId === entry.programId && program.seats != null))
+}
+
 function requiresNoticeScopeLock(row: any) {
-  return isCommitteeReminder(row) || isCurrentTitleNotice(row)
+  return isCommitteeReminder(row) || isCurrentTitleNotice(row) || isWaitlistOpening(row)
 }
 async function lockNoticeScope(tx: AnyClient, row: any) {
   if (isCommitteeReminder(row)) return lockCommitteeReminderScope(tx, row)
   if (isCurrentTitleNotice(row)) return lockTitleNoticeScope(tx, row)
+  if (isWaitlistOpening(row)) return lockWaitlistOpeningScope(tx, row)
   return true
 }
 
 async function resolveRecipients(client: AnyClient, row: any): Promise<Array<{ id: string; email: string | null; name: string | null }>> {
   if (isCommitteeReminder(row) && !await currentCommitteeReminderRecipient(client, row)) return []
   if (isCurrentTitleNotice(row) && !await currentTitleNoticeRecipient(client, row)) return []
+  if (isWaitlistOpening(row) && !await currentWaitlistOpeningRecipient(client, row)) return []
   if (row.recipientRole === 'ADMINS') {
     const admins = await client.user.findMany({
       where: { role: 'ADMIN', status: 'ACTIVE' },
