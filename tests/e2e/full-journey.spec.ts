@@ -572,7 +572,8 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
   console.log('BROWSER_ENGINE_VERIFIED: ' + requestedEngine)
   const database = new URL(requiredEnv('DATABASE_URL'))
   if (database.hostname !== '127.0.0.1' || database.pathname !== '/academy_audit_browser' ||
-      process.env.DIRECT_URL !== process.env.DATABASE_URL || process.env.E2E_BASE_URL !== 'http://127.0.0.1:3000' ||
+      process.env.DIRECT_URL !== process.env.DATABASE_URL || process.env.E2E_BASE_URL !== 'https://127.0.0.1:3443' ||
+      process.env.NEXT_PUBLIC_APP_URL !== process.env.E2E_BASE_URL ||
       process.env.VERCEL_ENV || process.env.CI !== 'true') throw Error('Disposable local browser journey only')
   const db = new PrismaClient()
   const prefix = 'browser-' + crypto.randomUUID()
@@ -667,7 +668,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
   async function actorPage(who: Actor) {
     const existing = pages.get(who)
     if (existing) return existing
-    const context = await browser.newContext({ baseURL: 'http://127.0.0.1:3000' })
+    const context = await browser.newContext({ baseURL: process.env.E2E_BASE_URL, ignoreHTTPSErrors: true })
     const page = await context.newPage()
     pages.set(who, page)
     return page
@@ -688,7 +689,10 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     const signed = waitForApi(page, '/api/auth/login', 'POST')
     await page.getByRole('button', { name: 'دخول إلى المنصة' }).click()
     expect((await check(await signed, 'browser login')).user.id).toBe(who.id)
-    await expect.poll(async () => (await page.request.get('/api/auth/me')).status()).toBe(200)
+    // A 200 with user:null is intentionally a valid anonymous /me response.
+    // Require the actual logged-in identity, in both browser and API context.
+    await expect.poll(async () => page.evaluate(async () => (await (await fetch('/api/auth/me', { cache: 'no-store' })).json()).user?.id ?? null)).toBe(who.id)
+    await expect.poll(async () => (await (await page.request.get('/api/auth/me')).json()).user?.id ?? null).toBe(who.id)
   }
   const request = (body: object) => body
   function route(method: string, pathname: string) {
