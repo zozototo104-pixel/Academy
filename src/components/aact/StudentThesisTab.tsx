@@ -467,11 +467,11 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
                   <FileText className="h-4 w-4 text-[#a8841a]" /> ملف البحث النهائي (PDF أو DOCX — حتى 20MB)
                 </p>
                 {thesis.fileName ? (
-                  <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-600">
-                    <Badge className="bg-slate-100 text-slate-600 hover:bg-slate-100">
-                      {thesis.fileName}
-                      {thesis.fileSize ? ` · ${fmtSize(thesis.fileSize)}` : ''}
-                    </Badge>
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-xs font-bold text-slate-600">
+                    <div className="min-w-0 max-w-full rounded-md bg-slate-100 px-2 py-1 text-slate-600">
+                      <span className="block whitespace-normal [overflow-wrap:anywhere]" dir="auto">{thesis.fileName}</span>
+                      {thesis.fileSize ? <span className="block text-[10px]" dir="ltr">{fmtSize(thesis.fileSize)}</span> : null}
+                    </div>
                     {thesis.downloadUrl && (
                       <a href={thesis.downloadUrl} className="font-black text-[#a8841a] underline" target="_blank" rel="noreferrer">
                         تحميل الملف
