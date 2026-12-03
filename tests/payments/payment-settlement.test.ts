@@ -615,7 +615,7 @@ const db: any = {
       // محاكاة فائز متزامن: أول إنشاء بالرقم المشطوب يزرع شهادة «المنافس»
       // بالرقم نفسه (فيرتفع العدّ) ثم يرمي P2002 كما تفعل قاعدة البيانات.
       if (certPhantomSerial && data.serial === certPhantomSerial) {
-        certificates.push({ id: `cert-phantom-${certificates.length + 1}`, ...data })
+        certificates.push({ id: `cert-phantom-${certificates.length + 1}`, ...data, agentId: 'unrelated-concurrent-agent' })
         certPhantomSerial = null
         const error: any = new Error('Unique constraint failed on the fields: (`serial`)')
         error.code = 'P2002'
