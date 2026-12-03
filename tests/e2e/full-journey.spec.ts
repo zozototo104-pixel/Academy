@@ -787,6 +787,35 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
 
     actor = learner
     const learnerPage = await actorPage(learner)
+    const auditViewports = [320, 390, 414, 1024, 1366, 1920]
+    async function fitWidth(locator: import('@playwright/test').Locator, label: string) {
+      await expect(locator).toBeVisible()
+      const size = await locator.evaluate(el => {
+        const box = el.getBoundingClientRect()
+        return { left: box.left, right: box.right, viewport: window.innerWidth, client: el.clientWidth, scroll: el.scrollWidth }
+      })
+      expect(size.left, label + ' begins outside the viewport').toBeGreaterThanOrEqual(-2)
+      expect(size.right, label + ' extends outside the viewport').toBeLessThanOrEqual(size.viewport + 2)
+      expect(size.scroll, label + ' has clipped horizontal content').toBeLessThanOrEqual(size.client + 2)
+    }
+    // Exercise the real Next.js/CSS bundle on each audited viewport, not an unstyled component harness.
+    const originalViewport = learnerPage.viewportSize()
+    await learnerPage.goto('/login')
+    for (const width of auditViewports) {
+      await learnerPage.setViewportSize({ width, height: 844 })
+      await fitWidth(learnerPage.locator('h1').filter({ hasText: 'الأكاديمية الأمريكية' }), 'login academy title at ' + width)
+    }
+    await learnerPage.goto('/apply?tab=track')
+    const trackingTab = learnerPage.getByRole('tab', { name: 'تتبع طلبك', exact: true })
+    await expect(trackingTab).toHaveAttribute('aria-selected', 'true')
+    await learnerPage.getByRole('tab', { name: 'طلب خدمة/التحاق', exact: true }).click()
+    await expect(learnerPage).toHaveURL(/\/apply$/)
+    await learnerPage.goBack()
+    await expect(trackingTab).toHaveAttribute('aria-selected', 'true')
+    await learnerPage.reload()
+    await expect(trackingTab).toHaveAttribute('aria-selected', 'true')
+    if (originalViewport) await learnerPage.setViewportSize(originalViewport)
+    console.log('BROWSER_AUDIT_UI_PUBLIC: login title at six widths and direct tracking/history/reload')
     await learnerPage.goto('/register')
     await learnerPage.locator('#reg-name').fill(learner.name)
     await learnerPage.locator('#reg-email').fill(email)
