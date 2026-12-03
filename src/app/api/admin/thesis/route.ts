@@ -338,9 +338,9 @@ export async function PATCH(req: NextRequest) {
       const updated = await db.$transaction(async tx => {
         const current = await lockedResearch(tx, id)
         const session = await tx.defenseSession.findFirst({ where: { thesisId: id }, orderBy: { attempt: 'desc' } })
+        if (current.defenseMode === 'ZOOM' && !defenseZoomUrl(parsed.value)) throw new ResearchError('أدخل رابط الانضمام إلى اجتماع Zoom بصيغة https://zoom.us/j/ ورقم الاجتماع', 400)
         if (session) {
           if (session.id !== sessionId || !currentDefenseSession(session, current)) throw new ResearchError('حدد المحاولة الحالية قبل تحديث الرابط', 409)
-          if (current.defenseMode === 'ZOOM' && !defenseZoomUrl(parsed.value)) throw new ResearchError('أدخل رابط Zoom صالحاً عبر HTTPS', 400)
           await tx.defenseSession.update({ where: { id: session.id }, data: { meetingUrl: parsed.value,
             ...(session.meetingUrl !== parsed.value ? { zoomPasscode: null } : {}) } })
         } else if (sessionId) throw new ResearchError('المحاولة غير متاحة', 409)
