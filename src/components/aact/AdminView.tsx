@@ -2590,7 +2590,8 @@ export function AdminView() {
                   {renderAgentCard(selectedApp)}
                 </div>
               ) : (
-                <div className="overflow-x-auto rounded-2xl border border-[#0f2b46]/10 bg-white shadow-sm">
+                <div className="min-w-0 max-w-full overflow-x-auto overscroll-x-contain rounded-2xl border border-[#0f2b46]/10 bg-white shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#a8841a]" role="region" aria-label="جدول طلبات الوكالة والاعتماد — قابل للتمرير أفقيًا" tabIndex={0}>
+                  <p className="sticky right-0 border-b border-slate-100 px-3 py-2 text-xs font-bold text-slate-600 lg:hidden">مرّر أفقيًا لرؤية الأعمدة. اضغط اسم الجهة لعرض التفاصيل كاملة.</p>
                   <table className="w-full min-w-[960px] border-collapse text-right text-xs">
                     <thead>
                       <tr className="bg-[#f7edd0] text-[#0f2b46]">
