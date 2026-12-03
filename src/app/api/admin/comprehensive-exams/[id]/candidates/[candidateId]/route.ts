@@ -11,6 +11,7 @@ import {
   qualifyComprehensiveExamCandidate,
   validateComprehensiveCandidateInput,
   sendComprehensiveCandidatePasswordSetup,
+  comprehensiveInvitePendingWhere,
 } from '@/lib/comprehensive-exam-phase2'
 
 export const runtime = 'nodejs'
@@ -92,7 +93,7 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
         // candidate lock. Even a revoked link may have a transport in flight;
         // never change its recipient until the transport outcomes are persisted.
         const sending = await tx.comprehensiveExamInvitation.findFirst({
-          where: { candidateId: fresh.id, OR: [{ emailStatus: 'SENDING' }, { whatsappStatus: 'SENDING' }] },
+          where: { candidateId: fresh.id, OR: comprehensiveInvitePendingWhere() },
           select: { id: true },
         })
         if (sending) return fail(409, 'INVITATION_SENDING', 'لا يمكن تصحيح البيانات أثناء إرسال الدعوة أو قبل التحقق من نتيجته. حدّث القائمة؛ إذا استمرت الحالة راجع الإدارة التقنية للتحقق من سجل التسليم.')
