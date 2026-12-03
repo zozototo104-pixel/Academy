@@ -50,8 +50,7 @@ export function AdminSupervisorsTab() {
   const [proposals, setProposals] = useState<any[]>([])
   const [proposalNotes, setProposalNotes] = useState<Record<string, string>>({})
   const [form, setForm] = useState({ name: '', email: '', password: '', phone: '', country: '' })
-  const [resetFor, setResetFor] = useState<string | null>(null)
-  const [newPassword, setNewPassword] = useState('')
+  const [resetDraft, setResetDraft] = useState<{ supervisorId: string; password: string } | null>(null)
 
   const load = async () => {
     setLoading(true)
@@ -99,12 +98,13 @@ export function AdminSupervisorsTab() {
   }
 
   const resetPassword = async (id: string) => {
+    const draft = resetDraft
+    if (saving || !draft || draft.supervisorId !== id || !draft.password.trim()) return
     setSaving(true)
     try {
-      await api('/api/admin/supervisors', { method: 'PATCH', body: JSON.stringify({ action: 'reset-supervisor-password', id, password: newPassword }) })
+      await api('/api/admin/supervisors', { method: 'PATCH', body: JSON.stringify({ action: 'reset-supervisor-password', id, password: draft.password }) })
       toast({ title: 'تم تحديث كلمة المرور', description: 'أبلغ المشرف بكلمة المرور الجديدة بشكل آمن.' })
-      setResetFor(null)
-      setNewPassword('')
+      setResetDraft(null)
     } catch (e: any) {
       toast({ title: 'تعذر تحديث كلمة المرور', description: e.message, variant: 'destructive' })
     } finally {
@@ -173,15 +173,15 @@ export function AdminSupervisorsTab() {
                     <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100">{s.supervisedCount} طالب</Badge>
                   </div>
 
-                  {resetFor === s.id ? (
+                  {resetDraft?.supervisorId === s.id ? (
                     <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-                      <SupervisorPasswordInput key={s.id} label="كلمة مرور جديدة" value={newPassword} onChange={setNewPassword} />
-                      <Button onClick={() => resetPassword(s.id)} disabled={saving} className="bg-[#0f2b46] font-bold text-[#f5f0e1]">حفظ</Button>
-                      <Button onClick={() => { setResetFor(null); setNewPassword('') }} variant="outline">إلغاء</Button>
+                      <SupervisorPasswordInput key={s.id} label="كلمة مرور جديدة" value={resetDraft.password} onChange={password => setResetDraft(old => old?.supervisorId === s.id && !saving ? { ...old, password } : old)} />
+                      <Button onClick={() => resetPassword(s.id)} disabled={saving || !resetDraft.password.trim()} className="bg-[#0f2b46] font-bold text-[#f5f0e1]">حفظ</Button>
+                      <Button disabled={saving} onClick={() => setResetDraft(null)} variant="outline">إلغاء</Button>
                     </div>
                   ) : (
                     <div className="mt-3 flex flex-wrap gap-2">
-                      <Button size="sm" variant="outline" onClick={() => setResetFor(s.id)} className="font-bold"><KeyRound className="ml-1 h-3.5 w-3.5" /> إعادة كلمة المرور</Button>
+                      <Button size="sm" variant="outline" disabled={saving} onClick={() => setResetDraft({ supervisorId: s.id, password: '' })} className="font-bold"><KeyRound className="ml-1 h-3.5 w-3.5" /> إعادة كلمة المرور</Button>
                       <Button size="sm" variant="outline" onClick={() => revoke(s.id)} disabled={saving || s.supervisedCount > 0} className="font-bold text-red-600">إلغاء الصلاحية</Button>
                     </div>
                   )}
