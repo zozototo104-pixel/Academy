@@ -111,7 +111,7 @@ describe('AdminThesisTab workspace organization', () => {
       schedule: '79ab7dd6e698aa6ceb20d466cd373c0ba58f858e600447e86734b2cb38ae2aab',
       reprocessThesis: 'b2c25cccf245dcc29f989bff0d4d3c9462dae188359979f6ac9b3c4e8235dffb',
       thesisAction: 'd8646b453e82be7d5086d5219aa7fb612595cff653e6b80ead414ee69d21ccb5',
-      recordResult: '1dd629dadcc887ab9164a02ef259720afba91e6e1864aad9483ae9810f289064',
+      recordResult: '6f40c63d67f37b87fa1721e48faa766f1d271f82cc8da1dbc6ac6f61e5b41894',
     })
   })
 
@@ -128,7 +128,21 @@ describe('AdminThesisTab workspace organization', () => {
     const pageRead = "api<ThesisListResponse>('/api/admin/thesis?' + requestKey)"
     expect(apiCalls.filter(call => call === pageRead)).toHaveLength(1)
     const compatibleCalls = apiCalls.map(call => call === pageRead ? "api<{ theses: Thesis[] }>('/api/admin/thesis')" : call.replace('planVersion: thesis.planVersion, ', '').replace("action: 'REPROCESS', fileVersion: thesis.fileVersion", "action: 'REPROCESS'"))
-    expect(sha(compatibleCalls.sort().join('||'))).toBe('5fb6a59db0ed524d5d10f1e00fd4bb5ef0faa7082f156106eab039dc646fad0c')
+    expect(sha(compatibleCalls.sort().join('||'))).toBe('58b3473800b29efb764945179b71fcd610d124158f8c7fa6589b8013afa69b56')
+  })
+
+  test('result submission rejects blank marks before confirmation and sends only validated numeric marks', () => {
+    const start = thesisBlock.indexOf('const recordResult = async')
+    const end = thesisBlock.indexOf('const pagedTheses', start)
+    expect(start).toBeGreaterThan(-1)
+    expect(end).toBeGreaterThan(start)
+    const body = thesisBlock.slice(start, end)
+    required(body, "score.trim() === '' ? null : Number(score)")
+    required(body, "writtenScore.trim() === '' ? null : Number(writtenScore)")
+    required(body, '!validCommitteeScore(defenseMark) || !validCommitteeScore(writtenMark)')
+    required(body, 'resultScore: defenseMark, writtenScore: writtenMark')
+    expect(body.indexOf('!validCommitteeScore(defenseMark)')).toBeLessThan(body.indexOf('await promptAction'))
+    expect(body.indexOf('await promptAction')).toBeLessThan(body.indexOf("await api('/api/admin/thesis'"))
   })
 
   test('adds exactly one thesis detail selection state and no index-based selection', () => {
