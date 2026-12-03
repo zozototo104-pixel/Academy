@@ -301,5 +301,9 @@ export async function evaluateCertificateRecordEligibility(cert: {
     programId = program?.id || null
   }
 
-  return evaluateProgramCertificateEligibility({ userId, programId, admissionId })
+  // Use the same financial scope as historical restoration. A payment
+  // explicitly tied to another application must not suspend this award.
+  // Unassigned enrollment invoices remain included, and legacy records
+  // without an application retain their existing enrollment-wide scope.
+  return evaluateProgramCertificateEligibility({ userId, programId, admissionId, strictAdmissionPayments: Boolean(admissionId) })
 }
