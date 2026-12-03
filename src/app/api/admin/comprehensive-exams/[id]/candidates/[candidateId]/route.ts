@@ -88,6 +88,14 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
           if (duplicate) return fail(409, 'CANDIDATE_DUPLICATE', 'توجد بيانات مرشح آخر مطابقة في الامتحان نفسه')
         }
         if (!identityChanged && !emailChanged && !phoneChanged) return { candidate: fresh, revokedInvitations: 0, accountPhoneUpdated: false }
+        // The issuer and renewer reserve both channels while holding the same
+        // candidate lock. Even a revoked link may have a transport in flight;
+        // never change its recipient until the transport outcomes are persisted.
+        const sending = await tx.comprehensiveExamInvitation.findFirst({
+          where: { candidateId: fresh.id, OR: [{ emailStatus: 'SENDING' }, { whatsappStatus: 'SENDING' }] },
+          select: { id: true },
+        })
+        if (sending) return fail(409, 'INVITATION_SENDING', 'لا يمكن تصحيح البيانات أثناء إرسال الدعوة أو قبل التحقق من نتيجته. حدّث القائمة؛ إذا استمرت الحالة راجع الإدارة التقنية للتحقق من سجل التسليم.')
         const updated = await tx.comprehensiveExamCandidate.update({ where: { id: fresh.id }, data: next })
         // Only synchronize a phone originally copied from this candidate, or
         // a missing phone. Never replace a different established profile phone.
