@@ -286,7 +286,17 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   actor = admin
   expect((await decide(request({ ...result, fileVersion: 0 }))).status).toBe(409)
   expect((await decide(request({ id, action: 'REQUEST_FINAL_REVISION', fileVersion: 1, reviewNote: 'ملاحظة متأخرة' }))).status).toBe(409)
-  expect((await decide(request({ ...result, writtenScore: null }))).status).toBe(400)
+  // Invalid marks must be rejected before any result, admission or outbox mutation.
+  const gradeBefore = await db.thesisSubmission.findUniqueOrThrow({ where: { id } })
+  const admissionBefore = await db.admissionApplication.findUniqueOrThrow({ where: { id: gradeBefore.admissionId! } })
+  const noticeCountBefore = await db.notificationOutbox.count()
+  for (const invalid of [null, '', ' ', '0', '75', true, false, -1, 101]) {
+    expect((await decide(request({ ...result, writtenScore: invalid }))).status).toBe(400)
+    expect((await decide(request({ ...result, resultScore: invalid }))).status).toBe(400)
+  }
+  expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).toEqual(gradeBefore)
+  expect(await db.admissionApplication.findUniqueOrThrow({ where: { id: gradeBefore.admissionId! } })).toEqual(admissionBefore)
+  expect(await db.notificationOutbox.count()).toBe(noticeCountBefore)
   expect((await decide(request({ ...result, sessionId: session.id }))).status).toBe(409)
   const lifecycle = (fields: object = {}) => defenseLifecycle(request({ sessionId: session.id, action: 'START', committeeRevision: 2,
     lifecycleRevision: 0, memberIds: [supervisor.id], studentPresent: true, reason: 'وثقت اللجنة الحضور الفعلي', ...fields }))
