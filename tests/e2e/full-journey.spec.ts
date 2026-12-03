@@ -1498,6 +1498,8 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
       await dialog.locator('#defense-mode').selectOption('ZOOM')
       const close = dialog.getByRole('button', { name: 'إغلاق نافذة الجدولة', exact: true })
       await close.scrollIntoViewIfNeeded()
+      // A trial click waits for a stable, unobstructed target after the dialog entrance animation.
+      await close.click({ trial: true })
       await fitWidth(close, 'scheduling close at ' + size.width)
       const closeBox = await close.boundingBox()
       const titleBox = await dialog.getByRole('heading', { name: 'جدولة مناقشة بحث التخرج', exact: true }).boundingBox()
