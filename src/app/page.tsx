@@ -250,6 +250,7 @@ export default function Home() {
     useAppStore.setState({
       view: directRoute.view,
       authTab: directRoute.authTab || 'login',
+      applyTab: directRoute.applyTab || 'apply',
       mobileMenuOpen: false,
       programsFilter: directRoute.programsFilter || null,
       programDetailsId: directRoute.programDetailsId || null,
@@ -270,6 +271,8 @@ export default function Home() {
         useAppStore.setState({
           view: next.view,
           authTab: next.authTab || 'login',
+          applyTab: next.applyTab || 'apply',
+          ...(next.view === 'apply' && next.applyTab === 'track' ? { applyProgramTitle: null, applyProgramId: null } : {}),
           mobileMenuOpen: false,
           programsFilter: next.programsFilter || null,
           programDetailsId: next.programDetailsId || null,
