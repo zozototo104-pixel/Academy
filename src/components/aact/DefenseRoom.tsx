@@ -610,13 +610,15 @@ ${recent || 'بدأت الجلسة للتو.'}
       const local = streamRef.current
       const display = screenStreamRef.current
       const sharedVideo = display?.getVideoTracks().find(track => track.readyState === 'live')
-      local?.getTracks().forEach(track => {
+      if (local) local.getTracks().forEach(track => {
         // Preserve the active display for peers arriving after sharing began.
         if (track.kind === 'video' && sharedVideo) return
         try { pc!.addTrack(track, local) } catch {}
       })
       if (sharedVideo && display) {
-        try { pc.addTrack(sharedVideo, display) } catch {}
+        // Keep microphone and display in the same remote stream; otherwise
+        // ontrack would replace one with the other in the participant tile.
+        try { pc.addTrack(sharedVideo, local ?? display) } catch {}
       }
 
       pc.onicecandidate = (e) => {
