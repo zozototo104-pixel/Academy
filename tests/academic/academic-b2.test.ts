@@ -12,6 +12,7 @@ let thesisNotes: any[] = []
 const outboxRows: any[] = []
 const bankTopics = [{ id: 'topic-new', programId: 'program-new', title: 'عنوان معتمد من البنك', status: 'APPROVED', source: 'ADMIN' }, { id: 'topic-old', programId: 'program-old', title: 'عنوان لبرنامج آخر', status: 'APPROVED', source: 'ADMIN' }]
 let singleAdmission = false
+let sameProgramAdmissions = false
 let gateOpen = true
 let frozenResearch: boolean | null = true
 let completedEnrollment = false
@@ -115,7 +116,8 @@ const db: any = {
     findMany: async (args: any = {}) => ([
       { id: 'adm-new', userId: 'student-1', email: 'student@example.test', status: 'THESIS', programId: 'program-new', program: 'برنامج جديد', reference: 'NEW', approvedAt: new Date(), thesisDeadline: null, createdAt: new Date('2026-02-01'), programRef: { id: 'program-new', slug: 'new', category: 'DIPLOMA' } },
       { id: 'adm-old', userId: 'student-1', email: 'student@example.test', status: 'THESIS', programId: 'program-old', program: 'برنامج قديم', reference: 'OLD', approvedAt: new Date(), thesisDeadline: null, createdAt: new Date('2026-01-01'), programRef: { id: 'program-old', slug: 'old', category: 'DIPLOMA' } },
-    ]).slice(0, singleAdmission ? 1 : 2).filter(row => matchWhere(row, args.where)),
+    ]).slice(0, singleAdmission ? 1 : 2).map(row => sameProgramAdmissions && row.id === 'adm-old' ? { ...row, programId: 'program-new', programRef: { id: 'program-new', slug: 'new', category: 'DIPLOMA' } } : row).filter(row => matchWhere(row, args.where)),
+    count: async (args: any = {}) => (await db.admissionApplication.findMany(args)).length,
     findUnique: async ({ where }: any) => (await db.admissionApplication.findMany()).find((a: any) => a.id === where.id) || null,
     update: async ({ where, data }: any) => { calls.push(`admission.update:${where.id}:${data.status}`); return { id: where.id, ...data } },
   },
@@ -223,6 +225,7 @@ beforeEach(() => {
   outboxRows.length = 0
   appealUpdateCount = 1
   singleAdmission = false
+  sameProgramAdmissions = false
   titleRequests = []
   thesisNotes = []
   gateOpen = true
@@ -463,6 +466,28 @@ describe('academic B2 safety', () => {
     expect(res.status).toBe(200)
     expect((await json(res)).thesis.id).toBe('thesis-old')
     expect(thesisRows.find(row => row.id === 'thesis-new')?.title).toBe('رسالة جديدة')
+  })
+
+  test('two admissions sharing one program stay individually readable but cannot submit either existing plan or final file', async () => {
+    sameProgramAdmissions = true
+    const target = thesisRows.find(row => row.id === 'thesis-new')!
+    const original = JSON.stringify(thesisRows)
+    for (const id of ['adm-new', 'adm-old']) {
+      const response = await get(id)
+      expect(response.status).toBe(200)
+      const body = await json(response)
+      expect(body.thesis.admissionId).toBe(id)
+      expect(body.thesisGate.open).toBe(false)
+      expect(body.titleScopeClear).toBe(false)
+      expect((await post({ admissionId: id, title: body.thesis.title })).status).toBe(403)
+    }
+    expect(JSON.stringify(thesisRows)).toBe(original)
+    target.status = 'PLAN_APPROVED'
+    target.fileVersion = 2
+    target.fileStorageKey = 'thesis/final.pdf'
+    expect((await post({ admissionId: 'adm-new', stage: 'FINAL', title: target.title, thesisId: target.id, fileVersion: 2 })).status).toBe(403)
+    expect(target.status).toBe('PLAN_APPROVED')
+    expect(outboxRows).toHaveLength(0)
   })
 
   test('GET and POST agree on a closed academic gate and completed enrollments remain read-only', async () => {
