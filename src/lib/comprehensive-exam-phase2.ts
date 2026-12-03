@@ -39,6 +39,16 @@ export class ComprehensiveExamPhase2Error extends Error {
   }
 }
 
+// Prisma reports serializable transaction conflicts as P2034, but a
+// SELECT ... FOR UPDATE issued through $queryRaw may surface PostgreSQL's
+// SQLSTATE 40001 inside P2010. Do not classify unrelated raw SQL errors
+// as a recoverable conflict, or automatically retry an external send.
+export function isComprehensiveInvitationSerializationConflict(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  const e = error as { code?: unknown; meta?: { code?: unknown } }
+  return e.code === 'P2034' || (e.code === 'P2010' && e.meta?.code === '40001')
+}
+
 // A concurrent same-specialization qualification can reach the DB unique
 // index before the in-transaction duplicate check observes the other row.
 // Report this specific conflict as an actionable 409, never a generic 500.
