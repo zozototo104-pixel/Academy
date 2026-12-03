@@ -1232,8 +1232,20 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
       await fitWidth(saveTurn, 'TURN save at ' + width)
       await saveTurn.click({ trial: true })
     }
+    await settingsAuditPage.setViewportSize({ width: 1366, height: 900 })
+    await settingsAuditPage.getByRole('tab', { name: /^الالتحاق الدراسي/ }).click()
+    const admissionRow = settingsAuditPage.locator('tr[id="admission-' + admissionId + '"]')
+    await admissionRow.getByRole('button', { name: learner.name, exact: true }).click({ timeout: 60_000 })
+    const supervisorControl = settingsAuditPage.getByRole('combobox', { name: 'المشرف الأكاديمي', exact: true })
+    await expect(supervisorControl).toContainText(supervisor.name)
+    for (const width of [360, 640, 768, 820, 1024, 1280]) {
+      await settingsAuditPage.setViewportSize({ width, height: 900 })
+      await fitWidth(supervisorControl, 'admission supervisor at ' + width)
+      expect((await supervisorControl.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(180)
+      await supervisorControl.click({ trial: true })
+    }
     if (settingsViewport) await settingsAuditPage.setViewportSize(settingsViewport)
-    console.log('BROWSER_AUDIT_UI_ACCOUNT_SETTINGS: all roles account navigation at breakpoint widths; payment and TURN actionability without writes')
+    console.log('BROWSER_AUDIT_UI_ACCOUNT_SETTINGS: all roles account navigation; payment, TURN and admission supervisor actionability without writes')
     // Verify the assigned supervisor against the actual eligible registration.
     const supervisorPage = await actorPage(supervisor)
     const supervisorViewport = supervisorPage.viewportSize()
