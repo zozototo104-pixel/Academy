@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { ActivePaymentWaiverExistsError, approvePaymentWaiver, createPaymentWaiverCode, isPaymentWaiverType, resendPaymentWaiverCode } from '@/lib/payment-waivers'
-import { releaseStaleGrantOperations, notifyWaitlistForFreeSeats, pruneWaitlistForHolder, isLiveWaiverCode, hasLiveWaiverOnAdmission, ABANDONED_ISSUING_AFTER_MS } from '@/lib/scholarship-waitlist'
+import { releaseStaleGrantOperations, notifyWaitlistForFreeSeats, pruneWaitlistForHolder, isLiveWaiverCode, hasLiveWaiverOnAdmission, hasLiveWaiverOnAgent, ABANDONED_ISSUING_AFTER_MS } from '@/lib/scholarship-waitlist'
 import { audit } from '@/lib/notify'
 
 // Administrative scholarship metadata has its own additive Prisma migration.
@@ -32,6 +32,9 @@ function grantOrganizationUnavailable() {
 type GrantPolicy = {
   id: string; title: string; scope: 'GENERAL' | 'PROGRAM' | 'INDIVIDUAL'
   programIds: string[]; admissionId: string | null
+  // Accreditation policies: non-empty accreditationTypes means the policy
+  // targets accreditation (not students); agentId is the INDIVIDUAL target.
+  accreditationTypes: string[]; agentId: string | null
   coverage: 'REGISTRATION' | 'TUITION' | 'BOTH'
   valueMode: 'FULL' | 'PERCENT' | 'AMOUNT'
   value: number; reason: string; active: boolean; createdAt: string
@@ -42,7 +45,11 @@ type GrantPolicy = {
   }>
 }
 type GrantQuote = {
-  policy: GrantPolicy; paymentId: string; admissionId: string; programId: string; userId: string
+  policy: GrantPolicy; paymentId: string
+  // Student quotes carry admissionId/programId/userId; accreditation quotes
+  // carry agentId/accreditationType (and the agent's userId when present).
+  admissionId: string | null; programId: string | null; userId: string | null
+  agentId: string | null; accreditationType: string | null
   waiverType: 'APPLICATION_FEE' | 'PARTIAL_TUITION' | 'FULL_SCHOLARSHIP'
   requestedAmount: number | null; grantCents: number; baseCents: number; invoiceBaseCents: number
   paymentIds: string[]; signature: string; summary: string
@@ -59,11 +66,12 @@ type StoredGrantDefinition = {
   value: number
   reason: string
   active: boolean
+  accreditationTypes?: string[]
   startsAt: Date | null
   endsAt: Date | null
   createdAt: Date
   programs: Array<{ programId: string; seats?: number | null }>
-  operations: Array<{ admissionId: string; userId: string; status: string }>
+  operations: Array<{ admissionId: string | null; userId: string | null; agentId: string | null; accreditationType: string | null; status: string }>
 }
 function toGrantPolicy(row: StoredGrantDefinition): GrantPolicy {
   if (!['GENERAL', 'PROGRAM', 'INDIVIDUAL'].includes(row.scope)
@@ -75,8 +83,22 @@ function toGrantPolicy(row: StoredGrantDefinition): GrantPolicy {
     throw grantError('قيمة المنحة في قاعدة البيانات غير صالحة')
   }
   const targets = row.operations.filter((operation) => operation.status === 'TARGETED')
-  if (row.scope === 'INDIVIDUAL' && (targets.length !== 1 || !targets[0].admissionId || !targets[0].userId)) {
-    throw grantError('منحة فردية بلا مستفيد واحد موثق؛ لا يجوز إصدارها')
+  const accreditationTypes = Array.isArray(row.accreditationTypes) ? row.accreditationTypes : []
+  if (accreditationTypes.some((type) => !['TRAINER', 'CONSULTANT', 'COMPANY', 'QUALITY'].includes(type))) {
+    throw grantError('تعريف منحة يحتوي نوع اعتماد غير معروف؛ أوقف الإصدار')
+  }
+  if (row.scope === 'INDIVIDUAL') {
+    const target = targets[0]
+    const studentTarget = targets.length === 1 && !!target?.admissionId && !!target?.userId
+    const accreditationTarget = targets.length === 1 && !!target?.agentId && !!target?.accreditationType
+    if (!studentTarget && !accreditationTarget) {
+      throw grantError('منحة فردية بلا مستفيد واحد موثق؛ لا يجوز إصدارها')
+    }
+    // An accreditation INDIVIDUAL policy must name the types it covers,
+    // including its target's type.
+    if (accreditationTarget && (!accreditationTypes.length || !accreditationTypes.includes(target.accreditationType as string))) {
+      throw grantError('المنحة الفردية للاعتماد بلا نوع اعتماد موثق؛ لا يجوز إصدارها')
+    }
   }
   return {
     id: row.id,
@@ -88,10 +110,12 @@ function toGrantPolicy(row: StoredGrantDefinition): GrantPolicy {
     reason: row.reason,
     active: row.active,
     programIds: row.programs.map((program) => program.programId),
+    accreditationTypes,
     // A TARGETED operation is an immutable recipient assignment (not an
     // issued code): it consumes no seat and does not affect financial state.
-    admissionId: row.scope === 'INDIVIDUAL' ? targets[0].admissionId : null,
-    targetUserId: row.scope === 'INDIVIDUAL' ? targets[0].userId : null,
+    admissionId: row.scope === 'INDIVIDUAL' ? (targets[0].admissionId || null) : null,
+    agentId: row.scope === 'INDIVIDUAL' ? (targets[0].agentId || null) : null,
+    targetUserId: row.scope === 'INDIVIDUAL' ? (targets[0].userId || null) : null,
     createdAt: row.createdAt.toISOString(),
     startsAt: row.startsAt?.toISOString() || null,
     endsAt: row.endsAt?.toISOString() || null,
@@ -101,7 +125,7 @@ async function loadGrantPolicies(): Promise<GrantPolicy[]> {
   const rows = await db.scholarshipDefinition.findMany({
     include: {
       programs: { select: { programId: true, seats: true } },
-      operations: { where: { status: 'TARGETED' }, select: { userId: true, admissionId: true, status: true } },
+      operations: { where: { status: 'TARGETED' }, select: { userId: true, admissionId: true, agentId: true, accreditationType: true, status: true } },
     },
     orderBy: { createdAt: 'desc' },
   })
@@ -144,7 +168,7 @@ async function loadGrantPolicy(id: string): Promise<GrantPolicy> {
     where: { id },
     include: {
       programs: { select: { programId: true } },
-      operations: { where: { status: 'TARGETED' }, select: { userId: true, admissionId: true, status: true } },
+      operations: { where: { status: 'TARGETED' }, select: { userId: true, admissionId: true, agentId: true, accreditationType: true, status: true } },
     },
   })
   if (!record) throw grantError('تعريف المنحة غير موجود')
@@ -175,8 +199,17 @@ async function grantQuote(paymentId: string, policyId: string): Promise<GrantQuo
   if (!policy.active) throw grantError('هذه المنحة موقوفة عن الإصدار')
   const payment = await db.payment.findUnique({
     where: { id: paymentId },
-    include: { admission: { select: { id: true, programId: true, fullName: true, userId: true } } },
+    include: {
+      admission: { select: { id: true, programId: true, fullName: true, userId: true } },
+      agent: { select: { id: true, userId: true, email: true, orgName: true, repName: true, accreditationType: true, kind: true, status: true } },
+    },
   })
+  // Accreditation invoices resolve through the agent application, not an
+  // admission — same policy engine, different identity.
+  if (payment?.agentId && ['ACCREDITATION_FEE', 'ACCREDITATION'].includes(String(payment.purpose || '').toUpperCase())) {
+    return grantAccreditationQuote(payment, policy)
+  }
+  if (policy.accreditationTypes?.length) throw grantError('هذه المنحة لطلبات الاعتماد وليست للطلاب')
   if (!payment || !payment.admission || !payment.admission.programId) {
     throw grantError('الفاتورة ليست مرتبطة بطلب قبول وتخصص محدد')
   }
@@ -200,6 +233,9 @@ async function grantQuote(paymentId: string, policyId: string): Promise<GrantQuo
       ],
       waiverType: { in: ['FULL_SCHOLARSHIP', 'PARTIAL_TUITION'] },
       payment: { is: {
+        // Accreditation codes live on agent-linked payments; they never
+        // count as a student scholarship.
+        agentId: null,
         OR: [{ userId: studentUserId }, { admission: { is: { userId: studentUserId } } }],
       } },
     },
@@ -214,6 +250,7 @@ async function grantQuote(paymentId: string, policyId: string): Promise<GrantQuo
     const reservedOperation = await db.scholarshipGrantOperation.findFirst({
       where: {
         userId: studentUserId,
+        agentId: null,
         status: { in: ['ISSUING', 'ISSUED', 'APPROVED', 'INCOMPLETE'] },
         definition: { is: { coverage: { in: ['TUITION', 'BOTH'] } } },
       },
@@ -295,7 +332,111 @@ async function grantQuote(paymentId: string, policyId: string): Promise<GrantQuo
     : (policy.coverage === 'REGISTRATION' ? 'رسوم التسجيل' : 'الرسوم الدراسية')
       + ': أساس ' + (baseCents / 100).toFixed(2) + ' دولار، إعفاء ' + (grantCents / 100).toFixed(2) + ' دولار'
 
-  return { policy, paymentId, admissionId, programId, userId: studentUserId, waiverType, requestedAmount, grantCents, baseCents, invoiceBaseCents: basePaymentCents, paymentIds, signature, summary }
+  return { policy, paymentId, admissionId, programId, userId: studentUserId, agentId: null, accreditationType: null, waiverType, requestedAmount, grantCents, baseCents, invoiceBaseCents: basePaymentCents, paymentIds, signature, summary }
+}
+
+// Accreditation twin of grantQuote: the same policy engine, but the
+// applicant resolves through the invoice's agentId (AgentApplication),
+// not an admission. Coverage maps onto accreditation fees exactly as it
+// maps onto student fees: REGISTRATION = the application fee
+// (ACCREDITATION_FEE), TUITION = the category fee (ACCREDITATION), BOTH =
+// either invoice, one at a time — a BOTH policy is picked on the fee
+// invoice for the fee and again on the category invoice for the fee's
+// category, because the category invoice does not exist until accept.
+// The one-scholarship rule is agent-scoped and never crosses into the
+// student domain: a student scholarship does not block an accreditation
+// grant, and an accreditation grant does not consume a student scholarship.
+async function grantAccreditationQuote(payment: any, policy: GrantPolicy): Promise<GrantQuote> {
+  const agent = payment.agent
+  if (!agent || agent.kind !== 'ACCREDITATION') throw grantError('الفاتورة ليست مرتبطة بطلب اعتماد')
+  const accreditationType = String(agent.accreditationType || '')
+  if (!['TRAINER', 'CONSULTANT', 'COMPANY', 'QUALITY'].includes(accreditationType)) {
+    throw grantError('نوع الاعتماد في الطلب غير معروف')
+  }
+  if (payment.status !== 'UNPAID') throw grantError('لا يمكن إعفاء فاتورة مدفوعة أو معفاة')
+  if (!policy.accreditationTypes?.length) throw grantError('هذه المنحة للطلاب وليست لطلبات الاعتماد')
+  const agentId = agent.id
+  const agentUserId = agent.userId || payment.userId || null
+  if (agent.userId && payment.userId && agent.userId !== payment.userId) {
+    throw grantError('هوية صاحب فاتورة الاعتماد مختلفة عن صاحب الطلب')
+  }
+  const purpose = String(payment.purpose || '').toUpperCase()
+  if (policy.coverage === 'REGISTRATION' && purpose !== 'ACCREDITATION_FEE') {
+    throw grantError('هذه المنحة لرسوم تقديم الاعتماد فقط')
+  }
+  if (policy.coverage === 'TUITION' && purpose !== 'ACCREDITATION') {
+    throw grantError('هذه المنحة لرسوم فئة الاعتماد فقط')
+  }
+  if (policy.coverage === 'REGISTRATION' && policy.valueMode !== 'FULL') {
+    throw grantError('المنظومة المالية الحالية لا تدعم إعفاءً جزئيًا من رسوم التقديم وحدها')
+  }
+  const now = Date.now()
+  if (policy.startsAt && now < Date.parse(policy.startsAt)) throw grantError('لم تبدأ فترة إصدار المنحة بعد')
+  if (policy.endsAt && now > Date.parse(policy.endsAt)) throw grantError('انتهت فترة إصدار هذه المنحة')
+  if (policy.scope === 'PROGRAM' && !policy.accreditationTypes.includes(accreditationType)) {
+    throw grantError('نوع هذا الاعتماد غير مشمول بالمنحة المختارة')
+  }
+  if (policy.scope === 'INDIVIDUAL'
+    && (policy.agentId !== agentId || (policy.targetUserId && agentUserId && policy.targetUserId !== agentUserId))) {
+    throw grantError('هذه منحة فردية لطلب اعتماد آخر')
+  }
+  const waiverType = policy.valueMode === 'FULL'
+    ? (purpose === 'ACCREDITATION_FEE' ? 'APPLICATION_FEE' : 'FULL_SCHOLARSHIP')
+    : 'PARTIAL_TUITION'
+  // Registration-only waivers do not consume the one accreditation
+  // scholarship — same intent as the student rule. Category-fee waivers do.
+  if (waiverType !== 'APPLICATION_FEE') {
+    const priorScholarships = await db.paymentWaiverCode.findMany({
+      where: {
+        OR: [
+          { status: 'APPROVED' },
+          { status: { in: ['ISSUED', 'VERIFIED'] }, expiresAt: { gt: new Date() } },
+        ],
+        waiverType: { in: ['FULL_SCHOLARSHIP', 'PARTIAL_TUITION'] },
+        payment: { is: { OR: [{ agentId }] } },
+      },
+      select: { id: true },
+      take: 1,
+    })
+    if (priorScholarships.length) {
+      throw grantError('لهذا الطلب منحة اعتماد نشطة أو معتمدة؛ لا يجوز إصدار منحة اعتماد ثانية')
+    }
+    await releaseStaleGrantOperations(db, { agentId })
+    const reservedOperation = await db.scholarshipGrantOperation.findFirst({
+      where: {
+        agentId,
+        status: { in: ['ISSUING', 'ISSUED', 'APPROVED', 'INCOMPLETE'] },
+        definition: { is: { coverage: { in: ['TUITION'] } } },
+      },
+      select: { id: true },
+    })
+    if (reservedOperation) {
+      throw grantError('هناك عملية منحة اعتماد محجوزة أو قيد المراجعة لهذا الطلب؛ يجب إنهاؤها بأمان قبل إصدار منحة جديدة')
+    }
+  }
+  const basePaymentCents = amountCents(payment)
+  if (basePaymentCents <= 0) throw grantError('لا توجد رسوم متبقية قابلة للإعفاء')
+  const paymentIds = [payment.id]
+  const pending = await db.paymentWaiverCode.count({
+    where: { paymentId: { in: paymentIds }, status: { in: ['ISSUED', 'VERIFIED'] } },
+  })
+  if (pending) throw grantError('يوجد كود إعفاء نشط مرتبط بالفاتورة؛ أوقف الإصدار حتى تُحسم الأكواد السابقة')
+  let grantCents = policy.valueMode === 'FULL' ? basePaymentCents
+    : policy.valueMode === 'PERCENT' ? percentageGrantCents(basePaymentCents, policy.value)
+    : Math.round(policy.value * 100)
+  if (!Number.isSafeInteger(grantCents) || grantCents <= 0 || grantCents > basePaymentCents) {
+    throw grantError('قيمة المنحة أكبر من المستحق أو لا يمكن احتسابها')
+  }
+  if (policy.valueMode !== 'FULL' && grantCents === basePaymentCents) {
+    throw grantError('الإعفاء الجزئي يساوي كامل المتبقي؛ استخدم منحة كاملة')
+  }
+  const requestedAmount = policy.valueMode === 'FULL' ? null : grantCents / 100
+  const signature = [policy.id, payment.id, policy.coverage, policy.valueMode,
+    policy.value, basePaymentCents, grantCents, basePaymentCents, ...paymentIds.sort()].join(':')
+  const summary = purpose === 'ACCREDITATION_FEE'
+    ? 'رسوم تقديم الاعتماد: أساس ' + (basePaymentCents / 100).toFixed(2) + ' دولار، إعفاء ' + (grantCents / 100).toFixed(2) + ' دولار'
+    : 'رسوم فئة الاعتماد: أساس ' + (basePaymentCents / 100).toFixed(2) + ' دولار، إعفاء ' + (grantCents / 100).toFixed(2) + ' دولار'
+  return { policy, paymentId: payment.id, admissionId: null, programId: null, userId: agentUserId, agentId, accreditationType, waiverType, requestedAmount, grantCents, baseCents: basePaymentCents, invoiceBaseCents: basePaymentCents, paymentIds, signature, summary }
 }
 
 function cleanText(value: unknown, max = 700) {
@@ -460,16 +601,26 @@ async function createOrganizedPolicy(body: any, admin: { id: string; name?: stri
   if (valueMode === 'AMOUNT' && (!Number.isFinite(value) || value <= 0 || value > 100000 || Math.round(value * 100) / 100 !== value)) {
     throw grantError('المبلغ الجزئي يجب أن يكون موجبًا ودقيقًا بالسنت', 400)
   }
-  const programIds: string[] = scope === 'PROGRAM'
+  // A non-empty accreditationTypes list marks an accreditation policy
+  // (trainer / consultant / company / quality); an empty list is a
+  // student policy. Accreditation policies never carry student programs.
+  const accreditationTypes: string[] = Array.isArray(body.accreditationTypes)
+    ? Array.from(new Set<string>(body.accreditationTypes.filter((t: unknown): t is string => typeof t === 'string' && ['TRAINER', 'CONSULTANT', 'COMPANY', 'QUALITY'].includes(t))))
+    : []
+  const isAccreditation = accreditationTypes.length > 0
+  const programIds: string[] = scope === 'PROGRAM' && !isAccreditation
     ? Array.from(new Set<string>((Array.isArray(body.programIds) ? body.programIds : []).filter((id: unknown): id is string => typeof id === 'string' && id.length <= 80)))
     : []
-  if (scope === 'PROGRAM') {
+  if (scope === 'PROGRAM' && isAccreditation) {
+    if (!accreditationTypes.length || accreditationTypes.length > 4) throw grantError('اختر نوع اعتماد واحداً على الأقل', 400)
+  }
+  if (scope === 'PROGRAM' && !isAccreditation) {
     if (!programIds.length || programIds.length > 100) throw grantError('اختر تخصصًا واحدًا على الأقل', 400)
     const count = await db.program.count({ where: { id: { in: programIds } } })
     if (count !== programIds.length) throw grantError('بعض التخصصات المختارة غير موجودة', 400)
   }
   const seatLimits: Record<string, number | null> = {}
-  if (scope === 'PROGRAM') {
+  if (scope === 'PROGRAM' && !isAccreditation) {
     const requestedLimits = body.seatLimits
     if (requestedLimits != null && (typeof requestedLimits !== 'object' || Array.isArray(requestedLimits))) {
       throw grantError('بيانات المقاعد لكل تخصص غير صالحة', 400)
@@ -487,15 +638,30 @@ async function createOrganizedPolicy(body: any, admin: { id: string; name?: stri
       seatLimits[programId] = seats
     }
   }
-  const admissionId = scope === 'INDIVIDUAL' ? cleanText(body.admissionId, 80) : null
+  const admissionId = scope === 'INDIVIDUAL' && !isAccreditation ? cleanText(body.admissionId, 80) : null
   const admission = scope === 'INDIVIDUAL' && admissionId
     ? await db.admissionApplication.findUnique({
       where: { id: admissionId },
       select: { id: true, userId: true, programId: true },
     })
     : null
-  if (scope === 'INDIVIDUAL' && (!admission?.userId || !admission.programId)) {
+  if (scope === 'INDIVIDUAL' && !isAccreditation && (!admission?.userId || !admission.programId)) {
     throw grantError('المنحة الفردية تتطلب طلب قبول مرتبطًا بهوية طالب وبرنامج موثّقين', 400)
+  }
+  const agentId = scope === 'INDIVIDUAL' && isAccreditation ? cleanText(body.agentId, 80) : null
+  const agent = scope === 'INDIVIDUAL' && agentId
+    ? await db.agentApplication.findUnique({
+      where: { id: agentId },
+      select: { id: true, userId: true, kind: true, accreditationType: true },
+    })
+    : null
+  if (scope === 'INDIVIDUAL' && isAccreditation) {
+    if (!agent || agent.kind !== 'ACCREDITATION' || !agent.accreditationType) {
+      throw grantError('المنحة الفردية للاعتماد تتطلب طلب اعتماد موثق بنوع محدد', 400)
+    }
+    if (!accreditationTypes.includes(agent.accreditationType)) {
+      throw grantError('نوع اعتماد الطلب المستهدف غير مشمول بأنواع المنحة', 400)
+    }
   }
   const integerValue = valueMode === 'FULL' ? 0 : Math.round(value * 100)
   if (!Number.isSafeInteger(integerValue)
@@ -514,7 +680,8 @@ async function createOrganizedPolicy(body: any, admin: { id: string; name?: stri
       title, scope, coverage, valueMode, value: integerValue, reason,
       // New scholarship definitions are drafts until an admin explicitly activates them.
       active: false, createdById: admin.id, startsAt, endsAt,
-      ...(scope === 'PROGRAM' ? { programs: { create: programIds.map((programId) => ({ programId, seats: seatLimits[programId] })) } } : {}),
+      accreditationTypes,
+      ...(scope === 'PROGRAM' && !isAccreditation ? { programs: { create: programIds.map((programId) => ({ programId, seats: seatLimits[programId] })) } } : {}),
       ...(scope === 'INDIVIDUAL' && admission ? {
         operations: {
           create: {
@@ -528,10 +695,25 @@ async function createOrganizedPolicy(body: any, admin: { id: string; name?: stri
           },
         },
       } : {}),
+      ...(scope === 'INDIVIDUAL' && agent ? {
+        operations: {
+          create: {
+            userId: agent.userId || null,
+            admissionId: null,
+            programId: null,
+            agentId: agent.id,
+            accreditationType: agent.accreditationType,
+            status: 'TARGETED',
+            expectedCodes: 0,
+            expectedCents: 0,
+            createdById: admin.id,
+          },
+        },
+      } : {}),
     },
     include: {
       programs: { select: { programId: true } },
-      operations: { where: { status: 'TARGETED' }, select: { userId: true, admissionId: true, status: true } },
+      operations: { where: { status: 'TARGETED' }, select: { userId: true, admissionId: true, agentId: true, accreditationType: true, status: true } },
     },
   })
   const policy = toGrantPolicy(record)
@@ -576,8 +758,8 @@ async function reserveGrantOperation(quote: GrantQuote, adminId: string) {
     // Free seats (and the one-scholarship hold) of reservations whose codes
     // have all expired, under the row locks above, before the checks below
     // read the operation ledger.
-    await releaseStaleGrantOperations(tx, { userId: quote.userId })
-    await releaseStaleGrantOperations(tx, { definitionId: definition.id, programId: quote.programId })
+    await releaseStaleGrantOperations(tx, { userId: quote.userId ?? undefined })
+    await releaseStaleGrantOperations(tx, { definitionId: definition.id, programId: quote.programId ?? undefined })
     const invoice = await tx.payment.findUnique({
       where: { id: quote.paymentId },
       include: { admission: { select: { id: true, userId: true, programId: true } } },
@@ -607,6 +789,7 @@ async function reserveGrantOperation(quote: GrantQuote, adminId: string) {
       const otherIssue = await tx.scholarshipGrantOperation.findFirst({
         where: {
           userId: quote.userId,
+          agentId: null,
           status: { in: ['ISSUING', 'ISSUED', 'APPROVED', 'INCOMPLETE'] },
           definition: { is: { coverage: { in: ['TUITION', 'BOTH'] } } },
         },
@@ -620,7 +803,7 @@ async function reserveGrantOperation(quote: GrantQuote, adminId: string) {
             { status: { in: ['ISSUED', 'VERIFIED'] }, expiresAt: { gt: new Date() } },
           ],
           waiverType: { in: ['PARTIAL_TUITION', 'FULL_SCHOLARSHIP'] },
-          payment: { is: { OR: [{ userId: quote.userId }, { admission: { is: { userId: quote.userId } } }] } },
+          payment: { is: { agentId: null, OR: [{ userId: quote.userId }, { admission: { is: { userId: quote.userId } } }] } },
         },
         select: { id: true },
       })
@@ -648,6 +831,104 @@ async function reserveGrantOperation(quote: GrantQuote, adminId: string) {
   })
 }
 
+// Accreditation twin of reserveGrantOperation: serializes issuance for one
+// agent application under its row lock (plus the user row when the
+// applicant has an account), re-validates the policy, the invoice and the
+// one-scholarship hold inside the lock, then reserves the operation.
+// No per-type seat caps for accreditation in v1 — seats are a
+// student-campaign feature; the one-scholarship hold is the binding rule.
+async function reserveAccreditationGrantOperation(quote: GrantQuote, adminId: string) {
+  return db.$transaction(async (tx) => {
+    if (quote.agentId) {
+      const agentRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "AgentApplication" WHERE id = ${quote.agentId} FOR UPDATE`
+      if (agentRows.length !== 1) throw grantError('تعذر تثبيت طلب الاعتماد وقت إصدار المنحة')
+    }
+    if (quote.userId) {
+      const userRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "User" WHERE id = ${quote.userId} FOR UPDATE`
+      if (userRows.length !== 1) throw grantError('تعذر تثبيت هوية صاحب الطلب وقت إصدار المنحة')
+    }
+    const policyRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "ScholarshipDefinition" WHERE id = ${quote.policy.id} FOR UPDATE`
+    if (policyRows.length !== 1) throw grantError('تعذر تثبيت تعريف المنحة وقت الإصدار')
+    const definition = await tx.scholarshipDefinition.findUnique({
+      where: { id: quote.policy.id },
+    })
+    if (!definition?.active) throw grantError('تم إيقاف هذه المنحة')
+    if ((definition.startsAt && new Date() < definition.startsAt)
+      || (definition.endsAt && new Date() > definition.endsAt)) {
+      throw grantError('المنحة خارج فترة الإصدار المسموحة')
+    }
+    if (!definition.accreditationTypes?.length) throw grantError('هذه المنحة للطلاب وليست لطلبات الاعتماد')
+    if (definition.scope === 'PROGRAM' && quote.accreditationType
+      && !definition.accreditationTypes.includes(quote.accreditationType)) {
+      throw grantError('نوع الاعتماد غير مشمول بهذه المنحة')
+    }
+    if (definition.scope === 'INDIVIDUAL') {
+      const target = await tx.scholarshipGrantOperation.findFirst({
+        where: { definitionId: quote.policy.id, status: 'TARGETED' },
+        select: { userId: true, agentId: true, accreditationType: true },
+      })
+      if (!target || target.agentId !== quote.agentId
+        || (target.userId && quote.userId && target.userId !== quote.userId)) {
+        throw grantError('مستفيد المنحة الفردية لا يطابق طلب الاعتماد الحالي')
+      }
+    }
+    // Free the hold of reservations whose codes have all expired, under
+    // the row locks above, before the checks below read the ledger.
+    await releaseStaleGrantOperations(tx, { agentId: quote.agentId || undefined })
+    const invoice = await tx.payment.findUnique({
+      where: { id: quote.paymentId },
+      include: { agent: { select: { id: true, userId: true, accreditationType: true } } },
+    })
+    if (!invoice || invoice.status !== 'UNPAID'
+      || invoice.agent?.id !== quote.agentId
+      || (invoice.agent?.userId && quote.userId && invoice.agent.userId !== quote.userId)
+      || invoice.agent?.accreditationType !== quote.accreditationType
+      || amountCents(invoice) !== quote.invoiceBaseCents) {
+      throw grantError('تغيرت الفاتورة أو صاحبها؛ أعد معاينة المنحة قبل الإصدار')
+    }
+    const coveredInvoices = await tx.payment.findMany({
+      where: { id: { in: quote.paymentIds } },
+      select: { id: true, status: true, purpose: true, amount: true, amountCents: true },
+    })
+    if (coveredInvoices.length !== quote.paymentIds.length
+      || coveredInvoices.some((item) => item.status !== 'UNPAID')) {
+      throw grantError('تغيرت فواتير الرسوم المشمولة؛ لا يمكن إصدار المنحة الجزئية')
+    }
+    if (quote.waiverType !== 'APPLICATION_FEE') {
+      const otherIssue = await tx.scholarshipGrantOperation.findFirst({
+        where: {
+          agentId: quote.agentId,
+          status: { in: ['ISSUING', 'ISSUED', 'APPROVED', 'INCOMPLETE'] },
+          definition: { is: { coverage: { in: ['TUITION'] } } },
+        },
+        select: { id: true },
+      })
+      if (otherIssue) throw grantError('يوجد إصدار منحة اعتماد قائم لهذا الطلب أو قيد المراجعة')
+      const otherCode = await tx.paymentWaiverCode.findFirst({
+        where: {
+          OR: [
+            { status: 'APPROVED' },
+            { status: { in: ['ISSUED', 'VERIFIED'] }, expiresAt: { gt: new Date() } },
+          ],
+          waiverType: { in: ['PARTIAL_TUITION', 'FULL_SCHOLARSHIP'] },
+          payment: { is: { OR: [{ agentId: quote.agentId }] } },
+        },
+        select: { id: true },
+      })
+      if (otherCode) throw grantError('لهذا الطلب منحة اعتماد سارية؛ يمنع إصدار منحة ثانية')
+    }
+    return tx.scholarshipGrantOperation.create({
+      data: {
+        definitionId: definition.id, userId: quote.userId,
+        admissionId: null, programId: null,
+        agentId: quote.agentId, accreditationType: quote.accreditationType,
+        status: 'ISSUING', expectedCodes: 1,
+        expectedCents: quote.grantCents, createdById: adminId,
+      },
+    })
+  })
+}
+
 export async function POST(req: NextRequest) {
   try {
     const admin = await requireAdmin()
@@ -664,7 +945,9 @@ export async function POST(req: NextRequest) {
       if (quote.signature !== String(body.signature || '')) {
         return NextResponse.json({ error: 'تغيّرت الفاتورة أو قيمة المنحة منذ المعاينة؛ أعد المعاينة قبل إصدار الكود', code: 'GRANT_QUOTE_CHANGED' }, { status: 409 })
       }
-      const operation = await reserveGrantOperation(quote, admin.id)
+      const operation = quote.agentId
+        ? await reserveAccreditationGrantOperation(quote, admin.id)
+        : await reserveGrantOperation(quote, admin.id)
       const reason = quote.policy.reason + ' [GRANT:' + quote.policy.id + ']'
       let result: Awaited<ReturnType<typeof createPaymentWaiverCode>>
       try {
@@ -697,6 +980,7 @@ export async function POST(req: NextRequest) {
               definitionId: quote.policy.id, operationId: operation.id,
               waiverCodeId: result.waiver.id, paymentId: quote.paymentId,
               userId: quote.userId, admissionId: quote.admissionId, programId: quote.programId,
+              agentId: quote.agentId, accreditationType: quote.accreditationType,
               percentBps: quote.policy.valueMode === 'PERCENT' ? Math.round(quote.policy.value * 100) : null,
               baseCents: quote.baseCents, grantCents: quote.grantCents,
             },
@@ -781,7 +1065,7 @@ export async function PATCH(req: NextRequest) {
         data: { active: !policy.active },
         include: {
           programs: { select: { programId: true } },
-          operations: { where: { status: 'TARGETED' }, select: { userId: true, admissionId: true, status: true } },
+          operations: { where: { status: 'TARGETED' }, select: { userId: true, admissionId: true, agentId: true, accreditationType: true, status: true } },
         },
       })
       const updated = toGrantPolicy(record)
@@ -855,6 +1139,8 @@ export async function PATCH(req: NextRequest) {
             userId: oldLink.userId,
             admissionId: oldLink.admissionId,
             programId: oldLink.programId,
+            agentId: oldLink.agentId || null,
+            accreditationType: oldLink.accreditationType || null,
             percentBps: oldLink.percentBps,
             baseCents: oldLink.baseCents,
             grantCents: oldLink.grantCents,
@@ -928,11 +1214,15 @@ export async function PATCH(req: NextRequest) {
           }
           // The code issuer commits its waiver before creating the organized
           // operation link. A crashed request can therefore leave ISSUING
-          // with zero links but a real, live code on this admission.
-          // Query the underlying waiver ledger independently of grant links.
-          // Any DB failure aborts this transaction instead of freeing a seat.
-          if (await hasLiveWaiverOnAdmission(tx, operation.admissionId)) {
-            return { status: 409, body: { error: 'يوجد كود حي لطلب القبول، حتى لو لم يكتمل ربطه بعملية المنحة. لا يمكن تحرير المقعد قبل تسوية الكود.', code: 'GRANT_OPERATION_HAS_LIVE_CODE' } }
+          // with zero links but a real, live code on this admission (or
+          // agent application). Query the underlying waiver ledger
+          // independently of grant links. Any DB failure aborts this
+          // transaction instead of freeing a seat.
+          const hasLiveUnlinkedCode = operation.agentId
+            ? await hasLiveWaiverOnAgent(tx, operation.agentId)
+            : await hasLiveWaiverOnAdmission(tx, operation.admissionId)
+          if (hasLiveUnlinkedCode) {
+            return { status: 409, body: { error: operation.agentId ? 'يوجد كود حي لطلب الاعتماد، حتى لو لم يكتمل ربطه بعملية المنحة. لا يمكن تحرير الحجز قبل تسوية الكود.' : 'يوجد كود حي لطلب القبول، حتى لو لم يكتمل ربطه بعملية المنحة. لا يمكن تحرير المقعد قبل تسوية الكود.', code: 'GRANT_OPERATION_HAS_LIVE_CODE' } }
           }
           await tx.scholarshipGrantOperation.update({ where: { id: operationId }, data: { status: 'CANCELLED' } })
           return { status: 200, body: { ok: true, operationId, decision, operation }, audit: 'GRANT_OPERATION_RESOLVED_RELEASE' }
@@ -945,11 +1235,15 @@ export async function PATCH(req: NextRequest) {
         return { status: 200, body: { ok: true, operationId, decision, operation }, audit: 'GRANT_OPERATION_RESOLVED_RESTORE' }
       })
       if (outcome.audit) {
+        const resolvedOperation = outcome.body.operation
         await audit({ id: admin.id, name: admin.name || admin.email || 'Admin' }, outcome.audit, 'ScholarshipGrantOperation', operationId,
-          'تسوية عملية منحة عالقة — ' + decision + ' — طالب ' + outcome.body.operation.userId)
+          'تسوية عملية منحة عالقة — ' + decision + ' — ' + (resolvedOperation.agentId ? 'طلب اعتماد ' + resolvedOperation.agentId : 'طالب ' + resolvedOperation.userId))
         if (decision === 'RELEASE') {
-          await pruneWaitlistsQuietly(outcome.body.operation.userId)
-          await notifyWaitlistForFreeSeats(db, outcome.body.operation.definitionId, outcome.body.operation.programId).catch(() => {})
+          await pruneWaitlistsQuietly(resolvedOperation.userId)
+          // Accreditation operations hold no campaign seat and no waitlist.
+          if (resolvedOperation.programId) {
+            await notifyWaitlistForFreeSeats(db, resolvedOperation.definitionId, resolvedOperation.programId).catch(() => {})
+          }
         }
       }
       const { audit: _audit, ...responseBody } = outcome.body as any
@@ -964,7 +1258,7 @@ export async function PATCH(req: NextRequest) {
       let approvedOperationId: string | null = null
       const existing = await db.paymentWaiverCode.findUnique({
         where: { id: waiverId },
-        include: { payment: { include: { admission: { select: { id: true, programId: true, userId: true } } } } },
+        include: { payment: { include: { admission: { select: { id: true, programId: true, userId: true } }, agent: { select: { id: true, userId: true, accreditationType: true } } } } },
       })
       // Only organized codes contain this marker. Historical waivers continue
       // through the same financial engine with no extra approval prerequisites.
@@ -982,7 +1276,9 @@ export async function PATCH(req: NextRequest) {
           }, { status: 409 })
         }
         const operation = link.operation
-        if (operation.status !== 'ISSUED' || operation.expectedCodes < 1) {
+        const resumingAccreditation = existing?.status === 'APPROVED' &&
+          !!existing.payment.agentId && existing.payment.purpose === 'ACCREDITATION'
+        if ((operation.status !== 'ISSUED' && !(resumingAccreditation && operation.status === 'APPROVED')) || operation.expectedCodes < 1) {
           return NextResponse.json({
             error: 'عملية إصدار المنحة لم تكتمل أو تحتاج مراجعة؛ لا يجوز اعتماد جزء منها.',
             code: 'GRANT_OPERATION_INCOMPLETE',
@@ -1007,7 +1303,28 @@ export async function PATCH(req: NextRequest) {
           }, { status: 409 })
         }
         const paymentAdmission = existing?.payment.admission
-        if (!paymentAdmission
+        const paymentAgent = existing?.payment.agent
+        if (existing?.payment.agentId) {
+          // Accreditation grant: the beneficiary is the agent application,
+          // not a student admission.
+          if (!paymentAgent
+            || link.paymentId !== existing?.paymentId
+            || link.agentId !== operation.agentId
+            || paymentAgent.id !== link.agentId
+            || paymentAgent.id !== operation.agentId
+            || paymentAgent.accreditationType !== link.accreditationType
+            || operation.accreditationType !== link.accreditationType
+            || (link.userId || null) !== (operation.userId || null)
+            || (paymentAgent.userId && operation.userId && paymentAgent.userId !== operation.userId)
+            || (policy.scope === 'PROGRAM' && !(policy.accreditationTypes || []).includes(link.accreditationType || ''))
+            || (policy.scope === 'INDIVIDUAL'
+              && (policy.agentId !== link.agentId || (policy.targetUserId && link.userId && policy.targetUserId !== link.userId)))) {
+            return NextResponse.json({
+              error: 'تغير مستفيد المنحة أو نوع اعتماده؛ يلزم تصحيح إداري موثق قبل الاعتماد.',
+              code: 'GRANT_PROGRAM_CHANGED',
+            }, { status: 409 })
+          }
+        } else if (!paymentAdmission
           || link.paymentId !== existing?.paymentId
           || link.userId !== operation.userId
           || paymentAdmission.userId !== operation.userId
@@ -1015,7 +1332,7 @@ export async function PATCH(req: NextRequest) {
           || paymentAdmission.programId !== link.programId
           || operation.admissionId !== link.admissionId
           || operation.programId !== link.programId
-          || (policy.scope === 'PROGRAM' && !policy.programIds.includes(link.programId))
+          || (policy.scope === 'PROGRAM' && (link.programId === null || !policy.programIds.includes(link.programId)))
           || (policy.scope === 'INDIVIDUAL'
             && (policy.admissionId !== link.admissionId || policy.targetUserId !== link.userId))) {
           return NextResponse.json({
@@ -1023,7 +1340,7 @@ export async function PATCH(req: NextRequest) {
             code: 'GRANT_PROGRAM_CHANGED',
           }, { status: 409 })
         }
-        approvedOperationId = operation.id
+        if (operation.status === 'ISSUED') approvedOperationId = operation.id
       }
       const payment = await approvePaymentWaiver({
         waiverId, actor: { id: admin.id, name: admin.name || admin.email || 'Admin' },
@@ -1038,14 +1355,18 @@ export async function PATCH(req: NextRequest) {
             data: { status: 'APPROVED' },
           })
           if (synced.count !== 1) {
-            organizationWarning = 'اعتمد الإعفاء ماليًا، لكن سجل المنحة يحتاج مراجعة إدارية'
+            const persisted = await db.scholarshipGrantOperation.findUnique({ where: { id: approvedOperationId }, select: { status: true } })
+            if (persisted?.status !== 'APPROVED') organizationWarning = 'اعتمد الإعفاء ماليًا، لكن سجل المنحة يحتاج مراجعة إدارية'
           }
         } catch (error) {
           console.error('Financial waiver approved but grant operation sync failed:', error)
           organizationWarning = 'اعتمد الإعفاء ماليًا، لكن تحديث سجل المنحة تعذّر؛ المقعد لا يزال محجوزًا للمراجعة'
         }
       }
-      await pruneWaitlistsQuietly(existing?.payment?.userId || existing?.payment?.admission?.userId)
+      // Accreditation grants never touch student waitlists.
+      if (!existing?.payment?.agentId) {
+        await pruneWaitlistsQuietly(existing?.payment?.userId || existing?.payment?.admission?.userId)
+      }
       return NextResponse.json({ payment, organizationWarning })
     }
     if (action === 'REJECT' || action === 'CANCEL') {
@@ -1215,7 +1536,7 @@ export async function PATCH(req: NextRequest) {
             where: { id: grantLink.operationId },
             select: { status: true, definitionId: true, programId: true },
           })
-          if (operation?.status === 'CANCELLED') {
+          if (operation?.status === 'CANCELLED' && operation.programId) {
             await notifyWaitlistForFreeSeats(db, operation.definitionId, operation.programId)
           }
         }

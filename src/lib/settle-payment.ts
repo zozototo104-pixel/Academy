@@ -21,17 +21,82 @@ const ACC_TYPE_LABEL_SETTLE: Record<string, string> = {
 // مدفوعات الطلاب (تقديم/رسوم دراسية) ورسوم تقديم الاعتماد نفسها لا
 // تصدر شهادة أبداً؛ شهادات الطلاب من المسار الأكاديمي فقط.
 export function accreditationCertificateDue(
-  payment: { purpose?: string | null; agentId?: string | null },
+  payment: { purpose?: string | null; agentId?: string | null; status?: string | null; amount?: number | null; amountCents?: number | null },
   agent: { status?: string | null; kind?: string | null; certificates?: unknown[] | null } | null,
 ): boolean {
+  const settled = payment.status === 'PAID' || (
+    payment.status === 'WAIVED' &&
+    (payment.amountCents === 0 || (payment.amountCents == null && payment.amount === 0)) &&
+    (payment.amount == null || payment.amount === 0)
+  )
   return (
     payment.purpose === 'ACCREDITATION' &&
     !!payment.agentId &&
+    settled &&
     !!agent &&
     agent.status === 'APPROVED' &&
     agent.kind === 'ACCREDITATION' &&
     !(agent.certificates && agent.certificates.length > 0)
   )
+}
+
+// All paid/waived category invoices converge on the exact linked invoice
+// and an application-level lock. Never trust the caller's stale status.
+// Only the transaction that creates the certificate dispatches notices.
+export async function issueAccreditationCertificateIfDue(
+  client: any,
+  payment: { id?: string | null; purpose?: string | null; agentId?: string | null },
+  source: 'PAYMENT' | 'WAIVER' = 'PAYMENT',
+): Promise<string | null> {
+  if (!payment.id || !payment.agentId || payment.purpose !== 'ACCREDITATION') return null
+  let issued: { serial: string; agent: any } | null = null
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      issued = await client.$transaction(async (tx: any) => {
+        // Same ordering as waiver settlement: payment, then beneficiary.
+        await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${payment.id} FOR UPDATE`
+        const fresh = await tx.payment.findUnique({ where: { id: payment.id } })
+        if (!fresh || fresh.agentId !== payment.agentId || fresh.purpose !== 'ACCREDITATION') return null
+        await tx.$queryRaw`SELECT id FROM "AgentApplication" WHERE id = ${fresh.agentId} FOR UPDATE`
+        const agent = await tx.agentApplication.findUnique({ where: { id: fresh.agentId }, include: { certificates: true } })
+        if (!agent || !accreditationCertificateDue(fresh, agent)) return null
+        const serial = await nextCertSerial()
+        await tx.certificate.create({
+          data: {
+            serial,
+            qrToken: randomBytes(16).toString('hex'),
+            type: 'ACCREDITATION',
+            holderName: agent.orgName,
+            program: ACC_TYPE_LABEL_SETTLE[agent.accreditationType || ''] || 'اعتماد دولي',
+            country: agent.country,
+            agentId: agent.id,
+          },
+        })
+        return { serial, agent }
+      })
+      break
+    } catch (error: any) {
+      // A serial conflict aborts the PostgreSQL transaction. Start fresh
+      // and recheck the linked invoice and certificate before retrying.
+      if (error?.code !== 'P2002' || attempt === 2) throw error
+    }
+  }
+  if (!issued) return null
+  const { serial, agent } = issued
+  const agentOwner = agent.email ? await client.user.findUnique({ where: { email: agent.email }, select: { id: true } }).catch(() => null) : null
+  if (agentOwner?.id) {
+    await notify(
+      agentOwner.id,
+      'AGENT',
+      'تم إصدار شهادة اعتمادك',
+      `تم إصدار شهادة الاعتماد رقم ${serial} باسم ${agent.orgName} بعد ${source === 'WAIVER' ? 'إعفاء' : 'سداد'} رسوم الفئة. راجع بوابتك أو صفحة التحقق.`,
+      'agent'
+    ).catch(() => {})
+  }
+  if (agent.email) {
+    await emailCertificateIssued(agent.email, agent.repName, ACC_TYPE_LABEL_SETTLE[agent.accreditationType || ''] || 'اعتماد دولي', serial).catch(() => {})
+  }
+  return serial
 }
 
 // ===== تسوية فاتورة: تُستخدم من تأكيد الدفع داخل المنصة ومن Webhook المزودين =====
@@ -341,49 +406,9 @@ async function applySettlementEffects(args: {
           await emailPaymentReceipt(agent.email, agent.repName, payment.invoiceNo, payment.description, amountDollars, receiptNo)
         }
       }
-      // إصدار شهادة الاعتماد عند سداد رسوم الفئة فقط — نطاق الحارس أعلاه.
-      if (accreditationCertificateDue(payment, agent)) {
-        // الرقم التسلسلي محسوب من عدّ الشهادات الحالية: تسويتان متزامنتان
-        // قد تحسبان الرقم نفسه فيصطدم الإنشاء بقيد تفرد serial ويُجهض بقية
-        // آثار التسوية رغم أن الفاتورة قُلبت PAID. أعد حساب الرقم والمحاولة
-        // (حتى 3 مرات) عند الاصطدام فقط — الفائز المتزامن يرفع العدّ فينجح
-        // الرقم التالي — وأعد رمي أي خطأ آخر كما هو.
-        let serial = ''
-        let lastSerialError: any = null
-        for (let attempt = 0; attempt < 3 && !serial; attempt++) {
-          const candidate = await nextCertSerial()
-          try {
-            await db.certificate.create({
-              data: {
-                serial: candidate,
-                qrToken: randomBytes(16).toString('hex'),
-                type: 'ACCREDITATION',
-                holderName: agent.orgName,
-                program: ACC_TYPE_LABEL_SETTLE[agent.accreditationType || ''] || 'اعتماد دولي',
-                country: agent.country,
-                agentId: agent.id,
-              },
-            })
-            serial = candidate
-          } catch (error: any) {
-            if (error?.code !== 'P2002') throw error
-            lastSerialError = error
-          }
-        }
-        if (!serial) throw lastSerialError || new Error('CERT_SERIAL_COLLISION')
-        if (agentOwner?.id) {
-          await notify(
-            agentOwner.id,
-            'AGENT',
-            'تم إصدار شهادة اعتمادك',
-            `تم إصدار شهادة الاعتماد رقم ${serial} باسم ${agent.orgName} بعد سداد رسوم الفئة. راجع بوابتك أو صفحة التحقق.`,
-            'agent'
-          ).catch(() => {})
-        }
-        if (agent.email) {
-          await emailCertificateIssued(agent.email, agent.repName, ACC_TYPE_LABEL_SETTLE[agent.accreditationType || ''] || 'اعتماد دولي', serial).catch(() => {})
-        }
-      }
+      // إصدار شهادة الاعتماد عند تسوية رسوم الفئة — الدالة نفسها يشاركها
+      // مسار الإعفاء، وحارسها يمنع الإصدار المزدوج.
+      await issueAccreditationCertificateIfDue(db, payment, 'PAYMENT')
     }
   }
 

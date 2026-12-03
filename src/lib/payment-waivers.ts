@@ -4,7 +4,7 @@ import { audit, notify } from '@/lib/notify'
 import { dollarsToCents, paymentAmountCents, centsToDollars } from '@/lib/money'
 import { createPaymentWithInvoiceNo, getSettings } from '@/lib/settings'
 import { emailPaymentWaiverCode, isEmailDeliveryConfigured } from '@/lib/mailer'
-import { finalizeAdmissionAfterSettlement } from '@/lib/settle-payment'
+import { finalizeAdmissionAfterSettlement, issueAccreditationCertificateIfDue } from '@/lib/settle-payment'
 import { checkOfficialWhatsAppTemplate, sendOfficialWhatsAppHumanFollowup, sendOfficialWhatsAppTemplate, sendOfficialWhatsAppText } from '@/lib/whatsapp-cloud'
 import { hashWhatsAppId, recordWhatsAppOutboundMessage } from '@/lib/whatsapp-conversations'
 import { normalizePhoneToInternationalWaId } from '@/lib/admission-validation'
@@ -79,15 +79,15 @@ async function resolveWaiverEmailRecipient(paymentId: string) {
       user: { select: { id: true, email: true, name: true, phone: true, country: true } },
       admission: { select: { id: true, userId: true, email: true, fullName: true, phone: true, country: true } },
       enrollment: { include: { user: { select: { id: true, email: true, name: true, phone: true, country: true } } } },
-      agent: { select: { email: true, repName: true, orgName: true } },
+      agent: { select: { id: true, userId: true, email: true, repName: true, orgName: true, phone: true, country: true } },
     },
   })
   if (!payment) return null
   const email = payment.payerEmail || payment.user?.email || payment.admission?.email || payment.enrollment?.user?.email || payment.agent?.email || ''
   const name = payment.payerName || payment.user?.name || payment.admission?.fullName || payment.enrollment?.user?.name || payment.agent?.repName || payment.agent?.orgName || 'الطالب'
-  const userId = payment.user?.id || payment.admission?.userId || payment.enrollment?.user?.id || null
-  const phone = payment.user?.phone || payment.enrollment?.user?.phone || payment.admission?.phone || ''
-  return { email: email && email.includes('@') ? email : '', name, userId, phone, country: payment.admission?.country || payment.user?.country || payment.enrollment?.user?.country || null, invoiceNo: payment.invoiceNo, description: payment.description }
+  const userId = payment.user?.id || payment.admission?.userId || payment.enrollment?.user?.id || payment.agent?.userId || null
+  const phone = payment.user?.phone || payment.enrollment?.user?.phone || payment.admission?.phone || payment.agent?.phone || ''
+  return { email: email && email.includes('@') ? email : '', name, userId, phone, country: payment.admission?.country || payment.user?.country || payment.enrollment?.user?.country || payment.agent?.country || null, invoiceNo: payment.invoiceNo, description: payment.description }
 }
 
 function addMonths(date: Date, months: number) {
@@ -277,14 +277,20 @@ export async function createPaymentWaiverCode(params: {
   if (payment.status === 'WAIVED') throw new Error('هذه الفاتورة معفاة مسبقاً')
 
   const purpose = String(payment.purpose || '').toUpperCase()
-  if (params.waiverType === 'APPLICATION_FEE' && purpose !== 'APPLICATION_FEE') {
+  // فاتورة رسوم تقديم الاعتماد تُعفى كاملة فقط: رصيد الإعفاء الجزئي أو
+  // المنحة الكاملة الزائد عن رسوم التقديم لا وجهة له قبل القبول — فاتورة
+  // الفئة لا توجد إلا بعد القبول، فتُعفى عندها من فاتورتها الخاصة.
+  if (purpose === 'ACCREDITATION_FEE' && params.waiverType !== 'APPLICATION_FEE') {
+    throw new Error('فاتورة رسوم تقديم الاعتماد تُعفى كاملة فقط (إعفاء رسوم التقديم)؛ رسوم الفئة تُعفى بعد القبول من فاتورتها الخاصة')
+  }
+  if (params.waiverType === 'APPLICATION_FEE' && purpose !== 'APPLICATION_FEE' && purpose !== 'ACCREDITATION_FEE') {
     throw new Error('إعفاء رسوم التقديم مسموح لفاتورة رسوم التقديم فقط')
   }
-  if (params.waiverType === 'PARTIAL_TUITION' && !['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT'].includes(purpose)) {
-    throw new Error('الإعفاء الجزئي مسموح لفواتير رسوم التقديم أو الرسوم الدراسية فقط')
+  if (params.waiverType === 'PARTIAL_TUITION' && !['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT', 'ACCREDITATION'].includes(purpose)) {
+    throw new Error('الإعفاء الجزئي مسموح لفواتير رسوم التقديم أو الرسوم الدراسية أو رسوم فئة الاعتماد فقط')
   }
-  if (params.waiverType === 'FULL_SCHOLARSHIP' && !['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT'].includes(purpose)) {
-    throw new Error('المنحة الكاملة مسموحة لفواتير التقديم أو الرسوم الدراسية فقط')
+  if (params.waiverType === 'FULL_SCHOLARSHIP' && !['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT', 'ACCREDITATION'].includes(purpose)) {
+    throw new Error('المنحة الكاملة مسموحة لفواتير التقديم أو الرسوم الدراسية أو رسوم فئة الاعتماد فقط')
   }
 
   const reason = cleanReason(params.reason)
@@ -545,7 +551,7 @@ export async function verifyPaymentWaiverCode(params: { paymentId: string; code:
   const result = await db.$transaction(async (tx): Promise<VerifyPaymentWaiverResult> => {
     const payment = await tx.payment.findUnique({
       where: { id: params.paymentId },
-      include: { admission: { select: { id: true, userId: true, email: true, fullName: true, reference: true } }, enrollment: { select: { userId: true } } },
+      include: { admission: { select: { id: true, userId: true, email: true, fullName: true, reference: true } }, enrollment: { select: { userId: true } }, agent: { select: { id: true, userId: true, email: true } } },
     })
     if (!payment) throw new Error('الفاتورة غير موجودة')
     await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${payment.id} FOR UPDATE`
@@ -553,7 +559,9 @@ export async function verifyPaymentWaiverCode(params: { paymentId: string; code:
     const ownsPayment = payment.userId === params.user.id
       || payment.enrollment?.userId === params.user.id
       || payment.admission?.userId === params.user.id
+      || payment.agent?.userId === params.user.id
       || (!!params.user.emailVerifiedAt && !!payment.admission?.email && payment.admission.email.trim().toLowerCase() === String(params.user.email || '').trim().toLowerCase())
+      || (!!params.user.emailVerifiedAt && !!payment.agent?.email && payment.agent.email.trim().toLowerCase() === String(params.user.email || '').trim().toLowerCase())
     if (!ownsPayment) throw new Error('هذا الكود لا يخص هذه الفاتورة')
     if (payment.status === 'PAID') throw new Error('الفاتورة مسددة مسبقاً')
     if (payment.status === 'WAIVED') throw new Error('الفاتورة معفاة مسبقاً')
@@ -654,13 +662,22 @@ export async function approvePaymentWaiver(params: { waiverId: string; actor: { 
   // A unique invoice-number race (P2002) invalidates the whole PostgreSQL
   // transaction. Retry with a fresh transaction, never with the same tx.
   const settleOnce = () => db.$transaction(async (tx) => {
-    const current = await tx.paymentWaiverCode.findUnique({ where: { id: params.waiverId }, include: { payment: true } })
-    if (!current) throw new Error('كود الإعفاء غير موجود')
+    const initial = await tx.paymentWaiverCode.findUnique({ where: { id: params.waiverId }, include: { payment: true } })
+    if (!initial) throw new Error('كود الإعفاء غير موجود')
+    await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${initial.paymentId} FOR UPDATE`
+    const current = await tx.paymentWaiverCode.findUnique({ where: { id: initial.id }, include: { payment: true } })
+    if (!current || current.paymentId !== initial.paymentId) throw new Error('تغير ربط كود الإعفاء بالفاتورة')
+    const payment = await tx.payment.findUniqueOrThrow({ where: { id: current.paymentId } })
+    const purpose = String(payment.purpose || '').toUpperCase()
+    // A committed category waiver may be resumed only to finish its
+    // downstream certificate effect, never to debit the invoice again.
+    if (current.status === 'APPROVED' && current.approvedAt && payment.agentId &&
+        purpose === 'ACCREDITATION' && payment.waiverStatus === 'APPROVED') {
+      return { updatedPayment: payment, auditedCents: 0, finalizeAdmissionId: null, resumed: true }
+    }
     if (current.status !== 'VERIFIED') throw new Error(current.status === 'APPROVED' ? 'تم اعتماد هذا الكود مسبقاً' : 'لا يمكن اعتماد الكود قبل أن يدخله الطالب ويتحقق منه')
-    // انتهاء الكود يقيّد الاعتماد أيضاً لا الإدخال فقط: كود دخل في مهلته ثم
-    // انتهت قبل قرار الإدارة لا يجوز اعتماده بعد انتهائه.
+    // Expiry constrains the initial approval, not recovery of a committed one.
     if (current.expiresAt && current.expiresAt < new Date()) throw new Error('انتهت صلاحية كود الإعفاء')
-    await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${current.paymentId} FOR UPDATE`
     const approved = await tx.paymentWaiverCode.updateMany({
       where: { id: current.id, status: 'VERIFIED' },
       data: { status: 'APPROVED', approvedById: params.actor.id || null, approvedAt: new Date() },
@@ -669,10 +686,8 @@ export async function approvePaymentWaiver(params: { waiverId: string; actor: { 
     const waiver: any = { ...current, status: 'APPROVED', approvedById: params.actor.id || null, approvedAt: new Date() }
     // قراءة طازجة للفاتورة بعد قفل صفها: قرارات الرفض والمال تُبنى عليها لا
     // على لقطة ما قبل القفل.
-    const payment = await tx.payment.findUniqueOrThrow({ where: { id: current.paymentId } })
-    const purpose = String(payment.purpose || '').toUpperCase()
     if (payment.status === 'PAID') throw new Error('لا يمكن إعفاء فاتورة مسددة فعلياً')
-    if (payment.status === 'WAIVED' && purpose !== 'APPLICATION_FEE') throw new Error('الفاتورة معفاة مسبقاً')
+    if (payment.status === 'WAIVED' && purpose !== 'APPLICATION_FEE' && purpose !== 'ACCREDITATION_FEE') throw new Error('الفاتورة معفاة مسبقاً')
 
     // قفل صف طلب القبول — بعد قفل صف الفاتورة أعلاه (ترتيب الأقفال
     // الموحد: الدفع أولاً ثم القبول، حتى لا يتعاكس مع أي مسار آخر) —
@@ -691,7 +706,7 @@ export async function approvePaymentWaiver(params: { waiverId: string; actor: { 
     const currentCents = paymentAmountCents(payment)
     const originalCents = payment.originalAmountCents ?? currentCents
 
-    if (purpose === 'APPLICATION_FEE') {
+    if (purpose === 'APPLICATION_FEE' || purpose === 'ACCREDITATION_FEE') {
       const applicationFeeCents = Math.max(originalCents, currentCents)
       const requestedCents = waiver.waiverType === 'PARTIAL_TUITION'
         ? Number(waiver.requestedAmountCents || 0)
@@ -735,7 +750,7 @@ export async function approvePaymentWaiver(params: { waiverId: string; actor: { 
       }
 
       const audited = waiver.waiverType === 'PARTIAL_TUITION' ? Math.max(requestedCents, waiveApplicationCents) : waiveApplicationCents
-      return { updatedPayment: updated, auditedCents: audited, finalizeAdmissionId: updated.admissionId || null }
+      return { updatedPayment: updated, auditedCents: audited, finalizeAdmissionId: updated.admissionId || null, resumed: false }
     }
 
     const waiveCents = waiver.waiverType === 'PARTIAL_TUITION'
@@ -770,6 +785,7 @@ export async function approvePaymentWaiver(params: { waiverId: string; actor: { 
       updatedPayment: updated,
       auditedCents: waiveCents,
       finalizeAdmissionId: (isFull || waiver.waiverType === 'FULL_SCHOLARSHIP') ? updated.admissionId || null : null,
+      resumed: false,
     }
   })
 
@@ -785,8 +801,15 @@ export async function approvePaymentWaiver(params: { waiverId: string; actor: { 
     }
   }
   if (!settlement) throw new Error('WAIVER_SETTLEMENT_RETRY_EXHAUSTED')
-  const { updatedPayment, auditedCents, finalizeAdmissionId } = settlement
+  const { updatedPayment, auditedCents, finalizeAdmissionId, resumed } = settlement
   if (finalizeAdmissionId) await finalizeAdmissionAfterSettlement(db, finalizeAdmissionId, { source: 'WAIVER', actor: params.actor })
-  await audit(params.actor, 'PAYMENT_WAIVER_APPROVED', 'Payment', updatedPayment.id, `${updatedPayment.invoiceNo} — ${updatedPayment.waiverType} — ${centsToDollars(auditedCents).toFixed(2)}$`)
+  if (!resumed) {
+    await audit(params.actor, 'PAYMENT_WAIVER_APPROVED', 'Payment', updatedPayment.id, `${updatedPayment.invoiceNo} — ${updatedPayment.waiverType} — ${centsToDollars(auditedCents).toFixed(2)} USD`)
+  }
+  // Only the issuer may create a certificate, after checking the linked
+  // settled invoice. A retry never reapplies the financial waiver.
+  if (updatedPayment.agentId && String(updatedPayment.purpose || '').toUpperCase() === 'ACCREDITATION') {
+    await issueAccreditationCertificateIfDue(db, updatedPayment, 'WAIVER')
+  }
   return updatedPayment
 }

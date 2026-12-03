@@ -908,6 +908,61 @@ async function scenarioG(db: any, approvePaymentWaiver: any) {
   check(`${scope}: exactly ONE enrollment`, enrollmentCount === 1, `count=${enrollmentCount}`)
 }
 
+// Real PostgreSQL: the financial decision survives a deliberately failed
+// certificate insert, then two competing recoveries create exactly one award.
+async function scenarioAccreditationRecovery(db: any, approvePaymentWaiver: any, databaseUrl: string) {
+  const target = new URL(databaseUrl)
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(target.hostname) || !/(test|ci)/i.test(target.pathname)) {
+    throw new StageError('Accreditation recovery requires a disposable loopback test database')
+  }
+  const { isEmailDeliveryConfigured } = await import('@/lib/mailer')
+  if (await isEmailDeliveryConfigured()) throw new StageError('Accreditation recovery requires email transport disabled')
+  const scope = 'accreditation recovery'
+  const userId = 'pgw-acc-recovery-user'
+  const agentId = 'pgw-acc-recovery-agent'
+  const paymentId = 'pgw-acc-recovery-payment'
+  const waiverId = 'pgw-acc-recovery-waiver'
+  const email = 'pgw-acc-recovery@example.test'
+  await db.user.create({ data: { id: userId, email, password: 'synthetic-fixture-only', name: 'Synthetic agent', role: 'AGENT' } })
+  await db.agentApplication.create({ data: { id: agentId, userId, email, repName: 'Synthetic agent',
+    orgName: 'Synthetic accreditation', phone: '+12025550100', country: 'PS',
+    kind: 'ACCREDITATION', accreditationType: 'TRAINER', status: 'APPROVED' } })
+  await db.payment.create({ data: { id: paymentId, agentId, userId, invoiceNo: 'PGW-ACC-RECOVERY',
+    purpose: 'ACCREDITATION', description: 'Synthetic category invoice', status: 'UNPAID', amount: 200, amountCents: 20000 } })
+  await db.paymentWaiverCode.create({ data: { id: waiverId, paymentId,
+    codeHash: createHash('sha256').update('PGW-ACC-RECOVERY-CODE').digest('hex'),
+    codePreview: 'TEST-ONLY', waiverType: 'FULL_SCHOLARSHIP', status: 'VERIFIED',
+    reason: 'Synthetic recovery', verifiedById: userId, verifiedAt: new Date(),
+    expiresAt: new Date(Date.now() + 3600000) } })
+  const actor = { id: ADMIN_ID, name: ADMIN_NAME }
+  await db.$executeRawUnsafe(`CREATE FUNCTION pgw_fail_accreditation_certificate() RETURNS trigger LANGUAGE plpgsql AS $fixture$
+    BEGIN RAISE EXCEPTION 'synthetic certificate persistence interruption'; END; $fixture$ `)
+  try {
+    await db.$executeRawUnsafe(`CREATE TRIGGER pgw_fail_accreditation_certificate BEFORE INSERT ON "Certificate"
+      FOR EACH ROW WHEN (NEW."agentId" = 'pgw-acc-recovery-agent') EXECUTE FUNCTION pgw_fail_accreditation_certificate()`)
+    const error = await approvePaymentWaiver({ waiverId, actor }).then(() => null, (e: unknown) => e)
+    check(scope + ': certificate insert interruption surfaced', Boolean(error), error ? describeError(error) : 'unexpected success')
+    const payment = await db.payment.findUnique({ where: { id: paymentId } })
+    check(scope + ': financial waiver committed exactly once', payment?.status === 'WAIVED' && payment.amountCents === 0 && payment.waivedAmountCents === 20000, String(payment?.status))
+    const code = await db.paymentWaiverCode.findUnique({ where: { id: waiverId } })
+    check(scope + ': code remains approved', code?.status === 'APPROVED', String(code?.status))
+    check(scope + ': no certificate on failed insert', await db.certificate.count({ where: { agentId } }) === 0, 'count checked')
+  } finally {
+    await db.$executeRawUnsafe('DROP TRIGGER IF EXISTS pgw_fail_accreditation_certificate ON "Certificate"')
+    await db.$executeRawUnsafe('DROP FUNCTION IF EXISTS pgw_fail_accreditation_certificate()')
+  }
+  const recovered = await Promise.allSettled([approvePaymentWaiver({ waiverId, actor }), approvePaymentWaiver({ waiverId, actor })])
+  check(scope + ': both concurrent recoveries fulfill', recovered.every(result => result.status === 'fulfilled'), recovered.map(result => result.status).join(','))
+  const payment = await db.payment.findUnique({ where: { id: paymentId } })
+  check(scope + ': no repeated financial credit', payment?.status === 'WAIVED' && payment.amountCents === 0 && payment.waivedAmountCents === 20000, String(payment?.waivedAmountCents))
+  const certCount = await db.certificate.count({ where: { agentId, type: 'ACCREDITATION' } })
+  check(scope + ': exactly one certificate', certCount === 1, String(certCount))
+  const noticeCount = await db.notification.count({ where: { userId, title: 'تم إصدار شهادة اعتمادك' } })
+  check(scope + ': exactly one platform issuance notice', noticeCount === 1, String(noticeCount))
+  const approvalAudits = await db.auditLog.count({ where: { entityId: paymentId, action: 'PAYMENT_WAIVER_APPROVED' } })
+  check(scope + ': exactly one financial approval audit', approvalAudits === 1, String(approvalAudits))
+}
+
 async function cleanup() {
   if (dbRef) {
     await dbRef.$disconnect().catch(() => {})
@@ -934,6 +989,7 @@ async function main(): Promise<number> {
   await scenarioE(db, approvePaymentWaiver)
   await scenarioF(db, approvePaymentWaiver, markInvoicePaid)
   await scenarioG(db, approvePaymentWaiver)
+  await scenarioAccreditationRecovery(db, approvePaymentWaiver, databaseUrl)
   if (failures.length) {
     console.error(`\nWAIVER_PG_CONCURRENCY: FAILED — ${failures.length} assertion(s) failed`)
     return 1

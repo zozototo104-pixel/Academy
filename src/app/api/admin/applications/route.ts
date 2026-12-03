@@ -207,10 +207,11 @@ export async function PATCH(req: NextRequest) {
         data.endDate = end
       } else {
         // قاعدة رسمية: لا قبول اعتماد قبل سداد رسوم تقديم الاعتماد (من الإعدادات)
-        const feePaid = await db.payment.findFirst({
-          where: { agentId: app.id, purpose: 'ACCREDITATION_FEE', status: 'PAID' },
+        // أو إعفائها المعتمد — كما في بوابة قبول الطالب (PAID أو WAIVED).
+        const feeSettled = await db.payment.findFirst({
+          where: { agentId: app.id, purpose: 'ACCREDITATION_FEE', status: { in: ['PAID', 'WAIVED'] } },
         })
-        if (!feePaid) {
+        if (!feeSettled) {
           const applicationFee = await getSettingNum('FEE_ACC_APPLICATION')
           return NextResponse.json(
             { error: `لا يمكن إصدار الاعتماد قبل سداد صاحب الطلب رسوم التقديم (${applicationFee}$) — راجع تبويب «طلبات الاعتماد» للحالة` },
