@@ -3,7 +3,6 @@ import { requireUser } from '@/lib/auth'
 import { createGeminiLiveEphemeralToken, ensureGeminiKey, type GeminiLivePurpose } from '@/lib/gemini'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { getGeminiLiveAllowance, reserveGeminiLiveUsage } from '@/lib/live-usage-guard'
-import { buildDefenseLiveSystemInstruction, buildDefenseOnlyContextForStudent } from '@/lib/defense-agent-context'
 import { requireStudentAiSupervisorAccess } from '@/lib/student-ai-access'
 
 export const runtime = 'nodejs'
@@ -24,16 +23,13 @@ async function handler(req: NextRequest) {
     if (liveLimit) return liveLimit
 
     const urlPurpose = req.nextUrl.searchParams.get('purpose')
-    const urlThesisId = req.nextUrl.searchParams.get('thesisId')
     let bodyPurpose: unknown = null
-    let bodyThesisId: unknown = null
     let programId = req.nextUrl.searchParams.get('programId')
     let bodySessionId: unknown = null
     if (req.method === 'POST') {
       const body = await req.json().catch(() => null) as any
       if (typeof body?.programId === 'string') programId = body.programId
       bodyPurpose = body?.purpose
-      bodyThesisId = body?.thesisId
       bodySessionId = body?.sessionId
     }
     const purpose = normalizePurpose(bodyPurpose || urlPurpose)
@@ -49,14 +45,11 @@ async function handler(req: NextRequest) {
         throw err
       }
     }
-    const thesisId = String(bodyThesisId || urlThesisId || '').trim() || null
     const sessionId = String(bodySessionId || req.nextUrl.searchParams.get('sessionId') || '').trim() || `live_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
-    let systemInstruction: string | undefined
+    // This compatibility endpoint has no verified chair/session scope.
+    // All official defense voice access goes through the chair-only route.
     if (purpose === 'DISCUSSION') {
-      if (!thesisId) return NextResponse.json({ error: 'thesisId مطلوب لفتح جلسة المناقشة الصوتية.' }, { status: 400 })
-      const defense = await buildDefenseOnlyContextForStudent(user.id, thesisId)
-      if (!defense) return NextResponse.json({ error: 'يجب وجود مناقشة مجدولة مرتبطة ببحثك قبل فتح جلسة المناقشة الصوتية.' }, { status: 409 })
-      systemInstruction = buildDefenseLiveSystemInstruction(defense.context)
+      return NextResponse.json({ error: 'الاستشارة الصوتية للمناقشة متاحة لرئيس اللجنة عبر المحاولة المُدارة فقط.', code: 'HUMAN_DEFENSE_REQUIRED' }, { status: 403 })
     }
     await ensureGeminiKey()
     const allowance = await getGeminiLiveAllowance({ userId: user.id, role: user.role, purpose })
@@ -65,7 +58,7 @@ async function handler(req: NextRequest) {
     }
 
     const reserveMinutes = Math.min(2, allowance.sessionLimitMinutes)
-    const payload = await createGeminiLiveEphemeralToken(purpose, { sessionLimitMinutes: allowance.sessionLimitMinutes, systemInstruction })
+    const payload = await createGeminiLiveEphemeralToken(purpose, { sessionLimitMinutes: allowance.sessionLimitMinutes })
     const usage = await reserveGeminiLiveUsage({ userId: user.id, role: user.role, purpose, requestedMinutes: reserveMinutes, sessionId })
     if (!usage.ok) {
       return NextResponse.json({ error: usage.message, liveUsage: usage }, { status: usage.status })
