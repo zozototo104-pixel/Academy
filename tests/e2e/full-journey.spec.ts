@@ -1307,6 +1307,18 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     expect(processed.fileVersion).toBe(2)
     expect(await db.thesisFileVersion.count({ where: { thesisId, version: 1 } })).toBe(1)
     expect(processed.supervisorReadyVersion).toBeNull()
+    await learnerPage.setViewportSize({ width: 1366, height: 900 })
+    await learnerPage.goto('/dashboard/program/' + encodeURIComponent(program.id))
+    await learnerPage.getByRole('button', { name: 'بحث التخرج والمناقشة', exact: true }).click()
+    const fullFilename = learnerPage.locator('span[dir="auto"]').filter({ hasText: 'research-' + 'longfilename'.repeat(9) + '-1.pdf' })
+    await expect(fullFilename).toHaveCount(1)
+    await expect(fullFilename).toHaveCSS('overflow-wrap', 'anywhere')
+    for (const width of auditViewports) {
+      await learnerPage.setViewportSize({ width, height: 844 })
+      await fitWidth(fullFilename, 'complete research filename at ' + width)
+    }
+    if (originalViewport) await learnerPage.setViewportSize(originalViewport)
+    console.log('BROWSER_AUDIT_UI_FILENAME: uploaded long research filename fits at six widths')
     console.log('BROWSER_RESEARCH 4/8: final PDF, full analysis, revision and version isolation')
     // Private committee preparation and explicit version-bound readiness.
     actor = supervisor
