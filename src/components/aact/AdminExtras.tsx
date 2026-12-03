@@ -706,12 +706,17 @@ export function AdminThesisTab() {
 
       {/* نافذة الجدولة */}
       <Dialog open={!!sched} onOpenChange={(v) => !v && setSched(null)}>
-        <DialogContent className="max-w-md" dir="rtl">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 font-black text-[#0f2b46]">
-              <Gavel className="h-5 w-5 text-[#c9a227]" /> جدولة مناقشة بحث التخرج
-            </DialogTitle>
-            <DialogDescription>{sched?.title}</DialogDescription>
+        <DialogContent showCloseButton={false} className="max-w-md" dir="rtl">
+          <DialogHeader className="min-w-0 text-right">
+            <div className="flex min-w-0 items-start justify-between gap-3">
+              <DialogTitle className="flex min-w-0 items-center gap-2 font-black leading-normal text-[#0f2b46]">
+                <Gavel className="h-5 w-5 shrink-0 text-[#c9a227]" /> جدولة مناقشة بحث التخرج
+              </DialogTitle>
+              <Button type="button" variant="ghost" className="h-11 w-11 shrink-0 p-0 text-slate-600" aria-label="إغلاق نافذة الجدولة" onClick={() => setSched(null)}>
+                <XCircle className="h-5 w-5" />
+              </Button>
+            </div>
+            <DialogDescription className="[overflow-wrap:anywhere]">{sched?.title}</DialogDescription>
           </DialogHeader>
           <div className="space-y-3.5">
             <div className="space-y-1.5">
