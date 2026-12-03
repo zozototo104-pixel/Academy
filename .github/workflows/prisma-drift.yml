@@ -1,6 +1,8 @@
 name: Prisma migration drift
 
 on:
+  push:
+    branches: [feat/graduation-research-workflow]
   pull_request:
     branches: [main]
 
