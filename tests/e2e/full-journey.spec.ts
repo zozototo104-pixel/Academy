@@ -567,6 +567,9 @@ test.describe('AACT full platform journey suite', () => {
 test('isolated continuous Chromium student journey', async ({ browser }, testInfo) => {
   test.skip(process.env.BROWSER_JOURNEY_LOCAL !== '1', 'Requires disposable browser journey runner')
   test.setTimeout(12 * 60_000)
+  const requestedEngine = process.env.BROWSER_JOURNEY_ENGINE || 'chromium'
+  expect(browser.browserType().name(), 'isolated journey must use the requested browser engine').toBe(requestedEngine)
+  console.log('BROWSER_ENGINE_VERIFIED: ' + requestedEngine)
   const database = new URL(requiredEnv('DATABASE_URL'))
   if (database.hostname !== '127.0.0.1' || database.pathname !== '/academy_audit_browser' ||
       process.env.DIRECT_URL !== process.env.DATABASE_URL || process.env.E2E_BASE_URL !== 'http://127.0.0.1:3000' ||
