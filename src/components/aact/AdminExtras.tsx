@@ -653,7 +653,7 @@ export function AdminThesisTab() {
                           طلب تعديل البحث النهائي
                         </Button>
                         {t.supervisorReadyVersion !== t.fileVersion && <Button size="sm" variant="outline" disabled={busy || t.extractionStatus !== 'READY'} onClick={() => approveReadiness(t)}>اعتماد جاهزية نسخة البحث</Button>}
-                        <Button size="sm" disabled={busy || !!t.defenseSessions?.length || t.extractionStatus !== 'READY' || t.supervisorReadyVersion !== t.fileVersion} onClick={() => { setSched(t); setDate(''); setMembers(''); setAgentMember(''); setAgencyId(''); setAgencies([]); setAgencyError(''); setMode('ACADEMY'); setMeetingLink(t.defenseMeetingUrl || ''); setLocation('') }}
+                        <Button size="sm" disabled={busy || !!t.defenseSessions?.length || t.extractionStatus !== 'READY' || t.supervisorReadyVersion !== t.fileVersion} onClick={() => { setSched(t); setDate(''); setMembers(''); setAgentMember(''); setAgencyId(''); setAgencies([]); setAgencyError(''); setMode('ACADEMY'); setMeetingLink(t.defenseMeetingUrl || ''); setZoomPasscode(''); setLocation('') }}
                           className="w-full justify-center bg-[#0f2b46] font-bold text-[#f5f0e1] hover:bg-[#12365c]">
                           <Gavel className="ml-1 h-3.5 w-3.5" /> جدولة المناقشة
                         </Button>
@@ -674,7 +674,8 @@ export function AdminThesisTab() {
                     {t.status === 'SCHEDULED' && t.defenseDate && !['CANCELLED','POSTPONED'].includes(t.defenseSessions?.[0]?.state || '') && (
                       <>
                         {(!t.defenseMode || t.defenseMode === 'ACADEMY') && <DefenseInvitesManager key={t.defenseSessions?.[0]?.id || t.id} thesisId={t.id} sessionId={t.defenseSessions?.[0]?.id} initialMeetingUrl={t.defenseMeetingUrl} />}
-                        {t.defenseMeetingUrl && <a href={t.defenseMeetingUrl} target="_blank" rel="noreferrer" className="text-center underline">فتح رابط الاجتماع</a>}
+                        {t.defenseMode === 'ZOOM' && t.defenseSessions?.[0]?.id && ['SCHEDULED','IN_PROGRESS'].includes(t.defenseSessions[0].state) && <DefenseZoomJoin key={t.defenseSessions[0].id} sessionId={t.defenseSessions[0].id} title={t.title} />}
+                        {t.defenseMeetingUrl && (t.defenseMode !== 'ZOOM' || !t.defenseSessions?.length) && <a href={t.defenseMeetingUrl} target="_blank" rel="noreferrer" className="text-center underline">فتح رابط الاجتماع</a>}
                         {(!t.defenseMode || t.defenseMode === 'ACADEMY') && <Button size="sm" disabled={busy} onClick={() => setRoomThesis(t)}
                           className="w-full justify-center bg-[#c9a227] font-bold text-[#0f2b46] hover:bg-[#e0b83a]">
                           <Video className="ml-1 h-3.5 w-3.5" /> دخول قاعة المناقشة
@@ -727,10 +728,11 @@ export function AdminThesisTab() {
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="defense-mode">طريقة المناقشة</Label>
-              <select id="defense-mode" value={mode} onChange={e => setMode(e.target.value as DefenseMode)} className="w-full rounded-md border p-2">
+              <select id="defense-mode" value={mode} onChange={e => { setMode(e.target.value as DefenseMode); setZoomPasscode('') }} className="w-full rounded-md border p-2">
                 {Object.entries(defenseModes).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
               </select>
               {externalDefense(mode) && <label>رابط الاجتماع<Input type="url" value={meetingLink} onChange={e => setMeetingLink(e.target.value)} /></label>}
+              {mode === 'ZOOM' && <label>رمز مرور Zoom (إن وجد)<Input type="password" autoComplete="off" maxLength={64} value={zoomPasscode} onChange={e => setZoomPasscode(e.target.value)} /><span className="text-xs text-slate-500">يُستخدم نفس مشغّل Zoom داخل المنصة؛ الرابط الخارجي احتياطي فقط.</span></label>
               {mode === 'ONSITE' && <label>مكان المناقشة<Input value={location} onChange={e => setLocation(e.target.value)} /></label>}
               <Label>أعضاء اللجنة المتخصصة * (افصل بفاصلة)</Label>
               <Input value={members} onChange={(e) => setMembers(e.target.value)}
