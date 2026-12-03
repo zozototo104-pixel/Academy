@@ -90,7 +90,8 @@ describe('AdminFinanceTab workspace organization', () => {
     requireAll(financeBlock, [
       'id="grant-starts-at"',
       'id="grant-ends-at"',
-      'type="datetime-local"',
+      '<GrantDateTimeField id="grant-starts-at"',
+      '<GrantDateTimeField id="grant-ends-at"',
       'new Date(grantForm.startsAt).toISOString()',
       'new Date(grantForm.endsAt).toISOString()',
       'grantForm.seatLimits[program.id]',
@@ -99,6 +100,23 @@ describe('AdminFinanceTab workspace organization', () => {
     ])
     expect(financeBlock.includes("grantOrganizationReady && grantPolicies.length > 0")).toBe(false)
     required(financeBlock, "if (grantOrganizationReady && p.admission && ['APPLICATION_FEE'")
+  })
+
+  test('grant management sends versioned updates and confirmed deletion, not local financial writes', () => {
+    requireAll(financeBlock, [
+      "action: 'UPDATE_POLICY'",
+      "action: 'TOGGLE_POLICY'",
+      "expectedUpdatedAt: grantEdit.updatedAt",
+      "expectedUpdatedAt: policy.updatedAt",
+      "active: !policy.active",
+      "metadataOnly: grantFinancialLocked",
+      "disabled={grantFinancialLocked || grantSaving}",
+      "policy.canDelete !== true",
+      "method: 'DELETE'",
+      "confirmAction({ title: 'حذف تعريف المنحة؟'",
+    ])
+    required(financeBlock, 'حفظ تعديلات المنحة')
+    required(financeBlock, 'إلغاء التعديل')
   })
 
   test('keeps all three workspaces mounted and only hides their wrappers', () => {
