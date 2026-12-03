@@ -579,10 +579,9 @@ export async function sendComprehensiveExamInvite(input: ComprehensiveInviteSend
     } else {
       const languageCode = await readComprehensiveExamWhatsAppLanguage()
       const wabaId = await readComprehensiveExamWhatsAppWabaId()
-      const phone = normalizePhone(input.phone)
-      const digits = phone.replace(/\D/g, '')
-      if (digits.length < 8 || digits.length > 15) {
-        delivery.whatsapp = { status: 'FAILED', error: 'رقم الهاتف غير صالح لواتساب' }
+      const phone = normalizeComprehensiveInviteWaId(input.phone, input.country)
+      if (!phone) {
+        delivery.whatsapp = { status: 'FAILED', error: 'رقم واتساب غير صالح أو رمز الدولة غير محدد — صحح رقم المرشح إلى صيغة دولية تبدأ بـ + ورمز الدولة، أو تحقق من بلد حساب الطالب. البريد الإلكتروني مستقل عن واتساب.' }
       } else {
         // Body placeholders, in order: {{1}} name, {{2}} exam/program,
         // {{3}} expiry date, {{4}} invite link (tappable in WhatsApp).
