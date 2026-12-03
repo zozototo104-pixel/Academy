@@ -1934,7 +1934,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
               <div className="space-y-1"><Label>الاسم الكامل *</Label><Input value={fullName} onChange={(e: ChangeEvent<HTMLInputElement>) => setFullName(e.target.value)} /></div>
               <div className="space-y-1"><Label>رقم الهوية / الرقم الوطني *</Label><Input value={nationalId} onChange={(e: ChangeEvent<HTMLInputElement>) => setNationalId(e.target.value)} dir="ltr" /></div>
               <div className="space-y-1"><Label>البريد الإلكتروني *</Label><Input type="email" value={email} onChange={(e: ChangeEvent<HTMLInputElement>) => setEmail(e.target.value)} dir="ltr" /></div>
-              <div className="space-y-1"><Label>رقم الهاتف (واتساب) *</Label><Input value={phone} onChange={(e: ChangeEvent<HTMLInputElement>) => setPhone(e.target.value)} dir="ltr" /></div>
+              <div className="space-y-1"><Label>رقم الهاتف (واتساب) *</Label><Input value={phone} onChange={(e: ChangeEvent<HTMLInputElement>) => setPhone(e.target.value)} dir="ltr" placeholder="+ رمز الدولة ثم رقم الهاتف" /><p className="text-[11px] text-slate-600">إذا لم يكن بلد الطالب مسجلاً، أدخل الرقم الدولي مع + ورمز الدولة لتفعيل إرسال واتساب. البريد الإلكتروني مستقل.</p></div>
               <div className="space-y-1">
                 <Label>الشهادة الخارجية (صورة أو PDF) *</Label>
                 <Input type="file" accept="image/*,.pdf" onChange={(e: ChangeEvent<HTMLInputElement>) => setCertificateFile(e.target.files?.[0] || null)} />
