@@ -10,6 +10,27 @@ import { Badge } from '@/components/ui/badge'
 import { Loader2, UserCheck, KeyRound, UserPlus, ShieldCheck, RefreshCcw } from 'lucide-react'
 import { useAdminActionDialog } from './AdminActionDialog'
 
+// Passwords are masked by default; revealing one is local to its own field.
+function SupervisorPasswordInput({ value, onChange, label }: { value: string; onChange: (value: string) => void; label: string }) {
+  const [visible, setVisible] = useState(false)
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-1" onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setVisible(false)
+    }}>
+      <Input className="min-w-0 flex-1" dir="ltr" type={visible && value ? 'text' : 'password'} autoComplete="new-password"
+        aria-label={label} placeholder={label} value={value} onChange={event => {
+          if (!value || !event.target.value) setVisible(false)
+          onChange(event.target.value)
+        }} />
+      <Button type="button" variant="outline" size="sm" disabled={!value}
+        aria-label={visible && value ? 'إخفاء ' + label : 'إظهار ' + label}
+        aria-pressed={Boolean(visible && value)} onClick={() => setVisible(old => !old)}>
+        {visible && value ? 'إخفاء' : 'إظهار'}
+      </Button>
+    </div>
+  )
+}
+
 interface SupervisorRow {
   id: string
   name: string
