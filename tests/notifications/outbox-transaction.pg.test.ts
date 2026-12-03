@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
+import { NextRequest } from 'next/server'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { afterAll, expect, mock, test } from 'bun:test'
@@ -14,7 +15,21 @@ if (url) {
 const pgTest = url ? test : test.skip
 const db = new PrismaClient({ datasources: { db: { url: url || 'postgresql://unused@127.0.0.1:1/academy_audit' } } })
 mock.module('@/lib/db', () => ({ db }))
-mock.module('@/lib/mailer', () => ({ sendEmailDetailed: async () => { throw new Error('No real delivery in integration tests') }, emailTemplate: () => '' }))
+let providerSubmissions = 0
+let fixtureAdmin: { id: string; name: string; role: string } | null = null
+mock.module('@/lib/mailer', () => ({
+  sendEmailDetailed: async () => { providerSubmissions++; throw new Error('No real delivery in integration tests') },
+  emailTemplate: () => '',
+}))
+mock.module('@/lib/auth', () => ({
+  requireAdmin: async () => {
+    if (!fixtureAdmin) throw new Error('UNAUTHORIZED')
+    return fixtureAdmin
+  },
+}))
+mock.module('@/lib/whatsapp-cloud', () => ({
+  sendOfficialWhatsAppTemplate: async () => { providerSubmissions++; throw new Error('No real WhatsApp delivery in integration tests') },
+}))
 const { enqueueOutbox } = await import('../../src/lib/outbox')
 const event = { key: 'audit-pg:duplicate', kind: 'GENERAL', title: 'اختبار', body: 'اختبار' }
 afterAll(async () => {
@@ -174,3 +189,102 @@ pgTest('a committed intent survives an interrupted local upload and reclaims its
     }
   }
 })
+
+pgTest('real PostgreSQL serializes invitation receipt and recovery races without another provider submission', async () => {
+  const prefix = 'audit-invite-' + randomUUID()
+  const adminId = prefix + '-admin'
+  const programId = prefix + '-program'
+  const examId = prefix + '-exam'
+  const candidateId = prefix + '-candidate'
+  const emailInviteId = prefix + '-email'
+  const ambiguousInviteId = prefix + '-ambiguous'
+  const waInviteId = prefix + '-wa'
+  const ids = [emailInviteId, ambiguousInviteId, waInviteId]
+  const waKey = 'COMPREHENSIVE_INVITE_WHATSAPP_V1:' + waInviteId
+  const emailKey = 'COMPREHENSIVE_INVITE_EMAIL_V1:' + emailInviteId
+  const countBefore = providerSubmissions
+  const { POST } = await import('../../src/app/api/admin/comprehensive-exams/[id]/candidates/[candidateId]/invitations/[invitationId]/route')
+  const { applyComprehensiveInviteWhatsAppReceipt } = await import('../../src/lib/comprehensive-exam-phase2')
+  try {
+    await db.user.create({ data: { id: adminId, email: prefix + '@aact.test', name: 'Synthetic admin', role: 'ADMIN', password: 'not-a-login' } })
+    fixtureAdmin = { id: adminId, name: 'Synthetic admin', role: 'ADMIN' }
+    await db.program.create({ data: { id: programId, slug: programId, titleAr: 'اختبار معزول', description: 'Synthetic only', category: 'SERVICE' } })
+    await db.comprehensiveExam.create({ data: { id: examId, programId, level: 'DOCTORATE', title: 'Synthetic exam', status: 'READY' } })
+    await db.comprehensiveExamCandidate.create({ data: {
+      id: candidateId, examId, fullName: 'Synthetic candidate', nationalId: prefix,
+      email: prefix + '@aact.test', phone: '+12025550100', status: 'APPROVED', submittedBy: 'ADMIN',
+      externalCertificateFileKey: 'fixture-only', externalCertificateFileName: 'fixture.pdf',
+      idDocumentFileKey: 'fixture-only', idDocumentFileName: 'fixture.pdf',
+    } })
+    const base = { candidateId, status: 'REVOKED', expiresAt: new Date(Date.now() + 60_000) }
+    const email = await db.comprehensiveExamInvitation.create({ data: {
+      ...base, id: emailInviteId, token: randomBytes(32).toString('hex'), emailStatus: 'SENDING', whatsappStatus: 'NOT_ATTEMPTED',
+    } })
+    const ambiguous = await db.comprehensiveExamInvitation.create({ data: {
+      ...base, id: ambiguousInviteId, token: randomBytes(32).toString('hex'), emailStatus: 'UNKNOWN', whatsappStatus: 'SENT',
+    } })
+    await db.comprehensiveExamInvitation.create({ data: {
+      ...base, id: waInviteId, token: randomBytes(32).toString('hex'), emailStatus: 'SENT', whatsappStatus: 'SENDING',
+    } })
+    const emailClaimId = randomBytes(16).toString('hex')
+    const emailClaim = { version: 1, candidateId, claimId: emailClaimId, state: 'CLAIMED' }
+    await db.setting.create({ data: { key: emailKey, value: JSON.stringify(emailClaim) } })
+    const action = (invitationId: string, body: object) => POST(new NextRequest('http://localhost/api/fixture', { method: 'POST', body: JSON.stringify(body) }),
+      { params: Promise.resolve({ id: examId, candidateId, invitationId }) })
+    const restore = () => action(emailInviteId, { action: 'restore-email-checkpoint', expectedUpdatedAt: email.updatedAt.toISOString() })
+    expect((await restore()).status).toBe(409)
+    await db.setting.update({ where: { key: emailKey }, data: {
+      value: JSON.stringify({ ...emailClaim, state: 'RETURNED', outcome: { status: 'SENT' } }),
+    } })
+    const restores = await Promise.all([restore(), restore()])
+    expect(restores.map(r => r.status).sort()).toEqual([200, 409])
+    const restored = await db.comprehensiveExamInvitation.findUniqueOrThrow({ where: { id: emailInviteId } })
+    expect(restored).toMatchObject({ emailStatus: 'SENT', whatsappStatus: 'NOT_ATTEMPTED', status: 'REVOKED', lastSentAt: null })
+    expect(await db.auditLog.count({ where: { entityId: emailInviteId, action: 'RESTORE_COMPREHENSIVE_EXAM_EMAIL_CHECKPOINT' } })).toBe(1)
+    const closed = await action(emailInviteId, { action: 'close-unattempted', expectedUpdatedAt: restored.updatedAt.toISOString() })
+    expect(closed.status).toBe(200)
+    expect(await db.comprehensiveExamInvitation.findUniqueOrThrow({ where: { id: emailInviteId } })).toMatchObject({
+      emailStatus: 'SENT', whatsappStatus: 'SKIPPED', status: 'REVOKED', lastSentAt: null,
+    })
+
+    const reconcile = () => action(ambiguousInviteId, {
+      action: 'reconcile-delivery', channel: 'email', provider: 'RESEND', outcome: 'ACCEPTED',
+      evidenceRef: 'synthetic-provider-proof', evidenceVerified: true, expectedUpdatedAt: ambiguous.updatedAt.toISOString(),
+    })
+    const reconciliations = await Promise.all([reconcile(), reconcile()])
+    expect(reconciliations.map(r => r.status).sort()).toEqual([200, 409])
+    expect(await db.comprehensiveExamInvitation.findUniqueOrThrow({ where: { id: ambiguousInviteId } })).toMatchObject({
+      emailStatus: 'SENT', whatsappStatus: 'SENT', status: 'REVOKED', lastSentAt: null,
+    })
+    expect(await db.auditLog.count({ where: { entityId: ambiguousInviteId, action: 'RECONCILE_COMPREHENSIVE_EXAM_DELIVERY' } })).toBe(1)
+
+    const claimId = randomBytes(16).toString('hex')
+    const senderId = 'synthetic-pg-sender'
+    const recipientId = '12025550100'
+    const recipientFingerprint = createHmac('sha256', claimId).update(recipientId).digest('hex')
+    await db.setting.create({ data: { key: waKey, value: JSON.stringify({ version: 1, claimId, senderId, recipientFingerprint }) } })
+    const receipt = { callbackData: 'aact-exam-invite-v1:' + waInviteId + ':' + claimId,
+      phoneNumberId: senderId, recipientId, id: 'wamid.' + prefix, status: 'delivered' }
+    expect(await applyComprehensiveInviteWhatsAppReceipt({ ...receipt, recipientId: '12025550101' })).toBe(false)
+    const receipts = await Promise.all([applyComprehensiveInviteWhatsAppReceipt(receipt),
+      applyComprehensiveInviteWhatsAppReceipt({ ...receipt, status: 'read' }),
+      applyComprehensiveInviteWhatsAppReceipt({ ...receipt, status: 'sent' })])
+    expect(receipts).toEqual([true, true, true])
+    expect(await applyComprehensiveInviteWhatsAppReceipt({ ...receipt, id: 'wamid.unrelated', status: 'read' })).toBe(false)
+    expect(await db.comprehensiveExamInvitation.findUniqueOrThrow({ where: { id: waInviteId } })).toMatchObject({
+      emailStatus: 'SENT', whatsappStatus: 'READ', status: 'REVOKED', lastSentAt: null,
+    })
+    expect(await db.comprehensiveExamInvitation.count({ where: { candidateId } })).toBe(3)
+    expect(providerSubmissions).toBe(countBefore)
+    console.log('INVITE_PG: restore, reconciliation and signed receipt races preserved one audit, channel isolation and no sends')
+  } finally {
+    fixtureAdmin = null
+    await db.auditLog.deleteMany({ where: { entityId: { in: ids } } })
+    await db.setting.deleteMany({ where: { key: { in: [emailKey, waKey] } } })
+    await db.comprehensiveExamInvitation.deleteMany({ where: { id: { in: ids } } })
+    await db.comprehensiveExamCandidate.deleteMany({ where: { id: candidateId } })
+    await db.comprehensiveExam.deleteMany({ where: { id: examId } })
+    await db.program.deleteMany({ where: { id: programId } })
+    await db.user.deleteMany({ where: { id: adminId } })
+  }
+}, 30_000)
