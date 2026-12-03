@@ -759,19 +759,57 @@ export async function applyComprehensiveInviteWhatsAppReceipt(update: {
   return true
 }
 
+// An email outcome is journaled independently before changing the invitation
+// row. This provides positive evidence of a returned transport if the row
+// checkpoint fails. It never authorizes a retry based on elapsed time.
+export const comprehensiveInviteEmailKey = (id: string) => 'COMPREHENSIVE_INVITE_EMAIL_V1:' + id
+type EmailCheckpoint = {
+  version: 1
+  candidateId: string
+  claimId: string
+  state: 'CLAIMED' | 'RETURNED'
+  outcome?: ComprehensiveInviteDelivery['email']
+}
+export function parseComprehensiveInviteEmailCheckpoint(raw: string | null | undefined): EmailCheckpoint | null {
+  if (!raw) return null
+  try {
+    const v = JSON.parse(raw) as EmailCheckpoint
+    if (v.version !== 1 || typeof v.candidateId !== 'string' || !v.candidateId ||
+        !/^[a-f0-9]{32}$/.test(v.claimId) || !['CLAIMED', 'RETURNED'].includes(v.state)) return null
+    if (v.state === 'CLAIMED') return v.outcome === undefined ? v : null
+    if (!v.outcome || !['SENT', 'UNKNOWN', 'SKIPPED', 'FAILED'].includes(v.outcome.status) ||
+        (v.outcome.error !== undefined && (typeof v.outcome.error !== 'string' || v.outcome.error.length > 1000))) return null
+    return v
+  } catch { return null }
+}
+
 export async function dispatchComprehensiveExamInvite(invitationId: string, candidateId: string, input: ComprehensiveInviteSendInput) {
   const scope = { id: invitationId, candidateId }
-  const claimEmail = await db.comprehensiveExamInvitation.updateMany({
-    where: { ...scope, status: 'PENDING', emailStatus: 'NOT_ATTEMPTED', whatsappStatus: 'NOT_ATTEMPTED' },
-    data: { emailStatus: 'SENDING' },
-  })
   const conflict = () => new ComprehensiveExamPhase2Error(409, 'INVITATION_CHANGED', 'تغيرت حالة الدعوة أثناء الإرسال — راجع سجل الدعوة قبل أي إجراء جديد')
-  if (claimEmail.count !== 1) throw conflict()
   const claimId = randomBytes(16).toString('hex')
   const key = inviteReceiptKey(invitationId)
+  const emailKey = comprehensiveInviteEmailKey(invitationId)
+  const emailClaim: EmailCheckpoint = { version: 1, candidateId, claimId, state: 'CLAIMED' }
+  const emailClaimRaw = JSON.stringify(emailClaim)
+  await db.$transaction(async tx => {
+    const claimEmail = await tx.comprehensiveExamInvitation.updateMany({
+      where: { ...scope, status: 'PENDING', emailStatus: 'NOT_ATTEMPTED', whatsappStatus: 'NOT_ATTEMPTED' },
+      data: { emailStatus: 'SENDING' },
+    })
+    if (claimEmail.count !== 1) throw conflict()
+    const inserted = await tx.setting.createMany({ data: [{ key: emailKey, value: emailClaimRaw }], skipDuplicates: true })
+    if (inserted.count !== 1) throw conflict()
+  })
   let emailCheckpoint: ComprehensiveInviteDelivery['email'] | undefined
   let whatsappClaimed = false
   const delivery = await sendComprehensiveExamInvite(input, async email => {
+    // This is a separate commit on purpose: if the invitation checkpoint
+    // fails, the completed email transport result remains recoverable.
+    const journal = await db.setting.updateMany({
+      where: { key: emailKey, value: emailClaimRaw },
+      data: { value: JSON.stringify({ ...emailClaim, state: 'RETURNED', outcome: email }) },
+    })
+    if (journal.count !== 1) throw conflict()
     const saved = await db.comprehensiveExamInvitation.updateMany({
       where: { ...scope, emailStatus: 'SENDING', whatsappStatus: 'NOT_ATTEMPTED' },
       data: { emailStatus: email.status, emailError: email.error || null },
