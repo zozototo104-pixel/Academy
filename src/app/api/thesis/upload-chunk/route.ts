@@ -43,6 +43,27 @@ async function ownedThesis(userId: string, thesisId: string) {
   return db.thesisSubmission.findFirst({ where: { id: thesisId, userId } })
 }
 
+// A file version belongs to one active, unambiguous academic registration.
+// Ownership of a historical thesis alone does not grant write access.
+async function uploadRegistration(client: Pick<Prisma.TransactionClient, 'admissionApplication' | 'enrollment'>, thesis: { admissionId: string | null; userId: string }) {
+  if (!thesis.admissionId) return null
+  const admission = await client.admissionApplication.findUnique({
+    where: { id: thesis.admissionId },
+    select: { id: true, userId: true, programId: true, status: true, thesisDeadline: true },
+  })
+  if (!admission || admission.userId !== thesis.userId || !admission.programId ||
+      !['SUPERVISOR_ASSIGNED', 'THESIS'].includes(admission.status)) return null
+  const enrollment = await client.enrollment.findUnique({
+    where: { userId_programId: { userId: thesis.userId, programId: admission.programId } },
+    select: { id: true, status: true },
+  })
+  if (!enrollment || enrollment.status !== 'ACTIVE') return null
+  const registrations = await client.admissionApplication.count({
+    where: { userId: thesis.userId, programId: admission.programId, status: { not: 'REJECTED' } },
+  })
+  return registrations === 1 ? { admission, enrollment } : null
+}
+
 async function cleanupUpload(uploadId: string, userId: string, thesisId: string) {
   await db.thesisUploadChunk.deleteMany({ where: { uploadId, userId, thesisId } })
 }
@@ -87,6 +108,9 @@ export async function POST(req: NextRequest) {
     if (cancel) {
       await cleanupUpload(uploadId, user.id, thesisId)
       return NextResponse.json({ ok: true, cancelled: true })
+    }
+    if (!await uploadRegistration(db, thesis)) {
+      return NextResponse.json({ error: 'رفع الملف متاح فقط لتسجيل بحث نشط وغير ملتبس؛ راجع الإدارة' }, { status: 409 })
     }
     const requestedVersion = form.get('fileVersion')
     const hasVersion = requestedVersion !== null
@@ -149,19 +173,17 @@ export async function POST(req: NextRequest) {
     }
     const previousFileKey = thesis.fileStorageKey || null
     const updated = await db.$transaction(async (tx) => {
-      // A legacy SUBMITTED row without a file becomes a final delivery at
-      // upload. Prevent that older path from bypassing the deadline gate.
-      // Uploading a file in PLAN_APPROVED/FINAL_NEEDS_REVISION is preparatory;
-      // the formal FINAL submission still checks the deadline under lock.
-      if (thesis.status === 'SUBMITTED' && !previousFileKey && thesis.admissionId) {
-        const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "AdmissionApplication" WHERE id = ${thesis.admissionId} AND "userId" = ${user.id} FOR UPDATE`
-        if (locked.length !== 1) return { conflict: true as const }
-        const admission = await tx.admissionApplication.findUnique({ where: { id: thesis.admissionId }, select: { id: true, thesisDeadline: true, programId: true } })
-        if (admission?.thesisDeadline) {
-          const enrollment = admission.programId ? await tx.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId: admission.programId } }, select: { id: true, status: true } }) : null
-          if (!enrollment || enrollment.status !== 'ACTIVE') return { conflict: true as const }
-          if ((await readThesisDeadline(tx, admission, enrollment.id)).expired) return { conflict: true as const, deadlineExpired: true as const }
-        }
+      // Recheck every final write under the admission and enrollment locks.
+      // A legacy SUBMITTED row without a file also needs the delivery deadline.
+      if (!thesis.admissionId) return { conflict: true as const }
+      const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "AdmissionApplication" WHERE id = ${thesis.admissionId} AND "userId" = ${user.id} FOR UPDATE`
+      if (locked.length !== 1) return { conflict: true as const }
+      const registration = await uploadRegistration(tx, thesis)
+      if (!registration) return { conflict: true as const }
+      const enrollmentLock = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Enrollment" WHERE id = ${registration.enrollment.id} AND status = 'ACTIVE' FOR UPDATE`
+      if (enrollmentLock.length !== 1) return { conflict: true as const }
+      if (thesis.status === 'SUBMITTED' && !previousFileKey && registration.admission.thesisDeadline) {
+        if ((await readThesisDeadline(tx, registration.admission, registration.enrollment.id)).expired) return { conflict: true as const, deadlineExpired: true as const }
       }
       const updatedRows = await tx.thesisSubmission.updateMany({
         where: { id: thesisId, userId: user.id, admissionId: thesis.admissionId, status: thesis.status, fileVersion: thesis.fileVersion, fileStorageKey: previousFileKey, updatedAt: thesis.updatedAt },
