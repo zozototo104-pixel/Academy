@@ -14,6 +14,7 @@ let payments: any[] = []
 let auditRows: any[] = []
 let archivedWhatsApps: any[] = []
 let sentInviteRecipients: string[] = []
+let sentInviteCallbacks: string[] = []
 let beforeInviteEmail: (() => Promise<void>) | null = null
 let beforeInviteWhatsApp: (() => Promise<void>) | null = null
 let failInviteEmailCheckpoint = false
@@ -32,6 +33,12 @@ const fakeDb: any = {
   $queryRaw: async () => [{ value: ++serialSeq }],
   setting: {
     findUnique: async ({ where }: any) => (settings[where?.key] ? { key: where.key, value: settings[where.key] } : null),
+    createMany: async ({ data }: any) => {
+      let count = 0
+      for (const row of data) { if (settings[row.key] === undefined) { settings[row.key] = row.value; count++ } }
+      return { count }
+    },
+    update: async ({ where, data }: any) => { if (settings[where.key] === undefined) throw new Error('NOT_FOUND'); settings[where.key] = data.value; return { key: where.key, value: data.value } },
   },
   program: {
     findUnique: async ({ where }: any) => {
@@ -266,11 +273,12 @@ mock.module('@/lib/settle-payment', () => ({
   },
 }))
 mock.module('@/lib/whatsapp-cloud', () => ({
-  sendOfficialWhatsAppTemplate: async (to: string, _template: string, _params: string[], options?: { beforeRequest?: () => void | Promise<void> }) => {
-    await options?.beforeRequest?.()
+  sendOfficialWhatsAppTemplate: async (to: string, _template: string, _params: string[], options?: { callbackData?: string; beforeRequest?: (senderPhoneNumberId: string) => void | Promise<void> }) => {
+    await options?.beforeRequest?.('synthetic-meta-sender')
     sentInviteRecipients.push(to)
+    sentInviteCallbacks.push(options?.callbackData || '')
     await beforeInviteWhatsApp?.()
-    return { messages: [{ id: 'mock-invite' }] }
+    return { messages: [{ id: 'mock-invite-' + sentInviteRecipients.length }] }
   },
 }))
 mock.module('@/lib/whatsapp-conversations', () => ({
@@ -309,6 +317,7 @@ function reset() {
   auditRows = []
   archivedWhatsApps = []
   sentInviteRecipients = []
+  sentInviteCallbacks = []
   beforeInviteEmail = null
   beforeInviteWhatsApp = null
   failInviteEmailCheckpoint = false
