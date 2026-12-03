@@ -1316,8 +1316,8 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     await supervisorPage.getByRole('tab', { name: 'بحث ومناقشة', exact: true }).click()
     await expect(supervisorPage.getByRole('button', { name: 'إرسال المقترح الاختياري', exact: true })).toBeVisible()
     await supervisorPage.getByRole('tab', { name: 'اختبار خاص', exact: true }).click()
-    for (const width of auditViewports) {
-      await supervisorPage.setViewportSize({ width, height: 844 })
+    for (const { width, height } of auditViewports) {
+      await supervisorPage.setViewportSize({ width, height })
       for (const field of ['الفصل الدراسي', 'عدد الأسئلة', 'مدة الاختبار بالدقائق', 'درجة النجاح (%)']) {
         await fitWidth(supervisorPage.getByRole('spinbutton', { name: field, exact: true }), 'supervisor assessment ' + field + ' at ' + width)
       }
@@ -1340,18 +1340,18 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     await supervisorPage.getByRole('button', { name: 'إعدادات البريد الإلكتروني', exact: true }).click()
     const emailDialog = supervisorPage.getByRole('dialog', { name: 'إعدادات البريد الإلكتروني', exact: true })
     const closeEmail = emailDialog.getByRole('button', { name: 'إغلاق', exact: true })
-    for (const width of auditViewports) {
-      await supervisorPage.setViewportSize({ width, height: 844 })
+    for (const { width, height } of auditViewports) {
+      await supervisorPage.setViewportSize({ width, height })
       await fitWidth(emailDialog, 'supervisor email dialog at ' + width)
       await expect.poll(async () => {
         const box = await closeEmail.boundingBox()
-        return Boolean(box && box.x >= -2 && box.x + box.width <= width + 2 && box.y >= -2 && box.y + box.height <= 846)
+        return Boolean(box && box.x >= -2 && box.x + box.width <= width + 2 && box.y >= -2 && box.y + box.height <= height + 2)
       }).toBe(true)
     }
     await supervisorPage.keyboard.press('Escape')
     await expect(emailDialog).toHaveCount(0)
     if (supervisorViewport) await supervisorPage.setViewportSize(supervisorViewport)
-    console.log('BROWSER_AUDIT_UI_SUPERVISOR: eligible title, numeric labels, mobile bell dismissal and email dialog at six widths')
+    console.log('BROWSER_AUDIT_UI_SUPERVISOR: eligible title, numeric labels, mobile bell dismissal and email dialog at all seven report sizes plus extreme widths')
     // Title choice and approval are real student/staff endpoint calls.
     const proposed = (await check(await proposal(), 'student title')).request
     actor = outsider
