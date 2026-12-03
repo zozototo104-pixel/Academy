@@ -2971,6 +2971,7 @@ model ScholarshipDefinition {
   value       Int      @default(0) // PERCENT: basis points (2500 = 25%); AMOUNT: cents; FULL: unused
   reason      String   @default("")
   active      Boolean  @default(false)
+  accreditationTypes String[] @default([]) // empty = student policy; non-empty = accreditation policy covering these types (TRAINER | CONSULTANT | COMPANY | QUALITY)
   startsAt    DateTime?
   endsAt      DateTime?
   createdById String?
@@ -3000,9 +3001,11 @@ model ScholarshipDefinitionProgram {
 model ScholarshipGrantOperation {
   id            String   @id @default(cuid())
   definitionId  String
-  userId        String
-  admissionId   String
-  programId     String
+  userId        String? // null when the accreditation applicant has no user account
+  admissionId   String? // null for accreditation grants (no admission)
+  programId     String? // null for accreditation grants (no program; see accreditationType)
+  agentId       String? // accreditation grant target (AgentApplication id)
+  accreditationType String? // TRAINER | CONSULTANT | COMPANY | QUALITY
   status        String   @default("ISSUING") // ISSUING | ISSUED | INCOMPLETE | CANCELLED
   expectedCodes Int      @default(0)
   expectedCents Int      @default(0)
@@ -3015,6 +3018,7 @@ model ScholarshipGrantOperation {
 
   @@index([userId])
   @@index([admissionId])
+  @@index([agentId])
   @@index([definitionId, status])
 }
 
@@ -3024,9 +3028,11 @@ model ScholarshipGrantLink {
   operationId  String?
   waiverCodeId String   @unique
   paymentId    String
-  userId       String
-  admissionId  String
-  programId    String
+  userId       String? // null when the accreditation applicant has no user account
+  admissionId  String? // null for accreditation grants (no admission)
+  programId    String? // null for accreditation grants (no program; see accreditationType)
+  agentId      String? // accreditation grant target (AgentApplication id)
+  accreditationType String? // TRAINER | CONSULTANT | COMPANY | QUALITY
   percentBps   Int?
   baseCents    Int
   grantCents   Int
@@ -3037,6 +3043,7 @@ model ScholarshipGrantLink {
 
   @@index([userId])
   @@index([admissionId])
+  @@index([agentId])
   @@index([operationId])
 }
 

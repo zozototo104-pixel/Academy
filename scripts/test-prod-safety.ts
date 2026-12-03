@@ -377,15 +377,23 @@ function testSecurityBatchAFollowup() {
   assert(waiverLib.includes('PaymentWaiverRateLimitError') && waiverLib.includes('failedAttempts >= 5') && waiverLib.includes('status = 429'), 'student waiver code verification must rate-limit wrong attempts by database')
   assert(waiverLib.includes('await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${payment.id} FOR UPDATE`') && waiverLib.includes('const failedAttempts = await tx.paymentWaiverAttempt.count'), 'student waiver verification must lock the invoice before counting failed attempts')
   assert(waiverLib.includes("updateMany({\n      where: { id: waiver.id, status: 'ISSUED' }") && waiverLib.includes("return failedResult('USED')") && waiverLib.includes('if (!result.ok)') && waiverLib.includes('await db.paymentWaiverAttempt.create({ data: { paymentId: result.paymentId, userId: result.userId, success: false }') && waiverLib.includes('WAIVER_CODE_ALREADY_USED'), 'student waiver code verification must atomically move ISSUED to VERIFIED and record every failure')
-  assert(waiverLib.includes("if (current.status !== 'VERIFIED')") && !waiverLib.includes("['VERIFIED', 'ISSUED', 'APPROVED'].includes(waiver.status)"), 'admin waiver approval must accept VERIFIED only')
-  assert(waiverLib.includes('SELECT id FROM "Payment" WHERE id = ${current.paymentId} FOR UPDATE') && waiverLib.includes("where: { id: current.id, status: 'VERIFIED' }"), 'admin waiver approval must lock the invoice and be idempotent')
+  const approvalFn = waiverLib.slice(waiverLib.indexOf('export async function approvePaymentWaiver('))
+  const invoiceLock = approvalFn.indexOf('SELECT id FROM "Payment" WHERE id = ${initial.paymentId} FOR UPDATE')
+  const freshCode = approvalFn.indexOf('const current = await tx.paymentWaiverCode.findUnique({ where: { id: initial.id }')
+  const freshInvoice = approvalFn.indexOf('const payment = await tx.payment.findUniqueOrThrow({ where: { id: current.paymentId } })')
+  const committedRecovery = approvalFn.indexOf("if (current.status === 'APPROVED' && current.approvedAt && payment.agentId &&")
+  const verifiedGuard = approvalFn.indexOf("if (current.status !== 'VERIFIED')")
+  const financialMutation = approvalFn.indexOf('const approved = await tx.paymentWaiverCode.updateMany(')
+  assert(approvalFn.includes('const settleOnce = () => db.$transaction(async (tx)') && invoiceLock >= 0 && freshCode > invoiceLock && freshInvoice > freshCode && approvalFn.includes('current.paymentId !== initial.paymentId'), 'admin waiver approval must lock the invoice before fresh reads and verify the unchanged code-invoice binding')
+  assert(committedRecovery > freshInvoice && verifiedGuard > committedRecovery && financialMutation > verifiedGuard && approvalFn.includes("purpose === 'ACCREDITATION' && payment.waiverStatus === 'APPROVED'") && approvalFn.includes('return { updatedPayment: payment, auditedCents: 0, finalizeAdmissionId: null, resumed: true }'), 'only committed accreditation waivers may resume without a second financial mutation')
+  assert(approvalFn.includes("where: { id: current.id, status: 'VERIFIED' }") && !approvalFn.includes("['VERIFIED', 'ISSUED', 'APPROVED'].includes(waiver.status)"), 'new financial approval must still accept VERIFIED only and use conditional mutation')
   assert(waiverLib.includes('waiveAllAdmissionTuitionPayments') && waiverLib.includes('scholarshipFull: true'), 'full scholarships must waive all admission tuition invoices and mark the application')
   assert(waiverLib.includes("? Math.min(Number(waiver.requestedAmountCents || 0), currentCents)"), 'partial waiver equal to remaining balance must be allowed and settle the invoice')
   const settlePayment = file('src/lib/settle-payment.ts')
   assert(settlePayment.includes('export async function finalizeAdmissionAfterSettlement') && settlePayment.includes("source: 'PAYMENT' | 'WAIVER'"), 'admission post-settlement side effects must be extracted to a shared finalizer')
   assert(settlePayment.includes('await finalizeAdmissionAfterSettlement(db, payment.admissionId') &&
-    waiverLib.includes('if (finalizeAdmissionId) await finalizeAdmissionAfterSettlement(db, finalizeAdmissionId') &&
-    waiverLib.includes('const { updatedPayment, auditedCents, finalizeAdmissionId } = settlement'),
+    approvalFn.includes('if (finalizeAdmissionId) await finalizeAdmissionAfterSettlement(db, finalizeAdmissionId') &&
+    approvalFn.includes('const { updatedPayment, auditedCents, finalizeAdmissionId, resumed } = settlement'),
     'payment and waiver approval must invoke the shared admission finalizer after the waiver transaction commits')
   assert(!waiverLib.includes('applyAdmissionWaiverEffects'), 'duplicate admission waiver finalizer must be removed')
   const dbClient = file('src/lib/db.ts')

@@ -133,6 +133,9 @@ mock.module('@/lib/whatsapp-conversations', () => ({
 }))
 mock.module('@/lib/settle-payment', () => ({
   finalizeAdmissionAfterSettlement: async () => ({}),
+  // payment-waivers imports this for waived accreditation category fees;
+  // the resend paths under test never call it.
+  issueAccreditationCertificateIfDue: async () => ({}),
 }))
 mock.module('@/lib/settings', () => ({
   getSettings: async () => ({}),

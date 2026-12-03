@@ -147,6 +147,8 @@ export async function GET(req: NextRequest) {
           { admission: { reference: { contains: search, mode: 'insensitive' } } },
           { admission: { fullName: { contains: search, mode: 'insensitive' } } },
           { admission: { program: { contains: search, mode: 'insensitive' } } },
+          { agent: { orgName: { contains: search, mode: 'insensitive' } } },
+          { agent: { repName: { contains: search, mode: 'insensitive' } } },
         ],
       })
     }
@@ -160,6 +162,7 @@ export async function GET(req: NextRequest) {
         take,
         include: {
           admission: { select: { reference: true, fullName: true, country: true, program: true } },
+          agent: { select: { id: true, orgName: true, repName: true, email: true, accreditationType: true, kind: true, status: true } },
           proofs: {
             orderBy: { createdAt: 'desc' },
             take: 5,
