@@ -15,6 +15,9 @@ let auditRows: any[] = []
 let archivedWhatsApps: any[] = []
 let sentInviteRecipients: string[] = []
 let beforeInviteEmail: (() => Promise<void>) | null = null
+let beforeInviteWhatsApp: (() => Promise<void>) | null = null
+let failInviteEmailCheckpoint = false
+let failInviteFinalWrite = false
 let settings: Record<string, string> = {}
 let serialSeq = 41
 let seq = 0
