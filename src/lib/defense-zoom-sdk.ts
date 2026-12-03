@@ -5,8 +5,12 @@ import { createHmac } from 'node:crypto'
 export function defenseZoomUrl(raw: string | null | undefined): URL | null {
   try {
     const url = new URL(raw || '')
-    if (url.protocol !== 'https:' || url.username || url.password ||
+    if (url.protocol !== 'https:' || url.username || url.password || url.port ||
         !(url.hostname === 'zoom.us' || url.hostname.endsWith('.zoom.us'))) return null
+    // A Zoom domain alone is not a meeting invitation: pricing, signup,
+    // profile, webinar and host-start pages must never schedule a defense.
+    // Require the numeric join path understood by the shared Meeting SDK.
+    if (!/^\/j\/(\d{9,11})\/?$/.test(url.pathname)) return null
     return url
   } catch { return null }
 }
