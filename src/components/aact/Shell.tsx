@@ -709,10 +709,10 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-black text-[#0f2b46]">{n.title}</span>
+                      <span className="min-w-0 break-words [overflow-wrap:anywhere] text-xs font-black text-[#0f2b46]">{n.title}</span>
                       {!n.read && <span className="h-2 w-2 shrink-0 rounded-full bg-[#b22234]" />}
                     </div>
-                    <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-slate-500">{n.body}</p>
+                    <p className="mt-1 line-clamp-2 break-words [overflow-wrap:anywhere] text-[11px] leading-relaxed text-slate-500">{n.body}</p>
                     <span className="mt-1 block text-[10px] text-slate-300">
                       {new Date(n.createdAt).toLocaleDateString('ar-EG', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
                     </span>
