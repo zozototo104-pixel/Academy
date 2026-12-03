@@ -4566,10 +4566,10 @@ export function AdminBooksTab() {
                     </SelectContent>
                   </Select>
                 </div>
-                <div>
-                  <Label className="text-[10px] font-black text-slate-500">الوحدة المرجعية للواجب</Label>
+                <div className="min-w-0 lg:col-span-2">
+                  <Label htmlFor="assignment-reference-unit" className="text-[10px] font-black text-slate-500">الوحدة المرجعية للواجب</Label>
                   <Select value={assignmentForm.unitId || 'NONE'} onValueChange={(v) => setAssignmentForm({ ...assignmentForm, unitId: v === 'NONE' ? '' : v, sourceKnowledgeIds: null })}>
-                    <SelectTrigger className="mt-1 h-10 text-xs"><SelectValue placeholder="حدد وحدة المنهج" /></SelectTrigger>
+                    <SelectTrigger id="assignment-reference-unit" className="mt-1 min-h-10 w-full whitespace-normal text-xs data-[size=default]:h-auto *:data-[slot=select-value]:line-clamp-none *:data-[slot=select-value]:block *:data-[slot=select-value]:whitespace-normal [overflow-wrap:anywhere]"><SelectValue placeholder="حدد وحدة المنهج" /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="NONE">غير مربوط بوحدة — تصحيح بشري دون مرجع وحدة</SelectItem>
                       {curriculumUnits.filter((unit) => Number(assignmentForm.semester) === 3 || Number(unit.semester || 1) === Number(assignmentForm.semester)).map((unit) => (
