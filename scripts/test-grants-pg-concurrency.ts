@@ -165,7 +165,7 @@ async function main() {
   process.env.DATABASE_URL = databaseUrl
   const { db } = await import('@/lib/db')
   dbRef = db
-  const { releaseStaleGrantOperations, notifyWaitlistForFreeSeats } = await import('@/lib/scholarship-waitlist')
+  const { releaseStaleGrantOperations, notifyWaitlistForFreeSeats, joinScholarshipWaitlist } = await import('@/lib/scholarship-waitlist')
 
   await db.user.createMany({
     data: [
@@ -339,6 +339,98 @@ async function main() {
     (await statusOf(oldIssuingLinked.id)) === 'ISSUING', `status=${await statusOf(oldIssuingLinked.id)}`)
   check('E: settlement retains old unlinked ISSUING for safe manual reconciliation',
     (await statusOf(oldIssuingAbandoned.id)) === 'ISSUING', `status=${await statusOf(oldIssuingAbandoned.id)}`)
+
+  // F: pausing wins the definition lock. Call the actual waitlist library
+  // while that row is locked, then commit the pause. It must reread active
+  // after the lock, reject with the business error and write no queue row.
+  const raceProgram = await db.program.create({ data: {
+    slug: 'pg-grants-join-race', titleAr: 'اختبار الانتظار', description: 'isolated test', category: 'DIPLOMA',
+  } })
+  const raceStudent = await db.user.create({ data: {
+    email: 'join-race@grants.test', name: 'Join race', password: 'test-only-not-a-login', role: 'STUDENT', status: 'ACTIVE',
+  } })
+  const raceAdmission = await db.admissionApplication.create({ data: {
+    reference: 'PG-GRANTS-JOIN-RACE', fullName: raceStudent.name, email: raceStudent.email, phone: '0000000000',
+    country: 'test', education: 'HIGH_SCHOOL', program: raceProgram.titleAr, programId: raceProgram.id, userId: raceStudent.id,
+  } })
+  const raceCampaign = await db.scholarshipDefinition.create({ data: {
+    title: 'اختبار إيقاف المنحة', scope: 'PROGRAM', coverage: 'TUITION', valueMode: 'FULL',
+    reason: 'isolated race test', active: true, programs: { create: { programId: raceProgram.id, seats: 1 } },
+  } })
+  await db.scholarshipGrantOperation.create({ data: {
+    definitionId: raceCampaign.id, userId: settleUser.id, programId: raceProgram.id,
+    status: 'APPROVED', expectedCodes: 1, expectedCents: 1000,
+  } })
+  const joinArgs = { userId: raceStudent.id, admissionId: raceAdmission.id, definitionId: raceCampaign.id }
+  let signalLocked!: () => void
+  const lockAcquired = new Promise<void>(resolve => { signalLocked = resolve })
+  let releasePause!: () => void
+  const pauseGate = new Promise<void>(resolve => { releasePause = resolve })
+  const stop = db.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "ScholarshipDefinition" WHERE id = ${raceCampaign.id} FOR UPDATE`
+    signalLocked()
+    await pauseGate
+    await tx.scholarshipDefinition.update({ where: { id: raceCampaign.id }, data: { active: false } })
+  }, { timeout: 15000 })
+  await Promise.race([lockAcquired, stop])
+  let joinSettled = false
+  const joining = Promise.allSettled([joinScholarshipWaitlist(db, joinArgs)]).then(result => { joinSettled = true; return result[0] })
+  try {
+    // Observe actual PostgreSQL contention, not just an arbitrary sleep.
+    const until = Date.now() + 3000
+    let blocked = false
+    while (Date.now() < until && !joinSettled) {
+      const waits = await db.$queryRaw<Array<{ count: bigint }>>`SELECT count(*) AS count FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND query LIKE '%ScholarshipDefinition%'`
+      if (Number(waits[0].count) > 0) { blocked = true; break }
+      await sleep(25)
+    }
+    check('F: join contends for the same definition lock as pause', blocked && !joinSettled, 'observed lock wait=' + blocked)
+  } finally { releasePause() }
+  await stop
+  const joinOutcome = await joining
+  check('F: join loses to committed pause with WAITLIST_CAMPAIGN_CLOSED',
+    joinOutcome.status === 'rejected' && joinOutcome.reason?.code === 'WAITLIST_CAMPAIGN_CLOSED', 'outcome=' + joinOutcome.status)
+  check('F: losing join leaves no waitlist row and reserves no additional seat',
+    await db.scholarshipWaitlistEntry.count({ where: { definitionId: raceCampaign.id } }) === 0
+      && await db.scholarshipGrantOperation.count({ where: { definitionId: raceCampaign.id } }) === 1,
+    'waitlist=' + await db.scholarshipWaitlistEntry.count({ where: { definitionId: raceCampaign.id } }))
+
+  // G: when joining commits first, a subsequent pause preserves the entry.
+  await db.scholarshipDefinition.update({ where: { id: raceCampaign.id }, data: { active: true } })
+  let signalJoined!: () => void
+  let releaseJoin!: () => void
+  const joinedGate = new Promise<void>(resolve => { signalJoined = resolve })
+  const finishJoin = new Promise<void>(resolve => { releaseJoin = resolve })
+  const winningJoin = db.$transaction(async tx => {
+    const entry = await joinScholarshipWaitlist(tx, joinArgs)
+    signalJoined()
+    await finishJoin
+    return entry
+  }, { timeout: 15000 })
+  await Promise.race([joinedGate, winningJoin])
+  let stopSettled = false
+  const laterStop = db.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "ScholarshipDefinition" WHERE id = ${raceCampaign.id} FOR UPDATE`
+    await tx.scholarshipDefinition.update({ where: { id: raceCampaign.id }, data: { active: false } })
+  }, { timeout: 15000 }).then(() => { stopSettled = true })
+  try {
+    const until = Date.now() + 3000
+    let blocked = false
+    while (Date.now() < until && !stopSettled) {
+      const waits = await db.$queryRaw<Array<{ count: bigint }>>`SELECT count(*) AS count FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND query LIKE '%ScholarshipDefinition%'`
+      if (Number(waits[0].count) > 0) { blocked = true; break }
+      await sleep(25)
+    }
+    check('G: stop waits for in-flight joining transaction', blocked && !stopSettled, 'observed lock wait=' + blocked)
+  } finally { releaseJoin() }
+  const winner = await winningJoin
+  await laterStop
+  const savedWinner = await db.scholarshipWaitlistEntry.findUnique({ where: { id: winner.id } })
+  check('G: committed join is retained when campaign stops afterwards',
+    savedWinner?.status === 'WAITING' && (await db.scholarshipDefinition.findUnique({ where: { id: raceCampaign.id } }))?.active === false,
+    'entry=' + savedWinner?.status)
+  check('G: joining never reserves additional seats',
+    await db.scholarshipGrantOperation.count({ where: { definitionId: raceCampaign.id } }) === 1, 'one original occupying operation')
 
   if (failures.length) {
     console.error(`\nGRANTS_PG: ${failures.length} assertion(s) failed`)
