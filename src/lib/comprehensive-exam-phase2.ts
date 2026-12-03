@@ -702,6 +702,22 @@ function inviteErrorFromReceipt(status: NoticeDeliveryStatus): string | null {
   return status === 'FAILED' ? 'قبل مزود واتساب الطلب ثم أكد فشل تسليمه' : null
 }
 
+// Keep the conversation archive in step with the durable receipt, including
+// a receipt that beats the archive insert. An archive failure never changes
+// the authoritative invitation result or starts a second provider request.
+async function syncInviteWhatsAppArchive(messageId: string, status: NoticeDeliveryStatus) {
+  if (status === 'SENT') return
+  const priorStatuses = status === 'READ' ? ['SENT', 'DELIVERED'] : ['SENT']
+  try {
+    await db.whatsAppConversationMessage.updateMany({
+      where: { whatsappMessageId: messageId, direction: 'OUTBOUND', status: { in: priorStatuses } },
+      data: { status },
+    })
+  } catch {
+    console.warn('Comprehensive invite archive receipt synchronization failed')
+  }
+}
+
 // Only the signature-verified webhook may call this function. Correlation is
 // bound to the persisted dispatch, exact sender, recipient and provider ID.
 // No link, email state, or dispatch-completion timestamp is changed here.
@@ -717,7 +733,7 @@ export async function applyComprehensiveInviteWhatsAppReceipt(update: {
   if (!callback || !update.id || update.id.length > 512 || !isNoticeDeliveryStatus(incoming) ||
       !update.phoneNumberId || !update.recipientId || !/^\+?\d{5,20}$/.test(update.recipientId)) return false
   const [, invitationId, claimId] = callback
-  return db.$transaction(async tx => {
+  const canonical = await db.$transaction(async tx => {
     await tx.$queryRaw`SELECT id FROM "ComprehensiveExamInvitation" WHERE id = ${invitationId} FOR UPDATE`
     const row = await tx.comprehensiveExamInvitation.findFirst({ where: { id: invitationId } })
     if (!row || !['SENDING', 'UNKNOWN', 'SENT', 'DELIVERED', 'READ', 'DELIVERY_FAILED'].includes(row.whatsappStatus || '')) return false
@@ -729,15 +745,18 @@ export async function applyComprehensiveInviteWhatsAppReceipt(update: {
         (claim.providerMessageId && claim.providerMessageId !== update.id)) return false
     const deliveryStatus = advanceNoticeDelivery(claim.deliveryStatus, incoming)
     if (claim.providerMessageId === update.id && claim.deliveryStatus === deliveryStatus &&
-        row.whatsappStatus === inviteStatusFromReceipt(deliveryStatus)) return true
+        row.whatsappStatus === inviteStatusFromReceipt(deliveryStatus)) return deliveryStatus
     const next = { ...claim, providerMessageId: update.id, deliveryStatus }
     await tx.setting.update({ where: { key }, data: { value: JSON.stringify(next) } })
     await tx.comprehensiveExamInvitation.update({
       where: { id: invitationId },
       data: { whatsappStatus: inviteStatusFromReceipt(deliveryStatus), whatsappError: inviteErrorFromReceipt(deliveryStatus) },
     })
-    return true
+    return deliveryStatus
   })
+  if (!canonical) return false
+  await syncInviteWhatsAppArchive(update.id, canonical)
+  return true
 }
 
 export async function dispatchComprehensiveExamInvite(invitationId: string, candidateId: string, input: ComprehensiveInviteSendInput) {
@@ -807,6 +826,12 @@ export async function dispatchComprehensiveExamInvite(invitationId: string, cand
     if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2025') throw conflict()
     throw error
   })
+  if (delivery.whatsapp.providerMessageId) {
+    const status = updated.whatsappStatus === 'DELIVERY_FAILED' ? 'FAILED' : updated.whatsappStatus
+    if (status && isNoticeDeliveryStatus(status)) {
+      await syncInviteWhatsAppArchive(delivery.whatsapp.providerMessageId, status)
+    }
+  }
   return { updated, delivery: { ...delivery, whatsapp: { status: updated.whatsappStatus as ComprehensiveInviteChannelStatus, ...(updated.whatsappError ? { error: updated.whatsappError } : {}) } } }
 }
 
