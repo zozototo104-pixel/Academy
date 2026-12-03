@@ -1256,6 +1256,46 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     }
     if (settingsViewport) await settingsAuditPage.setViewportSize(settingsViewport)
     console.log('BROWSER_AUDIT_UI_ACCOUNT_SETTINGS: all roles account navigation; payment, TURN and admission supervisor actionability without writes')
+    // Exercise the real administration component with two synthetic accounts.
+    // Intercept every request to this endpoint: no actual password is changed.
+    const passwordAuditPattern = '**/api/admin/supervisors'
+    const passwordRequests: Array<{ id?: string; password?: string; action?: string }> = []
+    await settingsAuditPage.route(passwordAuditPattern, async intercepted => {
+      if (intercepted.request().method() === 'GET') {
+        await intercepted.fulfill({ json: { supervisors: ['first', 'second'].map(id => ({
+          id: 'password-audit-' + id, name: 'Password audit ' + id, email: id + '@example.test',
+          createdAt: '2026-01-01T00:00:00Z', supervisedCount: 0,
+        })) } })
+      } else if (intercepted.request().method() === 'PATCH') {
+        passwordRequests.push(intercepted.request().postDataJSON())
+        await intercepted.fulfill({ json: { ok: true } })
+      } else await intercepted.abort()
+    })
+    try {
+      await settingsAuditPage.goto('/?view=admin')
+      await settingsAuditPage.getByRole('tab', { name: /إدارة المشرفين/ }).click({ timeout: 60_000 })
+      const resetButtons = settingsAuditPage.getByRole('button', { name: 'إعادة كلمة المرور', exact: true })
+      await expect(resetButtons).toHaveCount(2)
+      await resetButtons.nth(0).click()
+      const resetInput = settingsAuditPage.getByLabel('كلمة مرور جديدة', { exact: true })
+      await resetInput.fill('Synthetic-first-only-42!')
+      await resetButtons.click()
+      await expect(resetInput).toHaveValue('')
+      await expect(settingsAuditPage.getByRole('button', { name: 'حفظ', exact: true })).toBeDisabled()
+      expect(passwordRequests).toHaveLength(0)
+      await resetInput.fill('Synthetic-second-only-42!')
+      await settingsAuditPage.getByRole('button', { name: 'إلغاء', exact: true }).click()
+      await resetButtons.nth(1).click()
+      await expect(resetInput).toHaveValue('')
+      await resetInput.fill('Synthetic-second-confirmed-42!')
+      await settingsAuditPage.getByRole('button', { name: 'حفظ', exact: true }).click()
+      await expect.poll(() => passwordRequests.length).toBe(1)
+      expect(passwordRequests[0]).toMatchObject({ action: 'reset-supervisor-password', id: 'password-audit-second', password: 'Synthetic-second-confirmed-42!' })
+      await expect(resetInput).toHaveCount(0)
+    } finally {
+      await settingsAuditPage.unroute(passwordAuditPattern)
+    }
+    console.log('BROWSER_AUDIT_UI_PASSWORD_RESET: account switch and cancellation discard draft; only selected synthetic account request')
     // Verify the assigned supervisor against the actual eligible registration.
     const supervisorPage = await actorPage(supervisor)
     const supervisorViewport = supervisorPage.viewportSize()
