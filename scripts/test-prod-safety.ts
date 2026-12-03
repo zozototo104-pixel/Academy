@@ -481,7 +481,7 @@ function testSecurityBatchA() {
   assert(!store.includes('Authorization: `Bearer'), 'client API helper must not send browser-stored bearer tokens')
   assert(!store.includes('window.localStorage, TOKEN_KEY') && !store.includes('window.sessionStorage, TOKEN_KEY'), 'client store must not read/write auth tokens in browser storage')
 
-  const page = file('src/app/page.tsx')
+  const page = file('src/app/page.tsx') + file('src/components/aact/AppShellClient.tsx') + file('src/app/[...path]/page.tsx')
   assert(!page.includes('saveToken(') && !page.includes('getToken()'), 'page bootstrap must not persist or read auth tokens')
   const authView = file('src/components/aact/AuthView.tsx')
   assert(!authView.includes('saveToken') && authView.includes("api<{ user: any }>('/api/auth/login'"), 'auth view must rely on HttpOnly cookie login')
