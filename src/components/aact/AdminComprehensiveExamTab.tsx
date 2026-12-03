@@ -1568,7 +1568,7 @@ type CandidateItem = {
   attempt: CandidateAttempt | null
 }
 
-const CHANNEL_LABEL: Record<string, string> = { SENT: 'قبلته جهة الإرسال', SKIPPED: 'تخطّى', FAILED: 'فشل', NOT_CONFIGURED: 'غير مهيأ' }
+const CHANNEL_LABEL: Record<string, string> = { SENT: 'قبلته جهة الإرسال', SKIPPED: 'تخطّى', FAILED: 'فشل', NOT_CONFIGURED: 'غير مهيأ', SENDING: 'قيد الإرسال / بانتظار التحقق' }
 
 function DeliveryLine({ label, status, error }: { label: string; status: string | null; error: string | null }) {
   const shown = status || '—'
@@ -1591,6 +1591,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
   const [loading, setLoading] = useState(true)
   const [candidatesCollapsed, setCandidatesCollapsed] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
+  const candidateMutationRef = useRef(false)
   const [fullName, setFullName] = useState('')
   const [nationalId, setNationalId] = useState('')
   const [email, setEmail] = useState('')
@@ -1667,7 +1668,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
         'تعذر إدخال المرشح',
       )
       const accountMessage = data.userCreated
-        ? data.emailStatus === 'SENT' ? 'أُنشئ حساب الطالب ووصلت تعليمات الدخول بالبريد.' : 'أُنشئ الحساب، لكن البريد لم يصل؛ استخدم زر إعادة إرسال تعليمات الدخول.'
+        ? data.emailStatus === 'SENT' ? 'أُنشئ حساب الطالب وقبل مزود البريد إرسال تعليمات الدخول.' : 'أُنشئ الحساب، لكن لم يتأكد قبول إرسال البريد؛ راجع الحالة قبل إعادة إرسال تعليمات الدخول.'
         : 'المرشح مرتبط بحساب طالب موجود مسبقاً.'
       toast({ title: 'أُدخل المرشح', description: `${accountMessage} راجعه واعتمده قبل توثيق الدفعة والدعوة.` })
       setFullName('')
@@ -1686,7 +1687,8 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
 
   const saveCandidateEdit = async () => {
     const draft = editingCandidate
-    if (!draft || busy || draft.reason.trim().length < 6) return
+    if (!draft || busy || candidateMutationRef.current || draft.reason.trim().length < 6) return
+    candidateMutationRef.current = true
     setBusy(`edit-${draft.id}`)
     try {
       const result = await jsonOrThrow(await fetch(`/api/admin/comprehensive-exams/${examId}/candidates/${draft.id}`, {
@@ -1701,7 +1703,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
       await loadCandidates()
     } catch (e: any) {
       toast({ title: 'تعذر تعديل بيانات المرشح', description: e.message || 'راجع البيانات وحاول مجدداً', variant: 'destructive' })
-    } finally { setBusy(null) }
+    } finally { candidateMutationRef.current = false; setBusy(null) }
   }
 
   const resendAccountSetup = async (c: CandidateItem) => {
@@ -1711,7 +1713,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'resend_account_setup' }),
       }), 'تعذر إرسال تعليمات الدخول')
-      toast({ title: data.emailStatus === 'SENT' ? 'أُرسلت تعليمات الدخول' : 'تعذر التسليم', description: `البريد: ${data.emailStatus}` })
+      toast({ title: data.emailStatus === 'SENT' ? 'قبل مزود البريد طلب الإرسال' : 'لم يتأكد قبول الإرسال', description: `البريد: ${data.emailStatus}` })
     } catch (e: any) {
       toast({ title: 'تعذر إرسال تعليمات الدخول', description: e.message || 'راجع إعدادات البريد', variant: 'destructive' })
     } finally { setBusy(null) }
@@ -1757,6 +1759,8 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
   }
 
   const issueInvitation = async (c: CandidateItem) => {
+    if (busy || candidateMutationRef.current || editingCandidate?.id === c.id) return
+    candidateMutationRef.current = true
     setBusy(`issue-${c.id}`)
     try {
       const data = await jsonOrThrow(
@@ -1768,12 +1772,12 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
       await loadCandidates()
     } catch (e: any) {
       toast({ title: 'تعذر إصدار الدعوة', description: e.message || 'حدث خطأ', variant: 'destructive' })
-    } finally {
-      setBusy(null)
-    }
+    } finally { candidateMutationRef.current = false; setBusy(null) }
   }
 
   const invitationAction = async (c: CandidateItem, inv: CandidateInvitation, action: 'renew' | 'revoke') => {
+    if (busy || candidateMutationRef.current || editingCandidate?.id === c.id) return
+    candidateMutationRef.current = true
     setBusy(`${action}-${inv.id}`)
     try {
       const data = await jsonOrThrow(
@@ -1793,9 +1797,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
       await loadCandidates()
     } catch (e: any) {
       toast({ title: action === 'renew' ? 'تعذر تجديد الدعوة' : 'تعذر إلغاء الدعوة', description: e.message || 'حدث خطأ', variant: 'destructive' })
-    } finally {
-      setBusy(null)
-    }
+    } finally { candidateMutationRef.current = false; setBusy(null) }
   }
 
   const qualifyCandidate = async (c: CandidateItem) => {
@@ -2057,6 +2059,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                     </p>
                     <DeliveryLine label="البريد" status={inv.emailStatus} error={inv.emailError} />
                     <DeliveryLine label="واتساب" status={inv.whatsappStatus} error={inv.whatsappError} />
+                    {(inv.emailStatus === 'SENDING' || inv.whatsappStatus === 'SENDING') && <p role="status" className="mt-1 text-xs text-amber-800">الإرسال غير محسوم بعد؛ حدّث القائمة. إذا استمرت الحالة، راجع الدعم التقني للتحقق من سجل الإرسال قبل تعديل البيانات أو إصدار دعوة أخرى. إلغاء الرابط لا يعني توقف رسالة بدأ إرسالها.</p>}
                   </div>
                 )}
 
@@ -2085,7 +2088,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                     </>
                   )}
                   {c.submittedBy === 'ADMIN' && !c.admissionApplicationId && (
-                    <Button size="sm" variant="outline" disabled={!!busy} onClick={() => setEditingCandidate({
+                    <Button size="sm" variant="outline" disabled={!!busy || inv?.emailStatus === 'SENDING' || inv?.whatsappStatus === 'SENDING'} onClick={() => setEditingCandidate({
                       id: c.id, updatedAt: c.updatedAt, fullName: c.fullName, nationalId: c.nationalId,
                       email: c.email, phone: c.phone || '', reason: '', identityLocked: !!c.attempt,
                     })}>تعديل بيانات المرشح</Button>
@@ -2104,12 +2107,12 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                     </Button>
                   )}
                   {c.status === 'APPROVED' && (
-                    <Button size="sm" onClick={() => issueInvitation(c)} disabled={busy === `issue-${c.id}` || !!c.inviteBlockedReason}>
+                    <Button size="sm" onClick={() => issueInvitation(c)} disabled={!!busy || editingCandidate?.id === c.id || !!c.inviteBlockedReason || inv?.emailStatus === 'SENDING' || inv?.whatsappStatus === 'SENDING'}>
                       {busy === `issue-${c.id}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} إصدار دعوة
                     </Button>
                   )}
                   {inv && (inv.status === 'PENDING' || inv.status === 'EXPIRED') && (
-                    <Button size="sm" variant="outline" onClick={() => invitationAction(c, inv, 'renew')} disabled={busy === `renew-${inv.id}` || !!c.inviteBlockedReason}>
+                    <Button size="sm" variant="outline" onClick={() => invitationAction(c, inv, 'renew')} disabled={!!busy || editingCandidate?.id === c.id || !!c.inviteBlockedReason || inv.emailStatus === 'SENDING' || inv.whatsappStatus === 'SENDING'}>
                       {busy === `renew-${inv.id}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} تجديد الدعوة
                     </Button>
                   )}
@@ -2121,7 +2124,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                     </p>
                   )}
                   {inv && inv.status === 'PENDING' && (
-                    <Button size="sm" variant="outline" onClick={() => invitationAction(c, inv, 'revoke')} disabled={busy === `revoke-${inv.id}`}>
+                    <Button size="sm" variant="outline" onClick={() => invitationAction(c, inv, 'revoke')} disabled={!!busy || editingCandidate?.id === c.id}>
                       <X className="h-3.5 w-3.5" /> إلغاء الدعوة
                     </Button>
                   )}
