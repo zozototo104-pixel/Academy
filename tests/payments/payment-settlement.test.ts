@@ -594,9 +594,9 @@ const db: any = {
   },
   aiLiveCredit: { findFirst: async () => null },
   agentApplication: {
-    findUnique: async ({ where }: { where: Record<string, any> }) => {
+    findUnique: async ({ where, include }: { where: Record<string, any>; include?: Record<string, any> }) => {
       const agent = agentApplications.get(where.id)
-      return agent ? { ...agent } : null
+      return agent ? { ...agent, ...(include?.certificates ? { certificates: certificates.filter(c => c.agentId === agent.id) } : {}) } : null
     },
     update: async ({ where, data }: { where: Record<string, any>; data: Record<string, any> }) => {
       const agent = agentApplications.get(where.id)
