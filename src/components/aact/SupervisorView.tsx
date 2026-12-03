@@ -959,12 +959,12 @@ export function SupervisorView() {
                   <AdminLectures surface="supervisor" />
                 </TabsContent>
 
-                <TabsContent value="thesis" className="space-y-3">
+                <TabsContent value="thesis" className="w-full min-w-0 max-w-full space-y-3">
                   <StaffThesisTitles key={selected.id} admissionId={selected.id} />
-                  <Card><CardContent className="p-5">
+                  <Card className="min-w-0 max-w-full"><CardContent className="min-w-0 p-3 sm:p-5">
                     <h3 className="mb-3 text-base font-black text-[#0f2b46]"><Video className="ml-1 inline h-4 w-4 text-[#a8841a]" /> بحث التخرج والمناقشة</h3>
-                    {selected.theses.length ? <div className="grid gap-3 md:grid-cols-2">{selected.theses.map((t: any) => (
-                      <div key={t.id} className="rounded-2xl border border-slate-100 bg-slate-50 p-4 text-xs font-bold leading-6 text-slate-600">
+                    {selected.theses.length ? <div className="grid min-w-0 grid-cols-1 gap-3 2xl:grid-cols-2">{selected.theses.map((t: any) => (
+                      <div key={t.id} className="min-w-0 max-w-full rounded-2xl border border-slate-100 bg-slate-50 p-3 text-xs font-bold leading-6 text-slate-600 [overflow-wrap:anywhere] sm:p-4">
                         <p className="font-black text-[#0f2b46]">{t.title}</p>
                         <p>الحالة: {t.status} — آخر تحديث: {dateAr(t.updatedAt)}</p>
                         <p>{t.writtenScore == null ? 'درجة البحث المكتوب' : writtenScoreLabel(t.writtenScoreCommitteeRecorded)}: {t.writtenScore ?? '—'} · درجة المناقشة: {t.resultScore ?? '—'}</p>
@@ -976,7 +976,7 @@ export function SupervisorView() {
                         <ThesisPreparation key={'preparation-' + t.id} thesisId={t.id} updatedAt={t.updatedAt} />
                         {t.reviewNote && <p>{t.reviewNote}</p>}
                         {t.status === 'SUBMITTED' && t.downloadUrl && <div className="space-y-2">
-                          <label>ملاحظات المراجعة<textarea className="block w-full rounded border p-2" value={reviewDrafts[t.id] || ''} onChange={e => setReviewDrafts(prev => ({ ...prev, [t.id]: e.target.value }))} /></label>
+                          <label>ملاحظات المراجعة<textarea className="block w-full min-w-0 max-w-full rounded border p-2" value={reviewDrafts[t.id] || ''} onChange={e => setReviewDrafts(prev => ({ ...prev, [t.id]: e.target.value }))} /></label>
                           <Button disabled={reviewBusy || t.extractionStatus !== 'READY' || t.supervisorReadyVersion === t.fileVersion} onClick={() => reviewThesis(t.id, t.fileVersion, 'READY')}>اعتماد جاهزية البحث</Button>
                           <Button variant="outline" disabled={reviewBusy || !reviewDrafts[t.id]?.trim()} onClick={() => reviewThesis(t.id, t.fileVersion, 'REQUEST_FINAL_REVISION')}>طلب نسخة معدّلة</Button>
                         </div>}
