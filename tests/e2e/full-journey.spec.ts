@@ -825,6 +825,12 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
       await learnerPage.setViewportSize({ width, height })
       const academyTitle = learnerPage.locator('h1').filter({ hasText: 'الأكاديمية الأمريكية' })
       await captureAudit(academyTitle, 'login academy title at ' + width, 'audit-login-title-' + width + '.png')
+      await fitWidth(learnerPage.getByRole('button', { name: /المتابعة باستخدام Google/ }), 'Google sign-in at ' + width)
+      await fitWidth(learnerPage.getByRole('tablist'), 'authentication tabs at ' + width)
+      await fitWidth(learnerPage.getByRole('tab', { name: 'تسجيل الدخول', exact: true }), 'login tab at ' + width)
+      await fitWidth(learnerPage.getByRole('tab', { name: 'حساب جديد', exact: true }), 'registration tab at ' + width)
+      await fitWidth(learnerPage.locator('#login-email'), 'login email at ' + width)
+      await fitWidth(learnerPage.getByRole('button', { name: 'دخول إلى المنصة', exact: true }), 'login submit at ' + width)
     }
     await learnerPage.goto('/apply?tab=track')
     const trackingTab = learnerPage.getByRole('tab', { name: 'تتبع طلبك', exact: true })
@@ -836,8 +842,17 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     await learnerPage.reload()
     await expect(trackingTab).toHaveAttribute('aria-selected', 'true')
     if (originalViewport) await learnerPage.setViewportSize(originalViewport)
-    console.log('BROWSER_AUDIT_UI_PUBLIC: login title at all seven report sizes plus extreme widths and direct tracking/history/reload')
     await learnerPage.goto('/register')
+    for (const { width, height } of auditViewports) {
+      await learnerPage.setViewportSize({ width, height })
+      await expect(learnerPage.getByRole('tab', { name: 'حساب جديد', exact: true })).toHaveAttribute('aria-selected', 'true')
+      for (const id of ['reg-name', 'reg-email', 'reg-pass', 'reg-phone', 'reg-country']) {
+        await fitWidth(learnerPage.locator('#' + id), 'registration ' + id + ' at ' + width)
+      }
+      await captureAudit(learnerPage.getByRole('button', { name: 'إنشاء الحساب والانضمام', exact: true }), 'registration submit at ' + width, 'audit-register-submit-' + width + '.png')
+    }
+    if (originalViewport) await learnerPage.setViewportSize(originalViewport)
+    console.log('BROWSER_AUDIT_UI_PUBLIC: login title, controls and registration at all seven report sizes plus extreme widths; direct tracking/history/reload')
     await learnerPage.locator('#reg-name').fill(learner.name)
     await learnerPage.locator('#reg-email').fill(email)
     await learnerPage.locator('#reg-pass').fill(password)
