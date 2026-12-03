@@ -116,6 +116,7 @@ const fakeDb: any = {
       return row
     },
     update: async ({ where, data }: any) => {
+      if (failInviteFinalWrite && data.whatsappStatus !== undefined) throw new Error('synthetic final write interruption')
       const row = invitations.find((i) => i.id === where?.id)
       if (!row) throw new Error('NOT_FOUND')
       Object.assign(row, data, { updatedAt: new Date() })
