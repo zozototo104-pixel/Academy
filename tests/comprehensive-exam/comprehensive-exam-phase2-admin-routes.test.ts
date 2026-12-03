@@ -691,6 +691,25 @@ test('email outcome survives interrupted final persistence during invitation ren
   expect(sentInviteRecipients).toHaveLength(2)
 })
 
+test('ambiguous WhatsApp response persists unresolved reservation and prevents another invitation', async () => {
+  const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1', phone: '+12025550100' })
+  payments.push({ id: 'paid-fixture', comprehensiveExamCandidateId: c.id, purpose: 'SERVICE_FEE', status: 'PAID', amount: 50 })
+  beforeInviteWhatsApp = async () => { throw new Error('synthetic network interruption after submission') }
+  const issue = () => invitationsRoute.POST(new NextRequest('http://localhost/x', { method: 'POST' }), ctx('exam-1', c.id))
+  const first = await issue()
+  expect(first.status).toBe(201)
+  expect((await first.json()).delivery).toMatchObject({ email: { status: 'SENT' }, whatsapp: { status: 'SENDING' } })
+  expect(invitations).toHaveLength(1)
+  expect(invitations[0]).toMatchObject({ emailStatus: 'SENT', whatsappStatus: 'SENDING' })
+  expect(archivedWhatsApps).toHaveLength(0)
+  beforeInviteWhatsApp = null
+  const retry = await issue()
+  expect(retry.status).toBe(409)
+  expect((await retry.json()).code).toBe('INVITATION_SENDING')
+  expect(sentInviteRecipients).toEqual(['12025550100'])
+  expect(invitations).toHaveLength(1)
+})
+
 test('an unresolved dispatch still blocks correction after link revocation and is never automatically repeated', async () => {
   const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1', phone: '+12025550100', updatedAt: new Date('2026-01-01') })
   payments.push({ id: 'paid-fixture', comprehensiveExamCandidateId: c.id, purpose: 'SERVICE_FEE', status: 'PAID', amount: 50 })
