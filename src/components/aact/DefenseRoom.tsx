@@ -607,9 +607,17 @@ ${recent || 'بدأت الجلسة للتو.'}
       pc = new RTCPeerConnection({ iceServers: iceServersRef.current })
       peersRef.current.set(remotePeerId, pc)
 
-      streamRef.current?.getTracks().forEach((t) => {
-        try { pc!.addTrack(t, streamRef.current!) } catch {}
+      const local = streamRef.current
+      const display = screenStreamRef.current
+      const sharedVideo = display?.getVideoTracks().find(track => track.readyState === 'live')
+      local?.getTracks().forEach(track => {
+        // Preserve the active display for peers arriving after sharing began.
+        if (track.kind === 'video' && sharedVideo) return
+        try { pc!.addTrack(track, local) } catch {}
       })
+      if (sharedVideo && display) {
+        try { pc.addTrack(sharedVideo, display) } catch {}
+      }
 
       pc.onicecandidate = (e) => {
         if (e.candidate) sendSignal('ICE', e.candidate.toJSON(), remotePeerId)
