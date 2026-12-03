@@ -29,14 +29,14 @@ export function ThesisPlanHistory({ thesisId, updatedAt }: { thesisId: string; u
     return () => { cancelled = true }
   }, [open, thesisId, page, key])
 
-  return <div className="space-y-2 rounded-lg border border-slate-200 p-3 text-xs" dir="rtl">
+  return <div className="min-w-0 max-w-full space-y-2 rounded-lg border border-slate-200 p-3 text-xs [overflow-wrap:anywhere]" dir="rtl">
     <Button type="button" size="sm" variant="outline" aria-expanded={open} onClick={() => { setOpen(!open); if (!open) setReload(value => value + 1) }}>
       {open ? 'إغلاق سجل الخطط' : 'عرض سجل نسخ الخطة وقراراتها'}
     </Button>
     {open && (loadedKey !== key ? <p role="status">جارٍ التحميل...</p> : error ? <p role="alert" className="text-red-700">{error}</p> : data && <>
       <p className="font-bold">عدد النسخ المحفوظة: {data.total}</p>
       {!data.revisions.length && <p>لا يوجد سجل نسخ مستقل لهذا البحث التاريخي. تبقى بياناته الحالية وقراراته السابقة محفوظة.</p>}
-      {data.revisions.map(revision => <div key={revision.id} className="space-y-2 rounded border bg-slate-50 p-3">
+      {data.revisions.map(revision => <div key={revision.id} className="min-w-0 max-w-full space-y-2 rounded border bg-slate-50 p-3">
         <p className="font-bold">{revision.origin === 'LEGACY_SNAPSHOT' ? 'لقطة تاريخية — ليست إثبات اعتماد سابق' : 'مراجعة الخطة ' + revision.version} · {new Date(revision.createdAt).toLocaleString('ar-EG')}</p>
         <p>{revision.title}</p>
         <details><summary className="font-bold">عرض نص الخطة المحفوظ</summary><p className="whitespace-pre-wrap break-words">{revision.abstract}</p>{revision.fileNote && <p>ملاحظة التسليم: {revision.fileNote}</p>}</details>
