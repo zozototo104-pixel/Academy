@@ -9,6 +9,7 @@ import { archiveHash, appendArchiveEntry, readArchiveScope, lockArchiveScope, re
   type ArchiveRequest } from '@/lib/defense-archive'
 import { closeDefenseConnections } from '@/lib/defense-connection-evidence'
 import { defenseModes, externalDefense } from '@/lib/thesis-meeting'
+import { defenseZoomUrl, parseDefenseZoomPasscode } from '@/lib/defense-zoom-sdk'
 import { currentDefenseSession } from '@/lib/defense-sessions'
 import { enqueueOutbox } from '@/lib/outbox'
 import { storeFileBuffer, deleteStoredFile, readStoredFile } from '@/lib/storage'
@@ -322,6 +323,7 @@ export async function POST(req: NextRequest) {
     }
     if (reason.length < 10 || reason.length > (action === 'MINUTES' ? 12000 : 2000)) throw new ResearchError('أدخل المحضر أو سبب القرار', 400)
     let mode = '', meetingUrl: string | null = null, location: string | null = null
+    let zoomPasscode: string | null = null
     if (action === 'SWITCH_PROVIDER') {
       mode = clean(body.mode)
       const url = clean(body.meetingUrl)
@@ -332,10 +334,15 @@ export async function POST(req: NextRequest) {
         catch { throw new ResearchError('رابط الاجتماع يجب أن يكون HTTPS صالحاً', 400) }
       }
       if ((externalDefense(mode) && !meetingUrl) || (mode === 'ONSITE' && (!location || location.length > 500))) throw new ResearchError('حدد رابط الاجتماع أو المكان', 400)
+      if (mode === 'ZOOM') {
+        if (!defenseZoomUrl(meetingUrl)) throw new ResearchError('أدخل رابط Zoom صالحاً عبر HTTPS', 400)
+        try { zoomPasscode = parseDefenseZoomPasscode(body.zoomPasscode) }
+        catch { throw new ResearchError('رمز مرور Zoom غير صالح', 400) }
+      }
       if (mode === 'ONSITE') meetingUrl = null
       else location = null
     }
-    const hash = archiveHash([action, input.committeeRevision, input.lifecycleRevision, reason, mode, meetingUrl, location])
+    const hash = archiveHash([action, input.committeeRevision, input.lifecycleRevision, reason, mode, meetingUrl, location, ...(zoomPasscode !== null ? [{ zoomPasscode }] : [])])
     const result = await db.$transaction(async tx => {
       const { session, thesis } = await lockArchiveScope(tx, input, actor)
       const prior = await priorArchiveEntry(tx, input, actor, hash)
@@ -354,7 +361,7 @@ export async function POST(req: NextRequest) {
       await tx.defenseSignal.updateMany({ where: { sessionId: session.id, consumed: false }, data: { consumed: true } })
       await tx.defenseParticipant.deleteMany({ where: { sessionId: session.id } })
       await tx.defenseGuestInvite.updateMany({ where: { sessionId: session.id, revokedAt: null }, data: { revokedAt: now } })
-      await tx.defenseSession.update({ where: { id: session.id }, data: { mode, meetingUrl, location, lifecycleRevision: { increment: 1 } } })
+      await tx.defenseSession.update({ where: { id: session.id }, data: { mode, meetingUrl, location, zoomPasscode, lifecycleRevision: { increment: 1 } } })
       await tx.thesisSubmission.update({ where: { id: thesis.id }, data: { defenseMode: mode, defenseMeetingUrl: meetingUrl, defenseLocation: location } })
       const entry = await appendArchiveEntry(tx, input, actor, { kind: action, payloadHash: hash,
         text: 'تغيير طريقة المناقشة من ' + session.mode + ' إلى ' + mode + ': ' + reason,
