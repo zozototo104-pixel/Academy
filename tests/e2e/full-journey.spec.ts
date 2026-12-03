@@ -1176,6 +1176,64 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     await expect(learnerPage.getByText('الشهادة صحيحة وموثقة', { exact: true })).toBeVisible()
     expect(await db.notificationOutbox.count({ where: { idempotencyKey: { startsWith: 'thesis-eligible:' + enrollmentId + ':' } } })).toBe(3)
     console.log('BROWSER_NO_RESEARCH 3/3: certificate verified without research, other program remains active')
+    // Regression coverage from the independent responsive audit. These probes
+    // check actionability without clicking logout, changing payment mode or saving settings.
+    const accountWidths = [1024, 1100, 1200, 1280, 1366, 1536, 1920]
+    for (const [who, target] of [[learner, '/dashboard/program/' + encodeURIComponent(program.id)], [supervisor, '/supervisor'], [admin, '/?view=admin']] as const) {
+      const page = await actorPage(who)
+      const viewport = page.viewportSize()
+      await page.goto(target)
+      for (const width of accountWidths) {
+        await page.setViewportSize({ width, height: 900 })
+        const header = page.locator('header').first()
+        if (width < 1536) {
+          const menu = header.getByRole('button', { name: 'القائمة', exact: true })
+          await fitWidth(menu, who.role + ' compact menu at ' + width)
+          if ((await menu.getAttribute('aria-expanded')) !== 'true') await menu.click()
+          const notifications = header.getByRole('button', { name: /^الإشعارات/ })
+          const logout = header.getByRole('button', { name: 'تسجيل الخروج', exact: true })
+          const emailSettings = header.getByRole('button', { name: 'إعدادات البريد الإلكتروني', exact: true })
+          for (const control of [notifications, emailSettings, logout]) {
+            await fitWidth(control, who.role + ' compact account control at ' + width)
+            await control.click({ trial: true })
+          }
+          await menu.click()
+        } else {
+          for (const control of [
+            header.getByRole('button', { name: 'الإشعارات', exact: true }),
+            header.getByRole('button', { name: 'فتح الملف الشخصي المختصر', exact: true }),
+            header.getByRole('button', { name: 'خروج', exact: true }),
+          ]) {
+            await fitWidth(control, who.role + ' desktop account control at ' + width)
+            await control.click({ trial: true })
+          }
+        }
+      }
+      if (viewport) await page.setViewportSize(viewport)
+    }
+    const settingsAuditPage = await actorPage(admin)
+    const settingsViewport = settingsAuditPage.viewportSize()
+    await settingsAuditPage.goto('/?view=admin')
+    await settingsAuditPage.getByRole('tab', { name: 'البريد والدفع والفيديو', exact: true }).click({ timeout: 60_000 })
+    await settingsAuditPage.getByRole('tab', { name: 'بوابات الدفع', exact: true }).click()
+    for (const width of [320, 360, 390, 414, 768, 1024, 1280]) {
+      await settingsAuditPage.setViewportSize({ width, height: 844 })
+      const modeGroup = settingsAuditPage.getByRole('group', { name: 'وضع الدفع العام' })
+      for (const name of ['LIVE', 'SANDBOX']) {
+        const control = modeGroup.getByRole('button', { name, exact: true })
+        await fitWidth(control, 'payment mode ' + name + ' at ' + width)
+        await control.click({ trial: true })
+      }
+    }
+    await settingsAuditPage.getByRole('tab', { name: 'TURN للفيديو', exact: true }).click()
+    for (const width of [320, 360, 390, 414, 768, 1024, 1280]) {
+      await settingsAuditPage.setViewportSize({ width, height: 844 })
+      const saveTurn = settingsAuditPage.getByRole('button', { name: 'حفظ إعدادات TURN', exact: true })
+      await fitWidth(saveTurn, 'TURN save at ' + width)
+      await saveTurn.click({ trial: true })
+    }
+    if (settingsViewport) await settingsAuditPage.setViewportSize(settingsViewport)
+    console.log('BROWSER_AUDIT_UI_ACCOUNT_SETTINGS: all roles account navigation at breakpoint widths; payment and TURN actionability without writes')
     // Verify the assigned supervisor against the actual eligible registration.
     const supervisorPage = await actorPage(supervisor)
     const supervisorViewport = supervisorPage.viewportSize()
