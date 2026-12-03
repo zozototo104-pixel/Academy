@@ -521,6 +521,46 @@ describe('admin candidate correction', () => {
   })
 })
 
+describe('candidate correction safety', () => {
+  const edit = (c: any, changes: Record<string, unknown> = {}) =>
+    candidateRoute.PATCH(new NextRequest('http://localhost/x', {
+      method: 'PATCH', body: JSON.stringify({ action: 'edit', expectedUpdatedAt: c.updatedAt.toISOString(),
+        reason: 'Synthetic correction', phone: '+12025550101', ...changes }),
+    }), ctx('exam-1', c.id))
+
+  test('revokes unused invitations and preserves used invitations and an established profile phone', async () => {
+    const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1', phone: '+12025550100', updatedAt: new Date('2026-01-01') })
+    users[0].phone = '+12025550109'
+    const stale = c.updatedAt.toISOString()
+    invitations.push(
+      { id: 'unused-1', candidateId: c.id, status: 'PENDING', createdAt: new Date() },
+      { id: 'unused-2', candidateId: c.id, status: 'PENDING', createdAt: new Date() },
+      { id: 'used-1', candidateId: c.id, status: 'USED', createdAt: new Date() },
+    )
+    const result = await edit(c)
+    expect(result.status).toBe(200)
+    expect(await result.json()).toMatchObject({ revokedInvitations: 2, accountPhoneUpdated: false })
+    expect(invitations.map(i => i.status)).toEqual(['REVOKED', 'REVOKED', 'USED'])
+    expect(users[0].phone).toBe('+12025550109')
+    expect((await edit(c, { expectedUpdatedAt: stale })).status).toBe(409)
+    expect(auditRows).toHaveLength(1)
+    expect(JSON.parse(auditRows[0].details)).toMatchObject({ before: { phone: '+12025550100' }, after: { phone: '+12025550101' } })
+  })
+
+  test('rejects invalid correction, missing reason, self-application and linked admission', async () => {
+    const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1' })
+    const original = JSON.stringify(c)
+    expect((await edit(c, { phone: '123' })).status).toBe(400)
+    expect((await edit(c, { reason: '' })).status).toBe(400)
+    expect(JSON.stringify(c)).toBe(original)
+    const self = seedApprovedCandidate({ submittedBy: 'CANDIDATE', userId: 'user-2' })
+    expect((await edit(self)).status).toBe(409)
+    const linked = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-2', admissionApplicationId: 'synthetic-admission' })
+    expect((await edit(linked)).status).toBe(409)
+    expect(auditRows).toHaveLength(0)
+  })
+})
+
 describe('admin direct payment — official invoice and receipt', () => {
   test('records the actual amount once, issues a receipt and unblocks the exam invitation', async () => {
     const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1' })
