@@ -3,6 +3,7 @@
 import dynamic from 'next/dynamic'
 import { useEffect } from 'react'
 import { useAppStore } from '@/lib/store'
+import { routeStateFromLocation } from '@/lib/app-routes'
 import { Header, Footer, FloatingActions } from '@/components/aact/Shell'
 import { ApplyView } from '@/components/aact/ApplyView'
 
@@ -27,7 +28,21 @@ export function ApplyStandaloneClient() {
 
   useEffect(() => {
     const controller = new AbortController()
-    useAppStore.setState({ view: 'apply', mobileMenuOpen: false })
+    const syncRoute = () => {
+      const route = routeStateFromLocation(window.location.pathname, window.location.search)
+      useAppStore.setState({
+        view: route.view,
+        authTab: route.authTab || 'login',
+        applyTab: route.applyTab || 'apply',
+        mobileMenuOpen: false,
+        programsFilter: route.programsFilter || null,
+        programDetailsId: route.programDetailsId || null,
+        activeProgramId: route.activeProgramId || null,
+        ...(route.view === 'apply' && route.applyTab === 'track' ? { applyProgramTitle: null, applyProgramId: null } : {}),
+      })
+    }
+    syncRoute()
+    window.addEventListener('popstate', syncRoute)
     if (!useAppStore.getState().user) {
       void fetch('/api/auth/me', { cache: 'no-store', signal: controller.signal })
         .then((response) => response.ok ? response.json() : null)
@@ -37,7 +52,10 @@ export function ApplyStandaloneClient() {
         })
         .catch(() => {})
     }
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      window.removeEventListener('popstate', syncRoute)
+    }
   }, [])
 
   const effectiveView = view === 'home' ? 'apply' : view
