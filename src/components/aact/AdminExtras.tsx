@@ -12,6 +12,8 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
+import { Calendar } from '@/components/ui/calendar'
+import { ar } from 'date-fns/locale'
 import { CertificateDialog, CertificateData } from '@/components/aact/CertificateDialog'
 import CertificateStampEditor, { CertificateStudentNotifyButton, parseCertificateStampLayout, serializeCertificateStampLayout as serializeStampLayout, type CertificateStampField, type CertificateStampLayout } from '@/components/aact/CertificateStampEditor'
 import { AdminAITab } from '@/components/aact/AdminAITab'
@@ -19,7 +21,7 @@ import { AdminListToolbar, AdminPager, matchesAdminSearch, pageItems, safePage }
 import { RefreshPaymentAmountButton } from '@/components/aact/RefreshPaymentAmountButton'
 import { useAdminActionDialog } from '@/components/aact/AdminActionDialog'
 import {
-  Loader2, Gavel, CalendarClock, CheckCircle2, XCircle, Banknote, TrendingUp, Globe2,
+  Loader2, Gavel, CalendarClock, CalendarDays, CheckCircle2, XCircle, Banknote, TrendingUp, Globe2,
   Award, Settings2, ScrollText, Mail, FileDown, Plus, Users2, ReceiptText, Bot,
   FileSignature, Video, RefreshCw, ShieldCheck, Trash2, KeyRound, Upload, Eye, ExternalLink, FileText, Copy, Check,
 } from 'lucide-react'
@@ -865,6 +867,109 @@ const ACCREDITATION_TYPE_LABELS: Record<string, string> = {
   QUALITY: 'اعتماد الجودة',
 }
 
+
+// ===== حقل تاريخ+وقت المنحة (تقويم عربي مضمّن بدل datetime-local) =====
+// حقل datetime-local الأصلي يعرض توضيحه معكوسًا («موي/رهش/فنس») في الصفحة
+// العربية، ويعلن السنة باسم «سنة الصنع»، ومنتقيه المنبثق يغطي حقول النموذج
+// تحته. هذا الحقل يستبدله بتقويم عربي مضمّن في تدفق النموذج (يدفع المحتوى
+// تحته بدل تغطيته) وحقل وقت نصي «ساعة:دقيقة» بنظام 24 ساعة بلا منبثق.
+// القيمة المحفوظة بنفس صيغة datetime-local («YYYY-MM-DDTHH:MM» بالتوقيت
+// المحلي) فلا يتغير منطق الحفظ في الخادم.
+function splitGrantDateTime(value: string): { date: string; time: string } {
+  if (!value) return { date: '', time: '' }
+  const [date, time] = value.split('T')
+  return { date: date || '', time: (time || '').slice(0, 5) }
+}
+function formatGrantDateAr(date: string): string {
+  if (!date) return ''
+  const [y, m, d] = date.split('-').map(Number)
+  if (!y || !m || !d) return date
+  return new Date(y, m - 1, d).toLocaleDateString('ar-EG', { day: 'numeric', month: 'long', year: 'numeric' })
+}
+function parseGrantDate(date: string): Date | undefined {
+  if (!date) return undefined
+  const [y, m, d] = date.split('-').map(Number)
+  if (!y || !m || !d) return undefined
+  return new Date(y, m - 1, d)
+}
+function toLocalDateTimeInput(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  const h = String(d.getHours()).padStart(2, '0')
+  const min = String(d.getMinutes()).padStart(2, '0')
+  return `${y}-${m}-${day}T${h}:${min}`
+}
+const GRANT_TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/
+
+function GrantDateTimeField({ id, label, value, onChange, open, onToggle, minDate, defaultTime }: {
+  id: string; label: string; value: string; onChange: (next: string) => void
+  open: boolean; onToggle: () => void; minDate?: string; defaultTime: '00:00' | '23:59'
+}) {
+  const { date, time } = splitGrantDateTime(value)
+  const [timeText, setTimeText] = useState(time)
+  useEffect(() => { setTimeText(time) }, [time])
+  const minDateObj = minDate ? parseGrantDate(splitGrantDateTime(minDate).date) : undefined
+  const commitTime = (next: string) => {
+    if (!GRANT_TIME_RE.test(next)) { setTimeText(time); return }
+    if (!date) { setTimeText(next); return }
+    onChange(`${date}T${next}`)
+  }
+  const pickDate = (picked: Date | undefined) => {
+    if (!picked) return
+    const y = picked.getFullYear()
+    const m = String(picked.getMonth() + 1).padStart(2, '0')
+    const d = String(picked.getDate()).padStart(2, '0')
+    const nextTime = GRANT_TIME_RE.test(timeText) ? timeText : defaultTime
+    setTimeText(nextTime)
+    onChange(`${y}-${m}-${d}T${nextTime}`)
+    onToggle()
+  }
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      <div className="flex min-w-0 items-center gap-2">
+        <Button type="button" variant="outline" id={id} onClick={onToggle} aria-expanded={open}
+          className="h-10 min-w-0 flex-1 justify-start gap-2 px-3 text-sm font-bold">
+          <CalendarDays className="h-4 w-4 shrink-0 text-[#a8841a]" />
+          <span className="min-w-0 truncate">{date ? formatGrantDateAr(date) : 'اختر التاريخ'}</span>
+        </Button>
+        <Input
+          aria-label="الوقت (ساعة:دقيقة بنظام 24 ساعة)"
+          dir="ltr"
+          inputMode="numeric"
+          placeholder="09:00"
+          title="الوقت بنظام 24 ساعة (ساعة:دقيقة)"
+          className="w-[104px] shrink-0 text-center"
+          value={timeText}
+          onChange={(e) => setTimeText(e.target.value.replace(/[^0-9:]/g, '').slice(0, 5))}
+          onBlur={() => commitTime(timeText)}
+        />
+        {date && (
+          <Button type="button" variant="ghost" size="sm" className="h-10 shrink-0 px-2 text-xs" onClick={() => { setTimeText(''); onChange('') }}>
+            مسح
+          </Button>
+        )}
+      </div>
+      {open && (
+        <div className="rounded-xl border bg-white p-2">
+          <Calendar
+            mode="single"
+            required
+            locale={ar}
+            selected={parseGrantDate(date)}
+            onSelect={pickDate}
+            disabled={minDateObj ? { before: minDateObj } : undefined}
+          />
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function AdminFinanceTab() {
   const { toast } = useToast()
   const { confirmAction, promptAction, dialog: actionDialog } = useAdminActionDialog()
@@ -899,10 +1004,12 @@ export function AdminFinanceTab() {
   const [grantPolicyError, setGrantPolicyError] = useState('')
   const [grantSelection, setGrantSelection] = useState<Record<string, string>>({})
   const [grantQuoteDialog, setGrantQuoteDialog] = useState<{ payment: PaymentRow; quote: OrganizedGrantQuote } | null>(null)
+  const [editingPolicyId, setEditingPolicyId] = useState<string | null>(null)
+  const [grantCalendarOpen, setGrantCalendarOpen] = useState<'startsAt' | 'endsAt' | null>(null)
   const [grantForm, setGrantForm] = useState({
     title: '', scope: 'PROGRAM', programIds: [] as string[], seatLimits: {} as Record<string, string>, admissionId: '',
     accreditationTypes: [] as string[], agentId: '',
-    coverage: 'TUITION', valueMode: 'FULL', value: '', reason: '', startsAt: '', endsAt: '',
+    coverage: 'TUITION', valueMode: 'FULL', value: '', reason: '', startsAt: '', endsAt: '', active: false,
   })
   const [openFinanceSection, setOpenFinanceSection] = useState<'payments' | 'reports' | 'grants' | null>('payments')
   const toggleFinanceSection = (section: 'payments' | 'reports' | 'grants') => {
@@ -963,25 +1070,99 @@ export function AdminFinanceTab() {
     if (grantSaving) return
     setGrantSaving(true)
     try {
-      const result = await api<{ policy: OrganizedGrantPolicy }>('/api/admin/payments/waivers', {
-        method: 'POST',
-        body: JSON.stringify({
-          action: 'CREATE_POLICY', ...grantForm, value: Number(grantForm.value || 0),
-          startsAt: grantForm.startsAt ? new Date(grantForm.startsAt).toISOString() : null,
-          endsAt: grantForm.endsAt ? new Date(grantForm.endsAt).toISOString() : null,
-        }),
-      })
-      toast({
-        title: 'تم حفظ المنحة غير مفعّلة',
-        description: result.policy.title + ' — راجع الشروط والمقاعد، ثم فعّلها من القائمة.',
-      })
-      setGrantForm({ title: '', scope: 'PROGRAM', programIds: [], seatLimits: {}, admissionId: '', accreditationTypes: [], agentId: '', coverage: 'TUITION', valueMode: 'FULL', value: '', reason: '', startsAt: '', endsAt: '' })
+      if (editingPolicyId) {
+        const result = await api<{ policy: OrganizedGrantPolicy }>('/api/admin/payments/waivers', {
+          method: 'PATCH',
+          body: JSON.stringify({
+            action: 'UPDATE_POLICY', policyId: editingPolicyId, ...grantForm, value: Number(grantForm.value || 0),
+            startsAt: grantForm.startsAt ? new Date(grantForm.startsAt).toISOString() : null,
+            endsAt: grantForm.endsAt ? new Date(grantForm.endsAt).toISOString() : null,
+          }),
+        })
+        toast({
+          title: 'تم تعديل المنحة',
+          description: result.policy.title + ' — راجع الشروط والمقاعد، ثم فعّلها من القائمة إن كانت موقوفة.',
+        })
+      } else {
+        const result = await api<{ policy: OrganizedGrantPolicy }>('/api/admin/payments/waivers', {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'CREATE_POLICY', ...grantForm, value: Number(grantForm.value || 0),
+            startsAt: grantForm.startsAt ? new Date(grantForm.startsAt).toISOString() : null,
+            endsAt: grantForm.endsAt ? new Date(grantForm.endsAt).toISOString() : null,
+          }),
+        })
+        toast({
+          title: 'تم حفظ المنحة غير مفعّلة',
+          description: result.policy.title + ' — راجع الشروط والمقاعد، ثم فعّلها من القائمة.',
+        })
+      }
+      setEditingPolicyId(null)
+      setGrantCalendarOpen(null)
+      setGrantForm({ title: '', scope: 'PROGRAM', programIds: [], seatLimits: {}, admissionId: '', accreditationTypes: [], agentId: '', coverage: 'TUITION', valueMode: 'FULL', value: '', reason: '', startsAt: '', endsAt: '', active: false })
       setGrantStudentSearch('')
       setGrantAgentSearch('')
       setGrantAgents([])
       await loadGrantPolicies()
     } catch (error: any) {
-      toast({ title: 'لم تُحفظ المنحة', description: error?.message || 'تحقق من الحقول والشروط', variant: 'destructive' })
+      toast({ title: editingPolicyId ? 'لم تُحفظ تعديلات المنحة' : 'لم تُحفظ المنحة', description: error?.message || 'تحقق من الحقول والشروط', variant: 'destructive' })
+    } finally { setGrantSaving(false) }
+  }
+
+  const startGrantEdit = (policy: OrganizedGrantPolicy) => {
+    const isAccreditation = (policy.accreditationTypes?.length || 0) > 0
+    setGrantKind(isAccreditation ? 'ACCREDITATION' : 'STUDENT')
+    setEditingPolicyId(policy.id)
+    setGrantCalendarOpen(null)
+    setGrantForm({
+      title: policy.title,
+      scope: policy.scope,
+      programIds: [...policy.programIds],
+      seatLimits: Object.fromEntries((policy.programAvailability || [])
+        .filter((item) => item.seats != null)
+        .map((item) => [item.programId, String(item.seats)])),
+      admissionId: policy.admissionId || '',
+      accreditationTypes: [...(policy.accreditationTypes || [])],
+      agentId: policy.agentId || '',
+      coverage: policy.coverage,
+      valueMode: policy.valueMode,
+      value: policy.valueMode === 'FULL' ? '' : String(policy.value),
+      reason: policy.reason,
+      startsAt: toLocalDateTimeInput(policy.startsAt),
+      endsAt: toLocalDateTimeInput(policy.endsAt),
+      active: policy.active,
+    })
+    setGrantStudentSearch('')
+    setGrantAgentSearch('')
+    setGrantAgents([])
+  }
+
+  const cancelGrantEdit = () => {
+    setEditingPolicyId(null)
+    setGrantCalendarOpen(null)
+    setGrantForm({ title: '', scope: 'PROGRAM', programIds: [], seatLimits: {}, admissionId: '', accreditationTypes: [], agentId: '', coverage: 'TUITION', valueMode: 'FULL', value: '', reason: '', startsAt: '', endsAt: '', active: false })
+    setGrantStudentSearch('')
+    setGrantAgentSearch('')
+    setGrantAgents([])
+  }
+
+  const deleteGrantPolicy = async (policy: OrganizedGrantPolicy) => {
+    if (grantSaving) return
+    const confirmed = await confirmAction({
+      title: 'حذف المنحة',
+      description: 'سيُحذف تعريف «' + policy.title + '» نهائيًا. لا يمكن حذف منحة صدرت منها أكواد أو لها عمليات إصدار نشطة — أوقف إصدارها الجديد بدل الحذف إن كانت كذلك.',
+      confirmLabel: 'حذف نهائي',
+      tone: 'danger',
+    })
+    if (!confirmed) return
+    setGrantSaving(true)
+    try {
+      await api('/api/admin/payments/waivers?policyId=' + encodeURIComponent(policy.id), { method: 'DELETE' })
+      toast({ title: 'تم حذف المنحة', description: policy.title })
+      if (editingPolicyId === policy.id) cancelGrantEdit()
+      await loadGrantPolicies()
+    } catch (error: any) {
+      toast({ title: 'تعذر حذف المنحة', description: error?.message || 'حاول مجددًا', variant: 'destructive' })
     } finally { setGrantSaving(false) }
   }
 
@@ -1483,7 +1664,7 @@ export function AdminFinanceTab() {
     <div className="mt-4 space-y-5">
       {actionDialog}
       <Dialog open={Boolean(grantQuoteDialog)} onOpenChange={(open) => { if (!open && !grantSaving) setGrantQuoteDialog(null) }}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-[calc(100%-2rem)] sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>معاينة المنحة قبل إصدار الكود</DialogTitle>
             <DialogDescription>يُعاد حساب الأهلية والمبلغ من الخادم لحظة الإصدار، دون تغيير نظام المنح المالي.</DialogDescription>
@@ -1573,6 +1754,11 @@ export function AdminFinanceTab() {
             <div>
               <h3 className="text-base font-black text-[#0f2b46]">تنظيم المنح العامة والتخصصية والفردية</h3>
               <p className="mt-1 text-xs font-bold leading-6 text-slate-600">هذه الطبقة تنظم من يستحق الإعفاء وقيمته، ثم تسلمه لنظام الأكواد والفواتير الحالي. حملات المقاعد ومواعيد التقديم منفصلة عن هذه الإدارة.</p>
+              {editingPolicyId && (
+                <p role="status" className="mt-3 rounded-xl border border-sky-200 bg-sky-50 p-3 text-xs font-black leading-6 text-sky-900">
+                  تعديل منحة محفوظة — إن صدرت منها أكواد من قبل فالحقول المالية (النطاق والتغطية والقيمة والتخصصات والمستفيد) مقفلة ولا يقبل الخادم تغييرها؛ ويمكنك تعديل الاسم والسبب والتواريخ والنشاط فقط.
+                </p>
+              )}
               {!grantOrganizationReady && (
                 <p role="status" className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-black leading-6 text-amber-900">
                   تنظيم المنح والحملات قيد التحصين. إنشاء تعريفات جديدة وإصدار أكواد من التنظيم موقوفان حتى اكتمال الجداول المستقلة والتحقق من سلامة المقاعد. إصدار الإعفاءات الحالي وإعادة الإرسال والاعتماد في المالية مستمر كما كان.
@@ -1633,19 +1819,23 @@ export function AdminFinanceTab() {
                     value={grantForm.value} onChange={(e) => setGrantForm((p) => ({ ...p, value: e.target.value }))} />
                 </div>
               )}
-              <div className="space-y-1.5">
-                <Label htmlFor="grant-starts-at">بداية فترة المنحة (اختياري)</Label>
-                <Input id="grant-starts-at" type="datetime-local" dir="ltr"
-                  value={grantForm.startsAt}
-                  onChange={(e) => setGrantForm((prev) => ({ ...prev, startsAt: e.target.value }))} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="grant-ends-at">نهاية فترة المنحة (اختياري)</Label>
-                <Input id="grant-ends-at" type="datetime-local" dir="ltr"
-                  min={grantForm.startsAt || undefined}
-                  value={grantForm.endsAt}
-                  onChange={(e) => setGrantForm((prev) => ({ ...prev, endsAt: e.target.value }))} />
-              </div>
+              <GrantDateTimeField
+                id="grant-starts-at" label="بداية فترة المنحة (اختياري)"
+                value={grantForm.startsAt}
+                onChange={(next) => setGrantForm((prev) => ({ ...prev, startsAt: next }))}
+                open={grantCalendarOpen === 'startsAt'}
+                onToggle={() => setGrantCalendarOpen((current) => (current === 'startsAt' ? null : 'startsAt'))}
+                defaultTime="00:00"
+              />
+              <GrantDateTimeField
+                id="grant-ends-at" label="نهاية فترة المنحة (اختياري)"
+                value={grantForm.endsAt}
+                onChange={(next) => setGrantForm((prev) => ({ ...prev, endsAt: next }))}
+                open={grantCalendarOpen === 'endsAt'}
+                onToggle={() => setGrantCalendarOpen((current) => (current === 'endsAt' ? null : 'endsAt'))}
+                minDate={grantForm.startsAt || undefined}
+                defaultTime="23:59"
+              />
               <div className="space-y-1.5 sm:col-span-2">
                 <Label htmlFor="grant-reason">سبب المنحة ومرجع القرار</Label>
                 <Textarea id="grant-reason" rows={2} value={grantForm.reason}
@@ -1746,11 +1936,25 @@ export function AdminFinanceTab() {
                 )}
               </div>
             )}
+            {editingPolicyId && (
+              <label className="flex min-w-0 cursor-pointer items-start gap-2 rounded-xl border bg-white p-3 text-xs font-bold">
+                <input type="checkbox" className="mt-1" checked={grantForm.active}
+                  onChange={(e) => setGrantForm((p) => ({ ...p, active: e.target.checked }))} />
+                <span className="min-w-0 break-words">المنحة نشطة للإصدار (إلغاء التحديد يوقف إصدار أكواد جديدة منها دون حذفها)</span>
+              </label>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="max-w-xl text-[11px] font-bold leading-5 text-slate-500">النسبة تُحوّل إلى سنتات على الخادم وقت إصدار الكود. الإعفاء الجزئي من رسوم التسجيل وحدها غير مدعوم حاليًا، لذلك لا يُعرض كخيار قابل للإصدار.</p>
-              <Button type="button" disabled={grantSaving || !grantOrganizationReady} onClick={() => void saveGrantPolicy()}>
-                {grantSaving ? 'جارٍ الحفظ…' : 'حفظ تعريف المنحة'}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {editingPolicyId && (
+                  <Button type="button" variant="outline" disabled={grantSaving} onClick={() => cancelGrantEdit()}>
+                    إلغاء التعديل
+                  </Button>
+                )}
+                <Button type="button" disabled={grantSaving || !grantOrganizationReady} onClick={() => void saveGrantPolicy()}>
+                  {grantSaving ? 'جارٍ الحفظ…' : editingPolicyId ? 'حفظ تعديل المنحة' : 'حفظ تعريف المنحة'}
+                </Button>
+              </div>
             </div>
           </CardContent>
         </Card>
@@ -1821,6 +2025,14 @@ export function AdminFinanceTab() {
                   <Button size="sm" type="button" variant="outline" disabled={grantSaving || !grantOrganizationReady} onClick={() => void toggleGrantPolicy(policy.id)}>
                     {policy.active ? 'إيقاف إصدار جديد' : 'تفعيل المنحة'}
                   </Button>
+                  <div className="flex shrink-0 gap-2">
+                    <Button size="sm" type="button" variant="outline" disabled={grantSaving || !grantOrganizationReady} onClick={() => startGrantEdit(policy)}>
+                      تعديل
+                    </Button>
+                    <Button size="sm" type="button" variant="outline" className="text-red-700 hover:bg-red-50 hover:text-red-800" disabled={grantSaving || !grantOrganizationReady} onClick={() => void deleteGrantPolicy(policy)}>
+                      حذف
+                    </Button>
+                  </div>
                 </div>
               </div>
             ))}
