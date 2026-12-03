@@ -309,6 +309,86 @@ async function main() {
     assert.equal(await db.notification.count({ where: { userId: ids.admin } }), platformBeforeRace)
     assert.equal(delivered.get(addresses.admin), 3)
     console.log('PASS: real loopback SMTP and PostgreSQL: exact recipients, no duplicate dispatch, explicit rejection retry, unknown acceptance never replayed, changed mailbox and withdrawn admin never retried, removed committee member and postponed appointment suppressed')
+    // The existing title producers have their own route integration tests.
+    // Here exercise their exact queued keys with actual PostgreSQL + SMTP,
+    // including a pending offer, an already failed retry, and a revoked mandate.
+    const titleStudentId = 'smoke-title-student'
+    const titleMailbox = 'research-title@student.example.test'
+    allowed.add(titleMailbox)
+    refuseInitially.add(titleMailbox)
+    await db.user.create({ data: { id: titleStudentId, email: titleMailbox, role: 'STUDENT',
+      status: 'ACTIVE', name: 'Synthetic title student', password: 'not-a-login' } })
+    async function titleScope(id: string) {
+      await db.program.create({ data: { id, slug: id, titleAr: 'Synthetic title programme', description: 'Fixture only', category: 'MASTERS' } })
+      await db.admissionApplication.create({ data: {
+        id, reference: id, fullName: 'Synthetic title student', email: titleMailbox, phone: '123',
+        country: 'PS', education: 'MASTER', program: 'Synthetic title programme', programId: id,
+        userId: titleStudentId, supervisorId: committeeId, status: 'THESIS',
+      } })
+      return { admissionId: id, programId: id, userId: titleStudentId }
+    }
+    const offerScope = await titleScope('smoke-title-offers')
+    async function offer(id: string) {
+      await db.thesisTitleSuggestion.create({ data: { ...offerScope, id, title: 'Synthetic optional research title',
+        rationale: 'Synthetic academic rationale', proposedById: ids.admin, proposedByName: 'Synthetic admin', proposedByRole: 'ADMIN' } })
+      return enqueueOutbox(db, { key: 'thesis-title-suggestion:' + id, kind: 'THESIS',
+        recipientUserId: titleStudentId, title: 'Synthetic optional title notice', body: 'Fixture only', link: '/dashboard' })
+    }
+    await offer('smoke-title-retry')
+    await dispatchOutboxBatch(db)
+    const failedOffer = await load('thesis-title-suggestion:smoke-title-retry')
+    assert.equal(failedOffer.emailStatus, 'FAILED')
+    assert.equal(failedOffer.recipients[0]?.attempts, 1)
+    assert.equal(delivered.get(titleMailbox), undefined)
+    assert.equal(await db.notification.count({ where: { userId: titleStudentId } }), 1)
+    await offer('smoke-title-before-dispatch')
+    await db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${offerScope.admissionId} FOR UPDATE`
+      await tx.thesisTitleSuggestion.updateMany({
+        where: { id: { in: ['smoke-title-retry', 'smoke-title-before-dispatch'] } },
+        data: { status: 'WITHDRAWN' },
+      })
+    })
+    const mandateScope = await titleScope('smoke-title-mandate')
+    const mandateId = 'smoke-title-released'
+    await db.thesisTopicRequest.create({ data: { ...mandateScope, id: mandateId,
+      proposedTitle: 'Synthetic assigned research title', status: 'APPROVED', mandatoryPolicyRef: 'FIXTURE-POLICY' } })
+    const mandateKey = 'thesis-mandatory-title:' + mandateId
+    await enqueueOutbox(db, { key: mandateKey + ':assigned', kind: 'THESIS', recipientUserId: titleStudentId,
+      title: 'Synthetic mandate notice', body: 'Fixture only' })
+    await enqueueOutbox(db, { key: mandateKey + ':supervisor', kind: 'THESIS', recipientUserId: committeeId,
+      title: 'Synthetic mandate supervisor notice', body: 'Fixture only' })
+    await db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${mandateScope.admissionId} FOR UPDATE`
+      await tx.thesisTopicRequest.update({ where: { id: mandateId }, data: {
+        mandatoryRevokedAt: new Date(), mandatoryRevokedById: ids.admin, mandatoryRevocationReason: 'Synthetic release',
+      } })
+      await enqueueOutbox(tx, { key: mandateKey + ':revoked', kind: 'THESIS', recipientUserId: titleStudentId,
+        title: 'Synthetic historical release notice', body: 'Fixture only' })
+    })
+    await offer('smoke-title-still-offered')
+    const supervisorBeforeTitles = await db.notification.count({ where: { userId: committeeId } })
+    await Promise.all([dispatchOutboxBatch(db), dispatchOutboxBatch(db)])
+    await dispatchOutboxBatch(db)
+    for (const staleKey of ['thesis-title-suggestion:smoke-title-before-dispatch', mandateKey + ':assigned', mandateKey + ':supervisor']) {
+      const suppressed = await load(staleKey)
+      assert.equal(suppressed.emailStatus, 'SKIPPED')
+      assert.equal(suppressed.recipients.length, 0)
+    }
+    const withdrawnRetry = await load('thesis-title-suggestion:smoke-title-retry')
+    assert.equal(withdrawnRetry.emailStatus, 'SKIPPED')
+    assert.equal(withdrawnRetry.recipients[0]?.status, 'SKIPPED')
+    assert.equal(withdrawnRetry.recipients[0]?.attempts, 1)
+    assert.equal((await load('thesis-title-suggestion:smoke-title-still-offered')).emailStatus, 'SENT')
+    assert.equal((await load(mandateKey + ':revoked')).emailStatus, 'SENT')
+    assert.equal(delivered.get(titleMailbox), 2)
+    assert.equal(await db.notification.count({ where: { userId: titleStudentId } }), 3)
+    assert.equal(await db.notification.count({ where: { userId: committeeId } }), supervisorBeforeTitles)
+    assert.equal(delivered.get(committeeMailbox), undefined)
+    const releasedTitle = await db.thesisTopicRequest.findUniqueOrThrow({ where: { id: mandateId } })
+    assert.equal(releasedTitle.status, 'APPROVED')
+    assert.ok(releasedTitle.mandatoryRevokedAt)
+    console.log('PASS: title withdrawals and mandatory release suppress stale platform/email delivery and retries; valid and historical release notices still deliver')
     console.log('PASS: concurrent cancellation wins the locked email-retry decision; no additional SMTP delivery')
   } finally {
     await db.$disconnect()
