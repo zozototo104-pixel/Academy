@@ -122,6 +122,11 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
           currentCandidate.fullName !== invitation.candidate.fullName) {
         throw new ComprehensiveExamPhase2Error(409, 'CANDIDATE_CHANGED', 'تغيّرت بيانات المرشح — حدّث القائمة قبل تجديد الدعوة')
       }
+      const sending = await tx.comprehensiveExamInvitation.findFirst({
+        where: { candidateId, OR: [{ emailStatus: 'SENDING' }, { whatsappStatus: 'SENDING' }] },
+        select: { id: true },
+      })
+      if (sending) throw new ComprehensiveExamPhase2Error(409, 'INVITATION_SENDING', 'إرسال دعوة سابقة قيد التنفيذ أو يحتاج تحققًا من التسليم؛ حدّث القائمة قبل تجديد الدعوة')
       const readyExam = await tx.comprehensiveExam.findFirst({ where: { id: exam.id, status: 'READY' }, select: { id: true } })
       if (!readyExam) throw new ComprehensiveExamPhase2Error(409, 'EXAM_NOT_READY', 'أُلغي نشر الامتحان أثناء تجديد الدعوة')
       // Revalidate the original row *inside* the serializable transaction:
@@ -144,7 +149,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
         if (claim.count !== 1) throw new ComprehensiveExamPhase2Error(409, 'INVITATION_CHANGED', 'تغيرت حالة الدعوة — حدّث القائمة')
       }
       return tx.comprehensiveExamInvitation.create({
-        data: { candidateId: invitation.candidateId, token: newToken, expiresAt: newExpiresAt, status: 'PENDING', createdById: admin.id },
+        data: { candidateId: invitation.candidateId, token: newToken, expiresAt: newExpiresAt, status: 'PENDING', emailStatus: 'SENDING', whatsappStatus: 'SENDING', createdById: admin.id },
       })
     }, { isolationLevel: 'Serializable' })
     const inviteUrl = buildComprehensiveExamInviteUrl(newToken)
