@@ -720,6 +720,8 @@ beforeEach(() => {
   tuitionPlan = null
   agentApplications.clear()
   certificates.splice(0, certificates.length)
+  certificateEmails.splice(0, certificateEmails.length)
+  failCertificateCreateOnce = false
   examAttempts.splice(0, examAttempts.length)
   certPhantomSerial = null
   tuitionInvoiceCollisionOnce = false
