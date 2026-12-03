@@ -2582,8 +2582,10 @@ pgTest('attempt archive, provider switching and optional advisory never reset hu
     expect((await read(entryId)).status).toBe(404)
     actor = supervisor
     const switchAction = { action: 'SWITCH_PROVIDER', requestId: prefix + '-switch', mode: 'ZOOM',
-      meetingUrl: 'https://zoom.us/j/12345', reason: 'تعذر الاتصال المستمر بالقاعة' }
+      meetingUrl: 'https://zoom.us/j/12345678901', reason: 'تعذر الاتصال المستمر بالقاعة' }
     expect((await act({ ...switchAction, meetingUrl: 'http://invalid.test' })).status).toBe(400)
+    expect((await act({ ...switchAction, meetingUrl: 'https://zoom.us/pricing' })).status).toBe(400)
+    expect((await db.defenseSession.findUniqueOrThrow({ where: { id: session.id } })).mode).toBe('ACADEMY')
     expect((await act(switchAction)).status).toBe(200)
     expect((await (await act(switchAction)).json()).duplicate).toBe(true)
     const updated = await db.defenseSession.findUniqueOrThrow({ where: { id: session.id } })
