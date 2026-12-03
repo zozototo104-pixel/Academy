@@ -511,8 +511,13 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
 
   const dispatchAdminTab = (tab: string | null, detail: Record<string, any> = {}) => {
     if (!tab) return
+    // The URL now selects the tab. Retry only the auxiliary target payload,
+    // and never pull an administrator back after they navigate elsewhere.
+    if (!Object.keys(detail).some(key => key !== 'tab' && key !== 'view')) return
+    const targetHref = window.location.href
     ;[80, 250, 600, 1100].forEach((delay) => {
       window.setTimeout(() => {
+        if (window.location.href !== targetHref || useAppStore.getState().view !== 'admin') return
         window.dispatchEvent(new CustomEvent('aact-admin-tab', { detail: { ...detail, tab } }))
       }, delay)
     })
