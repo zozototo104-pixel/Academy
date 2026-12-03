@@ -35,9 +35,9 @@ mock.module('@/lib/mailer', () => ({
   },
 }))
 mock.module('@/lib/whatsapp-cloud', () => ({
-  sendOfficialWhatsAppTemplate: async (to: string, template: string, params: string[], options?: { languageCode?: string; wabaId?: string; headerImageUrl?: string; beforeRequest?: () => void | Promise<void> }) => {
+  sendOfficialWhatsAppTemplate: async (to: string, template: string, params: string[], options?: { languageCode?: string; wabaId?: string; headerImageUrl?: string; callbackData?: string; beforeRequest?: (senderPhoneNumberId: string) => void | Promise<void> }) => {
     if (whatsappBehavior === 'PREFLIGHT') throw new Error('template preflight rejected')
-    await options?.beforeRequest?.()
+    await options?.beforeRequest?.('synthetic-meta-sender')
     if (whatsappBehavior === 'REJECTED') throw Object.assign(new Error('Meta: insufficient balance (402)'), { httpStatus: 402, errorCode: 131042, hasMessageId: false })
     if (whatsappBehavior === 'TIMEOUT') throw new Error('response timed out after request')
     sentWhatsApps.push({ to, template, params, options: { languageCode: options?.languageCode, wabaId: options?.wabaId, headerImageUrl: options?.headerImageUrl } })
