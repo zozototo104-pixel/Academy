@@ -402,27 +402,33 @@ async function notifyWaitlistPass(
     select: { id: true },
   })
   const openingKey = latestRelease ? 'rel:' + latestRelease.id : 'open:' + definitionId + ':' + programId
-  const alreadyInvited = entries.filter((entry: any) => entry.releaseKey === openingKey).length
+  // Exclude accounts that cannot receive an invitation before allocating
+  // the opening budget. Keep their queue history, but do not count old
+  // invitations to currently inactive or suppressed accounts as used slots.
+  const recipients = await client.user.findMany({
+    where: { id: { in: [...new Set(entries.map((entry: any) => entry.userId))] }, status: 'ACTIVE' },
+    select: { id: true, email: true },
+  })
+  const eligibleIds = new Set<string>(recipients.filter((user: any) => !isAactTestEmail(user.email)).map((user: any) => user.id))
+  const alreadyInvited = entries.filter((entry: any) => eligibleIds.has(entry.userId)
+    && entry.status === 'NOTIFIED' && entry.releaseKey === openingKey).length
   let slots = free - alreadyInvited
   if (slots <= 0) return 0
   let notified = 0
   for (const entry of entries) {
     if (slots <= 0) break
-    if (entry.releaseKey === openingKey) continue
-    // Re-count this opening's invitations from committed state before
-    // spending another seat: a concurrent pass may already have used
-    // the budget this pass computed from its starting snapshot.
-    const invitedNow = await client.scholarshipWaitlistEntry.count({
-      where: { definitionId, programId, status: 'NOTIFIED', releaseKey: openingKey },
-    })
-    if (invitedNow >= free) break
+    if (!eligibleIds.has(entry.userId) || entry.releaseKey === openingKey) continue
     if (await userHoldsScholarship(client, entry.userId)) {
-      await client.scholarshipWaitlistEntry.update({
-        where: { id: entry.id },
+      await client.scholarshipWaitlistEntry.updateMany({
+        where: { id: entry.id, status: { in: ['WAITING', 'NOTIFIED'] } },
         data: { status: 'FULFILLED' },
       })
       continue
     }
+    // Recheck eligibility just before the claim, without acquiring a user
+    // lock after the campaign lock (issuance acquires them in reverse order).
+    const user = await client.user.findUnique({ where: { id: entry.userId, status: 'ACTIVE' }, select: { email: true } })
+    if (!user || isAactTestEmail(user.email)) continue
     // Claim the entry BEFORE notifying: this guarded update is the
     // concurrency lock for the opening. Two callers racing the same
     // release (a cancellation hook and the hourly sweep, or two
@@ -440,42 +446,28 @@ async function notifyWaitlistPass(
     if (!claim.count) continue
     const title = 'مقعد متاح في منحة ' + definition.title
     const body = 'صار في مقعد مفتوح في منحة «' + definition.title + '» المشمول بها برنامجك. هذا تنبيه وليس حجزًا: المقعد يُحجز فقط عند إصدار كود المنحة من الإدارة، والأولوية لمن يبادر أولًا. تابع من لوحة الطالب أو تواصل مع الإدارة.'
-    // Queue the email BEFORE the in-platform notice: if the outbox write
-    // fails, the claim is rolled back so a later pass retries this
-    // opening instead of the invitation being lost with the entry already
-    // marked NOTIFIED.
-    let queued: any = null
-    try {
-      queued = await enqueueOutbox(client, {
-        key: 'waitlist-opening:' + entry.id + ':' + openingKey,
-        kind: 'SCHOLARSHIP_WAITLIST_OPENING',
-        recipientUserId: entry.userId,
-        title,
-        body,
-        link: '/dashboard',
-      })
-    } catch (error) {
-      console.error('Waitlist opening outbox write failed; claim rolled back for a later retry:', error)
-    }
-    if (!queued) {
-      await client.scholarshipWaitlistEntry.updateMany({
-        where: { id: entry.id, status: 'NOTIFIED', releaseKey: openingKey },
-        data: { status: entry.status, releaseKey: entry.releaseKey ?? null },
-      }).catch(() => {})
-      continue
-    }
-    // Persist immediate platform delivery and its outbox marker together.
-    // The generic dispatcher must not create a second platform notification.
-    const user = await client.user.findUnique({ where: { id: entry.userId, status: 'ACTIVE' }, select: { email: true } })
-    const eligible = !!user && !isAactTestEmail(user.email)
+    // Any failure must abort the enclosing transaction, including the
+    // waitlist claim, outbox marker and platform notice. A manual repair
+    // inside a failed PostgreSQL transaction cannot reliably roll back.
+    const queued = await enqueueOutbox(client, {
+      key: 'waitlist-opening:' + entry.id + ':' + openingKey,
+      kind: 'SCHOLARSHIP_WAITLIST_OPENING',
+      recipientUserId: entry.userId,
+      title,
+      body,
+      link: '/dashboard',
+    })
+    if (!queued?.id) throw new Error('WAITLIST_OUTBOX_NOT_SAVED')
     const platformClaim = await client.notificationOutbox.updateMany({
       where: { id: queued.id, status: 'PENDING' },
-      data: { status: 'SENT', sentAt: new Date(), ...(eligible ? {} : { emailStatus: 'SKIPPED' }) },
+      data: { status: 'SENT', sentAt: new Date() },
     })
-    if (platformClaim.count === 1 && eligible) {
+    if (platformClaim.count === 1) {
       await client.notification.create({
         data: { userId: entry.userId, type: 'SCHOLARSHIP_WAITLIST_OPENING', title, body, link: '/dashboard' },
       })
+    } else if (queued.status !== 'SENT') {
+      throw new Error('WAITLIST_PLATFORM_CLAIM_LOST')
     }
     slots--
     notified++
