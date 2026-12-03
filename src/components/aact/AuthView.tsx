@@ -137,8 +137,8 @@ export function AuthView({ initialTab = 'login' }: { initialTab?: 'login' | 'reg
         <div className="absolute -left-24 bottom-8 h-80 w-80 rounded-full bg-[#b08a38] blur-3xl" />
       </div>
 
-      <div className="relative mx-auto grid max-w-6xl items-center gap-8 lg:grid-cols-[0.95fr_1.05fr]">
-        <section className="text-center lg:text-right">
+      <div className="relative mx-auto grid w-full min-w-0 max-w-6xl grid-cols-1 items-center gap-8 lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]">
+        <section className="min-w-0 text-center lg:text-right">
           <button
             onClick={() => navigate('home')}
             className="mb-7 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-4 py-2 text-xs font-black text-white/85 backdrop-blur transition hover:bg-white/10"
@@ -150,7 +150,7 @@ export function AuthView({ initialTab = 'login' }: { initialTab?: 'login' | 'reg
             <AcademyLogo size={112} light />
           </div>
           <p className="mb-3 text-[11px] font-black uppercase tracking-[0.45em] text-[#b08a38]">American Academy</p>
-          <h1 className="break-words text-2xl font-black leading-[1.35] text-white sm:text-5xl">
+          <h1 className="min-w-0 max-w-full break-words text-2xl font-black leading-[1.35] text-white sm:text-5xl">
             بوابة الدخول إلى
             <span className="block text-[#ff9bb6]">الأكاديمية الأمريكية</span>
           </h1>
@@ -165,7 +165,7 @@ export function AuthView({ initialTab = 'login' }: { initialTab?: 'login' | 'reg
                   <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-[#b08a38]/40 bg-[#273452] text-[#b08a38]">
                     <Icon className="h-6 w-6" />
                   </span>
-                  <span>
+                  <span className="min-w-0 break-words">
                     <strong className="block text-sm font-black text-white">{f.t}</strong>
                     <span className="mt-1 block text-xs font-bold leading-6 text-white/55">{f.d}</span>
                   </span>
@@ -175,8 +175,8 @@ export function AuthView({ initialTab = 'login' }: { initialTab?: 'login' | 'reg
           </div>
         </section>
 
-        <section className="rounded-[2rem] border border-white/12 bg-white/[0.08] p-3 shadow-2xl backdrop-blur-xl sm:p-5">
-          <div className="rounded-[1.5rem] bg-white p-5 text-[#1d2947] shadow-2xl sm:p-7">
+        <section className="min-w-0 rounded-[2rem] border border-white/12 bg-white/[0.08] p-3 shadow-2xl backdrop-blur-xl sm:p-5">
+          <div className="min-w-0 rounded-[1.5rem] bg-white p-3 min-[360px]:p-5 text-[#1d2947] shadow-2xl sm:p-7">
             <div className="mb-6 text-center">
               <span className="mb-3 inline-flex rounded-full bg-[#f5e7cd] px-4 py-1.5 text-[11px] font-black text-[#8b6c2c]">
                 <Sparkles className="ml-1 h-3.5 w-3.5" />
@@ -191,7 +191,7 @@ export function AuthView({ initialTab = 'login' }: { initialTab?: 'login' | 'reg
               variant="outline"
               disabled={!!loading}
               onClick={doGoogleLogin}
-              className="mb-4 h-[52px] w-full rounded-[1.35rem] border border-[#d9c38a]/45 bg-gradient-to-l from-white via-[#fffdf8] to-[#f7f2e6] text-sm font-black text-[#1d2947] shadow-[0_14px_32px_rgba(29,41,71,0.12)] transition hover:-translate-y-0.5 hover:border-[#b08a38] hover:bg-[#fffaf0] hover:text-[#10213b] disabled:opacity-70"
+              className="mb-4 min-h-[52px] h-auto w-full min-w-0 whitespace-normal px-2 py-2 rounded-[1.35rem] border border-[#d9c38a]/45 bg-gradient-to-l from-white via-[#fffdf8] to-[#f7f2e6] text-sm font-black text-[#1d2947] shadow-[0_14px_32px_rgba(29,41,71,0.12)] transition hover:-translate-y-0.5 hover:border-[#b08a38] hover:bg-[#fffaf0] hover:text-[#10213b] disabled:opacity-70"
             >
               {loading === 'google' ? (
                 <Loader2 className="ml-2 h-5 w-5 animate-spin text-[#b08a38]" />
@@ -209,9 +209,9 @@ export function AuthView({ initialTab = 'login' }: { initialTab?: 'login' | 'reg
             </div>
 
             <Tabs key={initialTab} defaultValue={initialTab} dir="rtl">
-              <TabsList className="grid h-12 w-full grid-cols-2 rounded-2xl bg-[#edf0f7] p-1">
-                <TabsTrigger value="login" className="rounded-xl text-sm font-black data-[state=active]:bg-[#1d2947] data-[state=active]:text-white">تسجيل الدخول</TabsTrigger>
-                <TabsTrigger value="register" className="rounded-xl text-sm font-black data-[state=active]:bg-[#bf1646] data-[state=active]:text-white">حساب جديد</TabsTrigger>
+              <TabsList className="grid h-auto min-h-12 w-full min-w-0 grid-cols-2 rounded-2xl bg-[#edf0f7] p-1">
+                <TabsTrigger value="login" className="min-w-0 whitespace-normal rounded-xl px-1 text-xs font-black sm:text-sm data-[state=active]:bg-[#1d2947] data-[state=active]:text-white">تسجيل الدخول</TabsTrigger>
+                <TabsTrigger value="register" className="min-w-0 whitespace-normal rounded-xl px-1 text-xs font-black sm:text-sm data-[state=active]:bg-[#bf1646] data-[state=active]:text-white">حساب جديد</TabsTrigger>
               </TabsList>
 
               <TabsContent value="login">
@@ -237,7 +237,7 @@ export function AuthView({ initialTab = 'login' }: { initialTab?: 'login' | 'reg
                   <button type="button" onClick={() => { window.location.href = '/forgot-password' }} className="block text-xs font-black text-[#bf1646] hover:underline">
                     نسيت كلمة السر؟
                   </button>
-                  <Button type="submit" disabled={!!loading} className="h-12 w-full rounded-2xl bg-[#bf1646] text-base font-black text-white shadow-lg shadow-[#bf1646]/25 hover:bg-[#a61139]">
+                  <Button type="submit" disabled={!!loading} className="h-auto min-h-12 w-full min-w-0 whitespace-normal px-2 py-2 rounded-2xl bg-[#bf1646] text-base font-black text-white shadow-lg shadow-[#bf1646]/25 hover:bg-[#a61139]">
                     {loading === 'login' ? <Loader2 className="ml-2 h-5 w-5 animate-spin" /> : <LogIn className="ml-2 h-5 w-5" />}
                     دخول إلى المنصة
                   </Button>
@@ -289,7 +289,7 @@ export function AuthView({ initialTab = 'login' }: { initialTab?: 'login' | 'reg
                         value={regData.country} onChange={(e) => setRegData({ ...regData, country: e.target.value })} />
                     </div>
                   </div>
-                  <Button type="submit" disabled={!!loading} className="h-12 w-full rounded-2xl bg-[#1d2947] text-base font-black text-white shadow-lg shadow-[#1d2947]/20 hover:bg-[#26375e]">
+                  <Button type="submit" disabled={!!loading} className="h-auto min-h-12 w-full min-w-0 whitespace-normal px-2 py-2 rounded-2xl bg-[#1d2947] text-base font-black text-white shadow-lg shadow-[#1d2947]/20 hover:bg-[#26375e]">
                     {loading === 'register' ? <Loader2 className="ml-2 h-5 w-5 animate-spin" /> : <UserPlus className="ml-2 h-5 w-5" />}
                     إنشاء الحساب والانضمام
                   </Button>
