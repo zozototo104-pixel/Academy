@@ -55,9 +55,9 @@ async function uploadRegistration(client: Pick<Prisma.TransactionClient, 'admiss
       !['SUPERVISOR_ASSIGNED', 'THESIS'].includes(admission.status)) return null
   const enrollment = await client.enrollment.findUnique({
     where: { userId_programId: { userId: thesis.userId, programId: admission.programId } },
-    select: { id: true, status: true },
+    select: { id: true, status: true, certificateNo: true },
   })
-  if (!enrollment || enrollment.status !== 'ACTIVE') return null
+  if (!enrollment || enrollment.status !== 'ACTIVE' || enrollment.certificateNo) return null
   const registrations = await client.admissionApplication.count({
     where: { userId: thesis.userId, programId: admission.programId, status: { not: 'REJECTED' } },
   })
@@ -180,7 +180,7 @@ export async function POST(req: NextRequest) {
       if (locked.length !== 1) return { conflict: true as const }
       const registration = await uploadRegistration(tx, thesis)
       if (!registration) return { conflict: true as const }
-      const enrollmentLock = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Enrollment" WHERE id = ${registration.enrollment.id} AND status = 'ACTIVE' FOR UPDATE`
+      const enrollmentLock = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Enrollment" WHERE id = ${registration.enrollment.id} AND status = 'ACTIVE' AND "certificateNo" IS NULL FOR UPDATE`
       if (enrollmentLock.length !== 1) return { conflict: true as const }
       if (thesis.status === 'SUBMITTED' && !previousFileKey && registration.admission.thesisDeadline) {
         if ((await readThesisDeadline(tx, registration.admission, registration.enrollment.id)).expired) return { conflict: true as const, deadlineExpired: true as const }
