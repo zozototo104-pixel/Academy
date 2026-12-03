@@ -1452,7 +1452,8 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     await degree.click()
     await researchAuditAdmin.getByRole('option', { name: 'الماجستير المهني', exact: true }).click()
     await researchAuditAdmin.getByRole('combobox').filter({ hasText: 'اختر التخصص...' }).click()
-    await researchAuditAdmin.getByRole('option', { name: program.specialty || program.titleAr, exact: true }).click()
+    // Specialty is computed by the catalog API; this fixture title has no degree prefix.
+    await researchAuditAdmin.getByRole('option', { name: program.titleAr, exact: true }).click()
     await researchAuditAdmin.getByRole('tab', { name: /^الواجبات \(/ }).click()
     const assignmentUnit = researchAuditAdmin.locator('#assignment-reference-unit')
     const assignmentChoice = assignmentUnit.locator('[data-slot="select-value"]')
