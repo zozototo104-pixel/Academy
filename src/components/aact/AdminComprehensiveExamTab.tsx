@@ -2219,15 +2219,34 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
 
                 {showInvitations[c.id] && (
                   <div className="mt-2 space-y-1 rounded-lg border border-slate-200 p-2">
-                    {(invitationsByCandidate[c.id] || []).length === 0 && <p className="text-[11px] text-slate-500">لا دعوات سابقة.</p>}
+                    {!invitationsByCandidate[c.id] && <p role="status" className="text-[11px] text-slate-500">جارٍ تحديث سجل الدعوات أو تعذر تحميله — افتحه مجدداً للتحقق.</p>}
+                    {invitationsByCandidate[c.id]?.length === 0 && <p className="text-[11px] text-slate-500">لا دعوات سابقة.</p>}
                     {(invitationsByCandidate[c.id] || []).map((iv) => (
-                      <div key={iv.id} className="border-b border-slate-100 pb-1 text-[11px] last:border-0">
+                      <div key={iv.id} className="min-w-0 break-words border-b border-slate-100 pb-1 text-[11px] last:border-0">
                         <span className="font-black">{STATUS_LABEL[iv.status] || iv.status}</span>
                         {' — تنتهي '}
                         {new Date(iv.expiresAt).toLocaleDateString('ar-EG')}
                         <DeliveryLine label="البريد" status={iv.emailStatus} error={iv.emailError} />
                         <DeliveryLine label="واتساب" status={iv.whatsappStatus} error={iv.whatsappError} />
-                        {iv.inviteUrl && (
+                        {(iv.emailStatus === 'SENDING' || iv.whatsappStatus === 'SENDING') && (
+                          <div className="mt-2 space-y-2 rounded-md border border-amber-200 p-2">
+                            {!iv.lastSentAt ? (
+                              <p role="status" className="text-amber-800">لم يُثبت انتهاء منفذ الإرسال. يلزم تحقق تقني؛ لا يمكن فك الحجز أو إعادة الإرسال من هذه الواجهة.</p>
+                            ) : iv.status === 'PENDING' ? (
+                              <p className="text-amber-800">ألغِ الرابط أولاً قبل تسوية نتيجة الإرسال المجهولة.</p>
+                            ) : (
+                              <div className="flex flex-wrap gap-2">
+                                {(['email', 'whatsapp'] as const).filter(channel => (channel === 'email' ? iv.emailStatus : iv.whatsappStatus) === 'SENDING').map(channel => (
+                                  <Button key={channel} size="sm" variant="outline" disabled={!!busy || !iv.updatedAt} className="h-auto min-h-10 max-w-full whitespace-normal" onClick={() => setReconcileDraft({ candidateId: c.id, invitation: iv, channel, provider: channel === 'whatsapp' ? 'META' : '', outcome: '', evidenceRef: '', evidenceVerified: false })}>
+                                    تسوية نتيجة {channel === 'email' ? 'البريد' : 'واتساب'}
+                                  </Button>
+                                ))}
+                              </div>
+                            )}
+                            {iv.status === 'PENDING' && <Button size="sm" variant="outline" disabled={!!busy || editingCandidate?.id === c.id} onClick={() => invitationAction(c, iv, 'revoke')}>إلغاء الرابط</Button>}
+                          </div>
+                        )}
+                        {iv.inviteUrl && iv.status === 'PENDING' && (
                           <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" onClick={() => copyInviteLink(iv.inviteUrl as string)}>
                             نسخ الرابط
                           </Button>
