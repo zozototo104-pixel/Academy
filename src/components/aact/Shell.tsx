@@ -415,6 +415,27 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
     return () => clearInterval(t)
   }, [user?.id])
 
+  // الإغلاق بـ Escape وبالنقر خارج اللوحة: الطبقة الشفافة fixed وحدها لا تكفي
+  // لأن عناصر فوقها (كالترويسة) تستقبل النقر قبلها، فتبقى اللوحة مفتوحة.
+  // (قبل أي return مبكر: الخطافات يجب أن تُستدعى بنفس الترتيب في كل عرض.)
+  useEffect(() => {
+    if (!open) return
+    const close = () => {
+      if (markTimerRef.current) window.clearTimeout(markTimerRef.current)
+      setOpen(false)
+    }
+    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
+    const onPointerDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) close()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('mousedown', onPointerDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('mousedown', onPointerDown)
+    }
+  }, [open])
+
   if (!user) return null
 
   const markAll = async () => {
@@ -429,22 +450,6 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
     if (markTimerRef.current) window.clearTimeout(markTimerRef.current)
     setOpen(false)
   }
-
-  // الإغلاق بـ Escape وبالنقر خارج اللوحة: الطبقة الشفافة fixed وحدها لا تكفي
-  // لأن عناصر فوقها (كالترويسة) تستقبل النقر قبلها، فتبقى اللوحة مفتوحة.
-  useEffect(() => {
-    if (!open) return
-    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') closeBell() }
-    const onPointerDown = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) closeBell()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    document.addEventListener('mousedown', onPointerDown)
-    return () => {
-      document.removeEventListener('keydown', onKeyDown)
-      document.removeEventListener('mousedown', onPointerDown)
-    }
-  }, [open])
 
   // «لما يشوفها تتعلم مقروءه» (إصلاح 2026-10-30): فتح القائمة يعلّم المعروض
   // مقروءاً بعد مهلة قصيرة — حتى يلحق المستخدم رؤية العلامة، وإغلاقها قبل
