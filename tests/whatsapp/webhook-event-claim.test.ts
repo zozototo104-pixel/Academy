@@ -134,7 +134,7 @@ mock.module('@/lib/whatsapp-privacy', () => ({
 }))
 mock.module('@/lib/secret-crypto', () => ({ redactDeep: (value: any) => value }))
 
-let inviteReceiptCalls: Array<{ callbackData?: string; id: string; status: string; phoneNumberId?: string; recipientId?: string }> = []
+let inviteReceiptCalls: Array<{ callbackData?: string; id: string; status: string; phoneNumberId?: string; recipientId?: string; errors: Array<{ code: unknown; title: unknown; message: unknown }> }> = []
 let failInviteReceipt = false
 mock.module('@/lib/comprehensive-exam-phase2', () => ({
   applyComprehensiveInviteWhatsAppReceipt: async (update: typeof inviteReceiptCalls[number]) => {
