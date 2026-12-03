@@ -8,6 +8,7 @@ import { approvedHumanOutcomeScore, canResolveOutcome, outcomeSessionInclude, pe
 import { archiveHash } from '@/lib/defense-archive'
 import { createScheduledDefenseSession, defenseReportGeneration } from '@/lib/defense-sessions'
 import { defenseModes, externalDefense, validCommitteeScore } from '@/lib/thesis-meeting'
+import { defenseZoomUrl, parseDefenseZoomPasscode } from '@/lib/defense-zoom-sdk'
 import { closeDefenseConnections } from '@/lib/defense-connection-evidence'
 import { enqueueOutbox } from '@/lib/outbox'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
@@ -68,6 +69,7 @@ export async function POST(req:NextRequest) {
     if(action==='REOPEN_FAILED'&&!['REVISION_REQUIRED','REDEFENSE_REQUIRED'].includes(kind))throw new ResearchError('إعادة فتح عدم الاجتياز تكون للتعديلات وإعادة المناقشة أو إعادة المناقشة فقط',400)
     if(action==='CONFIRM_CONDITIONAL'&&!validCommitteeScore(body?.writtenScore))throw new ResearchError('درجة البحث المعدل من 0 إلى 100 مطلوبة',400)
     let date:Date|null=null,mode='',meetingUrl:string|null=null,location:string|null=null
+    let zoomPasscode:string|null=null
     if(action==='SCHEDULE_REDEFENSE'){
       const raw=clean(body?.scheduledAt)
       date=new Date(raw);mode=clean(body?.mode)
@@ -77,9 +79,13 @@ export async function POST(req:NextRequest) {
       if(url){try{const parsed=new URL(url);if(parsed.protocol!=='https:'||parsed.username||parsed.password||url.length>500)throw Error('invalid');meetingUrl=parsed.toString()}catch{throw new ResearchError('رابط HTTPS صالح مطلوب',400)}}
       location=clean(body?.location)||null
       if((externalDefense(mode)&&!meetingUrl)||(mode==='ONSITE'&&(!location||location.length>500)))throw new ResearchError('حدد رابط الاجتماع أو المكان',400)
+      if(mode==='ZOOM'){
+        if(!defenseZoomUrl(meetingUrl))throw new ResearchError('أدخل رابط Zoom صالحاً عبر HTTPS',400)
+        try{zoomPasscode=parseDefenseZoomPasscode(body?.zoomPasscode)}catch{throw new ResearchError('رمز مرور Zoom غير صالح',400)}
+      }
       if(mode==='ONSITE')meetingUrl=null;else location=null
     }
-    const hash=archiveHash([action,kind,reason,instructions,committeeRevision,lifecycleRevision,fileVersion,body?.writtenScore??null,date?.toISOString()??null,mode,meetingUrl,location])
+    const hash=archiveHash([action,kind,reason,instructions,committeeRevision,lifecycleRevision,fileVersion,body?.writtenScore??null,date?.toISOString()??null,mode,meetingUrl,location,...(zoomPasscode!==null?[{zoomPasscode}]:[])])
     const result=await db.$transaction(async tx=>{
       const anchor=await tx.defenseSession.findUnique({where:{id:sessionId},select:{thesisId:true}})
       if(!anchor)throw new ResearchError('المحاولة غير موجودة',404)
@@ -170,7 +176,7 @@ export async function POST(req:NextRequest) {
           const updated=await tx.thesisSubmission.update({where:{id:thesis.id},data:{status:'SCHEDULED',defenseDate:date,defenseMode:mode,defenseMeetingUrl:meetingUrl,
             defenseLocation:location,committee:null,reviewNote:instructions}})
           await tx.admissionApplication.update({where:{id:session.admissionId},data:{status:'SCHEDULED'}})
-          const next=await createScheduledDefenseSession(tx,updated,actor.id,{feeTransactionId:session.feeTransactionId,agentMemberSnapshot:session.agentMemberSnapshot})
+          const next=await createScheduledDefenseSession(tx,updated,actor.id,{feeTransactionId:session.feeTransactionId,agentMemberSnapshot:session.agentMemberSnapshot,zoomPasscode})
           newSessionId=next.id
           row=await tx.defenseOutcomeDecision.create({data:{...common,phase:'RESOLUTION',kind:'REDEFENSE_SCHEDULED',newSessionId}})
         }
