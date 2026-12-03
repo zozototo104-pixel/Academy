@@ -207,6 +207,8 @@ export async function GET(req: NextRequest) {
     const extensionRequests = pendingExtension ? [pendingExtension, ...recentExtensions.filter(item => item.id !== pendingExtension.id)].slice(0, 10) : recentExtensions
     const safeThesis = thesis ? {
       ...thesis, recordingStorageKey: undefined, versions: thesisHistoryLinks(thesis.versions || []),
+      // Managed Zoom credentials are issued only by the attempt-scoped join endpoint.
+      defenseMeetingUrl: thesis.defenseMode === 'ZOOM' && thesis.defenseSessions?.length ? null : thesis.defenseMeetingUrl,
       fileUrl: thesis.fileStorageKey ? getStorageDownloadPathForKey(thesis.fileStorageKey) : null,
       downloadUrl: thesis.fileStorageKey ? getStorageDownloadPathForKey(thesis.fileStorageKey) : null,
       recordingUrl: !thesis.defenseSessions?.length && (thesis.recordingStorageKey || thesis.recordingSize)
