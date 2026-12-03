@@ -983,7 +983,7 @@ export function Header() {
                         {canUseStudentPortal && (
                           <button onClick={() => { setProfileOpen(false); navigate('dashboard') }} className="rounded-xl bg-[#0f2b46] px-3 py-2 text-[11px] font-black text-white hover:bg-[#12365c]">بوابة الطالب</button>
                         )}
-                        <button onClick={() => { setProfileOpen(false); navigate('apply') }} className="rounded-xl border border-[#c9a227]/30 px-3 py-2 text-[11px] font-black text-[#a8841a] hover:bg-[#f7edd0]/45">تتبع الطلبات</button>
+                        <button onClick={() => { setProfileOpen(false); navigate('apply', { tab: 'track' }) }} className="rounded-xl border border-[#c9a227]/30 px-3 py-2 text-[11px] font-black text-[#a8841a] hover:bg-[#f7edd0]/45">تتبع الطلبات</button>
                       </div>
                     </div>
                   </div>
