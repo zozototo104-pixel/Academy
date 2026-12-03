@@ -1772,7 +1772,8 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
       toast({ title: 'صدرت الدعوة', description: deliverySummary(data?.delivery) })
       await loadCandidates()
     } catch (e: any) {
-      toast({ title: 'تعذر إصدار الدعوة', description: e.message || 'حدث خطأ', variant: 'destructive' })
+      toast({ title: 'تعذر تأكيد نتيجة إصدار الدعوة', description: e.message || 'حدّث القائمة وراجع حالة الإرسال قبل إعادة المحاولة', variant: 'destructive' })
+      await loadCandidates()
     } finally { candidateMutationRef.current = false; setBusy(null) }
   }
 
