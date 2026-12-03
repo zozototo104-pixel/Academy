@@ -1444,15 +1444,13 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     const fullFilename = learnerPage.locator('span[dir="auto"]').filter({ hasText: 'research-' + 'longfilename'.repeat(9) + '-1.pdf' })
     await expect(fullFilename).toHaveCount(1)
     await expect(fullFilename).toHaveCSS('overflow-wrap', 'anywhere')
-    for (const width of auditViewports) {
-      await learnerPage.setViewportSize({ width, height: 844 })
+    for (const { width, height } of auditViewports) {
+      await learnerPage.setViewportSize({ width, height })
       await captureAudit(fullFilename, 'complete research filename at ' + width, 'audit-research-filename-' + width + '.png')
     }
     if (originalViewport) await learnerPage.setViewportSize(originalViewport)
-    console.log('BROWSER_AUDIT_UI_FILENAME: uploaded long research filename fits at six widths')
-    const responsiveAuditSizes = [{ width: 360, height: 800 }, { width: 390, height: 844 },
-      { width: 414, height: 896 }, { width: 768, height: 1024 }, { width: 1024, height: 768 },
-      { width: 1280, height: 720 }, { width: 1366, height: 768 }]
+    console.log('BROWSER_AUDIT_UI_FILENAME: uploaded long research filename fits at all seven report sizes plus extreme widths')
+
     const researchAuditAdmin = await actorPage(admin)
     await researchAuditAdmin.setViewportSize({ width: 1366, height: 768 })
     await researchAuditAdmin.goto('/?view=admin')
