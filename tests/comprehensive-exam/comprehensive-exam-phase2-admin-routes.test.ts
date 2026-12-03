@@ -563,6 +563,34 @@ describe('candidate correction safety', () => {
   })
 })
 
+test('corrected candidate contact persists on reload and the next invitation uses exactly that recipient', async () => {
+  const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1', phone: '+12025550100', updatedAt: new Date('2026-01-01') })
+  users[0].phone = c.phone
+  payments.push({ id: 'paid-fixture', comprehensiveExamCandidateId: c.id, purpose: 'SERVICE_FEE', status: 'PAID', amount: 50 })
+  const issue = () => invitationsRoute.POST(new NextRequest('http://localhost/x', { method: 'POST' }), ctx('exam-1', c.id))
+  expect((await issue()).status).toBe(201)
+  const oldInvite = invitations[0]
+  expect(sentInviteRecipients).toEqual(['12025550100'])
+  const edit = await candidateRoute.PATCH(new NextRequest('http://localhost/x', { method: 'PATCH', body: JSON.stringify({
+    action: 'edit', expectedUpdatedAt: c.updatedAt.toISOString(), phone: '+12025550101', reason: 'Synthetic contact correction',
+  }) }), ctx('exam-1', c.id))
+  expect(edit.status).toBe(200)
+  expect(oldInvite.status).toBe('REVOKED')
+  expect(sentInviteRecipients).toHaveLength(1)
+  expect(archivedWhatsApps).toHaveLength(1)
+  const list = await candidatesRoute.GET(new NextRequest('http://localhost/x'), ctx())
+  expect(list.status).toBe(200)
+  const reloaded = (await list.json()).candidates.find((row: any) => row.id === c.id)
+  expect(reloaded.phone).toBe('+12025550101')
+  expect(reloaded.invitation.status).toBe('REVOKED')
+  const fresh = await issue()
+  expect(fresh.status).toBe(201)
+  expect((await fresh.json()).delivery).toMatchObject({ email: { status: 'SENT' }, whatsapp: { status: 'SENT' } })
+  expect(sentInviteRecipients).toEqual(['12025550100', '12025550101'])
+  expect(archivedWhatsApps.map(row => row.waId)).toEqual(sentInviteRecipients)
+  expect(invitations.filter(row => row.status === 'PENDING')).toHaveLength(1)
+})
+
 describe('admin direct payment — official invoice and receipt', () => {
   test('records the actual amount once, issues a receipt and unblocks the exam invitation', async () => {
     const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1' })
