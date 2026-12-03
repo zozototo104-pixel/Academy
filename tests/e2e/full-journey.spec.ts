@@ -1197,13 +1197,13 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     console.log('BROWSER_NO_RESEARCH 3/3: certificate verified without research, other program remains active')
     // Regression coverage from the independent responsive audit. These probes
     // check actionability without clicking logout, changing payment mode or saving settings.
-    const accountWidths = [1024, 1100, 1200, 1280, 1366, 1536, 1920]
+    const accountSizes = reportSizesPlus(1100, 1200, 1536, 1920)
     for (const [who, target] of [[learner, '/dashboard/program/' + encodeURIComponent(program.id)], [supervisor, '/supervisor'], [admin, '/?view=admin']] as const) {
       const page = await actorPage(who)
       const viewport = page.viewportSize()
       await page.goto(target)
-      for (const width of accountWidths) {
-        await page.setViewportSize({ width, height: 900 })
+      for (const { width, height } of accountSizes) {
+        await page.setViewportSize({ width, height })
         const header = page.locator('header').first()
         if (width < 1536) {
           const menu = header.getByRole('button', { name: 'القائمة', exact: true })
@@ -1235,8 +1235,8 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     await settingsAuditPage.goto('/?view=admin')
     await settingsAuditPage.getByRole('tab', { name: 'البريد والدفع والفيديو', exact: true }).click({ timeout: 60_000 })
     await settingsAuditPage.getByRole('tab', { name: 'بوابات الدفع', exact: true }).click()
-    for (const width of [320, 360, 390, 414, 768, 1024, 1280]) {
-      await settingsAuditPage.setViewportSize({ width, height: 844 })
+    for (const { width, height } of reportSizesPlus(320)) {
+      await settingsAuditPage.setViewportSize({ width, height })
       const modeGroup = settingsAuditPage.getByRole('group', { name: 'وضع الدفع العام' })
       for (const name of ['LIVE', 'SANDBOX']) {
         const control = modeGroup.getByRole('button', { name, exact: true })
@@ -1245,8 +1245,8 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
       }
     }
     await settingsAuditPage.getByRole('tab', { name: 'TURN للفيديو', exact: true }).click()
-    for (const width of [320, 360, 390, 414, 768, 1024, 1280]) {
-      await settingsAuditPage.setViewportSize({ width, height: 844 })
+    for (const { width, height } of reportSizesPlus(320)) {
+      await settingsAuditPage.setViewportSize({ width, height })
       const saveTurn = settingsAuditPage.getByRole('button', { name: 'حفظ إعدادات TURN', exact: true })
       await fitWidth(saveTurn, 'TURN save at ' + width)
       await saveTurn.click({ trial: true })
@@ -1257,8 +1257,8 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     await admissionRow.getByRole('button', { name: learner.name, exact: true }).click({ timeout: 60_000 })
     const supervisorControl = settingsAuditPage.getByRole('combobox', { name: 'المشرف الأكاديمي', exact: true })
     await expect(supervisorControl).toContainText(supervisor.name)
-    for (const width of [360, 640, 768, 820, 1024, 1280]) {
-      await settingsAuditPage.setViewportSize({ width, height: 900 })
+    for (const { width, height } of reportSizesPlus(640, 820)) {
+      await settingsAuditPage.setViewportSize({ width, height })
       await fitWidth(supervisorControl, 'admission supervisor at ' + width)
       expect((await supervisorControl.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(180)
       await supervisorControl.click({ trial: true })
