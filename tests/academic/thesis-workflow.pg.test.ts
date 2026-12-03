@@ -591,6 +591,9 @@ pgTest('admin revision notes are version scoped and updating a note does not dem
 
 pgTest('revision upload archives the old file and invalidates an in-flight analysis', async () => {
   const thesis = await fixture('-version')
+  const previousAdmission = await db.admissionApplication.findUniqueOrThrow({ where: { id: prefix }, select: { status: true } })
+  await db.admissionApplication.update({ where: { id: prefix }, data: { status: 'THESIS' } })
+  const revisionEnrollment = await db.enrollment.create({ data: { id: prefix + '-revision-upload', userId: student.id, programId: prefix, status: 'ACTIVE' } })
   actor = supervisor
   expect((await review(request({ id: thesis.id, fileVersion: 1, action: 'REQUEST_FINAL_REVISION', note: 'عدّل المنهجية' }))).status).toBe(200)
   let started!: () => void
@@ -612,6 +615,8 @@ pgTest('revision upload archives the old file and invalidates an in-flight analy
     finish('ملخص النسخة السابقة')
     await worker.catch(() => {})
     summarize = async () => 'ملخص جديد'
+    await db.enrollment.delete({ where: { id: revisionEnrollment.id } })
+    await db.admissionApplication.update({ where: { id: prefix }, data: { status: previousAdmission.status } })
   }
   const current = await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesis.id }, include: { versions: true, chunks: true } })
   expect(current).toMatchObject({ fileVersion: 2, extractionStatus: 'UPLOADED', extractionCoverage: null, digest: null, chunks: [] })
