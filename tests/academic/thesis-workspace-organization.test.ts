@@ -108,7 +108,7 @@ describe('AdminThesisTab workspace organization', () => {
   test('keeps the sensitive operation bodies hash-identical', () => {
     expect(frozenHashes).toEqual({
       load: sha(norm('() => setReload(value => value + 1)')),
-      schedule: '79ab7dd6e698aa6ceb20d466cd373c0ba58f858e600447e86734b2cb38ae2aab',
+      schedule: '781bf8c7ba23826145ce8c77328cc5ffb2c84765c38b7d6c055f1364f98ed1c6',
       reprocessThesis: 'b2c25cccf245dcc29f989bff0d4d3c9462dae188359979f6ac9b3c4e8235dffb',
       thesisAction: 'd8646b453e82be7d5086d5219aa7fb612595cff653e6b80ead414ee69d21ccb5',
       recordResult: '6f40c63d67f37b87fa1721e48faa766f1d271f82cc8da1dbc6ac6f61e5b41894',
@@ -128,7 +128,19 @@ describe('AdminThesisTab workspace organization', () => {
     const pageRead = "api<ThesisListResponse>('/api/admin/thesis?' + requestKey)"
     expect(apiCalls.filter(call => call === pageRead)).toHaveLength(1)
     const compatibleCalls = apiCalls.map(call => call === pageRead ? "api<{ theses: Thesis[] }>('/api/admin/thesis')" : call.replace('planVersion: thesis.planVersion, ', '').replace("action: 'REPROCESS', fileVersion: thesis.fileVersion", "action: 'REPROCESS'"))
-    expect(sha(compatibleCalls.sort().join('||'))).toBe('58b3473800b29efb764945179b71fcd610d124158f8c7fa6589b8013afa69b56')
+    expect(sha(compatibleCalls.sort().join('||'))).toBe('eaed56b1d024bc30e66923490fc7145421030836e3bdf2a05dd72440592849d2')
+  })
+
+  test('only Zoom scheduling sends the optional meeting passcode; the existing schedule action remains scoped', () => {
+    const scheduleCall = apiCalls.find(call => call.includes("action: 'SCHEDULE'"))
+    expect(scheduleCall).toBeDefined()
+    required(scheduleCall!, 'id: sched.id')
+    required(scheduleCall!, 'fileVersion: sched.fileVersion')
+    required(scheduleCall!, 'defenseMode: mode')
+    required(scheduleCall!, "...(mode === 'ZOOM' ? { zoomPasscode } : {})")
+    required(thesisBlock, "setMeetingLink(t.defenseMeetingUrl || ''); setZoomPasscode('')")
+    required(thesisBlock, 'type="password" autoComplete="off" maxLength={64} value={zoomPasscode}')
+    expect(apiCalls.filter(call => call.includes('zoomPasscode'))).toHaveLength(1)
   })
 
   test('result submission rejects blank marks before confirmation and sends only validated numeric marks', () => {
@@ -275,7 +287,7 @@ describe('AdminThesisTab workspace organization', () => {
 
   test('guards against broken JSX template literal leakage', () => {
     expect(thesisBlock.includes('>${')).toBe(false)
-    expect(thesisBlock.includes('>$')).toBe(false)
+    expect(thesisBlock.includes('>)).toBe(false)
   })
 })
 
