@@ -76,7 +76,9 @@ function paymentMatches(payment: Record<string, any>, where: Record<string, any>
   if (typeof where.id === 'string' && payment.id !== where.id) return false
   if (where.invoiceNo && payment.invoiceNo !== where.invoiceNo) return false
   if (where.admissionId && payment.admissionId !== where.admissionId) return false
+  if (typeof where.agentId === 'string' && payment.agentId !== where.agentId) return false
   if (typeof where.status === 'string' && payment.status !== where.status) return false
+  if (where.status?.in && !where.status.in.includes(payment.status)) return false
   if (where.status?.not && payment.status === where.status.not) return false
   if (where.status?.notIn && where.status.notIn.includes(payment.status)) return false
   if (where.purpose?.in && !where.purpose.in.includes(payment.purpose)) return false
@@ -111,6 +113,10 @@ const db: any = {
     findFirst: async ({ where }: any) => [...scholarshipOperations.values()].find((op) => {
       if (where?.definitionId && op.definitionId !== where.definitionId) return false
       if (where?.userId && op.userId !== where.userId) return false
+      if (where?.admissionId && op.admissionId !== where.admissionId) return false
+      if (where?.admissionId === null && op.admissionId) return false
+      if (where?.agentId === null && op.agentId) return false
+      if (typeof where?.agentId === 'string' && op.agentId !== where.agentId) return false
       if (where?.status && typeof where.status === 'string' && op.status !== where.status) return false
       if (where?.status?.in && !where.status.in.includes(op.status)) return false
       if (where?.definition?.is?.coverage?.in) {
@@ -147,6 +153,10 @@ const db: any = {
       if (where?.definitionId?.in && !where.definitionId.in.includes(op.definitionId)) return false
       if (where?.programId && op.programId !== where.programId) return false
       if (where?.userId && op.userId !== where.userId) return false
+      if (where?.admissionId && op.admissionId !== where.admissionId) return false
+      if (where?.admissionId === null && op.admissionId) return false
+      if (where?.agentId === null && op.agentId) return false
+      if (typeof where?.agentId === 'string' && op.agentId !== where.agentId) return false
       if (where?.id?.in && !where.id.in.includes(op.id)) return false
       return true
     }).map((op) => ({ ...op })),
@@ -256,6 +266,9 @@ const db: any = {
     if (statement.includes('FROM "User"') && statement.includes('FOR UPDATE')) {
       return values[0] && users.has(values[0]) ? [{ id: values[0] }] : []
     }
+    if (statement.includes('FROM "AgentApplication"') && statement.includes('FOR UPDATE')) {
+      return values[0] && agentApplications.has(values[0]) ? [{ id: values[0] }] : []
+    }
     if (statement.includes('FROM "ScholarshipDefinition"') && statement.includes('FOR UPDATE')) {
       return values[0] && scholarshipDefinitions.has(values[0]) ? [{ id: values[0] }] : []
     }
@@ -295,11 +308,23 @@ const db: any = {
     }
   },
   payment: {
-    findUnique: async ({ where }: { where: Record<string, any> }) => {
+    findUnique: async ({ where, include }: { where: Record<string, any>; include?: Record<string, any> }) => {
       const payment = where.id
         ? payments.get(where.id)
         : [...payments.values()].find((item) => item.invoiceNo === where.invoiceNo)
-      return payment ? { ...payment } : null
+      if (!payment) return null
+      const result: Record<string, any> = { ...payment }
+      // Resolve relation includes the way Prisma would, from the mirrored
+      // tables, when the stored row does not already embed the relation.
+      if (include?.agent && !result.agent && payment.agentId) {
+        const agent = agentApplications.get(payment.agentId)
+        if (agent) result.agent = { ...agent }
+      }
+      if (include?.admission && !result.admission && payment.admissionId) {
+        const admission = admissions.get(payment.admissionId)
+        if (admission) result.admission = { ...admission }
+      }
+      return result
     },
     findUniqueOrThrow: async ({ where }: { where: Record<string, any> }) => {
       const payment = where.id
@@ -338,7 +363,7 @@ const db: any = {
         error.code = 'P2002'
         throw error
       }
-      const payment = { ...data, id: data.id || `payment-${payments.size + 1}` }
+      const payment = { ...data, id: data.id || `payment-${payments.size + 1}`, status: data.status ?? 'UNPAID' }
       payments.set(payment.id, payment)
       return { ...payment }
     },
@@ -360,9 +385,13 @@ const db: any = {
       // waiver codes belong to the original admission, not necessarily a link.
       const admissionId = where?.payment?.is?.admissionId
       if (admissionId && payment.admissionId !== admissionId) return false
+      // A null agentId filter excludes agent-linked (accreditation) payments.
+      if (where?.payment?.is?.agentId === null && payment.agentId) return false
+      if (typeof where?.payment?.is?.agentId === 'string' && payment.agentId !== where.payment.is.agentId) return false
       const ownership = where?.payment?.is?.OR
       if (ownership && !ownership.some((rule: any) =>
         (rule.userId && payment.userId === rule.userId) ||
+        (rule.agentId && payment.agentId === rule.agentId) ||
         (rule.admission?.is?.userId && payment.admission?.userId === rule.admission.is.userId)
       )) return false
       return true
@@ -379,15 +408,43 @@ const db: any = {
       if (include?.payment) {
         const payment = payments.get(waiver.paymentId)
         result.payment = payment ? { ...payment } : null
+        // Resolve the payment's nested includes the way Prisma would.
+        const paymentInclude = include.payment.include
+        if (result.payment && paymentInclude?.agent && !result.payment.agent && payment.agentId) {
+          const agent = agentApplications.get(payment.agentId)
+          if (agent) result.payment.agent = { ...agent }
+        }
+        if (result.payment && paymentInclude?.admission && !result.payment.admission && payment.admissionId) {
+          const admission = admissions.get(payment.admissionId)
+          if (admission) result.payment.admission = { ...admission }
+        }
       }
       return result
     },
     findFirst: async ({ where }: { where: Record<string, any> }) =>
       waiverCodes.find((item) => {
-        if (item.paymentId !== where.paymentId) return false
+        if (where.paymentId && item.paymentId !== where.paymentId) return false
         if (where.codeHash !== undefined && item.codeHash !== where.codeHash) return false
         if (where.status?.in && !where.status.in.includes(item.status)) return false
         if (typeof where.status === 'string' && item.status !== where.status) return false
+        if (where.waiverType?.in && !where.waiverType.in.includes(item.waiverType)) return false
+        if (where.OR && !where.OR.some((condition: any) => {
+          if (typeof condition.status === 'string') return item.status === condition.status
+          if (condition.status?.in && !condition.status.in.includes(item.status)) return false
+          if (condition.expiresAt?.gt && (!item.expiresAt || item.expiresAt <= condition.expiresAt.gt)) return false
+          return true
+        })) return false
+        if (where.payment?.is?.OR) {
+          const payment = payments.get(item.paymentId)
+          if (!payment) return false
+          if (where.payment.is.agentId === null && payment.agentId) return false
+          if (typeof where.payment.is.agentId === 'string' && payment.agentId !== where.payment.is.agentId) return false
+          if (!where.payment.is.OR.some((rule: any) =>
+            (rule.userId && payment.userId === rule.userId) ||
+            (rule.agentId && payment.agentId === rule.agentId) ||
+            (rule.admission?.is?.userId && payment.admission?.userId === rule.admission.is.userId)
+          )) return false
+        }
         return true
       }) || null,
     create: async ({ data }: { data: Record<string, any> }) => {
@@ -539,6 +596,12 @@ const db: any = {
       const agent = agentApplications.get(where.id)
       return agent ? { ...agent } : null
     },
+    update: async ({ where, data }: { where: Record<string, any>; data: Record<string, any> }) => {
+      const agent = agentApplications.get(where.id)
+      if (!agent) throw new Error('AGENT_NOT_FOUND')
+      Object.assign(agent, data)
+      return { ...agent }
+    },
   },
   certificate: {
     count: async () => certificates.length,
@@ -618,10 +681,11 @@ mock.module('@/lib/auth', () => ({
   requireAdmin: async () => ({ id: 'admin-1', name: 'Admin', email: 'admin@example.test' }),
 }))
 
-const { verifyPaymentWaiverCode, approvePaymentWaiver } = await import('../../src/lib/payment-waivers')
+const { createPaymentWaiverCode, verifyPaymentWaiverCode, approvePaymentWaiver } = await import('../../src/lib/payment-waivers')
 const { markInvoicePaid, finalizeAdmissionAfterSettlement } = await import('../../src/lib/settle-payment')
 const { GET: waiversRouteGET, POST: waiversRoutePOST, PATCH: waiversRoutePATCH } = await import('../../src/app/api/admin/payments/waivers/route')
 const { PATCH: paymentsRoutePATCH } = await import('../../src/app/api/admin/payments/route')
+const { PATCH: applicationsRoutePATCH } = await import('../../src/app/api/admin/applications/route')
 const { hasLifecycleFootprint, progressionGate } = await import('../../src/lib/progression')
 
 beforeEach(() => {
@@ -2537,5 +2601,292 @@ describe('stuck grant operation settlement (RESOLVE_GRANT_OPERATION)', () => {
     const released = await resolve(fixture.operationId, 'RELEASE')
     expect(released.status).toBe(200)
     expect(scholarshipOperations.get(fixture.operationId)?.status).toBe('CANCELLED')
+  })
+})
+
+describe('accreditation waiver (organized grant for AgentApplication)', () => {
+  const AGENT_ID = 'agent-acc-1'
+  const AGENT_USER_ID = 'agent-user-1'
+  const FEE_ID = 'acc-fee-1'
+  const CATEGORY_ID = 'acc-category-1'
+
+  function agentEmbed(agent: any) {
+    return { id: agent.id, userId: agent.userId, email: agent.email, orgName: agent.orgName, repName: agent.repName, accreditationType: agent.accreditationType, kind: agent.kind, status: agent.status }
+  }
+
+  function seedAgent(type = 'TRAINER') {
+    users.set(AGENT_USER_ID, { id: AGENT_USER_ID, email: 'agent@example.test', name: 'Agent Rep', role: 'AGENT' })
+    const agent = { id: AGENT_ID, userId: AGENT_USER_ID, kind: 'ACCREDITATION', accreditationType: type, orgName: 'Test Training Org', repName: 'Agent Rep', email: 'agent@example.test', phone: '', country: 'PS', status: 'PENDING', certificates: [] }
+    agentApplications.set(AGENT_ID, agent)
+    return agent
+  }
+
+  function seedFee(status = 'UNPAID') {
+    const agent = agentApplications.get(AGENT_ID)!
+    const payment = { id: FEE_ID, invoiceNo: 'INV-ACC-FEE-1', status, purpose: 'ACCREDITATION_FEE', agentId: AGENT_ID, userId: AGENT_USER_ID, amount: 100, amountCents: 10000, description: 'رسوم تقديم الاعتماد', agent: agentEmbed(agent) }
+    payments.set(payment.id, payment)
+    return payment
+  }
+
+  function seedCategory(status = 'UNPAID') {
+    const agent = agentApplications.get(AGENT_ID)!
+    const payment = { id: CATEGORY_ID, invoiceNo: 'INV-ACC-CAT-1', status, purpose: 'ACCREDITATION', agentId: AGENT_ID, userId: AGENT_USER_ID, amount: 200, amountCents: 20000, description: 'رسوم اعتماد مدرب دولي', agent: agentEmbed(agent) }
+    payments.set(payment.id, payment)
+    return payment
+  }
+
+  function seedAccreditationPolicy(id: string, overrides: Record<string, any> = {}) {
+    const policy = { id, title: 'منحة اعتماد مدرب', scope: 'PROGRAM', coverage: 'BOTH', valueMode: 'FULL', value: 0, reason: 'قرار إدارة الاعتماد', active: true, accreditationTypes: ['TRAINER'], agentId: null, admissionId: null, createdAt: new Date(), startsAt: null, endsAt: null, programs: [], operations: [], ...overrides }
+    scholarshipDefinitions.set(id, { ...policy, value: policy.valueMode === 'FULL' ? 0 : policy.value * 100, createdAt: new Date(policy.createdAt) })
+    return policy
+  }
+
+  function quoteUrl(policyId: string, paymentId: string) {
+    return new NextRequest(`http://localhost/api/admin/payments/waivers?mode=quote&policyId=${policyId}&paymentId=${paymentId}`)
+  }
+
+  async function issueGrant(paymentId: string, policyId: string) {
+    const quoteResponse = await waiversRouteGET(quoteUrl(policyId, paymentId))
+    expect(quoteResponse.status).toBe(200)
+    const { quote } = await quoteResponse.json()
+    const response = await waiversRoutePOST(new NextRequest('http://localhost/api/admin/payments/waivers', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'ISSUE_POLICY', paymentId, policyId, signature: quote.signature }),
+    }))
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    return { quote, code: body.code as string, waiver: body.waiver }
+  }
+
+  const applicantUser = { id: AGENT_USER_ID, email: 'agent@example.test', name: 'Agent Rep', emailVerifiedAt: new Date() }
+
+  async function approveCode(waiverId: string) {
+    return waiversRoutePATCH(new NextRequest('http://localhost/api/admin/payments/waivers', {
+      method: 'PATCH',
+      body: JSON.stringify({ action: 'APPROVE', waiverId }),
+    }))
+  }
+
+  function approveApplication() {
+    return applicationsRoutePATCH(new NextRequest('http://localhost/api/admin/applications', {
+      method: 'PATCH',
+      body: JSON.stringify({ id: AGENT_ID, status: 'APPROVED' }),
+    }))
+  }
+
+  test('accreditation fee invoice quotes a matching accreditation policy as a registration waiver', async () => {
+    process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
+    seedAgent('TRAINER')
+    seedFee('UNPAID')
+    seedAccreditationPolicy('acc-policy-1')
+    const response = await waiversRouteGET(quoteUrl('acc-policy-1', FEE_ID))
+    expect(response.status).toBe(200)
+    const { quote } = await response.json()
+    expect(quote.waiverType).toBe('APPLICATION_FEE')
+    expect(quote.grantCents).toBe(10000)
+    expect(quote.agentId).toBe(AGENT_ID)
+    expect(quote.accreditationType).toBe('TRAINER')
+    expect(quote.summary).toContain('رسوم تقديم الاعتماد')
+  })
+
+  test('a policy for another accreditation type refuses the quote', async () => {
+    process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
+    seedAgent('CONSULTANT')
+    seedFee('UNPAID')
+    seedAccreditationPolicy('acc-policy-1')
+    const response = await waiversRouteGET(quoteUrl('acc-policy-1', FEE_ID))
+    expect(response.status).toBe(409)
+    expect((await response.json()).error).toContain('غير مشمول')
+  })
+
+  test('a student policy cannot be quoted on an accreditation invoice', async () => {
+    process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
+    seedAgent('TRAINER')
+    seedFee('UNPAID')
+    seedAccreditationPolicy('acc-policy-1', { accreditationTypes: [] })
+    const response = await waiversRouteGET(quoteUrl('acc-policy-1', FEE_ID))
+    expect(response.status).toBe(409)
+    expect((await response.json()).error).toContain('للطلاب')
+  })
+
+  test('a registration-only accreditation policy cannot be quoted on the category invoice', async () => {
+    process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
+    seedAgent('TRAINER')
+    seedCategory('UNPAID')
+    seedAccreditationPolicy('acc-policy-1', { coverage: 'REGISTRATION' })
+    const response = await waiversRouteGET(quoteUrl('acc-policy-1', CATEGORY_ID))
+    expect(response.status).toBe(409)
+    expect((await response.json()).error).toContain('لرسوم تقديم الاعتماد فقط')
+  })
+
+  test('category invoice quotes a tuition accreditation policy as a full scholarship', async () => {
+    process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
+    seedAgent('TRAINER')
+    seedCategory('UNPAID')
+    seedAccreditationPolicy('acc-policy-1', { coverage: 'TUITION' })
+    const response = await waiversRouteGET(quoteUrl('acc-policy-1', CATEGORY_ID))
+    expect(response.status).toBe(200)
+    const { quote } = await response.json()
+    expect(quote.waiverType).toBe('FULL_SCHOLARSHIP')
+    expect(quote.grantCents).toBe(20000)
+    expect(quote.summary).toContain('رسوم فئة الاعتماد')
+  })
+
+  test('an individual accreditation policy serves only its targeted application', async () => {
+    process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
+    seedAgent('TRAINER')
+    seedFee('UNPAID')
+    seedAccreditationPolicy('acc-policy-1', {
+      scope: 'INDIVIDUAL',
+      operations: [{ agentId: AGENT_ID, accreditationType: 'TRAINER', userId: AGENT_USER_ID, admissionId: null, programId: null, status: 'TARGETED' }],
+    })
+    const ok = await waiversRouteGET(quoteUrl('acc-policy-1', FEE_ID))
+    expect(ok.status).toBe(200)
+    seedAccreditationPolicy('acc-policy-2', {
+      scope: 'INDIVIDUAL',
+      operations: [{ agentId: 'agent-other', accreditationType: 'TRAINER', userId: 'other-user', admissionId: null, programId: null, status: 'TARGETED' }],
+    })
+    const refused = await waiversRouteGET(quoteUrl('acc-policy-2', FEE_ID))
+    expect(refused.status).toBe(409)
+    expect((await refused.json()).error).toContain('لطلب اعتماد آخر')
+  })
+
+  test('waived accreditation fee lets the accept flow create the category invoice', async () => {
+    process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
+    seedAgent('TRAINER')
+    seedFee('UNPAID')
+    seedAccreditationPolicy('acc-policy-1')
+    const { code, waiver } = await issueGrant(FEE_ID, 'acc-policy-1')
+    const verified = await verifyPaymentWaiverCode({ paymentId: FEE_ID, code, user: applicantUser })
+    expect(verified.status).toBe('VERIFIED')
+    const approved = await approveCode(waiver.id)
+    expect(approved.status).toBe(200)
+    expect(payments.get(FEE_ID)?.status).toBe('WAIVED')
+    const accept = await approveApplication()
+    expect(accept.status).toBe(200)
+    const acceptBody = await accept.json()
+    expect(acceptBody.categoryInvoice?.amount).toBe(200)
+    expect(agentApplications.get(AGENT_ID)?.status).toBe('APPROVED')
+    const category = [...payments.values()].find((p) => p.purpose === 'ACCREDITATION' && p.agentId === AGENT_ID)
+    expect(category?.status).toBe('UNPAID')
+    expect(category?.amount).toBe(200)
+  })
+
+  test('accept still refuses when the accreditation fee is neither paid nor waived', async () => {
+    seedAgent('TRAINER')
+    seedFee('UNPAID')
+    const response = await approveApplication()
+    expect(response.status).toBe(400)
+    expect((await response.json()).error).toContain('رسوم التقديم')
+    expect(agentApplications.get(AGENT_ID)?.status).toBe('PENDING')
+  })
+
+  test('accept still works when the accreditation fee was paid in cash', async () => {
+    seedAgent('TRAINER')
+    seedFee('PAID')
+    const response = await approveApplication()
+    expect(response.status).toBe(200)
+    expect((await response.json()).categoryInvoice?.amount).toBe(200)
+  })
+
+  test('waiving the category invoice issues exactly one accreditation certificate', async () => {
+    process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
+    seedAgent('TRAINER')
+    seedFee('WAIVED')
+    const accept = await approveApplication()
+    expect(accept.status).toBe(200)
+    const category = [...payments.values()].find((p) => p.purpose === 'ACCREDITATION' && p.agentId === AGENT_ID)!
+    expect(category.status).toBe('UNPAID')
+    seedAccreditationPolicy('acc-policy-1', { coverage: 'TUITION' })
+    const { code, waiver } = await issueGrant(category.id, 'acc-policy-1')
+    await verifyPaymentWaiverCode({ paymentId: category.id, code, user: applicantUser })
+    const approved = await approveCode(waiver.id)
+    expect(approved.status).toBe(200)
+    expect(payments.get(category.id)?.status).toBe('WAIVED')
+    expect(certificates).toHaveLength(1)
+    expect(certificates[0].agentId).toBe(AGENT_ID)
+    expect(certificates[0].type).toBe('ACCREDITATION')
+    // A waived invoice cannot be converted to a paid settlement, so no
+    // second certificate can ever be issued for it.
+    const settle = await markInvoicePaid(category.invoiceNo, 'CASH')
+    expect(settle.ok).toBe(false)
+    expect(certificates).toHaveLength(1)
+    // Re-approving the same code is refused (the operation is no longer
+    // ISSUED, so the organized approve guard answers 409).
+    const again = await approveCode(waiver.id)
+    expect(again.status).toBe(409)
+    expect(certificates).toHaveLength(1)
+  })
+
+  test('one live accreditation scholarship blocks a second category waiver for the same application', async () => {
+    process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
+    seedAgent('TRAINER')
+    seedCategory('UNPAID')
+    // A second category invoice for the same application (edge case: the
+    // one-scholarship rule is agent-scoped, so it must block across invoices).
+    const second = { id: 'acc-category-2', invoiceNo: 'INV-ACC-CAT-2', status: 'UNPAID', purpose: 'ACCREDITATION', agentId: AGENT_ID, userId: AGENT_USER_ID, amount: 200, amountCents: 20000, description: 'رسوم اعتماد مدرب دولي', agent: agentEmbed(agentApplications.get(AGENT_ID)!) }
+    payments.set(second.id, second)
+    seedAccreditationPolicy('acc-policy-1', { coverage: 'TUITION' })
+    await issueGrant(CATEGORY_ID, 'acc-policy-1')
+    const refused = await waiversRouteGET(quoteUrl('acc-policy-1', second.id))
+    expect(refused.status).toBe(409)
+    expect((await refused.json()).error).toContain('منحة اعتماد نشطة')
+  })
+
+  test('an accreditation grant does not count as a student scholarship for the same user', async () => {
+    process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
+    seedAgent('TRAINER')
+    seedCategory('UNPAID')
+    seedAccreditationPolicy('acc-policy-1', { coverage: 'TUITION' })
+    await issueGrant(CATEGORY_ID, 'acc-policy-1')
+    // The same person is also a student with an unpaid TUITION invoice.
+    admissions.set('admission-1', { id: 'admission-1', userId: AGENT_USER_ID, programId: 'program-A', fullName: 'Agent Rep', program: 'برنامج تجريبي' })
+    payments.set('student-pay-1', { id: 'student-pay-1', admissionId: 'admission-1', userId: AGENT_USER_ID, admission: { id: 'admission-1', programId: 'program-A', fullName: 'Agent Rep', userId: AGENT_USER_ID }, purpose: 'TUITION', status: 'UNPAID', amount: 350, amountCents: 35000, invoiceNo: 'INV-STU-1' })
+    scholarshipDefinitions.set('student-policy-1', { id: 'student-policy-1', title: 'منحة دراسية', scope: 'PROGRAM', coverage: 'TUITION', valueMode: 'FULL', value: 0, reason: 'قرار لجنة', active: true, accreditationTypes: [], programIds: ['program-A'], admissionId: null, createdAt: new Date(), startsAt: null, endsAt: null, programs: [{ programId: 'program-A' }], operations: [] })
+    const response = await waiversRouteGET(new NextRequest('http://localhost/api/admin/payments/waivers?mode=quote&policyId=student-policy-1&paymentId=student-pay-1'))
+    expect(response.status).toBe(200)
+    expect((await response.json()).quote.waiverType).toBe('FULL_SCHOLARSHIP')
+  })
+
+  test('legacy partial waiver on the accreditation fee is refused (excess has no category invoice yet)', async () => {
+    seedAgent('TRAINER')
+    seedFee('UNPAID')
+    // The guard's own message (not the generic allowlist one) explains why.
+    await expect(createPaymentWaiverCode({ paymentId: FEE_ID, waiverType: 'PARTIAL_TUITION', reason: 'إعفاء جزئي تجريبي', requestedAmount: 150 })).rejects.toThrow('تُعفى كاملة فقط')
+    expect(waiverCodes).toHaveLength(0)
+    // The admin route returns a generic error string for code creation
+    // failures (existing behaviour); the refusal itself is the guard.
+    const response = await waiversRoutePOST(new NextRequest('http://localhost/api/admin/payments/waivers', {
+      method: 'POST',
+      body: JSON.stringify({ paymentId: FEE_ID, waiverType: 'PARTIAL_TUITION', reason: 'إعفاء جزئي تجريبي', requestedAmount: 150 }),
+    }))
+    expect(response.status).toBe(400)
+    expect(waiverCodes).toHaveLength(0)
+  })
+
+  test('legacy full application-fee waiver on the accreditation fee works without the organization flag', async () => {
+    seedAgent('TRAINER')
+    seedFee('UNPAID')
+    const response = await waiversRoutePOST(new NextRequest('http://localhost/api/admin/payments/waivers', {
+      method: 'POST',
+      body: JSON.stringify({ paymentId: FEE_ID, waiverType: 'APPLICATION_FEE', reason: 'إعفاء رسوم التقديم' }),
+    }))
+    expect(response.status).toBe(200)
+    expect(waiverCodes).toHaveLength(1)
+  })
+
+  test('an accreditation policy is created with its types and an individual agent target', async () => {
+    process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
+    seedAgent('TRAINER')
+    const response = await waiversRoutePOST(new NextRequest('http://localhost/api/admin/payments/waivers', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'CREATE_POLICY', title: 'منحة اعتماد مدرب فردية', scope: 'INDIVIDUAL', accreditationTypes: ['TRAINER'], agentId: AGENT_ID, coverage: 'TUITION', valueMode: 'FULL', value: 0, reason: 'قرار إدارة الاعتماد' }),
+    }))
+    expect(response.status).toBe(201)
+    const body = await response.json()
+    expect(body.policy.accreditationTypes).toEqual(['TRAINER'])
+    expect(body.policy.agentId).toBe(AGENT_ID)
+    expect(body.policy.active).toBe(false)
+    expect(scholarshipDefinitions.get(body.policy.id)?.accreditationTypes).toEqual(['TRAINER'])
   })
 })

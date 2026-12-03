@@ -799,6 +799,7 @@ interface PaymentRow {
   createdAt: string
   proofs?: PaymentProofRow[]
   admission?: { reference: string; fullName: string; country?: string; program: string } | null
+  agent?: { id: string; orgName: string; repName: string; email: string; accreditationType: string | null; kind: string; status: string } | null
 }
 
 interface OrganizedGrantPolicy {
@@ -807,6 +808,8 @@ interface OrganizedGrantPolicy {
   scope: 'GENERAL' | 'PROGRAM' | 'INDIVIDUAL'
   programIds: string[]
   admissionId: string | null
+  accreditationTypes: string[]
+  agentId: string | null
   coverage: 'REGISTRATION' | 'TUITION' | 'BOTH'
   valueMode: 'FULL' | 'PERCENT' | 'AMOUNT'
   value: number
@@ -855,6 +858,13 @@ function waiverWhatsAppNote(status?: string): string {
   return 'فشل إرسال واتساب؛ الكود ما زال متاحًا للإرسال يدويًا'
 }
 
+const ACCREDITATION_TYPE_LABELS: Record<string, string> = {
+  COMPANY: 'اعتماد هيئة تدريبية',
+  CONSULTANT: 'اعتماد مستشار دولي',
+  TRAINER: 'اعتماد مدرب دولي',
+  QUALITY: 'اعتماد الجودة',
+}
+
 export function AdminFinanceTab() {
   const { toast } = useToast()
   const { confirmAction, promptAction, dialog: actionDialog } = useAdminActionDialog()
@@ -882,12 +892,16 @@ export function AdminFinanceTab() {
   const [grantPrograms, setGrantPrograms] = useState<Array<{ id: string; titleAr: string }>>([])
   const [grantAdmissions, setGrantAdmissions] = useState<Array<{ id: string; reference: string; fullName: string; program: string }>>([])
   const [grantStudentSearch, setGrantStudentSearch] = useState('')
+  const [grantKind, setGrantKind] = useState<'STUDENT' | 'ACCREDITATION'>('STUDENT')
+  const [grantAgents, setGrantAgents] = useState<Array<{ id: string; orgName: string; repName: string; email: string; accreditationType: string | null }>>([])
+  const [grantAgentSearch, setGrantAgentSearch] = useState('')
   const [grantSaving, setGrantSaving] = useState(false)
   const [grantPolicyError, setGrantPolicyError] = useState('')
   const [grantSelection, setGrantSelection] = useState<Record<string, string>>({})
   const [grantQuoteDialog, setGrantQuoteDialog] = useState<{ payment: PaymentRow; quote: OrganizedGrantQuote } | null>(null)
   const [grantForm, setGrantForm] = useState({
     title: '', scope: 'PROGRAM', programIds: [] as string[], seatLimits: {} as Record<string, string>, admissionId: '',
+    accreditationTypes: [] as string[], agentId: '',
     coverage: 'TUITION', valueMode: 'FULL', value: '', reason: '', startsAt: '', endsAt: '',
   })
   const [openFinanceSection, setOpenFinanceSection] = useState<'payments' | 'reports' | 'grants' | null>('payments')
@@ -933,6 +947,18 @@ export function AdminFinanceTab() {
     return () => { cancelled = true; window.clearTimeout(timer) }
   }, [grantStudentSearch, grantForm.scope])
 
+  useEffect(() => {
+    if (grantKind !== 'ACCREDITATION' || grantForm.scope !== 'INDIVIDUAL' || grantAgentSearch.trim().length < 2) return
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams({ search: grantAgentSearch.trim(), kind: 'ACCREDITATION', pageSize: '20' })
+      api<{ applications: Array<{ id: string; orgName: string; repName: string; email: string; accreditationType: string | null }> }>(`/api/admin/applications?${params}`)
+        .then((result) => { if (!cancelled) setGrantAgents(Array.isArray(result.applications) ? result.applications : []) })
+        .catch(() => { if (!cancelled) setGrantAgents([]) })
+    }, 300)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [grantAgentSearch, grantForm.scope, grantKind])
+
   const saveGrantPolicy = async () => {
     if (grantSaving) return
     setGrantSaving(true)
@@ -949,8 +975,10 @@ export function AdminFinanceTab() {
         title: 'تم حفظ المنحة غير مفعّلة',
         description: result.policy.title + ' — راجع الشروط والمقاعد، ثم فعّلها من القائمة.',
       })
-      setGrantForm({ title: '', scope: 'PROGRAM', programIds: [], seatLimits: {}, admissionId: '', coverage: 'TUITION', valueMode: 'FULL', value: '', reason: '', startsAt: '', endsAt: '' })
+      setGrantForm({ title: '', scope: 'PROGRAM', programIds: [], seatLimits: {}, admissionId: '', accreditationTypes: [], agentId: '', coverage: 'TUITION', valueMode: 'FULL', value: '', reason: '', startsAt: '', endsAt: '' })
       setGrantStudentSearch('')
+      setGrantAgentSearch('')
+      setGrantAgents([])
       await loadGrantPolicies()
     } catch (error: any) {
       toast({ title: 'لم تُحفظ المنحة', description: error?.message || 'تحقق من الحقول والشروط', variant: 'destructive' })
@@ -992,7 +1020,7 @@ export function AdminFinanceTab() {
       const result = await api<{ quote: OrganizedGrantQuote }>(`/api/admin/payments/waivers?${params}`)
       setGrantQuoteDialog({ payment, quote: result.quote })
     } catch (error: any) {
-      toast({ title: 'الطالب غير مؤهل أو الفاتورة غير قابلة للإعفاء', description: error?.message || 'راجع المنحة والتخصص', variant: 'destructive' })
+      toast({ title: payment.agent ? 'طلب الاعتماد غير مؤهل أو الفاتورة غير قابلة للإعفاء' : 'الطالب غير مؤهل أو الفاتورة غير قابلة للإعفاء', description: error?.message || 'راجع المنحة والتخصص', variant: 'destructive' })
     } finally { setWaiverBusy(null) }
   }
 
@@ -1455,8 +1483,8 @@ export function AdminFinanceTab() {
           {grantQuoteDialog && (
             <div className="min-w-0 space-y-3 text-sm">
               <p className="break-words font-black">{grantQuoteDialog.quote.policy.title}</p>
-              <p className="break-words">{grantQuoteDialog.payment.admission?.fullName || grantQuoteDialog.payment.payerName || 'طالب'}</p>
-              <p className="break-words text-slate-600">{grantQuoteDialog.payment.admission?.program || 'تخصص غير محدد'}</p>
+              <p className="break-words">{grantQuoteDialog.payment.agent?.orgName || grantQuoteDialog.payment.admission?.fullName || grantQuoteDialog.payment.payerName || 'طالب'}</p>
+              <p className="break-words text-slate-600">{grantQuoteDialog.payment.agent ? (ACCREDITATION_TYPE_LABELS[grantQuoteDialog.payment.agent.accreditationType || ''] || 'اعتماد') : (grantQuoteDialog.payment.admission?.program || 'تخصص غير محدد')}</p>
               <p className="rounded-xl bg-slate-50 p-3 font-bold leading-6">{grantQuoteDialog.quote.summary}</p>
               <p className="text-xs text-slate-500">قيمة السياسة: {grantQuoteDialog.quote.policy.valueMode === 'FULL' ? '100%' : String(grantQuoteDialog.quote.policy.value) + (grantQuoteDialog.quote.policy.valueMode === 'PERCENT' ? '%' : ' دولار')} — أساس الحساب: {(grantQuoteDialog.quote.baseCents / 100).toFixed(2)} دولار.</p>
               <p className="text-xs text-slate-600">كود واحد لفاتورة {grantQuoteDialog.payment.invoiceNo}، بنفس إجراءات الأكواد والتحقق والاعتماد الموجودة.</p>
@@ -1549,21 +1577,36 @@ export function AdminFinanceTab() {
                 <Input id="grant-title" value={grantForm.title} onChange={(e) => setGrantForm((p) => ({ ...p, title: e.target.value }))} placeholder="مثال: منحة تخصص الإدارة" />
               </div>
               <div className="space-y-1.5">
+                <Label htmlFor="grant-kind">المنحة لـ</Label>
+                <select id="grant-kind" className="h-10 w-full min-w-0 rounded-lg border bg-white px-3 text-sm"
+                  value={grantKind} onChange={(e) => {
+                    const next = e.target.value as 'STUDENT' | 'ACCREDITATION'
+                    setGrantKind(next)
+                    setGrantForm((p) => ({ ...p, programIds: [], seatLimits: {}, admissionId: '', accreditationTypes: [], agentId: '' }))
+                    setGrantStudentSearch('')
+                    setGrantAgentSearch('')
+                    setGrantAgents([])
+                  }}>
+                  <option value="STUDENT">طالب (دراسة)</option>
+                  <option value="ACCREDITATION">طلب اعتماد (مدرب / مستشار / هيئة)</option>
+                </select>
+              </div>
+              <div className="space-y-1.5">
                 <Label htmlFor="grant-scope">نوع المنحة</Label>
                 <select id="grant-scope" className="h-10 w-full min-w-0 rounded-lg border bg-white px-3 text-sm"
-                  value={grantForm.scope} onChange={(e) => setGrantForm((p) => ({ ...p, scope: e.target.value, programIds: [], seatLimits: {}, admissionId: '' }))}>
-                  <option value="PROGRAM">تخصص أو تخصصات محددة</option>
-                  <option value="INDIVIDUAL">طالب محدد لأي سبب</option>
-                  <option value="GENERAL">عامة لكل التخصصات</option>
+                  value={grantForm.scope} onChange={(e) => setGrantForm((p) => ({ ...p, scope: e.target.value, programIds: [], seatLimits: {}, admissionId: '', agentId: '' }))}>
+                  <option value="PROGRAM">{grantKind === 'ACCREDITATION' ? 'نوع اعتماد أو أكثر' : 'تخصص أو تخصصات محددة'}</option>
+                  <option value="INDIVIDUAL">{grantKind === 'ACCREDITATION' ? 'طلب اعتماد محدد لأي سبب' : 'طالب محدد لأي سبب'}</option>
+                  <option value="GENERAL">{grantKind === 'ACCREDITATION' ? 'عامة لكل أنواع الاعتماد' : 'عامة لكل التخصصات'}</option>
                 </select>
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="grant-coverage">الرسوم المشمولة</Label>
                 <select id="grant-coverage" className="h-10 w-full min-w-0 rounded-lg border bg-white px-3 text-sm"
                   value={grantForm.coverage} onChange={(e) => setGrantForm((p) => ({ ...p, coverage: e.target.value, valueMode: e.target.value === 'REGISTRATION' ? 'FULL' : p.valueMode }))}>
-                  <option value="REGISTRATION">رسوم التسجيل فقط</option>
-                  <option value="TUITION">الرسوم الدراسية فقط</option>
-                  <option value="BOTH">رسوم التسجيل والرسوم الدراسية</option>
+                  <option value="REGISTRATION">{grantKind === 'ACCREDITATION' ? 'رسوم تقديم الاعتماد فقط' : 'رسوم التسجيل فقط'}</option>
+                  <option value="TUITION">{grantKind === 'ACCREDITATION' ? 'رسوم فئة الاعتماد فقط' : 'الرسوم الدراسية فقط'}</option>
+                  <option value="BOTH">{grantKind === 'ACCREDITATION' ? 'رسوم التقديم ورسوم الفئة' : 'رسوم التسجيل والرسوم الدراسية'}</option>
                 </select>
               </div>
               <div className="space-y-1.5">
@@ -1602,7 +1645,22 @@ export function AdminFinanceTab() {
                   placeholder="ظروف إنسانية، قرار لجنة، تفوق، أو أي سبب خاص تقرره الإدارة" />
               </div>
             </div>
-            {grantForm.scope === 'PROGRAM' && (
+            {grantForm.scope === 'PROGRAM' && grantKind === 'ACCREDITATION' && (
+              <div className="space-y-2">
+                <Label>أنواع الاعتماد المشمولة (يمكن اختيار أكثر من نوع)</Label>
+                <div className="grid min-w-0 gap-2 rounded-xl border p-3 sm:grid-cols-2">
+                  {(['COMPANY', 'CONSULTANT', 'TRAINER', 'QUALITY'] as const).map((type) => (
+                    <label key={type} className="flex min-w-0 cursor-pointer items-start gap-2 rounded-lg border bg-white p-2 text-xs font-bold">
+                      <input type="checkbox" className="mt-1" checked={grantForm.accreditationTypes.includes(type)}
+                        onChange={(e) => setGrantForm((p) => ({ ...p, accreditationTypes: e.target.checked
+                          ? [...p.accreditationTypes, type] : p.accreditationTypes.filter((t) => t !== type) }))} />
+                      <span className="min-w-0 break-words">{ACCREDITATION_TYPE_LABELS[type]}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+            {grantForm.scope === 'PROGRAM' && grantKind === 'STUDENT' && (
               <div className="space-y-2">
                 <Label>التخصصات المشمولة (يمكن اختيار أكثر من تخصص)</Label>
                 <div className="grid max-h-52 min-w-0 gap-2 overflow-y-auto rounded-xl border p-3 sm:grid-cols-2">
@@ -1629,7 +1687,34 @@ export function AdminFinanceTab() {
                 </div>
               </div>
             )}
-            {grantForm.scope === 'INDIVIDUAL' && (
+            {grantForm.scope === 'INDIVIDUAL' && grantKind === 'ACCREDITATION' && (
+              <div className="space-y-2 rounded-xl border bg-slate-50 p-3">
+                <Label htmlFor="grant-agent">طلب الاعتماد المستفيد من المنحة الفردية</Label>
+                <Input id="grant-agent" value={grantAgentSearch} onChange={(e) => {
+                  setGrantAgentSearch(e.target.value)
+                  setGrantAgents([])
+                  setGrantForm((p) => ({ ...p, agentId: '' }))
+                }} placeholder="ابحث باسم الجهة أو الممثل أو البريد…" />
+                {grantForm.agentId ? (
+                  <p className="text-xs font-bold text-emerald-700">تم تحديد طلب الاعتماد. المنحة خاصة بهذا الطلب.</p>
+                ) : (
+                  <div className="max-h-48 space-y-1 overflow-y-auto">
+                    {grantAgents.map((agent) => (
+                      <button key={agent.id} type="button" className="block w-full min-w-0 rounded-lg border bg-white px-3 py-2 text-right text-xs hover:bg-blue-50"
+                        onClick={() => {
+                          setGrantForm((p) => ({ ...p, agentId: agent.id, accreditationTypes: agent.accreditationType ? [agent.accreditationType] : p.accreditationTypes }))
+                          setGrantAgentSearch(`${agent.orgName} — ${agent.repName} — ${agent.email}`)
+                        }}>
+                        <span className="block break-words font-black">{agent.orgName} — {agent.repName}</span>
+                        <span className="block break-words text-slate-500">{agent.email}{agent.accreditationType ? ' · ' + (ACCREDITATION_TYPE_LABELS[agent.accreditationType] || agent.accreditationType) : ''}</span>
+                      </button>
+                    ))}
+                    {grantAgentSearch.length >= 2 && grantAgents.length === 0 && <p className="text-xs text-slate-500">لا توجد نتائج مطابقة في الصفحة الأولى من طلبات الاعتماد.</p>}
+                  </div>
+                )}
+              </div>
+            )}
+            {grantForm.scope === 'INDIVIDUAL' && grantKind === 'STUDENT' && (
               <div className="space-y-2 rounded-xl border bg-slate-50 p-3">
                 <Label htmlFor="grant-student">الطالب المستفيد من المنحة الفردية</Label>
                 <Input id="grant-student" value={grantStudentSearch} onChange={(e) => {
@@ -1692,8 +1777,10 @@ export function AdminFinanceTab() {
                 <div className="min-w-0 flex-1">
                   <p className="break-words text-sm font-black">{policy.title}</p>
                   <p className="mt-1 break-words text-xs text-slate-600">
-                    {policy.scope === 'INDIVIDUAL' ? 'طالب محدد' : policy.scope === 'GENERAL' ? 'عامة' : 'تخصصات محددة: ' + policy.programIds.length}
-                    {' · '}{policy.coverage === 'REGISTRATION' ? 'تسجيل' : policy.coverage === 'TUITION' ? 'دراسة' : 'تسجيل ودراسة'}
+                    {(policy.accreditationTypes?.length || 0) > 0
+                      ? 'اعتماد: ' + policy.accreditationTypes.map((t) => ACCREDITATION_TYPE_LABELS[t] || t).join('، ')
+                      : policy.scope === 'INDIVIDUAL' ? 'طالب محدد' : policy.scope === 'GENERAL' ? 'عامة' : 'تخصصات محددة: ' + policy.programIds.length}
+                    {' · '}{policy.coverage === 'REGISTRATION' ? ((policy.accreditationTypes?.length || 0) > 0 ? 'تقديم اعتماد' : 'تسجيل') : policy.coverage === 'TUITION' ? ((policy.accreditationTypes?.length || 0) > 0 ? 'فئة اعتماد' : 'دراسة') : ((policy.accreditationTypes?.length || 0) > 0 ? 'تقديم وفئة اعتماد' : 'تسجيل ودراسة')}
                     {' · '}{policy.valueMode === 'FULL' ? '100%' : String(policy.value) + (policy.valueMode === 'PERCENT' ? '%' : ' دولار')}
                   </p>
                   {policy.scope === 'PROGRAM' && (
@@ -1969,6 +2056,24 @@ export function AdminFinanceTab() {
                                   </div>
                                 )
                               }
+                              if (grantOrganizationReady && p.agent && ['ACCREDITATION_FEE', 'ACCREDITATION'].includes(p.purpose)) {
+                                return (
+                                  <div className="flex min-w-0 max-w-[260px] flex-col gap-2">
+                                    <label htmlFor={`grant-for-${p.id}`} className="text-[10px] font-black text-[#0f2b46]">منحة منظمة لطلب الاعتماد</label>
+                                    <select id={`grant-for-${p.id}`} className="h-9 w-full min-w-0 rounded-lg border bg-white px-2 text-[11px]"
+                                      value={grantSelection[p.id] || ''} onChange={(e) => setGrantSelection((prev) => ({ ...prev, [p.id]: e.target.value }))}>
+                                      <option value="">اختر منحة</option>
+                                      {grantPolicies.filter((policy) => policy.active && (policy.accreditationTypes?.length || 0) > 0).map((policy) => (
+                                        <option key={policy.id} value={policy.id}>{policy.title} — {policy.scope === 'INDIVIDUAL' ? 'فردية' : policy.scope === 'PROGRAM' ? 'نوع اعتماد' : 'عامة'}</option>
+                                      ))}
+                                    </select>
+                                    <Button size="sm" type="button" variant="outline" disabled={busy || !grantSelection[p.id]}
+                                      onClick={() => void previewOrganizedGrant(p)} className="border-emerald-200 text-[11px] font-black text-emerald-700">
+                                      فحص الأهلية ومعاينة المنحة
+                                    </Button>
+                                  </div>
+                                )
+                              }
                               if (grantOrganizationReady && !p.admission) {
                                 return <span className="text-xs font-bold text-amber-700">لا يمكن إصدار منحة قبل ربط الفاتورة بطلب قبول موثّق</span>
                               }
@@ -1979,7 +2084,7 @@ export function AdminFinanceTab() {
                                     <select id={`grant-for-${p.id}`} className="h-9 w-full min-w-0 rounded-lg border bg-white px-2 text-[11px]"
                                       value={grantSelection[p.id] || ''} onChange={(e) => setGrantSelection((prev) => ({ ...prev, [p.id]: e.target.value }))}>
                                       <option value="">اختر منحة</option>
-                                      {grantPolicies.filter((policy) => policy.active).map((policy) => (
+                                      {grantPolicies.filter((policy) => policy.active && !(policy.accreditationTypes?.length || 0)).map((policy) => (
                                         <option key={policy.id} value={policy.id}>{policy.title} — {policy.scope === 'INDIVIDUAL' ? 'فردية' : policy.scope === 'PROGRAM' ? 'تخصصية' : 'عامة'}</option>
                                       ))}
                                     </select>

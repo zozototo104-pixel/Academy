@@ -34,6 +34,64 @@ export function accreditationCertificateDue(
   )
 }
 
+// إصدار شهادة الاعتماد عند تسوية رسوم الفئة — بالسداد أو بالإعفاء:
+// تُستدعى من مسار السداد (applySettlementEffects) ومن مسار اعتماد
+// الإعفاء (approvePaymentWaiver)، والحارس يضمن الإصدار مرة واحدة فقط
+// (طلب اعتماد معتمد بلا شهادة). تُعيد الرقم التسلسلي أو null إن لم
+// تكن الشهادة مستحقة.
+export async function issueAccreditationCertificateIfDue(
+  client: any,
+  payment: { purpose?: string | null; agentId?: string | null },
+  source: 'PAYMENT' | 'WAIVER' = 'PAYMENT',
+): Promise<string | null> {
+  if (!payment.agentId || payment.purpose !== 'ACCREDITATION') return null
+  const agent = await client.agentApplication.findUnique({ where: { id: payment.agentId }, include: { certificates: true } })
+  if (!agent) return null
+  if (!accreditationCertificateDue(payment, agent)) return null
+  // الرقم التسلسلي محسوب من عدّ الشهادات الحالية: تسويتان متزامنتان
+  // قد تحسبان الرقم نفسه فيصطدم الإنشاء بقيد تفرد serial ويُجهض بقية
+  // آثار التسوية رغم أن الفاتورة قُلبت PAID. أعد حساب الرقم والمحاولة
+  // (حتى 3 مرات) عند الاصطدام فقط — الفائز المتزامن يرفع العدّ فينجح
+  // الرقم التالي — وأعد رمي أي خطأ آخر كما هو.
+  let serial = ''
+  let lastSerialError: any = null
+  for (let attempt = 0; attempt < 3 && !serial; attempt++) {
+    const candidate = await nextCertSerial()
+    try {
+      await client.certificate.create({
+        data: {
+          serial: candidate,
+          qrToken: randomBytes(16).toString('hex'),
+          type: 'ACCREDITATION',
+          holderName: agent.orgName,
+          program: ACC_TYPE_LABEL_SETTLE[agent.accreditationType || ''] || 'اعتماد دولي',
+          country: agent.country,
+          agentId: agent.id,
+        },
+      })
+      serial = candidate
+    } catch (error: any) {
+      if (error?.code !== 'P2002') throw error
+      lastSerialError = error
+    }
+  }
+  if (!serial) throw lastSerialError || new Error('CERT_SERIAL_COLLISION')
+  const agentOwner = agent.email ? await client.user.findUnique({ where: { email: agent.email }, select: { id: true } }).catch(() => null) : null
+  if (agentOwner?.id) {
+    await notify(
+      agentOwner.id,
+      'AGENT',
+      'تم إصدار شهادة اعتمادك',
+      `تم إصدار شهادة الاعتماد رقم ${serial} باسم ${agent.orgName} بعد ${source === 'WAIVER' ? 'إعفاء' : 'سداد'} رسوم الفئة. راجع بوابتك أو صفحة التحقق.`,
+      'agent'
+    ).catch(() => {})
+  }
+  if (agent.email) {
+    await emailCertificateIssued(agent.email, agent.repName, ACC_TYPE_LABEL_SETTLE[agent.accreditationType || ''] || 'اعتماد دولي', serial).catch(() => {})
+  }
+  return serial
+}
+
 // ===== تسوية فاتورة: تُستخدم من تأكيد الدفع داخل المنصة ومن Webhook المزودين =====
 // تُطبق آثار السداد الكاملة: الإيصال + تحويل حالة طلب الالتحاق + تفعيل التسجيل + الإشعارات والبريد
 
@@ -341,49 +399,9 @@ async function applySettlementEffects(args: {
           await emailPaymentReceipt(agent.email, agent.repName, payment.invoiceNo, payment.description, amountDollars, receiptNo)
         }
       }
-      // إصدار شهادة الاعتماد عند سداد رسوم الفئة فقط — نطاق الحارس أعلاه.
-      if (accreditationCertificateDue(payment, agent)) {
-        // الرقم التسلسلي محسوب من عدّ الشهادات الحالية: تسويتان متزامنتان
-        // قد تحسبان الرقم نفسه فيصطدم الإنشاء بقيد تفرد serial ويُجهض بقية
-        // آثار التسوية رغم أن الفاتورة قُلبت PAID. أعد حساب الرقم والمحاولة
-        // (حتى 3 مرات) عند الاصطدام فقط — الفائز المتزامن يرفع العدّ فينجح
-        // الرقم التالي — وأعد رمي أي خطأ آخر كما هو.
-        let serial = ''
-        let lastSerialError: any = null
-        for (let attempt = 0; attempt < 3 && !serial; attempt++) {
-          const candidate = await nextCertSerial()
-          try {
-            await db.certificate.create({
-              data: {
-                serial: candidate,
-                qrToken: randomBytes(16).toString('hex'),
-                type: 'ACCREDITATION',
-                holderName: agent.orgName,
-                program: ACC_TYPE_LABEL_SETTLE[agent.accreditationType || ''] || 'اعتماد دولي',
-                country: agent.country,
-                agentId: agent.id,
-              },
-            })
-            serial = candidate
-          } catch (error: any) {
-            if (error?.code !== 'P2002') throw error
-            lastSerialError = error
-          }
-        }
-        if (!serial) throw lastSerialError || new Error('CERT_SERIAL_COLLISION')
-        if (agentOwner?.id) {
-          await notify(
-            agentOwner.id,
-            'AGENT',
-            'تم إصدار شهادة اعتمادك',
-            `تم إصدار شهادة الاعتماد رقم ${serial} باسم ${agent.orgName} بعد سداد رسوم الفئة. راجع بوابتك أو صفحة التحقق.`,
-            'agent'
-          ).catch(() => {})
-        }
-        if (agent.email) {
-          await emailCertificateIssued(agent.email, agent.repName, ACC_TYPE_LABEL_SETTLE[agent.accreditationType || ''] || 'اعتماد دولي', serial).catch(() => {})
-        }
-      }
+      // إصدار شهادة الاعتماد عند تسوية رسوم الفئة — الدالة نفسها يشاركها
+      // مسار الإعفاء، وحارسها يمنع الإصدار المزدوج.
+      await issueAccreditationCertificateIfDue(db, payment, 'PAYMENT')
     }
   }
 

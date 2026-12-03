@@ -35,11 +35,23 @@ export async function hasLiveWaiverOnAdmission(client: any, admissionId: string)
   return codes.some((code: any) => isLiveWaiverCode(code))
 }
 
+// Accreditation analogue of hasLiveWaiverOnAdmission: a live code on any
+// invoice of this agent application. Unknown agent identity is unsafe.
+export async function hasLiveWaiverOnAgent(client: any, agentId: string): Promise<boolean> {
+  if (!agentId) return true
+  const codes = await client.paymentWaiverCode.findMany({
+    where: { payment: { is: { agentId } } },
+    select: { status: true, expiresAt: true },
+  })
+  return codes.some((code: any) => isLiveWaiverCode(code))
+}
+
 export type StaleScope = {
   definitionId?: string
   definitionIds?: string[]
   programId?: string
   userId?: string
+  agentId?: string
   operationIds?: string[]
 }
 
@@ -52,6 +64,7 @@ export async function findStaleGrantOperations(client: any, scope: StaleScope) {
   if (scope.definitionIds) where.definitionId = { in: scope.definitionIds }
   if (scope.programId) where.programId = scope.programId
   if (scope.userId) where.userId = scope.userId
+  if (scope.agentId) where.agentId = scope.agentId
   if (scope.operationIds) where.id = { in: scope.operationIds }
   const operations = await client.scholarshipGrantOperation.findMany({
     where,
@@ -121,6 +134,7 @@ export async function findAbandonedIssuingOperations(client: any, scope: StaleSc
   if (scope.definitionIds?.length) where.definitionId = { in: scope.definitionIds }
   if (scope.programId) where.programId = scope.programId
   if (scope.userId) where.userId = scope.userId
+  if (scope.agentId) where.agentId = scope.agentId
   if (scope.operationIds?.length) where.id = { in: scope.operationIds }
   const ops = await client.scholarshipGrantOperation.findMany({ where, select: { id: true } })
   if (!ops.length) return []
@@ -187,10 +201,14 @@ export async function countOccupiedSeats(client: any, definitionId: string, prog
 // The absolute one-scholarship rule, system-wide for one verified userId:
 // an approved tuition waiver, a live tuition code, or an occupying
 // organized operation on a tuition-covering definition — any program.
+// Accreditation grants are a separate domain: an accreditation operation
+// or code (agentId set) never counts as a student scholarship, and a
+// student scholarship never blocks an accreditation grant.
 export async function userHoldsScholarship(client: any, userId: string): Promise<boolean> {
   const operation = await client.scholarshipGrantOperation.findFirst({
     where: {
       userId,
+      agentId: null,
       status: { in: [...GRANT_OCCUPYING_STATUSES] },
       definition: { is: { coverage: { in: ['TUITION', 'BOTH'] } } },
     },
@@ -203,7 +221,7 @@ export async function userHoldsScholarship(client: any, userId: string): Promise
   const codes = await client.paymentWaiverCode.findMany({
     where: {
       waiverType: { in: ['PARTIAL_TUITION', 'FULL_SCHOLARSHIP'] },
-      payment: { is: { OR: [{ userId }, { admission: { is: { userId } } }] } },
+      payment: { is: { agentId: null, OR: [{ userId }, { admission: { is: { userId } } }] } },
     },
     select: { id: true, status: true, expiresAt: true },
   })
