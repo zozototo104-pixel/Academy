@@ -1150,7 +1150,15 @@ export function Header() {
                   className="mt-3 rounded-xl border border-[#c9a227]/35 bg-white/8 px-4 py-3 text-right text-sm font-bold text-[#f5f0e1] hover:bg-white/12"
                 >
                   <span className="flex items-center gap-2"><UserRound className="h-4 w-4 text-[#e0b83a]" /> {user.name}</span>
-                  <span className="mt-1 block text-[10px] font-semibold text-[#d2ad5a]" dir="ltr">{user.email}</span>
+                  <span className="mt-1 block break-all text-[10px] font-semibold text-[#d2ad5a]" dir="ltr">{user.email}</span>
+                </button>
+                <button type="button" onClick={() => { setMobileMenuOpen(false); setProfileOpen(false); setEmailDialogOpen(true) }}
+                  className="rounded-xl border border-white/25 px-4 py-2.5 text-right text-sm font-bold text-[#f5f0e1] hover:bg-white/10">
+                  إعدادات البريد الإلكتروني
+                </button>
+                <button type="button" onClick={() => { setMobileMenuOpen(false); setProfileOpen(false); navigate('apply', { tab: 'track' }) }}
+                  className="rounded-xl border border-white/25 px-4 py-2.5 text-right text-sm font-bold text-[#f5f0e1] hover:bg-white/10">
+                  تتبع الطلبات
                 </button>
                 <button
                   onClick={async () => {
