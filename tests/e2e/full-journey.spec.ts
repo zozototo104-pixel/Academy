@@ -1245,8 +1245,57 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
       }
       if (viewport) await page.setViewportSize(viewport)
     }
+    // Check server-rendered content without hydration or a stored browser session.
+    // Direct links must not include the welcome hero before the intended route loads.
+    const coldContext = await browser.newContext({ baseURL: 'http://127.0.0.1:3000', javaScriptEnabled: false })
+    try {
+      const coldPage = await coldContext.newPage()
+      for (const target of ['/login', '/register', '/admin?tab=students', '/dashboard', '/supervisor', '/?view=admin&tab=certs', '/?view=auth']) {
+        const response = await coldPage.goto(target, { waitUntil: 'domcontentloaded' })
+        expect(response?.status(), 'server route ' + target).toBe(200)
+        await expect(coldPage.locator('main').getByRole('heading', { name: /أهلاً بكم في/ })).toHaveCount(0)
+        await expect(coldPage.locator('main').getByText('LOADING MODULE', { exact: true })).toBeVisible()
+      }
+      await coldPage.goto('/')
+      await expect(coldPage.locator('main').getByRole('heading', { name: /أهلاً بكم في/ })).toHaveCount(1)
+      await coldPage.goto('/verify/certificates')
+      await expect(coldPage.locator('main').getByRole('heading', { name: /أهلاً بكم في/ })).toHaveCount(1)
+    } finally {
+      await coldContext.close()
+    }
     const settingsAuditPage = await actorPage(admin)
     const settingsViewport = settingsAuditPage.viewportSize()
+    // Exercise the actual administration component on the two widths reported
+    // by the independent audit, including history, reload and legacy links.
+    for (const width of [390, 1366]) {
+      await settingsAuditPage.setViewportSize({ width, height: 844 })
+      await settingsAuditPage.goto('/admin?tab=students')
+      const studentsTab = settingsAuditPage.getByRole('tab', { name: /^الطلاب \(/ })
+      const certificatesTab = settingsAuditPage.getByRole('tab', { name: 'الشهادات', exact: true })
+      await expect(studentsTab).toHaveAttribute('aria-selected', 'true', { timeout: 30000 })
+      await certificatesTab.click()
+      await expect(settingsAuditPage).toHaveURL(/\/admin\?tab=certs$/)
+      await expect(certificatesTab).toHaveAttribute('aria-selected', 'true')
+      await settingsAuditPage.reload()
+      await expect(certificatesTab).toHaveAttribute('aria-selected', 'true', { timeout: 30000 })
+      await settingsAuditPage.goBack()
+      await expect(studentsTab).toHaveAttribute('aria-selected', 'true')
+      await settingsAuditPage.goForward()
+      await expect(certificatesTab).toHaveAttribute('aria-selected', 'true')
+      await settingsAuditPage.goto('/?view=admin&tab=students')
+      await expect(studentsTab).toHaveAttribute('aria-selected', 'true', { timeout: 30000 })
+      await certificatesTab.click()
+      await expect(settingsAuditPage).toHaveURL(/\?view=admin&tab=certs$/)
+      await settingsAuditPage.reload()
+      await expect(certificatesTab).toHaveAttribute('aria-selected', 'true', { timeout: 30000 })
+      await settingsAuditPage.goto('/admin?tab=unknown')
+      await expect(settingsAuditPage.getByRole('tab', { name: /^الالتحاق الدراسي/ })).toHaveAttribute('aria-selected', 'true', { timeout: 30000 })
+      await settingsAuditPage.evaluate(() => window.dispatchEvent(new CustomEvent('aact-admin-tab', { detail: { tab: 'students' } })))
+      await expect(studentsTab).toHaveAttribute('aria-selected', 'true')
+      await expect(settingsAuditPage).toHaveURL(/\/admin\?tab=students$/)
+    }
+    if (settingsViewport) await settingsAuditPage.setViewportSize(settingsViewport)
+    console.log('BROWSER_AUDIT_UI_ROUTE_STATE: server HTML for direct and legacy routes; admin tab selection, reload, history and notification navigation at 390 and 1366')
     await settingsAuditPage.goto('/?view=admin')
     await settingsAuditPage.getByRole('tab', { name: 'البريد والدفع والفيديو', exact: true }).click({ timeout: 60_000 })
     await settingsAuditPage.getByRole('tab', { name: 'بوابات الدفع', exact: true }).click()
