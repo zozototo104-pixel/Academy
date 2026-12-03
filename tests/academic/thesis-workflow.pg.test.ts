@@ -220,7 +220,15 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   await db.admissionApplication.update({ where: { id: prefix }, data: { status: 'THESIS' } })
   const scheduledEnrollment = await db.enrollment.create({ data: { id: prefix + '-manual-schedule-enrollment', userId: student.id, programId: prefix, status: 'ACTIVE' } })
   expect((await decide(request({ ...schedule, defenseMeetingUrl: 'https://zoom.us.attacker.test/j/12345678901' }))).status).toBe(400)
-  const fixtureZoomUrl = 'https://zoom.us/j/12345678901'
+  const beforeInvalidZoom = await db.thesisSubmission.findUniqueOrThrow({ where: { id } })
+  const noticeCountBeforeInvalidZoom = await db.notificationOutbox.count()
+  for (const invalidZoomUrl of ['https://zoom.us/pricing', 'https://zoom.us/signup', 'https://zoom.us/j/123', 'https://zoom.us/start/videomeeting', 'https://zoom.us/j/12345678901/extra']) {
+    expect((await decide(request({ ...schedule, defenseMeetingUrl: invalidZoomUrl }))).status).toBe(400)
+  }
+  expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).toEqual(beforeInvalidZoom)
+  expect(await db.defenseSession.count({ where: { thesisId: id } })).toBe(0)
+  expect(await db.notificationOutbox.count()).toBe(noticeCountBeforeInvalidZoom)
+  const fixtureZoomUrl = 'https://us02web.zoom.us/j/12345678901?pwd=fixture'
   const fixtureZoomPasscode = 'fixture-zoom-code'
   expect((await decide(request({ ...schedule, defenseMeetingUrl: fixtureZoomUrl, zoomPasscode: fixtureZoomPasscode }))).status).toBe(200)
   const session = await db.defenseSession.findFirstOrThrow({ where: { thesisId: id } })
