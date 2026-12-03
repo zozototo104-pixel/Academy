@@ -2820,11 +2820,12 @@ describe('accreditation waiver (organized grant for AgentApplication)', () => {
     const settle = await markInvoicePaid(category.invoiceNo, 'CASH')
     expect(settle.ok).toBe(false)
     expect(certificates).toHaveLength(1)
-    // Re-approving the same code is refused (the operation is no longer
-    // ISSUED, so the organized approve guard answers 409).
+    // Re-approval of this exact committed accreditation grant is
+    // idempotent, including its certificate and notification effects.
     const again = await approveCode(waiver.id)
-    expect(again.status).toBe(409)
+    expect(again.status).toBe(200)
     expect(certificates).toHaveLength(1)
+    expect(certificateEmails).toHaveLength(1)
   })
 
   test('one live accreditation scholarship blocks a second category waiver for the same application', async () => {
