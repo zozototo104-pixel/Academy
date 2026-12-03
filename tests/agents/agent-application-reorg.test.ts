@@ -395,13 +395,17 @@ describe('application-submission reorganization', () => {
   test('settle-payment certificate guard: only category-fee payment on an approved accreditation with no certificate', async () => {
     const { accreditationCertificateDue } = await import('@/lib/settle-payment')
     const agent = { status: 'APPROVED', kind: 'ACCREDITATION', certificates: [] }
-    expect(accreditationCertificateDue({ purpose: 'ACCREDITATION', agentId: 'app1' }, agent)).toBe(true)
-    expect(accreditationCertificateDue({ purpose: 'ACCREDITATION_FEE', agentId: 'app1' }, agent)).toBe(false)
-    expect(accreditationCertificateDue({ purpose: 'APPLICATION_FEE', agentId: 'app1' }, agent)).toBe(false)
-    expect(accreditationCertificateDue({ purpose: 'ACCREDITATION', agentId: 'app1' }, { ...agent, status: 'PENDING' })).toBe(false)
-    expect(accreditationCertificateDue({ purpose: 'ACCREDITATION', agentId: 'app1' }, { ...agent, kind: 'AGENCY' })).toBe(false)
-    expect(accreditationCertificateDue({ purpose: 'ACCREDITATION', agentId: 'app1' }, { ...agent, certificates: [{ id: 'c1' }] })).toBe(false)
-    expect(accreditationCertificateDue({ purpose: 'ACCREDITATION', agentId: null }, agent)).toBe(false)
+    const paid = { purpose: 'ACCREDITATION', agentId: 'app1', status: 'PAID', amount: 200, amountCents: 20000 }
+    expect(accreditationCertificateDue(paid, agent)).toBe(true)
+    expect(accreditationCertificateDue({ ...paid, status: 'UNPAID', amount: 150, amountCents: 15000 }, agent)).toBe(false)
+    expect(accreditationCertificateDue({ ...paid, status: 'WAIVED', amount: 0, amountCents: 0 }, agent)).toBe(true)
+    expect(accreditationCertificateDue({ ...paid, status: 'WAIVED', amount: 150, amountCents: 15000 }, agent)).toBe(false)
+    expect(accreditationCertificateDue({ ...paid, purpose: 'ACCREDITATION_FEE' }, agent)).toBe(false)
+    expect(accreditationCertificateDue({ ...paid, purpose: 'APPLICATION_FEE' }, agent)).toBe(false)
+    expect(accreditationCertificateDue(paid, { ...agent, status: 'PENDING' })).toBe(false)
+    expect(accreditationCertificateDue(paid, { ...agent, kind: 'AGENCY' })).toBe(false)
+    expect(accreditationCertificateDue(paid, { ...agent, certificates: [{ id: 'c1' }] })).toBe(false)
+    expect(accreditationCertificateDue({ ...paid, agentId: null }, agent)).toBe(false)
   })
 
   test('custom docs from program rules surface with their labels in the resolver', async () => {
