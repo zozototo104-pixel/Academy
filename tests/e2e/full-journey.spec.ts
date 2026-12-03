@@ -1401,6 +1401,41 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     }
     if (originalViewport) await learnerPage.setViewportSize(originalViewport)
     console.log('BROWSER_AUDIT_UI_FILENAME: uploaded long research filename fits at six widths')
+    const responsiveAuditSizes = [{ width: 360, height: 800 }, { width: 390, height: 844 },
+      { width: 414, height: 896 }, { width: 768, height: 1024 }, { width: 1024, height: 768 },
+      { width: 1280, height: 720 }, { width: 1366, height: 768 }]
+    const researchAuditAdmin = await actorPage(admin)
+    await researchAuditAdmin.setViewportSize({ width: 1366, height: 768 })
+    await researchAuditAdmin.goto('/?view=admin')
+    await researchAuditAdmin.getByRole('tab', { name: 'أبحاث التخرج والمناقشات', exact: true }).click()
+    await researchAuditAdmin.getByPlaceholder('ابحث باسم الباحث أو عنوان البحث أو البرنامج أو كود الطلب...').fill(title)
+    const detailToggle = researchAuditAdmin.locator('button[aria-controls="thesis-details-' + thesisId + '"]')
+    await detailToggle.click({ timeout: 60000 })
+    await supervisorPage.setViewportSize({ width: 1366, height: 768 })
+    await supervisorPage.goto('/supervisor')
+    await studentSelection.click({ timeout: 60000 })
+    await supervisorPage.getByRole('tab', { name: 'بحث ومناقشة', exact: true }).click()
+    // The same synthetic draft and archived version must remain readable on
+    // all three actual role surfaces, not just the current student upload.
+    for (const [surface, page] of [['student', learnerPage], ['supervisor', supervisorPage], ['admin', researchAuditAdmin]] as const) {
+      const previousViewport = page.viewportSize()
+      await page.getByRole('button', { name: 'المسودات البحثية ومراجعاتها', exact: true }).click()
+      const draftLink = page.getByRole('link', { name: 'draft-' + 'longfilename'.repeat(9) + '.pdf', exact: true })
+      const archiveToggle = page.locator('summary').filter({ hasText: /^النسخ السابقة/ })
+      await archiveToggle.click()
+      const archiveLink = page.getByRole('link').filter({ hasText: 'research-' + 'longfilename'.repeat(9) + '-0.pdf' })
+      for (const size of responsiveAuditSizes) {
+        await page.setViewportSize(size)
+        for (const [kind, link] of [['draft', draftLink], ['archive', archiveLink]] as const) {
+          await expect(link).toHaveCount(1)
+          await expect(link).toHaveCSS('overflow-wrap', 'anywhere')
+          await fitWidth(link, surface + ' ' + kind + ' at ' + size.width)
+          if (size.width === 360) await captureAudit(link, surface + ' ' + kind, 'audit-' + surface + '-' + kind + '-360.png')
+        }
+      }
+      if (previousViewport) await page.setViewportSize(previousViewport)
+    }
+    console.log('BROWSER_AUDIT_UI_DRAFT_ARCHIVE: same long draft and archived file fit all three roles at seven original report sizes')
     console.log('BROWSER_RESEARCH 4/8: final PDF, full analysis, revision and version isolation')
     // Private committee preparation and explicit version-bound readiness.
     actor = supervisor
