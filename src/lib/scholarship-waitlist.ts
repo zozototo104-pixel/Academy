@@ -333,14 +333,27 @@ export async function joinScholarshipWaitlist(
 }
 
 export async function leaveScholarshipWaitlist(client: any, args: { userId: string; definitionId: string }) {
-  const existing = await client.scholarshipWaitlistEntry.findUnique({
-    where: { definitionId_userId: { definitionId: args.definitionId, userId: args.userId } },
-  })
-  if (!existing || (existing.status !== 'WAITING' && existing.status !== 'NOTIFIED')) return existing
-  return client.scholarshipWaitlistEntry.update({
-    where: { id: existing.id },
-    data: { status: 'LEFT' },
-  })
+  const leave = async (tx: any) => {
+    // Share the campaign lock with invitation allocation and the outbox's
+    // final decision to start an email attempt. Re-read the entry only
+    // after acquiring it: a committed withdrawal must suppress delivery.
+    const locked = await tx.$queryRaw`SELECT id FROM "ScholarshipDefinition" WHERE id = ${args.definitionId} FOR UPDATE`
+    if (locked.length !== 1) return null
+    const existing = await tx.scholarshipWaitlistEntry.findUnique({
+      where: { definitionId_userId: { definitionId: args.definitionId, userId: args.userId } },
+    })
+    if (!existing || (existing.status !== 'WAITING' && existing.status !== 'NOTIFIED')) return existing
+    // A different scholarship operation may fulfill the entry without this
+    // campaign lock. Do not overwrite such a concurrent terminal state.
+    await tx.scholarshipWaitlistEntry.updateMany({
+      where: { id: existing.id, status: { in: ['WAITING', 'NOTIFIED'] } },
+      data: { status: 'LEFT' },
+    })
+    return tx.scholarshipWaitlistEntry.findUnique({
+      where: { definitionId_userId: { definitionId: args.definitionId, userId: args.userId } },
+    })
+  }
+  return typeof client.$transaction === 'function' ? client.$transaction(leave) : leave(client)
 }
 
 // When seats are free in an open campaign, invite the head of its waitlist:
