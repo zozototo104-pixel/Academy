@@ -18,6 +18,7 @@ let sentInviteCallbacks: string[] = []
 let beforeInviteEmail: (() => Promise<void>) | null = null
 let inviteEmailCalls = 0
 let beforeInviteWhatsApp: (() => Promise<void>) | null = null
+let inviteLockError: unknown = null
 let failInviteEmailCheckpoint = false
 let failInviteWhatsAppClaim = false
 let failInviteFinalWrite = false
@@ -32,7 +33,10 @@ const programs = [
 
 const fakeDb: any = {
   $transaction: async (work: (tx: any) => Promise<any>) => work(fakeDb),
-  $queryRaw: async () => [{ value: ++serialSeq }],
+  $queryRaw: async () => {
+    if (inviteLockError) throw inviteLockError
+    return [{ value: ++serialSeq }]
+  },
   setting: {
     findUnique: async ({ where }: any) => (settings[where?.key] ? { key: where.key, value: settings[where.key] } : null),
     createMany: async ({ data }: any) => {
@@ -339,6 +343,7 @@ function reset() {
   inviteEmailCalls = 0
   beforeInviteEmail = null
   beforeInviteWhatsApp = null
+  inviteLockError = null
   failInviteEmailCheckpoint = false
   failInviteWhatsAppClaim = false
   failInviteFinalWrite = false
@@ -725,6 +730,34 @@ test('recover a durable returned email checkpoint after revocation without any s
   expect(auditRows.filter(a => a.action === 'RESTORE_COMPREHENSIVE_EXAM_EMAIL_CHECKPOINT')).toHaveLength(1)
   expect(inviteEmailCalls).toBe(1)
   expect(sentInviteRecipients).toHaveLength(0)
+})
+
+test('only recognized database serialization conflicts return 409 without sending or changing the invitation', async () => {
+  const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1' })
+  payments.push({ id: 'paid-fixture', comprehensiveExamCandidateId: c.id, purpose: 'SERVICE_FEE', status: 'PAID', amount: 50 })
+  const row = { id: 'serialization-fixture', candidateId: c.id, status: 'REVOKED',
+    emailStatus: 'SENDING', whatsappStatus: 'NOT_ATTEMPTED', emailError: null, whatsappError: null,
+    updatedAt: new Date(), createdAt: new Date(), expiresAt: new Date(Date.now() + 60_000), lastSentAt: null }
+  invitations.push(row)
+  const before = JSON.stringify(row)
+  const restore = () => invitationRoute.POST(new NextRequest('http://localhost/x', { method: 'POST',
+    body: JSON.stringify({ action: 'restore-email-checkpoint', expectedUpdatedAt: row.updatedAt.toISOString() }) }),
+    { params: Promise.resolve({ id: 'exam-1', candidateId: c.id, invitationId: row.id }) })
+  for (const [error, expected] of [
+    [{ code: 'P2034' }, 409],
+    [{ code: 'P2010', meta: { code: '40001', message: 'synthetic serialization conflict' } }, 409],
+    [{ code: 'P2010', meta: { code: '42P01' } }, 500],
+    [{ code: 'P2010' }, 500],
+  ] as const) {
+    inviteLockError = Object.assign(new Error('synthetic database failure'), error)
+    const response = await restore()
+    expect(response.status).toBe(expected)
+    if (expected === 409) expect((await response.json()).code).toBe('INVITATION_CHANGED')
+    expect(JSON.stringify(row)).toBe(before)
+    expect(auditRows).toHaveLength(0)
+    expect(inviteEmailCalls).toBe(0)
+    expect(sentInviteRecipients).toHaveLength(0)
+  }
 })
 
 test('email outcome survives interrupted final persistence during invitation renewal', async () => {
