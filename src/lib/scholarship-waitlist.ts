@@ -275,48 +275,62 @@ export async function joinScholarshipWaitlist(
   if (!scholarshipOrganizationEnabled()) {
     throw new WaitlistError('تنظيم المنح غير مفعّل بعد', 503, 'GRANT_ORGANIZATION_NOT_READY')
   }
-  const admission = await client.admissionApplication.findUnique({
-    where: { id: args.admissionId },
-    select: { id: true, userId: true, programId: true },
-  })
-  if (!admission || admission.userId !== args.userId || !admission.programId) {
-    throw new WaitlistError('طلب القبول غير مرتبط بحسابك أو بتخصص محدد', 403, 'WAITLIST_ADMISSION_MISMATCH')
-  }
-  const { definition, program } = await loadCampaignForProgram(client, args.definitionId, admission.programId)
-  if (!campaignOpen(definition)) {
-    throw new WaitlistError('هذه المنحة مغلقة حاليًا ولا تقبل الانضمام لقائمة الانتظار', 409, 'WAITLIST_CAMPAIGN_CLOSED')
-  }
-  if (program.seats == null) {
-    throw new WaitlistError('هذه المنحة بلا سقف مقاعد؛ لا حاجة لقائمة انتظار', 409, 'WAITLIST_UNCAPPED')
-  }
-  await pruneWaitlistForHolder(client, args.userId)
-  if (await userHoldsScholarship(client, args.userId)) {
-    throw new WaitlistError('لديك منحة دراسية سارية؛ لا يمكن الانضمام لقائمة الانتظار', 409, 'WAITLIST_ALREADY_HOLDS_SCHOLARSHIP')
-  }
-  const occupied = await countOccupiedSeats(client, args.definitionId, admission.programId)
-  if (occupied < program.seats) {
-    throw new WaitlistError('توجد مقاعد متاحة في هذه المنحة؛ الإصدار يتم عبر الإدارة مباشرة دون قائمة انتظار', 409, 'WAITLIST_SEATS_AVAILABLE')
-  }
-  const existing = await client.scholarshipWaitlistEntry.findUnique({
-    where: { definitionId_userId: { definitionId: args.definitionId, userId: args.userId } },
-  })
-  if (existing && (existing.status === 'WAITING' || existing.status === 'NOTIFIED')) return existing
-  if (existing && existing.status === 'FULFILLED') {
-    throw new WaitlistError('لديك منحة دراسية سارية؛ لا يمكن الانضمام لقائمة الانتظار', 409, 'WAITLIST_ALREADY_HOLDS_SCHOLARSHIP')
-  }
-  if (existing) {
-    // Rejoining after leaving goes to the back of the queue.
-    return client.scholarshipWaitlistEntry.update({
-      where: { id: existing.id },
-      data: { status: 'WAITING', releaseKey: null, admissionId: args.admissionId, programId: admission.programId, createdAt: new Date() },
+  // Issuance takes the user lock before the definition lock. Follow that
+  // order, and share the definition lock with policy activation, edit and
+  // deletion. Never read campaign availability outside the transaction.
+  const join = async (tx: any) => {
+    const users = await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${args.userId} FOR UPDATE`
+    if (users.length !== 1) throw new WaitlistError('حساب الطالب غير موجود', 403, 'WAITLIST_ADMISSION_MISMATCH')
+    const locked = await tx.$queryRaw`SELECT id FROM "ScholarshipDefinition" WHERE id = ${args.definitionId} FOR UPDATE`
+    if (locked.length !== 1) throw new WaitlistError('تعريف المنحة غير موجود', 404, 'WAITLIST_DEFINITION_MISSING')
+    const admission = await tx.admissionApplication.findUnique({
+      where: { id: args.admissionId },
+      select: { id: true, userId: true, programId: true },
+    })
+    if (!admission || admission.userId !== args.userId || !admission.programId) {
+      throw new WaitlistError('طلب القبول غير مرتبط بحسابك أو بتخصص محدد', 403, 'WAITLIST_ADMISSION_MISMATCH')
+    }
+    const { definition, program } = await loadCampaignForProgram(tx, args.definitionId, admission.programId)
+    if (!campaignOpen(definition)) {
+      throw new WaitlistError('هذه المنحة مغلقة حاليًا ولا تقبل الانضمام لقائمة الانتظار', 409, 'WAITLIST_CAMPAIGN_CLOSED')
+    }
+    if (program.seats == null) {
+      throw new WaitlistError('هذه المنحة بلا سقف مقاعد؛ لا حاجة لقائمة انتظار', 409, 'WAITLIST_UNCAPPED')
+    }
+    await pruneWaitlistForHolder(tx, args.userId)
+    if (await userHoldsScholarship(tx, args.userId)) {
+      return null // Commit the automatic pruning before reporting the refusal.
+    }
+    const occupied = await countOccupiedSeats(tx, args.definitionId, admission.programId)
+    if (occupied < program.seats) {
+      throw new WaitlistError('توجد مقاعد متاحة في هذه المنحة؛ الإصدار يتم عبر الإدارة مباشرة دون قائمة انتظار', 409, 'WAITLIST_SEATS_AVAILABLE')
+    }
+    const existing = await tx.scholarshipWaitlistEntry.findUnique({
+      where: { definitionId_userId: { definitionId: args.definitionId, userId: args.userId } },
+    })
+    if (existing && (existing.status === 'WAITING' || existing.status === 'NOTIFIED')) return existing
+    if (existing && existing.status === 'FULFILLED') {
+      throw new WaitlistError('لديك منحة دراسية سارية؛ لا يمكن الانضمام لقائمة الانتظار', 409, 'WAITLIST_ALREADY_HOLDS_SCHOLARSHIP')
+    }
+    if (existing) {
+      // Rejoining after leaving goes to the back of the queue.
+      return tx.scholarshipWaitlistEntry.update({
+        where: { id: existing.id },
+        data: { status: 'WAITING', releaseKey: null, admissionId: args.admissionId, programId: admission.programId, createdAt: new Date() },
+      })
+    }
+    return tx.scholarshipWaitlistEntry.create({
+      data: {
+        definitionId: args.definitionId, userId: args.userId,
+        admissionId: args.admissionId, programId: admission.programId, status: 'WAITING',
+      },
     })
   }
-  return client.scholarshipWaitlistEntry.create({
-    data: {
-      definitionId: args.definitionId, userId: args.userId,
-      admissionId: args.admissionId, programId: admission.programId, status: 'WAITING',
-    },
-  })
+  // A root client starts a transaction; callers already in a transaction
+  // retain the row locks until their outer transaction commits.
+  const result = typeof client.$transaction === 'function' ? await client.$transaction(join) : await join(client)
+  if (result === null) throw new WaitlistError('لديك منحة دراسية سارية؛ لا يمكن الانضمام لقائمة الانتظار', 409, 'WAITLIST_ALREADY_HOLDS_SCHOLARSHIP')
+  return result
 }
 
 export async function leaveScholarshipWaitlist(client: any, args: { userId: string; definitionId: string }) {
