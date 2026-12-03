@@ -118,13 +118,21 @@ async function collectMobileMetric(page: Page, path: string) {
   await page.goto(path, { waitUntil: 'domcontentloaded', timeout: 45_000 })
   await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {})
   await assertNoPageHorizontalOverflow(page, path)
-  return page.evaluate(() => {
+  const support = page.getByRole('button', { name: 'افتح وكيل واتساب الذكي للأكاديمية' })
+  await expect(support).toBeVisible()
+  await support.scrollIntoViewIfNeeded()
+  return support.evaluate(node => {
     const header = document.querySelector('header')?.getBoundingClientRect()
-    const floating = document.querySelector('[aria-label="افتح وكيل واتساب الذكي للأكاديمية"]')?.getBoundingClientRect()
+    const rect = node.getBoundingClientRect()
+    let fixedAncestor = false
+    for (let element: Element | null = node; element; element = element.parentElement) {
+      if (getComputedStyle(element).position === 'fixed') fixedAncestor = true
+    }
     return {
       viewport: { width: window.innerWidth, height: window.innerHeight },
       headerHeight: Math.round(header?.height || 0),
-      floatingBottom: Math.round(window.innerHeight - (floating?.bottom || 0)),
+      fixedAncestor,
+      supportFits: rect.left >= -2 && rect.right <= window.innerWidth + 2 && rect.top >= -2 && rect.bottom <= window.innerHeight + 2,
     }
   })
 }
@@ -144,8 +152,9 @@ test.describe('AACT mobile UX guardrails suite', () => {
     for (const path of ['/', '/programs', '/apply', '/verify']) {
       const metric = await collectMobileMetric(page, path)
       expect(metric.headerHeight, `${path} mobile header is too tall`).toBeLessThanOrEqual(72)
-      expect(metric.floatingBottom, `${path} floating WhatsApp button ignores safe area`).toBeGreaterThanOrEqual(8)
-      checks.push({ name: `لا يوجد تمدد أفقي في ${path}`, ok: true, detail: `header=${metric.headerHeight}px floatingBottom=${metric.floatingBottom}px` })
+      expect(metric.fixedAncestor, `${path} mobile support must not overlay operational content`).toBe(false)
+      expect(metric.supportFits, `${path} docked support must be reachable within viewport`).toBe(true)
+      checks.push({ name: `لا يوجد تمدد أفقي في ${path}`, ok: true, detail: `header=${metric.headerHeight}px dockedSupport=${metric.supportFits}` })
     }
 
     await page.goto('/', { waitUntil: 'domcontentloaded' })
