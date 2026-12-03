@@ -1611,7 +1611,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     expect(JSON.stringify(await check(await studentView(), 'student research view'))).not.toContain(privateMarker)
     actor = admin
     const schedule = { id: thesisId, fileVersion: 2, action: 'SCHEDULE', defenseMode: 'ZOOM',
-      defenseDate: new Date(Date.now() + 5 * 60000).toISOString(), committee: JSON.stringify([supervisor.name]), defenseMeetingUrl: 'https://zoom.us/j/123' }
+      defenseDate: new Date(Date.now() + 5 * 60000).toISOString(), committee: JSON.stringify([supervisor.name]), defenseMeetingUrl: 'https://zoom.us/j/12345678901' }
     await check(await decide(request(schedule)), 'scheduling before readiness', 409)
     actor = outsider
     await check(await review(request({ id: thesisId, fileVersion: 2, action: 'READY' })), 'foreign readiness refused', 409)
