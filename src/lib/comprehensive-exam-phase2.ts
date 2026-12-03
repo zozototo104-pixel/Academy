@@ -483,7 +483,14 @@ export async function readComprehensiveExamWhatsAppWabaId(): Promise<string> {
   return String(row?.value || process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || '').trim()
 }
 
-export type ComprehensiveInviteChannelStatus = 'SENT' | 'SKIPPED' | 'FAILED' | 'NOT_CONFIGURED' | 'SENDING'
+export type ComprehensiveInviteChannelStatus = 'SENT' | 'SKIPPED' | 'FAILED' | 'NOT_CONFIGURED' | 'SENDING' | 'NOT_ATTEMPTED' | 'UNKNOWN'
+
+// Legacy SENDING reservations remain blocked. A new dispatch also reserves
+// both untouched channels and any ambiguous provider result.
+export const COMPREHENSIVE_INVITE_PENDING_STATUSES = ['NOT_ATTEMPTED', 'SENDING', 'UNKNOWN'] as const
+export function comprehensiveInvitePendingWhere() {
+  return COMPREHENSIVE_INVITE_PENDING_STATUSES.flatMap(status => [{ emailStatus: status }, { whatsappStatus: status }])
+}
 
 export type ComprehensiveInviteDelivery = {
   email: { status: ComprehensiveInviteChannelStatus; error?: string }
@@ -545,6 +552,7 @@ export async function resolveComprehensiveInviteCountry(candidate: {
 export async function sendComprehensiveExamInvite(
   input: ComprehensiveInviteSendInput,
   checkpointEmail?: (result: ComprehensiveInviteDelivery['email']) => Promise<void>,
+  checkpointWhatsApp?: () => Promise<void>,
 ): Promise<ComprehensiveInviteDelivery> {
   const delivery: ComprehensiveInviteDelivery = {
     email: { status: 'FAILED', error: 'لم تُرسَل' },
@@ -566,11 +574,11 @@ export async function sendComprehensiveExamInvite(
       deliveryPolicy: 'DURABLE_NOTIFICATION',
     })
     if (status === 'SENT') delivery.email = { status: 'SENT' }
-    else if (status === 'UNKNOWN') delivery.email = { status: 'SENDING', error: 'نتيجة قبول البريد غير محسومة — راجع سجل مزود الإرسال قبل إعادة المحاولة' }
+    else if (status === 'UNKNOWN') delivery.email = { status: 'UNKNOWN', error: 'نتيجة قبول البريد غير محسومة — راجع سجل مزود الإرسال قبل إعادة المحاولة' }
     else if (status === 'SKIPPED') delivery.email = { status: 'SKIPPED', error: 'البريد غير مهيأ — أضف SMTP من لوحة الإدارة أو RESEND_API_KEY و MAIL_FROM' }
     else delivery.email = { status: 'FAILED', error: 'تعذر إرسال البريد — راجع سجل البريد في لوحة الإدارة' }
   } catch {
-    delivery.email = { status: 'SENDING', error: 'تعذر تأكيد نتيجة البريد — يلزم التحقق قبل إعادة الإرسال' }
+    delivery.email = { status: 'UNKNOWN', error: 'تعذر تأكيد نتيجة البريد — يلزم التحقق قبل إعادة الإرسال' }
   }
 
   // Persist the first outcome before starting a second external transport.
@@ -579,6 +587,7 @@ export async function sendComprehensiveExamInvite(
 
   // WhatsApp second (Meta template via the existing cloud path).
   let whatsappRequestStarted = false
+  let checkpointFailed = false
   try {
     const templateName = await readComprehensiveExamWhatsAppTemplate()
     if (!templateName) {
@@ -602,10 +611,13 @@ export async function sendComprehensiveExamInvite(
           ? 'https://www.aactacademy.com/logo.png' : undefined
         const expiryText = formatInviteExpiryDate(input.expiresAt)
         const parameters = [input.fullName, input.examTitle, expiryText, input.inviteUrl]
-        const result = await sendOfficialWhatsAppTemplate(phone, templateName, parameters, { languageCode, wabaId, headerImageUrl, beforeRequest: () => { whatsappRequestStarted = true } })
+        const result = await sendOfficialWhatsAppTemplate(phone, templateName, parameters, { languageCode, wabaId, headerImageUrl, beforeRequest: async () => {
+          try { await checkpointWhatsApp?.() } catch (error) { checkpointFailed = true; throw error }
+          whatsappRequestStarted = true
+        } })
         const whatsappMessageId = String(result?.messages?.[0]?.id || '').trim()
         delivery.whatsapp = {
-          status: whatsappMessageId ? 'SENT' : 'SENDING',
+          status: whatsappMessageId ? 'SENT' : 'UNKNOWN',
           ...(whatsappMessageId ? {} : { error: 'لم تُرجع Meta معرّف رسالة — نتيجة القبول غير محسومة، راجع المزود قبل إعادة الإرسال' }),
         }
         // An ambiguous response is not evidence for an outbound conversation entry.
@@ -633,17 +645,62 @@ export async function sendComprehensiveExamInvite(
       }
     }
   } catch (e: any) {
+    // A failed durable checkpoint is not a provider rejection. Do not
+    // complete or release this reservation on a failed database write.
+    if (checkpointFailed) throw e
     // Only the structured rejection shape emitted by the Cloud request helper
     // can establish non-acceptance. A generic transport error is ambiguous.
     const rejected = e instanceof Error && 'httpStatus' in e && 'errorCode' in e && 'hasMessageId' in e &&
       typeof e.httpStatus === 'number' && e.hasMessageId === false &&
       isDefinitiveWhatsAppRejection(e.httpStatus, e.errorCode, e.hasMessageId)
     delivery.whatsapp = whatsappRequestStarted && !rejected
-      ? { status: 'SENDING', error: 'نتيجة قبول واتساب غير محسومة — راجع سجل Meta قبل إعادة الإرسال' }
+      ? { status: 'UNKNOWN', error: 'نتيجة قبول واتساب غير محسومة — راجع سجل Meta قبل إعادة الإرسال' }
       : { status: 'FAILED', error: String(e?.message || e).slice(0, 300) }
   }
 
   return delivery
+}
+
+// The reservation is created before this function is called. Each external
+// transport has its own compare-and-set start boundary. No automatic retry
+// is allowed when an external outcome or a database checkpoint is unknown.
+export async function dispatchComprehensiveExamInvite(invitationId: string, candidateId: string, input: ComprehensiveInviteSendInput) {
+  const scope = { id: invitationId, candidateId }
+  const claimEmail = await db.comprehensiveExamInvitation.updateMany({
+    where: { ...scope, status: 'PENDING', emailStatus: 'NOT_ATTEMPTED', whatsappStatus: 'NOT_ATTEMPTED' },
+    data: { emailStatus: 'SENDING' },
+  })
+  const conflict = () => new ComprehensiveExamPhase2Error(409, 'INVITATION_CHANGED', 'تغيرت حالة الدعوة أثناء الإرسال — راجع سجل الدعوة قبل أي إجراء جديد')
+  if (claimEmail.count !== 1) throw conflict()
+  let emailCheckpoint: ComprehensiveInviteDelivery['email'] | undefined
+  let whatsappClaimed = false
+  const delivery = await sendComprehensiveExamInvite(input, async email => {
+    const saved = await db.comprehensiveExamInvitation.updateMany({
+      where: { ...scope, emailStatus: 'SENDING', whatsappStatus: 'NOT_ATTEMPTED' },
+      data: { emailStatus: email.status, emailError: email.error || null },
+    })
+    if (saved.count !== 1) throw conflict()
+    emailCheckpoint = email
+  }, async () => {
+    if (!emailCheckpoint) throw conflict()
+    const saved = await db.comprehensiveExamInvitation.updateMany({
+      where: { ...scope, status: 'PENDING', emailStatus: emailCheckpoint.status, emailError: emailCheckpoint.error || null, whatsappStatus: 'NOT_ATTEMPTED', whatsappError: null },
+      data: { whatsappStatus: 'SENDING' },
+    })
+    if (saved.count !== 1) throw conflict()
+    whatsappClaimed = true
+  })
+  const updated = await db.comprehensiveExamInvitation.update({
+    where: {
+      ...scope, emailStatus: delivery.email.status, emailError: delivery.email.error || null,
+      whatsappStatus: whatsappClaimed ? 'SENDING' : 'NOT_ATTEMPTED', whatsappError: null,
+    },
+    data: { whatsappStatus: delivery.whatsapp.status, whatsappError: delivery.whatsapp.error || null, lastSentAt: new Date() },
+  }).catch((error: unknown) => {
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2025') throw conflict()
+    throw error
+  })
+  return { updated, delivery }
 }
 
 // Account setup for admin-entered candidates, identical to the legacy
