@@ -319,6 +319,11 @@ jobs:
             sleep 2
           done
           curl -kfsS https://127.0.0.1:3443/api/deploy-info >/dev/null
+          # Fail fast on the two previously failing responsive checks. Only
+          # start the full academic journey after both pass in this engine.
+          bunx playwright test --config=playwright.config.ts tests/e2e/full-journey.spec.ts --grep "isolated responsive supervisor and filename preflight" --retries=0 --reporter=list --output=test-results/browser-playwright-preflight 2>&1 | tee test-results/continuous-browser/preflight.txt
+          grep -F "BROWSER_PREFLIGHT_SUPERVISOR:" test-results/continuous-browser/preflight.txt >/dev/null
+          grep -F "BROWSER_PREFLIGHT_FILENAME:" test-results/continuous-browser/preflight.txt >/dev/null
           bunx playwright test --config=playwright.config.ts tests/e2e/full-journey.spec.ts --grep "isolated continuous Chromium student journey" --retries=0 --reporter=list --output=test-results/browser-playwright 2>&1 | tee test-results/continuous-browser/checkpoints.txt
           grep -Fx "BROWSER_ENGINE_VERIFIED: ${BROWSER_JOURNEY_ENGINE}" test-results/continuous-browser/checkpoints.txt >/dev/null
           grep -F "BROWSER_RECORDING: exact 20 MiB HTTP upload/download, duplicate suppression and authenticated expiry passed" test-results/continuous-browser/checkpoints.txt >/dev/null
@@ -339,14 +344,18 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: continuous-browser-audit-screenshots-${{ matrix.engine }}
-          path: test-results/browser-playwright/**/audit-*.png
+          path: |
+            test-results/browser-playwright-preflight/**/audit-*.png
+            test-results/browser-playwright/**/audit-*.png
           if-no-files-found: warn
       - name: Publish checkpoint evidence from the synthetic browser run
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: continuous-browser-journey-checkpoints-${{ matrix.engine }}
-          path: test-results/continuous-browser/checkpoints.txt
+          path: |
+            test-results/continuous-browser/preflight.txt
+            test-results/continuous-browser/checkpoints.txt
           if-no-files-found: warn
 
   full-journey:
