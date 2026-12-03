@@ -542,7 +542,10 @@ export async function resolveComprehensiveInviteCountry(candidate: {
 // FAILED, NOT_CONFIGURED) comes back with its reason, so the admin
 // always sees what actually reached the candidate — the silent
 // "$0-balance looks sent" failure must not repeat.
-export async function sendComprehensiveExamInvite(input: ComprehensiveInviteSendInput): Promise<ComprehensiveInviteDelivery> {
+export async function sendComprehensiveExamInvite(
+  input: ComprehensiveInviteSendInput,
+  checkpointEmail?: (result: ComprehensiveInviteDelivery['email']) => Promise<void>,
+): Promise<ComprehensiveInviteDelivery> {
   const delivery: ComprehensiveInviteDelivery = {
     email: { status: 'FAILED', error: 'لم تُرسَل' },
     whatsapp: { status: 'FAILED', error: 'لم تُرسَل' },
