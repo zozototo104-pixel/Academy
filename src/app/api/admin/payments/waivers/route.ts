@@ -37,7 +37,7 @@ type GrantPolicy = {
   accreditationTypes: string[]; agentId: string | null
   coverage: 'REGISTRATION' | 'TUITION' | 'BOTH'
   valueMode: 'FULL' | 'PERCENT' | 'AMOUNT'
-  value: number; reason: string; active: boolean; createdAt: string
+  value: number; reason: string; active: boolean; createdAt: string; updatedAt: string
   targetUserId?: string | null
   startsAt?: string | null; endsAt?: string | null
   programAvailability?: Array<{
@@ -73,6 +73,7 @@ type StoredGrantDefinition = {
   startsAt: Date | null
   endsAt: Date | null
   createdAt: Date
+  updatedAt: Date
   programs: Array<{ programId: string; seats?: number | null }>
   operations: Array<{ admissionId: string | null; userId: string | null; agentId: string | null; accreditationType: string | null; status: string }>
 }
@@ -120,6 +121,7 @@ function toGrantPolicy(row: StoredGrantDefinition): GrantPolicy {
     agentId: row.scope === 'INDIVIDUAL' ? (targets[0].agentId || null) : null,
     targetUserId: row.scope === 'INDIVIDUAL' ? (targets[0].userId || null) : null,
     createdAt: row.createdAt.toISOString(),
+    updatedAt: (row.updatedAt || row.createdAt).toISOString(),
     startsAt: row.startsAt?.toISOString() || null,
     endsAt: row.endsAt?.toISOString() || null,
   }
@@ -327,8 +329,12 @@ async function grantQuote(paymentId: string, policyId: string): Promise<GrantQuo
     : 'PARTIAL_TUITION'
   const requestedAmount = policy.valueMode === 'FULL' ? null
     : (policy.coverage === 'BOTH' ? basePaymentCents + grantCents : grantCents) / 100
+  // The signature binds the quote to the policy's terms version
+  // (updatedAt): any change to the policy — financial or otherwise —
+  // changes updatedAt, so a quote generated before the change no longer
+  // matches the regenerated quote and issuance refuses it.
   const signature = [policy.id, payment.id, policy.coverage, policy.valueMode,
-    policy.value, baseCents, grantCents, basePaymentCents, ...paymentIds.sort()].join(':')
+    policy.value, policy.updatedAt, baseCents, grantCents, basePaymentCents, ...paymentIds.sort()].join(':')
   const summary = policy.coverage === 'BOTH'
     ? 'إعفاء التسجيل ' + (basePaymentCents / 100).toFixed(2) + ' دولار، و'
       + (policy.valueMode === 'FULL' ? 'منحة دراسية كاملة' : 'خصم ' + (grantCents / 100).toFixed(2) + ' دولار من الرسوم الدراسية')
@@ -434,8 +440,10 @@ async function grantAccreditationQuote(payment: any, policy: GrantPolicy): Promi
     throw grantError('الإعفاء الجزئي يساوي كامل المتبقي؛ استخدم منحة كاملة')
   }
   const requestedAmount = policy.valueMode === 'FULL' ? null : grantCents / 100
+  // Same terms-version binding as the student quote: a policy change
+  // after the quote invalidates it.
   const signature = [policy.id, payment.id, policy.coverage, policy.valueMode,
-    policy.value, basePaymentCents, grantCents, basePaymentCents, ...paymentIds.sort()].join(':')
+    policy.value, policy.updatedAt, basePaymentCents, grantCents, basePaymentCents, ...paymentIds.sort()].join(':')
   const summary = purpose === 'ACCREDITATION_FEE'
     ? 'رسوم تقديم الاعتماد: أساس ' + (basePaymentCents / 100).toFixed(2) + ' دولار، إعفاء ' + (grantCents / 100).toFixed(2) + ' دولار'
     : 'رسوم فئة الاعتماد: أساس ' + (basePaymentCents / 100).toFixed(2) + ' دولار، إعفاء ' + (grantCents / 100).toFixed(2) + ' دولار'
@@ -751,44 +759,60 @@ async function createOrganizedPolicy(body: any, admin: { id: string; name?: stri
 // flag may change after that point.
 async function updateOrganizedPolicy(id: string, body: any, admin: { id: string; name?: string | null; email?: string | null }) {
   if (!id || id.length > 80 || !/^[a-zA-Z0-9_-]+$/.test(id)) throw grantError('معرف المنحة غير صالح', 400)
-  const stored = await db.scholarshipDefinition.findUnique({
-    where: { id },
-    include: { programs: { select: { programId: true, seats: true } } },
-  })
-  if (!stored) throw grantError('تعريف المنحة غير موجود')
+  // Reference-data validation only (the new values against programs,
+  // admissions and agents). It reads no live state of this policy, so it
+  // may run before the lock. Everything about the policy's live state —
+  // the lock, the liveness re-check and the mutation — happens inside one
+  // transaction below.
   const v = await validateOrganizedPolicyInput(body)
-  const linkCount = await db.scholarshipGrantLink.count({ where: { definitionId: id } })
-  const liveOpCount = await db.scholarshipGrantOperation.count({
-    where: { definitionId: id, status: { in: LIVE_GRANT_OPERATION_STATUSES } },
-  })
-  const isLive = linkCount > 0 || liveOpCount > 0
-  if (isLive) {
-    const locked: string[] = []
-    if (v.scope !== stored.scope) locked.push('النطاق')
-    if (v.coverage !== stored.coverage) locked.push('التغطية')
-    if (v.valueMode !== stored.valueMode) locked.push('نوع القيمة')
-    if (v.integerValue !== stored.value) locked.push('القيمة')
-    const sortedTypes = (types: string[]) => [...(types || [])].sort().join(',')
-    if (sortedTypes(v.accreditationTypes) !== sortedTypes(stored.accreditationTypes || [])) locked.push('أنواع الاعتماد')
-    const storedProgramIds = (stored.programs || []).map((p: any) => p.programId).sort()
-    if (JSON.stringify(storedProgramIds) !== JSON.stringify([...v.programIds].sort())) locked.push('التخصصات')
-    else {
-      const storedSeats = new Map((stored.programs || []).map((p: any) => [p.programId, p.seats ?? null]))
-      for (const programId of v.programIds) {
-        if ((v.seatLimits[programId] ?? null) !== (storedSeats.get(programId) ?? null)) { locked.push('المقاعد'); break }
+  const active = typeof body.active === 'boolean' ? body.active : undefined
+  // ONE transaction, one lock: the SAME ScholarshipDefinition row lock the
+  // issuer takes (SELECT ... FOR UPDATE, same row, taken before any read
+  // of the policy's live state). Update, delete and issuance therefore
+  // serialize on the same lock: whichever takes it first runs to
+  // completion, and the other re-checks the live state after waiting.
+  // No issuance can slip between a check and this update, because there
+  // is no check outside this transaction.
+  const updated = await db.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "ScholarshipDefinition" WHERE id = ${id} FOR UPDATE`
+    if (locked.length !== 1) throw grantError('تعريف المنحة غير موجود')
+    const stored = await tx.scholarshipDefinition.findUnique({
+      where: { id },
+      include: { programs: { select: { programId: true, seats: true } } },
+    })
+    if (!stored) throw grantError('تعريف المنحة غير موجود')
+    const [linkCount, liveOpCount] = await Promise.all([
+      tx.scholarshipGrantLink.count({ where: { definitionId: id } }),
+      tx.scholarshipGrantOperation.count({
+        where: { definitionId: id, status: { in: LIVE_GRANT_OPERATION_STATUSES } },
+      }),
+    ])
+    const isLive = linkCount > 0 || liveOpCount > 0
+    if (isLive) {
+      const locked: string[] = []
+      if (v.scope !== stored.scope) locked.push('النطاق')
+      if (v.coverage !== stored.coverage) locked.push('التغطية')
+      if (v.valueMode !== stored.valueMode) locked.push('نوع القيمة')
+      if (v.integerValue !== stored.value) locked.push('القيمة')
+      const sortedTypes = (types: string[]) => [...(types || [])].sort().join(',')
+      if (sortedTypes(v.accreditationTypes) !== sortedTypes(stored.accreditationTypes || [])) locked.push('أنواع الاعتماد')
+      const storedProgramIds = (stored.programs || []).map((p: any) => p.programId).sort()
+      if (JSON.stringify(storedProgramIds) !== JSON.stringify([...v.programIds].sort())) locked.push('التخصصات')
+      else {
+        const storedSeats = new Map((stored.programs || []).map((p: any) => [p.programId, p.seats ?? null]))
+        for (const programId of v.programIds) {
+          if ((v.seatLimits[programId] ?? null) !== (storedSeats.get(programId) ?? null)) { locked.push('المقاعد'); break }
+        }
+      }
+      const currentTarget = await tx.scholarshipGrantOperation.findFirst({
+        where: { definitionId: id, status: 'TARGETED' },
+      })
+      if ((currentTarget?.admissionId || null) !== (v.admission?.id || null)) locked.push('المستفيد')
+      if ((currentTarget?.agentId || null) !== (v.agent?.id || null)) locked.push('المستفيد')
+      if (locked.length) {
+        throw grantError('لا يمكن تعديل الحقول المالية لهذه المنحة بعد إصدار أكواد منها (' + [...new Set(locked)].join('، ') + ')؛ يمكنك تعديل الاسم والسبب والتواريخ والنشاط فقط', 409)
       }
     }
-    const currentTarget = await db.scholarshipGrantOperation.findFirst({
-      where: { definitionId: id, status: 'TARGETED' },
-    })
-    if ((currentTarget?.admissionId || null) !== (v.admission?.id || null)) locked.push('المستفيد')
-    if ((currentTarget?.agentId || null) !== (v.agent?.id || null)) locked.push('المستفيد')
-    if (locked.length) {
-      throw grantError('لا يمكن تعديل الحقول المالية لهذه المنحة بعد إصدار أكواد منها (' + [...new Set(locked)].join('، ') + ')؛ يمكنك تعديل الاسم والسبب والتواريخ والنشاط فقط', 409)
-    }
-  }
-  const active = typeof body.active === 'boolean' ? body.active : undefined
-  await db.$transaction(async (tx) => {
     if (!isLive) {
       await tx.scholarshipDefinitionProgram.deleteMany({ where: { definitionId: id } })
       await tx.scholarshipGrantOperation.deleteMany({ where: { definitionId: id, status: 'TARGETED' } })
@@ -839,8 +863,18 @@ async function updateOrganizedPolicy(id: string, body: any, admin: { id: string;
         },
       })
     }
+    // Re-read inside the transaction so the caller sees the state this
+    // transaction committed, not a stale pre-transaction read.
+    const fresh = await tx.scholarshipDefinition.findUnique({
+      where: { id },
+      include: {
+        programs: { select: { programId: true } },
+        operations: { where: { status: 'TARGETED' }, select: { userId: true, admissionId: true, agentId: true, accreditationType: true, status: true } },
+      },
+    })
+    if (!fresh) throw grantError('تعريف المنحة غير موجود')
+    return toGrantPolicy(fresh)
   })
-  const updated = await loadGrantPolicy(id)
   await audit({ id: admin.id, name: admin.name || admin.email || 'Admin' },
     'GRANT_POLICY_UPDATED', 'ScholarshipDefinition', id,
     v.title + ' — ' + v.scope + ' — ' + v.coverage + ' — ' + v.valueMode)
@@ -861,6 +895,13 @@ async function reserveGrantOperation(quote: GrantQuote, adminId: string) {
       where: { id: quote.policy.id },
       include: { programs: { select: { programId: true, seats: true } } },
     })
+    // Re-verify the terms version inside the lock: the signature check
+    // ran before this transaction, so a policy change in between must be
+    // caught here, under the lock, before any seat is reserved.
+    if (definition?.updatedAt && quote.policy.updatedAt
+      && definition.updatedAt.toISOString() !== quote.policy.updatedAt) {
+      throw grantError('تغيّرت شروط المنحة بعد توليد المعاينة؛ أعد توليد المعاينة قبل الإصدار')
+    }
     if (!definition?.active) throw grantError('تم إيقاف هذه المنحة')
     if ((definition.startsAt && new Date() < definition.startsAt)
       || (definition.endsAt && new Date() > definition.endsAt)) {
@@ -976,6 +1017,11 @@ async function reserveAccreditationGrantOperation(quote: GrantQuote, adminId: st
     const definition = await tx.scholarshipDefinition.findUnique({
       where: { id: quote.policy.id },
     })
+    // Same terms-version re-verification as the student reserve.
+    if (definition?.updatedAt && quote.policy.updatedAt
+      && definition.updatedAt.toISOString() !== quote.policy.updatedAt) {
+      throw grantError('تغيّرت شروط المنحة بعد توليد المعاينة؛ أعد توليد المعاينة قبل الإصدار')
+    }
     if (!definition?.active) throw grantError('تم إيقاف هذه المنحة')
     if ((definition.startsAt && new Date() < definition.startsAt)
       || (definition.endsAt && new Date() > definition.endsAt)) {
@@ -1682,39 +1728,53 @@ export async function PATCH(req: NextRequest) {
   }
 }
 
+// Delete under the SAME definition-row lock the issuer and the updater
+// take: lock first, re-check liveness inside the transaction, then
+// delete. A live issuance that commits while this call waits on the lock
+// is seen by the in-transaction check and refused cleanly (409) instead
+// of surfacing as a foreign-key failure.
+async function deleteGrantPolicy(id: string, admin: { id: string; name?: string | null; email?: string | null }) {
+  if (!id || id.length > 80 || !/^[a-zA-Z0-9_-]+$/.test(id)) throw grantError('معرف المنحة غير صالح', 400)
+  const stored = await db.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "ScholarshipDefinition" WHERE id = ${id} FOR UPDATE`
+    if (locked.length !== 1) throw grantError('تعريف المنحة غير موجود', 404)
+    const record = await tx.scholarshipDefinition.findUnique({
+      where: { id },
+      select: { id: true, title: true },
+    })
+    if (!record) throw grantError('تعريف المنحة غير موجود', 404)
+    const [linkCount, liveOpCount] = await Promise.all([
+      tx.scholarshipGrantLink.count({ where: { definitionId: id } }),
+      tx.scholarshipGrantOperation.count({
+        where: { definitionId: id, status: { in: LIVE_GRANT_OPERATION_STATUSES } },
+      }),
+    ])
+    if (linkCount > 0 || liveOpCount > 0) {
+      const error = new Error('لا يمكن حذف هذه المنحة: صدرت منها أكواد أو توجد عمليات إصدار نشطة مرتبطة بها. أوقف إصدارها الجديد من زر الإيقاف بدل الحذف.') as any
+      error.status = 409
+      error.code = 'GRANT_POLICY_HAS_LIVE_OPERATIONS'
+      throw error
+    }
+    await tx.scholarshipGrantOperation.deleteMany({ where: { definitionId: id, status: { in: ['TARGETED', 'CANCELLED'] } } })
+    await tx.scholarshipDefinition.delete({ where: { id } })
+    return record
+  })
+  await audit({ id: admin.id, name: admin.name || admin.email || 'Admin' },
+    'GRANT_POLICY_DELETED', 'ScholarshipDefinition', id, stored.title || id)
+  return stored
+}
+
 export async function DELETE(req: NextRequest) {
   try {
     const admin = await requireAdmin()
     if (!grantOrganizationReady()) return grantOrganizationUnavailable()
     const id = cleanText(req.nextUrl.searchParams.get('policyId'), 80)
-    if (!id || id.length > 80 || !/^[a-zA-Z0-9_-]+$/.test(id)) {
-      return NextResponse.json({ error: 'معرف المنحة غير صالح' }, { status: 400 })
-    }
-    const stored = await db.scholarshipDefinition.findUnique({
-      where: { id },
-      select: { id: true, title: true },
-    })
-    if (!stored) return NextResponse.json({ error: 'تعريف المنحة غير موجود' }, { status: 404 })
-    const linkCount = await db.scholarshipGrantLink.count({ where: { definitionId: id } })
-    const liveOpCount = await db.scholarshipGrantOperation.count({
-      where: { definitionId: id, status: { in: LIVE_GRANT_OPERATION_STATUSES } },
-    })
-    if (linkCount > 0 || liveOpCount > 0) {
-      return NextResponse.json({
-        error: 'لا يمكن حذف هذه المنحة: صدرت منها أكواد أو توجد عمليات إصدار نشطة مرتبطة بها. أوقف إصدارها الجديد من زر الإيقاف بدل الحذف.',
-        code: 'GRANT_POLICY_HAS_LIVE_OPERATIONS',
-      }, { status: 409 })
-    }
-    await db.$transaction(async (tx) => {
-      await tx.scholarshipGrantOperation.deleteMany({ where: { definitionId: id, status: { in: ['TARGETED', 'CANCELLED'] } } })
-      await tx.scholarshipDefinition.delete({ where: { id } })
-    })
-    await audit({ id: admin.id, name: admin.name || admin.email || 'Admin' },
-      'GRANT_POLICY_DELETED', 'ScholarshipDefinition', id, stored.title || id)
+    await deleteGrantPolicy(id, admin)
     return NextResponse.json({ deleted: true, policyId: id })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 403 })
     if (e?.code === 'GRANT_NOT_ELIGIBLE') return NextResponse.json({ error: e.message, code: e.code }, { status: e.status || 409 })
+    if (e?.code === 'GRANT_POLICY_HAS_LIVE_OPERATIONS') return NextResponse.json({ error: e.message, code: e.code }, { status: 409 })
     console.error('grant policy deletion failed:', e)
     return NextResponse.json({ error: 'تعذر حذف المنحة' }, { status: 400 })
   }
