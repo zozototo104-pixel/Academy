@@ -129,13 +129,20 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
       }
       const readyExam = await tx.comprehensiveExam.findFirst({ where: { id: exam.id, status: 'READY' }, select: { id: true } })
       if (!readyExam) throw new ComprehensiveExamPhase2Error(409, 'EXAM_NOT_READY', 'أُلغي نشر الامتحان أثناء إصدار الدعوة')
+      // A durable dispatch reservation survives the database transaction. Do not
+      // create another invitation while a previous transport outcome is unknown.
+      const sending = await tx.comprehensiveExamInvitation.findFirst({
+        where: { candidateId: candidate.id, OR: [{ emailStatus: 'SENDING' }, { whatsappStatus: 'SENDING' }] },
+        select: { id: true },
+      })
+      if (sending) throw new ComprehensiveExamPhase2Error(409, 'INVITATION_SENDING', 'إرسال دعوة سابقة قيد التنفيذ أو يحتاج تحققًا من التسليم؛ حدّث القائمة قبل إصدار دعوة أخرى')
       const live = await tx.comprehensiveExamInvitation.findFirst({
         where: { candidateId: candidate.id, status: 'PENDING' },
         select: { id: true },
       })
       if (live) return { live, invitation: null }
       const invitation = await tx.comprehensiveExamInvitation.create({
-        data: { candidateId: candidate.id, token, expiresAt, status: 'PENDING', createdById: admin.id },
+        data: { candidateId: candidate.id, token, expiresAt, status: 'PENDING', emailStatus: 'SENDING', whatsappStatus: 'SENDING', createdById: admin.id },
       })
       return { live: null, invitation }
     }, { isolationLevel: 'Serializable' })
