@@ -758,8 +758,8 @@ async function reserveGrantOperation(quote: GrantQuote, adminId: string) {
     // Free seats (and the one-scholarship hold) of reservations whose codes
     // have all expired, under the row locks above, before the checks below
     // read the operation ledger.
-    await releaseStaleGrantOperations(tx, { userId: quote.userId })
-    await releaseStaleGrantOperations(tx, { definitionId: definition.id, programId: quote.programId })
+    await releaseStaleGrantOperations(tx, { userId: quote.userId ?? undefined })
+    await releaseStaleGrantOperations(tx, { definitionId: definition.id, programId: quote.programId ?? undefined })
     const invoice = await tx.payment.findUnique({
       where: { id: quote.paymentId },
       include: { admission: { select: { id: true, userId: true, programId: true } } },
@@ -1330,7 +1330,7 @@ export async function PATCH(req: NextRequest) {
           || paymentAdmission.programId !== link.programId
           || operation.admissionId !== link.admissionId
           || operation.programId !== link.programId
-          || (policy.scope === 'PROGRAM' && !policy.programIds.includes(link.programId))
+          || (policy.scope === 'PROGRAM' && (link.programId === null || !policy.programIds.includes(link.programId)))
           || (policy.scope === 'INDIVIDUAL'
             && (policy.admissionId !== link.admissionId || policy.targetUserId !== link.userId))) {
           return NextResponse.json({

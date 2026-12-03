@@ -410,11 +410,11 @@ const db: any = {
         result.payment = payment ? { ...payment } : null
         // Resolve the payment's nested includes the way Prisma would.
         const paymentInclude = include.payment.include
-        if (result.payment && paymentInclude?.agent && !result.payment.agent && payment.agentId) {
+        if (payment && result.payment && paymentInclude?.agent && !result.payment.agent && payment.agentId) {
           const agent = agentApplications.get(payment.agentId)
           if (agent) result.payment.agent = { ...agent }
         }
-        if (result.payment && paymentInclude?.admission && !result.payment.admission && payment.admissionId) {
+        if (payment && result.payment && paymentInclude?.admission && !result.payment.admission && payment.admissionId) {
           const admission = admissions.get(payment.admissionId)
           if (admission) result.payment.admission = { ...admission }
         }
