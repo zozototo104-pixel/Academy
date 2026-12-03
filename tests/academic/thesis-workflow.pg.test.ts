@@ -2057,6 +2057,61 @@ pgTest('legacy independent AI examiner cannot start, score, interrupt or finish 
   }
 })
 
+pgTest('historical committee review preserves archived AI evidence and ungraded results against stale clients', async () => {
+  const { POST: legacyDefense } = await import('@/app/api/defense/route')
+  const { id } = await fixture('-legacy-review-guard')
+  try {
+    actor = student
+    const before = await db.thesisSubmission.update({ where: { id }, data: {
+      status: 'SCHEDULED', defenseDate: new Date(), defenseStatus: 'NEEDS_REVIEW',
+      aiScore: null, resultScore: null, defenseMinutes: 'محضر اللجنة التاريخي',
+    } })
+    const message = await db.defenseMessage.create({ data: { thesisId: id, role: 'STUDENT', content: 'إجابة تاريخية غير مقيمة' } })
+    const notices = await db.notificationOutbox.count({ where: { idempotencyKey: { contains: id } } })
+    for (const action of ['answer', 'end']) {
+      const response = await legacyDefense(request({ thesisId: id, action, text: 'محاولة تعديل قديمة' }))
+      expect(response.status).toBe(409)
+      expect((await response.json()).code).toBe('HUMAN_DEFENSE_REQUIRED')
+    }
+    expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).toEqual(before)
+    expect(await db.defenseMessage.findMany({ where: { thesisId: id } })).toEqual([message])
+    expect(await db.notificationOutbox.count({ where: { idempotencyKey: { contains: id } } })).toBe(notices)
+  } finally {
+    actor = admin
+    await db.thesisSubmission.deleteMany({ where: { id } })
+  }
+})
+
+pgTest('old student endpoints cannot finish a managed attempt or overwrite its recordings', async () => {
+  const { POST: legacyDefense } = await import('@/app/api/defense/route')
+  const { createScheduledDefenseSession } = await import('@/lib/defense-sessions')
+  const { id } = await fixture('-managed-legacy-write-guard')
+  try {
+    const scheduled = await db.thesisSubmission.update({ where: { id }, data: {
+      status: 'SCHEDULED', extractionStatus: 'READY', supervisorReadyVersion: 1,
+      defenseDate: new Date(), defenseMode: 'ACADEMY', defenseStatus: 'IN_PROGRESS',
+    } })
+    const created = await db.$transaction(tx => createScheduledDefenseSession(tx, scheduled, admin.id))
+    const session = await db.defenseSession.update({ where: { id: created.id }, data: {
+      state: 'IN_PROGRESS', startedAt: new Date(), lifecycleRevision: 1,
+    } })
+    const thesisBefore = await db.thesisSubmission.findUniqueOrThrow({ where: { id } })
+    actor = student
+    for (const action of ['end', 'save-recording']) {
+      const response = await legacyDefense(request({ thesisId: id, action, dataUrl: 'data:video/webm;base64,AAAA' }))
+      expect(response.status).toBe(409)
+      expect((await response.json()).code).toBe('MANAGED_DEFENSE')
+    }
+    expect(await db.defenseSession.findUniqueOrThrow({ where: { id: session.id } })).toEqual(session)
+    expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).toEqual(thesisBefore)
+    expect(await db.defenseSessionArchive.count({ where: { sessionId: session.id } })).toBe(0)
+    expect(await db.defenseMessage.count({ where: { thesisId: id } })).toBe(0)
+  } finally {
+    actor = admin
+    await db.thesisSubmission.deleteMany({ where: { id } })
+  }
+})
+
 pgTest('initial scheduling and legacy results cannot reopen certified or unlinked research', async () => {
   actor = admin
   const key = prefix + '-closed-award-guard'
