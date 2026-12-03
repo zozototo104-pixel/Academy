@@ -65,8 +65,67 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       body = {}
     }
     const action = String(body?.action || '')
-    if (action !== 'renew' && action !== 'revoke') {
-      return NextResponse.json({ error: 'الإجراء غير معروف — المسموح: renew أو revoke' }, { status: 400 })
+    if (action !== 'renew' && action !== 'revoke' && action !== 'reconcile-delivery') {
+      return NextResponse.json({ error: 'الإجراء غير معروف — المسموح: renew أو revoke أو reconcile-delivery' }, { status: 400 })
+    }
+
+    if (action === 'reconcile-delivery') {
+      // This is an audited reconciliation of an already-returned sender,
+      // never a retry. A missing completion timestamp is NOT proof of death.
+      const channel = body?.channel
+      const outcome = body?.outcome
+      const provider = body?.provider
+      const evidenceRef = typeof body?.evidenceRef === 'string' ? body.evidenceRef.trim() : ''
+      const expected = typeof body?.expectedUpdatedAt === 'string' ? new Date(body.expectedUpdatedAt) : null
+      const validProvider = channel === 'email' ? provider === 'RESEND' || provider === 'SMTP' : channel === 'whatsapp' && provider === 'META'
+      if ((channel !== 'email' && channel !== 'whatsapp') ||
+          (outcome !== 'ACCEPTED' && outcome !== 'REJECTED') || !validProvider ||
+          body?.evidenceVerified !== true || !/^[A-Za-z0-9][A-Za-z0-9_.:@/+<>=-]{5,159}$/.test(evidenceRef) ||
+          !expected || !Number.isFinite(expected.getTime())) {
+        return NextResponse.json({ error: 'حدد القناة والمزود والنتيجة المؤكدة ومرجع دليل المزود وأقرّ بالتحقق منه بعد تحديث القائمة', code: 'DELIVERY_EVIDENCE_REQUIRED' }, { status: 400 })
+      }
+      const reconciled = await db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "ComprehensiveExamCandidate" WHERE id = ${candidateId} FOR UPDATE`
+        const current = await tx.comprehensiveExamInvitation.findFirst({ where: { id: invitationId, candidateId } })
+        if (!current || current.updatedAt.getTime() !== expected.getTime()) {
+          throw new ComprehensiveExamPhase2Error(409, 'INVITATION_CHANGED', 'تغيّرت الدعوة — حدّث سجلها قبل التسوية')
+        }
+        if (!current.lastSentAt) {
+          throw new ComprehensiveExamPhase2Error(409, 'DISPATCH_COMPLETION_UNVERIFIED', 'لم يُثبت انتهاء منفذ الإرسال؛ لا يمكن فك الحجز من هذه الواجهة')
+        }
+        if (!['REVOKED', 'EXPIRED', 'USED'].includes(current.status)) {
+          throw new ComprehensiveExamPhase2Error(409, 'REVOKE_INVITATION_FIRST', 'ألغِ الرابط غير المستخدم قبل تسوية نتيجة الإرسال')
+        }
+        const previousStatus = channel === 'email' ? current.emailStatus : current.whatsappStatus
+        const previousError = channel === 'email' ? current.emailError : current.whatsappError
+        if (previousStatus !== 'SENDING') {
+          throw new ComprehensiveExamPhase2Error(409, 'DELIVERY_NOT_UNRESOLVED', 'لا يجوز تغيير نتيجة قناة سبق حسمها')
+        }
+        const terminalStatus = outcome === 'ACCEPTED' ? 'SENT' : 'FAILED'
+        const errorMessage = outcome === 'REJECTED' ? 'ثبت عدم قبول الطلب لدى مزود الإرسال — تسوية موثقة' : null
+        const data = channel === 'email'
+          ? { emailStatus: terminalStatus, emailError: errorMessage }
+          : { whatsappStatus: terminalStatus, whatsappError: errorMessage }
+        const updated = await tx.comprehensiveExamInvitation.update({
+          where: {
+            id: current.id, candidateId, updatedAt: current.updatedAt, status: current.status,
+            emailStatus: current.emailStatus, whatsappStatus: current.whatsappStatus, lastSentAt: current.lastSentAt,
+          },
+          data,
+        }).catch((error: unknown) => {
+          if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2025') {
+            throw new ComprehensiveExamPhase2Error(409, 'INVITATION_CHANGED', 'تغيّرت الدعوة أثناء التسوية — حدّث القائمة')
+          }
+          throw error
+        })
+        await tx.auditLog.create({ data: {
+          actorId: admin.id, actorName: admin.name || 'Admin',
+          action: 'RECONCILE_COMPREHENSIVE_EXAM_DELIVERY', entity: 'ComprehensiveExamInvitation', entityId: current.id,
+          details: JSON.stringify({ candidateId, channel, provider, outcome, evidenceRef, previousStatus, previousError, terminalStatus, dispatchCompletedAt: current.lastSentAt, invitationStatus: current.status }),
+        } })
+        return updated
+      }, { isolationLevel: 'Serializable' })
+      return NextResponse.json({ ok: true, invitation: invitationShape(reconciled) })
     }
 
     if (action === 'revoke') {
