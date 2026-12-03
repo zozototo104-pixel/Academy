@@ -1609,7 +1609,7 @@ ${recent || 'بدأت الجلسة للتو.'}
             {connectionInterrupted && <p role="status" className="rounded bg-amber-100 p-2 text-xs font-bold text-amber-900">تعذر تحديث الاتصال؛ نحاول استعادته. هذا لا يثبت الغياب ولا يغيّر حالة المناقشة.</p>}
             <p className="text-xs text-white/70">لا يلزم المناقش الذكي للبدء أو الإنهاء. توثيق الحضور والمحضر من لوحة اللجنة. تُحفظ الرسائل العامة في أرشيف المحاولة؛ لا تضع فيها ملاحظات سرية. تظهر آخر 80 رسالة هنا.</p>
             {advisorScope && connected && !connectionInterrupted && !finished && managedState === 'IN_PROGRESS' && advisorScope.sessionId === activeRoomSessionId &&
-              <ManagedDefenseVoicePanel key={advisorScope.sessionId + ':' + advisorScope.peerId + ':' + advisorScope.committeeRevision + ':' + advisorScope.lifecycleRevision} thesisId={thesis.id} scope={advisorScope} />}
+              <ManagedDefenseVoicePanel key={advisorScope.sessionId + ':' + advisorScope.peerId + ':' + advisorScope.committeeRevision + ':' + advisorScope.lifecycleRevision} thesisId={thesis.id} scope={advisorScope} beginPrivateVoice={beginPrivateVoice} endPrivateVoice={endPrivateVoice} />}
             {managedState === 'IN_PROGRESS' && connected && !finished && <div className="space-y-1">
               <Textarea aria-label="رسالة عامة للمشاركين في المناقشة" placeholder="رسالة عامة لكل المشاركين" maxLength={2000}
                 value={roomDraft?.sessionId === activeRoomSessionId ? roomDraft?.content || '' : ''} disabled={roomChatBusy}
@@ -1621,7 +1621,7 @@ ${recent || 'بدأت الجلسة للتو.'}
             </div>}
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" onClick={toggleCam}>{camOn ? 'إيقاف الكاميرا' : 'تشغيل الكاميرا'}</Button>
-              <Button size="sm" variant="outline" onClick={toggleMicMute}>{micOn ? 'كتم الميكروفون' : 'فتح الميكروفون'}</Button>
+              <Button size="sm" variant="outline" disabled={privateVoiceActive} onClick={toggleMicMute}>{privateVoiceActive ? 'الميكروفون العام مكتوم للاستشارة الخاصة' : micOn ? 'كتم الميكروفون' : 'فتح الميكروفون'}</Button>
               <Button size="sm" variant="outline" onClick={toggleScreenShare}>{sharing ? 'إنهاء مشاركة الشاشة' : 'مشاركة الشاشة'}</Button>
               <Button size="sm" variant="outline" onClick={() => void leaveRoom()}>خروج من القاعة</Button>
               {onFinished && <Button size="sm" onClick={() => { void leaveRoom(true); onFinished() }}>تحديث حالة البحث</Button>}
