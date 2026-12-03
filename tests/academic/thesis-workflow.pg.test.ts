@@ -3190,8 +3190,15 @@ pgTest('continuous full student research journey through certificate issuance', 
     const unrelatedPayment = { id: id + '-unrelated-invoice', invoiceNo: id + '-unrelated-invoice', userId: learner.id,
       admissionId: otherAdmissionId, enrollmentId, purpose: 'OTHER', description: 'Synthetic unrelated invoice', amount: 17, amountCents: 1700, status: 'UNPAID' }
     await db.payment.create({ data: unrelatedPayment })
+    const publicAward = () => verifyCertificate(new NextRequest('https://academy.test/api/certificates/verify?token=' + encodeURIComponent(originalAward.qrToken)))
+    expect((await check(await publicAward(), 'unrelated invoice does not invalidate public QR')).valid).toBe(true)
+    const enrollmentPayment = await db.payment.create({ data: { ...unrelatedPayment, id: id + '-unassigned-unpaid',
+      invoiceNo: id + '-unassigned-unpaid', admissionId: null, description: 'Synthetic unassigned enrollment invoice' } })
+    expect((await check(await publicAward(), 'unassigned enrollment invoice still blocks verification')).valid).toBe(false)
+    await db.payment.delete({ where: { id: enrollmentPayment.id } })
     const linkedPayment = await db.payment.create({ data: { ...unrelatedPayment, id: id + '-linked-unpaid',
       invoiceNo: id + '-linked-unpaid', admissionId, description: 'Synthetic linked unpaid invoice' } })
+    expect((await check(await publicAward(), 'linked unpaid invoice still blocks verification')).valid).toBe(false)
     await check(await changeCertificate(request({ id: awardId, reason: 'إيقاف تجريبي معزول' })), 'revoke fixture award')
     const restore = () => changeCertificate(request({ id: awardId, action: 'restore', reason: 'استرداد تجريبي موثق' }))
     await check(await restore(), 'linked unpaid invoice prevents restoration', 409)
