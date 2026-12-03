@@ -561,6 +561,170 @@ test.describe('AACT full platform journey suite', () => {
 })
 
   
+// Targeted layout checks shared by the quick preflight and the real continuous
+// academic journey. The preflight proves presentation only, not academic results.
+const auditResponsiveSizes = [{ width: 360, height: 800 }, { width: 390, height: 844 },
+  { width: 414, height: 896 }, { width: 768, height: 1024 }, { width: 1024, height: 768 },
+  { width: 1280, height: 720 }, { width: 1366, height: 768 }]
+const supervisorAuditSizes = [...auditResponsiveSizes, { width: 640, height: 900 }, { width: 820, height: 900 }]
+const filenameAuditSizes = [...auditResponsiveSizes, { width: 320, height: 844 }, { width: 1920, height: 844 }]
+
+async function fitWidth(locator: import('@playwright/test').Locator, label: string) {
+  await expect(async () => {
+    await expect(locator).toBeVisible({ timeout: 3000 })
+    const size = await locator.evaluate(el => {
+      const box = el.getBoundingClientRect()
+      return { left: box.left, right: box.right, viewport: window.innerWidth, client: el.clientWidth, scroll: el.scrollWidth }
+    }, undefined, { timeout: 3000 })
+    expect(size.left, label + ' begins outside the viewport').toBeGreaterThanOrEqual(-2)
+    expect(size.right, label + ' extends outside the viewport').toBeLessThanOrEqual(size.viewport + 2)
+    expect(size.scroll, label + ' has clipped horizontal content').toBeLessThanOrEqual(size.client + 2)
+  }).toPass({ timeout: 15000, intervals: [250, 500, 1000] })
+}
+
+async function verifySupervisorDropdown(page: Page, supervisorName: string, size: { width: number; height: number }) {
+  await page.bringToFront()
+  await page.setViewportSize(size)
+  const control = page.getByRole('combobox', { name: 'المشرف الأكاديمي', exact: true })
+  const listbox = page.getByRole('listbox')
+  await expect(async () => {
+    if (await listbox.isVisible()) {
+      await page.keyboard.press('Escape')
+      await expect(listbox).toBeHidden({ timeout: 5000 })
+    }
+    await expect(control, 'supervisor must stay on the selected admission at ' + size.width).toContainText(supervisorName, { timeout: 8000 })
+    await fitWidth(control, 'admission supervisor at ' + size.width)
+    const box = await control.boundingBox({ timeout: 5000 })
+    expect(box, 'supervisor control must remain rendered at ' + size.width).not.toBeNull()
+    expect(box!.width, 'supervisor control width at ' + size.width).toBeGreaterThanOrEqual(180)
+    // Real opening and cancellation, never selecting or saving a different supervisor.
+    await control.click({ timeout: 10000 })
+    await expect(listbox).toBeVisible({ timeout: 8000 })
+    await expect(listbox.getByRole('option').filter({ hasText: supervisorName })).toBeVisible({ timeout: 8000 })
+    await page.keyboard.press('Escape')
+    await expect(listbox).toBeHidden({ timeout: 5000 })
+    await expect(control).toContainText(supervisorName)
+  }).toPass({ timeout: 45000, intervals: [250, 500, 1000] })
+}
+
+async function captureResearchFilename(page: Page, filename: string, size: { width: number; height: number }, testInfo: TestInfo, outputName: string) {
+  await page.bringToFront()
+  await page.setViewportSize(size)
+  const locator = page.locator('span[dir="auto"]').filter({ hasText: filename })
+  const label = 'complete research filename at ' + size.width
+  const geometry = () => locator.evaluate(el => {
+    const box = el.getBoundingClientRect()
+    return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height,
+      viewportWidth: window.innerWidth, viewportHeight: window.innerHeight }
+  }, undefined, { timeout: 5000 })
+  await expect(async () => {
+    await expect(locator).toHaveCount(1)
+    await expect(locator).toHaveText(filename)
+    await expect(locator).toHaveCSS('overflow-wrap', 'anywhere')
+    await fitWidth(locator, label)
+    // Scroll through the actual layout, not a forced click or modified CSS.
+    // WebKit can stall locator.screenshot's internal actionability animation
+    // frames after resize, especially when another role's page was foregrounded.
+    await locator.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }), undefined, { timeout: 5000 })
+    const before = await geometry()
+    expect(before.width, label + ' width').toBeGreaterThan(0)
+    expect(before.height, label + ' height').toBeGreaterThan(0)
+    expect(before.left, label + ' left').toBeGreaterThanOrEqual(-2)
+    expect(before.right, label + ' right').toBeLessThanOrEqual(before.viewportWidth + 2)
+    expect(before.top, label + ' top').toBeGreaterThanOrEqual(-2)
+    expect(before.bottom, label + ' bottom').toBeLessThanOrEqual(before.viewportHeight + 2)
+    // Capture the actual viewport with the entire filename on-screen. Keep
+    // evidence mandatory and reject any movement during the capture.
+    await page.screenshot({ path: testInfo.outputPath(outputName), animations: 'disabled', timeout: 15000 })
+    const after = await geometry()
+    for (const key of ['left', 'top', 'right', 'bottom'] as const) {
+      expect(Math.abs(after[key] - before[key]), label + ' shifted during screenshot: ' + key).toBeLessThanOrEqual(2)
+    }
+    await expect(locator).toHaveText(filename)
+    await fitWidth(locator, label)
+  }).toPass({ timeout: 45000, intervals: [250, 500, 1000] })
+}
+
+// Run these two formerly failing UI checks first on a clean disposable
+// database with synthetic initial records. Do NOT count this as the full
+// journey or as an actual research upload/analysis or grade calculation.
+test('isolated responsive supervisor and filename preflight', async ({ browser }, testInfo) => {
+  test.skip(process.env.BROWSER_JOURNEY_LOCAL !== '1', 'Requires disposable browser journey runner')
+  test.setTimeout(5 * 60_000)
+  const engine = process.env.BROWSER_JOURNEY_ENGINE || 'chromium'
+  expect(browser.browserType().name()).toBe(engine)
+  const database = new URL(requiredEnv('DATABASE_URL'))
+  if (database.hostname !== '127.0.0.1' || database.pathname !== '/academy_audit_browser' ||
+      process.env.DIRECT_URL !== process.env.DATABASE_URL || process.env.E2E_BASE_URL !== 'https://127.0.0.1:3443' ||
+      process.env.NEXT_PUBLIC_APP_URL !== process.env.E2E_BASE_URL ||
+      process.env.VERCEL_ENV || process.env.CI !== 'true') throw Error('Disposable local browser preflight only')
+  const db = new PrismaClient()
+  const id = 'responsive-' + crypto.randomUUID()
+  const password = 'QA-Only-Password!42'
+  const admin = { id: id + '-admin', name: 'Responsive QA Admin', email: id + '-admin@example.test', role: 'ADMIN' }
+  const supervisor = { id: id + '-supervisor', name: 'Responsive QA Supervisor', email: id + '-supervisor@example.test', role: 'SUPERVISOR' }
+  const student = { id: id + '-student', name: 'Responsive QA Student', email: id + '-student@example.test', role: 'STUDENT' }
+  const userIds = [admin.id, supervisor.id, student.id]
+  const filename = 'research-' + 'longfilename'.repeat(9) + '-1.pdf'
+  const adminContext = await browser.newContext({ baseURL: process.env.E2E_BASE_URL, ignoreHTTPSErrors: true })
+  const studentContext = await browser.newContext({ baseURL: process.env.E2E_BASE_URL, ignoreHTTPSErrors: true })
+  try {
+    expect(await db.user.count(), 'preflight must start on a fresh isolated database').toBe(0)
+    const { hashPassword } = await import('../../src/lib/password')
+    const { captureEnrollmentSnapshot, graduationResearchRequirement } = await import('../../src/lib/rules-snapshot')
+    await db.user.createMany({ data: [admin, supervisor, student].map(actor => ({
+      ...actor, password: hashPassword(password), status: 'ACTIVE', emailVerifiedAt: new Date(),
+    })) })
+    const program = await db.program.create({ data: { id, slug: id, titleAr: 'برنامج اختبار توافق الواجهة', description: 'Synthetic layout fixture only',
+      category: 'MASTERS', semestersCount: 2, maxStudyDays: 180, academicApproved: true,
+      academicApprovedAt: new Date(), academicApprovedById: admin.id, academicReadinessStatus: 'APPROVED', registrationStatus: 'OPEN' } })
+    const admission = await db.admissionApplication.create({ data: { id, reference: id,
+      fullName: student.name, email: student.email, phone: '+15550100100', country: 'test', education: 'BACHELOR',
+      program: program.titleAr, programId: program.id, userId: student.id, supervisorId: supervisor.id,
+      supervisionMode: 'HUMAN', supervisorAt: new Date(), status: 'THESIS', approvedAt: new Date() } })
+    const enrollment = await db.enrollment.create({ data: { id, userId: student.id, programId: program.id, status: 'ACTIVE' } })
+    expect(graduationResearchRequirement(await captureEnrollmentSnapshot(db, enrollment, 'ENROLLMENT'))).toBe(true)
+    // Metadata fixture only: no grades, approved outcomes or fake analysis.
+    await db.thesisSubmission.create({ data: { id, userId: student.id, admissionId: admission.id,
+      title: 'اختبار عرض اسم الملف', abstract: 'Synthetic layout input; not an academic result.', status: 'SUBMITTED',
+      fileName: filename, fileMime: 'application/pdf', fileSize: 1024, fileVersion: 1 } })
+    const adminPage = await adminContext.newPage()
+    const studentPage = await studentContext.newPage()
+    await login(adminPage, admin.email, password)
+    await login(studentPage, student.email, password)
+    await adminPage.bringToFront()
+    await adminPage.setViewportSize({ width: 1366, height: 900 })
+    await adminPage.goto('/admin')
+    await adminPage.getByRole('tab', { name: /^الالتحاق الدراسي/ }).click({ timeout: 60000 })
+    await adminPage.locator('tr[id="admission-' + id + '"]').getByRole('button', { name: student.name, exact: true }).click({ timeout: 60000 })
+    await expect(adminPage.getByRole('combobox', { name: 'المشرف الأكاديمي', exact: true })).toContainText(supervisor.name)
+    for (const size of supervisorAuditSizes) {
+      await verifySupervisorDropdown(adminPage, supervisor.name, size)
+    }
+    expect((await db.admissionApplication.findUniqueOrThrow({ where: { id } })).supervisorId).toBe(supervisor.id)
+    console.log('BROWSER_PREFLIGHT_SUPERVISOR: real select opened and closed at all nine widths without changing the assignment')
+    await studentPage.bringToFront()
+    await studentPage.goto('/dashboard/program/' + encodeURIComponent(program.id))
+    await studentPage.getByRole('button', { name: 'بحث التخرج والمناقشة', exact: true }).click({ timeout: 60000 })
+    for (const size of filenameAuditSizes) {
+      await captureResearchFilename(studentPage, filename, size, testInfo, 'audit-preflight-research-filename-' + size.width + '.png')
+    }
+    console.log('BROWSER_PREFLIGHT_FILENAME: complete filename visible and captured at all nine widths')
+  } finally {
+    await adminContext.close()
+    await studentContext.close()
+    // Exact fixture IDs; no deletion of another account or academic record.
+    await db.thesisSubmission.deleteMany({ where: { id, userId: student.id } })
+    await db.enrollmentRulesSnapshot.deleteMany({ where: { enrollmentId: id, userId: student.id } })
+    await db.enrollment.deleteMany({ where: { id, userId: student.id } })
+    await db.admissionApplication.deleteMany({ where: { id, userId: student.id } })
+    await db.session.deleteMany({ where: { userId: { in: userIds } } })
+    await db.user.deleteMany({ where: { id: { in: userIds } } })
+    await db.program.deleteMany({ where: { id } })
+    await db.$disconnect()
+  }
+})
+
 // Run against a separate real Next.js server, fresh PostgreSQL, local file
 // storage, and loopback-only SMTP/model test services. Browser sessions are
 // real HTTP cookies. Never use the preview/production database here.
@@ -796,9 +960,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
 
     actor = learner
     const learnerPage = await actorPage(learner)
-    const responsiveAuditSizes = [{ width: 360, height: 800 }, { width: 390, height: 844 },
-      { width: 414, height: 896 }, { width: 768, height: 1024 }, { width: 1024, height: 768 },
-      { width: 1280, height: 720 }, { width: 1366, height: 768 }]
+    const responsiveAuditSizes = auditResponsiveSizes
     // Preserve the report's exact seven dimensions in every targeted probe;
     // retain the previous extreme-width and breakpoint coverage as well.
     const auditViewports = [...responsiveAuditSizes, { width: 320, height: 844 }, { width: 1920, height: 844 }]
@@ -806,18 +968,6 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
       ...responsiveAuditSizes,
       ...widths.filter(width => !responsiveAuditSizes.some(size => size.width === width)).map(width => ({ width, height: 900 })),
     ]
-    async function fitWidth(locator: import('@playwright/test').Locator, label: string) {
-      await expect(async () => {
-        await expect(locator).toBeVisible({ timeout: 3000 })
-        const size = await locator.evaluate(el => {
-          const box = el.getBoundingClientRect()
-          return { left: box.left, right: box.right, viewport: window.innerWidth, client: el.clientWidth, scroll: el.scrollWidth }
-        }, undefined, { timeout: 3000 })
-        expect(size.left, label + ' begins outside the viewport').toBeGreaterThanOrEqual(-2)
-        expect(size.right, label + ' extends outside the viewport').toBeLessThanOrEqual(size.viewport + 2)
-        expect(size.scroll, label + ' has clipped horizontal content').toBeLessThanOrEqual(size.client + 2)
-      }).toPass({ timeout: 15000, intervals: [250, 500, 1000] })
-    }
     // Hydration can replace an initially visible node. Re-resolve the locator
     // on every attempt and require a successful screenshot with the same fit
     // assertions; do not skip evidence or suppress persistent layout failures.
@@ -1324,24 +1474,17 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
       await fitWidth(saveTurn, 'TURN save at ' + width)
       await saveTurn.click({ trial: true })
     }
+    await settingsAuditPage.bringToFront()
     await settingsAuditPage.setViewportSize({ width: 1366, height: 900 })
     await settingsAuditPage.getByRole('tab', { name: /^الالتحاق الدراسي/ }).click()
     const admissionRow = settingsAuditPage.locator('tr[id="admission-' + admissionId + '"]')
     await admissionRow.getByRole('button', { name: learner.name, exact: true }).click({ timeout: 60_000 })
     const supervisorControl = settingsAuditPage.getByRole('combobox', { name: 'المشرف الأكاديمي', exact: true })
     await expect(supervisorControl).toContainText(supervisor.name)
-    for (const { width, height } of reportSizesPlus(640, 820)) {
-      await settingsAuditPage.setViewportSize({ width, height })
-      // A responsive render can replace the control between measurements.
-      // Retry the complete assertion, never accept a missing or undersized control.
-      await expect(async () => {
-        await supervisorControl.click({ trial: true, timeout: 3000 })
-        await fitWidth(supervisorControl, 'admission supervisor at ' + width)
-        const box = await supervisorControl.boundingBox({ timeout: 3000 })
-        expect(box, 'supervisor control must remain rendered at ' + width).not.toBeNull()
-        expect(box!.width, 'supervisor control width at ' + width).toBeGreaterThanOrEqual(180)
-      }).toPass({ timeout: 30000, intervals: [250, 500, 1000] })
+    for (const size of supervisorAuditSizes) {
+      await verifySupervisorDropdown(settingsAuditPage, supervisor.name, size)
     }
+    expect((await db.admissionApplication.findUniqueOrThrow({ where: { id: admissionId } })).supervisorId).toBe(supervisor.id)
     if (settingsViewport) await settingsAuditPage.setViewportSize(settingsViewport)
     console.log('BROWSER_AUDIT_UI_ACCOUNT_SETTINGS: all roles account navigation; payment, TURN and admission supervisor actionability without writes')
     // Exercise the actual reset endpoint, not WebKit's intercepted PATCH transport.
@@ -1538,15 +1681,13 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     expect(processed.fileVersion).toBe(2)
     expect(await db.thesisFileVersion.count({ where: { thesisId, version: 1 } })).toBe(1)
     expect(processed.supervisorReadyVersion).toBeNull()
+    await learnerPage.bringToFront()
     await learnerPage.setViewportSize({ width: 1366, height: 900 })
     await learnerPage.goto('/dashboard/program/' + encodeURIComponent(program.id))
     await learnerPage.getByRole('button', { name: 'بحث التخرج والمناقشة', exact: true }).click()
-    const fullFilename = learnerPage.locator('span[dir="auto"]').filter({ hasText: 'research-' + 'longfilename'.repeat(9) + '-1.pdf' })
-    await expect(fullFilename).toHaveCount(1)
-    await expect(fullFilename).toHaveCSS('overflow-wrap', 'anywhere')
-    for (const { width, height } of auditViewports) {
-      await learnerPage.setViewportSize({ width, height })
-      await captureAudit(fullFilename, 'complete research filename at ' + width, 'audit-research-filename-' + width + '.png')
+    const researchFilename = 'research-' + 'longfilename'.repeat(9) + '-1.pdf'
+    for (const size of filenameAuditSizes) {
+      await captureResearchFilename(learnerPage, researchFilename, size, testInfo, 'audit-research-filename-' + size.width + '.png')
     }
     if (originalViewport) await learnerPage.setViewportSize(originalViewport)
     console.log('BROWSER_AUDIT_UI_FILENAME: uploaded long research filename fits at all seven report sizes plus extreme widths')
