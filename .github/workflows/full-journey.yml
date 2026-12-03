@@ -299,6 +299,8 @@ jobs:
           done
           curl -fsS http://127.0.0.1:3000/api/deploy-info >/dev/null
           bunx playwright test --config=playwright.config.ts tests/e2e/full-journey.spec.ts --grep "isolated continuous Chromium student journey" --retries=0 --reporter=list --output=test-results/browser-playwright 2>&1 | tee test-results/continuous-browser/checkpoints.txt
+          grep -Fx "BROWSER_ENGINE_VERIFIED: ${BROWSER_JOURNEY_ENGINE}" test-results/continuous-browser/checkpoints.txt >/dev/null
+          grep -F "BROWSER_RECORDING: exact 20 MiB HTTP upload/download, duplicate suppression and authenticated expiry passed" test-results/continuous-browser/checkpoints.txt >/dev/null
           for stage in {1..6}; do
             grep -F "BROWSER_PLATFORM ${stage}/6:" test-results/continuous-browser/checkpoints.txt >/dev/null
           done
