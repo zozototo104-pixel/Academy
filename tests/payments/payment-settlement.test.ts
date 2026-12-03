@@ -265,6 +265,9 @@ const db: any = {
       const row = scholarshipDefinitions.get(where.id)
       if (!row) throw new Error('SCHOLARSHIP_NOT_FOUND')
       Object.assign(row, data)
+      // Prisma @updatedAt: every update advances the terms version, so a
+      // quote generated before the update no longer matches.
+      row.updatedAt = new Date(new Date(row.updatedAt || 0).getTime() + 1)
       return { ...row }
     },
     delete: async ({ where }: any) => {
@@ -1029,6 +1032,48 @@ describe('organized grant policy update and delete', () => {
     expect(deleted.status).toBe(503)
     expect((await deleted.json()).code).toBe('GRANT_ORGANIZATION_NOT_READY')
   })
+
+  test('update takes the same definition-row lock the issuer takes', async () => {
+    const policy = await createProgramPolicy()
+    const response = await updatePolicy(updateBody(policy.id, { title: 'منحة معدلة الاسم فقط' }))
+    expect(response.status).toBe(200)
+    expect(rawQueries.some((q) => q.includes('FROM "ScholarshipDefinition"') && q.includes('FOR UPDATE'))).toBe(true)
+  })
+
+  test('update refuses a financial change when an issuance commits while waiting for the lock', async () => {
+    const policy = await createProgramPolicy()
+    // An issuance that commits between the pre-transaction read and the
+    // transaction: the liveness check inside the transaction must see it.
+    // On the old check-then-update code this update would succeed and
+    // change the value after the code was issued.
+    beforeTransactionHook = () => { seedIssuedLink(policy.id) }
+    const refused = await updatePolicy(updateBody(policy.id, { value: 50 }))
+    expect(refused.status).toBe(409)
+    expect((await refused.json()).code).toBe('GRANT_NOT_ELIGIBLE')
+    expect(scholarshipDefinitions.get(policy.id)!.value).toBe(2500)
+  })
+
+  test('delete refuses when an issuance commits while waiting for the lock', async () => {
+    const policy = await createProgramPolicy()
+    beforeTransactionHook = () => { seedIssuedLink(policy.id) }
+    const response = await waiversRouteDELETE(new NextRequest(
+      'http://localhost/api/admin/payments/waivers?policyId=' + encodeURIComponent(policy.id),
+      { method: 'DELETE' },
+    ))
+    expect(response.status).toBe(409)
+    expect((await response.json()).code).toBe('GRANT_POLICY_HAS_LIVE_OPERATIONS')
+    expect(scholarshipDefinitions.has(policy.id)).toBe(true)
+  })
+
+  test('delete takes the same definition-row lock the issuer takes', async () => {
+    const policy = await createProgramPolicy()
+    const response = await waiversRouteDELETE(new NextRequest(
+      'http://localhost/api/admin/payments/waivers?policyId=' + encodeURIComponent(policy.id),
+      { method: 'DELETE' },
+    ))
+    expect(response.status).toBe(200)
+    expect(rawQueries.some((q) => q.includes('FROM "ScholarshipDefinition"') && q.includes('FOR UPDATE'))).toBe(true)
+  })
 })
 
 describe('organized grant eligibility before issuing an existing waiver code', () => {
@@ -1045,6 +1090,7 @@ describe('organized grant eligibility before issuing an existing waiver code', (
       ...policy,
       value: policy.valueMode === 'FULL' ? 0 : policy.value * 100,
       createdAt: new Date(policy.createdAt),
+      updatedAt: new Date(policy.createdAt),
       startsAt: null,
       endsAt: null,
       programs: (policy.programIds || []).map((programId: string) => ({ programId })),
@@ -1291,6 +1337,35 @@ describe('organized grant eligibility before issuing an existing waiver code', (
     expect(quote.baseCents).toBe(19999)
     expect(quote.grantCents).toBe(6666)
     expect(quote.requestedAmount).toBe(66.66)
+  })
+
+  test('a student quote generated before a terms change is refused at issuance', async () => {
+    process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
+    seedStudentPayment('program-A')
+    seedPolicy(programPolicyId, { value: 25 })
+    const first = await waiversRouteGET(quoteRequest(programPolicyId))
+    expect(first.status).toBe(200)
+    const oldSignature = (await first.json()).quote.signature
+    // Change the financial terms (value 25 -> 50) while the policy is not live.
+    const updated = await waiversRoutePATCH(new NextRequest('http://localhost/api/admin/payments/waivers', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        action: 'UPDATE_POLICY', policyId: programPolicyId,
+        title: 'منحة اختبار', scope: 'PROGRAM', programIds: ['program-A'],
+        seatLimits: { 'program-A': '3' }, coverage: 'TUITION', valueMode: 'PERCENT', value: 50,
+        reason: 'قرار لجنة المنح', startsAt: null, endsAt: null, active: true,
+      }),
+    }))
+    expect(updated.status).toBe(200)
+    const second = await waiversRouteGET(quoteRequest(programPolicyId))
+    expect(second.status).toBe(200)
+    expect((await second.json()).quote.signature).not.toBe(oldSignature)
+    const issued = await waiversRoutePOST(new NextRequest('http://localhost/api/admin/payments/waivers', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'ISSUE_POLICY', paymentId: 'grant-payment', policyId: programPolicyId, signature: oldSignature }),
+    }))
+    expect(issued.status).toBe(409)
+    expect((await issued.json()).code).toBe('GRANT_QUOTE_CHANGED')
   })
   test('unsupported percentage precision and rounded full waiver are rejected', async () => {
     const payment = seedStudentPayment('program-A')
@@ -2850,7 +2925,7 @@ describe('accreditation waiver (organized grant for AgentApplication)', () => {
 
   function seedAccreditationPolicy(id: string, overrides: Record<string, any> = {}) {
     const policy = { id, title: 'منحة اعتماد مدرب', scope: 'PROGRAM', coverage: 'BOTH', valueMode: 'FULL', value: 0, reason: 'قرار إدارة الاعتماد', active: true, accreditationTypes: ['TRAINER'], agentId: null, admissionId: null, createdAt: new Date(), startsAt: null, endsAt: null, programs: [], operations: [], ...overrides }
-    scholarshipDefinitions.set(id, { ...policy, value: policy.valueMode === 'FULL' ? 0 : policy.value * 100, createdAt: new Date(policy.createdAt) })
+    scholarshipDefinitions.set(id, { ...policy, value: policy.valueMode === 'FULL' ? 0 : policy.value * 100, createdAt: new Date(policy.createdAt), updatedAt: new Date(policy.createdAt) })
     return policy
   }
 
@@ -2900,6 +2975,37 @@ describe('accreditation waiver (organized grant for AgentApplication)', () => {
     expect(quote.agentId).toBe(AGENT_ID)
     expect(quote.accreditationType).toBe('TRAINER')
     expect(quote.summary).toContain('رسوم تقديم الاعتماد')
+  })
+
+  test('an accreditation quote generated before a terms change is refused at issuance', async () => {
+    process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
+    seedAgent('TRAINER')
+    seedFee('UNPAID')
+    seedAccreditationPolicy('acc-policy-stale')
+    const first = await waiversRouteGET(quoteUrl('acc-policy-stale', FEE_ID))
+    expect(first.status).toBe(200)
+    const oldSignature = (await first.json()).quote.signature
+    // Change the financial terms (coverage BOTH -> REGISTRATION) while the
+    // policy is not live; the fee invoice stays covered by the new terms.
+    const updated = await waiversRoutePATCH(new NextRequest('http://localhost/api/admin/payments/waivers', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        action: 'UPDATE_POLICY', policyId: 'acc-policy-stale',
+        title: 'منحة اعتماد مدرب', scope: 'PROGRAM', accreditationTypes: ['TRAINER'],
+        coverage: 'REGISTRATION', valueMode: 'FULL', value: 0,
+        reason: 'قرار إدارة الاعتماد', startsAt: null, endsAt: null, active: true,
+      }),
+    }))
+    expect(updated.status).toBe(200)
+    const second = await waiversRouteGET(quoteUrl('acc-policy-stale', FEE_ID))
+    expect(second.status).toBe(200)
+    expect((await second.json()).quote.signature).not.toBe(oldSignature)
+    const issued = await waiversRoutePOST(new NextRequest('http://localhost/api/admin/payments/waivers', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'ISSUE_POLICY', paymentId: FEE_ID, policyId: 'acc-policy-stale', signature: oldSignature }),
+    }))
+    expect(issued.status).toBe(409)
+    expect((await issued.json()).code).toBe('GRANT_QUOTE_CHANGED')
   })
 
   test('a policy for another accreditation type refuses the quote', async () => {
