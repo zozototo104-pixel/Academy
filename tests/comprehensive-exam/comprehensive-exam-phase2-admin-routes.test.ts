@@ -497,6 +497,30 @@ describe('admin candidates — review', () => {
   })
 })
 
+describe('admin candidate correction', () => {
+  test('corrects a synthetic phone and keeps the approved candidate, receipt and result', async () => {
+    const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1', phone: '+12025550100', updatedAt: new Date('2026-01-01') })
+    users[0].phone = c.phone
+    payments.push({ id: 'receipt-fixture', comprehensiveExamCandidateId: c.id, status: 'PAID', amount: 50 })
+    attempts.push({ id: 'result-fixture', candidateId: c.id, status: 'GRADED', passed: true, score: 85, createdAt: new Date() })
+    const protectedRecords = JSON.stringify({ payments, attempts, certificates })
+    const revision = c.updatedAt.toISOString()
+    const req = new NextRequest('http://localhost/x', { method: 'PATCH', body: JSON.stringify({
+      action: 'edit', expectedUpdatedAt: revision, phone: '+12025550101', reason: 'Synthetic phone correction',
+    }) })
+    const res = await candidateRoute.PATCH(req, ctx('exam-1', c.id))
+    expect(res.status).toBe(200)
+    expect(c.phone).toBe('+12025550101')
+    expect(users[0].phone).toBe(c.phone)
+    expect(c.status).toBe('APPROVED')
+    expect(JSON.stringify({ payments, attempts, certificates })).toBe(protectedRecords)
+    expect(auditRows).toHaveLength(1)
+    const list = await candidatesRoute.GET(new NextRequest('http://localhost/x'), ctx())
+    expect(list.status).toBe(200)
+    expect((await list.json()).candidates[0].phone).toBe(c.phone)
+  })
+})
+
 describe('admin direct payment — official invoice and receipt', () => {
   test('records the actual amount once, issues a receipt and unblocks the exam invitation', async () => {
     const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1' })
