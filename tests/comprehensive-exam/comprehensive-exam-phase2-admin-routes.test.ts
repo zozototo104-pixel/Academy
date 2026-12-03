@@ -73,6 +73,7 @@ const fakeDb: any = {
         ...c,
         manualPayment: payments.find((p) => p.comprehensiveExamCandidateId === c.id) || null,
         invitations: invitations.filter((i) => i.candidateId === c.id).sort((a, b) => b.createdAt - a.createdAt).slice(0, 1),
+        _count: { invitations: invitations.filter(i => i.candidateId === c.id && (i.emailStatus === 'SENDING' || i.whatsappStatus === 'SENDING')).length },
         attempts: attempts.filter((a) => a.candidateId === c.id).sort((a, b) => b.createdAt - a.createdAt).slice(0, 1),
       }))
     },
