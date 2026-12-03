@@ -173,6 +173,9 @@ export function DefenseRoom({
 
   // ===== إتمام القاعة: خوادم ICE/TURN + شاشة تجهيز الأجهزة + كتم المايك + مشاركة الشاشة + جودة الاتصال =====
   const [preJoin, setPreJoin] = useState(false)
+  const [preparingDevices, setPreparingDevices] = useState(false)
+  const preparationGeneration = useRef(0)
+  const preparationPending = useRef(false)
   const [iceServers, setIceServers] = useState<RTCIceServer[]>(ICE_SERVERS_FALLBACK)
   const [hasTurn, setHasTurn] = useState(false)
   const [micOn, setMicOn] = useState(true)
@@ -365,6 +368,8 @@ export function DefenseRoom({
     const w = window as any
     setSttSupported(!!(w.SpeechRecognition || w.webkitSpeechRecognition))
     return () => {
+      preparationGeneration.current++
+      preparationPending.current = false
       if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null }
       peersRef.current.forEach(pc => pc.close()); peersRef.current.clear()
       recognitionRef.current?.abort()
@@ -374,7 +379,9 @@ export function DefenseRoom({
       settleLiveUsageSessions()
       cleanupRecordingMixer()
       streamRef.current?.getTracks().forEach((t) => t.stop())
+      streamRef.current = null
       screenStreamRef.current?.getTracks().forEach((t) => t.stop())
+      screenStreamRef.current = null
       audioRef.current?.pause()
     }
   }, [cleanupRecordingMixer, thesis.id, guestInviteToken, settleLiveUsageSessions])
@@ -806,11 +813,26 @@ ${recent || 'بدأت الجلسة للتو.'}
 
   // ===== دخول القاعة: كاميرا + مايك + انضمام للغرفة =====
   // ===== شاشة التجهيز (Pre-join): معاينة الكاميرا والمايك قبل الانضمام — كما في قاعات الاجتماعات الاحترافية =====
+  const cancelPreJoin = useCallback(() => {
+    preparationGeneration.current++
+    preparationPending.current = false
+    streamRef.current?.getTracks().forEach(track => track.stop())
+    streamRef.current = null
+    setDeviceReady(false)
+    setPreparingDevices(false)
+    setPreJoin(false)
+  }, [])
   const openPreJoin = useCallback(async () => {
+    if (preparationPending.current) return
+    const generation = ++preparationGeneration.current
+    const current = () => preparationGeneration.current === generation
+    preparationPending.current = true
+    setPreparingDevices(true)
     try {
       const scope = await api<{ sessionId: string | null; managedSession: boolean; managedState?: string }>('/api/defense/room', {
         method: 'POST', body: JSON.stringify(roomBody({ thesisId: thesisIdRef.current, action: 'access' })),
       })
+      if (!current()) return
       sessionIdRef.current = scope.sessionId
       setActiveRoomSessionId(scope.sessionId)
       setManagedRoom(scope.managedSession); setManagedState(scope.managedState ?? null)
@@ -818,8 +840,12 @@ ${recent || 'بدأت الجلسة للتو.'}
       if (scope.sessionId) params.set('sessionId', scope.sessionId)
       if (guestInviteToken) params.set('inviteToken', guestInviteToken)
       const ice = await api<{ iceServers: RTCIceServer[]; hasTurn: boolean }>('/api/webrtc/config?' + params)
+      if (!current()) return
       if (ice.iceServers?.length) { iceServersRef.current = ice.iceServers; setIceServers(ice.iceServers); setHasTurn(!!ice.hasTurn) }
     } catch (error) {
+      if (!current()) return
+      preparationPending.current = false
+      setPreparingDevices(false)
       toast({ title: 'القاعة غير متاحة', description: error instanceof Error ? error.message : 'تحقق من موعد المناقشة وصلاحياتك', variant: 'destructive' })
       return
     }
@@ -827,17 +853,19 @@ ${recent || 'بدأت الجلسة للتو.'}
     if (!streamRef.current) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true })
+        if (!current()) { stream.getTracks().forEach(track => track.stop()); return }
         streamRef.current = stream
         setCamOn(true)
         setMicOn(true)
         setDeviceReady(true)
         setTimeout(() => {
-          if (videoRef.current) {
+          if (current() && streamRef.current === stream && videoRef.current) {
             videoRef.current.srcObject = stream
             videoRef.current.play().catch(() => {})
           }
         }, 250)
       } catch {
+        if (!current()) return
         streamRef.current = null
         setDeviceReady(false)
         toast({
@@ -849,10 +877,12 @@ ${recent || 'بدأت الجلسة للتو.'}
         })
       }
     }
+    if (current()) { preparationPending.current = false; setPreparingDevices(false) }
   }, [isStudent, toast, roomBody, guestInviteToken])
 
   // الانضمام الفعلي للقاعة بعد التجهيز
   const joinNow = useCallback(async () => {
+    if (preparationPending.current) return
     setPreJoin(false)
     setResumeHint(false)
     setConnectionInterrupted(false)
@@ -1353,7 +1383,7 @@ ${recent || 'بدأت الجلسة للتو.'}
                 <AcademyLogo size={64} className="opacity-80" />
                 <VideoOff className="h-8 w-8" />
                 <span className="text-[11px] font-bold">
-                  {deviceReady ? 'الكاميرا موقفة — اضغط زر الكاميرا لتشغيلها' : 'جاري تشغيل الكاميرا والمايك…'}
+                  {deviceReady ? 'الكاميرا موقفة — اضغط زر الكاميرا لتشغيلها' : preparingDevices ? 'جاري تشغيل الكاميرا والمايك…' : 'تعذر تجهيز الوسائط — يمكنك الانضمام دون كاميرا ومايك'}
                 </span>
               </div>
             )}
@@ -1379,10 +1409,10 @@ ${recent || 'بدأت الجلسة للتو.'}
               </Button>
             </div>
             <div className="flex gap-2">
-              <Button onClick={joinNow} className="flex-1 bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]">
+              <Button onClick={joinNow} disabled={preparingDevices} className="flex-1 bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]">
                 <Video className="ml-2 h-4 w-4" /> انضم إلى القاعة الآن
               </Button>
-              <Button variant="outline" onClick={() => setPreJoin(false)} className="border-white/25 bg-transparent font-bold text-white hover:bg-white/10">
+              <Button variant="outline" onClick={cancelPreJoin} className="border-white/25 bg-transparent font-bold text-white hover:bg-white/10">
                 رجوع
               </Button>
             </div>
@@ -1417,6 +1447,7 @@ ${recent || 'بدأت الجلسة للتو.'}
             )}
           </div>
           <Button
+            disabled={preparingDevices}
             onClick={() => {
               if (finished && (managedRoom || expectedSessionId)) { onFinished?.(); return }
               if (finished) { setRoomOpen(true); setConnected(true); startPolling() }
