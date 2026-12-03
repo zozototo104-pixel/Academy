@@ -185,7 +185,7 @@ function testOfficialAccreditationProgramsNavigation() {
   const accreditation = file('src/app/accreditation/page.tsx')
   const standalone = file('src/app/programs/ProgramsStandaloneClient.tsx')
   const shell = file('src/components/aact/Shell.tsx')
-  const home = file('src/app/page.tsx')
+  const home = file('src/components/aact/AppShellClient.tsx')
   const appRoutes = file('src/lib/app-routes.ts')
 
   assert(accreditation.includes('<Link href="/programs"'), 'official accreditation must still link to public programs')
