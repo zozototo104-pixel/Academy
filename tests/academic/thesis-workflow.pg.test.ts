@@ -2009,120 +2009,48 @@ pgTest('historical messages stay read-only, cannot be erased at legacy start, an
   }
 })
 
-pgTest('legacy defense completion is atomic, deduplicated and never treats missing marks as zero', async () => {
+pgTest('legacy independent AI examiner cannot start, score, interrupt or finish an official defense', async () => {
   const { POST: legacyDefense } = await import('@/app/api/defense/route')
-  const { id } = await fixture('-legacy-completion-notice')
-  const key = `thesis:${id}:legacy-defense-completion`
-  try {
-    actor = student
-    await db.thesisSubmission.update({ where: { id }, data: {
-      status: 'SCHEDULED', extractionStatus: 'READY', defenseDate: new Date(), defenseStatus: 'IN_PROGRESS',
-    } })
-    await db.defenseMessage.createMany({ data: Array.from({ length: 5 }, (_, index) => ({
-      thesisId: id, role: 'STUDENT', content: 'إجابة اختبار', score: index === 2 ? null : 7,
-    })) })
-    const finish = () => legacyDefense(request({ thesisId: id, action: 'end' }))
-    const responses = await Promise.all([finish(), finish()])
-    expect(responses.filter(response => response.status === 200)).toHaveLength(1)
-    expect(responses.filter(response => [400, 409].includes(response.status))).toHaveLength(1)
-    const saved = await db.thesisSubmission.findUniqueOrThrow({ where: { id } })
-    expect(saved.defenseStatus).toBe('NEEDS_REVIEW')
-    expect(saved.aiScore).toBeNull()
-    expect(saved.resultScore).toBeNull()
-    expect(saved.passed).toBeNull()
-    expect(saved.defenseBreakdown).toMatchObject({ answeredCriteria: 4, requiredCriteria: 5, needsReview: true })
-    expect(await db.defenseMessage.count({ where: { thesisId: id, role: 'SYSTEM' } })).toBe(1)
-    const events = await db.notificationOutbox.findMany({ where: { idempotencyKey: key } })
-    expect(events).toHaveLength(1)
-    expect(events[0]).toMatchObject({ recipientUserId: student.id, kind: 'DEFENSE', status: 'PENDING' })
-    expect(events[0].body).not.toContain('إجابة اختبار')
-    expect((await finish()).status).toBe(400)
-    expect(await db.notificationOutbox.count({ where: { idempotencyKey: key } })).toBe(1)
-  } finally {
-    actor = admin
-    await db.notificationOutbox.deleteMany({ where: { idempotencyKey: key } })
-    await db.thesisSubmission.deleteMany({ where: { id } })
-  }
-})
-
-pgTest('a late AI answer cannot mutate a legacy defense closed for human review', async () => {
-  const { POST: legacyDefense } = await import('@/app/api/defense/route')
-  const { id } = await fixture('-legacy-late-answer')
-  const key = `thesis:${id}:legacy-defense-completion`
-  let release = () => {}
-  let started = () => {}
-  const providerStarted = new Promise<void>(resolve => { started = resolve })
-  const providerRelease = new Promise<void>(resolve => { release = resolve })
-  let pending: Promise<Response> | undefined
-  try {
-    actor = student
-    await db.thesisSubmission.update({ where: { id }, data: {
-      status: 'SCHEDULED', extractionStatus: 'READY', defenseDate: new Date(), defenseStatus: 'IN_PROGRESS',
-    } })
-    await db.defenseMessage.create({ data: { thesisId: id, role: 'AI_EXPERT', content: 'سؤال الاختبار' } })
-    legacyDefenseEvaluation = async () => {
-      started()
-      await providerRelease
-      return JSON.stringify({ criterion: 'methodology', score0to10: 8, comment: 'تعليق متأخر', nextQuestion: 'سؤال متأخر' })
-    }
-    pending = legacyDefense(request({ thesisId: id, action: 'answer', text: 'إجابة اختبار' }))
-    await Promise.race([providerStarted, pending.then(() => { throw new Error('Expected pending provider evaluation') })])
-    expect((await legacyDefense(request({ thesisId: id, action: 'end' }))).status).toBe(200)
-    release()
-    expect((await pending).status).toBe(409)
-    expect(await db.defenseMessage.findFirstOrThrow({ where: { thesisId: id, role: 'STUDENT' } })).toMatchObject({ score: null })
-    expect(await db.defenseMessage.count({ where: { thesisId: id, role: 'AI_EXPERT' } })).toBe(1)
-    expect(await db.notificationOutbox.count({ where: { idempotencyKey: key } })).toBe(1)
-  } finally {
-    release()
-    if (pending) await pending.catch(() => {})
-    legacyDefenseEvaluation = null
-    actor = admin
-    await db.notificationOutbox.deleteMany({ where: { idempotencyKey: key } })
-    await db.thesisSubmission.deleteMany({ where: { id } })
-  }
-})
-
-pgTest('late legacy voice notes cannot be appended to a closed defense', async () => {
-  const { POST: legacyDefense } = await import('@/app/api/defense/route')
-  const { id } = await fixture('-legacy-late-voice')
+  const { id } = await fixture('-legacy-human-only')
   const key = `thesis:${id}:legacy-defense-completion`
   const originalSummarize = summarize
-  let release = () => {}
-  let started = () => {}
-  const providerStarted = new Promise<void>(resolve => { started = resolve })
-  const providerRelease = new Promise<void>(resolve => { release = resolve })
-  let pending: Promise<Response> | undefined
+  let providerCalls = 0
   try {
     actor = student
     await db.thesisSubmission.update({ where: { id }, data: {
-      status: 'SCHEDULED', extractionStatus: 'READY', defenseDate: new Date(), defenseStatus: 'IN_PROGRESS',
+      status: 'SCHEDULED', extractionStatus: 'READY', defenseDate: new Date(), defenseStatus: null,
     } })
-    const live = await legacyDefense(request({ thesisId: id, action: 'live-turn', userText: 'تفريغ مسموح', aiText: 'ملاحظة مسموحة' }))
-    expect(live.status).toBe(200)
-    summarize = async () => {
-      started()
-      await providerRelease
-      return 'مداخلة متأخرة من المستشار الذكي لا يجوز أن تدخل سجل المناقشة بعد إغلاقها'
+    summarize = async () => { providerCalls++; throw new Error('Independent defense provider must not be called') }
+    legacyDefenseEvaluation = async () => { providerCalls++; throw new Error('Independent evaluation must not be called') }
+    const act = (action: string) => legacyDefense(request({
+      thesisId: id, action, text: 'إجابة اختبار', userText: 'تفريغ تجريبي', aiText: 'مداخلة تجريبية',
+    }))
+    const fresh = await db.thesisSubmission.findUniqueOrThrow({ where: { id } })
+    const start = await act('start')
+    expect(start.status).toBe(409)
+    expect((await start.json()).code).toBe('HUMAN_DEFENSE_REQUIRED')
+    expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).toEqual(fresh)
+
+    // A session with historical AI evidence is not restarted or overwritten.
+    await db.thesisSubmission.update({ where: { id }, data: { defenseStatus: 'IN_PROGRESS' } })
+    await db.defenseMessage.createMany({ data: [
+      { thesisId: id, role: 'AI_EXPERT', content: 'سؤال تاريخي محفوظ' },
+      { thesisId: id, role: 'STUDENT', content: 'إجابة تاريخية محفوظة', score: 7 },
+    ] })
+    const before = await db.thesisSubmission.findUniqueOrThrow({ where: { id } })
+    const messages = await db.defenseMessage.findMany({ where: { thesisId: id }, orderBy: { id: 'asc' } })
+    for (const action of ['start', 'answer', 'end', 'transcript', 'ai-note', 'live-turn']) {
+      const res = await act(action)
+      expect(res.status).toBe(409)
+      expect((await res.json()).code).toBe('HUMAN_DEFENSE_REQUIRED')
     }
-    pending = legacyDefense(request({ thesisId: id, action: 'ai-note' }))
-    await Promise.race([providerStarted, pending.then(() => { throw Error('Expected pending voice note') })])
-    expect((await legacyDefense(request({ thesisId: id, action: 'end' }))).status).toBe(200)
-    release()
-    expect((await pending).status).toBe(409)
-    expect(await db.defenseMessage.count({ where: { thesisId: id, role: 'AI_NOTE' } })).toBe(1)
-    const count = await db.defenseMessage.count({ where: { thesisId: id } })
-    for (const body of [
-      { action: 'live-turn', userText: 'متأخر', aiText: 'متأخر' },
-      { action: 'transcript', text: 'تفريغ متأخر' },
-      { action: 'ai-note' },
-    ]) expect((await legacyDefense(request({ thesisId: id, ...body }))).status).toBe(400)
-    expect(await db.defenseMessage.count({ where: { thesisId: id } })).toBe(count)
-    expect(await db.notificationOutbox.count({ where: { idempotencyKey: key } })).toBe(1)
+    expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id } })).toEqual(before)
+    expect(await db.defenseMessage.findMany({ where: { thesisId: id }, orderBy: { id: 'asc' } })).toEqual(messages)
+    expect(await db.notificationOutbox.count({ where: { idempotencyKey: key } })).toBe(0)
+    expect(providerCalls).toBe(0)
   } finally {
-    release()
-    if (pending) await pending.catch(() => {})
     summarize = originalSummarize
+    legacyDefenseEvaluation = null
     actor = admin
     await db.notificationOutbox.deleteMany({ where: { idempotencyKey: key } })
     await db.thesisSubmission.deleteMany({ where: { id } })
