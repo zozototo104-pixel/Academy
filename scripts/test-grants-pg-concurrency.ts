@@ -446,7 +446,7 @@ async function main() {
     { id: 'pg-g-user-h3', email: 'h3@grants.test', name: 'H3', password: 'test-only-not-a-login', role: 'STUDENT', status: 'ACTIVE' },
   ]
   await db.user.createMany({ data: faultUsers })
-  const faultEntries = []
+  const faultEntries: Array<{ id: string; userId: string }> = []
   for (const [index, user] of faultUsers.entries()) {
     faultEntries.push(await db.scholarshipWaitlistEntry.create({ data: {
       definitionId: faultCampaign.id, programId: 'pg-g-program', userId: user.id,
