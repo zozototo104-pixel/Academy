@@ -1436,6 +1436,36 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
       if (previousViewport) await page.setViewportSize(previousViewport)
     }
     console.log('BROWSER_AUDIT_UI_DRAFT_ARCHIVE: same long draft and archived file fit all three roles at seven original report sizes')
+    // The chat clear action is checked without clicking it. The assignment
+    // form is inspected without saving or generating any assignment.
+    await learnerPage.goto('/chat')
+    const clearConversation = learnerPage.getByRole('button', { name: 'مسح المحادثة', exact: true })
+    for (const size of responsiveAuditSizes) {
+      await learnerPage.setViewportSize(size)
+      await fitWidth(clearConversation, 'chat clear at ' + size.width)
+      await clearConversation.click({ trial: true })
+    }
+    await researchAuditAdmin.setViewportSize({ width: 1366, height: 768 })
+    await researchAuditAdmin.goto('/?view=admin')
+    await researchAuditAdmin.getByRole('tab', { name: 'الكتب والاختبارات', exact: true }).click()
+    const degree = researchAuditAdmin.getByRole('combobox').filter({ hasText: 'اختر: ماجستير / دكتوراه / دبلوم' })
+    await degree.click()
+    await researchAuditAdmin.getByRole('option', { name: 'الماجستير المهني', exact: true }).click()
+    await researchAuditAdmin.getByRole('combobox').filter({ hasText: 'اختر التخصص...' }).click()
+    await researchAuditAdmin.getByRole('option', { name: program.specialty || program.titleAr, exact: true }).click()
+    await researchAuditAdmin.getByRole('tab', { name: /^الواجبات \(/ }).click()
+    const assignmentUnit = researchAuditAdmin.locator('#assignment-reference-unit')
+    const assignmentChoice = assignmentUnit.locator('[data-slot="select-value"]')
+    await expect(assignmentChoice).toHaveText('غير مربوط بوحدة — تصحيح بشري دون مرجع وحدة')
+    for (const size of responsiveAuditSizes) {
+      await researchAuditAdmin.setViewportSize(size)
+      await fitWidth(assignmentUnit, 'assignment reference choice at ' + size.width)
+      await expect(assignmentChoice).toHaveCSS('white-space', 'normal')
+      await fitWidth(assignmentChoice, 'assignment reference text at ' + size.width)
+      await assignmentUnit.click({ trial: true })
+    }
+    if (originalViewport) await learnerPage.setViewportSize(originalViewport)
+    console.log('BROWSER_AUDIT_UI_CHAT_ASSIGNMENT: chat clear and full no-unit choice fit seven report sizes without destructive actions')
     console.log('BROWSER_RESEARCH 4/8: final PDF, full analysis, revision and version isolation')
     // Private committee preparation and explicit version-bound readiness.
     actor = supervisor
