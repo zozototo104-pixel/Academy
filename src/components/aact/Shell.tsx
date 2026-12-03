@@ -373,6 +373,7 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
   const loadedOnceRef = useRef(false)
   const itemsRef = useRef<Notif[]>([])
   const markTimerRef = useRef<number | null>(null)
+  const rootRef = useRef<HTMLDivElement | null>(null)
 
   const playNotificationSound = () => {
     try {
@@ -413,6 +414,27 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
     const t = setInterval(load, 30000)
     return () => clearInterval(t)
   }, [user?.id])
+
+  // الإغلاق بـ Escape وبالنقر خارج اللوحة: الطبقة الشفافة fixed وحدها لا تكفي
+  // لأن عناصر فوقها (كالترويسة) تستقبل النقر قبلها، فتبقى اللوحة مفتوحة.
+  // (قبل أي return مبكر: الخطافات يجب أن تُستدعى بنفس الترتيب في كل عرض.)
+  useEffect(() => {
+    if (!open) return
+    const close = () => {
+      if (markTimerRef.current) window.clearTimeout(markTimerRef.current)
+      setOpen(false)
+    }
+    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
+    const onPointerDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) close()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('mousedown', onPointerDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('mousedown', onPointerDown)
+    }
+  }, [open])
 
   if (!user) return null
 
@@ -602,7 +624,7 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
   }
 
   return (
-    <div className={mobile ? 'w-full' : 'relative'}>
+    <div ref={rootRef} className={mobile ? 'w-full' : 'relative'}>
       <button
         onClick={() => {
           if (open) { closeBell(); return }
@@ -659,10 +681,10 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-black text-[#0f2b46]">{n.title}</span>
+                      <span className="min-w-0 break-words text-xs font-black text-[#0f2b46]">{n.title}</span>
                       {!n.read && <span className="h-2 w-2 shrink-0 rounded-full bg-[#b22234]" />}
                     </div>
-                    <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-slate-500">{n.body}</p>
+                    <p className="mt-1 line-clamp-2 break-words text-[11px] leading-relaxed text-slate-500">{n.body}</p>
                     <span className="mt-1 block text-[10px] text-slate-300">
                       {new Date(n.createdAt).toLocaleDateString('ar-EG', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
                     </span>

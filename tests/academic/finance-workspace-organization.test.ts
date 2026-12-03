@@ -90,7 +90,8 @@ describe('AdminFinanceTab workspace organization', () => {
     requireAll(financeBlock, [
       'id="grant-starts-at"',
       'id="grant-ends-at"',
-      'type="datetime-local"',
+      'GrantDateTimeField',
+      'grantCalendarOpen',
       'new Date(grantForm.startsAt).toISOString()',
       'new Date(grantForm.endsAt).toISOString()',
       'grantForm.seatLimits[program.id]',
