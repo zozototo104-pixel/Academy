@@ -16,6 +16,7 @@ let sameProgramAdmissions = false
 let gateOpen = true
 let frozenResearch: boolean | null = true
 let completedEnrollment = false
+let enrollmentCertificateNo: string | null = null
 let currentUser: any
 
 function matchWhere(row: any, where: any) {
@@ -122,7 +123,7 @@ const db: any = {
     update: async ({ where, data }: any) => { calls.push(`admission.update:${where.id}:${data.status}`); return { id: where.id, ...data } },
   },
   enrollment: {
-    findUnique: async ({ where }: any) => ({ id: `enroll-${where.userId_programId.programId}`, status: completedEnrollment ? 'COMPLETED' : 'ACTIVE' }),
+    findUnique: async ({ where }: any) => ({ id: `enroll-${where.userId_programId.programId}`, status: completedEnrollment ? 'COMPLETED' : 'ACTIVE', certificateNo: enrollmentCertificateNo }),
   },
   enrollmentRulesSnapshot: {
     findUnique: async ({ where }: any) => frozenResearch === null ? null : ({
@@ -231,6 +232,7 @@ beforeEach(() => {
   gateOpen = true
   frozenResearch = true
   completedEnrollment = false
+  enrollmentCertificateNo = null
   storedReadResult = { buffer: Buffer.from('webm-data'), mimeType: 'video/webm' }
   currentUser = { id: 'student-1', name: 'طالب', email: 'student@example.test', role: 'STUDENT' }
   certificate = { id: 'cert-1', serial: 'AACT-C-2026-00001', qrToken: 'qr-1', type: 'PROGRAM_COMPLETION', holderName: 'طالب', program: 'برنامج جديد', grade: 'امتياز', country: 'فلسطين', issuedAt: new Date('2026-01-10'), valid: true, userId: 'student-1', admissionId: 'adm-new', enrollmentId: 'enroll-program-new', revokedAt: null, revokedReason: null }
@@ -498,6 +500,16 @@ describe('academic B2 safety', () => {
     completedEnrollment = true
     expect((await json(await get('adm-new'))).thesisGate.open).toBe(false)
     expect((await post({ admissionId: 'adm-new' })).status).toBe(403)
+  })
+
+  test('a recorded certificate blocks research changes even with an inconsistent ACTIVE enrollment status', async () => {
+    gateOpen = true
+    enrollmentCertificateNo = 'SYNTHETIC-AWARD'
+    const before = JSON.stringify(thesisRows)
+    expect((await json(await get('adm-new'))).thesisGate.open).toBe(false)
+    expect((await post({ admissionId: 'adm-new' })).status).toBe(403)
+    expect(JSON.stringify(thesisRows)).toBe(before)
+    expect(outboxRows).toHaveLength(0)
   })
 
   test('final submission requires a stored file and the approved title', async () => {
