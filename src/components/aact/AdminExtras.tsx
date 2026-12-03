@@ -761,9 +761,14 @@ export function AdminThesisTab() {
 
       {/* نافذة النتيجة */}
       <Dialog open={!!resulting} onOpenChange={(v) => !v && setResulting(null)}>
-        <DialogContent className="max-w-sm" dir="rtl">
-          <DialogHeader>
-            <DialogTitle className="font-black text-[#0f2b46]">تسجيل نتيجة المناقشة</DialogTitle>
+        <DialogContent showCloseButton={false} className="max-w-sm" dir="rtl">
+          <DialogHeader className="min-w-0 text-right">
+            <div className="flex min-w-0 items-center justify-between gap-3">
+              <DialogTitle className="min-w-0 font-black text-[#0f2b46]">تسجيل نتيجة المناقشة</DialogTitle>
+              <Button type="button" variant="ghost" className="h-11 w-11 shrink-0 p-0" aria-label="إغلاق نافذة النتيجة" onClick={() => setResulting(null)}>
+                <XCircle className="h-5 w-5" />
+              </Button>
+            </div>
             <DialogDescription>{resulting?.title}</DialogDescription>
           </DialogHeader>
           <div className="space-y-3.5">
@@ -771,14 +776,14 @@ export function AdminThesisTab() {
               <label>الحاضرون<Input readOnly={!!resulting?.defenseSessions?.length} value={attendance} onChange={e => setAttendance(e.target.value)} /></label>
               <label>محضر المناقشة<Textarea readOnly={!!resulting?.defenseSessions?.length} value={minutes} onChange={e => setMinutes(e.target.value)} /></label>
               <label>درجة البحث المكتوب (من 100)<Input type="number" min="0" max="100" value={writtenScore} onChange={e => setWrittenScore(e.target.value)} /></label>
-              <Label>درجة المناقشة (من 100)</Label>
-              <Input type="number" min="0" max="100" readOnly={!!resulting?.defenseSessions?.[0]?.evaluationPolicy} value={score} onChange={(e) => setScore(e.target.value)} />
+              <Label htmlFor="defense-result-score">درجة المناقشة (من 100)</Label>
+              <Input id="defense-result-score" type="number" min="0" max="100" readOnly={!!resulting?.defenseSessions?.[0]?.evaluationPolicy} value={score} onChange={(e) => setScore(e.target.value)} />
             </div>
             <div className="space-y-1.5">
-              <Label>القرار</Label>
+              <Label id="defense-result-decision-label" htmlFor="defense-result-decision">القرار</Label>
               <p className="text-xs text-muted-foreground">اجتياز المناقشة قرار اللجنة، وليس اعتماد التخرج أو إصدار الشهادة. تُراجع أهلية التخرج وفق الأوزان المعتمدة والمعدل التراكمي الأعلى من 50% وبقية الشروط الأكاديمية والمالية. لا تضاف علامة للذكاء الاصطناعي.</p>
               <Select value={passed} onValueChange={setPassed}>
-                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                <SelectTrigger id="defense-result-decision" aria-labelledby="defense-result-decision-label" className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="true">اجتاز المناقشة</SelectItem>
                   <SelectItem value="false">لم يجتز — يحتاج تعديلات</SelectItem>
