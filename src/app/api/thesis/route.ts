@@ -46,12 +46,12 @@ async function studyAdmissions(userId: string) {
       supervisor: { select: { name: true } },
     },
   })).filter(isStudyAdmission)
-  const choices: Array<{ admission: (typeof admissions)[number]; enrollment: { id: string; status: string }; ambiguousRegistration: boolean }> = []
+  const choices: Array<{ admission: (typeof admissions)[number]; enrollment: { id: string; status: string; certificateNo: string | null }; ambiguousRegistration: boolean }> = []
   for (const admission of admissions) {
     if (!admission.programId) continue
     const enrollment = await db.enrollment.findUnique({
       where: { userId_programId: { userId, programId: admission.programId } },
-      select: { id: true, status: true },
+      select: { id: true, status: true, certificateNo: true },
     })
     if (!enrollment || !['ACTIVE', 'COMPLETED'].includes(enrollment.status)) continue
     // No-research registrations are never offered in the research selector.
@@ -69,7 +69,7 @@ type StudyChoice = Awaited<ReturnType<typeof studyAdmissions>>['choices'][number
 async function submissionGate(userId: string, choice: StudyChoice) {
   const { admission, enrollment } = choice
   if (choice.ambiguousRegistration) return { required: true, open: false, reasons: ['يوجد أكثر من طلب التحاق لنفس البرنامج؛ راجع الإدارة لتحديد التسجيل الأصلي'], cumulative: null }
-  if (enrollment.status !== 'ACTIVE' || !SUBMISSION_ADMISSION_STATUSES.includes(admission.status)) {
+  if (enrollment.status !== 'ACTIVE' || enrollment.certificateNo || !SUBMISSION_ADMISSION_STATUSES.includes(admission.status)) {
     return { required: true, open: false, reasons: ['تسليم البحث متاح بعد التسجيل النهائي وللتسجيلات النشطة فقط'], cumulative: null }
   }
   return thesisGate(db, { id: enrollment.id, userId, programId: admission.programId! },
@@ -170,7 +170,7 @@ export async function GET(req: NextRequest) {
       gate.reasons = ['يوجد بحث تاريخي غير مربوط ببرنامج محدد؛ راجع الإدارة لتحديد تسجيله الصحيح', ...gate.reasons]
     }
     const unresolvedTitle = admission?.programId ? await db.thesisTopicRequest.findFirst({ where: { userId: user.id, programId: admission.programId, admissionId: null }, select: { id: true } }) : null
-    const titleScopeClear = Boolean(admission?.programId && !unresolvedTitle && choices.filter(c => c.admission.programId === admission.programId).length === 1)
+    const titleScopeClear = Boolean(admission?.programId && choice && !unresolvedTitle && !choice.ambiguousRegistration)
     // Show only this admission's title records, even if a historical request
     // blocks changes until an administrator has resolved its scope.
     const [topics, titleRequests] = admission?.programId ? await Promise.all([
@@ -273,9 +273,9 @@ export async function POST(req: NextRequest) {
       const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "AdmissionApplication" WHERE "id" = ${admission.id} AND "userId" = ${user.id} FOR UPDATE`
       if (locked.length !== 1) return { error: 'تعذر التحقق من التسجيل', status: 409 } as const
       const current = await tx.admissionApplication.findUnique({ where: { id: admission.id }, select: { id: true, userId: true, programId: true, status: true, supervisorId: true, thesisDeadline: true } })
-      const active = await tx.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId: admission.programId! } }, select: { id: true, status: true } })
+      const active = await tx.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId: admission.programId! } }, select: { id: true, status: true, certificateNo: true } })
       if (!current || current.userId !== user.id || current.programId !== admission.programId ||
-          !SUBMISSION_ADMISSION_STATUSES.includes(current.status) || !active || active.id !== enrollment.id || active.status !== 'ACTIVE') {
+          !SUBMISSION_ADMISSION_STATUSES.includes(current.status) || !active || active.id !== enrollment.id || active.status !== 'ACTIVE' || active.certificateNo) {
         return { error: 'تغيّرت حالة التسجيل؛ أعد تحميل الصفحة', status: 409 } as const
       }
       const registrations = await tx.admissionApplication.count({ where: { userId: user.id, programId: admission.programId!, status: { not: 'REJECTED' } } })
