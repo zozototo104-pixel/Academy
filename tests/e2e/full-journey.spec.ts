@@ -731,9 +731,11 @@ test('isolated responsive supervisor and filename preflight', async ({ browser }
 test('isolated continuous Chromium student journey', async ({ browser }, testInfo) => {
   test.skip(process.env.BROWSER_JOURNEY_LOCAL !== '1', 'Requires disposable browser journey runner')
   const requestedEngine = process.env.BROWSER_JOURNEY_ENGINE || 'chromium'
-  // WebKit reached account settings after eleven minutes on the same CI runner.
-  // Keep all checkpoints, action timeouts and assertions; allow the complete suite time to finish.
-  test.setTimeout((requestedEngine === 'webkit' ? 20 : 12) * 60_000)
+  // Both WebKit runs reached all academic checkpoints on 288b65ce. One
+  // exceeded the 20-minute whole-test limit after its final certificate marker;
+  // the other completed in 15.3 minutes. Allow bounded headroom for the slower
+  // runner and cleanup, without weakening any individual action/assertion.
+  test.setTimeout((requestedEngine === 'webkit' ? 30 : 12) * 60_000)
   expect(browser.browserType().name(), 'isolated journey must use the requested browser engine').toBe(requestedEngine)
   console.log('BROWSER_ENGINE_VERIFIED: ' + requestedEngine)
   const database = new URL(requiredEnv('DATABASE_URL'))
