@@ -42,7 +42,10 @@ describe('admin mobile overflow guard', () => {
   test('book-workspace header selects shrink', () => {
     const books = read('src/components/aact/AdminBooks.tsx')
     expect(books.match(/<div className="min-w-0 space-y-1\.5">/g)?.length).toBe(2)
-    expect(books.match(/<SelectTrigger className="h-11 min-w-0 w-full max-w-full text-sm font-bold">/g)?.length).toBe(2)
+    for (const id of ['curriculum-program-degree', 'curriculum-program-specialty']) {
+      expect(books).toContain('<Label htmlFor="' + id + '"')
+      expect(books).toContain('<SelectTrigger id="' + id + '" className="h-11 min-w-0 w-full max-w-full text-sm font-bold">')
+    }
   })
 
   test('outline and debug rows break long unbroken strings', () => {
