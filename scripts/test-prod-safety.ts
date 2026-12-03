@@ -269,7 +269,12 @@ function testGradingCertificateFlowRegressions() {
 
   const defenseRoom = file('src/components/aact/DefenseRoom.tsx')
   assert(defenseRoom.includes("thesis.defenseStatus === 'NEEDS_REVIEW' || thesis.needsReview === true"), 'DefenseRoom must detect committee review state')
-  assert(defenseRoom.includes('المناقشة قيد مراجعة اللجنة') && defenseRoom.includes('disabled={busy || defenseUnderReview'), 'DefenseRoom must block actions while under review')
+  assert(defenseRoom.includes('المناقشة قيد مراجعة اللجنة'), 'DefenseRoom must explain the committee review state')
+  assert(defenseRoom.includes("managedState === 'IN_PROGRESS' && connected && !finished") && defenseRoom.includes("managedState !== 'IN_PROGRESS' || !connected"), 'managed room messaging must be restricted to the active human session in both UI and send handler')
+  const managedRoom = file('src/lib/managed-defense-room.ts')
+  assert(managedRoom.includes("session.state !== 'IN_PROGRESS' || !peers.has(peerId) || !participant"), 'the server must reject messages outside an active human session even if the client is stale')
+  const legacyDefense = file('src/app/api/defense/route.ts')
+  assert(legacyDefense.includes("['start', 'answer', 'end', 'transcript', 'ai-note', 'live-turn'].includes(String(action))") && legacyDefense.includes("code: 'HUMAN_DEFENSE_REQUIRED'"), 'the old independent AI route must refuse examination actions even during committee review')
 
   for (const workflow of ['.github/workflows/prisma-baseline-prepare.yml', '.github/workflows/prisma-baseline-mark-applied.yml']) {
     const code = file(workflow)
