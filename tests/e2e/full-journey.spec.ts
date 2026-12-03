@@ -1342,56 +1342,67 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     }
     if (settingsViewport) await settingsAuditPage.setViewportSize(settingsViewport)
     console.log('BROWSER_AUDIT_UI_ACCOUNT_SETTINGS: all roles account navigation; payment, TURN and admission supervisor actionability without writes')
-    // Exercise the real administration component with two synthetic accounts.
-    // Intercept every request to this endpoint: no actual password is changed.
-    const passwordAuditPattern = '**/api/admin/supervisors'
+    // Exercise the actual reset endpoint, not WebKit's intercepted PATCH transport.
+    // These two extra accounts exist only in the disposable local browser DB.
+    const passwordAuditFirst = { id: prefix + '-password-first', name: 'Password audit first' }
+    const passwordAuditSecond = { id: prefix + '-password-second', name: 'Password audit second' }
+    const { verifyPassword } = await import('../../src/lib/password')
+    const firstHash = hashPassword(password)
+    const secondHash = hashPassword(password)
+    await db.user.createMany({ data: [
+      { ...passwordAuditFirst, email: passwordAuditFirst.id + '@example.test', password: firstHash, role: 'SUPERVISOR', status: 'ACTIVE' },
+      { ...passwordAuditSecond, email: passwordAuditSecond.id + '@example.test', password: secondHash, role: 'SUPERVISOR', status: 'ACTIVE' },
+    ] })
     const passwordRequests: Array<{ id?: string; password?: string; action?: string }> = []
-    await settingsAuditPage.route(passwordAuditPattern, async intercepted => {
-      if (intercepted.request().method() === 'GET') {
-        await intercepted.fulfill({ json: { supervisors: ['first', 'second'].map(id => ({
-          id: 'password-audit-' + id, name: 'Password audit ' + id, email: id + '@example.test',
-          createdAt: '2026-01-01T00:00:00Z', supervisedCount: 0,
-        })) } })
-      } else if (intercepted.request().method() === 'PATCH') {
-        passwordRequests.push(intercepted.request().postDataJSON())
-        await intercepted.fulfill({ json: { ok: true } })
-      } else await intercepted.abort()
-    })
+    const collectPasswordRequest = (req: import('@playwright/test').Request) => {
+      if (new URL(req.url()).pathname === '/api/admin/supervisors' && req.method() === 'PATCH') passwordRequests.push(req.postDataJSON())
+    }
+    settingsAuditPage.on('request', collectPasswordRequest)
     try {
       await settingsAuditPage.goto('/?view=admin')
       await settingsAuditPage.getByRole('tab', { name: /إدارة المشرفين/ }).click({ timeout: 60_000 })
-      const resetButtons = settingsAuditPage.getByRole('button', { name: 'إعادة كلمة المرور', exact: true })
-      await expect(resetButtons).toHaveCount(2)
-      await resetButtons.nth(0).click()
+      const resetFor = (name: string) => settingsAuditPage.locator('div.rounded-2xl').filter({ has: settingsAuditPage.getByRole('heading', { name, exact: true }) }).filter({ has: settingsAuditPage.getByRole('button', { name: 'إعادة كلمة المرور', exact: true }) }).getByRole('button', { name: 'إعادة كلمة المرور', exact: true })
+      const firstReset = resetFor(passwordAuditFirst.name)
+      const secondReset = resetFor(passwordAuditSecond.name)
+      await expect(firstReset).toHaveCount(1)
+      await expect(secondReset).toHaveCount(1)
+      await firstReset.click()
       const resetInput = settingsAuditPage.getByLabel('كلمة مرور جديدة', { exact: true })
       await resetInput.fill('Synthetic-first-only-42!')
-      await resetButtons.click()
+      await secondReset.click()
       await expect(resetInput).toHaveValue('')
       await expect(settingsAuditPage.getByRole('button', { name: 'حفظ', exact: true })).toBeDisabled()
       expect(passwordRequests).toHaveLength(0)
       await resetInput.fill('Synthetic-second-only-42!')
       await settingsAuditPage.getByRole('button', { name: 'إلغاء', exact: true }).click()
-      await resetButtons.nth(1).click()
+      await secondReset.click()
       await expect(resetInput).toHaveValue('')
-      await resetInput.fill('Synthetic-second-confirmed-42!')
-      await expect(resetInput).toHaveValue('Synthetic-second-confirmed-42!')
+      const newPassword = 'Synthetic-second-confirmed-42!'
+      await resetInput.fill(newPassword)
+      await expect(resetInput).toHaveValue(newPassword)
       const resetSave = settingsAuditPage.getByRole('button', { name: 'حفظ', exact: true })
       await expect(resetSave).toHaveCount(1)
       await expect(resetSave).toBeEnabled()
-      await resetSave.scrollIntoViewIfNeeded()
-      await resetSave.click({ trial: true })
-      await expect(resetInput).toHaveValue('Synthetic-second-confirmed-42!')
-      await expect(resetSave).toBeEnabled()
-      // Keep the real UI click and exact PATCH assertion; a failed request must
-      // remain a failure, not be replaced by a direct API call or a second click.
+      // Real click, real server result, exact selected-account payload and DB effect.
+      const saved = waitForApi(settingsAuditPage, '/api/admin/supervisors', 'PATCH')
       await resetSave.click()
-      await expect.poll(() => passwordRequests.length, { message: 'Saving the selected second account must issue exactly one intercepted PATCH' }).toBe(1)
-      expect(passwordRequests[0]).toMatchObject({ action: 'reset-supervisor-password', id: 'password-audit-second', password: 'Synthetic-second-confirmed-42!' })
+      expect((await check(await saved, 'actual synthetic supervisor password reset')).ok).toBe(true)
+      expect(passwordRequests).toHaveLength(1)
+      expect(passwordRequests[0]).toMatchObject({ action: 'reset-supervisor-password', id: passwordAuditSecond.id, password: newPassword })
+      const [firstAccount, secondAccount] = await Promise.all([
+        db.user.findUniqueOrThrow({ where: { id: passwordAuditFirst.id }, select: { password: true } }),
+        db.user.findUniqueOrThrow({ where: { id: passwordAuditSecond.id }, select: { password: true } }),
+      ])
+      expect(firstAccount.password).toBe(firstHash)
+      expect(secondAccount.password).not.toBe(secondHash)
+      expect(verifyPassword(newPassword, secondAccount.password)).toBe(true)
+      expect(verifyPassword(password, secondAccount.password)).toBe(false)
       await expect(resetInput).toHaveCount(0)
     } finally {
-      await settingsAuditPage.unroute(passwordAuditPattern)
+      settingsAuditPage.off('request', collectPasswordRequest)
+      await db.user.deleteMany({ where: { id: { in: [passwordAuditFirst.id, passwordAuditSecond.id] } } })
     }
-    console.log('BROWSER_AUDIT_UI_PASSWORD_RESET: account switch and cancellation discard draft; only selected synthetic account request')
+    console.log('BROWSER_AUDIT_UI_PASSWORD_RESET: account switch and cancellation discard draft; real selected synthetic account reset only')
     // Verify the assigned supervisor against the actual eligible registration.
     const supervisorPage = await actorPage(supervisor)
     const supervisorViewport = supervisorPage.viewportSize()
