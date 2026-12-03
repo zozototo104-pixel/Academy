@@ -1609,6 +1609,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
   const [rejectReasonById, setRejectReasonById] = useState<Record<string, string>>({})
   const [invitationsByCandidate, setInvitationsByCandidate] = useState<Record<string, CandidateInvitation[]>>({})
   const [showInvitations, setShowInvitations] = useState<Record<string, boolean>>({})
+  const [reconcileDraft, setReconcileDraft] = useState<ReconcileDraft | null>(null)
   const [inviteUrlByCandidate, setInviteUrlByCandidate] = useState<Record<string, string>>({})
   const [certFileByCandidate, setCertFileByCandidate] = useState<Record<string, File | null>>({})
   const [certStampLayoutByCandidate, setCertStampLayoutByCandidate] = useState<Record<string, CertificateStampLayout>>({})
