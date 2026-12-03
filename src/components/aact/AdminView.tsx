@@ -1249,8 +1249,8 @@ export function AdminView() {
         className={`aact-responsive-card aact-readable transition-all ${highlightAdmissionId === a.id ? 'border-[#c9a227] shadow-lg shadow-[#c9a227]/20 ring-2 ring-[#c9a227]/40' : 'border-[#0f2b46]/10'}`}
       >
         <CardContent className="p-4 sm:p-5">
-          <div className="flex flex-col items-stretch gap-4 sm:flex-row sm:items-start sm:justify-between">
-            <div className="min-w-0 w-full sm:flex-1">
+          <div className="flex min-w-0 flex-col items-stretch gap-4">
+            <div className="min-w-0 w-full [overflow-wrap:anywhere]">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="rounded-md bg-[#0f2b46] px-2 py-0.5 font-mono text-[10px] font-bold text-[#e0b83a]" dir="ltr">{a.reference}</span>
                 <h3 className="text-sm font-black text-[#0f2b46]">{a.fullName}</h3>
@@ -1525,7 +1525,1258 @@ export function AdminView() {
               )}
               {unpaid.length > 0 && (
                 <p className="mt-1 text-[11px] font-bold text-amber-600">
-                  فواتير غير مسددة: {unpaid.map((p) => `${p.amount}$`).join(' + ')}
+                  فواتير غير مسددة: {unpaid.map((p) => `${p.amount}'use client'
+
+import { useAppStore, api } from '@/lib/store'
+import type { SiteAnnouncement } from '@/lib/site-announcements'
+import { useEffect, useMemo, useState } from 'react'
+import dynamic from 'next/dynamic'
+import { toast, useToast } from '@/hooks/use-toast'
+import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Card, CardContent } from '@/components/ui/card'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { useAdminActionDialog } from '@/components/aact/AdminActionDialog'
+import { AdminListToolbar, AdminPager, matchesAdminSearch, pageItems, safePage } from '@/components/aact/AdminListTools'
+import AdminExtensionRequests from '@/components/aact/AdminExtensionRequests'
+import {
+  Users2, ClipboardCheck, Bot, Globe2, Loader2, TrendingUp,
+  CheckCircle2, XCircle, Clock3, GraduationCap, BarChart3, ClipboardList, Search,
+  Gavel, Banknote, Award, Settings2, ScrollText, Mail, UserCheck,
+  Paperclip, FileText, FileWarning, BookMarked, AlertTriangle, Sparkles, Eye, PackageCheck, Send, ArrowRight,
+} from 'lucide-react'
+
+function AdminTabLoader() {
+  return (
+    <Card className="mt-4 border-[#0f2b46]/10">
+      <CardContent className="flex h-48 flex-col items-center justify-center gap-3 text-center">
+        <Loader2 className="h-8 w-8 animate-spin text-[#c9a227]" />
+        <p className="text-sm font-black text-[#0f2b46]">جاري تحميل هذا القسم...</p>
+        <p className="text-xs font-bold text-slate-400">تم فصل التبويبات الثقيلة لتفتح لوحة الإدارة بسرعة أكبر.</p>
+      </CardContent>
+    </Card>
+  )
+}
+
+const loadAdminExtrasModule = () => import('@/components/aact/AdminExtras')
+const loadAdminBooksModule = () => import('@/components/aact/AdminBooks')
+const loadAdminAIModule = () => import('@/components/aact/AdminAITab')
+const loadAdminSystemModule = () => import('@/components/aact/AdminSystemTab')
+const loadAdminRulesModule = () => import('@/components/aact/AdminRulesTab')
+const loadAdminQualityModule = () => import('@/components/aact/AdminQualityTab')
+const loadAdminSupervisorsModule = () => import('@/components/aact/AdminSupervisors')
+const loadAdminWhatsAppInboxModule = () => import('@/components/aact/AdminWhatsAppInbox')
+const loadAdminRepresentativesModule = () => import('@/components/aact/AdminRepresentativesTab')
+const loadAdminGradingReviewModule = () => import('@/components/aact/AdminGradingReviewTab')
+const loadAdminStudyScheduleModule = () => import('@/components/aact/AdminStudyScheduleTab')
+const loadAdminLegacyGraduatesModule = () => import('@/components/aact/AdminLegacyGraduatesTab')
+const loadAdminComprehensiveExamModule = () => import('@/components/aact/AdminComprehensiveExamTab')
+const loadAdminAnnouncementsModule = () => import('@/components/aact/AdminAnnouncementsTab')
+
+const AdminThesisTab = dynamic(() => loadAdminExtrasModule().then((m) => m.AdminThesisTab), { ssr: false, loading: AdminTabLoader })
+const AdminFinanceTab = dynamic(() => loadAdminExtrasModule().then((m) => m.AdminFinanceTab), { ssr: false, loading: AdminTabLoader })
+const AdminCertificatesTab = dynamic(() => loadAdminExtrasModule().then((m) => m.AdminCertificatesTab), { ssr: false, loading: AdminTabLoader })
+const AdminSettingsTab = dynamic(() => loadAdminExtrasModule().then((m) => m.AdminSettingsTab), { ssr: false, loading: AdminTabLoader })
+const AdminAdminsTab = dynamic(() => loadAdminExtrasModule().then((m) => m.AdminAdminsTab), { ssr: false, loading: AdminTabLoader })
+const AdminAuditTab = dynamic(() => loadAdminExtrasModule().then((m) => m.AdminAuditTab), { ssr: false, loading: AdminTabLoader })
+const AdminMessagesTab = dynamic(() => loadAdminExtrasModule().then((m) => m.AdminMessagesTab), { ssr: false, loading: AdminTabLoader })
+const AdminDirectMessagesTab = dynamic(() => import('@/components/aact/AdminDirectMessagesTab').then((m) => m.AdminDirectMessagesTab), { ssr: false, loading: AdminTabLoader })
+const AdminFollowUpTab = dynamic(() => import('@/components/aact/AdminFollowUpTab').then((m) => m.AdminFollowUpTab), { ssr: false, loading: AdminTabLoader })
+const AdminBooksTab = dynamic(() => loadAdminBooksModule().then((m) => m.AdminBooksTab), { ssr: false, loading: AdminTabLoader })
+const AdminKnowledgeAiRepairTab = dynamic(() => loadAdminBooksModule().then((m) => m.AdminKnowledgeAiRepairTab), { ssr: false, loading: AdminTabLoader })
+const AdminAITab = dynamic(() => loadAdminAIModule().then((m) => m.AdminAITab), { ssr: false, loading: AdminTabLoader })
+const AdminSystemTab = dynamic(() => loadAdminSystemModule().then((m) => m.AdminSystemTab), { ssr: false, loading: AdminTabLoader })
+const AdminRulesTab = dynamic(() => loadAdminRulesModule().then((m) => m.AdminRulesTab), { ssr: false, loading: AdminTabLoader })
+const AdminQualityTab = dynamic(() => loadAdminQualityModule().then((m) => m.AdminQualityTab), { ssr: false, loading: AdminTabLoader })
+const AdminSupervisorsTab = dynamic(() => loadAdminSupervisorsModule().then((m) => m.AdminSupervisorsTab), { ssr: false, loading: AdminTabLoader })
+const AdminWhatsAppInboxTab = dynamic(() => loadAdminWhatsAppInboxModule().then((m) => m.AdminWhatsAppInboxTab), { ssr: false, loading: AdminTabLoader })
+const AdminRepresentativesTab = dynamic(() => loadAdminRepresentativesModule(), { ssr: false, loading: AdminTabLoader })
+const AdminGradingReviewTab = dynamic(() => loadAdminGradingReviewModule(), { ssr: false, loading: AdminTabLoader })
+const AdminReopenAppeals = dynamic(() => import('@/components/aact/AdminReopenAppeals'), { ssr: false, loading: AdminTabLoader })
+const AdminMercyQueue = dynamic(() => import('@/components/aact/AdminMercy').then((m) => m.AdminMercyQueue), { ssr: false, loading: AdminTabLoader })
+const AdminStudyScheduleTab = dynamic(() => loadAdminStudyScheduleModule(), { ssr: false, loading: AdminTabLoader })
+const AdminLegacyGraduatesTab = dynamic(() => loadAdminLegacyGraduatesModule(), { ssr: false, loading: AdminTabLoader })
+const AdminComprehensiveExamTab = dynamic(() => loadAdminComprehensiveExamModule().then((m) => m.AdminComprehensiveExamTab), { ssr: false, loading: AdminTabLoader })
+const AdminAnnouncementsTab = dynamic(() => loadAdminAnnouncementsModule().then((m) => m.AdminAnnouncementsTab), { ssr: false, loading: AdminTabLoader })
+const AdminGuideVideoSection = dynamic(() => import('@/components/aact/AdminGuideVideoSection').then((m) => m.AdminGuideVideoSection), { ssr: false, loading: AdminTabLoader })
+const AdminLectures = dynamic(() => import('@/components/aact/AdminLectures').then((m) => m.AdminLectures), { ssr: false, loading: AdminTabLoader })
+const AdminMeetings = dynamic(() => import('@/components/aact/AdminMeetings').then((m) => m.AdminMeetings), { ssr: false, loading: AdminTabLoader })
+const AdminAiStageProfiles = dynamic(() => import('@/components/aact/AdminAiStageProfiles').then((m) => m.AdminAiStageProfiles), { ssr: false, loading: AdminTabLoader })
+const AdminAiMonitoring = dynamic(() => import('@/components/aact/AdminAiMonitoring').then((m) => m.AdminAiMonitoring), { ssr: false, loading: AdminTabLoader })
+
+interface Stats {
+  stats: {
+    totalStudents: number
+    totalEnrollments: number
+    totalAttempts: number
+    totalChats: number
+    pendingAgents: number
+    pendingAdmissions: number
+    incompleteAdmissions?: number
+    pendingServices?: number
+    paidServicesWaitingDelivery?: number
+    passRate: number
+  }
+  recentAttempts: {
+    id: string; student: string; email: string; exam: string; program: string
+    score: number | null; passed: boolean | null; submittedAt: string
+  }[]
+  programCounts: { titleAr: string; enrollments: number }[]
+}
+
+interface AgentApp {
+  id: string; kind: string; accreditationType?: string | null
+  orgName: string; repName: string; email: string; phone?: string | null
+  country: string; territory?: string | null; experience?: string | null
+  status: string; createdAt: string
+  user?: { id: string; name: string; email: string; role: string } | null
+  submittedByStaff?: boolean
+  contractNo?: string | null
+  commissionRate?: number | null
+  committeeFee?: number | null
+  exclusive?: boolean
+  startDate?: string | null
+  endDate?: string | null
+  revokedAt?: string | null
+  revokedReason?: string | null
+  revokedById?: string | null
+  // وثائق الاعتماد الرسمية المرفوعة + فاتورة رسوم التقديم
+  documents?: { id: string; docType: string; fileName: string; size: number; mimeType: string }[]
+  certificates?: { id: string; serial: string; valid: boolean; issuedAt: string }[]
+  applicationFee?: { invoiceNo: string; amount: number; status: string } | null
+}
+
+interface ServiceWorkflowStageView {
+  id: string
+  label: string
+  description: string
+  deliverableTypes?: string[]
+  state: 'done' | 'active' | 'pending'
+}
+
+interface ServiceWorkflowView {
+  workflow: { kind: string; title: string; summary: string }
+  stages: ServiceWorkflowStageView[]
+  activeStage: ServiceWorkflowStageView
+  nextAction: string
+  clientNextAction?: string
+  expectedDeliverableTypes: string[]
+  paid: boolean
+  hasInvoice: boolean
+  publishedDeliverables: number
+}
+
+interface AdmissionApp {
+  id: string; reference: string; fullName: string; fullNameEn?: string | null; email: string; phone: string
+  country: string; education: string; program: string; documents: string; notes?: string | null
+  documentReplacementRequest?: { note: string; docTypes: string[]; previousStatus: string; requestedAt: string; requestedByName?: string | null } | null
+  requiredDocs?: { type: string; label: string }[]
+  missingDocs?: { type: string; label: string }[]
+  files?: { id: string; docType: string; fileName: string; size: number; mimeType: string }[]
+  deliverables?: { id: string; type: string; status: string; title: string; description?: string | null; fileName?: string | null; mimeType?: string | null; size?: number | null; externalUrl?: string | null; certificateId?: string | null; verificationUrl?: string | null; meetingAt?: string | null; expiresAt?: string | null; visibleToStudent?: boolean; createdAt: string }[]
+  serviceWorkflow?: ServiceWorkflowView | null
+  tuitionAppeal?: { id: string; status: string; requestedInitialAmount: number; proposedSchedule?: string | null; reason?: string | null; adminNote?: string | null; approvedInitialAmount?: number | null; firstSemesterRequiredAmount?: number | null; finalRequiredAmount?: number | null; createdAt: string } | null
+  tuitionPlan?: { totalTuition: number; paidTuition: number; remainingTuition: number; firstSemesterRequiredAmount: number; finalRequiredAmount: number; firstSemesterAllowed: boolean; secondSemesterAllowed: boolean } | null
+  status: string; createdAt: string
+  programSlug?: string | null
+  requestKind?: string | null
+  requestLabel?: string | null
+  requestActionLabel?: string | null
+  isStudyProgram?: boolean
+  user?: { id: string; name: string; email: string; role: string } | null
+  supervisor?: { id: string; name: string } | null
+  supervisorId?: string | null
+  thesisDeadline?: string | null
+  payments?: { id: string; invoiceNo?: string; purpose: string; status: string; amount: number; method?: string | null; receiptNo?: string | null; cryptoNetwork?: string | null; cryptoTxHash?: string | null; cryptoVerificationStatus?: string | null; cryptoVerificationNote?: string | null }[]
+  theses?: { id: string; status: string; title: string }[]
+  // التقييم الذكي المخزّن — يظهر للإدارة قبل زر الاعتماد
+  aiVerdict?: string | null
+  aiScore?: number | null
+  aiReviewedAt?: string | null
+}
+
+interface DeliverableFormState {
+  type: string
+  title: string
+  description: string
+  externalUrl: string
+  certificateId: string
+  verificationUrl: string
+  visibleToStudent: boolean
+}
+
+const emptyDeliverableForm = (): DeliverableFormState => ({
+  type: 'PACKAGE_DOWNLOAD',
+  title: '',
+  description: '',
+  externalUrl: '',
+  certificateId: '',
+  verificationUrl: '',
+  visibleToStudent: true,
+})
+
+interface ChecklistItem { requirement: string; status: string; detail: string }
+interface AIFinding { severity: string; title: string; detail: string }
+interface AdmissionDocumentAnalysis {
+  fileName: string
+  declaredType: string
+  declaredLabel: string
+  detectedKind: string
+  detectedLabel: string
+  reader: string
+  readable: boolean
+  clearEnough: boolean
+  belongsToStudent: 'YES' | 'NO' | 'UNVERIFIED'
+  relatedToProgram: 'YES' | 'NO' | 'UNVERIFIED'
+  coverage: number
+  coverageReason: string
+  finalGradeExtracted?: string | null
+  recommendation: string
+  reasons: string[]
+}
+interface AdmissionAIReview {
+  verdict: string
+  fitScore: number
+  summaryForAdmin: string
+  checklist: ChecklistItem[]
+  documentAnalyses?: AdmissionDocumentAnalysis[]
+  findings: AIFinding[]
+  strengths: string[]
+  recommendedAction: string
+  engine: string
+  analyzedAt: string
+}
+
+const AI_VERDICT_META: Record<string, { label: string; cls: string; border: string }> = {
+  RECOMMEND_APPROVE: { label: 'خبير الذكاء الاصطناعي يوصي بالاعتماد', cls: 'bg-emerald-100 text-emerald-700', border: 'border-emerald-300' },
+  NEEDS_CLARIFICATION: { label: 'خبير الذكاء الاصطناعي: ملاحظات تحتاج مراجعة قبل الاعتماد', cls: 'bg-amber-100 text-amber-700', border: 'border-amber-300' },
+  RECOMMEND_REJECT: { label: 'خبير الذكاء الاصطناعي: نواقص جوهرية — راجع بجدية قبل الاعتماد', cls: 'bg-red-100 text-red-700', border: 'border-red-300' },
+  INSUFFICIENT_DATA: { label: 'خبير الذكاء الاصطناعي: بيانات غير كافية للتحليل', cls: 'bg-slate-100 text-slate-600', border: 'border-slate-300' },
+}
+
+const DOC_RECOMMENDATION_AR: Record<string, string> = {
+  ACCEPT_AS_EVIDENCE: 'يُقبل كدليل',
+  REQUEST_CLEARER_COPY: 'اطلب نسخة أوضح',
+  REQUEST_REPLACEMENT: 'اطلب استبدال المرفق',
+  IGNORE_AS_NON_ADMISSION: 'لا يُحتسب كمرفق قبول',
+}
+
+const TRI_STATE_AR: Record<string, string> = { YES: 'نعم', NO: 'لا', UNVERIFIED: 'غير متحقق' }
+
+const CHECK_STATUS_META: Record<string, { icon: typeof CheckCircle2; cls: string }> = {
+  FOUND: { icon: CheckCircle2, cls: 'text-emerald-600' },
+  MISSING: { icon: XCircle, cls: 'text-red-500' },
+  UNVERIFIED: { icon: Search, cls: 'text-amber-500' },
+  PROBLEM: { icon: AlertTriangle, cls: 'text-red-500' },
+}
+
+const SEVERITY_META: Record<string, { label: string; cls: string }> = {
+  HIGH: { label: 'ملاحظة جوهرية', cls: 'bg-red-100 text-red-700' },
+  MEDIUM: { label: 'ملاحظة متوسطة', cls: 'bg-amber-100 text-amber-700' },
+  LOW: { label: 'ملاحظة بسيطة', cls: 'bg-slate-100 text-slate-600' },
+}
+
+interface SupervisorOption { id: string; name: string; role: string }
+
+const STATUS_LABEL: Record<string, string> = {
+  AWAITING_FEE: 'بانتظار سداد رسوم التقديم (30$)',
+  UNDER_REVIEW: 'قيد دراسة الإدارة',
+  DOCUMENTS_NEED_REPLACEMENT: 'مطلوب استبدال مستندات',
+  UPLOADING_DOCUMENTS: 'طلب غير مكتمل، بانتظار المرفقات',
+  STAGED: 'طلب غير مكتمل، بانتظار المرفقات',
+  AWAITING_TUITION: 'مقبول — بانتظار سداد الرسوم الدراسية',
+  SUPERVISOR_ASSIGNED: 'تم تعيين مشرف',
+  THESIS: 'التسجيل معتمد — قيد الدراسة',
+  SCHEDULED: 'مجدول للمناقشة',
+  RESULT_APPROVED: 'تم اعتماد النتيجة',
+  CERTIFIED: 'تم إصدار الشهادة',
+  REJECTED: 'غير مقبول',
+  PENDING: 'تم التقديم',
+}
+
+const STATUS_BADGE: Record<string, string> = {
+  AWAITING_FEE: 'bg-amber-100 text-amber-700',
+  UNDER_REVIEW: 'bg-blue-100 text-blue-700',
+  DOCUMENTS_NEED_REPLACEMENT: 'bg-red-100 text-red-700',
+  UPLOADING_DOCUMENTS: 'bg-orange-100 text-orange-700',
+  STAGED: 'bg-orange-100 text-orange-700',
+  AWAITING_TUITION: 'bg-[#c9a227]/20 text-[#a8841a]',
+  SUPERVISOR_ASSIGNED: 'bg-purple-100 text-purple-700',
+  THESIS: 'bg-[#f7edd0] text-[#a8841a]',
+  SCHEDULED: 'bg-blue-100 text-blue-700',
+  RESULT_APPROVED: 'bg-emerald-100 text-emerald-700',
+  CERTIFIED: 'bg-emerald-100 text-emerald-700',
+  REJECTED: 'bg-red-100 text-red-600',
+  PENDING: 'bg-amber-100 text-amber-700',
+}
+
+const EDUCATION_LABEL: Record<string, string> = {
+  HIGH_SCHOOL: 'ثانوية عامة',
+  BACHELOR: 'بكالوريوس',
+  MASTER: 'ماجستير',
+  OTHER: 'أخرى',
+}
+
+const DOC_TYPE_AR: Record<string, string> = {
+  DEGREE: 'الشهادة وكشف العلامات',
+  ID: 'الهوية / الجواز',
+  PHOTO: 'صورة شخصية',
+  CV: 'السيرة الذاتية',
+  SERVICE_FILE: 'مرفق داعم للخدمة',
+  FLOW_DOC_1: 'مستند مسار الخدمة 1',
+  FLOW_DOC_2: 'مستند مسار الخدمة 2',
+  FLOW_DOC_3: 'مستند مسار الخدمة 3',
+  FLOW_DOC_4: 'مستند مسار الخدمة 4',
+  FLOW_DOC_5: 'مستند مسار الخدمة 5',
+}
+
+const DELIVERABLE_TYPE_AR: Record<string, string> = {
+  CERTIFICATE_PDF: 'شهادة PDF',
+  EQUIVALENCY_CERTIFICATE: 'شهادة معادلة',
+  PACKAGE_DOWNLOAD: 'رابط/ملف تحميل حقيبة',
+  CONSULTATION_LINK: 'رابط جلسة استشارية',
+  CONSULTATION_REPORT: 'تقرير استشارة',
+  MEMBERSHIP_CARD: 'بطاقة عضوية',
+  ACCREDITATION_CERTIFICATE: 'شهادة اعتماد',
+  CUSTOM_PACKAGE_DRAFT: 'مسودة حقيبة مخصصة',
+  CUSTOM_PACKAGE_FINAL: 'التسليم النهائي للحقيبة',
+  OTHER: 'مخرج آخر',
+}
+
+const DELIVERABLE_TYPE_OPTIONS = Object.entries(DELIVERABLE_TYPE_AR).map(([value, label]) => ({ value, label }))
+
+// وثائق طلبات الاعتماد الرسمية (وفق دليل الإجراءات — خطوة إرفاق الوثائق)
+const AGENT_DOC_AR: Record<string, string> = {
+  LICENSE: 'شهادة الترخيص/مزاولة المهنة',
+  ID: 'الهوية / الجواز',
+  PHOTO: 'صورة شخصية',
+  CV: 'السيرة الذاتية',
+}
+
+const ACC_TYPE_LABEL: Record<string, string> = {
+  COMPANY: 'اعتماد هيئة تدريبية',
+  CONSULTANT: 'اعتماد مستشار',
+  TRAINER: 'اعتماد مدرب دولي',
+  QUALITY: 'اعتماد جودة',
+}
+
+interface StudentRow {
+  id: string; name: string; officialName?: string | null; email: string; country?: string | null; createdAt: string
+  phone?: string | null; emailVerifiedAt?: string | null; hasAccount?: boolean
+  rowKind?: 'STUDENT' | 'INCOMPLETE_ADMISSION'
+  enrollments: { program: string; status: string; certificateNo?: string | null; finalScore?: number | null }[]
+  attemptsCount: number
+  bestScore: number | null
+  aiChats: number
+  incompleteReasons?: string[]
+  latestAdmission?: { id: string; reference: string; status: string; program: string; createdAt: string } | null
+}
+
+function studentText(value: unknown, fallback = '—'): string {
+  if (typeof value === 'string') return value.trim() || fallback
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  if (value && typeof value === 'object') {
+    const v = value as Record<string, unknown>
+    return studentText(v.titleAr ?? v.title ?? v.name ?? v.reference ?? v.email ?? v.program, fallback)
+  }
+  return fallback
+}
+
+function studentNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim() !== '') {
+    const n = Number(value)
+    return Number.isFinite(n) ? n : null
+  }
+  return null
+}
+
+// خيارات فلتر الطلاب التي هي في الحقيقة فلتر فرعي لسبب "غير مستكمل" —
+// تُرسل كـ status=INCOMPLETE_ADMISSIONS مع incompleteReason، من نفس عنصر الفلتر القائم.
+const INCOMPLETE_REASON_STATUS_MAP: Record<string, string> = {
+  INCOMPLETE_WITHOUT_ACCOUNT: 'WITHOUT_ACCOUNT',
+  INCOMPLETE_ACK_PENDING: 'ACK_PENDING',
+  INCOMPLETE_NO_FILES: 'NO_FILES',
+  INCOMPLETE_NEEDS_REPLACEMENT: 'NEEDS_REPLACEMENT',
+}
+
+function normalizeStudentRow(raw: any): StudentRow {
+  const enrollmentsSource = Array.isArray(raw?.enrollments) ? raw.enrollments : []
+  const ownedAdmissions = Array.isArray(raw?.ownedAdmissions) ? raw.ownedAdmissions : []
+  const admission = raw?.latestAdmission || ownedAdmissions[0] || null
+  const bestScore = studentNumber(raw?.bestScore)
+  const attemptsCount = studentNumber(raw?.attemptsCount) ?? studentNumber(raw?._count?.examAttempts) ?? 0
+  const aiChats = studentNumber(raw?.aiChats) ?? studentNumber(raw?._count?.aiChats) ?? 0
+
+  return {
+    id: studentText(raw?.id, ''),
+    rowKind: raw?.rowKind === 'INCOMPLETE_ADMISSION' ? 'INCOMPLETE_ADMISSION' : 'STUDENT',
+    name: studentText(raw?.name, 'طالب بدون اسم'),
+    email: studentText(raw?.email, '—'),
+    country: raw?.country == null ? null : studentText(raw.country, ''),
+    phone: raw?.phone == null ? null : studentText(raw.phone, ''),
+    emailVerifiedAt: raw?.emailVerifiedAt == null ? null : String(raw.emailVerifiedAt),
+    // صفوف الطلاب لها حساب حتماً؛ صفوف الطلبات يحددها الخادم (false الصريح فقط يعطّل الزر).
+    hasAccount: raw?.hasAccount ?? true,
+    createdAt: studentText(raw?.createdAt, new Date().toISOString()),
+    enrollments: enrollmentsSource.map((e: any) => ({
+      program: studentText(e?.program?.titleAr ?? e?.program, 'برنامج غير محدد'),
+      status: studentText(e?.status, 'ACTIVE'),
+      certificateNo: e?.certificateNo == null ? null : studentText(e.certificateNo, ''),
+      finalScore: studentNumber(e?.finalScore),
+    })),
+    attemptsCount,
+    bestScore,
+    aiChats,
+    incompleteReasons: Array.isArray(raw?.incompleteReasons) ? raw.incompleteReasons.map((r: any) => studentText(r, '')).filter(Boolean) : undefined,
+    latestAdmission: admission
+      ? {
+          id: studentText(admission.id, ''),
+          reference: studentText(admission.reference ?? admission.id, 'طلب غير محدد'),
+          status: studentText(admission.status, 'PENDING'),
+          program: studentText(admission.programRef?.titleAr ?? admission.program, 'برنامج غير محدد'),
+          createdAt: studentText(admission.createdAt, new Date().toISOString()),
+        }
+      : null,
+  }
+}
+
+export function AdminView() {
+  const { user, navigate, openStudentPreview, openAgentPreview } = useAppStore()
+  const { toast } = useToast()
+  const { confirmAction, promptAction, dialog: actionDialog } = useAdminActionDialog()
+  const [data, setData] = useState<Stats | null>(null)
+  const [apps, setApps] = useState<AgentApp[]>([])
+  const [admissions, setAdmissions] = useState<AdmissionApp[]>([])
+  const [supervisors, setSupervisors] = useState<SupervisorOption[]>([])
+  const [students, setStudents] = useState<StudentRow[]>([])
+  const [waVerifyBusy, setWaVerifyBusy] = useState<string | null>(null)
+  const sendVerificationWhatsApp = async (s: StudentRow) => {
+    if (waVerifyBusy) return
+    setWaVerifyBusy(s.id)
+    try {
+      const d = await api<{ ok: boolean; sent?: string; message?: string }>('/api/admin/students/send-verification-whatsapp', { method: 'POST', body: JSON.stringify({ email: s.email }) })
+      toast({
+        title: d.sent === 'link' ? 'تم إرسال رابط التحقق' : 'تم إرسال الرسالة المعتمدة',
+        description: d.sent === 'link' ? 'وصل الرابط إلى واتساب الطالب.' : 'بيوصل الرابط لما الطالب يرد.',
+      })
+    } catch (e: any) {
+      toast({ title: 'تعذر الإرسال', description: e.message || 'حاول لاحقاً', variant: 'destructive' })
+    } finally {
+      setWaVerifyBusy(null)
+    }
+  }
+  const [emailChangeStudent, setEmailChangeStudent] = useState<StudentRow | null>(null)
+  const [emailChangeValue, setEmailChangeValue] = useState('')
+  const [emailChangePurpose, setEmailChangePurpose] = useState<'LOGIN' | 'NOTIFICATION'>('NOTIFICATION')
+  const [emailChangeBusy, setEmailChangeBusy] = useState(false)
+  const submitStudentEmailChange = async () => {
+    if (!emailChangeStudent || !emailChangeValue.trim()) return
+    setEmailChangeBusy(true)
+    try {
+      await api('/api/admin/students/email-change', { method: 'POST', body: JSON.stringify({ userId: emailChangeStudent.id, newEmail: emailChangeValue.trim(), purpose: emailChangePurpose }) })
+      toast({ title: 'أرسلنا رابط التأكيد', description: 'سيُعتمد البريد الجديد عندما يضغط الطالب رابط التأكيد الواصل إليه.' })
+      // Harden the dialog close on iOS Safari: blur the focused submit
+      // button before unmounting the dialog, so focus is not left inside
+      // a subtree Radix is about to remove — the prime suspect for the
+      // crash screen right after this action. Hardening, not a proven
+      // fix: the error report (see src/app/error.tsx) will prove the real
+      // cause if the crash ever recurs.
+      try { (document.activeElement as HTMLElement | null)?.blur?.() } catch { /* ignore */ }
+      // Defer ONLY the close by one animation frame: closing in the same
+      // commit as the toast+blur races Radix's unmount on iOS Safari (the
+      // removeChild crash screen right after this action). One frame lets
+      // the commit settle first. Hardening, not a proven fix — the real
+      // proof is retrying the action on a phone after merge.
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => setEmailChangeStudent(null))
+      } else {
+        setEmailChangeStudent(null)
+      }
+      setEmailChangeValue('')
+    } catch (e: any) {
+      toast({ title: 'تعذر بدء تغيير البريد', description: e.message || 'حاول لاحقاً', variant: 'destructive' })
+    } finally {
+      setEmailChangeBusy(false)
+    }
+  }
+  const [announcements, setAnnouncements] = useState<SiteAnnouncement[]>([])
+  const [loading, setLoading] = useState(true)
+  const [admissionsLoading, setAdmissionsLoading] = useState(true)
+  const [studentsLoading, setStudentsLoading] = useState(true)
+  const [appsLoading, setAppsLoading] = useState(true)
+  const [announcementsLoading, setAnnouncementsLoading] = useState(true)
+  const [activeTab, setActiveTab] = useState('admissions')
+  // Deep links from notifications must survive reloads and fresh admin mounts.
+  useEffect(() => {
+    const tab = new URLSearchParams(window.location.search).get('tab')
+    const allowed = new Set([
+      'admissions', 'service-requests', 'rules', 'students', 'supervisors', 'agents',
+      'representatives', 'books', 'knowledge-ai-repair', 'study-schedule', 'quality', 'attempts',
+      'grading-review', 'thesis', 'ai', 'comprehensive-exams', 'finance', 'certs', 'legacy-graduates',
+      'system', 'announcements', 'lectures', 'meetings', 'ai-stage-profiles', 'ai-monitoring',
+      'settings', 'admins', 'audit', 'messages', 'admin-messages',
+      'student-follow-up', 'whatsapp-inbox',
+    ])
+    if (!tab || !allowed.has(tab)) return
+    const frame = window.requestAnimationFrame(() => setActiveTab(tab))
+    return () => window.cancelAnimationFrame(frame)
+  }, [])
+  const [admissionSearch, setAdmissionSearch] = useState('')
+  const [admissionStatusFilter, setAdmissionStatusFilter] = useState('ACTIVE')
+  const [admissionPage, setAdmissionPage] = useState(1)
+  const [admissionPageSize, setAdmissionPageSize] = useState(10)
+  const [admissionTotal, setAdmissionTotal] = useState(0)
+  const [selectedAdmissionId, setSelectedAdmissionId] = useState<string | null>(null)
+  const [directMessagesAdmissionId, setDirectMessagesAdmissionId] = useState<string | null>(null)
+  const [selectedAppId, setSelectedAppId] = useState<string | null>(null)
+  const [admissionRefresh, setAdmissionRefresh] = useState(0)
+  const [studentSearch, setStudentSearch] = useState('')
+  const [studentStatusFilter, setStudentStatusFilter] = useState('ALL')
+  const [studentPage, setStudentPage] = useState(1)
+  const [studentPageSize, setStudentPageSize] = useState(25)
+  const [studentTotal, setStudentTotal] = useState(0)
+  const [attemptSearch, setAttemptSearch] = useState('')
+  const [attemptStatusFilter, setAttemptStatusFilter] = useState('ALL')
+  const [attemptPage, setAttemptPage] = useState(1)
+  const [attemptPageSize, setAttemptPageSize] = useState(25)
+  const [attemptRows, setAttemptRows] = useState<Stats['recentAttempts']>([])
+  const [attemptTotal, setAttemptTotal] = useState(0)
+  const [attemptsLoading, setAttemptsLoading] = useState(true)
+  const [agentSearch, setAgentSearch] = useState('')
+  const [agentStatusFilter, setAgentStatusFilter] = useState('ACTIVE')
+  const [agentPage, setAgentPage] = useState(1)
+  const [agentPageSize, setAgentPageSize] = useState(10)
+  const [agentTotal, setAgentTotal] = useState(0)
+  const [agentRefresh, setAgentRefresh] = useState(0)
+  const [highlightAdmissionId, setHighlightAdmissionId] = useState<string | null>(null)
+  const [creatingDemoThesis, setCreatingDemoThesis] = useState(false)
+  // ===== التقييم الذكي للطلب قبل الاعتماد: خبير AI يحلل المدخلات والمرفقات ويقارنها بالمطلوب =====
+  const [aiReviews, setAiReviews] = useState<Record<string, AdmissionAIReview | null>>({})
+  const [aiLoading, setAiLoading] = useState<string | null>(null)
+  const [aiOpen, setAiOpen] = useState<Record<string, boolean>>({})
+  const [docReplacementForms, setDocReplacementForms] = useState<Record<string, { open: boolean; note: string; docTypes: string[] }>>({})
+  const [docReplacementLoading, setDocReplacementLoading] = useState<string | null>(null)
+  const [bulkMissingDocsLoading, setBulkMissingDocsLoading] = useState(false)
+  const [deliverableForms, setDeliverableForms] = useState<Record<string, DeliverableFormState>>({})
+  const [deliverableFiles, setDeliverableFiles] = useState<Record<string, File | null>>({})
+  const [deliverableLoading, setDeliverableLoading] = useState<string | null>(null)
+  const [tuitionAppealDialog, setTuitionAppealDialog] = useState<null | {
+    appeal: NonNullable<AdmissionApp['tuitionAppeal']>
+    plan?: AdmissionApp['tuitionPlan']
+    decision: 'APPROVE' | 'REJECT'
+    studentName: string
+    program: string
+  }>(null)
+  const [tuitionAppealForm, setTuitionAppealForm] = useState({
+    approvedInitialAmount: '',
+    firstSemesterRequiredAmount: '',
+    finalRequiredAmount: '',
+    adminNote: '',
+  })
+  const [tuitionAppealSubmitting, setTuitionAppealSubmitting] = useState(false)
+  const [paymentConfirmDialog, setPaymentConfirmDialog] = useState<null | {
+    paymentId: string
+    method?: string | null
+    amount?: number
+    invoiceNo?: string
+    status?: string
+    cryptoVerificationStatus?: string | null
+  }>(null)
+  const [paymentConfirmSubmitting, setPaymentConfirmSubmitting] = useState(false)
+  const [paymentConfirmNote, setPaymentConfirmNote] = useState('')
+  const [revokeDialog, setRevokeDialog] = useState<null | { app: AgentApp; reason: string }>(null)
+  const [revokeSubmitting, setRevokeSubmitting] = useState(false)
+
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<any>).detail
+      if (!detail) return
+      if (typeof detail === 'string') {
+        setActiveTab(detail)
+        return
+      }
+      if (detail.tab) setActiveTab(detail.tab)
+      if (detail.tab === 'admin-messages' && typeof detail.admissionId === 'string') {
+        setDirectMessagesAdmissionId(detail.admissionId)
+      }
+      if (detail.tab === 'books') {
+        ;[80, 300, 700].forEach((delay) => {
+          window.setTimeout(() => window.dispatchEvent(new CustomEvent('aact-admin-books-target', { detail })), delay)
+        })
+      }
+    }
+    window.addEventListener('aact-admin-tab', handler as EventListener)
+    return () => window.removeEventListener('aact-admin-tab', handler as EventListener)
+  }, [])
+
+  const updateDeliverableForm = (admissionId: string, patch: Partial<DeliverableFormState>) => {
+    setDeliverableForms((prev) => ({
+      ...prev,
+      [admissionId]: Object.assign(emptyDeliverableForm(), prev[admissionId] || {}, patch),
+    }))
+  }
+
+  const submitDeliverable = async (admission: AdmissionApp) => {
+    const recommendedType = admission.serviceWorkflow?.expectedDeliverableTypes?.[0] || 'PACKAGE_DOWNLOAD'
+    const formState = Object.assign(emptyDeliverableForm(), { type: recommendedType }, deliverableForms[admission.id] || {})
+    if (!formState.title.trim()) {
+      toast({ title: 'العنوان مطلوب', description: 'اكتب عنوان المخرج الذي سيظهر للعميل.', variant: 'destructive' })
+      return
+    }
+    if (!deliverableFiles[admission.id] && !formState.externalUrl.trim() && !formState.certificateId.trim() && !formState.verificationUrl.trim()) {
+      toast({ title: 'أضف ملفاً أو رابطاً', description: 'يجب رفع ملف أو إدخال رابط تحميل/اجتماع أو رقم شهادة/تحقق.', variant: 'destructive' })
+      return
+    }
+    setDeliverableLoading(admission.id)
+    try {
+      const fd = new FormData()
+      fd.append('admissionId', admission.id)
+      fd.append('type', formState.type)
+      fd.append('title', formState.title)
+      fd.append('description', formState.description)
+      fd.append('externalUrl', formState.externalUrl)
+      fd.append('certificateId', formState.certificateId)
+      fd.append('verificationUrl', formState.verificationUrl)
+      fd.append('visibleToStudent', String(formState.visibleToStudent))
+      const file = deliverableFiles[admission.id]
+      if (file) fd.append('file', file)
+      await api('/api/admin/service-deliverables', { method: 'POST', body: fd })
+      toast({ title: 'تم تسليم المخرج', description: 'تم نشر المخرج للعميل وإرسال إشعار عند تفعيل البريد.' })
+      setDeliverableForms((prev) => ({ ...prev, [admission.id]: Object.assign(emptyDeliverableForm(), { type: recommendedType }) }))
+      setDeliverableFiles((prev) => ({ ...prev, [admission.id]: null }))
+      await load()
+    } catch (e: any) {
+      toast({ title: 'تعذر تسليم المخرج', description: e?.data?.message || e.message, variant: 'destructive' })
+    } finally {
+      setDeliverableLoading(null)
+    }
+  }
+
+  const revokeDeliverable = async (id: string) => {
+    try {
+      await api(`/api/admin/service-deliverables?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
+      toast({ title: 'تم إلغاء المخرج', description: 'لن يظهر هذا المخرج للعميل.' })
+      await load()
+    } catch (e: any) {
+      toast({ title: 'تعذر إلغاء المخرج', description: e.message, variant: 'destructive' })
+    }
+  }
+
+  const openPaymentConfirmDialog = (payment: NonNullable<AdmissionApp['payments']>[number]) => {
+    setPaymentConfirmDialog({
+      paymentId: payment.id,
+      method: payment.method,
+      amount: payment.amount,
+      invoiceNo: payment.invoiceNo,
+      status: payment.status,
+      cryptoVerificationStatus: payment.cryptoVerificationStatus,
+    })
+    setPaymentConfirmNote('')
+  }
+
+  const confirmAdmissionPayment = async () => {
+    if (!paymentConfirmDialog) return
+    const note = paymentConfirmNote.trim()
+    // USDT is evidenced by its verified TX hash; every other manual method
+    // needs the admin note (the server only accepts a reference or a proof
+    // besides the note, so the typed note is sent as both).
+    const needsNote = paymentConfirmDialog.method !== 'USDT'
+    if (needsNote && note.length < 6) {
+      toast({ title: 'مطلوب ملاحظة اعتماد', description: 'اكتب ملاحظة إدارية واضحة (6 أحرف على الأقل) توضّح أساس الاعتماد قبل تأكيد الدفع.', variant: 'destructive' })
+      return
+    }
+    try {
+      setPaymentConfirmSubmitting(true)
+      // For USDT the note is a note only: the server keeps the verified TX hash
+      // as the reference (sending the note as reference would overwrite it).
+      await api('/api/admin/payments', { method: 'PATCH', body: JSON.stringify({ id: paymentConfirmDialog.paymentId, approvalReference: needsNote ? note : '', approvalNote: note }) })
+      toast({
+        title: paymentConfirmDialog.method === 'USDT' ? 'تم تأكيد دفع USDT' : 'تم تأكيد الدفع المباشر',
+        description: 'تم إصدار الإيصال وتحديث الطلب حسب نوع الفاتورة.',
+      })
+      setPaymentConfirmDialog(null)
+      setPaymentConfirmNote('')
+      await load()
+    } catch (e: any) {
+      toast({ title: 'تعذر تأكيد الدفع', description: e.message, variant: 'destructive' })
+    } finally {
+      setPaymentConfirmSubmitting(false)
+    }
+  }
+
+  const openTuitionAppealDialog = (
+    appeal: NonNullable<AdmissionApp['tuitionAppeal']>,
+    decision: 'APPROVE' | 'REJECT',
+    plan: AdmissionApp['tuitionPlan'] | undefined,
+    app: AdmissionApp
+  ) => {
+    const total = plan?.totalTuition || appeal.finalRequiredAmount || 0
+    const initialDefault = appeal.approvedInitialAmount || appeal.requestedInitialAmount || Math.ceil(total * 0.25)
+    setTuitionAppealDialog({ appeal, plan, decision, studentName: app.fullName, program: app.program })
+    setTuitionAppealForm({
+      approvedInitialAmount: String(initialDefault || ''),
+      firstSemesterRequiredAmount: String(appeal.firstSemesterRequiredAmount || plan?.firstSemesterRequiredAmount || Math.ceil(total / 2) || ''),
+      finalRequiredAmount: String(appeal.finalRequiredAmount || plan?.finalRequiredAmount || total || ''),
+      adminNote: appeal.adminNote || '',
+    })
+  }
+
+  const submitTuitionAppealDecision = async () => {
+    if (!tuitionAppealDialog) return
+    const { appeal, decision } = tuitionAppealDialog
+    try {
+      setTuitionAppealSubmitting(true)
+      const body: any = { id: appeal.id, decision, adminNote: tuitionAppealForm.adminNote.trim() || undefined }
+      if (decision === 'APPROVE') {
+        const approvedInitialAmount = Number(tuitionAppealForm.approvedInitialAmount)
+        const firstSemesterRequiredAmount = Number(tuitionAppealForm.firstSemesterRequiredAmount)
+        const finalRequiredAmount = Number(tuitionAppealForm.finalRequiredAmount)
+        if (![approvedInitialAmount, firstSemesterRequiredAmount, finalRequiredAmount].every((n) => Number.isFinite(n) && n > 0)) {
+          toast({ title: 'أدخل مبالغ صحيحة', description: 'الدفعة الأولى وشرط الفصل الأول والمبلغ النهائي يجب أن تكون أرقاماً أكبر من صفر.', variant: 'destructive' })
+          return
+        }
+        if (approvedInitialAmount > firstSemesterRequiredAmount || firstSemesterRequiredAmount > finalRequiredAmount) {
+          toast({ title: 'ترتيب مبالغ غير منطقي', description: 'يجب أن تكون الدفعة الأولى ≤ شرط الفصل الأول ≤ إجمالي المطلوب قبل الفصل الثاني.', variant: 'destructive' })
+          return
+        }
+        body.approvedInitialAmount = approvedInitialAmount
+        body.firstSemesterRequiredAmount = firstSemesterRequiredAmount
+        body.finalRequiredAmount = finalRequiredAmount
+      }
+      await api('/api/admin/tuition-appeals', { method: 'PATCH', body: JSON.stringify(body) })
+      toast({ title: decision === 'APPROVE' ? 'تم قبول التقسيط' : 'تم رفض الالتماس', description: 'تم إشعار الطالب بالقرار.' })
+      setTuitionAppealDialog(null)
+      await load()
+    } catch (e: any) {
+      toast({ title: 'تعذر تحديث الالتماس', description: e.message, variant: 'destructive' })
+    } finally {
+      setTuitionAppealSubmitting(false)
+    }
+  }
+
+  const reloadAnnouncements = async () => {
+    setAnnouncementsLoading(true)
+    try {
+      const data = await api<{ announcements: SiteAnnouncement[] }>('/api/admin/announcements')
+      setAnnouncements(Array.isArray(data.announcements) ? data.announcements : [])
+    } catch (e: any) {
+      setAnnouncements([])
+      toast({ title: 'تعذر تحميل الإعلانات', description: e.message, variant: 'destructive' })
+    } finally {
+      setAnnouncementsLoading(false)
+    }
+  }
+
+  const load = async () => {
+    setLoading(true)
+    setAdmissionsLoading(activeTab === 'admissions' || activeTab === 'service-requests')
+    setStudentsLoading(activeTab === 'students')
+    setAppsLoading(activeTab === 'agents')
+    setAttemptsLoading(activeTab === 'attempts')
+    setAdmissionRefresh((v) => v + 1)
+    setAgentRefresh((v) => v + 1)
+
+    const statsPromise = api<Stats>('/api/admin/stats')
+      .then((s) => setData(s))
+      .catch((e: any) => toast({ title: 'تعذر تحميل مؤشرات الإدارة', description: e.message, variant: 'destructive' }))
+      .finally(() => setLoading(false))
+
+    await Promise.all([statsPromise, reloadAnnouncements()])
+  }
+
+  useEffect(() => {
+    if (user && user.role === 'ADMIN') load()
+    else if (user) navigate('home')
+  }, [user])
+
+  useEffect(() => {
+    if (!user || user.role !== 'ADMIN') return
+    if (activeTab !== 'admissions' && activeTab !== 'service-requests') return
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      setAdmissionsLoading(true)
+      const kind = activeTab === 'service-requests' ? 'SERVICE' : 'STUDY'
+      const params = new URLSearchParams({ page: String(admissionPage), pageSize: String(admissionPageSize), status: admissionStatusFilter, kind })
+      if (admissionSearch.trim()) params.set('search', admissionSearch.trim())
+      api<{ applications: AdmissionApp[]; supervisors: SupervisorOption[]; total: number }>(`/api/admin/admissions?${params.toString()}`)
+        .then((ad) => {
+          if (cancelled) return
+          setAdmissions(Array.isArray(ad.applications) ? ad.applications : [])
+          setSupervisors(Array.isArray(ad.supervisors) ? ad.supervisors : [])
+          setAdmissionTotal(Number(ad.total || 0))
+        })
+        .catch((e: any) => {
+          if (cancelled) return
+          setAdmissions([])
+          setAdmissionTotal(0)
+          toast({ title: 'تعذر تحميل طلبات الالتحاق', description: e.message, variant: 'destructive' })
+        })
+        .finally(() => { if (!cancelled) setAdmissionsLoading(false) })
+    }, 250)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [user, activeTab, admissionSearch, admissionStatusFilter, admissionPage, admissionPageSize, admissionRefresh])
+
+  useEffect(() => {
+    if (!user || user.role !== 'ADMIN') return
+    if (activeTab !== 'agents') return
+    let cancelled = false
+    setAppsLoading(true)
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams({ page: String(agentPage), pageSize: String(agentPageSize), status: agentStatusFilter })
+      if (agentSearch.trim()) params.set('search', agentSearch.trim())
+      api<{ applications: AgentApp[]; total: number }>(`/api/admin/applications?${params.toString()}`)
+        .then((a) => {
+          if (cancelled) return
+          setApps(Array.isArray(a.applications) ? a.applications : [])
+          setAgentTotal(Number(a.total || 0))
+        })
+        .catch(() => { if (!cancelled) { setApps([]); setAgentTotal(0) } })
+        .finally(() => { if (!cancelled) setAppsLoading(false) })
+    }, 250)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [user, activeTab, agentSearch, agentStatusFilter, agentPage, agentPageSize, agentRefresh])
+
+  useEffect(() => {
+    if (!user || user.role !== 'ADMIN') return
+    if (activeTab !== 'students') return
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      setStudentsLoading(true)
+      const reasonParam = INCOMPLETE_REASON_STATUS_MAP[studentStatusFilter]
+      const params = new URLSearchParams({ page: String(studentPage), pageSize: String(studentPageSize), status: reasonParam ? 'INCOMPLETE_ADMISSIONS' : studentStatusFilter })
+      if (reasonParam) params.set('incompleteReason', reasonParam)
+      if (studentSearch.trim()) params.set('search', studentSearch.trim())
+      api<{ students: unknown[]; total: number }>(`/api/admin/students?${params.toString()}`)
+        .then((st) => {
+          if (cancelled) return
+          setStudents((Array.isArray(st.students) ? st.students : []).map(normalizeStudentRow))
+          setStudentTotal(Number(st.total || 0))
+        })
+        .catch(() => { if (!cancelled) { setStudents([]); setStudentTotal(0) } })
+        .finally(() => { if (!cancelled) setStudentsLoading(false) })
+    }, 250)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [user, activeTab, studentSearch, studentStatusFilter, studentPage, studentPageSize])
+
+  useEffect(() => {
+    if (!user || user.role !== 'ADMIN') return
+    if (activeTab !== 'attempts') return
+    let cancelled = false
+    setAttemptsLoading(true)
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams({ page: String(attemptPage), pageSize: String(attemptPageSize), status: attemptStatusFilter })
+      if (attemptSearch.trim()) params.set('search', attemptSearch.trim())
+      api<{ attempts: Stats['recentAttempts']; total: number }>(`/api/admin/exam-attempts?${params.toString()}`)
+        .then((d) => {
+          if (cancelled) return
+          setAttemptRows(Array.isArray(d.attempts) ? d.attempts : [])
+          setAttemptTotal(Number(d.total || 0))
+        })
+        .catch(() => { if (!cancelled) { setAttemptRows([]); setAttemptTotal(0) } })
+        .finally(() => { if (!cancelled) setAttemptsLoading(false) })
+    }, 250)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [user, activeTab, attemptSearch, attemptStatusFilter, attemptPage, attemptPageSize])
+
+  useEffect(() => {
+    if (activeTab !== 'admissions' || !highlightAdmissionId) return
+    const t = setTimeout(() => {
+      const el = document.getElementById(`admission-${highlightAdmissionId}`)
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }, 120)
+    return () => clearTimeout(t)
+  }, [activeTab, highlightAdmissionId, admissions.length])
+
+
+  const studyAdmissions = activeTab === 'service-requests' ? [] : admissions
+  const serviceRequests = activeTab === 'service-requests' ? admissions : []
+  const visibleAdmissionRows = admissions
+  const selectedAdmission = selectedAdmissionId ? admissions.find((x) => x.id === selectedAdmissionId) || null : null
+  // انتهاء الاختيار فعليًا عند خروج الطلب من البيانات المحمّلة بعد اكتمال الجلب (بحث/فلتر/صفحة):
+  // بلا هذا المسح يبقى المعرّف حيًا وتعود التفاصيل تلقائيًا إذا رجع الطلب للنتائج — نفس درس الوكالة.
+  if (selectedAdmissionId && !admissionsLoading && !selectedAdmission) setSelectedAdmissionId(null)
+  const academicStudents = students.filter((s) => studentStatusFilter === 'REGISTERED_ONLY' || studentStatusFilter === 'AWAITING_VERIFICATION' || s.rowKind === 'INCOMPLETE_ADMISSION' || (s.enrollments?.length || 0) > 0)
+  // فلاتر تعرض صفوف طلبات لا صفوف طلاب — تسميتها في شريط الأدوات والترقيم "طلب غير مستكمل".
+  const isApplicationRowStudentsFilter = studentStatusFilter === 'INCOMPLETE_ADMISSIONS' || studentStatusFilter === 'NEEDS_DOCUMENTS' || studentStatusFilter in INCOMPLETE_REASON_STATUS_MAP
+  const filteredAdmissionRows = admissions
+  const pagedAdmissionRows = admissions
+  const currentAdmissionPage = admissionPage
+
+  const filteredStudents = academicStudents
+  const pagedStudents = academicStudents
+  const currentStudentPage = studentPage
+
+  const recentAttempts = attemptRows
+  const filteredAttempts = attemptRows
+  const pagedAttempts = attemptRows
+  const currentAttemptPage = attemptPage
+
+  const filteredApps = apps
+  const pagedApps = apps
+  const selectedApp = selectedAppId ? pagedApps.find((x) => x.id === selectedAppId) || null : null
+  // انتهاء الاختيار فعليًا عند خروج الطلب من الصفحة المحمّلة (بحث/فلتر/صفحة/إعادة جلب):
+  // بلا هذا المسح يبقى المعرّف حيًا وتعود التفاصيل تلقائيًا إذا رجع الطلب للبيانات.
+  if (selectedAppId && !appsLoading && !selectedApp) setSelectedAppId(null)
+  const currentAgentPage = agentPage
+
+  if (!user) {
+    navigate('auth')
+    return null
+  }
+  if (user.role !== 'ADMIN') {
+    return (
+      <div className="mx-auto max-w-xl px-4 py-20 text-center">
+        <h1 className="text-xl font-black text-[#0f2b46]">صلاحيات الإدارة مطلوبة</h1>
+        <p className="mt-2 text-sm text-slate-500">هذه الصفحة مخصصة لإدارة الأكاديمية فقط.</p>
+        <Button className="mt-5 bg-[#0f2b46] text-[#f5f0e1]" onClick={() => navigate('home')}>العودة للرئيسية</Button>
+      </div>
+    )
+  }
+  const setAppStatus = async (id: string, status: string, extra?: Record<string, any>) => {
+    try {
+      const d = await api<{ application?: AgentApp; revokedCertificates?: number; contractNo?: string | null; certSerial?: string | null; categoryInvoice?: { invoiceNo: string; amount: number } | null }>('/api/admin/applications', {
+        method: 'PATCH',
+        body: JSON.stringify({ id, status, ...(extra || {}) }),
+      })
+      setApps((prev) => prev.map((a) => (a.id === id ? { ...a, ...(d.application || {}), status } : a)))
+      const label = status === 'APPROVED' ? 'مقبول' : status === 'REJECTED' ? 'مرفوض' : status === 'REVOKED' ? 'ملغى/مسحوب' : 'معلق'
+      toast({
+        title: 'تم التحديث',
+        description: status === 'REVOKED'
+          ? `تم سحب الاعتماد وتعطيل ${d.revokedCertificates || 0} شهادة مرتبطة.`
+          : status === 'APPROVED' && d.contractNo
+            ? `حالة الطلب أصبحت: مقبول — أُرسل للمتقدم عقد رقم ${d.contractNo}.`
+            : status === 'APPROVED' && d.categoryInvoice
+              ? `حالة الطلب أصبحت: مقبول — أُرسلت للمتقدم فاتورة رسوم الفئة ${d.categoryInvoice.invoiceNo} (${d.categoryInvoice.amount}$) وتُصدر الشهادة عند سدادها.`
+              : status === 'APPROVED' && d.certSerial
+                ? `حالة الطلب أصبحت: مقبول — أُرسلت للمتقدم شهادة رقم ${d.certSerial}.`
+                : `حالة الطلب أصبحت: ${label}`,
+      })
+    } catch (e: any) {
+      toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
+    }
+  }
+
+  const revokeApp = async (a: AgentApp) => {
+    setRevokeDialog({ app: a, reason: '' })
+  }
+
+  const submitRevokeApp = async () => {
+    if (!revokeDialog) return
+    const cleanReason = revokeDialog.reason.replace(/\s+/g, ' ').trim()
+    if (cleanReason.length < 25) {
+      toast({ title: 'سبب غير كافٍ', description: 'اكتب سبباً واضحاً لا يقل عن 25 حرفاً حتى يظهر في سجل التدقيق.', variant: 'destructive' })
+      return
+    }
+    try {
+      setRevokeSubmitting(true)
+      await setAppStatus(revokeDialog.app.id, 'REVOKED', { revokedReason: cleanReason, revocationAcknowledged: true })
+      setRevokeDialog(null)
+    } finally {
+      setRevokeSubmitting(false)
+    }
+  }
+
+  const editAdmissionEnglishName = async (app: AdmissionApp) => {
+    const fullNameEn = await promptAction({ title: 'تعديل الاسم الإنجليزي', description: 'سيظهر الاسم على شهادة الطالب كما تكتبه هنا.', fieldLabel: 'الاسم بالإنجليزي', defaultValue: app.fullNameEn || '', confirmLabel: 'حفظ الاسم' })
+    if (fullNameEn === null) return
+    try {
+      const d = await api<{ application: AdmissionApp }>('/api/admin/admissions', { method: 'PATCH', body: JSON.stringify({ id: app.id, fullNameEn }) })
+      setAdmissions((prev) => prev.map((item) => (item.id === app.id ? { ...item, fullNameEn: d.application.fullNameEn || null } : item)))
+      toast({ title: 'تم حفظ الاسم الإنجليزي', description: app.reference })
+    } catch (e: any) {
+      toast({ title: 'تعذر حفظ الاسم الإنجليزي', description: e.message, variant: 'destructive' })
+    }
+  }
+
+  const setAdmissionStatus = async (id: string, status: string) => {
+    try {
+      await api('/api/admin/admissions', { method: 'PATCH', body: JSON.stringify({ id, status }) })
+      setAdmissions((prev) => prev.map((a) => (a.id === id ? { ...a, status } : a)))
+      toast({ title: 'تم التحديث', description: `حالة الطلب أصبحت: ${STATUS_LABEL[status] || status}` })
+      await load()
+    } catch (e: any) {
+      toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
+    }
+  }
+
+  const setReplacementFormOpen = (app: AdmissionApp, open: boolean) => {
+    setDocReplacementForms((prev) => {
+      const current = prev[app.id]
+      return {
+        ...prev,
+        [app.id]: open
+          ? {
+              open: true,
+              note: current?.note || app.documentReplacementRequest?.note || '',
+              docTypes: current?.docTypes?.length ? current.docTypes : (app.documentReplacementRequest?.docTypes || []),
+            }
+          : { ...(current || { note: '', docTypes: [] }), open: false },
+      }
+    })
+  }
+
+  const openMissingDocumentRequest = (app: AdmissionApp) => {
+    const missing = app.missingDocs || []
+    const labels = missing.map((doc) => doc.label || DOC_TYPE_AR[doc.type] || doc.type)
+    setDocReplacementForms((prev) => ({
+      ...prev,
+      [app.id]: {
+        open: true,
+        note: `يرجى رفع المرفقات الناقصة حتى نتمكن من متابعة الطلب: ${labels.join('، ')}`,
+        docTypes: missing.map((doc) => doc.type),
+      },
+    }))
+  }
+
+  const toggleReplacementDocType = (appId: string, docType: string) => {
+    setDocReplacementForms((prev) => {
+      const form = prev[appId] || { open: true, note: '', docTypes: [] }
+      const exists = form.docTypes.includes(docType)
+      return {
+        ...prev,
+        [appId]: {
+          ...form,
+          open: true,
+          docTypes: exists ? form.docTypes.filter((d) => d !== docType) : [...form.docTypes, docType],
+        },
+      }
+    })
+  }
+
+  const setReplacementNote = (appId: string, note: string) => {
+    setDocReplacementForms((prev) => ({
+      ...prev,
+      [appId]: { ...(prev[appId] || { open: true, docTypes: [] }), open: true, note },
+    }))
+  }
+
+  const requestDocumentReplacement = async (app: AdmissionApp) => {
+    const form = docReplacementForms[app.id] || { note: '', docTypes: [] }
+    const note = form.note.replace(/\s+/g, ' ').trim()
+    if (form.docTypes.length === 0) {
+      toast({ title: 'حدد المرفقات المطلوبة', description: 'اختر مستنداً واحداً على الأقل ليظهر للطالب طلب استبداله.', variant: 'destructive' })
+      return
+    }
+    if (note.length < 10) {
+      toast({ title: 'اكتب سبباً واضحاً', description: 'سبب الاستبدال يظهر للطالب، ويجب أن يوضح المطلوب بدقة.', variant: 'destructive' })
+      return
+    }
+    setDocReplacementLoading(app.id)
+    try {
+      await api('/api/admin/admissions', {
+        method: 'PATCH',
+        body: JSON.stringify({ id: app.id, status: 'DOCUMENTS_NEED_REPLACEMENT', documentReplacement: { note, docTypes: form.docTypes } }),
+      })
+      toast({ title: 'تم طلب استبدال أو رفع المرفقات', description: 'تم إشعار الطالب وفتح إعادة الرفع للمستندات المحددة فقط.' })
+      setDocReplacementForms((prev) => ({ ...prev, [app.id]: { ...form, note, open: false } }))
+      await load()
+    } catch (e: any) {
+      toast({ title: 'تعذر طلب المرفقات', description: e.message, variant: 'destructive' })
+    } finally {
+      setDocReplacementLoading(null)
+    }
+  }
+
+  const requestBulkMissingDocuments = async () => {
+    try {
+      setBulkMissingDocsLoading(true)
+      const kind = activeTab === 'service-requests' ? 'SERVICE' : 'STUDY'
+      const data = await api<{ applications: AdmissionApp[] }>(`/api/admin/admissions?page=1&pageSize=100&status=ACTIVE&kind=${kind}`)
+      const candidates = (data.applications || []).filter((app) =>
+        !['CERTIFIED', 'REJECTED'].includes(app.status) &&
+        !app.documentReplacementRequest &&
+        (app.missingDocs?.length || 0) > 0
+      )
+      if (!candidates.length) {
+        toast({ title: 'لا توجد طلبات ناقصة', description: 'لا يوجد ضمن أول 100 طلب مفتوح أي طلب تنقصه مرفقات بدون طلب قائم.' })
+        return
+      }
+      const programNames = Array.from(new Set(candidates.map((app) => app.program).filter(Boolean)))
+      const chosenProgram = programNames.length === 1
+        ? programNames[0]
+        : (await promptAction({ title: 'اختيار البرنامج للمرفقات الناقصة', description: `اكتب اسم البرنامج/الخدمة كما هو:\n${programNames.map((name) => `- ${name}`).join('\n')}`, fieldLabel: 'اسم البرنامج', defaultValue: programNames[0] || '', confirmLabel: 'متابعة' }))?.trim()
+      if (!chosenProgram) return
+      const affected = candidates.filter((app) => app.program === chosenProgram).slice(0, 100)
+      if (!affected.length) {
+        toast({ title: 'لا توجد طلبات لهذا البرنامج', description: chosenProgram, variant: 'destructive' })
+        return
+      }
+      const names = affected.map((app) => `${app.fullName} (${app.reference})`).join('\n')
+      const confirmed = await confirmAction({ title: 'طلب المرفقات الناقصة جماعيًا', description: `سيتم طلب المرفقات الناقصة من ${affected.length} طلب/طلبات لبرنامج:\n${chosenProgram}\n\nالأسماء:\n${names}\n\nمتابعة؟`, confirmLabel: 'إرسال الطلبات', tone: 'warning' })
+      if (!confirmed) return
+      let done = 0
+      for (const app of affected) {
+        const missing = app.missingDocs || []
+        const labels = missing.map((doc) => doc.label || DOC_TYPE_AR[doc.type] || doc.type)
+        await api('/api/admin/admissions', {
+          method: 'PATCH',
+          body: JSON.stringify({
+            id: app.id,
+            status: 'DOCUMENTS_NEED_REPLACEMENT',
+            documentReplacement: {
+              note: `يرجى رفع المرفقات الناقصة حتى نتمكن من متابعة الطلب: ${labels.join('، ')}`,
+              docTypes: missing.map((doc) => doc.type),
+            },
+          }),
+        })
+        done += 1
+      }
+      toast({ title: 'تم إرسال طلبات المرفقات الناقصة', description: `تم تحديث ${done} طلب/طلبات.` })
+      await load()
+    } catch (e: any) {
+      toast({ title: 'تعذر طلب المرفقات الناقصة جماعياً', description: e.message, variant: 'destructive' })
+    } finally {
+      setBulkMissingDocsLoading(false)
+    }
+  }
+
+  const assignSupervisor = async (id: string, supervisorId: string) => {
+    try {
+      const d = await api<{ application: AdmissionApp }>('/api/admin/admissions', {
+        method: 'PATCH',
+        body: JSON.stringify({ id, supervisorId: supervisorId === 'AI_ONLY' ? null : supervisorId }),
+      })
+      const chosen = supervisors.find((s) => s.id === supervisorId) || null
+      setAdmissions((prev) =>
+        prev.map((a) =>
+          a.id === id
+            ? { ...a, status: d.application.status, supervisor: chosen, supervisorId: chosen?.id || null }
+            : a
+        )
+      )
+      toast({
+        title: 'تم ضبط الإشراف',
+        description: supervisorId === 'AI_ONLY'
+          ? 'أصبح الطالب تحت إشراف المشرف الذكي فقط'
+          : `عيّن ${chosen?.name} مشرفاً أكاديمياً وأُبلغ الطالب`,
+      })
+    } catch (e: any) {
+      toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
+    }
+  }
+
+  // تشغيل التحليل الذكي وحفظ النتيجة — يعرض للإدارة قبل زر الاعتماد
+  const runAIReview = async (id: string, force = false) => {
+    setAiLoading(id)
+    try {
+      const d = await api<{ review: AdmissionAIReview; cached: boolean }>('/api/admin/admissions/ai-review', {
+        method: 'POST',
+        body: JSON.stringify({ id, force }),
+      })
+      setAiReviews((prev) => ({ ...prev, [id]: d.review }))
+      setAiOpen((prev) => ({ ...prev, [id]: true }))
+      setAdmissions((prev) => prev.map((a) => (a.id === id ? { ...a, aiVerdict: d.review.verdict, aiScore: d.review.fitScore, aiReviewedAt: d.review.analyzedAt } : a)))
+      const vm = AI_VERDICT_META[d.review.verdict]
+      toast({
+        title: d.cached ? 'التقييم الذكي المخزّن' : 'اكتمل التحليل الذكي للطلب',
+        description: `${vm?.label || d.review.verdict} — درجة التوافق ${d.review.fitScore}%`,
+      })
+    } catch (e: any) {
+      toast({ title: 'تعذر التحليل', description: e.message, variant: 'destructive' })
+    } finally {
+      setAiLoading(null)
+    }
+  }
+
+  const createDemoThesisStudent = async () => {
+    setCreatingDemoThesis(true)
+    try {
+      const d = await api<{
+        student: { email: string; password: string; name: string }
+        admission: { id: string; reference: string; program: string; status: string }
+        thesis: { id: string; title: string; status: string; defenseDate: string }
+        note: string
+      }>('/api/admin/demo-thesis', { method: 'POST' })
+      await load()
+      setHighlightAdmissionId(d.admission.id)
+      setActiveTab('admissions')
+      toast({
+        title: 'تم تجهيز طالب بحث تجريبي',
+        description: `الدخول: ${d.student.email} / ${d.student.password} — افتح بوابة الطالب ثم بحث التخرج ثم قاعة المناقشة`,
+      })
+    } catch (e: any) {
+      toast({ title: 'تعذر تجهيز الطالب التجريبي', description: e.message, variant: 'destructive' })
+    } finally {
+      setCreatingDemoThesis(false)
+    }
+  }
+
+  const openStudentAdmission = (student: StudentRow, openReplacement = false) => {
+    const fullLinked = admissions.find((a) => a.id === student.latestAdmission?.id) || admissions.find((a) => a.email.toLowerCase() === student.email.toLowerCase()) || null
+    const linked = fullLinked || student.latestAdmission || null
+    if (!linked) {
+      toast({
+        title: 'لا يوجد طلب التحاق مرتبط',
+        description: 'هذا الطالب لديه حساب أو تسجيل، لكن لا توجد له بطاقة طلب التحاق مفصلة حالياً.',
+      })
+      return
+    }
+    setHighlightAdmissionId(linked.id)
+    // الطلب الكامل محمّل حاليًا: افتح عرضه التفصيلي مباشرة. مرجع جزئي وحده: امسح أي اختيار سابق وارجع للجدول — لا بطاقة ناقصة ولا جلب جديد ولا بقاء تفاصيل طالب آخر.
+    setSelectedAdmissionId(fullLinked?.id ?? null)
+    if (openReplacement && fullLinked && (fullLinked.files?.length || 0) > 0 && !['CERTIFIED', 'REJECTED'].includes(fullLinked.status)) {
+      setReplacementFormOpen(fullLinked, true)
+    } else if (openReplacement) {
+      toast({
+        title: 'فتح بطاقة الطلب',
+        description: 'إذا كان للطلب مرفقات وحالته غير مغلقة سيظهر زر طلب استبدال المرفقات داخل بطاقة طلب الالتحاق.',
+      })
+    }
+    setActiveTab('admissions')
+  }
+
+  const kpis = data
+    ? [
+        { icon: Users2, label: 'الطلاب المسجلون', value: data.stats.totalStudents, color: 'bg-[#0f2b46] text-[#e0b83a]' },
+        { icon: GraduationCap, label: 'التسجيلات في البرامج', value: data.stats.totalEnrollments, color: 'bg-[#c9a227] text-[#0f2b46]' },
+        { icon: ClipboardCheck, label: 'امتحانات مصححة AI', value: data.stats.totalAttempts, color: 'bg-emerald-600 text-white' },
+        { icon: Bot, label: 'رسائل المشرف الذكي', value: data.stats.totalChats, color: 'bg-[#b22234] text-white' },
+        { icon: TrendingUp, label: 'نسبة النجاح', value: `${data.stats.passRate}%`, color: 'bg-[#12365c] text-[#e0b83a]' },
+        { icon: ClipboardList, label: 'طلبات التحاق دراسي معلقة', value: data.stats.pendingAdmissions, color: 'bg-amber-500 text-white' },
+        { icon: AlertTriangle, label: 'طلبات غير مستكملة', value: data.stats.incompleteAdmissions || 0, color: 'bg-orange-600 text-white' },
+        { icon: PackageCheck, label: 'خدمات عابرة معلقة', value: data.stats.pendingServices || 0, color: 'bg-purple-600 text-white' },
+        { icon: Award, label: 'خدمات مدفوعة تنتظر التسليم', value: data.stats.paidServicesWaitingDelivery || 0, color: 'bg-indigo-600 text-white' },
+        { icon: Globe2, label: 'طلبات وكالة/اعتماد معلقة', value: data.stats.pendingAgents, color: 'bg-slate-600 text-white' },
+      ]
+    : []
+
+  // بطاقة طلب الالتحاق كاملة كما كانت — نُقلت كما هي حرفيًا؛ تُعرض في قائمة الخدمات العابرة وفي العرض التفصيلي للالتحاق الدراسي.
+  const renderAdmissionCard = (a: AdmissionApp) => {
+    const ownerIsStaffAccount = !!a.user && a.user.role !== 'STUDENT'
+    const isStudyAdmission = a.isStudyProgram !== false
+    const unpaid = (a.payments || []).filter((p) => {
+      if (p.status !== 'UNPAID') return false
+      // عند وجود خطة تقسيط أكاديمية، بطاقة الرسوم هي مصدر الحقيقة للمتبقي.
+      // لا نعرض فاتورة TUITION الأصلية كغير مسددة إذا كانت مغطاة بمدفوعات التقسيط.
+      if (isStudyAdmission && a.tuitionPlan && (p.purpose === 'TUITION' || p.purpose === 'TUITION_INSTALLMENT')) return false
+      return true
+    })
+    const visiblePayments = (a.payments || []).filter((p) => {
+      if (isStudyAdmission && a.tuitionPlan && p.status === 'UNPAID' && p.purpose === 'TUITION') return false
+      return true
+    })
+    const serviceHasInvoice = !isStudyAdmission && (a.payments || []).length > 0
+    const serviceDeliveryReady = !isStudyAdmission && a.status === 'RESULT_APPROVED' && serviceHasInvoice && unpaid.length === 0
+    const supervisorAssigned = a.status === 'SUPERVISOR_ASSIGNED' || a.status === 'THESIS' || a.status === 'SCHEDULED' || a.status === 'AWAITING_TUITION' || a.status === 'RESULT_APPROVED' || a.status === 'CERTIFIED'
+    const ownerName = a.user?.name?.trim() || ''
+    const applicantName = a.fullName?.trim() || ''
+    const ownerNameDiffers = !!ownerName && !!applicantName && ownerName !== applicantName
+    const missingDocumentLabels = (a.missingDocs || []).map((doc) => doc.label || DOC_TYPE_AR[doc.type] || doc.type)
+    return (
+      <Card
+        key={a.id}
+        id={`admission-${a.id}`}
+        className={`aact-responsive-card aact-readable transition-all ${highlightAdmissionId === a.id ? 'border-[#c9a227] shadow-lg shadow-[#c9a227]/20 ring-2 ring-[#c9a227]/40' : 'border-[#0f2b46]/10'}`}
+      >
+        <CardContent className="p-4 sm:p-5">
+).join(' + ')}
                 </p>
               )}
               {a.notes && <p className="mt-1.5 max-w-2xl text-[11px] leading-relaxed text-slate-500">ملاحظات: {a.notes}</p>}
@@ -1680,13 +2931,13 @@ export function AdminView() {
 
               {/* تعيين المشرف الأكاديمي يخص مسارات الدراسة فقط، وليس الخدمات العابرة */}
               {isStudyAdmission && !ownerIsStaffAccount && a.status !== 'REJECTED' && a.status !== 'CERTIFIED' && (
-                <div className="mt-3 flex max-w-md items-center gap-2 rounded-xl bg-[#f7edd0]/50 p-2.5">
+                <div className="mt-3 flex w-full min-w-0 max-w-lg items-center gap-2 rounded-xl bg-[#f7edd0]/50 p-2.5">
                   <UserCheck className="h-4 w-4 shrink-0 text-[#a8841a]" />
                   <Select
                     value={a.supervisor?.id || a.supervisorId || 'AI_ONLY'}
                     onValueChange={(v) => assignSupervisor(a.id, v)}
                   >
-                    <SelectTrigger className="h-8 flex-1 text-xs">
+                    <SelectTrigger aria-label="المشرف الأكاديمي" className="min-h-10 min-w-0 flex-1 whitespace-normal text-xs data-[size=default]:h-auto *:data-[slot=select-value]:line-clamp-none *:data-[slot=select-value]:block *:data-[slot=select-value]:whitespace-normal [overflow-wrap:anywhere]">
                       <SelectValue placeholder="تعيين مشرف أكاديمي للطالب..." />
                     </SelectTrigger>
                     <SelectContent>
@@ -1702,8 +2953,8 @@ export function AdminView() {
 
             {/* أزرار آلة الحالات وفق الترتيب الرسمي: سداد 30$ ← دراسة الإدارة والإقرار ← سداد الرسوم الدراسية ← تسجيل نهائي */}
             {!ownerIsStaffAccount && a.status !== 'REJECTED' && a.status !== 'CERTIFIED' && (
-              <div className="flex w-full flex-col items-stretch gap-2 sm:w-auto sm:items-end">
-                <div className="grid w-full grid-cols-1 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:justify-end">
+              <div className="flex w-full min-w-0 flex-col items-stretch gap-2 border-t border-slate-100 pt-3">
+                <div className="flex w-full min-w-0 flex-wrap items-start gap-2 [&>button]:h-auto [&>button]:min-h-9 [&>button]:max-w-full [&>button]:whitespace-normal">
                   {a.status === 'AWAITING_FEE' && (
                     <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-bold leading-relaxed text-amber-700">
                       <Banknote className="ml-1 inline h-3.5 w-3.5" />
@@ -1721,7 +2972,7 @@ export function AdminView() {
                     </Button>
                   )}
                   {docReplacementForms[a.id]?.open && (
-                    <div className="w-full rounded-xl border border-red-200 bg-red-50 p-3 text-right sm:min-w-[420px]">
+                    <div className="w-full min-w-0 max-w-full rounded-xl border border-red-200 bg-red-50 p-3 text-right">
                       <p className="text-[11px] font-black text-red-700">حدد المرفقات المطلوب استبدالها أو رفعها واكتب سبباً واضحاً يظهر للطالب:</p>
                       {(a.files?.length || 0) > 0 && (
                         <div className="mt-2 rounded-lg border border-red-100 bg-white/60 p-2">
