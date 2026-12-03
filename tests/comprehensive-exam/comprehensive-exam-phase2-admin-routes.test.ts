@@ -691,6 +691,41 @@ test('email outcome survives interrupted final persistence during invitation ren
   expect(sentInviteRecipients).toHaveLength(2)
 })
 
+for (const action of ['issue', 'renew'] as const) {
+  test(`a delayed ${action} cannot overwrite a changed delivery checkpoint`, async () => {
+    const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1', phone: '+12025550100' })
+    payments.push({ id: 'paid-fixture', comprehensiveExamCandidateId: c.id, purpose: 'SERVICE_FEE', status: 'PAID', amount: 50 })
+    const issue = () => invitationsRoute.POST(new NextRequest('http://localhost/x', { method: 'POST' }), ctx('exam-1', c.id))
+    let oldId = ''
+    if (action === 'renew') {
+      expect((await issue()).status).toBe(201)
+      oldId = invitations[0].id
+    }
+    // Simulate a conflicting write after the durable email checkpoint, not a
+    // real administrative unlock or a second provider submission.
+    beforeInviteWhatsApp = async () => {
+      const current = invitations.find(row => row.status === 'PENDING')
+      expect(current).toMatchObject({ emailStatus: 'SENT', whatsappStatus: 'SENDING' })
+      current.emailError = 'synthetic reconciliation evidence'
+    }
+    const result = action === 'issue' ? await issue() : await invitationRoute.POST(
+      new NextRequest('http://localhost/x', { method: 'POST', body: JSON.stringify({ action: 'renew' }) }),
+      { params: Promise.resolve({ id: 'exam-1', candidateId: c.id, invitationId: oldId }) },
+    )
+    expect(result.status).toBe(409)
+    expect((await result.json()).code).toBe('INVITATION_CHANGED')
+    expect(invitations.find(row => row.status === 'PENDING')).toMatchObject({
+      emailStatus: 'SENT', emailError: 'synthetic reconciliation evidence', whatsappStatus: 'SENDING',
+    })
+    const sent = sentInviteRecipients.length
+    beforeInviteWhatsApp = null
+    const retry = await issue()
+    expect(retry.status).toBe(409)
+    expect((await retry.json()).code).toBe('INVITATION_SENDING')
+    expect(sentInviteRecipients).toHaveLength(sent)
+  })
+}
+
 test('ambiguous WhatsApp response persists unresolved reservation and prevents another invitation', async () => {
   const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1', phone: '+12025550100' })
   payments.push({ id: 'paid-fixture', comprehensiveExamCandidateId: c.id, purpose: 'SERVICE_FEE', status: 'PAID', amount: 50 })
