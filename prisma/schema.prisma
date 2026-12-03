@@ -3499,6 +3499,7 @@ model DefenseSession {
   scheduledAt DateTime
   mode String
   meetingUrl String?
+  zoomPasscode String?
   location String?
   reportGeneration String?
   state String @default("SCHEDULED")
