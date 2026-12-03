@@ -148,6 +148,7 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
           ? serviceFeePaidByAdmission.has(c.admissionApplicationId)
           : c.submittedBy === 'ADMIN' ? c.manualPayment?.status === 'PAID' : null
         shaped.serviceFeePaid = serviceFeePaid
+        shaped.invitationDispatchPending = c._count.invitations > 0
         shaped.inviteBlockedReason =
           exam.status !== 'READY' ? 'EXAM_NOT_READY' : serviceFeePaid === false ? 'PAYMENT_REQUIRED' : null
         if (shaped.attempt) {
