@@ -2109,7 +2109,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                     </Button>
                   )}
                   {c.status === 'APPROVED' && (
-                    <Button size="sm" onClick={() => issueInvitation(c)} disabled={!!busy || editingCandidate?.id === c.id || !!c.inviteBlockedReason || inv?.emailStatus === 'SENDING' || inv?.whatsappStatus === 'SENDING'}>
+                    <Button size="sm" onClick={() => issueInvitation(c)} disabled={!!busy || editingCandidate?.id === c.id || !!c.inviteBlockedReason || dispatchPending}>
                       {busy === `issue-${c.id}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} إصدار دعوة
                     </Button>
                   )}
