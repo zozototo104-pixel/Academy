@@ -6,6 +6,7 @@ import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { cleanResearchText as clean, lockedResearch, ResearchError } from '@/lib/thesis-supervision'
 import { currentDefenseSession, createScheduledDefenseSession, defenseReportGeneration } from '@/lib/defense-sessions'
 import { defenseModes, externalDefense } from '@/lib/thesis-meeting'
+import { defenseZoomUrl, parseDefenseZoomPasscode } from '@/lib/defense-zoom-sdk'
 import { closeDefenseConnections } from '@/lib/defense-connection-evidence'
 import { enqueueOutbox } from '@/lib/outbox'
 import { validIncidentDisposition } from '@/lib/defense-incident-disposition'
@@ -32,6 +33,7 @@ export async function POST(req: NextRequest) {
       throw new ResearchError('حدد الإجراء والسبب وأكد القرار على المحاولة الحالية', 400)
     }
     let date: Date | null = null, mode: string | null = null, meetingUrl: string | null = null, location: string | null = null
+    let zoomPasscode: string | null = null
     if (action === 'RESCHEDULE') {
       const rawDate = clean(body?.scheduledAt)
       date = new Date(rawDate)
@@ -51,10 +53,15 @@ export async function POST(req: NextRequest) {
       if ((externalDefense(mode) && !meetingUrl) || (mode === 'ONSITE' && (!location || location.length > 500))) {
         throw new ResearchError('حدد الرابط أو الموقع حسب طريقة المناقشة', 400)
       }
+      if (mode === 'ZOOM') {
+        if (!defenseZoomUrl(meetingUrl)) throw new ResearchError('أدخل رابط Zoom صالحاً عبر HTTPS', 400)
+        try { zoomPasscode = parseDefenseZoomPasscode(body?.zoomPasscode) }
+        catch { throw new ResearchError('رمز مرور Zoom غير صالح', 400) }
+      }
       if (mode === 'ONSITE') meetingUrl = null
       else location = null
     }
-    const payloadHash = createHash('sha256').update(JSON.stringify([action, reason, revision, committeeRevision, date?.toISOString() ?? null, mode, meetingUrl, location, ...(incidentId ? [incidentId, incidentDisposition] : [])])).digest('hex')
+    const payloadHash = createHash('sha256').update(JSON.stringify([action, reason, revision, committeeRevision, date?.toISOString() ?? null, mode, meetingUrl, location, ...(zoomPasscode !== null ? [{ zoomPasscode }] : []), ...(incidentId ? [incidentId, incidentDisposition] : [])])).digest('hex')
     const result = await db.$transaction(async tx => {
       const anchor = await tx.defenseSession.findUnique({ where: { id: sessionId }, select: { thesisId: true } })
       if (!anchor) throw new ResearchError('المحاولة غير موجودة', 404)
@@ -115,7 +122,7 @@ export async function POST(req: NextRequest) {
         ...(mode ? { defenseMode: mode } : {}),
       } })
       const next = date ? await createScheduledDefenseSession(tx, updated, actor.id, {
-        feeTransactionId: session.feeTransactionId, agentMemberSnapshot: session.agentMemberSnapshot ?? thesis.agentMember,
+        feeTransactionId: session.feeTransactionId, agentMemberSnapshot: session.agentMemberSnapshot ?? thesis.agentMember, zoomPasscode,
       }) : null
       const decision = await tx.defenseScheduleDecision.create({ data: {
         sessionId, requestId, action, reason, actorId: actor.id, actorName: actor.name || 'الإدارة',
