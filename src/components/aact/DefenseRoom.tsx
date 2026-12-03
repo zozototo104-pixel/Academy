@@ -1196,7 +1196,23 @@ ${recent || 'بدأت الجلسة للتو.'}
     streamRef.current?.getVideoTracks().forEach((t) => (t.enabled = next))
   }
 
+  const privateVoiceLock = useRef(false)
+  const [privateVoiceActive, setPrivateVoiceActive] = useState(false)
+  const beginPrivateVoice = useCallback(() => {
+    if (privateVoiceLock.current) return false
+    privateVoiceLock.current = true
+    streamRef.current?.getAudioTracks().forEach(track => { track.enabled = false })
+    setMicOn(false)
+    setPrivateVoiceActive(true)
+    return true
+  }, [])
+  const endPrivateVoice = useCallback(() => {
+    privateVoiceLock.current = false
+    // Never automatically unmute the public room after private consultation.
+    setPrivateVoiceActive(false)
+  }, [])
   const toggleMicMute = () => {
+    if (privateVoiceLock.current) return
     const next = !micOn
     setMicOn(next)
     streamRef.current?.getAudioTracks().forEach((t) => (t.enabled = next))
