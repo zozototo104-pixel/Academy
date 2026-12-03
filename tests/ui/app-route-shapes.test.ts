@@ -55,6 +55,29 @@ test('the certificate verification entry without a token retains the home page',
   expect(routeStateFromLocation('/certificates', '')).toEqual({ view: 'verify' })
 })
 
+test('application tracking survives direct and legacy URLs without leaking into ordinary application navigation', () => {
+  expect(pathForView('apply', { tab: 'track' })).toBe('/apply?tab=track')
+  expect(routeStateFromLocation('/apply', '?tab=track')).toEqual({ view: 'apply', applyTab: 'track' })
+  expect(routeStateFromLocation('/', '?view=apply&tab=track').applyTab).toBe('track')
+  expect(routeStateFromLocation('/apply', '?tab=unknown').applyTab).toBeUndefined()
+  const previous = useAppStore.getState()
+  try {
+    useAppStore.getState().openApply('Synthetic program', 'fixture-program')
+    expect(useAppStore.getState().applyProgramId).toBe('fixture-program')
+    useAppStore.getState().navigate('apply', { tab: 'track' })
+    expect(useAppStore.getState().applyTab).toBe('track')
+    expect(useAppStore.getState().applyProgramId).toBeNull()
+    useAppStore.getState().setApplyTab('apply')
+    expect(useAppStore.getState().applyTab).toBe('apply')
+    useAppStore.getState().navigate('apply', { tab: 'track' })
+    useAppStore.getState().openApply('Other program', 'other-fixture')
+    expect(useAppStore.getState().applyTab).toBe('apply')
+    expect(useAppStore.getState().applyProgramId).toBe('other-fixture')
+  } finally {
+    useAppStore.setState(previous)
+  }
+})
+
 test('ordinary auth navigation resets a previous register tab', () => {
   const previous = useAppStore.getState()
   try {
