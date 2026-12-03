@@ -61,18 +61,27 @@ Login contrast and RTL defense date presentation fixes are code changes only; th
 
 ## Current implementation progress (verification head separately above)
 
-| Package | Implemented | Remaining |
+| Package | Recorded original milestones | Remaining original milestones |
 |---|---:|---:|
 | 1 — Academic foundation | 9 | 0 |
 | 2 — Titles and plans | 9 | 0 |
-| 3 — Files and scientific analysis | 5 | 1 |
+| 3 — Files and scientific analysis | 6 | 0 |
 | 4 — Human supervision | 4 | 0 |
 | 5 — Defense lifecycle | 7 | 0 |
 | 6 — Results and graduation | 4 | 0 |
-| Notifications | 2 | 1 |
-| **Implementation total** | **40** | **2** |
+| Notifications | 3 | 0 |
+| **Original milestone total** | **42** | **0** |
 
-Release acceptance: 5 gates still open. The final-SHA green gate remains unchecked until development is complete. This is not a deployment approval.
+The 42/42 count follows the recorded Task 2 real-provider acceptance on 327caae and Task 3 owner-confirmed four-message staging receipt below. It does not certify every notification transition in live QA, the whole responsive matrix, actual voice/video interoperability, or the current final SHA. These remain separate release acceptance requirements; retain all five formal gates. The automatic CI suite now has seven workflows, not six.
+
+### Corrective checkpoint — 2026-12-03 (after 800f647)
+- Exact head 800f6470f70e1cf4d1c832358c29635c956764a0: all seven automatic workflows concluded SUCCESS, including [continuous Chromium](https://github.com/zozototo104-pixel/Academy/actions/runs/47106736452/job/144254428324). Its workflow requires PUBLIC, SUPERVISOR, FILENAME, SCHEDULED, ACCOUNT_SETTINGS, DRAFT_ARCHIVE, SCHEDULING_CLOSE and CHAT_ASSIGNMENT markers. Thus 8/8 targeted responsive checkpoint groups passed on that SHA, including stable >=44px scheduling close and scheduled proposal explanation. The separate manual deployed-QA jobs were skipped; the independent 111-case/777-measurement matrix is not certified.
+- 754e41a, f8fcb7b, 3dfb43c and bed50dc fence final writes in issue/renewal against a changed email checkpoint or WhatsApp reservation; the email checkpoint is not overwritten. Mock route regressions simulate conflicting late writes; final-head execution remains pending.
+- b3f03ea adds an audited manual reconciliation for already-returned senders with persisted lastSentAt. Require exact invitation/candidate, revision timestamp, correct channel/provider, explicit accepted or definitively rejected outcome, and admin attestation plus provider evidence reference. Require revoked/expired/used link; keep already-settled channel unchanged. The conditional update and audit are in one serializable transaction; no resend, no timeout-based unlock, no change to grades, fees, or certificate. lastSentAt records completion of final persistence, not actual inbox delivery. The evidence reference is operator-verified, not independently checked via a provider API.
+- 2d17458 and 17bedc1 expose the revision. c7d3309 through d1e94bc provide fresh history, explicit per-channel evidence dialog, no copying revoked links from history, responsive scroll and no overlapping close icon. d9f26a9 tests accepted/rejected, missing attestation, wrong provider, stale revision, active link, no completion timestamp, duplicate reconciliation, preserved channel and no automatic resend. ea98471 explicitly wires the administrative route regressions into CI. These are saved changes, not yet verified on final SHA.
+- Interrupted dispatch with no lastSentAt deliberately remains blocked. Before release establish the exact terminated invocation and authoritative provider evidence; do not set lastSentAt or clear SENDING by hand. No live provider reconciliation or real PostgreSQL concurrency rehearsal was performed in this batch. A controlled operational recovery mechanism for crash-before-final-persistence remains open.
+- QA migration discrepancy: searched default code and commit messages for replyForMessageId; neither returned matches. Checked the ten whatsapp-named branches for the exact migration filename; none contained it. Standard SQL formatting candidates did not match the recorded SHA-256. Do not fabricate original SQL or conceal the drift. Obtain the exact migration artifact from historical source/backup, verify SHA-256, and rehearse data-preserving reconciliation on a disposable environment before any authorized QA migration.
+- No real invitations, live provider calls, QA/production writes, deployment or merge initiated in this corrective batch. Original real-device audio/video, full independent responsive matrix, final-head CI and owner release approval remain open.
 
 ## 1 — Academic foundation
 - [x] Canonical research gate; below-50 pre-research average allowed if other requirements are met; missing rules snapshot fails closed.
