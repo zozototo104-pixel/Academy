@@ -2828,6 +2828,62 @@ describe('accreditation waiver (organized grant for AgentApplication)', () => {
     expect(certificateEmails).toHaveLength(1)
   })
 
+  test('partial category waiver leaves 150 USD due and sends no certificate until balance is paid', async () => {
+    const agent = seedAgent('TRAINER')
+    agent.status = 'APPROVED'
+    const category = seedCategory()
+    waiverCodes.push({ id: 'partial-acc-waiver', paymentId: category.id, status: 'VERIFIED',
+      waiverType: 'PARTIAL_TUITION', requestedAmountCents: 5000, reason: 'Synthetic partial waiver',
+      codePreview: 'TEST', expiresAt: new Date(Date.now() + 60_000) })
+    const actor = { id: 'admin-1', name: 'Admin' }
+    await approvePaymentWaiver({ waiverId: 'partial-acc-waiver', actor })
+    expect(payments.get(category.id)).toMatchObject({ status: 'UNPAID', amountCents: 15000, waivedAmountCents: 5000 })
+    expect(certificates).toHaveLength(0)
+    expect(certificateEmails).toHaveLength(0)
+    expect(notifications.filter(n => n.title === 'تم إصدار شهادة اعتمادك')).toHaveLength(0)
+    await approvePaymentWaiver({ waiverId: 'partial-acc-waiver', actor })
+    expect(payments.get(category.id)).toMatchObject({ status: 'UNPAID', amountCents: 15000, waivedAmountCents: 5000 })
+    expect((await markInvoicePaid(category.invoiceNo, 'CASH')).ok).toBe(true)
+    expect(certificates).toHaveLength(1)
+    expect(certificateEmails).toHaveLength(1)
+    expect(notifications.filter(n => n.title === 'تم إصدار شهادة اعتمادك')).toHaveLength(1)
+  })
+
+  test('resume an organized category waiver after certificate persistence fails', async () => {
+    process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
+    seedAgent('TRAINER')
+    seedFee('WAIVED')
+    expect((await approveApplication()).status).toBe(200)
+    const category = [...payments.values()].find(p => p.purpose === 'ACCREDITATION' && p.agentId === AGENT_ID)!
+    seedAccreditationPolicy('acc-recovery-policy', { coverage: 'TUITION' })
+    const { code, waiver } = await issueGrant(category.id, 'acc-recovery-policy')
+    await verifyPaymentWaiverCode({ paymentId: category.id, code, user: applicantUser })
+    failCertificateCreateOnce = true
+    expect((await approveCode(waiver.id)).status).toBe(400)
+    expect(payments.get(category.id)).toMatchObject({ status: 'WAIVED', amountCents: 0, waivedAmountCents: 20000 })
+    expect(waiverCodes.find(w => w.id === waiver.id)?.status).toBe('APPROVED')
+    expect(certificates).toHaveLength(0)
+    expect(certificateEmails).toHaveLength(0)
+    expect((await approveCode(waiver.id)).status).toBe(200)
+    expect((await approveCode(waiver.id)).status).toBe(200)
+    expect(payments.get(category.id)).toMatchObject({ status: 'WAIVED', amountCents: 0, waivedAmountCents: 20000 })
+    expect(certificates).toHaveLength(1)
+    expect(certificateEmails).toHaveLength(1)
+    expect(notifications.filter(n => n.title === 'تم إصدار شهادة اعتمادك')).toHaveLength(1)
+  })
+
+  test('a settled category invoice cannot issue a certificate for an unapproved application', async () => {
+    seedAgent('TRAINER')
+    const category = seedCategory()
+    waiverCodes.push({ id: 'pending-acc-waiver', paymentId: category.id, status: 'VERIFIED',
+      waiverType: 'FULL_SCHOLARSHIP', reason: 'Synthetic pending application',
+      codePreview: 'TEST', expiresAt: new Date(Date.now() + 60_000) })
+    await approvePaymentWaiver({ waiverId: 'pending-acc-waiver', actor: { id: 'admin-1', name: 'Admin' } })
+    expect(certificates).toHaveLength(0)
+    expect(certificateEmails).toHaveLength(0)
+    expect(notifications.filter(n => n.title === 'تم إصدار شهادة اعتمادك')).toHaveLength(0)
+  })
+
   test('one live accreditation scholarship blocks a second category waiver for the same application', async () => {
     process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
     seedAgent('TRAINER')
