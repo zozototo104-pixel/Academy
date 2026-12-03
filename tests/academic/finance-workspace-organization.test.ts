@@ -91,7 +91,7 @@ describe('AdminFinanceTab workspace organization', () => {
       'id="grant-starts-at"',
       'id="grant-ends-at"',
       'GrantDateTimeField',
-      'اختر التاريخ',
+      'grantCalendarOpen',
       'new Date(grantForm.startsAt).toISOString()',
       'new Date(grantForm.endsAt).toISOString()',
       'grantForm.seatLimits[program.id]',
