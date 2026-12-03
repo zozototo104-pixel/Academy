@@ -592,7 +592,7 @@ export function AdminView() {
     }
     window.addEventListener('aact-admin-tab', handler as EventListener)
     return () => window.removeEventListener('aact-admin-tab', handler as EventListener)
-  }, [])
+  }, [setActiveTab])
 
   const updateDeliverableForm = (admissionId: string, patch: Partial<DeliverableFormState>) => {
     setDeliverableForms((prev) => ({
