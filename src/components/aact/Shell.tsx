@@ -841,10 +841,10 @@ export function Header() {
 
   return (
     <header className="sticky top-0 z-50 border-b-4 border-[#bf1646] bg-[#1d2947]/97 shadow-[0_10px_35px_-25px_rgba(0,0,0,0.55)] backdrop-blur supports-[backdrop-filter]:bg-[#1d2947]/92">
-      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-2 px-3 sm:h-20 sm:gap-3 sm:px-4">
+      <div className="mx-auto flex h-16 max-w-[1800px] min-w-0 items-center justify-between gap-2 px-3 sm:h-20 sm:gap-3 sm:px-4">
         <button
           onClick={() => navigate('home')}
-          className="flex items-center gap-2.5 text-right"
+          className="flex min-w-0 items-center gap-2.5 text-right"
           aria-label="الصفحة الرئيسية"
         >
           <AcademyLogo size={36} />
@@ -859,7 +859,7 @@ export function Header() {
         </button>
 
         {/* Desktop nav — تنظيم علمي: مسار عام ← مسار الطالب ← مسار الأكاديمية */}
-        <nav className="hidden items-center gap-0.5 lg:flex" aria-label="التنقل الرئيسي">
+        <nav className="hidden shrink-0 items-center gap-0.5 min-[1536px]:flex" aria-label="التنقل الرئيسي">
           <button
             onClick={() => navigate('home')}
             className={`rounded-full px-3.5 py-2 text-sm font-black transition-colors ${
@@ -1013,7 +1013,7 @@ export function Header() {
 
         {/* Mobile menu button */}
         <button
-          className="rounded-lg p-2 text-[#f5f0e1] hover:bg-white/10 lg:hidden"
+          className="shrink-0 rounded-lg p-2 text-[#f5f0e1] hover:bg-white/10 min-[1536px]:hidden"
           onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
           aria-label="القائمة"
           aria-expanded={mobileMenuOpen}
@@ -1030,7 +1030,7 @@ export function Header() {
 
       {/* Mobile nav — مجمعة بعناوين أقسام واضحة */}
       {mobileMenuOpen && (
-        <div className="max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-white/10 bg-[#1d2947] px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 shadow-2xl lg:hidden">
+        <div className="max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain border-t border-white/10 bg-[#1d2947] px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 shadow-2xl sm:max-h-[calc(100dvh-5rem)] min-[1536px]:hidden">
           <div className="flex flex-col gap-1">
             {user && (user.role === 'ADMIN' || user.role === 'SUPERVISOR') ? (
               <NotificationBell mobile />
