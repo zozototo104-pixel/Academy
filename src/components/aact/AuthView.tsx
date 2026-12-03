@@ -150,9 +150,9 @@ export function AuthView({ initialTab = 'login' }: { initialTab?: 'login' | 'reg
             <AcademyLogo size={112} light />
           </div>
           <p className="mb-3 text-[11px] font-black uppercase tracking-[0.45em] text-[#b08a38]">American Academy</p>
-          <h1 className="text-3xl font-black leading-[1.35] sm:text-5xl">
+          <h1 className="break-words text-2xl font-black leading-[1.35] text-white sm:text-5xl">
             بوابة الدخول إلى
-            <span className="block text-[#bf1646]">الأكاديمية الأمريكية</span>
+            <span className="block text-[#ff9bb6]">الأكاديمية الأمريكية</span>
           </h1>
           <p className="mt-5 max-w-xl text-sm font-bold leading-8 text-white/70 lg:max-w-none">
             نظام دخول موحد للطالب والمشرف والإدارة، مصمم بنفس هوية الموقع الجديد مع تجربة واضحة وسريعة على الجوال.
