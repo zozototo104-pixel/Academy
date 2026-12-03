@@ -1541,8 +1541,10 @@ type CandidateInvitation = {
   whatsappStatus: string | null
   whatsappError: string | null
   lastSentAt: string | null
+  updatedAt?: string
   inviteUrl?: string | null
 }
+type ReconcileDraft = { candidateId: string; invitation: CandidateInvitation; channel: 'email' | 'whatsapp'; provider: '' | 'RESEND' | 'SMTP' | 'META'; outcome: '' | 'ACCEPTED' | 'REJECTED'; evidenceRef: string; evidenceVerified: boolean }
 type CandidateAttempt = { id: string; status: string; score: number | null; passed: boolean | null; startedAt: string; submittedAt: string | null; certificateSerial?: string | null; certificateId?: string | null; certificateUploadedFileKey?: string | null; certificateStampedFileKey?: string | null; certificateValid?: boolean | null; certificateQrPosition?: string | null; certificateQrSize?: string | null }
 type CandidateItem = {
   id: string
