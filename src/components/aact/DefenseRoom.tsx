@@ -1249,6 +1249,8 @@ ${recent || 'بدأت الجلسة للتو.'}
   }, [])
 
   const screenSharePending = useRef(false)
+  const screenShareSupported = typeof navigator !== 'undefined' &&
+    typeof navigator.mediaDevices?.getDisplayMedia === 'function'
   const toggleScreenShare = useCallback(async () => {
     if (privateVoiceLock.current || screenSharePending.current || !myPeerId.current || !pollRef.current) return
     const peerAtRequest = myPeerId.current
@@ -1264,6 +1266,10 @@ ${recent || 'بدأت الجلسة للتو.'}
         setSharing(false)
         await restoreCameraTrack()
         if (isCurrentRoom()) toast({ title: 'انتهت مشاركة الشاشة' })
+        return
+      }
+      if (typeof navigator.mediaDevices?.getDisplayMedia !== 'function') {
+        toast({ title: 'مشاركة الشاشة غير مدعومة على هذا الجهاز', description: 'يمكنك متابعة المناقشة بالصوت والفيديو، أو استخدام جهاز يدعم مشاركة الشاشة، أو طريقة الاجتماع الخارجي المعتمدة.' })
         return
       }
       display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false })
