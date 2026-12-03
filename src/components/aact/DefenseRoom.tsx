@@ -1199,7 +1199,8 @@ ${recent || 'بدأت الجلسة للتو.'}
   const privateVoiceLock = useRef(false)
   const [privateVoiceActive, setPrivateVoiceActive] = useState(false)
   const beginPrivateVoice = useCallback(() => {
-    if (privateVoiceLock.current) return false
+    // Private prompts must not be visible in an active or pending screen share.
+    if (privateVoiceLock.current || screenStreamRef.current || screenSharePending.current) return false
     privateVoiceLock.current = true
     streamRef.current?.getAudioTracks().forEach(track => { track.enabled = false })
     setMicOn(false)
