@@ -92,14 +92,42 @@ jobs:
         run: bunx prisma migrate deploy
       - name: Test admission and invoice atomicity
         run: bun test tests/admissions/admission-fee-atomicity.pg.test.ts
-      - name: Verify real PostgreSQL waiver and accreditation recovery races
-        env:
-          WAIVER_PG_TEST_DATABASE_URL: postgresql://audit:audit_ci_test_only@127.0.0.1:5432/academy_audit_ci
-        run: bunx tsx scripts/test-waiver-pg-concurrency.ts
       - name: Test outbox transactions, scan and stage leases, and upload recovery
         run: bun test tests/notifications/outbox-transaction.pg.test.ts
       - name: Test encrypted backup volume
         run: bun test tests/backup/backup-volume.pg.test.ts
+
+  accreditation-recovery-postgres:
+    name: Accreditation recovery — isolated PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: waiver_ci
+          POSTGRES_PASSWORD: waiver_ci_test_only
+          POSTGRES_DB: academy_waiver_recovery_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U waiver_ci -d academy_waiver_recovery_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://waiver_ci:waiver_ci_test_only@127.0.0.1:5432/academy_waiver_recovery_ci
+      DIRECT_URL: postgresql://waiver_ci:waiver_ci_test_only@127.0.0.1:5432/academy_waiver_recovery_ci
+      WAIVER_PG_TEST_DATABASE_URL: postgresql://waiver_ci:waiver_ci_test_only@127.0.0.1:5432/academy_waiver_recovery_ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate
+      - name: Verify waiver and accreditation recovery races on a fresh database
+        run: bunx tsx scripts/test-waiver-pg-concurrency.ts
 
   backup-restore-postgres:
     name: Backup restore — isolated PostgreSQL
