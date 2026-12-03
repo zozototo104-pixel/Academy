@@ -2061,9 +2061,9 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                     </p>
                     <DeliveryLine label="البريد" status={inv.emailStatus} error={inv.emailError} />
                     <DeliveryLine label="واتساب" status={inv.whatsappStatus} error={inv.whatsappError} />
-                    {(inv.emailStatus === 'SENDING' || inv.whatsappStatus === 'SENDING') && <p role="status" className="mt-1 text-xs text-amber-800">الإرسال غير محسوم بعد؛ حدّث القائمة. إذا استمرت الحالة، راجع الدعم التقني للتحقق من سجل الإرسال قبل تعديل البيانات أو إصدار دعوة أخرى. إلغاء الرابط لا يعني توقف رسالة بدأ إرسالها.</p>}
                   </div>
                 )}
+                {dispatchPending && <p role="status" className="mt-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-800">توجد دعوة حالية أو سابقة لم تُحسم نتيجة إرسالها؛ حدّث القائمة. إذا استمرت الحالة، راجع الدعم التقني للتحقق من سجل الإرسال قبل تعديل البيانات أو إصدار دعوة أخرى. إلغاء الرابط لا يعني توقف رسالة بدأ إرسالها.</p>}
 
                 {inviteUrl && (
                   <div className="mt-2 flex items-center gap-2">
