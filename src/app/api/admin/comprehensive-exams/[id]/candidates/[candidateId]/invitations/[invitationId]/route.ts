@@ -12,6 +12,8 @@ import {
   resolveComprehensiveInviteCountry,
   comprehensiveInvitePendingWhere,
   dispatchComprehensiveExamInvite,
+  comprehensiveInviteEmailKey,
+  parseComprehensiveInviteEmailCheckpoint,
 } from '@/lib/comprehensive-exam-phase2'
 
 export const runtime = 'nodejs'
@@ -19,6 +21,9 @@ export const runtime = 'nodejs'
 function phase2ErrorResponse(e: unknown, fallback: string) {
   if (e instanceof ComprehensiveExamPhase2Error) {
     return NextResponse.json({ error: e.message, code: e.code }, { status: e.status })
+  }
+  if (typeof e === 'object' && e !== null && 'code' in e && e.code === 'P2034') {
+    return NextResponse.json({ error: 'تعارض تحديث الدعوة — حدّث القائمة وراجع النتيجة قبل أي إجراء آخر', code: 'INVITATION_CHANGED' }, { status: 409 })
   }
   console.error('comprehensive exam invitation action error:', e)
   return NextResponse.json({ error: fallback }, { status: 500 })
@@ -67,8 +72,48 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       body = {}
     }
     const action = String(body?.action || '')
-    if (action !== 'renew' && action !== 'revoke' && action !== 'reconcile-delivery' && action !== 'close-unattempted') {
-      return NextResponse.json({ error: 'الإجراء غير معروف — المسموح: renew أو revoke أو reconcile-delivery أو close-unattempted' }, { status: 400 })
+    if (action !== 'renew' && action !== 'revoke' && action !== 'reconcile-delivery' && action !== 'close-unattempted' && action !== 'restore-email-checkpoint') {
+      return NextResponse.json({ error: 'الإجراء غير معروف — المسموح: renew أو revoke أو reconcile-delivery أو close-unattempted أو restore-email-checkpoint' }, { status: 400 })
+    }
+
+    if (action === 'restore-email-checkpoint') {
+      // Restore only a durable RETURNED journal for this exact invitation.
+      // Revocation fences the original worker from claiming WhatsApp.
+      // Do not infer a result from a CLAIMED journal or set lastSentAt.
+      const expected = typeof body?.expectedUpdatedAt === 'string' ? new Date(body.expectedUpdatedAt) : null
+      if (!expected || !Number.isFinite(expected.getTime())) {
+        return NextResponse.json({ error: 'حدّث سجل الدعوة قبل استعادة نتيجة البريد', code: 'INVITATION_REVISION_REQUIRED' }, { status: 400 })
+      }
+      const restored = await db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM "ComprehensiveExamCandidate" WHERE id = ${candidateId} FOR UPDATE`
+        await tx.$queryRaw`SELECT id FROM "ComprehensiveExamInvitation" WHERE id = ${invitationId} FOR UPDATE`
+        const current = await tx.comprehensiveExamInvitation.findFirst({ where: { id: invitationId, candidateId } })
+        if (!current || current.updatedAt.getTime() !== expected.getTime()) {
+          throw new ComprehensiveExamPhase2Error(409, 'INVITATION_CHANGED', 'تغيّرت الدعوة — حدّث سجلها')
+        }
+        if (!['REVOKED', 'EXPIRED', 'USED'].includes(current.status)) {
+          throw new ComprehensiveExamPhase2Error(409, 'REVOKE_INVITATION_FIRST', 'ألغِ الرابط أولاً قبل استعادة نتيجة البريد')
+        }
+        if (current.emailStatus !== 'SENDING' || current.whatsappStatus !== 'NOT_ATTEMPTED') {
+          throw new ComprehensiveExamPhase2Error(409, 'EMAIL_CHECKPOINT_NOT_PENDING', 'لا توجد نتيجة بريد قابلة للاستعادة في هذه الحالة')
+        }
+        const row = await tx.setting.findUnique({ where: { key: comprehensiveInviteEmailKey(current.id) } })
+        const checkpoint = parseComprehensiveInviteEmailCheckpoint(row?.value)
+        if (!checkpoint || checkpoint.candidateId !== candidateId || checkpoint.state !== 'RETURNED' || !checkpoint.outcome) {
+          throw new ComprehensiveExamPhase2Error(409, 'DISPATCH_COMPLETION_UNVERIFIED', 'لا يوجد سجل موثوق لعودة مزود البريد؛ يبقى الحجز حتى التحقق التقني')
+        }
+        const updated = await tx.comprehensiveExamInvitation.update({
+          where: { id: current.id, candidateId, updatedAt: current.updatedAt, status: current.status, emailStatus: 'SENDING', whatsappStatus: 'NOT_ATTEMPTED' },
+          data: { emailStatus: checkpoint.outcome.status, emailError: checkpoint.outcome.error || null },
+        })
+        await tx.auditLog.create({ data: {
+          actorId: admin.id, actorName: admin.name || 'Admin',
+          action: 'RESTORE_COMPREHENSIVE_EXAM_EMAIL_CHECKPOINT', entity: 'ComprehensiveExamInvitation', entityId: current.id,
+          details: JSON.stringify({ candidateId, claimId: checkpoint.claimId, outcome: checkpoint.outcome, invitationStatus: current.status }),
+        } })
+        return updated
+      }, { isolationLevel: 'Serializable' })
+      return NextResponse.json({ ok: true, invitation: invitationShape(restored) })
     }
 
     if (action === 'close-unattempted') {
