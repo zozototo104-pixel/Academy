@@ -602,7 +602,7 @@ export async function sendComprehensiveExamInvite(input: ComprehensiveInviteSend
           // This is a summary of the approved template's variables, not a
           // reconstruction of Meta's template wording.
           await recordWhatsAppOutboundMessage({
-            waId: normalizePhoneToInternationalWaId(phone, input.country),
+            waId: phone,
             displayName: input.fullName,
             text: `قالب دعوة الامتحان الشامل «${templateName}»\nالمرشح: ${input.fullName}\nالامتحان: ${input.examTitle}\nصالح حتى: ${expiryText}\nرابط الامتحان: ${input.inviteUrl}`,
             sender: 'SYSTEM',
