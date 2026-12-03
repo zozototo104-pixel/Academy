@@ -1777,7 +1777,11 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
     } catch (e: any) {
       toast({ title: 'تعذر تأكيد نتيجة إصدار الدعوة', description: e.message || 'حدّث القائمة وراجع حالة الإرسال قبل إعادة المحاولة', variant: 'destructive' })
       await loadCandidates()
-    } finally { candidateMutationRef.current = false; setBusy(null) }
+    } finally {
+      if (showInvitations[c.id]) await refreshInvitationHistory(c.id)
+      candidateMutationRef.current = false
+      setBusy(null)
+    }
   }
 
   const invitationAction = async (c: CandidateItem, inv: CandidateInvitation, action: 'renew' | 'revoke') => {
