@@ -1826,17 +1826,48 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
     }
   }
 
-  const loadInvitations = async (c: CandidateItem) => {
-    setShowInvitations((prev) => ({ ...prev, [c.id]: !prev[c.id] }))
-    if (invitationsByCandidate[c.id]) return
+  const refreshInvitationHistory = async (candidateId: string) => {
+    // Do not keep an actionable stale history if a refresh fails.
+    setInvitationsByCandidate(prev => { const next = { ...prev }; delete next[candidateId]; return next })
     try {
       const data = await jsonOrThrow(
-        await fetch(`/api/admin/comprehensive-exams/${examId}/candidates/${c.id}/invitations`, { cache: 'no-store' }),
+        await fetch(`/api/admin/comprehensive-exams/${examId}/candidates/${candidateId}/invitations`, { cache: 'no-store' }),
         'تعذر تحميل الدعوات',
       )
-      setInvitationsByCandidate((prev) => ({ ...prev, [c.id]: data.invitations || [] }))
+      setInvitationsByCandidate(prev => ({ ...prev, [candidateId]: data.invitations || [] }))
     } catch (e: any) {
       toast({ title: 'تعذر تحميل الدعوات', description: e.message || 'حدث خطأ', variant: 'destructive' })
+    }
+  }
+
+  const loadInvitations = async (c: CandidateItem) => {
+    const open = !showInvitations[c.id]
+    setShowInvitations(prev => ({ ...prev, [c.id]: open }))
+    if (open) await refreshInvitationHistory(c.id)
+  }
+
+  const submitReconciliation = async () => {
+    const draft = reconcileDraft
+    if (!draft || busy || candidateMutationRef.current || !draft.invitation.updatedAt ||
+        !draft.provider || !draft.outcome || !draft.evidenceVerified || !draft.evidenceRef.trim()) return
+    candidateMutationRef.current = true
+    setBusy(`reconcile-${draft.invitation.id}`)
+    try {
+      await jsonOrThrow(await fetch(`/api/admin/comprehensive-exams/${examId}/candidates/${draft.candidateId}/invitations/${draft.invitation.id}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'reconcile-delivery', channel: draft.channel, provider: draft.provider,
+          outcome: draft.outcome, evidenceRef: draft.evidenceRef.trim(), evidenceVerified: draft.evidenceVerified,
+          expectedUpdatedAt: draft.invitation.updatedAt }),
+      }), 'تعذر تسوية نتيجة الإرسال')
+      toast({ title: 'حُفظت نتيجة التسوية في سجل التدقيق', description: 'لم تُرسل أي دعوة جديدة.' })
+    } catch (e: any) {
+      toast({ title: 'تعذر تأكيد التسوية', description: e.message || 'راجع سجل الدعوة المحدث قبل أي إجراء', variant: 'destructive' })
+    } finally {
+      setReconcileDraft(null)
+      await refreshInvitationHistory(draft.candidateId)
+      await loadCandidates()
+      candidateMutationRef.current = false
+      setBusy(null)
     }
   }
 
