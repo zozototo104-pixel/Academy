@@ -346,11 +346,38 @@ describe('application-submission reorganization', () => {
     expect(body.error).toContain('رخصة مزاولة المهنة')
   })
 
-  test('accreditation COMPANY is no longer a valid type (individuals only)', async () => {
+  test('training-body accreditation creates the configured application fee', async () => {
     currentUser = { id: 'u1', role: 'STUDENT' }
+    createdPayments = []
     const { POST } = await import('@/app/api/agent-apply/route')
     const res = await POST(agentForm('ACCREDITATION', ['LICENSE', 'ID', 'PHOTO', 'CV', 'CUSTOM_A1B2C3'], { accreditationType: 'COMPANY' }))
+    expect(res.status).toBe(200)
+    expect(agentApp.kind).toBe('ACCREDITATION')
+    expect(agentApp.accreditationType).toBe('COMPANY')
+    expect(createdPayments.filter(p => p.purpose === 'ACCREDITATION_FEE')).toHaveLength(1)
+    expect(createdPayments.find(p => p.purpose === 'ACCREDITATION_FEE').amount).toBe(100)
+    expect((await res.json()).invoice.invoiceNo).toBe('INV-1001')
+  })
+
+  test('unrecognized accreditation type remains rejected without a fee', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    createdPayments = []
+    const { POST } = await import('@/app/api/agent-apply/route')
+    const res = await POST(agentForm('ACCREDITATION', ['LICENSE', 'ID', 'PHOTO', 'CV', 'CUSTOM_A1B2C3'], { accreditationType: 'UNKNOWN' }))
     expect(res.status).toBe(400)
+    expect(createdPayments).toHaveLength(0)
+  })
+
+  test('approved training body is invoiced the configured category fee before certification', async () => {
+    paidPurposes = ['ACCREDITATION_FEE']
+    createdPayments = []
+    createdCertificates = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'COMPANY', orgName: 'Training Center', repName: 'Representative', email: 'rep@test.com', country: 'مصر', contractNo: null, certificates: [] }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const res = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+    expect(res.status).toBe(200)
+    expect((await res.json()).categoryInvoice.amount).toBe(1000)
+    expect(createdCertificates).toHaveLength(0)
   })
 
   test('agency approval blocked until the agency fee is PAID', async () => {
