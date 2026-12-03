@@ -90,6 +90,7 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
       include: {
         manualPayment: { select: { id: true, status: true, amount: true, invoiceNo: true, receiptNo: true } },
         invitations: { orderBy: { createdAt: 'desc' }, take: 1 },
+        _count: { select: { invitations: { where: { OR: [{ emailStatus: 'SENDING' }, { whatsappStatus: 'SENDING' }] } } } },
         attempts: {
           orderBy: { createdAt: 'desc' },
           take: 1,
