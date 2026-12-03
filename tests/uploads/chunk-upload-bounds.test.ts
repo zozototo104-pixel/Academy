@@ -10,12 +10,13 @@ let bookChunks: any[] = []
 let rateLimited = false
 let registrations = 1
 let enrollmentStatus = 'ACTIVE'
+let certificateNo: string | null = null
 let suspendDuringStore = false
 let fileWrites = 0
 
 const dbMock: any = {
   admissionApplication: { findUnique: async () => ({ id: 'adm-1', userId: 'stu-1', programId: 'prog-1', status: 'THESIS', thesisDeadline: null }), count: async () => registrations },
-  enrollment: { findUnique: async () => ({ id: 'enr-1', status: enrollmentStatus }) },
+  enrollment: { findUnique: async () => ({ id: 'enr-1', status: enrollmentStatus, certificateNo }) },
   $queryRaw: async () => [{ id: 'locked' }],
   thesisSubmission: {
     findFirst: async () => ({ id: 'TH1', userId: 'stu-1', admissionId: 'adm-1', status: 'PLAN_APPROVED', fileStorageKey: null }),
@@ -79,7 +80,7 @@ const thesisFields = (extra: Record<string, string> = {}) => ({ thesisId: 'TH1',
 
 const MB = 1024 * 1024
 
-beforeEach(() => { thesisChunks = []; bookChunks = []; rateLimited = false; registrations = 1; enrollmentStatus = 'ACTIVE'; suspendDuringStore = false; fileWrites = 0 })
+beforeEach(() => { thesisChunks = []; bookChunks = []; rateLimited = false; registrations = 1; enrollmentStatus = 'ACTIVE'; certificateNo = null; suspendDuringStore = false; fileWrites = 0 })
 
 describe('thesis chunked upload bounds (U13)', () => {
   test('total above the legit ceiling (6 > 5) is refused and nothing is stored', async () => {
@@ -121,6 +122,9 @@ describe('thesis chunked upload bounds (U13)', () => {
     expect((await thesisRoute.POST(thesisPost(thesisFields({ index: '0', total: '1' }), 1024, true))).status).toBe(409)
     registrations = 1
     enrollmentStatus = 'SUSPENDED'
+    expect((await thesisRoute.POST(thesisPost(thesisFields({ index: '0', total: '1' }), 1024, true))).status).toBe(409)
+    enrollmentStatus = 'ACTIVE'
+    certificateNo = 'SYNTHETIC-CERTIFIED'
     expect((await thesisRoute.POST(thesisPost(thesisFields({ index: '0', total: '1' }), 1024, true))).status).toBe(409)
     expect(thesisChunks.length).toBe(0)
     expect(fileWrites).toBe(0)
