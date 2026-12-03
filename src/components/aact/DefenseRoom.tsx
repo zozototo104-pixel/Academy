@@ -1627,97 +1627,19 @@ ${recent || 'بدأت الجلسة للتو.'}
               {onFinished && <Button size="sm" onClick={() => { void leaveRoom(true); onFinished() }}>تحديث حالة البحث</Button>}
             </div>
           </div>
-        ) : isStudent && messages.length === 0 ? (
-          <Button onClick={start} disabled={busy || defenseUnderReview} className="w-full bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]">
-            {busy ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <Video className="ml-2 h-4 w-4" />}
-            استدعاء المناقش الذكي وبدء التسجيل
-          </Button>
-        ) : isStudent && !finished ? (
-          <>
-            <div className="flex gap-2">
-              <Textarea
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendAnswer() } }}
-                placeholder={defenseUnderReview ? 'المناقشة قيد مراجعة اللجنة' : `اكتب إجابتك على السؤال (${answeredCount + 1} من 5) أو استخدم الميكروفون…`}
-                disabled={defenseUnderReview}
-                className="min-h-16 flex-1 border-white/20 bg-white/95 text-xs text-[#0f2b46] placeholder:text-slate-400"
-              />
-              <Button size="sm" onClick={() => sendAnswer()} disabled={busy || defenseUnderReview || !input.trim()} className="h-9 flex-1 bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]">
-                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-              </Button>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant={listening ? 'default' : 'outline'} onClick={toggleMic} disabled={busy || defenseUnderReview || !sttSupported || transcriptOn || liveAdvisorOn}
-                className={`flex-1 border-white/25 font-bold ${listening ? 'bg-red-600 text-white hover:bg-red-700' : 'bg-transparent text-white hover:bg-white/10'}`}>
-                {listening ? <Mic className="ml-1 h-3.5 w-3.5 animate-pulse" /> : <MicOff className="ml-1 h-3.5 w-3.5" />}
-                {listening ? 'أستمع إليك… تحدث الآن' : 'الإجابة صوتياً'}
-              </Button>
-              <Button size="sm" variant={liveAdvisorOn ? 'default' : 'outline'} onClick={toggleLiveAdvisor}
-                className={`flex-1 border-white/25 font-black ${liveAdvisorOn ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-[#c9a227] text-[#0f2b46] hover:bg-[#e0b83a]'}`}
-                title="تشغيل مشرف Gemini Live صوت-إلى-صوت داخل قاعة المناقشة؛ يتحدث معك بصوت متدفق مثل المكالمة">
-                {liveAdvisorOn ? <PhoneOff className="ml-1 h-3.5 w-3.5" /> : <Phone className="ml-1 h-3.5 w-3.5" />}
-                {liveAdvisorOn ? 'إيقاف المشرف المتدفق' : 'المشرف المتدفق'}
-              </Button>
-              <Button size="sm" variant={transcriptOn ? 'default' : 'outline'} onClick={toggleTranscript} disabled={!sttSupported || liveAdvisorOn}
-                className={`flex-1 border-white/25 font-bold ${transcriptOn ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-transparent text-white hover:bg-white/10'}`}
-                title="وضع نصي احتياطي: يسمع المستشار كلامك ثم يقرأه بصوت TTS. الأفضل استخدم المشرف المتدفق.">
-                <Captions className="ml-1 h-3.5 w-3.5" />
-                {transcriptOn ? 'التفاعل النصي يعمل' : 'تفريغ نصي احتياطي'}
-              </Button>
-              <Button size="sm" variant="outline" onClick={toggleCam} className="border-white/25 bg-transparent font-bold text-white hover:bg-white/10">
-                {camOn ? <Video className="ml-1 h-3.5 w-3.5" /> : <VideoOff className="ml-1 h-3.5 w-3.5" />}
-                {camOn ? 'إيقاف الكاميرا' : 'تشغيل الكاميرا'}
-              </Button>
-              <Button size="sm" variant={micOn ? 'default' : 'outline'} onClick={toggleMicMute}
-                className={`border-white/25 font-bold ${micOn ? 'bg-[#c9a227] text-[#0f2b46] hover:bg-[#e0b83a]' : 'bg-transparent text-red-300 hover:bg-white/10'}`}
-                title="كتم / إلغاء كتم المايكروفون">
-                {micOn ? <Mic className="ml-1 h-3.5 w-3.5" /> : <MicOff className="ml-1 h-3.5 w-3.5" />}
-                {micOn ? 'المايك مفتوح' : 'المايك مكتوم'}
-              </Button>
-              <Button size="sm" variant={sharing ? 'default' : 'outline'} onClick={toggleScreenShare}
-                className={`border-white/25 font-bold ${sharing ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-transparent text-white hover:bg-white/10'}`}
-                title="شارك شاشتك لعرض شرائح البحث على اللجنة">
-                <MonitorUp className="ml-1 h-3.5 w-3.5" />
-                {sharing ? 'إنهاء مشاركة الشاشة' : 'مشاركة الشاشة'}
-              </Button>
-              <Button size="sm" onClick={() => { const lastAi = [...messages].reverse().find((m) => m.role === 'AI_EXPERT'); if (lastAi) speak(lastAi.content, { force: true }) }}
-                className="flex-1 bg-white/10 font-bold text-white hover:bg-white/20">
-                <Volume2 className="ml-1 h-3.5 w-3.5" /> إعادة سماع السؤال
-              </Button>
-              <Button size="sm" variant="outline" onClick={endSession} disabled={busy || defenseUnderReview} className="border-red-400/40 bg-transparent font-bold text-red-300 hover:bg-red-500/10">
-                <PhoneOff className="ml-1 h-3.5 w-3.5" /> إنهاء الجلسة
-              </Button>
-            </div>
-            {lastScore != null && (
-              <p className="text-center text-[10px] font-black text-[#e0b83a]">تقييم إجابتك الأخيرة: {lastScore}/10 — متابعة الأسئلة…</p>
-            )}
-          </>
         ) : (
-          <div className="flex gap-2">
-            <Button variant="outline" onClick={() => leaveRoom()} className="flex-1 border-white/25 bg-transparent font-bold text-white hover:bg-white/10">
-              خروج من القاعة
-            </Button>
-            {onFinished && (
-              <Button onClick={() => { leaveRoom(true); onFinished() }} className="flex-1 bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]">
-                تحديث حالة البحث
-              </Button>
-            )}
+          <div className="space-y-2 text-white">
+            <p role="status" className="break-words text-xs font-bold">هذه قاعة مرتبطة بسجل مناقشة قديم. المناقشة بشرية فقط؛ راجع الإدارة لتوثيق الموعد والمحضر والنتيجة أو اعتماد محاولة مُدارة جديدة. لا يوجد مناقش ذكي مستقل.</p>
+            <div className="flex flex-wrap gap-2">
+              {!finished && <>
+                <Button size="sm" variant="outline" onClick={toggleCam}>{camOn ? 'إيقاف الكاميرا' : 'تشغيل الكاميرا'}</Button>
+                <Button size="sm" variant="outline" onClick={toggleMicMute}>{micOn ? 'كتم الميكروفون' : 'فتح الميكروفون'}</Button>
+                <Button size="sm" variant="outline" onClick={toggleScreenShare}>{sharing ? 'إنهاء مشاركة الشاشة' : 'مشاركة الشاشة'}</Button>
+              </>}
+              <Button size="sm" variant="outline" onClick={() => void leaveRoom()}>خروج من القاعة</Button>
+              {onFinished && <Button size="sm" onClick={() => { void leaveRoom(true); onFinished() }}>تحديث حالة البحث</Button>}
+            </div>
           </div>
-        )}
-        {managedRoom === false && !isStudent && !finished && messages.length > 0 && (
-          <div className="space-y-2">
-            <Button size="sm" onClick={() => { const lastAi = [...messages].reverse().find((m) => m.role === 'AI_EXPERT'); if (lastAi) speak(lastAi.content, { force: true }) }}
-              className="w-full bg-white/10 font-bold text-white hover:bg-white/20">
-              <Volume2 className="ml-1 h-3.5 w-3.5" /> إعادة سماع آخر سؤال من الخبير الذكي
-            </Button>
-            <p className="text-center text-[10px] font-bold text-white/50">
-              جارٍ عرض الجلسة الحية — سجّل نتيجة اللجنة النهائية من تبويب «المناقشات» بعد اكتمال الجلسة
-            </p>
-          </div>
-        )}
-        {!sttSupported && (
-          <p className="text-center text-[10px] font-bold text-amber-300">الإدخال الصوتي غير مدعوم في هذا المتصفح — استخدم الكتابة</p>
         )}
       </div>
     </div>
