@@ -4,7 +4,7 @@
 // anywhere in this module.
 // Pure helpers are directly unit-testable; the DB-backed helpers take
 // an explicit transaction client so tests can pass a fake.
-import { randomBytes, timingSafeEqual } from 'crypto'
+import { createHmac, randomBytes, timingSafeEqual } from 'crypto'
 import type { NextRequest } from 'next/server'
 import type { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
@@ -12,7 +12,7 @@ import { gradeObjectiveAnswer } from '@/lib/answer-completeness'
 import { normalizeDigits, normalizePhone, normalizeComprehensiveInviteWaId, validatePhone } from '@/lib/admission-validation'
 import { validateAdmissionFileSignature } from '@/lib/file-signature'
 import { emailTemplate, sendEmailDetailed } from '@/lib/mailer'
-import { createCertificateQrToken, isDefinitiveWhatsAppRejection, nextCertificateSerial } from '@/lib/certificate-identity'
+import { advanceNoticeDelivery, createCertificateQrToken, isDefinitiveWhatsAppRejection, isNoticeDeliveryStatus, nextCertificateSerial, type NoticeDeliveryStatus } from '@/lib/certificate-identity'
 import { sendOfficialWhatsAppTemplate } from '@/lib/whatsapp-cloud'
 import { recordWhatsAppOutboundMessage } from '@/lib/whatsapp-conversations'
 import { storeFileBuffer } from '@/lib/storage'
@@ -483,7 +483,7 @@ export async function readComprehensiveExamWhatsAppWabaId(): Promise<string> {
   return String(row?.value || process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || '').trim()
 }
 
-export type ComprehensiveInviteChannelStatus = 'SENT' | 'SKIPPED' | 'FAILED' | 'NOT_CONFIGURED' | 'SENDING' | 'NOT_ATTEMPTED' | 'UNKNOWN'
+export type ComprehensiveInviteChannelStatus = 'SENT' | 'SKIPPED' | 'FAILED' | 'NOT_CONFIGURED' | 'SENDING' | 'NOT_ATTEMPTED' | 'UNKNOWN' | 'DELIVERED' | 'READ' | 'DELIVERY_FAILED'
 
 // Legacy SENDING reservations remain blocked. A new dispatch also reserves
 // both untouched channels and any ambiguous provider result.
@@ -494,7 +494,7 @@ export function comprehensiveInvitePendingWhere() {
 
 export type ComprehensiveInviteDelivery = {
   email: { status: ComprehensiveInviteChannelStatus; error?: string }
-  whatsapp: { status: ComprehensiveInviteChannelStatus; error?: string }
+  whatsapp: { status: ComprehensiveInviteChannelStatus; error?: string; providerMessageId?: string }
 }
 
 export type ComprehensiveInviteSendInput = {
@@ -552,7 +552,8 @@ export async function resolveComprehensiveInviteCountry(candidate: {
 export async function sendComprehensiveExamInvite(
   input: ComprehensiveInviteSendInput,
   checkpointEmail?: (result: ComprehensiveInviteDelivery['email']) => Promise<void>,
-  checkpointWhatsApp?: () => Promise<void>,
+  checkpointWhatsApp?: (recipient: string, senderId: string) => Promise<void>,
+  callbackData?: string,
 ): Promise<ComprehensiveInviteDelivery> {
   const delivery: ComprehensiveInviteDelivery = {
     email: { status: 'FAILED', error: 'لم تُرسَل' },
@@ -611,13 +612,14 @@ export async function sendComprehensiveExamInvite(
           ? 'https://www.aactacademy.com/logo.png' : undefined
         const expiryText = formatInviteExpiryDate(input.expiresAt)
         const parameters = [input.fullName, input.examTitle, expiryText, input.inviteUrl]
-        const result = await sendOfficialWhatsAppTemplate(phone, templateName, parameters, { languageCode, wabaId, headerImageUrl, beforeRequest: async () => {
-          try { await checkpointWhatsApp?.() } catch (error) { checkpointFailed = true; throw error }
+        const result = await sendOfficialWhatsAppTemplate(phone, templateName, parameters, { languageCode, wabaId, headerImageUrl, callbackData, beforeRequest: async senderId => {
+          try { await checkpointWhatsApp?.(phone, senderId) } catch (error) { checkpointFailed = true; throw error }
           whatsappRequestStarted = true
         } })
         const whatsappMessageId = String(result?.messages?.[0]?.id || '').trim()
         delivery.whatsapp = {
           status: whatsappMessageId ? 'SENT' : 'UNKNOWN',
+          ...(whatsappMessageId ? { providerMessageId: whatsappMessageId } : {}),
           ...(whatsappMessageId ? {} : { error: 'لم تُرجع Meta معرّف رسالة — نتيجة القبول غير محسومة، راجع المزود قبل إعادة الإرسال' }),
         }
         // An ambiguous response is not evidence for an outbound conversation entry.
@@ -664,6 +666,80 @@ export async function sendComprehensiveExamInvite(
 // The reservation is created before this function is called. Each external
 // transport has its own compare-and-set start boundary. No automatic retry
 // is allowed when an external outcome or a database checkpoint is unknown.
+export const COMPREHENSIVE_INVITE_CALLBACK_PREFIX = 'aact-exam-invite-v1:'
+const inviteReceiptKey = (id: string) => 'COMPREHENSIVE_INVITE_WHATSAPP_V1:' + id
+
+type InviteReceiptClaim = {
+  version: 1
+  claimId: string
+  senderId: string
+  recipientFingerprint: string
+  providerMessageId?: string
+  deliveryStatus?: NoticeDeliveryStatus
+}
+
+function recipientFingerprint(claimId: string, recipient: string) {
+  return createHmac('sha256', claimId).update(recipient.replace(/^\+/, '')).digest('hex')
+}
+
+function parseInviteReceipt(raw: string | null | undefined): InviteReceiptClaim | null {
+  if (!raw) return null
+  try {
+    const claim = JSON.parse(raw) as InviteReceiptClaim
+    if (claim.version !== 1 || !/^[a-f0-9]{32}$/.test(claim.claimId) ||
+        !claim.senderId || !/^[a-f0-9]{64}$/.test(claim.recipientFingerprint) ||
+        (claim.providerMessageId !== undefined && (typeof claim.providerMessageId !== 'string' || !claim.providerMessageId || claim.providerMessageId.length > 512)) ||
+        (claim.deliveryStatus !== undefined && !isNoticeDeliveryStatus(claim.deliveryStatus))) return null
+    return claim
+  } catch { return null }
+}
+
+function inviteStatusFromReceipt(status: NoticeDeliveryStatus): ComprehensiveInviteChannelStatus {
+  return status === 'FAILED' ? 'DELIVERY_FAILED' : status
+}
+
+function inviteErrorFromReceipt(status: NoticeDeliveryStatus): string | null {
+  return status === 'FAILED' ? 'قبل مزود واتساب الطلب ثم أكد فشل تسليمه' : null
+}
+
+// Only the signature-verified webhook may call this function. Correlation is
+// bound to the persisted dispatch, exact sender, recipient and provider ID.
+// No link, email state, or dispatch-completion timestamp is changed here.
+export async function applyComprehensiveInviteWhatsAppReceipt(update: {
+  callbackData?: string
+  id: string
+  status: string
+  phoneNumberId?: string
+  recipientId?: string
+}): Promise<boolean> {
+  const callback = /^aact-exam-invite-v1:([A-Za-z0-9_-]{1,128}):([a-f0-9]{32})$/.exec(update.callbackData || '')
+  const incoming = update.status.toUpperCase()
+  if (!callback || !update.id || update.id.length > 512 || !isNoticeDeliveryStatus(incoming) ||
+      !update.phoneNumberId || !update.recipientId || !/^\+?\d{5,20}$/.test(update.recipientId)) return false
+  const [, invitationId, claimId] = callback
+  return db.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "ComprehensiveExamInvitation" WHERE id = ${invitationId} FOR UPDATE`
+    const row = await tx.comprehensiveExamInvitation.findFirst({ where: { id: invitationId } })
+    if (!row || !['SENDING', 'UNKNOWN', 'SENT', 'DELIVERED', 'READ', 'DELIVERY_FAILED'].includes(row.whatsappStatus || '')) return false
+    const key = inviteReceiptKey(invitationId)
+    const saved = await tx.setting.findUnique({ where: { key } })
+    const claim = parseInviteReceipt(saved?.value)
+    if (!claim || claim.claimId !== claimId || claim.senderId !== update.phoneNumberId ||
+        claim.recipientFingerprint !== recipientFingerprint(claimId, update.recipientId!) ||
+        (claim.providerMessageId && claim.providerMessageId !== update.id)) return false
+    const deliveryStatus = advanceNoticeDelivery(claim.deliveryStatus, incoming)
+    if (claim.providerMessageId === update.id && claim.deliveryStatus === deliveryStatus &&
+        row.whatsappStatus === inviteStatusFromReceipt(deliveryStatus)) return true
+    const next = { ...claim, providerMessageId: update.id, deliveryStatus }
+    await tx.setting.update({ where: { key }, data: { value: JSON.stringify(next) } })
+    await tx.comprehensiveExamInvitation.update({
+      where: { id: invitationId },
+      data: { whatsappStatus: inviteStatusFromReceipt(deliveryStatus), whatsappError: inviteErrorFromReceipt(deliveryStatus) },
+    })
+    return true
+  })
+}
+
 export async function dispatchComprehensiveExamInvite(invitationId: string, candidateId: string, input: ComprehensiveInviteSendInput) {
   const scope = { id: invitationId, candidateId }
   const claimEmail = await db.comprehensiveExamInvitation.updateMany({
@@ -672,6 +748,8 @@ export async function dispatchComprehensiveExamInvite(invitationId: string, cand
   })
   const conflict = () => new ComprehensiveExamPhase2Error(409, 'INVITATION_CHANGED', 'تغيرت حالة الدعوة أثناء الإرسال — راجع سجل الدعوة قبل أي إجراء جديد')
   if (claimEmail.count !== 1) throw conflict()
+  const claimId = randomBytes(16).toString('hex')
+  const key = inviteReceiptKey(invitationId)
   let emailCheckpoint: ComprehensiveInviteDelivery['email'] | undefined
   let whatsappClaimed = false
   const delivery = await sendComprehensiveExamInvite(input, async email => {
@@ -681,26 +759,55 @@ export async function dispatchComprehensiveExamInvite(invitationId: string, cand
     })
     if (saved.count !== 1) throw conflict()
     emailCheckpoint = email
-  }, async () => {
-    if (!emailCheckpoint) throw conflict()
-    const saved = await db.comprehensiveExamInvitation.updateMany({
-      where: { ...scope, status: 'PENDING', emailStatus: emailCheckpoint.status, emailError: emailCheckpoint.error || null, whatsappStatus: 'NOT_ATTEMPTED', whatsappError: null },
-      data: { whatsappStatus: 'SENDING' },
+  }, async (recipient, senderId) => {
+    const email = emailCheckpoint
+    if (!email || !senderId) throw conflict()
+    // Persist the correlation before the network call, in the same
+    // transaction as the channel reservation. A failed write prevents sending.
+    await db.$transaction(async tx => {
+      const saved = await tx.comprehensiveExamInvitation.updateMany({
+        where: { ...scope, status: 'PENDING', emailStatus: email.status, emailError: email.error || null, whatsappStatus: 'NOT_ATTEMPTED', whatsappError: null },
+        data: { whatsappStatus: 'SENDING' },
+      })
+      if (saved.count !== 1) throw conflict()
+      const claim: InviteReceiptClaim = { version: 1, claimId, senderId, recipientFingerprint: recipientFingerprint(claimId, recipient) }
+      const inserted = await tx.setting.createMany({ data: [{ key, value: JSON.stringify(claim) }], skipDuplicates: true })
+      if (inserted.count !== 1) throw conflict()
     })
-    if (saved.count !== 1) throw conflict()
     whatsappClaimed = true
-  })
-  const updated = await db.comprehensiveExamInvitation.update({
-    where: {
-      ...scope, emailStatus: delivery.email.status, emailError: delivery.email.error || null,
-      whatsappStatus: whatsappClaimed ? 'SENDING' : 'NOT_ATTEMPTED', whatsappError: null,
-    },
-    data: { whatsappStatus: delivery.whatsapp.status, whatsappError: delivery.whatsapp.error || null, lastSentAt: new Date() },
+  }, COMPREHENSIVE_INVITE_CALLBACK_PREFIX + invitationId + ':' + claimId)
+
+  // A signed callback may have arrived before the HTTP response. Serialize
+  // completion with the same invitation row lock and preserve that evidence.
+  const updated = await db.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "ComprehensiveExamInvitation" WHERE id = ${invitationId} FOR UPDATE`
+    const current = await tx.comprehensiveExamInvitation.findFirst({ where: scope })
+    if (!current || current.emailStatus !== delivery.email.status || current.emailError !== (delivery.email.error || null)) throw conflict()
+    let whatsappStatus = delivery.whatsapp.status
+    let whatsappError = delivery.whatsapp.error || null
+    if (whatsappClaimed) {
+      const raw = await tx.setting.findUnique({ where: { key } })
+      const claim = parseInviteReceipt(raw?.value)
+      if (!claim || claim.claimId !== claimId ||
+          (claim.providerMessageId && delivery.whatsapp.providerMessageId && claim.providerMessageId !== delivery.whatsapp.providerMessageId)) throw conflict()
+      if (claim.deliveryStatus) {
+        if (current.whatsappStatus !== inviteStatusFromReceipt(claim.deliveryStatus)) throw conflict()
+        whatsappStatus = inviteStatusFromReceipt(claim.deliveryStatus)
+        whatsappError = inviteErrorFromReceipt(claim.deliveryStatus) || (delivery.whatsapp.status === 'SENT' ? delivery.whatsapp.error || null : null)
+      } else if (current.whatsappStatus !== 'SENDING' || current.whatsappError !== null) throw conflict()
+      if (delivery.whatsapp.providerMessageId && !claim.providerMessageId) {
+        await tx.setting.update({ where: { key }, data: { value: JSON.stringify({ ...claim, providerMessageId: delivery.whatsapp.providerMessageId }) } })
+      }
+    } else if (current.whatsappStatus !== 'NOT_ATTEMPTED' || current.whatsappError !== null) throw conflict()
+    return tx.comprehensiveExamInvitation.update({
+      where: { ...scope, emailStatus: current.emailStatus, emailError: current.emailError, whatsappStatus: current.whatsappStatus, whatsappError: current.whatsappError },
+      data: { whatsappStatus, whatsappError, lastSentAt: new Date() },
+    })
   }).catch((error: unknown) => {
     if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2025') throw conflict()
     throw error
   })
-  return { updated, delivery }
+  return { updated, delivery: { ...delivery, whatsapp: { status: updated.whatsappStatus as ComprehensiveInviteChannelStatus, ...(updated.whatsappError ? { error: updated.whatsappError } : {}) } } }
 }
 
 // Account setup for admin-entered candidates, identical to the legacy
