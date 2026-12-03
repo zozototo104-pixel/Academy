@@ -105,7 +105,7 @@ export function AgentView() {
   const [kind, setKind] = useState<'AGENCY' | 'ACCREDITATION'>(() => readAgentDraft(user?.id)?.kind === 'ACCREDITATION' ? 'ACCREDITATION' : 'AGENCY')
   const [accreditationType, setAccreditationType] = useState(() => {
     const saved = readAgentDraft(user?.id)?.accreditationType
-    return saved === 'CONSULTANT' || saved === 'TRAINER' || saved === 'QUALITY' ? saved : 'CONSULTANT'
+    return saved === 'CONSULTANT' || saved === 'TRAINER' || saved === 'QUALITY' || saved === 'COMPANY' ? saved : 'CONSULTANT'
   })
   const [form, setForm] = useState(() => ({
     orgName: '', repName: '', email: '', phone: '', country: '', territory: '', experience: '',
@@ -390,7 +390,7 @@ export function AgentView() {
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-2">
           <Label htmlFor="agent-org">
-            {kind === 'ACCREDITATION' && accreditationType !== 'QUALITY' ? 'الاسم / اسم المكتب *' : 'اسم المؤسسة / المركز *'}
+            {kind === 'ACCREDITATION' && !['QUALITY', 'COMPANY'].includes(accreditationType) ? 'الاسم / اسم المكتب *' : 'اسم المؤسسة / المركز *'}
           </Label>
           <Input id="agent-org" required placeholder={kind === 'AGENCY' ? 'مثال: مؤسسة يد بيد للتدريب' : 'اسم الجهة أو الفرد'}
             value={form.orgName} onChange={(e) => setForm({ ...form, orgName: e.target.value })} />
@@ -431,11 +431,225 @@ export function AgentView() {
             <Select value={accreditationType} onValueChange={setAccreditationType}>
               <SelectTrigger className="w-full"><SelectValue placeholder="اختر نوع الاعتماد" /></SelectTrigger>
               <SelectContent>
-                {ACCREDITATION_GUIDE.items.filter((it) => it.key !== 'COMPANY').map((it) => {
+                {ACCREDITATION_GUIDE.items.map((it) => {
                   const fee = agentRules?.categoryFees?.[it.key]
                   return (
                     <SelectItem key={it.key} value={it.key}>
-                      {it.label} {fee ? `— ${fee}$` : fee === 0 ? '— حسب الطلب' : it.fee ? `— ${it.fee}$` : '— حسب الطلب'}
+                      {it.label} {fee ? `— ${fee}'use client'
+
+import { useEffect, useRef, useState } from 'react'
+import { api, useAppStore } from '@/lib/store'
+import { setPendingReturnView } from '@/lib/pending-return-view'
+import { readAgentDraft, saveAgentDraft, clearAgentDraft, readAgentStagedDocs, saveAgentStagedDocs, clearAgentStagedDocs, type AgentStagedDoc } from '@/lib/agent-draft'
+import { getPendingAgentFiles, setPendingAgentFile, clearPendingAgentFiles } from '@/lib/agent-pending-files'
+import { ACADEMY_INFO, ACCREDITATION_GUIDE, ADMISSION_FEES } from '@/lib/academyData'
+import { toast, useToast } from '@/hooks/use-toast'
+import { AgentPortalTab } from '@/components/aact/AgentPortalTab'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
+import { Badge } from '@/components/ui/badge'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  Globe2, Loader2, Send, CheckCircle2, Handshake, Percent, FileText, ListChecks,
+  ShieldCheck, Building2, Award, BadgeCheck, Banknote, UploadCloud, FileWarning, Trash2,
+  Landmark, CreditCard, ScrollText, IdCard, Camera,
+} from 'lucide-react'
+
+// الوثائق الرسمية الإلزامية لطلبات الاعتماد — خطوة «إرفاق الوثائق الرسمية» من دليل الإجراءات حرفياً
+const AGENT_DOCS = [
+  { type: 'LICENSE', label: 'شهادة الترخيص أو مزاولة المهنة', hint: 'صورة عن السجل التجاري أو الترخيص أو إثبات مزاولة المهنة', icon: ScrollText },
+  { type: 'ID', label: 'الهوية الشخصية أو جواز السفر', hint: 'صورة واضحة من الجهتين', icon: IdCard },
+  { type: 'PHOTO', label: 'صور شخصية حديثة', hint: 'للمدربين / المستشارين (خلفية بيضاء يفضل)', icon: Camera },
+  { type: 'CV', label: 'السيرة الذاتية C.V', hint: 'PDF أو صورة واضحة', icon: FileText },
+] as const
+const MAX_FILE_MB = 4
+
+const PAY_METHODS = [
+  { value: 'PAYMOB', label: 'Paymob — بطاقة / محفظة مصرية' },
+  { value: 'FAWRY', label: 'فوري — كود دفع مصر' },
+  { value: 'STRIPE', label: 'Stripe — بطاقة دولية' },
+  { value: 'PAYPAL', label: 'PayPal — حساب دولي' },
+  { value: 'BANK_TRANSFER', label: 'تحويل بنكي — مراجعة الإدارة' },
+]
+
+const BENEFITS = [
+  {
+    icon: Percent,
+    title: 'عمولة 25%',
+    desc: 'من إيرادات جميع البرامج التدريبية في منطقة تمثيلك الجغرافي الحصرية',
+  },
+  {
+    icon: FileText,
+    title: '100$ عن كل بحث',
+    desc: 'مكافأة عن كل بحث تخرج تشارك أنت ضمن لجنة المناقشة الخاصة به',
+  },
+  {
+    icon: ListChecks,
+    title: 'إدراج رسمي',
+    desc: 'اسمك ضمن قائمة الوكلاء والممثلين المعتمدين عبر الموقع الرسمي للأكاديمية',
+  },
+  {
+    icon: Handshake,
+    title: 'دعم كامل',
+    desc: 'تزويدك بالحقائب التدريبية والمناهج والمعايير الأكاديمية المعتمدة لكل برنامج',
+  },
+]
+
+const ACC_ICONS: Record<string, any> = {
+  COMPANY: Building2, CONSULTANT: ShieldCheck, TRAINER: Award, QUALITY: BadgeCheck,
+}
+
+type AgentRules = {
+  docs: { type: string; label: string }[]
+  agencyFee: number
+  accreditationFee: number
+  categoryFees: Record<string, number>
+}
+
+const DOC_ICONS: Record<string, any> = { LICENSE: ScrollText, ID: IdCard, PHOTO: Camera, CV: FileText }
+
+export function AgentView() {
+  const { toast } = useToast()
+  const { user, navigate } = useAppStore()
+  const [loading, setLoading] = useState(false)
+  // نتيجة التقديم: فاتورة رسوم التقديم + ملخص رسالة البريد المرسلة
+  const [done, setDone] = useState<{ kind: 'agency' | 'accreditation'; invoice?: { invoiceNo: string; amount: number } | null; email?: { to: string; invoiceNo: string; amount: number } | null } | null>(null)
+  const [savedWithoutInvoice, setSavedWithoutInvoice] = useState<string | null>(null)
+  // الوثائق الرسمية المرفوعة (إلزامية لكلا النوعين، من قواعد الوكالة والاعتماد)
+  // files: الملتقطة في هذه الجلسة (تنجو من رحلة الدخول عبر الحافظة)؛
+  // staged: المرحّلة إلى التخزين بمفاتيحها (تنجو حتى من تحديث الصفحة).
+  const [files, setFiles] = useState<Record<string, File | null>>(() => getPendingAgentFiles(user?.id))
+  const [staged, setStaged] = useState<Record<string, AgentStagedDoc>>(() => {
+    const map: Record<string, AgentStagedDoc> = {}
+    for (const d of readAgentStagedDocs(user?.id)) map[d.docType] = d
+    return map
+  })
+  const [staging, setStaging] = useState<Record<string, boolean>>({})
+  const stagingInFlight = useRef<Set<string>>(new Set())
+  const [missingDocs, setMissingDocs] = useState<string[]>([])
+  const [loginPrompt, setLoginPrompt] = useState(false)
+  // سداد رسوم التقديم
+  const [payMethod, setPayMethod] = useState('PAYMOB')
+  const [paying, setPaying] = useState(false)
+
+  // مسودة محفوظة قبل الذهاب لشاشة الدخول (نصوص فقط — الملفات تُعاد إرفاقاً).
+  // تُقرأ في مُهيّئ الحالة لا في تأثير، حتى لا نستدعي setState داخل
+  // التأثير (تحذير react-hooks/set-state-in-effect) ولا نكسر العرض.
+  const [kind, setKind] = useState<'AGENCY' | 'ACCREDITATION'>(() => readAgentDraft(user?.id)?.kind === 'ACCREDITATION' ? 'ACCREDITATION' : 'AGENCY')
+  const [accreditationType, setAccreditationType] = useState(() => {
+    const saved = readAgentDraft(user?.id)?.accreditationType
+ : fee === 0 ? '— حسب الطلب' : it.fee ? `— ${it.fee}'use client'
+
+import { useEffect, useRef, useState } from 'react'
+import { api, useAppStore } from '@/lib/store'
+import { setPendingReturnView } from '@/lib/pending-return-view'
+import { readAgentDraft, saveAgentDraft, clearAgentDraft, readAgentStagedDocs, saveAgentStagedDocs, clearAgentStagedDocs, type AgentStagedDoc } from '@/lib/agent-draft'
+import { getPendingAgentFiles, setPendingAgentFile, clearPendingAgentFiles } from '@/lib/agent-pending-files'
+import { ACADEMY_INFO, ACCREDITATION_GUIDE, ADMISSION_FEES } from '@/lib/academyData'
+import { toast, useToast } from '@/hooks/use-toast'
+import { AgentPortalTab } from '@/components/aact/AgentPortalTab'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
+import { Badge } from '@/components/ui/badge'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  Globe2, Loader2, Send, CheckCircle2, Handshake, Percent, FileText, ListChecks,
+  ShieldCheck, Building2, Award, BadgeCheck, Banknote, UploadCloud, FileWarning, Trash2,
+  Landmark, CreditCard, ScrollText, IdCard, Camera,
+} from 'lucide-react'
+
+// الوثائق الرسمية الإلزامية لطلبات الاعتماد — خطوة «إرفاق الوثائق الرسمية» من دليل الإجراءات حرفياً
+const AGENT_DOCS = [
+  { type: 'LICENSE', label: 'شهادة الترخيص أو مزاولة المهنة', hint: 'صورة عن السجل التجاري أو الترخيص أو إثبات مزاولة المهنة', icon: ScrollText },
+  { type: 'ID', label: 'الهوية الشخصية أو جواز السفر', hint: 'صورة واضحة من الجهتين', icon: IdCard },
+  { type: 'PHOTO', label: 'صور شخصية حديثة', hint: 'للمدربين / المستشارين (خلفية بيضاء يفضل)', icon: Camera },
+  { type: 'CV', label: 'السيرة الذاتية C.V', hint: 'PDF أو صورة واضحة', icon: FileText },
+] as const
+const MAX_FILE_MB = 4
+
+const PAY_METHODS = [
+  { value: 'PAYMOB', label: 'Paymob — بطاقة / محفظة مصرية' },
+  { value: 'FAWRY', label: 'فوري — كود دفع مصر' },
+  { value: 'STRIPE', label: 'Stripe — بطاقة دولية' },
+  { value: 'PAYPAL', label: 'PayPal — حساب دولي' },
+  { value: 'BANK_TRANSFER', label: 'تحويل بنكي — مراجعة الإدارة' },
+]
+
+const BENEFITS = [
+  {
+    icon: Percent,
+    title: 'عمولة 25%',
+    desc: 'من إيرادات جميع البرامج التدريبية في منطقة تمثيلك الجغرافي الحصرية',
+  },
+  {
+    icon: FileText,
+    title: '100$ عن كل بحث',
+    desc: 'مكافأة عن كل بحث تخرج تشارك أنت ضمن لجنة المناقشة الخاصة به',
+  },
+  {
+    icon: ListChecks,
+    title: 'إدراج رسمي',
+    desc: 'اسمك ضمن قائمة الوكلاء والممثلين المعتمدين عبر الموقع الرسمي للأكاديمية',
+  },
+  {
+    icon: Handshake,
+    title: 'دعم كامل',
+    desc: 'تزويدك بالحقائب التدريبية والمناهج والمعايير الأكاديمية المعتمدة لكل برنامج',
+  },
+]
+
+const ACC_ICONS: Record<string, any> = {
+  COMPANY: Building2, CONSULTANT: ShieldCheck, TRAINER: Award, QUALITY: BadgeCheck,
+}
+
+type AgentRules = {
+  docs: { type: string; label: string }[]
+  agencyFee: number
+  accreditationFee: number
+  categoryFees: Record<string, number>
+}
+
+const DOC_ICONS: Record<string, any> = { LICENSE: ScrollText, ID: IdCard, PHOTO: Camera, CV: FileText }
+
+export function AgentView() {
+  const { toast } = useToast()
+  const { user, navigate } = useAppStore()
+  const [loading, setLoading] = useState(false)
+  // نتيجة التقديم: فاتورة رسوم التقديم + ملخص رسالة البريد المرسلة
+  const [done, setDone] = useState<{ kind: 'agency' | 'accreditation'; invoice?: { invoiceNo: string; amount: number } | null; email?: { to: string; invoiceNo: string; amount: number } | null } | null>(null)
+  const [savedWithoutInvoice, setSavedWithoutInvoice] = useState<string | null>(null)
+  // الوثائق الرسمية المرفوعة (إلزامية لكلا النوعين، من قواعد الوكالة والاعتماد)
+  // files: الملتقطة في هذه الجلسة (تنجو من رحلة الدخول عبر الحافظة)؛
+  // staged: المرحّلة إلى التخزين بمفاتيحها (تنجو حتى من تحديث الصفحة).
+  const [files, setFiles] = useState<Record<string, File | null>>(() => getPendingAgentFiles(user?.id))
+  const [staged, setStaged] = useState<Record<string, AgentStagedDoc>>(() => {
+    const map: Record<string, AgentStagedDoc> = {}
+    for (const d of readAgentStagedDocs(user?.id)) map[d.docType] = d
+    return map
+  })
+  const [staging, setStaging] = useState<Record<string, boolean>>({})
+  const stagingInFlight = useRef<Set<string>>(new Set())
+  const [missingDocs, setMissingDocs] = useState<string[]>([])
+  const [loginPrompt, setLoginPrompt] = useState(false)
+  // سداد رسوم التقديم
+  const [payMethod, setPayMethod] = useState('PAYMOB')
+  const [paying, setPaying] = useState(false)
+
+  // مسودة محفوظة قبل الذهاب لشاشة الدخول (نصوص فقط — الملفات تُعاد إرفاقاً).
+  // تُقرأ في مُهيّئ الحالة لا في تأثير، حتى لا نستدعي setState داخل
+  // التأثير (تحذير react-hooks/set-state-in-effect) ولا نكسر العرض.
+  const [kind, setKind] = useState<'AGENCY' | 'ACCREDITATION'>(() => readAgentDraft(user?.id)?.kind === 'ACCREDITATION' ? 'ACCREDITATION' : 'AGENCY')
+  const [accreditationType, setAccreditationType] = useState(() => {
+    const saved = readAgentDraft(user?.id)?.accreditationType
+ : '— حسب الطلب'}
                     </SelectItem>
                   )
                 })}
@@ -617,7 +831,7 @@ export function AgentView() {
         <TabsContent value="accreditation">
           {/* أنواع الاعتماد ورسومها */}
           <div className="mb-6 mt-6 grid gap-4 sm:grid-cols-2">
-            {ACCREDITATION_GUIDE.items.filter((it) => it.key !== 'COMPANY').map((it) => {
+            {ACCREDITATION_GUIDE.items.map((it) => {
               const Icon = ACC_ICONS[it.key] || ShieldCheck
               return (
                 <button
@@ -657,6 +871,7 @@ export function AgentView() {
                   <li>• رسوم تقديم طلب الاعتماد: <strong>{agentRules?.accreditationFee ?? ACCREDITATION_GUIDE.applicationFee}$ غير مستردة</strong></li>
                   <li>• المستشارون (إداري ومالي، تربوي، قانوني، نفسي، هندسي، ذكاء اصطناعي): <strong>{agentRules?.categoryFees?.CONSULTANT ?? 350}$</strong></li>
                   <li>• المدرب الدولي المعتمد: <strong>{agentRules?.categoryFees?.TRAINER ?? 200}$</strong></li>
+                  <li>• اعتماد الهيئات التدريبية (الشركات والمؤسسات والمراكز): <strong>{agentRules?.categoryFees?.COMPANY ?? 1000}$</strong></li>
                   <li>• اعتماد الجودة: <strong>{agentRules?.categoryFees?.QUALITY ? `${agentRules.categoryFees.QUALITY}$` : 'حسب طبيعة الاعتماد'}</strong></li>
                 </ul>
               </CardContent>
