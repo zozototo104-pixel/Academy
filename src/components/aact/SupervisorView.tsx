@@ -919,10 +919,22 @@ export function SupervisorView() {
                         <option value="ORAL_PREP">تهيئة مناقشة</option>
                         <option value="ASSIGNMENT">تكليف خاص</option>
                       </select>
-                      <Input type="number" placeholder="الفصل" value={assessmentForm.semester} onChange={(e) => setAssessmentForm({ ...assessmentForm, semester: Number(e.target.value || 1) })} />
-                      <Input type="number" placeholder="عدد الأسئلة" value={assessmentForm.questionCount} onChange={(e) => setAssessmentForm({ ...assessmentForm, questionCount: Number(e.target.value || 8) })} />
-                      <Input type="number" placeholder="مدة الاختبار بالدقائق" value={assessmentForm.durationMin} onChange={(e) => setAssessmentForm({ ...assessmentForm, durationMin: Number(e.target.value || 20) })} />
-                      <Input type="number" placeholder="درجة النجاح %" value={assessmentForm.passScore} onChange={(e) => setAssessmentForm({ ...assessmentForm, passScore: Number(e.target.value || 60) })} />
+                      <label className="block min-w-0 space-y-1">
+                        <span className="block text-xs font-bold text-slate-700">الفصل الدراسي</span>
+                        <Input type="number" dir="ltr" className="min-w-0 text-left" placeholder="الفصل" value={assessmentForm.semester} onChange={(e) => setAssessmentForm({ ...assessmentForm, semester: Number(e.target.value || 1) })} />
+                      </label>
+                      <label className="block min-w-0 space-y-1">
+                        <span className="block text-xs font-bold text-slate-700">عدد الأسئلة</span>
+                        <Input type="number" dir="ltr" className="min-w-0 text-left" placeholder="عدد الأسئلة" value={assessmentForm.questionCount} onChange={(e) => setAssessmentForm({ ...assessmentForm, questionCount: Number(e.target.value || 8) })} />
+                      </label>
+                      <label className="block min-w-0 space-y-1">
+                        <span className="block text-xs font-bold text-slate-700">مدة الاختبار بالدقائق</span>
+                        <Input type="number" dir="ltr" className="min-w-0 text-left" placeholder="مدة الاختبار بالدقائق" value={assessmentForm.durationMin} onChange={(e) => setAssessmentForm({ ...assessmentForm, durationMin: Number(e.target.value || 20) })} />
+                      </label>
+                      <label className="block min-w-0 space-y-1">
+                        <span className="block text-xs font-bold text-slate-700">درجة النجاح (%)</span>
+                        <Input type="number" dir="ltr" className="min-w-0 text-left" placeholder="درجة النجاح %" value={assessmentForm.passScore} onChange={(e) => setAssessmentForm({ ...assessmentForm, passScore: Number(e.target.value || 60) })} />
+                      </label>
                       <Textarea className="md:col-span-2" rows={3} placeholder="وصف أو تعليمات خاصة للطالب" value={assessmentForm.description} onChange={(e) => setAssessmentForm({ ...assessmentForm, description: e.target.value })} />
                     </div>
                     <div className="mt-4 grid gap-3 md:grid-cols-2">
