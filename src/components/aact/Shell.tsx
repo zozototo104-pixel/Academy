@@ -714,6 +714,8 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
 export function Header() {
   const { user, setUser, navigate, view, mobileMenuOpen, setMobileMenuOpen } = useAppStore()
   const [profileOpen, setProfileOpen] = useState(false)
+  const profileRef = useRef<HTMLDivElement>(null)
+  const profileTriggerRef = useRef<HTMLButtonElement>(null)
   const [emailDialogOpen, setEmailDialogOpen] = useState(false)
   const canUseStudentPortal = user?.role === 'STUDENT'
 
@@ -733,6 +735,26 @@ export function Header() {
   useEffect(() => {
     setProfileOpen(false)
   }, [view])
+
+  useEffect(() => {
+    if (!profileOpen) return
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !profileRef.current?.contains(event.target)) setProfileOpen(false)
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setProfileOpen(false)
+        profileTriggerRef.current?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [profileOpen])
 
   const isActiveGroup = (targets: any[]) => targets.includes(view)
   const goMobile = (target: any) => {
@@ -915,8 +937,9 @@ export function Header() {
             <div className="mr-2 flex items-center gap-2 border-r border-white/15 pr-3">
               <NotificationBell />
               <UrgentMessageAlert />
-              <div className="relative">
+              <div ref={profileRef} className="relative">
                 <button
+                  ref={profileTriggerRef}
                   type="button"
                   onClick={() => setProfileOpen((v) => !v)}
                   className="flex items-center gap-2 rounded-xl px-2 py-1.5 text-left leading-tight transition-colors hover:bg-white/10"
@@ -930,14 +953,15 @@ export function Header() {
                   </span>
                 </button>
                 {profileOpen && (
-                  <div className="absolute left-0 top-full z-50 mt-2 w-72 overflow-hidden rounded-2xl border border-[#c9a227]/25 bg-white text-right shadow-2xl" dir="rtl">
+                  <div className="absolute left-0 top-full z-50 mt-2 max-h-[min(26rem,65dvh)] w-72 max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-2xl border border-[#c9a227]/25 bg-white text-right shadow-2xl" dir="rtl">
                     <div className="bg-gradient-to-l from-[#0f2b46] to-[#1d2947] px-4 py-3 text-white">
                       <div className="flex items-center gap-2">
                         <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#c9a227]/20 text-[#e0b83a]"><UserRound className="h-5 w-5" /></span>
                         <div className="min-w-0">
-                          <p className="truncate text-sm font-black">{user.name}</p>
+                          <p className="break-words text-sm font-black">{user.name}</p>
                           <p className="text-[10px] font-bold text-[#d2ad5a]">{user.role === 'ADMIN' ? 'مدير نظام' : user.role === 'SUPERVISOR' ? 'مشرف أكاديمي' : 'طالب / عميل'}</p>
                         </div>
+                        <button type="button" onClick={() => { setProfileOpen(false); profileTriggerRef.current?.focus() }} className="mr-auto shrink-0 rounded-lg p-2 hover:bg-white/10" aria-label="إغلاق الملف الشخصي"><X className="h-4 w-4" /></button>
                       </div>
                     </div>
                     <div className="space-y-2 p-3 text-xs font-bold text-slate-600">
