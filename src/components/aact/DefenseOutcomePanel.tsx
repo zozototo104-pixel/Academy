@@ -19,6 +19,7 @@ export function DefenseOutcomePanel({sessionId,onChanged}:{sessionId:string;onCh
   const [date,setDate]=useState('')
   const [mode,setMode]=useState('ACADEMY')
   const [url,setUrl]=useState('')
+  const [zoomPasscode,setZoomPasscode]=useState('')
   const [location,setLocation]=useState('')
   const [confirmed,setConfirmed]=useState(false)
   const [requestId,setRequestId]=useState('')
@@ -44,8 +45,8 @@ export function DefenseOutcomePanel({sessionId,onChanged}:{sessionId:string;onCh
       await api('/api/defense/outcomes',{method:'POST',body:JSON.stringify({sessionId,requestId:key,action,kind:['DECIDE','REOPEN_FAILED'].includes(action)?decisionKind:'',reason,studentInstructions:instructions,
         committeeRevision:data.committeeRevision,lifecycleRevision:data.lifecycleRevision,fileVersion:data.fileVersion,confirmed:true,
         ...(action==='CONFIRM_CONDITIONAL'?{writtenScore:Number(written),committeeConfirmedRevision:true}:{}),
-        ...(action==='SCHEDULE_REDEFENSE'?{scheduledAt:new Date(date).toISOString(),mode,meetingUrl:url,location}:{})})})
-      setData(null);setReload(v=>v+1);setReason('');setInstructions('');setConfirmed(false);setRequestId('');onChanged?.()
+        ...(action==='SCHEDULE_REDEFENSE'?{scheduledAt:new Date(date).toISOString(),mode,meetingUrl:url,location,...(mode==='ZOOM'?{zoomPasscode}:{})}:{})})})
+      setData(null);setReload(v=>v+1);setReason('');setInstructions('');setZoomPasscode('');setConfirmed(false);setRequestId('');onChanged?.()
     }catch(err){setError(err instanceof Error?err.message:'تعذر حفظ القرار')}finally{setBusy(false)}
   }
   return <section className="space-y-2 rounded border p-2 text-xs" dir="rtl">
@@ -64,7 +65,8 @@ export function DefenseOutcomePanel({sessionId,onChanged}:{sessionId:string;onCh
           {action==='CONFIRM_CONDITIONAL'&&<><p>إقرار اللجنة للتعديلات بعد اعتماد النسخة الجديدة. تحفظ درجة المناقشة الأصلية وتُعتمد درجة البحث المعدل.</p><label>درجة البحث المعدل / 100<Input type="number" min={0} max={100} value={written} disabled={busy} onChange={e=>{edit();setWritten(e.target.value)}}/></label></>}
           {action==='SCHEDULE_REDEFENSE'&&<><p>محاولة جديدة مع الحفاظ على المحاولة السابقة والمستحق الأصلي، وتعيين اللجنة من جديد.</p>
             <Input aria-label="موعد إعادة المناقشة" type="datetime-local" value={date} disabled={busy} onChange={e=>{edit();setDate(e.target.value)}}/>
-            <select aria-label="طريقة إعادة المناقشة" value={mode} className="w-full rounded border p-2" disabled={busy} onChange={e=>{edit();setMode(e.target.value);setUrl('');setLocation('')}}>{Object.entries(defenseModes).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select>
+            <select aria-label="طريقة إعادة المناقشة" value={mode} className="w-full rounded border p-2" disabled={busy} onChange={e=>{edit();setMode(e.target.value);setUrl('');setZoomPasscode('');setLocation('')}}>{Object.entries(defenseModes).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select>
+            {mode==='ZOOM'&&<Input aria-label="رمز مرور Zoom لإعادة المناقشة (اختياري)" type="password" autoComplete="off" maxLength={64} value={zoomPasscode} disabled={busy} onChange={e=>{edit();setZoomPasscode(e.target.value)}}/>}
             {mode==='ONSITE'?<Input aria-label="مكان إعادة المناقشة" value={location} disabled={busy} onChange={e=>{edit();setLocation(e.target.value)}}/>:<Input aria-label="رابط إعادة المناقشة" value={url} disabled={busy} onChange={e=>{edit();setUrl(e.target.value)}}/>}
           </>}
           <Textarea aria-label="سبب القرار الإداري السري" placeholder="سبب سري لا يظهر للطالب" maxLength={2000} value={reason} disabled={busy} onChange={e=>{edit();setReason(e.target.value)}}/>
