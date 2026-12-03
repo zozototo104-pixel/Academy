@@ -3571,7 +3571,7 @@ export function AdminBooksTab() {
           <Label className="mb-3 block text-xs font-black text-[#0f2b46]">اختر الدرجة ثم التخصص لإدارة الكتب والاختبارات</Label>
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="min-w-0 space-y-1.5">
-              <Label className="text-[10px] font-black text-slate-500">نوع البرنامج / الدرجة</Label>
+              <Label htmlFor="curriculum-program-degree" className="text-[10px] font-black text-slate-500">نوع البرنامج / الدرجة</Label>
               <Select
                 value={selectedCategory}
                 onValueChange={(v) => {
@@ -3594,7 +3594,7 @@ export function AdminBooksTab() {
                   setSuggestions([])
                 }}
               >
-                <SelectTrigger className="h-11 min-w-0 w-full max-w-full text-sm font-bold">
+                <SelectTrigger id="curriculum-program-degree" className="h-11 min-w-0 w-full max-w-full text-sm font-bold">
                   <SelectValue placeholder="اختر: ماجستير / دكتوراه / دبلوم" />
                 </SelectTrigger>
                 <SelectContent>
@@ -3605,7 +3605,7 @@ export function AdminBooksTab() {
               </Select>
             </div>
             <div className="min-w-0 space-y-1.5">
-              <Label className="text-[10px] font-black text-slate-500">
+              <Label htmlFor="curriculum-program-specialty" className="text-[10px] font-black text-slate-500">
                 {selectedCategory === 'MASTERS' || selectedCategory === 'DOCTORATE' ? 'التخصص' : 'البرنامج / الدبلوم'}
               </Label>
               <Select
@@ -3613,7 +3613,7 @@ export function AdminBooksTab() {
                 disabled={!selectedCategory}
                 onValueChange={(v) => { invalidateAssignmentGeneration(); setSuggestingAssignments(false); setAssignmentSuggestions([]); setAssignmentSuggestionProgress(''); setProgramId(v); setSuggestions([]); loadProgramData(v) }}
               >
-                <SelectTrigger className="h-11 min-w-0 w-full max-w-full text-sm font-bold">
+                <SelectTrigger id="curriculum-program-specialty" className="h-11 min-w-0 w-full max-w-full text-sm font-bold">
                   <SelectValue placeholder={selectedCategory ? 'اختر التخصص...' : 'اختر الدرجة أولاً'} />
                 </SelectTrigger>
                 <SelectContent className="max-h-72">
