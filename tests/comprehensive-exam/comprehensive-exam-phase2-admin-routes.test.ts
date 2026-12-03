@@ -14,6 +14,7 @@ let payments: any[] = []
 let auditRows: any[] = []
 let archivedWhatsApps: any[] = []
 let sentInviteRecipients: string[] = []
+let beforeInviteEmail: (() => Promise<void>) | null = null
 let settings: Record<string, string> = {}
 let serialSeq = 41
 let seq = 0
@@ -95,7 +96,8 @@ const fakeDb: any = {
           (i) =>
             (!where?.id || (typeof where.id === 'object' ? i.id !== where.id.not : i.id === where.id)) &&
             (!where?.candidateId || i.candidateId === where.candidateId) &&
-            (!where?.status || i.status === where.status),
+            (!where?.status || i.status === where.status) &&
+            (!where?.OR || where.OR.some((condition: Record<string, unknown>) => Object.entries(condition).every(([key, value]) => i[key] === value))),
         ) || null
       if (!row) return null
       if (include?.candidate) {
@@ -236,7 +238,10 @@ mock.module('@/lib/auth', () => ({ requireAdmin: async () => ({ id: 'admin-1', n
 mock.module('@/lib/notify', () => ({ audit: async () => null, notify: async () => null }))
 mock.module('@/lib/mailer', () => ({
   emailTemplate: (t: string, b: string) => `<h1>${t}</h1>${b}`,
-  sendEmailDetailed: async () => 'SENT',
+  sendEmailDetailed: async (input: { event?: string }) => {
+    if (input.event === 'COMPREHENSIVE_EXAM_INVITE' && beforeInviteEmail) await beforeInviteEmail()
+    return 'SENT'
+  },
   emailPaymentReceipt: async () => true,
 }))
 mock.module('@/lib/settings', () => ({
@@ -293,6 +298,7 @@ function reset() {
   auditRows = []
   archivedWhatsApps = []
   sentInviteRecipients = []
+  beforeInviteEmail = null
   settings = { COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE: 'comprehensive_exam_invite_ar' }
   serialSeq = 41
   seq = 0
@@ -589,6 +595,60 @@ test('corrected candidate contact persists on reload and the next invitation use
   expect(sentInviteRecipients).toEqual(['12025550100', '12025550101'])
   expect(archivedWhatsApps.map(row => row.waId)).toEqual(sentInviteRecipients)
   expect(invitations.filter(row => row.status === 'PENDING')).toHaveLength(1)
+})
+
+test('issue and renewal reserve dispatch before external sending; correction and another issue cannot overtake it', async () => {
+  const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1', phone: '+12025550100', updatedAt: new Date('2026-01-01') })
+  users[0].phone = c.phone
+  payments.push({ id: 'paid-fixture', comprehensiveExamCandidateId: c.id, purpose: 'SERVICE_FEE', status: 'PAID', amount: 50 })
+  const issue = () => invitationsRoute.POST(new NextRequest('http://localhost/x', { method: 'POST' }), ctx('exam-1', c.id))
+  const edit = () => candidateRoute.PATCH(new NextRequest('http://localhost/x', { method: 'PATCH',
+    body: JSON.stringify({ action: 'edit', expectedUpdatedAt: c.updatedAt.toISOString(), phone: '+12025550101', reason: 'Synthetic correction' }),
+  }), ctx('exam-1', c.id))
+  let checked = 0
+  beforeInviteEmail = async () => {
+    const inFlight = invitations.find(row => row.emailStatus === 'SENDING')
+    expect(inFlight?.whatsappStatus).toBe('SENDING')
+    const blocked = await edit()
+    expect(blocked.status).toBe(409)
+    expect((await blocked.json()).code).toBe('INVITATION_SENDING')
+    const duplicate = await issue()
+    expect(duplicate.status).toBe(409)
+    expect((await duplicate.json()).code).toBe('INVITATION_SENDING')
+    expect(c.phone).toBe('+12025550100')
+    expect(users[0].phone).toBe(c.phone)
+    checked++
+  }
+  expect((await issue()).status).toBe(201)
+  const first = invitations[0]
+  const renew = await invitationRoute.POST(new NextRequest('http://localhost/x', { method: 'POST',
+    body: JSON.stringify({ action: 'renew' }),
+  }), { params: Promise.resolve({ id: 'exam-1', candidateId: c.id, invitationId: first.id }) })
+  expect(renew.status).toBe(201)
+  expect(checked).toBe(2)
+  expect(sentInviteRecipients).toEqual(['12025550100', '12025550100'])
+  beforeInviteEmail = null
+  expect((await edit()).status).toBe(200)
+  expect(c.phone).toBe('+12025550101')
+  expect(invitations.every(row => row.status === 'REVOKED')).toBe(true)
+  expect((await issue()).status).toBe(201)
+  expect(sentInviteRecipients).toEqual(['12025550100', '12025550100', '12025550101'])
+})
+
+test('an unresolved dispatch still blocks correction after link revocation and is never automatically repeated', async () => {
+  const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1', phone: '+12025550100', updatedAt: new Date('2026-01-01') })
+  payments.push({ id: 'paid-fixture', comprehensiveExamCandidateId: c.id, purpose: 'SERVICE_FEE', status: 'PAID', amount: 50 })
+  invitations.push({ id: 'unknown-delivery', candidateId: c.id, status: 'REVOKED', emailStatus: 'SENDING', whatsappStatus: 'SENDING', createdAt: new Date() })
+  const result = await candidateRoute.PATCH(new NextRequest('http://localhost/x', { method: 'PATCH',
+    body: JSON.stringify({ action: 'edit', expectedUpdatedAt: c.updatedAt.toISOString(), phone: '+12025550101', reason: 'Synthetic correction' }),
+  }), ctx('exam-1', c.id))
+  expect(result.status).toBe(409)
+  expect((await result.json()).code).toBe('INVITATION_SENDING')
+  const issue = await invitationsRoute.POST(new NextRequest('http://localhost/x', { method: 'POST' }), ctx('exam-1', c.id))
+  expect(issue.status).toBe(409)
+  expect((await issue.json()).code).toBe('INVITATION_SENDING')
+  expect(sentInviteRecipients).toHaveLength(0)
+  expect(c.phone).toBe('+12025550100')
 })
 
 describe('admin direct payment — official invoice and receipt', () => {
