@@ -58,7 +58,7 @@ export function pathForView(view: View, params: Record<string, string | null | u
       return id ? `/programs/${enc(id)}` : '/programs'
     }
     case 'apply':
-      return '/apply'
+      return params.tab === 'track' ? '/apply?tab=track' : '/apply'
     case 'auth':
       return params.tab === 'register' ? '/register' : '/login'
     case 'dashboard': {
@@ -111,6 +111,7 @@ export function pathForView(view: View, params: Record<string, string | null | u
 export interface AppRouteState {
   view: View
   authTab?: 'login' | 'register'
+  applyTab?: 'apply' | 'track'
   programsFilter?: string | null
   programDetailsId?: string | null
   activeProgramId?: string | null
@@ -157,6 +158,7 @@ export function routeStateFromLocation(pathname: string, search: string): AppRou
   if (isValidAppView(legacy)) {
     return {
       view: legacy,
+      ...(legacy === 'apply' && q.get('tab') === 'track' ? { applyTab: 'track' as const } : {}),
       programsFilter: q.get('filter') || null,
       programDetailsId: legacy === 'program-detail' ? (q.get('programId') || q.get('program') || q.get('slug')) : null,
       activeProgramId: legacy === 'dashboard' ? (q.get('programId') || q.get('program') || null) : null,
@@ -171,7 +173,7 @@ export function routeStateFromLocation(pathname: string, search: string): AppRou
   if (!first) return { view: 'home' as View }
   if (first === 'programs' && second) return { view: 'program-detail' as View, programDetailsId: second }
   if (first === 'programs') return { view: 'programs' as View, programsFilter: q.get('filter') || null }
-  if (first === 'apply') return { view: 'apply' as View }
+  if (first === 'apply') return q.get('tab') === 'track' ? { view: 'apply' as View, applyTab: 'track' } : { view: 'apply' as View }
   if (first === 'login' || first === 'auth') return { view: 'auth' as View, authTab: 'login' }
   if (first === 'dashboard' && second === 'program' && third) return { view: 'dashboard' as View, activeProgramId: third }
   if (first === 'dashboard') return { view: 'dashboard' as View }
