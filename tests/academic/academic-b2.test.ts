@@ -301,6 +301,73 @@ describe('academic B2 safety', () => {
     expect(certificate.valid).toBe(false)
   })
 
+  test('historical comprehensive restoration requires original issuance evidence', async () => {
+    Object.assign(certificate, {
+      type: 'COMPREHENSIVE_EXAM', comprehensiveExamId: 'exam-fixture',
+      certificateScope: 'specialization-fixture', grade: '85%', valid: false,
+      revokedAt: new Date('2026-02-01'), revokedById: 'admin-1', revokedReason: 'Synthetic revocation',
+    })
+    const before = { ...certificate }
+    const restored: any[] = []
+    const evidence = { details: `${certificate.serial} — ${certificate.holderName} — student@example.test — امتحان شامل 85% — التخصص: ${certificate.program}` }
+    let issuance: any[] = []
+    const originalAttempt = { id: 'attempt-fixture', score: 85, candidate: { id: 'candidate-fixture', email: 'student@example.test' } }
+    let matching = [originalAttempt]
+    const oldTransaction = db.$transaction
+    db.$transaction = async (fn: any) => fn({
+      comprehensiveExam: { findUnique: async () => ({ specializationProgramId: 'specialization-fixture', programId: 'equivalency-fixture' }) },
+      user: { findUnique: async () => ({ id: 'student-1', email: 'student@example.test', role: 'STUDENT' }) },
+      enrollment: { findUnique: async () => ({ userId: 'student-1', programId: 'equivalency-fixture', status: 'COMPLETED' }) },
+      comprehensiveExamAttempt: {
+        findFirst: async () => null,
+        findMany: async ({ where }: any) => {
+          expect(where).toMatchObject({ examId: 'exam-fixture', status: 'GRADED', passed: true,
+            submittedAt: { lte: before.issuedAt },
+            candidate: { examId: 'exam-fixture', userId: null, status: 'APPROVED', fullName: before.holderName, createdAt: { lte: before.issuedAt } } })
+          return matching
+        },
+      },
+      certificate: {
+        updateMany: async ({ where, data }: any) => {
+          if (!matchWhere(certificate, where)) return { count: 0 }
+          certificate = { ...certificate, ...data }
+          return { count: 1 }
+        },
+        findUniqueOrThrow: async () => ({ ...certificate }),
+      },
+      auditLog: {
+        findMany: async ({ where }: any) => {
+          expect(where).toEqual({ action: 'QUALIFY_COMPREHENSIVE_EXAM', entity: 'Certificate', entityId: before.id })
+          return issuance
+        },
+        create: async ({ data }: any) => { restored.push(data); return data },
+      },
+    })
+    const restore = () => adminCertificatesRoute.PATCH(new NextRequest('https://academy.test/api/admin/certificates', {
+      method: 'PATCH', body: JSON.stringify({ id: before.id, action: 'restore', reason: 'Synthetic correction' }),
+    }))
+    try {
+      expect((await restore()).status).toBe(409)
+      issuance = [{ details: 'Unrelated issuance' }]
+      expect((await restore()).status).toBe(409)
+      issuance = [evidence]
+      matching = [originalAttempt, { ...originalAttempt, id: 'second-attempt' }]
+      expect((await restore()).status).toBe(409)
+      matching = [{ ...originalAttempt, score: 90 }]
+      expect((await restore()).status).toBe(409)
+      expect(certificate).toEqual(before)
+      expect(restored).toHaveLength(0)
+      matching = [originalAttempt]
+      expect((await restore()).status).toBe(200)
+      expect(certificate).toEqual({ ...before, valid: true, revokedAt: null, revokedReason: null, revokedById: null })
+      expect(restored).toHaveLength(1)
+      expect(restored[0].action).toBe('RESTORE_CERTIFICATE')
+      expect((await restore()).status).toBe(409)
+    } finally {
+      db.$transaction = oldTransaction
+    }
+  })
+
   test('legacy restoration preserves original certificate and records prior revocation, with no repeat', async () => {
     const before = { serial: certificate.serial, qrToken: certificate.qrToken, issuedAt: certificate.issuedAt, grade: certificate.grade, stampedFileKey: 'legacy/file.pdf' }
     Object.assign(certificate, before, { legacy: true, valid: false, revokedAt: new Date(), revokedById: 'admin-1', revokedReason: 'إلغاء بالخطأ' })
