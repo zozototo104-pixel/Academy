@@ -1965,6 +1965,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
         <div className="space-y-2">
           {candidates.map((c) => {
             const inv = c.invitation
+            const dispatchPending = c.invitationDispatchPending === true || inv?.emailStatus === 'SENDING' || inv?.whatsappStatus === 'SENDING'
             // الرابط يظهر هنا بعد الإصدار/التجديد مباشرة؛ والروابط القديمة تظهر في قائمة «عرض الدعوات».
             const inviteUrl = inviteUrlByCandidate[c.id]
             const needsQualify = c.attempt?.status === 'GRADED' && c.attempt?.passed && !c.attempt?.certificateSerial
