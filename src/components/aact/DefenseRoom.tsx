@@ -1237,44 +1237,68 @@ ${recent || 'بدأت الجلسة للتو.'}
     }, 150)
   }, [])
 
+  const screenSharePending = useRef(false)
   const toggleScreenShare = useCallback(async () => {
+    if (privateVoiceLock.current || screenSharePending.current || !myPeerId.current || !pollRef.current) return
+    const peerAtRequest = myPeerId.current
+    const pollAtRequest = pollRef.current
+    const isCurrentRoom = () => myPeerId.current === peerAtRequest && pollRef.current === pollAtRequest
+    screenSharePending.current = true
+    let display: MediaStream | null = null
     try {
-      if (sharing) {
-        // إعادة كاميرا الطالب بدل الشاشة
-        screenStreamRef.current?.getTracks().forEach((t) => t.stop())
+      if (screenStreamRef.current) {
+        const previous = screenStreamRef.current
         screenStreamRef.current = null
+        previous.getTracks().forEach(track => track.stop())
         setSharing(false)
         await restoreCameraTrack()
-        toast({ title: 'عُرضت كاميرتك مجدداً', description: 'انتهت مشاركة الشاشة' })
+        if (isCurrentRoom()) toast({ title: 'انتهت مشاركة الشاشة' })
         return
       }
-      const display = await (navigator.mediaDevices as any).getDisplayMedia({ video: true, audio: false })
-      screenStreamRef.current = display
-      const screenTrack = display.getVideoTracks()[0]
-      if (screenTrack) {
-        // إن أنهى المتصفح المشاركة من شريط المتصفح نستعيد الكاميرا تلقائياً
-        screenTrack.addEventListener('ended', () => {
-          screenStreamRef.current = null
-          setSharing(false)
-          restoreCameraTrack()
-        })
-        for (const [, pc] of peersRef.current) {
-          const sender = pc.getSenders().find((s) => s.track?.kind === 'video')
-          try { await sender?.replaceTrack(screenTrack) } catch {}
-        }
+      display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false })
+      if (!isCurrentRoom() || privateVoiceLock.current) {
+        display.getTracks().forEach(track => track.stop())
+        return
       }
+      const screenTrack = display.getVideoTracks()[0]
+      if (!screenTrack || screenTrack.readyState !== 'live') {
+        display.getTracks().forEach(track => track.stop())
+        return
+      }
+      const currentDisplay = display
+      screenStreamRef.current = currentDisplay
+      screenTrack.addEventListener('ended', () => {
+        if (screenStreamRef.current !== currentDisplay || !isCurrentRoom()) return
+        screenStreamRef.current = null
+        currentDisplay.getTracks().forEach(track => track.stop())
+        setSharing(false)
+        void restoreCameraTrack()
+      })
+      for (const [, pc] of peersRef.current) {
+        if (!isCurrentRoom() || screenStreamRef.current !== currentDisplay) return
+        const sender = pc.getSenders().find(s => s.track?.kind === 'video')
+        try { await sender?.replaceTrack(screenTrack) } catch {}
+      }
+      if (!isCurrentRoom() || screenStreamRef.current !== currentDisplay || screenTrack.readyState !== 'live') return
       setSharing(true)
       setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = display
+        if (isCurrentRoom() && screenStreamRef.current === currentDisplay && videoRef.current) {
+          videoRef.current.srcObject = currentDisplay
           videoRef.current.play().catch(() => {})
         }
       }, 150)
-      toast({ title: 'مشاركة الشاشة تعمل', description: 'يتلقى أعضاء اللجنة والمستشار الذكي شاشتك الآن — عُرض شرائح بحثك' })
+      toast({ title: 'مشاركة الشاشة تعمل', description: 'يتلقى المشاركون المتصلون شاشتك الآن — لا تعرض معلومات سرية.' })
     } catch {
-      toast({ title: 'تعذرت مشاركة الشاشة', description: 'اسمح بالوصول أو اختر نافذة للعرض', variant: 'destructive' })
+      if (display && screenStreamRef.current === display) {
+        screenStreamRef.current = null
+        display.getTracks().forEach(track => track.stop())
+        if (isCurrentRoom()) { setSharing(false); await restoreCameraTrack() }
+      }
+      if (isCurrentRoom()) toast({ title: 'تعذرت مشاركة الشاشة', description: 'اسمح بالوصول أو اختر نافذة للعرض', variant: 'destructive' })
+    } finally {
+      screenSharePending.current = false
     }
-  }, [sharing, restoreCameraTrack, toast])
+  }, [restoreCameraTrack, toast])
 
   const answeredCount = messages.filter((m) => m.role === 'STUDENT').length
   const inProgress = messages.length > 0 && !finished
