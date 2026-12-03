@@ -1254,7 +1254,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     }
     // Check server-rendered content without hydration or a stored browser session.
     // Direct links must not include the welcome hero before the intended route loads.
-    const coldContext = await browser.newContext({ baseURL: 'http://127.0.0.1:3000', javaScriptEnabled: false })
+    const coldContext = await browser.newContext({ baseURL: process.env.E2E_BASE_URL, ignoreHTTPSErrors: true, javaScriptEnabled: false })
     try {
       const coldPage = await coldContext.newPage()
       for (const target of ['/login', '/register', '/admin?tab=students', '/dashboard', '/supervisor', '/?view=admin&tab=certs', '/?view=auth']) {
