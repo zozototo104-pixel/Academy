@@ -18,6 +18,27 @@ A check mark denotes implementation, not production acceptance. Counts are check
 
 ## Independent audit remediation checkpoint — 2026-12-03
 
+### Responsive audit report on 25a7be6 — eight findings
+
+The uploaded independent HTML report records 111 display cases across seven widths (777 measurements), using a local Chromium build and synthetic PostgreSQL data. It is not real-device or deployed-preview certification. The following code remediations were saved and re-read:
+
+| Finding | Remediation commits | Status |
+| --- | --- | --- |
+| Account/navigation controls clipped at laptop widths | fe00d32 | Compact menu retained below 1536px; wider desktop container |
+| LIVE payment choice clipped at 360–414px | 439a481 | Stacked description and accessible two-choice layout; no setting changed |
+| Admission card and assigned supervisor squeezed at 640–820px | 84e14f6, 7c49599 | Separate data and action rows; full-width wrapping selector |
+| Draft, archive and supervisor research overflow | 5a8e009, 41d1c16, a6e049e, bb43c02 | Long unbroken names wrap, history and report containers shrink |
+| TURN save control clipped on mobile | 84e9c62 | Status and save stack on narrow screens; no setting changed |
+| Scheduling dialog close overlaps title icon | 8367402 | Separate Arabic-labelled 44px control |
+| Chat clear button clipped at 360px | 7e880b9 | Wrapping toolbar and accessible label |
+| Assignment reference unit choice truncated | 866c294 | Wider wrapping selected value |
+
+All eight remain pending independent visual retest on the final SHA. A literal replacement defect in the first admission patch duplicated source around a currency template; the follow-up 7c49599 removed the duplicated source and preserved the displayed currency, with full-file readback. No production or QA writes, payments, or real message sends were performed.
+
+The preceding checkpoint d25c068 passed [continuous Chromium](https://github.com/zozototo104-pixel/Academy/actions/runs/47099193993/job/144228134574) including PUBLIC, SUPERVISOR, FILENAME and SCHEDULED checkpoints; TypeScript, Prisma drift, Academic AI and bundle also passed. CI and Build on that head were cancelled by subsequent pushes. The new code is not covered by those results. 18bf563 and 6d855eb add non-mutating trial-click checks for account controls in all three roles at 1024, 1100, 1200, 1280, 1366, 1536 and 1920; payment and TURN at 320–1280; and admission supervisor selection at 360, 640, 768, 820, 1024 and 1280. 8dc4f7f requires the ACCOUNT_SETTINGS checkpoint. The full 111-case matrix and remaining five visual findings require re-execution; keep PR 235 draft pending all release gates, including invitation dispatch recovery, QA migration discrepancy and live audio/video/device verification.
+
+
+
 **Verified checkpoint: 68e003d02144323c1ae88bf445d450c2f4d249da.** All seven workflows concluded SUCCESS: [CI](https://github.com/zozototo104-pixel/Academy/actions/runs/47094702063), [Build](https://github.com/zozototo104-pixel/Academy/actions/runs/47094702079), [TypeScript/ESLint](https://github.com/zozototo104-pixel/Academy/actions/runs/47094702279), [Prisma drift](https://github.com/zozototo104-pixel/Academy/actions/runs/47094702170), [Academic AI](https://github.com/zozototo104-pixel/Academy/actions/runs/47094702256), [bundle](https://github.com/zozototo104-pixel/Academy/actions/runs/47094702071), [continuous browser journey](https://github.com/zozototo104-pixel/Academy/actions/runs/47094702073). [Isolated PostgreSQL audit](https://github.com/zozototo104-pixel/Academy/actions/runs/47094702063/job/144212466765) recorded 40 research tests passed, zero failures. Vercel reported Ready. The full-journey workflow's automatic run did NOT execute the manual deployed QA smoke and authenticated QA jobs. None of this constitutes real-device or final QA acceptance.
 
 Subsequent changes correct mobile supervisor notification access (6ed4378), add mobile email/tracking entries (64a59fc), and extend the continuous isolated Chromium journey (3b0e5b1, 449ae6f, 39e1935, b708dc8, 270d03a). Four distinct checkpoint markers cover the login title/direct tracking/history/reload; eligible supervisor proposal, permanent numeric labels, notification dismissal and bounded email dialog; long uploaded filename; and the reason for blocking a title proposal after scheduling. Viewports: 320, 390, 414, 1024, 1366, 1920 CSS pixels. Tests use the actual locally built application, synthetic staff/student, local PostgreSQL and loopback services, not production or a live provider. All new checkpoints require successful execution on the newer exact SHA before they can be counted as passed. The actual QA device matrix, full admin-table and cosmetic review, QA migration discrepancy, dispatch recovery, real A/V, and independent final retest remain open.
