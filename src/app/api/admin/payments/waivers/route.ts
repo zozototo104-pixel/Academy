@@ -1184,13 +1184,14 @@ export async function PATCH(req: NextRequest) {
     }
     if (action === 'TOGGLE_POLICY') {
       const id = policyId(body.policyId)
+      if (typeof body.active !== 'boolean') throw grantError('يجب تحديد حالة المنحة المطلوبة صراحةً', 400)
+      const active = body.active as boolean
       const updated = await db.$transaction(async (tx) => {
         const row = await lockPolicy(tx, id)
-        // Existing callers may toggle, but the new UI sets an explicit state
-        // and supplies its version, making stale and repeated requests safe.
-        if (typeof body.active === 'boolean') assertPolicyVersion(row, body.expectedUpdatedAt)
+        assertPolicyVersion(row, body.expectedUpdatedAt)
+        if (row.active === active) return toGrantPolicy(row)
         const record = await tx.scholarshipDefinition.update({
-          where: { id }, data: { active: typeof body.active === 'boolean' ? body.active : !row.active, updatedAt: nextPolicyVersion(row) },
+          where: { id }, data: { active, updatedAt: nextPolicyVersion(row) },
           include: policyRelations,
         })
         return toGrantPolicy(record)
