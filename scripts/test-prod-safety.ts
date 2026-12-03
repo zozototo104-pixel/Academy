@@ -332,7 +332,7 @@ function testPrismaDeployPreviewPushSkips() {
     'POSTGRES_URL_NON_POOLING', 'DATABASE_POSTGRES_URL', 'POSTGRES_URL', 'DATABASE_POSTGRES_PRISMA_URL',
     'POSTGRES_PRISMA_URL', 'DATABASE_URL', 'DATABASE_SUPABASE_URL', 'SUPABASE_URL']) delete env[key]
   const fixtureUrl = 'postgresql://fixture:fixture@127.0.0.1:1/academy_audit'
-  const runDeploy = (flags: string[], overrides: NodeJS.ProcessEnv) => spawnSync(command, ['scripts/prisma-deploy.ts', ...flags], {
+  const runDeploy = (flags: string[], overrides: Partial<NodeJS.ProcessEnv>) => spawnSync(command, ['scripts/prisma-deploy.ts', ...flags], {
     cwd: process.cwd(),
     env: { ...env, DATABASE_URL: fixtureUrl, DIRECT_URL: fixtureUrl, AACT_QA_DB_IDENTITY: '', ...overrides },
     encoding: 'utf8',
