@@ -165,6 +165,12 @@ export async function POST(req: NextRequest) {
     // A managed attempt is controlled by the authenticated human lifecycle.
     // Do not let the legacy AI endpoint start/end it, delete history or overwrite recordings.
     if (thesis.defenseSessions?.length) return NextResponse.json({ error: 'هذه جلسة بشرية مستقلة؛ يتولى رئيس اللجنة أو الإدارة بدءها وإنهاءها. مسارات الذكاء والتسجيل القديمة غير متاحة لهذه المحاولة.', code: 'MANAGED_DEFENSE' }, { status: 409 })
+    // Academic policy: an AI must never start, conduct, assess or end an
+    // official defense independently. Preserve historical evidence and the
+    // existing recording upload path; staff handle historical cases manually.
+    if (['start', 'answer', 'end', 'transcript', 'ai-note', 'live-turn'].includes(String(action))) {
+      return NextResponse.json({ error: 'المناقشة بشرية. راجع الإدارة لتوثيق الموعد والمحضر والنتيجة؛ الاستشارة الصوتية الخاصة متاحة لرئيس اللجنة في المحاولة المُدارة فقط.', code: 'HUMAN_DEFENSE_REQUIRED' }, { status: 409 })
+    }
     const legacyDefense = thesis.status === 'SCHEDULED' && thesis.extractionStatus == null && !thesis.fileStorageKey
     if (['start', 'answer', 'end'].includes(String(action)) && !legacyDefense && thesis.extractionStatus !== 'READY') {
       return NextResponse.json({ error: 'يجب رفع البحث ومعالجته قبل المناقشة' }, { status: 409 })
