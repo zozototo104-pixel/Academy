@@ -1,5 +1,4 @@
-import { db } from '@/lib/db'
-import { notify } from '@/lib/notify'
+import { isAactTestEmail } from '@/lib/prod-safety'
 import { enqueueOutbox } from '@/lib/outbox'
 
 // Scholarship organization layer: seat reservations, expiry release and
@@ -356,26 +355,19 @@ export async function notifyWaitlistForFreeSeats(
   programId: string,
 ): Promise<number> {
   if (!scholarshipOrganizationEnabled()) return 0
-  // Serialize concurrent passes for the same campaign+program under a
-  // database advisory lock. Per-entry claims alone cannot bound the
-  // batch: two executors reading the same snapshot would each spend the
-  // same free seat on a different student. Inside the lock the second
-  // pass recomputes free seats and invitations from committed state, so
-  // invitations for one opening never exceed the seats actually free.
+  // Serialize all campaign state transitions and invitations on the same
+  // definition row, including callers already inside a transaction.
+  // This also bounds concurrent invitations across all programs.
+  const pass = (tx: any) => notifyWaitlistPass(tx, definitionId, programId)
   if (typeof client.$transaction === 'function') {
     try {
-      return await client.$transaction(async (tx: any) => {
-        if (typeof tx.$executeRaw === 'function') {
-          await tx.$executeRaw`SELECT pg_advisory_xact_lock(191191, hashtext(${'waitlist:' + definitionId + ':' + programId}))`
-        }
-        return notifyWaitlistPass(tx, definitionId, programId)
-      })
+      return await client.$transaction(pass)
     } catch (error) {
       console.error('Waitlist notify pass failed under lock; a later pass will retry:', error)
       return 0
     }
   }
-  return notifyWaitlistPass(client, definitionId, programId)
+  return pass(client)
 }
 
 async function notifyWaitlistPass(
@@ -383,6 +375,8 @@ async function notifyWaitlistPass(
   definitionId: string,
   programId: string,
 ): Promise<number> {
+  const locked = await client.$queryRaw`SELECT id FROM "ScholarshipDefinition" WHERE id = ${definitionId} FOR UPDATE`
+  if (locked.length !== 1) return 0
   const { definition, program } = await loadCampaignForProgram(client, definitionId, programId)
     .catch(() => ({ definition: null, program: null }))
   if (!definition || !program) return 0
@@ -470,7 +464,19 @@ async function notifyWaitlistPass(
       }).catch(() => {})
       continue
     }
-    await notify(entry.userId, 'SCHOLARSHIP_WAITLIST_OPENING', title, body, '/dashboard')
+    // Persist immediate platform delivery and its outbox marker together.
+    // The generic dispatcher must not create a second platform notification.
+    const user = await client.user.findUnique({ where: { id: entry.userId, status: 'ACTIVE' }, select: { email: true } })
+    const eligible = !!user && !isAactTestEmail(user.email)
+    const platformClaim = await client.notificationOutbox.updateMany({
+      where: { id: queued.id, status: 'PENDING' },
+      data: { status: 'SENT', sentAt: new Date(), ...(eligible ? {} : { emailStatus: 'SKIPPED' }) },
+    })
+    if (platformClaim.count === 1 && eligible) {
+      await client.notification.create({
+        data: { userId: entry.userId, type: 'SCHOLARSHIP_WAITLIST_OPENING', title, body, link: '/dashboard' },
+      })
+    }
     slots--
     notified++
   }
