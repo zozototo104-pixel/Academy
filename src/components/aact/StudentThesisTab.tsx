@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { api } from '@/lib/store'
+import { DefenseZoomJoin } from '@/components/aact/DefenseZoomJoin'
 import { ThesisFileReport, type ArchivedThesisFile } from '@/components/aact/ThesisFileReport'
 import { StudentThesisExtensionPanel, type ThesisDeadlineInfo, type ThesisExtensionItem } from '@/components/aact/ThesisExtensions'
 import { deriveThesisJourney, thesisResultLabel, type JourneyState } from '@/lib/thesis-journey'
@@ -609,7 +610,8 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
               {!inactiveDefense && (!thesis.defenseMode || thesis.defenseMode === 'ACADEMY') && <Button onClick={() => setRoomOpen(true)} className="bg-[#c9a227] font-black text-black hover:bg-[#e0b83a]">
                 <Video className="ml-1 h-4 w-4" /> دخول قاعة المناقشة
               </Button>}
-              {!inactiveDefense && thesis.defenseMeetingUrl && (
+              {!inactiveDefense && thesis.status === 'SCHEDULED' && thesis.defenseMode === 'ZOOM' && thesis.defenseSessions?.[0]?.id && <DefenseZoomJoin key={thesis.defenseSessions[0].id} sessionId={thesis.defenseSessions[0].id} title={thesis.title} />}
+              {!inactiveDefense && thesis.defenseMeetingUrl && (thesis.defenseMode !== 'ZOOM' || !thesis.defenseSessions?.length) && (
                 <a
                   href={thesis.defenseMeetingUrl}
                   target="_blank"
