@@ -143,7 +143,7 @@ export function AdminSupervisorsTab() {
           <div className="grid gap-3 rounded-2xl border border-[#0f2b46]/10 bg-white p-4 md:grid-cols-2 lg:grid-cols-5">
             <Input placeholder="اسم المشرف" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
             <Input placeholder="البريد الإلكتروني" type="email" dir="ltr" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
-            <Input placeholder="كلمة مرور مؤقتة" type="text" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+            <SupervisorPasswordInput label="كلمة مرور مؤقتة" value={form.password} onChange={password => setForm(old => ({ ...old, password }))} />
             <Input placeholder="الجوال" dir="ltr" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
             <Input placeholder="الدولة" value={form.country} onChange={(e) => setForm({ ...form, country: e.target.value })} />
           </div>
