@@ -1174,7 +1174,54 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     await expect(learnerPage.getByText('الشهادة صحيحة وموثقة', { exact: true })).toBeVisible()
     expect(await db.notificationOutbox.count({ where: { idempotencyKey: { startsWith: 'thesis-eligible:' + enrollmentId + ':' } } })).toBe(3)
     console.log('BROWSER_NO_RESEARCH 3/3: certificate verified without research, other program remains active')
-        // Title choice and approval are real student/staff endpoint calls.
+    // Verify the assigned supervisor against the actual eligible registration.
+    const supervisorPage = await actorPage(supervisor)
+    const supervisorViewport = supervisorPage.viewportSize()
+    await supervisorPage.setViewportSize({ width: 1366, height: 900 })
+    await supervisorPage.goto('/supervisor')
+    const studentSelection = supervisorPage.locator('aside button').filter({ hasText: learner.name }).filter({ hasText: program.titleAr })
+    await expect(studentSelection).toHaveCount(1, { timeout: 60_000 })
+    await studentSelection.click()
+    await supervisorPage.getByRole('tab', { name: 'بحث ومناقشة', exact: true }).click()
+    await expect(supervisorPage.getByRole('button', { name: 'إرسال المقترح الاختياري', exact: true })).toBeVisible()
+    await supervisorPage.getByRole('tab', { name: 'اختبار خاص', exact: true }).click()
+    for (const width of auditViewports) {
+      await supervisorPage.setViewportSize({ width, height: 844 })
+      for (const field of ['الفصل الدراسي', 'عدد الأسئلة', 'مدة الاختبار بالدقائق', 'درجة النجاح (%)']) {
+        await fitWidth(supervisorPage.getByRole('spinbutton', { name: field, exact: true }), 'supervisor assessment ' + field + ' at ' + width)
+      }
+    }
+    await supervisorPage.setViewportSize({ width: 390, height: 844 })
+    const mobileMenu = supervisorPage.getByRole('button', { name: 'القائمة', exact: true })
+    await mobileMenu.click()
+    const bell = supervisorPage.getByRole('button', { name: 'الإشعارات', exact: true })
+    const closeBell = supervisorPage.getByRole('button', { name: 'إغلاق الإشعارات', exact: true })
+    await bell.click()
+    await expect(closeBell).toBeVisible()
+    await supervisorPage.keyboard.press('Escape')
+    await expect(bell).toHaveAttribute('aria-expanded', 'false')
+    await bell.click()
+    await closeBell.click()
+    await expect(bell).toHaveAttribute('aria-expanded', 'false')
+    await bell.click()
+    await supervisorPage.getByText('القائمة الرئيسية', { exact: true }).click()
+    await expect(bell).toHaveAttribute('aria-expanded', 'false')
+    await supervisorPage.getByRole('button', { name: 'إعدادات البريد الإلكتروني', exact: true }).click()
+    const emailDialog = supervisorPage.getByRole('dialog', { name: 'إعدادات البريد الإلكتروني', exact: true })
+    const closeEmail = emailDialog.getByRole('button', { name: 'إغلاق', exact: true })
+    for (const width of auditViewports) {
+      await supervisorPage.setViewportSize({ width, height: 844 })
+      await fitWidth(emailDialog, 'supervisor email dialog at ' + width)
+      await expect.poll(async () => {
+        const box = await closeEmail.boundingBox()
+        return Boolean(box && box.x >= -2 && box.x + box.width <= width + 2 && box.y >= -2 && box.y + box.height <= 846)
+      }).toBe(true)
+    }
+    await supervisorPage.keyboard.press('Escape')
+    await expect(emailDialog).toHaveCount(0)
+    if (supervisorViewport) await supervisorPage.setViewportSize(supervisorViewport)
+    console.log('BROWSER_AUDIT_UI_SUPERVISOR: eligible title, numeric labels, mobile bell dismissal and email dialog at six widths')
+    // Title choice and approval are real student/staff endpoint calls.
     const proposed = (await check(await proposal(), 'student title')).request
     actor = outsider
     await check(await titleAction(request({ action: 'REVIEW', requestId: proposed.id, status: 'APPROVED' })), 'foreign supervisor cannot approve', 403)
