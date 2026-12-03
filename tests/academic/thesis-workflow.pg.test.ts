@@ -2726,12 +2726,16 @@ pgTest('conditional and re-defense decisions preserve defended version, human ap
         expect(notices.length).toBe(2);expect(JSON.stringify(notices)).not.toContain(decision.reason)
         expect(JSON.stringify(notices)).not.toContain(decision.studentInstructions)
         expect(new Set(notices.map(n=>n.recipientUserId))).toEqual(new Set([student.id,supervisor.id]))
-        const resolve={...decision,requestId:key+'-resolve',kind:'',action:kind==='CONDITIONAL_PASS'?'CONFIRM_CONDITIONAL':'SCHEDULE_REDEFENSE',writtenScore:77,committeeConfirmedRevision:true,scheduledAt:new Date(Date.now()+86400000).toISOString(),mode:'ZOOM',meetingUrl:'https://zoom.us/j/123'}
+        const resolve={...decision,requestId:key+'-resolve',kind:'',action:kind==='CONDITIONAL_PASS'?'CONFIRM_CONDITIONAL':'SCHEDULE_REDEFENSE',writtenScore:77,committeeConfirmedRevision:true,scheduledAt:new Date(Date.now()+86400000).toISOString(),mode:'ZOOM',meetingUrl:'https://zoom.us/j/12345678901'}
         if(kind!=='REDEFENSE_REQUIRED'){
           expect((await outcome(request(resolve))).status).toBe(409)
           await db.thesisFileVersion.create({data:{thesisId:thesis.id,version:1,storageKey:scheduled.fileStorageKey!}})
           await db.thesisSubmission.update({where:{id:thesis.id},data:{status:'SUBMITTED',fileVersion:2,supervisorReadyVersion:2,extractionStatus:'READY',fileStorageKey:'thesis/'+key+'-revised'}})
           resolve.fileVersion=2
+        }
+        if (kind !== 'CONDITIONAL_PASS') {
+          expect((await outcome(request({ ...resolve, meetingUrl: 'https://zoom.us/pricing' }))).status).toBe(400)
+          expect(await db.defenseSession.count({ where: { thesisId: thesis.id } })).toBe(1)
         }
         const resolved=await outcome(request(resolve))
         expect(resolved.status).toBe(200)
