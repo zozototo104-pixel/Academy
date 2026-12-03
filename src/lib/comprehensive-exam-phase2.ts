@@ -631,7 +631,11 @@ export async function sendComprehensiveExamInvite(
       }
     }
   } catch (e: any) {
-    const rejected = e instanceof WhatsAppTemplateRequestError && isDefinitiveWhatsAppRejection(e.httpStatus, e.errorCode, e.hasMessageId)
+    // Only the structured rejection shape emitted by the Cloud request helper
+    // can establish non-acceptance. A generic transport error is ambiguous.
+    const rejected = e instanceof Error && 'httpStatus' in e && 'errorCode' in e && 'hasMessageId' in e &&
+      typeof e.httpStatus === 'number' && e.hasMessageId === false &&
+      isDefinitiveWhatsAppRejection(e.httpStatus, e.errorCode, e.hasMessageId)
     delivery.whatsapp = whatsappRequestStarted && !rejected
       ? { status: 'SENDING', error: 'نتيجة قبول واتساب غير محسومة — راجع سجل Meta قبل إعادة الإرسال' }
       : { status: 'FAILED', error: String(e?.message || e).slice(0, 300) }
