@@ -6,6 +6,7 @@ import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { cleanResearchText as clean, lockedResearch, ResearchError } from '@/lib/thesis-supervision'
 import { currentDefenseSession, defenseStartWindow, createScheduledDefenseSession } from '@/lib/defense-sessions'
 import { defenseModes, externalDefense } from '@/lib/thesis-meeting'
+import { defenseZoomUrl } from '@/lib/defense-zoom-sdk'
 import { getServiceFlow } from '@/lib/service-flows'
 import { archiveHash } from '@/lib/defense-archive'
 import { researchScopeRevision } from '@/lib/thesis-supervision'
@@ -76,6 +77,9 @@ async function legacyAdoptionCheck(tx: Prisma.TransactionClient, thesis: LegacyR
     reasons.push('النسخة الحالية ليست معالجة ومعتمدة الجاهزية')
   }
   if (!Object.hasOwn(defenseModes, thesis.defenseMode)) reasons.push('طريقة المناقشة غير معروفة')
+  if (thesis.defenseMode === 'ZOOM' && !defenseZoomUrl(thesis.defenseMeetingUrl)) {
+    reasons.push('رابط الانضمام إلى اجتماع Zoom غير صالح؛ يلزم تصحيحه قبل اعتماد الموعد')
+  }
   if (externalDefense(thesis.defenseMode) || thesis.defenseMeetingUrl) {
     try { const link = new URL(thesis.defenseMeetingUrl || ''); if (link.protocol !== 'https:' || link.username || link.password) throw Error('invalid') }
     catch { reasons.push('رابط الاجتماع غير آمن أو مفقود') }
