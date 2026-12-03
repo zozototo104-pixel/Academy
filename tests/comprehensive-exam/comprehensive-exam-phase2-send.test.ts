@@ -3,8 +3,8 @@
 import { describe, expect, mock, test } from 'bun:test'
 
 let settings: Record<string, string> = {}
-let emailBehavior: 'SENT' | 'SKIPPED' | 'FAILED' | 'THROW' = 'SENT'
-let whatsappBehavior: 'OK' | 'THROW' = 'OK'
+let emailBehavior: 'SENT' | 'SKIPPED' | 'FAILED' | 'UNKNOWN' | 'THROW' = 'SENT'
+let whatsappBehavior: 'OK' | 'REJECTED' | 'TIMEOUT' | 'PREFLIGHT' = 'OK'
 let sentEmails: any[] = []
 let sentWhatsApps: any[] = []
 let archivedWhatsApps: any[] = []
@@ -35,9 +35,12 @@ mock.module('@/lib/mailer', () => ({
   },
 }))
 mock.module('@/lib/whatsapp-cloud', () => ({
-  sendOfficialWhatsAppTemplate: async (to: string, template: string, params: string[], options?: { languageCode?: string; wabaId?: string; headerImageUrl?: string }) => {
-    if (whatsappBehavior === 'THROW') throw new Error('Meta: insufficient balance (402)')
-    sentWhatsApps.push({ to, template, params, options })
+  sendOfficialWhatsAppTemplate: async (to: string, template: string, params: string[], options?: { languageCode?: string; wabaId?: string; headerImageUrl?: string; beforeRequest?: () => void }) => {
+    if (whatsappBehavior === 'PREFLIGHT') throw new Error('template preflight rejected')
+    options?.beforeRequest?.()
+    if (whatsappBehavior === 'REJECTED') throw Object.assign(new Error('Meta: insufficient balance (402)'), { httpStatus: 402, errorCode: 131042, hasMessageId: false })
+    if (whatsappBehavior === 'TIMEOUT') throw new Error('response timed out after request')
+    sentWhatsApps.push({ to, template, params, options: { languageCode: options?.languageCode, wabaId: options?.wabaId, headerImageUrl: options?.headerImageUrl } })
     return { messages: returnedMessageId ? [{ id: returnedMessageId }] : [] }
   },
 }))
@@ -118,6 +121,7 @@ describe('sendComprehensiveExamInvite', () => {
     expect(d.email.status).toBe('SENT')
     expect(d.whatsapp.status).toBe('SENT')
     expect(sentEmails[0].to).toBe('a@b.com')
+    expect(sentEmails[0].deliveryPolicy).toBe('DURABLE_NOTIFICATION')
     expect(sentWhatsApps[0].template).toBe('comprehensive_exam_invite_ar')
     expect(sentWhatsApps[0].params[0]).toBe('أحمد محمد')
     expect(sentWhatsApps[0].params[1]).toBe('الامتحان الشامل — إدارة الأعمال')
@@ -162,7 +166,7 @@ describe('sendComprehensiveExamInvite', () => {
   test('WhatsApp provider failure: FAILED with the provider message, email still sent', async () => {
     reset()
     settings['COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE'] = 'comprehensive_exam_invite_ar'
-    whatsappBehavior = 'THROW'
+    whatsappBehavior = 'REJECTED'
     const d = await lib.sendComprehensiveExamInvite(inviteInput())
     expect(d.email.status).toBe('SENT')
     expect(d.whatsapp.status).toBe('FAILED')
@@ -177,14 +181,31 @@ describe('sendComprehensiveExamInvite', () => {
     expect(d.email.status).toBe('SKIPPED')
     expect(d.whatsapp.status).toBe('SENT')
   })
-  test('email throws: FAILED with the reason, WhatsApp still sent', async () => {
+  test('email throws: unresolved, WhatsApp independently sent', async () => {
     reset()
     settings['COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE'] = 'comprehensive_exam_invite_ar'
     emailBehavior = 'THROW'
     const d = await lib.sendComprehensiveExamInvite(inviteInput())
-    expect(d.email.status).toBe('FAILED')
-    expect(d.email.error).toContain('SMTP connection refused')
+    expect(d.email.status).toBe('SENDING')
+    expect(d.email.error).toContain('التحقق')
     expect(d.whatsapp.status).toBe('SENT')
+  })
+  test('ambiguous acceptance is distinct from a known preflight failure', async () => {
+    reset()
+    settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
+    emailBehavior = 'UNKNOWN'
+    whatsappBehavior = 'TIMEOUT'
+    const uncertain = await lib.sendComprehensiveExamInvite(inviteInput())
+    expect(uncertain.email.status).toBe('SENDING')
+    expect(uncertain.whatsapp.status).toBe('SENDING')
+    expect(archivedWhatsApps).toHaveLength(0)
+    reset()
+    settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
+    whatsappBehavior = 'PREFLIGHT'
+    const notSubmitted = await lib.sendComprehensiveExamInvite(inviteInput())
+    expect(notSubmitted.email.status).toBe('SENT')
+    expect(notSubmitted.whatsapp.status).toBe('FAILED')
+    expect(archivedWhatsApps).toHaveLength(0)
   })
   test('invalid phone: WhatsApp FAILED, email still sent', async () => {
     reset()
@@ -205,15 +226,14 @@ describe('sendComprehensiveExamInvite', () => {
     expect(sentWhatsApps).toHaveLength(1)
     expect(archivedWhatsApps).toHaveLength(0)
   })
-  test('Meta accepts without a message id: archive the template but warn about delivery tracking', async () => {
+  test('Meta responds without a message id: retain unresolved status and do not archive as sent', async () => {
     reset()
     settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
     returnedMessageId = null
     const d = await lib.sendComprehensiveExamInvite(inviteInput())
-    expect(d.whatsapp.status).toBe('SENT')
-    expect(d.whatsapp.error).toContain('معرّف الرسالة')
-    expect(archivedWhatsApps).toHaveLength(1)
-    expect(archivedWhatsApps[0].whatsappMessageId).toBeNull()
+    expect(d.whatsapp.status).toBe('SENDING')
+    expect(d.whatsapp.error).toContain('معرّف رسالة')
+    expect(archivedWhatsApps).toHaveLength(0)
   })
 })
 
