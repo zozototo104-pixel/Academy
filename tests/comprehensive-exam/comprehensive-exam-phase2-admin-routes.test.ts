@@ -305,6 +305,9 @@ function reset() {
   archivedWhatsApps = []
   sentInviteRecipients = []
   beforeInviteEmail = null
+  beforeInviteWhatsApp = null
+  failInviteEmailCheckpoint = false
+  failInviteFinalWrite = false
   settings = { COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE: 'comprehensive_exam_invite_ar' }
   serialSeq = 41
   seq = 0
