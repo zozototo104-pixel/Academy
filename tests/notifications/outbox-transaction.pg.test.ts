@@ -16,9 +16,18 @@ const pgTest = url ? test : test.skip
 const db = new PrismaClient({ datasources: { db: { url: url || 'postgresql://unused@127.0.0.1:1/academy_audit' } } })
 mock.module('@/lib/db', () => ({ db }))
 let providerSubmissions = 0
+let fixtureWaitlistRecipient: string | null = null
+let fixtureWaitlistSubmissions = 0
 let fixtureAdmin: { id: string; name: string; role: string } | null = null
 mock.module('@/lib/mailer', () => ({
-  sendEmailDetailed: async () => { providerSubmissions++; throw new Error('No real delivery in integration tests') },
+  sendEmailDetailed: async (input: { to?: string }) => {
+    providerSubmissions++
+    if (fixtureWaitlistRecipient && input.to === fixtureWaitlistRecipient) {
+      fixtureWaitlistSubmissions++
+      return 'SENT' as const
+    }
+    throw new Error('No real delivery in integration tests')
+  },
   emailTemplate: () => '',
 }))
 mock.module('@/lib/auth', () => ({
@@ -30,7 +39,7 @@ mock.module('@/lib/auth', () => ({
 mock.module('@/lib/whatsapp-cloud', () => ({
   sendOfficialWhatsAppTemplate: async () => { providerSubmissions++; throw new Error('No real WhatsApp delivery in integration tests') },
 }))
-const { enqueueOutbox } = await import('../../src/lib/outbox')
+const { enqueueOutbox, dispatchOutboxBatch } = await import('../../src/lib/outbox')
 const event = { key: 'audit-pg:duplicate', kind: 'GENERAL', title: 'اختبار', body: 'اختبار' }
 afterAll(async () => {
   if (url) {
@@ -288,3 +297,150 @@ pgTest('real PostgreSQL serializes invitation receipt and recovery races without
     await db.user.deleteMany({ where: { id: adminId } })
   }
 }, 30_000)
+
+// Observe PostgreSQL's actual blocking relationship; do not infer ordering
+// from sleeps or from a mocked lock implementation.
+async function waitForWaitlistLock(pid: number) {
+  const deadline = Date.now() + 4000
+  while (Date.now() < deadline) {
+    const [state] = await db.$queryRaw<Array<{ blocked: boolean }>>`SELECT cardinality(pg_blocking_pids(${pid}::int)) > 0 AS blocked`
+    if (state?.blocked) return true
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  return false
+}
+
+for (const withdrawalFirst of [true, false]) {
+  pgTest(`PostgreSQL serializes waitlist ${withdrawalFirst ? 'withdrawal before email decision' : 'email decision before withdrawal'}`, async () => {
+    const { leaveScholarshipWaitlist, notifyWaitlistForFreeSeats } = await import('../../src/lib/scholarship-waitlist')
+    const prefix = 'audit-waitlist-' + randomUUID()
+    const email = prefix + '@example.invalid'
+    const priorFlag = process.env.SCHOLARSHIP_ORGANIZATION_ENABLED
+    const withdrawalReady = deferred()
+    const decisionReady = deferred()
+    const allowWithdrawalCommit = deferred()
+    const allowDecisionCommit = deferred()
+    let withdrawalPid = 0
+    let decisionPid = 0
+    let definitionId: string | undefined
+    let outboxId: string | undefined
+    let leaving: Promise<unknown> | undefined
+    let sending: Promise<unknown> | undefined
+    fixtureWaitlistRecipient = email
+    fixtureWaitlistSubmissions = 0
+    process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
+    try {
+      await db.user.create({ data: { id: prefix, email, name: 'Synthetic waitlist student', role: 'STUDENT', status: 'ACTIVE', password: 'not-a-login' } })
+      await db.program.create({ data: { id: prefix, slug: prefix, titleAr: 'Synthetic waitlist program', description: 'Isolated test only', category: 'DIPLOMA' } })
+      const definition = await db.scholarshipDefinition.create({ data: {
+        title: 'Synthetic waitlist campaign', scope: 'PROGRAM', coverage: 'TUITION',
+        valueMode: 'PERCENT', value: 2500, reason: 'Isolated test only', active: true,
+        programs: { create: { programId: prefix, seats: 1 } },
+      } })
+      definitionId = definition.id
+      const entry = await db.scholarshipWaitlistEntry.create({ data: {
+        definitionId: definition.id, userId: prefix, programId: prefix, status: 'WAITING',
+      } })
+      expect(await notifyWaitlistForFreeSeats(db, definition.id, prefix)).toBe(1)
+      const row = await db.notificationOutbox.findUniqueOrThrow({ where: {
+        idempotencyKey: 'waitlist-opening:' + entry.id + ':open:' + definition.id + ':' + prefix,
+      } })
+      outboxId = row.id
+      expect(row).toMatchObject({ status: 'SENT', emailStatus: 'PENDING' })
+
+      // Scope the dispatcher to this fixture; all writes and locks still
+      // execute on the real Prisma/PostgreSQL transaction. Only the external
+      // provider is replaced, and no other pending notification is selected.
+      const dispatcher = {
+        notificationOutbox: {
+          findMany: (args: any) => db.notificationOutbox.findMany({ ...args, where: { ...args.where, id: row.id } }),
+          updateMany: (args: any) => db.notificationOutbox.updateMany(args),
+        },
+        notificationOutboxRecipient: db.notificationOutboxRecipient,
+        scholarshipWaitlistEntry: db.scholarshipWaitlistEntry,
+        user: db.user,
+        $transaction: (run: (tx: any) => Promise<unknown>) => db.$transaction(async tx => {
+          const [backend] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`
+          decisionPid = backend.pid
+          if (withdrawalFirst) decisionReady.release()
+          return run({
+            $queryRaw: tx.$queryRaw.bind(tx),
+            scholarshipWaitlistEntry: tx.scholarshipWaitlistEntry,
+            user: tx.user,
+            notificationOutboxRecipient: {
+              updateMany: async (args: any) => {
+                if (!withdrawalFirst && args.data?.status === 'PROCESSING') {
+                  // The actual dispatcher has already checked eligibility
+                  // under the campaign lock. Pause just before its durable
+                  // decision so the real withdrawal can contend for it.
+                  decisionReady.release()
+                  await allowDecisionCommit.promise
+                }
+                return tx.notificationOutboxRecipient.updateMany(args)
+              },
+            },
+          })
+        }, { timeout: 15000 }),
+      }
+      const leaveArgs = { userId: prefix, definitionId: definition.id }
+      let blocked = false
+      if (withdrawalFirst) {
+        leaving = db.$transaction(async tx => {
+          const result = await leaveScholarshipWaitlist(tx, leaveArgs)
+          withdrawalReady.release()
+          await allowWithdrawalCommit.promise
+          return result
+        }, { timeout: 15000 })
+        await Promise.race([withdrawalReady.promise, leaving.then(() => { throw new Error('Withdrawal finished before its gate') })])
+        sending = dispatchOutboxBatch(dispatcher)
+        await Promise.race([decisionReady.promise, sending.then(() => { throw new Error('Dispatcher did not attempt the locked decision') })])
+        blocked = await waitForWaitlistLock(decisionPid)
+        allowWithdrawalCommit.release()
+      } else {
+        sending = dispatchOutboxBatch(dispatcher)
+        await Promise.race([decisionReady.promise, sending.then(() => { throw new Error('Dispatcher did not reach the durable decision') })])
+        const withdrawingClient = {
+          $transaction: (run: (tx: any) => Promise<unknown>) => db.$transaction(async tx => {
+            const [backend] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`
+            withdrawalPid = backend.pid
+            withdrawalReady.release()
+            return run(tx)
+          }, { timeout: 15000 }),
+        }
+        leaving = leaveScholarshipWaitlist(withdrawingClient, leaveArgs)
+        await Promise.race([withdrawalReady.promise, leaving.then(() => { throw new Error('Withdrawal did not take the campaign lock') })])
+        blocked = await waitForWaitlistLock(withdrawalPid)
+        allowDecisionCommit.release()
+      }
+      await leaving
+      await sending
+      expect(blocked).toBe(true)
+      expect((await db.scholarshipWaitlistEntry.findUniqueOrThrow({ where: { id: entry.id } })).status).toBe('LEFT')
+      const saved = await db.notificationOutbox.findUniqueOrThrow({ where: { id: row.id } })
+      const deliveries = await db.notificationOutboxRecipient.findMany({ where: { outboxId: row.id } })
+      expect(deliveries).toHaveLength(1)
+      expect(deliveries[0]).toMatchObject({ recipientUserId: prefix,
+        status: withdrawalFirst ? 'SKIPPED' : 'SENT', attempts: withdrawalFirst ? 0 : 1 })
+      expect(saved.emailStatus).toBe(withdrawalFirst ? 'SKIPPED' : 'SENT')
+      expect(fixtureWaitlistSubmissions).toBe(withdrawalFirst ? 0 : 1)
+      await dispatchOutboxBatch(dispatcher)
+      expect(fixtureWaitlistSubmissions).toBe(withdrawalFirst ? 0 : 1)
+      // Preserve the platform notification already issued before either race.
+      expect(await db.notification.count({ where: { userId: prefix, type: 'SCHOLARSHIP_WAITLIST_OPENING' } })).toBe(1)
+      console.log('WAITLIST_EMAIL_PG: ' + (withdrawalFirst ? 'withdrawal wins; no provider attempt' : 'decision wins; one simulated provider attempt') + '; PostgreSQL lock contention observed')
+    } finally {
+      allowWithdrawalCommit.release()
+      allowDecisionCommit.release()
+      await Promise.allSettled([leaving, sending])
+      fixtureWaitlistRecipient = null
+      fixtureWaitlistSubmissions = 0
+      if (priorFlag === undefined) delete process.env.SCHOLARSHIP_ORGANIZATION_ENABLED
+      else process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = priorFlag
+      if (outboxId) await db.notificationOutbox.deleteMany({ where: { id: outboxId } })
+      if (definitionId) await db.scholarshipDefinition.deleteMany({ where: { id: definitionId } })
+      await db.notification.deleteMany({ where: { userId: prefix } })
+      await db.program.deleteMany({ where: { id: prefix } })
+      await db.user.deleteMany({ where: { id: prefix } })
+    }
+  }, 30000)
+}
