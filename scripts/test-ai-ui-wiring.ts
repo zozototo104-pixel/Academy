@@ -80,21 +80,26 @@ function testNoAcademicFallbacks() {
   assert(supervisorRoute.includes("code: 'AI_UNAVAILABLE'"), 'supervisor route must return AI_UNAVAILABLE instead of academic fallback content')
 
   const defense = file('src/app/api/defense/route.ts')
-  assert(!defense.includes('function fallbackLiveIntervention'), 'defense route must remove fallbackLiveIntervention')
-  assert(defense.includes("AI_UNAVAILABLE_MESSAGE = 'المساعد غير متاح حالياً، حاول بعد قليل'"), 'defense route must use explicit unavailable message')
+  const advisory = file('src/components/aact/ManagedDefenseVoicePanel.tsx')
+  assert(!defense.includes('function fallbackLiveIntervention') && !defense.includes('textAiComplete'), 'legacy defense must not use academic fallback or AI evaluation')
+  assert(defense.includes("code: 'HUMAN_DEFENSE_REQUIRED'"), 'legacy independent examiner actions must be explicitly denied')
   assert(!defense.includes('مداخلة المستشار الذكي: سمعت إجابتك'), 'defense route must not keep canned academic intervention text')
+  assert(advisory.includes('المستشار الصوتي غير متاح') && advisory.includes('دون أي أثر على التقييم'), 'optional voice failure must be explicit and must not affect human evaluation')
 }
 
 function testIncompleteDefenseNeedsReview() {
-  const defense = file('src/app/api/defense/route.ts')
-  assert(defense.includes('scoreDefenseBreakdown(criteriaScores, { requireAllCriteria: true })'), 'defense end must use scored criteria coverage')
-  assert(defense.includes('criteriaCovered.length < DEFENSE_CRITERIA.length'), 'defense end must not rely on message count only')
-  assert(defense.includes("defenseStatus: 'NEEDS_REVIEW'"), 'incomplete defense must move to NEEDS_REVIEW')
-  assert(defense.includes('aiScore: null'), 'incomplete defense must clear aiScore')
-  assert(defense.includes('DEFENSE_CRITERIA_INCOMPLETE'), 'incomplete defense must record reason')
-  assert(defense.includes('noRebalance: true'), 'incomplete defense must record that no rebalance occurred')
-  assert(defense.includes('setTimeout(() => resolve(AI_UNAVAILABLE_MESSAGE), 4500)'), 'live defense timeout must return AI_UNAVAILABLE_MESSAGE')
-  assert(defense.includes('لا توجد علامة آلية'), 'incomplete defense must avoid automatic scoring language')
+  const rubric = file('src/lib/defense-member-rubric.ts')
+  const evaluation = file('src/app/api/defense/evaluations/route.ts')
+  const lifecycle = file('src/app/api/defense/lifecycle/route.ts')
+  const advisory = file('src/components/aact/ManagedDefenseVoicePanel.tsx')
+  const room = file('src/components/aact/DefenseRoom.tsx')
+  assert(rubric.includes('{ requireAllCriteria: true }') && rubric.includes('Object.keys(raw).length !== memberCriteria.length'), 'human evaluation must require every criterion, not message count')
+  assert(rubric.includes('rows.length !== expected.length') && evaluation.includes('!aggregate || body.expectedScore !== aggregate.score'), 'incomplete human assessment must not be approved or rebalanced')
+  assert(!lifecycle.includes('aiScore:') && !evaluation.includes('aiScore:'), 'human lifecycle and evaluation must not assign automatic AI marks')
+  assert(advisory.includes('if (!beginPrivateVoice())') && advisory.includes('endPrivateVoice?.()'), 'private voice must require public microphone isolation and release the lock on stop')
+  assert(room.includes('if (privateVoiceLock.current) return') && room.includes('disabled={privateVoiceActive}') && room.includes('beginPrivateVoice={beginPrivateVoice}'), 'room must prevent unmuting the public microphone during private consultation')
+  assert(advisory.includes('120_000') && advisory.includes('dispose(item)'), 'optional voice must stop on timeout and dispose its independent resources')
+  assert(room.includes("m.role === 'AI_QUESTION_PUBLIC'") && room.includes('<PublicDefenseQuestionPlayback'), 'only the public approved question may be played in the room')
 }
 
 function testExamErrorWiring() {
