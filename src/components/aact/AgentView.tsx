@@ -105,7 +105,7 @@ export function AgentView() {
   const [kind, setKind] = useState<'AGENCY' | 'ACCREDITATION'>(() => readAgentDraft(user?.id)?.kind === 'ACCREDITATION' ? 'ACCREDITATION' : 'AGENCY')
   const [accreditationType, setAccreditationType] = useState(() => {
     const saved = readAgentDraft(user?.id)?.accreditationType
-    return saved === 'CONSULTANT' || saved === 'TRAINER' || saved === 'QUALITY' ? saved : 'CONSULTANT'
+    return saved === 'CONSULTANT' || saved === 'TRAINER' || saved === 'QUALITY' || saved === 'COMPANY' ? saved : 'CONSULTANT'
   })
   const [form, setForm] = useState(() => ({
     orgName: '', repName: '', email: '', phone: '', country: '', territory: '', experience: '',
@@ -390,7 +390,7 @@ export function AgentView() {
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-2">
           <Label htmlFor="agent-org">
-            {kind === 'ACCREDITATION' && accreditationType !== 'QUALITY' ? 'الاسم / اسم المكتب *' : 'اسم المؤسسة / المركز *'}
+            {kind === 'ACCREDITATION' && accreditationType !== 'QUALITY' && accreditationType !== 'COMPANY' ? 'الاسم / اسم المكتب *' : 'اسم المؤسسة / المركز *'}
           </Label>
           <Input id="agent-org" required placeholder={kind === 'AGENCY' ? 'مثال: مؤسسة يد بيد للتدريب' : 'اسم الجهة أو الفرد'}
             value={form.orgName} onChange={(e) => setForm({ ...form, orgName: e.target.value })} />
@@ -431,7 +431,7 @@ export function AgentView() {
             <Select value={accreditationType} onValueChange={setAccreditationType}>
               <SelectTrigger className="w-full"><SelectValue placeholder="اختر نوع الاعتماد" /></SelectTrigger>
               <SelectContent>
-                {ACCREDITATION_GUIDE.items.filter((it) => it.key !== 'COMPANY').map((it) => {
+                {ACCREDITATION_GUIDE.items.map((it) => {
                   const fee = agentRules?.categoryFees?.[it.key]
                   return (
                     <SelectItem key={it.key} value={it.key}>
@@ -617,7 +617,7 @@ export function AgentView() {
         <TabsContent value="accreditation">
           {/* أنواع الاعتماد ورسومها */}
           <div className="mb-6 mt-6 grid gap-4 sm:grid-cols-2">
-            {ACCREDITATION_GUIDE.items.filter((it) => it.key !== 'COMPANY').map((it) => {
+            {ACCREDITATION_GUIDE.items.map((it) => {
               const Icon = ACC_ICONS[it.key] || ShieldCheck
               return (
                 <button
@@ -657,6 +657,7 @@ export function AgentView() {
                   <li>• رسوم تقديم طلب الاعتماد: <strong>{agentRules?.accreditationFee ?? ACCREDITATION_GUIDE.applicationFee}$ غير مستردة</strong></li>
                   <li>• المستشارون (إداري ومالي، تربوي، قانوني، نفسي، هندسي، ذكاء اصطناعي): <strong>{agentRules?.categoryFees?.CONSULTANT ?? 350}$</strong></li>
                   <li>• المدرب الدولي المعتمد: <strong>{agentRules?.categoryFees?.TRAINER ?? 200}$</strong></li>
+                  <li>• الهيئات التدريبية (شركات / مؤسسات / مراكز): <strong>{agentRules?.categoryFees?.COMPANY ?? 1000}$</strong></li>
                   <li>• اعتماد الجودة: <strong>{agentRules?.categoryFees?.QUALITY ? `${agentRules.categoryFees.QUALITY}$` : 'حسب طبيعة الاعتماد'}</strong></li>
                 </ul>
               </CardContent>
