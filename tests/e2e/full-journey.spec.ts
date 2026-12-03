@@ -1336,7 +1336,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     function draftUpload(complete = false) {
       const data = new FormData()
       Object.entries({ thesisId, uploadId: id + '-draft', total: '1', index: '0', planVersion: String(revised.planVersion),
-        titleRevision: '0', fileName: 'draft-fixture-' + id + '.pdf', studentNote: 'مسودة بحث أولى' }).forEach(([key, value]) => data.set(key, value))
+        titleRevision: '0', fileName: 'draft-' + 'longfilename'.repeat(9) + '.pdf', studentNote: 'مسودة بحث أولى' }).forEach(([key, value]) => data.set(key, value))
       if (complete) data.set('complete', '1')
       else data.set('chunk', new File([new Uint8Array(bytes)], 'draft.pdf', { type: 'application/pdf' }))
       return uploadDraftChunk(new Request('http://127.0.0.1:3000/api/thesis/drafts/upload-chunk', { method: 'POST', body: data }))
