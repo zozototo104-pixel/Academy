@@ -1663,7 +1663,7 @@ ${recent || 'بدأت الجلسة للتو.'}
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" onClick={toggleCam}>{camOn ? 'إيقاف الكاميرا' : 'تشغيل الكاميرا'}</Button>
               <Button size="sm" variant="outline" disabled={privateVoiceActive} onClick={toggleMicMute}>{privateVoiceActive ? 'الميكروفون العام مكتوم للاستشارة الخاصة' : micOn ? 'كتم الميكروفون' : 'فتح الميكروفون'}</Button>
-              <Button size="sm" variant="outline" onClick={toggleScreenShare}>{sharing ? 'إنهاء مشاركة الشاشة' : 'مشاركة الشاشة'}</Button>
+              {screenShareSupported || sharing ? <Button size="sm" variant="outline" disabled={privateVoiceActive} onClick={toggleScreenShare}>{sharing ? 'إنهاء مشاركة الشاشة' : 'مشاركة الشاشة'}</Button> : <p role="status" className="text-xs text-white/80">مشاركة الشاشة غير متاحة على هذا الجهاز؛ يمكنك متابعة المناقشة بالصوت والفيديو أو استخدام جهاز داعم.</p>}
               <Button size="sm" variant="outline" onClick={() => void leaveRoom()}>خروج من القاعة</Button>
               {onFinished && <Button size="sm" onClick={() => { void leaveRoom(true); onFinished() }}>تحديث حالة البحث</Button>}
             </div>
@@ -1675,7 +1675,7 @@ ${recent || 'بدأت الجلسة للتو.'}
               {!finished && <>
                 <Button size="sm" variant="outline" onClick={toggleCam}>{camOn ? 'إيقاف الكاميرا' : 'تشغيل الكاميرا'}</Button>
                 <Button size="sm" variant="outline" onClick={toggleMicMute}>{micOn ? 'كتم الميكروفون' : 'فتح الميكروفون'}</Button>
-                <Button size="sm" variant="outline" onClick={toggleScreenShare}>{sharing ? 'إنهاء مشاركة الشاشة' : 'مشاركة الشاشة'}</Button>
+                {screenShareSupported || sharing ? <Button size="sm" variant="outline" disabled={privateVoiceActive} onClick={toggleScreenShare}>{sharing ? 'إنهاء مشاركة الشاشة' : 'مشاركة الشاشة'}</Button> : <p role="status" className="text-xs text-white/80">مشاركة الشاشة غير متاحة على هذا الجهاز؛ يمكنك متابعة المناقشة بالصوت والفيديو أو استخدام جهاز داعم.</p>}
               </>}
               <Button size="sm" variant="outline" onClick={() => void leaveRoom()}>خروج من القاعة</Button>
               {onFinished && <Button size="sm" onClick={() => { void leaveRoom(true); onFinished() }}>تحديث حالة البحث</Button>}
