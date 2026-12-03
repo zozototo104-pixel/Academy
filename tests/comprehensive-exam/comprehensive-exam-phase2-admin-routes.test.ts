@@ -745,6 +745,50 @@ test('ambiguous WhatsApp response persists unresolved reservation and prevents a
   expect(invitations).toHaveLength(1)
 })
 
+for (const outcome of ['ACCEPTED', 'REJECTED'] as const) {
+  test(`reconcile a completed ambiguous dispatch as ${outcome} without resending or rewriting the other channel`, async () => {
+    const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1', phone: '+12025550100' })
+    payments.push({ id: 'paid-fixture', comprehensiveExamCandidateId: c.id, purpose: 'SERVICE_FEE', status: 'PAID', amount: 50 })
+    beforeInviteWhatsApp = async () => { throw new Error('synthetic unknown provider outcome') }
+    const issue = () => invitationsRoute.POST(new NextRequest('http://localhost/x', { method: 'POST' }), ctx('exam-1', c.id))
+    expect((await issue()).status).toBe(201)
+    const row = invitations[0]
+    expect(row).toMatchObject({ emailStatus: 'SENT', whatsappStatus: 'SENDING' })
+    expect(row.lastSentAt).toBeInstanceOf(Date)
+    const act = (body: object) => invitationRoute.POST(
+      new NextRequest('http://localhost/x', { method: 'POST', body: JSON.stringify(body) }),
+      { params: Promise.resolve({ id: 'exam-1', candidateId: c.id, invitationId: row.id }) },
+    )
+    const reconcile = (extra = {}) => act({ action: 'reconcile-delivery', channel: 'whatsapp', provider: 'META',
+      outcome, evidenceRef: 'synthetic-meta-record-001', evidenceVerified: true, expectedUpdatedAt: row.updatedAt.toISOString(), ...extra })
+    expect((await reconcile()).status).toBe(409)
+    expect((await act({ action: 'revoke' })).status).toBe(200)
+    expect((await reconcile({ evidenceVerified: false })).status).toBe(400)
+    expect((await reconcile({ provider: 'SMTP' })).status).toBe(400)
+    expect((await reconcile({ expectedUpdatedAt: '2000-01-01T00:00:00.000Z' })).status).toBe(409)
+    const savedAt = row.lastSentAt
+    row.lastSentAt = null
+    const unfinished = await reconcile()
+    expect(unfinished.status).toBe(409)
+    expect((await unfinished.json()).code).toBe('DISPATCH_COMPLETION_UNVERIFIED')
+    row.lastSentAt = savedAt
+    expect(auditRows.filter(a => a.action === 'RECONCILE_COMPREHENSIVE_EXAM_DELIVERY')).toHaveLength(0)
+    expect((await reconcile()).status).toBe(200)
+    expect(row).toMatchObject({ status: 'REVOKED', emailStatus: 'SENT', whatsappStatus: outcome === 'ACCEPTED' ? 'SENT' : 'FAILED', lastSentAt: savedAt })
+    const audits = auditRows.filter(a => a.action === 'RECONCILE_COMPREHENSIVE_EXAM_DELIVERY')
+    expect(audits).toHaveLength(1)
+    expect(JSON.parse(audits[0].details)).toMatchObject({ channel: 'whatsapp', provider: 'META', outcome, evidenceRef: 'synthetic-meta-record-001', previousStatus: 'SENDING' })
+    expect((await reconcile()).status).toBe(409)
+    expect(invitations).toHaveLength(1)
+    expect(sentInviteRecipients).toEqual(['12025550100'])
+    expect(archivedWhatsApps).toHaveLength(0)
+    // Only a separate, deliberate issuance may now send again.
+    beforeInviteWhatsApp = null
+    expect((await issue()).status).toBe(201)
+    expect(invitations).toHaveLength(2)
+  })
+}
+
 test('an unresolved dispatch still blocks correction after link revocation and is never automatically repeated', async () => {
   const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1', phone: '+12025550100', updatedAt: new Date('2026-01-01') })
   payments.push({ id: 'paid-fixture', comprehensiveExamCandidateId: c.id, purpose: 'SERVICE_FEE', status: 'PAID', amount: 50 })
