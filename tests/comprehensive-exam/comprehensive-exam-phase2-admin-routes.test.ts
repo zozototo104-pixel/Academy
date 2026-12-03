@@ -266,7 +266,7 @@ mock.module('@/lib/settle-payment', () => ({
   },
 }))
 mock.module('@/lib/whatsapp-cloud', () => ({
-  sendOfficialWhatsAppTemplate: async (to: string) => { sentInviteRecipients.push(to); return { messages: [{ id: 'mock-invite' }] } },
+  sendOfficialWhatsAppTemplate: async (to: string) => { await beforeInviteWhatsApp?.(); sentInviteRecipients.push(to); return { messages: [{ id: 'mock-invite' }] } },
 }))
 mock.module('@/lib/whatsapp-conversations', () => ({
   recordWhatsAppOutboundMessage: async (args: any) => {
