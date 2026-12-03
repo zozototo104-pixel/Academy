@@ -248,8 +248,8 @@ jobs:
       BROWSER_JOURNEY_LOCAL: "1"
       BROWSER_JOURNEY_ENGINE: ${{ matrix.engine }}
       CRON_SECRET: disposable-browser-cron-only
-      E2E_BASE_URL: http://127.0.0.1:3000
-      NEXT_PUBLIC_APP_URL: http://127.0.0.1:3000
+      E2E_BASE_URL: https://127.0.0.1:3443
+      NEXT_PUBLIC_APP_URL: https://127.0.0.1:3443
       AACT_ALLOW_LOCAL_UPLOADS: "true"
       AACT_FILE_SIGNING_SECRET: disposable-browser-fixture-signing-key
       AACT_UPLOAD_TOKEN_SECRET: disposable-browser-fixture-upload-key
@@ -292,12 +292,33 @@ jobs:
           mkdir -p test-results/continuous-browser
           HOSTNAME=127.0.0.1 PORT=3000 node .next/standalone/server.js > /tmp/academy-browser-server.log 2>&1 &
           server_pid=$!
-          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          # Production cookies stay Secure. Terminate TLS only on this disposable
+          # loopback runner so Chromium and WebKit exercise the same HTTPS origin.
+          tls_dir=$(mktemp -d)
+          trap 'kill "$server_pid" ${proxy_pid:-} 2>/dev/null || true; rm -rf "$tls_dir"' EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+            -addext subjectAltName=IP:127.0.0.1 -keyout "$tls_dir/key.pem" -out "$tls_dir/cert.pem" 2>/dev/null
+          TLS_DIR="$tls_dir" node <<'NODE' &
+          const https = require('node:https')
+          const http = require('node:http')
+          const fs = require('node:fs')
+          const dir = process.env.TLS_DIR
+          https.createServer({ key: fs.readFileSync(dir + '/key.pem'), cert: fs.readFileSync(dir + '/cert.pem') }, (req, res) => {
+            const upstream = http.request({
+              hostname: '127.0.0.1', port: 3000, path: req.url, method: req.method,
+              headers: { ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': '127.0.0.1:3443', 'x-forwarded-port': '3443' },
+            }, reply => { res.writeHead(reply.statusCode, reply.headers); reply.pipe(res) })
+            upstream.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end() })
+            req.on('aborted', () => upstream.destroy())
+            req.pipe(upstream)
+          }).listen(3443, '127.0.0.1')
+          NODE
+          proxy_pid=$!
           for attempt in {1..60}; do
-            if curl -fsS http://127.0.0.1:3000/api/deploy-info >/dev/null; then break; fi
+            if curl -kfsS https://127.0.0.1:3443/api/deploy-info >/dev/null; then break; fi
             sleep 2
           done
-          curl -fsS http://127.0.0.1:3000/api/deploy-info >/dev/null
+          curl -kfsS https://127.0.0.1:3443/api/deploy-info >/dev/null
           bunx playwright test --config=playwright.config.ts tests/e2e/full-journey.spec.ts --grep "isolated continuous Chromium student journey" --retries=0 --reporter=list --output=test-results/browser-playwright 2>&1 | tee test-results/continuous-browser/checkpoints.txt
           grep -Fx "BROWSER_ENGINE_VERIFIED: ${BROWSER_JOURNEY_ENGINE}" test-results/continuous-browser/checkpoints.txt >/dev/null
           grep -F "BROWSER_RECORDING: exact 20 MiB HTTP upload/download, duplicate suppression and authenticated expiry passed" test-results/continuous-browser/checkpoints.txt >/dev/null
