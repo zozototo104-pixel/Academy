@@ -232,12 +232,12 @@ const ALLOWED_FILE_RE = /\.(jpe?g|png|webp|heic|heif|pdf|doc|docx|xlsx|xls|txt|c
 
 export function ApplyView() {
   const { toast } = useToast()
-  const { user, applyProgramTitle, applyProgramId, navigate } = useAppStore()
+  const { user, applyProgramTitle, applyProgramId, navigate, applyTab: activeTab, setApplyTab } = useAppStore()
   const [programs, setPrograms] = useState<ProgramLite[]>([])
   const [selectedCategory, setSelectedCategory] = useState(() => readApplyDraft()?.selectedCategory || '')
   const [specializationProgramId, setSpecializationProgramId] = useState(() => readApplyDraft()?.specializationProgramId || '')
   const [generalDisclosureConsentText, setGeneralDisclosureConsentText] = useState('')
-  const [activeTab, setActiveTab] = useState('apply')
+  const setActiveTab = (tab: string) => setApplyTab(tab === 'track' ? 'track' : 'apply')
   const [loading, setLoading] = useState(false)
   const [done, setDone] = useState<{ reference: string; invoice: { invoiceNo: string; amount: number; description: string } | null } | null>(null)
 
@@ -342,7 +342,6 @@ export function ApplyView() {
     }
     if (applyProgramTitle) {
       setForm((f) => ({ ...f, program: applyProgramTitle }))
-      setActiveTab('apply')
     }
   }, [user, applyProgramTitle])
 
@@ -1083,7 +1082,7 @@ export function ApplyView() {
                             <SelectContent className="max-h-72">
                               {filteredPrograms.map((p) => (
                                 <SelectItem key={p.id} value={p.titleAr}>
-                                  {(p.category === 'MASTERS' || p.category === 'DOCTORATE') ? (p.specialty || p.titleAr) : p.titleAr} {p.price != null ? `— ${p.price}$` : ''}
+                                  {(p.category === 'MASTERS' || p.category === 'DOCTORATE') ? (p.specialty || p.titleAr) : p.titleAr} {p.price != null ? `— ${p.price} : ''}
                                 </SelectItem>
                               ))}
                             </SelectContent>
