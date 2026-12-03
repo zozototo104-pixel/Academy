@@ -45,6 +45,7 @@ jobs:
         run: |
           bun test tests/payments/payment-settlement.test.ts
           bun test tests/agents/agent-application-reorg.test.ts
+          bun test tests/payments/scholarship-waitlist.test.ts
       - name: Verify production safety guards
         run: bun run test:prod-safety
       - name: Verify private file maintenance
