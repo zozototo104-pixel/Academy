@@ -1448,10 +1448,10 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     await researchAuditAdmin.setViewportSize({ width: 1366, height: 768 })
     await researchAuditAdmin.goto('/?view=admin')
     await researchAuditAdmin.getByRole('tab', { name: 'الكتب والاختبارات', exact: true }).click()
-    const degree = researchAuditAdmin.getByRole('combobox').filter({ hasText: 'اختر: ماجستير / دكتوراه / دبلوم' })
+    const degree = researchAuditAdmin.getByRole('combobox', { name: 'نوع البرنامج / الدرجة', exact: true })
     await degree.click()
     await researchAuditAdmin.getByRole('option', { name: 'الماجستير المهني', exact: true }).click()
-    await researchAuditAdmin.getByRole('combobox').filter({ hasText: 'اختر التخصص...' }).click()
+    await researchAuditAdmin.getByRole('combobox', { name: 'التخصص', exact: true }).click()
     // Specialty is computed by the catalog API; this fixture title has no degree prefix.
     await researchAuditAdmin.getByRole('option', { name: program.titleAr, exact: true }).click()
     await researchAuditAdmin.getByRole('tab', { name: /^الواجبات \(/ }).click()
