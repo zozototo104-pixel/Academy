@@ -34,6 +34,12 @@ function opMatches(op: any, where: any): boolean {
 
 const db: any = {
   $transaction: async (fn: any) => fn(db),
+  $queryRaw: async (strings: TemplateStringsArray, id: string) => {
+    const sql = strings.join('?')
+    if (sql.includes('FROM "User"')) return [...admissions.values()].some(row => row.userId === id) ? [{ id }] : []
+    if (sql.includes('FROM "ScholarshipDefinition"')) return definitions.has(id) ? [{ id }] : []
+    return []
+  },
   $executeRaw: async () => 0,
   scholarshipDefinition: {
     findUnique: async ({ where }: any) => definitions.get(where.id) || null,
@@ -219,6 +225,15 @@ describe('scholarship waitlist', () => {
     // joining again is idempotent: same entry, still WAITING
     const again = await joinScholarshipWaitlist(db, { userId: 'joiner', admissionId: 'adm-joiner', definitionId: DEF })
     expect(again.id).toBe(entry.id)
+  })
+
+  test('a stopped campaign rejects joining without creating an entry', async () => {
+    seedCampaign(1, { active: false })
+    seedAdmission('adm-stopped', 'stopped')
+    seedOccupyingOperation('op-full', 'someone')
+    await expect(joinScholarshipWaitlist(db, { userId: 'stopped', admissionId: 'adm-stopped', definitionId: DEF }))
+      .rejects.toMatchObject({ code: 'WAITLIST_CAMPAIGN_CLOSED' })
+    expect(entries.size).toBe(0)
   })
 
   test('joining is refused while a seat is still available', async () => {
