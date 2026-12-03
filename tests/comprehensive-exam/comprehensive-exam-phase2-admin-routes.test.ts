@@ -123,7 +123,8 @@ const fakeDb: any = {
       return row
     },
     updateMany: async ({ where, data }: any) => {
-      const rows = invitations.filter((i) => (!where?.id || i.id === where.id) && (!where?.candidateId || i.candidateId === where.candidateId) && (!where?.status || i.status === where.status))
+      if (failInviteEmailCheckpoint && where?.emailStatus === 'SENDING' && where?.whatsappStatus === 'SENDING') throw new Error('synthetic checkpoint interruption')
+      const rows = invitations.filter((i) => (!where?.id || i.id === where.id) && (!where?.candidateId || i.candidateId === where.candidateId) && (!where?.status || i.status === where.status) && (where?.emailStatus === undefined || i.emailStatus === where.emailStatus) && (where?.whatsappStatus === undefined || i.whatsappStatus === where.whatsappStatus))
       for (const row of rows) Object.assign(row, data, { updatedAt: new Date() })
       return { count: rows.length }
     },
