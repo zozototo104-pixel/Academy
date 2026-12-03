@@ -2261,6 +2261,46 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
         </div>
           </>
         )}
+        <Dialog open={!!reconcileDraft} onOpenChange={open => { if (!open && !busy) setReconcileDraft(null) }}>
+          {reconcileDraft && (
+            <DialogContent dir="rtl" className="max-h-[85dvh] w-[calc(100%-2rem)] max-w-lg overflow-y-auto">
+              <DialogHeader>
+                <DialogTitle>تسوية نتيجة {reconcileDraft.channel === 'email' ? 'البريد' : 'واتساب'}</DialogTitle>
+                <DialogDescription>تحقق من سجل المزود لهذه الدعوة تحديداً. انتهاء المهلة أو غياب السجل ليس دليلاً على عدم القبول. لا تُرسل هذه العملية أي رسالة.</DialogDescription>
+              </DialogHeader>
+              <div className="min-w-0 space-y-3">
+                <p className="break-all text-xs text-slate-600">معرّف الدعوة: {reconcileDraft.invitation.id}</p>
+                <div className="space-y-1">
+                  <Label htmlFor="reconcile-provider">مزود الإرسال</Label>
+                  <select id="reconcile-provider" className="h-10 w-full rounded-md border bg-background px-2" disabled={!!busy || reconcileDraft.channel === 'whatsapp'} value={reconcileDraft.provider} onChange={e => setReconcileDraft(prev => prev ? { ...prev, provider: e.target.value as ReconcileDraft['provider'], evidenceVerified: false } : null)}>
+                    <option value="">اختر المزود</option>
+                    {reconcileDraft.channel === 'email' ? <><option value="RESEND">Resend</option><option value="SMTP">SMTP</option></> : <option value="META">Meta</option>}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="reconcile-outcome">النتيجة المؤكدة</Label>
+                  <select id="reconcile-outcome" className="h-10 w-full rounded-md border bg-background px-2" disabled={!!busy} value={reconcileDraft.outcome} onChange={e => setReconcileDraft(prev => prev ? { ...prev, outcome: e.target.value as ReconcileDraft['outcome'], evidenceVerified: false } : null)}>
+                    <option value="">اختر بعد مراجعة الدليل</option>
+                    <option value="ACCEPTED">قبل المزود الطلب (ليس إثبات وصول)</option>
+                    <option value="REJECTED">ثبت أن المزود لم يقبل الطلب</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="reconcile-evidence">مرجع دليل المزود (لا تُدخل مفاتيح أو روابط دعوة)</Label>
+                  <Input id="reconcile-evidence" dir="ltr" maxLength={160} disabled={!!busy} value={reconcileDraft.evidenceRef} onChange={e => setReconcileDraft(prev => prev ? { ...prev, evidenceRef: e.target.value, evidenceVerified: false } : null)} />
+                </div>
+                <label className="flex items-start gap-2 text-sm">
+                  <input type="checkbox" className="mt-1 shrink-0" disabled={!!busy} checked={reconcileDraft.evidenceVerified} onChange={e => setReconcileDraft(prev => prev ? { ...prev, evidenceVerified: e.target.checked } : null)} />
+                  <span>تحققت من دليل المزود لهذه القناة والدعوة تحديداً، وأقر بأن النتيجة موثقة وليست تخميناً.</span>
+                </label>
+              </div>
+              <DialogFooter className="gap-2">
+                <Button type="button" variant="outline" disabled={!!busy} onClick={() => setReconcileDraft(null)}>إلغاء</Button>
+                <Button type="button" className="h-auto min-h-11 whitespace-normal" disabled={!!busy || !reconcileDraft.provider || !reconcileDraft.outcome || !reconcileDraft.evidenceVerified || !/^[A-Za-z0-9][A-Za-z0-9_.:@/+<>=-]{5,159}$/.test(reconcileDraft.evidenceRef.trim())} onClick={submitReconciliation}>حفظ التسوية دون إرسال</Button>
+              </DialogFooter>
+            </DialogContent>
+          )}
+        </Dialog>
       </CardContent>
     </Card>
   )
