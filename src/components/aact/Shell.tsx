@@ -1032,7 +1032,7 @@ export function Header() {
       {mobileMenuOpen && (
         <div className="max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-white/10 bg-[#1d2947] px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 shadow-2xl lg:hidden">
           <div className="flex flex-col gap-1">
-            {user?.role === 'ADMIN' ? (
+            {user && (user.role === 'ADMIN' || user.role === 'SUPERVISOR') ? (
               <NotificationBell mobile />
             ) : user && (
               <button
