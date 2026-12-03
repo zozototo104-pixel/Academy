@@ -911,7 +911,13 @@ function GrantDateTimeField({ id, label, value, onChange, open, onToggle, minDat
 }) {
   const { date, time } = splitGrantDateTime(value)
   const [timeText, setTimeText] = useState(time)
-  useEffect(() => { setTimeText(time) }, [time])
+  // مزامنة نص الوقت مع القيمة القادمة من الأب (تعبئة التعديل / إعادة التعيين)
+  // أثناء العرض نفسه بدل تأثير — setState داخل useEffect يرفع تحذيرًا هنا.
+  const [prevCommittedTime, setPrevCommittedTime] = useState(time)
+  if (prevCommittedTime !== time) {
+    setPrevCommittedTime(time)
+    setTimeText(time)
+  }
   const minDateObj = minDate ? parseGrantDate(splitGrantDateTime(minDate).date) : undefined
   const commitTime = (next: string) => {
     if (!GRANT_TIME_RE.test(next)) { setTimeText(time); return }
