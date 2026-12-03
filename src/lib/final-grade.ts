@@ -306,12 +306,24 @@ export async function thesisScores(client: DbClient, userId: string, admissionId
   const thesis = await client.thesisSubmission.findFirst({
     where: { userId, admission: { userId, programId }, ...(admissionId ? { admissionId } : {}) },
     orderBy: { updatedAt: 'desc' },
-    select: { status: true, resultScore: true, writtenScore: true, passed: true, defenseStatus: true },
+    select: { status: true, resultScore: true, writtenScore: true, aiScore: true, passed: true, defenseStatus: true,
+      writtenScoreCommitteeRecorded: true, defenseSessions: { take: 1, select: { id: true } } },
   })
-  const approved = thesis?.status === 'RESULT_APPROVED' && thesis.passed === true && typeof thesis.resultScore === 'number'
-  if (!approved) return { research: null as number | null, defense: null as number | null }
-  const defense = clampPercent(thesis!.resultScore as number)
-  const research = typeof thesis!.writtenScore === 'number' ? clampPercent(thesis!.writtenScore) : null
+  if (!thesis || thesis.status !== 'RESULT_APPROVED' || thesis.passed !== true ||
+      typeof thesis.resultScore !== 'number' || !Number.isFinite(thesis.resultScore)) {
+    return { research: null as number | null, defense: null as number | null }
+  }
+  const defense = clampPercent(thesis.resultScore)
+  if (typeof thesis.writtenScore === 'number' && Number.isFinite(thesis.writtenScore)) {
+    return { research: clampPercent(thesis.writtenScore), defense }
+  }
+  // Preserve the calculation that predated the written-score migration, only for
+  // approved historical results. Never create a committee mark from AI output.
+  const historical = thesis.writtenScore === null && thesis.writtenScoreCommitteeRecorded === false &&
+    Array.isArray(thesis.defenseSessions) && thesis.defenseSessions.length === 0
+  if (!historical) return { research: null, defense }
+  const research = typeof thesis.aiScore === 'number' && Number.isFinite(thesis.aiScore)
+    ? clampPercent(thesis.aiScore) : defense
   return { research, defense }
 }
 
