@@ -149,7 +149,7 @@ function parseDefenseMeetingUrl(raw: unknown): { ok: true; value: string | null 
 // Apply one registration/award guard to initial scheduling and every result,
 // including historical attempts without a managed committee session.
 async function requireMutableDefenseRegistration(tx: Prisma.TransactionClient,
-  current: Awaited<ReturnType<typeof lockedResearch>>, action: 'SCHEDULE' | 'RESULT') {
+  current: Awaited<ReturnType<typeof lockedResearch>>, action: 'SCHEDULE' | 'RESULT' | 'LEGACY_LINK') {
   const admission = current.admission
   const allowed = action === 'SCHEDULE' ? ['THESIS', 'SUPERVISOR_ASSIGNED'] : ['SCHEDULED']
   if (!current.admissionId || !admission?.programId || admission.userId !== current.userId || !allowed.includes(admission.status)) {
@@ -343,7 +343,15 @@ export async function PATCH(req: NextRequest) {
           if (session.id !== sessionId || !currentDefenseSession(session, current)) throw new ResearchError('حدد المحاولة الحالية قبل تحديث الرابط', 409)
           await tx.defenseSession.update({ where: { id: session.id }, data: { meetingUrl: parsed.value,
             ...(session.meetingUrl !== parsed.value ? { zoomPasscode: null } : {}) } })
-        } else if (sessionId) throw new ResearchError('المحاولة غير متاحة', 409)
+        } else {
+          if (sessionId) throw new ResearchError('المحاولة غير متاحة', 409)
+          if (current.status !== 'SCHEDULED' || !current.defenseDate || current.defenseDate.getTime() <= Date.now() ||
+              current.defenseStatus || current.defenseCompletedAt || current.resultScore != null ||
+              current.passed != null || current.writtenScore != null || current.writtenScoreCommitteeRecorded) {
+            throw new ResearchError('يمكن تصحيح رابط الموعد التاريخي فقط قبل مناقشة مجدولة لم تُسجّل لها نتيجة', 409)
+          }
+          await requireMutableDefenseRegistration(tx, current, 'LEGACY_LINK')
+        }
         if (externalDefense(current.defenseMode) && !parsed.value) throw new ResearchError('رابط الاجتماع مطلوب لهذه المناقشة', 400)
         if (current.defenseMeetingUrl === parsed.value) return current
         const saved = await tx.thesisSubmission.update({ where: { id, status: current.status, defenseMode: current.defenseMode }, data: { defenseMeetingUrl: parsed.value } })
