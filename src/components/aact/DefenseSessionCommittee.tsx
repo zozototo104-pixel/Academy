@@ -5,6 +5,7 @@ import dynamic from 'next/dynamic'
 
 const DefenseRoom = dynamic(() => import('@/components/aact/DefenseRoom').then(mod => mod.DefenseRoom), { ssr: false })
 import { api } from '@/lib/store'
+import { DefenseZoomJoin } from '@/components/aact/DefenseZoomJoin'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
@@ -238,7 +239,8 @@ export function AssignedDefenseSessions() {
         {session.state !== 'COMPLETED' && <Button type="button" size="sm" variant="outline" aria-expanded={selected === session.id} onClick={() => setSelected(selected === session.id ? '' : session.id)}>أسئلة التحضير المعتمدة — سرية</Button>}
         {session.state === 'COMPLETED' && <DefenseMemberEvaluationPanel sessionId={session.id} />}
         {session.state !== 'COMPLETED' && session.mode === 'ACADEMY' && <Button type="button" size="sm" variant="outline" onClick={() => setRoomId(roomId === session.id ? '' : session.id)}>{roomId === session.id ? 'إغلاق القاعة' : 'دخول القاعة بصفتي عضواً'}</Button>}
-        {session.mode !== 'ACADEMY' && session.meetingUrl && <a href={session.meetingUrl} target="_blank" rel="noreferrer" className="block underline">الانضمام إلى الاجتماع الخارجي الحالي</a>}
+        {session.current && session.mode === 'ZOOM' && <DefenseZoomJoin key={session.id} sessionId={session.id} title={session.title} />}
+        {session.mode !== 'ACADEMY' && session.mode !== 'ZOOM' && session.meetingUrl && <a href={session.meetingUrl} target="_blank" rel="noreferrer" className="block underline">الانضمام إلى الاجتماع الخارجي الحالي</a>}
         {session.mode === 'ONSITE' && session.location && <p>مكان المناقشة: {session.location}</p>}
         {session.state !== 'COMPLETED' && session.mode === 'ACADEMY' && roomId === session.id && <DefenseRoom key={session.id} thesis={{ id: session.thesisId, title: session.title, abstract: '', defenseDate: session.scheduledAt, committee: JSON.stringify(session.members.map(m => m.nameSnapshot)) }} mode="committee" expectedSessionId={session.id} onFinished={() => { setRoomId(''); setReload(v => v + 1) }} />}
         {session.state !== 'COMPLETED' && selected === session.id && <CommitteeQuestions key={session.id} sessionId={session.id} onChanged={() => { setQueue(null); setSelected(''); setReload(v => v + 1) }} />}
@@ -428,6 +430,7 @@ function ScheduleControls({ session, refresh }: { session: Session; refresh: () 
   const [date, setDate] = useState('')
   const [mode, setMode] = useState(session.mode || 'ACADEMY')
   const [url, setUrl] = useState('')
+  const [zoomPasscode, setZoomPasscode] = useState('')
   const [location, setLocation] = useState('')
   const [reason, setReason] = useState('')
   const [confirmed, setConfirmed] = useState(false)
@@ -458,7 +461,7 @@ function ScheduleControls({ session, refresh }: { session: Session; refresh: () 
       await api('/api/defense/scheduling', { method: 'POST', body: JSON.stringify({
         sessionId: session.id, requestId: key, action, reason, confirmed,
         lifecycleRevision: session.lifecycleRevision, committeeRevision: session.committeeRevision,
-        ...(action === 'RESCHEDULE' ? { scheduledAt: new Date(date).toISOString(), mode, meetingUrl: url.trim(), location: location.trim() } : {}),
+        ...(action === 'RESCHEDULE' ? { scheduledAt: new Date(date).toISOString(), mode, meetingUrl: url.trim(), location: location.trim(), ...(mode === 'ZOOM' ? { zoomPasscode } : {}) } : {}),
       }) })
       refresh()
     } catch (err) { setError(errorText(err)) } finally { setBusy(false) }
@@ -485,10 +488,11 @@ function ScheduleControls({ session, refresh }: { session: Session; refresh: () 
       </select>
       {action === 'RESCHEDULE' && <>
         <label className="block">الموعد الجديد حسب توقيت جهازك<Input aria-label="موعد المناقشة الجديد" type="datetime-local" value={date} disabled={busy} onChange={e => { edit(); setDate(e.target.value) }} /></label>
-        <select aria-label="طريقة المناقشة الجديدة" value={mode} className="w-full rounded border p-2" disabled={busy} onChange={e => { edit(); setMode(e.target.value); setUrl(''); setLocation('') }}>
+        <select aria-label="طريقة المناقشة الجديدة" value={mode} className="w-full rounded border p-2" disabled={busy} onChange={e => { edit(); setMode(e.target.value); setUrl(''); setZoomPasscode(''); setLocation('') }}>
           {Object.entries(scheduleModeLabels).map(([value,label]) => <option key={value} value={value}>{label}</option>)}
         </select>
         {mode !== 'ONSITE' && <Input aria-label="رابط الاجتماع الجديد" placeholder={external ? 'رابط HTTPS مطلوب' : 'رابط احتياطي اختياري'} value={url} disabled={busy} onChange={e => { edit(); setUrl(e.target.value) }} />}
+        {mode === 'ZOOM' && <Input aria-label="رمز مرور Zoom الجديد (اختياري)" type="password" autoComplete="off" maxLength={64} value={zoomPasscode} disabled={busy} onChange={e => { edit(); setZoomPasscode(e.target.value) }} />}
         {mode === 'ONSITE' && <Input aria-label="مكان المناقشة الجديد" value={location} maxLength={500} disabled={busy} onChange={e => { edit(); setLocation(e.target.value) }} />}
       </>}
       <Textarea aria-label="سبب قرار موعد المناقشة" placeholder="سبب إداري سري (10 أحرف على الأقل)" maxLength={2000} value={reason} disabled={busy} onChange={e => { edit(); setReason(e.target.value) }} />
