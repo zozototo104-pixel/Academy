@@ -174,7 +174,7 @@ jobs:
         run: bunx playwright test --config=playwright.supervision.config.ts
 
   research-historical-rehearsal:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/feat/graduation-research-workflow') || (github.event_name == 'pull_request' && github.head_ref == 'feat/graduation-research-workflow')
     name: Research historical awards and fee migration rehearsal
     runs-on: ubuntu-latest
     timeout-minutes: 15
