@@ -569,7 +569,7 @@ export async function sendComprehensiveExamInvite(
     else if (status === 'UNKNOWN') delivery.email = { status: 'SENDING', error: 'نتيجة قبول البريد غير محسومة — راجع سجل مزود الإرسال قبل إعادة المحاولة' }
     else if (status === 'SKIPPED') delivery.email = { status: 'SKIPPED', error: 'البريد غير مهيأ — أضف SMTP من لوحة الإدارة أو RESEND_API_KEY و MAIL_FROM' }
     else delivery.email = { status: 'FAILED', error: 'تعذر إرسال البريد — راجع سجل البريد في لوحة الإدارة' }
-  } catch (e: any) {
+  } catch {
     delivery.email = { status: 'SENDING', error: 'تعذر تأكيد نتيجة البريد — يلزم التحقق قبل إعادة الإرسال' }
   }
 
