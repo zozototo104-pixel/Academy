@@ -270,42 +270,39 @@ describe('Admin Gemini Live minutes and classified errors', () => {
     expect(operations.usageWrites).toBe(0)
   })
 
-  test('student without supervisor AI access can request discussion voice for the exact scheduled thesis', async () => {
+  test('students cannot open an independent discussion voice session even for scheduled research', async () => {
     studentAiAllowed = false
     latestThesisStatus = 'SCHEDULED'
-
-    // بلا testOnly: وضع الاختبار صار للإدارة فقط (إصلاح تدقيق 2026-11-06)
-    // وقصد الاختبار هو بوابة المناقشة للطالب لا وضع الاختبار.
     const response = await POST(new NextRequest('http://localhost/api/ai/gemini-live/session', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ purpose: 'DISCUSSION', thesisId: 'thesis-1' }),
     }))
-
-    expect(response.status).not.toBe(403)
-    const payload = await response.json().catch(() => ({}))
-    expect(payload.code).not.toBe('DEFENSE_NOT_SCHEDULED')
-    expect(payload.code).not.toBe('AI_SUPERVISOR_LOCKED')
-    expect(sessions.size).toBe(0)
-  })
-
-  test('student whose selected thesis is not scheduled cannot start discussion voice', async () => {
-    latestThesisStatus = 'DRAFT'
-
-    const response = await POST(new NextRequest('http://localhost/api/ai/gemini-live/session', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ purpose: 'DISCUSSION', thesisId: 'thesis-1' }),
-    }))
-    const payload = await response.json()
-
     expect(response.status).toBe(403)
-    expect(payload.code).toBe('DEFENSE_NOT_SCHEDULED')
+    expect((await response.json()).code).toBe('HUMAN_DEFENSE_REQUIRED')
+    expect(sessions.size).toBe(0)
+    expect(operations.usageWrites).toBe(0)
   })
 
-  test('discussion cannot mint tokens for a missing or foreign thesis and does not expose book search', async () => {
+  test('independent discussion is denied before checking draft research', async () => {
+    latestThesisStatus = 'DRAFT'
+    const response = await POST(new NextRequest('http://localhost/api/ai/gemini-live/session', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ purpose: 'DISCUSSION', thesisId: 'thesis-1' }),
+    }))
+    expect(response.status).toBe(403)
+    expect((await response.json()).code).toBe('HUMAN_DEFENSE_REQUIRED')
+    expect(sessions.size).toBe(0)
+    expect(operations.usageWrites).toBe(0)
+  })
+
+  test('legacy discussion cannot mint tokens for missing or foreign thesis and does not expose book search', async () => {
     latestThesisStatus = 'SCHEDULED'
     const send = (body: object) => POST(new NextRequest('http://localhost/api/ai/gemini-live/session', {
       method: 'POST', body: JSON.stringify({ purpose: 'DISCUSSION', ...body }),
     }))
-    expect((await send({})).status).toBe(400)
-    expect((await send({ thesisId: 'foreign-thesis' })).status).toBe(403)
+    for (const fields of [{}, { thesisId: 'foreign-thesis' }, { thesisId: 'thesis-1' }]) {
+      const denied = await send(fields)
+      expect(denied.status).toBe(403)
+      expect((await denied.json()).code).toBe('HUMAN_DEFENSE_REQUIRED')
+    }
     currentUser = { id: 'another-student', role: 'STUDENT' }
     expect((await send({ thesisId: 'thesis-1' })).status).toBe(403)
     expect(sessions.size).toBe(0)
