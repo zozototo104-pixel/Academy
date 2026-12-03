@@ -164,6 +164,12 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       inviteUrl,
       expiresAt: newExpiresAt,
       country,
+    }, async email => {
+      const saved = await db.comprehensiveExamInvitation.updateMany({
+        where: { id: next.id, candidateId: candidateId, emailStatus: 'SENDING', whatsappStatus: 'SENDING' },
+        data: { emailStatus: email.status, emailError: email.error || null },
+      })
+      if (saved.count !== 1) throw new ComprehensiveExamPhase2Error(409, 'INVITATION_CHANGED', 'تعذر تثبيت نتيجة البريد — راجع حالة الدعوة قبل أي إجراء جديد')
     })
     const updated = await db.comprehensiveExamInvitation.update({
       where: { id: next.id },
