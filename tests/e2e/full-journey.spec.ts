@@ -1342,6 +1342,15 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     expect(session).toMatchObject({ state: 'SCHEDULED', mode: 'ZOOM', fileVersion: 2 })
     await check(await configureDefenseCommittee(request({ sessionId: session.id, committeeRevision: 0,
       memberIds: [supervisor.id], chairUserId: supervisor.id, quorum: 1, reason: 'تعيين اللجنة البشرية الفعلية' })), 'configure committee')
+    await supervisorPage.setViewportSize({ width: 1366, height: 900 })
+    await supervisorPage.goto('/supervisor')
+    await expect(studentSelection).toHaveCount(1, { timeout: 60_000 })
+    await studentSelection.click()
+    await supervisorPage.getByRole('tab', { name: 'بحث ومناقشة', exact: true }).click()
+    await expect(supervisorPage.getByText('لا يمكن اقتراح عنوان أو تغييره بعد جدولة المناقشة، حفاظًا على البحث المعتمد.', { exact: true })).toBeVisible()
+    await expect(supervisorPage.getByRole('button', { name: 'إرسال المقترح الاختياري', exact: true })).toHaveCount(0)
+    if (supervisorViewport) await supervisorPage.setViewportSize(supervisorViewport)
+    console.log('BROWSER_AUDIT_UI_SCHEDULED: title restriction explained and unavailable action absent after scheduling')
     console.log('BROWSER_RESEARCH 5/8: scoped readiness, private questions and scheduled defense')
     const lifecycle = (action: string, lifecycleRevision: number, studentPresent = true) => defenseLifecycle(request({
       sessionId: session.id, action, committeeRevision: 1, lifecycleRevision, memberIds: [supervisor.id],
