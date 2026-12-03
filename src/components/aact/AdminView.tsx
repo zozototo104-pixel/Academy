@@ -2,8 +2,9 @@
 
 import { useAppStore, api } from '@/lib/store'
 import type { SiteAnnouncement } from '@/lib/site-announcements'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import dynamic from 'next/dynamic'
+import { useSearchParams } from 'next/navigation'
 import { toast, useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
