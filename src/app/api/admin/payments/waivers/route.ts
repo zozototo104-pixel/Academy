@@ -1276,7 +1276,9 @@ export async function PATCH(req: NextRequest) {
           }, { status: 409 })
         }
         const operation = link.operation
-        if (operation.status !== 'ISSUED' || operation.expectedCodes < 1) {
+        const resumingAccreditation = existing?.status === 'APPROVED' &&
+          !!existing.payment.agentId && existing.payment.purpose === 'ACCREDITATION'
+        if ((operation.status !== 'ISSUED' && !(resumingAccreditation && operation.status === 'APPROVED')) || operation.expectedCodes < 1) {
           return NextResponse.json({
             error: 'عملية إصدار المنحة لم تكتمل أو تحتاج مراجعة؛ لا يجوز اعتماد جزء منها.',
             code: 'GRANT_OPERATION_INCOMPLETE',
@@ -1338,7 +1340,7 @@ export async function PATCH(req: NextRequest) {
             code: 'GRANT_PROGRAM_CHANGED',
           }, { status: 409 })
         }
-        approvedOperationId = operation.id
+        if (operation.status === 'ISSUED') approvedOperationId = operation.id
       }
       const payment = await approvePaymentWaiver({
         waiverId, actor: { id: admin.id, name: admin.name || admin.email || 'Admin' },
@@ -1353,7 +1355,8 @@ export async function PATCH(req: NextRequest) {
             data: { status: 'APPROVED' },
           })
           if (synced.count !== 1) {
-            organizationWarning = 'اعتمد الإعفاء ماليًا، لكن سجل المنحة يحتاج مراجعة إدارية'
+            const persisted = await db.scholarshipGrantOperation.findUnique({ where: { id: approvedOperationId }, select: { status: true } })
+            if (persisted?.status !== 'APPROVED') organizationWarning = 'اعتمد الإعفاء ماليًا، لكن سجل المنحة يحتاج مراجعة إدارية'
           }
         } catch (error) {
           console.error('Financial waiver approved but grant operation sync failed:', error)
