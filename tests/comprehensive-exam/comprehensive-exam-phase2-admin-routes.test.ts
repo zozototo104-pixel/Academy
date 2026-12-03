@@ -18,6 +18,7 @@ let sentInviteCallbacks: string[] = []
 let beforeInviteEmail: (() => Promise<void>) | null = null
 let beforeInviteWhatsApp: (() => Promise<void>) | null = null
 let failInviteEmailCheckpoint = false
+let failInviteWhatsAppClaim = false
 let failInviteFinalWrite = false
 let settings: Record<string, string> = {}
 let serialSeq = 41
@@ -99,6 +100,13 @@ const fakeDb: any = {
       return row
     },
   },
+  whatsAppConversationMessage: {
+    updateMany: async ({ where, data }: any) => {
+      const rows = archivedWhatsApps.filter(row => row.whatsappMessageId === where.whatsappMessageId && where.status.in.includes(row.status))
+      for (const row of rows) Object.assign(row, data)
+      return { count: rows.length }
+    },
+  },
   comprehensiveExamInvitation: {
     findMany: async ({ where }: any = {}) => invitations.filter((i) => !where?.candidateId || i.candidateId === where.candidateId).sort((a, b) => b.createdAt - a.createdAt),
     findFirst: async ({ where, include }: any = {}) => {
@@ -131,6 +139,7 @@ const fakeDb: any = {
     },
     updateMany: async ({ where, data }: any) => {
       if (failInviteEmailCheckpoint && where?.emailStatus === 'SENDING' && where?.whatsappStatus === 'NOT_ATTEMPTED') throw new Error('synthetic checkpoint interruption')
+      if (failInviteWhatsAppClaim && where?.whatsappStatus === 'NOT_ATTEMPTED' && data.whatsappStatus === 'SENDING') throw new Error('synthetic WhatsApp reservation interruption')
       const rows = invitations.filter((i) => (!where?.id || i.id === where.id) && (!where?.candidateId || i.candidateId === where.candidateId) && (!where?.status || i.status === where.status) && (where?.emailStatus === undefined || i.emailStatus === where.emailStatus) && (where?.emailError === undefined || i.emailError === where.emailError) && (where?.whatsappStatus === undefined || i.whatsappStatus === where.whatsappStatus) && (where?.whatsappError === undefined || i.whatsappError === where.whatsappError))
       for (const row of rows) Object.assign(row, data, { updatedAt: new Date() })
       return { count: rows.length }
@@ -283,7 +292,7 @@ mock.module('@/lib/whatsapp-cloud', () => ({
 }))
 mock.module('@/lib/whatsapp-conversations', () => ({
   recordWhatsAppOutboundMessage: async (args: any) => {
-    archivedWhatsApps.push(args)
+    archivedWhatsApps.push({ ...args, status: args.status || 'SENT' })
     return { id: 'conversation-for-exam-invite' }
   },
 }))
@@ -321,6 +330,7 @@ function reset() {
   beforeInviteEmail = null
   beforeInviteWhatsApp = null
   failInviteEmailCheckpoint = false
+  failInviteWhatsAppClaim = false
   failInviteFinalWrite = false
   settings = { COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE: 'comprehensive_exam_invite_ar' }
   serialSeq = 41
@@ -768,6 +778,7 @@ test('signed receipt correlation survives early arrival, replays, mismatches and
   expect((await response.json()).delivery.whatsapp.status).toBe('READ')
   expect(invitations[0]).toMatchObject({ status: 'REVOKED', emailStatus: 'SENT', whatsappStatus: 'READ' })
   expect(invitations[0].lastSentAt).toBeInstanceOf(Date)
+  expect(archivedWhatsApps[0]?.status).toBe('READ')
   expect(sentInviteRecipients).toHaveLength(1)
 })
 
@@ -835,10 +846,12 @@ for (const outcome of ['ACCEPTED', 'REJECTED'] as const) {
     expect((await reconcile({ expectedUpdatedAt: '2000-01-01T00:00:00.000Z' })).status).toBe(409)
     const savedAt = row.lastSentAt
     row.lastSentAt = null
+    row.whatsappStatus = 'SENDING'
     const unfinished = await reconcile()
     expect(unfinished.status).toBe(409)
     expect((await unfinished.json()).code).toBe('DISPATCH_COMPLETION_UNVERIFIED')
     row.lastSentAt = savedAt
+    row.whatsappStatus = 'UNKNOWN'
     expect(auditRows.filter(a => a.action === 'RECONCILE_COMPREHENSIVE_EXAM_DELIVERY')).toHaveLength(0)
     expect((await reconcile()).status).toBe(200)
     expect(row).toMatchObject({ status: 'REVOKED', emailStatus: 'SENT', whatsappStatus: outcome === 'ACCEPTED' ? 'SENT' : 'FAILED', lastSentAt: savedAt })
@@ -855,6 +868,49 @@ for (const outcome of ['ACCEPTED', 'REJECTED'] as const) {
     expect(invitations).toHaveLength(2)
   })
 }
+
+test('settle a returned ambiguous email without final timestamp and close only untouched WhatsApp after revocation', async () => {
+  const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1', phone: '+12025550100' })
+  payments.push({ id: 'paid-fixture', comprehensiveExamCandidateId: c.id, purpose: 'SERVICE_FEE', status: 'PAID', amount: 50 })
+  beforeInviteEmail = async () => { throw new Error('synthetic ambiguous email response') }
+  failInviteWhatsAppClaim = true
+  const issue = () => invitationsRoute.POST(new NextRequest('http://localhost/x', { method: 'POST' }), ctx('exam-1', c.id))
+  expect((await issue()).status).toBe(500)
+  const row = invitations[0]
+  expect(row).toMatchObject({ emailStatus: 'UNKNOWN', whatsappStatus: 'NOT_ATTEMPTED', lastSentAt: null })
+  const act = (body: object) => invitationRoute.POST(new NextRequest('http://localhost/x', { method: 'POST', body: JSON.stringify(body) }),
+    { params: Promise.resolve({ id: 'exam-1', candidateId: c.id, invitationId: row.id }) })
+  const close = () => act({ action: 'close-unattempted', expectedUpdatedAt: row.updatedAt.toISOString() })
+  expect((await close()).status).toBe(409)
+  expect((await act({ action: 'revoke' })).status).toBe(200)
+  const evidence = { action: 'reconcile-delivery', channel: 'email', provider: 'RESEND', outcome: 'ACCEPTED',
+    evidenceRef: 'synthetic-email-provider-proof', evidenceVerified: true, expectedUpdatedAt: row.updatedAt.toISOString() }
+  expect((await act({ ...evidence, evidenceVerified: false })).status).toBe(400)
+  expect((await act(evidence)).status).toBe(200)
+  expect(row).toMatchObject({ status: 'REVOKED', emailStatus: 'SENT', whatsappStatus: 'NOT_ATTEMPTED', lastSentAt: null })
+  const blocked = await issue()
+  expect(blocked.status).toBe(409)
+  expect((await blocked.json()).code).toBe('INVITATION_SENDING')
+  expect((await close()).status).toBe(200)
+  expect(row).toMatchObject({ status: 'REVOKED', emailStatus: 'SENT', whatsappStatus: 'SKIPPED', lastSentAt: null })
+  expect((await close()).status).toBe(409)
+  expect(auditRows.filter(a => a.action === 'CLOSE_UNATTEMPTED_COMPREHENSIVE_EXAM_DELIVERY')).toHaveLength(1)
+  expect(sentInviteRecipients).toHaveLength(0)
+  expect(invitations).toHaveLength(1)
+})
+
+test('cannot close untouched channels while a previous provider claim is still in flight', async () => {
+  const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1' })
+  const row = { id: 'interrupted-before-checkpoint', candidateId: c.id, status: 'REVOKED', emailStatus: 'SENDING',
+    whatsappStatus: 'NOT_ATTEMPTED', emailError: null, whatsappError: null, updatedAt: new Date(), lastSentAt: null }
+  invitations.push(row)
+  const response = await invitationRoute.POST(new NextRequest('http://localhost/x', { method: 'POST', body: JSON.stringify({ action: 'close-unattempted', expectedUpdatedAt: row.updatedAt.toISOString() }) }),
+    { params: Promise.resolve({ id: 'exam-1', candidateId: c.id, invitationId: row.id }) })
+  expect(response.status).toBe(409)
+  expect((await response.json()).code).toBe('DISPATCH_COMPLETION_UNVERIFIED')
+  expect(row.whatsappStatus).toBe('NOT_ATTEMPTED')
+  expect(sentInviteRecipients).toHaveLength(0)
+})
 
 test('an unresolved dispatch still blocks correction after link revocation and is never automatically repeated', async () => {
   const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1', phone: '+12025550100', updatedAt: new Date('2026-01-01') })
