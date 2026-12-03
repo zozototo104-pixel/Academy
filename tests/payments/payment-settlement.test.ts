@@ -608,6 +608,10 @@ const db: any = {
   certificate: {
     count: async () => certificates.length,
     create: async ({ data }: { data: Record<string, any> }) => {
+      if (failCertificateCreateOnce) {
+        failCertificateCreateOnce = false
+        throw new Error('synthetic certificate persistence interruption')
+      }
       // محاكاة فائز متزامن: أول إنشاء بالرقم المشطوب يزرع شهادة «المنافس»
       // بالرقم نفسه (فيرتفع العدّ) ثم يرمي P2002 كما تفعل قاعدة البيانات.
       if (certPhantomSerial && data.serial === certPhantomSerial) {
