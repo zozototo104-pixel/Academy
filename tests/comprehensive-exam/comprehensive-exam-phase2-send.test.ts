@@ -73,7 +73,7 @@ function reset() {
 const inviteInput = () => ({
   fullName: 'أحمد محمد',
   email: 'a@b.com',
-  phone: '0599123456',
+  phone: '+12025550100',
   examTitle: 'الامتحان الشامل — إدارة الأعمال',
   programTitle: 'الماجستير المهني في إدارة الأعمال',
   durationMin: 120,
@@ -126,7 +126,7 @@ describe('sendComprehensiveExamInvite', () => {
     expect(sentWhatsApps[0].options).toEqual({ languageCode: 'ar_EG', wabaId: '123456789000', headerImageUrl: 'https://www.aactacademy.com/logo.png' })
     expect(archivedWhatsApps).toHaveLength(1)
     expect(archivedWhatsApps[0]).toMatchObject({
-      waId: '0599123456',
+      waId: '12025550100',
       displayName: 'أحمد محمد',
       sender: 'SYSTEM',
       whatsappMessageId: 'wamid.exam-invite-1',
@@ -218,22 +218,22 @@ describe('sendComprehensiveExamInvite', () => {
 })
 
 describe('archive waId normalisation (country-aware)', () => {
-  test('Palestine local number archives under 972', async () => {
+  test('Palestine local number is sent and archived under 972', async () => {
     reset()
     settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
     settings.COMPREHENSIVE_EXAM_WHATSAPP_LANGUAGE = 'ar_EG'
-    const d = await lib.sendComprehensiveExamInvite({ ...inviteInput(), country: 'فلسطين' })
+    const d = await lib.sendComprehensiveExamInvite({ ...inviteInput(), phone: '0599123456', country: 'فلسطين' })
     expect(d.whatsapp.status).toBe('SENT')
-    expect(sentWhatsApps[0].to).toBe('0599123456')
+    expect(sentWhatsApps[0].to).toBe('972599123456')
     expect(archivedWhatsApps).toHaveLength(1)
     expect(archivedWhatsApps[0].waId).toBe('972599123456')
   })
-  test('Saudi local number with the same 059 prefix archives under 966, not 972', async () => {
+  test('Saudi local number is sent and archived under 966, not 972', async () => {
     reset()
     settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
-    const d = await lib.sendComprehensiveExamInvite({ ...inviteInput(), country: 'السعودية' })
+    const d = await lib.sendComprehensiveExamInvite({ ...inviteInput(), phone: '0599123456', country: 'السعودية' })
     expect(d.whatsapp.status).toBe('SENT')
-    expect(sentWhatsApps[0].to).toBe('0599123456')
+    expect(sentWhatsApps[0].to).toBe('966599123456')
     expect(archivedWhatsApps).toHaveLength(1)
     expect(archivedWhatsApps[0].waId).toBe('966599123456')
   })
@@ -242,21 +242,39 @@ describe('archive waId normalisation (country-aware)', () => {
     settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
     const d = await lib.sendComprehensiveExamInvite({ ...inviteInput(), phone: '+972599123456', country: 'فلسطين' })
     expect(d.whatsapp.status).toBe('SENT')
-    expect(archivedWhatsApps[0].waId).toBe('972599123456')
+    expect(sentWhatsApps[0].to).toBe('972599123456')
+    expect(archivedWhatsApps[0].waId).toBe(sentWhatsApps[0].to)
   })
   test('Palestinian 970 number without plus is preserved in the archive', async () => {
     reset()
     settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
     const d = await lib.sendComprehensiveExamInvite({ ...inviteInput(), phone: '970599123456', country: 'فلسطين' })
     expect(d.whatsapp.status).toBe('SENT')
-    expect(archivedWhatsApps[0].waId).toBe('970599123456')
+    expect(sentWhatsApps[0].to).toBe('970599123456')
+    expect(archivedWhatsApps[0].waId).toBe(sentWhatsApps[0].to)
   })
-  test('unknown country keeps the number as stored — never guessed', async () => {
-    reset()
-    settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
-    const d = await lib.sendComprehensiveExamInvite({ ...inviteInput(), country: 'أخرى' })
-    expect(d.whatsapp.status).toBe('SENT')
-    expect(archivedWhatsApps[0].waId).toBe('0599123456')
+  test('local number with missing or unknown country never reaches WhatsApp; email still sends', async () => {
+    for (const country of [undefined, null, 'أخرى']) {
+      reset()
+      settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
+      const d = await lib.sendComprehensiveExamInvite({ ...inviteInput(), phone: '0599123456', country })
+      expect(d.email.status).toBe('SENT')
+      expect(d.whatsapp.status).toBe('FAILED')
+      expect(d.whatsapp.error).toContain('رمز الدولة')
+      expect(sentWhatsApps).toHaveLength(0)
+      expect(archivedWhatsApps).toHaveLength(0)
+    }
+  })
+  test('explicit international number or 00 prefix works without a country', async () => {
+    for (const phone of ['+12025550100', '0012025550100']) {
+      reset()
+      settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
+      const d = await lib.sendComprehensiveExamInvite({ ...inviteInput(), phone })
+      expect(d.email.status).toBe('SENT')
+      expect(d.whatsapp.status).toBe('SENT')
+      expect(sentWhatsApps[0].to).toBe('12025550100')
+      expect(archivedWhatsApps[0].waId).toBe(sentWhatsApps[0].to)
+    }
   })
 })
 
