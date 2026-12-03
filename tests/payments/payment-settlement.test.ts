@@ -132,8 +132,21 @@ const db: any = {
       if (where.userId && op.userId !== where.userId) return false
       if (where.programId && op.programId !== where.programId) return false
       if (where.status?.in && !where.status.in.includes(op.status)) return false
+      if (where.status?.not && where.status.not === op.status) return false
       return true
     }).length,
+    deleteMany: async ({ where }: any) => {
+      let count = 0
+      for (const [key, op] of scholarshipOperations) {
+        if (op.definitionId === where.definitionId && op.status === where.status) {
+          scholarshipOperations.delete(key)
+          count++
+        }
+      }
+      const definition = scholarshipDefinitions.get(where.definitionId)
+      if (definition) definition.operations = (definition.operations || []).filter((op: any) => op.status !== where.status)
+      return { count }
+    },
     create: async ({ data }: any) => {
       const op = {
         ...data, id: 'test-operation-' + (scholarshipOperations.size + 1),
@@ -177,6 +190,7 @@ const db: any = {
     },
   },
   scholarshipGrantLink: {
+    count: async ({ where }: any) => [...scholarshipLinks.values()].filter(link => link.definitionId === where.definitionId).length,
     findUnique: async ({ where, include }: any) => {
       const row = [...scholarshipLinks.values()].find((item) => item.waiverCodeId === where.waiverCodeId) || null
       return row ? { ...row, ...(include?.operation ? { operation: scholarshipOperations.get(row.operationId) || null } : {}) } : null
@@ -200,6 +214,7 @@ const db: any = {
     },
   },
   scholarshipWaitlistEntry: {
+    count: async ({ where }: any) => [...waitlistEntries.values()].filter(entry => entry.definitionId === where.definitionId).length,
     updateMany: async ({ where, data }: any) => {
       let count = 0
       for (const row of waitlistEntries.values()) {
@@ -211,9 +226,42 @@ const db: any = {
       return { count }
     },
   },
+  scholarshipDefinitionProgram: {
+    deleteMany: async ({ where }: any) => {
+      const row = scholarshipDefinitions.get(where.definitionId)
+      if (!row) return { count: 0 }
+      const count = (row.programs || []).length
+      row.programs = []
+      return { count }
+    },
+    create: async ({ data }: any) => {
+      const row = scholarshipDefinitions.get(data.definitionId)!
+      const program = { programId: data.programId, seats: data.seats ?? null }
+      row.programs = [...(row.programs || []), program]
+      return program
+    },
+  },
   scholarshipDefinition: {
-    findMany: async () => [...scholarshipDefinitions.values()].map((row) => ({ ...row })),
+    findMany: async () => [...scholarshipDefinitions.values()].map((row) => ({
+      ...row,
+      _count: {
+        links: [...scholarshipLinks.values()].filter(link => link.definitionId === row.id).length,
+        waitlist: [...waitlistEntries.values()].filter(entry => entry.definitionId === row.id).length,
+        operations: [...scholarshipOperations.values()].filter(op => op.definitionId === row.id && op.status !== 'TARGETED').length,
+      },
+    })),
     findUnique: async ({ where }: any) => scholarshipDefinitions.get(where.id) || null,
+    findUniqueOrThrow: async ({ where }: any) => {
+      const row = scholarshipDefinitions.get(where.id)
+      if (!row) throw new Error('SCHOLARSHIP_NOT_FOUND')
+      return { ...row, operations: [...(row.operations || []), ...[...scholarshipOperations.values()].filter(op => op.definitionId === row.id && op.status === 'TARGETED')] }
+    },
+    delete: async ({ where }: any) => {
+      const row = scholarshipDefinitions.get(where.id)
+      if (!row) throw new Error('SCHOLARSHIP_NOT_FOUND')
+      scholarshipDefinitions.delete(where.id)
+      return row
+    },
     create: async ({ data }: any) => {
       const id = 'test-scholarship-' + (scholarshipDefinitions.size + 1)
       const row = {
@@ -289,6 +337,8 @@ const db: any = {
       users: cloneMap(users),
       enrollments: cloneMap(enrollments),
       scholarshipOperations: cloneMap(scholarshipOperations),
+      scholarshipDefinitions: cloneMap(scholarshipDefinitions),
+      waitlistEntries: cloneMap(waitlistEntries),
       scholarshipLinks: cloneMap(scholarshipLinks),
       waiverCodes: cloneArray(waiverCodes),
       waiverAttempts: cloneArray(waiverAttempts),
@@ -303,6 +353,8 @@ const db: any = {
       replaceMap(users, snapshot.users)
       replaceMap(enrollments, snapshot.enrollments)
       replaceMap(scholarshipOperations, snapshot.scholarshipOperations)
+      replaceMap(scholarshipDefinitions, snapshot.scholarshipDefinitions)
+      replaceMap(waitlistEntries, snapshot.waitlistEntries)
       replaceMap(scholarshipLinks, snapshot.scholarshipLinks)
       waiverCodes.splice(0, waiverCodes.length, ...snapshot.waiverCodes)
       waiverAttempts.splice(0, waiverAttempts.length, ...snapshot.waiverAttempts)
@@ -690,7 +742,7 @@ mock.module('@/lib/auth', () => ({
 
 const { createPaymentWaiverCode, verifyPaymentWaiverCode, approvePaymentWaiver } = await import('../../src/lib/payment-waivers')
 const { markInvoicePaid, finalizeAdmissionAfterSettlement } = await import('../../src/lib/settle-payment')
-const { GET: waiversRouteGET, POST: waiversRoutePOST, PATCH: waiversRoutePATCH } = await import('../../src/app/api/admin/payments/waivers/route')
+const { GET: waiversRouteGET, POST: waiversRoutePOST, PATCH: waiversRoutePATCH, DELETE: waiversRouteDELETE } = await import('../../src/app/api/admin/payments/waivers/route')
 const { PATCH: paymentsRoutePATCH } = await import('../../src/app/api/admin/payments/route')
 const { PATCH: applicationsRoutePATCH } = await import('../../src/app/api/admin/applications/route')
 const { hasLifecycleFootprint, progressionGate } = await import('../../src/lib/progression')
@@ -824,6 +876,94 @@ describe('active organized-grants issuance guard', () => {
     }
     expect(scholarshipDefinitions.size).toBe(0)
     expect(waiverCodes).toHaveLength(0)
+  })
+})
+
+describe('organized policy editing, deletion and financial history protection', () => {
+  const url = 'http://localhost/api/admin/payments/waivers'
+  const original = {
+    title: 'منحة تجريبية', reason: 'قرار اللجنة المختصة', scope: 'PROGRAM',
+    programIds: ['program-A'], seatLimits: { 'program-A': 3 },
+    coverage: 'TUITION', valueMode: 'PERCENT', value: 25, startsAt: null, endsAt: null,
+  }
+  async function create() {
+    process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
+    const res = await waiversRoutePOST(new NextRequest(url, { method: 'POST', body: JSON.stringify({ ...original, action: 'CREATE_POLICY' }) }))
+    expect(res.status).toBe(201)
+    return (await res.json()).policy
+  }
+  const patch = (body: any) => waiversRoutePATCH(new NextRequest(url, { method: 'PATCH', body: JSON.stringify(body) }))
+  const edit = (policy: any, changes: any = {}) => patch({ ...original, action: 'UPDATE_POLICY', policyId: policy.id, expectedUpdatedAt: policy.updatedAt, ...changes })
+  const remove = (policy: any) => waiversRouteDELETE(new NextRequest(url + '?' + new URLSearchParams({ policyId: policy.id, expectedUpdatedAt: policy.updatedAt }), { method: 'DELETE' }))
+  test('unused draft may change terms and be deleted, with no financial write', async () => {
+    const policy = await create()
+    const res = await edit(policy, { title: 'منحة معدلة', value: 42.5, seatLimits: { 'program-A': 5 } })
+    expect(res.status).toBe(200)
+    const updated = (await res.json()).policy
+    expect(updated.updatedAt).not.toBe(policy.updatedAt)
+    expect(updated.value).toBe(42.5)
+    expect(updated.active).toBe(false)
+    expect(scholarshipDefinitions.get(policy.id)?.programs).toEqual([{ programId: 'program-A', seats: 5 }])
+    expect(rawQueries.some(sql => sql.includes('FROM "ScholarshipDefinition"') && sql.includes('FOR UPDATE'))).toBe(true)
+    expect((await remove(updated)).status).toBe(200)
+    expect(scholarshipDefinitions.has(policy.id)).toBe(false)
+    expect(waiverCodes.length).toBe(0)
+    expect(payments.size).toBe(0)
+  })
+  test('a concurrent pause cannot be undone by a stale edit or stale activation', async () => {
+    const draft = await create()
+    const activated = await patch({ action: 'TOGGLE_POLICY', policyId: draft.id, expectedUpdatedAt: draft.updatedAt, active: true })
+    expect(activated.status).toBe(200)
+    const active = (await activated.json()).policy
+    const paused = await patch({ action: 'TOGGLE_POLICY', policyId: active.id, expectedUpdatedAt: active.updatedAt, active: false })
+    expect(paused.status).toBe(200)
+    const stale = await edit(active, { title: 'تعديل قديم' })
+    expect(stale.status).toBe(409)
+    expect((await stale.json()).code).toBe('GRANT_POLICY_STALE')
+    const repeated = await patch({ action: 'TOGGLE_POLICY', policyId: active.id, expectedUpdatedAt: active.updatedAt, active: true })
+    expect(repeated.status).toBe(409)
+    expect(scholarshipDefinitions.get(draft.id)?.active).toBe(false)
+    expect(scholarshipDefinitions.get(draft.id)?.title).toBe(original.title)
+  })
+  test('activation is forbidden inside edit and active unused grant cannot be deleted', async () => {
+    const draft = await create()
+    expect((await edit(draft, { active: true })).status).toBe(400)
+    const activated = await patch({ action: 'TOGGLE_POLICY', policyId: draft.id, expectedUpdatedAt: draft.updatedAt, active: true })
+    const active = (await activated.json()).policy
+    const res = await remove(active)
+    expect(res.status).toBe(409)
+    expect((await res.json()).code).toBe('GRANT_POLICY_ACTIVE')
+    expect(scholarshipDefinitions.has(draft.id)).toBe(true)
+  })
+  for (const history of ['ISSUING', 'ISSUED', 'APPROVED', 'INCOMPLETE', 'CANCELLED', 'LINK', 'WAITING', 'LEFT']) {
+    test('protects financial terms and deletion when historical record is ' + history, async () => {
+      const policy = await create()
+      if (history === 'LINK') scholarshipLinks.set('link-history', { id: 'link-history', definitionId: policy.id })
+      else if (history === 'WAITING' || history === 'LEFT') waitlistEntries.set('wait-history', { id: 'wait-history', definitionId: policy.id, status: history })
+      else scholarshipOperations.set('op-history', { id: 'op-history', definitionId: policy.id, status: history })
+      const res = await edit(policy, { value: 40, seatLimits: { 'program-A': 1 } })
+      expect(res.status).toBe(409)
+      expect((await res.json()).code).toBe('GRANT_POLICY_FINANCIAL_LOCKED')
+      const denied = await remove(policy)
+      expect(denied.status).toBe(409)
+      expect((await denied.json()).code).toBe('GRANT_POLICY_HAS_HISTORY')
+      const metadata = await patch({ action: 'UPDATE_POLICY', policyId: policy.id, expectedUpdatedAt: policy.updatedAt, metadataOnly: true,
+        title: 'اسم منحة محدث', reason: original.reason, startsAt: null, endsAt: null })
+      expect(metadata.status).toBe(200)
+      expect(scholarshipDefinitions.get(policy.id)?.value).toBe(2500)
+      expect(scholarshipDefinitions.get(policy.id)?.programs).toEqual([{ programId: 'program-A', seats: 3 }])
+      expect(scholarshipDefinitions.get(policy.id)?.title).toBe('اسم منحة محدث')
+      expect(scholarshipOperations.size + scholarshipLinks.size + waitlistEntries.size).toBe(1)
+    })
+  }
+  test('a newly committed issuance between validation and lock rejects the edit', async () => {
+    const policy = await create()
+    beforeTransactionHook = () => scholarshipOperations.set('concurrent', { id: 'concurrent', definitionId: policy.id, status: 'ISSUING' })
+    const res = await edit(policy, { value: 80 })
+    expect(res.status).toBe(409)
+    expect((await res.json()).code).toBe('GRANT_POLICY_FINANCIAL_LOCKED')
+    expect(scholarshipDefinitions.get(policy.id)?.value).toBe(2500)
+    expect(scholarshipOperations.get('concurrent')?.status).toBe('ISSUING')
   })
 })
 
@@ -2358,6 +2498,27 @@ describe('organized issuance end-to-end: retry, seat contention, comparative fin
       waiverStatus: payment?.waiverStatus || null, scholarshipFull: admission?.scholarshipFull || false,
     }
   }
+
+  test('policy revision after quote invalidates issuance inside the reservation lock', async () => {
+    process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
+    seedPolicyC()
+    const student = seedStudentC('stale-policy')
+    const quoted = await quoteFor(student.paymentId)
+    expect(quoted.status).toBe(200)
+    const quote = (await quoted.json()).quote
+    beforeTransactionHook = () => {
+      const row = scholarshipDefinitions.get(policyId)!
+      row.updatedAt = new Date(new Date(quote.policy.updatedAt).getTime() + 1000)
+      row.reason = 'قرار آخر'
+    }
+    const res = await waiversRoutePOST(new NextRequest('http://localhost/api/admin/payments/waivers', {
+      method: 'POST', body: JSON.stringify({ action: 'ISSUE_POLICY', paymentId: student.paymentId, policyId, signature: quote.signature }),
+    }))
+    expect(res.status).toBe(409)
+    expect((await res.json()).code).toBe('GRANT_QUOTE_CHANGED')
+    expect(scholarshipOperations.size).toBe(0)
+    expect(waiverCodes.length).toBe(0)
+  })
 
   test('ISSUE_POLICY runs reserve, engine issuance and linking end to end', async () => {
     process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
