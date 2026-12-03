@@ -2132,6 +2132,14 @@ export function AdminFinanceTab() {
                             <ShieldCheck className="ml-1 h-3 w-3" /> تطبيق الإعفاء على البرنامج
                           </Button>
                         ) : p.status === 'WAIVED' ? 'معفاة' : '—'}
+                        {p.purpose === 'ACCREDITATION' && p.agent?.status === 'APPROVED' &&
+                          ['PAID', 'WAIVED'].includes(p.status) && p.waiverCodes?.some(code => code.status === 'APPROVED') && (
+                            <Button type="button" size="sm" variant="outline" disabled={waiverBusy === p.id}
+                              className="mt-2 h-auto min-h-9 whitespace-normal border-blue-200 text-xs font-bold text-blue-700"
+                              onClick={() => void approveWaiver(p, true)}>
+                              استكمال إصدار شهادة الاعتماد
+                            </Button>
+                        )}
                         {p.status !== 'PAID' && (() => {
                           const cancellable = p.waiverCodes?.find((code) => ['ISSUED', 'VERIFIED', 'APPROVED'].includes(code.status))
                           if (!cancellable) return null
