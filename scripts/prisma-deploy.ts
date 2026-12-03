@@ -17,7 +17,21 @@ const deployCandidates = [
   'SUPABASE_URL',
 ]
 
-const args = new Set(process.argv.slice(2))
+const rawArgs = process.argv.slice(2)
+const allowedArgs = new Set(['--generate', '--migrate', '--push', '--force-push'])
+// Refuse unknown, duplicate or conflicting flags before resolving a database URL.
+if (rawArgs.length > 1 || rawArgs.some(arg => !allowedArgs.has(arg))) {
+  console.error('Prisma deploy refused: use at most one of --generate, --migrate, --push, --force-push.')
+  process.exit(1)
+}
+// Explicit generation is read-only even in production and isolated Preview.
+if (rawArgs[0] === '--generate') {
+  const result = spawnSync('npx', ['prisma', 'generate', '--schema', 'prisma/schema.prisma'], {
+    stdio: 'inherit', shell: process.platform === 'win32', env: process.env,
+  })
+  process.exit(result.status ?? 1)
+}
+const args = new Set(rawArgs)
 const mutatesDatabase = args.size === 0 || args.has('--migrate') || args.has('--push') || args.has('--force-push')
 
 // بوابة الأمان العليا: الترحيل التلقائي (بلا أعلام) لا يعمل إلا في إنتاج Vercel.
