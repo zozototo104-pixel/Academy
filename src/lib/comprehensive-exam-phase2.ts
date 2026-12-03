@@ -571,6 +571,10 @@ export async function sendComprehensiveExamInvite(
     delivery.email = { status: 'FAILED', error: String(e?.message || e).slice(0, 300) }
   }
 
+  // Persist the first outcome before starting a second external transport.
+  // If persistence fails, stop here and retain the unresolved reservation.
+  await checkpointEmail?.(delivery.email)
+
   // WhatsApp second (Meta template via the existing cloud path).
   try {
     const templateName = await readComprehensiveExamWhatsAppTemplate()
