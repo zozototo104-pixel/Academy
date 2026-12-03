@@ -644,6 +644,48 @@ test('issue and renewal reserve dispatch before external sending; correction and
   expect(sentInviteRecipients).toEqual(['12025550100', '12025550100', '12025550101'])
 })
 
+test('a failed email checkpoint stops WhatsApp; the reservation is not retried automatically', async () => {
+  const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1' })
+  payments.push({ id: 'paid-fixture', comprehensiveExamCandidateId: c.id, purpose: 'SERVICE_FEE', status: 'PAID', amount: 50 })
+  const issue = () => invitationsRoute.POST(new NextRequest('http://localhost/x', { method: 'POST' }), ctx('exam-1', c.id))
+  failInviteEmailCheckpoint = true
+  expect((await issue()).status).toBe(500)
+  expect(invitations).toHaveLength(1)
+  expect(invitations[0]).toMatchObject({ emailStatus: 'SENDING', whatsappStatus: 'SENDING' })
+  expect(sentInviteRecipients).toHaveLength(0)
+  failInviteEmailCheckpoint = false
+  const retry = await issue()
+  expect(retry.status).toBe(409)
+  expect((await retry.json()).code).toBe('INVITATION_SENDING')
+  expect(sentInviteRecipients).toHaveLength(0)
+})
+
+test('email outcome survives interrupted final persistence during invitation renewal', async () => {
+  const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1' })
+  payments.push({ id: 'paid-fixture', comprehensiveExamCandidateId: c.id, purpose: 'SERVICE_FEE', status: 'PAID', amount: 50 })
+  const issue = () => invitationsRoute.POST(new NextRequest('http://localhost/x', { method: 'POST' }), ctx('exam-1', c.id))
+  expect((await issue()).status).toBe(201)
+  const first = invitations[0]
+  const snapshots: { emailStatus: string; whatsappStatus: string }[] = []
+  beforeInviteWhatsApp = async () => {
+    const current = invitations.find(row => row.status === 'PENDING')
+    snapshots.push({ emailStatus: current?.emailStatus, whatsappStatus: current?.whatsappStatus })
+  }
+  failInviteFinalWrite = true
+  const renewed = await invitationRoute.POST(new NextRequest('http://localhost/x', { method: 'POST',
+    body: JSON.stringify({ action: 'renew' }),
+  }), { params: Promise.resolve({ id: 'exam-1', candidateId: c.id, invitationId: first.id }) })
+  expect(renewed.status).toBe(500)
+  expect(snapshots).toEqual([{ emailStatus: 'SENT', whatsappStatus: 'SENDING' }])
+  expect(invitations.find(row => row.status === 'PENDING')).toMatchObject({ emailStatus: 'SENT', whatsappStatus: 'SENDING' })
+  expect(sentInviteRecipients).toEqual(['12025550100', '12025550100'])
+  failInviteFinalWrite = false
+  const retry = await issue()
+  expect(retry.status).toBe(409)
+  expect((await retry.json()).code).toBe('INVITATION_SENDING')
+  expect(sentInviteRecipients).toHaveLength(2)
+})
+
 test('an unresolved dispatch still blocks correction after link revocation and is never automatically repeated', async () => {
   const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1', phone: '+12025550100', updatedAt: new Date('2026-01-01') })
   payments.push({ id: 'paid-fixture', comprehensiveExamCandidateId: c.id, purpose: 'SERVICE_FEE', status: 'PAID', amount: 50 })
