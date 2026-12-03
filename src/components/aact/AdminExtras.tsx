@@ -732,7 +732,7 @@ export function AdminThesisTab() {
                 {Object.entries(defenseModes).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
               </select>
               {externalDefense(mode) && <label>رابط الاجتماع<Input type="url" value={meetingLink} onChange={e => setMeetingLink(e.target.value)} /></label>}
-              {mode === 'ZOOM' && <label>رمز مرور Zoom (إن وجد)<Input type="password" autoComplete="off" maxLength={64} value={zoomPasscode} onChange={e => setZoomPasscode(e.target.value)} /><span className="text-xs text-slate-500">يُستخدم نفس مشغّل Zoom داخل المنصة؛ الرابط الخارجي احتياطي فقط.</span></label>
+              {mode === 'ZOOM' && <label>رمز مرور Zoom (إن وجد)<Input type="password" autoComplete="off" maxLength={64} value={zoomPasscode} onChange={e => setZoomPasscode(e.target.value)} /><span className="text-xs text-slate-500">يُستخدم نفس مشغّل Zoom داخل المنصة؛ الرابط الخارجي احتياطي فقط.</span></label>}
               {mode === 'ONSITE' && <label>مكان المناقشة<Input value={location} onChange={e => setLocation(e.target.value)} /></label>}
               <Label>أعضاء اللجنة المتخصصة * (افصل بفاصلة)</Label>
               <Input value={members} onChange={(e) => setMembers(e.target.value)}
