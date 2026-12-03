@@ -40,14 +40,14 @@ export function ThesisFileReport({ digest, versions = [], fileVersion, extractio
   extractionStatus?: string | null
   extractionError?: string | null
 }) {
-  return <div className="space-y-2 text-xs leading-6">
+  return <div className="w-full min-w-0 max-w-full space-y-2 text-xs leading-6 [overflow-wrap:anywhere]">
     {!!fileVersion && <p>نسخة البحث الحالية {fileVersion}</p>}
     {extractionError && <p role="status" className="font-bold text-red-700">{extractionError}</p>}
     {digest && extractionStatus !== 'READY' && <p className="font-bold text-amber-700">تقرير جزئي — لا يُعد اعتماداً لاكتمال قراءة الملف.</p>}
     <Report digest={digest} />
     {versions.length > 0 && <details><summary className="cursor-pointer font-bold">النسخ السابقة ({versions.length})</summary>
-      {versions.map(v => <div key={v.version} className="my-2 rounded-lg border p-2">
-        <a href={v.downloadUrl} className="underline">النسخة {v.version} · {v.fileName || 'ملف البحث'}</a>
+      {versions.map(v => <div key={v.version} className="my-2 min-w-0 max-w-full rounded-lg border p-2">
+        <a href={v.downloadUrl} className="block min-w-0 max-w-full whitespace-normal underline [overflow-wrap:anywhere]">النسخة {v.version} · <bdi>{v.fileName || 'ملف البحث'}</bdi></a>
         {v.titleChangeRequestId && <div className="space-y-1 rounded bg-slate-50 p-2">
           <p className="font-bold">نسخة مؤرشفة بسبب تغيير العنوان</p>
           <p>{v.archivedTitle}</p>
