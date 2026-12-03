@@ -712,7 +712,7 @@ export function AdminThesisTab() {
               <DialogTitle className="flex min-w-0 items-center gap-2 font-black leading-normal text-[#0f2b46]">
                 <Gavel className="h-5 w-5 shrink-0 text-[#c9a227]" /> جدولة مناقشة بحث التخرج
               </DialogTitle>
-              <Button type="button" variant="ghost" className="h-11 w-11 shrink-0 p-0 text-slate-600" aria-label="إغلاق نافذة الجدولة" onClick={() => setSched(null)}>
+              <Button type="button" variant="ghost" className="h-12 w-12 min-h-12 min-w-12 shrink-0 p-0 text-slate-600" aria-label="إغلاق نافذة الجدولة" onClick={() => setSched(null)}>
                 <XCircle className="h-5 w-5" />
               </Button>
             </div>
