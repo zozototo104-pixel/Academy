@@ -35,9 +35,9 @@ mock.module('@/lib/mailer', () => ({
   },
 }))
 mock.module('@/lib/whatsapp-cloud', () => ({
-  sendOfficialWhatsAppTemplate: async (to: string, template: string, params: string[], options?: { languageCode?: string; wabaId?: string; headerImageUrl?: string; beforeRequest?: () => void }) => {
+  sendOfficialWhatsAppTemplate: async (to: string, template: string, params: string[], options?: { languageCode?: string; wabaId?: string; headerImageUrl?: string; beforeRequest?: () => void | Promise<void> }) => {
     if (whatsappBehavior === 'PREFLIGHT') throw new Error('template preflight rejected')
-    options?.beforeRequest?.()
+    await options?.beforeRequest?.()
     if (whatsappBehavior === 'REJECTED') throw Object.assign(new Error('Meta: insufficient balance (402)'), { httpStatus: 402, errorCode: 131042, hasMessageId: false })
     if (whatsappBehavior === 'TIMEOUT') throw new Error('response timed out after request')
     sentWhatsApps.push({ to, template, params, options: { languageCode: options?.languageCode, wabaId: options?.wabaId, headerImageUrl: options?.headerImageUrl } })
@@ -186,7 +186,7 @@ describe('sendComprehensiveExamInvite', () => {
     settings['COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE'] = 'comprehensive_exam_invite_ar'
     emailBehavior = 'THROW'
     const d = await lib.sendComprehensiveExamInvite(inviteInput())
-    expect(d.email.status).toBe('SENDING')
+    expect(d.email.status).toBe('UNKNOWN')
     expect(d.email.error).toContain('التحقق')
     expect(d.whatsapp.status).toBe('SENT')
   })
@@ -196,8 +196,8 @@ describe('sendComprehensiveExamInvite', () => {
     emailBehavior = 'UNKNOWN'
     whatsappBehavior = 'TIMEOUT'
     const uncertain = await lib.sendComprehensiveExamInvite(inviteInput())
-    expect(uncertain.email.status).toBe('SENDING')
-    expect(uncertain.whatsapp.status).toBe('SENDING')
+    expect(uncertain.email.status).toBe('UNKNOWN')
+    expect(uncertain.whatsapp.status).toBe('UNKNOWN')
     expect(archivedWhatsApps).toHaveLength(0)
     reset()
     settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
@@ -231,7 +231,7 @@ describe('sendComprehensiveExamInvite', () => {
     settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
     returnedMessageId = null
     const d = await lib.sendComprehensiveExamInvite(inviteInput())
-    expect(d.whatsapp.status).toBe('SENDING')
+    expect(d.whatsapp.status).toBe('UNKNOWN')
     expect(d.whatsapp.error).toContain('معرّف رسالة')
     expect(archivedWhatsApps).toHaveLength(0)
   })
