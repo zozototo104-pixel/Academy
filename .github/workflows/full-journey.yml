@@ -218,7 +218,11 @@ jobs:
   # camera/media acceptance require separate authorized staging evidence.
   # Do not present these isolated checks as those external release gates.
   continuous-browser-journey:
-    name: Continuous Chromium journey — registration to verified certificate
+    name: Continuous ${{ matrix.engine }} journey — registration to verified certificate
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # No QA secrets or live providers. This job owns its entire PostgreSQL
@@ -242,6 +246,7 @@ jobs:
       DATABASE_URL: postgresql://audit:audit_browser_fixture_only@127.0.0.1:5432/academy_audit_browser
       DIRECT_URL: postgresql://audit:audit_browser_fixture_only@127.0.0.1:5432/academy_audit_browser
       BROWSER_JOURNEY_LOCAL: "1"
+      BROWSER_JOURNEY_ENGINE: ${{ matrix.engine }}
       CRON_SECRET: disposable-browser-cron-only
       E2E_BASE_URL: http://127.0.0.1:3000
       NEXT_PUBLIC_APP_URL: http://127.0.0.1:3000
@@ -274,7 +279,7 @@ jobs:
         run: |
           bunx prisma generate
           bunx prisma migrate deploy
-      - run: bunx playwright install chromium --with-deps
+      - run: bunx playwright install ${{ matrix.engine }} --with-deps
       - name: Build the actual Next.js application
         run: |
           bunx next build
@@ -310,14 +315,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: continuous-browser-audit-screenshots
+          name: continuous-browser-audit-screenshots-${{ matrix.engine }}
           path: test-results/browser-playwright/**/audit-*.png
           if-no-files-found: warn
       - name: Publish checkpoint evidence from the synthetic browser run
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: continuous-browser-journey-checkpoints
+          name: continuous-browser-journey-checkpoints-${{ matrix.engine }}
           path: test-results/continuous-browser/checkpoints.txt
           if-no-files-found: warn
 
