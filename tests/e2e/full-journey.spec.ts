@@ -821,8 +821,8 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     // Exercise the real Next.js/CSS bundle on each audited viewport, not an unstyled component harness.
     const originalViewport = learnerPage.viewportSize()
     await learnerPage.goto('/login')
-    for (const width of auditViewports) {
-      await learnerPage.setViewportSize({ width, height: 844 })
+    for (const { width, height } of auditViewports) {
+      await learnerPage.setViewportSize({ width, height })
       const academyTitle = learnerPage.locator('h1').filter({ hasText: 'الأكاديمية الأمريكية' })
       await captureAudit(academyTitle, 'login academy title at ' + width, 'audit-login-title-' + width + '.png')
     }
@@ -836,7 +836,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     await learnerPage.reload()
     await expect(trackingTab).toHaveAttribute('aria-selected', 'true')
     if (originalViewport) await learnerPage.setViewportSize(originalViewport)
-    console.log('BROWSER_AUDIT_UI_PUBLIC: login title at six widths and direct tracking/history/reload')
+    console.log('BROWSER_AUDIT_UI_PUBLIC: login title at all seven report sizes plus extreme widths and direct tracking/history/reload')
     await learnerPage.goto('/register')
     await learnerPage.locator('#reg-name').fill(learner.name)
     await learnerPage.locator('#reg-email').fill(email)
