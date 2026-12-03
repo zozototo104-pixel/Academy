@@ -2150,7 +2150,8 @@ export function AdminView() {
               ) : (
                 <Card className="border-[#0f2b46]/10">
                   <CardContent className="p-0">
-                    <div className="overflow-x-auto">
+                    <p className="border-b border-slate-100 px-3 py-2 text-xs font-bold text-slate-600 lg:hidden">مرّر الجدول أفقيًا لرؤية جميع الأعمدة. اضغط اسم الطالب لعرض التفاصيل كاملة.</p>
+                    <div className="min-w-0 max-w-full overflow-x-auto overscroll-x-contain focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#a8841a]" role="region" aria-label="جدول طلبات الالتحاق والخدمات — قابل للتمرير أفقيًا" tabIndex={0}>
                       <table className="w-full min-w-[960px] text-right text-xs sm:text-sm">
                         <thead className="bg-[#f7edd0] text-[#0f2b46]">
                           <tr>
