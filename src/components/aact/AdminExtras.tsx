@@ -166,6 +166,7 @@ export function AdminThesisTab() {
   const [minutes, setMinutes] = useState('')
   const [mode, setMode] = useState<DefenseMode>('ACADEMY')
   const [meetingLink, setMeetingLink] = useState('')
+  const [zoomPasscode, setZoomPasscode] = useState('')
   const [location, setLocation] = useState('')
   const [passed, setPassed] = useState('true')
   // 12.3: دخول الإدارة للقاعة كعضو لجنة + محضر الجلسة + التسجيل المؤرشف
@@ -233,7 +234,7 @@ export function AdminThesisTab() {
         body: JSON.stringify({
           id: sched.id,
           action: 'SCHEDULE',
-          defenseDate: new Date(date).toISOString(), fileVersion: sched.fileVersion, defenseMode: mode, defenseLocation: location, defenseMeetingUrl: meetingLink,
+          defenseDate: new Date(date).toISOString(), fileVersion: sched.fileVersion, defenseMode: mode, defenseLocation: location, defenseMeetingUrl: meetingLink, ...(mode === 'ZOOM' ? { zoomPasscode } : {}),
           committee: JSON.stringify(members.split(/[,،\n]/).map((s) => s.trim()).filter(Boolean)),
           agentMember, agencyId: agentMember.trim() ? agencyId : undefined,
         }),
