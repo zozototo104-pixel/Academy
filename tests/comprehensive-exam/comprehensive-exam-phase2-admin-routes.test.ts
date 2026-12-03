@@ -13,6 +13,7 @@ let enrollments: any[] = []
 let payments: any[] = []
 let auditRows: any[] = []
 let archivedWhatsApps: any[] = []
+let sentInviteRecipients: string[] = []
 let settings: Record<string, string> = {}
 let serialSeq = 41
 let seq = 0
@@ -254,7 +255,7 @@ mock.module('@/lib/settle-payment', () => ({
   },
 }))
 mock.module('@/lib/whatsapp-cloud', () => ({
-  sendOfficialWhatsAppTemplate: async () => ({ ok: true }),
+  sendOfficialWhatsAppTemplate: async (to: string) => { sentInviteRecipients.push(to); return { messages: [{ id: 'mock-invite' }] } },
 }))
 mock.module('@/lib/whatsapp-conversations', () => ({
   recordWhatsAppOutboundMessage: async (args: any) => {
@@ -291,6 +292,7 @@ function reset() {
   payments = []
   auditRows = []
   archivedWhatsApps = []
+  sentInviteRecipients = []
   settings = { COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE: 'comprehensive_exam_invite_ar' }
   serialSeq = 41
   seq = 0
@@ -318,7 +320,7 @@ function seedApprovedCandidate(over: any = {}) {
     fullName: 'أحمد محمد',
     nationalId: '123456789',
     email: 'a@b.com',
-    phone: '0599123456',
+    phone: '+12025550100',
     externalCertificateFileKey: 'k1',
     externalCertificateFileName: 'cert.png',
     idDocumentFileKey: 'k2',
@@ -653,7 +655,7 @@ describe('admin invitations — issue', () => {
   })
   test('archives the invite under the international waId for the country on file', async () => {
     users[0].country = 'فلسطين'
-    const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1' })
+    const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1', phone: '0599123456' })
     const payload = { action: 'record_paid', amount: '88.50', note: 'استلمت الإدارة المبلغ نقداً' }
     const first = await candidateRoute.POST(new NextRequest('http://localhost/x', { method: 'POST', body: JSON.stringify(payload) }), ctx('exam-1', c.id))
     expect(first.status).toBe(200)
@@ -661,7 +663,8 @@ describe('admin invitations — issue', () => {
     const res = await invitationsRoute.POST(req, ctx('exam-1', c.id))
     expect(res.status).toBe(201)
     expect(archivedWhatsApps).toHaveLength(1)
-    expect(archivedWhatsApps[0].waId).toBe('972599123456')
+    expect(sentInviteRecipients).toEqual(['972599123456'])
+    expect(archivedWhatsApps[0].waId).toBe(sentInviteRecipients[0])
   })
   test('a second live invitation is 409', async () => {
     const c = seedApprovedCandidate()
