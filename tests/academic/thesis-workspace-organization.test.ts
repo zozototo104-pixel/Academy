@@ -287,7 +287,7 @@ describe('AdminThesisTab workspace organization', () => {
 
   test('guards against broken JSX template literal leakage', () => {
     expect(thesisBlock.includes('>${')).toBe(false)
-    expect(thesisBlock.includes('>)).toBe(false)
+    expect(thesisBlock.includes('>' + String.fromCharCode(36))).toBe(false)
   })
 })
 
