@@ -346,11 +346,18 @@ describe('application-submission reorganization', () => {
     expect(body.error).toContain('رخصة مزاولة المهنة')
   })
 
-  test('accreditation COMPANY is no longer a valid type (individuals only)', async () => {
+  test('accreditation COMPANY is a valid type (training body)', async () => {
     currentUser = { id: 'u1', role: 'STUDENT' }
+    createdPayments = []
     const { POST } = await import('@/app/api/agent-apply/route')
     const res = await POST(agentForm('ACCREDITATION', ['LICENSE', 'ID', 'PHOTO', 'CV', 'CUSTOM_A1B2C3'], { accreditationType: 'COMPANY' }))
-    expect(res.status).toBe(400)
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(agentApp.accreditationType).toBe('COMPANY')
+    const fee = createdPayments.find((p) => p.purpose === 'ACCREDITATION_FEE')
+    expect(fee).toBeTruthy()
+    expect(fee.amount).toBe(100)
+    expect(body.invoice.invoiceNo).toBe('INV-1001')
   })
 
   test('agency approval blocked until the agency fee is PAID', async () => {
