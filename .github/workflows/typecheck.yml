@@ -2,7 +2,7 @@ name: TypeScript Check
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/graduation-research-workflow]
   pull_request:
     branches: [main]
   workflow_dispatch:
