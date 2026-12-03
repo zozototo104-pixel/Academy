@@ -68,6 +68,8 @@ interface AppState {
   authChecked: boolean
   view: View
   authTab: 'login' | 'register'
+  applyTab: 'apply' | 'track'
+  setApplyTab: (tab: 'apply' | 'track') => void
   activeProgramId: string | null
   programDetailsId: string | null
   programsFilter: string | null
@@ -99,6 +101,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   authChecked: false,
   view: 'home',
   authTab: 'login',
+  applyTab: 'apply',
+  setApplyTab: (tab) => {
+    if (get().view === 'apply' && get().applyTab !== tab) updateBrowserRoute('apply', { tab })
+    set({ applyTab: tab })
+  },
   activeProgramId: null,
   programDetailsId: null,
   programsFilter: null,
@@ -142,6 +149,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       view,
       authTab: view === 'auth' && params.tab === 'register' ? 'register' : 'login',
+      applyTab: view === 'apply' && params.tab === 'track' ? 'track' : 'apply',
+      ...(view === 'apply' && params.tab === 'track' ? { applyProgramTitle: null, applyProgramId: null } : {}),
       mobileMenuOpen: false,
       programsFilter: null,
       ...(view !== 'program-detail' ? { programDetailsId: null } : {}),
@@ -158,6 +167,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       view: fallbackView,
       authTab: fallbackView === 'auth' && params.tab === 'register' ? 'register' : 'login',
+      applyTab: fallbackView === 'apply' && params.tab === 'track' ? 'track' : 'apply',
       mobileMenuOpen: false,
       activeProgramId: params.programId || null,
       activeUnitId: params.unitId || null,
@@ -232,6 +242,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   openApply: (programTitle, programId) => {
     updateBrowserRoute('apply')
     set({
+      applyTab: 'apply',
       applyProgramTitle: programTitle || null,
       applyProgramId: programId || null,
       view: 'apply',
