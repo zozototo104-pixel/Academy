@@ -171,15 +171,27 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       })
       if (saved.count !== 1) throw new ComprehensiveExamPhase2Error(409, 'INVITATION_CHANGED', 'تعذر تثبيت نتيجة البريد — راجع حالة الدعوة قبل أي إجراء جديد')
     })
+    // The email checkpoint is authoritative. A delayed sender must never
+    // overwrite a subsequently reconciled channel or its evidence.
     const updated = await db.comprehensiveExamInvitation.update({
-      where: { id: next.id },
-      data: {
+      where: {
+        id: next.id,
+        candidateId,
         emailStatus: delivery.email.status,
         emailError: delivery.email.error || null,
+        whatsappStatus: 'SENDING',
+        whatsappError: null,
+      },
+      data: {
         whatsappStatus: delivery.whatsapp.status,
         whatsappError: delivery.whatsapp.error || null,
         lastSentAt: new Date(),
       },
+    }).catch((error: unknown) => {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2025') {
+        throw new ComprehensiveExamPhase2Error(409, 'INVITATION_CHANGED', 'تغيرت نتيجة الإرسال أثناء الحفظ — راجع سجل الدعوة قبل أي إجراء جديد')
+      }
+      throw error
     })
     await audit(
       { id: admin.id, name: admin.name },
