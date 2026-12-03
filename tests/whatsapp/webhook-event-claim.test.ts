@@ -134,6 +134,16 @@ mock.module('@/lib/whatsapp-privacy', () => ({
 }))
 mock.module('@/lib/secret-crypto', () => ({ redactDeep: (value: any) => value }))
 
+let inviteReceiptCalls: Array<{ callbackData?: string; id: string; status: string; phoneNumberId?: string; recipientId?: string }> = []
+let failInviteReceipt = false
+mock.module('@/lib/comprehensive-exam-phase2', () => ({
+  applyComprehensiveInviteWhatsAppReceipt: async (update: typeof inviteReceiptCalls[number]) => {
+    inviteReceiptCalls.push(update)
+    if (failInviteReceipt) throw new Error('synthetic durable invite receipt write failure')
+    return true
+  },
+}))
+
 const route = await import('../../src/app/api/webhooks/whatsapp/route')
 
 function makeEvent(id: string, status: string, updatedAt: Date) {
@@ -151,6 +161,8 @@ beforeEach(() => {
   noticeSettings = new Map()
   failNoticeStore = false
   validSignature = true
+  inviteReceiptCalls = []
+  failInviteReceipt = false
   events = new Map()
   conversationMessages = []
   eventUpdateCalls = []
@@ -316,5 +328,37 @@ describe('certificate notification receipts through the real webhook POST', () =
     failNoticeStore = false
     expect((await postStatus('wamid.retry', 'failed', callback)).status).toBe(200)
     expect(noticeView(await ledger.read(key)).status).toBe('RETRYABLE')
+  })
+})
+
+
+describe('comprehensive invitation receipts through the real webhook POST', () => {
+  const callback = 'aact-exam-invite-v1:inv-synthetic:' + 'a'.repeat(32)
+  const post = () => route.POST(new NextRequest('https://academy.example.test/api/webhooks/whatsapp', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
+        messaging_product: 'whatsapp', metadata: { phone_number_id: 'synthetic-sender' },
+        statuses: [{ id: 'wamid.synthetic-invite', status: 'delivered', recipient_id: '12025550100', biz_opaque_callback_data: callback }],
+      } }] }],
+    }),
+  }))
+
+  test('signature verification precedes invitation correlation and forwards exact sender and recipient', async () => {
+    validSignature = false
+    expect((await post()).status).toBe(401)
+    expect(inviteReceiptCalls).toHaveLength(0)
+    validSignature = true
+    expect((await post()).status).toBe(200)
+    expect(inviteReceiptCalls).toEqual([{ callbackData: callback, id: 'wamid.synthetic-invite', status: 'delivered',
+      phoneNumberId: 'synthetic-sender', recipientId: '12025550100', errors: [] }])
+    expect(noticeSettings.size).toBe(0)
+  })
+
+  test('failed durable invitation receipt is not acknowledged', async () => {
+    failInviteReceipt = true
+    expect((await post()).status).toBe(503)
+    failInviteReceipt = false
+    expect((await post()).status).toBe(200)
+    expect(inviteReceiptCalls).toHaveLength(2)
   })
 })
