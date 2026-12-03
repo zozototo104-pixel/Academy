@@ -175,7 +175,7 @@ export function AdminSupervisorsTab() {
 
                   {resetFor === s.id ? (
                     <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-                      <Input placeholder="كلمة مرور جديدة" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
+                      <SupervisorPasswordInput key={s.id} label="كلمة مرور جديدة" value={newPassword} onChange={setNewPassword} />
                       <Button onClick={() => resetPassword(s.id)} disabled={saving} className="bg-[#0f2b46] font-bold text-[#f5f0e1]">حفظ</Button>
                       <Button onClick={() => { setResetFor(null); setNewPassword('') }} variant="outline">إلغاء</Button>
                     </div>
