@@ -10,10 +10,42 @@ const waiverCodes: any[] = []
 const payments = new Map<string, any>()
 const admissions = new Map<string, any>()
 const entries = new Map<string, any>()
+const users = new Map<string, any>()
 const programs = new Map<string, any>([['program-A', { id: 'program-A', price: 200 }]])
 const outboxRows: any[] = []
 const notifications: any[] = []
 let entrySeq = 0
+let outboxSeq = 0
+let transactionTail: Promise<void> = Promise.resolve()
+let platformNoticeFails = false
+
+// Model a root transaction with a serialized execution and rollback of every
+// mutable fixture. The transaction client intentionally cannot start another
+// transaction, as with Prisma's interactive transaction client.
+async function fixtureTransaction(fn: (tx: any) => Promise<any>) {
+  const previous = transactionTail
+  let release!: () => void
+  transactionTail = new Promise<void>(resolve => { release = resolve })
+  await previous
+  try {
+    const stores = [definitions, operations, links, payments, admissions, entries, users, programs]
+    const arrays = [waiverCodes, outboxRows, notifications]
+    const savedStores = stores.map(store => structuredClone(store))
+    const savedArrays = arrays.map(rows => structuredClone(rows))
+    try {
+      return await fn({ ...db, $transaction: undefined })
+    } catch (error) {
+      stores.forEach((store, index) => {
+        store.clear()
+        for (const [key, value] of savedStores[index]) store.set(key, value)
+      })
+      arrays.forEach((rows, index) => rows.splice(0, rows.length, ...savedArrays[index]))
+      throw error
+    }
+  } finally {
+    release()
+  }
+}
 
 function opMatches(op: any, where: any): boolean {
   if (!where) return true
@@ -33,10 +65,10 @@ function opMatches(op: any, where: any): boolean {
 }
 
 const db: any = {
-  $transaction: async (fn: any) => fn(db),
+  $transaction: fixtureTransaction,
   $queryRaw: async (strings: TemplateStringsArray, id: string) => {
     const sql = strings.join('?')
-    if (sql.includes('FROM "User"')) return [...admissions.values()].some(row => row.userId === id) ? [{ id }] : []
+    if (sql.includes('FROM "User"')) return users.has(id) ? [{ id }] : []
     if (sql.includes('FROM "ScholarshipDefinition"')) return definitions.has(id) ? [{ id }] : []
     return []
   },
@@ -156,14 +188,53 @@ const db: any = {
   notificationOutbox: {
     create: async ({ data }: any) => {
       if ((globalThis as any).__outboxFails) throw new Error('outbox unavailable')
-      outboxRows.push(data); return data
+      if (outboxRows.some(row => row.idempotencyKey === data.idempotencyKey)) {
+        throw Object.assign(new Error('duplicate outbox key'), { code: 'P2002' })
+      }
+      const row = { ...data, id: 'outbox-' + (++outboxSeq), status: 'PENDING', sentAt: null }
+      outboxRows.push(row)
+      return { ...row }
+    },
+    createMany: async ({ data, skipDuplicates }: any) => {
+      let count = 0
+      for (const item of data) {
+        if (skipDuplicates && outboxRows.some(row => row.idempotencyKey === item.idempotencyKey)) continue
+        await db.notificationOutbox.create({ data: item })
+        count++
+      }
+      return { count }
+    },
+    findUnique: async ({ where }: any) => {
+      const row = outboxRows.find(item => item.idempotencyKey === where.idempotencyKey)
+      return row ? { ...row } : null
+    },
+    updateMany: async ({ where, data }: any) => {
+      let count = 0
+      for (const row of outboxRows) {
+        if (where.id !== undefined && row.id !== where.id) continue
+        if (where.status !== undefined && row.status !== where.status) continue
+        Object.assign(row, data)
+        count++
+      }
+      return { count }
     },
   },
   notification: {
-    create: async ({ data }: any) => { notifications.push(data); return data },
+    create: async ({ data }: any) => {
+      if (platformNoticeFails) throw new Error('platform notification unavailable')
+      notifications.push(data)
+      return { ...data }
+    },
   },
   user: {
-    findUnique: async ({ where }: any) => ({ id: where.id, email: where.id + '@example.com' }),
+    findMany: async ({ where }: any) => [...users.values()]
+      .filter(user => (!where?.id?.in || where.id.in.includes(user.id))
+        && (!where?.status || user.status === where.status))
+      .map(user => ({ ...user })),
+    findUnique: async ({ where }: any) => {
+      const user = users.get(where.id)
+      return user && (!where.status || user.status === where.status) ? { ...user } : null
+    },
   },
   program: {
     findUnique: async ({ where }: any) => programs.get(where.id) || null,
@@ -190,6 +261,7 @@ function seedCampaign(seats: number | null, overrides: Record<string, any> = {})
   })
 }
 function seedAdmission(id: string, userId: string) {
+  if (!users.has(userId)) users.set(userId, { id: userId, email: userId + '@example.com', status: 'ACTIVE' })
   admissions.set(id, { id, userId, programId: 'program-A' })
   payments.set('pay-' + id, { id: 'pay-' + id, admissionId: id, userId, admission: { userId } })
 }
@@ -211,7 +283,9 @@ async function seedWaitingEntry(userId: string, createdAt: Date) {
 
 beforeEach(() => {
   definitions.clear(); operations.clear(); links.clear(); waiverCodes.length = 0
-  payments.clear(); admissions.clear(); entries.clear(); outboxRows.length = 0; notifications.length = 0
+  payments.clear(); admissions.clear(); entries.clear(); users.clear(); outboxRows.length = 0; notifications.length = 0
+  ;(globalThis as any).__outboxFails = false
+  platformNoticeFails = false
 })
 
 describe('scholarship waitlist', () => {
@@ -271,7 +345,10 @@ describe('scholarship waitlist', () => {
     expect(entries.get(second.id)?.status).toBe('WAITING')
     expect(outboxRows).toHaveLength(1)
     expect(outboxRows[0].idempotencyKey).toBe('waitlist-opening:' + first.id + ':rel:op-seat')
+    expect(outboxRows[0]).toMatchObject({ status: 'SENT', recipientUserId: first.userId })
+    expect(outboxRows[0].sentAt).toBeInstanceOf(Date)
     expect(notifications).toHaveLength(1)
+    expect(notifications[0].userId).toBe(first.userId)
     // same opening again: nobody new is invited
     expect(await notifyWaitlistForFreeSeats(db, DEF, 'program-A')).toBe(0)
     expect(outboxRows).toHaveLength(1)
@@ -301,12 +378,64 @@ describe('scholarship waitlist', () => {
     expect(await notifyWaitlistForFreeSeats(db, DEF, 'program-A')).toBe(0)
     expect(entries.get(entry.id)?.status).toBe('WAITING')
     expect(entries.get(entry.id)?.releaseKey).toBe(null)
+    expect(outboxRows).toHaveLength(0)
     expect(notifications).toHaveLength(0)
     ;(globalThis as any).__outboxFails = false
     expect(await notifyWaitlistForFreeSeats(db, DEF, 'program-A')).toBe(1)
     expect(entries.get(entry.id)?.status).toBe('NOTIFIED')
     expect(outboxRows).toHaveLength(1)
     expect(notifications).toHaveLength(1)
+  })
+
+  test('platform notice failure rolls back the claim and the saved outbox before a single retry', async () => {
+    seedCampaign(1)
+    const first = await seedWaitingEntry('platform-retry', new Date(Date.now() - 2000))
+    const next = await seedWaitingEntry('platform-next', new Date(Date.now() - 1000))
+    platformNoticeFails = true
+    expect(await notifyWaitlistForFreeSeats(db, DEF, 'program-A')).toBe(0)
+    expect(entries.get(first.id)).toMatchObject({ status: 'WAITING', releaseKey: null })
+    expect(entries.get(next.id)?.status).toBe('WAITING')
+    expect(outboxRows).toHaveLength(0)
+    expect(notifications).toHaveLength(0)
+    platformNoticeFails = false
+    expect(await notifyWaitlistForFreeSeats(db, DEF, 'program-A')).toBe(1)
+    expect(entries.get(first.id)?.status).toBe('NOTIFIED')
+    expect(entries.get(next.id)?.status).toBe('WAITING')
+    expect(outboxRows).toHaveLength(1)
+    expect(outboxRows[0]).toMatchObject({ status: 'SENT', recipientUserId: first.userId })
+    expect(notifications).toHaveLength(1)
+    expect(notifications[0].userId).toBe(first.userId)
+    expect(await notifyWaitlistForFreeSeats(db, DEF, 'program-A')).toBe(0)
+    expect(notifications).toHaveLength(1)
+  })
+
+  test('an inactive account at the head does not consume the active student invitation', async () => {
+    seedCampaign(1)
+    const head = await seedWaitingEntry('disabled-first', new Date(Date.now() - 2000))
+    const next = await seedWaitingEntry('active-next', new Date(Date.now() - 1000))
+    users.get(head.userId)!.status = 'DISABLED'
+    expect(await notifyWaitlistForFreeSeats(db, DEF, 'program-A')).toBe(1)
+    expect(entries.get(head.id)).toMatchObject({ status: 'WAITING', releaseKey: null })
+    expect(entries.get(next.id)?.status).toBe('NOTIFIED')
+    expect(outboxRows).toHaveLength(1)
+    expect(outboxRows[0]).toMatchObject({ status: 'SENT', recipientUserId: next.userId })
+    expect(notifications).toHaveLength(1)
+    expect(notifications[0].userId).toBe(next.userId)
+    expect(await notifyWaitlistForFreeSeats(db, DEF, 'program-A')).toBe(0)
+  })
+
+  test('a previously invited account that becomes inactive does not block the next active account', async () => {
+    seedCampaign(1)
+    const head = await seedWaitingEntry('previous-head', new Date(Date.now() - 2000))
+    const next = await seedWaitingEntry('previous-next', new Date(Date.now() - 1000))
+    expect(await notifyWaitlistForFreeSeats(db, DEF, 'program-A')).toBe(1)
+    users.get(head.userId)!.status = 'DISABLED'
+    expect(await notifyWaitlistForFreeSeats(db, DEF, 'program-A')).toBe(1)
+    expect(entries.get(head.id)?.status).toBe('NOTIFIED')
+    expect(entries.get(next.id)?.status).toBe('NOTIFIED')
+    expect(outboxRows.map(row => row.recipientUserId)).toEqual([head.userId, next.userId])
+    expect(notifications.map(row => row.userId)).toEqual([head.userId, next.userId])
+    expect(await notifyWaitlistForFreeSeats(db, DEF, 'program-A')).toBe(0)
   })
 
   test('one seat and two waiting students: concurrent passes still send only one invitation', async () => {
