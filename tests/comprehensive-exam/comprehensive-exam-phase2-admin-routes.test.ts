@@ -639,7 +639,16 @@ test('issue and renewal reserve dispatch before external sending; correction and
 test('an unresolved dispatch still blocks correction after link revocation and is never automatically repeated', async () => {
   const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1', phone: '+12025550100', updatedAt: new Date('2026-01-01') })
   payments.push({ id: 'paid-fixture', comprehensiveExamCandidateId: c.id, purpose: 'SERVICE_FEE', status: 'PAID', amount: 50 })
-  invitations.push({ id: 'unknown-delivery', candidateId: c.id, status: 'REVOKED', emailStatus: 'SENDING', whatsappStatus: 'SENDING', createdAt: new Date() })
+  invitations.push(
+    { id: 'unknown-delivery', candidateId: c.id, status: 'REVOKED', emailStatus: 'SENDING', whatsappStatus: 'SENDING', createdAt: new Date('2026-01-01') },
+    { id: 'latest-finished', candidateId: c.id, status: 'REVOKED', emailStatus: 'SENT', whatsappStatus: 'FAILED', createdAt: new Date('2026-01-02') },
+  )
+  const unrelated = seedApprovedCandidate({ id: 'unrelated-dispatch-candidate', nationalId: '987654321', email: 'other-fixture@example.test' })
+  const list = await candidatesRoute.GET(new NextRequest('http://localhost/x'), { params: Promise.resolve({ id: 'exam-1' }) })
+  expect(list.status).toBe(200)
+  const listed = (await list.json()).candidates
+  expect(listed.find((row: any) => row.id === c.id)).toMatchObject({ invitation: { id: 'latest-finished' }, invitationDispatchPending: true })
+  expect(listed.find((row: any) => row.id === unrelated.id).invitationDispatchPending).toBe(false)
   const result = await candidateRoute.PATCH(new NextRequest('http://localhost/x', { method: 'PATCH',
     body: JSON.stringify({ action: 'edit', expectedUpdatedAt: c.updatedAt.toISOString(), phone: '+12025550101', reason: 'Synthetic correction' }),
   }), ctx('exam-1', c.id))
