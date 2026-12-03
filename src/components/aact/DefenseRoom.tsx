@@ -386,6 +386,16 @@ export function DefenseRoom({
     }
   }, [cleanupRecordingMixer, thesis.id, guestInviteToken, settleLiveUsageSessions])
 
+  // Toggling the camera or joining remounts the preview element.
+  useEffect(() => {
+    const video = videoRef.current
+    const source = sharing ? screenStreamRef.current : streamRef.current
+    if ((preJoin || roomOpen) && camOn && video && source) {
+      video.srcObject = source
+      void video.play().catch(() => {})
+    }
+  }, [preJoin, roomOpen, camOn, deviceReady, sharing])
+
   // فتح قناة الصوت بأول لمسة داخل القاعة — لضمان نطق الخبير على iOS
   useEffect(() => {
     unlockAudioOnFirstGesture()
@@ -629,19 +639,21 @@ ${recent || 'بدأت الجلسة للتو.'}
       }
 
       pc.onicecandidate = (e) => {
+        if (peersRef.current.get(remotePeerId) !== pc) return
         if (e.candidate) sendSignal('ICE', e.candidate.toJSON(), remotePeerId)
       }
       pc.ontrack = (e) => {
+        if (peersRef.current.get(remotePeerId) !== pc) return
         const stream = e.streams[0]
         if (stream) setRemoteStreams((prev) => ({ ...prev, [remotePeerId]: stream }))
       }
       pc.onconnectionstatechange = () => {
-        if (!pc) return
+        if (!pc || peersRef.current.get(remotePeerId) !== pc) return
         // شارة حية لحالة كل اتصال داخل القاعة
         setPeerStates((prev) => ({ ...prev, [remotePeerId]: pc!.connectionState }))
         if (['failed', 'closed'].includes(pc.connectionState)) {
-          pc.close()
           peersRef.current.delete(remotePeerId)
+          pc.close()
           setRemoteStreams((prev) => {
             const n = { ...prev }
             delete n[remotePeerId]
@@ -768,6 +780,7 @@ ${recent || 'بدأت الجلسة للتو.'}
           speak(latestLiveInterjection.content)
         }
         await processSignals(d.signals || [])
+        if (!isCurrentPoll()) return
         // فتح اتصالات WebRTC مع كل مشارك جديد (أصغر معرف يبادر بالعرض لتفادي التضارب)
         for (const p of d.participants || []) {
           if (p.peerId === myPeerId.current || p.role === 'AI') continue
@@ -938,6 +951,8 @@ ${recent || 'بدأت الجلسة للتو.'}
       }
       peersRef.current.forEach((pc) => pc.close())
       peersRef.current.clear()
+      pendingIceRef.current.clear()
+      processedSignalIdsRef.current.clear()
       setRemoteStreams({})
       setPeerStates({})
       screenStreamRef.current?.getTracks().forEach((t) => t.stop())
@@ -957,6 +972,7 @@ ${recent || 'بدأت الجلسة للتو.'}
       }
       streamRef.current?.getTracks().forEach((t) => t.stop())
       streamRef.current = null
+      setDeviceReady(false)
       transcriptRecRef.current?.abort()
       transcriptRecRef.current = null
       setTranscriptOn(false)
