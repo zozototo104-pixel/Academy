@@ -1797,13 +1797,18 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
         setInviteUrlByCandidate((prev) => ({ ...prev, [c.id]: data.invitation.inviteUrl }))
         toast({ title: 'جُددت الدعوة — الرابط القديم توقف', description: deliverySummary(data?.delivery) })
       } else {
+        setInviteUrlByCandidate(prev => { const next = { ...prev }; delete next[c.id]; return next })
         toast({ title: 'أُلغيت الدعوة' })
       }
       await loadCandidates()
     } catch (e: any) {
       toast({ title: action === 'renew' ? 'تعذر تأكيد نتيجة تجديد الدعوة' : 'تعذر إلغاء الدعوة', description: e.message || 'حدّث القائمة وراجع حالة الدعوة', variant: 'destructive' })
       await loadCandidates()
-    } finally { candidateMutationRef.current = false; setBusy(null) }
+    } finally {
+      if (showInvitations[c.id]) await refreshInvitationHistory(c.id)
+      candidateMutationRef.current = false
+      setBusy(null)
+    }
   }
 
   const qualifyCandidate = async (c: CandidateItem) => {
