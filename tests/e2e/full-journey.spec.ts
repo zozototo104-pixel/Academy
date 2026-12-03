@@ -566,8 +566,10 @@ test.describe('AACT full platform journey suite', () => {
 // real HTTP cookies. Never use the preview/production database here.
 test('isolated continuous Chromium student journey', async ({ browser }, testInfo) => {
   test.skip(process.env.BROWSER_JOURNEY_LOCAL !== '1', 'Requires disposable browser journey runner')
-  test.setTimeout(12 * 60_000)
   const requestedEngine = process.env.BROWSER_JOURNEY_ENGINE || 'chromium'
+  // WebKit reached account settings after eleven minutes on the same CI runner.
+  // Keep all checkpoints, action timeouts and assertions; allow the complete suite time to finish.
+  test.setTimeout((requestedEngine === 'webkit' ? 20 : 12) * 60_000)
   expect(browser.browserType().name(), 'isolated journey must use the requested browser engine').toBe(requestedEngine)
   console.log('BROWSER_ENGINE_VERIFIED: ' + requestedEngine)
   const database = new URL(requiredEnv('DATABASE_URL'))
