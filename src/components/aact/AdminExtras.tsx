@@ -329,6 +329,13 @@ export function AdminThesisTab() {
 
   const recordResult = async () => {
     if (!resulting) return
+    // Reject blank fields before coercion: Number('') and Number(' ') are zero.
+    const defenseMark = score.trim() === '' ? null : Number(score)
+    const writtenMark = writtenScore.trim() === '' ? null : Number(writtenScore)
+    if (!validCommitteeScore(defenseMark) || !validCommitteeScore(writtenMark) || !attendance.trim() || !minutes.trim()) {
+      toast({ title: 'أدخل درجتي البحث والمناقشة والحضور والمحضر', description: 'الدرجات أرقام من 0 إلى 100؛ الحقل الفارغ لا يُعد صفراً.', variant: 'destructive' })
+      return
+    }
     const reviewNote = await promptAction({
       title: 'اعتماد نتيجة المناقشة',
       description: 'اكتب ملاحظة اختيارية على نتيجة المناقشة تظهر في سجل الطالب.',
@@ -343,7 +350,7 @@ export function AdminThesisTab() {
     try {
       await api('/api/admin/thesis', {
         method: 'PATCH',
-        body: JSON.stringify({ id: resulting.id, action: 'RESULT', fileVersion: resulting.fileVersion, sessionId: resulting.defenseSessions?.[0]?.id, resultScore: Number(score), writtenScore: Number(writtenScore), defenseAttendance: attendance, defenseMinutes: minutes, previousMinutes: resulting.defenseMinutes, passed: passed === 'true', reviewNote }),
+        body: JSON.stringify({ id: resulting.id, action: 'RESULT', fileVersion: resulting.fileVersion, sessionId: resulting.defenseSessions?.[0]?.id, resultScore: defenseMark, writtenScore: writtenMark, defenseAttendance: attendance, defenseMinutes: minutes, previousMinutes: resulting.defenseMinutes, passed: passed === 'true', reviewNote }),
       })
       toast({ title: 'تم اعتماد النتيجة', description: 'أُبلغ الطالب بالنتيجة وتحديث حالة طلبه' })
       setResulting(null)
