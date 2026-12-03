@@ -1798,7 +1798,8 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
       }
       await loadCandidates()
     } catch (e: any) {
-      toast({ title: action === 'renew' ? 'تعذر تجديد الدعوة' : 'تعذر إلغاء الدعوة', description: e.message || 'حدث خطأ', variant: 'destructive' })
+      toast({ title: action === 'renew' ? 'تعذر تأكيد نتيجة تجديد الدعوة' : 'تعذر إلغاء الدعوة', description: e.message || 'حدّث القائمة وراجع حالة الدعوة', variant: 'destructive' })
+      await loadCandidates()
     } finally { candidateMutationRef.current = false; setBusy(null) }
   }
 
