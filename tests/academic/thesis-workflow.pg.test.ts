@@ -406,6 +406,40 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   expect(await thesisScores(db, student.id, null, 'another-program')).toEqual({ research: null, defense: null })
 })
 
+pgTest('active historical enrollment with a NULL written mark preserves the old calculation without changing stored records', async () => {
+  const key = prefix + '-historical-null-mark'
+  const admissionId = key + '-admission'
+  const thesisId = key + '-research'
+  const enrollmentId = key + '-enrollment'
+  try {
+    await db.program.create({ data: { id: key, slug: key, titleAr: 'برنامج تاريخي للاختبار', category: 'MASTERS', description: 'اختبار معزول' } })
+    await db.admissionApplication.create({ data: { id: admissionId, reference: admissionId, userId: student.id,
+      supervisorId: supervisor.id, programId: key, program: 'برنامج تاريخي للاختبار', fullName: student.name,
+      phone: '123', country: 'PS', education: 'MASTER', email: student.id + '@example.test', status: 'RESULT_APPROVED' } })
+    const enrollment = await db.enrollment.create({ data: { id: enrollmentId, userId: student.id, programId: key, status: 'ACTIVE' } })
+    const before = await db.thesisSubmission.create({ data: { id: thesisId, admissionId, userId: student.id,
+      title: 'بحث تاريخي', abstract: 'اختبار توافق الدرجات', status: 'RESULT_APPROVED', defenseStatus: 'COMPLETED',
+      writtenScore: null, writtenScoreCommitteeRecorded: false, aiScore: 82, resultScore: 90, passed: true } })
+    const read = () => thesisScores(db, student.id, admissionId, key)
+    expect(await read()).toEqual({ research: 82, defense: 90 })
+    expect(await db.thesisSubmission.findUniqueOrThrow({ where: { id: thesisId } })).toEqual(before)
+    expect(await db.enrollment.findUniqueOrThrow({ where: { id: enrollmentId } })).toEqual(enrollment)
+    expect(await thesisScores(db, student.id, admissionId, prefix)).toEqual({ research: null, defense: null })
+    expect(await thesisScores(db, outsider.id, admissionId, key)).toEqual({ research: null, defense: null })
+    await db.thesisSubmission.update({ where: { id: thesisId }, data: { aiScore: null } })
+    expect(await read()).toEqual({ research: 90, defense: 90 })
+    await db.thesisSubmission.update({ where: { id: thesisId }, data: { writtenScoreCommitteeRecorded: true } })
+    expect(await read()).toEqual({ research: null, defense: 90 })
+    await db.thesisSubmission.update({ where: { id: thesisId }, data: { writtenScore: 0 } })
+    expect(await read()).toEqual({ research: 0, defense: 90 })
+  } finally {
+    await db.thesisSubmission.deleteMany({ where: { id: thesisId } })
+    await db.enrollment.deleteMany({ where: { id: enrollmentId } })
+    await db.admissionApplication.deleteMany({ where: { id: admissionId } })
+    await db.program.deleteMany({ where: { id: key } })
+  }
+})
+
 pgTest('managed room isolates attempt peers, signals, guest invitations and TURN authorization', async () => {
   const { GET: roomRead, POST: roomAction } = await import('@/app/api/defense/room/route')
   const { managedDefenseRoom, loadDefenseRoomResearch, managedRoomCanUseTurn } = await import('@/lib/managed-defense-room')
