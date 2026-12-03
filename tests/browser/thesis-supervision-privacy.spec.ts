@@ -189,3 +189,178 @@ for (const kind of ['CONDITIONAL_PASS', 'REVISION_REQUIRED', 'REDEFENSE_REQUIRED
     expect(mutations).toEqual([])
   })
 }
+
+
+type FixturePeer = { peerId: string; role: string; name: string }
+type FixtureSignal = { id: string; from: string; to: string; type: string; payload: unknown }
+function defenseFixture() {
+  return {
+    peers: new Map<string, FixturePeer>(),
+    signals: [] as FixtureSignal[],
+    actions: [] as Record<string, unknown>[],
+    voiceRequests: [] as Record<string, unknown>[],
+  }
+}
+
+async function openDefenseFixture(page: Page, role: 'chair' | 'student', room: ReturnType<typeof defenseFixture>) {
+  const base = 'https://thesis-supervision.test'
+  await page.context().grantPermissions(['camera', 'microphone'], { origin: base })
+  await page.addInitScript(() => {
+    const media = navigator.mediaDevices
+    const acquire = media.getUserMedia.bind(media)
+    const NativePeer = window.RTCPeerConnection
+    const probe = {
+      streams: [] as MediaStream[],
+      peers: [] as RTCPeerConnection[],
+      hold: false,
+      release: null as (() => void) | null,
+    }
+    Object.assign(window, { defenseMediaProbe: probe })
+    media.getUserMedia = async constraints => {
+      const stream = await acquire(constraints)
+      probe.streams.push(stream)
+      if (probe.hold) await new Promise<void>(resolve => { probe.release = resolve })
+      return stream
+    }
+    // Keep real native peer transport and codec processing, but never contact
+    // an external ICE service from the disposable component fixture.
+    window.RTCPeerConnection = class extends NativePeer {
+      constructor(config?: RTCConfiguration) {
+        super({ ...config, iceServers: [] })
+        probe.peers.push(this)
+      }
+    }
+  })
+  await page.route('**/*', async route => {
+    const request = route.request(), url = new URL(request.url())
+    if (url.origin !== base) return route.abort()
+    if (url.pathname === '/defense/' + role) return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/fixture.js"></script></html>' })
+    if (url.pathname === '/fixture.js') return route.fulfill({ contentType: 'application/javascript; charset=utf-8', body: bundle })
+    if (url.pathname === '/api/webrtc/config') return route.fulfill({ json: { iceServers: [], hasTurn: false } })
+    if (url.pathname === '/api/ai/gemini-live/session') {
+      room.voiceRequests.push(request.postDataJSON())
+      return route.fulfill({ status: 503, json: { error: 'fixture provider unavailable' } })
+    }
+    if (url.pathname === '/worklets/pcm-capture.js') return route.fulfill({ status: 404, body: '' })
+    if (url.pathname !== '/api/defense/room') return route.abort()
+    const meta = { managedSession: true, sessionId: 'fixture-session', managedState: 'IN_PROGRESS' }
+    if (request.method() === 'GET') {
+      const peerId = url.searchParams.get('peerId') || ''
+      const signals = room.signals.filter(signal => signal.to === peerId)
+      room.signals = room.signals.filter(signal => signal.to !== peerId)
+      return route.fulfill({ json: { ...meta, participants: Array.from(room.peers.values()), signals, messages: [],
+        advisorScope: role === 'chair' ? { sessionId: 'fixture-session', peerId, committeeRevision: 1, lifecycleRevision: 1 } : null } })
+    }
+    const body = request.postDataJSON()
+    room.actions.push(body)
+    if (body.action === 'join') room.peers.set(body.peerId, { peerId: body.peerId, role: role === 'chair' ? 'COMMITTEE' : 'STUDENT', name: role === 'chair' ? 'رئيس الاختبار' : 'طالب الاختبار' })
+    if (body.action === 'leave') room.peers.delete(body.peerId)
+    if (body.action === 'signal' && room.peers.has(body.to)) room.signals.push({
+      id: String(room.actions.length), from: body.peerId, to: body.to, type: body.type, payload: body.payload,
+    })
+    return route.fulfill({ json: { ...meta, ok: true } })
+  })
+  await page.goto(base + '/defense/' + role)
+  await expect(page.getByRole('button', { name: 'الدخول إلى القاعة', exact: true })).toBeVisible()
+}
+
+async function mediaStates(page: Page) {
+  return page.evaluate(() => (window as any).defenseMediaProbe.streams.map((stream: MediaStream) =>
+    stream.getTracks().map(track => ({ kind: track.kind, state: track.readyState, enabled: track.enabled }))))
+}
+
+async function enterDefense(page: Page) {
+  await page.getByRole('button', { name: 'الدخول إلى القاعة', exact: true }).click()
+  const join = page.getByRole('button', { name: 'انضم إلى القاعة الآن', exact: true })
+  await expect(join).toBeEnabled()
+  await join.click()
+  await expect(page.getByRole('button', { name: 'خروج من القاعة', exact: true })).toBeVisible()
+}
+
+async function receivedMedia(page: Page) {
+  return page.evaluate(async () => {
+    const received = { audio: 0, video: 0 }
+    for (const pc of (window as any).defenseMediaProbe.peers as RTCPeerConnection[]) {
+      if (pc.connectionState !== 'connected') continue
+      const stats = await pc.getStats()
+      stats.forEach(report => {
+        if (report.type !== 'inbound-rtp' || !report.packetsReceived) return
+        const kind = report.kind || report.mediaType
+        if (kind === 'audio' || kind === 'video') received[kind] += report.packetsReceived
+      })
+    }
+    return received.audio > 0 && received.video > 0
+  })
+}
+
+test.describe('isolated defense media and optional consultation', () => {
+  test.use({ launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] } })
+
+  test('cancelled preview releases devices even after a delayed permission response', async ({ page }) => {
+    const room = defenseFixture()
+    await openDefenseFixture(page, 'student', room)
+    await page.evaluate(() => { (window as any).defenseMediaProbe.hold = true })
+    const entry = page.getByRole('button', { name: 'الدخول إلى القاعة', exact: true })
+    await entry.click()
+    await expect.poll(async () => (await mediaStates(page)).length).toBe(1)
+    await expect(page.getByRole('button', { name: 'انضم إلى القاعة الآن' })).toBeDisabled()
+    await page.getByRole('button', { name: 'رجوع', exact: true }).click()
+    await page.evaluate(() => {
+      const probe = (window as any).defenseMediaProbe
+      probe.hold = false
+      probe.release()
+    })
+    await expect.poll(async () => (await mediaStates(page))[0].every((t: any) => t.state === 'ended')).toBe(true)
+    await expect(entry).toBeVisible()
+    await entry.click()
+    await expect(page.getByRole('button', { name: 'انضم إلى القاعة الآن' })).toBeEnabled()
+    await expect.poll(() => page.locator('video').first().evaluate(video => {
+      const stream = (video as HTMLVideoElement).srcObject as MediaStream | null
+      return Boolean(stream?.getVideoTracks().some(track => track.readyState === 'live' && track.enabled))
+    })).toBe(true)
+    await page.getByRole('button', { name: 'الكاميرا تعمل', exact: true }).click()
+    await page.getByRole('button', { name: 'الكاميرا موقفة', exact: true }).click()
+    await expect.poll(() => page.locator('video').first().evaluate(video => Boolean((video as HTMLVideoElement).srcObject))).toBe(true)
+    await page.getByRole('button', { name: 'رجوع', exact: true }).click()
+    await expect.poll(async () => (await mediaStates(page)).flat().every((t: any) => t.state === 'ended')).toBe(true)
+    expect(room.actions.filter(action => action.action === 'join')).toEqual([])
+  })
+
+  test('two browsers exchange native media, rejoin, and keep chair consultation private when provider fails', async ({ page, context }) => {
+    test.setTimeout(90000)
+    const room = defenseFixture()
+    const chair = await context.newPage()
+    await openDefenseFixture(page, 'student', room)
+    await openDefenseFixture(chair, 'chair', room)
+    await enterDefense(page)
+    await enterDefense(chair)
+    await expect.poll(() => room.peers.size).toBe(2)
+    await expect.poll(() => receivedMedia(page), { timeout: 25000 }).toBe(true)
+    await expect.poll(() => receivedMedia(chair), { timeout: 25000 }).toBe(true)
+    await expect(page.getByText('استشارة صوتية مباشرة اختيارية — رئيس اللجنة فقط', { exact: true })).toHaveCount(0)
+    await expect(chair.getByText('استشارة صوتية مباشرة اختيارية — رئيس اللجنة فقط', { exact: true })).toBeVisible()
+    await chair.getByRole('checkbox', { name: /أوافق على الاستشارة/ }).check()
+    await chair.getByRole('button', { name: /بدء استشارة صوتية/ }).click()
+    await expect.poll(() => room.voiceRequests.length, { timeout: 15000 }).toBe(1)
+    expect(room.voiceRequests[0]).toMatchObject({ purpose: 'DISCUSSION', thesisId: 'fixture-research', microphoneConfirmed: true,
+      managedDefenseScope: { sessionId: 'fixture-session', committeeRevision: 1, lifecycleRevision: 1 } })
+    await expect(chair.getByText(/المستشار الصوتي غير متاح|تعذر الاتصال الصوتي/)).toBeVisible()
+    await expect(chair.getByRole('button', { name: 'فتح الميكروفون', exact: true })).toBeEnabled()
+    const states = await mediaStates(chair)
+    expect(states[0].find((track: any) => track.kind === 'audio')?.enabled).toBe(false)
+    expect(states.slice(1).flat().every((track: any) => track.state === 'ended')).toBe(true)
+    await chair.getByRole('button', { name: 'فتح الميكروفون', exact: true }).click()
+    await expect.poll(async () => (await mediaStates(chair))[0].find((track: any) => track.kind === 'audio')?.enabled).toBe(true)
+    await chair.getByRole('button', { name: 'خروج من القاعة', exact: true }).click()
+    await expect.poll(() => room.peers.size).toBe(1)
+    await expect.poll(async () => (await mediaStates(chair)).flat().every((track: any) => track.state === 'ended')).toBe(true)
+    await enterDefense(chair)
+    await expect.poll(() => room.peers.size).toBe(2)
+    await expect.poll(() => receivedMedia(chair), { timeout: 25000 }).toBe(true)
+    await chair.getByRole('button', { name: 'خروج من القاعة', exact: true }).click()
+    await page.getByRole('button', { name: 'خروج من القاعة', exact: true }).click()
+    await expect.poll(() => room.peers.size).toBe(0)
+    expect(room.actions.filter(action => action.action === 'publish-advisory')).toEqual([])
+    await chair.close()
+  })
+})
