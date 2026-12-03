@@ -2395,7 +2395,9 @@ pgTest('scheduling pays only the explicitly selected approved agency and rolls b
     expect(notices).toHaveLength(2)
     expect(JSON.stringify(notices)).not.toContain(postpone.reason)
     const reschedule = { ...postpone, incidentId:undefined, incidentDisposition:undefined, requestId: prefix + '-reschedule', action: 'RESCHEDULE', lifecycleRevision: 1,
-      scheduledAt: new Date(Date.now() + 86400000).toISOString(), mode: 'ZOOM', meetingUrl: 'https://zoom.us/j/123' }
+      scheduledAt: new Date(Date.now() + 86400000).toISOString(), mode: 'ZOOM', meetingUrl: 'https://zoom.us/j/12345678901' }
+    expect((await changeSchedule(request({ ...reschedule, meetingUrl: 'https://zoom.us/pricing' }))).status).toBe(400)
+    expect(await db.defenseSession.count({ where: { thesisId: id } })).toBe(1)
     expect((await changeSchedule(request({ ...reschedule, meetingUrl: 'http://invalid.test' }))).status).toBe(400)
     const reopened = await changeSchedule(request(reschedule))
     expect(reopened.status).toBe(200)
