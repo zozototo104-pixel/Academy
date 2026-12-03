@@ -12,8 +12,8 @@ import { gradeObjectiveAnswer } from '@/lib/answer-completeness'
 import { normalizeDigits, normalizePhone, normalizeComprehensiveInviteWaId, validatePhone } from '@/lib/admission-validation'
 import { validateAdmissionFileSignature } from '@/lib/file-signature'
 import { emailTemplate, sendEmailDetailed } from '@/lib/mailer'
-import { createCertificateQrToken, nextCertificateSerial } from '@/lib/certificate-identity'
-import { sendOfficialWhatsAppTemplate } from '@/lib/whatsapp-cloud'
+import { createCertificateQrToken, isDefinitiveWhatsAppRejection, nextCertificateSerial } from '@/lib/certificate-identity'
+import { sendOfficialWhatsAppTemplate, WhatsAppTemplateRequestError } from '@/lib/whatsapp-cloud'
 import { recordWhatsAppOutboundMessage } from '@/lib/whatsapp-conversations'
 import { storeFileBuffer } from '@/lib/storage'
 import { createPasswordResetToken, passwordResetUrl } from '@/lib/password-reset'
@@ -483,7 +483,7 @@ export async function readComprehensiveExamWhatsAppWabaId(): Promise<string> {
   return String(row?.value || process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || '').trim()
 }
 
-export type ComprehensiveInviteChannelStatus = 'SENT' | 'SKIPPED' | 'FAILED' | 'NOT_CONFIGURED'
+export type ComprehensiveInviteChannelStatus = 'SENT' | 'SKIPPED' | 'FAILED' | 'NOT_CONFIGURED' | 'SENDING'
 
 export type ComprehensiveInviteDelivery = {
   email: { status: ComprehensiveInviteChannelStatus; error?: string }
@@ -563,12 +563,14 @@ export async function sendComprehensiveExamInvite(
       subject: `دعوتك للامتحان الشامل — ${input.programTitle}`,
       html,
       event: 'COMPREHENSIVE_EXAM_INVITE',
+      deliveryPolicy: 'DURABLE_NOTIFICATION',
     })
     if (status === 'SENT') delivery.email = { status: 'SENT' }
+    else if (status === 'UNKNOWN') delivery.email = { status: 'SENDING', error: 'نتيجة قبول البريد غير محسومة — راجع سجل مزود الإرسال قبل إعادة المحاولة' }
     else if (status === 'SKIPPED') delivery.email = { status: 'SKIPPED', error: 'البريد غير مهيأ — أضف SMTP من لوحة الإدارة أو RESEND_API_KEY و MAIL_FROM' }
     else delivery.email = { status: 'FAILED', error: 'تعذر إرسال البريد — راجع سجل البريد في لوحة الإدارة' }
   } catch (e: any) {
-    delivery.email = { status: 'FAILED', error: String(e?.message || e).slice(0, 300) }
+    delivery.email = { status: 'SENDING', error: 'تعذر تأكيد نتيجة البريد — يلزم التحقق قبل إعادة الإرسال' }
   }
 
   // Persist the first outcome before starting a second external transport.
@@ -576,6 +578,7 @@ export async function sendComprehensiveExamInvite(
   await checkpointEmail?.(delivery.email)
 
   // WhatsApp second (Meta template via the existing cloud path).
+  let whatsappRequestStarted = false
   try {
     const templateName = await readComprehensiveExamWhatsAppTemplate()
     if (!templateName) {
@@ -599,11 +602,11 @@ export async function sendComprehensiveExamInvite(
           ? 'https://www.aactacademy.com/logo.png' : undefined
         const expiryText = formatInviteExpiryDate(input.expiresAt)
         const parameters = [input.fullName, input.examTitle, expiryText, input.inviteUrl]
-        const result = await sendOfficialWhatsAppTemplate(phone, templateName, parameters, { languageCode, wabaId, headerImageUrl })
+        const result = await sendOfficialWhatsAppTemplate(phone, templateName, parameters, { languageCode, wabaId, headerImageUrl, beforeRequest: () => { whatsappRequestStarted = true } })
         const whatsappMessageId = String(result?.messages?.[0]?.id || '').trim()
         delivery.whatsapp = {
-          status: 'SENT',
-          ...(whatsappMessageId ? {} : { error: 'قبلت Meta طلب الإرسال، لكن لم تُرجع معرّف الرسالة لتتبّع التسليم' }),
+          status: whatsappMessageId ? 'SENT' : 'SENDING',
+          ...(whatsappMessageId ? {} : { error: 'لم تُرجع Meta معرّف رسالة — نتيجة القبول غير محسومة، راجع المزود قبل إعادة الإرسال' }),
         }
         try {
           // This is a summary of the approved template's variables, not a
@@ -623,12 +626,15 @@ export async function sendComprehensiveExamInvite(
           // Meta has already accepted the message. Never misreport a
           // conversation-archive failure as a failed WhatsApp send.
           console.error('comprehensive exam WhatsApp conversation archive failed:', archiveError)
-          delivery.whatsapp.error = 'قبلت Meta طلب الإرسال، لكن تعذّر حفظ الرسالة في محادثات المنصة'
+          if (whatsappMessageId) delivery.whatsapp.error = 'قبلت Meta طلب الإرسال، لكن تعذّر حفظ الرسالة في محادثات المنصة'
         }
       }
     }
   } catch (e: any) {
-    delivery.whatsapp = { status: 'FAILED', error: String(e?.message || e).slice(0, 300) }
+    const rejected = e instanceof WhatsAppTemplateRequestError && isDefinitiveWhatsAppRejection(e.httpStatus, e.errorCode, e.hasMessageId)
+    delivery.whatsapp = whatsappRequestStarted && !rejected
+      ? { status: 'SENDING', error: 'نتيجة قبول واتساب غير محسومة — راجع سجل Meta قبل إعادة الإرسال' }
+      : { status: 'FAILED', error: String(e?.message || e).slice(0, 300) }
   }
 
   return delivery
