@@ -76,7 +76,7 @@ const fakeDb: any = {
         ...c,
         manualPayment: payments.find((p) => p.comprehensiveExamCandidateId === c.id) || null,
         invitations: invitations.filter((i) => i.candidateId === c.id).sort((a, b) => b.createdAt - a.createdAt).slice(0, 1),
-        _count: { invitations: invitations.filter(i => i.candidateId === c.id && (i.emailStatus === 'SENDING' || i.whatsappStatus === 'SENDING')).length },
+        _count: { invitations: invitations.filter(i => i.candidateId === c.id && (['NOT_ATTEMPTED', 'SENDING', 'UNKNOWN'].includes(i.emailStatus) || ['NOT_ATTEMPTED', 'SENDING', 'UNKNOWN'].includes(i.whatsappStatus))).length },
         attempts: attempts.filter((a) => a.candidateId === c.id).sort((a, b) => b.createdAt - a.createdAt).slice(0, 1),
       }))
     },
@@ -123,8 +123,8 @@ const fakeDb: any = {
       return row
     },
     updateMany: async ({ where, data }: any) => {
-      if (failInviteEmailCheckpoint && where?.emailStatus === 'SENDING' && where?.whatsappStatus === 'SENDING') throw new Error('synthetic checkpoint interruption')
-      const rows = invitations.filter((i) => (!where?.id || i.id === where.id) && (!where?.candidateId || i.candidateId === where.candidateId) && (!where?.status || i.status === where.status) && (where?.emailStatus === undefined || i.emailStatus === where.emailStatus) && (where?.whatsappStatus === undefined || i.whatsappStatus === where.whatsappStatus))
+      if (failInviteEmailCheckpoint && where?.emailStatus === 'SENDING' && where?.whatsappStatus === 'NOT_ATTEMPTED') throw new Error('synthetic checkpoint interruption')
+      const rows = invitations.filter((i) => (!where?.id || i.id === where.id) && (!where?.candidateId || i.candidateId === where.candidateId) && (!where?.status || i.status === where.status) && (where?.emailStatus === undefined || i.emailStatus === where.emailStatus) && (where?.emailError === undefined || i.emailError === where.emailError) && (where?.whatsappStatus === undefined || i.whatsappStatus === where.whatsappStatus) && (where?.whatsappError === undefined || i.whatsappError === where.whatsappError))
       for (const row of rows) Object.assign(row, data, { updatedAt: new Date() })
       return { count: rows.length }
     },
@@ -266,8 +266,8 @@ mock.module('@/lib/settle-payment', () => ({
   },
 }))
 mock.module('@/lib/whatsapp-cloud', () => ({
-  sendOfficialWhatsAppTemplate: async (to: string, _template: string, _params: string[], options?: { beforeRequest?: () => void }) => {
-    options?.beforeRequest?.()
+  sendOfficialWhatsAppTemplate: async (to: string, _template: string, _params: string[], options?: { beforeRequest?: () => void | Promise<void> }) => {
+    await options?.beforeRequest?.()
     sentInviteRecipients.push(to)
     await beforeInviteWhatsApp?.()
     return { messages: [{ id: 'mock-invite' }] }
@@ -622,7 +622,7 @@ test('issue and renewal reserve dispatch before external sending; correction and
   let checked = 0
   beforeInviteEmail = async () => {
     const inFlight = invitations.find(row => row.emailStatus === 'SENDING')
-    expect(inFlight?.whatsappStatus).toBe('SENDING')
+    expect(inFlight?.whatsappStatus).toBe('NOT_ATTEMPTED')
     const blocked = await edit()
     expect(blocked.status).toBe(409)
     expect((await blocked.json()).code).toBe('INVITATION_SENDING')
@@ -656,7 +656,7 @@ test('a failed email checkpoint stops WhatsApp; the reservation is not retried a
   failInviteEmailCheckpoint = true
   expect((await issue()).status).toBe(500)
   expect(invitations).toHaveLength(1)
-  expect(invitations[0]).toMatchObject({ emailStatus: 'SENDING', whatsappStatus: 'SENDING' })
+  expect(invitations[0]).toMatchObject({ emailStatus: 'SENDING', whatsappStatus: 'NOT_ATTEMPTED' })
   expect(sentInviteRecipients).toHaveLength(0)
   failInviteEmailCheckpoint = false
   const retry = await issue()
@@ -733,9 +733,9 @@ test('ambiguous WhatsApp response persists unresolved reservation and prevents a
   const issue = () => invitationsRoute.POST(new NextRequest('http://localhost/x', { method: 'POST' }), ctx('exam-1', c.id))
   const first = await issue()
   expect(first.status).toBe(201)
-  expect((await first.json()).delivery).toMatchObject({ email: { status: 'SENT' }, whatsapp: { status: 'SENDING' } })
+  expect((await first.json()).delivery).toMatchObject({ email: { status: 'SENT' }, whatsapp: { status: 'UNKNOWN' } })
   expect(invitations).toHaveLength(1)
-  expect(invitations[0]).toMatchObject({ emailStatus: 'SENT', whatsappStatus: 'SENDING' })
+  expect(invitations[0]).toMatchObject({ emailStatus: 'SENT', whatsappStatus: 'UNKNOWN' })
   expect(archivedWhatsApps).toHaveLength(0)
   beforeInviteWhatsApp = null
   const retry = await issue()
@@ -753,7 +753,7 @@ for (const outcome of ['ACCEPTED', 'REJECTED'] as const) {
     const issue = () => invitationsRoute.POST(new NextRequest('http://localhost/x', { method: 'POST' }), ctx('exam-1', c.id))
     expect((await issue()).status).toBe(201)
     const row = invitations[0]
-    expect(row).toMatchObject({ emailStatus: 'SENT', whatsappStatus: 'SENDING' })
+    expect(row).toMatchObject({ emailStatus: 'SENT', whatsappStatus: 'UNKNOWN' })
     expect(row.lastSentAt).toBeInstanceOf(Date)
     const act = (body: object) => invitationRoute.POST(
       new NextRequest('http://localhost/x', { method: 'POST', body: JSON.stringify(body) }),
@@ -777,7 +777,7 @@ for (const outcome of ['ACCEPTED', 'REJECTED'] as const) {
     expect(row).toMatchObject({ status: 'REVOKED', emailStatus: 'SENT', whatsappStatus: outcome === 'ACCEPTED' ? 'SENT' : 'FAILED', lastSentAt: savedAt })
     const audits = auditRows.filter(a => a.action === 'RECONCILE_COMPREHENSIVE_EXAM_DELIVERY')
     expect(audits).toHaveLength(1)
-    expect(JSON.parse(audits[0].details)).toMatchObject({ channel: 'whatsapp', provider: 'META', outcome, evidenceRef: 'synthetic-meta-record-001', previousStatus: 'SENDING' })
+    expect(JSON.parse(audits[0].details)).toMatchObject({ channel: 'whatsapp', provider: 'META', outcome, evidenceRef: 'synthetic-meta-record-001', previousStatus: 'UNKNOWN' })
     expect((await reconcile()).status).toBe(409)
     expect(invitations).toHaveLength(1)
     expect(sentInviteRecipients).toEqual(['12025550100'])
