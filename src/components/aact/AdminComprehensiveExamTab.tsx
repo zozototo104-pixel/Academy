@@ -1573,12 +1573,17 @@ type CandidateItem = {
 
 const CHANNEL_LABEL: Record<string, string> = { SENT: 'قبلته جهة الإرسال', SKIPPED: 'تخطّى', FAILED: 'فشل', NOT_CONFIGURED: 'غير مهيأ', SENDING: 'قيد الإرسال / حجز سابق', NOT_ATTEMPTED: 'لم تبدأ محاولة الإرسال', UNKNOWN: 'قبول المزود غير محسوم', DELIVERED: 'أكد واتساب وصول الرسالة', READ: 'أكد واتساب قراءة الرسالة', DELIVERY_FAILED: 'قبل المزود الطلب وفشل التسليم' }
 const isInviteDispatchPending = (status?: string | null) => status === 'SENDING' || status === 'NOT_ATTEMPTED' || status === 'UNKNOWN'
-const canReconcileInviteChannel = (status?: string | null) => status === 'SENDING' || status === 'UNKNOWN'
+const canReconcileInviteChannel = (iv: CandidateInvitation, channel: 'email' | 'whatsapp') => {
+  const status = channel === 'email' ? iv.emailStatus : iv.whatsappStatus
+  const other = channel === 'email' ? iv.whatsappStatus : iv.emailStatus
+  return (status === 'SENDING' || status === 'UNKNOWN') && (!!iv.lastSentAt || (status === 'UNKNOWN' && other !== 'SENDING'))
+}
+const canCloseUnattemptedInviteChannels = (iv: CandidateInvitation) => ['REVOKED', 'EXPIRED', 'USED'].includes(iv.status) && iv.emailStatus !== 'SENDING' && iv.whatsappStatus !== 'SENDING' && (iv.emailStatus === 'NOT_ATTEMPTED' || iv.whatsappStatus === 'NOT_ATTEMPTED')
 
 function DeliveryLine({ label, status, error }: { label: string; status: string | null; error: string | null }) {
   const shown = status || '—'
-  const ok = status === 'SENT'
-  const bad = status === 'FAILED'
+  const ok = status === 'SENT' || status === 'DELIVERED' || status === 'READ'
+  const bad = status === 'FAILED' || status === 'DELIVERY_FAILED'
   return (
     <span className="block text-[11px] leading-5">
       <span className="font-black">{label}: </span>
@@ -1855,6 +1860,26 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
     const open = !showInvitations[c.id]
     setShowInvitations(prev => ({ ...prev, [c.id]: open }))
     if (open) await refreshInvitationHistory(c.id)
+  }
+
+  const closeUnattemptedChannels = async (c: CandidateItem, invitation: CandidateInvitation) => {
+    if (busy || candidateMutationRef.current || !invitation.updatedAt || !canCloseUnattemptedInviteChannels(invitation)) return
+    candidateMutationRef.current = true
+    setBusy(`close-unattempted-${invitation.id}`)
+    try {
+      await jsonOrThrow(await fetch(`/api/admin/comprehensive-exams/${examId}/candidates/${c.id}/invitations/${invitation.id}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'close-unattempted', expectedUpdatedAt: invitation.updatedAt }),
+      }), 'تعذر إغلاق القنوات التي لم تبدأ')
+      toast({ title: 'أُغلقت القنوات التي لم تبدأ فقط', description: 'لم تُرسل أي دعوة جديدة.' })
+    } catch (e: any) {
+      toast({ title: 'تعذر تأكيد الإغلاق', description: e.message || 'حدّث سجل الدعوة', variant: 'destructive' })
+    } finally {
+      await refreshInvitationHistory(c.id)
+      await loadCandidates()
+      candidateMutationRef.current = false
+      setBusy(null)
+    }
   }
 
   const submitReconciliation = async () => {
@@ -2241,18 +2266,26 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                         <DeliveryLine label="واتساب" status={iv.whatsappStatus} error={iv.whatsappError} />
                         {(isInviteDispatchPending(iv.emailStatus) || isInviteDispatchPending(iv.whatsappStatus)) && (
                           <div className="mt-2 space-y-2 rounded-md border border-amber-200 p-2">
-                            {!iv.lastSentAt ? (
-                              <p role="status" className="text-amber-800">لم يُثبت انتهاء منفذ الإرسال. يلزم تحقق تقني؛ لا يمكن فك الحجز أو إعادة الإرسال من هذه الواجهة.</p>
-                            ) : iv.status === 'PENDING' ? (
-                              <p className="text-amber-800">ألغِ الرابط أولاً قبل تسوية نتيجة الإرسال المجهولة.</p>
+                            {iv.status === 'PENDING' ? (
+                              <p className="text-amber-800">ألغِ الرابط أولاً قبل تسوية نتائج الإرسال أو إغلاق القنوات التي لم تبدأ.</p>
                             ) : (
-                              <div className="flex flex-wrap gap-2">
-                                {(['email', 'whatsapp'] as const).filter(channel => canReconcileInviteChannel(channel === 'email' ? iv.emailStatus : iv.whatsappStatus)).map(channel => (
-                                  <Button key={channel} size="sm" variant="outline" disabled={!!busy || !iv.updatedAt} className="h-auto min-h-10 max-w-full whitespace-normal" onClick={() => setReconcileDraft({ candidateId: c.id, invitation: iv, channel, provider: channel === 'whatsapp' ? 'META' : '', outcome: '', evidenceRef: '', evidenceVerified: false })}>
-                                    تسوية نتيجة {channel === 'email' ? 'البريد' : 'واتساب'}
-                                  </Button>
-                                ))}
-                              </div>
+                              <>
+                                {!iv.lastSentAt && (iv.emailStatus === 'SENDING' || iv.whatsappStatus === 'SENDING') && (
+                                  <p role="status" className="text-amber-800">توجد محاولة لم يُثبت انتهاؤها؛ يلزم إيصال موثوق أو تحقق تقني، ولا يجوز فك حجزها بمجرد مرور الوقت.</p>
+                                )}
+                                <div className="flex flex-wrap gap-2">
+                                  {(['email', 'whatsapp'] as const).filter(channel => canReconcileInviteChannel(iv, channel)).map(channel => (
+                                    <Button key={channel} size="sm" variant="outline" disabled={!!busy || !iv.updatedAt} className="h-auto min-h-11 max-w-full whitespace-normal" onClick={() => setReconcileDraft({ candidateId: c.id, invitation: iv, channel, provider: channel === 'whatsapp' ? 'META' : '', outcome: '', evidenceRef: '', evidenceVerified: false })}>
+                                      تسوية نتيجة {channel === 'email' ? 'البريد' : 'واتساب'}
+                                    </Button>
+                                  ))}
+                                  {canCloseUnattemptedInviteChannels(iv) && (
+                                    <Button type="button" size="sm" variant="outline" disabled={!!busy || !iv.updatedAt} className="h-auto min-h-11 max-w-full whitespace-normal" onClick={() => closeUnattemptedChannels(c, iv)}>
+                                      إغلاق القنوات التي لم تبدأ دون إرسال
+                                    </Button>
+                                  )}
+                                </div>
+                              </>
                             )}
                             {iv.status === 'PENDING' && <Button size="sm" variant="outline" disabled={!!busy || editingCandidate?.id === c.id} onClick={() => invitationAction(c, iv, 'revoke')}>إلغاء الرابط</Button>}
                           </div>
