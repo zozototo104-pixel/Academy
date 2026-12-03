@@ -46,7 +46,7 @@ async function studyAdmissions(userId: string) {
       supervisor: { select: { name: true } },
     },
   })).filter(isStudyAdmission)
-  const choices: Array<{ admission: (typeof admissions)[number]; enrollment: { id: string; status: string } }> = []
+  const choices: Array<{ admission: (typeof admissions)[number]; enrollment: { id: string; status: string }; ambiguousRegistration: boolean }> = []
   for (const admission of admissions) {
     if (!admission.programId) continue
     const enrollment = await db.enrollment.findUnique({
@@ -58,7 +58,7 @@ async function studyAdmissions(userId: string) {
     // Keep unresolved historical registrations readable; their submission
     // gate fails closed until an academic snapshot can be verified.
     if (graduationResearchRequirement(await readEnrollmentSnapshot(db, enrollment.id)) === false) continue
-    choices.push({ admission, enrollment })
+    choices.push({ admission, enrollment, ambiguousRegistration: admissions.filter(row => row.programId === admission.programId).length !== 1 })
   }
   // Prefer an active registration when no explicit choice is supplied.
   choices.sort((a, b) => Number(b.enrollment.status === 'ACTIVE') - Number(a.enrollment.status === 'ACTIVE'))
@@ -68,6 +68,7 @@ async function studyAdmissions(userId: string) {
 type StudyChoice = Awaited<ReturnType<typeof studyAdmissions>>['choices'][number]
 async function submissionGate(userId: string, choice: StudyChoice) {
   const { admission, enrollment } = choice
+  if (choice.ambiguousRegistration) return { required: true, open: false, reasons: ['يوجد أكثر من طلب التحاق لنفس البرنامج؛ راجع الإدارة لتحديد التسجيل الأصلي'], cumulative: null }
   if (enrollment.status !== 'ACTIVE' || !SUBMISSION_ADMISSION_STATUSES.includes(admission.status)) {
     return { required: true, open: false, reasons: ['تسليم البحث متاح بعد التسجيل النهائي وللتسجيلات النشطة فقط'], cumulative: null }
   }
@@ -277,6 +278,8 @@ export async function POST(req: NextRequest) {
           !SUBMISSION_ADMISSION_STATUSES.includes(current.status) || !active || active.id !== enrollment.id || active.status !== 'ACTIVE') {
         return { error: 'تغيّرت حالة التسجيل؛ أعد تحميل الصفحة', status: 409 } as const
       }
+      const registrations = await tx.admissionApplication.count({ where: { userId: user.id, programId: admission.programId!, status: { not: 'REJECTED' } } })
+      if (registrations !== 1) return { error: 'يوجد أكثر من طلب التحاق لنفس البرنامج؛ راجع الإدارة لتحديد التسجيل الأصلي', status: 409 } as const
       const resolved = await findThesisForAdmission(tx, user.id, admission.id, allowLegacyAdoption)
       if (resolved.ambiguousLegacy) return { error: 'يوجد بحث تاريخي غير مربوط بهذا التسجيل؛ راجع الإدارة', status: 409 } as const
       const existing = resolved.thesis
