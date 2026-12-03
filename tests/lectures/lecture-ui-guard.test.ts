@@ -45,9 +45,10 @@ describe('student lectures UI guards', () => {
     expect(component).not.toContain('<div className="mb-4 space-y-2">\n              <LecturePlayer')
   })
 
-  test('admin mobile notifications use the real notification bell without redirecting', () => {
-    expect(shell).toContain("user?.role === 'ADMIN' ? (")
+  test('admin and supervisor mobile notifications use the real notification bell without redirecting', () => {
+    expect(shell).toContain("user && (user.role === 'ADMIN' || user.role === 'SUPERVISOR') ? (")
     expect(shell).toContain('<NotificationBell mobile />')
+    expect(shell).toContain('aria-label="إغلاق الإشعارات"')
     expect(shell).toContain("onClick={openMobileNotifications}")
     expect(shell).toContain("if (mobile) setMobileMenuOpen(false)")
     expect(shell).toContain("api('/api/notifications', { method: 'PATCH'")
