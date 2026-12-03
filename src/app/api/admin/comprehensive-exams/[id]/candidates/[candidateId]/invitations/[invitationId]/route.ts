@@ -67,13 +67,55 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       body = {}
     }
     const action = String(body?.action || '')
-    if (action !== 'renew' && action !== 'revoke' && action !== 'reconcile-delivery') {
-      return NextResponse.json({ error: 'الإجراء غير معروف — المسموح: renew أو revoke أو reconcile-delivery' }, { status: 400 })
+    if (action !== 'renew' && action !== 'revoke' && action !== 'reconcile-delivery' && action !== 'close-unattempted') {
+      return NextResponse.json({ error: 'الإجراء غير معروف — المسموح: renew أو revoke أو reconcile-delivery أو close-unattempted' }, { status: 400 })
+    }
+
+    if (action === 'close-unattempted') {
+      // A non-PENDING invitation cannot claim either untouched channel.
+      // Never close a claimed channel, or interfere with an email checkpoint
+      // while its sender is still running. No provider is called here.
+      const expected = typeof body?.expectedUpdatedAt === 'string' ? new Date(body.expectedUpdatedAt) : null
+      if (!expected || !Number.isFinite(expected.getTime())) {
+        return NextResponse.json({ error: 'حدّث سجل الدعوة قبل إغلاق القنوات التي لم تبدأ', code: 'INVITATION_REVISION_REQUIRED' }, { status: 400 })
+      }
+      const closed = await db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM "ComprehensiveExamCandidate" WHERE id = ${candidateId} FOR UPDATE`
+        await tx.$queryRaw`SELECT id FROM "ComprehensiveExamInvitation" WHERE id = ${invitationId} FOR UPDATE`
+        const current = await tx.comprehensiveExamInvitation.findFirst({ where: { id: invitationId, candidateId } })
+        if (!current || current.updatedAt.getTime() !== expected.getTime()) {
+          throw new ComprehensiveExamPhase2Error(409, 'INVITATION_CHANGED', 'تغيّرت الدعوة — حدّث سجلها')
+        }
+        if (!['REVOKED', 'EXPIRED', 'USED'].includes(current.status)) {
+          throw new ComprehensiveExamPhase2Error(409, 'REVOKE_INVITATION_FIRST', 'ألغِ الرابط أولاً قبل إغلاق القنوات التي لم تبدأ')
+        }
+        if (current.emailStatus === 'SENDING' || current.whatsappStatus === 'SENDING') {
+          throw new ComprehensiveExamPhase2Error(409, 'DISPATCH_COMPLETION_UNVERIFIED', 'توجد قناة محجوزة للإرسال؛ يلزم التحقق من نتيجتها أولاً')
+        }
+        const channels = [current.emailStatus === 'NOT_ATTEMPTED' ? 'email' : null, current.whatsappStatus === 'NOT_ATTEMPTED' ? 'whatsapp' : null].filter(Boolean)
+        if (!channels.length) throw new ComprehensiveExamPhase2Error(409, 'NO_UNATTEMPTED_CHANNEL', 'لا توجد قناة لم تبدأ')
+        const reason = 'أُغلق الرابط قبل بدء إرسال هذه القناة — لم يُرسل أي طلب'
+        const updated = await tx.comprehensiveExamInvitation.update({
+          where: { id: current.id, candidateId, updatedAt: current.updatedAt, status: current.status, emailStatus: current.emailStatus, whatsappStatus: current.whatsappStatus },
+          data: {
+            ...(current.emailStatus === 'NOT_ATTEMPTED' ? { emailStatus: 'SKIPPED', emailError: reason } : {}),
+            ...(current.whatsappStatus === 'NOT_ATTEMPTED' ? { whatsappStatus: 'SKIPPED', whatsappError: reason } : {}),
+          },
+        })
+        await tx.auditLog.create({ data: {
+          actorId: admin.id, actorName: admin.name || 'Admin',
+          action: 'CLOSE_UNATTEMPTED_COMPREHENSIVE_EXAM_DELIVERY', entity: 'ComprehensiveExamInvitation', entityId: current.id,
+          details: JSON.stringify({ candidateId, channels, invitationStatus: current.status, reason }),
+        } })
+        return updated
+      }, { isolationLevel: 'Serializable' })
+      return NextResponse.json({ ok: true, invitation: invitationShape(closed) })
     }
 
     if (action === 'reconcile-delivery') {
       // This is an audited reconciliation of an already-returned sender,
-      // never a retry. A missing completion timestamp is NOT proof of death.
+      // never a retry. A persisted UNKNOWN can establish the return of one channel;
+      // a SENDING claim without completion evidence remains blocked.
       const channel = body?.channel
       const outcome = body?.outcome
       const provider = body?.provider
@@ -92,13 +134,17 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
         if (!current || current.updatedAt.getTime() !== expected.getTime()) {
           throw new ComprehensiveExamPhase2Error(409, 'INVITATION_CHANGED', 'تغيّرت الدعوة — حدّث سجلها قبل التسوية')
         }
-        if (!current.lastSentAt) {
-          throw new ComprehensiveExamPhase2Error(409, 'DISPATCH_COMPLETION_UNVERIFIED', 'لم يُثبت انتهاء منفذ الإرسال؛ لا يمكن فك الحجز من هذه الواجهة')
+        const previousStatus = channel === 'email' ? current.emailStatus : current.whatsappStatus
+        const otherStatus = channel === 'email' ? current.whatsappStatus : current.emailStatus
+        // A persisted UNKNOWN is a completed channel attempt, unlike an
+        // interrupted SENDING claim. Without a final dispatch timestamp,
+        // settle it only when the other transport is not still claimed.
+        if (!current.lastSentAt && (previousStatus !== 'UNKNOWN' || otherStatus === 'SENDING')) {
+          throw new ComprehensiveExamPhase2Error(409, 'DISPATCH_COMPLETION_UNVERIFIED', 'لم يُثبت انتهاء محاولة الإرسال؛ لا يمكن فك الحجز دون دليل مؤكد')
         }
         if (!['REVOKED', 'EXPIRED', 'USED'].includes(current.status)) {
           throw new ComprehensiveExamPhase2Error(409, 'REVOKE_INVITATION_FIRST', 'ألغِ الرابط غير المستخدم قبل تسوية نتيجة الإرسال')
         }
-        const previousStatus = channel === 'email' ? current.emailStatus : current.whatsappStatus
         const previousError = channel === 'email' ? current.emailError : current.whatsappError
         if (previousStatus !== 'SENDING' && previousStatus !== 'UNKNOWN') {
           throw new ComprehensiveExamPhase2Error(409, 'DELIVERY_NOT_UNRESOLVED', 'لا يجوز تغيير نتيجة قناة سبق حسمها')
