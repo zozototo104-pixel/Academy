@@ -1,4 +1,5 @@
 import { defenseModes, externalDefense, validCommitteeScore } from '@/lib/thesis-meeting'
+import { defenseZoomUrl, parseDefenseZoomPasscode } from '@/lib/defense-zoom-sdk'
 import { NextRequest, NextResponse } from 'next/server'
 import { Prisma } from '@prisma/client'
 import { thesisHistoryLinks, thesisHistorySelect } from '@/lib/thesis-file-history'
@@ -177,7 +178,7 @@ async function requireMutableDefenseRegistration(tx: Prisma.TransactionClient,
 export async function PATCH(req: NextRequest) {
   try {
     const admin = await requireAdmin()
-    const { id, action, defenseDate, committee, agentMember, agencyId, resultScore, passed, reviewNote, defenseMeetingUrl, defenseMode = 'ACADEMY', defenseLocation, fileVersion, writtenScore, defenseAttendance, defenseMinutes, planVersion, sessionId, previousMinutes } = await req.json()
+    const { id, action, defenseDate, committee, agentMember, agencyId, resultScore, passed, reviewNote, defenseMeetingUrl, defenseMode = 'ACADEMY', defenseLocation, fileVersion, writtenScore, defenseAttendance, defenseMinutes, planVersion, sessionId, previousMinutes, zoomPasscode } = await req.json()
     const safeReviewNote = String(reviewNote || '').trim().slice(0, 2000)
     const thesis = await db.thesisSubmission.findUnique({
       where: { id },
@@ -265,6 +266,10 @@ export async function PATCH(req: NextRequest) {
       if (!link.ok || (externalDefense(defenseMode) && !link.value) || (defenseMode === 'ONSITE' && !location)) {
         return NextResponse.json({ error: 'أدخل رابط الاجتماع أو مكان المناقشة بحسب الطريقة المختارة' }, { status: 400 })
       }
+      if (defenseMode === 'ZOOM' && !defenseZoomUrl(link.value)) throw new ResearchError('أدخل رابط Zoom صالحاً عبر HTTPS', 400)
+      let passcode: string | null = null
+      try { if (defenseMode === 'ZOOM') passcode = parseDefenseZoomPasscode(zoomPasscode) }
+      catch { throw new ResearchError('رمز مرور Zoom غير صالح', 400) }
       const member = String(agentMember || '').trim()
       if (member ? typeof agencyId !== 'string' || !agencyId.trim() : !!agencyId) {
         throw new ResearchError('حدد الوكالة المعتمدة واسم العضو الممثل لها معًا', 400)
@@ -313,7 +318,7 @@ export async function PATCH(req: NextRequest) {
           }, select: { id: true } })
           feeTransactionId = fee.id
         }
-        const session = await createScheduledDefenseSession(tx, scheduled, admin.id, { feeTransactionId, agentMemberSnapshot: member || null })
+        const session = await createScheduledDefenseSession(tx, scheduled, admin.id, { feeTransactionId, agentMemberSnapshot: member || null, zoomPasscode: passcode })
         const notice = await enqueueOutbox(tx, { key: 'defense-initial-schedule:' + session.id + ':' + scheduled.userId,
           kind: 'DEFENSE', recipientUserId: scheduled.userId, title: 'تم تحديد موعد مناقشتك',
           body: 'تم تحديد موعد لمناقشة بحثك. الموعد: ' + session.scheduledAt.toISOString() + ' (UTC). راجع تسجيلك الدراسي في لوحة الطالب للتحقق من الموعد المحلي وأعضاء اللجنة وطريقة الانضمام. لا تعتمد على روابط قديمة.',
@@ -335,7 +340,9 @@ export async function PATCH(req: NextRequest) {
         const session = await tx.defenseSession.findFirst({ where: { thesisId: id }, orderBy: { attempt: 'desc' } })
         if (session) {
           if (session.id !== sessionId || !currentDefenseSession(session, current)) throw new ResearchError('حدد المحاولة الحالية قبل تحديث الرابط', 409)
-          await tx.defenseSession.update({ where: { id: session.id }, data: { meetingUrl: parsed.value } })
+          if (current.defenseMode === 'ZOOM' && !defenseZoomUrl(parsed.value)) throw new ResearchError('أدخل رابط Zoom صالحاً عبر HTTPS', 400)
+          await tx.defenseSession.update({ where: { id: session.id }, data: { meetingUrl: parsed.value,
+            ...(session.meetingUrl !== parsed.value ? { zoomPasscode: null } : {}) } })
         } else if (sessionId) throw new ResearchError('المحاولة غير متاحة', 409)
         if (externalDefense(current.defenseMode) && !parsed.value) throw new ResearchError('رابط الاجتماع مطلوب لهذه المناقشة', 400)
         if (current.defenseMeetingUrl === parsed.value) return current
