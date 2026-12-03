@@ -72,7 +72,17 @@ export function FloatingActions() {
       content: 'أهلاً بك في وكيل واتساب الذكي للأكاديمية. اسألني عن البرامج، الرسوم، شروط القبول، الشهادات، الاعتمادات، أو طريقة التسجيل. أرقام التواصل الرسمية تُقرأ من إعدادات الأكاديمية.',
     },
   ])
-  const inChat = view === 'chat'
+  // Operational workspaces must never have controls covered by floating support.
+  const docked = ['admin', 'supervisor', 'dashboard', 'unit', 'exam', 'agent', 'student-preview', 'agent-preview', 'auth', 'apply', 'chat', 'visitor'].includes(view)
+  const [compact, setCompact] = useState(false)
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 767px)')
+    const update = () => setCompact(media.matches)
+    update()
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
+  const dockControls = docked || compact
   const primaryWhatsapp = officialContact.whatsapps[0] || ''
   const directContactText = primaryWhatsapp || officialContact.phones[0] || 'صفحة التواصل الرسمية'
   const officialContactText = [
@@ -107,6 +117,7 @@ export function FloatingActions() {
   }, [])
 
   const beginDrag = (e: any) => {
+    if (dockControls) return
     const rect = containerRef.current?.getBoundingClientRect()
     dragRef.current = {
       dragging: true,
@@ -207,8 +218,8 @@ export function FloatingActions() {
   return (
     <div
       ref={containerRef}
-      style={floatPos ? { left: floatPos.left, top: floatPos.top } : undefined}
-      className={`aact-no-print fixed z-40 flex flex-col items-center gap-2.5 transition-all duration-300 ${floatPos ? '' : `left-3 sm:left-4 ${inChat ? 'bottom-[calc(7rem+env(safe-area-inset-bottom))] sm:bottom-24' : 'bottom-[calc(1rem+env(safe-area-inset-bottom))]'}`}`}
+      style={!dockControls && floatPos ? { left: floatPos.left, top: floatPos.top } : undefined}
+      className={`aact-no-print flex flex-col items-center gap-2.5 ${dockControls ? 'relative w-full border-t border-slate-200 bg-white px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]' : `fixed z-40 transition-all duration-300 ${floatPos ? '' : 'left-3 sm:left-4 bottom-[calc(1rem+env(safe-area-inset-bottom))]'}`}`}
     >
       {open && (
         <div className="mb-1 w-[min(94vw,370px)] max-h-[82dvh] overflow-hidden rounded-3xl border border-[#25d366]/30 bg-white shadow-2xl sm:max-h-[620px]" dir="rtl">
@@ -274,7 +285,7 @@ export function FloatingActions() {
         onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
         aria-label="العودة للأعلى"
         className={`flex h-10 w-10 items-center justify-center rounded-full border border-[#c9a227]/50 bg-[#0f2b46] text-[#e0b83a] shadow-lg transition-all duration-300 hover:bg-[#12365c] sm:h-11 sm:w-11 ${
-          showTop ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-3 opacity-0'
+          showTop ? 'translate-y-0 opacity-100' : dockControls ? 'hidden' : 'pointer-events-none translate-y-3 opacity-0'
         }`}
       >
         <ChevronUp className="h-5 w-5" />
@@ -286,11 +297,11 @@ export function FloatingActions() {
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
         onClick={() => {
-          if (dragRef.current.suppressClick) return
+          if (!dockControls && dragRef.current.suppressClick) return
           setOpen((v) => !v)
         }}
         aria-label="افتح وكيل واتساب الذكي للأكاديمية"
-        title="اسحب زر واتساب لأي مكان أو اضغط لفتح وكيل واتساب الذكي"
+        title={dockControls ? "افتح وكيل واتساب الذكي" : "اسحب زر واتساب لأي مكان أو اضغط لفتح وكيل واتساب الذكي"}
         className="group relative flex h-12 w-12 touch-none select-none items-center justify-center rounded-full bg-[#25d366] text-white shadow-xl transition-transform duration-300 hover:scale-110 sm:h-14 sm:w-14"
       >
         <span className="pointer-events-none absolute inset-0 overflow-hidden rounded-full" aria-hidden="true">
