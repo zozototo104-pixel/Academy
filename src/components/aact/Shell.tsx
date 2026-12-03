@@ -366,6 +366,8 @@ interface Notif {
 function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
   const { user, navigate, setMobileMenuOpen } = useAppStore()
   const [open, setOpen] = useState(false)
+  const bellRef = useRef<HTMLDivElement>(null)
+  const bellTriggerRef = useRef<HTMLButtonElement>(null)
   const [items, setItems] = useState<Notif[]>([])
   const [notificationDetail, setNotificationDetail] = useState<Notif | null>(null)
   const [unread, setUnread] = useState(0)
@@ -414,6 +416,32 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
     return () => clearInterval(t)
   }, [user?.id])
 
+  // Outside dismissal must not depend on an overlay trapped in the header's stacking context.
+  useEffect(() => {
+    if (!open) return
+    const dismiss = (restoreFocus = false) => {
+      if (markTimerRef.current) window.clearTimeout(markTimerRef.current)
+      markTimerRef.current = null
+      setOpen(false)
+      setNotificationDetail(null)
+      if (restoreFocus) bellTriggerRef.current?.focus()
+    }
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !bellRef.current?.contains(event.target)) dismiss()
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); dismiss(true) }
+    }
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('keydown', escape)
+      if (markTimerRef.current) window.clearTimeout(markTimerRef.current)
+      markTimerRef.current = null
+    }
+  }, [open])
+
   if (!user) return null
 
   const markAll = async () => {
@@ -426,7 +454,9 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
 
   const closeBell = () => {
     if (markTimerRef.current) window.clearTimeout(markTimerRef.current)
+    markTimerRef.current = null
     setOpen(false)
+    setNotificationDetail(null)
   }
 
   // «لما يشوفها تتعلم مقروءه» (إصلاح 2026-10-30): فتح القائمة يعلّم المعروض
@@ -602,8 +632,10 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
   }
 
   return (
-    <div className={mobile ? 'w-full' : 'relative'}>
+    <div ref={bellRef} className={mobile ? 'w-full' : 'relative'}>
       <button
+        ref={bellTriggerRef}
+        type="button"
         onClick={() => {
           if (open) { closeBell(); return }
           setOpen(true)
@@ -628,17 +660,19 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
       </button>
       {open && (
         <>
-          {!mobile && <div className="fixed inset-0 z-40" onClick={closeBell} />}
           <div className={mobile ? 'relative z-50 mt-2 w-full overflow-hidden rounded-2xl border border-[#c9a227]/30 bg-white shadow-2xl' : 'absolute left-0 z-50 mt-2 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-[#c9a227]/30 bg-white shadow-2xl'}>
             <div className="flex items-center justify-between border-b border-slate-100 bg-[#f7edd0]/60 px-4 py-3">
               <span className="text-sm font-black text-[#0f2b46]">الإشعارات</span>
-              {unread > 0 && (
-                <button onClick={markAll} className="text-[11px] font-bold text-[#a8841a] hover:underline">
-                  تحديد الكل كمقروء
-                </button>
-              )}
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {unread > 0 && (
+                  <button type="button" onClick={markAll} className="text-[11px] font-bold text-[#a8841a] hover:underline">
+                    تحديد الكل كمقروء
+                  </button>
+                )}
+                <button type="button" onClick={() => { closeBell(); bellTriggerRef.current?.focus() }} className="shrink-0 rounded-lg p-2 text-slate-600 hover:bg-white" aria-label="إغلاق الإشعارات"><X className="h-4 w-4" /></button>
+              </div>
             </div>
-            <div className="aact-scroll max-h-80 overflow-y-auto">
+            <div className="aact-scroll max-h-[min(20rem,50dvh)] overflow-y-auto overscroll-contain">
               {notificationDetail ? (
                 <div className="space-y-3 p-4 text-right" dir="rtl">
                   <button type="button" onClick={() => setNotificationDetail(null)} className="text-xs font-bold text-[#a8841a] hover:underline">العودة إلى الإشعارات</button>
