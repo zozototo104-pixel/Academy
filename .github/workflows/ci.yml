@@ -39,6 +39,8 @@ jobs:
         run: bun run test:whatsapp-webhook-claim
       - name: Verify existing comprehensive exam template delivery
         run: bun test tests/comprehensive-exam/comprehensive-exam-phase2-send.test.ts
+      - name: Verify comprehensive exam invitation reconciliation and route safeguards
+        run: bun test tests/comprehensive-exam/comprehensive-exam-phase2-admin-routes.test.ts
       - name: Verify production safety guards
         run: bun run test:prod-safety
       - name: Verify private file maintenance
