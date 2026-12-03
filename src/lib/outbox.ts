@@ -131,8 +131,64 @@ async function currentCommitteeReminderRecipient(client: AnyClient, row: any): P
     activeMembers.has(session.chairUserId) && activeMembers.has(row.recipientUserId))
 }
 
+// Offers and mandatory assignments describe a currently actionable title.
+// A later withdrawal/release must suppress queued deliveries and retries,
+// but must not delete earlier platform notifications or confirmed emails.
+// Release notices themselves are historical facts and remain deliverable.
+function isCurrentTitleNotice(row: any) {
+  const key = String(row.idempotencyKey || '')
+  return row.kind === 'THESIS' && (key.startsWith('thesis-title-suggestion:') ||
+    /^thesis-mandatory-title:[^:]+:(assigned|supervisor)$/.test(key))
+}
+
+async function titleNoticeSource(client: AnyClient, row: any) {
+  const key = String(row.idempotencyKey || '')
+  const suggestion = /^thesis-title-suggestion:([^:]+)$/.exec(key)
+  if (suggestion) {
+    const source = await client.thesisTitleSuggestion.findUnique({ where: { id: suggestion[1] },
+      select: { admissionId: true, userId: true, programId: true, status: true } })
+    return source ? { source, role: 'student', valid: source.status === 'OFFERED' } : null
+  }
+  const mandatory = /^thesis-mandatory-title:([^:]+):(assigned|supervisor)$/.exec(key)
+  if (!mandatory) return null
+  const source = await client.thesisTopicRequest.findUnique({ where: { id: mandatory[1] },
+    select: { admissionId: true, userId: true, programId: true, status: true, mandatoryPolicyRef: true, mandatoryRevokedAt: true } })
+  return source ? { source, role: mandatory[2] === 'supervisor' ? 'supervisor' : 'student',
+    valid: source.status === 'APPROVED' && Boolean(source.mandatoryPolicyRef) && !source.mandatoryRevokedAt } : null
+}
+
+async function lockTitleNoticeScope(tx: AnyClient, row: any) {
+  const notice = await titleNoticeSource(tx, row)
+  if (!notice?.source.admissionId) return false
+  // The actual title mutation takes this same admission lock first.
+  const locked = await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${notice.source.admissionId} FOR UPDATE`
+  return locked.length === 1
+}
+
+async function currentTitleNoticeRecipient(client: AnyClient, row: any) {
+  if (!row.recipientUserId || row.recipientRole) return false
+  const notice = await titleNoticeSource(client, row)
+  if (!notice?.valid || !notice.source.admissionId) return false
+  const { source } = notice
+  const admission = await client.admissionApplication.findUnique({ where: { id: source.admissionId },
+    select: { userId: true, programId: true, status: true, supervisorId: true } })
+  if (!admission || admission.userId !== source.userId || admission.programId !== source.programId ||
+      ['REJECTED', 'CERTIFIED'].includes(admission.status)) return false
+  return row.recipientUserId === (notice.role === 'supervisor' ? admission.supervisorId : source.userId)
+}
+
+function requiresNoticeScopeLock(row: any) {
+  return isCommitteeReminder(row) || isCurrentTitleNotice(row)
+}
+async function lockNoticeScope(tx: AnyClient, row: any) {
+  if (isCommitteeReminder(row)) return lockCommitteeReminderScope(tx, row)
+  if (isCurrentTitleNotice(row)) return lockTitleNoticeScope(tx, row)
+  return true
+}
+
 async function resolveRecipients(client: AnyClient, row: any): Promise<Array<{ id: string; email: string | null; name: string | null }>> {
   if (isCommitteeReminder(row) && !await currentCommitteeReminderRecipient(client, row)) return []
+  if (isCurrentTitleNotice(row) && !await currentTitleNoticeRecipient(client, row)) return []
   if (row.recipientRole === 'ADMINS') {
     const admins = await client.user.findMany({
       where: { role: 'ADMIN', status: 'ACTIVE' },
@@ -209,8 +265,8 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
   for (const row of pending) {
     try {
       const delivered = await client.$transaction(async (tx: AnyClient) => {
-        // Resolve reminder validity while holding the same lock as cancellation.
-        const recipients = isCommitteeReminder(row) && !await lockCommitteeReminderScope(tx, row)
+        // Resolve actionable notices under the same lock as cancellation.
+        const recipients = requiresNoticeScopeLock(row) && !await lockNoticeScope(tx, row)
           ? [] : await resolveRecipients(tx, row)
         // Claim before creating notifications, with a conditional write inside
         // the same transaction. Concurrent dispatchers can see the same PENDING
@@ -351,11 +407,11 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
       for (const entry of due) {
         // A saved delivery record is not a permanent grant. Recheck current
         // identity and address before retrying. Never redirect an old email.
-        const pickRecipient = async (tx: AnyClient, lockReminder: boolean) => {
+        const pickRecipient = async (tx: AnyClient, lockScope: boolean) => {
           // Linearization point: cancellation and the durable decision to start
           // an SMTP attempt use the same registration/research locks. Never hold
           // a database transaction open across an external network send.
-          const current = lockReminder && !await lockCommitteeReminderScope(tx, row)
+          const current = lockScope && !await lockNoticeScope(tx, row)
             ? [] : await resolveRecipients(tx, row)
           if (!current.some(r => r.id === entry.recipientUserId && r.email === entry.email)) {
             await tx.notificationOutboxRecipient.updateMany({ where: { id: entry.id, status: { in: ['PENDING','FAILED'] } },
@@ -367,7 +423,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
             data: { status: 'PROCESSING', attempts: { increment: 1 } },
           })
         }
-        const picked = isCommitteeReminder(row)
+        const picked = requiresNoticeScopeLock(row)
           ? await client.$transaction((tx: AnyClient) => pickRecipient(tx, true))
           : await pickRecipient(client, false)
         if ((picked as any)?.count !== 1) continue
