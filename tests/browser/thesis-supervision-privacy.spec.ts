@@ -293,8 +293,10 @@ async function receivedMedia(page: Page) {
   })
 }
 
+// Playwright worker-scoped launch options must be declared at file scope.
+test.use({ launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] } })
+
 test.describe('isolated defense media and optional consultation', () => {
-  test.use({ launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] } })
 
   test('cancelled preview releases devices even after a delayed permission response', async ({ page }) => {
     const room = defenseFixture()
