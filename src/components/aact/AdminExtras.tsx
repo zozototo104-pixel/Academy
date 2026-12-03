@@ -959,6 +959,9 @@ interface OrganizedGrantPolicy {
   reason: string
   active: boolean
   createdAt: string
+  updatedAt: string
+  financialLocked?: boolean
+  canDelete?: boolean
   startsAt?: string | null
   endsAt?: string | null
   programAvailability?: Array<{ programId: string; seats: number | null; occupied: number; remaining: number | null }>
@@ -1008,6 +1011,75 @@ const ACCREDITATION_TYPE_LABELS: Record<string, string> = {
   QUALITY: 'اعتماد الجودة',
 }
 
+const newGrantForm = () => ({
+  title: '', scope: 'PROGRAM', programIds: [] as string[], seatLimits: {} as Record<string, string>, admissionId: '',
+  accreditationTypes: [] as string[], agentId: '',
+  coverage: 'TUITION', valueMode: 'FULL', value: '', reason: '', startsAt: '', endsAt: '',
+})
+
+function grantLocalDateTime(value: Date | string | null | undefined) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return ''
+  // Preserve seconds and milliseconds when editing existing campaign windows.
+  const pad = (n: number, length = 2) => String(n).padStart(length, '0')
+  return pad(date.getFullYear(), 4) + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate())
+    + 'T' + pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds()) + '.' + pad(date.getMilliseconds(), 3)
+}
+
+function GrantDateTimeField({ id, value, onChange, disabled }: { id: string; value: string; onChange: (value: string) => void; disabled?: boolean }) {
+  const [open, setOpen] = useState(false)
+  const parsed = value ? new Date(value) : undefined
+  const selected = parsed && Number.isFinite(parsed.getTime()) ? parsed : undefined
+  const changeTime = (hour: number, minute: number) => {
+    if (!selected) return
+    const next = new Date(selected)
+    next.setHours(hour, minute, 0, 0)
+    onChange(grantLocalDateTime(next))
+  }
+  const timeLabel = id === 'grant-starts-at' ? 'بداية المنحة' : 'نهاية المنحة'
+  return (
+    <div className="min-w-0 space-y-2" dir="rtl">
+      <div className="flex min-w-0 flex-wrap gap-2">
+        <Button id={id} type="button" variant="outline" className="min-w-0 flex-1 justify-start whitespace-normal" aria-expanded={open} aria-controls={id + '-calendar'} disabled={disabled} onClick={() => setOpen(v => !v)}>
+          <CalendarClock className="h-4 w-4 shrink-0" />
+          {selected ? selected.toLocaleDateString('ar-PS', { year: 'numeric', month: 'long', day: 'numeric' }) : 'اختيار التاريخ'}
+        </Button>
+        {selected && <Button type="button" variant="outline" disabled={disabled} onClick={() => { onChange(''); setOpen(false) }}>مسح</Button>}
+      </div>
+      {open && !disabled && (
+        <div id={id + '-calendar'} className="max-w-full overflow-x-auto rounded-xl border bg-white p-1">
+          <Calendar mode="single" dir="rtl" locale={ar} selected={selected} defaultMonth={selected}
+            captionLayout="dropdown" startMonth={new Date(1900, 0, 1)} endMonth={new Date(2100, 11, 31)}
+            className="mx-auto max-w-full p-1"
+            formatters={{ formatMonthDropdown: day => day.toLocaleDateString('ar-PS', { month: 'long' }) }}
+            onSelect={day => {
+              if (!day) return
+              const next = new Date(day)
+              next.setHours(selected?.getHours() ?? 0, selected?.getMinutes() ?? 0, selected?.getSeconds() ?? 0, selected?.getMilliseconds() ?? 0)
+              onChange(grantLocalDateTime(next))
+              setOpen(false)
+            }} />
+        </div>
+      )}
+      <div className="grid grid-cols-2 gap-2">
+        <label className="min-w-0 space-y-1 text-xs">الساعة (24)
+          <select aria-label={'ساعة ' + timeLabel} className="h-10 w-full min-w-0 rounded-lg border bg-white px-2" disabled={disabled || !selected} value={selected?.getHours() ?? 0}
+            onChange={e => changeTime(Number(e.target.value), selected?.getMinutes() ?? 0)}>
+            {Array.from({ length: 24 }, (_, hour) => <option key={hour} value={hour}>{String(hour).padStart(2, '0')}</option>)}
+          </select>
+        </label>
+        <label className="min-w-0 space-y-1 text-xs">الدقيقة
+          <select aria-label={'دقيقة ' + timeLabel} className="h-10 w-full min-w-0 rounded-lg border bg-white px-2" disabled={disabled || !selected} value={selected?.getMinutes() ?? 0}
+            onChange={e => changeTime(selected?.getHours() ?? 0, Number(e.target.value))}>
+            {Array.from({ length: 60 }, (_, minute) => <option key={minute} value={minute}>{String(minute).padStart(2, '0')}</option>)}
+          </select>
+        </label>
+      </div>
+    </div>
+  )
+}
+
 export function AdminFinanceTab() {
   const { toast } = useToast()
   const { confirmAction, promptAction, dialog: actionDialog } = useAdminActionDialog()
@@ -1042,11 +1114,10 @@ export function AdminFinanceTab() {
   const [grantPolicyError, setGrantPolicyError] = useState('')
   const [grantSelection, setGrantSelection] = useState<Record<string, string>>({})
   const [grantQuoteDialog, setGrantQuoteDialog] = useState<{ payment: PaymentRow; quote: OrganizedGrantQuote } | null>(null)
-  const [grantForm, setGrantForm] = useState({
-    title: '', scope: 'PROGRAM', programIds: [] as string[], seatLimits: {} as Record<string, string>, admissionId: '',
-    accreditationTypes: [] as string[], agentId: '',
-    coverage: 'TUITION', valueMode: 'FULL', value: '', reason: '', startsAt: '', endsAt: '',
-  })
+  const [grantForm, setGrantForm] = useState(newGrantForm)
+  const [grantEdit, setGrantEdit] = useState<OrganizedGrantPolicy | null>(null)
+  const grantFormRef = useRef<HTMLDivElement>(null)
+  const grantFinancialLocked = grantEdit !== null && grantEdit.financialLocked !== false
   const [openFinanceSection, setOpenFinanceSection] = useState<'payments' | 'reports' | 'grants' | null>('payments')
   const toggleFinanceSection = (section: 'payments' | 'reports' | 'grants') => {
     const y = typeof window !== 'undefined' ? window.scrollY : 0
@@ -1102,40 +1173,90 @@ export function AdminFinanceTab() {
     return () => { cancelled = true; window.clearTimeout(timer) }
   }, [grantAgentSearch, grantForm.scope, grantKind])
 
+  const resetGrantForm = () => {
+    setGrantEdit(null)
+    setGrantForm(newGrantForm())
+    setGrantKind('STUDENT')
+    setGrantStudentSearch('')
+    setGrantAgentSearch('')
+    setGrantAdmissions([])
+    setGrantAgents([])
+  }
+
+  const startGrantEdit = (policy: OrganizedGrantPolicy) => {
+    if (grantSaving || !grantOrganizationReady) return
+    setGrantEdit(policy)
+    setGrantKind(policy.accreditationTypes?.length ? 'ACCREDITATION' : 'STUDENT')
+    setGrantForm({
+      title: policy.title, scope: policy.scope, coverage: policy.coverage, valueMode: policy.valueMode,
+      value: policy.valueMode === 'FULL' ? '' : String(policy.value), reason: policy.reason,
+      programIds: policy.programIds || [], admissionId: policy.admissionId || '', agentId: policy.agentId || '',
+      accreditationTypes: policy.accreditationTypes || [],
+      seatLimits: Object.fromEntries((policy.programAvailability || []).map(item => [item.programId, item.seats == null ? '' : String(item.seats)])),
+      startsAt: grantLocalDateTime(policy.startsAt), endsAt: grantLocalDateTime(policy.endsAt),
+    })
+    setGrantStudentSearch('')
+    setGrantAgentSearch('')
+    setGrantAdmissions([])
+    setGrantAgents([])
+    grantFormRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  }
+
   const saveGrantPolicy = async () => {
-    if (grantSaving) return
+    if (grantSaving || !grantOrganizationReady) return
     setGrantSaving(true)
     try {
+      const startsAt = grantForm.startsAt ? (grantEdit?.startsAt && grantLocalDateTime(grantEdit.startsAt) === grantForm.startsAt ? grantEdit.startsAt : new Date(grantForm.startsAt).toISOString()) : null
+      const endsAt = grantForm.endsAt ? (grantEdit?.endsAt && grantLocalDateTime(grantEdit.endsAt) === grantForm.endsAt ? grantEdit.endsAt : new Date(grantForm.endsAt).toISOString()) : null
+      if (startsAt && endsAt && Date.parse(endsAt) <= Date.parse(startsAt)) throw new Error('نهاية فترة المنحة يجب أن تكون بعد البداية')
+      const types = grantKind === 'STUDENT' ? [] : grantForm.scope === 'GENERAL' ? Object.keys(ACCREDITATION_TYPE_LABELS) : grantForm.accreditationTypes
+      if (!grantFinancialLocked && grantKind === 'ACCREDITATION' && !types.length) throw new Error('اختر نوع الاعتماد أو الطلب المستفيد')
+      const metadata = { title: grantForm.title, reason: grantForm.reason, startsAt, endsAt }
+      const payload = grantFinancialLocked ? metadata : { ...grantForm, ...metadata, accreditationTypes: types, value: Number(grantForm.value || 0) }
       const result = await api<{ policy: OrganizedGrantPolicy }>('/api/admin/payments/waivers', {
-        method: 'POST',
-        body: JSON.stringify({
-          action: 'CREATE_POLICY', ...grantForm, value: Number(grantForm.value || 0),
-          startsAt: grantForm.startsAt ? new Date(grantForm.startsAt).toISOString() : null,
-          endsAt: grantForm.endsAt ? new Date(grantForm.endsAt).toISOString() : null,
-        }),
+        method: grantEdit ? 'PATCH' : 'POST',
+        body: JSON.stringify(grantEdit
+          ? { ...payload, action: 'UPDATE_POLICY', policyId: grantEdit.id, expectedUpdatedAt: grantEdit.updatedAt, metadataOnly: grantFinancialLocked }
+          : { ...payload, action: 'CREATE_POLICY' }),
       })
       toast({
-        title: 'تم حفظ المنحة غير مفعّلة',
-        description: result.policy.title + ' — راجع الشروط والمقاعد، ثم فعّلها من القائمة.',
+        title: grantEdit ? 'تم تحديث المنحة' : 'تم حفظ المنحة غير مفعّلة',
+        description: grantEdit ? result.policy.title : result.policy.title + ' — راجع الشروط والمقاعد، ثم فعّلها من القائمة.',
       })
-      setGrantForm({ title: '', scope: 'PROGRAM', programIds: [], seatLimits: {}, admissionId: '', accreditationTypes: [], agentId: '', coverage: 'TUITION', valueMode: 'FULL', value: '', reason: '', startsAt: '', endsAt: '' })
-      setGrantStudentSearch('')
-      setGrantAgentSearch('')
-      setGrantAgents([])
+      resetGrantForm()
       await loadGrantPolicies()
     } catch (error: any) {
       toast({ title: 'لم تُحفظ المنحة', description: error?.message || 'تحقق من الحقول والشروط', variant: 'destructive' })
+      if (error?.status === 409) await loadGrantPolicies()
     } finally { setGrantSaving(false) }
   }
 
-  const toggleGrantPolicy = async (policyId: string) => {
-    if (grantSaving) return
+  const toggleGrantPolicy = async (policy: OrganizedGrantPolicy) => {
+    if (grantSaving || !grantOrganizationReady) return
     setGrantSaving(true)
     try {
-      await api('/api/admin/payments/waivers', { method: 'PATCH', body: JSON.stringify({ action: 'TOGGLE_POLICY', policyId }) })
+      await api('/api/admin/payments/waivers', { method: 'PATCH', body: JSON.stringify({ action: 'TOGGLE_POLICY', policyId: policy.id, active: !policy.active, expectedUpdatedAt: policy.updatedAt }) })
+      if (grantEdit?.id === policy.id) resetGrantForm()
       await loadGrantPolicies()
     } catch (error: any) {
       toast({ title: 'تعذر تغيير حالة المنحة', description: error?.message || 'حاول مجددًا', variant: 'destructive' })
+      if (error?.status === 409) await loadGrantPolicies()
+    } finally { setGrantSaving(false) }
+  }
+
+  const deleteGrantPolicy = async (policy: OrganizedGrantPolicy) => {
+    if (grantSaving || !grantOrganizationReady || policy.canDelete !== true) return
+    setGrantSaving(true)
+    try {
+      if (!await confirmAction({ title: 'حذف تعريف المنحة؟', description: policy.title + ' — يُحذف التعريف غير المستخدم نهائيًا. لا يمكن حذف منح لها سجل إصدار أو انتظار.', confirmLabel: 'حذف المنحة', tone: 'danger' })) return
+      const params = new URLSearchParams({ policyId: policy.id, expectedUpdatedAt: policy.updatedAt })
+      await api('/api/admin/payments/waivers?' + params.toString(), { method: 'DELETE' })
+      if (grantEdit?.id === policy.id) resetGrantForm()
+      toast({ title: 'تم حذف المنحة' })
+      await loadGrantPolicies()
+    } catch (error: any) {
+      toast({ title: 'تعذر حذف المنحة', description: error?.message || 'أعد تحميل القائمة', variant: 'destructive' })
+      await loadGrantPolicies()
     } finally { setGrantSaving(false) }
   }
 
@@ -1626,7 +1747,7 @@ export function AdminFinanceTab() {
     <div className="mt-4 space-y-5">
       {actionDialog}
       <Dialog open={Boolean(grantQuoteDialog)} onOpenChange={(open) => { if (!open && !grantSaving) setGrantQuoteDialog(null) }}>
-        <DialogContent className="max-w-lg">
+        <DialogContent dir="rtl" className="w-[calc(100%-2rem)] max-w-[calc(100%-2rem)] max-h-[calc(100dvh-2rem)] min-w-0 overflow-y-auto overflow-x-hidden sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>معاينة المنحة قبل إصدار الكود</DialogTitle>
             <DialogDescription>يُعاد حساب الأهلية والمبلغ من الخادم لحظة الإصدار، دون تغيير نظام المنح المالي.</DialogDescription>
@@ -1712,9 +1833,11 @@ export function AdminFinanceTab() {
 
       <div id="finance-section-grants" role="region" aria-label="تنظيم المنح" hidden={openFinanceSection !== 'grants'} className="space-y-3">
         <Card className="min-w-0 border-[#0f2b46]/10">
-          <CardContent className="space-y-4 p-4">
+          <CardContent className="space-y-4 p-3 sm:p-4">
+            <div ref={grantFormRef} className="scroll-mt-24" />
             <div>
-              <h3 className="text-base font-black text-[#0f2b46]">تنظيم المنح العامة والتخصصية والفردية</h3>
+              <h3 className="text-base font-black text-[#0f2b46]">{grantEdit ? 'تعديل المنحة: ' + grantEdit.title : 'تنظيم المنح العامة والتخصصية والفردية'}</h3>
+              {grantFinancialLocked && <p role="status" className="mt-2 rounded-lg bg-amber-50 p-2 text-xs font-bold text-amber-900">لهذه المنحة سجل إصدار أو انتظار. يُسمح بتعديل الاسم والسبب وفترة الإصدار فقط، وتبقى الشروط المالية والمستفيدون والمقاعد محفوظة.</p>}
               <p className="mt-1 text-xs font-bold leading-6 text-slate-600">هذه الطبقة تنظم من يستحق الإعفاء وقيمته، ثم تسلمه لنظام الأكواد والفواتير الحالي. حملات المقاعد ومواعيد التقديم منفصلة عن هذه الإدارة.</p>
               {!grantOrganizationReady && (
                 <p role="status" className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-black leading-6 text-amber-900">
@@ -1725,8 +1848,9 @@ export function AdminFinanceTab() {
             <div className="grid min-w-0 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="grant-title">اسم المنحة</Label>
-                <Input id="grant-title" value={grantForm.title} onChange={(e) => setGrantForm((p) => ({ ...p, title: e.target.value }))} placeholder="مثال: منحة تخصص الإدارة" />
+                <Input id="grant-title" disabled={grantSaving} value={grantForm.title} onChange={(e) => setGrantForm((p) => ({ ...p, title: e.target.value }))} placeholder="مثال: منحة تخصص الإدارة" />
               </div>
+              <fieldset disabled={grantFinancialLocked || grantSaving} className="contents">
               <div className="space-y-1.5">
                 <Label htmlFor="grant-kind">المنحة لـ</Label>
                 <select id="grant-kind" className="h-10 w-full min-w-0 rounded-lg border bg-white px-3 text-sm"
@@ -1745,7 +1869,7 @@ export function AdminFinanceTab() {
               <div className="space-y-1.5">
                 <Label htmlFor="grant-scope">نوع المنحة</Label>
                 <select id="grant-scope" className="h-10 w-full min-w-0 rounded-lg border bg-white px-3 text-sm"
-                  value={grantForm.scope} onChange={(e) => setGrantForm((p) => ({ ...p, scope: e.target.value, programIds: [], seatLimits: {}, admissionId: '', agentId: '' }))}>
+                  value={grantForm.scope} onChange={(e) => setGrantForm((p) => ({ ...p, scope: e.target.value, programIds: [], seatLimits: {}, admissionId: '', agentId: '', accreditationTypes: [] }))}>
                   <option value="PROGRAM">{grantKind === 'ACCREDITATION' ? 'نوع اعتماد أو أكثر' : 'تخصص أو تخصصات محددة'}</option>
                   <option value="INDIVIDUAL">{grantKind === 'ACCREDITATION' ? 'طلب اعتماد محدد لأي سبب' : 'طالب محدد لأي سبب'}</option>
                   <option value="GENERAL">{grantKind === 'ACCREDITATION' ? 'عامة لكل أنواع الاعتماد' : 'عامة لكل التخصصات'}</option>
@@ -1776,26 +1900,26 @@ export function AdminFinanceTab() {
                     value={grantForm.value} onChange={(e) => setGrantForm((p) => ({ ...p, value: e.target.value }))} />
                 </div>
               )}
+              </fieldset>
               <div className="space-y-1.5">
                 <Label htmlFor="grant-starts-at">بداية فترة المنحة (اختياري)</Label>
-                <Input id="grant-starts-at" type="datetime-local" dir="ltr"
-                  value={grantForm.startsAt}
-                  onChange={(e) => setGrantForm((prev) => ({ ...prev, startsAt: e.target.value }))} />
+                <GrantDateTimeField id="grant-starts-at" value={grantForm.startsAt} disabled={grantSaving}
+                  onChange={value => setGrantForm(prev => ({ ...prev, startsAt: value }))} />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="grant-ends-at">نهاية فترة المنحة (اختياري)</Label>
-                <Input id="grant-ends-at" type="datetime-local" dir="ltr"
-                  min={grantForm.startsAt || undefined}
-                  value={grantForm.endsAt}
-                  onChange={(e) => setGrantForm((prev) => ({ ...prev, endsAt: e.target.value }))} />
+                <GrantDateTimeField id="grant-ends-at" value={grantForm.endsAt} disabled={grantSaving}
+                  onChange={value => setGrantForm(prev => ({ ...prev, endsAt: value }))} />
               </div>
+              <p className="text-xs text-slate-500 sm:col-span-2">يعرض التقويم التواريخ الميلادية بالعربية، والتوقيت بحسب المنطقة الزمنية لجهازك.</p>
               <div className="space-y-1.5 sm:col-span-2">
                 <Label htmlFor="grant-reason">سبب المنحة ومرجع القرار</Label>
-                <Textarea id="grant-reason" rows={2} value={grantForm.reason}
+                <Textarea id="grant-reason" rows={2} disabled={grantSaving} value={grantForm.reason}
                   onChange={(e) => setGrantForm((p) => ({ ...p, reason: e.target.value }))}
                   placeholder="ظروف إنسانية، قرار لجنة، تفوق، أو أي سبب خاص تقرره الإدارة" />
               </div>
             </div>
+            <fieldset disabled={grantFinancialLocked || grantSaving} className="min-w-0 space-y-3">
             {grantForm.scope === 'PROGRAM' && grantKind === 'ACCREDITATION' && (
               <div className="space-y-2">
                 <Label>أنواع الاعتماد المشمولة (يمكن اختيار أكثر من نوع)</Label>
@@ -1889,11 +2013,15 @@ export function AdminFinanceTab() {
                 )}
               </div>
             )}
+            </fieldset>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="max-w-xl text-[11px] font-bold leading-5 text-slate-500">النسبة تُحوّل إلى سنتات على الخادم وقت إصدار الكود. الإعفاء الجزئي من رسوم التسجيل وحدها غير مدعوم حاليًا، لذلك لا يُعرض كخيار قابل للإصدار.</p>
-              <Button type="button" disabled={grantSaving || !grantOrganizationReady} onClick={() => void saveGrantPolicy()}>
-                {grantSaving ? 'جارٍ الحفظ…' : 'حفظ تعريف المنحة'}
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                {grantEdit && <Button type="button" variant="outline" disabled={grantSaving} onClick={resetGrantForm}>إلغاء التعديل</Button>}
+                <Button type="button" disabled={grantSaving || !grantOrganizationReady} onClick={() => void saveGrantPolicy()}>
+                  {grantSaving ? 'جارٍ الحفظ…' : grantEdit ? 'حفظ تعديلات المنحة' : 'حفظ تعريف المنحة'}
+                </Button>
+              </div>
             </div>
           </CardContent>
         </Card>
@@ -1961,9 +2089,16 @@ export function AdminFinanceTab() {
                 </div>
                 <div className="flex shrink-0 flex-col items-end gap-2">
                   <Badge className={grantOrganizationReady && policy.active ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-700'}>{!grantOrganizationReady ? 'معلّقة لحين جاهزية التنظيم' : policy.active ? 'نشطة' : 'غير مفعّلة'}</Badge>
-                  <Button size="sm" type="button" variant="outline" disabled={grantSaving || !grantOrganizationReady} onClick={() => void toggleGrantPolicy(policy.id)}>
+                  <Button size="sm" type="button" variant="outline" disabled={grantSaving || !grantOrganizationReady} onClick={() => void toggleGrantPolicy(policy)}>
                     {policy.active ? 'إيقاف إصدار جديد' : 'تفعيل المنحة'}
                   </Button>
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <Button size="sm" type="button" variant="outline" disabled={grantSaving || !grantOrganizationReady} onClick={() => startGrantEdit(policy)}>تعديل</Button>
+                    <Button size="sm" type="button" variant="outline" className="text-red-700" disabled={grantSaving || !grantOrganizationReady || policy.canDelete !== true}
+                      title={policy.canDelete === true ? 'حذف تعريف غير مستخدم' : policy.active ? 'أوقف المنحة أولًا' : 'سجل المنحة محمي من الحذف'}
+                      onClick={() => void deleteGrantPolicy(policy)}>حذف</Button>
+                  </div>
+                  {policy.financialLocked && <span className="text-[10px] font-bold text-amber-800">السجل المالي محمي</span>}
                 </div>
               </div>
             ))}
