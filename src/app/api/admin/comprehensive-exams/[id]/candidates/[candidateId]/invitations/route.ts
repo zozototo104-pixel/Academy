@@ -39,7 +39,7 @@ function invitationShape(inv: any, inviteUrl?: string) {
     lastSentAt: inv.lastSentAt,
     updatedAt: inv.updatedAt,
     createdAt: inv.createdAt,
-    ...(inviteUrl ? { inviteUrl } : {}),
+    ...(inviteUrl && inv.status === 'PENDING' && new Date(inv.expiresAt).getTime() > Date.now() ? { inviteUrl } : {}),
   }
 }
 
