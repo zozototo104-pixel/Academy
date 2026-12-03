@@ -1579,6 +1579,7 @@ const canReconcileInviteChannel = (iv: CandidateInvitation, channel: 'email' | '
   return (status === 'SENDING' || status === 'UNKNOWN') && (!!iv.lastSentAt || (status === 'UNKNOWN' && other !== 'SENDING'))
 }
 const canCloseUnattemptedInviteChannels = (iv: CandidateInvitation) => ['REVOKED', 'EXPIRED', 'USED'].includes(iv.status) && iv.emailStatus !== 'SENDING' && iv.whatsappStatus !== 'SENDING' && (iv.emailStatus === 'NOT_ATTEMPTED' || iv.whatsappStatus === 'NOT_ATTEMPTED')
+const canTryRestoreEmailCheckpoint = (iv: CandidateInvitation) => ['REVOKED', 'EXPIRED', 'USED'].includes(iv.status) && iv.emailStatus === 'SENDING' && iv.whatsappStatus === 'NOT_ATTEMPTED'
 
 function DeliveryLine({ label, status, error }: { label: string; status: string | null; error: string | null }) {
   const shown = status || '—'
@@ -1862,18 +1863,20 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
     if (open) await refreshInvitationHistory(c.id)
   }
 
-  const closeUnattemptedChannels = async (c: CandidateItem, invitation: CandidateInvitation) => {
-    if (busy || candidateMutationRef.current || !invitation.updatedAt || !canCloseUnattemptedInviteChannels(invitation)) return
+  const recoverInvitationChannels = async (c: CandidateItem, invitation: CandidateInvitation, action: 'close-unattempted' | 'restore-email-checkpoint') => {
+    const allowed = action === 'close-unattempted' ? canCloseUnattemptedInviteChannels(invitation) : canTryRestoreEmailCheckpoint(invitation)
+    if (busy || candidateMutationRef.current || !invitation.updatedAt || !allowed) return
     candidateMutationRef.current = true
-    setBusy(`close-unattempted-${invitation.id}`)
+    setBusy(`${action}-${invitation.id}`)
+    const restoring = action === 'restore-email-checkpoint'
     try {
       await jsonOrThrow(await fetch(`/api/admin/comprehensive-exams/${examId}/candidates/${c.id}/invitations/${invitation.id}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'close-unattempted', expectedUpdatedAt: invitation.updatedAt }),
-      }), 'تعذر إغلاق القنوات التي لم تبدأ')
-      toast({ title: 'أُغلقت القنوات التي لم تبدأ فقط', description: 'لم تُرسل أي دعوة جديدة.' })
+        body: JSON.stringify({ action, expectedUpdatedAt: invitation.updatedAt }),
+      }), restoring ? 'تعذر استعادة نتيجة البريد' : 'تعذر إغلاق القنوات التي لم تبدأ')
+      toast({ title: restoring ? 'استعيدت نتيجة البريد المحفوظة' : 'أُغلقت القنوات التي لم تبدأ فقط', description: 'لم تُرسل أي دعوة جديدة.' })
     } catch (e: any) {
-      toast({ title: 'تعذر تأكيد الإغلاق', description: e.message || 'حدّث سجل الدعوة', variant: 'destructive' })
+      toast({ title: restoring ? 'تعذر استعادة نتيجة البريد' : 'تعذر تأكيد الإغلاق', description: e.message || 'حدّث سجل الدعوة', variant: 'destructive' })
     } finally {
       await refreshInvitationHistory(c.id)
       await loadCandidates()
@@ -2279,8 +2282,13 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                                       تسوية نتيجة {channel === 'email' ? 'البريد' : 'واتساب'}
                                     </Button>
                                   ))}
+                                  {canTryRestoreEmailCheckpoint(iv) && (
+                                    <Button type="button" size="sm" variant="outline" disabled={!!busy || !iv.updatedAt} className="h-auto min-h-11 max-w-full whitespace-normal" onClick={() => recoverInvitationChannels(c, iv, 'restore-email-checkpoint')}>
+                                      تحقق واستعد نتيجة البريد المحفوظة
+                                    </Button>
+                                  )}
                                   {canCloseUnattemptedInviteChannels(iv) && (
-                                    <Button type="button" size="sm" variant="outline" disabled={!!busy || !iv.updatedAt} className="h-auto min-h-11 max-w-full whitespace-normal" onClick={() => closeUnattemptedChannels(c, iv)}>
+                                    <Button type="button" size="sm" variant="outline" disabled={!!busy || !iv.updatedAt} className="h-auto min-h-11 max-w-full whitespace-normal" onClick={() => recoverInvitationChannels(c, iv, 'close-unattempted')}>
                                       إغلاق القنوات التي لم تبدأ دون إرسال
                                     </Button>
                                   )}
