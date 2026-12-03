@@ -1454,6 +1454,33 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     await check(await review(request({ id: thesisId, fileVersion: 1, action: 'READY' })), 'stale readiness refused', 409)
     await check(await review(request({ id: thesisId, fileVersion: 2, action: 'READY' })), 'approve actual version')
     actor = admin
+    // Open and close the actual scheduling form after the required readiness
+    // transition. No schedule, notification or Zoom connection is made by this probe.
+    await researchAuditAdmin.goto('/?view=admin')
+    await researchAuditAdmin.getByRole('tab', { name: 'أبحاث التخرج والمناقشات', exact: true }).click()
+    await researchAuditAdmin.getByPlaceholder('ابحث باسم الباحث أو عنوان البحث أو البرنامج أو كود الطلب...').fill(title)
+    await detailToggle.click({ timeout: 60000 })
+    for (const size of [...responsiveAuditSizes, { width: 844, height: 390 }]) {
+      await researchAuditAdmin.setViewportSize(size)
+      await researchAuditAdmin.getByRole('button', { name: 'جدولة المناقشة', exact: true }).click()
+      const dialog = researchAuditAdmin.getByRole('dialog', { name: 'جدولة مناقشة بحث التخرج', exact: true })
+      await dialog.locator('#defense-mode').selectOption('ZOOM')
+      const close = dialog.getByRole('button', { name: 'إغلاق نافذة الجدولة', exact: true })
+      await close.scrollIntoViewIfNeeded()
+      await fitWidth(close, 'scheduling close at ' + size.width)
+      const closeBox = await close.boundingBox()
+      const titleBox = await dialog.getByRole('heading', { name: 'جدولة مناقشة بحث التخرج', exact: true }).boundingBox()
+      expect(closeBox).not.toBeNull()
+      expect(titleBox).not.toBeNull()
+      expect(closeBox!.width).toBeGreaterThanOrEqual(44)
+      expect(closeBox!.height).toBeGreaterThanOrEqual(44)
+      const overlap = Math.min(closeBox!.x + closeBox!.width, titleBox!.x + titleBox!.width) - Math.max(closeBox!.x, titleBox!.x)
+      expect(overlap, 'schedule close and title must not intersect').toBeLessThanOrEqual(1)
+      await close.click()
+      await expect(dialog).toHaveCount(0)
+    }
+    expect(await db.defenseSession.count({ where: { thesisId } })).toBe(0)
+    console.log('BROWSER_AUDIT_UI_SCHEDULING_CLOSE: accessible non-overlapping close at seven sizes plus landscape; no schedule created')
     await check(await decide(request(schedule)), 'schedule external defense')
     const session = await db.defenseSession.findFirstOrThrow({ where: { thesisId } })
     expect(session).toMatchObject({ state: 'SCHEDULED', mode: 'ZOOM', fileVersion: 2 })
