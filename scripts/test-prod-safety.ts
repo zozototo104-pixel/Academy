@@ -326,14 +326,34 @@ function testDependencyPins() {
 
 function testPrismaDeployPreviewPushSkips() {
   const command = process.platform === 'win32' ? 'tsx.cmd' : 'tsx'
-  const result = spawnSync(command, ['scripts/prisma-deploy.ts', '--push'], {
+  // Never allow the regression harness to inherit a real database connection.
+  const env = { ...process.env }
+  for (const key of ['DIRECT_URL', 'DATABASE_URL_UNPOOLED', 'DATABASE_POSTGRES_URL_NON_POOLING',
+    'POSTGRES_URL_NON_POOLING', 'DATABASE_POSTGRES_URL', 'POSTGRES_URL', 'DATABASE_POSTGRES_PRISMA_URL',
+    'POSTGRES_PRISMA_URL', 'DATABASE_URL', 'DATABASE_SUPABASE_URL', 'SUPABASE_URL']) delete env[key]
+  const fixtureUrl = 'postgresql://fixture:fixture@127.0.0.1:1/academy_audit'
+  const runDeploy = (flags: string[], overrides: NodeJS.ProcessEnv) => spawnSync(command, ['scripts/prisma-deploy.ts', ...flags], {
     cwd: process.cwd(),
-    env: { ...process.env, VERCEL_ENV: 'preview', DATABASE_URL: 'postgresql://user:pass@example.invalid:5432/db' },
+    env: { ...env, DATABASE_URL: fixtureUrl, DIRECT_URL: fixtureUrl, AACT_QA_DB_IDENTITY: '', ...overrides },
     encoding: 'utf8',
+    timeout: 30000,
   })
+  const result = runDeploy(['--push'], { VERCEL_ENV: 'preview', AACT_PREVIEW_DB_ISOLATED: 'false' })
   const output = `${result.stdout || ''}${result.stderr || ''}`
   assert(result.status === 0, `prisma-deploy --push in preview must skip successfully: ${output}`)
   assert(output.includes('skipped'), 'prisma-deploy --push in preview must print skipped')
+
+  for (const flags of [['--unknown'], ['--generate', '--migrate'], ['--migrate', '--migrate'], ['--push', '--force-push']]) {
+    const invalid = runDeploy(flags, { VERCEL_ENV: 'preview', AACT_PREVIEW_DB_ISOLATED: 'true' })
+    const diagnostic = `${invalid.stdout || ''}${invalid.stderr || ''}`
+    assert(invalid.status === 1 && diagnostic.includes('Prisma deploy refused: use at most one of'),
+      'invalid or conflicting Prisma flags must fail before migration or QA attestation')
+  }
+  const unverified = runDeploy(['--migrate'], { VERCEL_ENV: 'preview', AACT_PREVIEW_DB_ISOLATED: 'true' })
+  assert(unverified.status === 1, 'isolated preview migration must refuse missing QA identity')
+  const generated = runDeploy(['--generate'], { VERCEL_ENV: 'production' })
+  assert(generated.status === 0 && !generated.stdout?.includes('migrate deploy'),
+    'explicit client generation must succeed without migrating even in production mode')
 }
 
 function testAdmissionAdvisoryLockUsesExecuteRaw() {
