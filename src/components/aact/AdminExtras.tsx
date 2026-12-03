@@ -715,8 +715,8 @@ export function AdminThesisTab() {
           </DialogHeader>
           <div className="space-y-3.5">
             <div className="space-y-1.5">
-              <Label>تاريخ المناقشة *</Label>
-              <Input type="datetime-local" value={date} onChange={(e) => setDate(e.target.value)} />
+              <Label htmlFor="defense-scheduled-at">تاريخ المناقشة *</Label>
+              <Input id="defense-scheduled-at" type="datetime-local" dir="ltr" className="min-w-0 max-w-full text-left" value={date} onChange={(e) => setDate(e.target.value)} />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="defense-mode">طريقة المناقشة</Label>
