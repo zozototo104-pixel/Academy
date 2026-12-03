@@ -1154,13 +1154,13 @@ export function AdminFinanceTab() {
 
   const deleteGrantPolicy = async (policy: OrganizedGrantPolicy) => {
     if (grantSaving) return
-    const confirmed = await confirmAction({
+    const deleteConfirmed = await confirmAction({
       title: 'حذف المنحة',
       description: 'سيُحذف تعريف «' + policy.title + '» نهائيًا. لا يمكن حذف منحة صدرت منها أكواد أو لها عمليات إصدار نشطة — أوقف إصدارها الجديد بدل الحذف إن كانت كذلك.',
       confirmLabel: 'حذف نهائي',
       tone: 'danger',
     })
-    if (!confirmed) return
+    if (!deleteConfirmed) return
     setGrantSaving(true)
     try {
       await api('/api/admin/payments/waivers?policyId=' + encodeURIComponent(policy.id), { method: 'DELETE' })
