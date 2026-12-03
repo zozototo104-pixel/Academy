@@ -58,6 +58,7 @@ function ArchiveWorkspace({ sessionId, onChanged }: { sessionId: string; onChang
   const [reason, setReason] = useState('')
   const [mode, setMode] = useState('ACADEMY')
   const [meetingUrl, setMeetingUrl] = useState('')
+  const [zoomPasscode, setZoomPasscode] = useState('')
   const [location, setLocation] = useState('')
   const [focus, setFocus] = useState('METHODOLOGY')
   const [file, setFile] = useState<File | null>(null)
@@ -144,9 +145,9 @@ function ArchiveWorkspace({ sessionId, onChanged }: { sessionId: string; onChang
         }
       } else {
         await api('/api/defense/archive', { method: 'POST', body: JSON.stringify({ ...input, action: selected,
-          ...(selected === 'MINUTES' ? { reason: minutes } : selected === 'AI_QUESTION' ? { focus } : { reason, mode, meetingUrl, location }) }) })
+          ...(selected === 'MINUTES' ? { reason: minutes } : selected === 'AI_QUESTION' ? { focus } : { reason, mode, meetingUrl, location, ...(mode === 'ZOOM' ? { zoomPasscode } : {}) }) }) })
       }
-      setMinutes(''); setReason(''); setMeetingUrl(''); setLocation(''); setFile(null); setConfirmed(false); setRequestId('')
+      setMinutes(''); setReason(''); setMeetingUrl(''); setZoomPasscode(''); setLocation(''); setFile(null); setConfirmed(false); setRequestId('')
       setNotice('حُفظ الإجراء في أرشيف هذه المحاولة دون تغيير الدرجة.')
       setPage(1); refresh()
       if (selected === 'SWITCH_PROVIDER') onChanged?.()
@@ -185,9 +186,10 @@ function ArchiveWorkspace({ sessionId, onChanged }: { sessionId: string; onChang
           </>}
           {selected === 'SWITCH_PROVIDER' && <>
             <p>ستغلق اتصالات القاعة والدعوات السابقة دون حذف سجلها أو إعادة بدء التقييم. تبقى المحاولة واللجنة والحضور والمستحق المالي كما هي.</p>
-            <select aria-label="طريقة الاجتماع البديلة" value={mode} disabled={busy} className="w-full rounded border p-2" onChange={e => { edit(); setMode(e.target.value); setMeetingUrl(''); setLocation('') }}>
+            <select aria-label="طريقة الاجتماع البديلة" value={mode} disabled={busy} className="w-full rounded border p-2" onChange={e => { edit(); setMode(e.target.value); setMeetingUrl(''); setZoomPasscode(''); setLocation('') }}>
               {Object.entries(modes).map(([value,label]) => <option key={value} value={value}>{label}</option>)}
             </select>
+            {mode === 'ZOOM' && <Input aria-label="رمز مرور Zoom البديل (اختياري)" type="password" autoComplete="off" maxLength={64} value={zoomPasscode} disabled={busy} onChange={e => { edit(); setZoomPasscode(e.target.value) }} />}
             {mode !== 'ONSITE' ? <Input aria-label="رابط الاجتماع البديل" value={meetingUrl} disabled={busy} onChange={e => { edit(); setMeetingUrl(e.target.value) }} /> :
               <Input aria-label="مكان الاجتماع البديل" value={location} disabled={busy} onChange={e => { edit(); setLocation(e.target.value) }} />}
             <Textarea aria-label="سبب تغيير طريقة المناقشة" value={reason} maxLength={2000} disabled={busy} onChange={e => { edit(); setReason(e.target.value) }} />
