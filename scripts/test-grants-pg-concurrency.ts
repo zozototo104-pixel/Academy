@@ -432,6 +432,106 @@ async function main() {
   check('G: joining never reserves additional seats',
     await db.scholarshipGrantOperation.count({ where: { definitionId: raceCampaign.id } }) === 1, 'one original occupying operation')
 
+  // H: use the real PostgreSQL transaction and force an actual unique-key
+  // violation on the platform notification insert, after the waitlist and
+  // outbox claims have been written. No schema changes or real mail sends.
+  const faultCampaign = await db.scholarshipDefinition.create({ data: {
+    title: 'Waitlist transaction rollback fixture', scope: 'PROGRAM', coverage: 'TUITION',
+    valueMode: 'PERCENT', value: 2500, reason: 'isolated transaction test', active: true,
+    programs: { create: [{ programId: 'pg-g-program', seats: 1 }] },
+  } })
+  const faultUsers = [
+    { id: 'pg-g-user-h1', email: 'h1@grants.test', name: 'H1', password: 'test-only-not-a-login', role: 'STUDENT', status: 'DISABLED' },
+    { id: 'pg-g-user-h2', email: 'h2@grants.test', name: 'H2', password: 'test-only-not-a-login', role: 'STUDENT', status: 'ACTIVE' },
+    { id: 'pg-g-user-h3', email: 'h3@grants.test', name: 'H3', password: 'test-only-not-a-login', role: 'STUDENT', status: 'ACTIVE' },
+  ]
+  await db.user.createMany({ data: faultUsers })
+  const faultEntries = []
+  for (const [index, user] of faultUsers.entries()) {
+    faultEntries.push(await db.scholarshipWaitlistEntry.create({ data: {
+      definitionId: faultCampaign.id, programId: 'pg-g-program', userId: user.id,
+      status: 'WAITING', createdAt: new Date(Date.now() - (3 - index) * 1000),
+    } }))
+  }
+  const [disabledEntry, activeEntry, followingEntry] = faultEntries
+  const recipientIds = faultUsers.map(user => user.id)
+  const noticeWhere = { type: 'SCHOLARSHIP_WAITLIST_OPENING', userId: { in: recipientIds } }
+  const outboxWhere = { kind: 'SCHOLARSHIP_WAITLIST_OPENING', recipientUserId: { in: recipientIds } }
+  const duplicate = await db.notification.create({ data: {
+    userId: activeEntry.userId, type: 'GRANTS_TEST_FIXTURE', title: 'Duplicate primary key fixture', body: 'Synthetic test only',
+  } })
+  let reachedInsert = false
+  let pgConflict = false
+  let claimsPersistedInsideTransaction = false
+  const failingClient = {
+    $transaction: (run: (tx: any) => Promise<number>) => db.$transaction(async tx => {
+      // Forward every model used by the production pass to the same real
+      // transaction; only inject a duplicate primary key at the final insert.
+      return run({
+        $queryRaw: tx.$queryRaw.bind(tx),
+        scholarshipDefinition: tx.scholarshipDefinition,
+        scholarshipGrantOperation: tx.scholarshipGrantOperation,
+        scholarshipGrantLink: tx.scholarshipGrantLink,
+        paymentWaiverCode: tx.paymentWaiverCode,
+        scholarshipWaitlistEntry: tx.scholarshipWaitlistEntry,
+        user: tx.user,
+        notificationOutbox: tx.notificationOutbox,
+        notification: { create: async ({ data }: any) => {
+          reachedInsert = data.userId === activeEntry.userId
+          const entry = await tx.scholarshipWaitlistEntry.findUnique({ where: { id: activeEntry.id } })
+          const queued = await tx.notificationOutbox.findFirst({ where: outboxWhere })
+          claimsPersistedInsideTransaction = entry?.status === 'NOTIFIED'
+            && !!entry.releaseKey && queued?.status === 'SENT' && queued.recipientUserId === activeEntry.userId
+          try {
+            return await tx.notification.create({ data: { ...data, id: duplicate.id } })
+          } catch (error) {
+            pgConflict = typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002'
+            throw error
+          }
+        } },
+      })
+    }),
+  }
+  const failedPass = await notifyWaitlistForFreeSeats(failingClient, faultCampaign.id, 'pg-g-program')
+  check('H: actual PostgreSQL insert conflict occurs after both transactional claims',
+    reachedInsert && pgConflict && claimsPersistedInsideTransaction && failedPass === 0,
+    'insert=' + reachedInsert + ' conflict=' + pgConflict + ' claims=' + claimsPersistedInsideTransaction)
+  const rolledBack = await db.scholarshipWaitlistEntry.findMany({ where: { definitionId: faultCampaign.id } })
+  check('H: PostgreSQL rolls back every waitlist claim and queued/platform notice',
+    rolledBack.length === 3 && rolledBack.every(entry => entry.status === 'WAITING' && entry.releaseKey === null)
+      && await db.notificationOutbox.count({ where: outboxWhere }) === 0
+      && await db.notification.count({ where: noticeWhere }) === 0,
+    'waiting=' + rolledBack.filter(entry => entry.status === 'WAITING').length)
+  const recovered = await notifyWaitlistForFreeSeats(db, faultCampaign.id, 'pg-g-program')
+  const duplicatePass = await notifyWaitlistForFreeSeats(db, faultCampaign.id, 'pg-g-program')
+  const restoredRows = await db.scholarshipWaitlistEntry.findMany({ where: { definitionId: faultCampaign.id } })
+  const restoredOutbox = await db.notificationOutbox.findMany({ where: outboxWhere })
+  const restoredNotices = await db.notification.findMany({ where: noticeWhere })
+  check('H: retry invites only the first active student, once',
+    recovered === 1 && duplicatePass === 0
+      && restoredRows.find(entry => entry.id === disabledEntry.id)?.status === 'WAITING'
+      && restoredRows.find(entry => entry.id === activeEntry.id)?.status === 'NOTIFIED'
+      && restoredRows.find(entry => entry.id === followingEntry.id)?.status === 'WAITING'
+      && restoredOutbox.length === 1 && restoredOutbox[0].status === 'SENT'
+      && restoredOutbox[0].recipientUserId === activeEntry.userId && restoredOutbox[0].sentAt !== null
+      && restoredNotices.length === 1 && restoredNotices[0].userId === activeEntry.userId,
+    'retry=' + recovered + ' repeat=' + duplicatePass + ' outbox=' + restoredOutbox.length + ' notices=' + restoredNotices.length)
+
+  // I: an old invitation to a now-disabled account must not consume the
+  // opening budget. Preserve the old history and notify the next active one.
+  await db.user.update({ where: { id: activeEntry.userId }, data: { status: 'DISABLED' } })
+  const nextPass = await notifyWaitlistForFreeSeats(db, faultCampaign.id, 'pg-g-program')
+  const finalPass = await notifyWaitlistForFreeSeats(db, faultCampaign.id, 'pg-g-program')
+  const finalOutbox = await db.notificationOutbox.findMany({ where: outboxWhere })
+  const finalNotices = await db.notification.findMany({ where: noticeWhere })
+  const nextEntry = await db.scholarshipWaitlistEntry.findUnique({ where: { id: followingEntry.id } })
+  check('I: previously invited inactive account does not block the next active account',
+    nextPass === 1 && finalPass === 0 && nextEntry?.status === 'NOTIFIED'
+      && finalOutbox.length === 2 && finalOutbox.every(row => row.status === 'SENT')
+      && finalOutbox.some(row => row.recipientUserId === followingEntry.userId)
+      && finalNotices.length === 2 && finalNotices.some(row => row.userId === followingEntry.userId),
+    'next=' + nextPass + ' repeat=' + finalPass + ' outbox=' + finalOutbox.length + ' notices=' + finalNotices.length)
+
   if (failures.length) {
     console.error(`\nGRANTS_PG: ${failures.length} assertion(s) failed`)
     process.exitCode = 1
