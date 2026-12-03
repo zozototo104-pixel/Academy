@@ -58,10 +58,11 @@ export async function GET(req: NextRequest) {
     ])
     const thesis = await db.thesisSubmission.findFirst({ where: { userId: user.id, admissionId: admission.id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
     const hasDefense = thesis && await db.defenseSession.findFirst({where:{thesisId:thesis.id},select:{id:true}})
-    const offerScope = hasDefense ? null : thesisTitleOfferScope(thesis)
+    const registrations = await db.admissionApplication.count({ where: { userId: user.id, programId, status: { not: 'REJECTED' } } })
+    const offerScope = hasDefense || registrations !== 1 ? null : thesisTitleOfferScope(thesis)
     const suggestions = offerScope ? await db.thesisTitleSuggestion.findMany({ where: { userId: user.id, programId, admissionId: admission.id, status: 'OFFERED', ...offerScope },
       select: { id: true, title: true, rationale: true, proposedByName: true, proposedByRole: true, createdAt: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 30 }) : []
-    return NextResponse.json({ programId, admissionId: admission.id, topics, requests, suggestions, titleScopeClear: !unresolved })
+    return NextResponse.json({ programId, admissionId: admission.id, topics, requests, suggestions, titleScopeClear: !unresolved && registrations === 1 })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'تسجيل الدخول مطلوب' }, { status: 401 })
     console.error('student thesis topics GET error:', e)
@@ -112,6 +113,8 @@ export async function POST(req: NextRequest) {
       const active = await tx.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { id: true, status: true } })
       if (!current || current.userId !== user.id || current.programId !== programId || !['SUPERVISOR_ASSIGNED', 'THESIS'].includes(current.status) ||
           !active || active.id !== enrollment.id || active.status !== 'ACTIVE') return { error: 'تغيّرت حالة التسجيل؛ أعد تحميل الصفحة' } as const
+      const registrations = await tx.admissionApplication.count({ where: { userId: user.id, programId, status: { not: 'REJECTED' } } })
+      if (registrations !== 1) return { error: 'يوجد أكثر من طلب التحاق لنفس البرنامج؛ راجع الإدارة لتحديد التسجيل الأصلي' } as const
       const thesis = await tx.thesisSubmission.findFirst({ where: { userId: user.id, admissionId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] })
       if (postUploadChange) {
         if (thesis && await tx.defenseSession.findFirst({where:{thesisId:thesis.id},select:{id:true}})) return { error: 'لا يمكن تغيير عنوان بحث سبق عرضه على لجنة المناقشة ضمن مسار التعديلات' } as const
