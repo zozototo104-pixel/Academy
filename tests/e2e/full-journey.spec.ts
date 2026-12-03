@@ -1406,6 +1406,48 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     await expect(certCard).toContainText('مكتملة')
     console.log('BROWSER_CERTIFICATE_RESTORE: original program certificate revoked and restored through administration UI and QR verification')
 
+    // Disposable input fixtures only. This step never contacts a message
+    // provider; invite transport and reissue are tested with mocks separately.
+    const correctionProgram = await db.program.create({ data: {
+      slug: prefix + '-correction', titleAr: 'خدمة معادلة اختبارية',
+      description: 'Isolated browser fixture', category: 'SERVICE',
+    } })
+    const correctionExam = await db.comprehensiveExam.create({ data: {
+      programId: correctionProgram.id, specializationProgramId: program.id,
+      level: 'MASTERS', title: 'امتحان شامل لاختبار تصحيح الموبايل', status: 'READY',
+    } })
+    const correctionCandidate = await db.comprehensiveExamCandidate.create({ data: {
+      examId: correctionExam.id, userId: learner.id, submittedBy: 'ADMIN',
+      fullName: 'مرشح اختبار تصحيح الموبايل', nationalId: 'QA123456789',
+      email, phone: '+12025550100', status: 'APPROVED',
+      externalCertificateFileKey: 'fixture/certificate.pdf', externalCertificateFileName: 'certificate.pdf',
+      idDocumentFileKey: 'fixture/id.pdf', idDocumentFileName: 'id.pdf',
+    } })
+    await certificateAdminPage.getByRole('tab', { name: 'تجهيز امتحان شامل', exact: true }).click()
+    const correctionExamButton = certificateAdminPage.getByRole('button', { name: /امتحان شامل لاختبار تصحيح الموبايل/ })
+    await correctionExamButton.click()
+    const editCandidateButton = certificateAdminPage.getByRole('button', { name: 'تعديل بيانات المرشح', exact: true })
+    await editCandidateButton.click()
+    const correctionPhone = certificateAdminPage.getByLabel('رقم الموبايل', { exact: true })
+    await expect(correctionPhone).toHaveValue('+12025550100')
+    await correctionPhone.fill('+12025550101')
+    await certificateAdminPage.getByLabel(/سبب التصحيح/).fill('Synthetic contact correction')
+    const correctedCandidateResponse = waitForApi(certificateAdminPage,
+      '/api/admin/comprehensive-exams/' + correctionExam.id + '/candidates/' + correctionCandidate.id, 'PATCH')
+    await certificateAdminPage.getByRole('button', { name: 'حفظ التعديلات', exact: true }).click()
+    await check(await correctedCandidateResponse, 'candidate phone corrected through admin UI')
+    await expect(certificateAdminPage.getByText('+12025550101', { exact: true })).toBeVisible()
+    await certificateAdminPage.reload()
+    await certificateAdminPage.getByRole('tab', { name: 'تجهيز امتحان شامل', exact: true }).click()
+    await correctionExamButton.click()
+    await editCandidateButton.click()
+    await expect(correctionPhone).toHaveValue('+12025550101')
+    expect(await db.comprehensiveExamCandidate.findUniqueOrThrow({ where: { id: correctionCandidate.id } })).toMatchObject({
+      phone: '+12025550101', userId: learner.id, submittedBy: 'ADMIN', status: 'APPROVED',
+    })
+    expect(await db.comprehensiveExamInvitation.count({ where: { candidateId: correctionCandidate.id } })).toBe(0)
+    console.log('BROWSER_CANDIDATE_CORRECTION: corrected phone survives browser reload without automatic invitation')
+
     console.log('BROWSER_RESEARCH 8/8: certificate issued once, QR identity and immutable result')
     console.log('BROWSER_PLATFORM 6/6: same student completed research, defense, graduation and QR certificate')
 
