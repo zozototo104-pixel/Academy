@@ -30,7 +30,10 @@ function dispose(item: Running | null) {
   item.reservations.clear()
 }
 
-export function ManagedDefenseVoicePanel({ thesisId, scope }: { thesisId: string; scope: ManagedDefenseVoiceScope }) {
+export function ManagedDefenseVoicePanel({ thesisId, scope, beginPrivateVoice, endPrivateVoice }: {
+  thesisId: string; scope: ManagedDefenseVoiceScope
+  beginPrivateVoice?: () => boolean; endPrivateVoice?: () => void
+}) {
   const current = useRef<Running | null>(null)
   const [confirmed, setConfirmed] = useState(false)
   const [active, setActive] = useState(false)
@@ -40,17 +43,21 @@ export function ManagedDefenseVoicePanel({ thesisId, scope }: { thesisId: string
   const [publicConfirmed, setPublicConfirmed] = useState(false)
   const [publishing, setPublishing] = useState(false)
   const [publicationStatus, setPublicationStatus] = useState('')
-  useEffect(() => () => { dispose(current.current); current.current = null }, [])
+  useEffect(() => () => {
+    const item = current.current
+    current.current = null
+    if (item) { dispose(item); endPrivateVoice?.() }
+  }, [endPrivateVoice])
   function stop(message = 'أُوقف المستشار الصوتي؛ تستمر المناقشة البشرية.') {
     const item = current.current
     current.current = null
     dispose(item)
+    if (item) endPrivateVoice?.()
     setActive(false); setConfirmed(false); setStatus(message)
   }
   async function start() {
     if (!confirmed || current.current || publishing) return
-    setQuestion(''); setPublicDraft(null); setPublicConfirmed(false); setPublicationStatus('')
-    setActive(true); setStatus('جارٍ الاتصال الصوتي الاختياري...')
+    if (!beginPrivateVoice || !endPrivateVoice) { setStatus('الاستشارة غير متاحة دون عزل ميكروفون القاعة.'); return }
     let item: Running
     const agent = new GeminiLiveAgent({
       purpose: 'DISCUSSION', thesisId, managedDefenseScope: scope, voice: 'Aoede',
@@ -67,6 +74,10 @@ export function ManagedDefenseVoicePanel({ thesisId, scope }: { thesisId: string
       onAiCaption: value => { if (current.current === item && item.active) setQuestion(value.slice(0,1500)) },
       onError: () => { if (current.current === item) stop('تعذر الاتصال الصوتي. تابع المناقشة البشرية دون أي أثر على التقييم.') },
     })
+    // Acquire the public microphone lock before opening the independent private microphone.
+    if (!beginPrivateVoice()) { setStatus('تعذر عزل ميكروفون القاعة؛ الاستشارة لم تبدأ.'); return }
+    setQuestion(''); setPublicDraft(null); setPublicConfirmed(false); setPublicationStatus('')
+    setActive(true); setStatus('جارٍ الاتصال الصوتي الاختياري...')
     item = { agent, timer: null, reservations: new Map(), active: true }
     current.current = item
     item.timer = setTimeout(() => { if (current.current === item) stop('انتهت مدة الاستشارة القصيرة. يمكنك طلب استشارة جديدة اختيارياً.') }, 120_000)
@@ -90,7 +101,7 @@ export function ManagedDefenseVoicePanel({ thesisId, scope }: { thesisId: string
   }
   return <div className="space-y-2 rounded border border-white/20 p-2 text-xs">
     <p className="font-bold">استشارة صوتية مباشرة اختيارية — رئيس اللجنة فقط</p>
-    <p>استعمل سماعات الرأس وتحدث بنفسك. يُرسل ميكروفونك وسياق هذا البحث إلى مزوّد الذكاء؛ لا تُرسل مسارات صوت المشاركين أو المحاضر السرية أو العلامات. تجنب التقاط أصوات الآخرين عبر الميكروفون. الصوت والاقتراح على جهازك، ولا يبثان تلقائياً للطالب. راجع السؤال قبل طرحه بنفسك في القاعة. لا يؤثر الإيقاف أو التعطل في الدرجات أو سير المناقشة.</p>
+    <p>استعمل سماعات الرأس وتحدث بنفسك. يُكتم ميكروفون القاعة طوال الاستشارة ويظل مكتومًا بعد إيقافها حتى تعيد فتحه بنفسك. يُرسل ميكروفونك وسياق هذا البحث إلى مزوّد الذكاء؛ لا تُرسل مسارات صوت المشاركين أو المحاضر السرية أو العلامات. تجنب التقاط أصوات الآخرين عبر الميكروفون. الصوت والاقتراح على جهازك، ولا يبثان تلقائياً للطالب. راجع السؤال قبل طرحه بنفسك في القاعة. لا يؤثر الإيقاف أو التعطل في الدرجات أو سير المناقشة.</p>
     {!active && <label className="flex gap-2"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />أوافق على الاستشارة واستخدام الميكروفون لهذا الغرض.</label>}
     <Button type="button" size="sm" variant="outline" disabled={publishing || (!active && !confirmed)} onClick={() => active ? stop() : void start()}>{active ? 'إيقاف المستشار الصوتي' : 'بدء استشارة صوتية (دقيقتان كحد أقصى)'}</Button>
     {status && <p role="status">{status}</p>}
