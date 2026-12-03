@@ -1397,8 +1397,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     await expect(fullFilename).toHaveCSS('overflow-wrap', 'anywhere')
     for (const width of auditViewports) {
       await learnerPage.setViewportSize({ width, height: 844 })
-      await fitWidth(fullFilename, 'complete research filename at ' + width)
-      await fullFilename.screenshot({ path: testInfo.outputPath('audit-research-filename-' + width + '.png') })
+      await captureAudit(fullFilename, 'complete research filename at ' + width, 'audit-research-filename-' + width + '.png')
     }
     if (originalViewport) await learnerPage.setViewportSize(originalViewport)
     console.log('BROWSER_AUDIT_UI_FILENAME: uploaded long research filename fits at six widths')
