@@ -1,16 +1,25 @@
 import type { Metadata } from 'next'
 import { db } from '@/lib/db'
 import { absoluteUrl, seoForPath } from '@/lib/seo'
-import { isKnownAppPath } from '@/lib/app-routes'
+import { isKnownAppPath, routeStateFromLocation } from '@/lib/app-routes'
 import { notFound } from 'next/navigation'
-import HomePage from '../page'
+import AppShellClient from '@/components/aact/AppShellClient'
 
-type PageProps = { params: Promise<{ path?: string[] }> }
+type PageProps = {
+  params: Promise<{ path?: string[] }>
+  searchParams: Promise<Record<string, string | string[] | undefined>>
+}
 
-export default async function AppRoutePage({ params }: PageProps) {
+export default async function AppRoutePage({ params, searchParams }: PageProps) {
   const { path = [] } = await params
-  if (!isKnownAppPath(`/${path.map(encodeURIComponent).join('/')}`)) notFound()
-  return <HomePage />
+  const pathname = `/${path.map(encodeURIComponent).join('/')}`
+  if (!isKnownAppPath(pathname)) notFound()
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(await searchParams)) {
+    if (typeof value === 'string') query.set(key, value)
+    else if (Array.isArray(value)) for (const item of value) query.append(key, item)
+  }
+  return <AppShellClient initialView={routeStateFromLocation(pathname, query.toString()).view} />
 }
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
