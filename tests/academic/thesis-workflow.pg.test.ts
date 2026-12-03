@@ -219,9 +219,18 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   expect((await decide(request(result))).status).toBe(409)
   await db.admissionApplication.update({ where: { id: prefix }, data: { status: 'THESIS' } })
   const scheduledEnrollment = await db.enrollment.create({ data: { id: prefix + '-manual-schedule-enrollment', userId: student.id, programId: prefix, status: 'ACTIVE' } })
-  expect((await decide(request({ ...schedule, defenseMeetingUrl: 'https://zoom.us/j/123' }))).status).toBe(200)
+  expect((await decide(request({ ...schedule, defenseMeetingUrl: 'https://zoom.us.attacker.test/j/12345678901' }))).status).toBe(400)
+  const fixtureZoomUrl = 'https://zoom.us/j/12345678901'
+  const fixtureZoomPasscode = 'fixture-zoom-code'
+  expect((await decide(request({ ...schedule, defenseMeetingUrl: fixtureZoomUrl, zoomPasscode: fixtureZoomPasscode }))).status).toBe(200)
   const session = await db.defenseSession.findFirstOrThrow({ where: { thesisId: id } })
   expect(session).toMatchObject({ thesisId: id, admissionId: prefix, attempt: 1, fileVersion: 1, mode: 'ZOOM', state: 'SCHEDULED', committeeRevision: 0 })
+  expect(session.zoomPasscode).toBe(fixtureZoomPasscode)
+  const { POST: joinZoom } = await import('@/app/api/defense/zoom/route')
+  const zoomAccess = () => joinZoom(request({ sessionId: session.id }))
+  actor = student
+  expect((await zoomAccess()).status).toBe(409) // committee not configured
+  actor = admin
   const initialKey = 'defense-initial-schedule:' + session.id + ':' + student.id
   const initialNotice = await db.notificationOutbox.findUniqueOrThrow({ where: { idempotencyKey: initialKey } })
   expect(initialNotice.recipientUserId).toBe(student.id)
@@ -267,6 +276,49 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   expect(JSON.stringify(committeeNotices)).not.toContain('PRIVATE_APPROVED_DEFENSE_QUESTION')
   expect(JSON.stringify(committeeNotices)).not.toContain('تعيين اللجنة بالهوية الفعلية')
   expect(JSON.stringify(committeeNotices)).not.toContain('https://zoom.us')
+  expect(JSON.stringify(committeeNotices)).not.toContain(fixtureZoomPasscode)
+  expect(initialNotice.body).not.toContain(fixtureZoomPasscode)
+  const savedKey = process.env.ZOOM_MEETING_SDK_CLIENT_ID
+  const savedSecret = process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
+  process.env.ZOOM_MEETING_SDK_CLIENT_ID = 'fixture-sdk-key'
+  process.env.ZOOM_MEETING_SDK_CLIENT_SECRET = 'fixture-sdk-secret-not-for-network'
+  try {
+    actor = outsider
+    const rejected = await zoomAccess()
+    expect(rejected.status).toBe(403)
+    expect(await rejected.text()).not.toContain(fixtureZoomPasscode)
+    const beforeJoin = await db.defenseSession.findUniqueOrThrow({ where: { id: session.id } })
+    const beforeAttendance = await db.defenseAttendanceEvent.count({ where: { sessionId: session.id } })
+    for (const permitted of [student, supervisor, admin]) {
+      actor = permitted
+      const response = await zoomAccess()
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toContain('no-store')
+      const body = await response.json()
+      expect(body).toMatchObject({ meetingUrl: fixtureZoomUrl, meetingPasscode: fixtureZoomPasscode, zoomSdk: { meetingNumber: '12345678901', password: fixtureZoomPasscode, userName: permitted.name } })
+      const payload = JSON.parse(Buffer.from(body.zoomSdk.signature.split('.')[1], 'base64url').toString())
+      expect(payload).toMatchObject({ role: 0, mn: '12345678901', sdkKey: 'fixture-sdk-key' })
+      expect(JSON.stringify(body)).not.toContain('fixture-sdk-secret-not-for-network')
+    }
+    expect(await db.defenseSession.findUniqueOrThrow({ where: { id: session.id } })).toEqual(beforeJoin)
+    expect(await db.defenseAttendanceEvent.count({ where: { sessionId: session.id } })).toBe(beforeAttendance)
+    const future = new Date(Date.now() + 86400000)
+    await db.defenseSession.update({ where: { id: session.id }, data: { scheduledAt: future } })
+    await db.thesisSubmission.update({ where: { id }, data: { defenseDate: future } })
+    actor = student
+    try {
+      const early = await zoomAccess()
+      expect(early.status).toBe(409)
+      expect(await early.text()).not.toContain(fixtureZoomPasscode)
+    } finally {
+      await db.defenseSession.update({ where: { id: session.id }, data: { scheduledAt: session.scheduledAt } })
+      await db.thesisSubmission.update({ where: { id }, data: { defenseDate: session.scheduledAt } })
+    }
+  } finally {
+    if (savedKey === undefined) delete process.env.ZOOM_MEETING_SDK_CLIENT_ID; else process.env.ZOOM_MEETING_SDK_CLIENT_ID = savedKey
+    if (savedSecret === undefined) delete process.env.ZOOM_MEETING_SDK_CLIENT_SECRET; else process.env.ZOOM_MEETING_SDK_CLIENT_SECRET = savedSecret
+    actor = admin
+  }
   const reminder = { action: 'REMIND_COMMITTEE', sessionId: session.id, committeeRevision: 2, lifecycleRevision: 0, confirmed: true }
   expect((await configureDefenseCommittee(request({ ...reminder, committeeRevision: 1 }))).status).toBe(409)
   expect((await configureDefenseCommittee(request({ ...reminder, confirmed: false }))).status).toBe(400)
