@@ -1,6 +1,10 @@
 name: Platform Full Journey Suite
 
 on:
+  # A conflicting PR cannot start pull_request workflows. Run the isolated
+  # Chromium journey directly on this branch without enabling manual QA jobs.
+  push:
+    branches: [feat/graduation-research-workflow]
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened]
