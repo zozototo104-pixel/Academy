@@ -815,8 +815,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     for (const width of auditViewports) {
       await learnerPage.setViewportSize({ width, height: 844 })
       const academyTitle = learnerPage.locator('h1').filter({ hasText: 'الأكاديمية الأمريكية' })
-      await fitWidth(academyTitle, 'login academy title at ' + width)
-      await academyTitle.screenshot({ path: testInfo.outputPath('audit-login-title-' + width + '.png') })
+      await captureAudit(academyTitle, 'login academy title at ' + width, 'audit-login-title-' + width + '.png')
     }
     await learnerPage.goto('/apply?tab=track')
     const trackingTab = learnerPage.getByRole('tab', { name: 'تتبع طلبك', exact: true })
