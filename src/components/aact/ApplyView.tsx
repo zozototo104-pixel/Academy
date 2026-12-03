@@ -1082,7 +1082,7 @@ export function ApplyView() {
                             <SelectContent className="max-h-72">
                               {filteredPrograms.map((p) => (
                                 <SelectItem key={p.id} value={p.titleAr}>
-                                  {(p.category === 'MASTERS' || p.category === 'DOCTORATE') ? (p.specialty || p.titleAr) : p.titleAr} {p.price != null ? `— ${p.price} : ''}
+                                  {(p.category === 'MASTERS' || p.category === 'DOCTORATE') ? (p.specialty || p.titleAr) : p.titleAr} {p.price != null ? `— ${p.price}${"$"}` : ''}
                                 </SelectItem>
                               ))}
                             </SelectContent>
