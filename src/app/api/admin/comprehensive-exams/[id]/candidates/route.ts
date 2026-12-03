@@ -13,6 +13,7 @@ import {
   sendComprehensiveCandidatePasswordSetup,
   storeComprehensiveCandidateFile,
   validateComprehensiveCandidateInput,
+  comprehensiveInvitePendingWhere,
 } from '@/lib/comprehensive-exam-phase2'
 
 export const runtime = 'nodejs'
@@ -90,7 +91,7 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
       include: {
         manualPayment: { select: { id: true, status: true, amount: true, invoiceNo: true, receiptNo: true } },
         invitations: { orderBy: { createdAt: 'desc' }, take: 1 },
-        _count: { select: { invitations: { where: { OR: [{ emailStatus: 'SENDING' }, { whatsappStatus: 'SENDING' }] } } } },
+        _count: { select: { invitations: { where: { OR: comprehensiveInvitePendingWhere() } } } },
         attempts: {
           orderBy: { createdAt: 'desc' },
           take: 1,
