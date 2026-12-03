@@ -16,6 +16,7 @@ let archivedWhatsApps: any[] = []
 let sentInviteRecipients: string[] = []
 let sentInviteCallbacks: string[] = []
 let beforeInviteEmail: (() => Promise<void>) | null = null
+let inviteEmailCalls = 0
 let beforeInviteWhatsApp: (() => Promise<void>) | null = null
 let failInviteEmailCheckpoint = false
 let failInviteWhatsAppClaim = false
@@ -40,6 +41,11 @@ const fakeDb: any = {
       return { count }
     },
     update: async ({ where, data }: any) => { if (settings[where.key] === undefined) throw new Error('NOT_FOUND'); settings[where.key] = data.value; return { key: where.key, value: data.value } },
+    updateMany: async ({ where, data }: any) => {
+      if (settings[where.key] === undefined || (where.value !== undefined && settings[where.key] !== where.value)) return { count: 0 }
+      settings[where.key] = data.value
+      return { count: 1 }
+    },
   },
   program: {
     findUnique: async ({ where }: any) => {
@@ -261,7 +267,10 @@ mock.module('@/lib/notify', () => ({ audit: async () => null, notify: async () =
 mock.module('@/lib/mailer', () => ({
   emailTemplate: (t: string, b: string) => `<h1>${t}</h1>${b}`,
   sendEmailDetailed: async (input: { event?: string }) => {
-    if (input.event === 'COMPREHENSIVE_EXAM_INVITE' && beforeInviteEmail) await beforeInviteEmail()
+    if (input.event === 'COMPREHENSIVE_EXAM_INVITE') {
+      inviteEmailCalls++
+      if (beforeInviteEmail) await beforeInviteEmail()
+    }
     return 'SENT'
   },
   emailPaymentReceipt: async () => true,
@@ -327,6 +336,7 @@ function reset() {
   archivedWhatsApps = []
   sentInviteRecipients = []
   sentInviteCallbacks = []
+  inviteEmailCalls = 0
   beforeInviteEmail = null
   beforeInviteWhatsApp = null
   failInviteEmailCheckpoint = false
@@ -681,6 +691,39 @@ test('a failed email checkpoint stops WhatsApp; the reservation is not retried a
   const retry = await issue()
   expect(retry.status).toBe(409)
   expect((await retry.json()).code).toBe('INVITATION_SENDING')
+  expect(sentInviteRecipients).toHaveLength(0)
+})
+
+test('recover a durable returned email checkpoint after revocation without any second transport', async () => {
+  const { comprehensiveInviteEmailKey } = await import('../../src/lib/comprehensive-exam-phase2')
+  const c = seedApprovedCandidate({ submittedBy: 'ADMIN', userId: 'user-1' })
+  payments.push({ id: 'paid-fixture', comprehensiveExamCandidateId: c.id, purpose: 'SERVICE_FEE', status: 'PAID', amount: 50 })
+  failInviteEmailCheckpoint = true
+  expect((await invitationsRoute.POST(new NextRequest('http://localhost/x', { method: 'POST' }), ctx('exam-1', c.id))).status).toBe(500)
+  const row = invitations[0]
+  const journalKey = comprehensiveInviteEmailKey(row.id)
+  const journal = settings[journalKey]
+  expect(JSON.parse(journal)).toMatchObject({ candidateId: c.id, state: 'RETURNED', outcome: { status: 'SENT' } })
+  const act = (body: object) => invitationRoute.POST(new NextRequest('http://localhost/x', { method: 'POST', body: JSON.stringify(body) }),
+    { params: Promise.resolve({ id: 'exam-1', candidateId: c.id, invitationId: row.id }) })
+  const restore = () => act({ action: 'restore-email-checkpoint', expectedUpdatedAt: row.updatedAt.toISOString() })
+  expect((await restore()).status).toBe(409)
+  expect((await act({ action: 'revoke' })).status).toBe(200)
+  settings[journalKey] = JSON.stringify({ ...JSON.parse(journal), state: 'CLAIMED', outcome: undefined })
+  const unresolved = await restore()
+  expect(unresolved.status).toBe(409)
+  expect((await unresolved.json()).code).toBe('DISPATCH_COMPLETION_UNVERIFIED')
+  settings[journalKey] = JSON.stringify({ ...JSON.parse(journal), candidateId: 'unrelated' })
+  expect((await restore()).status).toBe(409)
+  settings[journalKey] = journal
+  expect((await act({ action: 'restore-email-checkpoint', expectedUpdatedAt: '2000-01-01T00:00:00.000Z' })).status).toBe(409)
+  expect((await restore()).status).toBe(200)
+  expect(row).toMatchObject({ status: 'REVOKED', emailStatus: 'SENT', whatsappStatus: 'NOT_ATTEMPTED', lastSentAt: null })
+  expect((await restore()).status).toBe(409)
+  expect((await act({ action: 'close-unattempted', expectedUpdatedAt: row.updatedAt.toISOString() })).status).toBe(200)
+  expect(row).toMatchObject({ status: 'REVOKED', emailStatus: 'SENT', whatsappStatus: 'SKIPPED', lastSentAt: null })
+  expect(auditRows.filter(a => a.action === 'RESTORE_COMPREHENSIVE_EXAM_EMAIL_CHECKPOINT')).toHaveLength(1)
+  expect(inviteEmailCalls).toBe(1)
   expect(sentInviteRecipients).toHaveLength(0)
 })
 
