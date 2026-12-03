@@ -608,6 +608,8 @@ export async function sendComprehensiveExamInvite(
           status: whatsappMessageId ? 'SENT' : 'SENDING',
           ...(whatsappMessageId ? {} : { error: 'لم تُرجع Meta معرّف رسالة — نتيجة القبول غير محسومة، راجع المزود قبل إعادة الإرسال' }),
         }
+        // An ambiguous response is not evidence for an outbound conversation entry.
+        if (!whatsappMessageId) return delivery
         try {
           // This is a summary of the approved template's variables, not a
           // reconstruction of Meta's template wording.
