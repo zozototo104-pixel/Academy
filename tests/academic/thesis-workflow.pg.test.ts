@@ -244,7 +244,7 @@ pgTest('report, scoped review, external scheduling and committee marks work with
   expect(initialNotice.recipientUserId).toBe(student.id)
   expect(initialNotice.body).toContain(session.scheduledAt.toISOString())
   expect(initialNotice.body).not.toContain('https://zoom.us')
-  expect((await decide(request({ ...schedule, defenseMeetingUrl: 'https://zoom.us/j/123' }))).status).toBe(409)
+  expect((await decide(request({ ...schedule, defenseMeetingUrl: fixtureZoomUrl }))).status).toBe(409)
   expect(await db.notificationOutbox.count({ where: { idempotencyKey: initialKey } })).toBe(1)
   expect(await db.defenseCommitteeMember.count({ where: { sessionId: session.id } })).toBe(0)
   const committeeAction = (fields: object = {}) => configureDefenseCommittee(request({ sessionId: session.id, committeeRevision: 0,
