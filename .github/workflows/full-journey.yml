@@ -224,7 +224,9 @@ jobs:
       matrix:
         engine: [chromium, webkit]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # WebKit gets a separate job budget for installation, the real build,
+    # the five-minute responsive preflight, a 30-minute journey and evidence upload.
+    timeout-minutes: ${{ matrix.engine == 'webkit' && 50 || 30 }}
     # No QA secrets or live providers. This job owns its entire PostgreSQL
     # instance and local application; no generated grades or result fixtures.
     services:
