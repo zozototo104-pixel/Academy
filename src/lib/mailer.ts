@@ -181,7 +181,7 @@ export function classifyCertificateResendResponse(status: number, body: unknown)
   return 'UNKNOWN'
 }
 
-async function sendClaimedExactEmail(input: SendEmailInput, auditPrefix: 'CERTIFICATE_EMAIL' | 'RESEARCH_OUTBOX_EMAIL'): Promise<CertificateNoticeEmailStatus> {
+async function sendClaimedExactEmail(input: SendEmailInput, auditPrefix: 'CERTIFICATE_EMAIL' | 'RESEARCH_OUTBOX_EMAIL' | 'COMPREHENSIVE_INVITE_EMAIL'): Promise<CertificateNoticeEmailStatus> {
   // The administrator has confirmed this exact recipient. Do not resolve
   // notificationEmail again or accept a list of recipients.
   const finish = async (status: CertificateNoticeEmailStatus, detail: string, skipped = false) => {
@@ -243,14 +243,14 @@ export async function sendCertificateNoticeEmail(input: SendEmailInput): Promise
   return sendClaimedExactEmail(input, 'CERTIFICATE_EMAIL')
 }
 
-type DurableEmailInput = SendEmailInput & { deliveryPolicy: 'DURABLE_EXACT' }
+type DurableEmailInput = SendEmailInput & { deliveryPolicy: 'DURABLE_EXACT' | 'DURABLE_NOTIFICATION' }
 type DetailedEmailSender = {
   (rawInput: DurableEmailInput): Promise<EmailDeliveryStatus | 'UNKNOWN'>
   (rawInput: SendEmailInput): Promise<EmailDeliveryStatus>
 }
 // One implementation, two type-only call signatures. The ordinary branch
 // never returns UNKNOWN; only the explicit durable policy may do so.
-async function sendEmailDetailedImpl(rawInput: SendEmailInput & { deliveryPolicy?: 'DURABLE_EXACT' }): Promise<EmailDeliveryStatus | 'UNKNOWN'> {
+async function sendEmailDetailedImpl(rawInput: SendEmailInput & { deliveryPolicy?: DurableEmailInput['deliveryPolicy'] }): Promise<EmailDeliveryStatus | 'UNKNOWN'> {
   // The durable research ledger has already selected and revalidated the
   // actual notification mailbox. Do not reroute it a second time, or fall
   // back/retry when SMTP acceptance is uncertain.
@@ -272,8 +272,15 @@ async function sendEmailDetailedImpl(rawInput: SendEmailInput & { deliveryPolicy
   if (!rawInput.identityMail) {
     const owner = await db.user
       .findUnique({ where: { email: String(rawInput.to || '').toLowerCase().trim() }, select: { notificationEmail: true } as any })
-      .catch(() => null) as { notificationEmail?: string | null } | null
+      .catch(error => { if (rawInput.deliveryPolicy === 'DURABLE_NOTIFICATION') throw error; return null }) as { notificationEmail?: string | null } | null
     if (owner?.notificationEmail) input = { ...rawInput, to: owner.notificationEmail }
+  }
+
+  // Exam invitations preserve normal notification-mailbox routing, but use
+  // the existing no-ambiguous-fallback transport once the recipient is resolved.
+  if (rawInput.deliveryPolicy === 'DURABLE_NOTIFICATION') {
+    const status = await sendClaimedExactEmail(input, 'COMPREHENSIVE_INVITE_EMAIL')
+    return status === 'RETRYABLE' ? 'FAILED' : status
   }
 
   const cfg = await getSmtpConfig()
