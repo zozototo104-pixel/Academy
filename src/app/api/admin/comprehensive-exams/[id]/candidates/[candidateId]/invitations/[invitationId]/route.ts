@@ -14,6 +14,7 @@ import {
   dispatchComprehensiveExamInvite,
   comprehensiveInviteEmailKey,
   parseComprehensiveInviteEmailCheckpoint,
+  isComprehensiveInvitationSerializationConflict,
 } from '@/lib/comprehensive-exam-phase2'
 
 export const runtime = 'nodejs'
@@ -22,7 +23,7 @@ function phase2ErrorResponse(e: unknown, fallback: string) {
   if (e instanceof ComprehensiveExamPhase2Error) {
     return NextResponse.json({ error: e.message, code: e.code }, { status: e.status })
   }
-  if (typeof e === 'object' && e !== null && 'code' in e && e.code === 'P2034') {
+  if (isComprehensiveInvitationSerializationConflict(e)) {
     return NextResponse.json({ error: 'تعارض تحديث الدعوة — حدّث القائمة وراجع النتيجة قبل أي إجراء آخر', code: 'INVITATION_CHANGED' }, { status: 409 })
   }
   console.error('comprehensive exam invitation action error:', e)
@@ -330,7 +331,6 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     )
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
-    if (e?.code === 'P2034') return NextResponse.json({ error: 'تغيرت الدعوة بالتزامن — حدّث القائمة', code: 'INVITATION_CHANGED' }, { status: 409 })
     return phase2ErrorResponse(e, 'تعذر تنفيذ الإجراء على الدعوة')
   }
 }
