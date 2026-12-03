@@ -92,7 +92,7 @@ export function ThesisDrafts({ thesisId, updatedAt }: { thesisId: string; update
     } finally { setBusy(false) }
   }
 
-  return <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-3 text-xs" dir="rtl">
+  return <div className="w-full min-w-0 max-w-full space-y-3 rounded-lg border border-slate-200 bg-white p-3 text-xs [overflow-wrap:anywhere]" dir="rtl">
     <Button type="button" size="sm" variant="outline" aria-expanded={open} disabled={busy} onClick={() => { setOpen(!open); if (!open) setReload(value => value + 1) }}>
       {open ? 'إغلاق المسودات' : 'المسودات البحثية ومراجعاتها'}
     </Button>
@@ -108,12 +108,12 @@ export function ThesisDrafts({ thesisId, updatedAt }: { thesisId: string; update
         </div>}
         <p className="font-bold">المسودات المحفوظة: {workspace.total}</p>
         {!workspace.total && <p>لا توجد مسودات حتى الآن.</p>}
-        {workspace.drafts.map(draft => <div key={draft.id} className="space-y-2 rounded-lg border bg-slate-50 p-3">
+        {workspace.drafts.map(draft => <div key={draft.id} className="min-w-0 max-w-full space-y-2 rounded-lg border bg-slate-50 p-3">
           <p className="font-bold">مسودة {draft.version} — {labels[draft.status] || draft.status}</p>
           <p>{draft.title} — الخطة {draft.planVersion}</p>
           <p>{new Date(draft.createdAt).toLocaleString('ar-EG')} · {(draft.size / 1024 / 1024).toFixed(2)} MB</p>
           {!draft.current && <p className="font-bold text-amber-800">مسودة محفوظة لخطة أو عنوان سابق؛ لا تُراجع كنسخة حالية.</p>}
-          <a className="font-bold underline" href={draft.downloadUrl} target="_blank" rel="noreferrer">{draft.fileName}</a>
+          <a className="block min-w-0 max-w-full whitespace-normal font-bold underline [overflow-wrap:anywhere]" dir="auto" href={draft.downloadUrl} target="_blank" rel="noreferrer">{draft.fileName}</a>
           {draft.studentNote && <p className="whitespace-pre-wrap break-words">ملاحظة الطالب: {draft.studentNote}</p>}
           {draft.reviewNote && <div className="rounded bg-white p-2">
             <p className="font-bold">{draft.reviewerName || 'المراجع'} — {draft.reviewedAt ? new Date(draft.reviewedAt).toLocaleString('ar-EG') : ''}</p>
