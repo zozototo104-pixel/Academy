@@ -673,6 +673,7 @@ mock.module('@/lib/mailer', () => ({
     return true
   },
   emailPaymentWaiverCode: async () => true,
+  emailCertificateIssued: async (email: string, name: string, program: string, serial: string) => { certificateEmails.push({ email, name, program, serial }); return true },
   isEmailDeliveryConfigured: async () => false,
 }))
 
