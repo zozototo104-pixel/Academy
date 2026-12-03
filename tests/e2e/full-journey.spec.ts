@@ -1270,7 +1270,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
     function finalUpload(version: number, complete = false) {
       const data = new FormData()
       Object.entries({ thesisId, uploadId: id + '-file-' + version, total: '1', index: '0', fileVersion: String(version),
-        fileName: 'draft-fixture-' + id + '-final-' + version + '.pdf', mimeType: 'application/pdf' }).forEach(([key, value]) => data.set(key, value))
+        fileName: 'research-' + 'longfilename'.repeat(9) + '-' + version + '.pdf', mimeType: 'application/pdf' }).forEach(([key, value]) => data.set(key, value))
       if (complete) data.set('complete', '1')
       else data.set('chunk', new File([new Uint8Array(bytes)], 'research.pdf', { type: 'application/pdf' }))
       return upload(new Request('http://127.0.0.1:3000/api/thesis/upload-chunk', { method: 'POST', body: data }))
