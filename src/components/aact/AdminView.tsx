@@ -485,22 +485,27 @@ export function AdminView() {
   const [studentsLoading, setStudentsLoading] = useState(true)
   const [appsLoading, setAppsLoading] = useState(true)
   const [announcementsLoading, setAnnouncementsLoading] = useState(true)
-  const [activeTab, setActiveTab] = useState('admissions')
-  // Deep links from notifications must survive reloads and fresh admin mounts.
-  useEffect(() => {
-    const tab = new URLSearchParams(window.location.search).get('tab')
-    const allowed = new Set([
-      'admissions', 'service-requests', 'rules', 'students', 'supervisors', 'agents',
-      'representatives', 'books', 'knowledge-ai-repair', 'study-schedule', 'quality', 'attempts',
-      'grading-review', 'thesis', 'ai', 'comprehensive-exams', 'finance', 'certs', 'legacy-graduates',
-      'system', 'announcements', 'lectures', 'meetings', 'ai-stage-profiles', 'ai-monitoring',
-      'settings', 'admins', 'audit', 'messages', 'admin-messages',
-      'student-follow-up', 'whatsapp-inbox',
-    ])
-    if (!tab || !allowed.has(tab)) return
-    const frame = window.requestAnimationFrame(() => setActiveTab(tab))
-    return () => window.cancelAnimationFrame(frame)
-  }, [])
+  // The URL is the single source of truth for the selected top-level tab.
+  // Next observes native history changes, including browser back/forward and
+  // existing notification links. Keep unrelated query parameters and the hash.
+  const searchParams = useSearchParams()
+  const allowedAdminTabs = useMemo(() => new Set([
+    'admissions', 'service-requests', 'rules', 'students', 'supervisors', 'agents',
+    'representatives', 'books', 'knowledge-ai-repair', 'study-schedule', 'quality', 'attempts',
+    'grading-review', 'thesis', 'ai', 'comprehensive-exams', 'finance', 'certs', 'legacy-graduates',
+    'system', 'announcements', 'lectures', 'meetings', 'ai-stage-profiles', 'ai-monitoring',
+    'settings', 'admins', 'audit', 'messages', 'admin-messages',
+    'student-follow-up', 'whatsapp-inbox',
+  ]), [])
+  const requestedTab = searchParams?.get('tab')
+  const activeTab = requestedTab && allowedAdminTabs.has(requestedTab) ? requestedTab : 'admissions'
+  const setActiveTab = useCallback((tab: string) => {
+    if (!allowedAdminTabs.has(tab)) return
+    const url = new URL(window.location.href)
+    if (url.searchParams.get('tab') === tab) return
+    url.searchParams.set('tab', tab)
+    window.history.pushState({ aact: true }, '', url.pathname + url.search + url.hash)
+  }, [allowedAdminTabs])
   const [admissionSearch, setAdmissionSearch] = useState('')
   const [admissionStatusFilter, setAdmissionStatusFilter] = useState('ACTIVE')
   const [admissionPage, setAdmissionPage] = useState(1)
