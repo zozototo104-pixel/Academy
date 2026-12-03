@@ -211,6 +211,41 @@ async function grade(fx: Fixture) {
   return calculateFinalGrade({ userId: 'student-1', programId: 'program-1', client: fakeClient(fx) })
 }
 
+describe('historical research score compatibility without fabricated managed grades', () => {
+  const active = { ...baseFixture, category: 'MASTERS', admissionRules: mastersRules,
+    enrollment: { createdAt: new Date('2026-10-05T00:00:00.000Z'), status: 'ACTIVE', finalScore: null }, ...mastersParts }
+  const historical = { ...mastersParts.thesis, writtenScore: null, aiScore: 92,
+    writtenScoreCommitteeRecorded: false, defenseSessions: [] as { id: string }[] }
+
+  test('active historical approved research keeps the original cumulative formula', async () => {
+    const result = await grade({ ...active, thesis: historical })
+    expect(result.components.find(c => c.key === 'thesis')).toMatchObject({ score: 92, ready: true })
+    expect(result.score).toBeCloseTo(84.2, 5)
+  })
+  test('legacy no-AI result preserves the old fallback; explicit zero remains zero', async () => {
+    const noAi = { ...historical, aiScore: null }
+    const result = await grade({ ...active, thesis: noAi })
+    expect(result.components.find(c => c.key === 'thesis')).toMatchObject({ score: 88, ready: true })
+    const explicitZero = { ...historical, writtenScore: 0 }
+    const zero = await grade({ ...active, thesis: explicitZero })
+    expect(zero.components.find(c => c.key === 'thesis')).toMatchObject({ score: 0, ready: true })
+  })
+  test('managed or inconsistent committee records never acquire a missing written mark from AI', async () => {
+    for (const thesis of [{ ...historical, defenseSessions: [{ id: 'managed-attempt' }] },
+      { ...historical, writtenScoreCommitteeRecorded: true }]) {
+      const result = await grade({ ...active, thesis })
+      expect(result.score).toBeNull()
+      expect(result.components.find(c => c.key === 'thesis')?.ready).toBe(false)
+      expect(result.components.find(c => c.key === 'defense')).toMatchObject({ score: 88, ready: true })
+    }
+  })
+  test('approved historical graduates retain the stored final mark', async () => {
+    const result = await grade({ ...active, thesis: historical,
+      enrollment: { ...active.enrollment, status: 'COMPLETED', finalScore: 81.5 } })
+    expect(result.score).toBe(81.5)
+  })
+})
+
 function componentsOf(result: Awaited<ReturnType<typeof grade>>) {
   return result.components.map((c) => ({
     key: c.key, label: c.label, weight: c.weight, score: c.score, weighted: c.weighted, ready: c.ready,
