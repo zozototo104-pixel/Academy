@@ -18,6 +18,7 @@ interface GuestInfo {
   studentName?: string
   thesis?: {
     id: string
+    sessionId?: string | null
     title: string
     abstract: string
     defenseDate?: string | null
@@ -69,6 +70,7 @@ export function DefenseGuestEntry({ token }: { token: string }) {
             defenseStatus: info.thesis.defenseStatus,
           }}
           mode="committee"
+          expectedSessionId={info.thesis.sessionId}
           guestInviteToken={token}
           onFinished={() => setEntered(false)}
         />

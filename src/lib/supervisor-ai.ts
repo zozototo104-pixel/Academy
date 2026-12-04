@@ -896,7 +896,7 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
     const programExamStore = (db as any).programExam
     const programAssignmentStore = (db as any).programAssignment
 
-    const [profile, memory, recentMessages, channelMessages, admission, thesis, enrollmentRows, activePrograms, unitAttempts, programAttempts, assignmentSubmissions] = await Promise.all([
+    const [profile, memory, recentMessages, channelMessages, admission, enrollmentRows, activePrograms, unitAttempts, programAttempts, assignmentSubmissions] = await Promise.all([
       userStore?.findUnique({
         where: { id: userId },
         select: { name: true, role: true, createdAt: true },
@@ -920,12 +920,7 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
       admissionStore?.findFirst({
         where: { userId },
         orderBy: { createdAt: 'desc' },
-        select: { program: true, status: true, thesisDeadline: true, reference: true },
-      }).catch(() => null),
-      thesisStore?.findFirst({
-        where: { userId },
-        orderBy: { createdAt: 'desc' },
-        select: { title: true, status: true, defenseDate: true, resultScore: true, aiScore: true },
+        select: { id: true, program: true, status: true, thesisDeadline: true, reference: true },
       }).catch(() => null),
       enrollmentStore?.findMany({
         where: { userId, status: { in: ['ACTIVE', 'COMPLETED'] } },
@@ -1071,6 +1066,12 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
       }).catch(() => []) || [],
     ])
 
+    // Pair research with the displayed admission; never independently select
+    // the newest thesis from another program. Unlinked history is not proof.
+    const thesis = admission?.id ? await thesisStore?.findFirst({
+      where: { userId, admissionId: admission.id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { title: true, status: true, defenseDate: true, resultScore: true, aiScore: true },
+    }).catch(() => null) : null
     const enrollments = (enrollmentRows || []).filter((e: any) => !enrollmentArchiveMode(e))
     const enrolledProgramIds = Array.isArray(enrollments)
       ? enrollments.map((enr: any) => enr?.programId || enr?.program?.id).filter(Boolean)
@@ -1137,7 +1138,7 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
     }
 
     if (thesis) {
-      parts.push(`بحث التخرج: «${thesis.title || 'غير محدد'}» — الحالة: ${thesis.status || 'غير محددة'}${thesis.resultScore != null ? ` — النتيجة ${thesis.resultScore}` : ''}${thesis.aiScore != null ? ` — تقييم الذكاء ${thesis.aiScore}/100` : ''}`)
+      parts.push(`بحث التخرج لهذا الطلب فقط: «${thesis.title || 'غير محدد'}» — الحالة: ${thesis.status || 'غير محددة'}${thesis.resultScore != null ? ` — النتيجة ${thesis.resultScore}` : ''}${thesis.aiScore != null ? ` — تقييم الذكاء ${thesis.aiScore}/100` : ''}`)
     }
 
     const performanceBlock = formatStudentPerformance({

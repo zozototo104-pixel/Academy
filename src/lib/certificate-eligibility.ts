@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { calculateFinalGrade, type FinalGradeResult } from '@/lib/final-grade'
+import { declaredRequirements, graduationResearchRequirement, readEnrollmentSnapshot } from '@/lib/rules-snapshot'
 import { TUITION_PURPOSES, inferTotalTuition, roundMoney, tuitionPaidTotal } from '@/lib/tuition-installments'
 
 export type CertificateEligibilityDbClient = typeof db | Prisma.TransactionClient
@@ -15,13 +16,7 @@ export function requiredGraduationComponents(
   category: string,
   components: FinalGradeResult['components'],
 ): string[] {
-  if (category === 'MASTERS') {
-    return ['semester1_exam', 'semester2_exam', 'thesis', 'defense']
-  }
-  if (category === 'DOCTORATE') {
-    return ['reading_exam', 'analysis_exam', 'thesis', 'defense']
-  }
-  return ['final_exam', ...(components.some((item) => item.key === 'thesis' && item.weight > 0) ? ['thesis'] : [])]
+  return declaredRequirements(category, Object.fromEntries(components.map(item => [item.key, item.weight])), null).requiredComponents
 }
 
 
@@ -105,6 +100,7 @@ export async function evaluateProgramCertificateEligibility(input: {
   programId?: string | null
   admissionId?: string | null
   client?: CertificateEligibilityDbClient
+  strictAdmissionPayments?: boolean
 }): Promise<ProgramCertificateEligibility> {
   const client = input.client || db
   const userId = input.userId || null
@@ -162,7 +158,7 @@ export async function evaluateProgramCertificateEligibility(input: {
     ? await client.admissionApplication.findUnique({ where: { id: admissionId }, select: { scholarshipFull: true } })
     : await client.admissionApplication.findFirst({ where: { userId: resolvedUserId, programId: resolvedProgramId }, orderBy: { createdAt: 'desc' }, select: { scholarshipFull: true } })
   const paymentFilters = [
-    ...(enrollment?.id ? [{ enrollmentId: enrollment.id }] : []),
+    ...(enrollment?.id ? [{ enrollmentId: enrollment.id, ...(input.strictAdmissionPayments ? { admissionId: null } : {}) }] : []),
     ...(admissionId ? [{ admissionId }] : []),
   ]
   const payments = paymentFilters.length
@@ -188,16 +184,27 @@ export async function evaluateProgramCertificateEligibility(input: {
   const alreadyCertified = enrollment?.status === 'COMPLETED' &&
     !!enrollment.certificateNo && typeof enrollment.finalScore === 'number'
   if (!alreadyCertified) {
-    const requiredKeys = requiredGraduationComponents(program?.category || 'DIPLOMA', finalGrade.components)
+    const snapshot = enrollment?.id ? await readEnrollmentSnapshot(client, enrollment.id) : null
+    // The real database always supports the snapshot table. Missing or corrupt
+    // academic rules cannot be silently treated as a research exemption.
+    if (typeof client.enrollmentRulesSnapshot?.findUnique === 'function' && graduationResearchRequirement(snapshot) === null) {
+      const error = 'تعذر التحقق من قواعد الالتحاق المثبتة؛ لا يمكن اعتماد التخرج قبل مراجعتها.'
+      return { ok: false, score: academicScore, gradeLabel: certificateGradeLabel(academicScore), missing: [error], components: finalGrade.components, error }
+    }
+    const requiredKeys = snapshot
+      ? [...new Set([...snapshot.requirements.requiredComponents,
+          ...declaredRequirements(program?.category || 'DIPLOMA', snapshot.weights, snapshot.requirements.semestersCount).requiredComponents.filter(key => key === 'thesis' || key === 'defense')])]
+      : requiredGraduationComponents(program?.category || 'DIPLOMA', finalGrade.components)
     const unfulfilled = requiredKeys.filter((key) => {
       const item = finalGrade.components.find((component) => component.key === key)
       // A missing/exempt required semester exam or research must never be waived silently.
       return !item || !item.ready || item.exempt || item.score === null
     })
-    if (program?.category === 'DIPLOMA' && declaresGraduationResearch(program.admissionRules) &&
+    // Legacy clients with no frozen rules support retain the previous conservative check.
+    if (!snapshot && program?.category === 'DIPLOMA' && declaresGraduationResearch(program.admissionRules) &&
         !requiredKeys.includes('thesis')) {
       const thesis = await client.thesisSubmission.findFirst({
-        where: admissionId ? { admissionId } : { userId: resolvedUserId },
+        where: { userId: resolvedUserId, admission: { userId: resolvedUserId, programId: resolvedProgramId }, ...(admissionId ? { admissionId } : {}) },
         orderBy: { updatedAt: 'desc' },
         select: { status: true, passed: true, resultScore: true },
       })
@@ -217,7 +224,7 @@ export async function evaluateProgramCertificateEligibility(input: {
         gradeLabel: certificateGradeLabel(academicScore),
         missing,
         components: finalGrade.components,
-        error: `لا يمكن إصدار الشهادة قبل اجتياز الامتحانات الفصلية واعتماد بحث التخرج/المناقشة المطلوبة: ${missing.join('، ')}.`,
+        error: `لا يمكن إصدار الشهادة قبل استكمال المتطلبات الأكاديمية المثبتة لهذا التسجيل: ${missing.join('، ')}.`,
       }
     }
   }
@@ -294,5 +301,9 @@ export async function evaluateCertificateRecordEligibility(cert: {
     programId = program?.id || null
   }
 
-  return evaluateProgramCertificateEligibility({ userId, programId, admissionId })
+  // Use the same financial scope as historical restoration. A payment
+  // explicitly tied to another application must not suspend this award.
+  // Unassigned enrollment invoices remain included, and legacy records
+  // without an application retain their existing enrollment-wide scope.
+  return evaluateProgramCertificateEligibility({ userId, programId, admissionId, strictAdmissionPayments: Boolean(admissionId) })
 }

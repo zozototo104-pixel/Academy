@@ -1,5 +1,4 @@
-import { db } from '@/lib/db'
-import { notify } from '@/lib/notify'
+import { isAactTestEmail } from '@/lib/prod-safety'
 import { enqueueOutbox } from '@/lib/outbox'
 
 // Scholarship organization layer: seat reservations, expiry release and
@@ -275,59 +274,86 @@ export async function joinScholarshipWaitlist(
   if (!scholarshipOrganizationEnabled()) {
     throw new WaitlistError('تنظيم المنح غير مفعّل بعد', 503, 'GRANT_ORGANIZATION_NOT_READY')
   }
-  const admission = await client.admissionApplication.findUnique({
-    where: { id: args.admissionId },
-    select: { id: true, userId: true, programId: true },
-  })
-  if (!admission || admission.userId !== args.userId || !admission.programId) {
-    throw new WaitlistError('طلب القبول غير مرتبط بحسابك أو بتخصص محدد', 403, 'WAITLIST_ADMISSION_MISMATCH')
-  }
-  const { definition, program } = await loadCampaignForProgram(client, args.definitionId, admission.programId)
-  if (!campaignOpen(definition)) {
-    throw new WaitlistError('هذه المنحة مغلقة حاليًا ولا تقبل الانضمام لقائمة الانتظار', 409, 'WAITLIST_CAMPAIGN_CLOSED')
-  }
-  if (program.seats == null) {
-    throw new WaitlistError('هذه المنحة بلا سقف مقاعد؛ لا حاجة لقائمة انتظار', 409, 'WAITLIST_UNCAPPED')
-  }
-  await pruneWaitlistForHolder(client, args.userId)
-  if (await userHoldsScholarship(client, args.userId)) {
-    throw new WaitlistError('لديك منحة دراسية سارية؛ لا يمكن الانضمام لقائمة الانتظار', 409, 'WAITLIST_ALREADY_HOLDS_SCHOLARSHIP')
-  }
-  const occupied = await countOccupiedSeats(client, args.definitionId, admission.programId)
-  if (occupied < program.seats) {
-    throw new WaitlistError('توجد مقاعد متاحة في هذه المنحة؛ الإصدار يتم عبر الإدارة مباشرة دون قائمة انتظار', 409, 'WAITLIST_SEATS_AVAILABLE')
-  }
-  const existing = await client.scholarshipWaitlistEntry.findUnique({
-    where: { definitionId_userId: { definitionId: args.definitionId, userId: args.userId } },
-  })
-  if (existing && (existing.status === 'WAITING' || existing.status === 'NOTIFIED')) return existing
-  if (existing && existing.status === 'FULFILLED') {
-    throw new WaitlistError('لديك منحة دراسية سارية؛ لا يمكن الانضمام لقائمة الانتظار', 409, 'WAITLIST_ALREADY_HOLDS_SCHOLARSHIP')
-  }
-  if (existing) {
-    // Rejoining after leaving goes to the back of the queue.
-    return client.scholarshipWaitlistEntry.update({
-      where: { id: existing.id },
-      data: { status: 'WAITING', releaseKey: null, admissionId: args.admissionId, programId: admission.programId, createdAt: new Date() },
+  // Issuance takes the user lock before the definition lock. Follow that
+  // order, and share the definition lock with policy activation, edit and
+  // deletion. Never read campaign availability outside the transaction.
+  const join = async (tx: any) => {
+    const users = await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${args.userId} FOR UPDATE`
+    if (users.length !== 1) throw new WaitlistError('حساب الطالب غير موجود', 403, 'WAITLIST_ADMISSION_MISMATCH')
+    const locked = await tx.$queryRaw`SELECT id FROM "ScholarshipDefinition" WHERE id = ${args.definitionId} FOR UPDATE`
+    if (locked.length !== 1) throw new WaitlistError('تعريف المنحة غير موجود', 404, 'WAITLIST_DEFINITION_MISSING')
+    const admission = await tx.admissionApplication.findUnique({
+      where: { id: args.admissionId },
+      select: { id: true, userId: true, programId: true },
+    })
+    if (!admission || admission.userId !== args.userId || !admission.programId) {
+      throw new WaitlistError('طلب القبول غير مرتبط بحسابك أو بتخصص محدد', 403, 'WAITLIST_ADMISSION_MISMATCH')
+    }
+    const { definition, program } = await loadCampaignForProgram(tx, args.definitionId, admission.programId)
+    if (!campaignOpen(definition)) {
+      throw new WaitlistError('هذه المنحة مغلقة حاليًا ولا تقبل الانضمام لقائمة الانتظار', 409, 'WAITLIST_CAMPAIGN_CLOSED')
+    }
+    if (program.seats == null) {
+      throw new WaitlistError('هذه المنحة بلا سقف مقاعد؛ لا حاجة لقائمة انتظار', 409, 'WAITLIST_UNCAPPED')
+    }
+    await pruneWaitlistForHolder(tx, args.userId)
+    if (await userHoldsScholarship(tx, args.userId)) {
+      return null // Commit the automatic pruning before reporting the refusal.
+    }
+    const occupied = await countOccupiedSeats(tx, args.definitionId, admission.programId)
+    if (occupied < program.seats) {
+      throw new WaitlistError('توجد مقاعد متاحة في هذه المنحة؛ الإصدار يتم عبر الإدارة مباشرة دون قائمة انتظار', 409, 'WAITLIST_SEATS_AVAILABLE')
+    }
+    const existing = await tx.scholarshipWaitlistEntry.findUnique({
+      where: { definitionId_userId: { definitionId: args.definitionId, userId: args.userId } },
+    })
+    if (existing && (existing.status === 'WAITING' || existing.status === 'NOTIFIED')) return existing
+    if (existing && existing.status === 'FULFILLED') {
+      throw new WaitlistError('لديك منحة دراسية سارية؛ لا يمكن الانضمام لقائمة الانتظار', 409, 'WAITLIST_ALREADY_HOLDS_SCHOLARSHIP')
+    }
+    if (existing) {
+      // Rejoining after leaving goes to the back of the queue.
+      return tx.scholarshipWaitlistEntry.update({
+        where: { id: existing.id },
+        data: { status: 'WAITING', releaseKey: null, admissionId: args.admissionId, programId: admission.programId, createdAt: new Date() },
+      })
+    }
+    return tx.scholarshipWaitlistEntry.create({
+      data: {
+        definitionId: args.definitionId, userId: args.userId,
+        admissionId: args.admissionId, programId: admission.programId, status: 'WAITING',
+      },
     })
   }
-  return client.scholarshipWaitlistEntry.create({
-    data: {
-      definitionId: args.definitionId, userId: args.userId,
-      admissionId: args.admissionId, programId: admission.programId, status: 'WAITING',
-    },
-  })
+  // A root client starts a transaction; callers already in a transaction
+  // retain the row locks until their outer transaction commits.
+  const result = typeof client.$transaction === 'function' ? await client.$transaction(join) : await join(client)
+  if (result === null) throw new WaitlistError('لديك منحة دراسية سارية؛ لا يمكن الانضمام لقائمة الانتظار', 409, 'WAITLIST_ALREADY_HOLDS_SCHOLARSHIP')
+  return result
 }
 
 export async function leaveScholarshipWaitlist(client: any, args: { userId: string; definitionId: string }) {
-  const existing = await client.scholarshipWaitlistEntry.findUnique({
-    where: { definitionId_userId: { definitionId: args.definitionId, userId: args.userId } },
-  })
-  if (!existing || (existing.status !== 'WAITING' && existing.status !== 'NOTIFIED')) return existing
-  return client.scholarshipWaitlistEntry.update({
-    where: { id: existing.id },
-    data: { status: 'LEFT' },
-  })
+  const leave = async (tx: any) => {
+    // Share the campaign lock with invitation allocation and the outbox's
+    // final decision to start an email attempt. Re-read the entry only
+    // after acquiring it: a committed withdrawal must suppress delivery.
+    const locked = await tx.$queryRaw`SELECT id FROM "ScholarshipDefinition" WHERE id = ${args.definitionId} FOR UPDATE`
+    if (locked.length !== 1) return null
+    const existing = await tx.scholarshipWaitlistEntry.findUnique({
+      where: { definitionId_userId: { definitionId: args.definitionId, userId: args.userId } },
+    })
+    if (!existing || (existing.status !== 'WAITING' && existing.status !== 'NOTIFIED')) return existing
+    // A different scholarship operation may fulfill the entry without this
+    // campaign lock. Do not overwrite such a concurrent terminal state.
+    await tx.scholarshipWaitlistEntry.updateMany({
+      where: { id: existing.id, status: { in: ['WAITING', 'NOTIFIED'] } },
+      data: { status: 'LEFT' },
+    })
+    return tx.scholarshipWaitlistEntry.findUnique({
+      where: { definitionId_userId: { definitionId: args.definitionId, userId: args.userId } },
+    })
+  }
+  return typeof client.$transaction === 'function' ? client.$transaction(leave) : leave(client)
 }
 
 // When seats are free in an open campaign, invite the head of its waitlist:
@@ -342,26 +368,19 @@ export async function notifyWaitlistForFreeSeats(
   programId: string,
 ): Promise<number> {
   if (!scholarshipOrganizationEnabled()) return 0
-  // Serialize concurrent passes for the same campaign+program under a
-  // database advisory lock. Per-entry claims alone cannot bound the
-  // batch: two executors reading the same snapshot would each spend the
-  // same free seat on a different student. Inside the lock the second
-  // pass recomputes free seats and invitations from committed state, so
-  // invitations for one opening never exceed the seats actually free.
+  // Serialize all campaign state transitions and invitations on the same
+  // definition row, including callers already inside a transaction.
+  // This also bounds concurrent invitations across all programs.
+  const pass = (tx: any) => notifyWaitlistPass(tx, definitionId, programId)
   if (typeof client.$transaction === 'function') {
     try {
-      return await client.$transaction(async (tx: any) => {
-        if (typeof tx.$executeRaw === 'function') {
-          await tx.$executeRaw`SELECT pg_advisory_xact_lock(191191, hashtext(${'waitlist:' + definitionId + ':' + programId}))`
-        }
-        return notifyWaitlistPass(tx, definitionId, programId)
-      })
+      return await client.$transaction(pass)
     } catch (error) {
       console.error('Waitlist notify pass failed under lock; a later pass will retry:', error)
       return 0
     }
   }
-  return notifyWaitlistPass(client, definitionId, programId)
+  return pass(client)
 }
 
 async function notifyWaitlistPass(
@@ -369,6 +388,8 @@ async function notifyWaitlistPass(
   definitionId: string,
   programId: string,
 ): Promise<number> {
+  const locked = await client.$queryRaw`SELECT id FROM "ScholarshipDefinition" WHERE id = ${definitionId} FOR UPDATE`
+  if (locked.length !== 1) return 0
   const { definition, program } = await loadCampaignForProgram(client, definitionId, programId)
     .catch(() => ({ definition: null, program: null }))
   if (!definition || !program) return 0
@@ -394,27 +415,33 @@ async function notifyWaitlistPass(
     select: { id: true },
   })
   const openingKey = latestRelease ? 'rel:' + latestRelease.id : 'open:' + definitionId + ':' + programId
-  const alreadyInvited = entries.filter((entry: any) => entry.releaseKey === openingKey).length
+  // Exclude accounts that cannot receive an invitation before allocating
+  // the opening budget. Keep their queue history, but do not count old
+  // invitations to currently inactive or suppressed accounts as used slots.
+  const recipients = await client.user.findMany({
+    where: { id: { in: [...new Set(entries.map((entry: any) => entry.userId))] }, status: 'ACTIVE' },
+    select: { id: true, email: true },
+  })
+  const eligibleIds = new Set<string>(recipients.filter((user: any) => !isAactTestEmail(user.email)).map((user: any) => user.id))
+  const alreadyInvited = entries.filter((entry: any) => eligibleIds.has(entry.userId)
+    && entry.status === 'NOTIFIED' && entry.releaseKey === openingKey).length
   let slots = free - alreadyInvited
   if (slots <= 0) return 0
   let notified = 0
   for (const entry of entries) {
     if (slots <= 0) break
-    if (entry.releaseKey === openingKey) continue
-    // Re-count this opening's invitations from committed state before
-    // spending another seat: a concurrent pass may already have used
-    // the budget this pass computed from its starting snapshot.
-    const invitedNow = await client.scholarshipWaitlistEntry.count({
-      where: { definitionId, programId, status: 'NOTIFIED', releaseKey: openingKey },
-    })
-    if (invitedNow >= free) break
+    if (!eligibleIds.has(entry.userId) || entry.releaseKey === openingKey) continue
     if (await userHoldsScholarship(client, entry.userId)) {
-      await client.scholarshipWaitlistEntry.update({
-        where: { id: entry.id },
+      await client.scholarshipWaitlistEntry.updateMany({
+        where: { id: entry.id, status: { in: ['WAITING', 'NOTIFIED'] } },
         data: { status: 'FULFILLED' },
       })
       continue
     }
+    // Recheck eligibility just before the claim, without acquiring a user
+    // lock after the campaign lock (issuance acquires them in reverse order).
+    const user = await client.user.findUnique({ where: { id: entry.userId, status: 'ACTIVE' }, select: { email: true } })
+    if (!user || isAactTestEmail(user.email)) continue
     // Claim the entry BEFORE notifying: this guarded update is the
     // concurrency lock for the opening. Two callers racing the same
     // release (a cancellation hook and the hourly sweep, or two
@@ -432,31 +459,29 @@ async function notifyWaitlistPass(
     if (!claim.count) continue
     const title = 'مقعد متاح في منحة ' + definition.title
     const body = 'صار في مقعد مفتوح في منحة «' + definition.title + '» المشمول بها برنامجك. هذا تنبيه وليس حجزًا: المقعد يُحجز فقط عند إصدار كود المنحة من الإدارة، والأولوية لمن يبادر أولًا. تابع من لوحة الطالب أو تواصل مع الإدارة.'
-    // Queue the email BEFORE the in-platform notice: if the outbox write
-    // fails, the claim is rolled back so a later pass retries this
-    // opening instead of the invitation being lost with the entry already
-    // marked NOTIFIED.
-    let queued: any = null
-    try {
-      queued = await enqueueOutbox(client, {
-        key: 'waitlist-opening:' + entry.id + ':' + openingKey,
-        kind: 'SCHOLARSHIP_WAITLIST_OPENING',
-        recipientUserId: entry.userId,
-        title,
-        body,
-        link: '/dashboard',
+    // Any failure must abort the enclosing transaction, including the
+    // waitlist claim, outbox marker and platform notice. A manual repair
+    // inside a failed PostgreSQL transaction cannot reliably roll back.
+    const queued = await enqueueOutbox(client, {
+      key: 'waitlist-opening:' + entry.id + ':' + openingKey,
+      kind: 'SCHOLARSHIP_WAITLIST_OPENING',
+      recipientUserId: entry.userId,
+      title,
+      body,
+      link: '/dashboard',
+    })
+    if (!queued?.id) throw new Error('WAITLIST_OUTBOX_NOT_SAVED')
+    const platformClaim = await client.notificationOutbox.updateMany({
+      where: { id: queued.id, status: 'PENDING' },
+      data: { status: 'SENT', sentAt: new Date() },
+    })
+    if (platformClaim.count === 1) {
+      await client.notification.create({
+        data: { userId: entry.userId, type: 'SCHOLARSHIP_WAITLIST_OPENING', title, body, link: '/dashboard' },
       })
-    } catch (error) {
-      console.error('Waitlist opening outbox write failed; claim rolled back for a later retry:', error)
+    } else if (queued.status !== 'SENT') {
+      throw new Error('WAITLIST_PLATFORM_CLAIM_LOST')
     }
-    if (!queued) {
-      await client.scholarshipWaitlistEntry.updateMany({
-        where: { id: entry.id, status: 'NOTIFIED', releaseKey: openingKey },
-        data: { status: entry.status, releaseKey: entry.releaseKey ?? null },
-      }).catch(() => {})
-      continue
-    }
-    await notify(entry.userId, 'SCHOLARSHIP_WAITLIST_OPENING', title, body, '/dashboard')
     slots--
     notified++
   }

@@ -13,6 +13,7 @@ import {
   sendComprehensiveCandidatePasswordSetup,
   storeComprehensiveCandidateFile,
   validateComprehensiveCandidateInput,
+  comprehensiveInvitePendingWhere,
 } from '@/lib/comprehensive-exam-phase2'
 
 export const runtime = 'nodejs'
@@ -50,6 +51,7 @@ function candidateShape(c: any) {
     reviewedById: c.reviewedById,
     reviewedAt: c.reviewedAt,
     createdAt: c.createdAt,
+    updatedAt: c.updatedAt,
     invitation: invitation
       ? {
           id: invitation.id,
@@ -89,6 +91,7 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
       include: {
         manualPayment: { select: { id: true, status: true, amount: true, invoiceNo: true, receiptNo: true } },
         invitations: { orderBy: { createdAt: 'desc' }, take: 1 },
+        _count: { select: { invitations: { where: { OR: comprehensiveInvitePendingWhere() } } } },
         attempts: {
           orderBy: { createdAt: 'desc' },
           take: 1,
@@ -146,6 +149,7 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
           ? serviceFeePaidByAdmission.has(c.admissionApplicationId)
           : c.submittedBy === 'ADMIN' ? c.manualPayment?.status === 'PAID' : null
         shaped.serviceFeePaid = serviceFeePaid
+        shaped.invitationDispatchPending = c._count.invitations > 0
         shaped.inviteBlockedReason =
           exam.status !== 'READY' ? 'EXAM_NOT_READY' : serviceFeePaid === false ? 'PAYMENT_REQUIRED' : null
         if (shaped.attempt) {

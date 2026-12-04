@@ -21,9 +21,9 @@ let signalSeq = 0
 function reset() {
   currentUser = null
   theses = [
-    { id: 't1', userId: 'student-1', title: 'بحث التخرج الأول', abstract: 'ملخص', defenseStatus: null, defenseDate: new Date(Date.now() + 86400000), committee: '["د. خارجي"]', agentMember: null, defenseMeetingUrl: null },
+    { id: 't1', userId: 'student-1', admissionId: 'a1', title: 'بحث التخرج الأول', abstract: 'ملخص', defenseStatus: null, defenseDate: new Date(Date.now() + 86400000), committee: '["د. خارجي"]', agentMember: null, defenseMeetingUrl: null },
   ]
-  applications = [{ id: 'a1', supervisorId: 'sup-1', userId: 'student-1' }]
+  applications = [{ id: 'a1', supervisorId: 'sup-1', userId: 'student-1' }, { id: 'a2', supervisorId: 'sup-2', userId: 'student-1' }]
   participants = []
   signals = []
   messages = []
@@ -34,13 +34,20 @@ function reset() {
 }
 
 const dbMock: any = {
+  $transaction: async (work: (tx: typeof dbMock) => Promise<unknown>) => work(dbMock),
+  $queryRaw: async (sql: TemplateStringsArray, thesisId: string) => {
+    if (!sql.join('?').includes('FROM "ThesisSubmission" WHERE id = ? FOR UPDATE')) {
+      throw new Error('Unexpected query in defense guest fixture')
+    }
+    return theses.filter(row => row.id === thesisId).map(row => ({ id: row.id }))
+  },
   thesisSubmission: {
     findUnique: async ({ where }: any) => theses.find((t) => t.id === where.id) ?? null,
   },
   admissionApplication: {
     findFirst: async ({ where }: any) =>
       applications.find(
-        (a) => (where.supervisorId === undefined || a.supervisorId === where.supervisorId) && (where.userId === undefined || a.userId === where.userId),
+        (a) => (where.id === undefined || a.id === where.id) && (where.supervisorId === undefined || a.supervisorId === where.supervisorId) && (where.userId === undefined || a.userId === where.userId),
       ) ?? null,
   },
   defenseParticipant: {
@@ -133,6 +140,12 @@ const dbMock: any = {
       const row = { id: `inv-${++inviteSeq}`, createdAt: new Date(), revokedAt: null, lastJoinedAt: null, ...data }
       invites.push(row)
       return row
+    },
+    updateMany: async ({ where, data }: any) => {
+      const row = invites.find(invite => invite.id === where.id && invite.revokedAt === where.revokedAt)
+      if (!row) return { count: 0 }
+      Object.assign(row, data)
+      return { count: 1 }
     },
     update: async ({ where, data }: any) => {
       const row = invites.find((i) => i.id === where.id)
@@ -456,5 +469,38 @@ describe('صفحة تحقق الضيف وبيانات TURN', () => {
     const revoked = await seedInvite('ملغي', { revoked: true })
     const bad = await configRoute.GET(new NextRequest(`http://x/api/webrtc/config?thesisId=t1&inviteToken=${encodeURIComponent(revoked.token)}`))
     expect(bad.status).toBe(403)
+  })
+})
+
+describe('defense supervision is scoped to the exact admission', () => {
+  test('supervisor of a second program cannot enter this defense or obtain TURN credentials', async () => {
+    applications.push({ id: 'a2', supervisorId: 'sup-2', userId: 'student-1' })
+    currentUser = OTHER_SUP
+    expect((await getRoom('thesisId=t1')).status).toBe(403)
+    expect((await postRoom({ thesisId: 't1', peerId: 'cross-program', action: 'join' })).status).toBe(403)
+    const denied = await configRoute.GET(new NextRequest('http://x/api/webrtc/config?thesisId=t1'))
+    expect((await denied.json()).hasTurn).toBe(false)
+  })
+  test('contradictory historical admission denies prior owner and guest access', async () => {
+    const { token } = await seedInvite()
+    applications[0].userId = 'different-student'
+    currentUser = OWNER
+    expect((await getRoom('thesisId=t1')).status).toBe(403)
+    expect((await postRoom({ thesisId: 't1', peerId: 'conflict-owner', action: 'join' })).status).toBe(403)
+    currentUser = null
+    expect((await postRoom({ thesisId: 't1', peerId: 'conflict-guest', action: 'join', inviteToken: token })).status).toBe(403)
+    expect((await guestRoute.GET(new NextRequest('http://x/api/defense/guest/' + token), { params: Promise.resolve({ token }) })).status).toBe(410)
+    settings = [{ key: 'TURN_URL', value: 'turn:turn.example.com:3478' }, { key: 'TURN_USERNAME', value: 'aact' }, { key: 'TURN_CREDENTIAL', value: 'fixture' }]
+    const ice = await configRoute.GET(new NextRequest('http://x/api/webrtc/config?thesisId=t1&inviteToken=' + token))
+    expect((await ice.json()).hasTurn).toBe(false)
+    expect(participants).toHaveLength(0)
+    expect(theses[0].admissionId).toBe('a1')
+  })
+  test('an unlinked historical defense needs administrative reconciliation before supervisor access', async () => {
+    theses[0].admissionId = null
+    currentUser = ASSIGNED_SUP
+    expect((await getRoom('thesisId=t1')).status).toBe(403)
+    currentUser = ADMIN
+    expect((await getRoom('thesisId=t1')).status).toBe(200)
   })
 })

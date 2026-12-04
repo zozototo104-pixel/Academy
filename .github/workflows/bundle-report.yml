@@ -1,6 +1,8 @@
 name: bundle-report
 
 on:
+  push:
+    branches: [feat/graduation-research-workflow]
   pull_request:
     branches: [main]
 

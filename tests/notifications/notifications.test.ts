@@ -142,8 +142,12 @@ describe('وصلات الواجهة — التعليم عند المشاهدة �
     expect(shell).toContain('adminTabForNotification(n, params)')
     expect(shell).toContain('navigate(view as any, adminTab ? { ...routeParams, tab: adminTab } : routeParams)')
     expect(shell).toContain("navigate('admin' as any, { tab: adminTab })")
-    expect(adminView).toContain("new URLSearchParams(window.location.search).get('tab')")
-    expect(adminView).toContain('window.requestAnimationFrame(() => setActiveTab(tab))')
+    expect(adminView).toContain('const searchParams = useSearchParams()')
+    expect(adminView).toContain("searchParams?.get('tab')")
+    expect(adminView).toContain("allowedAdminTabs.has(requestedTab) ? requestedTab : 'admissions'")
+    expect(adminView).toContain("url.searchParams.set('tab', tab)")
+    expect(adminView).toContain("window.history.pushState({ aact: true }, '', url.pathname + url.search + url.hash)")
+    expect(adminView).toContain('onValueChange={setActiveTab}')
   })
 
   test('الجرس يجدول تعليم المعروض عند الفتح عبر PATCH ids', () => {

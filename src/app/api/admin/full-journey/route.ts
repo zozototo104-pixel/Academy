@@ -683,6 +683,7 @@ async function createAcademicAndFinancialJourney(
       aiRecommendation: 'البحث مؤهل ومقبول ضمن رحلة الاختبار.',
       defenseCompletedAt: new Date(),
       defenseMinutes: 'محضر QA يؤكد معرفة الطالب بالمنهج والبحث.',
+      writtenScore: 88,
       resultScore: 91,
       passed: true,
       reviewedAt: new Date(),
@@ -803,6 +804,41 @@ async function cleanupFullJourneyByStamp(stamp: string) {
 
   const counts: Record<string, number> = {}
   const remember = (name: string, result: { count: number }) => { counts[name] = result.count }
+
+  // Recording probes use only uniquely named synthetic attempts in the
+  // independently verified QA database. Remove the object BEFORE the
+  // cascading deletion of the database reference, and fail on uncertainty.
+  if (student && program) {
+    const prefix = 'qa-recording-' + stamp + '-'
+    const sessions = await db.defenseSession.findMany({
+      where: { id: { startsWith: prefix }, thesisId: { in: thesisIds },
+        thesis: { userId: student.id, admission: { userId: student.id, programId: program.id } } },
+      select: { id: true, archiveEntries: { where: { kind: 'RECORDING' },
+        select: { storageKey: true, storageProvider: true } } },
+    })
+    if (sessions.length) {
+      if (!(await verifyJourneyQaDatabase())) throw new Error('Recording fixture cleanup requires attested QA preview')
+      const { deleteStoredFile } = await import('@/lib/storage')
+      let removed = 0
+      for (const session of sessions) {
+        if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(session.id.slice(prefix.length))) {
+          throw new Error('Invalid QA recording session identity')
+        }
+        for (const entry of session.archiveEntries) {
+          if (entry.storageProvider !== 's3' || !entry.storageKey?.startsWith('defense-recordings/session/' + session.id + '/') ||
+              entry.storageKey.split('/').some(segment => segment === '.' || segment === '..')) {
+            throw new Error('Unexpected QA recording storage scope')
+          }
+          if (!await deleteStoredFile(entry.storageKey, true)) throw new Error('QA recording object deletion failed; retaining database reference')
+          removed++
+        }
+      }
+      counts.recordingObjects = removed
+      remember('recordingAuditLogs', await db.auditLog.deleteMany({ where: {
+        entity: 'DefenseSession', entityId: { in: sessions.map(session => session.id) }, action: 'DEFENSE_ARCHIVE_RECORDING',
+      } }))
+    }
+  }
 
   remember('contactMessages', await db.contactMessage.deleteMany({ where: { subject: contactSubject } }))
   remember('emailLogs', await db.emailLog.deleteMany({ where: { OR: [{ to: email }, { subject: { contains: stamp } }] } }))
@@ -955,7 +991,31 @@ async function createServiceAndContact(admin: { id: string; name: string }, stam
   return { service, serviceInvoice, servicePaid, deliverable, contact }
 }
 
-export async function GET() {
+// Server-reported Neon identity, not a comparison of connection string labels.
+// Never return credentials, hostnames, user records or migration contents.
+async function verifyJourneyQaDatabase() {
+  if (process.env.VERCEL_ENV !== 'preview' || process.env.AACT_PREVIEW_DB_ISOLATED !== 'true') return null
+  const expected = process.env.AACT_QA_DB_IDENTITY?.trim()
+  if (!expected || !/^[a-z0-9-]+:br-[a-z0-9-]+:[a-zA-Z0-9_-]+$/.test(expected)) return null
+  const [identity] = await db.$queryRaw<Array<{ project_id: string | null; branch_id: string | null; database_name: string }>>`
+    SELECT current_setting('neon.project_id', true) AS project_id,
+           current_setting('neon.branch_id', true) AS branch_id,
+           current_database() AS database_name
+  `
+  if (!identity?.project_id || !identity.branch_id || !identity.database_name) return null
+  const actual = [identity.project_id, identity.branch_id, identity.database_name].join(':')
+  if (actual !== expected) return null
+  const { createHash } = await import('node:crypto')
+  return createHash('sha256').update(actual).digest('hex')
+}
+
+export async function GET(req: NextRequest) {
+  // Deliberately read-only and usable before the first login/session write.
+  // Only a non-secret hash is exposed after verification; production fails closed.
+  if (req.nextUrl.searchParams.get('qaDbIdentity') === '1') {
+    const fingerprint = await verifyJourneyQaDatabase().catch(() => null)
+    return NextResponse.json({ qaDatabaseVerified: !!fingerprint, ...(fingerprint ? { fingerprint } : {}) }, { status: fingerprint ? 200 : 403, headers: { 'Cache-Control': 'no-store' } })
+  }
   try {
     await requireAdmin()
     const recent = await db.auditLog.findMany({
@@ -973,6 +1033,9 @@ export async function GET() {
 export async function DELETE(req: NextRequest) {
   try {
     await requireAdmin()
+    if (process.env.VERCEL_ENV === 'preview' && !(await verifyJourneyQaDatabase().catch(() => false))) {
+      return NextResponse.json({ ok: false, error: 'QA database identity not verified' }, { status: 403, headers: { 'Cache-Control': 'no-store' } })
+    }
     const body = await req.json().catch(() => ({}))
     const stamp = String(body?.stamp || '').trim()
     const cleanup = await cleanupFullJourneyByStamp(stamp)
@@ -992,6 +1055,9 @@ export async function POST() {
       )
     }
     const adminUser = await requireAdmin()
+    if (process.env.VERCEL_ENV === 'preview' && !(await verifyJourneyQaDatabase().catch(() => null))) {
+      return NextResponse.json({ ok: false, error: 'QA database identity not verified' }, { status: 403, headers: { 'Cache-Control': 'no-store' } })
+    }
     const admin = { id: adminUser.id, name: adminUser.name || 'QA Admin' }
     const stamp = runStamp()
     const startedAt = Date.now()

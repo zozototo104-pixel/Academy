@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { isAssignedStudent } from '@/lib/supervisor-scope'
+import { db } from '@/lib/db'
 
 // دعوات المناقشين الخارجيين لقاعة المناقشة + بوابة دخول القاعة.
 // قرار حارس 2026-10-30: حاضرون المناقشة هم مشرف الطالب الخاص + مناقشون خارجيون
@@ -41,12 +41,13 @@ export function defenseGuestInviteProblem(invite: any): 'NOT_FOUND' | 'REVOKED' 
 
 export async function createDefenseGuestInvite(
   db: any,
-  input: { thesisId: string; name: string; role?: string; expiresAt: Date; createdById?: string | null },
+  input: { thesisId: string; sessionId?: string | null; name: string; role?: string; expiresAt: Date; createdById?: string | null },
 ): Promise<{ invite: any; token: string }> {
   const token = generateDefenseGuestToken()
   const invite = await db.defenseGuestInvite.create({
     data: {
       thesisId: input.thesisId,
+      sessionId: input.sessionId ?? null,
       name: input.name,
       role: input.role === 'AGENT' ? 'AGENT' : 'COMMITTEE',
       tokenHash: hashDefenseToken(token),
@@ -57,11 +58,23 @@ export async function createDefenseGuestInvite(
   return { invite, token }
 }
 
+// A linked historical admission must match the original research owner.
+export async function legacyDefenseAdmissionMatches(thesis: { userId: string; admissionId?: string | null }, client: Pick<typeof db, 'admissionApplication'> = db) {
+  return !thesis.admissionId || !!(await client.admissionApplication.findFirst({
+    where: { id: thesis.admissionId, userId: thesis.userId }, select: { id: true },
+  }))
+}
+
 // بوابة دخول قاعة المناقشة لمستخدمي المنصة:
 // الأدمن دائماً، الطالب لقاعته فقط، المشرف لطلابه المسندين فقط — الباقي عبر دعوة ضيف.
-export async function canEnterDefenseRoom(thesis: { userId: string }, user: { id: string; role: string; name?: string | null }): Promise<boolean> {
+export async function canEnterDefenseRoom(thesis: { userId: string; admissionId?: string | null }, user: { id: string; role: string; name?: string | null }, client: Pick<typeof db, 'admissionApplication'> = db): Promise<boolean> {
   if (user.role === 'ADMIN') return true
-  if (user.role === 'STUDENT') return thesis.userId === user.id
-  if (user.role === 'SUPERVISOR') return isAssignedStudent({ id: user.id, name: user.name ?? null, role: user.role } as any, thesis.userId)
+  if (user.role === 'STUDENT') return thesis.userId === user.id && await legacyDefenseAdmissionMatches(thesis, client)
+  if (user.role === 'SUPERVISOR' && thesis.admissionId) {
+    // A supervisor in one program cannot enter another program's defense.
+    return !!(await client.admissionApplication.findFirst({
+      where: { id: thesis.admissionId, userId: thesis.userId, supervisorId: user.id }, select: { id: true },
+    }))
+  }
   return false
 }

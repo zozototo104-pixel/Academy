@@ -91,8 +91,8 @@ const db: any = {
   bookKnowledgeItem: { findMany: async () => [] },
   examDraft: { deleteMany: async () => ({ count: 1 }) },
   thesisSubmission: {
-    findFirst: async () => thesis,
-    findMany: async () => [],
+    findFirst: async ({ where }: any = {}) => !where?.id || where.id === thesis?.id ? thesis : null,
+    findMany: async () => thesis ? [{ id: thesis.id }] : [],
     update: async ({ data }: any) => { Object.assign(thesis, data); return thesis },
   },
   defenseMessage: {
@@ -509,12 +509,13 @@ describe('academic B1 safety', () => {
   test('NEEDS_REVIEW defense cannot be restarted and existing messages are not deleted', async () => {
     const res = await defenseRoute.POST(new NextRequest('https://academy.test/api/defense', {
       method: 'POST',
-      body: JSON.stringify({ action: 'start' }),
+      body: JSON.stringify({ action: 'start', thesisId: 'thesis-1' }),
       headers: { 'content-type': 'application/json' },
     }))
     const payload = await body(res as any)
     expect(res.status).toBe(409)
-    expect(payload.code).toBe('DEFENSE_NEEDS_REVIEW')
+    // Independent legacy examination is now denied in every state, including review.
+    expect(payload.code).toBe('HUMAN_DEFENSE_REQUIRED')
     expect(calls).not.toContain('defense.deleteMany')
     expect(defenseMessages).toHaveLength(1)
   })
@@ -587,5 +588,14 @@ describe('academic B1 safety', () => {
     const exam = payload.certificate.academicRecord.comprehensiveExams[0]
     expect(exam.score).toBe(88)
     expect(exam.rawScore).toBe(72)
+  })
+})
+
+describe('selected defense thesis', () => {
+  test('an unknown explicit thesis ID cannot resolve to another defense of the same student', async () => {
+    const res = await defenseRoute.POST(new NextRequest('https://academy.test/api/defense', {
+      method: 'POST', body: JSON.stringify({ action: 'start', thesisId: 'another-thesis' }),
+    }))
+    expect(res.status).toBe(404)
   })
 })

@@ -1,6 +1,9 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { formatISO, isValid, parseISO } from 'date-fns'
+import { ar } from 'date-fns/locale/ar'
+import { Calendar } from '@/components/ui/calendar'
 import { api, useAppStore } from '@/lib/store'
 import { peekPendingReturnView, setPendingReturnView } from '@/lib/pending-return-view'
 import { ADMISSION_GUIDE, ACADEMY_INFO } from '@/lib/academyData'
@@ -230,14 +233,66 @@ const ALLOWED_FILE_MIME = [
 ]
 const ALLOWED_FILE_RE = /\.(jpe?g|png|webp|heic|heif|pdf|doc|docx|xlsx|xls|txt|csv)$/i
 
+function BirthDateField({ value, required, onChange }: { value: string; required: boolean; onChange: (value: string) => void }) {
+  const [open, setOpen] = useState(false)
+  const [missing, setMissing] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const parsed = parseISO(value)
+  const selected = isValid(parsed) ? parsed : undefined
+  const today = new Date()
+
+  function close() {
+    setOpen(false)
+    trigger.current?.focus()
+  }
+
+  return (
+    <div dir="rtl" className="min-w-0 space-y-2">
+      <div className="flex flex-wrap gap-1">
+        <Button type="button" id="ad-birth" ref={trigger} variant="outline"
+          className="min-w-0 flex-1 justify-start" aria-expanded={open} aria-controls={open ? 'ad-birth-calendar' : undefined}
+          aria-invalid={missing && required && !value} onClick={() => setOpen(!open)}>
+          <CalendarDays aria-hidden="true" />
+          {selected ? selected.toLocaleDateString('ar-PS', { day: 'numeric', month: 'long', year: 'numeric' }) : 'اختر تاريخ الميلاد'}
+        </Button>
+        {value && <Button type="button" variant="ghost" aria-label="مسح تاريخ الميلاد" onClick={() => { onChange(''); close() }}>مسح</Button>}
+      </div>
+      {/* Keep native required validation and the ISO date value used by saved drafts and admissions. */}
+      <input type="date" className="sr-only" tabIndex={-1} aria-hidden="true" required={required} value={value}
+        onChange={event => onChange(event.target.value)} onInvalid={event => {
+          event.preventDefault()
+          setMissing(true)
+          setOpen(true)
+          trigger.current?.focus()
+        }} />
+      {missing && required && !value && <p role="alert" className="text-xs text-red-700">اختر تاريخ الميلاد للتحقق من شرط العمر.</p>}
+      {open && (
+        <div id="ad-birth-calendar" className="@container min-w-0 rounded-lg border bg-white"
+          onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); close() } }}>
+          <Calendar mode="single" dir="rtl" locale={ar} weekStartsOn={6} captionLayout="dropdown"
+            selected={selected} defaultMonth={selected ?? today} startMonth={new Date(Math.min(1900, selected?.getFullYear() ?? 1900), 0, 1)}
+            endMonth={today} disabled={{ after: today }} className="mx-auto max-w-full p-1 [--cell-size:min(2rem,12cqi)]"
+            labels={{ labelMonthDropdown: () => 'الشهر', labelYearDropdown: () => 'السنة', labelPrevious: () => 'الشهر السابق', labelNext: () => 'الشهر التالي' }}
+            formatters={{ formatMonthDropdown: date => date.toLocaleDateString('ar-PS', { month: 'long' }) }}
+            onSelect={day => {
+              if (day) onChange(formatISO(day, { representation: 'date' }))
+              setMissing(false)
+              close()
+            }} />
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function ApplyView() {
   const { toast } = useToast()
-  const { user, applyProgramTitle, applyProgramId, navigate } = useAppStore()
+  const { user, applyProgramTitle, applyProgramId, navigate, applyTab: activeTab, setApplyTab } = useAppStore()
   const [programs, setPrograms] = useState<ProgramLite[]>([])
   const [selectedCategory, setSelectedCategory] = useState(() => readApplyDraft()?.selectedCategory || '')
   const [specializationProgramId, setSpecializationProgramId] = useState(() => readApplyDraft()?.specializationProgramId || '')
   const [generalDisclosureConsentText, setGeneralDisclosureConsentText] = useState('')
-  const [activeTab, setActiveTab] = useState('apply')
+  const setActiveTab = (tab: string) => setApplyTab(tab === 'track' ? 'track' : 'apply')
   const [loading, setLoading] = useState(false)
   const [done, setDone] = useState<{ reference: string; invoice: { invoiceNo: string; amount: number; description: string } | null } | null>(null)
 
@@ -342,7 +397,6 @@ export function ApplyView() {
     }
     if (applyProgramTitle) {
       setForm((f) => ({ ...f, program: applyProgramTitle }))
-      setActiveTab('apply')
     }
   }, [user, applyProgramTitle])
 
@@ -1027,7 +1081,8 @@ export function ApplyView() {
                         </div>
                         <div className="space-y-2">
                           <Label htmlFor="ad-birth" className="flex items-center gap-1"><CalendarDays className="h-3.5 w-3.5 text-[#a8841a]" /> تاريخ الميلاد {selectedRules?.minAge ? '*' : ''}</Label>
-                          <Input id="ad-birth" type="date" required={!isServiceRequest && !!selectedRules?.minAge} dir="ltr" className="text-left" value={form.birthDate} onChange={(e) => setForm({ ...form, birthDate: e.target.value })} />
+                          <BirthDateField value={form.birthDate} required={!isServiceRequest && !!selectedRules?.minAge}
+                            onChange={birthDate => setForm(previous => ({ ...previous, birthDate }))} />
                           {selectedRules?.minAge && <p className="text-[10px] font-bold text-slate-400">سيتم التحقق من شرط العمر الأدنى: {selectedRules.minAge} سنة.</p>}
                         </div>
                         <div className="space-y-2">
@@ -1083,7 +1138,7 @@ export function ApplyView() {
                             <SelectContent className="max-h-72">
                               {filteredPrograms.map((p) => (
                                 <SelectItem key={p.id} value={p.titleAr}>
-                                  {(p.category === 'MASTERS' || p.category === 'DOCTORATE') ? (p.specialty || p.titleAr) : p.titleAr} {p.price != null ? `— ${p.price}$` : ''}
+                                  {(p.category === 'MASTERS' || p.category === 'DOCTORATE') ? (p.specialty || p.titleAr) : p.titleAr} {p.price != null ? `— ${p.price}${"$"}` : ''}
                                 </SelectItem>
                               ))}
                             </SelectContent>

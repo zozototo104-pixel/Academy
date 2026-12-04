@@ -3,6 +3,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { api } from '@/lib/store'
+import { DefenseZoomJoin } from '@/components/aact/DefenseZoomJoin'
+import { ThesisFileReport, type ArchivedThesisFile } from '@/components/aact/ThesisFileReport'
+import { StudentThesisExtensionPanel, type ThesisDeadlineInfo, type ThesisExtensionItem } from '@/components/aact/ThesisExtensions'
+import { deriveThesisJourney, thesisResultLabel, type JourneyState } from '@/lib/thesis-journey'
+import { ThesisTitleAssistance } from '@/components/aact/ThesisTitleAssistance'
+import { ThesisPlanHistory } from '@/components/aact/ThesisPlanHistory'
+import { ThesisDrafts } from '@/components/aact/ThesisDrafts'
+import { ThesisSupervision } from '@/components/aact/ThesisSupervision'
+import { isMandatoryThesisTitle, isReleasedMandatoryTitle } from '@/lib/thesis-title-authority'
+import { writtenScoreLabel, defenseModes, type DefenseMode } from '@/lib/thesis-meeting'
 import { useToast } from '@/hooks/use-toast'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -25,6 +35,7 @@ interface ThesisData {
   id: string
   title: string
   abstract: string
+  planVersion?: number
   fileNote?: string | null
   status: string
   reviewNote?: string | null
@@ -32,6 +43,17 @@ interface ThesisData {
   defenseDate?: string | null
   committee?: string | null
   agentMember?: string | null
+  digest?: ArchivedThesisFile['digest']
+  revisionRequestedVersion?: number | null
+  fileVersion?: number
+  supervisorReadyVersion?: number | null
+  versions?: ArchivedThesisFile[]
+  defenseMode?: DefenseMode
+  defenseSessions?: { id: string; state: string; outcomeDecisions?: { kind: string; phase: string; studentInstructions: string; fileVersion: number; createdAt: string }[] }[]
+  defenseLocation?: string | null
+  defenseAttendance?: string | null
+  writtenScoreCommitteeRecorded?: boolean
+  writtenScore?: number | null
   defenseMeetingUrl?: string | null
   defenseStatus?: string | null
   aiScore?: number | null
@@ -56,7 +78,44 @@ interface ThesisData {
   updatedAt: string
 }
 
+interface ResearchTopic {
+  id: string
+  title: string
+  description?: string | null
+  methodology?: string | null
+  source: string
+}
+interface ResearchTitleSuggestion {
+  id: string
+  title: string
+  rationale: string
+  proposedByName: string
+  proposedByRole: string
+}
+interface ResearchTitleRequest {
+  id: string
+  proposedTitle: string
+  rationale?: string | null
+  status: string
+  adminNote?: string | null
+  createdAt: string
+  reviewedAt?: string | null
+  mandatoryPolicyRef?: string | null
+  mandatoryRevokedAt?: string | null
+  mandatoryRevocationReason?: string | null
+  changeFromThesisId?: string | null
+  changeFromFileVersion?: number | null
+  changeFromTitle?: string | null
+}
+
 interface ThesisPayload {
+  deadline?: ThesisDeadlineInfo | null
+  extensionRequests?: ThesisExtensionItem[]
+  topics: ResearchTopic[]
+  titleRequests: ResearchTitleRequest[]
+  titleSuggestions?: ResearchTitleSuggestion[]
+  titleScopeClear: boolean
+  canRequestUploadedTitleChange?: boolean
   thesis: ThesisData | null
   thesisPlan: {
     title: string
@@ -66,9 +125,11 @@ interface ThesisPayload {
     activities: string[]
     discussionQuestions: string[]
   } | null
-  examsGate: { hasAnyExam: boolean; complete: boolean; missing: Array<{ title: string }> } | null
+  thesisGate: { required: boolean; open: boolean; reasons: string[]; cumulative: number | null } | null
+  admissions: Array<{ id: string; reference?: string | null; programTitle: string; enrollmentStatus: string }>
   admission: {
     id: string
+    programId: string
     reference?: string | null
     status: string
     thesisDeadline?: string | null
@@ -118,6 +179,11 @@ function fmtSize(bytes?: number | null) {
 
 // صفحة بحث التخرج للطالب: الخطة والتسليم ورفع الملف ومعالجته والمناقشة والنتيجة.
 export function StudentThesisTab() {
+  const [selectedAdmissionId, setSelectedAdmissionId] = useState('')
+  return <StudentThesisWorkspace key={selectedAdmissionId || 'default'} admissionId={selectedAdmissionId} onSelectAdmission={setSelectedAdmissionId} />
+}
+
+function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionId: string; onSelectAdmission: (id: string) => void }) {
   const { toast } = useToast()
   const [data, setData] = useState<ThesisPayload | null>(null)
   const [loading, setLoading] = useState(true)
@@ -128,42 +194,35 @@ export function StudentThesisTab() {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   const load = useCallback(() => {
-    api<ThesisPayload>('/api/thesis')
+    api<ThesisPayload>('/api/thesis' + (admissionId ? '?admissionId=' + encodeURIComponent(admissionId) : ''))
       .then((d) => {
+        if (['CANCELLED','POSTPONED','COMPLETED'].includes(d.thesis?.defenseSessions?.[0]?.state || '') || (d.thesis?.defenseMode && d.thesis.defenseMode !== 'ACADEMY')) setRoomOpen(false)
         setData(d)
         setLoadError('')
       })
       .catch((e: any) => setLoadError(e.message || 'تعذر تحميل بيانات البحث'))
       .finally(() => setLoading(false))
-  }, [])
+  }, [admissionId])
   useEffect(load, [load])
 
   const thesis = data?.thesis ?? null
 
-  // دفع معالجة الملف (استخراج/تحليل) خطوة بخطوة حتى الجاهزية أو الفشل
-  const kickProcessing = useCallback(async () => {
+  const extractionStatus = thesis?.extractionStatus
+  useEffect(() => {
+    if (!['UPLOADED', 'EXTRACTING', 'ANALYZING'].includes(extractionStatus || '') && !(thesis?.status === 'SCHEDULED' && thesis.defenseSessions?.length)) return
+    const timer = window.setInterval(load, 15000)
+    return () => window.clearInterval(timer)
+  }, [extractionStatus, thesis?.status, thesis?.defenseSessions?.length, load])
+
+  async function kickProcessing() {
     if (!thesis || processingRef.current) return
     processingRef.current = true
     try {
-      for (let i = 0; i < 24; i++) {
-        const d = await api<{ thesis?: { extractionStatus?: string } }>(`/api/thesis/${thesis.id}/process-step`, { method: 'POST' })
-        const st = d?.thesis?.extractionStatus
-        if (!st || st === 'READY' || st === 'FAILED') break
-        await new Promise((r) => setTimeout(r, 1200))
-      }
+      await api(`/api/thesis/${thesis.id}/process-step`, { method: 'POST', body: JSON.stringify({ fileVersion: thesis.fileVersion }) })
     } catch {
-      // الخطأ يظهر من حالة الاستخراج بعد إعادة التحميل
-    } finally {
-      processingRef.current = false
-      load()
-    }
-  }, [thesis, load])
-
-  useEffect(() => {
-    if (thesis && ['UPLOADED', 'EXTRACTING', 'ANALYZING'].includes(thesis.extractionStatus || '')) {
-      void kickProcessing()
-    }
-  }, [thesis, kickProcessing])
+      toast({ title: 'تعذر استئناف معالجة الملف', variant: 'destructive' })
+    } finally { processingRef.current = false; load() }
+  }
 
   const uploadFile = async (file: File) => {
     if (!thesis) return
@@ -184,6 +243,7 @@ export function StudentThesisTab() {
         const slice = file.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE)
         const fd = new FormData()
         fd.set('thesisId', thesis.id)
+        fd.set('fileVersion', String(thesis.fileVersion ?? 0))
         fd.set('uploadId', uploadId)
         fd.set('index', String(i))
         fd.set('total', String(total))
@@ -195,6 +255,7 @@ export function StudentThesisTab() {
       }
       const done = new FormData()
       done.set('thesisId', thesis.id)
+      done.set('fileVersion', String(thesis.fileVersion ?? 0))
       done.set('uploadId', uploadId)
       done.set('total', String(total))
       done.set('fileName', file.name)
@@ -234,14 +295,29 @@ export function StudentThesisTab() {
   }
 
   const admission = data?.admission ?? null
-  const gate = data?.examsGate ?? null
+  const gate = data?.thesisGate ?? null
   const plan = data?.thesisPlan ?? null
-  const canSubmitPlan = !thesis || ['PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status)
-  const canSubmitFinal = thesis && ['PLAN_APPROVED', 'FINAL_NEEDS_REVISION'].includes(thesis.status)
+  const latestTitleRequest = data?.titleRequests?.[0] || null
+  const approvedTitle = latestTitleRequest?.status === 'APPROVED' ? latestTitleRequest : null
+  const planStageOpen = Boolean(gate?.open) && (!thesis || ['PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status))
+  const titleStageOpen = Boolean(gate?.open) && (!thesis || ['PLAN_SUBMITTED', 'PLAN_APPROVED', 'PLAN_NEEDS_REVISION', 'NEEDS_REVISION'].includes(thesis.status) || data?.canRequestUploadedTitleChange || latestTitleRequest?.changeFromThesisId)
+  const canSubmitPlan = planStageOpen && latestTitleRequest?.status !== 'PENDING' && Boolean(approvedTitle || thesis?.title)
+  const deadline = data?.deadline ?? null
+  const canRequestExtension = Boolean(admission && ['SUPERVISOR_ASSIGNED', 'THESIS'].includes(admission.status) &&
+    data?.admissions.some(item => item.id === admission.id && item.enrollmentStatus === 'ACTIVE') &&
+    !['SCHEDULED', 'RESULT_APPROVED'].includes(thesis?.status || ''))
+  const canSubmitFinal = Boolean(gate?.open && !deadline?.expired && thesis && ['PLAN_APPROVED', 'FINAL_NEEDS_REVISION'].includes(thesis.status))
   const committee = committeeNames(thesis?.committee)
-  const showDefense = !!thesis && (!!thesis.defenseDate || thesis.status === 'SCHEDULED' || thesis.status === 'RESULT_APPROVED')
+  const outcomes = thesis?.defenseSessions?.[0]?.outcomeDecisions || []
+  const lastOutcome = outcomes.at(-1)
+  const pendingOutcome = !!lastOutcome && ['CONDITIONAL_PASS','REVISION_REQUIRED','REDEFENSE_REQUIRED'].includes(lastOutcome.kind)
+  const showDefense = !!thesis && (!!thesis.defenseDate || thesis.status === 'SCHEDULED' || thesis.status === 'RESULT_APPROVED' || pendingOutcome)
+  const inactiveDefense = pendingOutcome || ['CANCELLED','POSTPONED','COMPLETED'].includes(thesis?.defenseSessions?.[0]?.state || '')
   const extraction = thesis?.extractionStatus || null
   const processing = !!extraction && ['UPLOADED', 'EXTRACTING', 'ANALYZING'].includes(extraction)
+  const journey = deriveThesisJourney({ admissionStatus: admission?.status, enrollmentStatus: data?.admissions?.find(item => item.id === admission?.id)?.enrollmentStatus, gate, titleRequest: latestTitleRequest, thesis, titleScopeClear: data?.titleScopeClear, deadlineExpired: deadline?.expired })
+  const journeyLabels: Record<JourneyState, string> = { DONE: 'مكتمل', CURRENT: 'متاح / قيد الإجراء', BLOCKED: 'مغلق', ATTENTION: 'يحتاج إجراء', HISTORICAL: 'سجل سابق' }
+  const journeyColors: Record<JourneyState, string> = { DONE: 'text-emerald-700 bg-emerald-50', CURRENT: 'text-blue-800 bg-blue-50', BLOCKED: 'text-slate-600 bg-slate-100', ATTENTION: 'text-amber-800 bg-amber-50', HISTORICAL: 'text-slate-700 bg-slate-100' }
 
   return (
     <div className="space-y-4">
@@ -270,27 +346,53 @@ export function StudentThesisTab() {
                 <User2 className="h-3.5 w-3.5 text-[#a8841a]" /> المشرف: {admission.supervisorName}
               </span>
             )}
-            {admission?.thesisDeadline && (
+            {deadline?.effective && (
               <span className="flex items-center gap-1.5">
-                <CalendarClock className="h-3.5 w-3.5 text-[#a8841a]" /> آخر مهلة لتسليم البحث: {fmtDate(admission.thesisDeadline)}
+                <CalendarClock className="h-3.5 w-3.5 text-[#a8841a]" /> آخر مهلة لتسليم البحث: {fmtDate(deadline.effective, true)}
               </span>
             )}
           </div>
+          {(data?.admissions?.length || 0) > 1 && (
+            <div className="space-y-1.5">
+              <Label htmlFor="thesis-admission">التسجيل الدراسي</Label>
+              <select id="thesis-admission" value={admission?.id || ''} onChange={e => onSelectAdmission(e.target.value)} disabled={uploadPct !== null || roomOpen} className="w-full rounded-lg border border-slate-200 bg-white p-2 text-sm">
+                {data?.admissions.map(a => <option key={a.id} value={a.id}>{a.programTitle}{a.reference ? ' — ' + a.reference : ''}{a.enrollmentStatus === 'COMPLETED' ? ' (مكتمل)' : ''}</option>)}
+              </select>
+            </div>
+          )}
           {!admission && (
             <p className="rounded-xl bg-amber-50 p-3 text-xs font-bold leading-relaxed text-amber-800 ring-1 ring-amber-200">
               يظهر مسار بحث التخرج بعد إتمام التسجيل النهائي في البرنامج (سداد الرسوم واعتماد الإدارة وتعيين المشرف).
             </p>
           )}
-          {gate?.hasAnyExam && !gate.complete && (
+          {gate && !gate.open && (
             <div className="rounded-xl bg-amber-50 p-3 ring-1 ring-amber-200">
               <p className="flex items-center gap-1.5 text-xs font-black text-amber-800">
-                <AlertTriangle className="h-4 w-4" /> تسليم البحث يتطلب اجتياز جميع الامتحانات أولاً
+                <AlertTriangle className="h-4 w-4" /> مسار التسليم غير مفتوح حاليًا
               </p>
-              {gate.missing.length > 0 && (
-                <p className="mt-1 text-[11px] font-bold leading-relaxed text-amber-700">المتبقي: {gate.missing.map((m) => m.title).join('، ')}</p>
-              )}
+              {gate.reasons.map((reason, index) => <p key={index} className="mt-1 text-[11px] font-bold leading-relaxed text-amber-700">{reason}</p>)}
             </div>
           )}
+          {gate?.open && <p className="text-xs font-bold text-emerald-700">استوفيت شروط فتح البحث — لا يُشترط نجاح المعدل التراكمي قبل البحث.</p>}
+          {admission && deadline?.effective && <StudentThesisExtensionPanel key={admission.id} admissionId={admission.id} deadline={deadline} requests={data?.extensionRequests || []} canRequest={canRequestExtension} onDone={load} />}
+        </CardContent>
+      </Card>
+
+      <Card className="border-[#0f2b46]/10 bg-white" dir="rtl">
+        <CardContent className="space-y-3 p-4">
+          <h4 className="text-sm font-black text-[#0f2b46]">رحلة بحث التخرج</h4>
+          <p className="text-xs text-slate-600">تُعرض حالة المراحل لهذا التسجيل من بيانات الأكاديمية؛ لا يفتح هذا العرض صلاحيات التسليم أو المناقشة.</p>
+          <ol className="grid gap-2 sm:grid-cols-2">
+            {journey.map((stage, index) => (
+              <li key={stage.id} className="rounded-lg border border-slate-200 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="text-xs font-black text-[#0f2b46]">{index + 1}. {stage.title}</span>
+                  <span className={'rounded px-2 py-1 text-[10px] font-bold ' + journeyColors[stage.state]}>{journeyLabels[stage.state]}</span>
+                </div>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">{stage.detail}</p>
+              </li>
+            ))}
+          </ol>
         </CardContent>
       </Card>
 
@@ -355,6 +457,10 @@ export function StudentThesisTab() {
               </div>
             )}
 
+            <ThesisPlanHistory key={thesis.id} thesisId={thesis.id} updatedAt={thesis.updatedAt} />
+            <ThesisDrafts key={'draft-' + thesis.id} thesisId={thesis.id} updatedAt={thesis.updatedAt} />
+            <ThesisSupervision key={'supervision-' + thesis.id} thesisId={thesis.id} updatedAt={thesis.updatedAt} />
+            <ThesisFileReport {...thesis} />
             {/* ملف البحث والمعالجة */}
             {UPLOADABLE.includes(thesis.status) && (
               <div className="space-y-2.5 border-t border-dashed pt-3">
@@ -362,11 +468,11 @@ export function StudentThesisTab() {
                   <FileText className="h-4 w-4 text-[#a8841a]" /> ملف البحث النهائي (PDF أو DOCX — حتى 20MB)
                 </p>
                 {thesis.fileName ? (
-                  <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-600">
-                    <Badge className="bg-slate-100 text-slate-600 hover:bg-slate-100">
-                      {thesis.fileName}
-                      {thesis.fileSize ? ` · ${fmtSize(thesis.fileSize)}` : ''}
-                    </Badge>
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-xs font-bold text-slate-600">
+                    <div className="min-w-0 max-w-full rounded-md bg-slate-100 px-2 py-1 text-slate-600">
+                      <span className="block whitespace-normal [overflow-wrap:anywhere]" dir="auto">{thesis.fileName}</span>
+                      {thesis.fileSize ? <span className="block text-[10px]" dir="ltr">{fmtSize(thesis.fileSize)}</span> : null}
+                    </div>
                     {thesis.downloadUrl && (
                       <a href={thesis.downloadUrl} className="font-black text-[#a8841a] underline" target="_blank" rel="noreferrer">
                         تحميل الملف
@@ -408,7 +514,7 @@ export function StudentThesisTab() {
                       if (f) void uploadFile(f)
                     }}
                   />
-                  <Button size="sm" variant="outline" disabled={uploadPct !== null} onClick={() => fileInputRef.current?.click()} className="font-black">
+                  <Button size="sm" variant="outline" disabled={uploadPct !== null || !gate?.open || (thesis.status === 'SUBMITTED' && (Boolean(thesis.fileName) || Boolean(deadline?.expired)))} onClick={() => fileInputRef.current?.click()} className="font-black">
                     {uploadPct !== null ? <Loader2 className="ml-1 h-4 w-4 animate-spin" /> : <FileUp className="ml-1 h-4 w-4" />}
                     {uploadPct !== null ? `جارٍ الرفع… ${uploadPct}%` : thesis.fileName ? 'استبدال الملف' : 'رفع ملف البحث'}
                   </Button>
@@ -419,12 +525,44 @@ export function StudentThesisTab() {
         </Card>
       )}
 
+      {isMandatoryThesisTitle(latestTitleRequest) && latestTitleRequest && <Card className="border-amber-200 bg-amber-50" dir="rtl">
+        <CardContent className="space-y-1 p-4 text-sm">
+          <h4 className="font-bold text-amber-900">عنوان معيّن بقرار أكاديمي إلزامي</h4>
+          <p className="font-bold">{latestTitleRequest.proposedTitle}</p>
+          <p>مرجع القرار: {latestTitleRequest.mandatoryPolicyRef}</p>
+          <p>السبب: {latestTitleRequest.rationale}</p>
+          <p className="text-xs">يمكنك إعداد الخطة بهذا العنوان. لمراجعة الإلزام، تواصل مع الإدارة؛ لا يلغيه اقتراح عنوان بديل.</p>
+        </CardContent>
+      </Card>}
+      {/* اختيار العنوان واعتماده قبل خطة البحث */}
+      {admission && titleStageOpen && (
+        <ThesisTitleChoice
+          key={admission.id + ':' + (latestTitleRequest?.id || 'new') + ':' + (latestTitleRequest?.status || '')}
+          admissionId={admission.id}
+          programId={admission.programId}
+          topics={data?.topics || []}
+          requests={data?.titleRequests || []}
+          suggestions={data?.titleSuggestions || []}
+          scopeClear={Boolean(data?.titleScopeClear)}
+          fileLocked={Boolean(thesis?.fileName || thesis?.downloadUrl)}
+          uploadedChange={data?.canRequestUploadedTitleChange && thesis ? { thesisId: thesis.id, fileVersion: thesis.fileVersion ?? 0 } : undefined}
+          existingTitle={thesis?.title}
+          onDone={load}
+        />
+      )}
+
       {/* نموذج التسليم */}
       {admission && (canSubmitPlan || canSubmitFinal) && (
         <ThesisSubmitForm
-          key={`${thesis?.id || 'new'}-${canSubmitFinal ? 'FINAL' : 'PLAN'}-${thesis?.updatedAt || ''}`}
+          key={`${thesis?.id || 'new'}-${canSubmitFinal ? 'FINAL' : 'PLAN'}-${thesis?.planVersion ?? 0}-${thesis?.fileVersion ?? 0}-${approvedTitle?.id || ''}-${approvedTitle?.proposedTitle || ''}`}
           stage={canSubmitFinal ? 'FINAL' : 'PLAN'}
-          initialTitle={thesis?.title || ''}
+          admissionId={admission.id}
+          finalFileReady={!canSubmitFinal || Boolean(thesis?.downloadUrl && (thesis.revisionRequestedVersion == null || (thesis.fileVersion ?? 0) > thesis.revisionRequestedVersion))}
+          topicRequestId={!canSubmitFinal ? approvedTitle?.id : undefined}
+          planVersion={thesis?.planVersion ?? 0}
+          thesisId={thesis?.id}
+          fileVersion={thesis?.fileVersion}
+          initialTitle={canSubmitFinal ? thesis?.title || '' : approvedTitle?.proposedTitle || thesis?.title || ''}
           initialAbstract={thesis?.abstract || ''}
           onDone={load}
         />
@@ -432,7 +570,7 @@ export function StudentThesisTab() {
       {thesis?.status === 'PLAN_SUBMITTED' && (
         <Card className="border-[#0f2b46]/10 bg-[#fbf8ef]">
           <CardContent className="p-4 text-center text-xs font-bold leading-relaxed text-slate-600">
-            خطتك بانتظار اعتماد الإدارة/المشرف — ستظهر هنا ملاحظاتهم وقرارهم فور صدوره، وبعد الاعتماد يمكنك تسليم البحث النهائي ورفع ملفه.
+            خطتك بانتظار اعتماد الإدارة/المشرف — ستظهر هنا ملاحظاتهم وقرارهم فور صدوره، وبعد الاعتماد يمكنك رفع ملف البحث النهائي ثم تسليمه.
           </CardContent>
         </Card>
       )}
@@ -453,8 +591,9 @@ export function StudentThesisTab() {
             </h4>
             <div className="space-y-1.5 text-xs font-bold text-white/85">
               <p className="flex items-center gap-1.5">
-                <CalendarClock className="h-4 w-4 text-[#e0b83a]" /> الموعد: {fmtDate(thesis.defenseDate, true)}
+                <CalendarClock className="h-4 w-4 text-[#e0b83a]" /> {pendingOutcome ? 'المحاولة السابقة مكتملة؛ يلزم تنفيذ القرار أدناه' : thesis.defenseSessions?.[0]?.state === 'COMPLETED' ? 'انتهت المحاولة' : inactiveDefense ? (thesis.defenseSessions?.[0]?.state === 'CANCELLED' ? 'أُلغي الموعد السابق — لا يوجد موعد نافذ' : 'تأجلت المناقشة — بانتظار موعد جديد') : <>الموعد: {fmtDate(thesis.defenseDate, true)}</>}
               </p>
+              <p>طريقة المناقشة: {defenseModes[thesis.defenseMode || 'ACADEMY']} {thesis.defenseLocation}</p>
               {committee.length > 0 && (
                 <p className="flex items-start gap-1.5">
                   <Users2 className="mt-0.5 h-4 w-4 shrink-0 text-[#e0b83a]" /> اللجنة: {committee.join('، ')}
@@ -468,16 +607,17 @@ export function StudentThesisTab() {
               )}
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button onClick={() => setRoomOpen(true)} className="bg-[#c9a227] font-black text-black hover:bg-[#e0b83a]">
+              {!inactiveDefense && (!thesis.defenseMode || thesis.defenseMode === 'ACADEMY') && <Button onClick={() => setRoomOpen(true)} className="bg-[#c9a227] font-black text-black hover:bg-[#e0b83a]">
                 <Video className="ml-1 h-4 w-4" /> دخول قاعة المناقشة
-              </Button>
-              {thesis.defenseMeetingUrl && (
+              </Button>}
+              {!inactiveDefense && thesis.status === 'SCHEDULED' && thesis.defenseMode === 'ZOOM' && thesis.defenseSessions?.[0]?.id && <DefenseZoomJoin key={thesis.defenseSessions[0].id} sessionId={thesis.defenseSessions[0].id} title={thesis.title} />}
+              {!inactiveDefense && thesis.defenseMeetingUrl && (thesis.defenseMode !== 'ZOOM' || !thesis.defenseSessions?.length) && (
                 <a
                   href={thesis.defenseMeetingUrl}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-1.5 rounded-md border border-white/40 px-3 py-2 text-xs font-black text-white transition hover:bg-white/10">
-                  <ExternalLink className="h-4 w-4" /> الاجتماع الخارجي (Zoom)
+                  <ExternalLink className="h-4 w-4" /> دخول الاجتماع الخارجي
                 </a>
               )}
               {thesis.recordingUrl && (
@@ -502,13 +642,15 @@ export function StudentThesisTab() {
                 <p className="mt-2 whitespace-pre-wrap break-words text-xs font-semibold leading-relaxed text-white/85">{thesis.defenseMinutes}</p>
               </details>
             )}
+            {pendingOutcome && lastOutcome && <div className="rounded-xl bg-white/10 p-3 text-xs leading-relaxed"><p className="font-black text-[#e0b83a]">{lastOutcome.kind === 'CONDITIONAL_PASS' ? 'اجتياز مشروط بإقرار التعديلات' : lastOutcome.kind === 'REVISION_REQUIRED' ? 'تعديلات جوهرية ثم إعادة المناقشة' : 'إعادة المناقشة مطلوبة'}</p><p className="whitespace-pre-wrap">{lastOutcome.studentInstructions}</p><p>ليست نتيجة تخرج نهائية. راجع إجراءات النسخة والموعد في المنصة.</p></div>}
             {thesis.status === 'RESULT_APPROVED' && thesis.resultScore != null && (
               <div className="flex items-center gap-3 rounded-xl bg-white/10 p-3">
                 <span className="text-2xl font-black text-[#e0b83a]">{thesis.resultScore}</span>
                 <span className="text-xs font-bold leading-relaxed">
                   الدرجة النهائية للمناقشة
+                  {thesis.writtenScore != null && <p>{writtenScoreLabel(thesis.writtenScoreCommitteeRecorded)}: {thesis.writtenScore}/100</p>}
                   <br />
-                  {thesis.passed ? 'النتيجة: ناجح — مبارك!' : 'النتيجة: لم يجتز — راجع ملاحظات اللجنة أعلاه'}
+                  {thesisResultLabel(thesis.passed)}
                 </span>
               </div>
             )}
@@ -517,7 +659,7 @@ export function StudentThesisTab() {
       )}
 
       {/* نافذة قاعة المناقشة */}
-      <Dialog open={roomOpen} onOpenChange={setRoomOpen}>
+      <Dialog open={roomOpen && !inactiveDefense && (!thesis?.defenseMode || thesis.defenseMode === 'ACADEMY')} onOpenChange={setRoomOpen}>
         <DialogContent className="max-h-[95vh] max-w-4xl overflow-y-auto" dir="rtl">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 font-black text-[#0f2b46]">
@@ -525,8 +667,10 @@ export function StudentThesisTab() {
             </DialogTitle>
             <DialogDescription>{thesis?.title}</DialogDescription>
           </DialogHeader>
-          {thesis && roomOpen && (
+          {thesis && roomOpen && !inactiveDefense && (!thesis.defenseMode || thesis.defenseMode === 'ACADEMY') && (
             <DefenseRoom
+              key={thesis.defenseSessions?.[0]?.id || thesis.id}
+              expectedSessionId={thesis.defenseSessions?.[0]?.id}
               thesis={{
                 id: thesis.id,
                 title: thesis.title,
@@ -550,19 +694,120 @@ export function StudentThesisTab() {
   )
 }
 
+function ThesisTitleChoice({ admissionId, programId, topics, requests, suggestions, scopeClear, fileLocked, uploadedChange, existingTitle, onDone }: {
+  admissionId: string
+  programId: string
+  topics: ResearchTopic[]
+  requests: ResearchTitleRequest[]
+  suggestions: ResearchTitleSuggestion[]
+  scopeClear: boolean
+  fileLocked: boolean
+  uploadedChange?: { thesisId: string; fileVersion: number }
+  existingTitle?: string
+  onDone: () => void
+}) {
+  const { toast } = useToast()
+  const latest = requests[0]
+  const [topicId, setTopicId] = useState('')
+  const [proposedTitle, setProposedTitle] = useState('')
+  const [rationale, setRationale] = useState('')
+  const [busy, setBusy] = useState(false)
+  const selectedTopic = topics.find(t => 'bank:' + t.id === topicId)
+  const selectedSuggestion = suggestions.find(t => 'staff:' + t.id === topicId)
+  const canPropose = scopeClear && (!fileLocked || Boolean(uploadedChange)) && !isMandatoryThesisTitle(latest) && latest?.status !== 'PENDING' && (latest?.status !== 'APPROVED' || Boolean(existingTitle) || isReleasedMandatoryTitle(latest))
+  const labels: Record<string, string> = { PENDING: 'بانتظار الاعتماد', APPROVED: 'معتمد', NEEDS_REVISION: 'يحتاج تعديلًا', REJECTED: 'مرفوض' }
+  const submit = async () => {
+    if (!canPropose || (!selectedTopic && !selectedSuggestion && !proposedTitle.trim()) || !rationale.trim() || (uploadedChange && rationale.trim().length < 10)) return
+    setBusy(true)
+    try {
+      await api('/api/thesis/topics', {
+        method: 'POST', body: JSON.stringify({ admissionId, programId, topicId: selectedTopic?.id, suggestionId: selectedSuggestion?.id, proposedTitle: proposedTitle.trim(), rationale: rationale.trim(), ...(uploadedChange ? { postUploadChange: true, ...uploadedChange } : {}) }),
+      })
+      toast({ title: 'تم تقديم مقترح عنوان البحث', description: 'ستظهر نتيجة المراجعة هنا قبل إرسال الخطة.' })
+      onDone()
+    } catch (e: any) {
+      toast({ title: 'تعذر تقديم العنوان', description: e.message, variant: 'destructive' })
+    } finally { setBusy(false) }
+  }
+  return (
+    <Card className="border-[#0f2b46]/10 bg-white">
+      <CardContent className="space-y-3 p-5">
+        <h4 className="text-sm font-black text-[#0f2b46]">اختيار واعتماد عنوان البحث</h4>
+        <p className="text-xs font-semibold text-slate-600">عناوين الأكاديمية اختيارية افتراضيًا، إلا عند صدور قرار أكاديمي إلزامي صريح لهذا التسجيل.</p>
+        {!scopeClear && <p className="text-xs font-bold text-amber-700">يوجد التباس في تسجيل البرنامج؛ راجع الإدارة قبل تغيير العنوان.</p>}
+        {fileLocked && <p className="text-xs text-amber-700">{uploadedChange ? 'يمكن تقديم طلب رسمي لتغيير العنوان. تبقى النسخة الحالية كما هي حتى الموافقة؛ عند الاعتماد تُحفظ في الأرشيف وتُعاد مراجعة الخطة والملف الجديد.' : 'بعد رفع الملف، يظل العنوان ثابتًا لحماية النسخة المرفوعة.'}</p>}
+        {existingTitle && !fileLocked && <p className="text-xs text-slate-600">طلب تغيير العنوان لا يغيّر الخطة المعتمدة إلا بعد موافقة الإدارة، وعندها تعاد مراجعة الخطة.</p>}
+        {latest && <div className="space-y-1 rounded-lg bg-slate-50 p-3 text-xs">
+          <Badge variant="outline">{labels[latest.status] || latest.status}</Badge>
+          <p className="font-bold text-[#0f2b46]">{latest.proposedTitle}</p>
+          {latest.changeFromThesisId && <p>طلب تغيير من «{latest.changeFromTitle}» — نسخة {latest.changeFromFileVersion}</p>}
+          {latest.adminNote && <p className="whitespace-pre-wrap text-slate-600">{latest.adminNote}</p>}
+          {isReleasedMandatoryTitle(latest) && <p className="text-emerald-800">أُلغي الإلزام: {latest.mandatoryRevocationReason}. يبقى العنوان السابق معتمدًا واختياريًا، وأي تغيير يحتاج اعتمادًا.</p>}
+        </div>}
+        {canPropose && <>
+          {!uploadedChange && <ThesisTitleAssistance admissionId={admissionId} disabled={busy} onChoose={topic => {
+            setTopicId(''); setProposedTitle(topic.title)
+          }} />}
+          <div className="space-y-1">
+            <Label htmlFor="research-topic">اختر عنوانًا مقترحًا أو اكتب عنوانك</Label>
+            <select id="research-topic" value={topicId} onChange={e => setTopicId(e.target.value)} className="w-full rounded-lg border border-slate-200 bg-white p-2 text-sm">
+              <option value="">اقتراح عنوان خاص بي</option>
+              {topics.map(t => <option key={'bank:' + t.id} value={'bank:' + t.id}>{t.title}</option>)}
+              {suggestions.map(t => <option key={'staff:' + t.id} value={'staff:' + t.id}>{t.title} — مقترح خاص من {t.proposedByName}</option>)}
+            </select>
+          </div>
+          {selectedTopic ? <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
+            {selectedTopic.description && <p>{selectedTopic.description}</p>}
+            {selectedTopic.methodology && <p className="mt-1">المنهجية المقترحة: {selectedTopic.methodology}</p>}
+          </div> : selectedSuggestion ? <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
+            <p>مقترح اختياري من {selectedSuggestion.proposedByName} ({selectedSuggestion.proposedByRole === 'ADMIN' ? 'الإدارة' : 'المشرف'})</p>
+            <p>{selectedSuggestion.rationale}</p>
+          </div> : <Input value={proposedTitle} onChange={e => setProposedTitle(e.target.value)} maxLength={260} placeholder="عنوان البحث الذي تقترحه" />}
+          <Label>سبب اختيار العنوان</Label>
+          <Textarea value={rationale} onChange={e => setRationale(e.target.value)} maxLength={1500} rows={3} placeholder="وضح أهمية الموضوع وملاءمته لتخصصك" />
+          <Button onClick={submit} disabled={busy || (!selectedTopic && !selectedSuggestion && !proposedTitle.trim()) || !rationale.trim() || (Boolean(uploadedChange) && rationale.trim().length < 10)} className="w-full bg-[#0f2b46] text-white">
+            {busy ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : null}{existingTitle ? 'طلب اعتماد عنوان بديل' : 'إرسال العنوان للاعتماد'}
+          </Button>
+        </>}
+        {latest?.status === 'PENDING' && <p className="text-xs text-amber-700">{latest.changeFromThesisId ? 'طلب التغيير قيد المراجعة؛ لم يتغير البحث المرفوع.' : 'انتظر قرار الإدارة قبل إرسال الخطة.'}</p>}
+        {requests.length > 1 && <details className="text-xs text-slate-600">
+          <summary className="cursor-pointer font-bold">سجل مقترحات العنوان السابقة</summary>
+          {requests.slice(1).map(r => <div key={r.id} className="mt-2 rounded-lg bg-slate-50 p-2">
+            <p className="font-bold">{r.proposedTitle} — {labels[r.status] || r.status}</p>
+            {r.adminNote && <p>{r.adminNote}</p>}
+            {r.mandatoryPolicyRef && <p>مرجع قرار الإلزام: {r.mandatoryPolicyRef}{r.mandatoryRevokedAt ? ' — أُلغي الإلزام: ' + (r.mandatoryRevocationReason || '') : ''}</p>}
+          </div>)}
+        </details>}
+      </CardContent>
+    </Card>
+  )
+}
+
 function ThesisSubmitForm({
   stage,
+  admissionId,
+  finalFileReady,
+  topicRequestId,
+  planVersion,
+  thesisId,
+  fileVersion,
   initialTitle,
   initialAbstract,
   onDone,
 }: {
   stage: 'PLAN' | 'FINAL'
+  admissionId: string
+  finalFileReady: boolean
+  topicRequestId?: string
+  planVersion: number
+  thesisId?: string
+  fileVersion?: number
   initialTitle: string
   initialAbstract: string
   onDone: () => void
 }) {
   const { toast } = useToast()
-  const [title, setTitle] = useState(initialTitle)
+  const title = initialTitle
   const [abstract, setAbstract] = useState(initialAbstract)
   const [fileNote, setFileNote] = useState('')
   const [busy, setBusy] = useState(false)
@@ -572,11 +817,12 @@ function ThesisSubmitForm({
       toast({ title: 'بيانات ناقصة', description: 'العنوان مطلوب والملخص لا يقل عن 50 حرفاً', variant: 'destructive' })
       return
     }
+    if (stage === 'FINAL' && !finalFileReady) return
     setBusy(true)
     try {
       await api('/api/thesis', {
         method: 'POST',
-        body: JSON.stringify({ title: title.trim(), abstract: abstract.trim(), fileNote: fileNote.trim(), stage }),
+        body: JSON.stringify({ title: title.trim(), abstract: abstract.trim(), fileNote: fileNote.trim(), stage, admissionId, topicRequestId, ...(stage === 'PLAN' ? { planVersion } : { thesisId, fileVersion }) }),
       })
       toast({
         title: stage === 'PLAN' ? 'سُلّمت خطة البحث' : 'سُلّم البحث النهائي',
@@ -596,7 +842,8 @@ function ThesisSubmitForm({
         <h4 className="text-sm font-black text-[#0f2b46]">{stage === 'PLAN' ? 'تسليم خطة البحث' : 'تسليم البحث النهائي'}</h4>
         <div className="space-y-1.5">
           <Label>عنوان البحث *</Label>
-          <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="عنوان بحث التخرج" maxLength={300} />
+          <Input value={title} readOnly placeholder="عنوان بحث التخرج" maxLength={300} />
+          {stage === 'FINAL' && <p className="text-[11px] text-slate-500">العنوان المعتمد ثابت؛ اطلب من الإدارة إعادة فتح الخطة إذا احتجت تعديله.</p>}
         </div>
         <div className="space-y-1.5">
           <Label>ملخص البحث * (50 حرفاً على الأقل — {abstract.trim().length} حرف)</Label>
@@ -606,12 +853,12 @@ function ThesisSubmitForm({
           <Label>ملاحظة للإدارة (اختياري)</Label>
           <Input value={fileNote} onChange={(e) => setFileNote(e.target.value)} maxLength={600} />
         </div>
-        <Button onClick={submit} disabled={busy} className="w-full bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
+        <Button onClick={submit} disabled={busy || !finalFileReady} className="w-full bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
           {busy ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <FileUp className="ml-2 h-4 w-4" />}
-          {stage === 'PLAN' ? 'إرسال الخطة للاعتماد' : 'إرسال البحث النهائي'}
+          {stage === 'PLAN' ? 'إرسال الخطة للاعتماد' : fileVersion ? `تأكيد تسليم النسخة ${fileVersion} من البحث` : 'إرسال البحث النهائي'}
         </Button>
         {stage === 'FINAL' && (
-          <p className="text-[11px] font-bold leading-relaxed text-slate-400">بعد الإرسال يظهر هنا قسم رفع ملف البحث النهائي (PDF/DOCX) ليُحلَّل قبل المناقشة.</p>
+          <p className="text-[11px] font-bold leading-relaxed text-slate-400">ارفع ملف البحث النهائي (PDF/DOCX) قبل التسليم. لا يمكن استبدال النسخة المسلّمة إلا بطلب مراجعة من الإدارة.</p>
         )}
       </CardContent>
     </Card>

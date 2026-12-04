@@ -1,6 +1,13 @@
 name: Platform Full Journey Suite
 
 on:
+  # A conflicting PR cannot start pull_request workflows. Run the isolated
+  # Chromium journey directly on this branch without enabling manual QA jobs.
+  push:
+    branches: [feat/graduation-research-workflow]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
     inputs:
       base_url:
@@ -12,8 +19,350 @@ permissions:
   contents: read
 
 jobs:
+  graduation-research-journey:
+    if: github.event_name == 'workflow_dispatch'
+    name: Authenticated full student journey — registration to certificate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Keep real academic state transitions on a disposable database. This
+    # job intentionally has no QA/production credentials or external providers.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: audit
+          POSTGRES_PASSWORD: audit_ci_test_only
+          POSTGRES_DB: academy_audit_journey
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U audit -d academy_audit_journey"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CI: true
+      DATABASE_URL: postgresql://audit:audit_ci_test_only@127.0.0.1:5432/academy_audit_journey
+      DIRECT_URL: postgresql://audit:audit_ci_test_only@127.0.0.1:5432/academy_audit_journey
+      ACADEMY_AUDIT_TEST_DB: postgresql://audit:audit_ci_test_only@127.0.0.1:5432/academy_audit_journey
+      AACT_ALLOW_LOCAL_UPLOADS: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Generate Prisma and apply committed migrations
+        run: |
+          bunx prisma generate
+          bunx prisma migrate deploy
+      - name: Run continuous journey AND every research lifecycle regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p test-results/research-journey
+          bun test tests/academic/thesis-workflow.pg.test.ts 2>&1 | tee test-results/research-journey/results.txt
+          for stage in {1..6}; do
+            grep -F "PLATFORM ${stage}/6:" test-results/research-journey/results.txt >/dev/null
+          done
+          for stage in {1..8}; do
+            grep -F "JOURNEY ${stage}/8:" test-results/research-journey/results.txt >/dev/null
+          done
+          # Prevent a missing database or an accidentally filtered suite from
+          # reporting a green journey. Future additional cases are welcome.
+          count=$(sed -nE 's/^[[:space:]]*([0-9]+) pass[[:space:]]*$/\1/p' test-results/research-journey/results.txt | tail -1)
+          test "${count:-0}" -ge 39
+      - name: Verify research leases and partial OCR in a non-UTC session
+        run: |
+          set -euo pipefail
+          ACADEMY_AUDIT_TEST_DB="${ACADEMY_AUDIT_TEST_DB}?options=-c%20TimeZone%3DAsia%2FGaza" bun test tests/academic/thesis-workflow.pg.test.ts -t "partial OCR never counts" 2>&1 | tee test-results/research-journey/timezone.txt
+      - name: Verify transactional outbox, concurrent claims and recovery
+        run: |
+          set -euo pipefail
+          bun test tests/notifications/outbox-transaction.pg.test.ts 2>&1 | tee test-results/research-journey/outbox.txt
+      - name: Verify actual research mail delivery against a local SMTP sink
+        env:
+          DATABASE_URL: postgresql://audit:audit_ci_test_only@127.0.0.1:5432/academy_research_delivery_smoke
+          DIRECT_URL: postgresql://audit:audit_ci_test_only@127.0.0.1:5432/academy_research_delivery_smoke
+          PGPASSWORD: audit_ci_test_only
+          NODE_ENV: test
+        run: |
+          set -euo pipefail
+          psql -h 127.0.0.1 -U audit -d academy_audit_journey -v ON_ERROR_STOP=1 -c 'CREATE DATABASE academy_research_delivery_smoke;'
+          bunx prisma migrate deploy
+          bunx tsx scripts/research-delivery-smoke.ts 2>&1 | tee test-results/research-journey/smtp.txt
+      - name: Upload isolated research journey report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: graduation-research-journey-report
+          path: test-results/research-journey/
+          if-no-files-found: warn
+
+  research-mechanisms:
+    if: github.event_name == 'workflow_dispatch'
+    name: Research mechanisms — ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [academic-rules-and-results, privacy-and-defense, documents-and-workspaces]
+    env:
+      CI: true
+      DATABASE_URL: postgresql://unused@127.0.0.1:1/academy_audit
+      DIRECT_URL: postgresql://unused@127.0.0.1:1/academy_audit
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate
+      - name: Check academic gates, frozen rules, final marks and certificate authorization
+        if: matrix.group == 'academic-rules-and-results'
+        run: |
+          bun run test:progression-gates
+          bun run test:mercy-progression
+          bun run test:academic-b1
+          bun run test:academic-b2
+          bun run test:rules-snapshot
+          bun run test:semester-grade
+          bun run test:final-grade-golden
+          bun run test:final-grade-cap
+          bun run test:graduation-approval
+          bun run test:certificate-disclosure
+          bun test tests/academic/defense-member-rubric.test.ts
+      - name: Check scoped defense access, protected storage, notifications and production safety
+        if: matrix.group == 'privacy-and-defense'
+        run: |
+          bun run test:defense-guests
+          bun run test:security-audit
+          bun run test:storage-privacy
+          bun run test:chunk-upload-bounds
+          bun run test:replaced-files-cleanup
+          bun run test:supervisor-scope
+          bun run test:supervisor-context-identity
+          bun run test:platform-agent-defense-routing
+          bun run test:cron-auth
+          bun run test:outbox-email-ledger
+          bun test tests/auth/notification-email-routing.test.ts
+          bun test tests/admin-messages/admin-messaging.test.ts
+          bun test tests/ai/admin-voice.test.ts
+          bun test tests/ai/auto-paths-routes.test.ts
+          bun run test:prod-safety
+          bun run test:full-journey-authz
+      - name: Check scientific report, actual native PDF and DOCX readers, and workspace wiring
+        if: matrix.group == 'documents-and-workspaces'
+        run: |
+          bunx tsx scripts/test-thesis-stage3.ts
+          bunx tsx scripts/research-document-smoke.ts
+          bunx tsx scripts/test-stage-c-exams.ts
+          bun run test:thesis-workspace-organization
+          bun run test:quality-workspace-organization
+          bun run test:student-dashboard-organization
+      - name: Install Chromium for actual React component regression tests
+        if: matrix.group == 'documents-and-workspaces'
+        run: bunx playwright install --with-deps chromium
+      - name: Check confidential drafts and student timeline in Chromium
+        if: matrix.group == 'documents-and-workspaces'
+        run: bunx playwright test --config=playwright.supervision.config.ts
+
+  research-historical-rehearsal:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/feat/graduation-research-workflow') || (github.event_name == 'pull_request' && github.head_ref == 'feat/graduation-research-workflow')
+    name: Research historical awards and fee migration rehearsal
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: academy
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CI: true
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/academy?schema=public
+      DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/academy?schema=public
+      SHADOW_URL: postgresql://postgres:postgres@127.0.0.1:5432/academy_shadow?schema=public
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - name: Check committed migrations match the schema
+        run: |
+          psql -h 127.0.0.1 -U postgres -d academy -v ON_ERROR_STOP=1 -c 'CREATE DATABASE academy_shadow;'
+          bunx prisma validate
+          bunx prisma migrate diff --from-migrations prisma/migrations --to-schema-datamodel prisma/schema.prisma --shadow-database-url "$SHADOW_URL" --exit-code
+      - name: Rehearse migrations over historical synthetic awards and fees twice
+        run: bash scripts/test-graduation-migration-rehearsal.sh
+
+  # Real AI provider OCR/synthesis, external mailbox receipts and real
+  # camera/media acceptance require separate authorized staging evidence.
+  # Do not present these isolated checks as those external release gates.
+  continuous-browser-journey:
+    name: Continuous ${{ matrix.engine }} journey — registration to verified certificate
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    runs-on: ubuntu-latest
+    # WebKit gets a separate job budget for installation, the real build,
+    # the five-minute responsive preflight, a 30-minute journey and evidence upload.
+    timeout-minutes: ${{ matrix.engine == 'webkit' && 50 || 30 }}
+    # No QA secrets or live providers. This job owns its entire PostgreSQL
+    # instance and local application; no generated grades or result fixtures.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: audit
+          POSTGRES_PASSWORD: audit_browser_fixture_only
+          POSTGRES_DB: academy_audit_browser
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U audit -d academy_audit_browser"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CI: true
+      DATABASE_URL: postgresql://audit:audit_browser_fixture_only@127.0.0.1:5432/academy_audit_browser
+      DIRECT_URL: postgresql://audit:audit_browser_fixture_only@127.0.0.1:5432/academy_audit_browser
+      BROWSER_JOURNEY_LOCAL: "1"
+      BROWSER_JOURNEY_ENGINE: ${{ matrix.engine }}
+      CRON_SECRET: disposable-browser-cron-only
+      E2E_BASE_URL: https://127.0.0.1:3443
+      NEXT_PUBLIC_APP_URL: https://127.0.0.1:3443
+      AACT_ALLOW_LOCAL_UPLOADS: "true"
+      AACT_FILE_SIGNING_SECRET: disposable-browser-fixture-signing-key
+      AACT_UPLOAD_TOKEN_SECRET: disposable-browser-fixture-upload-key
+      SMTP_HOST: 127.0.0.1
+      SMTP_PORT: "2526"
+      SMTP_USER: fixture@sender.example.test
+      SMTP_PASS: fixture-only-password
+      SMTP_FROM: fixture@sender.example.test
+      SMTP_ENABLED: "1"
+      AI_TEXT_PROVIDER: OPENAI
+      AI_AUTO_MODE_ENABLED: "false"
+      AI_ACADEMIC_ALLOWLIST: OPENAI:gpt-5-mini
+      AI_ACADEMIC_ALLOWLIST_STRICT: "true"
+      AI_PROVIDER_FALLBACK_ORDER_ENABLED: "false"
+      OPENAI_API_KEY: fixture-only-model-key
+      OPENAI_TEXT_MODEL: gpt-5-mini
+      OPENAI_BASE_URL: http://127.0.0.1:4318/v1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - name: Migrate only the disposable browser database
+        run: |
+          bunx prisma generate
+          bunx prisma migrate deploy
+      - run: bunx playwright install ${{ matrix.engine }} --with-deps
+      - name: Build the actual Next.js application
+        run: |
+          bunx next build
+          cp -r .next/static .next/standalone/.next/
+          cp -r public .next/standalone/
+      - name: Run browser actions and actual HTTP business transitions
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p test-results/continuous-browser
+          HOSTNAME=127.0.0.1 PORT=3000 node .next/standalone/server.js > /tmp/academy-browser-server.log 2>&1 &
+          server_pid=$!
+          # Production cookies stay Secure. Terminate TLS only on this disposable
+          # loopback runner so Chromium and WebKit exercise the same HTTPS origin.
+          tls_dir=$(mktemp -d)
+          trap 'kill "$server_pid" ${proxy_pid:-} 2>/dev/null || true; rm -rf "$tls_dir"' EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+            -addext subjectAltName=IP:127.0.0.1 -keyout "$tls_dir/key.pem" -out "$tls_dir/cert.pem" 2>/dev/null
+          TLS_DIR="$tls_dir" node <<'NODE' &
+          const https = require('node:https')
+          const http = require('node:http')
+          const fs = require('node:fs')
+          const dir = process.env.TLS_DIR
+          https.createServer({ key: fs.readFileSync(dir + '/key.pem'), cert: fs.readFileSync(dir + '/cert.pem') }, (req, res) => {
+            const upstream = http.request({
+              hostname: '127.0.0.1', port: 3000, path: req.url, method: req.method,
+              headers: { ...req.headers, 'x-forwarded-proto': 'https', 'x-forwarded-host': '127.0.0.1:3443', 'x-forwarded-port': '3443' },
+            }, reply => { res.writeHead(reply.statusCode, reply.headers); reply.pipe(res) })
+            upstream.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end() })
+            req.on('aborted', () => upstream.destroy())
+            req.pipe(upstream)
+          }).listen(3443, '127.0.0.1')
+          NODE
+          proxy_pid=$!
+          for attempt in {1..60}; do
+            if curl -kfsS https://127.0.0.1:3443/api/deploy-info >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -kfsS https://127.0.0.1:3443/api/deploy-info >/dev/null
+          # Fail fast on the two previously failing responsive checks. Only
+          # start the full academic journey after both pass in this engine.
+          bunx playwright test --config=playwright.config.ts tests/e2e/full-journey.spec.ts --grep "isolated responsive supervisor and filename preflight" --retries=0 --reporter=list --output=test-results/browser-playwright-preflight 2>&1 | tee test-results/continuous-browser/preflight.txt
+          grep -F "BROWSER_PREFLIGHT_SUPERVISOR:" test-results/continuous-browser/preflight.txt >/dev/null
+          grep -F "BROWSER_PREFLIGHT_FILENAME:" test-results/continuous-browser/preflight.txt >/dev/null
+          bunx playwright test --config=playwright.config.ts tests/e2e/full-journey.spec.ts --grep "isolated continuous Chromium student journey" --retries=0 --reporter=list --output=test-results/browser-playwright 2>&1 | tee test-results/continuous-browser/checkpoints.txt
+          grep -Fx "BROWSER_ENGINE_VERIFIED: ${BROWSER_JOURNEY_ENGINE}" test-results/continuous-browser/checkpoints.txt >/dev/null
+          grep -F "BROWSER_RECORDING: exact 20 MiB HTTP upload/download, duplicate suppression and authenticated expiry passed" test-results/continuous-browser/checkpoints.txt >/dev/null
+          for stage in {1..6}; do
+            grep -F "BROWSER_PLATFORM ${stage}/6:" test-results/continuous-browser/checkpoints.txt >/dev/null
+          done
+          for stage in {1..8}; do
+            grep -F "BROWSER_RESEARCH ${stage}/8:" test-results/continuous-browser/checkpoints.txt >/dev/null
+          done
+          for stage in {1..3}; do
+            grep -F "BROWSER_NO_RESEARCH ${stage}/3:" test-results/continuous-browser/checkpoints.txt >/dev/null
+          done
+          for checkpoint in PUBLIC SUPERVISOR FILENAME SCHEDULED ACCOUNT_SETTINGS DRAFT_ARCHIVE SCHEDULING_CLOSE CHAT_ASSIGNMENT PASSWORD_RESET ROUTE_STATE; do
+            grep -F "BROWSER_AUDIT_UI_${checkpoint}:" test-results/continuous-browser/checkpoints.txt >/dev/null
+          done
+      - name: Publish synthetic audit screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: continuous-browser-audit-screenshots-${{ matrix.engine }}
+          path: |
+            test-results/browser-playwright-preflight/**/audit-*.png
+            test-results/browser-playwright/**/audit-*.png
+          if-no-files-found: warn
+      - name: Publish checkpoint evidence from the synthetic browser run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: continuous-browser-journey-checkpoints-${{ matrix.engine }}
+          path: |
+            test-results/continuous-browser/preflight.txt
+            test-results/continuous-browser/checkpoints.txt
+          if-no-files-found: warn
+
   full-journey:
-    name: End-to-end platform business journey
+    if: github.event_name == 'workflow_dispatch'
+    name: Deployed QA preview smoke and legacy fixture regressions
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: qa-e2e
@@ -29,6 +378,7 @@ jobs:
       E2E_ALLOWED_BASE_URLS: ${{ vars.QA_ALLOWED_BASE_URLS }}
       E2E_QA_ONLY: "1"
       E2E_ENFORCE_COMMIT_MATCH: "1"
+      AACT_QA_DB_IDENTITY: ${{ vars.AACT_QA_DB_IDENTITY }}
 
     steps:
       - name: Checkout repository
@@ -53,7 +403,7 @@ jobs:
         run: |
           set -euo pipefail
           missing=0
-          for name in E2E_BASE_URL E2E_ADMIN_EMAIL E2E_ADMIN_PASSWORD DATABASE_URL; do
+          for name in E2E_BASE_URL E2E_ADMIN_EMAIL E2E_ADMIN_PASSWORD DATABASE_URL AACT_QA_DB_IDENTITY; do
             if [ -z "${!name:-}" ]; then
               echo "Missing required value: $name"
               missing=1
@@ -65,6 +415,39 @@ jobs:
 
       - name: Validate E2E base URL allowlist
         run: bash scripts/validate-e2e-base-url.sh "${E2E_BASE_URL}"
+
+      - name: Attest QA runtime and runner Neon identity before authentication
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun -e '
+            import { PrismaClient } from "@prisma/client";
+            import { createHash } from "node:crypto";
+            const db = new PrismaClient();
+            const expected = process.env.AACT_QA_DB_IDENTITY?.trim();
+            try {
+              if (!expected || !/^[a-z0-9-]+:br-[a-z0-9-]+:[a-zA-Z0-9_-]+$/.test(expected)) throw new Error("Independent QA identity is required");
+              const headers: Record<string, string> = {};
+              if (process.env.VERCEL_AUTOMATION_BYPASS_SECRET) headers["x-vercel-protection-bypass"] = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
+              const base = process.env.E2E_BASE_URL!.replace(/\/+$/, "");
+              const info = await fetch(base + "/api/deploy-info", { headers, redirect: "error" });
+              const version = (await info.json()).version;
+              if (!info.ok || version?.env !== "preview" || version?.commit !== process.env.GITHUB_SHA) throw new Error("Wrong preview deployment");
+              const runtime = await fetch(base + "/api/admin/full-journey?qaDbIdentity=1", { headers, redirect: "error" });
+              const attestation = await runtime.json();
+              if (!runtime.ok || attestation.qaDatabaseVerified !== true || !/^[a-f0-9]{64}$/.test(attestation.fingerprint ?? "")) throw new Error("Preview is not the verified Neon QA branch");
+              const rows = await db.$queryRaw`SELECT current_setting(${"neon.project_id"}, true) AS project_id, current_setting(${"neon.branch_id"}, true) AS branch_id, current_database() AS database_name`;
+              const identity = (rows as Array<{ project_id: string | null; branch_id: string | null; database_name: string }>)[0];
+              if (!identity?.project_id || !identity.branch_id || !identity.database_name) throw new Error("Missing Neon identity");
+              const actual = [identity.project_id, identity.branch_id, identity.database_name].join(":");
+              if (actual !== expected) throw new Error("Runner differs from configured QA identity");
+              if (createHash("sha256").update(actual).digest("hex") !== attestation.fingerprint) throw new Error("Runner differs from preview runtime QA identity");
+              console.log("QA_DB_IDENTITY_VERIFIED: same Neon project, branch and database; preview matches workflow commit");
+            } catch {
+              console.error("QA isolation or exact-commit attestation failed; refusing to authenticate or write.");
+              process.exitCode = 1;
+            } finally { await db.$disconnect(); }
+          '
 
       - name: Verify deployed QA preview matches workflow commit
         run: bash scripts/e2e-strict-preflight.sh

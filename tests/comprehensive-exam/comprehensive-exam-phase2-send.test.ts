@@ -3,8 +3,8 @@
 import { describe, expect, mock, test } from 'bun:test'
 
 let settings: Record<string, string> = {}
-let emailBehavior: 'SENT' | 'SKIPPED' | 'FAILED' | 'THROW' = 'SENT'
-let whatsappBehavior: 'OK' | 'THROW' = 'OK'
+let emailBehavior: 'SENT' | 'SKIPPED' | 'FAILED' | 'UNKNOWN' | 'THROW' = 'SENT'
+let whatsappBehavior: 'OK' | 'REJECTED' | 'TIMEOUT' | 'PREFLIGHT' = 'OK'
 let sentEmails: any[] = []
 let sentWhatsApps: any[] = []
 let archivedWhatsApps: any[] = []
@@ -35,9 +35,12 @@ mock.module('@/lib/mailer', () => ({
   },
 }))
 mock.module('@/lib/whatsapp-cloud', () => ({
-  sendOfficialWhatsAppTemplate: async (to: string, template: string, params: string[], options?: { languageCode?: string; wabaId?: string; headerImageUrl?: string }) => {
-    if (whatsappBehavior === 'THROW') throw new Error('Meta: insufficient balance (402)')
-    sentWhatsApps.push({ to, template, params, options })
+  sendOfficialWhatsAppTemplate: async (to: string, template: string, params: string[], options?: { languageCode?: string; wabaId?: string; headerImageUrl?: string; callbackData?: string; beforeRequest?: (senderPhoneNumberId: string) => void | Promise<void> }) => {
+    if (whatsappBehavior === 'PREFLIGHT') throw new Error('template preflight rejected')
+    await options?.beforeRequest?.('synthetic-meta-sender')
+    if (whatsappBehavior === 'REJECTED') throw Object.assign(new Error('Meta: insufficient balance (402)'), { httpStatus: 402, errorCode: 131042, hasMessageId: false })
+    if (whatsappBehavior === 'TIMEOUT') throw new Error('response timed out after request')
+    sentWhatsApps.push({ to, template, params, options: { languageCode: options?.languageCode, wabaId: options?.wabaId, headerImageUrl: options?.headerImageUrl } })
     return { messages: returnedMessageId ? [{ id: returnedMessageId }] : [] }
   },
 }))
@@ -73,7 +76,7 @@ function reset() {
 const inviteInput = () => ({
   fullName: 'أحمد محمد',
   email: 'a@b.com',
-  phone: '0599123456',
+  phone: '+12025550100',
   examTitle: 'الامتحان الشامل — إدارة الأعمال',
   programTitle: 'الماجستير المهني في إدارة الأعمال',
   durationMin: 120,
@@ -118,6 +121,7 @@ describe('sendComprehensiveExamInvite', () => {
     expect(d.email.status).toBe('SENT')
     expect(d.whatsapp.status).toBe('SENT')
     expect(sentEmails[0].to).toBe('a@b.com')
+    expect(sentEmails[0].deliveryPolicy).toBe('DURABLE_NOTIFICATION')
     expect(sentWhatsApps[0].template).toBe('comprehensive_exam_invite_ar')
     expect(sentWhatsApps[0].params[0]).toBe('أحمد محمد')
     expect(sentWhatsApps[0].params[1]).toBe('الامتحان الشامل — إدارة الأعمال')
@@ -126,7 +130,7 @@ describe('sendComprehensiveExamInvite', () => {
     expect(sentWhatsApps[0].options).toEqual({ languageCode: 'ar_EG', wabaId: '123456789000', headerImageUrl: 'https://www.aactacademy.com/logo.png' })
     expect(archivedWhatsApps).toHaveLength(1)
     expect(archivedWhatsApps[0]).toMatchObject({
-      waId: '0599123456',
+      waId: '12025550100',
       displayName: 'أحمد محمد',
       sender: 'SYSTEM',
       whatsappMessageId: 'wamid.exam-invite-1',
@@ -162,7 +166,7 @@ describe('sendComprehensiveExamInvite', () => {
   test('WhatsApp provider failure: FAILED with the provider message, email still sent', async () => {
     reset()
     settings['COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE'] = 'comprehensive_exam_invite_ar'
-    whatsappBehavior = 'THROW'
+    whatsappBehavior = 'REJECTED'
     const d = await lib.sendComprehensiveExamInvite(inviteInput())
     expect(d.email.status).toBe('SENT')
     expect(d.whatsapp.status).toBe('FAILED')
@@ -177,14 +181,31 @@ describe('sendComprehensiveExamInvite', () => {
     expect(d.email.status).toBe('SKIPPED')
     expect(d.whatsapp.status).toBe('SENT')
   })
-  test('email throws: FAILED with the reason, WhatsApp still sent', async () => {
+  test('email throws: unresolved, WhatsApp independently sent', async () => {
     reset()
     settings['COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE'] = 'comprehensive_exam_invite_ar'
     emailBehavior = 'THROW'
     const d = await lib.sendComprehensiveExamInvite(inviteInput())
-    expect(d.email.status).toBe('FAILED')
-    expect(d.email.error).toContain('SMTP connection refused')
+    expect(d.email.status).toBe('UNKNOWN')
+    expect(d.email.error).toContain('التحقق')
     expect(d.whatsapp.status).toBe('SENT')
+  })
+  test('ambiguous acceptance is distinct from a known preflight failure', async () => {
+    reset()
+    settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
+    emailBehavior = 'UNKNOWN'
+    whatsappBehavior = 'TIMEOUT'
+    const uncertain = await lib.sendComprehensiveExamInvite(inviteInput())
+    expect(uncertain.email.status).toBe('UNKNOWN')
+    expect(uncertain.whatsapp.status).toBe('UNKNOWN')
+    expect(archivedWhatsApps).toHaveLength(0)
+    reset()
+    settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
+    whatsappBehavior = 'PREFLIGHT'
+    const notSubmitted = await lib.sendComprehensiveExamInvite(inviteInput())
+    expect(notSubmitted.email.status).toBe('SENT')
+    expect(notSubmitted.whatsapp.status).toBe('FAILED')
+    expect(archivedWhatsApps).toHaveLength(0)
   })
   test('invalid phone: WhatsApp FAILED, email still sent', async () => {
     reset()
@@ -205,35 +226,34 @@ describe('sendComprehensiveExamInvite', () => {
     expect(sentWhatsApps).toHaveLength(1)
     expect(archivedWhatsApps).toHaveLength(0)
   })
-  test('Meta accepts without a message id: archive the template but warn about delivery tracking', async () => {
+  test('Meta responds without a message id: retain unresolved status and do not archive as sent', async () => {
     reset()
     settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
     returnedMessageId = null
     const d = await lib.sendComprehensiveExamInvite(inviteInput())
-    expect(d.whatsapp.status).toBe('SENT')
-    expect(d.whatsapp.error).toContain('معرّف الرسالة')
-    expect(archivedWhatsApps).toHaveLength(1)
-    expect(archivedWhatsApps[0].whatsappMessageId).toBeNull()
+    expect(d.whatsapp.status).toBe('UNKNOWN')
+    expect(d.whatsapp.error).toContain('معرّف رسالة')
+    expect(archivedWhatsApps).toHaveLength(0)
   })
 })
 
 describe('archive waId normalisation (country-aware)', () => {
-  test('Palestine local number archives under 972', async () => {
+  test('Palestine local number is sent and archived under 972', async () => {
     reset()
     settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
     settings.COMPREHENSIVE_EXAM_WHATSAPP_LANGUAGE = 'ar_EG'
-    const d = await lib.sendComprehensiveExamInvite({ ...inviteInput(), country: 'فلسطين' })
+    const d = await lib.sendComprehensiveExamInvite({ ...inviteInput(), phone: '0599123456', country: 'فلسطين' })
     expect(d.whatsapp.status).toBe('SENT')
-    expect(sentWhatsApps[0].to).toBe('0599123456')
+    expect(sentWhatsApps[0].to).toBe('972599123456')
     expect(archivedWhatsApps).toHaveLength(1)
     expect(archivedWhatsApps[0].waId).toBe('972599123456')
   })
-  test('Saudi local number with the same 059 prefix archives under 966, not 972', async () => {
+  test('Saudi local number is sent and archived under 966, not 972', async () => {
     reset()
     settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
-    const d = await lib.sendComprehensiveExamInvite({ ...inviteInput(), country: 'السعودية' })
+    const d = await lib.sendComprehensiveExamInvite({ ...inviteInput(), phone: '0599123456', country: 'السعودية' })
     expect(d.whatsapp.status).toBe('SENT')
-    expect(sentWhatsApps[0].to).toBe('0599123456')
+    expect(sentWhatsApps[0].to).toBe('966599123456')
     expect(archivedWhatsApps).toHaveLength(1)
     expect(archivedWhatsApps[0].waId).toBe('966599123456')
   })
@@ -242,21 +262,39 @@ describe('archive waId normalisation (country-aware)', () => {
     settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
     const d = await lib.sendComprehensiveExamInvite({ ...inviteInput(), phone: '+972599123456', country: 'فلسطين' })
     expect(d.whatsapp.status).toBe('SENT')
-    expect(archivedWhatsApps[0].waId).toBe('972599123456')
+    expect(sentWhatsApps[0].to).toBe('972599123456')
+    expect(archivedWhatsApps[0].waId).toBe(sentWhatsApps[0].to)
   })
   test('Palestinian 970 number without plus is preserved in the archive', async () => {
     reset()
     settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
     const d = await lib.sendComprehensiveExamInvite({ ...inviteInput(), phone: '970599123456', country: 'فلسطين' })
     expect(d.whatsapp.status).toBe('SENT')
-    expect(archivedWhatsApps[0].waId).toBe('970599123456')
+    expect(sentWhatsApps[0].to).toBe('970599123456')
+    expect(archivedWhatsApps[0].waId).toBe(sentWhatsApps[0].to)
   })
-  test('unknown country keeps the number as stored — never guessed', async () => {
-    reset()
-    settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
-    const d = await lib.sendComprehensiveExamInvite({ ...inviteInput(), country: 'أخرى' })
-    expect(d.whatsapp.status).toBe('SENT')
-    expect(archivedWhatsApps[0].waId).toBe('0599123456')
+  test('local number with missing or unknown country never reaches WhatsApp; email still sends', async () => {
+    for (const country of [undefined, null, 'أخرى']) {
+      reset()
+      settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
+      const d = await lib.sendComprehensiveExamInvite({ ...inviteInput(), phone: '0599123456', country })
+      expect(d.email.status).toBe('SENT')
+      expect(d.whatsapp.status).toBe('FAILED')
+      expect(d.whatsapp.error).toContain('رمز الدولة')
+      expect(sentWhatsApps).toHaveLength(0)
+      expect(archivedWhatsApps).toHaveLength(0)
+    }
+  })
+  test('explicit international number or 00 prefix works without a country', async () => {
+    for (const phone of ['+12025550100', '0012025550100']) {
+      reset()
+      settings.COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE = 'comprehensive_exam_invite_ar'
+      const d = await lib.sendComprehensiveExamInvite({ ...inviteInput(), phone })
+      expect(d.email.status).toBe('SENT')
+      expect(d.whatsapp.status).toBe('SENT')
+      expect(sentWhatsApps[0].to).toBe('12025550100')
+      expect(archivedWhatsApps[0].waId).toBe(sentWhatsApps[0].to)
+    }
   })
 })
 

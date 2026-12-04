@@ -13,10 +13,12 @@ export interface AgentCallbacks {
   onError?: (msg: string, code?: string, status?: number) => void
   /** سياق إضافي يرسل إلى جلسة Gemini Live، مثل سياق قاعة المناقشة أو الوحدة الدراسية. */
   programId?: string
+  thesisId?: string
   context?: string
   /** Optional meeting-only endpoint; existing supervisor/defense sessions keep the default. */
   sessionEndpoint?: string
   sessionAction?: string
+  managedDefenseScope?: { sessionId: string; peerId: string; committeeRevision: number; lifecycleRevision: number }
   /** Optional meeting-scoped tool endpoint; never used by existing voice consumers. */
   meetingDataEndpoint?: string
   /** Meeting station only: reports every reserved provider connection for settlement. */
@@ -225,6 +227,7 @@ export class GeminiLiveAgent {
   private player: Pcm24Player
   private muted = false
   private running = false
+  private stoppedByCaller = false
   private setupReady = false
   private usingSdk = false
   private startedAt = 0
@@ -249,6 +252,7 @@ export class GeminiLiveAgent {
   async start(): Promise<void> {
     if (this.running) return
     this.running = true
+    this.stoppedByCaller = false
     this.setupReady = false
     this.usingSdk = false
     this.startedAt = performance.now()
@@ -263,6 +267,7 @@ export class GeminiLiveAgent {
       // لا نرسل تحية تلقائية ولا نعمل VAD يدوي هنا.
       // Gemini Live يستمع باستمرار ويدير نهاية الدور والمقاطعة بنفسه.
       await this.prepareMicrophone()
+      if (this.stoppedByCaller) throw new Error('تم إيقاف الجلسة')
       this.mark('تم السماح بالمايكروفون')
       await this.connectWithFallbacks()
     } catch (e) {
@@ -288,11 +293,17 @@ export class GeminiLiveAgent {
         ...(this.cb.inputDeviceId ? { deviceId: { exact: this.cb.inputDeviceId } } : {}),
       },
     })
+    if (this.stoppedByCaller) {
+      this.stream?.getTracks().forEach(track => track.stop())
+      this.stream = null
+      throw new Error('تم إيقاف الجلسة')
+    }
 
     const Ctx = window.AudioContext || (window as any).webkitAudioContext
     if (!Ctx) throw new Error('AudioContext غير مدعوم في هذا المتصفح')
     this.ctx = new Ctx() as AudioContext
     if (this.ctx.state === 'suspended') await this.ctx.resume().catch(() => {})
+    if (this.stoppedByCaller || !this.ctx || !this.stream) throw new Error('تم إيقاف الجلسة')
     this.source = this.ctx.createMediaStreamSource(this.stream)
     this.silentSink = this.ctx.createGain()
     this.silentSink.gain.value = 0
@@ -300,6 +311,7 @@ export class GeminiLiveAgent {
     if (this.ctx.audioWorklet) {
       try {
         await this.ctx.audioWorklet.addModule('/worklets/pcm-capture.js')
+        if (this.stoppedByCaller || !this.ctx) throw new Error('تم إيقاف الجلسة')
         this.worklet = new AudioWorkletNode(this.ctx, 'pcm-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] })
         this.worklet.port.onmessage = (ev) => this.sendWorkletAudioFrame(ev.data)
         this.source.connect(this.worklet)
@@ -315,6 +327,7 @@ export class GeminiLiveAgent {
       console.warn('AudioWorklet is not supported; falling back to ScriptProcessorNode for microphone capture.')
     }
 
+    if (this.stoppedByCaller || !this.ctx || !this.source || !this.silentSink) throw new Error('تم إيقاف الجلسة')
     this.processor = this.ctx.createScriptProcessor(4096, 1, 1)
     this.processor.onaudioprocess = (e) => this.sendAudioFrame(e)
     this.source.connect(this.processor)
@@ -323,6 +336,12 @@ export class GeminiLiveAgent {
   }
 
   private async connectWithFallbacks(): Promise<void> {
+    if (this.cb.managedDefenseScope) {
+      const session = await this.createLiveSession('minimal')
+      this.model = session.model
+      await this.openSdkSession(session)
+      return
+    }
     const failures: string[] = []
     const modelCandidates: Array<string | undefined> = [
       undefined,
@@ -365,14 +384,20 @@ export class GeminiLiveAgent {
 
   private async createLiveSession(setupVariant: SetupVariant, model?: string): Promise<LiveSessionPayload> {
     this.mark(`طلب جلسة Gemini Live (${model || 'saved'} / ${setupVariant})`)
-    const body: Record<string, string> = { setupVariant }
+    if (this.stoppedByCaller) throw new Error('تم إيقاف الجلسة')
+    const body: Record<string, unknown> = { setupVariant }
     if (model) body.model = model
     if (this.cb.voice) body.voice = this.cb.voice
     if (this.cb.dialect) body.dialect = this.cb.dialect
     if (this.cb.purpose) body.purpose = this.cb.purpose
     if (this.cb.programId) body.programId = this.cb.programId
-    if (this.cb.context) body.context = this.cb.context
+    if (this.cb.thesisId) body.thesisId = this.cb.thesisId
+    if (this.cb.context && this.cb.purpose !== 'DISCUSSION') body.context = this.cb.context
     if (this.cb.sessionAction) body.action = this.cb.sessionAction
+    if (this.cb.managedDefenseScope) {
+      body.managedDefenseScope = this.cb.managedDefenseScope
+      body.microphoneConfirmed = true
+    }
     const sessionRes = await fetch(this.cb.sessionEndpoint || '/api/ai/gemini-live/session', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}) },
@@ -395,6 +420,7 @@ export class GeminiLiveAgent {
     // Each provider setup attempt may reserve a distinct server-side record.
     // The meeting station settles all attempts, even failed connections.
     if (session.sessionId) this.cb.onSessionCreated?.(session.sessionId)
+    if (this.stoppedByCaller) throw new Error('تم إيقاف الجلسة')
     return session
   }
 
@@ -403,6 +429,7 @@ export class GeminiLiveAgent {
     const mod: any = await import('@google/genai')
     const GoogleGenAI = mod.GoogleGenAI
     if (!GoogleGenAI) throw new Error('تعذر تحميل GoogleGenAI في المتصفح')
+    if (this.stoppedByCaller) throw new Error('تم إيقاف الجلسة')
 
     await new Promise<void>(async (resolve, reject) => {
       let settled = false
@@ -426,7 +453,7 @@ export class GeminiLiveAgent {
 
       try {
         const ai = new GoogleGenAI({ apiKey: session.token })
-        this.sdkSession = await ai.live.connect({
+        const connection = await ai.live.connect({
           model: session.model,
           config: session.sdkConfig || { responseModalities: ['AUDIO'] },
           callbacks: {
@@ -440,6 +467,12 @@ export class GeminiLiveAgent {
             },
           },
         })
+        if (settled || this.stoppedByCaller) {
+          connection?.close?.()
+          if (!settled) fail('تم إيقاف الجلسة')
+          return
+        }
+        this.sdkSession = connection
         finish()
       } catch (e) {
         fail(e)
@@ -628,7 +661,7 @@ export class GeminiLiveAgent {
   }
 
   private handleServerMessage(msg: any): boolean {
-    if (!msg) return false
+    if (!msg || this.stoppedByCaller) return false
     if (msg.error) {
       const error = msg.error
       this.cb.onError?.(
@@ -641,7 +674,7 @@ export class GeminiLiveAgent {
     if (msg.setupComplete) return true
     if (msg.toolCall) {
       if (this.cb.meetingDataEndpoint) void this.handleMeetingQueryToolCall(msg.toolCall)
-      else void this.handleBookSearchToolCall(msg.toolCall)
+      else if (!this.cb.managedDefenseScope) void this.handleBookSearchToolCall(msg.toolCall)
       return false
     }
 
@@ -686,6 +719,7 @@ export class GeminiLiveAgent {
   }
 
   private async logTurn(userText: string, aiText: string) {
+    if (this.cb.managedDefenseScope) return
     try {
       const endpoint = this.cb.logEndpoint || '/api/ai/gemini-live/log'
       await fetch(endpoint, {
@@ -719,6 +753,7 @@ export class GeminiLiveAgent {
   }
 
   stop() {
+    this.stoppedByCaller = true
     this.running = false
     this.lastUserSpeechAt = 0
     this.closeConnectionOnly()

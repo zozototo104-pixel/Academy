@@ -4,6 +4,7 @@ import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { deleteStoredFile, storeFileBuffer, storageErrorMessage } from '@/lib/storage'
+import { readThesisDeadline, thesisDeadlineError } from '@/lib/thesis-deadline'
 
 export const runtime = 'nodejs'
 export const maxDuration = 300
@@ -42,6 +43,27 @@ async function ownedThesis(userId: string, thesisId: string) {
   return db.thesisSubmission.findFirst({ where: { id: thesisId, userId } })
 }
 
+// A file version belongs to one active, unambiguous academic registration.
+// Ownership of a historical thesis alone does not grant write access.
+async function uploadRegistration(client: Pick<Prisma.TransactionClient, 'admissionApplication' | 'enrollment'>, thesis: { admissionId: string | null; userId: string }) {
+  if (!thesis.admissionId) return null
+  const admission = await client.admissionApplication.findUnique({
+    where: { id: thesis.admissionId },
+    select: { id: true, userId: true, programId: true, status: true, thesisDeadline: true },
+  })
+  if (!admission || admission.userId !== thesis.userId || !admission.programId ||
+      !['SUPERVISOR_ASSIGNED', 'THESIS'].includes(admission.status)) return null
+  const enrollment = await client.enrollment.findUnique({
+    where: { userId_programId: { userId: thesis.userId, programId: admission.programId } },
+    select: { id: true, status: true, certificateNo: true },
+  })
+  if (!enrollment || enrollment.status !== 'ACTIVE' || enrollment.certificateNo) return null
+  const registrations = await client.admissionApplication.count({
+    where: { userId: thesis.userId, programId: admission.programId, status: { not: 'REJECTED' } },
+  })
+  return registrations === 1 ? { admission, enrollment } : null
+}
+
 async function cleanupUpload(uploadId: string, userId: string, thesisId: string) {
   await db.thesisUploadChunk.deleteMany({ where: { uploadId, userId, thesisId } })
 }
@@ -60,6 +82,7 @@ export async function POST(req: NextRequest) {
   let cleanupThesisId = ''
   try {
     const user = await requireUser()
+    if (user.role !== 'STUDENT') return NextResponse.json({ error: 'رفع البحث متاح للطالب صاحب البحث فقط' }, { status: 403 })
     cleanupUserId = user.id
     const uploadLimit = enforceApiRateLimit(req, 'thesis:upload-chunk', 60, 10 * 60 * 1000, user.id)
     if (uploadLimit) return uploadLimit
@@ -80,10 +103,19 @@ export async function POST(req: NextRequest) {
     if (!thesis) return NextResponse.json({ error: 'الأطروحة غير موجودة' }, { status: 404 })
     if (await rejectIfUploadOwnedByAnother(uploadId, user.id, thesisId)) return NextResponse.json({ error: 'معرف الرفع لا يخص هذه الأطروحة' }, { status: 403 })
     if (thesis.status === 'SCHEDULED' || thesis.status === 'RESULT_APPROVED') return NextResponse.json({ error: 'لا يمكن رفع ملف جديد بعد جدولة المناقشة' }, { status: 409 })
+    if (thesis.status === 'SUBMITTED' && thesis.fileStorageKey && !cancel) return NextResponse.json({ error: 'النسخة النهائية مقفلة؛ اطلب من الإدارة إعادة فتحها للتعديل' }, { status: 409 })
     if (!ALLOWED_STATUSES.includes(thesis.status)) return NextResponse.json({ error: 'حالة البحث لا تسمح برفع ملف الآن' }, { status: 409 })
     if (cancel) {
       await cleanupUpload(uploadId, user.id, thesisId)
       return NextResponse.json({ ok: true, cancelled: true })
+    }
+    if (!await uploadRegistration(db, thesis)) {
+      return NextResponse.json({ error: 'رفع الملف متاح فقط لتسجيل بحث نشط وغير ملتبس؛ راجع الإدارة' }, { status: 409 })
+    }
+    const requestedVersion = form.get('fileVersion')
+    const hasVersion = requestedVersion !== null
+    if ((thesis.titleRevision > 0 && !hasVersion) || (hasVersion && (typeof requestedVersion !== 'string' || !/^\d+$/.test(requestedVersion) || Number(requestedVersion) !== thesis.fileVersion))) {
+      return NextResponse.json({ error: 'تغيّرت نسخة البحث؛ ابدأ رفعًا جديدًا بعد تحديث الصفحة' }, { status: 409 })
     }
     if (!complete) {
       const blob = form.get('chunk')
@@ -96,20 +128,24 @@ export async function POST(req: NextRequest) {
       // إعادة إرساله) + هذا الجزء لا يجوز أن يتجاوز حد الملف الكلي.
       const storedRows = await db.thesisUploadChunk.findMany({
         where: { uploadId, userId: user.id, thesisId },
-        select: { index: true, data: true },
+        select: { index: true, data: true, fileVersion: true },
       })
+      if (storedRows.some(row => row.fileVersion != null && row.fileVersion !== thesis.fileVersion)) return NextResponse.json({ error: 'أجزاء الرفع تخص نسخة سابقة' }, { status: 409 })
       const storedBytes = storedRows
         .filter((row) => row.index !== index)
         .reduce((sum, row) => sum + Buffer.from(row.data, 'base64').byteLength, 0)
       if (storedBytes + buffer.byteLength > MAX_SIZE) return NextResponse.json({ error: 'حجم الملف يتجاوز 20MB' }, { status: 413 })
       await db.thesisUploadChunk.upsert({
         where: { uploadId_index: { uploadId, index } },
-        create: { uploadId, userId: user.id, thesisId, index, data: buffer.toString('base64') },
-        update: { userId: user.id, thesisId, data: buffer.toString('base64') },
+        create: { uploadId, userId: user.id, thesisId, index, data: buffer.toString('base64'), fileVersion: thesis.fileVersion },
+        update: { userId: user.id, thesisId, data: buffer.toString('base64'), fileVersion: thesis.fileVersion },
       })
       return NextResponse.json({ ok: true, index })
     }
     const rows = await db.thesisUploadChunk.findMany({ where: { uploadId, userId: user.id, thesisId }, orderBy: { index: 'asc' } })
+    if (rows.some(row => row.fileVersion != null ? row.fileVersion !== thesis.fileVersion : thesis.titleRevision > 0 || hasVersion)) {
+      return NextResponse.json({ error: 'أجزاء الرفع لا تطابق نسخة البحث الحالية' }, { status: 409 })
+    }
     if (rows.length !== total) {
       await cleanupUpload(uploadId, user.id, thesisId)
       return NextResponse.json({ error: `لم تصل كل أجزاء الملف (${rows.length}/${total})` }, { status: 400 })
@@ -137,11 +173,24 @@ export async function POST(req: NextRequest) {
     }
     const previousFileKey = thesis.fileStorageKey || null
     const updated = await db.$transaction(async (tx) => {
-      await tx.thesisChunk.deleteMany({ where: { thesisId } })
-      await tx.thesisUploadChunk.deleteMany({ where: { uploadId, userId: user.id, thesisId } })
+      // Recheck every final write under the admission and enrollment locks.
+      // A legacy SUBMITTED row without a file also needs the delivery deadline.
+      if (!thesis.admissionId) return { conflict: true as const }
+      const locked = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "AdmissionApplication" WHERE id = ${thesis.admissionId} AND "userId" = ${user.id} FOR UPDATE`
+      if (locked.length !== 1) return { conflict: true as const }
+      const registration = await uploadRegistration(tx, thesis)
+      if (!registration) return { conflict: true as const }
+      const enrollmentLock = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Enrollment" WHERE id = ${registration.enrollment.id} AND status = 'ACTIVE' AND "certificateNo" IS NULL FOR UPDATE`
+      if (enrollmentLock.length !== 1) return { conflict: true as const }
+      if (thesis.status === 'SUBMITTED' && !previousFileKey && registration.admission.thesisDeadline) {
+        if ((await readThesisDeadline(tx, registration.admission, registration.enrollment.id)).expired) return { conflict: true as const, deadlineExpired: true as const }
+      }
       const updatedRows = await tx.thesisSubmission.updateMany({
-        where: { id: thesisId, userId: user.id, admissionId: thesis.admissionId },
+        where: { id: thesisId, userId: user.id, admissionId: thesis.admissionId, status: thesis.status, fileVersion: thesis.fileVersion, fileStorageKey: previousFileKey, updatedAt: thesis.updatedAt },
         data: {
+          fileVersion: { increment: 1 },
+          fileUploadedAt: new Date(),
+          supervisorReadyVersion: null,
           fileStorageProvider: stored.provider,
           fileStorageKey: stored.key,
           fileUrl: stored.url,
@@ -150,6 +199,7 @@ export async function POST(req: NextRequest) {
           fileSize: stored.size || buffer.byteLength,
           extractionStatus: 'UPLOADED',
           extractionError: null,
+          extractionCoverage: Prisma.DbNull,
           extractionPagesDone: 0,
           extractionTotalPages: null,
           extractionLockedUntil: null,
@@ -160,15 +210,26 @@ export async function POST(req: NextRequest) {
           extractedAt: null,
         },
       })
-      if (updatedRows.count !== 1) throw new Error('THESIS_ADMISSION_SCOPE_MISMATCH')
-      return tx.thesisSubmission.findFirst({ where: { id: thesisId, userId: user.id, admissionId: thesis.admissionId } })
+      if (updatedRows.count !== 1) return { conflict: true as const }
+      if (previousFileKey) {
+        await tx.thesisFileVersion.create({ data: {
+          thesisId, storageKey: previousFileKey, version: thesis.fileVersion,
+          fileName: thesis.fileName, uploadedAt: thesis.fileUploadedAt,
+          extractionStatus: thesis.extractionStatus, extractionError: thesis.extractionError, digest: thesis.digest ?? Prisma.DbNull,
+        } })
+      }
+      // Only the winner may erase the prior extraction. An upload racing
+      // with final submission, scheduling or another upload cannot do so.
+      await tx.thesisChunk.deleteMany({ where: { thesisId } })
+      await tx.thesisUploadChunk.deleteMany({ where: { uploadId, userId: user.id, thesisId } })
+      return { thesis: await tx.thesisSubmission.findFirst({ where: { id: thesisId, userId: user.id, admissionId: thesis.admissionId } }) }
     })
-    // النسخة السابقة من ملف الأطروحة تُحذف من التخزين بعد تثبيت الجديدة —
-    // تنظيف جانبي آمن لا يُفشل الرفع إن تعذر.
-    if (previousFileKey && previousFileKey !== stored.key) {
-      await deleteStoredFile(previousFileKey).catch(() => false)
+    if ('conflict' in updated) {
+      if (stored.key !== previousFileKey) await deleteStoredFile(stored.key).catch(() => false)
+      await cleanupUpload(uploadId, user.id, thesisId).catch(() => {})
+      return NextResponse.json({ error: 'deadlineExpired' in updated ? thesisDeadlineError : 'تغيّرت حالة البحث أو نسخته أثناء الرفع؛ أعد تحميل الصفحة' }, { status: 409 })
     }
-    return NextResponse.json({ ok: true, thesis: updated })
+    return NextResponse.json({ ok: true, thesis: updated.thesis })
   } catch (error: any) {
     if (cleanupUploadId && cleanupUserId && cleanupThesisId) await cleanupUpload(cleanupUploadId, cleanupUserId, cleanupThesisId).catch(() => {})
     if (error?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })

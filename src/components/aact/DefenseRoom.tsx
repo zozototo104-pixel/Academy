@@ -9,6 +9,9 @@ import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Textarea } from '@/components/ui/textarea'
+import { ManagedDefenseVoicePanel } from '@/components/aact/ManagedDefenseVoicePanel'
+import { PublicDefenseQuestionPlayback } from '@/components/aact/PublicDefenseQuestionPlayback'
+import type { ManagedDefenseVoiceScope } from '@/lib/managed-defense-voice'
 import { AcademyLogo } from '@/components/aact/Shell'
 import {
   Bot, Video, VideoOff, Mic, MicOff, Send, Loader2, Gavel, Users2,
@@ -47,7 +50,8 @@ function getRecognition(): SpeechRecognitionLike | null {
 
 interface DefenseMsg {
   id: string
-  role: string // AI_EXPERT | STUDENT | SYSTEM | TRANSCRIPT | AI_NOTE
+  role: string // AI_EXPERT | STUDENT | SYSTEM | TRANSCRIPT | AI_NOTE | ROOM_MESSAGE
+  senderName?: string
   content: string
   score?: number | null
   createdAt: string
@@ -129,10 +133,12 @@ export function DefenseRoom({
   onFinished,
   mode = 'student',
   guestInviteToken,
+  expectedSessionId,
 }: {
   thesis: DefenseThesis
   onFinished?: () => void
   guestInviteToken?: string
+  expectedSessionId?: string | null
   mode?: 'student' | 'committee'
 }) {
   const { toast } = useToast()
@@ -148,6 +154,13 @@ export function DefenseRoom({
   const [lastScore, setLastScore] = useState<number | null>(null)
   const defenseUnderReview = thesis.defenseStatus === 'NEEDS_REVIEW' || thesis.needsReview === true
   const [finished, setFinished] = useState(thesis.defenseStatus === 'COMPLETED')
+  const [managedRoom, setManagedRoom] = useState<boolean | null>(expectedSessionId ? true : null)
+  const [managedState, setManagedState] = useState<string | null>(null)
+  const [roomDraft, setRoomDraft] = useState<{ sessionId: string; requestId: string; content: string } | null>(null)
+  const [roomChatBusy, setRoomChatBusy] = useState(false)
+  const [advisorScope, setAdvisorScope] = useState<ManagedDefenseVoiceScope | null>(null)
+  // Transport callbacks retain a ref; rendering uses the verified state.
+  const [activeRoomSessionId, setActiveRoomSessionId] = useState<string | null>(expectedSessionId ?? null)
   const [aiScore, setAiScore] = useState<number | null>(thesis.aiScore ?? null)
   const [aiRec, setAiRec] = useState<string | null>(thesis.aiRecommendation ?? null)
   const [minutes, setMinutes] = useState<string | null>(thesis.defenseMinutes ?? null)
@@ -156,9 +169,13 @@ export function DefenseRoom({
   const [participants, setParticipants] = useState<Participant[]>([])
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({})
   const [connected, setConnected] = useState(false)
+  const [connectionInterrupted, setConnectionInterrupted] = useState(false)
 
   // ===== إتمام القاعة: خوادم ICE/TURN + شاشة تجهيز الأجهزة + كتم المايك + مشاركة الشاشة + جودة الاتصال =====
   const [preJoin, setPreJoin] = useState(false)
+  const [preparingDevices, setPreparingDevices] = useState(false)
+  const preparationGeneration = useRef(0)
+  const preparationPending = useRef(false)
   const [iceServers, setIceServers] = useState<RTCIceServer[]>(ICE_SERVERS_FALLBACK)
   const [hasTurn, setHasTurn] = useState(false)
   const [micOn, setMicOn] = useState(true)
@@ -242,8 +259,9 @@ export function DefenseRoom({
   const processedSignalIdsRef = useRef<Set<string>>(new Set())
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const thesisIdRef = useRef(thesis.id)
+  const sessionIdRef = useRef<string | null>(expectedSessionId ?? null)
   const wakeLockRef = useRef<any>(null)
-  const roomSessionKey = useMemo(() => `aact-defense-room:${thesis.id}:${mode}`, [thesis.id, mode])
+  const roomSessionKey = useMemo(() => `aact-defense-room:${thesis.id}:${expectedSessionId || 'legacy'}:${mode}`, [thesis.id, expectedSessionId, mode])
 
   const committee = useMemo(() => parseCommitteeNames(thesis.committee), [thesis.committee])
   const thesisTitle = useMemo(() => safeText(thesis.title, 'بحث تخرج بدون عنوان'), [thesis.title])
@@ -253,16 +271,33 @@ export function DefenseRoom({
   const guestSecretRef = useRef<string | null>(null)
   const roomBody = useCallback(
     (extra: Record<string, any>) => {
-      if (!guestInviteToken) return extra
+      const scoped = { ...extra, sessionId: sessionIdRef.current || undefined }
+      if (!guestInviteToken) return scoped
       return {
-        ...extra,
-        ...(extra.action === 'join'
+        ...scoped,
+        ...(['access','join'].includes(String(extra.action))
           ? { inviteToken: guestInviteToken }
           : { guestSecret: guestSecretRef.current || undefined }),
       }
     },
     [guestInviteToken]
   )
+
+  async function sendRoomMessage() {
+    const draft = roomDraft
+    if (!draft || !managedRoom || managedState !== 'IN_PROGRESS' || !connected || roomChatBusy ||
+        draft.sessionId !== sessionIdRef.current || !draft.content.trim() || !myPeerId.current) return
+    setRoomChatBusy(true)
+    try {
+      await api('/api/defense/room', { method: 'POST', body: JSON.stringify(roomBody({
+        thesisId: thesisIdRef.current, peerId: myPeerId.current, action: 'message',
+        requestId: draft.requestId, content: draft.content,
+      })) })
+      setRoomDraft(current => current?.requestId === draft.requestId ? null : current)
+    } catch (error) {
+      toast({ title: 'تعذر إرسال الرسالة', description: error instanceof Error ? error.message : 'أعد المحاولة؛ لن يتكرر الحفظ بنفس معرف الرسالة.', variant: 'destructive' })
+    } finally { setRoomChatBusy(false) }
+  }
 
   const cleanupRecordingMixer = useCallback(() => {
     recordingAudioNodesRef.current.forEach((node) => { try { node.disconnect() } catch {} })
@@ -332,18 +367,11 @@ export function DefenseRoom({
   useEffect(() => {
     const w = window as any
     setSttSupported(!!(w.SpeechRecognition || w.webkitSpeechRecognition))
-    api<{ iceServers: RTCIceServer[]; hasTurn: boolean }>(
-      `/api/webrtc/config?thesisId=${encodeURIComponent(thesis.id)}${guestInviteToken ? `&inviteToken=${encodeURIComponent(guestInviteToken)}` : ''}`
-    )
-      .then((d) => {
-        if (d.iceServers?.length) {
-          iceServersRef.current = d.iceServers
-          setIceServers(d.iceServers)
-          setHasTurn(!!d.hasTurn)
-        }
-      })
-      .catch(() => {})
     return () => {
+      preparationGeneration.current++
+      preparationPending.current = false
+      if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null }
+      peersRef.current.forEach(pc => pc.close()); peersRef.current.clear()
       recognitionRef.current?.abort()
       transcriptRecRef.current?.abort()
       liveAdvisorRef.current?.stop()
@@ -351,10 +379,22 @@ export function DefenseRoom({
       settleLiveUsageSessions()
       cleanupRecordingMixer()
       streamRef.current?.getTracks().forEach((t) => t.stop())
+      streamRef.current = null
       screenStreamRef.current?.getTracks().forEach((t) => t.stop())
+      screenStreamRef.current = null
       audioRef.current?.pause()
     }
   }, [cleanupRecordingMixer, thesis.id, guestInviteToken, settleLiveUsageSessions])
+
+  // Toggling the camera or joining remounts the preview element.
+  useEffect(() => {
+    const video = videoRef.current
+    const source = sharing ? screenStreamRef.current : streamRef.current
+    if ((preJoin || roomOpen) && camOn && video && source) {
+      video.srcObject = source
+      void video.play().catch(() => {})
+    }
+  }, [preJoin, roomOpen, camOn, deviceReady, sharing])
 
   // فتح قناة الصوت بأول لمسة داخل القاعة — لضمان نطق الخبير على iOS
   useEffect(() => {
@@ -516,10 +556,11 @@ ${recent || 'بدأت الجلسة للتو.'}
       onSessionCreated: (sessionId) => pendingLiveUsageSessions.current.set(sessionId, Date.now()),
       context: buildDefenseVoiceContext(initialMessages, processedContext),
       purpose: 'DISCUSSION',
+      thesisId: thesis.id,
       // صوت أخف من Charon الافتراضي حتى لا يظهر صوت الرجل الفصيح داخل المناقشة.
       voice: 'Aoede',
       logEndpoint: '/api/defense',
-      logExtra: { action: 'live-turn' },
+      logExtra: { action: 'live-turn', thesisId: thesis.id },
       onState: (s) => {
         setLiveAdvisorState(s)
         setSpeaking(s === 'AI_SPEAKING')
@@ -583,24 +624,36 @@ ${recent || 'بدأت الجلسة للتو.'}
       pc = new RTCPeerConnection({ iceServers: iceServersRef.current })
       peersRef.current.set(remotePeerId, pc)
 
-      streamRef.current?.getTracks().forEach((t) => {
-        try { pc!.addTrack(t, streamRef.current!) } catch {}
+      const local = streamRef.current
+      const display = screenStreamRef.current
+      const sharedVideo = display?.getVideoTracks().find(track => track.readyState === 'live')
+      if (local) local.getTracks().forEach(track => {
+        // Preserve the active display for peers arriving after sharing began.
+        if (track.kind === 'video' && sharedVideo) return
+        try { pc!.addTrack(track, local) } catch {}
       })
+      if (sharedVideo && display) {
+        // Keep microphone and display in the same remote stream; otherwise
+        // ontrack would replace one with the other in the participant tile.
+        try { pc.addTrack(sharedVideo, local ?? display) } catch {}
+      }
 
       pc.onicecandidate = (e) => {
+        if (peersRef.current.get(remotePeerId) !== pc) return
         if (e.candidate) sendSignal('ICE', e.candidate.toJSON(), remotePeerId)
       }
       pc.ontrack = (e) => {
+        if (peersRef.current.get(remotePeerId) !== pc) return
         const stream = e.streams[0]
         if (stream) setRemoteStreams((prev) => ({ ...prev, [remotePeerId]: stream }))
       }
       pc.onconnectionstatechange = () => {
-        if (!pc) return
+        if (!pc || peersRef.current.get(remotePeerId) !== pc) return
         // شارة حية لحالة كل اتصال داخل القاعة
         setPeerStates((prev) => ({ ...prev, [remotePeerId]: pc!.connectionState }))
         if (['failed', 'closed'].includes(pc.connectionState)) {
-          pc.close()
           peersRef.current.delete(remotePeerId)
+          pc.close()
           setRemoteStreams((prev) => {
             const n = { ...prev }
             delete n[remotePeerId]
@@ -676,15 +729,42 @@ ${recent || 'بدأت الجلسة للتو.'}
   // حلقة الاستطلاع: نبض + مشاركون + إشارات + رسائل
   const startPolling = useCallback(() => {
     if (pollRef.current) return
+    let polling = false
+    let lastContact = Date.now()
+    let activeTimer: ReturnType<typeof setInterval> | null = null
+    const isCurrentPoll = () => !!activeTimer && pollRef.current === activeTimer
+    const closeTransport = (reconnect = false) => {
+      if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null }
+      peersRef.current.forEach(pc => pc.close()); peersRef.current.clear()
+      streamRef.current?.getTracks().forEach(track => track.stop()); streamRef.current = null
+      screenStreamRef.current?.getTracks().forEach(track => track.stop()); screenStreamRef.current = null
+      setParticipants([]); setRemoteStreams({}); setPeerStates({}); setConnected(false); setRoomOpen(false); setSharing(false); setDeviceReady(false)
+      pendingIceRef.current.clear(); processedSignalIdsRef.current.clear()
+      myPeerId.current = ''; guestSecretRef.current = null
+      setConnectionInterrupted(reconnect); setResumeHint(reconnect)
+      if (!reconnect) { try { sessionStorage.removeItem(roomSessionKey) } catch {} }
+    }
     const tick = async () => {
+      if (polling) return
+      polling = true
       try {
-        await api('/api/defense/room', {
+        const heartbeat = await api<{ managedState?: string }>('/api/defense/room', {
           method: 'POST',
           body: JSON.stringify(roomBody({ thesisId: thesisIdRef.current, peerId: myPeerId.current, action: 'heartbeat' })),
         })
-        const d = await api<{ participants: Participant[]; signals: any[]; messages: DefenseMsg[]; defenseStatus?: string }>(
-          `/api/defense/room?thesisId=${thesisIdRef.current}&peerId=${myPeerId.current}${guestInviteToken ? `&guestSecret=${encodeURIComponent(guestSecretRef.current || '')}` : ''}`
+        if (!isCurrentPoll()) return
+        if (sessionIdRef.current && heartbeat.managedState === 'COMPLETED') {
+          setManagedState('COMPLETED'); setFinished(true); closeTransport(); return
+        }
+        const d = await api<{ participants: Participant[]; signals: any[]; messages: DefenseMsg[]; defenseStatus?: string; managedSession?: boolean; managedState?: string | null; advisorScope?: ManagedDefenseVoiceScope | null }>(
+          `/api/defense/room?thesisId=${encodeURIComponent(thesisIdRef.current)}&peerId=${encodeURIComponent(myPeerId.current)}${sessionIdRef.current ? '&sessionId=' + encodeURIComponent(sessionIdRef.current) : ''}${guestInviteToken ? `&guestSecret=${encodeURIComponent(guestSecretRef.current || '')}` : ''}`
         )
+        if (!isCurrentPoll()) return
+        lastContact = Date.now(); setConnectionInterrupted(false)
+        setManagedRoom(d.managedSession === true)
+        setManagedState(d.managedState ?? null)
+        setAdvisorScope(d.advisorScope ?? null)
+        if (d.managedSession && d.managedState === 'COMPLETED') { setFinished(true); closeTransport(); return }
         setParticipants(d.participants || [])
         const incomingMessages = d.messages || []
         setMessages((prev) => {
@@ -700,6 +780,7 @@ ${recent || 'بدأت الجلسة للتو.'}
           speak(latestLiveInterjection.content)
         }
         await processSignals(d.signals || [])
+        if (!isCurrentPoll()) return
         // فتح اتصالات WebRTC مع كل مشارك جديد (أصغر معرف يبادر بالعرض لتفادي التضارب)
         for (const p of d.participants || []) {
           if (p.peerId === myPeerId.current || p.role === 'AI') continue
@@ -720,30 +801,84 @@ ${recent || 'بدأت الجلسة للتو.'}
             })
           }
         }
-      } catch {}
+      } catch (error) {
+        if (!isCurrentPoll()) return
+        const status = (error as { status?: number })?.status
+        setAdvisorScope(null)
+        if (sessionIdRef.current) {
+          if (status === 401 || status === 403 || status === 409) {
+            closeTransport()
+            toast({ title: 'أُغلقت قاعة هذه المحاولة', description: 'تغيرت صلاحية الدخول أو انتهت المحاولة. حدّث الصفحة قبل إعادة الانضمام.', variant: 'destructive' })
+          } else {
+            setConnectionInterrupted(true)
+            if (Date.now() - lastContact > 15_000) {
+              closeTransport(true)
+              toast({ title: 'انقطع الاتصال بالقاعة', description: 'يمكنك العودة إلى المحاولة نفسها دون إعادة بدء المناقشة أو اعتبار الانقطاع غياباً.' })
+            }
+          }
+        }
+      } finally { polling = false }
     }
-    pollRef.current = setInterval(tick, 2000)
-    tick()
-  }, [processSignals, getOrCreatePeer, speak, roomBody, guestInviteToken])
+    activeTimer = setInterval(tick, 2000)
+    pollRef.current = activeTimer
+    void tick()
+  }, [processSignals, getOrCreatePeer, speak, roomBody, guestInviteToken, roomSessionKey, toast])
 
   // ===== دخول القاعة: كاميرا + مايك + انضمام للغرفة =====
   // ===== شاشة التجهيز (Pre-join): معاينة الكاميرا والمايك قبل الانضمام — كما في قاعات الاجتماعات الاحترافية =====
+  const cancelPreJoin = useCallback(() => {
+    preparationGeneration.current++
+    preparationPending.current = false
+    streamRef.current?.getTracks().forEach(track => track.stop())
+    streamRef.current = null
+    setDeviceReady(false)
+    setPreparingDevices(false)
+    setPreJoin(false)
+  }, [])
   const openPreJoin = useCallback(async () => {
+    if (preparationPending.current) return
+    const generation = ++preparationGeneration.current
+    const current = () => preparationGeneration.current === generation
+    preparationPending.current = true
+    setPreparingDevices(true)
+    try {
+      const scope = await api<{ sessionId: string | null; managedSession: boolean; managedState?: string }>('/api/defense/room', {
+        method: 'POST', body: JSON.stringify(roomBody({ thesisId: thesisIdRef.current, action: 'access' })),
+      })
+      if (!current()) return
+      sessionIdRef.current = scope.sessionId
+      setActiveRoomSessionId(scope.sessionId)
+      setManagedRoom(scope.managedSession); setManagedState(scope.managedState ?? null)
+      const params = new URLSearchParams({ thesisId: thesisIdRef.current })
+      if (scope.sessionId) params.set('sessionId', scope.sessionId)
+      if (guestInviteToken) params.set('inviteToken', guestInviteToken)
+      const ice = await api<{ iceServers: RTCIceServer[]; hasTurn: boolean }>('/api/webrtc/config?' + params)
+      if (!current()) return
+      if (ice.iceServers?.length) { iceServersRef.current = ice.iceServers; setIceServers(ice.iceServers); setHasTurn(!!ice.hasTurn) }
+    } catch (error) {
+      if (!current()) return
+      preparationPending.current = false
+      setPreparingDevices(false)
+      toast({ title: 'القاعة غير متاحة', description: error instanceof Error ? error.message : 'تحقق من موعد المناقشة وصلاحياتك', variant: 'destructive' })
+      return
+    }
     setPreJoin(true)
     if (!streamRef.current) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true })
+        if (!current()) { stream.getTracks().forEach(track => track.stop()); return }
         streamRef.current = stream
         setCamOn(true)
         setMicOn(true)
         setDeviceReady(true)
         setTimeout(() => {
-          if (videoRef.current) {
+          if (current() && streamRef.current === stream && videoRef.current) {
             videoRef.current.srcObject = stream
             videoRef.current.play().catch(() => {})
           }
         }, 250)
       } catch {
+        if (!current()) return
         streamRef.current = null
         setDeviceReady(false)
         toast({
@@ -755,12 +890,15 @@ ${recent || 'بدأت الجلسة للتو.'}
         })
       }
     }
-  }, [isStudent, toast])
+    if (current()) { preparationPending.current = false; setPreparingDevices(false) }
+  }, [isStudent, toast, roomBody, guestInviteToken])
 
   // الانضمام الفعلي للقاعة بعد التجهيز
   const joinNow = useCallback(async () => {
+    if (preparationPending.current) return
     setPreJoin(false)
     setResumeHint(false)
+    setConnectionInterrupted(false)
     try { sessionStorage.setItem(roomSessionKey, new Date().toISOString()) } catch {}
     setRoomOpen(true)
     if (streamRef.current) {
@@ -792,6 +930,8 @@ ${recent || 'بدأت الجلسة للتو.'}
     } catch (e: any) {
       setRoomOpen(false)
       setConnected(false)
+      streamRef.current?.getTracks().forEach(track => track.stop()); streamRef.current = null
+      setDeviceReady(false)
       try { sessionStorage.removeItem(roomSessionKey) } catch {}
       toast({ title: 'تعذر الانضمام للقاعة', description: e.message, variant: 'destructive' })
     }
@@ -803,6 +943,7 @@ ${recent || 'بدأت الجلسة للتو.'}
       setRoomOpen(false)
       setConnected(false)
       setResumeHint(false)
+      setConnectionInterrupted(false)
       try { sessionStorage.removeItem(roomSessionKey) } catch {}
       if (pollRef.current) {
         clearInterval(pollRef.current)
@@ -810,6 +951,8 @@ ${recent || 'بدأت الجلسة للتو.'}
       }
       peersRef.current.forEach((pc) => pc.close())
       peersRef.current.clear()
+      pendingIceRef.current.clear()
+      processedSignalIdsRef.current.clear()
       setRemoteStreams({})
       setPeerStates({})
       screenStreamRef.current?.getTracks().forEach((t) => t.stop())
@@ -829,6 +972,7 @@ ${recent || 'بدأت الجلسة للتو.'}
       }
       streamRef.current?.getTracks().forEach((t) => t.stop())
       streamRef.current = null
+      setDeviceReady(false)
       transcriptRecRef.current?.abort()
       transcriptRecRef.current = null
       setTranscriptOn(false)
@@ -904,7 +1048,7 @@ ${recent || 'بدأت الجلسة للتو.'}
         })
         await api('/api/defense', {
           method: 'POST',
-          body: JSON.stringify({ action: 'save-recording', dataUrl, mime: 'video/webm', durationSec }),
+          body: JSON.stringify({ thesisId: thesisIdRef.current, action: 'save-recording', dataUrl, mime: 'video/webm', durationSec }),
         })
         setRecState('SAVED')
         if (showToast) toast({ title: 'أُرشيف تسجيل الجلسة', description: 'حُفظ فيديو الجلسة مع صوت الطالب والمشرف الذكي وأعضاء اللجنة المتصلين' })
@@ -952,7 +1096,7 @@ ${recent || 'بدأت الجلسة للتو.'}
           aiInterjectingRef.current = true
           lastInterjectionAtRef.current = now
         }
-        api<{ ok: boolean; note?: DefenseMsg | null }>('/api/defense', { method: 'POST', body: JSON.stringify({ action: 'transcript', text: spokenChunk }) })
+        api<{ ok: boolean; note?: DefenseMsg | null }>('/api/defense', { method: 'POST', body: JSON.stringify({ thesisId: thesisIdRef.current, action: 'transcript', text: spokenChunk }) })
           .then((d) => {
             if (!d.note) return
             setMessages((prev) => (prev.some((m) => m.id === d.note!.id) ? prev : [...prev, d.note!]))
@@ -986,7 +1130,7 @@ ${recent || 'بدأت الجلسة للتو.'}
     try {
       const d = await api<{ messages: DefenseMsg[] }>('/api/defense', {
         method: 'POST',
-        body: JSON.stringify({ action: 'start' }),
+        body: JSON.stringify({ thesisId: thesisIdRef.current, action: 'start' }),
       })
       setMessages(d.messages)
       // شغّل المشرف الصوتي المتدفق مع بداية المناقشة؛ هذا يستخدم Gemini Live صوت-إلى-صوت بدل قراءة TTS آلية.
@@ -1017,7 +1161,7 @@ ${recent || 'بدأت الجلسة للتو.'}
     try {
       const d = await api<{ messages: DefenseMsg[]; completed?: boolean; aiScore?: number; aiRecommendation?: string; minutes?: string }>('/api/defense', {
         method: 'POST',
-        body: JSON.stringify({ action: 'answer', text: answer }),
+        body: JSON.stringify({ thesisId: thesisIdRef.current, action: 'answer', text: answer }),
       })
       setMessages(d.messages)
       const studentMsg = [...d.messages].reverse().find((m) => m.role === 'STUDENT')
@@ -1048,7 +1192,7 @@ ${recent || 'بدأت الجلسة للتو.'}
     try {
       const d = await api<{ messages: DefenseMsg[]; aiScore?: number; aiRecommendation?: string; minutes?: string }>('/api/defense', {
         method: 'POST',
-        body: JSON.stringify({ action: 'end' }),
+        body: JSON.stringify({ thesisId: thesisIdRef.current, action: 'end' }),
       })
       setMessages(d.messages)
       setFinished(true)
@@ -1108,7 +1252,25 @@ ${recent || 'بدأت الجلسة للتو.'}
     streamRef.current?.getVideoTracks().forEach((t) => (t.enabled = next))
   }
 
+  const screenSharePending = useRef(false)
+  const privateVoiceLock = useRef(false)
+  const [privateVoiceActive, setPrivateVoiceActive] = useState(false)
+  const beginPrivateVoice = useCallback(() => {
+    // Private prompts must not be visible in an active or pending screen share.
+    if (privateVoiceLock.current || screenStreamRef.current || screenSharePending.current) return false
+    privateVoiceLock.current = true
+    streamRef.current?.getAudioTracks().forEach(track => { track.enabled = false })
+    setMicOn(false)
+    setPrivateVoiceActive(true)
+    return true
+  }, [])
+  const endPrivateVoice = useCallback(() => {
+    privateVoiceLock.current = false
+    // Never automatically unmute the public room after private consultation.
+    setPrivateVoiceActive(false)
+  }, [])
   const toggleMicMute = () => {
+    if (privateVoiceLock.current) return
     const next = !micOn
     setMicOn(next)
     streamRef.current?.getAudioTracks().forEach((t) => (t.enabled = next))
@@ -1133,44 +1295,76 @@ ${recent || 'بدأت الجلسة للتو.'}
     }, 150)
   }, [])
 
-  const toggleScreenShare = useCallback(async () => {
+  const screenShareSupported = typeof navigator !== 'undefined' &&
+    typeof navigator.mediaDevices?.getDisplayMedia === 'function'
+  const toggleScreenShare = async () => {
+    if (privateVoiceLock.current || screenSharePending.current || !myPeerId.current || !pollRef.current) return
+    const peerAtRequest = myPeerId.current
+    const pollAtRequest = pollRef.current
+    const isCurrentRoom = () => myPeerId.current === peerAtRequest && pollRef.current === pollAtRequest
+    screenSharePending.current = true
+    let display: MediaStream | null = null
     try {
-      if (sharing) {
-        // إعادة كاميرا الطالب بدل الشاشة
-        screenStreamRef.current?.getTracks().forEach((t) => t.stop())
+      if (screenStreamRef.current) {
+        const previous = screenStreamRef.current
         screenStreamRef.current = null
+        previous.getTracks().forEach(track => track.stop())
         setSharing(false)
         await restoreCameraTrack()
-        toast({ title: 'عُرضت كاميرتك مجدداً', description: 'انتهت مشاركة الشاشة' })
+        if (isCurrentRoom()) toast({ title: 'انتهت مشاركة الشاشة' })
         return
       }
-      const display = await (navigator.mediaDevices as any).getDisplayMedia({ video: true, audio: false })
-      screenStreamRef.current = display
-      const screenTrack = display.getVideoTracks()[0]
-      if (screenTrack) {
-        // إن أنهى المتصفح المشاركة من شريط المتصفح نستعيد الكاميرا تلقائياً
-        screenTrack.addEventListener('ended', () => {
-          screenStreamRef.current = null
-          setSharing(false)
-          restoreCameraTrack()
-        })
-        for (const [, pc] of peersRef.current) {
-          const sender = pc.getSenders().find((s) => s.track?.kind === 'video')
-          try { await sender?.replaceTrack(screenTrack) } catch {}
-        }
+      if (typeof navigator.mediaDevices?.getDisplayMedia !== 'function') {
+        toast({ title: 'مشاركة الشاشة غير مدعومة على هذا الجهاز', description: 'يمكنك متابعة المناقشة بالصوت والفيديو، أو استخدام جهاز يدعم مشاركة الشاشة، أو طريقة الاجتماع الخارجي المعتمدة.' })
+        return
       }
+      display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false })
+      if (!isCurrentRoom() || privateVoiceLock.current) {
+        display.getTracks().forEach(track => track.stop())
+        return
+      }
+      const screenTrack = display.getVideoTracks()[0]
+      if (!screenTrack || screenTrack.readyState !== 'live') {
+        display.getTracks().forEach(track => track.stop())
+        return
+      }
+      const currentDisplay = display
+      screenStreamRef.current = currentDisplay
+      screenTrack.addEventListener('ended', () => {
+        if (screenStreamRef.current !== currentDisplay || !isCurrentRoom()) return
+        screenStreamRef.current = null
+        currentDisplay.getTracks().forEach(track => track.stop())
+        setSharing(false)
+        void restoreCameraTrack()
+      })
+      let failedReplacements = 0
+      for (const [, pc] of peersRef.current) {
+        if (!isCurrentRoom() || screenStreamRef.current !== currentDisplay) return
+        const sender = pc.getSenders().find(s => s.track?.kind === 'video')
+        try { if (sender) await sender.replaceTrack(screenTrack); else failedReplacements++ } catch { failedReplacements++ }
+      }
+      if (!isCurrentRoom() || screenStreamRef.current !== currentDisplay || screenTrack.readyState !== 'live') return
       setSharing(true)
       setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = display
+        if (isCurrentRoom() && screenStreamRef.current === currentDisplay && videoRef.current) {
+          videoRef.current.srcObject = currentDisplay
           videoRef.current.play().catch(() => {})
         }
       }, 150)
-      toast({ title: 'مشاركة الشاشة تعمل', description: 'يتلقى أعضاء اللجنة والمستشار الذكي شاشتك الآن — عُرض شرائح بحثك' })
+      toast(failedReplacements > 0
+        ? { title: 'مشاركة الشاشة بدأت جزئيًا', description: 'تعذر تحديث الفيديو لبعض المشاركين. أوقف المشاركة وأعدها أو استخدم طريقة الاجتماع المعتمدة.' }
+        : { title: 'مشاركة الشاشة تعمل', description: 'يتلقى المشاركون المتصلون شاشتك الآن — لا تعرض معلومات سرية.' })
     } catch {
-      toast({ title: 'تعذرت مشاركة الشاشة', description: 'اسمح بالوصول أو اختر نافذة للعرض', variant: 'destructive' })
+      if (display && screenStreamRef.current === display) {
+        screenStreamRef.current = null
+        display.getTracks().forEach(track => track.stop())
+        if (isCurrentRoom()) { setSharing(false); await restoreCameraTrack() }
+      }
+      if (isCurrentRoom()) toast({ title: 'تعذرت مشاركة الشاشة', description: 'اسمح بالوصول أو اختر نافذة للعرض', variant: 'destructive' })
+    } finally {
+      screenSharePending.current = false
     }
-  }, [sharing, restoreCameraTrack, toast])
+  }
 
   const answeredCount = messages.filter((m) => m.role === 'STUDENT').length
   const inProgress = messages.length > 0 && !finished
@@ -1205,7 +1399,7 @@ ${recent || 'بدأت الجلسة للتو.'}
                 <AcademyLogo size={64} className="opacity-80" />
                 <VideoOff className="h-8 w-8" />
                 <span className="text-[11px] font-bold">
-                  {deviceReady ? 'الكاميرا موقفة — اضغط زر الكاميرا لتشغيلها' : 'جاري تشغيل الكاميرا والمايك…'}
+                  {deviceReady ? 'الكاميرا موقفة — اضغط زر الكاميرا لتشغيلها' : preparingDevices ? 'جاري تشغيل الكاميرا والمايك…' : 'تعذر تجهيز الوسائط — يمكنك الانضمام دون كاميرا ومايك'}
                 </span>
               </div>
             )}
@@ -1231,10 +1425,10 @@ ${recent || 'بدأت الجلسة للتو.'}
               </Button>
             </div>
             <div className="flex gap-2">
-              <Button onClick={joinNow} className="flex-1 bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]">
+              <Button onClick={joinNow} disabled={preparingDevices} className="flex-1 bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]">
                 <Video className="ml-2 h-4 w-4" /> انضم إلى القاعة الآن
               </Button>
-              <Button variant="outline" onClick={() => setPreJoin(false)} className="border-white/25 bg-transparent font-bold text-white hover:bg-white/10">
+              <Button variant="outline" onClick={cancelPreJoin} className="border-white/25 bg-transparent font-bold text-white hover:bg-white/10">
                 رجوع
               </Button>
             </div>
@@ -1254,13 +1448,13 @@ ${recent || 'بدأت الجلسة للتو.'}
               <Video className="h-5 w-5 text-[#e0b83a]" /> قاعة المناقشة عبر الفيديو كونفرنس
             </h3>
             <p className="mt-1.5 text-xs leading-relaxed text-white/80">
-              مناقشتك تتم داخل المنصة عبر قاعة فيديو كونفرنس متعددة الأطراف: أنت + أعضاء اللجنة متصلون من دول مختلفة +
-              خبير ذكاء اصطناعي يشارك بالأسئلة والتحليل الحي — موعدك:{' '}
+              مناقشتك تتم داخل المنصة عبر قاعة فيديو كونفرنس متعددة الأطراف: يجتمع الطالب مع أعضاء اللجنة.
+              المناقشة بشرية؛ لرئيس اللجنة استشارة صوتية خاصة عند الحاجة — موعدك:{' '}
               <strong>{safeArabicDate(thesis.defenseDate)}</strong>
               {' '}— اللجنة: {committee.join('، ') || 'ستُعلن'}{thesis.agentMember ? ` + عضو الوكيل` : ''}
             </p>
             {finished && aiScore != null && (
-              <p className="mt-1.5 text-xs font-black text-[#e0b83a]">انتهت جلستك — تقييم خبير الذكاء: {aiScore}/100 (النتيجة النهائية لدى اللجنة البشرية)</p>
+              <p className="mt-1.5 text-xs font-black text-[#e0b83a]">انتهت جلستك — تقييم آلي تاريخي: {aiScore}/100 (النتيجة النهائية لدى اللجنة البشرية)</p>
             )}
             {resumeHint && !finished && (
               <p className="mt-3 rounded-xl border border-[#e0b83a]/40 bg-[#e0b83a]/15 p-3 text-[11px] font-bold leading-5 text-[#fff3c4]">
@@ -1269,13 +1463,15 @@ ${recent || 'بدأت الجلسة للتو.'}
             )}
           </div>
           <Button
+            disabled={preparingDevices}
             onClick={() => {
+              if (finished && (managedRoom || expectedSessionId)) { onFinished?.(); return }
               if (finished) { setRoomOpen(true); setConnected(true); startPolling() }
-              else openPreJoin()
+              else void openPreJoin()
             }}
             className="bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]"
           >
-            <Video className="ml-2 h-4 w-4" /> {finished ? (isStudent ? 'مراجعة الجلسة والمحضر' : 'عرض سجل الجلسة') : resumeHint ? 'العودة إلى القاعة' : 'الدخول إلى القاعة'}
+            <Video className="ml-2 h-4 w-4" /> {finished ? (managedRoom || expectedSessionId ? 'تحديث حالة المناقشة المكتملة' : isStudent ? 'مراجعة الجلسة والمحضر' : 'عرض سجل الجلسة') : resumeHint ? 'العودة إلى القاعة' : 'الدخول إلى القاعة'}
           </Button>
         </div>
       </div>
@@ -1303,7 +1499,7 @@ ${recent || 'بدأت الجلسة للتو.'}
         <div className="flex items-center gap-2">
           {isStudent && recState === 'RECORDING' && (
             <Badge className="gap-1 bg-red-500/20 text-[9px] font-black text-red-300 hover:bg-red-500/20">
-              <Disc className="h-3 w-3 animate-pulse" /> تسجيل الجلسة كامل: الطالب + المشرف الذكي + أعضاء اللجنة
+              <Disc className="h-3 w-3 animate-pulse" /> تسجيل الجلسة البشرية
             </Badge>
           )}
           <Badge className="bg-white/10 text-[10px] text-white hover:bg-white/10">
@@ -1338,22 +1534,6 @@ ${recent || 'بدأت الجلسة للتو.'}
           <span className="absolute bottom-1.5 right-1.5 rounded-md bg-black/60 px-2 py-0.5 text-[10px] font-black text-white">
             {isStudent ? 'أنت (الباحث)' : 'أنت (اللجنة)'}{fmtTz(Intl.DateTimeFormat().resolvedOptions().timeZone) && ` · ${fmtTz(Intl.DateTimeFormat().resolvedOptions().timeZone)}`}
           </span>
-        </div>
-
-        {/* خبير الذكاء الاصطناعي — عضو فعلي في القاعة */}
-        <div className={`relative aspect-video overflow-hidden rounded-xl bg-gradient-to-bl from-[#12365c] to-[#0a1f36] ${(speaking || liveAdvisorOn) ? 'ring-2 ring-emerald-400' : 'ring-1 ring-white/20'}`}>
-          <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 px-2 text-center">
-            <div className={`rounded-full bg-[#c9a227] p-3 text-[#0f2b46] ${(speaking || liveAdvisorState === 'AI_SPEAKING') ? 'animate-pulse' : ''}`}>
-              <Bot className="h-6 w-6" />
-            </div>
-            <span className="text-[10px] font-black text-white">المستشار الذكي (AI)</span>
-            <span className="text-[9px] text-[#e0b83a]">{liveAdvisorLabel}</span>
-            {liveAdvisorOn && (
-              <div className="mt-1 h-1.5 w-20 overflow-hidden rounded-full bg-white/10">
-                <div className="h-full rounded-full bg-emerald-400 transition-all" style={{ width: `${Math.min(100, Math.round(liveAdvisorLevel * 100))}%` }} />
-              </div>
-            )}
-          </div>
         </div>
 
         {/* المشاركون المتصلون فعلياً عبر WebRTC */}
@@ -1406,7 +1586,7 @@ ${recent || 'بدأت الجلسة للتو.'}
       {/* شفافية دور المستشار الذكي + القرار للجنة البشرية */}
       <div className="mx-3 mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[10px] font-bold leading-relaxed text-emerald-200">
         <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-        المستشار الذكي (ذكاء اصطناعي) حاضر كعضو فعلي بصفة استشارية: تفريغ حي، تحليل إجابات الطالب، وملاحظات للجنة —
+        المناقشة بشرية بالكامل. الاستشارة الذكية اختيارية وخاصة برئيس اللجنة؛ لا يتدخل الذكاء تلقائياً ولا يحتسب الدرجات —
         القرار والتقييم النهائي للبحث يبقى بيد أعضاء اللجنة البشرية وتُعتمد النتيجة من الإدارة.
       </div>
 
@@ -1414,7 +1594,7 @@ ${recent || 'بدأت الجلسة للتو.'}
       {finished && aiScore != null && (
         <div className="mx-3 mb-3 space-y-2">
           <div className="rounded-xl border border-[#c9a227]/40 bg-[#f7edd0] p-4 text-xs leading-relaxed text-[#0f2b46]">
-            <p className="flex items-center gap-1.5 font-black"><Sparkles className="h-4 w-4 text-[#a8841a]" /> انتهت جلسة المناقشة — تقييم خبير الذكاء الاصطناعي: {aiScore}/100</p>
+            <p className="flex items-center gap-1.5 font-black"><Sparkles className="h-4 w-4 text-[#a8841a]" /> انتهت جلسة المناقشة — تقييم آلي تاريخي (ليس درجة اللجنة): {aiScore}/100</p>
             {aiRec && <p className="mt-1.5 whitespace-pre-line text-[11px] font-semibold text-[#5c4d1a]">{aiRec}</p>}
             <p className="mt-1.5 text-[10px] font-bold text-slate-500">تُعرض التوصية على لجنة المناقشة لاعتماد النتيجة النهائية من الإدارة.</p>
           </div>
@@ -1432,8 +1612,8 @@ ${recent || 'بدأت الجلسة للتو.'}
         {messages.length === 0 ? (
           <div className="py-8 text-center text-xs font-bold text-white/50">
             <Video className="mx-auto mb-2 h-8 w-8 text-white/30" />
-            {isStudent
-              ? 'اضغط «بدء الجلسة» ليفتح خبير الذكاء الاصطناعي المناقشة ويطرح السؤال الأول (5 أسئلة إجمالاً)'
+            {managedRoom ? 'تظهر هنا الرسائل العامة للمشاركين في هذه المحاولة فقط.' : isStudent
+              ? 'يمكنك مناقشة البحث مع اللجنة مباشرة، أو استدعاء المناقش الذكي لطرح أسئلته.'
               : 'انتظر بدء الجلسة من الطالب — ستظهر الأسئلة والإجابات والملاحظات الحية هنا'}
           </div>
         ) : (
@@ -1466,6 +1646,14 @@ ${recent || 'بدأت الجلسة للتو.'}
                   </div>
                 </div>
               )
+            }
+            if (m.role === 'ROOM_MESSAGE' || m.role === 'AI_QUESTION_PUBLIC') {
+              return <div key={m.id} className="rounded-lg bg-white/10 px-3 py-2 text-xs text-white">
+                <p className="font-bold text-[#e0b83a]">{m.role === 'AI_QUESTION_PUBLIC' ? 'سؤال بموافقة اللجنة — ' : ''}{m.senderName || 'مشارك'} · {new Date(m.createdAt).toLocaleTimeString('ar')}</p>
+                <p className="whitespace-pre-wrap break-words">{m.content}</p>
+                {m.role === 'AI_QUESTION_PUBLIC' && connected && !finished && !connectionInterrupted &&
+                  <PublicDefenseQuestionPlayback key={m.id + ':' + activeRoomSessionId} text={m.content} />}
+              </div>
             }
             const isAi = m.role === 'AI_EXPERT'
             return (
@@ -1506,97 +1694,43 @@ ${recent || 'بدأت الجلسة للتو.'}
             المناقشة قيد مراجعة اللجنة
           </div>
         )}
-        {isStudent && messages.length === 0 ? (
-          <Button onClick={start} disabled={busy || defenseUnderReview} className="w-full bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]">
-            {busy ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <Video className="ml-2 h-4 w-4" />}
-            بدء الجلسة — يفتح خبير الذكاء الاصطناعي المناقشة (مع بدء التسجيل)
-          </Button>
-        ) : isStudent && !finished ? (
-          <>
-            <div className="flex gap-2">
-              <Textarea
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendAnswer() } }}
-                placeholder={defenseUnderReview ? 'المناقشة قيد مراجعة اللجنة' : `اكتب إجابتك على السؤال (${answeredCount + 1} من 5) أو استخدم الميكروفون…`}
-                disabled={defenseUnderReview}
-                className="min-h-16 flex-1 border-white/20 bg-white/95 text-xs text-[#0f2b46] placeholder:text-slate-400"
-              />
-              <Button size="sm" onClick={() => sendAnswer()} disabled={busy || defenseUnderReview || !input.trim()} className="h-9 flex-1 bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]">
-                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+        {managedRoom === null ? <p className="text-center text-xs text-white">جارٍ التحقق من نوع الجلسة…</p> : managedRoom ? (
+          <div className="space-y-2 text-white">
+            <p className="text-xs font-bold">مناقشة بشرية — {managedState === 'IN_PROGRESS' ? 'بدأت بقرار اللجنة' : managedState === 'COMPLETED' ? 'انتهت بقرار اللجنة' : 'بانتظار قرار رئيس اللجنة'}</p>
+            {connectionInterrupted && <p role="status" className="rounded bg-amber-100 p-2 text-xs font-bold text-amber-900">تعذر تحديث الاتصال؛ نحاول استعادته. هذا لا يثبت الغياب ولا يغيّر حالة المناقشة.</p>}
+            <p className="text-xs text-white/70">لا يلزم المناقش الذكي للبدء أو الإنهاء. توثيق الحضور والمحضر من لوحة اللجنة. تُحفظ الرسائل العامة في أرشيف المحاولة؛ لا تضع فيها ملاحظات سرية. تظهر آخر 80 رسالة هنا.</p>
+            {advisorScope && connected && !connectionInterrupted && !finished && managedState === 'IN_PROGRESS' && advisorScope.sessionId === activeRoomSessionId &&
+              <ManagedDefenseVoicePanel key={advisorScope.sessionId + ':' + advisorScope.peerId + ':' + advisorScope.committeeRevision + ':' + advisorScope.lifecycleRevision} thesisId={thesis.id} scope={advisorScope} beginPrivateVoice={beginPrivateVoice} endPrivateVoice={endPrivateVoice} />}
+            {managedState === 'IN_PROGRESS' && connected && !finished && <div className="space-y-1">
+              <Textarea aria-label="رسالة عامة للمشاركين في المناقشة" placeholder="رسالة عامة لكل المشاركين" maxLength={2000}
+                value={roomDraft?.sessionId === activeRoomSessionId ? roomDraft?.content || '' : ''} disabled={roomChatBusy}
+                onChange={e => { const sessionId = sessionIdRef.current; if (sessionId) setRoomDraft({ sessionId, requestId: crypto.randomUUID(), content: e.target.value }) }}
+                className="bg-white/10 text-white" />
+              <Button size="sm" disabled={roomChatBusy || !activeRoomSessionId || roomDraft?.sessionId !== activeRoomSessionId || !roomDraft?.content.trim()} onClick={() => void sendRoomMessage()}>
+                {roomChatBusy ? 'جارٍ الإرسال' : 'إرسال رسالة عامة'}
               </Button>
+            </div>}
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" onClick={toggleCam}>{camOn ? 'إيقاف الكاميرا' : 'تشغيل الكاميرا'}</Button>
+              <Button size="sm" variant="outline" disabled={privateVoiceActive} onClick={toggleMicMute}>{privateVoiceActive ? 'الميكروفون العام مكتوم للاستشارة الخاصة' : micOn ? 'كتم الميكروفون' : 'فتح الميكروفون'}</Button>
+              {screenShareSupported || sharing ? <Button size="sm" variant="outline" disabled={privateVoiceActive} onClick={toggleScreenShare}>{sharing ? 'إنهاء مشاركة الشاشة' : 'مشاركة الشاشة'}</Button> : <p role="status" className="text-xs text-white/80">مشاركة الشاشة غير متاحة على هذا الجهاز؛ يمكنك متابعة المناقشة بالصوت والفيديو أو استخدام جهاز داعم.</p>}
+              <Button size="sm" variant="outline" onClick={() => void leaveRoom()}>خروج من القاعة</Button>
+              {onFinished && <Button size="sm" onClick={() => { void leaveRoom(true); onFinished() }}>تحديث حالة البحث</Button>}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant={listening ? 'default' : 'outline'} onClick={toggleMic} disabled={busy || defenseUnderReview || !sttSupported || transcriptOn || liveAdvisorOn}
-                className={`flex-1 border-white/25 font-bold ${listening ? 'bg-red-600 text-white hover:bg-red-700' : 'bg-transparent text-white hover:bg-white/10'}`}>
-                {listening ? <Mic className="ml-1 h-3.5 w-3.5 animate-pulse" /> : <MicOff className="ml-1 h-3.5 w-3.5" />}
-                {listening ? 'أستمع إليك… تحدث الآن' : 'الإجابة صوتياً'}
-              </Button>
-              <Button size="sm" variant={liveAdvisorOn ? 'default' : 'outline'} onClick={toggleLiveAdvisor}
-                className={`flex-1 border-white/25 font-black ${liveAdvisorOn ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-[#c9a227] text-[#0f2b46] hover:bg-[#e0b83a]'}`}
-                title="تشغيل مشرف Gemini Live صوت-إلى-صوت داخل قاعة المناقشة؛ يتحدث معك بصوت متدفق مثل المكالمة">
-                {liveAdvisorOn ? <PhoneOff className="ml-1 h-3.5 w-3.5" /> : <Phone className="ml-1 h-3.5 w-3.5" />}
-                {liveAdvisorOn ? 'إيقاف المشرف المتدفق' : 'المشرف المتدفق'}
-              </Button>
-              <Button size="sm" variant={transcriptOn ? 'default' : 'outline'} onClick={toggleTranscript} disabled={!sttSupported || liveAdvisorOn}
-                className={`flex-1 border-white/25 font-bold ${transcriptOn ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-transparent text-white hover:bg-white/10'}`}
-                title="وضع نصي احتياطي: يسمع المستشار كلامك ثم يقرأه بصوت TTS. الأفضل استخدم المشرف المتدفق.">
-                <Captions className="ml-1 h-3.5 w-3.5" />
-                {transcriptOn ? 'التفاعل النصي يعمل' : 'تفريغ نصي احتياطي'}
-              </Button>
-              <Button size="sm" variant="outline" onClick={toggleCam} className="border-white/25 bg-transparent font-bold text-white hover:bg-white/10">
-                {camOn ? <Video className="ml-1 h-3.5 w-3.5" /> : <VideoOff className="ml-1 h-3.5 w-3.5" />}
-                {camOn ? 'إيقاف الكاميرا' : 'تشغيل الكاميرا'}
-              </Button>
-              <Button size="sm" variant={micOn ? 'default' : 'outline'} onClick={toggleMicMute}
-                className={`border-white/25 font-bold ${micOn ? 'bg-[#c9a227] text-[#0f2b46] hover:bg-[#e0b83a]' : 'bg-transparent text-red-300 hover:bg-white/10'}`}
-                title="كتم / إلغاء كتم المايكروفون">
-                {micOn ? <Mic className="ml-1 h-3.5 w-3.5" /> : <MicOff className="ml-1 h-3.5 w-3.5" />}
-                {micOn ? 'المايك مفتوح' : 'المايك مكتوم'}
-              </Button>
-              <Button size="sm" variant={sharing ? 'default' : 'outline'} onClick={toggleScreenShare}
-                className={`border-white/25 font-bold ${sharing ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-transparent text-white hover:bg-white/10'}`}
-                title="شارك شاشتك لعرض شرائح البحث على اللجنة">
-                <MonitorUp className="ml-1 h-3.5 w-3.5" />
-                {sharing ? 'إنهاء مشاركة الشاشة' : 'مشاركة الشاشة'}
-              </Button>
-              <Button size="sm" onClick={() => { const lastAi = [...messages].reverse().find((m) => m.role === 'AI_EXPERT'); if (lastAi) speak(lastAi.content, { force: true }) }}
-                className="flex-1 bg-white/10 font-bold text-white hover:bg-white/20">
-                <Volume2 className="ml-1 h-3.5 w-3.5" /> إعادة سماع السؤال
-              </Button>
-              <Button size="sm" variant="outline" onClick={endSession} disabled={busy || defenseUnderReview} className="border-red-400/40 bg-transparent font-bold text-red-300 hover:bg-red-500/10">
-                <PhoneOff className="ml-1 h-3.5 w-3.5" /> إنهاء الجلسة
-              </Button>
-            </div>
-            {lastScore != null && (
-              <p className="text-center text-[10px] font-black text-[#e0b83a]">تقييم إجابتك الأخيرة: {lastScore}/10 — متابعة الأسئلة…</p>
-            )}
-          </>
+          </div>
         ) : (
-          <div className="flex gap-2">
-            <Button variant="outline" onClick={() => leaveRoom()} className="flex-1 border-white/25 bg-transparent font-bold text-white hover:bg-white/10">
-              خروج من القاعة
-            </Button>
-            {onFinished && (
-              <Button onClick={() => { leaveRoom(true); onFinished() }} className="flex-1 bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]">
-                تحديث حالة البحث
-              </Button>
-            )}
+          <div className="space-y-2 text-white">
+            <p role="status" className="break-words text-xs font-bold">هذه قاعة مرتبطة بسجل مناقشة قديم. المناقشة بشرية فقط؛ راجع الإدارة لتوثيق الموعد والمحضر والنتيجة أو اعتماد محاولة مُدارة جديدة. لا يوجد مناقش ذكي مستقل.</p>
+            <div className="flex flex-wrap gap-2">
+              {!finished && <>
+                <Button size="sm" variant="outline" onClick={toggleCam}>{camOn ? 'إيقاف الكاميرا' : 'تشغيل الكاميرا'}</Button>
+                <Button size="sm" variant="outline" onClick={toggleMicMute}>{micOn ? 'كتم الميكروفون' : 'فتح الميكروفون'}</Button>
+                {screenShareSupported || sharing ? <Button size="sm" variant="outline" disabled={privateVoiceActive} onClick={toggleScreenShare}>{sharing ? 'إنهاء مشاركة الشاشة' : 'مشاركة الشاشة'}</Button> : <p role="status" className="text-xs text-white/80">مشاركة الشاشة غير متاحة على هذا الجهاز؛ يمكنك متابعة المناقشة بالصوت والفيديو أو استخدام جهاز داعم.</p>}
+              </>}
+              <Button size="sm" variant="outline" onClick={() => void leaveRoom()}>خروج من القاعة</Button>
+              {onFinished && <Button size="sm" onClick={() => { void leaveRoom(true); onFinished() }}>تحديث حالة البحث</Button>}
+            </div>
           </div>
-        )}
-        {!isStudent && !finished && messages.length > 0 && (
-          <div className="space-y-2">
-            <Button size="sm" onClick={() => { const lastAi = [...messages].reverse().find((m) => m.role === 'AI_EXPERT'); if (lastAi) speak(lastAi.content, { force: true }) }}
-              className="w-full bg-white/10 font-bold text-white hover:bg-white/20">
-              <Volume2 className="ml-1 h-3.5 w-3.5" /> إعادة سماع آخر سؤال من الخبير الذكي
-            </Button>
-            <p className="text-center text-[10px] font-bold text-white/50">
-              جارٍ عرض الجلسة الحية — سجّل نتيجة اللجنة النهائية من تبويب «المناقشات» بعد اكتمال الجلسة
-            </p>
-          </div>
-        )}
-        {!sttSupported && (
-          <p className="text-center text-[10px] font-bold text-amber-300">الإدخال الصوتي غير مدعوم في هذا المتصفح — استخدم الكتابة</p>
         )}
       </div>
     </div>

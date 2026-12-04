@@ -129,6 +129,26 @@ export function normalizePhoneToInternationalWaId(phone: string, country?: strin
   return `${dialCode}${digits.startsWith('0') ? digits.slice(1) : digits}`
 }
 
+// Strict recipient for comprehensive-exam delivery. The older archive
+// helper is intentionally permissive for historical records; never use
+// an ambiguous local number as the destination of a new invitation.
+export function normalizeComprehensiveInviteWaId(phone: string, country?: string | null): string | null {
+  const normalized = normalizePhone(phone)
+  const digits = normalized.replace(/\D/g, '')
+  if (!digits) return null
+  let international = digits
+  if (!normalized.startsWith('+')) {
+    const countryName = String(country || '').trim()
+    const dialCode = COMPREHENSIVE_INVITE_COUNTRY_DIAL_CODES[countryName]
+    if (!dialCode) return null
+    const alreadyInternational = !digits.startsWith('0') &&
+      (digits.startsWith(dialCode) || (countryName === 'فلسطين' && digits.startsWith('970') && digits.length >= 11))
+    if (!alreadyInternational) international = dialCode + digits.replace(/^0/, '')
+  }
+  // Meta receives international digits, not a plus sign or national trunk.
+  return /^[1-9]\d{7,14}$/.test(international) ? international : null
+}
+
 export function validatePhone(value: string) {
   const phone = normalizePhone(value)
   if (!phone) return 'يرجى إدخال رقم الهاتف.'

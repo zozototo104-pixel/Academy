@@ -72,7 +72,17 @@ export function FloatingActions() {
       content: 'أهلاً بك في وكيل واتساب الذكي للأكاديمية. اسألني عن البرامج، الرسوم، شروط القبول، الشهادات، الاعتمادات، أو طريقة التسجيل. أرقام التواصل الرسمية تُقرأ من إعدادات الأكاديمية.',
     },
   ])
-  const inChat = view === 'chat'
+  // Operational workspaces must never have controls covered by floating support.
+  const docked = ['admin', 'supervisor', 'dashboard', 'unit', 'exam', 'agent', 'student-preview', 'agent-preview', 'auth', 'apply', 'chat', 'visitor'].includes(view)
+  const [compact, setCompact] = useState(false)
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 767px)')
+    const update = () => setCompact(media.matches)
+    update()
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
+  const dockControls = docked || compact
   const primaryWhatsapp = officialContact.whatsapps[0] || ''
   const directContactText = primaryWhatsapp || officialContact.phones[0] || 'صفحة التواصل الرسمية'
   const officialContactText = [
@@ -107,6 +117,7 @@ export function FloatingActions() {
   }, [])
 
   const beginDrag = (e: any) => {
+    if (dockControls) return
     const rect = containerRef.current?.getBoundingClientRect()
     dragRef.current = {
       dragging: true,
@@ -207,8 +218,8 @@ export function FloatingActions() {
   return (
     <div
       ref={containerRef}
-      style={floatPos ? { left: floatPos.left, top: floatPos.top } : undefined}
-      className={`aact-no-print fixed z-40 flex flex-col items-center gap-2.5 transition-all duration-300 ${floatPos ? '' : `left-3 sm:left-4 ${inChat ? 'bottom-[calc(7rem+env(safe-area-inset-bottom))] sm:bottom-24' : 'bottom-[calc(1rem+env(safe-area-inset-bottom))]'}`}`}
+      style={!dockControls && floatPos ? { left: floatPos.left, top: floatPos.top } : undefined}
+      className={`aact-no-print flex flex-col items-center gap-2.5 ${dockControls ? 'relative w-full border-t border-slate-200 bg-white px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]' : `fixed z-40 transition-all duration-300 ${floatPos ? '' : 'left-3 sm:left-4 bottom-[calc(1rem+env(safe-area-inset-bottom))]'}`}`}
     >
       {open && (
         <div className="mb-1 w-[min(94vw,370px)] max-h-[82dvh] overflow-hidden rounded-3xl border border-[#25d366]/30 bg-white shadow-2xl sm:max-h-[620px]" dir="rtl">
@@ -274,7 +285,7 @@ export function FloatingActions() {
         onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
         aria-label="العودة للأعلى"
         className={`flex h-10 w-10 items-center justify-center rounded-full border border-[#c9a227]/50 bg-[#0f2b46] text-[#e0b83a] shadow-lg transition-all duration-300 hover:bg-[#12365c] sm:h-11 sm:w-11 ${
-          showTop ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-3 opacity-0'
+          showTop ? 'translate-y-0 opacity-100' : dockControls ? 'hidden' : 'pointer-events-none translate-y-3 opacity-0'
         }`}
       >
         <ChevronUp className="h-5 w-5" />
@@ -286,11 +297,11 @@ export function FloatingActions() {
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
         onClick={() => {
-          if (dragRef.current.suppressClick) return
+          if (!dockControls && dragRef.current.suppressClick) return
           setOpen((v) => !v)
         }}
         aria-label="افتح وكيل واتساب الذكي للأكاديمية"
-        title="اسحب زر واتساب لأي مكان أو اضغط لفتح وكيل واتساب الذكي"
+        title={dockControls ? "افتح وكيل واتساب الذكي" : "اسحب زر واتساب لأي مكان أو اضغط لفتح وكيل واتساب الذكي"}
         className="group relative flex h-12 w-12 touch-none select-none items-center justify-center rounded-full bg-[#25d366] text-white shadow-xl transition-transform duration-300 hover:scale-110 sm:h-14 sm:w-14"
       >
         <span className="pointer-events-none absolute inset-0 overflow-hidden rounded-full" aria-hidden="true">
@@ -366,6 +377,8 @@ interface Notif {
 function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
   const { user, navigate, setMobileMenuOpen } = useAppStore()
   const [open, setOpen] = useState(false)
+  const bellRef = useRef<HTMLDivElement>(null)
+  const bellTriggerRef = useRef<HTMLButtonElement>(null)
   const [items, setItems] = useState<Notif[]>([])
   const [notificationDetail, setNotificationDetail] = useState<Notif | null>(null)
   const [unread, setUnread] = useState(0)
@@ -414,6 +427,32 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
     return () => clearInterval(t)
   }, [user?.id])
 
+  // Outside dismissal must not depend on an overlay trapped in the header's stacking context.
+  useEffect(() => {
+    if (!open) return
+    const dismiss = (restoreFocus = false) => {
+      if (markTimerRef.current) window.clearTimeout(markTimerRef.current)
+      markTimerRef.current = null
+      setOpen(false)
+      setNotificationDetail(null)
+      if (restoreFocus) bellTriggerRef.current?.focus()
+    }
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !bellRef.current?.contains(event.target)) dismiss()
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); dismiss(true) }
+    }
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('keydown', escape)
+      if (markTimerRef.current) window.clearTimeout(markTimerRef.current)
+      markTimerRef.current = null
+    }
+  }, [open])
+
   if (!user) return null
 
   const markAll = async () => {
@@ -426,7 +465,9 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
 
   const closeBell = () => {
     if (markTimerRef.current) window.clearTimeout(markTimerRef.current)
+    markTimerRef.current = null
     setOpen(false)
+    setNotificationDetail(null)
   }
 
   // «لما يشوفها تتعلم مقروءه» (إصلاح 2026-10-30): فتح القائمة يعلّم المعروض
@@ -470,8 +511,13 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
 
   const dispatchAdminTab = (tab: string | null, detail: Record<string, any> = {}) => {
     if (!tab) return
+    // The URL now selects the tab. Retry only the auxiliary target payload,
+    // and never pull an administrator back after they navigate elsewhere.
+    if (!Object.keys(detail).some(key => key !== 'tab' && key !== 'view')) return
+    const targetHref = window.location.href
     ;[80, 250, 600, 1100].forEach((delay) => {
       window.setTimeout(() => {
+        if (window.location.href !== targetHref || useAppStore.getState().view !== 'admin') return
         window.dispatchEvent(new CustomEvent('aact-admin-tab', { detail: { ...detail, tab } }))
       }, delay)
     })
@@ -602,8 +648,10 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
   }
 
   return (
-    <div className={mobile ? 'w-full' : 'relative'}>
+    <div ref={bellRef} className={mobile ? 'w-full' : 'relative'}>
       <button
+        ref={bellTriggerRef}
+        type="button"
         onClick={() => {
           if (open) { closeBell(); return }
           setOpen(true)
@@ -628,17 +676,19 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
       </button>
       {open && (
         <>
-          {!mobile && <div className="fixed inset-0 z-40" onClick={closeBell} />}
           <div className={mobile ? 'relative z-50 mt-2 w-full overflow-hidden rounded-2xl border border-[#c9a227]/30 bg-white shadow-2xl' : 'absolute left-0 z-50 mt-2 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-[#c9a227]/30 bg-white shadow-2xl'}>
             <div className="flex items-center justify-between border-b border-slate-100 bg-[#f7edd0]/60 px-4 py-3">
               <span className="text-sm font-black text-[#0f2b46]">الإشعارات</span>
-              {unread > 0 && (
-                <button onClick={markAll} className="text-[11px] font-bold text-[#a8841a] hover:underline">
-                  تحديد الكل كمقروء
-                </button>
-              )}
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {unread > 0 && (
+                  <button type="button" onClick={markAll} className="text-[11px] font-bold text-[#a8841a] hover:underline">
+                    تحديد الكل كمقروء
+                  </button>
+                )}
+                <button type="button" onClick={() => { closeBell(); bellTriggerRef.current?.focus() }} className="shrink-0 rounded-lg p-2 text-slate-600 hover:bg-white" aria-label="إغلاق الإشعارات"><X className="h-4 w-4" /></button>
+              </div>
             </div>
-            <div className="aact-scroll max-h-80 overflow-y-auto">
+            <div className="aact-scroll max-h-[min(20rem,50dvh)] overflow-y-auto overscroll-contain">
               {notificationDetail ? (
                 <div className="space-y-3 p-4 text-right" dir="rtl">
                   <button type="button" onClick={() => setNotificationDetail(null)} className="text-xs font-bold text-[#a8841a] hover:underline">العودة إلى الإشعارات</button>
@@ -659,10 +709,10 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-black text-[#0f2b46]">{n.title}</span>
+                      <span className="min-w-0 break-words [overflow-wrap:anywhere] text-xs font-black text-[#0f2b46]">{n.title}</span>
                       {!n.read && <span className="h-2 w-2 shrink-0 rounded-full bg-[#b22234]" />}
                     </div>
-                    <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-slate-500">{n.body}</p>
+                    <p className="mt-1 line-clamp-2 break-words [overflow-wrap:anywhere] text-[11px] leading-relaxed text-slate-500">{n.body}</p>
                     <span className="mt-1 block text-[10px] text-slate-300">
                       {new Date(n.createdAt).toLocaleDateString('ar-EG', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
                     </span>
@@ -680,6 +730,8 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
 export function Header() {
   const { user, setUser, navigate, view, mobileMenuOpen, setMobileMenuOpen } = useAppStore()
   const [profileOpen, setProfileOpen] = useState(false)
+  const profileRef = useRef<HTMLDivElement>(null)
+  const profileTriggerRef = useRef<HTMLButtonElement>(null)
   const [emailDialogOpen, setEmailDialogOpen] = useState(false)
   const canUseStudentPortal = user?.role === 'STUDENT'
 
@@ -699,6 +751,26 @@ export function Header() {
   useEffect(() => {
     setProfileOpen(false)
   }, [view])
+
+  useEffect(() => {
+    if (!profileOpen) return
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !profileRef.current?.contains(event.target)) setProfileOpen(false)
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setProfileOpen(false)
+        profileTriggerRef.current?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [profileOpen])
 
   const isActiveGroup = (targets: any[]) => targets.includes(view)
   const goMobile = (target: any) => {
@@ -774,10 +846,10 @@ export function Header() {
 
   return (
     <header className="sticky top-0 z-50 border-b-4 border-[#bf1646] bg-[#1d2947]/97 shadow-[0_10px_35px_-25px_rgba(0,0,0,0.55)] backdrop-blur supports-[backdrop-filter]:bg-[#1d2947]/92">
-      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-2 px-3 sm:h-20 sm:gap-3 sm:px-4">
+      <div className="mx-auto flex h-16 max-w-[1800px] min-w-0 items-center justify-between gap-2 px-3 sm:h-20 sm:gap-3 sm:px-4">
         <button
           onClick={() => navigate('home')}
-          className="flex items-center gap-2.5 text-right"
+          className="flex min-w-0 items-center gap-2.5 text-right"
           aria-label="الصفحة الرئيسية"
         >
           <AcademyLogo size={36} />
@@ -792,7 +864,7 @@ export function Header() {
         </button>
 
         {/* Desktop nav — تنظيم علمي: مسار عام ← مسار الطالب ← مسار الأكاديمية */}
-        <nav className="hidden items-center gap-0.5 lg:flex" aria-label="التنقل الرئيسي">
+        <nav className="hidden shrink-0 items-center gap-0.5 min-[1536px]:flex" aria-label="التنقل الرئيسي">
           <button
             onClick={() => navigate('home')}
             className={`rounded-full px-3.5 py-2 text-sm font-black transition-colors ${
@@ -881,8 +953,9 @@ export function Header() {
             <div className="mr-2 flex items-center gap-2 border-r border-white/15 pr-3">
               <NotificationBell />
               <UrgentMessageAlert />
-              <div className="relative">
+              <div ref={profileRef} className="relative">
                 <button
+                  ref={profileTriggerRef}
                   type="button"
                   onClick={() => setProfileOpen((v) => !v)}
                   className="flex items-center gap-2 rounded-xl px-2 py-1.5 text-left leading-tight transition-colors hover:bg-white/10"
@@ -896,14 +969,15 @@ export function Header() {
                   </span>
                 </button>
                 {profileOpen && (
-                  <div className="absolute left-0 top-full z-50 mt-2 w-72 overflow-hidden rounded-2xl border border-[#c9a227]/25 bg-white text-right shadow-2xl" dir="rtl">
+                  <div className="absolute left-0 top-full z-50 mt-2 max-h-[min(26rem,65dvh)] w-72 max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-2xl border border-[#c9a227]/25 bg-white text-right shadow-2xl" dir="rtl">
                     <div className="bg-gradient-to-l from-[#0f2b46] to-[#1d2947] px-4 py-3 text-white">
                       <div className="flex items-center gap-2">
                         <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#c9a227]/20 text-[#e0b83a]"><UserRound className="h-5 w-5" /></span>
                         <div className="min-w-0">
-                          <p className="truncate text-sm font-black">{user.name}</p>
+                          <p className="break-words text-sm font-black">{user.name}</p>
                           <p className="text-[10px] font-bold text-[#d2ad5a]">{user.role === 'ADMIN' ? 'مدير نظام' : user.role === 'SUPERVISOR' ? 'مشرف أكاديمي' : 'طالب / عميل'}</p>
                         </div>
+                        <button type="button" onClick={() => { setProfileOpen(false); profileTriggerRef.current?.focus() }} className="mr-auto shrink-0 rounded-lg p-2 hover:bg-white/10" aria-label="إغلاق الملف الشخصي"><X className="h-4 w-4" /></button>
                       </div>
                     </div>
                     <div className="space-y-2 p-3 text-xs font-bold text-slate-600">
@@ -914,7 +988,7 @@ export function Header() {
                         {canUseStudentPortal && (
                           <button onClick={() => { setProfileOpen(false); navigate('dashboard') }} className="rounded-xl bg-[#0f2b46] px-3 py-2 text-[11px] font-black text-white hover:bg-[#12365c]">بوابة الطالب</button>
                         )}
-                        <button onClick={() => { setProfileOpen(false); navigate('apply') }} className="rounded-xl border border-[#c9a227]/30 px-3 py-2 text-[11px] font-black text-[#a8841a] hover:bg-[#f7edd0]/45">تتبع الطلبات</button>
+                        <button onClick={() => { setProfileOpen(false); navigate('apply', { tab: 'track' }) }} className="rounded-xl border border-[#c9a227]/30 px-3 py-2 text-[11px] font-black text-[#a8841a] hover:bg-[#f7edd0]/45">تتبع الطلبات</button>
                       </div>
                     </div>
                   </div>
@@ -944,7 +1018,7 @@ export function Header() {
 
         {/* Mobile menu button */}
         <button
-          className="rounded-lg p-2 text-[#f5f0e1] hover:bg-white/10 lg:hidden"
+          className="shrink-0 rounded-lg p-2 text-[#f5f0e1] hover:bg-white/10 min-[1536px]:hidden"
           onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
           aria-label="القائمة"
           aria-expanded={mobileMenuOpen}
@@ -961,9 +1035,9 @@ export function Header() {
 
       {/* Mobile nav — مجمعة بعناوين أقسام واضحة */}
       {mobileMenuOpen && (
-        <div className="max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-white/10 bg-[#1d2947] px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 shadow-2xl lg:hidden">
+        <div className="max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain border-t border-white/10 bg-[#1d2947] px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-2 shadow-2xl sm:max-h-[calc(100dvh-5rem)] min-[1536px]:hidden">
           <div className="flex flex-col gap-1">
-            {user?.role === 'ADMIN' ? (
+            {user && (user.role === 'ADMIN' || user.role === 'SUPERVISOR') ? (
               <NotificationBell mobile />
             ) : user && (
               <button
@@ -1081,7 +1155,15 @@ export function Header() {
                   className="mt-3 rounded-xl border border-[#c9a227]/35 bg-white/8 px-4 py-3 text-right text-sm font-bold text-[#f5f0e1] hover:bg-white/12"
                 >
                   <span className="flex items-center gap-2"><UserRound className="h-4 w-4 text-[#e0b83a]" /> {user.name}</span>
-                  <span className="mt-1 block text-[10px] font-semibold text-[#d2ad5a]" dir="ltr">{user.email}</span>
+                  <span className="mt-1 block break-all text-[10px] font-semibold text-[#d2ad5a]" dir="ltr">{user.email}</span>
+                </button>
+                <button type="button" onClick={() => { setMobileMenuOpen(false); setProfileOpen(false); setEmailDialogOpen(true) }}
+                  className="rounded-xl border border-white/25 px-4 py-2.5 text-right text-sm font-bold text-[#f5f0e1] hover:bg-white/10">
+                  إعدادات البريد الإلكتروني
+                </button>
+                <button type="button" onClick={() => { setMobileMenuOpen(false); setProfileOpen(false); navigate('apply', { tab: 'track' }) }}
+                  className="rounded-xl border border-white/25 px-4 py-2.5 text-right text-sm font-bold text-[#f5f0e1] hover:bg-white/10">
+                  تتبع الطلبات
                 </button>
                 <button
                   onClick={async () => {

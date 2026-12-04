@@ -447,8 +447,8 @@ describe('student preview — wiring & tab pins', () => {
     expect(src).toContain('بانتظار مراجعة')
     expect(src).toContain('التماسات قيد الانتظار')
     expect(src).toContain('الانتقال إلى صفحة المراجعة')
-    expect(src).toContain("'aact-admin-tab'")
-    expect(src).toContain("tab: 'grading-review'")
+    expect(src).toContain("navigate('admin', { tab: 'grading-review' })")
+    expect(src).not.toContain("'aact-admin-tab'")
   })
   test('legacy عرض entry + standing brief are wired (2026-11-08)', () => {
     const legacy = readFileSync(join(root, 'src/components/aact/AdminLegacyGraduatesTab.tsx'), 'utf8')

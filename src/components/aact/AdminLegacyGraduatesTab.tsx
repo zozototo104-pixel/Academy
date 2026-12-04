@@ -28,6 +28,7 @@ type LegacyGraduateCertificate = {
   country?: string | null
   issuedAt: string
   valid: boolean
+  restoreBlockedReason?: string | null
   legacySerial?: string | null
   uploadedFileKey?: string | null
   uploadedMime?: string | null
@@ -512,20 +513,26 @@ export default function AdminLegacyGraduatesTab() {
     }
   }
 
-  async function revoke(cert: LegacyGraduateCertificate) {
-    const reason = await promptAction({ title: 'إلغاء شهادة خريج', description: `الشهادة: ${cert.serial}`, fieldLabel: 'سبب الإلغاء', defaultValue: 'إلغاء إداري', required: true, confirmLabel: 'إلغاء الشهادة', tone: 'danger' })
+  async function revoke(cert: LegacyGraduateCertificate, restoring = false) {
+    const reason = await promptAction({
+      title: restoring ? 'إلغاء قرار الإلغاء وإعادة اعتماد الشهادة' : 'إلغاء شهادة خريج',
+      description: `الشهادة: ${cert.serial}`,
+      fieldLabel: restoring ? 'سبب إعادة الاعتماد' : 'سبب الإلغاء',
+      defaultValue: restoring ? '' : 'إلغاء إداري', required: true, minLength: restoring ? 6 : 1,
+      confirmLabel: restoring ? 'إعادة اعتماد الشهادة' : 'إلغاء الشهادة', tone: restoring ? 'success' : 'danger',
+    })
     if (reason == null) return
     setBusy(`revoke:${cert.id}`)
     try {
-      await jsonOrThrow(await fetch('/api/admin/legacy-graduates', {
+      await jsonOrThrow(await fetch(restoring ? '/api/admin/certificates' : '/api/admin/legacy-graduates', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: cert.id, action: 'revoke', reason }),
-      }), 'تعذر إلغاء الشهادة')
-      toast({ title: 'تم إلغاء الشهادة', description: cert.serial })
+        body: JSON.stringify({ id: cert.id, action: restoring ? 'restore' : 'revoke', reason }),
+      }), restoring ? 'تعذرت إعادة اعتماد الشهادة' : 'تعذر إلغاء الشهادة')
+      toast({ title: restoring ? 'تمت إعادة اعتماد الشهادة' : 'تم إلغاء الشهادة', description: cert.serial })
       await load()
     } catch (error: any) {
-      toast({ title: 'فشل إلغاء الشهادة', description: String(error?.message || error), variant: 'destructive' })
+      toast({ title: restoring ? 'فشلت إعادة اعتماد الشهادة' : 'فشل إلغاء الشهادة', description: String(error?.message || error), variant: 'destructive' })
     } finally {
       setBusy(null)
     }
@@ -749,7 +756,9 @@ export default function AdminLegacyGraduatesTab() {
                   <Button size="sm" variant="outline" onClick={() => window.open(`/api/pdf/certificates/${encodeURIComponent(cert.serial)}`, '_blank')} className="gap-1"><Download className="h-3.5 w-3.5" /> تحميل PDF</Button>
                   <Button size="sm" variant="outline" onClick={() => resendInvite(cert)} disabled={busy === `invite:${cert.id}`} className="gap-1"><Mail className="h-3.5 w-3.5" /> إرسال التفعيل</Button>
                   <Button size="sm" variant="outline" onClick={() => openEdit(cert)} className="gap-1"><PenLine className="h-3.5 w-3.5" /> تعديل</Button>
-                  {cert.valid ? <Button size="sm" variant="destructive" onClick={() => revoke(cert)} disabled={busy === `revoke:${cert.id}`} className="gap-1"><ShieldOff className="h-3.5 w-3.5" /> إلغاء</Button> : null}
+                  {cert.valid ? <Button size="sm" variant="destructive" onClick={() => revoke(cert)} disabled={Boolean(busy)} className="gap-1"><ShieldOff className="h-3.5 w-3.5" /> إلغاء</Button> : cert.restoreBlockedReason === null ? (
+                    <Button size="sm" variant="outline" onClick={() => revoke(cert, true)} disabled={Boolean(busy)} className="border-emerald-200 text-emerald-700">إلغاء قرار الإلغاء وإعادة الاعتماد</Button>
+                  ) : cert.restoreBlockedReason ? <p className="text-xs text-slate-600">{cert.restoreBlockedReason}</p> : null}
                   <Button size="sm" variant="outline" onClick={() => removeGraduate(cert)} disabled={busy === `delete:${cert.id}`} className="gap-1 border-red-200 text-red-700 hover:bg-red-50"><Trash2 className="h-3.5 w-3.5" /> حذف</Button>
                 </div>
               </div>

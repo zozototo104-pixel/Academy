@@ -13,8 +13,10 @@ async function getAccessibleAdmission(admissionId: string, user: any) {
     include: { supervisor: { select: { id: true, name: true } } },
   })
   if (!app) return null
-  const isStudentOwner = user.role === 'STUDENT' && (app.userId === user.id || app.email?.toLowerCase() === user.email?.toLowerCase())
-  const isSupervisor = user.role === 'SUPERVISOR' && app.supervisorId === user.id
+  // A contact email is not an academic-account grant. Unlinked historical
+  // applications remain intact for verified administrative reconciliation.
+  const isStudentOwner = user.role === 'STUDENT' && !!app.userId && app.userId === user.id
+  const isSupervisor = user.role === 'SUPERVISOR' && !!app.userId && app.supervisorId === user.id
   const isAdmin = user.role === 'ADMIN'
   if (!isStudentOwner && !isSupervisor && !isAdmin) return null
   return app
@@ -43,7 +45,7 @@ export async function GET(req: NextRequest) {
       orderBy: { createdAt: 'asc' },
       take: 250,
     })
-    return NextResponse.json({ messages })
+    return NextResponse.json({ messages }, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
     console.error('supervisor messages GET error:', e)

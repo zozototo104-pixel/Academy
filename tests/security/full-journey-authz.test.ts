@@ -46,7 +46,7 @@ describe('مسار رحلة QA يرفض غير الأدمن بـ403 لا 500', (
   })
 
   test('GET بلا صلاحية أدمن: 403', async () => {
-    const res = await route.GET()
+    const res = await route.GET(new NextRequest('http://x/api/admin/full-journey'))
     expect(res.status).toBe(403)
   })
 

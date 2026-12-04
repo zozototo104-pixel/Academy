@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [fix/academy-audit-20261130, feat/certificate-student-notification]
+    branches: [fix/academy-audit-20261130, feat/certificate-student-notification, feat/graduation-research-workflow]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -39,14 +39,26 @@ jobs:
         run: bun run test:whatsapp-webhook-claim
       - name: Verify existing comprehensive exam template delivery
         run: bun test tests/comprehensive-exam/comprehensive-exam-phase2-send.test.ts
+      - name: Verify comprehensive exam invitation reconciliation and route safeguards
+        run: bun test tests/comprehensive-exam/comprehensive-exam-phase2-admin-routes.test.ts
       - name: Verify accreditation settlement, partial waivers and issuance recovery
         run: |
           bun test tests/payments/payment-settlement.test.ts
           bun test tests/agents/agent-application-reorg.test.ts
+          bun test tests/payments/scholarship-waitlist.test.ts
+          bun test tests/academic/finance-workspace-organization.test.ts
       - name: Verify production safety guards
         run: bun run test:prod-safety
       - name: Verify private file maintenance
         run: bun run test:private-files-maintenance
+      - name: Verify graduation research eligibility, admission scope and file submission
+        run: bun run test:progression-gates && bun run test:mercy-progression && bun run test:academic-b1 && bun run test:academic-b2
+      - name: Verify research room and private file access
+        run: bun run test:defense-guests && bun run test:security-audit && bun run test:storage-privacy && bun run test:chunk-upload-bounds && bun run test:replaced-files-cleanup
+      - name: Install Chromium for isolated supervision privacy regression
+        run: bunx playwright install --with-deps chromium
+      - name: Verify actual supervision UI keeps confidential drafts out of student requests
+        run: bunx playwright test --config=playwright.supervision.config.ts
       - name: Enforce ESLint baseline
         run: bun run lint
       - run: bun run test:outline-units
@@ -55,6 +67,8 @@ jobs:
         run: bun test --isolate tests/lectures/student-zoom-embed-hang.test.ts tests/lectures/lecture-admin-ui.test.ts tests/lectures/lecture-student.test.ts tests/admin/lecture-session-delete-dialog.test.ts
       - name: Test dynamic AI provider registration, routing and safe free-model filtering
         run: bun test --isolate tests/ai/router-manual-provider-order.test.ts
+      - name: Verify research eligibility, enrollment isolation, and defense permissions
+        run: bun test tests/academic/progression-gates.test.ts && bun test tests/academic/academic-b2.test.ts && bun test tests/defense/defense-guests.test.ts && bun test tests/academic/academic-b1.test.ts && bun test tests/uploads/chunk-upload-bounds.test.ts && bun test tests/files/replaced-files-cleanup.test.ts
       - name: Check TypeScript
         run: bun run typecheck
 
@@ -90,10 +104,36 @@ jobs:
       - run: bunx prisma generate
       - name: Apply committed migrations to disposable database
         run: bunx prisma migrate deploy
+      - name: Verify full student journey and research lifecycle regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p test-results/research-journey
+          bun test tests/academic/thesis-workflow.pg.test.ts 2>&1 | tee test-results/research-journey/results.txt
+          for stage in {1..6}; do
+            grep -F "PLATFORM ${stage}/6:" test-results/research-journey/results.txt >/dev/null
+          done
+          for stage in {1..8}; do
+            grep -F "JOURNEY ${stage}/8:" test-results/research-journey/results.txt >/dev/null
+          done
+          count=$(sed -nE 's/^[[:space:]]*([0-9]+) pass[[:space:]]*$/\1/p' test-results/research-journey/results.txt | tail -1)
+          test "${count:-0}" -ge 39
+      - name: Verify research analysis leases in a non-UTC PostgreSQL session
+        run: ACADEMY_AUDIT_TEST_DB="${ACADEMY_AUDIT_TEST_DB}?options=-c%20TimeZone%3DAsia%2FGaza" bun test tests/academic/thesis-workflow.pg.test.ts -t "partial OCR never counts"
       - name: Test admission and invoice atomicity
         run: bun test tests/admissions/admission-fee-atomicity.pg.test.ts
       - name: Test outbox transactions, scan and stage leases, and upload recovery
         run: bun test tests/notifications/outbox-transaction.pg.test.ts
+      - name: Verify actual research mail transport against isolated loopback SMTP sink
+        env:
+          DATABASE_URL: postgresql://audit:audit_ci_test_only@127.0.0.1:5432/academy_research_delivery_smoke
+          DIRECT_URL: postgresql://audit:audit_ci_test_only@127.0.0.1:5432/academy_research_delivery_smoke
+          PGPASSWORD: audit_ci_test_only
+          NODE_ENV: test
+        run: |
+          psql -h 127.0.0.1 -U audit -d academy_audit_ci -v ON_ERROR_STOP=1 -c 'CREATE DATABASE academy_research_delivery_smoke;'
+          bunx prisma migrate deploy
+          bunx tsx scripts/research-delivery-smoke.ts
       - name: Test encrypted backup volume
         run: bun test tests/backup/backup-volume.pg.test.ts
 
@@ -128,6 +168,38 @@ jobs:
       - run: bunx prisma generate
       - name: Verify waiver and accreditation recovery races on a fresh database
         run: bunx tsx scripts/test-waiver-pg-concurrency.ts
+
+  grants-concurrency-postgres:
+    name: Scholarship grant and waitlist races — isolated PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: grants_test
+          POSTGRES_PASSWORD: grants_test_only
+          POSTGRES_DB: academy_grants_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U grants_test -d academy_grants_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://grants_test:grants_test_only@127.0.0.1:5432/academy_grants_test
+      DIRECT_URL: postgresql://grants_test:grants_test_only@127.0.0.1:5432/academy_grants_test
+      GRANTS_PG_TEST_DATABASE_URL: postgresql://grants_test:grants_test_only@127.0.0.1:5432/academy_grants_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate
+      - name: Verify grant and waitlist concurrency on PostgreSQL
+        run: bunx tsx scripts/test-grants-pg-concurrency.ts
 
   backup-restore-postgres:
     name: Backup restore — isolated PostgreSQL

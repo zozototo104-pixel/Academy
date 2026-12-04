@@ -143,6 +143,23 @@ async function bootstrapPreviewProtection(page: Page) {
 test.describe('Platform route smoke coverage', () => {
   test.setTimeout(180_000)
 
+  test('explicit tracking URL opens the tracking tab and browser history restores it', async ({ page }) => {
+    await bootstrapPreviewProtection(page)
+    await page.goto('/apply?tab=track')
+    const track = page.getByRole('tab', { name: 'تتبع طلبك', exact: true })
+    const apply = page.getByRole('tab', { name: 'طلب خدمة/التحاق', exact: true })
+    await expect(track).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByRole('heading', { name: 'تتبع حالة طلب الالتحاق أو الخدمة' })).toBeVisible()
+    await apply.click()
+    await expect(apply).toHaveAttribute('aria-selected', 'true')
+    await expect(page).toHaveURL(/\/apply$/)
+    await page.goBack()
+    await expect(track).toHaveAttribute('aria-selected', 'true')
+    await page.reload()
+    await expect(track).toHaveAttribute('aria-selected', 'true')
+  })
+
+
   test('public, protected, and discovered pages do not crash', async ({ page }, testInfo: TestInfo) => {
     await bootstrapPreviewProtection(page)
     const publicSeeds = [

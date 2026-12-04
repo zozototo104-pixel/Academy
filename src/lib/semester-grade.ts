@@ -285,7 +285,7 @@ export async function calculateSemesterAverages(input: {
     }
   }
 
-  const thesis = await thesisScores(client, input.userId, input.admissionId)
+  const thesis = await thesisScores(client, input.userId, input.admissionId, input.programId)
 
   const comp = compositionWeights(category, weights, semestersCount)
   let composedFinal: number | null = null

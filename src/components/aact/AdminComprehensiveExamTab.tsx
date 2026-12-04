@@ -1541,8 +1541,10 @@ type CandidateInvitation = {
   whatsappStatus: string | null
   whatsappError: string | null
   lastSentAt: string | null
+  updatedAt?: string
   inviteUrl?: string | null
 }
+type ReconcileDraft = { candidateId: string; invitation: CandidateInvitation; channel: 'email' | 'whatsapp'; provider: '' | 'RESEND' | 'SMTP' | 'META'; outcome: '' | 'ACCEPTED' | 'REJECTED'; evidenceRef: string; evidenceVerified: boolean }
 type CandidateAttempt = { id: string; status: string; score: number | null; passed: boolean | null; startedAt: string; submittedAt: string | null; certificateSerial?: string | null; certificateId?: string | null; certificateUploadedFileKey?: string | null; certificateStampedFileKey?: string | null; certificateValid?: boolean | null; certificateQrPosition?: string | null; certificateQrSize?: string | null }
 type CandidateItem = {
   id: string
@@ -1557,21 +1559,32 @@ type CandidateItem = {
   status: string
   rejectedReason: string | null
   submittedBy: string
+  admissionApplicationId?: string | null
   createdAt: string
+  updatedAt: string
   serviceFeePaid?: boolean | null
   manualPayment?: { id: string; status: string; amount: number; invoiceNo: string; receiptNo: string | null } | null
   inviteBlockedReason?: 'EXAM_NOT_READY' | 'PAYMENT_REQUIRED' | null
+  invitationDispatchPending?: boolean
   specialization?: { id: string; titleAr: string; titleEn?: string | null; category?: string | null } | null
   invitation: CandidateInvitation | null
   attempt: CandidateAttempt | null
 }
 
-const CHANNEL_LABEL: Record<string, string> = { SENT: 'قبلته جهة الإرسال', SKIPPED: 'تخطّى', FAILED: 'فشل', NOT_CONFIGURED: 'غير مهيأ' }
+const CHANNEL_LABEL: Record<string, string> = { SENT: 'قبلته جهة الإرسال', SKIPPED: 'تخطّى', FAILED: 'فشل', NOT_CONFIGURED: 'غير مهيأ', SENDING: 'قيد الإرسال / حجز سابق', NOT_ATTEMPTED: 'لم تبدأ محاولة الإرسال', UNKNOWN: 'قبول المزود غير محسوم', DELIVERED: 'أكد واتساب وصول الرسالة', READ: 'أكد واتساب قراءة الرسالة', DELIVERY_FAILED: 'قبل المزود الطلب وفشل التسليم' }
+const isInviteDispatchPending = (status?: string | null) => status === 'SENDING' || status === 'NOT_ATTEMPTED' || status === 'UNKNOWN'
+const canReconcileInviteChannel = (iv: CandidateInvitation, channel: 'email' | 'whatsapp') => {
+  const status = channel === 'email' ? iv.emailStatus : iv.whatsappStatus
+  const other = channel === 'email' ? iv.whatsappStatus : iv.emailStatus
+  return (status === 'SENDING' || status === 'UNKNOWN') && (!!iv.lastSentAt || (status === 'UNKNOWN' && other !== 'SENDING'))
+}
+const canCloseUnattemptedInviteChannels = (iv: CandidateInvitation) => ['REVOKED', 'EXPIRED', 'USED'].includes(iv.status) && iv.emailStatus !== 'SENDING' && iv.whatsappStatus !== 'SENDING' && (iv.emailStatus === 'NOT_ATTEMPTED' || iv.whatsappStatus === 'NOT_ATTEMPTED')
+const canTryRestoreEmailCheckpoint = (iv: CandidateInvitation) => ['REVOKED', 'EXPIRED', 'USED'].includes(iv.status) && iv.emailStatus === 'SENDING' && iv.whatsappStatus === 'NOT_ATTEMPTED'
 
 function DeliveryLine({ label, status, error }: { label: string; status: string | null; error: string | null }) {
   const shown = status || '—'
-  const ok = status === 'SENT'
-  const bad = status === 'FAILED'
+  const ok = status === 'SENT' || status === 'DELIVERED' || status === 'READ'
+  const bad = status === 'FAILED' || status === 'DELIVERY_FAILED'
   return (
     <span className="block text-[11px] leading-5">
       <span className="font-black">{label}: </span>
@@ -1589,6 +1602,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
   const [loading, setLoading] = useState(true)
   const [candidatesCollapsed, setCandidatesCollapsed] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
+  const candidateMutationRef = useRef(false)
   const [fullName, setFullName] = useState('')
   const [nationalId, setNationalId] = useState('')
   const [email, setEmail] = useState('')
@@ -1597,11 +1611,13 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
   const [idFile, setIdFile] = useState<File | null>(null)
   const [creating, setCreating] = useState(false)
   const [paymentCandidateId, setPaymentCandidateId] = useState<string | null>(null)
+  const [editingCandidate, setEditingCandidate] = useState<{ id: string; updatedAt: string; fullName: string; nationalId: string; email: string; phone: string; reason: string; identityLocked: boolean } | null>(null)
   const [paidAmount, setPaidAmount] = useState('')
   const [paidNote, setPaidNote] = useState('تم استلام المبلغ لدى الإدارة مباشرة')
   const [rejectReasonById, setRejectReasonById] = useState<Record<string, string>>({})
   const [invitationsByCandidate, setInvitationsByCandidate] = useState<Record<string, CandidateInvitation[]>>({})
   const [showInvitations, setShowInvitations] = useState<Record<string, boolean>>({})
+  const [reconcileDraft, setReconcileDraft] = useState<ReconcileDraft | null>(null)
   const [inviteUrlByCandidate, setInviteUrlByCandidate] = useState<Record<string, string>>({})
   const [certFileByCandidate, setCertFileByCandidate] = useState<Record<string, File | null>>({})
   const [certStampLayoutByCandidate, setCertStampLayoutByCandidate] = useState<Record<string, CertificateStampLayout>>({})
@@ -1664,7 +1680,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
         'تعذر إدخال المرشح',
       )
       const accountMessage = data.userCreated
-        ? data.emailStatus === 'SENT' ? 'أُنشئ حساب الطالب ووصلت تعليمات الدخول بالبريد.' : 'أُنشئ الحساب، لكن البريد لم يصل؛ استخدم زر إعادة إرسال تعليمات الدخول.'
+        ? data.emailStatus === 'SENT' ? 'أُنشئ حساب الطالب وقبل مزود البريد إرسال تعليمات الدخول.' : 'أُنشئ الحساب، لكن لم يتأكد قبول إرسال البريد؛ راجع الحالة قبل إعادة إرسال تعليمات الدخول.'
         : 'المرشح مرتبط بحساب طالب موجود مسبقاً.'
       toast({ title: 'أُدخل المرشح', description: `${accountMessage} راجعه واعتمده قبل توثيق الدفعة والدعوة.` })
       setFullName('')
@@ -1681,6 +1697,27 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
     }
   }
 
+  const saveCandidateEdit = async () => {
+    const draft = editingCandidate
+    if (!draft || busy || candidateMutationRef.current || draft.reason.trim().length < 6) return
+    candidateMutationRef.current = true
+    setBusy(`edit-${draft.id}`)
+    try {
+      const result = await jsonOrThrow(await fetch(`/api/admin/comprehensive-exams/${examId}/candidates/${draft.id}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'edit', fullName: draft.fullName, nationalId: draft.nationalId, email: draft.email, phone: draft.phone, reason: draft.reason, expectedUpdatedAt: draft.updatedAt }),
+      }), 'تعذر تعديل بيانات المرشح')
+      setEditingCandidate(null)
+      setInviteUrlByCandidate(prev => { const next = { ...prev }; delete next[draft.id]; return next })
+      setInvitationsByCandidate(prev => { const next = { ...prev }; delete next[draft.id]; return next })
+      setShowInvitations(prev => ({ ...prev, [draft.id]: false }))
+      toast({ title: 'تم تصحيح بيانات المرشح', description: result.revokedInvitations ? 'أُلغيت الدعوات غير المستخدمة لحماية المرشح. أصدر دعوة جديدة بالبيانات الصحيحة عند الحاجة.' : 'حُفظت البيانات دون تغيير النتيجة أو السداد أو الشهادة.' })
+      await loadCandidates()
+    } catch (e: any) {
+      toast({ title: 'تعذر تعديل بيانات المرشح', description: e.message || 'راجع البيانات وحاول مجدداً', variant: 'destructive' })
+    } finally { candidateMutationRef.current = false; setBusy(null) }
+  }
+
   const resendAccountSetup = async (c: CandidateItem) => {
     setBusy(`setup-${c.id}`)
     try {
@@ -1688,7 +1725,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'resend_account_setup' }),
       }), 'تعذر إرسال تعليمات الدخول')
-      toast({ title: data.emailStatus === 'SENT' ? 'أُرسلت تعليمات الدخول' : 'تعذر التسليم', description: `البريد: ${data.emailStatus}` })
+      toast({ title: data.emailStatus === 'SENT' ? 'قبل مزود البريد طلب الإرسال' : 'لم يتأكد قبول الإرسال', description: `البريد: ${data.emailStatus}` })
     } catch (e: any) {
       toast({ title: 'تعذر إرسال تعليمات الدخول', description: e.message || 'راجع إعدادات البريد', variant: 'destructive' })
     } finally { setBusy(null) }
@@ -1734,6 +1771,8 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
   }
 
   const issueInvitation = async (c: CandidateItem) => {
+    if (busy || candidateMutationRef.current || editingCandidate?.id === c.id) return
+    candidateMutationRef.current = true
     setBusy(`issue-${c.id}`)
     try {
       const data = await jsonOrThrow(
@@ -1744,13 +1783,18 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
       toast({ title: 'صدرت الدعوة', description: deliverySummary(data?.delivery) })
       await loadCandidates()
     } catch (e: any) {
-      toast({ title: 'تعذر إصدار الدعوة', description: e.message || 'حدث خطأ', variant: 'destructive' })
+      toast({ title: 'تعذر تأكيد نتيجة إصدار الدعوة', description: e.message || 'حدّث القائمة وراجع حالة الإرسال قبل إعادة المحاولة', variant: 'destructive' })
+      await loadCandidates()
     } finally {
+      if (showInvitations[c.id]) await refreshInvitationHistory(c.id)
+      candidateMutationRef.current = false
       setBusy(null)
     }
   }
 
   const invitationAction = async (c: CandidateItem, inv: CandidateInvitation, action: 'renew' | 'revoke') => {
+    if (busy || candidateMutationRef.current || editingCandidate?.id === c.id) return
+    candidateMutationRef.current = true
     setBusy(`${action}-${inv.id}`)
     try {
       const data = await jsonOrThrow(
@@ -1765,12 +1809,16 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
         setInviteUrlByCandidate((prev) => ({ ...prev, [c.id]: data.invitation.inviteUrl }))
         toast({ title: 'جُددت الدعوة — الرابط القديم توقف', description: deliverySummary(data?.delivery) })
       } else {
+        setInviteUrlByCandidate(prev => { const next = { ...prev }; delete next[c.id]; return next })
         toast({ title: 'أُلغيت الدعوة' })
       }
       await loadCandidates()
     } catch (e: any) {
-      toast({ title: action === 'renew' ? 'تعذر تجديد الدعوة' : 'تعذر إلغاء الدعوة', description: e.message || 'حدث خطأ', variant: 'destructive' })
+      toast({ title: action === 'renew' ? 'تعذر تأكيد نتيجة تجديد الدعوة' : 'تعذر إلغاء الدعوة', description: e.message || 'حدّث القائمة وراجع حالة الدعوة', variant: 'destructive' })
+      await loadCandidates()
     } finally {
+      if (showInvitations[c.id]) await refreshInvitationHistory(c.id)
+      candidateMutationRef.current = false
       setBusy(null)
     }
   }
@@ -1795,17 +1843,70 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
     }
   }
 
-  const loadInvitations = async (c: CandidateItem) => {
-    setShowInvitations((prev) => ({ ...prev, [c.id]: !prev[c.id] }))
-    if (invitationsByCandidate[c.id]) return
+  const refreshInvitationHistory = async (candidateId: string) => {
+    // Do not keep an actionable stale history if a refresh fails.
+    setInvitationsByCandidate(prev => { const next = { ...prev }; delete next[candidateId]; return next })
     try {
       const data = await jsonOrThrow(
-        await fetch(`/api/admin/comprehensive-exams/${examId}/candidates/${c.id}/invitations`, { cache: 'no-store' }),
+        await fetch(`/api/admin/comprehensive-exams/${examId}/candidates/${candidateId}/invitations`, { cache: 'no-store' }),
         'تعذر تحميل الدعوات',
       )
-      setInvitationsByCandidate((prev) => ({ ...prev, [c.id]: data.invitations || [] }))
+      setInvitationsByCandidate(prev => ({ ...prev, [candidateId]: data.invitations || [] }))
     } catch (e: any) {
       toast({ title: 'تعذر تحميل الدعوات', description: e.message || 'حدث خطأ', variant: 'destructive' })
+    }
+  }
+
+  const loadInvitations = async (c: CandidateItem) => {
+    const open = !showInvitations[c.id]
+    setShowInvitations(prev => ({ ...prev, [c.id]: open }))
+    if (open) await refreshInvitationHistory(c.id)
+  }
+
+  const recoverInvitationChannels = async (c: CandidateItem, invitation: CandidateInvitation, action: 'close-unattempted' | 'restore-email-checkpoint') => {
+    const allowed = action === 'close-unattempted' ? canCloseUnattemptedInviteChannels(invitation) : canTryRestoreEmailCheckpoint(invitation)
+    if (busy || candidateMutationRef.current || !invitation.updatedAt || !allowed) return
+    candidateMutationRef.current = true
+    setBusy(`${action}-${invitation.id}`)
+    const restoring = action === 'restore-email-checkpoint'
+    try {
+      await jsonOrThrow(await fetch(`/api/admin/comprehensive-exams/${examId}/candidates/${c.id}/invitations/${invitation.id}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, expectedUpdatedAt: invitation.updatedAt }),
+      }), restoring ? 'تعذر استعادة نتيجة البريد' : 'تعذر إغلاق القنوات التي لم تبدأ')
+      toast({ title: restoring ? 'استعيدت نتيجة البريد المحفوظة' : 'أُغلقت القنوات التي لم تبدأ فقط', description: 'لم تُرسل أي دعوة جديدة.' })
+    } catch (e: any) {
+      toast({ title: restoring ? 'تعذر استعادة نتيجة البريد' : 'تعذر تأكيد الإغلاق', description: e.message || 'حدّث سجل الدعوة', variant: 'destructive' })
+    } finally {
+      await refreshInvitationHistory(c.id)
+      await loadCandidates()
+      candidateMutationRef.current = false
+      setBusy(null)
+    }
+  }
+
+  const submitReconciliation = async () => {
+    const draft = reconcileDraft
+    if (!draft || busy || candidateMutationRef.current || !draft.invitation.updatedAt ||
+        !draft.provider || !draft.outcome || !draft.evidenceVerified || !draft.evidenceRef.trim()) return
+    candidateMutationRef.current = true
+    setBusy(`reconcile-${draft.invitation.id}`)
+    try {
+      await jsonOrThrow(await fetch(`/api/admin/comprehensive-exams/${examId}/candidates/${draft.candidateId}/invitations/${draft.invitation.id}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'reconcile-delivery', channel: draft.channel, provider: draft.provider,
+          outcome: draft.outcome, evidenceRef: draft.evidenceRef.trim(), evidenceVerified: draft.evidenceVerified,
+          expectedUpdatedAt: draft.invitation.updatedAt }),
+      }), 'تعذر تسوية نتيجة الإرسال')
+      toast({ title: 'حُفظت نتيجة التسوية في سجل التدقيق', description: 'لم تُرسل أي دعوة جديدة.' })
+    } catch (e: any) {
+      toast({ title: 'تعذر تأكيد التسوية', description: e.message || 'راجع سجل الدعوة المحدث قبل أي إجراء', variant: 'destructive' })
+    } finally {
+      setReconcileDraft(null)
+      await refreshInvitationHistory(draft.candidateId)
+      await loadCandidates()
+      candidateMutationRef.current = false
+      setBusy(null)
     }
   }
 
@@ -1911,7 +2012,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
               <div className="space-y-1"><Label>الاسم الكامل *</Label><Input value={fullName} onChange={(e: ChangeEvent<HTMLInputElement>) => setFullName(e.target.value)} /></div>
               <div className="space-y-1"><Label>رقم الهوية / الرقم الوطني *</Label><Input value={nationalId} onChange={(e: ChangeEvent<HTMLInputElement>) => setNationalId(e.target.value)} dir="ltr" /></div>
               <div className="space-y-1"><Label>البريد الإلكتروني *</Label><Input type="email" value={email} onChange={(e: ChangeEvent<HTMLInputElement>) => setEmail(e.target.value)} dir="ltr" /></div>
-              <div className="space-y-1"><Label>رقم الهاتف (واتساب) *</Label><Input value={phone} onChange={(e: ChangeEvent<HTMLInputElement>) => setPhone(e.target.value)} dir="ltr" /></div>
+              <div className="space-y-1"><Label>رقم الهاتف (واتساب) *</Label><Input value={phone} onChange={(e: ChangeEvent<HTMLInputElement>) => setPhone(e.target.value)} dir="ltr" placeholder="+ رمز الدولة ثم رقم الهاتف" /><p className="text-[11px] text-slate-600">إذا لم يكن بلد الطالب مسجلاً، أدخل الرقم الدولي مع + ورمز الدولة لتفعيل إرسال واتساب. البريد الإلكتروني مستقل.</p></div>
               <div className="space-y-1">
                 <Label>الشهادة الخارجية (صورة أو PDF) *</Label>
                 <Input type="file" accept="image/*,.pdf" onChange={(e: ChangeEvent<HTMLInputElement>) => setCertificateFile(e.target.files?.[0] || null)} />
@@ -1939,6 +2040,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
         <div className="space-y-2">
           {candidates.map((c) => {
             const inv = c.invitation
+            const dispatchPending = c.invitationDispatchPending === true || isInviteDispatchPending(inv?.emailStatus) || isInviteDispatchPending(inv?.whatsappStatus)
             // الرابط يظهر هنا بعد الإصدار/التجديد مباشرة؛ والروابط القديمة تظهر في قائمة «عرض الدعوات».
             const inviteUrl = inviteUrlByCandidate[c.id]
             const needsQualify = c.attempt?.status === 'GRADED' && c.attempt?.passed && !c.attempt?.certificateSerial
@@ -2036,6 +2138,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                     <DeliveryLine label="واتساب" status={inv.whatsappStatus} error={inv.whatsappError} />
                   </div>
                 )}
+                {dispatchPending && <p role="status" className="mt-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-800">توجد دعوة حالية أو سابقة لم تُحسم نتيجة إرسالها؛ حدّث القائمة. إذا استمرت الحالة، راجع الدعم التقني للتحقق من سجل الإرسال قبل تعديل البيانات أو إصدار دعوة أخرى. إلغاء الرابط لا يعني توقف رسالة بدأ إرسالها.</p>}
 
                 {inviteUrl && (
                   <div className="mt-2 flex items-center gap-2">
@@ -2061,6 +2164,12 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                       </Button>
                     </>
                   )}
+                  {c.submittedBy === 'ADMIN' && !c.admissionApplicationId && (
+                    <Button size="sm" variant="outline" disabled={!!busy || dispatchPending} onClick={() => setEditingCandidate({
+                      id: c.id, updatedAt: c.updatedAt, fullName: c.fullName, nationalId: c.nationalId,
+                      email: c.email, phone: c.phone || '', reason: '', identityLocked: !!c.attempt,
+                    })}>تعديل بيانات المرشح</Button>
+                  )}
                   {c.submittedBy === 'ADMIN' && (
                     <Button size="sm" variant="outline" onClick={() => resendAccountSetup(c)} disabled={busy === `setup-${c.id}`}>
                       إعادة إرسال تعليمات الدخول
@@ -2075,12 +2184,12 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                     </Button>
                   )}
                   {c.status === 'APPROVED' && (
-                    <Button size="sm" onClick={() => issueInvitation(c)} disabled={busy === `issue-${c.id}` || !!c.inviteBlockedReason}>
+                    <Button size="sm" onClick={() => issueInvitation(c)} disabled={!!busy || editingCandidate?.id === c.id || !!c.inviteBlockedReason || dispatchPending}>
                       {busy === `issue-${c.id}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} إصدار دعوة
                     </Button>
                   )}
                   {inv && (inv.status === 'PENDING' || inv.status === 'EXPIRED') && (
-                    <Button size="sm" variant="outline" onClick={() => invitationAction(c, inv, 'renew')} disabled={busy === `renew-${inv.id}` || !!c.inviteBlockedReason}>
+                    <Button size="sm" variant="outline" onClick={() => invitationAction(c, inv, 'renew')} disabled={!!busy || editingCandidate?.id === c.id || !!c.inviteBlockedReason || dispatchPending}>
                       {busy === `renew-${inv.id}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} تجديد الدعوة
                     </Button>
                   )}
@@ -2092,7 +2201,7 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                     </p>
                   )}
                   {inv && inv.status === 'PENDING' && (
-                    <Button size="sm" variant="outline" onClick={() => invitationAction(c, inv, 'revoke')} disabled={busy === `revoke-${inv.id}`}>
+                    <Button size="sm" variant="outline" onClick={() => invitationAction(c, inv, 'revoke')} disabled={!!busy || editingCandidate?.id === c.id}>
                       <X className="h-3.5 w-3.5" /> إلغاء الدعوة
                     </Button>
                   )}
@@ -2105,6 +2214,25 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
                     {showInvitations[c.id] ? 'إخفاء الدعوات' : 'عرض الدعوات'}
                   </Button>
                 </div>
+
+                {editingCandidate?.id === c.id && (
+                  <div className="mt-3 space-y-3 rounded-xl border border-teal-200 bg-teal-50 p-3">
+                    <p className="font-bold text-teal-900 text-sm">تعديل بيانات المرشح</p>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="space-y-1"><Label htmlFor={`edit-name-${c.id}`}>الاسم الكامل</Label><Input id={`edit-name-${c.id}`} value={editingCandidate.fullName} disabled={editingCandidate.identityLocked || !!busy} onChange={e => setEditingCandidate(prev => prev ? { ...prev, fullName: e.target.value } : null)} /></div>
+                      <div className="space-y-1"><Label htmlFor={`edit-national-${c.id}`}>رقم الهوية</Label><Input id={`edit-national-${c.id}`} dir="ltr" value={editingCandidate.nationalId} disabled={editingCandidate.identityLocked || !!busy} onChange={e => setEditingCandidate(prev => prev ? { ...prev, nationalId: e.target.value } : null)} /></div>
+                      <div className="space-y-1"><Label htmlFor={`edit-email-${c.id}`}>البريد الإلكتروني</Label><Input id={`edit-email-${c.id}`} type="email" dir="ltr" value={editingCandidate.email} disabled={!!busy} onChange={e => setEditingCandidate(prev => prev ? { ...prev, email: e.target.value } : null)} /><p className="text-[11px] text-slate-600">عند تغييره يجب أن يطابق البريد المؤكد لحساب الطالب نفسه.</p></div>
+                      <div className="space-y-1"><Label htmlFor={`edit-phone-${c.id}`}>رقم الموبايل</Label><Input id={`edit-phone-${c.id}`} type="tel" dir="ltr" value={editingCandidate.phone} disabled={!!busy} onChange={e => setEditingCandidate(prev => prev ? { ...prev, phone: e.target.value } : null)} placeholder="+ رمز الدولة ثم رقم الهاتف" /><p className="text-[11px] text-slate-600">عند غياب بلد الطالب استخدم الرقم الدولي مع + ورمز الدولة. لن تُرسل دعوة تلقائياً عند الحفظ.</p></div>
+                    </div>
+                    {editingCandidate.identityLocked && <p className="text-xs text-slate-600">بدأت محاولة الامتحان؛ الاسم والهوية محميان، ويمكن تصحيح بيانات التواصل.</p>}
+                    <div className="space-y-1"><Label htmlFor={`edit-reason-${c.id}`}>سبب التصحيح *</Label><Textarea id={`edit-reason-${c.id}`} value={editingCandidate.reason} disabled={!!busy} rows={2} onChange={e => setEditingCandidate(prev => prev ? { ...prev, reason: e.target.value } : null)} /></div>
+                    <p className="text-xs text-slate-600">لا تتغير الرسوم أو النتيجة أو الشهادة. عند تصحيح البيانات تُلغى الدعوات غير المستخدمة؛ يمكنك إصدار دعوة جديدة عند الحاجة.</p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" disabled={!!busy || editingCandidate.reason.trim().length < 6} onClick={saveCandidateEdit}>{busy === `edit-${c.id}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />} حفظ التعديلات</Button>
+                      <Button size="sm" variant="outline" disabled={!!busy} onClick={() => setEditingCandidate(null)}>إلغاء</Button>
+                    </div>
+                  </div>
+                )}
 
                 {paymentCandidateId === c.id && c.submittedBy === 'ADMIN' && c.status === 'APPROVED' && c.manualPayment?.status !== 'PAID' && (
                   <div className="mt-2 space-y-2 rounded-xl border border-teal-200 bg-teal-50 p-3">
@@ -2130,15 +2258,47 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
 
                 {showInvitations[c.id] && (
                   <div className="mt-2 space-y-1 rounded-lg border border-slate-200 p-2">
-                    {(invitationsByCandidate[c.id] || []).length === 0 && <p className="text-[11px] text-slate-500">لا دعوات سابقة.</p>}
+                    {!invitationsByCandidate[c.id] && <p role="status" className="text-[11px] text-slate-500">جارٍ تحديث سجل الدعوات أو تعذر تحميله — افتحه مجدداً للتحقق.</p>}
+                    {invitationsByCandidate[c.id]?.length === 0 && <p className="text-[11px] text-slate-500">لا دعوات سابقة.</p>}
                     {(invitationsByCandidate[c.id] || []).map((iv) => (
-                      <div key={iv.id} className="border-b border-slate-100 pb-1 text-[11px] last:border-0">
+                      <div key={iv.id} className="min-w-0 break-words border-b border-slate-100 pb-1 text-[11px] last:border-0">
                         <span className="font-black">{STATUS_LABEL[iv.status] || iv.status}</span>
                         {' — تنتهي '}
                         {new Date(iv.expiresAt).toLocaleDateString('ar-EG')}
                         <DeliveryLine label="البريد" status={iv.emailStatus} error={iv.emailError} />
                         <DeliveryLine label="واتساب" status={iv.whatsappStatus} error={iv.whatsappError} />
-                        {iv.inviteUrl && (
+                        {(isInviteDispatchPending(iv.emailStatus) || isInviteDispatchPending(iv.whatsappStatus)) && (
+                          <div className="mt-2 space-y-2 rounded-md border border-amber-200 p-2">
+                            {iv.status === 'PENDING' ? (
+                              <p className="text-amber-800">ألغِ الرابط أولاً قبل تسوية نتائج الإرسال أو إغلاق القنوات التي لم تبدأ.</p>
+                            ) : (
+                              <>
+                                {!iv.lastSentAt && (iv.emailStatus === 'SENDING' || iv.whatsappStatus === 'SENDING') && (
+                                  <p role="status" className="text-amber-800">توجد محاولة لم يُثبت انتهاؤها؛ يلزم إيصال موثوق أو تحقق تقني، ولا يجوز فك حجزها بمجرد مرور الوقت.</p>
+                                )}
+                                <div className="flex flex-wrap gap-2">
+                                  {(['email', 'whatsapp'] as const).filter(channel => canReconcileInviteChannel(iv, channel)).map(channel => (
+                                    <Button key={channel} size="sm" variant="outline" disabled={!!busy || !iv.updatedAt} className="h-auto min-h-11 max-w-full whitespace-normal" onClick={() => setReconcileDraft({ candidateId: c.id, invitation: iv, channel, provider: channel === 'whatsapp' ? 'META' : '', outcome: '', evidenceRef: '', evidenceVerified: false })}>
+                                      تسوية نتيجة {channel === 'email' ? 'البريد' : 'واتساب'}
+                                    </Button>
+                                  ))}
+                                  {canTryRestoreEmailCheckpoint(iv) && (
+                                    <Button type="button" size="sm" variant="outline" disabled={!!busy || !iv.updatedAt} className="h-auto min-h-11 max-w-full whitespace-normal" onClick={() => recoverInvitationChannels(c, iv, 'restore-email-checkpoint')}>
+                                      تحقق واستعد نتيجة البريد المحفوظة
+                                    </Button>
+                                  )}
+                                  {canCloseUnattemptedInviteChannels(iv) && (
+                                    <Button type="button" size="sm" variant="outline" disabled={!!busy || !iv.updatedAt} className="h-auto min-h-11 max-w-full whitespace-normal" onClick={() => recoverInvitationChannels(c, iv, 'close-unattempted')}>
+                                      إغلاق القنوات التي لم تبدأ دون إرسال
+                                    </Button>
+                                  )}
+                                </div>
+                              </>
+                            )}
+                            {iv.status === 'PENDING' && <Button size="sm" variant="outline" disabled={!!busy || editingCandidate?.id === c.id} onClick={() => invitationAction(c, iv, 'revoke')}>إلغاء الرابط</Button>}
+                          </div>
+                        )}
+                        {iv.inviteUrl && iv.status === 'PENDING' && (
                           <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" onClick={() => copyInviteLink(iv.inviteUrl as string)}>
                             نسخ الرابط
                           </Button>
@@ -2153,6 +2313,46 @@ function CandidatesPanel({ examId, examStatus, examTitle }: { examId: string; ex
         </div>
           </>
         )}
+        <Dialog open={!!reconcileDraft} onOpenChange={open => { if (!open && !busy) setReconcileDraft(null) }}>
+          {reconcileDraft && (
+            <DialogContent dir="rtl" showCloseButton={false} className="max-h-[85dvh] overflow-y-auto">
+              <DialogHeader className="text-right">
+                <DialogTitle>تسوية نتيجة {reconcileDraft.channel === 'email' ? 'البريد' : 'واتساب'}</DialogTitle>
+                <DialogDescription>تحقق من سجل المزود لهذه الدعوة تحديداً. انتهاء المهلة أو غياب السجل ليس دليلاً على عدم القبول. لا تُرسل هذه العملية أي رسالة.</DialogDescription>
+              </DialogHeader>
+              <div className="min-w-0 space-y-3">
+                <p className="break-all text-xs text-slate-600">معرّف الدعوة: {reconcileDraft.invitation.id}</p>
+                <div className="space-y-1">
+                  <Label htmlFor="reconcile-provider">مزود الإرسال</Label>
+                  <select id="reconcile-provider" className="h-10 w-full rounded-md border bg-background px-2" disabled={!!busy || reconcileDraft.channel === 'whatsapp'} value={reconcileDraft.provider} onChange={e => setReconcileDraft(prev => prev ? { ...prev, provider: e.target.value as ReconcileDraft['provider'], evidenceVerified: false } : null)}>
+                    <option value="">اختر المزود</option>
+                    {reconcileDraft.channel === 'email' ? <><option value="RESEND">Resend</option><option value="SMTP">SMTP</option></> : <option value="META">Meta</option>}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="reconcile-outcome">النتيجة المؤكدة</Label>
+                  <select id="reconcile-outcome" className="h-10 w-full rounded-md border bg-background px-2" disabled={!!busy} value={reconcileDraft.outcome} onChange={e => setReconcileDraft(prev => prev ? { ...prev, outcome: e.target.value as ReconcileDraft['outcome'], evidenceVerified: false } : null)}>
+                    <option value="">اختر بعد مراجعة الدليل</option>
+                    <option value="ACCEPTED">قبل المزود الطلب (ليس إثبات وصول)</option>
+                    <option value="REJECTED">ثبت أن المزود لم يقبل الطلب</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="reconcile-evidence">مرجع دليل المزود (لا تُدخل مفاتيح أو روابط دعوة)</Label>
+                  <Input id="reconcile-evidence" dir="ltr" maxLength={160} disabled={!!busy} value={reconcileDraft.evidenceRef} onChange={e => setReconcileDraft(prev => prev ? { ...prev, evidenceRef: e.target.value, evidenceVerified: false } : null)} />
+                </div>
+                <label className="flex items-start gap-2 text-sm">
+                  <input type="checkbox" className="mt-1 shrink-0" disabled={!!busy} checked={reconcileDraft.evidenceVerified} onChange={e => setReconcileDraft(prev => prev ? { ...prev, evidenceVerified: e.target.checked } : null)} />
+                  <span>تحققت من دليل المزود لهذه القناة والدعوة تحديداً، وأقر بأن النتيجة موثقة وليست تخميناً.</span>
+                </label>
+              </div>
+              <DialogFooter className="gap-2">
+                <Button type="button" variant="outline" disabled={!!busy} onClick={() => setReconcileDraft(null)}>إلغاء</Button>
+                <Button type="button" className="h-auto min-h-11 whitespace-normal" disabled={!!busy || !reconcileDraft.provider || !reconcileDraft.outcome || !reconcileDraft.evidenceVerified || !/^[A-Za-z0-9][A-Za-z0-9_.:@/+<>=-]{5,159}$/.test(reconcileDraft.evidenceRef.trim())} onClick={submitReconciliation}>حفظ التسوية دون إرسال</Button>
+              </DialogFooter>
+            </DialogContent>
+          )}
+        </Dialog>
       </CardContent>
     </Card>
   )

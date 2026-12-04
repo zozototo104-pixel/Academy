@@ -66,10 +66,26 @@ describe('live-token supervisor gate (U11)', () => {
     expect(reservesMade).toBe(1)
   })
 
-  test('locked STUDENT asking for DISCUSSION is not blocked by the supervisor gate', async () => {
-    const res = await route.POST(post({ purpose: 'DISCUSSION', thesisId: 'th-1' }))
-    expect(res.status).toBe(200)
-    expect(tokensMinted).toBe(1)
+  test('legacy discussion tokens are denied regardless of supervisor entitlement', async () => {
+    for (const locked of [true, false]) {
+      supervisorLocked = locked
+      for (const purpose of ['DISCUSSION', 'DEFENSE']) {
+        const res = await route.POST(post({ purpose, thesisId: 'th-1' }))
+        expect(res.status).toBe(403)
+        expect((await res.json()).code).toBe('HUMAN_DEFENSE_REQUIRED')
+      }
+    }
+    expect(tokensMinted).toBe(0)
+    expect(reservesMade).toBe(0)
+  })
+
+  test('legacy GET and staff discussion requests cannot bypass verified chair scope', async () => {
+    currentUser = { id: 'sup-1', role: 'SUPERVISOR', name: 'مشرف' }
+    const res = await route.GET(new NextRequest('http://localhost/api/ai/live-token?purpose=DISCUSSION&thesisId=th-1'))
+    expect(res.status).toBe(403)
+    expect((await res.json()).code).toBe('HUMAN_DEFENSE_REQUIRED')
+    expect(tokensMinted).toBe(0)
+    expect(reservesMade).toBe(0)
   })
 
   test('staff (SUPERVISOR role) SUPERVISOR purpose is unaffected by the student gate', async () => {

@@ -2,8 +2,9 @@
 
 import { useAppStore, api } from '@/lib/store'
 import type { SiteAnnouncement } from '@/lib/site-announcements'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import dynamic from 'next/dynamic'
+import { useSearchParams } from 'next/navigation'
 import { toast, useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -484,22 +485,27 @@ export function AdminView() {
   const [studentsLoading, setStudentsLoading] = useState(true)
   const [appsLoading, setAppsLoading] = useState(true)
   const [announcementsLoading, setAnnouncementsLoading] = useState(true)
-  const [activeTab, setActiveTab] = useState('admissions')
-  // Deep links from notifications must survive reloads and fresh admin mounts.
-  useEffect(() => {
-    const tab = new URLSearchParams(window.location.search).get('tab')
-    const allowed = new Set([
-      'admissions', 'service-requests', 'rules', 'students', 'supervisors', 'agents',
-      'representatives', 'books', 'knowledge-ai-repair', 'study-schedule', 'quality', 'attempts',
-      'grading-review', 'thesis', 'ai', 'comprehensive-exams', 'finance', 'certs', 'legacy-graduates',
-      'system', 'announcements', 'lectures', 'meetings', 'ai-stage-profiles', 'ai-monitoring',
-      'settings', 'admins', 'audit', 'messages', 'admin-messages',
-      'student-follow-up', 'whatsapp-inbox',
-    ])
-    if (!tab || !allowed.has(tab)) return
-    const frame = window.requestAnimationFrame(() => setActiveTab(tab))
-    return () => window.cancelAnimationFrame(frame)
-  }, [])
+  // The URL is the single source of truth for the selected top-level tab.
+  // Next observes native history changes, including browser back/forward and
+  // existing notification links. Keep unrelated query parameters and the hash.
+  const searchParams = useSearchParams()
+  const allowedAdminTabs = useMemo(() => new Set([
+    'admissions', 'service-requests', 'rules', 'students', 'supervisors', 'agents',
+    'representatives', 'books', 'knowledge-ai-repair', 'study-schedule', 'quality', 'attempts',
+    'grading-review', 'thesis', 'ai', 'comprehensive-exams', 'finance', 'certs', 'legacy-graduates',
+    'system', 'announcements', 'lectures', 'meetings', 'ai-stage-profiles', 'ai-monitoring',
+    'settings', 'admins', 'audit', 'messages', 'admin-messages',
+    'student-follow-up', 'whatsapp-inbox',
+  ]), [])
+  const requestedTab = searchParams?.get('tab')
+  const activeTab = requestedTab && allowedAdminTabs.has(requestedTab) ? requestedTab : 'admissions'
+  const setActiveTab = useCallback((tab: string) => {
+    if (!allowedAdminTabs.has(tab)) return
+    const url = new URL(window.location.href)
+    if (url.searchParams.get('tab') === tab) return
+    url.searchParams.set('tab', tab)
+    window.history.pushState({ aact: true }, '', url.pathname + url.search + url.hash)
+  }, [allowedAdminTabs])
   const [admissionSearch, setAdmissionSearch] = useState('')
   const [admissionStatusFilter, setAdmissionStatusFilter] = useState('ACTIVE')
   const [admissionPage, setAdmissionPage] = useState(1)
@@ -586,7 +592,7 @@ export function AdminView() {
     }
     window.addEventListener('aact-admin-tab', handler as EventListener)
     return () => window.removeEventListener('aact-admin-tab', handler as EventListener)
-  }, [])
+  }, [setActiveTab])
 
   const updateDeliverableForm = (admissionId: string, patch: Partial<DeliverableFormState>) => {
     setDeliverableForms((prev) => ({
@@ -1249,8 +1255,8 @@ export function AdminView() {
         className={`aact-responsive-card aact-readable transition-all ${highlightAdmissionId === a.id ? 'border-[#c9a227] shadow-lg shadow-[#c9a227]/20 ring-2 ring-[#c9a227]/40' : 'border-[#0f2b46]/10'}`}
       >
         <CardContent className="p-4 sm:p-5">
-          <div className="flex flex-col items-stretch gap-4 sm:flex-row sm:items-start sm:justify-between">
-            <div className="min-w-0 w-full sm:flex-1">
+          <div className="flex min-w-0 flex-col items-stretch gap-4">
+            <div className="min-w-0 w-full [overflow-wrap:anywhere]">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="rounded-md bg-[#0f2b46] px-2 py-0.5 font-mono text-[10px] font-bold text-[#e0b83a]" dir="ltr">{a.reference}</span>
                 <h3 className="text-sm font-black text-[#0f2b46]">{a.fullName}</h3>
@@ -1525,7 +1531,7 @@ export function AdminView() {
               )}
               {unpaid.length > 0 && (
                 <p className="mt-1 text-[11px] font-bold text-amber-600">
-                  فواتير غير مسددة: {unpaid.map((p) => `${p.amount}$`).join(' + ')}
+                  فواتير غير مسددة: {unpaid.map((p) => `${p.amount}${"$"}`).join(' + ')}
                 </p>
               )}
               {a.notes && <p className="mt-1.5 max-w-2xl text-[11px] leading-relaxed text-slate-500">ملاحظات: {a.notes}</p>}
@@ -1680,13 +1686,13 @@ export function AdminView() {
 
               {/* تعيين المشرف الأكاديمي يخص مسارات الدراسة فقط، وليس الخدمات العابرة */}
               {isStudyAdmission && !ownerIsStaffAccount && a.status !== 'REJECTED' && a.status !== 'CERTIFIED' && (
-                <div className="mt-3 flex max-w-md items-center gap-2 rounded-xl bg-[#f7edd0]/50 p-2.5">
+                <div className="mt-3 flex w-full min-w-0 max-w-lg items-center gap-2 rounded-xl bg-[#f7edd0]/50 p-2.5">
                   <UserCheck className="h-4 w-4 shrink-0 text-[#a8841a]" />
                   <Select
                     value={a.supervisor?.id || a.supervisorId || 'AI_ONLY'}
                     onValueChange={(v) => assignSupervisor(a.id, v)}
                   >
-                    <SelectTrigger className="h-8 flex-1 text-xs">
+                    <SelectTrigger aria-label="المشرف الأكاديمي" className="min-h-10 min-w-0 flex-1 whitespace-normal text-xs data-[size=default]:h-auto *:data-[slot=select-value]:line-clamp-none *:data-[slot=select-value]:block *:data-[slot=select-value]:whitespace-normal [overflow-wrap:anywhere]">
                       <SelectValue placeholder="تعيين مشرف أكاديمي للطالب..." />
                     </SelectTrigger>
                     <SelectContent>
@@ -1702,8 +1708,8 @@ export function AdminView() {
 
             {/* أزرار آلة الحالات وفق الترتيب الرسمي: سداد 30$ ← دراسة الإدارة والإقرار ← سداد الرسوم الدراسية ← تسجيل نهائي */}
             {!ownerIsStaffAccount && a.status !== 'REJECTED' && a.status !== 'CERTIFIED' && (
-              <div className="flex w-full flex-col items-stretch gap-2 sm:w-auto sm:items-end">
-                <div className="grid w-full grid-cols-1 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:justify-end">
+              <div className="flex w-full min-w-0 flex-col items-stretch gap-2 border-t border-slate-100 pt-3">
+                <div className="flex w-full min-w-0 flex-wrap items-start gap-2 [&>button]:h-auto [&>button]:min-h-9 [&>button]:max-w-full [&>button]:whitespace-normal">
                   {a.status === 'AWAITING_FEE' && (
                     <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-bold leading-relaxed text-amber-700">
                       <Banknote className="ml-1 inline h-3.5 w-3.5" />
@@ -1721,7 +1727,7 @@ export function AdminView() {
                     </Button>
                   )}
                   {docReplacementForms[a.id]?.open && (
-                    <div className="w-full rounded-xl border border-red-200 bg-red-50 p-3 text-right sm:min-w-[420px]">
+                    <div className="w-full min-w-0 max-w-full rounded-xl border border-red-200 bg-red-50 p-3 text-right">
                       <p className="text-[11px] font-black text-red-700">حدد المرفقات المطلوب استبدالها أو رفعها واكتب سبباً واضحاً يظهر للطالب:</p>
                       {(a.files?.length || 0) > 0 && (
                         <div className="mt-2 rounded-lg border border-red-100 bg-white/60 p-2">
@@ -2150,7 +2156,8 @@ export function AdminView() {
               ) : (
                 <Card className="border-[#0f2b46]/10">
                   <CardContent className="p-0">
-                    <div className="overflow-x-auto">
+                    <p className="border-b border-slate-100 px-3 py-2 text-xs font-bold text-slate-600 lg:hidden">مرّر الجدول أفقيًا لرؤية جميع الأعمدة. اضغط اسم الطالب لعرض التفاصيل كاملة.</p>
+                    <div className="min-w-0 max-w-full overflow-x-auto overscroll-x-contain focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#a8841a]" role="region" aria-label="جدول طلبات الالتحاق والخدمات — قابل للتمرير أفقيًا" tabIndex={0}>
                       <table className="w-full min-w-[960px] text-right text-xs sm:text-sm">
                         <thead className="bg-[#f7edd0] text-[#0f2b46]">
                           <tr>
@@ -2589,7 +2596,8 @@ export function AdminView() {
                   {renderAgentCard(selectedApp)}
                 </div>
               ) : (
-                <div className="overflow-x-auto rounded-2xl border border-[#0f2b46]/10 bg-white shadow-sm">
+                <div className="min-w-0 max-w-full overflow-x-auto overscroll-x-contain rounded-2xl border border-[#0f2b46]/10 bg-white shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#a8841a]" role="region" aria-label="جدول طلبات الوكالة والاعتماد — قابل للتمرير أفقيًا" tabIndex={0}>
+                  <p className="sticky right-0 border-b border-slate-100 px-3 py-2 text-xs font-bold text-slate-600 lg:hidden">مرّر أفقيًا لرؤية الأعمدة. اضغط اسم الجهة لعرض التفاصيل كاملة.</p>
                   <table className="w-full min-w-[960px] border-collapse text-right text-xs">
                     <thead>
                       <tr className="bg-[#f7edd0] text-[#0f2b46]">

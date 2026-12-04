@@ -719,6 +719,7 @@ type WhatsAppDeliveryStatusUpdate = {
   status: string
   callbackData?: string
   phoneNumberId?: string
+  recipientId?: string
   errors: Array<{ code: any; title: any; message: any }>
 }
 
@@ -735,6 +736,7 @@ function extractWhatsAppStatusUpdates(payload: any): WhatsAppDeliveryStatusUpdat
           status: String(status?.status || ''),
           callbackData: typeof status?.biz_opaque_callback_data === 'string' ? status.biz_opaque_callback_data : undefined,
           phoneNumberId: String(value?.metadata?.phone_number_id || '').trim(),
+          recipientId: String(status?.recipient_id || '').trim(),
           errors: Array.isArray(status?.errors)
             ? status.errors.map((e: any) => ({ code: e?.code ?? null, title: e?.title ?? null, message: e?.message ?? null })).slice(0, 3)
             : [],
@@ -870,14 +872,25 @@ export async function POST(req: NextRequest) {
   const payloadSummary = summarizeNonMessageWhatsAppPayload(payload)
   if (payloadSummary.statusUpdates.length) {
     const statusUpdates = extractWhatsAppStatusUpdates(payload)
+    const inviteUpdates = statusUpdates.filter(update => update.callbackData?.startsWith('aact-exam-invite-v1:'))
+    const generalUpdates = statusUpdates.filter(update => !update.callbackData?.startsWith('aact-exam-invite-v1:'))
     try {
-      await applyCertificateNoticeStatuses(statusUpdates)
+      // This path is reachable only after verifying the Meta signature above.
+      // Invite claims have separate correlation and must not enter the certificate receipt ledger.
+      if (inviteUpdates.length) {
+        const { applyComprehensiveInviteWhatsAppReceipt } = await import('@/lib/comprehensive-exam-phase2')
+        for (const update of inviteUpdates) {
+          // Invitation archive status follows the same monotonic receipt as its row.
+          await applyComprehensiveInviteWhatsAppReceipt(update)
+        }
+      }
+      await applyCertificateNoticeStatuses(statusUpdates.filter(update => !update.callbackData?.startsWith('aact-exam-invite-v1:')))
     } catch (error) {
       // Do not acknowledge an unpersisted certificate receipt: Meta retries.
-      console.warn('Certificate notice delivery receipt failed:', String(error).slice(0, 300))
-      return NextResponse.json({ ok: false, error: 'Certificate delivery receipt temporarily unavailable' }, { status: 503 })
+      console.warn('Durable WhatsApp delivery receipt failed:', String(error).slice(0, 300))
+      return NextResponse.json({ ok: false, error: 'Durable delivery receipt temporarily unavailable' }, { status: 503 })
     }
-    await applyWhatsAppDeliveryStatuses(statusUpdates).catch((error) => {
+    await applyWhatsAppDeliveryStatuses(generalUpdates).catch((error) => {
       console.warn('WhatsApp delivery status apply failed:', String(error).slice(0, 300))
     })
   }

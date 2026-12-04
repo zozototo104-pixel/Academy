@@ -21,7 +21,7 @@ interface DefenseInvite {
 // أدوات المناقشة الخارجية لقاعة مناقشة واحدة: رابط اجتماع خارجي (Zoom/Meet)
 // يُحفظ وحده دون إعادة جدولة، ودعوات مناقشين خارجيين بروابط شخصية
 // (تُعرض مرة واحدة عند الإنشاء)، انتهاء تلقائي، وإلغاء فوري.
-export function DefenseInvitesManager({ thesisId, initialMeetingUrl }: { thesisId: string; initialMeetingUrl?: string | null }) {
+export function DefenseInvitesManager({ thesisId, sessionId, initialMeetingUrl }: { thesisId: string; sessionId?: string | null; initialMeetingUrl?: string | null }) {
   const { toast } = useToast()
   const [meetingUrl, setMeetingUrl] = useState(initialMeetingUrl || '')
   const [savingUrl, setSavingUrl] = useState(false)
@@ -49,7 +49,7 @@ export function DefenseInvitesManager({ thesisId, initialMeetingUrl }: { thesisI
     try {
       const d = await api<{ url: string }>('/api/admin/defense-invites', {
         method: 'POST',
-        body: JSON.stringify({ thesisId, name: name.trim(), role }),
+        body: JSON.stringify({ thesisId, sessionId, name: name.trim(), role }),
       })
       setCreatedUrl(d.url || '')
       setName('')
@@ -89,7 +89,7 @@ export function DefenseInvitesManager({ thesisId, initialMeetingUrl }: { thesisI
     try {
       await api('/api/admin/thesis', {
         method: 'PATCH',
-        body: JSON.stringify({ id: thesisId, action: 'SET_DEFENSE_MEETING_URL', defenseMeetingUrl: meetingUrl }),
+        body: JSON.stringify({ id: thesisId, action: 'SET_DEFENSE_MEETING_URL', sessionId, defenseMeetingUrl: meetingUrl }),
       })
       toast({
         title: meetingUrl.trim() ? 'حُفظ رابط الاجتماع الخارجي' : 'أُزيل رابط الاجتماع الخارجي',
@@ -106,8 +106,8 @@ export function DefenseInvitesManager({ thesisId, initialMeetingUrl }: { thesisI
     <div className="space-y-3 border-t border-dashed pt-3">
       <div className="space-y-1.5">
         <Label>رابط اجتماع خارجي — Zoom/Meet (اختياري)</Label>
-        <div className="flex gap-2">
-          <Input value={meetingUrl} onChange={(e) => setMeetingUrl(e.target.value)} placeholder="https://zoom.us/j/…" dir="ltr" className="flex-1" />
+        <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
+          <Input value={meetingUrl} onChange={(e) => setMeetingUrl(e.target.value)} placeholder="https://zoom.us/j/…" dir="ltr" className="min-w-0 flex-1" />
           <Button size="sm" variant="outline" onClick={saveMeetingUrl} disabled={savingUrl}>
             {savingUrl ? <Loader2 className="h-4 w-4 animate-spin" /> : 'حفظ الرابط'}
           </Button>
@@ -123,16 +123,16 @@ export function DefenseInvitesManager({ thesisId, initialMeetingUrl }: { thesisI
       <p className="text-[11px] leading-relaxed text-muted-foreground">
         رابط شخصي لكل مناقش خارجي — يدخل القاعة باسمه كعضو لجنة بدون حساب بالمنصة. الرابط ينتهي تلقائياً بعد المناقشة ويمكن إلغاؤه أي وقت.
       </p>
-      <div className="flex gap-2">
-        <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="اسم المناقش الخارجي" className="flex-1" />
+      <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
+        <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="اسم المناقش الخارجي" className="min-w-0 flex-1" />
         <select
           value={role}
           onChange={(e) => setRole(e.target.value as 'COMMITTEE' | 'AGENT')}
-          className="rounded-md border bg-background px-2 text-xs font-bold">
+          className="h-9 min-w-0 rounded-md border bg-background px-2 text-xs font-bold sm:max-w-[11rem]">
           <option value="COMMITTEE">عضو لجنة</option>
           <option value="AGENT">عضو الوكيل الدولي</option>
         </select>
-        <Button size="sm" onClick={create} disabled={busy} className="bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
+        <Button size="sm" onClick={create} disabled={busy} className="w-full shrink-0 bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c] sm:w-auto">
           {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserPlus className="ml-1 h-4 w-4" />}
           إنشاء
         </Button>
@@ -140,9 +140,9 @@ export function DefenseInvitesManager({ thesisId, initialMeetingUrl }: { thesisI
       {createdUrl && (
         <div className="space-y-1.5 rounded-lg bg-amber-50 p-2.5 ring-1 ring-amber-200">
           <Label className="text-[11px] font-black text-amber-800">رابط الدعوة — يُعرض مرة واحدة فقط، انسخه وأرسله للمناقش:</Label>
-          <div className="flex gap-2">
-            <Input value={createdUrl} readOnly dir="ltr" className="flex-1 bg-white text-[11px]" onFocus={(e) => e.target.select()} />
-            <Button size="sm" variant="outline" onClick={() => copy(createdUrl)}>
+          <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
+            <Input value={createdUrl} readOnly dir="ltr" className="min-w-0 flex-1 bg-white text-[11px]" onFocus={(e) => e.target.select()} />
+            <Button size="sm" variant="outline" onClick={() => copy(createdUrl)} aria-label="نسخ رابط الدعوة">
               <Copy className="h-4 w-4" />
             </Button>
           </div>

@@ -47,12 +47,12 @@ export function withBookSearchInstruction(systemInstruction: string) {
     : `${text}\n${BOOK_SEARCH_SYSTEM_INSTRUCTION}`
 }
 
-function withDialectInstruction(systemInstruction: string, dialect: string) {
-  return `${dialectInstruction(dialect)}\n\n${withBookSearchInstruction(systemInstruction)}`.slice(0, 32000)
+function withDialectInstruction(systemInstruction: string, dialect: string, allowBookSearch = true) {
+  return `${dialectInstruction(dialect)}\n\n${allowBookSearch ? withBookSearchInstruction(systemInstruction) : systemInstruction}`.slice(0, 32000)
 }
 
-export function buildGeminiLiveSetup(variant: SetupVariant, model: string, systemInstruction: string, voice: string, dialect: string) {
-  const instruction = withDialectInstruction(systemInstruction, dialect)
+export function buildGeminiLiveSetup(variant: SetupVariant, model: string, systemInstruction: string, voice: string, dialect: string, allowBookSearch = true) {
+  const instruction = withDialectInstruction(systemInstruction, dialect, allowBookSearch)
   const setup: Record<string, unknown> = {
     model: `models/${model}`,
     generationConfig: {
@@ -65,17 +65,17 @@ export function buildGeminiLiveSetup(variant: SetupVariant, model: string, syste
     inputAudioTranscription: {},
     outputAudioTranscription: {},
   }
-  if (variant !== 'bare') setup.tools = GEMINI_LIVE_BOOK_SEARCH_TOOLS
+  if (allowBookSearch && variant !== 'bare') setup.tools = GEMINI_LIVE_BOOK_SEARCH_TOOLS
   return { setup }
 }
 
-export function buildGeminiLiveSdkConfig(systemInstruction: string, voice: string, dialect: string) {
+export function buildGeminiLiveSdkConfig(systemInstruction: string, voice: string, dialect: string, allowBookSearch = true) {
   return {
     responseModalities: ['AUDIO'],
     speechConfig: speechConfigForVoice(voice),
     inputAudioTranscription: {},
     outputAudioTranscription: {},
-    systemInstruction: withDialectInstruction(systemInstruction, dialect),
-    tools: GEMINI_LIVE_BOOK_SEARCH_TOOLS,
+    systemInstruction: withDialectInstruction(systemInstruction, dialect, allowBookSearch),
+    tools: allowBookSearch ? GEMINI_LIVE_BOOK_SEARCH_TOOLS : [],
   }
 }

@@ -3,6 +3,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { api, getToken } from '@/lib/store'
+import { ThesisFileReport, type ArchivedThesisFile } from '@/components/aact/ThesisFileReport'
+import { AdminThesisExtensions } from '@/components/aact/ThesisExtensions'
+import { StaffThesisTitles } from '@/components/aact/StaffThesisTitles'
+import { ThesisPlanHistory } from '@/components/aact/ThesisPlanHistory'
+import { ThesisDrafts } from '@/components/aact/ThesisDrafts'
+import { ThesisSupervision } from '@/components/aact/ThesisSupervision'
+import { ThesisPreparation } from '@/components/aact/ThesisPreparation'
+import { DefenseSessionCommittee } from '@/components/aact/DefenseSessionCommittee'
+import { DefenseZoomJoin } from '@/components/aact/DefenseZoomJoin'
+import { writtenScoreLabel, defenseModes, externalDefense, validCommitteeScore, type DefenseMode } from '@/lib/thesis-meeting'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -12,6 +22,8 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
+import { Calendar } from '@/components/ui/calendar'
+import { ar } from 'date-fns/locale'
 import { CertificateDialog, CertificateData } from '@/components/aact/CertificateDialog'
 import CertificateStampEditor, { CertificateStudentNotifyButton, parseCertificateStampLayout, serializeCertificateStampLayout as serializeStampLayout, type CertificateStampField, type CertificateStampLayout } from '@/components/aact/CertificateStampEditor'
 import { AdminAITab } from '@/components/aact/AdminAITab'
@@ -55,12 +67,23 @@ interface Thesis {
   id: string
   title: string
   abstract: string
+  planVersion?: number
+  updatedAt?: string
   reviewNote?: string | null
   reviewNotes?: ThesisReviewNoteItem[]
   status: string
   defenseDate?: string | null
   committee?: string | null
   agentMember?: string | null
+  fileVersion?: number
+  supervisorReadyVersion?: number | null
+  versions?: ArchivedThesisFile[]
+  defenseMode?: DefenseMode
+  defenseLocation?: string | null
+  defenseAttendance?: string | null
+  defenseSessions?: { id: string; state: string; fileVersion: number; evaluationPolicy?: string | null; evaluationApproval?: { score: number } | null; outcomeDecisions?: { phase: string; kind: string }[] }[]
+  writtenScoreCommitteeRecorded?: boolean
+  writtenScore?: number | null
   defenseMeetingUrl?: string | null
   defenseStatus?: string | null
   aiScore?: number | null
@@ -111,6 +134,19 @@ function formatArabicDate(value?: string | null): string {
   return date.toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long' })
 }
 
+interface ThesisListMeta {
+  total: number
+  filtered: number
+  page: number
+  pageSize: number
+  active: number
+  scheduled: number
+  approved: number
+}
+
+type CommitteeAgency = { id: string; orgName: string; country: string; contractNo: string | null }
+type ThesisListResponse = { theses: Thesis[]; pagination: ThesisListMeta }
+
 export function AdminThesisTab() {
   const { toast } = useToast()
   const { promptAction, dialog: actionDialog } = useAdminActionDialog()
@@ -121,9 +157,19 @@ export function AdminThesisTab() {
   const [date, setDate] = useState('')
   const [members, setMembers] = useState('')
   const [agentMember, setAgentMember] = useState('')
+  const [agencyId, setAgencyId] = useState('')
+  const [agencies, setAgencies] = useState<CommitteeAgency[]>([])
+  const [agencyError, setAgencyError] = useState('')
   const [busy, setBusy] = useState(false)
   const [resulting, setResulting] = useState<Thesis | null>(null)
-  const [score, setScore] = useState('85')
+  const [score, setScore] = useState('')
+  const [writtenScore, setWrittenScore] = useState('')
+  const [attendance, setAttendance] = useState('')
+  const [minutes, setMinutes] = useState('')
+  const [mode, setMode] = useState<DefenseMode>('ACADEMY')
+  const [meetingLink, setMeetingLink] = useState('')
+  const [zoomPasscode, setZoomPasscode] = useState('')
+  const [location, setLocation] = useState('')
   const [passed, setPassed] = useState('true')
   // 12.3: دخول الإدارة للقاعة كعضو لجنة + محضر الجلسة + التسجيل المؤرشف
   const [roomThesis, setRoomThesis] = useState<Thesis | null>(null)
@@ -135,23 +181,51 @@ export function AdminThesisTab() {
   const [thesisPageSize, setThesisPageSize] = useState(10)
   const [expandedThesisId, setExpandedThesisId] = useState<string | null>(null)
 
-  const load = () => {
-    setLoading(true)
-    setLoadError(null)
-    api<{ theses: Thesis[] }>('/api/admin/thesis')
-      .then((d) => {
-        setTheses(Array.isArray(d.theses) ? d.theses : [])
-        setLoadError(null)
-      })
-      .catch((e) => {
-        setTheses([])
-        const msg = e?.message || 'حدث خطأ أثناء تحميل بيانات المناقشات'
-        setLoadError(msg)
-        toast({ title: 'تعذر تحميل أبحاث التخرج', description: msg, variant: 'destructive' })
-      })
-      .finally(() => setLoading(false))
-  }
-  useEffect(load, [])
+  const [pagination, setPagination] = useState<ThesisListMeta>({ total: 0, filtered: 0, page: 1, pageSize: 10, active: 0, scheduled: 0, approved: 0 })
+  const [reload, setReload] = useState(0)
+  const [loadedKey, setLoadedKey] = useState('')
+  const requestKey = new URLSearchParams({
+    q: thesisSearch, status: thesisStatusFilter, page: String(thesisPage), pageSize: String(thesisPageSize),
+  }).toString()
+  const load = () => setReload(value => value + 1)
+
+  // Keep the search input mounted while fetching; discard stale responses.
+  useEffect(() => {
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      setLoading(true)
+      setLoadError(null)
+      api<ThesisListResponse>('/api/admin/thesis?' + requestKey)
+        .then(d => {
+          if (cancelled) return
+          setTheses(Array.isArray(d.theses) ? d.theses : [])
+          setPagination(d.pagination)
+        })
+        .catch(e => {
+          if (cancelled) return
+          setTheses([])
+          const msg = e?.message || 'حدث خطأ أثناء تحميل بيانات المناقشات'
+          setLoadError(msg)
+          toast({ title: 'تعذر تحميل أبحاث التخرج', description: msg, variant: 'destructive' })
+        })
+        .finally(() => {
+          if (cancelled) return
+          setLoadedKey(requestKey)
+          setLoading(false)
+        })
+    }, 200)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [requestKey, reload, toast])
+
+  const scheduledThesisId = sched?.id
+  useEffect(() => {
+    if (!scheduledThesisId) return
+    let cancelled = false
+    api<{ agencies: CommitteeAgency[] }>('/api/admin/thesis?choices=agencies')
+      .then(d => { if (!cancelled) setAgencies(d.agencies) })
+      .catch(() => { if (!cancelled) setAgencyError('تعذر تحميل الوكالات. أعد فتح الجدولة للمحاولة مجددًا.') })
+    return () => { cancelled = true }
+  }, [scheduledThesisId])
 
   const schedule = async () => {
     if (!sched) return
@@ -162,12 +236,12 @@ export function AdminThesisTab() {
         body: JSON.stringify({
           id: sched.id,
           action: 'SCHEDULE',
-          defenseDate: date,
+          defenseDate: new Date(date).toISOString(), fileVersion: sched.fileVersion, defenseMode: mode, defenseLocation: location, defenseMeetingUrl: meetingLink, ...(mode === 'ZOOM' ? { zoomPasscode } : {}),
           committee: JSON.stringify(members.split(/[,،\n]/).map((s) => s.trim()).filter(Boolean)),
-          agentMember,
+          agentMember, agencyId: agentMember.trim() ? agencyId : undefined,
         }),
       })
-      toast({ title: 'تمت الجدولة', description: 'حُدد موعد المناقشة وأُبلغ الطالب — وإن أُضيف عضو وكيل سُجل مستحقه 100$ تلقائياً' })
+      toast({ title: 'تمت الجدولة', description: 'حُدد موعد المناقشة وأُبلغ الطالب' })
       setSched(null)
       load()
     } catch (e: any) {
@@ -180,8 +254,8 @@ export function AdminThesisTab() {
   const reprocessThesis = async (thesis: Thesis) => {
     setBusy(true)
     try {
-      await api('/api/admin/thesis', { method: 'PATCH', body: JSON.stringify({ id: thesis.id, action: 'REPROCESS' }) })
-      toast({ title: 'تمت إعادة تفعيل معالجة البحث', description: 'يمكن للطالب أو الإدارة تشغيل خطوات المعالجة من جديد.' })
+      await api('/api/admin/thesis', { method: 'PATCH', body: JSON.stringify({ id: thesis.id, action: 'REPROCESS', fileVersion: thesis.fileVersion }) })
+      toast({ title: 'تمت إعادة تفعيل معالجة البحث', description: 'استؤنفت معالجة النسخة في الخلفية.' })
       load()
     } catch (e: any) {
       toast({ title: 'تعذر إعادة المعالجة', description: e.message, variant: 'destructive' })
@@ -209,7 +283,7 @@ export function AdminThesisTab() {
     try {
       await api('/api/admin/thesis', {
         method: 'PATCH',
-        body: JSON.stringify({ id: thesis.id, action, reviewNote }),
+        body: JSON.stringify({ id: thesis.id, action, fileVersion: thesis.fileVersion, planVersion: thesis.planVersion, reviewNote }),
       })
       toast({
         title: action === 'APPROVE_PLAN' ? 'تم اعتماد الخطة' : action === 'REQUEST_FINAL_REVISION' ? 'تم طلب تعديل البحث النهائي' : 'تم طلب تعديل الخطة',
@@ -227,8 +301,45 @@ export function AdminThesisTab() {
     }
   }
 
+  async function approveReadiness(thesis: Thesis) {
+    setBusy(true)
+    try {
+      await api('/api/supervisor/thesis-decision', { method: 'POST', body: JSON.stringify({ id: thesis.id, fileVersion: thesis.fileVersion, action: 'READY' }) })
+      load()
+    } catch (error) {
+      toast({ title: error instanceof Error ? error.message : 'تعذر اعتماد الجاهزية', variant: 'destructive' })
+    } finally { setBusy(false) }
+  }
+
+  async function openMinutes(thesis: Thesis, forResult: boolean) {
+    setBusy(true)
+    try {
+      const { defenseMinutes } = await api<{ defenseMinutes: string | null }>('/api/admin/thesis?minutesFor=' + encodeURIComponent(thesis.id))
+      const full = { ...thesis, defenseMinutes }
+      if (forResult) {
+        setResulting(full)
+        setScore(thesis.defenseSessions?.[0]?.evaluationApproval ? String(thesis.defenseSessions[0].evaluationApproval.score) : '')
+        setWrittenScore('')
+        setAttendance(thesis.defenseAttendance || '')
+        setMinutes(defenseMinutes || '')
+        setPassed('true')
+      } else {
+        setMinutesThesis(full)
+      }
+    } catch (e) {
+      toast({ title: 'تعذر تحميل محضر المناقشة الكامل', description: e instanceof Error ? e.message : '', variant: 'destructive' })
+    } finally { setBusy(false) }
+  }
+
   const recordResult = async () => {
     if (!resulting) return
+    // Reject blank fields before coercion: Number('') and Number(' ') are zero.
+    const defenseMark = score.trim() === '' ? null : Number(score)
+    const writtenMark = writtenScore.trim() === '' ? null : Number(writtenScore)
+    if (!validCommitteeScore(defenseMark) || !validCommitteeScore(writtenMark) || !attendance.trim() || !minutes.trim()) {
+      toast({ title: 'أدخل درجتي البحث والمناقشة والحضور والمحضر', description: 'الدرجات أرقام من 0 إلى 100؛ الحقل الفارغ لا يُعد صفراً.', variant: 'destructive' })
+      return
+    }
     const reviewNote = await promptAction({
       title: 'اعتماد نتيجة المناقشة',
       description: 'اكتب ملاحظة اختيارية على نتيجة المناقشة تظهر في سجل الطالب.',
@@ -243,7 +354,7 @@ export function AdminThesisTab() {
     try {
       await api('/api/admin/thesis', {
         method: 'PATCH',
-        body: JSON.stringify({ id: resulting.id, action: 'RESULT', resultScore: parseFloat(score), passed: passed === 'true', reviewNote }),
+        body: JSON.stringify({ id: resulting.id, action: 'RESULT', fileVersion: resulting.fileVersion, sessionId: resulting.defenseSessions?.[0]?.id, resultScore: defenseMark, writtenScore: writtenMark, defenseAttendance: attendance, defenseMinutes: minutes, previousMinutes: resulting.defenseMinutes, passed: passed === 'true', reviewNote }),
       })
       toast({ title: 'تم اعتماد النتيجة', description: 'أُبلغ الطالب بالنتيجة وتحديث حالة طلبه' })
       setResulting(null)
@@ -255,31 +366,16 @@ export function AdminThesisTab() {
     }
   }
 
-  const filteredTheses = useMemo(() => theses.filter((t) => {
-    const active = !['RESULT_APPROVED'].includes(t.status)
-    const statusOk = thesisStatusFilter === 'ALL' || (thesisStatusFilter === 'ACTIVE' && active) || t.status === thesisStatusFilter
-    return statusOk && matchesAdminSearch(thesisSearch, [t.title, t.abstract, t.status, t.user?.name, t.user?.email, t.admission?.program, t.admission?.reference])
-  }), [theses, thesisSearch, thesisStatusFilter])
-  const pagedTheses = pageItems(filteredTheses, thesisPage, thesisPageSize)
-  const currentThesisPage = safePage(filteredTheses.length, thesisPageSize, thesisPage)
-  const loadedActiveCount = theses.filter((t) => !['RESULT_APPROVED'].includes(t.status)).length
-  const loadedScheduledCount = theses.filter((t) => t.status === 'SCHEDULED').length
-  const loadedApprovedResultsCount = theses.filter((t) => t.status === 'RESULT_APPROVED').length
+  const pagedTheses = theses
+  const currentThesisPage = pagination.page
+  const pendingList = loading || loadedKey !== requestKey
 
   // إنهاء اختيار البحث أثناء الرسم عندما يخرج من الصفحة الحالية (بحث/فلتر/ترقيم/تحديث) — النمط المعتمد من مرحلة الكتب، دون أثر جانبي أو تحذير lint
   if (expandedThesisId && !pagedTheses.some((t) => t.id === expandedThesisId)) {
     setExpandedThesisId(null)
   }
 
-  if (loading) return (
-    <Card className="mt-4 border-[#0f2b46]/10">
-      <CardContent className="flex h-48 flex-col items-center justify-center gap-3 text-center">
-        <Loader2 className="h-8 w-8 animate-spin text-[#c9a227]" />
-        <p className="text-sm font-black text-[#0f2b46]">جاري تحميل أبحاث التخرج والمناقشات...</p>
-        <p className="text-xs font-bold text-slate-400">يتم الآن جلب الملخصات فقط بدون تحميل تسجيلات الفيديو الثقيلة.</p>
-      </CardContent>
-    </Card>
-  )
+
 
   const ST: Record<string, { label: string; cls: string }> = {
     PLAN_SUBMITTED: { label: 'خطة البحث قيد المراجعة', cls: 'bg-amber-100 text-amber-700' },
@@ -308,15 +404,15 @@ export function AdminThesisTab() {
           </Button>
         </div>
         {!loadError && (
-          <div className="grid gap-2 sm:grid-cols-4" aria-label="ملخص الأبحاث المحملة">
+          <div className="grid gap-2 sm:grid-cols-4" aria-label="ملخص جميع أبحاث التخرج">
             {[
-              ['الأبحاث المحمّلة', theses.length],
-              ['النشطة ضمن المحمّل', loadedActiveCount],
-              ['المناقشات المجدولة', loadedScheduledCount],
-              ['النتائج المعتمدة', loadedApprovedResultsCount],
+              ['جميع الأبحاث', pagination.total],
+              ['الأبحاث النشطة', pagination.active],
+              ['المناقشات المجدولة', pagination.scheduled],
+              ['النتائج المعتمدة', pagination.approved],
             ].map(([label, value]) => (
               <div key={String(label)} className="rounded-xl border border-slate-100 bg-slate-50 px-3 py-2">
-                <p className="text-[10px] font-black text-slate-400">ضمن الأبحاث المحمّلة</p>
+                <p className="text-[10px] font-black text-slate-400">إجمالي الأكاديمية</p>
                 <p className="mt-1 text-lg font-black text-[#0f2b46]">{value}</p>
                 <p className="text-[11px] font-bold text-slate-500">{label}</p>
               </div>
@@ -325,6 +421,8 @@ export function AdminThesisTab() {
         )}
       </div>
 
+      <AdminThesisExtensions />
+      <StaffThesisTitles />
       <AdminListToolbar
         search={thesisSearch}
         onSearchChange={(v) => { setThesisSearch(v); setThesisPage(1) }}
@@ -336,6 +434,8 @@ export function AdminThesisTab() {
           { value: 'PLAN_SUBMITTED', label: 'خطة قيد المراجعة' },
           { value: 'PLAN_NEEDS_REVISION', label: 'خطة تحتاج تعديل' },
           { value: 'PLAN_APPROVED', label: 'خطة معتمدة' },
+          { value: 'FINAL_NEEDS_REVISION', label: 'بحث نهائي يحتاج تعديلًا' },
+          { value: 'NEEDS_REVISION', label: 'بحث قديم يحتاج تعديلًا' },
           { value: 'SUBMITTED', label: 'بحث نهائي مسلم' },
           { value: 'SCHEDULED', label: 'مجدول' },
           { value: 'RESULT_APPROVED', label: 'نتيجة معتمدة' },
@@ -343,15 +443,17 @@ export function AdminThesisTab() {
         ]}
         pageSize={thesisPageSize}
         onPageSizeChange={(v) => { setThesisPageSize(v); setThesisPage(1) }}
-        total={theses.length}
-        filtered={filteredTheses.length}
+        total={pagination.total}
+        filtered={pagination.filtered}
         label="بحث"
       />
       <p className="rounded-xl border border-[#0f2b46]/10 bg-white px-3 py-2 text-xs font-bold text-slate-500">
-        ضمن الأبحاث المحمّلة: {theses.length} إجماليًا · {filteredTheses.length} مطابقة للبحث/الفلتر · {pagedTheses.length} ظاهرة في الصفحة الحالية.
+        جميع الأبحاث: {pagination.total} إجماليًا · {pagination.filtered} مطابقة للبحث/الفلتر · {pendingList ? '…' : pagedTheses.length} ظاهرة في الصفحة الحالية.
       </p>
 
-      {loadError ? (
+      {pendingList ? (
+        <Card className="border-[#0f2b46]/10"><CardContent className="flex items-center justify-center gap-2 p-10 text-sm font-bold text-slate-500"><Loader2 className="h-5 w-5 animate-spin" /> جاري تحميل أبحاث التخرج...</CardContent></Card>
+      ) : loadError ? (
         <Card className="border-red-100 bg-red-50">
           <CardContent className="p-6 text-center">
             <XCircle className="mx-auto mb-2 h-8 w-8 text-red-500" />
@@ -362,9 +464,9 @@ export function AdminThesisTab() {
             </Button>
           </CardContent>
         </Card>
-      ) : theses.length === 0 ? (
+      ) : pagination.total === 0 ? (
         <Card className="border-[#0f2b46]/10"><CardContent className="p-10 text-center text-sm text-slate-400">لا توجد أبحاث تخرج مسلَّمة بعد</CardContent></Card>
-      ) : filteredTheses.length === 0 ? (
+      ) : pagination.filtered === 0 ? (
         <Card className="border-[#0f2b46]/10"><CardContent className="p-10 text-center text-sm text-slate-400">لا توجد أبحاث مطابقة للبحث أو الفلتر الحالي.</CardContent></Card>
       ) : (
         <>
@@ -401,7 +503,7 @@ export function AdminThesisTab() {
                     <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-500">
                       {t.defenseDate && (
                         <span className="inline-flex items-center rounded-full bg-blue-50 px-2 py-1 text-blue-700">
-                          <CalendarClock className="ml-1 h-3 w-3" /> {formatArabicDate(t.defenseDate)}
+                          <CalendarClock className="ml-1 h-3 w-3" /> {formatArabicDate(t.defenseDate)} · {defenseModes[t.defenseMode || 'ACADEMY']} {t.defenseLocation}
                         </span>
                       )}
                       {t.status === 'RESULT_APPROVED' && (
@@ -430,6 +532,9 @@ export function AdminThesisTab() {
                         <span className="font-black">ملاحظة الإدارة/المشرف:</span> {t.reviewNote}
                       </div>
                     ) : null}
+                    <ThesisPlanHistory key={t.id} thesisId={t.id} updatedAt={t.updatedAt} />
+                    <ThesisDrafts key={'draft-' + t.id} thesisId={t.id} updatedAt={t.updatedAt} />
+                    <ThesisSupervision key={'supervision-' + t.id} thesisId={t.id} updatedAt={t.updatedAt} />
                     {t.reviewNotes?.length ? (
                       <div className="mt-2 rounded-xl border border-slate-100 bg-white p-3">
                         <p className="mb-2 text-[11px] font-black text-[#0f2b46]">سجل الملاحظات</p>
@@ -468,23 +573,27 @@ export function AdminThesisTab() {
                       </p>
                       </>
                     )}
+                    {(t.status === 'SCHEDULED' || t.status === 'RESULT_APPROVED' || !!t.defenseSessions?.length) && <DefenseSessionCommittee key={'committee-' + (t.defenseSessions?.[0]?.id || t.id)} thesisId={t.id} onChanged={load} />}
+                    {['CANCELLED','POSTPONED'].includes(t.defenseSessions?.[0]?.state || '') && <p className="text-xs font-bold text-amber-800">{t.defenseSessions?.[0]?.state === 'CANCELLED' ? 'الموعد ملغى' : 'الموعد مؤجل'} — استخدم إدارة موعد المناقشة أعلاه لتحديد موعد جديد.</p>}
                     {/* نتيجة جلسة المناقشة المرئية وخبير الذكاء الاصطناعي */}
-                    {t.aiScore != null && (
+                    {(t.fileVersion || t.fileUrl || t.aiScore != null || t.status === 'SCHEDULED' || t.defenseMinutes) ? (
                       <>
                       <p className="mt-3 text-[11px] font-black text-[#0f2b46]">الملف والمعالجة والتحليل</p>
                       <div className="mt-2 rounded-xl border border-[#c9a227]/40 bg-[#f7edd0]/60 p-3">
-                        <p className="flex flex-wrap items-center gap-2 text-xs font-black text-[#0f2b46]">
+                        {t.aiScore != null && <p className="flex flex-wrap items-center gap-2 text-xs font-black text-[#0f2b46]">
                           <Bot className="h-4 w-4 text-[#a8841a]" />
                           تقييم خبير الذكاء الاصطناعي: {t.aiScore}/100
                           <Badge className={t.aiScore >= 60 ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : 'bg-amber-100 text-amber-700 hover:bg-amber-100'}>
                             {t.aiScore >= 80 ? 'توصية بالقبول' : t.aiScore >= 60 ? 'قبول مع ملاحظات' : 'يحتاج مراجعة'}
                           </Badge>
                           {t.defenseStatus === 'COMPLETED' && <span className="text-[10px] font-bold text-slate-500">انتهت الجلسة</span>}
-                        </p>
+                        </p>}
                         <p className="mt-1.5 text-[11px] font-bold text-slate-600">معالجة الملف: {t.extractionStatus || 'غير مرفوع'}{t.pageCount ? ` · ${t.pageCount} صفحة` : ''}{t.wordCount ? ` · ${t.wordCount} كلمة` : ''}</p>
                         {t.status === 'SCHEDULED' && !t.extractionStatus && !(t.fileUrl || t.downloadUrl || t.fileStorageKey) && <Badge className="bg-amber-100 text-amber-700 hover:bg-amber-100">مناقشة بدون ملف البحث</Badge>}
                         {t.extractionError && <p className="mt-1 text-[11px] font-bold text-red-600">خطأ المعالجة: {t.extractionError}</p>}
-                        {t.digest && <pre className="mt-2 max-h-32 overflow-auto rounded-xl bg-slate-50 p-2 text-[10px] text-slate-600">{JSON.stringify(t.digest, null, 2).slice(0, 1200)}</pre>}
+                        <ThesisFileReport {...t} />
+                        <ThesisPreparation key={'preparation-' + t.id} thesisId={t.id} updatedAt={t.updatedAt} />
+                        {t.supervisorReadyVersion != null && <p>اعتُمدت جاهزية النسخة {t.supervisorReadyVersion} للمناقشة.</p>}
                         {t.defenseBreakdown && <pre className="mt-2 max-h-24 overflow-auto rounded-xl bg-amber-50 p-2 text-[10px] text-[#5c4d1a]">{JSON.stringify(t.defenseBreakdown, null, 2).slice(0, 900)}</pre>}
                         {t.aiRecommendation && (
                           <p className="mt-1.5 whitespace-pre-line text-[11px] font-semibold leading-relaxed text-[#5c4d1a]">{t.aiRecommendation}</p>
@@ -497,8 +606,8 @@ export function AdminThesisTab() {
                             </a>
                           )}
                           {t.defenseMinutes && (
-                            <Button size="sm" variant="outline" disabled={busy} onClick={() => setMinutesThesis(t)} className="h-7 border-[#a8841a]/40 bg-white/60 text-[10px] font-black text-[#a8841a]">
-                              <FileSignature className="ml-1 h-3 w-3" /> محضر الجلسة التلقائي
+                            <Button size="sm" variant="outline" disabled={busy} onClick={() => void openMinutes(t, false)} className="h-7 border-[#a8841a]/40 bg-white/60 text-[10px] font-black text-[#a8841a]">
+                              <FileSignature className="ml-1 h-3 w-3" /> محضر الجلسة
                             </Button>
                           )}
                           {t.recordingSize && (
@@ -509,10 +618,10 @@ export function AdminThesisTab() {
                         </div>
                       </div>
                       </>
-                    )}
+                    ) : null}
                     {t.status === 'RESULT_APPROVED' && (
                       <p className={`mt-2 text-xs font-black ${t.passed ? 'text-emerald-600' : 'text-red-500'}`}>
-                        النتيجة: {t.resultScore} — {t.passed ? 'مجتاز' : 'غير مجتاز'}
+                        {t.writtenScore == null ? 'درجة البحث المكتوب' : writtenScoreLabel(t.writtenScoreCommitteeRecorded)}: {t.writtenScore ?? '—'} · المناقشة: {t.resultScore} — {t.passed ? 'مجتاز' : 'غير مجتاز'}
                       </p>
                     )}
                       </div>
@@ -545,7 +654,8 @@ export function AdminThesisTab() {
                           className="w-full justify-center border-amber-200 font-bold text-amber-700 hover:bg-amber-50">
                           طلب تعديل البحث النهائي
                         </Button>
-                        <Button size="sm" disabled={busy} onClick={() => { setSched(t); setDate(''); setMembers(''); setAgentMember('') }}
+                        {t.supervisorReadyVersion !== t.fileVersion && <Button size="sm" variant="outline" disabled={busy || t.extractionStatus !== 'READY'} onClick={() => approveReadiness(t)}>اعتماد جاهزية نسخة البحث</Button>}
+                        <Button size="sm" disabled={busy || !!t.defenseSessions?.length || t.extractionStatus !== 'READY' || t.supervisorReadyVersion !== t.fileVersion} onClick={() => { setSched(t); setDate(''); setMembers(''); setAgentMember(''); setAgencyId(''); setAgencies([]); setAgencyError(''); setMode('ACADEMY'); setMeetingLink(t.defenseMeetingUrl || ''); setZoomPasscode(''); setLocation('') }}
                           className="w-full justify-center bg-[#0f2b46] font-bold text-[#f5f0e1] hover:bg-[#12365c]">
                           <Gavel className="ml-1 h-3.5 w-3.5" /> جدولة المناقشة
                         </Button>
@@ -563,20 +673,23 @@ export function AdminThesisTab() {
                         تحديث ملاحظة تعديل البحث النهائي
                       </Button>
                     )}
-                    {t.status === 'SCHEDULED' && (
+                    {t.status === 'SCHEDULED' && t.defenseDate && !['CANCELLED','POSTPONED'].includes(t.defenseSessions?.[0]?.state || '') && (
                       <>
-                        <Button size="sm" disabled={busy} onClick={() => setRoomThesis(t)}
+                        {(!t.defenseMode || t.defenseMode === 'ACADEMY') && <DefenseInvitesManager key={t.defenseSessions?.[0]?.id || t.id} thesisId={t.id} sessionId={t.defenseSessions?.[0]?.id} initialMeetingUrl={t.defenseMeetingUrl} />}
+                        {t.defenseMode === 'ZOOM' && t.defenseSessions?.[0]?.id && ['SCHEDULED','IN_PROGRESS'].includes(t.defenseSessions[0].state) && <DefenseZoomJoin key={t.defenseSessions[0].id} sessionId={t.defenseSessions[0].id} title={t.title} />}
+                        {t.defenseMeetingUrl && (t.defenseMode !== 'ZOOM' || !t.defenseSessions?.length) && <a href={t.defenseMeetingUrl} target="_blank" rel="noreferrer" className="text-center underline">فتح رابط الاجتماع</a>}
+                        {(!t.defenseMode || t.defenseMode === 'ACADEMY') && <Button size="sm" disabled={busy} onClick={() => setRoomThesis(t)}
                           className="w-full justify-center bg-[#c9a227] font-bold text-[#0f2b46] hover:bg-[#e0b83a]">
                           <Video className="ml-1 h-3.5 w-3.5" /> دخول قاعة المناقشة
-                        </Button>
-                        <Button size="sm" disabled={busy} onClick={() => setResulting(t)}
+                        </Button>}
+                        <Button size="sm" disabled={busy || (!!t.defenseSessions?.length && (t.defenseSessions[0].state !== 'COMPLETED' || !!t.defenseSessions[0].outcomeDecisions?.length || (!!t.defenseSessions[0].evaluationPolicy && !t.defenseSessions[0].evaluationApproval)))} onClick={() => void openMinutes(t, true)}
                           className="w-full justify-center bg-emerald-600 font-bold text-white hover:bg-emerald-700">
                           <CheckCircle2 className="ml-1 h-3.5 w-3.5" /> تسجيل النتيجة
                         </Button>
                       </>
                     )}
                     {t.status === 'RESULT_APPROVED' && (t.defenseMinutes || t.recordingSize) && (
-                      <Button size="sm" variant="outline" disabled={busy} onClick={() => setMinutesThesis(t)} className="w-full justify-center border-[#c9a227]/40 text-[10px] font-bold text-[#a8841a]">
+                      <Button size="sm" variant="outline" disabled={busy} onClick={() => void openMinutes(t, false)} className="w-full justify-center border-[#c9a227]/40 text-[10px] font-bold text-[#a8841a]">
                         <FileSignature className="ml-1 h-3 w-3" /> محضر الجلسة
                       </Button>
                     )}
@@ -592,65 +705,94 @@ export function AdminThesisTab() {
             </Card>
           )
         })}
-        <AdminPager page={currentThesisPage} pageSize={thesisPageSize} total={filteredTheses.length} onPageChange={setThesisPage} label="بحث" />
+        <AdminPager page={currentThesisPage} pageSize={thesisPageSize} total={pagination.filtered} onPageChange={setThesisPage} label="بحث" />
         </>
       )}
 
       {/* نافذة الجدولة */}
       <Dialog open={!!sched} onOpenChange={(v) => !v && setSched(null)}>
-        <DialogContent className="max-w-md" dir="rtl">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 font-black text-[#0f2b46]">
-              <Gavel className="h-5 w-5 text-[#c9a227]" /> جدولة مناقشة بحث التخرج
-            </DialogTitle>
-            <DialogDescription>{sched?.title}</DialogDescription>
+        <DialogContent showCloseButton={false} className="max-w-md" dir="rtl">
+          <DialogHeader className="min-w-0 text-right">
+            <div className="flex min-w-0 items-start justify-between gap-3">
+              <DialogTitle className="flex min-w-0 items-center gap-2 font-black leading-normal text-[#0f2b46]">
+                <Gavel className="h-5 w-5 shrink-0 text-[#c9a227]" /> جدولة مناقشة بحث التخرج
+              </DialogTitle>
+              <Button type="button" variant="ghost" className="h-12 w-12 min-h-12 min-w-12 shrink-0 p-0 text-slate-600" aria-label="إغلاق نافذة الجدولة" onClick={() => setSched(null)}>
+                <XCircle className="h-5 w-5" />
+              </Button>
+            </div>
+            <DialogDescription className="[overflow-wrap:anywhere]">{sched?.title}</DialogDescription>
           </DialogHeader>
           <div className="space-y-3.5">
             <div className="space-y-1.5">
-              <Label>تاريخ المناقشة *</Label>
-              <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+              <Label htmlFor="defense-scheduled-at">تاريخ المناقشة *</Label>
+              <Input id="defense-scheduled-at" type="datetime-local" dir="ltr" className="min-w-0 max-w-full text-left" value={date} onChange={(e) => setDate(e.target.value)} />
             </div>
             <div className="space-y-1.5">
+              <Label htmlFor="defense-mode">طريقة المناقشة</Label>
+              <select id="defense-mode" value={mode} onChange={e => { setMode(e.target.value as DefenseMode); setZoomPasscode('') }} className="w-full rounded-md border p-2">
+                {Object.entries(defenseModes).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+              </select>
+              {externalDefense(mode) && <label>رابط الاجتماع<Input type="url" value={meetingLink} onChange={e => setMeetingLink(e.target.value)} /></label>}
+              {mode === 'ZOOM' && <label>رمز مرور Zoom (إن وجد)<Input type="password" autoComplete="off" maxLength={64} value={zoomPasscode} onChange={e => setZoomPasscode(e.target.value)} /><span className="text-xs text-slate-500">يُستخدم نفس مشغّل Zoom داخل المنصة؛ الرابط الخارجي احتياطي فقط.</span></label>}
+              {mode === 'ONSITE' && <label>مكان المناقشة<Input value={location} onChange={e => setLocation(e.target.value)} /></label>}
               <Label>أعضاء اللجنة المتخصصة * (افصل بفاصلة)</Label>
               <Input value={members} onChange={(e) => setMembers(e.target.value)}
                 placeholder="د. أحمد سمير، د. منى عبد الله، أ. خالد يوسف" />
             </div>
             <div className="space-y-1.5">
-              <Label>عضو من الوكيل الدولي (اختياري — يسجل 100$ مستحقات تلقائياً)</Label>
+              <Label>عضو من الوكالة الدولية (اختياري)</Label>
               <Input value={agentMember} onChange={(e) => setAgentMember(e.target.value)} placeholder="اسم العضو من جهة الوكيل" />
+              {agentMember.trim() && <>
+                <Label htmlFor="committee-agency">الوكالة المستحقة لرسوم اللجنة</Label>
+                <select id="committee-agency" value={agencyId} onChange={e => setAgencyId(e.target.value)} className="w-full rounded-md border p-2">
+                  <option value="">اختر الوكالة المعتمدة</option>
+                  {agencies.map(a => <option key={a.id} value={a.id}>{a.orgName} — {a.country}{a.contractNo ? ' — ' + a.contractNo : ''}</option>)}
+                </select>
+                {agencyError && <p role="alert">{agencyError}</p>}
+              </>}
             </div>
-            <Button onClick={schedule} disabled={busy} className="w-full bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
+            <Button onClick={schedule} disabled={busy || !date || !members.trim() || (!!agentMember.trim() && !agencyId) || (externalDefense(mode) && !meetingLink.trim()) || (mode === 'ONSITE' && !location.trim())} className="w-full bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
               {busy ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <Gavel className="ml-2 h-4 w-4" />}
               تأكيد الجدولة وإشعار الطالب
             </Button>
-            {sched && <DefenseInvitesManager key={sched.id} thesisId={sched.id} initialMeetingUrl={sched.defenseMeetingUrl} />}
+
           </div>
         </DialogContent>
       </Dialog>
 
       {/* نافذة النتيجة */}
       <Dialog open={!!resulting} onOpenChange={(v) => !v && setResulting(null)}>
-        <DialogContent className="max-w-sm" dir="rtl">
-          <DialogHeader>
-            <DialogTitle className="font-black text-[#0f2b46]">تسجيل نتيجة المناقشة</DialogTitle>
+        <DialogContent showCloseButton={false} className="max-w-sm" dir="rtl">
+          <DialogHeader className="min-w-0 text-right">
+            <div className="flex min-w-0 items-center justify-between gap-3">
+              <DialogTitle className="min-w-0 font-black text-[#0f2b46]">تسجيل نتيجة المناقشة</DialogTitle>
+              <Button type="button" variant="ghost" className="h-11 w-11 shrink-0 p-0" aria-label="إغلاق نافذة النتيجة" onClick={() => setResulting(null)}>
+                <XCircle className="h-5 w-5" />
+              </Button>
+            </div>
             <DialogDescription>{resulting?.title}</DialogDescription>
           </DialogHeader>
           <div className="space-y-3.5">
             <div className="space-y-1.5">
-              <Label>الدرجة (من 100)</Label>
-              <Input type="number" min="0" max="100" value={score} onChange={(e) => setScore(e.target.value)} />
+              <label>الحاضرون<Input readOnly={!!resulting?.defenseSessions?.length} value={attendance} onChange={e => setAttendance(e.target.value)} /></label>
+              <label>محضر المناقشة<Textarea readOnly={!!resulting?.defenseSessions?.length} value={minutes} onChange={e => setMinutes(e.target.value)} /></label>
+              <label>درجة البحث المكتوب (من 100)<Input type="number" min="0" max="100" value={writtenScore} onChange={e => setWrittenScore(e.target.value)} /></label>
+              <Label htmlFor="defense-result-score">درجة المناقشة (من 100)</Label>
+              <Input id="defense-result-score" type="number" min="0" max="100" readOnly={!!resulting?.defenseSessions?.[0]?.evaluationPolicy} value={score} onChange={(e) => setScore(e.target.value)} />
             </div>
             <div className="space-y-1.5">
-              <Label>القرار</Label>
+              <Label id="defense-result-decision-label" htmlFor="defense-result-decision">القرار</Label>
+              <p className="text-xs text-muted-foreground">اجتياز المناقشة قرار اللجنة، وليس اعتماد التخرج أو إصدار الشهادة. تُراجع أهلية التخرج وفق الأوزان المعتمدة والمعدل التراكمي الأعلى من 50% وبقية الشروط الأكاديمية والمالية. لا تضاف علامة للذكاء الاصطناعي.</p>
               <Select value={passed} onValueChange={setPassed}>
-                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                <SelectTrigger id="defense-result-decision" aria-labelledby="defense-result-decision-label" className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="true">اجتاز المناقشة</SelectItem>
                   <SelectItem value="false">لم يجتز — يحتاج تعديلات</SelectItem>
                 </SelectContent>
               </Select>
             </div>
-            <Button onClick={recordResult} disabled={busy} className="w-full bg-emerald-600 font-extrabold text-white hover:bg-emerald-700">
+            <Button onClick={recordResult} disabled={busy || !attendance.trim() || !minutes.trim() || !score || !writtenScore || !validCommitteeScore(Number(score)) || !validCommitteeScore(Number(writtenScore))} className="w-full bg-emerald-600 font-extrabold text-white hover:bg-emerald-700">
               {busy ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="ml-2 h-4 w-4" />}
               اعتماد النتيجة وإشعار الطالب
             </Button>
@@ -684,6 +826,7 @@ export function AdminThesisTab() {
                 defenseMinutes: roomThesis.defenseMinutes,
               }}
               mode="committee"
+              expectedSessionId={roomThesis.defenseSessions?.[0]?.id}
               onFinished={load}
             />
           )}
@@ -816,6 +959,9 @@ interface OrganizedGrantPolicy {
   reason: string
   active: boolean
   createdAt: string
+  updatedAt: string
+  financialLocked?: boolean
+  canDelete?: boolean
   startsAt?: string | null
   endsAt?: string | null
   programAvailability?: Array<{ programId: string; seats: number | null; occupied: number; remaining: number | null }>
@@ -865,6 +1011,75 @@ const ACCREDITATION_TYPE_LABELS: Record<string, string> = {
   QUALITY: 'اعتماد الجودة',
 }
 
+const newGrantForm = () => ({
+  title: '', scope: 'PROGRAM', programIds: [] as string[], seatLimits: {} as Record<string, string>, admissionId: '',
+  accreditationTypes: [] as string[], agentId: '',
+  coverage: 'TUITION', valueMode: 'FULL', value: '', reason: '', startsAt: '', endsAt: '',
+})
+
+function grantLocalDateTime(value: Date | string | null | undefined) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return ''
+  // Preserve seconds and milliseconds when editing existing campaign windows.
+  const pad = (n: number, length = 2) => String(n).padStart(length, '0')
+  return pad(date.getFullYear(), 4) + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate())
+    + 'T' + pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds()) + '.' + pad(date.getMilliseconds(), 3)
+}
+
+function GrantDateTimeField({ id, value, onChange, disabled }: { id: string; value: string; onChange: (value: string) => void; disabled?: boolean }) {
+  const [open, setOpen] = useState(false)
+  const parsed = value ? new Date(value) : undefined
+  const selected = parsed && Number.isFinite(parsed.getTime()) ? parsed : undefined
+  const changeTime = (hour: number, minute: number) => {
+    if (!selected) return
+    const next = new Date(selected)
+    next.setHours(hour, minute, 0, 0)
+    onChange(grantLocalDateTime(next))
+  }
+  const timeLabel = id === 'grant-starts-at' ? 'بداية المنحة' : 'نهاية المنحة'
+  return (
+    <div className="min-w-0 space-y-2" dir="rtl">
+      <div className="flex min-w-0 flex-wrap gap-2">
+        <Button id={id} type="button" variant="outline" className="min-w-0 flex-1 justify-start whitespace-normal" aria-expanded={open} aria-controls={id + '-calendar'} disabled={disabled} onClick={() => setOpen(v => !v)}>
+          <CalendarClock className="h-4 w-4 shrink-0" />
+          {selected ? selected.toLocaleDateString('ar-PS', { year: 'numeric', month: 'long', day: 'numeric' }) : 'اختيار التاريخ'}
+        </Button>
+        {selected && <Button type="button" variant="outline" disabled={disabled} onClick={() => { onChange(''); setOpen(false) }}>مسح</Button>}
+      </div>
+      {open && !disabled && (
+        <div id={id + '-calendar'} className="max-w-full overflow-x-auto rounded-xl border bg-white p-1">
+          <Calendar mode="single" dir="rtl" locale={ar} selected={selected} defaultMonth={selected}
+            captionLayout="dropdown" startMonth={new Date(1900, 0, 1)} endMonth={new Date(2100, 11, 31)}
+            className="mx-auto max-w-full p-1"
+            formatters={{ formatMonthDropdown: day => day.toLocaleDateString('ar-PS', { month: 'long' }) }}
+            onSelect={day => {
+              if (!day) return
+              const next = new Date(day)
+              next.setHours(selected?.getHours() ?? 0, selected?.getMinutes() ?? 0, selected?.getSeconds() ?? 0, selected?.getMilliseconds() ?? 0)
+              onChange(grantLocalDateTime(next))
+              setOpen(false)
+            }} />
+        </div>
+      )}
+      <div className="grid grid-cols-2 gap-2">
+        <label className="min-w-0 space-y-1 text-xs">الساعة (24)
+          <select aria-label={'ساعة ' + timeLabel} className="h-10 w-full min-w-0 rounded-lg border bg-white px-2" disabled={disabled || !selected} value={selected?.getHours() ?? 0}
+            onChange={e => changeTime(Number(e.target.value), selected?.getMinutes() ?? 0)}>
+            {Array.from({ length: 24 }, (_, hour) => <option key={hour} value={hour}>{String(hour).padStart(2, '0')}</option>)}
+          </select>
+        </label>
+        <label className="min-w-0 space-y-1 text-xs">الدقيقة
+          <select aria-label={'دقيقة ' + timeLabel} className="h-10 w-full min-w-0 rounded-lg border bg-white px-2" disabled={disabled || !selected} value={selected?.getMinutes() ?? 0}
+            onChange={e => changeTime(selected?.getHours() ?? 0, Number(e.target.value))}>
+            {Array.from({ length: 60 }, (_, minute) => <option key={minute} value={minute}>{String(minute).padStart(2, '0')}</option>)}
+          </select>
+        </label>
+      </div>
+    </div>
+  )
+}
+
 export function AdminFinanceTab() {
   const { toast } = useToast()
   const { confirmAction, promptAction, dialog: actionDialog } = useAdminActionDialog()
@@ -899,11 +1114,10 @@ export function AdminFinanceTab() {
   const [grantPolicyError, setGrantPolicyError] = useState('')
   const [grantSelection, setGrantSelection] = useState<Record<string, string>>({})
   const [grantQuoteDialog, setGrantQuoteDialog] = useState<{ payment: PaymentRow; quote: OrganizedGrantQuote } | null>(null)
-  const [grantForm, setGrantForm] = useState({
-    title: '', scope: 'PROGRAM', programIds: [] as string[], seatLimits: {} as Record<string, string>, admissionId: '',
-    accreditationTypes: [] as string[], agentId: '',
-    coverage: 'TUITION', valueMode: 'FULL', value: '', reason: '', startsAt: '', endsAt: '',
-  })
+  const [grantForm, setGrantForm] = useState(newGrantForm)
+  const [grantEdit, setGrantEdit] = useState<OrganizedGrantPolicy | null>(null)
+  const grantFormRef = useRef<HTMLDivElement>(null)
+  const grantFinancialLocked = grantEdit !== null && grantEdit.financialLocked !== false
   const [openFinanceSection, setOpenFinanceSection] = useState<'payments' | 'reports' | 'grants' | null>('payments')
   const toggleFinanceSection = (section: 'payments' | 'reports' | 'grants') => {
     const y = typeof window !== 'undefined' ? window.scrollY : 0
@@ -959,40 +1173,90 @@ export function AdminFinanceTab() {
     return () => { cancelled = true; window.clearTimeout(timer) }
   }, [grantAgentSearch, grantForm.scope, grantKind])
 
+  const resetGrantForm = () => {
+    setGrantEdit(null)
+    setGrantForm(newGrantForm())
+    setGrantKind('STUDENT')
+    setGrantStudentSearch('')
+    setGrantAgentSearch('')
+    setGrantAdmissions([])
+    setGrantAgents([])
+  }
+
+  const startGrantEdit = (policy: OrganizedGrantPolicy) => {
+    if (grantSaving || !grantOrganizationReady) return
+    setGrantEdit(policy)
+    setGrantKind(policy.accreditationTypes?.length ? 'ACCREDITATION' : 'STUDENT')
+    setGrantForm({
+      title: policy.title, scope: policy.scope, coverage: policy.coverage, valueMode: policy.valueMode,
+      value: policy.valueMode === 'FULL' ? '' : String(policy.value), reason: policy.reason,
+      programIds: policy.programIds || [], admissionId: policy.admissionId || '', agentId: policy.agentId || '',
+      accreditationTypes: policy.accreditationTypes || [],
+      seatLimits: Object.fromEntries((policy.programAvailability || []).map(item => [item.programId, item.seats == null ? '' : String(item.seats)])),
+      startsAt: grantLocalDateTime(policy.startsAt), endsAt: grantLocalDateTime(policy.endsAt),
+    })
+    setGrantStudentSearch('')
+    setGrantAgentSearch('')
+    setGrantAdmissions([])
+    setGrantAgents([])
+    grantFormRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  }
+
   const saveGrantPolicy = async () => {
-    if (grantSaving) return
+    if (grantSaving || !grantOrganizationReady) return
     setGrantSaving(true)
     try {
+      const startsAt = grantForm.startsAt ? (grantEdit?.startsAt && grantLocalDateTime(grantEdit.startsAt) === grantForm.startsAt ? grantEdit.startsAt : new Date(grantForm.startsAt).toISOString()) : null
+      const endsAt = grantForm.endsAt ? (grantEdit?.endsAt && grantLocalDateTime(grantEdit.endsAt) === grantForm.endsAt ? grantEdit.endsAt : new Date(grantForm.endsAt).toISOString()) : null
+      if (startsAt && endsAt && Date.parse(endsAt) <= Date.parse(startsAt)) throw new Error('نهاية فترة المنحة يجب أن تكون بعد البداية')
+      const types = grantKind === 'STUDENT' ? [] : grantForm.scope === 'GENERAL' ? Object.keys(ACCREDITATION_TYPE_LABELS) : grantForm.accreditationTypes
+      if (!grantFinancialLocked && grantKind === 'ACCREDITATION' && !types.length) throw new Error('اختر نوع الاعتماد أو الطلب المستفيد')
+      const metadata = { title: grantForm.title, reason: grantForm.reason, startsAt, endsAt }
+      const payload = grantFinancialLocked ? metadata : { ...grantForm, ...metadata, accreditationTypes: types, value: Number(grantForm.value || 0) }
       const result = await api<{ policy: OrganizedGrantPolicy }>('/api/admin/payments/waivers', {
-        method: 'POST',
-        body: JSON.stringify({
-          action: 'CREATE_POLICY', ...grantForm, value: Number(grantForm.value || 0),
-          startsAt: grantForm.startsAt ? new Date(grantForm.startsAt).toISOString() : null,
-          endsAt: grantForm.endsAt ? new Date(grantForm.endsAt).toISOString() : null,
-        }),
+        method: grantEdit ? 'PATCH' : 'POST',
+        body: JSON.stringify(grantEdit
+          ? { ...payload, action: 'UPDATE_POLICY', policyId: grantEdit.id, expectedUpdatedAt: grantEdit.updatedAt, metadataOnly: grantFinancialLocked }
+          : { ...payload, action: 'CREATE_POLICY' }),
       })
       toast({
-        title: 'تم حفظ المنحة غير مفعّلة',
-        description: result.policy.title + ' — راجع الشروط والمقاعد، ثم فعّلها من القائمة.',
+        title: grantEdit ? 'تم تحديث المنحة' : 'تم حفظ المنحة غير مفعّلة',
+        description: grantEdit ? result.policy.title : result.policy.title + ' — راجع الشروط والمقاعد، ثم فعّلها من القائمة.',
       })
-      setGrantForm({ title: '', scope: 'PROGRAM', programIds: [], seatLimits: {}, admissionId: '', accreditationTypes: [], agentId: '', coverage: 'TUITION', valueMode: 'FULL', value: '', reason: '', startsAt: '', endsAt: '' })
-      setGrantStudentSearch('')
-      setGrantAgentSearch('')
-      setGrantAgents([])
+      resetGrantForm()
       await loadGrantPolicies()
     } catch (error: any) {
       toast({ title: 'لم تُحفظ المنحة', description: error?.message || 'تحقق من الحقول والشروط', variant: 'destructive' })
+      if (error?.status === 409) await loadGrantPolicies()
     } finally { setGrantSaving(false) }
   }
 
-  const toggleGrantPolicy = async (policyId: string) => {
-    if (grantSaving) return
+  const toggleGrantPolicy = async (policy: OrganizedGrantPolicy) => {
+    if (grantSaving || !grantOrganizationReady) return
     setGrantSaving(true)
     try {
-      await api('/api/admin/payments/waivers', { method: 'PATCH', body: JSON.stringify({ action: 'TOGGLE_POLICY', policyId }) })
+      await api('/api/admin/payments/waivers', { method: 'PATCH', body: JSON.stringify({ action: 'TOGGLE_POLICY', policyId: policy.id, active: !policy.active, expectedUpdatedAt: policy.updatedAt }) })
+      if (grantEdit?.id === policy.id) resetGrantForm()
       await loadGrantPolicies()
     } catch (error: any) {
       toast({ title: 'تعذر تغيير حالة المنحة', description: error?.message || 'حاول مجددًا', variant: 'destructive' })
+      if (error?.status === 409) await loadGrantPolicies()
+    } finally { setGrantSaving(false) }
+  }
+
+  const deleteGrantPolicy = async (policy: OrganizedGrantPolicy) => {
+    if (grantSaving || !grantOrganizationReady || policy.canDelete !== true) return
+    setGrantSaving(true)
+    try {
+      if (!await confirmAction({ title: 'حذف تعريف المنحة؟', description: policy.title + ' — يُحذف التعريف غير المستخدم نهائيًا. لا يمكن حذف منح لها سجل إصدار أو انتظار.', confirmLabel: 'حذف المنحة', tone: 'danger' })) return
+      const params = new URLSearchParams({ policyId: policy.id, expectedUpdatedAt: policy.updatedAt })
+      await api('/api/admin/payments/waivers?' + params.toString(), { method: 'DELETE' })
+      if (grantEdit?.id === policy.id) resetGrantForm()
+      toast({ title: 'تم حذف المنحة' })
+      await loadGrantPolicies()
+    } catch (error: any) {
+      toast({ title: 'تعذر حذف المنحة', description: error?.message || 'أعد تحميل القائمة', variant: 'destructive' })
+      await loadGrantPolicies()
     } finally { setGrantSaving(false) }
   }
 
@@ -1483,7 +1747,7 @@ export function AdminFinanceTab() {
     <div className="mt-4 space-y-5">
       {actionDialog}
       <Dialog open={Boolean(grantQuoteDialog)} onOpenChange={(open) => { if (!open && !grantSaving) setGrantQuoteDialog(null) }}>
-        <DialogContent className="max-w-lg">
+        <DialogContent dir="rtl" className="w-[calc(100%-2rem)] max-w-[calc(100%-2rem)] max-h-[calc(100dvh-2rem)] min-w-0 overflow-y-auto overflow-x-hidden sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>معاينة المنحة قبل إصدار الكود</DialogTitle>
             <DialogDescription>يُعاد حساب الأهلية والمبلغ من الخادم لحظة الإصدار، دون تغيير نظام المنح المالي.</DialogDescription>
@@ -1569,9 +1833,11 @@ export function AdminFinanceTab() {
 
       <div id="finance-section-grants" role="region" aria-label="تنظيم المنح" hidden={openFinanceSection !== 'grants'} className="space-y-3">
         <Card className="min-w-0 border-[#0f2b46]/10">
-          <CardContent className="space-y-4 p-4">
+          <CardContent className="space-y-4 p-3 sm:p-4">
+            <div ref={grantFormRef} className="scroll-mt-24" />
             <div>
-              <h3 className="text-base font-black text-[#0f2b46]">تنظيم المنح العامة والتخصصية والفردية</h3>
+              <h3 className="text-base font-black text-[#0f2b46]">{grantEdit ? 'تعديل المنحة: ' + grantEdit.title : 'تنظيم المنح العامة والتخصصية والفردية'}</h3>
+              {grantFinancialLocked && <p role="status" className="mt-2 rounded-lg bg-amber-50 p-2 text-xs font-bold text-amber-900">لهذه المنحة سجل إصدار أو انتظار. يُسمح بتعديل الاسم والسبب وفترة الإصدار فقط، وتبقى الشروط المالية والمستفيدون والمقاعد محفوظة.</p>}
               <p className="mt-1 text-xs font-bold leading-6 text-slate-600">هذه الطبقة تنظم من يستحق الإعفاء وقيمته، ثم تسلمه لنظام الأكواد والفواتير الحالي. حملات المقاعد ومواعيد التقديم منفصلة عن هذه الإدارة.</p>
               {!grantOrganizationReady && (
                 <p role="status" className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-black leading-6 text-amber-900">
@@ -1582,8 +1848,9 @@ export function AdminFinanceTab() {
             <div className="grid min-w-0 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="grant-title">اسم المنحة</Label>
-                <Input id="grant-title" value={grantForm.title} onChange={(e) => setGrantForm((p) => ({ ...p, title: e.target.value }))} placeholder="مثال: منحة تخصص الإدارة" />
+                <Input id="grant-title" disabled={grantSaving} value={grantForm.title} onChange={(e) => setGrantForm((p) => ({ ...p, title: e.target.value }))} placeholder="مثال: منحة تخصص الإدارة" />
               </div>
+              <fieldset disabled={grantFinancialLocked || grantSaving} className="contents">
               <div className="space-y-1.5">
                 <Label htmlFor="grant-kind">المنحة لـ</Label>
                 <select id="grant-kind" className="h-10 w-full min-w-0 rounded-lg border bg-white px-3 text-sm"
@@ -1602,7 +1869,7 @@ export function AdminFinanceTab() {
               <div className="space-y-1.5">
                 <Label htmlFor="grant-scope">نوع المنحة</Label>
                 <select id="grant-scope" className="h-10 w-full min-w-0 rounded-lg border bg-white px-3 text-sm"
-                  value={grantForm.scope} onChange={(e) => setGrantForm((p) => ({ ...p, scope: e.target.value, programIds: [], seatLimits: {}, admissionId: '', agentId: '' }))}>
+                  value={grantForm.scope} onChange={(e) => setGrantForm((p) => ({ ...p, scope: e.target.value, programIds: [], seatLimits: {}, admissionId: '', agentId: '', accreditationTypes: [] }))}>
                   <option value="PROGRAM">{grantKind === 'ACCREDITATION' ? 'نوع اعتماد أو أكثر' : 'تخصص أو تخصصات محددة'}</option>
                   <option value="INDIVIDUAL">{grantKind === 'ACCREDITATION' ? 'طلب اعتماد محدد لأي سبب' : 'طالب محدد لأي سبب'}</option>
                   <option value="GENERAL">{grantKind === 'ACCREDITATION' ? 'عامة لكل أنواع الاعتماد' : 'عامة لكل التخصصات'}</option>
@@ -1633,26 +1900,26 @@ export function AdminFinanceTab() {
                     value={grantForm.value} onChange={(e) => setGrantForm((p) => ({ ...p, value: e.target.value }))} />
                 </div>
               )}
+              </fieldset>
               <div className="space-y-1.5">
                 <Label htmlFor="grant-starts-at">بداية فترة المنحة (اختياري)</Label>
-                <Input id="grant-starts-at" type="datetime-local" dir="ltr"
-                  value={grantForm.startsAt}
-                  onChange={(e) => setGrantForm((prev) => ({ ...prev, startsAt: e.target.value }))} />
+                <GrantDateTimeField id="grant-starts-at" value={grantForm.startsAt} disabled={grantSaving}
+                  onChange={value => setGrantForm(prev => ({ ...prev, startsAt: value }))} />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="grant-ends-at">نهاية فترة المنحة (اختياري)</Label>
-                <Input id="grant-ends-at" type="datetime-local" dir="ltr"
-                  min={grantForm.startsAt || undefined}
-                  value={grantForm.endsAt}
-                  onChange={(e) => setGrantForm((prev) => ({ ...prev, endsAt: e.target.value }))} />
+                <GrantDateTimeField id="grant-ends-at" value={grantForm.endsAt} disabled={grantSaving}
+                  onChange={value => setGrantForm(prev => ({ ...prev, endsAt: value }))} />
               </div>
+              <p className="text-xs text-slate-500 sm:col-span-2">يعرض التقويم التواريخ الميلادية بالعربية، والتوقيت بحسب المنطقة الزمنية لجهازك.</p>
               <div className="space-y-1.5 sm:col-span-2">
                 <Label htmlFor="grant-reason">سبب المنحة ومرجع القرار</Label>
-                <Textarea id="grant-reason" rows={2} value={grantForm.reason}
+                <Textarea id="grant-reason" rows={2} disabled={grantSaving} value={grantForm.reason}
                   onChange={(e) => setGrantForm((p) => ({ ...p, reason: e.target.value }))}
                   placeholder="ظروف إنسانية، قرار لجنة، تفوق، أو أي سبب خاص تقرره الإدارة" />
               </div>
             </div>
+            <fieldset disabled={grantFinancialLocked || grantSaving} className="min-w-0 space-y-3">
             {grantForm.scope === 'PROGRAM' && grantKind === 'ACCREDITATION' && (
               <div className="space-y-2">
                 <Label>أنواع الاعتماد المشمولة (يمكن اختيار أكثر من نوع)</Label>
@@ -1746,11 +2013,15 @@ export function AdminFinanceTab() {
                 )}
               </div>
             )}
+            </fieldset>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="max-w-xl text-[11px] font-bold leading-5 text-slate-500">النسبة تُحوّل إلى سنتات على الخادم وقت إصدار الكود. الإعفاء الجزئي من رسوم التسجيل وحدها غير مدعوم حاليًا، لذلك لا يُعرض كخيار قابل للإصدار.</p>
-              <Button type="button" disabled={grantSaving || !grantOrganizationReady} onClick={() => void saveGrantPolicy()}>
-                {grantSaving ? 'جارٍ الحفظ…' : 'حفظ تعريف المنحة'}
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                {grantEdit && <Button type="button" variant="outline" disabled={grantSaving} onClick={resetGrantForm}>إلغاء التعديل</Button>}
+                <Button type="button" disabled={grantSaving || !grantOrganizationReady} onClick={() => void saveGrantPolicy()}>
+                  {grantSaving ? 'جارٍ الحفظ…' : grantEdit ? 'حفظ تعديلات المنحة' : 'حفظ تعريف المنحة'}
+                </Button>
+              </div>
             </div>
           </CardContent>
         </Card>
@@ -1818,9 +2089,16 @@ export function AdminFinanceTab() {
                 </div>
                 <div className="flex shrink-0 flex-col items-end gap-2">
                   <Badge className={grantOrganizationReady && policy.active ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-700'}>{!grantOrganizationReady ? 'معلّقة لحين جاهزية التنظيم' : policy.active ? 'نشطة' : 'غير مفعّلة'}</Badge>
-                  <Button size="sm" type="button" variant="outline" disabled={grantSaving || !grantOrganizationReady} onClick={() => void toggleGrantPolicy(policy.id)}>
+                  <Button size="sm" type="button" variant="outline" disabled={grantSaving || !grantOrganizationReady} onClick={() => void toggleGrantPolicy(policy)}>
                     {policy.active ? 'إيقاف إصدار جديد' : 'تفعيل المنحة'}
                   </Button>
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <Button size="sm" type="button" variant="outline" disabled={grantSaving || !grantOrganizationReady} onClick={() => startGrantEdit(policy)}>تعديل</Button>
+                    <Button size="sm" type="button" variant="outline" className="text-red-700" disabled={grantSaving || !grantOrganizationReady || policy.canDelete !== true}
+                      title={policy.canDelete === true ? 'حذف تعريف غير مستخدم' : policy.active ? 'أوقف المنحة أولًا' : 'سجل المنحة محمي من الحذف'}
+                      onClick={() => void deleteGrantPolicy(policy)}>حذف</Button>
+                  </div>
+                  {policy.financialLocked && <span className="text-[10px] font-bold text-amber-800">السجل المالي محمي</span>}
                 </div>
               </div>
             ))}
@@ -2696,26 +2974,33 @@ export function AdminCertificatesTab() {
     }
   }
 
-  const revokeCertificate = async (certificate: CertificateData) => {
+  const changeCertificateValidity = async (certificate: CertificateData, restoring = false) => {
     const id = certificate.id
     if (!id) {
-      toast({ title: 'تعذر الإلغاء', description: 'معرّف الشهادة غير متوفر في السجل الحالي.', variant: 'destructive' })
+      toast({ title: 'تعذر تغيير حالة الشهادة', description: 'معرّف الشهادة غير متوفر في السجل الحالي.', variant: 'destructive' })
       return
     }
-    const reasonInput = await promptAction({ title: 'إلغاء الشهادة', description: `اكتب سبب إلغاء الشهادة ${certificate.serial}. ستبقى معلّمة كملغاة في صفحة التحقق.`, fieldLabel: 'سبب الإلغاء', defaultValue: '', multiline: true, required: true, minLength: 6, confirmLabel: 'متابعة الإلغاء', tone: 'danger' })
+    const reasonInput = await promptAction({
+      title: restoring ? 'إلغاء قرار الإلغاء وإعادة اعتماد الشهادة' : 'إلغاء الشهادة',
+      description: restoring ? `اكتب سبب إعادة اعتماد الشهادة ${certificate.serial}. سيبقى رقمها ورمز التحقق وتاريخ إصدارها كما هي، مع توثيق القرار في سجل التدقيق.` : `اكتب سبب إلغاء الشهادة ${certificate.serial}. ستبقى معلّمة كملغاة في صفحة التحقق.`,
+      fieldLabel: restoring ? 'سبب إعادة الاعتماد' : 'سبب الإلغاء',
+      defaultValue: '', multiline: true, required: true, minLength: 6,
+      confirmLabel: restoring ? 'إعادة اعتماد الشهادة' : 'متابعة الإلغاء',
+      tone: restoring ? 'success' : 'danger',
+    })
     if (reasonInput === null) return
     const reason = reasonInput.trim()
     if (reason.length < 6) {
-      toast({ title: 'سبب الإلغاء إلزامي', description: 'اكتب سبباً واضحاً لا يقل عن 6 أحرف.', variant: 'destructive' })
+      toast({ title: 'السبب إلزامي', description: 'اكتب سبباً واضحاً لا يقل عن 6 أحرف.', variant: 'destructive' })
       return
     }
     setBusy(true)
     try {
-      await api('/api/admin/certificates', { method: 'PATCH', body: JSON.stringify({ id, reason }) })
-      toast({ title: 'تم إلغاء الشهادة', description: 'أصبحت صفحة التحقق تعرض أن الشهادة ملغاة مع تاريخ الإلغاء.' })
-      load()
+      await api('/api/admin/certificates', { method: 'PATCH', body: JSON.stringify({ id, reason, action: restoring ? 'restore' : 'revoke' }) })
+      toast({ title: restoring ? 'تمت إعادة اعتماد الشهادة' : 'تم إلغاء الشهادة', description: restoring ? 'تمت استعادة الشهادة الأصلية دون تغيير رقمها أو رمز التحقق.' : 'أصبحت صفحة التحقق تعرض أن الشهادة ملغاة مع تاريخ الإلغاء.' })
+      await load()
     } catch (e: any) {
-      toast({ title: 'تعذر إلغاء الشهادة', description: e.message, variant: 'destructive' })
+      toast({ title: restoring ? 'تعذرت إعادة اعتماد الشهادة' : 'تعذر إلغاء الشهادة', description: e.message, variant: 'destructive' })
     } finally {
       setBusy(false)
     }
@@ -3284,7 +3569,13 @@ export function AdminCertificatesTab() {
                   <div className="mt-3 grid gap-2">
                     <Button size="sm" variant="outline" className="w-full border-[#c9a227] font-bold text-[#a8841a]" onClick={() => { setSelected(c); setOpen(true) }}><FileDown className="ml-1 h-3.5 w-3.5" /> عرض / طباعة</Button>
                     <Button size="sm" variant="outline" disabled={busy} className="w-full border-slate-200 font-bold text-[#0f2b46]" onClick={() => editCertificateEnglishFields(c)}>تعديل الحقول الإنجليزية</Button>
-                    {c.valid !== false && <Button size="sm" variant="outline" disabled={busy} className="w-full border-red-200 font-bold text-red-600" onClick={() => revokeCertificate(c)}><XCircle className="ml-1 h-3.5 w-3.5" /> إلغاء الشهادة</Button>}
+                    {c.valid !== false && !c.revokedAt ? (
+                      <Button size="sm" variant="outline" disabled={busy} className="w-full border-red-200 font-bold text-red-600" onClick={() => changeCertificateValidity(c)}><XCircle className="ml-1 h-3.5 w-3.5" /> إلغاء الشهادة</Button>
+                    ) : c.restoreBlockedReason === null ? (
+                      <Button size="sm" variant="outline" disabled={busy} className="w-full border-emerald-200 font-bold text-emerald-700" onClick={() => changeCertificateValidity(c, true)}>إلغاء قرار الإلغاء وإعادة اعتماد الشهادة</Button>
+                    ) : c.restoreBlockedReason ? (
+                      <p className="text-xs text-slate-600">{c.restoreBlockedReason}</p>
+                    ) : null}
                   </div>
                   {!c.legacy && !c.comprehensiveExamId && c.type === 'PROGRAM_COMPLETION' && (
                     <div className="mt-2 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2">

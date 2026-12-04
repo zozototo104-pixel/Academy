@@ -3571,7 +3571,7 @@ export function AdminBooksTab() {
           <Label className="mb-3 block text-xs font-black text-[#0f2b46]">اختر الدرجة ثم التخصص لإدارة الكتب والاختبارات</Label>
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="min-w-0 space-y-1.5">
-              <Label className="text-[10px] font-black text-slate-500">نوع البرنامج / الدرجة</Label>
+              <Label htmlFor="curriculum-program-degree" className="text-[10px] font-black text-slate-500">نوع البرنامج / الدرجة</Label>
               <Select
                 value={selectedCategory}
                 onValueChange={(v) => {
@@ -3594,7 +3594,7 @@ export function AdminBooksTab() {
                   setSuggestions([])
                 }}
               >
-                <SelectTrigger className="h-11 min-w-0 w-full max-w-full text-sm font-bold">
+                <SelectTrigger id="curriculum-program-degree" className="h-11 min-w-0 w-full max-w-full text-sm font-bold">
                   <SelectValue placeholder="اختر: ماجستير / دكتوراه / دبلوم" />
                 </SelectTrigger>
                 <SelectContent>
@@ -3605,7 +3605,7 @@ export function AdminBooksTab() {
               </Select>
             </div>
             <div className="min-w-0 space-y-1.5">
-              <Label className="text-[10px] font-black text-slate-500">
+              <Label htmlFor="curriculum-program-specialty" className="text-[10px] font-black text-slate-500">
                 {selectedCategory === 'MASTERS' || selectedCategory === 'DOCTORATE' ? 'التخصص' : 'البرنامج / الدبلوم'}
               </Label>
               <Select
@@ -3613,7 +3613,7 @@ export function AdminBooksTab() {
                 disabled={!selectedCategory}
                 onValueChange={(v) => { invalidateAssignmentGeneration(); setSuggestingAssignments(false); setAssignmentSuggestions([]); setAssignmentSuggestionProgress(''); setProgramId(v); setSuggestions([]); loadProgramData(v) }}
               >
-                <SelectTrigger className="h-11 min-w-0 w-full max-w-full text-sm font-bold">
+                <SelectTrigger id="curriculum-program-specialty" className="h-11 min-w-0 w-full max-w-full text-sm font-bold">
                   <SelectValue placeholder={selectedCategory ? 'اختر التخصص...' : 'اختر الدرجة أولاً'} />
                 </SelectTrigger>
                 <SelectContent className="max-h-72">
@@ -4566,10 +4566,10 @@ export function AdminBooksTab() {
                     </SelectContent>
                   </Select>
                 </div>
-                <div>
-                  <Label className="text-[10px] font-black text-slate-500">الوحدة المرجعية للواجب</Label>
+                <div className="min-w-0 lg:col-span-2">
+                  <Label htmlFor="assignment-reference-unit" className="text-[10px] font-black text-slate-500">الوحدة المرجعية للواجب</Label>
                   <Select value={assignmentForm.unitId || 'NONE'} onValueChange={(v) => setAssignmentForm({ ...assignmentForm, unitId: v === 'NONE' ? '' : v, sourceKnowledgeIds: null })}>
-                    <SelectTrigger className="mt-1 h-10 text-xs"><SelectValue placeholder="حدد وحدة المنهج" /></SelectTrigger>
+                    <SelectTrigger id="assignment-reference-unit" className="mt-1 min-h-10 w-full whitespace-normal text-xs data-[size=default]:h-auto *:data-[slot=select-value]:line-clamp-none *:data-[slot=select-value]:block *:data-[slot=select-value]:whitespace-normal [overflow-wrap:anywhere]"><SelectValue placeholder="حدد وحدة المنهج" /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="NONE">غير مربوط بوحدة — تصحيح بشري دون مرجع وحدة</SelectItem>
                       {curriculumUnits.filter((unit) => Number(assignmentForm.semester) === 3 || Number(unit.semester || 1) === Number(assignmentForm.semester)).map((unit) => (

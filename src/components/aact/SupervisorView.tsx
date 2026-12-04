@@ -1,7 +1,15 @@
 'use client'
 
+import { writtenScoreLabel } from '@/lib/thesis-meeting'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '@/lib/store'
+import { ThesisFileReport } from '@/components/aact/ThesisFileReport'
+import { StaffThesisTitles } from '@/components/aact/StaffThesisTitles'
+import { ThesisPlanHistory } from '@/components/aact/ThesisPlanHistory'
+import { ThesisDrafts } from '@/components/aact/ThesisDrafts'
+import { ThesisSupervision, AssignedResearchReviews } from '@/components/aact/ThesisSupervision'
+import { ThesisPreparation } from '@/components/aact/ThesisPreparation'
+import { AssignedDefenseSessions } from '@/components/aact/DefenseSessionCommittee'
 import { useToast } from '@/hooks/use-toast'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -159,6 +167,8 @@ function fileBlobToBase64(blob: Blob): Promise<{ data: string; mime: string }> {
 
 export function SupervisorView() {
   const { toast } = useToast()
+  const [reviewDrafts, setReviewDrafts] = useState<Record<string, string>>({})
+  const [reviewBusy, setReviewBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [mainSection, setMainSection] = useState<'students' | 'lectures' | 'content' | 'review'>('students')
   useEffect(() => {
@@ -233,6 +243,18 @@ export function SupervisorView() {
     } finally {
       setLoading(false)
     }
+  }
+
+  async function reviewThesis(id: string, fileVersion: number, action: 'READY' | 'REQUEST_FINAL_REVISION') {
+    setReviewBusy(true)
+    try {
+      await api('/api/supervisor/thesis-decision', { method: 'POST', body: JSON.stringify({ id, fileVersion, action, note: reviewDrafts[id] || '' }) })
+      setReviewDrafts(prev => ({ ...prev, [id]: '' }))
+      await load()
+      toast({ title: 'حُفظ قرار المراجعة' })
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'تعذر حفظ القرار', variant: 'destructive' })
+    } finally { setReviewBusy(false) }
   }
 
   const loadDetails = async (admissionId: string) => {
@@ -507,6 +529,8 @@ export function SupervisorView() {
       </div>
 
       {mainSection === 'students' && (<>
+      <AssignedResearchReviews />
+      <AssignedDefenseSessions />
       <SupervisorFollowUpBoard onOpenStudent={(userId, admissionId) => {
         const match = students.find((s) => (userId && s.userId === userId) || (admissionId && s.id === admissionId))
         if (match) setSelectedId(match.id)
@@ -895,10 +919,22 @@ export function SupervisorView() {
                         <option value="ORAL_PREP">تهيئة مناقشة</option>
                         <option value="ASSIGNMENT">تكليف خاص</option>
                       </select>
-                      <Input type="number" placeholder="الفصل" value={assessmentForm.semester} onChange={(e) => setAssessmentForm({ ...assessmentForm, semester: Number(e.target.value || 1) })} />
-                      <Input type="number" placeholder="عدد الأسئلة" value={assessmentForm.questionCount} onChange={(e) => setAssessmentForm({ ...assessmentForm, questionCount: Number(e.target.value || 8) })} />
-                      <Input type="number" placeholder="مدة الاختبار بالدقائق" value={assessmentForm.durationMin} onChange={(e) => setAssessmentForm({ ...assessmentForm, durationMin: Number(e.target.value || 20) })} />
-                      <Input type="number" placeholder="درجة النجاح %" value={assessmentForm.passScore} onChange={(e) => setAssessmentForm({ ...assessmentForm, passScore: Number(e.target.value || 60) })} />
+                      <label className="block min-w-0 space-y-1">
+                        <span className="block text-xs font-bold text-slate-700">الفصل الدراسي</span>
+                        <Input type="number" dir="ltr" className="min-w-0 text-left" placeholder="الفصل" value={assessmentForm.semester} onChange={(e) => setAssessmentForm({ ...assessmentForm, semester: Number(e.target.value || 1) })} />
+                      </label>
+                      <label className="block min-w-0 space-y-1">
+                        <span className="block text-xs font-bold text-slate-700">عدد الأسئلة</span>
+                        <Input type="number" dir="ltr" className="min-w-0 text-left" placeholder="عدد الأسئلة" value={assessmentForm.questionCount} onChange={(e) => setAssessmentForm({ ...assessmentForm, questionCount: Number(e.target.value || 8) })} />
+                      </label>
+                      <label className="block min-w-0 space-y-1">
+                        <span className="block text-xs font-bold text-slate-700">مدة الاختبار بالدقائق</span>
+                        <Input type="number" dir="ltr" className="min-w-0 text-left" placeholder="مدة الاختبار بالدقائق" value={assessmentForm.durationMin} onChange={(e) => setAssessmentForm({ ...assessmentForm, durationMin: Number(e.target.value || 20) })} />
+                      </label>
+                      <label className="block min-w-0 space-y-1">
+                        <span className="block text-xs font-bold text-slate-700">درجة النجاح (%)</span>
+                        <Input type="number" dir="ltr" className="min-w-0 text-left" placeholder="درجة النجاح %" value={assessmentForm.passScore} onChange={(e) => setAssessmentForm({ ...assessmentForm, passScore: Number(e.target.value || 60) })} />
+                      </label>
                       <Textarea className="md:col-span-2" rows={3} placeholder="وصف أو تعليمات خاصة للطالب" value={assessmentForm.description} onChange={(e) => setAssessmentForm({ ...assessmentForm, description: e.target.value })} />
                     </div>
                     <div className="mt-4 grid gap-3 md:grid-cols-2">
@@ -923,14 +959,27 @@ export function SupervisorView() {
                   <AdminLectures surface="supervisor" />
                 </TabsContent>
 
-                <TabsContent value="thesis" className="space-y-3">
-                  <Card><CardContent className="p-5">
+                <TabsContent value="thesis" className="w-full min-w-0 max-w-full space-y-3">
+                  <StaffThesisTitles key={selected.id} admissionId={selected.id} />
+                  <Card className="min-w-0 max-w-full"><CardContent className="min-w-0 p-3 sm:p-5">
                     <h3 className="mb-3 text-base font-black text-[#0f2b46]"><Video className="ml-1 inline h-4 w-4 text-[#a8841a]" /> بحث التخرج والمناقشة</h3>
-                    {selected.theses.length ? <div className="grid gap-3 md:grid-cols-2">{selected.theses.map((t: any) => (
-                      <div key={t.id} className="rounded-2xl border border-slate-100 bg-slate-50 p-4 text-xs font-bold leading-6 text-slate-600">
+                    {selected.theses.length ? <div className="grid min-w-0 grid-cols-1 gap-3 2xl:grid-cols-2">{selected.theses.map((t: any) => (
+                      <div key={t.id} className="min-w-0 max-w-full rounded-2xl border border-slate-100 bg-slate-50 p-3 text-xs font-bold leading-6 text-slate-600 [overflow-wrap:anywhere] sm:p-4">
                         <p className="font-black text-[#0f2b46]">{t.title}</p>
                         <p>الحالة: {t.status} — آخر تحديث: {dateAr(t.updatedAt)}</p>
-                        <p>تقييم الذكاء: {t.aiScore ?? '—'} — قرار اللجنة: {t.resultScore ?? '—'}</p>
+                        <p>{t.writtenScore == null ? 'درجة البحث المكتوب' : writtenScoreLabel(t.writtenScoreCommitteeRecorded)}: {t.writtenScore ?? '—'} · درجة المناقشة: {t.resultScore ?? '—'}</p>
+                        {t.downloadUrl && <a className="underline" href={t.downloadUrl}>فتح ملف البحث</a>}
+                        <ThesisPlanHistory key={t.id} thesisId={t.id} updatedAt={t.updatedAt} />
+                        <ThesisDrafts key={'draft-' + t.id} thesisId={t.id} updatedAt={t.updatedAt} />
+                        <ThesisSupervision key={'supervision-' + t.id} thesisId={t.id} updatedAt={t.updatedAt} />
+                        <ThesisFileReport {...t} />
+                        <ThesisPreparation key={'preparation-' + t.id} thesisId={t.id} updatedAt={t.updatedAt} />
+                        {t.reviewNote && <p>{t.reviewNote}</p>}
+                        {t.status === 'SUBMITTED' && t.downloadUrl && <div className="space-y-2">
+                          <label>ملاحظات المراجعة<textarea className="block w-full min-w-0 max-w-full rounded border p-2" value={reviewDrafts[t.id] || ''} onChange={e => setReviewDrafts(prev => ({ ...prev, [t.id]: e.target.value }))} /></label>
+                          <Button disabled={reviewBusy || t.extractionStatus !== 'READY' || t.supervisorReadyVersion === t.fileVersion} onClick={() => reviewThesis(t.id, t.fileVersion, 'READY')}>اعتماد جاهزية البحث</Button>
+                          <Button variant="outline" disabled={reviewBusy || !reviewDrafts[t.id]?.trim()} onClick={() => reviewThesis(t.id, t.fileVersion, 'REQUEST_FINAL_REVISION')}>طلب نسخة معدّلة</Button>
+                        </div>}
                       </div>
                     ))}</div> : <p className="rounded-2xl bg-slate-50 p-5 text-center text-sm font-bold text-slate-500">لم يرفع الطالب بحث تخرج بعد.</p>}
                   </CardContent></Card>

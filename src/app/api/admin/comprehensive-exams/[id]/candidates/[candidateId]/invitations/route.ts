@@ -12,7 +12,9 @@ import {
   createComprehensiveExamInviteToken,
   ComprehensiveExamPhase2Error,
   resolveComprehensiveInviteCountry,
-  sendComprehensiveExamInvite,
+  comprehensiveInvitePendingWhere,
+  dispatchComprehensiveExamInvite,
+  isComprehensiveInvitationSerializationConflict,
 } from '@/lib/comprehensive-exam-phase2'
 
 export const runtime = 'nodejs'
@@ -36,8 +38,9 @@ function invitationShape(inv: any, inviteUrl?: string) {
     whatsappStatus: inv.whatsappStatus,
     whatsappError: inv.whatsappError,
     lastSentAt: inv.lastSentAt,
+    updatedAt: inv.updatedAt,
     createdAt: inv.createdAt,
-    ...(inviteUrl ? { inviteUrl } : {}),
+    ...(inviteUrl && inv.status === 'PENDING' && new Date(inv.expiresAt).getTime() > Date.now() ? { inviteUrl } : {}),
   }
 }
 
@@ -119,15 +122,30 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
     const token = createComprehensiveExamInviteToken()
     const expiresAt = comprehensiveExamInviteExpiresAt()
     const result = await db.$transaction(async (tx) => {
+      // Serialize contact corrections with invitation issuance. A request
+      // prepared before a correction must not create a link for stale data.
+      await tx.$queryRaw`SELECT id FROM "ComprehensiveExamCandidate" WHERE id = ${candidate.id} FOR UPDATE`
+      const currentCandidate = await tx.comprehensiveExamCandidate.findFirst({ where: { id: candidate.id, examId: id } })
+      if (!currentCandidate || currentCandidate.status !== 'APPROVED' ||
+          currentCandidate.updatedAt.getTime() !== candidate.updatedAt.getTime()) {
+        throw new ComprehensiveExamPhase2Error(409, 'CANDIDATE_CHANGED', 'تغيّرت بيانات المرشح — حدّث القائمة وأصدر الدعوة مجدداً')
+      }
       const readyExam = await tx.comprehensiveExam.findFirst({ where: { id: exam.id, status: 'READY' }, select: { id: true } })
       if (!readyExam) throw new ComprehensiveExamPhase2Error(409, 'EXAM_NOT_READY', 'أُلغي نشر الامتحان أثناء إصدار الدعوة')
+      // A durable dispatch reservation survives the database transaction. Do not
+      // create another invitation while a previous transport outcome is unknown.
+      const sending = await tx.comprehensiveExamInvitation.findFirst({
+        where: { candidateId: candidate.id, OR: comprehensiveInvitePendingWhere() },
+        select: { id: true },
+      })
+      if (sending) throw new ComprehensiveExamPhase2Error(409, 'INVITATION_SENDING', 'إرسال دعوة سابقة قيد التنفيذ أو يحتاج تحققًا من التسليم؛ حدّث القائمة قبل إصدار دعوة أخرى')
       const live = await tx.comprehensiveExamInvitation.findFirst({
         where: { candidateId: candidate.id, status: 'PENDING' },
         select: { id: true },
       })
       if (live) return { live, invitation: null }
       const invitation = await tx.comprehensiveExamInvitation.create({
-        data: { candidateId: candidate.id, token, expiresAt, status: 'PENDING', createdById: admin.id },
+        data: { candidateId: candidate.id, token, expiresAt, status: 'PENDING', emailStatus: 'NOT_ATTEMPTED', whatsappStatus: 'NOT_ATTEMPTED', createdById: admin.id },
       })
       return { live: null, invitation }
     }, { isolationLevel: 'Serializable' })
@@ -137,7 +155,7 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
     const invitation = result.invitation!
     const inviteUrl = buildComprehensiveExamInviteUrl(token)
     const country = await resolveComprehensiveInviteCountry(candidate)
-    const delivery = await sendComprehensiveExamInvite({
+    const { updated, delivery } = await dispatchComprehensiveExamInvite(invitation.id, candidate.id, {
       fullName: candidate.fullName,
       email: candidate.email,
       phone: candidate.phone || '',
@@ -147,16 +165,6 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
       inviteUrl,
       expiresAt,
       country,
-    })
-    const updated = await db.comprehensiveExamInvitation.update({
-      where: { id: invitation.id },
-      data: {
-        emailStatus: delivery.email.status,
-        emailError: delivery.email.error || null,
-        whatsappStatus: delivery.whatsapp.status,
-        whatsappError: delivery.whatsapp.error || null,
-        lastSentAt: new Date(),
-      },
     })
     await audit(
       { id: admin.id, name: admin.name },
@@ -171,7 +179,7 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
     )
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
-    if (e?.code === 'P2034') return NextResponse.json({ error: 'صدرت دعوة لهذا المرشح بالتزامن — حدّث القائمة', code: 'LIVE_INVITATION_EXISTS' }, { status: 409 })
+    if (isComprehensiveInvitationSerializationConflict(e)) return NextResponse.json({ error: 'صدرت دعوة لهذا المرشح بالتزامن — حدّث القائمة', code: 'LIVE_INVITATION_EXISTS' }, { status: 409 })
     return phase2ErrorResponse(e, 'تعذر إصدار الدعوة')
   }
 }

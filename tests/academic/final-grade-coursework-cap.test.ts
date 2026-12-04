@@ -109,7 +109,7 @@ function fakeClient(scenario: Scenario = {}) {
     thesisSubmission: {
       findFirst: async () => scenario.thesisScore == null ? null : {
         status: 'RESULT_APPROVED', passed: true, resultScore: scenario.thesisScore,
-        aiScore: scenario.thesisScore,
+        writtenScore: scenario.thesisScore,
       },
     },
   } as any

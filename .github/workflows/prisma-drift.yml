@@ -1,6 +1,8 @@
 name: Prisma migration drift
 
 on:
+  push:
+    branches: [feat/graduation-research-workflow]
   pull_request:
     branches: [main]
 
@@ -57,3 +59,7 @@ jobs:
             cat /tmp/prisma-drift.sql
             exit "$result"
           fi
+      - name: Rehearse graduation migrations over synthetic historical awards and fees
+        env:
+          PGPASSWORD: postgres
+        run: bash scripts/test-graduation-migration-rehearsal.sh

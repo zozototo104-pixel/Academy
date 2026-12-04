@@ -6,6 +6,7 @@ import { lapseOverdueMercy } from '@/lib/mercy'
 import { scanDeadlineWarnings } from '@/lib/lifecycle-scans'
 import { materializeDeadlineRaises, reconcileReadyGraduationNotices } from '@/lib/semester-decision'
 import { runCronStage } from '@/lib/cron-stage'
+import { scanDefenseCommitteeReminders } from '@/lib/defense-reminders'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -24,7 +25,7 @@ async function run(request: NextRequest) {
   const stage = <T,>(name: string, work: () => Promise<T>, errorsOf?: (result: T) => number) =>
     runCronStage(db, `academic-lifecycle:${name}`, work, errorsOf)
   const dispatch = await stage('dispatch', () => dispatchOutboxBatch(db), (r) => r.errors + r.emailsFailed)
-  // Five checkpointed scans share the route's 60s budget with dispatch and
+  // Six checkpointed scans share the route's 60s budget with dispatch and
   // database overhead. Each resumes at its durable cursor on the next tick.
   const scanBudget = { budgetMs: 4_000 }
   const escalated = await stage('escalated', () => escalateOverdueReopenAppeals(db, new Date(), scanBudget))
@@ -34,17 +35,31 @@ async function run(request: NextRequest) {
   const readyGraduationNotices = await stage('readyGraduationNotices', () => reconcileReadyGraduationNotices(db, scanBudget))
   const lapsed = await stage('lapsed', () => lapseOverdueMercy(db, new Date(), scanBudget))
   const warnings = await stage('warnings', () => scanDeadlineWarnings(db, new Date(), scanBudget))
+  const defenseReminders = await stage('defenseReminders', () => scanDefenseCommitteeReminders(db, new Date(), scanBudget))
+  // Purge only expired temporary recording bytes, never finalized archives.
+  // Bound each pass to avoid a large deletion monopolizing the cron budget.
+  const recordingCleanup = await stage('recordingCleanup', async () => {
+    const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000)
+    const expired = await db.defenseRecordingUploadChunk.findMany({
+      where: { createdAt: { lt: cutoff } }, orderBy: { createdAt: 'asc' }, take: 25,
+      select: { sessionId: true, requestId: true, index: true },
+    })
+    if (!expired.length) return { count: 0 }
+    return db.defenseRecordingUploadChunk.deleteMany({
+      where: { createdAt: { lt: cutoff }, OR: expired },
+    })
+  })
   // Dispatch newly queued deadline/graduation notices in this round.
-  const finalDispatch = (warnings.result?.warned || deadlineRaises.result || readyGraduationNotices.result || escalated.result || lapsed.result)
+  const finalDispatch = (warnings.result?.warned || deadlineRaises.result || readyGraduationNotices.result || escalated.result || lapsed.result || defenseReminders.result?.added)
     ? await stage('finalDispatch', () => dispatchOutboxBatch(db), (r) => r.errors + r.emailsFailed)
     : null
-  const stages = { dispatch, escalated, deadlineRaises, readyGraduationNotices, lapsed, warnings, finalDispatch }
+  const stages = { dispatch, escalated, deadlineRaises, readyGraduationNotices, lapsed, warnings, defenseReminders, recordingCleanup, finalDispatch }
   const errors = Object.values(stages).reduce((sum, value) => sum + (value?.errors || 0), 0)
   const busy = Object.values(stages).some((value) => value?.busy)
   return NextResponse.json({
     ok: errors === 0 && !busy, status: errors ? 'PARTIAL_FAILURE' : busy ? 'BUSY' : 'OK', errors, busy, stages,
     dispatch: dispatch.result, escalated: escalated.result, deadlineRaises: deadlineRaises.result,
-    readyGraduationNotices: readyGraduationNotices.result, lapsed: lapsed.result, warnings: warnings.result,
+    readyGraduationNotices: readyGraduationNotices.result, lapsed: lapsed.result, warnings: warnings.result, defenseReminders: defenseReminders.result,
   }, { status: errors ? 503 : busy ? 202 : 200 })
 }
 

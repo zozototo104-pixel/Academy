@@ -33,6 +33,12 @@ async function handleFileGet(req: NextRequest, context: RouteContext, deps: File
   const params = await context.params
   const key = normalizeStorageKeyForPolicy((params.key || []).join('/'))
   if (!key) return NextResponse.json({ error: 'مفتاح الملف مطلوب' }, { status: 400, headers: { 'Cache-Control': 'no-store' } })
+  // Both managed and historical recordings have their own authorization
+  // endpoints. Generic signed redirects must not outlive a scope change or
+  // bypass the managed archive's integrity check.
+  if (key.toLowerCase().startsWith('defense-recordings/')) {
+    return NextResponse.json({ error: 'استخدم مسار التسجيل المحمي للمناقشة' }, { status: 403, headers: { 'Cache-Control': 'no-store' } })
+  }
 
   const search = req.nextUrl.searchParams
   if (search.get('download') === '1') {

@@ -1,4 +1,5 @@
 import { db } from '@/lib/db'
+import { canReviewResearch, reviewerSelect, reviewAdmissionSelect } from '@/lib/thesis-review-access'
 import { normalizeStorageKeyForPolicy } from '@/lib/prod-safety'
 
 export type FileAccessUser = { id: string; email?: string | null; role?: string | null }
@@ -28,6 +29,7 @@ export function isFileOwner(user: FileAccessUser, candidate?: { userId?: string 
 }
 
 export async function canAccessStorageKeyWithClient(client: FileAccessClient, key: string, user: FileAccessUser) {
+  if (normalizeStorageKeyForPolicy(key).toLowerCase().startsWith('defense-recordings/')) return false
   if (user.role === 'ADMIN') return true
   if (normalizeStorageKeyForPolicy(key).startsWith('backups/')) return false
 
@@ -65,10 +67,13 @@ export async function canAccessStorageKeyWithClient(client: FileAccessClient, ke
   if (assignment?.userId === user.id) return true
 
   const thesis = await client.thesisSubmission.findFirst({
-    where: { OR: [{ fileStorageKey: key }, { recordingStorageKey: key }] },
-    select: { userId: true },
+    where: { OR: [{ fileStorageKey: key }, { versions: { some: { storageKey: key } } }, { drafts: { some: { storageKey: key } } }] },
+    select: { userId: true, admissionId: true, ...reviewerSelect, admission: { select: reviewAdmissionSelect } },
   })
-  if (thesis?.userId === user.id) return true
+  if (thesis?.userId === user.id && (!thesis.admissionId || thesis.admission?.userId === user.id)) return true
+  // Research files are scoped to the exact admission. Historical recordings
+  // use their dedicated authorization endpoint even under an old object key.
+  if (thesis && canReviewResearch(thesis, user)) return true
 
   // وثائق الوكالة والاعتماد: بدون هذا الفرع كان إضافة البادئة الخاصة
   // وحدها تقفل الباب على صاحب الطلب نفسه (فحص 2026-11-18) — الملكية

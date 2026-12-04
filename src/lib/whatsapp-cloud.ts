@@ -492,7 +492,7 @@ export async function sendOfficialWhatsAppTemplate(
   to: string,
   templateName: string,
   bodyParameters: string[],
-  options?: { phoneNumberId?: string; languageCode?: string; wabaId?: string; headerImageUrl?: string; callbackData?: string },
+  options?: { phoneNumberId?: string; languageCode?: string; wabaId?: string; headerImageUrl?: string; callbackData?: string; beforeRequest?: (senderPhoneNumberId: string) => void | Promise<void> },
 ) {
   const config = getWhatsAppCloudConfig(options?.phoneNumberId)
   if (!config) {
@@ -542,6 +542,9 @@ export async function sendOfficialWhatsAppTemplate(
     },
   }
 
+  // Optional durable caller boundary: validation/preflight has completed,
+  // and a transport failure from this point onward may be ambiguous.
+  await options?.beforeRequest?.(config.phoneNumberId)
   const response = await fetch(`https://graph.facebook.com/${config.graphVersion}/${config.phoneNumberId}/messages`, {
     method: 'POST',
     headers: {
@@ -549,7 +552,7 @@ export async function sendOfficialWhatsAppTemplate(
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(body),
-    ...(options?.callbackData ? { signal: AbortSignal.timeout(25000) } : {}),
+    ...((options?.callbackData || options?.beforeRequest) ? { signal: AbortSignal.timeout(25000) } : {}),
   })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {

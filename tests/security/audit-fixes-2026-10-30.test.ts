@@ -16,6 +16,7 @@ const auditCalls: any[] = []
 const receiptEmails: any[] = []
 let appRow: any = null
 let scopeFindFirst: any = null
+let recordingSessions: { id: string }[] = []
 let admissionThrowOnce = false
 let admissionUpdates: any[] = []
 let activeAttemptRow: any = null
@@ -63,7 +64,7 @@ const fakeDb: any = {
   },
   supervisorChannelMessage: { findMany: async () => [] },
   thesisSubmission: {
-    findUnique: async () => ({ id: 'th-1', userId: 'stu-1', recordingStorageProvider: 's3', recordingStorageKey: 'k', recordingUrl: null, recordingData: null, recordingMime: 'video/webm' }),
+    findUnique: async () => ({ id: 'th-1', userId: 'stu-1', admissionId: 'app-1', recordingStorageProvider: 's3', recordingStorageKey: 'k', recordingUrl: null, recordingData: null, recordingMime: 'video/webm', defenseSessions: recordingSessions }),
   },
   payment: {
     findUnique: async (args: any) => {
@@ -189,7 +190,7 @@ beforeEach(() => {
   admissionUpdates = []; admissionThrowOnce = false; examUpdates = []
   publishedPointRows = [{ points: 5 }, { points: 8 }]
   appRow = { id: 'app-1', userId: 'stu-1', supervisorId: 'sup-1', email: 's@x.test', fullName: 'طالب تجريبي', country: 'PS', program: 'برنامج', programId: 'prog-1', reference: 'REF-1', status: 'AWAITING_FEE' }
-  scopeFindFirst = null; activeAttemptRow = null; settingRows = []
+  scopeFindFirst = null; recordingSessions = []; activeAttemptRow = null; settingRows = []
   paymentRow.status = 'UNPAID'; paymentRow.receiptNo = null; paymentRow.method = null
   cryptoLib.clearSecretCache()
 })
@@ -236,6 +237,18 @@ describe('2) نطاق تسجيل المناقشة', () => {
     const res = await recordingRoute.GET(req('http://x/api/admin/defense-recording?thesisId=th-1'))
     expect(res.status).toBe(200)
     expect(res.headers.get('content-type')).toContain('video/webm')
+  })
+
+  test('الطالب يصل إلى تسجيله التاريخي فقط ولا يرث التسجيل من محاولة جديدة', async () => {
+    currentUser = { id: 'stu-9', role: 'STUDENT', email: 'other@x.test' }
+    expect((await recordingRoute.GET(req('http://x/api/admin/defense-recording?thesisId=th-1'))).status).toBe(403)
+    currentUser = { id: 'stu-1', role: 'STUDENT', email: 's@x.test' }
+    scopeFindFirst = { id: 'app-1' }
+    expect((await recordingRoute.GET(req('http://x/api/admin/defense-recording?thesisId=th-1'))).status).toBe(200)
+    recordingSessions = [{ id: 'new-attempt' }]
+    expect((await recordingRoute.GET(req('http://x/api/admin/defense-recording?thesisId=th-1'))).status).toBe(403)
+    currentUser = { id: 'sup-1', role: 'SUPERVISOR' }
+    expect((await recordingRoute.GET(req('http://x/api/admin/defense-recording?thesisId=th-1'))).status).toBe(403)
   })
 
   test('الأدمن يصل بلا قيد نطاق', async () => {

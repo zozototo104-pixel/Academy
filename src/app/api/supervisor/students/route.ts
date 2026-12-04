@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { thesisHistoryLinks, thesisHistorySelect } from '@/lib/thesis-file-history'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { calculateFinalGrade } from '@/lib/final-grade'
 import { getStudentSemesterTracking } from '@/lib/student-tracking'
+import { getStorageDownloadPathForKey } from '@/lib/storage'
 import { getEnrollmentDeadline, daysLeftUntil } from '@/lib/program-duration'
 
 function pct(n: number, d: number) {
@@ -37,8 +39,8 @@ async function buildStudentCard(app: any) {
         assignments: { where: { status: 'PUBLISHED' }, orderBy: [{ semester: 'asc' }, { createdAt: 'desc' }], select: { id: true, title: true, semester: true, type: true, points: true, weight: true, dueDays: true, dueAt: true, status: true } },
       },
     }) : null,
-    userId ? db.programExamAttempt.findMany({
-      where: { userId, ...(programId ? { exam: { programId } } : {}) },
+    userId && programId ? db.programExamAttempt.findMany({
+      where: { userId, exam: { programId } },
       orderBy: { createdAt: 'desc' },
       take: 100,
       include: {
@@ -46,8 +48,8 @@ async function buildStudentCard(app: any) {
         answers: { include: { question: { select: { text: true, modelAnswer: true, correctAnswer: true, cognitiveSkill: true, sourceBookTitle: true, points: true } } } },
       },
     }) : [],
-    userId ? db.examAttempt.findMany({
-      where: { userId, ...(programId ? { exam: { unit: { programId } } } : {}) },
+    userId && programId ? db.examAttempt.findMany({
+      where: { userId, exam: { unit: { programId } } },
       orderBy: { submittedAt: 'desc' },
       take: 100,
       include: {
@@ -68,7 +70,7 @@ async function buildStudentCard(app: any) {
       include: { attempts: { where: { studentId: userId }, orderBy: { submittedAt: 'desc' }, take: 3 } },
     }) : [],
     userId ? db.supervisorChannelMessage.findMany({
-      where: { scope: 'SUPERVISION', OR: [{ admissionId: app.id }, { studentId: userId }] },
+      where: { scope: 'SUPERVISION', admissionId: app.id, studentId: userId },
       orderBy: { createdAt: 'desc' },
       take: 3,
     }) : [],
@@ -257,7 +259,10 @@ async function buildStudentCard(app: any) {
       createdAt: x.createdAt,
       attempts: x.attempts,
     })),
-    theses: app.theses || [],
+    theses: (app.theses || []).filter((t: { userId: string }) => t.userId === app.userId).map((t: any) => ({
+      ...t, downloadUrl: t.fileStorageKey ? getStorageDownloadPathForKey(t.fileStorageKey) : null,
+      versions: thesisHistoryLinks(t.versions || []),
+    })),
     messagesPreview: messages.reverse().map((m: any) => ({ id: m.id, senderRole: m.senderRole, content: m.content, mode: m.mode, createdAt: m.createdAt })),
     metrics: {
       avgScore,
@@ -427,7 +432,7 @@ export async function GET(req: NextRequest) {
       take: 80,
       include: {
         supervisor: { select: { id: true, name: true, role: true } },
-        theses: { orderBy: { updatedAt: 'desc' }, take: 5, select: { id: true, title: true, status: true, aiScore: true, resultScore: true, passed: true, defenseDate: true, defenseMeetingUrl: true, updatedAt: true } },
+        theses: { orderBy: { updatedAt: 'desc' }, take: 5, select: { id: true, title: true, userId: true, fileStorageKey: true, fileVersion: true, digest: true, extractionStatus: true, extractionError: true, versions: thesisHistorySelect, supervisorReadyVersion: true, reviewNote: true, writtenScore: true, writtenScoreCommitteeRecorded: true, status: true, aiScore: true, resultScore: true, passed: true, defenseDate: true, defenseMeetingUrl: true, updatedAt: true } },
       },
     })
     const students = await Promise.all(apps.map(buildStudentCard))

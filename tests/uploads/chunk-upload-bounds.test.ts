@@ -8,11 +8,19 @@ import { beforeEach, describe, expect, mock, test } from 'bun:test'
 let thesisChunks: any[] = []
 let bookChunks: any[] = []
 let rateLimited = false
+let registrations = 1
+let enrollmentStatus = 'ACTIVE'
+let certificateNo: string | null = null
+let suspendDuringStore = false
+let fileWrites = 0
 
 const dbMock: any = {
+  admissionApplication: { findUnique: async () => ({ id: 'adm-1', userId: 'stu-1', programId: 'prog-1', status: 'THESIS', thesisDeadline: null }), count: async () => registrations },
+  enrollment: { findUnique: async () => ({ id: 'enr-1', status: enrollmentStatus, certificateNo }) },
+  $queryRaw: async () => [{ id: 'locked' }],
   thesisSubmission: {
     findFirst: async () => ({ id: 'TH1', userId: 'stu-1', admissionId: 'adm-1', status: 'PLAN_APPROVED', fileStorageKey: null }),
-    updateMany: async () => ({ count: 1 }),
+    updateMany: async () => { fileWrites++; return { count: 1 } },
   },
   thesisChunk: { deleteMany: async () => ({ count: 0 }) },
   thesisUploadChunk: {
@@ -46,7 +54,7 @@ mock.module('@/lib/rate-limit', () => ({
   enforceApiRateLimit: () => (rateLimited ? new Response(JSON.stringify({ error: 'rate' }), { status: 429 }) : null),
 }))
 mock.module('@/lib/storage', () => ({
-  storeFileBuffer: async () => ({ provider: 'local', key: 'key-1', url: '/files/key-1', size: 100 }),
+  storeFileBuffer: async () => { if (suspendDuringStore) enrollmentStatus = 'SUSPENDED'; return { provider: 'local', key: 'key-1', url: '/files/key-1', size: 100 } },
   deleteStoredFile: async () => true,
   storageErrorMessage: (e: any) => String(e?.message || e),
 }))
@@ -72,7 +80,7 @@ const thesisFields = (extra: Record<string, string> = {}) => ({ thesisId: 'TH1',
 
 const MB = 1024 * 1024
 
-beforeEach(() => { thesisChunks = []; bookChunks = []; rateLimited = false })
+beforeEach(() => { thesisChunks = []; bookChunks = []; rateLimited = false; registrations = 1; enrollmentStatus = 'ACTIVE'; certificateNo = null; suspendDuringStore = false; fileWrites = 0 })
 
 describe('thesis chunked upload bounds (U13)', () => {
   test('total above the legit ceiling (6 > 5) is refused and nothing is stored', async () => {
@@ -107,6 +115,26 @@ describe('thesis chunked upload bounds (U13)', () => {
     const res = await thesisRoute.POST(thesisPost(thesisFields({ index: '0', total: '5' }), 1024))
     expect(res.status).toBe(429)
     expect(thesisChunks.length).toBe(0)
+  })
+
+  test('inactive or ambiguous enrollment refuses chunks and final writes', async () => {
+    registrations = 2
+    expect((await thesisRoute.POST(thesisPost(thesisFields({ index: '0', total: '1' }), 1024, true))).status).toBe(409)
+    registrations = 1
+    enrollmentStatus = 'SUSPENDED'
+    expect((await thesisRoute.POST(thesisPost(thesisFields({ index: '0', total: '1' }), 1024, true))).status).toBe(409)
+    enrollmentStatus = 'ACTIVE'
+    certificateNo = 'SYNTHETIC-CERTIFIED'
+    expect((await thesisRoute.POST(thesisPost(thesisFields({ index: '0', total: '1' }), 1024, true))).status).toBe(409)
+    expect(thesisChunks.length).toBe(0)
+    expect(fileWrites).toBe(0)
+  })
+
+  test('suspension during storage cannot replace the current research file', async () => {
+    expect((await thesisRoute.POST(thesisPost(thesisFields({ index: '0', total: '1' }), 1024, true))).status).toBe(200)
+    suspendDuringStore = true
+    expect((await thesisRoute.POST(thesisPost(thesisFields({ total: '1', complete: '1' })))).status).toBe(409)
+    expect(fileWrites).toBe(0)
   })
 
   test('legit flow still works: 5 small chunks + complete assembles the file', async () => {

@@ -8,8 +8,8 @@ import { resolveAgentRequiredDocuments } from '@/lib/admission-required-document
 import { readAgentUploadToken } from '@/lib/agent-upload-token'
 import { storageErrorMessage, storeFileBuffer, deleteStoredFile, getStorageDownloadPathForKey } from '@/lib/storage'
 
-// POST /api/agent-apply — طلب وكالة (للشركات والمؤسسات) أو طلب اعتماد (للأفراد:
-// مستشار/مدرب/جودة). المرفقات الإلزامية لا تأتي من الكود بل من قواعد
+// POST /api/agent-apply — طلب وكالة (للشركات والمؤسسات) أو طلب اعتماد (للأفراد والهيئات التدريبية:
+// مستشار/مدرب/جودة/شركة). المرفقات الإلزامية لا تأتي من الكود بل من قواعد
 // الوكالة والاعتماد (تبويب قواعد القبول) — قائمة مشتركة للنوعين، وتفعيل
 // وثيقة يجعلها إجبارية عند التقديم. ورسوم التقديم (غير مستردة) تُنشأ
 // فور التقديم لكلا النوعين من الإعدادات، والقبول مقفول حتى سدادها.
@@ -176,8 +176,8 @@ export async function POST(req: NextRequest) {
 
     const { kind, accreditationType, orgName, repName, email, phone, country, territory, experience } = fields
     const isAccreditation = kind === 'ACCREDITATION'
-    // الاعتماد للأفراد فقط: مستشار/مدرب/جودة — الشركات تتقدم عبر مسار الوكالة.
-    const validAccTypes = ['CONSULTANT', 'TRAINER', 'QUALITY']
+    // الاعتماد يشمل الأفراد والهيئات التدريبية، وهو مستقل عن طلب الوكالة.
+    const validAccTypes = ['CONSULTANT', 'TRAINER', 'QUALITY', 'COMPANY']
     if (isAccreditation && !validAccTypes.includes(accreditationType)) {
       return fail(400, { error: 'يرجى اختيار نوع الاعتماد' })
     }

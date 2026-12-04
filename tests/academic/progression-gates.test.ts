@@ -379,6 +379,32 @@ describe('thesis gate', () => {
     expect(gate.reasons.join(' ')).toContain('تعذر التحقق')
   })
 
+  test('missing frozen rules cannot silently exempt or unlock research', async () => {
+    const client = fakeClient(thesisCfg({ snapshotBasis: null }))
+    const gate = await thesisGate(client, ENROLLMENT, PROGRAM, { forSubmission: true })
+    expect(gate.open).toBe(false)
+    expect(gate.reasons.join(' ')).toContain('القواعد الأكاديمية')
+  })
+
+  test('elective research does not add a graduation requirement but still requires approved semesters for submission', async () => {
+    const client = fakeClient({ requiredComponents: ['final_exam'] })
+    expect((await thesisGate(client, ENROLLMENT, PROGRAM)).required).toBe(false)
+    const gate = await thesisGate(client, ENROLLMENT, PROGRAM, { forSubmission: true })
+    expect(gate.required).toBe(false)
+    expect(gate.open).toBe(false)
+  })
+
+  test('a pre-thesis cumulative below 50 is not a reason to block research', async () => {
+    const client = fakeClient(thesisCfg({
+      states: { 1: 'CLOSED', 2: 'CLOSED' }, approvals: { 1: 40, 2: 40 },
+      unitScore: { 1: 40, 2: 40 }, examScore: { 1: 40, 2: 40 },
+      examPassed: { 1: false, 2: false },
+    }))
+    const gate = await thesisGate(client, ENROLLMENT, PROGRAM, { forSubmission: true })
+    expect(gate.cumulative).toBe(40)
+    expect(gate.open).toBe(true)
+  })
+
   test('not required by the frozen rules → no gate', async () => {
     const gate = await thesisGate(fakeClient({ requiredComponents: ['final_exam'] }), ENROLLMENT, PROGRAM)
     expect(gate.required).toBe(false)

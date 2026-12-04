@@ -141,7 +141,11 @@ function testPrivateStoragePolicy() {
   assert(adminAssignments.includes('getStorageDownloadPathForKey(s.fileStorageKey)'), 'admin assignment submissions must expose protected file URLs')
   const adminThesis = file('src/app/api/admin/thesis/route.ts')
   assert(adminThesis.includes('getStorageDownloadPathForKey(fileStorageKey)'), 'admin thesis file URLs must be protected')
-  assert(adminThesis.includes('getStorageDownloadPathForKey(recordingStorageKey)'), 'admin thesis recording URLs must be protected')
+  assert(adminThesis.includes("'/api/admin/defense-recording?'") && !adminThesis.includes('getStorageDownloadPathForKey(recordingStorageKey)'), 'admin thesis recording URLs must use the dedicated authenticated route')
+  assert(thesis.includes("'/api/admin/defense-recording?'") && !thesis.includes('getStorageDownloadPathForKey(thesis.recordingStorageKey)'), 'student historical recording URLs must use the dedicated authenticated route')
+  const historicalRecordingRoute = file('src/app/api/admin/defense-recording/route.ts')
+  assert(historicalRecordingRoute.includes('thesis.userId !== user.id') && historicalRecordingRoute.includes('thesis.defenseSessions.length') && historicalRecordingRoute.includes('canEnterDefenseRoom(thesis, user)'), 'historical recording must verify account, attempt and supervisor scope')
+  assert(file('src/lib/storage-file-handler.ts').includes("startsWith('defense-recordings/')"), 'generic recording downloads must be denied before signed URL handling')
   const deliverables = file('src/app/api/service-deliverables/route.ts')
   assert(deliverables.includes('getStorageDownloadPathForKey(storageKey)'), 'service deliverables must expose protected file URLs')
   const studentPayments = file('src/app/api/payments/route.ts')
@@ -210,7 +214,7 @@ async function testFileAccessPolicyBehavior() {
 function testOfficialSettingsDeploymentHook() {
   const pkg = JSON.parse(file('package.json'))
   const build = String(pkg.scripts?.build || '')
-  assert(build.includes('tsx scripts/prisma-deploy.ts && tsx scripts/migrate-official-ai-settings.ts'), 'official AI settings migration must run immediately after prisma deploy')
+  assert(/tsx scripts\/prisma-deploy\.ts( --migrate)? && tsx scripts\/migrate-official-ai-settings\.ts/.test(build), 'official AI settings migration must run immediately after prisma deploy')
   assert(pkg.scripts?.['settings:migrate:official-ai'] === 'tsx scripts/migrate-official-ai-settings.ts', 'package.json must expose official settings migration script')
 }
 
@@ -265,7 +269,12 @@ function testGradingCertificateFlowRegressions() {
 
   const defenseRoom = file('src/components/aact/DefenseRoom.tsx')
   assert(defenseRoom.includes("thesis.defenseStatus === 'NEEDS_REVIEW' || thesis.needsReview === true"), 'DefenseRoom must detect committee review state')
-  assert(defenseRoom.includes('المناقشة قيد مراجعة اللجنة') && defenseRoom.includes('disabled={busy || defenseUnderReview'), 'DefenseRoom must block actions while under review')
+  assert(defenseRoom.includes('المناقشة قيد مراجعة اللجنة'), 'DefenseRoom must explain the committee review state')
+  assert(defenseRoom.includes("managedState === 'IN_PROGRESS' && connected && !finished") && defenseRoom.includes("managedState !== 'IN_PROGRESS' || !connected"), 'managed room messaging must be restricted to the active human session in both UI and send handler')
+  const managedRoom = file('src/lib/managed-defense-room.ts')
+  assert(managedRoom.includes("session.state !== 'IN_PROGRESS' || !peers.has(peerId) || !participant"), 'the server must reject messages outside an active human session even if the client is stale')
+  const legacyDefense = file('src/app/api/defense/route.ts')
+  assert(legacyDefense.includes("['start', 'answer', 'end', 'transcript', 'ai-note', 'live-turn'].includes(String(action))") && legacyDefense.includes("code: 'HUMAN_DEFENSE_REQUIRED'"), 'the old independent AI route must refuse examination actions even during committee review')
 
   for (const workflow of ['.github/workflows/prisma-baseline-prepare.yml', '.github/workflows/prisma-baseline-mark-applied.yml']) {
     const code = file(workflow)
@@ -317,14 +326,34 @@ function testDependencyPins() {
 
 function testPrismaDeployPreviewPushSkips() {
   const command = process.platform === 'win32' ? 'tsx.cmd' : 'tsx'
-  const result = spawnSync(command, ['scripts/prisma-deploy.ts', '--push'], {
+  // Never allow the regression harness to inherit a real database connection.
+  const env = { ...process.env }
+  for (const key of ['DIRECT_URL', 'DATABASE_URL_UNPOOLED', 'DATABASE_POSTGRES_URL_NON_POOLING',
+    'POSTGRES_URL_NON_POOLING', 'DATABASE_POSTGRES_URL', 'POSTGRES_URL', 'DATABASE_POSTGRES_PRISMA_URL',
+    'POSTGRES_PRISMA_URL', 'DATABASE_URL', 'DATABASE_SUPABASE_URL', 'SUPABASE_URL']) delete env[key]
+  const fixtureUrl = 'postgresql://fixture:fixture@127.0.0.1:1/academy_audit'
+  const runDeploy = (flags: string[], overrides: Partial<NodeJS.ProcessEnv>) => spawnSync(command, ['scripts/prisma-deploy.ts', ...flags], {
     cwd: process.cwd(),
-    env: { ...process.env, VERCEL_ENV: 'preview', DATABASE_URL: 'postgresql://user:pass@example.invalid:5432/db' },
+    env: { ...env, DATABASE_URL: fixtureUrl, DIRECT_URL: fixtureUrl, AACT_QA_DB_IDENTITY: '', ...overrides },
     encoding: 'utf8',
+    timeout: 30000,
   })
+  const result = runDeploy(['--push'], { VERCEL_ENV: 'preview', AACT_PREVIEW_DB_ISOLATED: 'false' })
   const output = `${result.stdout || ''}${result.stderr || ''}`
   assert(result.status === 0, `prisma-deploy --push in preview must skip successfully: ${output}`)
   assert(output.includes('skipped'), 'prisma-deploy --push in preview must print skipped')
+
+  for (const flags of [['--unknown'], ['--generate', '--migrate'], ['--migrate', '--migrate'], ['--push', '--force-push']]) {
+    const invalid = runDeploy(flags, { VERCEL_ENV: 'preview', AACT_PREVIEW_DB_ISOLATED: 'true' })
+    const diagnostic = `${invalid.stdout || ''}${invalid.stderr || ''}`
+    assert(invalid.status === 1 && diagnostic.includes('Prisma deploy refused: use at most one of'),
+      'invalid or conflicting Prisma flags must fail before migration or QA attestation')
+  }
+  const unverified = runDeploy(['--migrate'], { VERCEL_ENV: 'preview', AACT_PREVIEW_DB_ISOLATED: 'true' })
+  assert(unverified.status === 1, 'isolated preview migration must refuse missing QA identity')
+  const generated = runDeploy(['--generate'], { VERCEL_ENV: 'production' })
+  assert(generated.status === 0 && !generated.stdout?.includes('migrate deploy'),
+    'explicit client generation must succeed without migrating even in production mode')
 }
 
 function testAdmissionAdvisoryLockUsesExecuteRaw() {
@@ -452,7 +481,7 @@ function testSecurityBatchA() {
   assert(!store.includes('Authorization: `Bearer'), 'client API helper must not send browser-stored bearer tokens')
   assert(!store.includes('window.localStorage, TOKEN_KEY') && !store.includes('window.sessionStorage, TOKEN_KEY'), 'client store must not read/write auth tokens in browser storage')
 
-  const page = file('src/app/page.tsx')
+  const page = file('src/app/page.tsx') + file('src/components/aact/AppShellClient.tsx') + file('src/app/[...path]/page.tsx')
   assert(!page.includes('saveToken(') && !page.includes('getToken()'), 'page bootstrap must not persist or read auth tokens')
   const authView = file('src/components/aact/AuthView.tsx')
   assert(!authView.includes('saveToken') && authView.includes("api<{ user: any }>('/api/auth/login'"), 'auth view must rely on HttpOnly cookie login')

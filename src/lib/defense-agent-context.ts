@@ -43,12 +43,18 @@ export function buildDefenseOnlyContextForTest(input: { thesisTitle: string; dig
 }
 
 export async function findScheduledStudentDefense(userId: string, thesisId?: string | null) {
-  const where: any = { userId, status: 'SCHEDULED' }
+  const where: any = { userId, status: 'SCHEDULED', OR: [{ admissionId: null }, { admission: { userId } }] }
   if (thesisId) where.id = thesisId
+  else {
+    const candidates = await db.thesisSubmission.findMany({ where, select: { id: true }, take: 2 })
+    // Multiple scheduled research records require explicit selection.
+    if (candidates.length !== 1) return null
+    where.id = candidates[0].id
+  }
   return db.thesisSubmission.findFirst({
     where,
-    orderBy: { defenseDate: 'asc' },
     include: {
+      defenseSessions: { take: 1, select: { id: true } },
       admission: { select: { program: true, programRef: { select: { titleAr: true, titleEn: true, category: true } } } },
       chunks: { where: { status: { not: 'FAILED' } }, orderBy: { index: 'asc' }, select: { index: true, summary: true, text: true, pageStart: true, pageEnd: true } },
     },
@@ -57,7 +63,8 @@ export async function findScheduledStudentDefense(userId: string, thesisId?: str
 
 export async function buildDefenseOnlyContextForStudent(userId: string, thesisId?: string | null) {
   const thesis = await findScheduledStudentDefense(userId, thesisId)
-  if (!thesis || !defenseSessionAllowedForTest(thesis)) return null
+  // Managed attempts use explicit committee-only advisory actions, never the old student AI examiner.
+  if (!thesis || thesis.defenseSessions?.length || !defenseSessionAllowedForTest(thesis)) return null
   const programTitle = thesis.admission?.programRef?.titleAr || thesis.admission?.program || null
   return {
     thesisId: thesis.id,

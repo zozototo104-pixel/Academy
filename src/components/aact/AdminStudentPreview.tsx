@@ -298,13 +298,9 @@ export function AdminStudentPreview() {
     return () => window.clearTimeout(timer)
   }, [load])
 
-  // الانتقال إلى «مراجعة التصحيح»: نعود للوحة الإدارة ثم نطلب تبويب المراجعة
-  // بنفس حدث aact-admin-tab الذي تستعمله روابط الإشعارات (AdminView يستمع له).
+  // Navigate to the review tab directly; the URL owns the selection.
   const goToReview = () => {
-    navigate('admin')
-    ;[80, 250, 600, 1100].forEach((delay) => {
-      window.setTimeout(() => window.dispatchEvent(new CustomEvent('aact-admin-tab', { detail: { tab: 'grading-review' } })), delay)
-    })
+    navigate('admin', { tab: 'grading-review' })
   }
 
   const changeAccountStatus = async (status: 'ACTIVE' | 'DISABLED') => {

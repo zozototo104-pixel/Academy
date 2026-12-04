@@ -17,6 +17,7 @@ type DiplomaFixture = {
   examPassScore?: number
   researchRequired?: boolean
   researchUnapproved?: boolean
+  defenseScore?: number
   researchScore?: number | null
   twoSemesterExams?: boolean
   secondSemesterMissing?: boolean
@@ -92,7 +93,7 @@ function mockDiplomaClient(programAttemptScores: number[], options: DiplomaFixtu
     thesisSubmission: {
       findFirst: async () => options.researchScore == null ? null : {
         status: 'RESULT_APPROVED', passed: true,
-        resultScore: options.researchScore, aiScore: options.researchScore,
+        writtenScore: options.researchScore, resultScore: options.defenseScore ?? options.researchScore, aiScore: null,
       },
     },
     enrollment: {
@@ -182,9 +183,11 @@ async function testFinalGradeBehaviorWithMockData() {
 
   const approvedResearch = await evaluateProgramCertificateEligibility({
     userId: 'student-1', programId: 'program-1',
-    client: mockDiplomaClient([90], { researchRequired: true, researchScore: 80 }),
+    client: mockDiplomaClient([90], { researchRequired: true, researchScore: 80, defenseScore: 95 }),
   })
   assert(approvedResearch.ok, 'الدبلوم الذي يتطلب بحثًا يستحق الشهادة بعد اعتماد البحث والفصلي والمعدل')
+
+  assert(approvedResearch.score === 92, 'يُحتسب بحث الدبلوم من درجة البحث المكتوب التي اعتمدتها اللجنة عند غياب المناقش الذكي')
 
   const legacyWithoutResearch = await evaluateProgramCertificateEligibility({
     userId: 'student-1', programId: 'program-1',
@@ -274,12 +277,16 @@ function testUnitExamAttemptSafety() {
 }
 
 function testDefenseIncompleteCriteriaNeedsReview() {
-  const defense = file('src/app/api/defense/route.ts')
-  assert(defense.includes('{ requireAllCriteria: true }'), 'defense scoring must require all five criteria')
-  assert(defense.includes('const incompleteCriteria = criteriaCovered.length < DEFENSE_CRITERIA.length'), 'defense must detect incomplete criteria coverage')
-  assert(defense.includes("if (incompleteCriteria)") && defense.includes("data: { defenseStatus: 'NEEDS_REVIEW', aiScore: null"), 'early defense ending must become NEEDS_REVIEW')
-  assert(defense.includes('weightedForEnd = scoreDefenseBreakdown(criteriaScores, { requireAllCriteria: true })') && defense.includes('noRebalance: true'), 'early defense ending must not rebalance partial scores')
-  assert(defense.includes('reason: \'DEFENSE_CRITERIA_INCOMPLETE\''), 'defense breakdown must record incomplete criteria reason')
+  const rubric = file('src/lib/defense-member-rubric.ts')
+  const evaluation = file('src/app/api/defense/evaluations/route.ts')
+  const lifecycle = file('src/app/api/defense/lifecycle/route.ts')
+  assert(rubric.includes('{ requireAllCriteria: true }') && rubric.includes('Object.keys(raw).length !== memberCriteria.length'), 'human defense scoring must require all five criteria')
+  assert(rubric.includes("typeof score !== 'number'") && rubric.includes('!Number.isFinite(score)') && rubric.includes('score < 0 || score > 10'), 'missing or invalid criteria must not be converted to zero')
+  assert(evaluation.includes("action === 'SUBMIT' && !rubric") && evaluation.includes('aggregateMemberEvaluations(expected,session.memberEvaluations,committeeRevision,lifecycleRevision)'), 'human evaluations require complete criteria and the current committee revisions')
+  assert(rubric.includes('rows.length !== expected.length') && rubric.includes('parseMemberRubric(row.criteria)?.score !== row.score'), 'aggregation must reject incomplete or inconsistent member evaluations')
+  assert(evaluation.includes('!aggregate || body.expectedScore !== aggregate.score') && evaluation.includes("action === 'APPROVE' && actor.role !== 'ADMIN'"), 'only the administrator may approve the complete human aggregate')
+  assert(lifecycle.includes('db.$transaction') && lifecycle.includes('await lockedResearch(tx, anchor.thesisId)') && lifecycle.includes('await enqueueOutbox(tx,'), 'human defense completion and its notification must commit together')
+  assert(!lifecycle.includes('aiScore:') && !evaluation.includes('aiScore:'), 'human defense must not assign or require an AI grade')
 }
 
 function testSchemaAndMigrationSafety() {
@@ -358,10 +365,11 @@ function testProgressCertificateUsesCentralServiceAndFullTuition() {
 
 function testDefenseAnsweredCountIsSerialized() {
   const defense = file('src/app/api/defense/route.ts')
-  assert(defense.includes('SELECT "id" FROM "ThesisSubmission" WHERE "id" = ${thesis.id} FOR UPDATE'), 'defense answer flow must lock the thesis row before counting answers')
-  assert(defense.includes('const answeredCount = history.filter((m) => m.role === \'STUDENT\').length'), 'defense answer flow must compute answeredCount inside the locked transaction')
-  assert(defense.includes('studentMessageId'), 'defense answer flow must reserve the student message inside the locked transaction')
-  assert(defense.includes('where: { id: answerState.studentMessageId }'), 'defense answer score must update the reserved message rather than creating a second answer')
+  const evaluation = file('src/app/api/defense/evaluations/route.ts')
+  assert(defense.includes("['start', 'answer', 'end', 'transcript', 'ai-note', 'live-turn'].includes(String(action))") && defense.includes("code: 'HUMAN_DEFENSE_REQUIRED'"), 'legacy independent AI actions must be denied')
+  assert(defense.includes("code: 'MANAGED_DEFENSE'") && !defense.includes('textAiComplete') && !defense.includes('defenseMessage.create'), 'legacy AI may not conduct a managed defense or write new messages')
+  assert(evaluation.includes('await lockedResearch(tx,anchor.thesisId)') && evaluation.includes('session.memberEvaluations.some(row => row.userId === actor.id)'), 'human evaluation must be serialized and unique per member')
+  assert(evaluation.includes('prior.payloadHash !== hash') && evaluation.includes('duplicate: true'), 'a retried evaluation may return only the identical committed result')
 }
 
 function testQuestionBankMethodologyUntouched() {

@@ -897,15 +897,15 @@ export function AIChatView() {
       </Dialog>
 
       <div className="aact-fade-in mx-auto flex h-[calc(100dvh-4rem)] max-w-4xl flex-col px-4 py-4">
-        <div className="flex items-center justify-between gap-3 border-b border-[#0f2b46]/10 pb-3">
-          <div className="flex items-center gap-3">
+        <div className="flex min-w-0 flex-col items-stretch gap-3 border-b border-[#0f2b46]/10 pb-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+          <div className="flex min-w-0 items-center gap-3">
             <div className="relative"><div className="rounded-full bg-[#0f2b46] p-2.5 text-[#e0b83a]"><Bot className="h-6 w-6" /></div><span className="absolute -bottom-0.5 -left-0.5 h-3 w-3 rounded-full border-2 border-white bg-emerald-500" /></div>
-            <div><h1 className="text-base font-black text-[#0f2b46] sm:text-lg">{chatTitle}</h1><div className="flex items-center gap-1.5"><Badge className="gap-1 bg-emerald-100 text-[9px] font-black text-emerald-700 hover:bg-emerald-100"><ShieldCheck className="h-2.5 w-2.5" /> وكيل ذكاء اصطناعي</Badge><span className="text-[10px] font-bold text-slate-400">{chatSubtitle}</span></div></div>
+            <div className="min-w-0 [overflow-wrap:anywhere]"><h1 className="text-base font-black text-[#0f2b46] sm:text-lg">{chatTitle}</h1><div className="flex min-w-0 flex-wrap items-center gap-1.5"><Badge className="gap-1 bg-emerald-100 text-[9px] font-black text-emerald-700 hover:bg-emerald-100"><ShieldCheck className="h-2.5 w-2.5" /> وكيل ذكاء اصطناعي</Badge><span className="text-[10px] font-bold text-slate-400">{chatSubtitle}</span></div></div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 [&>button]:min-h-11 [&>button]:min-w-11">
             {user.role === 'STUDENT' && <Button size="sm" variant="outline" onClick={() => setReviewOpen(true)} className="border-[#c9a227] font-bold text-[#a8841a]" title="تحليل مسودة بحث التخرج"><FileSearch className="h-4 w-4" /><span className="hidden text-[11px] font-bold sm:inline">تحليل مسودة بحثي</span></Button>}
             <Button size="sm" variant="outline" onClick={() => setAutoSpeak(!autoSpeak)} className={`border-[#c9a227] ${autoSpeak ? 'bg-[#c9a227] text-[#0f2b46]' : 'text-[#a8841a]'}`} title={autoSpeak ? 'الردود الصوتية مفعلة' : 'الردود الصوتية معطلة'}>{autoSpeak ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}</Button>
-            <Button size="sm" variant="outline" onClick={clearChat} className="border-red-200 text-red-500 hover:bg-red-50" title="مسح المحادثة"><Trash2 className="h-4 w-4" /></Button>
+            <Button size="sm" variant="outline" onClick={clearChat} className="border-red-200 text-red-500 hover:bg-red-50" title="مسح المحادثة" aria-label="مسح المحادثة"><Trash2 className="h-4 w-4" /></Button>
           </div>
         </div>
 

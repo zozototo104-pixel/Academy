@@ -1340,19 +1340,21 @@ export function AdminSystemTab() {
             </div>
           )}
           <div className="grid gap-3 rounded-2xl border border-[#0f2b46]/10 bg-[#f8fafc] p-4 sm:grid-cols-2">
-            <div className="flex items-center justify-between rounded-xl border border-[#0f2b46]/10 bg-white px-4 py-3 sm:col-span-2">
-              <div>
+            <div className="flex min-w-0 flex-col items-stretch gap-3 rounded-xl border border-[#0f2b46]/10 bg-white px-3 py-3 sm:col-span-2 sm:px-4 xl:flex-row xl:items-center xl:justify-between">
+              <div className="min-w-0">
                 <p className="text-xs font-black text-[#0f2b46]">وضع الدفع العام</p>
                 <p className="text-[10px] leading-relaxed text-slate-500">
                   SANDBOX = محاكاة داخل المنصة (للتجربة) · LIVE = دفع حقيقي عبر المزودين المفعّلين
                 </p>
               </div>
-              <div className="flex overflow-hidden rounded-lg border border-[#0f2b46]/15">
+              <div role="group" aria-label="وضع الدفع العام" className="grid w-full shrink-0 grid-cols-2 overflow-hidden rounded-lg border border-[#0f2b46]/15 xl:w-auto">
                 {['SANDBOX', 'LIVE'].map((m) => (
                   <button
                     key={m}
+                    type="button"
+                    aria-pressed={currentPaymentMode === m}
                     onClick={() => set('PAYMENT_MODE', m)}
-                    className={`px-4 py-2 text-[11px] font-black transition-colors ${currentPaymentMode === m ? 'bg-[#0f2b46] text-[#e0b83a]' : 'bg-white text-slate-500 hover:bg-slate-50'}`}
+                    className={`min-h-11 min-w-0 px-2 py-2 text-[11px] font-black transition-colors ${currentPaymentMode === m ? 'bg-[#0f2b46] text-[#e0b83a]' : 'bg-white text-slate-500 hover:bg-slate-50'}`}
                   >
                     {m}
                   </button>
@@ -2363,11 +2365,11 @@ export function AdminSystemTab() {
             {F('TURN_CREDENTIAL', 'كلمة المرور', data.secretsSet.TURN_CREDENTIAL ? 'محفوظة — اكتب جديدة للتغيير' : '', 'password', 'نفس بيانات coturn (lt-cred-mech)')}
             {F('STUN_URLS', 'خوادم STUN (مفصولة بفواصل)', 'stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302', 'text', 'اكتشف العنوان العام — تُستخدم دائماً قبل TURN')}
           </div>
-          <div className="flex items-center justify-between">
-            <Badge className={data.turnConfigured ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}>
+          <div className="flex min-w-0 flex-col items-stretch gap-3 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between">
+            <Badge className={`max-w-full whitespace-normal text-right leading-relaxed [overflow-wrap:anywhere] ${data.turnConfigured ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
               {data.turnConfigured ? 'TURN مهيأ — اتصال مضمون عبر أي شبكة' : 'بدون TURN — الاتصال المباشر P2P عبر STUN فقط'}
             </Badge>
-            <Button onClick={save} disabled={saving} className="bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
+            <Button onClick={save} disabled={saving} className="h-auto min-h-11 w-full max-w-full shrink-0 whitespace-normal bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c] lg:w-auto">
               {saving ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <Save className="ml-2 h-4 w-4" />} حفظ إعدادات TURN
             </Button>
           </div>

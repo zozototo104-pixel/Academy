@@ -40,14 +40,23 @@ export default defineConfig({
     actionTimeout: 15_000,
     navigationTimeout: 45_000,
   },
-  projects: [
-    {
-      name: 'chromium',
-      use: {
-        ...devices['Desktop Chrome'],
-        viewport: { width: 1366, height: 900 },
-      },
-    },
-  ],
+  // The WebKit project is opt-in and restricted to the isolated full-journey
+  // runner. Ordinary deployed QA and production-safe smoke commands keep
+  // their existing Chromium behavior.
+  projects: process.env.BROWSER_JOURNEY_LOCAL === '1' && process.env.BROWSER_JOURNEY_ENGINE === 'webkit'
+    ? [{
+        name: 'webkit',
+        use: {
+          ...devices['Desktop Safari'],
+          viewport: { width: 1366, height: 900 },
+        },
+      }]
+    : [{
+        name: 'chromium',
+        use: {
+          ...devices['Desktop Chrome'],
+          viewport: { width: 1366, height: 900 },
+        },
+      }],
   outputDir: 'test-results',
 })

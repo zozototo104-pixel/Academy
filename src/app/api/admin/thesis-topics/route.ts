@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { audit } from '@/lib/notify'
 import { geminiCompleteJson } from '@/lib/gemini'
-import { emailThesisTopicDecision } from '@/lib/mailer'
+import { reviewThesisTitleRequest } from '@/lib/thesis-title-review'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 
 export const runtime = 'nodejs'
@@ -51,12 +51,21 @@ export async function GET(req: NextRequest) {
       }),
       db.thesisTopicRequest.findMany({
         where: programId ? { programId } : undefined,
-        include: { program: { select: { titleAr: true } }, user: { select: { name: true, email: true } }, topic: { select: { title: true } } },
+        include: { program: { select: { titleAr: true } }, user: { select: { name: true, email: true } }, topic: { select: { title: true } }, admission: { select: { id: true, reference: true, status: true } } },
         orderBy: [{ createdAt: 'desc' }],
         take: 100,
       }),
     ])
-    return NextResponse.json({ programs, topics, requests })
+    const unresolved = requests.filter(request => !request.admissionId)
+    const admissions = unresolved.length ? await db.admissionApplication.findMany({
+      where: { OR: unresolved.map(request => ({ userId: request.userId, programId: request.programId })) },
+      select: { id: true, userId: true, programId: true, reference: true, status: true, createdAt: true },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    }) : []
+    return NextResponse.json({ programs, topics, requests: requests.map(request => ({
+      ...request,
+      linkCandidates: request.admissionId ? [] : admissions.filter(admission => admission.userId === request.userId && admission.programId === request.programId),
+    })) })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
     console.error('admin thesis topics GET error:', e)
@@ -149,22 +158,33 @@ export async function PATCH(req: NextRequest) {
   try {
     const admin = await requireAdmin()
     const body = await req.json()
-    if (body?.requestId) {
-      const reqItem = await db.thesisTopicRequest.update({
-        where: { id: String(body.requestId) },
-        data: { status: body.status || 'PENDING', adminNote: clean(body.adminNote, 1500) || null, reviewedById: admin.id, reviewedAt: new Date() },
-        include: { user: { select: { name: true, email: true } }, topic: { select: { title: true } } },
+    if (body?.action === 'LINK_ADMISSION') {
+      const requestId = clean(body.requestId, 120)
+      const admissionId = clean(body.admissionId, 120)
+      const reason = clean(body.reason, 1500)
+      if (!requestId || !admissionId || reason.length < 10) return NextResponse.json({ error: 'حدد التسجيل وأدخل سببًا موثقًا للربط' }, { status: 400 })
+      const linked = await db.$transaction(async tx => {
+        const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "AdmissionApplication" WHERE "id" = ${admissionId} FOR UPDATE`
+        if (locked.length !== 1) return false
+        const [request, admission] = await Promise.all([
+          tx.thesisTopicRequest.findUnique({ where: { id: requestId } }),
+          tx.admissionApplication.findUnique({ where: { id: admissionId }, select: { id: true, userId: true, programId: true, reference: true } }),
+        ])
+        if (!request || request.admissionId !== null || !admission || admission.userId !== request.userId || admission.programId !== request.programId) return false
+        const changed = await tx.thesisTopicRequest.updateMany({ where: { id: requestId, admissionId: null, userId: request.userId, programId: request.programId }, data: { admissionId } })
+        if (changed.count !== 1) return false
+        // The scope correction and audit must commit together. No previous
+        // title, decision, score or file is edited by this operation.
+        await tx.auditLog.create({ data: { actorId: admin.id, actorName: admin.name || 'الإدارة',
+          action: 'LINK_THESIS_TOPIC_ADMISSION', entity: 'ThesisTopicRequest', entityId: requestId,
+          details: 'التسجيل ' + admission.reference + ' (' + admissionId + '): ' + reason,
+        } })
+        return true
       })
-      if (['APPROVED', 'NEEDS_REVISION', 'REJECTED'].includes(reqItem.status) && reqItem.user?.email) {
-        await emailThesisTopicDecision(
-          reqItem.user.email,
-          reqItem.user.name || 'الطالب',
-          reqItem.topic?.title || reqItem.proposedTitle,
-          reqItem.status,
-          reqItem.adminNote || undefined
-        )
-      }
-      return NextResponse.json({ ok: true, request: reqItem })
+      return linked ? NextResponse.json({ ok: true }) : NextResponse.json({ error: 'تعذر الربط: تحقق من تطابق الطالب والبرنامج وأن الطلب غير مربوط' }, { status: 409 })
+    }
+    if (body?.requestId) {
+      return await reviewThesisTitleRequest(admin, body)
     }
     const id = String(body?.id || '')
     if (!id) return NextResponse.json({ error: 'معرف العنوان مطلوب' }, { status: 400 })
@@ -182,6 +202,7 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ ok: true, topic })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
+    if (e?.message === 'THESIS_TITLE_SCOPE_CONFLICT') return NextResponse.json({ error: 'تغيّرت الخطة أو رُفع الملف بالتزامن؛ أعد تحميل الطلب' }, { status: 409 })
     console.error('admin thesis topics PATCH error:', e)
     return NextResponse.json({ error: 'تعذر تحديث عنوان بحث التخرج' }, { status: 500 })
   }

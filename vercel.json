@@ -7,6 +7,14 @@
   ],
   "crons": [
     {
+      "path": "/api/cron/thesis-processing",
+      "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/cron/thesis-eligibility",
+      "schedule": "*/15 * * * *"
+    },
+    {
       "path": "/api/cron/backup",
       "schedule": "0 2 * * *"
     },

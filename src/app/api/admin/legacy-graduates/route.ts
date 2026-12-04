@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
+import { certificateRestorationBlockReason } from '@/lib/certificate-identity'
 import { requireAdmin } from '@/lib/auth'
 import { adminPaginationMeta, cleanAdminQuery, parseAdminPagination } from '@/lib/admin-query'
 import {
@@ -122,7 +123,7 @@ export async function GET(req: NextRequest) {
       db.certificate.count({ where }),
     ])
 
-    return NextResponse.json({ certificates, total, pagination: adminPaginationMeta(page, pageSize, total) })
+    return NextResponse.json({ certificates: certificates.map(cert => ({ ...cert, restoreBlockedReason: certificateRestorationBlockReason(cert) })), total, pagination: adminPaginationMeta(page, pageSize, total) })
   } catch (error: any) {
     if (error?.message === 'UNAUTHORIZED') {
       return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 403 })

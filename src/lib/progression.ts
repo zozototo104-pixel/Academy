@@ -1,4 +1,4 @@
-import { readEnrollmentSnapshot } from './rules-snapshot'
+import { graduationResearchRequirement, readEnrollmentSnapshot } from './rules-snapshot'
 import { semesterApprovalState, storedSemesterApproval } from './semester-approval'
 import { compositionWeights } from './semester-grade'
 import { calculateSemesterReadiness } from './semester-readiness'
@@ -159,6 +159,8 @@ export async function semesterExamsSat(
 async function gateContext(client: AnyClient, enrollmentId: string) {
   const snapshot = await readEnrollmentSnapshot(client, enrollmentId).catch(() => null)
   return {
+    snapshotAvailable: snapshot !== null,
+    researchRequired: graduationResearchRequirement(snapshot),
     threshold: snapshot?.passThreshold ?? 50,
     requiredComponents: snapshot?.requirements?.requiredComponents ?? [],
     weights: snapshot?.weights ?? null,
@@ -265,19 +267,33 @@ export async function thesisGate(
   client: AnyClient,
   enrollment: { id: string; userId: string; programId: string },
   program: { category?: string | null; semestersCount?: number | null },
+  options?: { forSubmission?: boolean },
 ): Promise<GateVerdict & { required: boolean; cumulative: number | null }> {
   const ctx = await gateContext(client, enrollment.id)
   const category = program?.category || 'DIPLOMA'
-  const required = ctx.requiredComponents.includes('thesis')
-  if (!required) return { open: true, reasons: [], required: false, cumulative: null }
+  // A missing/corrupt frozen rules record is not evidence of an exemption.
+  // Keep an existing historical record readable, but do not open a new
+  // research submission until the actual academic rules can be verified.
+  if (!ctx.snapshotAvailable || !ctx.weights || !ctx.requiredComponents.length || ctx.researchRequired === null) {
+    return { open: false, reasons: ['تعذر التحقق من لقطة القواعد الأكاديمية لهذا التسجيل؛ راجع الإدارة'], required: true, cumulative: null }
+  }
+  const required = ctx.researchRequired
+  // A registration without a graduation research requirement bypasses the
+  // research graduation gate, but cannot initiate the research workflow.
+  if (!required) return options?.forSubmission
+    ? { open: false, reasons: ['هذا التسجيل لا يتطلب بحث تخرج'], required: false, cumulative: null }
+    : { open: true, reasons: [], required: false, cumulative: null }
   let footprint: boolean
   try {
     footprint = await hasLifecycleFootprint(client, enrollment.id)
   } catch {
-    return { open: false, reasons: ['تعذر التحقق من نتائج الفصول المعتمدة؛ أعد المحاولة لاحقًا'], required: true, cumulative: null }
+    return { open: false, reasons: ['تعذر التحقق من نتائج الفصول المعتمدة؛ أعد المحاولة لاحقًا'], required, cumulative: null }
   }
-  if (!footprint) return { open: true, reasons: [], required: true, cumulative: null }
+  if (!footprint) return { open: true, reasons: [], required, cumulative: null }
   const semestersCount = ctx.semestersCount ?? program?.semestersCount ?? 2
+  if (!Number.isInteger(semestersCount) || semestersCount < 1 || semestersCount > 24) {
+    return { open: false, reasons: ['عدد الفصول المعتمد غير صالح؛ راجع الإدارة'], required, cumulative: null }
+  }
   const reasons: string[] = []
   const approvedScores: number[] = []
   for (let s = 1; s <= semestersCount; s++) {
@@ -292,7 +308,7 @@ export async function thesisGate(
       continue
     }
     const stored = await storedSemesterApproval(client, enrollment.id, s).catch(() => null)
-    if (stored?.score == null) {
+    if (typeof stored?.score !== 'number' || !Number.isFinite(stored.score)) {
       reasons.push(`نتيجة الفصل ${s} المعتمدة بلا معدل مخزّن`)
       continue
     }
@@ -314,5 +330,5 @@ export async function thesisGate(
   // otherwise failing cumulative result. Never require a passing
   // pre-thesis average just to let the student submit that work.
   // Final certificate issuance still rechecks the FULL weighted score.
-  return { open: reasons.length === 0, reasons, required: true, cumulative }
+  return { open: reasons.length === 0, reasons, required, cumulative }
 }

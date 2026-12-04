@@ -165,7 +165,7 @@ async function main() {
   process.env.DATABASE_URL = databaseUrl
   const { db } = await import('@/lib/db')
   dbRef = db
-  const { releaseStaleGrantOperations, notifyWaitlistForFreeSeats } = await import('@/lib/scholarship-waitlist')
+  const { releaseStaleGrantOperations, notifyWaitlistForFreeSeats, joinScholarshipWaitlist } = await import('@/lib/scholarship-waitlist')
 
   await db.user.createMany({
     data: [
@@ -339,6 +339,198 @@ async function main() {
     (await statusOf(oldIssuingLinked.id)) === 'ISSUING', `status=${await statusOf(oldIssuingLinked.id)}`)
   check('E: settlement retains old unlinked ISSUING for safe manual reconciliation',
     (await statusOf(oldIssuingAbandoned.id)) === 'ISSUING', `status=${await statusOf(oldIssuingAbandoned.id)}`)
+
+  // F: pausing wins the definition lock. Call the actual waitlist library
+  // while that row is locked, then commit the pause. It must reread active
+  // after the lock, reject with the business error and write no queue row.
+  const raceProgram = await db.program.create({ data: {
+    slug: 'pg-grants-join-race', titleAr: 'اختبار الانتظار', description: 'isolated test', category: 'DIPLOMA',
+  } })
+  const raceStudent = await db.user.create({ data: {
+    email: 'join-race@grants.test', name: 'Join race', password: 'test-only-not-a-login', role: 'STUDENT', status: 'ACTIVE',
+  } })
+  const raceAdmission = await db.admissionApplication.create({ data: {
+    reference: 'PG-GRANTS-JOIN-RACE', fullName: raceStudent.name, email: raceStudent.email, phone: '0000000000',
+    country: 'test', education: 'HIGH_SCHOOL', program: raceProgram.titleAr, programId: raceProgram.id, userId: raceStudent.id,
+  } })
+  const raceCampaign = await db.scholarshipDefinition.create({ data: {
+    title: 'اختبار إيقاف المنحة', scope: 'PROGRAM', coverage: 'TUITION', valueMode: 'FULL',
+    reason: 'isolated race test', active: true, programs: { create: { programId: raceProgram.id, seats: 1 } },
+  } })
+  await db.scholarshipGrantOperation.create({ data: {
+    definitionId: raceCampaign.id, userId: settleUser.id, programId: raceProgram.id,
+    status: 'APPROVED', expectedCodes: 1, expectedCents: 1000,
+  } })
+  const joinArgs = { userId: raceStudent.id, admissionId: raceAdmission.id, definitionId: raceCampaign.id }
+  let signalLocked!: () => void
+  const lockAcquired = new Promise<void>(resolve => { signalLocked = resolve })
+  let releasePause!: () => void
+  const pauseGate = new Promise<void>(resolve => { releasePause = resolve })
+  const stop = db.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "ScholarshipDefinition" WHERE id = ${raceCampaign.id} FOR UPDATE`
+    signalLocked()
+    await pauseGate
+    await tx.scholarshipDefinition.update({ where: { id: raceCampaign.id }, data: { active: false } })
+  }, { timeout: 15000 })
+  await Promise.race([lockAcquired, stop])
+  let joinSettled = false
+  const joining = Promise.allSettled([joinScholarshipWaitlist(db, joinArgs)]).then(result => { joinSettled = true; return result[0] })
+  try {
+    // Observe actual PostgreSQL contention, not just an arbitrary sleep.
+    const until = Date.now() + 3000
+    let blocked = false
+    while (Date.now() < until && !joinSettled) {
+      const waits = await db.$queryRaw<Array<{ count: bigint }>>`SELECT count(*) AS count FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND query LIKE '%ScholarshipDefinition%'`
+      if (Number(waits[0].count) > 0) { blocked = true; break }
+      await sleep(25)
+    }
+    check('F: join contends for the same definition lock as pause', blocked && !joinSettled, 'observed lock wait=' + blocked)
+  } finally { releasePause() }
+  await stop
+  const joinOutcome = await joining
+  check('F: join loses to committed pause with WAITLIST_CAMPAIGN_CLOSED',
+    joinOutcome.status === 'rejected' && joinOutcome.reason?.code === 'WAITLIST_CAMPAIGN_CLOSED', 'outcome=' + joinOutcome.status)
+  check('F: losing join leaves no waitlist row and reserves no additional seat',
+    await db.scholarshipWaitlistEntry.count({ where: { definitionId: raceCampaign.id } }) === 0
+      && await db.scholarshipGrantOperation.count({ where: { definitionId: raceCampaign.id } }) === 1,
+    'waitlist=' + await db.scholarshipWaitlistEntry.count({ where: { definitionId: raceCampaign.id } }))
+
+  // G: when joining commits first, a subsequent pause preserves the entry.
+  await db.scholarshipDefinition.update({ where: { id: raceCampaign.id }, data: { active: true } })
+  let signalJoined!: () => void
+  let releaseJoin!: () => void
+  const joinedGate = new Promise<void>(resolve => { signalJoined = resolve })
+  const finishJoin = new Promise<void>(resolve => { releaseJoin = resolve })
+  const winningJoin = db.$transaction(async tx => {
+    const entry = await joinScholarshipWaitlist(tx, joinArgs)
+    signalJoined()
+    await finishJoin
+    return entry
+  }, { timeout: 15000 })
+  await Promise.race([joinedGate, winningJoin])
+  let stopSettled = false
+  const laterStop = db.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "ScholarshipDefinition" WHERE id = ${raceCampaign.id} FOR UPDATE`
+    await tx.scholarshipDefinition.update({ where: { id: raceCampaign.id }, data: { active: false } })
+  }, { timeout: 15000 }).then(() => { stopSettled = true })
+  try {
+    const until = Date.now() + 3000
+    let blocked = false
+    while (Date.now() < until && !stopSettled) {
+      const waits = await db.$queryRaw<Array<{ count: bigint }>>`SELECT count(*) AS count FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND query LIKE '%ScholarshipDefinition%'`
+      if (Number(waits[0].count) > 0) { blocked = true; break }
+      await sleep(25)
+    }
+    check('G: stop waits for in-flight joining transaction', blocked && !stopSettled, 'observed lock wait=' + blocked)
+  } finally { releaseJoin() }
+  const winner = await winningJoin
+  await laterStop
+  const savedWinner = await db.scholarshipWaitlistEntry.findUnique({ where: { id: winner.id } })
+  check('G: committed join is retained when campaign stops afterwards',
+    savedWinner?.status === 'WAITING' && (await db.scholarshipDefinition.findUnique({ where: { id: raceCampaign.id } }))?.active === false,
+    'entry=' + savedWinner?.status)
+  check('G: joining never reserves additional seats',
+    await db.scholarshipGrantOperation.count({ where: { definitionId: raceCampaign.id } }) === 1, 'one original occupying operation')
+
+  // H: use the real PostgreSQL transaction and force an actual unique-key
+  // violation on the platform notification insert, after the waitlist and
+  // outbox claims have been written. No schema changes or real mail sends.
+  const faultCampaign = await db.scholarshipDefinition.create({ data: {
+    title: 'Waitlist transaction rollback fixture', scope: 'PROGRAM', coverage: 'TUITION',
+    valueMode: 'PERCENT', value: 2500, reason: 'isolated transaction test', active: true,
+    programs: { create: [{ programId: 'pg-g-program', seats: 1 }] },
+  } })
+  const faultUsers = [
+    { id: 'pg-g-user-h1', email: 'h1@grants.test', name: 'H1', password: 'test-only-not-a-login', role: 'STUDENT', status: 'DISABLED' },
+    { id: 'pg-g-user-h2', email: 'h2@grants.test', name: 'H2', password: 'test-only-not-a-login', role: 'STUDENT', status: 'ACTIVE' },
+    { id: 'pg-g-user-h3', email: 'h3@grants.test', name: 'H3', password: 'test-only-not-a-login', role: 'STUDENT', status: 'ACTIVE' },
+  ]
+  await db.user.createMany({ data: faultUsers })
+  const faultEntries: Array<{ id: string; userId: string }> = []
+  for (const [index, user] of faultUsers.entries()) {
+    faultEntries.push(await db.scholarshipWaitlistEntry.create({ data: {
+      definitionId: faultCampaign.id, programId: 'pg-g-program', userId: user.id,
+      status: 'WAITING', createdAt: new Date(Date.now() - (3 - index) * 1000),
+    } }))
+  }
+  const [disabledEntry, activeEntry, followingEntry] = faultEntries
+  const recipientIds = faultUsers.map(user => user.id)
+  const noticeWhere = { type: 'SCHOLARSHIP_WAITLIST_OPENING', userId: { in: recipientIds } }
+  const outboxWhere = { kind: 'SCHOLARSHIP_WAITLIST_OPENING', recipientUserId: { in: recipientIds } }
+  const duplicate = await db.notification.create({ data: {
+    userId: activeEntry.userId, type: 'GRANTS_TEST_FIXTURE', title: 'Duplicate primary key fixture', body: 'Synthetic test only',
+  } })
+  let reachedInsert = false
+  let pgConflict = false
+  let claimsPersistedInsideTransaction = false
+  const failingClient = {
+    $transaction: (run: (tx: any) => Promise<number>) => db.$transaction(async tx => {
+      // Forward every model used by the production pass to the same real
+      // transaction; only inject a duplicate primary key at the final insert.
+      return run({
+        $queryRaw: tx.$queryRaw.bind(tx),
+        scholarshipDefinition: tx.scholarshipDefinition,
+        scholarshipGrantOperation: tx.scholarshipGrantOperation,
+        scholarshipGrantLink: tx.scholarshipGrantLink,
+        paymentWaiverCode: tx.paymentWaiverCode,
+        scholarshipWaitlistEntry: tx.scholarshipWaitlistEntry,
+        user: tx.user,
+        notificationOutbox: tx.notificationOutbox,
+        notification: { create: async ({ data }: any) => {
+          reachedInsert = data.userId === activeEntry.userId
+          const entry = await tx.scholarshipWaitlistEntry.findUnique({ where: { id: activeEntry.id } })
+          const queued = await tx.notificationOutbox.findFirst({ where: outboxWhere })
+          claimsPersistedInsideTransaction = entry?.status === 'NOTIFIED'
+            && !!entry.releaseKey && queued?.status === 'SENT' && queued.recipientUserId === activeEntry.userId
+          try {
+            return await tx.notification.create({ data: { ...data, id: duplicate.id } })
+          } catch (error) {
+            pgConflict = typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002'
+            throw error
+          }
+        } },
+      })
+    }),
+  }
+  const failedPass = await notifyWaitlistForFreeSeats(failingClient, faultCampaign.id, 'pg-g-program')
+  check('H: actual PostgreSQL insert conflict occurs after both transactional claims',
+    reachedInsert && pgConflict && claimsPersistedInsideTransaction && failedPass === 0,
+    'insert=' + reachedInsert + ' conflict=' + pgConflict + ' claims=' + claimsPersistedInsideTransaction)
+  const rolledBack = await db.scholarshipWaitlistEntry.findMany({ where: { definitionId: faultCampaign.id } })
+  check('H: PostgreSQL rolls back every waitlist claim and queued/platform notice',
+    rolledBack.length === 3 && rolledBack.every(entry => entry.status === 'WAITING' && entry.releaseKey === null)
+      && await db.notificationOutbox.count({ where: outboxWhere }) === 0
+      && await db.notification.count({ where: noticeWhere }) === 0,
+    'waiting=' + rolledBack.filter(entry => entry.status === 'WAITING').length)
+  const recovered = await notifyWaitlistForFreeSeats(db, faultCampaign.id, 'pg-g-program')
+  const duplicatePass = await notifyWaitlistForFreeSeats(db, faultCampaign.id, 'pg-g-program')
+  const restoredRows = await db.scholarshipWaitlistEntry.findMany({ where: { definitionId: faultCampaign.id } })
+  const restoredOutbox = await db.notificationOutbox.findMany({ where: outboxWhere })
+  const restoredNotices = await db.notification.findMany({ where: noticeWhere })
+  check('H: retry invites only the first active student, once',
+    recovered === 1 && duplicatePass === 0
+      && restoredRows.find(entry => entry.id === disabledEntry.id)?.status === 'WAITING'
+      && restoredRows.find(entry => entry.id === activeEntry.id)?.status === 'NOTIFIED'
+      && restoredRows.find(entry => entry.id === followingEntry.id)?.status === 'WAITING'
+      && restoredOutbox.length === 1 && restoredOutbox[0].status === 'SENT'
+      && restoredOutbox[0].recipientUserId === activeEntry.userId && restoredOutbox[0].sentAt !== null
+      && restoredNotices.length === 1 && restoredNotices[0].userId === activeEntry.userId,
+    'retry=' + recovered + ' repeat=' + duplicatePass + ' outbox=' + restoredOutbox.length + ' notices=' + restoredNotices.length)
+
+  // I: an old invitation to a now-disabled account must not consume the
+  // opening budget. Preserve the old history and notify the next active one.
+  await db.user.update({ where: { id: activeEntry.userId }, data: { status: 'DISABLED' } })
+  const nextPass = await notifyWaitlistForFreeSeats(db, faultCampaign.id, 'pg-g-program')
+  const finalPass = await notifyWaitlistForFreeSeats(db, faultCampaign.id, 'pg-g-program')
+  const finalOutbox = await db.notificationOutbox.findMany({ where: outboxWhere })
+  const finalNotices = await db.notification.findMany({ where: noticeWhere })
+  const nextEntry = await db.scholarshipWaitlistEntry.findUnique({ where: { id: followingEntry.id } })
+  check('I: previously invited inactive account does not block the next active account',
+    nextPass === 1 && finalPass === 0 && nextEntry?.status === 'NOTIFIED'
+      && finalOutbox.length === 2 && finalOutbox.every(row => row.status === 'SENT')
+      && finalOutbox.some(row => row.recipientUserId === followingEntry.userId)
+      && finalNotices.length === 2 && finalNotices.some(row => row.userId === followingEntry.userId),
+    'next=' + nextPass + ' repeat=' + finalPass + ' outbox=' + finalOutbox.length + ' notices=' + finalNotices.length)
 
   if (failures.length) {
     console.error(`\nGRANTS_PG: ${failures.length} assertion(s) failed`)

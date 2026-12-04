@@ -216,6 +216,7 @@ interface UnitInfo {
 }
 
 interface ProgressData {
+  researchRequired?: boolean | null
   enrollmentId: string
   archiveMode: 'GRADUATED' | 'EXPIRED' | null
   program: {
@@ -715,6 +716,7 @@ export function DashboardView() {
       }
       setDashboardTab(tab => {
         if (d.archiveMode && ['guide', 'supervision', 'thesis'].includes(tab)) return 'programs'
+        if (tab === 'thesis' && d.researchRequired !== true) return 'programs'
         // Availability must be rechecked for the new program before showing these tabs.
         if (switched && ['guide', 'lectures'].includes(tab)) return 'programs'
         return tab
@@ -906,6 +908,7 @@ export function DashboardView() {
   const hasStudyApplication = (studentSummary?.summary?.studyRequests || 0) > 0 || !!studentSummary?.summary?.latestStudy
   const hasServiceApplication = (studentSummary?.summary?.serviceRequests || 0) > 0 || serviceDeliverables.length > 0
   const hasProgramDashboard = enrollments.length > 0
+  const showResearchTab = hasProgramDashboard && active?.researchRequired === true && !active.archiveMode
   const hasStudyIdentity = hasProgramDashboard || hasStudyApplication
   const showDeliverablesTab = !hasStudyIdentity || hasServiceApplication
   const myProgramIds = new Set(enrollments.map((e) => e.programId))
@@ -929,7 +932,7 @@ export function DashboardView() {
     }
     if (studentSummary?.summary?.requiredAction) {
       const a = studentSummary.summary.requiredAction
-      return { title: a.title, text: a.body, tab: a.target }
+      if (a.target !== 'thesis' || showResearchTab) return { title: a.title, text: a.body, tab: a.target }
     }
     if (!active) return null
     const pendingAssignment = assignments.find((a) => !a.submission || a.submission.status === 'NEEDS_REVISION')
@@ -951,7 +954,9 @@ export function DashboardView() {
         tab: 'programs',
       }
     }
-    return { title: 'تابع بحث التخرج أو شهادتك', text: 'أكملت متطلبات الدراسة الأساسية لهذا البرنامج. انتقل إلى بحث التخرج أو الشهادات حسب حالتك.', tab: 'thesis' }
+    if (showResearchTab) return { title: 'تابع بحث التخرج', text: 'أكملت متطلبات الدراسة الأساسية لهذا البرنامج. تابع مسار البحث وفق قواعد تسجيلك.', tab: 'thesis' }
+    if (active.researchRequired === false) return { title: 'تابع تخرجك وشهادتك', text: 'تابع اعتماد نتائجك واستكمال متطلبات التخرج وإصدار الشهادة.', tab: 'certs' }
+    return { title: 'تابع متطلبات تسجيلك', text: 'راجع الإدارة للتحقق من القواعد الأكاديمية لهذا التسجيل.', tab: 'programs' }
   })()
 
   const semesterStudyPlans = active?.semesterExams?.map((exam: any) => {
@@ -1083,7 +1088,7 @@ export function DashboardView() {
   }
 
   const selectDashboardTab = (tab: string) => {
-    setDashboardTab(tab)
+    setDashboardTab(tab === 'thesis' && !showResearchTab ? 'programs' : tab)
     scrollToDashboardContent()
   }
 
@@ -1130,7 +1135,7 @@ export function DashboardView() {
     { value: 'deliverables', label: 'المخرجات والخدمات', show: showDeliverablesTab },
     { value: 'notifications', label: 'الإشعارات والتنبيهات', show: true },
     { value: 'messages', label: 'رسائل الإدارة', show: true },
-    { value: 'thesis', label: 'بحث التخرج والمناقشة', show: hasProgramDashboard && !active?.archiveMode },
+    { value: 'thesis', label: 'بحث التخرج والمناقشة', show: showResearchTab },
     { value: 'transcript', label: 'السجل الأكاديمي', show: hasProgramDashboard },
     { value: 'certs', label: 'الشهادات', show: hasProgramDashboard },
   ].filter((item) => item.show)
@@ -1572,7 +1577,7 @@ export function DashboardView() {
               <TabsTrigger value="messages" className="text-[11px] font-bold sm:text-sm">
                 <MessageCircle className="ml-1 hidden h-3.5 w-3.5 sm:inline" /> رسائل الإدارة
               </TabsTrigger>
-              {hasProgramDashboard && !active?.archiveMode && (
+              {showResearchTab && (
                 <TabsTrigger value="thesis" className="text-[11px] font-bold sm:text-sm">
                   <FileText className="ml-1 hidden h-3.5 w-3.5 sm:inline" /> بحث التخرج
                 </TabsTrigger>
@@ -2548,7 +2553,7 @@ export function DashboardView() {
             </TabsContent>
 
             <TabsContent value="thesis" className="mt-6">
-              {!active?.archiveMode && dashboardTab === 'thesis' ? <ThesisTab /> : null}
+              {showResearchTab && dashboardTab === 'thesis' ? <ThesisTab /> : null}
             </TabsContent>
 
             <TabsContent value="transcript" className="mt-6">

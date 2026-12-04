@@ -30,12 +30,17 @@ const admissionApp: any = {
   notes: null,
 }
 
+const thesisAdmission = { id: 'app-1', userId: 'student-1', programId: 'prog-1', status: 'THESIS', thesisDeadline: null }
 const txMock: any = {
+  admissionApplication: { findUnique: async () => thesisAdmission, count: async () => 1 },
+  enrollment: { findUnique: async () => ({ id: 'enr-1', status: 'ACTIVE' }) },
+  $queryRaw: async () => [{ id: 'locked' }],
   admissionDocument: {
     create: async ({ data }: any) => ({ id: 'doc-new', ...data }),
     findMany: async () => state.supersededDocKeys.map((storageKey) => ({ storageKey })),
     deleteMany: async () => ({ count: state.supersededDocKeys.length }),
   },
+  thesisFileVersion: { create: async ({ data }: any) => { state.archived = data } },
   thesisChunk: { deleteMany: async () => ({ count: 0 }) },
   thesisUploadChunk: { deleteMany: async () => ({ count: 0 }) },
   thesisSubmission: {
@@ -51,7 +56,7 @@ const txMock: any = {
 mock.module('@/lib/db', () => ({
   db: {
     $transaction: async (fn: any) => fn(txMock),
-    admissionApplication: { findFirst: async () => admissionApp, update: async () => ({}) },
+    admissionApplication: { findFirst: async () => admissionApp, findUnique: async () => thesisAdmission, count: async () => 1, update: async () => ({}) },
     admissionDocument: { findMany: async () => [] },
     thesisSubmission: {
       findFirst: async () => ({
@@ -100,7 +105,7 @@ mock.module('@/lib/db', () => ({
       // فحص نافذة الفصل في تسليم الواجب (خطة دورة التخرج، المرحلة 4) يقرأ
       // الالتحاق بـ findUnique؛ بلا برنامج معروف في عالم الاختبار تبقى
       // النافذة مفتوحة كما كانت قبل تلك المرحلة.
-      findUnique: async () => ({ id: 'enr-1', createdAt: new Date() }),
+      findUnique: async () => ({ id: 'enr-1', status: 'ACTIVE', createdAt: new Date() }),
     },
     assignmentSubmission: {
       findUnique: async () => ({ status: 'SUBMITTED', fileStorageKey: state.existingSubmissionKey }),
@@ -189,7 +194,7 @@ describe('وثائق الالتحاق المستبدلة', () => {
 })
 
 describe('ملف الأطروحة المعاد رفعه', () => {
-  test('إكمال رفع جديد يحذف النسخة السابقة من التخزين', async () => {
+  test('إكمال رفع جديد يحفظ الملف السابق بنسخة مؤرشفة', async () => {
     currentUser = STUDENT
     const form = new FormData()
     form.set('thesisId', 'thesis-1')
@@ -201,7 +206,8 @@ describe('ملف الأطروحة المعاد رفعه', () => {
     form.set('mimeType', 'application/pdf')
     const res = await thesisUpload.POST(new NextRequest('http://localhost/api/thesis/upload-chunk', { method: 'POST', body: form }))
     expect(res.status).toBe(200)
-    expect(deleted).toEqual(['thesis/old-thesis.pdf'])
+    expect(deleted).toEqual([])
+    expect(state.archived.storageKey).toBe('thesis/old-thesis.pdf')
   })
 
   test('أول رفع لملف أطروحة (لا مفتاح سابق) لا يحذف شيئاً', async () => {

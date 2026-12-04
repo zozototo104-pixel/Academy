@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { __resetTextAiStateForTests, textAiComplete, textAiDiagnostics } from '../src/lib/text-ai'
+import { __resetTextAiStateForTests, textAiComplete, textAiCompleteJson, textAiDiagnostics } from '../src/lib/text-ai'
+import { scientificGroupResponseJsonSchema, parseScientificOutput } from '../src/lib/thesis-scientific-report'
 
 type FetchCall = { url: string; init?: RequestInit }
 
@@ -184,7 +185,53 @@ async function runCase(name: string, test: () => Promise<void>) {
   }
 }
 
+async function scientificReportStructuredTransport() {
+  process.env.GEMINI_API_KEY = 'mock-gemini-key'
+  process.env.AI_TEXT_PROVIDER = 'GEMINI'
+  process.env.AI_AUTO_MODE_ENABLED = 'false'
+  process.env.AI_ACADEMIC_ALLOWLIST_STRICT = 'false'
+  process.env.AI_ACADEMIC_ALLOWLIST = 'GEMINI:gemini-3.8-flash,GEMINI:gemini-3.5-flash-lite'
+  process.env.GEMINI_TEXT_MODEL = 'gemini-3.8-flash'
+  const finding = { assessment: 'Synthetic observation', evidence: [] }
+  const report = {
+    executiveSummary: finding, methodologySuitability: finding, literatureEvaluation: finding,
+    resultsAlignment: finding, titleConsistency: finding, citationQuality: finding,
+    strengths: [], weaknesses: [], readiness: { ...finding, level: 'INSUFFICIENT_EVIDENCE' },
+  }
+  const accepted = new Set(['gemini-3.8-flash', 'gemini-3.5-flash-lite'])
+  const attempts: string[] = []
+  await withMockFetch(
+    call => {
+      if (/\/models\?/.test(call.url) && !call.url.includes(':generateContent')) {
+        return Response.json({ models: [...accepted, 'gemini-2.5-pro', 'gemini-computer-use-preview'].map(name => ({
+          name: 'models/' + name, supportedGenerationMethods: ['generateContent'],
+        })) })
+      }
+      const model = decodeURIComponent(call.url.match(/\/models\/([^:]+):generateContent/)?.[1] || '')
+      assert.ok(accepted.has(model), 'Unapproved model reached the report transport: ' + model)
+      const body = JSON.parse(String(call.init?.body))
+      assert.equal(body.generationConfig.responseMimeType, 'application/json')
+      assert.deepEqual(body.generationConfig.responseJsonSchema, scientificGroupResponseJsonSchema)
+      attempts.push(model)
+      const output = attempts.length === 1 ? JSON.stringify([report]) : JSON.stringify(report)
+      return Response.json({ candidates: [{ content: { parts: [{ text: output }] } }] })
+    },
+    async () => {
+      const raw = await textAiCompleteJson({
+        system: 'Return one scientific group object', history: [{ role: 'user', text: 'Synthetic source' }],
+        taskLevel: 'ACADEMIC_CRITICAL', purpose: 'ANALYSIS', taskType: 'THESIS_DIGEST',
+        geminiResponseJsonSchema: scientificGroupResponseJsonSchema,
+        validate: text => { parseScientificOutput(text) },
+      })
+      assert.deepEqual(parseScientificOutput(raw), report)
+      assert.equal(attempts.length, 2)
+      assert.equal(new Set(attempts).size, 2, 'Array response must fall through to another approved model')
+    },
+  )
+}
+
 async function main() {
+  await runCase('scientificReportStructuredTransport', scientificReportStructuredTransport)
   await runCase('criticalGeminiFailureFallsThroughToUnoRouter', criticalGeminiFailureFallsThroughToUnoRouter)
   await runCase('generalKeepsExistingGatewayBehavior', generalKeepsExistingGatewayBehavior)
   await runCase('invalidAcademicAllowlistIsRejected', invalidAcademicAllowlistIsRejected)

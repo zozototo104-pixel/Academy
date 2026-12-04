@@ -177,6 +177,9 @@ export interface TextAiCallOpts {
   temperature?: number
   maxOutputTokens?: number
   json?: boolean
+  // Optional provider schema for a specific JSON task. The caller's validate
+  // callback remains mandatory for interpreting the output.
+  geminiResponseJsonSchema?: Record<string, unknown>
   // Scoped to book enrichment when APINEX's structured-output compatibility fails.
   apinexPromptOnlyJson?: boolean
   routerPolicy?: TextAiRouterPolicy
@@ -3797,6 +3800,9 @@ async function callGemini(key: string, model: string, opts: TextAiCallOpts): Pro
       generationConfig: {
         maxOutputTokens: opts.maxOutputTokens ?? (opts.json ? 4096 : 2048),
         responseMimeType: opts.json ? 'application/json' : undefined,
+        ...(opts.json && opts.geminiResponseJsonSchema
+          ? { responseJsonSchema: opts.geminiResponseJsonSchema }
+          : {}),
       },
     }),
   }, providerAttemptTimeoutMs(opts), opts.deadlineMs)
@@ -3997,6 +4003,18 @@ export function __testNvidiaCompatSmartFilterSmokeForTests(): { models: string[]
 async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts): Promise<{ text: string; jsonOk?: boolean; retriedJson?: boolean }> {
   const first = await callProvider(provider, s, key, model, opts)
   if (!opts.json) return { text: first }
+  if (opts.geminiResponseJsonSchema) {
+    // Do not extract objects from arrays, repair broken structure or rewrite
+    // literal quotations in schema-bound reports. Validate the exact response.
+    try {
+      const parsed: unknown = JSON.parse(first)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('ROOT_OBJECT_REQUIRED')
+      return { text: first, jsonOk: true }
+    } catch {
+      const error = Object.assign(new Error('SCHEMA_VALIDATION_FAILED: expected one JSON object'), { code: 'SCHEMA_VALIDATION_FAILED' })
+      throw error
+    }
+  }
   const repaired = tryRepairJsonText(first)
   if (repaired.ok) return { text: repaired.text, jsonOk: true }
 
@@ -4174,6 +4192,17 @@ function applyModelRestriction(models: string[], provider: string, restrictToMod
 
 export function __testApplyModelRestrictionForTests(models: string[], provider: string, restrictToModels?: readonly TextAiPreferredModel[]): string[] {
   return applyModelRestriction(models, provider, restrictToModels)
+}
+
+// For a schema-bound scientific report, intersect the router's candidate
+// pool with the configured academic allowlist. Do not override paid,
+// health, cooldown, stage restrictions or the AUTO qualified ranking.
+// Models retired for a particular test key are not globally blacklisted.
+function structuredReportCandidateAllowed(s: Settings, provider: ConcreteProvider, model: string): boolean {
+  return providerModelListContains(s.academicAllowlist, provider, model)
+    && academicModelAllowed(provider, model)
+    && modelCapabilityAllowed(model)
+    && !/computer[-_. ]?use/i.test(model)
 }
 
 function strictCandidateModelsForRequest(s: Settings, provider: ConcreteProvider, models: string[], taskLevel: TextAiTaskLevel, verifierCall: boolean, autoOverride = false): string[] {
@@ -4519,7 +4548,8 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   // different, transient answer and records nothing.
   const autoResolution = resolveAutoCandidates({
     autoMode: s.autoMode && effectiveOpts.skipAutoSelection !== true,
-    ranking: s.autoRankings[effectiveOpts.purpose || 'CHAT'] || [],
+    ranking: (s.autoRankings[effectiveOpts.purpose || 'CHAT'] || []).filter(candidate =>
+      !effectiveOpts.geminiResponseJsonSchema || structuredReportCandidateAllowed(s, candidate.provider as ConcreteProvider, candidate.model)),
     purpose: effectiveOpts.purpose,
     taskType: effectiveOpts.taskType,
     excludeProviders: [...excluded],
@@ -4715,6 +4745,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       if (!eligibleFamily(model)) noteNoCandidate(provider, model, sameProviderAlborihiReview && alborihiModelFamily(s, model) === 'unknown' ? 'FAMILY_UNKNOWN' : 'SAME_FAMILY_AS_GENERATOR')
     }
     const baseModels = candidateModels
+      .filter((model) => !effectiveOpts.geminiResponseJsonSchema || structuredReportCandidateAllowed(s, provider, model))
       .filter(eligibleFamily)
       .filter((model) => effectiveOpts.skipAutoSelection || modelSupportsVisionAttachment(provider, model, modelCapabilitiesFor(provider, s, model), attachments))
     const orderedModels = stickyFirst && usableSticky && usableSticky.provider === provider && baseModels.includes(usableSticky.model)

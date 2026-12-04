@@ -1,18 +1,26 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { defenseGuestInviteProblem, findInviteByToken } from '@/lib/defense-invites'
+import { defenseGuestInviteProblem, findInviteByToken, legacyDefenseAdmissionMatches } from '@/lib/defense-invites'
+import { loadDefenseRoomResearch, managedGuestLinkValid } from '@/lib/managed-defense-room'
 
 // تحقق علني من رابط دعوة مناقش خارجي — الرابط نفسه هو الاعتماد.
 // الدعوة غير الصالحة لا تكشف أي تفاصيل عن المناقشة.
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ token: string }> }) {
   try {
     const { token } = await params
-    const invite = await findInviteByToken(db as any, token)
+    // The invite and meeting destination must be read from the same snapshot.
+    return await db.$transaction(async tx => {
+    const invite = await findInviteByToken(tx, token)
     const problem = defenseGuestInviteProblem(invite)
     if (problem) {
       return NextResponse.json({ status: problem }, { status: problem === 'NOT_FOUND' ? 404 : 410 })
     }
-    const thesis = await db.thesisSubmission.findUnique({
+    const scope = await loadDefenseRoomResearch(tx, invite.thesisId)
+    const session = scope?.defenseSessions?.[0]
+    if (!scope || (session ? !managedGuestLinkValid(scope, session, invite) : !!invite.sessionId || !await legacyDefenseAdmissionMatches(scope, tx))) {
+      return NextResponse.json({ status: 'REVOKED' }, { status: 410, headers: { 'Cache-Control': 'no-store' } })
+    }
+    const thesis = await tx.thesisSubmission.findUnique({
       where: { id: invite.thesisId },
       select: {
         id: true,
@@ -42,6 +50,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ tok
       expiresAt: invite.expiresAt,
       thesis: {
         id: thesis.id,
+        sessionId: session?.id ?? null,
         title: thesis.title,
         abstract: thesis.abstract,
         defenseDate: thesis.defenseDate,
@@ -51,7 +60,8 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ tok
         defenseMeetingUrl: meetingUrlOpen ? thesis.defenseMeetingUrl : null,
       },
       studentName: thesis.user?.name || 'الطالب',
-    })
+    }, { headers: { 'Cache-Control': 'no-store' } })
+    }, { isolationLevel: 'RepeatableRead' })
   } catch (e) {
     console.error('defense guest validate error:', e)
     return NextResponse.json({ status: 'ERROR' }, { status: 500 })

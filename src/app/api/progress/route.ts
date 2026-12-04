@@ -14,6 +14,7 @@ import { SEMESTER_DECISION_ACTIVE, withdrawSemesterRaise } from '@/lib/semester-
 import { getSemesterDecisionBrief, requestSemesterDecision } from '@/lib/semester-raise'
 import { canReadEnrollmentStudy, enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { submissionWindowCheck } from '@/lib/semester-lifecycle'
+import { graduationResearchRequirement, readEnrollmentSnapshot } from '@/lib/rules-snapshot'
 
 // GET /api/progress?programId=xxx — تفاصيل البرنامج مع وحداته وتقدم الطالب
 export async function GET(req: NextRequest) {
@@ -182,6 +183,7 @@ export async function GET(req: NextRequest) {
     ])
     const semesterTracking = await getStudentSemesterTracking(db, { userId: user.id, programId, finalGrade: grade }).catch(() => null)
     const finalExam = semesterExams[0] || null
+    const researchRequired = graduationResearchRequirement(await readEnrollmentSnapshot(db, enrollment.id), program.category)
 
     return NextResponse.json({
       program: {
@@ -227,6 +229,7 @@ export async function GET(req: NextRequest) {
       },
       progress,
       enrollmentId: enrollment.id,
+      researchRequired,
       archiveMode,
       certificateNo: enrollment.certificateNo,
       status: enrollment.status,

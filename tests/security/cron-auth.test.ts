@@ -6,7 +6,37 @@ import { NextRequest } from 'next/server'
 import { settingStore } from '../helpers/setting-store'
 
 let cleanupCalls = 0
-const healthDb = { setting: settingStore() }
+let thesisMaintenanceFailure = ''
+const thesisJobs: string[] = []
+const healthDb = {
+  setting: settingStore(),
+  defenseRecordingUploadChunk: {
+    findMany: async () => [],
+    deleteMany: async () => ({ count: 0 }),
+  },
+  thesisDraftChunk: {
+    findMany: async () => {
+      if (thesisMaintenanceFailure === 'find') throw Error('fixture lookup failure')
+      return [{ id: 'expired-fixture' }]
+    },
+    deleteMany: async () => {
+      if (thesisMaintenanceFailure === 'delete') throw Error('fixture delete failure')
+      return { count: 1 }
+    },
+  },
+  $executeRaw: async () => {
+    if (thesisMaintenanceFailure === 'lease') throw Error('fixture lease cleanup failure')
+    return 0
+  },
+  thesisSubmission: { findMany: async () => [{ id: 'pending-fixture' }, { id: 'next-fixture' }] },
+}
+mock.module('@/lib/thesis-processor', () => ({
+  pendingExtraction: ['UPLOADED', 'EXTRACTING', 'ANALYZING'],
+  processThesisStep: async (id: string) => {
+    thesisJobs.push(id)
+    return { phase: 'ANALYZING' }
+  },
+}))
 const healthCalls: string[] = []
 let followUpFails = false
 mock.module('@/lib/db', () => ({ db: healthDb }))
@@ -36,6 +66,9 @@ mock.module('@/lib/semester-decision', () => ({
 mock.module('@/lib/lifecycle-scans', () => ({ scanDeadlineWarnings: async () => {
   healthCalls.push('warnings'); return { warned: 0, errors: 0, busy: false }
 } }))
+mock.module('@/lib/defense-reminders', () => ({ scanDefenseCommitteeReminders: async () => {
+  healthCalls.push('defenseReminders'); return { added: 0, errors: 0, busy: false }
+} }))
 mock.module('@/lib/ai-retention', () => ({
   cleanupOldAiConversations: async () => { cleanupCalls++; return { deletedConversations: 0, deletedMessages: 0 } },
 }))
@@ -43,6 +76,7 @@ mock.module('@/lib/ai-retention', () => ({
 mock.module('@/lib/agent-upload-token', () => ({ cleanupExpiredAgentUploads: async () => ({ failed: 0 }) }))
 mock.module('@/lib/payment-proof-write', () => ({ reconcileProofUploads: async () => ({ checked: 0, failed: 0 }) }))
 
+const thesisProcessingRoute = await import('@/app/api/cron/thesis-processing/route')
 const route = await import('@/app/api/cron/ai-retention/route')
 const remindersRoute = await import('@/app/api/cron/student-reminders/route')
 const lifecycleRoute = await import('@/app/api/cron/academic-lifecycle/route')
@@ -51,6 +85,8 @@ const SAVED = { cron: process.env.CRON_SECRET, backup: process.env.BACKUP_CRON_S
 
 beforeEach(() => {
   cleanupCalls = 0
+  thesisMaintenanceFailure = ''
+  thesisJobs.length = 0
   healthDb.setting.values.clear()
   healthCalls.splice(0)
   followUpFails = false
@@ -165,4 +201,25 @@ describe('كرون ai-retention يفشل مُغلقاً', () => {
     expect(res.status).toBe(200)
     expect(cleanupCalls).toBe(1)
   })
+})
+
+describe('thesis scheduler continues after independent housekeeping failures', () => {
+  const invoke = (authorized = true) => thesisProcessingRoute.GET(new NextRequest('http://x/api/cron/thesis-processing', {
+    headers: authorized ? { authorization: 'Bearer fixture-secret' } : {},
+  }))
+  test('unauthorized scheduler request executes no research work', async () => {
+    process.env.CRON_SECRET = 'fixture-secret'
+    expect((await invoke(false)).status).toBe(401)
+    expect(thesisJobs).toEqual([])
+  })
+  for (const [failure, code] of [['find', 'EXPIRED_DRAFT_CHUNKS'], ['delete', 'EXPIRED_DRAFT_CHUNKS'], ['lease', 'ABANDONED_ANALYSIS_LEASES']]) {
+    test('scheduler processes pending research despite ' + failure + ' maintenance outage', async () => {
+      process.env.CRON_SECRET = 'fixture-secret'
+      thesisMaintenanceFailure = failure
+      const response = await invoke()
+      expect(response.status).toBe(500)
+      expect(await response.json()).toMatchObject({ processed: 2, failed: 0, maintenanceFailures: [code] })
+      expect(thesisJobs).toEqual(['pending-fixture', 'next-fixture'])
+    })
+  }
 })

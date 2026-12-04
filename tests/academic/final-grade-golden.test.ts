@@ -36,7 +36,7 @@ interface Fixture {
   programAttempts: ProgramAttemptRow[]
   assignments: AssignmentRow[]
   submissions: Record<string, SubmissionRow>
-  thesis: { status: string; resultScore: number | null; aiScore: number | null; passed: boolean; defenseStatus: string | null } | null
+  thesis: { status: string; resultScore: number | null; writtenScore: number | null; passed: boolean; defenseStatus: string | null } | null
 }
 
 function fakeClient(fx: Fixture) {
@@ -154,7 +154,7 @@ const mastersParts = {
     { examId: 'm-pe1', score: 70, passed: true },
     { examId: 'm-pe2', score: 85, passed: true },
   ] as ProgramAttemptRow[],
-  thesis: { status: 'RESULT_APPROVED', resultScore: 88, aiScore: 92, passed: true, defenseStatus: 'DONE' },
+  thesis: { status: 'RESULT_APPROVED', resultScore: 88, writtenScore: 92, passed: true, defenseStatus: 'DONE' },
 }
 
 const baseFixture: Fixture = {
@@ -170,9 +170,81 @@ const baseFixture: Fixture = {
   thesis: null,
 }
 
+describe('certificate restoration uses the original admission financial scope', () => {
+  test('a newer paid application or scholarship cannot satisfy the original unpaid admission', async () => {
+    const { evaluateProgramCertificateEligibility } = await import('@/lib/certificate-eligibility')
+    const client = fakeClient({ ...baseFixture, enrollment: {
+      createdAt: new Date('2026-08-15T00:00:00Z'), status: 'COMPLETED', finalScore: 85,
+    } })
+    client.program.findUnique = async () => ({ category: 'DIPLOMA', admissionRules: null, price: 100 })
+    client.enrollment.findUnique = async () => ({
+      id: 'enrollment-original', status: 'COMPLETED', finalScore: 85,
+      certificateNo: 'AACT-C-TEST', createdAt: new Date('2026-08-15T00:00:00Z'),
+    })
+    let fallbackCalls = 0
+    client.admissionApplication = {
+      findUnique: async ({ where }: any) => ({ scholarshipFull: where.id === 'admission-newer' }),
+      findFirst: async () => { fallbackCalls++; return { scholarshipFull: true } },
+    }
+    const original = { admissionId: 'admission-original', enrollmentId: 'enrollment-original', purpose: 'TUITION', status: 'PENDING', amount: 100 }
+    const newer = { ...original, admissionId: 'admission-newer', status: 'PAID' }
+    client.payment = {
+      findMany: async ({ where }: any) => [original, newer].filter(row =>
+        where.OR.some((filter: any) => Object.entries(filter).every(([key, value]) => (row as any)[key] === value)),
+      ),
+    }
+    const check = () => evaluateProgramCertificateEligibility({
+      userId: 'student-1', programId: 'program-1', admissionId: 'admission-original',
+      client, strictAdmissionPayments: true,
+    })
+    const denied = await check()
+    expect(denied.ok).toBe(false)
+    expect(denied.missing).toContain('الرسوم المدفوعة')
+    expect(fallbackCalls).toBe(0)
+    original.status = 'PAID'
+    expect((await check()).ok).toBe(true)
+    expect(fallbackCalls).toBe(0)
+  })
+})
+
 async function grade(fx: Fixture) {
   return calculateFinalGrade({ userId: 'student-1', programId: 'program-1', client: fakeClient(fx) })
 }
+
+describe('historical research score compatibility without fabricated managed grades', () => {
+  const active = { ...baseFixture, category: 'MASTERS', admissionRules: mastersRules,
+    enrollment: { createdAt: new Date('2026-10-05T00:00:00.000Z'), status: 'ACTIVE', finalScore: null }, ...mastersParts }
+  const historical = { ...mastersParts.thesis, writtenScore: null, aiScore: 92,
+    writtenScoreCommitteeRecorded: false, defenseSessions: [] as { id: string }[] }
+
+  test('active historical approved research keeps the original cumulative formula', async () => {
+    const result = await grade({ ...active, thesis: historical })
+    expect(result.components.find(c => c.key === 'thesis')).toMatchObject({ score: 92, ready: true })
+    expect(result.score).toBeCloseTo(84.2, 5)
+  })
+  test('legacy no-AI result preserves the old fallback; explicit zero remains zero', async () => {
+    const noAi = { ...historical, aiScore: null }
+    const result = await grade({ ...active, thesis: noAi })
+    expect(result.components.find(c => c.key === 'thesis')).toMatchObject({ score: 88, ready: true })
+    const explicitZero = { ...historical, writtenScore: 0 }
+    const zero = await grade({ ...active, thesis: explicitZero })
+    expect(zero.components.find(c => c.key === 'thesis')).toMatchObject({ score: 0, ready: true })
+  })
+  test('managed or inconsistent committee records never acquire a missing written mark from AI', async () => {
+    for (const thesis of [{ ...historical, defenseSessions: [{ id: 'managed-attempt' }] },
+      { ...historical, writtenScoreCommitteeRecorded: true }]) {
+      const result = await grade({ ...active, thesis })
+      expect(result.score).toBeNull()
+      expect(result.components.find(c => c.key === 'thesis')?.ready).toBe(false)
+      expect(result.components.find(c => c.key === 'defense')).toMatchObject({ score: 88, ready: true })
+    }
+  })
+  test('approved historical graduates retain the stored final mark', async () => {
+    const result = await grade({ ...active, thesis: historical,
+      enrollment: { ...active.enrollment, status: 'COMPLETED', finalScore: 81.5 } })
+    expect(result.score).toBe(81.5)
+  })
+})
 
 function componentsOf(result: Awaited<ReturnType<typeof grade>>) {
   return result.components.map((c) => ({
@@ -265,7 +337,7 @@ describe('ذهبي ٢ — دبلوم بنمط أوزان يوسف 10/0/0/10', ()
 // Case 3 — MASTERS, approved signed formula (10/20/10/20/25/15), enrollment
 // created AFTER approvedFormulaAt → the approved weights bind.
 //   s1 quizzes 80 → 8 | s1 exam 70 → 14 | s2 quizzes 90 → 9 | s2 exam 85 → 17
-//   thesis research = aiScore 92 → 23 | defense = resultScore 88 → 13.2
+//   thesis research = writtenScore 92 → 23 | defense = resultScore 88 → 13.2
 //   total = 84.2
 // ---------------------------------------------------------------------------
 describe('ذهبي ٣ — ماجستير بمعادلة معتمدة موقّعة', () => {

@@ -48,6 +48,7 @@ model User {
   paymentProofUploads PaymentProof[] @relation("PaymentProofUploader")
   paymentProofReviews PaymentProof[] @relation("PaymentProofReviewer")
   theses         ThesisSubmission[]
+  defenseCommitteeMemberships DefenseCommitteeMember[]
   supervisedAdmissions AdmissionApplication[] @relation("Supervisor")
   ownedAdmissions      AdmissionApplication[] @relation("AdmissionOwner")
   comprehensiveExamCandidates ComprehensiveExamCandidate[] @relation("ComprehensiveExamCandidateUser")
@@ -1590,6 +1591,7 @@ model ThesisSubmission {
   fileUrl             String?
   extractionStatus String? // UPLOADED | EXTRACTING | ANALYZING | READY | FAILED
   extractionError  String?
+  extractionCoverage Json? // version-scoped PDF coverage and synthesis checkpoints
   extractionLockedUntil DateTime?
   extractionLockToken String?
   extractionPagesDone Int? @default(0)
@@ -1601,6 +1603,21 @@ model ThesisSubmission {
   fileName String?
   fileMime String?
   fileSize Int?
+  fileVersion Int @default(0)
+  titleRevision Int @default(0) // increments only on archived post-upload title changes
+  planVersion Int @default(0) // 0 denotes pre-versioning research
+  planVersions ThesisPlanRevision[]
+  drafts ThesisDraft[]
+  draftChunks ThesisDraftChunk[]
+  fileUploadedAt DateTime?
+  versions ThesisFileVersion[]
+  writtenScoreCommitteeRecorded Boolean @default(false)
+  writtenScore Float?
+  defenseMode String @default("ACADEMY")
+  defenseLocation String?
+  defenseAttendance String?
+  revisionRequestedVersion Int?
+  supervisorReadyVersion Int?
   defenseBreakdown Json?
   status      String   @default("SUBMITTED") // SUBMITTED | SCHEDULED | RESULT_APPROVED | NEEDS_REVISION
   defenseDate DateTime?
@@ -1621,16 +1638,119 @@ model ThesisSubmission {
   recordingMime    String?
   recordingSize    Int?
   recordingDurationSec Int?
+  defenseSessions DefenseSession[]
   defenseMessages  DefenseMessage[]
   defenseParticipants DefenseParticipant[]
   defenseGuestInvites DefenseGuestInvite[]
   reviewNotes ThesisReviewNote[]
   chunks ThesisChunk[]
+  analysisAttempts ThesisAnalysisAttempt[]
+  preparationQuestions ThesisPreparationQuestion[]
+  researchReviewerId String?
+  researchReviewerAdmissionId String?
+  researchReviewerAssignedAt DateTime?
+  planDelegateId String?
+  planDelegateGrantedAt DateTime?
+  planDelegateAdmissionId String?
+  supervisionEntries ThesisSupervisionEntry[]
+  @@index([researchReviewerId])
   resultScore Float?
   passed      Boolean?
   reviewedAt  DateTime?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+}
+
+model ThesisFileVersion {
+  id String @id @default(cuid())
+  thesisId String
+  thesis ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
+  version Int
+  fileName String?
+  storageKey String
+  uploadedAt DateTime?
+  archivedAt DateTime @default(now())
+  extractionStatus String?
+  extractionError String?
+  digest Json?
+  archivedTitle String?
+  archivedAbstract String?
+  titleChangeRequestId String?
+  researchSnapshot Json?
+
+  @@unique([thesisId, version])
+  @@index([storageKey])
+}
+
+// One durable record for each acquired processing lease. STARTED records
+// with expired leases are interrupted attempts, not successful analyses.
+// Research-only supervision history. Proposed scores and sessions are
+// advisory, never the approved grade or the official defense appointment.
+model ThesisSupervisionEntry {
+  id String @id @default(cuid())
+  thesisId String
+  thesis ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
+  planVersion Int
+  fileVersion Int
+  stage String
+  kind String // MESSAGE | INTERNAL_NOTE | WRITTEN_RECOMMENDATION | DEFENSE_PROPOSAL
+  note String
+  authorId String
+  authorName String
+  authorRole String
+  visibleToStudent Boolean @default(false)
+  proposedScore Float?
+  recommendation String?
+  proposedDate DateTime?
+  proposedMode String?
+  proposedCommittee Json?
+  createdAt DateTime @default(now())
+  @@index([thesisId, createdAt])
+}
+
+model ThesisAnalysisAttempt {
+  id String @id @default(cuid())
+  thesisId String
+  thesis ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
+  fileVersion Int
+  token String @unique
+  trigger String // PROCESS | RETRY
+  actorId String?
+  beforePhase String?
+  afterPhase String?
+  state String @default("STARTED") // STARTED | COMPLETED | FAILED | INTERRUPTED
+  progress Json?
+  failureCode String?
+  startedAt DateTime @default(now())
+  finishedAt DateTime?
+  @@index([thesisId, fileVersion, startedAt])
+}
+
+// Private preparation material. Never include this relation in student
+// projections, public digests, archives returned to students or AI contexts.
+model ThesisPreparationQuestion {
+  id String @id @default(cuid())
+  thesisId String
+  thesis ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
+  fileVersion Int
+  generation String // per-analysis generation, or MANUAL
+  sourceKey String
+  origin String // AI | HUMAN
+  question String
+  focus String
+  expectedDiscussion String?
+  evidence Json?
+  status String @default("DRAFT") // DRAFT | APPROVED | RETIRED
+  authorId String?
+  authorName String?
+  reviewedById String?
+  reviewedByName String?
+  reviewedAt DateTime?
+  reviewNote String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([thesisId, fileVersion, generation, sourceKey], map: "ThesisPreparationQuestion_generation_source_key")
+  @@index([thesisId, fileVersion, createdAt], map: "ThesisPreparationQuestion_version_created_idx")
 }
 
 model ThesisChunk {
@@ -1658,6 +1778,7 @@ model ThesisUploadChunk {
   thesisId  String
   index     Int
   data      String
+  fileVersion Int? // null only for historical upload chunks
   createdAt DateTime @default(now())
 
   @@unique([uploadId, index])
@@ -1665,11 +1786,72 @@ model ThesisUploadChunk {
   @@index([createdAt])
 }
 
+// Immutable submitted plan snapshots. Version zero is captured legacy text,
+// not evidence of a prior formal approval.
+// Optional research drafts are never the official submission or analysis input.
+model ThesisDraft {
+  id String @id @default(cuid())
+  thesisId String
+  thesis ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
+  uploadId String
+  version Int
+  planVersion Int
+  titleRevision Int
+  title String
+  storageKey String
+  fileName String
+  mimeType String
+  size Int
+  studentNote String?
+  status String @default("PENDING") // PENDING | REVIEWED | NEEDS_REVISION
+  reviewNote String?
+  reviewerId String?
+  reviewerName String?
+  reviewedAt DateTime?
+  createdAt DateTime @default(now())
+  @@unique([thesisId, uploadId])
+  @@unique([thesisId, version])
+  @@index([storageKey])
+}
+
+model ThesisDraftChunk {
+  id String @id @default(cuid())
+  thesisId String
+  thesis ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
+  uploadId String
+  index Int
+  total Int
+  planVersion Int
+  titleRevision Int
+  data String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([thesisId, uploadId, index])
+  @@index([thesisId, createdAt])
+}
+
+model ThesisPlanRevision {
+  id String @id @default(cuid())
+  thesisId String
+  thesis ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
+  version Int
+  title String
+  abstract String
+  fileNote String?
+  titleRequestId String?
+  authorId String?
+  origin String // SUBMITTED | LEGACY_SNAPSHOT
+  createdAt DateTime @default(now())
+
+  @@unique([thesisId, version])
+}
+
 model ThesisReviewNote {
   id        String   @id @default(cuid())
   thesisId  String
   thesis    ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
   stage     String   // PLAN | FINAL | RESULT | GENERAL
+  planVersion Int? // null for historical or non-plan decisions
   action    String   // APPROVE_PLAN | REQUEST_PLAN_REVISION | REQUEST_FINAL_REVISION | RESULT_NOTE
   note      String
   authorId  String?
@@ -1711,6 +1893,9 @@ model ThesisTopicRequest {
   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   programId    String
   program      Program  @relation(fields: [programId], references: [id], onDelete: Cascade)
+  // Nullable only for unresolved historical requests; new requests require scope.
+  admissionId  String?
+  admission    AdmissionApplication? @relation(fields: [admissionId], references: [id], onDelete: SetNull)
   topicId      String?
   topic        ThesisTopic? @relation(fields: [topicId], references: [id], onDelete: SetNull)
   proposedTitle String
@@ -1719,12 +1904,21 @@ model ThesisTopicRequest {
   adminNote    String?
   reviewedById String?
   reviewedAt   DateTime?
+  // Only an explicit administrative policy decision sets this reference.
+  mandatoryPolicyRef String?
+  mandatoryRevokedAt DateTime?
+  mandatoryRevokedById String?
+  mandatoryRevocationReason String?
+  changeFromThesisId String?
+  changeFromFileVersion Int?
+  changeFromTitle String?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
   @@index([userId, status])
   @@index([programId, status])
   @@index([topicId])
+  @@index([admissionId, createdAt])
 }
 
 model DefenseMessage {
@@ -1799,6 +1993,7 @@ model RevenueShareTransaction {
   id             String   @id @default(cuid())
   agentId        String
   agent          AgentApplication @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  defenseThesisId String? @unique // one original committee fee per research; historical fees remain unlinked
   type           String   // REVENUE_SHARE (25%) | COMMITTEE_FEE (100$)
   description    String
   amount         Float    // المبلغ المستحق للوكيل
@@ -1856,6 +2051,11 @@ model AdmissionApplication {
   thesisDeadline  DateTime? // القبول + 6 أشهر كحد أقصى
   createdAt  DateTime @default(now())
   theses     ThesisSubmission[]
+  thesisExtensionRequests ThesisExtensionRequest[]
+  thesisTopicRequests ThesisTopicRequest[]
+  thesisTitleSuggestions ThesisTitleSuggestion[]
+  titleApprovalSupervisorId String?
+  titleApprovalGrantedAt DateTime?
   payments   Payment[]
   certificates Certificate[]
   files      AdmissionDocument[]
@@ -1868,6 +2068,52 @@ model AdmissionApplication {
   @@index([supervisorId])
   @@index([userId])
   @@index([specializationProgramId])
+}
+
+// Optional staff offers never replace a student's approved title.
+model ThesisTitleSuggestion {
+  id           String   @id @default(cuid())
+  admissionId  String
+  admission    AdmissionApplication @relation(fields: [admissionId], references: [id], onDelete: Cascade)
+  userId       String
+  programId    String
+  title        String
+  rationale    String
+  proposedById String
+  proposedByName String
+  proposedByRole String
+  status       String   @default("OFFERED") // OFFERED | ACCEPTED | WITHDRAWN
+  acceptedRequestId String?
+  changeFromThesisId String?
+  changeFromFileVersion Int?
+  changeFromTitle String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([admissionId, status, createdAt])
+}
+
+model ThesisExtensionRequest {
+  id              String   @id @default(cuid())
+  admissionId     String
+  admission       AdmissionApplication @relation(fields: [admissionId], references: [id], onDelete: Cascade)
+  enrollmentId    String
+  userId          String
+  programId       String
+  originalDeadline DateTime
+  requestedDays   Int
+  reason          String
+  status          String   @default("PENDING") // PENDING | APPROVED | REJECTED
+  grantedDays     Int?
+  validUntil      DateTime?
+  adminNote       String?
+  decidedById     String?
+  decidedAt       DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([admissionId, enrollmentId, status])
+  @@index([status, createdAt])
 }
 
 model TuitionInstallmentAppeal {
@@ -2518,6 +2764,8 @@ model ProgramAnswer {
 model DefenseParticipant {
   id         String           @id @default(cuid())
   thesisId   String
+  sessionId String?
+  session DefenseSession? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   thesis     ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
   peerId     String           @unique
   userId     String?
@@ -2528,12 +2776,15 @@ model DefenseParticipant {
   tz         String?
   joinedAt   DateTime         @default(now())
   lastSeenAt DateTime         @default(now())
+  @@index([sessionId, thesisId])
 }
 
 // دعوة مناقش خارجي لقاعة المناقشة: رابط شخصي بلا حساب، الهاش فقط يُخزّن
 model DefenseGuestInvite {
   id           String           @id @default(cuid())
   thesisId     String
+  sessionId String?
+  session DefenseSession? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   thesis       ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
   name         String
   role         String           @default("COMMITTEE") // COMMITTEE | AGENT
@@ -2545,18 +2796,22 @@ model DefenseGuestInvite {
   createdAt    DateTime         @default(now())
 
   @@index([thesisId])
+  @@index([sessionId, thesisId])
 }
 
 // إشارات WebRTC (Offer/Answer/ICE) بين المشاركين عبر الخادم
 model DefenseSignal {
   id        String   @id @default(cuid())
   thesisId  String
+  sessionId String?
+  session DefenseSession? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   fromPeer  String
   toPeer    String? // null = بث للجميع
   type      String   // OFFER | ANSWER | ICE | BYE
   payload   String
   consumed  Boolean  @default(false)
   createdAt DateTime @default(now())
+  @@index([sessionId, thesisId])
 }
 
 model AdmissionDocument {
@@ -3227,4 +3482,258 @@ model ComprehensiveExamAnswer {
 
   @@unique([attemptId, questionId])
   @@index([attemptId])
+}
+
+
+// Independent, additive defense attempt identity. Historical thesis fields
+// remain intact until each legacy channel is explicitly migrated.
+model DefenseSession {
+  id String @id @default(cuid())
+  thesisId String
+  thesis ThesisSubmission @relation(fields: [thesisId], references: [id], onDelete: Cascade)
+  admissionId String?
+  fileVersion Int
+  planVersion Int
+  attempt Int
+  title String
+  scheduledAt DateTime
+  mode String
+  meetingUrl String?
+  zoomPasscode String?
+  location String?
+  reportGeneration String?
+  state String @default("SCHEDULED")
+  committeeRevision Int @default(0)
+  chairUserId String?
+  quorum Int?
+  configuredAt DateTime?
+  startedAt DateTime?
+  endedAt DateTime?
+  lifecycleRevision Int @default(0)
+  attendanceEvents DefenseAttendanceEvent[]
+  connectionSpans DefenseConnectionSpan[]
+  incidents DefenseIncident[]
+  scheduleDecisions DefenseScheduleDecision[]
+  archiveEntries DefenseSessionArchive[]
+  recordingUploadChunks DefenseRecordingUploadChunk[]
+  evaluationPolicy String?
+  memberEvaluations DefenseMemberEvaluation[]
+  evaluationApproval DefenseEvaluationApproval?
+  outcomeDecisions DefenseOutcomeDecision[]
+  feeTransactionId String? // immutable reference, never inferred for historical attempts
+  agentMemberSnapshot String?
+  closedAt DateTime?
+  createdById String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  members DefenseCommitteeMember[]
+  participants DefenseParticipant[]
+  signals DefenseSignal[]
+  guestInvites DefenseGuestInvite[]
+
+  @@unique([thesisId, attempt])
+  @@index([thesisId, state])
+}
+
+// Temporary, private recording transport. Only a verified complete file becomes an archive entry.
+model DefenseRecordingUploadChunk {
+  sessionId String
+  session DefenseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  requestId String
+  index Int
+  actorId String
+  manifestHash String
+  partSha256 String
+  data Bytes
+  createdAt DateTime @default(now())
+
+  @@id([sessionId, requestId, index])
+  @@index([sessionId, actorId])
+  @@index([createdAt])
+}
+
+model DefenseCommitteeMember {
+  id String @id @default(cuid())
+  sessionId String
+  session DefenseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  nameSnapshot String
+  createdAt DateTime @default(now())
+
+  @@unique([sessionId, userId])
+  @@index([userId, sessionId])
+}
+
+model DefenseAttendanceEvent {
+  id String @id @default(cuid())
+  sessionId String
+  session DefenseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  phase String
+  committeeRevision Int
+  memberUserIds Json
+  studentPresent Boolean
+  recordedById String
+  reason String
+  minutes String?
+  createdAt DateTime @default(now())
+
+  @@unique([sessionId, phase])
+}
+
+// Server-observed connection evidence, not proof of academic attendance.
+model DefenseConnectionSpan {
+  id String @id @default(cuid())
+  sessionId String
+  session DefenseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  peerId String
+  userId String?
+  guestInviteId String?
+  role String
+  nameSnapshot String
+  committeeRevision Int
+  joinedAt DateTime
+  lastSeenAt DateTime
+  endedAt DateTime?
+  closeReason String?
+
+  @@index([sessionId, peerId, endedAt])
+  @@index([sessionId, joinedAt])
+}
+
+// Human observations are separate from connection telemetry and academic decisions.
+model DefenseIncident {
+  id String @id @default(cuid())
+  sessionId String
+  session DefenseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  requestId String
+  kind String
+  studentPresence String
+  memberUserIds Json
+  reason String
+  committeeRevision Int
+  lifecycleRevision Int
+  recordedById String
+  recordedByName String
+  createdAt DateTime @default(now())
+
+  @@unique([sessionId, requestId])
+  @@index([sessionId, createdAt])
+}
+
+// The previous attempt and the financial record remain immutable across scheduling decisions.
+model DefenseScheduleDecision {
+  id String @id @default(cuid())
+  sessionId String
+  session DefenseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  requestId String
+  action String
+  payloadHash String
+  reason String
+  actorId String
+  actorName String
+  previousState String
+  newSessionId String?
+  incidentId String? @unique
+  incidentDisposition String?
+  createdAt DateTime @default(now())
+
+  @@unique([sessionId, requestId])
+  @@index([sessionId, createdAt])
+}
+
+
+// Append-only artifacts, including provider changes and optional AI suggestions.
+// Historical thesis-level material stays untouched until explicit reconciliation.
+model DefenseSessionArchive {
+  id String @id @default(cuid())
+  sessionId String
+  session DefenseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  requestId String
+  kind String
+  payloadHash String
+  text String?
+  metadata Json?
+  storageKey String? @unique
+  storageProvider String?
+  mimeType String?
+  size Int?
+  committeeRevision Int
+  lifecycleRevision Int
+  createdById String
+  createdByName String
+  createdAt DateTime @default(now())
+
+  @@unique([sessionId, requestId])
+  @@index([sessionId, createdAt])
+}
+
+
+// Immutable individual human assessments. Historic marks are not reconstructed.
+model DefenseMemberEvaluation {
+  id String @id @default(cuid())
+  sessionId String
+  session DefenseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  userId String
+  nameSnapshot String
+  requestId String
+  payloadHash String
+  rubricVersion String
+  criteria Json
+  score Int
+  note String
+  committeeRevision Int
+  lifecycleRevision Int
+  createdAt DateTime @default(now())
+
+  @@unique([sessionId, userId])
+  @@unique([sessionId, requestId])
+}
+
+model DefenseEvaluationApproval {
+  id String @id @default(cuid())
+  sessionId String @unique
+  session DefenseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  requestId String
+  payloadHash String
+  rubricVersion String
+  evaluationIds Json
+  score Int
+  reason String
+  actorId String
+  actorName String
+  committeeRevision Int
+  lifecycleRevision Int
+  createdAt DateTime @default(now())
+}
+
+
+// Formal decisions are append-only. A later resolution never overwrites the
+// original decision, defended file version, attendance or human evaluations.
+model DefenseOutcomeDecision {
+  id String @id @default(cuid())
+  sessionId String
+  session DefenseSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  phase String
+  kind String
+  requestId String
+  payloadHash String
+  fileVersion Int
+  planVersion Int
+  committeeRevision Int
+  lifecycleRevision Int
+  defenseScore Float
+  writtenScore Float?
+  evaluationApprovalId String
+  reason String
+  studentInstructions String
+  attendanceSnapshot String?
+  minutesSnapshot String?
+  newSessionId String?
+  actorId String
+  actorName String
+  createdAt DateTime @default(now())
+
+  @@unique([sessionId, phase])
+  @@unique([sessionId, requestId])
 }

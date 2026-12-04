@@ -10,6 +10,27 @@ import { Badge } from '@/components/ui/badge'
 import { Loader2, UserCheck, KeyRound, UserPlus, ShieldCheck, RefreshCcw } from 'lucide-react'
 import { useAdminActionDialog } from './AdminActionDialog'
 
+// Passwords are masked by default; revealing one is local to its own field.
+function SupervisorPasswordInput({ value, onChange, label }: { value: string; onChange: (value: string) => void; label: string }) {
+  const [visible, setVisible] = useState(false)
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-1" onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setVisible(false)
+    }}>
+      <Input className="min-w-0 flex-1" dir="ltr" type={visible && value ? 'text' : 'password'} autoComplete="new-password"
+        aria-label={label} placeholder={label} value={value} onChange={event => {
+          if (!value || !event.target.value) setVisible(false)
+          onChange(event.target.value)
+        }} />
+      <Button type="button" variant="outline" size="sm" disabled={!value}
+        aria-label={visible && value ? 'إخفاء ' + label : 'إظهار ' + label}
+        aria-pressed={Boolean(visible && value)} onClick={() => setVisible(old => !old)}>
+        {visible && value ? 'إخفاء' : 'إظهار'}
+      </Button>
+    </div>
+  )
+}
+
 interface SupervisorRow {
   id: string
   name: string
@@ -29,8 +50,7 @@ export function AdminSupervisorsTab() {
   const [proposals, setProposals] = useState<any[]>([])
   const [proposalNotes, setProposalNotes] = useState<Record<string, string>>({})
   const [form, setForm] = useState({ name: '', email: '', password: '', phone: '', country: '' })
-  const [resetFor, setResetFor] = useState<string | null>(null)
-  const [newPassword, setNewPassword] = useState('')
+  const [resetDraft, setResetDraft] = useState<{ supervisorId: string; password: string } | null>(null)
 
   const load = async () => {
     setLoading(true)
@@ -78,12 +98,13 @@ export function AdminSupervisorsTab() {
   }
 
   const resetPassword = async (id: string) => {
+    const draft = resetDraft
+    if (saving || !draft || draft.supervisorId !== id || !draft.password.trim()) return
     setSaving(true)
     try {
-      await api('/api/admin/supervisors', { method: 'PATCH', body: JSON.stringify({ action: 'reset-supervisor-password', id, password: newPassword }) })
+      await api('/api/admin/supervisors', { method: 'PATCH', body: JSON.stringify({ action: 'reset-supervisor-password', id, password: draft.password }) })
       toast({ title: 'تم تحديث كلمة المرور', description: 'أبلغ المشرف بكلمة المرور الجديدة بشكل آمن.' })
-      setResetFor(null)
-      setNewPassword('')
+      setResetDraft(null)
     } catch (e: any) {
       toast({ title: 'تعذر تحديث كلمة المرور', description: e.message, variant: 'destructive' })
     } finally {
@@ -122,7 +143,7 @@ export function AdminSupervisorsTab() {
           <div className="grid gap-3 rounded-2xl border border-[#0f2b46]/10 bg-white p-4 md:grid-cols-2 lg:grid-cols-5">
             <Input placeholder="اسم المشرف" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
             <Input placeholder="البريد الإلكتروني" type="email" dir="ltr" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
-            <Input placeholder="كلمة مرور مؤقتة" type="text" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+            <SupervisorPasswordInput label="كلمة مرور مؤقتة" value={form.password} onChange={password => setForm(old => ({ ...old, password }))} />
             <Input placeholder="الجوال" dir="ltr" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
             <Input placeholder="الدولة" value={form.country} onChange={(e) => setForm({ ...form, country: e.target.value })} />
           </div>
@@ -152,15 +173,15 @@ export function AdminSupervisorsTab() {
                     <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100">{s.supervisedCount} طالب</Badge>
                   </div>
 
-                  {resetFor === s.id ? (
+                  {resetDraft?.supervisorId === s.id ? (
                     <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-                      <Input placeholder="كلمة مرور جديدة" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
-                      <Button onClick={() => resetPassword(s.id)} disabled={saving} className="bg-[#0f2b46] font-bold text-[#f5f0e1]">حفظ</Button>
-                      <Button onClick={() => { setResetFor(null); setNewPassword('') }} variant="outline">إلغاء</Button>
+                      <SupervisorPasswordInput key={s.id} label="كلمة مرور جديدة" value={resetDraft.password} onChange={password => setResetDraft(old => old?.supervisorId === s.id && !saving ? { ...old, password } : old)} />
+                      <Button onClick={() => resetPassword(s.id)} disabled={saving || !resetDraft.password.trim()} className="bg-[#0f2b46] font-bold text-[#f5f0e1]">حفظ</Button>
+                      <Button disabled={saving} onClick={() => setResetDraft(null)} variant="outline">إلغاء</Button>
                     </div>
                   ) : (
                     <div className="mt-3 flex flex-wrap gap-2">
-                      <Button size="sm" variant="outline" onClick={() => setResetFor(s.id)} className="font-bold"><KeyRound className="ml-1 h-3.5 w-3.5" /> إعادة كلمة المرور</Button>
+                      <Button size="sm" variant="outline" disabled={saving} onClick={() => setResetDraft({ supervisorId: s.id, password: '' })} className="font-bold"><KeyRound className="ml-1 h-3.5 w-3.5" /> إعادة كلمة المرور</Button>
                       <Button size="sm" variant="outline" onClick={() => revoke(s.id)} disabled={saving || s.supervisedCount > 0} className="font-bold text-red-600">إلغاء الصلاحية</Button>
                     </div>
                   )}

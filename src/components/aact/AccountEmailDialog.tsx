@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { Mail, X } from 'lucide-react'
+import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { api } from '@/lib/store'
 import { useToast } from '@/hooks/use-toast'
 
@@ -96,13 +97,15 @@ export default function AccountEmailDialog({ open, onClose }: { open: boolean; o
   const btnCls = 'rounded-xl bg-[#0f2b46] px-4 py-2 text-xs font-black text-white transition hover:bg-[#12365c] disabled:opacity-50'
 
   return (
-    <div className="fixed inset-0 z-[90] flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-4" dir="rtl" role="dialog" aria-modal="true" aria-label="إعدادات البريد الإلكتروني">
-      <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-2xl sm:rounded-3xl">
-        <div className="mb-4 flex items-center justify-between">
-          <h3 className="flex items-center gap-2 text-base font-black text-[#0f2b46]"><Mail className="h-5 w-5 text-[#a8841a]" /> إعدادات البريد الإلكتروني</h3>
-          <button type="button" onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100" aria-label="إغلاق"><X className="h-5 w-5" /></button>
-        </div>
-
+    <DialogPrimitive.Root open={open} onOpenChange={value => { if (!value) onClose() }}>
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Overlay className="fixed inset-0 z-[90] bg-black/50" />
+        <DialogPrimitive.Content dir="rtl" aria-describedby={undefined} className="fixed inset-x-0 bottom-0 z-[91] mx-auto flex max-h-[calc(100dvh-env(safe-area-inset-top)-0.5rem)] w-full max-w-md flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:max-h-[calc(100dvh-2rem)] sm:w-[calc(100%-2rem)] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-3xl">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-100 bg-white px-4 py-3 sm:px-5">
+            <DialogPrimitive.Title className="flex min-w-0 items-center gap-2 text-base font-black text-[#0f2b46]"><Mail className="h-5 w-5 shrink-0 text-[#a8841a]" /> إعدادات البريد الإلكتروني</DialogPrimitive.Title>
+            <DialogPrimitive.Close type="button" className="shrink-0 rounded-lg p-2 text-slate-600 hover:bg-slate-100" aria-label="إغلاق"><X className="h-5 w-5" /></DialogPrimitive.Close>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-5">
         {!me ? (
           loadError ? (
             <div className="py-6 text-center">
@@ -122,7 +125,7 @@ export default function AccountEmailDialog({ open, onClose }: { open: boolean; o
             )}
             <div className="rounded-2xl bg-slate-50 px-4 py-3">
               <p className="text-[11px] font-black text-slate-400">بريد الدخول الحالي</p>
-              <p className="truncate text-sm font-black text-[#0f2b46]" dir="ltr">{me.email}</p>
+              <p className="break-all text-sm font-black text-[#0f2b46]" dir="ltr">{me.email}</p>
               {isGoogle && <p className="mt-1 text-[11px] font-bold text-slate-500">حساب Google — بريد الدخول يبقى كما هو، ويمكنك اعتماد بريد إشعارات جديد بالأسفل.</p>}
               <p className="mt-1 text-[11px] font-bold text-slate-500">بريد الإشعارات المعتمد: {me.notificationEmail || 'نفس بريد الدخول'}</p>
             </div>
@@ -152,7 +155,9 @@ export default function AccountEmailDialog({ open, onClose }: { open: boolean; o
             </div>
           </div>
         )}
-      </div>
-    </div>
+          </div>
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
   )
 }
