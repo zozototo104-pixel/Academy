@@ -17,6 +17,7 @@ const plans=await import('../../src/app/api/learning-plans/route')
 const cohorts=await import('../../src/app/api/learning-cohorts/route')
 const studentCohorts=await import('../../src/app/api/my/learning-cohorts/route')
 const materials=await import('../../src/app/api/learning-materials/route')
+const lecturers=await import('../../src/app/api/learning-lecturers/route')
 const userIds=[admin.id,supervisor.id,outsider.id,...students.map(s=>s.id)]
 const eid=(s:string)=>tag+'-enrollment-'+s
 const request=(path:string,method='GET',body?:unknown)=>new NextRequest('http://localhost/api/'+path,{method,...(body?{body:JSON.stringify(body),headers:{'content-type':'application/json'}}:{})})
@@ -88,6 +89,34 @@ pgTest('shared planning and cohort scheduling on PostgreSQL: scope, races, count
   const missing=await (await materials.GET(request('learning-materials?programId='+programId))).json()
   expect(missing.materials[0].sourcePresent).toBe(false)
   expect((await changeMaterial(3,'reopen')).status).toBe(200)
+  // Explicit assignment grants only receipt coordination; no legacy or student scope.
+  const assign=(active:boolean)=>lecturers.PATCH(request('learning-lecturers','PATCH',{programId,lecturerId:outsider.id,active}))
+  actor=supervisor
+  expect((await assign(true)).status).toBe(403)
+  actor=admin
+  expect((await assign(true)).status).toBe(200)
+  expect((await assign(true)).status).toBe(200)
+  expect(await raw.auditLog.count({where:{entityId:programId,action:'LEARNING_LECTURER_ASSIGNED'}})).toBe(1)
+  actor=outsider
+  expect((await (await lecturers.GET(request('learning-lecturers'))).json()).own.map((r:{programId:string})=>r.programId)).toEqual([programId])
+  const assignedMaterials=await (await materials.GET(request('learning-materials?programId='+programId))).json()
+  expect(assignedMaterials.canPlan).toBe(false)
+  expect((await materials.GET(request('learning-materials?programId='+otherProgram))).status).toBe(404)
+  expect((await (await plans.GET(request('learning-plans'))).json()).plans).toEqual([])
+  expect((await cohorts.GET(request('learning-cohorts?programId='+programId))).status).toBe(404)
+  expect((await materials.POST(request('learning-materials','POST',{programId,title:'Forbidden',semester:1,dueAt:new Date(Date.now()+86400000).toISOString()}))).status).toBe(404)
+  expect((await changeMaterial(4,'reschedule',{dueAt:new Date(Date.now()+86400000).toISOString()})).status).toBe(403)
+  const newBook=await raw.book.create({data:{programId,title:'Replacement reading',semester:1,link:'https://example.test/replacement'}})
+  expect((await changeMaterial(4,'receive',{bookId:newBook.id})).status).toBe(200)
+  expect((await changeMaterial(5,'confirm')).status).toBe(403)
+  actor=admin
+  expect((await assign(false)).status).toBe(200)
+  actor=outsider
+  expect((await (await lecturers.GET(request('learning-lecturers'))).json()).own).toEqual([])
+  expect((await materials.GET(request('learning-materials?programId='+programId))).status).toBe(404)
+  expect((await changeMaterial(5,'confirm')).status).toBe(404)
+  actor=admin
+  expect((await changeMaterial(5,'confirm')).status).toBe(200)
   const a=await create('First'),b=await create('Second')
   const get=async()=>await (await cohorts.GET(request('learning-cohorts?programId='+programId+'&candidates=1'))).json()
   const change=(cohortId:string,revision:number,action:string,extra:Record<string,unknown>={})=>cohorts.PATCH(request('learning-cohorts','PATCH',{cohortId,revision,action,...extra}))

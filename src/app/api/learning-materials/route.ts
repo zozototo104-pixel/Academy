@@ -5,6 +5,7 @@ import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { notifyLearningStaff } from '@/lib/learning-notices'
 import { canManageMaterial, materialBookMatches, materialOverdue } from '@/lib/learning-material-policy'
+import { learningMaterialScope, canReceiveAsLecturer } from '@/lib/learning-lecturer-policy'
 
 const id=z.string().trim().min(1).max(100)
 const date=z.string().datetime({offset:true}).transform(v=>new Date(v))
@@ -39,7 +40,7 @@ export async function GET(req:NextRequest){
     if(!parsed.success)return fail('معرف البرنامج مطلوب',400)
     const programId=parsed.data
     const result=await db.$transaction(async tx=>{
-      const plan=await tx.programLearningPlan.findFirst({where:{programId,...(actor.role==='SUPERVISOR'?{supervisorId:actor.id}:{})},include:planInclude})
+      const plan=await tx.programLearningPlan.findFirst({where:{programId,...learningMaterialScope(actor)},include:planInclude})
       if(!plan)throw new MaterialError('الخطة غير موجودة',404)
       const [rows,books,lectures]=await Promise.all([
         tx.learningMaterialMilestone.findMany({where:{programId},include:{book:{select:bookSelect}},orderBy:[{semester:'asc'},{dueAt:'asc'}]}),
@@ -52,7 +53,7 @@ export async function GET(req:NextRequest){
         const sourcePresent=Boolean(book&&matches&&sources.has(book.id))
         return {...row,book:matches?book:null,sourcePresent,overdue:materialOverdue(row.status,sourcePresent,row.dueAt)}
       })
-      return {materials,books,lectures,semestersCount:plan.program.semestersCount}
+      return {materials,books,lectures,semestersCount:plan.program.semestersCount,canPlan:actor.role==='ADMIN'||plan.supervisorId===actor.id}
     },{isolationLevel:'RepeatableRead'})
     return NextResponse.json(result,{headers:{'Cache-Control':'private, no-store'}})
   }catch(error){return handle(error)}
@@ -83,10 +84,10 @@ export async function PATCH(req:NextRequest){
     if(!parsed.success)return fail('بيانات المادة غير صالحة',400)
     const input=parsed.data
     const material=await db.$transaction(async tx=>{
-      const row=await tx.learningMaterialMilestone.findFirst({where:{id:input.materialId,...(actor.role==='SUPERVISOR'?{plan:{supervisorId:actor.id}}:{})},include:{plan:{include:planInclude}}})
+      const row=await tx.learningMaterialMilestone.findFirst({where:{id:input.materialId,plan:learningMaterialScope(actor)},include:{plan:{include:planInclude}}})
       if(!row)throw new MaterialError('المادة غير موجودة',404)
       if(row.revision!==input.revision)throw new MaterialError('تغيرت المادة؛ حدّث الصفحة',409)
-      if(!canManageMaterial(actor,row.plan.supervisorId,row.status,input.action))throw new MaterialError('الإجراء غير مسموح',403)
+      if(!canManageMaterial(actor,row.plan.supervisorId,row.status,input.action)&&!canReceiveAsLecturer(actor,actor.id!==row.plan.supervisorId,row.status,input.action))throw new MaterialError('الإجراء غير مسموح',403)
       let data:{status?:typeof row.status;bookId?:string|null;dueAt?:Date}={}
       if(input.action==='receive'||input.action==='confirm'){
         const bookId=input.action==='receive'?input.bookId:row.bookId

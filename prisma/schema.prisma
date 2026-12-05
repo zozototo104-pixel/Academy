@@ -67,6 +67,7 @@ model User {
   humanHandoffRequests HumanHandoffRequest[] @relation("HumanHandoffRequester")
   certificates Certificate[]
   learningPlans ProgramLearningPlan[] @relation("LearningPlanSupervisor")
+  learningLecturerAssignments LearningLecturerAssignment[]
   lectureSeriesSupervised LectureSeries[] @relation("LectureSeriesSupervisor")
   lectureSeriesCreated LectureSeries[] @relation("LectureSeriesCreator")
   lectureSessionsUpdated LectureSession[] @relation("LectureSessionUpdater")
@@ -503,6 +504,7 @@ model ProgramLearningPlan {
   updatedAt       DateTime @updatedAt
   cohorts         LearningCohort[]
   materials       LearningMaterialMilestone[]
+  lecturers       LearningLecturerAssignment[]
 
   @@index([supervisorId, status])
 }
@@ -548,6 +550,21 @@ model LearningCohortMember {
 
   @@unique([cohortId, enrollmentId])
   @@index([enrollmentId])
+}
+
+// Additional, program-scoped lecturer duties. Does not assign students,
+// grant legacy supervisor scope, or replace the existing lecturer role.
+model LearningLecturerAssignment {
+  programId String
+  plan ProgramLearningPlan @relation(fields: [programId], references: [programId], onDelete: Cascade)
+  lecturerId String
+  lecturer User @relation(fields: [lecturerId], references: [id], onDelete: Cascade)
+  active Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@id([programId, lecturerId])
+  @@index([lecturerId, active])
 }
 
 enum LearningMaterialStatus {
