@@ -1,0 +1,34 @@
+'use client'
+
+import { useCallback, useEffect, useState } from 'react'
+import { api } from '@/lib/store'
+import { Card, CardContent } from '@/components/ui/card'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+
+type StudentCohort = { enrollmentId: string; programId: string; programTitle: string; title: string; status: 'COLLECTING' | 'RECOMMENDED' | 'SCHEDULE_APPROVED' | 'UNDER_REVIEW'; scheduledStartAt: string | null }
+const labels = { COLLECTING: 'بانتظار تنظيم الدفعة', RECOMMENDED: 'موعد بانتظار الاعتماد', SCHEDULE_APPROVED: 'موعد الدفعة معتمد', UNDER_REVIEW: 'قيد مراجعة الخطة' }
+export function StudentLearningCohorts() {
+  const [rows,setRows] = useState<StudentCohort[]>([])
+  const [failed,setFailed] = useState(false)
+  const [loading,setLoading] = useState(true)
+  const load = useCallback(async () => {
+    setLoading(true)
+    try { setRows((await api<{cohorts:StudentCohort[]}>('/api/my/learning-cohorts')).cohorts); setFailed(false) }
+    catch { setRows([]); setFailed(true) }
+    finally { setLoading(false) }
+  }, [])
+  useEffect(() => { void load() }, [load])
+  if (loading && rows.length === 0) return null
+  if (!failed && rows.length === 0) return null
+  return <Card className="mb-5 min-w-0 border-[#0f2b46]/10" dir="rtl"><CardContent className="space-y-3 p-4">
+    <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-black text-[#0f2b46]">دفعاتي الدراسية</h2><Button variant="outline" type="button" disabled={loading} onClick={load}>تحديث</Button></div>
+    {failed && <p role="alert" className="text-xs text-red-700">تعذر تحميل بيانات الدفعات، أعد المحاولة.</p>}
+    {rows.map(c => <div key={c.enrollmentId} className="space-y-2 rounded-xl bg-slate-50 p-3">
+      <h3 className="break-words text-sm font-black">{c.programTitle} — {c.title}</h3>
+      <Badge variant="outline">{labels[c.status]}</Badge>
+      {c.scheduledStartAt && <p className="text-sm">الموعد المعتمد: {new Date(c.scheduledStartAt).toLocaleString('ar-EG')}</p>}
+    </div>)}
+    <p className="text-xs leading-6 text-slate-600">هذه متابعة تنظيمية للدفعة؛ لا تغيّر صلاحيات الدراسة الحالية أو مدة التسجيل أو قواعد الامتحانات.</p>
+  </CardContent></Card>
+}

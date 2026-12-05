@@ -6,6 +6,9 @@ on:
     branches: [main]
     paths:
       - 'src/app/api/learning-*/**'
+      - 'src/app/api/my/learning-cohorts/**'
+      - 'src/components/aact/StudentLearningCohorts.tsx'
+      - 'src/components/aact/DashboardView.tsx'
       - 'src/lib/learning-*.ts'
       - 'src/components/aact/Learning*Workspace.tsx'
       - 'tests/learning/**'

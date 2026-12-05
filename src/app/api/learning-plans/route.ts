@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { getServiceFlow } from '@/lib/service-flows'
+import { notifyLearningStaff } from '@/lib/learning-notices'
 import { canReadLearningPlan, canActOnLearningPlan, learningPlanReviewErrors, learningPlanSettingsErrors } from '@/lib/learning-plan-policy'
 
 const id = z.string().trim().min(1).max(100)
@@ -59,7 +60,7 @@ export async function GET(req: NextRequest) {
     })
     if (actor.role !== 'ADMIN' || req.nextUrl.searchParams.get('options') !== '1') return NextResponse.json({ plans })
     const [programs, supervisors] = await Promise.all([
-      db.program.findMany({ where: { active: true, category: { not: 'SERVICE' }, learningPlan: null }, select: { id: true, titleAr: true, slug: true }, orderBy: { titleAr: 'asc' } }),
+      db.program.findMany({ where: { category: { not: 'SERVICE' }, learningPlan: null }, select: { id: true, titleAr: true, slug: true, active: true }, orderBy: { titleAr: 'asc' } }),
       db.user.findMany({ where: { role: 'SUPERVISOR', status: 'ACTIVE' }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
     ])
     return NextResponse.json({ plans, programs: programs.filter(p => getServiceFlow(p.slug)?.isStudyProgram !== false), supervisors })
@@ -73,7 +74,7 @@ export async function POST(req: NextRequest) {
     const parsed = createSchema.safeParse(await req.json().catch(() => null))
     if (!parsed.success) return failure('بيانات غير صالحة', 400, parsed.error.issues)
     const { programId, settings: input } = parsed.data
-    const program = await db.program.findUnique({ where: { id: programId }, select: { category: true, slug: true } })
+    const program = await db.program.findUnique({ where: { id: programId }, select: { category: true, slug: true, titleAr: true } })
     if (!program) return failure('البرنامج غير موجود', 404)
     if (program.category === 'SERVICE' || getServiceFlow(program.slug)?.isStudyProgram === false) return failure('الخطة خاصة بالبرامج الدراسية', 400)
     const errors = learningPlanSettingsErrors(input)
@@ -82,6 +83,7 @@ export async function POST(req: NextRequest) {
     const plan = await db.$transaction(async tx => {
       const row = await tx.programLearningPlan.create({ data: { programId, ...input } })
       await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'LEARNING_PLAN_CREATED', entity: 'ProgramLearningPlan', entityId: programId, details: JSON.stringify({ supervisorId: row.supervisorId, revision: row.revision }) } })
+      await notifyLearningStaff(tx, row.supervisorId, 'خطة تدريسية جديدة', 'أُنشئت خطة تنظيمية لبرنامج «' + program.titleAr + '». راجع الخطط والدفعات الدراسية.')
       return row
     })
     return NextResponse.json({ plan }, { status: 201 })
@@ -126,7 +128,12 @@ export async function PATCH(req: NextRequest) {
       })
       if (result.count !== 1) return null
       await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'LEARNING_PLAN_UPDATED', entity: 'ProgramLearningPlan', entityId: plan.programId, details: JSON.stringify({ action: input.action, previousRevision: plan.revision, nextRevision: plan.revision + 1 }) } })
-      return tx.programLearningPlan.findUniqueOrThrow({ where: { programId: plan.programId } })
+      const updated = await tx.programLearningPlan.findUniqueOrThrow({ where: { programId: plan.programId }, include: { program: { select: { titleAr: true } } } })
+      if (input.action !== 'outline') {
+        const title = input.action === 'submit' ? 'خطة بانتظار الاعتماد' : input.action === 'approve' ? 'تم اعتماد الخطة التنظيمية' : input.action === 'reopen' ? 'إعادة الخطة للمراجعة' : 'تحديث إعدادات الخطة'
+        await notifyLearningStaff(tx, updated.supervisorId, title, 'برنامج «' + updated.program.titleAr + '» — راجع حالة الخطة الحالية في تبويب الخطط والدفعات الدراسية.')
+      }
+      return updated
     })
     if (!updated) return failure('تغيرت الخطة؛ أعد تحميلها', 409)
     return NextResponse.json({ plan: updated })

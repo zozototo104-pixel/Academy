@@ -15,6 +15,7 @@ mock.module('@/lib/db',()=>({db:raw}))
 mock.module('@/lib/auth',()=>({requireUser:async()=>actor}))
 const plans=await import('../../src/app/api/learning-plans/route')
 const cohorts=await import('../../src/app/api/learning-cohorts/route')
+const studentCohorts=await import('../../src/app/api/my/learning-cohorts/route')
 const userIds=[admin.id,supervisor.id,outsider.id,...students.map(s=>s.id)]
 const eid=(s:string)=>tag+'-enrollment-'+s
 const request=(path:string,method='GET',body?:unknown)=>new NextRequest('http://localhost/api/'+path,{method,...(body?{body:JSON.stringify(body),headers:{'content-type':'application/json'}}:{})})
@@ -79,6 +80,7 @@ pgTest('shared planning and cohort scheduling on PostgreSQL: scope, races, count
   expect((await change(winner.id,2,'recommend',{scheduledStartAt:date})).status).toBe(404)
   actor=admin
   expect((await change(winner.id,2,'add',{enrollmentId:eid('two')})).status).toBe(200)
+  expect(await raw.notification.count({where:{userId:{in:[admin.id,supervisor.id]},title:'اكتمل الحد الأدنى للدفعة'}})).toBe(2)
   expect((await change(winner.id,3,'add',{enrollmentId:eid('three')})).status).toBe(409)
   expect((await change(winner.id,2,'remove',{enrollmentId:eid('two')})).status).toBe(409)
   actor=supervisor
@@ -87,6 +89,14 @@ pgTest('shared planning and cohort scheduling on PostgreSQL: scope, races, count
   expect(scoped.cohorts.find((c:{id:string})=>c.id===winner.id).eligibleCount).toBe(2)
   expect((await change(winner.id,3,'recommend',{scheduledStartAt:date})).status).toBe(200)
   expect((await change(winner.id,4,'approve')).status).toBe(403)
+  actor=students[0]
+  const ownBefore=await (await studentCohorts.GET()).json()
+  expect(ownBefore.cohorts).toHaveLength(1)
+  expect(ownBefore.cohorts[0].status).toBe('RECOMMENDED')
+  expect(ownBefore.cohorts[0].scheduledStartAt).toBeNull()
+  expect(ownBefore.cohorts[0].members).toBeUndefined()
+  actor=students[2]
+  expect((await (await studentCohorts.GET()).json()).cohorts).toEqual([])
   actor=admin
   await raw.enrollment.update({where:{id:eid('two')},data:{status:'EXPIRED'}})
   expect((await change(winner.id,4,'approve')).status).toBe(409)
@@ -95,10 +105,17 @@ pgTest('shared planning and cohort scheduling on PostgreSQL: scope, races, count
   await raw.enrollment.update({where:{id:eid('two')},data:{status:original.status,updatedAt:original.updatedAt}})
   expect((await change(winner.id,4,'approve')).status).toBe(200)
   expect((await raw.learningCohort.findUniqueOrThrow({where:{id:winner.id}})).status).toBe('SCHEDULE_APPROVED')
+  actor=students[0]
+  expect((await (await studentCohorts.GET()).json()).cohorts[0].scheduledStartAt).toBe(date)
+  actor=admin
+  expect((await studentCohorts.GET()).status).toBe(403)
   expect(await raw.program.findUniqueOrThrow({where:{id:programId}})).toEqual(beforeProgram)
   expect(await raw.enrollment.findMany({where:{programId},orderBy:{id:'asc'}})).toEqual(beforeEnrollments)
   expect((await change(winner.id,5,'cancel')).status).toBe(200)
   expect(await raw.learningCohortMember.count({where:{cohortId:winner.id,releasedAt:null}})).toBe(0)
+  actor=students[0]
+  expect((await (await studentCohorts.GET()).json()).cohorts).toEqual([])
+  actor=admin
   expect((await change(loser.id,1,'add',{enrollmentId:eid('one')})).status).toBe(200)
   expect(await raw.auditLog.count({where:{actorId:{in:userIds},entity:'LearningCohort'}})).toBeGreaterThan(4)
 })

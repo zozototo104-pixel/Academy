@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
+import { notifyLearningStaff } from '@/lib/learning-notices'
 import { canActOnCohort, cohortScheduleErrors, eligibleCohortRegistration } from '@/lib/learning-cohort-policy'
 
 const id = z.string().trim().min(1).max(100)
@@ -18,7 +19,7 @@ const patchSchema = z.discriminatedUnion('action', [
 ])
 const enrollmentSelect = { id: true, programId: true, status: true, certificateNo: true, createdAt: true, extensionDays: true, renewedUntil: true,
   user: { select: { name: true, role: true, status: true } }, program: { select: { maxStudyDays: true, category: true } } } as const
-const planInclude = { supervisor: { select: { role: true, status: true } }, program: { select: { active: true } } } as const
+const planInclude = { supervisor: { select: { role: true, status: true } }, program: { select: { active: true, titleAr: true } } } as const
 
 class CohortError extends Error {
   constructor(message: string, readonly status: number, readonly issues?: string[]) { super(message) }
@@ -109,6 +110,7 @@ export async function PATCH(req: NextRequest) {
       if (!canActOnCohort(actor, cohort.plan.supervisorId, cohort.status, input.action)) throw new CohortError('الإجراء غير مسموح', 403)
       const now = new Date()
       let data: { status?: typeof cohort.status; scheduledStartAt?: Date | null } & Partial<ReturnType<typeof snapshot>> = {}
+      let notice: string | null = null
       if (input.action === 'add') {
         assertApprovedPlan(cohort.plan)
         if (cohort.planRevision !== cohort.plan.revision) throw new CohortError('حدّث مرجع الخطة أولًا', 409)
@@ -117,6 +119,8 @@ export async function PATCH(req: NextRequest) {
         if (!enrollment || !eligibleCohortRegistration(enrollment, cohort.programId, now)) throw new CohortError('التسجيل غير مؤهل لهذه الدفعة', 400)
         if (await tx.learningCohortMember.findFirst({ where: { enrollmentId: enrollment.id, releasedAt: null }, select: { id: true } })) throw new CohortError('التسجيل مضاف إلى دفعة بالفعل', 409)
         await tx.learningCohortMember.upsert({ where: { cohortId_enrollmentId: { cohortId: cohort.id, enrollmentId: enrollment.id } }, create: { cohortId: cohort.id, enrollmentId: enrollment.id }, update: { releasedAt: null } })
+        const before = cohort.members.filter(m => eligibleCohortRegistration(m.enrollment, cohort.programId, now)).length
+        if (cohort.minimumStudents !== null && before < cohort.minimumStudents && before + 1 >= cohort.minimumStudents) notice = 'اكتمل الحد الأدنى للدفعة'
       } else if (input.action === 'remove') {
         const result = await tx.learningCohortMember.updateMany({ where: { cohortId: cohort.id, enrollmentId: input.enrollmentId, releasedAt: null }, data: { releasedAt: now } })
         if (result.count !== 1) throw new CohortError('التسجيل غير موجود في الدفعة', 404)
@@ -127,10 +131,13 @@ export async function PATCH(req: NextRequest) {
         const errors = cohortScheduleErrors(cohort, eligible, cohort.members.length, date, { revision: cohort.plan.revision, status: cohort.plan.status, supervisorActive: supervisorActive(cohort.plan), programActive: cohort.plan.program.active }, now)
         if (errors.length) throw new CohortError('لم تكتمل شروط اعتماد الموعد', 409, errors)
         data = { status: input.action === 'recommend' ? 'RECOMMENDED' : 'SCHEDULE_APPROVED', scheduledStartAt: date }
+        notice = input.action === 'recommend' ? 'موعد دفعة مقترح للاعتماد' : 'تم اعتماد موعد الدفعة التنظيمي'
       } else if (input.action === 'reopen') {
         data = { status: 'COLLECTING', scheduledStartAt: null }
+        notice = 'إعادة الدفعة إلى التجميع'
       } else if (input.action === 'cancel') {
         data = { status: 'CANCELLED' }
+        notice = 'إلغاء الدفعة التنظيمية'
         await tx.learningCohortMember.updateMany({ where: { cohortId: cohort.id, releasedAt: null }, data: { releasedAt: now } })
       } else {
         assertApprovedPlan(cohort.plan)
@@ -140,6 +147,7 @@ export async function PATCH(req: NextRequest) {
       const result = await tx.learningCohort.updateMany({ where: { id: cohort.id, revision: input.revision, status: cohort.status }, data: { ...data, revision: { increment: 1 } } })
       if (result.count !== 1) throw new CohortError('تغيرت الدفعة؛ حدّث الصفحة', 409)
       await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'LEARNING_COHORT_UPDATED', entity: 'LearningCohort', entityId: cohort.id, details: JSON.stringify({ action: input.action, previousStatus: cohort.status, previousRevision: cohort.revision, ...('enrollmentId' in input ? { enrollmentId: input.enrollmentId } : {}), ...data }) } })
+      if (notice) await notifyLearningStaff(tx, cohort.plan.supervisorId, notice, 'برنامج «' + cohort.plan.program.titleAr + '» — دفعة «' + cohort.title + '». راجع الوضع الحالي في لوحة الخطط والدفعات.')
       return tx.learningCohort.findUniqueOrThrow({ where: { id: cohort.id } })
     }, { isolationLevel: 'Serializable' })
     return NextResponse.json({ cohort: updated })
