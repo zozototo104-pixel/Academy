@@ -20,6 +20,16 @@ export const legacyBookProgram: Prisma.ProgramWhereInput = {
   OR: [{ learningPlan: null }, { learningPlan: { progressiveMaterialsEnabled: false } }],
 }
 
+// Public catalogue/AI callers may see the public description and registration
+// terms, but not the unreleased curriculum of a deferred or progressive plan.
+export const publicCurriculumProgram: Prisma.ProgramWhereInput = {
+  OR: [{ learningPlan: null }, { learningPlan: { deferredEnrollmentEnabled: false, progressiveMaterialsEnabled: false } }],
+}
+export function hasRestrictedCurriculum(plan?: { deferredEnrollmentEnabled?: boolean; progressiveMaterialsEnabled?: boolean } | null): boolean {
+  return Boolean(plan?.deferredEnrollmentEnabled || plan?.progressiveMaterialsEnabled)
+}
+
+
 // Public catalog callers have no study entitlement. The audience check stays
 // in the book query so changing a release also changes direct-link access.
 export function visibleStudyBooks(userId?: string): Prisma.BookWhereInput {
