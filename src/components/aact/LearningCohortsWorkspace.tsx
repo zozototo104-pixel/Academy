@@ -21,7 +21,7 @@ type Cohort = {
 }
 type CohortData = { cohorts: Cohort[]; candidates?: Candidate[]; candidatesLimited?: boolean; waitingCandidates?: WaitingCandidate[]; deferredEnrollmentEnabled?:boolean }
 const statuses: Record<CohortStatus,string> = { COLLECTING: 'تجميع الطلاب', RECOMMENDED: 'موعد مقترح للاعتماد', SCHEDULE_APPROVED: 'موعد معتمد (تنظيميًا)', CANCELLED: 'ملغاة' }
-const issues: Record<string,string> = { planRevision: 'مرجع الخطة غير معتمد أو قديم', inactive: 'البرنامج أو المشرف غير نشط', ineligibleRegistration: 'توجد تسجيلات غير مؤهلة', minimumStudents: 'لم يكتمل الحد الأدنى', maximumStudents: 'تم تجاوز الحد الأعلى', scheduledStartAt: 'موعد البدء غير صالح أو سابق للموعد المحدد' }
+const issues: Record<string,string> = { planRevision: 'مرجع الخطة غير معتمد أو قديم', inactive: 'البرنامج أو المشرف غير نشط', ineligibleRegistration: 'توجد تسجيلات غير مؤهلة', minimumStudents: 'لم يكتمل الحد الأدنى', maximumStudents: 'تم تجاوز الحد الأعلى', scheduledStartAt: 'موعد البدء غير صالح أو سابق للموعد المحدد', teachingReadiness: 'يلزم أن يوصي المشرف بجاهزية اللقاء الأول الحالي وتعتمدها الإدارة قبل إطلاق الدراسة' }
 function message(e: unknown) {
   if (!(e instanceof Error)) return 'تعذر تنفيذ العملية'
   const details=(e as Error & { data?: { issues?: unknown[] } }).data?.issues
