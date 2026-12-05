@@ -122,7 +122,10 @@ export function LearningPlansWorkspace({surface}:{surface:'admin'|'supervisor'})
     catch(e){setError(e instanceof Error?e.message:'تعذر تحميل الخطط')}
     finally{setLoading(false)}
   },[endpoint])
-  useEffect(()=>{void load()},[load])
+  useEffect(()=>{
+    const timer=window.setTimeout(()=>{void load()},0)
+    return ()=>window.clearTimeout(timer)
+  },[load])
   const plan=data.plans.find(p=>p.programId===selected)
   async function save(method:'POST'|'PATCH',body:Record<string,unknown>){
     setBusy(true);setError('');setNotice('')
