@@ -15,14 +15,23 @@ const users=[admin,supervisor,stranger,...students],ids=users.map(u=>u.id)
 let actor:{id:string;role:string;name:string}=admin
 const oldFlag=process.env.LECTURES_ENABLED,oldPilot=process.env.LECTURES_PILOT_PROGRAM_IDS,oldCron=process.env.CRON_SECRET
 process.env.CRON_SECRET='isolated-lecture-audience-test'
-const delivered:{userId:string;type:string;body:string}[]=[]
+let delivered:{userId:string;type:string;body:string}[]=[]
+const observedNotices=new Set<string>()
+async function syncDelivered(){
+  const rows=await raw.notification.findMany({where:{userId:{in:ids}},select:{id:true,userId:true,type:true,body:true}})
+  for(const row of rows){
+    if(!observedNotices.has(row.id)){
+      observedNotices.add(row.id)
+      delivered.push({userId:row.userId,type:row.type,body:row.body})
+    }
+  }
+}
 const emails:string[]=[]
 process.env.LECTURES_ENABLED='true'
 delete process.env.LECTURES_PILOT_PROGRAM_IDS
 mock.module('@/lib/db',()=>({db:raw}))
 mock.module('@/lib/auth',()=>({requireUser:async()=>actor}))
 mock.module('@/lib/rate-limit',()=>({checkDatabaseRateLimit:async()=>({ok:true})}))
-mock.module('@/lib/notify',()=>({audit:async()=>{},notify:async(userId:string,type:string,title:string,body:string)=>{delivered.push({userId,type,body});return true}}))
 mock.module('@/lib/mailer',()=>({sendEmail:async(input:{to:string})=>{emails.push(input.to);return true}}))
 const list=await import('../../src/app/api/my/lectures/route')
 const detail=await import('../../src/app/api/my/lectures/[sessionId]/route')
@@ -73,6 +82,7 @@ beforeAll(async()=>{
 })
 afterAll(async()=>{
   if(url){
+    await raw.auditLog.deleteMany({where:{actorId:{in:ids}}})
     await raw.lectureVideoResource.deleteMany({where:{programId:pid}})
     await raw.lectureSeries.deleteMany({where:{programId:pid}})
     await raw.learningWaitingRegistration.deleteMany({where:{programId:pid}})
@@ -188,16 +198,32 @@ pgTest('cohort audience prevents cross-cohort access to meetings, recordings, at
   expect(await scope.resolveVideoAudience(pid,undefined,lid(1))).toEqual({ok:true,cohortId:cid(1)})
   // Pre-launch reminders must not be consumed with no recipient.
   const cronRequest=()=>new NextRequest('http://localhost/api/cron/lecture-reminders',{headers:{authorization:'Bearer isolated-lecture-audience-test'}})
+  await syncDelivered()
   delivered.length=0;emails.length=0
-  expect((await cron.GET(cronRequest())).status).toBe(200)
+  const unauthorized=await cron.GET(new NextRequest('http://localhost/api/cron/lecture-reminders'))
+  expect(unauthorized.status).toBe(401)
+  await syncDelivered()
+  expect(delivered).toHaveLength(0)
+  expect(emails).toHaveLength(0)
+  const firstRun=await cron.GET(cronRequest())
+  expect(firstRun.status).toBe(200)
+  expect((await firstRun.json()).sent15m).toBe(3)
+  await syncDelivered()
+  expect(delivered.every(n=>n.type==='LECTURE_REMINDER_15M')).toBe(true)
+  expect(emails.slice().sort()).toEqual([students[0],students[0],students[1],students[1],students[2]].map(s=>s.id+'@example.test').sort())
   expect((await raw.lectureSession.findUniqueOrThrow({where:{id:lid(3)}})).reminder15mSentAt).toBeNull()
   expect(delivered.some(n=>n.body.includes('Lecture 3'))).toBe(false)
   expect(delivered.filter(n=>n.body.includes('Lecture 1')).map(n=>n.userId)).toEqual([students[0].id])
   expect(delivered.filter(n=>n.body.includes('Lecture 2')).map(n=>n.userId)).toEqual([students[1].id])
   expect(delivered.filter(n=>n.body.includes('Lecture 0')).map(n=>n.userId).sort()).toEqual(students.slice(0,3).map(s=>s.id).sort())
   const beforeRepeat=delivered.length
-  expect((await cron.GET(cronRequest())).status).toBe(200)
+  const beforeEmails=emails.length
+  const repeat=await cron.GET(cronRequest())
+  expect(repeat.status).toBe(200)
+  expect(await repeat.json()).toEqual({ok:true,sent24h:0,sent15m:0})
+  await syncDelivered()
   expect(delivered.length).toBe(beforeRepeat)
+  expect(emails.length).toBe(beforeEmails)
   actor=supervisor
   const earlier=new Date(Date.now()-3600000)
   expect((await additional.POST(request('admin/lectures/sessions','POST',{seriesId:sid(3),startDate:earlier.toISOString().slice(0,10),timeOfDay:earlier.toISOString().slice(11,16)}))).status).toBe(400)
@@ -206,14 +232,17 @@ pgTest('cohort audience prevents cross-cohort access to meetings, recordings, at
   actor=stranger
   const postponed=await postpone.POST(request('postpone','POST',{startsAt:start.toISOString()}),{params:Promise.resolve({id:lid(1)})})
   expect(postponed.status).toBe(200)
+  await syncDelivered()
   expect(delivered.map(n=>n.userId)).toEqual([students[0].id])
   expect(emails).toEqual([students[0].id+'@example.test'])
   const replacement=(await postponed.json()).session.id
   delivered.length=0;emails.length=0
   expect((await cancel.POST(request('cancel','POST'),{params:Promise.resolve({id:replacement})})).status).toBe(200)
+  await syncDelivered()
   expect(delivered.map(n=>n.userId)).toEqual([students[0].id])
   expect(emails).toEqual([students[0].id+'@example.test'])
   expect((await cancel.POST(request('cancel','POST'),{params:Promise.resolve({id:lid(2)})})).status).toBe(403)
+  await syncDelivered()
   expect(delivered).toHaveLength(1)
   // A deleted session must not make its recording visible to other cohorts.
   await raw.lectureSession.delete({where:{id:lid(1)}})
