@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
 import type { TeachingMode, ContentPolicy, StartPolicy, PlanStatus } from '@/lib/learning-plan-policy'
+import { LearningCohortsWorkspace } from './LearningCohortsWorkspace'
 
 type Option = { id: string; name: string }
 type Program = { id: string; titleAr: string }
@@ -123,5 +124,6 @@ export function LearningPlansWorkspace({surface}:{surface:'admin'|'supervisor'})
     </CardContent></Card>
     {creating&&admin&&!loading&&<Card><CardContent className="space-y-3 p-4"><SettingsEditor programs={data.programs??[]} supervisors={data.supervisors??[]} busy={busy} save={(programId,settings)=>save('POST',{programId,settings})}/><Button type="button" variant="ghost" disabled={busy} onClick={()=>setCreating(false)}>إلغاء</Button></CardContent></Card>}
     {plan&&!creating&&<Card><CardContent className="p-4"><PlanEditor key={plan.programId+':'+plan.revision} plan={plan} admin={admin} supervisors={data.supervisors??[]} busy={busy} save={body=>save('PATCH',body)}/></CardContent></Card>}
+    {plan&&!creating&&!loading&&<LearningCohortsWorkspace key={plan.programId+':'+plan.revision} programId={plan.programId} planApproved={plan.status==='APPROVED'} admin={admin}/>}
   </section>
 }

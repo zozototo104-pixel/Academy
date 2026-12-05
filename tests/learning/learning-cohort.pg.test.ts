@@ -1,0 +1,104 @@
+import { afterAll, beforeAll, expect, mock, test } from 'bun:test'
+import { PrismaClient } from '@prisma/client'
+import { NextRequest } from 'next/server'
+
+const url=process.env.FLEXIBLE_LEARNING_TEST_DB
+if(url){const parsed=new URL(url);if(parsed.hostname!=='127.0.0.1'||parsed.pathname!=='/flexible_ci')throw Error('FLEXIBLE_LEARNING_TEST_DB must point to dedicated local flexible_ci database')}
+const pgTest=url?test:test.skip
+const raw=new PrismaClient({datasources:{db:{url:url||'postgresql://unused@127.0.0.1:1/flexible_ci'}}})
+const tag='flex-'+crypto.randomUUID()
+const programId=tag+'-program',otherProgram=tag+'-other'
+const admin={id:tag+'-admin',name:'Admin',role:'ADMIN'},supervisor={id:tag+'-supervisor',name:'Supervisor',role:'SUPERVISOR'},outsider={id:tag+'-outsider',name:'Other supervisor',role:'SUPERVISOR'}
+const students=['one','two','three','pending','expired','other','disabled'].map(s=>({id:tag+'-'+s,name:s,role:'STUDENT',status:s==='disabled'?'DISABLED':'ACTIVE'}))
+let actor:{id:string;name:string;role:string}=admin
+mock.module('@/lib/db',()=>({db:raw}))
+mock.module('@/lib/auth',()=>({requireUser:async()=>actor}))
+const plans=await import('../../src/app/api/learning-plans/route')
+const cohorts=await import('../../src/app/api/learning-cohorts/route')
+const userIds=[admin.id,supervisor.id,outsider.id,...students.map(s=>s.id)]
+const eid=(s:string)=>tag+'-enrollment-'+s
+const request=(path:string,method='GET',body?:unknown)=>new NextRequest('http://localhost/api/'+path,{method,...(body?{body:JSON.stringify(body),headers:{'content-type':'application/json'}}:{})})
+beforeAll(async()=>{
+  if(!url)return
+  await raw.user.createMany({data:[admin,supervisor,outsider,...students].map(u=>({...u,email:u.id+'@example.test',password:'disposable-test-only'}))})
+  await raw.program.createMany({data:[programId,otherProgram].map(id=>({id,slug:id,titleAr:'اختبار محلي',description:'اختبار الدفعات المحلية',category:'DIPLOMA',active:true}))})
+  await raw.enrollment.createMany({data:students.map(s=>({id:eid(s.name),userId:s.id,programId:s.name==='other'?otherProgram:programId,status:s.name==='pending'?'PENDING_PAYMENT':'ACTIVE',...(s.name==='expired'?{createdAt:new Date(Date.now()-400*86400000)}:{})}))})
+})
+afterAll(async()=>{
+  if(url){
+    await raw.auditLog.deleteMany({where:{actorId:{in:userIds}}})
+    await raw.learningCohortMember.deleteMany({where:{cohort:{programId}}})
+    await raw.learningCohort.deleteMany({where:{programId}})
+    await raw.programLearningPlan.deleteMany({where:{programId}})
+    await raw.enrollment.deleteMany({where:{userId:{in:userIds}}})
+    await raw.program.deleteMany({where:{id:{in:[programId,otherProgram]}}})
+    await raw.user.deleteMany({where:{id:{in:userIds}}})
+  }
+  await raw.$disconnect()
+})
+
+pgTest('shared planning and cohort scheduling on PostgreSQL: scope, races, counts and legacy isolation',async()=>{
+  const beforeProgram=await raw.program.findUniqueOrThrow({where:{id:programId}})
+  const beforeEnrollments=await raw.enrollment.findMany({where:{programId},orderBy:{id:'asc'}})
+  const settings={supervisorId:supervisor.id,teachingMode:'HUMAN_LED',contentPolicy:'PROGRESSIVE',startPolicy:'MINIMUM',minimumStudents:2,maximumStudents:2,plannedStartAt:null}
+  const createPlan=await plans.POST(request('learning-plans','POST',{programId,settings}))
+  expect(createPlan.status).toBe(201)
+  actor=outsider
+  expect((await (await plans.GET(request('learning-plans'))).json()).plans).toEqual([])
+  expect((await plans.PATCH(request('learning-plans','PATCH',{programId,revision:1,action:'outline',outline:{outline:'Lectures',assessmentPlan:'Exams'}}))).status).toBe(404)
+  actor=supervisor
+  expect((await plans.PATCH(request('learning-plans','PATCH',{programId,revision:1,action:'outline',outline:{outline:'Lectures and hours',assessmentPlan:'Existing assessment rules'}}))).status).toBe(200)
+  expect((await plans.PATCH(request('learning-plans','PATCH',{programId,revision:2,action:'submit'}))).status).toBe(200)
+  expect((await plans.PATCH(request('learning-plans','PATCH',{programId,revision:3,action:'approve'}))).status).toBe(403)
+  actor=admin
+  expect((await plans.PATCH(request('learning-plans','PATCH',{programId,revision:3,action:'approve'}))).status).toBe(200)
+  const create=async(title:string)=>{
+    const res=await cohorts.POST(request('learning-cohorts','POST',{programId,title}))
+    expect(res.status).toBe(201)
+    return (await res.json()).cohort as {id:string;revision:number}
+  }
+  const a=await create('First'),b=await create('Second')
+  const get=async()=>await (await cohorts.GET(request('learning-cohorts?programId='+programId+'&candidates=1'))).json()
+  const change=(cohortId:string,revision:number,action:string,extra:Record<string,unknown>={})=>cohorts.PATCH(request('learning-cohorts','PATCH',{cohortId,revision,action,...extra}))
+  const candidates=(await get()).candidates as {enrollmentId:string}[]
+  expect(candidates.map(c=>c.enrollmentId).sort()).toEqual([eid('one'),eid('two'),eid('three')].sort())
+  expect((await change(a.id,1,'add',{enrollmentId:eid('other')})).status).toBe(400)
+  expect((await change(a.id,1,'add',{enrollmentId:eid('pending')})).status).toBe(400)
+  expect((await change(a.id,1,'add',{enrollmentId:eid('expired')})).status).toBe(400)
+  const races=await Promise.all([change(a.id,1,'add',{enrollmentId:eid('one')}),change(b.id,1,'add',{enrollmentId:eid('one')})])
+  expect(races.map(r=>r.status).sort()).toEqual([200,409])
+  const winner=races[0].status===200?a:b
+  const loser=winner.id===a.id?b:a
+  expect(await raw.learningCohortMember.count({where:{enrollmentId:eid('one'),releasedAt:null}})).toBe(1)
+  const date=new Date(Date.now()+86400000).toISOString()
+  actor=supervisor
+  expect((await change(winner.id,2,'recommend',{scheduledStartAt:date})).status).toBe(409)
+  expect((await change(winner.id,2,'add',{enrollmentId:eid('two')})).status).toBe(403)
+  actor=outsider
+  expect((await cohorts.GET(request('learning-cohorts?programId='+programId))).status).toBe(404)
+  expect((await change(winner.id,2,'recommend',{scheduledStartAt:date})).status).toBe(404)
+  actor=admin
+  expect((await change(winner.id,2,'add',{enrollmentId:eid('two')})).status).toBe(200)
+  expect((await change(winner.id,3,'add',{enrollmentId:eid('three')})).status).toBe(409)
+  expect((await change(winner.id,2,'remove',{enrollmentId:eid('two')})).status).toBe(409)
+  actor=supervisor
+  const scoped=await get()
+  expect(scoped.candidates).toBeUndefined()
+  expect(scoped.cohorts.find((c:{id:string})=>c.id===winner.id).eligibleCount).toBe(2)
+  expect((await change(winner.id,3,'recommend',{scheduledStartAt:date})).status).toBe(200)
+  expect((await change(winner.id,4,'approve')).status).toBe(403)
+  actor=admin
+  await raw.enrollment.update({where:{id:eid('two')},data:{status:'EXPIRED'}})
+  expect((await change(winner.id,4,'approve')).status).toBe(409)
+  // Restore the fixture exactly, including timestamp, to check isolation.
+  const original=beforeEnrollments.find(e=>e.id===eid('two'))!
+  await raw.enrollment.update({where:{id:eid('two')},data:{status:original.status,updatedAt:original.updatedAt}})
+  expect((await change(winner.id,4,'approve')).status).toBe(200)
+  expect((await raw.learningCohort.findUniqueOrThrow({where:{id:winner.id}})).status).toBe('SCHEDULE_APPROVED')
+  expect(await raw.program.findUniqueOrThrow({where:{id:programId}})).toEqual(beforeProgram)
+  expect(await raw.enrollment.findMany({where:{programId},orderBy:{id:'asc'}})).toEqual(beforeEnrollments)
+  expect((await change(winner.id,5,'cancel')).status).toBe(200)
+  expect(await raw.learningCohortMember.count({where:{cohortId:winner.id,releasedAt:null}})).toBe(0)
+  expect((await change(loser.id,1,'add',{enrollmentId:eid('one')})).status).toBe(200)
+  expect(await raw.auditLog.count({where:{actorId:{in:userIds},entity:'LearningCohort'}})).toBeGreaterThan(4)
+})

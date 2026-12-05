@@ -39,6 +39,7 @@ jobs:
     env:
       DATABASE_URL: postgresql://flexible_ci:flexible_ci_only@127.0.0.1:5432/flexible_ci
       DIRECT_URL: postgresql://flexible_ci:flexible_ci_only@127.0.0.1:5432/flexible_ci
+      FLEXIBLE_LEARNING_TEST_DB: postgresql://flexible_ci:flexible_ci_only@127.0.0.1:5432/flexible_ci
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - uses: actions/checkout@v4
