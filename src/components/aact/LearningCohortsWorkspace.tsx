@@ -107,7 +107,10 @@ export function LearningCohortsWorkspace({programId,planApproved,admin}:{program
     }catch(e){setError(message(e))}
     finally{setLoading(false)}
   },[admin,programId])
-  useEffect(()=>{void load()},[load])
+  useEffect(()=>{
+    const timer=window.setTimeout(()=>{void load()},0)
+    return ()=>window.clearTimeout(timer)
+  },[load])
   async function mutate(method:'POST'|'PATCH',body:Record<string,unknown>){
     setBusy(true);setError('');setNotice('')
     try{
