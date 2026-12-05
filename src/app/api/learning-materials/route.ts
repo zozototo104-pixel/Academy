@@ -47,7 +47,7 @@ export async function GET(req:NextRequest){
       const [rows,books,lectures,cohorts]=await Promise.all([
         tx.learningMaterialMilestone.findMany({where:{programId},include:{book:{select:bookSelect}},orderBy:[{semester:'asc'},{dueAt:'asc'}]}),
         tx.book.findMany({where:{programId,...sourceWhere},select:bookSelect,orderBy:{title:'asc'}}),
-        tx.lectureSession.findMany({where:{series:{programId,active:true,...(actor.role==='SUPERVISOR'?{supervisorId:actor.id}:{})},startsAt:{gte:new Date()},status:{in:['SCHEDULED','RESCHEDULED']}},select:{id:true,title:true,startsAt:true,endsAt:true,provider:true,status:true},orderBy:{startsAt:'asc'},take:20}),
+        tx.lectureSession.findMany({where:{series:{programId,active:true,...(actor.role==='SUPERVISOR'?{supervisorId:actor.id}:{})},startsAt:{gte:new Date()},status:'SCHEDULED'},select:{id:true,title:true,startsAt:true,endsAt:true,provider:true,status:true},orderBy:{startsAt:'asc'},take:20}),
         tx.learningCohort.findMany({where:{programId,status:{not:'CANCELLED'}},select:{id:true,title:true},orderBy:{title:'asc'}}),
       ])
       const sources=new Set(books.map(b=>b.id))
