@@ -100,6 +100,44 @@ pgTest('receipt, confirmation and release have independent effects on catalog an
     expect(await books()).toEqual([])
     await checkFile(bookId,other===second?404:403)
   }
+  // Exercise actual PDF bytes through the existing storage fallback, not an external redirect.
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents 4 0 R >>',
+    '<< /Length 0 >>\nstream\nendstream',
+  ]
+  let document = '%PDF-1.4\n'
+  const offsets = objects.map((object, index) => {
+    const offset = Buffer.byteLength(document)
+    document += (index+1)+' 0 obj\n'+object+'\nendobj\n'
+    return offset
+  })
+  const xref = Buffer.byteLength(document)
+  document += 'xref\n0 '+(objects.length+1)+'\n0000000000 65535 f \n'
+    + offsets.map(offset => String(offset).padStart(10,'0')+' 00000 n \n').join('')
+    + 'trailer\n<< /Size '+(objects.length+1)+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n'
+  const pdf=Buffer.from(document)
+  await db.book.update({where:{id:bookId},data:{
+    link:null,data:pdf.toString('base64'),fileName:'QA-book.pdf',mimeType:'application/pdf',size:pdf.length,
+  }})
+  async function checkStoredPdf() {
+    const redirect=await file.GET(request('/api/books/'+bookId+'/file'),context(bookId))
+    expect(redirect.status).toBe(307)
+    const response=await download.GET(new NextRequest(redirect.headers.get('location')!),context(bookId))
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('application/pdf')
+    expect(response.headers.get('content-length')).toBe(String(pdf.length))
+    expect(response.headers.get('cache-control')).toContain('no-store')
+    expect(response.headers.get('content-disposition')).toContain('QA-book.pdf')
+    expect(Buffer.from(await response.arrayBuffer()).equals(pdf)).toBe(true)
+  }
+  actor=first
+  await checkStoredPdf()
+  for(const other of [second,outsider]){
+    actor=other
+    await checkFile(bookId,other===second?404:403)
+  }
   actor=admin
   expect((await patch('withdraw',4)).status).toBe(200)
   actor=first
@@ -117,7 +155,7 @@ pgTest('receipt, confirmation and release have independent effects on catalog an
   expect((await patch('release',5,{cohortId:null})).status).toBe(200)
   actor=second
   expect(await books()).toEqual([bookId])
-  await checkFile(bookId,302)
+  await checkStoredPdf()
 })
 
 pgTest('turning off unused deferred enrollment restores the ordinary catalog and file access', async () => {
