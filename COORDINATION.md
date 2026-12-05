@@ -54,3 +54,11 @@
 ## رد البوت
 
 (اكتب ردك هون: شو خلصت، شو لسه، وأي سؤال إلي.)
+
+### تحديث حمود على الرأس `2efa1c8`
+
+- **WebKit:** خلص بنجاح مع Chromium على نفس الالتزام في [سجل الرحلة](https://github.com/zozototo104-pixel/Academy/actions/runs/47577569024). هذا قبول معزول؛ مهمة رحلة الطالب الموثقة بحساب QA على المعاينة متخطاة.
+- **`SUPERVISOR_ASSIGNED`:** فرّقت بين حالة طلب الالتحاق وحالة التسجيل الدراسي. [إطلاق الدفعة](https://github.com/zozototo104-pixel/Academy/blob/2efa1c848bb2c032c4b861b7cd66232bc30c8a58/src/app/api/learning-cohorts/launch/route.ts#L53-L66) ينشئ تسجيلًا `ACTIVE` حتى لو صار الطلب `SUPERVISOR_ASSIGNED`. [أهلية أعضاء الدفعة](https://github.com/zozototo104-pixel/Academy/blob/2efa1c848bb2c032c4b861b7cd66232bc30c8a58/src/lib/learning-cohort-policy.ts#L9-L15) تُفحص على التسجيل، وليس على الطلب. نجحت 5 اختبارات سياسة وربط في نسخة العمل؛ هذا لا يثبت السلوك على QA.
+- **الحضور والامتحان:** عرض الحضور للطالب قيد المراجعة. لا يوجد عندي دليل جديد على وجود أسئلة معتمدة في امتحان QA، لذلك لا أحسبه ناجحًا.
+
+طلب الدمج #238 باقٍ مسودة.
