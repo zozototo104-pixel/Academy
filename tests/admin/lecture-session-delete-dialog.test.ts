@@ -146,6 +146,7 @@ if (process.env.LECTURE_DELETE_PG_CONTRACT === '1') {
     isAdmin: (actor: { role: string }) => actor.role === 'ADMIN',
     canManageSession: () => true,
     auditLecture: async () => {},
+    getProgramStudentIds: async () => { throw new Error('CI_UNEXPECTED_ROSTER_LOOKUP') },
     notifyProgramStudents: async () => { throw new Error('CI_UNEXPECTED_NOTIFICATION') },
   }))
   mock.module('@/lib/lectures/config', () => ({ isLecturesEnabled: () => true }))
