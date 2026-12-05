@@ -4,7 +4,7 @@ import { redactDeep } from '@/lib/secret-crypto'
 import { isLecturesEnabled, isLecturesEnabledForProgram } from '@/lib/lectures/config'
 import { getProgramStudentIds } from '@/lib/lectures/manage'
 import { selectDueReminders, type ReminderKind } from '@/lib/lectures/reminders'
-import { dispatchOutboxBatch } from '@/lib/outbox'
+import { dispatchOutboxBatch, MAX_EMAIL_ATTEMPTS } from '@/lib/outbox'
 import { isAactTestEmail } from '@/lib/prod-safety'
 import type { Prisma } from '@prisma/client'
 
@@ -44,6 +44,8 @@ export async function GET(request: NextRequest) {
   if (!isLecturesEnabled()) return NextResponse.json({ ok: true, skipped: 'lectures-disabled' })
 
   const now = new Date()
+  // Leave room for an in-flight provider call and the final confirmation transaction.
+  const deadline = now.getTime() + 28_000
   let sent24h = 0, sent15m = 0, errors = 0, pending = 0
   try {
     const candidates = await db.lectureSession.findMany({
@@ -51,13 +53,16 @@ export async function GET(request: NextRequest) {
         status: 'SCHEDULED', series: { active: true },
         startsAt: { lte: new Date(now.getTime() + 24 * 3_600_000) },
         endsAt: { gt: now },
-        OR: [{ reminder24hSentAt: null }, { reminder15mSentAt: null }],
       },
+      orderBy: [{ startsAt: 'asc' }, { id: 'asc' }],
       include: { series: { select: { programId: true } } },
     })
     const eligible = candidates.filter(s => isLecturesEnabledForProgram(s.series.programId))
-    const deadline = Date.now() + 35_000
-    for (const item of selectDueReminders(eligible, now)) {
+    // A session timestamp means every recipient had at least one confirmed channel,
+    // not that all channels succeeded. Replay existing unfinished channels inside
+    // their window, without expanding the audience of a confirmed reminder.
+    const scanWindow = { reminder24hSentAt: null, reminder15mSentAt: null }
+    for (const item of selectDueReminders(eligible.map(s => ({ ...s, ...scanWindow })), now)) {
       if (Date.now() >= deadline) { pending++; continue }
       try {
         const prepared = await db.$transaction(async tx => {
@@ -68,10 +73,23 @@ export async function GET(request: NextRequest) {
             include: { series: { include: { program: { select: { titleAr: true } } } } },
           })
           if (!session || !session.series.active || !isLecturesEnabledForProgram(session.series.programId) ||
-            !selectDueReminders([session], new Date()).some(d => d.kind === item.kind) || session.endsAt <= new Date()) return null
+            !selectDueReminders([{ ...session, ...scanWindow }], new Date()).some(d => d.kind === item.kind) || session.endsAt <= new Date()) return null
+          const is24h = item.kind === 'BEFORE_24H'
+          const snapshot = { startsAt: session.startsAt, endsAt: session.endsAt, programId: session.series.programId, cohortId: session.series.cohortId }
+          const actionable: Prisma.NotificationOutboxWhereInput = { OR: [
+            { status: 'PENDING' },
+            { emailStatus: { in: ['PENDING', 'FAILED'] }, emailAttempts: { lt: MAX_EMAIL_ATTEMPTS } },
+            { emailStatus: 'SENDING' },
+          ] }
+          if (is24h ? session.reminder24hSentAt : session.reminder15mSentAt) {
+            const rows = await tx.notificationOutbox.findMany({
+              where: { ...actionable, idempotencyKey: { startsWith: reminderKey(session.id, item.kind, '') } },
+              orderBy: { id: 'asc' }, select: { id: true },
+            })
+            return rows.length ? { ...snapshot, ids: rows.map(r => r.id), alreadyConfirmed: true } : null
+          }
           const ids = await eligibleRecipients(tx, session.series.programId, session.series.cohortId)
           if (!ids.length) return null
-          const is24h = item.kind === 'BEFORE_24H'
           const when = formatWhen(session.startsAt, session.series.timezone)
           const title = is24h ? 'تذكير بمحاضرة' : 'محاضرتك تبدأ قريبًا'
           const body = is24h
@@ -84,14 +102,18 @@ export async function GET(request: NextRequest) {
           }))
           await tx.notificationOutbox.createMany({ data: events, skipDuplicates: true })
           const rows = await tx.notificationOutbox.findMany({
-            where: { idempotencyKey: { in: events.map(e => e.idempotencyKey) } }, select: { id: true },
+            where: { ...actionable, idempotencyKey: { in: events.map(e => e.idempotencyKey) } }, orderBy: { id: 'asc' }, select: { id: true },
           })
-          if (rows.length !== events.length) throw new Error('REMINDER_EVENT_NOT_SAVED')
-          return { ids: rows.map(r => r.id), startsAt: session.startsAt, endsAt: session.endsAt, programId: session.series.programId, cohortId: session.series.cohortId }
+          // Confirmation checks the full current roster, not just this pending subset.
+          return { ...snapshot, ids: rows.map(r => r.id), alreadyConfirmed: false }
         })
         if (!prepared) continue
-        const delivery = await dispatchOutboxBatch(db, Math.min(25, prepared.ids.length), prepared.ids)
-        errors += delivery.errors + delivery.emailsFailed
+        for (let i = 0; i < prepared.ids.length && Date.now() < deadline; i += 25) {
+          const batch = prepared.ids.slice(i, i + 25)
+          const delivery = await dispatchOutboxBatch(db, batch.length, batch, deadline)
+          errors += delivery.errors + delivery.emailsFailed
+        }
+        if (prepared.alreadyConfirmed) continue
         const confirmed = await db.$transaction(async tx => {
           const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "LectureSession" WHERE id = ${item.sessionId} FOR UPDATE`
           if (!locked.length) return false

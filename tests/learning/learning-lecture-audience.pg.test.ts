@@ -256,6 +256,7 @@ pgTest('cohort audience prevents cross-cohort access to meetings, recordings, at
   const cronRequest=()=>new NextRequest('http://localhost/api/cron/lecture-reminders',{headers:{authorization:'Bearer isolated-lecture-audience-test'}})
   await syncDelivered()
   delivered.length=0;emails.length=0
+  process.env.LECTURES_PILOT_PROGRAM_IDS=pid
   const unauthorized=await cron.GET(new NextRequest('http://localhost/api/cron/lecture-reminders'))
   expect(unauthorized.status).toBe(401)
   await syncDelivered()
@@ -342,4 +343,86 @@ pgTest('cohort audience prevents cross-cohort access to meetings, recordings, at
   await raw.lectureSeries.delete({where:{id:sid(0)}})
   expect(await manage.canManageProgram(supervisor,pid)).toBe(false)
   expect(await supervisorScope.supervisorProgramIds(supervisor)).toEqual([])
+})
+
+
+pgTest('lecture cron drains more than 25 recipients and only retries the missing channel after confirmation',async()=>{
+  const roster=Array.from({length:29},(_,i)=>tag+'-large-'+i)
+  const seriesId=tag+'-large-series',sessionId=tag+'-large-session'
+  const email=(id:string)=>id+'@example.test'
+  const eligible=roster.slice(0,28),late=roster[28]
+  const retry=email(eligible[0]),withdrawn=email(eligible[1])
+  const old=process.env.LECTURES_PILOT_PROGRAM_IDS
+  process.env.LECTURES_PILOT_PROGRAM_IDS=otherPid
+  const run=()=>cron.GET(new NextRequest('http://localhost/api/cron/lecture-reminders',{headers:{authorization:'Bearer isolated-lecture-audience-test'}}))
+  const eventWhere={idempotencyKey:{startsWith:'lecture-reminder:'+sessionId+':'}}
+  const noticeWhere={userId:{in:roster},type:'LECTURE_REMINDER_24H'}
+  try{
+    await raw.user.createMany({data:roster.map(id=>({id,name:id,email:email(id),password:'test-only',role:'STUDENT'}))})
+    await raw.enrollment.createMany({data:eligible.map(userId=>({userId,programId:otherPid,status:'ACTIVE'}))})
+    await raw.lectureSeries.create({data:{id:seriesId,programId:otherPid,supervisorId:supervisor.id,createdById:admin.id,title:'Large QA class',durationMin:60}})
+    await raw.lectureSession.create({data:{id:sessionId,seriesId,title:'Large QA lecture',startsAt:new Date(Date.now()+10*3600000),endsAt:new Date(Date.now()+11*3600000),provider:'OTHER'}})
+    failedEmailRecipients.add(retry);failedEmailRecipients.add(withdrawn)
+    const first=await run()
+    expect(first.status).toBe(503)
+    expect((await first.json()).sent24h).toBe(1)
+    const confirmed=(await raw.lectureSession.findUniqueOrThrow({where:{id:sessionId}})).reminder24hSentAt
+    expect(confirmed).not.toBeNull()
+    expect(await raw.notification.count({where:noticeWhere})).toBe(eligible.length)
+    expect(await raw.notificationOutbox.count({where:{...eventWhere,status:'SENT',emailStatus:'FAILED'}})).toBe(2)
+    expect(emails.filter(e=>eligible.map(email).includes(e)).sort()).toEqual(eligible.slice(2).map(email).sort())
+    await raw.enrollment.deleteMany({where:{userId:eligible[1],programId:otherPid}})
+    await raw.enrollment.create({data:{userId:late,programId:otherPid,status:'ACTIVE'}})
+    failedEmailRecipients.delete(retry);failedEmailRecipients.delete(withdrawn)
+    const concurrent=await Promise.all([run(),run()])
+    for(const result of concurrent){expect(result.status).toBe(200);expect((await result.json()).sent24h).toBe(0)}
+    expect((await raw.lectureSession.findUniqueOrThrow({where:{id:sessionId}})).reminder24hSentAt).toEqual(confirmed)
+    expect(await raw.notification.count({where:noticeWhere})).toBe(eligible.length)
+    expect(await raw.notificationOutbox.count({where:eventWhere})).toBe(eligible.length)
+    expect(emails.filter(e=>roster.map(email).includes(e)).sort()).toEqual(eligible.filter(id=>id!==eligible[1]).map(email).sort())
+    expect(emailAttempts.filter(e=>e===retry)).toHaveLength(2)
+    expect(emailAttempts.filter(e=>e===withdrawn)).toHaveLength(1)
+    expect(emailAttempts).not.toContain(email(late))
+  }finally{
+    failedEmailRecipients.delete(retry);failedEmailRecipients.delete(withdrawn)
+    if(old===undefined)delete process.env.LECTURES_PILOT_PROGRAM_IDS;else process.env.LECTURES_PILOT_PROGRAM_IDS=old
+    await raw.notificationOutbox.deleteMany({where:eventWhere})
+    await raw.lectureSeries.deleteMany({where:{id:seriesId}})
+    await raw.enrollment.deleteMany({where:{userId:{in:roster},programId:otherPid}})
+    await raw.user.deleteMany({where:{id:{in:roster}}})
+  }
+},90_000)
+
+pgTest('deadline leaves events recoverable; cancelled, superseded or expired reminders never send on recovery',async()=>{
+  const {dispatchOutboxBatch}=await import('../../src/lib/outbox')
+  const seriesId=tag+'-recovery-series',recipient=students[2].id
+  const old=process.env.LECTURES_PILOT_PROGRAM_IDS
+  process.env.LECTURES_PILOT_PROGRAM_IDS=pid
+  const labels=['cancelled','superseded','expired','unchanged'] as const
+  const sessionId=(label:string)=>tag+'-recovery-'+label
+  const key=(label:string)=>'lecture-reminder:'+sessionId(label)+':BEFORE_15M:'+recipient
+  const filter={idempotencyKey:{in:labels.map(key)}}
+  const before=await raw.notification.count({where:{userId:recipient,type:'LECTURE_REMINDER_15M'}})
+  const attemptsBefore=emailAttempts.filter(e=>e===recipient+'@example.test').length
+  try{
+    await raw.lectureSeries.create({data:{id:seriesId,programId:pid,createdById:admin.id,supervisorId:supervisor.id,title:'Recoverable QA reminders',durationMin:60}})
+    await raw.lectureSession.createMany({data:labels.map((label,index)=>({id:sessionId(label),seriesId,title:label,startsAt:new Date(Date.now()+60000+index*1000),endsAt:new Date(Date.now()+3600000),provider:'OTHER'}))})
+    await raw.notificationOutbox.createMany({data:labels.map(label=>({idempotencyKey:key(label),kind:'LECTURE_REMINDER_15M',recipientUserId:recipient,title:label,body:label}))})
+    const rows=await raw.notificationOutbox.findMany({where:filter,select:{id:true}})
+    const ids=rows.map(r=>r.id)
+    expect(await dispatchOutboxBatch(raw,ids.length,ids,Date.now()-100)).toEqual({platformSent:0,emailsSent:0,emailsFailed:0,errors:0})
+    expect(await raw.notificationOutbox.count({where:{...filter,status:'PENDING',emailStatus:'PENDING',emailAttempts:0}})).toBe(4)
+    await raw.lectureSession.update({where:{id:sessionId('cancelled')},data:{status:'CANCELLED'}})
+    await raw.lectureSession.update({where:{id:sessionId('superseded')},data:{status:'RESCHEDULED'}})
+    await raw.lectureSession.update({where:{id:sessionId('expired')},data:{startsAt:new Date(Date.now()-12*60000)}})
+    expect(await dispatchOutboxBatch(raw,ids.length,ids)).toEqual({platformSent:1,emailsSent:1,emailsFailed:0,errors:0})
+    expect(await raw.notificationOutbox.count({where:{...filter,status:'SKIPPED',emailStatus:'SKIPPED'}})).toBe(3)
+    expect(await raw.notificationOutbox.findUniqueOrThrow({where:{idempotencyKey:key('unchanged')}})).toMatchObject({status:'SENT',emailStatus:'SENT'})
+    expect(await raw.notification.count({where:{userId:recipient,type:'LECTURE_REMINDER_15M'}})).toBe(before+1)
+    expect(emailAttempts.filter(e=>e===recipient+'@example.test')).toHaveLength(attemptsBefore+1)
+  }finally{
+    if(old===undefined)delete process.env.LECTURES_PILOT_PROGRAM_IDS;else process.env.LECTURES_PILOT_PROGRAM_IDS=old
+    await raw.notificationOutbox.deleteMany({where:filter})
+    await raw.lectureSeries.deleteMany({where:{id:seriesId}})
+  }
 })

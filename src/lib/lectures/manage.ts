@@ -59,9 +59,9 @@ export async function canManageProgram(actor: LectureActor, programId: string): 
   return Boolean(owned)
 }
 
-export async function getProgramStudentIds(programId: string, cohortId?: string | null, client: Pick<typeof db, 'enrollment'> = db): Promise<string[]> {
+export async function getProgramStudentIds(programId: string, cohortId?: string | null, client: Pick<typeof db, 'enrollment'> = db, onlyUserId?: string): Promise<string[]> {
   const enrollments = await client.enrollment.findMany({
-    where: { programId, status: 'ACTIVE', user: { role: 'STUDENT', status: 'ACTIVE' }, ...(cohortId ? { cohortMemberships: { some: { releasedAt: null, cohortId, cohort: activatedCohortWhere(programId) } } } : {}) },
+    where: { programId, ...(onlyUserId === undefined ? {} : { userId: onlyUserId }), status: 'ACTIVE', user: { role: 'STUDENT', status: 'ACTIVE' }, ...(cohortId ? { cohortMemberships: { some: { releasedAt: null, cohortId, cohort: activatedCohortWhere(programId) } } } : {}) },
     include: { program: { select: studyPeriodFields } },
   })
   const seen = new Set<string>()

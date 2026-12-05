@@ -87,7 +87,7 @@ async function currentLectureReminderRecipient(client: AnyClient, row: any) {
   if (!isLecturesEnabledForProgram(session.series.programId) ||
       !dueReminders({ ...session, reminder24hSentAt: null, reminder15mSentAt: null }, new Date()).some(kind => kind === match[2])) return false
   const { getProgramStudentIds } = await import('./lectures/manage')
-  const recipients = await getProgramStudentIds(session.series.programId, session.series.cohortId, client)
+  const recipients = await getProgramStudentIds(session.series.programId, session.series.cohortId, client, row.recipientUserId)
   return recipients.includes(row.recipientUserId)
 }
 function actualRecipient(row: { kind: string }, user: { id: string; email: string; notificationEmail?: string | null; name: string | null }) {
@@ -281,7 +281,7 @@ async function resolveRecipients(client: AnyClient, row: any): Promise<Array<{ i
   return []
 }
 
-const MAX_EMAIL_ATTEMPTS = 5
+export const MAX_EMAIL_ATTEMPTS = 5
 
 // E02: مطالبة البريد بحقول مستقلة (emailClaimId/emailClaimLeaseUntil)
 // وسجل نتيجة لكل مستلم (NotificationOutboxRecipient). العقد 10 دقائق
@@ -322,7 +322,7 @@ function emailClaimIsLive(row: any, now = Date.now()) {
   return !legacyEmailClaimIsStale(row, now)
 }
 
-export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50, eventIds?: string[]): Promise<{ platformSent: number; emailsSent: number; emailsFailed: number; errors: number }> {
+export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50, eventIds?: string[], deadlineMs = Number.POSITIVE_INFINITY): Promise<{ platformSent: number; emailsSent: number; emailsFailed: number; errors: number }> {
   const store = (client as AnyClient)?.notificationOutbox
   if (!store?.findMany) throw new Error('OUTBOX_STORE_UNAVAILABLE')
   const eventFilter = eventIds === undefined ? {} : { id: { in: eventIds } }
@@ -338,6 +338,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50, ev
     take: limit,
   })
   for (const row of pending) {
+    if (Date.now() >= deadlineMs) break
     try {
       const delivered = await client.$transaction(async (tx: AnyClient) => {
         // Resolve actionable notices under the same lock as cancellation.
@@ -385,6 +386,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50, ev
     take: limit,
   })
   for (const row of emailDue) {
+    if (Date.now() >= deadlineMs) break
     if (emailClaimIsLive(row)) continue
     if (row.emailStatus !== 'SENDING' && row.emailStatus !== 'PENDING' && row.emailStatus !== 'FAILED') continue
     const recoveringLastAttempt = row.emailStatus === 'SENDING' && row.emailAttempts >= MAX_EMAIL_ATTEMPTS
