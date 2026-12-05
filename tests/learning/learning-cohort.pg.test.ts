@@ -97,6 +97,18 @@ pgTest('shared planning and cohort scheduling on PostgreSQL: scope, races, count
   expect((await assign(true)).status).toBe(200)
   expect((await assign(true)).status).toBe(200)
   expect(await raw.auditLog.count({where:{entityId:programId,action:'LEARNING_LECTURER_ASSIGNED'}})).toBe(1)
+  const secondLecturer={id:tag+'-lecturer-two',role:'SUPERVISOR',name:'Second lecturer'}
+  userIds.push(secondLecturer.id)
+  await raw.user.create({data:{...secondLecturer,email:secondLecturer.id+'@example.test',password:'disposable-test-only'}})
+  const assignSecond=(active:boolean)=>lecturers.PATCH(request('learning-lecturers','PATCH',{programId,lecturerId:secondLecturer.id,active}))
+  expect((await assignSecond(true)).status).toBe(200)
+  const both=await (await lecturers.GET(request('learning-lecturers?programId='+programId))).json()
+  expect(both.assignments.map((a:{lecturerId:string})=>a.lecturerId).sort()).toEqual([outsider.id,secondLecturer.id].sort())
+  actor=secondLecturer
+  expect((await (await lecturers.GET(request('learning-lecturers'))).json()).own.map((r:{programId:string})=>r.programId)).toEqual([programId])
+  expect((await materials.GET(request('learning-materials?programId='+programId))).status).toBe(200)
+  expect((await (await plans.GET(request('learning-plans'))).json()).plans).toEqual([])
+  expect((await cohorts.GET(request('learning-cohorts?programId='+programId))).status).toBe(404)
   actor=outsider
   expect((await (await lecturers.GET(request('learning-lecturers'))).json()).own.map((r:{programId:string})=>r.programId)).toEqual([programId])
   const assignedMaterials=await (await materials.GET(request('learning-materials?programId='+programId))).json()
@@ -115,6 +127,14 @@ pgTest('shared planning and cohort scheduling on PostgreSQL: scope, races, count
   expect((await (await lecturers.GET(request('learning-lecturers'))).json()).own).toEqual([])
   expect((await materials.GET(request('learning-materials?programId='+programId))).status).toBe(404)
   expect((await changeMaterial(5,'confirm')).status).toBe(404)
+  actor=secondLecturer
+  expect((await (await lecturers.GET(request('learning-lecturers'))).json()).own.map((r:{programId:string})=>r.programId)).toEqual([programId])
+  expect((await materials.GET(request('learning-materials?programId='+programId))).status).toBe(200)
+  expect((await changeMaterial(5,'confirm')).status).toBe(403)
+  actor=admin
+  expect((await assignSecond(false)).status).toBe(200)
+  actor=secondLecturer
+  expect((await materials.GET(request('learning-materials?programId='+programId))).status).toBe(404)
   actor=admin
   expect((await changeMaterial(5,'confirm')).status).toBe(200)
   const a=await create('First'),b=await create('Second')
