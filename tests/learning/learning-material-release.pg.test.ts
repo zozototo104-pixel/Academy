@@ -73,6 +73,25 @@ afterAll(async () => {
   }
   await db.$disconnect()
 })
+pgTest('plan supervisor can review an unreleased book until reassigned, without a legacy assignment', async () => {
+  const replacement = await db.user.create({data:{
+    id:prefix+'-replacement', role:'SUPERVISOR', name:'QA replacement',
+    email:prefix+'-replacement@example.test',password:'test-only',
+  }})
+  try {
+    actor=supervisor
+    await checkFile(bookId,302)
+    await checkFile(classic+'-book',403)
+    await db.programLearningPlan.update({where:{programId:pid},data:{supervisorId:replacement.id}})
+    await checkFile(bookId,403)
+    actor=replacement
+    await checkFile(bookId,302)
+  } finally {
+    await db.programLearningPlan.update({where:{programId:pid},data:{supervisorId:supervisor.id}})
+    await db.user.delete({where:{id:replacement.id}})
+    actor=admin
+  }
+})
 pgTest('receipt, confirmation and release have independent effects on catalog and both file URLs', async () => {
   await db.learningMaterialMilestone.create({data:{id:prefix,title:'QA material',programId:pid,semester:1,dueAt:new Date()}})
   function patch(action:string, revision:number, extra:Record<string,unknown>={}) {

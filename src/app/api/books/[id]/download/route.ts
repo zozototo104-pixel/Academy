@@ -29,11 +29,14 @@ export async function GET(_req: NextRequest, context: RouteContext) {
 
     const book = await db.book.findUnique({
       where: { id },
-      include: { program: { select: { id: true, titleAr: true } } },
+      include: { program: { select: { id: true, titleAr: true, learningPlan: { select: { supervisorId: true } } } } },
     })
     if (!book) return NextResponse.json({ error: 'الكتاب غير موجود' }, { status: 404 })
 
-    if (user.role !== 'ADMIN') {
+    // Material review is part of the appointed supervisor's work, even before a
+    // cohort has enrollments or lecture series. Read the current assignment each time.
+    const planSupervisor = user.role === 'SUPERVISOR' && book.program?.learningPlan?.supervisorId === user.id
+    if (user.role !== 'ADMIN' && !planSupervisor) {
       const enrollment = await db.enrollment.findUnique({
         where: { userId_programId: { userId: user.id, programId: book.programId } },
         select: { status: true },
