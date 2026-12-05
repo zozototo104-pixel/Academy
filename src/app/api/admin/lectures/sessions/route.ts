@@ -48,9 +48,9 @@ export async function POST(req: NextRequest) {
     })
     if (clash) return NextResponse.json({ error: 'يوجد لقاء قائم في هذا الموعد ضمن السلسلة' }, { status: 409 })
 
-    if ((input.deliveryMode ?? 'EXTERNAL_LINK') === 'EXTERNAL_LINK' && input.provider === 'ZOOM' && input.meetingUrl) {
+    if ((input.deliveryMode ?? 'EXTERNAL_LINK') === 'EXTERNAL_LINK' && input.meetingUrl) {
       const { lectureZoomConfigurationProblem } = await import('@/lib/defense-zoom-sdk')
-      const problem = lectureZoomConfigurationProblem(input.meetingUrl, input.meetingPasscode)
+      const problem = lectureZoomConfigurationProblem(input.meetingUrl, input.meetingPasscode, input.provider ?? 'OTHER')
       if (problem) return NextResponse.json(problem, { status: 400 })
     }
 
