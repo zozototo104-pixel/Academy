@@ -980,7 +980,8 @@ function CreateSeriesDialog({
                 </select>
               </div>
               <div>
-                <label className={labelClass}>رمز الدخول (اختياري)</label>
+                <label className={labelClass}>{form.provider === 'ZOOM' ? 'رمز اجتماع Zoom الأصلي (مطلوب إذا كان الاجتماع محميًا)' : 'رمز الدخول (اختياري)'}</label>
+                {form.provider === 'ZOOM' && <p className="mb-1 text-[11px] text-slate-600">انسخ رمز الاجتماع من تفاصيل دعوة Zoom؛ القيمة المشفرة pwd داخل الرابط لا تكفي للانضمام من المنصة.</p>}
                 <Input value={form.meetingPasscode} onChange={(e) => set('meetingPasscode', e.target.value)} dir="ltr" />
               </div>
               <div className="col-span-2">
