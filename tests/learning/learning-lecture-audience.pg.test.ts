@@ -202,6 +202,38 @@ pgTest('Zoom student join requires embedded credentials and does not record an u
     actor=admin
   }
 })
+pgTest('student lecture attendance is personal, distinguishes an attempt from confirmed presence or absence, and never infers absence',async()=>{
+  const sessionId=lid(0), own=students[0], peer=students[1], confirmedAt=new Date()
+  const my=async()=>{
+    const res=await list.GET(request('my/lectures?programId='+pid)); expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toBe('private, no-store')
+    const {sessions}=await res.json()
+    const fromList=sessions.find((s:{id:string})=>s.id===sessionId)
+    const resDetail=await detail.GET(request('my/lectures'),params(sessionId));expect(resDetail.status).toBe(200)
+    expect(resDetail.headers.get('cache-control')).toBe('private, no-store')
+    const {session}=await resDetail.json()
+    expect(session.myAttendance).toEqual(fromList.myAttendance)
+    expect(session.attendances).toBeUndefined()
+    expect(fromList.attendances).toBeUndefined()
+    return fromList.myAttendance
+  }
+  try{
+    actor=own
+    await raw.lectureAttendance.create({data:{sessionId,userId:peer.id,status:'ABSENT',confirmedAt,confirmedById:admin.id}})
+    expect(await my()).toBeNull()
+    await raw.lectureAttendance.create({data:{sessionId,userId:own.id,status:'JOINED'}})
+    expect(await my()).toBe('JOINED')
+    const key={sessionId_userId:{sessionId,userId:own.id}}
+    await raw.lectureAttendance.update({where:key,data:{status:'PRESENT'}})
+    expect(await my()).toBeNull()
+    await raw.lectureAttendance.update({where:key,data:{confirmedAt,confirmedById:admin.id}})
+    expect(await my()).toBe('PRESENT')
+    actor=peer; expect(await my()).toBe('ABSENT')
+  }finally{
+    await raw.lectureAttendance.deleteMany({where:{sessionId,userId:{in:[own.id,peer.id]}}})
+    actor=admin
+  }
+})
 pgTest('cohort audience prevents cross-cohort access to meetings, recordings, attendance and recipients',async()=>{
   actor=students[0]
   const listed=await(await list.GET(request('my/lectures?programId='+pid))).json()

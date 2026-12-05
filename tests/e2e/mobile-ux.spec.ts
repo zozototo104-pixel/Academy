@@ -286,8 +286,9 @@ test('isolated flexible learning workspaces fit admin, supervisor and student on
 import { LearningPlansWorkspace } from '@/components/aact/LearningPlansWorkspace'
 import { StudentLearningCohorts } from '@/components/aact/StudentLearningCohorts'
 import { AdminLectures } from '@/components/aact/AdminLectures'
+import { StudentLectures } from '@/components/aact/StudentLectures'
 const role = window.location.pathname.slice(1)
-createRoot(document.getElementById('root')!).render(role === 'lectures' ? <AdminLectures /> : role === 'student' ? <StudentLearningCohorts /> : <LearningPlansWorkspace surface={role === 'admin' ? 'admin' : 'supervisor'} />)`)
+createRoot(document.getElementById('root')!).render(role === 'my-lectures' ? <StudentLectures /> : role === 'lectures' ? <AdminLectures /> : role === 'student' ? <StudentLearningCohorts /> : <LearningPlansWorkspace surface={role === 'admin' ? 'admin' : 'supervisor'} />)`)
     execFileSync('bun', ['build', entry, '--target=browser', '--format=esm', '--define', 'process.env.NODE_ENV="production"', '--outfile='+output], {stdio:'pipe'})
     const requireModule = createRequire(join(process.cwd(), 'package.json'))
     const postcss = requireModule('postcss')
@@ -315,10 +316,12 @@ createRoot(document.getElementById('root')!).render(role === 'lectures' ? <Admin
         return route.fulfill({json:{series:{id:'fixture-series-'+savedLectures}}})
       }
       if(req.method()!=='GET'){unexpected.push(req.method()+' '+u.pathname);return route.abort()}
-      if(['/admin','/supervisor','/student','/lectures'].includes(u.pathname))return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"></head><body><main id="root" class="mx-auto w-full min-w-0 max-w-7xl p-3"></main><script type="module" src="/fixture.js"></script></body></html>'})
+      if(['/admin','/supervisor','/student','/lectures','/my-lectures'].includes(u.pathname))return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"></head><body><main id="root" class="mx-auto w-full min-w-0 max-w-7xl p-3"></main><script type="module" src="/fixture.js"></script></body></html>'})
       if(u.pathname==='/fixture.js')return route.fulfill({contentType:'application/javascript; charset=utf-8',body:bundle})
       if(u.pathname==='/fixture.css')return route.fulfill({contentType:'text/css; charset=utf-8',body:css})
       if(u.pathname==='/favicon.ico')return route.fulfill({status:204})
+      if(u.pathname==='/api/my/lecture-videos')return route.fulfill({json:{videos:[]}})
+      if(u.pathname==='/api/my/lectures')return route.fulfill({json:{sessions:['PRESENT','ABSENT','JOINED',null,'ABSENT'].map((myAttendance,i)=>({id:'att-'+i,title:'لقاء تجريبي '+i,myAttendance,startsAt:'2020-01-01T09:00:00Z',endsAt:'2020-01-01T10:00:00Z',joinOpensAt:'2020-01-01T08:45:00Z',deliveryMode:'EXTERNAL_LINK',status:i===4?'CANCELLED':'ENDED'}))}})
       if(u.pathname==='/api/admin/lectures/sessions/list')return route.fulfill({json:{sessions:[]}})
       if(u.pathname==='/api/admin/lectures/videos/list')return route.fulfill({json:{videos:[],storageConfigured:true}})
       if(u.pathname==='/api/admin/supervisors')return route.fulfill({json:{supervisors:[plan.supervisor]}})
@@ -480,6 +483,13 @@ createRoot(document.getElementById('root')!).render(role === 'lectures' ? <Admin
       await dialog.getByRole('button',{name:'إلغاء',exact:true}).click()
       await expect(dialog).toHaveCount(0)
       await testInfo.attach('lecture-dialog-'+width,{body:await page.screenshot({fullPage:true}),contentType:'image/png'})
+    }
+    for(const width of [390,1348]){
+      await page.setViewportSize({width,height:844})
+      await page.goto(origin+'/my-lectures')
+      await expect(page.getByRole('region',{name:'ملخص حضوري'})).toContainText('حضور مؤكّد: 1 · غياب مؤكّد: 1')
+      for(const label of ['حضور مؤكّد','غياب مؤكّد','محاولة انضمام، لم يُؤكّد الحضور','لا يوجد سجل حضور مؤكّد'])
+        await expect(page.getByText(label,{exact:true})).toHaveCount(1)
     }
     expect(savedLectures).toBe(3)
     expect(errors).toEqual([])

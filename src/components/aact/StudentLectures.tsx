@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, useAppStore } from '@/lib/store'
+import type { StudentAttendanceStatus } from '@/lib/lectures/student'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
 import { LecturePlayer } from '@/components/aact/LecturePlayer'
@@ -35,6 +36,7 @@ type PublicSession = {
   provider: string
   status: string
   canJoin: boolean
+  myAttendance?: StudentAttendanceStatus
   joinOpensAt: string
 }
 
@@ -632,6 +634,10 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
   const nextStatus = next ? localStatus(next, now) : null
   const nextCanJoin = next ? localCanJoin(next, now) : false
 
+  const attendanceSessions = sessions.filter(s => s.status !== 'CANCELLED' && s.status !== 'RESCHEDULED')
+  const present = attendanceSessions.filter(s => s.myAttendance === 'PRESENT').length
+  const absent = attendanceSessions.filter(s => s.myAttendance === 'ABSENT').length
+
   const joinButton = (s: PublicSession, big = false) => {
     if (s.deliveryMode !== 'EXTERNAL_LINK') {
       return <span className="text-xs text-slate-500">محاضرة مسجلة — تتوفر في التسجيلات</span>
@@ -662,6 +668,11 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
             <span className="font-bold text-slate-800">{s.title}</span>
             <Badge className={meta.className}>{meta.label}</Badge>
           </div>
+          {st !== 'CANCELLED' && st !== 'RESCHEDULED' && (s.myAttendance || st === 'ENDED' || st === 'LIVE') && (
+            <p className="mt-1 text-sm text-slate-700">
+              {s.myAttendance === 'PRESENT' ? 'حضور مؤكّد' : s.myAttendance === 'ABSENT' ? 'غياب مؤكّد' : s.myAttendance === 'JOINED' ? 'محاولة انضمام، لم يُؤكّد الحضور' : 'لا يوجد سجل حضور مؤكّد'}
+            </p>
+          )}
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
             <span className="flex items-center gap-1">
               <CalendarDays className="h-3.5 w-3.5" /> {fmtWhen(s.startsAt)}
@@ -762,6 +773,11 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
       <Card>
         <CardContent className="py-4">
           <h3 className="mb-2 text-base font-black text-slate-800">جدول المحاضرات</h3>
+          <section aria-label="ملخص حضوري" className="mb-3 rounded-lg bg-slate-50 p-3 text-sm">
+            <h4 className="font-bold">حضوري وغيابي</h4>
+            <p>حضور مؤكّد: {present} · غياب مؤكّد: {absent}</p>
+            <p className="text-xs text-slate-600">يشمل الملخص المحاضرات غير الملغاة أو المؤجلة. محاولة الانضمام وحدها لا تُحتسب حضورًا، وغياب السجل لا يعني الغياب.</p>
+          </section>
           {upcoming.length === 0 && past.length === 0 && (
             <p className="py-4 text-center text-sm text-slate-500">لا توجد محاضرات بعد.</p>
           )}

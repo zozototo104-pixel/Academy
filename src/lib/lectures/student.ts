@@ -78,3 +78,13 @@ export function toPublicSession(session: SessionWithSeries, now: Date = new Date
 }
 
 export type PublicSession = ReturnType<typeof toPublicSession>
+
+export type StudentAttendanceStatus = 'PRESENT' | 'ABSENT' | 'JOINED' | null
+
+// A link click records JOINED, not presence. No row (or no confirmation)
+// is not an absence. Only consume the caller's user-filtered relation.
+export function studentAttendanceStatus(row?: { status: string; confirmedAt: Date | null }): StudentAttendanceStatus {
+  if (row?.status === 'JOINED') return 'JOINED'
+  if (row?.confirmedAt && (row.status === 'PRESENT' || row.status === 'ABSENT')) return row.status
+  return null
+}
