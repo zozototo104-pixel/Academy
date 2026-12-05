@@ -1,8 +1,8 @@
 import {describe,expect,test} from 'bun:test'
-import {academicSemesterReport,hasObjectives,type AcademicExam} from '../../src/lib/learning-academic-monitor'
-const book={id:'b',title:'book',semester:null,linkReadStatus:'FILE_EXTRACTED',hasStoredText:true,knowledgeItems:3}
-const unit={id:'u',title:'unit',semester:1,status:'APPROVED',objectives:'["Explain the framework"]',exam:{id:'e',status:'READY',questionCount:3}}
-const ready:AcademicExam={id:'e',title:'Exam',semester:1,status:'READY',questionCount:4,publishedQuestions:4,createdAt:new Date('2026-11-02')}
+import {academicSemesterReport,examDiagnostics,monitorPages,hasObjectives,type AcademicExam} from '../../src/lib/learning-academic-monitor'
+const book={id:'b',title:'book',semester:null,linkReadStatus:'FILE_EXTRACTED',hasStoredText:true,knowledgeItems:3,pages:null}
+const unit={id:'u',title:'unit',semester:1,status:'APPROVED',objectives:'["Explain the framework"]',exam:{id:'e',status:'READY',questionCount:3,needsReview:false}}
+const ready:AcademicExam={id:'e',title:'Exam',semester:1,status:'READY',questionCount:5,publishedQuestions:5,pendingQuestions:0,publicationChecksMet:true,createdAt:new Date('2026-11-02')}
 const assignment={id:'a',title:'Case',semester:1,status:'PUBLISHED',points:10,weight:0,hasRubric:true}
 describe('read-only academic monitor',()=>{
   test('uses existing results without treating receipt as academic approval',()=>{
@@ -26,5 +26,47 @@ describe('read-only academic monitor',()=>{
     expect(academicSemesterReport(1,{...input,exams:[...input.exams,next]}).issues).toContain('semesterExams')
     expect(academicSemesterReport(2,input).counts.units).toBe(0)
     expect(hasObjectives('[]')).toBe(false)
+  })
+})
+
+describe('published questions and page/material evidence',()=>{
+  const questions=Array.from({length:5},(_,i)=>({text:'Unique question '+i,type:'SHORT',status:'PUBLISHED',points:2,modelAnswer:'Observed answer',sourceEvidence:'source',sourceBookTitle:'book',sourceLocator:'p2',cognitiveSkill:'APPLY',difficulty:'MEDIUM',correctRationale:'because',distractorRationales:null}))
+  test('same published set satisfies bank policy but not full program policy; pending or incomplete is not ready',()=>{
+    expect(examDiagnostics(questions,'DIPLOMA','QUESTION_BANK').publicationChecksMet).toBe(true)
+    expect(examDiagnostics(questions,'DIPLOMA','AI').publicationChecksMet).toBe(false)
+    expect(examDiagnostics(questions.slice(0,1),'DIPLOMA','QUESTION_BANK').publicationChecksMet).toBe(false)
+    for(const patch of [{modelAnswer:' '},{sourceLocator:''},{text:' '},{status:'PENDING_REVIEW'},{points:0}]){
+      expect(examDiagnostics([{...questions[0],...patch},...questions.slice(1)],'DIPLOMA','QUESTION_BANK').publicationChecksMet).toBe(false)
+    }
+    const history={...questions[0],status:'REJECTED'}
+    expect(examDiagnostics([...questions,history],'DIPLOMA','QUESTION_BANK').publicationChecksMet).toBe(true)
+    expect(examDiagnostics([...questions,{...history,status:'PENDING_REVIEW'}],'DIPLOMA','QUESTION_BANK').publicationChecksMet).toBe(false)
+    const report=academicSemesterReport(1,{books:[],units:[],exams:[{...ready,publicationChecksMet:false}],assignments:[],materials:[]})
+    expect(report.counts.readySemesterExams).toBe(0)
+    const marked={...unit,exam:{...unit.exam,needsReview:true}}
+    expect(academicSemesterReport(1,{books:[],units:[marked],exams:[],assignments:[],materials:[]}).counts.readyUnitExams).toBe(0)
+  })
+  test('separates an advanced cursor and stored text from unresolved or unprocessed source pages',()=>{
+    const latest={totalPages:3,pagesDone:3,lastError:'PRIVATE DETAIL\nBOOK_PAGE_ISSUES:'+JSON.stringify([{page:2,kind:'PARTIAL',reason:'private internal details'}])}
+    const pages=monitorPages(latest)
+    expect(pages).toEqual({total:3,processed:3,failedOrPartial:1})
+    const report=(value:ReturnType<typeof monitorPages>)=>academicSemesterReport(1,{books:[{...book,pages:value}],units:[],assignments:[],exams:[],materials:[]})
+    expect(report(pages).issues).toContain('partialBookPages')
+    expect(report(monitorPages({...latest,pagesDone:1,lastError:null})).issues).toContain('partialBookPages')
+    expect(report(monitorPages({...latest,lastError:null})).issues).not.toContain('partialBookPages')
+    expect(monitorPages(undefined)).toBeNull()
+    expect(monitorPages({...latest,totalPages:0})).toBeNull()
+  })
+  test('progressive plan displays future milestones without false missing-book or delivery alerts',()=>{
+    const input={books:[],units:[],assignments:[],exams:[],progressiveMaterials:true}
+    const future={id:'m',semester:1,status:'EXPECTED',sourcePresent:false,overdue:false}
+    const report=(m:typeof future)=>academicSemesterReport(1,{...input,materials:[m]})
+    expect(report(future).counts.scheduledMaterials).toBe(1)
+    expect(report(future).issues).not.toContain('missingBooks')
+    expect(report(future).issues).not.toContain('materialReceipt')
+    expect(report({...future,overdue:true}).issues).toContain('materialReceipt')
+    expect(report({...future,status:'RECEIVED'}).issues).toContain('materialReceipt')
+    expect(report({...future,status:'RECEIVED',sourcePresent:true}).counts.pendingConfirmation).toBe(1)
+    expect(academicSemesterReport(1,{...input,progressiveMaterials:false,materials:[future]}).issues).toContain('missingBooks')
   })
 })
