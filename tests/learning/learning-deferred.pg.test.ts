@@ -30,7 +30,7 @@ beforeAll(async()=>{
   if(!url)return
   await raw.user.createMany({data:[admin,supervisor,...students].map(u=>({...u,email:u.id+'@example.test',password:'disposable-test'}))})
   await raw.program.createMany({data:[pid,legacyPid].map(id=>({id,slug:id,titleAr:id,description:'Disposable test program',category:'DIPLOMA',price:350,semestersCount:2,academicApproved:true,academicReadinessStatus:'APPROVED'}))})
-  await raw.programLearningPlan.create({data:{programId:pid,supervisorId:supervisor.id,teachingMode:'HUMAN_LED',contentPolicy:'PROGRESSIVE',startPolicy:'MINIMUM',minimumStudents:2,maximumStudents:3,outline:'Lectures',assessmentPlan:'Existing rules',status:'APPROVED',approvedAt:new Date()}})
+  await raw.programLearningPlan.create({data:{programId:pid,supervisorId:supervisor.id,teachingMode:'HUMAN_LED',contentPolicy:'PROGRESSIVE',startPolicy:'MINIMUM',minimumStudents:2,maximumStudents:2,outline:'Lectures',assessmentPlan:'Existing rules',status:'APPROVED',approvedAt:new Date()}})
   const previous=new Date(Date.now()-86400000)
   for(let i=0;i<students.length;i++){
     const user=students[i],programId=i===3?legacyPid:pid
@@ -86,8 +86,23 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   const c=(await created.json()).cohort
   const change=(revision:number,action:string,extra:Record<string,unknown>={})=>cohorts.PATCH(request('learning-cohorts','PATCH',{cohortId:c.id,revision,action,...extra}))
   expect((await change(1,'addWaiting',{admissionId:ids[0]})).status).toBe(200)
-  expect((await change(2,'addWaiting',{admissionId:ids[1]})).status).toBe(200)
   const date=new Date(Date.now()+86400000)
+  actor=supervisor
+  const tooFew=await change(2,'recommend',{scheduledStartAt:date.toISOString()})
+  expect(tooFew.status).toBe(409)
+  expect((await tooFew.json()).issues).toContain('minimumStudents')
+  expect(await raw.learningCohort.findUniqueOrThrow({where:{id:c.id},select:{revision:true,status:true,scheduledStartAt:true}}))
+    .toEqual({revision:2,status:'COLLECTING',scheduledStartAt:null})
+  actor=admin
+  expect((await change(2,'addWaiting',{admissionId:ids[1]})).status).toBe(200)
+  // A third financially eligible waiting student cannot overfill a cohort capped at two.
+  await raw.payment.updateMany({where:{admissionId:ids[2],purpose:'TUITION'},data:{status:'PAID'}})
+  expect(await reserve(2)).toBe(true)
+  const full=await change(3,'addWaiting',{admissionId:ids[2]})
+  expect(full.status).toBe(409)
+  expect(await raw.learningWaitingRegistration.count({where:{cohortId:c.id,activatedAt:null}})).toBe(2)
+  expect((await raw.learningWaitingRegistration.findUniqueOrThrow({where:{admissionId:ids[2]},select:{cohortId:true,activatedAt:true}}))).toEqual({cohortId:null,activatedAt:null})
+  expect((await raw.learningCohort.findUniqueOrThrow({where:{id:c.id},select:{revision:true}})).revision).toBe(3)
   actor=supervisor
   expect((await change(3,'recommend',{scheduledStartAt:date.toISOString()})).status).toBe(200)
   actor=admin
