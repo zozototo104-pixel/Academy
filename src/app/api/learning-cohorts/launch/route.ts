@@ -34,7 +34,7 @@ export async function POST(req:NextRequest){
       const {plan}=cohort
       const program=plan.program
       const rows=cohort.waitingRegistrations
-      const admissions=[]
+      const admissions: { row: (typeof rows)[number]; app: NonNullable<Awaited<ReturnType<typeof readWaitingEligibility>>> }[] = []
       for(const row of rows){
         if(row.programId!==cohort.programId)throw new LaunchError('تسجيل من برنامج آخر',409)
         const app=await readWaitingEligibility(tx,row.admissionId,row.userId,row.programId)
