@@ -261,6 +261,38 @@ pgTest('cohort audience prevents cross-cohort access to meetings, recordings, at
   await syncDelivered()
   expect(delivered).toHaveLength(0)
   expect(emails).toHaveLength(0)
+  // Force one recipient's platform write and email to fail. Keep the
+  // remaining real PostgreSQL writes intact. The dispatcher must retry only
+  // the failed recipient, and neither claim nor count this session as sent.
+  const failingId=students[0].id
+  const failingEmail=failingId+'@example.test'
+  const failedKey='lecture-reminder:'+lid(1)+':BEFORE_15M:'+failingId
+  const {dispatchOutboxBatch}=await import('../../src/lib/outbox')
+  const faultClient={
+    notificationOutbox:raw.notificationOutbox,notificationOutboxRecipient:raw.notificationOutboxRecipient,user:raw.user,
+    lectureSession:raw.lectureSession,enrollment:raw.enrollment,
+    $transaction:(run:(tx:any)=>Promise<any>)=>raw.$transaction(async tx=>{
+      const notification=new Proxy(tx.notification,{get(target,prop,receiver){
+        if(prop!=='createMany')return Reflect.get(target,prop,receiver)
+        return async(args:any)=>{
+          if(args.data.some((n:any)=>n.userId===failingId))throw Error('isolated platform delivery failure')
+          return target.createMany(args)
+        }
+      }})
+      return run(new Proxy(tx,{get(target,prop,receiver){return prop==='notification'?notification:Reflect.get(target,prop,receiver)}}))
+    }),
+  }
+  // Seed a queued event to exercise rollback of a real outbox transaction.
+  const event=await raw.notificationOutbox.create({data:{idempotencyKey:failedKey,kind:'LECTURE_REMINDER_15M',recipientUserId:failingId,title:'محاضرتك تبدأ قريبًا',body:'Lecture 1'}})
+  failedEmailRecipients.add(failingEmail)
+  const failure=await dispatchOutboxBatch(faultClient,1,[event.id])
+  expect(failure.platformSent).toBe(0)
+  expect(failure.emailsSent).toBe(0)
+  expect(failure.errors).toBeGreaterThan(0)
+  expect(await raw.notificationOutbox.findUniqueOrThrow({where:{id:event.id}})).toMatchObject({status:'PENDING',emailStatus:'FAILED',sentAt:null})
+  expect((await raw.lectureSession.findUniqueOrThrow({where:{id:lid(1)}})).reminder15mSentAt).toBeNull()
+  expect(await raw.notification.count({where:{userId:failingId,type:'LECTURE_REMINDER_15M'}})).toBe(0)
+  failedEmailRecipients.delete(failingEmail)
   const firstRun=await cron.GET(cronRequest())
   expect(firstRun.status).toBe(200)
   expect((await firstRun.json()).sent15m).toBe(3)
