@@ -38,7 +38,7 @@ function MaterialRow({row,books,admin,canPlan,busy,save,cohorts,releaseEnabled}:
       {canPlan&&reschedule&&<form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();const d=new Date(newDate);if(Number.isFinite(d.getTime()))void act('reschedule',{dueAt:d.toISOString()})}}><label className="min-w-0 flex-1 text-xs">موعد جديد (توقيت جهازك)<Input required type="datetime-local" value={newDate} onChange={e=>setNewDate(e.target.value)} disabled={busy}/></label><Button type="submit" disabled={busy||!newDate}>حفظ الموعد</Button></form>}
     </div>}
     {(releaseEnabled || Boolean(row.releasedAt)) && row.status==='CONFIRMED' && <div className="space-y-2">
-      <p className="text-xs font-bold">{row.releasedAt ? 'متاحة للطلاب · '+(row.releaseCohortId ? cohorts.find(c=>c.id===row.releaseCohortId)?.title ?? 'الدفعة المحددة' : 'جميع دفعات البرنامج') : 'غير متاحة للطلاب'}</p>
+      <p className="text-xs font-bold">{row.releasedAt && !row.sourcePresent ? 'الإتاحة مسجّلة، لكن المصدر مفقود أو غير مطابق' : row.releasedAt ? 'متاحة للطلاب · '+(row.releaseCohortId ? cohorts.find(c=>c.id===row.releaseCohortId)?.title ?? 'الدفعة المحددة' : 'جميع دفعات البرنامج') : 'غير متاحة للطلاب'}</p>
       {admin && (row.releasedAt
         ? <Button type="button" variant="outline" disabled={busy} onClick={()=>act('withdraw')}>سحب الإتاحة</Button>
         : <form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();void act('release',{cohortId:cohortId || null})}}>
