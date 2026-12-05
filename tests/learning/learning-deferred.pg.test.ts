@@ -151,7 +151,7 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
     enrollments:await raw.enrollment.count({where:{programId:pid}}),
     members:await raw.learningCohortMember.count({where:{cohortId:c.id}}),
     snapshots:await raw.enrollmentRulesSnapshot.count({where:{programId:pid}}),
-    semesters:await raw.enrollmentSemesterState.count({where:{enrollment:{programId:pid}}}),
+    semesters:await raw.enrollmentSemesterState.count({where:{enrollmentId:{in:(await raw.enrollment.findMany({where:{programId:pid},select:{id:true}})).map(e=>e.id)}}}),
     waiting:await raw.learningWaitingRegistration.findMany({where:{cohortId:c.id},orderBy:{admissionId:'asc'},select:{admissionId:true,activatedAt:true}}),
     admissions:await raw.admissionApplication.findMany({where:{id:{in:ids.slice(0,2)}},orderBy:{id:'asc'},select:{id:true,status:true,thesisDeadline:true}}),
     notices:await raw.notification.count({where:{userId:{in:uid}}}),
