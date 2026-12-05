@@ -3,7 +3,8 @@ export type TeachingMode = 'SELF_STUDY' | 'HUMAN_LED' | 'HYBRID'
 export type ContentPolicy = 'PRELOADED' | 'PROGRESSIVE' | 'LECTURER_MATERIALS' | 'MIXED'
 export type StartPolicy = 'IMMEDIATE' | 'DATE' | 'MINIMUM' | 'MANUAL'
 export type PlanStatus = 'DRAFT' | 'SUBMITTED' | 'APPROVED'
-export type PlanAction = 'settings' | 'outline' | 'submit' | 'approve' | 'reopen'
+export type PlanAction = 'settings' | 'outline' | 'submit' | 'approve' | 'return' | 'reject' | 'reopen'
+export type PlanAdministrativeDecision = { action: 'return' | 'reject'; reason: string; previousRevision: number; nextRevision: number; decidedAt: string; actorName: string }
 export type PlanActor = { id: string; role: string }
 export type LearningPlanSettings = {
   teachingMode: TeachingMode
@@ -28,8 +29,8 @@ export function canActOnLearningPlan(actor: PlanActor, plan: LearningPlan, actio
   if (!canReadLearningPlan(actor, plan)) return false
   if (action === 'settings') return actor.role === 'ADMIN' && plan.status === 'DRAFT'
   if (action === 'outline' || action === 'submit') return plan.status === 'DRAFT'
-  if (action === 'approve') return actor.role === 'ADMIN' && plan.status === 'SUBMITTED'
-  return action === 'reopen' && actor.role === 'ADMIN' && plan.status !== 'DRAFT'
+  if (action === 'approve' || action === 'return' || action === 'reject') return actor.role === 'ADMIN' && plan.status === 'SUBMITTED'
+  return action === 'reopen' && actor.role === 'ADMIN' && plan.status === 'APPROVED'
 }
 
 export function learningPlanSettingsErrors(s: LearningPlanSettings): string[] {

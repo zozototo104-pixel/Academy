@@ -6,7 +6,7 @@ import { requireUser } from '@/lib/auth'
 import { getServiceFlow } from '@/lib/service-flows'
 import { notifyLearningStaff } from '@/lib/learning-notices'
 import { clearPublicProgramsCache } from '@/lib/programs-public-cache'
-import { canReadLearningPlan, canActOnLearningPlan, learningPlanReviewErrors, learningPlanSettingsErrors } from '@/lib/learning-plan-policy'
+import { canReadLearningPlan, canActOnLearningPlan, learningPlanReviewErrors, learningPlanSettingsErrors, type PlanAdministrativeDecision } from '@/lib/learning-plan-policy'
 
 const id = z.string().trim().min(1).max(100)
 const settings = z.object({
@@ -31,7 +31,39 @@ const patchSchema = z.discriminatedUnion('action', [
   z.object({ ...version, action: z.literal('submit') }).strict(),
   z.object({ ...version, action: z.literal('approve') }).strict(),
   z.object({ ...version, action: z.literal('reopen') }).strict(),
+  z.object({ ...version, action: z.literal('return'), reason: z.string().trim().min(1).max(500) }).strict(),
+  z.object({ ...version, action: z.literal('reject'), reason: z.string().trim().min(1).max(500) }).strict(),
 ])
+
+const RETURNED = 'LEARNING_PLAN_RETURNED'
+const REJECTED = 'LEARNING_PLAN_REJECTED'
+const decisionDetails = z.object({
+  reason: z.string().trim().min(1).max(500),
+  previousStatus: z.literal('SUBMITTED'),
+  nextStatus: z.literal('DRAFT'),
+  previousRevision: z.number().int().positive(),
+  nextRevision: z.number().int().positive(),
+})
+async function latestPlanDecisions(programIds: string[]) {
+  const byProgram = new Map<string, PlanAdministrativeDecision>()
+  if (!programIds.length) return byProgram
+  const decisions = await db.auditLog.findMany({
+    where: { entity: 'ProgramLearningPlan', entityId: { in: programIds }, action: { in: [RETURNED, REJECTED] } },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], distinct: ['entityId'],
+    select: { entityId: true, action: true, actorName: true, createdAt: true, details: true },
+  })
+  for (const row of decisions) {
+    if (!row.entityId || !row.details) continue
+    try {
+      const parsed = decisionDetails.safeParse(JSON.parse(row.details))
+      if (!parsed.success) continue
+      const { reason, previousRevision, nextRevision } = parsed.data
+      byProgram.set(row.entityId, { action: row.action === RETURNED ? 'return' : 'reject',
+        reason, previousRevision, nextRevision, decidedAt: row.createdAt.toISOString(), actorName: row.actorName })
+    } catch { /* audit text from an older format is not a verified decision */ }
+  }
+  return byProgram
+}
 
 function failure(error: string, status: number, issues?: unknown) {
   return NextResponse.json({ error, ...(issues ? { issues } : {}) }, { status })
@@ -61,12 +93,14 @@ export async function GET(req: NextRequest) {
       include: { program: { select: { titleAr: true, slug: true, active: true, registrationStatus: true, academicApproved: true, academicReadinessStatus: true, _count: { select: { admissions: true, enrollments: true } } } }, supervisor: { select: { id: true, name: true } } },
       orderBy: { updatedAt: 'desc' },
     })
-    if (actor.role !== 'ADMIN' || req.nextUrl.searchParams.get('options') !== '1') return NextResponse.json({ plans })
+    const decisions = await latestPlanDecisions(plans.map(plan => plan.programId))
+    const visiblePlans = plans.map(plan => ({ ...plan, lastAdministrativeDecision: decisions.get(plan.programId) ?? null }))
+    if (actor.role !== 'ADMIN' || req.nextUrl.searchParams.get('options') !== '1') return NextResponse.json({ plans: visiblePlans })
     const [programs, supervisors] = await Promise.all([
       db.program.findMany({ where: { category: { not: 'SERVICE' }, learningPlan: null }, select: { id: true, titleAr: true, slug: true, active: true }, orderBy: { titleAr: 'asc' } }),
       db.user.findMany({ where: { role: 'SUPERVISOR', status: 'ACTIVE' }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
     ])
-    return NextResponse.json({ plans, programs: programs.filter(p => getServiceFlow(p.slug)?.isStudyProgram !== false), supervisors })
+    return NextResponse.json({ plans: visiblePlans, programs: programs.filter(p => getServiceFlow(p.slug)?.isStudyProgram !== false), supervisors })
   } catch (error) { return handleError(error) }
 }
 
@@ -159,10 +193,19 @@ export async function PATCH(req: NextRequest) {
         data: { ...data, ...(input.action==='approve' && usesProgressiveTeachingReadiness(plan) ? {progressiveMaterialsEnabled:true} : {}), revision: { increment: 1 } },
       })
       if (result.count !== 1) return null
-      await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'LEARNING_PLAN_UPDATED', entity: 'ProgramLearningPlan', entityId: plan.programId, details: JSON.stringify({ action: input.action, previousRevision: plan.revision, nextRevision: plan.revision + 1 }) } })
+      const decisionAction = input.action === 'return' ? RETURNED : input.action === 'reject' ? REJECTED : null
+      await tx.auditLog.create({ data: {
+        actorId: actor.id, actorName: actor.name, action: decisionAction ?? 'LEARNING_PLAN_UPDATED',
+        entity: 'ProgramLearningPlan', entityId: plan.programId,
+        details: JSON.stringify({ action: input.action, previousRevision: plan.revision, nextRevision: plan.revision + 1,
+          previousStatus: plan.status, nextStatus: 'status' in data ? data.status : plan.status,
+          ...('reason' in input ? { reason: input.reason } : {}) }),
+      } })
       const updated = await tx.programLearningPlan.findUniqueOrThrow({ where: { programId: plan.programId }, include: { program: { select: { titleAr: true } } } })
       if (input.action !== 'outline') {
-        const title = input.action === 'submit' ? 'خطة بانتظار الاعتماد' : input.action === 'approve' ? 'تم اعتماد الخطة التنظيمية' : input.action === 'reopen' ? 'إعادة الخطة للمراجعة' : 'تحديث إعدادات الخطة'
+        const title = input.action === 'return' ? 'أعيد إصدار الخطة للتعديل' : input.action === 'reject' ? 'رُفض الإصدار المقدّم من الخطة' :
+          input.action === 'submit' ? 'خطة بانتظار الاعتماد' : input.action === 'approve' ? 'تم اعتماد الخطة التنظيمية' :
+          input.action === 'reopen' ? 'إعادة الخطة للمراجعة' : 'تحديث إعدادات الخطة'
         await notifyLearningStaff(tx, updated.supervisorId, title, 'برنامج «' + updated.program.titleAr + '» — راجع حالة الخطة الحالية في تبويب الخطط والدفعات الدراسية.')
       }
       return updated

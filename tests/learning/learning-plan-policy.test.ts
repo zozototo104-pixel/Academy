@@ -34,7 +34,12 @@ describe('optional flexible-learning plan', () => {
     expect(canActOnLearningPlan(admin, plan, 'approve')).toBe(false)
     const submitted = { ...plan, status: 'SUBMITTED' as const }
     expect(canActOnLearningPlan(owner, submitted, 'approve')).toBe(false)
-    expect(canActOnLearningPlan(admin, submitted, 'approve')).toBe(true)
+    for (const action of ['approve', 'return', 'reject'] as const) {
+      expect(canActOnLearningPlan(admin, submitted, action)).toBe(true)
+      expect(canActOnLearningPlan(owner, submitted, action)).toBe(false)
+      expect(canActOnLearningPlan(admin, plan, action)).toBe(false)
+    }
+    expect(canActOnLearningPlan(admin, submitted, 'reopen')).toBe(false)
     expect(canActOnLearningPlan(owner, submitted, 'outline')).toBe(false)
     expect(canActOnLearningPlan(admin, { ...plan, status: 'APPROVED' }, 'reopen')).toBe(true)
     expect(canActOnLearningPlan(admin, { ...plan, status: 'APPROVED' }, 'settings')).toBe(false)

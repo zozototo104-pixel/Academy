@@ -7,7 +7,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
-import type { TeachingMode, ContentPolicy, StartPolicy, PlanStatus } from '@/lib/learning-plan-policy'
+import type { TeachingMode, ContentPolicy, StartPolicy, PlanStatus, PlanAdministrativeDecision } from '@/lib/learning-plan-policy'
 import { LearningSharedOverview } from './LearningSharedOverview'
 import { LearningCohortsWorkspace } from './LearningCohortsWorkspace'
 import { LearningMaterialsWorkspace } from './LearningMaterialsWorkspace'
@@ -17,7 +17,7 @@ import { LearningAcademicWorkspace } from './LearningAcademicWorkspace'
 type Option = { id: string; name: string }
 type Program = { id: string; titleAr: string }
 type Settings = { supervisorId: string; teachingMode: TeachingMode; contentPolicy: ContentPolicy; startPolicy: StartPolicy; minimumStudents: number | null; maximumStudents: number | null; plannedStartAt: string | null }
-type Plan = Settings & { deferredEnrollmentEnabled: boolean; programId: string; revision: number; status: PlanStatus; outline: string; assessmentPlan: string; program: { titleAr: string; active:boolean; registrationStatus:string; academicApproved:boolean; academicReadinessStatus:string; _count:{admissions:number;enrollments:number} }; supervisor: Option }
+type Plan = Settings & { lastAdministrativeDecision?: PlanAdministrativeDecision|null; deferredEnrollmentEnabled: boolean; programId: string; revision: number; status: PlanStatus; outline: string; assessmentPlan: string; program: { titleAr: string; active:boolean; registrationStatus:string; academicApproved:boolean; academicReadinessStatus:string; _count:{admissions:number;enrollments:number} }; supervisor: Option }
 type Data = { plans: Plan[]; programs?: Program[]; supervisors?: Option[] }
 const modes: Record<TeachingMode,string> = { SELF_STUDY: 'التعليم الذاتي (الآلية الحالية)', HUMAN_LED: 'محاضر بشري', HYBRID: 'تعليم مدمج' }
 const policies: Record<ContentPolicy,string> = { PRELOADED: 'محتوى مسبق', PROGRESSIVE: 'محتوى تدريجي', LECTURER_MATERIALS: 'مواد المحاضر', MIXED: 'محتوى مدمج' }
@@ -73,6 +73,8 @@ function PlanEditor({plan,admin,supervisors,busy,save,publish}: {plan:Plan;admin
   const [settings,setSettings]=useState(false)
   const [confirmDeferred,setConfirmDeferred]=useState(false)
   const [confirmPublication,setConfirmPublication]=useState(false)
+  const [administrativeAction,setAdministrativeAction]=useState<'return'|'reject'|null>(null)
+  const [reason,setReason]=useState('')
   const eligiblePublication=plan.status==='APPROVED'&&plan.teachingMode!=='SELF_STUDY'&&plan.contentPolicy!=='PRELOADED'&&plan.startPolicy!=='IMMEDIATE'&&(!plan.program.active||plan.program.registrationStatus!=='OPEN')&&!plan.program._count.admissions&&!plan.program._count.enrollments
   const draft=plan.status==='DRAFT'
   const dirty=outline!==plan.outline || assessment!==plan.assessmentPlan
@@ -80,14 +82,28 @@ function PlanEditor({plan,admin,supervisors,busy,save,publish}: {plan:Plan;admin
   return <div className="min-w-0 space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="break-words font-black">{plan.program.titleAr}</h3><Badge variant="outline">{statuses[plan.status]}</Badge></div>
     <div className="grid gap-2 rounded-xl bg-slate-50 p-3 text-sm sm:grid-cols-2"><span>المشرف: {plan.supervisor.name}</span><span>{modes[plan.teachingMode]}</span><span>{policies[plan.contentPolicy]}</span><span>{starts[plan.startPolicy]}</span><span>العدد: {plan.minimumStudents??'—'} / {plan.maximumStudents??'—'}</span><span>الإصدار: {plan.revision}</span>{plan.plannedStartAt&&<span>{new Date(plan.plannedStartAt).toLocaleString('ar-EG')}</span>}</div>
+    {plan.lastAdministrativeDecision&&<aside className="space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
+      <p className="font-bold">آخر قرار على إصدار سابق: {plan.lastAdministrativeDecision.action==='return'?'أعيد للتعديل':'رُفض'} (إصدار {plan.lastAdministrativeDecision.previousRevision})</p>
+      <p className="whitespace-pre-wrap break-words">{plan.lastAdministrativeDecision.reason}</p>
+      <p className="break-words text-xs">{plan.lastAdministrativeDecision.actorName} · {new Date(plan.lastAdministrativeDecision.decidedAt).toLocaleDateString('ar-EG')}</p>
+    </aside>}
     {admin&&draft&&<div><Button type="button" variant="outline" disabled={busy||dirty} onClick={()=>setSettings(v=>!v)}>{settings?'إخفاء الإعدادات':'تعديل الإعدادات'}</Button>{settings&&<div className="mt-3"><SettingsEditor plan={plan} programs={[]} supervisors={supervisors} busy={busy||dirty} save={(_,settings)=>action('settings',{settings})}/></div>}</div>}
     <label className="block space-y-1 text-sm font-bold">الخطة التدريسية والأهداف والساعات<Textarea rows={5} maxLength={20000} value={outline} disabled={!draft||busy} onChange={e=>setOutline(e.target.value)}/></label>
     <label className="block space-y-1 text-sm font-bold">خطة التقييم وفق القواعد الحالية<Textarea rows={4} maxLength={10000} value={assessment} disabled={!draft||busy} onChange={e=>setAssessment(e.target.value)}/></label>
     <div className="flex flex-wrap gap-2">
       {draft&&<><Button type="button" disabled={busy||!dirty} onClick={()=>action('outline',{outline:{outline,assessmentPlan:assessment}})}>حفظ الخطة</Button><Button type="button" variant="outline" disabled={busy||dirty||!outline.trim()||!assessment.trim()} onClick={()=>action('submit')}>رفع للاعتماد</Button></>}
-      {admin&&plan.status==='SUBMITTED'&&<Button type="button" disabled={busy} onClick={()=>action('approve')}>اعتماد الخطة التنظيمية</Button>}
-      {admin&&!draft&&<Button type="button" variant="outline" disabled={busy} onClick={()=>action('reopen')}>إعادة للمراجعة</Button>}
+      {admin&&plan.status==='SUBMITTED'&&<>
+        <Button type="button" disabled={busy||!!administrativeAction} onClick={()=>action('approve')}>اعتماد الخطة التنظيمية</Button>
+        <Button type="button" variant="outline" disabled={busy} onClick={()=>{setAdministrativeAction('return');setReason('')}}>إعادة للتعديل</Button>
+        <Button type="button" variant="outline" disabled={busy} onClick={()=>{setAdministrativeAction('reject');setReason('')}}>رفض الإصدار</Button>
+      </>}
+      {admin&&plan.status==='APPROVED'&&<Button type="button" variant="outline" disabled={busy} onClick={()=>action('reopen')}>إعادة للمراجعة</Button>}
     </div>
+    {admin&&plan.status==='SUBMITTED'&&administrativeAction&&<form className="space-y-2 rounded-lg border p-3" onSubmit={e=>{e.preventDefault();if(reason.trim()&&!busy)void action(administrativeAction,{reason:reason.trim()})}}>
+      <label className="block space-y-1 text-sm font-bold">{administrativeAction==='return'?'ما التعديل المطلوب؟':'ما سبب رفض الإصدار؟'}<Textarea required maxLength={500} rows={3} disabled={busy} value={reason} onChange={e=>setReason(e.target.value)}/></label>
+      <p className="text-xs">القرار يخص الإصدار {plan.revision}. تُحفظ مسودة قابلة للتعديل دون حذف الخطة أو تغيير التسجيل أو اعتماد المنهج.</p>
+      <div className="flex flex-wrap gap-2"><Button type="submit" disabled={busy||!reason.trim()}>{administrativeAction==='return'?'تأكيد الإعادة':'تأكيد الرفض'}</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>{setAdministrativeAction(null);setReason('')}}>إلغاء</Button></div>
+    </form>}
     <div className="space-y-2 rounded-xl border p-3">
       <p className="text-sm font-bold">التسجيل المؤجل: {plan.deferredEnrollmentEnabled?'مفعّل للتسجيلات الجديدة':'غير مفعّل — الآلية الحالية'}</p>
       <p className="text-xs leading-6 text-slate-600">اختيار إضافي للبرامج ذات البدء غير الفوري. الطالب المستوفي للرسوم ينتظر إطلاق دفعة معتمدة، دون احتساب فترة الانتظار من مدة الدراسة. التسجيلات القائمة لا تتغير.</p>
