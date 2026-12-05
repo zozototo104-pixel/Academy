@@ -99,14 +99,19 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   expect((await (await options('series')).json()).cohorts.map((r:{id:string})=>r.id)).toEqual([c.id])
   expect((await (await options('video')).json()).cohorts).toEqual([])
   const when=new Date(date.getTime()+3600000)
-  const body={programId:pid,cohortId:c.id,title:'First live class',timezone:'UTC',durationMin:60,provider:'ZOOM',deliveryMode:'EXTERNAL_LINK',meetingUrl:'https://zoom.us/pricing',startDate:when.toISOString().slice(0,10),timeOfDay:when.toISOString().slice(11,16)}
+  const body={programId:pid,cohortId:c.id,title:'First live class',timezone:'UTC',durationMin:60,provider:'ZOOM',deliveryMode:'EXTERNAL_LINK',meetingUrl:'https://zoom.us/j/12345678901',startDate:when.toISOString().slice(0,10),timeOfDay:when.toISOString().slice(11,16)}
   const createSeries=(data:Record<string,unknown>)=>seriesRoute.POST(request('admin/lectures/series','POST',data))
   const earlier=new Date(date.getTime()-3600000)
   expect((await createSeries({...body,startDate:earlier.toISOString().slice(0,10),timeOfDay:earlier.toISOString().slice(11,16)})).status).toBe(400)
+  const invalidSeries=await createSeries({...body,meetingUrl:'https://zoom.us/pricing'})
+  expect(invalidSeries.status).toBe(400)
+  expect((await invalidSeries.json()).code).toBe('ZOOM_LINK_INVALID')
   const createdSeries=await createSeries(body)
   expect(createdSeries.status).toBe(201)
   const seriesId=(await createdSeries.json()).series.id
   const session=await raw.lectureSession.findFirstOrThrow({where:{seriesId}})
+  // Simulate a legacy invalid record without bypassing validation in the public API.
+  await raw.lectureSession.update({where:{id:session.id},data:{meetingUrl:'https://zoom.us/pricing'}})
   const getReadiness=()=>readiness.GET(request('learning-cohorts/teaching-readiness?cohortId='+c.id))
   const decide=(action:string,revision:number,extra:Record<string,unknown>={})=>readiness.PATCH(request('learning-cohorts/teaching-readiness','PATCH',{cohortId:c.id,cohortRevision:5,revision,action,...extra}))
   const bad=await (await getReadiness()).json()
