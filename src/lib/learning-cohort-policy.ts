@@ -8,7 +8,9 @@ type Registration = Parameters<typeof enrollmentArchiveMode>[0] & { programId: s
 
 export function eligibleCohortRegistration(registration: Registration, programId: string, now = new Date()) {
   return registration.programId === programId && registration.user.role === 'STUDENT' && registration.user.status === 'ACTIVE'
-    && ['ACTIVE', 'SUPERVISOR_ASSIGNED'].includes(registration.status) && !registration.certificateNo
+    // Cohort membership must not claim study readiness for an enrollment
+    // that the existing study/lecture routes do not allow to read or join.
+    && registration.status === 'ACTIVE' && !registration.certificateNo
     && enrollmentArchiveMode(registration, now) === null
 }
 
