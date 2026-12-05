@@ -99,6 +99,34 @@ afterAll(async()=>{
   if(oldFlag===undefined)delete process.env.LECTURES_ENABLED;else process.env.LECTURES_ENABLED=oldFlag
   if(oldPilot===undefined)delete process.env.LECTURES_PILOT_PROGRAM_IDS;else process.env.LECTURES_PILOT_PROGRAM_IDS=oldPilot
 })
+pgTest('admin cannot create or edit a mislabeled Zoom lecture with unusable credentials',async()=>{
+  const edit=await import('../../src/app/api/admin/lectures/sessions/[id]/route')
+  actor=admin
+  const original=await raw.lectureSession.findUniqueOrThrow({where:{id:lid(1)}})
+  const before=await raw.lectureSession.count({where:{seriesId:sid(1)}})
+  const starts=new Date(Date.now()+86400000)
+  const payload={seriesId:sid(1),startDate:starts.toISOString().slice(0,10),timeOfDay:starts.toISOString().slice(11,16),provider:'OTHER'}
+  const patch=(data:Record<string,unknown>)=>edit.PATCH(request('admin/lectures/sessions/'+lid(1),'PATCH',data),{params:Promise.resolve({id:lid(1)})})
+  try{
+    for(const meetingUrl of ['https://zoom.us/pricing','https://zoom.us/j/12345678901?pwd=encrypted-test-token']){
+      const created=await additional.POST(request('admin/lectures/sessions','POST',{...payload,meetingUrl}))
+      expect(created.status).toBe(400)
+      expect(await raw.lectureSession.count({where:{seriesId:sid(1)}})).toBe(before)
+      const changed=await patch({provider:'OTHER',meetingUrl,meetingPasscode:null})
+      expect(changed.status).toBe(400)
+      expect(await raw.lectureSession.findUniqueOrThrow({where:{id:lid(1)}})).toEqual(original)
+    }
+    const valid=await patch({provider:'OTHER',meetingUrl:'https://zoom.us/j/12345678901?pwd=encrypted-test-token',meetingPasscode:'test-passcode'})
+    expect(valid.status).toBe(200)
+    expect((await raw.lectureSession.findUniqueOrThrow({where:{id:lid(1)}})).meetingPasscode).toBe('test-passcode')
+    expect((await patch({meetingPasscode:null})).status).toBe(400)
+    expect((await raw.lectureSession.findUniqueOrThrow({where:{id:lid(1)}})).meetingPasscode).toBe('test-passcode')
+    expect((await patch({provider:'OTHER',meetingUrl:'https://example.test/meeting/1',meetingPasscode:null})).status).toBe(200)
+  }finally{
+    await raw.lectureSession.update({where:{id:lid(1)},data:{provider:original.provider,meetingUrl:original.meetingUrl,meetingPasscode:original.meetingPasscode}})
+    actor=admin
+  }
+})
 pgTest('Zoom student join requires embedded credentials and does not record an unavailable join',async()=>{
   const sdkId=process.env.ZOOM_MEETING_SDK_CLIENT_ID
   const sdkSecret=process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
