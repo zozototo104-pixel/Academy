@@ -630,7 +630,7 @@ export function AdminLectures({ surface = 'admin' }: { surface?: LecturesSurface
         }}
       />
       <CreateVideoDialog
-        key={filterProgram || 'all-programs'}
+        key={`video-${filterProgram || 'all-programs'}`}
         initialProgramId={filterProgram}
         open={videoOpen}
         onClose={() => setVideoOpen(false)}
