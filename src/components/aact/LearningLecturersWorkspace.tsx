@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { api } from '@/lib/store'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
+import { CohortLecturerAssignments, OwnCohortLectures } from './CohortLecturersWorkspace'
 import { LearningMaterialsWorkspace } from './LearningMaterialsWorkspace'
 
 type Candidate={id:string;name:string}
@@ -42,10 +43,15 @@ export function LearningLecturersWorkspace({programId,admin}:{programId:string;a
       {data.assignments.map(a=><div key={a.lecturerId} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-3"><span className="break-words text-sm font-bold">{a.lecturer.name}{a.lecturer.status!=='ACTIVE'||a.lecturer.role!=='SUPERVISOR'?' (غير مؤهل حاليًا)':''}</span>{admin&&<Button type="button" variant="outline" disabled={busy} onClick={()=>change(a.lecturerId,false)}>إلغاء التعيين</Button>}</div>)}
       {admin&&<form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();if(selected)void change(selected,true)}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">تعيين محاضر<select className="h-10 w-full min-w-0 rounded-md border bg-white px-2" required value={selected} onChange={e=>setSelected(e.target.value)} disabled={busy}><option value="">اختر حساب المحاضر</option>{available.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label><Button type="submit" disabled={busy||!selected}>تعيين</Button></form>}
     </>}
+    <CohortLecturerAssignments key={programId} programId={programId} admin={admin}/>
   </CardContent></Card>
 }
 
 export function OwnLecturerWorkspace(){
+  return <><OwnProgramLecturerWorkspace/><OwnCohortLectures/></>
+}
+
+function OwnProgramLecturerWorkspace(){
   const [rows,setRows]=useState<Own[]>([])
   const [selected,setSelected]=useState('')
   const [error,setError]=useState('')

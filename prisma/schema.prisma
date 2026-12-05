@@ -68,6 +68,7 @@ model User {
   certificates Certificate[]
   learningPlans ProgramLearningPlan[] @relation("LearningPlanSupervisor")
   learningLecturerAssignments LearningLecturerAssignment[]
+  learningCohortLecturerAssignments LearningCohortLecturerAssignment[]
   learningWaitingRegistrations LearningWaitingRegistration[]
   lectureSeriesSupervised LectureSeries[] @relation("LectureSeriesSupervisor")
   lectureSeriesCreated LectureSeries[] @relation("LectureSeriesCreator")
@@ -544,6 +545,7 @@ model LearningCohort {
   lectureVideos LectureVideoResource[]
   amendments LearningCohortAmendment[]
   teachingReadiness LearningCohortTeachingReadiness?
+  lecturerAssignments LearningCohortLecturerAssignment[]
   releasedMaterials LearningMaterialMilestone[]
 
   @@unique([programId, title])
@@ -646,6 +648,21 @@ model LearningLecturerAssignment {
   updatedAt DateTime @updatedAt
 
   @@id([programId, lecturerId])
+  @@index([lecturerId, active])
+}
+
+// Cohort duties never create a program lecturer assignment or a user role.
+model LearningCohortLecturerAssignment {
+  cohortId String
+  cohort LearningCohort @relation(fields: [cohortId], references: [id], onDelete: Restrict)
+  lecturerId String
+  lecturer User @relation(fields: [lecturerId], references: [id], onDelete: Restrict)
+  active Boolean @default(true)
+  revision Int @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@id([cohortId, lecturerId])
   @@index([lecturerId, active])
 }
 
