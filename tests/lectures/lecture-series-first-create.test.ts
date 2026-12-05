@@ -131,6 +131,20 @@ const seriesPayload = (programId: string, extra: Record<string, unknown> = {}) =
     }),
   })
 
+test('Zoom creation rejects invalid meeting URLs and encrypted-only invitation credentials', async () => {
+  for (const meetingUrl of ['https://zoom.us/pricing', 'https://notzoom.us/j/123456789', 'https://zoom.us/j/123456789?pwd=encrypted-token']) {
+    const result = await seriesRoute.POST(seriesPayload('prog-assigned', { meetingUrl }))
+    expect(result.status).toBe(400)
+    expect(createdSeries).toHaveLength(0)
+    expect(createdSessions).toHaveLength(0)
+  }
+  const accepted = await seriesRoute.POST(seriesPayload('prog-assigned', {
+    meetingUrl: 'https://zoom.us/j/123456789?pwd=encrypted-token', meetingPasscode: 'actual-passcode',
+  }))
+  expect(accepted.status).toBe(201)
+  expect(createdSessions[0].meetingPasscode).toBe('actual-passcode')
+})
+
 beforeEach(() => {
   programs = [
     { id: 'prog-assigned', titleAr: 'برنامج معيّن' },
