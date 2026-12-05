@@ -9,8 +9,11 @@ const stem='overview-'+crypto.randomUUID(),pid=stem+'p',other=stem+'q',superviso
 let actor={role:'SUPERVISOR',id:supervisor}
 mock.module('@/lib/auth',()=>({requireUser:async()=>actor}))
 mock.module('@/lib/db',()=>({db}))
+const {GET:directory}=await import('../../src/app/api/learning-shared-message-recipients/route')
 const {GET}=await import('../../src/app/api/learning-shared-overview/route')
 const get=(q='')=>GET(new NextRequest('http://localhost/api/learning-shared-overview?programId='+pid+'&'+q))
+const recipients=(q='')=>directory(new NextRequest('http://localhost/api/learning-shared-message-recipients?programId='+pid+'&'+q))
+const secondAdmission=stem+'another-admission'
 const time=new Date('2026-12-01T12:00:00.000Z')
 beforeAll(async()=>{
   if(!url)return
@@ -18,7 +21,9 @@ beforeAll(async()=>{
   await db.program.createMany({data:[pid,other].map(id=>({id,slug:id,titleAr:id,description:id,category:'DIPLOMA',price:350}))})
   await db.programLearningPlan.createMany({data:[pid,other].map(programId=>({programId,supervisorId:supervisor}))})
   await db.learningCohort.createMany({data:[a,b,foreign].map(id=>({id,title:id,programId:id===foreign?other:pid,planRevision:1,startPolicy:'MINIMUM',minimumStudents:2,maximumStudents:10}))})
-  await db.admissionApplication.create({data:{id:admission,reference:admission,fullName:'Fixture',email:student+'@aact.test',phone:'000',country:'TEST',education:'HIGH_SCHOOL',program:pid,programId:pid,userId:student,status:'AWAITING_TUITION',approvedAt:time}})
+  await db.admissionApplication.create({data:{id:admission,reference:admission,fullName:'Fixture',email:student+'@aact.test',phone:'000',country:'TEST',education:'HIGH_SCHOOL',program:pid,programId:pid,userId:student,supervisorId:supervisor,status:'AWAITING_TUITION',approvedAt:time}})
+  const original=await db.admissionApplication.findUniqueOrThrow({where:{id:admission},select:{fullName:true,email:true,phone:true,country:true,education:true,program:true,programId:true,userId:true,supervisorId:true,status:true,approvedAt:true}})
+  await db.admissionApplication.create({data:{...original,id:secondAdmission,reference:secondAdmission}})
   await db.payment.createMany({data:['APPLICATION_FEE','TUITION'].map(purpose=>({purpose,status:'PAID',amount:purpose==='TUITION'?350:30,userId:student,admissionId:admission,description:'fixture',invoiceNo:admission+purpose}))})
   await db.learningWaitingRegistration.create({data:{admissionId:admission,userId:student,programId:pid,cohortId:a}})
   await db.learningMaterialMilestone.create({data:{programId:pid,title:'Late',semester:1,dueAt:new Date(0)}})
@@ -26,6 +31,7 @@ beforeAll(async()=>{
     await db.lectureSeries.create({data:{id,programId:pid,cohortId:cohort,createdById:supervisor,supervisorId:supervisor,title:'Session',durationMin:30,sessions:{create:{title:'Session',startsAt:time,endsAt:time,status:cohort===a?'ENDED':'CANCELLED'}}}})
   }
   await db.auditLog.createMany({data:Array.from({length:32},(_,i)=>({id:stem+'log'+String(i).padStart(2,'0'),actorName:'Reviewer',action:'LEARNING_COHORT_UPDATED',entity:'LearningCohort',entityId:a,createdAt:time,details:'{"previousStatus":"COLLECTING","private":"hidden"}'}))})
+  await db.auditLog.create({data:{id:stem+'decision',actorName:'Reviewer',action:'LEARNING_TEACHING_APPROVE',entity:'LearningCohort',entityId:a,createdAt:time}})
   await db.auditLog.createMany({data:[b,foreign].map(id=>({id:id+'log',actorName:'Other',action:'LEARNING_COHORT_CREATED',entity:'LearningCohort',entityId:id,createdAt:time}))})
 })
 afterAll(async()=>{
@@ -33,7 +39,7 @@ afterAll(async()=>{
     await db.auditLog.deleteMany({where:{id:{startsWith:stem}}})
     await db.learningWaitingRegistration.deleteMany({where:{programId:pid}})
     await db.payment.deleteMany({where:{admissionId:admission}})
-    await db.admissionApplication.deleteMany({where:{id:admission}})
+    await db.admissionApplication.deleteMany({where:{id:{in:[admission,secondAdmission]}}})
     await db.lectureSeries.deleteMany({where:{programId:pid}})
     await db.program.deleteMany({where:{id:{in:[pid,other]}}})
     await db.user.deleteMany({where:{id:{in:[supervisor,student]}}})
@@ -72,4 +78,32 @@ pg('immutable scoped audit pagination works on timestamp ties; date/action filte
   expect((await (await get('cohortId='+a+'&action=LEARNING_COHORT_CREATED')).json()).audit.events.length).toBe(0)
   expect((await (await get('until=2026-11-30')).json()).audit.events.length).toBe(0)
   expect((await (await get('action=LEARNING_COHORT_CREATED')).json()).audit.events.map((e:{id:string})=>e.id)).toEqual([b+'log'])
+})
+
+pg('decision view filters exact decision events in the same cohort before paginating',async()=>{
+  actor={role:'SUPERVISOR',id:supervisor}
+  const res=await get('cohortId='+a+'&kind=decisions')
+  expect(res.status).toBe(200)
+  expect((await res.json()).audit.events.map((e:{id:string})=>e.id)).toEqual([stem+'decision'])
+  expect((await get('kind=decisions&action=LEARNING_COHORT_CREATED')).status).toBe(400)
+  expect((await get('cohortId='+b+'&kind=decisions').then(r=>r.json())).audit.events).toEqual([])
+})
+pg('recipient directory returns only authorized names and exact cohort links',async()=>{
+  actor={role:'SUPERVISOR',id:supervisor}
+  const allowed=await recipients('cohortId='+a)
+  expect(allowed.status).toBe(200);expect(allowed.headers.get('cache-control')).toContain('no-store')
+  expect(await allowed.json()).toEqual({scope:'SUPERVISION',recipients:[{id:admission,fullName:'Fixture',reference:admission}],next:null})
+  expect((await recipients().then(r=>r.json())).recipients).toEqual([{id:secondAdmission,fullName:'Fixture',reference:secondAdmission},{id:admission,fullName:'Fixture',reference:admission}])
+  expect((await recipients('cohortId='+b).then(r=>r.json())).recipients).toEqual([])
+  expect((await recipients('cohortId='+foreign)).status).toBe(404)
+  await db.admissionApplication.update({where:{id:admission},data:{supervisorId:null}})
+  try{
+    expect((await recipients('cohortId='+a).then(r=>r.json())).recipients).toEqual([])
+    actor={role:'ADMIN',id:supervisor}
+    expect(await recipients('cohortId='+a).then(r=>r.json())).toEqual({scope:'ADMIN',recipients:[{id:admission,fullName:'Fixture',reference:admission}],next:null})
+    actor={role:'STUDENT',id:student}
+    expect((await recipients()).status).toBe(403)
+    actor={role:'SUPERVISOR',id:student}
+    expect((await recipients()).status).toBe(404)
+  }finally{await db.admissionApplication.update({where:{id:admission},data:{supervisorId:supervisor}})}
 })

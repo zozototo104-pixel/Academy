@@ -2,7 +2,8 @@
 import { useEffect,useState,type ReactNode } from 'react'
 import { Tabs,TabsList,TabsTrigger,TabsContent } from '@/components/ui/tabs'
 import { api } from '@/lib/store'
-import { overviewActions } from '@/lib/learning-overview-policy'
+import { LearningSharedMessages } from './LearningSharedMessages'
+import { decisionActions,overviewActions,type OverviewAction } from '@/lib/learning-overview-policy'
 import type { readSharedOverview } from '@/lib/learning-shared-overview'
 type View=NonNullable<Awaited<ReturnType<typeof readSharedOverview>>>
 type Cursor={at:string;id:string}
@@ -12,16 +13,20 @@ const fmt=(v:number)=>v.toLocaleString('ar')
 function Metrics({rows}:{rows:[string,number|string][]}){
   return <dl className="grid min-w-0 gap-2 sm:grid-cols-2 lg:grid-cols-3">{rows.map(([name,value])=><div key={name} className="min-w-0 rounded bg-slate-50 p-2"><dt className="text-xs text-slate-700">{name}</dt><dd className="break-words font-bold">{typeof value==='number'?fmt(value):value}</dd></div>)}</dl>
 }
-const tabDefinitions=[['plan','الخطة'],['roster','الدفعات والطلاب والمحاضرون'],['lectures','متابعة اللقاءات'],['materials','الكتب والمواد'],['attendance','متابعة الحضور والغياب'],['academic','الاختبارات والتقييمات'],['audit','القرارات والتقارير والسجل الرقابي']] as const
+const tabDefinitions=[['plan','الخطة'],['roster','الدفعات والطلاب والمحاضرون'],['lectures','متابعة اللقاءات'],['materials','الكتب والمواد'],['attendance','متابعة الحضور والغياب'],['academic','الاختبارات والتقييمات'],['messages','المراسلات'],['decisions','القرارات والاعتمادات'],['audit','التقارير والسجل الرقابي']] as const
 const panel='min-w-0 space-y-3 data-[state=inactive]:hidden'
 const recorded=(v:string[])=>v.length?v.join('، '):'غير مسجّل'
 export function LearningSharedOverview({programId,planRevision,sections}:{programId:string;planRevision:number;sections:Record<'plan'|'roster'|'materials'|'academic',ReactNode>}){
+  const [tab,setTab]=useState('plan')
+  const [openedMessages,setOpenedMessages]=useState(false)
+  const decisions=tab==='decisions'
   const [filters,setFilters]=useState({cohortId:'',action:'',from:'',until:''})
   const [pages,setPages]=useState<Cursor[]>([])
   const [refresh,setRefresh]=useState(0)
   const [result,setResult]=useState<{key:string;view?:View;error?:string}|null>(null)
   const query=new URLSearchParams({programId})
   for(const [k,v] of Object.entries(filters))if(v)query.set(k,v)
+  if(decisions)query.set('kind','decisions')
   const cursor=pages[pages.length-1]
   if(cursor){query.set('beforeTime',cursor.at);query.set('beforeId',cursor.id)}
   const url='/api/learning-shared-overview?'+query.toString(),key=url+'#'+planRevision+':'+refresh
@@ -33,6 +38,14 @@ export function LearningSharedOverview({programId,planRevision,sections}:{progra
   },[url,key])
   const current=result?.key===key?result:null,view=current?.view
   const update=(k:keyof typeof filters,v:string)=>{setPages([]);setFilters(f=>({...f,[k]:v}))}
+  function navigate(next:string){
+    if(next==='messages')setOpenedMessages(true)
+    if(decisions!==(next==='decisions')){
+      setPages([])
+      setFilters(f=>({...f,action:'',from:'',until:''}))
+    }
+    setTab(next)
+  }
   const c=view?.selected,w=view?.waiting
   // Options may stay visible while paging/filtering only inside this mounted program. Never retain earlier report rows.
   const options=result?.view?.cohorts??[]
@@ -48,7 +61,7 @@ export function LearningSharedOverview({programId,planRevision,sections}:{progra
       ['المحاضرات المجدولة',view.sessions.SCHEDULED??0],
       ['المواد المتاحة / المطلوبة',fmt(view.material.released)+' / '+fmt(view.material.required)],
     ]}/>}
-    <Tabs defaultValue="plan" dir="rtl" className="min-w-0">
+    <Tabs value={tab} onValueChange={navigate} dir="rtl" className="min-w-0">
       <TabsList aria-label="أقسام ملف المتابعة" className="h-auto w-full flex-wrap justify-start gap-1 overflow-visible">
         {tabDefinitions.map(([id,title])=><TabsTrigger key={id} value={id} className="h-auto max-w-full whitespace-normal sm:flex-none">{title}</TabsTrigger>)}
       </TabsList>
@@ -96,9 +109,13 @@ export function LearningSharedOverview({programId,planRevision,sections}:{progra
         ]}/>}
         {sections.academic}
       </TabsContent>
-      <TabsContent value="audit" className={panel}>
-    <h4 className="font-bold">القرارات والسجل الرقابي</h4>
-    <div className="grid gap-2 sm:grid-cols-3"><label className="text-sm">نوع الإجراء<select className={input} value={filters.action} onChange={e=>update('action',e.target.value)}><option value="">كل الأنواع</option>{Object.entries(overviewActions).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+      {openedMessages&&<TabsContent value="messages" forceMount className={panel}>
+        <LearningSharedMessages key={filters.cohortId} programId={programId} cohortId={filters.cohortId}/>
+      </TabsContent>}
+      {(tab==='decisions'||tab==='audit')&&<TabsContent value={tab} className={panel}>
+        <h4 className="font-bold">{decisions?'القرارات والاعتمادات':'التقارير والسجل الرقابي'}</h4>
+        {decisions&&view&&<Metrics rows={[['مواعيد دفعات تنتظر اعتماد الإدارة',view.scheduleApprovalsPending],['حالة الخطة',stateNames[view.plan.status]??view.plan.status]]}/>}
+    <div className="grid gap-2 sm:grid-cols-3"><label className="text-sm">نوع الإجراء<select className={input} value={filters.action} onChange={e=>update('action',e.target.value)}><option value="">كل الأنواع</option>{(decisions?decisionActions:Object.keys(overviewActions) as OverviewAction[]).map(k=><option key={k} value={k}>{overviewActions[k]}</option>)}</select></label>
       <label className="text-sm">من تاريخ (UTC)<input className={input} type="date" value={filters.from} max={filters.until||undefined} onChange={e=>update('from',e.target.value)}/></label>
       <label className="text-sm">إلى تاريخ (UTC)<input className={input} type="date" value={filters.until} min={filters.from||undefined} onChange={e=>update('until',e.target.value)}/></label></div>
     {view&&<>
@@ -109,7 +126,7 @@ export function LearningSharedOverview({programId,planRevision,sections}:{progra
       </li>)}</ol>
       <div className="flex flex-wrap gap-3"><button disabled={!pages.length} type="button" onClick={()=>setPages(p=>p.slice(0,-1))}>الأحدث</button><button disabled={!view.audit.next} type="button" onClick={()=>{const n=view.audit.next;if(n)setPages(p=>[...p,n])}}>الأقدم</button></div>
     </>}
-      </TabsContent>
+      </TabsContent>}
     </Tabs>
   </section>
 }

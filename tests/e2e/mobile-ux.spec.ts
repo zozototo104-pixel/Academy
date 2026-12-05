@@ -333,6 +333,16 @@ createRoot(document.getElementById('root')!).render(role === 'lectures' ? <Admin
       if(u.pathname==='/api/learning-cohorts')return route.fulfill({json:{cohorts,deferredEnrollmentEnabled:true,candidates:[],waitingCandidates:[]}})
       if(u.pathname==='/api/learning-lecturers')return route.fulfill({json:{assignments:[],candidates:[],own:[]}})
       if(u.pathname==='/api/learning-materials')return route.fulfill({json:{cohorts:[{id:'active',title:'الدفعة النشطة'}],releaseEnabled:true,canPlan:true,semestersCount:2,books:[book],lectures:[],materials:[{id:'published',title:'مادة معتمدة منشورة',semester:1,dueAt:date,status:'CONFIRMED',revision:1,book,sourcePresent:true,overdue:false,releasedAt:date,releaseCohortId:'active'}]}})
+      if(u.pathname==='/api/learning-shared-message-recipients'){
+        const selected=u.searchParams.get('cohortId')
+        expect(u.searchParams.get('programId')).toBe(plan.programId)
+        return route.fulfill({json:{scope:role==='admin'?'ADMIN':'SUPERVISION',recipients:selected==='waiting'?[{id:'waiting-a',fullName:'طالب مراسلة تجريبي',reference:'TEST-238-A'},{id:'waiting-b',fullName:'طالب مراسلة تجريبي',reference:'TEST-238-B'}]:[],next:null}})
+      }
+      if(u.pathname==='/api/supervisor/messages'){
+        expect(u.searchParams.get('admissionId')).toBe('waiting-a')
+        expect(u.searchParams.get('scope')).toBe(role==='admin'?'ADMIN':'SUPERVISION')
+        return route.fulfill({json:{messages:[]}})
+      }
       if(u.pathname==='/api/learning-shared-overview'){
         expect(u.searchParams.get('programId')).toBe(plan.programId)
         const selected=cohorts.find(c=>c.id===u.searchParams.get('cohortId'))??null
@@ -376,10 +386,20 @@ createRoot(document.getElementById('root')!).render(role === 'lectures' ? <Admin
         await expect(overview.getByRole('heading',{name:'ملخص المحاضرات واللقاءات'})).toBeVisible()
         await overview.getByRole('tab',{name:'متابعة الحضور والغياب'}).click()
         await expect(overview.getByRole('heading',{name:'سجل مؤشرات الحضور والغياب'})).toBeVisible()
-        await overview.getByRole('tab',{name:'القرارات والتقارير والسجل الرقابي'}).click()
-        await expect(overview.getByRole('heading',{name:'القرارات والسجل الرقابي'})).toBeVisible()
+        await overview.getByRole('tab',{name:'القرارات والاعتمادات'}).click()
+        await expect(overview.getByRole('heading',{name:'القرارات والاعتمادات'})).toBeVisible()
+        await expect(overview.getByLabel('نوع الإجراء').locator('option[value="LEARNING_COHORT_CREATED"]')).toHaveCount(0)
+        await overview.getByRole('tab',{name:'التقارير والسجل الرقابي'}).click()
+        await expect(overview.getByRole('heading',{name:'التقارير والسجل الرقابي'})).toBeVisible()
         await overview.getByLabel('نوع الإجراء').selectOption('LEARNING_COHORT_CREATED')
         await expect(overview.getByText(/لا توجد إجراءات موثّقة/)).toBeVisible()
+        await overview.getByRole('tab',{name:'المراسلات',exact:true}).click()
+        await expect(overview.getByRole('button',{name:'طالب مراسلة تجريبي (طلب TEST-238-B)',exact:true})).toBeVisible()
+        await overview.getByRole('button',{name:'طالب مراسلة تجريبي (طلب TEST-238-A)',exact:true}).click()
+        await expect(overview.getByRole('heading',{name:'طالب مراسلة تجريبي (طلب TEST-238-A)',exact:true})).toBeVisible()
+        await expect(overview.getByText('لا توجد رسائل في المحادثة.')).toBeVisible()
+        await expect(overview.getByRole('button',{name:'إرسال إلى الطالب المحدد'})).toBeDisabled()
+        // No message is posted from the synthetic browser acceptance.
         // The existing academic workspace is not remounted on section switch.
         await overview.getByRole('tab',{name:'الاختبارات والتقييمات'}).click()
         await expect(overview.getByText(/عناصر المعرفة: 5/)).toBeVisible()
@@ -389,7 +409,7 @@ createRoot(document.getElementById('root')!).render(role === 'lectures' ? <Admin
         await assertNoPageHorizontalOverflow(page,'flexible-'+role+'-'+width)
         if(role!=='student'){
           const overview=page.getByRole('region',{name:'ملف المتابعة المشترك'})
-          for(const tab of ['الخطة','الدفعات والطلاب والمحاضرون','متابعة اللقاءات','الكتب والمواد','متابعة الحضور والغياب','الاختبارات والتقييمات','القرارات والتقارير والسجل الرقابي']){
+          for(const tab of ['الخطة','الدفعات والطلاب والمحاضرون','متابعة اللقاءات','الكتب والمواد','متابعة الحضور والغياب','الاختبارات والتقييمات','المراسلات','القرارات والاعتمادات','التقارير والسجل الرقابي']){
             await overview.getByRole('tab',{name:tab,exact:true}).click()
             await assertNoPageHorizontalOverflow(page,'flexible-'+role+'-'+width+'-'+tab)
             await assertMobileFormControlsFit(page,'#root','flexible-'+role+'-'+width+'-'+tab)

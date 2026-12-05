@@ -8,6 +8,10 @@ export const overviewActions = {
   LECTURE_SESSION_CREATED:'جدولة اللقاء', LECTURE_SESSION_POSTPONED:'تأجيل اللقاء', LECTURE_SESSION_CANCELLED:'إلغاء اللقاء', LECTURE_SESSION_UPDATED:'تعديل اللقاء', LECTURE_SESSION_LECTURER_CHANGED:'تغيير محاضر اللقاء',
 } as const
 export type OverviewAction = keyof typeof overviewActions
+export const decisionActions = [
+  'LEARNING_COHORT_AMENDMENT_PROPOSED','LEARNING_COHORT_AMENDMENT_APPROVED','LEARNING_COHORT_AMENDMENT_REJECTED','LEARNING_COHORT_AMENDMENT_RETURNED',
+  'LEARNING_TEACHING_RECOMMEND','LEARNING_TEACHING_APPROVE','LEARNING_COHORT_ACTIVATED',
+] as const satisfies readonly OverviewAction[]
 export function isOverviewAction(value:string):value is OverviewAction {return Object.hasOwn(overviewActions,value)}
 export function overviewPlanScope(actor:{id:string;role:string},programId:string) {
   if(actor.role==='ADMIN')return {programId}
@@ -25,6 +29,9 @@ function utcDay(s:string|null) {
 export function overviewQuery(params:URLSearchParams){
   const programId=params.get('programId')?.trim()||'',cohortId=params.get('cohortId')?.trim()||null
   const action=params.get('action')||null
+  const kind=params.get('kind')
+  if(kind!==null&&kind!=='decisions')throw Error('FILTER')
+  if(kind==='decisions'&&action&&!(decisionActions as readonly string[]).includes(action))throw Error('FILTER')
   const from=utcDay(params.get('from')),until=utcDay(params.get('until'))
   const stamp=params.get('beforeTime'),id=params.get('beforeId')
   if(!programId||programId.length>100||(cohortId&&cohortId.length>100)||(action&&!isOverviewAction(action))||(from&&until&&from>until)||((stamp===null)!==(id===null))||(id!==null&&(!id||id.length>100)))throw Error('FILTER')
@@ -34,7 +41,7 @@ export function overviewQuery(params:URLSearchParams){
     if(!Number.isFinite(at.getTime())||at.toISOString()!==stamp||!id)throw Error('FILTER')
     before={at,id}
   }
-  return {programId,cohortId,action,from,until:until&&new Date(until.getTime()+dayMs),before}
+  return {programId,cohortId,action,kind,from,until:until&&new Date(until.getTime()+dayMs),before}
 }
 const statuses=new Set(['DRAFT','SUBMITTED','APPROVED','COLLECTING','RECOMMENDED','SCHEDULE_APPROVED','CANCELLED','EXPECTED','RECEIVED','CONFIRMED','SCHEDULED','ENDED','RESCHEDULED','LIVE','OPEN','CLOSED'])
 const changes:Record<string,string>={settings:'الإعدادات',outline:'نص الخطة',submit:'رفع للاعتماد',approve:'اعتماد',reopen:'إعادة للمراجعة',recommend:'توصية',cancel:'إلغاء',refresh:'تحديث الشروط',add:'إضافة عضو',remove:'سحب عضو',addWaiting:'ضم منتظر',removeWaiting:'سحب منتظر',receive:'استلام المادة',confirm:'تأكيد الاستلام',release:'إتاحة المادة',withdraw:'سحب الإتاحة',reschedule:'تعديل الموعد'}

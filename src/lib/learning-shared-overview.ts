@@ -3,7 +3,7 @@ import { launchErrors, usesProgressiveTeachingReadiness } from './learning-launc
 import { readTeachingReadiness } from './learning-teaching-readiness'
 import { waitingFinanceReady } from './learning-waiting-registration'
 import { materialOverdue, materialBookMatches } from './learning-material-policy'
-import { overviewActions, overviewPlanScope, overviewQuery, safeAuditProjection, type OverviewAction } from './learning-overview-policy'
+import { decisionActions, overviewActions, overviewPlanScope, overviewQuery, safeAuditProjection, type OverviewAction } from './learning-overview-policy'
 
 type Tx=Prisma.TransactionClient
 type Query=ReturnType<typeof overviewQuery>
@@ -42,7 +42,7 @@ async function auditPage(tx:Tx,q:Query){
   const program=q.programId,cohort=q.cohortId
   const rows=await tx.$queryRaw<Array<{id:string;actorName:string;action:OverviewAction;createdAt:Date;details:string|null}>>(Prisma.sql`
     SELECT a.id, a."actorName", a.action, a."createdAt", a.details FROM "AuditLog" a
-    WHERE a.action IN (${Prisma.join(q.action?[q.action]:Object.keys(overviewActions))}) AND (
+    WHERE a.action IN (${Prisma.join(q.action?[q.action]:q.kind==='decisions'?decisionActions:Object.keys(overviewActions))}) AND (
       (a.entity = 'LearningCohort' AND EXISTS (SELECT 1 FROM "LearningCohort" c WHERE c.id=a."entityId" AND c."programId"=${program} ${cohort?Prisma.sql`AND c.id=${cohort}`:Prisma.empty}))
       OR (a.entity = 'LectureSession' AND EXISTS (SELECT 1 FROM "LectureSession" l JOIN "LectureSeries" s ON s.id=l."seriesId" WHERE l.id=a."entityId" AND s."programId"=${program} ${cohort?Prisma.sql`AND s."cohortId"=${cohort}`:Prisma.empty}))
       ${cohort?Prisma.empty:Prisma.sql`OR (a.entity IN ('Program','ProgramLearningPlan') AND a."entityId"=${program})
