@@ -1347,7 +1347,8 @@ function EditSessionDialog({
             </p>
           </div>
           <div>
-            <label className={labelClass}>رمز الدخول</label>
+            <label className={labelClass}>{form.provider === 'ZOOM' ? 'رمز اجتماع Zoom الأصلي' : 'رمز الدخول'}</label>
+            {form.provider === 'ZOOM' && <p className="mb-1 text-[11px] text-slate-600">للاجتماع المحمي أدخل رمز الاجتماع الأصلي، وليس القيمة المشفرة pwd داخل الرابط.</p>}
             <Input value={form.meetingPasscode} onChange={(e) => set('meetingPasscode', e.target.value)} dir="ltr" />
           </div>
           {showSupervisorSelect && (
