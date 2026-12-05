@@ -524,7 +524,7 @@ function formatProgramCatalog(programs: any[]): string {
 
   return sorted.slice(0, 80).map((program: any, index: number) => {
     const hours = program?.hours ? ` — ${program.hours} ساعة` : ''
-    const price = program?.price ? ` — الرسوم ${program.price} : ''
+    const price = program?.price ? ` — الرسوم ${program.price} دولار` : ''
     const status = program?.active === false ? ' — غير نشط' : ''
     const units = Array.isArray(program?.units) && program.units.length
       ? `\nالوحدات/المواد: ${program.units.slice(0, 10).map((u: any) => `${u.title}${u.semester ? ` / فصل ${u.semester}` : ''}`).join('، ')}`
