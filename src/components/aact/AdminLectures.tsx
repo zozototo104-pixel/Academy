@@ -611,24 +611,31 @@ export function AdminLectures({ surface = 'admin' }: { surface?: LecturesSurface
         </CardContent>
       </Card>}
 
-      <CreateSeriesDialog
+      {createOpen && <CreateSeriesDialog
         key={filterProgram || 'all-programs'}
         initialProgramId={filterProgram}
-        open={createOpen}
+        open={true}
         onClose={() => setCreateOpen(false)}
         programs={programs}
         supervisors={supervisors}
         showSupervisorSelect={surface === 'admin'}
         onSubmit={async (payload) => {
-          const saved = await act(() => api('/api/admin/lectures/series', { method: 'POST', body: JSON.stringify(payload) }), 'أُنشئت المحاضرة')
-          if (saved) {
+          // Close on a successful create, before the refresh (which may
+          // temporarily unmount this view when the previous list was empty).
+          try {
+            await api('/api/admin/lectures/series', { method: 'POST', body: JSON.stringify(payload) })
+            setCreateOpen(false)
             setFilterProgram(String(payload.programId))
             setFilterStatus('')
             setContentTab('meetings')
-            setCreateOpen(false)
+            toast({ title: 'أُنشئت المحاضرة' })
+            void load()
+          } catch (e: any) {
+            toast({ title: 'حدث خطأ', description: e?.message || 'حاول مجددًا', variant: 'destructive' })
+            throw e
           }
         }}
-      />
+      />}
       <CreateVideoDialog
         key={`video-${filterProgram || 'all-programs'}`}
         initialProgramId={filterProgram}
