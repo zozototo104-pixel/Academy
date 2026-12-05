@@ -509,6 +509,7 @@ model ProgramLearningPlan {
   lecturers       LearningLecturerAssignment[]
   deferredEnrollmentEnabled Boolean @default(false)
   progressiveMaterialsEnabled Boolean @default(false)
+  policyAmendments LearningPlanPolicyAmendment[]
   waitingRegistrations LearningWaitingRegistration[]
 
   @@index([supervisorId, status])
@@ -557,6 +558,30 @@ enum CohortAmendmentStatus {
   APPROVED
   RETURNED
   REJECTED
+}
+
+// A proposal is a separate snapshot: proposing or returning it cannot alter the effective plan.
+model LearningPlanPolicyAmendment {
+  id                   String @id @default(cuid())
+  programId            String
+  plan                 ProgramLearningPlan @relation(fields: [programId], references: [programId], onDelete: Restrict)
+  pendingSlot          String? @unique
+  baseRevision         Int
+  previousTeachingMode ProgramTeachingMode
+  previousContentPolicy ProgramContentPolicy
+  teachingMode         ProgramTeachingMode
+  contentPolicy        ProgramContentPolicy
+  proposedById         String
+  proposedByName       String
+  reason               String
+  status               CohortAmendmentStatus @default(PENDING)
+  decidedById          String?
+  decidedByName        String?
+  decisionReason       String?
+  decidedAt            DateTime?
+  createdAt            DateTime @default(now())
+
+  @@index([programId, createdAt])
 }
 
 model LearningCohortAmendment {

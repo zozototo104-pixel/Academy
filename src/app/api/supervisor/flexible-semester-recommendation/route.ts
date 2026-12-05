@@ -4,6 +4,7 @@ import { requireUser } from '@/lib/auth'
 import { calculateSemesterAverages } from '@/lib/semester-grade'
 import { collectSemesterApprovalBlockers, evaluateContextualFinality, storedSemesterApproval } from '@/lib/semester-approval'
 import { summarizeSemesterDecision } from '@/lib/semester-decision'
+import { isAactTestEmail } from '@/lib/prod-safety'
 import {
   activatedCohortResultScope, flexibleSemesterVersion, currentResultRecommendation,
   RESULT_ENTITY, RESULT_RECOMMENDATION, resultKey,
@@ -57,6 +58,23 @@ async function handle(req: NextRequest, write: boolean) {
         actorId: actor.id, actorName: actor.name, action: RESULT_RECOMMENDATION, entity: RESULT_ENTITY,
         entityId: resultKey(enrollment.id, semester), details: JSON.stringify({ version, membershipId: scope.membershipId, note }),
       }, select: { id: true, createdAt: true } })
+      // Record the in-app alert and its delivery together with the recommendation.
+      // A replay returns the current recommendation above, without a second alert.
+      const admins = await tx.user.findMany({ where: { role: 'ADMIN', status: 'ACTIVE' }, select: { id: true, email: true } })
+      const notices = admins.filter(admin => !isAactTestEmail(admin.email)).map(admin => ({
+        recipientUserId: admin.id, idempotencyKey: `flexible-result-recommended:${saved.id}:${admin.id}`,
+        kind: 'LEARNING_RESULT_RECOMMENDED', title: 'توصية بنتيجة فصل تنتظر المراجعة',
+        body: `وصلت توصية بنتيجة الفصل ${semester} لإحدى الدفعات. راجع النتيجة الحالية ضمن متابعة الفصول قبل اتخاذ القرار.`,
+        link: '/?view=admin&tab=certs',
+      }))
+      if (notices.length) {
+        await tx.notificationOutbox.createMany({ data: notices.map(notice => ({
+          ...notice, status: 'SENT', emailStatus: 'SKIPPED', sentAt: saved.createdAt,
+        })) })
+        await tx.notification.createMany({ data: notices.map(notice => ({
+          userId: notice.recipientUserId, type: notice.kind, title: notice.title, body: notice.body, link: notice.link,
+        })) })
+      }
       return reply({ ok: true, current: { id: saved.id, version, recommendedAt: saved.createdAt, note } })
     }, { isolationLevel: 'Serializable' })
   } catch (error: unknown) {

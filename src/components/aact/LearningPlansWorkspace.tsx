@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
 import type { TeachingMode, ContentPolicy, StartPolicy, PlanStatus, PlanAdministrativeDecision } from '@/lib/learning-plan-policy'
+import { LearningPlanPolicyProposal, teachingModes as modes, contentPolicies as policies, type PlanPolicyProposal } from './LearningPlanPolicyProposal'
 import { LearningSharedOverview } from './LearningSharedOverview'
 import { LearningCohortsWorkspace } from './LearningCohortsWorkspace'
 import { LearningMaterialsWorkspace } from './LearningMaterialsWorkspace'
@@ -17,10 +18,8 @@ import { LearningAcademicWorkspace } from './LearningAcademicWorkspace'
 type Option = { id: string; name: string }
 type Program = { id: string; titleAr: string }
 type Settings = { supervisorId: string; teachingMode: TeachingMode; contentPolicy: ContentPolicy; startPolicy: StartPolicy; minimumStudents: number | null; maximumStudents: number | null; plannedStartAt: string | null }
-type Plan = Settings & { lastAdministrativeDecision?: PlanAdministrativeDecision|null; deferredEnrollmentEnabled: boolean; programId: string; revision: number; status: PlanStatus; outline: string; assessmentPlan: string; program: { titleAr: string; active:boolean; registrationStatus:string; academicApproved:boolean; academicReadinessStatus:string; _count:{admissions:number;enrollments:number} }; supervisor: Option }
+type Plan = Settings & { policyAmendments?: PlanPolicyProposal[]; lastAdministrativeDecision?: PlanAdministrativeDecision|null; deferredEnrollmentEnabled: boolean; programId: string; revision: number; status: PlanStatus; outline: string; assessmentPlan: string; program: { titleAr: string; active:boolean; registrationStatus:string; academicApproved:boolean; academicReadinessStatus:string; _count:{admissions:number;enrollments:number} }; supervisor: Option }
 type Data = { plans: Plan[]; programs?: Program[]; supervisors?: Option[] }
-const modes: Record<TeachingMode,string> = { SELF_STUDY: 'التعليم الذاتي (الآلية الحالية)', HUMAN_LED: 'محاضر بشري', HYBRID: 'تعليم مدمج' }
-const policies: Record<ContentPolicy,string> = { PRELOADED: 'محتوى مسبق', PROGRESSIVE: 'محتوى تدريجي', LECTURER_MATERIALS: 'مواد المحاضر', MIXED: 'محتوى مدمج' }
 const starts: Record<StartPolicy,string> = { IMMEDIATE: 'فوري وفق الشروط الحالية', DATE: 'بتاريخ محدد', MINIMUM: 'عند اكتمال العدد واعتماد الإدارة', MANUAL: 'بقرار الإدارة' }
 const statuses: Record<PlanStatus,string> = { DRAFT: 'مسودة', SUBMITTED: 'بانتظار اعتماد الإدارة', APPROVED: 'خطة معتمدة' }
 const selectClass = 'h-10 w-full min-w-0 rounded-md border border-slate-200 bg-white px-3 text-sm'
@@ -87,6 +86,8 @@ function PlanEditor({plan,admin,supervisors,busy,save,publish}: {plan:Plan;admin
       <p className="whitespace-pre-wrap break-words">{plan.lastAdministrativeDecision.reason}</p>
       <p className="break-words text-xs">{plan.lastAdministrativeDecision.actorName} · {new Date(plan.lastAdministrativeDecision.decidedAt).toLocaleDateString('ar-EG')}</p>
     </aside>}
+    <LearningPlanPolicyProposal key={plan.policyAmendments?.[0]?.id+':'+plan.policyAmendments?.[0]?.status} admin={admin} busy={busy||dirty} revision={plan.revision} status={plan.status}
+      teachingMode={plan.teachingMode} contentPolicy={plan.contentPolicy} proposals={plan.policyAmendments??[]} save={action}/>
     {admin&&draft&&<div><Button type="button" variant="outline" disabled={busy||dirty} onClick={()=>setSettings(v=>!v)}>{settings?'إخفاء الإعدادات':'تعديل الإعدادات'}</Button>{settings&&<div className="mt-3"><SettingsEditor plan={plan} programs={[]} supervisors={supervisors} busy={busy||dirty} save={(_,settings)=>action('settings',{settings})}/></div>}</div>}
     <label className="block space-y-1 text-sm font-bold">الخطة التدريسية والأهداف والساعات<Textarea rows={5} maxLength={20000} value={outline} disabled={!draft||busy} onChange={e=>setOutline(e.target.value)}/></label>
     <label className="block space-y-1 text-sm font-bold">خطة التقييم وفق القواعد الحالية<Textarea rows={4} maxLength={10000} value={assessment} disabled={!draft||busy} onChange={e=>setAssessment(e.target.value)}/></label>

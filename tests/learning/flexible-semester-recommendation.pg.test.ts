@@ -11,7 +11,8 @@ const pg = url ? test : test.skip
 const raw = new PrismaClient({ datasources: { db: { url: url || 'postgresql://unused@127.0.0.1:1/flexible_ci' } } })
 const tag = 'result-' + crypto.randomUUID()
 const pid = tag + '-program', sid = tag + '-student', supervisor = tag + '-supervisor', admin = tag + '-admin', other = tag + '-other'
-const actors = [sid, supervisor, admin, other]
+const inactiveAdmin = tag + '-inactive-admin'
+const actors = [sid, supervisor, admin, other, inactiveAdmin]
 let actor = { id: supervisor, role: 'SUPERVISOR', name: 'Assigned supervisor' }
 mock.module('@/lib/db', () => ({ db: raw }))
 mock.module('@/lib/auth', () => ({
@@ -30,8 +31,10 @@ afterAll(async () => {
   if (url) {
     const enrollments = await raw.enrollment.findMany({ where: { programId: pid }, select: { id: true } })
     const enrollmentIds = enrollments.map(e => e.id)
+    const recommendations = await raw.auditLog.findMany({ where: { actorId: { in: actors }, action: 'RECOMMEND_FLEXIBLE_SEMESTER_RESULT' }, select: { id: true } })
+    await raw.notificationOutbox.deleteMany({ where: { OR: [{ recipientUserId: sid }, ...recommendations.map(row => ({ idempotencyKey: { startsWith: 'flexible-result-recommended:' + row.id + ':' } }))] } })
+    await raw.notification.deleteMany({ where: { userId: { in: actors }, type: 'LEARNING_RESULT_RECOMMENDED' } })
     await raw.auditLog.deleteMany({ where: { actorId: { in: actors } } })
-    await raw.notificationOutbox.deleteMany({ where: { recipientUserId: sid } })
     await raw.gradeApproval.deleteMany({ where: { programId: pid } })
     await raw.enrollmentSemesterState.deleteMany({ where: { enrollmentId: { in: enrollmentIds } } })
     await raw.semesterDecision.deleteMany({ where: { enrollmentId: { in: enrollmentIds } } })
@@ -48,7 +51,7 @@ afterAll(async () => {
 
 pg('same-average item changes stale the supervisor and admin versions; only admin can approve', async () => {
   await raw.user.createMany({ data: actors.map(id => ({ id, name: 'Fixture', email: id + '@example.test', password: 'local-only',
-    role: id === sid ? 'STUDENT' : id === admin ? 'ADMIN' : 'SUPERVISOR' })) })
+    role: id === sid ? 'STUDENT' : id === admin || id === inactiveAdmin ? 'ADMIN' : 'SUPERVISOR', status: id === inactiveAdmin ? 'DISABLED' : 'ACTIVE' })) })
   await raw.program.create({ data: { id: pid, slug: pid, titleAr: 'QA version-bound result', category: 'MASTERS', description: 'QA isolated', semestersCount: 2, maxStudyDays: 100 } })
   await raw.programLearningPlan.create({ data: { programId: pid, supervisorId: supervisor, outline: 'Test learning', assessmentPlan: 'Current engine', status: 'APPROVED', approvedAt: new Date(), teachingMode: 'HYBRID', contentPolicy: 'MIXED' } })
   const cohort = await raw.learningCohort.create({ data: { programId: pid, title: 'QA', planRevision: 1,
@@ -81,6 +84,13 @@ pg('same-average item changes stale the supervisor and admin versions; only admi
   expect(save.status).toBe(200)
   expect(saved.current.id).toBeTruthy()
   expect((await recommendation.POST(request(payload))).status).toBe(200)
+  const outbox = await raw.notificationOutbox.findMany({ where: { idempotencyKey: { startsWith: 'flexible-result-recommended:' + saved.current.id + ':' } } })
+  expect(outbox.filter(row => actors.includes(row.recipientUserId ?? '')).map(row => [row.recipientUserId, row.status, row.emailStatus]))
+    .toEqual([[admin, 'SENT', 'SKIPPED']])
+  const notifications = await raw.notification.findMany({ where: { userId: { in: actors }, type: 'LEARNING_RESULT_RECOMMENDED' } })
+  expect(notifications.map(n => [n.userId, n.link])).toEqual([[admin, '/?view=admin&tab=certs']])
+  expect(notifications[0].body).not.toContain(sid)
+
   const adminInput = { enrollmentId: enrollment.id, semester, recommendationId: saved.current.id }
   expect((await adminRoute.POST(request(adminInput))).status).toBe(403)
   actor = { id: admin, name: 'QA admin', role: 'ADMIN' }

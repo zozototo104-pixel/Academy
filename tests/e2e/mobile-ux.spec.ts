@@ -301,6 +301,8 @@ createRoot(document.getElementById('root')!).render(role === 'my-lectures' ? <St
     const bundle = readFileSync(output, 'utf8')
     const date = '2026-12-01T10:00:00.000Z'
     const plan = {programId:'fixture-program',supervisorId:'fixture-supervisor',supervisor:{id:'fixture-supervisor',name:'مشرف البرنامج الاختباري'},teachingMode:'HYBRID',contentPolicy:'PROGRESSIVE',startPolicy:'MINIMUM',minimumStudents:2,maximumStudents:4,plannedStartAt:null,outline:'خطة التدريس التجريبية',assessmentPlan:'التقييم وفق اللوائح الحالية',status:'APPROVED',revision:3,deferredEnrollmentEnabled:true,program:{titleAr:title,active:true,registrationStatus:'OPEN',academicApproved:false,academicReadinessStatus:'NEEDS_PREPARATION',_count:{admissions:2,enrollments:1}}}
+    let policyDecision:'PENDING'|'RETURNED'|null=null
+    const policyRow=()=>({id:'policy-sample',baseRevision:3,proposedByName:'مشرف اختبار',reason:'تدرج المواد المقترح',status:policyDecision,previousTeachingMode:plan.teachingMode,previousContentPolicy:plan.contentPolicy,teachingMode:'HUMAN_LED',contentPolicy:'MIXED',decidedByName:policyDecision==='RETURNED'?'الإدارة':null,decisionReason:policyDecision==='RETURNED'?'وضّح توزيع المواد':null})
     const baseCohort = {revision:1,planRevision:3,startPolicy:'MINIMUM',minimumStudents:2,maximumStudents:4,plannedStartAt:null,stalePlan:false}
     const cohorts = [{...baseCohort,id:'active',title:'الدفعة النشطة',status:'SCHEDULE_APPROVED',activatedAt:date,scheduledStartAt:date,eligibleCount:2,members:[{enrollmentId:'enrolled-a',name:'طالب اختبار أول',eligible:true},{enrollmentId:'enrolled-b',name:'طالب اختبار ثان',eligible:true}],waiting:[]},{...baseCohort,id:'waiting',title:'الدفعة الجديدة',status:'COLLECTING',activatedAt:null,scheduledStartAt:null,eligibleCount:0,members:[],waiting:[{admissionId:'waiting-a',name:'طالب في الانتظار'}]}]
     const book = {id:'book',title:'كتاب اختباري للقيادة وإدارة المؤسسات',semester:1,linkReadStatus:'TEXT_EXTRACTED'}
@@ -314,6 +316,18 @@ createRoot(document.getElementById('root')!).render(role === 'my-lectures' ? <St
         if(failNextCreate){failNextCreate=false;return route.fulfill({status:400,json:{error:'اختبار رفض حفظ المحاضرة'}})}
         savedLectures++
         return route.fulfill({json:{series:{id:'fixture-series-'+savedLectures}}})
+      }
+      if(req.method()==='PATCH'&&u.pathname==='/api/learning-plans'){
+        const data=req.postDataJSON()
+        if(role==='supervisor'&&policyDecision===null){
+          expect(data).toEqual({programId:plan.programId,revision:3,action:'proposePolicy',teachingMode:'HUMAN_LED',contentPolicy:'MIXED',reason:'تدرج المواد المقترح'})
+          policyDecision='PENDING'
+        }else{
+          expect(role).toBe('admin');expect(policyDecision).toBe('PENDING')
+          expect(data).toEqual({programId:plan.programId,revision:3,action:'decidePolicy',proposalId:'policy-sample',decision:'RETURNED',reason:'وضّح توزيع المواد'})
+          policyDecision='RETURNED'
+        }
+        return route.fulfill({json:{proposal:policyRow()}})
       }
       if(req.method()!=='GET'){unexpected.push(req.method()+' '+u.pathname);return route.abort()}
       if(['/admin','/supervisor','/student','/lectures','/my-lectures'].includes(u.pathname))return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"></head><body><main id="root" class="mx-auto w-full min-w-0 max-w-7xl p-3"></main><script type="module" src="/fixture.js"></script></body></html>'})
@@ -332,7 +346,7 @@ createRoot(document.getElementById('root')!).render(role === 'my-lectures' ? <St
         const first=programId===plan.programId
         return route.fulfill({json:{cohorts:[{id:first?'active':'other-cohort',programId,title:first?'دفعة البرنامج الأولى':'دفعة البرنامج الآخر',activatedAt:date}]}})
       }
-      if(u.pathname==='/api/learning-plans')return route.fulfill({json:{plans:[plan],programs:[],supervisors:[plan.supervisor]}})
+      if(u.pathname==='/api/learning-plans')return route.fulfill({json:{plans:[{...plan,policyAmendments:policyDecision?[policyRow()]:[]}],programs:[],supervisors:[plan.supervisor]}})
       if(u.pathname==='/api/learning-cohorts')return route.fulfill({json:{cohorts,deferredEnrollmentEnabled:true,candidates:[],waitingCandidates:[]}})
       if(u.pathname==='/api/learning-lecturers')return route.fulfill({json:{assignments:[],candidates:[],own:[]}})
       if(u.pathname==='/api/learning-materials')return route.fulfill({json:{cohorts:[{id:'active',title:'الدفعة النشطة'}],releaseEnabled:true,canPlan:true,semestersCount:2,books:[book],lectures:[],materials:[{id:'published',title:'مادة معتمدة منشورة',semester:1,dueAt:date,status:'CONFIRMED',revision:1,book,sourcePresent:true,overdue:false,releasedAt:date,releaseCohortId:'active'}]}})
@@ -491,6 +505,24 @@ createRoot(document.getElementById('root')!).render(role === 'my-lectures' ? <St
       for(const label of ['حضور مؤكّد','غياب مؤكّد','محاولة انضمام، لم يُؤكّد الحضور','لا يوجد سجل حضور مؤكّد'])
         await expect(page.getByText(label,{exact:true})).toHaveCount(1)
     }
+    role='supervisor';await page.setViewportSize({width:390,height:844});await page.goto(origin+'/supervisor')
+    await page.getByRole('button',{name:title+' — خطة معتمدة'}).click()
+    const policyPanel=page.getByRole('region',{name:'اقتراح سياسة التدريس'})
+    await policyPanel.getByRole('button',{name:'تقديم اقتراح للسياسة'}).click()
+    await policyPanel.getByLabel('نمط التدريس المقترح').selectOption('HUMAN_LED')
+    await policyPanel.getByLabel('سياسة المواد المقترحة').selectOption('MIXED')
+    await expect(policyPanel.getByRole('button',{name:'إرسال اقتراح السياسة'})).toBeDisabled()
+    await policyPanel.getByLabel('سبب الاقتراح',{exact:true}).fill('تدرج المواد المقترح')
+    await policyPanel.getByRole('button',{name:'إرسال اقتراح السياسة'}).click()
+    await expect(policyPanel.getByText(/بانتظار القرار/)).toBeVisible()
+    await expect(policyPanel.getByText(/المعمول به عند الاقتراح: تعليم مدمج، محتوى تدريجي/)).toBeVisible()
+    role='admin';await page.setViewportSize({width:1348,height:844});await page.goto(origin+'/admin')
+    await page.getByRole('button',{name:title+' — خطة معتمدة'}).click()
+    await policyPanel.getByRole('combobox',{name:'القرار على الاقتراح',exact:true}).selectOption('RETURNED')
+    await policyPanel.getByLabel('سبب القرار على الاقتراح').fill('وضّح توزيع المواد')
+    await policyPanel.getByRole('button',{name:'تسجيل قرار السياسة'}).click()
+    await expect(policyPanel.getByText(/أعيد للتعديل · إصدار الأساس 3/)).toBeVisible()
+    await expect(policyPanel.getByText(/وضّح توزيع المواد/)).toBeVisible()
     expect(savedLectures).toBe(3)
     expect(errors).toEqual([])
     expect(unexpected).toEqual([])

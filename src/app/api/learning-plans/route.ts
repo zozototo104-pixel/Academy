@@ -1,3 +1,4 @@
+import { applyPolicyAmendment, proposePolicySchema, decidePolicySchema, PolicyAmendmentError } from '@/lib/learning-plan-policy-amendment'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { usesProgressiveTeachingReadiness } from '@/lib/learning-launch-policy'
@@ -25,6 +26,7 @@ const outline = z.object({
 const createSchema = z.object({ programId: id, settings }).strict()
 const version = { programId: id, revision: z.number().int().positive() }
 const patchSchema = z.discriminatedUnion('action', [
+  proposePolicySchema, decidePolicySchema,
   z.object({ ...version, action: z.literal('deferred'), enabled: z.boolean() }).strict(),
   z.object({ ...version, action: z.literal('settings'), settings }).strict(),
   z.object({ ...version, action: z.literal('outline'), outline }).strict(),
@@ -70,6 +72,7 @@ function failure(error: string, status: number, issues?: unknown) {
 }
 
 function handleError(error: unknown) {
+  if (error instanceof PolicyAmendmentError) return failure(error.message,error.status)
   if (error instanceof Error && error.message === 'UNAUTHORIZED') return failure('غير مصرح', 401)
   if (error && typeof error === 'object' && 'code' in error && ['P2002','P2034'].includes(String(error.code))) return failure('توجد خطة لهذا البرنامج', 409)
   console.error('learning-plan request failed', error)
@@ -90,7 +93,7 @@ export async function GET(req: NextRequest) {
     const programId = req.nextUrl.searchParams.get('programId')
     const plans = await db.programLearningPlan.findMany({
       where: { ...(programId ? { programId } : {}), ...(actor.role === 'SUPERVISOR' ? { supervisorId: actor.id } : {}) },
-      include: { program: { select: { titleAr: true, slug: true, active: true, registrationStatus: true, academicApproved: true, academicReadinessStatus: true, _count: { select: { admissions: true, enrollments: true } } } }, supervisor: { select: { id: true, name: true } } },
+      include: { policyAmendments: {orderBy: [{createdAt:'desc'},{id:'desc'}],take:5}, program: { select: { titleAr: true, slug: true, active: true, registrationStatus: true, academicApproved: true, academicReadinessStatus: true, _count: { select: { admissions: true, enrollments: true } } } }, supervisor: { select: { id: true, name: true } } },
       orderBy: { updatedAt: 'desc' },
     })
     const decisions = await latestPlanDecisions(plans.map(plan => plan.programId))
@@ -134,6 +137,7 @@ export async function PATCH(req: NextRequest) {
     const parsed = patchSchema.safeParse(await req.json().catch(() => null))
     if (!parsed.success) return failure('بيانات غير صالحة', 400, parsed.error.issues)
     const input = parsed.data
+    if (input.action==='proposePolicy'||input.action==='decidePolicy') return NextResponse.json({proposal:await applyPolicyAmendment(actor,input)})
     const plan = await db.programLearningPlan.findUnique({ where: { programId: input.programId } })
     if (!plan || !canReadLearningPlan(actor, plan)) return failure('الخطة غير موجودة', 404)
     if (plan.revision !== input.revision) return failure('تغيرت الخطة؛ أعد تحميلها', 409)
