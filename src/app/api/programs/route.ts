@@ -155,7 +155,7 @@ export async function GET(req: NextRequest) {
             disclosureConsentText: true,
             registrationStatus: true,
             admissionRules: true,
-            learningPlan: { select: { deferredEnrollmentEnabled: true } },
+            learningPlan: { select: { deferredEnrollmentEnabled: true, progressiveMaterialsEnabled: true, supervisorId: true } },
             _count: { select: { units: true } },
           },
         })
