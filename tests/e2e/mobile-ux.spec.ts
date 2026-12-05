@@ -256,3 +256,100 @@ test.describe('AACT mobile UX guardrails suite', () => {
     await testInfo.attach('mobile-ux-report-md', { path: mdPath, contentType: 'text/markdown' })
   })
 })
+
+// This test mounts the real flexible-learning React workspaces and the real
+// Tailwind stylesheet in Chromium. All API responses are synthetic; no
+// deployment credentials, production requests or database writes are allowed.
+test('isolated flexible learning workspaces fit admin, supervisor and student on phones and laptop', async ({ page }, testInfo) => {
+  test.setTimeout(180_000)
+  const { execFileSync } = await import('node:child_process')
+  const { mkdtempSync, readFileSync, writeFileSync, rmSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { createRequire } = await import('node:module')
+  const dir = mkdtempSync(join(process.cwd(), '.flexible-browser-'))
+  const origin = 'http://flexible-learning.test'
+  const title = 'برنامج التعليم المرن الاختباري — الإدارة والقيادة المهنية المتقدمة'
+  const errors: string[] = []
+  const unexpected: string[] = []
+  const report: {role:string;width:number;ok:boolean}[] = []
+  let started = false
+  let role = 'admin'
+  page.on('pageerror', error => errors.push(error.message))
+  try {
+    const entry = join(dir, 'fixture.tsx')
+    const output = join(dir, 'fixture.js')
+    writeFileSync(entry, `import { createRoot } from 'react-dom/client'
+import { LearningPlansWorkspace } from '@/components/aact/LearningPlansWorkspace'
+import { StudentLearningCohorts } from '@/components/aact/StudentLearningCohorts'
+const role = window.location.pathname.slice(1)
+createRoot(document.getElementById('root')!).render(role === 'student' ? <StudentLearningCohorts /> : <LearningPlansWorkspace surface={role === 'admin' ? 'admin' : 'supervisor'} />)`)
+    execFileSync('bun', ['build', entry, '--target=browser', '--format=esm', '--define', 'process.env.NODE_ENV="production"', '--outfile='+output], {stdio:'pipe'})
+    const requireModule = createRequire(join(process.cwd(), 'package.json'))
+    const postcss = requireModule('postcss')
+    const tailwindModule = requireModule('@tailwindcss/postcss')
+    const tailwind = tailwindModule.default ?? tailwindModule
+    const cssPath = join(process.cwd(), 'src/app/globals.css')
+    const css = (await postcss([tailwind({base:process.cwd()})]).process(readFileSync(cssPath,'utf8'),{from:cssPath})).css
+    expect(css).toContain('.min-w-0')
+    expect(css).toContain('.flex-wrap')
+    const bundle = readFileSync(output, 'utf8')
+    const date = '2026-12-01T10:00:00.000Z'
+    const plan = {programId:'fixture-program',supervisorId:'fixture-supervisor',supervisor:{id:'fixture-supervisor',name:'مشرف البرنامج الاختباري'},teachingMode:'HYBRID',contentPolicy:'PROGRESSIVE',startPolicy:'MINIMUM',minimumStudents:2,maximumStudents:4,plannedStartAt:null,outline:'خطة التدريس التجريبية',assessmentPlan:'التقييم وفق اللوائح الحالية',status:'APPROVED',revision:3,deferredEnrollmentEnabled:true,program:{titleAr:title,active:true,registrationStatus:'OPEN',academicApproved:false,academicReadinessStatus:'NEEDS_PREPARATION',_count:{admissions:2,enrollments:1}}}
+    const baseCohort = {revision:1,planRevision:3,startPolicy:'MINIMUM',minimumStudents:2,maximumStudents:4,plannedStartAt:null,stalePlan:false}
+    const cohorts = [{...baseCohort,id:'active',title:'الدفعة النشطة',status:'SCHEDULE_APPROVED',activatedAt:date,scheduledStartAt:date,eligibleCount:2,members:[{enrollmentId:'enrolled-a',name:'طالب اختبار أول',eligible:true},{enrollmentId:'enrolled-b',name:'طالب اختبار ثان',eligible:true}],waiting:[]},{...baseCohort,id:'waiting',title:'الدفعة الجديدة',status:'COLLECTING',activatedAt:null,scheduledStartAt:null,eligibleCount:0,members:[],waiting:[{admissionId:'waiting-a',name:'طالب في الانتظار'}]}]
+    const book = {id:'book',title:'كتاب اختباري للقيادة وإدارة المؤسسات',semester:1,linkReadStatus:'TEXT_EXTRACTED'}
+    await page.route('**/*', async route => {
+      const req=route.request(), u=new URL(req.url())
+      if(u.origin!==origin){unexpected.push('external '+u.origin);return route.abort()}
+      if(req.method()!=='GET'){unexpected.push(req.method()+' '+u.pathname);return route.abort()}
+      if(['/admin','/supervisor','/student'].includes(u.pathname))return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"></head><body><main id="root" class="mx-auto w-full min-w-0 max-w-7xl p-3"></main><script type="module" src="/fixture.js"></script></body></html>'})
+      if(u.pathname==='/fixture.js')return route.fulfill({contentType:'application/javascript; charset=utf-8',body:bundle})
+      if(u.pathname==='/fixture.css')return route.fulfill({contentType:'text/css; charset=utf-8',body:css})
+      if(u.pathname==='/favicon.ico')return route.fulfill({status:204})
+      if(u.pathname==='/api/learning-plans')return route.fulfill({json:{plans:[plan],programs:[],supervisors:[plan.supervisor]}})
+      if(u.pathname==='/api/learning-cohorts')return route.fulfill({json:{cohorts,deferredEnrollmentEnabled:true,candidates:[],waitingCandidates:[]}})
+      if(u.pathname==='/api/learning-lecturers')return route.fulfill({json:{assignments:[],candidates:[],own:[]}})
+      if(u.pathname==='/api/learning-materials')return route.fulfill({json:{cohorts:[{id:'active',title:'الدفعة النشطة'}],releaseEnabled:true,canPlan:true,semestersCount:2,books:[book],lectures:[],materials:[{id:'published',title:'مادة معتمدة منشورة',semester:1,dueAt:date,status:'CONFIRMED',revision:1,book,sourcePresent:true,overdue:false,releasedAt:date,releaseCohortId:'active'}]}})
+      if(u.pathname==='/api/learning-academic-monitor')return route.fulfill({json:{planStatus:'APPROVED',revision:3,assessmentPlan:plan.assessmentPlan,officialApproval:false,officialStatus:'NEEDS_PREPARATION',semestersDeclared:2,generatedAt:date,semesters:[{semester:1,counts:{books:1,analyzedBooks:1,units:0,approvedUnitsWithObjectives:0,unitExams:0,readyUnitExams:0,semesterExams:0,readySemesterExams:0,assignments:0,publishedAssignments:0,confirmedMaterials:1,materials:1,overdueMaterials:0},issues:['unitReview','semesterExams'],books:[{...book,hasStoredText:true,knowledgeItems:5}],units:[],exams:[],assignments:[]}]}})
+      if(u.pathname==='/api/my/learning-cohorts')return route.fulfill({json:{cohorts:[{enrollmentId:'student-fixture',programId:plan.programId,programTitle:title,title:'الدفعة الجديدة',status:started?'STARTED':'SCHEDULE_APPROVED',waiting:!started,scheduledStartAt:date}]}})
+      unexpected.push('GET '+u.pathname);return route.abort()
+    })
+    for (role of ['admin','supervisor','student']) {
+      await page.setViewportSize({width:390,height:844})
+      await page.goto(origin+'/'+role)
+      if(role==='student'){
+        await expect(page.getByRole('heading',{name:'دفعاتي الدراسية'})).toBeVisible()
+        await expect(page.getByText(/لا تُحتسب مدة الانتظار/)).toBeVisible()
+        started=true
+        await page.getByRole('button',{name:'تحديث',exact:true}).click()
+        await expect(page.getByText('بدأت الدراسة',{exact:true})).toBeVisible()
+        await expect(page.getByText(/لا تُحتسب مدة الانتظار/)).toHaveCount(0)
+      }else{
+        await page.getByRole('button',{name:title+' — خطة معتمدة'}).click()
+        await expect(page.getByRole('heading',{name:'الدفعات الدراسية للبرنامج'})).toBeVisible()
+        await expect(page.getByRole('heading',{name:'مادة معتمدة منشورة'})).toBeVisible()
+        await expect(page.getByRole('heading',{name:'الرقابة الأكاديمية والتقييمات'})).toBeVisible()
+        await expect(page.getByText(/المتبقي لاستكمال الحد الأدنى: 1/)).toBeVisible()
+        await expect(page.getByRole('button',{name:'رفع الموعد للاعتماد'})).toBeDisabled()
+        await expect(page.getByRole('button',{name:'إطلاق الدراسة',exact:true})).toHaveCount(0)
+        await expect(page.getByRole('button',{name:'سحب الإتاحة',exact:true})).toHaveCount(role==='admin'?1:0)
+        await page.getByText('تفاصيل المواد والتقييمات',{exact:true}).click()
+        await expect(page.getByText(/عناصر المعرفة: 5/)).toBeVisible()
+      }
+      for(const width of [320,390,430,1348]){
+        await page.setViewportSize({width,height:844})
+        await assertNoPageHorizontalOverflow(page,'flexible-'+role+'-'+width)
+        if(role!=='student')await assertMobileFormControlsFit(page,'#root','flexible-'+role+'-'+width)
+        report.push({role,width,ok:true})
+      }
+      await page.setViewportSize({width:390,height:844})
+      await testInfo.attach('flexible-'+role+'-390',{body:await page.screenshot({fullPage:true}),contentType:'image/png'})
+    }
+    expect(errors).toEqual([])
+    expect(unexpected).toEqual([])
+    expect(report).toHaveLength(12)
+    console.log('FLEXIBLE_BROWSER_ACCEPTANCE: '+JSON.stringify(report))
+    await testInfo.attach('flexible-browser-report',{body:JSON.stringify(report,null,2),contentType:'application/json'})
+  } finally { rmSync(dir,{recursive:true,force:true}) }
+})
+
