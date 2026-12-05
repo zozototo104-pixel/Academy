@@ -66,6 +66,9 @@ mock.module('@/lib/semester-decision', () => ({
 mock.module('@/lib/lifecycle-scans', () => ({ scanDeadlineWarnings: async () => {
   healthCalls.push('warnings'); return { warned: 0, errors: 0, busy: false }
 } }))
+mock.module('@/lib/learning-material-alerts', () => ({ scanOverdueLearningMaterials: async () => {
+  return { notified: 0, errors: 0, busy: false }
+} }))
 mock.module('@/lib/defense-reminders', () => ({ scanDefenseCommitteeReminders: async () => {
   healthCalls.push('defenseReminders'); return { added: 0, errors: 0, busy: false }
 } }))
