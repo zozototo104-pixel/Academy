@@ -120,7 +120,7 @@ export function formatProgramBooks(program: ProgramCatalogRecord): string {
 
 export function formatProgramCatalogLine(program: ProgramCatalogRecord, index: number): string {
   const hours = program.hours ? ` — ${program.hours} ساعة` : ''
-  const price = program.price ? ` — الرسوم ${program.price} : ''
+  const price = program.price ? ` — الرسوم ${program.price} دولار` : ''
   const status = program.active === false ? ' — غير نشط' : ''
   const units = program.units?.length
     ? `\nالوحدات/المواد: ${program.units.slice(0, 10).map((unit) => `${unit.title || 'وحدة بلا عنوان'}${unit.semester ? ` / فصل ${unit.semester}` : ''}`).join('، ')}`
