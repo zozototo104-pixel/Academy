@@ -56,4 +56,10 @@ jobs:
       - run: bun test --isolate tests/payments/payment-settlement.test.ts
       - run: bun test --isolate tests/lectures/
       - run: bun test --isolate tests/follow-up/
+      - name: Guard existing traditional study, grading and semester rules
+        run: bun test --isolate tests/academic/final-grade-golden.test.ts tests/academic/semester-readiness.test.ts tests/academic/semester-journey.test.ts
+      - name: Guard AI generation, independent review and student access (stubbed providers)
+        run: bun test --isolate tests/ai/auto-mode-toggle.test.ts tests/ai/ai-stage-generation.test.ts tests/ai/ai-stage-review.test.ts tests/ai/student-ai-access.test.ts
+      - name: Guard existing responsive layout contracts (source assertions, not browser acceptance)
+        run: bun test --isolate tests/admin/mobile-overflow-guard.test.ts
       - run: bun run typecheck
