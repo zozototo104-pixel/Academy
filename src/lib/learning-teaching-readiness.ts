@@ -33,7 +33,7 @@ export function firstTeachingSessionErrors(session:Session|null,staff:Staff|null
   if(!cohort.scheduledStartAt||session.startsAt<cohort.scheduledStartAt||session.endsAt<=now||session.endsAt<=session.startsAt||!['SCHEDULED','LIVE'].includes(session.status))issues.push('lectureTime')
   if(!staff||!['SUPERVISOR','ADMIN'].includes(staff.role)||staff.status!=='ACTIVE'||staff.id!==(session.lecturerId||session.series.supervisorId))issues.push('lecturerInactive')
   if(session.deliveryMode!=='EXTERNAL_LINK'||!liveTeachingLinkValid(session.provider,session.meetingUrl))issues.push('lectureLink')
-  else if(session.provider==='ZOOM'&&lectureZoomConfigurationProblem(session.meetingUrl,session.meetingPasscode)?.code==='ZOOM_PASSCODE_REQUIRED')issues.push('lecturePasscode')
+  else if(lectureZoomConfigurationProblem(session.meetingUrl,session.meetingPasscode,session.provider)?.code==='ZOOM_PASSCODE_REQUIRED')issues.push('lecturePasscode')
   return issues
 }
 export function teachingSessionFingerprint(session:Session,staff:Staff){
