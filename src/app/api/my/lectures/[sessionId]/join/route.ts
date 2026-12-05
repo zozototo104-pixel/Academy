@@ -75,13 +75,6 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ se
       )
     }
 
-    // تسجيل محاولة الدخول دون المساس بأي تأكيد حضور سابق من المشرف.
-    await db.lectureAttendance.upsert({
-      where: { sessionId_userId: { sessionId, userId: user.id } },
-      create: { sessionId, userId: user.id, status: 'JOINED' },
-      update: {},
-    })
-
     // The student was authenticated and authorized above; no invitation token is required.
     // The Zoom SDK secret remains server-side.
     let zoomSdk: Record<string, string> | undefined
@@ -105,7 +98,18 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ se
           password: session.meetingPasscode || '',
         }
       }
+      if (!zoomSdk) {
+        return NextResponse.json({ error: 'قاعة Zoom داخل الأكاديمية غير متاحة حاليًا. تواصل مع إدارة الأكاديمية.', code: 'ZOOM_EMBED_UNAVAILABLE' }, { status: 503 })
+      }
     }
+
+    // تسجيل محاولة الدخول دون المساس بأي تأكيد حضور سابق من المشرف.
+    await db.lectureAttendance.upsert({
+      where: { sessionId_userId: { sessionId, userId: user.id } },
+      create: { sessionId, userId: user.id, status: 'JOINED' },
+      update: {},
+    })
+
     return NextResponse.json({
       meetingUrl: session.meetingUrl,
       meetingPasscode: session.meetingPasscode,
