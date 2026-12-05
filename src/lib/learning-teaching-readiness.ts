@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto'
 import {validateMeetingVideo} from '@/lib/admin-meetings'
+import {lectureZoomConfigurationProblem,defenseZoomUrl} from '@/lib/defense-zoom-sdk'
 import type {Prisma} from '@prisma/client'
 import {isLecturesEnabledForProgram} from '@/lib/lectures/config'
 
@@ -19,7 +20,7 @@ export function liveTeachingLinkValid(provider:string,raw:string|null){
       else if(host==='teams.microsoft.com'||host==='teams.live.com'||host.endsWith('.teams.microsoft.com')||host.endsWith('.teams.live.com'))provider='TEAMS'
     }
     // Provider meeting paths, not public pricing, marketing or account pages.
-    if(provider==='ZOOM')return /^\/j\/\d{9,11}\/?$/.test(path)||/^\/my\/[A-Za-z0-9._-]+\/?$/.test(path)||/^\/wc\/(?:join\/)?\d{9,11}\/?$/.test(path)
+    if(provider==='ZOOM')return !!defenseZoomUrl(raw)
     if(provider==='MEET')return /^\/[a-z]{3}-[a-z]{4}-[a-z]{3}\/?$/i.test(path)
     if(provider==='TEAMS')return /^\/(?:l\/meetup-join\/|meet\/|meetup-join\/)/.test(path)
     return provider==='OTHER'&&u.protocol==='https:'
@@ -32,6 +33,7 @@ export function firstTeachingSessionErrors(session:Session|null,staff:Staff|null
   if(!cohort.scheduledStartAt||session.startsAt<cohort.scheduledStartAt||session.endsAt<=now||session.endsAt<=session.startsAt||!['SCHEDULED','LIVE'].includes(session.status))issues.push('lectureTime')
   if(!staff||!['SUPERVISOR','ADMIN'].includes(staff.role)||staff.status!=='ACTIVE'||staff.id!==(session.lecturerId||session.series.supervisorId))issues.push('lecturerInactive')
   if(session.deliveryMode!=='EXTERNAL_LINK'||!liveTeachingLinkValid(session.provider,session.meetingUrl))issues.push('lectureLink')
+  else if(session.provider==='ZOOM'&&lectureZoomConfigurationProblem(session.meetingUrl,session.meetingPasscode)?.code==='ZOOM_PASSCODE_REQUIRED')issues.push('lecturePasscode')
   return issues
 }
 export function teachingSessionFingerprint(session:Session,staff:Staff){
