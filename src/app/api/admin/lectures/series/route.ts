@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
 import { isLecturesEnabled } from '@/lib/lectures/config'
-import { canManageCohortAudience } from '@/lib/lectures/cohort-audience'
+import { getCohortSchedulingAudience } from '@/lib/lectures/cohort-audience'
 import {
   auditLecture,
   canManageProgram,
@@ -65,7 +65,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'المحاضرات غير مفعّلة لهذا البرنامج' }, { status: 403 })
     }
 
-    if (input.cohortId && !(await canManageCohortAudience(actor, input))) return NextResponse.json({ error: 'الدفعة غير متاحة أو لم تبدأ الدراسة فيها' }, { status: 403 })
+    const audience=input.cohortId?await getCohortSchedulingAudience(actor,input):null
+    if(input.cohortId&&!audience)return NextResponse.json({error:'الدفعة غير متاحة أو لم يعتمد موعدها'}, {status:403})
     const supervisorId = input.supervisorId ?? actor.id
     if (!isAdmin(actor) && supervisorId !== actor.id) {
       return NextResponse.json({ error: 'المشرف يستطيع إنشاء سلاسل لنفسه فقط' }, { status: 403 })
@@ -123,6 +124,8 @@ export async function POST(req: NextRequest) {
     if (!startsList.length) {
       return NextResponse.json({ error: 'لا توجد لقاءات ضمن النطاق المحدد' }, { status: 400 })
     }
+
+    if(audience&&!audience.activatedAt&&(!audience.scheduledStartAt||startsList.some(start=>start<audience.scheduledStartAt!)))return NextResponse.json({error:'لا يجوز جدولة محاضرة قبل موعد بدء الدفعة المعتمد'},{status:400})
 
     // R-07: إنشاء السلسلة ولقاءاتها في معاملة واحدة — لا سلسلة يتيمة
     // بلا لقاءات عند فشل جزئي.
@@ -227,7 +230,8 @@ export async function GET(req: NextRequest) {
     // للسطح الإشرافي: برامج المشرف المعيّن عليها — ليظهر برنامج بلا
     // سلاسل بعد في قائمة إنشاء السلسلة (الإنشاء نفسه يتحقق منه POST).
     const assignedProgramIds = isAdmin(actor) ? undefined : await supervisorProgramIds(actor)
-    return NextResponse.json({ series, ...(assignedProgramIds ? { assignedProgramIds } : {}) })
+    const cohortProgramIds=isAdmin(actor)?undefined:(await db.programLearningPlan.findMany({where:{supervisorId:actor.id,status:'APPROVED',deferredEnrollmentEnabled:true},select:{programId:true}})).map(p=>p.programId)
+    return NextResponse.json({ series, ...(assignedProgramIds ? { assignedProgramIds, cohortProgramIds } : {}) })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') {
       return NextResponse.json({ error: 'غير مصرّح' }, { status: 401 })

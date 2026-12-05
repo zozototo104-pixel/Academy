@@ -34,3 +34,18 @@ export async function resolveVideoAudience(programId:string,cohortId:string|unde
   if(cohortId!==undefined&&cohortId!==linked)return {ok:false as const}
   return {ok:true as const,cohortId:linked}
 }
+
+// Staff can prepare lecture schedules before the approved cohort starts.
+// This never changes activatedCohortWhere or any student/video audience.
+export function prelaunchCohortWhere(programId:string,planRevision:number):Prisma.LearningCohortWhereInput {
+  return {programId,planRevision,status:'SCHEDULE_APPROVED',activatedAt:null,scheduledStartAt:{not:null},
+    plan:{revision:planRevision,status:'APPROVED',deferredEnrollmentEnabled:true,teachingMode:{in:['HUMAN_LED','HYBRID']},contentPolicy:{not:'PRELOADED'},program:{active:true},supervisor:{role:'SUPERVISOR',status:'ACTIVE'}},
+    waitingRegistrations:{some:{activatedAt:null}},members:{none:{releasedAt:null}}}
+}
+export async function getCohortSchedulingAudience(actor:LectureActor,audience:LectureAudience){
+  if(!audience.cohortId)return null
+  const assigned=actor.role==='ADMIN'?{}:{supervisorId:actor.id}
+  const plan=await db.programLearningPlan.findFirst({where:{programId:audience.programId,...assigned},select:{revision:true}})
+  if(!plan)return null
+  return db.learningCohort.findFirst({where:{id:audience.cohortId,OR:[activatedCohortWhere(audience.programId),prelaunchCohortWhere(audience.programId,plan.revision)],plan:assigned},select:{id:true,activatedAt:true,scheduledStartAt:true}})
+}

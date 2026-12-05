@@ -541,6 +541,7 @@ model LearningCohort {
   activatedAt DateTime?
   lectureSeries LectureSeries[]
   lectureVideos LectureVideoResource[]
+  teachingReadiness LearningCohortTeachingReadiness?
 
   @@unique([programId, title])
   @@index([programId, status])
@@ -548,6 +549,24 @@ model LearningCohort {
 
 // A financially eligible admission that has not begun study. No Enrollment
 // or academic clocks exist until the actual, approved cohort launch.
+// An explicit approval of the first live teaching session, not a curriculum
+// approval. Session ID is a snapshot: deleting a lecture invalidates readiness
+// without changing the existing lecture deletion procedure.
+model LearningCohortTeachingReadiness {
+  cohortId String @id
+  cohort LearningCohort @relation(fields: [cohortId], references: [id], onDelete: Cascade)
+  cohortRevision Int
+  planRevision Int
+  sessionId String
+  fingerprint String
+  note String
+  recommendedById String
+  recommendedAt DateTime @default(now())
+  approvedById String?
+  approvedAt DateTime?
+  revision Int @default(1)
+}
+
 model LearningWaitingRegistration {
   admissionId String @id
   admission AdmissionApplication @relation(fields: [admissionId], references: [id], onDelete: Restrict)

@@ -20,6 +20,11 @@ const plans=await import('../../src/app/api/learning-plans/route')
 const cohorts=await import('../../src/app/api/learning-cohorts/route')
 const launch=await import('../../src/app/api/learning-cohorts/launch/route')
 const studentCohorts=await import('../../src/app/api/my/learning-cohorts/route')
+const readiness=await import('../../src/app/api/learning-cohorts/teaching-readiness/route')
+const lectureOptions=await import('../../src/app/api/learning-cohorts/lecture-options/route')
+const seriesRoute=await import('../../src/app/api/admin/lectures/series/route')
+const oldFlag=process.env.LECTURES_ENABLED,oldPilot=process.env.LECTURES_PILOT_PROGRAM_IDS
+process.env.LECTURES_ENABLED='true';delete process.env.LECTURES_PILOT_PROGRAM_IDS
 const request=(path:string,method='GET',body?:unknown)=>new NextRequest('http://localhost/api/'+path,{method,...(body?{body:JSON.stringify(body),headers:{'content-type':'application/json'}}:{})})
 beforeAll(async()=>{
   if(!url)return
@@ -41,6 +46,7 @@ afterAll(async()=>{
     await raw.enrollmentRulesSnapshot.deleteMany({where:{enrollmentId:{in:es}}})
     await raw.learningWaitingRegistration.deleteMany({where:{userId:{in:uid}}})
     await raw.learningCohortMember.deleteMany({where:{cohort:{programId:pid}}})
+    await raw.lectureSeries.deleteMany({where:{programId:pid}})
     await raw.learningCohort.deleteMany({where:{programId:pid}})
     await raw.programLearningPlan.deleteMany({where:{programId:pid}})
     await raw.payment.deleteMany({where:{admissionId:{in:ids}}})
@@ -52,6 +58,8 @@ afterAll(async()=>{
     await raw.user.deleteMany({where:{id:{in:uid}}})
   }
   await raw.$disconnect()
+  if(oldFlag===undefined)delete process.env.LECTURES_ENABLED;else process.env.LECTURES_ENABLED=oldFlag
+  if(oldPilot===undefined)delete process.env.LECTURES_PILOT_PROGRAM_IDS;else process.env.LECTURES_PILOT_PROGRAM_IDS=oldPilot
 })
 
 pgTest('deferred admissions remain unstarted until an eligible approved cohort is launched atomically',async()=>{
@@ -84,6 +92,49 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   expect((await change(3,'recommend',{scheduledStartAt:date.toISOString()})).status).toBe(200)
   actor=admin
   expect((await change(4,'approve')).status).toBe(200)
+  // Approved future cohorts can prepare the existing lecture series without
+  // creating academic enrollments or exposing video options prematurely.
+  const options=(kind:string)=>lectureOptions.GET(request('learning-cohorts/lecture-options?programId='+pid+'&kind='+kind))
+  actor=supervisor
+  expect((await (await options('series')).json()).cohorts.map((r:{id:string})=>r.id)).toEqual([c.id])
+  expect((await (await options('video')).json()).cohorts).toEqual([])
+  const when=new Date(date.getTime()+3600000)
+  const body={programId:pid,cohortId:c.id,title:'First live class',timezone:'UTC',durationMin:60,provider:'ZOOM',deliveryMode:'EXTERNAL_LINK',meetingUrl:'https://zoom.us/pricing',startDate:when.toISOString().slice(0,10),timeOfDay:when.toISOString().slice(11,16)}
+  const createSeries=(data:Record<string,unknown>)=>seriesRoute.POST(request('admin/lectures/series','POST',data))
+  const earlier=new Date(date.getTime()-3600000)
+  expect((await createSeries({...body,startDate:earlier.toISOString().slice(0,10),timeOfDay:earlier.toISOString().slice(11,16)})).status).toBe(400)
+  const createdSeries=await createSeries(body)
+  expect(createdSeries.status).toBe(201)
+  const seriesId=(await createdSeries.json()).series.id
+  const session=await raw.lectureSession.findFirstOrThrow({where:{seriesId}})
+  const getReadiness=()=>readiness.GET(request('learning-cohorts/teaching-readiness?cohortId='+c.id))
+  const decide=(action:string,revision:number,extra:Record<string,unknown>={})=>readiness.PATCH(request('learning-cohorts/teaching-readiness','PATCH',{cohortId:c.id,cohortRevision:5,revision,action,...extra}))
+  const bad=await (await getReadiness()).json()
+  expect(bad.issues).toContain('lectureLink')
+  expect(bad.firstLecture.meetingUrl).toBeUndefined()
+  const recommend=(revision:number)=>decide('recommend',revision,{sessionId:session.id,note:'Verified instructor and progressive teaching schedule'})
+  expect((await recommend(0)).status).toBe(409)
+  await raw.lectureSession.update({where:{id:session.id},data:{meetingUrl:'https://zoom.us/j/12345678901'}})
+  actor=students[0]
+  expect((await getReadiness()).status).toBe(403)
+  actor={...supervisor,id:'unassigned-supervisor'}
+  expect((await getReadiness()).status).toBe(404)
+  actor=admin
+  expect((await recommend(0)).status).toBe(403)
+  actor=supervisor
+  expect((await recommend(0)).status).toBe(200)
+  expect((await decide('approve',1)).status).toBe(403)
+  actor=admin
+  expect((await decide('approve',1)).status).toBe(200)
+  expect((await (await getReadiness()).json()).status).toBe('APPROVED')
+  await raw.lectureSession.update({where:{id:session.id},data:{meetingUrl:'https://zoom.us/j/12345678902'}})
+  expect((await (await getReadiness()).json()).status).toBe('STALE')
+  expect((await decide('approve',2)).status).toBe(409)
+  actor=supervisor
+  expect((await recommend(2)).status).toBe(200)
+  actor=admin
+  expect((await decide('approve',3)).status).toBe(200)
+  expect(await raw.enrollment.count({where:{programId:pid}})).toBe(0)
   const runLaunch=(revision:number)=>launch.POST(request('learning-cohorts/launch','POST',{cohortId:c.id,revision}))
   expect((await runLaunch(5)).status).toBe(409)
   // Move the approved fixture's date into the past without relying on wall-clock sleeps.

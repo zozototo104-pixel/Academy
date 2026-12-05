@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import type { CohortStatus } from '@/lib/learning-cohort-policy'
 import type { StartPolicy } from '@/lib/learning-plan-policy'
+import { CohortTeachingReadiness } from './CohortTeachingReadiness'
 
 type Candidate = { enrollmentId: string; name: string }
 type WaitingCandidate = { admissionId: string; name: string }
@@ -77,6 +78,7 @@ function CohortEditor({cohort,admin,planApproved,candidates,waitingCandidates,de
       <label className="min-w-0 flex-1 space-y-1 text-xs font-bold">موعد البدء المقترح (توقيت جهازك)<Input required type="datetime-local" value={date} onChange={e=>setDate(e.target.value)} disabled={busy||!validPlan||!complete}/></label>
       <Button type="submit" variant="outline" disabled={busy||!validPlan||!complete||!date}>رفع الموعد للاعتماد</Button>
     </form>}
+    {deferred&&cohort.status==='SCHEDULE_APPROVED'&&!cohort.activatedAt&&cohort.waiting.length>0&&<CohortTeachingReadiness key={cohort.id+':'+cohort.revision} cohortId={cohort.id} cohortRevision={cohort.revision} admin={admin}/>}
     {!cancelled&&admin&&!cohort.activatedAt&&<div className="flex flex-wrap gap-2">
       {collecting&&cohort.stalePlan&&planApproved&&<Button type="button" variant="outline" disabled={busy} onClick={()=>act('refresh')}>تحديث مرجع الخطة</Button>}
       {cohort.status==='RECOMMENDED'&&<Button type="button" disabled={busy||!validPlan||!complete} onClick={()=>act('approve')}>اعتماد موعد الدفعة</Button>}

@@ -28,7 +28,7 @@ import {
 } from 'lucide-react'
 
 type ProgramOption = { id: string; titleAr: string; units?: { id: string; title: string }[] }
-type LectureCohortOption={id:string;title:string;programId:string}
+type LectureCohortOption={id:string;title:string;programId:string;activatedAt:string|null}
 type SupervisorOption = { id: string; name: string; email?: string }
 type SessionRow = {
   id: string
@@ -152,8 +152,8 @@ export function AdminLectures({ surface = 'admin' }: { surface?: LecturesSurface
         api<{ videos: VideoRow[]; storageConfigured?: boolean; uploadMaxBytes?: number }>(`/api/admin/lectures/videos/list?${videoParams.toString()}`),
         api<{ programs: ProgramOption[] }>('/api/programs').catch(() => ({ programs: [] as ProgramOption[] })),
         surface === 'supervisor'
-          ? api<{ series: SeriesScopeRow[]; assignedProgramIds?: string[] }>('/api/admin/lectures/series').catch(() => ({ series: [] as SeriesScopeRow[], assignedProgramIds: [] as string[] }))
-          : Promise.resolve({ series: [] as SeriesScopeRow[], assignedProgramIds: [] as string[] }),
+          ? api<{ series: SeriesScopeRow[]; assignedProgramIds?: string[]; cohortProgramIds?:string[] }>('/api/admin/lectures/series').catch(() => ({ series: [] as SeriesScopeRow[], assignedProgramIds: [] as string[], cohortProgramIds: [] as string[] }))
+          : Promise.resolve({ series: [] as SeriesScopeRow[], assignedProgramIds: [] as string[], cohortProgramIds: [] as string[] }),
       ])
       const nextSessions = ses.sessions || []
       const nextVideos = vid.videos || []
@@ -163,6 +163,7 @@ export function AdminLectures({ surface = 'admin' }: { surface?: LecturesSurface
         const allowedProgramIds = new Set<string>()
         for (const series of scopedSeries.series || []) allowedProgramIds.add(series.programId)
         for (const id of scopedSeries.assignedProgramIds || []) allowedProgramIds.add(id)
+        for (const id of scopedSeries.cohortProgramIds || []) allowedProgramIds.add(id)
         for (const session of nextSessions) allowedProgramIds.add(session.series.programId)
         for (const video of nextVideos) allowedProgramIds.add(video.programId)
         visiblePrograms = allPrograms.filter((program) => allowedProgramIds.has(program.id))
@@ -830,9 +831,9 @@ export function AdminLectures({ surface = 'admin' }: { surface?: LecturesSurface
   )
 }
 
-// Only activated, authorized cohorts are returned. Changing programs clears
+// Video options remain activated-only; authorized series may be prepared early. Changing programs clears
 // the selection so a previous program's cohort cannot be submitted by accident.
-function CohortAudienceSelect({programId,value,onChange,disabled=false}:{programId:string;value:string;onChange:(v:string)=>void;disabled?:boolean}){
+function CohortAudienceSelect({programId,value,onChange,disabled=false,kind='video'}:{programId:string;value:string;onChange:(v:string)=>void;disabled?:boolean;kind?:'series'|'video'}){
   const [options,setOptions]=useState<LectureCohortOption[]>([])
   const [loading,setLoading]=useState(false)
   const [failed,setFailed]=useState(false)
@@ -841,17 +842,17 @@ function CohortAudienceSelect({programId,value,onChange,disabled=false}:{program
     setOptions([]);setFailed(false)
     if(!programId){setLoading(false);return}
     setLoading(true)
-    api<{cohorts:LectureCohortOption[]}>('/api/learning-cohorts/lecture-options?programId='+encodeURIComponent(programId))
+    api<{cohorts:LectureCohortOption[]}>('/api/learning-cohorts/lecture-options?programId='+encodeURIComponent(programId)+'&kind='+kind)
       .then(r=>{if(!cancelled)setOptions(r.cohorts)})
       .catch(()=>{if(!cancelled)setFailed(true)})
       .finally(()=>{if(!cancelled)setLoading(false)})
     return ()=>{cancelled=true}
-  },[programId])
+  },[programId,kind])
   return <div className="col-span-2 space-y-1">
     <label className={labelClass}>نطاق المحاضرة / الفيديو</label>
     <select className={selectClass+' w-full'} value={value} onChange={e=>onChange(e.target.value)} disabled={disabled||loading||!programId}>
       <option value="">كل طلاب البرنامج (الآلية الحالية)</option>
-      {options.filter(o=>o.programId===programId).map(o=><option key={o.id} value={o.id}>{o.title} — دفعة محددة</option>)}
+      {options.filter(o=>o.programId===programId).map(o=><option key={o.id} value={o.id}>{o.title} — {o.activatedAt?'دفعة بدأت':'تجهيز قبل بدء الدراسة'}</option>)}
     </select>
     {failed&&<p role="alert" className="text-xs text-red-700">تعذر تحميل الدفعات؛ أعد اختيار البرنامج.</p>}
   </div>
@@ -919,7 +920,7 @@ function CreateSeriesDialog({
               ))}
             </select>
           </div>
-          <CohortAudienceSelect programId={form.programId} value={form.cohortId} onChange={v=>set('cohortId',v)}/>
+          <CohortAudienceSelect kind="series" programId={form.programId} value={form.cohortId} onChange={v=>set('cohortId',v)}/>
           <div>
             <label className={labelClass}>الوحدة (اختياري)</label>
             <select className={`${selectClass} w-full`} value={form.unitId} onChange={(e) => set('unitId', e.target.value)}>

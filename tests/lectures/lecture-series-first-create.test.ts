@@ -82,6 +82,7 @@ mock.module('@/lib/db', () => ({
         ),
     },
     enrollment: { findMany: async () => enrollments },
+    programLearningPlan: { findMany: async () => [] },
     $transaction: async (fn: any) => fn(fakeTx),
   },
 }))
