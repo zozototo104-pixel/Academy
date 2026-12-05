@@ -273,6 +273,9 @@ test('isolated flexible learning workspaces fit admin, supervisor and student on
   const unexpected: string[] = []
   const report: {role:string;width:number;ok:boolean}[] = []
   let started = false
+  let createAttempts = 0
+  let savedLectures = 0
+  let failNextCreate = false
   let role = 'admin'
   page.on('pageerror', error => errors.push(error.message))
   try {
@@ -281,8 +284,9 @@ test('isolated flexible learning workspaces fit admin, supervisor and student on
     writeFileSync(entry, `import { createRoot } from 'react-dom/client'
 import { LearningPlansWorkspace } from '@/components/aact/LearningPlansWorkspace'
 import { StudentLearningCohorts } from '@/components/aact/StudentLearningCohorts'
+import { AdminLectures } from '@/components/aact/AdminLectures'
 const role = window.location.pathname.slice(1)
-createRoot(document.getElementById('root')!).render(role === 'student' ? <StudentLearningCohorts /> : <LearningPlansWorkspace surface={role === 'admin' ? 'admin' : 'supervisor'} />)`)
+createRoot(document.getElementById('root')!).render(role === 'lectures' ? <AdminLectures /> : role === 'student' ? <StudentLearningCohorts /> : <LearningPlansWorkspace surface={role === 'admin' ? 'admin' : 'supervisor'} />)`)
     execFileSync('bun', ['build', entry, '--target=browser', '--format=esm', '--define', 'process.env.NODE_ENV="production"', '--outfile='+output], {stdio:'pipe'})
     const requireModule = createRequire(join(process.cwd(), 'package.json'))
     const postcss = requireModule('postcss')
@@ -301,11 +305,24 @@ createRoot(document.getElementById('root')!).render(role === 'student' ? <Studen
     await page.route('**/*', async route => {
       const req=route.request(), u=new URL(req.url())
       if(u.origin!==origin){unexpected.push('external '+u.origin);return route.abort()}
+      if(req.method()==='POST' && u.pathname==='/api/admin/lectures/series'){
+        createAttempts++
+        const payload=req.postDataJSON()
+        expect(payload.programId).toBe(plan.programId)
+        if(failNextCreate){failNextCreate=false;return route.fulfill({status:400,json:{error:'اختبار رفض حفظ المحاضرة'}})}
+        savedLectures++
+        return route.fulfill({json:{series:{id:'fixture-series-'+savedLectures}}})
+      }
       if(req.method()!=='GET'){unexpected.push(req.method()+' '+u.pathname);return route.abort()}
-      if(['/admin','/supervisor','/student'].includes(u.pathname))return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"></head><body><main id="root" class="mx-auto w-full min-w-0 max-w-7xl p-3"></main><script type="module" src="/fixture.js"></script></body></html>'})
+      if(['/admin','/supervisor','/student','/lectures'].includes(u.pathname))return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"></head><body><main id="root" class="mx-auto w-full min-w-0 max-w-7xl p-3"></main><script type="module" src="/fixture.js"></script></body></html>'})
       if(u.pathname==='/fixture.js')return route.fulfill({contentType:'application/javascript; charset=utf-8',body:bundle})
       if(u.pathname==='/fixture.css')return route.fulfill({contentType:'text/css; charset=utf-8',body:css})
       if(u.pathname==='/favicon.ico')return route.fulfill({status:204})
+      if(u.pathname==='/api/admin/lectures/sessions/list')return route.fulfill({json:{sessions:[]}})
+      if(u.pathname==='/api/admin/lectures/videos/list')return route.fulfill({json:{videos:[],storageConfigured:true}})
+      if(u.pathname==='/api/admin/supervisors')return route.fulfill({json:{supervisors:[plan.supervisor]}})
+      if(u.pathname==='/api/programs')return route.fulfill({json:{programs:[{id:plan.programId,titleAr:title,units:[]}]}})
+      if(u.pathname==='/api/learning-cohorts/lecture-options')return route.fulfill({json:{cohorts:[]}})
       if(u.pathname==='/api/learning-plans')return route.fulfill({json:{plans:[plan],programs:[],supervisors:[plan.supervisor]}})
       if(u.pathname==='/api/learning-cohorts')return route.fulfill({json:{cohorts,deferredEnrollmentEnabled:true,candidates:[],waitingCandidates:[]}})
       if(u.pathname==='/api/learning-lecturers')return route.fulfill({json:{assignments:[],candidates:[],own:[]}})
@@ -345,6 +362,47 @@ createRoot(document.getElementById('root')!).render(role === 'student' ? <Studen
       await page.setViewportSize({width:390,height:844})
       await testInfo.attach('flexible-'+role+'-390',{body:await page.screenshot({fullPage:true}),contentType:'image/png'})
     }
+    for(const width of [320,390,1348]){
+      await page.setViewportSize({width,height:844})
+      await page.goto(origin+'/lectures')
+      const opener=page.getByRole('button',{name:'محاضرة جديدة'})
+      const dialog=page.getByRole('dialog',{name:'محاضرة جديدة'})
+      await opener.click()
+      await expect(dialog).toBeVisible()
+      await dialog.getByPlaceholder('عنوان المحاضرة').fill('مسودة لا تُحفظ')
+      await dialog.getByRole('button',{name:'إلغاء',exact:true}).click()
+      await expect(dialog).toHaveCount(0)
+      await opener.click()
+      await expect(dialog.getByPlaceholder('عنوان المحاضرة')).toHaveValue('')
+      await dialog.getByRole('button',{name:'Close',exact:true}).click()
+      await expect(dialog).toHaveCount(0)
+      await opener.click()
+      await page.keyboard.press('Escape')
+      await expect(dialog).toHaveCount(0)
+      await opener.click()
+      await dialog.getByPlaceholder('عنوان المحاضرة').fill('محاضرة اختبار '+width)
+      await dialog.getByRole('combobox').filter({has:page.locator('option[value="fixture-program"]')}).selectOption(plan.programId)
+      await dialog.locator('input[type="date"]').first().fill('2026-12-31')
+      await dialog.getByRole('combobox').filter({has:page.locator('option[value="RECORDED_ONLY"]')}).selectOption('RECORDED_ONLY')
+      const create=dialog.getByRole('button',{name:'إنشاء',exact:true})
+      const before=createAttempts
+      failNextCreate=true
+      await create.click()
+      await expect(create).toBeEnabled()
+      await expect(dialog).toBeVisible()
+      await expect(dialog.getByPlaceholder('عنوان المحاضرة')).toHaveValue('محاضرة اختبار '+width)
+      expect(createAttempts).toBe(before+1)
+      await create.click()
+      await expect(dialog).toHaveCount(0)
+      expect(createAttempts).toBe(before+2)
+      await expect(opener).toBeVisible()
+      await opener.click()
+      await expect(dialog.getByPlaceholder('عنوان المحاضرة')).toHaveValue('')
+      await dialog.getByRole('button',{name:'إلغاء',exact:true}).click()
+      await expect(dialog).toHaveCount(0)
+      await testInfo.attach('lecture-dialog-'+width,{body:await page.screenshot({fullPage:true}),contentType:'image/png'})
+    }
+    expect(savedLectures).toBe(3)
     expect(errors).toEqual([])
     expect(unexpected).toEqual([])
     expect(report).toHaveLength(12)
