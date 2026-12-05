@@ -216,3 +216,55 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   actor=students[0]
   expect((await (await studentCohorts.GET()).json()).cohorts[0].status).toBe('STARTED')
 })
+
+pgTest('actual settlement finalization reserves scholarship and approved installment admissions without activating study',async()=>{
+  const {finalizeAdmissionAfterSettlement}=await import('../../src/lib/settle-payment')
+  const financeStudents=['scholarship','installment'].map(kind=>({id:tag+'-'+kind,name:'QA '+kind,role:'STUDENT'}))
+  const financeIds=financeStudents.map(s=>s.id+'-app')
+  uid.push(...financeStudents.map(s=>s.id))
+  ids.push(...financeIds)
+  await raw.user.createMany({data:financeStudents.map(s=>({...s,email:s.id+'@example.test',password:'disposable-test'}))})
+  for(const [i,s] of financeStudents.entries()){
+    await raw.admissionApplication.create({data:{id:financeIds[i],reference:financeIds[i],fullName:s.name,email:s.id+'@example.test',phone:'000',country:'TEST',education:'HIGH_SCHOOL',program:pid,programId:pid,userId:s.id,status:'AWAITING_TUITION',approvedAt:new Date()}})
+    await raw.payment.create({data:{purpose:'APPLICATION_FEE',amount:30,status:'PAID',description:'QA fee',userId:s.id,admissionId:financeIds[i],invoiceNo:financeIds[i]+'-fee'}})
+  }
+  await raw.payment.create({data:{purpose:'TUITION',amount:0,originalAmount:350,waivedAmount:350,waiverType:'FULL_SCHOLARSHIP',waiverStatus:'APPROVED',status:'WAIVED',description:'QA approved scholarship',userId:financeStudents[0].id,admissionId:financeIds[0],invoiceNo:financeIds[0]+'-tuition',receiptNo:financeIds[0]+'-receipt'}})
+  await raw.payment.create({data:{purpose:'TUITION',amount:250,originalAmount:350,status:'UNPAID',description:'QA remaining tuition',userId:financeStudents[1].id,admissionId:financeIds[1],invoiceNo:financeIds[1]+'-tuition'}})
+  const initial=await raw.payment.create({data:{purpose:'TUITION_INSTALLMENT',amount:99,status:'PAID',description:'QA initial payment',userId:financeStudents[1].id,admissionId:financeIds[1],invoiceNo:financeIds[1]+'-initial'}})
+  const appeal=await raw.tuitionInstallmentAppeal.create({data:{admissionId:financeIds[1],userId:financeStudents[1].id,programId:pid,status:'PENDING',requestedInitialAmount:100}})
+  const waitingCount=(i:number)=>raw.learningWaitingRegistration.count({where:{admissionId:financeIds[i]}})
+  const assertWaiting=async(i:number)=>{
+    const waiting=await raw.learningWaitingRegistration.findUniqueOrThrow({where:{admissionId:financeIds[i]}})
+    expect(waiting.userId).toBe(financeStudents[i].id)
+    expect(waiting.programId).toBe(pid)
+    expect(waiting.cohortId).toBeNull()
+    expect(waiting.activatedAt).toBeNull()
+    expect(await waitingCount(i)).toBe(1)
+    expect((await raw.admissionApplication.findUniqueOrThrow({where:{id:financeIds[i]}})).status).toBe('AWAITING_TUITION')
+    expect(await raw.enrollment.count({where:{userId:financeStudents[i].id,programId:pid}})).toBe(0)
+    expect(await raw.auditLog.count({where:{entityId:financeIds[i],action:'LEARNING_WAITING_REGISTERED'}})).toBe(1)
+    actor=financeStudents[i]
+    const own=await (await studentCohorts.GET()).json()
+    expect(own.cohorts).toHaveLength(1)
+    expect(own.cohorts[0].status).toBe('WAITING')
+    actor=admin
+  }
+  try{
+    await finalizeAdmissionAfterSettlement(raw,financeIds[0],{source:'WAIVER'})
+    await finalizeAdmissionAfterSettlement(raw,financeIds[0],{source:'WAIVER'})
+    await assertWaiting(0)
+    await finalizeAdmissionAfterSettlement(raw,financeIds[1],{source:'PAYMENT',resume:true})
+    expect(await waitingCount(1)).toBe(0)
+    await raw.tuitionInstallmentAppeal.update({where:{id:appeal.id},data:{status:'APPROVED',approvedInitialAmount:100}})
+    await finalizeAdmissionAfterSettlement(raw,financeIds[1],{source:'PAYMENT',resume:true})
+    expect(await waitingCount(1)).toBe(0)
+    expect(await raw.enrollment.count({where:{userId:financeStudents[1].id,programId:pid}})).toBe(0)
+    await raw.payment.update({where:{id:initial.id},data:{amount:100}})
+    await finalizeAdmissionAfterSettlement(raw,financeIds[1],{source:'PAYMENT',resume:true})
+    await finalizeAdmissionAfterSettlement(raw,financeIds[1],{source:'PAYMENT',resume:true})
+    await assertWaiting(1)
+  }finally{
+    actor=admin
+    await raw.tuitionInstallmentAppeal.deleteMany({where:{id:appeal.id}})
+  }
+})
