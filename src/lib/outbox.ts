@@ -322,9 +322,10 @@ function emailClaimIsLive(row: any, now = Date.now()) {
   return !legacyEmailClaimIsStale(row, now)
 }
 
-export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): Promise<{ platformSent: number; emailsSent: number; emailsFailed: number; errors: number }> {
+export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50, eventIds?: string[]): Promise<{ platformSent: number; emailsSent: number; emailsFailed: number; errors: number }> {
   const store = (client as AnyClient)?.notificationOutbox
   if (!store?.findMany) throw new Error('OUTBOX_STORE_UNAVAILABLE')
+  const eventFilter = eventIds === undefined ? {} : { id: { in: eventIds } }
   let platformSent = 0
   let emailsSent = 0
   let emailsFailed = 0
@@ -332,7 +333,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
 
   // ١) المنصة: إنشاء الإشعارات وانقلاب الحالة بمعاملة واحدة لكل حدث.
   const pending = await store.findMany({
-    where: { status: 'PENDING' },
+    where: { status: 'PENDING', ...eventFilter },
     orderBy: { createdAt: 'asc' },
     take: limit,
   })
@@ -347,7 +348,9 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
         // row, but only one can transition it to SENT.
         const claim = await tx.notificationOutbox.updateMany({
           where: { id: row.id, status: 'PENDING' },
-          data: { status: 'SENT', sentAt: new Date(), ...(recipients.length ? {} : { emailStatus: 'SKIPPED' }) },
+          data: !recipients.length && isLectureReminder(row)
+            ? { status: 'SKIPPED', emailStatus: 'SKIPPED' }
+            : { status: 'SENT', sentAt: new Date(), ...(recipients.length ? {} : { emailStatus: 'SKIPPED' }) },
         })
         if (claim.count !== 1) return false
         if (recipients.length) {
@@ -355,7 +358,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
             data: recipients.map((r) => ({ userId: r.id, type: row.kind, title: row.title, body: row.body, link: row.link ?? undefined })),
           })
         }
-        return true
+        return recipients.length > 0 || !isLectureReminder(row)
       })
       if (delivered) platformSent++
     } catch (e) {
@@ -371,7 +374,8 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
   const ledger = (client as AnyClient)?.notificationOutboxRecipient
   const emailDue = await store.findMany({
     where: {
-      status: 'SENT',
+      ...eventFilter,
+      AND: [{ OR: [{ status: 'SENT' }, { status: 'PENDING', kind: { in: [...LECTURE_REMINDER_KINDS] } }] }],
       OR: [
         { emailStatus: { in: ['PENDING', 'FAILED'] }, emailAttempts: { lt: MAX_EMAIL_ATTEMPTS } },
         { emailStatus: 'SENDING' },
@@ -440,7 +444,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
       return true
     }
     const recipients = resolved.filter((r) => r.email)
-    if (!recipients.length && !recoveringLastAttempt && !durableResearchEmail(row)) {
+    if (!recipients.length && !recoveringLastAttempt && !durableNoticeEmail(row)) {
       await finalizeClaim('SKIPPED', null)
       continue
     }
@@ -504,12 +508,12 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
         let sendError: string | null = null
         sendingStarted = true
         const input = { to: entry.email, subject: row.title, event: row.kind,
-          html: emailTemplate(row.title, durableResearchEmail(row) ? plainNoticeHtml(row.body) : row.body) }
-        const status = await (durableResearchEmail(row)
+          html: emailTemplate(row.title, durableNoticeEmail(row) ? plainNoticeHtml(row.body) : row.body) }
+        const status = await (durableNoticeEmail(row)
           ? sendEmailDetailed({ ...input, deliveryPolicy: 'DURABLE_EXACT' })
           : sendEmailDetailed(input)).catch((e: any) => {
-          sendError = durableResearchEmail(row) ? 'RESEARCH_EMAIL_TRANSPORT_UNCONFIRMED' : String(e?.message || e)
-          return durableResearchEmail(row) ? 'UNKNOWN' as const : 'FAILED' as const
+          sendError = durableNoticeEmail(row) ? 'NOTICE_EMAIL_TRANSPORT_UNCONFIRMED' : String(e?.message || e)
+          return durableNoticeEmail(row) ? 'UNKNOWN' as const : 'FAILED' as const
         })
         // نقطة الحفظ بعد قبول المزوّد مباشرة وقبل المستلم التالي: نتيجة
         // هذا المستلم صارت دائمة في سجله، فموت العامل الآن لا يكرّره.
@@ -541,8 +545,8 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
         continue
       }
       const failedRow = finalRows.find((entry: any) => entry.status === 'FAILED')
-      const uncertain = durableResearchEmail(row) && finalRows.some((entry: any) => entry.status === 'UNKNOWN')
-      const anyDelivered = finalRows.some((entry: any) => entry.status === 'SENT' || (!durableResearchEmail(row) && entry.status === 'UNKNOWN'))
+      const uncertain = durableNoticeEmail(row) && finalRows.some((entry: any) => entry.status === 'UNKNOWN')
+      const anyDelivered = finalRows.some((entry: any) => entry.status === 'SENT' || (!durableNoticeEmail(row) && entry.status === 'UNKNOWN'))
       const finalStatus = failedRow || uncertain ? 'FAILED' : anyDelivered ? 'SENT' : 'SKIPPED'
       // Never label uncertainty as success. Definitively failed recipients
       // may still retry; UNKNOWN recipients remain untouched. Once only
