@@ -14,14 +14,17 @@ const pid = prefix + '-program', classic = prefix + '-classic'
 const users = ['ADMIN', 'SUPERVISOR', 'STUDENT', 'STUDENT', 'STUDENT'].map((role, i) => ({ role, id: prefix+i, name: 'QA '+i, email: prefix+i+'@example.test', password: 'test-only' }))
 const [admin, supervisor, first, second, outsider] = users
 let actor = admin
+let anonymous = false
 mock.module('@/lib/db', () => ({ db }))
 mock.module('@/lib/bootstrap', () => ({ ensureCoreSeed: async () => {} }))
-mock.module('@/lib/auth', () => ({ requireUser: async () => actor, getCurrentUser: async () => actor }))
+mock.module('@/lib/auth', () => ({ requireUser: async () => { if (anonymous) throw Error('UNAUTHORIZED'); return actor }, getCurrentUser: async () => anonymous ? null : actor }))
 const plans = await import('../../src/app/api/learning-plans/route')
 const materials = await import('../../src/app/api/learning-materials/route')
 const catalog = await import('../../src/app/api/programs/route')
 const file = await import('../../src/app/api/books/[id]/file/route')
 const download = await import('../../src/app/api/books/[id]/download/route')
+const legacyFiles = await import('../../src/app/api/files/[...key]/route')
+const { createSignedStorageUrlForKey, getPublicStorageUrlForKey } = await import('../../src/lib/storage')
 const bookId = pid+'-book', cohortId = pid+'-A'
 const request = (path: string) => new NextRequest('https://example.test'+path)
 const context = (id: string) => ({ params: Promise.resolve({ id }) })
@@ -118,8 +121,12 @@ pgTest('receipt, confirmation and release have independent effects on catalog an
     + offsets.map(offset => String(offset).padStart(10,'0')+' 00000 n \n').join('')
     + 'trailer\n<< /Size '+(objects.length+1)+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n'
   const pdf=Buffer.from(document)
+  const storageKey='books/'+pid+'/legacy.pdf'
+  const legacyRequest=()=>legacyFiles.GET(request('/api/files/'+storageKey+'?download=1&expires=9999999999999&signature=old-link'),{params:Promise.resolve({key:storageKey.split('/')})})
+  expect(createSignedStorageUrlForKey(storageKey)).toBeNull()
+  expect(getPublicStorageUrlForKey(storageKey)).toBeNull()
   await db.book.update({where:{id:bookId},data:{
-    link:null,data:pdf.toString('base64'),fileName:'QA-book.pdf',mimeType:'application/pdf',size:pdf.length,
+    link:null,storageKey,data:pdf.toString('base64'),fileName:'QA-book.pdf',mimeType:'application/pdf',size:pdf.length,
   }})
   async function checkStoredPdf() {
     const redirect=await file.GET(request('/api/books/'+bookId+'/file'),context(bookId))
@@ -134,6 +141,17 @@ pgTest('receipt, confirmation and release have independent effects on catalog an
   }
   actor=first
   await checkStoredPdf()
+  const legacyResponse=await legacyRequest()
+  expect(legacyResponse.status).toBe(200)
+  expect(legacyResponse.headers.get('cache-control')).toContain('no-store')
+  expect(legacyResponse.headers.get('location')).toBeNull()
+  expect(Buffer.from(await legacyResponse.arrayBuffer()).equals(pdf)).toBe(true)
+  actor=second
+  expect((await legacyRequest()).status).toBe(404)
+  actor=outsider
+  expect((await legacyRequest()).status).toBe(403)
+  anonymous=true
+  try { expect((await legacyRequest()).status).toBe(401) } finally { anonymous=false }
   const updatePlan=(revision:number,action:string,extra:Record<string,unknown>={})=>plans.PATCH(new NextRequest('https://example.test/api/learning-plans',{method:'PATCH',body:JSON.stringify({programId:pid,revision,action,...extra})}))
   const beforeEnrollments=await db.enrollment.findMany({where:{programId:pid},orderBy:{id:'asc'}})
   actor=admin
@@ -166,6 +184,7 @@ pgTest('receipt, confirmation and release have independent effects on catalog an
   actor=first
   expect(await books()).toEqual([])
   await checkFile(bookId,404)
+  expect((await legacyRequest()).status).toBe(404)
   actor=admin
   // There is no current release, but the cohort has already started.
   expect((await deferred(pid,5,false)).status).toBe(200)
