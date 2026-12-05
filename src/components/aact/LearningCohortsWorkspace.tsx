@@ -12,7 +12,9 @@ import { CohortTeachingReadiness } from './CohortTeachingReadiness'
 
 type Candidate = { enrollmentId: string; name: string }
 type WaitingCandidate = { admissionId: string; name: string }
+type Amendment = { id:string;status:'PENDING'|'APPROVED'|'RETURNED'|'REJECTED';title:string;previousTitle:string;minimumStudents:number|null;maximumStudents:number|null;previousMinimum:number|null;previousMaximum:number|null;reason:string;proposedByName:string;createdAt:string;decidedByName:string|null;decisionReason:string|null;decidedAt:string|null;baseCohortRevision:number;basePlanRevision:number }
 type Cohort = {
+  amendments?:Amendment[]
   id: string; title: string; revision: number; planRevision: number; status: CohortStatus
   startPolicy: StartPolicy; minimumStudents: number | null; maximumStudents: number | null
   plannedStartAt: string | null; scheduledStartAt: string | null; stalePlan: boolean; eligibleCount: number
@@ -26,6 +28,40 @@ function message(e: unknown) {
   if (!(e instanceof Error)) return 'تعذر تنفيذ العملية'
   const details=(e as Error & { data?: { issues?: unknown[] } }).data?.issues
   return [e.message,...(Array.isArray(details)?details.filter((s):s is string=>typeof s==='string').map(s=>issues[s]||s):[])].join(' — ')
+}
+
+function CohortAmendments({cohort,admin,enabled,busy,act}:{cohort:Cohort;admin:boolean;enabled:boolean;busy:boolean;act:(action:string,body:Record<string,unknown>)=>Promise<boolean>}) {
+  const [title,setTitle]=useState(cohort.title)
+  const [min,setMin]=useState(String(cohort.minimumStudents??''))
+  const [max,setMax]=useState(String(cohort.maximumStudents??''))
+  const [reason,setReason]=useState('')
+  const rows=cohort.amendments??[]
+  const pending=rows.find(r=>r.status==='PENDING')
+  const labels={PENDING:'بانتظار الإدارة',APPROVED:'معتمد',RETURNED:'مُعاد للتعديل',REJECTED:'مرفوض'}
+  const usable=enabled && !cohort.activatedAt && cohort.status==='COLLECTING'
+  const reset=async (operation:Promise<boolean>)=>{if(await operation)setReason('')}
+  return <details className="min-w-0 rounded-lg border p-2 text-sm">
+    <summary className="cursor-pointer font-bold">اقتراحات تعديل اسم الدفعة وعدد الطلاب{pending?' · بانتظار القرار':''}</summary>
+    {!admin&&usable&&!pending&&<form className="mt-3 grid gap-2 sm:grid-cols-2" onSubmit={e=>{e.preventDefault();void reset(act('proposeAmendment',{title:title.trim(),minimumStudents:min?Number(min):null,maximumStudents:max?Number(max):null,reason:reason.trim()}))}}>
+      <label>الاسم المقترح<Input required maxLength={160} disabled={busy} value={title} onChange={e=>setTitle(e.target.value)}/></label>
+      <label>الحد الأدنى المقترح<Input type="number" min="1" max={10000} required={cohort.startPolicy==='MINIMUM'} disabled={busy||cohort.startPolicy!=='MINIMUM'} value={min} onChange={e=>setMin(e.target.value)}/></label>
+      <label>الحد الأعلى المقترح<Input type="number" min={min||1} max={10000} disabled={busy} value={max} onChange={e=>setMax(e.target.value)}/></label>
+      <label>سبب الاقتراح<Input required maxLength={500} disabled={busy} value={reason} onChange={e=>setReason(e.target.value)}/></label>
+      <Button type="submit" disabled={busy||!reason.trim()||!title.trim()}>إرسال الاقتراح للإدارة</Button>
+    </form>}
+    {rows.length===0&&<p className="mt-2">لا توجد اقتراحات لهذه الدفعة.</p>}
+    {rows.map(row=><div key={row.id} className="my-2 space-y-1 break-words rounded bg-slate-50 p-2">
+      <strong>{labels[row.status]}</strong> · {row.proposedByName} · {new Date(row.createdAt).toLocaleString('ar-EG')}
+      <p>قبل الاقتراح: {row.previousTitle} · الحد الأدنى: {row.previousMinimum??'غير محدد'}، الأعلى: {row.previousMaximum??'غير محدد'}</p>
+      <p>المقترح: {row.title} · الحد الأدنى: {row.minimumStudents??'غير محدد'}، الأعلى: {row.maximumStudents??'غير محدد'}</p>
+      <p>سبب الاقتراح: {row.reason}</p>
+      {row.decidedAt&&<p>قرار {row.decidedByName} في {new Date(row.decidedAt).toLocaleString('ar-EG')}: {row.decisionReason}</p>}
+      {admin&&row.status==='PENDING'&&<div className="space-y-2">
+        <label>سبب القرار<Input required maxLength={500} value={reason} disabled={busy} onChange={e=>setReason(e.target.value)}/></label>
+        <div className="flex flex-wrap gap-2">{(['APPROVED','RETURNED','REJECTED'] as const).map(decision=><Button key={decision} type="button" variant="outline" disabled={busy||!reason.trim()||(decision==='APPROVED'&&(!usable||row.baseCohortRevision!==cohort.revision||row.basePlanRevision!==cohort.planRevision))} onClick={()=>void reset(act('decideAmendment',{amendmentId:row.id,decision,reason:reason.trim()}))}>{({APPROVED:'اعتماد التعديل',RETURNED:'إعادة للتعديل',REJECTED:'رفض الاقتراح'})[decision]}</Button>)}</div>
+      </div>}
+    </div>)}
+  </details>
 }
 
 function CohortEditor({cohort,admin,planApproved,candidates,waitingCandidates,deferred,busy,save,launch}: {
@@ -62,6 +98,7 @@ function CohortEditor({cohort,admin,planApproved,candidates,waitingCandidates,de
       {cohort.scheduledStartAt&&<span>الموعد {cohort.status==='RECOMMENDED'?'المقترح':'المسجل'}: {new Date(cohort.scheduledStartAt).toLocaleString('ar-EG')}</span>}
     </div>
     {cohort.minimumStudents!==null&&!cancelled&&<div><progress className="h-2 w-full" max={cohort.minimumStudents} value={Math.min(eligible,cohort.minimumStudents)} aria-label="اكتمال الحد الأدنى"/><p className="text-xs text-slate-600">{complete?'اكتمل العدد المطلوب':'المتبقي لاستكمال الحد الأدنى: '+Math.max(0,cohort.minimumStudents-eligible)}</p></div>}
+    <CohortAmendments cohort={cohort} admin={admin} enabled={validPlan} busy={busy} act={act}/>
     {!validPlan&&!cancelled&&<p role="status" className="rounded-lg bg-amber-50 p-2 text-xs text-amber-900">تغيرت الخطة أو لم تعد معتمدة؛ يلزم تحديث مرجع الدفعة قبل اعتماد الموعد.</p>}
     <div className="space-y-1">
       <h5 className="text-xs font-black">طلاب الدفعة</h5>

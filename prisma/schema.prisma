@@ -542,11 +542,46 @@ model LearningCohort {
   activatedAt DateTime?
   lectureSeries LectureSeries[]
   lectureVideos LectureVideoResource[]
+  amendments LearningCohortAmendment[]
   teachingReadiness LearningCohortTeachingReadiness?
   releasedMaterials LearningMaterialMilestone[]
 
   @@unique([programId, title])
   @@index([programId, status])
+}
+
+enum CohortAmendmentStatus {
+  PENDING
+  APPROVED
+  RETURNED
+  REJECTED
+}
+
+model LearningCohortAmendment {
+  id String @id @default(cuid())
+  cohortId String
+  cohort LearningCohort @relation(fields: [cohortId], references: [id], onDelete: Restrict)
+  // null after a decision. Unique while pending, including during concurrent proposals.
+  pendingSlot String? @unique
+  baseCohortRevision Int
+  basePlanRevision Int
+  previousTitle String
+  previousMinimum Int?
+  previousMaximum Int?
+  title String
+  minimumStudents Int?
+  maximumStudents Int?
+  proposedById String
+  proposedByName String
+  reason String
+  status CohortAmendmentStatus @default(PENDING)
+  decidedById String?
+  decidedByName String?
+  decisionReason String?
+  decidedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([cohortId, createdAt])
 }
 
 // A financially eligible admission that has not begun study. No Enrollment

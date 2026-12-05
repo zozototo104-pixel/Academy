@@ -32,6 +32,7 @@ afterAll(async()=>{
     await raw.auditLog.deleteMany({where:{actorId:{in:userIds}}})
     await raw.learningMaterialMilestone.deleteMany({where:{programId}})
     await raw.book.deleteMany({where:{programId:{in:[programId,otherProgram]}}})
+    await raw.learningCohortAmendment.deleteMany({where:{cohort:{programId}}})
     await raw.learningCohortMember.deleteMany({where:{cohort:{programId}}})
     await raw.learningCohort.deleteMany({where:{programId}})
     await raw.programLearningPlan.deleteMany({where:{programId}})
@@ -197,4 +198,55 @@ pgTest('shared planning and cohort scheduling on PostgreSQL: scope, races, count
   actor=admin
   expect((await change(loser.id,1,'add',{enrollmentId:eid('one')})).status).toBe(200)
   expect(await raw.auditLog.count({where:{actorId:{in:userIds},entity:'LearningCohort'}})).toBeGreaterThan(4)
+  // A proposal never edits the approved cohort. All decisions are scoped and versioned.
+  const edit = await create('Original name')
+  const proposed = {title:'Updated name',minimumStudents:2,maximumStudents:4,reason:'A larger cohort was requested.'}
+  actor=outsider
+  expect((await change(edit.id,1,'proposeAmendment',proposed)).status).toBe(404)
+  actor=supervisor
+  expect((await change(edit.id,1,'proposeAmendment',{...proposed,reason:' '})).status).toBe(400)
+  expect((await change(edit.id,1,'proposeAmendment',{...proposed,maximumStudents:1})).status).toBe(409)
+  const proposals=await Promise.all([change(edit.id,1,'proposeAmendment',proposed),change(edit.id,1,'proposeAmendment',proposed)])
+  expect(proposals.map(r=>r.status).sort()).toEqual([200,409])
+  const pending=()=>raw.learningCohortAmendment.findFirstOrThrow({where:{cohortId:edit.id,status:'PENDING'}})
+  const first=await pending()
+  expect((await raw.learningCohort.findUniqueOrThrow({where:{id:edit.id}})).title).toBe('Original name')
+  const decision=(revision:number,amendmentId:string,value:string)=>change(edit.id,revision,'decideAmendment',{amendmentId,decision:value,reason:'Review completed'})
+  expect((await decision(1,first.id,'APPROVED')).status).toBe(403)
+  actor=admin
+  expect((await change(winner.id,6,'decideAmendment',{amendmentId:first.id,decision:'APPROVED',reason:'Cross cohort'})).status).toBe(404)
+  expect((await decision(1,first.id,'RETURNED')).status).toBe(200)
+  expect((await decision(1,first.id,'APPROVED')).status).toBe(409)
+  actor=supervisor
+  expect((await change(edit.id,1,'proposeAmendment',proposed)).status).toBe(200)
+  const second=await pending()
+  // A competing cohort edit invalidates the proposal; an admin may close it but not apply it.
+  await raw.learningCohort.update({where:{id:edit.id},data:{revision:{increment:1}}})
+  actor=admin
+  expect((await decision(2,second.id,'APPROVED')).status).toBe(409)
+  expect((await decision(2,second.id,'REJECTED')).status).toBe(200)
+  actor=supervisor
+  expect((await change(edit.id,2,'proposeAmendment',proposed)).status).toBe(200)
+  const third=await pending()
+  actor=admin
+  const reviews=await Promise.all([decision(2,third.id,'APPROVED'),decision(2,third.id,'APPROVED')])
+  expect(reviews.map(r=>r.status).sort()).toEqual([200,409])
+  expect(await raw.learningCohort.findUniqueOrThrow({where:{id:edit.id}})).toMatchObject({revision:3,title:'Updated name',minimumStudents:2,maximumStudents:4})
+  expect(await raw.auditLog.count({where:{entityId:edit.id,action:'LEARNING_COHORT_AMENDMENT_APPROVED'}})).toBe(1)
+  expect(await raw.notification.count({where:{userId:{in:[admin.id,supervisor.id]},title:'اعتماد تعديل الدفعة'}})).toBe(2)
+  const view=await (await cohorts.GET(request('learning-cohorts?programId='+programId))).json()
+  expect(view.cohorts.find((c:{id:string})=>c.id===edit.id).amendments.map((r:{status:string})=>r.status).sort()).toEqual(['APPROVED','REJECTED','RETURNED'])
+  expect(await raw.enrollment.findMany({where:{programId},orderBy:{id:'asc'}})).toEqual(beforeEnrollments)
+
+  // Changed plan version / reassigned supervisor cannot silently reuse a reviewed snapshot.
+  actor=supervisor
+  expect((await change(edit.id,3,'proposeAmendment',{...proposed,title:'Plan changed'})).status).toBe(200)
+  const last=await pending()
+  await raw.programLearningPlan.update({where:{programId},data:{revision:{increment:1},supervisorId:outsider.id}})
+  expect((await cohorts.GET(request('learning-cohorts?programId='+programId))).status).toBe(404)
+  actor=admin
+  expect((await decision(3,last.id,'APPROVED')).status).toBe(409)
+  expect((await decision(3,last.id,'RETURNED')).status).toBe(200)
+  expect((await raw.learningCohort.findUniqueOrThrow({where:{id:edit.id}})).title).toBe('Updated name')
+
 })

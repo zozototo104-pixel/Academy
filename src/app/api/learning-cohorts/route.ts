@@ -9,7 +9,11 @@ import { canActOnCohort, cohortScheduleErrors, eligibleCohortRegistration } from
 const id = z.string().trim().min(1).max(100)
 const createSchema = z.object({ programId: id, title: z.string().trim().min(1).max(160) }).strict()
 const version = { cohortId: id, revision: z.number().int().positive() }
+const amendmentReason = z.string().trim().min(1).max(500)
+const limit = z.number().int().positive().max(10000).nullable()
 const patchSchema = z.discriminatedUnion('action', [
+  z.object({ ...version, action: z.literal('proposeAmendment'), title: z.string().trim().min(1).max(160), minimumStudents: limit, maximumStudents: limit, reason: amendmentReason }).strict(),
+  z.object({ ...version, action: z.literal('decideAmendment'), amendmentId: id, decision: z.enum(['APPROVED','RETURNED','REJECTED']), reason: amendmentReason }).strict(),
   z.object({ ...version, action: z.literal('add'), enrollmentId: id }).strict(),
   z.object({ ...version, action: z.literal('addWaiting'), admissionId: id }).strict(),
   z.object({ ...version, action: z.literal('removeWaiting'), admissionId: id }).strict(),
@@ -56,7 +60,7 @@ export async function GET(req: NextRequest) {
     if (!plan) return fail('الخطة غير موجودة', 404)
     const rows = await db.learningCohort.findMany({
       where: { programId, ...(actor.role === 'SUPERVISOR' ? { plan: { supervisorId: actor.id } } : {}) },
-      include: { members: { where: { releasedAt: null }, include: { enrollment: { select: enrollmentSelect } }, orderBy: { createdAt: 'asc' } }, waitingRegistrations: { where: { activatedAt: null }, include: { user: { select: { name:true } } } } },
+      include: { amendments: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20 }, members: { where: { releasedAt: null }, include: { enrollment: { select: enrollmentSelect } }, orderBy: { createdAt: 'asc' } }, waitingRegistrations: { where: { activatedAt: null }, include: { user: { select: { name:true } } } } },
       orderBy: { createdAt: 'desc' },
     })
     const now = new Date()
@@ -111,6 +115,55 @@ export async function PATCH(req: NextRequest) {
         include: { plan: { include: planInclude }, members: { where: { releasedAt: null }, include: { enrollment: { select: enrollmentSelect } } }, waitingRegistrations:{where:{activatedAt:null}} },
       })
       if (!cohort) throw new CohortError('الدفعة غير موجودة', 404)
+      if (input.action === 'proposeAmendment' || input.action === 'decideAmendment') {
+        const propose = input.action === 'proposeAmendment'
+        if ((propose && actor.role !== 'SUPERVISOR') || (!propose && actor.role !== 'ADMIN')) throw new CohortError('الإجراء غير مسموح', 403)
+        if (cohort.revision !== input.revision) throw new CohortError('تغيرت الدفعة؛ حدّث الصفحة', 409)
+        const pending = input.action === 'decideAmendment' ? await tx.learningCohortAmendment.findFirst({
+          where: { id: input.amendmentId, cohortId: cohort.id },
+        }) : null
+        if (input.action === 'decideAmendment' && !pending) throw new CohortError('الاقتراح غير موجود', 404)
+        if (pending && pending.status !== 'PENDING') throw new CohortError('سبق البتّ في الاقتراح', 409)
+        const applies = input.action === 'decideAmendment' && input.decision === 'APPROVED'
+        // Stale proposals can still be closed or returned. They can never change the cohort.
+        if (propose || applies) {
+          assertApprovedPlan(cohort.plan)
+          if (cohort.activatedAt || cohort.status !== 'COLLECTING' || cohort.planRevision !== cohort.plan.revision) throw new CohortError('يلزم أن تكون الدفعة قيد التجميع ومرجع خطتها معتمدًا وحديثًا', 409)
+          if (pending && (pending.baseCohortRevision !== cohort.revision || pending.basePlanRevision !== cohort.plan.revision || pending.proposedById !== cohort.plan.supervisorId)) throw new CohortError('تغيرت الخطة أو الدفعة منذ تقديم الاقتراح', 409)
+          const next = input.action === 'proposeAmendment' ? input : pending!
+          if ((next.minimumStudents !== null) !== (cohort.startPolicy === 'MINIMUM')) throw new CohortError('الحد الأدنى يجب أن يطابق سياسة بدء الدفعة', 400)
+          if (next.maximumStudents !== null && (next.maximumStudents < (next.minimumStudents ?? 1) || next.maximumStudents < cohort.members.length + cohort.waitingRegistrations.length)) throw new CohortError('الحد الأعلى لا يغطي الحد الأدنى أو الطلاب المرتبطين بالدفعة', 409)
+          if (next.title === cohort.title && next.minimumStudents === cohort.minimumStudents && next.maximumStudents === cohort.maximumStudents) throw new CohortError('لم تتغير بيانات الدفعة', 400)
+        }
+        const before = {title:cohort.title,minimumStudents:cohort.minimumStudents,maximumStudents:cohort.maximumStudents}
+        let notice: string
+        let proposalId: string
+        let proposed: typeof before
+        if (input.action === 'proposeAmendment') {
+          proposed = { title:input.title, minimumStudents:input.minimumStudents, maximumStudents:input.maximumStudents }
+          const created = await tx.learningCohortAmendment.create({ data: {
+            cohortId: cohort.id, pendingSlot:cohort.id, baseCohortRevision:cohort.revision, basePlanRevision:cohort.plan.revision,
+            previousTitle:before.title,previousMinimum:before.minimumStudents,previousMaximum:before.maximumStudents,
+            ...proposed, proposedById:actor.id,proposedByName:actor.name,reason:input.reason,
+          } })
+          proposalId=created.id
+          notice='اقتراح تعديل بيانات الدفعة'
+        } else {
+          const row = pending!
+          proposalId = row.id
+          proposed = { title:row.title, minimumStudents:row.minimumStudents, maximumStudents:row.maximumStudents }
+          const claimed = await tx.learningCohortAmendment.updateMany({where:{id:row.id,cohortId:cohort.id,status:'PENDING'},data:{status:input.decision,decidedAt:new Date(),decidedById:actor.id,decidedByName:actor.name,decisionReason:input.reason,pendingSlot:null}})
+          if (claimed.count!==1) throw new CohortError('سبق البتّ في الاقتراح',409)
+          if (applies) {
+            const changed = await tx.learningCohort.updateMany({where:{id:cohort.id,revision:row.baseCohortRevision,status:'COLLECTING',activatedAt:null,planRevision:row.basePlanRevision},data:{...proposed,revision:{increment:1}}})
+            if (changed.count!==1) throw new CohortError('تغيرت الدفعة منذ تقديم الاقتراح',409)
+          }
+          notice = {APPROVED:'اعتماد تعديل الدفعة',RETURNED:'إعادة اقتراح الدفعة للتعديل',REJECTED:'رفض اقتراح تعديل الدفعة'}[input.decision]
+        }
+        await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,action:'LEARNING_COHORT_AMENDMENT_'+(input.action==='proposeAmendment'?'PROPOSED':input.decision),entity:'LearningCohort',entityId:cohort.id,details:JSON.stringify({programId:cohort.programId,proposalId,proposalCohortRevision:pending?.baseCohortRevision??cohort.revision,proposalPlanRevision:pending?.basePlanRevision??cohort.plan.revision,before,proposed,applied:applies,reason:input.reason})}})
+        await notifyLearningStaff(tx,cohort.plan.supervisorId,notice,'برنامج «'+cohort.plan.program.titleAr+'» / دفعة «'+cohort.title+'». راجع القرار في ملف الدفعة.')
+        return tx.learningCohort.findUniqueOrThrow({where:{id:cohort.id}})
+      }
       if (cohort.activatedAt) throw new CohortError('بدأت الدراسة؛ لا يجوز إعادة الدفعة إلى التجميع أو إلغاؤها',409)
       if (cohort.revision !== input.revision) throw new CohortError('تغيرت الدفعة؛ حدّث الصفحة', 409)
       if (!canActOnCohort(actor, cohort.plan.supervisorId, cohort.status, input.action)) throw new CohortError('الإجراء غير مسموح', 403)
