@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
+import { waitingFinanceReady } from '@/lib/learning-waiting-registration'
+import { TUITION_PAYMENT_SELECT } from '@/lib/tuition-installments'
 
 export const dynamic = 'force-dynamic'
 
@@ -22,18 +24,28 @@ export async function GET() {
       const current = c.plan.status === 'APPROVED' && c.plan.revision === c.planRevision && c.plan.program.active && c.plan.supervisor.role === 'SUPERVISOR' && c.plan.supervisor.status === 'ACTIVE'
       const status = c.activatedAt ? 'STARTED' : current ? c.status : 'UNDER_REVIEW'
       return { enrollmentId: m.enrollmentId, programId: c.programId, programTitle: c.plan.program.titleAr, title: c.title, status,
-        scheduledStartAt: status === 'SCHEDULE_APPROVED' || status === 'STARTED' ? c.scheduledStartAt : null }
+        activatedAt: c.activatedAt, scheduledStartAt: status === 'SCHEDULE_APPROVED' || status === 'STARTED' ? c.scheduledStartAt : null }
     })
     const waiting=await db.learningWaitingRegistration.findMany({
-      where:{userId:actor.id,activatedAt:null,admission:{status:'AWAITING_TUITION'}},
-      select:{admissionId:true,programId:true,plan:{select:{revision:true,status:true,program:{select:{titleAr:true,active:true}},supervisor:{select:{role:true,status:true}}}},cohort:{select:{programId:true,title:true,status:true,scheduledStartAt:true,planRevision:true}}},
+      where:{userId:actor.id,activatedAt:null,admission:{userId:actor.id,status:'AWAITING_TUITION'}},
+      select:{admissionId:true,programId:true,admission:{select:{programId:true,payments:{select:TUITION_PAYMENT_SELECT}}},plan:{select:{revision:true,status:true,program:{select:{titleAr:true,active:true,price:true}},supervisor:{select:{role:true,status:true}}}},cohort:{select:{programId:true,title:true,status:true,scheduledStartAt:true,planRevision:true}}},
       orderBy:{reservedAt:'desc'},
     })
-    const reservations=waiting.map(w=>{
+    // A durable reservation is not proof that its tuition is still settled.
+    // Project only a status for the owner, never invoices or appeal details.
+    const ownWaiting = waiting.filter(w => w.admission.programId === w.programId)
+    const latestAppeals = ownWaiting.length ? await db.tuitionInstallmentAppeal.findMany({
+      where: { admissionId: { in: ownWaiting.map(w => w.admissionId) }, status: { in: ['PENDING','APPROVED'] } },
+      orderBy: [{createdAt:'desc'}, {id:'desc'}], distinct: ['admissionId'],
+      select: { admissionId:true, status:true, approvedInitialAmount:true },
+    }) : []
+    const appeals = new Map(latestAppeals.map(a => [a.admissionId,a]))
+    const reservations=ownWaiting.map(w=>{
       const c=w.cohort?.programId===w.programId?w.cohort:null
       const current=w.plan.status==='APPROVED'&&w.plan.program.active&&w.plan.supervisor.role==='SUPERVISOR'&&w.plan.supervisor.status==='ACTIVE'&&(!c||c.planRevision===w.plan.revision)
       const status=!current?'UNDER_REVIEW':!c||c.status==='CANCELLED'?'WAITING':c.status
-      return {enrollmentId:'waiting:'+w.admissionId,programId:w.programId,programTitle:w.plan.program.titleAr,title:c&&c.status!=='CANCELLED'?c.title:'قائمة انتظار الدفعة',status,scheduledStartAt:status==='SCHEDULE_APPROVED'?c?.scheduledStartAt??null:null,waiting:true}
+      const financiallyEligible = waitingFinanceReady(w.admission.payments, w.plan.program.price, appeals.get(w.admissionId) ?? null)
+      return {financiallyEligible, activatedAt:null, enrollmentId:'waiting:'+w.admissionId,programId:w.programId,programTitle:w.plan.program.titleAr,title:c&&c.status!=='CANCELLED'?c.title:'قائمة انتظار الدفعة',status,scheduledStartAt:status==='SCHEDULE_APPROVED'?c?.scheduledStartAt??null:null,waiting:true}
     })
     return NextResponse.json({ cohorts:[...cohorts,...reservations] }, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (error) {

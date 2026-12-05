@@ -78,7 +78,7 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   actor=students[0]
   const own=await (await studentCohorts.GET()).json()
   expect(own.cohorts).toHaveLength(1)
-  expect(own.cohorts[0].waiting).toBe(true)
+  expect(own.cohorts[0]).toMatchObject({waiting:true, financiallyEligible:true, activatedAt:null, scheduledStartAt:null})
   expect(own.cohorts[0].status).toBe('WAITING')
   actor=admin
   const created=await cohorts.POST(request('learning-cohorts','POST',{programId:pid,title:'Deferred'}))
@@ -161,6 +161,14 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   await raw.learningCohort.update({where:{id:c.id},data:{scheduledStartAt:new Date(Date.now()-1000)}})
   const tuition=await raw.payment.findFirstOrThrow({where:{admissionId:ids[1],purpose:'TUITION'}})
   await raw.payment.update({where:{id:tuition.id},data:{status:'UNPAID'}})
+  actor=students[1]
+  const pending=await (await studentCohorts.GET()).json()
+  expect(pending.cohorts).toHaveLength(1)
+  expect(pending.cohorts[0]).toMatchObject({waiting:true,financiallyEligible:false,status:'SCHEDULE_APPROVED',activatedAt:null})
+  expect(pending.cohorts[0].scheduledStartAt).toBeTruthy()
+  expect(pending.cohorts[0]).not.toHaveProperty('payments')
+  expect(pending.cohorts[0]).not.toHaveProperty('admission')
+  actor=admin
   expect((await runLaunch(5)).status).toBe(409)
   expect(await raw.enrollment.count({where:{programId:pid}})).toBe(0)
   await raw.payment.update({where:{id:tuition.id},data:{status:'PAID'}})
@@ -214,7 +222,10 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   expect(await raw.learningWaitingRegistration.count({where:{programId:pid,activatedAt:{not:null}}})).toBe(2)
   expect((await change(6,'cancel')).status).toBe(409)
   actor=students[0]
-  expect((await (await studentCohorts.GET()).json()).cohorts[0].status).toBe('STARTED')
+  const studentView=await (await studentCohorts.GET()).json()
+  expect(studentView.cohorts).toHaveLength(1)
+  expect(studentView.cohorts[0]).toMatchObject({status:'STARTED',activatedAt:info.activatedAt})
+  expect(studentView.cohorts[0].scheduledStartAt).not.toBe(info.activatedAt)
 })
 
 pgTest('actual settlement finalization reserves scholarship and approved installment admissions without activating study',async()=>{
@@ -246,7 +257,7 @@ pgTest('actual settlement finalization reserves scholarship and approved install
     actor=financeStudents[i]
     const own=await (await studentCohorts.GET()).json()
     expect(own.cohorts).toHaveLength(1)
-    expect(own.cohorts[0].status).toBe('WAITING')
+    expect(own.cohorts[0]).toMatchObject({status:'WAITING', financiallyEligible:true, activatedAt:null})
     actor=admin
   }
   try{

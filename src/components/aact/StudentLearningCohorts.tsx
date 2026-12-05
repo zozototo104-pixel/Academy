@@ -6,8 +6,8 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 
-type StudentCohort = { enrollmentId: string; programId: string; programTitle: string; title: string; status: 'COLLECTING' | 'RECOMMENDED' | 'SCHEDULE_APPROVED' | 'UNDER_REVIEW' | 'WAITING' | 'STARTED'; scheduledStartAt: string | null; waiting?:boolean }
-const labels = { COLLECTING: 'بانتظار تنظيم الدفعة', RECOMMENDED: 'موعد بانتظار الاعتماد', SCHEDULE_APPROVED: 'موعد الدفعة معتمد', UNDER_REVIEW: 'قيد مراجعة الخطة', WAITING:'مستوفٍ للمتطلبات المالية — بانتظار الدفعة', STARTED:'بدأت الدراسة' }
+type StudentCohort = { enrollmentId: string; programId: string; programTitle: string; title: string; status: 'COLLECTING' | 'RECOMMENDED' | 'SCHEDULE_APPROVED' | 'UNDER_REVIEW' | 'WAITING' | 'STARTED'; scheduledStartAt: string | null; activatedAt?: string | null; waiting?:boolean; financiallyEligible?:boolean }
+const labels = { COLLECTING: 'بانتظار تنظيم الدفعة', RECOMMENDED: 'موعد بانتظار الاعتماد', SCHEDULE_APPROVED: 'موعد الدفعة معتمد', UNDER_REVIEW: 'قيد مراجعة الخطة', WAITING:'بانتظار الدفعة', STARTED:'بدأت الدراسة' }
 export function StudentLearningCohorts() {
   const [rows,setRows] = useState<StudentCohort[]>([])
   const [failed,setFailed] = useState(false)
@@ -27,12 +27,18 @@ export function StudentLearningCohorts() {
   return <Card className="mb-5 min-w-0 border-[#0f2b46]/10" dir="rtl"><CardContent className="space-y-3 p-4">
     <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-black text-[#0f2b46]">دفعاتي الدراسية</h2><Button variant="outline" type="button" disabled={loading} onClick={load}>تحديث</Button></div>
     {failed && <p role="alert" className="text-xs text-red-700">تعذر تحميل بيانات الدفعات، أعد المحاولة.</p>}
-    {rows.map(c => <div key={c.enrollmentId} className="space-y-2 rounded-xl bg-slate-50 p-3">
-      <h3 className="break-words text-sm font-black">{c.programTitle} — {c.title}</h3>
-      <Badge variant="outline">{labels[c.status]}</Badge>
-      {c.waiting&&<p className="text-xs leading-6 text-slate-700">لم يبدأ تسجيل الدراسة بعد؛ لا تُحتسب مدة الانتظار من مدة البرنامج.</p>}
-      {c.scheduledStartAt && <p className="text-sm">الموعد المعتمد: {new Date(c.scheduledStartAt).toLocaleString('ar-EG')}</p>}
-    </div>)}
+    {rows.map(c => <StudentLearningCohortRow key={c.enrollmentId} cohort={c} />)}
     <p className="text-xs leading-6 text-slate-600">التسجيلات النشطة القائمة تستمر دون تغيير. عند إطلاق الدفعة الجديدة، حدّث بوابة الطالب للوصول إلى التسجيل الدراسي.</p>
   </CardContent></Card>
+}
+
+export function StudentLearningCohortRow({ cohort: c }: { cohort: StudentCohort }) {
+  return <div className="space-y-2 rounded-xl bg-slate-50 p-3">
+      <h3 className="break-words text-sm font-black">{c.programTitle} — {c.title}</h3>
+      <Badge variant="outline">{labels[c.status]}</Badge>
+      {c.waiting && typeof c.financiallyEligible === 'boolean' && <p className="text-sm">{c.financiallyEligible ? 'المتطلبات المالية مستوفاة' : 'المتطلبات المالية غير مستوفاة حاليًا'}</p>}
+      {c.waiting&&<p className="text-xs leading-6 text-slate-700">لم يبدأ تسجيل الدراسة بعد؛ لا تُحتسب مدة الانتظار من مدة البرنامج.</p>}
+      {c.scheduledStartAt && <p className="text-sm">الموعد المعتمد: {new Date(c.scheduledStartAt).toLocaleString('ar-EG')}</p>}
+      {c.status === 'STARTED' && c.activatedAt && <p className="text-sm">بداية الدراسة الفعلية: <time dateTime={c.activatedAt}>{new Date(c.activatedAt).toLocaleString('ar-EG')}</time></p>}
+  </div>
 }
