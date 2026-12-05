@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, expect, mock, test } from 'bun:test'
 import { PrismaClient } from '@prisma/client'
+import { mkdir, writeFile, rm } from 'node:fs/promises'
+import path from 'node:path'
 import { NextRequest } from 'next/server'
 
 const databaseUrl = process.env.FLEXIBLE_LEARNING_TEST_DB
@@ -89,6 +91,35 @@ pgTest('plan supervisor can review an unreleased book until reassigned, without 
   } finally {
     await db.programLearningPlan.update({where:{programId:pid},data:{supervisorId:supervisor.id}})
     await db.user.delete({where:{id:replacement.id}})
+    actor=admin
+  }
+})
+pgTest('old local URLs saved without keys still return the original file to entitled readers', async () => {
+  const folder = path.join(process.cwd(), 'public', 'uploads', 'books', prefix)
+  const key = 'books/'+prefix+'/reading.pdf', url = '/uploads/'+key
+  const pdf = Buffer.from('%PDF-1.4 synthetic local QA')
+  await mkdir(folder,{recursive:true})
+  try {
+    await writeFile(path.join(folder,'reading.pdf'),pdf)
+    actor=first
+    for (const field of ['fileUrl','link'] as const) {
+      const id = prefix+'-old-'+field
+      await db.book.create({data:{id, programId:classic, title:'QA', mimeType:'application/pdf', [field]:url}})
+      try {
+        const historic = await legacyFiles.GET(request('/api/files/'+key),{params:Promise.resolve({key:key.split('/')})})
+        const current = await download.GET(request('/api/books/'+id+'/download'),context(id))
+        for (const response of [historic, current]) {
+          expect(response.status).toBe(200)
+          expect(response.headers.get('location')).toBeNull()
+          expect(response.headers.get('cache-control')).toContain('no-store')
+          expect(Buffer.from(await response.arrayBuffer()).equals(pdf)).toBe(true)
+        }
+      } finally {
+        await db.book.delete({where:{id}})
+      }
+    }
+  } finally {
+    await rm(folder,{recursive:true,force:true})
     actor=admin
   }
 })

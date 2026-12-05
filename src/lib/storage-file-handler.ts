@@ -48,7 +48,12 @@ async function handleFileGet(req: NextRequest, context: RouteContext, deps: File
       return NextResponse.json({ error: 'تسجيل الدخول مطلوب للوصول إلى الكتاب' }, { status: 401, headers: { 'Cache-Control': 'no-store' } })
     }
     const { db } = await import('@/lib/db')
-    const book = await db.book.findFirst({ where: { storageKey: key }, select: { id: true } })
+    const historicalPaths = [...new Set(['/uploads/'+key, '/uploads/'+key.split('/').map(encodeURIComponent).join('/')])]
+    const book = await db.book.findFirst({ where: { OR: [
+      { storageKey: key },
+      { storageKey: null, fileUrl: { in: historicalPaths } },
+      { storageKey: null, fileUrl: null, link: { in: historicalPaths } },
+    ] }, select: { id: true } })
     if (!book) return NextResponse.json({ error: 'الكتاب غير موجود' }, { status: 404, headers: { 'Cache-Control': 'no-store' } })
     // Use the actual download handler, not a public or signed redirect.
     // Even a valid historic signature or a JSON request never grants access.
