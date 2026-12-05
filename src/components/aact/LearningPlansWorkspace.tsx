@@ -11,6 +11,7 @@ import type { TeachingMode, ContentPolicy, StartPolicy, PlanStatus } from '@/lib
 import { LearningCohortsWorkspace } from './LearningCohortsWorkspace'
 import { LearningMaterialsWorkspace } from './LearningMaterialsWorkspace'
 import { LearningLecturersWorkspace, OwnLecturerWorkspace } from './LearningLecturersWorkspace'
+import { LearningAcademicWorkspace } from './LearningAcademicWorkspace'
 
 type Option = { id: string; name: string }
 type Program = { id: string; titleAr: string }
@@ -158,5 +159,6 @@ export function LearningPlansWorkspace({surface}:{surface:'admin'|'supervisor'})
     {plan&&!creating&&!loading&&<LearningLecturersWorkspace key={'lecturers:'+plan.programId} programId={plan.programId} admin={admin}/>}
     {!admin&&<OwnLecturerWorkspace/>}
     {plan&&!creating&&!loading&&<LearningMaterialsWorkspace key={'materials:'+plan.programId+':'+plan.revision} programId={plan.programId} admin={admin}/>}
+    {plan&&!creating&&!loading&&<LearningAcademicWorkspace key={'academic:'+plan.programId+':'+plan.revision} programId={plan.programId}/>}
   </section>
 }
