@@ -17,14 +17,12 @@ describe('student lectures UI guards', () => {
     expect(component).toContain('/join')
     expect(component).toContain("method: 'POST'")
     expect(component).toContain('window.open(res.meetingUrl')
-    // The word meetingUrl appears exactly six times, and every occurrence
-    // traces to the click-time join response: its response type, the
-    // external window.open use, the embedded-Zoom state (its type and the
-    // value stored from the response), and the dialog's external fallback
-    // link rendered from that state. Session objects from the list never
-    // carry the field.
-    expect((component.match(/meetingUrl/g) ?? []).length).toBe(6)
+    // All five references still trace to the click-time join response.
+    // Zoom never opens the external fallback; other providers still may.
+    expect((component.match(/meetingUrl/g) ?? []).length).toBe(5)
     expect(component).not.toContain('session.meetingUrl')
+    expect(component).not.toContain('href={embeddedZoom?.meetingUrl}')
+    expect(component).toContain("} else if (s.provider === 'ZOOM') {")
   })
 
   test('component uses the server-provided join window and handles 404', () => {
