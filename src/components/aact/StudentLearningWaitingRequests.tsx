@@ -1,0 +1,92 @@
+'use client'
+
+import { useId, useRef, useState, type FormEvent } from 'react'
+import { api } from '@/lib/store'
+import { Button } from '@/components/ui/button'
+import {
+  learningWaitingRequestLabels,
+  type LearningWaitingRequestKind,
+  type LearningWaitingRequestReceipt,
+} from '@/lib/learning-waiting-request-types'
+
+export function StudentLearningWaitingRequests({ admissionId }: { admissionId: string }) {
+  const formId = useId()
+  const requestKey = useRef<string | null>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [kind, setKind] = useState<LearningWaitingRequestKind>('DEFER')
+  const [reason, setReason] = useState('')
+  const [requests, setRequests] = useState<LearningWaitingRequestReceipt[]>([])
+  const [loading, setLoading] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState('')
+  const [success, setSuccess] = useState(false)
+  const route = '/api/my/learning-waiting-requests'
+
+  async function refresh() {
+    setError('')
+    setLoading(true)
+    try {
+      const { requests } = await api<{ requests: LearningWaitingRequestReceipt[] }>(
+        route + '?admissionId=' + encodeURIComponent(admissionId),
+      )
+      setRequests(requests)
+    } catch {
+      setError('تعذر تحميل حالة الطلبات. أعد المحاولة.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (sending || !reason.trim()) return
+    setSuccess(false)
+    setError('')
+    setSending(true)
+    try {
+      requestKey.current ??= crypto.randomUUID()
+      const { request } = await api<{ request: LearningWaitingRequestReceipt }>(route, {
+        method: 'POST', body: JSON.stringify({ admissionId, kind, reason: reason.trim(), requestKey: requestKey.current }),
+      })
+      setRequests(prev => [request, ...prev.filter(item => item.id !== request.id)])
+      requestKey.current = null
+      setSuccess(true)
+      setReason('')
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'تعذر إرسال الطلب')
+    } finally {
+      setSending(false)
+    }
+  }
+
+  return <div className="space-y-3 border-t border-slate-200 pt-3">
+    <Button type="button" size="sm" variant="outline" aria-expanded={expanded} aria-controls={expanded ? formId : undefined} onClick={() => {
+      setExpanded(!expanded)
+      if (!expanded) void refresh()
+    }}>
+      {expanded ? 'إخفاء طلبات الانتظار' : 'طلب تأجيل أو انتقال أو إلغاء'}
+    </Button>
+    {expanded && <div id={formId} className="space-y-3">
+      <p className="text-xs leading-6">ترسل الطلب للإدارة للمراجعة فقط. لن يُغيّر تسجيلك أو يُسترد أي مبلغ عند إرسال الطلب أو تعليم الرسالة كمعالجة.</p>
+      {requests.length > 0 && <ul className="space-y-1 text-sm">
+        {requests.map(row => <li key={row.id}>
+          {learningWaitingRequestLabels[row.kind]}: {row.status === 'HANDLED' ? 'عولجت الرسالة (ليست موافقة)' : 'بانتظار المعالجة'}
+        </li>)}
+      </ul>}
+      <Button type="button" size="sm" variant="ghost" disabled={loading || sending} onClick={refresh}>تحديث حالة الطلب</Button>
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {success && <p role="status" className="text-sm">وصل طلبك إلى صندوق الإدارة.</p>}
+      {!requests.some(item => item.status === 'SUBMITTED') && <form className="space-y-2" onSubmit={submit}>
+        <label className="block text-sm" htmlFor={formId + '-kind'}>نوع الطلب</label>
+        <select id={formId + '-kind'} className="max-w-full rounded border bg-white p-2 text-sm" value={kind}
+          onChange={e => setKind(e.target.value as LearningWaitingRequestKind)}>
+          {Object.entries(learningWaitingRequestLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+        <label className="block text-sm" htmlFor={formId + '-reason'}>سبب الطلب</label>
+        <textarea id={formId + '-reason'} className="w-full min-w-0 rounded border bg-white p-2 text-sm" rows={3}
+          required maxLength={1200} value={reason} onChange={e => setReason(e.target.value)} />
+        <Button type="submit" size="sm" disabled={sending || loading || !reason.trim()}>إرسال للمراجعة</Button>
+      </form>}
+    </div>}
+  </div>
+}

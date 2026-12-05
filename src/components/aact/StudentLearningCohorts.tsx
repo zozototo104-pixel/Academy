@@ -5,6 +5,7 @@ import { api } from '@/lib/store'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { StudentLearningWaitingRequests } from '@/components/aact/StudentLearningWaitingRequests'
 
 type StudentCohort = { enrollmentId: string; programId: string; programTitle: string; title: string; status: 'COLLECTING' | 'RECOMMENDED' | 'SCHEDULE_APPROVED' | 'UNDER_REVIEW' | 'WAITING' | 'STARTED'; scheduledStartAt: string | null; activatedAt?: string | null; waiting?:boolean; financiallyEligible?:boolean }
 const labels = { COLLECTING: 'بانتظار تنظيم الدفعة', RECOMMENDED: 'موعد بانتظار الاعتماد', SCHEDULE_APPROVED: 'موعد الدفعة معتمد', UNDER_REVIEW: 'قيد مراجعة الخطة', WAITING:'بانتظار الدفعة', STARTED:'بدأت الدراسة' }
@@ -33,6 +34,7 @@ export function StudentLearningCohorts() {
 }
 
 export function StudentLearningCohortRow({ cohort: c }: { cohort: StudentCohort }) {
+  const admissionId = c.waiting && c.enrollmentId.startsWith('waiting:') ? c.enrollmentId.slice('waiting:'.length) : null
   return <div className="space-y-2 rounded-xl bg-slate-50 p-3">
       <h3 className="break-words text-sm font-black">{c.programTitle} — {c.title}</h3>
       <Badge variant="outline">{labels[c.status]}</Badge>
@@ -40,5 +42,6 @@ export function StudentLearningCohortRow({ cohort: c }: { cohort: StudentCohort 
       {c.waiting&&<p className="text-xs leading-6 text-slate-700">لم يبدأ تسجيل الدراسة بعد؛ لا تُحتسب مدة الانتظار من مدة البرنامج.</p>}
       {c.scheduledStartAt && <p className="text-sm">الموعد المعتمد: {new Date(c.scheduledStartAt).toLocaleString('ar-EG')}</p>}
       {c.status === 'STARTED' && c.activatedAt && <p className="text-sm">بداية الدراسة الفعلية: <time dateTime={c.activatedAt}>{new Date(c.activatedAt).toLocaleString('ar-EG')}</time></p>}
+      {admissionId && <StudentLearningWaitingRequests admissionId={admissionId} />}
   </div>
 }

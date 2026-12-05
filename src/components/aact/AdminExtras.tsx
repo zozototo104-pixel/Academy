@@ -2513,6 +2513,8 @@ interface SemesterCheckState {
   blockers?: { code: string; count: number }[]
   approvalActive?: boolean
   canApprove?: boolean
+  flexibleRecommendationRequired?: boolean
+  recommendation?: { id: string; recommendedAt: string; note: string | null } | null
   hasApproval?: boolean
   gradeApprovals?: { id: string; targetType: string; score: number }[]
   averages?: {
@@ -2722,7 +2724,7 @@ export function AdminCertificatesTab() {
     const key = `${request.enrollmentId}:${semester}`
     setSemesterChecks((prev) => ({ ...prev, [key]: { ...prev[key], loading: true, error: undefined } }))
     try {
-      const data = await api<{ blockers?: { code: string; count: number }[]; approvalActive?: boolean; canApprove?: boolean; approval?: unknown; averages?: SemesterCheckState['averages']; snapshot?: SemesterCheckState['snapshot']; standing?: SemesterCheckState['standing']; decisionSummary?: SemesterCheckState['decisionSummary'] }>(`/api/admin/semester-approvals?enrollmentId=${encodeURIComponent(request.enrollmentId)}&semester=${semester}`)
+      const data = await api<{ blockers?: { code: string; count: number }[]; approvalActive?: boolean; canApprove?: boolean; flexibleRecommendationRequired?: boolean; recommendation?: SemesterCheckState['recommendation']; approval?: unknown; averages?: SemesterCheckState['averages']; snapshot?: SemesterCheckState['snapshot']; standing?: SemesterCheckState['standing']; decisionSummary?: SemesterCheckState['decisionSummary'] }>(`/api/admin/semester-approvals?enrollmentId=${encodeURIComponent(request.enrollmentId)}&semester=${semester}`)
       let gradeApprovals: { id: string; targetType: string; score: number }[] = []
       try {
         const g = await api<{ approvals?: { id: string; targetType: string; score: number }[] }>(`/api/admin/grade-approvals?userId=${encodeURIComponent(request.userId)}&programId=${encodeURIComponent(request.programId)}&semester=${semester}`)
@@ -2735,6 +2737,8 @@ export function AdminCertificatesTab() {
           blockers: Array.isArray(data?.blockers) ? data.blockers : [],
           approvalActive: Boolean(data?.approvalActive),
           canApprove: data?.canApprove === true,
+          flexibleRecommendationRequired: data?.flexibleRecommendationRequired,
+          recommendation: data?.recommendation,
           hasApproval: Boolean(data?.approval),
           gradeApprovals,
           averages: data?.averages ?? null,
@@ -2751,7 +2755,7 @@ export function AdminCertificatesTab() {
   const decideSemester = async (request: GraduationRequestItem, semester: number) => {
     setBusy(true)
     try {
-      await api('/api/admin/semester-approvals', { method: 'POST', body: JSON.stringify({ enrollmentId: request.enrollmentId, semester }) })
+      await api('/api/admin/semester-approvals', { method: 'POST', body: JSON.stringify({ enrollmentId: request.enrollmentId, semester, recommendationId: semesterChecks[`${request.enrollmentId}:${semester}`]?.recommendation?.id }) })
       toast({ title: 'تم اعتماد نتيجة الفصل', description: 'الاعتماد محفوظ في قاعدة البيانات بسجلّه.' })
       void loadSemesterCheck(request, semester)
     } catch (e: any) {
@@ -3297,6 +3301,7 @@ export function AdminCertificatesTab() {
                                   <p className="text-red-700">{chk.error}</p>
                                 ) : (
                                   <>
+                                    {chk.flexibleRecommendationRequired && <p>توصية المشرف على نسخة النتيجة: {chk.recommendation ? `مستلمة (${new Date(chk.recommendation.recommendedAt).toLocaleDateString('ar-EG')})${chk.recommendation.note ? ' — ' + chk.recommendation.note : ''}` : 'مفقودة أو لم تعد مطابقة للنتيجة'}</p>}
                                     {!chk.approvalActive && <p className="text-amber-700">اعتماد نتيجة الفصل النهائي غير مفعّل بعد — يُفعَّل بعد اكتمال حساب معدلات الفصول ودورة حياة الفصل (المرحلتان 3 و4)، والخادم يرفض أي اعتماد حتى ذلك الحين ولو باستدعاء مباشر.</p>}
                                     {chk.blockers && chk.blockers.length > 0 ? (
                                       <ul className="list-inside list-disc space-y-1">
@@ -5317,7 +5322,12 @@ export function AdminMessagesTab() {
   }, [msgSearch, msgStatusFilter, msgPage, msgPageSize])
 
   const mark = async (id: string, handled: boolean) => {
-    await api('/api/admin/contact', { method: 'PATCH', body: JSON.stringify({ id, handled }) }).catch(() => {})
+    try {
+      await api('/api/admin/contact', { method: 'PATCH', body: JSON.stringify({ id, handled }) })
+    } catch {
+      toast({ title: 'تعذّر تحديث حالة الرسالة', variant: 'destructive' })
+      return
+    }
     setMsgs((prev) => prev.map((m) => (m.id === id ? { ...m, handled } : m)).filter((m) => {
       if (msgStatusFilter === 'OPEN') return !m.handled
       if (msgStatusFilter === 'HANDLED') return m.handled
@@ -5372,7 +5382,7 @@ export function AdminMessagesTab() {
                     )}
                   </div>
                   <p className="mt-1 text-[11px] font-bold text-slate-500" dir="ltr">{m.name} · {m.email} {m.phone ? `· ${m.phone}` : ''}</p>
-                  <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-slate-600">{m.message}</p>
+                  <p className="mt-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-600">{m.message}</p>
                   <p className="mt-1.5 text-[10px] text-slate-300">{new Date(m.createdAt).toLocaleString('ar-EG')}</p>
                 </div>
                 <Button size="sm" variant="outline"

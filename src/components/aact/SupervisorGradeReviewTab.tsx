@@ -38,6 +38,45 @@ function isApprovable(a: any): boolean {
     Number.isFinite(a.score) && a.appealStatus !== 'PENDING' && a.approvalState !== 'APPROVED'
 }
 
+function CohortResultRecommendation({ userId, programId, semester }: { userId: string; programId: string; semester: number }) {
+  type Version = { eligible: boolean; version?: string; average?: number; reason?: string; current?: { id: string } | null; components?: { key: string; label: string; score: number | null; weight: number }[] }
+  const [result, setResult] = useState<Version | null>(null)
+  const [note, setNote] = useState('')
+  const [message, setMessage] = useState('')
+  const [working, setWorking] = useState(false)
+  async function load() {
+    setWorking(true); setMessage('')
+    try {
+      const params = new URLSearchParams({ userId, programId, semester: String(semester) })
+      setResult(await api<Version>('/api/supervisor/flexible-semester-recommendation?' + params))
+    } catch (e) {
+      setResult(null); setMessage(e instanceof Error ? e.message : 'تعذر التحقق من التوصية')
+    } finally { setWorking(false) }
+  }
+  async function recommend(version: string) {
+    setWorking(true); setMessage('')
+    try {
+      const saved = await api<{ current: { id: string } }>('/api/supervisor/flexible-semester-recommendation', {
+        method: 'POST', body: JSON.stringify({ userId, programId, semester, version, note }),
+      })
+      setResult(current => current ? { ...current, current: saved.current } : null)
+    } catch (e) {
+      setResult(null); setMessage(e instanceof Error ? e.message : 'تعذر حفظ التوصية')
+    } finally { setWorking(false) }
+  }
+  return <section className="space-y-2 rounded-lg border p-3 text-xs">
+    <div className="flex flex-wrap items-center gap-2"><strong>توصية بنتيجة الفصل {semester} للدفعات</strong><Button variant="outline" size="sm" disabled={working} onClick={() => void load()}>فحص نسخة النتيجة</Button></div>
+    {message && <p role="alert">{message}</p>}
+    {result && <>
+      {result.average != null && <p>المعدل الرسمي: {result.average} / 100</p>}
+      <ul>{result.components?.map(c => <li key={c.key}>{c.label}: {c.score ?? '—'} (الوزن الرسمي {c.weight})</li>)}</ul>
+      {result.current ? <p role="status">التوصية محفوظة على هذه النسخة؛ القرار بيد الإدارة.</p> :
+        result.eligible && result.version ? <div className="flex flex-wrap items-center gap-2"><Input maxLength={400} aria-label="ملاحظة التوصية" placeholder="ملاحظة اختيارية" value={note} onChange={e => setNote(e.target.value)} /><Button type="button" size="sm" disabled={working} onClick={() => { if (result.version) void recommend(result.version) }}>إرسال توصية للإدارة</Button></div> :
+        <p>{result.reason || 'النتيجة غير جاهزة للتوصية'}</p>}
+    </>}
+  </section>
+}
+
 export function SupervisorGradeReviewTab({ focus }: { focus?: { type: 'PROGRAM' | 'UNIT'; id: string; nonce: number } | null }) {
   const { toast } = useToast()
   const openDetailRef = useRef<(type: string, id: string) => void>(() => {})
@@ -333,6 +372,7 @@ export function SupervisorGradeReviewTab({ focus }: { focus?: { type: 'PROGRAM' 
                   {detail.appealStatus === 'PENDING' && <span className="text-red-600"> — على هذه المحاولة التماس معلّق: «{detail.appealReason}» (اعتماد تعديلك يقفله تلقائيًا)</span>}
                 </DialogDescription>
               </DialogHeader>
+              {detail.exam.programId && detail.exam.semester && <CohortResultRecommendation key={detail.id} userId={detail.student.id} programId={detail.exam.programId} semester={detail.exam.semester} />}
               <div className="space-y-3">
                 {detail.answers.map((a: any) => (
                   <div key={a.answerId} className="space-y-2 rounded-2xl border border-slate-100 bg-slate-50/70 p-4 text-xs font-bold leading-6 text-slate-600">
