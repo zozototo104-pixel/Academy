@@ -134,6 +134,29 @@ pgTest('receipt, confirmation and release have independent effects on catalog an
   }
   actor=first
   await checkStoredPdf()
+  const updatePlan=(revision:number,action:string,extra:Record<string,unknown>={})=>plans.PATCH(new NextRequest('https://example.test/api/learning-plans',{method:'PATCH',body:JSON.stringify({programId:pid,revision,action,...extra})}))
+  const beforeEnrollments=await db.enrollment.findMany({where:{programId:pid},orderBy:{id:'asc'}})
+  actor=admin
+  expect((await updatePlan(1,'reopen')).status).toBe(200)
+  actor=first
+  expect(await books()).toEqual([bookId])
+  await checkStoredPdf()
+  actor=second
+  expect(await books()).toEqual([])
+  await checkFile(bookId,404)
+  actor=supervisor
+  expect((await updatePlan(1,'outline',{outline:{outline:'Stale outline',assessmentPlan:'Existing rules'}})).status).toBe(409)
+  expect((await updatePlan(2,'outline',{outline:{outline:'Updated teaching plan',assessmentPlan:'Existing academic assessment rules'}})).status).toBe(200)
+  expect((await updatePlan(3,'submit')).status).toBe(200)
+  expect((await updatePlan(4,'approve')).status).toBe(403)
+  actor=first
+  await checkStoredPdf()
+  actor=admin
+  expect((await updatePlan(4,'approve')).status).toBe(200)
+  expect(await db.enrollment.findMany({where:{programId:pid},orderBy:{id:'asc'}})).toEqual(beforeEnrollments)
+  expect((await db.programLearningPlan.findUniqueOrThrow({where:{programId:pid}})).revision).toBe(5)
+  actor=first
+  await checkStoredPdf()
   for(const other of [second,outsider]){
     actor=other
     await checkFile(bookId,other===second?404:403)
@@ -145,7 +168,7 @@ pgTest('receipt, confirmation and release have independent effects on catalog an
   await checkFile(bookId,404)
   actor=admin
   // There is no current release, but the cohort has already started.
-  expect((await deferred(pid,1,false)).status).toBe(200)
+  expect((await deferred(pid,5,false)).status).toBe(200)
   expect(await db.programLearningPlan.findUniqueOrThrow({where:{programId:pid},select:{deferredEnrollmentEnabled:true,progressiveMaterialsEnabled:true}}))
     .toEqual({deferredEnrollmentEnabled:false,progressiveMaterialsEnabled:true})
   actor=first
