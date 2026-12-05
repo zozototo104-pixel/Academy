@@ -27,6 +27,7 @@ afterAll(async()=>{
     await raw.auditLog.deleteMany({where:{actorId:{in:ids}}})
     await raw.notification.deleteMany({where:{userId:{in:ids}}})
     await raw.admissionApplication.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
+    await raw.enrollmentRulesSnapshot.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
     await raw.enrollment.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
     await raw.unit.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
     await raw.book.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
@@ -99,4 +100,59 @@ pgTest('academic monitor reads actual records for assigned staff only and change
   expect(await raw.unit.findUniqueOrThrow({where:{id:unit.id}})).toEqual(unit)
   expect(await raw.programExam.findUniqueOrThrow({where:{id:exam.id}})).toEqual(exam)
   expect(await raw.programAssignment.findUniqueOrThrow({where:{id:assignment.id}})).toEqual(assignment)
+})
+
+pgTest('traditional assessment results and readiness stay identical in self, human and hybrid teaching plans',async()=>{
+  const {calculateFinalGrade}=await import('../../src/lib/final-grade')
+  const {calculateSemesterReadiness}=await import('../../src/lib/semester-readiness')
+  const unit=await raw.unit.create({data:{programId:legacyPid,order:1,semester:1,title:'QA graded unit',status:'APPROVED',content:'[]',objectives:'["Explain the topic"]'}})
+  const quiz=await raw.exam.create({data:{unitId:unit.id,title:'QA quiz',status:'READY'}})
+  await raw.question.create({data:{examId:quiz.id,order:1,type:'MCQ',text:'QA question',points:10,options:'["A","B"]',correctAnswer:'0'}})
+  await raw.examAttempt.create({data:{examId:quiz.id,userId:student.id,status:'GRADED',score:80,passed:true,aiGraded:true}})
+  for(const [index,generatedBy] of ['AI','HUMAN'].entries()){
+    const exam=await raw.programExam.create({data:{programId:legacyPid,semester:1,title:'QA '+generatedBy,status:'READY',generatedBy,totalPoints:100}})
+    await raw.programQuestion.create({data:{examId:exam.id,order:1,type:'ESSAY',text:'QA question',points:100,status:'PUBLISHED'}})
+    await raw.programExamAttempt.create({data:{examId:exam.id,userId:student.id,status:'GRADED',score:75+10*index,passed:true,...(generatedBy==='HUMAN'?{reviewedById:supervisor.id,reviewedAt:new Date(),appealStatus:'REVIEWED',finalScore:85}:{})}})
+  }
+  const assignment=await raw.programAssignment.create({data:{programId:legacyPid,title:'QA assessed case',description:'Case',semester:1,status:'PUBLISHED',points:10,weight:20,rubric:'Assess evidence'}})
+  await raw.assignmentSubmission.create({data:{assignmentId:assignment.id,userId:student.id,status:'GRADED',score:8,gradedBy:supervisor.id}})
+  await raw.programLearningPlan.delete({where:{programId:legacyPid}})
+  const grade=()=>calculateFinalGrade({userId:student.id,programId:legacyPid,client:raw})
+  const readiness=()=>calculateSemesterReadiness(student.id,legacyPid,1)
+  const baseline=await grade()
+  const beforeReadiness=await readiness()
+  expect(baseline.components.find(c=>c.key==='quizzes')?.score).toBe(80)
+  expect(baseline.components.find(c=>c.key==='assignments')?.score).toBe(80)
+  expect(baseline.components.find(c=>c.key==='final_exam')?.score).toBe(80)
+  expect(beforeReadiness.complete).toBe(true)
+  const snapshot=await raw.enrollmentRulesSnapshot.findFirstOrThrow({where:{programId:legacyPid,userId:student.id}})
+  const program=await raw.program.findUniqueOrThrow({where:{id:legacyPid}})
+  const apply=(revision:number,action:string,extra:Record<string,unknown>={})=>plans.PATCH(request('learning-plans','PATCH',{programId:legacyPid,revision,action,...extra}))
+  let revision=0
+  for(const teachingMode of ['SELF_STUDY','HUMAN_LED','HYBRID']){
+    actor=admin
+    const settings={supervisorId:supervisor.id,teachingMode,contentPolicy:teachingMode==='SELF_STUDY'?'PRELOADED':'PROGRESSIVE',startPolicy:'IMMEDIATE',minimumStudents:null,maximumStudents:null,plannedStartAt:null}
+    if(revision===0){
+      const created=await plans.POST(request('learning-plans','POST',{programId:legacyPid,settings}))
+      expect(created.status).toBe(201)
+      revision=1
+    }else{
+      expect((await apply(revision,'reopen')).status).toBe(200)
+      revision++
+      expect((await apply(revision,'settings',{settings})).status).toBe(200)
+      revision++
+    }
+    actor=supervisor
+    expect((await apply(revision,'outline',{outline:'QA '+teachingMode,assessmentPlan:'Existing assessment rules, human and AI review'})).status).toBe(200)
+    revision++
+    expect((await apply(revision,'submit')).status).toBe(200)
+    revision++
+    actor=admin
+    expect((await apply(revision,'approve')).status).toBe(200)
+    revision++
+    expect(await grade()).toEqual(baseline)
+    expect(await readiness()).toEqual(beforeReadiness)
+    expect(await raw.enrollmentRulesSnapshot.findUniqueOrThrow({where:{enrollmentId:snapshot.enrollmentId}})).toEqual(snapshot)
+    expect(await raw.program.findUniqueOrThrow({where:{id:legacyPid}})).toEqual(program)
+  }
 })
