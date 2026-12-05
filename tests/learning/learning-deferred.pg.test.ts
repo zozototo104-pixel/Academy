@@ -224,6 +224,7 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   actor=supervisor
   expect((await runLaunch(5)).status).toBe(403)
   actor=admin
+  await raw.admissionApplication.update({where:{id:ids[1]},data:{supervisorId:supervisor.id}})
   const started=await runLaunch(5)
   expect(started.status).toBe(200)
   const info=await started.json()
@@ -234,6 +235,15 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   const enrollments=await raw.enrollment.findMany({where:{programId:pid}})
   expect(enrollments).toHaveLength(2)
   expect(enrollments.every(e=>e.status==='ACTIVE'&&e.createdAt.toISOString()===info.activatedAt)).toBe(true)
+  // Admission workflow labels must not override the active enrollment used by the cohort roster.
+  const admissionStatuses=await raw.admissionApplication.findMany({where:{id:{in:ids.slice(0,2)}},select:{id:true,status:true},orderBy:{id:'asc'}})
+  expect(admissionStatuses).toEqual([{id:ids[0],status:'SUPERVISOR_ASSIGNED'},{id:ids[1],status:'THESIS'}])
+  const rosterResponse=await cohorts.GET(request('learning-cohorts?programId='+pid))
+  expect(rosterResponse.status).toBe(200)
+  const roster=(await rosterResponse.json()).cohorts.find((row:{id:string})=>row.id===c.id)
+  expect(roster.eligibleCount).toBe(2)
+  expect(roster.members.map((member:{enrollmentId:string;eligible:boolean})=>({enrollmentId:member.enrollmentId,eligible:member.eligible})))
+    .toEqual(expect.arrayContaining(enrollments.map(e=>({enrollmentId:e.id,eligible:true}))))
   expect(await raw.enrollmentRulesSnapshot.count({where:{programId:pid}})).toBe(2)
   expect(await raw.enrollmentSemesterState.count({where:{enrollmentId:{in:enrollments.map(e=>e.id)}}})).toBe(4)
   expect(await raw.learningWaitingRegistration.count({where:{programId:pid,activatedAt:{not:null}}})).toBe(2)
