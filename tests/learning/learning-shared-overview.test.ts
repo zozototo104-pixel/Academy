@@ -1,0 +1,20 @@
+import {expect,test} from 'bun:test'
+import {overviewQuery,overviewPlanScope,safeAuditProjection} from '../../src/lib/learning-overview-policy'
+const query=(s:string)=>overviewQuery(new URLSearchParams('programId=p&'+s))
+test('UTC inclusive end day, strict invalid dates and stable cursor',()=>{
+  expect(query('from=2028-02-29&until=2028-02-29').until?.toISOString()).toBe('2028-03-01T00:00:00.000Z')
+  for(const s of ['from=2027-02-29','from=2027-02-02&until=2027-02-01','action=BOGUS','beforeId=x','beforeTime=no&beforeId=x'])expect(()=>query(s)).toThrow()
+  expect(query('beforeId=x&beforeTime=2027-02-01T00:00:00.000Z').before?.id).toBe('x')
+})
+test('plan scope is closed to extra lecturer and student; supervisor bound to own id',()=>{
+  expect(overviewPlanScope({id:'x',role:'SUPERVISOR'},'p')).toEqual({programId:'p',supervisorId:'x'})
+  expect(overviewPlanScope({id:'x',role:'ADMIN'},'p')).toEqual({programId:'p'})
+  for(const role of ['LECTURER','STUDENT'])expect(overviewPlanScope({id:'x',role},'p')).toBeNull()
+})
+test('historical logs do not expose meeting, private freeform, arbitrary prior values or raw JSON',()=>{
+  const dirty={url:'https://secret.test',note:'private',previousRevision:3,nextRevision:4,status:'my secret',previousStatus:'DRAFT',reason:'sensitive',action:'approve'}
+  expect(safeAuditProjection('LEARNING_PLAN_UPDATED',JSON.stringify(dirty))).toEqual({previous:['الإصدار: 3','DRAFT'],next:['الإصدار: 4'],operation:'اعتماد',reason:null})
+  expect(safeAuditProjection('LEARNING_MATERIAL_UPDATED','bad JSON').next).toEqual([])
+  expect(safeAuditProjection('LEARNING_COHORT_AMENDMENT_RETURNED',JSON.stringify({reason:'token=secret',before:{minimumStudents:3},proposed:{minimumStudents:4}}))).toEqual({previous:['الحد الأدنى: 3'],next:['الحد الأدنى: 4'],reason:null,operation:null})
+  expect(safeAuditProjection('LEARNING_COHORT_AMENDMENT_RETURNED','{"reason":"راجع الحد الأدنى"}').reason).toBe('راجع الحد الأدنى')
+})

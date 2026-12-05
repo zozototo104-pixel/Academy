@@ -1,0 +1,77 @@
+'use client'
+import { useEffect,useState } from 'react'
+import { api } from '@/lib/store'
+import { overviewActions } from '@/lib/learning-overview-policy'
+import type { readSharedOverview } from '@/lib/learning-shared-overview'
+type View=NonNullable<Awaited<ReturnType<typeof readSharedOverview>>>
+type Cursor={at:string;id:string}
+const input='w-full min-w-0 rounded border bg-white p-2 text-sm'
+const stateNames:Record<string,string>={DRAFT:'مسودة',APPROVED:'معتمدة',SUBMITTED:'بانتظار الاعتماد',COLLECTING:'تجميع الطلاب',RECOMMENDED:'تمت التوصية',SCHEDULE_APPROVED:'اعتمد الموعد',CANCELLED:'ملغاة',PUBLISHED:'منشور',ARCHIVED:'مؤرشف',GENERATING:'قيد التوليد',REVIEW:'قيد المراجعة',READY:'مسجل كجاهز',FAILED:'فشل'}
+const fmt=(v:number)=>v.toLocaleString('ar')
+function Metrics({rows}:{rows:[string,number|string][]}){
+  return <dl className="grid min-w-0 gap-2 sm:grid-cols-2 lg:grid-cols-3">{rows.map(([name,value])=><div key={name} className="min-w-0 rounded bg-slate-50 p-2"><dt className="text-xs text-slate-700">{name}</dt><dd className="break-words font-bold">{typeof value==='number'?fmt(value):value}</dd></div>)}</dl>
+}
+const recorded=(v:string[])=>v.length?v.join('، '):'غير مسجّل'
+export function LearningSharedOverview({programId}:{programId:string}){
+  const [filters,setFilters]=useState({cohortId:'',action:'',from:'',until:''})
+  const [pages,setPages]=useState<Cursor[]>([])
+  const [refresh,setRefresh]=useState(0)
+  const [result,setResult]=useState<{key:string;view?:View;error?:string}|null>(null)
+  const query=new URLSearchParams({programId})
+  for(const [k,v] of Object.entries(filters))if(v)query.set(k,v)
+  const cursor=pages[pages.length-1]
+  if(cursor){query.set('beforeTime',cursor.at);query.set('beforeId',cursor.id)}
+  const url='/api/learning-shared-overview?'+query.toString(),key=url+'#'+refresh
+  useEffect(()=>{
+    let live=true
+    const controller=new AbortController()
+    api<View>(url,{signal:controller.signal}).then(view=>{if(live)setResult({key,view})}).catch(e=>{if(live)setResult({key,error:e instanceof Error?e.message:'تعذر تحميل المتابعة'})})
+    return ()=>{live=false;controller.abort()}
+  },[url,key])
+  const current=result?.key===key?result:null,view=current?.view
+  const update=(k:keyof typeof filters,v:string)=>{setPages([]);setFilters(f=>({...f,[k]:v}))}
+  const c=view?.selected,w=view?.waiting
+  // Options may stay visible while paging/filtering only inside this mounted program. Never retain earlier report rows.
+  const options=result?.view?.cohorts??[]
+  return <section dir="rtl" aria-label="ملف المتابعة المشترك" className="min-w-0 space-y-4 rounded-lg border bg-white p-3 sm:p-4">
+    <header className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-lg font-bold">ملف المتابعة المشترك</h3><button type="button" className="rounded border px-3 py-2 text-sm" onClick={()=>{setPages([]);setRefresh(n=>n+1)}}>تحديث المؤشرات والسجل</button></header>
+    <label className="block text-sm">نطاق المتابعة<select className={input} value={filters.cohortId} onChange={e=>update('cohortId',e.target.value)}><option value="">البرنامج بجميع دفعاته</option>{options.map(x=><option key={x.id} value={x.id}>{x.title}</option>)}</select></label>
+    {current?.error&&<p role="alert">{current.error}</p>}
+    {!current&&<p role="status">جارٍ تحميل الملف…</p>}
+    {view&&w&&<>
+      <h4 className="font-bold">الدفعات والطلاب</h4>
+      <Metrics rows={[
+        ['حالة الخطة',(stateNames[view.plan.status]??view.plan.status)+'، الإصدار '+fmt(view.plan.revision)],
+        ['اعتماد المنهج',view.plan.curriculumApproved?'معتمد':'غير معتمد'],['تسجيلات الانتظار قبل التفعيل',w.waiting],
+        ['المستوفون ماليًا من المنتظرين',w.financeEligible],['غير المستوفين ماليًا من المنتظرين',w.waiting-w.financeEligible],
+        ['المنتظرون المستوفون لشروط التسجيل الفردية',w.launchEligible],['تسجيلات بدأت دراستها بالإطلاق',view.activated],['مواعيد دفعات تنتظر اعتماد الإدارة',view.scheduleApprovalsPending],
+        ...(view.launchReady!==null?([['استيفاء شروط الإطلاق الآن',view.launchReady?'مستوفاة':'لم تكتمل']] as [string,string][]):[]),
+        ...(c?([['حالة الدفعة',c.activatedAt?'انطلقت':stateNames[c.status]??c.status],['الحد الأدنى / الأعلى',(c.minimumStudents==null?'غير محدد':fmt(c.minimumStudents))+' / '+(c.maximumStudents==null?'غير محدد':fmt(c.maximumStudents))]] as [string,string][]):[]),
+      ]}/>
+      <h4 className="font-bold">المحاضرات والحضور</h4>
+      {c&&<p className="text-xs">هذه الأعداد للقاءات المسندة إلى هذه الدفعة حصراً، دون اللقاءات العامة للبرنامج.</p>}
+      <Metrics rows={[
+        ['مجدولة',view.sessions.SCHEDULED??0],['مباشرة',view.sessions.LIVE??0],['منجزة',view.sessions.ENDED??0],['مؤجلة',view.sessions.RESCHEDULED??0],['ملغاة',view.sessions.CANCELLED??0],
+        ['سجلات دخول غير مؤكدة',view.attendance.JOINED??0],['سجلات حضور',view.attendance.PRESENT??0],['سجلات غياب',view.attendance.ABSENT??0],
+      ]}/>
+      <h4 className="font-bold">مواد البرنامج وتقييماته</h4>
+      <Metrics rows={[
+        ['المواد المطلوبة للبرنامج',view.material.required],['مستلمة وبانتظار التأكيد',view.material.received],['مؤكدة بمصدر',view.material.confirmed],['متأخرة وفق موعد التسليم',view.material.overdue],
+        [c?'مواد أُتيحت لهذه الدفعة أو للبرنامج كله':'مواد أُتيحت لدفعة أو للبرنامج',view.material.released],
+        ['الامتحانات المسجلة للبرنامج',Object.values(view.exams).reduce((a,b)=>a+b,0)],['امتحانات تنتظر المراجعة',view.exams.REVIEW??0],['الواجبات المنشورة للبرنامج',view.assignments.PUBLISHED??0],
+      ]}/>
+    </>}
+    <h4 className="font-bold">القرارات والسجل الرقابي</h4>
+    <div className="grid gap-2 sm:grid-cols-3"><label className="text-sm">نوع الإجراء<select className={input} value={filters.action} onChange={e=>update('action',e.target.value)}><option value="">كل الأنواع</option>{Object.entries(overviewActions).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+      <label className="text-sm">من تاريخ (UTC)<input className={input} type="date" value={filters.from} max={filters.until||undefined} onChange={e=>update('from',e.target.value)}/></label>
+      <label className="text-sm">إلى تاريخ (UTC)<input className={input} type="date" value={filters.until} min={filters.from||undefined} onChange={e=>update('until',e.target.value)}/></label></div>
+    {view&&<>
+      {!view.audit.events.length&&<p className="text-sm">لا توجد إجراءات موثّقة ضمن هذا النطاق والتصفية.</p>}
+      <ol className="space-y-2">{view.audit.events.map(e=><li key={e.id} className="min-w-0 space-y-1 break-words rounded border p-2 text-sm">
+        <strong>{e.label}{e.operation?' · '+e.operation:''}</strong><p>{e.actorName} · <time dateTime={e.createdAt}>{new Date(e.createdAt).toLocaleString('ar')}</time></p>
+        <p>السابق: {recorded(e.previous)}</p><p>{e.action.startsWith('LEARNING_COHORT_AMENDMENT_')?'المقترح':'التالي'}: {recorded(e.next)}</p><p>السبب: {e.reason??'غير متاح في السجل المعروض'}</p>
+      </li>)}</ol>
+      <div className="flex flex-wrap gap-3"><button disabled={!pages.length} type="button" onClick={()=>setPages(p=>p.slice(0,-1))}>الأحدث</button><button disabled={!view.audit.next} type="button" onClick={()=>{const n=view.audit.next;if(n)setPages(p=>[...p,n])}}>الأقدم</button></div>
+    </>}
+  </section>
+}

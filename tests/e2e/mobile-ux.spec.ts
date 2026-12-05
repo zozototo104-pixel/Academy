@@ -333,6 +333,11 @@ createRoot(document.getElementById('root')!).render(role === 'lectures' ? <Admin
       if(u.pathname==='/api/learning-cohorts')return route.fulfill({json:{cohorts,deferredEnrollmentEnabled:true,candidates:[],waitingCandidates:[]}})
       if(u.pathname==='/api/learning-lecturers')return route.fulfill({json:{assignments:[],candidates:[],own:[]}})
       if(u.pathname==='/api/learning-materials')return route.fulfill({json:{cohorts:[{id:'active',title:'الدفعة النشطة'}],releaseEnabled:true,canPlan:true,semestersCount:2,books:[book],lectures:[],materials:[{id:'published',title:'مادة معتمدة منشورة',semester:1,dueAt:date,status:'CONFIRMED',revision:1,book,sourcePresent:true,overdue:false,releasedAt:date,releaseCohortId:'active'}]}})
+      if(u.pathname==='/api/learning-shared-overview'){
+        expect(u.searchParams.get('programId')).toBe(plan.programId)
+        const selected=cohorts.find(c=>c.id===u.searchParams.get('cohortId'))??null
+        return route.fulfill({json:{cohorts,selected,launchReady:null,scheduleApprovalsPending:0,plan:{status:plan.status,revision:plan.revision,curriculumApproved:false},waiting:{waiting:1,financeEligible:1,launchEligible:1},activated:selected?.id==='waiting'?0:2,sessions:{},attendance:{},material:{required:1,received:0,confirmed:1,released:1,overdue:0},exams:{},assignments:{},audit:{events:[],next:null}}})
+      }
       if(u.pathname==='/api/learning-academic-monitor')return route.fulfill({json:{planStatus:'APPROVED',revision:3,assessmentPlan:plan.assessmentPlan,officialApproval:false,officialStatus:'NEEDS_PREPARATION',semestersDeclared:2,generatedAt:date,semesters:[{semester:1,counts:{books:1,analyzedBooks:1,units:0,approvedUnitsWithObjectives:0,unitExams:0,readyUnitExams:0,semesterExams:0,readySemesterExams:0,assignments:0,publishedAssignments:0,confirmedMaterials:1,materials:1,overdueMaterials:0},issues:['unitReview','semesterExams'],books:[{...book,hasStoredText:true,knowledgeItems:5}],units:[],exams:[],assignments:[]}]}})
       if(u.pathname==='/api/my/learning-cohorts')return route.fulfill({json:{cohorts:[{enrollmentId:'student-fixture',programId:plan.programId,programTitle:title,title:'الدفعة الجديدة',status:started?'STARTED':'SCHEDULE_APPROVED',waiting:!started,scheduledStartAt:date}]}})
       unexpected.push('GET '+u.pathname);return route.abort()
@@ -349,6 +354,11 @@ createRoot(document.getElementById('root')!).render(role === 'lectures' ? <Admin
         await expect(page.getByText(/لا تُحتسب مدة الانتظار/)).toHaveCount(0)
       }else{
         await page.getByRole('button',{name:title+' — خطة معتمدة'}).click()
+        const overview=page.getByRole('region',{name:'ملف المتابعة المشترك'})
+        await expect(overview.getByRole('heading',{name:'الدفعات والطلاب'})).toBeVisible()
+        await overview.getByLabel('نطاق المتابعة').selectOption('waiting')
+        await expect(overview.getByText('تجميع الطلاب',{exact:true})).toBeVisible()
+        await expect(overview.getByRole('heading',{name:'القرارات والسجل الرقابي'})).toBeVisible()
         await expect(page.getByRole('heading',{name:'الدفعات الدراسية للبرنامج'})).toBeVisible()
         await expect(page.getByRole('heading',{name:'مادة معتمدة منشورة'})).toBeVisible()
         await expect(page.getByRole('heading',{name:'الرقابة الأكاديمية والتقييمات'})).toBeVisible()

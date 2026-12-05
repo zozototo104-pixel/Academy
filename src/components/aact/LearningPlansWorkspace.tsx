@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
 import type { TeachingMode, ContentPolicy, StartPolicy, PlanStatus } from '@/lib/learning-plan-policy'
+import { LearningSharedOverview } from './LearningSharedOverview'
 import { LearningCohortsWorkspace } from './LearningCohortsWorkspace'
 import { LearningMaterialsWorkspace } from './LearningMaterialsWorkspace'
 import { LearningLecturersWorkspace, OwnLecturerWorkspace } from './LearningLecturersWorkspace'
@@ -158,6 +159,7 @@ export function LearningPlansWorkspace({surface}:{surface:'admin'|'supervisor'})
     </CardContent></Card>
     {creating&&admin&&!loading&&<Card><CardContent className="space-y-3 p-4"><SettingsEditor programs={data.programs??[]} supervisors={data.supervisors??[]} busy={busy} save={(programId,settings)=>save('POST',{programId,settings})}/><Button type="button" variant="ghost" disabled={busy} onClick={()=>setCreating(false)}>إلغاء</Button></CardContent></Card>}
     {plan&&!creating&&<Card><CardContent className="p-4"><PlanEditor key={plan.programId+':'+plan.revision} plan={plan} admin={admin} supervisors={data.supervisors??[]} busy={busy} save={body=>save('PATCH',body)} publish={publish}/></CardContent></Card>}
+    {plan&&!creating&&!loading&&<LearningSharedOverview key={'overview:'+plan.programId+':'+plan.revision} programId={plan.programId}/>}
     {plan&&!creating&&!loading&&<LearningCohortsWorkspace key={plan.programId+':'+plan.revision} programId={plan.programId} planApproved={plan.status==='APPROVED'} admin={admin}/>}
     {plan&&!creating&&!loading&&<LearningLecturersWorkspace key={'lecturers:'+plan.programId} programId={plan.programId} admin={admin}/>}
     {!admin&&<OwnLecturerWorkspace/>}
