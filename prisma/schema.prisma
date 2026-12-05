@@ -501,8 +501,52 @@ model ProgramLearningPlan {
   approvedAt      DateTime?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
+  cohorts         LearningCohort[]
 
   @@index([supervisorId, status])
+}
+
+// Organizational cohort roster and schedule approval. No study access change
+// occurs until the separate enrollment-start integration is implemented.
+enum LearningCohortStatus {
+  COLLECTING
+  RECOMMENDED
+  SCHEDULE_APPROVED
+  CANCELLED
+}
+
+model LearningCohort {
+  id String @id @default(cuid())
+  programId String
+  plan ProgramLearningPlan @relation(fields: [programId], references: [programId], onDelete: Cascade)
+  title String
+  planRevision Int
+  startPolicy ProgramStartPolicy
+  minimumStudents Int?
+  maximumStudents Int?
+  plannedStartAt DateTime?
+  scheduledStartAt DateTime?
+  status LearningCohortStatus @default(COLLECTING)
+  revision Int @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  members LearningCohortMember[]
+
+  @@unique([programId, title])
+  @@index([programId, status])
+}
+
+model LearningCohortMember {
+  id String @id @default(cuid())
+  cohortId String
+  cohort LearningCohort @relation(fields: [cohortId], references: [id], onDelete: Cascade)
+  enrollmentId String
+  enrollment Enrollment @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  releasedAt DateTime?
+
+  @@unique([cohortId, enrollmentId])
+  @@index([enrollmentId])
 }
 
 enum LectureDeliveryMode {
@@ -806,6 +850,7 @@ model Enrollment {
   payments       Payment[]
   certificates   Certificate[]
   extensionRequests ProgramExtensionRequest[]
+  cohortMemberships LearningCohortMember[]
 
   @@unique([userId, programId])
 }
