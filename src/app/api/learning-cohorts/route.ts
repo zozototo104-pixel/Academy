@@ -69,7 +69,7 @@ export async function GET(req: NextRequest) {
     if (actor.role !== 'ADMIN' || req.nextUrl.searchParams.get('candidates') !== '1') return NextResponse.json({ cohorts, deferredEnrollmentEnabled:plan.deferredEnrollmentEnabled })
     const search = (req.nextUrl.searchParams.get('q') || '').trim().slice(0, 100)
     const candidates = await db.enrollment.findMany({
-      where: { programId, status: { in: ['ACTIVE', 'SUPERVISOR_ASSIGNED'] }, certificateNo: null,
+      where: { programId, status: 'ACTIVE', certificateNo: null,
         user: { role: 'STUDENT', status: 'ACTIVE', ...(search ? { name: { contains: search, mode: 'insensitive' } } : {}) },
         cohortMemberships: { none: { releasedAt: null } } },
       select: enrollmentSelect, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], take: 100,
