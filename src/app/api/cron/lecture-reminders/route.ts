@@ -2,8 +2,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { redactDeep } from '@/lib/secret-crypto'
 import { isLecturesEnabled, isLecturesEnabledForProgram } from '@/lib/lectures/config'
-import { notifyProgramStudents, getProgramStudentIds } from '@/lib/lectures/manage'
-import { selectDueReminders } from '@/lib/lectures/reminders'
+import { getProgramStudentIds } from '@/lib/lectures/manage'
+import { selectDueReminders, type ReminderKind } from '@/lib/lectures/reminders'
+import { dispatchOutboxBatch } from '@/lib/outbox'
+import { isAactTestEmail } from '@/lib/prod-safety'
+import type { Prisma } from '@prisma/client'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -17,96 +20,111 @@ function formatWhen(date: Date, timeZone: string): string {
   }
 }
 
-// GET /api/cron/lecture-reminders — تذكيرات المحاضرات (قبل 24 ساعة وقبل
-// 15 دقيقة). كل تذكير يُطالَب به ذرّيًا قبل إرساله فلا يتكرر أبدًا مهما
-// تكرر تشغيل البوابة أو تداخل.
+function reminderKey(sessionId: string, kind: ReminderKind, userId: string) {
+  return `lecture-reminder:${sessionId}:${kind}:${userId}`
+}
+
+async function eligibleRecipients(tx: Prisma.TransactionClient, programId: string, cohortId: string | null) {
+  const studentIds = await getProgramStudentIds(programId, cohortId, tx)
+  const users = await tx.user.findMany({
+    where: { id: { in: studentIds }, role: 'STUDENT', status: 'ACTIVE' },
+    select: { id: true, email: true },
+  })
+  return users.filter(u => !isAactTestEmail(u.email)).map(u => u.id)
+}
+
+// Durable per-recipient events separate claim from delivery. Confirm the
+// timestamp only when every current non-test recipient has a saved platform
+// notification or a confirmed email. Failed channels retain retry state.
 export async function GET(request: NextRequest) {
   const secret = process.env.CRON_SECRET
   if (!secret || request.headers.get('authorization') !== `Bearer ${secret}`) {
     return NextResponse.json(redactDeep({ error: 'UNAUTHORIZED' }), { status: 401 })
   }
-  if (!isLecturesEnabled()) {
-    return NextResponse.json(redactDeep({ ok: true, skipped: 'lectures-disabled' }))
-  }
-
-  type CronSession = {
-    id: string
-    status: string
-    title: string
-    startsAt: Date
-    endsAt: Date
-    reminder24hSentAt: Date | null
-    reminder15mSentAt: Date | null
-    series: { programId: string; cohortId?: string | null; timezone: string; program: { titleAr: string } }
-  }
+  if (!isLecturesEnabled()) return NextResponse.json({ ok: true, skipped: 'lectures-disabled' })
 
   const now = new Date()
-  const candidates = (await db.lectureSession.findMany({
-    where: {
-      status: 'SCHEDULED',
-      startsAt: { lte: new Date(now.getTime() + 24 * 3_600_000) },
-      endsAt: { gte: new Date(now.getTime() - 15 * 60_000) },
-      OR: [{ reminder24hSentAt: null }, { reminder15mSentAt: null }],
-    },
-    include: {
-      series: {
-        select: {
-          programId: true,
-          cohortId: true,
-          timezone: true,
-          program: { select: { titleAr: true } },
-        },
+  let sent24h = 0, sent15m = 0, errors = 0, pending = 0
+  try {
+    const candidates = await db.lectureSession.findMany({
+      where: {
+        status: 'SCHEDULED', series: { active: true },
+        startsAt: { lte: new Date(now.getTime() + 24 * 3_600_000) },
+        endsAt: { gt: now },
+        OR: [{ reminder24hSentAt: null }, { reminder15mSentAt: null }],
       },
-    },
-  })) as unknown as CronSession[]
-  const eligible = candidates.filter((s) => isLecturesEnabledForProgram(s.series.programId))
-  const due = selectDueReminders(eligible, now)
-  const byId = new Map(eligible.map((s) => [s.id, s]))
-
-  let sent24h = 0
-  let sent15m = 0
-  for (const item of due) {
-    const session = byId.get(item.sessionId)
-    if (!session) continue
-    // A prepared cohort or program with no eligible students must not consume a reminder.
-    const studentIds = await getProgramStudentIds(session.series.programId, session.series.cohortId)
-    if (!studentIds.length) continue
-
-    // Recheck the reminder window after resolving the roster. Claim only the
-    // same scheduled slot and audience, not a cancellation or edit since selection.
-    const claimAt = new Date()
-    if (!selectDueReminders([session], claimAt).some((due) => due.kind === item.kind)) continue
-    const scheduledSlot = {
-      id: session.id,
-      status: 'SCHEDULED' as const,
-      startsAt: session.startsAt,
-      endsAt: session.endsAt,
-      series: { active: true, programId: session.series.programId, cohortId: session.series.cohortId ?? null },
+      include: { series: { select: { programId: true } } },
+    })
+    const eligible = candidates.filter(s => isLecturesEnabledForProgram(s.series.programId))
+    const deadline = Date.now() + 35_000
+    for (const item of selectDueReminders(eligible, now)) {
+      if (Date.now() >= deadline) { pending++; continue }
+      try {
+        const prepared = await db.$transaction(async tx => {
+          const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "LectureSession" WHERE id = ${item.sessionId} FOR UPDATE`
+          if (!locked.length) return null
+          const session = await tx.lectureSession.findUnique({
+            where: { id: item.sessionId },
+            include: { series: { include: { program: { select: { titleAr: true } } } } },
+          })
+          if (!session || !session.series.active || !isLecturesEnabledForProgram(session.series.programId) ||
+            !selectDueReminders([session], new Date()).some(d => d.kind === item.kind) || session.endsAt <= new Date()) return null
+          const ids = await eligibleRecipients(tx, session.series.programId, session.series.cohortId)
+          if (!ids.length) return null
+          const is24h = item.kind === 'BEFORE_24H'
+          const when = formatWhen(session.startsAt, session.series.timezone)
+          const title = is24h ? 'تذكير بمحاضرة' : 'محاضرتك تبدأ قريبًا'
+          const body = is24h
+            ? `تذكير: محاضرة «${session.title}» في برنامج «${session.series.program.titleAr}» تبدأ في ${when}.`
+            : `محاضرة «${session.title}» في برنامج «${session.series.program.titleAr}» تبدأ في ${when} — الانضمام يفتح قبل الموعد بـ 15 دقيقة.`
+          const events = ids.map(userId => ({
+            idempotencyKey: reminderKey(session.id, item.kind, userId),
+            kind: is24h ? 'LECTURE_REMINDER_24H' : 'LECTURE_REMINDER_15M',
+            recipientUserId: userId, title, body,
+          }))
+          await tx.notificationOutbox.createMany({ data: events, skipDuplicates: true })
+          const rows = await tx.notificationOutbox.findMany({
+            where: { idempotencyKey: { in: events.map(e => e.idempotencyKey) } }, select: { id: true },
+          })
+          if (rows.length !== events.length) throw new Error('REMINDER_EVENT_NOT_SAVED')
+          return { ids: rows.map(r => r.id), startsAt: session.startsAt, endsAt: session.endsAt, programId: session.series.programId, cohortId: session.series.cohortId }
+        })
+        if (!prepared) continue
+        const delivery = await dispatchOutboxBatch(db, Math.min(25, prepared.ids.length), prepared.ids)
+        errors += delivery.errors + delivery.emailsFailed
+        const confirmed = await db.$transaction(async tx => {
+          const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "LectureSession" WHERE id = ${item.sessionId} FOR UPDATE`
+          if (!locked.length) return false
+          const session = await tx.lectureSession.findUnique({ where: { id: item.sessionId }, include: { series: true } })
+          if (!session || session.status !== 'SCHEDULED' || !session.series.active ||
+            session.startsAt.getTime() !== prepared.startsAt.getTime() || session.endsAt.getTime() !== prepared.endsAt.getTime() ||
+            session.series.programId !== prepared.programId || session.series.cohortId !== prepared.cohortId) return false
+          const ids = await eligibleRecipients(tx, prepared.programId, prepared.cohortId)
+          if (!ids.length) return false
+          const rows = await tx.notificationOutbox.findMany({
+            where: { idempotencyKey: { in: ids.map(id => reminderKey(session.id, item.kind, id)) } },
+            select: { status: true, recipients: { select: { status: true } } },
+          })
+          if (rows.length !== ids.length || rows.some(row => row.status !== 'SENT' && !row.recipients.some(r => r.status === 'SENT'))) return false
+          const is24h = item.kind === 'BEFORE_24H'
+          const claim = await tx.lectureSession.updateMany({
+            where: { id: session.id, ...(is24h ? { reminder24hSentAt: null } : { reminder15mSentAt: null }) },
+            data: is24h ? { reminder24hSentAt: new Date() } : { reminder15mSentAt: new Date() },
+          })
+          return claim.count === 1
+        })
+        if (confirmed) {
+          if (item.kind === 'BEFORE_24H') sent24h++
+          else sent15m++
+        } else pending++
+      } catch (error) {
+        errors++
+        console.error('lecture reminder delivery failed', item.sessionId, item.kind, error)
+      }
     }
-    const claim = item.kind === 'BEFORE_24H'
-      ? await db.lectureSession.updateMany({
-          where: { ...scheduledSlot, reminder24hSentAt: null },
-          data: { reminder24hSentAt: claimAt },
-        })
-      : await db.lectureSession.updateMany({
-          where: { ...scheduledSlot, reminder15mSentAt: null },
-          data: { reminder15mSentAt: claimAt },
-        })
-    if (claim.count !== 1) continue
-
-    const when = formatWhen(session.startsAt, session.series.timezone)
-    const is24h = item.kind === 'BEFORE_24H'
-    await notifyProgramStudents(session.series.programId, {
-      type: is24h ? 'LECTURE_REMINDER_24H' : 'LECTURE_REMINDER_15M',
-      title: is24h ? 'تذكير بمحاضرة' : 'محاضرتك تبدأ قريبًا',
-      body: is24h
-        ? `تذكير: محاضرة «${session.title}» في برنامج «${session.series.program.titleAr}» تبدأ في ${when}.`
-        : `محاضرة «${session.title}» في برنامج «${session.series.program.titleAr}» تبدأ في ${when} — الانضمام يفتح قبل الموعد بـ 15 دقيقة.`,
-      emailSubject: is24h ? 'تذكير بمحاضرة في برنامجك' : 'محاضرتك تبدأ قريبًا',
-    }, studentIds)
-    if (is24h) sent24h += 1
-    else sent15m += 1
+  } catch (error) {
+    errors++
+    console.error('lecture reminder scan failed', error)
   }
-
-  return NextResponse.json(redactDeep({ ok: true, sent24h, sent15m }))
+  return NextResponse.json(redactDeep({ ok: errors === 0, sent24h, sent15m, ...(errors ? { errors } : {}), ...(pending ? { pending } : {}) }), { status: errors ? 503 : 200 })
 }
