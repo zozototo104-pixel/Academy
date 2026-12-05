@@ -200,6 +200,40 @@ pgTest('receipt, confirmation and release have independent effects on catalog an
   await checkStoredPdf()
 })
 
+pgTest('AI catalogue and student context never disclose unreleased progressive book evidence', async () => {
+  const hidden=prefix+'-hidden-book', marker='UNRELEASED_MATERIAL_'+prefix
+  const visibleMarker='RELEASED_MATERIAL_'+prefix, legacyMarker='CLASSIC_MATERIAL_'+prefix
+  const unitId=hidden+'-unit', examId=hidden+'-exam'
+  await db.book.create({data:{id:hidden,programId:pid,title:marker,description:marker,textContent:marker}})
+  await db.book.update({where:{id:bookId},data:{description:visibleMarker,textContent:visibleMarker}})
+  await db.book.update({where:{id:classic+'-book'},data:{description:legacyMarker}})
+  await db.unit.create({data:{id:unitId,programId:pid,sourceBookId:hidden,order:1,title:marker,summary:marker,content:'[]',status:'APPROVED'}})
+  await db.questionBankItem.create({data:{programId:pid,bookId:hidden,type:'SHORT',text:'Test question',sourceEvidence:marker,sourceBookTitle:marker,status:'APPROVED'}})
+  await db.programStudyGuide.create({data:{programId:pid,unitId,title:marker,overview:marker}})
+  await db.programExam.create({data:{id:examId,programId:pid,title:'QA exam',booksUsed:marker,questions:{create:{order:1,type:'SHORT',text:'Test question',sourceEvidence:marker,sourceBookTitle:marker}}}})
+  const {buildScopedProgramCatalogSnapshot}=await import('../../src/lib/ai-context-builder')
+  const {buildSupervisorContext}=await import('../../src/lib/supervisor-ai')
+  for(const scope of ['PUBLIC_VISITOR','WHATSAPP_VISITOR','STUDENT_SUPERVISOR','HUMAN_SUPERVISOR'] as const){
+    const context=await buildScopedProgramCatalogSnapshot({scope})
+    expect(context).toContain(legacyMarker)
+    expect(context).not.toContain(marker)
+    expect(context).not.toContain(visibleMarker)
+  }
+  const adminContext=await buildScopedProgramCatalogSnapshot({scope:'ADMIN_ASSISTANT'})
+  expect(adminContext).toContain(marker)
+  const studentContext=await buildSupervisorContext(first.id)
+  expect(studentContext).toContain(visibleMarker)
+  expect(studentContext).toContain(legacyMarker)
+  expect(studentContext).not.toContain(marker)
+  const outsiderContext=await buildSupervisorContext(outsider.id)
+  expect(outsiderContext).not.toContain(marker)
+  expect(outsiderContext).not.toContain(visibleMarker)
+  // The legacy student still has their existing academic context; we did
+  // not delete or regenerate any curriculum, assessment or knowledge rows.
+  expect(await db.questionBankItem.count({where:{programId:pid,bookId:hidden}})).toBe(1)
+  expect(await db.programExam.count({where:{id:examId}})).toBe(1)
+})
+
 pgTest('turning off unused deferred enrollment restores the ordinary catalog and file access', async () => {
   await db.programLearningPlan.create({data:{
     programId:classic, supervisorId:supervisor.id, status:'APPROVED',
