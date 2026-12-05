@@ -63,7 +63,10 @@ export function LearningMaterialsWorkspace({programId,admin}:{programId:string;a
     catch(e){setData({materials:[],books:[],lectures:[],cohorts:[],releaseEnabled:false,semestersCount:null,canPlan:false});setError(e instanceof Error?e.message:'تعذر تحميل المواد')}
     finally{setLoading(false)}
   },[programId])
-  useEffect(()=>{void load()},[load])
+  useEffect(()=>{
+    const timer=window.setTimeout(()=>{void load()},0)
+    return ()=>window.clearTimeout(timer)
+  },[load])
   async function save(method:'POST'|'PATCH',body:Record<string,unknown>){
     setBusy(true);setError('')
     try{await api('/api/learning-materials',{method,body:JSON.stringify(body)});await load();return true}
