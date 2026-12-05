@@ -81,10 +81,10 @@ export function LearningMaterialsWorkspace({programId,admin}:{programId:string;a
   return <Card><CardContent className="min-w-0 space-y-4 p-4">
     <div className="flex flex-wrap justify-between gap-2"><div><h3 className="font-black">جدول تسليم المواد والمحاضرات</h3><p className="text-xs leading-6 text-slate-600">تابع تسليم الكتب من المحاضر ثم اربطها بالكتب المضافة بالطريقة المعتادة. تأكيد الاستلام لا يعني اعتماد المنهج أو اكتمال تحليل الذكاء.</p></div><Button type="button" variant="outline" disabled={busy||loading} onClick={load}>تحديث</Button></div>
     {error&&<p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p>}
-    {data.canPlan&&<form className="grid gap-2 sm:grid-cols-3" onSubmit={submit}>
-      <label className="space-y-1 text-xs font-bold">المادة المطلوبة<Input required maxLength={180} value={title} onChange={e=>setTitle(e.target.value)} disabled={busy||loading}/></label>
-      <label className="space-y-1 text-xs font-bold">الفصل<Input required type="number" min={1} max={Math.min(data.semestersCount??12,12)} value={semester} onChange={e=>setSemester(e.target.value)} disabled={busy||loading}/></label>
-      <label className="space-y-1 text-xs font-bold">موعد التسليم (توقيت جهازك)<Input required type="datetime-local" value={due} onChange={e=>setDue(e.target.value)} disabled={busy||loading}/></label>
+    {data.canPlan&&<form className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3" onSubmit={submit}>
+      <label className="min-w-0 max-w-full space-y-1 text-xs font-bold">المادة المطلوبة<Input required maxLength={180} value={title} onChange={e=>setTitle(e.target.value)} disabled={busy||loading}/></label>
+      <label className="min-w-0 max-w-full space-y-1 text-xs font-bold">الفصل<Input required type="number" min={1} max={Math.min(data.semestersCount??12,12)} value={semester} onChange={e=>setSemester(e.target.value)} disabled={busy||loading}/></label>
+      <label className="min-w-0 max-w-full space-y-1 text-xs font-bold">موعد التسليم (توقيت جهازك)<Input required type="datetime-local" value={due} onChange={e=>setDue(e.target.value)} disabled={busy||loading}/></label>
       <div className="sm:col-span-3"><Button type="submit" disabled={busy||loading||!title.trim()||!due}>إضافة مادة مطلوبة</Button></div>
     </form>}
     {loading?<p role="status" className="text-xs">جارٍ التحميل…</p>:<>
