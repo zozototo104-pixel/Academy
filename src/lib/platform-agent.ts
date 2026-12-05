@@ -1,4 +1,5 @@
 import { db } from '@/lib/db'
+import { hasRestrictedCurriculum, publicCurriculumProgram } from '@/lib/learning-material-policy'
 import { ACADEMY_INFO } from '@/lib/academyData'
 import { OFFICIAL_INFO_UNAVAILABLE_REPLY, chatComplete, type SupervisorPersona } from '@/lib/ai'
 import { buildScopedDirectProgramBooksResult, buildScopedProgramCatalogSnapshot } from '@/lib/ai-context-builder'
@@ -477,7 +478,7 @@ function asksAboutProgramBooks(query?: string | null) {
   return asksBooks && asksProgram
 }
 
-async function buildDirectProgramBooksReply(query?: string | null) {
+async function buildDirectProgramBooksReply(query?: string | null, admin = false) {
   if (!asksAboutProgramBooks(query)) return null
   const programs = await db.program.findMany({
     orderBy: [{ active: 'desc' }, { order: 'asc' }, { titleAr: 'asc' }],
@@ -487,13 +488,15 @@ async function buildDirectProgramBooksReply(query?: string | null) {
       titleEn: true,
       category: true,
       active: true,
-      books: { orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], take: 30, select: { title: true, titleEn: true, author: true, semester: true, description: true } },
-      units: { orderBy: [{ semester: 'asc' }, { order: 'asc' }], take: 12, select: { title: true, semester: true, status: true } },
+      learningPlan: { select: { deferredEnrollmentEnabled: true, progressiveMaterialsEnabled: true } },
+      books: { where: admin ? {} : { program: publicCurriculumProgram }, orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], take: 30, select: { title: true, titleEn: true, author: true, semester: true, description: true } },
+      units: { where: admin ? {} : { program: publicCurriculumProgram }, orderBy: [{ semester: 'asc' }, { order: 'asc' }], take: 12, select: { title: true, semester: true, status: true } },
     },
   }).catch(() => [])
   if (!programs.length) return null
 
   const scored = (programs as any[])
+    .map((row) => !admin && hasRestrictedCurriculum(row.learningPlan) ? { ...row, books: [], units: [] } : row)
     .map((program) => ({ program, score: scoreCatalogProgram(program, query) }))
     .sort((a, b) => (b.score - a.score) || Number(b.program.active) - Number(a.program.active) || String(a.program.titleAr || '').localeCompare(String(b.program.titleAr || ''), 'ar'))
   const focused = scored.filter((item) => item.score > 0)
@@ -599,8 +602,9 @@ async function buildPublicPlatformSnapshot(query?: string | null): Promise<strin
         description: true,
         registrationStatus: true,
         academicReadinessStatus: true,
-        books: { orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], take: 8, select: { title: true, titleEn: true, author: true, semester: true, description: true } },
-        units: { orderBy: [{ semester: 'asc' }, { order: 'asc' }], take: 8, select: { title: true, semester: true, summary: true, status: true } },
+        learningPlan: { select: { deferredEnrollmentEnabled: true, progressiveMaterialsEnabled: true } },
+        books: { where: { program: publicCurriculumProgram }, orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], take: 8, select: { title: true, titleEn: true, author: true, semester: true, description: true } },
+        units: { where: { program: publicCurriculumProgram }, orderBy: [{ semester: 'asc' }, { order: 'asc' }], take: 8, select: { title: true, semester: true, summary: true, status: true } },
         _count: { select: { books: true, units: true, assignments: true, programExams: true, enrollments: true } },
       },
     }).catch(() => [])
@@ -608,6 +612,7 @@ async function buildPublicPlatformSnapshot(query?: string | null): Promise<strin
     const source = programs
 
     const scored = (source as any[])
+      .map(row => hasRestrictedCurriculum(row.learningPlan) ? { ...row, books: [], units: [], assignments: [], programExams: [], _count: { books: 0, units: 0, assignments: 0, programExams: 0, knowledgeItems: 0, questionBankItems: 0, enrollments: 0 } } : row)
       .map((program) => ({ program, score: scoreCatalogProgram(program, query) }))
       .sort((a, b) => (b.score - a.score) || String(a.program.category || '').localeCompare(String(b.program.category || ''), 'ar') || String(a.program.titleAr || '').localeCompare(String(b.program.titleAr || ''), 'ar'))
 
@@ -741,16 +746,18 @@ async function buildAcademicProgramCatalogSnapshot(query?: string | null): Promi
         description: true,
         academicReadinessStatus: true,
         registrationStatus: true,
-        books: { orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], take: 20, select: { title: true, titleEn: true, author: true, semester: true, description: true } },
-        units: { orderBy: [{ semester: 'asc' }, { order: 'asc' }], take: 12, select: { title: true, semester: true, status: true, summary: true } },
-        assignments: { where: { status: 'PUBLISHED' }, orderBy: [{ semester: 'asc' }, { updatedAt: 'desc' }], take: 8, select: { title: true, type: true, semester: true, points: true } },
-        programExams: { orderBy: [{ semester: 'asc' }, { updatedAt: 'desc' }], take: 8, select: { title: true, semester: true, status: true, passScore: true, booksUsed: true } },
+        learningPlan: { select: { deferredEnrollmentEnabled: true, progressiveMaterialsEnabled: true } },
+        books: { where: { program: publicCurriculumProgram }, orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], take: 20, select: { title: true, titleEn: true, author: true, semester: true, description: true } },
+        units: { where: { program: publicCurriculumProgram }, orderBy: [{ semester: 'asc' }, { order: 'asc' }], take: 12, select: { title: true, semester: true, status: true, summary: true } },
+        assignments: { where: { status: 'PUBLISHED', program: publicCurriculumProgram }, orderBy: [{ semester: 'asc' }, { updatedAt: 'desc' }], take: 8, select: { title: true, type: true, semester: true, points: true } },
+        programExams: { where: { program: publicCurriculumProgram }, orderBy: [{ semester: 'asc' }, { updatedAt: 'desc' }], take: 8, select: { title: true, semester: true, status: true, passScore: true, booksUsed: true } },
         _count: { select: { books: true, units: true, knowledgeItems: true, questionBankItems: true, assignments: true, programExams: true, enrollments: true } },
       },
     }).catch(() => [])
 
     if (!programCatalog.length) return ''
     const scored = (programCatalog as any[])
+      .map(row => hasRestrictedCurriculum(row.learningPlan) ? { ...row, books: [], units: [], assignments: [], programExams: [], _count: { books: 0, units: 0, assignments: 0, programExams: 0, knowledgeItems: 0, questionBankItems: 0, enrollments: 0 } } : row)
       .map((program) => ({ program, score: scoreCatalogProgram(program, query) }))
       .sort((a, b) => (b.score - a.score) || String(a.program.category || '').localeCompare(String(b.program.category || ''), 'ar') || String(a.program.titleAr || '').localeCompare(String(b.program.titleAr || ''), 'ar'))
     const focused = scored.filter((item) => item.score > 0).slice(0, 10)
@@ -1071,7 +1078,7 @@ export async function platformAgentComplete(opts: {
         diagnostics: { ...directBooksResult.diagnostics, role: user.role, mode: opts.mode || 'TEXT' },
       })
     }
-    const directBooksReply = directBooksResult?.reply || await buildDirectProgramBooksReply(last).catch(() => null)
+    const directBooksReply = directBooksResult?.reply || await buildDirectProgramBooksReply(last, user.role === 'ADMIN').catch(() => null)
     if (directBooksReply) return { reply: directBooksReply, agent: 'ADMIN_QUALITY', engine: 'LOCAL_RULE' }
   }
   const intentAnalysis = await analyzeConversationIntent(opts.messages, { channel: opts.mode || 'WEB', role: user?.role, deadlineMs: opts.deadlineMs })
@@ -1217,7 +1224,7 @@ export async function platformAgentStream(opts: {
         diagnostics: { ...directBooksResult.diagnostics, role: user.role, mode: opts.mode || 'TEXT' },
       })
     }
-    const directBooksReply = directBooksResult?.reply || await buildDirectProgramBooksReply(last).catch(() => null)
+    const directBooksReply = directBooksResult?.reply || await buildDirectProgramBooksReply(last, user.role === 'ADMIN').catch(() => null)
     if (directBooksReply) {
       await emit(directBooksReply)
       return { reply: directBooksReply, agent: 'ADMIN_QUALITY', engine: 'LOCAL_RULE' }
