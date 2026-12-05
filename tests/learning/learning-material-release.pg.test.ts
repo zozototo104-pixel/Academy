@@ -201,8 +201,11 @@ pgTest('receipt, confirmation and release have independent effects on catalog an
 })
 
 pgTest('AI catalogue and student context never disclose unreleased progressive book evidence', async () => {
-  const hidden=prefix+'-hidden-book', marker='UNRELEASED_MATERIAL_'+prefix
-  const visibleMarker='RELEASED_MATERIAL_'+prefix, legacyMarker='CLASSIC_MATERIAL_'+prefix
+  // Alphabetic canaries cannot be mistaken for phone numbers by the real
+  // student context's contact-data scrubber; assert complete distinct tokens.
+  const canary=prefix.replace(/[0-9]/g,d=>String.fromCharCode(97+Number(d))).replace(/-/g,'_')
+  const hidden=prefix+'-hidden-book', marker='HIDDEN_CONTENT_'+canary
+  const visibleMarker='RELEASED_MATERIAL_'+canary, legacyMarker='CLASSIC_MATERIAL_'+canary
   const unitId=hidden+'-unit', examId=hidden+'-exam'
   await db.book.create({data:{id:hidden,programId:pid,title:marker,description:marker,textContent:marker}})
   await db.book.update({where:{id:bookId},data:{description:visibleMarker,textContent:visibleMarker}})
