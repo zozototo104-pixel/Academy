@@ -475,6 +475,9 @@ async function testStudentProgramNavigationInBrowser() {
         if (path === '/api/my/academic-memory') return json({ memory: null })
         if (path === '/api/my/micro-credentials') return json({ earned: [], available: [] })
         if (path === '/api/my/dashboard-summary') return json(null)
+        // The original student-navigation fixture contains only traditional
+        // enrollments. The additive cohort endpoint is empty for these users.
+        if (path === '/api/my/learning-cohorts') return json({ cohorts: [] })
         if (path === '/api/service-deliverables') return json({ deliverables: [] })
         if (path === '/api/my/guide-video') {
           if (url.searchParams.get('programId') !== 'active') return json({}, 404)
