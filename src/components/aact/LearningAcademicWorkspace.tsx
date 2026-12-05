@@ -50,7 +50,10 @@ export function LearningAcademicWorkspace({programId}:{programId:string}){
     catch(e){setReport(null);setError(e instanceof Error?e.message:'تعذر تحميل مؤشرات الرقابة')}
     finally{setLoading(false)}
   },[programId])
-  useEffect(()=>{void load()},[load])
+  useEffect(()=>{
+    const timer=window.setTimeout(()=>{void load()},0)
+    return ()=>window.clearTimeout(timer)
+  },[load])
   return <Card><CardContent className="min-w-0 space-y-4 p-4">
     <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="font-black">الرقابة الأكاديمية والتقييمات</h3><p className="text-xs leading-6 text-slate-600">متابعة فعلية للفصول من السجلات الحالية، دون توليد جديد أو تغيير درجات أو صلاحيات الطالب.</p></div><Button type="button" variant="outline" disabled={loading} onClick={load}>تحديث المؤشرات</Button></div>
     {error&&<p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p>}
