@@ -158,12 +158,15 @@ export function LearningPlansWorkspace({surface}:{surface:'admin'|'supervisor'})
       </div>}
     </CardContent></Card>
     {creating&&admin&&!loading&&<Card><CardContent className="space-y-3 p-4"><SettingsEditor programs={data.programs??[]} supervisors={data.supervisors??[]} busy={busy} save={(programId,settings)=>save('POST',{programId,settings})}/><Button type="button" variant="ghost" disabled={busy} onClick={()=>setCreating(false)}>إلغاء</Button></CardContent></Card>}
-    {plan&&!creating&&<Card><CardContent className="p-4"><PlanEditor key={plan.programId+':'+plan.revision} plan={plan} admin={admin} supervisors={data.supervisors??[]} busy={busy} save={body=>save('PATCH',body)} publish={publish}/></CardContent></Card>}
-    {plan&&!creating&&!loading&&<LearningSharedOverview key={'overview:'+plan.programId+':'+plan.revision} programId={plan.programId}/>}
-    {plan&&!creating&&!loading&&<LearningCohortsWorkspace key={plan.programId+':'+plan.revision} programId={plan.programId} planApproved={plan.status==='APPROVED'} admin={admin}/>}
-    {plan&&!creating&&!loading&&<LearningLecturersWorkspace key={'lecturers:'+plan.programId} programId={plan.programId} admin={admin}/>}
+    {plan&&!creating&&<LearningSharedOverview key={'overview:'+plan.programId} programId={plan.programId} planRevision={plan.revision} sections={{
+      plan:<Card><CardContent className="p-4"><PlanEditor key={plan.programId+':'+plan.revision} plan={plan} admin={admin} supervisors={data.supervisors??[]} busy={busy} save={body=>save('PATCH',body)} publish={publish}/></CardContent></Card>,
+      roster:!loading&&<>
+        <LearningCohortsWorkspace key={plan.programId+':'+plan.revision} programId={plan.programId} planApproved={plan.status==='APPROVED'} admin={admin}/>
+        <LearningLecturersWorkspace key={'lecturers:'+plan.programId} programId={plan.programId} admin={admin}/>
+      </>,
+      materials:!loading&&<LearningMaterialsWorkspace key={'materials:'+plan.programId+':'+plan.revision} programId={plan.programId} admin={admin}/>,
+      academic:!loading&&<LearningAcademicWorkspace key={'academic:'+plan.programId+':'+plan.revision} programId={plan.programId}/>,
+    }}/>}
     {!admin&&<OwnLecturerWorkspace/>}
-    {plan&&!creating&&!loading&&<LearningMaterialsWorkspace key={'materials:'+plan.programId+':'+plan.revision} programId={plan.programId} admin={admin}/>}
-    {plan&&!creating&&!loading&&<LearningAcademicWorkspace key={'academic:'+plan.programId+':'+plan.revision} programId={plan.programId}/>}
   </section>
 }
