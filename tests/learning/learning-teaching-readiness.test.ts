@@ -23,6 +23,16 @@ describe('first teaching session readiness',()=>{
     expect(firstTeachingSessionErrors(session,{...staff,status:'SUSPENDED'},cohort,now)).toContain('lecturerInactive')
     expect(firstTeachingSessionErrors(session,staff,cohort,end)).toContain('lectureTime')
   })
+  test('protected Zoom requires the original passcode and a numeric join URL',()=>{
+    const protectedSession={...session,meetingUrl:session.meetingUrl+'?pwd=encrypted-invitation-token'}
+    expect(firstTeachingSessionErrors({...protectedSession,meetingPasscode:null},staff,cohort,now)).toContain('lecturePasscode')
+    expect(firstTeachingSessionErrors({...protectedSession,meetingPasscode:'   '},staff,cohort,now)).toContain('lecturePasscode')
+    expect(firstTeachingSessionErrors(protectedSession,staff,cohort,now)).toEqual([])
+    expect(firstTeachingSessionErrors({...session,meetingPasscode:null},staff,cohort,now)).toEqual([])
+    expect(liveTeachingLinkValid('ZOOM','https://zoom.us/my/teacher')).toBe(false)
+    expect(liveTeachingLinkValid('ZOOM','https://zoom.us/wc/join/123456789')).toBe(false)
+    expect(teachingSessionFingerprint({...session,meetingPasscode:'changed'},staff)).not.toBe(teachingSessionFingerprint(session,staff))
+  })
   test('any change in link, dates or instructor invalidates a previous approval',()=>{
     const before=teachingSessionFingerprint(session,staff)
     expect(before).toHaveLength(64)
