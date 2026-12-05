@@ -502,6 +502,7 @@ model ProgramLearningPlan {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
   cohorts         LearningCohort[]
+  materials       LearningMaterialMilestone[]
 
   @@index([supervisorId, status])
 }
@@ -547,6 +548,31 @@ model LearningCohortMember {
 
   @@unique([cohortId, enrollmentId])
   @@index([enrollmentId])
+}
+
+enum LearningMaterialStatus {
+  EXPECTED
+  RECEIVED
+  CONFIRMED
+}
+
+// Optional delivery checklist, independent of the current AI and study pipeline.
+model LearningMaterialMilestone {
+  id String @id @default(cuid())
+  programId String
+  plan ProgramLearningPlan @relation(fields: [programId], references: [programId], onDelete: Cascade)
+  title String
+  semester Int
+  dueAt DateTime
+  status LearningMaterialStatus @default(EXPECTED)
+  bookId String?
+  book Book? @relation(fields: [bookId], references: [id], onDelete: SetNull)
+  revision Int @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([programId, dueAt])
+  @@index([bookId])
 }
 
 enum LectureDeliveryMode {
@@ -2445,6 +2471,7 @@ model Book {
   repairJobs BookRepairJob[]
   outlines BookOutline[]
   uploadChunks BookUploadChunk[]
+  learningMilestones LearningMaterialMilestone[]
 }
 
 model BookOutline {

@@ -16,6 +16,7 @@ mock.module('@/lib/auth',()=>({requireUser:async()=>actor}))
 const plans=await import('../../src/app/api/learning-plans/route')
 const cohorts=await import('../../src/app/api/learning-cohorts/route')
 const studentCohorts=await import('../../src/app/api/my/learning-cohorts/route')
+const materials=await import('../../src/app/api/learning-materials/route')
 const userIds=[admin.id,supervisor.id,outsider.id,...students.map(s=>s.id)]
 const eid=(s:string)=>tag+'-enrollment-'+s
 const request=(path:string,method='GET',body?:unknown)=>new NextRequest('http://localhost/api/'+path,{method,...(body?{body:JSON.stringify(body),headers:{'content-type':'application/json'}}:{})})
@@ -28,6 +29,8 @@ beforeAll(async()=>{
 afterAll(async()=>{
   if(url){
     await raw.auditLog.deleteMany({where:{actorId:{in:userIds}}})
+    await raw.learningMaterialMilestone.deleteMany({where:{programId}})
+    await raw.book.deleteMany({where:{programId:{in:[programId,otherProgram]}}})
     await raw.learningCohortMember.deleteMany({where:{cohort:{programId}}})
     await raw.learningCohort.deleteMany({where:{programId}})
     await raw.programLearningPlan.deleteMany({where:{programId}})
@@ -58,6 +61,33 @@ pgTest('shared planning and cohort scheduling on PostgreSQL: scope, races, count
     expect(res.status).toBe(201)
     return (await res.json()).cohort as {id:string;revision:number}
   }
+  // Reuse existing Book records without changing their source or reading state.
+  const book=await raw.book.create({data:{programId,title:'Lecture reading',semester:1,link:'https://example.test/reading'}})
+  const foreignBook=await raw.book.create({data:{programId:otherProgram,title:'Foreign book',semester:1,link:'https://example.test/other'}})
+  const wrongSemester=await raw.book.create({data:{programId,title:'Wrong semester',semester:2,link:'https://example.test/wrong'}})
+  const emptyBook=await raw.book.create({data:{programId,title:'No source',semester:1}})
+  actor=supervisor
+  const response=await materials.POST(request('learning-materials','POST',{programId,title:'First reading',semester:1,dueAt:new Date(Date.now()+86400000).toISOString()}))
+  expect(response.status).toBe(201)
+  const materialId=(await response.json()).material.id
+  const changeMaterial=(revision:number,action:string,extra:Record<string,unknown>={})=>materials.PATCH(request('learning-materials','PATCH',{materialId,revision,action,...extra}))
+  for(const id of [foreignBook.id,wrongSemester.id,emptyBook.id])expect((await changeMaterial(1,'receive',{bookId:id})).status).toBe(400)
+  expect((await changeMaterial(1,'receive',{bookId:book.id})).status).toBe(200)
+  expect((await changeMaterial(1,'receive',{bookId:book.id})).status).toBe(409)
+  expect((await changeMaterial(2,'confirm')).status).toBe(403)
+  actor=outsider
+  expect((await materials.GET(request('learning-materials?programId='+programId))).status).toBe(404)
+  expect((await changeMaterial(2,'confirm')).status).toBe(404)
+  actor=admin
+  expect((await changeMaterial(2,'confirm')).status).toBe(200)
+  const data=await (await materials.GET(request('learning-materials?programId='+programId))).json()
+  expect(data.materials[0].sourcePresent).toBe(true)
+  expect(data.materials[0].book.link).toBeUndefined()
+  expect(await raw.book.findUniqueOrThrow({where:{id:book.id}})).toEqual(book)
+  await raw.book.delete({where:{id:book.id}})
+  const missing=await (await materials.GET(request('learning-materials?programId='+programId))).json()
+  expect(missing.materials[0].sourcePresent).toBe(false)
+  expect((await changeMaterial(3,'reopen')).status).toBe(200)
   const a=await create('First'),b=await create('Second')
   const get=async()=>await (await cohorts.GET(request('learning-cohorts?programId='+programId+'&candidates=1'))).json()
   const change=(cohortId:string,revision:number,action:string,extra:Record<string,unknown>={})=>cohorts.PATCH(request('learning-cohorts','PATCH',{cohortId,revision,action,...extra}))

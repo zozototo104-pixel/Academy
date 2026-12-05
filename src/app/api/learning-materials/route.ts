@@ -1,0 +1,107 @@
+import { NextRequest, NextResponse } from 'next/server'
+import type { Prisma } from '@prisma/client'
+import { z } from 'zod'
+import { db } from '@/lib/db'
+import { requireUser } from '@/lib/auth'
+import { notifyLearningStaff } from '@/lib/learning-notices'
+import { canManageMaterial, materialBookMatches, materialOverdue } from '@/lib/learning-material-policy'
+
+const id=z.string().trim().min(1).max(100)
+const date=z.string().datetime({offset:true}).transform(v=>new Date(v))
+const createSchema=z.object({programId:id,title:z.string().trim().min(1).max(180),semester:z.number().int().min(1).max(12),dueAt:date}).strict()
+const version={materialId:id,revision:z.number().int().positive()}
+const patchSchema=z.discriminatedUnion('action',[
+  z.object({...version,action:z.literal('receive'),bookId:id}).strict(),
+  z.object({...version,action:z.literal('confirm')}).strict(),
+  z.object({...version,action:z.literal('reopen')}).strict(),
+  z.object({...version,action:z.literal('reschedule'),dueAt:date}).strict(),
+])
+const bookSelect={id:true,title:true,programId:true,semester:true,linkReadStatus:true} as const
+// Filter in SQL; never return book text, URLs, storage keys or legacy base64.
+const sourceWhere:Prisma.BookWhereInput={OR:[{link:{not:''}},{storageKey:{not:''}},{fileUrl:{not:''}},{data:{not:''}}]}
+const planInclude={program:{select:{titleAr:true,semestersCount:true}}} as const
+class MaterialError extends Error {
+  constructor(message:string,readonly status:number){super(message)}
+}
+function fail(error:string,status:number){return NextResponse.json({error},{status})}
+function handle(error:unknown){
+  if(error instanceof MaterialError)return fail(error.message,error.status)
+  if(error instanceof Error&&error.message==='UNAUTHORIZED')return fail('غير مصرح',401)
+  if(error&&typeof error==='object'&&'code' in error&&['P2002','P2034'].includes(String(error.code)))return fail('تعارض مع تعديل آخر؛ حدّث الصفحة',409)
+  console.error('learning materials',error);return fail('تعذر تنفيذ العملية',500)
+}
+
+export async function GET(req:NextRequest){
+  try{
+    const actor=await requireUser()
+    if(!['ADMIN','SUPERVISOR'].includes(actor.role))return fail('غير مصرح',403)
+    const parsed=id.safeParse(req.nextUrl.searchParams.get('programId'))
+    if(!parsed.success)return fail('معرف البرنامج مطلوب',400)
+    const programId=parsed.data
+    const result=await db.$transaction(async tx=>{
+      const plan=await tx.programLearningPlan.findFirst({where:{programId,...(actor.role==='SUPERVISOR'?{supervisorId:actor.id}:{})},include:planInclude})
+      if(!plan)throw new MaterialError('الخطة غير موجودة',404)
+      const [rows,books,lectures]=await Promise.all([
+        tx.learningMaterialMilestone.findMany({where:{programId},include:{book:{select:bookSelect}},orderBy:[{semester:'asc'},{dueAt:'asc'}]}),
+        tx.book.findMany({where:{programId,...sourceWhere},select:bookSelect,orderBy:{title:'asc'}}),
+        tx.lectureSession.findMany({where:{series:{programId,active:true,...(actor.role==='SUPERVISOR'?{supervisorId:actor.id}:{})},startsAt:{gte:new Date()},status:{in:['SCHEDULED','RESCHEDULED']}},select:{id:true,title:true,startsAt:true,endsAt:true,provider:true,status:true},orderBy:{startsAt:'asc'},take:20}),
+      ])
+      const sources=new Set(books.map(b=>b.id))
+      const materials=rows.map(({book,...row})=>{
+        const matches=Boolean(book&&materialBookMatches(book,programId,row.semester))
+        const sourcePresent=Boolean(book&&matches&&sources.has(book.id))
+        return {...row,book:matches?book:null,sourcePresent,overdue:materialOverdue(row.status,sourcePresent,row.dueAt)}
+      })
+      return {materials,books,lectures,semestersCount:plan.program.semestersCount}
+    },{isolationLevel:'RepeatableRead'})
+    return NextResponse.json(result,{headers:{'Cache-Control':'private, no-store'}})
+  }catch(error){return handle(error)}
+}
+export async function POST(req:NextRequest){
+  try{
+    const actor=await requireUser()
+    if(!['ADMIN','SUPERVISOR'].includes(actor.role))return fail('غير مصرح',403)
+    const parsed=createSchema.safeParse(await req.json().catch(()=>null))
+    if(!parsed.success)return fail('بيانات المادة غير صالحة',400)
+    const input=parsed.data
+    const material=await db.$transaction(async tx=>{
+      const plan=await tx.programLearningPlan.findFirst({where:{programId:input.programId,...(actor.role==='SUPERVISOR'?{supervisorId:actor.id}:{})},include:planInclude})
+      if(!plan)throw new MaterialError('الخطة غير موجودة',404)
+      if(plan.program.semestersCount&&input.semester>plan.program.semestersCount)throw new MaterialError('الفصل خارج عدد فصول البرنامج',400)
+      const row=await tx.learningMaterialMilestone.create({data:input})
+      await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,action:'LEARNING_MATERIAL_CREATED',entity:'LearningMaterialMilestone',entityId:row.id,details:JSON.stringify(input)}})
+      return row
+    },{isolationLevel:'Serializable'})
+    return NextResponse.json({material},{status:201})
+  }catch(error){return handle(error)}
+}
+export async function PATCH(req:NextRequest){
+  try{
+    const actor=await requireUser()
+    if(!['ADMIN','SUPERVISOR'].includes(actor.role))return fail('غير مصرح',403)
+    const parsed=patchSchema.safeParse(await req.json().catch(()=>null))
+    if(!parsed.success)return fail('بيانات المادة غير صالحة',400)
+    const input=parsed.data
+    const material=await db.$transaction(async tx=>{
+      const row=await tx.learningMaterialMilestone.findFirst({where:{id:input.materialId,...(actor.role==='SUPERVISOR'?{plan:{supervisorId:actor.id}}:{})},include:{plan:{include:planInclude}}})
+      if(!row)throw new MaterialError('المادة غير موجودة',404)
+      if(row.revision!==input.revision)throw new MaterialError('تغيرت المادة؛ حدّث الصفحة',409)
+      if(!canManageMaterial(actor,row.plan.supervisorId,row.status,input.action))throw new MaterialError('الإجراء غير مسموح',403)
+      let data:{status?:typeof row.status;bookId?:string|null;dueAt?:Date}={}
+      if(input.action==='receive'||input.action==='confirm'){
+        const bookId=input.action==='receive'?input.bookId:row.bookId
+        const book=bookId?await tx.book.findFirst({where:{id:bookId,programId:row.programId,...sourceWhere},select:bookSelect}):null
+        if(!book||!materialBookMatches(book,row.programId,row.semester))throw new MaterialError('اربط المادة بكتاب من البرنامج والفصل الصحيح وله مصدر مسجل',400)
+        data={bookId:book.id,status:input.action==='receive'?'RECEIVED':'CONFIRMED'}
+      }else if(input.action==='reopen')data={status:'EXPECTED',bookId:null}
+      else data={dueAt:input.dueAt}
+      const updated=await tx.learningMaterialMilestone.updateMany({where:{id:row.id,revision:input.revision,status:row.status},data:{...data,revision:{increment:1}}})
+      if(updated.count!==1)throw new MaterialError('تغيرت المادة؛ حدّث الصفحة',409)
+      await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,action:'LEARNING_MATERIAL_UPDATED',entity:'LearningMaterialMilestone',entityId:row.id,details:JSON.stringify({action:input.action,previousStatus:row.status,previousRevision:row.revision,...data})}})
+      const title=input.action==='receive'?'مادة مستلمة للمراجعة':input.action==='confirm'?'تم تأكيد استلام المادة':input.action==='reopen'?'إعادة طلب المادة':'تغيير موعد تسليم المادة'
+      await notifyLearningStaff(tx,row.plan.supervisorId,title,'برنامج «'+row.plan.program.titleAr+'» — مادة «'+row.title+'». راجع جدول التسليم.')
+      return tx.learningMaterialMilestone.findUniqueOrThrow({where:{id:row.id}})
+    },{isolationLevel:'Serializable'})
+    return NextResponse.json({material})
+  }catch(error){return handle(error)}
+}
