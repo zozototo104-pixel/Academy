@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { redactDeep } from '@/lib/secret-crypto'
 import { isLecturesEnabled, isLecturesEnabledForProgram } from '@/lib/lectures/config'
-import { notifyProgramStudents } from '@/lib/lectures/manage'
+import { notifyProgramStudents, getProgramStudentIds } from '@/lib/lectures/manage'
 import { selectDueReminders } from '@/lib/lectures/reminders'
 
 export const runtime = 'nodejs'
@@ -37,7 +37,7 @@ export async function GET(request: NextRequest) {
     endsAt: Date
     reminder24hSentAt: Date | null
     reminder15mSentAt: Date | null
-    series: { programId: string; timezone: string; program: { titleAr: string } }
+    series: { programId: string; cohortId?: string | null; timezone: string; program: { titleAr: string } }
   }
 
   const now = new Date()
@@ -52,6 +52,7 @@ export async function GET(request: NextRequest) {
       series: {
         select: {
           programId: true,
+          cohortId: true,
           timezone: true,
           program: { select: { titleAr: true } },
         },
@@ -89,7 +90,7 @@ export async function GET(request: NextRequest) {
         ? `تذكير: محاضرة «${session.title}» في برنامج «${session.series.program.titleAr}» تبدأ في ${when}.`
         : `محاضرة «${session.title}» في برنامج «${session.series.program.titleAr}» تبدأ في ${when} — الانضمام يفتح قبل الموعد بـ 15 دقيقة.`,
       emailSubject: is24h ? 'تذكير بمحاضرة في برنامجك' : 'محاضرتك تبدأ قريبًا',
-    })
+    }, session.series.cohortId ? await getProgramStudentIds(session.series.programId, session.series.cohortId) : undefined)
     if (is24h) sent24h += 1
     else sent15m += 1
   }

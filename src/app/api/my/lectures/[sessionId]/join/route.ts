@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createHmac } from 'node:crypto'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
+import { isCohortLectureMember } from '@/lib/lectures/cohort-audience'
 import { checkDatabaseRateLimit } from '@/lib/rate-limit'
 import { canStudentAccessProgram } from '@/lib/lectures/access'
 import { isJoinWindowOpen, joinOpensAt } from '@/lib/lectures/student'
@@ -24,10 +25,10 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ se
 
     const session = await db.lectureSession.findUnique({
       where: { id: sessionId },
-      include: { series: { select: { programId: true, unitId: true } } },
+      include: { series: { select: { programId: true, unitId: true, cohortId: true } } },
     })
     if (!session) return NextResponse.json({ error: 'المحاضرة غير موجودة' }, { status: 404 })
-    if (!(await canStudentAccessProgram(user.id, session.series.programId))) {
+    if (!(await canStudentAccessProgram(user.id, session.series.programId)) || !(await isCohortLectureMember(user.id, session.series))) {
       return NextResponse.json({ error: 'المحاضرة غير موجودة' }, { status: 404 })
     }
     // بوابة الانتقال (المرحلة 5): محاضرة مربوطة بوحدة من فصل ٢+ لا

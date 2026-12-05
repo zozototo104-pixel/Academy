@@ -54,4 +54,5 @@ jobs:
       - run: bunx prisma migrate deploy
       - run: bun test --isolate tests/learning/
       - run: bun test --isolate tests/payments/payment-settlement.test.ts
+      - run: bun test --isolate tests/lectures/
       - run: bun run typecheck

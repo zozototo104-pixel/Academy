@@ -43,7 +43,7 @@ export async function supervisorProgramIds(actor: SupervisorActor): Promise<stri
   }
   const [apps, series] = await Promise.all([
     db.admissionApplication.findMany({ where: { supervisorId: actor.id, programId: { not: null } }, select: { programId: true }, distinct: ['programId'] }),
-    db.lectureSeries.findMany({ where: { supervisorId: actor.id }, select: { programId: true }, distinct: ['programId'] }),
+    db.lectureSeries.findMany({ where: { supervisorId: actor.id, cohortId: null }, select: { programId: true }, distinct: ['programId'] }),
   ])
   const ids = new Set<string>()
   for (const r of apps) if (r.programId) ids.add(r.programId)

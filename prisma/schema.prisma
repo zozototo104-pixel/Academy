@@ -539,6 +539,8 @@ model LearningCohort {
   members LearningCohortMember[]
   waitingRegistrations LearningWaitingRegistration[]
   activatedAt DateTime?
+  lectureSeries LectureSeries[]
+  lectureVideos LectureVideoResource[]
 
   @@unique([programId, title])
   @@index([programId, status])
@@ -667,6 +669,8 @@ model LectureSeries {
   id String @id @default(cuid())
   programId String
   program Program @relation(fields: [programId], references: [id], onDelete: Cascade)
+  cohortId String?
+  cohort LearningCohort? @relation(fields: [cohortId], references: [id], onDelete: Restrict)
   unitId String?
   unit Unit? @relation(fields: [unitId], references: [id], onDelete: SetNull)
   supervisorId String
@@ -688,6 +692,7 @@ model LectureSeries {
   @@index([programId, active])
   @@index([supervisorId])
   @@index([unitId])
+  @@index([cohortId])
 }
 
 model LectureSession {
@@ -740,6 +745,8 @@ model LectureVideoResource {
   id String @id @default(cuid())
   programId String
   program Program @relation(fields: [programId], references: [id], onDelete: Cascade)
+  cohortId String?
+  cohort LearningCohort? @relation(fields: [cohortId], references: [id], onDelete: Restrict)
   unitId String?
   unit Unit? @relation(fields: [unitId], references: [id], onDelete: SetNull)
   sessionId String?
@@ -764,6 +771,7 @@ model LectureVideoResource {
   watchProgress LectureWatchProgress[]
 
   @@index([programId, status, order])
+  @@index([cohortId])
   @@index([sessionId])
   @@index([unitId])
 }

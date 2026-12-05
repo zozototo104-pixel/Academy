@@ -5,6 +5,7 @@ import { audit, notify } from '@/lib/notify'
 import { sendEmail } from '@/lib/mailer'
 import { isLecturesEnabledForProgram } from './config'
 import { safeAuditDetails } from './audit'
+import { activatedCohortWhere } from './cohort-audience'
 
 // Authenticated actor allowed to manage lectures at all; per-series and
 // per-program scope is checked separately on every action.
@@ -52,15 +53,15 @@ export function canManageSession(
 export async function canManageProgram(actor: LectureActor, programId: string): Promise<boolean> {
   if (isAdmin(actor)) return true
   const owned = await db.lectureSeries.findFirst({
-    where: { programId, supervisorId: actor.id },
+    where: { programId, supervisorId: actor.id, cohortId: null },
     select: { id: true },
   })
   return Boolean(owned)
 }
 
-export async function getProgramStudentIds(programId: string): Promise<string[]> {
+export async function getProgramStudentIds(programId: string, cohortId?: string | null): Promise<string[]> {
   const enrollments = await db.enrollment.findMany({
-    where: { programId, status: 'ACTIVE' },
+    where: { programId, status: 'ACTIVE', ...(cohortId ? { cohortMemberships: { some: { releasedAt: null, cohortId, cohort: activatedCohortWhere(programId) } } } : {}) },
     include: { program: { select: studyPeriodFields } },
   })
   const seen = new Set<string>()

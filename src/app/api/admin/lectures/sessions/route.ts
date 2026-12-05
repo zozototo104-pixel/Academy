@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
-import { auditLecture, canManageSeries, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
+import { auditLecture, canManageSeries, getProgramStudentIds, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
 import { isLecturesEnabled } from '@/lib/lectures/config'
 import { isValidDateYmd, isValidTimeHm, zonedTimeToUtc } from '@/lib/lectures/recurrence'
 
@@ -64,7 +64,7 @@ export async function POST(req: NextRequest) {
       title: 'محاضرة جديدة',
       body: `أُضيفت محاضرة «${session.title}» إلى برنامجك. الموعد: ${startsAt.toISOString()}.`,
       emailSubject: 'محاضرة جديدة في برنامجك',
-    })
+    }, series.cohortId ? await getProgramStudentIds(series.programId, series.cohortId) : undefined)
     await auditLecture(actor, 'LECTURE_SESSION_CREATED', 'LectureSession', session.id, {
       seriesId: series.id,
       programId: series.programId,

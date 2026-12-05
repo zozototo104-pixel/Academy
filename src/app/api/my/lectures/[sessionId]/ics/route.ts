@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
+import { isCohortLectureMember } from '@/lib/lectures/cohort-audience'
 import { LECTURE_SESSION_INCLUDE, canStudentAccessProgram } from '@/lib/lectures/access'
 import { buildLectureIcs } from '@/lib/lectures/ics'
 
@@ -14,7 +15,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ ses
       include: LECTURE_SESSION_INCLUDE,
     })
     if (!session) return NextResponse.json({ error: 'المحاضرة غير موجودة' }, { status: 404 })
-    if (!(await canStudentAccessProgram(user.id, session.series.programId))) {
+    if (!(await canStudentAccessProgram(user.id, session.series.programId)) || !(await isCohortLectureMember(user.id, session.series))) {
       return NextResponse.json({ error: 'المحاضرة غير موجودة' }, { status: 404 })
     }
     const ics = buildLectureIcs({

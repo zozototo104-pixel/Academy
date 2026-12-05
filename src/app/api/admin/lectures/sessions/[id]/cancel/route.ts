@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { auditLecture, canManageSession, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
+import { auditLecture, canManageSession, getProgramStudentIds, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
 import { isLecturesEnabled } from '@/lib/lectures/config'
 
 // POST /api/admin/lectures/sessions/[id]/cancel — إلغاء لقاء مع إشعار
@@ -14,7 +14,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     const { id } = await params
     const session = await db.lectureSession.findUnique({
       where: { id },
-      include: { series: { select: { supervisorId: true, programId: true } } },
+      include: { series: { select: { supervisorId: true, programId: true, cohortId: true } } },
     })
     if (!session) return NextResponse.json({ error: 'اللقاء غير موجود' }, { status: 404 })
     if (!canManageSession(actor, session, session.series)) {
@@ -32,7 +32,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
       title: 'إلغاء محاضرة',
       body: `أُلغيت محاضرة «${session.title}» التي كانت مقررة في ${session.startsAt.toISOString()}.`,
       emailSubject: 'إلغاء محاضرة في برنامجك',
-    })
+    }, session.series.cohortId ? await getProgramStudentIds(session.series.programId, session.series.cohortId) : undefined)
     await auditLecture(actor, 'LECTURE_SESSION_CANCELLED', 'LectureSession', id, {
       programId: session.series.programId,
     })

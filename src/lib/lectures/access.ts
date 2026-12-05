@@ -33,6 +33,7 @@ export const LECTURE_SESSION_INCLUDE = {
   series: {
     select: {
       programId: true,
+      cohortId: true,
       unitId: true,
       timezone: true,
       supervisor: { select: { name: true } },

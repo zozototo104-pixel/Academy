@@ -28,6 +28,7 @@ import {
 } from 'lucide-react'
 
 type ProgramOption = { id: string; titleAr: string; units?: { id: string; title: string }[] }
+type LectureCohortOption={id:string;title:string;programId:string}
 type SupervisorOption = { id: string; name: string; email?: string }
 type SessionRow = {
   id: string
@@ -829,6 +830,33 @@ export function AdminLectures({ surface = 'admin' }: { surface?: LecturesSurface
   )
 }
 
+// Only activated, authorized cohorts are returned. Changing programs clears
+// the selection so a previous program's cohort cannot be submitted by accident.
+function CohortAudienceSelect({programId,value,onChange,disabled=false}:{programId:string;value:string;onChange:(v:string)=>void;disabled?:boolean}){
+  const [options,setOptions]=useState<LectureCohortOption[]>([])
+  const [loading,setLoading]=useState(false)
+  const [failed,setFailed]=useState(false)
+  useEffect(()=>{
+    let cancelled=false
+    setOptions([]);setFailed(false)
+    if(!programId){setLoading(false);return}
+    setLoading(true)
+    api<{cohorts:LectureCohortOption[]}>('/api/learning-cohorts/lecture-options?programId='+encodeURIComponent(programId))
+      .then(r=>{if(!cancelled)setOptions(r.cohorts)})
+      .catch(()=>{if(!cancelled)setFailed(true)})
+      .finally(()=>{if(!cancelled)setLoading(false)})
+    return ()=>{cancelled=true}
+  },[programId])
+  return <div className="col-span-2 space-y-1">
+    <label className={labelClass}>نطاق المحاضرة / الفيديو</label>
+    <select className={selectClass+' w-full'} value={value} onChange={e=>onChange(e.target.value)} disabled={disabled||loading||!programId}>
+      <option value="">كل طلاب البرنامج (الآلية الحالية)</option>
+      {options.filter(o=>o.programId===programId).map(o=><option key={o.id} value={o.id}>{o.title} — دفعة محددة</option>)}
+    </select>
+    {failed&&<p role="alert" className="text-xs text-red-700">تعذر تحميل الدفعات؛ أعد اختيار البرنامج.</p>}
+  </div>
+}
+
 function CreateSeriesDialog({
   open,
   initialProgramId = '',
@@ -849,6 +877,7 @@ function CreateSeriesDialog({
   const [form, setForm] = useState({
     title: '',
     programId: initialProgramId,
+    cohortId: '',
     unitId: '',
     supervisorId: '',
     timezone: 'Asia/Gaza',
@@ -881,7 +910,7 @@ function CreateSeriesDialog({
           </div>
           <div>
             <label className={labelClass}>البرنامج</label>
-            <select className={`${selectClass} w-full`} value={form.programId} onChange={(e) => set('programId', e.target.value)}>
+            <select className={`${selectClass} w-full`} value={form.programId} onChange={(e) => setForm(f=>({...f,programId:e.target.value,cohortId:''}))}>
               <option value="">اختر البرنامج</option>
               {programs.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -890,6 +919,7 @@ function CreateSeriesDialog({
               ))}
             </select>
           </div>
+          <CohortAudienceSelect programId={form.programId} value={form.cohortId} onChange={v=>set('cohortId',v)}/>
           <div>
             <label className={labelClass}>الوحدة (اختياري)</label>
             <select className={`${selectClass} w-full`} value={form.unitId} onChange={(e) => set('unitId', e.target.value)}>
@@ -1015,6 +1045,7 @@ function CreateSeriesDialog({
               void onSubmit({
                 title: form.title,
                 programId: form.programId,
+                ...(form.cohortId ? { cohortId: form.cohortId } : {}),
                 ...(form.unitId ? { unitId: form.unitId } : {}),
                 ...(form.supervisorId ? { supervisorId: form.supervisorId } : {}),
                 timezone: form.timezone,
@@ -1061,7 +1092,7 @@ function CreateVideoDialog({
 }) {
   const { toast } = useToast()
   const [mode, setMode] = useState<'link' | 'upload'>('link')
-  const [form, setForm] = useState({ title: '', programId: initialProgramId, source: '', url: '' })
+  const [form, setForm] = useState({ title: '', programId: initialProgramId, cohortId: '', source: '', url: '' })
   const [file, setFile] = useState<File | null>(null)
   const [uploading, setUploading] = useState(false)
   const [progress, setProgress] = useState(0)
@@ -1078,7 +1109,7 @@ function CreateVideoDialog({
     try {
       const init = await api<{ video: { id: string }; uploadUrl: string }>('/api/admin/lectures/videos/upload/init', {
         method: 'POST',
-        body: JSON.stringify({ title: form.title, programId: form.programId, mimeType: file.type, sizeBytes: file.size }),
+        body: JSON.stringify({ title: form.title, programId: form.programId, ...(form.cohortId ? {cohortId:form.cohortId}:{}), mimeType: file.type, sizeBytes: file.size }),
       })
       await new Promise<void>((resolve, reject) => {
         const xhr = new XMLHttpRequest()
@@ -1130,7 +1161,7 @@ function CreateVideoDialog({
           </div>
           <div>
             <label className={labelClass}>البرنامج</label>
-            <select className={`${selectClass} w-full`} value={form.programId} onChange={(e) => set('programId', e.target.value)}>
+            <select className={`${selectClass} w-full`} value={form.programId} onChange={(e) => setForm(f=>({...f,programId:e.target.value,cohortId:''}))}>
               <option value="">اختر البرنامج</option>
               {programs.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -1139,6 +1170,7 @@ function CreateVideoDialog({
               ))}
             </select>
           </div>
+          <CohortAudienceSelect programId={form.programId} value={form.cohortId} onChange={v=>set('cohortId',v)} disabled={uploading}/>
           <div className="flex gap-2">
             <Button size="sm" variant={mode === 'link' ? 'default' : 'outline'} onClick={() => setMode('link')}>
               برابط
@@ -1200,6 +1232,7 @@ function CreateVideoDialog({
                     void onSubmit({
                       title: form.title,
                       programId: form.programId,
+                      ...(form.cohortId ? {cohortId:form.cohortId}:{}),
                       ...(effectiveSource ? { source: effectiveSource } : {}),
                       url: form.url,
                     })

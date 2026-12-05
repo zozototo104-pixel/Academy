@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
 import { isLecturesEnabled } from '@/lib/lectures/config'
+import { canManageCohortAudience } from '@/lib/lectures/cohort-audience'
 import {
   auditLecture,
   canManageProgram,
@@ -23,6 +24,7 @@ import {
 
 const createSeriesSchema = z.object({
   programId: z.string().min(1),
+  cohortId: z.string().min(1).optional(),
   unitId: z.string().min(1).optional(),
   supervisorId: z.string().min(1).optional(),
   // خيار «تبديل المشرف بعد أول لقاء» (إدارة فقط): اللقاءات من الثاني
@@ -63,6 +65,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'المحاضرات غير مفعّلة لهذا البرنامج' }, { status: 403 })
     }
 
+    if (input.cohortId && !(await canManageCohortAudience(actor, input))) return NextResponse.json({ error: 'الدفعة غير متاحة أو لم تبدأ الدراسة فيها' }, { status: 403 })
     const supervisorId = input.supervisorId ?? actor.id
     if (!isAdmin(actor) && supervisorId !== actor.id) {
       return NextResponse.json({ error: 'المشرف يستطيع إنشاء سلاسل لنفسه فقط' }, { status: 403 })
@@ -73,7 +76,7 @@ export async function POST(req: NextRequest) {
     // التعيين وحده لا يمنح إدارة الفيديوهات — تلك تبقى بملكية السلسلة
     // (canManageProgram) ولا تتوسع هنا.
     if (
-      !isAdmin(actor) &&
+      !isAdmin(actor) && !input.cohortId &&
       !(await canManageProgram(actor, input.programId)) &&
       !(await canAccessProgram(actor, input.programId))
     ) {
@@ -127,6 +130,7 @@ export async function POST(req: NextRequest) {
       const created = await tx.lectureSeries.create({
         data: {
           programId: input.programId,
+          ...(input.cohortId ? { cohortId: input.cohortId } : {}),
           unitId: input.unitId ?? null,
           supervisorId,
           createdById: actor.id,
@@ -165,7 +169,9 @@ export async function POST(req: NextRequest) {
     // المعيّنين عليه والمسجّلين فعليًا في البرنامج فقط — تقاطع مشتق
     // سيرفريًا من التعيينات والتسجيلات النشطة، لا من أي قائمة يرسلها العميل.
     let notifyIds: string[] | undefined
-    if (!isAdmin(actor)) {
+    if (input.cohortId) {
+      notifyIds = await getProgramStudentIds(input.programId, input.cohortId)
+    } else if (!isAdmin(actor)) {
       const [assigned, active] = await Promise.all([
         supervisorStudentIds(actor, input.programId),
         getProgramStudentIds(input.programId),
