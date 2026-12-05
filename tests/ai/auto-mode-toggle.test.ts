@@ -332,6 +332,31 @@ describe('toggle ON override at the router', () => {
     expect(typeof pending.updatedAt).toBe('string')
   })
 
+  test('REVIEW: a stored media-only ranking records an empty verifier pool without probing', async () => {
+    values.set('AI_AUTO_MODE_ENABLED', '1')
+    values.set('AI_AUTO_RANKING:REVIEW', JSON.stringify({
+      computedAt: new Date().toISOString(),
+      candidates: [{ provider: 'GEMINI', model: 'lyria-2' }, { provider: 'GEMINI', model: 'veo-3.1' }],
+    }))
+    const unexpectedFetch = mock(async () => { throw new Error('no provider discovery or probe expected') })
+    globalThis.fetch = unexpectedFetch as unknown as typeof fetch
+    const reasons = ['GEMINI:lyria-2 VERIFIER_REQUIRES_TEXT_OUTPUT', 'GEMINI:veo-3.1 VERIFIER_REQUIRES_TEXT_OUTPUT', 'AUTO_NO_QUALIFIED_CANDIDATES']
+    try {
+      await textAi.textAiCompleteJson({
+        system: 'verify', history: [{ role: 'user', text: 'probe' }], purpose: 'REVIEW', taskLevel: 'ACADEMIC_CRITICAL',
+      })
+      throw new Error('unexpected verifier success')
+    } catch (error) {
+      expect(error).toMatchObject({
+        code: 'AI_AUTO_NO_QUALIFIED_MODEL_FOR_TASK', cause: 'PROVEN_EMPTY', pendingKey: 'AI_AUTO_NO_MODEL_PENDING:REVIEW', excludedReasons: reasons,
+      })
+    }
+    expect(unexpectedFetch).toHaveBeenCalledTimes(0)
+    expect(JSON.parse(values.get('AI_AUTO_NO_MODEL_PENDING:REVIEW') || 'null')).toMatchObject({
+      purpose: 'REVIEW', cause: 'PROVEN_EMPTY', excludedReasons: reasons,
+    })
+  })
+
   test('a repeat failure refreshes updatedAt but keeps the first-seen at', async () => {
     configureTwoProviders()
     values.set('AI_AUTO_MODE_ENABLED', '1')
