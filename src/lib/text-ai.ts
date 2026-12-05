@@ -4206,6 +4206,10 @@ function structuredReportCandidateAllowed(s: Settings, provider: ConcreteProvide
 }
 
 function strictCandidateModelsForRequest(s: Settings, provider: ConcreteProvider, models: string[], taskLevel: TextAiTaskLevel, verifierCall: boolean, autoOverride = false): string[] {
+  // Music/video generators cannot return a text verdict. Recheck the final
+  // verifier pool so a saved ranking, explicit preference or sticky pin
+  // cannot reintroduce them. This does not change generation candidates.
+  if (verifierCall) models = models.filter((model) => !/(?:^|[/:])(?:lyria|veo)(?:$|[-_.0-9])/i.test(model.trim()))
   // Auto's qualified ranking replaces manual model selections. The
   // independence and payment checks still run on the actual candidates.
   if (autoOverride) return models
