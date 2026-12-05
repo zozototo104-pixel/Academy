@@ -33,7 +33,9 @@ export function visibleStudyBooks(userId?: string): Prisma.BookWhereInput {
   return { OR: [legacy, {
     learningMilestones: { some: {
       status: 'CONFIRMED', releasedAt: { not: null },
-      plan: { status: 'APPROVED', progressiveMaterialsEnabled: true },
+      // A release is an independent administrative decision. Reopening a
+      // plan for a future revision must not withdraw material from active students.
+      plan: { progressiveMaterialsEnabled: true },
       OR: [
         { releaseCohortId: null, plan: { cohorts: { some: activeCohort } } },
         { releaseCohort: activeCohort },
