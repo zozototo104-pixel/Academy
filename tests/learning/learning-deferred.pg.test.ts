@@ -144,9 +144,38 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   expect((await runLaunch(5)).status).toBe(409)
   expect(await raw.enrollment.count({where:{programId:pid}})).toBe(0)
   await raw.payment.update({where:{id:tuition.id},data:{status:'PAID'}})
-  await raw.program.update({where:{id:pid},data:{academicApproved:false}})
-  expect((await runLaunch(5)).status).toBe(409)
-  await raw.program.update({where:{id:pid},data:{academicApproved:true}})
+  // Incomplete books/curriculum must not block an explicitly progressive plan
+  // with a current independently approved first meeting.
+  await raw.program.update({where:{id:pid},data:{academicApproved:false,academicReadinessStatus:'NEEDS_PREPARATION'}})
+  const beforeLaunch=async()=>({
+    enrollments:await raw.enrollment.count({where:{programId:pid}}),
+    members:await raw.learningCohortMember.count({where:{cohortId:c.id}}),
+    snapshots:await raw.enrollmentRulesSnapshot.count({where:{programId:pid}}),
+    semesters:await raw.enrollmentSemesterState.count({where:{enrollment:{programId:pid}}}),
+    waiting:await raw.learningWaitingRegistration.findMany({where:{cohortId:c.id},orderBy:{admissionId:'asc'},select:{admissionId:true,activatedAt:true}}),
+    admissions:await raw.admissionApplication.findMany({where:{id:{in:ids.slice(0,2)}},orderBy:{id:'asc'},select:{id:true,status:true,thesisDeadline:true}}),
+    notices:await raw.notification.count({where:{userId:{in:uid}}}),
+    cohort:await raw.learningCohort.findUnique({where:{id:c.id},select:{activatedAt:true,revision:true,scheduledStartAt:true}}),
+  })
+  const unchanged=async()=>{
+    const before=await beforeLaunch()
+    const rejected=await runLaunch(5)
+    expect(rejected.status).toBe(409)
+    expect((await rejected.json()).issues).toContain('teachingReadiness')
+    expect(await beforeLaunch()).toEqual(before)
+  }
+  await raw.lectureSession.update({where:{id:session.id},data:{meetingUrl:'https://zoom.us/j/12345678903'}})
+  await unchanged()
+  await raw.lectureSession.update({where:{id:session.id},data:{status:'CANCELLED'}})
+  await unchanged()
+  await raw.lectureSession.update({where:{id:session.id},data:{status:'SCHEDULED'}})
+  actor=supervisor
+  expect((await recommend(4)).status).toBe(200)
+  actor=admin
+  expect((await decide('approve',5)).status).toBe(200)
+  const approved=await (await getReadiness()).json()
+  expect(approved.status).toBe('APPROVED')
+  expect(approved.officialCurriculumApproved).toBe(false)
   actor=supervisor
   expect((await runLaunch(5)).status).toBe(403)
   actor=admin
@@ -154,6 +183,8 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   expect(started.status).toBe(200)
   const info=await started.json()
   expect(info.count).toBe(2)
+  expect(await raw.program.findUniqueOrThrow({where:{id:pid},select:{academicApproved:true,academicReadinessStatus:true}})).toEqual({academicApproved:false,academicReadinessStatus:'NEEDS_PREPARATION'})
+  expect(await raw.enrollment.count({where:{programId:legacyPid}})).toBe(0)
   expect((await runLaunch(5)).status).toBe(200)
   const enrollments=await raw.enrollment.findMany({where:{programId:pid}})
   expect(enrollments).toHaveLength(2)

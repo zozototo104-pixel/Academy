@@ -5,7 +5,8 @@ import { requireUser } from '@/lib/auth'
 import { captureEnrollmentSnapshot } from '@/lib/rules-snapshot'
 import { ensureSemesterStates, getSemesterWindows } from '@/lib/semester-lifecycle'
 import { readWaitingEligibility } from '@/lib/learning-waiting-registration'
-import { launchErrors } from '@/lib/learning-launch-policy'
+import { launchErrors, usesProgressiveTeachingReadiness } from '@/lib/learning-launch-policy'
+import { readTeachingReadiness } from '@/lib/learning-teaching-readiness'
 import { notifyLearningStaff } from '@/lib/learning-notices'
 import { isAactTestEmail } from '@/lib/prod-safety'
 
@@ -40,7 +41,10 @@ export async function POST(req:NextRequest){
         const app=await readWaitingEligibility(tx,row.admissionId,row.userId,row.programId)
         if(app)admissions.push({row,app})
       }
-      const issues=launchErrors(cohort,{revision:plan.revision,status:plan.status,deferredEnrollmentEnabled:plan.deferredEnrollmentEnabled,programActive:program.active,academicApproved:program.academicApproved&&program.academicReadinessStatus==='APPROVED',supervisorActive:plan.supervisor.role==='SUPERVISOR'&&plan.supervisor.status==='ACTIVE'},admissions.length,rows.length,cohort._count.members,now)
+      // Re-read the approved fingerprint in this same serializable transaction.
+      // A changed/cancelled lecture or stale plan must not start any enrollment.
+      const readiness=usesProgressiveTeachingReadiness(plan)?await readTeachingReadiness(tx,cohortId,now):null
+      const issues=launchErrors(cohort,{revision:plan.revision,status:plan.status,deferredEnrollmentEnabled:plan.deferredEnrollmentEnabled,programActive:program.active,academicApproved:program.academicApproved&&program.academicReadinessStatus==='APPROVED',supervisorActive:plan.supervisor.role==='SUPERVISOR'&&plan.supervisor.status==='ACTIVE',teachingMode:plan.teachingMode,contentPolicy:plan.contentPolicy,firstTeachingApproved:readiness?.approved===true},admissions.length,rows.length,cohort._count.members,now)
       if(issues.length)throw new LaunchError('لم تكتمل شروط إطلاق الدراسة',409,issues)
       // The CAS and all enrollments, snapshots, deadlines and notifications
       // commit together or roll back together. Never mutate legacy enrollment dates.
