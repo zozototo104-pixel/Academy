@@ -48,13 +48,12 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     }
     const { supervisorId, ...sessionData } = parsed.data
     if (['deliveryMode', 'provider', 'meetingUrl', 'meetingPasscode'].some(key => key in sessionData)
-      && (sessionData.deliveryMode ?? session.deliveryMode) === 'EXTERNAL_LINK'
-      && (sessionData.provider ?? session.provider) === 'ZOOM') {
+      && (sessionData.deliveryMode ?? session.deliveryMode) === 'EXTERNAL_LINK') {
       const url = sessionData.meetingUrl === undefined ? session.meetingUrl : sessionData.meetingUrl
       const passcode = sessionData.meetingPasscode === undefined ? session.meetingPasscode : sessionData.meetingPasscode
       if (url) {
         const { lectureZoomConfigurationProblem } = await import('@/lib/defense-zoom-sdk')
-        const problem = lectureZoomConfigurationProblem(url, passcode)
+        const problem = lectureZoomConfigurationProblem(url, passcode, sessionData.provider ?? session.provider)
         if (problem) return NextResponse.json(problem, { status: 400 })
       }
     }
