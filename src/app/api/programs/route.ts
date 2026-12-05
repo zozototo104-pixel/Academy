@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { visibleStudyBooks } from '@/lib/learning-material-policy'
 import { getCurrentUser } from '@/lib/auth'
+import { canReadEnrollmentStudy } from '@/lib/enrollment-status'
 import { ensureCoreSeed } from '@/lib/bootstrap'
 import { academicProfileFromRules, isGenericAllSpecializationsProgram, PROGRAM_CATEGORY_ORDER, PROGRAM_CATEGORY_AR, programSpecialtyLabel } from '@/lib/program-tracks'
 import { resolveRules } from '@/lib/admission-ai'
@@ -162,7 +163,7 @@ export async function GET(req: NextRequest) {
           where: programWhere,
           orderBy: [{ category: 'asc' }, { order: 'asc' }, { titleAr: 'asc' }],
           include: {
-            learningPlan: { select: { deferredEnrollmentEnabled: true } },
+            learningPlan: { select: { deferredEnrollmentEnabled: true, progressiveMaterialsEnabled: true, supervisorId: true } },
             units: { orderBy: { order: 'asc' }, select: { id: true, order: true, title: true } },
             books: { where: visibleStudyBooks(user?.id), orderBy: { createdAt: 'asc' }, select: { id: true, title: true, titleEn: true, semester: true, source: true } },
             assignments: { where: { status: 'PUBLISHED' }, orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], select: { id: true, title: true, semester: true, points: true, status: true } },
@@ -182,12 +183,25 @@ export async function GET(req: NextRequest) {
       })
 
     let enrolledProgramIds: string[] = []
+    const activatedStudyProgramIds = new Set<string>()
     if (user) {
       const enrolls = await db.enrollment.findMany({
         where: { userId: user.id },
-        select: { programId: true },
+        select: {
+          programId: true,
+          status: true,
+          cohortMemberships: {
+            where: { releasedAt: null, cohort: { activatedAt: { not: null }, status: { not: 'CANCELLED' } } },
+            select: { cohort: { select: { programId: true } } },
+          },
+        },
       })
       enrolledProgramIds = enrolls.map((e) => e.programId)
+      for (const enrollment of enrolls) {
+        if (canReadEnrollmentStudy(enrollment) && enrollment.cohortMemberships.some((membership) => membership.cohort.programId === enrollment.programId)) {
+          activatedStudyProgramIds.add(enrollment.programId)
+        }
+      }
     }
 
     const catalogVersion = buildCatalogVersion(programs as any[])
@@ -196,11 +210,18 @@ export async function GET(req: NextRequest) {
       catalogVersion,
       programs: programs.map((p) => {
         const row = p as any
-        const units = Array.isArray(row.units) ? row.units : []
-        const books = Array.isArray(row.books) ? row.books : []
-        const assignments = Array.isArray(row.assignments) ? row.assignments : []
-        const studyGuides = Array.isArray(row.studyGuides) ? row.studyGuides : []
-        const programExams = Array.isArray(row.programExams) ? row.programExams : []
+        // Keep the public catalogue and traditional programme previews intact.
+        // Deferred/progressive study details require a released, active cohort
+        // membership and a readable enrollment, or authorized planning staff.
+        const restrictedStudy = Boolean(row.learningPlan?.deferredEnrollmentEnabled || row.learningPlan?.progressiveMaterialsEnabled)
+        const canSeeStudyDetails = !restrictedStudy || user?.role === 'ADMIN'
+          || (user?.role === 'SUPERVISOR' && user.id === row.learningPlan?.supervisorId)
+          || (user?.role === 'STUDENT' && activatedStudyProgramIds.has(row.id))
+        const units = canSeeStudyDetails && Array.isArray(row.units) ? row.units : []
+        const books = canSeeStudyDetails && Array.isArray(row.books) ? row.books : []
+        const assignments = canSeeStudyDetails && Array.isArray(row.assignments) ? row.assignments : []
+        const studyGuides = canSeeStudyDetails && Array.isArray(row.studyGuides) ? row.studyGuides : []
+        const programExams = canSeeStudyDetails && Array.isArray(row.programExams) ? row.programExams : []
         const flow = getServiceFlow(row.slug)
         const isStudyProgram = flow ? flow.isStudyProgram : row.category !== 'SERVICE'
         const parsedAdmissionRules = parseAdmissionRules(row.admissionRules)
@@ -225,7 +246,7 @@ export async function GET(req: NextRequest) {
           price: row.price,
           icon: row.icon,
           features: safeParseProgramFeatures(row.features),
-          unitsCount: liteOnly ? Number(row._count?.units || 0) : units.length,
+          unitsCount: liteOnly ? Number(row._count?.units || 0) : (Array.isArray(row.units) ? row.units.length : 0),
           units,
           books,
           assignments,
