@@ -21,6 +21,7 @@ import { repairVerifiedStudentRecordOwnership, studentAdmissionOwnershipWhere, s
 import { validateAdmissionFileSignature } from '@/lib/file-signature'
 import { dollarsToCents } from '@/lib/money'
 import { withTimedResponse, withTiming } from '@/lib/timing'
+import { DEFERRED_STUDY_NOTICE } from '@/lib/learning-publication-policy'
 
 // المستندات الرسمية الإلزامية وفق دليل إجراءات وشروط الالتحاق.
 // المصدر التنفيذي المشترك مع ApplyView موجود في src/lib/admission-required-documents.ts.
@@ -298,8 +299,8 @@ export async function POST(req: NextRequest) {
     // لا نستخدم contains هنا؛ المطابقة الجزئية قد تربط الطلب بأول برنامج يشترك بجزء من الاسم.
     const requestedProgramTitle = program.trim().split(' — ')[0].trim()
     const programRec = await withTiming('db_admissions_program_lookup', () => programId
-      ? db.program.findFirst({ where: { id: programId, active: true } })
-      : db.program.findFirst({ where: { titleAr: requestedProgramTitle, active: true } }))
+      ? db.program.findFirst({ where: { id: programId, active: true }, include:{learningPlan:{select:{deferredEnrollmentEnabled:true}}} })
+      : db.program.findFirst({ where: { titleAr: requestedProgramTitle, active: true }, include:{learningPlan:{select:{deferredEnrollmentEnabled:true}}} }))
     if (!programRec) {
       return NextResponse.json({ error: 'البرنامج أو الخدمة المحددة غير موجودة أو غير متاحة حالياً. يرجى العودة إلى قائمة البرامج واختيارها من جديد.' }, { status: 400 })
     }
@@ -369,6 +370,8 @@ export async function POST(req: NextRequest) {
       )
     }
     const uniqueFiles = uniqueAdmissionFiles(files)
+    const deferredStudy = !isServiceRequest && programRec.learningPlan?.deferredEnrollmentEnabled === true
+    if(deferredStudy && fields.deferredStudyAcknowledged!=='true')return NextResponse.json({error:'يجب الموافقة على إقرار التسجيل المؤجل قبل التقديم',code:'DEFERRED_STUDY_CONSENT_REQUIRED'},{status:400})
 
     // ===== الخطوة 3: الإقرار الإلزامي =====
     if (acknowledged !== 'true' && acknowledged !== '1') {
@@ -513,6 +516,7 @@ export async function POST(req: NextRequest) {
           },
         },
       })
+      if(deferredStudy)await tx.auditLog.create({data:{actorId:owner?.id??null,actorName:owner?.name??fullName.trim(),action:'DEFERRED_STUDY_ACKNOWLEDGED',entity:'AdmissionApplication',entityId:app.id,details:JSON.stringify({programId:programRec.id,notice:DEFERRED_STUDY_NOTICE})}})
       // A direct study application cannot commit AWAITING_FEE without its
       // invoice. A failed write rolls back the application and attached rows.
       const feeInvoice = stagedUpload || isServiceRequest ? null : await tx.payment.create({ data: {

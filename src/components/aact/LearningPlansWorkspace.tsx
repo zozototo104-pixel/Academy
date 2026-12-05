@@ -15,7 +15,7 @@ import { LearningLecturersWorkspace, OwnLecturerWorkspace } from './LearningLect
 type Option = { id: string; name: string }
 type Program = { id: string; titleAr: string }
 type Settings = { supervisorId: string; teachingMode: TeachingMode; contentPolicy: ContentPolicy; startPolicy: StartPolicy; minimumStudents: number | null; maximumStudents: number | null; plannedStartAt: string | null }
-type Plan = Settings & { deferredEnrollmentEnabled: boolean; programId: string; revision: number; status: PlanStatus; outline: string; assessmentPlan: string; program: { titleAr: string }; supervisor: Option }
+type Plan = Settings & { deferredEnrollmentEnabled: boolean; programId: string; revision: number; status: PlanStatus; outline: string; assessmentPlan: string; program: { titleAr: string; active:boolean; registrationStatus:string; academicApproved:boolean; academicReadinessStatus:string; _count:{admissions:number;enrollments:number} }; supervisor: Option }
 type Data = { plans: Plan[]; programs?: Program[]; supervisors?: Option[] }
 const modes: Record<TeachingMode,string> = { SELF_STUDY: 'التعليم الذاتي (الآلية الحالية)', HUMAN_LED: 'محاضر بشري', HYBRID: 'تعليم مدمج' }
 const policies: Record<ContentPolicy,string> = { PRELOADED: 'محتوى مسبق', PROGRESSIVE: 'محتوى تدريجي', LECTURER_MATERIALS: 'مواد المحاضر', MIXED: 'محتوى مدمج' }
@@ -65,11 +65,13 @@ function SettingsEditor({ plan, programs, supervisors, busy, save }: { plan?: Pl
     <Button type="submit" disabled={busy || !programId || !supervisorId}>{plan?'حفظ الإعدادات':'إنشاء خطة اختيارية'}</Button>
   </form>
 }
-function PlanEditor({plan,admin,supervisors,busy,save}: {plan:Plan;admin:boolean;supervisors:Option[];busy:boolean;save:(body:Record<string,unknown>)=>Promise<void>}) {
+function PlanEditor({plan,admin,supervisors,busy,save,publish}: {plan:Plan;admin:boolean;supervisors:Option[];busy:boolean;save:(body:Record<string,unknown>)=>Promise<void>;publish:()=>Promise<boolean>}) {
   const [outline,setOutline]=useState(plan.outline)
   const [assessment,setAssessment]=useState(plan.assessmentPlan)
   const [settings,setSettings]=useState(false)
   const [confirmDeferred,setConfirmDeferred]=useState(false)
+  const [confirmPublication,setConfirmPublication]=useState(false)
+  const eligiblePublication=plan.status==='APPROVED'&&plan.teachingMode!=='SELF_STUDY'&&plan.contentPolicy!=='PRELOADED'&&plan.startPolicy!=='IMMEDIATE'&&(!plan.program.active||plan.program.registrationStatus!=='OPEN')&&!plan.program._count.admissions&&!plan.program._count.enrollments
   const draft=plan.status==='DRAFT'
   const dirty=outline!==plan.outline || assessment!==plan.assessmentPlan
   const action=(action:string,body:Record<string,unknown>={})=>save({programId:plan.programId,revision:plan.revision,action,...body})
@@ -90,6 +92,15 @@ function PlanEditor({plan,admin,supervisors,busy,save}: {plan:Plan;admin:boolean
       {admin&&(plan.deferredEnrollmentEnabled||(plan.status==='APPROVED'&&plan.startPolicy!=='IMMEDIATE'))&&<div className="flex flex-wrap items-center gap-2">
         {confirmDeferred?<><Button type="button" disabled={busy} onClick={async()=>{await action('deferred',{enabled:!plan.deferredEnrollmentEnabled});setConfirmDeferred(false)}}>تأكيد {plan.deferredEnrollmentEnabled?'التعطيل':'التفعيل'}</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>setConfirmDeferred(false)}>تراجع</Button></>:<Button type="button" variant="outline" disabled={busy||dirty} onClick={()=>setConfirmDeferred(true)}>{plan.deferredEnrollmentEnabled?'تعطيل التسجيل المؤجل':'تفعيل التسجيل المؤجل'}</Button>}
       </div>}
+    </div>
+    <div className="space-y-2 rounded-xl border p-3">
+      <h4 className="font-bold text-sm">النشر والتسجيل المبكر</h4>
+      <div className="grid gap-2 text-xs sm:grid-cols-2"><span>ظهور البرنامج: {plan.program.active?'منشور':'غير منشور'}</span><span>التسجيل: {plan.program.registrationStatus==='OPEN'?'مفتوح':'مغلق'}</span><span>اعتماد المنهج: {plan.program.academicApproved&&plan.program.academicReadinessStatus==='APPROVED'?'معتمد':'قيد التجهيز أو المراجعة'}</span><span>الخطة: {statuses[plan.status]}</span></div>
+      <p className="text-xs leading-6 text-slate-600">يمكن نشر البرنامج الجديد ذي الخطة البشرية أو المدمجة للتقديم قبل استكمال كتبه، بشرط اعتماد الخطة واستيفاء الوصف والساعات والرسوم وقواعد القبول. يبقى اعتماد المنهج وإطلاق الدراسة إجراءين منفصلين.</p>
+      {admin&&eligiblePublication&&<div className="flex flex-wrap gap-2">
+        {confirmPublication?<><Button type="button" disabled={busy} onClick={async()=>{if(await publish())setConfirmPublication(false)}}>تأكيد النشر للتسجيل فقط</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>setConfirmPublication(false)}>تراجع</Button></>:<Button type="button" disabled={busy||dirty} onClick={()=>setConfirmPublication(true)}>نشر البرنامج للتسجيل المبكر</Button>}
+      </div>}
+      {admin&&!eligiblePublication&&(!plan.program.active||plan.program.registrationStatus!=='OPEN')&&<p className="text-xs text-slate-600">يتطلب هذا الخيار خطة معتمدة ببدء مؤجل ومحتوى تدريجي، لبرنامج لم تُنشأ له طلبات أو تسجيلات سابقة.</p>}
     </div>
     <p className="text-xs leading-6 text-slate-500">الخطة التنظيمية مستقلة عن اعتماد المنهج. لا تغير آلية الذكاء أو الدرجات.</p>
   </div>
@@ -121,6 +132,15 @@ export function LearningPlansWorkspace({surface}:{surface:'admin'|'supervisor'})
     }catch(e){setError(e instanceof Error?e.message:'تعذر الحفظ')}
     finally{setBusy(false)}
   }
+  async function publish(){
+    if(!plan)return false
+    setBusy(true);setError('');setNotice('')
+    try{
+      await api('/api/learning-publication',{method:'POST',body:JSON.stringify({programId:plan.programId,revision:plan.revision})})
+      setNotice('تم فتح التسجيل المبكر. لم يُعتمد المنهج أو تُطلق الدراسة.');await load();return true
+    }catch(e){setError(e instanceof Error?e.message:'تعذر فتح التسجيل');return false}
+    finally{setBusy(false)}
+  }
   return <section dir="rtl" className="w-full min-w-0 space-y-4">
     <Card><CardContent className="space-y-3 p-4">
       <div className="flex flex-wrap justify-between gap-2"><div><h2 className="text-lg font-black">الخطط والدفعات الدراسية</h2><p className="text-xs leading-6 text-slate-600">تنظيم اختياري مشترك بين الإدارة والمشرف، دون استبدال العمل الحالي.</p></div><Button type="button" variant="outline" disabled={busy||loading} onClick={load}>تحديث</Button></div>
@@ -133,7 +153,7 @@ export function LearningPlansWorkspace({surface}:{surface:'admin'|'supervisor'})
       </div>}
     </CardContent></Card>
     {creating&&admin&&!loading&&<Card><CardContent className="space-y-3 p-4"><SettingsEditor programs={data.programs??[]} supervisors={data.supervisors??[]} busy={busy} save={(programId,settings)=>save('POST',{programId,settings})}/><Button type="button" variant="ghost" disabled={busy} onClick={()=>setCreating(false)}>إلغاء</Button></CardContent></Card>}
-    {plan&&!creating&&<Card><CardContent className="p-4"><PlanEditor key={plan.programId+':'+plan.revision} plan={plan} admin={admin} supervisors={data.supervisors??[]} busy={busy} save={body=>save('PATCH',body)}/></CardContent></Card>}
+    {plan&&!creating&&<Card><CardContent className="p-4"><PlanEditor key={plan.programId+':'+plan.revision} plan={plan} admin={admin} supervisors={data.supervisors??[]} busy={busy} save={body=>save('PATCH',body)} publish={publish}/></CardContent></Card>}
     {plan&&!creating&&!loading&&<LearningCohortsWorkspace key={plan.programId+':'+plan.revision} programId={plan.programId} planApproved={plan.status==='APPROVED'} admin={admin}/>}
     {plan&&!creating&&!loading&&<LearningLecturersWorkspace key={'lecturers:'+plan.programId} programId={plan.programId} admin={admin}/>}
     {!admin&&<OwnLecturerWorkspace/>}

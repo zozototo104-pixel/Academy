@@ -4,6 +4,7 @@ import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { getServiceFlow } from '@/lib/service-flows'
 import { notifyLearningStaff } from '@/lib/learning-notices'
+import { clearPublicProgramsCache } from '@/lib/programs-public-cache'
 import { canReadLearningPlan, canActOnLearningPlan, learningPlanReviewErrors, learningPlanSettingsErrors } from '@/lib/learning-plan-policy'
 
 const id = z.string().trim().min(1).max(100)
@@ -56,7 +57,7 @@ export async function GET(req: NextRequest) {
     const programId = req.nextUrl.searchParams.get('programId')
     const plans = await db.programLearningPlan.findMany({
       where: { ...(programId ? { programId } : {}), ...(actor.role === 'SUPERVISOR' ? { supervisorId: actor.id } : {}) },
-      include: { program: { select: { titleAr: true, slug: true } }, supervisor: { select: { id: true, name: true } } },
+      include: { program: { select: { titleAr: true, slug: true, active: true, registrationStatus: true, academicApproved: true, academicReadinessStatus: true, _count: { select: { admissions: true, enrollments: true } } } }, supervisor: { select: { id: true, name: true } } },
       orderBy: { updatedAt: 'desc' },
     })
     if (actor.role !== 'ADMIN' || req.nextUrl.searchParams.get('options') !== '1') return NextResponse.json({ plans })
@@ -108,7 +109,7 @@ export async function PATCH(req: NextRequest) {
         if (!fresh || fresh.revision !== input.revision) return 'STALE'
         if (fresh.deferredEnrollmentEnabled === input.enabled) return 'OK'
         if (input.enabled && (fresh.status !== 'APPROVED' || fresh.startPolicy === 'IMMEDIATE' || !fresh.program.active || fresh.supervisor.role !== 'SUPERVISOR' || fresh.supervisor.status !== 'ACTIVE')) return 'PLAN'
-        if (!input.enabled && await tx.learningWaitingRegistration.count({where:{programId:plan.programId,activatedAt:null}})) return 'WAITING'
+        if (!input.enabled && (await tx.learningWaitingRegistration.count({where:{programId:plan.programId,activatedAt:null}}) || await tx.admissionApplication.count({where:{programId:plan.programId,status:{in:['UPLOADING_DOCUMENTS','AWAITING_FEE','UNDER_REVIEW','DOCUMENTS_NEED_REPLACEMENT','AWAITING_TUITION','PENDING']}}}))) return 'WAITING'
         const changed = await tx.programLearningPlan.updateMany({where:{programId:plan.programId,revision:input.revision},data:{deferredEnrollmentEnabled:input.enabled,revision:{increment:1}}})
         if (changed.count!==1) return 'STALE'
         await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,action:'LEARNING_DEFERRED_ENROLLMENT_CHANGED',entity:'ProgramLearningPlan',entityId:plan.programId,details:JSON.stringify({enabled:input.enabled,revision:input.revision})}})
@@ -117,6 +118,7 @@ export async function PATCH(req: NextRequest) {
       if(result==='PLAN')return failure('اعتمد خطة نشطة ببدء غير فوري قبل تفعيل الانتظار',409)
       if(result==='WAITING')return failure('يوجد طلاب في الانتظار؛ لا يمكن تعطيل الخيار قبل معالجة تسجيلاتهم',409)
       if(result!=='OK')return failure('تغيرت الخطة؛ أعد تحميلها',409)
+      clearPublicProgramsCache()
       return NextResponse.json({ok:true})
     }
     if (!canActOnLearningPlan(actor, plan, input.action)) return failure('الإجراء غير مسموح لهذا الدور أو لهذه الحالة', 403)

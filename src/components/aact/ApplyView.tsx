@@ -8,6 +8,7 @@ import { api, useAppStore } from '@/lib/store'
 import { peekPendingReturnView, setPendingReturnView } from '@/lib/pending-return-view'
 import { ADMISSION_GUIDE, ACADEMY_INFO } from '@/lib/academyData'
 import { getServiceFlow } from '@/lib/service-flows'
+import { DEFERRED_STUDY_NOTICE } from '@/lib/learning-publication-policy'
 import { EXTRA_ADMISSION_DOCS, REQUIRED_ADMISSION_DOCS, SERVICE_REQUEST_DOCS, resolveAdmissionRequiredDocuments } from '@/lib/admission-required-documents'
 import { SUPPORTED_COUNTRIES, normalizePhone, validateApplicantFullName, validateBirthDateForMinAge, validateNationalIdOrPassport, validatePhone } from '@/lib/admission-validation'
 import { useToast } from '@/hooks/use-toast'
@@ -53,6 +54,7 @@ interface ProgramLite {
   specialty?: string
   price?: number | null
   registrationStatus?: string | null
+  deferredStudy?: boolean
   admissionRules?: {
     minEducation?: string
     minAge?: number
@@ -324,6 +326,7 @@ export function ApplyView() {
     ...(readApplyDraft()?.form || {}),
   }))
   const [acknowledged, setAcknowledged] = useState(() => !!readApplyDraft()?.acknowledged)
+  const [deferredAcknowledgedProgram,setDeferredAcknowledgedProgram]=useState('')
   const [files, setFiles] = useState<Record<string, File>>(() => loginFiles || {})
   useEffect(() => {
     if (user?.id) clearApplyDraft()
@@ -630,6 +633,9 @@ export function ApplyView() {
       toast({ title: 'المستندات غير مكتملة', description: `يرجى رفع: ${missing.map((m) => m.label).join('، ')}`, variant: 'destructive' })
       return
     }
+    if (selectedProgram?.deferredStudy && deferredAcknowledgedProgram !== selectedProgramId) {
+      toast({ title: 'إقرار التسجيل المؤجل مطلوب', description: DEFERRED_STUDY_NOTICE, variant: 'destructive' }); return
+    }
     if (!acknowledged) {
       toast({ title: 'الإقرار مطلوب', description: 'يجب الموافقة على إقرار الطالب قبل تقديم الطلب', variant: 'destructive' })
       return
@@ -647,6 +653,7 @@ export function ApplyView() {
       fd.append('programId', selectedProgramId)
       if (isEquivalencyService && specializationProgramId) fd.append('specializationProgramId', specializationProgramId)
       fd.append('acknowledged', 'true')
+      if(selectedProgram?.deferredStudy&&deferredAcknowledgedProgram===selectedProgramId)fd.append('deferredStudyAcknowledged','true')
       fd.append('stagedUpload', 'true')
 
       // لا نرسل كل المرفقات دفعة واحدة حتى لا يصطدم الطلب بحد Vercel ويرجع HTTP 413.
@@ -1264,7 +1271,11 @@ export function ApplyView() {
                     </label>
                   </section>
 
-                  <Button type="submit" disabled={loading || !canSubmitStudentApplication || !acknowledged || !allDocsUploaded} className="w-full bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a] disabled:opacity-60">
+                  {selectedProgram?.deferredStudy&&<section className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-4">
+                    <p className="text-sm font-black text-amber-900">إقرار التسجيل المؤجل</p><p className="text-xs leading-6 text-amber-950">{DEFERRED_STUDY_NOTICE}</p>
+                    <label className="flex items-start gap-2"><Checkbox checked={deferredAcknowledgedProgram===selectedProgramId} onCheckedChange={v=>setDeferredAcknowledgedProgram(v===true?selectedProgramId:'')}/><span className="text-xs font-bold">أوافق على انتظار إطلاق الدفعة قبل بدء الدراسة.</span></label>
+                  </section>}
+                  <Button type="submit" disabled={loading || !canSubmitStudentApplication || !acknowledged || !allDocsUploaded || (!!selectedProgram?.deferredStudy&&deferredAcknowledgedProgram!==selectedProgramId)} className="w-full bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a] disabled:opacity-60">
                     {loading ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : <Send className="ml-2 h-4 w-4 rotate-180" />}
                     {canSubmitStudentApplication ? (isServiceRequest ? 'تقديم طلب الخدمة للإدارة' : 'تقديم طلب الالتحاق وإصدار فاتورة رسوم التقديم') : 'يتطلب حساب طالب منفصل للتقديم'}
                   </Button>

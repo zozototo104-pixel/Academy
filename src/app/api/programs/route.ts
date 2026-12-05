@@ -58,6 +58,7 @@ function buildCatalogVersion(programs: any[]) {
       p.trademarkNotice,
       p.disclosureConsentText,
       p.registrationStatus,
+      ...(p.learningPlan?.deferredEnrollmentEnabled ? ['DEFERRED_STUDY'] : []),
       JSON.stringify(p.admissionRules || null),
     ].join('|'))
     .sort()
@@ -110,6 +111,7 @@ export async function GET(req: NextRequest) {
           disclosureConsentText: true,
           registrationStatus: true,
           admissionRules: true,
+          learningPlan: { select: { deferredEnrollmentEnabled: true } },
         },
       })
       const visibleCountRows = countRows.filter((p) => !isGenericAllSpecializationsProgram(p) && !isInternalQaProgram(p))
@@ -150,6 +152,7 @@ export async function GET(req: NextRequest) {
             disclosureConsentText: true,
             registrationStatus: true,
             admissionRules: true,
+            learningPlan: { select: { deferredEnrollmentEnabled: true } },
             _count: { select: { units: true } },
           },
         })
@@ -157,6 +160,7 @@ export async function GET(req: NextRequest) {
           where: programWhere,
           orderBy: [{ category: 'asc' }, { order: 'asc' }, { titleAr: 'asc' }],
           include: {
+            learningPlan: { select: { deferredEnrollmentEnabled: true } },
             units: { orderBy: { order: 'asc' }, select: { id: true, order: true, title: true } },
             books: { orderBy: { createdAt: 'asc' }, select: { id: true, title: true, titleEn: true, semester: true, source: true } },
             assignments: { where: { status: 'PUBLISHED' }, orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], select: { id: true, title: true, semester: true, points: true, status: true } },
@@ -213,6 +217,7 @@ export async function GET(req: NextRequest) {
           trademarkNotice: row.trademarkNotice || null,
           disclosureConsentText: row.disclosureConsentText || null,
           registrationStatus: row.registrationStatus || 'OPEN',
+          ...(isStudyProgram&&row.learningPlan?.deferredEnrollmentEnabled?{deferredStudy:true}:{}),
           categoryLabel: PROGRAM_CATEGORY_AR[row.category] || row.category,
           specialty: programSpecialtyLabel(row),
           hours: row.hours,

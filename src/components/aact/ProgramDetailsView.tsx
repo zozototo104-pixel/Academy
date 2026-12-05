@@ -31,6 +31,7 @@ interface Program {
   credentialType?: string | null
   trademarkNotice?: string | null
   disclosureConsentText?: string | null
+  deferredStudy?: boolean
   updatedAt?: string | null
   unitsCount: number
   units?: { id?: string; order?: number; title?: string }[]
@@ -422,6 +423,7 @@ export function ProgramDetailsView() {
                   {program.trademarkNotice}
                 </p>
               )}
+              {program.deferredStudy&&!program.enrolled&&<p className="mt-4 rounded-xl border border-[#d2ad5a]/40 bg-white/10 p-3 text-sm leading-7 text-white">التقديم متاح للتسجيل المؤجل. تبدأ الدراسة ومدتها عند إطلاق الدفعة المعتمدة، لا عند السداد؛ وقد تُقدّم المواد تدريجيًا.</p>}
               <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row lg:justify-start">
                 <Button onClick={startAdmission} className="rounded-[1.35rem] bg-[#a98a52] px-8 py-6 text-base font-black text-white shadow-xl shadow-black/20 hover:bg-[#b7975d]">
                   {program.enrolled && !isService ? 'الدخول إلى البرنامج' : displayPrimaryAction}
@@ -455,7 +457,7 @@ export function ProgramDetailsView() {
               <>
                 <StatCard icon={Clock3} label={isService ? 'مدة الخدمة' : 'الساعات التدريبية'} value={program.hours ? String(program.hours) + ' ساعة' : isService ? 'حسب طبيعة الطلب' : 'حسب مسار البرنامج'} />
                 <StatCard icon={BadgeCheck} label="الرسوم" value={moneyLabel(program.price, isService)} />
-                <StatCard icon={Users2} label={isService ? 'المتابعة' : 'المحتوى'} value={program.unitsCount > 0 ? String(program.unitsCount) + ' وحدات' : isService ? 'طلب خدمة ومتابعة' : 'اعتماد مباشر'} />
+                <StatCard icon={Users2} label={isService ? 'المتابعة' : 'المحتوى'} value={program.unitsCount > 0 ? String(program.unitsCount) + ' وحدات' : isService ? 'طلب خدمة ومتابعة' : program.deferredStudy ? 'محتوى وفق خطة الدفعة' : 'اعتماد مباشر'} />
               </>
             )}
           </div>
