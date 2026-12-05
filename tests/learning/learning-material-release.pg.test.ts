@@ -17,6 +17,7 @@ let actor = admin
 mock.module('@/lib/db', () => ({ db }))
 mock.module('@/lib/bootstrap', () => ({ ensureCoreSeed: async () => {} }))
 mock.module('@/lib/auth', () => ({ requireUser: async () => actor, getCurrentUser: async () => actor }))
+const plans = await import('../../src/app/api/learning-plans/route')
 const materials = await import('../../src/app/api/learning-materials/route')
 const catalog = await import('../../src/app/api/programs/route')
 const file = await import('../../src/app/api/books/[id]/file/route')
@@ -24,6 +25,11 @@ const download = await import('../../src/app/api/books/[id]/download/route')
 const bookId = pid+'-book', cohortId = pid+'-A'
 const request = (path: string) => new NextRequest('https://example.test'+path)
 const context = (id: string) => ({ params: Promise.resolve({ id }) })
+const deferred = (programId: string, revision: number, enabled: boolean) => plans.PATCH(
+  new NextRequest('https://example.test/api/learning-plans', {
+    method: 'PATCH', body: JSON.stringify({ programId, revision, action: 'deferred', enabled }),
+  }),
+)
 async function books(programId = pid) {
   const res = await catalog.GET(request('/api/programs?detail='+programId))
   expect(res.status).toBe(200)
@@ -54,7 +60,7 @@ beforeAll(async () => {
 })
 afterAll(async () => {
   if (databaseUrl) {
-    await db.auditLog.deleteMany({where:{entityId:prefix}})
+    await db.auditLog.deleteMany({where:{entityId:{in:[prefix,pid,classic]}}})
     await db.notification.deleteMany({where:{userId:{in:users.map(u=>u.id)}}})
     await db.learningMaterialMilestone.deleteMany({where:{programId:pid}})
     await db.enrollment.deleteMany({where:{programId:{in:[pid,classic]}}})
@@ -100,8 +106,37 @@ pgTest('receipt, confirmation and release have independent effects on catalog an
   expect(await books()).toEqual([])
   await checkFile(bookId,404)
   actor=admin
+  // There is no current release, but the cohort has already started.
+  expect((await deferred(pid,1,false)).status).toBe(200)
+  expect(await db.programLearningPlan.findUniqueOrThrow({where:{programId:pid},select:{deferredEnrollmentEnabled:true,progressiveMaterialsEnabled:true}}))
+    .toEqual({deferredEnrollmentEnabled:false,progressiveMaterialsEnabled:true})
+  actor=first
+  expect(await books()).toEqual([])
+  await checkFile(bookId,404)
+  actor=admin
   expect((await patch('release',5,{cohortId:null})).status).toBe(200)
   actor=second
   expect(await books()).toEqual([bookId])
   await checkFile(bookId,302)
+})
+
+pgTest('turning off unused deferred enrollment restores the ordinary catalog and file access', async () => {
+  await db.programLearningPlan.create({data:{
+    programId:classic, supervisorId:supervisor.id, status:'APPROVED',
+    approvedAt:new Date(), startPolicy:'MANUAL', teachingMode:'HUMAN_LED', contentPolicy:'PROGRESSIVE',
+  }})
+  actor=first
+  expect(await books(classic)).toEqual([classic+'-book'])
+  actor=admin
+  expect((await deferred(classic,1,true)).status).toBe(200)
+  actor=first
+  expect(await books(classic)).toEqual([])
+  await checkFile(classic+'-book',404)
+  actor=admin
+  expect((await deferred(classic,2,false)).status).toBe(200)
+  expect(await db.programLearningPlan.findUniqueOrThrow({where:{programId:classic},select:{deferredEnrollmentEnabled:true,progressiveMaterialsEnabled:true}}))
+    .toEqual({deferredEnrollmentEnabled:false,progressiveMaterialsEnabled:false})
+  actor=first
+  expect(await books(classic)).toEqual([classic+'-book'])
+  await checkFile(classic+'-book',302)
 })
