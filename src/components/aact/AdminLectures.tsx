@@ -846,14 +846,16 @@ function CohortAudienceSelect({programId,value,onChange,disabled=false,kind='vid
   const [failed,setFailed]=useState(false)
   useEffect(()=>{
     let cancelled=false
-    setOptions([]);setFailed(false)
-    if(!programId){setLoading(false);return}
-    setLoading(true)
-    api<{cohorts:LectureCohortOption[]}>('/api/learning-cohorts/lecture-options?programId='+encodeURIComponent(programId)+'&kind='+kind)
-      .then(r=>{if(!cancelled)setOptions(r.cohorts)})
-      .catch(()=>{if(!cancelled)setFailed(true)})
-      .finally(()=>{if(!cancelled)setLoading(false)})
-    return ()=>{cancelled=true}
+    const timer=window.setTimeout(()=>{
+      setOptions([]);setFailed(false)
+      if(!programId){setLoading(false);return}
+      setLoading(true)
+      api<{cohorts:LectureCohortOption[]}>('/api/learning-cohorts/lecture-options?programId='+encodeURIComponent(programId)+'&kind='+kind)
+        .then(r=>{if(!cancelled)setOptions(r.cohorts)})
+        .catch(()=>{if(!cancelled)setFailed(true)})
+        .finally(()=>{if(!cancelled)setLoading(false)})
+    },0)
+    return ()=>{cancelled=true;window.clearTimeout(timer)}
   },[programId,kind])
   return <div className="col-span-2 space-y-1">
     <label className={labelClass}>نطاق المحاضرة / الفيديو</label>
