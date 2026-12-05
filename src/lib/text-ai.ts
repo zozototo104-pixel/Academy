@@ -4554,11 +4554,12 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     autoMode: s.autoMode && effectiveOpts.skipAutoSelection !== true,
     // AUTO probes use CHAT under the hood. Apply verifier eligibility
     // here, before the empty-pool check or any such probe can run.
-    ranking: (s.autoRankings[effectiveOpts.purpose || 'CHAT'] || []).filter(candidate =>
-      (!verifierCall || strictCandidateModelsForRequest(
+    ranking: (s.autoRankings[effectiveOpts.purpose || 'CHAT'] || [])
+      .filter(candidate => !effectiveOpts.geminiResponseJsonSchema ||
+        structuredReportCandidateAllowed(s, candidate.provider as ConcreteProvider, candidate.model))
+      .map(candidate => verifierCall && !candidate.excludedReason && !strictCandidateModelsForRequest(
         s, candidate.provider as ConcreteProvider, [candidate.model], taskLevel, verifierCall, true,
-      ).length > 0) &&
-      (!effectiveOpts.geminiResponseJsonSchema || structuredReportCandidateAllowed(s, candidate.provider as ConcreteProvider, candidate.model))),
+      ).length ? { ...candidate, excludedReason: 'VERIFIER_REQUIRES_TEXT_OUTPUT' } : candidate),
     purpose: effectiveOpts.purpose,
     taskType: effectiveOpts.taskType,
     excludeProviders: [...excluded],
