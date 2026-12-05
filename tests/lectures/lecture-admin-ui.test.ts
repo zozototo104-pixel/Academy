@@ -13,12 +13,15 @@ describe('lecture reminders cron route source guards', () => {
     expect(cronRoute).toContain('isLecturesEnabled()')
   })
 
-  test('claims each reminder atomically before sending', () => {
+  test('persists unique recipient events before sending and confirms only delivered reminders', () => {
     expect(cronRoute).toContain('reminder24hSentAt: null')
     expect(cronRoute).toContain('reminder15mSentAt: null')
-    // الترتيب مهم: المطالبة (updateMany) تأتي قبل الإشعار في نص الملف.
-    expect(cronRoute.indexOf('updateMany')).toBeLessThan(cronRoute.indexOf('notifyProgramStudents(session'))
-    expect(cronRoute).toContain('claim.count !== 1')
+    expect(cronRoute).toContain('FOR UPDATE')
+    expect(cronRoute).toContain('skipDuplicates: true')
+    expect(cronRoute.indexOf('notificationOutbox.createMany')).toBeLessThan(cronRoute.indexOf('await dispatchOutboxBatch'))
+    expect(cronRoute.indexOf('await dispatchOutboxBatch')).toBeLessThan(cronRoute.indexOf('lectureSession.updateMany'))
+    expect(cronRoute).toContain("row.status !== 'SENT' && !row.recipients.some(r => r.status === 'SENT')")
+    expect(cronRoute).toContain('return claim.count === 1')
   })
 
   test('is registered in vercel.json on a 5-minute schedule', () => {
@@ -29,8 +32,8 @@ describe('lecture reminders cron route source guards', () => {
 
 describe('lectures admin UI source guards', () => {
   test('all series-scope load branches supply typed assigned program ids', () => {
-    expect(adminUi).toContain(".catch(() => ({ series: [] as SeriesScopeRow[], assignedProgramIds: [] as string[] }))")
-    expect(adminUi).toContain("Promise.resolve({ series: [] as SeriesScopeRow[], assignedProgramIds: [] as string[] })")
+    expect(adminUi).toContain(".catch(() => ({ series: [] as SeriesScopeRow[], assignedProgramIds: [] as string[], cohortProgramIds: [] as string[] }))")
+    expect(adminUi).toContain("Promise.resolve({ series: [] as SeriesScopeRow[], assignedProgramIds: [] as string[], cohortProgramIds: [] as string[] })")
   })
 
   test('talks only to the admin lectures endpoints', () => {

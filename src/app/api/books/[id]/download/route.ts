@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { visibleStudyBooks } from '@/lib/learning-material-policy'
+import { historicLocalBookKey } from '@/lib/legacy-local-book'
 import { requireUser } from '@/lib/auth'
 import { getFileStreamFromStorageOrBase64 } from '@/lib/storage'
 import { supervisorProgramIds } from '@/lib/supervisor-scope'
@@ -28,16 +30,25 @@ export async function GET(_req: NextRequest, context: RouteContext) {
 
     const book = await db.book.findUnique({
       where: { id },
-      include: { program: { select: { id: true, titleAr: true } } },
+      include: { program: { select: { id: true, titleAr: true, learningPlan: { select: { supervisorId: true } } } } },
     })
     if (!book) return NextResponse.json({ error: 'الكتاب غير موجود' }, { status: 404 })
 
-    if (user.role !== 'ADMIN') {
+    // Material review is part of the appointed supervisor's work, even before a
+    // cohort has enrollments or lecture series. Read the current assignment each time.
+    const planSupervisor = user.role === 'SUPERVISOR' && book.program?.learningPlan?.supervisorId === user.id
+    if (user.role !== 'ADMIN' && !planSupervisor) {
       const enrollment = await db.enrollment.findUnique({
         where: { userId_programId: { userId: user.id, programId: book.programId } },
         select: { status: true },
       })
       let allowed = Boolean(enrollment && canReadEnrollmentStudy(enrollment))
+      if (allowed && !await db.book.findFirst({
+        where: { id, ...visibleStudyBooks(user.id) }, select: { id: true },
+      })) {
+        if (user.role !== 'SUPERVISOR') return NextResponse.json({ error: 'الكتاب غير متاح' }, { status: 404 })
+        allowed = false
+      }
       // المشرف البشري: كتب برامج طلابه ضمن نطاقه (تعييناته وسلاسل محاضراته).
       if (!allowed && user.role === 'SUPERVISOR') {
         const programIds = await supervisorProgramIds({ id: user.id, name: user.name || '', role: user.role })
@@ -51,21 +62,30 @@ export async function GET(_req: NextRequest, context: RouteContext) {
       }
     }
 
-    const hasStoredFile = Boolean(book.fileName || book.storageKey || book.fileUrl || book.data)
+    // Older local uploads sometimes saved only the public path, not its key.
+    // Stream those bytes under current authorization; never redirect back to
+    // that path (which is itself routed through this handler).
+    const historicLink = historicLocalBookKey(book.link)
+    const historicFile = historicLocalBookKey(book.fileUrl)
+    const historicKey = !book.storageKey ? historicFile || (book.fileUrl ? null : historicLink) : null
+    const hasStoredFile = Boolean(book.fileName || book.storageKey || book.fileUrl || book.data || historicKey)
     if (!hasStoredFile && book.link) {
       return NextResponse.redirect(book.link, { status: 302 })
     }
 
-    const streamed = await getFileStreamFromStorageOrBase64({
-      provider: book.storageProvider,
-      key: book.storageKey,
+    let streamed = await getFileStreamFromStorageOrBase64({
+      provider: historicKey ? 'local' : book.storageProvider,
+      key: book.storageKey || historicKey,
       url: book.fileUrl,
       data: book.data,
       mimeType: book.mimeType,
     })
 
+    if (!streamed && historicKey && book.data) {
+      streamed = await getFileStreamFromStorageOrBase64({ data: book.data, mimeType: book.mimeType })
+    }
     if (!streamed) {
-      if (book.link) return NextResponse.redirect(book.link, { status: 302 })
+      if (book.link && !historicLink) return NextResponse.redirect(book.link, { status: 302 })
       return NextResponse.json({ error: 'لا يوجد ملف أو رابط متاح لهذا الكتاب' }, { status: 404 })
     }
 

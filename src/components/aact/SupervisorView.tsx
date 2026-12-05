@@ -23,6 +23,7 @@ import { Loader2, Users2, GraduationCap, FileText, Video, RefreshCcw, MessageCir
 import { SupervisorLiveVoiceCall } from '@/components/aact/SupervisorLiveVoiceCall'
 import { SupervisorFollowUpBoard } from '@/components/aact/SupervisorFollowUpBoard'
 import { SupervisorContentTab } from '@/components/aact/SupervisorContentTab'
+import { LearningPlansWorkspace } from '@/components/aact/LearningPlansWorkspace'
 import { SupervisorGradeReviewTab } from '@/components/aact/SupervisorGradeReviewTab'
 import { SemesterTrackingCard, type StudentTrackingView } from '@/components/aact/SemesterTrackingCard'
 import { AdminLectures } from '@/components/aact/AdminLectures'
@@ -170,7 +171,7 @@ export function SupervisorView() {
   const [reviewDrafts, setReviewDrafts] = useState<Record<string, string>>({})
   const [reviewBusy, setReviewBusy] = useState(false)
   const [loading, setLoading] = useState(true)
-  const [mainSection, setMainSection] = useState<'students' | 'lectures' | 'content' | 'review'>('students')
+  const [mainSection, setMainSection] = useState<'students' | 'lectures' | 'content' | 'review' | 'learning-plans'>('students')
   useEffect(() => {
     // Direct URL and the in-app notification bell open the review workspace.
     const directLink = new URLSearchParams(window.location.search).get('section') === 'review'
@@ -515,6 +516,7 @@ export function SupervisorView() {
           { key: 'students', label: 'طلابي والمتابعة' },
           { key: 'lectures', label: 'محاضراتي' },
           { key: 'content', label: 'المحتوى والوحدات' },
+          { key: 'learning-plans', label: 'الخطط والدفعات الدراسية' },
           { key: 'review', label: 'مراجعة الدرجات والالتماسات' },
         ] as const).map((s) => (
           <button
@@ -993,6 +995,7 @@ export function SupervisorView() {
 
       {mainSection === 'lectures' && <AdminLectures surface="supervisor" />}
       {mainSection === 'content' && <SupervisorContentTab />}
+      {mainSection === 'learning-plans' && <LearningPlansWorkspace surface="supervisor" />}
       {mainSection === 'review' && <SupervisorGradeReviewTab focus={reviewFocus} />}
 
       <Dialog open={!!gradingDetail} onOpenChange={(open) => { if (!open) { setGradingDetail(null); setGradingDraft(null) } }}>

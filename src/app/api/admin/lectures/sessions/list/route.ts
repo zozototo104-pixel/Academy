@@ -62,6 +62,8 @@ export async function GET(req: NextRequest) {
           select: {
             title: true,
             programId: true,
+            cohortId: true,
+            cohort: { select: { title: true } },
             timezone: true,
             supervisorId: true,
             supervisor: { select: { name: true } },

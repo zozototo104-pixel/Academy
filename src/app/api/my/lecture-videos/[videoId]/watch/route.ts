@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
+import { isCohortLectureMember } from '@/lib/lectures/cohort-audience'
 import { checkDatabaseRateLimit } from '@/lib/rate-limit'
 import { canStudentAccessProgram } from '@/lib/lectures/access'
 import { parseVideoUrl } from '@/lib/lectures/video-embed'
@@ -40,7 +41,7 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ vi
     if (!video || video.status !== 'PUBLISHED') {
       return NextResponse.json({ error: 'الفيديو غير موجود' }, { status: 404 })
     }
-    if (!(await canStudentAccessProgram(user.id, video.programId, true))) {
+    if (!(await canStudentAccessProgram(user.id, video.programId, true)) || !(await isCohortLectureMember(user.id, video))) {
       return NextResponse.json({ error: 'الفيديو غير موجود' }, { status: 404 })
     }
 

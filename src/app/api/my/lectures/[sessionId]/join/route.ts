@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createHmac } from 'node:crypto'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
+import { isCohortLectureMember } from '@/lib/lectures/cohort-audience'
 import { checkDatabaseRateLimit } from '@/lib/rate-limit'
 import { canStudentAccessProgram } from '@/lib/lectures/access'
 import { isJoinWindowOpen, joinOpensAt } from '@/lib/lectures/student'
@@ -24,10 +25,10 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ se
 
     const session = await db.lectureSession.findUnique({
       where: { id: sessionId },
-      include: { series: { select: { programId: true, unitId: true } } },
+      include: { series: { select: { programId: true, unitId: true, cohortId: true } } },
     })
     if (!session) return NextResponse.json({ error: 'المحاضرة غير موجودة' }, { status: 404 })
-    if (!(await canStudentAccessProgram(user.id, session.series.programId))) {
+    if (!(await canStudentAccessProgram(user.id, session.series.programId)) || !(await isCohortLectureMember(user.id, session.series))) {
       return NextResponse.json({ error: 'المحاضرة غير موجودة' }, { status: 404 })
     }
     // بوابة الانتقال (المرحلة 5): محاضرة مربوطة بوحدة من فصل ٢+ لا
@@ -74,18 +75,19 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ se
       )
     }
 
-    // تسجيل محاولة الدخول دون المساس بأي تأكيد حضور سابق من المشرف.
-    await db.lectureAttendance.upsert({
-      where: { sessionId_userId: { sessionId, userId: user.id } },
-      create: { sessionId, userId: user.id, status: 'JOINED' },
-      update: {},
-    })
-
     // The student was authenticated and authorized above; no invitation token is required.
     // The Zoom SDK secret remains server-side.
     let zoomSdk: Record<string, string> | undefined
-    if (session.provider === 'ZOOM') {
-      const match = String(session.meetingUrl).match(/^https:\/\/[a-z0-9.-]*zoom\.us\/j\/(\d{9,11})(?:[/?#]|$)/i)
+    const { lectureUsesZoom, lectureZoomConfigurationProblem, defenseZoomUrl } = await import('@/lib/defense-zoom-sdk')
+    if (lectureUsesZoom(session.provider, session.meetingUrl)) {
+      const problem = lectureZoomConfigurationProblem(session.meetingUrl, session.meetingPasscode)
+      if (problem) {
+        return NextResponse.json(problem.code === 'ZOOM_PASSCODE_REQUIRED'
+          ? { code: problem.code, error: 'لم يُضبط رمز دخول قاعة Zoom. يرجى التواصل مع إدارة الأكاديمية.' }
+          : { code: 'ZOOM_EMBED_UNAVAILABLE', error: 'رابط قاعة Zoom داخل الأكاديمية غير صالح.' },
+        { status: problem.code === 'ZOOM_PASSCODE_REQUIRED' ? 409 : 503 })
+      }
+      const match = defenseZoomUrl(session.meetingUrl)?.pathname.match(/^\/j\/(\d{9,11})\/?$/)
       const sdkKey = process.env.ZOOM_MEETING_SDK_CLIENT_ID
       const sdkSecret = process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
       if (match && sdkKey && sdkSecret) {
@@ -104,7 +106,18 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ se
           password: session.meetingPasscode || '',
         }
       }
+      if (!zoomSdk) {
+        return NextResponse.json({ error: 'قاعة Zoom داخل الأكاديمية غير متاحة حاليًا. تواصل مع إدارة الأكاديمية.', code: 'ZOOM_EMBED_UNAVAILABLE' }, { status: 503 })
+      }
     }
+
+    // تسجيل محاولة الدخول دون المساس بأي تأكيد حضور سابق من المشرف.
+    await db.lectureAttendance.upsert({
+      where: { sessionId_userId: { sessionId, userId: user.id } },
+      create: { sessionId, userId: user.id, status: 'JOINED' },
+      update: {},
+    })
+
     return NextResponse.json({
       meetingUrl: session.meetingUrl,
       meetingPasscode: session.meetingPasscode,

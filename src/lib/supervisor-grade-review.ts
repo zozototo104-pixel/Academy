@@ -45,7 +45,7 @@ export async function reviewAttemptDetail(type: AttemptKind, id: string) {
       reviewedById: attempt.reviewedById ?? null,
       reviewedAt: attempt.reviewedAt ?? null,
       student: attempt.user,
-      exam: { id: attempt.exam.id, title: attempt.exam.title, unitTitle: attempt.exam.unit.title, programId: attempt.exam.unit.programId, programTitle: attempt.exam.unit.program.titleAr, passScore: attempt.exam.passScore },
+      exam: { id: attempt.exam.id, title: attempt.exam.title, unitTitle: attempt.exam.unit.title, semester: attempt.exam.unit.semester, programId: attempt.exam.unit.programId, programTitle: attempt.exam.unit.program.titleAr, passScore: attempt.exam.passScore },
       answers: attempt.answers.map((a: any) => ({
         answerId: a.id,
         questionId: a.questionId,
@@ -88,7 +88,7 @@ export async function reviewAttemptDetail(type: AttemptKind, id: string) {
     reviewedById: attempt.reviewedById ?? null,
     reviewedAt: attempt.reviewedAt ?? null,
     student: attempt.user,
-    exam: { id: attempt.exam.id, title: attempt.exam.title, unitTitle: null as string | null, programId: attempt.exam.programId, programTitle: attempt.exam.program.titleAr, passScore: attempt.exam.passScore },
+    exam: { id: attempt.exam.id, title: attempt.exam.title, unitTitle: null as string | null, semester: attempt.exam.semester, programId: attempt.exam.programId, programTitle: attempt.exam.program.titleAr, passScore: attempt.exam.passScore },
     answers: attempt.answers.map((a: any) => ({
       answerId: a.id,
       questionId: a.questionId,

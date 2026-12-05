@@ -5,7 +5,7 @@ export const TUITION_PURPOSES = ['TUITION', 'TUITION_INSTALLMENT']
 
 type TuitionPayment = { id?: string; purpose: string; status: string; amount: number; amountCents?: number | null; waiverType?: string | null; waiverStatus?: string | null; waivedAmount?: number | null; waivedAmountCents?: number | null; originalAmount?: number | null; originalAmountCents?: number | null }
 
-const TUITION_PAYMENT_SELECT = {
+export const TUITION_PAYMENT_SELECT = {
   id: true,
   purpose: true,
   status: true,
@@ -17,7 +17,7 @@ const TUITION_PAYMENT_SELECT = {
   waivedAmountCents: true,
   originalAmount: true,
   originalAmountCents: true,
-}
+} as const
 
 function amountOf(payment: TuitionPayment): number {
   return paymentAmountDollars(payment)

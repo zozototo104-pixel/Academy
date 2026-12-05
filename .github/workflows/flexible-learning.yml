@@ -1,0 +1,82 @@
+name: Flexible learning isolated checks
+on:
+  push:
+    branches: [feat/flexible-learning-and-cohorts]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/app/api/learning-*/**'
+      - 'src/app/api/my/learning-cohorts/**'
+      - 'src/components/aact/StudentLearningCohorts.tsx'
+      - 'src/components/aact/DashboardView.tsx'
+      - 'src/lib/learning-*.ts'
+      - 'src/components/aact/Learning*Workspace.tsx'
+      - 'tests/learning/**'
+      - 'prisma/schema.prisma'
+      - 'prisma/migrations/**'
+      - '.github/workflows/flexible-learning.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: flexible-learning-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: flexible_ci
+          POSTGRES_PASSWORD: flexible_ci_only
+          POSTGRES_DB: flexible_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U flexible_ci -d flexible_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://flexible_ci:flexible_ci_only@127.0.0.1:5432/flexible_ci
+      DIRECT_URL: postgresql://flexible_ci:flexible_ci_only@127.0.0.1:5432/flexible_ci
+      FLEXIBLE_LEARNING_TEST_DB: postgresql://flexible_ci:flexible_ci_only@127.0.0.1:5432/flexible_ci
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate
+      - run: bunx prisma migrate deploy
+      - run: bun test --isolate tests/learning/
+      - run: bun test --isolate tests/payments/payment-settlement.test.ts
+      - run: bun test --isolate tests/lectures/
+      - run: bun test --isolate tests/follow-up/
+      - name: Guard existing traditional study, grading and semester rules
+        run: bun test --isolate tests/academic/final-grade-golden.test.ts tests/academic/semester-readiness.test.ts tests/academic/semester-journey.test.ts
+      - name: Guard AI generation, independent review and student access (stubbed providers)
+        run: bun test --isolate tests/ai/auto-mode-toggle.test.ts tests/ai/ai-stage-generation.test.ts tests/ai/ai-stage-review.test.ts tests/ai/student-ai-access.test.ts
+      - name: Run complete book and exam regression directories
+        run: bun test --isolate tests/books/ tests/exams/
+      - name: Guard storage privacy and AI context access
+        run: bun test --isolate tests/security/storage-privacy.test.ts tests/security/supervisor-context-identity.test.ts tests/ai/supervisor-book-retrieval.test.ts tests/ai/supervisor-performance-context.test.ts
+      - name: Guard existing responsive layout contracts (source assertions, not browser acceptance)
+        run: bun test --isolate tests/admin/mobile-overflow-guard.test.ts
+      - run: bun run typecheck
+      - name: Install Chromium for flexible learning workspace checks
+        run: bunx playwright install --with-deps chromium
+      - name: Exercise actual React workspaces at mobile and laptop widths (synthetic API)
+        env:
+          E2E_BASE_URL: http://127.0.0.1:1
+        run: bunx playwright test --config=playwright.config.ts tests/e2e/mobile-ux.spec.ts --grep "isolated flexible learning workspaces" --retries=0 --reporter=list
+      - name: Upload flexible workspace browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flexible-learning-browser-evidence
+          path: test-results/
+          if-no-files-found: warn

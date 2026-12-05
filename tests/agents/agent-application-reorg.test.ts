@@ -110,7 +110,11 @@ mock.module('@/lib/academy-representatives', () => ({
   normalizeRepresentativeSlug: (s: string) => s,
 }))
 
-mock.module('@/lib/tuition-installments', () => ({ getAdmissionTuitionPlan: async () => null }))
+mock.module('@/lib/tuition-installments', () => ({
+  getAdmissionTuitionPlan: async () => null,
+  tuitionPaidTotal: () => { throw new Error('UNEXPECTED_STUDY_TUITION_IN_AGENCY_TEST') },
+  inferTotalTuition: () => { throw new Error('UNEXPECTED_STUDY_TUITION_IN_AGENCY_TEST') },
+}))
 mock.module('@/lib/live-usage-guard', () => ({ grantGeminiLiveCredit: async () => ({}) }))
 mock.module('@/lib/money', () => ({ paymentAmountDollars: (p: any) => Number(p?.amount || 0) }))
 

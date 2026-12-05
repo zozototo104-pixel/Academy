@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { isLecturesEnabled } from '@/lib/lectures/config'
 import { LECTURE_SESSION_INCLUDE, getActiveLectureProgramIds } from '@/lib/lectures/access'
+import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
 import { toPublicSession } from '@/lib/lectures/student'
 
 // GET /api/my/lectures/next — أقرب محاضرة قادمة أو جارية الآن لبرامج الطالب.
@@ -18,7 +19,7 @@ export async function GET() {
     const now = new Date()
     const session = await db.lectureSession.findFirst({
       where: {
-        series: { programId: { in: programIds } },
+        series: studentLectureAudience(user.id, programIds),
         endsAt: { gte: now },
         status: { notIn: ['CANCELLED', 'RESCHEDULED'] },
       },

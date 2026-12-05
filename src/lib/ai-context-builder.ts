@@ -1,4 +1,5 @@
 import { db } from '@/lib/db'
+import { hasRestrictedCurriculum, publicCurriculumProgram } from '@/lib/learning-material-policy'
 import { formatAiKnowledgePolicyForPrompt, getAiKnowledgePolicy, type AiKnowledgeScope } from '@/lib/ai-knowledge-policy'
 import { academicProfileFromRules } from '@/lib/program-tracks'
 
@@ -119,7 +120,7 @@ export function formatProgramBooks(program: ProgramCatalogRecord): string {
 
 export function formatProgramCatalogLine(program: ProgramCatalogRecord, index: number): string {
   const hours = program.hours ? ` — ${program.hours} ساعة` : ''
-  const price = program.price ? ` — الرسوم ${program.price}$` : ''
+  const price = program.price ? ` — الرسوم ${program.price} دولار` : ''
   const status = program.active === false ? ' — غير نشط' : ''
   const units = program.units?.length
     ? `\nالوحدات/المواد: ${program.units.slice(0, 10).map((unit) => `${unit.title || 'وحدة بلا عنوان'}${unit.semester ? ` / فصل ${unit.semester}` : ''}`).join('، ')}`
@@ -134,7 +135,9 @@ export function formatProgramCatalogLine(program: ProgramCatalogRecord, index: n
   return `${index + 1}. ${program.titleAr || 'برنامج بلا عنوان'}${program.titleEn ? ` (${program.titleEn})` : ''} — ${program.category || 'تصنيف غير محدد'}${hours}${price}${status}${credential}${trademark}${admission}${academic}\nالكتب/المراجع المسجلة حرفياً:\n${formatProgramBooks(program)}${units}${counts}`
 }
 
-async function loadProgramCatalog(limit = 140): Promise<ProgramCatalogRecord[]> {
+async function loadProgramCatalog(limit: number, scope: AiKnowledgeScope): Promise<ProgramCatalogRecord[]> {
+  const admin = scope === 'ADMIN_ASSISTANT'
+  const curriculumWhere = admin ? {} : { program: publicCurriculumProgram }
   const rows = await db.program.findMany({
     where: { active: true },
     orderBy: [{ order: 'asc' }, { titleAr: 'asc' }],
@@ -150,23 +153,27 @@ async function loadProgramCatalog(limit = 140): Promise<ProgramCatalogRecord[]> 
       credentialType: true,
       trademarkNotice: true,
       admissionRules: true,
+      learningPlan: { select: { deferredEnrollmentEnabled: true, progressiveMaterialsEnabled: true } },
       books: {
+        where: curriculumWhere,
         orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }],
         take: 30,
         select: { title: true, titleEn: true, author: true, semester: true, description: true },
       },
       units: {
+        where: curriculumWhere,
         orderBy: [{ semester: 'asc' }, { order: 'asc' }],
         take: 14,
         select: { title: true, semester: true, status: true, summary: true },
       },
       assignments: {
-        where: { status: 'PUBLISHED' },
+        where: { status: 'PUBLISHED', ...curriculumWhere },
         orderBy: [{ semester: 'asc' }, { updatedAt: 'desc' }],
         take: 8,
         select: { title: true, type: true, semester: true, points: true },
       },
       programExams: {
+        where: curriculumWhere,
         orderBy: [{ semester: 'asc' }, { updatedAt: 'desc' }],
         take: 8,
         select: { title: true, semester: true, status: true, passScore: true, booksUsed: true },
@@ -177,6 +184,7 @@ async function loadProgramCatalog(limit = 140): Promise<ProgramCatalogRecord[]> 
 
   return (rows as any[]).map((row) => ({
     ...row,
+    ...(!admin && hasRestrictedCurriculum(row.learningPlan) ? { books: [], units: [], assignments: [], programExams: [], _count: undefined } : {}),
     academicProfile: academicProfileFromRules(row.admissionRules),
   })) as ProgramCatalogRecord[]
 }
@@ -191,7 +199,7 @@ export function rankProgramCatalog(programs: ProgramCatalogRecord[], query?: str
 export async function buildScopedProgramCatalogSnapshot(options: { scope: AiKnowledgeScope; query?: string | null; limit?: number }): Promise<string> {
   const policy = getAiKnowledgePolicy(options.scope)
   if (!policy.canReadPublicCatalog) return ''
-  const programs = await loadProgramCatalog(options.limit || 140)
+  const programs = await loadProgramCatalog(options.limit || 140, options.scope)
   if (!programs.length) return ''
   const ranked = rankProgramCatalog(programs, options.query)
   const focused = ranked.filter((program) => scoreProgramForQuery(program, options.query) > 0).slice(0, 12)
@@ -227,7 +235,7 @@ export async function buildScopedDirectProgramBooksResult(query: string, scope: 
   if (!policy.canReadProgramBooks) return { reply: null, diagnostics: emptyDiagnostics('scope_cannot_read_program_books') }
   if (!asksAboutProgramBooks(query)) return { reply: null, diagnostics: emptyDiagnostics('query_not_program_books') }
 
-  const programs = await loadProgramCatalog(180)
+  const programs = await loadProgramCatalog(180, scope)
   if (!programs.length) return { reply: null, diagnostics: emptyDiagnostics('no_active_programs_loaded') }
 
   const scored = programs.map((program) => ({ program, score: scoreProgramForQuery(program, query), hasBooks: (program.books || []).length > 0 }))

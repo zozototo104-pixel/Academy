@@ -408,8 +408,12 @@ describe('component wiring (source pins)', () => {
     expect(ZOOM_EMBED_TIMEOUT_MS).toBe(15_000)
   })
 
-  test('the join dialog title/description and the meetingUrl count are untouched', () => {
+  test('Zoom joins and retries stay inside the platform; other providers retain their external join', () => {
     expect(src).toContain('المحاضرة تعمل داخل المنصة. تأكيد الحضور الفعلي من صلاحية المشرف.')
-    expect((src.match(/meetingUrl/g) ?? []).length).toBe(6)
+    expect(src).toContain("} else if (s.provider === 'ZOOM') {")
+    expect(src).toContain("} else {\n          window.open(res.meetingUrl, '_blank', 'noopener')")
+    expect(src).not.toContain('href={embeddedZoom?.meetingUrl}')
+    expect(src).not.toContain('فتح الرابط الخارجي')
+    expect(src).toContain('إعادة المحاولة داخل المنصة')
   })
 })

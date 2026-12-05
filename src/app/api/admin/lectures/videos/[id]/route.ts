@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
+import { canManageCohortAudience, resolveVideoAudience } from '@/lib/lectures/cohort-audience'
 import { auditLecture, canManageProgram, isAdmin, requireLectureManager } from '@/lib/lectures/manage'
 import { isLecturesEnabled } from '@/lib/lectures/config'
 import { isUnconfirmedLectureUpload } from '@/lib/lectures/video-storage'
@@ -28,7 +29,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     const { id } = await params
     const video = await db.lectureVideoResource.findUnique({ where: { id } })
     if (!video) return NextResponse.json({ error: 'الفيديو غير موجود' }, { status: 404 })
-    if (!(await canManageProgram(actor, video.programId))) {
+    if (video.cohortId ? !(await canManageCohortAudience(actor, video)) : !(await canManageProgram(actor, video.programId))) {
       return NextResponse.json({ error: 'لا تملك صلاحية إدارة فيديوهات هذا البرنامج' }, { status: 403 })
     }
     const parsed = patchVideoSchema.safeParse(await req.json().catch(() => null))
@@ -46,6 +47,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         select: { id: true },
       })
       if (!session) return NextResponse.json({ error: 'اللقاء لا ينتمي لبرنامج الفيديو' }, { status: 400 })
+      const audience = await resolveVideoAudience(video.programId, undefined, input.sessionId)
+      if (!audience.ok || audience.cohortId !== (video.cohortId ?? null)) return NextResponse.json({ error: 'لا يمكن تغيير نطاق الفيديو بربطه بلقاء من دفعة أخرى' }, { status: 400 })
     }
 
     // ملف رُفع ولم يؤكّد السيرفر وصوله لا يُنشر أبدًا.

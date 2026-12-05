@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
+import { isCohortLectureMember } from '@/lib/lectures/cohort-audience'
 import { canStudentAccessProgram } from '@/lib/lectures/access'
 
 const progressSchema = z.object({
@@ -26,12 +27,12 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ vide
 
     const video = await db.lectureVideoResource.findUnique({
       where: { id: videoId },
-      select: { id: true, programId: true, status: true },
+      select: { id: true, programId: true, cohortId: true, status: true },
     })
     if (!video || video.status !== 'PUBLISHED') {
       return NextResponse.json({ error: 'الفيديو غير موجود' }, { status: 404 })
     }
-    if (!(await canStudentAccessProgram(user.id, video.programId, true))) {
+    if (!(await canStudentAccessProgram(user.id, video.programId, true)) || !(await isCohortLectureMember(user.id, video))) {
       return NextResponse.json({ error: 'الفيديو غير موجود' }, { status: 404 })
     }
 

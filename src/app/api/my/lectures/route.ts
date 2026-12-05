@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { isLecturesEnabled } from '@/lib/lectures/config'
 import { LECTURE_SESSION_INCLUDE, getActiveLectureProgramIds } from '@/lib/lectures/access'
+import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
 import { toPublicSession } from '@/lib/lectures/student'
 
 // GET /api/my/lectures — محاضرات الطالب في برامجه ذات التسجيل النشط فقط.
@@ -25,7 +26,7 @@ export async function GET(req: NextRequest) {
     }
 
     const sessions = await db.lectureSession.findMany({
-      where: { series: { programId: { in: programIds } } },
+      where: { series: studentLectureAudience(user.id, programIds) },
       include: LECTURE_SESSION_INCLUDE,
       orderBy: { startsAt: 'asc' },
     })

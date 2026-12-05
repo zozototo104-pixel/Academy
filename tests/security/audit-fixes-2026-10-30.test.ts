@@ -155,6 +155,8 @@ mock.module('@/lib/program-exam-publication-readiness', () => ({
 }))
 mock.module('@/lib/tuition-installments', () => ({
   getAdmissionTuitionPlan: async () => null,
+  tuitionPaidTotal: () => { throw new Error('UNEXPECTED_DEFERRED_TUITION_IN_SECURITY_FIXTURE') },
+  inferTotalTuition: () => { throw new Error('UNEXPECTED_DEFERRED_TUITION_IN_SECURITY_FIXTURE') },
   enforceSemesterTuitionGate: async () => ({ ok: true }),
 }))
 mock.module('@/lib/semester-readiness', () => ({

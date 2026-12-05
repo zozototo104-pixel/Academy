@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
+import { canManageCohortAudience } from '@/lib/lectures/cohort-audience'
 import { auditLecture, canManageProgram, requireLectureManager } from '@/lib/lectures/manage'
 import { isLecturesEnabled } from '@/lib/lectures/config'
 import { headLectureObject, lectureVideoMaxBytes, LECTURE_UPLOAD_TYPES } from '@/lib/lectures/video-storage'
@@ -24,7 +25,7 @@ export async function POST(req: NextRequest) {
     if (!video || video.source !== 'S3' || !video.storageKey) {
       return NextResponse.json({ error: 'الفيديو غير موجود' }, { status: 404 })
     }
-    if (!(await canManageProgram(actor, video.programId))) {
+    if (video.cohortId ? !(await canManageCohortAudience(actor, video)) : !(await canManageProgram(actor, video.programId))) {
       return NextResponse.json({ error: 'لا تملك صلاحية إدارة فيديوهات هذا البرنامج' }, { status: 403 })
     }
     const head = await headLectureObject(video.storageKey)

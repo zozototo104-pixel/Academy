@@ -59,6 +59,6 @@ export async function POST(req: NextRequest) {
 
   if (!programIds.length) return NextResponse.json({ snippets: '' })
 
-  const snippets = await buildRelevantSupervisorBookSnippets(programIds, query, 2500).catch(() => '')
+  const snippets = await buildRelevantSupervisorBookSnippets(programIds, query, 2500, { userId: user.id }).catch(() => '')
   return NextResponse.json({ snippets: String(snippets || '').slice(0, BOOK_SEARCH_SNIPPETS_MAX) })
 }

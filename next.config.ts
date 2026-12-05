@@ -80,6 +80,16 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     "/api/pdf/**/*": ["./public/fonts/**"],
   },
+  async rewrites() {
+    // Local books written before private storage was introduced can still
+    // reside in public/uploads. Route them through the same current-access
+    // check before Next considers any static file. Do not redirect to storage.
+    return {
+      beforeFiles: [{ source: "/uploads/books/:key*", destination: "/api/files/books/:key*" }],
+      afterFiles: [],
+      fallback: [],
+    };
+  },
   async headers() {
     return [
       {

@@ -1,6 +1,7 @@
 import { lookup } from 'node:dns/promises'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { legacyBookProgram } from '@/lib/learning-material-policy'
 import { requireAdmin } from '@/lib/auth'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { audit, notify, notifyProgramNeedsQualityApproval } from '@/lib/notify'
@@ -338,7 +339,7 @@ export async function POST(req: NextRequest) {
 
     // إدراج الكتاب للطلاب المسجلين في البرنامج: إشعار الجميع بقراءته استعداداً للاختبار الشامل
     const enrolled = await db.enrollment.findMany({
-      where: { programId, status: 'ACTIVE' },
+      where: { programId, status: 'ACTIVE', program: legacyBookProgram },
       select: { userId: true },
     })
     for (const e of enrolled) {
@@ -494,6 +495,12 @@ export async function PATCH(req: NextRequest) {
         await tx.bookChunk.deleteMany({ where: { bookId } })
         await tx.bookKnowledgeItem.deleteMany({ where: { bookId, kbVersion: 2 } })
         await tx.bookReadJob.deleteMany({ where: { bookId } })
+      }
+      if (replacingStoredFile || link !== book.link) {
+        await tx.learningMaterialMilestone.updateMany({
+          where: { bookId, releasedAt: { not: null } },
+          data: { releasedAt: null, releaseCohortId: null, revision: { increment: 1 } },
+        })
       }
       return tx.book.update({
         where: { id: bookId },

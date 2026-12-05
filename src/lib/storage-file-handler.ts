@@ -41,6 +41,27 @@ async function handleFileGet(req: NextRequest, context: RouteContext, deps: File
   }
 
   const search = req.nextUrl.searchParams
+  // Even old local signed links must pass the book-specific entitlement
+  // check. Do not issue a transferable storage signature for course files.
+  if (key.toLowerCase().startsWith('books/')) {
+    try { await deps.requireUser() } catch {
+      return NextResponse.json({ error: 'تسجيل الدخول مطلوب للوصول إلى الكتاب' }, { status: 401, headers: { 'Cache-Control': 'no-store' } })
+    }
+    const { db } = await import('@/lib/db')
+    const historicalPaths = [...new Set(['/uploads/'+key, '/uploads/'+key.split('/').map(encodeURIComponent).join('/')])]
+    const book = await db.book.findFirst({ where: { OR: [
+      { storageKey: key },
+      { storageKey: null, fileUrl: { in: historicalPaths } },
+      { storageKey: null, fileUrl: null, link: { in: historicalPaths } },
+    ] }, select: { id: true } })
+    if (!book) return NextResponse.json({ error: 'الكتاب غير موجود' }, { status: 404, headers: { 'Cache-Control': 'no-store' } })
+    // Use the actual download handler, not a public or signed redirect.
+    // Even a valid historic signature or a JSON request never grants access.
+    const { GET } = await import('@/app/api/books/[id]/download/route')
+    const response = await GET(req, { params: Promise.resolve({ id: book.id }) })
+    response.headers.set('Cache-Control', 'private, no-store, max-age=0')
+    return response
+  }
   if (search.get('download') === '1') {
     if (!deps.verifyLocalStorageDownloadSignature(key, search.get('expires'), search.get('signature'))) {
       return NextResponse.json({ error: 'رابط الملف منتهي أو غير صالح' }, { status: 403, headers: { 'Cache-Control': 'no-store' } })

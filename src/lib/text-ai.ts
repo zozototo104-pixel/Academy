@@ -4206,6 +4206,10 @@ function structuredReportCandidateAllowed(s: Settings, provider: ConcreteProvide
 }
 
 function strictCandidateModelsForRequest(s: Settings, provider: ConcreteProvider, models: string[], taskLevel: TextAiTaskLevel, verifierCall: boolean, autoOverride = false): string[] {
+  // Music/video generators cannot return a text verdict. Recheck the final
+  // verifier pool so a saved ranking, explicit preference or sticky pin
+  // cannot reintroduce them. This does not change generation candidates.
+  if (verifierCall) models = models.filter((model) => !/(?:^|[/:])(?:lyria|veo)(?:$|[-_.0-9])/i.test(model.trim()))
   // Auto's qualified ranking replaces manual model selections. The
   // independence and payment checks still run on the actual candidates.
   if (autoOverride) return models
@@ -4548,8 +4552,14 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   // different, transient answer and records nothing.
   const autoResolution = resolveAutoCandidates({
     autoMode: s.autoMode && effectiveOpts.skipAutoSelection !== true,
-    ranking: (s.autoRankings[effectiveOpts.purpose || 'CHAT'] || []).filter(candidate =>
-      !effectiveOpts.geminiResponseJsonSchema || structuredReportCandidateAllowed(s, candidate.provider as ConcreteProvider, candidate.model)),
+    // AUTO probes use CHAT under the hood. Apply verifier eligibility
+    // here, before the empty-pool check or any such probe can run.
+    ranking: (s.autoRankings[effectiveOpts.purpose || 'CHAT'] || [])
+      .filter(candidate => !effectiveOpts.geminiResponseJsonSchema ||
+        structuredReportCandidateAllowed(s, candidate.provider as ConcreteProvider, candidate.model))
+      .map(candidate => verifierCall && !candidate.excludedReason && !strictCandidateModelsForRequest(
+        s, candidate.provider as ConcreteProvider, [candidate.model], taskLevel, verifierCall, true,
+      ).length ? { ...candidate, excludedReason: 'VERIFIER_REQUIRES_TEXT_OUTPUT' } : candidate),
     purpose: effectiveOpts.purpose,
     taskType: effectiveOpts.taskType,
     excludeProviders: [...excluded],

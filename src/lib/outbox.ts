@@ -59,8 +59,39 @@ export async function enqueueOutbox(client: AnyClient, evt: OutboxEvent) {
 function durableResearchEmail(row: { kind: string }) {
   return ['THESIS','THESIS_ELIGIBLE','DEFENSE','GRADUATION_READY_FOR_REVIEW'].includes(row.kind)
 }
+const LECTURE_REMINDER_KINDS = ['LECTURE_REMINDER_24H', 'LECTURE_REMINDER_15M'] as const
+function isLectureReminder(row: { kind: string; idempotencyKey?: string }) {
+  return (LECTURE_REMINDER_KINDS as readonly string[]).includes(row.kind) && String(row.idempotencyKey || '').startsWith('lecture-reminder:')
+}
+function durableNoticeEmail(row: { kind: string; idempotencyKey?: string }) {
+  return durableResearchEmail(row) || isLectureReminder(row)
+}
+function lectureReminderKey(row: any) {
+  const match = /^lecture-reminder:([^:]+):(BEFORE_24H|BEFORE_15M):([^:]+)$/.exec(String(row.idempotencyKey || ''))
+  return match && !row.recipientRole && match[3] === row.recipientUserId &&
+    row.kind === (match[2] === 'BEFORE_24H' ? 'LECTURE_REMINDER_24H' : 'LECTURE_REMINDER_15M') ? match : null
+}
+async function lockLectureReminderScope(tx: AnyClient, row: any) {
+  const match = lectureReminderKey(row)
+  if (!match) return false
+  const locked = await tx.$queryRaw`SELECT id FROM "LectureSession" WHERE id = ${match[1]} FOR UPDATE`
+  return locked.length === 1
+}
+async function currentLectureReminderRecipient(client: AnyClient, row: any) {
+  const match = lectureReminderKey(row)
+  if (!match) return false
+  const session = await client.lectureSession.findUnique({ where: { id: match[1] }, include: { series: { select: { active: true, programId: true, cohortId: true } } } })
+  if (!session?.series?.active || new Date(session.endsAt) <= new Date()) return false
+  const { isLecturesEnabledForProgram } = await import('./lectures/config')
+  const { dueReminders } = await import('./lectures/reminders')
+  if (!isLecturesEnabledForProgram(session.series.programId) ||
+      !dueReminders({ ...session, reminder24hSentAt: null, reminder15mSentAt: null }, new Date()).some(kind => kind === match[2])) return false
+  const { getProgramStudentIds } = await import('./lectures/manage')
+  const recipients = await getProgramStudentIds(session.series.programId, session.series.cohortId, client, row.recipientUserId)
+  return recipients.includes(row.recipientUserId)
+}
 function actualRecipient(row: { kind: string }, user: { id: string; email: string; notificationEmail?: string | null; name: string | null }) {
-  return { id: user.id, name: user.name, email: durableResearchEmail(row) ? user.notificationEmail || user.email : user.email }
+  return { id: user.id, name: user.name, email: durableNoticeEmail(row) ? user.notificationEmail || user.email : user.email }
 }
 function plainNoticeHtml(value: unknown) {
   return String(value || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
@@ -217,9 +248,10 @@ async function currentWaitlistOpeningRecipient(client: AnyClient, row: any): Pro
 }
 
 function requiresNoticeScopeLock(row: any) {
-  return isCommitteeReminder(row) || isCurrentTitleNotice(row) || isWaitlistOpening(row)
+  return isCommitteeReminder(row) || isCurrentTitleNotice(row) || isWaitlistOpening(row) || isLectureReminder(row)
 }
 async function lockNoticeScope(tx: AnyClient, row: any) {
+  if (isLectureReminder(row)) return lockLectureReminderScope(tx, row)
   if (isCommitteeReminder(row)) return lockCommitteeReminderScope(tx, row)
   if (isCurrentTitleNotice(row)) return lockTitleNoticeScope(tx, row)
   if (isWaitlistOpening(row)) return lockWaitlistOpeningScope(tx, row)
@@ -227,6 +259,7 @@ async function lockNoticeScope(tx: AnyClient, row: any) {
 }
 
 async function resolveRecipients(client: AnyClient, row: any): Promise<Array<{ id: string; email: string | null; name: string | null }>> {
+  if (isLectureReminder(row) && !await currentLectureReminderRecipient(client, row)) return []
   if (isCommitteeReminder(row) && !await currentCommitteeReminderRecipient(client, row)) return []
   if (isCurrentTitleNotice(row) && !await currentTitleNoticeRecipient(client, row)) return []
   if (isWaitlistOpening(row) && !await currentWaitlistOpeningRecipient(client, row)) return []
@@ -248,7 +281,7 @@ async function resolveRecipients(client: AnyClient, row: any): Promise<Array<{ i
   return []
 }
 
-const MAX_EMAIL_ATTEMPTS = 5
+export const MAX_EMAIL_ATTEMPTS = 5
 
 // E02: مطالبة البريد بحقول مستقلة (emailClaimId/emailClaimLeaseUntil)
 // وسجل نتيجة لكل مستلم (NotificationOutboxRecipient). العقد 10 دقائق
@@ -289,9 +322,10 @@ function emailClaimIsLive(row: any, now = Date.now()) {
   return !legacyEmailClaimIsStale(row, now)
 }
 
-export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): Promise<{ platformSent: number; emailsSent: number; emailsFailed: number; errors: number }> {
+export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50, eventIds?: string[], deadlineMs = Number.POSITIVE_INFINITY): Promise<{ platformSent: number; emailsSent: number; emailsFailed: number; errors: number }> {
   const store = (client as AnyClient)?.notificationOutbox
   if (!store?.findMany) throw new Error('OUTBOX_STORE_UNAVAILABLE')
+  const eventFilter = eventIds === undefined ? {} : { id: { in: eventIds } }
   let platformSent = 0
   let emailsSent = 0
   let emailsFailed = 0
@@ -299,11 +333,12 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
 
   // ١) المنصة: إنشاء الإشعارات وانقلاب الحالة بمعاملة واحدة لكل حدث.
   const pending = await store.findMany({
-    where: { status: 'PENDING' },
+    where: { status: 'PENDING', ...eventFilter },
     orderBy: { createdAt: 'asc' },
     take: limit,
   })
   for (const row of pending) {
+    if (Date.now() >= deadlineMs) break
     try {
       const delivered = await client.$transaction(async (tx: AnyClient) => {
         // Resolve actionable notices under the same lock as cancellation.
@@ -314,7 +349,9 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
         // row, but only one can transition it to SENT.
         const claim = await tx.notificationOutbox.updateMany({
           where: { id: row.id, status: 'PENDING' },
-          data: { status: 'SENT', sentAt: new Date(), ...(recipients.length ? {} : { emailStatus: 'SKIPPED' }) },
+          data: !recipients.length && isLectureReminder(row)
+            ? { status: 'SKIPPED', emailStatus: 'SKIPPED' }
+            : { status: 'SENT', sentAt: new Date(), ...(recipients.length ? {} : { emailStatus: 'SKIPPED' }) },
         })
         if (claim.count !== 1) return false
         if (recipients.length) {
@@ -322,7 +359,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
             data: recipients.map((r) => ({ userId: r.id, type: row.kind, title: row.title, body: row.body, link: row.link ?? undefined })),
           })
         }
-        return true
+        return recipients.length > 0 || !isLectureReminder(row)
       })
       if (delivered) platformSent++
     } catch (e) {
@@ -338,7 +375,8 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
   const ledger = (client as AnyClient)?.notificationOutboxRecipient
   const emailDue = await store.findMany({
     where: {
-      status: 'SENT',
+      ...eventFilter,
+      AND: [{ OR: [{ status: 'SENT' }, { status: 'PENDING', kind: { in: [...LECTURE_REMINDER_KINDS] } }] }],
       OR: [
         { emailStatus: { in: ['PENDING', 'FAILED'] }, emailAttempts: { lt: MAX_EMAIL_ATTEMPTS } },
         { emailStatus: 'SENDING' },
@@ -348,6 +386,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
     take: limit,
   })
   for (const row of emailDue) {
+    if (Date.now() >= deadlineMs) break
     if (emailClaimIsLive(row)) continue
     if (row.emailStatus !== 'SENDING' && row.emailStatus !== 'PENDING' && row.emailStatus !== 'FAILED') continue
     const recoveringLastAttempt = row.emailStatus === 'SENDING' && row.emailAttempts >= MAX_EMAIL_ATTEMPTS
@@ -407,7 +446,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
       return true
     }
     const recipients = resolved.filter((r) => r.email)
-    if (!recipients.length && !recoveringLastAttempt && !durableResearchEmail(row)) {
+    if (!recipients.length && !recoveringLastAttempt && !durableNoticeEmail(row)) {
       await finalizeClaim('SKIPPED', null)
       continue
     }
@@ -471,12 +510,12 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
         let sendError: string | null = null
         sendingStarted = true
         const input = { to: entry.email, subject: row.title, event: row.kind,
-          html: emailTemplate(row.title, durableResearchEmail(row) ? plainNoticeHtml(row.body) : row.body) }
-        const status = await (durableResearchEmail(row)
+          html: emailTemplate(row.title, durableNoticeEmail(row) ? plainNoticeHtml(row.body) : row.body) }
+        const status = await (durableNoticeEmail(row)
           ? sendEmailDetailed({ ...input, deliveryPolicy: 'DURABLE_EXACT' })
           : sendEmailDetailed(input)).catch((e: any) => {
-          sendError = durableResearchEmail(row) ? 'RESEARCH_EMAIL_TRANSPORT_UNCONFIRMED' : String(e?.message || e)
-          return durableResearchEmail(row) ? 'UNKNOWN' as const : 'FAILED' as const
+          sendError = durableNoticeEmail(row) ? 'NOTICE_EMAIL_TRANSPORT_UNCONFIRMED' : String(e?.message || e)
+          return durableNoticeEmail(row) ? 'UNKNOWN' as const : 'FAILED' as const
         })
         // نقطة الحفظ بعد قبول المزوّد مباشرة وقبل المستلم التالي: نتيجة
         // هذا المستلم صارت دائمة في سجله، فموت العامل الآن لا يكرّره.
@@ -508,8 +547,8 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50): P
         continue
       }
       const failedRow = finalRows.find((entry: any) => entry.status === 'FAILED')
-      const uncertain = durableResearchEmail(row) && finalRows.some((entry: any) => entry.status === 'UNKNOWN')
-      const anyDelivered = finalRows.some((entry: any) => entry.status === 'SENT' || (!durableResearchEmail(row) && entry.status === 'UNKNOWN'))
+      const uncertain = durableNoticeEmail(row) && finalRows.some((entry: any) => entry.status === 'UNKNOWN')
+      const anyDelivered = finalRows.some((entry: any) => entry.status === 'SENT' || (!durableNoticeEmail(row) && entry.status === 'UNKNOWN'))
       const finalStatus = failedRow || uncertain ? 'FAILED' : anyDelivered ? 'SENT' : 'SKIPPED'
       // Never label uncertainty as success. Definitively failed recipients
       // may still retry; UNKNOWN recipients remain untouched. Once only

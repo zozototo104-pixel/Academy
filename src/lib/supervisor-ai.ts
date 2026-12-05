@@ -1,3 +1,4 @@
+import { visibleStudyBooks, legacyBookProgram, hasRestrictedCurriculum, publicCurriculumProgram } from './learning-material-policy'
 import { enrollmentArchiveMode } from './enrollment-status'
 import { buildScopedProgramCatalogSnapshot } from '@/lib/ai-context-builder'
 import type { AiKnowledgeScope } from '@/lib/ai-knowledge-policy'
@@ -245,7 +246,7 @@ function buildBookSnippetBlock(chunks: any[], knowledgeItems: any[], terms: stri
   return `${RELEVANT_BOOK_SNIPPETS_TITLE}:\n${top.map((item, index) => `${index + 1}. الكتاب: «${item.bookTitle}» — الموضع: ${item.locator}\n   النص: ${item.text}`).join('\n')}`
 }
 
-async function fetchSupervisorBookSnippetSources(programIds: string[], dbTerms: string[]): Promise<{ chunks: any[]; knowledgeItems: any[] }> {
+async function fetchSupervisorBookSnippetSources(programIds: string[], dbTerms: string[], userId?: string): Promise<{ chunks: any[]; knowledgeItems: any[] }> {
   const bookChunkStore = (db as any).bookChunk
   const knowledgeStore = (db as any).bookKnowledgeItem
   if (!dbTerms.length || (!bookChunkStore?.findMany && !knowledgeStore?.findMany)) return { chunks: [], knowledgeItems: [] }
@@ -255,6 +256,7 @@ async function fetchSupervisorBookSnippetSources(programIds: string[], dbTerms: 
       ? bookChunkStore.findMany({
           where: {
             programId: { in: programIds },
+            book: visibleStudyBooks(userId),
             OR: dbTerms.map((term) => ({ text: { contains: term, mode: 'insensitive' } })),
           },
           orderBy: [{ bookId: 'asc' }, { index: 'asc' }],
@@ -276,6 +278,7 @@ async function fetchSupervisorBookSnippetSources(programIds: string[], dbTerms: 
       ? knowledgeStore.findMany({
           where: {
             programId: { in: programIds },
+            AND: { OR: [{ program: legacyBookProgram }, { book: visibleStudyBooks(userId) }] },
             OR: dbTerms.flatMap((term) => [
               { title: { contains: term, mode: 'insensitive' } },
               { summary: { contains: term, mode: 'insensitive' } },
@@ -305,7 +308,7 @@ async function fetchSupervisorBookSnippetSources(programIds: string[], dbTerms: 
   return { chunks: chunks || [], knowledgeItems: knowledgeItems || [] }
 }
 
-async function runSupervisorBookSnippetSearch(programIds: string[], dbTerms: string[], terms: string[], timeoutMs: number): Promise<string> {
+async function runSupervisorBookSnippetSearch(programIds: string[], dbTerms: string[], terms: string[], timeoutMs: number, userId?: string): Promise<string> {
   const startedAt = Date.now()
   const cappedTimeoutMs = Math.max(1, timeoutMs)
   let timer: ReturnType<typeof setTimeout> | null = null
@@ -318,7 +321,7 @@ async function runSupervisorBookSnippetSearch(programIds: string[], dbTerms: str
         resolve('')
       }, cappedTimeoutMs)
     })
-    const search = fetchSupervisorBookSnippetSources(programIds, dbTerms)
+    const search = fetchSupervisorBookSnippetSources(programIds, dbTerms, userId)
       .then(({ chunks, knowledgeItems }) => timedOut ? '' : buildBookSnippetBlock(chunks, knowledgeItems, terms, startedAt, cappedTimeoutMs))
       .catch(() => '')
 
@@ -410,14 +413,14 @@ async function expandSupervisorBookQueryTerms(query: string | null | undefined, 
   }
 }
 
-export async function buildRelevantSupervisorBookSnippets(enrolledProgramIds: string[], query?: string | null, timeoutMs = 1500, options?: { bookTitles?: string[] }): Promise<string> {
+export async function buildRelevantSupervisorBookSnippets(enrolledProgramIds: string[], query?: string | null, timeoutMs = 1500, options?: { bookTitles?: string[]; userId?: string }): Promise<string> {
   const terms = supervisorBookSearchTerms(query)
   const dbTerms = supervisorBookDbSearchTerms(query, terms)
   const programIds = [...new Set((enrolledProgramIds || []).map((id) => String(id || '').trim()).filter(Boolean))]
   if (!terms.length || !dbTerms.length || !programIds.length) return ''
 
   const cappedTimeoutMs = Math.max(1, timeoutMs)
-  const initialBlock = await runSupervisorBookSnippetSearch(programIds, dbTerms, terms, cappedTimeoutMs)
+  const initialBlock = await runSupervisorBookSnippetSearch(programIds, dbTerms, terms, cappedTimeoutMs, options?.userId)
   if (initialBlock) return initialBlock
 
   const expandedTerms = await expandSupervisorBookQueryTerms(query, uniqueBookTitles(options?.bookTitles || []), 2500)
@@ -427,7 +430,7 @@ export async function buildRelevantSupervisorBookSnippets(enrolledProgramIds: st
   const combinedDbTerms = [...new Set([...dbTerms, ...expandedTerms])]
   if (combinedTerms.length <= terms.length || !combinedDbTerms.length) return ''
 
-  return runSupervisorBookSnippetSearch(programIds, combinedDbTerms, combinedTerms, cappedTimeoutMs)
+  return runSupervisorBookSnippetSearch(programIds, combinedDbTerms, combinedTerms, cappedTimeoutMs, options?.userId)
 }
 
 function supervisorAskedForOtherPrograms(query?: string | null) {
@@ -521,7 +524,7 @@ function formatProgramCatalog(programs: any[]): string {
 
   return sorted.slice(0, 80).map((program: any, index: number) => {
     const hours = program?.hours ? ` — ${program.hours} ساعة` : ''
-    const price = program?.price ? ` — الرسوم ${program.price}$` : ''
+    const price = program?.price ? ` — الرسوم ${program.price} دولار` : ''
     const status = program?.active === false ? ' — غير نشط' : ''
     const units = Array.isArray(program?.units) && program.units.length
       ? `\nالوحدات/المواد: ${program.units.slice(0, 10).map((u: any) => `${u.title}${u.semester ? ` / فصل ${u.semester}` : ''}`).join('، ')}`
@@ -925,11 +928,15 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
       enrollmentStore?.findMany({
         where: { userId, status: { in: ['ACTIVE', 'COMPLETED'] } },
         include: {
+          cohortMemberships: { where: { releasedAt: null, cohort: { activatedAt: { not: null }, status: { not: 'CANCELLED' } } }, select: { cohort: { select: { programId: true } } } },
           program: {
             include: {
+              learningPlan: { select: { deferredEnrollmentEnabled: true, progressiveMaterialsEnabled: true } },
               books: {
+                where: visibleStudyBooks(userId),
                 orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }],
                 select: {
+                  id: true,
                   title: true,
                   titleEn: true,
                   author: true,
@@ -949,7 +956,7 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
               units: {
                 orderBy: [{ semester: 'asc' }, { order: 'asc' }],
                 take: 20,
-                select: { title: true, semester: true, summary: true, status: true, objectives: true, content: true },
+                select: { id: true, sourceBookId: true, title: true, semester: true, summary: true, status: true, objectives: true, content: true },
               },
               assignments: {
                 where: { status: 'PUBLISHED' },
@@ -961,9 +968,10 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
                 where: { status: 'PUBLISHED' },
                 orderBy: [{ semester: 'asc' }, { updatedAt: 'desc' }],
                 take: 8,
-                select: { title: true, semester: true, overview: true, objectives: true, keyTerms: true, sections: true, activities: true, discussionQuestions: true },
+                select: { unitId: true, title: true, semester: true, overview: true, objectives: true, keyTerms: true, sections: true, activities: true, discussionQuestions: true },
               },
               knowledgeItems: {
+                where: { OR: [{ program: legacyBookProgram }, { book: visibleStudyBooks(userId) }] },
                 orderBy: [{ importance: 'desc' }, { updatedAt: 'desc' }],
                 take: 24,
                 select: { title: true, summary: true, excerpt: true, category: true, importance: true, semester: true, pageStart: true, pageEnd: true, sourceNote: true, textProvenance: true, book: { select: { title: true } } },
@@ -973,6 +981,7 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
                 orderBy: [{ qualityScore: 'desc' }, { updatedAt: 'desc' }],
                 take: 24,
                 select: {
+                  bookId: true,
                   sourceEvidence: true,
                   sourceBookTitle: true,
                   sourceLocator: true,
@@ -1015,12 +1024,15 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
           hours: true,
           price: true,
           description: true,
+          learningPlan: { select: { deferredEnrollmentEnabled: true, progressiveMaterialsEnabled: true } },
           books: {
+            where: { program: publicCurriculumProgram },
             orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }],
             take: 20,
             select: { title: true, titleEn: true, author: true, semester: true, description: true },
           },
           units: {
+            where: { program: publicCurriculumProgram },
             orderBy: [{ semester: 'asc' }, { order: 'asc' }],
             take: 12,
             select: { title: true, semester: true, status: true, summary: true },
@@ -1072,7 +1084,25 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
       where: { userId, admissionId: admission.id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       select: { title: true, status: true, defenseDate: true, resultScore: true, aiScore: true },
     }).catch(() => null) : null
-    const enrollments = (enrollmentRows || []).filter((e: any) => !enrollmentArchiveMode(e))
+    const enrollments = (enrollmentRows || []).filter((e: any) =>
+      !enrollmentArchiveMode(e) && (!hasRestrictedCurriculum(e.program?.learningPlan) ||
+        e.cohortMemberships?.some((membership: any) => membership.cohort?.programId === e.programId))
+    ).map((enrollment: any) => {
+      const program = enrollment.program
+      if (!program?.learningPlan?.progressiveMaterialsEnabled) return enrollment
+      const visibleBookIds = new Set((program.books || []).map((book: any) => book.id).filter(Boolean))
+      const units = (program.units || []).filter((unit: any) => visibleBookIds.has(unit.sourceBookId))
+      // Do not infer source authorization from a title or free-form evidence.
+      // The exam itself and the student's grades remain accessible through
+      // their existing academic routes; only unproven AI study evidence is hidden.
+      return { ...enrollment, program: {
+        ...program, units,
+        studyGuides: [], // A guide can aggregate multiple books; unitId alone is not proof.
+        questionBankItems: (program.questionBankItems || []).filter((item: any) => visibleBookIds.has(item.bookId)),
+        programExams: (program.programExams || []).map((exam: any) => ({ ...exam, booksUsed: null, questions: [] })),
+        assignments: (program.assignments || []).map((assignment: any) => ({ ...assignment, description: null, rubric: null })),
+      } }
+    })
     const enrolledProgramIds = Array.isArray(enrollments)
       ? enrollments.map((enr: any) => enr?.programId || enr?.program?.id).filter(Boolean)
       : []
@@ -1155,7 +1185,7 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
       ? enrollments.flatMap((enr: any) => (Array.isArray(enr?.program?.books) ? enr.program.books : [])
           .flatMap((book: any) => [book?.title, book?.titleEn]).filter(Boolean))
       : []
-    const relevantBookSnippets = await buildRelevantSupervisorBookSnippets(enrolledProgramIds, options?.query, 1500, { bookTitles: enrolledBookTitles })
+    const relevantBookSnippets = await buildRelevantSupervisorBookSnippets(enrolledProgramIds, options?.query, 1500, { bookTitles: enrolledBookTitles, userId })
     if (relevantBookSnippets) parts.push(relevantBookSnippets)
 
     if (Array.isArray(enrollments) && enrollments.length) {
@@ -1202,7 +1232,7 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
         parts.push(`مختصر كتالوج البرامج الأخرى لأن الطالب طلب ذلك صراحة:\n${centralProgramCatalog}`)
       } else if (Array.isArray(activePrograms) && activePrograms.length) {
         parts.push(
-          `فهرس البرامج النشطة الرسمي من قاعدة بيانات المنصة لأن الطالب طلب برامج أخرى صراحة:\n${formatProgramCatalog(activePrograms)}`
+          `فهرس البرامج النشطة الرسمي من قاعدة بيانات المنصة لأن الطالب طلب برامج أخرى صراحة:\n${formatProgramCatalog(activePrograms.map((row: any) => hasRestrictedCurriculum(row.learningPlan) ? { ...row, books: [], units: [] } : row))}`
         )
       }
     }

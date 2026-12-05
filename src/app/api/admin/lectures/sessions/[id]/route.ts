@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
-import { auditLecture, canManageSession, isAdmin, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
+import { auditLecture, canManageSession, isAdmin, getProgramStudentIds, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
 import { isLecturesEnabled } from '@/lib/lectures/config'
 import { safeAuditDetails } from '@/lib/lectures/audit'
 
@@ -36,7 +36,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     }
     const session = await db.lectureSession.findUnique({
       where: { id },
-      include: { series: { select: { supervisorId: true, programId: true } } },
+      include: { series: { select: { supervisorId: true, programId: true, cohortId: true } } },
     })
     if (!session) return NextResponse.json({ error: 'اللقاء غير موجود' }, { status: 404 })
     if (!canManageSession(actor, session, session.series)) {
@@ -47,6 +47,16 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       return NextResponse.json({ error: 'بيانات غير صالحة', issues: parsed.error.issues }, { status: 400 })
     }
     const { supervisorId, ...sessionData } = parsed.data
+    if (['deliveryMode', 'provider', 'meetingUrl', 'meetingPasscode'].some(key => key in sessionData)
+      && (sessionData.deliveryMode ?? session.deliveryMode) === 'EXTERNAL_LINK') {
+      const url = sessionData.meetingUrl === undefined ? session.meetingUrl : sessionData.meetingUrl
+      const passcode = sessionData.meetingPasscode === undefined ? session.meetingPasscode : sessionData.meetingPasscode
+      if (url) {
+        const { lectureZoomConfigurationProblem } = await import('@/lib/defense-zoom-sdk')
+        const problem = lectureZoomConfigurationProblem(url, passcode, sessionData.provider ?? session.provider)
+        if (problem) return NextResponse.json(problem, { status: 400 })
+      }
+    }
     let lecturerChanged = false
     let lecturerId = session.lecturerId ?? null
     if (supervisorId !== undefined && supervisorId !== (session.lecturerId ?? null)) {
@@ -108,7 +118,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
     const session = await db.lectureSession.findUnique({
       where: { id },
       include: {
-        series: { select: { programId: true } },
+        series: { select: { programId: true, cohortId: true } },
         _count: { select: { attendances: true, videos: true } },
       },
     })
@@ -169,7 +179,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
         title: 'إزالة لقاء من جدول المحاضرات',
         body: `أُزيل اللقاء «${session.title}» من جدول المحاضرات. يرجى مراجعة جدول التخصص المحدّث.`,
         emailSubject: 'تحديث جدول محاضرات البرنامج',
-      }).catch(() => { notificationWarning = true })
+      }, session.series.cohortId ? await getProgramStudentIds(session.series.programId, session.series.cohortId) : undefined).catch(() => { notificationWarning = true })
     }
     return NextResponse.json({ deleted: true, deletedAttendances: deleted.attendanceCount, detachedVideos: session._count.videos, notificationWarning })
   } catch (error: any) {

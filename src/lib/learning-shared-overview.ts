@@ -1,0 +1,105 @@
+import { Prisma } from '@prisma/client'
+import { launchErrors, usesProgressiveTeachingReadiness } from './learning-launch-policy'
+import { readTeachingReadiness } from './learning-teaching-readiness'
+import { waitingFinanceReady } from './learning-waiting-registration'
+import { materialOverdue, materialBookMatches } from './learning-material-policy'
+import { decisionActions, overviewActions, overviewPlanScope, overviewQuery, safeAuditProjection, type OverviewAction } from './learning-overview-policy'
+
+type Tx=Prisma.TransactionClient
+type Query=ReturnType<typeof overviewQuery>
+const paymentFields={purpose:true,status:true,amount:true,amountCents:true,waiverType:true,waiverStatus:true,originalAmount:true,originalAmountCents:true,waivedAmount:true,waivedAmountCents:true} as const
+
+// Aggregate only. Match the reservation/launch financial rules, limiting each read
+// to 250 candidates, not one whole admission/payment graph per application.
+async function reservations(tx:Tx,q:Query,price:number){
+  let after:string|undefined,waiting=0,financeEligible=0,launchEligible=0
+  for(;;){
+    const page=await tx.learningWaitingRegistration.findMany({
+      where:{programId:q.programId,activatedAt:null,...(q.cohortId?{cohortId:q.cohortId}:{}),...(after?{admissionId:{gt:after}}:{})},
+      orderBy:{admissionId:'asc'},take:250,
+      select:{admissionId:true,userId:true,user:{select:{role:true,status:true}},admission:{select:{approvedAt:true,status:true,programId:true,userId:true,payments:{select:paymentFields}}}},
+    })
+    if(!page.length)break
+    const [appeals,enrolled]=await Promise.all([
+      tx.tuitionInstallmentAppeal.findMany({where:{admissionId:{in:page.map(x=>x.admissionId)},status:{in:['PENDING','APPROVED']}},orderBy:[{createdAt:'desc'},{id:'desc'}],distinct:['admissionId'],select:{admissionId:true,status:true,approvedInitialAmount:true}}),
+      tx.enrollment.findMany({where:{programId:q.programId,userId:{in:page.map(x=>x.userId)}},select:{userId:true}}),
+    ])
+    const byAdmission=new Map(appeals.map(a=>[a.admissionId,a])),alreadyEnrolled=new Set(enrolled.map(e=>e.userId))
+    for(const x of page){
+      waiting++
+      const a=x.admission
+      if(a.programId!==q.programId||a.userId!==x.userId||!waitingFinanceReady(a.payments,price,byAdmission.get(x.admissionId)??null))continue
+      financeEligible++
+      if(a.approvedAt&&a.status==='AWAITING_TUITION'&&x.user.role==='STUDENT'&&x.user.status==='ACTIVE'&&!alreadyEnrolled.has(x.userId))launchEligible++
+    }
+    if(page.length<250)break
+    after=page[page.length-1].admissionId
+  }
+  return {waiting,financeEligible,launchEligible}
+}
+
+async function auditPage(tx:Tx,q:Query){
+  const program=q.programId,cohort=q.cohortId
+  const rows=await tx.$queryRaw<Array<{id:string;actorName:string;action:OverviewAction;createdAt:Date;details:string|null}>>(Prisma.sql`
+    SELECT a.id, a."actorName", a.action, a."createdAt", a.details FROM "AuditLog" a
+    WHERE a.action IN (${Prisma.join(q.action?[q.action]:q.kind==='decisions'?decisionActions:Object.keys(overviewActions))}) AND (
+      (a.entity = 'LearningCohort' AND EXISTS (SELECT 1 FROM "LearningCohort" c WHERE c.id=a."entityId" AND c."programId"=${program} ${cohort?Prisma.sql`AND c.id=${cohort}`:Prisma.empty}))
+      OR (a.entity = 'LectureSession' AND EXISTS (SELECT 1 FROM "LectureSession" l JOIN "LectureSeries" s ON s.id=l."seriesId" WHERE l.id=a."entityId" AND s."programId"=${program} ${cohort?Prisma.sql`AND s."cohortId"=${cohort}`:Prisma.empty}))
+      ${cohort?Prisma.empty:Prisma.sql`OR (a.entity IN ('Program','ProgramLearningPlan') AND a."entityId"=${program})
+        OR (a.entity='LearningMaterialMilestone' AND EXISTS (SELECT 1 FROM "LearningMaterialMilestone" m WHERE m.id=a."entityId" AND m."programId"=${program}))`}
+    )
+    ${q.from?Prisma.sql`AND a."createdAt">=(${q.from}::timestamptz AT TIME ZONE 'UTC')`:Prisma.empty}
+    ${q.until?Prisma.sql`AND a."createdAt"<(${q.until}::timestamptz AT TIME ZONE 'UTC')`:Prisma.empty}
+    ${q.before?Prisma.sql`AND (a."createdAt",a.id)<((${q.before.at}::timestamptz AT TIME ZONE 'UTC'),${q.before.id})`:Prisma.empty}
+    ORDER BY a."createdAt" DESC,a.id DESC LIMIT 31
+  `)
+  const last=rows[29]
+  return {events:rows.slice(0,30).map(({details,...e})=>({...e,createdAt:e.createdAt.toISOString(),label:overviewActions[e.action],...safeAuditProjection(e.action,details)})),
+    next:rows.length>30?{at:last.createdAt.toISOString(),id:last.id}:null}
+}
+
+export async function readSharedOverview(tx:Tx,actor:{id:string;role:string},q:Query,now=new Date()){
+  const scope=overviewPlanScope(actor,q.programId)
+  if(!scope)return null
+  const plan=await tx.programLearningPlan.findFirst({where:scope,select:{status:true,revision:true,deferredEnrollmentEnabled:true,teachingMode:true,contentPolicy:true,supervisor:{select:{role:true,status:true}},program:{select:{price:true,active:true,academicApproved:true,academicReadinessStatus:true}}}})
+  if(!plan)return null
+  const cohorts=await tx.learningCohort.findMany({where:{programId:q.programId},select:{id:true,title:true,status:true,planRevision:true,activatedAt:true,minimumStudents:true,maximumStudents:true,startPolicy:true,plannedStartAt:true,scheduledStartAt:true},orderBy:[{title:'asc'},{id:'asc'}]})
+  const selected=q.cohortId?cohorts.find(c=>c.id===q.cohortId):null
+  if(q.cohortId&&!selected)return null
+  const series={programId:q.programId,...(q.cohortId?{cohortId:q.cohortId}:{})}
+  const [waiting,activated,sessionRows,attendanceRows,materials,sources,examRows,assignmentRows,audit]=await Promise.all([
+    reservations(tx,q,plan.program.price??0),
+    tx.learningWaitingRegistration.count({where:{programId:q.programId,activatedAt:{not:null},...(q.cohortId?{cohortId:q.cohortId}:{})}}),
+    tx.lectureSession.groupBy({by:['status'],where:{series},_count:{_all:true}}),
+    tx.lectureAttendance.groupBy({by:['status'],where:{session:{series}},_count:{_all:true}}),
+    tx.learningMaterialMilestone.findMany({where:{programId:q.programId},select:{bookId:true,status:true,dueAt:true,semester:true,releasedAt:true,releaseCohortId:true}}),
+    tx.book.findMany({where:{programId:q.programId,learningMilestones:{some:{programId:q.programId}},OR:[{link:{not:''}},{storageKey:{not:''}},{fileUrl:{not:''}},{data:{not:''}}]},select:{id:true,programId:true,semester:true}}),
+    tx.programExam.groupBy({by:['status'],where:{programId:q.programId},_count:{_all:true}}),
+    tx.programAssignment.groupBy({by:['status'],where:{programId:q.programId},_count:{_all:true}}),
+    auditPage(tx,q)
+  ])
+  const books=new Map(sources.map(b=>[b.id,b]))
+  const material={required:materials.length,received:0,confirmed:0,released:0,overdue:0}
+  for(const m of materials){
+    const book=m.bookId&&books.get(m.bookId),provided=!!book&&materialBookMatches(book,q.programId,m.semester)
+    if(provided&&m.status==='RECEIVED')material.received++
+    if(provided&&m.status==='CONFIRMED'){
+      material.confirmed++
+      if(m.releasedAt&&(!q.cohortId||!m.releaseCohortId||m.releaseCohortId===q.cohortId))material.released++
+    }
+    if(materialOverdue(m.status,provided,m.dueAt,now))material.overdue++
+  }
+  const counts=(rows:{status:string;_count:{_all:number}}[]):Record<string,number>=>Object.fromEntries(rows.map(r=>[r.status,r._count._all]))
+  const approved=plan.program.academicApproved&&plan.program.academicReadinessStatus==='APPROVED'
+  let launchReady:boolean|null=null
+  if(selected&&!selected.activatedAt&&selected.status!=='CANCELLED'&&plan.deferredEnrollmentEnabled){
+    const readiness=usesProgressiveTeachingReadiness(plan)?await readTeachingReadiness(tx,selected.id,now):null
+    const members=await tx.learningCohortMember.count({where:{cohortId:selected.id,releasedAt:null}})
+    launchReady=!launchErrors(selected,{...plan,academicApproved:approved,programActive:plan.program.active,supervisorActive:plan.supervisor.role==='SUPERVISOR'&&plan.supervisor.status==='ACTIVE',firstTeachingApproved:readiness?.approved===true},waiting.launchEligible,waiting.waiting,members,now).length
+  }
+  const scheduleApprovalsPending=(selected?[selected]:cohorts).filter(c=>c.status==='RECOMMENDED'&&!c.activatedAt).length
+  return {asOf:now.toISOString(),launchReady,scheduleApprovalsPending,cohorts:cohorts.map(({id,title})=>({id,title})),selected:selected?{...selected,activatedAt:selected.activatedAt?.toISOString()??null}:null,
+    plan:{status:plan.status,revision:plan.revision,curriculumApproved:approved},
+    waiting,activated,sessions:counts(sessionRows),attendance:counts(attendanceRows),material,
+    exams:counts(examRows),assignments:counts(assignmentRows),audit}
+}

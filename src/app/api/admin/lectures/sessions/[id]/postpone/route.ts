@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
-import { auditLecture, canManageSession, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
+import { auditLecture, canManageSession, getProgramStudentIds, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
 import { isLecturesEnabled } from '@/lib/lectures/config'
 
 const postponeSchema = z.object({
@@ -33,7 +33,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     }
     const session = await db.lectureSession.findUnique({
       where: { id },
-      include: { series: { select: { supervisorId: true, programId: true, timezone: true } } },
+      include: { series: { select: { supervisorId: true, programId: true, cohortId: true, timezone: true } } },
     })
     if (!session) return NextResponse.json({ error: 'اللقاء غير موجود' }, { status: 404 })
     if (!canManageSession(actor, session, session.series)) {
@@ -47,6 +47,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     }
 
     const newStartsAt = new Date(parsed.data.startsAt)
+    if(session.series.cohortId){
+      const cohort=await db.learningCohort.findFirst({where:{id:session.series.cohortId,programId:session.series.programId,status:'SCHEDULE_APPROVED'},select:{activatedAt:true,scheduledStartAt:true}})
+      if(!cohort||(!cohort.activatedAt&&(!cohort.scheduledStartAt||newStartsAt<cohort.scheduledStartAt)))return NextResponse.json({error:'لا يجوز تأجيل اللقاء إلى ما قبل موعد الدفعة المعتمد'},{status:400})
+    }
     const durationMs = session.endsAt.getTime() - session.startsAt.getTime()
     const newEndsAt = parsed.data.endsAt ? new Date(parsed.data.endsAt) : new Date(newStartsAt.getTime() + durationMs)
     if (newEndsAt.getTime() <= newStartsAt.getTime()) {
@@ -84,7 +88,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       title: 'تأجيل محاضرة',
       body: `تأجلت محاضرة «${session.title}» من ${formatWhen(session.startsAt, tz)} إلى ${formatWhen(newStartsAt, tz)}.`,
       emailSubject: 'تأجيل محاضرة في برنامجك',
-    })
+    }, session.series.cohortId ? await getProgramStudentIds(session.series.programId, session.series.cohortId) : undefined)
     await auditLecture(actor, 'LECTURE_SESSION_POSTPONED', 'LectureSession', id, {
       from: session.startsAt.toISOString(),
       to: newStartsAt.toISOString(),

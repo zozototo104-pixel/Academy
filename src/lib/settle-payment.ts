@@ -7,6 +7,7 @@ import { grantGeminiLiveCredit } from '@/lib/live-usage-guard'
 import { paymentAmountDollars } from '@/lib/money'
 import { captureEnrollmentSnapshot } from '@/lib/rules-snapshot'
 import { ensureSemesterStates } from '@/lib/semester-lifecycle'
+import { reserveDeferredAdmission } from '@/lib/learning-waiting-registration'
 import { randomBytes } from 'crypto'
 
 const ACC_TYPE_LABEL_SETTLE: Record<string, string> = {
@@ -216,11 +217,19 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
       finalRegistration = true
       installmentRegistration = !!installmentActivationReady && !all.every((p: any) => isSettled(p.status))
       if (app.programId && linkedUserId) {
+        const waiting = await reserveDeferredAdmission(tx, app.id, linkedUserId, app.programId)
+        if (waiting) {
+          // Keep the admission open, retain the receipt path below, and do
+          // not run the legacy final-registration notice or academic clocks.
+          newStatus = app.status
+          finalRegistration = false
+        } else {
         const existingEnrollment = await tx.enrollment.findUnique({
           where: { userId_programId: { userId: linkedUserId, programId: app.programId } },
         })
         const activeEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId)
         await initializeAcademicEnrollment(tx, activeEnrollment)
+        }
       }
     }
 
@@ -287,7 +296,10 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     // التحاق وشرط دخول هذا الفرع منتفيًا — فلا ترى إعادة المحاولة
     // شيئًا تستأنفه ويضيع التفعيل بصمت رغم التزام المال.
     let activated = false
+    let waiting = false
     if (app.programId && linkedUserId) {
+      waiting = await reserveDeferredAdmission(tx, app.id, linkedUserId, app.programId)
+      if (!waiting) {
       const existingEnrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: linkedUserId, programId: app.programId } } })
       const foundEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId)
       const activeEnrollment = !['ACTIVE', 'COMPLETED'].includes(foundEnrollment.status)
@@ -295,14 +307,15 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
         : foundEnrollment
       await initializeAcademicEnrollment(tx, activeEnrollment)
       activated = true
+      }
     }
-    await tx.admissionApplication.update({ where: { id: app.id }, data: { status: newStatus } })
+    if (!waiting) await tx.admissionApplication.update({ where: { id: app.id }, data: { status: newStatus } })
     if (activated && linkedUserId) {
       await notify(linkedUserId, 'ADMISSION', 'تم تفعيل تسجيلك بمنحة/إعفاء', `أصبح تسجيلك في «${app.program}» فعالاً.`, 'dashboard')
       const student = await tx.user.findUnique({ where: { id: linkedUserId }, select: { email: true, name: true } }).catch(() => null)
       if (student) await emailFinalRegistration(student.email, student.name, app.program)
     }
-    await audit(opts.actor || { name: opts.source }, 'FINAL_REGISTRATION_BY_WAIVER', 'AdmissionApplication', app.id, `${app.reference} — ${app.program}`)
+    if (!waiting) await audit(opts.actor || { name: opts.source }, 'FINAL_REGISTRATION_BY_WAIVER', 'AdmissionApplication', app.id, `${app.reference} — ${app.program}`)
   }
 
   const waived = all.find((p: any) => p.status === 'WAIVED' && !p.receiptNo)

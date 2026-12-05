@@ -16,6 +16,7 @@ import { PaymentsTab, ThesisTab, CertificatesTab, TranscriptTab } from '@/compon
 import { StudentSupervisionTab } from '@/components/aact/StudentSupervisionTab'
 import { StudentAdminMessages } from '@/components/aact/StudentAdminMessages'
 import StudentReminderBanner from '@/components/aact/StudentReminderBanner'
+import { StudentLearningCohorts } from '@/components/aact/StudentLearningCohorts'
 import { StudentLectures } from '@/components/aact/StudentLectures'
 import { StudentGuideVideoTab } from '@/components/aact/StudentGuideVideoTab'
 import { SemesterTrackingCard, type StudentTrackingView } from '@/components/aact/SemesterTrackingCard'
@@ -1260,6 +1261,8 @@ export function DashboardView() {
       )}
 
       {active && !loadingActive && active.archiveMode !== 'GRADUATED' && <StudentReminderBanner key={active.enrollmentId} enrollmentId={active.enrollmentId} archiveMode={active.archiveMode} onRefreshStudy={() => { if (useAppStore.getState().activeProgramId === active.program.id) void open(active.program.id, true) }} />}
+
+      {user.role === 'STUDENT' && <StudentLearningCohorts key={user.id} />}
 
       {enrollmentsLoadError && (
         <div className="mb-5 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700" role="alert">

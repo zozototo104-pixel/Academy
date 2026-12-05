@@ -1,0 +1,314 @@
+import { afterAll, beforeAll, expect, mock, test } from 'bun:test'
+import { PrismaClient } from '@prisma/client'
+import { NextRequest } from 'next/server'
+
+const url=process.env.FLEXIBLE_LEARNING_TEST_DB
+if(url){const parsed=new URL(url);if(parsed.hostname!=='127.0.0.1'||parsed.pathname!=='/flexible_ci')throw Error('Dedicated local flexible_ci database required')}
+const pgTest=url?test:test.skip
+const raw=new PrismaClient({datasources:{db:{url:url||'postgresql://unused@127.0.0.1:1/flexible_ci'}}})
+const tag='defer-'+crypto.randomUUID()
+const admin={id:tag+'-admin',name:'Admin',role:'ADMIN'},supervisor={id:tag+'-supervisor',name:'Supervisor',role:'SUPERVISOR'}
+const students=[1,2,3,4].map(n=>({id:tag+'-student-'+n,name:'Student '+n,role:'STUDENT'}))
+const pid=tag+'-program',legacyPid=tag+'-legacy'
+const uid=[admin.id,supervisor.id,...students.map(s=>s.id)]
+const ids=students.map((s,i)=>tag+'-app-'+i)
+let actor:{id:string;role:string;name:string}=admin
+mock.module('@/lib/db',()=>({db:raw}))
+mock.module('@/lib/auth',()=>({requireUser:async()=>actor}))
+const {reserveDeferredAdmission}=await import('../../src/lib/learning-waiting-registration')
+const plans=await import('../../src/app/api/learning-plans/route')
+const cohorts=await import('../../src/app/api/learning-cohorts/route')
+const finance=await import('../../src/app/api/learning-cohorts/finance/route')
+const financeView=(cohortId:string,key:'admissionId'|'enrollmentId',id:string)=>finance.GET(request('learning-cohorts/finance?'+new URLSearchParams({cohortId,[key]:id})))
+const launch=await import('../../src/app/api/learning-cohorts/launch/route')
+const studentCohorts=await import('../../src/app/api/my/learning-cohorts/route')
+const readiness=await import('../../src/app/api/learning-cohorts/teaching-readiness/route')
+const lectureOptions=await import('../../src/app/api/learning-cohorts/lecture-options/route')
+const seriesRoute=await import('../../src/app/api/admin/lectures/series/route')
+const oldFlag=process.env.LECTURES_ENABLED,oldPilot=process.env.LECTURES_PILOT_PROGRAM_IDS
+process.env.LECTURES_ENABLED='true';delete process.env.LECTURES_PILOT_PROGRAM_IDS
+const request=(path:string,method='GET',body?:unknown)=>new NextRequest('http://localhost/api/'+path,{method,...(body?{body:JSON.stringify(body),headers:{'content-type':'application/json'}}:{})})
+beforeAll(async()=>{
+  if(!url)return
+  await raw.user.createMany({data:[admin,supervisor,...students].map(u=>({...u,email:u.id+'@example.test',password:'disposable-test'}))})
+  await raw.program.createMany({data:[pid,legacyPid].map(id=>({id,slug:id,titleAr:id,description:'Disposable test program',category:'DIPLOMA',price:350,semestersCount:2,academicApproved:true,academicReadinessStatus:'APPROVED'}))})
+  await raw.programLearningPlan.create({data:{programId:pid,supervisorId:supervisor.id,teachingMode:'HUMAN_LED',contentPolicy:'PROGRESSIVE',startPolicy:'MINIMUM',minimumStudents:2,maximumStudents:2,outline:'Lectures',assessmentPlan:'Existing rules',status:'APPROVED',approvedAt:new Date()}})
+  const previous=new Date(Date.now()-86400000)
+  for(let i=0;i<students.length;i++){
+    const user=students[i],programId=i===3?legacyPid:pid
+    await raw.admissionApplication.create({data:{id:ids[i],reference:ids[i],fullName:user.name,email:user.id+'@example.test',phone:'000',country:'TEST',education:'HIGH_SCHOOL',program:programId,programId,userId:user.id,status:'AWAITING_TUITION',approvedAt:previous,thesisDeadline:new Date(Date.now()+30*86400000)}})
+    await raw.payment.createMany({data:[{purpose:'APPLICATION_FEE',amount:30,status:'PAID'},{purpose:'TUITION',amount:350,status:i===2?'UNPAID':'PAID'}].map(p=>({...p,userId:user.id,admissionId:ids[i],description:p.purpose,invoiceNo:ids[i]+'-'+p.purpose}))})
+  }
+})
+afterAll(async()=>{
+  if(url){
+    const enrollments=await raw.enrollment.findMany({where:{userId:{in:uid}},select:{id:true}})
+    const es=enrollments.map(e=>e.id)
+    await raw.enrollmentSemesterState.deleteMany({where:{enrollmentId:{in:es}}})
+    await raw.enrollmentRulesSnapshot.deleteMany({where:{enrollmentId:{in:es}}})
+    await raw.learningWaitingRegistration.deleteMany({where:{userId:{in:uid}}})
+    await raw.learningCohortMember.deleteMany({where:{cohort:{programId:pid}}})
+    await raw.lectureSeries.deleteMany({where:{programId:pid}})
+    await raw.learningCohort.deleteMany({where:{programId:pid}})
+    await raw.programLearningPlan.deleteMany({where:{programId:pid}})
+    await raw.payment.deleteMany({where:{admissionId:{in:ids}}})
+    await raw.admissionApplication.deleteMany({where:{id:{in:ids}}})
+    await raw.enrollment.deleteMany({where:{userId:{in:uid}}})
+    await raw.auditLog.deleteMany({where:{actorId:{in:uid}}})
+    await raw.notification.deleteMany({where:{userId:{in:uid}}})
+    await raw.program.deleteMany({where:{id:{in:[pid,legacyPid]}}})
+    await raw.user.deleteMany({where:{id:{in:uid}}})
+  }
+  await raw.$disconnect()
+  if(oldFlag===undefined)delete process.env.LECTURES_ENABLED;else process.env.LECTURES_ENABLED=oldFlag
+  if(oldPilot===undefined)delete process.env.LECTURES_PILOT_PROGRAM_IDS;else process.env.LECTURES_PILOT_PROGRAM_IDS=oldPilot
+})
+
+pgTest('deferred admissions remain unstarted until an eligible approved cohort is launched atomically',async()=>{
+  const reserve=(i:number)=>reserveDeferredAdmission(raw,ids[i],students[i].id,i===3?legacyPid:pid)
+  expect(await reserve(0)).toBe(false)
+  expect(await reserve(3)).toBe(false)
+  const toggle=(revision:number,enabled:boolean)=>plans.PATCH(request('learning-plans','PATCH',{programId:pid,revision,action:'deferred',enabled}))
+  expect((await toggle(1,true)).status).toBe(200)
+  const first=await Promise.all([reserve(0),reserve(0)])
+  expect(first).toEqual([true,true])
+  expect(await reserve(1)).toBe(true)
+  await expect(reserve(2)).rejects.toThrow('DEFERRED_ADMISSION_NOT_FINANCIALLY_ELIGIBLE')
+  expect(await raw.learningWaitingRegistration.count({where:{programId:pid}})).toBe(2)
+  expect(await raw.enrollment.count({where:{programId:pid}})).toBe(0)
+  expect((await toggle(2,false)).status).toBe(409)
+  actor=students[0]
+  const own=await (await studentCohorts.GET()).json()
+  expect(own.cohorts).toHaveLength(1)
+  expect(own.cohorts[0]).toMatchObject({waiting:true, financiallyEligible:true, activatedAt:null, scheduledStartAt:null})
+  expect(own.cohorts[0].status).toBe('WAITING')
+  actor=admin
+  const created=await cohorts.POST(request('learning-cohorts','POST',{programId:pid,title:'Deferred'}))
+  expect(created.status).toBe(201)
+  const c=(await created.json()).cohort
+  const change=(revision:number,action:string,extra:Record<string,unknown>={})=>cohorts.PATCH(request('learning-cohorts','PATCH',{cohortId:c.id,revision,action,...extra}))
+  expect((await change(1,'addWaiting',{admissionId:ids[0]})).status).toBe(200)
+  actor=supervisor
+  const financial=await financeView(c.id,'admissionId',ids[0])
+  expect(financial.status).toBe(200)
+  expect(financial.headers.get('cache-control')).toContain('no-store')
+  expect(await financial.json()).toEqual({summary:{eligibility:'ELIGIBLE',applicationFee:'SETTLED',tuition:'SETTLED',grant:'NO_RECORD',installment:'NO_RECORD'}})
+  expect((await financeView(c.id,'admissionId',ids[1])).status).toBe(404)
+  expect((await financeView(c.id,'admissionId',ids[3])).status).toBe(404)
+  actor={...supervisor,id:tag+'-unassigned'}
+  expect((await financeView(c.id,'admissionId',ids[0])).status).toBe(404)
+  actor={...supervisor,role:'LECTURER'}
+  expect((await financeView(c.id,'admissionId',ids[0])).status).toBe(403)
+  actor=students[0]
+  expect((await financeView(c.id,'admissionId',ids[0])).status).toBe(403)
+  actor=admin
+  const date=new Date(Date.now()+86400000)
+  actor=supervisor
+  const tooFew=await change(2,'recommend',{scheduledStartAt:date.toISOString()})
+  expect(tooFew.status).toBe(409)
+  expect((await tooFew.json()).issues).toContain('minimumStudents')
+  expect(await raw.learningCohort.findUniqueOrThrow({where:{id:c.id},select:{revision:true,status:true,scheduledStartAt:true}}))
+    .toEqual({revision:2,status:'COLLECTING',scheduledStartAt:null})
+  actor=admin
+  expect((await change(2,'addWaiting',{admissionId:ids[1]})).status).toBe(200)
+  // A third financially eligible waiting student cannot overfill a cohort capped at two.
+  await raw.payment.updateMany({where:{admissionId:ids[2],purpose:'TUITION'},data:{status:'PAID'}})
+  expect(await reserve(2)).toBe(true)
+  const full=await change(3,'addWaiting',{admissionId:ids[2]})
+  expect(full.status).toBe(409)
+  expect(await raw.learningWaitingRegistration.count({where:{cohortId:c.id,activatedAt:null}})).toBe(2)
+  expect((await raw.learningWaitingRegistration.findUniqueOrThrow({where:{admissionId:ids[2]},select:{cohortId:true,activatedAt:true}}))).toEqual({cohortId:null,activatedAt:null})
+  expect((await raw.learningCohort.findUniqueOrThrow({where:{id:c.id},select:{revision:true}})).revision).toBe(3)
+  actor=supervisor
+  expect((await change(3,'recommend',{scheduledStartAt:date.toISOString()})).status).toBe(200)
+  actor=admin
+  expect((await change(4,'approve')).status).toBe(200)
+  // Approved future cohorts can prepare the existing lecture series without
+  // creating academic enrollments or exposing video options prematurely.
+  const options=(kind:string)=>lectureOptions.GET(request('learning-cohorts/lecture-options?programId='+pid+'&kind='+kind))
+  actor=supervisor
+  expect((await (await options('series')).json()).cohorts.map((r:{id:string})=>r.id)).toEqual([c.id])
+  expect((await (await options('video')).json()).cohorts).toEqual([])
+  const when=new Date(date.getTime()+3600000)
+  const body={programId:pid,cohortId:c.id,title:'First live class',timezone:'UTC',durationMin:60,provider:'ZOOM',deliveryMode:'EXTERNAL_LINK',meetingUrl:'https://zoom.us/j/12345678901',startDate:when.toISOString().slice(0,10),timeOfDay:when.toISOString().slice(11,16)}
+  const createSeries=(data:Record<string,unknown>)=>seriesRoute.POST(request('admin/lectures/series','POST',data))
+  const earlier=new Date(date.getTime()-3600000)
+  expect((await createSeries({...body,startDate:earlier.toISOString().slice(0,10),timeOfDay:earlier.toISOString().slice(11,16)})).status).toBe(400)
+  const invalidSeries=await createSeries({...body,meetingUrl:'https://zoom.us/pricing'})
+  expect(invalidSeries.status).toBe(400)
+  expect((await invalidSeries.json()).code).toBe('ZOOM_LINK_INVALID')
+  const createdSeries=await createSeries(body)
+  expect(createdSeries.status).toBe(201)
+  const seriesId=(await createdSeries.json()).series.id
+  const session=await raw.lectureSession.findFirstOrThrow({where:{seriesId}})
+  // Simulate a legacy invalid record without bypassing validation in the public API.
+  await raw.lectureSession.update({where:{id:session.id},data:{meetingUrl:'https://zoom.us/pricing'}})
+  const getReadiness=()=>readiness.GET(request('learning-cohorts/teaching-readiness?cohortId='+c.id))
+  const decide=(action:string,revision:number,extra:Record<string,unknown>={})=>readiness.PATCH(request('learning-cohorts/teaching-readiness','PATCH',{cohortId:c.id,cohortRevision:5,revision,action,...extra}))
+  const bad=await (await getReadiness()).json()
+  expect(bad.issues).toContain('lectureLink')
+  expect(bad.firstLecture.meetingUrl).toBeUndefined()
+  const recommend=(revision:number)=>decide('recommend',revision,{sessionId:session.id,note:'Verified instructor and progressive teaching schedule'})
+  expect((await recommend(0)).status).toBe(409)
+  await raw.lectureSession.update({where:{id:session.id},data:{meetingUrl:'https://zoom.us/j/12345678901'}})
+  actor=students[0]
+  expect((await getReadiness()).status).toBe(403)
+  actor={...supervisor,id:'unassigned-supervisor'}
+  expect((await getReadiness()).status).toBe(404)
+  actor=admin
+  expect((await recommend(0)).status).toBe(403)
+  actor=supervisor
+  expect((await recommend(0)).status).toBe(200)
+  expect((await decide('approve',1)).status).toBe(403)
+  actor=admin
+  expect((await decide('approve',1)).status).toBe(200)
+  expect((await (await getReadiness()).json()).status).toBe('APPROVED')
+  await raw.lectureSession.update({where:{id:session.id},data:{meetingUrl:'https://zoom.us/j/12345678902'}})
+  expect((await (await getReadiness()).json()).status).toBe('STALE')
+  expect((await decide('approve',2)).status).toBe(409)
+  actor=supervisor
+  expect((await recommend(2)).status).toBe(200)
+  actor=admin
+  expect((await decide('approve',3)).status).toBe(200)
+  expect(await raw.enrollment.count({where:{programId:pid}})).toBe(0)
+  const runLaunch=(revision:number)=>launch.POST(request('learning-cohorts/launch','POST',{cohortId:c.id,revision}))
+  expect((await runLaunch(5)).status).toBe(409)
+  // Move the approved fixture's date into the past without relying on wall-clock sleeps.
+  await raw.learningCohort.update({where:{id:c.id},data:{scheduledStartAt:new Date(Date.now()-1000)}})
+  const tuition=await raw.payment.findFirstOrThrow({where:{admissionId:ids[1],purpose:'TUITION'}})
+  await raw.payment.update({where:{id:tuition.id},data:{status:'UNPAID'}})
+  actor=students[1]
+  const pending=await (await studentCohorts.GET()).json()
+  expect(pending.cohorts).toHaveLength(1)
+  expect(pending.cohorts[0]).toMatchObject({waiting:true,financiallyEligible:false,status:'SCHEDULE_APPROVED',activatedAt:null})
+  expect(pending.cohorts[0].scheduledStartAt).toBeTruthy()
+  expect(pending.cohorts[0]).not.toHaveProperty('payments')
+  expect(pending.cohorts[0]).not.toHaveProperty('admission')
+  actor=admin
+  expect((await (await financeView(c.id,'admissionId',ids[1])).json()).summary.eligibility).toBe('NOT_ELIGIBLE')
+  expect((await runLaunch(5)).status).toBe(409)
+  expect(await raw.enrollment.count({where:{programId:pid}})).toBe(0)
+  await raw.payment.update({where:{id:tuition.id},data:{status:'PAID'}})
+  // Incomplete books/curriculum must not block an explicitly progressive plan
+  // with a current independently approved first meeting.
+  await raw.program.update({where:{id:pid},data:{academicApproved:false,academicReadinessStatus:'NEEDS_PREPARATION'}})
+  const beforeLaunch=async()=>({
+    enrollments:await raw.enrollment.count({where:{programId:pid}}),
+    members:await raw.learningCohortMember.count({where:{cohortId:c.id}}),
+    snapshots:await raw.enrollmentRulesSnapshot.count({where:{programId:pid}}),
+    semesters:await raw.enrollmentSemesterState.count({where:{enrollmentId:{in:(await raw.enrollment.findMany({where:{programId:pid},select:{id:true}})).map(e=>e.id)}}}),
+    waiting:await raw.learningWaitingRegistration.findMany({where:{cohortId:c.id},orderBy:{admissionId:'asc'},select:{admissionId:true,activatedAt:true}}),
+    admissions:await raw.admissionApplication.findMany({where:{id:{in:ids.slice(0,2)}},orderBy:{id:'asc'},select:{id:true,status:true,thesisDeadline:true}}),
+    notices:await raw.notification.count({where:{userId:{in:uid}}}),
+    cohort:await raw.learningCohort.findUnique({where:{id:c.id},select:{activatedAt:true,revision:true,scheduledStartAt:true}}),
+  })
+  const unchanged=async()=>{
+    const before=await beforeLaunch()
+    const rejected=await runLaunch(5)
+    expect(rejected.status).toBe(409)
+    expect((await rejected.json()).issues).toContain('teachingReadiness')
+    expect(await beforeLaunch()).toEqual(before)
+  }
+  await raw.lectureSession.update({where:{id:session.id},data:{meetingUrl:'https://zoom.us/j/12345678903'}})
+  await unchanged()
+  await raw.lectureSession.update({where:{id:session.id},data:{status:'CANCELLED'}})
+  await unchanged()
+  await raw.lectureSession.update({where:{id:session.id},data:{status:'SCHEDULED'}})
+  actor=supervisor
+  expect((await recommend(4)).status).toBe(200)
+  actor=admin
+  expect((await decide('approve',5)).status).toBe(200)
+  const approved=await (await getReadiness()).json()
+  expect(approved.status).toBe('APPROVED')
+  expect(approved.officialCurriculumApproved).toBe(false)
+  actor=supervisor
+  expect((await runLaunch(5)).status).toBe(403)
+  actor=admin
+  const started=await runLaunch(5)
+  expect(started.status).toBe(200)
+  const info=await started.json()
+  expect(info.count).toBe(2)
+  expect(await raw.program.findUniqueOrThrow({where:{id:pid},select:{academicApproved:true,academicReadinessStatus:true}})).toEqual({academicApproved:false,academicReadinessStatus:'NEEDS_PREPARATION'})
+  expect(await raw.enrollment.count({where:{programId:legacyPid}})).toBe(0)
+  expect((await runLaunch(5)).status).toBe(200)
+  const enrollments=await raw.enrollment.findMany({where:{programId:pid}})
+  expect(enrollments).toHaveLength(2)
+  expect(enrollments.every(e=>e.status==='ACTIVE'&&e.createdAt.toISOString()===info.activatedAt)).toBe(true)
+  expect(await raw.enrollmentRulesSnapshot.count({where:{programId:pid}})).toBe(2)
+  expect(await raw.enrollmentSemesterState.count({where:{enrollmentId:{in:enrollments.map(e=>e.id)}}})).toBe(4)
+  expect(await raw.learningWaitingRegistration.count({where:{programId:pid,activatedAt:{not:null}}})).toBe(2)
+  expect((await change(6,'cancel')).status).toBe(409)
+  actor=students[0]
+  const studentView=await (await studentCohorts.GET()).json()
+  expect(studentView.cohorts).toHaveLength(1)
+  expect(studentView.cohorts[0]).toMatchObject({status:'STARTED',activatedAt:info.activatedAt})
+  expect(studentView.cohorts[0].scheduledStartAt).not.toBe(info.activatedAt)
+  actor=supervisor
+  const enrolled= enrollments.find(e=>e.userId===students[0].id)!
+  expect((await financeView(c.id,'admissionId',ids[0])).status).toBe(404)
+  expect((await (await financeView(c.id,'enrollmentId',enrolled.id)).json()).summary.eligibility).toBe('ELIGIBLE')
+  await raw.learningCohortMember.updateMany({where:{cohortId:c.id,enrollmentId:enrolled.id},data:{releasedAt:new Date()}})
+  expect((await financeView(c.id,'enrollmentId',enrolled.id)).status).toBe(404)
+  actor=admin
+
+})
+
+pgTest('actual settlement finalization reserves scholarship and approved installment admissions without activating study',async()=>{
+  const {finalizeAdmissionAfterSettlement}=await import('../../src/lib/settle-payment')
+  const financeStudents=['scholarship','installment'].map(kind=>({id:tag+'-'+kind,name:'QA '+kind,role:'STUDENT'}))
+  const financeIds=financeStudents.map(s=>s.id+'-app')
+  uid.push(...financeStudents.map(s=>s.id))
+  ids.push(...financeIds)
+  await raw.user.createMany({data:financeStudents.map(s=>({...s,email:s.id+'@example.test',password:'disposable-test'}))})
+  for(const [i,s] of financeStudents.entries()){
+    await raw.admissionApplication.create({data:{id:financeIds[i],reference:financeIds[i],fullName:s.name,email:s.id+'@example.test',phone:'000',country:'TEST',education:'HIGH_SCHOOL',program:pid,programId:pid,userId:s.id,status:'AWAITING_TUITION',approvedAt:new Date()}})
+    await raw.payment.create({data:{purpose:'APPLICATION_FEE',amount:30,status:'PAID',description:'QA fee',userId:s.id,admissionId:financeIds[i],invoiceNo:financeIds[i]+'-fee'}})
+  }
+  await raw.payment.create({data:{purpose:'TUITION',amount:0,originalAmount:350,waivedAmount:350,waiverType:'FULL_SCHOLARSHIP',waiverStatus:'APPROVED',status:'WAIVED',description:'QA approved scholarship',userId:financeStudents[0].id,admissionId:financeIds[0],invoiceNo:financeIds[0]+'-tuition',receiptNo:financeIds[0]+'-receipt'}})
+  await raw.payment.create({data:{purpose:'TUITION',amount:250,originalAmount:350,status:'UNPAID',description:'QA remaining tuition',userId:financeStudents[1].id,admissionId:financeIds[1],invoiceNo:financeIds[1]+'-tuition'}})
+  const initial=await raw.payment.create({data:{purpose:'TUITION_INSTALLMENT',amount:99,status:'PAID',description:'QA initial payment',userId:financeStudents[1].id,admissionId:financeIds[1],invoiceNo:financeIds[1]+'-initial'}})
+  const appeal=await raw.tuitionInstallmentAppeal.create({data:{admissionId:financeIds[1],userId:financeStudents[1].id,programId:pid,status:'PENDING',requestedInitialAmount:100}})
+  const waitingCount=(i:number)=>raw.learningWaitingRegistration.count({where:{admissionId:financeIds[i]}})
+  const assertWaiting=async(i:number)=>{
+    const waiting=await raw.learningWaitingRegistration.findUniqueOrThrow({where:{admissionId:financeIds[i]}})
+    expect(waiting.userId).toBe(financeStudents[i].id)
+    expect(waiting.programId).toBe(pid)
+    expect(waiting.cohortId).toBeNull()
+    expect(waiting.activatedAt).toBeNull()
+    expect(await waitingCount(i)).toBe(1)
+    expect((await raw.admissionApplication.findUniqueOrThrow({where:{id:financeIds[i]}})).status).toBe('AWAITING_TUITION')
+    expect(await raw.enrollment.count({where:{userId:financeStudents[i].id,programId:pid}})).toBe(0)
+    expect(await raw.auditLog.count({where:{entityId:financeIds[i],action:'LEARNING_WAITING_REGISTERED'}})).toBe(1)
+    actor=financeStudents[i]
+    const own=await (await studentCohorts.GET()).json()
+    expect(own.cohorts).toHaveLength(1)
+    expect(own.cohorts[0]).toMatchObject({status:'WAITING', financiallyEligible:true, activatedAt:null})
+    actor=admin
+  }
+  try{
+    await finalizeAdmissionAfterSettlement(raw,financeIds[0],{source:'WAIVER'})
+    await finalizeAdmissionAfterSettlement(raw,financeIds[0],{source:'WAIVER'})
+    await assertWaiting(0)
+    await finalizeAdmissionAfterSettlement(raw,financeIds[1],{source:'PAYMENT',resume:true})
+    expect(await waitingCount(1)).toBe(0)
+    await raw.tuitionInstallmentAppeal.update({where:{id:appeal.id},data:{status:'APPROVED',approvedInitialAmount:100}})
+    await finalizeAdmissionAfterSettlement(raw,financeIds[1],{source:'PAYMENT',resume:true})
+    expect(await waitingCount(1)).toBe(0)
+    expect(await raw.enrollment.count({where:{userId:financeStudents[1].id,programId:pid}})).toBe(0)
+    await raw.payment.update({where:{id:initial.id},data:{amount:100}})
+    await finalizeAdmissionAfterSettlement(raw,financeIds[1],{source:'PAYMENT',resume:true})
+    await finalizeAdmissionAfterSettlement(raw,financeIds[1],{source:'PAYMENT',resume:true})
+    await assertWaiting(1)
+    const group=await raw.learningCohort.create({data:{programId:pid,title:'Finance QA',planRevision:1,startPolicy:'MINIMUM',minimumStudents:2}})
+    await raw.learningWaitingRegistration.updateMany({where:{admissionId:{in:financeIds}},data:{cohortId:group.id}})
+    actor=supervisor
+    expect((await (await financeView(group.id,'admissionId',financeIds[0])).json()).summary).toEqual({eligibility:'ELIGIBLE',applicationFee:'SETTLED',tuition:'WAIVED',grant:'FULL',installment:'NO_RECORD'})
+    expect((await (await financeView(group.id,'admissionId',financeIds[1])).json()).summary).toEqual({eligibility:'ELIGIBLE',applicationFee:'SETTLED',tuition:'PARTIAL',grant:'NO_RECORD',installment:'APPROVED'})
+    await raw.learningWaitingRegistration.update({where:{admissionId:financeIds[0]},data:{cohortId:null}})
+    expect((await financeView(group.id,'admissionId',financeIds[0])).status).toBe(404)
+
+  }finally{
+    actor=admin
+    await raw.tuitionInstallmentAppeal.deleteMany({where:{id:appeal.id}})
+  }
+})
