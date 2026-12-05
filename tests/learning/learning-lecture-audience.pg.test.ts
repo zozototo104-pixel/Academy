@@ -27,12 +27,23 @@ async function syncDelivered(){
   }
 }
 const emails:string[]=[]
+const failedEmailRecipients=new Set<string>()
+const emailAttempts:string[]=[]
 process.env.LECTURES_ENABLED='true'
 delete process.env.LECTURES_PILOT_PROGRAM_IDS
 mock.module('@/lib/db',()=>({db:raw}))
 mock.module('@/lib/auth',()=>({requireUser:async()=>actor}))
 mock.module('@/lib/rate-limit',()=>({checkDatabaseRateLimit:async()=>({ok:true})}))
-mock.module('@/lib/mailer',()=>({sendEmail:async(input:{to:string})=>{emails.push(input.to);return true}}))
+mock.module('@/lib/mailer',()=>({
+  sendEmail:async(input:{to:string})=>{emails.push(input.to);return true},
+  sendEmailDetailed:async(input:{to:string})=>{
+    emailAttempts.push(input.to)
+    if(failedEmailRecipients.has(input.to))return 'FAILED'
+    emails.push(input.to)
+    return 'SENT'
+  },
+  emailTemplate:(title:string,body:string)=>'<p>'+title+'</p><p>'+body+'</p>',
+}))
 const list=await import('../../src/app/api/my/lectures/route')
 const detail=await import('../../src/app/api/my/lectures/[sessionId]/route')
 const join=await import('../../src/app/api/my/lectures/[sessionId]/join/route')
