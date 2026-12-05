@@ -66,6 +66,7 @@ model User {
   aiUsageLogs   AiUsageLog[]
   humanHandoffRequests HumanHandoffRequest[] @relation("HumanHandoffRequester")
   certificates Certificate[]
+  learningPlans ProgramLearningPlan[] @relation("LearningPlanSupervisor")
   lectureSeriesSupervised LectureSeries[] @relation("LectureSeriesSupervisor")
   lectureSeriesCreated LectureSeries[] @relation("LectureSeriesCreator")
   lectureSessionsUpdated LectureSession[] @relation("LectureSessionUpdater")
@@ -388,6 +389,7 @@ model Program {
   academicApprovedById    String?
   curriculumDueAt         DateTime?
   curriculumPreparationNote String?
+  learningPlan ProgramLearningPlan?
   units       Unit[]
   enrollments Enrollment[]
   extensionRequests ProgramExtensionRequest[]
@@ -451,6 +453,56 @@ model StudyScheduleItem {
   updatedAt      DateTime                @updatedAt
 
   @@index([programId, semester, status])
+}
+
+// Optional planning only. Existing study, AI generation and grading paths
+// deliberately do not depend on this model until the cohort gates are integrated.
+enum ProgramTeachingMode {
+  SELF_STUDY
+  HUMAN_LED
+  HYBRID
+}
+
+enum ProgramContentPolicy {
+  PRELOADED
+  PROGRESSIVE
+  LECTURER_MATERIALS
+  MIXED
+}
+
+enum ProgramStartPolicy {
+  IMMEDIATE
+  DATE
+  MINIMUM
+  MANUAL
+}
+
+enum ProgramLearningPlanStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+}
+
+model ProgramLearningPlan {
+  programId       String @id
+  program         Program @relation(fields: [programId], references: [id], onDelete: Cascade)
+  supervisorId    String
+  supervisor      User @relation("LearningPlanSupervisor", fields: [supervisorId], references: [id], onDelete: Restrict)
+  teachingMode    ProgramTeachingMode @default(SELF_STUDY)
+  contentPolicy   ProgramContentPolicy @default(PRELOADED)
+  startPolicy     ProgramStartPolicy @default(IMMEDIATE)
+  minimumStudents Int?
+  maximumStudents Int?
+  plannedStartAt  DateTime?
+  outline         String @default("")
+  assessmentPlan  String @default("")
+  status          ProgramLearningPlanStatus @default(DRAFT)
+  revision        Int @default(1)
+  approvedAt      DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([supervisorId, status])
 }
 
 enum LectureDeliveryMode {

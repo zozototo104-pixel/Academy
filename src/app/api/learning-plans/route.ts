@@ -1,0 +1,129 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { z } from 'zod'
+import { db } from '@/lib/db'
+import { requireUser } from '@/lib/auth'
+import { getServiceFlow } from '@/lib/service-flows'
+import { canReadLearningPlan, canActOnLearningPlan, learningPlanReviewErrors, learningPlanSettingsErrors } from '@/lib/learning-plan-policy'
+
+const id = z.string().trim().min(1).max(100)
+const settings = z.object({
+  supervisorId: id,
+  teachingMode: z.enum(['SELF_STUDY', 'HUMAN_LED', 'HYBRID']),
+  contentPolicy: z.enum(['PRELOADED', 'PROGRESSIVE', 'LECTURER_MATERIALS', 'MIXED']),
+  startPolicy: z.enum(['IMMEDIATE', 'DATE', 'MINIMUM', 'MANUAL']),
+  minimumStudents: z.number().int().min(1).max(10000).nullable(),
+  maximumStudents: z.number().int().min(1).max(10000).nullable(),
+  plannedStartAt: z.string().datetime({ offset: true }).transform(value => new Date(value)).nullable(),
+}).strict()
+const outline = z.object({
+  outline: z.string().trim().max(20000),
+  assessmentPlan: z.string().trim().max(10000),
+}).strict()
+const createSchema = z.object({ programId: id, settings }).strict()
+const version = { programId: id, revision: z.number().int().positive() }
+const patchSchema = z.discriminatedUnion('action', [
+  z.object({ ...version, action: z.literal('settings'), settings }).strict(),
+  z.object({ ...version, action: z.literal('outline'), outline }).strict(),
+  z.object({ ...version, action: z.literal('submit') }).strict(),
+  z.object({ ...version, action: z.literal('approve') }).strict(),
+  z.object({ ...version, action: z.literal('reopen') }).strict(),
+])
+
+function failure(error: string, status: number, issues?: unknown) {
+  return NextResponse.json({ error, ...(issues ? { issues } : {}) }, { status })
+}
+
+function handleError(error: unknown) {
+  if (error instanceof Error && error.message === 'UNAUTHORIZED') return failure('غير مصرح', 401)
+  if (error && typeof error === 'object' && 'code' in error && error.code === 'P2002') return failure('توجد خطة لهذا البرنامج', 409)
+  console.error('learning-plan request failed', error)
+  return failure('تعذر تنفيذ العملية', 500)
+}
+
+async function activeSupervisor(supervisorId: string) {
+  const user = await db.user.findUnique({ where: { id: supervisorId }, select: { role: true, status: true } })
+  return user?.role === 'SUPERVISOR' && user.status === 'ACTIVE'
+}
+
+// This endpoint serves planning metadata only. It does not publish a program,
+// create enrollments, start a cohort, generate AI content or change grades.
+export async function GET(req: NextRequest) {
+  try {
+    const actor = await requireUser()
+    if (actor.role !== 'ADMIN' && actor.role !== 'SUPERVISOR') return failure('غير مصرح', 403)
+    const programId = req.nextUrl.searchParams.get('programId')
+    const plans = await db.programLearningPlan.findMany({
+      where: { ...(programId ? { programId } : {}), ...(actor.role === 'SUPERVISOR' ? { supervisorId: actor.id } : {}) },
+      include: { program: { select: { titleAr: true, slug: true } }, supervisor: { select: { id: true, name: true } } },
+      orderBy: { updatedAt: 'desc' },
+    })
+    return NextResponse.json({ plans })
+  } catch (error) { return handleError(error) }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const actor = await requireUser()
+    if (actor.role !== 'ADMIN') return failure('إنشاء الخطة من صلاحيات الإدارة', 403)
+    const parsed = createSchema.safeParse(await req.json().catch(() => null))
+    if (!parsed.success) return failure('بيانات غير صالحة', 400, parsed.error.issues)
+    const { programId, settings: input } = parsed.data
+    const program = await db.program.findUnique({ where: { id: programId }, select: { category: true, slug: true } })
+    if (!program) return failure('البرنامج غير موجود', 404)
+    if (program.category === 'SERVICE' || getServiceFlow(program.slug)?.isStudyProgram === false) return failure('الخطة خاصة بالبرامج الدراسية', 400)
+    const errors = learningPlanSettingsErrors(input)
+    if (errors.length) return failure('راجع إعدادات بدء الدراسة', 400, errors)
+    if (!(await activeSupervisor(input.supervisorId))) return failure('المشرف غير نشط أو غير مخول', 400)
+    const plan = await db.$transaction(async tx => {
+      const row = await tx.programLearningPlan.create({ data: { programId, ...input } })
+      await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'LEARNING_PLAN_CREATED', entity: 'ProgramLearningPlan', entityId: programId, details: JSON.stringify({ supervisorId: row.supervisorId, revision: row.revision }) } })
+      return row
+    })
+    return NextResponse.json({ plan }, { status: 201 })
+  } catch (error) { return handleError(error) }
+}
+
+export async function PATCH(req: NextRequest) {
+  try {
+    const actor = await requireUser()
+    if (actor.role !== 'ADMIN' && actor.role !== 'SUPERVISOR') return failure('غير مصرح', 403)
+    const parsed = patchSchema.safeParse(await req.json().catch(() => null))
+    if (!parsed.success) return failure('بيانات غير صالحة', 400, parsed.error.issues)
+    const input = parsed.data
+    const plan = await db.programLearningPlan.findUnique({ where: { programId: input.programId } })
+    if (!plan || !canReadLearningPlan(actor, plan)) return failure('الخطة غير موجودة', 404)
+    if (plan.revision !== input.revision) return failure('تغيرت الخطة؛ أعد تحميلها', 409)
+    if (!canActOnLearningPlan(actor, plan, input.action)) return failure('الإجراء غير مسموح لهذا الدور أو لهذه الحالة', 403)
+    let data:
+      | { supervisorId: string; teachingMode: typeof plan.teachingMode; contentPolicy: typeof plan.contentPolicy; startPolicy: typeof plan.startPolicy; minimumStudents: number | null; maximumStudents: number | null; plannedStartAt: Date | null }
+      | { outline: string; assessmentPlan: string }
+      | { status: typeof plan.status; approvedAt: Date | null }
+    if (input.action === 'settings') {
+      const errors = learningPlanSettingsErrors(input.settings)
+      if (errors.length) return failure('راجع إعدادات بدء الدراسة', 400, errors)
+      if (!(await activeSupervisor(input.settings.supervisorId))) return failure('المشرف غير نشط أو غير مخول', 400)
+      data = input.settings
+    } else if (input.action === 'outline') {
+      data = input.outline
+    } else if (input.action === 'submit' || input.action === 'approve') {
+      const errors = learningPlanReviewErrors(plan, await activeSupervisor(plan.supervisorId))
+      if (errors.length) return failure('الخطة غير مكتملة', 400, errors)
+      data = { status: input.action === 'approve' ? 'APPROVED' : 'SUBMITTED', approvedAt: input.action === 'approve' ? new Date() : null }
+    } else {
+      data = { status: 'DRAFT', approvedAt: null }
+    }
+    const updated = await db.$transaction(async tx => {
+      // Revision and assigned supervisor are checked again in the atomic write;
+      // a stale supervisor or concurrent administrator cannot overwrite a new plan.
+      const result = await tx.programLearningPlan.updateMany({
+        where: { programId: plan.programId, revision: input.revision, status: plan.status, supervisorId: plan.supervisorId },
+        data: { ...data, revision: { increment: 1 } },
+      })
+      if (result.count !== 1) return null
+      await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'LEARNING_PLAN_UPDATED', entity: 'ProgramLearningPlan', entityId: plan.programId, details: JSON.stringify({ action: input.action, previousRevision: plan.revision, nextRevision: plan.revision + 1 }) } })
+      return tx.programLearningPlan.findUniqueOrThrow({ where: { programId: plan.programId } })
+    })
+    if (!updated) return failure('تغيرت الخطة؛ أعد تحميلها', 409)
+    return NextResponse.json({ plan: updated })
+  } catch (error) { return handleError(error) }
+}
