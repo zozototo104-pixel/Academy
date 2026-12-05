@@ -78,8 +78,8 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ se
     // The student was authenticated and authorized above; no invitation token is required.
     // The Zoom SDK secret remains server-side.
     let zoomSdk: Record<string, string> | undefined
-    if (session.provider === 'ZOOM') {
-      const { lectureZoomConfigurationProblem, defenseZoomUrl } = await import('@/lib/defense-zoom-sdk')
+    const { lectureUsesZoom, lectureZoomConfigurationProblem, defenseZoomUrl } = await import('@/lib/defense-zoom-sdk')
+    if (lectureUsesZoom(session.provider, session.meetingUrl)) {
       const problem = lectureZoomConfigurationProblem(session.meetingUrl, session.meetingPasscode)
       if (problem) {
         return NextResponse.json(problem.code === 'ZOOM_PASSCODE_REQUIRED'
