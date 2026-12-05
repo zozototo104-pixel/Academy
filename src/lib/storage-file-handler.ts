@@ -50,13 +50,12 @@ async function handleFileGet(req: NextRequest, context: RouteContext, deps: File
     const { db } = await import('@/lib/db')
     const book = await db.book.findFirst({ where: { storageKey: key }, select: { id: true } })
     if (!book) return NextResponse.json({ error: 'الكتاب غير موجود' }, { status: 404, headers: { 'Cache-Control': 'no-store' } })
-    const url = `/api/books/${encodeURIComponent(book.id)}/download`
-    if (search.get('format') === 'json' || (req.headers.get('accept') || '').includes('application/json')) {
-      return NextResponse.json({ ok: true, url }, { headers: { 'Cache-Control': 'no-store' } })
-    }
-    const redirect = NextResponse.redirect(new URL(url, req.url), 307)
-    redirect.headers.set('Cache-Control', 'no-store')
-    return redirect
+    // Use the actual download handler, not a public or signed redirect.
+    // Even a valid historic signature or a JSON request never grants access.
+    const { GET } = await import('@/app/api/books/[id]/download/route')
+    const response = await GET(req, { params: Promise.resolve({ id: book.id }) })
+    response.headers.set('Cache-Control', 'private, no-store, max-age=0')
+    return response
   }
   if (search.get('download') === '1') {
     if (!deps.verifyLocalStorageDownloadSignature(key, search.get('expires'), search.get('signature'))) {
