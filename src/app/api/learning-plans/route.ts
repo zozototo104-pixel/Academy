@@ -111,7 +111,16 @@ export async function PATCH(req: NextRequest) {
         if (fresh.deferredEnrollmentEnabled === input.enabled) return 'OK'
         if (input.enabled && (fresh.status !== 'APPROVED' || fresh.startPolicy === 'IMMEDIATE' || !fresh.program.active || fresh.supervisor.role !== 'SUPERVISOR' || fresh.supervisor.status !== 'ACTIVE')) return 'PLAN'
         if (!input.enabled && (await tx.learningWaitingRegistration.count({where:{programId:plan.programId,activatedAt:null}}) || await tx.admissionApplication.count({where:{programId:plan.programId,status:{in:['UPLOADING_DOCUMENTS','AWAITING_FEE','UNDER_REVIEW','DOCUMENTS_NEED_REPLACEMENT','AWAITING_TUITION','PENDING']}}}))) return 'WAITING'
-        const changed = await tx.programLearningPlan.updateMany({where:{programId:plan.programId,revision:input.revision},data:{deferredEnrollmentEnabled:input.enabled,...(usesProgressiveTeachingReadiness({...fresh,deferredEnrollmentEnabled:input.enabled})?{progressiveMaterialsEnabled:true}:{}),revision:{increment:1}}})
+        // Turning off an unused opt-in restores the ordinary book path. Once
+        // a cohort has started or a release is scheduled, preserve its audience.
+        const keepScopedMaterials = fresh.progressiveMaterialsEnabled && !input.enabled && Boolean(
+          await tx.learningCohort.findFirst({ where: { programId: fresh.programId, activatedAt: { not: null } }, select: { id: true } }) ||
+          await tx.learningMaterialMilestone.findFirst({ where: { programId: fresh.programId, releasedAt: { not: null } }, select: { id: true } }),
+        )
+        const progressiveMaterialsEnabled = input.enabled
+          ? fresh.progressiveMaterialsEnabled || usesProgressiveTeachingReadiness({ ...fresh, deferredEnrollmentEnabled: true })
+          : keepScopedMaterials
+        const changed = await tx.programLearningPlan.updateMany({where:{programId:plan.programId,revision:input.revision},data:{deferredEnrollmentEnabled:input.enabled,progressiveMaterialsEnabled,revision:{increment:1}}})
         if (changed.count!==1) return 'STALE'
         await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,action:'LEARNING_DEFERRED_ENROLLMENT_CHANGED',entity:'ProgramLearningPlan',entityId:plan.programId,details:JSON.stringify({enabled:input.enabled,revision:input.revision})}})
         return 'OK'
