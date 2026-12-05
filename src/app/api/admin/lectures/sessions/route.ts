@@ -38,6 +38,10 @@ export async function POST(req: NextRequest) {
     }
 
     const startsAt = zonedTimeToUtc(input.startDate, input.timeOfDay, series.timezone)
+    if(series.cohortId){
+      const cohort=await db.learningCohort.findFirst({where:{id:series.cohortId,programId:series.programId,status:'SCHEDULE_APPROVED'},select:{activatedAt:true,scheduledStartAt:true}})
+      if(!cohort||(!cohort.activatedAt&&(!cohort.scheduledStartAt||startsAt<cohort.scheduledStartAt)))return NextResponse.json({error:'لا يجوز جدولة اللقاء قبل موعد الدفعة المعتمد'},{status:400})
+    }
     const clash = await db.lectureSession.findFirst({
       where: { seriesId: series.id, startsAt, status: { not: 'CANCELLED' } },
       select: { id: true },

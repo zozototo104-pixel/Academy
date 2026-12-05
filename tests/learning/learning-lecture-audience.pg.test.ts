@@ -10,17 +10,20 @@ const pid=tag+'-p',otherPid=tag+'-other'
 const admin={id:tag+'-admin',role:'ADMIN',name:'Admin'}
 const supervisor={id:tag+'-supervisor',role:'SUPERVISOR',name:'Supervisor'}
 const stranger={id:tag+'-stranger',role:'SUPERVISOR',name:'Stranger'}
-const students=[1,2,3].map(n=>({id:tag+'-student-'+n,role:'STUDENT',name:'Student '+n}))
+const students=[1,2,3,4,5].map(n=>({id:tag+'-student-'+n,role:'STUDENT',name:'Student '+n}))
 const users=[admin,supervisor,stranger,...students],ids=users.map(u=>u.id)
 let actor:{id:string;role:string;name:string}=admin
-const oldFlag=process.env.LECTURES_ENABLED,oldPilot=process.env.LECTURES_PILOT_PROGRAM_IDS
+const oldFlag=process.env.LECTURES_ENABLED,oldPilot=process.env.LECTURES_PILOT_PROGRAM_IDS,oldCron=process.env.CRON_SECRET
+process.env.CRON_SECRET='isolated-lecture-audience-test'
+const delivered:{userId:string;type:string;body:string}[]=[]
+const emails:string[]=[]
 process.env.LECTURES_ENABLED='true'
 delete process.env.LECTURES_PILOT_PROGRAM_IDS
 mock.module('@/lib/db',()=>({db:raw}))
 mock.module('@/lib/auth',()=>({requireUser:async()=>actor}))
 mock.module('@/lib/rate-limit',()=>({checkDatabaseRateLimit:async()=>({ok:true})}))
-mock.module('@/lib/notify',()=>({audit:async()=>{},notify:async()=>true}))
-mock.module('@/lib/mailer',()=>({sendEmail:async()=>true}))
+mock.module('@/lib/notify',()=>({audit:async()=>{},notify:async(userId:string,type:string,title:string,body:string)=>{delivered.push({userId,type,body});return true}}))
+mock.module('@/lib/mailer',()=>({sendEmail:async(input:{to:string})=>{emails.push(input.to);return true}}))
 const list=await import('../../src/app/api/my/lectures/route')
 const detail=await import('../../src/app/api/my/lectures/[sessionId]/route')
 const join=await import('../../src/app/api/my/lectures/[sessionId]/join/route')
@@ -30,6 +33,11 @@ const videos=await import('../../src/app/api/my/lecture-videos/route')
 const progress=await import('../../src/app/api/my/lecture-videos/[videoId]/progress/route')
 const watch=await import('../../src/app/api/my/lecture-videos/[videoId]/watch/route')
 const attendance=await import('../../src/app/api/admin/lectures/sessions/[id]/attendance/route')
+const seriesRoute=await import('../../src/app/api/admin/lectures/series/route')
+const cancel=await import('../../src/app/api/admin/lectures/sessions/[id]/cancel/route')
+const postpone=await import('../../src/app/api/admin/lectures/sessions/[id]/postpone/route')
+const cron=await import('../../src/app/api/cron/lecture-reminders/route')
+const additional=await import('../../src/app/api/admin/lectures/sessions/route')
 const scope=await import('../../src/lib/lectures/cohort-audience')
 const manage=await import('../../src/lib/lectures/manage')
 const supervisorScope=await import('../../src/lib/supervisor-scope')
@@ -50,13 +58,16 @@ beforeAll(async()=>{
   for(let n=1;n<=2;n++){
     await raw.learningCohort.create({data:{id:cid(n),programId:pid,title:'Cohort '+n,planRevision:1,startPolicy:'MANUAL',status:'SCHEDULE_APPROVED',scheduledStartAt:old,activatedAt:old}})
   }
-  for(let i=0;i<students.length;i++){
+  for(let i=0;i<3;i++){
     const e=await raw.enrollment.create({data:{userId:students[i].id,programId:pid,status:'ACTIVE'}})
     if(i<2)await raw.learningCohortMember.create({data:{cohortId:cid(i+1),enrollmentId:e.id}})
   }
-  for(let n=0;n<=2;n++){
-    await raw.lectureSeries.create({data:{id:sid(n),programId:pid,cohortId:n?cid(n):null,supervisorId:supervisor.id,createdById:admin.id,title:'Series '+n,durationMin:60}})
-    await raw.lectureSession.create({data:{id:lid(n),seriesId:sid(n),title:'Lecture '+n,startsAt:old,endsAt:new Date(now.getTime()+3600000),provider:'OTHER',meetingUrl:'https://example.test/meeting/'+n}})
+  await raw.learningCohort.create({data:{id:cid(3),programId:pid,title:'Waiting cohort',planRevision:1,startPolicy:'MANUAL',status:'SCHEDULE_APPROVED',scheduledStartAt:now}})
+  await raw.admissionApplication.create({data:{id:tag+'-waiting-app',reference:tag+'-waiting-app',fullName:students[3].name,email:students[3].id+'@example.test',phone:'000',country:'TEST',education:'HIGH_SCHOOL',program:pid,programId:pid,userId:students[3].id,status:'AWAITING_TUITION'}})
+  await raw.learningWaitingRegistration.create({data:{admissionId:tag+'-waiting-app',programId:pid,userId:students[3].id,cohortId:cid(3)}})
+  for(let n=0;n<=3;n++){
+    await raw.lectureSeries.create({data:{id:sid(n),programId:pid,cohortId:n?cid(n):null,supervisorId:n===1?stranger.id:supervisor.id,createdById:admin.id,title:'Series '+n,durationMin:60}})
+    await raw.lectureSession.create({data:{id:lid(n),seriesId:sid(n),title:'Lecture '+n,startsAt:n===3?new Date(now.getTime()+600000):old,endsAt:new Date(now.getTime()+3600000),provider:'OTHER',meetingUrl:'https://example.test/meeting/'+n}})
     await raw.lectureVideoResource.create({data:{id:vid(n),programId:pid,cohortId:n?cid(n):null,sessionId:lid(n),title:'Video '+n,source:'EXTERNAL',url:'https://example.test/video/'+n,status:'PUBLISHED'}})
   }
 })
@@ -64,6 +75,8 @@ afterAll(async()=>{
   if(url){
     await raw.lectureVideoResource.deleteMany({where:{programId:pid}})
     await raw.lectureSeries.deleteMany({where:{programId:pid}})
+    await raw.learningWaitingRegistration.deleteMany({where:{programId:pid}})
+    await raw.admissionApplication.deleteMany({where:{programId:pid}})
     await raw.learningCohortMember.deleteMany({where:{cohort:{programId:pid}}})
     await raw.learningCohort.deleteMany({where:{programId:pid}})
     await raw.programLearningPlan.deleteMany({where:{programId:pid}})
@@ -72,6 +85,7 @@ afterAll(async()=>{
     await raw.user.deleteMany({where:{id:{in:ids}}})
   }
   await raw.$disconnect()
+  if(oldCron===undefined)delete process.env.CRON_SECRET;else process.env.CRON_SECRET=oldCron
   if(oldFlag===undefined)delete process.env.LECTURES_ENABLED;else process.env.LECTURES_ENABLED=oldFlag
   if(oldPilot===undefined)delete process.env.LECTURES_PILOT_PROGRAM_IDS;else process.env.LECTURES_PILOT_PROGRAM_IDS=oldPilot
 })
@@ -92,16 +106,68 @@ pgTest('cohort audience prevents cross-cohort access to meetings, recordings, at
   expect((await watch.POST(request('watch','POST'),videoParams(vid(2)))).status).toBe(404)
   expect((await progress.PUT(request('progress','PUT',{positionSec:10,watchedPercent:10}),videoParams(vid(2)))).status).toBe(404)
   expect((await watch.POST(request('watch','POST'),videoParams(vid(1)))).status).toBe(200)
+  expect((await progress.PUT(request('progress','PUT',{positionSec:10,watchedPercent:10}),videoParams(vid(1)))).status).toBe(200)
+  actor=students[1]
+  expect((await(await list.GET(request('my/lectures?programId='+pid))).json()).sessions.map((s:{id:string})=>s.id).sort()).toEqual([lid(0),lid(2)].sort())
+  expect((await join.POST(request('my/lectures','POST'),params(lid(1)))).status).toBe(404)
   actor=students[2]
   expect((await(await list.GET(request('my/lectures?programId='+pid))).json()).sessions.map((s:{id:string})=>s.id)).toEqual([lid(0)])
-  actor=supervisor
+  for(const user of [students[3],students[4]]){
+    actor=user
+    expect((await list.GET(request('my/lectures?programId='+pid))).status).toBe(404)
+    expect((await join.POST(request('my/lectures','POST'),params(lid(3)))).status).toBe(404)
+    expect((await calendar.GET(request('my/lectures'),params(lid(1)))).status).toBe(404)
+    expect((await watch.POST(request('watch','POST'),videoParams(vid(1)))).status).toBe(404)
+    expect((await progress.PUT(request('progress','PUT',{positionSec:10,watchedPercent:10}),videoParams(vid(1)))).status).toBe(404)
+  }
+  expect(await raw.lectureWatchProgress.count({where:{videoId:vid(1),userId:{in:students.slice(3).map(s=>s.id)}}})).toBe(0)
+  actor=stranger
+  expect((await attendance.GET(request('attendance'),{params:Promise.resolve({id:lid(2)})})).status).toBe(403)
+  const ownRoster=await attendance.GET(request('attendance'),{params:Promise.resolve({id:lid(1)})})
+  expect((await ownRoster.json()).enrolledStudents.map((s:{id:string})=>s.id)).toEqual([students[0].id])
+  expect(await manage.canManageProgram(stranger,pid)).toBe(false)
+  expect(await supervisorScope.supervisorProgramIds(stranger)).toEqual([])
+  const start=new Date(Date.now()+3600000)
+  const payload={programId:pid,title:'Unauthorised series',timezone:'UTC',durationMin:60,startDate:start.toISOString().slice(0,10),timeOfDay:start.toISOString().slice(11,16)}
+  expect((await seriesRoute.POST(request('admin/lectures/series','POST',payload))).status).toBe(403)
+  expect((await seriesRoute.POST(request('admin/lectures/series','POST',{...payload,cohortId:cid(2)}))).status).toBe(403)
   expect(await manage.getProgramStudentIds(pid,cid(1))).toEqual([students[0].id])
   expect((await attendance.PATCH(request('attendance','PATCH',{userId:students[1].id,status:'PRESENT'}),{params:Promise.resolve({id:lid(1)})})).status).toBe(400)
   expect((await attendance.PATCH(request('attendance','PATCH',{userId:students[0].id,status:'PRESENT'}),{params:Promise.resolve({id:lid(1)})})).status).toBe(200)
   expect(await scope.canManageCohortAudience(stranger,{programId:pid,cohortId:cid(1)})).toBe(false)
+  actor=supervisor
   expect(await scope.canManageCohortAudience(supervisor,{programId:otherPid,cohortId:cid(1)})).toBe(false)
   expect(await scope.resolveVideoAudience(pid,cid(2),lid(1))).toEqual({ok:false})
   expect(await scope.resolveVideoAudience(pid,undefined,lid(1))).toEqual({ok:true,cohortId:cid(1)})
+  // Pre-launch reminders must not be consumed with no recipient.
+  const cronRequest=()=>new NextRequest('http://localhost/api/cron/lecture-reminders',{headers:{authorization:'Bearer isolated-lecture-audience-test'}})
+  delivered.length=0;emails.length=0
+  expect((await cron.GET(cronRequest())).status).toBe(200)
+  expect((await raw.lectureSession.findUniqueOrThrow({where:{id:lid(3)}})).reminder15mSentAt).toBeNull()
+  expect(delivered.some(n=>n.body.includes('Lecture 3'))).toBe(false)
+  expect(delivered.filter(n=>n.body.includes('Lecture 1')).map(n=>n.userId)).toEqual([students[0].id])
+  expect(delivered.filter(n=>n.body.includes('Lecture 2')).map(n=>n.userId)).toEqual([students[1].id])
+  expect(delivered.filter(n=>n.body.includes('Lecture 0')).map(n=>n.userId).sort()).toEqual(students.slice(0,3).map(s=>s.id).sort())
+  const beforeRepeat=delivered.length
+  expect((await cron.GET(cronRequest())).status).toBe(200)
+  expect(delivered.length).toBe(beforeRepeat)
+  actor=supervisor
+  const earlier=new Date(Date.now()-3600000)
+  expect((await additional.POST(request('admin/lectures/sessions','POST',{seriesId:sid(3),startDate:earlier.toISOString().slice(0,10),timeOfDay:earlier.toISOString().slice(11,16)}))).status).toBe(400)
+  expect((await postpone.POST(request('postpone','POST',{startsAt:earlier.toISOString()}),{params:Promise.resolve({id:lid(3)})})).status).toBe(400)
+  delivered.length=0;emails.length=0
+  actor=stranger
+  const postponed=await postpone.POST(request('postpone','POST',{startsAt:start.toISOString()}),{params:Promise.resolve({id:lid(1)})})
+  expect(postponed.status).toBe(200)
+  expect(delivered.map(n=>n.userId)).toEqual([students[0].id])
+  expect(emails).toEqual([students[0].id+'@example.test'])
+  const replacement=(await postponed.json()).session.id
+  delivered.length=0;emails.length=0
+  expect((await cancel.POST(request('cancel','POST'),{params:Promise.resolve({id:replacement})})).status).toBe(200)
+  expect(delivered.map(n=>n.userId)).toEqual([students[0].id])
+  expect(emails).toEqual([students[0].id+'@example.test'])
+  expect((await cancel.POST(request('cancel','POST'),{params:Promise.resolve({id:lid(2)})})).status).toBe(403)
+  expect(delivered).toHaveLength(1)
   // A deleted session must not make its recording visible to other cohorts.
   await raw.lectureSession.delete({where:{id:lid(1)}})
   expect((await raw.lectureVideoResource.findUniqueOrThrow({where:{id:vid(1)}})).cohortId).toBe(cid(1))

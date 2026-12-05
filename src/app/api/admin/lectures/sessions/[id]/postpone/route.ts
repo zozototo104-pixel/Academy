@@ -47,6 +47,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     }
 
     const newStartsAt = new Date(parsed.data.startsAt)
+    if(session.series.cohortId){
+      const cohort=await db.learningCohort.findFirst({where:{id:session.series.cohortId,programId:session.series.programId,status:'SCHEDULE_APPROVED'},select:{activatedAt:true,scheduledStartAt:true}})
+      if(!cohort||(!cohort.activatedAt&&(!cohort.scheduledStartAt||newStartsAt<cohort.scheduledStartAt)))return NextResponse.json({error:'لا يجوز تأجيل اللقاء إلى ما قبل موعد الدفعة المعتمد'},{status:400})
+    }
     const durationMs = session.endsAt.getTime() - session.startsAt.getTime()
     const newEndsAt = parsed.data.endsAt ? new Date(parsed.data.endsAt) : new Date(newStartsAt.getTime() + durationMs)
     if (newEndsAt.getTime() <= newStartsAt.getTime()) {

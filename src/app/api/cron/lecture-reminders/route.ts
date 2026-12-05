@@ -68,6 +68,12 @@ export async function GET(request: NextRequest) {
   for (const item of due) {
     const session = byId.get(item.sessionId)
     if (!session) continue
+    // A prepared, unlaunched cohort has no eligible recipients. Do not
+    // consume its reminder while the students are still waiting.
+    const cohortStudentIds = session.series.cohortId
+      ? await getProgramStudentIds(session.series.programId, session.series.cohortId)
+      : undefined
+    if (cohortStudentIds && !cohortStudentIds.length) continue
     // المطالبة الذرية: التحديث ينجح لمُشغّل واحد فقط (الحقل كان فارغًا).
     const claim =
       item.kind === 'BEFORE_24H'
@@ -90,7 +96,7 @@ export async function GET(request: NextRequest) {
         ? `تذكير: محاضرة «${session.title}» في برنامج «${session.series.program.titleAr}» تبدأ في ${when}.`
         : `محاضرة «${session.title}» في برنامج «${session.series.program.titleAr}» تبدأ في ${when} — الانضمام يفتح قبل الموعد بـ 15 دقيقة.`,
       emailSubject: is24h ? 'تذكير بمحاضرة في برنامجك' : 'محاضرتك تبدأ قريبًا',
-    }, session.series.cohortId ? await getProgramStudentIds(session.series.programId, session.series.cohortId) : undefined)
+    }, cohortStudentIds)
     if (is24h) sent24h += 1
     else sent15m += 1
   }
