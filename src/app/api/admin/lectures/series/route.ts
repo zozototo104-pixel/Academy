@@ -112,9 +112,9 @@ export async function POST(req: NextRequest) {
       if (!unit) return NextResponse.json({ error: 'الوحدة لا تنتمي لهذا البرنامج' }, { status: 400 })
     }
 
-    if (input.deliveryMode === 'EXTERNAL_LINK' && input.provider === 'ZOOM' && input.meetingUrl) {
+    if (input.deliveryMode === 'EXTERNAL_LINK' && input.meetingUrl) {
       const { lectureZoomConfigurationProblem } = await import('@/lib/defense-zoom-sdk')
-      const problem = lectureZoomConfigurationProblem(input.meetingUrl, input.meetingPasscode)
+      const problem = lectureZoomConfigurationProblem(input.meetingUrl, input.meetingPasscode, input.provider ?? 'OTHER')
       if (problem) return NextResponse.json(problem, { status: 400 })
     }
 
