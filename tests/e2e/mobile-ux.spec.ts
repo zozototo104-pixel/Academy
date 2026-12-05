@@ -276,6 +276,7 @@ test('isolated flexible learning workspaces fit admin, supervisor and student on
   let createAttempts = 0
   let savedLectures = 0
   let failNextCreate = false
+  let releaseSecondOptions: (()=>void) | undefined
   let role = 'admin'
   page.on('pageerror', error => errors.push(error.message))
   try {
@@ -321,8 +322,13 @@ createRoot(document.getElementById('root')!).render(role === 'lectures' ? <Admin
       if(u.pathname==='/api/admin/lectures/sessions/list')return route.fulfill({json:{sessions:[]}})
       if(u.pathname==='/api/admin/lectures/videos/list')return route.fulfill({json:{videos:[],storageConfigured:true}})
       if(u.pathname==='/api/admin/supervisors')return route.fulfill({json:{supervisors:[plan.supervisor]}})
-      if(u.pathname==='/api/programs')return route.fulfill({json:{programs:[{id:plan.programId,titleAr:title,units:[]}]}})
-      if(u.pathname==='/api/learning-cohorts/lecture-options')return route.fulfill({json:{cohorts:[]}})
+      if(u.pathname==='/api/programs')return route.fulfill({json:{programs:[{id:plan.programId,titleAr:title,units:[]},{id:'other-program',titleAr:'البرنامج الآخر',units:[]}]}})
+      if(u.pathname==='/api/learning-cohorts/lecture-options'){
+        const programId=u.searchParams.get('programId')
+        if(programId==='other-program') await new Promise<void>(resolve=>{releaseSecondOptions=resolve})
+        const first=programId===plan.programId
+        return route.fulfill({json:{cohorts:[{id:first?'active':'other-cohort',programId,title:first?'دفعة البرنامج الأولى':'دفعة البرنامج الآخر',activatedAt:date}]}})
+      }
       if(u.pathname==='/api/learning-plans')return route.fulfill({json:{plans:[plan],programs:[],supervisors:[plan.supervisor]}})
       if(u.pathname==='/api/learning-cohorts')return route.fulfill({json:{cohorts,deferredEnrollmentEnabled:true,candidates:[],waitingCandidates:[]}})
       if(u.pathname==='/api/learning-lecturers')return route.fulfill({json:{assignments:[],candidates:[],own:[]}})
@@ -381,7 +387,24 @@ createRoot(document.getElementById('root')!).render(role === 'lectures' ? <Admin
       await expect(dialog).toHaveCount(0)
       await opener.click()
       await dialog.getByPlaceholder('عنوان المحاضرة').fill('محاضرة اختبار '+width)
-      await dialog.getByRole('combobox').filter({has:page.locator('option[value="fixture-program"]')}).selectOption(plan.programId)
+      const programSelect=dialog.getByRole('combobox').filter({has:page.locator('option[value="fixture-program"]')})
+      const audienceSelect=dialog.getByRole('combobox',{name:'نطاق المحاضرة / الفيديو'})
+      await programSelect.selectOption(plan.programId)
+      await expect(audienceSelect.locator('option[value="active"]')).toHaveCount(1)
+      await audienceSelect.selectOption('active')
+      if(width===390){
+        await programSelect.selectOption('other-program')
+        await expect.poll(()=>Boolean(releaseSecondOptions)).toBe(true)
+        await expect(audienceSelect.locator('option[value="active"]')).toHaveCount(0)
+        await expect(audienceSelect).toHaveValue('')
+        await programSelect.selectOption(plan.programId)
+        await expect(audienceSelect.locator('option[value="active"]')).toHaveCount(1)
+        const late=page.waitForResponse(r=>r.url().includes('lecture-options?programId=other-program'))
+        releaseSecondOptions?.()
+        await late
+        await expect(audienceSelect.locator('option[value="other-cohort"]')).toHaveCount(0)
+        await expect(audienceSelect).toHaveValue('')
+      }
       await dialog.locator('input[type="date"]').first().fill('2026-12-31')
       await dialog.getByRole('combobox').filter({has:page.locator('option[value="RECORDED_ONLY"]')}).selectOption('RECORDED_ONLY')
       const create=dialog.getByRole('button',{name:'إنشاء',exact:true})
@@ -392,7 +415,11 @@ createRoot(document.getElementById('root')!).render(role === 'lectures' ? <Admin
       await expect(dialog).toBeVisible()
       await expect(dialog.getByPlaceholder('عنوان المحاضرة')).toHaveValue('محاضرة اختبار '+width)
       expect(createAttempts).toBe(before+1)
-      await create.click()
+      await create.evaluate(button=>{
+        const submit=button as HTMLButtonElement
+        submit.click()
+        submit.click()
+      })
       await expect(dialog).toHaveCount(0)
       expect(createAttempts).toBe(before+2)
       await expect(opener).toBeVisible()

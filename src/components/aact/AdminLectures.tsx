@@ -859,7 +859,7 @@ function CohortAudienceSelect({programId,value,onChange,disabled=false,kind='vid
   },[programId,kind])
   return <div className="col-span-2 space-y-1">
     <label className={labelClass}>نطاق المحاضرة / الفيديو</label>
-    <select className={selectClass+' w-full'} value={value} onChange={e=>onChange(e.target.value)} disabled={disabled||loading||!programId}>
+    <select aria-label="نطاق المحاضرة / الفيديو" className={selectClass+' w-full'} value={value} onChange={e=>onChange(e.target.value)} disabled={disabled||loading||!programId}>
       <option value="">كل طلاب البرنامج (الآلية الحالية)</option>
       {options.filter(o=>o.programId===programId).map(o=><option key={o.id} value={o.id}>{o.title} — {o.activatedAt?'دفعة بدأت':'تجهيز قبل بدء الدراسة'}</option>)}
     </select>
