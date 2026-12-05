@@ -212,8 +212,8 @@ export async function PATCH(req: NextRequest) {
     const owner = app.userId ? await db.user.findUnique({ where: { id: app.userId }, select: { id: true, role: true, name: true, email: true } }) : null
     const ownerIsStudent = !owner || owner.role === 'STUDENT'
     const programForFlow = app.programId
-      ? await db.program.findUnique({ where: { id: app.programId }, select: { id: true, slug: true, category: true, price: true, admissionRules: true } })
-      : await db.program.findFirst({ where: { titleAr: { contains: app.program.split(' — ')[0] } }, select: { id: true, slug: true, category: true, price: true, admissionRules: true } })
+      ? await db.program.findUnique({ where: { id: app.programId }, select: { id: true, slug: true, category: true, price: true, admissionRules: true, learningPlan: { select: { deferredEnrollmentEnabled: true } } } })
+      : await db.program.findFirst({ where: { titleAr: { contains: app.program.split(' — ')[0] } }, select: { id: true, slug: true, category: true, price: true, admissionRules: true, learningPlan: { select: { deferredEnrollmentEnabled: true } } } })
     const serviceFlow = getServiceFlow(programForFlow?.slug)
     const isStudyRequest = serviceFlow ? serviceFlow.isStudyProgram : programForFlow?.category !== 'SERVICE'
 
@@ -326,6 +326,10 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: 'بيانات غير صحيحة' }, { status: 400 })
     }
 
+    if (programForFlow?.learningPlan?.deferredEnrollmentEnabled && app.status === 'AWAITING_TUITION' && ['SUPERVISOR_ASSIGNED','THESIS','SCHEDULED','RESULT_APPROVED','CERTIFIED'].includes(status)) {
+      const enrollment = app.userId && app.programId ? await db.enrollment.findUnique({where:{userId_programId:{userId:app.userId,programId:app.programId}},select:{id:true}}) : null
+      if(!enrollment) return NextResponse.json({error:'التسجيل المؤجل يبدأ فقط بإطلاق الدفعة المعتمدة من لوحة الخطط والدفعات',code:'DEFERRED_ENROLLMENT_REQUIRED'},{status:409})
+    }
     const data: any = { status }
 
     // ===== الإقرار بالقبول (دراسة الملف وتعيين المشرف ثم إصدار فاتورة الرسوم الدراسية) =====

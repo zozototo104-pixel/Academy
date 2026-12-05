@@ -1262,7 +1262,7 @@ export function DashboardView() {
 
       {active && !loadingActive && active.archiveMode !== 'GRADUATED' && <StudentReminderBanner key={active.enrollmentId} enrollmentId={active.enrollmentId} archiveMode={active.archiveMode} onRefreshStudy={() => { if (useAppStore.getState().activeProgramId === active.program.id) void open(active.program.id, true) }} />}
 
-      {user.role === 'STUDENT' && enrollments.length > 0 && <StudentLearningCohorts key={user.id} />}
+      {user.role === 'STUDENT' && <StudentLearningCohorts key={user.id} />}
 
       {enrollmentsLoadError && (
         <div className="mb-5 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700" role="alert">

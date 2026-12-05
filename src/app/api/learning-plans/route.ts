@@ -23,6 +23,7 @@ const outline = z.object({
 const createSchema = z.object({ programId: id, settings }).strict()
 const version = { programId: id, revision: z.number().int().positive() }
 const patchSchema = z.discriminatedUnion('action', [
+  z.object({ ...version, action: z.literal('deferred'), enabled: z.boolean() }).strict(),
   z.object({ ...version, action: z.literal('settings'), settings }).strict(),
   z.object({ ...version, action: z.literal('outline'), outline }).strict(),
   z.object({ ...version, action: z.literal('submit') }).strict(),
@@ -36,7 +37,7 @@ function failure(error: string, status: number, issues?: unknown) {
 
 function handleError(error: unknown) {
   if (error instanceof Error && error.message === 'UNAUTHORIZED') return failure('غير مصرح', 401)
-  if (error && typeof error === 'object' && 'code' in error && error.code === 'P2002') return failure('توجد خطة لهذا البرنامج', 409)
+  if (error && typeof error === 'object' && 'code' in error && ['P2002','P2034'].includes(String(error.code))) return failure('توجد خطة لهذا البرنامج', 409)
   console.error('learning-plan request failed', error)
   return failure('تعذر تنفيذ العملية', 500)
 }
@@ -100,12 +101,31 @@ export async function PATCH(req: NextRequest) {
     const plan = await db.programLearningPlan.findUnique({ where: { programId: input.programId } })
     if (!plan || !canReadLearningPlan(actor, plan)) return failure('الخطة غير موجودة', 404)
     if (plan.revision !== input.revision) return failure('تغيرت الخطة؛ أعد تحميلها', 409)
+    if (input.action === 'deferred') {
+      if (actor.role !== 'ADMIN') return failure('تفعيل التسجيل المؤجل من صلاحية الإدارة', 403)
+      const result = await db.$transaction(async tx => {
+        const fresh = await tx.programLearningPlan.findUnique({where:{programId:plan.programId},include:{program:{select:{active:true}},supervisor:{select:{status:true,role:true}}}})
+        if (!fresh || fresh.revision !== input.revision) return 'STALE'
+        if (fresh.deferredEnrollmentEnabled === input.enabled) return 'OK'
+        if (input.enabled && (fresh.status !== 'APPROVED' || fresh.startPolicy === 'IMMEDIATE' || !fresh.program.active || fresh.supervisor.role !== 'SUPERVISOR' || fresh.supervisor.status !== 'ACTIVE')) return 'PLAN'
+        if (!input.enabled && await tx.learningWaitingRegistration.count({where:{programId:plan.programId,activatedAt:null}})) return 'WAITING'
+        const changed = await tx.programLearningPlan.updateMany({where:{programId:plan.programId,revision:input.revision},data:{deferredEnrollmentEnabled:input.enabled,revision:{increment:1}}})
+        if (changed.count!==1) return 'STALE'
+        await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,action:'LEARNING_DEFERRED_ENROLLMENT_CHANGED',entity:'ProgramLearningPlan',entityId:plan.programId,details:JSON.stringify({enabled:input.enabled,revision:input.revision})}})
+        return 'OK'
+      },{isolationLevel:'Serializable'})
+      if(result==='PLAN')return failure('اعتمد خطة نشطة ببدء غير فوري قبل تفعيل الانتظار',409)
+      if(result==='WAITING')return failure('يوجد طلاب في الانتظار؛ لا يمكن تعطيل الخيار قبل معالجة تسجيلاتهم',409)
+      if(result!=='OK')return failure('تغيرت الخطة؛ أعد تحميلها',409)
+      return NextResponse.json({ok:true})
+    }
     if (!canActOnLearningPlan(actor, plan, input.action)) return failure('الإجراء غير مسموح لهذا الدور أو لهذه الحالة', 403)
     let data:
       | { supervisorId: string; teachingMode: typeof plan.teachingMode; contentPolicy: typeof plan.contentPolicy; startPolicy: typeof plan.startPolicy; minimumStudents: number | null; maximumStudents: number | null; plannedStartAt: Date | null }
       | { outline: string; assessmentPlan: string }
       | { status: typeof plan.status; approvedAt: Date | null }
     if (input.action === 'settings') {
+      if(plan.deferredEnrollmentEnabled && input.settings.startPolicy==='IMMEDIATE')return failure('عطّل التسجيل المؤجل أولًا قبل اختيار البدء الفوري',409)
       const errors = learningPlanSettingsErrors(input.settings)
       if (errors.length) return failure('راجع إعدادات بدء الدراسة', 400, errors)
       if (!(await activeSupervisor(input.settings.supervisorId))) return failure('المشرف غير نشط أو غير مخول', 400)

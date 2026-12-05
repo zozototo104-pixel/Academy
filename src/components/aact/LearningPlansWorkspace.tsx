@@ -15,7 +15,7 @@ import { LearningLecturersWorkspace, OwnLecturerWorkspace } from './LearningLect
 type Option = { id: string; name: string }
 type Program = { id: string; titleAr: string }
 type Settings = { supervisorId: string; teachingMode: TeachingMode; contentPolicy: ContentPolicy; startPolicy: StartPolicy; minimumStudents: number | null; maximumStudents: number | null; plannedStartAt: string | null }
-type Plan = Settings & { programId: string; revision: number; status: PlanStatus; outline: string; assessmentPlan: string; program: { titleAr: string }; supervisor: Option }
+type Plan = Settings & { deferredEnrollmentEnabled: boolean; programId: string; revision: number; status: PlanStatus; outline: string; assessmentPlan: string; program: { titleAr: string }; supervisor: Option }
 type Data = { plans: Plan[]; programs?: Program[]; supervisors?: Option[] }
 const modes: Record<TeachingMode,string> = { SELF_STUDY: 'التعليم الذاتي (الآلية الحالية)', HUMAN_LED: 'محاضر بشري', HYBRID: 'تعليم مدمج' }
 const policies: Record<ContentPolicy,string> = { PRELOADED: 'محتوى مسبق', PROGRESSIVE: 'محتوى تدريجي', LECTURER_MATERIALS: 'مواد المحاضر', MIXED: 'محتوى مدمج' }
@@ -69,6 +69,7 @@ function PlanEditor({plan,admin,supervisors,busy,save}: {plan:Plan;admin:boolean
   const [outline,setOutline]=useState(plan.outline)
   const [assessment,setAssessment]=useState(plan.assessmentPlan)
   const [settings,setSettings]=useState(false)
+  const [confirmDeferred,setConfirmDeferred]=useState(false)
   const draft=plan.status==='DRAFT'
   const dirty=outline!==plan.outline || assessment!==plan.assessmentPlan
   const action=(action:string,body:Record<string,unknown>={})=>save({programId:plan.programId,revision:plan.revision,action,...body})
@@ -83,7 +84,14 @@ function PlanEditor({plan,admin,supervisors,busy,save}: {plan:Plan;admin:boolean
       {admin&&plan.status==='SUBMITTED'&&<Button type="button" disabled={busy} onClick={()=>action('approve')}>اعتماد الخطة التنظيمية</Button>}
       {admin&&!draft&&<Button type="button" variant="outline" disabled={busy} onClick={()=>action('reopen')}>إعادة للمراجعة</Button>}
     </div>
-    <p className="text-xs leading-6 text-slate-500">الخطة التنظيمية مستقلة عن اعتماد المنهج وبدء الدراسة. لا تغير آلية الذكاء أو الدرجات.</p>
+    <div className="space-y-2 rounded-xl border p-3">
+      <p className="text-sm font-bold">التسجيل المؤجل: {plan.deferredEnrollmentEnabled?'مفعّل للتسجيلات الجديدة':'غير مفعّل — الآلية الحالية'}</p>
+      <p className="text-xs leading-6 text-slate-600">اختيار إضافي للبرامج ذات البدء غير الفوري. الطالب المستوفي للرسوم ينتظر إطلاق دفعة معتمدة، دون احتساب فترة الانتظار من مدة الدراسة. التسجيلات القائمة لا تتغير.</p>
+      {admin&&(plan.deferredEnrollmentEnabled||(plan.status==='APPROVED'&&plan.startPolicy!=='IMMEDIATE'))&&<div className="flex flex-wrap items-center gap-2">
+        {confirmDeferred?<><Button type="button" disabled={busy} onClick={async()=>{await action('deferred',{enabled:!plan.deferredEnrollmentEnabled});setConfirmDeferred(false)}}>تأكيد {plan.deferredEnrollmentEnabled?'التعطيل':'التفعيل'}</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>setConfirmDeferred(false)}>تراجع</Button></>:<Button type="button" variant="outline" disabled={busy||dirty} onClick={()=>setConfirmDeferred(true)}>{plan.deferredEnrollmentEnabled?'تعطيل التسجيل المؤجل':'تفعيل التسجيل المؤجل'}</Button>}
+      </div>}
+    </div>
+    <p className="text-xs leading-6 text-slate-500">الخطة التنظيمية مستقلة عن اعتماد المنهج. لا تغير آلية الذكاء أو الدرجات.</p>
   </div>
 }
 export function LearningPlansWorkspace({surface}:{surface:'admin'|'supervisor'}) {

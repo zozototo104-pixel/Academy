@@ -68,6 +68,7 @@ model User {
   certificates Certificate[]
   learningPlans ProgramLearningPlan[] @relation("LearningPlanSupervisor")
   learningLecturerAssignments LearningLecturerAssignment[]
+  learningWaitingRegistrations LearningWaitingRegistration[]
   lectureSeriesSupervised LectureSeries[] @relation("LectureSeriesSupervisor")
   lectureSeriesCreated LectureSeries[] @relation("LectureSeriesCreator")
   lectureSessionsUpdated LectureSession[] @relation("LectureSessionUpdater")
@@ -505,6 +506,8 @@ model ProgramLearningPlan {
   cohorts         LearningCohort[]
   materials       LearningMaterialMilestone[]
   lecturers       LearningLecturerAssignment[]
+  deferredEnrollmentEnabled Boolean @default(false)
+  waitingRegistrations LearningWaitingRegistration[]
 
   @@index([supervisorId, status])
 }
@@ -534,9 +537,30 @@ model LearningCohort {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   members LearningCohortMember[]
+  waitingRegistrations LearningWaitingRegistration[]
+  activatedAt DateTime?
 
   @@unique([programId, title])
   @@index([programId, status])
+}
+
+// A financially eligible admission that has not begun study. No Enrollment
+// or academic clocks exist until the actual, approved cohort launch.
+model LearningWaitingRegistration {
+  admissionId String @id
+  admission AdmissionApplication @relation(fields: [admissionId], references: [id], onDelete: Restrict)
+  programId String
+  plan ProgramLearningPlan @relation(fields: [programId], references: [programId], onDelete: Restrict)
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  cohortId String?
+  cohort LearningCohort? @relation(fields: [cohortId], references: [id], onDelete: SetNull)
+  reservedAt DateTime @default(now())
+  activatedAt DateTime?
+
+  @@unique([userId, programId])
+  @@index([programId, activatedAt])
+  @@index([cohortId, activatedAt])
 }
 
 model LearningCohortMember {
@@ -2201,6 +2225,7 @@ model AdmissionApplication {
   files      AdmissionDocument[]
   comprehensiveExamCandidates ComprehensiveExamCandidate[] @relation("ComprehensiveExamAdmission")
   deliverables ServiceDeliverable[]
+  learningWaitingRegistration LearningWaitingRegistration?
   scholarshipFull Boolean @default(false) // منحة كاملة معتمدة: أي فواتير دراسية لاحقة لهذا الطلب تُنشأ معفاة تلقائياً
   // نوع الإشراف الأكاديمي: AI = مشرف ذكي فقط، HUMAN = مشرف بشري معيّن من الإدارة، HYBRID = الاثنين معاً
   supervisionMode String @default("AI")

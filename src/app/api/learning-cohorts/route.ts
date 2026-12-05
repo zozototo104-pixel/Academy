@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { notifyLearningStaff } from '@/lib/learning-notices'
+import { readWaitingEligibility } from '@/lib/learning-waiting-registration'
 import { canActOnCohort, cohortScheduleErrors, eligibleCohortRegistration } from '@/lib/learning-cohort-policy'
 
 const id = z.string().trim().min(1).max(100)
@@ -10,6 +11,8 @@ const createSchema = z.object({ programId: id, title: z.string().trim().min(1).m
 const version = { cohortId: id, revision: z.number().int().positive() }
 const patchSchema = z.discriminatedUnion('action', [
   z.object({ ...version, action: z.literal('add'), enrollmentId: id }).strict(),
+  z.object({ ...version, action: z.literal('addWaiting'), admissionId: id }).strict(),
+  z.object({ ...version, action: z.literal('removeWaiting'), admissionId: id }).strict(),
   z.object({ ...version, action: z.literal('remove'), enrollmentId: id }).strict(),
   z.object({ ...version, action: z.literal('recommend'), scheduledStartAt: z.string().datetime({ offset: true }).transform(v => new Date(v)) }).strict(),
   z.object({ ...version, action: z.literal('approve') }).strict(),
@@ -49,20 +52,21 @@ export async function GET(req: NextRequest) {
     const parsed = id.safeParse(req.nextUrl.searchParams.get('programId'))
     if (!parsed.success) return fail('معرف البرنامج مطلوب', 400)
     const programId = parsed.data
-    const plan = await db.programLearningPlan.findFirst({ where: { programId, ...(actor.role === 'SUPERVISOR' ? { supervisorId: actor.id } : {}) }, select: { revision: true, status: true } })
+    const plan = await db.programLearningPlan.findFirst({ where: { programId, ...(actor.role === 'SUPERVISOR' ? { supervisorId: actor.id } : {}) }, select: { revision: true, status: true, deferredEnrollmentEnabled: true } })
     if (!plan) return fail('الخطة غير موجودة', 404)
     const rows = await db.learningCohort.findMany({
       where: { programId, ...(actor.role === 'SUPERVISOR' ? { plan: { supervisorId: actor.id } } : {}) },
-      include: { members: { where: { releasedAt: null }, include: { enrollment: { select: enrollmentSelect } }, orderBy: { createdAt: 'asc' } } },
+      include: { members: { where: { releasedAt: null }, include: { enrollment: { select: enrollmentSelect } }, orderBy: { createdAt: 'asc' } }, waitingRegistrations: { where: { activatedAt: null }, include: { user: { select: { name:true } } } } },
       orderBy: { createdAt: 'desc' },
     })
     const now = new Date()
-    const cohorts = rows.map(({ members, ...cohort }) => ({
+    const cohorts = rows.map(({ members, waitingRegistrations, ...cohort }) => ({
       ...cohort, stalePlan: cohort.planRevision !== plan.revision || plan.status !== 'APPROVED',
       members: members.map(m => ({ enrollmentId: m.enrollmentId, name: m.enrollment.user.name, eligible: eligibleCohortRegistration(m.enrollment, programId, now) })),
       eligibleCount: members.filter(m => eligibleCohortRegistration(m.enrollment, programId, now)).length,
+      waiting: waitingRegistrations.map(w=>({admissionId:w.admissionId,name:w.user.name})),
     }))
-    if (actor.role !== 'ADMIN' || req.nextUrl.searchParams.get('candidates') !== '1') return NextResponse.json({ cohorts })
+    if (actor.role !== 'ADMIN' || req.nextUrl.searchParams.get('candidates') !== '1') return NextResponse.json({ cohorts, deferredEnrollmentEnabled:plan.deferredEnrollmentEnabled })
     const search = (req.nextUrl.searchParams.get('q') || '').trim().slice(0, 100)
     const candidates = await db.enrollment.findMany({
       where: { programId, status: { in: ['ACTIVE', 'SUPERVISOR_ASSIGNED'] }, certificateNo: null,
@@ -70,7 +74,8 @@ export async function GET(req: NextRequest) {
         cohortMemberships: { none: { releasedAt: null } } },
       select: enrollmentSelect, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], take: 100,
     })
-    return NextResponse.json({ cohorts, candidates: candidates.filter(e => eligibleCohortRegistration(e, programId, now)).map(e => ({ enrollmentId: e.id, name: e.user.name })), candidatesLimited: candidates.length === 100 })
+    const waitingCandidates = plan.deferredEnrollmentEnabled ? await db.learningWaitingRegistration.findMany({where:{programId,activatedAt:null,cohortId:null,...(search?{user:{name:{contains:search,mode:'insensitive'}}}:{})},select:{admissionId:true,user:{select:{name:true}}},orderBy:{reservedAt:'asc'},take:100}) : []
+    return NextResponse.json({ cohorts, deferredEnrollmentEnabled:plan.deferredEnrollmentEnabled, waitingCandidates:waitingCandidates.map(w=>({admissionId:w.admissionId,name:w.user.name})), candidates: candidates.filter(e => eligibleCohortRegistration(e, programId, now)).map(e => ({ enrollmentId: e.id, name: e.user.name })), candidatesLimited: candidates.length === 100 })
   } catch (error) { return handle(error) }
 }
 
@@ -103,15 +108,31 @@ export async function PATCH(req: NextRequest) {
     const updated = await db.$transaction(async tx => {
       const cohort = await tx.learningCohort.findFirst({
         where: { id: input.cohortId, ...(actor.role === 'SUPERVISOR' ? { plan: { supervisorId: actor.id } } : {}) },
-        include: { plan: { include: planInclude }, members: { where: { releasedAt: null }, include: { enrollment: { select: enrollmentSelect } } } },
+        include: { plan: { include: planInclude }, members: { where: { releasedAt: null }, include: { enrollment: { select: enrollmentSelect } } }, waitingRegistrations:{where:{activatedAt:null}} },
       })
       if (!cohort) throw new CohortError('الدفعة غير موجودة', 404)
+      if (cohort.activatedAt) throw new CohortError('بدأت الدراسة؛ لا يجوز إعادة الدفعة إلى التجميع أو إلغاؤها',409)
       if (cohort.revision !== input.revision) throw new CohortError('تغيرت الدفعة؛ حدّث الصفحة', 409)
       if (!canActOnCohort(actor, cohort.plan.supervisorId, cohort.status, input.action)) throw new CohortError('الإجراء غير مسموح', 403)
       const now = new Date()
       let data: { status?: typeof cohort.status; scheduledStartAt?: Date | null } & Partial<ReturnType<typeof snapshot>> = {}
       let notice: string | null = null
-      if (input.action === 'add') {
+      if(input.action==='addWaiting'||input.action==='removeWaiting'){
+        if(input.action==='addWaiting'){
+          assertApprovedPlan(cohort.plan)
+          if(!cohort.plan.deferredEnrollmentEnabled||cohort.planRevision!==cohort.plan.revision||cohort.members.length)throw new CohortError('استخدم دفعة مخصصة للتسجيل المؤجل وخطة معتمدة حديثة',409)
+          if(cohort.maximumStudents!==null&&cohort.waitingRegistrations.length>=cohort.maximumStudents)throw new CohortError('اكتمل الحد الأقصى للدفعة',409)
+          const row=await tx.learningWaitingRegistration.findUnique({where:{admissionId:input.admissionId}})
+          if(!row||row.programId!==cohort.programId||row.activatedAt||row.cohortId||!await readWaitingEligibility(tx,row.admissionId,row.userId,row.programId))throw new CohortError('تسجيل الانتظار غير مؤهل أو مرتبط بدفعة أخرى',409)
+          const changed=await tx.learningWaitingRegistration.updateMany({where:{admissionId:row.admissionId,activatedAt:null,cohortId:null},data:{cohortId:cohort.id}})
+          if(changed.count!==1)throw new CohortError('تغير تسجيل الانتظار',409)
+          if(cohort.minimumStudents!==null&&cohort.waitingRegistrations.length+1===cohort.minimumStudents)notice='اكتمل الحد الأدنى للدفعة'
+        }else{
+          const changed=await tx.learningWaitingRegistration.updateMany({where:{admissionId:input.admissionId,cohortId:cohort.id,activatedAt:null},data:{cohortId:null}})
+          if(changed.count!==1)throw new CohortError('تسجيل الانتظار غير موجود في الدفعة',404)
+        }
+      } else if (input.action === 'add') {
+        if(cohort.waitingRegistrations.length)throw new CohortError('لا تخلط التسجيلات النشطة مع تسجيلات الانتظار',409)
         assertApprovedPlan(cohort.plan)
         if (cohort.planRevision !== cohort.plan.revision) throw new CohortError('حدّث مرجع الخطة أولًا', 409)
         if (cohort.maximumStudents !== null && cohort.members.length >= cohort.maximumStudents) throw new CohortError('اكتمل الحد الأقصى للدفعة', 409)
@@ -127,8 +148,9 @@ export async function PATCH(req: NextRequest) {
       } else if (input.action === 'recommend' || input.action === 'approve') {
         const date = input.action === 'recommend' ? input.scheduledStartAt : cohort.scheduledStartAt
         if (!date) throw new CohortError('موعد البدء مطلوب', 400)
-        const eligible = cohort.members.filter(m => eligibleCohortRegistration(m.enrollment, cohort.programId, now)).length
-        const errors = cohortScheduleErrors(cohort, eligible, cohort.members.length, date, { revision: cohort.plan.revision, status: cohort.plan.status, supervisorActive: supervisorActive(cohort.plan), programActive: cohort.plan.program.active }, now)
+        let eligible = cohort.members.filter(m => eligibleCohortRegistration(m.enrollment, cohort.programId, now)).length
+        for(const w of cohort.waitingRegistrations)if(w.programId===cohort.programId&&await readWaitingEligibility(tx,w.admissionId,w.userId,w.programId))eligible++
+        const errors = cohortScheduleErrors(cohort, eligible, cohort.members.length+cohort.waitingRegistrations.length, date, { revision: cohort.plan.revision, status: cohort.plan.status, supervisorActive: supervisorActive(cohort.plan), programActive: cohort.plan.program.active }, now)
         if (errors.length) throw new CohortError('لم تكتمل شروط اعتماد الموعد', 409, errors)
         data = { status: input.action === 'recommend' ? 'RECOMMENDED' : 'SCHEDULE_APPROVED', scheduledStartAt: date }
         notice = input.action === 'recommend' ? 'موعد دفعة مقترح للاعتماد' : 'تم اعتماد موعد الدفعة التنظيمي'
@@ -139,9 +161,10 @@ export async function PATCH(req: NextRequest) {
         data = { status: 'CANCELLED' }
         notice = 'إلغاء الدفعة التنظيمية'
         await tx.learningCohortMember.updateMany({ where: { cohortId: cohort.id, releasedAt: null }, data: { releasedAt: now } })
+        await tx.learningWaitingRegistration.updateMany({where:{cohortId:cohort.id,activatedAt:null},data:{cohortId:null}})
       } else {
         assertApprovedPlan(cohort.plan)
-        if (cohort.plan.maximumStudents !== null && cohort.members.length > cohort.plan.maximumStudents) throw new CohortError('عدد الطلاب أكبر من الحد الجديد', 409)
+        if (cohort.plan.maximumStudents !== null && cohort.members.length + cohort.waitingRegistrations.length > cohort.plan.maximumStudents) throw new CohortError('عدد الطلاب أكبر من الحد الجديد', 409)
         data = snapshot(cohort.plan)
       }
       const result = await tx.learningCohort.updateMany({ where: { id: cohort.id, revision: input.revision, status: cohort.status }, data: { ...data, revision: { increment: 1 } } })

@@ -10,13 +10,15 @@ import type { CohortStatus } from '@/lib/learning-cohort-policy'
 import type { StartPolicy } from '@/lib/learning-plan-policy'
 
 type Candidate = { enrollmentId: string; name: string }
+type WaitingCandidate = { admissionId: string; name: string }
 type Cohort = {
   id: string; title: string; revision: number; planRevision: number; status: CohortStatus
   startPolicy: StartPolicy; minimumStudents: number | null; maximumStudents: number | null
   plannedStartAt: string | null; scheduledStartAt: string | null; stalePlan: boolean; eligibleCount: number
   members: (Candidate & { eligible: boolean })[]
+  waiting: WaitingCandidate[]; activatedAt:string|null
 }
-type CohortData = { cohorts: Cohort[]; candidates?: Candidate[]; candidatesLimited?: boolean }
+type CohortData = { cohorts: Cohort[]; candidates?: Candidate[]; candidatesLimited?: boolean; waitingCandidates?: WaitingCandidate[]; deferredEnrollmentEnabled?:boolean }
 const statuses: Record<CohortStatus,string> = { COLLECTING: 'تجميع الطلاب', RECOMMENDED: 'موعد مقترح للاعتماد', SCHEDULE_APPROVED: 'موعد معتمد (تنظيميًا)', CANCELLED: 'ملغاة' }
 const issues: Record<string,string> = { planRevision: 'مرجع الخطة غير معتمد أو قديم', inactive: 'البرنامج أو المشرف غير نشط', ineligibleRegistration: 'توجد تسجيلات غير مؤهلة', minimumStudents: 'لم يكتمل الحد الأدنى', maximumStudents: 'تم تجاوز الحد الأعلى', scheduledStartAt: 'موعد البدء غير صالح أو سابق للموعد المحدد' }
 function message(e: unknown) {
@@ -25,17 +27,23 @@ function message(e: unknown) {
   return [e.message,...(Array.isArray(details)?details.filter((s):s is string=>typeof s==='string').map(s=>issues[s]||s):[])].join(' — ')
 }
 
-function CohortEditor({cohort,admin,planApproved,candidates,busy,save}: {
-  cohort:Cohort;admin:boolean;planApproved:boolean;candidates:Candidate[];busy:boolean
+function CohortEditor({cohort,admin,planApproved,candidates,waitingCandidates,deferred,busy,save,launch}: {
+  cohort:Cohort;admin:boolean;planApproved:boolean;candidates:Candidate[];waitingCandidates:WaitingCandidate[];deferred:boolean;busy:boolean
+  launch:()=>Promise<boolean>
   save:(body:Record<string,unknown>)=>Promise<boolean>
 }) {
   const [student,setStudent]=useState('')
+  const [waiting,setWaiting]=useState('')
+  const [confirmLaunch,setConfirmLaunch]=useState(false)
   const [date,setDate]=useState('')
   const [confirmCancel,setConfirmCancel]=useState(false)
   const collecting=cohort.status==='COLLECTING'
   const cancelled=cohort.status==='CANCELLED'
-  const complete=cohort.eligibleCount>=Math.max(1,cohort.minimumStudents??1) && cohort.eligibleCount===cohort.members.length
-  const full=cohort.maximumStudents!==null && cohort.members.length>=cohort.maximumStudents
+  const total=cohort.members.length+cohort.waiting.length
+  // Waiting registrations are rechecked by the server before approval and launch.
+  const eligible=cohort.eligibleCount+cohort.waiting.length
+  const complete=eligible>=Math.max(1,cohort.minimumStudents??1) && eligible===total
+  const full=cohort.maximumStudents!==null && total>=cohort.maximumStudents
   const validPlan=planApproved&&!cohort.stalePlan
   const act=(action:string,body:Record<string,unknown>={})=>save({cohortId:cohort.id,revision:cohort.revision,action,...body})
   async function recommend(e:FormEvent<HTMLFormElement>) {
@@ -45,21 +53,23 @@ function CohortEditor({cohort,admin,planApproved,candidates,busy,save}: {
     await act('recommend',{scheduledStartAt:parsed.toISOString()})
   }
   return <article className="min-w-0 space-y-3 rounded-xl border border-slate-200 p-3">
-    <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="break-words text-sm font-black">{cohort.title}</h4><Badge variant="outline">{statuses[cohort.status]}</Badge></div>
+    <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="break-words text-sm font-black">{cohort.title}</h4><Badge variant="outline">{cohort.activatedAt?'بدأت الدراسة':statuses[cohort.status]}</Badge></div>
     <div className="grid gap-2 rounded-lg bg-slate-50 p-3 text-xs font-bold sm:grid-cols-2">
-      <span>التسجيلات المؤهلة: {cohort.eligibleCount} من {cohort.members.length}</span>
+      <span>تسجيلات نشطة مؤهلة: {cohort.eligibleCount} · انتظار مالي مؤكد سابقًا: {cohort.waiting.length}</span>
       <span>الحد الأدنى: {cohort.minimumStudents??'غير محدد'} · الأعلى: {cohort.maximumStudents??'غير محدد'}</span>
       {cohort.plannedStartAt&&<span>التاريخ المخطط: {new Date(cohort.plannedStartAt).toLocaleString('ar-EG')}</span>}
       {cohort.scheduledStartAt&&<span>الموعد {cohort.status==='RECOMMENDED'?'المقترح':'المسجل'}: {new Date(cohort.scheduledStartAt).toLocaleString('ar-EG')}</span>}
     </div>
-    {cohort.minimumStudents!==null&&!cancelled&&<div><progress className="h-2 w-full" max={cohort.minimumStudents} value={Math.min(cohort.eligibleCount,cohort.minimumStudents)} aria-label="اكتمال الحد الأدنى"/><p className="text-xs text-slate-600">{complete?'اكتمل العدد المطلوب':'المتبقي لاستكمال الحد الأدنى: '+Math.max(0,cohort.minimumStudents-cohort.eligibleCount)}</p></div>}
+    {cohort.minimumStudents!==null&&!cancelled&&<div><progress className="h-2 w-full" max={cohort.minimumStudents} value={Math.min(eligible,cohort.minimumStudents)} aria-label="اكتمال الحد الأدنى"/><p className="text-xs text-slate-600">{complete?'اكتمل العدد المطلوب':'المتبقي لاستكمال الحد الأدنى: '+Math.max(0,cohort.minimumStudents-eligible)}</p></div>}
     {!validPlan&&!cancelled&&<p role="status" className="rounded-lg bg-amber-50 p-2 text-xs text-amber-900">تغيرت الخطة أو لم تعد معتمدة؛ يلزم تحديث مرجع الدفعة قبل اعتماد الموعد.</p>}
     <div className="space-y-1">
       <h5 className="text-xs font-black">طلاب الدفعة</h5>
-      {cohort.members.length===0&&<p className="text-xs text-slate-500">لا توجد تسجيلات حاليًا.</p>}
+      {total===0&&<p className="text-xs text-slate-500">لا توجد تسجيلات حاليًا.</p>}
       {cohort.members.map(m=><div key={m.enrollmentId} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-2"><span className="min-w-0 break-words text-xs">{m.name} · {m.eligible?'مؤهل':'غير مؤهل حاليًا'}</span>{admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('remove',{enrollmentId:m.enrollmentId})}>إزالة من الدفعة</Button>}</div>)}
     </div>
-    {admin&&collecting&&<form className="flex flex-wrap items-end gap-2" onSubmit={async e=>{e.preventDefault();if(student&&await act('add',{enrollmentId:student}))setStudent('')}}>
+    {cohort.waiting.map(w=><div key={w.admissionId} className="flex flex-wrap justify-between gap-2 rounded-lg bg-amber-50 p-2 text-xs"><span>{w.name} — انتظار بدء الدراسة</span>{admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('removeWaiting',{admissionId:w.admissionId})}>إزالة من الدفعة</Button>}</div>)}
+    {admin&&collecting&&deferred&&!cohort.members.length&&<form className="flex flex-wrap items-end gap-2" onSubmit={async e=>{e.preventDefault();if(waiting&&await act('addWaiting',{admissionId:waiting}))setWaiting('')}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">إضافة طالب من قائمة الانتظار<select className="h-10 w-full min-w-0 rounded-md border bg-white px-2" required value={waiting} disabled={busy||full||!validPlan} onChange={e=>setWaiting(e.target.value)}><option value="">اختر طالبًا</option>{waitingCandidates.map(w=><option key={w.admissionId} value={w.admissionId}>{w.name}</option>)}</select></label><Button type="submit" disabled={busy||full||!validPlan||!waiting}>إضافة للدفعة</Button></form>}
+    {admin&&collecting&&!cohort.waiting.length&&<form className="flex flex-wrap items-end gap-2" onSubmit={async e=>{e.preventDefault();if(student&&await act('add',{enrollmentId:student}))setStudent('')}}>
       <label className="min-w-0 flex-1 space-y-1 text-xs font-bold">إضافة تسجيل مؤهل<select className="h-10 w-full min-w-0 rounded-md border border-slate-200 bg-white px-2" required value={student} onChange={e=>setStudent(e.target.value)} disabled={busy||full||!validPlan}><option value="">اختر طالبًا</option>{candidates.map(c=><option key={c.enrollmentId} value={c.enrollmentId}>{c.name}</option>)}</select></label>
       <Button type="submit" disabled={busy||full||!validPlan||!student}>إضافة</Button>
     </form>}
@@ -67,9 +77,10 @@ function CohortEditor({cohort,admin,planApproved,candidates,busy,save}: {
       <label className="min-w-0 flex-1 space-y-1 text-xs font-bold">موعد البدء المقترح (توقيت جهازك)<Input required type="datetime-local" value={date} onChange={e=>setDate(e.target.value)} disabled={busy||!validPlan||!complete}/></label>
       <Button type="submit" variant="outline" disabled={busy||!validPlan||!complete||!date}>رفع الموعد للاعتماد</Button>
     </form>}
-    {!cancelled&&admin&&<div className="flex flex-wrap gap-2">
+    {!cancelled&&admin&&!cohort.activatedAt&&<div className="flex flex-wrap gap-2">
       {collecting&&cohort.stalePlan&&planApproved&&<Button type="button" variant="outline" disabled={busy} onClick={()=>act('refresh')}>تحديث مرجع الخطة</Button>}
       {cohort.status==='RECOMMENDED'&&<Button type="button" disabled={busy||!validPlan||!complete} onClick={()=>act('approve')}>اعتماد موعد الدفعة</Button>}
+      {deferred&&cohort.status==='SCHEDULE_APPROVED'&&cohort.waiting.length>0&&<>{confirmLaunch?<><Button type="button" disabled={busy} onClick={async()=>{await launch();setConfirmLaunch(false)}}>تأكيد بدء الدراسة وإنشاء التسجيلات</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>setConfirmLaunch(false)}>تراجع</Button></>:<Button type="button" disabled={busy||!validPlan||!complete||!cohort.scheduledStartAt||new Date(cohort.scheduledStartAt)>new Date()} onClick={()=>setConfirmLaunch(true)}>إطلاق الدراسة</Button>}</>}
       {!collecting&&<Button type="button" variant="outline" disabled={busy} onClick={()=>act('reopen')}>إعادة إلى التجميع</Button>}
       {confirmCancel?<><span className="text-xs text-red-800">إلغاء الدفعة التنظيمية يحرر تسجيلاتها ولا يلغي تسجيل الطالب بالبرنامج.</span><Button type="button" variant="destructive" disabled={busy} onClick={()=>act('cancel')}>تأكيد إلغاء الدفعة</Button><Button type="button" variant="ghost" disabled={busy} onClick={()=>setConfirmCancel(false)}>تراجع</Button></>:<Button type="button" variant="outline" disabled={busy} onClick={()=>setConfirmCancel(true)}>إلغاء الدفعة</Button>}
     </div>}
@@ -105,14 +116,22 @@ export function LearningCohortsWorkspace({programId,planApproved,admin}:{program
     }catch(e){setError(message(e));return false}
     finally{setBusy(false)}
   }
+  async function launch(cohort:Cohort){
+    setBusy(true);setError('');setNotice('')
+    try{
+      const result=await api<{count:number}>('/api/learning-cohorts/launch',{method:'POST',body:JSON.stringify({cohortId:cohort.id,revision:cohort.revision})})
+      setNotice('تم بدء الدراسة في الدفعة: '+result.count+' تسجيل.');await load(search);return true
+    }catch(e){setError(message(e));return false}
+    finally{setBusy(false)}
+  }
   return <Card><CardContent className="min-w-0 space-y-4 p-4">
-    <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="font-black">الدفعات الدراسية للبرنامج</h3><p className="text-xs leading-6 text-slate-600">تجميع التسجيلات القائمة واعتماد مواعيدها؛ هذه المرحلة تنظيمية ولا تفعّل أو توقف دراسة أي طالب.</p></div><Button type="button" variant="outline" disabled={busy||loading} onClick={()=>load(search)}>تحديث الدفعات</Button></div>
+    <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="font-black">الدفعات الدراسية للبرنامج</h3><p className="text-xs leading-6 text-slate-600">تجميع الطلاب واعتماد المواعيد. الدفعة التنظيمية لا تفعّل أو توقف دراسة أي طالب؛ أما التسجيلات المؤجلة فتبدأ بإطلاق منفصل من الإدارة.</p></div><Button type="button" variant="outline" disabled={busy||loading} onClick={()=>load(search)}>تحديث الدفعات</Button></div>
     {error&&<p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p>}
     {notice&&<p role="status" className="text-xs text-emerald-800">{notice}</p>}
     {!planApproved&&<p className="text-xs text-amber-800">اعتماد الخطة التنظيمية مطلوب لإنشاء دفعات جديدة.</p>}
     {admin&&planApproved&&<form className="flex flex-wrap items-end gap-2" onSubmit={async e=>{e.preventDefault();if(title.trim()&&await mutate('POST',{programId,title:title.trim()}))setTitle('')}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">اسم الدفعة<Input required maxLength={160} placeholder="مثال: دفعة يناير" value={title} onChange={e=>setTitle(e.target.value)} disabled={busy||loading}/></label><Button type="submit" disabled={busy||loading||!title.trim()}>إنشاء دفعة</Button></form>}
     {admin&&<form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();void load(search)}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">بحث عن تسجيل مؤهل<Input value={search} onChange={e=>setSearch(e.target.value)} maxLength={100} placeholder="اسم الطالب" disabled={busy||loading}/></label><Button type="submit" variant="outline" disabled={busy||loading}>بحث</Button></form>}
     {admin&&data.candidatesLimited&&<p className="text-xs text-slate-600">نتائج البحث محدودة إلى 100 تسجيل. استخدم اسم الطالب لتضييق البحث.</p>}
-    {loading?<p role="status" className="text-sm">جارٍ تحميل الدفعات…</p>:data.cohorts.length===0?<p className="text-xs text-slate-600">لا توجد دفعات لهذا البرنامج.</p>:data.cohorts.map(c=><CohortEditor key={c.id+':'+c.revision} cohort={c} admin={admin} planApproved={planApproved} candidates={data.candidates??[]} busy={busy||loading} save={body=>mutate('PATCH',body)}/>)}
+    {loading?<p role="status" className="text-sm">جارٍ تحميل الدفعات…</p>:data.cohorts.length===0?<p className="text-xs text-slate-600">لا توجد دفعات لهذا البرنامج.</p>:data.cohorts.map(c=><CohortEditor key={c.id+':'+c.revision} cohort={c} admin={admin} planApproved={planApproved} candidates={data.candidates??[]} waitingCandidates={data.waitingCandidates??[]} deferred={!!data.deferredEnrollmentEnabled} busy={busy||loading} save={body=>mutate('PATCH',body)} launch={()=>launch(c)}/>)}
   </CardContent></Card>
 }

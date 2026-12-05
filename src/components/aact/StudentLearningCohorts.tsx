@@ -6,8 +6,8 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 
-type StudentCohort = { enrollmentId: string; programId: string; programTitle: string; title: string; status: 'COLLECTING' | 'RECOMMENDED' | 'SCHEDULE_APPROVED' | 'UNDER_REVIEW'; scheduledStartAt: string | null }
-const labels = { COLLECTING: 'بانتظار تنظيم الدفعة', RECOMMENDED: 'موعد بانتظار الاعتماد', SCHEDULE_APPROVED: 'موعد الدفعة معتمد', UNDER_REVIEW: 'قيد مراجعة الخطة' }
+type StudentCohort = { enrollmentId: string; programId: string; programTitle: string; title: string; status: 'COLLECTING' | 'RECOMMENDED' | 'SCHEDULE_APPROVED' | 'UNDER_REVIEW' | 'WAITING' | 'STARTED'; scheduledStartAt: string | null; waiting?:boolean }
+const labels = { COLLECTING: 'بانتظار تنظيم الدفعة', RECOMMENDED: 'موعد بانتظار الاعتماد', SCHEDULE_APPROVED: 'موعد الدفعة معتمد', UNDER_REVIEW: 'قيد مراجعة الخطة', WAITING:'مستوفٍ للمتطلبات المالية — بانتظار الدفعة', STARTED:'بدأت الدراسة' }
 export function StudentLearningCohorts() {
   const [rows,setRows] = useState<StudentCohort[]>([])
   const [failed,setFailed] = useState(false)
@@ -27,8 +27,9 @@ export function StudentLearningCohorts() {
     {rows.map(c => <div key={c.enrollmentId} className="space-y-2 rounded-xl bg-slate-50 p-3">
       <h3 className="break-words text-sm font-black">{c.programTitle} — {c.title}</h3>
       <Badge variant="outline">{labels[c.status]}</Badge>
+      {c.waiting&&<p className="text-xs leading-6 text-slate-700">لم يبدأ تسجيل الدراسة بعد؛ لا تُحتسب مدة الانتظار من مدة البرنامج.</p>}
       {c.scheduledStartAt && <p className="text-sm">الموعد المعتمد: {new Date(c.scheduledStartAt).toLocaleString('ar-EG')}</p>}
     </div>)}
-    <p className="text-xs leading-6 text-slate-600">هذه متابعة تنظيمية للدفعة؛ لا تغيّر صلاحيات الدراسة الحالية أو مدة التسجيل أو قواعد الامتحانات.</p>
+    <p className="text-xs leading-6 text-slate-600">التسجيلات النشطة القائمة تستمر دون تغيير. عند إطلاق الدفعة الجديدة، حدّث بوابة الطالب للوصول إلى التسجيل الدراسي.</p>
   </CardContent></Card>
 }
