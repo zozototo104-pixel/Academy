@@ -79,7 +79,15 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ se
     // The Zoom SDK secret remains server-side.
     let zoomSdk: Record<string, string> | undefined
     if (session.provider === 'ZOOM') {
-      const match = String(session.meetingUrl).match(/^https:\/\/[a-z0-9.-]*zoom\.us\/j\/(\d{9,11})(?:[/?#]|$)/i)
+      const { lectureZoomConfigurationProblem, defenseZoomUrl } = await import('@/lib/defense-zoom-sdk')
+      const problem = lectureZoomConfigurationProblem(session.meetingUrl, session.meetingPasscode)
+      if (problem) {
+        return NextResponse.json(problem.code === 'ZOOM_PASSCODE_REQUIRED'
+          ? { code: problem.code, error: 'لم يُضبط رمز دخول قاعة Zoom. يرجى التواصل مع إدارة الأكاديمية.' }
+          : { code: 'ZOOM_EMBED_UNAVAILABLE', error: 'رابط قاعة Zoom داخل الأكاديمية غير صالح.' },
+        { status: problem.code === 'ZOOM_PASSCODE_REQUIRED' ? 409 : 503 })
+      }
+      const match = defenseZoomUrl(session.meetingUrl)?.pathname.match(/^\/j\/(\d{9,11})\/?$/)
       const sdkKey = process.env.ZOOM_MEETING_SDK_CLIENT_ID
       const sdkSecret = process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
       if (match && sdkKey && sdkSecret) {
