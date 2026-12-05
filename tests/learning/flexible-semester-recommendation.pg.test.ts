@@ -55,7 +55,7 @@ pg('same-average item changes stale the supervisor and admin versions; only admi
     activatedAt: new Date('2020-01-01'), scheduledStartAt: new Date('2020-01-01'), plannedStartAt: new Date('2020-01-01'), status: 'SCHEDULE_APPROVED', startPolicy: 'DATE' } })
   const enrollment = await raw.enrollment.create({ data: { programId: pid, userId: sid, createdAt: new Date('2020-01-01') } })
   const membership = await raw.learningCohortMember.create({ data: { cohortId: cohort.id, enrollmentId: enrollment.id } })
-  const approvals = []
+  const approvals: Array<{ id: string; attemptId: string }> = []
   for (const [order, score] of [70, 90].entries()) {
     const unit = await raw.unit.create({ data: { programId: pid, semester, order, title: 'Unit ' + order, status: 'APPROVED', content: '[]' } })
     const exam = await raw.exam.create({ data: { unitId: unit.id, title: unit.title, status: 'READY' } })
