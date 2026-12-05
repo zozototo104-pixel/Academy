@@ -89,6 +89,44 @@ afterAll(async()=>{
   if(oldFlag===undefined)delete process.env.LECTURES_ENABLED;else process.env.LECTURES_ENABLED=oldFlag
   if(oldPilot===undefined)delete process.env.LECTURES_PILOT_PROGRAM_IDS;else process.env.LECTURES_PILOT_PROGRAM_IDS=oldPilot
 })
+pgTest('Zoom student join requires embedded credentials and does not record an unavailable join',async()=>{
+  const sdkId=process.env.ZOOM_MEETING_SDK_CLIENT_ID
+  const sdkSecret=process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
+  const where={sessionId:lid(1),userId:students[0].id}
+  actor=students[0]
+  try{
+    await raw.lectureSession.update({where:{id:lid(1)},data:{provider:'ZOOM',meetingUrl:'https://zoom.us/j/12345678901',meetingPasscode:'test-passcode'}})
+    delete process.env.ZOOM_MEETING_SDK_CLIENT_ID
+    delete process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
+    const missing=await join.POST(request('my/lectures','POST'),params(lid(1)))
+    expect(missing.status).toBe(503)
+    const missingBody=await missing.json()
+    expect(missingBody.code).toBe('ZOOM_EMBED_UNAVAILABLE')
+    expect(missingBody.meetingUrl).toBeUndefined()
+    expect(await raw.lectureAttendance.count({where})).toBe(0)
+    process.env.ZOOM_MEETING_SDK_CLIENT_ID='isolated-test-id'
+    process.env.ZOOM_MEETING_SDK_CLIENT_SECRET='isolated-test-secret'
+    await raw.lectureSession.update({where:{id:lid(1)},data:{meetingUrl:'https://zoom.us/pricing'}})
+    expect((await join.POST(request('my/lectures','POST'),params(lid(1)))).status).toBe(503)
+    expect(await raw.lectureAttendance.count({where})).toBe(0)
+    await raw.lectureSession.update({where:{id:lid(1)},data:{meetingUrl:'https://zoom.us/j/12345678901'}})
+    const joined=await join.POST(request('my/lectures','POST'),params(lid(1)))
+    expect(joined.status).toBe(200)
+    const body=await joined.json()
+    expect(body.zoomSdk.meetingNumber).toBe('12345678901')
+    expect(body.zoomSdk.password).toBe('test-passcode')
+    expect(body.zoomSdk.signature.split('.')).toHaveLength(3)
+    expect(JSON.parse(Buffer.from(body.zoomSdk.signature.split('.')[1],'base64url').toString()).role).toBe(0)
+    expect(JSON.stringify(body)).not.toContain('isolated-test-secret')
+    expect((await raw.lectureAttendance.findFirst({where}))?.status).toBe('JOINED')
+  }finally{
+    await raw.lectureAttendance.deleteMany({where})
+    await raw.lectureSession.update({where:{id:lid(1)},data:{provider:'OTHER',meetingUrl:'https://example.test/meeting/1',meetingPasscode:null}})
+    if(sdkId===undefined)delete process.env.ZOOM_MEETING_SDK_CLIENT_ID;else process.env.ZOOM_MEETING_SDK_CLIENT_ID=sdkId
+    if(sdkSecret===undefined)delete process.env.ZOOM_MEETING_SDK_CLIENT_SECRET;else process.env.ZOOM_MEETING_SDK_CLIENT_SECRET=sdkSecret
+    actor=admin
+  }
+})
 pgTest('cohort audience prevents cross-cohort access to meetings, recordings, attendance and recipients',async()=>{
   actor=students[0]
   const listed=await(await list.GET(request('my/lectures?programId='+pid))).json()
