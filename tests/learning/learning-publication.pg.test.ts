@@ -10,7 +10,24 @@ const pid=tag+'-new',legacyPid=tag+'-legacy',admin={id:tag+'-admin',role:'ADMIN'
 const users=[admin,supervisor,student],ids=users.map(u=>u.id)
 let actor:{id:string;role:string;name:string}=admin
 mock.module('@/lib/db',()=>({db:raw}))
-mock.module('@/lib/auth',()=>({requireUser:async()=>actor}))
+mock.module('@/lib/auth',()=>({requireUser:async()=>actor,getCurrentUser:async()=>({...actor,email:actor.id+'@example.test',emailVerifiedAt:new Date()})}))
+// Real admission transaction and notices; only external boundaries are replaced.
+const admissionEmails:string[]=[]
+const removedUploads:string[]=[]
+let uploadSequence=0
+mock.module('@/lib/rate-limit',()=>({enforceApiRateLimit:()=>null,clientIpFromHeaders:()=>'127.0.0.1'}))
+mock.module('@/lib/mailer',()=>({
+  emailAdminNewAdmissionRequest:async()=>{},
+  emailAdmissionSubmitted:async(email:string)=>{admissionEmails.push(email)},
+  emailServiceRequestSubmitted:async()=>{},
+}))
+mock.module('@/lib/storage',()=>({
+  getStorageDownloadPathForKey:()=>'',storageErrorMessage:()=> 'isolated storage error',
+  storeFileBuffer:async({buffer,mimeType}:{buffer:Buffer;mimeType:string})=>({provider:'local',key:tag+'/photo-'+(++uploadSequence)+'.png',url:'',size:buffer.length,mimeType}),
+  deleteStoredFile:async(key:string)=>{removedUploads.push(key);return true},
+}))
+mock.module('@/lib/admission-ai',()=>({resolveRules:()=>({requiredDocuments:['PHOTO'],minAge:16})}))
+const admissions=await import('../../src/app/api/admissions/route')
 const publication=await import('../../src/app/api/learning-publication/route')
 const plans=await import('../../src/app/api/learning-plans/route')
 const monitor=await import('../../src/app/api/learning-academic-monitor/route')
@@ -26,6 +43,7 @@ afterAll(async()=>{
   if(url){
     await raw.auditLog.deleteMany({where:{actorId:{in:ids}}})
     await raw.notification.deleteMany({where:{userId:{in:ids}}})
+    await raw.payment.deleteMany({where:{userId:{in:ids}}})
     await raw.admissionApplication.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
     await raw.enrollmentRulesSnapshot.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
     await raw.enrollment.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
@@ -62,7 +80,48 @@ pgTest('publish a new human-led programme for deferred admission without approvi
   expect(await raw.book.count({where:{programId:pid}})).toBe(0)
   expect(await raw.unit.count({where:{programId:pid}})).toBe(0)
   expect(await raw.enrollment.count({where:{programId:pid}})).toBe(0)
-  await raw.admissionApplication.create({data:{reference:tag+'-ref',program:pid,programId:pid,userId:student.id,fullName:student.name,email:student.id+'@example.test',phone:'000',country:'TEST',education:'HIGH_SCHOOL',status:'AWAITING_FEE'}})
+  // Submit through the real student API, rather than inserting an admission.
+  actor=student
+  const submit=async(consent?:string)=>{
+    const fields:Record<string,string>={fullName:'طالب اختبار تجريبي',email:student.id+'@example.test',phone:'+12025550100',country:'أخرى',nationalId:'QA-TEST-12345',birthDate:'1995-01-01',education:'HIGH_SCHOOL',program:pid,programId:pid,acknowledged:'true'}
+    if(consent!==undefined)fields.deferredStudyAcknowledged=consent
+    const form=new FormData()
+    for(const [k,v] of Object.entries(fields))form.append(k,v)
+    const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0i8AAAAASUVORK5CYII=','base64')
+    form.append('doc_PHOTO',new File([png],'test.png',{type:'image/png'}))
+    const response=await admissions.POST(new NextRequest('http://localhost/api/admissions',{method:'POST',body:form}))
+    return {status:response.status,body:await response.json()}
+  }
+  for(const consent of [undefined,'false']){
+    const rejected=await submit(consent)
+    expect(rejected.status).toBe(400)
+    expect(rejected.body.code).toBe('DEFERRED_STUDY_CONSENT_REQUIRED')
+  }
+  expect(await raw.admissionApplication.count({where:{programId:pid}})).toBe(0)
+  expect(await raw.payment.count({where:{userId:student.id}})).toBe(0)
+  expect(admissionEmails).toHaveLength(0)
+  expect(removedUploads).toHaveLength(2)
+  const accepted=await submit('true')
+  expect(accepted.status).toBe(200)
+  const app=await raw.admissionApplication.findFirstOrThrow({where:{programId:pid,userId:student.id}})
+  expect(app.status).toBe('AWAITING_FEE')
+  expect(app.reference).toBe(accepted.body.reference)
+  const receipt=await raw.auditLog.findFirstOrThrow({where:{entityId:app.id,action:'DEFERRED_STUDY_ACKNOWLEDGED'}})
+  expect(JSON.parse(receipt.details||'{}').programId).toBe(pid)
+  expect(JSON.parse(receipt.details||'{}').notice).toContain('لا تبدأ الدراسة')
+  const repeated=await submit('true')
+  expect(repeated.status).toBe(200)
+  expect(repeated.body.reference).toBe(app.reference)
+  expect(repeated.body.invoice.invoiceNo).toBe(accepted.body.invoice.invoiceNo)
+  expect(await raw.admissionApplication.count({where:{programId:pid}})).toBe(1)
+  expect(await raw.payment.count({where:{admissionId:app.id,purpose:'APPLICATION_FEE'}})).toBe(1)
+  expect(await raw.auditLog.count({where:{entityId:app.id,action:'DEFERRED_STUDY_ACKNOWLEDGED'}})).toBe(1)
+  expect(await raw.learningWaitingRegistration.count({where:{programId:pid}})).toBe(0)
+  expect(await raw.enrollment.count({where:{programId:pid}})).toBe(0)
+  expect(admissionEmails).toEqual([student.id+'@example.test'])
+  expect(removedUploads).toHaveLength(3)
+  expect(await raw.notification.count({where:{userId:student.id,type:'ADMISSION'}})).toBe(1)
+  actor=admin
   expect((await plans.PATCH(request('learning-plans','PATCH',{programId:pid,revision:2,action:'deferred',enabled:false}))).status).toBe(409)
 })
 
