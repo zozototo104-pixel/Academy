@@ -531,6 +531,8 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
           setZoomError(null)
           setZoomStatus('preparing')
           setEmbeddedZoom({ title: s.title, meetingUrl: res.meetingUrl, ...res.zoomSdk })
+        } else if (s.provider === 'ZOOM') {
+          toast({ title: 'تعذر الانضمام', description: 'قاعة Zoom داخل الأكاديمية غير متاحة حاليًا. تواصل مع إدارة الأكاديمية.', variant: 'destructive' })
         } else {
           window.open(res.meetingUrl, '_blank', 'noopener')
           toast({
