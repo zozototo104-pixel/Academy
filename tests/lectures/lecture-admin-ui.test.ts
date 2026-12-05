@@ -29,8 +29,8 @@ describe('lecture reminders cron route source guards', () => {
 
 describe('lectures admin UI source guards', () => {
   test('all series-scope load branches supply typed assigned program ids', () => {
-    expect(adminUi).toContain(".catch(() => ({ series: [] as SeriesScopeRow[], assignedProgramIds: [] as string[] }))")
-    expect(adminUi).toContain("Promise.resolve({ series: [] as SeriesScopeRow[], assignedProgramIds: [] as string[] })")
+    expect(adminUi).toContain(".catch(() => ({ series: [] as SeriesScopeRow[], assignedProgramIds: [] as string[], cohortProgramIds: [] as string[] }))")
+    expect(adminUi).toContain("Promise.resolve({ series: [] as SeriesScopeRow[], assignedProgramIds: [] as string[], cohortProgramIds: [] as string[] })")
   })
 
   test('talks only to the admin lectures endpoints', () => {

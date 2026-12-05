@@ -329,12 +329,12 @@ describe('source pins — the widening lives in the series route only', () => {
     expect(uiSrc).toContain('for (const id of scopedSeries.assignedProgramIds || []) allowedProgramIds.add(id)')
   })
 
-  test('supervisor program list contains ONLY his scoped programs — no fifth source feeds it', () => {
+  test('supervisor program list contains ONLY his five explicitly scoped server sources', () => {
     // The create dialog options come from the filtered `programs` state,
     // never from the raw catalog: a program survives only when its id is
-    // in allowedProgramIds, and exactly four server-derived sources feed
+    // in allowedProgramIds, and exactly five server-derived sources feed
     // that set — owned series, assigned programs, lectured sessions,
-    // visible videos.
+    // visible videos, and the supervisor's approved deferred-learning plans.
     expect(uiSrc).toContain('visiblePrograms = allPrograms.filter((program) => allowedProgramIds.has(program.id))')
     expect(uiSrc).toContain('setPrograms(visiblePrograms)')
     expect(uiSrc).not.toContain('setPrograms(allPrograms)')
@@ -342,7 +342,11 @@ describe('source pins — the widening lives in the series route only', () => {
     expect(uiSrc).toContain('for (const id of scopedSeries.assignedProgramIds || []) allowedProgramIds.add(id)')
     expect(uiSrc).toContain('for (const session of nextSessions) allowedProgramIds.add(session.series.programId)')
     expect(uiSrc).toContain('for (const video of nextVideos) allowedProgramIds.add(video.programId)')
-    expect(uiSrc.match(/allowedProgramIds\.add\(/g)?.length).toBe(4)
+    expect(uiSrc).toContain('for (const id of scopedSeries.cohortProgramIds || []) allowedProgramIds.add(id)')
+    expect(routeSrc).toContain("where:{supervisorId:actor.id,status:'APPROVED',deferredEnrollmentEnabled:true}")
+    expect(uiSrc.match(/allowedProgramIds\.add\(/g)?.length).toBe(5)
+    expect(routeSrc).toContain('getCohortSchedulingAudience(actor,input)')
+    expect(routeSrc).toContain('!isAdmin(actor) && !input.cohortId &&')
     // Both create dialogs render their program options from the filtered
     // `programs` prop.
     expect((uiSrc.match(/programs=\{programs\}/g) || []).length).toBe(2)
