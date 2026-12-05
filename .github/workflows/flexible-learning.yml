@@ -63,3 +63,16 @@ jobs:
       - name: Guard existing responsive layout contracts (source assertions, not browser acceptance)
         run: bun test --isolate tests/admin/mobile-overflow-guard.test.ts
       - run: bun run typecheck
+      - name: Install Chromium for flexible learning workspace checks
+        run: bunx playwright install --with-deps chromium
+      - name: Exercise actual React workspaces at mobile and laptop widths (synthetic API)
+        env:
+          E2E_BASE_URL: http://127.0.0.1:1
+        run: bunx playwright test --config=playwright.config.ts tests/e2e/mobile-ux.spec.ts --grep "isolated flexible learning workspaces" --retries=0 --reporter=list
+      - name: Upload flexible workspace browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flexible-learning-browser-evidence
+          path: test-results/
+          if-no-files-found: warn
