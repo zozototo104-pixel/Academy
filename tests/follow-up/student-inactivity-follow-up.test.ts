@@ -234,6 +234,33 @@ describe('processInactivityFollowUps', () => {
   })
 })
 
+describe('deferred cohort absence', () => {
+  const activated = (date:Date)=>({programId:'prog-1',createdAt:date,cohortMemberships:[{cohort:{programId:'prog-1',activatedAt:date}}]})
+  test('no notification before activation or on launch day despite older account activity',async()=>{
+    const oldUser={...enrollment().user,lastActivityAt:daysAgo(19)}
+    fixtures=[enrollment({...activated(new Date(NOW.getTime()+DAY)),user:oldUser})]
+    expect((await processInactivityFollowUps(NOW)).sent).toBe(0)
+    fixtures=[enrollment({...activated(NOW),user:oldUser})]
+    expect((await processInactivityFollowUps(NOW)).sent).toBe(0)
+    expect(notifyCalls).toHaveLength(0)
+    expect(emailCalls).toHaveLength(0)
+    expect(waTemplateCalls).toHaveLength(0)
+    expect(logRows).toHaveLength(0)
+    expect(enrollmentUpdates).toHaveLength(0)
+  })
+  test('measures absence from launch then from newer activity; legacy rule unchanged',async()=>{
+    const oldUser={...enrollment().user,lastActivityAt:daysAgo(19)}
+    fixtures=[enrollment({...activated(daysAgo(3)),user:oldUser})]
+    expect((await processInactivityFollowUps(NOW)).sent).toBe(1)
+    expect(logRows[0].daysAbsent).toBe(3)
+    fixtures=[enrollment({...activated(daysAgo(10)),user:{...oldUser,lastActivityAt:daysAgo(1)}})]
+    expect((await processInactivityFollowUps(NOW)).sent).toBe(0)
+    fixtures=[enrollment({createdAt:NOW,user:oldUser,cohortMemberships:[{cohort:{programId:'prog-1',activatedAt:null}}]})]
+    expect((await processInactivityFollowUps(NOW)).sent).toBe(1)
+    expect(logRows[1].daysAbsent).toBe(19)
+  })
+})
+
 describe('computeFollowUpStatus', () => {
   test('falls back to the enrollment baseline when no activity stamp exists yet', () => {
     const status = computeFollowUpStatus({ lastActivityAt: null, baselineAt: daysAgo(2), followUpCount: 0 }, NOW)

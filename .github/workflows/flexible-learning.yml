@@ -55,4 +55,5 @@ jobs:
       - run: bun test --isolate tests/learning/
       - run: bun test --isolate tests/payments/payment-settlement.test.ts
       - run: bun test --isolate tests/lectures/
+      - run: bun test --isolate tests/follow-up/
       - run: bun run typecheck

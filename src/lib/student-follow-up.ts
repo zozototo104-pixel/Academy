@@ -1,6 +1,7 @@
 import { enrollmentArchiveMode, studyPeriodFields } from './enrollment-status'
 import { db } from '@/lib/db'
 import { notify } from '@/lib/notify'
+import type { Prisma } from '@prisma/client'
 import { sendEmailDetailed, emailTemplate } from '@/lib/mailer'
 import { officialWhatsAppConfigured, sendOfficialWhatsAppHumanFollowup, sendOfficialWhatsAppText } from '@/lib/whatsapp-cloud'
 import { hashWhatsAppId, recordWhatsAppOutboundMessage } from '@/lib/whatsapp-conversations'
@@ -38,11 +39,21 @@ export interface FollowUpStatus {
 // «يحتاج تدخل» حتى لا يتعارض مع الواقع: رجوع الطالب يلغيها تلقائيًا.
 // baselineAt (تاريخ إنشاء التسجيل) هو نقطة البدء حين لا يوجد ختم نشاط بعد،
 // فلا يُحاسب طالب جديد أو قديم على أيام سبقت وجود الختم.
+// Only memberships created by an actually activated cohort affect the absence baseline.
+// Ordinary cohort planning and all legacy enrolments retain the previous calculation.
+export const activatedCohortMembershipSelection = { where: { releasedAt: null, cohort: { activatedAt: { not: null } } }, select: { cohort: { select: { programId: true, activatedAt: true } } } } satisfies Prisma.Enrollment$cohortMembershipsArgs
+export function deferredActivationAt(enrollment: {programId?:string;cohortMemberships?:{cohort:{programId:string;activatedAt:Date|null}}[]}) {
+  const times=(enrollment.cohortMemberships??[]).filter(m=>m.cohort.programId===enrollment.programId&&m.cohort.activatedAt).map(m=>m.cohort.activatedAt!.getTime())
+  return times.length?new Date(Math.max(...times)):null
+}
 export function computeFollowUpStatus(
-  input: { lastActivityAt: Date | null; baselineAt: Date; followUpCount: number },
+  input: { lastActivityAt: Date | null; baselineAt: Date; followUpCount: number; deferredActivatedAt?: Date | null },
   now = new Date(),
 ): FollowUpStatus {
-  const last = input.lastActivityAt ?? input.baselineAt
+  const legacyLast = input.lastActivityAt ?? input.baselineAt
+  const last = input.deferredActivatedAt
+    ? new Date(Math.max(input.deferredActivatedAt.getTime(), new Date(legacyLast).getTime()))
+    : legacyLast
   const daysAbsent = Math.max(0, Math.floor((now.getTime() - new Date(last).getTime()) / DAY_MS))
   return {
     daysAbsent,
@@ -129,6 +140,7 @@ export async function processInactivityFollowUps(now = new Date()): Promise<{ ch
     include: {
       program: { select: { id: true, titleAr: true, ...studyPeriodFields } },
       user: { select: { id: true, name: true, email: true, phone: true, lastActivityAt: true } },
+      cohortMemberships: activatedCohortMembershipSelection,
     },
   })
   let sent = 0
@@ -138,9 +150,11 @@ export async function processInactivityFollowUps(now = new Date()): Promise<{ ch
     if (enrollmentArchiveMode(enrollment, now)) continue
     const user = (enrollment as any).user as { id: string; name: string; email: string; phone: string | null; lastActivityAt: Date | null } | null
     if (!user) continue
+    const deferredActivatedAt = deferredActivationAt(enrollment)
+    if (deferredActivatedAt && deferredActivatedAt > now) continue
     const followUpCount = Number((enrollment as any).followUpCount || 0)
     const status = computeFollowUpStatus(
-      { lastActivityAt: user.lastActivityAt ?? null, baselineAt: enrollment.createdAt, followUpCount },
+      { lastActivityAt: user.lastActivityAt ?? null, baselineAt: enrollment.createdAt, followUpCount, deferredActivatedAt },
       now,
     )
     if (status.daysAbsent < FOLLOW_UP_ABSENCE_DAYS) {
@@ -220,6 +234,7 @@ export async function listFollowUpBoard(options?: { userIds?: string[] }): Promi
     include: {
       program: { select: { id: true, titleAr: true } },
       user: { select: { id: true, name: true, email: true, phone: true } },
+      cohortMemberships: activatedCohortMembershipSelection,
     },
     orderBy: { createdAt: 'asc' },
   })
@@ -289,10 +304,10 @@ export async function listFollowUpBoard(options?: { userIds?: string[] }): Promi
   const channelLastByUser = new Map<string, Date>((channelLatest as any[]).map((r) => [r.studentId, r.createdAt] as [string, Date]))
 
   const now = new Date()
-  return enrollments.map((enrollment: any) => {
+  return enrollments.filter(e => { const activated=deferredActivationAt(e); return !activated||activated<=now }).map((enrollment: any) => {
     const user = enrollment.user
     const followUpCount = Number(enrollment.followUpCount || 0)
-    const status = computeFollowUpStatus({ lastActivityAt: lastActivityByUser.get(enrollment.userId) ?? null, baselineAt: enrollment.createdAt, followUpCount }, now)
+    const status = computeFollowUpStatus({ lastActivityAt: lastActivityByUser.get(enrollment.userId) ?? null, baselineAt: enrollment.createdAt, followUpCount, deferredActivatedAt: deferredActivationAt(enrollment) }, now)
     const admission = admissionByUser.get(enrollment.userId)
     const watch = watchByUserProgram.get(`${enrollment.userId}|${enrollment.programId}`) || { watched: 0, completed: 0 }
     return {
