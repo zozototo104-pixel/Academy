@@ -882,6 +882,8 @@ function CreateSeriesDialog({
   showSupervisorSelect: boolean
   onSubmit: (payload: Record<string, unknown>) => Promise<void>
 }) {
+  const [submitting, setSubmitting] = useState(false)
+  const submitLock = useRef(false)
   const [form, setForm] = useState({
     title: '',
     programId: initialProgramId,
@@ -906,19 +908,19 @@ function CreateSeriesDialog({
   const set = (key: string, value: unknown) => setForm((f) => ({ ...f, [key]: value }))
 
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-xl">
+    <Dialog open={open} onOpenChange={(o) => { if (!o && !submitLock.current) onClose() }}>
+      <DialogContent className="max-w-xl" showCloseButton={!submitting} onEscapeKeyDown={e => { if (submitLock.current) e.preventDefault() }} onPointerDownOutside={e => { if (submitLock.current) e.preventDefault() }}>
         <DialogHeader>
           <DialogTitle>محاضرة جديدة</DialogTitle>
         </DialogHeader>
-        <div className="grid max-h-[70vh] grid-cols-2 gap-3 overflow-y-auto pr-1">
+        <div className="grid min-w-0 max-h-[60dvh] grid-cols-2 gap-3 overflow-y-auto overscroll-contain pr-1 [&>*]:min-w-0">
           <div className="col-span-2">
             <label className={labelClass}>العنوان</label>
             <Input value={form.title} onChange={(e) => set('title', e.target.value)} placeholder="عنوان المحاضرة" />
           </div>
           <div>
             <label className={labelClass}>البرنامج</label>
-            <select className={`${selectClass} w-full`} value={form.programId} onChange={(e) => setForm(f=>({...f,programId:e.target.value,cohortId:''}))}>
+            <select className={`${selectClass} w-full`} value={form.programId} onChange={(e) => setForm(f=>({...f,programId:e.target.value,cohortId:'',unitId:''}))}>
               <option value="">اختر البرنامج</option>
               {programs.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -1045,13 +1047,17 @@ function CreateSeriesDialog({
           )}
         </div>
         <div className="flex justify-end gap-2">
-          <Button variant="outline" onClick={onClose}>
+          <Button type="button" variant="outline" disabled={submitting} onClick={onClose}>
             إلغاء
           </Button>
           <Button
-            disabled={!form.title || !form.programId || !form.startDate}
-            onClick={() =>
-              void onSubmit({
+            type="button"
+            disabled={submitting || !form.title.trim() || !form.programId || !form.startDate}
+            onClick={async () => {
+              if (submitLock.current) return
+              submitLock.current = true
+              setSubmitting(true)
+              try { await onSubmit({
                 title: form.title,
                 programId: form.programId,
                 ...(form.cohortId ? { cohortId: form.cohortId } : {}),
@@ -1069,10 +1075,11 @@ function CreateSeriesDialog({
                 ...(form.recurring && form.endDate ? { endDate: form.endDate } : {}),
                 ...(form.recurring ? { occurrenceCount: form.occurrenceCount } : {}),
                 ...(form.recurring && form.rotateSupervisor && form.secondSupervisorId ? { secondSupervisorId: form.secondSupervisorId } : {}),
-              })
-            }
+              }) } catch { /* Preserve the draft; the parent displayed the server error. */ }
+              finally { submitLock.current = false; setSubmitting(false) }
+            }}
           >
-            <CalendarPlus className="ml-1 h-4 w-4" /> إنشاء
+            {submitting ? <Loader2 className="ml-1 h-4 w-4 animate-spin" /> : <CalendarPlus className="ml-1 h-4 w-4" />} {submitting ? 'جارٍ الإنشاء...' : 'إنشاء'}
           </Button>
         </div>
       </DialogContent>
