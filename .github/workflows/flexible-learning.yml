@@ -1,0 +1,52 @@
+name: Flexible learning isolated checks
+on:
+  push:
+    branches: [feat/flexible-learning-and-cohorts]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/app/api/learning-*/**'
+      - 'src/lib/learning-*.ts'
+      - 'src/components/aact/Learning*Workspace.tsx'
+      - 'tests/learning/**'
+      - 'prisma/schema.prisma'
+      - 'prisma/migrations/**'
+      - '.github/workflows/flexible-learning.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: flexible-learning-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: flexible_ci
+          POSTGRES_PASSWORD: flexible_ci_only
+          POSTGRES_DB: flexible_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U flexible_ci -d flexible_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://flexible_ci:flexible_ci_only@127.0.0.1:5432/flexible_ci
+      DIRECT_URL: postgresql://flexible_ci:flexible_ci_only@127.0.0.1:5432/flexible_ci
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate
+      - run: bunx prisma migrate deploy
+      - run: bun test --isolate tests/learning/
+      - run: bun run typecheck

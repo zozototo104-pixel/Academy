@@ -57,7 +57,12 @@ export async function GET(req: NextRequest) {
       include: { program: { select: { titleAr: true, slug: true } }, supervisor: { select: { id: true, name: true } } },
       orderBy: { updatedAt: 'desc' },
     })
-    return NextResponse.json({ plans })
+    if (actor.role !== 'ADMIN' || req.nextUrl.searchParams.get('options') !== '1') return NextResponse.json({ plans })
+    const [programs, supervisors] = await Promise.all([
+      db.program.findMany({ where: { active: true, category: { not: 'SERVICE' }, learningPlan: null }, select: { id: true, titleAr: true, slug: true }, orderBy: { titleAr: 'asc' } }),
+      db.user.findMany({ where: { role: 'SUPERVISOR', status: 'ACTIVE' }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+    ])
+    return NextResponse.json({ plans, programs: programs.filter(p => getServiceFlow(p.slug)?.isStudyProgram !== false), supervisors })
   } catch (error) { return handleError(error) }
 }
 
