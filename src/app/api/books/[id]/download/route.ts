@@ -67,7 +67,7 @@ export async function GET(_req: NextRequest, context: RouteContext) {
     // that path (which is itself routed through this handler).
     const historicLink = historicLocalBookKey(book.link)
     const historicFile = historicLocalBookKey(book.fileUrl)
-    const historicKey = !book.storageKey ? historicFile || (!book.fileUrl && historicLink) : null
+    const historicKey = !book.storageKey ? historicFile || (book.fileUrl ? null : historicLink) : null
     const hasStoredFile = Boolean(book.fileName || book.storageKey || book.fileUrl || book.data || historicKey)
     if (!hasStoredFile && book.link) {
       return NextResponse.redirect(book.link, { status: 302 })

@@ -44,7 +44,7 @@ export async function GET() {
       const c=w.cohort?.programId===w.programId?w.cohort:null
       const current=w.plan.status==='APPROVED'&&w.plan.program.active&&w.plan.supervisor.role==='SUPERVISOR'&&w.plan.supervisor.status==='ACTIVE'&&(!c||c.planRevision===w.plan.revision)
       const status=!current?'UNDER_REVIEW':!c||c.status==='CANCELLED'?'WAITING':c.status
-      const financiallyEligible = waitingFinanceReady(w.admission.payments, w.plan.program.price, appeals.get(w.admissionId) ?? null)
+      const financiallyEligible = waitingFinanceReady(w.admission.payments, w.plan.program.price ?? 0, appeals.get(w.admissionId) ?? null)
       return {financiallyEligible, activatedAt:null, enrollmentId:'waiting:'+w.admissionId,programId:w.programId,programTitle:w.plan.program.titleAr,title:c&&c.status!=='CANCELLED'?c.title:'قائمة انتظار الدفعة',status,scheduledStartAt:status==='SCHEDULE_APPROVED'?c?.scheduledStartAt??null:null,waiting:true}
     })
     return NextResponse.json({ cohorts:[...cohorts,...reservations] }, { headers: { 'Cache-Control': 'private, no-store' } })
