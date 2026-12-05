@@ -10,6 +10,8 @@ describe('optional cohort planning policy', () => {
     expect(eligibleCohortRegistration(registration,'p',now)).toBe(true)
     expect(eligibleCohortRegistration(registration,'other',now)).toBe(false)
     expect(eligibleCohortRegistration({...registration,status:'PENDING_PAYMENT'},'p',now)).toBe(false)
+    expect(eligibleCohortRegistration({...registration,status:'SUPERVISOR_ASSIGNED'},'p',now)).toBe(false)
+    expect(eligibleCohortRegistration({...registration,status:'COMPLETED'},'p',now)).toBe(false)
     expect(eligibleCohortRegistration({...registration,createdAt:new Date('2026-01-01')},'p',now)).toBe(false)
     expect(eligibleCohortRegistration({...registration,user:{role:'STUDENT',status:'DISABLED'}},'p',now)).toBe(false)
   })
