@@ -18,6 +18,8 @@ mock.module('@/lib/auth',()=>({requireUser:async()=>actor}))
 const {reserveDeferredAdmission}=await import('../../src/lib/learning-waiting-registration')
 const plans=await import('../../src/app/api/learning-plans/route')
 const cohorts=await import('../../src/app/api/learning-cohorts/route')
+const finance=await import('../../src/app/api/learning-cohorts/finance/route')
+const financeView=(cohortId:string,key:'admissionId'|'enrollmentId',id:string)=>finance.GET(request('learning-cohorts/finance?'+new URLSearchParams({cohortId,[key]:id})))
 const launch=await import('../../src/app/api/learning-cohorts/launch/route')
 const studentCohorts=await import('../../src/app/api/my/learning-cohorts/route')
 const readiness=await import('../../src/app/api/learning-cohorts/teaching-readiness/route')
@@ -86,6 +88,20 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   const c=(await created.json()).cohort
   const change=(revision:number,action:string,extra:Record<string,unknown>={})=>cohorts.PATCH(request('learning-cohorts','PATCH',{cohortId:c.id,revision,action,...extra}))
   expect((await change(1,'addWaiting',{admissionId:ids[0]})).status).toBe(200)
+  actor=supervisor
+  const financial=await financeView(c.id,'admissionId',ids[0])
+  expect(financial.status).toBe(200)
+  expect(financial.headers.get('cache-control')).toContain('no-store')
+  expect(await financial.json()).toEqual({summary:{eligibility:'ELIGIBLE',applicationFee:'SETTLED',tuition:'SETTLED',grant:'NO_RECORD',installment:'NO_RECORD'}})
+  expect((await financeView(c.id,'admissionId',ids[1])).status).toBe(404)
+  expect((await financeView(c.id,'admissionId',ids[3])).status).toBe(404)
+  actor={...supervisor,id:tag+'-unassigned'}
+  expect((await financeView(c.id,'admissionId',ids[0])).status).toBe(404)
+  actor={...supervisor,role:'LECTURER'}
+  expect((await financeView(c.id,'admissionId',ids[0])).status).toBe(403)
+  actor=students[0]
+  expect((await financeView(c.id,'admissionId',ids[0])).status).toBe(403)
+  actor=admin
   const date=new Date(Date.now()+86400000)
   actor=supervisor
   const tooFew=await change(2,'recommend',{scheduledStartAt:date.toISOString()})
@@ -169,6 +185,7 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   expect(pending.cohorts[0]).not.toHaveProperty('payments')
   expect(pending.cohorts[0]).not.toHaveProperty('admission')
   actor=admin
+  expect((await (await financeView(c.id,'admissionId',ids[1])).json()).summary.eligibility).toBe('NOT_ELIGIBLE')
   expect((await runLaunch(5)).status).toBe(409)
   expect(await raw.enrollment.count({where:{programId:pid}})).toBe(0)
   await raw.payment.update({where:{id:tuition.id},data:{status:'PAID'}})
@@ -226,6 +243,14 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   expect(studentView.cohorts).toHaveLength(1)
   expect(studentView.cohorts[0]).toMatchObject({status:'STARTED',activatedAt:info.activatedAt})
   expect(studentView.cohorts[0].scheduledStartAt).not.toBe(info.activatedAt)
+  actor=supervisor
+  const enrolled= enrollments.find(e=>e.userId===students[0].id)!
+  expect((await financeView(c.id,'admissionId',ids[0])).status).toBe(404)
+  expect((await (await financeView(c.id,'enrollmentId',enrolled.id)).json()).summary.eligibility).toBe('ELIGIBLE')
+  await raw.learningCohortMember.updateMany({where:{cohortId:c.id,enrollmentId:enrolled.id},data:{releasedAt:new Date()}})
+  expect((await financeView(c.id,'enrollmentId',enrolled.id)).status).toBe(404)
+  actor=admin
+
 })
 
 pgTest('actual settlement finalization reserves scholarship and approved installment admissions without activating study',async()=>{
@@ -274,6 +299,14 @@ pgTest('actual settlement finalization reserves scholarship and approved install
     await finalizeAdmissionAfterSettlement(raw,financeIds[1],{source:'PAYMENT',resume:true})
     await finalizeAdmissionAfterSettlement(raw,financeIds[1],{source:'PAYMENT',resume:true})
     await assertWaiting(1)
+    const group=await raw.learningCohort.create({data:{programId:pid,title:'Finance QA',planRevision:1,startPolicy:'MINIMUM',minimumStudents:2}})
+    await raw.learningWaitingRegistration.updateMany({where:{admissionId:{in:financeIds}},data:{cohortId:group.id}})
+    actor=supervisor
+    expect((await (await financeView(group.id,'admissionId',financeIds[0])).json()).summary).toEqual({eligibility:'ELIGIBLE',applicationFee:'SETTLED',tuition:'WAIVED',grant:'FULL',installment:'NO_RECORD'})
+    expect((await (await financeView(group.id,'admissionId',financeIds[1])).json()).summary).toEqual({eligibility:'ELIGIBLE',applicationFee:'SETTLED',tuition:'PARTIAL',grant:'NO_RECORD',installment:'APPROVED'})
+    await raw.learningWaitingRegistration.update({where:{admissionId:financeIds[0]},data:{cohortId:null}})
+    expect((await financeView(group.id,'admissionId',financeIds[0])).status).toBe(404)
+
   }finally{
     actor=admin
     await raw.tuitionInstallmentAppeal.deleteMany({where:{id:appeal.id}})

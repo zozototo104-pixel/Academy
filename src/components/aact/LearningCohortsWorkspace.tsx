@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import type { CohortStatus } from '@/lib/learning-cohort-policy'
 import type { StartPolicy } from '@/lib/learning-plan-policy'
+import { CohortFinanceStatus } from './CohortFinanceStatus'
 import { CohortTeachingReadiness } from './CohortTeachingReadiness'
 
 type Candidate = { enrollmentId: string; name: string }
@@ -103,9 +104,9 @@ function CohortEditor({cohort,admin,planApproved,candidates,waitingCandidates,de
     <div className="space-y-1">
       <h5 className="text-xs font-black">طلاب الدفعة</h5>
       {total===0&&<p className="text-xs text-slate-500">لا توجد تسجيلات حاليًا.</p>}
-      {cohort.members.map(m=><div key={m.enrollmentId} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-2"><span className="min-w-0 break-words text-xs">{m.name} · {m.eligible?'مؤهل':'غير مؤهل حاليًا'}</span>{admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('remove',{enrollmentId:m.enrollmentId})}>إزالة من الدفعة</Button>}</div>)}
+      {cohort.members.map(m=><div key={m.enrollmentId} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-2"><span className="min-w-0 break-words text-xs">{m.name} · {m.eligible?'مؤهل':'غير مؤهل حاليًا'}</span><CohortFinanceStatus cohortId={cohort.id} enrollmentId={m.enrollmentId}/>{admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('remove',{enrollmentId:m.enrollmentId})}>إزالة من الدفعة</Button>}</div>)}
     </div>
-    {cohort.waiting.map(w=><div key={w.admissionId} className="flex flex-wrap justify-between gap-2 rounded-lg bg-amber-50 p-2 text-xs"><span>{w.name} — انتظار بدء الدراسة</span>{admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('removeWaiting',{admissionId:w.admissionId})}>إزالة من الدفعة</Button>}</div>)}
+    {cohort.waiting.map(w=><div key={w.admissionId} className="flex flex-wrap justify-between gap-2 rounded-lg bg-amber-50 p-2 text-xs"><span>{w.name} — انتظار بدء الدراسة</span><CohortFinanceStatus cohortId={cohort.id} admissionId={w.admissionId}/>{admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('removeWaiting',{admissionId:w.admissionId})}>إزالة من الدفعة</Button>}</div>)}
     {admin&&collecting&&deferred&&!cohort.members.length&&<form className="flex flex-wrap items-end gap-2" onSubmit={async e=>{e.preventDefault();if(waiting&&await act('addWaiting',{admissionId:waiting}))setWaiting('')}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">إضافة طالب من قائمة الانتظار<select className="h-10 w-full min-w-0 rounded-md border bg-white px-2" required value={waiting} disabled={busy||full||!validPlan} onChange={e=>setWaiting(e.target.value)}><option value="">اختر طالبًا</option>{waitingCandidates.map(w=><option key={w.admissionId} value={w.admissionId}>{w.name}</option>)}</select></label><Button type="submit" disabled={busy||full||!validPlan||!waiting}>إضافة للدفعة</Button></form>}
     {admin&&collecting&&!cohort.waiting.length&&<form className="flex flex-wrap items-end gap-2" onSubmit={async e=>{e.preventDefault();if(student&&await act('add',{enrollmentId:student}))setStudent('')}}>
       <label className="min-w-0 flex-1 space-y-1 text-xs font-bold">إضافة تسجيل مؤهل<select className="h-10 w-full min-w-0 rounded-md border border-slate-200 bg-white px-2" required value={student} onChange={e=>setStudent(e.target.value)} disabled={busy||full||!validPlan}><option value="">اختر طالبًا</option>{candidates.map(c=><option key={c.enrollmentId} value={c.enrollmentId}>{c.name}</option>)}</select></label>
