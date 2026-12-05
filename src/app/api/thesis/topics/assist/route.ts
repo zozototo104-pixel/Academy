@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { visibleStudyBooks } from '@/lib/learning-material-policy'
 import { requireUser } from '@/lib/auth'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { thesisGate } from '@/lib/progression'
@@ -66,7 +67,7 @@ export async function POST(req: NextRequest) {
       select: {
         titleAr: true, category: true, description: true,
         units: { select: { title: true }, orderBy: [{ semester: 'asc' }, { order: 'asc' }], take: 30 },
-        books: { select: { title: true }, orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], take: 20 },
+        books: { where: visibleStudyBooks(user.id), select: { title: true }, orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], take: 20 },
         knowledgeItems: { select: { title: true }, orderBy: [{ importance: 'desc' }], take: 30 },
       },
     })

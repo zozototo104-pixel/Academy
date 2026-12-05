@@ -30,7 +30,7 @@ export async function POST(req:NextRequest){
       const errors=earlyPublicationErrors(actor,plan,program,plan.supervisor.role==='SUPERVISOR'&&plan.supervisor.status==='ACTIVE',program._count.enrollments,program._count.admissions)
       if(errors.length)throw new PublicationError('لم تكتمل شروط نشر البرنامج للتسجيل فقط',409,errors)
       if(plan.deferredEnrollmentEnabled&&program.active&&program.registrationStatus==='OPEN')return {alreadyPublished:true,revision:plan.revision}
-      const claimed=await tx.programLearningPlan.updateMany({where:{programId:program.id,revision:input.revision,status:'APPROVED'},data:{deferredEnrollmentEnabled:true,revision:{increment:1}}})
+      const claimed=await tx.programLearningPlan.updateMany({where:{programId:program.id,revision:input.revision,status:'APPROVED'},data:{deferredEnrollmentEnabled:true,progressiveMaterialsEnabled:true,revision:{increment:1}}})
       if(claimed.count!==1)throw new PublicationError('تغيرت الخطة؛ حدّث الصفحة',409)
       await tx.program.update({where:{id:program.id},data:{active:true,registrationStatus:'OPEN'}})
       await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,action:'LEARNING_REGISTRATION_PUBLISHED',entity:'Program',entityId:program.id,details:JSON.stringify({previousActive:program.active,previousRegistrationStatus:program.registrationStatus,previousAcademicApproved:program.academicApproved,planRevision:input.revision+1})}})

@@ -1,6 +1,7 @@
 import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { visibleStudyBooks } from '@/lib/learning-material-policy'
 import { requireUser } from '@/lib/auth'
 import { calculateSemesterReadiness } from '@/lib/semester-readiness'
 import { enforceSemesterTuitionGate } from '@/lib/tuition-installments'
@@ -121,7 +122,7 @@ export async function GET(req: NextRequest) {
 
     const [books, previousAttempts, maxAttempts, completedAttempts] = await Promise.all([
       db.book.findMany({
-        where: { programId: exam.programId, OR: [{ semester: null }, { semester: exam.semester }] },
+        where: { programId: exam.programId, AND: visibleStudyBooks(user.id), OR: [{ semester: null }, { semester: exam.semester }] },
         select: { id: true, title: true, author: true },
         orderBy: { createdAt: 'asc' },
       }),

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { visibleStudyBooks } from '@/lib/learning-material-policy'
 import { requireUser } from '@/lib/auth'
 import { getFileStreamFromStorageOrBase64 } from '@/lib/storage'
 import { supervisorProgramIds } from '@/lib/supervisor-scope'
@@ -38,6 +39,12 @@ export async function GET(_req: NextRequest, context: RouteContext) {
         select: { status: true },
       })
       let allowed = Boolean(enrollment && canReadEnrollmentStudy(enrollment))
+      if (allowed && !await db.book.findFirst({
+        where: { id, ...visibleStudyBooks(user.id) }, select: { id: true },
+      })) {
+        if (user.role !== 'SUPERVISOR') return NextResponse.json({ error: 'الكتاب غير متاح' }, { status: 404 })
+        allowed = false
+      }
       // المشرف البشري: كتب برامج طلابه ضمن نطاقه (تعييناته وسلاسل محاضراته).
       if (!allowed && user.role === 'SUPERVISOR') {
         const programIds = await supervisorProgramIds({ id: user.id, name: user.name || '', role: user.role })

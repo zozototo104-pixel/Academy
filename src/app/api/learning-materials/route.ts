@@ -14,6 +14,8 @@ const version={materialId:id,revision:z.number().int().positive()}
 const patchSchema=z.discriminatedUnion('action',[
   z.object({...version,action:z.literal('receive'),bookId:id}).strict(),
   z.object({...version,action:z.literal('confirm')}).strict(),
+  z.object({...version,action:z.literal('release'),cohortId:id.nullable()}).strict(),
+  z.object({...version,action:z.literal('withdraw')}).strict(),
   z.object({...version,action:z.literal('reopen')}).strict(),
   z.object({...version,action:z.literal('reschedule'),dueAt:date}).strict(),
 ])
@@ -42,10 +44,11 @@ export async function GET(req:NextRequest){
     const result=await db.$transaction(async tx=>{
       const plan=await tx.programLearningPlan.findFirst({where:{programId,...learningMaterialScope(actor)},include:planInclude})
       if(!plan)throw new MaterialError('الخطة غير موجودة',404)
-      const [rows,books,lectures]=await Promise.all([
+      const [rows,books,lectures,cohorts]=await Promise.all([
         tx.learningMaterialMilestone.findMany({where:{programId},include:{book:{select:bookSelect}},orderBy:[{semester:'asc'},{dueAt:'asc'}]}),
         tx.book.findMany({where:{programId,...sourceWhere},select:bookSelect,orderBy:{title:'asc'}}),
         tx.lectureSession.findMany({where:{series:{programId,active:true,...(actor.role==='SUPERVISOR'?{supervisorId:actor.id}:{})},startsAt:{gte:new Date()},status:{in:['SCHEDULED','RESCHEDULED']}},select:{id:true,title:true,startsAt:true,endsAt:true,provider:true,status:true},orderBy:{startsAt:'asc'},take:20}),
+        tx.learningCohort.findMany({where:{programId,status:{not:'CANCELLED'}},select:{id:true,title:true},orderBy:{title:'asc'}}),
       ])
       const sources=new Set(books.map(b=>b.id))
       const materials=rows.map(({book,...row})=>{
@@ -53,7 +56,7 @@ export async function GET(req:NextRequest){
         const sourcePresent=Boolean(book&&matches&&sources.has(book.id))
         return {...row,book:matches?book:null,sourcePresent,overdue:materialOverdue(row.status,sourcePresent,row.dueAt)}
       })
-      return {materials,books,lectures,semestersCount:plan.program.semestersCount,canPlan:actor.role==='ADMIN'||plan.supervisorId===actor.id}
+      return {materials,books,lectures,cohorts,releaseEnabled:plan.progressiveMaterialsEnabled && plan.status==='APPROVED',semestersCount:plan.program.semestersCount,canPlan:actor.role==='ADMIN'||plan.supervisorId===actor.id}
     },{isolationLevel:'RepeatableRead'})
     return NextResponse.json(result,{headers:{'Cache-Control':'private, no-store'}})
   }catch(error){return handle(error)}
@@ -88,18 +91,26 @@ export async function PATCH(req:NextRequest){
       if(!row)throw new MaterialError('المادة غير موجودة',404)
       if(row.revision!==input.revision)throw new MaterialError('تغيرت المادة؛ حدّث الصفحة',409)
       if(!canManageMaterial(actor,row.plan.supervisorId,row.status,input.action)&&!canReceiveAsLecturer(actor,actor.id!==row.plan.supervisorId,row.status,input.action))throw new MaterialError('الإجراء غير مسموح',403)
-      let data:{status?:typeof row.status;bookId?:string|null;dueAt?:Date}={}
-      if(input.action==='receive'||input.action==='confirm'){
+      let data: Prisma.LearningMaterialMilestoneUncheckedUpdateManyInput = {}
+      if(input.action==='receive'||input.action==='confirm'||input.action==='release'){
         const bookId=input.action==='receive'?input.bookId:row.bookId
         const book=bookId?await tx.book.findFirst({where:{id:bookId,programId:row.programId,...sourceWhere},select:bookSelect}):null
         if(!book||!materialBookMatches(book,row.programId,row.semester))throw new MaterialError('اربط المادة بكتاب من البرنامج والفصل الصحيح وله مصدر مسجل',400)
-        data={bookId:book.id,status:input.action==='receive'?'RECEIVED':'CONFIRMED'}
-      }else if(input.action==='reopen')data={status:'EXPECTED',bookId:null}
+        if(input.action==='release'){
+          if(row.releasedAt || !row.plan.progressiveMaterialsEnabled || row.plan.status!=='APPROVED')throw new MaterialError('الإتاحة تتطلب مادة غير منشورة وخطة تدريجية معتمدة',409)
+          if(input.cohortId && !await tx.learningCohort.findFirst({where:{id:input.cohortId,programId:row.programId,status:{not:'CANCELLED'}},select:{id:true}}))throw new MaterialError('الدفعة خارج نطاق الإتاحة',400)
+          data={releasedAt:new Date(),releaseCohortId:input.cohortId}
+        }else data={bookId:book.id,status:input.action==='receive'?'RECEIVED':'CONFIRMED'}
+      }else if(input.action==='reopen')data={status:'EXPECTED',bookId:null,releasedAt:null,releaseCohortId:null}
+      else if(input.action==='withdraw'){
+        if(!row.releasedAt)throw new MaterialError('المادة غير متاحة للطلاب',409)
+        data={releasedAt:null,releaseCohortId:null}
+      }
       else data={dueAt:input.dueAt}
       const updated=await tx.learningMaterialMilestone.updateMany({where:{id:row.id,revision:input.revision,status:row.status},data:{...data,revision:{increment:1}}})
       if(updated.count!==1)throw new MaterialError('تغيرت المادة؛ حدّث الصفحة',409)
       await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,action:'LEARNING_MATERIAL_UPDATED',entity:'LearningMaterialMilestone',entityId:row.id,details:JSON.stringify({action:input.action,previousStatus:row.status,previousRevision:row.revision,...data})}})
-      const title=input.action==='receive'?'مادة مستلمة للمراجعة':input.action==='confirm'?'تم تأكيد استلام المادة':input.action==='reopen'?'إعادة طلب المادة':'تغيير موعد تسليم المادة'
+      const title=input.action==='release'?'إتاحة المادة للطلاب':input.action==='withdraw'?'سحب إتاحة المادة':input.action==='receive'?'مادة مستلمة للمراجعة':input.action==='confirm'?'تم تأكيد استلام المادة':input.action==='reopen'?'إعادة طلب المادة':'تغيير موعد تسليم المادة'
       await notifyLearningStaff(tx,row.plan.supervisorId,title,'برنامج «'+row.plan.program.titleAr+'» — مادة «'+row.title+'». راجع جدول التسليم.')
       return tx.learningMaterialMilestone.findUniqueOrThrow({where:{id:row.id}})
     },{isolationLevel:'Serializable'})

@@ -507,6 +507,7 @@ model ProgramLearningPlan {
   materials       LearningMaterialMilestone[]
   lecturers       LearningLecturerAssignment[]
   deferredEnrollmentEnabled Boolean @default(false)
+  progressiveMaterialsEnabled Boolean @default(false)
   waitingRegistrations LearningWaitingRegistration[]
 
   @@index([supervisorId, status])
@@ -542,6 +543,7 @@ model LearningCohort {
   lectureSeries LectureSeries[]
   lectureVideos LectureVideoResource[]
   teachingReadiness LearningCohortTeachingReadiness?
+  releasedMaterials LearningMaterialMilestone[]
 
   @@unique([programId, title])
   @@index([programId, status])
@@ -627,6 +629,11 @@ model LearningMaterialMilestone {
   semester Int
   dueAt DateTime
   status LearningMaterialStatus @default(EXPECTED)
+  releasedAt DateTime?
+  releaseCohortId String?
+  releaseCohort LearningCohort? @relation(fields: [releaseCohortId], references: [id], onDelete: Restrict)
+
+  @@index([releaseCohortId])
   bookId String?
   book Book? @relation(fields: [bookId], references: [id], onDelete: SetNull)
   revision Int @default(1)

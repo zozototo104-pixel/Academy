@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { visibleStudyBooks } from '@/lib/learning-material-policy'
 import { requireUser } from '@/lib/auth'
 import { getStudentTuitionPlan } from '@/lib/tuition-installments'
 import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
@@ -55,7 +56,7 @@ export async function GET(req: NextRequest) {
     // الكتب المقررة للبرنامج + امتحانات الفصول المبنية عليها (منشورة فقط)
     const [books, readyExams, tuitionPlan] = await Promise.all([
       db.book.findMany({
-        where: { programId: unit.programId },
+        where: { programId: unit.programId, ...visibleStudyBooks(user.id) },
         orderBy: { createdAt: 'asc' },
         select: { id: true, title: true, author: true, year: true, fileName: true, link: true, source: true },
       }),

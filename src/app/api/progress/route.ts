@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { visibleStudyBooks } from '@/lib/learning-material-policy'
 import { requireUser } from '@/lib/auth'
 import { getExamsGate } from '@/lib/exam-gate'
 import { academicProfileFromRules } from '@/lib/program-tracks'
@@ -44,7 +45,7 @@ export async function GET(req: NextRequest) {
           orderBy: { order: 'asc' },
           include: { exam: { select: { id: true, title: true, passScore: true } } },
         },
-        books: { orderBy: { createdAt: 'asc' }, select: { id: true, title: true, titleEn: true, semester: true, source: true, fileName: true, storageKey: true, fileUrl: true, link: true } },
+        books: { where: visibleStudyBooks(user.id), orderBy: { createdAt: 'asc' }, select: { id: true, title: true, titleEn: true, semester: true, source: true, fileName: true, storageKey: true, fileUrl: true, link: true } },
         assignments: { where: { status: 'PUBLISHED' }, orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], select: { id: true, title: true, semester: true, points: true, status: true } },
         programExams: { orderBy: [{ semester: 'asc' }, { createdAt: 'desc' }], select: { id: true, title: true, semester: true, status: true, _count: { select: { questions: true } } } },
       },
@@ -85,7 +86,7 @@ export async function GET(req: NextRequest) {
         orderBy: [{ semester: 'asc' }, { createdAt: 'desc' }],
       }),
       db.programExam.count({ where: { programId, status: 'REVIEW' } }),
-      db.book.count({ where: { programId } }),
+      db.book.count({ where: { programId, ...visibleStudyBooks(user.id) } }),
       db.bookKnowledgeItem.count({ where: { programId } }),
     ])
 

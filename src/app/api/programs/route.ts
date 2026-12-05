@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { visibleStudyBooks } from '@/lib/learning-material-policy'
 import { getCurrentUser } from '@/lib/auth'
 import { ensureCoreSeed } from '@/lib/bootstrap'
 import { academicProfileFromRules, isGenericAllSpecializationsProgram, PROGRAM_CATEGORY_ORDER, PROGRAM_CATEGORY_AR, programSpecialtyLabel } from '@/lib/program-tracks'
@@ -130,6 +131,7 @@ export async function GET(req: NextRequest) {
       ? { active: true, OR: [{ id: detailId }, { slug: detailId }] }
       : { active: true }
 
+    const user = publicOnly ? null : await getCurrentUser()
     const rows: any[] = liteOnly
       ? await db.program.findMany({
           where: programWhere,
@@ -162,7 +164,7 @@ export async function GET(req: NextRequest) {
           include: {
             learningPlan: { select: { deferredEnrollmentEnabled: true } },
             units: { orderBy: { order: 'asc' }, select: { id: true, order: true, title: true } },
-            books: { orderBy: { createdAt: 'asc' }, select: { id: true, title: true, titleEn: true, semester: true, source: true } },
+            books: { where: visibleStudyBooks(user?.id), orderBy: { createdAt: 'asc' }, select: { id: true, title: true, titleEn: true, semester: true, source: true } },
             assignments: { where: { status: 'PUBLISHED' }, orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], select: { id: true, title: true, semester: true, points: true, status: true } },
             studyGuides: { where: { status: 'PUBLISHED' }, orderBy: [{ semester: 'asc' }, { updatedAt: 'desc' }], select: { id: true, title: true, semester: true, overview: true } },
             programExams: { orderBy: [{ semester: 'asc' }, { createdAt: 'desc' }], select: { id: true, title: true, semester: true, status: true, _count: { select: { questions: true } } } },
@@ -179,7 +181,6 @@ export async function GET(req: NextRequest) {
         return oa - ob || a.order - b.order || a.titleAr.localeCompare(b.titleAr, 'ar')
       })
 
-    const user = publicOnly ? null : await getCurrentUser()
     let enrolledProgramIds: string[] = []
     if (user) {
       const enrolls = await db.enrollment.findMany({

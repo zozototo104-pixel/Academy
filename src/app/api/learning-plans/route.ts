@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
+import { usesProgressiveTeachingReadiness } from '@/lib/learning-launch-policy'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { getServiceFlow } from '@/lib/service-flows'
@@ -110,7 +111,7 @@ export async function PATCH(req: NextRequest) {
         if (fresh.deferredEnrollmentEnabled === input.enabled) return 'OK'
         if (input.enabled && (fresh.status !== 'APPROVED' || fresh.startPolicy === 'IMMEDIATE' || !fresh.program.active || fresh.supervisor.role !== 'SUPERVISOR' || fresh.supervisor.status !== 'ACTIVE')) return 'PLAN'
         if (!input.enabled && (await tx.learningWaitingRegistration.count({where:{programId:plan.programId,activatedAt:null}}) || await tx.admissionApplication.count({where:{programId:plan.programId,status:{in:['UPLOADING_DOCUMENTS','AWAITING_FEE','UNDER_REVIEW','DOCUMENTS_NEED_REPLACEMENT','AWAITING_TUITION','PENDING']}}}))) return 'WAITING'
-        const changed = await tx.programLearningPlan.updateMany({where:{programId:plan.programId,revision:input.revision},data:{deferredEnrollmentEnabled:input.enabled,revision:{increment:1}}})
+        const changed = await tx.programLearningPlan.updateMany({where:{programId:plan.programId,revision:input.revision},data:{deferredEnrollmentEnabled:input.enabled,...(usesProgressiveTeachingReadiness({...fresh,deferredEnrollmentEnabled:input.enabled})?{progressiveMaterialsEnabled:true}:{}),revision:{increment:1}}})
         if (changed.count!==1) return 'STALE'
         await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,action:'LEARNING_DEFERRED_ENROLLMENT_CHANGED',entity:'ProgramLearningPlan',entityId:plan.programId,details:JSON.stringify({enabled:input.enabled,revision:input.revision})}})
         return 'OK'
@@ -146,7 +147,7 @@ export async function PATCH(req: NextRequest) {
       // a stale supervisor or concurrent administrator cannot overwrite a new plan.
       const result = await tx.programLearningPlan.updateMany({
         where: { programId: plan.programId, revision: input.revision, status: plan.status, supervisorId: plan.supervisorId },
-        data: { ...data, revision: { increment: 1 } },
+        data: { ...data, ...(input.action==='approve' && usesProgressiveTeachingReadiness(plan) ? {progressiveMaterialsEnabled:true} : {}), revision: { increment: 1 } },
       })
       if (result.count !== 1) return null
       await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'LEARNING_PLAN_UPDATED', entity: 'ProgramLearningPlan', entityId: plan.programId, details: JSON.stringify({ action: input.action, previousRevision: plan.revision, nextRevision: plan.revision + 1 }) } })

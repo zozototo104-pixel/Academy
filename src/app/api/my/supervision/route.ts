@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { visibleStudyBooks } from '@/lib/learning-material-policy'
 import { requireUser } from '@/lib/auth'
 import {
   assessmentWindowEndsAt,
@@ -49,7 +50,7 @@ export async function GET() {
       take: 10,
       include: {
         supervisor: { select: { id: true, name: true, email: true, phone: true } },
-        programRef: { select: { id: true, titleAr: true, books: { select: { id: true, title: true, semester: true } } } },
+        programRef: { select: { id: true, titleAr: true, books: { where: visibleStudyBooks(user.id), select: { id: true, title: true, semester: true } } } },
         theses: { orderBy: { updatedAt: 'desc' }, take: 3, select: { id: true, title: true, status: true, updatedAt: true } },
       },
     })

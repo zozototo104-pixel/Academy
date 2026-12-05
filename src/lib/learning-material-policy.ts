@@ -1,8 +1,11 @@
+import type { Prisma } from '@prisma/client'
+import { STUDY_READ_ENROLLMENT_STATUSES } from './enrollment-status'
 import type { PlanActor } from './learning-plan-policy'
 export type MaterialStatus = 'EXPECTED' | 'RECEIVED' | 'CONFIRMED'
-export type MaterialAction = 'receive' | 'confirm' | 'reopen' | 'reschedule'
+export type MaterialAction = 'receive' | 'confirm' | 'reopen' | 'reschedule' | 'release' | 'withdraw'
 export function canManageMaterial(actor: PlanActor, supervisorId: string, status: MaterialStatus, action: MaterialAction) {
   if (actor.role !== 'ADMIN' && !(actor.role === 'SUPERVISOR' && actor.id === supervisorId)) return false
+  if (action === 'release' || action === 'withdraw') return actor.role === 'ADMIN' && status === 'CONFIRMED'
   if (action === 'receive' || action === 'reschedule') return status === 'EXPECTED'
   return actor.role === 'ADMIN' && (action === 'confirm' ? status === 'RECEIVED' : status !== 'EXPECTED')
 }
@@ -11,4 +14,30 @@ export function materialBookMatches(book: {programId:string;semester:number|null
 }
 export function materialOverdue(status: MaterialStatus, sourcePresent: boolean, dueAt: Date, now = new Date()) {
   return dueAt <= now && (status === 'EXPECTED' || !sourcePresent)
+}
+
+export const legacyBookProgram: Prisma.ProgramWhereInput = {
+  OR: [{ learningPlan: null }, { learningPlan: { progressiveMaterialsEnabled: false } }],
+}
+
+// Public catalog callers have no study entitlement. The audience check stays
+// in the book query so changing a release also changes direct-link access.
+export function visibleStudyBooks(userId?: string): Prisma.BookWhereInput {
+  const legacy = { program: legacyBookProgram }
+  if (!userId) return legacy
+  const member = {
+    releasedAt: null,
+    enrollment: { userId, status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] } },
+  }
+  const activeCohort = { activatedAt: { not: null }, status: { not: 'CANCELLED' as const }, members: { some: member } }
+  return { OR: [legacy, {
+    learningMilestones: { some: {
+      status: 'CONFIRMED', releasedAt: { not: null },
+      plan: { status: 'APPROVED', progressiveMaterialsEnabled: true },
+      OR: [
+        { releaseCohortId: null, plan: { cohorts: { some: activeCohort } } },
+        { releaseCohort: activeCohort },
+      ],
+    } },
+  }] }
 }
