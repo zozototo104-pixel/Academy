@@ -68,23 +68,25 @@ export async function GET(request: NextRequest) {
   for (const item of due) {
     const session = byId.get(item.sessionId)
     if (!session) continue
-    // A prepared, unlaunched cohort has no eligible recipients. Do not
-    // consume its reminder while the students are still waiting.
-    const cohortStudentIds = session.series.cohortId
-      ? await getProgramStudentIds(session.series.programId, session.series.cohortId)
-      : undefined
-    if (cohortStudentIds && !cohortStudentIds.length) continue
-    // المطالبة الذرية: التحديث ينجح لمُشغّل واحد فقط (الحقل كان فارغًا).
-    const claim =
-      item.kind === 'BEFORE_24H'
-        ? await db.lectureSession.updateMany({
-            where: { id: session.id, reminder24hSentAt: null },
-            data: { reminder24hSentAt: now },
-          })
-        : await db.lectureSession.updateMany({
-            where: { id: session.id, reminder15mSentAt: null },
-            data: { reminder15mSentAt: now },
-          })
+    // A prepared cohort or program with no eligible students must not consume a reminder.
+    const studentIds = await getProgramStudentIds(session.series.programId, session.series.cohortId)
+    if (!studentIds.length) continue
+
+    // Recheck the reminder window after resolving the roster. Claim only the
+    // same scheduled slot and audience, not a cancellation or edit since selection.
+    const claimAt = new Date()
+    if (!selectDueReminders([session], claimAt).some((due) => due.kind === item.kind)) continue
+    const scheduledSlot = {
+      id: session.id,
+      status: 'SCHEDULED' as const,
+      startsAt: session.startsAt,
+      endsAt: session.endsAt,
+      series: { active: true, programId: session.series.programId, cohortId: session.series.cohortId ?? null },
+    }
+    const dispatchInput = item.kind === 'BEFORE_24H'
+      ? { where: { ...scheduledSlot, reminder24hSentAt: null }, data: { reminder24hSentAt: claimAt } }
+      : { where: { ...scheduledSlot, reminder15mSentAt: null }, data: { reminder15mSentAt: claimAt } }
+    const claim = await db.lectureSession.updateMany(dispatchInput)
     if (claim.count !== 1) continue
 
     const when = formatWhen(session.startsAt, session.series.timezone)
@@ -96,7 +98,7 @@ export async function GET(request: NextRequest) {
         ? `تذكير: محاضرة «${session.title}» في برنامج «${session.series.program.titleAr}» تبدأ في ${when}.`
         : `محاضرة «${session.title}» في برنامج «${session.series.program.titleAr}» تبدأ في ${when} — الانضمام يفتح قبل الموعد بـ 15 دقيقة.`,
       emailSubject: is24h ? 'تذكير بمحاضرة في برنامجك' : 'محاضرتك تبدأ قريبًا',
-    }, cohortStudentIds)
+    }, studentIds)
     if (is24h) sent24h += 1
     else sent15m += 1
   }
