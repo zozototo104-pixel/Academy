@@ -83,10 +83,15 @@ export async function GET(request: NextRequest) {
       endsAt: session.endsAt,
       series: { active: true, programId: session.series.programId, cohortId: session.series.cohortId ?? null },
     }
-    const dispatchInput = item.kind === 'BEFORE_24H'
-      ? { where: { ...scheduledSlot, reminder24hSentAt: null }, data: { reminder24hSentAt: claimAt } }
-      : { where: { ...scheduledSlot, reminder15mSentAt: null }, data: { reminder15mSentAt: claimAt } }
-    const claim = await db.lectureSession.updateMany(dispatchInput)
+    const claim = item.kind === 'BEFORE_24H'
+      ? await db.lectureSession.updateMany({
+          where: { ...scheduledSlot, reminder24hSentAt: null },
+          data: { reminder24hSentAt: claimAt },
+        })
+      : await db.lectureSession.updateMany({
+          where: { ...scheduledSlot, reminder15mSentAt: null },
+          data: { reminder15mSentAt: claimAt },
+        })
     if (claim.count !== 1) continue
 
     const when = formatWhen(session.startsAt, session.series.timezone)
