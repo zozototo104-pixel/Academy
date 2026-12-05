@@ -138,6 +138,23 @@ pgTest('Zoom student join requires embedded credentials and does not record an u
     expect(JSON.parse(Buffer.from(body.zoomSdk.signature.split('.')[1],'base64url').toString()).role).toBe(0)
     expect(JSON.stringify(body)).not.toContain('isolated-test-secret')
     expect((await raw.lectureAttendance.findFirst({where}))?.status).toBe('JOINED')
+    await raw.lectureAttendance.deleteMany({where})
+    await raw.lectureSession.update({where:{id:lid(1)},data:{provider:'OTHER',meetingPasscode:null}})
+    const mislabeled=await join.POST(request('my/lectures','POST'),params(lid(1)))
+    expect(mislabeled.status).toBe(409)
+    expect((await mislabeled.json()).code).toBe('ZOOM_PASSCODE_REQUIRED')
+    expect(await raw.lectureAttendance.count({where})).toBe(0)
+    await raw.lectureSession.update({where:{id:lid(1)},data:{meetingPasscode:'test-passcode'}})
+    delete process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
+    const unavailable=await join.POST(request('my/lectures','POST'),params(lid(1)))
+    expect(unavailable.status).toBe(503)
+    expect((await unavailable.json()).meetingUrl).toBeUndefined()
+    expect(await raw.lectureAttendance.count({where})).toBe(0)
+    process.env.ZOOM_MEETING_SDK_CLIENT_SECRET='isolated-test-secret'
+    const embedded=await join.POST(request('my/lectures','POST'),params(lid(1)))
+    expect(embedded.status).toBe(200)
+    expect((await embedded.json()).zoomSdk.meetingNumber).toBe('12345678901')
+    expect(await raw.lectureAttendance.count({where})).toBe(1)
   }finally{
     await raw.lectureAttendance.deleteMany({where})
     await raw.lectureSession.update({where:{id:lid(1)},data:{provider:'OTHER',meetingUrl:'https://example.test/meeting/1',meetingPasscode:null}})
