@@ -23,7 +23,10 @@ export function LearningLecturersWorkspace({programId,admin}:{programId:string;a
     catch(e){setData({assignments:[],candidates:[]});setError(e instanceof Error?e.message:'تعذر تحميل المحاضرين')}
     finally{setLoading(false)}
   },[programId])
-  useEffect(()=>{void load()},[load])
+  useEffect(()=>{
+    const timer=window.setTimeout(()=>{void load()},0)
+    return ()=>window.clearTimeout(timer)
+  },[load])
   async function change(lecturerId:string,active:boolean){
     setBusy(true);setError('')
     try{await api('/api/learning-lecturers',{method:'PATCH',body:JSON.stringify({programId,lecturerId,active})});setSelected('');await load()}
@@ -55,7 +58,10 @@ export function OwnLecturerWorkspace(){
     }catch(e){setRows([]);setSelected('');setError(e instanceof Error?e.message:'تعذر تحميل التكليفات')}
     finally{setLoading(false)}
   },[])
-  useEffect(()=>{void load()},[load])
+  useEffect(()=>{
+    const timer=window.setTimeout(()=>{void load()},0)
+    return ()=>window.clearTimeout(timer)
+  },[load])
   if(loading&&rows.length===0)return null
   if(!error&&!rows.length)return null
   return <section className="space-y-3">
