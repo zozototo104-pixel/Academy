@@ -20,7 +20,10 @@ export function CohortTeachingReadiness({cohortId,cohortRevision,admin}:{cohortI
     catch(e){setData(null);setError(msg(e))}
     finally{setLoading(false)}
   },[cohortId])
-  useEffect(()=>{void load()},[load])
+  useEffect(()=>{
+    const timer=window.setTimeout(()=>{void load()},0)
+    return ()=>window.clearTimeout(timer)
+  },[load])
   async function act(action:'recommend'|'approve'|'revoke'){
     if(!data)return
     setBusy(true);setError('')
