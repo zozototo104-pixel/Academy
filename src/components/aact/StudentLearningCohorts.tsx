@@ -18,7 +18,10 @@ export function StudentLearningCohorts() {
     catch { setRows([]); setFailed(true) }
     finally { setLoading(false) }
   }, [])
-  useEffect(() => { void load() }, [load])
+  useEffect(()=>{
+    const timer=window.setTimeout(()=>{void load()},0)
+    return ()=>window.clearTimeout(timer)
+  },[load])
   if (loading && rows.length === 0) return null
   if (!failed && rows.length === 0) return null
   return <Card className="mb-5 min-w-0 border-[#0f2b46]/10" dir="rtl"><CardContent className="space-y-3 p-4">
