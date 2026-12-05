@@ -246,7 +246,7 @@ export async function GET(req: NextRequest) {
           price: row.price,
           icon: row.icon,
           features: safeParseProgramFeatures(row.features),
-          unitsCount: liteOnly ? Number(row._count?.units || 0) : (Array.isArray(row.units) ? row.units.length : 0),
+          unitsCount: canSeeStudyDetails ? (liteOnly ? Number(row._count?.units || 0) : units.length) : 0,
           units,
           books,
           assignments,
