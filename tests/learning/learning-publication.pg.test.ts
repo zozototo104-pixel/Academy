@@ -143,7 +143,7 @@ pgTest('traditional assessment results and readiness stay identical in self, hum
       revision++
     }
     actor=supervisor
-    expect((await apply(revision,'outline',{outline:'QA '+teachingMode,assessmentPlan:'Existing assessment rules, human and AI review'})).status).toBe(200)
+    expect((await apply(revision,'outline',{outline:{outline:'QA '+teachingMode,assessmentPlan:'Existing assessment rules, human and AI review'}})).status).toBe(200)
     revision++
     expect((await apply(revision,'submit')).status).toBe(200)
     revision++
