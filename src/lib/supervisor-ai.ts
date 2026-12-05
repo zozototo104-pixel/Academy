@@ -1,4 +1,4 @@
-import { visibleStudyBooks, legacyBookProgram } from './learning-material-policy'
+import { visibleStudyBooks, legacyBookProgram, hasRestrictedCurriculum, publicCurriculumProgram } from './learning-material-policy'
 import { enrollmentArchiveMode } from './enrollment-status'
 import { buildScopedProgramCatalogSnapshot } from '@/lib/ai-context-builder'
 import type { AiKnowledgeScope } from '@/lib/ai-knowledge-policy'
@@ -524,7 +524,7 @@ function formatProgramCatalog(programs: any[]): string {
 
   return sorted.slice(0, 80).map((program: any, index: number) => {
     const hours = program?.hours ? ` — ${program.hours} ساعة` : ''
-    const price = program?.price ? ` — الرسوم ${program.price}$` : ''
+    const price = program?.price ? ` — الرسوم ${program.price} : ''
     const status = program?.active === false ? ' — غير نشط' : ''
     const units = Array.isArray(program?.units) && program.units.length
       ? `\nالوحدات/المواد: ${program.units.slice(0, 10).map((u: any) => `${u.title}${u.semester ? ` / فصل ${u.semester}` : ''}`).join('، ')}`
@@ -928,12 +928,15 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
       enrollmentStore?.findMany({
         where: { userId, status: { in: ['ACTIVE', 'COMPLETED'] } },
         include: {
+          cohortMemberships: { where: { releasedAt: null, cohort: { activatedAt: { not: null }, status: { not: 'CANCELLED' } } }, select: { cohort: { select: { programId: true } } } },
           program: {
             include: {
+              learningPlan: { select: { deferredEnrollmentEnabled: true, progressiveMaterialsEnabled: true } },
               books: {
                 where: visibleStudyBooks(userId),
                 orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }],
                 select: {
+                  id: true,
                   title: true,
                   titleEn: true,
                   author: true,
@@ -953,7 +956,7 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
               units: {
                 orderBy: [{ semester: 'asc' }, { order: 'asc' }],
                 take: 20,
-                select: { title: true, semester: true, summary: true, status: true, objectives: true, content: true },
+                select: { id: true, sourceBookId: true, title: true, semester: true, summary: true, status: true, objectives: true, content: true },
               },
               assignments: {
                 where: { status: 'PUBLISHED' },
@@ -965,7 +968,7 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
                 where: { status: 'PUBLISHED' },
                 orderBy: [{ semester: 'asc' }, { updatedAt: 'desc' }],
                 take: 8,
-                select: { title: true, semester: true, overview: true, objectives: true, keyTerms: true, sections: true, activities: true, discussionQuestions: true },
+                select: { unitId: true, title: true, semester: true, overview: true, objectives: true, keyTerms: true, sections: true, activities: true, discussionQuestions: true },
               },
               knowledgeItems: {
                 where: { OR: [{ program: legacyBookProgram }, { book: visibleStudyBooks(userId) }] },
@@ -978,6 +981,7 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
                 orderBy: [{ qualityScore: 'desc' }, { updatedAt: 'desc' }],
                 take: 24,
                 select: {
+                  bookId: true,
                   sourceEvidence: true,
                   sourceBookTitle: true,
                   sourceLocator: true,
@@ -1020,13 +1024,15 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
           hours: true,
           price: true,
           description: true,
+          learningPlan: { select: { deferredEnrollmentEnabled: true, progressiveMaterialsEnabled: true } },
           books: {
-            where: visibleStudyBooks(userId),
+            where: { program: publicCurriculumProgram },
             orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }],
             take: 20,
             select: { title: true, titleEn: true, author: true, semester: true, description: true },
           },
           units: {
+            where: { program: publicCurriculumProgram },
             orderBy: [{ semester: 'asc' }, { order: 'asc' }],
             take: 12,
             select: { title: true, semester: true, status: true, summary: true },
@@ -1078,7 +1084,25 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
       where: { userId, admissionId: admission.id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       select: { title: true, status: true, defenseDate: true, resultScore: true, aiScore: true },
     }).catch(() => null) : null
-    const enrollments = (enrollmentRows || []).filter((e: any) => !enrollmentArchiveMode(e))
+    const enrollments = (enrollmentRows || []).filter((e: any) =>
+      !enrollmentArchiveMode(e) && (!hasRestrictedCurriculum(e.program?.learningPlan) ||
+        e.cohortMemberships?.some((membership: any) => membership.cohort?.programId === e.programId))
+    ).map((enrollment: any) => {
+      const program = enrollment.program
+      if (!program?.learningPlan?.progressiveMaterialsEnabled) return enrollment
+      const visibleBookIds = new Set((program.books || []).map((book: any) => book.id).filter(Boolean))
+      const units = (program.units || []).filter((unit: any) => visibleBookIds.has(unit.sourceBookId))
+      // Do not infer source authorization from a title or free-form evidence.
+      // The exam itself and the student's grades remain accessible through
+      // their existing academic routes; only unproven AI study evidence is hidden.
+      return { ...enrollment, program: {
+        ...program, units,
+        studyGuides: [], // A guide can aggregate multiple books; unitId alone is not proof.
+        questionBankItems: (program.questionBankItems || []).filter((item: any) => visibleBookIds.has(item.bookId)),
+        programExams: (program.programExams || []).map((exam: any) => ({ ...exam, booksUsed: null, questions: [] })),
+        assignments: (program.assignments || []).map((assignment: any) => ({ ...assignment, description: null, rubric: null })),
+      } }
+    })
     const enrolledProgramIds = Array.isArray(enrollments)
       ? enrollments.map((enr: any) => enr?.programId || enr?.program?.id).filter(Boolean)
       : []
@@ -1208,7 +1232,7 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
         parts.push(`مختصر كتالوج البرامج الأخرى لأن الطالب طلب ذلك صراحة:\n${centralProgramCatalog}`)
       } else if (Array.isArray(activePrograms) && activePrograms.length) {
         parts.push(
-          `فهرس البرامج النشطة الرسمي من قاعدة بيانات المنصة لأن الطالب طلب برامج أخرى صراحة:\n${formatProgramCatalog(activePrograms)}`
+          `فهرس البرامج النشطة الرسمي من قاعدة بيانات المنصة لأن الطالب طلب برامج أخرى صراحة:\n${formatProgramCatalog(activePrograms.map((row: any) => hasRestrictedCurriculum(row.learningPlan) ? { ...row, books: [], units: [] } : row))}`
         )
       }
     }
