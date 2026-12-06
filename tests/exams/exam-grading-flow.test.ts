@@ -133,7 +133,7 @@ describe('exam attempt notifications', () => {
   })
 
   test('review resolution: the student hears the final approved score', async () => {
-    await notifications.notifyStudentReviewResolved({ studentId: 'stu-1', programId: 'fixture-program', examTitle: 'اختبار الوحدة', score: 74 })
+    await notifications.notifyStudentReviewResolved({ studentId: 'stu-1', examTitle: 'اختبار الوحدة', score: 74 })
     const studentCall = notifyCalls.find((c) => c[0] === 'stu-1')
     expect(studentCall).toBeTruthy()
     expect(studentCall![2]).toContain('تمت مراجعة نتيجتك')
