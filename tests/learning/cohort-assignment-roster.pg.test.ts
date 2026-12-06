@@ -19,6 +19,7 @@ let actor = supervisor
 mock.module('@/lib/auth', () => ({ requireUser: async () => actor }))
 mock.module('@/lib/db', () => ({ db }))
 const { GET } = await import('../../src/app/api/supervisor/assignments/route')
+const { GET: readStudentAssignments } = await import('../../src/app/api/assignments/route')
 const read = (id?: string) => GET(new NextRequest('http://localhost/api/supervisor/assignments?' + new URLSearchParams({
   mode: 'roster', semester: '1', programId, ...(id ? { cohortId: id } : {}),
 })))
@@ -28,6 +29,7 @@ afterAll(async () => {
     await db.programAssignment.deleteMany({ where: { programId } })
     await db.learningCohortSupervision.deleteMany({ where: { cohortId: cohort } })
     await db.learningCohortMember.deleteMany({ where: { cohortId: { in: [cohort, sibling] } } })
+    await db.programExtensionRequest.deleteMany({ where: { programId } })
     await db.enrollment.deleteMany({ where: { programId } })
     await db.learningCohort.deleteMany({ where: { programId } })
     await db.programLearningPlan.deleteMany({ where: { programId } })
@@ -39,7 +41,8 @@ afterAll(async () => {
 
 pg('an exact launched cohort gives its supervisor a read-only due-date roster without named admissions', async () => {
   const now = new Date()
-  const dueAt = new Date(now.getTime() + 86400000)
+  const day = 86400000
+  const dueAt = new Date(now.getTime() + 2 * day)
   await db.user.createMany({ data: people.map(p => ({ ...p, email: p.id + '@example.test', password: 'fixture-only' })) })
   await db.program.create({ data: { id: programId, slug: programId, titleAr: 'QA', description: 'Fixture', category: 'DIPLOMA' } })
   await db.programLearningPlan.create({ data: { programId, supervisorId: owner.id, status: 'APPROVED', approvedAt: now } })
@@ -59,6 +62,27 @@ pg('an exact launched cohort gives its supervisor a read-only due-date roster wi
   expect(body.total).toBe(1)
   expect(body.students.map((r: {userId: string}) => r.userId)).toEqual([assigned.id])
   expect(body.students[0].assignments[0]).toMatchObject({ dueAt: dueAt.toISOString(), status: 'NOT_SUBMITTED', submissionId: null, score: null })
+  const shorter = new Date(now.getTime() + day)
+  const longer = new Date(now.getTime() + 3 * day)
+  const renewal = await db.programExtensionRequest.create({ data: {
+    userId: assigned.id, programId, enrollmentId: enrollmentId(assigned.id), semester: 1,
+    requestedDays: 7, reason: 'QA renewal', status: 'APPROVED', validUntil: shorter, decidedAt: now,
+  } })
+  const compareDisplayedDeadline = async (expected: Date) => {
+    actor = assigned
+    const student = await readStudentAssignments(new NextRequest('http://localhost/api/assignments?' + new URLSearchParams({ programId })))
+    expect(student.status).toBe(200)
+    expect((await student.json()).assignments.map((row: {dueAt: string}) => row.dueAt)).toEqual([expected.toISOString()])
+    actor = supervisor
+    const scoped = await read(cohort)
+    expect(scoped.status).toBe(200)
+    expect((await scoped.json()).students[0].assignments[0]).toMatchObject({
+      dueAt: expected.toISOString(), status: 'NOT_SUBMITTED', submissionId: null, score: null,
+    })
+  }
+  await compareDisplayedDeadline(dueAt)
+  await db.programExtensionRequest.update({ where: { id: renewal.id }, data: { validUntil: longer } })
+  await compareDisplayedDeadline(longer)
   expect((await read(sibling)).status).toBe(404)
   actor = peer
   expect((await read(cohort)).status).toBe(404)
