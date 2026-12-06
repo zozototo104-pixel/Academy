@@ -125,6 +125,15 @@ interface TrackedInvoice {
   paidAt?: string | null
 }
 
+function invoiceStatusLabel(status: string) {
+  if (status === 'WAIVED') return 'معفاة'
+  return status === 'PAID' ? 'مسددة' : 'بانتظار السداد'
+}
+
+function isSettledInvoice(invoice: TrackedInvoice) {
+  return invoice.status === 'PAID' || invoice.status === 'WAIVED'
+}
+
 interface TrackedTuitionPlan {
   totalTuition: number
   paidTuition: number
@@ -341,6 +350,7 @@ export function ApplyView() {
     if (statusValue === 'AWAITING_FEE') {
       return { ...base, text: `بانتظار سداد رسوم التقديم (${applicationFee}$)` }
     }
+    if (statusValue === 'AWAITING_TUITION' && fallbackLabel && fallbackLabel !== statusValue) return { ...base, text: fallbackLabel }
     return base
   }
 
@@ -731,8 +741,8 @@ export function ApplyView() {
     const tuitionPlan: TrackedTuitionPlan | null = app.tuitionPlan || null
     const hasInstallmentInvoices = rawInvoices.some((p) => p.purpose === 'TUITION_INSTALLMENT')
     const hasTuitionProgress = isStudyApp && !!tuitionPlan && tuitionPlan.totalTuition > 0 && (tuitionPlan.paidTuition > 0 || hasInstallmentInvoices)
-    const invoices = rawInvoices.filter((p) => !(hasTuitionProgress && p.purpose === 'TUITION' && p.status !== 'PAID'))
-    const unpaid = invoices.filter((p) => p.status !== 'PAID')
+    const invoices = rawInvoices.filter((p) => !(hasTuitionProgress && p.purpose === 'TUITION' && !isSettledInvoice(p)))
+    const unpaid = invoices.filter((p) => !isSettledInvoice(p))
     const applicationFee = unpaid.find((p) => p.purpose === 'APPLICATION_FEE') || null
     const installmentPayable = unpaid.find((p) => p.purpose === 'TUITION_INSTALLMENT') || null
     const fullTuitionPayable = hasTuitionProgress ? null : (unpaid.find((p) => p.purpose === 'TUITION') || null)
@@ -748,7 +758,7 @@ export function ApplyView() {
     const headline = app.status === 'DOCUMENTS_NEED_REPLACEMENT'
       ? 'مطلوب استبدال مستندات قبل متابعة الطلب'
       : app.status === 'AWAITING_TUITION'
-        ? 'تمت الموافقة المبدئية على طلبك'
+        ? (app.cohortRegistration === 'RESERVED' ? 'حُجز لك مقعد انتظار' : 'تمت الموافقة المبدئية على طلبك')
         : app.status === 'UNDER_REVIEW'
           ? (isStudyApp ? 'طلبك قيد دراسة الإدارة' : 'طلب الخدمة قيد مراجعة الإدارة')
           : app.status === 'AWAITING_FEE'
@@ -844,7 +854,7 @@ export function ApplyView() {
             </div>
           )}
 
-          {app.status === 'AWAITING_TUITION' && (
+          {app.status === 'AWAITING_TUITION' && !app.cohortRegistration && (
             <div className="mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-bold leading-7 text-emerald-800">
               <CheckCircle2 className="ml-1 inline h-5 w-5" />
               مبروك، تمت الموافقة على طلبك بعد دراسة الملف. الخطوة التالية هي سداد الرسوم الدراسية لاستكمال التسجيل النهائي وفتح البرنامج والكتب والاختبارات.
@@ -919,14 +929,14 @@ export function ApplyView() {
             <div className="mt-5 space-y-2">
               <h3 className="text-sm font-black text-[#0f2b46]">فواتير الطلب</h3>
               {invoices.map((inv) => (
-                <div key={inv.invoiceNo} className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 ${inv.status === 'PAID' ? 'border-emerald-200 bg-emerald-50/50' : 'border-amber-200 bg-amber-50/50'}`}>
+                <div key={inv.invoiceNo} className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 ${isSettledInvoice(inv) ? 'border-emerald-200 bg-emerald-50/50' : 'border-amber-200 bg-amber-50/50'}`}>
                   <div>
                     <p className="text-xs font-black text-[#0f2b46]">{inv.description}</p>
                     <p className="mt-1 font-mono text-[10px] font-bold text-slate-500" dir="ltr">{inv.invoiceNo}</p>
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="text-sm font-black text-[#0f2b46]">{inv.amount}$</span>
-                    <Badge className={inv.status === 'PAID' ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : 'bg-amber-100 text-amber-700 hover:bg-amber-100'}>{inv.status === 'PAID' ? 'مسددة' : 'بانتظار السداد'}</Badge>
+                    <Badge className={isSettledInvoice(inv) ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : 'bg-amber-100 text-amber-700 hover:bg-amber-100'}>{invoiceStatusLabel(inv.status)}</Badge>
                   </div>
                 </div>
               ))}
@@ -951,7 +961,7 @@ export function ApplyView() {
         </Badge>
         <h1 className="text-2xl font-black text-[#0f2b46] sm:text-3xl">تقديم طلب برنامج دراسي أو خدمة مهنية</h1>
         <p className="mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-slate-600">
-          اختر المسار المناسب: البرامج الدراسية تفتح بوابة الطالب بعد القبول والسداد، أما الخدمات العابرة فتُدار كطلب خدمة وتظهر مخرجاتها في بوابة العميل.
+          تابع طلب البرنامج الدراسي من بوابة الطالب. في البرامج المؤجّلة تبدأ الدراسة عند إطلاق الدفعة. تظهر مخرجات الخدمات المهنية في بوابة العميل.
         </p>
       </div>
 
@@ -1327,11 +1337,11 @@ export function ApplyView() {
                     <div className="space-y-2">
                       <h3 className="text-sm font-black text-[#0f2b46]">فواتير الطلب</h3>
                       {sortInvoicesNewest(tracked.payments).map((inv: TrackedInvoice) => (
-                        <div key={inv.invoiceNo} className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5 ${inv.status === 'PAID' ? 'border-emerald-200 bg-emerald-50/50' : 'border-amber-200 bg-amber-50/50'}`}>
+                        <div key={inv.invoiceNo} className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5 ${isSettledInvoice(inv) ? 'border-emerald-200 bg-emerald-50/50' : 'border-amber-200 bg-amber-50/50'}`}>
                           <div className="min-w-0">
                             <div className="rounded-md bg-[#0f2b46] px-2 py-0.5 font-mono text-[10px] font-bold text-[#e0b83a]" dir="ltr">{inv.invoiceNo}</div>
                             <p className="mt-1 text-xs font-black text-[#0f2b46]">{inv.description}</p>
-                            <p className="mt-1 text-[11px] font-bold text-slate-500">{inv.status === 'PAID' ? 'مسددة ✓' : 'بانتظار السداد'}</p>
+                            <p className="mt-1 text-[11px] font-bold text-slate-500">{invoiceStatusLabel(inv.status)}</p>
                           </div>
                           <div className="flex items-center gap-3">
                             <span className="text-base font-black text-[#0f2b46]">{inv.amount}$</span>
