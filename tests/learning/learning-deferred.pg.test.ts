@@ -94,11 +94,11 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   const thresholdChange=(revision:number,action:string,extra:Record<string,unknown>={})=>cohorts.PATCH(request('learning-cohorts','PATCH',{cohortId:thresholdCohort.id,revision,action,...extra}))
   const thresholdWhere={title:'اكتمل الحد الأدنى للدفعة',body:{contains:thresholdTitle}}
   const thresholdRecipients=async()=>(await raw.notification.findMany({where:{...thresholdWhere,userId:{in:uid}},select:{userId:true}})).map(n=>n.userId).sort()
-  const tuition=(status:'PAID'|'UNPAID')=>raw.payment.updateMany({where:{admissionId:ids[0],purpose:'TUITION'},data:{status}})
+  const setThresholdFixtureTuition=(status:'PAID'|'UNPAID')=>raw.payment.updateMany({where:{admissionId:ids[0],purpose:'TUITION'},data:{status}})
   try {
     expect((await thresholdChange(1,'addWaiting',{admissionId:ids[0]})).status).toBe(200)
     expect(await thresholdRecipients()).toEqual([])
-    await tuition('UNPAID')
+    await setThresholdFixtureTuition('UNPAID')
     expect((await thresholdChange(2,'addWaiting',{admissionId:ids[1]})).status).toBe(200)
     expect(await raw.learningWaitingRegistration.count({where:{cohortId:thresholdCohort.id,activatedAt:null}})).toBe(2)
     expect(await thresholdRecipients()).toEqual([])
@@ -108,7 +108,7 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
     expect((await blocked.json()).issues).toContain('minimumStudents')
     actor=admin
     expect((await thresholdChange(3,'removeWaiting',{admissionId:ids[1]})).status).toBe(200)
-    await tuition('PAID')
+    await setThresholdFixtureTuition('PAID')
     expect((await thresholdChange(4,'addWaiting',{admissionId:ids[1]})).status).toBe(200)
     const staff=[admin.id,supervisor.id].sort()
     expect(await thresholdRecipients()).toEqual(staff)
@@ -116,7 +116,7 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
     expect(await thresholdRecipients()).toEqual(staff)
   } finally {
     actor=admin
-    await tuition('PAID')
+    await setThresholdFixtureTuition('PAID')
     await raw.notification.deleteMany({where:thresholdWhere})
     await raw.learningWaitingRegistration.updateMany({where:{cohortId:thresholdCohort.id,activatedAt:null},data:{cohortId:null}})
     await raw.learningCohort.delete({where:{id:thresholdCohort.id}})
