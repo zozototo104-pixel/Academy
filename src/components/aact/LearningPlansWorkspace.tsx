@@ -93,7 +93,8 @@ function PlanEditor({plan,admin,supervisors,busy,save,publish}: {plan:Plan;admin
     <label className="block space-y-1 text-sm font-bold">الخطة التدريسية والأهداف والساعات<Textarea rows={5} maxLength={20000} value={outline} disabled={!draft||busy} onChange={e=>setOutline(e.target.value)}/></label>
     <label className="block space-y-1 text-sm font-bold">خطة التقييم وفق القواعد الحالية<Textarea rows={4} maxLength={10000} value={assessment} disabled={!draft||busy} onChange={e=>setAssessment(e.target.value)}/></label>
     <div className="flex flex-wrap gap-2">
-      {draft&&<><Button type="button" disabled={busy||!dirty} onClick={()=>action('outline',{outline:{outline,assessmentPlan:assessment}})}>حفظ الخطة</Button><Button type="button" variant="outline" disabled={busy||dirty||!outline.trim()||!assessment.trim()} onClick={()=>action('submit')}>رفع للاعتماد</Button></>}
+      {draft&&<Button type="button" disabled={busy||!dirty} onClick={()=>action('outline',{outline:{outline,assessmentPlan:assessment}})}>حفظ الخطة</Button>}
+      {draft&&!admin&&<Button type="button" variant="outline" disabled={busy||dirty||!outline.trim()||!assessment.trim()} onClick={()=>action('submit')}>رفع للاعتماد</Button>}
       {admin&&plan.status==='SUBMITTED'&&<>
         <Button type="button" disabled={busy||!!administrativeAction} onClick={()=>action('approve')}>اعتماد الخطة التنظيمية</Button>
         <Button type="button" variant="outline" disabled={busy} onClick={()=>{setAdministrativeAction('return');setReason('')}}>إعادة للتعديل</Button>
