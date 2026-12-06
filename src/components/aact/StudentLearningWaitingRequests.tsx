@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import {
   learningWaitingRequestLabels,
   waitingRequestAttempt,
+  waitingReviewLabels,
   type WaitingRequestAttempt,
   type LearningWaitingRequestKind,
   type LearningWaitingRequestReceipt,
@@ -77,7 +78,8 @@ export function StudentLearningWaitingRequests({ admissionId }: { admissionId: s
       <p className="text-xs leading-6">ترسل الطلب للإدارة للمراجعة فقط. لن يُغيّر تسجيلك أو يُسترد أي مبلغ عند إرسال الطلب أو تعليم الرسالة كمعالجة.</p>
       {requests.length > 0 && <ul className="space-y-1 text-sm">
         {requests.map(row => <li key={row.id}>
-          {learningWaitingRequestLabels[row.kind]}: {row.status === 'HANDLED' ? 'عولجت الرسالة (ليست موافقة)' : 'بانتظار المعالجة'}
+          {learningWaitingRequestLabels[row.kind]}: {row.review ? waitingReviewLabels[row.review.outcome] : row.status === 'HANDLED' ? 'عولجت الرسالة (ليست موافقة)' : 'بانتظار المعالجة'}
+          {row.review && <p className="break-words text-xs">السبب: {row.review.reason}</p>}
         </li>)}
       </ul>}
       <Button type="button" size="sm" variant="ghost" disabled={loading || sending} onClick={refresh}>تحديث حالة الطلب</Button>
