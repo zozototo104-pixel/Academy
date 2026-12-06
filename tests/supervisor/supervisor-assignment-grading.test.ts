@@ -950,6 +950,29 @@ describe('supervisor assignments route — scope is the gate, analyze never save
     expect(updateCalls).toHaveLength(1)
   })
 
+  test('blank grades are never saved as zero and an explicitly awarded zero remains valid', async () => {
+    const route = await import('@/app/api/supervisor/assignments/route')
+    const grade = { action: 'grade', submissionId: 'sub-1', feedback: 'ملاحظة تفصيلية للطالب.', status: 'GRADED' }
+    for (const score of ['', '  ', null, false]) {
+      expect((await route.POST(postRequest({ ...grade, score }))).status).toBe(400)
+    }
+    expect(updateCalls).toHaveLength(0)
+    expect((await route.POST(postRequest({ ...grade, score: 0 }))).status).toBe(200)
+    expect(updateCalls[0].data.score).toBe(0)
+    expect((await route.POST(postRequest({ ...grade, score: null, status: 'NEEDS_REVISION' }))).status).toBe(200)
+    expect(updateCalls[1].data.score).toBeNull()
+  })
+
+  test('a supervisor reviewing an older student revision gets a conflict before grading or notifying', async () => {
+    const route = await import('@/app/api/supervisor/assignments/route')
+    const res = await route.POST(postRequest({ action: 'grade', submissionId: 'sub-1', score: 80, status: 'GRADED',
+      expectedSubmittedAt: new Date(submission.submittedAt.getTime() - 1).toISOString() }))
+    expect(res.status).toBe(409)
+    expect((await res.json()).code).toBe('SUBMISSION_CHANGED')
+    expect(updateCalls).toHaveLength(0)
+    expect(notifyCalls).toHaveLength(0)
+  })
+
   test('grade above assignment points is rejected without saving', async () => {
     const route = await import('@/app/api/supervisor/assignments/route')
     const res = await route.POST(

@@ -4,6 +4,7 @@ import type { Prisma } from '@prisma/client'
 import { cohortSupervisorReadScope } from '@/lib/learning-cohort-supervision'
 import { assignmentAdmissionOrder, currentAssignmentRosterPage } from '@/lib/supervisor-assignment-roster'
 import { db } from '@/lib/db'
+import { SubmissionChangedError, submissionChangedMessage } from '@/lib/assignment-submission-version'
 import { assignmentDueAtWithRenewal, assignmentWindow, semesterOpenedAtFromApproval } from '@/lib/assignment-due-date'
 import {
   loadSupervisorAssignmentDetail,
@@ -185,7 +186,9 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'grade') {
-      const score = Number(body.score)
+      const rawScore = body.score
+      const score = rawScore == null || (typeof rawScore === 'string' && !rawScore.trim()) ? null
+        : typeof rawScore === 'number' || typeof rawScore === 'string' ? Number(rawScore) : NaN
       const feedback = asString(body.feedback, 4000)
       const status = asString(body.status, 30).toUpperCase()
       if (!['GRADED', 'NEEDS_REVISION'].includes(status)) {
@@ -195,6 +198,7 @@ export async function POST(req: NextRequest) {
         score,
         feedback,
         sourceReviewed: body.sourceReviewed === true,
+        expectedSubmittedAt: body.expectedSubmittedAt,
         status: status as 'GRADED' | 'NEEDS_REVISION',
       })
       return NextResponse.json({ submission: updated })
@@ -202,6 +206,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ error: 'إجراء غير معروف' }, { status: 400 })
   } catch (e: any) {
+    if (e instanceof SubmissionChangedError) return NextResponse.json({ error: submissionChangedMessage, code: 'SUBMISSION_CHANGED' }, { status: 409 })
     console.error('supervisor assignments POST failed', { code: 'SUPERVISOR_ASSIGNMENTS_POST_FAILED', status: statusFor(e) })
     return NextResponse.json({ error: publicMessage(e, 'تعذر تنفيذ الطلب') }, { status: statusFor(e) })
   }

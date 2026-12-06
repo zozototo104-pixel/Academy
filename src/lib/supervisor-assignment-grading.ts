@@ -1,3 +1,4 @@
+import { reviewedSubmissionWhere, prismaWriteCode, SubmissionChangedError } from '@/lib/assignment-submission-version'
 import { db } from '@/lib/db'
 import { assignmentAdmissionOrder } from '@/lib/supervisor-assignment-roster'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
@@ -806,7 +807,7 @@ ${citations.evidenceText || 'لا توجد صفحات صريحة متاحة لل
 export async function gradeAssignmentSubmission(
   submissionId: string,
   user: { id: string; role: string; name?: string | null },
-  input: { score: number; feedback: string; status: 'GRADED' | 'NEEDS_REVISION'; sourceReviewed?: boolean }
+  input: { score: number | null; feedback: string; status: 'GRADED' | 'NEEDS_REVISION'; sourceReviewed?: boolean; expectedSubmittedAt?: unknown }
 ) {
   const submission = await db.assignmentSubmission.findUnique({
     where: { id: submissionId },
@@ -818,6 +819,12 @@ export async function gradeAssignmentSubmission(
     throw error
   }
   await assertSupervisorScope(user, submission)
+  const version = reviewedSubmissionWhere(submission, input.expectedSubmittedAt)
+  const points = submission.assignment.points
+  const score = input.score
+  if (score == null ? input.status === 'GRADED' : !Number.isFinite(score) || score < 0 || score > points) {
+    throw Object.assign(new Error('INVALID_SCORE'), { status: 400 })
+  }
 
   if (input.status === 'GRADED') {
     const book = await loadBookContext(submission.assignment.programId, submission.assignment.unitId, submission.assignment.semester, submission.assignment.sourceKnowledgeIds)
@@ -830,13 +837,6 @@ export async function gradeAssignmentSubmission(
     }
   }
 
-  const points = submission.assignment.points
-  const score = Number(input.score)
-  if (!Number.isFinite(score) || score < 0 || score > points) {
-    const error = new Error('INVALID_SCORE') as Error & { status?: number }
-    error.status = 400
-    throw error
-  }
   const feedback = String(input.feedback || '').trim()
   if (input.status === 'NEEDS_REVISION' && feedback.length < 8) {
     const error = new Error('FEEDBACK_REQUIRED') as Error & { status?: number }
@@ -845,7 +845,7 @@ export async function gradeAssignmentSubmission(
   }
 
   const updated = await db.assignmentSubmission.update({
-    where: { id: submissionId },
+    where: version,
     data: {
       score,
       feedback: feedback || null,
@@ -854,19 +854,23 @@ export async function gradeAssignmentSubmission(
       gradedAt: new Date(),
     },
     include: { user: { select: { id: true, name: true, email: true } }, assignment: true },
+  }).catch((error: unknown) => {
+    if (prismaWriteCode(error) === 'P2025') throw new SubmissionChangedError()
+    throw error
   })
 
+  const gradeLabel = score == null ? 'طُلب تعديل الواجب' : `${score}/${points}`
   await notify(
     submission.userId,
     'ASSIGNMENT',
     input.status === 'NEEDS_REVISION' ? 'واجب يحتاج تعديل' : 'تم تصحيح واجبك',
-    `واجب «${submission.assignment.title}»: ${score}/${points}${feedback ? ` — ${feedback.slice(0, 120)}` : ''}`,
+    `واجب «${submission.assignment.title}»: ${gradeLabel}${feedback ? ` — ${feedback.slice(0, 120)}` : ''}`,
     'dashboard'
   )
   if (updated.user?.email) {
     await emailAssignmentGraded(updated.user.email, updated.user.name || 'الطالب', submission.assignment.title, input.status, score, points, feedback || null)
   }
-  await audit(user as any, 'GRADE_ASSIGNMENT_SUPERVISOR', 'AssignmentSubmission', submissionId, `تصحيح مشرف لواجب ${submission.assignment.title} للطالب ${submission.user?.name || ''} — ${score}/${points}`)
+  await audit(user as any, 'GRADE_ASSIGNMENT_SUPERVISOR', 'AssignmentSubmission', submissionId, `تصحيح مشرف لواجب ${submission.assignment.title} للطالب ${submission.user?.name || ''} — ${gradeLabel}`)
   if (input.status === 'GRADED') {
     // Re-evaluate the cumulative mark; a component's individual passing flag is not a prerequisite.
     await registerGraduationRequest({ userId: submission.userId, programId: submission.assignment.programId })

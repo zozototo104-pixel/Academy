@@ -45,6 +45,9 @@ export function quoteWaitingTuition(input: Input) {
     if (row.currency !== input.currency) return blocked('CURRENCY_MISMATCH')
     if (!row.id || !row.receiptNo?.trim() || !row.paidAt || !Number.isFinite(row.paidAt.getTime()) ||
         (row.amountCents == null && row.amount == null)) return blocked('UNVERIFIED_PAYMENT')
+    // A missing cents field is normal on legacy invoices. A present but invalid
+    // amount is conflicting evidence and cannot support a cash quote.
+    if (row.amountCents != null && !validCents(row.amountCents)) return blocked('UNVERIFIED_PAYMENT')
     let cents: number
     try { cents = paymentAmountCents(row) } catch { return blocked('UNVERIFIED_PAYMENT') }
     if (!validCents(cents) || (paidByInvoice.has(row.id) && paidByInvoice.get(row.id) !== cents)) return blocked('UNVERIFIED_PAYMENT')

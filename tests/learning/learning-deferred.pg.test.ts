@@ -25,6 +25,7 @@ const studentCohorts=await import('../../src/app/api/my/learning-cohorts/route')
 const readiness=await import('../../src/app/api/learning-cohorts/teaching-readiness/route')
 const lectureOptions=await import('../../src/app/api/learning-cohorts/lecture-options/route')
 const seriesRoute=await import('../../src/app/api/admin/lectures/series/route')
+const previousSdkId=process.env.ZOOM_MEETING_SDK_CLIENT_ID,previousSdkSecret=process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
 const oldFlag=process.env.LECTURES_ENABLED,oldPilot=process.env.LECTURES_PILOT_PROGRAM_IDS
 process.env.LECTURES_ENABLED='true';delete process.env.LECTURES_PILOT_PROGRAM_IDS
 const request=(path:string,method='GET',body?:unknown)=>new NextRequest('http://localhost/api/'+path,{method,...(body?{body:JSON.stringify(body),headers:{'content-type':'application/json'}}:{})})
@@ -35,6 +36,8 @@ async function createApplicant(i:number, acknowledged:boolean) {
 }
 beforeAll(async()=>{
   if(!url)return
+  process.env.ZOOM_MEETING_SDK_CLIENT_ID='isolated-lecture-test'
+  process.env.ZOOM_MEETING_SDK_CLIENT_SECRET='isolated-lecture-test-secret'
   await raw.user.createMany({data:[admin,supervisor,...students].map(u=>({...u,email:u.id+'@example.test',password:'disposable-test'}))})
   await raw.program.createMany({data:[pid,legacyPid].map(id=>({id,slug:id,titleAr:id,description:'Disposable test program',category:'DIPLOMA',price:350,semestersCount:2,academicApproved:true,academicReadinessStatus:'APPROVED'}))})
   await raw.programLearningPlan.create({data:{programId:pid,supervisorId:supervisor.id,teachingMode:'HUMAN_LED',contentPolicy:'PROGRESSIVE',startPolicy:'MINIMUM',minimumStudents:2,maximumStudents:2,outline:'Lectures',assessmentPlan:'Existing rules',status:'APPROVED',approvedAt:new Date()}})
@@ -61,6 +64,8 @@ afterAll(async()=>{
     await raw.user.deleteMany({where:{id:{in:uid}}})
   }
   await raw.$disconnect()
+  if(previousSdkId===undefined)delete process.env.ZOOM_MEETING_SDK_CLIENT_ID;else process.env.ZOOM_MEETING_SDK_CLIENT_ID=previousSdkId
+  if(previousSdkSecret===undefined)delete process.env.ZOOM_MEETING_SDK_CLIENT_SECRET;else process.env.ZOOM_MEETING_SDK_CLIENT_SECRET=previousSdkSecret
   if(oldFlag===undefined)delete process.env.LECTURES_ENABLED;else process.env.LECTURES_ENABLED=oldFlag
   if(oldPilot===undefined)delete process.env.LECTURES_PILOT_PROGRAM_IDS;else process.env.LECTURES_PILOT_PROGRAM_IDS=oldPilot
 })
@@ -262,6 +267,13 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
     expect(rejected.status).toBe(409)
     expect((await rejected.json()).issues).toContain('teachingReadiness')
     expect(await beforeLaunch()).toEqual(before)
+  }
+  delete process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
+  try {
+    expect((await (await getReadiness()).json()).issues).toContain('lectureZoomUnavailable')
+    await unchanged()
+  } finally {
+    process.env.ZOOM_MEETING_SDK_CLIENT_SECRET='isolated-lecture-test-secret'
   }
   // A later change to the unit must invalidate an already approved opening session.
   await raw.unit.update({where:{id:openingUnit.id},data:{semester:2}})

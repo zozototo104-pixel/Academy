@@ -16,11 +16,11 @@ describe('first teaching session readiness',()=>{
     expect(liveTeachingLinkValid('OTHER','http://example.test/meeting')).toBe(false)
   })
   test('rejects wrong cohort, expired or cancelled meetings and inactive lecturer',()=>{
-    expect(firstTeachingSessionErrors(session,staff,cohort,now)).toEqual([])
+    expect(firstTeachingSessionErrors(session,staff,cohort,now,true)).toEqual([])
     const linked = (programId:string, semester:number) => ({
       ...session, series: {...session.series, unitId:'unit', unit:{programId,semester}},
     })
-    expect(firstTeachingSessionErrors(linked('p',1),staff,cohort,now)).toEqual([])
+    expect(firstTeachingSessionErrors(linked('p',1),staff,cohort,now,true)).toEqual([])
     expect(firstTeachingSessionErrors(linked('p',2),staff,cohort,now)).toContain('firstLectureSemester')
     expect(firstTeachingSessionErrors(linked('other',1),staff,cohort,now)).toContain('firstLectureSemester')
     expect(firstTeachingSessionErrors(null,staff,cohort,now)).toContain('firstLectureMissing')
@@ -33,14 +33,19 @@ describe('first teaching session readiness',()=>{
     const protectedSession={...session,meetingUrl:session.meetingUrl+'?pwd=encrypted-invitation-token'}
     expect(firstTeachingSessionErrors({...protectedSession,meetingPasscode:null},staff,cohort,now)).toContain('lecturePasscode')
     expect(firstTeachingSessionErrors({...protectedSession,meetingPasscode:'   '},staff,cohort,now)).toContain('lecturePasscode')
-    expect(firstTeachingSessionErrors(protectedSession,staff,cohort,now)).toEqual([])
+    expect(firstTeachingSessionErrors(protectedSession,staff,cohort,now,true)).toEqual([])
     expect(firstTeachingSessionErrors({...protectedSession,provider:'OTHER',meetingPasscode:null},staff,cohort,now)).toContain('lecturePasscode')
-    expect(firstTeachingSessionErrors({...protectedSession,provider:'OTHER'},staff,cohort,now)).toEqual([])
-    expect(firstTeachingSessionErrors({...session,provider:'OTHER',meetingUrl:'https://example.test/meeting',meetingPasscode:null},staff,cohort,now)).toEqual([])
-    expect(firstTeachingSessionErrors({...session,meetingPasscode:null},staff,cohort,now)).toEqual([])
+    expect(firstTeachingSessionErrors({...protectedSession,provider:'OTHER'},staff,cohort,now,true)).toEqual([])
+    expect(firstTeachingSessionErrors({...session,provider:'OTHER',meetingUrl:'https://example.test/meeting',meetingPasscode:null},staff,cohort,now,true)).toEqual([])
+    expect(firstTeachingSessionErrors({...session,meetingPasscode:null},staff,cohort,now,true)).toEqual([])
     expect(liveTeachingLinkValid('ZOOM','https://zoom.us/my/teacher')).toBe(false)
     expect(liveTeachingLinkValid('ZOOM','https://zoom.us/wc/join/123456789')).toBe(false)
     expect(teachingSessionFingerprint({...session,meetingPasscode:'changed'},staff)).not.toBe(teachingSessionFingerprint(session,staff))
+  })
+  test('Zoom can open the cohort only when the embedded student room is configured',()=>{
+    expect(firstTeachingSessionErrors(session,staff,cohort,now,false)).toContain('lectureZoomUnavailable')
+    expect(firstTeachingSessionErrors({...session,provider:'OTHER'},staff,cohort,now,false)).toContain('lectureZoomUnavailable')
+    expect(firstTeachingSessionErrors({...session,provider:'MEET',meetingUrl:'https://meet.google.com/abc-defg-hij'},staff,cohort,now,false)).toEqual([])
   })
   test('any change in link, dates or instructor invalidates a previous approval',()=>{
     const before=teachingSessionFingerprint(session,staff)

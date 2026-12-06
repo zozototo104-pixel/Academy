@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createHmac } from 'node:crypto'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { isCohortLectureMember } from '@/lib/lectures/cohort-audience'
@@ -77,8 +76,8 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ se
 
     // The student was authenticated and authorized above; no invitation token is required.
     // The Zoom SDK secret remains server-side.
-    let zoomSdk: Record<string, string> | undefined
-    const { lectureUsesZoom, lectureZoomConfigurationProblem, defenseZoomUrl } = await import('@/lib/defense-zoom-sdk')
+    let zoomSdk: Record<string, string> | null = null
+    const { lectureUsesZoom, lectureZoomConfigurationProblem, defenseZoomUrl, defenseZoomSdk } = await import('@/lib/defense-zoom-sdk')
     if (lectureUsesZoom(session.provider, session.meetingUrl)) {
       const problem = lectureZoomConfigurationProblem(session.meetingUrl, session.meetingPasscode)
       if (problem) {
@@ -87,25 +86,8 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ se
           : { code: 'ZOOM_EMBED_UNAVAILABLE', error: 'رابط قاعة Zoom داخل الأكاديمية غير صالح.' },
         { status: problem.code === 'ZOOM_PASSCODE_REQUIRED' ? 409 : 503 })
       }
-      const match = defenseZoomUrl(session.meetingUrl)?.pathname.match(/^\/j\/(\d{9,11})\/?$/)
-      const sdkKey = process.env.ZOOM_MEETING_SDK_CLIENT_ID
-      const sdkSecret = process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
-      if (match && sdkKey && sdkSecret) {
-        const now = Math.floor(Date.now() / 1000)
-        const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url')
-        const unsigned = encode({ alg: 'HS256', typ: 'JWT' }) + '.' + encode({
-          sdkKey, appKey: sdkKey, mn: match[1], role: 0,
-          iat: now - 30, exp: now + 3600, tokenExp: now + 3600,
-        })
-        const signature = createHmac('sha256', sdkSecret).update(unsigned).digest('base64url')
-        zoomSdk = {
-          signature: unsigned + '.' + signature,
-          sdkKey,
-          meetingNumber: match[1],
-          userName: user.name || 'طالب الأكاديمية',
-          password: session.meetingPasscode || '',
-        }
-      }
+      const zoomUrl = defenseZoomUrl(session.meetingUrl)
+      zoomSdk = zoomUrl && defenseZoomSdk(zoomUrl, user.name || 'طالب الأكاديمية', session.meetingPasscode)
       if (!zoomSdk) {
         return NextResponse.json({ error: 'قاعة Zoom داخل الأكاديمية غير متاحة حاليًا. تواصل مع إدارة الأكاديمية.', code: 'ZOOM_EMBED_UNAVAILABLE' }, { status: 503 })
       }

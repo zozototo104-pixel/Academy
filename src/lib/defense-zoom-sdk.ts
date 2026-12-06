@@ -37,11 +37,15 @@ export function lectureZoomConfigurationProblem(raw: string | null | undefined, 
   return null
 }
 
+export function zoomMeetingSdkConfigured(env = process.env) {
+  return Boolean(env.ZOOM_MEETING_SDK_CLIENT_ID?.trim() && env.ZOOM_MEETING_SDK_CLIENT_SECRET?.trim())
+}
+
 export function defenseZoomSdk(url: URL, name: string | null, passcode: string | null,
   env = process.env, now = Math.floor(Date.now() / 1000)) {
   const match = url.pathname.match(/^\/j\/(\d{9,11})\/?$/)
-  const sdkKey = env.ZOOM_MEETING_SDK_CLIENT_ID
-  const sdkSecret = env.ZOOM_MEETING_SDK_CLIENT_SECRET
+  const sdkKey = env.ZOOM_MEETING_SDK_CLIENT_ID?.trim()
+  const sdkSecret = env.ZOOM_MEETING_SDK_CLIENT_SECRET?.trim()
   if (!match || !sdkKey || !sdkSecret) return null
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url')
   const unsigned = encode({ alg: 'HS256', typ: 'JWT' }) + '.' + encode({

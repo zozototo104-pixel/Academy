@@ -39,3 +39,13 @@ test('never quotes an activated, already enrolled, or unverified reservation', (
   expect(quoteWaitingTuition({ ...input, destination, payments: [{ ...paid, receiptNo: null }] })).toMatchObject({ reason: 'UNVERIFIED_PAYMENT' })
   expect(quoteWaitingTuition({ ...input, destination, payments: [{ ...paid, currency: 'EUR' }] })).toMatchObject({ reason: 'CURRENCY_MISMATCH' })
 })
+
+test('invalid recorded cents block a quote while a legacy dollar-only receipt remains usable', () => {
+  const destination = { kind: 'REFUND' as const }
+  for (const amountCents of [-1, 7.5, Number.MAX_SAFE_INTEGER + 1]) {
+    expect(quoteWaitingTuition({ ...input, destination, payments: [{ ...paid, amountCents }] }))
+      .toEqual({ ok: false, reason: 'UNVERIFIED_PAYMENT' })
+  }
+  expect(quoteWaitingTuition({ ...input, destination, payments: [{ ...paid, amount: 7.25, amountCents: null }] }))
+    .toMatchObject({ ok: true, refundCents: 725 })
+})

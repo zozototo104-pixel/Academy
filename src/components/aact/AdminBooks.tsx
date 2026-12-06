@@ -3385,6 +3385,7 @@ export function AdminBooksTab() {
         method: 'PATCH',
         body: JSON.stringify({
           submissionId: submission.id,
+          expectedSubmittedAt: submission.submittedAt,
           score: mode === 'GRADE' ? String(parsedScore) : undefined,
           feedback,
           status: mode === 'GRADE' ? 'GRADED' : 'NEEDS_REVISION',

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { reviewedSubmissionWhere, prismaWriteCode, SubmissionChangedError, submissionChangedMessage } from '@/lib/assignment-submission-version'
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
@@ -287,8 +288,9 @@ export async function PATCH(req: NextRequest) {
     if (score != null && score > existing.assignment.points) return NextResponse.json({ error: `درجة الواجب يجب ألا تتجاوز ${existing.assignment.points}` }, { status: 400 })
     const safeScore = score
 
+    const version = reviewedSubmissionWhere(existing, body.expectedSubmittedAt)
     const submission = await db.assignmentSubmission.update({
-      where: { id: submissionId },
+      where: version,
       data: {
         score: safeScore,
         feedback: feedback || null,
@@ -335,6 +337,9 @@ export async function PATCH(req: NextRequest) {
 
     return NextResponse.json({ submission })
   } catch (e: any) {
+    if (e instanceof SubmissionChangedError || prismaWriteCode(e) === 'P2025') {
+      return NextResponse.json({ error: submissionChangedMessage, code: 'SUBMISSION_CHANGED' }, { status: 409 })
+    }
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
     console.error('admin assignments PATCH error:', e)
     return NextResponse.json({ error: 'تعذر تصحيح الواجب' }, { status: 500 })

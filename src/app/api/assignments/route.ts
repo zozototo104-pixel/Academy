@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { notify } from '@/lib/notify'
+import { prismaWriteCode, submissionChangedMessage } from '@/lib/assignment-submission-version'
 import { cleanAcademicOutput, looksLikeBrokenGeneratedArabic } from '@/lib/academic-output-quality'
 import { deleteStoredFile, getStorageDownloadPathForKey, storeFileBuffer, storageErrorMessage } from '@/lib/storage'
 import { assignmentDueAtWithRenewal, assignmentWindow, semesterOpenedAtFromApproval } from '@/lib/assignment-due-date'
@@ -227,7 +228,7 @@ export async function POST(req: NextRequest) {
         if (!verdict.ok) return NextResponse.json({ error: verdict.message, code: verdict.code }, { status: 403 })
       }
     }
-    const existingSubmission = await db.assignmentSubmission.findUnique({ where: { assignmentId_userId: { assignmentId, userId: user.id } }, select: { status: true, fileStorageKey: true } })
+    const existingSubmission = await db.assignmentSubmission.findUnique({ where: { assignmentId_userId: { assignmentId, userId: user.id } }, select: { id: true, status: true, fileStorageKey: true, submittedAt: true, updatedAt: true } })
     if (existingSubmission?.status === 'GRADED') return NextResponse.json({ error: 'لا يمكن إعادة تسليم واجب تم تقييمه' }, { status: 409 })
 
     if (pendingFileBuffer && fileName) {
@@ -247,32 +248,29 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const submission = await db.assignmentSubmission.upsert({
-      where: { assignmentId_userId: { assignmentId, userId: user.id } },
-      update: {
-        answerText: answerText || null,
-        ...(fileName ? { fileName, mimeType, size, data: null, fileStorageProvider, fileStorageKey, fileUrl } : {}),
-        status: 'SUBMITTED',
-        score: null,
-        feedback: null,
-        gradedAt: null,
-        gradedBy: null,
-        submittedAt: new Date(),
-      },
-      create: {
-        assignmentId,
-        userId: user.id,
-        answerText: answerText || null,
-        fileName,
-        mimeType,
-        size,
-        data: null,
-        fileStorageProvider,
-        fileStorageKey,
-        fileUrl,
-        status: 'SUBMITTED',
-      },
-    })
+    const attachment = { fileName, mimeType, size, data: null, fileStorageProvider, fileStorageKey, fileUrl }
+    let submission
+    try {
+      if (existingSubmission) {
+        // A grader or another upload can finish after the original read.
+        // Advance the submitted version even for two writes in one millisecond.
+        const submittedAt = new Date(Math.max(Date.now(), existingSubmission.submittedAt.getTime() + 1))
+        submission = await db.assignmentSubmission.update({
+          where: { id: existingSubmission.id, status: existingSubmission.status, updatedAt: existingSubmission.updatedAt, submittedAt: existingSubmission.submittedAt },
+          data: { answerText: answerText || null, ...(fileName ? attachment : {}),
+            status: 'SUBMITTED', score: null, feedback: null, gradedAt: null, gradedBy: null, submittedAt },
+        })
+      } else {
+        submission = await db.assignmentSubmission.create({
+          data: { assignmentId, userId: user.id, answerText: answerText || null, ...attachment, status: 'SUBMITTED' },
+        })
+      }
+    } catch (error) {
+      const code = prismaWriteCode(error)
+      if (code !== 'P2002' && code !== 'P2025') throw error
+      if (fileStorageKey) await deleteStoredFile(fileStorageKey).catch(() => false)
+      return NextResponse.json({ error: submissionChangedMessage, code: 'SUBMISSION_CHANGED' }, { status: 409 })
+    }
 
     // ملف التسليم السابق يُحذف من التخزين عند استبداله بملف جديد —
     // تنظيف جانبي آمن لا يُفشل التسليم إن تعذر.

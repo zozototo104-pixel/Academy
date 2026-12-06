@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto'
 import {validateMeetingVideo} from '@/lib/admin-meetings'
-import {lectureZoomConfigurationProblem,defenseZoomUrl} from '@/lib/defense-zoom-sdk'
+import {lectureUsesZoom,lectureZoomConfigurationProblem,defenseZoomUrl,zoomMeetingSdkConfigured} from '@/lib/defense-zoom-sdk'
 import type {Prisma} from '@prisma/client'
 import {isLecturesEnabledForProgram} from '@/lib/lectures/config'
 
@@ -26,7 +26,7 @@ export function liveTeachingLinkValid(provider:string,raw:string|null){
     return provider==='OTHER'&&u.protocol==='https:'
   }catch{return false}
 }
-export function firstTeachingSessionErrors(session:Session|null,staff:Staff|null,cohort:{id:string;programId:string;scheduledStartAt:Date|null},now:Date){
+export function firstTeachingSessionErrors(session:Session|null,staff:Staff|null,cohort:{id:string;programId:string;scheduledStartAt:Date|null},now:Date,zoomAvailable=zoomMeetingSdkConfigured()){
   if(!session)return ['firstLectureMissing']
   const issues:string[]=[]
   if(!session.series.active||session.series.cohortId!==cohort.id||session.series.programId!==cohort.programId)issues.push('lectureScope')
@@ -35,6 +35,7 @@ export function firstTeachingSessionErrors(session:Session|null,staff:Staff|null
   if(!staff||!['SUPERVISOR','ADMIN'].includes(staff.role)||staff.status!=='ACTIVE'||staff.id!==(session.lecturerId||session.series.supervisorId))issues.push('lecturerInactive')
   if(session.deliveryMode!=='EXTERNAL_LINK'||!liveTeachingLinkValid(session.provider,session.meetingUrl))issues.push('lectureLink')
   else if(lectureZoomConfigurationProblem(session.meetingUrl,session.meetingPasscode,session.provider)?.code==='ZOOM_PASSCODE_REQUIRED')issues.push('lecturePasscode')
+  if(lectureUsesZoom(session.provider,session.meetingUrl) && !zoomAvailable)issues.push('lectureZoomUnavailable')
   return issues
 }
 export function teachingSessionFingerprint(session:Session,staff:Staff){

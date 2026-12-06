@@ -444,8 +444,8 @@ export function SupervisorView() {
 
   const submitSupervisorGrading = async (status: 'GRADED' | 'NEEDS_REVISION') => {
     if (!gradingDetail) return
-    const parsedScore = Number(gradingScore)
-    if (!Number.isFinite(parsedScore) || parsedScore < 0 || parsedScore > gradingDetail.assignmentPoints) {
+    const parsedScore = gradingScore.trim() === '' ? null : Number(gradingScore)
+    if (parsedScore == null ? status === 'GRADED' : !Number.isFinite(parsedScore) || parsedScore < 0 || parsedScore > gradingDetail.assignmentPoints) {
       toast({ title: 'درجة غير صالحة', description: `أدخل درجة بين 0 و ${gradingDetail.assignmentPoints}.`, variant: 'destructive' })
       return
     }
@@ -459,13 +459,13 @@ export function SupervisorView() {
     }
     setGradingSaving(true)
     try {
-      await api('/api/supervisor/assignments', { method: 'POST', body: JSON.stringify({ action: 'grade', submissionId: gradingDetail.submissionId, score: parsedScore, feedback: gradingFeedback.trim(), status, sourceReviewed }) })
+      await api('/api/supervisor/assignments', { method: 'POST', body: JSON.stringify({ action: 'grade', submissionId: gradingDetail.submissionId, expectedSubmittedAt: gradingDetail.submittedAt, score: parsedScore, feedback: gradingFeedback.trim(), status, sourceReviewed }) })
       toast({ title: status === 'GRADED' ? 'تم اعتماد التصحيح' : 'تم طلب تعديل الواجب' })
       setGradingDetail(null)
       setGradingDraft(null)
       await load()
     } catch (e: any) {
-      if (e?.status === 409 || /راجع صفحات المصدر|تأكيد المشرف|تعذر التحقق/.test(String(e?.message || ''))) {
+      if (e?.code === 'SOURCE_REVIEW_REQUIRED' || /راجع صفحات المصدر|تأكيد المشرف|تعذر التحقق/.test(String(e?.message || ''))) {
         setSourceReviewRequired(true)
         setSourceReviewed(false)
       }
