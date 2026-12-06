@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/auth'
 import { db } from '@/lib/db'
+import { assignmentWindow, semesterOpenedAtFromApproval } from '@/lib/assignment-due-date'
 import {
   loadSupervisorAssignmentDetail,
   analyzeAssignmentSubmission,
@@ -67,7 +68,8 @@ export async function GET(req: NextRequest) {
           ...(cursor ? { cursor: { id: cursor }, skip: 1 } : { skip: (page - 1) * pageSize }),
           take: pageSize + 1,
           select: {
-            id: true, userId: true, createdAt: true,
+            id: true, userId: true, createdAt: true, extensionDays: true,
+            program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
             user: { select: { name: true, ownedAdmissions: {
               where: { programId, ...(user.role === 'ADMIN' ? {} : { supervisorId: user.id }) },
               orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -79,17 +81,27 @@ export async function GET(req: NextRequest) {
         db.programAssignment.findMany({
           where: { programId, semester, status: 'PUBLISHED' },
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-          select: { id: true, title: true, points: true, dueAt: true, dueDays: true, type: true },
+          select: { id: true, title: true, points: true, dueAt: true, dueDays: true, type: true, unitId: true },
         }),
       ])
       const hasMore = enrollments.length > pageSize
       const visibleEnrollments = enrollments.slice(0, pageSize)
       const nextCursor = hasMore ? visibleEnrollments[visibleEnrollments.length - 1]?.id ?? null : null
       const userIds = visibleEnrollments.map(enrollment => enrollment.userId)
-      const submissions = userIds.length && assignments.length ? await db.assignmentSubmission.findMany({
-        where: { userId: { in: userIds }, assignmentId: { in: assignments.map(a => a.id) } },
-        select: { id: true, userId: true, assignmentId: true, status: true, score: true, submittedAt: true },
-      }) : []
+      const [submissions, units, approvals] = await Promise.all([
+        userIds.length && assignments.length ? db.assignmentSubmission.findMany({
+          where: { userId: { in: userIds }, assignmentId: { in: assignments.map(a => a.id) } },
+          select: { id: true, userId: true, assignmentId: true, status: true, score: true, submittedAt: true },
+        }) : [],
+        userIds.length && assignments.some(a => a.unitId)
+          ? db.unit.findMany({ where: { programId }, select: { id: true, semester: true, order: true } }) : [],
+        semester > 1 && userIds.length && assignments.length ? db.semesterResultApproval.findMany({
+          where: { enrollmentId: { in: visibleEnrollments.map(e => e.id) }, semester: semester - 1 },
+          select: { enrollmentId: true, decidedAt: true, updatedAt: true, createdAt: true },
+        }) : [],
+      ])
+      const openedAt = new Map(approvals.map(approval => [approval.enrollmentId, semesterOpenedAtFromApproval(approval)]))
+      const now = Date.now()
       const byPair = new Map(submissions.map(s => [s.userId + ':' + s.assignmentId, s]))
       const students = visibleEnrollments.map(enrollment => ({
         admissionId: enrollment.id,
@@ -97,13 +109,18 @@ export async function GET(req: NextRequest) {
         name: enrollment.user.ownedAdmissions[0]?.fullName || enrollment.user.name || 'طالب',
         assignments: assignments.map(a => {
           const sub = byPair.get(enrollment.userId + ':' + a.id)
-          const start = enrollment.createdAt
-          const deadline = a.dueAt || (a.dueDays != null && start ? new Date(start.getTime() + a.dueDays * 86400000) : null)
+          // Use the same published calendar as the student submission route,
+          // without enforcing any new deadline or touching grading.
+          const deadline = assignmentWindow({
+            enrolledAt: enrollment.createdAt, extensionDays: enrollment.extensionDays,
+            semester, unitId: a.unitId, dueDays: a.dueDays, dueAtFixed: a.dueAt,
+            program: enrollment.program, units, semesterOpenedAt: openedAt.get(enrollment.id),
+          }).dueAt
           return {
             id: a.id, title: a.title, points: a.points, type: a.type, dueAt: deadline,
             submissionId: sub?.id || null, score: sub?.score ?? null,
             submittedAt: sub?.submittedAt || null,
-            status: sub?.status || (deadline && deadline.getTime() < Date.now() ? 'OVERDUE' : 'NOT_SUBMITTED'),
+            status: sub?.status || (deadline && deadline.getTime() < now ? 'OVERDUE' : 'NOT_SUBMITTED'),
           }
         }),
       }))

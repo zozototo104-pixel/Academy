@@ -26,6 +26,7 @@ let ocrSourcePages: Record<number, string> = {}
 let ocrPageRequests: number[][] = []
 
 let rosterEnrollments: any[] | null = null
+let rosterPriorApproval: Date | null = null
 let rosterAdmissions: Record<string, { supervisorId: string; fullName: string }[]> = {}
 
 const submission: any = {
@@ -110,8 +111,16 @@ const db: any = {
     }].slice(args.skip, args.skip + args.take),
   },
   program: { findUnique: async () => ({ id: 'prog-1', titleAr: 'إدارة الموارد البشرية', category: 'DIPLOMA' }) },
+  semesterResultApproval: {
+    findMany: async (args: any) => {
+      expect(args.where).toEqual({ enrollmentId:{in:['enroll-1']},semester:1 })
+      return rosterPriorApproval ? [{ enrollmentId:'enroll-1',decidedAt:rosterPriorApproval }] : []
+    },
+  },
   programAssignment: {
-    findMany: async (args: any) => args.where.semester === 1 && args.where.status === 'PUBLISHED'
+    findMany: async (args: any) => rosterPriorApproval && args.where.semester === 2 && args.where.status === 'PUBLISHED'
+      ? [{ id:'semester-2-task',title:'واجب الفصل الثاني',points:20,dueAt:null,dueDays:2,type:'SUMMARY' }]
+      : args.where.semester === 1 && args.where.status === 'PUBLISHED'
       ? [{ id: 'assign-1', title: 'تكليف منشور', points: 100, dueAt: new Date('2020-01-01'), type: 'REPORT' },
         { id: 'assign-2', title: 'واجب متأخر', points: 20, dueAt: null, dueDays: 2, type: 'SUMMARY' },
         { id: 'assign-3', title: 'واجب لم تنته مهلته', points: 20, dueAt: new Date('2099-01-01'), dueDays: 2, type: 'SUMMARY' }] : [],
@@ -254,6 +263,20 @@ describe('semester roster API', () => {
     expect(data.students[0].name).toBe('محمود')
     expect(data.students[0].assignments.map((a: any) => a.status)).toEqual(['GRADED', 'OVERDUE', 'NOT_SUBMITTED'])
     expect(data.students[0].assignments[0].score).toBe(85)
+  })
+
+  test('uses the previous approval clock instead of flagging a second-semester task from an old enrollment', async () => {
+    currentUser = { id:'sup-1',role:'SUPERVISOR',name:'المشرف' }
+    rosterPriorApproval = new Date()
+    const due = new Date(rosterPriorApproval)
+    due.setDate(due.getDate()+2)
+    try {
+      const route = await import('@/app/api/supervisor/assignments/route')
+      const res = await route.GET(new NextRequest('http://localhost/api/supervisor/assignments?mode=roster&programId=prog-1&semester=2'))
+      expect(res.status).toBe(200)
+      const data = await res.json()
+      expect(data.students[0].assignments[0]).toMatchObject({id:'semester-2-task',dueAt:due.toISOString(),status:'NOT_SUBMITTED'})
+    } finally { rosterPriorApproval = null }
   })
 
   test('rejects invalid semester and page before any data query', async () => {
