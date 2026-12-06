@@ -11,3 +11,17 @@ export type LearningWaitingRequestReceipt = {
   status: 'SUBMITTED' | 'HANDLED'
   createdAt: string
 }
+
+export type WaitingRequestAttempt = { payload: string; key: string }
+
+// Only retry the same idempotency key for the same normalized request.
+export function waitingRequestAttempt(
+  previous: WaitingRequestAttempt | null,
+  admissionId: string,
+  kind: LearningWaitingRequestKind,
+  reason: string,
+  createKey: () => string,
+): WaitingRequestAttempt {
+  const payload = JSON.stringify([admissionId, kind, reason.trim()])
+  return previous?.payload === payload ? previous : { payload, key: createKey() }
+}

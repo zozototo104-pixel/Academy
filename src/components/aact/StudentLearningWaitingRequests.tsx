@@ -5,13 +5,16 @@ import { api } from '@/lib/store'
 import { Button } from '@/components/ui/button'
 import {
   learningWaitingRequestLabels,
+  waitingRequestAttempt,
+  type WaitingRequestAttempt,
   type LearningWaitingRequestKind,
   type LearningWaitingRequestReceipt,
 } from '@/lib/learning-waiting-request-types'
 
 export function StudentLearningWaitingRequests({ admissionId }: { admissionId: string }) {
   const formId = useId()
-  const requestKey = useRef<string | null>(null)
+  const attempt = useRef<WaitingRequestAttempt | null>(null)
+  const inFlight = useRef(false)
   const [expanded, setExpanded] = useState(false)
   const [kind, setKind] = useState<LearningWaitingRequestKind>('DEFER')
   const [reason, setReason] = useState('')
@@ -39,22 +42,25 @@ export function StudentLearningWaitingRequests({ admissionId }: { admissionId: s
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (sending || !reason.trim()) return
+    const trimmedReason = reason.trim()
+    if (inFlight.current || loading || !trimmedReason) return
+    inFlight.current = true
     setSuccess(false)
     setError('')
     setSending(true)
     try {
-      requestKey.current ??= crypto.randomUUID()
+      attempt.current = waitingRequestAttempt(attempt.current, admissionId, kind, trimmedReason, () => crypto.randomUUID())
       const { request } = await api<{ request: LearningWaitingRequestReceipt }>(route, {
-        method: 'POST', body: JSON.stringify({ admissionId, kind, reason: reason.trim(), requestKey: requestKey.current }),
+        method: 'POST', body: JSON.stringify({ admissionId, kind, reason: trimmedReason, requestKey: attempt.current.key }),
       })
       setRequests(prev => [request, ...prev.filter(item => item.id !== request.id)])
-      requestKey.current = null
+      attempt.current = null
       setSuccess(true)
       setReason('')
     } catch (error) {
       setError(error instanceof Error ? error.message : 'تعذر إرسال الطلب')
     } finally {
+      inFlight.current = false
       setSending(false)
     }
   }
@@ -78,13 +84,13 @@ export function StudentLearningWaitingRequests({ admissionId }: { admissionId: s
       {success && <p role="status" className="text-sm">وصل طلبك إلى صندوق الإدارة.</p>}
       {!requests.some(item => item.status === 'SUBMITTED') && <form className="space-y-2" onSubmit={submit}>
         <label className="block text-sm" htmlFor={formId + '-kind'}>نوع الطلب</label>
-        <select id={formId + '-kind'} className="max-w-full rounded border bg-white p-2 text-sm" value={kind}
+        <select id={formId + '-kind'} className="max-w-full rounded border bg-white p-2 text-sm" value={kind} disabled={sending}
           onChange={e => setKind(e.target.value as LearningWaitingRequestKind)}>
           {Object.entries(learningWaitingRequestLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
         <label className="block text-sm" htmlFor={formId + '-reason'}>سبب الطلب</label>
         <textarea id={formId + '-reason'} className="w-full min-w-0 rounded border bg-white p-2 text-sm" rows={3}
-          required maxLength={1200} value={reason} onChange={e => setReason(e.target.value)} />
+          required maxLength={1200} value={reason} disabled={sending} onChange={e => setReason(e.target.value)} />
         <Button type="submit" size="sm" disabled={sending || loading || !reason.trim()}>إرسال للمراجعة</Button>
       </form>}
     </div>}
