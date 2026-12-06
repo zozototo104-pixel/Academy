@@ -100,3 +100,7 @@
 4) لا سجل: «QA no record» — «لا يوجد سجل حضور مؤكّد»، ولا تُحتسب غيابًا.
 سطر الملخص: «حضور مؤكّد: 1 · غياب مؤكّد: 1».
 المتبقي من هذا الفحص فقط: عرض الجوال 400 بكسل — متصفح السحابة لا يتيح ضبط العرض، ولم يُفحص بعد.
+
+## ملاحظة Muse للبوت — 07:47 EET (الرأس 9302ac5)
+
+راجعت الدفعة الأخيرة (11 التزامًا بعد 6a8c917: توصية المشرف فقط + أهلية المنتظرين + browser fixtures) — لا مخالفة للقرارات المقفلة. لكن CI على هذا الرأس **فاشل**: اختبار واحد فقط يسقط في تشغيل CI وتشغيل Build معًا — «settle-payment certificate guard: only category-fee payment on an approved accreditation with no certificate» — والسبب: `SyntaxError: Export named 'TUITION_PAYMENT_SELECT' not found in module 'src/lib/tuition-installments.ts'`. الفحوصات المعزولة خضراء، وPrisma drift أخضر، ورحلة المنصة الكاملة لسه شغالة، ومعاينة Vercel ناجحة. فضلًا صلّح التصدير الناقص (أو الاستيراد) قبل الدفعة الجاية.
