@@ -27,8 +27,8 @@ const jobs = new Proxy(db.questionBankGenerationJob, {
     return typeof value === 'function' ? value.bind(target) : value
   },
 })
-mock.module('@/lib/db', () => ({ db: { questionBankGenerationJob: jobs } }))
-const { ensureQuestionBankGenerationJob, questionBankJobCanRunStep } = await import('../../src/lib/question-bank-job')
+mock.module('@/lib/db', () => ({ db: { questionBankGenerationJob: jobs, $transaction: db.$transaction.bind(db) } }))
+const { ensureQuestionBankGenerationJob, questionBankJobCanRunStep, runNextQuestionBankGenerationJobStep } = await import('../../src/lib/question-bank-job')
 const queue = (unitId: string) => ensureQuestionBankGenerationJob({ programId, unitId, requested: 12, manual: true })
 
 afterAll(async () => {
@@ -67,4 +67,35 @@ pg('resize does not clear a lease acquired after the lookup, but can resize an e
   expect(resized.id).toBe(job.id)
   expect(resized.requested).toBe(12)
   expect(questionBankJobCanRunStep(resized)).toBe(true)
+})
+
+pg('scheduled unit queue waits for grounded approvals even when the saved count reaches target', async () => {
+  const ownProgram = programId + '-review'
+  const unitId = 'unit-under-review'
+  const phase = () => runNextQuestionBankGenerationJobStep(ownProgram, { resumable: true })
+  try {
+    await db.program.create({ data: { id: ownProgram, slug: ownProgram, titleAr: 'QA', description: 'Isolated question job', category: 'DIPLOMA' } })
+    const job = await db.questionBankGenerationJob.create({ data: { programId: ownProgram, unitId, status: 'QUEUED', sourceScope: 'UNIT', requested: 4, saved: 4 } })
+    await db.questionBankItem.createMany({ data: Array.from({ length: 4 }, (_, i) => ({
+      id: ownProgram + '-' + i, programId: ownProgram, unitId, type: 'SHORT', text: 'Fixture ' + i,
+      status: i < 3 ? 'APPROVED' : 'PENDING_REVIEW', qualityFlags: '["SOURCE_GROUNDED"]',
+    })) })
+    const get = () => db.questionBankGenerationJob.findUniqueOrThrow({ where: { id: job.id } })
+    expect(await phase()).toBeNull()
+    expect(await get()).toMatchObject({ status: 'QUEUED', finishedAt: null, saved: 4 })
+    const candidate = { id: ownProgram + '-3' }
+    await db.questionBankItem.update({ where: candidate, data: { status: 'APPROVED', qualityFlags: '["NOT_SOURCE_GROUNDED"]' } })
+    await phase()
+    expect(await get()).toMatchObject({ status: 'QUEUED', finishedAt: null, saved: 4 })
+    await db.questionBankItem.update({ where: candidate, data: { qualityFlags: '["SOURCE_GROUNDED"]' } })
+    await phase()
+    expect(await get()).toMatchObject({ status: 'COMPLETED', saved: 4 })
+    expect((await get()).finishedAt).not.toBeNull()
+    const traditional = await db.questionBankGenerationJob.create({ data: { programId: ownProgram, status: 'QUEUED', sourceScope: 'PROGRAM', requested: 4, saved: 4 } })
+    await phase()
+    expect((await db.questionBankGenerationJob.findUniqueOrThrow({ where: { id: traditional.id } })).status).toBe('COMPLETED')
+  } finally {
+    await db.questionBankGenerationJob.deleteMany({ where: { programId: ownProgram } })
+    await db.program.deleteMany({ where: { id: ownProgram } })
+  }
 })

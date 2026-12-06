@@ -11,7 +11,7 @@ import { describeQuestionBankReview } from '@/lib/question-bank-review'
 import { prepareStageRun, runStageAttempt, type StageUsage } from '@/lib/ai-stage-runner'
 import { questionDuplicateKey } from '@/lib/ai-generation-progress'
 import { isDuplicateQuestionIdea } from '@/lib/question-bank-diversity'
-import { selectUnitExamQuestionsApprovedFirst, unitExamRequiredQuestions } from '@/lib/unit-exam-policy'
+import { isApprovedQuestion, selectUnitExamQuestionsApprovedFirst, unitExamRequiredQuestions } from '@/lib/unit-exam-policy'
 import { resolveUnitQuestionBankJobStatus } from '@/lib/unit-question-bank-status'
 import { isKnowledgeItemPendingReview } from '@/lib/knowledge-bank'
 
@@ -422,15 +422,19 @@ export function questionBankJobMatchesResumableRunner(job: { status: string; loc
   return false
 }
 
-async function countApprovedUnitQuestionBankItems(job: { programId: string; unitId: string | null }) {
+async function countApprovedUnitQuestionBankItems(client: Pick<Prisma.TransactionClient, 'questionBankItem'>, job: { programId: string; unitId: string | null }) {
   if (!job.unitId) return 0
-  return db.questionBankItem.count({ where: { programId: job.programId, unitId: job.unitId, status: 'APPROVED' } })
+  const candidates = await client.questionBankItem.findMany({
+    where: { programId: job.programId, unitId: job.unitId, status: 'APPROVED', qualityFlags: { contains: 'SOURCE_GROUNDED' } },
+    select: { id: true, status: true, qualityFlags: true },
+  })
+  return candidates.filter(isApprovedQuestion).length
 }
 
 async function completeUnitQuestionBankJobIfReady(job: { id: string; programId: string; unitId: string | null; requested: number; saved?: number | null }, leaseUntil: Date) {
   if (!job.unitId) return false
   const required = unitExamRequiredQuestions(job.requested)
-  const approved = await countApprovedUnitQuestionBankItems(job)
+  const approved = await countApprovedUnitQuestionBankItems(db, job)
   if (resolveUnitQuestionBankJobStatus({ jobStatus: 'RUNNING', approved, required }) !== 'COMPLETED') return false
   return Boolean(await withQuestionBankJobLease(db, job.id, leaseUntil, async (tx) => {
     await tx.questionBankGenerationJob.update({
@@ -811,11 +815,25 @@ export async function runNextQuestionBankGenerationJobStep(programId?: string, o
   for (const job of jobs) {
     const requested = questionBankJobRequestedTarget(job)
     if (job.saved >= requested) {
-      await db.questionBankGenerationJob.updateMany({
+      const complete = (client: Pick<Prisma.TransactionClient, 'questionBankGenerationJob'>) => client.questionBankGenerationJob.updateMany({
         // A worker may have claimed or resized this row since the scan.
         where: { id: job.id, status: job.status, lockedUntil: job.lockedUntil, requested: job.requested, saved: job.saved },
         data: { requested, status: 'COMPLETED', lockedUntil: null, retryAt: null, lastError: null, finishedAt: new Date() },
       })
+      if (job.unitId) {
+        // Saved candidates can still be awaiting review. Only the same approved,
+        // grounded candidates counted by the unit-exam selection may finish it.
+        try {
+          await db.$transaction(async (tx) => {
+            if (await countApprovedUnitQuestionBankItems(tx, job) >= requested) await complete(tx)
+          }, { isolationLevel: 'Serializable' })
+        } catch (error) {
+          // The next scan can reconsider a concurrently changed job or review.
+          if ((error as { code?: string } | null)?.code !== 'P2034') throw error
+        }
+      } else {
+        await complete(db)
+      }
       continue
     }
     if (options.resumable && !questionBankJobMatchesResumableRunner(job, now.getTime())) continue
