@@ -27,7 +27,7 @@ const jobs = new Proxy(db.questionBankGenerationJob, {
     return typeof value === 'function' ? value.bind(target) : value
   },
 })
-mock.module('@/lib/db', () => ({ db: { questionBankGenerationJob: jobs, $transaction: db.$transaction.bind(db) } }))
+mock.module('@/lib/db', () => ({ db: { questionBankGenerationJob: jobs, program: db.program, bookKnowledgeItem: db.bookKnowledgeItem, $transaction: db.$transaction.bind(db) } }))
 const { ensureQuestionBankGenerationJob, questionBankJobCanRunStep, runNextQuestionBankGenerationJobStep } = await import('../../src/lib/question-bank-job')
 const queue = (unitId: string) => ensureQuestionBankGenerationJob({ programId, unitId, requested: 12, manual: true })
 
@@ -95,6 +95,34 @@ pg('scheduled unit queue waits for grounded approvals even when the saved count 
     await phase()
     expect((await db.questionBankGenerationJob.findUniqueOrThrow({ where: { id: traditional.id } })).status).toBe('COMPLETED')
   } finally {
+    await db.questionBankGenerationJob.deleteMany({ where: { programId: ownProgram } })
+    await db.program.deleteMany({ where: { id: ownProgram } })
+  }
+})
+
+pg('the scheduled queue dispatches a newer job beyond eight full units waiting for review', async () => {
+  const ownProgram = programId + '-dispatch'
+  const oldIds = Array.from({ length: 8 }, (_, i) => ownProgram + '-waiting-' + i)
+  const runnableId = ownProgram + '-runnable'
+  try {
+    await db.program.create({ data: { id: ownProgram, slug: ownProgram, titleAr: 'QA', description: 'No fixture source content', category: 'DIPLOMA' } })
+    await db.questionBankGenerationJob.createMany({ data: [
+      ...oldIds.map((id, i) => ({
+        id, programId: ownProgram, unitId: 'awaiting-' + i, sourceScope: 'UNIT',
+        status: 'QUEUED', requested: 4, saved: 4, createdAt: new Date(Date.now() - 60_000),
+      })),
+      { id: runnableId, programId: ownProgram, sourceScope: 'PROGRAM', status: 'QUEUED', requested: 4, saved: 0 },
+    ] })
+    const result = await runNextQuestionBankGenerationJobStep(ownProgram, { resumable: true })
+    // An actual worker ran and hit the expected safe source guard; no
+    // provider could be called because this program has no V2 sources.
+    expect(result?.id).toBe(runnableId)
+    expect(result?.lastError).toContain('PROGRAM_V2_KNOWLEDGE_REQUIRED')
+    expect(await db.questionBankGenerationJob.count({
+      where: { id: { in: oldIds }, status: 'QUEUED', startedAt: null, finishedAt: null, saved: 4 },
+    })).toBe(8)
+  } finally {
+    await db.setting.deleteMany({ where: { key: { in: ['QUESTION_BANK_JOB_FAILURES:' + runnableId, 'QUESTION_BANK_JOB_TRACE:' + runnableId] } } })
     await db.questionBankGenerationJob.deleteMany({ where: { programId: ownProgram } })
     await db.program.deleteMany({ where: { id: ownProgram } })
   }

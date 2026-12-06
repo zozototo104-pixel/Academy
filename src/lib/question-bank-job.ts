@@ -801,18 +801,46 @@ export async function runNextQuestionBankGenerationJobStep(programId?: string, o
     { status: 'RUNNING', OR: runnableRetry },
     { status: 'PAUSED', OR: runnableRetry },
   ]
-  const jobs = await db.questionBankGenerationJob.findMany({
-    where: {
-      ...(programId ? { programId } : {}),
-      AND: [
-        { OR: [{ lockedUntil: null }, { lockedUntil: { lt: now } }] },
-        { OR: statusFilter },
-      ],
-    },
-    orderBy: [{ createdAt: 'asc' }],
+  const scanWhere: Prisma.QuestionBankGenerationJobWhereInput = {
+    ...(programId ? { programId } : {}),
+    AND: [
+      { OR: [{ lockedUntil: null }, { lockedUntil: { lt: now } }] },
+      { OR: statusFilter },
+    ],
+  }
+  const query = {
+    orderBy: [{ createdAt: 'asc' as const }, { id: 'asc' as const }],
     take: 8,
-  })
-  for (const job of jobs) {
+  }
+  async function* scanJobs() {
+    const firstPage = await db.questionBankGenerationJob.findMany({ ...query, where: scanWhere })
+    yield* firstPage
+    if (firstPage.length < query.take) return
+
+    // Review-blocked jobs can remain on the oldest page until a person
+    // approves them. Give unsaturated jobs their own bounded scan when that
+    // page could not dispatch anything. Match the same target normalization
+    // as questionBankJobRequestedTarget, including historical raw targets.
+    const requested = db.questionBankGenerationJob.fields.requested
+    const nextPage = await db.questionBankGenerationJob.findMany({
+      ...query,
+      where: {
+        AND: [
+          scanWhere,
+          { id: { notIn: firstPage.map((job) => job.id) } },
+          { OR: [
+            { unitId: null, requested: { lt: 1 }, saved: { lt: 1 } },
+            { unitId: null, requested: { gte: 1 }, saved: { lt: requested } },
+            { unitId: { not: null }, requested: { lt: 3 }, saved: { lt: 3 } },
+            { unitId: { not: null }, requested: { gte: 3, lte: 20 }, saved: { lt: requested } },
+            { unitId: { not: null }, requested: { gt: 20 }, saved: { lt: 20 } },
+          ] },
+        ],
+      },
+    })
+    yield* nextPage
+  }
+  for await (const job of scanJobs()) {
     const requested = questionBankJobRequestedTarget(job)
     if (job.saved >= requested) {
       const complete = (client: Pick<Prisma.TransactionClient, 'questionBankGenerationJob'>) => client.questionBankGenerationJob.updateMany({
