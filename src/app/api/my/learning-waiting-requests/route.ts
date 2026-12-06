@@ -4,10 +4,9 @@ import { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
-import { learningWaitingRequestLabels, type LearningWaitingRequestKind } from '@/lib/learning-waiting-request-types'
+import { LEARNING_WAITING_REQUEST_SOURCE as source, learningWaitingRequestLabels, learningWaitingRequestLockKey, type LearningWaitingRequestKind } from '@/lib/learning-waiting-request-types'
 
 export const dynamic = 'force-dynamic'
-const source = 'LEARNING_WAITING_REQUEST'
 const admissionIdSchema = z.string().trim().min(1).max(100)
 const kindSchema = z.enum(['DEFER', 'TRANSFER', 'CANCEL'])
 const submission = z.object({
@@ -80,7 +79,7 @@ export async function POST(req: NextRequest) {
     return await db.$transaction(async tx => {
       // Serializes double-clicks and legitimate retries. Lock the reservation along
       // with the request scope so launch cannot mutate it during request intake.
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${'waiting-request:' + admissionId}))::text`
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${learningWaitingRequestLockKey(admissionId)}))::text`
       const app = await ownAdmission(tx, admissionId, actor.id)
       if (!app) return json({ error: 'التسجيل غير موجود' }, 404)
       const replay = await tx.humanHandoffRequest.findUnique({

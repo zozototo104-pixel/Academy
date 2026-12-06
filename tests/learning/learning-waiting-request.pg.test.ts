@@ -87,6 +87,11 @@ pgTest('waiting request is owner-only, idempotent across admin triage, and does 
     method: 'PATCH', body: JSON.stringify({ id: queue.messages[0].id, handled: true }),
   }))
   expect(triage.status).toBe(200)
+  expect(await db.humanHandoffRequest.findUnique({ where: { id: request.id }, select: { status: true, contactedAt: true } })).toEqual({ status: 'CLOSED', contactedAt: null })
+  expect((await inbox.PATCH(new NextRequest('http://localhost/api/admin/contact', {
+    method: 'PATCH', body: JSON.stringify({ id: queue.messages[0].id, handled: true }),
+  }))).status).toBe(200)
+  expect(await db.auditLog.count({ where: { action: 'LEARNING_WAITING_REQUEST_TRIAGED', entityId: admissionId } })).toBe(1)
 
   actor = student
   expect((await (await post(payload)).json()).request).toEqual({ ...request, status: 'HANDLED' })
@@ -115,6 +120,11 @@ pgTest('waiting request is owner-only, idempotent across admin triage, and does 
   expect((await inbox.PATCH(new NextRequest('http://localhost/api/admin/contact', {
     method: 'PATCH', body: JSON.stringify({ id: firstMessage.id, handled: false }),
   }))).status).toBe(200)
+  expect((await inbox.PATCH(new NextRequest('http://localhost/api/admin/contact', {
+    method: 'PATCH', body: JSON.stringify({ id: later[0].id, handled: false }),
+  }))).status).toBe(409)
+  expect(await db.contactMessage.findUnique({ where: { id: later[0].id }, select: { handled: true } })).toEqual({ handled: true })
+  expect(await db.auditLog.count({ where: { action: 'LEARNING_WAITING_REQUEST_TRIAGED', entityId: admissionId } })).toBe(2)
   actor = student
   const inboxAfterReopen = await (await list()).json()
   expect(inboxAfterReopen.requests).toHaveLength(30)

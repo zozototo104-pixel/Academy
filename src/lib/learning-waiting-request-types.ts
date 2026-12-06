@@ -1,3 +1,7 @@
+export const LEARNING_WAITING_REQUEST_SOURCE = 'LEARNING_WAITING_REQUEST'
+
+export const learningWaitingRequestLockKey = (admissionId: string) => 'waiting-request:' + admissionId
+
 export const learningWaitingRequestLabels = {
   DEFER: 'تأجيل',
   TRANSFER: 'انتقال إلى دفعة أخرى',

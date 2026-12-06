@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { audit } from '@/lib/notify'
+import { LEARNING_WAITING_REQUEST_SOURCE, learningWaitingRequestLockKey } from '@/lib/learning-waiting-request-types'
 import { adminPaginationMeta, cleanAdminQuery, parseAdminPagination } from '@/lib/admin-query'
 
 // GET /api/admin/contact — رسائل التواصل الواردة
@@ -51,6 +52,50 @@ export async function PATCH(req: NextRequest) {
   try {
     const admin = await requireAdmin()
     const { id, handled } = await req.json()
+    if (typeof id !== 'string' || !id || typeof handled !== 'boolean') {
+      return NextResponse.json({ error: 'بيانات حالة الرسالة غير صالحة' }, { status: 400 })
+    }
+    const waiting = await db.humanHandoffRequest.findFirst({
+      where: { contactMessageId: id, source: LEARNING_WAITING_REQUEST_SOURCE },
+      select: { id: true, sourceRef: true, requesterId: true },
+    })
+    if (waiting) {
+      if (!waiting.sourceRef || !waiting.requesterId) return NextResponse.json({ error: 'مرجع طلب الانتظار غير مكتمل' }, { status: 409 })
+      const admissionId = waiting.sourceRef
+      return await db.$transaction(async tx => {
+        // Use the same lock as student intake so two tickets cannot become open at once.
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${learningWaitingRequestLockKey(admissionId)}))::text`
+        const contact = await tx.contactMessage.findUnique({ where: { id }, select: { handled: true } })
+        if (!contact) return NextResponse.json({ error: 'الرسالة غير موجودة' }, { status: 404 })
+        if (contact.handled === handled) return NextResponse.json({ ok: true })
+        if (!handled) {
+          const open = await tx.$queryRaw<{ id: string }[]>`
+            SELECT h.id
+            FROM "HumanHandoffRequest" h
+            LEFT JOIN "ContactMessage" c ON c.id = h."contactMessageId"
+            WHERE h.source = ${LEARNING_WAITING_REQUEST_SOURCE} AND h."sourceRef" = ${admissionId}
+              AND h."requesterId" = ${waiting.requesterId} AND h.id <> ${waiting.id}
+              AND COALESCE(c.handled, FALSE) = FALSE
+            LIMIT 1
+          `
+          if (open.length) return NextResponse.json({ error: 'لهذا التسجيل طلب آخر قيد المعالجة' }, { status: 409 })
+        }
+        const now = new Date()
+        await tx.contactMessage.update({ where: { id }, data: { handled } })
+        await tx.humanHandoffRequest.update({
+          where: { id: waiting.id },
+          // Inbox triage never proves that the student was contacted or that the request was approved.
+          data: { status: handled ? 'CLOSED' : 'NEW', assignedToId: handled ? admin.id : null,
+            assignedAt: handled ? now : null, contactedAt: null, closedAt: handled ? now : null },
+        })
+        await tx.auditLog.create({ data: {
+          actorId: admin.id, actorName: admin.name, action: 'LEARNING_WAITING_REQUEST_TRIAGED',
+          entity: 'AdmissionApplication', entityId: admissionId,
+          details: JSON.stringify({ requestId: waiting.id, from: contact.handled ? 'HANDLED' : 'SUBMITTED', to: handled ? 'HANDLED' : 'SUBMITTED' }),
+        } })
+        return NextResponse.json({ ok: true })
+      })
+    }
     const message = await db.contactMessage.update({ where: { id }, data: { handled: !!handled } })
     await db.humanHandoffRequest.updateMany({
       where: { contactMessageId: id },
