@@ -312,3 +312,53 @@ pgTest('the migration restores only documented consent and pre-existing library 
     expect(await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Enrollment" WHERE "legacyBookAccess"`).toEqual([{id:'old'}])
   })
 })
+
+pgTest('a second switch to progressive restores proven ordinary books and enrollments without widening a retained scope',async()=>{
+  const oldSql=readFileSync('prisma/migrations/20261206131500_preserve_learning_registration_terms/migration.sql','utf8')
+  const repair=readFileSync('prisma/migrations/20261206144500_restore_legacy_book_access_after_reenable/migration.sql','utf8')
+  await raw.$transaction(async tx=>{
+    await tx.$executeRaw`CREATE TEMP TABLE "AdmissionApplication" (id text, "programId" text) ON COMMIT DROP`
+    await tx.$executeRaw`SET LOCAL search_path = pg_temp`
+    await tx.$executeRaw`CREATE TEMP TABLE "Book" (id text, "programId" text, "createdAt" timestamp) ON COMMIT DROP`
+    await tx.$executeRaw`CREATE TEMP TABLE "Enrollment" (LIKE "Book") ON COMMIT DROP`
+    await tx.$executeRaw`CREATE TEMP TABLE "ProgramLearningPlan" ("programId" text, "progressiveMaterialsEnabled" boolean) ON COMMIT DROP`
+    await tx.$executeRaw`CREATE TEMP TABLE "AuditLog" (id bigint GENERATED ALWAYS AS IDENTITY, entity text, "entityId" text, action text, details text, "createdAt" timestamp) ON COMMIT DROP`
+    await tx.$executeRaw`CREATE TEMP TABLE "LearningCohort" (id text, "programId" text, "activatedAt" timestamp) ON COMMIT DROP`
+    await tx.$executeRaw`CREATE TEMP TABLE "LearningMaterialMilestone" (id text, "programId" text, "releasedAt" timestamp) ON COMMIT DROP`
+    await tx.$executeRaw`INSERT INTO "ProgramLearningPlan" VALUES ('ordinary',true),('started',true),('old-release',true),('early',true),('unproven',true)`
+    await tx.$executeRaw`INSERT INTO "AuditLog" (entity,"entityId",action,details,"createdAt")
+      SELECT 'ProgramLearningPlan', p."programId", 'LEARNING_DEFERRED_ENROLLMENT_CHANGED', e.details, e.ts
+      FROM "ProgramLearningPlan" p CROSS JOIN (VALUES
+        ('{"enabled":true,"revision":1}',TIMESTAMP '2026-02-01'),
+        ('{"enabled":false,"revision":2}',TIMESTAMP '2026-02-02'),
+        ('{"enabled":true,"revision":3}',TIMESTAMP '2026-02-04')
+      ) e(details,ts)
+      WHERE p."programId" <> 'unproven' OR e.ts <> TIMESTAMP '2026-02-02'`
+    await tx.$executeRaw`INSERT INTO "AuditLog" (entity,"entityId",action,details,"createdAt") VALUES
+      ('Program','early','LEARNING_REGISTRATION_PUBLISHED','{}','2026-01-31'),
+      ('LearningMaterialMilestone','previous-release','LEARNING_MATERIAL_CREATED','{"programId":"old-release","title":"QA"}','2026-02-01 08:00:00'),
+      ('LearningMaterialMilestone','previous-release','LEARNING_MATERIAL_UPDATED','{"action":"release","releasedAt":"2026-02-01T10:00:00Z"}','2026-02-01 10:00:00')`
+    await tx.$executeRaw`INSERT INTO "LearningCohort" VALUES ('started-one','started','2026-02-01 12:00:00')`
+    await tx.$executeRaw`INSERT INTO "LearningMaterialMilestone" VALUES ('previous-release','old-release',NULL)`
+    await tx.$executeRaw`INSERT INTO "Book" VALUES
+      ('covered-before-first','ordinary','2026-01-15'),
+      ('ordinary-period','ordinary','2026-02-03'),('future','ordinary','2026-02-05'),
+      ('retained-cohort','started','2026-02-03'),('withdrawn-material','old-release','2026-02-03'),
+      ('early-registration','early','2026-02-03'),('missing-opt-out','unproven','2026-02-03')`
+    await tx.$executeRaw`INSERT INTO "Enrollment" SELECT * FROM "Book"`
+    const apply=async (sql:string)=>{
+      for(const statement of sql.split(';').map(s=>s.trim()).filter(s=>s && s!=='BEGIN' && s!=='COMMIT')){
+        await tx.$executeRawUnsafe(statement)
+      }
+    }
+    const bookFlags=()=>tx.$queryRaw<Array<{id:string}>>`SELECT id FROM "Book" WHERE "availableToLegacyStudents" ORDER BY id`
+    const enrollmentFlags=()=>tx.$queryRaw<Array<{id:string}>>`SELECT id FROM "Enrollment" WHERE "legacyBookAccess" ORDER BY id`
+    await apply(oldSql)
+    expect(await bookFlags()).toEqual([{id:'covered-before-first'}])
+    expect(await enrollmentFlags()).toEqual([{id:'covered-before-first'}])
+    await apply(repair)
+    const proven=[{id:'covered-before-first'},{id:'ordinary-period'}]
+    expect(await bookFlags()).toEqual(proven)
+    expect(await enrollmentFlags()).toEqual(proven)
+  })
+})
