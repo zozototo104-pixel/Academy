@@ -5,7 +5,7 @@ import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { notify } from '@/lib/notify'
 import { cleanAcademicOutput, looksLikeBrokenGeneratedArabic } from '@/lib/academic-output-quality'
 import { deleteStoredFile, getStorageDownloadPathForKey, storeFileBuffer, storageErrorMessage } from '@/lib/storage'
-import { assignmentWindow, semesterOpenedAtFromApproval } from '@/lib/assignment-due-date'
+import { assignmentDueAtWithRenewal, assignmentWindow, semesterOpenedAtFromApproval } from '@/lib/assignment-due-date'
 import { storedSemesterApproval } from '@/lib/semester-approval'
 import { validateAdmissionFileSignature } from '@/lib/file-signature'
 import { submissionWindowCheck, windowContextFor } from '@/lib/semester-lifecycle'
@@ -120,7 +120,7 @@ export async function GET(req: NextRequest) {
       const openedAt = openedAtByKey.get(`${enrollment.id}:${a.semester - 1}`) ?? null
       const mapped = mapAssignment(a, enrollment, unitsByProgram.get(a.programId) || [], openedAt)
       const renewal = renewals.find(g => g.enrollmentId === enrollment.id && (g.semester === null || g.semester === a.semester))
-      return mapped && renewal?.validUntil ? { ...mapped, dueAt: renewal.validUntil } : mapped
+      return mapped ? { ...mapped, dueAt: assignmentDueAtWithRenewal(mapped.dueAt, renewal?.validUntil) } : mapped
     }).filter(Boolean) })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })

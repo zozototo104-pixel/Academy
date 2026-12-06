@@ -310,6 +310,7 @@ describe('semester roster API', () => {
       const items=await roster()
       expect(items[1]).toMatchObject({dueAt:later.toISOString(),status:'NOT_SUBMITTED'})
       expect(items[0].status).toBe('GRADED')
+      expect(items[2]).toMatchObject({id:'assign-3',dueAt:new Date('2099-01-01').toISOString(),status:'NOT_SUBMITTED'})
     } finally { rosterRenewals=[] }
   })
 

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/auth'
 import { db } from '@/lib/db'
-import { assignmentWindow, semesterOpenedAtFromApproval } from '@/lib/assignment-due-date'
+import { assignmentDueAtWithRenewal, assignmentWindow, semesterOpenedAtFromApproval } from '@/lib/assignment-due-date'
 import {
   loadSupervisorAssignmentDetail,
   analyzeAssignmentSubmission,
@@ -120,11 +120,11 @@ export async function GET(req: NextRequest) {
           // enrollment and semester (a null semester applies program-wide).
           const renewal = renewals.find(g => g.enrollmentId === enrollment.id
             && (g.semester === null || g.semester === semester) && g.validUntil && g.validUntil > now)
-          const deadline = renewal?.validUntil ?? assignmentWindow({
+          const deadline = assignmentDueAtWithRenewal(assignmentWindow({
             enrolledAt: enrollment.createdAt, extensionDays: enrollment.extensionDays,
             semester, unitId: a.unitId, dueDays: a.dueDays, dueAtFixed: a.dueAt,
             program: enrollment.program, units, semesterOpenedAt: openedAt.get(enrollment.id),
-          }).dueAt
+          }).dueAt, renewal?.validUntil)
           return {
             id: a.id, title: a.title, points: a.points, type: a.type, dueAt: deadline,
             submissionId: sub?.id || null, score: sub?.score ?? null,
