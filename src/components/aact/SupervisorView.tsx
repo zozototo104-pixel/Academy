@@ -24,6 +24,7 @@ import { SupervisorLiveVoiceCall } from '@/components/aact/SupervisorLiveVoiceCa
 import { SupervisorFollowUpBoard } from '@/components/aact/SupervisorFollowUpBoard'
 import { SupervisorContentTab } from '@/components/aact/SupervisorContentTab'
 import { LearningPlansWorkspace } from '@/components/aact/LearningPlansWorkspace'
+import { OwnCohortSupervision } from '@/components/aact/LearningCohortSupervisionWorkspace'
 import { SupervisorGradeReviewTab } from '@/components/aact/SupervisorGradeReviewTab'
 import { SemesterTrackingCard, type StudentTrackingView } from '@/components/aact/SemesterTrackingCard'
 import { AdminLectures } from '@/components/aact/AdminLectures'
@@ -531,6 +532,7 @@ export function SupervisorView() {
       </div>
 
       {mainSection === 'students' && (<>
+      <OwnCohortSupervision />
       <AssignedResearchReviews />
       <AssignedDefenseSessions />
       <SupervisorFollowUpBoard onOpenStudent={(userId, admissionId) => {
@@ -542,7 +544,7 @@ export function SupervisorView() {
       {loading ? (
         <div className="flex h-60 items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-[#c9a227]" /></div>
       ) : students.length === 0 ? (
-        <Card className="border-dashed"><CardContent className="p-8 text-center text-sm font-bold leading-7 text-slate-500">لا يوجد طلاب معيّنون لك حالياً. التعيين يتم من لوحة الإدارة.</CardContent></Card>
+        <Card className="border-dashed"><CardContent className="p-8 text-center text-sm font-bold leading-7 text-slate-500">لا يوجد طلاب معيّنون لك بشكل مباشر في طلبات الالتحاق. لمتابعة تكليف دفعة، افتح «عرض دفعاتي بصفة مشرف» أعلاه.</CardContent></Card>
       ) : (
         <div className="grid w-full min-w-0 gap-4 lg:grid-cols-[minmax(0,310px)_minmax(0,1fr)]">
           <aside className="min-w-0 space-y-3">
