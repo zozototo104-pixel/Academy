@@ -188,6 +188,12 @@ pg('AUD-238-004: two concurrent resumes on the same waiver notify and email exac
   const after = await db.payment.findUniqueOrThrow({ where: { id: tuition.id } })
   expect(after.amountCents).toBe(0)
   expect(after.waivedAmountCents).toBe(6000)
+  // رقم الإيصال قيمة واحدة ثابتة: الاستئناف الثاني لم يستبدله، واستئناف ثالث لا يغيره.
+  expect(after.receiptNo).toBeTruthy()
+  const receiptAfterTwo = after.receiptNo
+  const third = await approvePaymentWaiver({ waiverId: code.id, actor: { id: admin.id, name: 'admin' } })
+  expect(third.id).toBe(tuition.id)
+  expect((await db.payment.findUniqueOrThrow({ where: { id: tuition.id } })).receiptNo).toBe(receiptAfterTwo)
   expect(await db.auditLog.count({ where: { entityId: tuition.id, action: 'PAYMENT_WAIVER_APPROVED' } })).toBe(1)
   // التعيين الصريح محفوظ حرفيًا، بلا علامة اشتقاق.
   const fresh = await db.admissionApplication.findUniqueOrThrow({ where: { id: adm.id } })
