@@ -47,14 +47,21 @@ export async function readWaitingEligibility(tx: Prisma.TransactionClient, admis
 // The original admission remains open until cohort activation. A retry of
 // the paid invoice finds the same durable reservation and cannot start study.
 export async function reserveDeferredAdmission(client: PrismaClient, admissionId:string, userId:string, programId:string):Promise<boolean>{
-  const program=await client.program.findUnique({where:{id:programId},select:{learningPlan:{select:{deferredEnrollmentEnabled:true}}}})
-  if(!program?.learningPlan?.deferredEnrollmentEnabled)return false
+  const application = await client.admissionApplication.findUnique({
+    where: { id: admissionId },
+    select: { deferredStudyProgramId: true, learningWaitingRegistration: { select: { activatedAt: true } } },
+  })
+  if (application?.learningWaitingRegistration) return application.learningWaitingRegistration.activatedAt === null
+  if (application?.deferredStudyProgramId !== programId) return false
   for(let attempt=0;attempt<3;attempt++){
     try{
       return await client.$transaction(async tx=>{
-        await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${admissionId} FOR UPDATE`
+        const [admission] = await tx.$queryRaw<{ deferredStudyProgramId: string | null }[]>`
+          SELECT "deferredStudyProgramId" FROM "AdmissionApplication" WHERE id = ${admissionId} FOR UPDATE
+        `
         const existing=await tx.learningWaitingRegistration.findUnique({where:{admissionId}})
         if(existing)return existing.activatedAt===null
+        if(admission?.deferredStudyProgramId !== programId)return false
         const plan=await tx.programLearningPlan.findUnique({where:{programId},include:{program:{select:{titleAr:true}}}})
         if(!plan?.deferredEnrollmentEnabled)return false
         if(await tx.enrollment.findUnique({where:{userId_programId:{userId,programId}},select:{id:true}}))return false

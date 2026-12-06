@@ -24,12 +24,12 @@ const mkAdmission = (suffix: string, programId: string, userId: string) => db.ad
 // (AUD-238-004): يرفض صف العلامة لهذا الطلب فقط؛ يُزال دائمًا قبل
 // الاستئناف حتى لا يمس أي اختبار آخر.
 const markerFaultTag = 'qa_mf_' + key.slice(-8).replace(/-/g, '')
-const installMarkerFault = async (admissionId: string) => {
+const installMarkerFault = async (entityId: string, action: 'ADMISSION_SUPERVISOR_PLAN_DERIVED' | 'PAYMENT_WAIVER_APPROVED' = 'ADMISSION_SUPERVISOR_PLAN_DERIVED') => {
   const fn = markerFaultTag + '_fn'
   const trig = markerFaultTag + '_trg'
   await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${trig}" ON "AuditLog"`)
   await db.$executeRawUnsafe(`DROP FUNCTION IF EXISTS "${fn}"()`)
-  await db.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION "${fn}"() RETURNS trigger AS $$ BEGIN IF NEW.action = 'ADMISSION_SUPERVISOR_PLAN_DERIVED' AND NEW."entityId" = '${admissionId}' THEN RAISE EXCEPTION 'AUDIT_MARKER_FAULT'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql`)
+  await db.$executeRawUnsafe(`CREATE OR REPLACE FUNCTION "${fn}"() RETURNS trigger AS $$ BEGIN IF NEW.action = '${action}' AND NEW."entityId" = '${entityId}' THEN RAISE EXCEPTION 'AUDIT_MARKER_FAULT'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql`)
   await db.$executeRawUnsafe(`CREATE TRIGGER "${trig}" BEFORE INSERT ON "AuditLog" FOR EACH ROW EXECUTE FUNCTION "${fn}"()`)
   return { fn, trig }
 }
@@ -111,6 +111,14 @@ pg('AUD-238-004: a VERIFIED approval with one marker failure then resume records
   await db.payment.create({ data: { id: uid('w2-fee'), invoiceNo: 'INV-' + uid('w2-fee'), purpose: 'APPLICATION_FEE', description: 'QA APPLICATION_FEE', amount: 30, status: 'PAID', admissionId: adm.id, userId: student.id, receiptNo: 'REC-' + uid('w2-fee'), paidAt: now } })
   const tuition = await db.payment.create({ data: { id: uid('w2-tuition'), invoiceNo: 'INV-' + uid('w2-tuition'), purpose: 'TUITION', description: 'QA TUITION', amount: 60, amountCents: 6000, status: 'UNPAID', admissionId: adm.id, userId: student.id } })
   const code = await db.paymentWaiverCode.create({ data: { id: uid('w2-code'), paymentId: tuition.id, codeHash: 'qa-verified-' + uid('w2-code'), codePreview: '••••-5678', waiverType: 'FULL_SCHOLARSHIP', requestedAmountCents: 6000, reason: 'QA verified approval', status: 'VERIFIED', verifiedById: admin.id, verifiedAt: now, issuedById: admin.id } })
+  const auditFault = await installMarkerFault(tuition.id, 'PAYMENT_WAIVER_APPROVED')
+  try {
+    await expect(approvePaymentWaiver({ waiverId: code.id, actor: admin })).rejects.toThrow('AUDIT_MARKER_FAULT')
+    expect((await db.payment.findUniqueOrThrow({ where: { id: tuition.id } })).status).toBe('UNPAID')
+    expect((await db.paymentWaiverCode.findUniqueOrThrow({ where: { id: code.id } })).status).toBe('VERIFIED')
+  } finally {
+    await removeMarkerFault(auditFault)
+  }
   // المحاولة الأولى: الإعفاء يلتزم، والتفعيل يتعطل بعطل العلامة.
   const fault = await installMarkerFault(adm.id)
   try {
@@ -128,9 +136,9 @@ pg('AUD-238-004: a VERIFIED approval with one marker failure then resume records
   expect(stuck.status).toBe('AWAITING_TUITION')
   expect(stuck.supervisorId).toBeNull()
   expect(await db.auditLog.count({ where: { entityId: adm.id, action: 'ADMISSION_SUPERVISOR_PLAN_DERIVED' } })).toBe(0)
-  expect(await db.auditLog.count({ where: { entityId: tuition.id, action: 'PAYMENT_WAIVER_APPROVED' } })).toBe(0)
+  expect(await db.auditLog.count({ where: { entityId: tuition.id, action: 'PAYMENT_WAIVER_APPROVED' } })).toBe(1)
   // الاستئناف: التفعيل يكتمل مرة واحدة، وسجل الاعتماد واحد باسم المعتمد الأصلي.
-  const resumed = await approvePaymentWaiver({ waiverId: code.id, actor: { id: admin.id, name: 'admin' } })
+  const resumed = await approvePaymentWaiver({ waiverId: code.id, actor: { id: planSup.id, name: 'resume operator' } })
   expect(resumed.id).toBe(tuition.id)
   expect(resumed.status).toBe('WAIVED')
   const after = await db.payment.findUniqueOrThrow({ where: { id: tuition.id } })
@@ -141,14 +149,15 @@ pg('AUD-238-004: a VERIFIED approval with one marker failure then resume records
   expect(codeAfter.approvedAt?.getTime()).toBe(codeAfterFailure.approvedAt?.getTime())
   const approvals = await db.auditLog.findMany({ where: { entityId: tuition.id, action: 'PAYMENT_WAIVER_APPROVED' } })
   expect(approvals.length).toBe(1)
-  expect(approvals[0].actorName).toBe('admin')
+  expect(approvals[0]).toMatchObject({ actorId: admin.id, actorName: 'admin' })
   const fresh = await db.admissionApplication.findUniqueOrThrow({ where: { id: adm.id } })
   expect(fresh.status).toBe('SUPERVISOR_ASSIGNED')
   expect(fresh.supervisorId).toBe(planSup.id)
   expect(await db.auditLog.count({ where: { entityId: adm.id, action: 'ADMISSION_SUPERVISOR_PLAN_DERIVED' } })).toBe(1)
   expect(await db.auditLog.count({ where: { entityId: adm.id, action: 'FINAL_REGISTRATION_BY_WAIVER' } })).toBe(1)
   expect(await db.enrollment.count({ where: { userId: student.id, programId: program.id } })).toBe(1)
-  expect(await db.notification.count({ where: { userId: student.id } })).toBe(1)
+  expect(await db.notification.count({ where: { userId: student.id, type: 'ADMISSION' } })).toBe(1)
+  expect(await db.notification.count({ where: { userId: student.id, type: 'PAYMENT' } })).toBe(1)
   expect(await db.emailLog.count({ where: { to: student.email } })).toBe(1)
 }, 30000)
 
@@ -189,7 +198,8 @@ pg('AUD-238-004: two concurrent resumes on the same waiver notify and email exac
   expect(await db.auditLog.count({ where: { entityId: adm.id, action: 'ADMISSION_SUPERVISOR_PLAN_DERIVED' } })).toBe(0)
   // أثر التفعيل مرة واحدة فقط: سجل واحد + تنبيه واحد + بريد واحد + التحاق واحد.
   expect(await db.auditLog.count({ where: { entityId: adm.id, action: 'FINAL_REGISTRATION_BY_WAIVER' } })).toBe(1)
-  expect(await db.notification.count({ where: { userId: student.id } })).toBe(1)
+  expect(await db.notification.count({ where: { userId: student.id, type: 'ADMISSION' } })).toBe(1)
+  expect(await db.notification.count({ where: { userId: student.id, type: 'PAYMENT' } })).toBe(1)
   expect(await db.emailLog.count({ where: { to: student.email } })).toBe(1)
   expect(await db.enrollment.count({ where: { userId: student.id, programId: program.id } })).toBe(1)
 }, 30000)

@@ -183,6 +183,7 @@ export async function GET(req: NextRequest) {
       })
 
     let enrolledProgramIds: string[] = []
+    const legacyBookProgramIds = new Set<string>()
     const activatedStudyProgramIds = new Set<string>()
     if (user) {
       const enrolls = await db.enrollment.findMany({
@@ -190,6 +191,7 @@ export async function GET(req: NextRequest) {
         select: {
           programId: true,
           status: true,
+          legacyBookAccess: true,
           cohortMemberships: {
             where: { releasedAt: null, cohort: { activatedAt: { not: null }, status: { not: 'CANCELLED' } } },
             select: { cohort: { select: { programId: true } } },
@@ -198,6 +200,7 @@ export async function GET(req: NextRequest) {
       })
       enrolledProgramIds = enrolls.map((e) => e.programId)
       for (const enrollment of enrolls) {
+        if (enrollment.legacyBookAccess && canReadEnrollmentStudy(enrollment)) legacyBookProgramIds.add(enrollment.programId)
         if (canReadEnrollmentStudy(enrollment) && enrollment.cohortMemberships.some((membership) => membership.cohort.programId === enrollment.programId)) {
           activatedStudyProgramIds.add(enrollment.programId)
         }
@@ -218,7 +221,8 @@ export async function GET(req: NextRequest) {
           || (user?.role === 'SUPERVISOR' && user.id === row.learningPlan?.supervisorId)
           || (user?.role === 'STUDENT' && activatedStudyProgramIds.has(row.id))
         const units = canSeeStudyDetails && Array.isArray(row.units) ? row.units : []
-        const books = canSeeStudyDetails && Array.isArray(row.books) ? row.books : []
+        const canSeeBooks = canSeeStudyDetails || (row.learningPlan?.progressiveMaterialsEnabled && legacyBookProgramIds.has(row.id))
+        const books = canSeeBooks && Array.isArray(row.books) ? row.books : []
         const assignments = canSeeStudyDetails && Array.isArray(row.assignments) ? row.assignments : []
         const studyGuides = canSeeStudyDetails && Array.isArray(row.studyGuides) ? row.studyGuides : []
         const programExams = canSeeStudyDetails && Array.isArray(row.programExams) ? row.programExams : []

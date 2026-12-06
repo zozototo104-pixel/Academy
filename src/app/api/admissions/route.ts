@@ -495,6 +495,7 @@ export async function POST(req: NextRequest) {
           education: educationValue,
           program: selectedTitle,
           programId: programRec?.id || null,
+          deferredStudyProgramId: deferredStudy ? programRec.id : null,
           specializationProgramId: specializationProgram?.id || null,
           documents: JSON.stringify(uniqueFiles.map((f) => f.docType)),
           notes: notes?.trim() ? String(notes).slice(0, 2000) : null,
@@ -710,7 +711,7 @@ export async function GET(req: NextRequest) {
           app.learningWaitingRegistration?.activatedAt === null) {
         cohortRegistration = 'RESERVED'
       } else if (isStudyProgram && app.status === 'AWAITING_TUITION' &&
-          !app.learningWaitingRegistration && app.programRef?.learningPlan?.deferredEnrollmentEnabled) {
+          !app.learningWaitingRegistration && app.deferredStudyProgramId && app.deferredStudyProgramId === app.programId && app.programRef?.learningPlan?.deferredEnrollmentEnabled) {
         cohortRegistration = 'DEFERRED'
       }
       const documentReplacementRequest = extractAdmissionDocumentReplacement(app.notes)

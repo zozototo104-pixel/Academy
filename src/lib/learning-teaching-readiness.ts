@@ -4,7 +4,7 @@ import {lectureZoomConfigurationProblem,defenseZoomUrl} from '@/lib/defense-zoom
 import type {Prisma} from '@prisma/client'
 import {isLecturesEnabledForProgram} from '@/lib/lectures/config'
 
-type Session={id:string;title:string;startsAt:Date;endsAt:Date;status:string;provider:string;deliveryMode:string;meetingUrl:string|null;meetingPasscode:string|null;lecturerId:string|null;updatedAt:Date;series:{id:string;active:boolean;programId:string;cohortId:string|null;supervisorId:string;updatedAt:Date};lecturer:{id:string;role:string;status:string;name:string}|null}
+type Session={id:string;title:string;startsAt:Date;endsAt:Date;status:string;provider:string;deliveryMode:string;meetingUrl:string|null;meetingPasscode:string|null;lecturerId:string|null;updatedAt:Date;series:{id:string;active:boolean;programId:string;cohortId:string|null;supervisorId:string;updatedAt:Date;unitId:string|null;unit:{programId:string;semester:number}|null};lecturer:{id:string;role:string;status:string;name:string}|null}
 type Staff={id:string;role:string;status:string;name:string}
 export function liveTeachingLinkValid(provider:string,raw:string|null){
   if(!raw||!validateMeetingVideo({provider,meetingUrl:raw}).ok)return false
@@ -30,6 +30,7 @@ export function firstTeachingSessionErrors(session:Session|null,staff:Staff|null
   if(!session)return ['firstLectureMissing']
   const issues:string[]=[]
   if(!session.series.active||session.series.cohortId!==cohort.id||session.series.programId!==cohort.programId)issues.push('lectureScope')
+  if(session.series.unitId && (session.series.unit?.programId !== cohort.programId || session.series.unit?.semester !== 1))issues.push('firstLectureSemester')
   if(!cohort.scheduledStartAt||session.startsAt<cohort.scheduledStartAt||session.endsAt<=now||session.endsAt<=session.startsAt||!['SCHEDULED','LIVE'].includes(session.status))issues.push('lectureTime')
   if(!staff||!['SUPERVISOR','ADMIN'].includes(staff.role)||staff.status!=='ACTIVE'||staff.id!==(session.lecturerId||session.series.supervisorId))issues.push('lecturerInactive')
   if(session.deliveryMode!=='EXTERNAL_LINK'||!liveTeachingLinkValid(session.provider,session.meetingUrl))issues.push('lectureLink')
@@ -48,7 +49,7 @@ export async function readTeachingReadiness(tx:Prisma.TransactionClient,cohortId
   if(cohort.status!=='SCHEDULE_APPROVED'||cohort.activatedAt||!cohort.scheduledStartAt||!cohort._count.waitingRegistrations||cohort._count.members)issues.push('cohortState')
   if(plan.status!=='APPROVED'||plan.revision!==cohort.planRevision||!plan.deferredEnrollmentEnabled||!plan.program.active||plan.supervisor.role!=='SUPERVISOR'||plan.supervisor.status!=='ACTIVE'||!['HUMAN_LED','HYBRID'].includes(plan.teachingMode)||plan.contentPolicy==='PRELOADED')issues.push('progressivePlan')
   if(!isLecturesEnabledForProgram(cohort.programId))issues.push('lecturesDisabled')
-  const session=await tx.lectureSession.findFirst({where:{series:{cohortId,programId:cohort.programId,active:true},deliveryMode:'EXTERNAL_LINK',status:{in:['SCHEDULED','LIVE']},startsAt:{gte:cohort.scheduledStartAt??now},endsAt:{gt:now}},include:{series:true,lecturer:{select:{id:true,name:true,role:true,status:true}}},orderBy:[{startsAt:'asc'},{id:'asc'}]})
+  const session=await tx.lectureSession.findFirst({where:{series:{cohortId,programId:cohort.programId,active:true},deliveryMode:'EXTERNAL_LINK',status:{in:['SCHEDULED','LIVE']},startsAt:{gte:cohort.scheduledStartAt??now},endsAt:{gt:now}},include:{series:{include:{unit:{select:{programId:true,semester:true}}}},lecturer:{select:{id:true,name:true,role:true,status:true}}},orderBy:[{startsAt:'asc'},{id:'asc'}]})
   const staff=session?(session.lecturerId?session.lecturer:await tx.user.findUnique({where:{id:session.series.supervisorId},select:{id:true,name:true,role:true,status:true}})):null
   issues.push(...firstTeachingSessionErrors(session,staff,cohort,now))
   const fingerprint=session&&staff?teachingSessionFingerprint(session,staff):null

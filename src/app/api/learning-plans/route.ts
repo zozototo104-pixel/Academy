@@ -1,6 +1,7 @@
 import { applyPolicyAmendment, hasLearningPlanPolicyUse, proposePolicySchema, decidePolicySchema, PolicyAmendmentError } from '@/lib/learning-plan-policy-amendment'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
+import { preserveLegacyStudyBooks } from '@/lib/learning-material-policy'
 import { usesProgressiveTeachingReadiness } from '@/lib/learning-launch-policy'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
@@ -152,7 +153,7 @@ export async function PATCH(req: NextRequest) {
         if (!fresh || fresh.revision !== input.revision) return 'STALE'
         if (fresh.deferredEnrollmentEnabled === input.enabled) return 'OK'
         if (input.enabled && (fresh.status !== 'APPROVED' || fresh.startPolicy === 'IMMEDIATE' || !fresh.program.active || fresh.supervisor.role !== 'SUPERVISOR' || fresh.supervisor.status !== 'ACTIVE')) return 'PLAN'
-        if (!input.enabled && (await tx.learningWaitingRegistration.count({where:{programId:plan.programId,activatedAt:null}}) || await tx.admissionApplication.count({where:{programId:plan.programId,status:{in:['UPLOADING_DOCUMENTS','AWAITING_FEE','UNDER_REVIEW','DOCUMENTS_NEED_REPLACEMENT','AWAITING_TUITION','PENDING']}}}))) return 'WAITING'
+        if (!input.enabled && (await tx.learningWaitingRegistration.count({where:{programId:plan.programId,activatedAt:null}}) || await tx.admissionApplication.count({where:{programId:plan.programId,deferredStudyProgramId:plan.programId,status:{in:['UPLOADING_DOCUMENTS','AWAITING_FEE','UNDER_REVIEW','DOCUMENTS_NEED_REPLACEMENT','AWAITING_TUITION','PENDING']}}}))) return 'WAITING'
         // Turning off an unused opt-in restores the ordinary book path. Once
         // a cohort has started or a release is scheduled, preserve its audience.
         const keepScopedMaterials = fresh.progressiveMaterialsEnabled && !input.enabled && Boolean(
@@ -164,6 +165,7 @@ export async function PATCH(req: NextRequest) {
           : keepScopedMaterials
         const changed = await tx.programLearningPlan.updateMany({where:{programId:plan.programId,revision:input.revision},data:{deferredEnrollmentEnabled:input.enabled,progressiveMaterialsEnabled,revision:{increment:1}}})
         if (changed.count!==1) return 'STALE'
+        if (progressiveMaterialsEnabled && !fresh.progressiveMaterialsEnabled) await preserveLegacyStudyBooks(tx, plan.programId)
         await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,action:'LEARNING_DEFERRED_ENROLLMENT_CHANGED',entity:'ProgramLearningPlan',entityId:plan.programId,details:JSON.stringify({enabled:input.enabled,revision:input.revision})}})
         return 'OK'
       },{isolationLevel:'Serializable'})
@@ -201,6 +203,7 @@ export async function PATCH(req: NextRequest) {
         data: { ...data, ...(input.action==='approve' && usesProgressiveTeachingReadiness(plan) ? {progressiveMaterialsEnabled:true} : {}), revision: { increment: 1 } },
       })
       if (result.count !== 1) return null
+      if (input.action === 'approve' && !plan.progressiveMaterialsEnabled && usesProgressiveTeachingReadiness(plan)) await preserveLegacyStudyBooks(tx, plan.programId)
       const decisionAction = input.action === 'return' ? RETURNED : input.action === 'reject' ? REJECTED : null
       await tx.auditLog.create({ data: {
         actorId: actor.id, actorName: actor.name, action: decisionAction ?? 'LEARNING_PLAN_UPDATED',

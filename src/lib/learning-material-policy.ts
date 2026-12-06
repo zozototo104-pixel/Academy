@@ -16,6 +16,13 @@ export function materialOverdue(status: MaterialStatus, sourcePresent: boolean, 
   return dueAt <= now && (status === 'EXPECTED' || !sourcePresent)
 }
 
+// Snapshot both sides when an ordinary program starts releasing books by cohort.
+// A subsequent upload or cohort enrollment does not acquire these rights.
+export async function preserveLegacyStudyBooks(tx: Prisma.TransactionClient, programId: string) {
+  await tx.book.updateMany({ where: { programId, availableToLegacyStudents: false }, data: { availableToLegacyStudents: true } })
+  await tx.enrollment.updateMany({ where: { programId, legacyBookAccess: false }, data: { legacyBookAccess: true } })
+}
+
 export const legacyBookProgram: Prisma.ProgramWhereInput = {
   OR: [{ learningPlan: null }, { learningPlan: { progressiveMaterialsEnabled: false } }],
 }
@@ -40,7 +47,11 @@ export function visibleStudyBooks(userId?: string): Prisma.BookWhereInput {
     enrollment: { userId, status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] } },
   }
   const activeCohort = { activatedAt: { not: null }, status: { not: 'CANCELLED' as const }, members: { some: member } }
-  return { OR: [legacy, {
+  const previouslyAvailable = {
+    availableToLegacyStudents: true,
+    program: { enrollments: { some: { userId, legacyBookAccess: true, status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] } } } },
+  }
+  return { OR: [legacy, previouslyAvailable, {
     learningMilestones: { some: {
       status: 'CONFIRMED', releasedAt: { not: null },
       // A release is an independent administrative decision. Reopening a

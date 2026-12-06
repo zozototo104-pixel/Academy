@@ -77,6 +77,7 @@ function cloneArray(items: Record<string, any>[]) {
 function paymentMatches(payment: Record<string, any>, where: Record<string, any>) {
   if (where.id?.in && !where.id.in.includes(payment.id)) return false
   if (typeof where.id === 'string' && payment.id !== where.id) return false
+  if (where.receiptNo === null && payment.receiptNo != null) return false
   if (where.invoiceNo && payment.invoiceNo !== where.invoiceNo) return false
   if (where.admissionId && payment.admissionId !== where.admissionId) return false
   if (typeof where.agentId === 'string' && payment.agentId !== where.agentId) return false
@@ -343,6 +344,7 @@ const db: any = {
       scholarshipLinks: cloneMap(scholarshipLinks),
       waiverCodes: cloneArray(waiverCodes),
       waiverAttempts: cloneArray(waiverAttempts),
+      audits: cloneArray(audits),
     }
     try {
       // Prisma's interactive transaction client is distinct from the root
@@ -359,6 +361,7 @@ const db: any = {
       replaceMap(scholarshipLinks, snapshot.scholarshipLinks)
       waiverCodes.splice(0, waiverCodes.length, ...snapshot.waiverCodes)
       waiverAttempts.splice(0, waiverAttempts.length, ...snapshot.waiverAttempts)
+      audits.splice(0, audits.length, ...snapshot.audits)
       throw error
     }
   },
@@ -710,7 +713,11 @@ const db: any = {
   },
   programExamAttempt: { count: async () => 0 },
   graduationRequest: { findUnique: async () => null },
-  auditLog: { create: async ({ data }: { data: Record<string, any> }) => ({ id: `audit-${audits.length + 1}`, ...data }) },
+  auditLog: { create: async ({ data }: { data: Record<string, any> }) => {
+    const row = { id: `audit-${audits.length + 1}`, ...data, actor: { id: data.actorId, name: data.actorName } }
+    audits.push(row)
+    return row
+  } },
   notification: { create: async ({ data }: { data: Record<string, any> }) => ({ id: `notification-${notifications.length + 1}`, ...data }) },
 }
 

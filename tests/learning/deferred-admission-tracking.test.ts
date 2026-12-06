@@ -5,6 +5,7 @@ let admin = true
 const record = {
   id: 'admission-fixture', reference: 'QA-TRACK-ADMISSION', status: 'SUPERVISOR_ASSIGNED',
   fullName: 'QA Student', email: 'student@example.test', phone: '1234567', program: 'QA',
+  programId: 'program', deferredStudyProgramId: null as string | null,
   programRef: { category: 'DIPLOMA', learningPlan: { deferredEnrollmentEnabled: true } },
   learningWaitingRegistration: { activatedAt: null as Date | null } as { activatedAt: Date | null } | null,
   payments: [], deliverables: [], files: [],
@@ -33,6 +34,13 @@ test('private admission tracking distinguishes waiting from actual activation wi
   expect((await track()).application).toMatchObject({ cohortRegistration: null,
     nextAction: 'تم تفعيل قيدك الدراسي. يمكنك متابعة البرنامج من بوابة الطالب.' })
   record.learningWaitingRegistration = null
+  record.status = 'AWAITING_TUITION'
+  expect((await track()).application.cohortRegistration).toBeNull()
+  record.deferredStudyProgramId = 'previous-program'
+  expect((await track()).application.cohortRegistration).toBeNull()
+  record.deferredStudyProgramId = record.programId
+  expect((await track()).application.cohortRegistration).toBe('DEFERRED')
+  record.status = 'SUPERVISOR_ASSIGNED'
   record.programRef.learningPlan.deferredEnrollmentEnabled = false
   expect((await track()).application).toMatchObject({ cohortRegistration: null,
     nextAction: 'تم تفعيل قيدك الدراسي. يمكنك متابعة البرنامج من بوابة الطالب.' })

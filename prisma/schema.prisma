@@ -1052,6 +1052,7 @@ model Enrollment {
   userId         String
   programId      String
   status         String    @default("ACTIVE") // ACTIVE | COMPLETED
+  legacyBookAccess Boolean @default(false)
   completedUnits String    @default("[]") // JSON array of unit ids
   examReadiness  String    @default("[]") // JSON array of semester numbers the student explicitly marked ready for
   renewedUntil   DateTime? // exact end of an approved program reopening
@@ -2334,6 +2335,7 @@ model AdmissionApplication {
   education  String // الحالة التعليمية: HIGH_SCHOOL | BACHELOR | MASTER | OTHER
   program    String // اسم البرنامج المختار
   programId  String? // ربط بكائن البرنامج (للتسعير والتسجيل النهائي التلقائي)
+  deferredStudyProgramId String? // Program whose deferred terms this applicant accepted
   programRef Program? @relation(fields: [programId], references: [id])
   // التخصص المطلوب للمعادلة (خدمة المعادلة فقط): مرجع إلى صف برنامج
   // دراسي — لا نص حر؛ يُملأ من نموذج التقديم، لا من قواعد القبول.
@@ -2633,6 +2635,7 @@ model SupervisorAssessmentAttemptWindow {
 // ===== الكتب المقررة والاختبارات الشاملة من الكتب =====
 
 model Book {
+  availableToLegacyStudents Boolean @default(false)
   id              String   @id @default(cuid())
   programId       String
   program         Program  @relation(fields: [programId], references: [id], onDelete: Cascade)

@@ -151,7 +151,7 @@ async function initializeAcademicEnrollment(tx: any, enrollment: {
 // PostgreSQL المعاملة عند P2002 ولا يصلح معها إلا إعادة تنفيذها كلها.
 async function createEnrollmentAfterRace(tx: any, userId: string, programId: string) {
   try {
-    return await tx.enrollment.create({ data: { userId, programId, status: 'ACTIVE' } })
+    return await tx.enrollment.create({ data: { userId, programId, status: 'ACTIVE', legacyBookAccess: true } })
   } catch (error: any) {
     if (error?.code !== 'P2002') throw error
     const winner = await tx.enrollment.findUnique({ where: { userId_programId: { userId, programId } } })
@@ -186,16 +186,15 @@ async function recordPlanSupervisorDerived(tx: any, app: { id: string; programId
 // أصلًا بمعاملته فلا يمر من هنا. تعيد true فقط إن غيّرت هذه المحاولة
 // الحالة فعلًا؛ محاولة متزامنة سبقتها تعيد false فلا تنبيه ولا بريد
 // ولا سجل تفعيل منها.
-async function writeActivationLink(tx: any, app: { id: string; programId?: string | null; status?: string | null }, newStatus: string, planSupervisorId: string, actor: { id?: string | null; name: string } | null): Promise<boolean> {
-  return await tx.$transaction(async (ttx: any) => {
-    const filled = await ttx.admissionApplication.updateMany({ where: { id: app.id, supervisorId: null, supervisorAt: null }, data: { status: newStatus, supervisorId: planSupervisorId, supervisorAt: new Date(), supervisionMode: 'HYBRID' } })
-    if (filled.count > 0) {
-      await recordPlanSupervisorDerived(ttx, app, planSupervisorId, 'SETTLEMENT', actor)
+async function writeActivationLink(tx: any, app: { id: string; programId?: string | null; status?: string | null }, newStatus: string, planSupervisorId: string | null, actor: { id?: string | null; name: string } | null): Promise<boolean> {
+  if (planSupervisorId) {
+    const filled = await tx.admissionApplication.updateMany({ where: { id: app.id, status: app.status, supervisorId: null, supervisorAt: null }, data: { status: newStatus, supervisorId: planSupervisorId, supervisorAt: new Date(), supervisionMode: 'HYBRID' } })
+    if (filled.count === 1) {
+      await recordPlanSupervisorDerived(tx, app, planSupervisorId, 'SETTLEMENT', actor)
       return true
     }
-    const moved = await ttx.admissionApplication.updateMany({ where: { id: app.id, status: app.status }, data: { status: newStatus } })
-    return moved.count > 0
-  })
+  }
+  return writeActivationStatusOnly(tx, app, newStatus)
 }
 
 // انتقال الحالة وحده، مشروطًا ببقاء الحالة كما قُرئت — محاولة متزامنة
@@ -283,7 +282,7 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     if (newStatus !== app.status) {
       const planSupervisorId = finalRegistration && linkedUserId ? await derivePlanSupervisorForActivation(tx, app) : null
       transitioned = planSupervisorId
-        ? await writeActivationLink(tx, app, newStatus, planSupervisorId, opts.actor || null)
+        ? await tx.$transaction((ttx: any) => writeActivationLink(ttx, app, newStatus, planSupervisorId, opts.actor || null))
         : await writeActivationStatusOnly(tx, app, newStatus)
     }
     if (payment && receiptNo && !opts.resume) {
@@ -362,23 +361,30 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     }
     if (!waiting) {
       const planSupervisorId = activated ? await derivePlanSupervisorForActivation(tx, app) : null
-      transitioned = planSupervisorId
-        ? await writeActivationLink(tx, app, newStatus, planSupervisorId, opts.actor || null)
-        : await writeActivationStatusOnly(tx, app, newStatus)
+      transitioned = await tx.$transaction(async (ttx: any) => {
+        if (!(await writeActivationLink(ttx, app, newStatus, planSupervisorId, opts.actor || null))) return false
+        await ttx.auditLog.create({ data: {
+          actorId: opts.actor?.id ?? null, actorName: opts.actor?.name ?? opts.source,
+          action: 'FINAL_REGISTRATION_BY_WAIVER', entity: 'AdmissionApplication', entityId: app.id,
+          details: `${app.reference} — ${app.program}`,
+        } })
+        return true
+      })
     }
     if (activated && transitioned && linkedUserId) {
       await notify(linkedUserId, 'ADMISSION', 'تم تفعيل تسجيلك بمنحة/إعفاء', `أصبح تسجيلك في «${app.program}» فعالاً.`, 'dashboard')
       const student = await tx.user.findUnique({ where: { id: linkedUserId }, select: { email: true, name: true } }).catch(() => null)
       if (student) await emailFinalRegistration(student.email, student.name, app.program)
     }
-    if (!waiting && transitioned) await audit(opts.actor || { name: opts.source }, 'FINAL_REGISTRATION_BY_WAIVER', 'AdmissionApplication', app.id, `${app.reference} — ${app.program}`)
   }
 
   const waived = all.find((p: any) => p.status === 'WAIVED' && !p.receiptNo)
   if (waived) {
     const receiptNo = await nextReceiptNo()
-    await tx.payment.update({ where: { id: waived.id }, data: { receiptNo, method: 'WAIVER', paidAt: new Date() } }).catch(() => null)
-    if (linkedUserId) await notify(linkedUserId, 'PAYMENT', 'تم اعتماد الإعفاء/المنحة', `تمت تسوية الفاتورة ${waived.invoiceNo} كإعفاء/منحة بقيمة 0$ — رقم الإيصال ${receiptNo}.`, 'dashboard')
+    const receipt = await tx.payment.updateMany({
+      where: { id: waived.id, status: 'WAIVED', receiptNo: null }, data: { receiptNo, method: 'WAIVER', paidAt: new Date() },
+    })
+    if (receipt.count === 1 && linkedUserId) await notify(linkedUserId, 'PAYMENT', 'تم اعتماد الإعفاء/المنحة', `تمت تسوية الفاتورة ${waived.invoiceNo} كإعفاء/منحة بقيمة 0$ — رقم الإيصال ${receiptNo}.`, 'dashboard')
   }
   return { admissionId: app.id, userId: linkedUserId, allSettled, feeSettled, tuitionSettled }
 }

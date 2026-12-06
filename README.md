@@ -61,7 +61,7 @@
 |--------|---------|
 | الإطار | **Next.js 16** (App Router) + TypeScript 5 |
 | الواجهة | Tailwind CSS 4 + shadcn/ui + Lucide — RTL عربي بالكامل + PWA |
-| قاعدة البيانات | **Prisma ORM** (SQLite للتطوير — جاهز لـ PostgreSQL/MySQL بالإنتاج) |
+| قاعدة البيانات | **PostgreSQL** عبر **Prisma ORM** للتطوير والإنتاج |
 | الذكاء الاصطناعي | طبقة `src/lib/ai.ts` قابلة للتبديل (محادثة، تصحيح، توليد أسئلة، RAG، TTS/ASR) |
 | الفيديو | WebRTC mesh + إشارات عبر قاعدة البيانات + TURN/STUN مهيأ |
 | الدفع | Stripe/PayPal REST + Webhook + SANDBOX |
@@ -89,7 +89,8 @@ prisma/schema.prisma    # 25+ نموذجاً (User, Program, AdmissionApplicatio
 bun install          # أو: npm install
 
 # 2) قاعدة البيانات + البيانات الأولية
-cp .env.example .env # عدّل ما يلزم قبل التشغيل
+cp .env.example .env
+# اضبط DATABASE_URL لاتصال التطبيق وDIRECT_URL لاتصال Prisma المباشر بقاعدة PostgreSQL المحلية
 bun run db:push
 # اختياري لإنشاء أدمن جديد في قاعدة فارغة فقط:
 # AACT_SEED_ADMIN_EMAIL="admin@example.com" AACT_SEED_ADMIN_PASSWORD="StrongPasswordHere" bun run db:seed
@@ -108,7 +109,7 @@ bun run dev          # http://localhost:3000
 bun run build
 bun run start
 ```
-- غيّر `DATABASE_URL` إلى PostgreSQL/MySQL وشفّر الاتصال
+- اضبط `DATABASE_URL` و`DIRECT_URL` على قاعدة PostgreSQL الإنتاجية مع تشفير الاتصال.
 - اضبط تخزين الملفات الخارجي قبل استقبال ملفات حقيقية: `AACT_S3_ENDPOINT` و`AACT_S3_BUCKET` و`AACT_S3_ACCESS_KEY_ID` و`AACT_S3_SECRET_ACCESS_KEY`، مع `AACT_STORAGE_PUBLIC_BASE_URL` إن كان لديك نطاق عام للحاوية. للتجارب المحلية فقط يمكن تفعيل `AACT_ALLOW_LOCAL_UPLOADS=true`.
 - فعّل HTTPS (شرط عمل الكاميرا/المايك/WebRTC)
 - أدخل مفاتيح الدفع وSMTP وخادم TURN من **لوحة الإدارة → إعدادات النظام** (أو `.env`)

@@ -106,6 +106,7 @@ pgTest('publish a new human-led programme for deferred admission without approvi
   const app=await raw.admissionApplication.findFirstOrThrow({where:{programId:pid,userId:student.id}})
   expect(app.status).toBe('AWAITING_FEE')
   expect(app.reference).toBe(accepted.body.reference)
+  expect(app.deferredStudyProgramId).toBe(pid)
   const receipt=await raw.auditLog.findFirstOrThrow({where:{entityId:app.id,action:'DEFERRED_STUDY_ACKNOWLEDGED'}})
   expect(JSON.parse(receipt.details||'{}').programId).toBe(pid)
   expect(JSON.parse(receipt.details||'{}').notice).toContain('لا تبدأ الدراسة')

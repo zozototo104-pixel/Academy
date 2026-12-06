@@ -3,7 +3,7 @@ import {liveTeachingLinkValid,firstTeachingSessionErrors,teachingSessionFingerpr
 const now=new Date('2026-12-05T10:00:00Z'),start=new Date('2026-12-05T11:00:00Z'),end=new Date('2026-12-05T12:00:00Z')
 const cohort={id:'c',programId:'p',scheduledStartAt:start}
 const staff={id:'s',role:'SUPERVISOR',status:'ACTIVE',name:'Teacher'}
-const session={id:'l',title:'First class',startsAt:start,endsAt:end,status:'SCHEDULED',provider:'ZOOM',deliveryMode:'EXTERNAL_LINK',meetingUrl:'https://us02web.zoom.us/j/12345678901',meetingPasscode:'example',lecturerId:null,updatedAt:now,series:{id:'series',active:true,programId:'p',cohortId:'c',supervisorId:'s',updatedAt:now},lecturer:null}
+const session={id:'l',title:'First class',startsAt:start,endsAt:end,status:'SCHEDULED',provider:'ZOOM',deliveryMode:'EXTERNAL_LINK',meetingUrl:'https://us02web.zoom.us/j/12345678901',meetingPasscode:'example',lecturerId:null,updatedAt:now,series:{id:'series',active:true,programId:'p',cohortId:'c',supervisorId:'s',updatedAt:now,unitId:null,unit:null},lecturer:null}
 describe('first teaching session readiness',()=>{
   test('checks actual live teaching links, not marketing pages',()=>{
     expect(liveTeachingLinkValid('ZOOM',session.meetingUrl)).toBe(true)
@@ -17,6 +17,12 @@ describe('first teaching session readiness',()=>{
   })
   test('rejects wrong cohort, expired or cancelled meetings and inactive lecturer',()=>{
     expect(firstTeachingSessionErrors(session,staff,cohort,now)).toEqual([])
+    const linked = (programId:string, semester:number) => ({
+      ...session, series: {...session.series, unitId:'unit', unit:{programId,semester}},
+    })
+    expect(firstTeachingSessionErrors(linked('p',1),staff,cohort,now)).toEqual([])
+    expect(firstTeachingSessionErrors(linked('p',2),staff,cohort,now)).toContain('firstLectureSemester')
+    expect(firstTeachingSessionErrors(linked('other',1),staff,cohort,now)).toContain('firstLectureSemester')
     expect(firstTeachingSessionErrors(null,staff,cohort,now)).toContain('firstLectureMissing')
     expect(firstTeachingSessionErrors({...session,status:'CANCELLED'},staff,cohort,now)).toContain('lectureTime')
     expect(firstTeachingSessionErrors(session,staff,{...cohort,id:'other'},now)).toContain('lectureScope')

@@ -287,7 +287,7 @@ pgTest('AI catalogue and student context never disclose unreleased progressive b
   expect(await db.programExam.count({where:{id:examId}})).toBe(1)
 })
 
-pgTest('turning off unused deferred enrollment restores the ordinary catalog and file access', async () => {
+pgTest('changing to progressive releases preserves only the books the existing students could already read', async () => {
   await db.programLearningPlan.create({data:{
     programId:classic, supervisorId:supervisor.id, status:'APPROVED',
     approvedAt:new Date(), startPolicy:'MANUAL', teachingMode:'HUMAN_LED', contentPolicy:'PROGRESSIVE',
@@ -297,13 +297,23 @@ pgTest('turning off unused deferred enrollment restores the ordinary catalog and
   actor=admin
   expect((await deferred(classic,1,true)).status).toBe(200)
   actor=first
+  const futureBook=await db.book.create({data:{programId:classic,title:'Future book',semester:1,link:'https://example.test/reading'}})
+  expect(await books(classic)).toEqual([classic+'-book'])
+  await checkFile(classic+'-book',302)
+  await checkFile(futureBook.id,404)
+  actor=outsider
+  expect(await books(classic)).toEqual([])
+  await checkFile(classic+'-book',403)
+  await db.enrollment.create({data:{userId:outsider.id,programId:classic,status:'ACTIVE'}})
   expect(await books(classic)).toEqual([])
   await checkFile(classic+'-book',404)
+  await checkFile(futureBook.id,404)
   actor=admin
   expect((await deferred(classic,2,false)).status).toBe(200)
   expect(await db.programLearningPlan.findUniqueOrThrow({where:{programId:classic},select:{deferredEnrollmentEnabled:true,progressiveMaterialsEnabled:true}}))
     .toEqual({deferredEnrollmentEnabled:false,progressiveMaterialsEnabled:false})
   actor=first
-  expect(await books(classic)).toEqual([classic+'-book'])
+  expect(await books(classic)).toEqual([classic+'-book',futureBook.id])
   await checkFile(classic+'-book',302)
+  await checkFile(futureBook.id,302)
 })

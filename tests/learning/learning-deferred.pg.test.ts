@@ -8,7 +8,7 @@ const pgTest=url?test:test.skip
 const raw=new PrismaClient({datasources:{db:{url:url||'postgresql://unused@127.0.0.1:1/flexible_ci'}}})
 const tag='defer-'+crypto.randomUUID()
 const admin={id:tag+'-admin',name:'Admin',role:'ADMIN'},supervisor={id:tag+'-supervisor',name:'Supervisor',role:'SUPERVISOR'}
-const students=[1,2,3,4].map(n=>({id:tag+'-student-'+n,name:'Student '+n,role:'STUDENT'}))
+const students=[1,2,3,4,5].map(n=>({id:tag+'-student-'+n,name:'Student '+n,role:'STUDENT'}))
 const pid=tag+'-program',legacyPid=tag+'-legacy'
 const uid=[admin.id,supervisor.id,...students.map(s=>s.id)]
 const ids=students.map((s,i)=>tag+'-app-'+i)
@@ -28,17 +28,18 @@ const seriesRoute=await import('../../src/app/api/admin/lectures/series/route')
 const oldFlag=process.env.LECTURES_ENABLED,oldPilot=process.env.LECTURES_PILOT_PROGRAM_IDS
 process.env.LECTURES_ENABLED='true';delete process.env.LECTURES_PILOT_PROGRAM_IDS
 const request=(path:string,method='GET',body?:unknown)=>new NextRequest('http://localhost/api/'+path,{method,...(body?{body:JSON.stringify(body),headers:{'content-type':'application/json'}}:{})})
+async function createApplicant(i:number, acknowledged:boolean) {
+  const user=students[i],programId=i===3?legacyPid:pid
+  await raw.admissionApplication.create({data:{id:ids[i],reference:ids[i],fullName:user.name,email:user.id+'@example.test',phone:'000',country:'TEST',education:'HIGH_SCHOOL',program:programId,programId,deferredStudyProgramId:acknowledged?programId:null,userId:user.id,status:'AWAITING_TUITION',approvedAt:new Date(Date.now()-86400000),thesisDeadline:new Date(Date.now()+30*86400000)}})
+  await raw.payment.createMany({data:[{purpose:'APPLICATION_FEE',amount:30,status:'PAID'},{purpose:'TUITION',amount:350,status:i===2?'UNPAID':'PAID'}].map(p=>({...p,userId:user.id,admissionId:ids[i],description:p.purpose,invoiceNo:ids[i]+'-'+p.purpose}))})
+}
 beforeAll(async()=>{
   if(!url)return
   await raw.user.createMany({data:[admin,supervisor,...students].map(u=>({...u,email:u.id+'@example.test',password:'disposable-test'}))})
   await raw.program.createMany({data:[pid,legacyPid].map(id=>({id,slug:id,titleAr:id,description:'Disposable test program',category:'DIPLOMA',price:350,semestersCount:2,academicApproved:true,academicReadinessStatus:'APPROVED'}))})
   await raw.programLearningPlan.create({data:{programId:pid,supervisorId:supervisor.id,teachingMode:'HUMAN_LED',contentPolicy:'PROGRESSIVE',startPolicy:'MINIMUM',minimumStudents:2,maximumStudents:2,outline:'Lectures',assessmentPlan:'Existing rules',status:'APPROVED',approvedAt:new Date()}})
-  const previous=new Date(Date.now()-86400000)
-  for(let i=0;i<students.length;i++){
-    const user=students[i],programId=i===3?legacyPid:pid
-    await raw.admissionApplication.create({data:{id:ids[i],reference:ids[i],fullName:user.name,email:user.id+'@example.test',phone:'000',country:'TEST',education:'HIGH_SCHOOL',program:programId,programId,userId:user.id,status:'AWAITING_TUITION',approvedAt:previous,thesisDeadline:new Date(Date.now()+30*86400000)}})
-    await raw.payment.createMany({data:[{purpose:'APPLICATION_FEE',amount:30,status:'PAID'},{purpose:'TUITION',amount:350,status:i===2?'UNPAID':'PAID'}].map(p=>({...p,userId:user.id,admissionId:ids[i],description:p.purpose,invoiceNo:ids[i]+'-'+p.purpose}))})
-  }
+  await createApplicant(3,false)
+  await createApplicant(4,false)
 })
 afterAll(async()=>{
   if(url){
@@ -66,10 +67,13 @@ afterAll(async()=>{
 
 pgTest('deferred admissions remain unstarted until an eligible approved cohort is launched atomically',async()=>{
   const reserve=(i:number)=>reserveDeferredAdmission(raw,ids[i],students[i].id,i===3?legacyPid:pid)
-  expect(await reserve(0)).toBe(false)
+  expect(await reserve(4)).toBe(false)
   expect(await reserve(3)).toBe(false)
   const toggle=(revision:number,enabled:boolean)=>plans.PATCH(request('learning-plans','PATCH',{programId:pid,revision,action:'deferred',enabled}))
   expect((await toggle(1,true)).status).toBe(200)
+  expect(await reserve(4)).toBe(false)
+  expect(await raw.learningWaitingRegistration.count({where:{admissionId:ids[4]}})).toBe(0)
+  for(const i of [0,1,2]) await createApplicant(i,true)
   const first=await Promise.all([reserve(0),reserve(0)])
   expect(first).toEqual([true,true])
   expect(await reserve(1)).toBe(true)
@@ -196,6 +200,11 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   const recommend=(revision:number)=>decide('recommend',revision,{sessionId:session.id,note:'Verified instructor and progressive teaching schedule'})
   expect((await recommend(0)).status).toBe(409)
   await raw.lectureSession.update({where:{id:session.id},data:{meetingUrl:'https://zoom.us/j/12345678901'}})
+  const openingUnit=await raw.unit.create({data:{programId:pid,title:'Opening lecture',order:1,semester:2,content:'[]'}})
+  await raw.lectureSeries.update({where:{id:seriesId},data:{unitId:openingUnit.id}})
+  expect((await (await getReadiness()).json()).issues).toContain('firstLectureSemester')
+  expect((await recommend(0)).status).toBe(409)
+  await raw.unit.update({where:{id:openingUnit.id},data:{semester:1}})
   actor=students[0]
   expect((await getReadiness()).status).toBe(403)
   actor={...supervisor,id:'unassigned-supervisor'}
@@ -254,6 +263,10 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
     expect((await rejected.json()).issues).toContain('teachingReadiness')
     expect(await beforeLaunch()).toEqual(before)
   }
+  // A later change to the unit must invalidate an already approved opening session.
+  await raw.unit.update({where:{id:openingUnit.id},data:{semester:2}})
+  await unchanged()
+  await raw.unit.update({where:{id:openingUnit.id},data:{semester:1}})
   await raw.lectureSession.update({where:{id:session.id},data:{meetingUrl:'https://zoom.us/j/12345678903'}})
   await unchanged()
   await raw.lectureSession.update({where:{id:session.id},data:{status:'CANCELLED'}})
@@ -305,6 +318,11 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   await raw.learningCohortMember.updateMany({where:{cohortId:c.id,enrollmentId:enrolled.id},data:{releasedAt:new Date()}})
   expect((await financeView(c.id,'enrollmentId',enrolled.id)).status).toBe(404)
   actor=admin
+  const {finalizeAdmissionAfterSettlement}=await import('../../src/lib/settle-payment')
+  await finalizeAdmissionAfterSettlement(raw,ids[4],{source:'PAYMENT',resume:true})
+  expect(await raw.learningWaitingRegistration.count({where:{admissionId:ids[4]}})).toBe(0)
+  expect(await raw.enrollment.findUniqueOrThrow({where:{userId_programId:{userId:students[4].id,programId:pid}}}))
+    .toMatchObject({status:'ACTIVE',legacyBookAccess:true})
 
 })
 
@@ -316,7 +334,7 @@ pgTest('actual settlement finalization reserves scholarship and approved install
   ids.push(...financeIds)
   await raw.user.createMany({data:financeStudents.map(s=>({...s,email:s.id+'@example.test',password:'disposable-test'}))})
   for(const [i,s] of financeStudents.entries()){
-    await raw.admissionApplication.create({data:{id:financeIds[i],reference:financeIds[i],fullName:s.name,email:s.id+'@example.test',phone:'000',country:'TEST',education:'HIGH_SCHOOL',program:pid,programId:pid,userId:s.id,status:'AWAITING_TUITION',approvedAt:new Date()}})
+    await raw.admissionApplication.create({data:{id:financeIds[i],reference:financeIds[i],fullName:s.name,email:s.id+'@example.test',phone:'000',country:'TEST',education:'HIGH_SCHOOL',program:pid,programId:pid,deferredStudyProgramId:pid,userId:s.id,status:'AWAITING_TUITION',approvedAt:new Date()}})
     await raw.payment.create({data:{purpose:'APPLICATION_FEE',amount:30,status:'PAID',description:'QA fee',userId:s.id,admissionId:financeIds[i],invoiceNo:financeIds[i]+'-fee'}})
   }
   await raw.payment.create({data:{purpose:'TUITION',amount:0,originalAmount:350,waivedAmount:350,waiverType:'FULL_SCHOLARSHIP',waiverStatus:'APPROVED',status:'WAIVED',description:'QA approved scholarship',userId:financeStudents[0].id,admissionId:financeIds[0],invoiceNo:financeIds[0]+'-tuition',receiptNo:financeIds[0]+'-receipt'}})
