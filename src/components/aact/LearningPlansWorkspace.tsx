@@ -15,6 +15,7 @@ import { LearningMaterialsWorkspace } from './LearningMaterialsWorkspace'
 import { LearningLecturersWorkspace, OwnLecturerWorkspace } from './LearningLecturersWorkspace'
 import { ManageCohortSupervision, OwnCohortSupervision } from './LearningCohortSupervisionWorkspace'
 import { LearningAcademicWorkspace } from './LearningAcademicWorkspace'
+import { LearningPermissionsTable } from './LearningPermissionsTable'
 
 type Option = { id: string; name: string }
 type Program = { id: string; titleAr: string }
@@ -188,5 +189,6 @@ export function LearningPlansWorkspace({surface}:{surface:'admin'|'supervisor'})
       academic:!loading&&<LearningAcademicWorkspace key={'academic:'+plan.programId+':'+plan.revision} programId={plan.programId}/>,
     }}/>}
     {!admin&&<><OwnCohortSupervision/><OwnLecturerWorkspace/></>}
+    <LearningPermissionsTable />
   </section>
 }
