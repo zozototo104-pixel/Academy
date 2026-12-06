@@ -8,6 +8,7 @@ import { readWaitingEligibility } from '@/lib/learning-waiting-registration'
 import { launchErrors, usesProgressiveTeachingReadiness } from '@/lib/learning-launch-policy'
 import { readTeachingReadiness } from '@/lib/learning-teaching-readiness'
 import { notifyLearningStaff } from '@/lib/learning-notices'
+import { ADMISSION_SUPERVISOR_PLAN_DERIVED, derivePlanSupervisorId } from '@/lib/admission-supervisor-linking'
 import { isAactTestEmail } from '@/lib/prod-safety'
 
 const schema=z.object({cohortId:z.string().trim().min(1).max(100),revision:z.number().int().positive()}).strict()
@@ -62,8 +63,15 @@ export async function POST(req:NextRequest){
         // Preserve the pre-reservation elapsed time; exclude only the actual
         // waiting interval from an existing thesis deadline.
         const deadline=app.thesisDeadline?new Date(app.thesisDeadline.getTime()+Math.max(0,now.getTime()-row.reservedAt.getTime())):null
-        const changed=await tx.admissionApplication.updateMany({where:{id:app.id,status:'AWAITING_TUITION',userId:row.userId,programId:row.programId},data:{status:app.supervisorId?'THESIS':'SUPERVISOR_ASSIGNED',thesisDeadline:deadline}})
+        // التعبئة التلقائية (إصلاح الجذر): عند التفعيل يُكتب مشرف الخطة
+        // المعتمدة مشرفًا فرديًا للطالب، فقط إن لم يكن له مشرف مسمّى ولا
+        // قرار إداري سابق؛ مشرف الدفعة لا يُكتب أبدًا.
+        const planSupervisorId = (!app.supervisorId && !app.supervisorAt) ? await derivePlanSupervisorId(tx as any, row.programId) : null
+        const statusData: { status: string; thesisDeadline: Date | null; supervisorId?: string; supervisorAt?: Date; supervisionMode?: string } = { status: app.supervisorId ? 'THESIS' : 'SUPERVISOR_ASSIGNED', thesisDeadline: deadline }
+        if (planSupervisorId) { statusData.supervisorId = planSupervisorId; statusData.supervisorAt = now; statusData.supervisionMode = 'HYBRID' }
+        const changed=await tx.admissionApplication.updateMany({where:{id:app.id,status:'AWAITING_TUITION',userId:row.userId,programId:row.programId},data:statusData})
         if(changed.count!==1)throw new LaunchError('تغيرت حالة القبول',409)
+        if (planSupervisorId) await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: ADMISSION_SUPERVISOR_PLAN_DERIVED, entity: 'AdmissionApplication', entityId: app.id, details: JSON.stringify({ planSupervisorId, programId: row.programId, source: 'LAUNCH' }) } })
         if(!isAactTestEmail(app.email))await tx.notification.create({data:{userId:row.userId,type:'ADMISSION',title:'بدأت الدراسة في دفعتك',body:'برنامج «'+program.titleAr+'» — تم تفعيل تسجيلك وتبدأ مدة الدراسة من اليوم.',link:'dashboard'}})
       }
       await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,action:'LEARNING_COHORT_ACTIVATED',entity:'LearningCohort',entityId:cohortId,details:JSON.stringify({activatedAt:now,students:rows.length,revision})}})
