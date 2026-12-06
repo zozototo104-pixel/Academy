@@ -305,7 +305,7 @@ createRoot(document.getElementById('root')!).render(role === 'my-lectures' ? <St
     let policyDecision:'PENDING'|'RETURNED'|null=null
     const policyRow=()=>({id:'policy-sample',baseRevision:3,proposedByName:'مشرف اختبار',reason:'تدرج المواد المقترح',status:policyDecision,previousTeachingMode:plan.teachingMode,previousContentPolicy:plan.contentPolicy,teachingMode:'HUMAN_LED',contentPolicy:'MIXED',decidedByName:policyDecision==='RETURNED'?'الإدارة':null,decisionReason:policyDecision==='RETURNED'?'وضّح توزيع المواد':null})
     const baseCohort = {revision:1,planRevision:3,startPolicy:'MINIMUM',minimumStudents:2,maximumStudents:4,plannedStartAt:null,stalePlan:false}
-    const cohorts = [{...baseCohort,id:'active',title:'الدفعة النشطة',status:'SCHEDULE_APPROVED',activatedAt:date,scheduledStartAt:date,eligibleCount:2,members:[{enrollmentId:'enrolled-a',name:'طالب اختبار أول',eligible:true},{enrollmentId:'enrolled-b',name:'طالب اختبار ثان',eligible:true}],waiting:[]},{...baseCohort,id:'waiting',title:'الدفعة الجديدة',status:'COLLECTING',activatedAt:null,scheduledStartAt:null,eligibleCount:0,members:[],waiting:[{admissionId:'waiting-a',name:'طالب في الانتظار'}]}]
+    const cohorts = [{...baseCohort,id:'active',title:'الدفعة النشطة',status:'SCHEDULE_APPROVED',activatedAt:date,scheduledStartAt:date,eligibleCount:2,members:[{enrollmentId:'enrolled-a',name:'طالب اختبار أول',eligible:true},{enrollmentId:'enrolled-b',name:'طالب اختبار ثان',eligible:true}],waiting:[]},{...baseCohort,id:'waiting',title:'الدفعة الجديدة',status:'COLLECTING',activatedAt:null,scheduledStartAt:null,eligibleCount:0,members:[],waiting:[{admissionId:'waiting-a',name:'طالب في الانتظار',eligible:true}]}]
     const book = {id:'book',title:'كتاب اختباري للقيادة وإدارة المؤسسات',semester:1,linkReadStatus:'TEXT_EXTRACTED'}
     await page.route('**/*', async route => {
       const req=route.request(), u=new URL(req.url())
@@ -399,7 +399,9 @@ createRoot(document.getElementById('root')!).render(role === 'my-lectures' ? <St
         await expect(overview.locator('dd').getByText('تجميع الطلاب',{exact:true})).toBeVisible()
         await expect(overview.getByRole('heading',{name:'الدفعات الدراسية للبرنامج'})).toBeVisible()
         await expect(overview.getByText(/المتبقي لاستكمال الحد الأدنى: 1/)).toBeVisible()
-        await expect(overview.getByRole('button',{name:'رفع الموعد للاعتماد'})).toBeDisabled()
+        const recommendSchedule = overview.getByRole('button',{name:'رفع الموعد للاعتماد'})
+        if (role === 'admin') await expect(recommendSchedule).toHaveCount(0)
+        else await expect(recommendSchedule).toBeDisabled()
         await expect(overview.getByRole('button',{name:'إطلاق الدراسة',exact:true})).toHaveCount(0)
         await overview.getByRole('tab',{name:'الكتب والمواد'}).click()
         await expect(overview.getByRole('heading',{name:'مادة معتمدة منشورة'})).toBeVisible()
