@@ -27,7 +27,7 @@
  *
  * Environment:
  *   GRANTS_PG_TEST_DATABASE_URL — optional. Otherwise a disposable docker
- *     postgres:16 container is started on port 55434 and removed at exit.
+ *     postgres:16 container uses a Docker-assigned loopback port and is removed at exit.
  *   Safety: refuses to run unless the host is localhost AND the database
  *     name carries "test" as a whole token AND no "prod" marker — a
  *     substring rule is not a guard ("official_production" contains "ci").
@@ -36,10 +36,10 @@
  * 2 = environment could not be prepared.
  */
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 
 const ENV_URL = process.env.GRANTS_PG_TEST_DATABASE_URL || ''
-const DOCKER_CONTAINER = `aact-grants-pg-${process.pid}`
-const DOCKER_URL = 'postgresql://grants_test:grants_test_only@localhost:55434/academy_grants_test'
+const DOCKER_CONTAINER = `aact-grants-pg-${process.pid}-${randomUUID().slice(0, 12)}`
 const PG_READY_DEADLINE_MS = 90_000
 
 const failures: string[] = []
@@ -100,14 +100,13 @@ async function resolveDatabaseUrl(): Promise<string> {
     console.log('[STAGE 0] Using GRANTS_PG_TEST_DATABASE_URL from the environment')
     return assertSafeDatabaseUrl(ENV_URL)
   }
-  console.log(`[STAGE 0] Starting disposable docker postgres:16 as ${DOCKER_CONTAINER} on port 55434`)
-  await runCommand('docker', ['rm', '-f', DOCKER_CONTAINER])
+  console.log(`[STAGE 0] Starting disposable docker postgres:16 as ${DOCKER_CONTAINER} with an isolated loopback port`)
   const run = await runCommand('docker', [
     'run', '-d', '--name', DOCKER_CONTAINER,
     '-e', 'POSTGRES_USER=grants_test',
     '-e', 'POSTGRES_PASSWORD=grants_test_only',
     '-e', 'POSTGRES_DB=academy_grants_test',
-    '-p', '55434:5432',
+    '-p', '127.0.0.1::5432',
     'postgres:16',
   ])
   if (run.code !== 0) {
@@ -121,7 +120,12 @@ async function resolveDatabaseUrl(): Promise<string> {
     if (Date.now() > deadline) throw new StageError('[ENV] GRANTS_PG stage 0: PostgreSQL did not become ready in time')
     await sleep(1000)
   }
-  return DOCKER_URL
+  const mapping = await runCommand('docker', ['port', DOCKER_CONTAINER, '5432/tcp'])
+  const binding = /^127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(mapping.stdout.trim())
+  if (mapping.code !== 0 || !binding || Number(binding[1]) > 65535) {
+    throw new StageError('[ENV] GRANTS_PG stage 0: Docker did not report a valid loopback port; refusing to use an unknown database')
+  }
+  return assertSafeDatabaseUrl(`postgresql://grants_test:grants_test_only@127.0.0.1:${binding[1]}/academy_grants_test`)
 }
 
 // The reservation transaction, mirroring reserveGrantOperation in
