@@ -170,10 +170,10 @@ async function derivePlanSupervisorForActivation(tx: any, app: { supervisorId?: 
   return derivePlanSupervisorId(tx, app.programId)
 }
 
-// سجل العلامة الذي يثبت مصدر الإشراف (لإعادة الاشتقاق عند تغيير مشرف
-// الخطة، ولقائمة الفجوات) — يُكتب مباشرة عبر tx لا عبر مساعد audit
-// الذي يستخدم العميل العام ويبتلع الأخطاء.
-async function recordPlanSupervisorDerived(tx: any, app: { id: string; programId?: string | null }, planSupervisorId: string, source: 'SETTLEMENT' | 'LAUNCH' | 'PLAN_SETTINGS', actor: { id?: string | null; name: string } | null, previousId?: string | null) {
+// سجل العلامة الذي يثبت مصدر الإشراف (لقائمة الفجوات وإثبات المصدر) —
+// يُكتب مباشرة عبر tx لا عبر مساعد audit الذي يستخدم العميل العام
+// ويبتلع الأخطاء. تغيير مشرف الخطة لاحقًا لا يحرّك هذا الربط أبدًا.
+async function recordPlanSupervisorDerived(tx: any, app: { id: string; programId?: string | null }, planSupervisorId: string, source: 'SETTLEMENT' | 'LAUNCH', actor: { id?: string | null; name: string } | null, previousId?: string | null) {
   await tx.auditLog.create({ data: { actorId: actor?.id ?? null, actorName: actor?.name ?? source, action: ADMISSION_SUPERVISOR_PLAN_DERIVED, entity: 'AdmissionApplication', entityId: app.id, details: JSON.stringify({ planSupervisorId, previousId: previousId ?? null, programId: app.programId ?? null, source }) } })
 }
 
@@ -253,10 +253,18 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
 
     if (newStatus !== app.status) {
       const planSupervisorId = finalRegistration && linkedUserId ? await derivePlanSupervisorForActivation(tx, app) : null
-      const data: any = { status: newStatus }
-      if (planSupervisorId) { data.supervisorId = planSupervisorId; data.supervisorAt = new Date(); data.supervisionMode = 'HYBRID' }
-      await tx.admissionApplication.update({ where: { id: app.id }, data })
-      if (planSupervisorId) await recordPlanSupervisorDerived(tx, app, planSupervisorId, 'SETTLEMENT', opts.actor || null)
+      if (planSupervisorId) {
+        // الكتابة مشروطة ببقاء الحقلين فارغين لحظة الكتابة نفسها:
+        // القراءة أولًا لا تحمي من تعيين متزامن — وهنا لا معاملة
+        // تجمع القراءة والكتابة (tx هو العميل العام)، فالشرط في
+        // where نفسه هو الضمان؛ count صفر يعني سبقنا تعيين آخر
+        // فتُكتب الحالة وحدها دون تعبئة ولا علامة.
+        const filled = await tx.admissionApplication.updateMany({ where: { id: app.id, supervisorId: null, supervisorAt: null }, data: { status: newStatus, supervisorId: planSupervisorId, supervisorAt: new Date(), supervisionMode: 'HYBRID' } })
+        if (filled.count > 0) await recordPlanSupervisorDerived(tx, app, planSupervisorId, 'SETTLEMENT', opts.actor || null)
+        else await tx.admissionApplication.update({ where: { id: app.id }, data: { status: newStatus } })
+      } else {
+        await tx.admissionApplication.update({ where: { id: app.id }, data: { status: newStatus } })
+      }
     }
     if (payment && receiptNo && !opts.resume) {
       await notify(
@@ -333,10 +341,15 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     }
     if (!waiting) {
       const planSupervisorId = activated ? await derivePlanSupervisorForActivation(tx, app) : null
-      const data: any = { status: newStatus }
-      if (planSupervisorId) { data.supervisorId = planSupervisorId; data.supervisorAt = new Date(); data.supervisionMode = 'HYBRID' }
-      await tx.admissionApplication.update({ where: { id: app.id }, data })
-      if (planSupervisorId) await recordPlanSupervisorDerived(tx, app, planSupervisorId, 'SETTLEMENT', opts.actor || null)
+      if (planSupervisorId) {
+        // الكتابة مشروطة كما في فرع PAYMENT: الحقلان فارغان لحظة
+        // الكتابة نفسها، وإلا تُكتب الحالة وحدها دون تعبئة ولا علامة.
+        const filled = await tx.admissionApplication.updateMany({ where: { id: app.id, supervisorId: null, supervisorAt: null }, data: { status: newStatus, supervisorId: planSupervisorId, supervisorAt: new Date(), supervisionMode: 'HYBRID' } })
+        if (filled.count > 0) await recordPlanSupervisorDerived(tx, app, planSupervisorId, 'SETTLEMENT', opts.actor || null)
+        else await tx.admissionApplication.update({ where: { id: app.id }, data: { status: newStatus } })
+      } else {
+        await tx.admissionApplication.update({ where: { id: app.id }, data: { status: newStatus } })
+      }
     }
     if (activated && linkedUserId) {
       await notify(linkedUserId, 'ADMISSION', 'تم تفعيل تسجيلك بمنحة/إعفاء', `أصبح تسجيلك في «${app.program}» فعالاً.`, 'dashboard')
