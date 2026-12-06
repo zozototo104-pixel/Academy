@@ -9,6 +9,7 @@ import { runCronStage } from '@/lib/cron-stage'
 import { scanDefenseCommitteeReminders } from '@/lib/defense-reminders'
 import { scanOverdueLearningMaterials } from '@/lib/learning-material-alerts'
 import { scanLearningMonitorReports } from '@/lib/learning-monitor-report-scan'
+import { scanLectureEvidenceReviews } from '@/lib/learning-lecture-evidence-alerts'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -57,14 +58,15 @@ async function run(request: NextRequest) {
     ? await stage('finalDispatch', () => dispatchOutboxBatch(db), (r) => r.errors + r.emailsFailed)
     : null
   const learningMonitorReports = await stage('learningMonitorReports', () => scanLearningMonitorReports(db, new Date(), { budgetMs: 2_000 }))
-  const stages = { dispatch, escalated, deadlineRaises, readyGraduationNotices, lapsed, warnings, defenseReminders, overdueLearningMaterials, recordingCleanup, finalDispatch, learningMonitorReports }
+  const lectureEvidenceReviews = await stage('lectureEvidenceReviews', () => scanLectureEvidenceReviews(db, new Date(), { budgetMs: 2_000 }))
+  const stages = { dispatch, escalated, deadlineRaises, readyGraduationNotices, lapsed, warnings, defenseReminders, overdueLearningMaterials, recordingCleanup, finalDispatch, learningMonitorReports, lectureEvidenceReviews }
   const errors = Object.values(stages).reduce((sum, value) => sum + (value?.errors || 0), 0)
   const busy = Object.values(stages).some((value) => value?.busy)
   return NextResponse.json({
     ok: errors === 0 && !busy, status: errors ? 'PARTIAL_FAILURE' : busy ? 'BUSY' : 'OK', errors, busy, stages,
     dispatch: dispatch.result, escalated: escalated.result, deadlineRaises: deadlineRaises.result,
     readyGraduationNotices: readyGraduationNotices.result, lapsed: lapsed.result, warnings: warnings.result, defenseReminders: defenseReminders.result, overdueLearningMaterials: overdueLearningMaterials.result,
-    learningMonitorReports: learningMonitorReports.result,
+    learningMonitorReports: learningMonitorReports.result, lectureEvidenceReviews: lectureEvidenceReviews.result,
   }, { status: errors ? 503 : busy ? 202 : 200 })
 }
 

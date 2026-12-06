@@ -458,3 +458,51 @@ pgTest('deadline leaves events recoverable; cancelled, superseded or expired rem
     await raw.lectureSeries.deleteMany({where:{id:seriesId}})
   }
 })
+
+
+pgTest('ended cohort lecture with no linked evidence asks staff to review without counting absence',async()=>{
+  const {recordLectureEvidenceReview}=await import('../../src/lib/learning-lecture-evidence-alerts')
+  const cohort=await raw.learningCohort.findUniqueOrThrow({where:{id:cid(1)}})
+  const start=new Date(cohort.activatedAt!.getTime()+60_000)
+  const end=new Date(start.getTime()+30_000)
+  const now=new Date(end.getTime()+60_000)
+  const from=start
+  const cases=[1,2,3,4,5,6,7,8,9,10].map(n=>tag+'-evidence-'+n)
+  const kind='LEARNING_LECTURE_EVIDENCE_MISSING'
+  const observed={type:kind,body:{contains:tag+' evidence'}}
+  const prefix='learning-lecture-evidence:'+tag+'-evidence-'
+  try{
+    await raw.lectureSession.createMany({data:cases.map((id,i)=>({
+      id, title:tag+' evidence '+i, seriesId:i===5?sid(3):i===8?sid(0):sid(1),
+      startsAt:i===9?new Date(start.getTime()-120_000):start,
+      endsAt:i===6?new Date(now.getTime()+60_000):end,
+      status:i===1?'RESCHEDULED':i===2?'CANCELLED':'SCHEDULED',
+      deliveryMode:i===3?'RECORDED_ONLY':'EXTERNAL_LINK',
+      meetingUrl:'https://example.test/lecture-evidence',
+    }))})
+    await raw.lectureAttendance.create({data:{sessionId:cases[4],userId:students[0].id,status:'JOINED'}})
+    await raw.lectureVideoResource.create({data:{
+      id:tag+'-evidence-video',programId:pid,cohortId:cid(1),sessionId:cases[7],
+      title:'Existing linked recording',source:'EXTERNAL',url:'https://example.test/existing-video',status:'DRAFT',
+    }})
+    const save=(id:string,lower=from)=>raw.$transaction(tx=>recordLectureEvidenceReview(tx,id,lower,now))
+    for(const id of cases.slice(1))expect(await save(id)).toBe(0)
+    expect(await save(cases[0],new Date(end.getTime()+1))).toBe(0)
+    const outcomes=await Promise.all([save(cases[0]),save(cases[0])])
+    expect(outcomes.filter(Boolean)).toHaveLength(1)
+    expect(await save(cases[0])).toBe(0)
+    const staff=await raw.notification.findMany({where:{...observed,userId:{in:ids}},select:{userId:true,body:true}})
+    expect(staff.map(row=>row.userId).sort()).toEqual([admin.id,supervisor.id].sort())
+    expect(staff.every(row=>row.body.includes('لا يحدد إن كانت المحاضرة انعقدت'))).toBe(true)
+    expect(await raw.lectureAttendance.count({where:{sessionId:cases[0]}})).toBe(0)
+    expect((await raw.lectureSession.findUniqueOrThrow({where:{id:cases[0]}})).status).toBe('SCHEDULED')
+    const persisted=await raw.notificationOutbox.findMany({where:{idempotencyKey:{startsWith:prefix}}})
+    expect(persisted.length).toBeGreaterThanOrEqual(2)
+    expect(persisted.every(row=>row.emailStatus==='SKIPPED'&&row.status==='SENT')).toBe(true)
+  }finally{
+    await raw.notification.deleteMany({where:observed})
+    await raw.notificationOutbox.deleteMany({where:{idempotencyKey:{startsWith:prefix}}})
+    await raw.lectureVideoResource.deleteMany({where:{id:tag+'-evidence-video'}})
+    await raw.lectureSession.deleteMany({where:{id:{in:cases}}})
+  }
+})

@@ -19,6 +19,7 @@ const healthDb = {
       return []
     },
   },
+  lectureSession: { findMany: async () => [] },
   defenseRecordingUploadChunk: {
     findMany: async () => [],
     deleteMany: async () => ({ count: 0 }),
