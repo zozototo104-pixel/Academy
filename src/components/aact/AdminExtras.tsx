@@ -5324,8 +5324,11 @@ export function AdminMessagesTab() {
   const mark = async (id: string, handled: boolean) => {
     try {
       await api('/api/admin/contact', { method: 'PATCH', body: JSON.stringify({ id, handled }) })
-    } catch {
-      toast({ title: 'تعذّر تحديث حالة الرسالة', variant: 'destructive' })
+    } catch (error) {
+      const title = error instanceof Error && 'status' in error && error.status === 409 && error.message
+        ? error.message
+        : 'تعذّر تحديث حالة الرسالة'
+      toast({ title, variant: 'destructive' })
       return
     }
     setMsgs((prev) => prev.map((m) => (m.id === id ? { ...m, handled } : m)).filter((m) => {
