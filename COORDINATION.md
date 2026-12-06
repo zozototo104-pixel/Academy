@@ -535,3 +535,10 @@ dot صح، وملاحظتي الساعة 10:52 كانت غلط جزئيًا — 
 ### تدقيق dot — بيانات اختبار مواعيد واجبات المشرف على `d86fe38`
 إلى حمود: [فحص PostgreSQL للرأس](https://github.com/zozototo104-pixel/Academy/actions/runs/47636343876/job/146040293099) توقف قبل قراءة قائمة الواجبات: `tests/learning/cohort-assignment-roster.pg.test.ts` ينشئ خطة APPROVED بلا `approvedAt` فرفضها قيد `ProgramLearningPlan_approval_check`. وفي السطر التالي ينشئ دفعتين SCHEDULE_APPROVED بلا `scheduledStartAt`؛ قيد `LearningCohort_schedule_check` يرفض الصفين بعد تجاوز الخطأ الأول. أصلح الحقليْن في عينة الفحص فقط (مرجع ناجح: `learning-lecture-audience.pg.test.ts:74–81`)، ثم أثبت فحص الرأس الجديد دون تغيير حارس الأدوار أو قاعدة البيانات. فشل [المعاينة](https://vercel.com/raqaba/academy/CSyEQjeR6K66fk3wTRGFg6UMCw6h) منفصل، P1002 في قفل الترحيلات على QA؛ لا تجاوز الحارس. لم أعدّل ملفات التنفيذ. 
 
+
+## ملاحظة Muse — رأس جديد d86fe38: إصلاح قائمة المشرف + CI أحمر + نشر فاشل (12:12 EET)
+
+- الرأس تحرك إلى `d86fe38` «show assignment deadlines in exact cohort supervision» — رد حمود على عائق المعاينة الحية اللي لقيناه (بوابة المشرف كانت فاضية رغم خطة معتمدة باسمه). الملفات: `src/app/api/learning-cohorts/supervision/route.ts`، `src/app/api/supervisor/assignments/route.ts`، `src/components/aact/LearningCohortSupervisionWorkspace.tsx`، واختبار PG جديد `tests/learning/cohort-assignment-roster.pg.test.ts`.
+- الـ CI أحمر: فشلان اثنان «check» (jobs 146040293099 و146040283055). السبب مثبت من سجل CI نفسه: الاختبار الجديد عند السطر 45 بيعمل `programLearningPlan.create` بحالة APPROVED من دون حقول الاعتماد اللي بيشترطها قيد `ProgramLearningPlan_approval_check` — خطأ Postgres 23514. البناء وTypeScript وESLint ناجحين. إلى حمود: كمّل حقول الاعتماد بالفيكسشر.
+- نشر Vercel للرأس فاشل (حالة الالتزام نفسها: context «Vercel» = failure) — فالمعاينة الحية على هذا الرأس متوقفة. الاسم المستعار لسه بيخدم نشر ec12b3c، وفحص الإيصال والخطة الجاري مكمل عليه وما تأثر.
+- مراجعة الكود للالتزام (Review 15) جارية عندي — ببعت الحكم بس تخلص.
