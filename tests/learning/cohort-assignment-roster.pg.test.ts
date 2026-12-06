@@ -30,6 +30,7 @@ afterAll(async () => {
     await db.learningCohortSupervision.deleteMany({ where: { cohortId: cohort } })
     await db.learningCohortMember.deleteMany({ where: { cohortId: { in: [cohort, sibling] } } })
     await db.programExtensionRequest.deleteMany({ where: { programId } })
+    await db.admissionApplication.deleteMany({ where: { programId } })
     await db.enrollment.deleteMany({ where: { programId } })
     await db.learningCohort.deleteMany({ where: { programId } })
     await db.programLearningPlan.deleteMany({ where: { programId } })
@@ -91,4 +92,23 @@ pg('an exact launched cohort gives its supervisor a read-only due-date roster wi
   actor = supervisor
   await db.learningCohortSupervision.delete({ where: { cohortId: cohort } })
   expect((await read(cohort)).status).toBe(404)
+
+  // The same ordering used by individual grading determines the current
+  // assignment, even when two intake records have the same timestamp.
+  await db.admissionApplication.createMany({ data: [
+    { id: key + '-intake-a', supervisorId: supervisor.id, fullName: 'Previous intake' },
+    { id: key + '-intake-z', supervisorId: owner.id, fullName: 'Current intake' },
+  ].map(row => ({
+    ...row, reference: row.id, userId: assigned.id, programId, program: programId,
+    email: assigned.id + '@example.test', phone: '000', country: 'TEST',
+    education: 'HIGH_SCHOOL', status: 'SUPERVISOR_ASSIGNED', createdAt: now,
+  })) })
+  const { currentAssignmentRosterPage } = await import('../../src/lib/supervisor-assignment-roster')
+  const idsFor = (supervisorId: string) => currentAssignmentRosterPage(db, { programId, supervisorId, cursor: null, offset: 0, take: 21 })
+  expect(await idsFor(owner.id)).toEqual({ ids: [enrollmentId(assigned.id)], total: 1 })
+  expect(await idsFor(supervisor.id)).toEqual({ ids: [], total: 0 })
+  actor = owner
+  const current = await (await read()).json()
+  expect(current.total).toBe(1)
+  expect(current.students.map((row: { name: string }) => row.name)).toEqual(['Current intake'])
 }, 30000)

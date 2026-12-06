@@ -70,6 +70,19 @@ const submissionPdf: any = {
 }
 
 const db: any = {
+  $transaction: async (fn: (client: unknown) => Promise<unknown>) => fn(db),
+  $queryRaw: async (query: TemplateStringsArray, owner: string, programId: string, cursor: string | null, sameCursor: string | null, cursorProgram: string, take: number, offset: number) => {
+    expect(query.join('')).toContain('JOIN LATERAL')
+    expect(programId).toBe(cursorProgram)
+    expect(cursor).toBe(sameCursor)
+    const rows = rosterEnrollments ?? [{ id: 'enroll-1', userId: 'student-1', createdAt: new Date('2020-01-01'), status: 'ACTIVE' }]
+    const ordered = rows.filter(e => ['ACTIVE', 'COMPLETED'].includes(e.status) &&
+      (rosterEnrollments ? rosterAdmissions[e.userId]?.[0]?.supervisorId === owner : owner !== 'other-supervisor'))
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id))
+    const anchor = cursor ? rows.find(e => e.id === cursor) : null
+    const selected = (cursor ? (anchor ? ordered.filter(e => e.createdAt < anchor.createdAt || (e.createdAt.getTime() === anchor.createdAt.getTime() && e.id.localeCompare(anchor.id) < 0)) : []) : ordered).slice(offset, offset + take)
+    return selected.length ? selected.map(e => ({ id: e.id, total: ordered.length })) : [{ id: null, total: ordered.length }]
+  },
   assignmentSubmission: {
     findMany: async () => [{ id: 'sub-1', userId: 'student-1', assignmentId: 'assign-1', status: 'GRADED', score: 85, submittedAt: new Date() }],
     findUnique: async (args: any) => (args?.where?.id === 'sub-pdf' ? submissionPdf : submission),
@@ -89,11 +102,8 @@ const db: any = {
     },
     findMany: async (args: any) => {
       const rows = rosterEnrollments ?? [{ id: 'enroll-1', userId: 'student-1', createdAt: new Date('2020-01-01'), status: 'ACTIVE' }]
-      const sorted = rows.filter((e: any) => ['ACTIVE', 'COMPLETED'].includes(e.status) && (
-        !args.where.user || (rosterEnrollments
-          ? (rosterAdmissions[e.userId] || []).some(a => a.supervisorId === args.where.user.ownedAdmissions.some.supervisorId)
-          : args.where.user.ownedAdmissions.some.supervisorId !== 'other-supervisor')
-      )).sort((a: any, b: any) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id))
+      const sorted = rows.filter((e: any) => ['ACTIVE', 'COMPLETED'].includes(e.status)
+        && (!args.where.id || args.where.id.in.includes(e.id))).sort((a: any, b: any) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id))
       const index = args.cursor ? sorted.findIndex((e: any) => e.id === args.cursor.id) : -1
       const selected = sorted.slice(args.cursor ? index + (args.skip || 0) : (args.skip || 0), (args.cursor ? index + (args.skip || 0) : (args.skip || 0)) + args.take)
       return selected.map((e: any) => ({

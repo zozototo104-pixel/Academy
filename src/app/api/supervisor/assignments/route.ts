@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/auth'
 import type { Prisma } from '@prisma/client'
 import { cohortSupervisorReadScope } from '@/lib/learning-cohort-supervision'
+import { assignmentAdmissionOrder, currentAssignmentRosterPage } from '@/lib/supervisor-assignment-roster'
 import { db } from '@/lib/db'
 import { assignmentDueAtWithRenewal, assignmentWindow, semesterOpenedAtFromApproval } from '@/lib/assignment-due-date'
 import {
@@ -56,101 +57,103 @@ export async function GET(req: NextRequest) {
       const programId = asString(req.nextUrl.searchParams.get('programId'), 80)
       if (!programId) return NextResponse.json({ error: 'البرنامج مطلوب' }, { status: 400 })
       const cohortId = asString(req.nextUrl.searchParams.get('cohortId'), 100)
-      const cohortScope: Prisma.LearningCohortWhereInput | null = cohortId ? {
-        id: cohortId, programId, status: { not: 'CANCELLED' }, activatedAt: { not: null },
-        ...(user.role === 'ADMIN' ? {} : { OR: [
-          cohortSupervisorReadScope(user.id),
-          { plan: { status: 'APPROVED', supervisorId: user.id, supervisor: { role: 'SUPERVISOR', status: 'ACTIVE' } } },
-        ] }),
-      } : null
-      if (cohortScope && !await db.learningCohort.findFirst({ where: cohortScope, select: { id: true } })) {
-        return NextResponse.json({ error: 'الدفعة غير متاحة' }, { status: 404 })
-      }
-      const scope: Prisma.EnrollmentWhereInput = {
-        programId,
-        status: { in: ['ACTIVE', 'COMPLETED'] },
-        ...(cohortScope
-          ? { cohortMemberships: { some: { releasedAt: null, cohort: cohortScope } } }
-          : user.role === 'ADMIN' ? {} : {
-            user: { ownedAdmissions: { some: { programId, supervisorId: user.id } } },
+      return await db.$transaction(async tx => {
+        const cohortScope: Prisma.LearningCohortWhereInput | null = cohortId ? {
+          id: cohortId, programId, status: { not: 'CANCELLED' }, activatedAt: { not: null },
+          ...(user.role === 'ADMIN' ? {} : { OR: [
+            cohortSupervisorReadScope(user.id),
+            { plan: { status: 'APPROVED', supervisorId: user.id, supervisor: { role: 'SUPERVISOR', status: 'ACTIVE' } } },
+          ] }),
+        } : null
+        if (cohortScope && !await tx.learningCohort.findFirst({ where: cohortScope, select: { id: true } })) {
+          return NextResponse.json({ error: 'الدفعة غير متاحة' }, { status: 404 })
+        }
+        const scope: Prisma.EnrollmentWhereInput = {
+          programId,
+          status: { in: ['ACTIVE', 'COMPLETED'] },
+          ...(cohortScope ? { cohortMemberships: { some: { releasedAt: null, cohort: cohortScope } } } : {}),
+        }
+        const direct = !cohortScope && user.role === 'SUPERVISOR'
+          ? await currentAssignmentRosterPage(tx, { programId, supervisorId: user.id, cursor,
+            offset: cursor ? 0 : (page - 1) * pageSize, take: pageSize + 1 })
+          : null
+        const [total, enrollments, assignments] = await Promise.all([
+          direct ? direct.total : tx.enrollment.count({ where: scope }),
+          tx.enrollment.findMany({
+            where: direct ? { ...scope, id: { in: direct.ids } } : scope,
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            ...(!direct ? (cursor ? { cursor: { id: cursor }, skip: 1 } : { skip: (page - 1) * pageSize }) : {}),
+            take: pageSize + 1,
+            select: {
+              id: true, userId: true, createdAt: true, extensionDays: true,
+              program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
+              user: { select: { name: true, ownedAdmissions: {
+                where: { programId, ...(cohortScope && user.role === 'SUPERVISOR' ? { supervisorId: user.id } : {}) },
+                orderBy: assignmentAdmissionOrder,
+                take: 1,
+                select: { fullName: true },
+              } } },
+            },
           }),
-      }
-      const [total, enrollments, assignments] = await Promise.all([
-        db.enrollment.count({ where: scope }),
-        db.enrollment.findMany({
-          where: scope,
-          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-          ...(cursor ? { cursor: { id: cursor }, skip: 1 } : { skip: (page - 1) * pageSize }),
-          take: pageSize + 1,
-          select: {
-            id: true, userId: true, createdAt: true, extensionDays: true,
-            program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
-            user: { select: { name: true, ownedAdmissions: {
-              where: { programId, ...(user.role === 'ADMIN' ? {} : { supervisorId: user.id }) },
-              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-              take: 1,
-              select: { fullName: true },
-            } } },
-          },
-        }),
-        db.programAssignment.findMany({
-          where: { programId, semester, status: 'PUBLISHED' },
-          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-          select: { id: true, title: true, points: true, dueAt: true, dueDays: true, type: true, unitId: true },
-        }),
-      ])
-      const hasMore = enrollments.length > pageSize
-      const visibleEnrollments = enrollments.slice(0, pageSize)
-      const nextCursor = hasMore ? visibleEnrollments[visibleEnrollments.length - 1]?.id ?? null : null
-      const userIds = visibleEnrollments.map(enrollment => enrollment.userId)
-      const now = new Date()
-      const [submissions, units, approvals, renewals] = await Promise.all([
-        userIds.length && assignments.length ? db.assignmentSubmission.findMany({
-          where: { userId: { in: userIds }, assignmentId: { in: assignments.map(a => a.id) } },
-          select: { id: true, userId: true, assignmentId: true, status: true, score: true, submittedAt: true },
-        }) : [],
-        userIds.length && assignments.some(a => a.unitId)
-          ? db.unit.findMany({ where: { programId }, select: { id: true, semester: true, order: true } }) : [],
-        semester > 1 && userIds.length && assignments.length ? db.semesterResultApproval.findMany({
-          where: { enrollmentId: { in: visibleEnrollments.map(e => e.id) }, semester: semester - 1 },
-          select: { enrollmentId: true, decidedAt: true, updatedAt: true, createdAt: true },
-        }) : [],
-        userIds.length && assignments.length ? db.programExtensionRequest.findMany({
-          where: { enrollmentId: { in: visibleEnrollments.map(e => e.id) }, status: 'APPROVED', validUntil: { gt: now },
-            OR: [{ semester: null }, { semester }] },
-          orderBy: { validUntil: 'desc' }, select: { enrollmentId: true, semester: true, validUntil: true },
-        }) : [],
-      ])
-      const openedAt = new Map(approvals.map(approval => [approval.enrollmentId, semesterOpenedAtFromApproval(approval)] as const))
-      const byPair = new Map(submissions.map(s => [s.userId + ':' + s.assignmentId, s] as const))
-      const students = visibleEnrollments.map(enrollment => ({
-        admissionId: enrollment.id,
-        userId: enrollment.userId,
-        name: enrollment.user.ownedAdmissions[0]?.fullName || enrollment.user.name || 'طالب',
-        assignments: assignments.map(a => {
-          const sub = byPair.get(enrollment.userId + ':' + a.id)
-          // Use the same published calendar as the student submission route,
-          // without enforcing any new deadline or touching grading.
-          // The student list also displays the latest active renewal for this
-          // enrollment and semester (a null semester applies program-wide).
-          const renewal = renewals.find(g => g.enrollmentId === enrollment.id
-            && (g.semester === null || g.semester === semester) && g.validUntil && g.validUntil > now)
-          const deadline = assignmentDueAtWithRenewal(assignmentWindow({
-            enrolledAt: enrollment.createdAt, extensionDays: enrollment.extensionDays,
-            semester, unitId: a.unitId, dueDays: a.dueDays, dueAtFixed: a.dueAt,
-            program: enrollment.program, units, semesterOpenedAt: openedAt.get(enrollment.id),
-          }).dueAt, renewal?.validUntil)
-          return {
-            id: a.id, title: a.title, points: a.points, type: a.type, dueAt: deadline,
-            // A cohort roster is informational. It does not grant submission or grading access.
-            submissionId: cohortScope ? null : sub?.id || null, score: cohortScope ? null : sub?.score ?? null,
-            submittedAt: cohortScope ? null : sub?.submittedAt || null,
-            status: sub?.status || (deadline && deadline < now ? 'OVERDUE' : 'NOT_SUBMITTED'),
-          }
-        }),
-      }))
-      return NextResponse.json({ semester, page, pageSize, total, totalPages: Math.ceil(total / pageSize), nextCursor, students },
-        cohortScope ? { headers: { 'Cache-Control': 'private, no-store' } } : undefined)
+          tx.programAssignment.findMany({
+            where: { programId, semester, status: 'PUBLISHED' },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            select: { id: true, title: true, points: true, dueAt: true, dueDays: true, type: true, unitId: true },
+          }),
+        ])
+        const hasMore = enrollments.length > pageSize
+        const visibleEnrollments = enrollments.slice(0, pageSize)
+        const nextCursor = hasMore ? visibleEnrollments[visibleEnrollments.length - 1]?.id ?? null : null
+        const userIds = visibleEnrollments.map(enrollment => enrollment.userId)
+        const now = new Date()
+        const [submissions, units, approvals, renewals] = await Promise.all([
+          userIds.length && assignments.length ? tx.assignmentSubmission.findMany({
+            where: { userId: { in: userIds }, assignmentId: { in: assignments.map(a => a.id) } },
+            select: { id: true, userId: true, assignmentId: true, status: true, score: true, submittedAt: true },
+          }) : [],
+          userIds.length && assignments.some(a => a.unitId)
+            ? tx.unit.findMany({ where: { programId }, select: { id: true, semester: true, order: true } }) : [],
+          semester > 1 && userIds.length && assignments.length ? tx.semesterResultApproval.findMany({
+            where: { enrollmentId: { in: visibleEnrollments.map(e => e.id) }, semester: semester - 1 },
+            select: { enrollmentId: true, decidedAt: true, updatedAt: true, createdAt: true },
+          }) : [],
+          userIds.length && assignments.length ? tx.programExtensionRequest.findMany({
+            where: { enrollmentId: { in: visibleEnrollments.map(e => e.id) }, status: 'APPROVED', validUntil: { gt: now },
+              OR: [{ semester: null }, { semester }] },
+            orderBy: { validUntil: 'desc' }, select: { enrollmentId: true, semester: true, validUntil: true },
+          }) : [],
+        ])
+        const openedAt = new Map(approvals.map(approval => [approval.enrollmentId, semesterOpenedAtFromApproval(approval)] as const))
+        const byPair = new Map(submissions.map(s => [s.userId + ':' + s.assignmentId, s] as const))
+        const students = visibleEnrollments.map(enrollment => ({
+          admissionId: enrollment.id,
+          userId: enrollment.userId,
+          name: enrollment.user.ownedAdmissions[0]?.fullName || enrollment.user.name || 'طالب',
+          assignments: assignments.map(a => {
+            const sub = byPair.get(enrollment.userId + ':' + a.id)
+            // Use the same published calendar as the student submission route,
+            // without enforcing any new deadline or touching grading.
+            // The student list also displays the latest active renewal for this
+            // enrollment and semester (a null semester applies program-wide).
+            const renewal = renewals.find(g => g.enrollmentId === enrollment.id
+              && (g.semester === null || g.semester === semester) && g.validUntil && g.validUntil > now)
+            const deadline = assignmentDueAtWithRenewal(assignmentWindow({
+              enrolledAt: enrollment.createdAt, extensionDays: enrollment.extensionDays,
+              semester, unitId: a.unitId, dueDays: a.dueDays, dueAtFixed: a.dueAt,
+              program: enrollment.program, units, semesterOpenedAt: openedAt.get(enrollment.id),
+            }).dueAt, renewal?.validUntil)
+            return {
+              id: a.id, title: a.title, points: a.points, type: a.type, dueAt: deadline,
+              // A cohort roster is informational. It does not grant submission or grading access.
+              submissionId: cohortScope ? null : sub?.id || null, score: cohortScope ? null : sub?.score ?? null,
+              submittedAt: cohortScope ? null : sub?.submittedAt || null,
+              status: sub?.status || (deadline && deadline < now ? 'OVERDUE' : 'NOT_SUBMITTED'),
+            }
+          }),
+        }))
+        return NextResponse.json({ semester, page, pageSize, total, totalPages: Math.ceil(total / pageSize), nextCursor, students },
+          { headers: { 'Cache-Control': 'private, no-store' } })
+      }, { isolationLevel: 'RepeatableRead' })
     }
     const submissionId = req.nextUrl.searchParams.get('submissionId') || ''
     if (!submissionId) return NextResponse.json({ error: 'معرف التسليم مطلوب' }, { status: 400 })

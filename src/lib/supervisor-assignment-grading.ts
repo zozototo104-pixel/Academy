@@ -1,4 +1,5 @@
 import { db } from '@/lib/db'
+import { assignmentAdmissionOrder } from '@/lib/supervisor-assignment-roster'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { textAiCompleteJson, textAiCompleteJsonWithMetadata } from '@/lib/text-ai'
@@ -255,7 +256,7 @@ export async function assertSupervisorScope(user: { id: string; role: string }, 
   }
   const admission = await db.admissionApplication.findFirst({
     where: { userId: submission.userId, programId: submission.assignment.programId },
-    orderBy: { createdAt: 'desc' },
+    orderBy: assignmentAdmissionOrder,
     select: { id: true, supervisorId: true, supervisionMode: true },
   })
   if (!admission || admission.supervisorId !== user.id) {
