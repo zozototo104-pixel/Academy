@@ -136,7 +136,7 @@ function CohortEditor({cohort,admin,planApproved,candidates,waitingCandidates,de
       <label className="min-w-0 flex-1 space-y-1 text-xs font-bold">إضافة تسجيل مؤهل<select className="h-10 w-full min-w-0 rounded-md border border-slate-200 bg-white px-2" required value={student} onChange={e=>setStudent(e.target.value)} disabled={busy||full||!validPlan}><option value="">اختر طالبًا</option>{candidates.map(c=><option key={c.enrollmentId} value={c.enrollmentId}>{c.name}</option>)}</select></label>
       <Button type="submit" disabled={busy||full||!validPlan||!student}>إضافة</Button>
     </form>}
-    {collecting&&!cancelled&&<form className="flex flex-wrap items-end gap-2" onSubmit={recommend}>
+    {!admin&&collecting&&!cancelled&&<form className="flex flex-wrap items-end gap-2" onSubmit={recommend}>
       <label className="min-w-0 flex-1 space-y-1 text-xs font-bold">موعد البدء المقترح (توقيت جهازك)<Input required type="datetime-local" value={date} onChange={e=>setDate(e.target.value)} disabled={busy||!validPlan||!complete}/></label>
       <Button type="submit" variant="outline" disabled={busy||!validPlan||!complete||!date}>رفع الموعد للاعتماد</Button>
     </form>}
