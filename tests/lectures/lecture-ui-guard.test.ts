@@ -25,6 +25,12 @@ describe('student lectures UI guards', () => {
     expect(component).toContain("} else if (s.provider === 'ZOOM') {")
   })
 
+  test('postponed lectures cannot be joined or selected as the next lecture', () => {
+    expect(component).toContain("s.status === 'CANCELLED' || s.status === 'RESCHEDULED') return false")
+    expect(component).toContain("const next = upcoming.find((s) => localStatus(s, now) !== 'RESCHEDULED') ?? null")
+    expect(component).not.toContain('?? upcoming[0]')
+  })
+
   test('component uses the server-provided join window and handles 404', () => {
     expect(component).toContain('joinOpensAt')
     expect(component).toContain('e?.status === 404')
