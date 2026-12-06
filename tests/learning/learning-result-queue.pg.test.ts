@@ -23,6 +23,7 @@ mock.module('@/lib/notify', () => ({ audit: async () => {} }))
 const recommendation = await import('../../src/app/api/supervisor/flexible-semester-recommendation/route')
 const adminRoute = await import('../../src/app/api/admin/semester-approvals/route')
 const queue = await import('../../src/app/api/learning-result-queue/route')
+const { notifyOldResultRecommendation } = await import('../../src/lib/learning-result-recommendation-notices')
 const list = (query = '') => queue.GET(new NextRequest('http://localhost?programId=' + pid + '&' + query))
 const semester = 1
 const request = (data: object) => new NextRequest('http://localhost', { method: 'POST', body: JSON.stringify(data), headers: { 'content-type': 'application/json' } })
@@ -120,6 +121,15 @@ pg('real result queue is scoped, read-only and version-bound, not a list of hist
   expect((await (await list(review)).json()).items).toEqual(adminReview.items)
   expect(await raw.auditLog.count({ where: { actorId: { in: actors } } })).toBe(before)
   expect(await raw.semesterResultApproval.count({ where: { enrollmentId: enrollment.id } })).toBe(0)
+  const marker = { idempotencyKey: { startsWith: 'flexible-result-recommended:' + rec + ':' } }
+  const ownNotices = { type: 'LEARNING_RESULT_RECOMMENDED', userId: { in: actors } }
+  expect(await notifyOldResultRecommendation(raw, rec, new Date())).toBe(0)
+  await raw.notificationOutbox.deleteMany({ where: marker })
+  await raw.notification.deleteMany({ where: ownNotices })
+  const delivered = await Promise.all(Array.from({ length: 2 }, () => notifyOldResultRecommendation(raw, rec, new Date())))
+  expect(delivered.filter(Boolean)).toHaveLength(1)
+  expect(await raw.notification.findMany({ where: ownNotices, select: { userId: true } })).toEqual([{ userId: admin }])
+  expect(await raw.notificationOutbox.findFirstOrThrow({ where: { ...marker, recipientUserId: admin } })).toMatchObject({ status: 'SENT', emailStatus: 'SKIPPED' })
   const activeMembers = raw.learningCohortMember
   await activeMembers.update({ where: { id: membership.id }, data: { releasedAt: new Date() } })
   const moved = await activeMembers.create({ data: { cohortId: second.id, enrollmentId: enrollment.id } })
@@ -131,6 +141,9 @@ pg('real result queue is scoped, read-only and version-bound, not a list of hist
   await raw.enrollment.update({ where: { id: enrollment.id }, data: { certificateNo: null } })
   expect((await adminRoute.POST(request({ enrollmentId: enrollment.id, semester, recommendationId: rec }))).status).toBe(200)
   expect((await (await list()).json()).items).toEqual([])
+  await raw.notificationOutbox.deleteMany({ where: marker })
+  expect(await notifyOldResultRecommendation(raw, rec, new Date())).toBe(0)
+  expect(await raw.notificationOutbox.count({ where: marker })).toBe(0)
   // Equal aggregate and component averages do not preserve the grade evidence.
   await raw.$transaction(approvals.flatMap((a,i) => [
     raw.examAttempt.update({ where: { id: a.attemptId }, data: { score: i === 0 ? 75 : 85 } }),
