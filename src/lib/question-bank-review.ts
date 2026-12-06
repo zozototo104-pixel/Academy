@@ -23,3 +23,36 @@ export function orderQuestionBankItemsForReview(items: Array<{ id: string; statu
     return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   })
 }
+
+type QuestionBankReviewItem = {
+  verifierProvider?: string | null
+  verifierModel?: string | null
+  verificationPending?: boolean
+  qualityFlags?: readonly string[] | null
+}
+
+// A returned array includes pending and rejected items, not only accepted
+// questions. Keep the count of actual source-grounded results separate.
+export function describeQuestionBankReview(
+  items: readonly QuestionBankReviewItem[],
+  context: { generatorProvider: string; generatorModel: string; inputCount: number },
+) {
+  const pendingCount = items.filter(item => item.verificationPending).length
+  const groundedCount = items.filter(item => !item.verificationPending && item.qualityFlags?.includes('SOURCE_GROUNDED')).length
+  const reviewState = !items.length ? 'NO_REVIEWABLE_QUESTIONS'
+    : pendingCount && !groundedCount ? 'REVIEW_PENDING'
+      : pendingCount ? 'PARTIALLY_VERIFIED'
+        : groundedCount ? 'REVIEW_RETURNED' : 'NO_QUESTION_GROUNDED'
+  const verifier = items.find(item => !item.verificationPending && item.verifierProvider && item.verifierModel)
+  return {
+    provider: verifier?.verifierProvider ?? null,
+    model: verifier?.verifierModel ?? null,
+    outputCount: groundedCount,
+    ...(reviewState === 'REVIEW_PENDING' ? { success: false as const, failureCategory: 'VERIFIER_PENDING' } : {}),
+    detail: {
+      ...context, reviewState,
+      returnedCount: items.length, groundedCount, pendingCount,
+      notGroundedCount: items.length - pendingCount - groundedCount,
+    },
+  }
+}

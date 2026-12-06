@@ -7,6 +7,7 @@ import { parseGeneratedQuestionCandidates } from '@/lib/question-bank-generation
 import { buildQuestionBankRecord, validateQuestionBatchAgainstKnowledge } from '@/lib/question-bank-evidence'
 import { verifyQuestionsWithCrossProvider } from '@/lib/question-verifier'
 import { withPipelineRun } from '@/lib/ai-pipeline-log'
+import { describeQuestionBankReview } from '@/lib/question-bank-review'
 import { prepareStageRun, runStageAttempt, type StageUsage } from '@/lib/ai-stage-runner'
 import { questionDuplicateKey } from '@/lib/ai-generation-progress'
 import { isDuplicateQuestionIdea } from '@/lib/question-bank-diversity'
@@ -570,7 +571,7 @@ async function generateBatch(job: { id: string; programId: string; unitId: strin
   const verified = await withPipelineRun(
     { stage: 'REVIEW', batchId: job.id, unitId: job.unitId ?? null, bookId: selected[0]?.bookId ?? null, inputText: validation.accepted.map((q) => q.text).join('\n'), profileStamp: reviewPlan.profileStamp, fallbackUsed: !reviewPlan.isStage, liveState: reviewUsage, detail: reviewPlan.detail },
     () => verifyQuestionsWithCrossProvider({ questions: validation.accepted, sources: evidenceSources, generatorProvider: raw.provider, generatorModel: raw.model, timeBudgetMs: verifierBudgetMs, routing: reviewPlan.routing, onFallbackAttempt: () => { reviewUsage.fallbackUsed = true; reviewUsage.fallbackReason = 'all-stage-models-failed' } }),
-    (v) => ({ provider: v.find((q) => q.verifierProvider)?.verifierProvider ?? null, model: v.find((q) => q.verifierModel)?.verifierModel ?? null, outputCount: v.length, detail: { generatorProvider: raw.provider, generatorModel: raw.model, inputCount: validation.accepted.length } }),
+    (v) => describeQuestionBankReview(v, { generatorProvider: raw.provider, generatorModel: raw.model, inputCount: validation.accepted.length }),
   )
   const traceReasons: string[] = [...(parsed.rejectedReasons || []), ...validation.rejected.map((item) => item.reason)]
   const verifierRejected = verified.filter((item) => !hasSourceGroundedFlag(item))
