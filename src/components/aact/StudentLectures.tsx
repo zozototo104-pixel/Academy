@@ -83,6 +83,10 @@ function localStatus(s: PublicSession, now: number): string {
   return 'ENDED'
 }
 
+function isAcademyZoom(s: PublicSession): boolean {
+  return s.zoomInAcademy === true || s.provider === 'ZOOM'
+}
+
 function localCanJoin(s: PublicSession, now: number): boolean {
   if (s.deliveryMode !== 'EXTERNAL_LINK' || s.status === 'CANCELLED' || s.status === 'RESCHEDULED') return false
   return now >= new Date(s.joinOpensAt).getTime() && now <= new Date(s.endsAt).getTime()
@@ -521,13 +525,7 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
 
   const join = useCallback(
     async (s: PublicSession) => {
-      const zoomInAcademy = s.zoomInAcademy === true || s.provider === 'ZOOM'
-      if (zoomInAcademy && preferZoomClientView(navigator, window.matchMedia('(hover: none) and (pointer: coarse)').matches)) {
-        // Zoom Client View owns an entire document. No signature, meeting number
-        // or passcode is part of this navigation; the room uses the existing guard.
-        window.location.assign(`/lecture-room/${encodeURIComponent(s.id)}`)
-        return
-      }
+      const zoomInAcademy = isAcademyZoom(s)
       setJoiningId(s.id)
       try {
         const res = await api<{
@@ -653,12 +651,26 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
       return <span className="text-xs text-slate-500">محاضرة مسجلة — تتوفر في التسجيلات</span>
     }
     const can = localCanJoin(s, now)
+    const disabled = !can || joiningId === s.id
+    const size = big ? 'default' : 'sm'
+    const label = <>
+      {joiningId === s.id ? <Loader2 className="ml-1 h-4 w-4 animate-spin" /> : <Video className="ml-1 h-4 w-4" />}
+      انضم إلى المحاضرة
+    </>
     return (
       <div className="flex flex-col items-start gap-1">
-        <Button size={big ? 'default' : 'sm'} disabled={!can || joiningId === s.id} onClick={() => void join(s)}>
-          {joiningId === s.id ? <Loader2 className="ml-1 h-4 w-4 animate-spin" /> : <Video className="ml-1 h-4 w-4" />}
-          انضم إلى المحاضرة
-        </Button>
+        {isAcademyZoom(s) && !disabled ? (
+          <Button asChild size={size}>
+            <a href={`/lecture-room/${encodeURIComponent(s.id)}`} onClick={event => {
+              // Client View loads a standalone HTML document. Desktop keeps the embedded meeting.
+              if (preferZoomClientView(navigator, window.matchMedia('(hover: none) and (pointer: coarse)').matches)) return
+              event.preventDefault()
+              void join(s)
+            }}>{label}</a>
+          </Button>
+        ) : (
+          <Button size={size} disabled={disabled} onClick={() => void join(s)}>{label}</Button>
+        )}
         {!can && localStatus(s, now) === 'SCHEDULED' && (
           <span className="flex items-center gap-1 text-[11px] text-slate-500">
             <AlarmClock className="h-3 w-3" /> يفتح الانضمام قبل الموعد بـ 15 دقيقة

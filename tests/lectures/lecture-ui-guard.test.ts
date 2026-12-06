@@ -22,7 +22,8 @@ describe('student lectures UI guards', () => {
     expect((component.match(/meetingUrl/g) ?? []).length).toBe(5)
     expect(component).not.toContain('session.meetingUrl')
     expect(component).not.toContain('href={embeddedZoom?.meetingUrl}')
-    expect(component).toContain("} else if (s.provider === 'ZOOM') {")
+    expect(component).toContain("s.zoomInAcademy === true || s.provider === 'ZOOM'")
+    expect(component).toContain("} else if (zoomInAcademy) {")
   })
 
   test('component uses the server-provided join window and handles 404', () => {
