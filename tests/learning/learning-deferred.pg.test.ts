@@ -14,7 +14,7 @@ const uid=[admin.id,supervisor.id,...students.map(s=>s.id)]
 const ids=students.map((s,i)=>tag+'-app-'+i)
 let actor:{id:string;role:string;name:string}=admin
 mock.module('@/lib/db',()=>({db:raw}))
-mock.module('@/lib/auth',()=>({requireUser:async()=>actor}))
+mock.module('@/lib/auth',()=>({requireUser:async()=>actor,getCurrentUser:async()=>actor}))
 const {reserveDeferredAdmission}=await import('../../src/lib/learning-waiting-registration')
 const plans=await import('../../src/app/api/learning-plans/route')
 const cohorts=await import('../../src/app/api/learning-cohorts/route')
@@ -51,7 +51,7 @@ afterAll(async()=>{
     await raw.learningCohortMember.deleteMany({where:{cohort:{programId:pid}}})
     await raw.lectureSeries.deleteMany({where:{programId:pid}})
     await raw.learningCohort.deleteMany({where:{programId:pid}})
-    await raw.programLearningPlan.deleteMany({where:{programId:pid}})
+    await raw.programLearningPlan.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
     await raw.payment.deleteMany({where:{admissionId:{in:ids}}})
     await raw.admissionApplication.deleteMany({where:{id:{in:ids}}})
     await raw.enrollment.deleteMany({where:{userId:{in:uid}}})
@@ -384,4 +384,51 @@ pgTest('actual settlement finalization reserves scholarship and approved install
     actor=admin
     await raw.tuitionInstallmentAppeal.deleteMany({where:{id:appeal.id}})
   }
+})
+
+pgTest('rejected and staged applications keep signed deferred terms without freezing unused registration',async()=>{
+  actor=admin
+  await raw.programLearningPlan.create({data:{
+    programId:legacyPid,supervisorId:supervisor.id,status:'APPROVED',approvedAt:new Date(),
+    teachingMode:'HUMAN_LED',contentPolicy:'PROGRESSIVE',startPolicy:'MANUAL',deferredEnrollmentEnabled:true,
+  }})
+  const subjects=['REJECTED','STAGED'].map(status=>({status,userId:tag+'-resume-'+status,id:tag+'-app-resume-'+status}))
+  uid.push(...subjects.map(row=>row.userId))
+  ids.push(...subjects.map(row=>row.id))
+  for(const row of subjects){
+    const email=row.userId+'@example.test'
+    await raw.user.create({data:{id:row.userId,role:'STUDENT',status:'ACTIVE',name:'QA Resume',email,password:'disposable-test'}})
+    await raw.admissionApplication.create({data:{id:row.id,reference:row.id,userId:row.userId,
+      program:legacyPid,programId:legacyPid,deferredStudyProgramId:legacyPid,fullName:'QA Resume',email,
+      status:row.status,approvedAt:new Date(),education:'HIGH_SCHOOL',phone:'000',country:'TEST',
+    }})
+  }
+  const toggle=(revision:number,enabled:boolean)=>plans.PATCH(request('learning-plans','PATCH',{programId:legacyPid,revision,action:'deferred',enabled}))
+  expect((await toggle(1,false)).status).toBe(409)
+  await raw.admissionApplication.update({where:{id:subjects[1].id},data:{status:'REJECTED'}})
+  expect((await toggle(1,false)).status).toBe(200)
+
+  const target=subjects[0]
+  const adminRoute=await import('../../src/app/api/admin/admissions/route')
+  const reopen=await adminRoute.PATCH(request('admin/admissions','PATCH',{id:target.id,status:'UNDER_REVIEW'}))
+  expect(reopen.status).toBe(409)
+  expect((await reopen.json()).code).toBe('DEFERRED_ADMISSION_PLAN_DISABLED')
+  expect((await raw.admissionApplication.findUniqueOrThrow({where:{id:target.id}})).status).toBe('REJECTED')
+
+  // Model an old request that was reopened before this guard, then settled.
+  await raw.admissionApplication.update({where:{id:target.id},data:{status:'AWAITING_TUITION'}})
+  await raw.payment.createMany({data:[
+    {purpose:'APPLICATION_FEE',amount:30},{purpose:'TUITION',amount:350},
+  ].map(p=>({...p,admissionId:target.id,userId:target.userId,status:'PAID',description:p.purpose,invoiceNo:target.id+'-'+p.purpose}))})
+  const {finalizeAdmissionAfterSettlement}=await import('../../src/lib/settle-payment')
+  await expect(finalizeAdmissionAfterSettlement(raw,target.id,{source:'PAYMENT',resume:true})).rejects.toThrow('DEFERRED_ADMISSION_PLAN_DISABLED')
+  expect(await raw.enrollment.count({where:{userId:target.userId}})).toBe(0)
+  expect(await raw.learningWaitingRegistration.count({where:{admissionId:target.id}})).toBe(0)
+  expect((await raw.admissionApplication.findUniqueOrThrow({where:{id:target.id}})).status).toBe('AWAITING_TUITION')
+  expect(await raw.payment.count({where:{admissionId:target.id,status:'PAID'}})).toBe(2)
+
+  expect((await toggle(2,true)).status).toBe(200)
+  await finalizeAdmissionAfterSettlement(raw,target.id,{source:'PAYMENT',resume:true})
+  expect(await raw.enrollment.count({where:{userId:target.userId}})).toBe(0)
+  expect(await raw.learningWaitingRegistration.count({where:{admissionId:target.id,activatedAt:null}})).toBe(1)
 })

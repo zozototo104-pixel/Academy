@@ -515,6 +515,18 @@ export async function PATCH(req: NextRequest) {
         transitionAllowed = true
       } else if (status === 'UNDER_REVIEW') {
         transitionAllowed = PRE_GATE_STATUSES.includes(FROM) || FROM === 'REJECTED'
+        if (FROM === 'REJECTED' && isStudyRequest && app.programId &&
+            app.deferredStudyProgramId === app.programId && !programForFlow?.learningPlan?.deferredEnrollmentEnabled) {
+          const reservation = await db.learningWaitingRegistration.findUnique({
+            where: { admissionId: id }, select: { activatedAt: true },
+          })
+          if (!reservation?.activatedAt) {
+            return NextResponse.json({
+              error: 'وافق الطالب على التسجيل المؤجل. فعّل التسجيل المؤجل لهذا البرنامج قبل إعادة الطلب للمراجعة.',
+              code: 'DEFERRED_ADMISSION_PLAN_DISABLED',
+            }, { status: 409 })
+          }
+        }
       } else if (status === 'AWAITING_FEE') {
         transitionAllowed = ['PENDING', 'UPLOADING_DOCUMENTS', 'STAGED', 'UNDER_REVIEW', 'DOCUMENTS_NEED_REPLACEMENT'].includes(FROM)
       } else if (status === 'PENDING') {

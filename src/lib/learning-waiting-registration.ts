@@ -62,9 +62,11 @@ export async function reserveDeferredAdmission(client: PrismaClient, admissionId
         const existing=await tx.learningWaitingRegistration.findUnique({where:{admissionId}})
         if(existing)return existing.activatedAt===null
         if(admission?.deferredStudyProgramId !== programId)return false
-        const plan=await tx.programLearningPlan.findUnique({where:{programId},include:{program:{select:{titleAr:true}}}})
-        if(!plan?.deferredEnrollmentEnabled)return false
         if(await tx.enrollment.findUnique({where:{userId_programId:{userId,programId}},select:{id:true}}))return false
+        const plan=await tx.programLearningPlan.findUnique({where:{programId},include:{program:{select:{titleAr:true}}}})
+        // A previous consent is not an authorization to start ordinary study
+        // if the queue was closed while the request was rejected or dormant.
+        if(!plan?.deferredEnrollmentEnabled)throw new Error('DEFERRED_ADMISSION_PLAN_DISABLED')
         const app=await readWaitingEligibility(tx,admissionId,userId,programId)
         if(!app)throw new Error('DEFERRED_ADMISSION_NOT_FINANCIALLY_ELIGIBLE')
         const row=await tx.learningWaitingRegistration.create({data:{admissionId,userId,programId}})
