@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { reviewedSubmissionWhere, prismaWriteCode, SubmissionChangedError, submissionChangedMessage } from '@/lib/assignment-submission-version'
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
+import { parseAssignmentScore } from '@/lib/assignment-score'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { getProgramMaxDays } from '@/lib/program-duration'
@@ -273,7 +274,7 @@ export async function PATCH(req: NextRequest) {
     const body = await req.json().catch(() => ({}))
     const submissionId = asString(body.submissionId, 80)
     if (!submissionId) return NextResponse.json({ error: 'معرف التسليم مطلوب' }, { status: 400 })
-    const score = body.score == null || String(body.score).trim() === '' ? null : Number(body.score)
+    const score = parseAssignmentScore(body.score)
     if (score != null && (!Number.isFinite(score) || score < 0)) return NextResponse.json({ error: 'درجة غير صالحة' }, { status: 400 })
     const feedback = asString(body.feedback, 4000)
     const status = asString(body.status, 30).toUpperCase()

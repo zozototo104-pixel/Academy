@@ -136,6 +136,10 @@ function apiSurface(): { count: number; digest: string } {
   // Explicitly assert that reviewed payload, then normalize ONLY its day
   // expression against the frozen original API digest below. Any different
   // method, endpoint, evidence identifiers or other call still fails the pin.
+  const gradingCalls = calls.filter((call) => call.includes("'/api/admin/assignments'") && call.includes("method: 'PATCH'") && call.includes('submissionId: submission.id'))
+  assert.equal(gradingCalls.length, 1, 'expected one assignment grading call')
+  const reviewedVersion = 'expectedSubmittedAt: submission.submittedAt,'
+  assert.ok(gradingCalls[0].includes(reviewedVersion), 'grade the version the administrator actually reviewed')
   const suggestedAssignmentSaveCalls = calls.filter((call) =>
     call.includes("'/api/admin/assignments'") && call.includes("sourceKnowledgeIds: s.sourceKnowledgeIds || null"))
   assert.equal(suggestedAssignmentSaveCalls.length, 1, 'expected one reviewed suggested assignment save API call')
@@ -287,6 +291,7 @@ function apiSurface(): { count: number; digest: string } {
         !extraEnrichmentCalls.includes(call) && !unitRegenerationCalls.includes(call)
     })
     .map((call) => {
+      if (gradingCalls.includes(call)) return call.replace(reviewedVersion, '')
       if (suggestedAssignmentSaveCalls.includes(call)) return call.replace('dueDays: s.semester === 3 || !s.unitId ? 14 : null', 'dueDays: null')
       if (knowledgeRepairCalls.includes(call)) return call.replace('; needsReview?: number', '').replace('programId: targetProgramId', 'programId')
       return call

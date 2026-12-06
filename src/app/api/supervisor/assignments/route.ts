@@ -4,6 +4,7 @@ import type { Prisma } from '@prisma/client'
 import { cohortSupervisorReadScope } from '@/lib/learning-cohort-supervision'
 import { assignmentAdmissionOrder, currentAssignmentRosterPage } from '@/lib/supervisor-assignment-roster'
 import { db } from '@/lib/db'
+import { parseAssignmentScore } from '@/lib/assignment-score'
 import { SubmissionChangedError, submissionChangedMessage } from '@/lib/assignment-submission-version'
 import { assignmentDueAtWithRenewal, assignmentWindow, semesterOpenedAtFromApproval } from '@/lib/assignment-due-date'
 import {
@@ -186,9 +187,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'grade') {
-      const rawScore = body.score
-      const score = rawScore == null || (typeof rawScore === 'string' && !rawScore.trim()) ? null
-        : typeof rawScore === 'number' || typeof rawScore === 'string' ? Number(rawScore) : NaN
+      const score = parseAssignmentScore(body.score)
       const feedback = asString(body.feedback, 4000)
       const status = asString(body.status, 30).toUpperCase()
       if (!['GRADED', 'NEEDS_REVISION'].includes(status)) {

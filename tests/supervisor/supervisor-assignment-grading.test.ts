@@ -426,9 +426,19 @@ describe('AI_OUTPUT_INVALID rejection diagnostics', () => {
     expect(classifyAssignmentAiOutput(JSON.stringify({ score: 'oops', feedback: 'هذه ملاحظة طويلة وكافية عن الإجابة' }))).toBe('INVALID_SCORE')
   })
 
-  test('rejects an empty-string score rather than silently treating it as zero', async () => {
-    const { classifyAssignmentAiOutput } = await import('@/lib/supervisor-assignment-grading')
-    expect(classifyAssignmentAiOutput(JSON.stringify({ score: '', feedback: 'هذه ملاحظة طويلة وكافية عن الإجابة' }))).toBe('INVALID_SCORE')
+  test('AI suggestions require an explicit numeric score, including zero', async () => {
+    const { classifyAssignmentAiOutput, normalizeAiDraft } = await import('@/lib/supervisor-assignment-grading')
+    const feedback = 'تشرح إجابة الطالب خطوات التحليل بوضوح وتستند إلى أمثلة من الدرس.'
+    for (const score of [null, '', true, false, [], [8], {}]) {
+      const output = { score, feedback }
+      expect(classifyAssignmentAiOutput(JSON.stringify(output))).toBe('INVALID_SCORE')
+      expect(normalizeAiDraft(output, 10, [])).toBeNull()
+    }
+    for (const score of [0, '0']) {
+      expect(normalizeAiDraft({ score, feedback }, 10, [])?.score).toBe(0)
+    }
+    const invalidCriterion = { score: 0, feedback, criteria: [{ points: false }] }
+    expect(normalizeAiDraft(invalidCriterion, 10, [{ label: 'التحليل', weightPct: 100 }])?.criteria).toBeNull()
   })
 
   test('classifies broken Arabic output after feedback length validation', async () => {

@@ -87,5 +87,12 @@ pg('concurrent first submissions keep the winning answer and a stale grading scr
   }))
   expect(response.status).toBe(409)
   expect((await response.json()).code).toBe('SUBMISSION_CHANGED')
+  for (const score of [false, true, [8], {}, '']) {
+    const invalid = await admin.PATCH(new NextRequest('http://localhost/api/admin/assignments', {
+      method: 'PATCH', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ submissionId: revision.id, expectedSubmittedAt: revision.submittedAt.toISOString(), score, status: 'GRADED' }),
+    }))
+    expect(invalid.status).toBe(400)
+  }
   expect(await raw.assignmentSubmission.findUniqueOrThrow({ where })).toMatchObject({ status: 'SUBMITTED', score: null, answerText: 'Revised answer' })
 })

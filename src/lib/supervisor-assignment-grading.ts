@@ -1,5 +1,6 @@
 import { reviewedSubmissionWhere, prismaWriteCode, SubmissionChangedError } from '@/lib/assignment-submission-version'
 import { db } from '@/lib/db'
+import { parseAssignmentScore } from '@/lib/assignment-score'
 import { assignmentAdmissionOrder } from '@/lib/supervisor-assignment-roster'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
@@ -156,7 +157,7 @@ export type AssignmentAiRejectionReason = 'INVALID_JSON' | 'INVALID_SCORE' | 'SH
 export function classifyAssignmentAiOutput(raw: string): AssignmentAiRejectionReason | null {
   const parsed = parseAiJson(raw)
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'INVALID_JSON'
-  if (parsed.score === null || parsed.score === undefined || String(parsed.score).trim() === '' || !Number.isFinite(Number(parsed.score))) return 'INVALID_SCORE'
+  if (!Number.isFinite(parseAssignmentScore(parsed.score))) return 'INVALID_SCORE'
   const feedback = cleanAcademicOutput(parsed.feedback, 4000)
   if (feedback.length < 20) return 'SHORT_FEEDBACK'
   if (looksLikeBrokenGeneratedArabic(feedback)) return 'BROKEN_ARABIC'
@@ -166,8 +167,8 @@ export function classifyAssignmentAiOutput(raw: string): AssignmentAiRejectionRe
 /** تطبيع مخرجات الذكاء الخام إلى مسودة صالحة، أو null إذا كانت غير صالحة. */
 export function normalizeAiDraft(raw: any, points: number, criteria: RubricCriterion[]): AiGradingDraft | null {
   if (!raw || typeof raw !== 'object') return null
-  const scoreRaw = Number((raw as any).score)
-  if (!Number.isFinite(scoreRaw)) return null
+  const scoreRaw = parseAssignmentScore(raw.score)
+  if (scoreRaw == null || !Number.isFinite(scoreRaw)) return null
   const score = Math.min(points, Math.max(0, Math.round(scoreRaw * 100) / 100))
   // صياغة الرد بنفس حارس مخرجات الكتب: تنظيف مخرجات أكاديمية، ثم حارس العربية المكسورة.
   const feedback = cleanAcademicOutput((raw as any).feedback, 4000)
@@ -180,8 +181,8 @@ export function normalizeAiDraft(raw: any, points: number, criteria: RubricCrite
     let valid = true
     for (let i = 0; i < criteria.length; i++) {
       const maxPoints = Math.round(((points * criteria[i].weightPct) / 100) * 100) / 100
-      const value = Number(rawCriteria[i]?.points)
-      if (!Number.isFinite(value) || value < 0 || value > maxPoints + 0.01) {
+      const value = parseAssignmentScore(rawCriteria[i]?.points)
+      if (value == null || !Number.isFinite(value) || value < 0 || value > maxPoints + 0.01) {
         valid = false
         break
       }

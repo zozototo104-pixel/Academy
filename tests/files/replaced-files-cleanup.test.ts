@@ -10,6 +10,7 @@ import { NextRequest } from 'next/server'
 // ---------------------------------------------------------------------------
 
 const deleted: string[] = []
+const originalSubmissionAt = new Date('2026-01-01T12:00:00.000Z')
 const state: any = {
   supersededDocKeys: [] as string[],
   thesisFileKey: 'thesis/old-thesis.pdf',
@@ -108,8 +109,14 @@ mock.module('@/lib/db', () => ({
       findUnique: async () => ({ id: 'enr-1', status: 'ACTIVE', createdAt: new Date() }),
     },
     assignmentSubmission: {
-      findUnique: async () => ({ status: 'SUBMITTED', fileStorageKey: state.existingSubmissionKey }),
-      upsert: async (args: any) => ({ id: 'sub-1', ...args.create }),
+      findUnique: async () => ({
+        id: 'sub-1', status: 'SUBMITTED', fileStorageKey: state.existingSubmissionKey,
+        submittedAt: originalSubmissionAt, updatedAt: originalSubmissionAt,
+      }),
+      update: async ({ where, data }: any) => {
+        expect(where).toEqual({ id: 'sub-1', status: 'SUBMITTED', submittedAt: originalSubmissionAt, updatedAt: originalSubmissionAt })
+        return { id: 'sub-1', fileStorageKey: state.existingSubmissionKey, ...data }
+      },
     },
     user: { findMany: async () => [] },
   },
