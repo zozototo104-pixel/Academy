@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, useAppStore } from '@/lib/store'
 import type { StudentAttendanceStatus } from '@/lib/lectures/student'
 import { canExportLectureCalendar } from '@/lib/lectures/ics'
+import { preferZoomClientView } from '@/lib/lectures/zoom-room'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
 import { LecturePlayer } from '@/components/aact/LecturePlayer'
@@ -35,6 +36,7 @@ type PublicSession = {
   endsAt: string
   deliveryMode: string
   provider: string
+  zoomInAcademy?: boolean
   status: string
   canJoin: boolean
   myAttendance?: StudentAttendanceStatus
@@ -82,7 +84,7 @@ function localStatus(s: PublicSession, now: number): string {
 }
 
 function localCanJoin(s: PublicSession, now: number): boolean {
-  if (s.deliveryMode !== 'EXTERNAL_LINK' || s.status === 'CANCELLED') return false
+  if (s.deliveryMode !== 'EXTERNAL_LINK' || s.status === 'CANCELLED' || s.status === 'RESCHEDULED') return false
   return now >= new Date(s.joinOpensAt).getTime() && now <= new Date(s.endsAt).getTime()
 }
 
@@ -519,6 +521,13 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
 
   const join = useCallback(
     async (s: PublicSession) => {
+      const zoomInAcademy = s.zoomInAcademy === true || s.provider === 'ZOOM'
+      if (zoomInAcademy && preferZoomClientView(navigator, window.matchMedia('(hover: none) and (pointer: coarse)').matches)) {
+        // Zoom Client View owns an entire document. No signature, meeting number
+        // or passcode is part of this navigation; the room uses the existing guard.
+        window.location.assign(`/lecture-room/${encodeURIComponent(s.id)}`)
+        return
+      }
       setJoiningId(s.id)
       try {
         const res = await api<{
@@ -534,7 +543,7 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
           setZoomError(null)
           setZoomStatus('preparing')
           setEmbeddedZoom({ title: s.title, meetingUrl: res.meetingUrl, ...res.zoomSdk })
-        } else if (s.provider === 'ZOOM') {
+        } else if (zoomInAcademy) {
           toast({ title: 'تعذر الانضمام', description: 'قاعة Zoom داخل الأكاديمية غير متاحة حاليًا. تواصل مع إدارة الأكاديمية.', variant: 'destructive' })
         } else {
           window.open(res.meetingUrl, '_blank', 'noopener')

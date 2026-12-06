@@ -9,7 +9,7 @@ import { isJoinWindowOpen, joinOpensAt } from '@/lib/lectures/student'
 // POST /api/my/lectures/[sessionId]/join — يكشف رابط الاجتماع فقط داخل
 // النافذة المسموحة (من 15 دقيقة قبل البداية حتى نهاية المحاضرة)، ويسجّل
 // محاولة الدخول بحالة JOINED فقط؛ تأكيد الحضور PRESENT صلاحية المشرف.
-export async function POST(_req: NextRequest, { params }: { params: Promise<{ sessionId: string }> }) {
+export async function POST(req: NextRequest, { params }: { params: Promise<{ sessionId: string }> }) {
   try {
     const user = await requireUser()
     const { sessionId } = await params
@@ -78,7 +78,12 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ se
     // The Zoom SDK secret remains server-side.
     let zoomSdk: Record<string, string> | null = null
     const { lectureUsesZoom, lectureZoomConfigurationProblem, defenseZoomUrl, defenseZoomSdk } = await import('@/lib/defense-zoom-sdk')
-    if (lectureUsesZoom(session.provider, session.meetingUrl)) {
+    const clientView = req.nextUrl.searchParams.get('view') === 'client'
+    const usesZoom = lectureUsesZoom(session.provider, session.meetingUrl)
+    if (clientView && !usesZoom) {
+      return NextResponse.json({ error: 'هذه المحاضرة لا تستخدم قاعة Zoom.', code: 'ZOOM_CLIENT_VIEW_NOT_AVAILABLE' }, { status: 400 })
+    }
+    if (usesZoom) {
       const problem = lectureZoomConfigurationProblem(session.meetingUrl, session.meetingPasscode)
       if (problem) {
         return NextResponse.json(problem.code === 'ZOOM_PASSCODE_REQUIRED'
@@ -100,12 +105,14 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ se
       update: {},
     })
 
+    const privateHeaders = { 'Cache-Control': 'private, no-store' }
+    if (clientView) return NextResponse.json({ zoomSdk }, { headers: privateHeaders })
     return NextResponse.json({
       meetingUrl: session.meetingUrl,
       meetingPasscode: session.meetingPasscode,
       provider: session.provider,
       ...(zoomSdk ? { zoomSdk } : {}),
-    })
+    }, { headers: privateHeaders })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') {
       return NextResponse.json({ error: 'يجب تسجيل الدخول أولاً' }, { status: 401 })

@@ -55,6 +55,8 @@ jobs:
       - run: bun test --isolate tests/learning/
       - run: bun test --isolate tests/payments/payment-settlement.test.ts
       - run: bun test --isolate tests/lectures/
+      - name: Guard the in-Academy mobile Zoom document with a fake SDK
+        run: node --test tests/lectures/mobile-zoom-client-room.node.mjs
       - run: bun test --isolate tests/follow-up/
       - name: Guard existing traditional study, grading and semester rules
         run: bun test --isolate tests/academic/final-grade-golden.test.ts tests/academic/semester-readiness.test.ts tests/academic/semester-journey.test.ts

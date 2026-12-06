@@ -410,7 +410,9 @@ describe('component wiring (source pins)', () => {
 
   test('Zoom joins and retries stay inside the platform; other providers retain their external join', () => {
     expect(src).toContain('المحاضرة تعمل داخل المنصة. تأكيد الحضور الفعلي من صلاحية المشرف.')
-    expect(src).toContain("} else if (s.provider === 'ZOOM') {")
+    expect(src).toContain("} else if (zoomInAcademy) {")
+    expect(src).toContain('window.location.assign(`/lecture-room/${encodeURIComponent(s.id)}`)')
+    expect(src.indexOf('window.location.assign(`/lecture-room/')).toBeLessThan(src.indexOf('`/api/my/lectures/${s.id}/join`'))
     expect(src).toContain("} else {\n          window.open(res.meetingUrl, '_blank', 'noopener')")
     expect(src).not.toContain('href={embeddedZoom?.meetingUrl}')
     expect(src).not.toContain('فتح الرابط الخارجي')

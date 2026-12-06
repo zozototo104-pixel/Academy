@@ -142,8 +142,11 @@ pgTest('Zoom student join requires embedded credentials and does not record an u
   const sdkId=process.env.ZOOM_MEETING_SDK_CLIENT_ID
   const sdkSecret=process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
   const where={sessionId:lid(1),userId:students[0].id}
+  const clientRequest=()=>request('my/lectures?view=client','POST')
   actor=students[0]
   try{
+    expect((await join.POST(clientRequest(),params(lid(1)))).status).toBe(400)
+    expect(await raw.lectureAttendance.count({where})).toBe(0)
     await raw.lectureSession.update({where:{id:lid(1)},data:{provider:'ZOOM',meetingUrl:'https://zoom.us/j/12345678901',meetingPasscode:'test-passcode'}})
     delete process.env.ZOOM_MEETING_SDK_CLIENT_ID
     delete process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
@@ -194,6 +197,23 @@ pgTest('Zoom student join requires embedded credentials and does not record an u
     expect(embedded.status).toBe(200)
     expect((await embedded.json()).zoomSdk.meetingNumber).toBe('12345678901')
     expect(await raw.lectureAttendance.count({where})).toBe(1)
+    const projected=(await (await detail.GET(request('my/lectures'),params(lid(1)))).json()).session
+    expect(projected.zoomInAcademy).toBe(true)
+    expect(projected.meetingUrl).toBeUndefined()
+    expect(projected.meetingPasscode).toBeUndefined()
+    const mobile=await join.POST(clientRequest(),params(lid(1)))
+    expect(mobile.status).toBe(200)
+    expect(mobile.headers.get('cache-control')).toBe('private, no-store')
+    const mobileBody=await mobile.json()
+    expect(Object.keys(mobileBody)).toEqual(['zoomSdk'])
+    expect(mobileBody.zoomSdk.meetingNumber).toBe('12345678901')
+    expect(await raw.lectureAttendance.count({where})).toBe(1)
+    await raw.lectureAttendance.update({where:{sessionId_userId:where},data:{status:'PRESENT',confirmedAt:new Date(),confirmedById:admin.id}})
+    expect((await join.POST(clientRequest(),params(lid(1)))).status).toBe(200)
+    expect((await raw.lectureAttendance.findFirst({where}))?.status).toBe('PRESENT')
+    actor=students[1]
+    expect((await join.POST(clientRequest(),params(lid(1)))).status).toBe(404)
+    expect(await raw.lectureAttendance.count({where:{sessionId:lid(1),userId:students[1].id}})).toBe(0)
   }finally{
     await raw.lectureAttendance.deleteMany({where})
     await raw.lectureSession.update({where:{id:lid(1)},data:{provider:'OTHER',meetingUrl:'https://example.test/meeting/1',meetingPasscode:null}})

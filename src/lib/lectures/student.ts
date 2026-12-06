@@ -1,3 +1,5 @@
+import { lectureUsesZoom } from './zoom-room'
+
 // Pure lecture-domain logic for the student side: no database or environment
 // access here, so every rule stays unit-testable in isolation.
 
@@ -44,6 +46,7 @@ type SessionWithSeries = SessionTimes & {
   description: string | null
   deliveryMode: string
   provider: string
+  meetingUrl?: string | null
   series: {
     programId: string
     unitId: string | null
@@ -71,6 +74,7 @@ export function toPublicSession(session: SessionWithSeries, now: Date = new Date
     timezone: session.series.timezone,
     deliveryMode: session.deliveryMode,
     provider: session.provider,
+    zoomInAcademy: lectureUsesZoom(session.provider, session.meetingUrl),
     status: deriveEffectiveStatus(session, now),
     canJoin: session.deliveryMode === 'EXTERNAL_LINK' && isJoinWindowOpen(session, now),
     joinOpensAt: joinOpensAt(session).toISOString(),

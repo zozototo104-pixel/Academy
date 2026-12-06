@@ -1,4 +1,7 @@
 import { createHmac } from 'node:crypto'
+import { lectureUsesZoom } from '@/lib/lectures/zoom-room'
+
+export { lectureUsesZoom } from '@/lib/lectures/zoom-room'
 
 // Same Meeting SDK participant signature and environment as student meetings.
 // Never mint a host signature or expose the SDK secret.
@@ -13,16 +16,6 @@ export function defenseZoomUrl(raw: string | null | undefined): URL | null {
     if (!/^\/j\/(\d{9,11})\/?$/.test(url.pathname)) return null
     return url
   } catch { return null }
-}
-
-// Recognize Zoom by its actual host as well as its configured provider.
-// Legacy lectures labelled OTHER must not bypass the embedded-room policy.
-export function lectureUsesZoom(provider: string | null | undefined, raw: string | null | undefined): boolean {
-  if (provider === 'ZOOM') return true
-  try {
-    const host = new URL(raw || '').hostname.toLowerCase().replace(/\.$/, '')
-    return host === 'zoom.us' || host.endsWith('.zoom.us')
-  } catch { return false }
 }
 
 // The Web Meeting SDK requires the actual meeting passcode, not the
