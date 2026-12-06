@@ -4,11 +4,11 @@ import { validateLiteralEvidence } from '@/lib/evidence-validator'
 import { isDuplicateQuestionIdea } from '@/lib/question-bank-diversity'
 import { ensureQuestionBankGenerationJob, runQuestionBankGenerationJobStep } from '@/lib/question-bank-job'
 import { textAiCompleteJson } from '@/lib/text-ai'
+import { programExamAllowsCognitiveSkill } from '@/lib/program-exam-bank-policy'
 
 export const PROGRAM_EXAM_TARGET = 80
 export type ExamQuestionType = 'MCQ' | 'TF' | 'SHORT' | 'ESSAY'
 const TYPES: ExamQuestionType[] = ['MCQ', 'TF', 'SHORT', 'ESSAY']
-const SKILLS = new Set(['UNDERSTAND', 'APPLY', 'ANALYZE', 'EVALUATE'])
 const DIFFICULTIES = new Set(['EASY', 'MEDIUM', 'ADVANCED'])
 
 type ExamUnit = { id: string; title: string; semester: number; sourceBookId: string | null; chunkStartIndex: number | null; chunkEndIndex: number | null }
@@ -40,7 +40,7 @@ function qualified(item: QuestionBankItem, source: { excerpt: string | null; boo
   if (!item.knowledgeItemId || !source.bookId || item.bookId !== source.bookId || item.generatedBy !== 'AI') return false
   if (item.status !== 'APPROVED' || !array(item.qualityFlags).includes('SOURCE_GROUNDED')) return false
   if (!verificationAccepted(item) || !item.sourceEvidence || !item.sourceLocator || !item.correctRationale) return false
-  if (!SKILLS.has(item.cognitiveSkill || '') || !DIFFICULTIES.has(item.difficulty || '')) return false
+  if (!programExamAllowsCognitiveSkill(item.cognitiveSkill) || !DIFFICULTIES.has(item.difficulty || '')) return false
   if (!TYPES.includes(item.type as ExamQuestionType) || !item.text?.trim()) return false
   if (!source.excerpt || !source.chunkText || !validateLiteralEvidence({ evidence: source.excerpt, sourceText: source.chunkText }).ok) return false
   if (!validateLiteralEvidence({ evidence: item.sourceEvidence, sourceText: source.chunkText }).ok) return false

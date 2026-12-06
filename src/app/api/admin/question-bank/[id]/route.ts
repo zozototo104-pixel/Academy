@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
+import { programExamAllowsCognitiveSkill } from '@/lib/program-exam-bank-policy'
 
 const privateHeaders = { 'Cache-Control': 'private, no-store' }
 
@@ -31,7 +32,9 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
       ? await db.book.findFirst({ where: { id: item.bookId, programId: item.programId }, select: { title: true } })
       : null
     return NextResponse.json({
-      item: { ...item, verifierReason: item.reviewNotes || null, linkedBookTitle: linkedBook?.title ?? null, verification: storedVerifier(item.reviewNotes) },
+      item: { ...item, verifierReason: item.reviewNotes || null, linkedBookTitle: linkedBook?.title ?? null,
+        verification: storedVerifier(item.reviewNotes),
+        programExamCognitiveSkillAllowed: programExamAllowsCognitiveSkill(item.cognitiveSkill) },
     }, { headers: privateHeaders })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })

@@ -10,6 +10,7 @@ type Evidence = {
   sourceBookTitle?: string | null
   linkedBookTitle?: string | null
   sourceLocator?: string | null
+  programExamCognitiveSkillAllowed?: boolean
   verification?: {
     provider: string | null
     model: string | null
@@ -51,6 +52,7 @@ export function QuestionBankEvidenceDetails({ questionId }: { questionId: string
       {item.sourceBookTitle ? <p><strong>المصدر المسجل:</strong> {item.sourceBookTitle}</p>
         : item.linkedBookTitle ? <p><strong>الكتاب المرتبط:</strong> {item.linkedBookTitle}</p> : null}
       {item.sourceLocator && <p><strong>موضع الدليل:</strong> {item.sourceLocator}</p>}
+      {item.programExamCognitiveSkillAllowed === false && <p className="text-amber-800">هذه المهارة المعرفية لا تدخل في اختيار أسئلة امتحان البرنامج، حتى لو اعتمدت السؤال في البنك.</p>}
       <p className="whitespace-pre-wrap" dir="auto"><strong>الدليل العلمي الكامل:</strong> {item.sourceEvidence || 'لا يوجد دليل مسجل.'}</p>
       {verification ? <>
         {verification.pending && <p><strong>التحقق معلّق</strong></p>}

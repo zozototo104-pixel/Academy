@@ -7,10 +7,11 @@ const verifiedAt = '2026-12-06T16:15:04.800Z'
 let allowed = true
 let denyBook = false
 let bookQueries = 0
+let cognitiveSkill = 'APPLY'
 let reviewNotes: string | null
 mock.module('@/lib/auth', () => ({ requireAdmin: async () => { if (!allowed) throw new Error('UNAUTHORIZED') } }))
 mock.module('@/lib/db', () => ({ db: {
-  questionBankItem: { findUnique: async () => ({ id: 'q', programId: 'own', bookId: 'b', sourceBookTitle: null, sourceLocator: 'Chapter 2', sourceEvidence: evidence, reviewNotes }) },
+  questionBankItem: { findUnique: async () => ({ id: 'q', programId: 'own', bookId: 'b', sourceBookTitle: null, sourceLocator: 'Chapter 2', sourceEvidence: evidence, cognitiveSkill, reviewNotes }) },
   book: { findFirst: async ({ where }: { where: { id: string; programId: string } }) => {
     bookQueries++
     expect(where).toEqual({ id: 'b', programId: 'own' })
@@ -24,6 +25,7 @@ beforeEach(() => {
   allowed = true
   denyBook = false
   bookQueries = 0
+  cognitiveSkill = 'APPLY'
   reviewNotes = JSON.stringify({ verifier: { provider: 'fixture-provider', model: 'fixture-model', verifiedAt, reason, pending: false } })
 })
 
@@ -50,4 +52,14 @@ test('keeps the expanded question evidence admin-only', async () => {
   allowed = false
   expect((await request()).status).toBe(401)
   expect(bookQueries).toBe(0)
+})
+
+test('distinguishes an unsupported program-exam skill from bank review or source proof', async () => {
+  const good = (await (await request()).json()).item
+  expect(good.programExamCognitiveSkillAllowed).toBe(true)
+  cognitiveSkill = 'REMEMBER'
+  const recall = (await (await request()).json()).item
+  expect(recall.programExamCognitiveSkillAllowed).toBe(false)
+  expect(recall.sourceEvidence).toBe(evidence)
+  expect(recall.verification.reason).toBe(reason)
 })
