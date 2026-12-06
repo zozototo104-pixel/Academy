@@ -7,9 +7,18 @@ import { settingStore } from '../helpers/setting-store'
 
 let cleanupCalls = 0
 let thesisMaintenanceFailure = ''
+let monitorLoadFails = false
 const thesisJobs: string[] = []
 const healthDb = {
   setting: settingStore(),
+  programLearningPlan: {
+    findMany: async ({ where }: { where: unknown }) => {
+      healthCalls.push('learningMonitorReports')
+      expect(where).toMatchObject({ status: 'APPROVED', program: { active: true } })
+      if (monitorLoadFails) throw Error('synthetic monitor query outage')
+      return []
+    },
+  },
   defenseRecordingUploadChunk: {
     findMany: async () => [],
     deleteMany: async () => ({ count: 0 }),
@@ -93,6 +102,7 @@ beforeEach(() => {
   healthDb.setting.values.clear()
   healthCalls.splice(0)
   followUpFails = false
+  monitorLoadFails = false
   delete process.env.CRON_SECRET
   delete process.env.BACKUP_CRON_SECRET
 })
@@ -150,6 +160,20 @@ for (const cron of cronRoutes) {
     })
   })
 }
+
+test('monitor reporting respects cron authorization and includes lookup failures in lifecycle health', async () => {
+  process.env.CRON_SECRET = 'fixture-secret'
+  monitorLoadFails = true
+  const response = await lifecycleRoute.GET(new NextRequest('http://x/api/cron/academic-lifecycle', {
+    headers: { authorization: 'Bearer fixture-secret' },
+  }))
+  expect(healthCalls).toContain('learningMonitorReports')
+  expect(response.status).toBe(503)
+  expect(await response.json()).toMatchObject({
+    ok: false, errors: 1, status: 'PARTIAL_FAILURE',
+    stages: { learningMonitorReports: { ok: false, errors: 1 } },
+  })
+})
 
 test('follow-up failure is included in the reminder route aggregate after daily stats', async () => {
   process.env.CRON_SECRET = 'fixture-secret'
