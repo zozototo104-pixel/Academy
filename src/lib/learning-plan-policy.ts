@@ -52,3 +52,25 @@ export function learningPlanReviewErrors(plan: LearningPlan, supervisorActive: b
   if (!plan.assessmentPlan.trim()) errors.push('assessmentPlan')
   return errors
 }
+
+const studentTeachingModeLabels: Record<TeachingMode, string> = {
+  SELF_STUDY: 'التعليم الذاتي',
+  HUMAN_LED: 'التعليم بمحاضر بشري',
+  HYBRID: 'التعليم المدمج',
+}
+
+/** Student cards only show a program's teaching mode after the plan is approved. */
+export function approvedTeachingMode(plan?: { status?: string | null; teachingMode?: string | null } | null): TeachingMode | null {
+  if (plan?.status !== 'APPROVED') return null
+  if (plan.teachingMode === 'SELF_STUDY' || plan.teachingMode === 'HUMAN_LED' || plan.teachingMode === 'HYBRID') {
+    return plan.teachingMode
+  }
+  return null
+}
+
+export function approvedTeachingModeLabel(mode?: TeachingMode | string | null): string | null {
+  if (mode === 'SELF_STUDY' || mode === 'HUMAN_LED' || mode === 'HYBRID') {
+    return studentTeachingModeLabels[mode]
+  }
+  return null
+}

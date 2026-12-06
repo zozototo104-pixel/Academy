@@ -25,4 +25,17 @@ test('actual start is rendered from activation, never inferred from scheduled st
   expect(started).not.toContain('لا تُحتسب مدة الانتظار')
   const withoutActual = renderToStaticMarkup(<StudentLearningCohortRow cohort={{...row, status:'STARTED'}} />)
   expect(withoutActual).not.toContain('بداية الدراسة الفعلية')
+  expect(withoutActual).not.toContain('نمط الدراسة المعتمد')
+})
+test('renders approved study mode on the student card only when present', () => {
+  for (const [teachingMode, label] of [
+    ['SELF_STUDY', 'التعليم الذاتي'],
+    ['HUMAN_LED', 'التعليم بمحاضر بشري'],
+    ['HYBRID', 'التعليم المدمج'],
+  ] as const) {
+    const html = renderToStaticMarkup(<StudentLearningCohortRow cohort={{ ...row, status: 'STARTED', teachingMode }} />)
+    expect(html).toContain(`نمط الدراسة المعتمد: ${label}`)
+  }
+  const unapproved = renderToStaticMarkup(<StudentLearningCohortRow cohort={{ ...row, status: 'UNDER_REVIEW', teachingMode: null }} />)
+  expect(unapproved).not.toContain('نمط الدراسة المعتمد')
 })
