@@ -81,8 +81,8 @@ function localStatus(s: PublicSession, now: number): string {
   return 'ENDED'
 }
 
-function localCanJoin(s: PublicSession, now: number): boolean {
-  if (s.deliveryMode !== 'EXTERNAL_LINK' || s.status === 'CANCELLED') return false
+export function localCanJoin(s: PublicSession, now: number): boolean {
+  if (s.deliveryMode !== 'EXTERNAL_LINK' || s.status === 'CANCELLED' || s.status === 'RESCHEDULED') return false
   return now >= new Date(s.joinOpensAt).getTime() && now <= new Date(s.endsAt).getTime()
 }
 
