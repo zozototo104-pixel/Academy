@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { dueReminders, selectDueReminders, reminderScanWindows } from '../../src/lib/lectures/reminders'
+import { dueReminders, selectDueReminders, reminderScanWindows, type ReminderKind } from '../../src/lib/lectures/reminders'
 
 const start = new Date('2026-10-23T18:00:00.000Z')
 const at = (iso: string) => new Date(iso)
@@ -62,7 +62,7 @@ describe('reminder idempotency and exclusions', () => {
 
 test('query scan bounds cover both due windows exactly, excluding the gap and stale ongoing lectures', () => {
   const now = new Date('2026-12-06T12:00:00Z')
-  const same = (offset: number, expected: string[]) => {
+  const same = (offset: number, expected: ReminderKind[]) => {
     const startsAt = new Date(now.getTime() + offset)
     const windows = reminderScanWindows(now)
       .filter(({ from, to }) => startsAt >= from && startsAt <= to)
