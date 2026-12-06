@@ -150,7 +150,14 @@ function testEmptyBatchAdvancesQuestionBankCursor() {
   assert(planned.indexes.join(',') === '0,1,2,3', 'نافذة مصادر بنك الأسئلة يجب أن تبدأ من cursor الحالي')
   assert(planned.nextCursor === 4, 'دفعة بنك الأسئلة يجب أن تقدم cursor حتى لو لم تحفظ أسئلة')
   const code = src('src/lib/question-bank-job.ts')
-  assert(code.indexOf('await saveJobCursor(job.id, window.nextCursor)') < code.indexOf("if (!rows.length) throw new Error('QUESTION_BANK_JOB_EMPTY_BATCH')"), 'يجب حفظ cursor قبل فشل الدفعة الفارغة')
+  const build = code.slice(code.indexOf('async function generateBatch('), code.indexOf('export async function ensureQuestionBankGenerationJob('))
+  const heldLease = build.indexOf('const window = await withQuestionBankJobLease(db, job.id, leaseUntil, async (tx) =>')
+  const save = build.indexOf('await saveJobCursor(tx, job.id, selectedWindow.nextCursor)')
+  const release = build.indexOf('if (!window) return null')
+  const provider = build.indexOf('textAiCompleteJsonWithMetadata(')
+  assert(heldLease >= 0 && save > heldLease && release > save && provider > release &&
+    code.includes("if (batch.trace && !batch.rows.length) throw new Error('QUESTION_BANK_JOB_EMPTY_BATCH')"),
+    'يجب حفظ cursor تحت عقد العامل قبل بدء التوليد وقبل فشل الدفعة الفارغة')
 }
 
 function testQuestionBankCompletedJobDoesNotBlockQueue() {
@@ -328,8 +335,13 @@ function testQuestionBankJobCompletesWithSharedSelector() {
 
 function testLateQuestionBankStepDoesNotReopenCompleted() {
   const code = src('src/lib/question-bank-job.ts')
-  const protectedUpdates = (code.match(/status:\s*\{\s*not:\s*'COMPLETED'\s*\}/g) || []).length
-  assert(protectedUpdates >= 2, 'نجاح أو فشل خطوة متأخرة لا يجب أن يغير job مكتمل')
+  const gate = src('src/lib/question-bank-job-lease.ts')
+  const worker = code.slice(code.indexOf('export async function runQuestionBankGenerationJobStep('), code.indexOf('export async function runQuestionBankGenerationJobStepsUntil('))
+  const guardedFinish = (worker.match(/await withQuestionBankJobLease\(db, jobId, leaseUntil, async \(tx\) =>/g) || []).length
+  assert(guardedFinish === 2 &&
+    gate.includes("status: 'RUNNING', lockedUntil: { equals: leaseUntil, gt: new Date() }") &&
+    gate.includes('if (owned.count !== 1) return null'),
+    'نجاح أو فشل خطوة قديمة لا يكتب فوق عامل أحدث أو مهمة مكتملة')
 }
 
 function testUnitQuestionsApiScopesToSingleUnit() {
