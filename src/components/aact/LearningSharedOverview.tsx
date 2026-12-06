@@ -58,7 +58,8 @@ export function LearningSharedOverview({programId,planRevision,sections}:{progra
     <p className="text-xs text-slate-600">يغيّر اختيار الدفعة نطاق مؤشرات المتابعة والسجل؛ إجراءات الإدارة والتعديل تبقى داخل قوائمها الأصلية.</p>
     {view&&w&&<Metrics rows={[
       ['حالة الخطة',(stateNames[view.plan.status]??view.plan.status)+'، الإصدار '+fmt(view.plan.revision)],
-      ['المؤهلون للإطلاق / الحد الأدنى',fmt(w.launchEligible)+(c?.minimumStudents!=null?' / '+fmt(c.minimumStudents):'')],
+      c?['المؤهلون في الدفعة / الحد الأدنى',fmt(w.launchEligible+view.enrolled.eligible)+(c.minimumStudents!=null?' / '+fmt(c.minimumStudents):'')]:
+        ['المنتظرون المستوفون لشروط الأهلية',w.launchEligible],
       ['المحاضرات المجدولة',view.sessions.SCHEDULED??0],
       ['المواد المتاحة / المطلوبة',fmt(view.material.released)+' / '+fmt(view.material.required)],
     ]}/>}
@@ -74,7 +75,7 @@ export function LearningSharedOverview({programId,planRevision,sections}:{progra
           <Metrics rows={[
             ['اعتماد المنهج',view.plan.curriculumApproved?'معتمد':'غير معتمد'],['تسجيلات الانتظار قبل التفعيل',w.waiting],
             ['المستوفون ماليًا من المنتظرين',w.financeEligible],['غير المستوفين ماليًا من المنتظرين',w.waiting-w.financeEligible],
-            ['تسجيلات بدأت دراستها بالإطلاق',view.activated],['مواعيد دفعات تنتظر اعتماد الإدارة',view.scheduleApprovalsPending],
+            ['تسجيلات بدأت دراستها بالإطلاق',view.activated],['التسجيلات الدراسية المرتبطة بالدفعات',view.enrolled.count],['التسجيلات الدراسية المؤهلة حاليًا',view.enrolled.eligible],['مواعيد دفعات تنتظر اعتماد الإدارة',view.scheduleApprovalsPending],
             ...(view.launchReady!=null?([['استيفاء شروط الإطلاق الآن',view.launchReady?'مستوفاة':'لم تكتمل']] as [string,string][]):[]),
             ...(c?([['حالة الدفعة',c.activatedAt?'انطلقت':stateNames[c.status]??c.status],['الحد الأدنى / الأعلى',(c.minimumStudents==null?'غير محدد':fmt(c.minimumStudents))+' / '+(c.maximumStudents==null?'غير محدد':fmt(c.maximumStudents))]] as [string,string][]):[]),
           ]}/>

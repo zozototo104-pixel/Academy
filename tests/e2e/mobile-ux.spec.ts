@@ -372,7 +372,7 @@ createRoot(document.getElementById('root')!).render(role === 'my-lectures' ? <St
       if(u.pathname==='/api/learning-shared-overview'){
         expect(u.searchParams.get('programId')).toBe(plan.programId)
         const selected=cohorts.find(c=>c.id===u.searchParams.get('cohortId'))??null
-        return route.fulfill({json:{cohorts,selected,launchReady:null,scheduleApprovalsPending:0,plan:{status:plan.status,revision:plan.revision,curriculumApproved:false},waiting:{waiting:1,financeEligible:1,launchEligible:1},activated:selected?.id==='waiting'?0:2,sessions:{},attendance:{},material:{required:1,received:0,confirmed:1,released:1,overdue:0},exams:{},assignments:{},audit:{events:[],next:null}}})
+        return route.fulfill({json:{cohorts,selected,launchReady:null,scheduleApprovalsPending:0,plan:{status:plan.status,revision:plan.revision,curriculumApproved:false},waiting:{waiting:selected?.id==='active'?0:1,financeEligible:selected?.id==='active'?0:1,launchEligible:selected?.id==='active'?0:1},enrolled:{count:selected?.id==='waiting'?0:2,eligible:selected?.id==='waiting'?0:2},activated:selected?.id==='waiting'?0:2,sessions:{},attendance:{},material:{required:1,received:0,confirmed:1,released:1,overdue:0},exams:{},assignments:{},audit:{events:[],next:null}}})
       }
       if(u.pathname==='/api/learning-academic-monitor')return route.fulfill({json:{planStatus:'APPROVED',revision:3,assessmentPlan:plan.assessmentPlan,officialApproval:false,officialStatus:'NEEDS_PREPARATION',semestersDeclared:2,generatedAt:date,semesters:[{semester:1,counts:{books:1,analyzedBooks:1,units:0,approvedUnitsWithObjectives:0,unitExams:0,readyUnitExams:0,semesterExams:0,readySemesterExams:0,assignments:0,publishedAssignments:0,confirmedMaterials:1,materials:1,overdueMaterials:0},issues:['unitReview','semesterExams'],books:[{...book,hasStoredText:true,knowledgeItems:5}],units:[],exams:[],assignments:[]}]}})
       if(u.pathname==='/api/my/learning-cohorts')return route.fulfill({json:{cohorts:[{enrollmentId:'student-fixture',programId:plan.programId,programTitle:title,title:'الدفعة الجديدة',status:started?'STARTED':'SCHEDULE_APPROVED',waiting:!started,scheduledStartAt:date}]}})
@@ -415,6 +415,7 @@ createRoot(document.getElementById('root')!).render(role === 'my-lectures' ? <St
         await overview.getByRole('tab',{name:'القرارات والاعتمادات'}).click()
         await expect(overview.getByRole('heading',{name:'القرارات والاعتمادات'})).toBeVisible()
         await overview.getByLabel('نطاق المتابعة').selectOption('active')
+        await expect(overview.getByText('المؤهلون في الدفعة / الحد الأدنى',{exact:true}).locator('..').locator('dd')).toHaveText(/^[2٢] \/ [2٢]$/)
         await overview.getByRole('button',{name:'عرض التوصيات'}).click()
         await expect(overview.getByText(/طالب نتيجة الفصل/)).toBeVisible()
         const reviewButton=overview.getByRole('button',{name:'مراجعة النتيجة الرسمية'})

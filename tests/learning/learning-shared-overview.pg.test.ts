@@ -67,6 +67,27 @@ pg('metrics reflect the selected cohort, distinguish calendar/receipt and exclud
   expect(changed.waiting).toEqual({waiting:1,financeEligible:0,launchEligible:0});expect(changed.activated).toBe(0)
   expect(JSON.stringify(changed)).not.toContain('@aact.test')
 })
+pg('shared minimum reports active eligible members of the selected organizational cohort',async()=>{
+  actor={role:'SUPERVISOR',id:supervisor}
+  const uids=[stem+'active-member',stem+'old-member',stem+'released-member']
+  const enrollments=uids.map(id=>id+'-enrollment')
+  await db.user.createMany({data:uids.map(id=>({id,name:'Synthetic member',email:id+'@aact.test',role:'STUDENT',status:'ACTIVE',password:'fixture'}))})
+  try{
+    await db.enrollment.createMany({data:uids.map((id,index)=>({id:enrollments[index],userId:id,programId:pid,status:'ACTIVE',
+      ...(index===1?{renewedUntil:new Date('2020-01-01T00:00:00.000Z')}:{})}))})
+    await db.learningCohortMember.createMany({data:enrollments.map((enrollmentId,index)=>({enrollmentId,cohortId:b,releasedAt:index===2?time:null}))})
+    const mine=await get('cohortId='+b).then(r=>r.json())
+    expect(mine.enrolled).toEqual({count:2,eligible:1})
+    expect(mine.waiting).toEqual({waiting:0,financeEligible:0,launchEligible:0})
+    expect((await get('cohortId='+a).then(r=>r.json())).enrolled).toEqual({count:0,eligible:0})
+    expect((await get().then(r=>r.json())).enrolled).toEqual({count:2,eligible:1})
+    expect(JSON.stringify(mine)).not.toContain('Synthetic member')
+    expect(JSON.stringify(mine)).not.toContain('@aact.test')
+  }finally{
+    await db.enrollment.deleteMany({where:{id:{in:enrollments}}})
+    await db.user.deleteMany({where:{id:{in:uids}}})
+  }
+})
 pg('immutable scoped audit pagination works on timestamp ties; date/action filters, no raw secret',async()=>{
   actor={role:'SUPERVISOR',id:supervisor}
   const q='cohortId='+a+'&from=2026-12-01&until=2026-12-01&action=LEARNING_COHORT_UPDATED'

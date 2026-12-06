@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client'
+import { eligibleCohortRegistration } from './learning-cohort-policy'
 import { launchErrors, usesProgressiveTeachingReadiness } from './learning-launch-policy'
 import { readTeachingReadiness } from './learning-teaching-readiness'
 import { waitingFinanceReady } from './learning-waiting-registration'
@@ -38,6 +39,25 @@ async function reservations(tx:Tx,q:Query,price:number){
   return {waiting,financeEligible,launchEligible}
 }
 
+// An organizational cohort can consist of already-enrolled learners, with
+// no waiting reservations. Reuse the same eligibility check as its schedule.
+async function enrolledMembers(tx:Tx,q:Query,now:Date){
+  let after:string|undefined,count=0,eligible=0
+  for(;;){
+    const page=await tx.learningCohortMember.findMany({
+      where:{releasedAt:null,cohort:{programId:q.programId,status:{not:'CANCELLED'},...(q.cohortId?{id:q.cohortId}:{})},...(after?{id:{gt:after}}:{})},
+      orderBy:{id:'asc'},take:250,
+      select:{id:true,enrollment:{select:{programId:true,status:true,certificateNo:true,createdAt:true,extensionDays:true,renewedUntil:true,
+        user:{select:{role:true,status:true}},program:{select:{maxStudyDays:true,category:true}}}}},
+    })
+    count+=page.length
+    for(const row of page)if(eligibleCohortRegistration(row.enrollment,q.programId,now))eligible++
+    if(page.length<250)break
+    after=page[page.length-1].id
+  }
+  return {count,eligible}
+}
+
 async function auditPage(tx:Tx,q:Query){
   const program=q.programId,cohort=q.cohortId
   const rows=await tx.$queryRaw<Array<{id:string;actorName:string;action:OverviewAction;createdAt:Date;details:string|null}>>(Prisma.sql`
@@ -67,8 +87,9 @@ export async function readSharedOverview(tx:Tx,actor:{id:string;role:string},q:Q
   const selected=q.cohortId?cohorts.find(c=>c.id===q.cohortId):null
   if(q.cohortId&&!selected)return null
   const series={programId:q.programId,...(q.cohortId?{cohortId:q.cohortId}:{})}
-  const [waiting,activated,sessionRows,attendanceRows,materials,sources,examRows,assignmentRows,audit]=await Promise.all([
+  const [waiting,enrolled,activated,sessionRows,attendanceRows,materials,sources,examRows,assignmentRows,audit]=await Promise.all([
     reservations(tx,q,plan.program.price??0),
+    enrolledMembers(tx,q,now),
     tx.learningWaitingRegistration.count({where:{programId:q.programId,activatedAt:{not:null},...(q.cohortId?{cohortId:q.cohortId}:{})}}),
     tx.lectureSession.groupBy({by:['status'],where:{series},_count:{_all:true}}),
     tx.lectureAttendance.groupBy({by:['status'],where:{session:{series}},_count:{_all:true}}),
@@ -94,12 +115,11 @@ export async function readSharedOverview(tx:Tx,actor:{id:string;role:string},q:Q
   let launchReady:boolean|null=null
   if(selected&&!selected.activatedAt&&selected.status!=='CANCELLED'&&plan.deferredEnrollmentEnabled){
     const readiness=usesProgressiveTeachingReadiness(plan)?await readTeachingReadiness(tx,selected.id,now):null
-    const members=await tx.learningCohortMember.count({where:{cohortId:selected.id,releasedAt:null}})
-    launchReady=!launchErrors(selected,{...plan,academicApproved:approved,programActive:plan.program.active,supervisorActive:plan.supervisor.role==='SUPERVISOR'&&plan.supervisor.status==='ACTIVE',firstTeachingApproved:readiness?.approved===true},waiting.launchEligible,waiting.waiting,members,now).length
+    launchReady=!launchErrors(selected,{...plan,academicApproved:approved,programActive:plan.program.active,supervisorActive:plan.supervisor.role==='SUPERVISOR'&&plan.supervisor.status==='ACTIVE',firstTeachingApproved:readiness?.approved===true},waiting.launchEligible,waiting.waiting,enrolled.count,now).length
   }
   const scheduleApprovalsPending=(selected?[selected]:cohorts).filter(c=>c.status==='RECOMMENDED'&&!c.activatedAt).length
   return {asOf:now.toISOString(),launchReady,scheduleApprovalsPending,cohorts:cohorts.map(({id,title})=>({id,title})),selected:selected?{...selected,activatedAt:selected.activatedAt?.toISOString()??null}:null,
     plan:{status:plan.status,revision:plan.revision,curriculumApproved:approved},
-    waiting,activated,sessions:counts(sessionRows),attendance:counts(attendanceRows),material,
+    waiting,enrolled,activated,sessions:counts(sessionRows),attendance:counts(attendanceRows),material,
     exams:counts(examRows),assignments:counts(assignmentRows),audit}
 }
