@@ -152,13 +152,17 @@ describe('grade review after submission deadline', () => {
     let closed = false
     let writes = 0
     let humanSupervisor = true
-    const notified: string[] = []
-    const adminNotices: string[] = []
+    const notices: { userId: string; title: string; link: string }[] = []
     let certified = false
     let enrolled = true
     const store = {
       findUnique: async () => attempt,
-      update: async ({ data }: any) => { expect(data.appealStatus).toBe('PENDING'); writes++; return attempt },
+      updateMany: async ({ where, data }: any) => {
+        expect(where).toEqual({ id: 'graded-1', userId: 'u1', status: 'GRADED', appealStatus: 'NONE' })
+        expect(data.appealStatus).toBe('PENDING')
+        writes++
+        return { count: 1 }
+      },
       findMany: async ({ where, select }: any) => {
         expect(where.userId).toBe('u1')
         expect(where.status).toBe('GRADED')
@@ -174,10 +178,10 @@ describe('grade review after submission deadline', () => {
       semesterResultApproval: { findUnique: async () => sealed ? { id: 'approved' } : null, findMany: async () => sealed ? [{ semester: 1 }] : [] },
       programExamAttempt: store, examAttempt: store,
       user: {
-        findMany: async () => [],
+        findMany: async () => [{ id: 'admin', email: 'admin@example.test' }],
         findUnique: async ({ where }: any) => {
           expect(['supervisor-p1', 'supervisor-p2']).toContain(where.id)
-          return { role: 'SUPERVISOR', status: 'ACTIVE' }
+          return { role: 'SUPERVISOR', status: 'ACTIVE', email: 'supervisor@example.test' }
         },
       },
       admissionApplication: {
@@ -189,11 +193,14 @@ describe('grade review after submission deadline', () => {
           return humanSupervisor ? { supervisorId: 'supervisor-p1', supervisionMode: 'HUMAN' } : null
         },
       },
-      notification: { create: async () => ({}) },
+      notification: { createMany: async ({ data }: { data: typeof notices }) => {
+        notices.push(...data)
+        return { count: data.length }
+      } },
+      $transaction: async <T,>(run: (tx: unknown) => Promise<T>): Promise<T> => run(appealDb),
       unit: { findMany: async () => UNITS },
     }
     mock.module('@/lib/db', () => ({ db: appealDb }))
-    mock.module('@/lib/notify', () => ({ notify: async (id: string) => { notified.push(id) }, notifyAdmins: async (_type: string, title: string) => { adminNotices.push(title) }, audit: async () => {} }))
     mock.module('@/lib/enrollment-completion', () => ({ registerGraduationRequest: async () => null }))
     mock.module('@/lib/semester-raise-hooks', () => ({ matureSemesterRaisesAfterGrading: async () => {} }))
     try {
@@ -232,8 +239,9 @@ describe('grade review after submission deadline', () => {
       expect((await (await status()).json()).canAppeal).toBe(true)
       expect((await unit.POST(post())).status).toBe(200)
       expect(writes).toBe(1)
-      expect(notified).toEqual([])
-      expect(adminNotices).toEqual(['التماس مراجعة على امتحان وحدة'])
+      expect(notices.map(({ userId, title, link }) => ({ userId, title, link }))).toEqual([
+        { userId: 'admin', title: 'التماس مراجعة على امتحان وحدة', link: 'admin' },
+      ])
       sealed = true
       expect((await (await status()).json()).canAppeal).toBe(false)
       expect((await unit.POST(post())).status).toBe(409)
@@ -259,8 +267,13 @@ describe('grade review after submission deadline', () => {
         expect((await response.json()).code).toBe('SEMESTER_CLOSED')
         expect(writes).toBe(before + 1)
       }
-      expect(notified).toEqual(['supervisor-p1'])
-      expect(adminNotices).toEqual(['التماس مراجعة على امتحان وحدة', 'التماس مراجعة على امتحان وحدة'])
+      expect(notices.map(({ userId, title, link }) => ({ userId, title, link }))).toEqual([
+        { userId: 'admin', title: 'التماس مراجعة على امتحان وحدة', link: 'admin' },
+        { userId: 'admin', title: 'التماس مراجعة على امتحان وحدة', link: 'admin' },
+        { userId: 'supervisor-p1', title: 'التماس مراجعة جديد من طالبك', link: '/?view=supervisor' },
+        { userId: 'admin', title: 'اعتراض جديد على نتيجة امتحان', link: 'admin' },
+        { userId: 'supervisor-p1', title: 'اعتراض جديد على نتيجة امتحان', link: 'admin' },
+      ])
     } finally {
       mock.module('@/lib/db', () => ({ db }))
     }

@@ -195,6 +195,71 @@ afterAll(async () => {
   await db.$disconnect()
 })
 
+pgTest('grade appeal claims and in-app notices roll back together and are unique on concurrent submission', async () => {
+  const { POST: fileUnitAppeal } = await import('@/app/api/unit-exam/appeal/route')
+  const { POST: fileProgramAppeal } = await import('@/app/api/program-exam/appeal/route')
+  const id = prefix + '-atomic-appeal'
+  const marker = 'grade-appeal-atomicity-fixture:' + id
+  const startUnit = { userId: student.id, status: 'GRADED', score: 72, passed: true, appealStatus: null }
+  const startProgram = { ...startUnit, appealStatus: 'NONE' }
+  const whereNotices = { body: { contains: marker } }
+  const previousActor = actor
+  try {
+    actor = student
+    await db.program.create({ data: { id, slug: id, titleAr: 'برنامج اختبار الالتماس', category: 'MASTERS', description: 'اختبار معزول' } })
+    await db.enrollment.create({ data: { id, userId: student.id, programId: id, status: 'ACTIVE' } })
+    await db.admissionApplication.create({ data: { id, reference: id, userId: student.id, supervisorId: supervisor.id,
+      programId: id, program: 'برنامج اختبار الالتماس', fullName: student.name, phone: '123', country: 'PS', education: 'MASTER', email: student.id + '@example.test' } })
+    const unit = await db.unit.create({ data: { programId: id, semester: 1, order: 1, title: 'وحدة تجريبية', content: '[]' } })
+    const unitExam = await db.exam.create({ data: { unitId: unit.id, title: marker + ':unit', status: 'READY' } })
+    const programExam = await db.programExam.create({ data: { programId: id, semester: 1, title: marker + ':program', status: 'READY' } })
+    await db.examAttempt.create({ data: { id, examId: unitExam.id, ...startUnit } })
+    await db.programExamAttempt.create({ data: { id, examId: programExam.id, ...startProgram } })
+
+    // Restrict only the synthetic supervisor's notices. The provisioned PG
+    // rejects that recipient, while the administration row itself is valid.
+    await db.$executeRaw`ALTER TABLE "Notification" ADD CONSTRAINT "test_grade_appeal_notice_failure"
+      CHECK (NOT ("userId" LIKE 'workflow-%-supervisor' AND "body" LIKE '%grade-appeal-atomicity-fixture:%')) NOT VALID`
+    try {
+      const failure = () => request({ attemptId: id, reason: 'trigger the synthetic write failure' })
+      expect((await fileUnitAppeal(failure())).status).toBe(500)
+      expect((await fileProgramAppeal(failure())).status).toBe(500)
+      expect(await db.examAttempt.findUnique({ where: { id } })).toMatchObject({ ...startUnit, appealReason: null, appealedAt: null })
+      expect(await db.programExamAttempt.findUnique({ where: { id } })).toMatchObject({ ...startProgram, appealReason: null, appealedAt: null })
+      expect(await db.notification.count({ where: whereNotices })).toBe(0)
+    } finally {
+      await db.$executeRaw`ALTER TABLE "Notification" DROP CONSTRAINT "test_grade_appeal_notice_failure"`
+    }
+
+    const reason = 'أرجو مراجعة الإجابة المصححة'
+    for (const submit of [fileUnitAppeal, fileProgramAppeal]) {
+      const post = (text: string) => submit(request({ attemptId: id, reason: text }))
+      const reasons = [reason + ' ١', reason + ' ٢']
+      const submitted = await Promise.all(reasons.map(post))
+      expect(submitted.map(result => result.status).sort()).toEqual([200, 409])
+      const persisted = submit === fileUnitAppeal ? await db.examAttempt.findUnique({ where: { id } }) : await db.programExamAttempt.findUnique({ where: { id } })
+      expect(persisted).toMatchObject({ score: 72, passed: true, appealStatus: 'PENDING', appealReason: reasons[submitted.findIndex(result => result.status === 200)] })
+      expect(persisted?.appealedAt).toBeInstanceOf(Date)
+    }
+    // The suite may run alongside another synthetic data seed; only these
+    // fixture users are needed to prove the existing recipients and links.
+    const notices = await db.notification.findMany({ where: { ...whereNotices, userId: { in: [admin.id, supervisor.id, outsider.id, student.id] } }, select: { userId: true, link: true, title: true, type: true } })
+    expect(notices).toHaveLength(4)
+    expect(notices).toEqual(expect.arrayContaining([
+      { userId: admin.id, link: 'admin', title: 'التماس مراجعة على امتحان وحدة', type: 'GENERAL' },
+      { userId: supervisor.id, link: '/?view=supervisor', title: 'التماس مراجعة جديد من طالبك', type: 'GENERAL' },
+      { userId: admin.id, link: 'admin', title: 'اعتراض جديد على نتيجة امتحان', type: 'GENERAL' },
+      { userId: supervisor.id, link: 'admin', title: 'اعتراض جديد على نتيجة امتحان', type: 'GENERAL' },
+    ]))
+  } finally {
+    actor = previousActor
+    await db.notification.deleteMany({ where: whereNotices })
+    await db.admissionApplication.deleteMany({ where: { id } })
+    await db.enrollment.deleteMany({ where: { id } })
+    await db.program.deleteMany({ where: { id } })
+  }
+})
+
 pgTest('report, scoped review, external scheduling and committee marks work without an AI examiner', async () => {
   const thesis = await fixture('-manual')
   const id = thesis.id

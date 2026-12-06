@@ -322,8 +322,9 @@ describe('appeals', () => {
     const res = await unitAppealRoute.POST(req('/api/unit-exam/appeal', 'POST', { attemptId: 'AT2', reason: 'أراجع تصحيحي من فضلك' }))
     expect(res.status).toBe(200)
     expect(S.unitAttempts.find((a: any) => a.id === 'AT2').appealStatus).toBe('PENDING')
-    expect(notifications).toEqual([])
-    expect(adminNotices.map(n => n.title)).toEqual(['التماس مراجعة على امتحان وحدة'])
+    expect(notifications.map(({ userId, title, link }) => ({ userId, title, link }))).toEqual([
+      { userId: 'admin-1', title: 'التماس مراجعة على امتحان وحدة', link: 'admin' },
+    ])
     asSupervisor()
     const forbidden = await supervisorAppealsRoute.PATCH(req('/api/supervisor/appeals', 'PATCH', { type: 'UNIT', attemptId: 'AT2', action: 'REJECT', response: 'Review' }))
     expect(forbidden.status).toBe(403)
