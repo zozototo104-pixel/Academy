@@ -22,7 +22,7 @@ const db = {
 }
 mock.module('@/lib/db', () => ({ db }))
 mock.module('@/lib/auth', () => ({ requireAdmin: async () => ({ id: 'fixture', name: 'Fixture' }) }))
-mock.module('@/lib/text-ai', () => ({ textAiDiagnostics: async () => ({}) }))
+// The real diagnostics only reads settings. No provider operation is invoked.
 const { GET } = await import('../../src/app/api/admin/program-readiness/route')
 const read = async () => {
   const res = await GET(new NextRequest('http://localhost/api/admin/program-readiness?programId=' + program.id))
