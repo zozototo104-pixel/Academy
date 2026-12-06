@@ -57,6 +57,12 @@ const fakeDb: any = {
     findFirst: async () => scopeFindFirst,
     findMany: async () => [],
     update: async (args: any) => { admissionUpdates.push(args); if (appRow) Object.assign(appRow, args.data); return appRow },
+    updateMany: async (args: any) => {
+      if (!appRow || args.where.id !== appRow.id || args.where.status !== appRow.status) return { count: 0 }
+      admissionUpdates.push(args)
+      Object.assign(appRow, args.data)
+      return { count: 1 }
+    },
   },
   supervisorAssessment: {
     findMany: async () => [structuredClone(assessmentRow)],
