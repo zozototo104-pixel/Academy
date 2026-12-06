@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { dueReminders, selectDueReminders } from '../../src/lib/lectures/reminders'
+import { dueReminders, selectDueReminders, reminderScanWindows } from '../../src/lib/lectures/reminders'
 
 const start = new Date('2026-10-23T18:00:00.000Z')
 const at = (iso: string) => new Date(iso)
@@ -58,4 +58,25 @@ describe('reminder idempotency and exclusions', () => {
       { sessionId: 's2', kind: 'BEFORE_15M' },
     ])
   })
+})
+
+test('query scan bounds cover both due windows exactly, excluding the gap and stale ongoing lectures', () => {
+  const now = new Date('2026-12-06T12:00:00Z')
+  const same = (offset: number, expected: string[]) => {
+    const startsAt = new Date(now.getTime() + offset)
+    const windows = reminderScanWindows(now)
+      .filter(({ from, to }) => startsAt >= from && startsAt <= to)
+      .map(({ kind }) => kind)
+    expect(windows).toEqual(expected)
+    expect(dueReminders({ id: 'fixture', status: 'SCHEDULED', startsAt, reminder24hSentAt: null, reminder15mSentAt: null }, now)).toEqual(expected)
+  }
+  const minute = 60_000, hour = 60 * minute
+  same(-10 * minute - 1, [])
+  same(-10 * minute, ['BEFORE_15M'])
+  same(15 * minute, ['BEFORE_15M'])
+  same(15 * minute + 1, [])
+  same(2 * hour - 1, [])
+  same(2 * hour, ['BEFORE_24H'])
+  same(24 * hour, ['BEFORE_24H'])
+  same(24 * hour + 1, [])
 })

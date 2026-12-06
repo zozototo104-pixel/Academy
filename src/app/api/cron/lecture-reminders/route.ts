@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { redactDeep } from '@/lib/secret-crypto'
 import { isLecturesEnabled, isLecturesEnabledForProgram } from '@/lib/lectures/config'
 import { getProgramStudentIds } from '@/lib/lectures/manage'
-import { selectDueReminders, type ReminderKind } from '@/lib/lectures/reminders'
+import { reminderScanWindows, selectDueReminders, type ReminderKind } from '@/lib/lectures/reminders'
 import { dispatchOutboxBatch, MAX_EMAIL_ATTEMPTS } from '@/lib/outbox'
 import { isAactTestEmail } from '@/lib/prod-safety'
 import type { Prisma } from '@prisma/client'
@@ -33,6 +33,35 @@ async function eligibleRecipients(tx: Prisma.TransactionClient, programId: strin
   return users.filter(u => !isAactTestEmail(u.email)).map(u => u.id)
 }
 
+const SESSION_PAGE_SIZE = 50
+const scanTimestamps = { reminder24hSentAt: null, reminder15mSentAt: null }
+
+async function* scanDueSessions(now: Date, deadline: number) {
+  const windows = reminderScanWindows(now).map(({ from, to }) => ({ startsAt: { gte: from, lte: to } }))
+  let after: { id: string; startsAt: Date } | undefined
+  while (Date.now() < deadline) {
+    const page: Array<{ id: string; status: string; startsAt: Date; series: { programId: string } }> =
+      await db.lectureSession.findMany({
+        where: {
+          status: 'SCHEDULED',
+          series: { active: true },
+          endsAt: { gt: now },
+          AND: [{ OR: windows }, ...(after ? [{ OR: [
+            { startsAt: { gt: after.startsAt } }, { startsAt: after.startsAt, id: { gt: after.id } },
+          ] }] : [])],
+        },
+        orderBy: [{ startsAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, status: true, startsAt: true, series: { select: { programId: true } } },
+        take: SESSION_PAGE_SIZE,
+      })
+    for (const row of page) if (isLecturesEnabledForProgram(row.series.programId)) {
+      yield* selectDueReminders([{ ...row, ...scanTimestamps }], now)
+    }
+    if (page.length < SESSION_PAGE_SIZE) return
+    after = page[page.length - 1]
+  }
+}
+
 // Durable per-recipient events separate claim from delivery. Confirm the
 // timestamp only when every current non-test recipient has a saved platform
 // notification or a confirmed email. Failed channels retain retry state.
@@ -48,22 +77,9 @@ export async function GET(request: NextRequest) {
   const deadline = now.getTime() + 28_000
   let sent24h = 0, sent15m = 0, errors = 0, pending = 0
   try {
-    const candidates = await db.lectureSession.findMany({
-      where: {
-        status: 'SCHEDULED', series: { active: true },
-        startsAt: { lte: new Date(now.getTime() + 24 * 3_600_000) },
-        endsAt: { gt: now },
-      },
-      orderBy: [{ startsAt: 'asc' }, { id: 'asc' }],
-      include: { series: { select: { programId: true } } },
-    })
-    const eligible = candidates.filter(s => isLecturesEnabledForProgram(s.series.programId))
-    // A session timestamp means every recipient had at least one confirmed channel,
-    // not that all channels succeeded. Replay existing unfinished channels inside
-    // their window, without expanding the audience of a confirmed reminder.
-    const scanWindow = { reminder24hSentAt: null, reminder15mSentAt: null }
-    for (const item of selectDueReminders(eligible.map(s => ({ ...s, ...scanWindow })), now)) {
-      if (Date.now() >= deadline) { pending++; continue }
+    // A confirmed timestamp does not end retries for other channels inside the same window.
+    for await (const item of scanDueSessions(now, deadline)) {
+      if (Date.now() >= deadline) { pending++; break }
       try {
         const prepared = await db.$transaction(async tx => {
           const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "LectureSession" WHERE id = ${item.sessionId} FOR UPDATE`
@@ -73,7 +89,7 @@ export async function GET(request: NextRequest) {
             include: { series: { include: { program: { select: { titleAr: true } } } } },
           })
           if (!session || !session.series.active || !isLecturesEnabledForProgram(session.series.programId) ||
-            !selectDueReminders([{ ...session, ...scanWindow }], new Date()).some(d => d.kind === item.kind) || session.endsAt <= new Date()) return null
+            !selectDueReminders([{ ...session, ...scanTimestamps }], new Date()).some(d => d.kind === item.kind) || session.endsAt <= new Date()) return null
           const is24h = item.kind === 'BEFORE_24H'
           const snapshot = { startsAt: session.startsAt, endsAt: session.endsAt, programId: session.series.programId, cohortId: session.series.cohortId }
           const actionable: Prisma.NotificationOutboxWhereInput = { OR: [
