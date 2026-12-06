@@ -675,6 +675,17 @@ export async function approvePaymentWaiver(params: { waiverId: string; actor: { 
         purpose === 'ACCREDITATION' && payment.waiverStatus === 'APPROVED') {
       return { updatedPayment: payment, auditedCents: 0, finalizeAdmissionId: null, resumed: true }
     }
+    // A committed academic (tuition) waiver may be resumed only to finish
+    // its downstream activation effect (AUD-238-004), never to debit the
+    // invoice again: the waiver transaction is NOT re-run — only
+    // finalizeAdmissionAfterSettlement re-runs, guarded by the admission's
+    // own status, so an already-activated admission is a no-op. The waiver
+    // computation and policy are untouched; partial waivers (invoice still
+    // UNPAID) never finalized and still cannot resume here.
+    if (current.status === 'APPROVED' && current.approvedAt && !payment.agentId && payment.admissionId &&
+        ['TUITION', 'TUITION_INSTALLMENT'].includes(purpose) && payment.status === 'WAIVED' && payment.waiverStatus === 'APPROVED') {
+      return { updatedPayment: payment, auditedCents: 0, finalizeAdmissionId: payment.admissionId, resumed: true }
+    }
     if (current.status !== 'VERIFIED') throw new Error(current.status === 'APPROVED' ? 'تم اعتماد هذا الكود مسبقاً' : 'لا يمكن اعتماد الكود قبل أن يدخله الطالب ويتحقق منه')
     // Expiry constrains the initial approval, not recovery of a committed one.
     if (current.expiresAt && current.expiresAt < new Date()) throw new Error('انتهت صلاحية كود الإعفاء')
