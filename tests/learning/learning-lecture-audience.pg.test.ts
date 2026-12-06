@@ -532,9 +532,9 @@ pgTest('lecture reminder scan crosses a full page at a tied session time without
     const tiedStart = at(5 * 60_000)
     await raw.lectureSession.createMany({ data: [
       ...Array.from({ length: 51 }, (_, i) => ({ id: prefix + 'a-' + String(i).padStart(2, '0'), seriesId: disabled,
-        title: 'Disabled QA lecture', startsAt: tiedStart, endsAt: at(65 * 60_000), provider: 'OTHER' })),
-      { id: due, seriesId: enabled, title: 'QA target due', startsAt: tiedStart, endsAt: at(65 * 60_000), provider: 'OTHER' },
-      { id: notDue, seriesId: enabled, title: 'QA target outside both windows', startsAt: at(35 * 60_000), endsAt: at(95 * 60_000), provider: 'OTHER' },
+        title: 'Disabled QA lecture', startsAt: tiedStart, endsAt: at(65 * 60_000), provider: 'OTHER' as const })),
+      { id: due, seriesId: enabled, title: 'QA target due', startsAt: tiedStart, endsAt: at(65 * 60_000), provider: 'OTHER' as const },
+      { id: notDue, seriesId: enabled, title: 'QA target outside both windows', startsAt: at(35 * 60_000), endsAt: at(95 * 60_000), provider: 'OTHER' as const },
     ] })
     const run = () => cron.GET(new NextRequest('http://localhost/api/cron/lecture-reminders', {
       headers: { authorization: 'Bearer isolated-lecture-audience-test' },
