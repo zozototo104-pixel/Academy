@@ -28,7 +28,8 @@ export function canReadLearningPlan(actor: PlanActor, plan: Pick<LearningPlan, '
 export function canActOnLearningPlan(actor: PlanActor, plan: LearningPlan, action: PlanAction): boolean {
   if (!canReadLearningPlan(actor, plan)) return false
   if (action === 'settings') return actor.role === 'ADMIN' && plan.status === 'DRAFT'
-  if (action === 'outline' || action === 'submit') return plan.status === 'DRAFT'
+  if (action === 'outline') return plan.status === 'DRAFT'
+  if (action === 'submit') return actor.role === 'SUPERVISOR' && plan.status === 'DRAFT'
   if (action === 'approve' || action === 'return' || action === 'reject') return actor.role === 'ADMIN' && plan.status === 'SUBMITTED'
   return action === 'reopen' && actor.role === 'ADMIN' && plan.status === 'APPROVED'
 }
