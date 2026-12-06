@@ -633,10 +633,14 @@ export async function ensureQuestionBankGenerationJob(params: { programId: strin
     if (existing) {
       const shouldReactivate = Boolean(params.manual) && ['PAUSED', 'FAILED'].includes(existing.status)
       if (params.unitId) {
-        if (shouldReactivate) await resetJobFailureState(existing.id)
+        // Keep the worker's target and lease unchanged until its current step
+        // ends. A caller changing the target must not create a second runner.
+        if (questionBankJobHasActiveLock(existing)) return existing
         if (shouldReactivate || existing.requested !== requested) {
-          return db.questionBankGenerationJob.update({
-            where: { id: existing.id },
+          const updated = await db.questionBankGenerationJob.updateMany({
+            // Guard the snapshot: another runner may acquire the lease
+            // after findFirst but before this write.
+            where: { id: existing.id, status: existing.status, requested: existing.requested, lockedUntil: existing.lockedUntil },
             data: {
               requested,
               status: shouldReactivate ? 'QUEUED' : existing.status === 'PAUSED' ? 'QUEUED' : existing.status,
@@ -645,6 +649,8 @@ export async function ensureQuestionBankGenerationJob(params: { programId: strin
               finishedAt: shouldReactivate ? null : existing.finishedAt,
             },
           })
+          if (updated.count === 1 && shouldReactivate) await resetJobFailureState(existing.id)
+          return db.questionBankGenerationJob.findUniqueOrThrow({ where: { id: existing.id } })
         }
         return existing
       }
