@@ -366,3 +366,20 @@ pg('the gap list classifies unlinked admissions and the admin can resolve one th
   expect(await db.payment.count({ where: { admissionId: admB.id } })).toBe(paymentsBefore)
   expect(await db.enrollment.findUnique({ where: { userId_programId: { userId: studentB.id, programId: program.id } } })).toBeNull()
 }, 30000)
+
+pg('the gap list labels an explicit AI-only THESIS admission AI_ONLY, not a data error', async () => {
+  await ensureAdmin()
+  const planSup = mkUser('s10-plansup', 'SUPERVISOR')
+  const student = mkUser('s10-student', 'STUDENT')
+  await db.user.createMany({ data: [planSup, student] })
+  const program = await mkProgram('s10-program')
+  await mkPlan(program.id, planSup.id)
+  const decidedAt = new Date(now.getTime() - day)
+  await mkAdmission('s10-admission', program.id, student.id, { supervisorAt: decidedAt, supervisionMode: 'AI', status: 'THESIS' })
+  actor = admin
+  const res = await gaps(new NextRequest('http://localhost/api/admin/admissions/supervisor-gaps?programId=' + program.id))
+  expect(res.status).toBe(200)
+  const body = await res.json()
+  expect(body.total).toBe(1)
+  expect((body.gaps[0] as any).classification).toBe('AI_ONLY')
+}, 30000)
