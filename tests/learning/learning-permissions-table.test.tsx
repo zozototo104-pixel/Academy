@@ -7,6 +7,7 @@ import { canActOnLearningPlan } from '@/lib/learning-plan-policy'
 import { canActOnCohort } from '@/lib/learning-cohort-policy'
 import { canManageMaterial } from '@/lib/learning-material-policy'
 import { canReceiveAsLecturer } from '@/lib/learning-lecturer-policy'
+import { canManageSession } from '@/lib/lectures/manage'
 
 describe('three-role permissions reference table (axis 2.2)', () => {
   test('renders all three role columns and core role boundaries in read-only UI', () => {
@@ -18,6 +19,7 @@ describe('three-role permissions reference table (axis 2.2)', () => {
     expect(html).toContain('بلا مستندات دفع وبلا اعتماد مالي')
     expect(html).toContain('بلا نشر تلقائي وبلا اعتماد كتب')
     expect(html).toContain('سحب التكليف ينهي الوصول فورًا')
+    expect(html).toContain('لا يؤكّد محاضر في الدفعة حضور لقاء محاضر آخر')
     expect(html).toContain('md:hidden')
     expect(html).toContain('table-fixed')
     expect(html).not.toContain('min-w-[640px]')
@@ -34,9 +36,10 @@ describe('three-role permissions reference table (axis 2.2)', () => {
   })
 
   test('matches enforced server policy functions for key supervisor, admin, and lecturer gates', () => {
-    const admin = { id: 'a1', role: 'ADMIN' }
-    const supervisor = { id: 's1', role: 'SUPERVISOR' }
-    const lecturer = { id: 'l1', role: 'SUPERVISOR' }
+    const admin = { id: 'a1', name: 'Admin', role: 'ADMIN' }
+    const supervisor = { id: 's1', name: 'Sup', role: 'SUPERVISOR' }
+    const lecturer = { id: 'l1', name: 'Lec 1', role: 'SUPERVISOR' }
+    const otherLecturer = { id: 'l2', name: 'Lec 2', role: 'SUPERVISOR' }
     const plan = {
       supervisorId: supervisor.id,
       status: 'SUBMITTED' as const,
@@ -59,5 +62,12 @@ describe('three-role permissions reference table (axis 2.2)', () => {
     expect(canReceiveAsLecturer(lecturer, true, 'EXPECTED', 'receive')).toBe(true)
     expect(canReceiveAsLecturer(lecturer, false, 'EXPECTED', 'receive')).toBe(false)
     expect(canReceiveAsLecturer(lecturer, true, 'RECEIVED', 'confirm')).toBe(false)
+    // Session attendance management follows the specific session lecturer (or series supervisor when unset).
+    const series = { supervisorId: supervisor.id }
+    expect(canManageSession(admin, { lecturerId: lecturer.id }, series)).toBe(true)
+    expect(canManageSession(lecturer, { lecturerId: lecturer.id }, series)).toBe(true)
+    expect(canManageSession(otherLecturer, { lecturerId: lecturer.id }, series)).toBe(false)
+    expect(canManageSession(supervisor, { lecturerId: lecturer.id }, series)).toBe(false)
+    expect(canManageSession(supervisor, { lecturerId: null }, series)).toBe(true)
   })
 })

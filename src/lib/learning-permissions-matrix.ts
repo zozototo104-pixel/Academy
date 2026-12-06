@@ -80,11 +80,11 @@ export const LEARNING_PERMISSIONS_MATRIX: readonly LearningPermissionRow[] = [
   {
     id: 'lectures-and-attendance',
     domain: 'المحاضرات والحضور',
-    capability: 'جدولة اللقاءات، إدارة التسجيلات، وتأكيد الحضور والغياب',
+    capability: 'جدولة اللقاءات، متابعة الدفعة، وتأكيد الحضور والغياب',
     admin: 'إدارة كاملة للقاءات والروابط والتسجيلات وتأكيد الحضور',
-    supervisor: 'إدارة ومتابعة وتأكيد الحضور ضمن نطاق برنامجه أو دفعته المكلّف بها فقط',
-    lecturer: 'اللقاءات والحضور ضمن الدفعة المكلّف بها فقط؛ محاولة الدخول ليست حضورًا مؤكّدًا',
-    source: 'src/lib/learning-cohort-supervision-lectures.ts',
+    supervisor: 'يدير سلاسل محاضراته ويؤكّد حضور لقائها عند غياب محاضر خاص للقاء؛ ومشرف الدفعة يطّلع على جدول دفعته للقراءة فقط',
+    lecturer: 'يؤكّد حضور اللقاء المعيّن له شخصيًا فقط (`session.lecturerId`)؛ لا يؤكّد محاضر في الدفعة حضور لقاء محاضر آخر بمجرد تكليف الدفعة، ومحاولة الدخول ليست حضورًا مؤكّدًا',
+    source: 'src/lib/lectures/manage.ts',
   },
   {
     id: 'material-intake-and-release',
