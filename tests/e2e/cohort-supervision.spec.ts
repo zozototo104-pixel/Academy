@@ -4,7 +4,7 @@ import { mkdtempSync,readFileSync,rmSync,writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 
-test('isolated cohort supervisor workspace: assignment, scoped roster and revocation on mobile and laptop',async({page},info)=>{
+test('isolated cohort supervisor workspace: assignment, scoped roster, lectures and revocation on mobile and laptop',async({page},info)=>{
   page.setDefaultTimeout(12000)
   const dir=mkdtempSync(join(process.cwd(),'.cohort-supervision-fixture-')),origin='http://supervision-fixture.test'
   const errors:string[]=[]
@@ -36,6 +36,12 @@ createRoot(document.getElementById('root')!).render(location.pathname==='/admin'
         if(q.has('programId'))return route.fulfill({json:{cohorts:[{id:'c',title:'دفعة مختارة',status:'COLLECTING',academicSupervision:rev?{revision:rev,supervisorId:assigned?'s':null,supervisor:assigned?{name:'مشرف تجريبي'}:null}:null}]}})
         if(q.has('cohortId')){
           expect(q.get('cohortId')).toBe('c');expect(assigned).toBe(true)
+          if(q.get('view')==='lectures'){
+            const cursor=q.get('cursor')
+            expect(cursor===null||cursor==='older').toBe(true)
+            return route.fulfill({json:{rows:[{id:cursor?'old':'recent',title:cursor?'لقاء أقدم':'لقاء الدفعة التجريبي',startsAt:'2026-12-04T13:00:00.000Z',endsAt:'2026-12-04T14:00:00.000Z',status:cursor?'CANCELLED':'ENDED',
+              attendance:cursor?null:{eligible:6,present:2,absent:1,joined:1}}],next:cursor?null:'older'}})
+          }
           return route.fulfill({json:{rows:[{id:q.get('roster')==='members'?'en':'ad',name:q.get('roster')==='members'?'طالب مسجل':'طالبة منتظرة'}],next:null}})
         }
         return route.fulfill({json:{cohorts:assigned?[{id:'c',title:'دفعة مختارة',plan:{program:{titleAr:'برنامج تجريبي'}}}]:[]}})
@@ -56,7 +62,7 @@ createRoot(document.getElementById('root')!).render(location.pathname==='/admin'
       await expect(save).toBeDisabled();await page.getByLabel('سبب تغيير التكليف').fill('سبب تجريبي');await save.click()
       await expect(page.getByText('مشرف الدفعة الحالي: مشرف تجريبي')).toBeVisible()
       await supervisor();await page.getByLabel('دفعة للمتابعة').selectOption('c');await expect(page.getByText('طالب مسجل')).toBeVisible()
-      await page.getByLabel('قائمة الطلاب').selectOption('waiting');await expect(page.getByText('طالب مسجل')).toHaveCount(0)
+      await page.getByLabel('عرض الدفعة').selectOption('waiting');await expect(page.getByText('طالب مسجل')).toHaveCount(0)
       await expect(page.getByText('طالبة منتظرة')).toBeVisible()
       await page.getByRole('button',{name:'عرض الحالة المالية'}).click()
       await expect(page.getByText('مؤهل ماليًا',{exact:true})).toBeVisible()
@@ -64,6 +70,24 @@ createRoot(document.getElementById('root')!).render(location.pathname==='/admin'
       const evidence=info.outputPath('cohort-supervision-'+width+'.png')
       await page.screenshot({path:evidence})
       await info.attach('isolated-scoped-supervision-'+width,{path:evidence,contentType:'image/png'})
+      await page.getByLabel('عرض الدفعة').selectOption('lectures')
+      const lecture=page.getByRole('article').filter({hasText:'لقاء الدفعة التجريبي'})
+      await expect(lecture).toBeVisible()
+      await expect(lecture.getByText('حضور مؤكد',{exact:true})).toBeVisible()
+      await expect(lecture.locator('dt').filter({hasText:'حضور مؤكد'}).locator('..').locator('dd')).toHaveText('2')
+      await expect(lecture.getByText('غياب مؤكد',{exact:true})).toBeVisible()
+      await expect(lecture.getByRole('link')).toHaveCount(0)
+      await expect(lecture.locator('time')).toHaveCount(2)
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
+      const lectureEvidence=info.outputPath('cohort-supervision-lectures-'+width+'.png')
+      await page.screenshot({path:lectureEvidence})
+      await info.attach('isolated-scoped-lectures-'+width,{path:lectureEvidence,contentType:'image/png'})
+      await page.getByRole('button',{name:'لقاءات أقدم'}).click()
+      await expect(page.getByText('لقاء أقدم',{exact:true})).toBeVisible()
+      await expect(lecture).toHaveCount(0)
+      await expect(page.getByText('حضور مؤكد',{exact:true})).toHaveCount(0)
+      await page.getByRole('button',{name:'لقاءات أحدث'}).click()
+      await expect(lecture).toBeVisible()
       await admin();await page.getByLabel('مشرف الدفعة',{exact:true}).selectOption('')
       await page.getByLabel('سبب تغيير التكليف').fill('سبب تجريبي')
       await page.getByRole('button',{name:'إلغاء تكليف مشرف الدفعة'}).click()

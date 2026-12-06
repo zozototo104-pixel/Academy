@@ -59,7 +59,7 @@ function Management({programId,options}:{programId:string;options:Option[]}){
   const s=useData<{cohorts:Group[]}>(endpoint+'?'+new URLSearchParams({programId}),version)
   const row=s?.data?.cohorts.find(c=>c.id===id)
   return <section className="min-w-0 space-y-2 rounded-xl border p-3">
-    <h3 className="font-bold">تكليف مشرف أكاديمي لدفعة</h3><p className="text-xs">يتيح متابعة طلاب هذه الدفعة وحالتهم المالية فقط، ولا يغيّر مشرف الخطة أو تكليف المحاضرين.</p>
+    <h3 className="font-bold">تكليف مشرف أكاديمي لدفعة</h3><p className="text-xs">يتيح متابعة طلاب هذه الدفعة وحالتهم المالية، والاطلاع على مواعيد لقاءاتها وملخص حضورها. لا يغيّر مشرف الخطة أو تكليف المحاضرين.</p>
     <Button type="button" variant="outline" onClick={()=>{setNotice('');setVersion(v=>v+1)}}>تحديث قائمة التكليفات</Button>
     {notice&&<p role="status">{notice}</p>}
     {!s?<p role="status">جارٍ التحميل…</p>:s.error?<p role="alert">{s.error}</p>:<label className="block text-sm">دفعة للتكليف<select className={select} value={row?.id??''} onChange={e=>{setId(e.target.value);setNotice('')}}><option value="">اختر دفعة</option>{s.data?.cohorts.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}</select></label>}
@@ -80,18 +80,44 @@ function Roster({cohortId,roster}:{cohortId:string;roster:'members'|'waiting'}){
     <div className="flex flex-wrap gap-2">{pages.length>1&&<Button type="button" variant="outline" onClick={()=>setPages(p=>p.slice(0,-1))}>السابق</Button>}{s?.data?.next&&<Button type="button" variant="outline" onClick={()=>setPages([...pages,s.data!.next!])}>التالي</Button>}</div>
   </div>
 }
+type LectureRow={id:string;title:string;startsAt:string;endsAt:string;status:string;attendance:{eligible:number;present:number;absent:number;joined:number}|null}
+const lectureStatuses:Record<string,string>={SCHEDULED:'مجدول',LIVE:'جارٍ',ENDED:'منتهٍ',CANCELLED:'ملغى',RESCHEDULED:'أُعيدت جدولته'}
+function LectureOverview({cohortId}:{cohortId:string}){
+  const [pages,setPages]=useState(['']),[version,setVersion]=useState(0)
+  const cursor=pages[pages.length-1]
+  const s=useData<{rows:LectureRow[];next:string|null}>(endpoint+'?'+new URLSearchParams({cohortId,view:'lectures',...(cursor?{cursor}:{})}),version)
+  const date= (value:string)=>new Date(value).toLocaleString('ar-EG',{dateStyle:'medium',timeStyle:'short'})
+  return <div className="min-w-0 space-y-2">
+    <p className="text-xs text-slate-600">الأوقات بتوقيت جهازك. الحضور والغياب المؤكدان يخصان الطلاب المؤهلين حاليًا في هذه الدفعة. محاولة الدخول أو غياب السجل لا تُحتسب غيابًا.</p>
+    <Button type="button" size="sm" variant="outline" onClick={()=>{setPages(['']);setVersion(v=>v+1)}}>تحديث اللقاءات</Button>
+    {!s?<p role="status">جارٍ تحميل اللقاءات…</p>:s.error?<p role="alert">{s.error}</p>:<>
+      {!s.data?.rows.length&&<p>لا توجد لقاءات في هذه الصفحة.</p>}
+      {s.data?.rows.map(row=><article className="min-w-0 space-y-1 rounded bg-slate-50 p-3" key={row.id}>
+        <h4 className="break-words font-bold">{row.title}</h4><p className="text-sm">{lectureStatuses[row.status]??'غير معروف'}</p>
+        <p className="text-xs">البدء: <time dateTime={row.startsAt}>{date(row.startsAt)}</time> · الانتهاء: <time dateTime={row.endsAt}>{date(row.endsAt)}</time></p>
+        {row.attendance&&<dl className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+          <div><dt>المؤهلون حاليًا</dt><dd>{row.attendance.eligible}</dd></div>
+          <div><dt>حضور مؤكد</dt><dd>{row.attendance.present}</dd></div>
+          <div><dt>غياب مؤكد</dt><dd>{row.attendance.absent}</dd></div>
+          <div><dt>محاولة دخول فقط</dt><dd>{row.attendance.joined}</dd></div>
+        </dl>}
+      </article>)}
+    </>}
+    <div className="flex flex-wrap gap-2">{pages.length>1&&<Button type="button" variant="outline" onClick={()=>setPages(p=>p.slice(0,-1))}>لقاءات أحدث</Button>}{s?.data?.next&&<Button type="button" variant="outline" onClick={()=>setPages([...pages,s.data!.next!])}>لقاءات أقدم</Button>}</div>
+  </div>
+}
 export function OwnCohortSupervision(){
   const [open,setOpen]=useState(false)
   return <div className="min-w-0 space-y-2"><Button type="button" variant="outline" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?'إغلاق متابعة دفعاتي':'عرض دفعاتي بصفة مشرف'}</Button>{open&&<OwnOverview/>}</div>
 }
 function OwnOverview(){
-  const [version,setVersion]=useState(0),[id,setId]=useState(''),[roster,setRoster]=useState<'members'|'waiting'>('members')
+  const [version,setVersion]=useState(0),[id,setId]=useState(''),[roster,setRoster]=useState<'members'|'waiting'|'lectures'>('members')
   const s=useData<{cohorts:Own[]}>(endpoint,version)
   const row=s?.data?.cohorts.find(c=>c.id===id)
   return <section className="min-w-0 space-y-2 rounded-xl border p-3">
     <h3 className="font-bold">دفعاتي بصفة مشرف أكاديمي</h3><Button type="button" size="sm" variant="outline" onClick={()=>setVersion(v=>v+1)}>تحديث دفعاتي</Button>
     {!s?<p role="status">جارٍ تحميل الدفعات…</p>:s.error?<p role="alert">{s.error}</p>:!s.data?.cohorts.length?<p>لا يوجد تكليف مستقل لدفعة.</p>:<label className="block text-sm">دفعة للمتابعة<select className={select} value={row?.id??''} onChange={e=>{setId(e.target.value);setRoster('members')}}><option value="">اختر دفعة</option>{s.data.cohorts.map(c=><option key={c.id} value={c.id}>{c.plan.program.titleAr} · {c.title}</option>)}</select></label>}
-    {row&&<><label className="block text-sm">قائمة الطلاب<select className={select} value={roster} onChange={e=>setRoster(e.target.value==='waiting'?'waiting':'members')}><option value="members">المسجّلون</option><option value="waiting">بانتظار بدء الدراسة</option></select></label>
-      <Roster key={row.id+':'+roster} cohortId={row.id} roster={roster}/></>}
+    {row&&<><label className="block text-sm">عرض الدفعة<select className={select} value={roster} onChange={e=>setRoster(e.target.value==='lectures'?'lectures':e.target.value==='waiting'?'waiting':'members')}><option value="members">المسجّلون</option><option value="waiting">بانتظار بدء الدراسة</option><option value="lectures">اللقاءات والحضور</option></select></label>
+      {roster==='lectures'?<LectureOverview key={row.id} cohortId={row.id}/>:<Roster key={row.id+':'+roster} cohortId={row.id} roster={roster}/>}</>}
   </section>
 }
