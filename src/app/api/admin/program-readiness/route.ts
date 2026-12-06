@@ -4,6 +4,7 @@ import { requireAdmin } from '@/lib/auth'
 import { audit } from '@/lib/notify'
 import { getServiceFlow } from '@/lib/service-flows'
 import { textAiDiagnostics } from '@/lib/text-ai'
+import { getProgramKnowledgeItems } from '@/lib/knowledge-bank'
 
 const READINESS_STATUSES = new Set(['NEEDS_PREPARATION', 'IN_PREPARATION', 'READY_FOR_REVIEW', 'APPROVED'])
 const REGISTRATION_STATUSES = new Set(['OPEN', 'CLOSED'])
@@ -110,7 +111,6 @@ async function buildProgramReadiness(programId: string, aiDiag?: any) {
           readingDepth: true,
           levelPolicy: true,
           assessmentOrientation: true,
-          _count: { select: { knowledgeItems: true } },
         },
       },
       units: { select: { id: true, objectives: true, exam: { select: { id: true } } } },
@@ -127,10 +127,16 @@ async function buildProgramReadiness(programId: string, aiDiag?: any) {
     semester,
     count: program.books.filter((b) => b.semester == null || Number(b.semester || 0) <= 0 || Number(b.semester) === semester).length,
   }))
-  const knowledgeItems = await db.bookKnowledgeItem.count({ where: { programId } })
+  const [storedKnowledgeItems, usableRows] = await Promise.all([
+    db.bookKnowledgeItem.count({ where: { programId } }),
+    getProgramKnowledgeItems(programId),
+  ])
+  const knowledgeItems = usableRows.length
+  const usableByBook = new Map<string, number>()
+  for (const { bookId } of usableRows) if (bookId) usableByBook.set(bookId, (usableByBook.get(bookId) ?? 0) + 1)
   const readableBooks = program.books.filter((book) => readableTextLength(book.textContent) >= 800).length
-  const analyzedBooks = program.books.filter((book) => readableTextLength(book.textContent) >= 800 && Number(book._count.knowledgeItems || 0) > 0).length
-  const booksWithKnowledge = program.books.filter((book) => Number(book._count.knowledgeItems || 0) > 0).length
+  const analyzedBooks = program.books.filter((book) => readableTextLength(book.textContent) >= 800 && usableByBook.has(book.id)).length
+  const booksWithKnowledge = program.books.filter((book) => usableByBook.has(book.id)).length
   const totalExtractedTextChars = program.books.reduce((sum, book) => sum + readableTextLength(book.textContent), 0)
   const sourceReady = program.books.length > 0 && (readableBooks > 0 || knowledgeItems >= Math.max(3, program.books.length))
   const generationAudit = curriculumGenerationAudit(program.curriculumPreparationNote)
@@ -185,6 +191,7 @@ async function buildProgramReadiness(programId: string, aiDiag?: any) {
       units: program.units.length,
       unitsWithObjectives: program.units.filter((u) => hasUnitObjectives(u.objectives)).length,
       knowledgeItems,
+      storedKnowledgeItems,
       exams: program.programExams.length + unitExams,
       readyExams,
       assignments: publishedAssignments,
@@ -203,6 +210,7 @@ async function buildProgramReadiness(programId: string, aiDiag?: any) {
       analyzedBooks,
       booksWithKnowledge,
       knowledgeItems,
+      storedKnowledgeItems,
       extractedTextChars: totalExtractedTextChars,
       aiProvider: cleanText(actualAi?.provider, 80) || null,
       aiModel: cleanText(actualAi?.model, 160) || null,
@@ -231,7 +239,7 @@ async function buildProgramReadiness(programId: string, aiDiag?: any) {
       routerPolicy: aiDiag?.policy || 'غير محدد',
       books: program.books.map((book) => {
         const textChars = readableTextLength(book.textContent)
-        const knowledgeCount = Number(book._count.knowledgeItems || 0)
+        const knowledgeCount = usableByBook.get(book.id) ?? 0
         return {
           id: book.id,
           title: book.title,
@@ -249,8 +257,8 @@ async function buildProgramReadiness(programId: string, aiDiag?: any) {
         }
       }),
       message: sourceReady
-        ? `جاهز للتوليد من المصادر: ${readableBooks} كتاب مقروء، ${knowledgeItems} عنصر معرفة.`
-        : 'غير جاهز: اقرأ/حلل الكتب أو ابنِ بنك المعرفة قبل توليد الوحدات.',
+        ? `مصادر التوليد متاحة: ${readableBooks} كتاب مقروء، وعناصر معرفة قابلة للاستخدام: ${knowledgeItems} من ${storedKnowledgeItems} محفوظة.`
+        : `مصادر التوليد غير جاهزة. عناصر المعرفة القابلة للاستخدام: ${knowledgeItems} من ${storedKnowledgeItems} محفوظة.`,
     },
     checks,
     missing,

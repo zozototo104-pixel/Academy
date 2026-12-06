@@ -264,6 +264,7 @@ interface ProgramReadinessItem {
     units: number
     unitsWithObjectives: number
     knowledgeItems: number
+    storedKnowledgeItems?: number
     exams: number
     readyExams: number
     assignments: number
@@ -1435,7 +1436,7 @@ export function AdminQualityTab() {
                         <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
                           <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-slate-600">الكتب: {item.counts.books}/{item.targets.books}</div>
                           <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-slate-600">الوحدات: {item.counts.units}/{item.targets.units}</div>
-                          <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-slate-600">بنك المعرفة: {item.counts.knowledgeItems > 0 ? 'جاهز' : 'غير جاهز'} ({item.counts.knowledgeItems})</div>
+                          <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-slate-600">بنك المعرفة: {item.counts.knowledgeItems} قابل للاستخدام{item.counts.storedKnowledgeItems != null ? ` من ${item.counts.storedKnowledgeItems} محفوظ` : ''}</div>
                           <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-slate-600">الاختبارات/الواجبات: {item.counts.assessments}/{item.targets.assessments}</div>
                         </div>
 

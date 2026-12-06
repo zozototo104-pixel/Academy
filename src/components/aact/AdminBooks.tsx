@@ -636,7 +636,7 @@ interface ProgramReadinessSnapshot {
   academicReadinessStatus: 'NEEDS_PREPARATION' | 'IN_PREPARATION' | 'READY_FOR_REVIEW' | 'APPROVED'
   academicApproved: boolean
   semestersCount: number
-  counts: { books: number; units: number; unitsWithObjectives: number; knowledgeItems: number; exams: number; readyExams: number; assignments: number; assessments: number }
+  counts: { books: number; units: number; unitsWithObjectives: number; knowledgeItems: number; storedKnowledgeItems?: number; exams: number; readyExams: number; assignments: number; assessments: number }
   targets: { books: number; units: number; knowledgeItems: number; assessments: number }
   checks: Record<string, boolean>
   missing: string[]
@@ -3666,7 +3666,7 @@ export function AdminBooksTab() {
                 <div className="rounded-xl bg-white p-3 text-xs font-black text-slate-600 ring-1 ring-emerald-100">الكتب<br /><span className="text-lg text-[#0f2b46]">{programReadiness.counts.books}/{programReadiness.targets.books}</span></div>
                 <div className="rounded-xl bg-white p-3 text-xs font-black text-slate-600 ring-1 ring-emerald-100">الوحدات<br /><span className="text-lg text-[#0f2b46]">{programReadiness.counts.units}/{programReadiness.targets.units}</span></div>
                 <div className="rounded-xl bg-white p-3 text-xs font-black text-slate-600 ring-1 ring-emerald-100">أهداف الوحدات<br /><span className="text-lg text-[#0f2b46]">{programReadiness.counts.unitsWithObjectives}/{programReadiness.counts.units || 0}</span></div>
-                <div className="rounded-xl bg-white p-3 text-xs font-black text-slate-600 ring-1 ring-emerald-100">بنك المعرفة<br /><span className="text-lg text-[#0f2b46]">{programReadiness.counts.knowledgeItems}</span></div>
+                <div className="rounded-xl bg-white p-3 text-xs font-black text-slate-600 ring-1 ring-emerald-100">بنك المعرفة القابل للاستخدام<br /><span className="text-lg text-[#0f2b46]">{programReadiness.counts.knowledgeItems}</span>{programReadiness.counts.storedKnowledgeItems != null && <span className="text-slate-500"> من {programReadiness.counts.storedKnowledgeItems} محفوظ</span>}</div>
                 <div className="rounded-xl bg-white p-3 text-xs font-black text-slate-600 ring-1 ring-emerald-100">الاختبارات/الواجبات<br /><span className="text-lg text-[#0f2b46]">{programReadiness.counts.assessments}/{programReadiness.targets.assessments}</span></div>
               </div>
               <div className="mt-3 flex flex-wrap gap-1.5">
