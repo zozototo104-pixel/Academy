@@ -813,10 +813,13 @@ export async function approvePaymentWaiver(params: { waiverId: string; actor: { 
   }
   if (!settlement) throw new Error('WAIVER_SETTLEMENT_RETRY_EXHAUSTED')
   const { updatedPayment, auditedCents, finalizeAdmissionId, resumed } = settlement
-  if (finalizeAdmissionId) await finalizeAdmissionAfterSettlement(db, finalizeAdmissionId, { source: 'WAIVER', actor: params.actor })
+  // سجل الاعتماد يُكتب لحظة التزام الإعفاء (AUD-238-004): الاعتماد قرار
+  // مكتمل بذاته، فلو تعطل التفعيل بعده ثم استؤنف، يبقى السجل واحدًا باسم
+  // المعتمد الأصلي — الاستئناف يتخطاه لأنه موجود أصلًا، لا لأنه يُعاد.
   if (!resumed) {
     await audit(params.actor, 'PAYMENT_WAIVER_APPROVED', 'Payment', updatedPayment.id, `${updatedPayment.invoiceNo} — ${updatedPayment.waiverType} — ${centsToDollars(auditedCents).toFixed(2)} USD`)
   }
+  if (finalizeAdmissionId) await finalizeAdmissionAfterSettlement(db, finalizeAdmissionId, { source: 'WAIVER', actor: params.actor })
   // Only the issuer may create a certificate, after checking the linked
   // settled invoice. A retry never reapplies the financial waiver.
   if (updatedPayment.agentId && String(updatedPayment.purpose || '').toUpperCase() === 'ACCREDITATION') {
