@@ -21,7 +21,9 @@ createRoot(document.getElementById('root')).render(<ApplyView />)`)
     const grant = {invoiceNo:'QA-G', purpose:'TUITION', amount:0, status:'WAIVED', description:'منحة الاختبار'}
     const pending = {...base, status:'AWAITING_FEE', payments:[fee]}
     const reserved = {...base, status:'AWAITING_TUITION', statusLabel:'مقعد انتظار — بانتظار إطلاق الدفعة', cohortRegistration:'RESERVED', payments:[grant], tuitionPlan:{totalTuition:350,paidTuition:350,remainingTuition:0}}
-    let application: typeof pending | typeof reserved = pending
+    const reservedWithSupervisorStatus = {...reserved, status:'SUPERVISOR_ASSIGNED'}
+    const activated = {...reservedWithSupervisorStatus, statusLabel:'تم تعيين مشرف', cohortRegistration:null}
+    let application: typeof pending | typeof reserved | typeof activated = pending
     await page.route('**/*', async route => {
       const url = new URL(route.request().url())
       if (url.origin !== origin) return route.abort()
@@ -40,6 +42,15 @@ createRoot(document.getElementById('root')).render(<ApplyView />)`)
     await expect(page.getByText('معفاة', {exact:true})).toBeVisible()
     await expect(page.getByRole('button', {name:/ادفع|إدارة التقسيط/})).toHaveCount(0)
     await expect(page.getByText(/وفتح البرنامج والكتب والاختبارات/)).toHaveCount(0)
+    application = reservedWithSupervisorStatus
+    await page.reload()
+    await expect(page.getByRole('heading', {name:'حُجز لك مقعد انتظار'})).toBeVisible()
+    await expect(page.getByText('مقعد انتظار — بانتظار إطلاق الدفعة', {exact:true})).toBeVisible()
+    await expect(page.getByText(/تم استكمال التسجيل|تم تفعيل قيدك الدراسي/)).toHaveCount(0)
+    await expect(page.getByRole('button', {name:'دخول بوابة الطالب'})).toHaveCount(0)
+    application = activated
+    await page.reload()
+    await expect(page.getByRole('heading', {name:'تم تفعيل قيدك الدراسي'})).toBeVisible()
   } finally {
     rmSync(dir,{recursive:true,force:true})
   }

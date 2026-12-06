@@ -345,7 +345,7 @@ export function ApplyView() {
   const [replacementLoading, setReplacementLoading] = useState<string | null>(null)
   const fileInputs = useRef<Record<string, HTMLInputElement | null>>({})
 
-  const statusLabelFor = (app: {status: string; statusLabel?: string; payments?: TrackedInvoice[]}) => {
+  const statusLabelFor = (app: {status: string; statusLabel?: string; cohortRegistration?: string | null; payments?: TrackedInvoice[]}) => {
     const statusValue = app.status
     const fallbackLabel = app.statusLabel
     const base = STATUS_LABEL[statusValue] || { text: fallbackLabel || statusValue, cls: 'bg-slate-100 text-slate-600' }
@@ -353,6 +353,7 @@ export function ApplyView() {
       const feeInvoice = app.payments?.find(p => p.purpose === 'APPLICATION_FEE' && !isSettledInvoice(p))
       return { ...base, text: `بانتظار سداد رسوم التقديم (${feeInvoice?.amount ?? applicationFee}$)` }
     }
+    if (app.cohortRegistration === 'RESERVED') return { text: fallbackLabel || 'مقعد انتظار — بانتظار إطلاق الدفعة', cls: 'bg-amber-100 text-amber-700' }
     if (statusValue === 'AWAITING_TUITION' && fallbackLabel && fallbackLabel !== statusValue) return { ...base, text: fallbackLabel }
     return base
   }
@@ -751,17 +752,20 @@ export function ApplyView() {
     const fullTuitionPayable = hasTuitionProgress ? null : (unpaid.find((p) => p.purpose === 'TUITION') || null)
     const tuition = installmentPayable || fullTuitionPayable || unpaid.find((p) => p.purpose !== 'APPLICATION_FEE') || null
     const payable = app.status === 'AWAITING_TUITION' ? tuition : app.status === 'AWAITING_FEE' ? feeInvoice : (tuition || feeInvoice)
-    const isStudyFinalActive = isStudyApp && ['SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED', 'CERTIFIED'].includes(app.status)
+    const reservedSeat = isStudyApp && app.cohortRegistration === 'RESERVED'
+    const isStudyFinalActive = isStudyApp && !reservedSeat && ['SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED', 'CERTIFIED'].includes(app.status)
     const isServiceApproved = !isStudyApp && ['RESULT_APPROVED', 'CERTIFIED'].includes(app.status)
     const tuitionSummaryActive = hasTuitionProgress && !!tuitionPlan && tuitionPlan.totalTuition > 0
     const tuitionTotal = Number(tuitionPlan?.totalTuition || 0)
     const tuitionPaid = Number(tuitionPlan?.paidTuition || 0)
     const tuitionRemaining = Number(tuitionPlan?.remainingTuition || 0)
     const canCreateRemainingInvoice = tuitionSummaryActive && !installmentPayable && tuitionRemaining > 0 && app.id
-    const headline = app.status === 'DOCUMENTS_NEED_REPLACEMENT'
+    const headline = reservedSeat
+      ? 'حُجز لك مقعد انتظار'
+      : app.status === 'DOCUMENTS_NEED_REPLACEMENT'
       ? 'مطلوب استبدال مستندات قبل متابعة الطلب'
       : app.status === 'AWAITING_TUITION'
-        ? (app.cohortRegistration === 'RESERVED' ? 'حُجز لك مقعد انتظار' : 'تمت الموافقة المبدئية على طلبك')
+        ? 'تمت الموافقة المبدئية على طلبك'
         : app.status === 'UNDER_REVIEW'
           ? (isStudyApp ? 'طلبك قيد دراسة الإدارة' : 'طلب الخدمة قيد مراجعة الإدارة')
           : app.status === 'AWAITING_FEE'

@@ -706,9 +706,12 @@ export async function GET(req: NextRequest) {
         finalRequired: totalTuition,
       } : null
       let cohortRegistration: 'RESERVED' | 'DEFERRED' | null = null
-      if (isStudyProgram && app.status === 'AWAITING_TUITION') {
-        if (app.learningWaitingRegistration?.activatedAt === null) cohortRegistration = 'RESERVED'
-        else if (!app.learningWaitingRegistration && app.programRef?.learningPlan?.deferredEnrollmentEnabled) cohortRegistration = 'DEFERRED'
+      if (isStudyProgram && (app.status === 'AWAITING_TUITION' || app.status === 'SUPERVISOR_ASSIGNED') &&
+          app.learningWaitingRegistration?.activatedAt === null) {
+        cohortRegistration = 'RESERVED'
+      } else if (isStudyProgram && app.status === 'AWAITING_TUITION' &&
+          !app.learningWaitingRegistration && app.programRef?.learningPlan?.deferredEnrollmentEnabled) {
+        cohortRegistration = 'DEFERRED'
       }
       const documentReplacementRequest = extractAdmissionDocumentReplacement(app.notes)
       const docRequirements = resolveProgramAdmissionDocumentRequirements(app.programRef, (app.files || []).map((f: any) => f.docType))
@@ -746,23 +749,23 @@ export async function GET(req: NextRequest) {
           ? 'أكمل رفع ملفاتك ثم أرسل الطلب للمراجعة.'
           : !isStudyProgram && serviceWorkflow
             ? serviceWorkflow.clientNextAction
-            : app.status === 'AWAITING_FEE'
-              ? (isStudyProgram ? 'سداد رسوم التقديم وحجز المقعد حتى ينتقل الملف للإدارة.' : 'سداد رسوم فتح الطلب حتى ينتقل ملف الخدمة للإدارة.')
-              : app.status === 'UNDER_REVIEW'
-                ? 'ملفك قيد دراسة الإدارة. ستصلك رسالة عند صدور قرار القبول أو تعليمات المتابعة.'
-                : app.status === 'AWAITING_TUITION'
-                  ? cohortRegistration === 'RESERVED'
-                    ? 'حُجز لك مقعد انتظار. تبدأ الدراسة ومدتها عند إطلاق الدفعة.'
-                    : cohortRegistration === 'DEFERRED'
+            : cohortRegistration === 'RESERVED'
+              ? 'حُجز لك مقعد انتظار. تبدأ الدراسة ومدتها عند إطلاق الدفعة.'
+              : app.status === 'AWAITING_FEE'
+                ? (isStudyProgram ? 'سداد رسوم التقديم وحجز المقعد حتى ينتقل الملف للإدارة.' : 'سداد رسوم فتح الطلب حتى ينتقل ملف الخدمة للإدارة.')
+                : app.status === 'UNDER_REVIEW'
+                  ? 'ملفك قيد دراسة الإدارة. ستصلك رسالة عند صدور قرار القبول أو تعليمات المتابعة.'
+                  : app.status === 'AWAITING_TUITION'
+                    ? cohortRegistration === 'DEFERRED'
                       ? 'تم قبول طلبك. استكمل المتطلبات المالية لحجز مقعد انتظار. تبدأ الدراسة عند إطلاق الدفعة.'
                       : 'تمت الموافقة المبدئية. يرجى سداد الرسوم الدراسية لاستكمال التسجيل النهائي والدخول للبرنامج.'
-                  : app.status === 'SUPERVISOR_ASSIGNED' || app.status === 'THESIS'
-                    ? 'تم تفعيل قيدك الدراسي. يمكنك متابعة البرنامج من بوابة الطالب.'
-                    : app.status === 'REJECTED'
-                      ? 'تم رفض الطلب. يمكنك التواصل مع الإدارة لمعرفة السبب أو تقديم طلب جديد عند السماح.'
-                      : isStudyProgram
-                        ? 'تابع تعليمات الإدارة في بوابة الطالب.'
-                        : 'تابع تعليمات الإدارة بشأن طلب الخدمة والمرفقات أو الموعد أو التسعير.',
+                    : app.status === 'SUPERVISOR_ASSIGNED' || app.status === 'THESIS'
+                      ? 'تم تفعيل قيدك الدراسي. يمكنك متابعة البرنامج من بوابة الطالب.'
+                      : app.status === 'REJECTED'
+                        ? 'تم رفض الطلب. يمكنك التواصل مع الإدارة لمعرفة السبب أو تقديم طلب جديد عند السماح.'
+                        : isStudyProgram
+                          ? 'تابع تعليمات الإدارة في بوابة الطالب.'
+                          : 'تابع تعليمات الإدارة بشأن طلب الخدمة والمرفقات أو الموعد أو التسعير.',
       }
     }
 
