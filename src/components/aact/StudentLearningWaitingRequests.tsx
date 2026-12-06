@@ -66,7 +66,8 @@ export function StudentLearningWaitingRequests({ admissionId }: { admissionId: s
   }
 
   return <div className="space-y-3 border-t border-slate-200 pt-3">
-    <Button type="button" size="sm" variant="outline" aria-expanded={expanded} aria-controls={expanded ? formId : undefined} onClick={() => {
+    <Button type="button" size="sm" variant="outline" aria-expanded={expanded} aria-controls={expanded ? formId : undefined} disabled={sending} onClick={() => {
+      if (inFlight.current) return
       setExpanded(!expanded)
       if (!expanded) void refresh()
     }}>
