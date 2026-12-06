@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { studentUnitObjectives } from '@/lib/student-unit-objectives'
 import { visibleStudyBooks } from '@/lib/learning-material-policy'
 import { requireUser } from '@/lib/auth'
 import { getStudentTuitionPlan } from '@/lib/tuition-installments'
@@ -104,7 +105,7 @@ export async function GET(req: NextRequest) {
         title: unit.title,
         summary: unit.summary,
         content: JSON.parse(unit.content || '[]'),
-        objectives: JSON.parse(unit.objectives || '[]'),
+        objectives: studentUnitObjectives(unit.objectives),
         exam: unit.exam?.status === 'READY' ? { id: unit.exam.id, title: unit.exam.title, passScore: unit.exam.passScore } : null,
       },
       program: unit.program,
