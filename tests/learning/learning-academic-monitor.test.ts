@@ -46,6 +46,17 @@ describe('published questions and page/material evidence',()=>{
     const marked={...unit,exam:{...unit.exam,needsReview:true}}
     expect(academicSemesterReport(1,{books:[],units:[marked],exams:[],assignments:[],materials:[]}).counts.readyUnitExams).toBe(0)
   })
+  test('does not mark an exam ready when an extra published question has invalid points',()=>{
+    for(const points of [0,-1,Number.NaN,Number.POSITIVE_INFINITY]){
+      const invalid={...questions[0],text:'Additional published question',points}
+      const result=examDiagnostics([...questions,invalid],'DIPLOMA','QUESTION_BANK')
+      expect(result.publishedQuestions).toBe(5)
+      expect(result.pendingQuestions).toBe(0)
+      expect(result.publicationChecksMet).toBe(false)
+    }
+    const rejected={...questions[0],text:'Rejected historical question',points:0,status:'REJECTED'}
+    expect(examDiagnostics([...questions,rejected],'DIPLOMA','QUESTION_BANK').publicationChecksMet).toBe(true)
+  })
   test('separates an advanced cursor and stored text from unresolved or unprocessed source pages',()=>{
     const latest={totalPages:3,pagesDone:3,lastError:'PRIVATE DETAIL\nBOOK_PAGE_ISSUES:'+JSON.stringify([{page:2,kind:'PARTIAL',reason:'private internal details'}])}
     const pages=monitorPages(latest)

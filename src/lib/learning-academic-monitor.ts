@@ -12,9 +12,12 @@ export function monitorPages(job:PageLedger|undefined){
 }
 type MonitorQuestion={status:string;type:string;text:string;points:number;modelAnswer:string|null;sourceEvidence:string|null;sourceBookTitle:string|null;sourceLocator:string|null;cognitiveSkill:string|null;difficulty:string|null;correctRationale:string|null;distractorRationales:string|null}
 export function examDiagnostics(questions:MonitorQuestion[],category:string,generatedBy:string){
-  const published=questions.filter(q=>q.status==='PUBLISHED'&&q.points>0)
+  const publishedRows=questions.filter(q=>q.status==='PUBLISHED')
+  const published=publishedRows.filter(q=>Number.isFinite(q.points)&&q.points>0)
   const pendingQuestions=questions.filter(q=>q.status!=='PUBLISHED'&&q.status!=='REJECTED').length
-  const incomplete=published.some(q=>!q.text.trim()||(['SHORT','ESSAY'].includes(q.type)&&!q.modelAnswer?.trim()))
+  // A malformed published question is still part of the exam; excluding it
+  // from the usable count must not allow the remaining questions to pass.
+  const incomplete=publishedRows.length!==published.length||published.some(q=>!q.text.trim()||(['SHORT','ESSAY'].includes(q.type)&&!q.modelAnswer?.trim()))
   const criteria=validateProgramExamPublicationReadiness(published,category,generatedBy)
   return {publishedQuestions:published.length,pendingQuestions,publicationChecksMet:!incomplete&&criteria.length===0&&pendingQuestions===0}
 }
