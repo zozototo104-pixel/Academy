@@ -87,6 +87,40 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   expect(created.status).toBe(201)
   const c=(await created.json()).cohort
   const change=(revision:number,action:string,extra:Record<string,unknown>={})=>cohorts.PATCH(request('learning-cohorts','PATCH',{cohortId:c.id,revision,action,...extra}))
+  const thresholdTitle='Threshold '+tag
+  const thresholdResponse=await cohorts.POST(request('learning-cohorts','POST',{programId:pid,title:thresholdTitle}))
+  expect(thresholdResponse.status).toBe(201)
+  const thresholdCohort=(await thresholdResponse.json()).cohort
+  const thresholdChange=(revision:number,action:string,extra:Record<string,unknown>={})=>cohorts.PATCH(request('learning-cohorts','PATCH',{cohortId:thresholdCohort.id,revision,action,...extra}))
+  const thresholdWhere={title:'اكتمل الحد الأدنى للدفعة',body:{contains:thresholdTitle}}
+  const thresholdRecipients=async()=>(await raw.notification.findMany({where:{...thresholdWhere,userId:{in:uid}},select:{userId:true}})).map(n=>n.userId).sort()
+  const tuition=(status:'PAID'|'UNPAID')=>raw.payment.updateMany({where:{admissionId:ids[0],purpose:'TUITION'},data:{status}})
+  try {
+    expect((await thresholdChange(1,'addWaiting',{admissionId:ids[0]})).status).toBe(200)
+    expect(await thresholdRecipients()).toEqual([])
+    await tuition('UNPAID')
+    expect((await thresholdChange(2,'addWaiting',{admissionId:ids[1]})).status).toBe(200)
+    expect(await raw.learningWaitingRegistration.count({where:{cohortId:thresholdCohort.id,activatedAt:null}})).toBe(2)
+    expect(await thresholdRecipients()).toEqual([])
+    actor=supervisor
+    const blocked=await thresholdChange(3,'recommend',{scheduledStartAt:new Date(Date.now()+86400000).toISOString()})
+    expect(blocked.status).toBe(409)
+    expect((await blocked.json()).issues).toContain('minimumStudents')
+    actor=admin
+    expect((await thresholdChange(3,'removeWaiting',{admissionId:ids[1]})).status).toBe(200)
+    await tuition('PAID')
+    expect((await thresholdChange(4,'addWaiting',{admissionId:ids[1]})).status).toBe(200)
+    const staff=[admin.id,supervisor.id].sort()
+    expect(await thresholdRecipients()).toEqual(staff)
+    expect((await thresholdChange(5,'addWaiting',{admissionId:ids[1]})).status).toBe(409)
+    expect(await thresholdRecipients()).toEqual(staff)
+  } finally {
+    actor=admin
+    await tuition('PAID')
+    await raw.notification.deleteMany({where:thresholdWhere})
+    await raw.learningWaitingRegistration.updateMany({where:{cohortId:thresholdCohort.id,activatedAt:null},data:{cohortId:null}})
+    await raw.learningCohort.delete({where:{id:thresholdCohort.id}})
+  }
   expect((await change(1,'addWaiting',{admissionId:ids[0]})).status).toBe(200)
   actor=supervisor
   const financial=await financeView(c.id,'admissionId',ids[0])

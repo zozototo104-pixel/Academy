@@ -248,7 +248,10 @@ export async function PATCH(req: NextRequest) {
           if(!row||row.programId!==cohort.programId||row.activatedAt||row.cohortId||!await readWaitingEligibility(tx,row.admissionId,row.userId,row.programId))throw new CohortError('تسجيل الانتظار غير مؤهل أو مرتبط بدفعة أخرى',409)
           const changed=await tx.learningWaitingRegistration.updateMany({where:{admissionId:row.admissionId,activatedAt:null,cohortId:null},data:{cohortId:cohort.id}})
           if(changed.count!==1)throw new CohortError('تغير تسجيل الانتظار',409)
-          if(cohort.minimumStudents!==null&&cohort.waitingRegistrations.length+1===cohort.minimumStudents)notice='اكتمل الحد الأدنى للدفعة'
+          if (cohort.minimumStudents !== null) {
+            const before = (await eligibleWaitingAdmissions(tx, cohort.programId, cohort.waitingRegistrations)).size
+            if (before < cohort.minimumStudents && before + 1 >= cohort.minimumStudents) notice = 'اكتمل الحد الأدنى للدفعة'
+          }
         }else{
           const changed=await tx.learningWaitingRegistration.updateMany({where:{admissionId:input.admissionId,cohortId:cohort.id,activatedAt:null},data:{cohortId:null}})
           if(changed.count!==1)throw new CohortError('تسجيل الانتظار غير موجود في الدفعة',404)
