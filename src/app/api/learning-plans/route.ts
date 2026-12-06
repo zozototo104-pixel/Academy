@@ -8,7 +8,6 @@ import { getServiceFlow } from '@/lib/service-flows'
 import { notifyLearningStaff } from '@/lib/learning-notices'
 import { clearPublicProgramsCache } from '@/lib/programs-public-cache'
 import { canReadLearningPlan, canActOnLearningPlan, learningPlanReviewErrors, learningPlanSettingsErrors, type PlanAdministrativeDecision } from '@/lib/learning-plan-policy'
-import { ADMISSION_SUPERVISOR_PLAN_DERIVED, latestSupervisorProvenance } from '@/lib/admission-supervisor-linking'
 
 const id = z.string().trim().min(1).max(100)
 const settings = z.object({
@@ -211,19 +210,9 @@ export async function PATCH(req: NextRequest) {
           ...('reason' in input ? { reason: input.reason } : {}) }),
       } })
       const updated = await tx.programLearningPlan.findUniqueOrThrow({ where: { programId: plan.programId }, include: { program: { select: { titleAr: true } } } })
-      // P3 — تغيير مشرف الخطة: الطلبات التي اشتُق مشرفها من الخطة
-      // (العلامة ADMISSION_SUPERVISOR_PLAN_DERIVED) تنتقل للمشرف الجديد؛
-      // التعيين الإداري الصريح لا يُمسّ أبدًا، والصفوف بلا علامة تبقى
-      // لقائمة الفجوات ولا تُنقَل تلقائيًا.
-      if (input.action === 'settings' && plan.supervisorId !== updated.supervisorId) {
-        const now = new Date()
-        const derived = await tx.admissionApplication.findMany({ where: { programId: plan.programId, supervisorId: plan.supervisorId }, select: { id: true } })
-        for (const adm of derived) {
-          if ((await latestSupervisorProvenance(tx as any, adm.id)) !== 'PLAN_DERIVED') continue
-          await tx.admissionApplication.update({ where: { id: adm.id }, data: { supervisorId: updated.supervisorId, supervisorAt: now } })
-          await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: ADMISSION_SUPERVISOR_PLAN_DERIVED, entity: 'AdmissionApplication', entityId: adm.id, details: JSON.stringify({ planSupervisorId: updated.supervisorId, previousId: plan.supervisorId, programId: plan.programId, source: 'PLAN_SETTINGS' }) } })
-        }
-      }
+      // تغيير مشرف الخطة لا يحرّك أي ربط فردي قائم: التعبئة التلقائية
+      // عند التفعيل فقط؛ والصفوف القائمة تُعالَج عبر قائمة الفجوات أو
+      // مسار التعيين الإداري القائم — لا نقل تلقائي أبدًا.
       if (input.action !== 'outline') {
         const title = input.action === 'return' ? 'أعيد إصدار الخطة للتعديل' : input.action === 'reject' ? 'رُفض الإصدار المقدّم من الخطة' :
           input.action === 'submit' ? 'خطة بانتظار الاعتماد' : input.action === 'approve' ? 'تم اعتماد الخطة التنظيمية' :
