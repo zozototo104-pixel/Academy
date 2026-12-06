@@ -43,7 +43,7 @@ export async function GET(req:NextRequest){
       }
       if(actor.role!=='SUPERVISOR')throw new SupervisionError('هذه المساحة للمشرف المكلّف بالدفعة',403)
       const scope=cohortSupervisorReadScope(actor.id)
-      if(!('cohortId' in q))return {cohorts:await tx.learningCohort.findMany({where:scope,select:{id:true,title:true,plan:{select:{program:{select:{titleAr:true}}}}},orderBy:[{title:'asc'},{id:'asc'}]})}
+      if(!('cohortId' in q))return {cohorts:await tx.learningCohort.findMany({where:scope,select:{id:true,title:true,programId:true,activatedAt:true,plan:{select:{program:{select:{titleAr:true,semestersCount:true}}}}},orderBy:[{title:'asc'},{id:'asc'}]})}
       const cohort=await tx.learningCohort.findFirst({where:{id:q.cohortId,...scope},select:{id:true,programId:true,activatedAt:true}})
       if(!cohort)throw new SupervisionError('الدفعة غير متاحة',404)
       if('view' in q)return readCohortSupervisionLectures(tx,cohort,cursor)

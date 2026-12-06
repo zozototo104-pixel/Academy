@@ -1,0 +1,70 @@
+import { afterAll, expect, mock, test } from 'bun:test'
+import { PrismaClient } from '@prisma/client'
+import { NextRequest } from 'next/server'
+
+const url = process.env.FLEXIBLE_LEARNING_TEST_DB
+if (url && (new URL(url).hostname !== '127.0.0.1' || new URL(url).pathname !== '/flexible_ci')) throw Error('Dedicated local flexible_ci database required')
+const pg = url ? test : test.skip
+const db = new PrismaClient({ datasources: { db: { url: url || 'postgresql://unused@127.0.0.1:1/flexible_ci' } } })
+const key = 'cohort-assignment-' + crypto.randomUUID()
+const programId = key + '-program'
+const user = (suffix: string, role: 'SUPERVISOR' | 'STUDENT') => ({ id: key + '-' + suffix, name: suffix, role })
+const supervisor = user('supervisor', 'SUPERVISOR'), owner = user('owner', 'SUPERVISOR'), peer = user('peer', 'SUPERVISOR')
+const assigned = user('assigned', 'STUDENT'), other = user('other', 'STUDENT'), released = user('released', 'STUDENT')
+const people = [supervisor, owner, peer, assigned, other, released]
+const cohort = key + '-a', sibling = key + '-b'
+const enrollmentId = (id: string) => id + '-enrollment'
+let actor = supervisor
+
+mock.module('@/lib/auth', () => ({ requireUser: async () => actor }))
+mock.module('@/lib/db', () => ({ db }))
+const { GET } = await import('../../src/app/api/supervisor/assignments/route')
+const read = (id?: string) => GET(new NextRequest('http://localhost/api/supervisor/assignments?' + new URLSearchParams({
+  mode: 'roster', semester: '1', programId, ...(id ? { cohortId: id } : {}),
+})))
+
+afterAll(async () => {
+  if (url) {
+    await db.programAssignment.deleteMany({ where: { programId } })
+    await db.learningCohortSupervision.deleteMany({ where: { cohortId: cohort } })
+    await db.learningCohortMember.deleteMany({ where: { cohortId: { in: [cohort, sibling] } } })
+    await db.enrollment.deleteMany({ where: { programId } })
+    await db.learningCohort.deleteMany({ where: { programId } })
+    await db.programLearningPlan.deleteMany({ where: { programId } })
+    await db.program.deleteMany({ where: { id: programId } })
+    await db.user.deleteMany({ where: { id: { in: people.map(p => p.id) } } })
+  }
+  await db.$disconnect()
+})
+
+pg('an exact launched cohort gives its supervisor a read-only due-date roster without named admissions', async () => {
+  const now = new Date()
+  const dueAt = new Date(now.getTime() + 86400000)
+  await db.user.createMany({ data: people.map(p => ({ ...p, email: p.id + '@example.test', password: 'fixture-only' })) })
+  await db.program.create({ data: { id: programId, slug: programId, titleAr: 'QA', description: 'Fixture', category: 'DIPLOMA' } })
+  await db.programLearningPlan.create({ data: { programId, supervisorId: owner.id, status: 'APPROVED' } })
+  await db.learningCohort.createMany({ data: [cohort, sibling].map(id => ({ id, programId, title: id, planRevision: 1, startPolicy: 'MANUAL', activatedAt: now, status: 'SCHEDULE_APPROVED' })) })
+  await db.learningCohortSupervision.create({ data: { cohortId: cohort, supervisorId: supervisor.id } })
+  await db.enrollment.createMany({ data: [assigned, other, released].map(p => ({ id: enrollmentId(p.id), userId: p.id, programId })) })
+  await db.learningCohortMember.createMany({ data: [
+    { cohortId: cohort, enrollmentId: enrollmentId(assigned.id) },
+    { cohortId: sibling, enrollmentId: enrollmentId(other.id) },
+    { cohortId: cohort, enrollmentId: enrollmentId(released.id), releasedAt: now },
+  ] })
+  await db.programAssignment.create({ data: { programId, semester: 1, title: 'QA assignment', description: 'Fixture', type: 'SUMMARY', dueAt, status: 'PUBLISHED' } })
+  expect((await (await read()).json()).students).toEqual([])
+  const page = await read(cohort)
+  expect(page.status).toBe(200)
+  const body = await page.json()
+  expect(body.total).toBe(1)
+  expect(body.students.map((r: {userId: string}) => r.userId)).toEqual([assigned.id])
+  expect(body.students[0].assignments[0]).toMatchObject({ dueAt: dueAt.toISOString(), status: 'NOT_SUBMITTED', submissionId: null, score: null })
+  expect((await read(sibling)).status).toBe(404)
+  actor = peer
+  expect((await read(cohort)).status).toBe(404)
+  actor = owner
+  expect((await (await read(sibling)).json()).students.map((r: {userId: string}) => r.userId)).toEqual([other.id])
+  actor = supervisor
+  await db.learningCohortSupervision.delete({ where: { cohortId: cohort } })
+  expect((await read(cohort)).status).toBe(404)
+}, 30000)

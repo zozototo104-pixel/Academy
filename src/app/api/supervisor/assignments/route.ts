@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/auth'
+import type { Prisma } from '@prisma/client'
+import { cohortSupervisorReadScope } from '@/lib/learning-cohort-supervision'
 import { db } from '@/lib/db'
 import { assignmentDueAtWithRenewal, assignmentWindow, semesterOpenedAtFromApproval } from '@/lib/assignment-due-date'
 import {
@@ -53,12 +55,25 @@ export async function GET(req: NextRequest) {
       }
       const programId = asString(req.nextUrl.searchParams.get('programId'), 80)
       if (!programId) return NextResponse.json({ error: 'البرنامج مطلوب' }, { status: 400 })
-      const scope = {
+      const cohortId = asString(req.nextUrl.searchParams.get('cohortId'), 100)
+      const cohortScope: Prisma.LearningCohortWhereInput | null = cohortId ? {
+        id: cohortId, programId, status: { not: 'CANCELLED' }, activatedAt: { not: null },
+        ...(user.role === 'ADMIN' ? {} : { OR: [
+          cohortSupervisorReadScope(user.id),
+          { plan: { status: 'APPROVED', supervisorId: user.id, supervisor: { role: 'SUPERVISOR', status: 'ACTIVE' } } },
+        ] }),
+      } : null
+      if (cohortScope && !await db.learningCohort.findFirst({ where: cohortScope, select: { id: true } })) {
+        return NextResponse.json({ error: 'الدفعة غير متاحة' }, { status: 404 })
+      }
+      const scope: Prisma.EnrollmentWhereInput = {
         programId,
         status: { in: ['ACTIVE', 'COMPLETED'] },
-        ...(user.role === 'ADMIN' ? {} : {
-          user: { ownedAdmissions: { some: { programId, supervisorId: user.id } } },
-        }),
+        ...(cohortScope
+          ? { cohortMemberships: { some: { releasedAt: null, cohort: cohortScope } } }
+          : user.role === 'ADMIN' ? {} : {
+            user: { ownedAdmissions: { some: { programId, supervisorId: user.id } } },
+          }),
       }
       const [total, enrollments, assignments] = await Promise.all([
         db.enrollment.count({ where: scope }),
@@ -127,13 +142,15 @@ export async function GET(req: NextRequest) {
           }).dueAt, renewal?.validUntil)
           return {
             id: a.id, title: a.title, points: a.points, type: a.type, dueAt: deadline,
-            submissionId: sub?.id || null, score: sub?.score ?? null,
-            submittedAt: sub?.submittedAt || null,
+            // A cohort roster is informational. It does not grant submission or grading access.
+            submissionId: cohortScope ? null : sub?.id || null, score: cohortScope ? null : sub?.score ?? null,
+            submittedAt: cohortScope ? null : sub?.submittedAt || null,
             status: sub?.status || (deadline && deadline < now ? 'OVERDUE' : 'NOT_SUBMITTED'),
           }
         }),
       }))
-      return NextResponse.json({ semester, page, pageSize, total, totalPages: Math.ceil(total / pageSize), nextCursor, students })
+      return NextResponse.json({ semester, page, pageSize, total, totalPages: Math.ceil(total / pageSize), nextCursor, students },
+        cohortScope ? { headers: { 'Cache-Control': 'private, no-store' } } : undefined)
     }
     const submissionId = req.nextUrl.searchParams.get('submissionId') || ''
     if (!submissionId) return NextResponse.json({ error: 'معرف التسليم مطلوب' }, { status: 400 })

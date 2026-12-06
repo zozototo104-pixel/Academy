@@ -10,7 +10,7 @@ const endpoint='/api/learning-cohorts/supervision'
 const select='block w-full min-w-0 rounded border p-2'
 type Option={id:string;name:string}
 type Group={id:string;title:string;status:string;academicSupervision:null|{revision:number;supervisorId:string|null;supervisor:{name:string}|null}}
-type Own={id:string;title:string;plan:{program:{titleAr:string}}}
+type Own={id:string;title:string;programId:string;activatedAt:string|null;plan:{program:{titleAr:string;semestersCount:number|null}}}
 type Page={rows:Option[];next:string|null}
 
 // Never render a cached result for a previous cohort/tab/page or after an explicit refresh.
@@ -106,18 +106,43 @@ function LectureOverview({cohortId}:{cohortId:string}){
     <div className="flex flex-wrap gap-2">{pages.length>1&&<Button type="button" variant="outline" onClick={()=>setPages(p=>p.slice(0,-1))}>لقاءات أحدث</Button>}{s?.data?.next&&<Button type="button" variant="outline" onClick={()=>setPages([...pages,s.data!.next!])}>لقاءات أقدم</Button>}</div>
   </div>
 }
+type DatePage={students:{userId:string;name:string;assignments:{id:string;title:string;dueAt:string|null}[]}[];totalPages:number}
+function AssignmentDates({cohort}:{cohort:Own}){
+  const [semester,setSemester]=useState(1),[page,setPage]=useState(1)
+  const url='/api/supervisor/assignments?'+new URLSearchParams({mode:'roster',programId:cohort.programId,cohortId:cohort.id,semester:String(semester),page:String(page)})
+  const result=useData<DatePage>(url,0)
+  const semesters=Math.min(12,Math.max(1,cohort.plan.program.semestersCount??1))
+  return <section className="min-w-0 space-y-2">
+    <p className="text-xs">عرض للمتابعة فقط؛ لا يتيح فتح التسليمات أو تعديل الدرجات.</p>
+    <label className="block text-sm">الفصل الدراسي<select className={select} value={semester} onChange={e=>{setSemester(Number(e.target.value));setPage(1)}}>
+      {Array.from({length:semesters},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></label>
+    {!result?<p role="status">جارٍ تحميل مواعيد الواجبات…</p>:result.error?<p role="alert">{result.error}</p>:<>
+      {!result.data?.students.length&&<p>لا يوجد طلاب مسجلون في هذه الصفحة.</p>}
+      {result.data?.students.map(student=><article key={student.userId} className="min-w-0 rounded bg-slate-50 p-2">
+        <h4 className="break-words font-bold">{student.name}</h4>
+        {student.assignments.length===0?<p className="text-sm">لا توجد واجبات منشورة لهذا الفصل.</p>:<ul>{student.assignments.map(item=><li key={item.id} className="break-words text-sm">
+          {item.title}: {item.dueAt?<time dateTime={item.dueAt}>{new Date(item.dueAt).toLocaleDateString('ar-EG')}</time>:'بلا تاريخ محدد'}
+        </li>)}</ul>}
+      </article>)}
+      <div className="flex flex-wrap gap-2">
+        {page>1&&<Button type="button" size="sm" variant="outline" onClick={()=>setPage(p=>p-1)}>السابق</Button>}
+        {page<(result.data?.totalPages??0)&&<Button type="button" size="sm" variant="outline" onClick={()=>setPage(p=>p+1)}>التالي</Button>}
+      </div>
+    </>}
+  </section>
+}
 export function OwnCohortSupervision(){
   const [open,setOpen]=useState(false)
   return <div className="min-w-0 space-y-2"><Button type="button" variant="outline" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?'إغلاق متابعة دفعاتي':'عرض دفعاتي بصفة مشرف'}</Button>{open&&<OwnOverview/>}</div>
 }
 function OwnOverview(){
-  const [version,setVersion]=useState(0),[id,setId]=useState(''),[roster,setRoster]=useState<'members'|'waiting'|'lectures'>('members')
+  const [version,setVersion]=useState(0),[id,setId]=useState(''),[roster,setRoster]=useState<'members'|'waiting'|'lectures'|'assignments'>('members')
   const s=useData<{cohorts:Own[]}>(endpoint,version)
   const row=s?.data?.cohorts.find(c=>c.id===id)
   return <section className="min-w-0 space-y-2 rounded-xl border p-3">
     <h3 className="font-bold">دفعاتي بصفة مشرف أكاديمي</h3><Button type="button" size="sm" variant="outline" onClick={()=>setVersion(v=>v+1)}>تحديث دفعاتي</Button>
     {!s?<p role="status">جارٍ تحميل الدفعات…</p>:s.error?<p role="alert">{s.error}</p>:!s.data?.cohorts.length?<p>لا يوجد تكليف مستقل لدفعة.</p>:<label className="block text-sm">دفعة للمتابعة<select className={select} value={row?.id??''} onChange={e=>{setId(e.target.value);setRoster('members')}}><option value="">اختر دفعة</option>{s.data.cohorts.map(c=><option key={c.id} value={c.id}>{c.plan.program.titleAr} · {c.title}</option>)}</select></label>}
-    {row&&<><label className="block text-sm">عرض الدفعة<select className={select} value={roster} onChange={e=>setRoster(e.target.value==='lectures'?'lectures':e.target.value==='waiting'?'waiting':'members')}><option value="members">المسجّلون</option><option value="waiting">بانتظار بدء الدراسة</option><option value="lectures">اللقاءات والحضور</option></select></label>
-      {roster==='lectures'?<LectureOverview key={row.id} cohortId={row.id}/>:<Roster key={row.id+':'+roster} cohortId={row.id} roster={roster}/>}</>}
+    {row&&<><label className="block text-sm">عرض الدفعة<select className={select} value={roster} onChange={e=>setRoster(e.target.value==='assignments'?'assignments':e.target.value==='lectures'?'lectures':e.target.value==='waiting'?'waiting':'members')}><option value="members">المسجّلون</option><option value="waiting">بانتظار بدء الدراسة</option><option value="lectures">اللقاءات والحضور</option>{row.activatedAt&&<option value="assignments">مواعيد الواجبات</option>}</select></label>
+      {roster==='assignments'&&row.activatedAt?<AssignmentDates key={row.id} cohort={row}/>:roster==='lectures'?<LectureOverview key={row.id} cohortId={row.id}/>:<Roster key={row.id+':'+roster} cohortId={row.id} roster={roster==='waiting'?'waiting':'members'}/>}</>}
   </section>
 }
