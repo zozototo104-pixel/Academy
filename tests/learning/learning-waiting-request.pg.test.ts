@@ -151,6 +151,31 @@ pgTest('waiting request is owner-only, idempotent across admin triage, and does 
   expect(await db.humanHandoffRequest.count({ where: { requesterId: student.id } })).toBe(32)
   expect(await db.payment.findUnique({ where: { id: payment.id } })).toEqual(payment)
 
+  const reviewBody = { id: firstMessage.id, review: { outcome: 'RETURNED', reason: 'يرجى تحديد وقت مناسب للدراسة' } }
+  const decide = (body: unknown = reviewBody) => inbox.PATCH(new NextRequest('http://localhost/api/admin/contact', {
+    method: 'PATCH', body: JSON.stringify(body),
+  }))
+  expect((await decide()).status).toBe(403)
+  actor = admin
+  expect((await decide({ ...reviewBody, review: { ...reviewBody.review, reason: '   ' } })).status).toBe(400)
+  const review = await decide()
+  expect(review.status).toBe(200)
+  expect(await review.json()).toEqual({ ok: true, review: reviewBody.review })
+  expect((await decide()).status).toBe(200)
+  expect((await decide({ ...reviewBody, review: { ...reviewBody.review, outcome: 'REJECTED' } })).status).toBe(409)
+  expect((await decide({ id: firstMessage.id, handled: false })).status).toBe(409)
+  expect(await db.auditLog.count({ where: { action: 'LEARNING_WAITING_REQUEST_REVIEWED', entityId: request.id } })).toBe(1)
+  expect(await db.payment.findUnique({ where: { id: payment.id } })).toEqual(payment)
+  expect(await db.admissionApplication.findUnique({ where: { id: admissionId } })).toEqual(admission)
+  expect(await db.learningWaitingRegistration.findUnique({ where: { admissionId } })).toEqual(reservation)
+  actor = other
+  expect((await list()).status).toBe(404)
+  actor = student
+  expect((await (await post(payload)).json()).request).toMatchObject({ id: request.id, status: 'HANDLED', review: reviewBody.review })
+  // The older pagination test used future fixture times; restore real chronological order before checking review recency.
+  await db.humanHandoffRequest.updateMany({ where: { id: { in: later.map(row => row.id) } }, data: { createdAt: new Date(Date.now() - 1000) } })
+  expect((await (await list()).json()).requests[0]).toMatchObject({ id: request.id, status: 'HANDLED', review: reviewBody.review })
+
   const activatedAt = new Date()
   const cohort = await db.learningCohort.create({ data: {
     programId, title: 'QA cohort', planRevision: 1, startPolicy: 'MINIMUM', minimumStudents: 1, status: 'SCHEDULE_APPROVED',

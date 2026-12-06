@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { audit } from '@/lib/notify'
-import { LEARNING_WAITING_REQUEST_SOURCE, learningWaitingRequestLockKey } from '@/lib/learning-waiting-request-types'
+import { LEARNING_WAITING_REQUEST_SOURCE, LEARNING_WAITING_REVIEW_ACTION, LEARNING_WAITING_REVIEW_ENTITY,
+  learningWaitingRequestLockKey, parseWaitingReview, waitingReviewFromAudit } from '@/lib/learning-waiting-request-types'
 import { adminPaginationMeta, cleanAdminQuery, parseAdminPagination } from '@/lib/admin-query'
 
 // GET /api/admin/contact — رسائل التواصل الواردة
@@ -37,7 +38,20 @@ export async function GET(req: NextRequest) {
       }),
       db.contactMessage.count({ where }),
     ])
-    return NextResponse.json({ messages, total, pagination: adminPaginationMeta(page, pageSize, total) })
+    const tickets = messages.length ? await db.humanHandoffRequest.findMany({
+      where: { source: LEARNING_WAITING_REQUEST_SOURCE, contactMessageId: { in: messages.map(m => m.id) } },
+      select: { id: true, contactMessageId: true },
+    }) : []
+    const decisions = tickets.length ? await db.auditLog.findMany({
+      where: { action: LEARNING_WAITING_REVIEW_ACTION, entity: LEARNING_WAITING_REVIEW_ENTITY, entityId: { in: tickets.map(t => t.id) } },
+      select: { entityId: true, details: true },
+    }) : []
+    const reviewed = new Map(decisions.map(d => [d.entityId, waitingReviewFromAudit(d.details)] as const))
+    const byMessage = new Map(tickets.map(t => [t.contactMessageId, t.id] as const))
+    return NextResponse.json({ messages: messages.map(message => {
+      const requestId = byMessage.get(message.id)
+      return requestId ? { ...message, waitingRequest: { review: reviewed.get(requestId) ?? null } } : message
+    }), total, pagination: adminPaginationMeta(page, pageSize, total) })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') {
       return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 403 })
@@ -51,8 +65,12 @@ export async function GET(req: NextRequest) {
 export async function PATCH(req: NextRequest) {
   try {
     const admin = await requireAdmin()
-    const { id, handled } = await req.json()
-    if (typeof id !== 'string' || !id || typeof handled !== 'boolean') {
+    const payload = await req.json().catch(() => null)
+    const id = payload?.id
+    const hasReview = !!payload && Object.hasOwn(payload, 'review')
+    const review = parseWaitingReview(payload?.review)
+    const handled = hasReview ? true : payload?.handled
+    if (typeof id !== 'string' || !id || typeof handled !== 'boolean' || (hasReview && (!review || Object.hasOwn(payload, 'handled')))) {
       return NextResponse.json({ error: 'بيانات حالة الرسالة غير صالحة' }, { status: 400 })
     }
     const waiting = await db.humanHandoffRequest.findFirst({
@@ -67,6 +85,17 @@ export async function PATCH(req: NextRequest) {
         await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${learningWaitingRequestLockKey(admissionId)}))::text`
         const contact = await tx.contactMessage.findUnique({ where: { id }, select: { handled: true } })
         if (!contact) return NextResponse.json({ error: 'الرسالة غير موجودة' }, { status: 404 })
+        const prior = await tx.auditLog.findFirst({
+          where: { action: LEARNING_WAITING_REVIEW_ACTION, entity: LEARNING_WAITING_REVIEW_ENTITY, entityId: waiting.id },
+          select: { details: true },
+        })
+        if (prior) {
+          const saved = waitingReviewFromAudit(prior.details)
+          if (review && saved?.outcome === review.outcome && saved.reason === review.reason) return NextResponse.json({ ok: true, review: saved })
+          if (!review && handled) return NextResponse.json({ ok: true })
+          return NextResponse.json({ error: 'لهذا الطلب قرار موثّق لا يُعدّل من صندوق الرسائل' }, { status: 409 })
+        }
+        if (review && contact.handled) return NextResponse.json({ error: 'أعد فتح الطلب قبل تسجيل قرار المراجعة' }, { status: 409 })
         if (contact.handled === handled) return NextResponse.json({ ok: true })
         if (!handled) {
           const open = await tx.$queryRaw<{ id: string }[]>`
@@ -88,6 +117,14 @@ export async function PATCH(req: NextRequest) {
           data: { status: handled ? 'CLOSED' : 'NEW', assignedToId: handled ? admin.id : null,
             assignedAt: handled ? now : null, contactedAt: null, closedAt: handled ? now : null },
         })
+        if (review) {
+          // This records the decision on the request, not a transfer, refund, or admission mutation.
+          await tx.auditLog.create({ data: { actorId: admin.id, actorName: admin.name,
+            action: LEARNING_WAITING_REVIEW_ACTION, entity: LEARNING_WAITING_REVIEW_ENTITY,
+            entityId: waiting.id, details: JSON.stringify(review),
+          } })
+          return NextResponse.json({ ok: true, review })
+        }
         await tx.auditLog.create({ data: {
           actorId: admin.id, actorName: admin.name, action: 'LEARNING_WAITING_REQUEST_TRIAGED',
           entity: 'AdmissionApplication', entityId: admissionId,
@@ -96,6 +133,7 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ ok: true })
       })
     }
+    if (review) return NextResponse.json({ error: 'الرسالة ليست طلب انتظار دفعة' }, { status: 404 })
     const message = await db.contactMessage.update({ where: { id }, data: { handled: !!handled } })
     await db.humanHandoffRequest.updateMany({
       where: { contactMessageId: id },

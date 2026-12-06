@@ -4,7 +4,8 @@ import { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
-import { LEARNING_WAITING_REQUEST_SOURCE as source, learningWaitingRequestLabels, learningWaitingRequestLockKey, type LearningWaitingRequestKind } from '@/lib/learning-waiting-request-types'
+import { LEARNING_WAITING_REQUEST_SOURCE as source, learningWaitingRequestLabels, learningWaitingRequestLockKey, LEARNING_WAITING_REVIEW_ACTION, LEARNING_WAITING_REVIEW_ENTITY,
+  waitingReviewFromAudit, type LearningWaitingRequestKind } from '@/lib/learning-waiting-request-types'
 
 export const dynamic = 'force-dynamic'
 const admissionIdSchema = z.string().trim().min(1).max(100)
@@ -40,7 +41,11 @@ async function receipts(tx: Pick<Prisma.TransactionClient, '$queryRaw'>, admissi
     LEFT JOIN "ContactMessage" c ON c.id = h."contactMessageId"
     WHERE h.source = ${source} AND h."sourceRef" = ${admissionId} AND h."requesterId" = ${userId}
       AND h.subject IN (${Prisma.join(kinds.map(subject))})
-    ORDER BY COALESCE(c.handled, FALSE) ASC, h."createdAt" DESC, h.id DESC
+    ORDER BY COALESCE(c.handled, FALSE) ASC, COALESCE((
+      SELECT MAX(l."createdAt") FROM "AuditLog" l
+      WHERE l.action = ${LEARNING_WAITING_REVIEW_ACTION}
+        AND l.entity = ${LEARNING_WAITING_REVIEW_ENTITY} AND l."entityId" = h.id
+    ), h."createdAt") DESC, h.id DESC
     LIMIT 30
   `
   return records.flatMap(row => {
@@ -62,7 +67,16 @@ export async function GET(req: NextRequest) {
     const app = await ownAdmission(db, parsed.data, actor.id)
     if (!app) return json({ error: 'التسجيل غير موجود' }, 404)
     const rows = await receipts(db, app.id, actor.id)
-    return json({ requests: rows.map(({ id, kind, status, createdAt }) => ({ id, kind, status, createdAt })) })
+    const reviewedIds = rows.filter(row => row.status === 'HANDLED').map(row => row.id)
+    const decisions = reviewedIds.length ? await db.auditLog.findMany({
+      where: { action: LEARNING_WAITING_REVIEW_ACTION, entity: LEARNING_WAITING_REVIEW_ENTITY, entityId: { in: reviewedIds } },
+      select: { entityId: true, details: true },
+    }) : []
+    const byId = new Map(decisions.map(row => [row.entityId, waitingReviewFromAudit(row.details)] as const))
+    return json({ requests: rows.map(row => {
+      const review = byId.get(row.id)
+      return review ? { ...row, review } : row
+    }) })
   } catch (error) {
     return fail(error)
   }
@@ -91,7 +105,13 @@ export async function POST(req: NextRequest) {
         const contact = replay.contactMessageId ? await tx.contactMessage.findUnique({
           where: { id: replay.contactMessageId }, select: { handled: true },
         }) : null
-        return json({ request: { id: replay.id, kind, createdAt: replay.createdAt, status: contact?.handled ? 'HANDLED' : 'SUBMITTED' } })
+        const decision = contact?.handled ? await tx.auditLog.findFirst({
+          where: { action: LEARNING_WAITING_REVIEW_ACTION, entity: LEARNING_WAITING_REVIEW_ENTITY, entityId: replay.id },
+          select: { details: true },
+        }) : null
+        const review = waitingReviewFromAudit(decision?.details ?? null)
+        return json({ request: { id: replay.id, kind, createdAt: replay.createdAt,
+          status: contact?.handled ? 'HANDLED' : 'SUBMITTED', ...(review ? { review } : {}) } })
       }
       const reserved = await tx.$queryRaw<{ admissionId: string }[]>`
         SELECT "admissionId" FROM "LearningWaitingRegistration"

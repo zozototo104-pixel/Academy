@@ -14,6 +14,7 @@ export type LearningWaitingRequestReceipt = {
   kind: LearningWaitingRequestKind
   status: 'SUBMITTED' | 'HANDLED'
   createdAt: string
+  review?: WaitingReview
 }
 
 export type WaitingRequestAttempt = { payload: string; key: string }
@@ -28,4 +29,26 @@ export function waitingRequestAttempt(
 ): WaitingRequestAttempt {
   const payload = JSON.stringify([admissionId, kind, reason.trim()])
   return previous?.payload === payload ? previous : { payload, key: createKey() }
+}
+
+export const LEARNING_WAITING_REVIEW_ACTION = 'LEARNING_WAITING_REQUEST_REVIEWED'
+export const LEARNING_WAITING_REVIEW_ENTITY = 'HumanHandoffRequest'
+export const waitingReviewLabels = {
+  ACCEPT_FOR_PROCESSING: 'موافقة مبدئية على متابعة الإجراء',
+  REJECTED: 'رفض الطلب',
+  RETURNED: 'إعادة الطلب لتقديم معلومات إضافية',
+} as const
+
+export type WaitingReview = { outcome: keyof typeof waitingReviewLabels; reason: string }
+
+export function parseWaitingReview(value: unknown): WaitingReview | null {
+  if (!value || typeof value !== 'object' || !('outcome' in value) || !('reason' in value)) return null
+  if (typeof value.outcome !== 'string' || !Object.hasOwn(waitingReviewLabels, value.outcome) || typeof value.reason !== 'string') return null
+  const reason = value.reason.trim()
+  if (!reason || reason.length > 500) return null
+  return { outcome: value.outcome as WaitingReview['outcome'], reason }
+}
+
+export function waitingReviewFromAudit(details: string | null): WaitingReview | null {
+  try { return details ? parseWaitingReview(JSON.parse(details)) : null } catch { return null }
 }

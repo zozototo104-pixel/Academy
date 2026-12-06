@@ -1,5 +1,6 @@
 'use client'
 
+import { waitingReviewLabels, type WaitingReview } from '@/lib/learning-waiting-request-types'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { api, getToken } from '@/lib/store'
@@ -5283,6 +5284,7 @@ export function AdminAuditTab() {
 // ============ رسائل التواصل ============
 
 interface Msg {
+  waitingRequest?: { review: WaitingReview | null }
   id: string
   name: string
   email: string
@@ -5302,6 +5304,7 @@ export function AdminMessagesTab() {
   const [msgPage, setMsgPage] = useState(1)
   const [msgPageSize, setMsgPageSize] = useState(25)
   const [msgTotal, setMsgTotal] = useState(0)
+  const [reviewVersion, setReviewVersion] = useState(0)
 
   useEffect(() => {
     let cancelled = false
@@ -5319,7 +5322,7 @@ export function AdminMessagesTab() {
         .finally(() => { if (!cancelled) setLoading(false) })
     }, 250)
     return () => { cancelled = true; window.clearTimeout(timer) }
-  }, [msgSearch, msgStatusFilter, msgPage, msgPageSize])
+  }, [msgSearch, msgStatusFilter, msgPage, msgPageSize, reviewVersion])
 
   const mark = async (id: string, handled: boolean) => {
     try {
@@ -5388,12 +5391,16 @@ export function AdminMessagesTab() {
                   <p className="mt-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-600">{m.message}</p>
                   <p className="mt-1.5 text-[10px] text-slate-300">{new Date(m.createdAt).toLocaleString('ar-EG')}</p>
                 </div>
-                <Button size="sm" variant="outline"
+                {!m.waitingRequest?.review && <Button size="sm" variant="outline"
                   onClick={() => mark(m.id, !m.handled)}
                   className={m.handled ? 'border-slate-200 font-bold text-slate-500' : 'border-emerald-200 font-bold text-emerald-600'}>
                   {m.handled ? <><XCircle className="ml-1 h-3.5 w-3.5" /> إعادة فتح</> : <><CheckCircle2 className="ml-1 h-3.5 w-3.5" /> تمت المعالجة</>}
-                </Button>
+                </Button>}
               </div>
+              {m.waitingRequest?.review && <p className="mt-2 break-words text-sm">
+                {waitingReviewLabels[m.waitingRequest.review.outcome]}: {m.waitingRequest.review.reason}
+              </p>}
+              {m.waitingRequest && !m.handled && <AdminWaitingReview messageId={m.id} onSaved={() => setReviewVersion(v => v + 1)} />}
             </CardContent>
           </Card>
         ))
@@ -5402,4 +5409,42 @@ export function AdminMessagesTab() {
       {/* REAL_ADMIN_EXTRAS_END */}
     </div>
   )
+}
+
+
+function AdminWaitingReview({ messageId, onSaved }: { messageId: string; onSaved: () => void }) {
+  const [outcome, setOutcome] = useState<WaitingReview['outcome']>('RETURNED')
+  const [reason, setReason] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const pending = useRef(false)
+  async function save() {
+    if (pending.current || !reason.trim()) return
+    pending.current = true
+    setSaving(true)
+    setError('')
+    try {
+      await api('/api/admin/contact', { method: 'PATCH', body: JSON.stringify({ id: messageId, review: { outcome, reason: reason.trim() } }) })
+      onSaved()
+    } catch (error) {
+      setError(error instanceof Error && 'status' in error && error.status === 409 ? error.message : 'تعذّر تسجيل القرار')
+      pending.current = false
+      setSaving(false)
+    }
+  }
+  return <form className="mt-3 min-w-0 space-y-2 border-t pt-3" onSubmit={event => { event.preventDefault(); void save() }}>
+    <p className="text-xs">قرار مراجعة فقط؛ لا ينقل الطالب أو يغيّر التسجيل أو الرسوم تلقائيًا.</p>
+    <label className="block text-sm">قرار المراجعة
+      <select className="block max-w-full rounded border p-2" value={outcome} disabled={saving}
+        onChange={event => setOutcome(event.target.value as WaitingReview['outcome'])}>
+        {Object.entries(waitingReviewLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select>
+    </label>
+    <label className="block text-sm">سبب القرار (يظهر للطالب)
+      <textarea className="block w-full min-w-0 rounded border p-2" value={reason} disabled={saving}
+        maxLength={500} required onChange={event => setReason(event.target.value)} />
+    </label>
+    {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+    <Button type="submit" size="sm" disabled={saving || !reason.trim()}>تسجيل قرار المراجعة</Button>
+  </form>
 }
