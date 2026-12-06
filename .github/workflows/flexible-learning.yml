@@ -73,7 +73,7 @@ jobs:
         env:
           E2E_BASE_URL: http://127.0.0.1:1
         run: |
-          bunx playwright test --config=playwright.config.ts tests/e2e/cohort-lecturer-proposal.spec.ts --output=test-results/flexible-lecturer --grep "isolated flexible learning workspaces" --retries=0 --reporter=list
+          bunx playwright test --config=playwright.config.ts tests/e2e/cohort-lecturer-proposal.spec.ts tests/e2e/deferred-admission-tracking.spec.ts --output=test-results/flexible-lecturer --grep "isolated flexible learning workspaces" --retries=0 --reporter=list
           bunx playwright test --config=playwright.config.ts tests/e2e/mobile-ux.spec.ts --output=test-results/flexible-workspaces --grep "isolated flexible learning workspaces" --retries=0 --reporter=list
           bunx playwright test --config=playwright.config.ts tests/e2e/cohort-lifecycle-proposal.spec.ts --output=test-results/flexible-lifecycle --grep "isolated flexible learning workspaces" --retries=0 --reporter=list
           bunx playwright test --config=playwright.config.ts tests/e2e/cohort-lecturer-schedule.spec.ts --output=test-results/flexible-lecturer-schedule --grep "isolated lecturer workspace" --retries=0 --reporter=list
