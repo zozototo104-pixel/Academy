@@ -98,6 +98,31 @@ pgTest('waiting request is owner-only, idempotent across admin triage, and does 
   expect(await db.learningWaitingRegistration.findUnique({ where: { admissionId } })).toEqual(reservation)
   expect(await db.enrollment.count({ where: { userId: student.id } })).toBe(0)
 
+  // A reopened ticket is still active, even behind the newest 30 historical receipts.
+  const firstMessage = queue.messages[0]
+  const later = Array.from({ length: 31 }, (_, i) => ({
+    id: tag + '-later-' + i, createdAt: new Date(new Date(request.createdAt).getTime() + (i + 1) * 1000),
+  }))
+  await db.contactMessage.createMany({ data: later.map(row => ({
+    id: row.id, name: student.name, email: student.email, subject: firstMessage.subject,
+    message: 'معاملة اختبار قديمة أغلقت', handled: true, createdAt: row.createdAt,
+  })) })
+  await db.humanHandoffRequest.createMany({ data: later.map(row => ({
+    id: row.id, name: student.name, requesterId: student.id, source: 'LEARNING_WAITING_REQUEST', sourceRef: admissionId,
+    subject: firstMessage.subject, message: 'معاملة اختبار قديمة أغلقت', contactMessageId: row.id, createdAt: row.createdAt,
+  })) })
+  actor = admin
+  expect((await inbox.PATCH(new NextRequest('http://localhost/api/admin/contact', {
+    method: 'PATCH', body: JSON.stringify({ id: firstMessage.id, handled: false }),
+  }))).status).toBe(200)
+  actor = student
+  const inboxAfterReopen = await (await list()).json()
+  expect(inboxAfterReopen.requests).toHaveLength(30)
+  expect(inboxAfterReopen.requests[0]).toEqual({ id: request.id, kind: 'TRANSFER', status: 'SUBMITTED', createdAt: request.createdAt })
+  expect((await post({ ...payload, kind: 'CANCEL', requestKey: crypto.randomUUID() })).status).toBe(409)
+  expect(await db.humanHandoffRequest.count({ where: { requesterId: student.id } })).toBe(32)
+  expect(await db.payment.findUnique({ where: { id: payment.id } })).toEqual(payment)
+
   const activatedAt = new Date()
   const cohort = await db.learningCohort.create({ data: {
     programId, title: 'QA cohort', planRevision: 1, startPolicy: 'MINIMUM', minimumStudents: 1, status: 'SCHEDULE_APPROVED',

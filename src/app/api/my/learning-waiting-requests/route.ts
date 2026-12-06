@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createHash } from 'node:crypto'
-import type { Prisma } from '@prisma/client'
+import { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
@@ -32,23 +32,24 @@ function ownAdmission(tx: Pick<Prisma.TransactionClient, 'admissionApplication'>
   })
 }
 
-async function receipts(tx: Pick<Prisma.TransactionClient, 'humanHandoffRequest' | 'contactMessage'>, admissionId: string, userId: string) {
-  const records = await tx.humanHandoffRequest.findMany({
-    where: { source, sourceRef: admissionId, requesterId: userId },
-    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    take: 30,
-    select: { id: true, subject: true, contactMessageId: true, createdAt: true },
-  })
-  if (!records.length) return []
-  const ids = records.flatMap(row => row.contactMessageId ? [row.contactMessageId] : [])
-  const messages = await tx.contactMessage.findMany({ where: { id: { in: ids } }, select: { id: true, handled: true } })
-  const byId = new Map(messages.map(msg => [msg.id, msg.handled]))
+async function receipts(tx: Pick<Prisma.TransactionClient, '$queryRaw'>, admissionId: string, userId: string) {
+  // Keep unresolved requests visible even if an older ticket was reopened
+  // after many newer ones were handled. The same ordering guards intake.
+  const records = await tx.$queryRaw<Array<{ id: string; subject: string; createdAt: Date; handled: boolean }>>`
+    SELECT h.id, h.subject, h."createdAt", COALESCE(c.handled, FALSE) AS handled
+    FROM "HumanHandoffRequest" h
+    LEFT JOIN "ContactMessage" c ON c.id = h."contactMessageId"
+    WHERE h.source = ${source} AND h."sourceRef" = ${admissionId} AND h."requesterId" = ${userId}
+      AND h.subject IN (${Prisma.join(kinds.map(subject))})
+    ORDER BY COALESCE(c.handled, FALSE) ASC, h."createdAt" DESC, h.id DESC
+    LIMIT 30
+  `
   return records.flatMap(row => {
     const kind = kinds.find(candidate => subject(candidate) === row.subject)
     if (!kind) return []
     return [{
-      id: row.id, kind, contactMessageId: row.contactMessageId, createdAt: row.createdAt,
-      status: byId.get(row.contactMessageId ?? '') === true ? 'HANDLED' as const : 'SUBMITTED' as const,
+      id: row.id, kind, createdAt: row.createdAt,
+      status: row.handled ? 'HANDLED' as const : 'SUBMITTED' as const,
     }]
   })
 }
