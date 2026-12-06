@@ -97,11 +97,19 @@
     room.hidden = true
   }
 
-  function startSdk(attempt, sdk) {
+  async function startSdk(attempt, sdk) {
     attempt.sdk = sdk
     attempt.stage = 'sdk'
     sdk.preLoadWasm()
     sdk.prepareWebSDK()
+    // Client View 4+ needs its language resources before initialization.
+    try {
+      await sdk.i18n.load('en-US')
+    } catch {
+      fail(attempt, 'تعذّر تحميل موارد لغة Zoom. أعد تحميل القاعة للمحاولة من جديد.', true)
+      return
+    }
+    if (current !== attempt || leaving) return
     sdk.init({
       leaveUrl: new URL(DASHBOARD_PATH, window.location.origin).href,
       leaveOnPageUnload: true,
@@ -186,11 +194,12 @@
         if (current !== attempt || leaving) return
       }
       const sdk = window.ZoomMtg
-      if (!sdk || !['preLoadWasm', 'prepareWebSDK', 'init', 'join', 'leaveMeeting', 'inMeetingServiceListener'].every((key) => typeof sdk[key] === 'function')) {
+      if (!sdk || typeof sdk.i18n?.load !== 'function' ||
+        !['preLoadWasm', 'prepareWebSDK', 'init', 'join', 'leaveMeeting', 'inMeetingServiceListener'].every((key) => typeof sdk[key] === 'function')) {
         fail(attempt, 'تعذّر تشغيل مكتبة Zoom. أعد تحميل القاعة للمحاولة من جديد.', true)
         return
       }
-      startSdk(attempt, sdk)
+      await startSdk(attempt, sdk)
     } catch {
       fail(attempt, 'تعذّر تجهيز القاعة داخل الأكاديمية. تحقق من الاتصال وحاول مجددًا.', attempt.stage === 'sdk')
     }

@@ -12,7 +12,12 @@ const fixturePassword = 'isolated-passcode'
 const fakeZoom = `
 window.ZoomMtg = {
   preLoadWasm() {}, prepareWebSDK() {},
+  i18n: { load(language) {
+    if (language !== 'en-US') throw new Error('wrong fixture language');
+    return Promise.resolve().then(() => { window.__languageReady = true; });
+  } },
   init(config) {
+    if (!window.__languageReady) throw new Error('SDK initialized before language resources');
     window.__returnUrl = config.leaveUrl;
     config.success();
   },
