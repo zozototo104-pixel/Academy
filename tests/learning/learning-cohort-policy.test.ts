@@ -17,6 +17,7 @@ describe('optional cohort planning policy', () => {
   })
   test('only assigned supervisor may recommend, only admin controls roster and approval', () => {
     const admin = { role: 'ADMIN', id: 'a' }, supervisor = { role: 'SUPERVISOR', id: 's' }
+    expect(canActOnCohort(admin,'s','COLLECTING','recommend')).toBe(false)
     expect(canActOnCohort(supervisor,'s','COLLECTING','recommend')).toBe(true)
     expect(canActOnCohort(supervisor,'other','COLLECTING','recommend')).toBe(false)
     expect(canActOnCohort(supervisor,'s','COLLECTING','add')).toBe(false)
