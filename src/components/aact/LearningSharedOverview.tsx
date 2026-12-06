@@ -2,6 +2,7 @@
 import { useEffect,useState,type ReactNode } from 'react'
 import { Tabs,TabsList,TabsTrigger,TabsContent } from '@/components/ui/tabs'
 import { api } from '@/lib/store'
+import { LearningResultQueue } from './LearningResultQueue'
 import { LearningSharedMessages } from './LearningSharedMessages'
 import { decisionActions,overviewActions,type OverviewAction } from '@/lib/learning-overview-policy'
 import type { readSharedOverview } from '@/lib/learning-shared-overview'
@@ -114,6 +115,7 @@ export function LearningSharedOverview({programId,planRevision,sections}:{progra
       </TabsContent>}
       {(tab==='decisions'||tab==='audit')&&<TabsContent value={tab} className={panel}>
         <h4 className="font-bold">{decisions?'القرارات والاعتمادات':'التقارير والسجل الرقابي'}</h4>
+        {decisions&&view&&<LearningResultQueue key={programId+':'+filters.cohortId+':'+key} programId={programId} cohortId={filters.cohortId}/>}
         {decisions&&view&&<Metrics rows={[['مواعيد دفعات تنتظر اعتماد الإدارة',view.scheduleApprovalsPending],['حالة الخطة',stateNames[view.plan.status]??view.plan.status]]}/>}
     <div className="grid gap-2 sm:grid-cols-3"><label className="text-sm">نوع الإجراء<select className={input} value={filters.action} onChange={e=>update('action',e.target.value)}><option value="">كل الأنواع</option>{(decisions?decisionActions:Object.keys(overviewActions) as OverviewAction[]).map(k=><option key={k} value={k}>{overviewActions[k]}</option>)}</select></label>
       <label className="text-sm">من تاريخ (UTC)<input className={input} type="date" value={filters.from} max={filters.until||undefined} onChange={e=>update('from',e.target.value)}/></label>

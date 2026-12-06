@@ -277,6 +277,7 @@ test('isolated flexible learning workspaces fit admin, supervisor and student on
   let savedLectures = 0
   let failNextCreate = false
   let releaseSecondOptions: (()=>void) | undefined
+  let reviewCurrent = true
   let role = 'admin'
   page.on('pageerror', error => errors.push(error.message))
   try {
@@ -346,6 +347,14 @@ createRoot(document.getElementById('root')!).render(role === 'my-lectures' ? <St
         const first=programId===plan.programId
         return route.fulfill({json:{cohorts:[{id:first?'active':'other-cohort',programId,title:first?'دفعة البرنامج الأولى':'دفعة البرنامج الآخر',activatedAt:date}]}})
       }
+      if(u.pathname==='/api/learning-result-queue'){
+        expect(u.searchParams.get('programId')).toBe(plan.programId)
+        expect(u.searchParams.get('cohortId')).toBe('active')
+        const review=u.searchParams.get('recommendationId')
+        if(review){expect(role).toBe('admin');expect(review).toBe('fixture-rec')}
+        const item={id:'fixture-rec',at:date,name:'طالب نتيجة الفصل',cohort:'الدفعة النشطة',semester:1}
+        return route.fulfill({json:{admin:role==='admin',next:null,items:review?reviewCurrent?[{...item,result:{average:80,components:[{key:'exam',label:'امتحان الفصل',score:80,exempt:false}]}}]:[]:[item]}})
+      }
       if(u.pathname==='/api/learning-plans')return route.fulfill({json:{plans:[{...plan,policyAmendments:policyDecision?[policyRow()]:[]}],programs:[],supervisors:[plan.supervisor]}})
       if(u.pathname==='/api/learning-cohorts')return route.fulfill({json:{cohorts,deferredEnrollmentEnabled:true,candidates:[],waitingCandidates:[]}})
       if(u.pathname==='/api/learning-lecturers')return route.fulfill({json:{assignments:[],candidates:[],own:[]}})
@@ -405,6 +414,21 @@ createRoot(document.getElementById('root')!).render(role === 'my-lectures' ? <St
         await expect(overview.getByRole('heading',{name:'سجل مؤشرات الحضور والغياب'})).toBeVisible()
         await overview.getByRole('tab',{name:'القرارات والاعتمادات'}).click()
         await expect(overview.getByRole('heading',{name:'القرارات والاعتمادات'})).toBeVisible()
+        await overview.getByLabel('نطاق المتابعة').selectOption('active')
+        await overview.getByRole('button',{name:'عرض التوصيات'}).click()
+        await expect(overview.getByText(/طالب نتيجة الفصل/)).toBeVisible()
+        const reviewButton=overview.getByRole('button',{name:'مراجعة النتيجة الرسمية'})
+        if(role==='admin'){
+          await reviewButton.click()
+          await expect(overview.getByText(/المعدل الرسمي للفصل/)).toBeVisible()
+          await expect(overview.getByRole('link',{name:'فتح شاشة المصادقة الإدارية الحالية'})).toHaveAttribute('href','/?view=admin&tab=certs')
+          reviewCurrent=false;await reviewButton.click()
+          await expect(overview.getByText(/لم تعد التوصية مطابقة/)).toBeVisible()
+          await expect(overview.getByText(/المعدل الرسمي للفصل/)).toHaveCount(0)
+        }else await expect(reviewButton).toHaveCount(0)
+        await overview.getByLabel('نطاق المتابعة').selectOption('waiting')
+        await expect(overview.getByText(/طالب نتيجة الفصل/)).toHaveCount(0)
+
         await expect(overview.getByLabel('نوع الإجراء').locator('option[value="LEARNING_COHORT_CREATED"]')).toHaveCount(0)
         await overview.getByRole('tab',{name:'التقارير والسجل الرقابي'}).click()
         await expect(overview.getByRole('heading',{name:'التقارير والسجل الرقابي'})).toBeVisible()
