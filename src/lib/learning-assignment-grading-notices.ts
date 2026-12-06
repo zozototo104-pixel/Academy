@@ -41,13 +41,21 @@ export async function recordAssignmentGradingNotice(
   })
   if (!row || isAactTestEmail(row.user.email)) return 0
   const programId = row.assignment.programId
-  // The assignment belongs to the program, not a cohort. Require one current
-  // membership for this exact enrollment, already in effect at submission.
-  // Do not guess a cohort from a waiting student, a move, or an old membership.
+  // Keep the exact active enrollment and one current launched cohort. A move
+  // within that enrollment does not erase an assignment validly submitted in
+  // its former cohort. Prove the historical scope instead of guessing it.
   const memberships = await tx.$queryRaw<Array<{
-    programId: string; membershipAt: Date; activatedAt: Date | null; cohortStatus: string;
+    programId: string; membershipAt: Date; activatedAt: Date | null; cohortStatus: string; validAtSubmission: boolean;
   }>>`
-    SELECT c."programId", m."createdAt" AS "membershipAt", c."activatedAt", c.status AS "cohortStatus"
+    SELECT c."programId", m."createdAt" AS "membershipAt", c."activatedAt", c.status AS "cohortStatus",
+      EXISTS (
+        SELECT 1 FROM "LearningCohortMember" prior
+        JOIN "LearningCohort" source ON source.id = prior."cohortId"
+        WHERE prior."enrollmentId" = e.id AND source."programId" = e."programId"
+          AND source."activatedAt" <= ${row.submittedAt}
+          AND prior."createdAt" <= ${row.submittedAt}
+          AND (prior."releasedAt" IS NULL OR prior."releasedAt" > ${row.submittedAt})
+      ) AS "validAtSubmission"
     FROM "Enrollment" e
     JOIN "LearningCohortMember" m ON m."enrollmentId" = e.id
     JOIN "LearningCohort" c ON c.id = m."cohortId"
@@ -59,7 +67,7 @@ export async function recordAssignmentGradingNotice(
   if (memberships.length !== 1) return 0
   const member = memberships[0]
   if (member.programId !== programId || member.cohortStatus !== 'SCHEDULE_APPROVED'
-    || !member.activatedAt || member.activatedAt > row.submittedAt || member.membershipAt > row.submittedAt) return 0
+    || !member.activatedAt || member.activatedAt > now || member.membershipAt > now || !member.validAtSubmission) return 0
 
   // Match the assignment grading guard's latest exact admission order.
   // Never discard a null supervisor before choosing the latest admission.

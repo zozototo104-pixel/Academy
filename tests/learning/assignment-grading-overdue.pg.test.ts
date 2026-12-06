@@ -81,7 +81,20 @@ pgTest('assignment grading notices respect activation and current scope; concurr
     const membershipKey = { cohortId_enrollmentId: { cohortId, enrollmentId } }
     await db.learningCohortMember.update({ where: membershipKey, data: { releasedAt: at(5) } })
     await db.learningCohortMember.create({ data: { cohortId: moved, enrollmentId, createdAt: at(5) } })
-    expect(await notify()).toBe(0) // The new cohort never receives the previous cohort's submission.
+    // A legitimate same-program move preserves the outstanding work for the
+    // administration and individually assigned current grader, not the old cohort's staff.
+    // Roll back just this delivery so the independent concurrency case starts clean.
+    await expect(db.$transaction(async tx => {
+      await recordAssignmentGradingNotice(tx, submissionId, now, at(4))
+      const delivered = await tx.notification.findMany({
+        where: { ...visible, userId: { in: ids } }, select: { userId: true }, orderBy: { userId: 'asc' },
+      })
+      expect(delivered.map(row => row.userId)).toEqual([admin, supervisor].sort())
+      throw Error('replay move fixture')
+    })).rejects.toThrow('replay move fixture')
+    // Do not infer that work predating every eligible membership belonged here.
+    await db.learningCohortMember.update({ where: membershipKey, data: { releasedAt: at(4) } })
+    expect(await notify()).toBe(0)
     await db.learningCohortMember.delete({ where: { cohortId_enrollmentId: { cohortId: moved, enrollmentId } } })
     await db.learningCohortMember.update({ where: membershipKey, data: { releasedAt: null } })
     await db.assignmentSubmission.update({ where: { id: submissionId }, data: { status: 'NEEDS_REVISION' } })
