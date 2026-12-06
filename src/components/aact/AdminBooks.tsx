@@ -1,6 +1,7 @@
 'use client'
 
 import { api } from '@/lib/store'
+import { QuestionBankEvidenceDetails } from '@/components/aact/QuestionBankEvidenceDetails'
 import { runBookRepairScanFlow } from '@/lib/book-repair-scan-flow'
 import { aiProgressLabel, aiProgressPercent, arabicAiStatusMessage } from '@/lib/ai-error-messages'
 import { buildAcademicProgramProfile } from '@/lib/program-tracks'
@@ -5673,7 +5674,7 @@ export function AdminBooksTab() {
                       {isDocumentedQuestion(q) ? (
                         <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100">موثق</Badge>
                       ) : q.status === 'PENDING_REVIEW' ? (
-                        <Badge className="bg-slate-100 text-slate-700 hover:bg-slate-100" title={q.verifierReason || undefined}>بحاجة لمراجعة</Badge>
+                        <Badge className="bg-slate-100 text-slate-700 hover:bg-slate-100">بحاجة لمراجعة</Badge>
                       ) : null}
                       {q.verifierModel?.includes(':free') && <Badge className="bg-violet-100 text-violet-700 hover:bg-violet-100" title={q.verifierModel}>تحقق بموديل مجاني</Badge>}
                       <Badge className={q.status === 'APPROVED' ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : q.status === 'REJECTED' ? 'bg-red-100 text-red-700 hover:bg-red-100' : 'bg-amber-100 text-amber-700 hover:bg-amber-100'}>
@@ -5690,7 +5691,8 @@ export function AdminBooksTab() {
                   <p className="rounded-xl bg-slate-50 p-3 text-sm font-bold leading-7 text-[#0f2b46]">{q.text}</p>
                   {options.length > 0 && <p className="mt-2 font-bold text-slate-500">الخيارات: {options.join(' — ')}</p>}
                   {q.modelAnswer && <p className="mt-2 rounded-xl bg-blue-50 p-3 font-bold leading-6 text-blue-700">الإجابة النموذجية: {q.modelAnswer}</p>}
-                  {q.sourceEvidence && <p className="mt-2 rounded-xl bg-[#fffaf0] p-3 font-bold leading-6 text-[#8a6d16]">الدليل العلمي: {q.sourceEvidence}</p>}
+                  {q.sourceEvidence && <p className="mt-2 rounded-xl bg-[#fffaf0] p-3 font-bold leading-6 text-[#8a6d16]">معاينة الدليل: {q.sourceEvidence}</p>}
+                  <QuestionBankEvidenceDetails questionId={q.id} />
                 </article>
               )
             })}
