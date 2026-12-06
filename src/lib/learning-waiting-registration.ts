@@ -1,5 +1,5 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
-import { tuitionPaidTotal, inferTotalTuition } from '@/lib/tuition-installments'
+import { tuitionPaidTotal, inferTotalTuition, TUITION_PAYMENT_SELECT } from '@/lib/tuition-installments'
 import { notifyLearningStaff } from '@/lib/learning-notices'
 import { isAactTestEmail } from '@/lib/prod-safety'
 
@@ -14,13 +14,33 @@ export function waitingFinanceReady(payments: FinancialRow[], price: number, app
   return appeal?.status==='APPROVED'&&appeal.approvedInitialAmount!==null&&covered>=appeal.approvedInitialAmount
 }
 
-export async function readWaitingEligibility(tx: Prisma.TransactionClient, admissionId:string, userId:string, programId:string) {
-  const app=await tx.admissionApplication.findUnique({where:{id:admissionId},include:{payments:true,user:{select:{role:true,status:true}},programRef:{select:{price:true}}}})
-  if (!app||app.userId!==userId||app.programId!==programId||!app.approvedAt||!['AWAITING_TUITION'].includes(app.status)||app.user?.role!=='STUDENT'||app.user.status!=='ACTIVE') return null
-  if(await tx.enrollment.findUnique({where:{userId_programId:{userId,programId}},select:{id:true}}))return null
-  const appeal=await tx.tuitionInstallmentAppeal.findFirst({where:{admissionId,status:{in:['PENDING','APPROVED']}},orderBy:{createdAt:'desc'},select:{status:true,approvedInitialAmount:true}})
-  if(!waitingFinanceReady(app.payments,app.programRef?.price??0,appeal))return null
-  return app
+type Reservation = { admissionId: string; userId: string; programId: string }
+
+export async function eligibleWaitingAdmissions(tx: Prisma.TransactionClient, programId: string, reservations: Reservation[]) {
+  const owners = new Map(reservations.filter(row => row.programId === programId).map(row => [row.admissionId, row.userId]))
+  const ids = [...owners.keys()]
+  const applications = ids.length ? await tx.admissionApplication.findMany({
+    where: {
+      id: { in: ids }, programId, approvedAt: { not: null }, status: 'AWAITING_TUITION',
+      user: { role: 'STUDENT', status: 'ACTIVE', enrollments: { none: { programId } } },
+    },
+    select: { id: true, userId: true, supervisorId: true, thesisDeadline: true, email: true, fullName: true,
+      payments: { select: TUITION_PAYMENT_SELECT }, programRef: { select: { price: true } } },
+  }) : []
+  const appeals = applications.length ? await tx.tuitionInstallmentAppeal.findMany({
+    where: { admissionId: { in: applications.map(app => app.id) }, status: { in: ['PENDING', 'APPROVED'] } },
+    distinct: ['admissionId'], orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { admissionId: true, status: true, approvedInitialAmount: true },
+  }) : []
+  const byAdmission = new Map(appeals.map(appeal => [appeal.admissionId, appeal]))
+  const eligible = applications.filter(app => app.userId === owners.get(app.id) &&
+    waitingFinanceReady(app.payments, app.programRef?.price ?? 0, byAdmission.get(app.id) ?? null))
+  return new Map(eligible.map(app => [app.id, app]))
+}
+
+export async function readWaitingEligibility(tx: Prisma.TransactionClient, admissionId: string, userId: string, programId: string) {
+  const eligible = await eligibleWaitingAdmissions(tx, programId, [{ admissionId, userId, programId }])
+  return eligible.get(admissionId) ?? null
 }
 
 // Existing enrollments and non-opted-in programs retain their settlement path.
