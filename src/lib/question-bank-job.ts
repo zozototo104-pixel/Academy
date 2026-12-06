@@ -793,7 +793,8 @@ export async function runNextQuestionBankGenerationJobStep(programId?: string, o
     const requested = questionBankJobRequestedTarget(job)
     if (job.saved >= requested) {
       await db.questionBankGenerationJob.updateMany({
-        where: { id: job.id, status: { not: 'COMPLETED' } },
+        // A worker may have claimed or resized this row since the scan.
+        where: { id: job.id, status: job.status, lockedUntil: job.lockedUntil, requested: job.requested, saved: job.saved },
         data: { requested, status: 'COMPLETED', lockedUntil: null, retryAt: null, lastError: null, finishedAt: new Date() },
       })
       continue

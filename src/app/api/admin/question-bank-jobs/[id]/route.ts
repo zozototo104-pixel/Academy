@@ -33,7 +33,12 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     const selection = selectUnitExamQuestionsApprovedFirst(candidates, requiredQuestions)
     const activeLock = questionBankJobHasActiveLock(job)
     if (!readOnly && job.unitId && selection.readyToBuild && !activeLock && job.status !== 'COMPLETED') {
-      await db.questionBankGenerationJob.updateMany({ where: { id: job.id, status: { not: 'COMPLETED' } }, data: { status: 'COMPLETED', lockedUntil: null, retryAt: null, lastError: null, finishedAt: new Date(), saved: Math.max(job.saved, selection.currentEligibleCount) } })
+      await db.questionBankGenerationJob.updateMany({
+        // Readiness was calculated from a snapshot; don't overwrite a new
+        // lease or complete a job whose requested target has since changed.
+        where: { id: job.id, status: job.status, lockedUntil: job.lockedUntil, requested: job.requested, saved: job.saved },
+        data: { status: 'COMPLETED', lockedUntil: null, retryAt: null, lastError: null, finishedAt: new Date(), saved: Math.max(job.saved, selection.currentEligibleCount) },
+      })
       const updatedJob = await db.questionBankGenerationJob.findUnique({ where: { id: jobId } })
       if (updatedJob) job = updatedJob
     } else if (!readOnly && !selection.readyToBuild && questionBankJobCanRunStep(job)) {
