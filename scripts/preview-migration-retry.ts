@@ -23,3 +23,17 @@ export async function retryPreviewMigration(
   }
   return migrate()
 }
+
+// Neon transaction pooling is suitable for the app, not for the session lock
+// acquired by Prisma Migrate. Derive only the canonical direct Neon endpoint;
+// the launcher must still attest it independently before any migration.
+export function directNeonPreviewMigrationUrl(connection: string): string {
+  let endpoint: URL
+  try { endpoint = new URL(connection) } catch { return connection }
+  if (endpoint.protocol !== 'postgresql:' && endpoint.protocol !== 'postgres:') return connection
+  const match = /^(ep-[a-z0-9-]+)-pooler(\.[a-z0-9.-]+\.neon\.tech)$/.exec(endpoint.hostname)
+  if (!match) return connection
+  endpoint.hostname = match[1] + match[2]
+  endpoint.searchParams.delete('pgbouncer')
+  return endpoint.toString()
+}

@@ -2,7 +2,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { setTimeout as wait } from 'node:timers/promises'
-import { retryPreviewMigration } from './preview-migration-retry'
+import { directNeonPreviewMigrationUrl, retryPreviewMigration } from './preview-migration-retry'
 
 const deployCandidates = [
   // Prefer direct/unpooled URLs for Prisma schema operations.
@@ -93,7 +93,11 @@ const env: NodeJS.ProcessEnv = {
 // Prisma CLI uses directUrl for migration operations. Pin both datasource
 // variables to the exact attested connection in Preview, so the CLI cannot
 // silently choose another inherited DIRECT_URL after the read-only check.
-if (isIsolatedPreview) env.DIRECT_URL = env.DATABASE_URL
+if (isIsolatedPreview) {
+  const migrationUrl = directNeonPreviewMigrationUrl(env.DATABASE_URL!)
+  env.DATABASE_URL = migrationUrl
+  env.DIRECT_URL = migrationUrl
+}
 
 async function attestPreviewMigrationTarget() {
   const expected = process.env.AACT_QA_DB_IDENTITY?.trim()
