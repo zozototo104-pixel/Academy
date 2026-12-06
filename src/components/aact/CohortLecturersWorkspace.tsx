@@ -1,6 +1,7 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import type { LectureSessionStatus } from '@prisma/client'
 import { api } from '@/lib/store'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -15,10 +16,11 @@ const outcomes={PENDING:'بانتظار الإدارة',APPROVED:'معتمد',RE
 
 type Management={cohorts:Cohort[];candidates:Candidate[];planRevision:number;approvedPlan:boolean}
 type Own={id:string;title:string;program:string}
-type Session={id:string;title:string;startsAt:string;endsAt:string;status:string}
+type View='upcoming'|'history'
+type Session={id:string;title:string;startsAt:string;endsAt:string;status:LectureSessionStatus}
 type Roster={session:{id:string;title:string};students:{name:string;status:string}[]}
 const attendance:Record<string,string>={JOINED:'محاولة دخول',PRESENT:'حاضر',ABSENT:'غائب',UNRECORDED:'غير مسجل'}
-const schedule:Record<string,string>={SCHEDULED:'مجدول',CANCELLED:'ملغى',COMPLETED:'مكتمل',LIVE:'مباشر'}
+const schedule:Record<LectureSessionStatus,string>={SCHEDULED:'مجدول',LIVE:'مباشر',ENDED:'انتهى',CANCELLED:'ملغى',RESCHEDULED:'مؤجل'}
 
 export function CohortLecturerAssignments({programId,admin}:{programId:string;admin:boolean}) {
   const [data,setData]=useState<Management|null>(null),[id,setId]=useState(''),[candidate,setCandidate]=useState(''),[reason,setReason]=useState('')
@@ -77,28 +79,54 @@ export function CohortLecturerAssignments({programId,admin}:{programId:string;ad
 
 export function OwnCohortLectures(){
   const [rows,setRows]=useState<Own[]|null>(null),[id,setId]=useState(''),[sessions,setSessions]=useState<Session[]>([]),[roster,setRoster]=useState<Roster|null>(null)
+  const [view,setView]=useState<View>('upcoming'),[next,setNext]=useState<string|null>(null)
   const [busy,setBusy]=useState(false),[error,setError]=useState('')
-  async function load(cohortId='',sessionId=''){
-    if(busy)return
+  const loading=useRef(false)
+  async function request(work:()=>Promise<void>){
+    if(loading.current)return
+    loading.current=true
     setBusy(true);setError('');setRoster(null)
-    if(!sessionId)setSessions([])
-    if(!cohortId)setId('')
-    try{
-      const query=new URLSearchParams({cohortId,...(sessionId?{sessionId}:{})})
-      if(!cohortId){setRows((await api<{own:Own[]}>(endpoint)).own);return}
-      if(!sessionId){setSessions((await api<{sessions:Session[]}>(endpoint+'?'+query)).sessions);return}
-      setRoster(await api<Roster>(endpoint+'?'+query))
-    }catch(e){setError(e instanceof Error?e.message:'تعذر تحميل اللقاءات')}
-    finally{setBusy(false)}
+    try{await work()}catch(e){setError(e instanceof Error?e.message:'تعذر تحميل اللقاءات')}
+    finally{loading.current=false;setBusy(false)}
+  }
+  async function loadOwn(){
+    await request(async()=>{
+      setId('');setSessions([]);setNext(null);setView('upcoming')
+      setRows((await api<{own:Own[]}>(endpoint)).own)
+    })
+  }
+  async function loadSchedule(cohortId:string,target:View,after?:string){
+    await request(async()=>{
+      if(!after){setId(cohortId);setView(target);setSessions([]);setNext(null)}
+      if(!cohortId)return
+      const query=new URLSearchParams({cohortId,view:target,...(after?{after}:{})})
+      const page=await api<{sessions:Session[];next:string|null}>(endpoint+'?'+query)
+      setNext(page.next)
+      setSessions(old=>{
+        if(!after)return page.sessions
+        const ids=new Set(old.map(s=>s.id))
+        return [...old,...page.sessions.filter(s=>!ids.has(s.id))]
+      })
+    })
+  }
+  async function loadRoster(sessionId:string){
+    await request(async()=>{
+      setRoster(await api<Roster>(endpoint+'?'+new URLSearchParams({cohortId:id,sessionId})))
+    })
   }
   return <section className="min-w-0 space-y-2 rounded border p-3 text-sm">
     <h3 className="font-black">لقاءاتي حسب تكليف الدفعة</h3>
-    <Button type="button" variant="outline" disabled={busy} onClick={()=>void load()}>عرض تكليفاتي في الدفعات</Button>
+    <Button type="button" variant="outline" disabled={busy} onClick={()=>void loadOwn()}>عرض تكليفاتي في الدفعات</Button>
     {error&&<p role="alert">{error}</p>}
     {rows?.length===0&&<p>لا توجد تكليفات دفعات نشطة.</p>}
-    {!!rows?.length&&<label className="block">الدفعة المكلف بها<select className={selector} disabled={busy} value={id} onChange={e=>{setId(e.target.value);void load(e.target.value)}}><option value="">اختر دفعة</option>{rows.map(c=><option key={c.id} value={c.id}>{c.program} / {c.title}</option>)}</select></label>}
-    {!!id&&!busy&&!error&&sessions.length===0&&<p>لا توجد لقاءات لهذه الدفعة.</p>}
-    <ul className="space-y-2">{sessions.map(s=><li key={s.id} className="space-y-1 break-words rounded bg-slate-50 p-2"><span>{s.title} · {new Date(s.startsAt).toLocaleString('ar-EG')} · {schedule[s.status]??s.status}</span> <Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>void load(id,s.id)}>عرض الحضور</Button></li>)}</ul>
+    {!!rows?.length&&<label className="block">الدفعة المكلف بها<select className={selector} disabled={busy} value={id} onChange={e=>void loadSchedule(e.target.value,'upcoming')}><option value="">اختر دفعة</option>{rows.map(c=><option key={c.id} value={c.id}>{c.program} / {c.title}</option>)}</select></label>}
+    {id&&<div className="flex flex-wrap gap-2" role="group" aria-label="فترة اللقاءات">
+      <Button type="button" variant={view==='upcoming'?'default':'outline'} aria-pressed={view==='upcoming'} disabled={busy} onClick={()=>void loadSchedule(id,'upcoming')}>اللقاءات القادمة</Button>
+      <Button type="button" variant={view==='history'?'default':'outline'} aria-pressed={view==='history'} disabled={busy} onClick={()=>void loadSchedule(id,'history')}>سجل اللقاءات</Button>
+    </div>}
+    {!!id&&!busy&&!error&&sessions.length===0&&<p>لا توجد لقاءات لهذه الدفعة في الفترة المحددة.</p>}
+    <ul className="space-y-2">{sessions.map(s=><li key={s.id} className="space-y-1 break-words rounded bg-slate-50 p-2"><span>{s.title} · {new Date(s.startsAt).toLocaleString('ar-EG')} · {schedule[s.status]}</span> <Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>void loadRoster(s.id)}>عرض الحضور</Button></li>)}</ul>
+    {id&&next&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void loadSchedule(id,view,next)}>عرض المزيد من اللقاءات</Button>}
     {roster&&<div><h4 className="font-bold">حضور {roster.session.title}</h4>{roster.students.length?<ul>{roster.students.map((s,i)=><li key={i}>{s.name} · {attendance[s.status]??'غير معروف'}</li>)}</ul>:<p>لا يوجد طلاب مؤهلون حاليًا.</p>}</div>}
   </section>
 }

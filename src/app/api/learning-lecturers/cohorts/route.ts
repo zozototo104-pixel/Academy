@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import type { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
@@ -8,7 +9,14 @@ import { applyCohortLecturerAssignment, ScopeError } from '@/lib/learning-cohort
 import { getProgramStudentIds } from '@/lib/lectures/manage'
 
 const id=z.string().trim().min(1).max(100)
-const read=z.object({programId:id.optional(),cohortId:id.optional(),sessionId:id.optional()}).refine(v=>!(v.programId&&v.cohortId)&&(!v.sessionId||!!v.cohortId))
+const viewSchema=z.enum(['upcoming','history'])
+const read=z.object({
+  programId:id.optional(),cohortId:id.optional(),sessionId:id.optional(),
+  view:viewSchema.optional(),after:z.string().min(1).max(1200).regex(/^[A-Za-z0-9_-]+$/).optional(),
+}).refine(v=>!(v.programId&&v.cohortId)&&(!v.sessionId||!!v.cohortId)&&(!(v.view||v.after)||!!v.cohortId&&!v.sessionId))
+const scheduleCursor=z.object({
+  cohortId:id,view:z.enum(['all','upcoming','history']),asOf:z.string().datetime(),startsAt:z.string().datetime(),id,
+}).strict()
 const change=z.object({programId:id,cohortId:id,lecturerId:id,active:z.boolean(),revision:z.number().int().min(0),reason:z.string().trim().min(1).max(500)}).strict()
 const proposalVersion={programId:id,cohortId:id,cohortRevision:z.number().int().positive(),planRevision:z.number().int().positive(),reason:z.string().trim().min(1).max(500)}
 const proposalChange=z.discriminatedUnion('action',[
@@ -30,7 +38,14 @@ export async function GET(req:NextRequest) {
     if(!['ADMIN','SUPERVISOR'].includes(actor.role))return json({error:'غير مصرح'},403)
     const parsed=read.safeParse(Object.fromEntries(req.nextUrl.searchParams))
     if(!parsed.success)return json({error:'حدد نطاقًا صالحًا'},400)
-    const {programId,cohortId,sessionId}=parsed.data
+    const {programId,cohortId,sessionId,after}=parsed.data
+    const view=parsed.data.view??'all'
+    let cursor: z.infer<typeof scheduleCursor>|undefined
+    if(after){
+      try{cursor=scheduleCursor.parse(JSON.parse(Buffer.from(after,'base64url').toString('utf8')))}
+      catch{return json({error:'مؤشر اللقاءات غير صالح'},400)}
+      if(cursor.cohortId!==cohortId||cursor.view!==view)return json({error:'مؤشر اللقاءات غير صالح'},400)
+    }
     const result=await db.$transaction(async tx=>{
       if(programId){
         const plan=await tx.programLearningPlan.findFirst({where:{programId,...(actor.role==='SUPERVISOR'?{supervisorId:actor.id,supervisor:{role:'SUPERVISOR',status:'ACTIVE'}}:{})},select:{supervisorId:true,revision:true,status:true,program:{select:{active:true}}}})
@@ -53,8 +68,29 @@ export async function GET(req:NextRequest) {
       if(!assignment||!isLecturesEnabledForProgram(assignment.cohort.programId))throw new ScopeError('اللقاء أو التكليف غير متاح',404)
       const series={cohortId,programId:assignment.cohort.programId}
       if(!sessionId){
-        const sessions=await tx.lectureSession.findMany({where:{series},select:{id:true,title:true,startsAt:true,endsAt:true,status:true},orderBy:[{startsAt:'desc'},{id:'asc'}],take:100})
-        return {sessions}
+        const asOf=cursor?new Date(cursor.asOf):new Date()
+        const upcoming:Prisma.LectureSessionWhereInput={OR:[
+          {startsAt:{gte:asOf}},
+          {status:{in:['SCHEDULED','LIVE']},endsAt:{gt:asOf}},
+        ]}
+        const filters:Prisma.LectureSessionWhereInput[]=[]
+        if(view!=='all')filters.push(view==='upcoming'?upcoming:{NOT:upcoming})
+        if(cursor){
+          const startsAt=new Date(cursor.startsAt)
+          filters.push({OR:[
+            {startsAt:view==='upcoming'?{gt:startsAt}:{lt:startsAt}},
+            {startsAt,id:{gt:cursor.id}},
+          ]})
+        }
+        // Preserve the original default for existing callers; the workspace shows
+        // the nearest upcoming sessions and recent history in separate lists.
+        const limit=view==='all'?100:25
+        const rows=await tx.lectureSession.findMany({where:{series,AND:filters},select:{id:true,title:true,startsAt:true,endsAt:true,status:true},
+          orderBy:[{startsAt:view==='upcoming'?'asc':'desc'},{id:'asc'}],take:limit+1})
+        const sessions=rows.slice(0,limit)
+        const last=sessions.at(-1)
+        const next=rows.length>limit&&last?Buffer.from(JSON.stringify({cohortId,view,asOf:asOf.toISOString(),startsAt:last.startsAt.toISOString(),id:last.id})).toString('base64url'):null
+        return {sessions,next}
       }
       const session=await tx.lectureSession.findFirst({where:{id:sessionId,series},select:{id:true,title:true}})
       if(!session)throw new ScopeError('اللقاء أو التكليف غير متاح',404)
