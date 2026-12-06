@@ -18,7 +18,7 @@ export function canActOnCohort(actor: PlanActor, supervisorId: string, status: C
   const admin = actor.role === 'ADMIN'
   if (!admin && !(actor.role === 'SUPERVISOR' && actor.id === supervisorId)) return false
   if (status === 'CANCELLED') return false
-  if (action === 'recommend') return status === 'COLLECTING'
+  if (action === 'recommend') return !admin && status === 'COLLECTING'
   if (!admin) return false
   if (action === 'approve') return status === 'RECOMMENDED'
   if (action === 'reopen') return status === 'RECOMMENDED' || status === 'SCHEDULE_APPROVED'
