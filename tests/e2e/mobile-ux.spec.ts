@@ -302,6 +302,8 @@ createRoot(document.getElementById('root')!).render(role === 'my-lectures' ? <St
     const bundle = readFileSync(output, 'utf8')
     const date = '2026-12-01T10:00:00.000Z'
     const plan = {programId:'fixture-program',supervisorId:'fixture-supervisor',supervisor:{id:'fixture-supervisor',name:'مشرف البرنامج الاختباري'},teachingMode:'HYBRID',contentPolicy:'PROGRESSIVE',startPolicy:'MINIMUM',minimumStudents:2,maximumStudents:4,plannedStartAt:null,outline:'خطة التدريس التجريبية',assessmentPlan:'التقييم وفق اللوائح الحالية',status:'APPROVED',revision:3,deferredEnrollmentEnabled:true,program:{titleAr:title,active:true,registrationStatus:'OPEN',academicApproved:false,academicReadinessStatus:'NEEDS_PREPARATION',_count:{admissions:2,enrollments:1}}}
+    const uploadMock: { finish?: () => void } = {}
+    const releaseVideoInit=()=>uploadMock.finish?.()
     let policyDecision:'PENDING'|'RETURNED'|null=null
     const policyRow=()=>({id:'policy-sample',baseRevision:3,proposedByName:'مشرف اختبار',reason:'تدرج المواد المقترح',status:policyDecision,previousTeachingMode:plan.teachingMode,previousContentPolicy:plan.contentPolicy,teachingMode:'HUMAN_LED',contentPolicy:'MIXED',decidedByName:policyDecision==='RETURNED'?'الإدارة':null,decisionReason:policyDecision==='RETURNED'?'وضّح توزيع المواد':null})
     const baseCohort = {revision:1,planRevision:3,startPolicy:'MINIMUM',minimumStudents:2,maximumStudents:4,plannedStartAt:null,stalePlan:false}
@@ -317,6 +319,14 @@ createRoot(document.getElementById('root')!).render(role === 'my-lectures' ? <St
         if(failNextCreate){failNextCreate=false;return route.fulfill({status:400,json:{error:'اختبار رفض حفظ المحاضرة'}})}
         savedLectures++
         return route.fulfill({json:{series:{id:'fixture-series-'+savedLectures}}})
+      }
+      if(req.method()==='POST' && u.pathname==='/api/admin/lectures/videos/upload/init'){
+        await new Promise<void>(resolve=>{uploadMock.finish=resolve})
+        return route.fulfill({status:503,json:{error:'اختبار تعذر بدء الرفع'}})
+      }
+      if(req.method()==='POST' && u.pathname==='/api/admin/lectures/videos'){
+        expect(req.postDataJSON()).toMatchObject({programId:plan.programId,title:'فيديو لم يُحفظ',url:'https://media.example.test/sample.mp4'})
+        return route.fulfill({status:400,json:{error:'اختبار رفض حفظ الفيديو'}})
       }
       if(req.method()==='PATCH'&&u.pathname==='/api/learning-plans'){
         const data=req.postDataJSON()
@@ -523,6 +533,62 @@ createRoot(document.getElementById('root')!).render(role === 'my-lectures' ? <St
       await expect(dialog.getByPlaceholder('عنوان المحاضرة')).toHaveValue('')
       await dialog.getByRole('button',{name:'إلغاء',exact:true}).click()
       await expect(dialog).toHaveCount(0)
+      if(width!==320){
+        const videoOpener=page.getByRole('button',{name:'إضافة فيديو',exact:true}).first()
+        const videoDialog=page.getByRole('dialog',{name:'إضافة فيديو (مسودة)'})
+        const videoTitle=videoDialog.locator('input').first()
+        const videoUrl=videoDialog.getByPlaceholder('https://...')
+        const videoProgram=videoDialog.getByRole('combobox').filter({has:page.locator('option[value="fixture-program"]')})
+        const videoAudience=videoDialog.getByRole('combobox',{name:'نطاق المحاضرة / الفيديو'})
+        const cancelVideo=videoDialog.getByRole('button',{name:'إلغاء',exact:true})
+        const oldUrl='https://media.example.test/sample.mp4'
+        await videoOpener.click()
+        await expect(videoProgram).toHaveValue(plan.programId)
+        await videoTitle.fill('فيديو لم يُحفظ')
+        await videoUrl.fill(oldUrl)
+        await videoAudience.selectOption('active')
+        const rejected=page.waitForResponse(r=>r.url().endsWith('/api/admin/lectures/videos')&&r.status()===400)
+        const saveVideo=videoDialog.getByRole('button',{name:'إضافة كمسودة'})
+        await saveVideo.click()
+        await rejected
+        await expect(saveVideo).toBeEnabled()
+        await expect(videoTitle).toHaveValue('فيديو لم يُحفظ')
+        await expect(videoUrl).toHaveValue(oldUrl)
+        await expect(videoAudience).toHaveValue('active')
+        await cancelVideo.click()
+        await expect(videoDialog).toHaveCount(0)
+        await videoOpener.click()
+        await expect(videoProgram).toHaveValue(plan.programId)
+        await expect(videoTitle).toHaveValue('')
+        await expect(videoUrl).toHaveValue('')
+        await expect(videoAudience).toHaveValue('')
+        await videoTitle.fill('عنوان وضع الرفع')
+        await videoDialog.getByRole('button',{name:'برفع ملف'}).click()
+        await videoDialog.locator('input[type="file"]').setInputFiles({name:'synthetic.mp4',mimeType:'video/mp4',buffer:Buffer.from('fixture')})
+        const begin=videoDialog.getByRole('button',{name:'بدء الرفع'})
+        uploadMock.finish=undefined
+        const failedInit=page.waitForResponse(r=>r.url().endsWith('/upload/init')&&r.status()===503)
+        await begin.click()
+        await expect.poll(()=>Boolean(uploadMock.finish)).toBe(true)
+        await videoDialog.getByRole('button',{name:'Close',exact:true}).click()
+        await page.keyboard.press('Escape')
+        await expect(videoDialog).toBeVisible()
+        releaseVideoInit()
+        await failedInit
+        await expect(begin).toBeEnabled()
+        await expect(videoTitle).toHaveValue('عنوان وضع الرفع')
+        await expect(videoDialog.locator('input[type="file"]')).toHaveValue(/synthetic\.mp4$/)
+        await videoDialog.getByRole('button',{name:'Close',exact:true}).click()
+        await expect(videoDialog).toHaveCount(0)
+        await videoOpener.click()
+        await expect(videoTitle).toHaveValue('')
+        await expect(videoUrl).toBeVisible()
+        await videoDialog.getByRole('button',{name:'برفع ملف'}).click()
+        await expect(videoDialog.locator('input[type="file"]')).toHaveValue('')
+        await expect(videoDialog.getByRole('button',{name:'بدء الرفع'})).toBeDisabled()
+        await page.keyboard.press('Escape')
+        await expect(videoDialog).toHaveCount(0)
+      }
       await testInfo.attach('lecture-dialog-'+width,{body:await page.screenshot({fullPage:true}),contentType:'image/png'})
     }
     for(const width of [390,1348]){

@@ -636,10 +636,10 @@ export function AdminLectures({ surface = 'admin' }: { surface?: LecturesSurface
           }
         }}
       />}
-      <CreateVideoDialog
+      {videoOpen && <CreateVideoDialog
         key={`video-${filterProgram || 'all-programs'}`}
         initialProgramId={filterProgram}
-        open={videoOpen}
+        saving={busy}
         onClose={() => setVideoOpen(false)}
         programs={programs}
         storageConfigured={storageConfigured}
@@ -659,7 +659,7 @@ export function AdminLectures({ surface = 'admin' }: { surface?: LecturesSurface
             setVideoOpen(false)
           }
         }}
-      />
+      />}
       {editSession && (
         <EditSessionDialog
           session={editSession}
@@ -1090,7 +1090,7 @@ function CreateSeriesDialog({
 }
 
 function CreateVideoDialog({
-  open,
+  saving,
   initialProgramId = '',
   onClose,
   programs,
@@ -1099,7 +1099,7 @@ function CreateVideoDialog({
   onSubmit,
   onUploaded,
 }: {
-  open: boolean
+  saving: boolean
   initialProgramId?: string
   onClose: () => void
   programs: ProgramOption[]
@@ -1166,8 +1166,12 @@ function CreateVideoDialog({
     }
   }
 
+  const dismiss = () => {
+    if (!uploading && !saving) onClose()
+  }
+
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && dismiss()}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>إضافة فيديو (مسودة)</DialogTitle>
@@ -1190,10 +1194,10 @@ function CreateVideoDialog({
           </div>
           <CohortAudienceSelect programId={form.programId} value={form.cohortId} onChange={v=>set('cohortId',v)} disabled={uploading}/>
           <div className="flex gap-2">
-            <Button size="sm" variant={mode === 'link' ? 'default' : 'outline'} onClick={() => setMode('link')}>
+            <Button size="sm" variant={mode === 'link' ? 'default' : 'outline'} onClick={() => setMode('link')} disabled={uploading || saving}>
               برابط
             </Button>
-            <Button size="sm" variant={mode === 'upload' ? 'default' : 'outline'} onClick={() => setMode('upload')}>
+            <Button size="sm" variant={mode === 'upload' ? 'default' : 'outline'} onClick={() => setMode('upload')} disabled={uploading || saving}>
               برفع ملف
             </Button>
           </div>
@@ -1239,12 +1243,12 @@ function CreateVideoDialog({
               )}
               <p className="text-[11px] text-slate-500">يُحفظ الفيديو مسودة لا يراها الطلاب حتى تنشره بعد المعاينة.</p>
               <div className="flex justify-end gap-2">
-                <Button variant="outline" onClick={onClose}>
+                <Button variant="outline" onClick={dismiss} disabled={saving}>
                   إلغاء
                 </Button>
                 <Button
                   disabled={
-                    !form.title || !form.programId || !form.url || !detected || effectiveSource === 'S3'
+                    saving || !form.title || !form.programId || !form.url || !detected || effectiveSource === 'S3'
                   }
                   onClick={() =>
                     void onSubmit({
@@ -1288,7 +1292,7 @@ function CreateVideoDialog({
                   </div>
                 )}
                 <div className="flex justify-end gap-2">
-                  <Button variant="outline" onClick={onClose} disabled={uploading}>
+                  <Button variant="outline" onClick={dismiss} disabled={uploading || saving}>
                     إغلاق
                   </Button>
                   {uploading ? (
@@ -1301,7 +1305,7 @@ function CreateVideoDialog({
                       إلغاء الرفع
                     </Button>
                   ) : (
-                    <Button disabled={!file || !form.title || !form.programId} onClick={() => void startUpload()}>
+                    <Button disabled={saving || !file || !form.title || !form.programId} onClick={() => void startUpload()}>
                       بدء الرفع
                     </Button>
                   )}
