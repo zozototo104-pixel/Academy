@@ -12,6 +12,7 @@ import { scanLearningMonitorReports } from '@/lib/learning-monitor-report-scan'
 import { scanLectureEvidenceReviews } from '@/lib/learning-lecture-evidence-alerts'
 import { scanUnnotifiedResultRecommendations } from '@/lib/learning-result-recommendation-notices'
 import { assignmentGradingCutoff, scanAssignmentGradingNotices } from '@/lib/learning-assignment-grading-notices'
+import { scanLateAssignmentNotices } from '@/lib/learning-late-assignment-notices'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -67,7 +68,8 @@ async function run(request: NextRequest) {
   const assignmentGradingNotices = gradingCutoff
     ? await stage('assignmentGradingNotices', () => scanAssignmentGradingNotices(db, gradingNow, gradingCutoff, { budgetMs: 2_000 }))
     : null
-  const stages = { dispatch, escalated, deadlineRaises, readyGraduationNotices, lapsed, warnings, defenseReminders, overdueLearningMaterials, recordingCleanup, finalDispatch, learningMonitorReports, lectureEvidenceReviews, resultRecommendationNotices, assignmentGradingNotices }
+  const lateAssignmentNotices = await stage('lateAssignmentNotices', () => scanLateAssignmentNotices(db, new Date(), { budgetMs: 2_000 }))
+  const stages = { dispatch, escalated, deadlineRaises, readyGraduationNotices, lapsed, warnings, defenseReminders, overdueLearningMaterials, recordingCleanup, finalDispatch, learningMonitorReports, lectureEvidenceReviews, resultRecommendationNotices, assignmentGradingNotices, lateAssignmentNotices }
   const errors = Object.values(stages).reduce((sum, value) => sum + (value?.errors || 0), 0)
   const busy = Object.values(stages).some((value) => value?.busy)
   return NextResponse.json({
@@ -77,6 +79,7 @@ async function run(request: NextRequest) {
     learningMonitorReports: learningMonitorReports.result, lectureEvidenceReviews: lectureEvidenceReviews.result,
     resultRecommendationNotices: resultRecommendationNotices.result,
     assignmentGradingNotices: assignmentGradingNotices?.result ?? null,
+    lateAssignmentNotices: lateAssignmentNotices.result,
   }, { status: errors ? 503 : busy ? 202 : 200 })
 }
 
