@@ -4537,7 +4537,7 @@ export function AdminBooksTab() {
                     <FileCheck2 className="h-4.5 w-4.5 text-[#a8841a]" />
                     الواجبات والتكليفات الأكاديمية ({assignments.length})
                   </h2>
-                  <p className="mt-1 text-[11px] font-bold leading-5 text-slate-500">هذه الواجبات تظهر للطالب، يسلّمها نصاً أو ملفاً، ثم تصححها الإدارة وتدخل في المسار الأكاديمي.</p>
+                  <p className="mt-1 text-[11px] font-bold leading-5 text-slate-500">هذه الواجبات تظهر للطالب، ويسلّمها نصاً أو ملفاً. تصحّحها الإدارة أو المشرف المكلّف، وتدخل في المسار الأكاديمي.</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <Button size="sm" variant="outline" onClick={suggestAssignments} disabled={suggestingAssignments || books.length === 0} className="border-[#c9a227] text-xs font-bold text-[#a8841a]">
