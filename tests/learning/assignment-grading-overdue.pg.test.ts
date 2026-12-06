@@ -51,11 +51,11 @@ pgTest('assignment grading notices respect activation and current scope; concurr
       id, slug: id, titleAr: id, description: 'QA assignment alerts', category: 'DIPLOMA', active: true,
     })) })
     await db.programLearningPlan.create({ data: {
-      programId, supervisorId: planSupervisor, status: 'APPROVED', teachingMode: 'HUMAN_LED',
+      programId, supervisorId: planSupervisor, status: 'APPROVED', approvedAt: at(1), teachingMode: 'HUMAN_LED',
     } })
     await db.learningCohort.createMany({ data: [cohortId, moved].map(id => ({
       id, programId, title: id, planRevision: 1, startPolicy: 'IMMEDIATE', status: 'SCHEDULE_APPROVED',
-      activatedAt: at(2),
+      scheduledStartAt: at(2), activatedAt: at(2),
     })) })
     await db.learningCohortLecturerAssignment.create({ data: { cohortId, lecturerId: lecturer, active: true } })
     await db.learningCohortSupervision.create({ data: { cohortId, supervisorId: old } })
@@ -78,9 +78,12 @@ pgTest('assignment grading notices respect activation and current scope; concurr
     await db.learningCohort.update({ where: { id: cohortId }, data: { activatedAt: at(5) } })
     expect(await notify()).toBe(0) // Not launched by time of submission.
     await db.learningCohort.update({ where: { id: cohortId }, data: { activatedAt: at(2) } })
-    await db.learningCohortMember.create({ data: { cohortId: moved, enrollmentId, createdAt: at(2) } })
-    expect(await notify()).toBe(0) // Multiple simultaneous matches are not safely attributable.
+    const membershipKey = { cohortId_enrollmentId: { cohortId, enrollmentId } }
+    await db.learningCohortMember.update({ where: membershipKey, data: { releasedAt: at(5) } })
+    await db.learningCohortMember.create({ data: { cohortId: moved, enrollmentId, createdAt: at(5) } })
+    expect(await notify()).toBe(0) // The new cohort never receives the previous cohort's submission.
     await db.learningCohortMember.delete({ where: { cohortId_enrollmentId: { cohortId: moved, enrollmentId } } })
+    await db.learningCohortMember.update({ where: membershipKey, data: { releasedAt: null } })
     await db.assignmentSubmission.update({ where: { id: submissionId }, data: { status: 'NEEDS_REVISION' } })
     expect(await notify()).toBe(0)
     await db.assignmentSubmission.update({ where: { id: submissionId }, data: { status: 'SUBMITTED', score: 0 } })
