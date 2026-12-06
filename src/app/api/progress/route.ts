@@ -45,6 +45,7 @@ export async function GET(req: NextRequest) {
           orderBy: { order: 'asc' },
           include: { exam: { select: { id: true, title: true, passScore: true } } },
         },
+        learningPlan: { select: { progressiveMaterialsEnabled: true } },
         books: { where: visibleStudyBooks(user.id), orderBy: { createdAt: 'asc' }, select: { id: true, title: true, titleEn: true, semester: true, source: true, fileName: true, storageKey: true, fileUrl: true, link: true } },
         assignments: { where: { status: 'PUBLISHED' }, orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], select: { id: true, title: true, semester: true, points: true, status: true } },
         programExams: { orderBy: [{ semester: 'asc' }, { createdAt: 'desc' }], select: { id: true, title: true, semester: true, status: true, _count: { select: { questions: true } } } },
@@ -214,6 +215,7 @@ export async function GET(req: NextRequest) {
         curriculumReadiness: {
           status: program.academicReadinessStatus,
           registrationStatus: program.registrationStatus,
+          progressiveMaterialsEnabled: program.learningPlan?.progressiveMaterialsEnabled === true,
           approved: !!program.academicApproved && program.academicReadinessStatus === 'APPROVED',
           dueAt: program.curriculumDueAt,
           note: program.curriculumPreparationNote,
