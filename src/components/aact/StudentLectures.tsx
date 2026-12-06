@@ -630,7 +630,7 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
       return st === 'ENDED' || st === 'CANCELLED'
     })
     .reverse()
-  const next = upcoming.find((s) => localStatus(s, now) !== 'RESCHEDULED') ?? upcoming[0] ?? null
+  const next = upcoming.find((s) => localStatus(s, now) !== 'RESCHEDULED') ?? null
   const nextStatus = next ? localStatus(next, now) : null
   const nextCanJoin = next ? localCanJoin(next, now) : false
 
