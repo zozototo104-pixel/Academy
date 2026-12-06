@@ -1,3 +1,4 @@
+import { hasIssuedResultEvidence, issuedResultEvidence } from '@/lib/flexible-result-history'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
@@ -32,12 +33,18 @@ async function handle(req: NextRequest, write: boolean) {
       if (write) await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE "userId" = ${userId} AND "programId" = ${programId} FOR UPDATE`
       const enrollment = await tx.enrollment.findUnique({
         where: { userId_programId: { userId, programId } },
-        select: { id: true, userId: true, programId: true, createdAt: true, extensionDays: true,
+        select: { id: true, userId: true, programId: true, createdAt: true, extensionDays: true, ...issuedResultEvidence,
           program: { select: { semestersCount: true, category: true, maxStudyDays: true } } },
       })
       if (!enrollment || (enrollment.program.semestersCount != null && semester > enrollment.program.semestersCount)) return missing()
       const scope = await activatedCohortResultScope(tx, enrollment)
       if (!scope?.membershipId || scope.supervisorId !== actor.id) return missing()
+      if (hasIssuedResultEvidence(enrollment)) {
+        const reason = 'هذه نتيجة تاريخية صدرت عنها شهادة ولا تستقبل توصية جديدة.'
+        return reply(write ? { error: reason, code: 'FLEXIBLE_RESULT_ALREADY_ISSUED' } : {
+          eligible: false, current: null, version: null, historicalResultLocked: true, reason,
+        }, write ? 409 : 200)
+      }
       const averages = await calculateSemesterAverages({ userId, programId, client: tx })
       const entry = averages.semesters.find(s => s.semester === semester)
       if (!entry || entry.average == null) return reply({ eligible: false, reason: 'النتيجة الرسمية غير متاحة بعد' }, write ? 409 : 200)

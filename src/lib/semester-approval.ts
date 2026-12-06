@@ -1,3 +1,4 @@
+import { hasIssuedResultEvidence, issuedResultEvidence } from '@/lib/flexible-result-history'
 import { db } from '@/lib/db'
 import type { Prisma } from '@prisma/client'
 import {
@@ -361,6 +362,7 @@ export type SemesterApprovalDecision =
         | 'SEMESTER_SCORE_NOT_VERIFIED'
         | 'SEMESTER_NOT_RAISED'
         | 'FLEXIBLE_RESULT_RECOMMENDATION_REQUIRED'
+        | 'FLEXIBLE_RESULT_ALREADY_ISSUED'
       blockers?: SemesterBlocker[]
       decision?: { status: string | null; periodEnded: boolean; reason: string }
     }
@@ -394,7 +396,7 @@ export async function approveSemesterResult(input: {
     const enrollment = await tx.enrollment.findUnique({
       where: { id: input.enrollmentId },
       select: {
-        id: true, userId: true, programId: true, createdAt: true, extensionDays: true,
+        id: true, userId: true, programId: true, createdAt: true, extensionDays: true, ...issuedResultEvidence,
         program: { select: { semestersCount: true, category: true, maxStudyDays: true } },
       },
     })
@@ -413,6 +415,10 @@ export async function approveSemesterResult(input: {
     const actor = await tx.user.findUnique({ where: { id: input.actor.id }, select: { role: true, name: true } })
     if (actor?.role !== 'ADMIN') return { ok: false, code: 'SEMESTER_APPROVAL_FORBIDDEN' } as const
     if (!SEMESTER_APPROVAL_ACTIVE) return { ok: false, code: 'SEMESTER_APPROVAL_NOT_ACTIVE' } as const
+    const flexScope = await activatedCohortResultScope(tx as Prisma.TransactionClient, enrollment)
+    if (flexScope && hasIssuedResultEvidence(enrollment)) {
+      return { ok: false, code: 'FLEXIBLE_RESULT_ALREADY_ISSUED' } as const
+    }
     // STUDENT CLOSURE RIGHT (decision record): while the semester's own
     // period is still open, approval is lawful only on the student's
     // matured raise; the period end grants the right on its own. The
@@ -527,7 +533,6 @@ export async function approveSemesterResult(input: {
         },
       } as const
     }
-    const flexScope = await activatedCohortResultScope(tx as Prisma.TransactionClient, enrollment)
     const recommendation = flexScope ? await currentResultRecommendation(tx as Prisma.TransactionClient, enrollment, flexScope, entry) : null
     if (flexScope && (!recommendation || recommendation.id !== input.recommendationId)) {
       return { ok: false, code: 'FLEXIBLE_RESULT_RECOMMENDATION_REQUIRED' } as const

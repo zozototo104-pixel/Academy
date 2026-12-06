@@ -35,6 +35,7 @@ afterAll(async () => {
     await raw.notificationOutbox.deleteMany({ where: { OR: [{ recipientUserId: sid }, ...recommendations.map(row => ({ idempotencyKey: { startsWith: 'flexible-result-recommended:' + row.id + ':' } }))] } })
     await raw.notification.deleteMany({ where: { userId: { in: actors }, type: 'LEARNING_RESULT_RECOMMENDED' } })
     await raw.auditLog.deleteMany({ where: { actorId: { in: actors } } })
+    await raw.certificate.deleteMany({ where: { enrollmentId: { in: enrollmentIds } } })
     await raw.gradeApproval.deleteMany({ where: { programId: pid } })
     await raw.enrollmentSemesterState.deleteMany({ where: { enrollmentId: { in: enrollmentIds } } })
     await raw.semesterDecision.deleteMany({ where: { enrollmentId: { in: enrollmentIds } } })
@@ -113,6 +114,30 @@ pg('same-average item changes stale the supervisor and admin versions; only admi
   expect(changed.version).not.toBe(preview.version)
   expect(changed.current).toBeNull()
   expect((await recommendation.POST(request(payload))).status).toBe(409)
+  const newerInput = { ...payload, version: changed.version }
+  const fresh = await recommendation.POST(request(newerInput))
+  expect(fresh.status).toBe(200)
+  const freshId = (await fresh.json()).current.id
+  // The linked record is definitive even when the legacy serial field is empty
+  // and when a once-issued certificate has been revoked.
+  const historical = await raw.certificate.create({ data: {
+    serial: 'CERT-' + tag, qrToken: 'VERIFY-' + tag, type: 'PROGRAM_COMPLETION',
+    holderName: 'QA Fixture', program: 'QA program', enrollmentId: enrollment.id, userId: sid,
+    valid: false, revokedAt: new Date(),
+  } })
+  expect((await (await recommendation.GET(new NextRequest(endpoint))).json()).historicalResultLocked).toBe(true)
+  expect((await recommendation.POST(request(newerInput))).status).toBe(409)
+  actor = { id: admin, name: 'QA admin', role: 'ADMIN' }
+  const issued = await (await adminRoute.GET(new NextRequest('http://localhost?enrollmentId='+enrollment.id+'&semester=1'))).json()
+  expect(issued.historicalResultLocked).toBe(true)
+  expect(issued.canApprove).toBe(false)
+  const frozen = await raw.semesterResultApproval.findFirstOrThrow({ where: { enrollmentId: enrollment.id, semester } })
+  const protectedDecision = await adminRoute.POST(request({ ...adminInput, recommendationId: freshId }))
+  expect(protectedDecision.status).toBe(409)
+  expect((await protectedDecision.json()).code).toBe('FLEXIBLE_RESULT_ALREADY_ISSUED')
+  expect(await raw.semesterResultApproval.findUnique({ where: { id: frozen.id } })).toEqual(frozen)
+  expect(await raw.certificate.findUnique({ where: { id: historical.id } })).toEqual(historical)
+  actor = { ...actor, id: supervisor, role: 'SUPERVISOR' }
   await raw.learningCohortMember.update({ where: { id: membership.id }, data: { releasedAt: new Date() } })
   expect((await recommendation.GET(new NextRequest(endpoint))).status).toBe(404)
   expect((await recommendation.POST(request({ ...payload, version: changed.version }))).status).toBe(404)
