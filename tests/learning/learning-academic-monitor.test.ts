@@ -12,6 +12,17 @@ describe('read-only academic monitor',()=>{
     expect(report.counts.analyzedBooks).toBe(1)
     expect(report).not.toHaveProperty('academicApproved')
   })
+  test('uses displayable objectives and does not treat broken serialized data as unit readiness',()=>{
+    const report=(objectives:string)=>academicSemesterReport(1,{books:[book],units:[{...unit,objectives}],exams:[ready],assignments:[],materials:[]})
+    const broken=report('["حلّل المفاهيم الأساسية",')
+    expect(broken.counts.approvedUnitsWithObjectives).toBe(0)
+    expect(broken.units[0].hasObjectives).toBe(false)
+    expect(broken.issues).toContain('unitReview')
+    for(const valid of ['["حلّل المفاهيم الأساسية"]','"حلّل المفاهيم الأساسية"','[تمهيد] قارن بين المفاهيم']){
+      expect(report(valid).counts.approvedUnitsWithObjectives).toBe(1)
+      expect(report(valid).issues).not.toContain('unitReview')
+    }
+  })
   test('flags missing text, draft units, empty published exams and absent rubrics',()=>{
     const report=academicSemesterReport(1,{books:[{...book,hasStoredText:false}],units:[{...unit,status:'DRAFT',exam:{...unit.exam,questionCount:0}}],exams:[{...ready,publishedQuestions:0}],assignments:[{...assignment,hasRubric:false}],materials:[{id:'m',semester:1,status:'CONFIRMED',sourcePresent:false,overdue:true}]})
     expect(report.issues).toEqual(['sourceAnalysis','unitReview','unitExams','semesterExams','assignmentRubric','materialReceipt'])

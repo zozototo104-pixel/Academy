@@ -1,6 +1,7 @@
 // Read-only operational diagnostics, not an academic approval or a student
 // progression/grade calculation. All official engines remain unchanged.
 import { parseBookPageReadIssues } from './book-read-job-control'
+import { studentUnitObjectives } from './student-unit-objectives'
 import { validateProgramExamPublicationReadiness } from './program-exam-publication-readiness'
 
 type PageLedger = {pagesDone:number;totalPages:number;lastError:string|null}
@@ -27,11 +28,8 @@ export type AcademicExam = {id:string;title:string;semester:number;status:string
 export type AcademicAssignment = {id:string;title:string;semester:number;status:string;weight:number;points:number;hasRubric:boolean}
 export type AcademicMaterial = {id:string;semester:number;status:string;sourcePresent:boolean;overdue:boolean}
 export function hasObjectives(value:string|null){
-  if(!value?.trim())return false
-  try{
-    const list:unknown=JSON.parse(value)
-    return Array.isArray(list)&&list.some(v=>typeof v==='string'&&v.trim().length>6)
-  }catch{return value.trim().length>10}
+  // Base the diagnostic on objectives the learner can actually read.
+  return studentUnitObjectives(value).some(objective=>objective.trim().length>6)
 }
 export function academicSemesterReport(semester:number,input:{books:AcademicBook[];units:AcademicUnit[];exams:AcademicExam[];assignments:AcademicAssignment[];materials:AcademicMaterial[];progressiveMaterials?:boolean}){
   const books=input.books.filter(b=>b.semester===null||b.semester===semester)
