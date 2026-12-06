@@ -40,8 +40,14 @@ test('private admission tracking distinguishes waiting from actual activation wi
   expect((await track()).application.cohortRegistration).toBeNull()
   record.deferredStudyProgramId = record.programId
   expect((await track()).application.cohortRegistration).toBe('DEFERRED')
-  record.status = 'SUPERVISOR_ASSIGNED'
   record.programRef.learningPlan.deferredEnrollmentEnabled = false
+  const underReview = (await track()).application
+  expect(underReview).toMatchObject({ cohortRegistration: 'PLAN_DISABLED', statusLabel: 'بانتظار مراجعة التسجيل المؤجل' })
+  expect(underReview.nextAction).toContain('لم تبدأ الدراسة')
+  admin = false
+  expect((await track()).application).not.toHaveProperty('cohortRegistration')
+  admin = true
+  record.status = 'SUPERVISOR_ASSIGNED'
   expect((await track()).application).toMatchObject({ cohortRegistration: null,
     nextAction: 'تم تفعيل قيدك الدراسي. يمكنك متابعة البرنامج من بوابة الطالب.' })
 })

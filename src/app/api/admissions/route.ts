@@ -722,13 +722,13 @@ export async function GET(req: NextRequest) {
         halfRequired: roundMoney(totalTuition / 2),
         finalRequired: totalTuition,
       } : null
-      let cohortRegistration: 'RESERVED' | 'DEFERRED' | null = null
+      let cohortRegistration: 'RESERVED' | 'DEFERRED' | 'PLAN_DISABLED' | null = null
       if (isStudyProgram && (app.status === 'AWAITING_TUITION' || app.status === 'SUPERVISOR_ASSIGNED') &&
           app.learningWaitingRegistration?.activatedAt === null) {
         cohortRegistration = 'RESERVED'
       } else if (isStudyProgram && app.status === 'AWAITING_TUITION' &&
-          !app.learningWaitingRegistration && app.deferredStudyProgramId && app.deferredStudyProgramId === app.programId && app.programRef?.learningPlan?.deferredEnrollmentEnabled) {
-        cohortRegistration = 'DEFERRED'
+          !app.learningWaitingRegistration && app.deferredStudyProgramId && app.deferredStudyProgramId === app.programId) {
+        cohortRegistration = app.programRef?.learningPlan?.deferredEnrollmentEnabled ? 'DEFERRED' : 'PLAN_DISABLED'
       }
       const documentReplacementRequest = extractAdmissionDocumentReplacement(app.notes)
       const docRequirements = resolveProgramAdmissionDocumentRequirements(app.programRef, (app.files || []).map((f: any) => f.docType))
@@ -746,7 +746,8 @@ export async function GET(req: NextRequest) {
       serviceWorkflow,
       cohortRegistration,
       status: app.status,
-      statusLabel: cohortRegistration === 'RESERVED' ? 'مقعد انتظار — بانتظار إطلاق الدفعة' : STATUS_LABEL[app.status] || app.status,
+      statusLabel: cohortRegistration === 'PLAN_DISABLED' ? 'بانتظار مراجعة التسجيل المؤجل'
+        : cohortRegistration === 'RESERVED' ? 'مقعد انتظار — بانتظار إطلاق الدفعة' : STATUS_LABEL[app.status] || app.status,
       supervisorName: app.supervisor?.name || null,
       thesisDeadline: app.thesisDeadline,
       createdAt: app.createdAt,
@@ -760,7 +761,9 @@ export async function GET(req: NextRequest) {
       payments: app.payments || [],
       tuitionPlan,
       theses: app.theses || [],
-      nextAction: app.status === 'DOCUMENTS_NEED_REPLACEMENT'
+      nextAction: cohortRegistration === 'PLAN_DISABLED'
+        ? 'طلبك مسجل وفق شروط التسجيل المؤجل، ولم تبدأ الدراسة. تواصل مع الإدارة لمراجعة موعد البدء قبل دفع أي مبلغ إضافي.'
+        : app.status === 'DOCUMENTS_NEED_REPLACEMENT'
         ? 'راجعت الإدارة مرفقاتك وتحتاج إلى استبدال بعض المستندات. ارفع المرفقات المطلوبة من نفس صفحة التتبع ثم أعد إرسالها للمراجعة.'
         : app.status === 'UPLOADING_DOCUMENTS' || app.status === 'STAGED'
           ? 'أكمل رفع ملفاتك ثم أرسل الطلب للمراجعة.'

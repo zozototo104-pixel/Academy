@@ -23,7 +23,11 @@ createRoot(document.getElementById('root')).render(<ApplyView />)`)
     const reserved = {...base, status:'AWAITING_TUITION', statusLabel:'مقعد انتظار — بانتظار إطلاق الدفعة', cohortRegistration:'RESERVED', payments:[grant], tuitionPlan:{totalTuition:350,paidTuition:350,remainingTuition:0}}
     const reservedWithSupervisorStatus = {...reserved, status:'SUPERVISOR_ASSIGNED'}
     const activated = {...reservedWithSupervisorStatus, statusLabel:'تم تعيين مشرف', cohortRegistration:null}
-    let application: typeof pending | typeof reserved | typeof activated = pending
+    const onHold = {...base, status:'AWAITING_TUITION', statusLabel:'بانتظار مراجعة التسجيل المؤجل',
+      cohortRegistration:'PLAN_DISABLED', nextAction:'راجع الإدارة قبل دفع أي مبلغ إضافي.',
+      payments:[{...grant, status:'UNPAID', amount:350}],
+    }
+    let application: typeof pending | typeof reserved | typeof activated | typeof onHold = pending
     await page.route('**/*', async route => {
       const url = new URL(route.request().url())
       if (url.origin !== origin) return route.abort()
@@ -40,6 +44,12 @@ createRoot(document.getElementById('root')).render(<ApplyView />)`)
     await page.reload()
     await expect(page.getByRole('heading', {name:'حُجز لك مقعد انتظار'})).toBeVisible()
     await expect(page.getByText('معفاة', {exact:true})).toBeVisible()
+    await expect(page.getByRole('button', {name:/ادفع|إدارة التقسيط/})).toHaveCount(0)
+    await expect(page.getByText(/وفتح البرنامج والكتب والاختبارات/)).toHaveCount(0)
+    application = onHold
+    await page.reload()
+    await expect(page.getByRole('heading', {name:'بانتظار مراجعة التسجيل المؤجل'})).toBeVisible()
+    await expect(page.getByText('راجع الإدارة قبل دفع أي مبلغ إضافي.')).toBeVisible()
     await expect(page.getByRole('button', {name:/ادفع|إدارة التقسيط/})).toHaveCount(0)
     await expect(page.getByText(/وفتح البرنامج والكتب والاختبارات/)).toHaveCount(0)
     application = reservedWithSupervisorStatus

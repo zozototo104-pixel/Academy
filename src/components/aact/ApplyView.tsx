@@ -753,6 +753,7 @@ export function ApplyView() {
     const tuition = installmentPayable || fullTuitionPayable || unpaid.find((p) => p.purpose !== 'APPLICATION_FEE') || null
     const payable = app.status === 'AWAITING_TUITION' ? tuition : app.status === 'AWAITING_FEE' ? feeInvoice : (tuition || feeInvoice)
     const reservedSeat = isStudyApp && app.cohortRegistration === 'RESERVED'
+    const waitingForPlanReview = isStudyApp && app.cohortRegistration === 'PLAN_DISABLED'
     const isStudyFinalActive = isStudyApp && !reservedSeat && ['SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED', 'CERTIFIED'].includes(app.status)
     const isServiceApproved = !isStudyApp && ['RESULT_APPROVED', 'CERTIFIED'].includes(app.status)
     const tuitionSummaryActive = hasTuitionProgress && !!tuitionPlan && tuitionPlan.totalTuition > 0
@@ -760,7 +761,9 @@ export function ApplyView() {
     const tuitionPaid = Number(tuitionPlan?.paidTuition || 0)
     const tuitionRemaining = Number(tuitionPlan?.remainingTuition || 0)
     const canCreateRemainingInvoice = tuitionSummaryActive && !installmentPayable && tuitionRemaining > 0 && app.id
-    const headline = reservedSeat
+    const headline = waitingForPlanReview
+      ? 'بانتظار مراجعة التسجيل المؤجل'
+      : reservedSeat
       ? 'حُجز لك مقعد انتظار'
       : app.status === 'DOCUMENTS_NEED_REPLACEMENT'
       ? 'مطلوب استبدال مستندات قبل متابعة الطلب'
@@ -880,7 +883,7 @@ export function ApplyView() {
                     لا يُحسب المتبقي من الفاتورة الأصلية إذا تم السداد على دفعات؛ يتم احتسابه من إجمالي الرسوم ناقص الدفعات المسددة.
                   </p>
                 </div>
-                {installmentPayable ? (
+                {waitingForPlanReview ? null : installmentPayable ? (
                   <Button
                     onClick={() => openStudentPayments(installmentPayable.invoiceNo)}
                     className="bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]"
@@ -899,7 +902,7 @@ export function ApplyView() {
             </div>
           )}
 
-          {payable && !(tuitionSummaryActive && ['TUITION', 'TUITION_INSTALLMENT'].includes(payable.purpose)) && (
+          {!waitingForPlanReview && payable && !(tuitionSummaryActive && ['TUITION', 'TUITION_INSTALLMENT'].includes(payable.purpose)) && (
             <div className="mt-5 flex flex-col gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <p className="text-sm font-black text-[#0f2b46]">{payable.description}</p>
@@ -1352,7 +1355,7 @@ export function ApplyView() {
                           </div>
                           <div className="flex items-center gap-3">
                             <span className="text-base font-black text-[#0f2b46]">{inv.amount}$</span>
-                            {inv.status === 'UNPAID' && (
+                            {inv.status === 'UNPAID' && tracked.cohortRegistration !== 'PLAN_DISABLED' && (
                               <Button size="sm" onClick={() => openStudentPayments(inv.invoiceNo)} className="bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]">
                                 <CreditCard className="ml-1 h-3.5 w-3.5" /> ادفع من بوابة الطالب
                               </Button>
