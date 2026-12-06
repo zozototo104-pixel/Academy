@@ -21,6 +21,9 @@ let outboundRecords: any[] = []
 let logRows: any[] = []
 let enrollmentUpdates: any[] = []
 let findManyArgs: any = null
+let platformOutcome = true
+let whatsappAccepted = true
+let logWhatsApp = true
 
 mock.module('@/lib/db', () => ({
   db: {
@@ -49,6 +52,7 @@ mock.module('@/lib/db', () => ({
 mock.module('@/lib/notify', () => ({
   notify: async (...args: any[]) => {
     notifyCalls.push(args)
+    return platformOutcome
   },
 }))
 
@@ -70,11 +74,11 @@ mock.module('@/lib/whatsapp-cloud', () => ({
   officialWhatsAppConfigured: () => true,
   sendOfficialWhatsAppText: async (to: string, text: string) => {
     waTextCalls.push({ to, text })
-    return { messages: [{ id: 'wamid.text' }] }
+    return { messages: whatsappAccepted ? [{ id: 'wamid.text' }] : [] }
   },
   sendOfficialWhatsAppHumanFollowup: async (to: string, name: string) => {
     waTemplateCalls.push({ to, name })
-    return { messages: [{ id: 'wamid.template' }] }
+    return { messages: whatsappAccepted ? [{ id: 'wamid.template' }] : [] }
   },
 }))
 
@@ -82,6 +86,7 @@ mock.module('@/lib/whatsapp-conversations', () => ({
   hashWhatsAppId: (digits: string) => `hash:${digits}`,
   recordWhatsAppOutboundMessage: async (args: any) => {
     outboundRecords.push(args)
+    if (!logWhatsApp) throw Error('local receipt failed')
     return { conversation: null, message: null }
   },
 }))
@@ -111,6 +116,9 @@ beforeEach(() => {
   fixtures = []
   conversation = null
   emailOutcome = 'SENT'
+  platformOutcome = true
+  whatsappAccepted = true
+  logWhatsApp = true
   notifyCalls = []
   emailCalls = []
   waTextCalls = []
@@ -181,6 +189,35 @@ describe('processInactivityFollowUps', () => {
     expect(stats.needsIntervention).toBe(1)
     expect(notifyCalls).toHaveLength(0)
     expect(logRows).toHaveLength(0)
+  })
+
+  test('all channels fail: no third message counted, and retry can send the third message', async () => {
+    const absent = enrollment({ followUpCount: 2, lastFollowUpAt: daysAgo(1), user: { ...enrollment().user, lastActivityAt: daysAgo(10) } })
+    fixtures = [absent]
+    platformOutcome = false
+    emailOutcome = 'FAILED'
+    whatsappAccepted = false
+    expect((await processInactivityFollowUps(NOW)).sent).toBe(0)
+    expect(enrollmentUpdates).toHaveLength(0)
+    expect(logRows[0]).toMatchObject({ kind:'INACTIVITY_FAILED', messageIndex:3, platformSent:false, emailSent:false, whatsappStatus:'FAILED' })
+    expect(outboundRecords).toHaveLength(0)
+    emailOutcome = 'SENT'
+    expect((await processInactivityFollowUps(NOW)).sent).toBe(1)
+    expect(enrollmentUpdates[0].data.followUpCount).toBe(3)
+    expect(logRows[1]).toMatchObject({ kind:'INACTIVITY_MESSAGE', messageIndex:3, platformSent:false, emailSent:true })
+    fixtures = [{ ...absent, ...enrollmentUpdates[0].data }]
+    expect((await processInactivityFollowUps(NOW)).needsIntervention).toBe(1)
+    expect(logRows).toHaveLength(2)
+  })
+
+  test('accepted WhatsApp counts even when its local conversation receipt cannot be stored', async () => {
+    fixtures = [enrollment({ user: { ...enrollment().user, lastActivityAt: daysAgo(3) } })]
+    platformOutcome = false
+    emailOutcome = 'SKIPPED'
+    logWhatsApp = false
+    expect((await processInactivityFollowUps(NOW)).sent).toBe(1)
+    expect(logRows[0]).toMatchObject({ platformSent:false, emailSent:false, whatsappStatus:'TEMPLATE' })
+    expect(enrollmentUpdates[0].data.followUpCount).toBe(1)
   })
 
   test('already sent today: no duplicate message the same day', async () => {

@@ -129,7 +129,9 @@ export function FollowUpRecordView({ apiBase, userId }: { apiBase: string; userI
                 <span className="font-bold text-emerald-700">رجع للمنصة</span>
               ) : (
                 <>
-                  <span className="font-bold text-[#0f2b46]">رسالة متابعة #{log.messageIndex}</span>
+                  {log.kind === 'INACTIVITY_FAILED'
+                    ? <span className="font-bold text-red-700">تعذّر إرسال المتابعة (لم تُحتسب)</span>
+                    : <span className="font-bold text-[#0f2b46]">رسالة متابعة #{log.messageIndex}</span>}
                   <span className="text-slate-500">غياب {log.daysAbsent} أيام</span>
                   <Badge variant="outline" className="text-[9px]">منصة {log.platformSent ? '✓' : '—'}</Badge>
                   <Badge variant="outline" className="text-[9px]">إيميل {log.emailSent ? '✓' : '—'}</Badge>

@@ -106,27 +106,31 @@ async function sendFollowUpWhatsApp(user: { name: string; phone: string | null }
     const windowOpen = Boolean(lastInboundAt && now.getTime() - lastInboundAt >= 0 && now.getTime() - lastInboundAt < WHATSAPP_WINDOW_MS)
     if (windowOpen) {
       const result = await sendOfficialWhatsAppText(digits, body)
+      const messageId = result?.messages?.[0]?.id
+      if (typeof messageId !== 'string' || !messageId.trim()) return 'FAILED'
       await recordWhatsAppOutboundMessage({
         waId: digits,
         phoneNumberId: null,
         text: body,
         sender: 'SYSTEM',
-        whatsappMessageId: (result as any)?.messages?.[0]?.id || null,
+        whatsappMessageId: messageId,
         sentById: null,
         sentByName: 'خدمة المتابعة',
-      })
+      }).catch(() => console.error('follow-up WhatsApp receipt log could not be saved'))
       return 'TEXT'
     }
     const result = await sendOfficialWhatsAppHumanFollowup(digits, user.name)
+    const messageId = result?.messages?.[0]?.id
+    if (typeof messageId !== 'string' || !messageId.trim()) return 'FAILED'
     await recordWhatsAppOutboundMessage({
       waId: digits,
       phoneNumberId: null,
       text: `تم إرسال قالب المتابعة المعتمد human_followup_ar إلى ${user.name} (متابعة غياب). نص المتابعة الكامل يُرسل بعد أن يرد الطالب.`,
       sender: 'SYSTEM',
-      whatsappMessageId: (result as any)?.messages?.[0]?.id || null,
+      whatsappMessageId: messageId,
       sentById: null,
       sentByName: 'خدمة المتابعة',
-    })
+    }).catch(() => console.error('follow-up WhatsApp receipt log could not be saved'))
     return 'TEMPLATE'
   } catch (e) {
     console.error('follow-up whatsapp error', e)
@@ -175,23 +179,25 @@ export async function processInactivityFollowUps(now = new Date()): Promise<{ ch
     if (lastFollowUpAt && sameDay(new Date(lastFollowUpAt), now)) continue
     const messageIndex = followUpCount + 1
     const { title, body } = followUpText(user.name || 'الطالب', (enrollment as any).program?.titleAr || '', status.daysAbsent)
-    await notify(user.id, 'FOLLOW_UP', title, body, '/?view=dashboard')
+    const platformSent = await notify(user.id, 'FOLLOW_UP', title, body, '/?view=dashboard')
     const emailSent = user.email ? await sendFollowUpEmail(user.email, user.name || 'الطالب', title, body) : false
     const whatsappStatus = await sendFollowUpWhatsApp({ name: user.name || 'الطالب', phone: user.phone }, body, now)
+    const anyChannelSucceeded = platformSent || emailSent || whatsappStatus === 'TEXT' || whatsappStatus === 'TEMPLATE'
     await (db as any).studentFollowUpLog.create({
       data: {
         userId: user.id,
         enrollmentId: enrollment.id,
-        kind: 'INACTIVITY_MESSAGE',
+        kind: anyChannelSucceeded ? 'INACTIVITY_MESSAGE' : 'INACTIVITY_FAILED',
         messageIndex,
         daysAbsent: status.daysAbsent,
-        platformSent: true,
+        platformSent,
         emailSent,
         whatsappStatus,
         title,
         body,
       },
     }).catch(() => {})
+    if (!anyChannelSucceeded) continue
     await db.enrollment.update({ where: { id: enrollment.id }, data: { followUpCount: messageIndex, lastFollowUpAt: now } as any })
     sent++
   }
