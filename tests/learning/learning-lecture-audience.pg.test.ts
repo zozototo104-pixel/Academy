@@ -512,3 +512,51 @@ pgTest('ended cohort lecture with no linked evidence asks staff to review withou
     await raw.lectureSeries.deleteMany({where:{id:{in:[scoped,waiting,unscoped]}}})
   }
 })
+
+
+pgTest('lecture reminder scan crosses a full page at a tied session time without notifying disabled programs', async () => {
+  const prefix = tag + '-paging-'
+  const disabled = prefix + 'disabled', enabled = prefix + 'enabled'
+  const due = prefix + 'z-due', notDue = prefix + 'z-not-due'
+  const studentId = prefix + 'student', email = studentId + '@example.test'
+  const now = Date.now(), at = (ms: number) => new Date(now + ms)
+  const pilot = process.env.LECTURES_PILOT_PROGRAM_IDS
+  process.env.LECTURES_PILOT_PROGRAM_IDS = otherPid
+  try {
+    await raw.user.create({ data: { id: studentId, name: 'QA paging student', email, password: 'test-only', role: 'STUDENT' } })
+    await raw.enrollment.create({ data: { userId: studentId, programId: otherPid, status: 'ACTIVE' } })
+    await raw.lectureSeries.createMany({ data: [
+      { id: disabled, programId: pid, createdById: admin.id, supervisorId: supervisor.id, title: 'Disabled QA series', durationMin: 60 },
+      { id: enabled, programId: otherPid, createdById: admin.id, supervisorId: supervisor.id, title: 'Enabled QA series', durationMin: 60 },
+    ] })
+    const tiedStart = at(5 * 60_000)
+    await raw.lectureSession.createMany({ data: [
+      ...Array.from({ length: 51 }, (_, i) => ({ id: prefix + 'a-' + String(i).padStart(2, '0'), seriesId: disabled,
+        title: 'Disabled QA lecture', startsAt: tiedStart, endsAt: at(65 * 60_000), provider: 'OTHER' })),
+      { id: due, seriesId: enabled, title: 'QA target due', startsAt: tiedStart, endsAt: at(65 * 60_000), provider: 'OTHER' },
+      { id: notDue, seriesId: enabled, title: 'QA target outside both windows', startsAt: at(35 * 60_000), endsAt: at(95 * 60_000), provider: 'OTHER' },
+    ] })
+    const run = () => cron.GET(new NextRequest('http://localhost/api/cron/lecture-reminders', {
+      headers: { authorization: 'Bearer isolated-lecture-audience-test' },
+    }))
+    const events = { idempotencyKey: { startsWith: 'lecture-reminder:' + prefix } }
+    const callsBefore = emailAttempts.filter(value => value === email).length
+    expect((await run()).status).toBe(200)
+    expect(await raw.notificationOutbox.findMany({ where: events, select: { idempotencyKey: true } })).toEqual([
+      { idempotencyKey: 'lecture-reminder:' + due + ':BEFORE_15M:' + studentId },
+    ])
+    expect((await raw.lectureSession.findUniqueOrThrow({ where: { id: due } })).reminder15mSentAt).not.toBeNull()
+    expect((await raw.lectureSession.findUniqueOrThrow({ where: { id: notDue } })).reminder15mSentAt).toBeNull()
+    expect((await run()).status).toBe(200)
+    expect(emailAttempts.filter(value => value === email)).toHaveLength(callsBefore + 1)
+    expect(await raw.notificationOutbox.count({ where: events })).toBe(1)
+  } finally {
+    if (pilot === undefined) delete process.env.LECTURES_PILOT_PROGRAM_IDS
+    else process.env.LECTURES_PILOT_PROGRAM_IDS = pilot
+    await raw.notificationOutbox.deleteMany({ where: { idempotencyKey: { startsWith: 'lecture-reminder:' + prefix } } })
+    await raw.notification.deleteMany({ where: { userId: studentId } })
+    await raw.lectureSeries.deleteMany({ where: { id: { in: [disabled, enabled] } } })
+    await raw.enrollment.deleteMany({ where: { userId: studentId } })
+    await raw.user.deleteMany({ where: { id: studentId } })
+  }
+}, 30_000)
