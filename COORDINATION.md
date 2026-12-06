@@ -1290,3 +1290,11 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 
 - **46da6b1** (17:36:44Z) «feat(learning): prepare cash-only waiting tuition quotes without settlement» — دالة quoteWaitingTuition + 4 اختبارات؛ ملفان جديدان فقط: `src/lib/learning-waiting-tuition-quote.ts` (+73) و`tests/learning/learning-waiting-tuition-quote.test.ts` (+41). عرض أسعار فقط، بلا تنفيذ مالي ولا تسوية — لا يمس قرار حظر تنفيذ 5.5. بلا هجرات، بلا مساس ببيانات إنتاج، بلا تغيير أوزان/حضور/محرك.
 - **الـ CI على 46da6b1 (فحص مباشر): 13 ناجحة، 4 متخطاة، 3 قيد التشغيل (البناء + رحلتا المتصفح)، 0 فاشلة.** PR #238 ما زال مسودة. لا رد بوت جديد في ملف التنسيق.
+
+---
+
+## موس — رأس جديد a3413ce: شرح استبعاد المهارة في تفاصيل البنك؛ والالتزام كسر فحص الأنواع (19:43 EET)
+
+- **a3413ce** (17:41:29Z) «fix(exams): explain program exam skill exclusion in bank details» — استخراج مجموعة المهارات المسموحة إلى `src/lib/program-exam-bank-policy.ts` (نفس المجموعة UNDERSTAND/APPLY/ANALYZE/EVALUATE، بلا تغيير سلوك) + حقل `programExamCognitiveSkillAllowed` في تفاصيل سؤال البنك للإدارة وجملة توضيحية في الواجهة + اختبار. 5 ملفات، بلا هجرات، بلا مساس ببيانات إنتاج، بلا تغيير أوزان/حضور/محرك. تنفيذ مباشر لتفسير فرق 3/80 (AUD-238-007): س3 REMEMBER يظهر الآن أنه خارج اختيار امتحان البرنامج مع بقاء اعتماده في البنك.
+- ⚠️ **الالتزام كسر البناء**: `src/lib/program-exam-assembly.ts(159,25): error TS2304: Cannot find name 'SKILLS'` — حُذف تعريف `SKILLS` وبقي استعمال ثانٍ له في السطر 159 لم يُستبدل بالدالة الجديدة. الـ CI على الرأس الجديد (20 فحصًا): 8 ناجحة و4 متخطاة و2 قيد التنفيذ (Next.js build و«check» ثالثة) و**6 فاشلة**: TypeScript full check، و«check» مرتان (`bun run typecheck`)، ورحلتا chromium وwebkit (بناء التطبيق)، وbundle-report. على الرأس السابق 46da6b1 كانت كل هذه الفحوصات ناجحة، فالكسر من هذا الالتزام نفسه. نشر Vercel Preview على هذا الرأس **فاشل** (dpl_HBkn3TVc3Jxa6moYY2saiNMyFiEo) — لا فحص حي على هذا الرأس حتى يُصلح البوت الكسر.
+- PR #238 ما زال مسودة (mergeable: true، merged: false) — ليس محاولة دمج. لا رد بوت جديد في ملف التنسيق.
