@@ -79,6 +79,43 @@ mock.module('@/lib/lifecycle-scans', () => ({ scanDeadlineWarnings: async () => 
 mock.module('@/lib/learning-material-alerts', () => ({ scanOverdueLearningMaterials: async () => {
   return { notified: 0, errors: 0, busy: false }
 } }))
+let gradingNoticeLoadFails = false
+mock.module('@/lib/learning-assignment-grading-notices', () => ({
+  assignmentGradingCutoff: (setting: string | undefined, now: Date) => setting === '2' ? new Date(now.getTime() - 172_800_000) : null,
+  scanAssignmentGradingNotices: async () => {
+    healthCalls.push('assignmentGradingNotices')
+    if (gradingNoticeLoadFails) throw Error('synthetic assignment scan outage')
+    return { notified: 0, errors: 0, busy: false }
+  },
+}))
+
+test('the authorized lifecycle skips unconfigured assignment alerts and reports an enabled failure', async () => {
+  const prior = process.env.AACT_ASSIGNMENT_GRADING_ALERT_DAYS
+  process.env.CRON_SECRET = 'fixture-secret'
+  const url = 'http://x/api/cron/academic-lifecycle'
+  const authorized = () => new NextRequest(url, { headers: { authorization: 'Bearer fixture-secret' } })
+  try {
+    delete process.env.AACT_ASSIGNMENT_GRADING_ALERT_DAYS
+    const skipped = await lifecycleRoute.GET(authorized())
+    expect(skipped.status).toBe(200)
+    expect(await skipped.json()).toMatchObject({ assignmentGradingNotices: null })
+    expect(healthCalls).not.toContain('assignmentGradingNotices')
+    expect(healthDb.setting.values.has('CRON_STATUS:academic-lifecycle:assignmentGradingNotices')).toBe(false)
+    process.env.AACT_ASSIGNMENT_GRADING_ALERT_DAYS = '2'
+    expect((await lifecycleRoute.GET(new NextRequest(url))).status).toBe(401)
+    expect(healthCalls).not.toContain('assignmentGradingNotices')
+    gradingNoticeLoadFails = true
+    const failed = await lifecycleRoute.GET(authorized())
+    expect(failed.status).toBe(503)
+    expect(healthCalls.filter(call => call === 'assignmentGradingNotices')).toHaveLength(1)
+    expect(await failed.json()).toMatchObject({ stages: { assignmentGradingNotices: { ok: false, errors: 1 } } })
+  } finally {
+    gradingNoticeLoadFails = false
+    if (prior === undefined) delete process.env.AACT_ASSIGNMENT_GRADING_ALERT_DAYS
+    else process.env.AACT_ASSIGNMENT_GRADING_ALERT_DAYS = prior
+  }
+})
+
 let resultNoticeLoadFails = false
 mock.module('@/lib/learning-result-recommendation-notices', () => ({ scanUnnotifiedResultRecommendations: async () => {
   healthCalls.push('resultRecommendationNotices')
