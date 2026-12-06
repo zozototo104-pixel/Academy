@@ -8,6 +8,7 @@ import { paymentAmountDollars } from '@/lib/money'
 import { captureEnrollmentSnapshot } from '@/lib/rules-snapshot'
 import { ensureSemesterStates } from '@/lib/semester-lifecycle'
 import { reserveDeferredAdmission } from '@/lib/learning-waiting-registration'
+import { ADMISSION_SUPERVISOR_PLAN_DERIVED, derivePlanSupervisorId } from '@/lib/admission-supervisor-linking'
 import { randomBytes } from 'crypto'
 
 const ACC_TYPE_LABEL_SETTLE: Record<string, string> = {
@@ -159,6 +160,23 @@ async function createEnrollmentAfterRace(tx: any, userId: string, programId: str
   }
 }
 
+// ربط مشرف الخطة عند التفعيل (إصلاح الجذر — التعبئة التلقائية):
+// يُشتق مشرف الخطة المعتمدة فقط إن لم يكن للطلب مشرف مسمّى ولا قرار
+// إداري سابق (supervisorAt فارغ)؛ ويُكتب مع تحديث الحالة نفسه عند
+// إنشاء/تفعيل الالتحاق فعلًا — لا في فرع الانتظار المؤجل. مشرف الدفعة
+// لا يُكتب أبدًا: دوره إضافي ولا يمنح صلاحيات تصحيح أو ملف طالب.
+async function derivePlanSupervisorForActivation(tx: any, app: { supervisorId?: string | null; supervisorAt?: Date | string | null; programId?: string | null }): Promise<string | null> {
+  if (!app || app.supervisorId || app.supervisorAt) return null
+  return derivePlanSupervisorId(tx, app.programId)
+}
+
+// سجل العلامة الذي يثبت مصدر الإشراف (لإعادة الاشتقاق عند تغيير مشرف
+// الخطة، ولقائمة الفجوات) — يُكتب مباشرة عبر tx لا عبر مساعد audit
+// الذي يستخدم العميل العام ويبتلع الأخطاء.
+async function recordPlanSupervisorDerived(tx: any, app: { id: string; programId?: string | null }, planSupervisorId: string, source: 'SETTLEMENT' | 'LAUNCH' | 'PLAN_SETTINGS', actor: { id?: string | null; name: string } | null, previousId?: string | null) {
+  await tx.auditLog.create({ data: { actorId: actor?.id ?? null, actorName: actor?.name ?? source, action: ADMISSION_SUPERVISOR_PLAN_DERIVED, entity: 'AdmissionApplication', entityId: app.id, details: JSON.stringify({ planSupervisorId, previousId: previousId ?? null, programId: app.programId ?? null, source }) } })
+}
+
 export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: string, opts: FinalizeAdmissionAfterSettlementOptions = { source: 'PAYMENT' }) {
   const app = await tx.admissionApplication.findUnique({ where: { id: admissionId } })
   if (!app) return null
@@ -234,7 +252,11 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     }
 
     if (newStatus !== app.status) {
-      await tx.admissionApplication.update({ where: { id: app.id }, data: { status: newStatus } })
+      const planSupervisorId = finalRegistration && linkedUserId ? await derivePlanSupervisorForActivation(tx, app) : null
+      const data: any = { status: newStatus }
+      if (planSupervisorId) { data.supervisorId = planSupervisorId; data.supervisorAt = new Date(); data.supervisionMode = 'HYBRID' }
+      await tx.admissionApplication.update({ where: { id: app.id }, data })
+      if (planSupervisorId) await recordPlanSupervisorDerived(tx, app, planSupervisorId, 'SETTLEMENT', opts.actor || null)
     }
     if (payment && receiptNo && !opts.resume) {
       await notify(
@@ -309,7 +331,13 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
       activated = true
       }
     }
-    if (!waiting) await tx.admissionApplication.update({ where: { id: app.id }, data: { status: newStatus } })
+    if (!waiting) {
+      const planSupervisorId = activated ? await derivePlanSupervisorForActivation(tx, app) : null
+      const data: any = { status: newStatus }
+      if (planSupervisorId) { data.supervisorId = planSupervisorId; data.supervisorAt = new Date(); data.supervisionMode = 'HYBRID' }
+      await tx.admissionApplication.update({ where: { id: app.id }, data })
+      if (planSupervisorId) await recordPlanSupervisorDerived(tx, app, planSupervisorId, 'SETTLEMENT', opts.actor || null)
+    }
     if (activated && linkedUserId) {
       await notify(linkedUserId, 'ADMISSION', 'تم تفعيل تسجيلك بمنحة/إعفاء', `أصبح تسجيلك في «${app.program}» فعالاً.`, 'dashboard')
       const student = await tx.user.findUnique({ where: { id: linkedUserId }, select: { email: true, name: true } }).catch(() => null)
