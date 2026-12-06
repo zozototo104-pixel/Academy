@@ -34,6 +34,7 @@ afterAll(async () => {
     await db.contactMessage.deleteMany({ where: { email: student.email } })
     await db.learningWaitingRegistration.deleteMany({ where: { admissionId } })
     await db.payment.deleteMany({ where: { admissionId } })
+    await db.enrollment.deleteMany({ where: { programId } })
     await db.admissionApplication.deleteMany({ where: { id: admissionId } })
     await db.learningCohort.deleteMany({ where: { programId } })
     await db.programLearningPlan.deleteMany({ where: { programId } })
@@ -176,12 +177,91 @@ pgTest('waiting request is owner-only, idempotent across admin triage, and does 
   await db.humanHandoffRequest.updateMany({ where: { id: { in: later.map(row => row.id) } }, data: { createdAt: new Date(Date.now() - 1000) } })
   expect((await (await list()).json()).requests[0]).toMatchObject({ id: request.id, status: 'HANDLED', review: reviewBody.review })
 
+  // First exercise the source-of-truth distinction: actionable review of a
+  // deferral is not a finance request, regardless of its human-readable text.
+  const deferResponse = await post({ ...payload, kind: 'DEFER', reason: 'أستفسر عن الإلغاء أو الاسترداد', requestKey: crypto.randomUUID() })
+  expect(deferResponse.status).toBe(201)
+  const deferTicket = await db.humanHandoffRequest.findUniqueOrThrow({ where: { id: (await deferResponse.json()).request.id } })
+  const deferredContact = deferTicket.contactMessageId!
+  const acceptedReview = { outcome: 'ACCEPT_FOR_PROCESSING', reason: 'مراجعة إدارية تمهيدية فقط' }
+  const requestInInbox = async (id: string) => {
+    const listing = await inbox.GET(new NextRequest('http://localhost/api/admin/contact?search=' + admissionId))
+    expect(listing.status).toBe(200)
+    expect(listing.headers.get('cache-control')).toBe('private, no-store')
+    const { messages } = await listing.json()
+    return messages.find((row: { id: string }) => row.id === id)
+  }
+  actor = admin
+  expect((await decide({ id: deferredContact, review: acceptedReview })).status).toBe(200)
+  expect((await requestInInbox(deferredContact)).waitingRequest).toEqual({ review: acceptedReview })
+  expect((await requestInInbox(firstMessage.id)).waitingRequest).toEqual({ review: reviewBody.review })
+
+  const ordinary = await db.contactMessage.create({ data: {
+    email: student.email, name: student.name, subject: 'طلب بشأن انتظار الدفعة: إلغاء',
+    message: admissionId + ' طلب وارد لا يرتبط بسجل طلب انتظار',
+  } })
+  expect(await requestInInbox(ordinary.id)).not.toHaveProperty('waitingRequest')
+
+  actor = student
+  const cancelResponse = await post({ ...payload, kind: 'CANCEL', requestKey: crypto.randomUUID() })
+  expect(cancelResponse.status).toBe(201)
+  const cancelTicket = await db.humanHandoffRequest.findUniqueOrThrow({ where: { id: (await cancelResponse.json()).request.id } })
+  const cancelContact = cancelTicket.contactMessageId!
+  actor = admin
+  expect((await requestInInbox(cancelContact)).waitingRequest).toEqual({ review: null })
+  expect((await decide({ id: cancelContact, review: acceptedReview })).status).toBe(200)
+
+  const proofTime = new Date()
+  await db.payment.createMany({ data: [
+    { admissionId, userId: student.id, purpose: 'APPLICATION_FEE', description: 'Application fee is not tuition', status: 'PAID',
+      amount: 30, method: 'BANK_TRANSFER', invoiceNo: tag + '-fee', receiptNo: tag + '-fee', paidAt: proofTime },
+    { admissionId, userId: student.id, purpose: 'TUITION', description: 'Waiver is not cash', status: 'WAIVED',
+      amount: 0, waivedAmount: 350, method: 'WAIVER', invoiceNo: tag + '-waived', receiptNo: tag + '-waived', paidAt: proofTime },
+    { admissionId, userId: student.id, purpose: 'TUITION_INSTALLMENT', description: 'Sandbox is not cash', status: 'PAID',
+      amount: 50, method: 'STRIPE', provider: 'SANDBOX', invoiceNo: tag + '-sandbox', receiptNo: tag + '-sandbox', paidAt: proofTime },
+  ] })
+  expect((await requestInInbox(cancelContact)).waitingRequest).toEqual({
+    review: acceptedReview, settlement: 'NO_PAID_RECORD_OBSERVED',
+  })
+  await db.payment.update({ where: { id: payment.id }, data: { method: 'BANK_TRANSFER', paidAt: proofTime, receiptNo: tag + '-receipt' } })
+  const beforeProjection = await db.payment.findMany({ where: { admissionId }, orderBy: { id: 'asc' } })
+  expect((await requestInInbox(cancelContact)).waitingRequest).toEqual({
+    review: acceptedReview, settlement: 'PAID_RECORD_PRESENT',
+  })
+  expect(await db.payment.findMany({ where: { admissionId }, orderBy: { id: 'asc' } })).toEqual(beforeProjection)
+  expect(await db.learningWaitingRegistration.findUnique({ where: { admissionId } })).toEqual(reservation)
+  expect(await db.admissionApplication.findUnique({ where: { id: admissionId } })).toEqual(admission)
+  expect(await db.enrollment.count({ where: { userId: student.id } })).toBe(0)
+
+  // Exact accepted transfer uses the same projection without creating a destination.
+  actor = student
+  const transferResponse = await post({ ...payload, requestKey: crypto.randomUUID() })
+  expect(transferResponse.status).toBe(201)
+  const transferTicket = await db.humanHandoffRequest.findUniqueOrThrow({ where: { id: (await transferResponse.json()).request.id } })
+  const transferContact = transferTicket.contactMessageId!
+  actor = admin
+  expect((await decide({ id: transferContact, review: acceptedReview })).status).toBe(200)
+  expect((await requestInInbox(transferContact)).waitingRequest.settlement).toBe('PAID_RECORD_PRESENT')
+  await db.humanHandoffRequest.update({ where: { id: transferTicket.id }, data: { requesterId: other.id } })
+  expect((await requestInInbox(transferContact)).waitingRequest).toEqual({ review: acceptedReview })
+  await db.humanHandoffRequest.update({ where: { id: transferTicket.id }, data: { requesterId: student.id } })
+  await db.admissionApplication.update({ where: { id: admissionId }, data: { status: 'THESIS' } })
+  expect((await requestInInbox(transferContact)).waitingRequest).toEqual({ review: acceptedReview })
+  await db.admissionApplication.update({ where: { id: admissionId }, data: { status: 'AWAITING_TUITION' } })
+  const enrollment = await db.enrollment.create({ data: { userId: student.id, programId, status: 'ACTIVE' } })
+  expect((await requestInInbox(transferContact)).waitingRequest).toEqual({ review: acceptedReview })
+  await db.enrollment.delete({ where: { id: enrollment.id } })
+  expect((await requestInInbox(transferContact)).waitingRequest.settlement).toBe('PAID_RECORD_PRESENT')
+
   const activatedAt = new Date()
   const cohort = await db.learningCohort.create({ data: {
     programId, title: 'QA cohort', planRevision: 1, startPolicy: 'MINIMUM', minimumStudents: 1, status: 'SCHEDULE_APPROVED',
     scheduledStartAt: activatedAt, activatedAt,
   } })
   await db.learningWaitingRegistration.update({ where: { admissionId }, data: { cohortId: cohort.id, activatedAt } })
+  expect((await requestInInbox(transferContact)).waitingRequest).toEqual({ review: acceptedReview })
+  expect(await db.payment.findMany({ where: { admissionId }, orderBy: { id: 'asc' } })).toEqual(beforeProjection)
+  actor = student
   expect((await post({ ...payload, requestKey: crypto.randomUUID() })).status).toBe(409)
   expect((await list()).status).toBe(200)
 })

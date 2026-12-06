@@ -39,6 +39,8 @@ export const waitingReviewLabels = {
   RETURNED: 'إعادة الطلب لتقديم معلومات إضافية',
 } as const
 
+export type WaitingRequestSettlementObservation = 'PAID_RECORD_PRESENT' | 'NO_PAID_RECORD_OBSERVED'
+
 export type WaitingReview = { outcome: keyof typeof waitingReviewLabels; reason: string }
 
 export function parseWaitingReview(value: unknown): WaitingReview | null {

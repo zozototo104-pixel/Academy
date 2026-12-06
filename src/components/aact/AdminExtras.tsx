@@ -1,6 +1,6 @@
 'use client'
 
-import { waitingReviewLabels, type WaitingReview } from '@/lib/learning-waiting-request-types'
+import { waitingReviewLabels, type WaitingReview, type WaitingRequestSettlementObservation } from '@/lib/learning-waiting-request-types'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { api, getToken } from '@/lib/store'
@@ -5284,7 +5284,7 @@ export function AdminAuditTab() {
 // ============ رسائل التواصل ============
 
 interface Msg {
-  waitingRequest?: { review: WaitingReview | null }
+  waitingRequest?: { review: WaitingReview | null; settlement?: WaitingRequestSettlementObservation }
   id: string
   name: string
   email: string
@@ -5400,6 +5400,13 @@ export function AdminMessagesTab() {
               {m.waitingRequest?.review && <p className="mt-2 break-words text-sm">
                 {waitingReviewLabels[m.waitingRequest.review.outcome]}: {m.waitingRequest.review.reason}
               </p>}
+              {m.waitingRequest?.settlement && <div className="mt-2 rounded-lg border border-slate-200 bg-white p-3 text-xs leading-6 text-slate-700">
+                <p className="font-bold">مراجعة سجل الرسوم قبل بدء الدراسة</p>
+                <p>{m.waitingRequest.settlement === 'PAID_RECORD_PRESENT'
+                  ? 'يوجد قيد سداد نقدي للرسوم الدراسية في السجل.'
+                  : 'لم نجد قيد سداد نقدي مثبت للرسوم الدراسية في هذا الطلب.'}</p>
+                <p>لم تتم مطابقة الاستردادات أو الأرصدة المنقولة السابقة. لا يمكن تأكيد مبلغ متاح، ولم يُعتمد أو يُنفّذ أي استرداد أو نقل بهذا الفحص.</p>
+              </div>}
               {m.waitingRequest && !m.handled && <AdminWaitingReview messageId={m.id} onSaved={() => setReviewVersion(v => v + 1)} />}
             </CardContent>
           </Card>

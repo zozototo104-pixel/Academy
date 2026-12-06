@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { audit } from '@/lib/notify'
 import { LEARNING_WAITING_REQUEST_SOURCE, LEARNING_WAITING_REVIEW_ACTION, LEARNING_WAITING_REVIEW_ENTITY,
-  learningWaitingRequestLockKey, parseWaitingReview, waitingReviewFromAudit } from '@/lib/learning-waiting-request-types'
+  learningWaitingRequestLockKey, parseWaitingReview, waitingReviewFromAudit, type WaitingRequestSettlementObservation } from '@/lib/learning-waiting-request-types'
 import { adminPaginationMeta, cleanAdminQuery, parseAdminPagination } from '@/lib/admin-query'
 
 // GET /api/admin/contact — رسائل التواصل الواردة
@@ -40,7 +41,7 @@ export async function GET(req: NextRequest) {
     ])
     const tickets = messages.length ? await db.humanHandoffRequest.findMany({
       where: { source: LEARNING_WAITING_REQUEST_SOURCE, contactMessageId: { in: messages.map(m => m.id) } },
-      select: { id: true, contactMessageId: true },
+      select: { id: true, contactMessageId: true, sourceRef: true, requesterId: true },
     }) : []
     const decisions = tickets.length ? await db.auditLog.findMany({
       where: { action: LEARNING_WAITING_REVIEW_ACTION, entity: LEARNING_WAITING_REVIEW_ENTITY, entityId: { in: tickets.map(t => t.id) } },
@@ -48,10 +49,60 @@ export async function GET(req: NextRequest) {
     }) : []
     const reviewed = new Map(decisions.map(d => [d.entityId, waitingReviewFromAudit(d.details)] as const))
     const byMessage = new Map(tickets.map(t => [t.contactMessageId, t.id] as const))
+    const handledMessages = new Set(messages.filter(message => message.handled).map(message => message.id))
+    const duplicateLinks = new Set<string>()
+    const seenLinks = new Set<string>()
+    for (const { contactMessageId } of tickets) {
+      if (!contactMessageId) continue
+      if (seenLinks.has(contactMessageId)) duplicateLinks.add(contactMessageId)
+      seenLinks.add(contactMessageId)
+    }
+    const candidates = tickets.flatMap(ticket => {
+      const { id, contactMessageId, requesterId, sourceRef } = ticket
+      if (!contactMessageId || !requesterId || !sourceRef || duplicateLinks.has(contactMessageId)
+        || !handledMessages.has(contactMessageId) || reviewed.get(id)?.outcome !== 'ACCEPT_FOR_PROCESSING') return []
+      // The intake writes this exact audit payload once. Match the original
+      // recorded kind, not a subject, message, review reason, or client parameter.
+      const intakeDetails = (kind: 'DEFER' | 'TRANSFER' | 'CANCEL') => JSON.stringify({ requestId: id, contactMessageId, kind })
+      return [Prisma.sql`(${id}::text, ${requesterId}::text, ${sourceRef}::text,
+        ${intakeDetails('DEFER')}::text, ${intakeDetails('TRANSFER')}::text, ${intakeDetails('CANCEL')}::text)`]
+    })
+    // Only a read-only observation of current records. A PAID receipt does
+    // not establish a refundable balance (partial reversals and allocations
+    // are not reconciled here). Do not select amounts or provider identifiers.
+    const evidence = candidates.length ? await db.$queryRaw<{ requestId: string; hasPaidReceipt: boolean }[]>`
+      SELECT t.request_id AS "requestId", EXISTS (
+        SELECT 1 FROM "Payment" p
+        WHERE p."admissionId" = a.id AND p."userId" = a."userId" AND p."enrollmentId" IS NULL
+          AND p.purpose IN ('TUITION', 'TUITION_INSTALLMENT') AND p.status = 'PAID'
+          AND COALESCE(BTRIM(p."receiptNo"), '') <> '' AND p."paidAt" IS NOT NULL
+          AND COALESCE(UPPER(BTRIM(p.provider)), '') <> 'SANDBOX'
+          AND COALESCE(UPPER(BTRIM(p.method)), '') NOT IN ('', 'SANDBOX', 'WAIVER')
+          AND (p."amountCents" > 0 OR (p."amountCents" IS NULL AND p.amount > 0 AND p.amount < 'Infinity'::double precision))
+      ) AS "hasPaidReceipt"
+      FROM (VALUES ${Prisma.join(candidates)}) AS t(request_id, requester_id, admission_id, defer_details, transfer_details, cancel_details)
+      JOIN "AdmissionApplication" a ON a.id = t.admission_id AND a."userId" = t.requester_id AND a.status = 'AWAITING_TUITION'
+      JOIN "LearningWaitingRegistration" w ON w."admissionId" = a.id AND w."userId" = a."userId"
+        AND w."programId" = a."programId" AND w."activatedAt" IS NULL
+      WHERE NOT EXISTS (
+        SELECT 1 FROM "Enrollment" e WHERE e."userId" = a."userId" AND e."programId" = a."programId"
+      ) AND (
+        SELECT COUNT(DISTINCT l.details) = 1 AND COALESCE(BOOL_OR(l.details IN (t.transfer_details, t.cancel_details)), FALSE)
+        FROM "AuditLog" l
+        WHERE l.action = 'LEARNING_WAITING_REQUEST_SUBMITTED' AND l.entity = 'AdmissionApplication'
+          AND l."entityId" = a.id AND l."actorId" = a."userId"
+          AND l.details IN (t.defer_details, t.transfer_details, t.cancel_details)
+      )
+    ` : []
+    const settlement = new Map<string, WaitingRequestSettlementObservation>(evidence.map(row => [
+      row.requestId, row.hasPaidReceipt ? 'PAID_RECORD_PRESENT' : 'NO_PAID_RECORD_OBSERVED',
+    ]))
     return NextResponse.json({ messages: messages.map(message => {
       const requestId = byMessage.get(message.id)
-      return requestId ? { ...message, waitingRequest: { review: reviewed.get(requestId) ?? null } } : message
-    }), total, pagination: adminPaginationMeta(page, pageSize, total) })
+      if (!requestId) return message
+      const observation = settlement.get(requestId)
+      return { ...message, waitingRequest: { review: reviewed.get(requestId) ?? null, ...(observation && { settlement: observation }) } }
+    }), total, pagination: adminPaginationMeta(page, pageSize, total) }, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') {
       return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 403 })
