@@ -4,7 +4,7 @@ import type { Prisma, LearningCohortStatus } from '@prisma/client'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { notifyLearningStaff } from '@/lib/learning-notices'
-import { readWaitingEligibility } from '@/lib/learning-waiting-registration'
+import { eligibleWaitingAdmissions, readWaitingEligibility } from '@/lib/learning-waiting-registration'
 import { canActOnCohort, cohortScheduleErrors, eligibleCohortRegistration } from '@/lib/learning-cohort-policy'
 
 const id = z.string().trim().min(1).max(100)
@@ -83,12 +83,13 @@ export async function GET(req: NextRequest) {
       orderBy: { createdAt: 'desc' },
     })
     const now = new Date()
+    const eligibleWaiting = await eligibleWaitingAdmissions(db, programId, rows.flatMap(row => row.waitingRegistrations))
     const cohorts = rows.map(({ members, waitingRegistrations, amendments, ...cohort }) => ({
       amendments: amendments.filter(a => !a.lecturerId), pendingLecturerProposal: amendments.some(a => a.lecturerId && a.status === 'PENDING'),
       ...cohort, stalePlan: cohort.planRevision !== plan.revision || plan.status !== 'APPROVED',
       members: members.map(m => ({ enrollmentId: m.enrollmentId, name: m.enrollment.user.name, eligible: eligibleCohortRegistration(m.enrollment, programId, now) })),
       eligibleCount: members.filter(m => eligibleCohortRegistration(m.enrollment, programId, now)).length,
-      waiting: waitingRegistrations.map(w=>({admissionId:w.admissionId,name:w.user.name})),
+      waiting: waitingRegistrations.map(w=>({admissionId:w.admissionId,name:w.user.name,eligible:eligibleWaiting.has(w.admissionId)})),
     }))
     if (actor.role !== 'ADMIN' || req.nextUrl.searchParams.get('candidates') !== '1') return NextResponse.json({ cohorts, deferredEnrollmentEnabled:plan.deferredEnrollmentEnabled })
     const search = (req.nextUrl.searchParams.get('q') || '').trim().slice(0, 100)
