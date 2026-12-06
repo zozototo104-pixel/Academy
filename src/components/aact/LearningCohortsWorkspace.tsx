@@ -22,7 +22,7 @@ type Cohort = {
   startPolicy: StartPolicy; minimumStudents: number | null; maximumStudents: number | null
   plannedStartAt: string | null; scheduledStartAt: string | null; stalePlan: boolean; eligibleCount: number
   members: (Candidate & { eligible: boolean })[]
-  waiting: WaitingCandidate[]; activatedAt:string|null
+  waiting: (WaitingCandidate & { eligible: boolean })[]; activatedAt:string|null
 }
 type CohortData = { cohorts: Cohort[]; candidates?: Candidate[]; candidatesLimited?: boolean; waitingCandidates?: WaitingCandidate[]; deferredEnrollmentEnabled?:boolean }
 const statuses: Record<CohortStatus,string> = { COLLECTING: 'تجميع الطلاب', RECOMMENDED: 'موعد مقترح للاعتماد', SCHEDULE_APPROVED: 'موعد معتمد (تنظيميًا)', CANCELLED: 'ملغاة' }
@@ -103,7 +103,8 @@ function CohortEditor({cohort,admin,planApproved,candidates,waitingCandidates,de
   const cancelled=cohort.status==='CANCELLED'
   const total=cohort.members.length+cohort.waiting.length
   // Waiting registrations are rechecked by the server before approval and launch.
-  const eligible=cohort.eligibleCount+cohort.waiting.length
+  const eligibleWaiting=cohort.waiting.filter(row=>row.eligible).length
+  const eligible=cohort.eligibleCount+eligibleWaiting
   const complete=eligible>=Math.max(1,cohort.minimumStudents??1) && eligible===total
   const full=cohort.maximumStudents!==null && total>=cohort.maximumStudents
   const validPlan=planApproved&&!cohort.stalePlan
@@ -117,7 +118,7 @@ function CohortEditor({cohort,admin,planApproved,candidates,waitingCandidates,de
   return <article className="min-w-0 space-y-3 rounded-xl border border-slate-200 p-3">
     <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="break-words text-sm font-black">{cohort.title}</h4><Badge variant="outline">{cohort.activatedAt?'بدأت الدراسة':statuses[cohort.status]}</Badge></div>
     <div className="grid gap-2 rounded-lg bg-slate-50 p-3 text-xs font-bold sm:grid-cols-2">
-      <span>تسجيلات نشطة مؤهلة: {cohort.eligibleCount} · انتظار مالي مؤكد سابقًا: {cohort.waiting.length}</span>
+      <span>تسجيلات نشطة مؤهلة: {cohort.eligibleCount} · منتظرون مؤهلون حاليًا: {eligibleWaiting} من {cohort.waiting.length}</span>
       <span>الحد الأدنى: {cohort.minimumStudents??'غير محدد'} · الأعلى: {cohort.maximumStudents??'غير محدد'}</span>
       {cohort.plannedStartAt&&<span>التاريخ المخطط: {new Date(cohort.plannedStartAt).toLocaleString('ar-EG')}</span>}
       {cohort.scheduledStartAt&&<span>الموعد {cohort.status==='RECOMMENDED'?'المقترح':'المسجل'}: {new Date(cohort.scheduledStartAt).toLocaleString('ar-EG')}</span>}
@@ -130,7 +131,7 @@ function CohortEditor({cohort,admin,planApproved,candidates,waitingCandidates,de
       {total===0&&<p className="text-xs text-slate-500">لا توجد تسجيلات حاليًا.</p>}
       {cohort.members.map(m=><div key={m.enrollmentId} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-2"><span className="min-w-0 break-words text-xs">{m.name} · {m.eligible?'مؤهل':'غير مؤهل حاليًا'}</span><CohortFinanceStatus cohortId={cohort.id} enrollmentId={m.enrollmentId}/>{admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('remove',{enrollmentId:m.enrollmentId})}>إزالة من الدفعة</Button>}</div>)}
     </div>
-    {cohort.waiting.map(w=><div key={w.admissionId} className="flex flex-wrap justify-between gap-2 rounded-lg bg-amber-50 p-2 text-xs"><span>{w.name} — انتظار بدء الدراسة</span><CohortFinanceStatus cohortId={cohort.id} admissionId={w.admissionId}/>{admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('removeWaiting',{admissionId:w.admissionId})}>إزالة من الدفعة</Button>}</div>)}
+    {cohort.waiting.map(w=><div key={w.admissionId} className="flex flex-wrap justify-between gap-2 rounded-lg bg-amber-50 p-2 text-xs"><span>{w.name} — {w.eligible?'انتظار بدء الدراسة':'غير مؤهل حاليًا'}</span><CohortFinanceStatus cohortId={cohort.id} admissionId={w.admissionId}/>{admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('removeWaiting',{admissionId:w.admissionId})}>إزالة من الدفعة</Button>}</div>)}
     {admin&&collecting&&deferred&&!cohort.members.length&&<form className="flex flex-wrap items-end gap-2" onSubmit={async e=>{e.preventDefault();if(waiting&&await act('addWaiting',{admissionId:waiting}))setWaiting('')}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">إضافة طالب من قائمة الانتظار<select className="h-10 w-full min-w-0 rounded-md border bg-white px-2" required value={waiting} disabled={busy||full||!validPlan} onChange={e=>setWaiting(e.target.value)}><option value="">اختر طالبًا</option>{waitingCandidates.map(w=><option key={w.admissionId} value={w.admissionId}>{w.name}</option>)}</select></label><Button type="submit" disabled={busy||full||!validPlan||!waiting}>إضافة للدفعة</Button></form>}
     {admin&&collecting&&!cohort.waiting.length&&<form className="flex flex-wrap items-end gap-2" onSubmit={async e=>{e.preventDefault();if(student&&await act('add',{enrollmentId:student}))setStudent('')}}>
       <label className="min-w-0 flex-1 space-y-1 text-xs font-bold">إضافة تسجيل مؤهل<select className="h-10 w-full min-w-0 rounded-md border border-slate-200 bg-white px-2" required value={student} onChange={e=>setStudent(e.target.value)} disabled={busy||full||!validPlan}><option value="">اختر طالبًا</option>{candidates.map(c=><option key={c.enrollmentId} value={c.enrollmentId}>{c.name}</option>)}</select></label>
