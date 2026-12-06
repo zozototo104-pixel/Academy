@@ -98,3 +98,45 @@ createRoot(document.getElementById('root')!).render(location.pathname==='/admin'
     expect(errors).toEqual([])
   }finally{rmSync(dir,{recursive:true,force:true})}
 })
+
+
+test('isolated cohort supervisor workspace distinguishes pending, archived and unknown reopen status',async({page})=>{
+  const dir=mkdtempSync(join(process.cwd(),'.reopen-state-fixture-'))
+  const origin='http://supervision-reopen.test'
+  try{
+    const entry=join(dir,'render.tsx'),bundle=join(dir,'render.js')
+    writeFileSync(entry,`import {createRoot} from 'react-dom/client'
+import {SupervisorGradeReviewTab} from '@/components/aact/SupervisorGradeReviewTab'
+createRoot(document.getElementById('root')!).render(<SupervisorGradeReviewTab/>)`)
+    execFileSync('bun',['build',entry,'--target=browser','--format=esm','--define','process.env.NODE_ENV="production"','--outfile='+bundle])
+    const sample={programTitle:'البرنامج التجريبي',semester:1,reason:'سبب تجريبي',
+      createdAt:'2026-12-03T00:00:00Z',decisionDeadline:'2026-12-10T00:00:00Z'}
+    const appeals=[
+      {...sample,id:'pending',studentName:'طالب المراجعة',status:'PENDING'},
+      {...sample,id:'archived',studentName:'طالب الأرشيف',status:'ARCHIVED',decidedAt:'2026-12-04T00:00:00Z'},
+      {...sample,id:'legacy',studentName:'طالب الحالة القديمة',status:'OPEN'},
+    ]
+    await page.route('**/*',async route=>{
+      const u=new URL(route.request().url())
+      if(u.origin!==origin)return route.abort()
+      if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<html lang="ar" dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/fixture.js"></script></html>'})
+      if(u.pathname==='/fixture.js')return route.fulfill({contentType:'application/javascript',body:readFileSync(bundle,'utf8')})
+      if(u.pathname==='/api/supervisor/appeals')return route.fulfill({json:{appeals:u.searchParams.get('view')==='reopen'?appeals:[]}})
+      if(u.pathname==='/api/supervisor/grade-review')return route.fulfill({json:{attempts:[]}})
+      return route.abort()
+    })
+    await page.setViewportSize({width:390,height:800})
+    await page.goto(origin)
+    const card=(name:string)=>page.getByRole('article').filter({hasText:name})
+    await expect(card('طالب المراجعة').getByText('بانتظار قرار الإدارة')).toBeVisible()
+    await expect(card('طالب المراجعة').getByText(/مهلة قرار الإدارة/)).toBeVisible()
+    await expect(card('طالب الأرشيف').getByText('مؤرشف')).toBeVisible()
+    await expect(card('طالب الأرشيف').getByText(/صدر القرار/)).toBeVisible()
+    await expect(card('طالب الحالة القديمة').getByText('حالة غير معروفة')).toBeVisible()
+    await expect(card('طالب الحالة القديمة').getByText('لا يوجد قرار مسجل')).toBeVisible()
+    await expect(card('طالب الحالة القديمة').getByText(/مؤرشف|صدر القرار/)).toHaveCount(0)
+    await expect(page.getByRole('article').getByRole('button')).toHaveCount(0)
+  }finally{
+    rmSync(dir,{recursive:true,force:true})
+  }
+})
