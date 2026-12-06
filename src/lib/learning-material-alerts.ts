@@ -22,13 +22,41 @@ export async function recordOverdueMaterialAlerts(tx: Prisma.TransactionClient, 
   if (!locked.length) return 0
   const row = await tx.learningMaterialMilestone.findFirst({
     where: { id: materialId, ...dueMaterial(now) },
-    select: { id: true, title: true, semester: true, dueAt: true, status: true, plan: {
+    select: { id: true, title: true, programId: true, semester: true, dueAt: true, status: true, plan: {
       select: { supervisorId: true, program: { select: { titleAr: true } } },
     } },
   })
   if (!row) return 0
+  // An assigned intake shares the material's explicit due date. A revoked
+  // assignment, mismatched revision, or unavailable source is not actionable.
+  const intake = row.status === 'EXPECTED' ? await tx.learningMaterialIntake.findFirst({
+    where: {
+      materialId: row.id, active: true,
+      assignment: { active: true, lecturer: { role: 'SUPERVISOR', status: 'ACTIVE' },
+        cohort: { programId: row.programId, status: { not: 'CANCELLED' } } },
+      sourceBook: { programId: row.programId, AND: [
+        { OR: [{ semester: row.semester }, { semester: null }] },
+        { OR: [{ link: { not: '' } }, { storageKey: { not: '' } }, { fileUrl: { not: '' } }, { data: { not: '' } }] },
+      ] },
+    },
+    select: { cohortId: true, lecturerId: true, assignmentRevision: true, assignment: { select: { revision: true } } },
+  }) : null
+  let activeIntake: typeof intake = null
+  if (intake && intake.assignmentRevision === intake.assignment.revision && intake.lecturerId !== row.plan.supervisorId) {
+    // Serialize the final check against assignment revoke/update. Holding a share
+    // lock does not block unrelated assignments or widen the lecturer's scope.
+    const [current] = await tx.$queryRaw<{ active: boolean }[]>`
+      SELECT active FROM "LearningCohortLecturerAssignment"
+      WHERE "cohortId" = ${intake.cohortId} AND "lecturerId" = ${intake.lecturerId}
+        AND active AND revision = ${intake.assignmentRevision}
+      FOR SHARE
+    `
+    if (current?.active) activeIntake = intake
+  }
+  const assignedLecturerId = activeIntake?.lecturerId
   const recipients = await tx.user.findMany({
-    where: { status: 'ACTIVE', OR: [{ role: 'ADMIN' }, { role: 'SUPERVISOR', id: row.plan.supervisorId }] },
+    where: { status: 'ACTIVE', OR: [{ role: 'ADMIN' }, { role: 'SUPERVISOR', id: row.plan.supervisorId },
+      ...(assignedLecturerId ? [{ role: 'SUPERVISOR' as const, id: assignedLecturerId }] : [])] },
     select: { id: true, email: true, role: true },
   })
   const missingSource = row.status !== 'EXPECTED'
@@ -38,16 +66,23 @@ export async function recordOverdueMaterialAlerts(tx: Prisma.TransactionClient, 
   for (const user of recipients) {
     if (isAactTestEmail(user.email)) continue
     const link = user.role === 'ADMIN' ? '/?view=admin&tab=learning-plans' : 'supervisor'
+    const isAssigned = user.id === assignedLecturerId
+    const kind = isAssigned ? 'LEARNING_ASSIGNED_MATERIAL_OVERDUE' : 'LEARNING_MATERIAL_OVERDUE'
+    const noticeTitle = isAssigned ? 'تأخر موعد تسليم مادة مكلّف بها' : title
+    const noticeBody = isAssigned
+      ? `برنامج «${row.plan.program.titleAr}» · مادة «${row.title}». انتهى موعد التسليم المسجّل؛ راجع مواد الدفعات المكلّف بتسليمها.`
+      : body
+    const noticeSuffix = isAssigned && activeIntake ? `:assigned:${activeIntake.assignmentRevision}` : missingSource ? ':missing-source' : ''
     const saved = await tx.notificationOutbox.createMany({
       data: [{
-        idempotencyKey: `learning-material-overdue:${row.id}:${row.dueAt.toISOString()}:${user.id}${missingSource ? ':missing-source' : ''}`,
-        recipientUserId: user.id, kind: 'LEARNING_MATERIAL_OVERDUE', title, body, link,
+        idempotencyKey: `learning-material-overdue:${row.id}:${row.dueAt.toISOString()}:${user.id}${noticeSuffix}`,
+        recipientUserId: user.id, kind, title: noticeTitle, body: noticeBody, link,
         status: 'SENT', emailStatus: 'SKIPPED', sentAt: now,
       }],
       skipDuplicates: true,
     })
     if (!saved.count) continue
-    await tx.notification.create({ data: { userId: user.id, type: 'LEARNING_MATERIAL_OVERDUE', title, body, link } })
+    await tx.notification.create({ data: { userId: user.id, type: kind, title: noticeTitle, body: noticeBody, link } })
     count++
   }
   return count

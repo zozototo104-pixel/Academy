@@ -7,23 +7,28 @@ const dueAt = new Date('2026-12-04T10:00:00Z')
 
 function fixture(status = 'EXPECTED', deadline = dueAt, active = true, approved = true, bookId: string | null = status === 'EXPECTED' ? null : 'linked-book') {
   let missing = false
+  let revoked = false
+  let intake: { cohortId: string; lecturerId: string; assignmentRevision: number; assignment: { revision: number } } | null = null
   const keys = new Set<string>()
   const notices: Array<{ userId: string }> = []
   const users = [
     { id:'admin', role:'ADMIN', email:'admin@example.test', status:'ACTIVE' },
     { id:'owner', role:'SUPERVISOR', email:'owner@example.test', status:'ACTIVE' },
+    { id:'lecturer', role:'SUPERVISOR', email:'lecturer@example.test', status:'ACTIVE' },
     { id:'other', role:'SUPERVISOR', email:'other@example.test', status:'ACTIVE' },
     { id:'inactive', role:'ADMIN', email:'inactive@example.test', status:'SUSPENDED' },
     { id:'placeholder', role:'ADMIN', email:'placeholder@aact.test', status:'ACTIVE' },
   ]
   const tx = {
-    $queryRaw: async () => missing ? [] : [{ id:'material' }],
+    $queryRaw: async (sql:TemplateStringsArray) => sql[0].includes('LearningCohortLecturerAssignment')
+      ? (revoked ? [] : [{ active:true }]) : missing ? [] : [{ id:'material' }],
     learningMaterialMilestone: { findFirst: async ({ where }: any) => (
       (where.OR ? where.OR.some((rule: any) => typeof rule.status === 'string' ? rule.status === status : rule.status?.in.includes(status) && rule.bookId === bookId) : status === where.status) && deadline <= where.dueAt.lte &&
       approved === (where.plan.status === 'APPROVED') && active === where.plan.program.active
-      ? { id:'material', title:'كتاب تدريبي', semester:1, dueAt:deadline, status, plan:{ supervisorId:'owner', program:{ titleAr:'برنامج اختبار' } } }
+      ? { id:'material', title:'كتاب تدريبي', programId:'program', semester:1, dueAt:deadline, status, plan:{ supervisorId:'owner', program:{ titleAr:'برنامج اختبار' } } }
       : null
     ) },
+    learningMaterialIntake: { findFirst: async () => intake },
     user: { findMany: async ({ where }: any) => users.filter(u => u.status === where.status &&
       where.OR.some((rule: any) => rule.role === u.role && (rule.id === undefined || rule.id === u.id))) },
     notificationOutbox: { createMany: async ({ data, skipDuplicates }: any) => {
@@ -35,7 +40,7 @@ function fixture(status = 'EXPECTED', deadline = dueAt, active = true, approved 
     } },
     notification: { create: async ({ data }: any) => { notices.push(data) } },
   } as unknown as Prisma.TransactionClient
-  return { tx, notices, keys, setMissing: () => { missing = true } }
+  return { tx, notices, keys, setMissing: () => { missing = true }, revoke: () => { revoked = true }, assign: (revision:number) => { intake = { cohortId:'cohort', lecturerId:'lecturer', assignmentRevision:revision, assignment:{ revision:2 } } } }
 }
 
 describe('overdue teaching material alerts', () => {
@@ -45,6 +50,26 @@ describe('overdue teaching material alerts', () => {
     expect(await recordOverdueMaterialAlerts(f.tx, 'material', now)).toBe(0)
     expect(f.notices.map(n => n.userId)).toEqual(['admin','owner'])
     expect([...f.keys]).toEqual(['admin','owner'].map(id => `learning-material-overdue:material:${dueAt.toISOString()}:${id}`))
+  })
+
+  test('the currently assigned lecturer receives the existing overdue task once; stale or received tasks do not', async () => {
+    const live=fixture()
+    live.assign(2)
+    expect(await recordOverdueMaterialAlerts(live.tx, 'material', now)).toBe(3)
+    expect(await recordOverdueMaterialAlerts(live.tx, 'material', now)).toBe(0)
+    expect(live.notices.filter(n=>n.userId==='lecturer')).toHaveLength(1)
+    const stale=fixture()
+    stale.assign(1)
+    expect(await recordOverdueMaterialAlerts(stale.tx, 'material', now)).toBe(2)
+    expect(stale.notices.filter(n=>n.userId==='lecturer')).toHaveLength(0)
+    const revoked=fixture()
+    revoked.assign(2)
+    revoked.revoke()
+    expect(await recordOverdueMaterialAlerts(revoked.tx, 'material', now)).toBe(2)
+    expect(revoked.notices.filter(n=>n.userId==='lecturer')).toHaveLength(0)
+    const received=fixture('RECEIVED')
+    received.assign(2)
+    expect(await recordOverdueMaterialAlerts(received.tx, 'material', now)).toBe(0)
   })
 
   test('an overdue received or confirmed material with a removed source alerts once, without a new deadline', async () => {
@@ -117,10 +142,31 @@ pgTest('PostgreSQL rolls back an incomplete alert and deduplicates concurrent de
     expect(replay.filter(n => n > 0)).toHaveLength(1)
     expect(await db.notification.count({ where:{...visible,title:'مصدر مادة متأخرة غير متاح'} })).toBe(2)
 
+    const cohort=await db.learningCohort.create({data:{programId:tag,title:'QA intake cohort',planRevision:1,startPolicy:'MANUAL'}})
+    const assignment=await db.learningCohortLecturerAssignment.create({data:{cohortId:cohort.id,lecturerId:other,revision:2}})
+    const book=await db.book.create({data:{programId:tag,title:'Assigned source',semester:1,link:'https://example.test/assigned'}})
+    const cases=[tag+'-assigned',tag+'-stale',tag+'-revoked']
+    await db.learningMaterialMilestone.createMany({data:cases.map(id=>({id,programId:tag,title:id,semester:1,dueAt}))})
+    await db.learningMaterialIntake.createMany({data:cases.map((materialId,i)=>({
+      materialId,cohortId:cohort.id,lecturerId:other,sourceBookId:book.id,
+      assignmentRevision:i===1?assignment.revision-1:assignment.revision,active:i!==2,
+    }))})
+    const run=(id:string)=>db.$transaction(tx=>recordOverdueMaterialAlerts(tx,id,now))
+    for(const id of cases)await run(id)
+    expect(await run(cases[0])).toBe(0)
+    const tasks=await db.notification.findMany({where:{userId:other,type:'LEARNING_ASSIGNED_MATERIAL_OVERDUE'}})
+    expect(tasks).toHaveLength(1)
+    expect(tasks[0].body).toContain(cases[0])
+    expect(tasks[0].body).not.toContain(cases[1])
+
+
   } finally {
     await db.notification.deleteMany({ where: { type:'LEARNING_MATERIAL_OVERDUE', body: { contains:tag } } })
     await db.notification.deleteMany({ where: visible })
-    await db.notificationOutbox.deleteMany({ where: events })
+    await db.notification.deleteMany({ where:{type:'LEARNING_ASSIGNED_MATERIAL_OVERDUE',userId:{in:users}} })
+    await db.notificationOutbox.deleteMany({ where:{idempotencyKey:{startsWith:`learning-material-overdue:${tag}`}} })
+    await db.learningMaterialIntake.deleteMany({ where:{material:{programId:tag}} })
+    await db.learningCohortLecturerAssignment.deleteMany({ where:{cohort:{programId:tag}} })
     await db.program.deleteMany({ where: { id:tag } })
     await db.user.deleteMany({ where: { id: { in:users } } })
     await db.$disconnect()
