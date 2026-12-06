@@ -139,3 +139,64 @@ createRoot(document.getElementById('root')!).render(<LearningCohortsWorkspace pr
   } finally {rmSync(dir,{recursive:true,force:true})}
 })
 
+test('isolated flexible learning workspaces: complete question evidence opens on demand without clipping', async ({ page }) => {
+  const dir = mkdtempSync(join(process.cwd(), '.question-evidence-browser-'))
+  const origin = 'http://question-evidence.test'
+  let loads = 0
+  const fullEvidence = 'دليل تجريبي طويل. '.repeat(24) + 'نهاية الدليل الكاملة.'
+  const verifierReason = 'سبب التحقق. '.repeat(32) + 'نهاية السبب الكاملة.'
+  const consoleErrors: string[] = []
+  page.on('pageerror', error => consoleErrors.push(error.message))
+  try {
+    const entry = join(dir, 'fixture.tsx'), output = join(dir, 'fixture.js')
+    writeFileSync(entry, `import {createRoot} from 'react-dom/client'
+import {QuestionBankEvidenceDetails} from '@/components/aact/QuestionBankEvidenceDetails'
+createRoot(document.getElementById('root')!).render(<QuestionBankEvidenceDetails questionId="fixture"/>)`)
+    execFileSync('bun', ['build', entry, '--target=browser', '--format=esm', '--define', 'process.env.NODE_ENV="production"', '--outfile=' + output])
+    const requireModule = createRequire(join(process.cwd(), 'package.json'))
+    const tailwind = requireModule('@tailwindcss/postcss')
+    const cssPath = join(process.cwd(), 'src/app/globals.css')
+    const css = (await requireModule('postcss')([(tailwind.default ?? tailwind)({ base: process.cwd() })]).process(readFileSync(cssPath, 'utf8'), { from: cssPath })).css
+    const script = readFileSync(output, 'utf8')
+    await page.route('**/*', async route => {
+      const url = new URL(route.request().url())
+      if (url.origin !== origin) return route.abort()
+      if (url.pathname === '/') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><main id="root" class="p-3"></main><script type="module" src="/fixture.js"></script></html>' })
+      if (url.pathname === '/fixture.css') return route.fulfill({ contentType: 'text/css', body: css })
+      if (url.pathname === '/fixture.js') return route.fulfill({ contentType: 'application/javascript', body: script })
+      if (url.pathname === '/api/admin/question-bank/fixture') {
+        expect(route.request().method()).toBe('GET')
+        loads++
+        if (loads === 1) return route.fulfill({ status: 503, json: { error: 'Fixture retry' } })
+        return route.fulfill({ json: {
+          item: { id: 'fixture', linkedBookTitle: 'مرجع الاختبار', sourceEvidence: fullEvidence,
+            programExamCognitiveSkillAllowed: false, verification: { model: 'fixture-verifier', verifiedAt: '2026-12-06T16:15:00Z', reason: verifierReason } },
+        } })
+      }
+      return route.fulfill({ status: 204 })
+    })
+    for (const width of [320, 400, 1348]) {
+      const priorLoads = loads
+      await page.setViewportSize({ width, height: 800 })
+      await page.goto(origin)
+      const open = page.getByRole('button', { name: 'عرض الدليل الكامل والتحقق' })
+      await expect(open).toBeVisible()
+      expect(loads).toBe(priorLoads)
+      await open.click()
+      if (width === 320) {
+        await expect(page.getByRole('alert')).toContainText('تعذر تحميل تفاصيل الدليل')
+        await open.click()
+      }
+      await expect(page.getByText(fullEvidence, { exact: false })).toBeVisible()
+      await expect(page.getByText(verifierReason, { exact: false })).toBeVisible()
+      await expect(page.getByText('مرجع الاختبار', { exact: false })).toBeVisible()
+      await expect(page.getByText(/لا تدخل في اختيار أسئلة امتحان البرنامج/)).toBeVisible()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+      await page.getByRole('button', { name: 'إخفاء تفاصيل الدليل' }).click()
+      await expect(page.getByText('نهاية الدليل الكاملة.', { exact: false })).toHaveCount(0)
+    }
+    expect(loads).toBe(4)
+    expect(consoleErrors).toEqual([])
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
