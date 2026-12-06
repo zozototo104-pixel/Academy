@@ -13,8 +13,10 @@ type GapClassification = 'DATA_ERROR' | 'AI_ONLY' | 'NEVER_ASSIGNED'
 
 function classify(status: string, supervisionMode: string, supervisorAt: Date | null): GapClassification {
   if (supervisionMode === 'HYBRID' || supervisionMode === 'HUMAN') return 'DATA_ERROR'
-  if (status === 'THESIS') return 'DATA_ERROR'
+  // القرار الإداري الصريح بالإشراف الذكي فقط أولًا: طلب أطروحة عيّنه
+  // الإداري AI-only ليس خطأ بيانات ولو كانت حالته THESIS.
   if (supervisorAt && supervisionMode === 'AI') return 'AI_ONLY'
+  if (status === 'THESIS') return 'DATA_ERROR'
   return 'NEVER_ASSIGNED'
 }
 
