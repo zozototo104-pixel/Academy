@@ -104,6 +104,17 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   actor=admin
   const date=new Date(Date.now()+86400000)
   actor=supervisor
+  const waitingEligibility = async () => {
+    const response = await cohorts.GET(request('learning-cohorts?programId='+pid))
+    expect(response.status).toBe(200)
+    const roster = (await response.json()).cohorts.find((row:{id:string})=>row.id===c.id)
+    return roster.waiting.find((row:{admissionId:string})=>row.admissionId===ids[0]).eligible
+  }
+  expect(await waitingEligibility()).toBe(true)
+  await raw.payment.updateMany({where:{admissionId:ids[0],purpose:'TUITION'},data:{status:'UNPAID'}})
+  expect(await waitingEligibility()).toBe(false)
+  await raw.payment.updateMany({where:{admissionId:ids[0],purpose:'TUITION'},data:{status:'PAID'}})
+  expect(await waitingEligibility()).toBe(true)
   const tooFew=await change(2,'recommend',{scheduledStartAt:date.toISOString()})
   expect(tooFew.status).toBe(409)
   expect((await tooFew.json()).issues).toContain('minimumStudents')
