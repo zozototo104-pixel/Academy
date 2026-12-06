@@ -345,10 +345,13 @@ export function ApplyView() {
   const [replacementLoading, setReplacementLoading] = useState<string | null>(null)
   const fileInputs = useRef<Record<string, HTMLInputElement | null>>({})
 
-  const statusLabelFor = (statusValue: string, fallbackLabel?: string) => {
+  const statusLabelFor = (app: {status: string; statusLabel?: string; payments?: TrackedInvoice[]}) => {
+    const statusValue = app.status
+    const fallbackLabel = app.statusLabel
     const base = STATUS_LABEL[statusValue] || { text: fallbackLabel || statusValue, cls: 'bg-slate-100 text-slate-600' }
     if (statusValue === 'AWAITING_FEE') {
-      return { ...base, text: `بانتظار سداد رسوم التقديم (${applicationFee}$)` }
+      const feeInvoice = app.payments?.find(p => p.purpose === 'APPLICATION_FEE' && !isSettledInvoice(p))
+      return { ...base, text: `بانتظار سداد رسوم التقديم (${feeInvoice?.amount ?? applicationFee}$)` }
     }
     if (statusValue === 'AWAITING_TUITION' && fallbackLabel && fallbackLabel !== statusValue) return { ...base, text: fallbackLabel }
     return base
@@ -731,7 +734,7 @@ export function ApplyView() {
 
   const renderAdmissionStatusCard = (app: any) => {
     const isStudyApp = app.isStudyProgram !== false
-    const baseStatus = statusLabelFor(app.status, app.statusLabel || app.status)
+    const baseStatus = statusLabelFor(app)
     const status = !isStudyApp && app.status === 'RESULT_APPROVED'
       ? { text: 'تم اعتماد الخدمة', cls: 'bg-emerald-100 text-emerald-700' }
       : !isStudyApp && app.status === 'CERTIFIED'
@@ -743,11 +746,11 @@ export function ApplyView() {
     const hasTuitionProgress = isStudyApp && !!tuitionPlan && tuitionPlan.totalTuition > 0 && (tuitionPlan.paidTuition > 0 || hasInstallmentInvoices)
     const invoices = rawInvoices.filter((p) => !(hasTuitionProgress && p.purpose === 'TUITION' && !isSettledInvoice(p)))
     const unpaid = invoices.filter((p) => !isSettledInvoice(p))
-    const applicationFee = unpaid.find((p) => p.purpose === 'APPLICATION_FEE') || null
+    const feeInvoice = unpaid.find((p) => p.purpose === 'APPLICATION_FEE') || null
     const installmentPayable = unpaid.find((p) => p.purpose === 'TUITION_INSTALLMENT') || null
     const fullTuitionPayable = hasTuitionProgress ? null : (unpaid.find((p) => p.purpose === 'TUITION') || null)
     const tuition = installmentPayable || fullTuitionPayable || unpaid.find((p) => p.purpose !== 'APPLICATION_FEE') || null
-    const payable = app.status === 'AWAITING_TUITION' ? tuition : app.status === 'AWAITING_FEE' ? applicationFee : (tuition || applicationFee)
+    const payable = app.status === 'AWAITING_TUITION' ? tuition : app.status === 'AWAITING_FEE' ? feeInvoice : (tuition || feeInvoice)
     const isStudyFinalActive = isStudyApp && ['SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED', 'CERTIFIED'].includes(app.status)
     const isServiceApproved = !isStudyApp && ['RESULT_APPROVED', 'CERTIFIED'].includes(app.status)
     const tuitionSummaryActive = hasTuitionProgress && !!tuitionPlan && tuitionPlan.totalTuition > 0
@@ -762,7 +765,7 @@ export function ApplyView() {
         : app.status === 'UNDER_REVIEW'
           ? (isStudyApp ? 'طلبك قيد دراسة الإدارة' : 'طلب الخدمة قيد مراجعة الإدارة')
           : app.status === 'AWAITING_FEE'
-            ? `تم استلام طلبك — بانتظار رسوم التقديم (${applicationFee}$)`
+            ? `تم استلام طلبك — ${baseStatus.text}`
             : isStudyFinalActive && isStudyApp
               ? 'تم تفعيل قيدك الدراسي'
               : isServiceApproved
@@ -1028,7 +1031,7 @@ export function ApplyView() {
                     </div>
                     <div className="grid gap-2">
                       {recentApplications.map((app: any) => {
-                        const status = statusLabelFor(app.status, app.statusLabel || app.status)
+                        const status = statusLabelFor(app)
                         return (
                           <div key={app.reference} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-xs">
                             <div className="min-w-0">
@@ -1320,8 +1323,8 @@ export function ApplyView() {
                         <div className="mt-1 text-base font-black text-[#0f2b46]">{tracked.fullName}</div>
                         <div className="text-xs font-semibold text-slate-600">{tracked.program}</div>
                       </div>
-                      <span className={`rounded-full px-4 py-1.5 text-xs font-black ${statusLabelFor(tracked.status, tracked.statusLabel || tracked.status).cls}`}>
-                        {statusLabelFor(tracked.status, tracked.statusLabel || tracked.status).text}
+                      <span className={`rounded-full px-4 py-1.5 text-xs font-black ${statusLabelFor(tracked).cls}`}>
+                        {statusLabelFor(tracked).text}
                       </span>
                     </div>
                     {tracked.supervisorName && <p className="mt-2 text-xs font-bold text-purple-600">المشرف الأكاديمي: {tracked.supervisorName}</p>}
