@@ -665,13 +665,15 @@ export async function GET(req: NextRequest) {
     const trackingPhoneLast4 = req.nextUrl.searchParams.get('phoneLast4') || req.nextUrl.searchParams.get('phone')
     const include: any = {
       supervisor: { select: { name: true } },
-      programRef: { select: { slug: true, category: true, titleAr: true, admissionRules: true } },
+      programRef: { select: { slug: true, category: true, titleAr: true, admissionRules: true, learningPlan: { select: { deferredEnrollmentEnabled: true } } } },
+      learningWaitingRegistration: { select: { activatedAt: true } },
       specializationProgram: { select: { id: true, titleAr: true, titleEn: true, category: true } },
       files: { select: { id: true, docType: true, fileName: true, size: true, storageKey: true } },
       payments: {
         select: {
           invoiceNo: true, purpose: true, amount: true, amountCents: true, status: true,
           description: true, receiptNo: true, paidAt: true, createdAt: true,
+          originalAmount: true, originalAmountCents: true, waivedAmount: true, waivedAmountCents: true, waiverType: true, waiverStatus: true,
         },
         orderBy: { createdAt: 'desc' as const },
       },
@@ -703,6 +705,11 @@ export async function GET(req: NextRequest) {
         halfRequired: roundMoney(totalTuition / 2),
         finalRequired: totalTuition,
       } : null
+      let cohortRegistration: 'RESERVED' | 'DEFERRED' | null = null
+      if (isStudyProgram && app.status === 'AWAITING_TUITION') {
+        if (app.learningWaitingRegistration?.activatedAt === null) cohortRegistration = 'RESERVED'
+        else if (!app.learningWaitingRegistration && app.programRef?.learningPlan?.deferredEnrollmentEnabled) cohortRegistration = 'DEFERRED'
+      }
       const documentReplacementRequest = extractAdmissionDocumentReplacement(app.notes)
       const docRequirements = resolveProgramAdmissionDocumentRequirements(app.programRef, (app.files || []).map((f: any) => f.docType))
       return {
@@ -717,8 +724,9 @@ export async function GET(req: NextRequest) {
       requestLabel: flow?.title || (isStudyProgram ? 'طلب التحاق دراسي' : 'طلب خدمة مهنية'),
       isStudyProgram,
       serviceWorkflow,
+      cohortRegistration,
       status: app.status,
-      statusLabel: STATUS_LABEL[app.status] || app.status,
+      statusLabel: cohortRegistration === 'RESERVED' ? 'مقعد انتظار — بانتظار إطلاق الدفعة' : STATUS_LABEL[app.status] || app.status,
       supervisorName: app.supervisor?.name || null,
       thesisDeadline: app.thesisDeadline,
       createdAt: app.createdAt,
@@ -743,7 +751,11 @@ export async function GET(req: NextRequest) {
               : app.status === 'UNDER_REVIEW'
                 ? 'ملفك قيد دراسة الإدارة. ستصلك رسالة عند صدور قرار القبول أو تعليمات المتابعة.'
                 : app.status === 'AWAITING_TUITION'
-                  ? 'تمت الموافقة المبدئية. يرجى سداد الرسوم الدراسية لاستكمال التسجيل النهائي والدخول للبرنامج.'
+                  ? cohortRegistration === 'RESERVED'
+                    ? 'حُجز لك مقعد انتظار. تبدأ الدراسة ومدتها عند إطلاق الدفعة.'
+                    : cohortRegistration === 'DEFERRED'
+                      ? 'تم قبول طلبك. استكمل المتطلبات المالية لحجز مقعد انتظار. تبدأ الدراسة عند إطلاق الدفعة.'
+                      : 'تمت الموافقة المبدئية. يرجى سداد الرسوم الدراسية لاستكمال التسجيل النهائي والدخول للبرنامج.'
                   : app.status === 'SUPERVISOR_ASSIGNED' || app.status === 'THESIS'
                     ? 'تم تفعيل قيدك الدراسي. يمكنك متابعة البرنامج من بوابة الطالب.'
                     : app.status === 'REJECTED'
