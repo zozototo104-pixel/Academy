@@ -144,6 +144,7 @@ test('isolated flexible learning workspaces record an inbox review and show its 
   const dir = mkdtempSync(join(process.cwd(), '.waiting-review-'))
   const origin = 'http://localhost:8124'
   let review: { outcome: string; reason: string } | null = null
+  let settlement: 'PAID_RECORD_PRESENT' | 'NO_PAID_RECORD_OBSERVED' = 'PAID_RECORD_PRESENT'
   const writes: unknown[] = []
   try {
     const entry = join(dir, 'fixture.tsx')
@@ -168,14 +169,18 @@ createRoot(document.getElementById('root')).render(student ? <StudentLearningWai
           review = payload.review
           return route.fulfill({ json: { ok: true, review } })
         }
-        const waiting = { ...base, id: 'qa-waiting', subject: 'طلب انتظار QA', handled: !!review, waitingRequest: { review } }
+        const waiting = { ...base, id: 'qa-waiting', subject: 'طلب انتظار QA', handled: !!review,
+          waitingRequest: { review, ...(review?.outcome === 'ACCEPT_FOR_PROCESSING' && { settlement }) },
+        }
         const generic = { ...base, id: 'qa-generic', subject: 'رسالة عامة QA', handled: false }
         const status = url.searchParams.get('status')
         const messages = [waiting, generic].filter(row => status === 'OPEN' ? !row.handled : status === 'HANDLED' ? row.handled : true)
         return route.fulfill({ json: { messages, total: messages.length } })
       }
       if (url.pathname === '/api/my/learning-waiting-requests' && route.request().method() === 'GET') {
-        return route.fulfill({ json: { requests: [{ id: 'qa-request', kind: 'DEFER', status: review ? 'HANDLED' : 'SUBMITTED', createdAt: base.createdAt, ...(review ? { review } : {}) }] } })
+        return route.fulfill({ json: { requests: [{ id: 'qa-request', kind: review?.outcome === 'ACCEPT_FOR_PROCESSING' ? 'TRANSFER' : 'DEFER',
+          status: review ? 'HANDLED' : 'SUBMITTED', createdAt: base.createdAt, ...(review ? { review } : {}),
+        }] } })
       }
       return route.abort()
     })
@@ -198,10 +203,26 @@ createRoot(document.getElementById('root')).render(student ? <StudentLearningWai
       await reviewSubmit.click()
       await expect(page.getByRole('heading', { name: 'طلب انتظار QA' })).toHaveCount(0)
       expect(writes).toEqual([{ id: 'qa-waiting', review: { outcome, reason } }])
+      if (outcome === 'ACCEPT_FOR_PROCESSING') {
+        for (const state of ['PAID_RECORD_PRESENT', 'NO_PAID_RECORD_OBSERVED'] as const) {
+          settlement = state
+          await page.goto(origin)
+          await page.getByRole('combobox').filter({ hasText: 'الجديدة/المفتوحة' }).click()
+          await page.getByRole('option', { name: 'المعالجة', exact: true }).click()
+          await expect(page.getByText('مراجعة سجل الرسوم قبل بدء الدراسة')).toBeVisible()
+          await expect(page.getByText(state === 'PAID_RECORD_PRESENT'
+            ? 'يوجد قيد سداد نقدي للرسوم الدراسية في السجل.'
+            : 'لم نجد قيد سداد نقدي مثبت للرسوم الدراسية في هذا الطلب.')).toBeVisible()
+          await expect(page.getByText(/لا يمكن تأكيد مبلغ متاح/)).toBeVisible()
+          await expect(page.getByRole('button', { name: /تنفيذ.*(النقل|الاسترداد)|ردّ المبلغ/ })).toHaveCount(0)
+          expect(writes).toHaveLength(1)
+        }
+      }
       await page.goto(origin + '/?role=student')
       await page.getByRole('button', { name: 'طلب تأجيل أو انتقال أو إلغاء' }).click()
-      await expect(page.getByText(new RegExp('تأجيل: ' + label))).toBeVisible()
+      await expect(page.getByText(new RegExp((outcome === 'ACCEPT_FOR_PROCESSING' ? 'انتقال إلى دفعة أخرى: ' : 'تأجيل: ') + label))).toBeVisible()
       await expect(page.getByText('السبب: ' + reason)).toBeVisible()
+      await expect(page.getByText('مراجعة سجل الرسوم قبل بدء الدراسة')).toHaveCount(0)
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })
