@@ -86,7 +86,14 @@ export async function POST(req: NextRequest) {
     }
     if (exam.status !== 'GENERATING') await db.programExam.update({ where: { id: exam.id, status: { not: 'READY' } }, data: { status: 'GENERATING', errorNote: null } })
     const result = await advanceProgramExamFromVerifiedBank(exam.id, { manual: action !== 'kick' })
-    await audit({ id: admin.id, name: admin.name }, resumed ? 'RESUME_PROGRAM_EXAM_FROM_VERIFIED_BANK' : 'GENERATE_PROGRAM_EXAM_FROM_VERIFIED_BANK', 'ProgramExam', exam.id, `استكمال تراكمي من بنك المعرفة V2: ${result.questionCount}/${PROGRAM_EXAM_TARGET}`)
+    // A periodic UI kick is not an administrator reissuing the resume command.
+    // Keep audit events for human decisions and meaningful automated outcomes.
+    if (action !== 'kick' || result.inserted > 0 || result.status !== exam.status || result.done) {
+      const event = action === 'kick'
+        ? 'ADVANCE_PROGRAM_EXAM_FROM_VERIFIED_BANK'
+        : resumed ? 'RESUME_PROGRAM_EXAM_FROM_VERIFIED_BANK' : 'GENERATE_PROGRAM_EXAM_FROM_VERIFIED_BANK'
+      await audit({ id: admin.id, name: admin.name }, event, 'ProgramExam', exam.id, `استكمال تراكمي من بنك المعرفة V2: ${result.questionCount}/${PROGRAM_EXAM_TARGET}`)
+    }
     return NextResponse.json({ ...result, resumed, existingQuestions: result.questionCount - result.inserted, booksCount: null, unitBreakdown })
   } catch (error: unknown) {
     if (error instanceof Error && error.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
