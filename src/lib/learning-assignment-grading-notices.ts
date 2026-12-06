@@ -15,9 +15,13 @@ export function assignmentGradingCutoff(value: string | undefined, now: Date) {
   return Number.isFinite(cutoff.getTime()) ? cutoff : null
 }
 
+export function isAssignmentGradingOverdue(submittedAt: Date, cutoff: Date) {
+  return submittedAt.getTime() < cutoff.getTime()
+}
+
 function ungradedWhere(cutoff: Date): Prisma.AssignmentSubmissionWhereInput {
   return {
-    status: 'SUBMITTED', score: null, gradedAt: null, submittedAt: { lte: cutoff },
+    status: 'SUBMITTED', score: null, gradedAt: null, submittedAt: { lt: cutoff },
     user: { role: 'STUDENT', status: 'ACTIVE' },
     assignment: { status: 'PUBLISHED', program: { active: true, learningPlan: { status: 'APPROVED' } } },
   }

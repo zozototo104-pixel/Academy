@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { assignmentGradingCutoff, recordAssignmentGradingNotice } from '@/lib/learning-assignment-grading-notices'
+import { assignmentGradingCutoff, isAssignmentGradingOverdue, recordAssignmentGradingNotice } from '@/lib/learning-assignment-grading-notices'
 
 const now = new Date('2026-12-06T10:00:00Z')
 const at = (day: number) => new Date(`2026-12-0${day}T10:00:00Z`)
@@ -9,6 +9,12 @@ test('assignment grading alerts have no default and require a positive whole-day
     expect(assignmentGradingCutoff(value, now)).toBeNull()
   }
   expect(assignmentGradingCutoff('2', now)).toEqual(at(4))
+  const sevenDayCutoff = assignmentGradingCutoff('7', now)!
+  expect(sevenDayCutoff).toEqual(new Date('2026-11-29T10:00:00Z'))
+  // Strictly more than the configured duration: before and exact boundary do not fire; 1ms past fires.
+  expect(isAssignmentGradingOverdue(new Date(sevenDayCutoff.getTime() + 1), sevenDayCutoff)).toBe(false)
+  expect(isAssignmentGradingOverdue(sevenDayCutoff, sevenDayCutoff)).toBe(false)
+  expect(isAssignmentGradingOverdue(new Date(sevenDayCutoff.getTime() - 1), sevenDayCutoff)).toBe(true)
 })
 
 const databaseUrl = process.env.FLEXIBLE_LEARNING_TEST_DB
@@ -61,8 +67,10 @@ pgTest('assignment grading notices respect activation and current scope; concurr
     await db.learningCohortSupervision.create({ data: { cohortId, supervisorId: old } })
     await db.enrollment.create({ data: { id: enrollmentId, userId: student, programId } })
     await db.programAssignment.create({ data: { id: tag, programId, title: 'Internal QA assignment', description: 'QA' } })
+    const pastCutoff = new Date(at(4).getTime() - 1)
+    const beforeCutoff = new Date(at(4).getTime() + 1)
     await db.assignmentSubmission.create({ data: {
-      id: submissionId, assignmentId: tag, userId: student, submittedAt: at(4), answerText: 'CONFIDENTIAL FIXTURE ANSWER',
+      id: submissionId, assignmentId: tag, userId: student, submittedAt: pastCutoff, answerText: 'CONFIDENTIAL FIXTURE ANSWER',
     } })
     await db.admissionApplication.createMany({ data: [
       { ...app, id: olderAdmission, reference: olderAdmission, programId, createdAt: at(1), supervisorId: old },
@@ -93,7 +101,7 @@ pgTest('assignment grading notices respect activation and current scope; concurr
       throw Error('replay move fixture')
     })).rejects.toThrow('replay move fixture')
     // Do not infer that work predating every eligible membership belonged here.
-    await db.learningCohortMember.update({ where: membershipKey, data: { releasedAt: at(4) } })
+    await db.learningCohortMember.update({ where: membershipKey, data: { releasedAt: pastCutoff } })
     expect(await notify()).toBe(0)
     await db.learningCohortMember.delete({ where: { cohortId_enrollmentId: { cohortId: moved, enrollmentId } } })
     await db.learningCohortMember.update({ where: membershipKey, data: { releasedAt: null } })
@@ -103,9 +111,11 @@ pgTest('assignment grading notices respect activation and current scope; concurr
     expect(await notify()).toBe(0)
     await db.assignmentSubmission.update({ where: { id: submissionId }, data: { score: null, gradedAt: at(3) } })
     expect(await notify()).toBe(0)
-    await db.assignmentSubmission.update({ where: { id: submissionId }, data: { gradedAt: null, submittedAt: at(5) } })
-    expect(await notify()).toBe(0) // Has not met the configured age.
+    await db.assignmentSubmission.update({ where: { id: submissionId }, data: { gradedAt: null, submittedAt: beforeCutoff } })
+    expect(await notify()).toBe(0) // Before threshold: must not notify.
     await db.assignmentSubmission.update({ where: { id: submissionId }, data: { submittedAt: at(4) } })
+    expect(await notify()).toBe(0) // Exact threshold boundary: must require strictly more than configured days.
+    await db.assignmentSubmission.update({ where: { id: submissionId }, data: { submittedAt: pastCutoff } })
     await expect(db.$transaction(async tx => {
       await recordAssignmentGradingNotice(tx, submissionId, now, at(4))
       throw Error('synthetic rollback')
@@ -129,7 +139,7 @@ pgTest('assignment grading notices respect activation and current scope; concurr
     expect(await recipients()).toEqual([admin, admin, supervisor].sort())
     expect(await notify(at(8), at(6))).toBe(0)
 
-    await db.assignmentSubmission.update({ where: { id: submissionId }, data: { submittedAt: at(6) } })
+    await db.assignmentSubmission.update({ where: { id: submissionId }, data: { submittedAt: new Date(at(6).getTime() - 1) } })
     await db.learningCohortMember.update({
       where: { cohortId_enrollmentId: { cohortId, enrollmentId } }, data: { releasedAt: at(7) },
     })
