@@ -24,7 +24,7 @@ export async function eligibleWaitingAdmissions(tx: Prisma.TransactionClient, pr
       id: { in: ids }, programId, approvedAt: { not: null }, status: 'AWAITING_TUITION',
       user: { role: 'STUDENT', status: 'ACTIVE', enrollments: { none: { programId } } },
     },
-    select: { id: true, userId: true, supervisorId: true, thesisDeadline: true, email: true, fullName: true,
+    select: { id: true, userId: true, supervisorId: true, supervisorAt: true, supervisionMode: true, thesisDeadline: true, email: true, fullName: true,
       payments: { select: TUITION_PAYMENT_SELECT }, programRef: { select: { price: true } } },
   }) : []
   const appeals = applications.length ? await tx.tuitionInstallmentAppeal.findMany({
