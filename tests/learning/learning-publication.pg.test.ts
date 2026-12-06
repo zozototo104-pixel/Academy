@@ -307,8 +307,8 @@ pgTest('the migration restores only documented consent and pre-existing library 
       await tx.$executeRawUnsafe(statement)
     }
 
-    expect(await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE "deferredStudyProgramId" = "programId"`).toEqual([{id:'signed'}])
-    expect(await tx.$queryRaw`SELECT id FROM "Book" WHERE "availableToLegacyStudents"`).toEqual([{id:'old'}])
-    expect(await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE "legacyBookAccess"`).toEqual([{id:'old'}])
+    expect(await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "AdmissionApplication" WHERE "deferredStudyProgramId" = "programId"`).toEqual([{id:'signed'}])
+    expect(await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Book" WHERE "availableToLegacyStudents"`).toEqual([{id:'old'}])
+    expect(await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Enrollment" WHERE "legacyBookAccess"`).toEqual([{id:'old'}])
   })
 })
