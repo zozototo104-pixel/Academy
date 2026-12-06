@@ -44,3 +44,72 @@ createRoot(document.getElementById('root')).render(<ApplyView />)`)
     rmSync(dir,{recursive:true,force:true})
   }
 })
+
+
+test('isolated flexible learning workspaces keep waiting request retry keys scoped to the form payload', async ({ page }) => {
+  const dir = mkdtempSync(join(process.cwd(), '.waiting-request-'))
+  // Loopback is a secure context for the real form's crypto.randomUUID.
+  const origin = 'http://localhost:8123'
+  const posts: { admissionId: string; kind: string; reason: string; requestKey: string }[] = []
+  let releaseFirst!: () => void
+  const firstInFlight = new Promise<void>(resolve => { releaseFirst = resolve })
+  try {
+    const entry = join(dir, 'fixture.tsx')
+    const output = join(dir, 'fixture.js')
+    writeFileSync(entry, `import {createRoot} from 'react-dom/client'
+import {StudentLearningWaitingRequests} from '@/components/aact/StudentLearningWaitingRequests'
+createRoot(document.getElementById('root')).render(<StudentLearningWaitingRequests admissionId="admission-qa" />)`)
+    execFileSync('bun', ['build', entry, '--target=browser', '--format=esm', '--define', 'process.env.NODE_ENV="production"', '--outfile='+output])
+    const script = readFileSync(output, 'utf8')
+    await page.route('**/*', async route => {
+      const url = new URL(route.request().url())
+      if (url.origin !== origin) return route.abort()
+      if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<html dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/app.js"></script></html>' })
+      if (url.pathname === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: script })
+      if (url.pathname !== '/api/my/learning-waiting-requests') return route.abort()
+      if (route.request().method() === 'GET') return route.fulfill({ json: { requests: [] } })
+      const payload = route.request().postDataJSON()
+      const position = posts.push(payload)
+      if (position === 1) await firstInFlight
+      if (position < 3) return route.fulfill({ status: 503, json: { error: 'فشل تجريبي' } })
+      return route.fulfill({ status: 201, json: { request: {
+        id: 'waiting-qa', kind: payload.kind, status: 'SUBMITTED', createdAt: '2026-12-06T09:00:00Z',
+      } } })
+    })
+    await page.setViewportSize({ width: 390, height: 800 })
+    await page.goto(origin)
+    await page.getByRole('button', { name: 'طلب تأجيل أو انتقال أو إلغاء' }).click()
+    const reason = page.getByLabel('سبب الطلب')
+    const kind = page.getByLabel('نوع الطلب')
+    const submit = page.getByRole('button', { name: 'إرسال للمراجعة' })
+    await reason.fill(' سبب تجريبي ')
+    await expect(submit).toBeEnabled()
+    // Two form submissions in the same event turn, before React renders disabled fields.
+    await submit.evaluate((button: HTMLButtonElement) => {
+      const form = button.form!
+      for (let i = 0; i < 2; i++) form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    await expect.poll(() => posts.length).toBe(1)
+    await expect(reason).toBeDisabled()
+    await expect(kind).toBeDisabled()
+    await expect(submit).toBeDisabled()
+    releaseFirst()
+    await expect(page.getByRole('alert')).toHaveText('فشل تجريبي')
+    expect(posts).toHaveLength(1)
+    expect(posts[0]).toMatchObject({ admissionId: 'admission-qa', kind: 'DEFER', reason: 'سبب تجريبي' })
+    await submit.click()
+    await expect(page.getByRole('alert')).toHaveText('فشل تجريبي')
+    expect(posts).toHaveLength(2)
+    expect(posts[1]).toEqual(posts[0])
+    await reason.fill('سبب مصحح')
+    await submit.click()
+    await expect(page.getByRole('status')).toHaveText('وصل طلبك إلى صندوق الإدارة.')
+    expect(posts).toHaveLength(3)
+    expect(posts[2].reason).toBe('سبب مصحح')
+    expect(posts[2].requestKey).not.toBe(posts[0].requestKey)
+    await expect(page.getByText('تأجيل: بانتظار المعالجة')).toBeVisible()
+  } finally {
+    releaseFirst()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
