@@ -7,7 +7,9 @@
 export const ADMISSION_SUPERVISOR_PLAN_DERIVED = 'ADMISSION_SUPERVISOR_PLAN_DERIVED'
 
 type LinkingClient = {
-  programLearningPlan: {
+  // قد يكون العميل مُحاكى بلا programLearningPlan (اختبارات التسوية)؛
+  // غياب المندوب يعني لا اشتقاق، لا خطأ — والتفعيل يمضي كما اليوم.
+  programLearningPlan?: {
     findUnique: (args: any) => Promise<{ status: string; supervisorId: string; supervisor: { role: string; status: string } | null } | null>
   }
   auditLog: {
@@ -18,7 +20,7 @@ type LinkingClient = {
 /** مشرف الخطة المعتمدة والنشط، أو null — لا تخمين أبدًا. */
 export async function derivePlanSupervisorId(client: LinkingClient, programId: string | null | undefined): Promise<string | null> {
   if (!programId) return null
-  const plan = await client.programLearningPlan.findUnique({
+  const plan = await client.programLearningPlan?.findUnique({
     where: { programId },
     select: { status: true, supervisorId: true, supervisor: { select: { role: true, status: true } } },
   })
