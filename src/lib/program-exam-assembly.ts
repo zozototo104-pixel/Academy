@@ -156,7 +156,7 @@ function parseAiBackfill(raw: string): AcademicBackfillRow[] {
       return [{
         id,
         difficulty: DIFFICULTIES.has(difficulty) ? difficulty : undefined,
-        cognitiveSkill: SKILLS.has(cognitiveSkill) ? cognitiveSkill : undefined,
+        cognitiveSkill: programExamAllowsCognitiveSkill(cognitiveSkill) ? cognitiveSkill : undefined,
         correctRationale: String(item.correctRationale || '').trim().slice(0, 1000) || undefined,
         distractorRationales,
       }]
