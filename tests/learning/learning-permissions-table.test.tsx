@@ -18,7 +18,9 @@ describe('three-role permissions reference table (axis 2.2)', () => {
     expect(html).toContain('بلا مستندات دفع وبلا اعتماد مالي')
     expect(html).toContain('بلا نشر تلقائي وبلا اعتماد كتب')
     expect(html).toContain('سحب التكليف ينهي الوصول فورًا')
-    expect(html).toContain('overflow-x-auto')
+    expect(html).toContain('md:hidden')
+    expect(html).toContain('table-fixed')
+    expect(html).not.toContain('min-w-[640px]')
   })
 
   test('stays aligned with docs/learning-permissions.md and workspace mount', () => {
