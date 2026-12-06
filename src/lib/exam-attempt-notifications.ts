@@ -1,5 +1,6 @@
 import { notify, notifyAdmins } from '@/lib/notify'
-import { assignedSupervisorForStudent, studentHasHumanSupervisor } from '@/lib/supervisor-scope'
+import { db } from '@/lib/db'
+import { assignmentAdmissionOrder } from '@/lib/supervisor-assignment-roster'
 
 // إشعارات نتائج الامتحانات: الطالب يعرف فورًا أن نتيجته تحتاج مراجعة
 // المشرف أو أنها اعتُمدت، والإدارة والمشرف البشري يعرفان بالنتيجتين
@@ -12,11 +13,20 @@ export interface PreliminaryGrade {
   pendingCount: number
 }
 
-async function notifyAssignedSupervisor(studentId: string, title: string, body: string) {
+async function notifyAssignedSupervisor(studentId: string, programId: string | null, title: string, body: string) {
+  if (!programId) return
   try {
-    if (!(await studentHasHumanSupervisor(studentId))) return
-    const assigned = await assignedSupervisorForStudent(studentId)
-    if (assigned?.supervisorId) await notify(assigned.supervisorId, 'GENERAL', title, body)
+    // Resolve the latest admission for the exam's own program first. A
+    // current unassigned record must not fall back to an older supervisor.
+    const current = await db.admissionApplication.findFirst({
+      where: { userId: studentId, programId },
+      orderBy: assignmentAdmissionOrder,
+      select: { supervisor: { select: { id: true, role: true, status: true } } },
+    })
+    const supervisor = current?.supervisor
+    if (supervisor?.role === 'SUPERVISOR' && supervisor.status === 'ACTIVE') {
+      await notify(supervisor.id, 'GENERAL', title, body)
+    }
   } catch {
     // الإشعار لا يعطّل العمل الأصلي أبدًا.
   }
@@ -24,6 +34,7 @@ async function notifyAssignedSupervisor(studentId: string, title: string, body: 
 
 export async function notifyAttemptNeedsReview(input: {
   studentId: string
+  programId: string | null
   studentName?: string | null
   examTitle: string
   preliminary?: PreliminaryGrade | null
@@ -44,11 +55,12 @@ export async function notifyAttemptNeedsReview(input: {
   } catch {
     // إشعار الإدارة لا تعطّل التصحيح ولا بقية الإشعارات أبدًا.
   }
-  await notifyAssignedSupervisor(input.studentId, 'محاولة بانتظار تأكيدك', humansBody)
+  await notifyAssignedSupervisor(input.studentId, input.programId, 'محاولة بانتظار تأكيدك', humansBody)
 }
 
 export async function notifyAttemptGraded(input: {
   studentId: string
+  programId: string | null
   studentName?: string | null
   examTitle: string
   score: number
@@ -59,7 +71,7 @@ export async function notifyAttemptGraded(input: {
   } catch {
     // إشعار الإدارة لا تعطّل التصحيح ولا بقية الإشعارات أبدًا.
   }
-  await notifyAssignedSupervisor(input.studentId, 'نتيجة امتحان معتمدة لطالبك', body)
+  await notifyAssignedSupervisor(input.studentId, input.programId, 'نتيجة امتحان معتمدة لطالبك', body)
 }
 
 export async function notifyStudentReviewResolved(input: {

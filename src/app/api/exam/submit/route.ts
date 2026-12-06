@@ -419,7 +419,7 @@ export async function POST(req: NextRequest) {
       claimedUnitAttemptId = null
       const results = responseResults.sort((a, b) => a.order - b.order)
       const reviewResults = revealCorrectAnswers ? results : results.map(({ correctAnswerText, ...result }) => result)
-      await notifyAttemptNeedsReview({ studentId: user.id, studentName: user.name, examTitle: exam.title, preliminary })
+      await notifyAttemptNeedsReview({ studentId: user.id, programId: exam.unit.programId, studentName: user.name, examTitle: exam.title, preliminary })
       return NextResponse.json({ ok: true, status: 'NEEDS_REVIEW', attemptId: attempt.id, message: 'درجتك أولية — بانتظار تأكيد المشرف', maxAttempts, attemptsUsed: completedAttemptsBeforeSubmit + 1, preliminary, results: reviewResults }, { status: 202 })
     }
 
@@ -481,7 +481,7 @@ export async function POST(req: NextRequest) {
     const certificateNo = registration?.certificateNo || null
     // النتيجة الواثقة معتمدة فورًا — تُشعر الإدارة والمشرف البشري بها
     // مع بقاء خيار إعادة التصحيح من شاشات المراجعة.
-    await notifyAttemptGraded({ studentId: user.id, studentName: user.name, examTitle: exam.title, score: Math.round(percentage * 10) / 10 })
+    await notifyAttemptGraded({ studentId: user.id, programId: exam.unit.programId, studentName: user.name, examTitle: exam.title, score: Math.round(percentage * 10) / 10 })
     const results = responseResults.sort((a, b) => a.order - b.order)
     const finalResults = revealCorrectAnswers ? results : results.map(({ correctAnswerText, ...result }) => result)
 
@@ -520,9 +520,9 @@ export async function POST(req: NextRequest) {
           },
         })
         if (recovered.count === 1) {
-          const recoveredAttempt = await db.examAttempt.findUnique({ where: { id: claimedUnitAttemptId }, select: { userId: true, exam: { select: { title: true } } } }).catch(() => null)
+          const recoveredAttempt = await db.examAttempt.findUnique({ where: { id: claimedUnitAttemptId }, select: { userId: true, exam: { select: { title: true, unit: { select: { programId: true } } } } } }).catch(() => null)
           if (recoveredAttempt?.userId) {
-            await notifyAttemptNeedsReview({ studentId: recoveredAttempt.userId, examTitle: recoveredAttempt.exam?.title || 'اختبار الوحدة' })
+            await notifyAttemptNeedsReview({ studentId: recoveredAttempt.userId, programId: recoveredAttempt.exam?.unit?.programId ?? null, examTitle: recoveredAttempt.exam?.title || 'اختبار الوحدة' })
           }
           return NextResponse.json({
             ok: true,

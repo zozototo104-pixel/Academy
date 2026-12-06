@@ -23,6 +23,7 @@ knowledgeRows.push({ id: 'k-long', summary: 'ملخص عنصر طويل', excerp
 chunkRows.push({ id: 'chunk-long', text: longChunkText })
 
 const dbMock = {
+  admissionApplication: { findFirst: async () => ({ supervisor: hasHumanSupervisor ? { status: 'ACTIVE', role: 'SUPERVISOR', id: 'sup-1' } : null }) },
   bookKnowledgeItem: {
     findMany: async ({ where }: any) => knowledgeRows.filter((row) => where.id.in.includes(row.id)),
   },
@@ -94,11 +95,6 @@ mock.module('@/lib/notify', () => ({
   notify: async (...args: any[]) => { notifyCalls.push(args) },
   notifyAdmins: async (...args: any[]) => { adminCalls.push(args) },
 }))
-mock.module('@/lib/supervisor-scope', () => ({
-  assignedSupervisorForStudent: async () => ({ supervisorId: 'sup-1', supervisionMode: 'HUMAN' }),
-  studentHasHumanSupervisor: async () => hasHumanSupervisor,
-}))
-
 const notifications = await import('../../src/lib/exam-attempt-notifications')
 
 describe('exam attempt notifications', () => {
@@ -110,7 +106,7 @@ describe('exam attempt notifications', () => {
 
   test('review entry: student hears the preliminary grade, admins and the human supervisor hear about the pending review', async () => {
     await notifications.notifyAttemptNeedsReview({
-      studentId: 'stu-1', studentName: 'ريهام', examTitle: 'اختبار الوحدة',
+      studentId: 'stu-1', programId: 'fixture-program', studentName: 'ريهام', examTitle: 'اختبار الوحدة',
       preliminary: { gradedPoints: 17, gradedMaxPoints: 20, pendingCount: 1 },
     })
     const studentCall = notifyCalls.find((c) => c[0] === 'stu-1')
@@ -123,13 +119,13 @@ describe('exam attempt notifications', () => {
 
   test('review entry without a human supervisor: no supervisor notification', async () => {
     hasHumanSupervisor = false
-    await notifications.notifyAttemptNeedsReview({ studentId: 'stu-1', examTitle: 'اختبار الوحدة' })
+    await notifications.notifyAttemptNeedsReview({ studentId: 'stu-1', programId: 'fixture-program', examTitle: 'اختبار الوحدة' })
     expect(notifyCalls.some((c) => c[0] === 'sup-1')).toBe(false)
     expect(adminCalls.length).toBe(1)
   })
 
   test('graded result: admins and supervisor are notified, the student is not spammed (he sees it live)', async () => {
-    await notifications.notifyAttemptGraded({ studentId: 'stu-1', studentName: 'ريهام', examTitle: 'امتحان الفصل', score: 82.5 })
+    await notifications.notifyAttemptGraded({ studentId: 'stu-1', programId: 'fixture-program', studentName: 'ريهام', examTitle: 'امتحان الفصل', score: 82.5 })
     expect(adminCalls.length).toBe(1)
     expect(adminCalls[0][2]).toContain('82.5')
     expect(notifyCalls.some((c) => c[0] === 'sup-1')).toBe(true)
@@ -137,7 +133,7 @@ describe('exam attempt notifications', () => {
   })
 
   test('review resolution: the student hears the final approved score', async () => {
-    await notifications.notifyStudentReviewResolved({ studentId: 'stu-1', examTitle: 'اختبار الوحدة', score: 74 })
+    await notifications.notifyStudentReviewResolved({ studentId: 'stu-1', programId: 'fixture-program', examTitle: 'اختبار الوحدة', score: 74 })
     const studentCall = notifyCalls.find((c) => c[0] === 'stu-1')
     expect(studentCall).toBeTruthy()
     expect(studentCall![2]).toContain('تمت مراجعة نتيجتك')

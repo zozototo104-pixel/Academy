@@ -181,7 +181,7 @@ export async function POST(req: NextRequest) {
       // البشرية داخل المعاملة — نُشعر بها كما في مسار التسليم، بدل أن
       // يبقى التحويل صامتًا حتى يفتح أحدهم قائمة المراجعة.
       try {
-        await notifyAttemptNeedsReview({ studentId: user.id, studentName: user.name || null, examTitle: exam.title })
+        await notifyAttemptNeedsReview({ studentId: user.id, programId: exam.programId, studentName: user.name || null, examTitle: exam.title })
       } catch { /* الإشعار لا يعطّل بدء الامتحان أبدًا */ }
       return NextResponse.json({
         error: 'تأخر التصحيح؛ تم نقل إجاباتك المحفوظة للمراجعة البشرية دون احتساب علامة ناقصة.',

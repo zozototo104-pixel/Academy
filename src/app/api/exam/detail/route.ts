@@ -154,7 +154,7 @@ export async function GET(req: NextRequest) {
       // (مراجعة معلّقة سلفًا لا تُشعر من جديد: العلم recovered وحده يميّزها.)
       if ('recovered' in attemptState && attemptState.recovered) {
         try {
-          await notifyAttemptNeedsReview({ studentId: user.id, studentName: user.name || null, examTitle: exam.title })
+          await notifyAttemptNeedsReview({ studentId: user.id, programId: exam.unit.programId, studentName: user.name || null, examTitle: exam.title })
         } catch { /* الإشعار لا يعطّل فتح الامتحان أبدًا */ }
       }
       const pendingAttempt = attemptState.reason === 'NEEDS_REVIEW'
