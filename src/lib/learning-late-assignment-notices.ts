@@ -99,6 +99,15 @@ export async function recordLateAssignmentNotices(
   ])
   const submitted = new Set(submissions.map((s) => s.userId))
   const openedAt = new Map(approvals.map((a) => [a.enrollmentId, semesterOpenedAtFromApproval(a)] as const))
+  // Semester 2+ opens only when the progression gate is open: the previous
+  // semester's result must be approved and its exam sat. A student in a
+  // closed semester is never late for that semester's work — the submission
+  // window check refuses them (PROGRESSION_LOCKED). A verification failure
+  // counts as closed. Only the gate is used for eligibility: the full
+  // submission-window check would also block legitimately overdue work.
+  // The previous-semester approval read above stays a historical reference
+  // for semesterOpenedAt only.
+  const progression = assignment.semester > 1 ? await import('./progression') : null
 
   const title = 'واجب متأخر لم يُسلَّم'
   const body = `برنامج «${assignment.program.titleAr}» · واجب «${assignment.title}». انتهى موعد التسليم؛ سلّم الواجب من لوحة الطالب.`
@@ -106,6 +115,15 @@ export async function recordLateAssignmentNotices(
   for (const enrollment of enrollments) {
     if (isAactTestEmail(enrollment.user.email)) continue
     if (submitted.has(enrollment.userId)) continue
+    if (progression) {
+      const gate = await progression.progressionGate(
+        tx,
+        { id: enrollment.id, userId: enrollment.userId, programId: enrollment.programId },
+        assignment.semester,
+        assignment.program.category,
+      ).catch(() => ({ open: false, reasons: ['تعذر التحقق من فتح الفصل'] }))
+      if (!gate.open) continue
+    }
     const renewal = renewals.find(
       (g) => g.enrollmentId === enrollment.id && (g.semester === null || g.semester === assignment.semester),
     )
@@ -116,7 +134,9 @@ export async function recordLateAssignmentNotices(
       program: assignment.program, units,
     }).dueAt
     const dueAt = assignmentDueAtWithRenewal(baseDue, renewal?.validUntil ?? null)
-    if (!dueAt || dueAt > now) continue
+    // The deadline moment itself is still submittable (the submission route
+    // rejects only after it), so the alert fires strictly after it.
+    if (!dueAt || dueAt >= now) continue
     const members = memberships.get(enrollment.id) || []
     if (members.length !== 1) continue
     const member = members[0]
