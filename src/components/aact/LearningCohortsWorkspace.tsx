@@ -13,7 +13,9 @@ import { CohortTeachingReadiness } from './CohortTeachingReadiness'
 
 type Candidate = { enrollmentId: string; name: string }
 type WaitingCandidate = { admissionId: string; name: string }
-type Amendment = { id:string;status:'PENDING'|'APPROVED'|'RETURNED'|'REJECTED';title:string;previousTitle:string;minimumStudents:number|null;maximumStudents:number|null;previousMinimum:number|null;previousMaximum:number|null;reason:string;proposedByName:string;createdAt:string;decidedByName:string|null;decisionReason:string|null;decidedAt:string|null;baseCohortRevision:number;basePlanRevision:number }
+type LifecycleChange = 'POSTPONE'|'CANCEL'
+const lifecycleLabels: Record<LifecycleChange,string> = { POSTPONE:'تأجيل الدفعة', CANCEL:'إلغاء الدفعة' }
+type Amendment = { lifecycleChange?:LifecycleChange|null; previousCohortStatus?:CohortStatus|null; previousScheduledStartAt?:string|null; id:string;status:'PENDING'|'APPROVED'|'RETURNED'|'REJECTED';title:string;previousTitle:string;minimumStudents:number|null;maximumStudents:number|null;previousMinimum:number|null;previousMaximum:number|null;reason:string;proposedByName:string;createdAt:string;decidedByName:string|null;decisionReason:string|null;decidedAt:string|null;baseCohortRevision:number;basePlanRevision:number }
 type Cohort = {
   pendingLecturerProposal?:boolean; amendments?:Amendment[]
   id: string; title: string; revision: number; planRevision: number; status: CohortStatus
@@ -36,31 +38,51 @@ function CohortAmendments({cohort,admin,enabled,busy,act}:{cohort:Cohort;admin:b
   const [min,setMin]=useState(String(cohort.minimumStudents??''))
   const [max,setMax]=useState(String(cohort.maximumStudents??''))
   const [reason,setReason]=useState('')
+  const [lifecycle,setLifecycle]=useState<LifecycleChange>('CANCEL')
+  const [lifecycleReason,setLifecycleReason]=useState('')
   const rows=cohort.amendments??[]
   const pending=rows.find(r=>r.status==='PENDING')
   const labels={PENDING:'بانتظار الإدارة',APPROVED:'معتمد',RETURNED:'مُعاد للتعديل',REJECTED:'مرفوض'}
-  const usable=enabled && !cohort.activatedAt && cohort.status==='COLLECTING'
+  const activeBeforeLaunch=enabled&&!cohort.activatedAt&&cohort.status!=='CANCELLED'
+  const canPostpone=activeBeforeLaunch&&(cohort.status==='RECOMMENDED'||cohort.status==='SCHEDULE_APPROVED')&&!!cohort.scheduledStartAt
+  const usable=activeBeforeLaunch&&cohort.status==='COLLECTING'
+  const canPropose=!admin&&!pending&&!cohort.pendingLecturerProposal
   const reset=async (operation:Promise<boolean>)=>{if(await operation)setReason('')}
   return <details className="min-w-0 rounded-lg border p-2 text-sm">
-    <summary className="cursor-pointer font-bold">اقتراحات تعديل اسم الدفعة وعدد الطلاب{pending?' · بانتظار القرار':''}</summary>
+    <summary className="cursor-pointer font-bold">اقتراحات إدارة الدفعة{pending?' · بانتظار القرار':''}</summary>
     {cohort.pendingLecturerProposal&&<p>يوجد اقتراح قيد المراجعة في «محاضرو الدفعات».</p>}
-    {!admin&&usable&&!pending&&!cohort.pendingLecturerProposal&&<form className="mt-3 grid gap-2 sm:grid-cols-2" onSubmit={e=>{e.preventDefault();void reset(act('proposeAmendment',{title:title.trim(),minimumStudents:min?Number(min):null,maximumStudents:max?Number(max):null,reason:reason.trim()}))}}>
+    {canPropose&&usable&&<form className="mt-3 grid gap-2 sm:grid-cols-2" onSubmit={e=>{e.preventDefault();void reset(act('proposeAmendment',{title:title.trim(),minimumStudents:min?Number(min):null,maximumStudents:max?Number(max):null,reason:reason.trim()}))}}>
       <label>الاسم المقترح<Input required maxLength={160} disabled={busy} value={title} onChange={e=>setTitle(e.target.value)}/></label>
       <label>الحد الأدنى المقترح<Input type="number" min="1" max={10000} required={cohort.startPolicy==='MINIMUM'} disabled={busy||cohort.startPolicy!=='MINIMUM'} value={min} onChange={e=>setMin(e.target.value)}/></label>
       <label>الحد الأعلى المقترح<Input type="number" min={min||1} max={10000} disabled={busy} value={max} onChange={e=>setMax(e.target.value)}/></label>
       <label>سبب الاقتراح<Input required maxLength={500} disabled={busy} value={reason} onChange={e=>setReason(e.target.value)}/></label>
       <Button type="submit" disabled={busy||!reason.trim()||!title.trim()}>إرسال الاقتراح للإدارة</Button>
     </form>}
+    {canPropose&&activeBeforeLaunch&&<form className="mt-3 grid min-w-0 gap-2 border-t pt-3 sm:grid-cols-2" onSubmit={async e=>{
+      e.preventDefault()
+      if(!lifecycleReason.trim()||(lifecycle==='POSTPONE'&&!canPostpone))return
+      if(await act('proposeLifecycle',{change:lifecycle,reason:lifecycleReason.trim()}))setLifecycleReason('')
+    }}>
+      <label className="min-w-0">إجراء مقترح للدفعة<select aria-label="إجراء مقترح للدفعة" className="h-10 w-full min-w-0 rounded-md border bg-white px-2" value={lifecycle} disabled={busy} onChange={e=>setLifecycle(e.target.value==='POSTPONE'?'POSTPONE':'CANCEL')}>
+        <option value="CANCEL">{lifecycleLabels.CANCEL}</option>
+        <option value="POSTPONE" disabled={!canPostpone}>{lifecycleLabels.POSTPONE}</option>
+      </select></label>
+      <label className="min-w-0">سبب اقتراح التأجيل أو الإلغاء<Input required maxLength={500} disabled={busy} value={lifecycleReason} onChange={e=>setLifecycleReason(e.target.value)}/></label>
+      {lifecycle==='POSTPONE'&&<p className="sm:col-span-2">إذا وافقت الإدارة، يلغى الموعد الحالي ويُقترح موعد جديد من المسار المعتاد. تبقى التسجيلات والحجوزات محفوظة.</p>}
+      <Button type="submit" variant="outline" disabled={busy||!lifecycleReason.trim()||(lifecycle==='POSTPONE'&&!canPostpone)}>إرسال طلب التأجيل أو الإلغاء</Button>
+    </form>}
     {rows.length===0&&<p className="mt-2">لا توجد اقتراحات لهذه الدفعة.</p>}
     {rows.map(row=><div key={row.id} className="my-2 space-y-1 break-words rounded bg-slate-50 p-2">
       <strong>{labels[row.status]}</strong> · {row.proposedByName} · {new Date(row.createdAt).toLocaleString('ar-EG')}
+      {row.lifecycleChange?<><p>الإجراء المقترح: {lifecycleLabels[row.lifecycleChange]}</p>
+      {row.previousCohortStatus&&<p>وقت التقديم: {statuses[row.previousCohortStatus]}{row.previousScheduledStartAt?' · '+new Date(row.previousScheduledStartAt).toLocaleString('ar-EG'):''}</p>}</>:<>
       <p>قبل الاقتراح: {row.previousTitle} · الحد الأدنى: {row.previousMinimum??'غير محدد'}، الأعلى: {row.previousMaximum??'غير محدد'}</p>
-      <p>المقترح: {row.title} · الحد الأدنى: {row.minimumStudents??'غير محدد'}، الأعلى: {row.maximumStudents??'غير محدد'}</p>
+      <p>المقترح: {row.title} · الحد الأدنى: {row.minimumStudents??'غير محدد'}، الأعلى: {row.maximumStudents??'غير محدد'}</p></>}
       <p>سبب الاقتراح: {row.reason}</p>
       {row.decidedAt&&<p>قرار {row.decidedByName} في {new Date(row.decidedAt).toLocaleString('ar-EG')}: {row.decisionReason}</p>}
       {admin&&row.status==='PENDING'&&<div className="space-y-2">
         <label>سبب القرار<Input required maxLength={500} value={reason} disabled={busy} onChange={e=>setReason(e.target.value)}/></label>
-        <div className="flex flex-wrap gap-2">{(['APPROVED','RETURNED','REJECTED'] as const).map(decision=><Button key={decision} type="button" variant="outline" disabled={busy||!reason.trim()||(decision==='APPROVED'&&(!usable||row.baseCohortRevision!==cohort.revision||row.basePlanRevision!==cohort.planRevision))} onClick={()=>void reset(act('decideAmendment',{amendmentId:row.id,decision,reason:reason.trim()}))}>{({APPROVED:'اعتماد التعديل',RETURNED:'إعادة للتعديل',REJECTED:'رفض الاقتراح'})[decision]}</Button>)}</div>
+        <div className="flex flex-wrap gap-2">{(['APPROVED','RETURNED','REJECTED'] as const).map(decision=><Button key={decision} type="button" variant="outline" disabled={busy||!reason.trim()||(decision==='APPROVED'&&(!(row.lifecycleChange==='CANCEL'?activeBeforeLaunch:row.lifecycleChange==='POSTPONE'?canPostpone:usable)||row.baseCohortRevision!==cohort.revision||row.basePlanRevision!==cohort.planRevision))} onClick={()=>void reset(act('decideAmendment',{amendmentId:row.id,decision,reason:reason.trim()}))}>{({APPROVED:'اعتماد التعديل',RETURNED:'إعادة للتعديل',REJECTED:'رفض الاقتراح'})[decision]}</Button>)}</div>
       </div>}
     </div>)}
   </details>
@@ -75,7 +97,8 @@ function CohortEditor({cohort,admin,planApproved,candidates,waitingCandidates,de
   const [waiting,setWaiting]=useState('')
   const [confirmLaunch,setConfirmLaunch]=useState(false)
   const [date,setDate]=useState('')
-  const [confirmCancel,setConfirmCancel]=useState(false)
+  const [directAction,setDirectAction]=useState<'reopen'|'cancel'|null>(null)
+  const [directReason,setDirectReason]=useState('')
   const collecting=cohort.status==='COLLECTING'
   const cancelled=cohort.status==='CANCELLED'
   const total=cohort.members.length+cohort.waiting.length
@@ -122,8 +145,17 @@ function CohortEditor({cohort,admin,planApproved,candidates,waitingCandidates,de
       {collecting&&cohort.stalePlan&&planApproved&&<Button type="button" variant="outline" disabled={busy} onClick={()=>act('refresh')}>تحديث مرجع الخطة</Button>}
       {cohort.status==='RECOMMENDED'&&<Button type="button" disabled={busy||!validPlan||!complete} onClick={()=>act('approve')}>اعتماد موعد الدفعة</Button>}
       {deferred&&cohort.status==='SCHEDULE_APPROVED'&&cohort.waiting.length>0&&<>{confirmLaunch?<><Button type="button" disabled={busy} onClick={async()=>{await launch();setConfirmLaunch(false)}}>تأكيد بدء الدراسة وإنشاء التسجيلات</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>setConfirmLaunch(false)}>تراجع</Button></>:<Button type="button" disabled={busy||!validPlan||!complete||!cohort.scheduledStartAt||new Date(cohort.scheduledStartAt)>new Date()} onClick={()=>setConfirmLaunch(true)}>إطلاق الدراسة</Button>}</>}
-      {!collecting&&<Button type="button" variant="outline" disabled={busy} onClick={()=>act('reopen')}>إعادة إلى التجميع</Button>}
-      {confirmCancel?<><span className="text-xs text-red-800">إلغاء الدفعة التنظيمية يحرر تسجيلاتها ولا يلغي تسجيل الطالب بالبرنامج.</span><Button type="button" variant="destructive" disabled={busy} onClick={()=>act('cancel')}>تأكيد إلغاء الدفعة</Button><Button type="button" variant="ghost" disabled={busy} onClick={()=>setConfirmCancel(false)}>تراجع</Button></>:<Button type="button" variant="outline" disabled={busy} onClick={()=>setConfirmCancel(true)}>إلغاء الدفعة</Button>}
+      {!directAction&&<>{!collecting&&<Button type="button" variant="outline" disabled={busy} onClick={()=>setDirectAction('reopen')}>إعادة إلى التجميع</Button>}
+        <Button type="button" variant="outline" disabled={busy} onClick={()=>setDirectAction('cancel')}>إلغاء الدفعة</Button></>}
+      {directAction&&<form className="flex min-w-0 flex-wrap items-end gap-2" onSubmit={async e=>{
+        e.preventDefault()
+        if(directReason.trim()&&await act(directAction,{reason:directReason.trim()})){setDirectAction(null);setDirectReason('')}
+      }}>
+        <p className="w-full text-xs">{directAction==='cancel'?'إلغاء الدفعة التنظيمية يحرر تسجيلاتها ولا يلغي تسجيل الطالب بالبرنامج.':'عودة الدفعة إلى التجميع تلغي الموعد الحالي ولا تلغي التسجيلات أو الحجوزات.'}</p>
+        <label className="min-w-0">سبب {directAction==='cancel'?'الإلغاء':'الإعادة إلى التجميع'}<Input required maxLength={500} value={directReason} disabled={busy} onChange={e=>setDirectReason(e.target.value)}/></label>
+        <Button type="submit" variant={directAction==='cancel'?'destructive':'default'} disabled={busy||!directReason.trim()}>{directAction==='cancel'?'تأكيد إلغاء الدفعة':'تأكيد الإعادة إلى التجميع'}</Button>
+        <Button type="button" variant="ghost" disabled={busy} onClick={()=>{setDirectAction(null);setDirectReason('')}}>تراجع</Button>
+      </form>}
     </div>}
   </article>
 }

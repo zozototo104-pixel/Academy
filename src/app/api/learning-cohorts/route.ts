@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
+import type { Prisma, LearningCohortStatus } from '@prisma/client'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { notifyLearningStaff } from '@/lib/learning-notices'
@@ -13,6 +14,7 @@ const amendmentReason = z.string().trim().min(1).max(500)
 const limit = z.number().int().positive().max(10000).nullable()
 const patchSchema = z.discriminatedUnion('action', [
   z.object({ ...version, action: z.literal('proposeAmendment'), title: z.string().trim().min(1).max(160), minimumStudents: limit, maximumStudents: limit, reason: amendmentReason }).strict(),
+  z.object({ ...version, action: z.literal('proposeLifecycle'), change:z.enum(['POSTPONE','CANCEL']), reason:amendmentReason }).strict(),
   z.object({ ...version, action: z.literal('decideAmendment'), amendmentId: id, decision: z.enum(['APPROVED','RETURNED','REJECTED']), reason: amendmentReason }).strict(),
   z.object({ ...version, action: z.literal('add'), enrollmentId: id }).strict(),
   z.object({ ...version, action: z.literal('addWaiting'), admissionId: id }).strict(),
@@ -20,8 +22,8 @@ const patchSchema = z.discriminatedUnion('action', [
   z.object({ ...version, action: z.literal('remove'), enrollmentId: id }).strict(),
   z.object({ ...version, action: z.literal('recommend'), scheduledStartAt: z.string().datetime({ offset: true }).transform(v => new Date(v)) }).strict(),
   z.object({ ...version, action: z.literal('approve') }).strict(),
-  z.object({ ...version, action: z.literal('reopen') }).strict(),
-  z.object({ ...version, action: z.literal('cancel') }).strict(),
+  z.object({ ...version, action: z.literal('reopen'), reason: amendmentReason.optional() }).strict(),
+  z.object({ ...version, action: z.literal('cancel'), reason: amendmentReason.optional() }).strict(),
   z.object({ ...version, action: z.literal('refresh') }).strict(),
 ])
 const enrollmentSelect = { id: true, programId: true, status: true, certificateNo: true, createdAt: true, extensionDays: true, renewedUntil: true,
@@ -45,6 +47,23 @@ function snapshot(plan: { revision: number; startPolicy: 'IMMEDIATE' | 'DATE' | 
 function supervisorActive(plan: { supervisor: { role: string; status: string } }) { return plan.supervisor.role === 'SUPERVISOR' && plan.supervisor.status === 'ACTIVE' }
 function assertApprovedPlan(plan: { status: string; supervisor: { role: string; status: string }; program: { active: boolean } }) {
   if (plan.status !== 'APPROVED' || !plan.program.active || !supervisorActive(plan)) throw new CohortError('اعتماد الخطة وتعيين مشرف نشط مطلوبان', 409)
+}
+
+type LifecycleChange = 'POSTPONE' | 'CANCEL'
+type CohortSchedule = {id:string; status:LearningCohortStatus; activatedAt:Date|null; scheduledStartAt:Date|null}
+function validateTransition(c:CohortSchedule,change:LifecycleChange) {
+  if(c.activatedAt || c.status==='CANCELLED') throw new CohortError('لا يجوز تغيير دفعة ملغاة أو بدأت دراستها',409)
+  if(change==='POSTPONE' && (!(c.status==='RECOMMENDED'||c.status==='SCHEDULE_APPROVED')||!c.scheduledStartAt)) throw new CohortError('لا يوجد موعد مقترح أو معتمد لتأجيله',409)
+}
+// Used by direct administration and by an approved proposal under the same serializable transaction.
+// Postponement never sets a replacement date. The existing recommendation + approval must be used again.
+async function lifecycleData(tx:Prisma.TransactionClient,c:CohortSchedule,change:LifecycleChange) {
+  validateTransition(c,change)
+  if(change==='POSTPONE') return {status:'COLLECTING' as const,scheduledStartAt:null}
+  await tx.learningCohortMember.updateMany({where:{cohortId:c.id,releasedAt:null},data:{releasedAt:new Date()}})
+  await tx.learningWaitingRegistration.updateMany({where:{cohortId:c.id,activatedAt:null},data:{cohortId:null}})
+  // CANCELLED keeps the last schedule for history, exactly as in the original admin action.
+  return {status:'CANCELLED' as const}
 }
 
 // Read-only view of existing confirmed registrations. No admissions, payments,
@@ -116,13 +135,61 @@ export async function PATCH(req: NextRequest) {
         include: { plan: { include: planInclude }, members: { where: { releasedAt: null }, include: { enrollment: { select: enrollmentSelect } } }, waitingRegistrations:{where:{activatedAt:null}} },
       })
       if (!cohort) throw new CohortError('الدفعة غير موجودة', 404)
+      const pending = input.action === 'decideAmendment' && actor.role==='ADMIN' ? await tx.learningCohortAmendment.findFirst({
+        where: { id: input.amendmentId, cohortId: cohort.id, lecturerId: null },
+      }) : null
+      if(input.action==='proposeLifecycle' || (input.action==='decideAmendment' && pending?.lifecycleChange)) {
+        const proposing=input.action==='proposeLifecycle'
+        if((proposing && actor.role!=='SUPERVISOR')||(!proposing && actor.role!=='ADMIN')) throw new CohortError('الإجراء غير مسموح',403)
+        if(input.revision!==cohort.revision) throw new CohortError('تغيرت الدفعة؛ حدّث الصفحة',409)
+        const change=proposing?input.change:pending!.lifecycleChange
+        if(change!=='POSTPONE' && change!=='CANCEL') throw new CohortError('نوع اقتراح غير صالح',409)
+        const applying=input.action==='decideAmendment' && input.decision==='APPROVED'
+        if(!proposing && pending!.status!=='PENDING') throw new CohortError('سبق البتّ في الاقتراح',409)
+        if(proposing || applying) {
+          assertApprovedPlan(cohort.plan)
+          validateTransition(cohort,change)
+          if(cohort.planRevision!==cohort.plan.revision || (pending && (
+            pending.baseCohortRevision!==cohort.revision || pending.basePlanRevision!==cohort.plan.revision ||
+            pending.proposedById!==cohort.plan.supervisorId || pending.previousCohortStatus!==cohort.status ||
+            pending.previousScheduledStartAt?.getTime()!==cohort.scheduledStartAt?.getTime()
+          ))) throw new CohortError('تغيرت الخطة أو الدفعة أو الموعد منذ المراجعة',409)
+        }
+        let proposalId:string
+        if(proposing){
+          const row=await tx.learningCohortAmendment.create({data:{
+            cohortId:cohort.id,pendingSlot:cohort.id,baseCohortRevision:cohort.revision,basePlanRevision:cohort.plan.revision,
+            lifecycleChange:change,previousCohortStatus:cohort.status,previousScheduledStartAt:cohort.scheduledStartAt,
+            previousTitle:cohort.title,title:cohort.title,previousMinimum:cohort.minimumStudents,minimumStudents:cohort.minimumStudents,
+            previousMaximum:cohort.maximumStudents,maximumStudents:cohort.maximumStudents,proposedById:actor.id,proposedByName:actor.name,reason:input.reason,
+          }})
+          proposalId=row.id
+        }else{
+          proposalId=pending!.id
+          const claim=await tx.learningCohortAmendment.updateMany({where:{id:proposalId,cohortId:cohort.id,status:'PENDING',lifecycleChange:change},
+            data:{status:input.decision,decidedAt:new Date(),decidedById:actor.id,decidedByName:actor.name,decisionReason:input.reason,pendingSlot:null}})
+          if(claim.count!==1) throw new CohortError('سبق البتّ في الاقتراح',409)
+          if(applying){
+            const data=await lifecycleData(tx,cohort,change)
+            const updated=await tx.learningCohort.updateMany({where:{id:cohort.id,revision:input.revision,activatedAt:null,status:cohort.status,planRevision:cohort.plan.revision},data:{...data,revision:{increment:1}}})
+            if(updated.count!==1) throw new CohortError('تغيرت الدفعة؛ حدّث الصفحة',409)
+          }
+        }
+        const decision=proposing?'PROPOSED':input.decision
+        const status=applying?(change==='CANCEL'?'CANCELLED':'COLLECTING'):cohort.status
+        await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,action:'LEARNING_COHORT_AMENDMENT_'+decision,entity:'LearningCohort',entityId:cohort.id,
+          details:JSON.stringify({programId:cohort.programId,proposalId,action:change==='CANCEL'?'cancel':'postpone',previousStatus:cohort.status,status,from:cohort.scheduledStartAt,
+            to:applying && change==='POSTPONE'?null:cohort.scheduledStartAt,previousRevision:cohort.revision,nextRevision:cohort.revision+(applying?1:0),
+            proposalCohortRevision:pending?.baseCohortRevision??cohort.revision,proposalPlanRevision:pending?.basePlanRevision??cohort.plan.revision,applied:applying,reason:input.reason})}})
+        const operation=change==='CANCEL'?'إلغاء الدفعة':'تأجيل الدفعة'
+        const notice={PROPOSED:'اقتراح',APPROVED:'اعتماد اقتراح',RETURNED:'إعادة اقتراح',REJECTED:'رفض اقتراح'}[decision]+' '+operation
+        await notifyLearningStaff(tx,cohort.plan.supervisorId,notice,'برنامج «'+cohort.plan.program.titleAr+'» / دفعة «'+cohort.title+'». راجع ملف الدفعة.')
+        return tx.learningCohort.findUniqueOrThrow({where:{id:cohort.id}})
+      }
       if (input.action === 'proposeAmendment' || input.action === 'decideAmendment') {
         const propose = input.action === 'proposeAmendment'
         if ((propose && actor.role !== 'SUPERVISOR') || (!propose && actor.role !== 'ADMIN')) throw new CohortError('الإجراء غير مسموح', 403)
         if (cohort.revision !== input.revision) throw new CohortError('تغيرت الدفعة؛ حدّث الصفحة', 409)
-        const pending = input.action === 'decideAmendment' ? await tx.learningCohortAmendment.findFirst({
-          where: { id: input.amendmentId, cohortId: cohort.id, lecturerId: null },
-        }) : null
         if (input.action === 'decideAmendment' && !pending) throw new CohortError('الاقتراح غير موجود', 404)
         if (pending && pending.status !== 'PENDING') throw new CohortError('سبق البتّ في الاقتراح', 409)
         const applies = input.action === 'decideAmendment' && input.decision === 'APPROVED'
@@ -208,14 +275,10 @@ export async function PATCH(req: NextRequest) {
         if (errors.length) throw new CohortError('لم تكتمل شروط اعتماد الموعد', 409, errors)
         data = { status: input.action === 'recommend' ? 'RECOMMENDED' : 'SCHEDULE_APPROVED', scheduledStartAt: date }
         notice = input.action === 'recommend' ? 'موعد دفعة مقترح للاعتماد' : 'تم اعتماد موعد الدفعة التنظيمي'
-      } else if (input.action === 'reopen') {
-        data = { status: 'COLLECTING', scheduledStartAt: null }
-        notice = 'إعادة الدفعة إلى التجميع'
-      } else if (input.action === 'cancel') {
-        data = { status: 'CANCELLED' }
-        notice = 'إلغاء الدفعة التنظيمية'
-        await tx.learningCohortMember.updateMany({ where: { cohortId: cohort.id, releasedAt: null }, data: { releasedAt: now } })
-        await tx.learningWaitingRegistration.updateMany({where:{cohortId:cohort.id,activatedAt:null},data:{cohortId:null}})
+      } else if (input.action === 'reopen' || input.action === 'cancel') {
+        if(!input.reason) throw new CohortError('سبب التعديل مطلوب',400)
+        data=await lifecycleData(tx,cohort,input.action==='reopen'?'POSTPONE':'CANCEL')
+        notice=input.action==='reopen'?'إعادة الدفعة إلى التجميع':'إلغاء الدفعة التنظيمية'
       } else {
         assertApprovedPlan(cohort.plan)
         if (cohort.plan.maximumStudents !== null && cohort.members.length + cohort.waitingRegistrations.length > cohort.plan.maximumStudents) throw new CohortError('عدد الطلاب أكبر من الحد الجديد', 409)
@@ -223,7 +286,7 @@ export async function PATCH(req: NextRequest) {
       }
       const result = await tx.learningCohort.updateMany({ where: { id: cohort.id, revision: input.revision, status: cohort.status }, data: { ...data, revision: { increment: 1 } } })
       if (result.count !== 1) throw new CohortError('تغيرت الدفعة؛ حدّث الصفحة', 409)
-      await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'LEARNING_COHORT_UPDATED', entity: 'LearningCohort', entityId: cohort.id, details: JSON.stringify({ action: input.action, previousStatus: cohort.status, previousRevision: cohort.revision, ...('enrollmentId' in input ? { enrollmentId: input.enrollmentId } : {}), ...data }) } })
+      await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'LEARNING_COHORT_UPDATED', entity: 'LearningCohort', entityId: cohort.id, details: JSON.stringify({ action: input.action, previousStatus: cohort.status, previousRevision: cohort.revision, ...((input.action==='cancel'||input.action==='reopen')?{from:cohort.scheduledStartAt,to:input.action==='cancel'?cohort.scheduledStartAt:null,reason:input.reason,nextRevision:cohort.revision+1}:{}), ...('enrollmentId' in input ? { enrollmentId: input.enrollmentId } : {}), ...data }) } })
       if (notice) await notifyLearningStaff(tx, cohort.plan.supervisorId, notice, 'برنامج «' + cohort.plan.program.titleAr + '» — دفعة «' + cohort.title + '». راجع الوضع الحالي في لوحة الخطط والدفعات.')
       return tx.learningCohort.findUniqueOrThrow({ where: { id: cohort.id } })
     }, { isolationLevel: 'Serializable' })

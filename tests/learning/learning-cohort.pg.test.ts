@@ -191,7 +191,8 @@ pgTest('shared planning and cohort scheduling on PostgreSQL: scope, races, count
   expect((await studentCohorts.GET()).status).toBe(403)
   expect(await raw.program.findUniqueOrThrow({where:{id:programId}})).toEqual(beforeProgram)
   expect(await raw.enrollment.findMany({where:{programId},orderBy:{id:'asc'}})).toEqual(beforeEnrollments)
-  expect((await change(winner.id,5,'cancel')).status).toBe(200)
+  expect((await change(winner.id,5,'cancel')).status).toBe(400)
+  expect((await change(winner.id,5,'cancel',{reason:'Administrative cancellation'})).status).toBe(200)
   expect(await raw.learningCohortMember.count({where:{cohortId:winner.id,releasedAt:null}})).toBe(0)
   actor=students[0]
   expect((await (await studentCohorts.GET()).json()).cohorts).toEqual([])

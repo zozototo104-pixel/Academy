@@ -18,3 +18,12 @@ test('historical logs do not expose meeting, private freeform, arbitrary prior v
   expect(safeAuditProjection('LEARNING_COHORT_AMENDMENT_RETURNED',JSON.stringify({reason:'token=secret',before:{minimumStudents:3},proposed:{minimumStudents:4}}))).toEqual({previous:['الحد الأدنى: 3'],next:['الحد الأدنى: 4'],reason:null,operation:null})
   expect(safeAuditProjection('LEARNING_COHORT_AMENDMENT_RETURNED','{"reason":"راجع الحد الأدنى"}').reason).toBe('راجع الحد الأدنى')
 })
+test('shows the scoped lifecycle audit receipt and suppresses credential-like reasons',()=>{
+  const from='2030-01-01T10:00:00.000Z'
+  expect(safeAuditProjection('LEARNING_COHORT_AMENDMENT_APPROVED',JSON.stringify({action:'postpone',previousStatus:'SCHEDULE_APPROVED',status:'COLLECTING',from,to:null,reason:'تأجل تجهيز القاعة'}))).toEqual({
+    operation:'تأجيل',previous:['SCHEDULE_APPROVED',from],next:['COLLECTING'],reason:'تأجل تجهيز القاعة',
+  })
+  expect(safeAuditProjection('LEARNING_COHORT_UPDATED',JSON.stringify({action:'cancel',previousStatus:'COLLECTING',status:'CANCELLED',reason:'لم يبدأ البرنامج'})).reason).toBe('لم يبدأ البرنامج')
+  expect(safeAuditProjection('LEARNING_COHORT_UPDATED',JSON.stringify({action:'cancel',reason:'https://example.test'})).reason).toBeNull()
+  expect(safeAuditProjection('LEARNING_COHORT_UPDATED',JSON.stringify({action:'addWaiting',reason:'هذا الحقل خارج عرض التدقيق'})).reason).toBeNull()
+})

@@ -596,6 +596,10 @@ model LearningCohortAmendment {
   lecturerId String?
   lecturerName String?
   baseAssignmentRevision Int?
+  // Null on earlier title/capacity or lecturer proposals. Preserve the reviewed schedule.
+  lifecycleChange String?
+  previousCohortStatus LearningCohortStatus?
+  previousScheduledStartAt DateTime?
   previousTitle String
   previousMinimum Int?
   previousMaximum Int?

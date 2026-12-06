@@ -124,7 +124,7 @@ export function LearningSharedOverview({programId,planRevision,sections}:{progra
       {!view.audit.events.length&&<p className="text-sm">لا توجد إجراءات موثّقة ضمن هذا النطاق والتصفية.</p>}
       <ol className="space-y-2">{view.audit.events.map(e=><li key={e.id} className="min-w-0 space-y-1 break-words rounded border p-2 text-sm">
         <strong>{e.label}{e.operation?' · '+e.operation:''}</strong><p>{e.actorName} · <time dateTime={e.createdAt}>{new Date(e.createdAt).toLocaleString('ar')}</time></p>
-        <p>السابق: {recorded(e.previous)}</p><p>{(e.action.startsWith('LEARNING_COHORT_AMENDMENT_')||e.action.startsWith('LEARNING_PLAN_POLICY_'))?'المقترح':'التالي'}: {recorded(e.next)}</p><p>السبب: {e.reason??'غير متاح في السجل المعروض'}</p>
+        <p>السابق: {recorded(e.previous)}</p><p>{(e.action.startsWith('LEARNING_COHORT_AMENDMENT_')&&!e.operation||e.action.startsWith('LEARNING_PLAN_POLICY_'))?'المقترح':'التالي'}: {recorded(e.next)}</p><p>السبب: {e.reason??'غير متاح في السجل المعروض'}</p>
       </li>)}</ol>
       <div className="flex flex-wrap gap-3"><button disabled={!pages.length} type="button" onClick={()=>setPages(p=>p.slice(0,-1))}>الأحدث</button><button disabled={!view.audit.next} type="button" onClick={()=>{const n=view.audit.next;if(n)setPages(p=>[...p,n])}}>الأقدم</button></div>
     </>}
