@@ -687,11 +687,13 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          {canExportLectureCalendar(s.status) && <a href={`/api/my/lectures/${s.id}/ics`} download>
-            <Button variant="ghost" size="sm" title="أضف إلى تقويمك">
-              <CalendarPlus className="h-4 w-4" />
+          {canExportLectureCalendar(s.status) && (
+            <Button variant="ghost" size="sm" asChild>
+              <a href={`/api/my/lectures/${s.id}/ics`} download aria-label="أضف إلى تقويمك" title="أضف إلى تقويمك">
+                <CalendarPlus className="h-4 w-4" aria-hidden="true" />
+              </a>
             </Button>
-          </a>}
+          )}
           {(st === 'SCHEDULED' || st === 'LIVE') && joinButton(s)}
         </div>
       </div>
@@ -756,11 +758,11 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
             </div>
             <div className="flex flex-wrap items-center gap-3">
               {joinButton(next, true)}
-              <a href={`/api/my/lectures/${next.id}/ics`} download>
-                <Button variant="outline" size="sm">
-                  <CalendarPlus className="ml-1 h-4 w-4" /> أضف إلى تقويمك
-                </Button>
-              </a>
+              <Button variant="outline" size="sm" asChild>
+                <a href={`/api/my/lectures/${next.id}/ics`} download>
+                  <CalendarPlus className="ml-1 h-4 w-4" aria-hidden="true" /> أضف إلى تقويمك
+                </a>
+              </Button>
               {!nextCanJoin && nextStatus === 'SCHEDULED' && <span className="text-xs text-slate-500">الرابط لا يظهر قبل فتح نافذة الانضمام حمايةً للمحاضرة.</span>}
             </div>
           </CardContent>
