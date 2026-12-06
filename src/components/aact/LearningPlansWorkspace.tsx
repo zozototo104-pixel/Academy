@@ -13,6 +13,7 @@ import { LearningSharedOverview } from './LearningSharedOverview'
 import { LearningCohortsWorkspace } from './LearningCohortsWorkspace'
 import { LearningMaterialsWorkspace } from './LearningMaterialsWorkspace'
 import { LearningLecturersWorkspace, OwnLecturerWorkspace } from './LearningLecturersWorkspace'
+import { ManageCohortSupervision, OwnCohortSupervision } from './LearningCohortSupervisionWorkspace'
 import { LearningAcademicWorkspace } from './LearningAcademicWorkspace'
 
 type Option = { id: string; name: string }
@@ -179,11 +180,12 @@ export function LearningPlansWorkspace({surface}:{surface:'admin'|'supervisor'})
       plan:<Card><CardContent className="p-4"><PlanEditor key={plan.programId+':'+plan.revision} plan={plan} admin={admin} supervisors={data.supervisors??[]} busy={busy} save={body=>save('PATCH',body)} publish={publish}/></CardContent></Card>,
       roster:!loading&&<>
         <LearningCohortsWorkspace key={plan.programId+':'+plan.revision} programId={plan.programId} planApproved={plan.status==='APPROVED'} admin={admin}/>
+        {admin&&<ManageCohortSupervision key={'supervision:'+plan.programId} programId={plan.programId} options={(data.supervisors??[]).filter(s=>s.id!==plan.supervisorId)}/>}
         <LearningLecturersWorkspace key={'lecturers:'+plan.programId} programId={plan.programId} admin={admin}/>
       </>,
       materials:!loading&&<LearningMaterialsWorkspace key={'materials:'+plan.programId+':'+plan.revision} programId={plan.programId} admin={admin}/>,
       academic:!loading&&<LearningAcademicWorkspace key={'academic:'+plan.programId+':'+plan.revision} programId={plan.programId}/>,
     }}/>}
-    {!admin&&<OwnLecturerWorkspace/>}
+    {!admin&&<><OwnCohortSupervision/><OwnLecturerWorkspace/></>}
   </section>
 }

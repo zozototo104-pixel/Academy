@@ -77,6 +77,7 @@ jobs:
           bunx playwright test --config=playwright.config.ts tests/e2e/mobile-ux.spec.ts --output=test-results/flexible-workspaces --grep "isolated flexible learning workspaces" --retries=0 --reporter=list
           bunx playwright test --config=playwright.config.ts tests/e2e/cohort-lifecycle-proposal.spec.ts --output=test-results/flexible-lifecycle --grep "isolated flexible learning workspaces" --retries=0 --reporter=list
           bunx playwright test --config=playwright.config.ts tests/e2e/cohort-lecturer-schedule.spec.ts --output=test-results/flexible-lecturer-schedule --grep "isolated lecturer workspace" --retries=0 --reporter=list
+          bunx playwright test --config=playwright.config.ts tests/e2e/cohort-supervision.spec.ts --output=test-results/cohort-supervision --retries=0 --reporter=list
           bunx playwright test --config=playwright.config.ts tests/e2e/cohort-material-intake.spec.ts --output=test-results/flexible-material-intake --retries=0 --reporter=list
       - name: Upload flexible workspace browser evidence
         if: always()

@@ -69,6 +69,7 @@ model User {
   learningPlans ProgramLearningPlan[] @relation("LearningPlanSupervisor")
   learningLecturerAssignments LearningLecturerAssignment[]
   learningCohortLecturerAssignments LearningCohortLecturerAssignment[]
+  supervisedCohorts LearningCohortSupervision[]
   learningWaitingRegistrations LearningWaitingRegistration[]
   lectureSeriesSupervised LectureSeries[] @relation("LectureSeriesSupervisor")
   lectureSeriesCreated LectureSeries[] @relation("LectureSeriesCreator")
@@ -546,11 +547,23 @@ model LearningCohort {
   lectureVideos LectureVideoResource[]
   amendments LearningCohortAmendment[]
   teachingReadiness LearningCohortTeachingReadiness?
+  academicSupervision LearningCohortSupervision?
   lecturerAssignments LearningCohortLecturerAssignment[]
   releasedMaterials LearningMaterialMilestone[]
 
   @@unique([programId, title])
   @@index([programId, status])
+}
+
+// One independently versioned appointment per cohort. Null means revoked; history is in AuditLog.
+model LearningCohortSupervision {
+  cohortId String @id
+  cohort LearningCohort @relation(fields: [cohortId], references: [id], onDelete: Restrict)
+  supervisorId String?
+  supervisor User? @relation(fields: [supervisorId], references: [id], onDelete: Restrict)
+  revision Int @default(1)
+
+  @@index([supervisorId])
 }
 
 enum CohortAmendmentStatus {

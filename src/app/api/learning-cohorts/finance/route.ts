@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/auth'
 import { db } from '@/lib/db'
+import { cohortSupervisorReadScope } from '@/lib/learning-cohort-supervision'
 import { waitingFinanceReady } from '@/lib/learning-waiting-registration'
 
 // Select only the accounting fields required by the existing eligibility calculation.
@@ -32,7 +33,7 @@ export async function GET(req:NextRequest) {
     const cohortId=params.get('cohortId'),enrollmentId=params.get('enrollmentId'),admissionId=params.get('admissionId')
     if (!cohortId||!!enrollmentId===!!admissionId||[cohortId,enrollmentId,admissionId].some(v=>v!==null&&(!v.trim()||v.length>100))) return json({error:'حدد دفعة وتسجيلًا واحدًا'},400)
     const result=await db.$transaction(async tx=>{
-      const cohort=await tx.learningCohort.findFirst({where:{id:cohortId,...(actor.role==='SUPERVISOR'?{plan:{supervisorId:actor.id,supervisor:{role:'SUPERVISOR',status:'ACTIVE'}}}:{})},select:{programId:true}})
+      const cohort=await tx.learningCohort.findFirst({where:{id:cohortId,...(actor.role==='SUPERVISOR'?{OR:[{plan:{supervisorId:actor.id,supervisor:{role:'SUPERVISOR',status:'ACTIVE'}}},cohortSupervisorReadScope(actor.id)]}:{})},select:{programId:true}})
       if (!cohort) return null
       let recordId=admissionId
       let memberUserId:string|null=null

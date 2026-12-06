@@ -1,4 +1,5 @@
 export const overviewActions = {
+  LEARNING_COHORT_SUPERVISION_CHANGED:'تغيير تكليف مشرف الدفعة',
   LEARNING_PLAN_POLICY_PROPOSED:'اقتراح سياسة التدريس',LEARNING_PLAN_POLICY_APPROVED:'اعتماد سياسة التدريس',LEARNING_PLAN_POLICY_RETURNED:'إعادة اقتراح السياسة',LEARNING_PLAN_POLICY_REJECTED:'رفض اقتراح السياسة',
   LEARNING_COHORT_LECTURER_PROPOSAL_PROPOSED:'اقتراح محاضر للدفعة', LEARNING_COHORT_LECTURER_PROPOSAL_APPROVED:'اعتماد محاضر للدفعة', LEARNING_COHORT_LECTURER_PROPOSAL_RETURNED:'إعادة اقتراح المحاضر', LEARNING_COHORT_LECTURER_PROPOSAL_REJECTED:'رفض اقتراح المحاضر',
   LEARNING_PLAN_CREATED:'إنشاء الخطة', LEARNING_PLAN_UPDATED:'تعديل الخطة', LEARNING_REGISTRATION_PUBLISHED:'نشر التسجيل',
@@ -81,8 +82,15 @@ export function safeAuditProjection(action:OverviewAction,raw:string|null){
     for(const [target,obj] of [[previous,record(r.before)],[next,record(r.proposed)]] as const)
       for(const key of ['teachingMode','contentPolicy']){const v=obj[key];if(typeof v==='string'&&allowed.has(v))target.push(v)}
   }
+  const supervision=action==='LEARNING_COHORT_SUPERVISION_CHANGED'
+  if(supervision){
+    for(const [target,name] of [[previous,r.previousName],[next,r.nextName]] as const) {
+      if(name===null)target.push('غير معيّن')
+      else {const display=safeReason(name);if(display)target.push('المشرف: '+display)}
+    }
+  }
   const directCohortLifecycle=action==='LEARNING_COHORT_UPDATED'&&(r.action==='reopen'||r.action==='cancel')
   const materialIntake=action==='LEARNING_MATERIAL_UPDATED'&&(r.action==='assignIntake'||r.action==='clearIntake')
   return {operation:typeof r.action==='string'&&Object.hasOwn(changes,r.action)?changes[r.action]:null,previous,next,
-    reason:(materialIntake||directCohortLifecycle||action.startsWith('LEARNING_COHORT_LECTURER_PROPOSAL_')||action.startsWith('LEARNING_COHORT_AMENDMENT_')||action.startsWith('LEARNING_PLAN_POLICY_'))?safeReason(r.reason):null}
+    reason:(supervision||materialIntake||directCohortLifecycle||action.startsWith('LEARNING_COHORT_LECTURER_PROPOSAL_')||action.startsWith('LEARNING_COHORT_AMENDMENT_')||action.startsWith('LEARNING_PLAN_POLICY_'))?safeReason(r.reason):null}
 }
