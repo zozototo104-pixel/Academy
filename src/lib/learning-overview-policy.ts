@@ -1,5 +1,6 @@
 export const overviewActions = {
   LEARNING_PLAN_POLICY_PROPOSED:'اقتراح سياسة التدريس',LEARNING_PLAN_POLICY_APPROVED:'اعتماد سياسة التدريس',LEARNING_PLAN_POLICY_RETURNED:'إعادة اقتراح السياسة',LEARNING_PLAN_POLICY_REJECTED:'رفض اقتراح السياسة',
+  LEARNING_COHORT_LECTURER_PROPOSAL_PROPOSED:'اقتراح محاضر للدفعة', LEARNING_COHORT_LECTURER_PROPOSAL_APPROVED:'اعتماد محاضر للدفعة', LEARNING_COHORT_LECTURER_PROPOSAL_RETURNED:'إعادة اقتراح المحاضر', LEARNING_COHORT_LECTURER_PROPOSAL_REJECTED:'رفض اقتراح المحاضر',
   LEARNING_PLAN_CREATED:'إنشاء الخطة', LEARNING_PLAN_UPDATED:'تعديل الخطة', LEARNING_REGISTRATION_PUBLISHED:'نشر التسجيل',
   LEARNING_DEFERRED_ENROLLMENT_CHANGED:'تغيير التسجيل المؤجل', LEARNING_LECTURER_ASSIGNED:'تكليف محاضر', LEARNING_LECTURER_REVOKED:'إلغاء تكليف محاضر',
   LEARNING_COHORT_CREATED:'إنشاء الدفعة', LEARNING_COHORT_UPDATED:'تحديث الدفعة', LEARNING_COHORT_ACTIVATED:'إطلاق الدراسة',
@@ -12,6 +13,7 @@ export type OverviewAction = keyof typeof overviewActions
 export const decisionActions = [
   'LEARNING_PLAN_POLICY_PROPOSED','LEARNING_PLAN_POLICY_APPROVED','LEARNING_PLAN_POLICY_RETURNED','LEARNING_PLAN_POLICY_REJECTED',
   'LEARNING_COHORT_AMENDMENT_PROPOSED','LEARNING_COHORT_AMENDMENT_APPROVED','LEARNING_COHORT_AMENDMENT_REJECTED','LEARNING_COHORT_AMENDMENT_RETURNED',
+  'LEARNING_COHORT_LECTURER_PROPOSAL_PROPOSED','LEARNING_COHORT_LECTURER_PROPOSAL_APPROVED','LEARNING_COHORT_LECTURER_PROPOSAL_RETURNED','LEARNING_COHORT_LECTURER_PROPOSAL_REJECTED',
   'LEARNING_TEACHING_RECOMMEND','LEARNING_TEACHING_APPROVE','LEARNING_COHORT_ACTIVATED',
 ] as const satisfies readonly OverviewAction[]
 export function isOverviewAction(value:string):value is OverviewAction {return Object.hasOwn(overviewActions,value)}
@@ -69,11 +71,16 @@ export function safeAuditProjection(action:OverviewAction,raw:string|null){
       if(safeTime(obj.plannedStartAt))target.push(String(obj.plannedStartAt))
     }
   }
+  if(action.startsWith('LEARNING_COHORT_LECTURER_PROPOSAL_')){
+    if(r.previous==='PENDING')previous.push('اقتراح معلق')
+    const labels={PENDING:'اقتراح معلق',APPROVED:'اعتماد التكليف',RETURNED:'إعادة للتعديل',REJECTED:'رفض الاقتراح'}
+    if(typeof r.next==='string'&&Object.hasOwn(labels,r.next))next.push(labels[r.next as keyof typeof labels])
+  }
   if(action.startsWith('LEARNING_PLAN_POLICY_')){
     const allowed=new Set(['SELF_STUDY','HUMAN_LED','HYBRID','PRELOADED','PROGRESSIVE','LECTURER_MATERIALS','MIXED'])
     for(const [target,obj] of [[previous,record(r.before)],[next,record(r.proposed)]] as const)
       for(const key of ['teachingMode','contentPolicy']){const v=obj[key];if(typeof v==='string'&&allowed.has(v))target.push(v)}
   }
   return {operation:typeof r.action==='string'&&Object.hasOwn(changes,r.action)?changes[r.action]:null,previous,next,
-    reason:(action.startsWith('LEARNING_COHORT_AMENDMENT_')||action.startsWith('LEARNING_PLAN_POLICY_'))?safeReason(r.reason):null}
+    reason:(action.startsWith('LEARNING_COHORT_LECTURER_PROPOSAL_')||action.startsWith('LEARNING_COHORT_AMENDMENT_')||action.startsWith('LEARNING_PLAN_POLICY_'))?safeReason(r.reason):null}
 }

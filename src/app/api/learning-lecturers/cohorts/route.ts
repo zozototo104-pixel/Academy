@@ -4,13 +4,17 @@ import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { notifyLearningStaff } from '@/lib/learning-notices'
 import { isLecturesEnabledForProgram } from '@/lib/lectures/config'
-import { isAactTestEmail } from '@/lib/prod-safety'
+import { applyCohortLecturerAssignment, ScopeError } from '@/lib/learning-cohort-lecturer-assignment'
 import { getProgramStudentIds } from '@/lib/lectures/manage'
 
 const id=z.string().trim().min(1).max(100)
 const read=z.object({programId:id.optional(),cohortId:id.optional(),sessionId:id.optional()}).refine(v=>!(v.programId&&v.cohortId)&&(!v.sessionId||!!v.cohortId))
 const change=z.object({programId:id,cohortId:id,lecturerId:id,active:z.boolean(),revision:z.number().int().min(0),reason:z.string().trim().min(1).max(500)}).strict()
-class ScopeError extends Error{constructor(message:string,readonly status:number){super(message)}}
+const proposalVersion={programId:id,cohortId:id,cohortRevision:z.number().int().positive(),planRevision:z.number().int().positive(),reason:z.string().trim().min(1).max(500)}
+const proposalChange=z.discriminatedUnion('action',[
+  z.object({...proposalVersion,action:z.literal('propose'),lecturerId:id}).strict(),
+  z.object({...proposalVersion,action:z.literal('decide'),proposalId:id,decision:z.enum(['APPROVED','REJECTED','RETURNED'])}).strict(),
+])
 function json(body:unknown,status=200){return NextResponse.json(body,{status,headers:{'Cache-Control':'private, no-store'}})}
 function handle(e:unknown){
   if(e instanceof ScopeError)return json({error:e.message},e.status)
@@ -29,14 +33,15 @@ export async function GET(req:NextRequest) {
     const {programId,cohortId,sessionId}=parsed.data
     const result=await db.$transaction(async tx=>{
       if(programId){
-        const plan=await tx.programLearningPlan.findFirst({where:{programId,...(actor.role==='SUPERVISOR'?{supervisorId:actor.id,supervisor:{role:'SUPERVISOR',status:'ACTIVE'}}:{})},select:{supervisorId:true}})
+        const plan=await tx.programLearningPlan.findFirst({where:{programId,...(actor.role==='SUPERVISOR'?{supervisorId:actor.id,supervisor:{role:'SUPERVISOR',status:'ACTIVE'}}:{})},select:{supervisorId:true,revision:true,status:true,program:{select:{active:true}}}})
         if(!plan)throw new ScopeError('الخطة غير موجودة',404)
         const cohorts=await tx.learningCohort.findMany({where:{programId},orderBy:[{createdAt:'desc'},{id:'asc'}],select:{
-          id:true,title:true,status:true,
+          id:true,title:true,status:true,revision:true,planRevision:true,
+          amendments:{orderBy:[{createdAt:'desc'},{id:'desc'}],take:20,select:{id:true,lecturerId:true,lecturerName:true,baseCohortRevision:true,basePlanRevision:true,proposedByName:true,reason:true,status:true,decidedByName:true,decisionReason:true}},
           lecturerAssignments:{where:actor.role==='ADMIN'?{}:{active:true},select:{lecturerId:true,revision:true,active:true,lecturer:{select:{name:true,status:true,role:true}}},orderBy:{createdAt:'asc'}},
         }})
-        const candidates=actor.role==='ADMIN'?await tx.user.findMany({where:{role:'SUPERVISOR',status:'ACTIVE',id:{not:plan.supervisorId}},select:{id:true,name:true},orderBy:{name:'asc'}}):[]
-        return {cohorts,candidates}
+        const candidates=await tx.user.findMany({where:{role:'SUPERVISOR',status:'ACTIVE',id:{not:plan.supervisorId}},select:{id:true,name:true},orderBy:[{name:'asc'},{id:'asc'}]})
+        return {cohorts:cohorts.map(({amendments,...row})=>({...row,lecturerProposals:amendments.filter(a=>a.lecturerId),pendingAmendment:amendments.some(a=>a.status==='PENDING')})),candidates,planRevision:plan.revision,approvedPlan:plan.status==='APPROVED'&&plan.program.active}
       }
       if(actor.role!=='SUPERVISOR')throw new ScopeError('هذه المساحة للمحاضرين المكلفين',403)
       const scope={lecturerId:actor.id,active:true,lecturer:{role:'SUPERVISOR',status:'ACTIVE'},cohort:{status:{not:'CANCELLED' as const}}}
@@ -71,26 +76,59 @@ export async function PATCH(req:NextRequest) {
     if(!parsed.success)return json({error:'بيانات التعيين أو سبب التعديل غير صالح'},400)
     const input=parsed.data
     const result=await db.$transaction(async tx=>{
-      const cohort=await tx.learningCohort.findFirst({where:{id:input.cohortId,programId:input.programId},select:{id:true,title:true,status:true,plan:{select:{supervisorId:true,program:{select:{titleAr:true}}}}}})
-      if(!cohort)throw new ScopeError('الدفعة غير موجودة',404)
-      const key={cohortId:cohort.id,lecturerId:input.lecturerId}
-      const existing=await tx.learningCohortLecturerAssignment.findUnique({where:{cohortId_lecturerId:key}})
-      if((existing?.revision??0)!==input.revision)throw new ScopeError('تغيّر التكليف؛ حدّث الصفحة',409)
-      if(input.active){
-        if(cohort.status==='CANCELLED')throw new ScopeError('لا يمكن التعيين في دفعة ملغاة',409)
-        if(cohort.plan.supervisorId===input.lecturerId)throw new ScopeError('مشرف الخطة يتابع دفعاته دون تكليف كمحاضر',400)
-        if(!await tx.user.findFirst({where:{id:input.lecturerId,role:'SUPERVISOR',status:'ACTIVE'},select:{id:true}}))throw new ScopeError('اختر حساب محاضر نشطًا',400)
-      } else if(!existing)throw new ScopeError('التكليف غير موجود',404)
-      if(existing?.active===input.active)return existing
-      const assignment=await tx.learningCohortLecturerAssignment.upsert({where:{cohortId_lecturerId:key},create:{...key,active:true},update:{active:input.active,revision:{increment:1}}})
-      await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,entity:'LearningCohort',entityId:cohort.id,action:input.active?'LEARNING_COHORT_LECTURER_ASSIGNED':'LEARNING_COHORT_LECTURER_REVOKED',details:JSON.stringify({programId:input.programId,...key,previous:{active:existing?.active??false,revision:input.revision},next:{active:assignment.active,revision:assignment.revision},reason:input.reason})}})
-      const title=input.active?'تكليف محاضر لدفعة':'إلغاء تكليف محاضر لدفعة'
-      const body='برنامج «'+cohort.plan.program.titleAr+'» — دفعة «'+cohort.title+'».'
-      await notifyLearningStaff(tx,cohort.plan.supervisorId,title,body)
-      const lecturer=await tx.user.findUniqueOrThrow({where:{id:input.lecturerId},select:{email:true}})
-      if(!isAactTestEmail(lecturer.email))await tx.notification.create({data:{userId:input.lecturerId,type:'GENERAL',title,body,link:'supervisor'}})
-      return assignment
+      return applyCohortLecturerAssignment(tx,actor,input)
     },{isolationLevel:'Serializable'})
     return json({assignment:result})
   } catch(e){return handle(e)}
+}
+
+// The approved assignment and the terminal proposal state commit (or roll back) together.
+export async function POST(req:NextRequest) {
+  try {
+    const actor=await requireUser()
+    const parsed=proposalChange.safeParse(await req.json().catch(()=>null))
+    if(!parsed.success)return json({error:'بيانات الاقتراح أو سبب القرار غير صالح'},400)
+    const input=parsed.data
+    if(actor.role!==(input.action==='propose'?'SUPERVISOR':'ADMIN'))return json({error:'الإجراء غير مسموح'},403)
+    const result=await db.$transaction(async tx=>{
+      const cohort=await tx.learningCohort.findFirst({where:{id:input.cohortId,programId:input.programId,...(input.action==='propose'?{plan:{supervisorId:actor.id,supervisor:{role:'SUPERVISOR',status:'ACTIVE'}}}:{})},
+        include:{plan:{include:{program:{select:{active:true,titleAr:true}},supervisor:{select:{role:true,status:true}}}}}})
+      if(!cohort)throw new ScopeError('الدفعة غير موجودة',404)
+      const plan=cohort.plan
+      const pending=input.action==='decide'?await tx.learningCohortAmendment.findFirst({where:{id:input.proposalId,cohortId:cohort.id,lecturerId:{not:null}}}):null
+      if(input.action==='decide'&&!pending)throw new ScopeError('اقتراح المحاضر غير موجود',404)
+      if(pending&&pending.status!=='PENDING')throw new ScopeError('سبق البتّ في الاقتراح',409)
+      const apply=input.action==='decide'&&input.decision==='APPROVED'
+      let proposalId:string
+      const lecturerId=input.action==='propose'?input.lecturerId:pending!.lecturerId!
+      if(input.action==='propose'||apply){
+        if(cohort.status==='CANCELLED'||plan.status!=='APPROVED'||!plan.program.active||plan.supervisor.role!=='SUPERVISOR'||plan.supervisor.status!=='ACTIVE'||cohort.planRevision!==plan.revision||input.cohortRevision!==cohort.revision||input.planRevision!==plan.revision||
+          (pending&&(pending.baseCohortRevision!==cohort.revision||pending.basePlanRevision!==plan.revision||pending.proposedById!==plan.supervisorId)))throw new ScopeError('تغيرت الدفعة أو الخطة أو تكليف المشرف؛ حدّث الصفحة',409)
+      }
+      if(input.action==='propose'){
+        if(lecturerId===plan.supervisorId)throw new ScopeError('مشرف الخطة ليس محاضرًا إضافيًا',400)
+        const lecturer=await tx.user.findFirst({where:{id:lecturerId,role:'SUPERVISOR',status:'ACTIVE'},select:{name:true}})
+        if(!lecturer)throw new ScopeError('اختر حساب محاضر نشطًا',400)
+        const prior=await tx.learningCohortLecturerAssignment.findUnique({where:{cohortId_lecturerId:{cohortId:cohort.id,lecturerId}},select:{active:true,revision:true}})
+        if(prior?.active)throw new ScopeError('المحاضر مكلّف بالفعل',409)
+        if(await tx.learningCohortAmendment.findUnique({where:{pendingSlot:cohort.id},select:{id:true}}))throw new ScopeError('يوجد اقتراح لهذه الدفعة بانتظار قرار الإدارة',409)
+        const created=await tx.learningCohortAmendment.create({data:{cohortId:cohort.id,pendingSlot:cohort.id,baseCohortRevision:cohort.revision,basePlanRevision:plan.revision,
+          previousTitle:cohort.title,previousMinimum:cohort.minimumStudents,previousMaximum:cohort.maximumStudents,title:cohort.title,minimumStudents:cohort.minimumStudents,maximumStudents:cohort.maximumStudents,
+          lecturerId,lecturerName:lecturer.name,baseAssignmentRevision:prior?.revision??0,proposedById:actor.id,proposedByName:actor.name,reason:input.reason}})
+        proposalId=created.id
+      }else{
+        proposalId=input.proposalId
+        const claimed=await tx.learningCohortAmendment.updateMany({where:{id:proposalId,cohortId:cohort.id,status:'PENDING',lecturerId},data:{status:input.decision,pendingSlot:null,decidedAt:new Date(),decidedById:actor.id,decidedByName:actor.name,decisionReason:input.reason}})
+        if(!claimed.count)throw new ScopeError('سبق البتّ في الاقتراح',409)
+        if(apply)await applyCohortLecturerAssignment(tx,actor,{cohortId:cohort.id,programId:cohort.programId,lecturerId,active:true,revision:pending!.baseAssignmentRevision!,reason:input.reason})
+      }
+      const status=input.action==='decide'?input.decision:'PROPOSED'
+      await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,entity:'LearningCohort',entityId:cohort.id,action:'LEARNING_COHORT_LECTURER_PROPOSAL_'+status,
+        details:JSON.stringify({programId:cohort.programId,proposalId,lecturerId,basePlanRevision:pending?.basePlanRevision??plan.revision,baseCohortRevision:pending?.baseCohortRevision??cohort.revision,previous:input.action==='propose'?null:'PENDING',next:input.action==='propose'?'PENDING':status,reason:input.reason})}})
+      // Assignment application already emits the outcome to staff and the lecturer.
+      if(!apply)await notifyLearningStaff(tx,plan.supervisorId,{PROPOSED:'اقتراح محاضر جديد للدفعة',RETURNED:'إعادة اقتراح المحاضر للتعديل',REJECTED:'رفض اقتراح محاضر الدفعة',APPROVED:'اعتماد تكليف محاضر الدفعة'}[status],'برنامج «'+plan.program.titleAr+'» / دفعة «'+cohort.title+'».')
+      return {proposalId}
+    },{isolationLevel:'Serializable'})
+    return json(result, input.action==='propose'?201:200)
+  }catch(e){return handle(e)}
 }

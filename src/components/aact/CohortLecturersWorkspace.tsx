@@ -8,8 +8,12 @@ const endpoint='/api/learning-lecturers/cohorts'
 const selector='min-w-0 w-full rounded border bg-white p-2'
 type Candidate={id:string;name:string}
 type Assignment={lecturerId:string;active:boolean;revision:number;lecturer:{name:string;role:string;status:string}}
-type Cohort={id:string;title:string;status:string;lecturerAssignments:Assignment[]}
-type Management={cohorts:Cohort[];candidates:Candidate[]}
+type Decision='APPROVED'|'RETURNED'|'REJECTED'
+type Proposal={id:string;lecturerName:string;reason:string;proposedByName:string;status:'PENDING'|Decision;decidedByName:string|null;decisionReason:string|null;baseCohortRevision:number;basePlanRevision:number}
+type Cohort={id:string;title:string;status:string;revision:number;planRevision:number;pendingAmendment?:boolean;lecturerProposals?:Proposal[];lecturerAssignments:Assignment[]}
+const outcomes={PENDING:'بانتظار الإدارة',APPROVED:'معتمد',RETURNED:'مُعاد للتعديل',REJECTED:'مرفوض'}
+
+type Management={cohorts:Cohort[];candidates:Candidate[];planRevision:number;approvedPlan:boolean}
 type Own={id:string;title:string;program:string}
 type Session={id:string;title:string;startsAt:string;endsAt:string;status:string}
 type Roster={session:{id:string;title:string};students:{name:string;status:string}[]}
@@ -34,22 +38,39 @@ export function CohortLecturerAssignments({programId,admin}:{programId:string;ad
     }catch(e){setError(e instanceof Error?e.message:'تعذر حفظ التكليف')}
     finally{setBusy(false)}
   }
+  const usable=!!current&&!!data?.approvedPlan&&current.planRevision===data.planRevision&&current.status!=='CANCELLED'
+  async function submitProposal(action:{action:'propose';lecturerId:string}|{action:'decide';proposalId:string;decision:Decision}){
+    if(!current||!data||busy||!reason.trim())return
+    setBusy(true);setError('')
+    try{
+      await api(endpoint,{method:'POST',body:JSON.stringify({...action,programId,cohortId:current.id,planRevision:data.planRevision,cohortRevision:current.revision,reason:reason.trim()})})
+      setCandidate('');setReason('');await load()
+    }catch(e){setError(e instanceof Error?e.message:'تعذر حفظ اقتراح المحاضر')}
+    finally{setBusy(false)}
+  }
   return <section className="min-w-0 space-y-2 rounded border p-2 text-sm">
     <h4 className="font-bold">محاضرو الدفعات</h4>
     <p>تكليف مستقل لكل دفعة؛ يتيح الاطلاع على لقاءاتها والحضور دون تعديل الحضور أو صلاحيات البرنامج.</p>
     <Button type="button" variant="outline" disabled={busy} onClick={()=>void load()}>{data?'تحديث تكليفات الدفعات':'عرض تكليفات الدفعات'}</Button>
     {error&&<p role="alert">{error}</p>}
-    {data&&<label className="block">الدفعة<select className={selector} value={id} onChange={e=>{setId(e.target.value);setCandidate('');setReason('')}} disabled={busy}><option value="">اختر دفعة</option>{data.cohorts.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}</select></label>}
+    {data&&<label className="block">الدفعة<select aria-label="الدفعة" className={selector} value={id} onChange={e=>{setId(e.target.value);setCandidate('');setReason('')}} disabled={busy}><option value="">اختر دفعة</option>{data.cohorts.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}</select></label>}
     {current&&<>
       {!current.lecturerAssignments.length&&<p>لا يوجد محاضر مكلّف بالدفعة.</p>}
       {current.lecturerAssignments.map(a=><div key={a.lecturerId} className="flex flex-wrap items-center justify-between gap-2 break-words rounded bg-slate-50 p-2"><span>{a.lecturer.name} · {!a.active?'تكليف ملغى':a.lecturer.status==='ACTIVE'&&a.lecturer.role==='SUPERVISOR'?'مكلّف':'غير مؤهل حاليًا'}</span>{admin&&a.active&&<Button type="button" variant="outline" disabled={busy||!reason.trim()} onClick={()=>void change(a.lecturerId,false,a.revision)}>إلغاء تكليف الدفعة</Button>}</div>)}
-      {admin&&<div className="grid gap-2 sm:grid-cols-2">
-        <label>سبب التعيين أو الإلغاء<Input disabled={busy} maxLength={500} value={reason} onChange={e=>setReason(e.target.value)}/></label>
-        {current.status!=='CANCELLED'&&<form onSubmit={e=>{e.preventDefault();if(candidate)void change(candidate,true,current.lecturerAssignments.find(a=>a.lecturerId===candidate)?.revision??0)}}>
-          <label>المحاضر<select required className={selector} disabled={busy} value={candidate} onChange={e=>setCandidate(e.target.value)}><option value="">اختر محاضرًا</option>{data?.candidates.filter(c=>!current.lecturerAssignments.some(a=>a.lecturerId===c.id&&a.active)).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
-          <Button type="submit" disabled={busy||!candidate||!reason.trim()}>تعيين للدفعة</Button>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <label>{admin?'سبب التعيين أو الإلغاء أو القرار':'سبب اقتراح المحاضر'}<Input disabled={busy} maxLength={500} value={reason} onChange={e=>setReason(e.target.value)}/></label>
+        {current.status!=='CANCELLED'&&(admin||(usable&&!current.pendingAmendment))&&<form onSubmit={e=>{e.preventDefault();if(!candidate)return;if(admin)void change(candidate,true,current.lecturerAssignments.find(a=>a.lecturerId===candidate)?.revision??0);else void submitProposal({action:'propose',lecturerId:candidate})}}>
+          <label>المحاضر<select aria-label="المحاضر" required className={selector} disabled={busy} value={candidate} onChange={e=>setCandidate(e.target.value)}><option value="">اختر محاضرًا</option>{data?.candidates.filter(c=>!current.lecturerAssignments.some(a=>a.lecturerId===c.id&&a.active)).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+          <Button type="submit" disabled={busy||!candidate||!reason.trim()}>{admin?'تعيين للدفعة':'اقتراح المحاضر للإدارة'}</Button>
         </form>}
-      </div>}
+      </div>
+      {current.pendingAmendment&&!current.lecturerProposals?.some(p=>p.status==='PENDING')&&<p>يوجد اقتراح لتعديل بيانات الدفعة بانتظار القرار.</p>}
+      {current.lecturerProposals?.map(p=><article key={p.id} className="space-y-1 break-words rounded border p-2">
+        <strong>اقتراح تكليف {p.lecturerName} · {outcomes[p.status]}</strong>
+        <p>اقتراح {p.proposedByName}: {p.reason}</p>
+        {p.decidedByName&&<p>قرار {p.decidedByName}: {p.decisionReason}</p>}
+        {admin&&p.status==='PENDING'&&<div className="flex flex-wrap gap-2">{(['APPROVED','RETURNED','REJECTED'] as const).map(d=><Button type="button" variant="outline" key={d} disabled={busy||!reason.trim()||(d==='APPROVED'&&(!usable||current.revision!==p.baseCohortRevision||data?.planRevision!==p.basePlanRevision))} onClick={()=>void submitProposal({action:'decide',proposalId:p.id,decision:d})}>{{APPROVED:'اعتماد المحاضر',RETURNED:'إعادة الاقتراح للتعديل',REJECTED:'رفض اقتراح المحاضر'}[d]}</Button>)}</div>}
+      </article>)}
     </>}
   </section>
 }

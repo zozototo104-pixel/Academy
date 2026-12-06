@@ -64,7 +64,8 @@ export async function GET(req: NextRequest) {
       orderBy: { createdAt: 'desc' },
     })
     const now = new Date()
-    const cohorts = rows.map(({ members, waitingRegistrations, ...cohort }) => ({
+    const cohorts = rows.map(({ members, waitingRegistrations, amendments, ...cohort }) => ({
+      amendments: amendments.filter(a => !a.lecturerId), pendingLecturerProposal: amendments.some(a => a.lecturerId && a.status === 'PENDING'),
       ...cohort, stalePlan: cohort.planRevision !== plan.revision || plan.status !== 'APPROVED',
       members: members.map(m => ({ enrollmentId: m.enrollmentId, name: m.enrollment.user.name, eligible: eligibleCohortRegistration(m.enrollment, programId, now) })),
       eligibleCount: members.filter(m => eligibleCohortRegistration(m.enrollment, programId, now)).length,
@@ -120,7 +121,7 @@ export async function PATCH(req: NextRequest) {
         if ((propose && actor.role !== 'SUPERVISOR') || (!propose && actor.role !== 'ADMIN')) throw new CohortError('الإجراء غير مسموح', 403)
         if (cohort.revision !== input.revision) throw new CohortError('تغيرت الدفعة؛ حدّث الصفحة', 409)
         const pending = input.action === 'decideAmendment' ? await tx.learningCohortAmendment.findFirst({
-          where: { id: input.amendmentId, cohortId: cohort.id },
+          where: { id: input.amendmentId, cohortId: cohort.id, lecturerId: null },
         }) : null
         if (input.action === 'decideAmendment' && !pending) throw new CohortError('الاقتراح غير موجود', 404)
         if (pending && pending.status !== 'PENDING') throw new CohortError('سبق البتّ في الاقتراح', 409)

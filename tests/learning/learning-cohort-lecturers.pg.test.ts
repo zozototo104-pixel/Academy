@@ -17,7 +17,7 @@ let actor=admin
 mock.module('@/lib/db',()=>({db:raw}))
 mock.module('@/lib/auth',()=>({requireUser:async()=>actor}))
 const attendance=await import('../../src/app/api/admin/lectures/sessions/[id]/attendance/route')
-const {GET,PATCH}=await import('../../src/app/api/learning-lecturers/cohorts/route')
+const {GET,PATCH,POST}=await import('../../src/app/api/learning-lecturers/cohorts/route')
 const patch=(input:Record<string,unknown>)=>PATCH(new NextRequest('http://localhost/api/learning-lecturers/cohorts',{method:'PATCH',body:JSON.stringify({programId:pid,cohortId:cid(1),lecturerId:lecturer.id,active:true,revision:0,reason:'Formal allocation',...input})}))
 const get=(q:Record<string,string>={})=>GET(new NextRequest('http://localhost/api/learning-lecturers/cohorts?'+new URLSearchParams(q)))
 const oldEnabled=process.env.LECTURES_ENABLED,oldPilot=process.env.LECTURES_PILOT_PROGRAM_IDS
@@ -43,6 +43,7 @@ afterAll(async()=>{
   if(url){
     await raw.auditLog.deleteMany({where:{actorId:{in:ids}}})
     await raw.notification.deleteMany({where:{userId:{in:ids}}})
+    await raw.learningCohortAmendment.deleteMany({where:{cohort:{programId:pid}}})
     await raw.learningCohortLecturerAssignment.deleteMany({where:{lecturerId:lecturer.id}})
     await raw.lectureSeries.deleteMany({where:{programId:pid}})
     await raw.learningCohort.deleteMany({where:{programId:pid}})
@@ -98,4 +99,69 @@ afterAll(async()=>{
   expect(audit.map(row=>row.action)).toEqual(['LEARNING_COHORT_LECTURER_ASSIGNED','LEARNING_COHORT_LECTURER_REVOKED'])
   expect(JSON.parse(audit[1].details!).reason).toBe('End of assignment')
   expect(await raw.lectureAttendance.count({where:{sessionId:lid(1)}})).toBe(2)
+})
+
+const proposals=(changes:Record<string,unknown>)=>POST(new NextRequest('http://localhost/api/learning-lecturers/cohorts',{method:'POST',body:JSON.stringify({cohortId:cid(2),programId:pid,cohortRevision:1,planRevision:1,reason:'Formal proposal',...changes})}))
+const propose=()=>proposals({action:'propose',lecturerId:lecturer.id})
+const decide=(proposalId:string,decision:'APPROVED'|'REJECTED'|'RETURNED')=>proposals({action:'decide',proposalId,decision,reason:'Formal decision'})
+const cohortRoute=await import('../../src/app/api/learning-cohorts/route')
+;(url?test:test.skip)('lecturer recommendation is scoped, visible, explicitly decided and cannot mutate title or program privileges',async()=>{
+  actor=outside
+  expect((await propose()).status).toBe(404)
+  actor=admin
+  expect((await propose()).status).toBe(403)
+  actor=supervisor
+  expect((await proposals({action:'propose',lecturerId:lecturer.id,programId:other})).status).toBe(404)
+  expect((await proposals({action:'propose',lecturerId:a.id})).status).toBe(400)
+  expect((await proposals({action:'propose',lecturerId:supervisor.id})).status).toBe(400)
+  const res=await propose();expect(res.status).toBe(201);const {proposalId}=await res.json()
+  expect((await propose()).status).toBe(409)
+  expect(await raw.learningCohortLecturerAssignment.count({where:{cohortId:cid(2)}})).toBe(0)
+  const view=await (await get({programId:pid})).json()
+  const pending=view.cohorts.find((c:{id:string})=>c.id===cid(2))
+  expect(pending.lecturerProposals[0]).toMatchObject({id:proposalId,lecturerName:lecturer.name,status:'PENDING',reason:'Formal proposal'})
+  expect(view.candidates.some((c:{id:string})=>c.id===lecturer.id)).toBe(true)
+  expect((await decide(proposalId,'APPROVED')).status).toBe(403)
+  actor=admin
+  const generic=await cohortRoute.PATCH(new NextRequest('http://localhost/api/learning-cohorts',{method:'PATCH',body:JSON.stringify({action:'decideAmendment',cohortId:cid(2),amendmentId:proposalId,revision:1,decision:'APPROVED',reason:'Wrong form'})}))
+  expect(generic.status).toBe(404)
+  expect((await proposals({action:'decide',decision:'APPROVED',proposalId,cohortId:cid(1)})).status).toBe(404)
+  expect((await decide(proposalId,'RETURNED')).status).toBe(200)
+  expect(await raw.learningCohortLecturerAssignment.count({where:{cohortId:cid(2)}})).toBe(0)
+  expect(await raw.learningCohortAmendment.findUnique({where:{id:proposalId}})).toMatchObject({status:'RETURNED',decisionReason:'Formal decision',decidedById:admin.id,pendingSlot:null})
+  actor=supervisor
+  const second=await (await propose()).json()
+  actor=admin
+  const race=await Promise.all([decide(second.proposalId,'APPROVED'),decide(second.proposalId,'APPROVED')])
+  expect(race.map(r=>r.status).sort()).toEqual([200,409])
+  expect(await raw.learningCohortLecturerAssignment.findMany({where:{cohortId:cid(2)}})).toMatchObject([{lecturerId:lecturer.id,active:true,revision:1}])
+  expect(await raw.learningLecturerAssignment.count({where:{lecturerId:lecturer.id}})).toBe(0)
+  expect(await raw.learningCohort.findUnique({where:{id:cid(2)}})).toMatchObject({title:'Cohort 2',revision:1})
+  expect(await raw.auditLog.count({where:{entityId:cid(2),action:'LEARNING_COHORT_LECTURER_PROPOSAL_APPROVED'}})).toBe(1)
+})
+
+;(url?test:test.skip)('approval rechecks lecturer, assignment revision, proposer and reviewed plan/cohort; closing stale suggestions is safe',async()=>{
+  await raw.learningCohort.create({data:{id:cid(3),programId:pid,title:'Independent stale proposal cohort',planRevision:1,startPolicy:'MANUAL'}})
+  const localPropose=()=>proposals({action:'propose',lecturerId:lecturer.id,cohortId:cid(3)})
+  const localDecide=(proposalId:string,decision:'APPROVED'|'REJECTED')=>proposals({action:'decide',proposalId,decision,cohortId:cid(3)})
+  actor=supervisor
+  const res=await localPropose();expect(res.status).toBe(201);const {proposalId}=await res.json()
+  actor=admin
+  await raw.user.update({where:{id:lecturer.id},data:{status:'INACTIVE'}})
+  expect((await localDecide(proposalId,'APPROVED')).status).toBe(400)
+  await raw.user.update({where:{id:lecturer.id},data:{status:'ACTIVE'}})
+  await raw.programLearningPlan.update({where:{programId:pid},data:{supervisorId:outside.id}})
+  expect((await localDecide(proposalId,'APPROVED')).status).toBe(409)
+  await raw.programLearningPlan.update({where:{programId:pid},data:{supervisorId:supervisor.id,revision:2}})
+  expect((await localDecide(proposalId,'APPROVED')).status).toBe(409)
+  await raw.programLearningPlan.update({where:{programId:pid},data:{revision:1}})
+  await raw.learningCohort.update({where:{id:cid(3)},data:{revision:2}})
+  expect((await proposals({action:'decide',decision:'APPROVED',proposalId,cohortRevision:2,cohortId:cid(3)})).status).toBe(409)
+  await raw.learningCohort.update({where:{id:cid(3)},data:{revision:1}})
+  expect((await patch({cohortId:cid(3),active:true,revision:0})).status).toBe(200)
+  expect((await patch({cohortId:cid(3),active:false,revision:1})).status).toBe(200)
+  expect((await localDecide(proposalId,'APPROVED')).status).toBe(409)
+  expect(await raw.learningCohortAmendment.findUnique({where:{id:proposalId}})).toMatchObject({status:'PENDING',decidedAt:null})
+  expect((await localDecide(proposalId,'REJECTED')).status).toBe(200)
+  expect(await raw.learningCohortLecturerAssignment.findFirst({where:{cohortId:cid(3),lecturerId:lecturer.id}})).toMatchObject({active:false,revision:2})
 })

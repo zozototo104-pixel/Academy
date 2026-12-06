@@ -15,7 +15,7 @@ type Candidate = { enrollmentId: string; name: string }
 type WaitingCandidate = { admissionId: string; name: string }
 type Amendment = { id:string;status:'PENDING'|'APPROVED'|'RETURNED'|'REJECTED';title:string;previousTitle:string;minimumStudents:number|null;maximumStudents:number|null;previousMinimum:number|null;previousMaximum:number|null;reason:string;proposedByName:string;createdAt:string;decidedByName:string|null;decisionReason:string|null;decidedAt:string|null;baseCohortRevision:number;basePlanRevision:number }
 type Cohort = {
-  amendments?:Amendment[]
+  pendingLecturerProposal?:boolean; amendments?:Amendment[]
   id: string; title: string; revision: number; planRevision: number; status: CohortStatus
   startPolicy: StartPolicy; minimumStudents: number | null; maximumStudents: number | null
   plannedStartAt: string | null; scheduledStartAt: string | null; stalePlan: boolean; eligibleCount: number
@@ -43,7 +43,8 @@ function CohortAmendments({cohort,admin,enabled,busy,act}:{cohort:Cohort;admin:b
   const reset=async (operation:Promise<boolean>)=>{if(await operation)setReason('')}
   return <details className="min-w-0 rounded-lg border p-2 text-sm">
     <summary className="cursor-pointer font-bold">اقتراحات تعديل اسم الدفعة وعدد الطلاب{pending?' · بانتظار القرار':''}</summary>
-    {!admin&&usable&&!pending&&<form className="mt-3 grid gap-2 sm:grid-cols-2" onSubmit={e=>{e.preventDefault();void reset(act('proposeAmendment',{title:title.trim(),minimumStudents:min?Number(min):null,maximumStudents:max?Number(max):null,reason:reason.trim()}))}}>
+    {cohort.pendingLecturerProposal&&<p>يوجد اقتراح قيد المراجعة في «محاضرو الدفعات».</p>}
+    {!admin&&usable&&!pending&&!cohort.pendingLecturerProposal&&<form className="mt-3 grid gap-2 sm:grid-cols-2" onSubmit={e=>{e.preventDefault();void reset(act('proposeAmendment',{title:title.trim(),minimumStudents:min?Number(min):null,maximumStudents:max?Number(max):null,reason:reason.trim()}))}}>
       <label>الاسم المقترح<Input required maxLength={160} disabled={busy} value={title} onChange={e=>setTitle(e.target.value)}/></label>
       <label>الحد الأدنى المقترح<Input type="number" min="1" max={10000} required={cohort.startPolicy==='MINIMUM'} disabled={busy||cohort.startPolicy!=='MINIMUM'} value={min} onChange={e=>setMin(e.target.value)}/></label>
       <label>الحد الأعلى المقترح<Input type="number" min={min||1} max={10000} disabled={busy} value={max} onChange={e=>setMax(e.target.value)}/></label>
