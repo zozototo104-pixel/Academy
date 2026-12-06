@@ -30,6 +30,7 @@ describe('optional flexible-learning plan', () => {
     expect(canActOnLearningPlan(owner, plan, 'outline')).toBe(true)
   })
   test('supervisor submits; administrator alone approves; approved plans are locked', () => {
+    expect(canActOnLearningPlan(admin, plan, 'submit')).toBe(false)
     expect(canActOnLearningPlan(owner, plan, 'submit')).toBe(true)
     expect(canActOnLearningPlan(admin, plan, 'approve')).toBe(false)
     const submitted = { ...plan, status: 'SUBMITTED' as const }
