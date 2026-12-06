@@ -42,8 +42,8 @@ pg('an exact launched cohort gives its supervisor a read-only due-date roster wi
   const dueAt = new Date(now.getTime() + 86400000)
   await db.user.createMany({ data: people.map(p => ({ ...p, email: p.id + '@example.test', password: 'fixture-only' })) })
   await db.program.create({ data: { id: programId, slug: programId, titleAr: 'QA', description: 'Fixture', category: 'DIPLOMA' } })
-  await db.programLearningPlan.create({ data: { programId, supervisorId: owner.id, status: 'APPROVED' } })
-  await db.learningCohort.createMany({ data: [cohort, sibling].map(id => ({ id, programId, title: id, planRevision: 1, startPolicy: 'MANUAL', activatedAt: now, status: 'SCHEDULE_APPROVED' })) })
+  await db.programLearningPlan.create({ data: { programId, supervisorId: owner.id, status: 'APPROVED', approvedAt: now } })
+  await db.learningCohort.createMany({ data: [cohort, sibling].map(id => ({ id, programId, title: id, planRevision: 1, startPolicy: 'MANUAL', scheduledStartAt: now, activatedAt: now, status: 'SCHEDULE_APPROVED' })) })
   await db.learningCohortSupervision.create({ data: { cohortId: cohort, supervisorId: supervisor.id } })
   await db.enrollment.createMany({ data: [assigned, other, released].map(p => ({ id: enrollmentId(p.id), userId: p.id, programId })) })
   await db.learningCohortMember.createMany({ data: [
