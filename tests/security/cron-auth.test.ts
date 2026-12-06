@@ -79,6 +79,29 @@ mock.module('@/lib/lifecycle-scans', () => ({ scanDeadlineWarnings: async () => 
 mock.module('@/lib/learning-material-alerts', () => ({ scanOverdueLearningMaterials: async () => {
   return { notified: 0, errors: 0, busy: false }
 } }))
+let resultNoticeLoadFails = false
+mock.module('@/lib/learning-result-recommendation-notices', () => ({ scanUnnotifiedResultRecommendations: async () => {
+  healthCalls.push('resultRecommendationNotices')
+  if (resultNoticeLoadFails) throw Error('synthetic recommendation scan outage')
+  return { notices: 0, errors: 0, busy: false }
+} }))
+
+test('an authorized lifecycle reports recommendation scan failures without weakening cron auth', async () => {
+  process.env.CRON_SECRET = 'fixture-secret'
+  resultNoticeLoadFails = true
+  const url = 'http://x/api/cron/academic-lifecycle'
+  try {
+    expect((await lifecycleRoute.GET(new NextRequest(url))).status).toBe(401)
+    expect(healthCalls).not.toContain('resultRecommendationNotices')
+    const response = await lifecycleRoute.GET(new NextRequest(url, { headers: { authorization: 'Bearer fixture-secret' } }))
+    expect(response.status).toBe(503)
+    expect(healthCalls.filter(call => call === 'resultRecommendationNotices')).toHaveLength(1)
+    expect(await response.json()).toMatchObject({ stages: { resultRecommendationNotices: { ok: false, errors: 1 } } })
+  } finally {
+    resultNoticeLoadFails = false
+  }
+})
+
 mock.module('@/lib/defense-reminders', () => ({ scanDefenseCommitteeReminders: async () => {
   healthCalls.push('defenseReminders'); return { added: 0, errors: 0, busy: false }
 } }))
