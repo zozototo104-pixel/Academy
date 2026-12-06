@@ -8,6 +8,7 @@ import { materializeDeadlineRaises, reconcileReadyGraduationNotices } from '@/li
 import { runCronStage } from '@/lib/cron-stage'
 import { scanDefenseCommitteeReminders } from '@/lib/defense-reminders'
 import { scanOverdueLearningMaterials } from '@/lib/learning-material-alerts'
+import { scanLearningMonitorReports } from '@/lib/learning-monitor-report-scan'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -26,7 +27,7 @@ async function run(request: NextRequest) {
   const stage = <T,>(name: string, work: () => Promise<T>, errorsOf?: (result: T) => number) =>
     runCronStage(db, `academic-lifecycle:${name}`, work, errorsOf)
   const dispatch = await stage('dispatch', () => dispatchOutboxBatch(db), (r) => r.errors + r.emailsFailed)
-  // Seven checkpointed scans share the route's 60s budget with dispatch and
+  // Checkpointed scans share the route's 60s budget with dispatch and
   // database overhead. Each resumes at its durable cursor on the next tick.
   const scanBudget = { budgetMs: 4_000 }
   const escalated = await stage('escalated', () => escalateOverdueReopenAppeals(db, new Date(), scanBudget))
@@ -55,13 +56,15 @@ async function run(request: NextRequest) {
   const finalDispatch = (warnings.result?.warned || deadlineRaises.result || readyGraduationNotices.result || escalated.result || lapsed.result || defenseReminders.result?.added)
     ? await stage('finalDispatch', () => dispatchOutboxBatch(db), (r) => r.errors + r.emailsFailed)
     : null
-  const stages = { dispatch, escalated, deadlineRaises, readyGraduationNotices, lapsed, warnings, defenseReminders, overdueLearningMaterials, recordingCleanup, finalDispatch }
+  const learningMonitorReports = await stage('learningMonitorReports', () => scanLearningMonitorReports(db, new Date(), { budgetMs: 2_000 }))
+  const stages = { dispatch, escalated, deadlineRaises, readyGraduationNotices, lapsed, warnings, defenseReminders, overdueLearningMaterials, recordingCleanup, finalDispatch, learningMonitorReports }
   const errors = Object.values(stages).reduce((sum, value) => sum + (value?.errors || 0), 0)
   const busy = Object.values(stages).some((value) => value?.busy)
   return NextResponse.json({
     ok: errors === 0 && !busy, status: errors ? 'PARTIAL_FAILURE' : busy ? 'BUSY' : 'OK', errors, busy, stages,
     dispatch: dispatch.result, escalated: escalated.result, deadlineRaises: deadlineRaises.result,
     readyGraduationNotices: readyGraduationNotices.result, lapsed: lapsed.result, warnings: warnings.result, defenseReminders: defenseReminders.result, overdueLearningMaterials: overdueLearningMaterials.result,
+    learningMonitorReports: learningMonitorReports.result,
   }, { status: errors ? 503 : busy ? 202 : 200 })
 }
 

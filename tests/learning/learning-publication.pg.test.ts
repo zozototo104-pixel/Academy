@@ -41,7 +41,7 @@ beforeAll(async()=>{
 })
 afterAll(async()=>{
   if(url){
-    await raw.auditLog.deleteMany({where:{actorId:{in:ids}}})
+    await raw.auditLog.deleteMany({where:{OR:[{actorId:{in:ids}},{entity:'LearningAcademicMonitorSnapshot',entityId:{in:[pid,legacyPid]}}]}})
     await raw.notification.deleteMany({where:{userId:{in:ids}}})
     await raw.payment.deleteMany({where:{userId:{in:ids}}})
     await raw.admissionApplication.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
@@ -184,6 +184,25 @@ pgTest('academic monitor reads actual records for assigned staff only and change
   expect(data.semesters[0].units[0].exam.needsReview).toBe(true)
   expect(data.questionGeneration.PAUSED).toBe(1)
   expect(JSON.stringify(data)).not.toContain('PRIVATE_CONTENT')
+  const { captureLearningMonitorSnapshot }=await import('../../src/lib/learning-monitor-report-scan')
+  const capture=(programId:string,time:string)=>captureLearningMonitorSnapshot(raw,programId,new Date(time))
+  const saved=await Promise.all([capture(pid,'2026-12-05T00:05:00.000Z'),capture(pid,'2026-12-05T00:05:00.000Z')])
+  expect(saved.filter(Boolean)).toHaveLength(1)
+  expect(await capture(pid,'2026-12-05T22:00:00.000Z')).toBe(false)
+  expect(await capture(legacyPid,'2026-12-05T22:00:00.000Z')).toBe(false)
+  expect(await capture(pid,'2026-12-06T00:05:00.000Z')).toBe(true)
+  expect(await capture(pid,'2026-12-05T23:00:00.000Z')).toBe(false)
+  const verified=await (await get(pid)).json()
+  expect(verified.snapshot.capturedAt).toBe('2026-12-06T00:05:00.000Z')
+  expect(verified.snapshot.summary).toBeTruthy()
+  for(const value of ['PRIVATE_Q','PRIVATE_ANSWER','PRIVATE_ERROR','Reading in progress'])expect(JSON.stringify(verified.snapshot)).not.toContain(value)
+  const plan=await raw.programLearningPlan.findUniqueOrThrow({where:{programId:pid}})
+  await raw.programLearningPlan.update({where:{programId:pid},data:{revision:{increment:1}}})
+  try {
+    expect((await (await get(pid)).json()).snapshot).toBeNull()
+  } finally {
+    await raw.programLearningPlan.update({where:{programId:pid},data:{revision:plan.revision}})
+  }
   await raw.questionBankGenerationJob.delete({where:{id:job.id}})
   for(const privateValue of ['PRIVATE_Q','PRIVATE_ANSWER','PRIVATE_ERROR'])expect(JSON.stringify(data)).not.toContain(privateValue)
   expect(data.semesters[0].counts.publishedAssignments).toBe(1)

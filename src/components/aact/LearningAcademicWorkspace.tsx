@@ -8,7 +8,7 @@ import {Badge} from '@/components/ui/badge'
 import type {academicSemesterReport} from '@/lib/learning-academic-monitor'
 
 type Semester=ReturnType<typeof academicSemesterReport>
-type Report={questionGeneration?:Record<string,number>;rechecks?:Record<string,number>;planStatus:string;revision:number;assessmentPlan:string;officialApproval:boolean;officialStatus:string;semestersDeclared:number|null;semesters:Semester[];generatedAt:string}
+type Report={snapshot?:{capturedAt:string;planRevision:number;summary:string}|null;questionGeneration?:Record<string,number>;rechecks?:Record<string,number>;planStatus:string;revision:number;assessmentPlan:string;officialApproval:boolean;officialStatus:string;semestersDeclared:number|null;semesters:Semester[];generatedAt:string}
 const issues:Record<string,string>={missingBooks:'لا توجد كتب مسجلة للفصل',partialBookPages:'قراءة صفحات غير مكتملة. راجع سجل القراءة وأعد معالجة الصفحات المتبقية أو المتعذرة.',sourceAnalysis:'بعض الكتب لا تحتوي نصًا مخزنًا وعناصر معرفة',unitReview:'وحدات ناقصة أو غير معتمدة أو أهداف غير مكتملة',unitExams:'اختبارات وحدات تحتاج إعدادًا أو أسئلة',semesterExams:'راجع حالة الامتحان والأسئلة المعلقة واكتمال معايير النشر',assignmentRubric:'واجب منشور يحتاج مراجعة معايير التصحيح',materialReceipt:'مواد تجاوزت موعد التسليم أو سُجل استلامها دون مصدر'}
 const states:Record<string,string>={APPROVED:'معتمد',DRAFT:'مسودة',NEEDS_REVISION:'يحتاج تعديلًا',READY:'جاهز',REVIEW:'قيد المراجعة',GENERATING:'قيد التوليد',FAILED:'فشل',PUBLISHED:'منشور',ARCHIVED:'مؤرشف',SUBMITTED:'مرفوع للاعتماد',NEEDS_PREPARATION:'يحتاج تجهيزًا',IN_PREPARATION:'قيد التجهيز',READY_FOR_REVIEW:'جاهز للمراجعة'}
 const state=(s:string)=>states[s]||s
@@ -63,6 +63,13 @@ export function LearningAcademicWorkspace({programId}:{programId:string}){
       <div className="space-y-2 rounded-xl border p-3"><p className="text-sm font-bold">اعتماد المنهج الرسمي: {report.officialApproval?'معتمد':state(report.officialStatus)}</p><p className="text-xs">الخطة التنظيمية: {state(report.planStatus)} — إصدار {report.revision}</p>{!report.semestersDeclared&&<p className="text-xs text-amber-800">عدد الفصول غير محدد رسميًا؛ يعرض التقرير نطاقًا تقديريًا من السجلات الحالية.</p>}<p className="whitespace-pre-wrap break-words text-xs leading-6">{report.assessmentPlan||'لم تُسجل خطة تقييم بعد.'}</p></div>
       {report.questionGeneration&&<div className="rounded-xl border p-3 text-xs"><h4 className="font-bold">مهام توليد بنك الأسئلة المسجلة للبرنامج</h4><p>بانتظار التنفيذ: {report.questionGeneration.QUEUED??0}، جارية: {report.questionGeneration.RUNNING??0}، متوقفة مؤقتًا: {report.questionGeneration.PAUSED??0}، مكتملة: {report.questionGeneration.COMPLETED??0}، فاشلة: {report.questionGeneration.FAILED??0}. لا تعني هذه الأعداد أن الأسئلة معتمدة.</p></div>}
       {report.rechecks&&<div className="rounded-xl border p-3 text-xs"><h4 className="font-bold">مهام إعادة التحقق من بنك أسئلة البرنامج</h4><p>بانتظار التحقق: {report.rechecks.PENDING??0}، جارية: {report.rechecks.RUNNING??0}، مكتملة: {report.rechecks.DONE??0}، فاشلة: {report.rechecks.FAILED??0}، متخطاة: {report.rechecks.SKIPPED??0}. اكتمال مهمة تحقق ليس اعتمادًا للسؤال، ولا يثبت توفر المزود الآن.</p></div>}
+      <div className="rounded-xl border p-3 text-xs leading-6">
+        <h4 className="font-bold">آخر تقرير دوري للمتابعة</h4>
+        {report.snapshot ? <>
+          <p>{report.snapshot.summary}</p>
+          <p className="text-slate-600">إصدار {report.snapshot.planRevision} · {new Date(report.snapshot.capturedAt).toLocaleString('ar-EG')}</p>
+        </> : <p className="text-slate-600">لم يُسجَّل تقرير دوري لإصدار الخطة الحالي بعد. المؤشرات الحالية معروضة أدناه.</p>}
+      </div>
       {report.semesters.map(s=><SemesterCard key={s.semester} item={s}/>)}
       <p className="text-xs leading-6 text-slate-500">المؤشرات للتنسيق وليست اعتمادًا أكاديميًا أو شهادة باكتمال قراءة الكتب أو صحة الأسئلة. الأنشطة والامتحانات وأوزانها تُدار من مساراتها الحالية. آخر تحديث: {new Date(report.generatedAt).toLocaleString('ar-EG')}</p>
     </>}
