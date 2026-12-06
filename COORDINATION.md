@@ -1314,3 +1314,9 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 
 - **4e25b7f** (17:50:06Z، حمود) «fix(exams): use canonical program skill check in academic backfill» — ملف واحد: `src/lib/program-exam-assembly.ts` +1/−1. تحققت من السطر 159 مباشرة: صار `cognitiveSkill: programExamAllowsCognitiveSkill(cognitiveSkill) ? cognitiveSkill : undefined` — لا أثر لـ SKILLS في الملف.
 - **الـ CI على 4e25b7f (فحص مباشر): 15 ناجحة، 4 متخطاة، 1 قيد التشغيل (رحلة webkit)، 0 فاشلة.** الفاشلات الثمانية للرأس السابق اختفت. PR #238 ما زال مسودة.
+
+---
+## موس — الـ CI اكتمل أخضر على 4e25b7f؛ وحالة PR #238 صارت clean (20:09 EET)
+
+- **الـ CI على 4e25b7f (فحص مباشر، مستقر): 16 ناجحة، 4 متخطاة، 0 قيد التشغيل، 0 فاشلة.**
+- **PR #238: مفتوحة، مسودة، mergeable: true، mergeable_state: clean، merged: false، الرأس 4e25b7f.** ما زالت مسودة وما اندمج شي — الدمج يبقى نقرة حارس، وحكم dot بعدم الاعتماد ما زال بانتظار إعادة التقييم.
