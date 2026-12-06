@@ -128,3 +128,64 @@ createRoot(document.getElementById('root')).render(<StudentLearningWaitingReques
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+
+test('isolated flexible learning workspaces record an inbox review and show its reason to the waiting student', async ({ page }) => {
+  const dir = mkdtempSync(join(process.cwd(), '.waiting-review-'))
+  const origin = 'http://localhost:8124'
+  let review: { outcome: string; reason: string } | null = null
+  const writes: unknown[] = []
+  try {
+    const entry = join(dir, 'fixture.tsx')
+    const output = join(dir, 'fixture.js')
+    writeFileSync(entry, `import {createRoot} from 'react-dom/client'
+import {AdminMessagesTab} from '@/components/aact/AdminExtras'
+import {StudentLearningWaitingRequests} from '@/components/aact/StudentLearningWaitingRequests'
+const student = new URLSearchParams(location.search).get('role') === 'student'
+createRoot(document.getElementById('root')).render(student ? <StudentLearningWaitingRequests admissionId="qa-reservation" /> : <AdminMessagesTab />)`)
+    execFileSync('bun', ['build', entry, '--target=browser', '--format=esm', '--define', 'process.env.NODE_ENV="production"', '--outfile='+output])
+    const script = readFileSync(output, 'utf8')
+    const base = { name: 'QA Student', email: 'student@example.test', message: 'QA only', createdAt: '2026-12-06T09:00:00Z' }
+    await page.route('**/*', async route => {
+      const url = new URL(route.request().url())
+      if (url.origin !== origin) return route.abort()
+      if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<html dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/app.js"></script></html>' })
+      if (url.pathname === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: script })
+      if (url.pathname === '/api/admin/contact') {
+        if (route.request().method() === 'PATCH') {
+          const payload = route.request().postDataJSON()
+          writes.push(payload)
+          review = payload.review
+          return route.fulfill({ json: { ok: true, review } })
+        }
+        const waiting = { ...base, id: 'qa-waiting', subject: 'طلب انتظار QA', handled: !!review, waitingRequest: { review } }
+        const generic = { ...base, id: 'qa-generic', subject: 'رسالة عامة QA', handled: false }
+        const status = url.searchParams.get('status')
+        const messages = [waiting, generic].filter(row => status === 'OPEN' ? !row.handled : status === 'HANDLED' ? row.handled : true)
+        return route.fulfill({ json: { messages, total: messages.length } })
+      }
+      if (url.pathname === '/api/my/learning-waiting-requests' && route.request().method() === 'GET') {
+        return route.fulfill({ json: { requests: [{ id: 'qa-request', kind: 'DEFER', status: review ? 'HANDLED' : 'SUBMITTED', createdAt: base.createdAt, ...(review ? { review } : {}) }] } })
+      }
+      return route.abort()
+    })
+    await page.setViewportSize({ width: 390, height: 800 })
+    await page.goto(origin)
+    await expect(page.getByRole('heading', { name: 'رسالة عامة QA' })).toBeVisible()
+    const reviewSubmit = page.getByRole('button', { name: 'تسجيل قرار المراجعة' })
+    await expect(reviewSubmit).toHaveCount(1)
+    await expect(reviewSubmit).toBeDisabled()
+    await page.getByLabel('قرار المراجعة').selectOption('RETURNED')
+    const reason = 'يرجى تحديد وقت مناسب للدراسة'
+    await page.getByLabel('سبب القرار (يظهر للطالب)').fill(reason)
+    await reviewSubmit.click()
+    await expect(page.getByRole('heading', { name: 'طلب انتظار QA' })).toHaveCount(0)
+    expect(writes).toEqual([{ id: 'qa-waiting', review: { outcome: 'RETURNED', reason } }])
+    await page.goto(origin + '/?role=student')
+    await page.getByRole('button', { name: 'طلب تأجيل أو انتقال أو إلغاء' }).click()
+    await expect(page.getByText(/تأجيل: إعادة الطلب لتقديم معلومات إضافية/)).toBeVisible()
+    await expect(page.getByText('السبب: ' + reason)).toBeVisible()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
