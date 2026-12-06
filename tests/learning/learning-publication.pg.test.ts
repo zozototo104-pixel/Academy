@@ -120,6 +120,36 @@ pgTest('publish a new human-led programme for deferred admission without approvi
   expect(await raw.enrollment.count({where:{programId:pid}})).toBe(0)
   expect(admissionEmails).toEqual([student.id+'@example.test'])
   expect(removedUploads).toHaveLength(3)
+
+  // A settled deferred admission is still AWAITING_TUITION in the workflow.
+  // Its student-facing instructions must follow the actual reservation.
+  const track = async () => {
+    const response = await admissions.GET(new NextRequest('http://localhost/api/admissions?ref=' + app.reference))
+    expect(response.status).toBe(200)
+    const result = await response.json()
+    expect(result.verified).toBe(true)
+    return result.application
+  }
+  await raw.admissionApplication.update({where:{id:app.id},data:{status:'AWAITING_TUITION'}})
+  expect((await track()).nextAction).toContain('إطلاق الدفعة')
+  await raw.learningWaitingRegistration.create({data:{admissionId:app.id,programId:pid,userId:student.id}})
+  try {
+    await raw.payment.create({data:{invoiceNo:tag+'-grant',userId:student.id,admissionId:app.id,purpose:'TUITION',description:'QA scholarship',status:'WAIVED',amount:0,originalAmount:350,waivedAmount:350,waiverType:'FULL_SCHOLARSHIP',waiverStatus:'APPROVED'}})
+    const reserved = await track()
+    expect(reserved.status).toBe('AWAITING_TUITION')
+    expect(reserved.cohortRegistration).toBe('RESERVED')
+    expect(reserved.statusLabel).toContain('بانتظار إطلاق الدفعة')
+    expect(reserved.tuitionPlan).toMatchObject({totalTuition:350,paidTuition:350,remainingTuition:0})
+    const cohort = await raw.learningCohort.create({data:{programId:pid,title:'QA tracking cohort',planRevision:plan.revision,startPolicy:'MINIMUM',minimumStudents:plan.minimumStudents}})
+    await raw.learningWaitingRegistration.update({where:{admissionId:app.id},data:{cohortId:cohort.id,activatedAt:new Date()}})
+    await raw.admissionApplication.update({where:{id:app.id},data:{status:'SUPERVISOR_ASSIGNED'}})
+    expect((await track()).nextAction).toContain('تم تفعيل قيدك الدراسي')
+  } finally {
+    await raw.learningWaitingRegistration.delete({where:{admissionId:app.id}})
+    await raw.learningCohort.deleteMany({where:{programId:pid}})
+    await raw.admissionApplication.update({where:{id:app.id},data:{status:app.status}})
+  }
+
   expect(await raw.notification.count({where:{userId:student.id,type:'ADMISSION'}})).toBe(1)
   actor=admin
   expect((await plans.PATCH(request('learning-plans','PATCH',{programId:pid,revision:2,action:'deferred',enabled:false}))).status).toBe(409)
