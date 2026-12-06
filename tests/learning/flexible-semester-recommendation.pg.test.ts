@@ -74,6 +74,32 @@ pg('same-average item changes stale the supervisor and admin versions; only admi
   actor = { ...actor, id: other }
   expect((await recommendation.GET(new NextRequest(endpoint))).status).toBe(404)
   actor = { ...actor, id: supervisor }
+  // A grade appeal on the scored attempt and a separate attempt awaiting
+  // review are independent blockers; same-value reads must return both.
+  await raw.programExamAttempt.update({ where: { id: attempt.id }, data: { appealStatus: 'PENDING' } })
+  const awaitingReview = await raw.programExamAttempt.create({ data: {
+    userId: sid, examId: exam.id, status: 'NEEDS_REVIEW',
+  } })
+  const blockedA = await recommendation.GET(new NextRequest(endpoint))
+  const blockedB = await recommendation.GET(new NextRequest(endpoint))
+  expect([blockedA.status, blockedB.status]).toEqual([200, 200])
+  const left = await blockedA.json()
+  const right = await blockedB.json()
+  const programBlockers = [
+    { code: 'PROGRAM_EXAM_REVIEW_PENDING', count: 1 },
+    { code: 'PROGRAM_EXAM_APPEAL_PENDING', count: 1 },
+  ]
+  expect(left.eligible).toBe(false)
+  expect(left.blockers).toEqual(expect.arrayContaining(programBlockers))
+  expect(right.blockers).toEqual(left.blockers)
+  expect(right.version).toBe(left.version)
+  expect((await recommendation.POST(request({ userId: sid, programId: pid, semester, version: left.version }))).status).toBe(409)
+  await raw.programExamAttempt.delete({ where: { id: awaitingReview.id } })
+  const onlyAppeal = await (await recommendation.GET(new NextRequest(endpoint))).json()
+  expect(onlyAppeal.eligible).toBe(false)
+  expect(onlyAppeal.blockers).toContainEqual(programBlockers[1])
+  expect(onlyAppeal.blockers).not.toContainEqual(programBlockers[0])
+  await raw.programExamAttempt.update({ where: { id: attempt.id }, data: { appealStatus: 'NONE' } })
   const first = await recommendation.GET(new NextRequest(endpoint))
   const preview = await first.json()
   expect(first.status).toBe(200)
