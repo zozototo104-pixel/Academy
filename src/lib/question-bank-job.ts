@@ -371,6 +371,26 @@ function knowledgeToSource(item: { id: string; title: string; category: string; 
   return { id: item.id, title: item.title, category: item.category, summary: item.summary, excerpt: item.excerpt, sourceNote: item.sourceNote, bookId: item.bookId, semester: item.semester, pageStart: item.pageStart, pageEnd: item.pageEnd, chunkId: item.chunkId || null }
 }
 
+function eligibleQuestionGenerationSources(items: Parameters<typeof knowledgeToSource>[0][]) {
+  return items.map(knowledgeToSource)
+    .filter((item) => evidenceText(item).length >= 40)
+    .filter((item) => !isKnowledgeItemPendingReview(item))
+}
+
+// Read-only diagnostics must use exactly the same unit evidence scope as the worker.
+export async function readUnitQuestionGenerationReadiness(programId: string, unitId: string) {
+  try {
+    const scope = await scopedKnowledge({ programId, unitId })
+    const eligibleKnowledgeItems = eligibleQuestionGenerationSources(scope.knowledge).length
+    return { eligibleKnowledgeItems, state: eligibleKnowledgeItems > 0 ? 'HAS_SOURCE' : 'NO_ELIGIBLE_SOURCE' }
+  } catch (error) {
+    if (error instanceof Error && error.message === 'UNIT_OUTLINE_SCOPE_REQUIRED') {
+      return { eligibleKnowledgeItems: 0, state: 'OUTLINE_SCOPE_REQUIRED' }
+    }
+    throw error
+  }
+}
+
 export function hasSourceGroundedFlag(question: { qualityFlags?: string[] }) {
   return Array.isArray(question.qualityFlags) && question.qualityFlags.includes('SOURCE_GROUNDED')
 }
@@ -427,9 +447,7 @@ async function generateBatch(job: { id: string; programId: string; unitId: strin
   // never seeds a new question — it is skipped here, at the single selection
   // point both the unit and the program question jobs share. A job whose
   // every source is garbled fails honestly with *_KNOWLEDGE_REQUIRED below.
-  const knowledge = scope.knowledge.map(knowledgeToSource)
-    .filter((item) => evidenceText(item).length >= 40)
-    .filter((item) => !isKnowledgeItemPendingReview(item))
+  const knowledge = eligibleQuestionGenerationSources(scope.knowledge)
   if (!knowledge.length) throw new Error(job.unitId ? 'UNIT_V2_KNOWLEDGE_REQUIRED' : 'PROGRAM_V2_KNOWLEDGE_REQUIRED')
 
   const cursor = await readJobCursor(job.id)

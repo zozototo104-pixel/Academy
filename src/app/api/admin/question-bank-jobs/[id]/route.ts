@@ -1,7 +1,7 @@
 import { after, NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
-import { questionBankJobCanRunStep, questionBankJobHasActiveLock, readQuestionBankJobTrace, runQuestionBankGenerationJobStep } from '@/lib/question-bank-job'
+import { questionBankJobCanRunStep, questionBankJobHasActiveLock, readQuestionBankJobTrace, readUnitQuestionGenerationReadiness, runQuestionBankGenerationJobStep } from '@/lib/question-bank-job'
 import { selectUnitExamQuestionsApprovedFirst, unitExamRequiredQuestions } from '@/lib/unit-exam-policy'
 
 export const runtime = 'nodejs'
@@ -12,9 +12,10 @@ function clean(value: unknown, max = 120) {
   return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max)
 }
 
-export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
+export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   try {
     await requireAdmin()
+    const readOnly = req.nextUrl.searchParams.get('readOnly') === '1'
     const { id } = await ctx.params
     const jobId = clean(id, 120)
     if (!jobId) return NextResponse.json({ error: 'معرف وظيفة بنك الأسئلة مطلوب' }, { status: 400 })
@@ -31,15 +32,18 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
     const requiredQuestions = unitExamRequiredQuestions(job.requested)
     const selection = selectUnitExamQuestionsApprovedFirst(candidates, requiredQuestions)
     const activeLock = questionBankJobHasActiveLock(job)
-    if (job.unitId && selection.readyToBuild && !activeLock && job.status !== 'COMPLETED') {
+    if (!readOnly && job.unitId && selection.readyToBuild && !activeLock && job.status !== 'COMPLETED') {
       await db.questionBankGenerationJob.updateMany({ where: { id: job.id, status: { not: 'COMPLETED' } }, data: { status: 'COMPLETED', lockedUntil: null, retryAt: null, lastError: null, finishedAt: new Date(), saved: Math.max(job.saved, selection.currentEligibleCount) } })
       const updatedJob = await db.questionBankGenerationJob.findUnique({ where: { id: jobId } })
       if (updatedJob) job = updatedJob
-    } else if (!selection.readyToBuild && questionBankJobCanRunStep(job)) {
+    } else if (!readOnly && !selection.readyToBuild && questionBankJobCanRunStep(job)) {
       const runnableJobId = job.id
       after(() => runQuestionBankGenerationJobStep(runnableJobId).catch((error) => console.error('question bank job status after() step failed:', error)))
     }
     const trace = await readQuestionBankJobTrace(job.id)
+    const generationReadiness = readOnly && job.unitId
+      ? await readUnitQuestionGenerationReadiness(job.programId, job.unitId)
+      : null
     const approvedQuestions = candidates.filter((row) => row.status === 'APPROVED').length
     const pendingReviewQuestions = candidates.filter((row) => row.status === 'PENDING_REVIEW').length
     return NextResponse.json({
@@ -59,8 +63,9 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
         lockedUntil: job.lockedUntil,
         updatedAt: job.updatedAt,
         trace,
+        ...(readOnly ? { generationReadiness } : {}),
       },
-    })
+    }, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (error: unknown) {
     if (error instanceof Error && error.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
     console.error('question bank job GET error:', error)
