@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, useAppStore } from '@/lib/store'
 import type { StudentAttendanceStatus } from '@/lib/lectures/student'
+import { canExportLectureCalendar } from '@/lib/lectures/ics'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
 import { LecturePlayer } from '@/components/aact/LecturePlayer'
@@ -630,7 +631,7 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
       return st === 'ENDED' || st === 'CANCELLED'
     })
     .reverse()
-  const next = upcoming.find((s) => localStatus(s, now) !== 'RESCHEDULED') ?? upcoming[0] ?? null
+  const next = upcoming.find((s) => localStatus(s, now) !== 'RESCHEDULED') ?? null
   const nextStatus = next ? localStatus(next, now) : null
   const nextCanJoin = next ? localCanJoin(next, now) : false
 
@@ -686,11 +687,11 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <a href={`/api/my/lectures/${s.id}/ics`} download>
+          {canExportLectureCalendar(s.status) && <a href={`/api/my/lectures/${s.id}/ics`} download>
             <Button variant="ghost" size="sm" title="أضف إلى تقويمك">
               <CalendarPlus className="h-4 w-4" />
             </Button>
-          </a>
+          </a>}
           {(st === 'SCHEDULED' || st === 'LIVE') && joinButton(s)}
         </div>
       </div>

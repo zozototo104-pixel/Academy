@@ -357,11 +357,21 @@ pgTest('cohort audience prevents cross-cohort access to meetings, recordings, at
   expect(delivered.map(n=>n.userId)).toEqual([students[0].id])
   expect(emails).toEqual([students[0].id+'@example.test'])
   const replacement=(await postponed.json()).session.id
+  actor=students[0]
+  expect((await calendar.GET(request('my/lectures'),params(lid(1)))).status).toBe(409)
+  const newCalendar=await calendar.GET(request('my/lectures'),params(replacement))
+  expect(newCalendar.status).toBe(200)
+  expect(newCalendar.headers.get('cache-control')).toContain('no-store')
+  expect(await newCalendar.text()).toContain('UID:lecture-'+replacement+'@aact.academy')
+  actor=stranger
   delivered.length=0;emails.length=0
   expect((await cancel.POST(request('cancel','POST'),{params:Promise.resolve({id:replacement})})).status).toBe(200)
   await syncDelivered()
   expect(delivered.map(n=>n.userId)).toEqual([students[0].id])
   expect(emails).toEqual([students[0].id+'@example.test'])
+  actor=students[0]
+  expect((await calendar.GET(request('my/lectures'),params(replacement))).status).toBe(409)
+  actor=stranger
   expect((await cancel.POST(request('cancel','POST'),{params:Promise.resolve({id:lid(2)})})).status).toBe(403)
   await syncDelivered()
   expect(delivered).toHaveLength(1)
