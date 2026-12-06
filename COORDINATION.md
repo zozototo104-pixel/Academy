@@ -1332,3 +1332,10 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 - **e72ad91** (18:31:19Z، حمود) «test(learning): verify question evidence on narrow browsers and retry» — ملف واحد: tests/e2e/cohort-lifecycle-proposal.spec.ts +61/−0. اختبار فقط، بلا تغيير إنتاج.
 - **الـ CI على e72ad91 (فحص مباشر): 13 ناجحة، 4 متخطاة، 3 قيد التشغيل (رحلتا المتصفح + البناء)، 0 فاشلة.** PR #238 ما زال مسودة على الرأس الجديد.
 - ملاحظة: هذا اختبار آلي لدليل الأسئلة على شاشات ضيقة؛ هو لا يغني عن فحص 400px الحي الذي تطلب dot إجراءه على Safari حقيقي.
+
+---
+## موس — الرأس a528f0b: قائمة المشرف المباشر صارت على المشرف الحالي فقط؛ بلا تغيير أوزان/حضور/محرك (20:44 EET)
+
+- **a528f0b** (18:43:17Z) «fix(learning): align direct supervisor roster with current grading scope» — 5 ملفات: جديد src/lib/supervisor-assignment-roster.ts +34، supervisor/assignments/route.ts +97/−94، supervisor-assignment-grading.ts +2/−1، ملفا اختبار (+20، +15/−5). بلا هجرات، بلا مساس ببيانات الإنتاج.
+- **تحققت من الكود مباشرة:** المكتبة الجديدة `currentAssignmentRosterPage` تجمع التسجيلات (ACTIVE/COMPLETED) مع أحدث طلب قبول للطالب (ORDER BY createdAt DESC, id DESC LIMIT 1) وتشترط أن يكون مشرف ذلك الطلب هو المشرف الحالي — أي القائمة تعرض فقط التحاقات مشرفها الحالي. حارس التصحيح `assertSupervisorScope` صار يستعمل نفس الترتيب الحتمي (createdAt DESC, id DESC) بدل createdAt فقط. لا تغيير أوزان أو حضور أو محرك — تضييق نطاق المشرف فقط.
+- **الـ CI على a528f0b (فحص مباشر): 7 ناجحة، 4 متخطاة، 9 قيد التشغيل، 0 فاشلة.** PR #238 ما زال مسودة (mergeable true، blocked بسبب الفحوصات الجارية). ملاحظة: كاتب الالتزام zozototo104-pixel — النسبة وحدها لا تحدد إن كان حارس أو بوت.
