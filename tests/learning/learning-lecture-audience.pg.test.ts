@@ -471,9 +471,14 @@ pgTest('ended cohort lecture with no linked evidence asks staff to review withou
   const kind='LEARNING_LECTURE_EVIDENCE_MISSING'
   const observed={type:kind,body:{contains:tag+' evidence'}}
   const prefix='learning-lecture-evidence:'+tag+'-evidence-'
+  const scoped=tag+'-evidence-scope', waiting=tag+'-evidence-waiting', unscoped=tag+'-evidence-public'
   try{
+    // Other tests edit and delete their lecture series. This fixture owns its three audiences.
+    await raw.lectureSeries.createMany({data:[[scoped,cid(1)],[waiting,cid(3)],[unscoped,null]].map(([id,cohortId])=>({
+      id:id!,cohortId,programId:pid,supervisorId:stranger.id,createdById:admin.id,title:'Evidence scope',durationMin:30,
+    }))})
     await raw.lectureSession.createMany({data:cases.map((id,i)=>({
-      id, title:tag+' evidence '+i, seriesId:i===5?sid(3):i===8?sid(0):sid(1),
+      id, title:tag+' evidence '+i, seriesId:i===5?waiting:i===8?unscoped:scoped,
       startsAt:i===9?new Date(start.getTime()-120_000):start,
       endsAt:i===6?new Date(now.getTime()+60_000):end,
       status:i===1?'RESCHEDULED':i===2?'CANCELLED':'SCHEDULED',
@@ -504,5 +509,6 @@ pgTest('ended cohort lecture with no linked evidence asks staff to review withou
     await raw.notificationOutbox.deleteMany({where:{idempotencyKey:{startsWith:prefix}}})
     await raw.lectureVideoResource.deleteMany({where:{id:tag+'-evidence-video'}})
     await raw.lectureSession.deleteMany({where:{id:{in:cases}}})
+    await raw.lectureSeries.deleteMany({where:{id:{in:[scoped,waiting,unscoped]}}})
   }
 })
