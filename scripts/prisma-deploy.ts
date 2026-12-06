@@ -1,6 +1,8 @@
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { setTimeout as wait } from 'node:timers/promises'
+import { retryPreviewMigration } from './preview-migration-retry'
 
 const deployCandidates = [
   // Prefer direct/unpooled URLs for Prisma schema operations.
@@ -193,8 +195,21 @@ async function main() {
   const runMigrateDeploy = shouldRunMigrateDeploy(args)
   if (runMigrateDeploy) {
     assertMigrationsAvailableForDeploy()
-    run('npx', ['prisma', 'migrate', 'deploy', '--schema', 'prisma/schema.prisma'])
-    process.exit(0)
+    const migration = ['prisma', 'migrate', 'deploy', '--schema', 'prisma/schema.prisma']
+    if (!isIsolatedPreview) {
+      run('npx', migration)
+      process.exit(0)
+    }
+    // The exact runtime and migration connections were attested above.
+    // Capture the CLI output only here to distinguish a busy advisory lock
+    // from invalid SQL, connection failures and build configuration errors.
+    const result = await retryPreviewMigration(() => {
+      const child = spawnSync('npx', migration, { shell: process.platform === 'win32', env, encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 })
+      const output = String(child.stdout ?? '') + '\n' + String(child.stderr ?? '')
+      process.stdout.write(output.replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[connection redacted]'))
+      return { status: child.status, output }
+    }, wait, delay => console.warn('QA migration advisory lock busy; retrying in '+(delay / 1000)+' seconds.'))
+    process.exit(result.status ?? 1)
   }
 
   if (args.has('--push')) {
