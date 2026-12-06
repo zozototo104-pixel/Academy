@@ -16,11 +16,12 @@ const stateNames={PENDING:'بانتظار القرار',APPROVED:'معتمد',RE
 const choices='block h-10 w-full min-w-0 rounded-md border bg-white px-2 text-sm'
 type Props={
   admin:boolean;busy:boolean;revision:number;status:PlanStatus;teachingMode:TeachingMode;contentPolicy:ContentPolicy;
-  proposals:PlanPolicyProposal[]; save:(action:string, values:Record<string,unknown>)=>Promise<void>
+  blockedByUse:boolean; proposals:PlanPolicyProposal[]; save:(action:string, values:Record<string,unknown>)=>Promise<void>
 }
-export function LearningPlanPolicyProposal({admin,busy,revision,status,teachingMode,contentPolicy,proposals,save}:Props) {
+export function LearningPlanPolicyProposal({admin,busy,revision,status,teachingMode,contentPolicy,blockedByUse,proposals,save}:Props) {
   const pending=proposals.find(p=>p.status==='PENDING')
   const last=proposals[0]
+  const approvalBlocked=pending?.baseRevision!==revision||status==='SUBMITTED'||blockedByUse
   const [mode,setMode]=useState<TeachingMode>(!pending&&last?.status==='RETURNED'?last.teachingMode:teachingMode)
   const [policy,setPolicy]=useState<ContentPolicy>(!pending&&last?.status==='RETURNED'?last.contentPolicy:contentPolicy)
   const [reason,setReason]=useState('')
@@ -45,13 +46,14 @@ export function LearningPlanPolicyProposal({admin,busy,revision,status,teachingM
         <label className="block text-sm">سبب الاقتراح<Textarea value={reason} onChange={e=>setReason(e.target.value)} required maxLength={500} disabled={busy}/></label>
         <Button type="submit" disabled={busy||!reason.trim()||(mode===teachingMode&&policy===contentPolicy)}>إرسال اقتراح السياسة</Button>
       </form>}</>}
-    {admin&&pending&&<form className="space-y-2" onSubmit={e=>{e.preventDefault();if(!busy&&reason.trim())void save('decidePolicy',{proposalId:pending.id,decision,reason:reason.trim()})}}>
+    {admin&&pending&&<form className="space-y-2" onSubmit={e=>{e.preventDefault();if(!busy&&reason.trim()&&(decision!=='APPROVED'||!approvalBlocked))void save('decidePolicy',{proposalId:pending.id,decision,reason:reason.trim()})}}>
       {pending.baseRevision!==revision&&<p className="text-amber-800">تغيرت الخطة؛ هذا الاقتراح قديم ولا يمكن اعتماده.</p>}
+      {blockedByUse&&<p className="text-amber-800">للخطة ارتباطات دراسية أو مواد أو تسجيل مؤجل؛ لا يمكن اعتماد تغيير السياسة على الخطة القائمة، ويمكن إعادة الاقتراح أو رفضه.</p>}
       <label className="block text-sm">القرار على الاقتراح<select className={choices} disabled={busy} value={decision} onChange={e=>setDecision(e.target.value as typeof decision)}>
-        <option value="RETURNED">إعادة للتعديل</option><option value="REJECTED">رفض</option><option value="APPROVED" disabled={pending.baseRevision!==revision||status==='SUBMITTED'}>اعتماد المقترح</option>
+        <option value="RETURNED">إعادة للتعديل</option><option value="REJECTED">رفض</option><option value="APPROVED" disabled={approvalBlocked}>اعتماد المقترح</option>
       </select></label>
       <label className="block text-sm">سبب القرار على الاقتراح<Textarea value={reason} onChange={e=>setReason(e.target.value)} required maxLength={500} disabled={busy}/></label>
-      <Button type="submit" disabled={busy||!reason.trim()||(decision==='APPROVED'&&(pending.baseRevision!==revision||status==='SUBMITTED'))}>تسجيل قرار السياسة</Button>
+      <Button type="submit" disabled={busy||!reason.trim()||(decision==='APPROVED'&&approvalBlocked)}>تسجيل قرار السياسة</Button>
     </form>}
   </section>
 }

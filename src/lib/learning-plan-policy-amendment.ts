@@ -15,6 +15,15 @@ type Input = z.infer<typeof proposePolicySchema> | z.infer<typeof decidePolicySc
 export class PolicyAmendmentError extends Error {
   constructor(message: string, readonly status: number) { super(message) }
 }
+export function hasLearningPlanPolicyUse(
+  plan: { deferredEnrollmentEnabled: boolean; progressiveMaterialsEnabled: boolean },
+  program?: { admissions: number; enrollments: number } | null,
+  planUse?: { cohorts: number; waitingRegistrations: number; materials: number } | null,
+) {
+  return Boolean(plan.deferredEnrollmentEnabled || plan.progressiveMaterialsEnabled || program?.admissions
+    || program?.enrollments || planUse?.cohorts || planUse?.waitingRegistrations || planUse?.materials)
+}
+
 export async function applyPolicyAmendment(actor: {id:string;name:string;role:string}, input: Input) {
   const propose = input.action === 'proposePolicy'
   if (propose ? actor.role !== 'SUPERVISOR' : actor.role !== 'ADMIN') throw new PolicyAmendmentError('الإجراء غير مسموح لهذا الدور',403)
@@ -54,7 +63,7 @@ export async function applyPolicyAmendment(actor: {id:string;name:string;role:st
         const footprint=await tx.program.findUniqueOrThrow({where:{id:plan.programId},select:{_count:{select:{admissions:true,enrollments:true}},
           learningPlan:{select:{_count:{select:{cohorts:true,waitingRegistrations:true,materials:true}}}}}})
         const used=footprint.learningPlan?._count
-        if(plan.deferredEnrollmentEnabled || plan.progressiveMaterialsEnabled || footprint._count.admissions || footprint._count.enrollments || used?.cohorts || used?.waitingRegistrations || used?.materials)
+        if(hasLearningPlanPolicyUse(plan,footprint._count,used))
           throw new PolicyAmendmentError('للخطة ارتباطات دراسية أو مواد أو تسجيل مؤجل؛ لا يمكن تغيير سياسة قائمة بأثر رجعي',409)
         const changed=await tx.programLearningPlan.updateMany({where:{programId:plan.programId,revision:pending.baseRevision,supervisorId:pending.proposedById,status:plan.status},
           data:{teachingMode:pending.teachingMode,contentPolicy:pending.contentPolicy,revision:{increment:1},...(plan.status==='APPROVED'?{approvedAt:new Date()}:{})}})

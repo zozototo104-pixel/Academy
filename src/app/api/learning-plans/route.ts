@@ -1,4 +1,4 @@
-import { applyPolicyAmendment, proposePolicySchema, decidePolicySchema, PolicyAmendmentError } from '@/lib/learning-plan-policy-amendment'
+import { applyPolicyAmendment, hasLearningPlanPolicyUse, proposePolicySchema, decidePolicySchema, PolicyAmendmentError } from '@/lib/learning-plan-policy-amendment'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { usesProgressiveTeachingReadiness } from '@/lib/learning-launch-policy'
@@ -93,11 +93,15 @@ export async function GET(req: NextRequest) {
     const programId = req.nextUrl.searchParams.get('programId')
     const plans = await db.programLearningPlan.findMany({
       where: { ...(programId ? { programId } : {}), ...(actor.role === 'SUPERVISOR' ? { supervisorId: actor.id } : {}) },
-      include: { policyAmendments: {orderBy: [{createdAt:'desc'},{id:'desc'}],take:5}, program: { select: { titleAr: true, slug: true, active: true, registrationStatus: true, academicApproved: true, academicReadinessStatus: true, _count: { select: { admissions: true, enrollments: true } } } }, supervisor: { select: { id: true, name: true } } },
+      include: { _count: { select: { cohorts: true, waitingRegistrations: true, materials: true } }, policyAmendments: {orderBy: [{createdAt:'desc'},{id:'desc'}],take:5}, program: { select: { titleAr: true, slug: true, active: true, registrationStatus: true, academicApproved: true, academicReadinessStatus: true, _count: { select: { admissions: true, enrollments: true } } } }, supervisor: { select: { id: true, name: true } } },
       orderBy: { updatedAt: 'desc' },
     })
     const decisions = await latestPlanDecisions(plans.map(plan => plan.programId))
-    const visiblePlans = plans.map(plan => ({ ...plan, lastAdministrativeDecision: decisions.get(plan.programId) ?? null }))
+    const visiblePlans = plans.map(({ _count: policyUse, ...plan }) => ({
+      ...plan,
+      policyApprovalBlockedByUse: hasLearningPlanPolicyUse(plan, plan.program?._count, policyUse),
+      lastAdministrativeDecision: decisions.get(plan.programId) ?? null,
+    }))
     if (actor.role !== 'ADMIN' || req.nextUrl.searchParams.get('options') !== '1') return NextResponse.json({ plans: visiblePlans })
     const [programs, supervisors] = await Promise.all([
       db.program.findMany({ where: { category: { not: 'SERVICE' }, learningPlan: null }, select: { id: true, titleAr: true, slug: true, active: true }, orderBy: { titleAr: 'asc' } }),

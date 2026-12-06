@@ -60,14 +60,18 @@ pg('policy proposals keep effective data intact until a versioned administrative
   expect((await decide(2,revised.id,'REJECTED')).status).toBe(200)
   expect((await plan()).teachingMode).toBe('SELF_STUDY')
   actor=supervisor;const clean=(await (await propose(2)).json()).proposal
-  actor=admin;const choices=await Promise.all([decide(2,clean.id,'APPROVED'),decide(2,clean.id,'APPROVED')])
+  actor=admin
+  expect((await (await GET(request())).json()).plans[0].policyApprovalBlockedByUse).toBe(false)
+  const choices=await Promise.all([decide(2,clean.id,'APPROVED'),decide(2,clean.id,'APPROVED')])
   expect(choices.map(r=>r.status).sort()).toEqual([200,409])
   expect(await plan()).toMatchObject({revision:3,status:'APPROVED',teachingMode:'HYBRID',contentPolicy:'PROGRESSIVE',outline:original.outline,assessmentPlan:original.assessmentPlan})
   expect(await db.auditLog.count({where:{entityId:programId,action:'LEARNING_PLAN_POLICY_APPROVED'}})).toBe(1)
   expect(await db.notification.count({where:{userId:supervisor.id,title:'اعتُمد اقتراح سياسة التدريس'}})).toBe(1)
   actor=supervisor;const operational=(await (await propose(3,'HUMAN_LED','MIXED')).json()).proposal
   await db.learningCohort.create({data:{programId,title:'Existing cohort',planRevision:3,startPolicy:'MANUAL'}})
-  actor=admin;expect((await decide(3,operational.id,'APPROVED')).status).toBe(409)
+  actor=admin
+  expect((await (await GET(request())).json()).plans[0].policyApprovalBlockedByUse).toBe(true)
+  expect((await decide(3,operational.id,'APPROVED')).status).toBe(409)
   expect(await plan()).toMatchObject({revision:3,teachingMode:'HYBRID',contentPolicy:'PROGRESSIVE'})
   expect((await db.learningPlanPolicyAmendment.findUniqueOrThrow({where:{id:operational.id}})).status).toBe('PENDING')
   actor=other;expect((await (await GET(request())).json()).plans).toEqual([])

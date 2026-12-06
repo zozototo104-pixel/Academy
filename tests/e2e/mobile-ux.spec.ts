@@ -365,7 +365,7 @@ createRoot(document.getElementById('root')!).render(role === 'my-lectures' ? <St
         const item={id:'fixture-rec',at:date,name:'طالب نتيجة الفصل',cohort:'الدفعة النشطة',semester:1}
         return route.fulfill({json:{admin:role==='admin',next:null,items:review?reviewCurrent?[{...item,result:{average:80,components:[{key:'exam',label:'امتحان الفصل',score:80,exempt:false}]}}]:[]:[item]}})
       }
-      if(u.pathname==='/api/learning-plans')return route.fulfill({json:{plans:[{...plan,policyAmendments:policyDecision?[policyRow()]:[]}],programs:[],supervisors:[plan.supervisor]}})
+      if(u.pathname==='/api/learning-plans')return route.fulfill({json:{plans:[{...plan,policyApprovalBlockedByUse:true,policyAmendments:policyDecision?[policyRow()]:[]}],programs:[],supervisors:[plan.supervisor]}})
       if(u.pathname==='/api/learning-cohorts')return route.fulfill({json:{cohorts,deferredEnrollmentEnabled:true,candidates:[],waitingCandidates:[]}})
       if(u.pathname==='/api/learning-lecturers')return route.fulfill({json:{assignments:[],candidates:[],own:[]}})
       if(u.pathname==='/api/learning-materials')return route.fulfill({json:{cohorts:[{id:'active',title:'الدفعة النشطة'}],releaseEnabled:true,canPlan:true,semestersCount:2,books:[book],lectures:[],materials:[{id:'published',title:'مادة معتمدة منشورة',semester:1,dueAt:date,status:'CONFIRMED',revision:1,book,sourcePresent:true,overdue:false,releasedAt:date,releaseCohortId:'active'}]}})
@@ -611,7 +611,11 @@ createRoot(document.getElementById('root')!).render(role === 'my-lectures' ? <St
     await expect(policyPanel.getByText(/المعمول به عند الاقتراح: تعليم مدمج، محتوى تدريجي/)).toBeVisible()
     role='admin';await page.setViewportSize({width:1348,height:844});await page.goto(origin+'/admin')
     await page.getByRole('button',{name:title+' — خطة معتمدة'}).click()
-    await policyPanel.getByRole('combobox',{name:'القرار على الاقتراح',exact:true}).selectOption('RETURNED')
+    await expect(policyPanel.getByText(/لا يمكن اعتماد تغيير السياسة على الخطة القائمة/)).toBeVisible()
+    const policyChoice=policyPanel.getByRole('combobox',{name:'القرار على الاقتراح',exact:true})
+    await expect(policyChoice.locator('option[value="APPROVED"]')).toBeDisabled()
+    await expect(policyChoice.locator('option[value="REJECTED"]')).toBeEnabled()
+    await policyChoice.selectOption('RETURNED')
     await policyPanel.getByLabel('سبب القرار على الاقتراح').fill('وضّح توزيع المواد')
     await policyPanel.getByRole('button',{name:'تسجيل قرار السياسة'}).click()
     await expect(policyPanel.getByText(/أعيد للتعديل · إصدار الأساس 3/)).toBeVisible()
