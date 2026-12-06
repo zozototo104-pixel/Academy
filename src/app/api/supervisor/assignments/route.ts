@@ -88,7 +88,8 @@ export async function GET(req: NextRequest) {
       const visibleEnrollments = enrollments.slice(0, pageSize)
       const nextCursor = hasMore ? visibleEnrollments[visibleEnrollments.length - 1]?.id ?? null : null
       const userIds = visibleEnrollments.map(enrollment => enrollment.userId)
-      const [submissions, units, approvals] = await Promise.all([
+      const now = new Date()
+      const [submissions, units, approvals, renewals] = await Promise.all([
         userIds.length && assignments.length ? db.assignmentSubmission.findMany({
           where: { userId: { in: userIds }, assignmentId: { in: assignments.map(a => a.id) } },
           select: { id: true, userId: true, assignmentId: true, status: true, score: true, submittedAt: true },
@@ -99,10 +100,14 @@ export async function GET(req: NextRequest) {
           where: { enrollmentId: { in: visibleEnrollments.map(e => e.id) }, semester: semester - 1 },
           select: { enrollmentId: true, decidedAt: true, updatedAt: true, createdAt: true },
         }) : [],
+        userIds.length && assignments.length ? db.programExtensionRequest.findMany({
+          where: { enrollmentId: { in: visibleEnrollments.map(e => e.id) }, status: 'APPROVED', validUntil: { gt: now },
+            OR: [{ semester: null }, { semester }] },
+          orderBy: { validUntil: 'desc' }, select: { enrollmentId: true, semester: true, validUntil: true },
+        }) : [],
       ])
-      const openedAt = new Map(approvals.map(approval => [approval.enrollmentId, semesterOpenedAtFromApproval(approval)]))
-      const now = Date.now()
-      const byPair = new Map(submissions.map(s => [s.userId + ':' + s.assignmentId, s]))
+      const openedAt = new Map(approvals.map(approval => [approval.enrollmentId, semesterOpenedAtFromApproval(approval)] as const))
+      const byPair = new Map(submissions.map(s => [s.userId + ':' + s.assignmentId, s] as const))
       const students = visibleEnrollments.map(enrollment => ({
         admissionId: enrollment.id,
         userId: enrollment.userId,
@@ -111,7 +116,11 @@ export async function GET(req: NextRequest) {
           const sub = byPair.get(enrollment.userId + ':' + a.id)
           // Use the same published calendar as the student submission route,
           // without enforcing any new deadline or touching grading.
-          const deadline = assignmentWindow({
+          // The student list also displays the latest active renewal for this
+          // enrollment and semester (a null semester applies program-wide).
+          const renewal = renewals.find(g => g.enrollmentId === enrollment.id
+            && (g.semester === null || g.semester === semester) && g.validUntil && g.validUntil > now)
+          const deadline = renewal?.validUntil ?? assignmentWindow({
             enrolledAt: enrollment.createdAt, extensionDays: enrollment.extensionDays,
             semester, unitId: a.unitId, dueDays: a.dueDays, dueAtFixed: a.dueAt,
             program: enrollment.program, units, semesterOpenedAt: openedAt.get(enrollment.id),
@@ -120,7 +129,7 @@ export async function GET(req: NextRequest) {
             id: a.id, title: a.title, points: a.points, type: a.type, dueAt: deadline,
             submissionId: sub?.id || null, score: sub?.score ?? null,
             submittedAt: sub?.submittedAt || null,
-            status: sub?.status || (deadline && deadline.getTime() < now ? 'OVERDUE' : 'NOT_SUBMITTED'),
+            status: sub?.status || (deadline && deadline < now ? 'OVERDUE' : 'NOT_SUBMITTED'),
           }
         }),
       }))

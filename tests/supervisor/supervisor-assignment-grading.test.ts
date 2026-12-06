@@ -27,6 +27,7 @@ let ocrPageRequests: number[][] = []
 
 let rosterEnrollments: any[] | null = null
 let rosterPriorApproval: Date | null = null
+let rosterRenewals: {enrollmentId:string;semester:number|null;validUntil:Date}[] = []
 let rosterAdmissions: Record<string, { supervisorId: string; fullName: string }[]> = {}
 
 const submission: any = {
@@ -111,6 +112,14 @@ const db: any = {
     }].slice(args.skip, args.skip + args.take),
   },
   program: { findUnique: async () => ({ id: 'prog-1', titleAr: 'إدارة الموارد البشرية', category: 'DIPLOMA' }) },
+  programExtensionRequest: {
+    findMany: async (args: any) => {
+      expect(args.where.status).toBe('APPROVED')
+      return rosterRenewals.filter(g=>args.where.enrollmentId.in.includes(g.enrollmentId)
+        && g.validUntil > args.where.validUntil.gt && args.where.OR.some((x:{semester:number|null})=>x.semester===g.semester))
+        .sort((a,b)=>b.validUntil.getTime()-a.validUntil.getTime())
+    },
+  },
   semesterResultApproval: {
     findMany: async (args: any) => {
       expect(args.where).toEqual({ enrollmentId:{in:['enroll-1']},semester:1 })
@@ -277,6 +286,31 @@ describe('semester roster API', () => {
       const data = await res.json()
       expect(data.students[0].assignments[0]).toMatchObject({id:'semester-2-task',dueAt:due.toISOString(),status:'NOT_SUBMITTED'})
     } finally { rosterPriorApproval = null }
+  })
+
+  test('roster only replaces an overdue deadline with the latest valid matching renewal', async () => {
+    currentUser = {id:'sup-1',role:'SUPERVISOR',name:'المشرف'}
+    const soon=new Date(Date.now()+3_600_000), later=new Date(Date.now()+7_200_000)
+    const route=await import('@/app/api/supervisor/assignments/route')
+    const roster=async()=>{
+      const res=await route.GET(new NextRequest('http://localhost/api/supervisor/assignments?mode=roster&programId=prog-1&semester=1'))
+      expect(res.status).toBe(200)
+      return (await res.json()).students[0].assignments
+    }
+    try {
+      rosterRenewals=[
+        {enrollmentId:'different-enrollment',semester:null,validUntil:later},
+        {enrollmentId:'enroll-1',semester:2,validUntil:later},
+        {enrollmentId:'enroll-1',semester:1,validUntil:new Date(Date.now()-1)},
+      ]
+      expect((await roster())[1].status).toBe('OVERDUE')
+      rosterRenewals.push({enrollmentId:'enroll-1',semester:1,validUntil:soon})
+      expect((await roster())[1]).toMatchObject({dueAt:soon.toISOString(),status:'NOT_SUBMITTED'})
+      rosterRenewals.push({enrollmentId:'enroll-1',semester:null,validUntil:later})
+      const items=await roster()
+      expect(items[1]).toMatchObject({dueAt:later.toISOString(),status:'NOT_SUBMITTED'})
+      expect(items[0].status).toBe('GRADED')
+    } finally { rosterRenewals=[] }
   })
 
   test('rejects invalid semester and page before any data query', async () => {
