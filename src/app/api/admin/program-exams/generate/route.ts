@@ -23,12 +23,20 @@ export async function POST(req: NextRequest) {
     const limited = enforceApiRateLimit(req, action === 'kick' ? 'admin-program-exam-kick' : 'admin-program-exam-generate', action === 'kick' ? 40 : 8, 60_000, admin.id)
     if (limited) return limited
     if (!['start', 'resume', 'kick', 'stop', 'rebuild'].includes(action)) return NextResponse.json({ error: 'إجراء غير مدعوم' }, { status: 400 })
+    if (action === 'kick' && !examId) return NextResponse.json({ error: 'معرف الامتحان مطلوب للاستكمال التلقائي' }, { status: 400 })
     if (!programId && !examId) return NextResponse.json({ error: 'معرف البرنامج أو الامتحان مطلوب' }, { status: 400 })
 
     const existing = examId ? await db.programExam.findUnique({ where: { id: examId }, include: { _count: { select: { attempts: true, questions: true } } } }) : null
     if (examId && !existing) return NextResponse.json({ error: 'الامتحان غير موجود' }, { status: 404 })
     if (existing && programId && existing.programId !== programId) return NextResponse.json({ error: 'الامتحان لا ينتمي إلى هذا البرنامج' }, { status: 409 })
     if (existing && (existing.status === 'READY' || existing._count.attempts > 0)) return NextResponse.json({ error: 'لا يمكن تعديل امتحان منشور أو له محاولات طلابية' }, { status: 409 })
+
+    // A delayed timer can arrive after a manual stop or after review begins.
+    // It may read the latest state, but only an explicit action can resume it.
+    if (action === 'kick' && existing && existing.status !== 'GENERATING') {
+      const questionCount = await db.programQuestion.count({ where: { examId: existing.id, status: { not: 'REJECTED' } } })
+      return NextResponse.json({ ok: true, examId: existing.id, status: existing.status, questionCount, requiredQuestions: PROGRAM_EXAM_TARGET, inserted: 0, done: false, resumed: false })
+    }
 
     if (action === 'stop') {
       if (!existing) return NextResponse.json({ error: 'معرف الامتحان مطلوب للإيقاف' }, { status: 400 })
@@ -84,7 +92,7 @@ export async function POST(req: NextRequest) {
       const count = await db.programQuestion.count({ where: { examId: exam.id, status: { not: 'REJECTED' } } })
       return NextResponse.json({ ok: true, done: true, examId: exam.id, status: 'READY', questionCount: count, requiredQuestions: PROGRAM_EXAM_TARGET, resumed, unitBreakdown })
     }
-    if (exam.status !== 'GENERATING') await db.programExam.update({ where: { id: exam.id, status: { not: 'READY' } }, data: { status: 'GENERATING', errorNote: null } })
+    if (action !== 'kick' && exam.status !== 'GENERATING') await db.programExam.update({ where: { id: exam.id, status: { not: 'READY' } }, data: { status: 'GENERATING', errorNote: null } })
     const result = await advanceProgramExamFromVerifiedBank(exam.id, { manual: action !== 'kick' })
     // A periodic UI kick is not an administrator reissuing the resume command.
     // Keep audit events for human decisions and meaningful automated outcomes.
