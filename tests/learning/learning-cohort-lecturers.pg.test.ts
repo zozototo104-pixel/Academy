@@ -44,7 +44,7 @@ afterAll(async()=>{
     await raw.auditLog.deleteMany({where:{actorId:{in:ids}}})
     await raw.notification.deleteMany({where:{userId:{in:ids}}})
     await raw.learningCohortAmendment.deleteMany({where:{cohort:{programId:pid}}})
-    await raw.learningCohortLecturerAssignment.deleteMany({where:{lecturerId:lecturer.id}})
+    await raw.learningCohortLecturerAssignment.deleteMany({where:{cohort:{programId:pid}}})
     await raw.lectureSeries.deleteMany({where:{programId:pid}})
     await raw.learningCohort.deleteMany({where:{programId:pid}})
     await raw.programLearningPlan.deleteMany({where:{programId:pid}})
@@ -90,14 +90,27 @@ afterAll(async()=>{
   actor=b
   expect((await get({cohortId:cid(1),sessionId:lid(1)})).status).toBe(403)
   actor=admin
+  expect((await patch({lecturerId:outside.id})).status).toBe(200)
+  const rosterForBoth = () => get({cohortId:cid(1),sessionId:lid(1)})
+  for (const assigned of [lecturer, outside]) {
+    actor = assigned
+    expect((await rosterForBoth()).status).toBe(200)
+  }
+  actor = admin
   expect((await patch({active:false,revision:0})).status).toBe(409)
   expect((await patch({active:false,revision:1,reason:'End of assignment'})).status).toBe(200)
   actor=lecturer
   expect((await (await get()).json()).own).toEqual([])
   expect((await get({cohortId:cid(1),sessionId:lid(1)})).status).toBe(404)
+  actor = outside
+  expect((await rosterForBoth()).status).toBe(200)
+  actor = admin
+  expect((await patch({lecturerId:outside.id,active:false,revision:1})).status).toBe(200)
+  actor = outside
+  expect((await rosterForBoth()).status).toBe(404)
   const audit=await raw.auditLog.findMany({where:{entityId:cid(1)},orderBy:{createdAt:'asc'}})
-  expect(audit.map(row=>row.action)).toEqual(['LEARNING_COHORT_LECTURER_ASSIGNED','LEARNING_COHORT_LECTURER_REVOKED'])
-  expect(JSON.parse(audit[1].details!).reason).toBe('End of assignment')
+  expect(audit.map(row=>row.action)).toEqual(['LEARNING_COHORT_LECTURER_ASSIGNED','LEARNING_COHORT_LECTURER_ASSIGNED','LEARNING_COHORT_LECTURER_REVOKED','LEARNING_COHORT_LECTURER_REVOKED'])
+  expect(JSON.parse(audit[2].details!).reason).toBe('End of assignment')
   expect(await raw.lectureAttendance.count({where:{sessionId:lid(1)}})).toBe(2)
 })
 
