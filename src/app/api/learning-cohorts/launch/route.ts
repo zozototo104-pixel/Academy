@@ -67,11 +67,23 @@ export async function POST(req:NextRequest){
         // المعتمدة مشرفًا فرديًا للطالب، فقط إن لم يكن له مشرف مسمّى ولا
         // قرار إداري سابق؛ مشرف الدفعة لا يُكتب أبدًا.
         const planSupervisorId = (!app.supervisorId && !app.supervisorAt) ? await derivePlanSupervisorId(tx as any, row.programId) : null
-        const statusData: { status: string; thesisDeadline: Date | null; supervisorId?: string; supervisorAt?: Date; supervisionMode?: string } = { status: app.supervisorId ? 'THESIS' : 'SUPERVISOR_ASSIGNED', thesisDeadline: deadline }
-        if (planSupervisorId) { statusData.supervisorId = planSupervisorId; statusData.supervisorAt = now; statusData.supervisionMode = 'HYBRID' }
-        const changed=await tx.admissionApplication.updateMany({where:{id:app.id,status:'AWAITING_TUITION',userId:row.userId,programId:row.programId},data:statusData})
+        const nextStatus = app.supervisorId ? 'THESIS' : 'SUPERVISOR_ASSIGNED'
+        let changed: { count: number }
+        if (planSupervisorId) {
+          // الكتابة مشروطة ببقاء الحقلين فارغين لحظة الكتابة نفسها؛
+          // count صفر يعني سبقنا تعيين آخر فتُكتب الحالة وحدها دون
+          // تعبئة ولا علامة. (المعاملة Serializable أيضًا، لكن الشرط
+          // في where هو الضمان وإن اختلفت عزلة القراءة.)
+          changed = await tx.admissionApplication.updateMany({ where: { id: app.id, status: 'AWAITING_TUITION', userId: row.userId, programId: row.programId, supervisorId: null, supervisorAt: null }, data: { status: nextStatus, thesisDeadline: deadline, supervisorId: planSupervisorId, supervisorAt: now, supervisionMode: 'HYBRID' } })
+          if (changed.count === 1) {
+            await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: ADMISSION_SUPERVISOR_PLAN_DERIVED, entity: 'AdmissionApplication', entityId: app.id, details: JSON.stringify({ planSupervisorId, programId: row.programId, source: 'LAUNCH' }) } })
+          } else {
+            changed = await tx.admissionApplication.updateMany({ where: { id: app.id, status: 'AWAITING_TUITION', userId: row.userId, programId: row.programId }, data: { status: nextStatus, thesisDeadline: deadline } })
+          }
+        } else {
+          changed = await tx.admissionApplication.updateMany({ where: { id: app.id, status: 'AWAITING_TUITION', userId: row.userId, programId: row.programId }, data: { status: nextStatus, thesisDeadline: deadline } })
+        }
         if(changed.count!==1)throw new LaunchError('تغيرت حالة القبول',409)
-        if (planSupervisorId) await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: ADMISSION_SUPERVISOR_PLAN_DERIVED, entity: 'AdmissionApplication', entityId: app.id, details: JSON.stringify({ planSupervisorId, programId: row.programId, source: 'LAUNCH' }) } })
         if(!isAactTestEmail(app.email))await tx.notification.create({data:{userId:row.userId,type:'ADMISSION',title:'بدأت الدراسة في دفعتك',body:'برنامج «'+program.titleAr+'» — تم تفعيل تسجيلك وتبدأ مدة الدراسة من اليوم.',link:'dashboard'}})
       }
       await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,action:'LEARNING_COHORT_ACTIVATED',entity:'LearningCohort',entityId:cohortId,details:JSON.stringify({activatedAt:now,students:rows.length,revision})}})
