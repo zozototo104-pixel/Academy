@@ -558,6 +558,17 @@ const db: any = {
       Object.assign(app, data)
       return { ...app }
     },
+    updateMany: async ({ where, data }: { where: Record<string, any>; data: Record<string, any> }) => {
+      // يعكس دلالات العميل الحقيقي للشروط التي يستخدمها التفعيل:
+      // supervisorId/supervisorAt فارغان، أو الحالة كما قُرئت.
+      const app = admissions.get(where.id)
+      if (!app) return { count: 0 }
+      if (where.supervisorId === null && app.supervisorId !== null && app.supervisorId !== undefined) return { count: 0 }
+      if (where.supervisorAt === null && app.supervisorAt !== null && app.supervisorAt !== undefined) return { count: 0 }
+      if (typeof where.status === 'string' && app.status !== where.status) return { count: 0 }
+      Object.assign(app, data)
+      return { count: 1 }
+    },
   },
   user: {
     findUnique: async ({ where }: { where: Record<string, any> }) => {
