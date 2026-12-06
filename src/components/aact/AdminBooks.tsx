@@ -625,6 +625,7 @@ interface UnitQuestionReviewPayload {
   unit: { id: string; title: string; programId: string }
   requiredQuestions: number
   readyToBuild: boolean
+  currentEligibleCount: number
   publishable: boolean
   ungroundedApproved?: number
   counts: { APPROVED: number; PENDING_REVIEW: number; REJECTED: number; total: number }
@@ -3553,7 +3554,6 @@ export function AdminBooksTab() {
 
   const hasGeneratingExam = exams.some((e) => e.status === 'GENERATING')
   const activeUnitQuestionRows = unitQuestions ? unitQuestions.questions[unitQuestionsTab] || [] : []
-  const unitQuestionMissing = unitQuestions ? Math.max(0, unitQuestions.requiredQuestions - (unitQuestions.counts.APPROVED + unitQuestions.counts.PENDING_REVIEW)) : 0
   const draftPendingCount = unitQuestions?.exam?.status === 'DRAFT' ? unitQuestions.counts.PENDING_REVIEW : 0
 
   if (loading) {
@@ -5710,7 +5710,7 @@ export function AdminBooksTab() {
             <div className="rounded-2xl border border-indigo-100 bg-indigo-50/70 p-3 text-xs font-bold text-indigo-900">
               بنك أسئلة الوحدة: {unitQuestions.counts.APPROVED} معتمد · {unitQuestions.counts.PENDING_REVIEW} بانتظار المراجعة · {unitQuestions.counts.REJECTED} مرفوض — الاختبار: {unitExamLabel(unitQuestions.exam)}
               {unitQuestions.exam?.generationWarning === 'LIMITED_KNOWLEDGE' && <Badge className="mr-2 bg-amber-100 text-amber-700 hover:bg-amber-100">معرفة الوحدة محدودة</Badge>}
-              {!unitQuestions.readyToBuild && unitQuestions.counts.total > 0 && <p className="mt-2 rounded-xl bg-white/70 p-2 text-indigo-800">جاهز الآن {unitQuestions.counts.total} من {unitQuestions.requiredQuestions}. يمكنك مراجعة الموجود وبناء مسودة من الأسئلة الجاهزة، أو استكمال التوليد للعدد الكامل.</p>}
+              {!unitQuestions.readyToBuild && unitQuestions.counts.total > 0 && <p className="mt-2 rounded-xl bg-white/70 p-2 text-indigo-800">جاهز للبناء {unitQuestions.currentEligibleCount} من {unitQuestions.requiredQuestions} سؤالًا معتمدًا وموثّقًا.</p>}
             </div>
             <Tabs value={unitQuestionsTab} onValueChange={(value) => { setUnitQuestionsTab(value as typeof unitQuestionsTab); setSelectedUnitQuestionIds([]) }} dir="rtl">
               <TabsList className="grid w-full grid-cols-3"><TabsTrigger value="PENDING_REVIEW">بانتظار المراجعة ({unitQuestions.counts.PENDING_REVIEW})</TabsTrigger><TabsTrigger value="APPROVED">معتمد ({unitQuestions.counts.APPROVED})</TabsTrigger><TabsTrigger value="REJECTED">مرفوض ({unitQuestions.counts.REJECTED})</TabsTrigger></TabsList>
@@ -5754,8 +5754,8 @@ export function AdminBooksTab() {
                 </div>
               )}
               {!unitQuestions.readyToBuild ? <div className="flex flex-wrap items-center gap-2">
-                <Button disabled={!unitQuestionsUnit || unitBusyId === unitQuestionsUnit?.id} onClick={() => runUnitQuestionPanelAction()} className="bg-[#0f2b46] text-[#f5f0e1]">توليد أسئلة إضافية (ناقص {unitQuestionMissing})</Button>
-                {unitQuestions.counts.total >= 3 && !unitQuestions.exam && <Button disabled={!unitQuestionsUnit || unitBusyId === unitQuestionsUnit?.id} variant="outline" onClick={() => runUnitQuestionPanelAction(unitQuestions.counts.total)} className="border-indigo-200 bg-white text-indigo-700">بناء مسودة من {unitQuestions.counts.total} أسئلة جاهزة</Button>}
+                <Button disabled={!unitQuestionsUnit || unitBusyId === unitQuestionsUnit?.id} onClick={() => runUnitQuestionPanelAction()} className="bg-[#0f2b46] text-[#f5f0e1]">استكمال توليد الأسئلة</Button>
+                {unitQuestions.currentEligibleCount >= 3 && !unitQuestions.exam && <Button disabled={!unitQuestionsUnit || unitBusyId === unitQuestionsUnit?.id} variant="outline" onClick={() => runUnitQuestionPanelAction(unitQuestions.currentEligibleCount)} className="border-indigo-200 bg-white text-indigo-700">بناء مسودة من {unitQuestions.currentEligibleCount} أسئلة جاهزة</Button>}
               </div> : !unitQuestions.exam ? <Button disabled={!unitQuestionsUnit || unitBusyId === unitQuestionsUnit?.id} onClick={() => runUnitQuestionPanelAction()} className="bg-indigo-700 text-white hover:bg-indigo-800">بناء الاختبار الآن</Button> : unitQuestions.exam.status === 'DRAFT' && draftPendingCount === 0 ? <Button disabled={!unitQuestionsUnit || unitBusyId === unitQuestionsUnit?.id} onClick={() => runUnitQuestionPanelAction()} className="bg-emerald-700 text-white hover:bg-emerald-800">تحديث الاختبار ونشره</Button> : unitQuestions.exam.status === 'DRAFT' ? <span className="text-amber-700">باقي {draftPendingCount} سؤال بانتظار المراجعة</span> : <span className="text-emerald-700">الاختبار جاهز للنشر للطلاب.</span>}
             </div>
           </div> : <p className="rounded-xl bg-slate-50 p-5 text-center text-sm font-bold text-slate-500">اختر وحدة لعرض أسئلتها.</p>}
