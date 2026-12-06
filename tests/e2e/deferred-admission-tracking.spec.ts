@@ -170,21 +170,29 @@ createRoot(document.getElementById('root')).render(student ? <StudentLearningWai
       return route.abort()
     })
     await page.setViewportSize({ width: 390, height: 800 })
-    await page.goto(origin)
-    await expect(page.getByRole('heading', { name: 'رسالة عامة QA' })).toBeVisible()
-    const reviewSubmit = page.getByRole('button', { name: 'تسجيل قرار المراجعة' })
-    await expect(reviewSubmit).toHaveCount(1)
-    await expect(reviewSubmit).toBeDisabled()
-    await page.getByLabel('قرار المراجعة').selectOption('RETURNED')
-    const reason = 'يرجى تحديد وقت مناسب للدراسة'
-    await page.getByLabel('سبب القرار (يظهر للطالب)').fill(reason)
-    await reviewSubmit.click()
-    await expect(page.getByRole('heading', { name: 'طلب انتظار QA' })).toHaveCount(0)
-    expect(writes).toEqual([{ id: 'qa-waiting', review: { outcome: 'RETURNED', reason } }])
-    await page.goto(origin + '/?role=student')
-    await page.getByRole('button', { name: 'طلب تأجيل أو انتقال أو إلغاء' }).click()
-    await expect(page.getByText(/تأجيل: إعادة الطلب لتقديم معلومات إضافية/)).toBeVisible()
-    await expect(page.getByText('السبب: ' + reason)).toBeVisible()
+    const cases = [
+      { outcome: 'RETURNED', label: 'إعادة الطلب لتقديم معلومات إضافية', reason: 'يرجى تحديد وقت مناسب للدراسة' },
+      { outcome: 'ACCEPT_FOR_PROCESSING', label: 'موافقة مبدئية على متابعة الإجراء', reason: 'يُمكن متابعة الطلب إداريًا' },
+      { outcome: 'REJECTED', label: 'رفض الطلب', reason: 'لا ينطبق هذا المسار على الطلب' },
+    ]
+    for (const { outcome, label, reason } of cases) {
+      review = null
+      writes.length = 0
+      await page.goto(origin)
+      await expect(page.getByRole('heading', { name: 'رسالة عامة QA' })).toBeVisible()
+      const reviewSubmit = page.getByRole('button', { name: 'تسجيل قرار المراجعة' })
+      await expect(reviewSubmit).toHaveCount(1)
+      await expect(reviewSubmit).toBeDisabled()
+      await page.getByLabel('قرار المراجعة').selectOption(outcome)
+      await page.getByLabel('سبب القرار (يظهر للطالب)').fill(reason)
+      await reviewSubmit.click()
+      await expect(page.getByRole('heading', { name: 'طلب انتظار QA' })).toHaveCount(0)
+      expect(writes).toEqual([{ id: 'qa-waiting', review: { outcome, reason } }])
+      await page.goto(origin + '/?role=student')
+      await page.getByRole('button', { name: 'طلب تأجيل أو انتقال أو إلغاء' }).click()
+      await expect(page.getByText(new RegExp('تأجيل: ' + label))).toBeVisible()
+      await expect(page.getByText('السبب: ' + reason)).toBeVisible()
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
