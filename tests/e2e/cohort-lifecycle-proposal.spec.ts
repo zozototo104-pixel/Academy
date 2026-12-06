@@ -87,3 +87,55 @@ createRoot(document.getElementById('root')!).render(<LearningCohortsWorkspace pr
     expect(errors).toEqual([])
   }finally{rmSync(dir,{recursive:true,force:true})}
 })
+
+
+test('isolated flexible learning workspaces send an admission ID rather than the displayed waiting student name',async({page})=>{
+  const dir=mkdtempSync(join(process.cwd(),'.cohort-waiting-id-'))
+  const origin='http://cohort-waiting-id.test'
+  const requests:unknown[]=[]
+  let linked=false
+  const label='طالب تجريبي بنفس الاسم'
+  try {
+    const entry=join(dir,'fixture.tsx'),output=join(dir,'fixture.js')
+    writeFileSync(entry,`import {createRoot} from 'react-dom/client'
+import {LearningCohortsWorkspace} from '@/components/aact/LearningCohortsWorkspace'
+createRoot(document.getElementById('root')!).render(<LearningCohortsWorkspace programId="qp" admin planApproved/>)`)
+    execFileSync('bun',['build',entry,'--target=browser','--format=esm','--define','process.env.NODE_ENV="production"','--outfile='+output])
+    const script=readFileSync(output,'utf8')
+    await page.route('**/*',async route=>{
+      const u=new URL(route.request().url())
+      if(u.origin!==origin)return route.abort()
+      if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module" src="/fixture.js"></script></html>'})
+      if(u.pathname==='/fixture.js')return route.fulfill({contentType:'application/javascript',body:script})
+      if(u.pathname!=='/api/learning-cohorts')return route.abort()
+      if(route.request().method()==='PATCH'){
+        requests.push(route.request().postDataJSON())
+        if(requests.length===1)return route.fulfill({status:409,json:{error:'تسجيل الانتظار غير مؤهل أو مرتبط بدفعة أخرى'}})
+        linked=true
+        return route.fulfill({json:{ok:true}})
+      }
+      return route.fulfill({json:{
+        deferredEnrollmentEnabled:true,
+        waitingCandidates:[{admissionId:'pending-a',name:label},...(linked?[]:[{admissionId:'pending-b',name:label}])],
+        cohorts:[{id:'cohort-qa',title:'دفعة انتظار الاختبار',revision:linked?5:4,planRevision:1,status:'COLLECTING',startPolicy:'MANUAL',minimumStudents:null,maximumStudents:null,plannedStartAt:null,scheduledStartAt:null,activatedAt:null,stalePlan:false,eligibleCount:0,members:[],
+          waiting:linked?[{admissionId:'pending-b',name:label,eligible:true}]:[]}],
+      }})
+    })
+    await page.setViewportSize({width:390,height:800})
+    await page.goto(origin)
+    const select=page.getByLabel('إضافة طالب من قائمة الانتظار')
+    await expect(select.locator('option').filter({hasText:label})).toHaveCount(2)
+    await expect(select.locator('option').filter({hasText:label}).nth(1)).toHaveAttribute('value','pending-b')
+    await select.selectOption('pending-b')
+    const add=page.getByRole('button',{name:'إضافة للدفعة',exact:true})
+    await add.click()
+    await expect(page.getByRole('alert')).toHaveText('تسجيل الانتظار غير مؤهل أو مرتبط بدفعة أخرى')
+    const payload={cohortId:'cohort-qa',revision:4,action:'addWaiting',admissionId:'pending-b'}
+    expect(requests).toEqual([payload])
+    await expect(page.getByText('انتظار بدء الدراسة',{exact:false})).toHaveCount(0)
+    await add.click()
+    await expect(page.getByText(label+' — انتظار بدء الدراسة',{exact:true})).toBeVisible()
+    expect(requests).toEqual([payload,payload])
+  } finally {rmSync(dir,{recursive:true,force:true})}
+})
+
