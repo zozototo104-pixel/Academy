@@ -84,10 +84,10 @@ export function LearningSharedOverview({programId,planRevision,sections}:{progra
       </TabsContent>
       <TabsContent value="lectures" className={panel}>
         <h4 className="font-bold">ملخص المحاضرات واللقاءات</h4>
-        <p className="text-xs">عرض رقابي فقط. الجدولة وتعديل اللقاءات من مساحة المحاضرات الأصلية.</p>
+        <p className="text-xs">الأعداد حسب الموعد المجدول ولا تؤكّد انعقاد اللقاء. الجدولة والتعديل من مساحة المحاضرات الأصلية.</p>
         {c&&<p className="text-xs">هذه الأعداد للقاءات المسندة إلى هذه الدفعة، دون اللقاءات العامة للبرنامج.</p>}
         {view&&<Metrics rows={[
-          ['مجدولة',view.sessions.SCHEDULED??0],['مباشرة',view.sessions.LIVE??0],['منجزة',view.sessions.ENDED??0],['مؤجلة',view.sessions.RESCHEDULED??0],['ملغاة',view.sessions.CANCELLED??0],
+          ['مجدولة',view.sessions.SCHEDULED??0],['موعدها جارٍ',view.sessions.LIVE??0],['انتهى موعدها',view.sessions.ENDED??0],['مؤجلة',view.sessions.RESCHEDULED??0],['ملغاة',view.sessions.CANCELLED??0],
         ]}/>}
       </TabsContent>
       <TabsContent value="materials" forceMount className={panel}>
@@ -99,7 +99,7 @@ export function LearningSharedOverview({programId,planRevision,sections}:{progra
       </TabsContent>
       <TabsContent value="attendance" className={panel}>
         <h4 className="font-bold">سجل مؤشرات الحضور والغياب</h4>
-        <p className="text-xs">أعداد السجلات الموجودة فعليًا، لا افتراض بالغياب عن لقاء بلا سجل. إدارة حضور الأفراد من مساحة المحاضرات الأصلية.</p>
+        <p className="text-xs">أعداد السجلات الفعلية للقاءات غير الملغاة أو المؤجلة. عدم وجود سجل لا يعني غيابًا. إدارة حضور الأفراد من مساحة المحاضرات الأصلية.</p>
         {c&&<p className="text-xs">النطاق: اللقاءات المسندة لهذه الدفعة فقط.</p>}
         {view&&<Metrics rows={[
           ['سجلات دخول غير مؤكدة',view.attendance.JOINED??0],['سجلات حضور',view.attendance.PRESENT??0],['سجلات غياب',view.attendance.ABSENT??0],

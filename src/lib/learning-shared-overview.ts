@@ -4,6 +4,7 @@ import { launchErrors, usesProgressiveTeachingReadiness } from './learning-launc
 import { readTeachingReadiness } from './learning-teaching-readiness'
 import { waitingFinanceReady } from './learning-waiting-registration'
 import { materialOverdue, materialBookMatches } from './learning-material-policy'
+import { countOverviewLectures, lecturesWithApplicableAttendance } from './learning-overview-lecture-counts'
 import { decisionActions, overviewActions, overviewPlanScope, overviewQuery, safeAuditProjection, type OverviewAction } from './learning-overview-policy'
 
 type Tx=Prisma.TransactionClient
@@ -87,12 +88,12 @@ export async function readSharedOverview(tx:Tx,actor:{id:string;role:string},q:Q
   const selected=q.cohortId?cohorts.find(c=>c.id===q.cohortId):null
   if(q.cohortId&&!selected)return null
   const series={programId:q.programId,...(q.cohortId?{cohortId:q.cohortId}:{})}
-  const [waiting,enrolled,activated,sessionRows,attendanceRows,materials,sources,examRows,assignmentRows,audit]=await Promise.all([
+  const [waiting,enrolled,activated,sessions,attendanceRows,materials,sources,examRows,assignmentRows,audit]=await Promise.all([
     reservations(tx,q,plan.program.price??0),
     enrolledMembers(tx,q,now),
     tx.learningWaitingRegistration.count({where:{programId:q.programId,activatedAt:{not:null},...(q.cohortId?{cohortId:q.cohortId}:{})}}),
-    tx.lectureSession.groupBy({by:['status'],where:{series},_count:{_all:true}}),
-    tx.lectureAttendance.groupBy({by:['status'],where:{session:{series}},_count:{_all:true}}),
+    countOverviewLectures(tx,series,now),
+    tx.lectureAttendance.groupBy({by:['status'],where:{session:{series,...lecturesWithApplicableAttendance}},_count:{_all:true}}),
     tx.learningMaterialMilestone.findMany({where:{programId:q.programId},select:{bookId:true,status:true,dueAt:true,semester:true,releasedAt:true,releaseCohortId:true}}),
     tx.book.findMany({where:{programId:q.programId,learningMilestones:{some:{programId:q.programId}},OR:[{link:{not:''}},{storageKey:{not:''}},{fileUrl:{not:''}},{data:{not:''}}]},select:{id:true,programId:true,semester:true}}),
     tx.programExam.groupBy({by:['status'],where:{programId:q.programId},_count:{_all:true}}),
@@ -120,6 +121,6 @@ export async function readSharedOverview(tx:Tx,actor:{id:string;role:string},q:Q
   const scheduleApprovalsPending=(selected?[selected]:cohorts).filter(c=>c.status==='RECOMMENDED'&&!c.activatedAt).length
   return {asOf:now.toISOString(),launchReady,scheduleApprovalsPending,cohorts:cohorts.map(({id,title})=>({id,title})),selected:selected?{...selected,activatedAt:selected.activatedAt?.toISOString()??null}:null,
     plan:{status:plan.status,revision:plan.revision,curriculumApproved:approved},
-    waiting,enrolled,activated,sessions:counts(sessionRows),attendance:counts(attendanceRows),material,
+    waiting,enrolled,activated,sessions,attendance:counts(attendanceRows),material,
     exams:counts(examRows),assignments:counts(assignmentRows),audit}
 }

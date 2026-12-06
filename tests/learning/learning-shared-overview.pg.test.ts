@@ -67,6 +67,33 @@ pg('metrics reflect the selected cohort, distinguish calendar/receipt and exclud
   expect(changed.waiting).toEqual({waiting:1,financeEligible:0,launchEligible:0});expect(changed.activated).toBe(0)
   expect(JSON.stringify(changed)).not.toContain('@aact.test')
 })
+pg('lecture metrics follow the clock and ignore attendance from cancelled or postponed slots',async()=>{
+  actor={role:'SUPERVISOR',id:supervisor}
+  const current=new Date(),past=new Date(current.getTime()-60000),future=new Date(current.getTime()+60000)
+  const cases=['past','current','future','postponed'].map(kind=>stem+'-clock-'+kind)
+  try{
+    await db.lectureSession.createMany({data:[
+      {id:cases[0],seriesId:a+'s',title:'Elapsed clock',startsAt:past,endsAt:new Date(current.getTime()-1),status:'SCHEDULED'},
+      {id:cases[1],seriesId:a+'s',title:'Current clock',startsAt:past,endsAt:future,status:'SCHEDULED'},
+      {id:cases[2],seriesId:a+'s',title:'Future clock',startsAt:future,endsAt:new Date(future.getTime()+60000),status:'SCHEDULED'},
+      {id:cases[3],seriesId:a+'s',title:'Postponed clock',startsAt:past,endsAt:future,status:'RESCHEDULED'},
+    ]})
+    const cancelled=await db.lectureSession.findFirstOrThrow({where:{seriesId:b+'s',status:'CANCELLED'}})
+    await db.lectureAttendance.createMany({data:[
+      {sessionId:cases[0],userId:student,status:'PRESENT'},
+      {sessionId:cases[1],userId:student,status:'JOINED'},
+      {sessionId:cases[3],userId:student,status:'ABSENT'},
+      {sessionId:cancelled.id,userId:student,status:'ABSENT'},
+    ]})
+    const view=await get('cohortId='+a).then(r=>r.json())
+    expect(view.sessions).toEqual({ENDED:2,LIVE:1,SCHEDULED:1,RESCHEDULED:1})
+    expect(view.attendance).toEqual({PRESENT:1,JOINED:1})
+    expect((await get('cohortId='+b).then(r=>r.json())).attendance).toEqual({})
+  }finally{
+    await db.lectureAttendance.deleteMany({where:{userId:student}})
+    await db.lectureSession.deleteMany({where:{id:{in:cases}}})
+  }
+})
 pg('shared minimum reports active eligible members of the selected organizational cohort',async()=>{
   actor={role:'SUPERVISOR',id:supervisor}
   const uids=[stem+'active-member',stem+'old-member',stem+'released-member']
