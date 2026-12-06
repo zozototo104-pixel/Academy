@@ -239,12 +239,12 @@ async function withApplicationFeeRetry<T>(work: () => Promise<T>): Promise<T> {
   let lastError: any = null
   for (let attempt = 1; attempt <= 5; attempt++) {
     try {
-      // A uniqueness failure aborts a PostgreSQL transaction. Retry the whole
-      // admission + invoice operation, never a statement in the aborted tx.
+      // A uniqueness or serialization conflict aborts the transaction.
+      // Retry the whole admission + invoice operation, not a single statement.
       return await work()
     } catch (error: any) {
       lastError = error
-      if (error?.code !== 'P2002' || attempt === 5) throw error
+      if (!['P2002', 'P2034'].includes(error?.code) || attempt === 5) throw error
     }
   }
   throw lastError || new Error('INVOICE_CREATE_FAILED')
@@ -474,6 +474,22 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      if (deferredStudy) {
+        // The plan switch uses a serializable transaction that checks for
+        // pending consents. Read it in this same serializable write so a
+        // concurrent switch cannot commit alongside a newly signed request.
+        const currentPlan = await tx.programLearningPlan.findUnique({
+          where: { programId: programRec.id },
+          select: { deferredEnrollmentEnabled: true },
+        })
+        if (currentPlan?.deferredEnrollmentEnabled !== true) {
+          throw NextResponse.json({
+            error: 'تغيّر خيار بدء الدراسة. حدّث صفحة التسجيل وراجع الشروط قبل إعادة التقديم.',
+            code: 'DEFERRED_STUDY_TERMS_CHANGED',
+          }, { status: 409 })
+        }
+      }
+
       let reference = ''
       for (let i = 0; i < 5; i++) {
         reference = strongAdmissionReference()
@@ -533,7 +549,7 @@ export async function POST(req: NextRequest) {
         payerCountry: country.trim(),
       } })
       return { duplicateOpen: null, app, feeInvoice }
-    })))
+    }, deferredStudy ? { isolationLevel: 'Serializable' } : undefined)))
 
     if (admissionState.duplicateOpen) {
       const duplicateOpen = admissionState.duplicateOpen
