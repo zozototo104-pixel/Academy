@@ -5,7 +5,7 @@ import { recordOverdueMaterialAlerts } from '@/lib/learning-material-alerts'
 const now = new Date('2026-12-05T10:00:00Z')
 const dueAt = new Date('2026-12-04T10:00:00Z')
 
-function fixture(status = 'EXPECTED', deadline = dueAt, active = true, approved = true) {
+function fixture(status = 'EXPECTED', deadline = dueAt, active = true, approved = true, bookId: string | null = status === 'EXPECTED' ? null : 'linked-book') {
   let missing = false
   const keys = new Set<string>()
   const notices: Array<{ userId: string }> = []
@@ -19,9 +19,9 @@ function fixture(status = 'EXPECTED', deadline = dueAt, active = true, approved 
   const tx = {
     $queryRaw: async () => missing ? [] : [{ id:'material' }],
     learningMaterialMilestone: { findFirst: async ({ where }: any) => (
-      status === where.status && deadline <= where.dueAt.lte &&
+      (where.OR ? where.OR.some((rule: any) => typeof rule.status === 'string' ? rule.status === status : rule.status?.in.includes(status) && rule.bookId === bookId) : status === where.status) && deadline <= where.dueAt.lte &&
       approved === (where.plan.status === 'APPROVED') && active === where.plan.program.active
-      ? { id:'material', title:'كتاب تدريبي', semester:1, dueAt:deadline, plan:{ supervisorId:'owner', program:{ titleAr:'برنامج اختبار' } } }
+      ? { id:'material', title:'كتاب تدريبي', semester:1, dueAt:deadline, status, plan:{ supervisorId:'owner', program:{ titleAr:'برنامج اختبار' } } }
       : null
     ) },
     user: { findMany: async ({ where }: any) => users.filter(u => u.status === where.status &&
@@ -47,11 +47,22 @@ describe('overdue teaching material alerts', () => {
     expect([...f.keys]).toEqual(['admin','owner'].map(id => `learning-material-overdue:material:${dueAt.toISOString()}:${id}`))
   })
 
-  test('does not notify for received, future, inactive, unapproved or deleted material', async () => {
+  test('an overdue received or confirmed material with a removed source alerts once, without a new deadline', async () => {
+    for (const state of ['RECEIVED', 'CONFIRMED']) {
+      const f = fixture(state, dueAt, true, true, null)
+      expect(await recordOverdueMaterialAlerts(f.tx, 'material', now)).toBe(2)
+      expect(await recordOverdueMaterialAlerts(f.tx, 'material', now)).toBe(0)
+      expect([...f.keys]).toEqual(['admin','owner'].map(id => `learning-material-overdue:material:${dueAt.toISOString()}:${id}:missing-source`))
+      expect(f.notices.map(row => row.userId)).toEqual(['admin','owner'])
+    }
+  })
+
+  test('does not notify for received material with a source, future, inactive, unapproved or deleted material', async () => {
     const deleted = fixture()
     deleted.setMissing()
     for (const f of [
-      fixture('RECEIVED'), fixture('EXPECTED', new Date('2026-12-06T00:00:00Z')),
+      fixture('RECEIVED'), fixture('CONFIRMED'), fixture('CONFIRMED', new Date('2026-12-06T00:00:00Z'), true, true, null),
+      fixture('EXPECTED', new Date('2026-12-06T00:00:00Z')),
       fixture('EXPECTED', dueAt, false), fixture('EXPECTED', dueAt, true, false), deleted,
     ]) {
       expect(await recordOverdueMaterialAlerts(f.tx, 'material', now)).toBe(0)
@@ -97,6 +108,15 @@ pgTest('PostgreSQL rolls back an incomplete alert and deduplicates concurrent de
     const saved = await db.notificationOutbox.findMany({ where: events, select: { status:true, emailStatus:true } })
     expect(saved.length).toBeGreaterThanOrEqual(2)
     expect(saved.every(row => row.status==='SENT' && row.emailStatus==='SKIPPED')).toBe(true)
+    const source = await db.book.create({ data: { programId:tag, title:'Synthetic material source', semester:1, link:'https://example.test/source' } })
+    await db.learningMaterialMilestone.update({ where:{id:tag}, data:{status:'CONFIRMED', bookId:source.id} })
+    expect(await db.$transaction(tx => recordOverdueMaterialAlerts(tx, tag, now))).toBe(0)
+    await db.book.delete({ where:{id:source.id} })
+    expect(await db.learningMaterialMilestone.findUnique({ where:{id:tag}, select:{ status:true, bookId:true } })).toEqual({ status:'CONFIRMED', bookId:null })
+    const replay = await Promise.all([1,2].map(() => db.$transaction(tx => recordOverdueMaterialAlerts(tx, tag, now))))
+    expect(replay.filter(n => n > 0)).toHaveLength(1)
+    expect(await db.notification.count({ where:{...visible,title:'مصدر مادة متأخرة غير متاح'} })).toBe(2)
+
   } finally {
     await db.notification.deleteMany({ where: { type:'LEARNING_MATERIAL_OVERDUE', body: { contains:tag } } })
     await db.notification.deleteMany({ where: visible })

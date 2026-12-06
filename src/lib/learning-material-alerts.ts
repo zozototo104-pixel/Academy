@@ -4,7 +4,13 @@ import { isAactTestEmail } from './prod-safety'
 
 function dueMaterial(now: Date): Prisma.LearningMaterialMilestoneWhereInput {
   return {
-    status: 'EXPECTED', dueAt: { lte: now },
+    dueAt: { lte: now },
+    OR: [
+      { status: 'EXPECTED' },
+      // The document can be removed after receipt. The same material deadline
+      // still applies; use the definitive missing foreign key, not a guessed SLA.
+      { status: { in: ['RECEIVED', 'CONFIRMED'] }, bookId: null },
+    ],
     plan: { status: 'APPROVED', program: { active: true } },
   }
 }
@@ -16,7 +22,7 @@ export async function recordOverdueMaterialAlerts(tx: Prisma.TransactionClient, 
   if (!locked.length) return 0
   const row = await tx.learningMaterialMilestone.findFirst({
     where: { id: materialId, ...dueMaterial(now) },
-    select: { id: true, title: true, semester: true, dueAt: true, plan: {
+    select: { id: true, title: true, semester: true, dueAt: true, status: true, plan: {
       select: { supervisorId: true, program: { select: { titleAr: true } } },
     } },
   })
@@ -25,15 +31,16 @@ export async function recordOverdueMaterialAlerts(tx: Prisma.TransactionClient, 
     where: { status: 'ACTIVE', OR: [{ role: 'ADMIN' }, { role: 'SUPERVISOR', id: row.plan.supervisorId }] },
     select: { id: true, email: true, role: true },
   })
-  const title = 'تأخر تسليم مادة تعليمية'
-  const body = `برنامج «${row.plan.program.titleAr}» · الفصل ${row.semester} · مادة «${row.title}». راجع جدول تسليم المواد.`
+  const missingSource = row.status !== 'EXPECTED'
+  const title = missingSource ? 'مصدر مادة متأخرة غير متاح' : 'تأخر تسليم مادة تعليمية'
+  const body = `برنامج «${row.plan.program.titleAr}» · الفصل ${row.semester} · مادة «${row.title}». ${missingSource ? 'أعد ربط المصدر من جدول تسليم المواد.' : 'راجع جدول تسليم المواد.'}`
   let count = 0
   for (const user of recipients) {
     if (isAactTestEmail(user.email)) continue
     const link = user.role === 'ADMIN' ? '/?view=admin&tab=learning-plans' : 'supervisor'
     const saved = await tx.notificationOutbox.createMany({
       data: [{
-        idempotencyKey: `learning-material-overdue:${row.id}:${row.dueAt.toISOString()}:${user.id}`,
+        idempotencyKey: `learning-material-overdue:${row.id}:${row.dueAt.toISOString()}:${user.id}${missingSource ? ':missing-source' : ''}`,
         recipientUserId: user.id, kind: 'LEARNING_MATERIAL_OVERDUE', title, body, link,
         status: 'SENT', emailStatus: 'SKIPPED', sentAt: now,
       }],
