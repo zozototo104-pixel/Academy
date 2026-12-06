@@ -570,3 +570,57 @@ pgTest('lecture reminder scan crosses a full page at a tied session time without
     await raw.user.deleteMany({ where: { id: studentId } })
   }
 }, 30_000)
+
+pgTest('a cohort lecture linked to one unit leaves the blended program’s sibling self-study available', async () => {
+  const key = tag + '-blended-unit-'
+  const taught = key + 'taught', selfStudy = key + 'self-study', other = key + 'other-program'
+  const title = key + 'lecture'
+  const content = [{ heading: 'Self-study', body: 'An existing study unit, independent of the lecture.' }]
+  const starts = new Date(Date.now() + 3_600_000)
+  const payload = {
+    programId: pid, cohortId: cid(1), title, timezone: 'UTC', durationMin: 60,
+    startDate: starts.toISOString().slice(0, 10), timeOfDay: starts.toISOString().slice(11, 16),
+    provider: 'OTHER',
+  }
+  const seriesFilter = { programId: pid, title }
+  const unit = await import('../../src/app/api/unit/route')
+  try {
+    actor = admin
+    await raw.programLearningPlan.update({ where: { programId: pid }, data: { teachingMode: 'HYBRID' } })
+    await raw.unit.createMany({ data: [
+      { id: taught, programId: pid, order: 1, title: 'Lecture unit', status: 'APPROVED', content: '[]' },
+      { id: selfStudy, programId: pid, order: 2, title: 'Self-study unit', status: 'APPROVED', content: JSON.stringify(content) },
+      { id: other, programId: otherPid, order: 1, title: 'Other program unit', status: 'APPROVED', content: '[]' },
+    ] })
+    const create = (unitId: string) => seriesRoute.POST(request('admin/lectures/series', 'POST', { ...payload, unitId }))
+    expect((await create(other)).status).toBe(400)
+    expect(await raw.lectureSeries.count({ where: seriesFilter })).toBe(0)
+    const created = await create(taught)
+    expect(created.status).toBe(201)
+    const { series } = await created.json()
+    expect(series).toMatchObject({ unitId: taught, cohortId: cid(1) })
+    for (const [index, student] of students.slice(0, 2).entries()) {
+      actor = student
+      const response = await list.GET(request('my/lectures?programId=' + pid))
+      expect(response.status).toBe(200)
+      const { sessions } = await response.json()
+      const linked = sessions.filter((session: { seriesId: string }) => session.seriesId === series.id)
+      if (index === 0) {
+        expect(linked).toHaveLength(1)
+        expect(linked[0].unitId).toBe(taught)
+      } else {
+        expect(linked).toHaveLength(0)
+      }
+      expect(sessions.some((session: { unitId: string | null }) => session.unitId === selfStudy)).toBe(false)
+      const read = await unit.GET(request('unit?id=' + selfStudy))
+      expect(read.status).toBe(200)
+      expect((await read.json()).unit).toMatchObject({ id: selfStudy, content })
+    }
+  } finally {
+    actor = admin
+    await raw.notification.deleteMany({ where: { userId: { in: ids }, body: { contains: title } } })
+    await raw.lectureSeries.deleteMany({ where: seriesFilter })
+    await raw.unit.deleteMany({ where: { id: { in: [taught, selfStudy, other] } } })
+    await raw.programLearningPlan.update({ where: { programId: pid }, data: { teachingMode: 'HUMAN_LED' } })
+  }
+})
