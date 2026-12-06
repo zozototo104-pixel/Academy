@@ -23,6 +23,7 @@ const audits: Record<string, any>[] = []
 const receiptEmails: Record<string, any>[] = []
 const finalRegistrationEmails: Record<string, any>[] = []
 let admissionFindUniqueCalls = 0
+let programLearningPlanFindUniqueCalls = 0
 let receiptSequence = 0
 let tuitionPlan: Record<string, any> | null = null
 const agentApplications: RecordMap = new Map()
@@ -603,6 +604,13 @@ const db: any = {
       (id: string) => ['program-1', 'program-A', 'program-B'].includes(id),
     ).length,
   },
+  programLearningPlan: {
+    // لا خطة في هذه المحاكاة: الاشتقاق يُقرأ فعلًا فيُعيد null فلا تعبئة.
+    findUnique: async () => {
+      programLearningPlanFindUniqueCalls++
+      return null
+    },
+  },
   unit: {
     findMany: async () => [
       { id: 'unit-1', semester: 1, order: 1 },
@@ -768,6 +776,7 @@ beforeEach(() => {
   receiptEmails.splice(0, receiptEmails.length)
   finalRegistrationEmails.splice(0, finalRegistrationEmails.length)
   admissionFindUniqueCalls = 0
+  programLearningPlanFindUniqueCalls = 0
   receiptSequence = 0
   tuitionPlan = null
   agentApplications.clear()
@@ -1388,6 +1397,8 @@ describe('new academic enrollment lifecycle', () => {
     seedAcademicAdmission('UNPAID')
     const paid = await markInvoicePaid('INV-TUITION', 'CARD', { actor: { id: 'admin-1', name: 'Admin' } })
     expect(paid.ok).toBe(true)
+    // قراءة الخطة تمّت فعلًا (لا خطة → null → لا تعبئة) لا عبر مساعد دفاعي.
+    expect(programLearningPlanFindUniqueCalls).toBe(1)
     const enrollment = enrollments.get('student-1:program-1')
     expect(enrollment?.status).toBe('ACTIVE')
     expect(rulesSnapshots.get(enrollment!.id)?.basis).toBe('ENROLLMENT')
