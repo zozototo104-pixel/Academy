@@ -23,6 +23,7 @@ mock.module('@/lib/auth', () => ({
 }))
 const intake = await import('../../src/app/api/my/learning-waiting-requests/route')
 const inbox = await import('../../src/app/api/admin/contact/route')
+const { hasRecentHumanHandoffRequest } = await import('../../src/lib/human-handoff')
 const list = () => intake.GET(new NextRequest('http://localhost/api/my/learning-waiting-requests?admissionId=' + admissionId))
 const post = (body: unknown) => intake.POST(new NextRequest('http://localhost/api/my/learning-waiting-requests', { method: 'POST', body: JSON.stringify(body) }))
 
@@ -77,6 +78,23 @@ pgTest('waiting request is owner-only, idempotent across admin triage, and does 
   const response = await list()
   expect(response.headers.get('cache-control')).toBe('private, no-store')
   expect(await response.json()).toEqual({ requests: [{ id: request.id, kind: 'TRANSFER', status: 'SUBMITTED', createdAt: request.createdAt }] })
+
+  // A waiting ticket alone must not appear as an earlier request to contact staff.
+  expect(await hasRecentHumanHandoffRequest(student.id)).toBe(false)
+  for (const source of ['CHAT', 'WHATSAPP']) {
+    const support = await db.humanHandoffRequest.create({ data: {
+      requesterId: student.id, source, name: student.name, email: student.email,
+      subject: 'طلب تواصل بشري من الوكيل الذكي', message: 'QA support only',
+    } })
+    expect(await hasRecentHumanHandoffRequest(student.id)).toBe(true)
+    await db.humanHandoffRequest.delete({ where: { id: support.id } })
+  }
+  const legacy = await db.contactMessage.create({ data: {
+    name: student.name, email: student.email, subject: 'طلب تواصل بشري من الوكيل الذكي', message: 'QA legacy fallback',
+  } })
+  expect(await hasRecentHumanHandoffRequest(student.id)).toBe(true)
+  await db.contactMessage.delete({ where: { id: legacy.id } })
+  expect(await hasRecentHumanHandoffRequest(student.id)).toBe(false)
 
   actor = admin
   const queue = await (await inbox.GET(new NextRequest('http://localhost/api/admin/contact?status=OPEN&search=' + admissionId))).json()

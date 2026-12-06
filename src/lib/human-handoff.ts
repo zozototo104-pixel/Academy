@@ -272,6 +272,8 @@ export async function hasOpenHumanHandoffRequest(args: {
 
   const open = await db.humanHandoffRequest.findFirst({
     where: {
+      // Academic waiting tickets share the inbox, but are not requests to contact support.
+      source: { in: ['CHAT', 'WHATSAPP'] },
       status: { in: ['NEW', 'IN_PROGRESS'] },
       createdAt: { gte: since },
       OR: or,
