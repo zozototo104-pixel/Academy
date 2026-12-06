@@ -133,7 +133,10 @@ export async function recordLateAssignmentNotices(
     if (progression) {
       const gate = await progression.progressionGate(
         tx,
-        { id: enrollment.id, userId: enrollment.userId, programId: enrollment.programId },
+        // Enrollments are scoped to this assignment's program; the
+        // enrollment select does not carry programId, so pass it from
+        // the assignment (an undefined programId closes the gate).
+        { id: enrollment.id, userId: enrollment.userId, programId: assignment.programId },
         assignment.semester,
         assignment.program.category,
       ).catch(() => ({ open: false, reasons: ['تعذر التحقق من فتح الفصل'] }))
