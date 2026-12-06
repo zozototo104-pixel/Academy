@@ -91,7 +91,7 @@ bun install          # أو: npm install
 # 2) قاعدة البيانات + البيانات الأولية
 cp .env.example .env
 # اضبط DATABASE_URL لاتصال التطبيق وDIRECT_URL لاتصال Prisma المباشر بقاعدة PostgreSQL المحلية
-bun run db:push
+bun run db:deploy
 # اختياري لإنشاء أدمن جديد في قاعدة فارغة فقط:
 # AACT_SEED_ADMIN_EMAIL="admin@example.com" AACT_SEED_ADMIN_PASSWORD="StrongPasswordHere" bun run db:seed
 bun run db:seed

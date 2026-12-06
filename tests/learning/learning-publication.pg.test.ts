@@ -1,5 +1,6 @@
 import {afterAll,beforeAll,expect,mock,test} from 'bun:test'
 import {PrismaClient} from '@prisma/client'
+import {readFileSync} from 'node:fs'
 import {NextRequest} from 'next/server'
 const url=process.env.FLEXIBLE_LEARNING_TEST_DB
 if(url){const parsed=new URL(url);if(parsed.hostname!=='127.0.0.1'||parsed.pathname!=='/flexible_ci')throw Error('Dedicated local flexible_ci database required')}
@@ -278,4 +279,36 @@ pgTest('traditional assessment results and readiness stay identical in self, hum
     expect(await raw.enrollmentRulesSnapshot.findUniqueOrThrow({where:{enrollmentId:snapshot.enrollmentId}})).toEqual(snapshot)
     expect(await raw.program.findUniqueOrThrow({where:{id:legacyPid}})).toEqual(program)
   }
+})
+
+pgTest('the migration restores only documented consent and pre-existing library access',async()=>{
+  const sql=readFileSync('prisma/migrations/20261206131500_preserve_learning_registration_terms/migration.sql','utf8')
+  await raw.$transaction(async tx=>{
+    // Shadow the application tables for just this connection and transaction.
+    await tx.$executeRaw`CREATE TEMP TABLE "AdmissionApplication" (id text, "programId" text) ON COMMIT DROP`
+    await tx.$executeRaw`SET LOCAL search_path = pg_temp`
+    await tx.$executeRaw`CREATE TEMP TABLE "Book" (id text, "programId" text, "createdAt" timestamp) ON COMMIT DROP`
+    await tx.$executeRaw`CREATE TEMP TABLE "Enrollment" (LIKE "Book") ON COMMIT DROP`
+    await tx.$executeRaw`CREATE TEMP TABLE "ProgramLearningPlan" ("programId" text, "progressiveMaterialsEnabled" boolean) ON COMMIT DROP`
+    await tx.$executeRaw`CREATE TEMP TABLE "AuditLog" (entity text, "entityId" text, action text, details text, "createdAt" timestamp) ON COMMIT DROP`
+    await tx.$executeRaw`INSERT INTO "AdmissionApplication" VALUES ('signed','classic'),('ordinary','classic'),('changed','other')`
+    await tx.$executeRaw`INSERT INTO "ProgramLearningPlan" VALUES ('classic',true),('new',true)`
+    await tx.$executeRaw`INSERT INTO "AuditLog" VALUES
+      ('AdmissionApplication','signed','DEFERRED_STUDY_ACKNOWLEDGED','{"programId":"classic","notice":"accepted"}','2026-01-01'),
+      ('AdmissionApplication','changed','DEFERRED_STUDY_ACKNOWLEDGED','{"programId":"classic","notice":"accepted"}','2026-01-01'),
+      ('ProgramLearningPlan','classic','LEARNING_DEFERRED_ENROLLMENT_CHANGED','{"enabled":true,"revision":2}','2026-02-01'),
+      ('Program','new','LEARNING_REGISTRATION_PUBLISHED','{}','2026-01-01'),
+      ('ProgramLearningPlan','new','LEARNING_DEFERRED_ENROLLMENT_CHANGED','{"enabled":true,"revision":5}','2026-02-01')`
+    await tx.$executeRaw`INSERT INTO "Book" VALUES ('old','classic','2026-01-15'),('future','classic','2026-03-01'),('unreleased','new','2026-01-15')`
+    await tx.$executeRaw`INSERT INTO "Enrollment" SELECT * FROM "Book"`
+
+    // Prisma sends each statement separately. Its transaction owns BEGIN and COMMIT.
+    for(const statement of sql.split(';').map(s=>s.trim()).filter(s=>s && s!=='BEGIN' && s!=='COMMIT')){
+      await tx.$executeRawUnsafe(statement)
+    }
+
+    expect(await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE "deferredStudyProgramId" = "programId"`).toEqual([{id:'signed'}])
+    expect(await tx.$queryRaw`SELECT id FROM "Book" WHERE "availableToLegacyStudents"`).toEqual([{id:'old'}])
+    expect(await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE "legacyBookAccess"`).toEqual([{id:'old'}])
+  })
 })
