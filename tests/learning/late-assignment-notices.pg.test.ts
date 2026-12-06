@@ -107,10 +107,20 @@ pgTest('late assignment notices warn only actively studying students who missed 
     })
     await reset()
 
-    // Two simultaneous memberships cannot be attributed to one cohort.
+    // The database allows only one current membership per enrollment
+    // (partial unique index on enrollmentId where releasedAt is null), so
+    // two simultaneous memberships cannot exist. A released membership in
+    // one cohort does not block attribution to the current cohort.
+    await db.learningCohortMember.update({
+      where: { cohortId_enrollmentId: { cohortId, enrollmentId } }, data: { releasedAt: at(3) },
+    })
     await db.learningCohortMember.create({ data: { cohortId: moved, enrollmentId, createdAt: at(2) } })
-    expect(await notify()).toBe(0)
+    expect(await notify()).toBe(1)
+    expect(await recipients()).toEqual([student])
     await db.learningCohortMember.delete({ where: { cohortId_enrollmentId: { cohortId: moved, enrollmentId } } })
+    await db.learningCohortMember.update({
+      where: { cohortId_enrollmentId: { cohortId, enrollmentId } }, data: { releasedAt: null },
+    })
     await reset()
 
     // A live renewal extends the deadline; an expired one does not.
