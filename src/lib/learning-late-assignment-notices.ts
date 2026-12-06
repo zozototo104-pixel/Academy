@@ -115,15 +115,6 @@ export async function recordLateAssignmentNotices(
   for (const enrollment of enrollments) {
     if (isAactTestEmail(enrollment.user.email)) continue
     if (submitted.has(enrollment.userId)) continue
-    if (progression) {
-      const gate = await progression.progressionGate(
-        tx,
-        { id: enrollment.id, userId: enrollment.userId, programId: enrollment.programId },
-        assignment.semester,
-        assignment.program.category,
-      ).catch(() => ({ open: false, reasons: ['تعذر التحقق من فتح الفصل'] }))
-      if (!gate.open) continue
-    }
     const renewal = renewals.find(
       (g) => g.enrollmentId === enrollment.id && (g.semester === null || g.semester === assignment.semester),
     )
@@ -136,7 +127,18 @@ export async function recordLateAssignmentNotices(
     const dueAt = assignmentDueAtWithRenewal(baseDue, renewal?.validUntil ?? null)
     // The deadline moment itself is still submittable (the submission route
     // rejects only after it), so the alert fires strictly after it.
+    // The due-date check runs first: non-overdue work never invokes the
+    // heavy progression gate inside the transaction.
     if (!dueAt || dueAt >= now) continue
+    if (progression) {
+      const gate = await progression.progressionGate(
+        tx,
+        { id: enrollment.id, userId: enrollment.userId, programId: enrollment.programId },
+        assignment.semester,
+        assignment.program.category,
+      ).catch(() => ({ open: false, reasons: ['تعذر التحقق من فتح الفصل'] }))
+      if (!gate.open) continue
+    }
     const members = memberships.get(enrollment.id) || []
     if (members.length !== 1) continue
     const member = members[0]
