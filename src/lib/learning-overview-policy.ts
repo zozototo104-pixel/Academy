@@ -48,7 +48,7 @@ export function overviewQuery(params:URLSearchParams){
   return {programId,cohortId,action,kind,from,until:until&&new Date(until.getTime()+dayMs),before}
 }
 const statuses=new Set(['DRAFT','SUBMITTED','APPROVED','COLLECTING','RECOMMENDED','SCHEDULE_APPROVED','CANCELLED','EXPECTED','RECEIVED','CONFIRMED','SCHEDULED','ENDED','RESCHEDULED','LIVE','OPEN','CLOSED'])
-const changes:Record<string,string>={settings:'الإعدادات',outline:'نص الخطة',submit:'رفع للاعتماد',approve:'اعتماد',reopen:'إعادة للمراجعة',recommend:'توصية',cancel:'إلغاء',postpone:'تأجيل',refresh:'تحديث الشروط',add:'إضافة عضو',remove:'سحب عضو',addWaiting:'ضم منتظر',removeWaiting:'سحب منتظر',receive:'استلام المادة',confirm:'تأكيد الاستلام',release:'إتاحة المادة',withdraw:'سحب الإتاحة',reschedule:'تعديل الموعد'}
+const changes:Record<string,string>={settings:'الإعدادات',outline:'نص الخطة',submit:'رفع للاعتماد',approve:'اعتماد',reopen:'إعادة للمراجعة',recommend:'توصية',cancel:'إلغاء',postpone:'تأجيل',refresh:'تحديث الشروط',add:'إضافة عضو',remove:'سحب عضو',addWaiting:'ضم منتظر',removeWaiting:'سحب منتظر',assignIntake:'تكليف بتسليم المادة',clearIntake:'سحب تكليف تسليم المادة',receive:'استلام المادة',confirm:'تأكيد الاستلام',release:'إتاحة المادة',withdraw:'سحب الإتاحة',reschedule:'تعديل الموعد'}
 function record(v:unknown):Record<string,unknown>{return v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,unknown>:{}}
 function safeTime(v:unknown){return typeof v==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v)?v:null}
 function safeReason(v:unknown){
@@ -82,6 +82,7 @@ export function safeAuditProjection(action:OverviewAction,raw:string|null){
       for(const key of ['teachingMode','contentPolicy']){const v=obj[key];if(typeof v==='string'&&allowed.has(v))target.push(v)}
   }
   const directCohortLifecycle=action==='LEARNING_COHORT_UPDATED'&&(r.action==='reopen'||r.action==='cancel')
+  const materialIntake=action==='LEARNING_MATERIAL_UPDATED'&&(r.action==='assignIntake'||r.action==='clearIntake')
   return {operation:typeof r.action==='string'&&Object.hasOwn(changes,r.action)?changes[r.action]:null,previous,next,
-    reason:(directCohortLifecycle||action.startsWith('LEARNING_COHORT_LECTURER_PROPOSAL_')||action.startsWith('LEARNING_COHORT_AMENDMENT_')||action.startsWith('LEARNING_PLAN_POLICY_'))?safeReason(r.reason):null}
+    reason:(materialIntake||directCohortLifecycle||action.startsWith('LEARNING_COHORT_LECTURER_PROPOSAL_')||action.startsWith('LEARNING_COHORT_AMENDMENT_')||action.startsWith('LEARNING_PLAN_POLICY_'))?safeReason(r.reason):null}
 }

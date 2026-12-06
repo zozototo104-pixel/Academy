@@ -27,3 +27,10 @@ test('shows the scoped lifecycle audit receipt and suppresses credential-like re
   expect(safeAuditProjection('LEARNING_COHORT_UPDATED',JSON.stringify({action:'cancel',reason:'https://example.test'})).reason).toBeNull()
   expect(safeAuditProjection('LEARNING_COHORT_UPDATED',JSON.stringify({action:'addWaiting',reason:'هذا الحقل خارج عرض التدقيق'})).reason).toBeNull()
 })
+test('material handoff audit shows only approved labels, revisions and sanitized reasons',()=>{
+  const event={action:'assignIntake',previousRevision:4,nextRevision:5,before:{lecturerId:'secret-before'},next:{sourceBookId:'secret-after'},reason:'تسليم مادة الدفعة'}
+  expect(safeAuditProjection('LEARNING_MATERIAL_UPDATED',JSON.stringify(event))).toEqual({
+    previous:['الإصدار: 4'],next:['الإصدار: 5'],operation:'تكليف بتسليم المادة',reason:'تسليم مادة الدفعة',
+  })
+  expect(safeAuditProjection('LEARNING_MATERIAL_UPDATED',JSON.stringify({...event,action:'clearIntake',reason:'token=internal'})).reason).toBeNull()
+})

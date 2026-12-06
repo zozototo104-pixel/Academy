@@ -695,6 +695,7 @@ model LearningCohortLecturerAssignment {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  materialIntakes LearningMaterialIntake[]
   @@id([cohortId, lecturerId])
   @@index([lecturerId, active])
 }
@@ -718,6 +719,8 @@ model LearningMaterialMilestone {
   releaseCohortId String?
   releaseCohort LearningCohort? @relation(fields: [releaseCohortId], references: [id], onDelete: Restrict)
 
+  intake LearningMaterialIntake?
+
   @@index([releaseCohortId])
   bookId String?
   book Book? @relation(fields: [bookId], references: [id], onDelete: SetNull)
@@ -727,6 +730,22 @@ model LearningMaterialMilestone {
 
   @@index([programId, dueAt])
   @@index([bookId])
+}
+
+// Restricts an existing handoff to one nominated source and one appointment version.
+model LearningMaterialIntake {
+  materialId String @id
+  material LearningMaterialMilestone @relation(fields: [materialId], references: [id], onDelete: Cascade)
+  cohortId String
+  lecturerId String
+  assignment LearningCohortLecturerAssignment @relation(fields: [cohortId, lecturerId], references: [cohortId, lecturerId], onDelete: Cascade)
+  assignmentRevision Int
+  sourceBookId String?
+  sourceBook Book? @relation(fields: [sourceBookId], references: [id], onDelete: SetNull)
+  active Boolean @default(true)
+  updatedAt DateTime @updatedAt
+
+  @@index([lecturerId, active])
 }
 
 enum LectureDeliveryMode {
@@ -2632,6 +2651,7 @@ model Book {
   repairJobs BookRepairJob[]
   outlines BookOutline[]
   uploadChunks BookUploadChunk[]
+  materialIntakes LearningMaterialIntake[]
   learningMilestones LearningMaterialMilestone[]
 }
 

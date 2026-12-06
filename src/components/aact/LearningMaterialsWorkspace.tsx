@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import {MaterialIntakeAssignment,type IntakeCandidate} from './CohortMaterialIntake'
 import { api } from '@/lib/store'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -10,14 +11,14 @@ import type { MaterialStatus } from '@/lib/learning-material-policy'
 
 type Book={id:string;title:string;semester:number|null;linkReadStatus:string|null}
 type Cohort={id:string;title:string}
-type Material={releasedAt:string|null;releaseCohortId:string|null;id:string;title:string;semester:number;dueAt:string;status:MaterialStatus;revision:number;book:Book|null;sourcePresent:boolean;overdue:boolean}
+type Material={intake?:{active:boolean;sourceBookId:string|null;cohortId:string;lecturerId:string;assignmentRevision:number}|null;releasedAt:string|null;releaseCohortId:string|null;id:string;title:string;semester:number;dueAt:string;status:MaterialStatus;revision:number;book:Book|null;sourcePresent:boolean;overdue:boolean}
 type Lecture={id:string;title:string;startsAt:string;provider:string;status:string}
-type Data={cohorts:Cohort[];releaseEnabled:boolean;materials:Material[];books:Book[];lectures:Lecture[];semestersCount:number|null;canPlan:boolean}
+type Data={intakeCandidates?:IntakeCandidate[];cohorts:Cohort[];releaseEnabled:boolean;materials:Material[];books:Book[];lectures:Lecture[];semestersCount:number|null;canPlan:boolean}
 const labels:Record<MaterialStatus,string>={EXPECTED:'بانتظار التسليم',RECEIVED:'مستلمة للمراجعة',CONFIRMED:'تم تأكيد الاستلام'}
 const readLabels:Record<string,string>={NOT_ATTEMPTED:'لم تبدأ القراءة',SEARCH_LINK_ONLY:'رابط مرجعي فقط',TEXT_EXTRACTED:'تم استخراج النص',FILE_EXTRACTED:'تم استخراج الملف',FAILED:'تعذرت القراءة',UNSUPPORTED:'مصدر غير مدعوم'}
 function formatDate(value:string){return new Date(value).toLocaleString('ar-EG')}
 
-function MaterialRow({row,books,admin,canPlan,busy,save,cohorts,releaseEnabled}:{cohorts:Cohort[];releaseEnabled:boolean;row:Material;books:Book[];admin:boolean;canPlan:boolean;busy:boolean;save:(body:Record<string,unknown>)=>Promise<boolean>}){
+function MaterialRow({row,books,admin,canPlan,busy,save,cohorts,releaseEnabled,intakeCandidates}:{intakeCandidates:IntakeCandidate[];cohorts:Cohort[];releaseEnabled:boolean;row:Material;books:Book[];admin:boolean;canPlan:boolean;busy:boolean;save:(body:Record<string,unknown>)=>Promise<boolean>}){
   const [cohortId,setCohortId]=useState('')
   const [bookId,setBookId]=useState('')
   const [newDate,setNewDate]=useState('')
@@ -34,6 +35,7 @@ function MaterialRow({row,books,admin,canPlan,busy,save,cohorts,releaseEnabled}:
         <label className="min-w-0 flex-1 space-y-1 text-xs font-bold">ربط كتاب مرفوع<select className="h-10 w-full min-w-0 rounded-md border bg-white px-2" value={bookId} required disabled={busy} onChange={e=>setBookId(e.target.value)}><option value="">اختر الكتاب</option>{books.filter(b=>b.semester===null||b.semester===row.semester).map(b=><option key={b.id} value={b.id}>{b.title}</option>)}</select></label>
         <Button type="submit" disabled={busy||!bookId}>تسجيل الاستلام</Button>
       </form>
+      {admin&&(intakeCandidates.length>0||row.intake?.active)&&<MaterialIntakeAssignment row={row} books={books} candidates={intakeCandidates} busy={busy} save={act}/>}
       {canPlan&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>setReschedule(v=>!v)}>{reschedule?'إغلاق':'تغيير موعد التسليم'}</Button>}
       {canPlan&&reschedule&&<form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();const d=new Date(newDate);if(Number.isFinite(d.getTime()))void act('reschedule',{dueAt:d.toISOString()})}}><label className="min-w-0 flex-1 text-xs">موعد جديد (توقيت جهازك)<Input required type="datetime-local" value={newDate} onChange={e=>setNewDate(e.target.value)} disabled={busy}/></label><Button type="submit" disabled={busy||!newDate}>حفظ الموعد</Button></form>}
     </div>}
@@ -89,7 +91,7 @@ export function LearningMaterialsWorkspace({programId,admin}:{programId:string;a
     </form>}
     {loading?<p role="status" className="text-xs">جارٍ التحميل…</p>:<>
       <p className="text-xs font-bold">مؤكد الاستلام: {data.materials.filter(m=>m.status==='CONFIRMED'&&m.sourcePresent).length} / {data.materials.length} · متأخرة: {data.materials.filter(m=>m.overdue).length}</p>
-      {data.materials.map(m=><MaterialRow key={m.id+':'+m.revision} row={m} books={data.books} cohorts={data.cohorts} releaseEnabled={data.releaseEnabled} admin={admin} canPlan={data.canPlan} busy={busy} save={body=>save('PATCH',body)}/>)}
+      {data.materials.map(m=><MaterialRow key={m.id+':'+m.revision} row={m} intakeCandidates={data.intakeCandidates??[]} books={data.books} cohorts={data.cohorts} releaseEnabled={data.releaseEnabled} admin={admin} canPlan={data.canPlan} busy={busy} save={body=>save('PATCH',body)}/>)}
       <div className="space-y-2 border-t pt-3"><h4 className="font-black text-sm">المحاضرات القادمة من النظام الحالي</h4><p className="text-xs text-slate-600">عرض متابعة فقط؛ أضف أو عدّل اللقاءات من تبويب المحاضرات المعتاد.</p>
         {data.lectures.length===0&&<p className="text-xs text-slate-500">لا توجد محاضرات قادمة ضمن نطاقك.</p>}
         {data.lectures.map(l=><div key={l.id} className="flex flex-wrap justify-between gap-2 rounded-lg bg-slate-50 p-2 text-xs"><span className="break-words font-bold">{l.title}</span><span>{formatDate(l.startsAt)} · {l.provider}</span></div>)}

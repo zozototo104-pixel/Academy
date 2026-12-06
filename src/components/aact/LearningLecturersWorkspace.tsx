@@ -5,6 +5,7 @@ import { api } from '@/lib/store'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { CohortLecturerAssignments, OwnCohortLectures } from './CohortLecturersWorkspace'
+import {OwnCohortMaterialIntake} from './CohortMaterialIntake'
 import { LearningMaterialsWorkspace } from './LearningMaterialsWorkspace'
 
 type Candidate={id:string;name:string}
@@ -48,7 +49,7 @@ export function LearningLecturersWorkspace({programId,admin}:{programId:string;a
 }
 
 export function OwnLecturerWorkspace(){
-  return <><OwnProgramLecturerWorkspace/><OwnCohortLectures/></>
+  return <><OwnProgramLecturerWorkspace/><OwnCohortLectures/><OwnCohortMaterialIntake/></>
 }
 
 function OwnProgramLecturerWorkspace(){
