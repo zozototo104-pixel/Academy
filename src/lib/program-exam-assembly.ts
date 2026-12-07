@@ -5,6 +5,9 @@ import { isDuplicateQuestionIdea } from '@/lib/question-bank-diversity'
 import { ensureQuestionBankGenerationJob, runQuestionBankGenerationJobStep } from '@/lib/question-bank-job'
 import { textAiCompleteJson } from '@/lib/text-ai'
 import { programExamAllowsCognitiveSkill } from '@/lib/program-exam-bank-policy'
+import { DISTRACTOR_RATIONALE_CONSISTENCY_RULE } from '@/lib/distractor-rationale-consistency'
+
+export const PROGRAM_EXAM_BACKFILL_SYSTEM_PROMPT = `أنت مدقق أكاديمي. أعد JSON فقط. لا تغير نص السؤال أو الخيارات أو الإجابة الصحيحة. املأ فقط difficulty من EASY/MEDIUM/ADVANCED و cognitiveSkill من UNDERSTAND/APPLY/ANALYZE/EVALUATE و correctRationale من الدليل. للأسئلة الموضوعية أعط distractorRationales مختصرة لكل خيار خاطئ، وفي صح/خطأ سبباً واحداً لعكس الإجابة. ${DISTRACTOR_RATIONALE_CONSISTENCY_RULE}`
 
 export const PROGRAM_EXAM_TARGET = 80
 export type ExamQuestionType = 'MCQ' | 'TF' | 'SHORT' | 'ESSAY'
@@ -289,7 +292,7 @@ export async function backfillProgramExamAcademicFields(examId: string, options:
         batchesRun += 1
         const raw = await textAiCompleteJson({
           taskLevel: 'ACADEMIC_CRITICAL',
-          system: 'أنت مدقق أكاديمي. أعد JSON فقط. لا تغير نص السؤال أو الخيارات أو الإجابة الصحيحة. املأ فقط difficulty من EASY/MEDIUM/ADVANCED و cognitiveSkill من UNDERSTAND/APPLY/ANALYZE/EVALUATE و correctRationale من الدليل. للأسئلة الموضوعية أعط distractorRationales مختصرة لكل خيار خاطئ، وفي صح/خطأ سبباً واحداً لعكس الإجابة.',
+          system: PROGRAM_EXAM_BACKFILL_SYSTEM_PROMPT,
           history: [{ role: 'user', text: JSON.stringify({ questions: payload }) }],
           maxOutputTokens: 6000,
           deadlineMs,

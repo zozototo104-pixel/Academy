@@ -7,6 +7,10 @@ import { emailExamPublished } from '@/lib/mailer'
 import { getSetting } from '@/lib/settings'
 import { cognitivePolicyArabicMessage, validateCognitiveDistribution } from '@/lib/exam-cognitive-policy'
 import { validateProgramExamPublicationReadiness } from '@/lib/program-exam-publication-readiness'
+import {
+  detectDistractorRationaleContradictions,
+  detectExamDistractorRationaleContradictions,
+} from '@/lib/distractor-rationale-consistency'
 
 const REQUIRED_PUBLISHED_QUESTIONS = 80
 
@@ -106,6 +110,7 @@ export async function GET(req: NextRequest) {
         difficulty: q.difficulty,
         correctRationale: q.correctRationale,
         distractorRationales: parseJsonArray(q.distractorRationales),
+        distractorRationaleIssues: detectDistractorRationaleContradictions(q).reasons,
         qualityFlags: parseJsonArray(q.qualityFlags),
         reviewNotes: q.reviewNotes,
         points: q.points,
@@ -141,6 +146,8 @@ export async function PATCH(req: NextRequest) {
       reviewNotes,
       rejectedReason,
       points,
+      overrideDistractorRationale,
+      overrideReason,
     } = await req.json()
     if (!questionId || !action) return NextResponse.json({ error: 'بيانات غير مكتملة' }, { status: 400 })
 
@@ -174,6 +181,29 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (action === 'APPROVE' || action === 'REJECT') {
+      if (action === 'APPROVE') {
+        const rationaleCheck = detectDistractorRationaleContradictions(existing)
+        if (!rationaleCheck.ok) {
+          const cleanOverrideReason = cleanInternalExamMeta(overrideReason, 1000)
+          if (overrideDistractorRationale !== true || cleanOverrideReason.length < 8) {
+            return NextResponse.json(
+              {
+                error: 'يوجد تناقض بين تبرير الخيارات الخاطئة والإجابة الصحيحة. صحّح التبرير أو اعتمد السؤال بتعليل إداري مكتوب (8 أحرف على الأقل).',
+                details: rationaleCheck.reasons,
+                code: 'DISTRACTOR_RATIONALE_CONTRADICTION',
+              },
+              { status: 409 },
+            )
+          }
+          await audit(
+            { id: admin.id, name: admin.name },
+            'OVERRIDE_DISTRACTOR_RATIONALE',
+            'ProgramQuestion',
+            questionId,
+            `${cleanOverrideReason} — ${rationaleCheck.reasons.join(' | ')}`,
+          )
+        }
+      }
       const approveData = action === 'APPROVE'
         ? {
             status: 'PUBLISHED',
@@ -244,6 +274,7 @@ export async function POST(req: NextRequest) {
     const body = await req.json()
     const { examId, action } = body
     const overrideCognitivePolicy = body?.overrideCognitivePolicy === true
+    const overrideDistractorRationale = body?.overrideDistractorRationale === true
     const overrideReason = cleanInternalExamMeta(body?.overrideReason, 1000)
     if (!examId || action !== 'APPROVE_ALL') return NextResponse.json({ error: 'بيانات غير مكتملة' }, { status: 400 })
 
@@ -283,6 +314,27 @@ export async function POST(req: NextRequest) {
         )
       }
       await audit({ id: admin.id, name: admin.name }, 'OVERRIDE_COGNITIVE_DISTRIBUTION', 'ProgramExam', examId, `${overrideReason} — ${cognitive.details.join(' | ')}`)
+    }
+
+    const rationaleAudit = detectExamDistractorRationaleContradictions(publicationCandidates)
+    if (!rationaleAudit.ok) {
+      if (!overrideDistractorRationale || overrideReason.length < 8) {
+        return NextResponse.json(
+          {
+            error: 'توجد أسئلة تحتوي على تناقض بين تبرير الخيارات الخاطئة والإجابة الصحيحة. راجعها أو أكمل الاعتماد بتعليل إداري مكتوب (8 أحرف على الأقل).',
+            details: rationaleAudit.details,
+            code: 'DISTRACTOR_RATIONALE_CONTRADICTION',
+          },
+          { status: 409 },
+        )
+      }
+      await audit(
+        { id: admin.id, name: admin.name },
+        'OVERRIDE_DISTRACTOR_RATIONALE',
+        'ProgramExam',
+        examId,
+        `${overrideReason} — ${rationaleAudit.details.join(' | ')}`,
+      )
     }
 
     // اعتماد كل الأسئلة المعلقة بعد تنظيف أي تسميات تقنية تسربت من بنك المعرفة.

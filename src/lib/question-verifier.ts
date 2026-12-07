@@ -3,11 +3,17 @@ import { validateLiteralEvidence } from './evidence-validator'
 import { applyOcrDerivedFlags, type TextProvenance } from './text-provenance'
 import { modelFamily, resolvedTextAiModelFamily, textAiCompleteJson, type TextAiPreferredModel, type TextAiProvider, type TextAiRouterPolicy } from './text-ai'
 import type { StageRouting } from './ai-stage-runner'
+import {
+  detectDistractorRationaleContradictions,
+  normalizeDistractorRationaleEntries,
+  type DistractorRationaleInput,
+} from './distractor-rationale-consistency'
 
 type ExamScope = { specialty: string; topic: string; level?: string }
 
 export type QuestionVerifierResult = {
   academicFit?: boolean
+  distractorRationalesConsistent?: boolean
   index: number
   valid: boolean
   answerSupported: boolean
@@ -23,6 +29,7 @@ export type VerifiableQuestion = {
   correct?: string | number | null
   correctAnswer?: string | number | null
   modelAnswer?: string | null
+  distractorRationales?: DistractorRationaleInput
   sourceEvidence?: string | null
   bookEvidence?: string | null
   sourceIndex?: string | number | null
@@ -60,11 +67,12 @@ const verifierItemSchema = z.object({
   valid: z.boolean(),
   answerSupported: z.boolean(),
   academicFit: z.boolean().optional(),
+  distractorRationalesConsistent: z.boolean().optional(),
   evidenceSupportsQuestion: z.boolean(),
   reason: z.string().min(1).max(1000),
 }).transform((item) => ({
   ...item,
-  valid: item.valid && item.answerSupported && item.evidenceSupportsQuestion,
+  valid: item.valid && item.answerSupported && item.evidenceSupportsQuestion && item.distractorRationalesConsistent !== false,
 }))
 
 const verifierResponseSchema = z.object({
@@ -145,18 +153,28 @@ function sourceEvidence(question: VerifiableQuestion): string {
   return clean(question.sourceEvidence || question.bookEvidence, 1000)
 }
 
+function formatDistractorRationalesForPrompt(question: VerifiableQuestion): string {
+  const entries = normalizeDistractorRationaleEntries(question.distractorRationales)
+  if (!entries.length) return ''
+  const lines = entries.map((entry, idx) => {
+    const label = entry.optionIndex != null ? `خيار ${entry.optionIndex + 1}` : `تبرير ${idx + 1}`
+    return `- ${label}: ${clean(entry.reason, 400)}`
+  })
+  return `\ndistractorRationales:\n${lines.join('\n')}`
+}
+
 export function buildVerifierPrompt(question: VerifiableQuestion & { index?: number }, sourceText: string): string {
   const options = Array.isArray(question.options) && question.options.length
     ? question.options.map((option, i) => `${i}. ${clean(option, 400)}`).join('\n')
     : 'لا توجد خيارات.'
-  return `تحقق من السؤال التالي اعتماداً على نص المصدر الأصلي المرفق فقط.\n\nindex: ${question.index ?? 0}\nنوع السؤال: ${clean(question.type, 40)}\nالسؤال: ${clean(question.text, 1600)}\nالخيارات:\n${options}\nالإجابة الصحيحة أو النموذجية: ${correctAnswerForPrompt(question)}\nsourceEvidence: ${sourceEvidence(question)}\n\nنص المصدر الأصلي المحدد فقط:\n"""\n${clean(sourceText, 12000)}\n"""`
+  return `تحقق من السؤال التالي اعتماداً على نص المصدر الأصلي المرفق فقط.\n\nindex: ${question.index ?? 0}\nنوع السؤال: ${clean(question.type, 40)}\nالسؤال: ${clean(question.text, 1600)}\nالخيارات:\n${options}\nالإجابة الصحيحة أو النموذجية: ${correctAnswerForPrompt(question)}${formatDistractorRationalesForPrompt(question)}\nsourceEvidence: ${sourceEvidence(question)}\n\nنص المصدر الأصلي المحدد فقط:\n"""\n${clean(sourceText, 12000)}\n"""`
 }
 
 function buildQuestionPrompt(question: VerifiableQuestion & { index?: number }, sourceRef: number): string {
   const options = Array.isArray(question.options) && question.options.length
     ? question.options.map((option, i) => `${i}. ${clean(option, 400)}`).join('\n')
     : 'لا توجد خيارات.'
-  return `index: ${question.index ?? 0}\nsourceRef: ${sourceRef}\nنوع السؤال: ${clean(question.type, 40)}\nالسؤال: ${clean(question.text, 1600)}\nالخيارات:\n${options}\nالإجابة الصحيحة أو النموذجية: ${correctAnswerForPrompt(question)}\nsourceEvidence: ${sourceEvidence(question)}`
+  return `index: ${question.index ?? 0}\nsourceRef: ${sourceRef}\nنوع السؤال: ${clean(question.type, 40)}\nالسؤال: ${clean(question.text, 1600)}\nالخيارات:\n${options}\nالإجابة الصحيحة أو النموذجية: ${correctAnswerForPrompt(question)}${formatDistractorRationalesForPrompt(question)}\nsourceEvidence: ${sourceEvidence(question)}`
 }
 
 function buildBatchPrompt(items: { index: number; question: VerifiableQuestion; sourceText: string }[], examScope?: ExamScope): string {
@@ -172,7 +190,7 @@ function buildBatchPrompt(items: { index: number; question: VerifiableQuestion; 
   const scopeRule = examScope
     ? ` قيّم أيضاً ملاءمة كل سؤال للتخصص «${clean(examScope.specialty, 260)}»، والمحور «${clean(examScope.topic, 400)}»، والمستوى «${clean(examScope.level || examScope.specialty, 260)}». اجعل academicFit=true فقط إذا قاس السؤال كفاءة علمية محددة في هذا المحور وبعمق مناسب للمستوى. ارفض معلومات القبول والدرجات والعموميات حتى لو صحت في المصدر. اشرح سبب الرفض.`
     : ''
-  return `أنت محقق أكاديمي مستقل. تحقق فقط من العلاقة بين السؤال والدليل ونص المصدر الأصلي المحدد لكل سؤال.${scopeRule} لا تستخدم معرفة عامة ولا أي مصدر خارج النص المرفق.\n\nأرجع JSON صالحاً فقط بهذا الشكل:\n{\n  "results": [\n    { "index": 0, "valid": true, ${examScope ? '"academicFit": true, ' : ''}"answerSupported": true, "evidenceSupportsQuestion": true, "reason": "سبب موجز" }\n  ]\n}\n\nالقواعد:\n- غطِّ كل index مرسل مرة واحدة بالضبط.\n- valid=true فقط إذا كانت answerSupported و evidenceSupportsQuestion كلتاهما true.\n- إذا كان الدليل لا يدعم السؤال أو الإجابة الصحيحة مباشرةً، اجعل valid=false.\n- استخدم فقط النص الموجود في sourceRef الخاص بكل سؤال.\n\nالمصادر الأصلية المرسلة لهذه الدفعة فقط:\n${sources.map((source) => `[sourceRef ${source.ref}]\n"""\n${clean(source.text, 12000)}\n"""`).join('\n\n')}\n\nالأسئلة:\n${items.map((item) => buildQuestionPrompt({ ...item.question, index: item.index }, sourceRefs.get(item.sourceText) || 0)).join('\n\n---\n\n')}`
+  return `أنت محقق أكاديمي مستقل. تحقق فقط من العلاقة بين السؤال والدليل ونص المصدر الأصلي المحدد لكل سؤال.${scopeRule} لا تستخدم معرفة عامة ولا أي مصدر خارج النص المرفق.\n\nأرجع JSON صالحاً فقط بهذا الشكل:\n{\n  "results": [\n    { "index": 0, "valid": true, ${examScope ? '"academicFit": true, ' : ''}"answerSupported": true, "evidenceSupportsQuestion": true, "distractorRationalesConsistent": true, "reason": "سبب موجز" }\n  ]\n}\n\nالقواعد:\n- غطِّ كل index مرسل مرة واحدة بالضبط.\n- valid=true فقط إذا كانت answerSupported و evidenceSupportsQuestion و distractorRationalesConsistent كلها true.\n- إذا كان الدليل لا يدعم السؤال أو الإجابة الصحيحة مباشرةً، اجعل valid=false.\n- إذا وُجدت distractorRationales، افحص اتساقها مع الإجابة الصحيحة؛ وإذا ناقض أي تبرير مشتت الإجابة الصحيحة (مثل وصف العبارة الصحيحة بأنها خاطئة في صح/خطأ أو تبرير خطأ الخيار الصحيح)، اجعل distractorRationalesConsistent=false و valid=false واذكر سبب التناقض بوضوح في reason.\n- استخدم فقط النص الموجود في sourceRef الخاص بكل سؤال.\n\nالمصادر الأصلية المرسلة لهذه الدفعة فقط:\n${sources.map((source) => `[sourceRef ${source.ref}]\n"""\n${clean(source.text, 12000)}\n"""`).join('\n\n')}\n\nالأسئلة:\n${items.map((item) => buildQuestionPrompt({ ...item.question, index: item.index }, sourceRefs.get(item.sourceText) || 0)).join('\n\n---\n\n')}`
 }
 
 function applyPending<T extends VerifiableQuestion>(question: T, reason: string): T {
@@ -462,11 +480,16 @@ export async function verifyQuestionsWithCrossProvider<T extends VerifiableQuest
     const byIndex = new Map(parsed.results.map((result) => [result.index, result]))
     for (const item of prepared) {
       const result = byIndex.get(item.index) || null
-      if (item.literalPass && result?.valid && (!opts.examScope || result.academicFit === true)) {
+      const rationaleCheck = detectDistractorRationaleContradictions(item.question)
+      if (item.literalPass && rationaleCheck.ok && result?.valid && (!opts.examScope || result.academicFit === true)) {
         output[item.index] = applyAccepted(item.question, result, verifierContext, opts.allowOcrGrounding === true)
         logVerifierVerdict({ questionIndex: item.index, question: output[item.index], result, verifierContext, generatorProvider: opts.generatorProvider, generatorModel: opts.generatorModel, literalEvidenceOk: item.literalPass, reason: result.reason })
       } else {
-        const reason = item.literalPass ? 'VERIFIER_REJECTED' : 'LITERAL_EVIDENCE_FAILED'
+        const reason = !item.literalPass
+          ? 'LITERAL_EVIDENCE_FAILED'
+          : !rationaleCheck.ok
+            ? `تناقض في تبرير المشتتات: ${rationaleCheck.reasons.join(' | ')}`
+            : 'VERIFIER_REJECTED'
         output[item.index] = applyRejected(item.question, result, reason)
         logVerifierVerdict({ questionIndex: item.index, question: output[item.index], result, verifierContext, generatorProvider: opts.generatorProvider, generatorModel: opts.generatorModel, literalEvidenceOk: item.literalPass, reason })
       }
