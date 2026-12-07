@@ -244,8 +244,10 @@ export function QuestionReviewDialog({
     }
   }
 
+  const nonRejectedCount = questions.filter((q) => q.status !== 'REJECTED').length
+
   const continueGeneration = async () => {
-    if (!(await confirmAction({ title: 'استكمال أسئلة الامتحان', description: `هذا الامتحان فيه ${questions.length} سؤالاً فقط من ${FULL_EXAM_TARGET}. سيتم استكمال بقية الأسئلة من محتوى الكتب دون حذف الحالي.`, confirmLabel: 'متابعة الاستكمال', tone: 'warning' }))) return
+    if (!(await confirmAction({ title: 'استكمال أسئلة الامتحان', description: `هذا الامتحان فيه ${nonRejectedCount} سؤالاً فقط من ${FULL_EXAM_TARGET}. سيتم استكمال بقية الأسئلة من محتوى الكتب دون حذف الحالي.`, confirmLabel: 'متابعة الاستكمال', tone: 'warning' }))) return
     setBusy(true)
     try {
       const d = await api<{ ok?: boolean; error?: string; questionCount?: number; inserted?: number; status?: string }>('/api/admin/program-exams/generate', {
@@ -255,7 +257,7 @@ export function QuestionReviewDialog({
       if (d.ok === false) throw new Error(d.error || 'تعذر استكمال التوليد')
       toast({
         title: 'تم تحريك استكمال الامتحان',
-        description: `أصبح العدد ${d.questionCount || questions.length} سؤالاً، وستكمل صفحة الكتب بقية الدفعات إذا بقيت مفتوحة`,
+        description: `أصبح العدد ${d.questionCount ?? nonRejectedCount} سؤالاً، وستكمل صفحة الكتب بقية الدفعات إذا بقيت مفتوحة`,
       })
       await load()
       onPublished()
@@ -271,7 +273,7 @@ export function QuestionReviewDialog({
     setBusy(true)
     try {
       setAcademicBackfillSourceMessage('')
-      let remaining = questions.length
+      let remaining = nonRejectedCount
       let stagnant = 0
       for (let attempt = 0; attempt < 30; attempt++) {
         setAcademicBackfillMessage(`جارٍ الاستكمال... المتبقي: ${remaining}`)
@@ -300,10 +302,10 @@ export function QuestionReviewDialog({
   }
 
   const publish = async (overrideReason?: string) => {
-    if (examGeneratedBy !== 'QUESTION_BANK' && questions.length < FULL_EXAM_TARGET) {
+    if (examGeneratedBy !== 'QUESTION_BANK' && nonRejectedCount < FULL_EXAM_TARGET) {
       toast({
         title: 'الامتحان غير مكتمل',
-        description: `لا يمكن النشر الآن: الموجود ${questions.length} من ${FULL_EXAM_TARGET} سؤال. استخدم استكمال التوليد أو إعادة البناء أولاً.`,
+        description: `لا يمكن النشر الآن: الموجود ${nonRejectedCount} من ${FULL_EXAM_TARGET} سؤال. استخدم استكمال التوليد أو إعادة البناء أولاً.`,
         variant: 'destructive',
       })
       return
@@ -366,10 +368,10 @@ export function QuestionReviewDialog({
 الاستكمال يضيف أسئلة جديدة من بنك المعرفة V2 بعد التحقق من الكتاب، دون حذف الأسئلة السابقة أو مراجعاتها. راجع الأسئلة القديمة يدويًا إذا كانت تحتاج تعديلًا.
             </p>
             <div className="flex flex-wrap gap-2">
-              {questions.length > 0 && questions.length < FULL_EXAM_TARGET && (
+              {questions.length > 0 && nonRejectedCount < FULL_EXAM_TARGET && (
                 <Button size="sm" variant="outline" onClick={continueGeneration} disabled={busy} className="border-orange-300 text-[10px] font-black text-orange-700 hover:bg-orange-100">
                   {busy ? <Loader2 className="ml-1 h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="ml-1 h-3.5 w-3.5" />}
-                  استكمال بقية الامتحان ({questions.length}/{FULL_EXAM_TARGET})
+                  استكمال بقية الامتحان ({nonRejectedCount}/{FULL_EXAM_TARGET})
                 </Button>
               )}
               {academicMissingCount > 0 && (

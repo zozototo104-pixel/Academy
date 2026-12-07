@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
+import { summarizeProgramExamQuestions } from '@/lib/program-exam-question-counts'
 
 const ACTIVE_STATUSES = new Set(['GENERATING', 'RUNNING', 'QUEUED', 'PENDING'])
 
@@ -39,17 +40,7 @@ export async function GET(req: NextRequest) {
     }, 0)
 
     const progress = exams.map((exam) => {
-      const byType: Record<string, number> = {}
-      let totalPoints = 0
-      let pendingReview = 0
-      let rejectedCount = 0
-      for (const q of exam.questions) {
-        const type = q.type || 'UNKNOWN'
-        byType[type] = (byType[type] || 0) + 1
-        totalPoints += Number(q.points || 0)
-        if (q.status === 'PENDING_REVIEW') pendingReview++
-        if (q.status === 'REJECTED') rejectedCount++
-      }
+      const summary = summarizeProgramExamQuestions(exam.questions)
       return {
         id: exam.id,
         status: exam.status,
@@ -57,11 +48,11 @@ export async function GET(req: NextRequest) {
         durationMin: exam.durationMin,
         passScore: exam.passScore,
         booksUsed: exam.booksUsed,
-        questionCount: exam.questions.length,
-        byType,
-        totalPoints,
-        pendingReview,
-        rejectedCount,
+        questionCount: summary.questionCount,
+        byType: summary.byType,
+        totalPoints: summary.totalPoints,
+        pendingReview: summary.pendingReview,
+        rejectedCount: summary.rejectedCount,
         bankApproved: countBankForExam(exam.semester, 'APPROVED'),
         bankPendingReview: countBankForExam(exam.semester, 'PENDING_REVIEW'),
         createdAt: exam.createdAt,

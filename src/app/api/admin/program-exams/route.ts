@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { audit } from '@/lib/notify'
 import { fallbackExamQuestionBatch } from '@/lib/books-ai'
+import { summarizeProgramExamQuestions } from '@/lib/program-exam-question-counts'
 
 async function seedStarterForZeroQuestionGeneratingExams(programId: string) {
   const stuck = await db.programExam.findMany({
@@ -100,17 +101,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       exams: exams.map((e) => {
         const questions = e.questions as Array<{ type?: string | null; points?: number | null; status?: string | null }>
-        const byType: Record<string, number> = {}
-        let totalPoints = 0
-        let pending = 0
-        let rejected = 0
-        for (const q of questions) {
-          const type = q.type || 'UNKNOWN'
-          byType[type] = (byType[type] || 0) + 1
-          totalPoints += Number(q.points || 0)
-          if (q.status === 'PENDING_REVIEW') pending++
-          if (q.status === 'REJECTED') rejected++
-        }
+        const summary = summarizeProgramExamQuestions(questions)
         const statusCounts = attemptsByExam.get(e.id) || {}
         const attemptsCount = Object.values(statusCounts).reduce((sum, count) => sum + count, 0)
         return {
@@ -122,11 +113,11 @@ export async function GET(req: NextRequest) {
           durationMin: e.durationMin,
           passScore: e.passScore,
           booksUsed: e.booksUsed,
-          questionCount: questions.length,
-          byType,
-          totalPoints,
-          pendingReview: pending,
-          rejectedCount: rejected,
+          questionCount: summary.questionCount,
+          byType: summary.byType,
+          totalPoints: summary.totalPoints,
+          pendingReview: summary.pendingReview,
+          rejectedCount: summary.rejectedCount,
           attemptsCount,
           attemptStatusCounts: statusCounts,
           attemptStatusLabels: { EXPIRED: 'انتهى الوقت دون تسليم' },
