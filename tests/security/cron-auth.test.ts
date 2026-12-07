@@ -102,6 +102,14 @@ mock.module('@/lib/learning-exam-grading-notices', () => ({
     return { notified: 0, errors: 0, busy: false }
   },
 }))
+let lateNoticeLoadFails = false
+mock.module('@/lib/learning-late-assignment-notices', () => ({
+  scanLateAssignmentNotices: async () => {
+    healthCalls.push('lateAssignmentNotices')
+    if (lateNoticeLoadFails) throw Error('synthetic late-assignment scan outage')
+    return { notified: 0, errors: 0, busy: false }
+  },
+}))
 
 test('the authorized lifecycle defaults unconfigured assignment and exam grading alerts to 7 days and reports failures', async () => {
   const prior = process.env.AACT_ASSIGNMENT_GRADING_ALERT_DAYS
@@ -178,15 +186,33 @@ test('an authorized lifecycle reports recommendation scan failures without weake
   process.env.CRON_SECRET = 'fixture-secret'
   resultNoticeLoadFails = true
   const url = 'http://x/api/cron/academic-lifecycle'
+  const before = healthCalls.filter(call => call === 'resultRecommendationNotices').length
   try {
     expect((await lifecycleRoute.GET(new NextRequest(url))).status).toBe(401)
-    expect(healthCalls).not.toContain('resultRecommendationNotices')
+    expect(healthCalls.filter(call => call === 'resultRecommendationNotices')).toHaveLength(before)
     const response = await lifecycleRoute.GET(new NextRequest(url, { headers: { authorization: 'Bearer fixture-secret' } }))
     expect(response.status).toBe(503)
-    expect(healthCalls.filter(call => call === 'resultRecommendationNotices')).toHaveLength(1)
+    expect(healthCalls.filter(call => call === 'resultRecommendationNotices')).toHaveLength(before + 1)
     expect(await response.json()).toMatchObject({ stages: { resultRecommendationNotices: { ok: false, errors: 1 } } })
   } finally {
     resultNoticeLoadFails = false
+  }
+})
+
+test('an authorized lifecycle reports late-assignment scan failures without weakening cron auth', async () => {
+  process.env.CRON_SECRET = 'fixture-secret'
+  lateNoticeLoadFails = true
+  const url = 'http://x/api/cron/academic-lifecycle'
+  const before = healthCalls.filter(call => call === 'lateAssignmentNotices').length
+  try {
+    expect((await lifecycleRoute.GET(new NextRequest(url))).status).toBe(401)
+    expect(healthCalls.filter(call => call === 'lateAssignmentNotices')).toHaveLength(before)
+    const response = await lifecycleRoute.GET(new NextRequest(url, { headers: { authorization: 'Bearer fixture-secret' } }))
+    expect(response.status).toBe(503)
+    expect(healthCalls.filter(call => call === 'lateAssignmentNotices')).toHaveLength(before + 1)
+    expect(await response.json()).toMatchObject({ stages: { lateAssignmentNotices: { ok: false, errors: 1 } } })
+  } finally {
+    lateNoticeLoadFails = false
   }
 })
 

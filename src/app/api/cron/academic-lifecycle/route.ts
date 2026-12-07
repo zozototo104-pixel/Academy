@@ -13,6 +13,7 @@ import { scanLectureEvidenceReviews } from '@/lib/learning-lecture-evidence-aler
 import { scanUnnotifiedResultRecommendations } from '@/lib/learning-result-recommendation-notices'
 import { assignmentGradingCutoff, scanAssignmentGradingNotices } from '@/lib/learning-assignment-grading-notices'
 import { scanProgramExamGradingNotices, scanUnitExamGradingNotices } from '@/lib/learning-exam-grading-notices'
+import { scanLateAssignmentNotices } from '@/lib/learning-late-assignment-notices'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -76,7 +77,8 @@ async function run(request: NextRequest) {
   const programExamGradingNotices = gradingCutoff
     ? await stage('programExamGradingNotices', () => scanProgramExamGradingNotices(db, gradingNow, gradingCutoff, { budgetMs: 1_500 }))
     : null
-  const stages = { dispatch, escalated, deadlineRaises, readyGraduationNotices, lapsed, warnings, defenseReminders, overdueLearningMaterials, recordingCleanup, finalDispatch, learningMonitorReports, lectureEvidenceReviews, resultRecommendationNotices, assignmentGradingNotices, unitExamGradingNotices, programExamGradingNotices }
+  const lateAssignmentNotices = await stage('lateAssignmentNotices', () => scanLateAssignmentNotices(db, new Date(), { budgetMs: 2_000 }))
+  const stages = { dispatch, escalated, deadlineRaises, readyGraduationNotices, lapsed, warnings, defenseReminders, overdueLearningMaterials, recordingCleanup, finalDispatch, learningMonitorReports, lectureEvidenceReviews, resultRecommendationNotices, assignmentGradingNotices, unitExamGradingNotices, programExamGradingNotices, lateAssignmentNotices }
   const errors = Object.values(stages).reduce((sum, value) => sum + (value?.errors || 0), 0)
   const busy = Object.values(stages).some((value) => value?.busy)
   return NextResponse.json({
@@ -88,6 +90,7 @@ async function run(request: NextRequest) {
     assignmentGradingNotices: assignmentGradingNotices?.result ?? null,
     unitExamGradingNotices: unitExamGradingNotices?.result ?? null,
     programExamGradingNotices: programExamGradingNotices?.result ?? null,
+    lateAssignmentNotices: lateAssignmentNotices.result,
   }, { status: errors ? 503 : busy ? 202 : 200 })
 }
 
