@@ -611,9 +611,15 @@ export async function PATCH(req: NextRequest) {
           if (!memberRecord && !waitingRecord) throw new CohortError('التسجيل غير مرتبط بهذه الدفعة', 404)
           targetUserId = memberEnrollment.userId
           resolvedEnrollmentId = memberEnrollment.id
-          resolvedAdmissionId = waitingRecord?.admissionId ?? null
-          finance = await readCohortMemberFinance(tx, { userId: memberEnrollment.userId, programId: memberEnrollment.programId, enrollmentId: memberEnrollment.id })
-          if (!resolvedAdmissionId) resolvedAdmissionId = finance.admissionId
+          if (waitingRecord) {
+            const waitingFinance = await readAdmissionFinance(tx, { admissionId: waitingRecord.admissionId, userId: memberEnrollment.userId, programId: cohort.programId })
+            if (!waitingFinance) throw new CohortError('طلب القبول غير موجود', 404)
+            finance = waitingFinance
+            resolvedAdmissionId = waitingRecord.admissionId
+          } else {
+            finance = await readCohortMemberFinance(tx, { userId: memberEnrollment.userId, programId: memberEnrollment.programId, enrollmentId: memberEnrollment.id })
+            resolvedAdmissionId = finance.admissionId
+          }
         }
 
         const paid = verifiedPaidTuitionCents(finance.payments)
