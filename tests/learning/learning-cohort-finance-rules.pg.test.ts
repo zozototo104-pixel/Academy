@@ -798,6 +798,8 @@ afterAll(async () => {
   const xTag = 'xpath-' + crypto.randomUUID()
   const xPid = xTag + '-program'
   const xCohort = xTag + '-cohort'
+  const xEnrCohort = xTag + '-enr-cohort'
+  const xCohorts = [xCohort, xEnrCohort]
   const xStu = { id: xTag + '-stu', email: xTag + '-stu@example.test', name: 'طالب التكامل المالي' }
   const xOther = { id: xTag + '-oth', email: xTag + '-oth@example.test', name: 'طالب آخر' }
   const xEnrStu = { id: xTag + '-enr', email: xTag + '-enr@example.test', name: 'طالب مسجل مسترد' }
@@ -817,10 +819,10 @@ afterAll(async () => {
     programId: xPid, teachingMode: 'HUMAN_LED', contentPolicy: 'PRELOADED', startPolicy: 'MINIMUM', minimumStudents: 1, maximumStudents: 10,
     status: 'APPROVED', supervisorId: supervisor.id, deferredEnrollmentEnabled: true, approvedAt: paidAt, revision: 1,
   } })
-  await db.learningCohort.create({ data: {
-    id: xCohort, programId: xPid, title: xCohort, status: 'COLLECTING', startPolicy: 'MINIMUM',
-    minimumStudents: 1, maximumStudents: 10, planRevision: 1, revision: 1,
-  } })
+  await db.learningCohort.createMany({ data: [
+    { id: xCohort, programId: xPid, title: xCohort, status: 'COLLECTING', startPolicy: 'MINIMUM', minimumStudents: 1, maximumStudents: 10, planRevision: 1, revision: 1 },
+    { id: xEnrCohort, programId: xPid, title: xEnrCohort, status: 'COLLECTING', startPolicy: 'MINIMUM', minimumStudents: 1, maximumStudents: 10, planRevision: 1, revision: 1 },
+  ] })
   await db.admissionApplication.createMany({ data: [
     { id: stuAdmId, reference: stuAdmRef, fullName: xStu.name, email: xStu.email, phone: '000', country: 'TEST', education: 'HIGH_SCHOOL', program: xPid, programId: xPid, userId: xStu.id, status: 'AWAITING_TUITION', approvedAt: paidAt },
     { id: enrAdmId, reference: 'ENR-' + xTag.slice(0, 12), fullName: xEnrStu.name, email: xEnrStu.email, phone: '000', country: 'TEST', education: 'HIGH_SCHOOL', program: xPid, programId: xPid, userId: xEnrStu.id, status: 'APPROVED', approvedAt: paidAt },
@@ -830,7 +832,7 @@ afterAll(async () => {
     { id: enrId, userId: xEnrStu.id, programId: xPid, status: 'ACTIVE' },
     { id: grantEnrId, userId: xGrantStu.id, programId: xPid, status: 'ACTIVE' },
   ] })
-  await db.learningCohortMember.create({ data: { cohortId: xCohort, enrollmentId: enrId, releasedAt: paidAt } })
+  await db.learningCohortMember.create({ data: { cohortId: xEnrCohort, enrollmentId: enrId, releasedAt: paidAt } })
   await db.learningWaitingRegistration.create({ data: { admissionId: stuAdmId, userId: xStu.id, programId: xPid, cohortId: xCohort } })
   await db.payment.createMany({ data: [
     { userId: xStu.id, admissionId: stuAdmId, purpose: 'APPLICATION_FEE', amount: 30, amountCents: 3000, status: 'PAID', description: 'seat', invoiceNo: xTag + '-sf', payerEmail: xStu.email },
@@ -899,7 +901,7 @@ afterAll(async () => {
     // Policy separation: pending refund requests (REQUESTED / APPROVED) do NOT exclude receipts from the tuition ledger
     // or block semester exam gates before actual payout, while cohort membership changes stay frozen (`add` -> 409).
     // Only once the refund is actually disbursed (`PAID`) does `withoutPaidRefundClaims` exclude the receipt.
-    const erPending = await edit(xCohort, await rev(xCohort), 'refund', { enrollmentId: enrId, reason: 'طلب استرداد معلق للمسجل' })
+    const erPending = await edit(xEnrCohort, await rev(xEnrCohort), 'refund', { enrollmentId: enrId, reason: 'طلب استرداد معلق للمسجل' })
     mustBe(erPending, 200)
     const erPendingId = erPending.body.refund.id as string
     // REQUESTED: tuition plan & S1/S2 exam gates stay open (money not yet disbursed), while cohort re-addition is blocked (409).
@@ -912,31 +914,31 @@ afterAll(async () => {
     expect((await tuitionInstallments.getAdmissionTuitionPlan(enrAdmId))?.paidTuition).toBe(500)
     expect((await tuitionInstallments.enforceSemesterTuitionGate(xEnrStu.id, xPid, 1)).ok).toBe(true)
     expect((await tuitionInstallments.enforceSemesterTuitionGate(xEnrStu.id, xPid, 2)).ok).toBe(true)
-    expect((await edit(xCohort, await rev(xCohort), 'add', { enrollmentId: enrId })).status).toBe(409)
+    expect((await edit(xEnrCohort, await rev(xEnrCohort), 'add', { enrollmentId: enrId })).status).toBe(409)
 
     // APPROVED (awaiting payout): receipt is still not disbursed -> tuition plan & exam gates stay open, cohort add stays blocked (409).
-    mustBe(await edit(xCohort, await rev(xCohort), 'settleRefund', { refundId: erPendingId, decision: 'APPROVED', reason: 'اعتماد أولي قبل الصرف' }), 200)
+    mustBe(await edit(xEnrCohort, await rev(xEnrCohort), 'settleRefund', { refundId: erPendingId, decision: 'APPROVED', reason: 'اعتماد أولي قبل الصرف' }), 200)
     expect(await tuitionInstallments.computeTuitionCoverage(xEnrStu.id, xPid)).toEqual({ due: 500, covered: 500, ratio: 1 })
     expect((await tuitionInstallments.getStudentTuitionPlan(xEnrStu.id, xPid))?.paidTuition).toBe(500)
     expect((await tuitionInstallments.enforceSemesterTuitionGate(xEnrStu.id, xPid, 1)).ok).toBe(true)
     expect((await tuitionInstallments.enforceSemesterTuitionGate(xEnrStu.id, xPid, 2)).ok).toBe(true)
-    expect((await edit(xCohort, await rev(xCohort), 'add', { enrollmentId: enrId })).status).toBe(409)
+    expect((await edit(xEnrCohort, await rev(xEnrCohort), 'add', { enrollmentId: enrId })).status).toBe(409)
 
     // REJECTED: tuition plan & exam gates remain open, and cohort membership transitions are immediately unblocked.
-    mustBe(await edit(xCohort, await rev(xCohort), 'settleRefund', { refundId: erPendingId, decision: 'REJECTED', reason: 'رفض الطلب وإلغاء الحجز' }), 200)
+    mustBe(await edit(xEnrCohort, await rev(xEnrCohort), 'settleRefund', { refundId: erPendingId, decision: 'REJECTED', reason: 'رفض الطلب وإلغاء الحجز' }), 200)
     expect(await tuitionInstallments.computeTuitionCoverage(xEnrStu.id, xPid)).toEqual({ due: 500, covered: 500, ratio: 1 })
     expect((await tuitionInstallments.getStudentTuitionPlan(xEnrStu.id, xPid))?.paidTuition).toBe(500)
     expect((await tuitionInstallments.enforceSemesterTuitionGate(xEnrStu.id, xPid, 1)).ok).toBe(true)
     expect((await tuitionInstallments.enforceSemesterTuitionGate(xEnrStu.id, xPid, 2)).ok).toBe(true)
-    mustBe(await edit(xCohort, await rev(xCohort), 'add', { enrollmentId: enrId }), 200)
-    mustBe(await edit(xCohort, await rev(xCohort), 'remove', { enrollmentId: enrId }), 200)
+    mustBe(await edit(xEnrCohort, await rev(xEnrCohort), 'add', { enrollmentId: enrId }), 200)
+    mustBe(await edit(xEnrCohort, await rev(xEnrCohort), 'remove', { enrollmentId: enrId }), 200)
 
     // Re-request -> APPROVED -> PAID: actual disbursement excludes the receipt from net tuition & blocks S1/S2 exam gates while preserving Payment.status = 'PAID'.
-    const er = await edit(xCohort, await rev(xCohort), 'refund', { enrollmentId: enrId, reason: 'استرداد مسجل نهائي' })
+    const er = await edit(xEnrCohort, await rev(xEnrCohort), 'refund', { enrollmentId: enrId, reason: 'استرداد مسجل نهائي' })
     mustBe(er, 200)
     const erId = er.body.refund.id as string
-    mustBe(await edit(xCohort, await rev(xCohort), 'settleRefund', { refundId: erId, decision: 'APPROVED', reason: 'اعتماد المسجل' }), 200)
-    mustBe(await edit(xCohort, await rev(xCohort), 'settleRefund', { refundId: erId, decision: 'PAID', reason: 'صرف المسجل', payoutReference: 'BANK-ENR-99', paidCents: 50000, currency: 'USD' }), 200)
+    mustBe(await edit(xEnrCohort, await rev(xEnrCohort), 'settleRefund', { refundId: erId, decision: 'APPROVED', reason: 'اعتماد المسجل' }), 200)
+    mustBe(await edit(xEnrCohort, await rev(xEnrCohort), 'settleRefund', { refundId: erId, decision: 'PAID', reason: 'صرف المسجل', payoutReference: 'BANK-ENR-99', paidCents: 50000, currency: 'USD' }), 200)
     expect((await db.payment.findUniqueOrThrow({ where: { id: xTag + '-et1' } })).status).toBe('PAID')
     expect(await tuitionInstallments.computeTuitionCoverage(xEnrStu.id, xPid)).toEqual({ due: 500, covered: 0, ratio: 0 })
     const enrPlanPaid = await tuitionInstallments.getStudentTuitionPlan(xEnrStu.id, xPid)
@@ -967,7 +969,9 @@ afterAll(async () => {
     const admRes = await api.GET(new NextRequest(`http://localhost/api/learning-cohorts?programId=${xPid}`))
     expect(admRes.status).toBe(200)
     type AdminRefundRow = { id: string; studentName: string | null; admissionReference: string | null; enrollmentId: string | null; payoutReference: string | null; status: string }
-    const admCohort = ((await admRes.json()) as { cohorts: Array<{ id: string; refundRequests?: AdminRefundRow[] }> }).cohorts.find(c => c.id === xCohort)
+    const admCohorts = ((await admRes.json()) as { cohorts: Array<{ id: string; refundRequests?: AdminRefundRow[] }> }).cohorts
+    const admCohort = admCohorts.find(c => c.id === xCohort)
+    const admEnrCohort = admCohorts.find(c => c.id === xEnrCohort)
     const paidRow = admCohort?.refundRequests?.find(r => r.id === r2Id)
     expect(paidRow).toMatchObject({
       id: r2Id,
@@ -976,7 +980,7 @@ afterAll(async () => {
       payoutReference: payoutRef,
       status: 'PAID',
     })
-    const enrPaidRow = admCohort?.refundRequests?.find(r => r.id === erId)
+    const enrPaidRow = admEnrCohort?.refundRequests?.find(r => r.id === erId)
     expect(enrPaidRow).toMatchObject({
       id: erId,
       studentName: xEnrStu.name,
@@ -991,17 +995,17 @@ afterAll(async () => {
     for (const c of supBody.cohorts) expect(c.refundRequests).toBeUndefined()
     actor = admin
   } finally {
-    await db.learningCohortRefundRequest.deleteMany({ where: { cohortId: xCohort } })
-    await db.learningCohortWaitingHistory.deleteMany({ where: { cohortId: xCohort } })
+    await db.learningCohortRefundRequest.deleteMany({ where: { cohortId: { in: xCohorts } } })
+    await db.learningCohortWaitingHistory.deleteMany({ where: { cohortId: { in: xCohorts } } })
     await db.learningWaitingRegistration.deleteMany({ where: { programId: xPid } })
-    await db.learningCohortMember.deleteMany({ where: { cohortId: xCohort } })
+    await db.learningCohortMember.deleteMany({ where: { cohortId: { in: xCohorts } } })
     await db.payment.deleteMany({ where: { userId: { in: xUserIds } } })
     await db.enrollment.deleteMany({ where: { programId: xPid } })
     await db.admissionApplication.deleteMany({ where: { programId: xPid } })
-    await db.learningCohort.deleteMany({ where: { id: xCohort } })
+    await db.learningCohort.deleteMany({ where: { id: { in: xCohorts } } })
     await db.programLearningPlan.deleteMany({ where: { programId: xPid } })
     await db.program.deleteMany({ where: { id: xPid } })
-    await db.auditLog.deleteMany({ where: { entityId: xCohort } })
+    await db.auditLog.deleteMany({ where: { entityId: { in: xCohorts } } })
     await db.auditLog.deleteMany({ where: { entity: 'LearningCohortRefundRequest', details: { contains: xPid } } })
     await db.notification.deleteMany({ where: { userId: { in: [...xUserIds, admin.id, supervisor.id] } } })
     await db.user.deleteMany({ where: { id: { in: xUserIds } } })
