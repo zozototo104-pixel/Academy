@@ -52,9 +52,9 @@ beforeAll(async () => {
     { id: source, programId: pid, title: 'source', status: 'COLLECTING', planRevision: 1, startPolicy: 'MANUAL', maximumStudents: 10 },
     { id: target, programId: pid, title: 'target', status: 'COLLECTING', planRevision: 1, startPolicy: 'MANUAL', maximumStudents: 10 },
     { id: fullTarget, programId: pid, title: 'full', status: 'COLLECTING', planRevision: 1, startPolicy: 'MANUAL', maximumStudents: 1 },
-    { id: startedTarget, programId: pid, title: 'started', status: 'SCHEDULE_APPROVED', planRevision: 1, startPolicy: 'MANUAL', maximumStudents: 10, activatedAt: new Date() },
+    { id: startedTarget, programId: pid, title: 'started', status: 'SCHEDULE_APPROVED', planRevision: 1, startPolicy: 'MANUAL', maximumStudents: 10, scheduledStartAt: new Date(Date.now() - 3600_000), activatedAt: new Date() },
   ] })
-  const app = (u: { id: string }, extra: Record<string, unknown> = {}) => ({
+  const app = (u: { id: string; name: string }, extra: Record<string, unknown> = {}) => ({
     id: admissionId(u), reference: admissionId(u), fullName: u.name, email: u.id + '@example.test',
     phone: '000', country: 'TEST', education: 'HIGH_SCHOOL', program: pid, programId: pid,
     userId: u.id, status: 'AWAITING_TUITION', ...extra,
