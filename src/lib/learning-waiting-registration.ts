@@ -14,6 +14,19 @@ export function waitingFinanceReady(payments: FinancialRow[], price: number, app
   return appeal?.status==='APPROVED'&&appeal.approvedInitialAmount!==null&&covered>=appeal.approvedInitialAmount
 }
 
+// Refund claims remain linked to the original receipt after actual payout.
+// Never change a historical Payment from PAID or count it as spendable again.
+export async function withoutPaidRefundClaims<T extends { id?: string }>(tx: Prisma.TransactionClient, payments: readonly T[]): Promise<T[]> {
+  const ids = payments.flatMap(row => row.id ? [row.id] : [])
+  if (!ids.length) return [...payments]
+  const claims = await tx.learningCohortRefundPaymentClaim.findMany({
+    where: { paymentId: { in: ids }, refundRequest: { status: 'PAID' } },
+    select: { paymentId: true },
+  })
+  const refunded = new Set(claims.map(row => row.paymentId))
+  return payments.filter(row => !row.id || !refunded.has(row.id))
+}
+
 type Reservation = { admissionId: string; userId: string; programId: string }
 
 // A pending settlement must not reuse the same program's reserved seat.
@@ -45,8 +58,9 @@ export async function eligibleWaitingAdmissions(tx: Prisma.TransactionClient, pr
   }) : []
   const byAdmission = new Map(appeals.map(appeal => [appeal.admissionId, appeal]))
   const blocked = await cohortRefundBlockedUsers(tx, programId, [...owners.values()])
+  const available = new Set((await withoutPaidRefundClaims(tx, applications.flatMap(app => app.payments))).map(row => row.id))
   const eligible = applications.filter(app => app.userId === owners.get(app.id) && app.userId !== null && !blocked.has(app.userId) &&
-    waitingFinanceReady(app.payments, app.programRef?.price ?? 0, byAdmission.get(app.id) ?? null))
+    waitingFinanceReady(app.payments.filter(row => available.has(row.id)), inferTotalTuition(app.payments, app.programRef?.price ?? 0), byAdmission.get(app.id) ?? null))
   return new Map(eligible.map(app => [app.id, app]))
 }
 
