@@ -2784,8 +2784,8 @@ export function AdminQualityTab() {
                       <div className="flex flex-wrap gap-2">
                         <Badge className="bg-[#0f2b46] text-[#e0b83a] hover:bg-[#0f2b46]">{question.type}</Badge>
                         <Badge className="bg-slate-100 text-slate-700 hover:bg-slate-100">{question.difficulty || 'MEDIUM'}</Badge>
-                        <Badge className={question.status === 'APPROVED' ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : question.status === 'REJECTED' ? 'bg-red-100 text-red-700 hover:bg-red-100' : 'bg-amber-100 text-amber-700 hover:bg-amber-100'}>
-                          {question.status === 'APPROVED' ? 'معتمد' : question.status === 'REJECTED' ? 'مرفوض' : 'بانتظار المراجعة'}
+                        <Badge className={question.status === 'APPROVED' ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : question.status === 'REJECTED' ? 'bg-red-100 text-red-700 hover:bg-red-100' : question.status === 'ARCHIVED' ? 'bg-slate-200 text-slate-700 hover:bg-slate-200' : 'bg-amber-100 text-amber-700 hover:bg-amber-100'}>
+                          {question.status === 'APPROVED' ? 'معتمد' : question.status === 'REJECTED' ? 'مرفوض' : question.status === 'ARCHIVED' ? 'مؤرشف' : 'بانتظار المراجعة'}
                         </Badge>
                       </div>
                       <div className="flex gap-2">

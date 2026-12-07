@@ -222,7 +222,7 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
     <div className="mt-3 space-y-2">
       <div className="flex flex-wrap gap-2">
         <Input type="number" min={1} max={365} className="h-9 w-32 text-xs" placeholder="أيام التمديد" value={formDays} onChange={(e) => setFormDays(e.target.value)} />
-        <Input className="h-9 min-w-[220px] flex-1 text-xs" placeholder="سبب مقنع للتمديد..." maxLength={2000} disabled={submitting} value={formReason} onChange={(e) => setFormReason(e.target.value)} />
+        <Input className="h-9 min-w-[min(220px,100%)] flex-1 text-xs" placeholder="سبب مقنع للتمديد..." maxLength={2000} disabled={submitting} value={formReason} onChange={(e) => setFormReason(e.target.value)} />
       </div>
       <div className="flex gap-2">
         <Button type="button" size="sm" disabled={submitting} onClick={() => submitRequest(r.enrollmentId, scope)} className={`h-9 text-xs font-black ${compact ? 'bg-[#0f2b46] text-white hover:bg-[#12365c]' : 'bg-red-600 hover:bg-red-700'}`}>
@@ -253,9 +253,9 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
           <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-75" />
           <span className="relative inline-flex h-4 w-4 rounded-full bg-red-600" />
         </span>}
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-[calc(100%-1.75rem)] sm:basis-0">
           <p className="text-sm font-black leading-6 text-red-700">{expired ? 'تجديد البرنامج' : urgent ? 'تذكير دراسي' : 'تمديد مدة البرنامج'}</p>
-          <Button type="button" size="sm" variant="outline" disabled={submitting} onClick={() => void load(true)} className="mt-2">تحديث حالة البرنامج والالتماسات</Button>
+          <Button type="button" size="sm" variant="outline" disabled={submitting} onClick={() => void load(true)} className="mt-2 h-auto min-h-9 max-w-full whitespace-normal text-start leading-5">تحديث حالة البرنامج والالتماسات</Button>
           <div className="mt-2 space-y-3">
             {visible.map((r) => {
               const scopes: (number | null)[] = [
@@ -300,7 +300,7 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
           type="button"
           variant="outline"
           onClick={() => speakText(voiceText)}
-          className="h-11 shrink-0 rounded-2xl border-red-300 bg-white px-3 text-xs font-black text-red-700 hover:bg-red-100"
+          className="h-11 w-full shrink-0 rounded-2xl border-red-300 bg-white px-3 text-xs font-black text-red-700 hover:bg-red-100 sm:w-auto"
           title="استمع للتذكير"
         >
           {speaking ? <VolumeX className="ml-1.5 h-4 w-4" /> : <Volume2 className="ml-1.5 h-4 w-4" />}
