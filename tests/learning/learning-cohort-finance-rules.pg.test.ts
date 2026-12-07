@@ -895,16 +895,61 @@ afterAll(async () => {
     await settlePayment.finalizeAdmissionAfterSettlement(db, stuAdmId, { source: 'WAIVER' })
     expect(await db.enrollment.count({ where: { userId: xStu.id, programId: xPid } })).toBe(0)
 
-    // 2) Item 2 on enrolled student: PAID refund drops semester exam gates (50% and 100%) to blocked, fresh payment reopens them; full scholarship stays open.
-    const er = await edit(xCohort, await rev(xCohort), 'refund', { enrollmentId: enrId, reason: 'استرداد مسجل' })
+    // 2) Item 2 on enrolled student before cohort start (cohort is still COLLECTING / unactivated):
+    // Policy separation: pending refund requests (REQUESTED / APPROVED) do NOT exclude receipts from the tuition ledger
+    // or block semester exam gates before actual payout, while cohort membership changes stay frozen (`add` -> 409).
+    // Only once the refund is actually disbursed (`PAID`) does `withoutPaidRefundClaims` exclude the receipt.
+    const erPending = await edit(xCohort, await rev(xCohort), 'refund', { enrollmentId: enrId, reason: 'طلب استرداد معلق للمسجل' })
+    mustBe(erPending, 200)
+    const erPendingId = erPending.body.refund.id as string
+    // REQUESTED: tuition plan & S1/S2 exam gates stay open (money not yet disbursed), while cohort re-addition is blocked (409).
+    expect(await tuitionInstallments.computeTuitionCoverage(xEnrStu.id, xPid)).toEqual({ due: 500, covered: 500, ratio: 1 })
+    const enrPlanReq = await tuitionInstallments.getStudentTuitionPlan(xEnrStu.id, xPid)
+    expect(enrPlanReq?.paidTuition).toBe(500)
+    expect(enrPlanReq?.remainingTuition).toBe(0)
+    expect(enrPlanReq?.firstSemesterAllowed).toBe(true)
+    expect(enrPlanReq?.secondSemesterAllowed).toBe(true)
+    expect((await tuitionInstallments.getAdmissionTuitionPlan(enrAdmId))?.paidTuition).toBe(500)
+    expect((await tuitionInstallments.enforceSemesterTuitionGate(xEnrStu.id, xPid, 1)).ok).toBe(true)
+    expect((await tuitionInstallments.enforceSemesterTuitionGate(xEnrStu.id, xPid, 2)).ok).toBe(true)
+    expect((await edit(xCohort, await rev(xCohort), 'add', { enrollmentId: enrId })).status).toBe(409)
+
+    // APPROVED (awaiting payout): receipt is still not disbursed -> tuition plan & exam gates stay open, cohort add stays blocked (409).
+    mustBe(await edit(xCohort, await rev(xCohort), 'settleRefund', { refundId: erPendingId, decision: 'APPROVED', reason: 'اعتماد أولي قبل الصرف' }), 200)
+    expect(await tuitionInstallments.computeTuitionCoverage(xEnrStu.id, xPid)).toEqual({ due: 500, covered: 500, ratio: 1 })
+    expect((await tuitionInstallments.getStudentTuitionPlan(xEnrStu.id, xPid))?.paidTuition).toBe(500)
+    expect((await tuitionInstallments.enforceSemesterTuitionGate(xEnrStu.id, xPid, 1)).ok).toBe(true)
+    expect((await tuitionInstallments.enforceSemesterTuitionGate(xEnrStu.id, xPid, 2)).ok).toBe(true)
+    expect((await edit(xCohort, await rev(xCohort), 'add', { enrollmentId: enrId })).status).toBe(409)
+
+    // REJECTED: tuition plan & exam gates remain open, and cohort membership transitions are immediately unblocked.
+    mustBe(await edit(xCohort, await rev(xCohort), 'settleRefund', { refundId: erPendingId, decision: 'REJECTED', reason: 'رفض الطلب وإلغاء الحجز' }), 200)
+    expect(await tuitionInstallments.computeTuitionCoverage(xEnrStu.id, xPid)).toEqual({ due: 500, covered: 500, ratio: 1 })
+    expect((await tuitionInstallments.getStudentTuitionPlan(xEnrStu.id, xPid))?.paidTuition).toBe(500)
+    expect((await tuitionInstallments.enforceSemesterTuitionGate(xEnrStu.id, xPid, 1)).ok).toBe(true)
+    expect((await tuitionInstallments.enforceSemesterTuitionGate(xEnrStu.id, xPid, 2)).ok).toBe(true)
+    mustBe(await edit(xCohort, await rev(xCohort), 'add', { enrollmentId: enrId }), 200)
+    mustBe(await edit(xCohort, await rev(xCohort), 'remove', { enrollmentId: enrId }), 200)
+
+    // Re-request -> APPROVED -> PAID: actual disbursement excludes the receipt from net tuition & blocks S1/S2 exam gates while preserving Payment.status = 'PAID'.
+    const er = await edit(xCohort, await rev(xCohort), 'refund', { enrollmentId: enrId, reason: 'استرداد مسجل نهائي' })
     mustBe(er, 200)
     const erId = er.body.refund.id as string
     mustBe(await edit(xCohort, await rev(xCohort), 'settleRefund', { refundId: erId, decision: 'APPROVED', reason: 'اعتماد المسجل' }), 200)
     mustBe(await edit(xCohort, await rev(xCohort), 'settleRefund', { refundId: erId, decision: 'PAID', reason: 'صرف المسجل', payoutReference: 'BANK-ENR-99', paidCents: 50000, currency: 'USD' }), 200)
+    expect((await db.payment.findUniqueOrThrow({ where: { id: xTag + '-et1' } })).status).toBe('PAID')
     expect(await tuitionInstallments.computeTuitionCoverage(xEnrStu.id, xPid)).toEqual({ due: 500, covered: 0, ratio: 0 })
+    const enrPlanPaid = await tuitionInstallments.getStudentTuitionPlan(xEnrStu.id, xPid)
+    expect(enrPlanPaid?.paidTuition).toBe(0)
+    expect(enrPlanPaid?.remainingTuition).toBe(500)
+    expect(enrPlanPaid?.firstSemesterAllowed).toBe(false)
+    expect(enrPlanPaid?.secondSemesterAllowed).toBe(false)
     const s1Blocked = await tuitionInstallments.enforceSemesterTuitionGate(xEnrStu.id, xPid, 1)
     expect(s1Blocked.ok).toBe(false)
     expect(s1Blocked.code).toBe('TUITION_HALF_REQUIRED')
+    const s2Blocked = await tuitionInstallments.enforceSemesterTuitionGate(xEnrStu.id, xPid, 2)
+    expect(s2Blocked.ok).toBe(false)
+    expect(s2Blocked.code).toBe('TUITION_FULL_REQUIRED')
     // Full scholarship student remains unaffected (100% covered).
     expect(await tuitionInstallments.computeTuitionCoverage(xGrantStu.id, xPid)).toEqual({ due: 500, covered: 500, ratio: 1 })
     expect((await tuitionInstallments.enforceSemesterTuitionGate(xGrantStu.id, xPid, 2)).ok).toBe(true)

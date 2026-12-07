@@ -262,6 +262,10 @@ export async function getAdmissionTuitionPlan(admissionId: string): Promise<Tuit
   }
 }
 
+// Policy: tuition plans and semester exam gates deduct ONLY actually disbursed (`PAID`) refund claims
+// via `withoutPaidRefundClaims`. Pending refund requests (`REQUESTED`/`APPROVED`) keep the receipt
+// counted in the payments ledger and do NOT block semester exams prior to payout; pending requests
+// only freeze cohort waiting/transfer/defer/activation transitions via `cohortRefundBlockedUsers`.
 export async function getStudentTuitionPlan(userId: string, programId: string): Promise<TuitionPlanSummary | null> {
   const app = await db.admissionApplication.findFirst({
     where: { userId, programId },
