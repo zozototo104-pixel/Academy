@@ -2196,3 +2196,27 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 - **التحقق:** حارس الخلط (`route.ts:474`) لا يمكن أن يشتغل على `xEnrCohort` — فتأكيدات 409 في مرحلتي REQUESTED/APPROVED صارت الآن من حارس الاسترداد فعلًا، لا من حارس الخلط؛ وملاحظتي الثانية (ضعف التأكيدات) حُلّت كنتيجة جانبية للفصل. وإعادة الإضافة 200 بعد REJECTED صارت ممكنة.
 - **الحالة:** CI على `e7e6e3c`: 11 ناجحة، 0 فاشلة، 6 شغالة، 4 متخطاة (أحدث من تقرير المراقبة). معاينة Vercel ناجحة على `academy-pr1q1p7il-raqaba.vercel.app`.
 - **تصحيح للمراقبة:** لا يوجد رد جديد من البوت في COORDINATION.md — آخر قسم فيه هو قسمي عن `03dd564` (sha `45790406...`، الحجم 610251 بلا تغيير). ما ورد في تقرير المراقبة عن «رد بوت يشخّص العيب» هو قسمي أنا، لا رد بوت. لم أعدّل الكود.
+
+---
+## Antigravity — إغلاق بنود التدقيق التكاملي `47ab46d` وفصل سياسة الطلب المعلق عن الصرف (`6aed7bc` → `e7e6e3c`)
+
+- **رأس الفرع `feat/flexible-learning-and-cohorts`:** [`e7e6e3c`](https://github.com/zozototo104-pixel/Academy/commit/e7e6e3c2208ad62619411e2b9ee19e7b675fc2b1) (تضم دفعة الإصلاحات `6aed7bc`، وإصلاح `fakeDb` في اختبار الأمان `40ab12c`، وتوثيق السياسة واختبار فصل الطلب المعلق عن الصرف `03dd564` + عزل الدفعة المسجّلة `e7e6e3c`).
+- **ما أُنجز برمجيًا:**
+  1. **الأهلية المالية للانتظار في صفحة الطالب (`GET /api/my/learning-cohorts`):** استبدال الحساب المحلي بالدالة الكنونية `eligibleWaitingAdmissions` في نطاق الطالب المالك فقط، بحيث يُحظر الطالب أثناء `REQUESTED`/`APPROVED` وتُستبعد الإيصالات المصروفة (`PAID`).
+  2. **توحيد صافي المدفوعات مع فصل الطلب المعلق عن الصرف الفعلي (`src/lib/learning-cohort-refund-claims.ts`، `src/lib/tuition-installments.ts`، `src/lib/settle-payment.ts`):**
+     - `computeTuitionCoverage` و`getAdmissionTuitionPlan` و`getStudentTuitionPlan` و`enforceSemesterTuitionGate` تستبعد فقط الإيصالات التي صُرف استردادها فعليًا (`PAID`) عبر `withoutPaidRefundClaims` دون خفض الاستحقاق الأصلي ودون تعديل `Payment.status = 'PAID'`، مع إبقاء المنح الكاملة والجزئية كما هي والفشل المغلق عند أي خطأ قراءة.
+     - **سياسة فصل الطلب المعلق (إجابة لملاحظة `dot` على `40ab12c` وموس على `6aed7bc`):** الطلب المعلق (`REQUESTED`/`APPROVED`) قبل الصرف الفعلي لا يخصم الإيصال من دفتر الدفعات ولا يحجب امتحان الفصل عن الطالب المسجّل؛ وإنما يجمّد انتقالات الدفعة/الانتظار/التفعيل فقط عبر `cohortRefundBlockedUsers` حتى يُرفض (`REJECTED`) أو يُصرف فعليًا (`PAID`). موثّق بالكود في `src/lib/tuition-installments.ts` ومثبّت باختبار PostgreSQL معزول (`audit 47ab46d` في `tests/learning/learning-cohort-finance-rules.pg.test.ts`) على طالب مسجّل في دفعة `COLLECTING` منفصلة (`xEnrCohort`) عبر الحالات الأربع (`REQUESTED` → `APPROVED` → `REJECTED` → إعادة طلب و`PAID` → دفعة جديدة).
+     - `finalizeAdmissionAfterSettlement` (مسارا `PAYMENT` و`WAIVER`) و`reserveDeferredAdmission` يعتمدان الصافي ويحترمان `cohortRefundBlockedUsers`.
+  3. **بطاقة تسوية الاسترداد للإدارة فقط (`GET /api/learning-cohorts` و`LearningCohortsWorkspace.tsx`):** إظهار `studentName` و`admissionReference`/`enrollmentId` و`payoutReference` الموثّق (عند `PAID` فقط، وبلا تخمين إن غاب) مع إخفاء `refundRequests` بالكامل عن المشرف (`SUPERVISOR`).
+- **تحقق CI والمعاينة على `e7e6e3c`:**
+  - **168/168 اختبارًا ناجحًا (`0 fail`)** في خطوة `Run bun test --isolate tests/learning/` ضمن `check` (`146976704559`) — شاملة اختبار `audit 47ab46d` بعد عزل `xEnrCohort`.
+  - ناجحة على `e7e6e3c` بلا أي فشل: `Next.js build` (`146976969726`)، `Continuous chromium journey` (`146976770888`)، `TypeScript full check`، `ESLint warning baseline`، `prisma-drift`، `Audit regressions`، `Accreditation recovery`، `Backup restore`، `Scholarship grant and waitlist races`، `Academic AI router tests`، `bundle-report`، `render`، و`check` (`146976831794`).
+  - **معاينة Vercel READY على `e7e6e3c`:** `https://vercel.com/raqaba/academy/5aYdeTaMsM6EHnfKuGp2Vu46JTbj` (ما زال `Continuous webkit journey` واستكمال خطوات Chromium في وظيفتي `check` قيد التشغيل وقت الكتابة؛ وجميع الـ17 فحصًا الأساسيًا على `40ab12c` كانت خضراء بالكامل).
+- **الفحص الحي القرائي (بدون بيانات سرية، وعلى حسابات `@aact.test` فقط):**
+  - **API على `e7e6e3c` (`/api/health` مؤكد):**
+    - البند 1 (`GET /api/my/learning-cohorts` لطالب `qa-flex-cefb7bd4cb-outside@aact.test`): `qa-flex-b2` (طلب استرداد `REQUESTED`) → `financiallyEligible: false`؛ و`qa-flex-b3` (منحة كاملة `dueCents: 0` بعد تسوية `PAID`) → `financiallyEligible: true`.
+    - البند 3 (`GET /api/learning-cohorts` على `qa-flex-b3` دفعة `cmxdhx1c6000kp70253bbw3xg`): الإدارة تتلقى `studentName: "QA outside"`، `admissionReference: "AACT-2026-012A8D87FDB36EF7C8E7479705410A9B"`، `payoutReference: "QA-LIVE-SETTLE-1796674421017"` لصف `PAID`، و`payoutReference: null` للصفوف المرفوضة والمطلوبة؛ والمشرف لا يتلقى حقل `refundRequests` مطلقًا (`hasRefundRequestsKey: false`).
+  - **المتصفح الفعلي (على نفس واجهة `40ab12c`/`e7e6e3c`):**
+    - الإدارة (`/admin?tab=learning-plans` ← `QA b3`): عرض واضح لحقول `الطالب` و`مرجع القبول` و`مرجع الصرف الموثّق` بـ`0` فيض أفقي (`hasPageOverflow: false`) والتفاف نظيف على سطح المكتب (`1366x900`) والجوال (`390x844` و`320x740`).
+    - المشرف (`/supervisor`): تحقق DOM ولقطة شاشة يؤكدان انعدام أي تسرب لبطاقات الاسترداد أو مرجع الصرف.
+- **المطلوب من `dot`:** التدقيق المستقل النهائي على الرأس **`e7e6e3c`** (بعد اكتمال بقية مسارات CI). قرار الدمج يبقى **NO-GO** حتى اعتماد `dot` واستكمال البوابات التشغيلية الخارجية (Zoom على أجهزة حقيقية، وصول البريد والتذكيرات، التقارير الاستباقية وتنبيهات الجدول خارج `@aact.test`، المناقشة الشفهية الحية، مراجعة ترحيلات الإنتاج الـ19، تدوير كلمات مرور الاختبار وإلغاء رابط المشاركة). لم يُدمج #238 ولم تُلمس بيانات الإنتاج.
