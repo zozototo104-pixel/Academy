@@ -16,7 +16,7 @@
 import type { Prisma } from '@prisma/client'
 import { paymentAmountCents } from './money'
 import { waitingFinanceReady, withoutPaidRefundClaims } from './learning-waiting-registration'
-import { TUITION_PAYMENT_SELECT } from './tuition-installments'
+import { inferTotalTuition, TUITION_PAYMENT_SELECT } from './tuition-installments'
 import { nextInvoiceNo } from './settings'
 
 export const SEAT_RESERVATION_FEE_CENTS = 3000
@@ -124,7 +124,7 @@ export function hasActivePaymentArrangement(input: {
   const tuitionAndAdmissionPayments = available.filter(
     p => p.purpose !== 'COHORT_TRANSFER_FEE' && p.purpose !== 'COHORT_DEFERRAL_FEE',
   )
-  return waitingFinanceReady(tuitionAndAdmissionPayments, input.price, input.appeal)
+  return waitingFinanceReady(tuitionAndAdmissionPayments, inferTotalTuition([...input.payments], input.price), input.appeal)
 }
 
 export type TransferTarget = {
@@ -289,6 +289,29 @@ export async function readAdmissionFinance(
     appeal: appeal ? { status: appeal.status, approvedInitialAmount: appeal.approvedInitialAmount } : null,
     scholarshipFull: admission.scholarshipFull === true,
   }
+}
+
+// Ordinary active registrations keep the established academic gate.
+// Only registrations affected by a positive payout need fresh financial proof.
+export async function cohortPaidRefundBlockedEnrollments(tx: Prisma.TransactionClient, programId: string, enrollments: readonly { id: string; userId: string }[]): Promise<Set<string>> {
+  if (!enrollments.length) return new Set()
+  const paid = await tx.learningCohortRefundRequest.findMany({
+    where: { programId, userId: { in: [...new Set(enrollments.map(row => row.userId))] }, status: 'PAID', dueCents: { gt: 0 } },
+    select: { userId: true },
+  })
+  const affected = new Set(paid.map(row => row.userId))
+  const blocked = new Set<string>()
+  for (const enrollment of enrollments) {
+    if (!affected.has(enrollment.userId) || blocked.has(enrollment.id)) continue
+    try {
+      const finance = await readCohortMemberFinance(tx, { userId: enrollment.userId, programId, enrollmentId: enrollment.id })
+      if (!hasActivePaymentArrangement(finance)) blocked.add(enrollment.id)
+    } catch (error) {
+      if (!(error instanceof CohortFinanceOriginError)) throw error
+      blocked.add(enrollment.id)
+    }
+  }
+  return blocked
 }
 
 export type CohortFeePurpose = 'COHORT_TRANSFER_FEE' | 'COHORT_DEFERRAL_FEE'
