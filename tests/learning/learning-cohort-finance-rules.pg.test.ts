@@ -117,7 +117,7 @@ beforeAll(async () => {
 afterAll(async () => {
   if (url) {
     await db.learningCohortRefundRequest.deleteMany({ where: { cohortId: { in: cohorts } } })
-    await db.learningWaitingRegistration.deleteMany({ where: { cohortId: source } })
+    await db.learningWaitingRegistration.deleteMany({ where: { programId: pid } })
     await db.learningCohortMember.deleteMany({ where: { cohortId: { in: cohorts } } })
     await db.payment.deleteMany({ where: { OR: [{ admissionId: { startsWith: tag } }, { userId: { in: ids } }] } })
     await db.enrollment.deleteMany({ where: { id: { startsWith: tag } } })
@@ -552,4 +552,32 @@ afterAll(async () => {
     await db.notification.deleteMany({ where: { userId: { in: [...wIds, admin.id, supervisor.id] } } })
     await db.user.deleteMany({ where: { id: { in: wIds } } })
   }
+})
+
+
+;(url ? test : test.skip)('uses the evidenced deferred admission instead of a newer application and rejects ambiguity', async () => {
+  const { readCohortMemberFinance, verifiedPaidTuitionCents, CohortFinanceOriginError } = await import('../../src/lib/learning-cohort-finance-rules')
+  const enrollment = await db.enrollment.findUniqueOrThrow({ where: { id: enrollmentId(startedMember) } })
+  await db.learningCohort.update({ where: { id: startedTarget }, data: { activatedAt: enrollment.createdAt } })
+  await db.learningWaitingRegistration.create({ data: {
+    admissionId: admissionId(startedMember), userId: startedMember.id, programId: pid,
+    cohortId: startedTarget, activatedAt: enrollment.createdAt,
+  } })
+  const laterId = admissionId(startedMember) + '-later'
+  await db.admissionApplication.create({ data: {
+    id: laterId, reference: laterId, fullName: startedMember.name, email: startedMember.id + '@example.test',
+    phone: '000', country: 'TEST', education: 'HIGH_SCHOOL', program: pid, programId: pid,
+    userId: startedMember.id, status: 'AWAITING_TUITION', createdAt: new Date(enrollment.createdAt.getTime() + 1000),
+  } })
+  await db.payment.create({ data: {
+    userId: startedMember.id, admissionId: laterId, purpose: 'TUITION', amount: 100, amountCents: 10000,
+    status: 'PAID', description: 'different admission', invoiceNo: laterId + '-invoice', receiptNo: laterId + '-receipt', paidAt,
+  } })
+  const input = { userId: startedMember.id, programId: pid, enrollmentId: enrollment.id }
+  const finance = await readCohortMemberFinance(db, input)
+  expect(finance.admissionId).toBe(admissionId(startedMember))
+  expect(verifiedPaidTuitionCents(finance.payments)).toMatchObject({ ok: true, cents: 50000 })
+  // Remove only the synthetic proof, not either payment. The ambiguous origin must fail closed.
+  await db.learningWaitingRegistration.update({ where: { admissionId: admissionId(startedMember) }, data: { activatedAt: null } })
+  await expect(readCohortMemberFinance(db, input)).rejects.toBeInstanceOf(CohortFinanceOriginError)
 })
