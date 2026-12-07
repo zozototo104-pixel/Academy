@@ -6,6 +6,7 @@ import { runBookRepairScanFlow } from '@/lib/book-repair-scan-flow'
 import { aiProgressLabel, aiProgressPercent, arabicAiStatusMessage } from '@/lib/ai-error-messages'
 import { buildAcademicProgramProfile } from '@/lib/program-tracks'
 import { cleanAcademicOutput, looksLikeBrokenGeneratedArabic, sanitizeAcademicList, sanitizeAcademicLabelList, conciseAcademicLabel } from '@/lib/academic-output-quality'
+import { normalizeDistractorRationaleEntries } from '@/lib/distractor-rationale-consistency'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast, useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -439,6 +440,8 @@ interface QuestionBankItemRow {
   model?: string | null
   generatorModel?: string | null
   rejectedReason?: string | null
+  distractorRationales?: string | null
+  distractorRationaleIssues?: string[]
   createdAt?: string | null
 }
 
@@ -840,7 +843,7 @@ export function AdminBooksTab() {
   const [selectedUnitQuestionIds, setSelectedUnitQuestionIds] = useState<string[]>([])
   const [questionBankFilter, setQuestionBankFilter] = useState({ search: '', status: 'ALL', type: 'ALL', difficulty: 'ALL', grounding: 'ALL' })
   const [editingBankQuestion, setEditingBankQuestion] = useState<QuestionBankItemRow | null>(null)
-  const [editingBankQuestionForm, setEditingBankQuestionForm] = useState({ type: 'MCQ', text: '', options: '', correctAnswer: '0', modelAnswer: '', sourceEvidence: '', difficulty: 'MEDIUM' })
+  const [editingBankQuestionForm, setEditingBankQuestionForm] = useState({ type: 'MCQ', text: '', options: '', correctAnswer: '0', modelAnswer: '', sourceEvidence: '', difficulty: 'MEDIUM', distractorRationales: '' })
   const [examImportOpen, setExamImportOpen] = useState(false)
   const [examImportItems, setExamImportItems] = useState<ExamImportRow[]>([])
   const [selectedImportExamId, setSelectedImportExamId] = useState('')
@@ -2485,6 +2488,7 @@ export function AdminBooksTab() {
         modelAnswer: fullQuestion.modelAnswer || '',
         sourceEvidence: fullQuestion.sourceEvidence || '',
         difficulty: fullQuestion.difficulty || 'MEDIUM',
+        distractorRationales: normalizeDistractorRationaleEntries(fullQuestion.distractorRationales).map((entry) => entry.reason).join('\n'),
       })
     } catch (e: any) {
       toast({ title: 'تعذر تحميل تفاصيل السؤال', description: e.message, variant: 'destructive' })
@@ -2508,6 +2512,9 @@ export function AdminBooksTab() {
           modelAnswer: editingBankQuestionForm.modelAnswer,
           sourceEvidence: editingBankQuestionForm.sourceEvidence,
           difficulty: editingBankQuestionForm.difficulty,
+          ...(editingBankQuestionForm.type === 'MCQ' || editingBankQuestionForm.type === 'TF'
+            ? { distractorRationales: editingBankQuestionForm.distractorRationales.split('\n').map((x) => x.trim()).filter(Boolean) }
+            : {}),
         }),
       })
       setQuestionBankItems((prev) => prev.map((q) => q.id === editingBankQuestion.id ? res.item : q))
@@ -5825,6 +5832,22 @@ export function AdminBooksTab() {
             </div>
             <Textarea value={editingBankQuestionForm.text} onChange={(e) => setEditingBankQuestionForm((p) => ({ ...p, text: e.target.value }))} placeholder="نص السؤال" className="min-h-24" />
             {(editingBankQuestionForm.type === 'MCQ' || editingBankQuestionForm.type === 'TF') && <Textarea value={editingBankQuestionForm.options} onChange={(e) => setEditingBankQuestionForm((p) => ({ ...p, options: e.target.value }))} placeholder="الخيارات — خيار في كل سطر" className="min-h-24" />}
+            {(editingBankQuestionForm.type === 'MCQ' || editingBankQuestionForm.type === 'TF') && (
+              <div className="space-y-1.5">
+                <Label className="text-xs font-black text-slate-700">تبرير الخيارات الخاطئة (سطر لكل تبرير)</Label>
+                {(editingBankQuestion?.distractorRationaleIssues?.length || 0) > 0 && (
+                  <div role="alert" className="rounded-lg border border-rose-300 bg-rose-50 p-2 text-xs font-bold text-rose-800">
+                    {editingBankQuestion!.distractorRationaleIssues!.map((issue, idx) => <p key={idx}>• {issue}</p>)}
+                  </div>
+                )}
+                <Textarea
+                  value={editingBankQuestionForm.distractorRationales}
+                  onChange={(e) => setEditingBankQuestionForm((p) => ({ ...p, distractorRationales: e.target.value }))}
+                  placeholder="تبرير الخيارات الخاطئة — سطر لكل خيار خاطئ (وفي صح/خطأ سبب واحد لعكس الإجابة دون مناقضة الإجابة الصحيحة)"
+                  className="min-h-20"
+                />
+              </div>
+            )}
             <Textarea value={editingBankQuestionForm.modelAnswer} onChange={(e) => setEditingBankQuestionForm((p) => ({ ...p, modelAnswer: e.target.value }))} placeholder="الإجابة النموذجية / التعليل" className="min-h-20" />
             <Textarea value={editingBankQuestionForm.sourceEvidence} onChange={(e) => setEditingBankQuestionForm((p) => ({ ...p, sourceEvidence: e.target.value }))} placeholder="الدليل العلمي أو المصدر" className="min-h-16" />
             <div className="flex gap-2"><Button variant="outline" className="flex-1" onClick={() => setEditingBankQuestion(null)}>إلغاء</Button><Button className="flex-1 bg-[#0f2b46] font-black text-[#f5f0e1]" disabled={questionBankBusy === editingBankQuestion?.id || editingBankQuestionForm.text.trim().length < 8} onClick={saveEditedBankQuestion}>{questionBankBusy === editingBankQuestion?.id ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : null} حفظ التعديل</Button></div>

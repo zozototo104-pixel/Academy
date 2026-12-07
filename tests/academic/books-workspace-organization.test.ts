@@ -83,12 +83,14 @@ const ORIGINAL_API_CALL_COUNT = 79 // Reviewed 81-call baseline minus two unsafe
 // تحديث مقصود 2026-11-24 (PR #212، إصلاح الوحدات القديمة الخاطئة): أربعة
 // نداءات جديدة أُضيفت كفئة مراجَعة مستثناة — قائمة الوحدات المتضررة، وإعادة
 // توليد الوحدة كمسودة معاينة، واعتماد المعاينة، ورفضها. العدد يبقى 79.
-// تحديث مقصود 2026-12-07 (PR #238، تجاوز تناقض تبرير المشتتات بتعليل):
-// العدد بقي 79، وكل أجسام الدوال المحمية بقيت مطابقة؛ وتعبيران فقط تغيّرا —
-// نداءا PATCH /api/admin/question-bank (patchUnitQuestion وupdateQuestionBankStatus)
-// يرسلان اختياريًا { overrideDistractorRationale: true, overrideReason } فقط بعد
-// رد 409 DISTRACTOR_RATIONALE_CONTRADICTION وكتابة تعليل إداري ≥ 8 أحرف.
-const ORIGINAL_API_DIGEST = '4c648ba73bea4c3307404d05702e0dcf72378b25695fbe980de8d290b05b5ced'
+// تحديث مقصود 2026-12-07 (PR #238، تجاوز وتعديل تبرير المشتتات في بنك الأسئلة):
+// العدد بقي 79، وكل أجسام الدوال المحمية بقيت مطابقة؛ وثلاثة تعبيرات PATCH إلى
+// /api/admin/question-bank فقط تغيّرت:
+// 1-2) patchUnitQuestion وupdateQuestionBankStatus يرسلان اختياريًا
+//      { overrideDistractorRationale: true, overrideReason } بعد 409 وتعليل ≥ 8 أحرف.
+// 3) saveEditedBankQuestion يرسل distractorRationales للأسئلة الموضوعية (MCQ/TF)
+//    بعد تحميلها من تفاصيل السؤال في openEditBankQuestion.
+const ORIGINAL_API_DIGEST = '3fb14ba0848f3e315fcf950f9e227e10f18279428dd03ac6e04938075a4c663c'
 
 function parseSource() {
   return ts.createSourceFile('AdminBooks.tsx', SOURCE, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
@@ -342,6 +344,12 @@ describe('books workspace organization guard', () => {
     const surface = apiSurface()
     assert.equal(surface.count, ORIGINAL_API_CALL_COUNT)
     assert.equal(surface.digest, ORIGINAL_API_DIGEST)
+  })
+
+  it('question bank editor loads and submits distractorRationales for objective questions', () => {
+    assert.ok(SOURCE.includes('normalizeDistractorRationaleEntries(fullQuestion.distractorRationales)'))
+    assert.ok(SOURCE.includes('distractorRationales: editingBankQuestionForm.distractorRationales'))
+    assert.ok(SOURCE.includes('تبرير الخيارات الخاطئة (سطر لكل تبرير)'))
   })
 
   it('manual review UI reaches the review queue and the manual save', () => {

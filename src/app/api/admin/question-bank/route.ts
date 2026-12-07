@@ -8,7 +8,10 @@ import { getAiGenerationProgress } from '@/lib/ai-generation-progress'
 import { audit } from '@/lib/notify'
 import { ensureQuestionBankGenerationJob, readQuestionBankJobTrace, runQuestionBankGenerationJobStepsUntil } from '@/lib/question-bank-job'
 import { withTimedResponse, withTiming } from '@/lib/timing'
-import { detectDistractorRationaleContradictions } from '@/lib/distractor-rationale-consistency'
+import {
+  detectDistractorRationaleContradictions,
+  serializeDistractorRationalesSafe,
+} from '@/lib/distractor-rationale-consistency'
 
 export const maxDuration = 300
 
@@ -288,33 +291,9 @@ export async function PATCH(req: NextRequest) {
       if (body?.[field] !== undefined) data[field] = cleanText(body[field], field === 'text' ? 1200 : 1800) || null
     }
     if (body?.distractorRationales !== undefined) {
-      if (body.distractorRationales === null) {
-        data.distractorRationales = null
-      } else if (Array.isArray(body.distractorRationales)) {
-        const cleaned = body.distractorRationales
-          .map((entry: unknown) => {
-            if (typeof entry === 'string') return cleanText(entry, 500)
-            if (!entry || typeof entry !== 'object') return null
-            const rec = entry as Record<string, unknown>
-            const reason = cleanText(rec.reason, 500)
-            if (!reason) return null
-            const out: Record<string, unknown> = { reason }
-            if (rec.optionIndex !== undefined && Number.isInteger(Number(rec.optionIndex))) out.optionIndex = Number(rec.optionIndex)
-            if (rec.option !== undefined) out.option = cleanText(rec.option, 260)
-            return out
-          })
-          .filter(Boolean)
-          .slice(0, 6)
-        data.distractorRationales = cleaned.length ? JSON.stringify(cleaned).slice(0, 1800) : null
-      } else if (typeof body.distractorRationales === 'string') {
-        const parsed = safeJson(body.distractorRationales, null)
-        if (Array.isArray(parsed)) {
-          data.distractorRationales = JSON.stringify(parsed.slice(0, 6)).slice(0, 1800)
-        } else {
-          const single = cleanText(body.distractorRationales, 500)
-          data.distractorRationales = single ? JSON.stringify([single]).slice(0, 1800) : null
-        }
-      }
+      const serialized = serializeDistractorRationalesSafe(body.distractorRationales)
+      if (!serialized.ok) return NextResponse.json({ error: serialized.error }, { status: 400 })
+      data.distractorRationales = serialized.value
     }
     if (body?.type !== undefined) {
       const type = cleanText(body.type, 20)
@@ -358,10 +337,27 @@ export async function PATCH(req: NextRequest) {
         rationaleOverrideDetail = `${overrideReason} — ${rationaleCheck.reasons.join(' | ')}`
       }
     }
-    const item = await withTiming('db_question_bank_item_update', () => db.questionBankItem.update({ where: { id }, data }))
-    if (rationaleOverrideDetail) {
-      await withTiming('db_audit_question_bank_rationale_override', () => audit({ id: admin.id, name: admin.name }, 'OVERRIDE_DISTRACTOR_RATIONALE', 'QuestionBankItem', id, rationaleOverrideDetail!))
-    }
+    // When approving via a distractor-rationale override, commit the approval
+    // and the mandatory override audit entry atomically: if audit insert fails,
+    // the transaction rolls back so no unaudited approval is ever persisted.
+    const item = rationaleOverrideDetail
+      ? await withTiming('db_question_bank_item_override_tx', () =>
+          db.$transaction(async (tx) => {
+            const updated = await tx.questionBankItem.update({ where: { id }, data })
+            await tx.auditLog.create({
+              data: {
+                actorId: admin.id || null,
+                actorName: admin.name || 'النظام',
+                action: 'OVERRIDE_DISTRACTOR_RATIONALE',
+                entity: 'QuestionBankItem',
+                entityId: id,
+                details: rationaleOverrideDetail,
+              },
+            })
+            return updated
+          }),
+        )
+      : await withTiming('db_question_bank_item_update', () => db.questionBankItem.update({ where: { id }, data }))
     await withTiming('db_audit_question_bank_patch', () => audit({ id: admin.id, name: admin.name }, 'REVIEW_QUESTION_BANK_ITEM', 'QuestionBankItem', id, `تحديث سؤال بنك الأسئلة إلى الحالة ${item.status}`))
     return NextResponse.json({
       ok: true,

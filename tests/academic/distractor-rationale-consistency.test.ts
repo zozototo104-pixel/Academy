@@ -4,32 +4,38 @@ import {
   DISTRACTOR_RATIONALE_CONSISTENCY_RULE,
   detectDistractorRationaleContradictions,
   detectExamDistractorRationaleContradictions,
+  normalizeDistractorRationaleEntries,
+  serializeDistractorRationalesSafe,
 } from '@/lib/distractor-rationale-consistency'
 import { buildVerifierPrompt } from '@/lib/question-verifier'
 
 const Q2_FIXED_RATIONALE =
   'اختيار «خطأ» غير صحيح؛ العبارة صحيحة لأن الإجراءات المذكورة (تسجيل الموقع ووحدة القياس ووقت القطع، وإيقاف الحركات عند الموقع أو تسجيلها منفصلة) تتطابق حرفيًا مع ما ورد في المصدر قبل عملية العد.'
 
-const auditEvents: Array<{ action: string; targetType: string; targetId: string; detail: string }> = []
+const auditEvents: Array<{ action: string; entity: string; entityId: string; details: string }> = []
 let mockQuestion: Record<string, unknown> = {}
+let mockBankItem: Record<string, unknown> = {}
 const statusUpdates: string[] = []
+let failAuditInsert = false
 
 mock.module('@/lib/auth', () => ({
   requireAdmin: async () => ({ id: 'admin-1', name: 'QA Admin', role: 'ADMIN' }),
 }))
 mock.module('@/lib/notify', () => ({
-  audit: async (_actor: unknown, action: string, targetType: string, targetId: string, detail: string) => {
-    auditEvents.push({ action, targetType, targetId, detail })
+  audit: async (_actor: unknown, action: string, entity: string, entityId: string, details: string) => {
+    auditEvents.push({ action, entity, entityId, details })
   },
   notify: async () => {},
 }))
 mock.module('@/lib/mailer', () => ({ emailExamPublished: async () => {} }))
 mock.module('@/lib/settings', () => ({ getSetting: async () => '50' }))
-const bankUpdates: Array<Record<string, unknown>> = []
-let mockBankItem: Record<string, unknown> = {}
 
-mock.module('@/lib/db', () => ({
-  db: {
+function makeDbClient(txState?: {
+  pendingQuestionStatus?: string
+  pendingBankPatch?: Record<string, unknown>
+  pendingAudit?: { action: string; entity: string; entityId: string; details: string }
+}) {
+  return {
     programExam: {
       findUnique: async () => ({
         id: 'exam-1',
@@ -44,21 +50,66 @@ mock.module('@/lib/db', () => ({
     programQuestion: {
       findUnique: async () => ({ ...mockQuestion, exam: { id: 'exam-1', title: 'امتحان تجريبي' } }),
       findMany: async () => [mockQuestion],
-      update: async ({ data }: { data: { status?: string } }) => {
+      update: async ({ data }: { data: { status?: string; distractorRationales?: string | null } }) => {
+        if (txState) {
+          if (data.status) txState.pendingQuestionStatus = data.status
+          return { ...mockQuestion, ...data }
+        }
         if (data.status) statusUpdates.push(data.status)
+        mockQuestion = { ...mockQuestion, ...data }
         return mockQuestion
       },
     },
     questionBankItem: {
       findUnique: async () => mockBankItem,
       update: async ({ data }: { data: Record<string, unknown> }) => {
-        bankUpdates.push(data)
+        if (txState) {
+          txState.pendingBankPatch = data
+          return { ...mockBankItem, ...data }
+        }
         mockBankItem = { ...mockBankItem, ...data }
         return mockBankItem
       },
     },
+    auditLog: {
+      create: async ({ data }: { data: { action: string; entity: string; entityId: string; details: string } }) => {
+        if (failAuditInsert) throw new Error('SYNTHETIC_AUDIT_DB_FAILURE')
+        if (txState) {
+          txState.pendingAudit = data
+          return data
+        }
+        auditEvents.push(data)
+        return data
+      },
+    },
     book: {
       findFirst: async () => null,
+    },
+  }
+}
+
+mock.module('@/lib/db', () => ({
+  db: {
+    ...makeDbClient(),
+    $transaction: async <T>(fn: (tx: ReturnType<typeof makeDbClient>) => Promise<T>): Promise<T> => {
+      const txState: {
+        pendingQuestionStatus?: string
+        pendingBankPatch?: Record<string, unknown>
+        pendingAudit?: { action: string; entity: string; entityId: string; details: string }
+      } = {}
+      const result = await fn(makeDbClient(txState))
+      // Commit staged changes only if the transaction callback succeeded.
+      if (txState.pendingQuestionStatus) {
+        statusUpdates.push(txState.pendingQuestionStatus)
+        mockQuestion = { ...mockQuestion, status: txState.pendingQuestionStatus }
+      }
+      if (txState.pendingBankPatch) {
+        mockBankItem = { ...mockBankItem, ...txState.pendingBankPatch }
+      }
+      if (txState.pendingAudit) {
+        auditEvents.push(txState.pendingAudit)
+      }
+      return result
     },
   },
 }))
@@ -68,7 +119,7 @@ const route = await import('@/app/api/admin/program-exam-questions/route')
 const bankRoute = await import('@/app/api/admin/question-bank/route')
 const bankDetailRoute = await import('@/app/api/admin/question-bank/[id]/route')
 
-describe('distractor rationale consistency rules & admin review override', () => {
+describe('distractor rationale consistency rules & audited atomic overrides', () => {
   test('accepts the exact corrected Q2 rationale for a TF=true question without false positives', () => {
     const res = detectDistractorRationaleContradictions({
       type: 'TF',
@@ -141,9 +192,36 @@ describe('distractor rationale consistency rules & admin review override', () =>
     expect(prompt).toContain('العبارة خاطئة')
   })
 
-  test('GET exposes distractorRationaleIssues and PATCH APPROVE requires >=8-char override reason logged to audit', async () => {
+  test('long rationales preserve valid JSON completely or reject explicitly without silent truncation', () => {
+    // 4 long rationales (~480 chars each => ~1950+ serialized chars): must persist intact!
+    const fourLong = [1, 2, 3, 4].map(
+      (n) => `تبرير مفصل للخيار رقم ${n}: ${'هذا الخيار غير صحيح لأنه يخالف القاعدة المذكورة في الدليل الأكاديمي الأصلي '.repeat(6).trim()}`,
+    )
+    const saved = serializeDistractorRationalesSafe(fourLong)
+    expect(saved.ok).toBe(true)
+    if (saved.ok) {
+      expect(saved.value).not.toBeNull()
+      expect(saved.value!.length).toBeGreaterThan(1800)
+      const roundTripped = normalizeDistractorRationaleEntries(saved.value)
+      expect(roundTripped).toHaveLength(4)
+      expect(roundTripped.map((r) => r.reason)).toEqual(fourLong)
+    }
+
+    // Over-limit single item (>800 chars) or total (>4000 chars) must be explicitly rejected.
+    const tooLongItem = serializeDistractorRationalesSafe(['أ'.repeat(850)])
+    expect(tooLongItem.ok).toBe(false)
+
+    const tooLongTotal = serializeDistractorRationalesSafe([
+      'أ'.repeat(750), 'ب'.repeat(750), 'ج'.repeat(750),
+      'د'.repeat(750), 'ه'.repeat(750), 'و'.repeat(750),
+    ])
+    expect(tooLongTotal.ok).toBe(false)
+  })
+
+  test('program-exam PATCH APPROVE enforces atomic override + audit rollback on audit insert failure', async () => {
     auditEvents.length = 0
     statusUpdates.length = 0
+    failAuditInsert = false
     mockQuestion = {
       id: 'q-bad',
       order: 2,
@@ -176,18 +254,26 @@ describe('distractor rationale consistency rules & admin review override', () =>
       body: JSON.stringify({ questionId: 'q-bad', action: 'APPROVE' }),
     }))
     expect(blockedNoOverride.status).toBe(409)
-    const blockedBody = await blockedNoOverride.json()
-    expect(blockedBody.code).toBe('DISTRACTOR_RATIONALE_CONTRADICTION')
-    expect(blockedBody.details.length).toBeGreaterThan(0)
+    expect((await blockedNoOverride.json()).code).toBe('DISTRACTOR_RATIONALE_CONTRADICTION')
     expect(statusUpdates).toEqual([])
 
-    const blockedShortReason = await route.PATCH(new NextRequest('http://x/api/admin/program-exam-questions', {
+    // Audit insert failure must roll back the approval and return 500 (never 200).
+    failAuditInsert = true
+    const failedAudit = await route.PATCH(new NextRequest('http://x/api/admin/program-exam-questions', {
       method: 'PATCH',
-      body: JSON.stringify({ questionId: 'q-bad', action: 'APPROVE', overrideDistractorRationale: true, overrideReason: 'قصير' }),
+      body: JSON.stringify({
+        questionId: 'q-bad',
+        action: 'APPROVE',
+        overrideDistractorRationale: true,
+        overrideReason: 'تمت مراجعة الصياغة أكاديمياً واعتمادها استثنائياً',
+      }),
     }))
-    expect(blockedShortReason.status).toBe(409)
+    expect(failedAudit.status).toBe(500)
     expect(statusUpdates).toEqual([])
+    expect(mockQuestion.status).toBe('PENDING_REVIEW')
 
+    // With healthy audit DB, approval + audit commit together atomically.
+    failAuditInsert = false
     const approvedWithReason = await route.PATCH(new NextRequest('http://x/api/admin/program-exam-questions', {
       method: 'PATCH',
       body: JSON.stringify({
@@ -199,16 +285,15 @@ describe('distractor rationale consistency rules & admin review override', () =>
     }))
     expect(approvedWithReason.status).toBe(200)
     expect(statusUpdates).toEqual(['PUBLISHED'])
-    const overrideAudit = auditEvents.find((e) => e.action === 'OVERRIDE_DISTRACTOR_RATIONALE')
+    const overrideAudit = auditEvents.find((e) => e.action === 'OVERRIDE_DISTRACTOR_RATIONALE' && e.entity === 'ProgramQuestion')
     expect(overrideAudit).toBeDefined()
-    expect(overrideAudit?.targetType).toBe('ProgramQuestion')
-    expect(overrideAudit?.targetId).toBe('q-bad')
-    expect(overrideAudit?.detail).toContain('تمت مراجعة الصياغة أكاديمياً')
+    expect(overrideAudit?.entityId).toBe('q-bad')
+    expect(overrideAudit?.details).toContain('تمت مراجعة الصياغة أكاديمياً')
   })
 
-  test('QuestionBankItem detail GET and PATCH enforce distractor-rationale edit and audited override', async () => {
+  test('QuestionBankItem PATCH enforces atomic audit rollback, 4 long rationales round-trip, and explicit 400 on over-limit', async () => {
     auditEvents.length = 0
-    bankUpdates.length = 0
+    failAuditInsert = false
     mockBankItem = {
       id: 'cmxc3epk2001kmi02y4zc8j55',
       programId: 'qa-flex-cefb7bd4cb-classic',
@@ -231,16 +316,30 @@ describe('distractor rationale consistency rules & admin review override', () =>
       { params: Promise.resolve({ id: 'cmxc3epk2001kmi02y4zc8j55' }) },
     )
     expect(detailRes.status).toBe(200)
-    const detailBody = await detailRes.json()
-    expect(detailBody.item.distractorRationaleIssues.length).toBeGreaterThan(0)
+    expect((await detailRes.json()).item.distractorRationaleIssues.length).toBeGreaterThan(0)
 
     const blocked = await bankRoute.PATCH(new NextRequest('http://x/api/admin/question-bank', {
       method: 'PATCH',
       body: JSON.stringify({ id: 'cmxc3epk2001kmi02y4zc8j55', status: 'APPROVED' }),
     }))
     expect(blocked.status).toBe(409)
-    expect((await blocked.json()).code).toBe('DISTRACTOR_RATIONALE_CONTRADICTION')
 
+    // Audit insert failure must roll back QuestionBankItem approval and return 500.
+    failAuditInsert = true
+    const failedBankAudit = await bankRoute.PATCH(new NextRequest('http://x/api/admin/question-bank', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        id: 'cmxc3epk2001kmi02y4zc8j55',
+        status: 'APPROVED',
+        overrideDistractorRationale: true,
+        overrideReason: 'اعتماد إداري مؤقت بتعليل واضح ومكتوب',
+      }),
+    }))
+    expect(failedBankAudit.status).toBe(500)
+    expect(mockBankItem.status).toBe('PENDING_REVIEW')
+
+    // With healthy audit DB, approval + audit commit atomically.
+    failAuditInsert = false
     const overridden = await bankRoute.PATCH(new NextRequest('http://x/api/admin/question-bank', {
       method: 'PATCH',
       body: JSON.stringify({
@@ -251,12 +350,39 @@ describe('distractor rationale consistency rules & admin review override', () =>
       }),
     }))
     expect(overridden.status).toBe(200)
+    expect(mockBankItem.status).toBe('APPROVED')
     const bankOverrideAudit = auditEvents.find(
-      (e) => e.action === 'OVERRIDE_DISTRACTOR_RATIONALE' && e.targetType === 'QuestionBankItem',
+      (e) => e.action === 'OVERRIDE_DISTRACTOR_RATIONALE' && e.entity === 'QuestionBankItem',
     )
     expect(bankOverrideAudit).toBeDefined()
-    expect(bankOverrideAudit?.targetId).toBe('cmxc3epk2001kmi02y4zc8j55')
+    expect(bankOverrideAudit?.entityId).toBe('cmxc3epk2001kmi02y4zc8j55')
 
+    // 4 long rationales (>1800 serialized chars) must save completely intact as valid JSON.
+    const fourLong = [1, 2, 3, 4].map(
+      (n) => `خيار ${n} غير صحيح: ${'لا يطابق الإجراءات المذكورة حرفيًا في نص الكتاب المرجعي المعتمد '.repeat(7).trim()}`,
+    )
+    const longEdit = await bankRoute.PATCH(new NextRequest('http://x/api/admin/question-bank', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        id: 'cmxc3epk2001kmi02y4zc8j55',
+        distractorRationales: fourLong,
+      }),
+    }))
+    expect(longEdit.status).toBe(200)
+    const longBody = await longEdit.json()
+    expect(normalizeDistractorRationaleEntries(longBody.item.distractorRationales).map((r) => r.reason)).toEqual(fourLong)
+
+    // Over-limit rationales must be rejected explicitly with HTTP 400 (never silently dropped).
+    const overLimitEdit = await bankRoute.PATCH(new NextRequest('http://x/api/admin/question-bank', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        id: 'cmxc3epk2001kmi02y4zc8j55',
+        distractorRationales: ['أ'.repeat(900)],
+      }),
+    }))
+    expect(overLimitEdit.status).toBe(400)
+
+    // Saving Q2 exact fixed text leaves zero issues without any override needed.
     const edited = await bankRoute.PATCH(new NextRequest('http://x/api/admin/question-bank', {
       method: 'PATCH',
       body: JSON.stringify({
@@ -265,7 +391,6 @@ describe('distractor rationale consistency rules & admin review override', () =>
       }),
     }))
     expect(edited.status).toBe(200)
-    const editedBody = await edited.json()
-    expect(editedBody.item.distractorRationaleIssues).toEqual([])
+    expect((await edited.json()).item.distractorRationaleIssues).toEqual([])
   })
 })

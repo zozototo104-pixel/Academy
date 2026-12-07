@@ -204,3 +204,80 @@ export function detectExamDistractorRationaleContradictions(
   }
   return { ok: details.length === 0, details, byQuestionId }
 }
+
+export type SafeSerializeResult =
+  | { ok: true; value: string | null }
+  | { ok: false; error: string }
+
+/**
+ * Serializes distractorRationales without ever slicing serialized JSON.
+ * Either returns a valid complete JSON string (or null when empty) or rejects
+ * over-limit input explicitly so rationales never silently disappear.
+ */
+export function serializeDistractorRationalesSafe(
+  raw: unknown,
+  options: { maxItems?: number; maxItemLength?: number; maxSerializedLength?: number } = {},
+): SafeSerializeResult {
+  const maxItems = options.maxItems ?? 6
+  const maxItemLength = options.maxItemLength ?? 800
+  const maxSerializedLength = options.maxSerializedLength ?? 4000
+  if (raw === null) return { ok: true, value: null }
+
+  let list: unknown[]
+  if (Array.isArray(raw)) {
+    list = raw
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!trimmed) return { ok: true, value: null }
+    try {
+      const parsed = JSON.parse(trimmed)
+      if (Array.isArray(parsed)) list = parsed
+      else return { ok: false, error: 'صيغة تبريرات الخيارات الخاطئة غير صالحة؛ يجب أن تكون قائمة نصوص أو عناصر تبرير.' }
+    } catch {
+      list = [trimmed]
+    }
+  } else {
+    return { ok: false, error: 'صيغة تبريرات الخيارات الخاطئة غير صالحة.' }
+  }
+
+  const cleaned: Array<string | { optionIndex?: number; option?: string; reason: string }> = []
+  for (const entry of list) {
+    if (typeof entry === 'string') {
+      const reason = entry.replace(/\s+/g, ' ').trim()
+      if (!reason) continue
+      if (reason.length > maxItemLength) {
+        return { ok: false, error: `تبرير أحد الخيارات أطول من الحد المسموح (${maxItemLength} حرفًا). اختصر الصياغة قبل الحفظ.` }
+      }
+      cleaned.push(reason)
+    } else if (entry && typeof entry === 'object') {
+      const rec = entry as Record<string, unknown>
+      const reason = String(rec.reason ?? '').replace(/\s+/g, ' ').trim()
+      if (!reason) continue
+      if (reason.length > maxItemLength) {
+        return { ok: false, error: `تبرير أحد الخيارات أطول من الحد المسموح (${maxItemLength} حرفًا). اختصر الصياغة قبل الحفظ.` }
+      }
+      const out: { optionIndex?: number; option?: string; reason: string } = { reason }
+      if (rec.optionIndex !== undefined && Number.isInteger(Number(rec.optionIndex))) out.optionIndex = Number(rec.optionIndex)
+      if (rec.option !== undefined) {
+        const optionText = String(rec.option).replace(/\s+/g, ' ').trim()
+        if (optionText) out.option = optionText.slice(0, 260)
+      }
+      cleaned.push(out)
+    }
+  }
+
+  if (cleaned.length > maxItems) {
+    return { ok: false, error: `عدد تبريرات الخيارات الخاطئة (${cleaned.length}) يتجاوز الحد الأقصى (${maxItems}).` }
+  }
+  if (!cleaned.length) return { ok: true, value: null }
+
+  const serialized = JSON.stringify(cleaned)
+  if (serialized.length > maxSerializedLength) {
+    return {
+      ok: false,
+      error: `مجموع تبريرات الخيارات الخاطئة أطول من الحد المسموح للحفظ (${maxSerializedLength} حرفًا بعد الترميز). اختصر الصياغة دون بتر.`,
+    }
+  }
+  return { ok: true, value: serialized }
+}
+

@@ -10,6 +10,7 @@ import { validateProgramExamPublicationReadiness } from '@/lib/program-exam-publ
 import {
   detectDistractorRationaleContradictions,
   detectExamDistractorRationaleContradictions,
+  serializeDistractorRationalesSafe,
 } from '@/lib/distractor-rationale-consistency'
 
 const REQUIRED_PUBLISHED_QUESTIONS = 80
@@ -170,7 +171,11 @@ export async function PATCH(req: NextRequest) {
       if (cognitiveSkill != null && VALID_SKILLS.has(String(cognitiveSkill))) data.cognitiveSkill = String(cognitiveSkill)
       if (difficulty != null && VALID_DIFFICULTIES.has(String(difficulty))) data.difficulty = String(difficulty)
       if (correctRationale != null) data.correctRationale = cleanInternalExamMeta(correctRationale, 1200)
-      if (distractorRationales != null) data.distractorRationales = cleanJsonArray(distractorRationales, 6)
+      if (distractorRationales !== undefined) {
+        const serialized = serializeDistractorRationalesSafe(distractorRationales)
+        if (!serialized.ok) return NextResponse.json({ error: serialized.error }, { status: 400 })
+        data.distractorRationales = serialized.value
+      }
       if (qualityFlags != null) data.qualityFlags = cleanJsonArray(qualityFlags, 12)
       if (reviewNotes != null) data.reviewNotes = cleanInternalExamMeta(reviewNotes, 1500)
       if (points != null && Number(points) > 0) data.points = Math.max(1, Math.min(50, Math.round(Number(points))))
@@ -181,6 +186,7 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (action === 'APPROVE' || action === 'REJECT') {
+      let rationaleOverrideDetail: string | null = null
       if (action === 'APPROVE') {
         const rationaleCheck = detectDistractorRationaleContradictions(existing)
         if (!rationaleCheck.ok) {
@@ -195,13 +201,7 @@ export async function PATCH(req: NextRequest) {
               { status: 409 },
             )
           }
-          await audit(
-            { id: admin.id, name: admin.name },
-            'OVERRIDE_DISTRACTOR_RATIONALE',
-            'ProgramQuestion',
-            questionId,
-            `${cleanOverrideReason} — ${rationaleCheck.reasons.join(' | ')}`,
-          )
+          rationaleOverrideDetail = `${cleanOverrideReason} — ${rationaleCheck.reasons.join(' | ')}`
         }
       }
       const approveData = action === 'APPROVE'
@@ -219,10 +219,30 @@ export async function PATCH(req: NextRequest) {
             status: 'REJECTED',
             rejectedReason: rejectedReason ? cleanInternalExamMeta(rejectedReason, 1000) : 'رفض إداري أثناء مراجعة الامتحان',
           }
-      await db.programQuestion.update({
-        where: { id: questionId },
-        data: approveData,
-      })
+      if (rationaleOverrideDetail) {
+        // Atomic commit: if mandatory override audit insert fails, rollback the question approval.
+        await db.$transaction(async (tx) => {
+          await tx.programQuestion.update({
+            where: { id: questionId },
+            data: approveData,
+          })
+          await tx.auditLog.create({
+            data: {
+              actorId: admin.id || null,
+              actorName: admin.name || 'النظام',
+              action: 'OVERRIDE_DISTRACTOR_RATIONALE',
+              entity: 'ProgramQuestion',
+              entityId: questionId,
+              details: rationaleOverrideDetail,
+            },
+          })
+        })
+      } else {
+        await db.programQuestion.update({
+          where: { id: questionId },
+          data: approveData,
+        })
+      }
       await db.programExam.update({ where: { id: existing.exam.id }, data: { totalPoints: await publishedTotalPoints(existing.exam.id) } }).catch(() => {})
       await audit(
         { id: admin.id, name: admin.name },
@@ -316,6 +336,7 @@ export async function POST(req: NextRequest) {
       await audit({ id: admin.id, name: admin.name }, 'OVERRIDE_COGNITIVE_DISTRIBUTION', 'ProgramExam', examId, `${overrideReason} — ${cognitive.details.join(' | ')}`)
     }
 
+    let rationaleOverrideDetail: string | null = null
     const rationaleAudit = detectExamDistractorRationaleContradictions(publicationCandidates)
     if (!rationaleAudit.ok) {
       if (!overrideDistractorRationale || overrideReason.length < 8) {
@@ -328,13 +349,7 @@ export async function POST(req: NextRequest) {
           { status: 409 },
         )
       }
-      await audit(
-        { id: admin.id, name: admin.name },
-        'OVERRIDE_DISTRACTOR_RATIONALE',
-        'ProgramExam',
-        examId,
-        `${overrideReason} — ${rationaleAudit.details.join(' | ')}`,
-      )
+      rationaleOverrideDetail = `${overrideReason} — ${rationaleAudit.details.join(' | ')}`
     }
 
     // اعتماد كل الأسئلة المعلقة بعد تنظيف أي تسميات تقنية تسربت من بنك المعرفة.
@@ -342,51 +357,97 @@ export async function POST(req: NextRequest) {
       where: { examId, status: 'PENDING_REVIEW' },
       select: { id: true, text: true, options: true, modelAnswer: true, sourceEvidence: true },
     })
-    for (const q of pendingQuestions) {
-      await db.programQuestion.update({
-        where: { id: q.id },
-        data: {
-          status: 'PUBLISHED',
-          text: cleanInternalExamMeta(q.text, 3000),
-          options: cleanOptions(q.options),
-          modelAnswer: q.modelAnswer ? cleanInternalExamMeta(q.modelAnswer, 4000) : q.modelAnswer,
-          sourceEvidence: q.sourceEvidence ? cleanInternalExamMeta(q.sourceEvidence, 2500) : q.sourceEvidence,
-          approvedBy: admin.id,
-          approvedAt: new Date(),
-          rejectedReason: null,
-        },
-      })
-    }
-    const result = { count: pendingQuestions.length }
-
-    const published = await db.programQuestion.count({ where: { examId, status: 'PUBLISHED' } })
     const requiredPublished = exam.generatedBy === 'QUESTION_BANK' ? 5 : REQUIRED_PUBLISHED_QUESTIONS
-    if (published < requiredPublished) {
+    const willBePublished = publicationCandidates.filter((q) => q.status === 'PUBLISHED' || q.status === 'PENDING_REVIEW')
+    if (willBePublished.length < requiredPublished) {
       return NextResponse.json(
-        { error: `عدد الأسئلة المعتمدة (${published}) لا يكفي لنشر الامتحان الكامل — المطلوب ${requiredPublished} سؤالاً. استخدم استكمال التوليد قبل النشر.` },
+        { error: `عدد الأسئلة المعتمدة (${willBePublished.length}) لا يكفي لنشر الامتحان الكامل — المطلوب ${requiredPublished} سؤالاً. استخدم استكمال التوليد قبل النشر.` },
         { status: 400 }
       )
     }
-
-    // إعادة حساب مجموع النقاط والمدة بعد الاعتماد
-    const publishedQuestions = await db.programQuestion.findMany({ where: { examId, status: 'PUBLISHED' }, select: { points: true } })
-    const totalPoints = publishedQuestions.reduce((s, q) => s + q.points, 0)
-    const totalQ = publishedQuestions.length
-    if (totalQ <= 0 || totalPoints <= 0) {
+    const plannedTotalPoints = willBePublished.reduce((s, q) => s + q.points, 0)
+    if (willBePublished.length <= 0 || plannedTotalPoints <= 0) {
       return NextResponse.json(
         { error: 'لا يمكن نشر الامتحان قبل وجود أسئلة منشورة بمجموع علامات أكبر من صفر.', code: 'EXAM_HAS_NO_QUESTIONS' },
         { status: 409 }
       )
     }
 
-    await db.programExam.update({
-      where: { id: examId },
-      data: {
-        status: 'READY',
-        totalPoints,
-        durationMin: Math.max(120, Math.min(240, Math.round(totalQ * 2))),
-      },
-    })
+    let result: { count: number }
+    let totalQ = 0
+    if (rationaleOverrideDetail) {
+      // Atomic publish + mandatory override audit: if auditLog insert fails,
+      // neither the pending questions nor the exam status are committed.
+      const txResult = await db.$transaction(async (tx) => {
+        for (const q of pendingQuestions) {
+          await tx.programQuestion.update({
+            where: { id: q.id },
+            data: {
+              status: 'PUBLISHED',
+              text: cleanInternalExamMeta(q.text, 3000),
+              options: cleanOptions(q.options),
+              modelAnswer: q.modelAnswer ? cleanInternalExamMeta(q.modelAnswer, 4000) : q.modelAnswer,
+              sourceEvidence: q.sourceEvidence ? cleanInternalExamMeta(q.sourceEvidence, 2500) : q.sourceEvidence,
+              approvedBy: admin.id,
+              approvedAt: new Date(),
+              rejectedReason: null,
+            },
+          })
+        }
+        const txPublishedQuestions = await tx.programQuestion.findMany({ where: { examId, status: 'PUBLISHED' }, select: { points: true } })
+        const txTotalPoints = txPublishedQuestions.reduce((s, q) => s + q.points, 0)
+        const txTotalQ = txPublishedQuestions.length
+        await tx.programExam.update({
+          where: { id: examId },
+          data: {
+            status: 'READY',
+            totalPoints: txTotalPoints,
+            durationMin: Math.max(120, Math.min(240, Math.round(txTotalQ * 2))),
+          },
+        })
+        await tx.auditLog.create({
+          data: {
+            actorId: admin.id || null,
+            actorName: admin.name || 'النظام',
+            action: 'OVERRIDE_DISTRACTOR_RATIONALE',
+            entity: 'ProgramExam',
+            entityId: examId,
+            details: rationaleOverrideDetail,
+          },
+        })
+        return { count: pendingQuestions.length, totalQ: txTotalQ }
+      })
+      result = { count: txResult.count }
+      totalQ = txResult.totalQ
+    } else {
+      for (const q of pendingQuestions) {
+        await db.programQuestion.update({
+          where: { id: q.id },
+          data: {
+            status: 'PUBLISHED',
+            text: cleanInternalExamMeta(q.text, 3000),
+            options: cleanOptions(q.options),
+            modelAnswer: q.modelAnswer ? cleanInternalExamMeta(q.modelAnswer, 4000) : q.modelAnswer,
+            sourceEvidence: q.sourceEvidence ? cleanInternalExamMeta(q.sourceEvidence, 2500) : q.sourceEvidence,
+            approvedBy: admin.id,
+            approvedAt: new Date(),
+            rejectedReason: null,
+          },
+        })
+      }
+      result = { count: pendingQuestions.length }
+      const publishedQuestions = await db.programQuestion.findMany({ where: { examId, status: 'PUBLISHED' }, select: { points: true } })
+      const totalPoints = publishedQuestions.reduce((s, q) => s + q.points, 0)
+      totalQ = publishedQuestions.length
+      await db.programExam.update({
+        where: { id: examId },
+        data: {
+          status: 'READY',
+          totalPoints,
+          durationMin: Math.max(120, Math.min(240, Math.round(totalQ * 2))),
+        },
+      })
+    }
     const publishedExam = await db.programExam.findUnique({
       where: { id: examId },
       select: { id: true, status: true, totalPoints: true, durationMin: true },
