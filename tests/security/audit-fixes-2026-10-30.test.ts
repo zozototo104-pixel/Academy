@@ -121,6 +121,8 @@ const fakeDb: any = {
   aiLiveCredit: { findFirst: async () => null },
   agentApplication: { findUnique: async () => null },
   certificate: { create: async (args: any) => ({ id: 'c1', ...args.data }) },
+  learningCohortRefundPaymentClaim: { findMany: async () => [] },
+  learningCohortRefundRequest: { findMany: async () => [] },
 }
 
 mock.module('@/lib/db', () => ({ db: fakeDb }))
