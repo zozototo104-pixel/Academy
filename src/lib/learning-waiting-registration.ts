@@ -16,6 +16,17 @@ export function waitingFinanceReady(payments: FinancialRow[], price: number, app
 
 type Reservation = { admissionId: string; userId: string; programId: string }
 
+// A pending settlement must not reuse the same program's reserved seat.
+// Keep payment receipts unchanged: a refund request is not a payment reversal.
+export async function cohortRefundBlockedUsers(tx: Prisma.TransactionClient, programId: string, userIds: string[]): Promise<Set<string>> {
+  if (!userIds.length) return new Set()
+  const rows = await tx.learningCohortRefundRequest.findMany({
+    where: { programId, userId: { in: [...new Set(userIds)] }, status: { in: ['REQUESTED', 'APPROVED'] } },
+    select: { userId: true },
+  })
+  return new Set(rows.map(row => row.userId))
+}
+
 export async function eligibleWaitingAdmissions(tx: Prisma.TransactionClient, programId: string, reservations: Reservation[]) {
   const owners = new Map(reservations.filter(row => row.programId === programId).map(row => [row.admissionId, row.userId]))
   const ids = [...owners.keys()]
@@ -33,7 +44,8 @@ export async function eligibleWaitingAdmissions(tx: Prisma.TransactionClient, pr
     select: { admissionId: true, status: true, approvedInitialAmount: true },
   }) : []
   const byAdmission = new Map(appeals.map(appeal => [appeal.admissionId, appeal]))
-  const eligible = applications.filter(app => app.userId === owners.get(app.id) &&
+  const blocked = await cohortRefundBlockedUsers(tx, programId, [...owners.values()])
+  const eligible = applications.filter(app => app.userId === owners.get(app.id) && app.userId !== null && !blocked.has(app.userId) &&
     waitingFinanceReady(app.payments, app.programRef?.price ?? 0, byAdmission.get(app.id) ?? null))
   return new Map(eligible.map(app => [app.id, app]))
 }
