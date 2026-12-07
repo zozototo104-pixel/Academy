@@ -83,12 +83,14 @@ export function verifiedPaidTuitionCents(
 }
 
 // Refund due when a member leaves a cohort. A started cohort refunds
-// nothing. Before the start, the paid tuition refunds minus the $30 seat
-// reservation fee, which is never refunded — so a payment below $30
-// refunds nothing.
+// nothing. Before the start, the paid tuition refunds in full. The $30
+// seat reservation fee is a separate APPLICATION_FEE invoice, already
+// excluded from paid tuition by verifiedPaidTuitionCents, so it is NOT
+// deducted again here — deducting it from the tuition would double-count
+// it (a $500 tuition would wrongly refund $470 instead of $500).
 export function refundDueCents(input: { cohortStarted: boolean; paidTuitionCents: number }): number {
   if (input.cohortStarted) return 0
-  return Math.max(0, input.paidTuitionCents - SEAT_RESERVATION_FEE_CENTS)
+  return Math.max(0, input.paidTuitionCents)
 }
 
 // The refund is paid within 30 days of the refund request.

@@ -34,11 +34,11 @@ test('financial rule constants are $30 fees and a 30-day refund window', () => {
   expect(REFUND_WINDOW_DAYS).toBe(30)
 })
 
-test('refund is zero once the cohort has started, otherwise paid tuition minus the $30 seat fee', () => {
+test('refund is zero once the cohort has started, otherwise the full paid tuition', () => {
   expect(refundDueCents({ cohortStarted: true, paidTuitionCents: 50000 })).toBe(0)
-  expect(refundDueCents({ cohortStarted: false, paidTuitionCents: 50000 })).toBe(47000)
-  expect(refundDueCents({ cohortStarted: false, paidTuitionCents: 3000 })).toBe(0)
-  expect(refundDueCents({ cohortStarted: false, paidTuitionCents: 2000 })).toBe(0)
+  expect(refundDueCents({ cohortStarted: false, paidTuitionCents: 50000 })).toBe(50000)
+  expect(refundDueCents({ cohortStarted: false, paidTuitionCents: 3000 })).toBe(3000)
+  expect(refundDueCents({ cohortStarted: false, paidTuitionCents: 2000 })).toBe(2000)
   expect(refundDueCents({ cohortStarted: false, paidTuitionCents: 0 })).toBe(0)
 })
 

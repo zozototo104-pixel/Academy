@@ -37,6 +37,11 @@ const edit = async (cohortId: string, revision: number, action: string, extra: R
   }))
   return { status: res.status, body: await res.json().catch(() => null) as any }
 }
+// Fail with the route's error body attached, so a wrong status is diagnosable
+// from the log instead of only showing "expected 200, got 400".
+const mustBe = (res: { status: number; body: unknown }, expected: number) => {
+  if (res.status !== expected) throw new Error(`expected HTTP ${expected}, got ${res.status}: ${JSON.stringify(res.body)}`)
+}
 const rev = async (cohortId: string) => (await db.learningCohort.findUniqueOrThrow({ where: { id: cohortId } })).revision
 const memberOf = async (cohortId: string, enrollmentId: string) =>
   db.learningCohortMember.findFirst({ where: { cohortId, enrollmentId, releasedAt: null } })
@@ -115,7 +120,7 @@ afterAll(async () => {
   const res = await edit(source, await rev(source), 'transfer', {
     targetCohortId: target, enrollmentId: enrollmentId(paid), reason: 'Student requested a later cohort',
   })
-  expect(res.status).toBe(200)
+  mustBe(res, 200)
   expect(res.body.transfer).toEqual({ targetCohortId: target, feeCents: 3000, feeCurrency: 'USD' })
   expect(await memberOf(target, enrollmentId(paid))).not.toBeNull()
   expect(await memberOf(source, enrollmentId(paid))).toBeNull()
@@ -155,7 +160,7 @@ afterAll(async () => {
   const res = await edit(source, await rev(source), 'defer', {
     enrollmentId: enrollmentId(grant), reason: 'Student defers to a later cohort',
   })
-  expect(res.status).toBe(200)
+  mustBe(res, 200)
   expect(res.body.deferral).toEqual({ feeCents: 3000, feeCurrency: 'USD' })
   expect(await memberOf(source, enrollmentId(grant))).toBeNull()
   const audit = await db.auditLog.findFirst({ where: { action: 'LEARNING_COHORT_MEMBER_DEFERRED', entityId: source } })
@@ -178,8 +183,8 @@ afterAll(async () => {
   actor = admin
   const before = Date.now()
   const res = await edit(source, await rev(source), 'remove', { enrollmentId: enrollmentId(paid2) })
-  expect(res.status).toBe(200)
-  expect(res.body.refund.dueCents).toBe(47000)
+  mustBe(res, 200)
+  expect(res.body.refund.dueCents).toBe(50000)
   expect(res.body.refund.currency).toBe('USD')
   const dueBy = new Date(res.body.refund.dueBy).getTime()
   expect(dueBy - before).toBeGreaterThanOrEqual(30 * 86400_000 - 60_000)
@@ -189,16 +194,16 @@ afterAll(async () => {
     where: { action: 'LEARNING_COHORT_UPDATED', entityId: source },
     orderBy: { createdAt: 'desc' },
   })
-  expect(JSON.parse(String(audit!.details)).refund).toMatchObject({ dueCents: 47000 })
+  expect(JSON.parse(String(audit!.details)).refund).toMatchObject({ dueCents: 50000 })
 
   // Unverified paid tuition never produces a fabricated refund number.
   const unverifiedRes = await edit(source, await rev(source), 'remove', { enrollmentId: enrollmentId(unverified) })
-  expect(unverifiedRes.status).toBe(200)
+  mustBe(unverifiedRes, 200)
   expect(unverifiedRes.body.refund).toEqual({ dueCents: null, reason: 'UNVERIFIED_PAYMENT' })
   expect(await memberOf(source, enrollmentId(unverified))).toBeNull()
 
   // No paid tuition at all refunds nothing.
   const fillerRes = await edit(fullTarget, await rev(fullTarget), 'remove', { enrollmentId: enrollmentId(filler) })
-  expect(fillerRes.status).toBe(200)
+  mustBe(fillerRes, 200)
   expect(fillerRes.body.refund.dueCents).toBe(0)
 })
