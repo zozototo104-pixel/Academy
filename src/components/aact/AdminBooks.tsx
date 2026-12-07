@@ -2186,7 +2186,31 @@ export function AdminBooksTab() {
   const patchUnitQuestion = async (questionId: string, status: 'APPROVED' | 'REJECTED', rejectedReason?: string) => {
     setQuestionBankBusy(questionId)
     try {
-      await api('/api/admin/question-bank', { method: 'PATCH', body: JSON.stringify({ id: questionId, status, rejectedReason }) })
+      const send = (overrideReason?: string) => api('/api/admin/question-bank', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          id: questionId,
+          status,
+          rejectedReason,
+          ...(overrideReason ? { overrideDistractorRationale: true, overrideReason } : {}),
+        }),
+      })
+      try {
+        await send()
+      } catch (e: any) {
+        const code = e?.code || e?.data?.code
+        if (status === 'APPROVED' && e?.status === 409 && code === 'DISTRACTOR_RATIONALE_CONTRADICTION') {
+          const reason = await askCognitiveOverride({
+            title: 'اعتماد سؤال بتعليل — تناقض تبرير المشتتات',
+            message: e.message || 'يوجد تناقض بين تبرير الخيارات الخاطئة والإجابة الصحيحة.',
+            details: Array.isArray(e?.data?.details) ? e.data.details : [],
+          })
+          if (!reason || reason.trim().length < 8) throw new Error('يجب كتابة تعليل واضح لا يقل عن 8 أحرف لاعتماد السؤال.')
+          await send(reason.trim())
+        } else {
+          throw e
+        }
+      }
       if (unitQuestionsUnit) await loadUnitQuestions(unitQuestionsUnit.id)
       if (programId) await refreshCurriculumUnits(programId)
     } catch (e: any) {
@@ -2411,7 +2435,31 @@ export function AdminBooksTab() {
   const updateQuestionBankStatus = async (id: string, status: QuestionBankItemRow['status']) => {
     setQuestionBankBusy(id)
     try {
-      const res = await api<{ item: QuestionBankItemRow }>('/api/admin/question-bank', { method: 'PATCH', body: JSON.stringify({ id, status }) })
+      const send = (overrideReason?: string) => api<{ item: QuestionBankItemRow }>('/api/admin/question-bank', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          id,
+          status,
+          ...(overrideReason ? { overrideDistractorRationale: true, overrideReason } : {}),
+        }),
+      })
+      let res: { item: QuestionBankItemRow }
+      try {
+        res = await send()
+      } catch (e: any) {
+        const code = e?.code || e?.data?.code
+        if (status === 'APPROVED' && e?.status === 409 && code === 'DISTRACTOR_RATIONALE_CONTRADICTION') {
+          const reason = await askCognitiveOverride({
+            title: 'اعتماد سؤال بتعليل — تناقض تبرير المشتتات',
+            message: e.message || 'يوجد تناقض بين تبرير الخيارات الخاطئة والإجابة الصحيحة.',
+            details: Array.isArray(e?.data?.details) ? e.data.details : [],
+          })
+          if (!reason || reason.trim().length < 8) throw new Error('يجب كتابة تعليل واضح لا يقل عن 8 أحرف لاعتماد السؤال.')
+          res = await send(reason.trim())
+        } else {
+          throw e
+        }
+      }
       setQuestionBankItems((prev) => prev.map((q) => q.id === id ? res.item : q))
       if (programId) await refreshQuestionBank(programId)
     } catch (e: any) {

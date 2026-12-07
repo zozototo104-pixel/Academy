@@ -25,6 +25,9 @@ mock.module('@/lib/notify', () => ({
 }))
 mock.module('@/lib/mailer', () => ({ emailExamPublished: async () => {} }))
 mock.module('@/lib/settings', () => ({ getSetting: async () => '50' }))
+const bankUpdates: Array<Record<string, unknown>> = []
+let mockBankItem: Record<string, unknown> = {}
+
 mock.module('@/lib/db', () => ({
   db: {
     programExam: {
@@ -46,11 +49,24 @@ mock.module('@/lib/db', () => ({
         return mockQuestion
       },
     },
+    questionBankItem: {
+      findUnique: async () => mockBankItem,
+      update: async ({ data }: { data: Record<string, unknown> }) => {
+        bankUpdates.push(data)
+        mockBankItem = { ...mockBankItem, ...data }
+        return mockBankItem
+      },
+    },
+    book: {
+      findFirst: async () => null,
+    },
   },
 }))
 
 const { PROGRAM_EXAM_BACKFILL_SYSTEM_PROMPT } = await import('@/lib/program-exam-assembly')
 const route = await import('@/app/api/admin/program-exam-questions/route')
+const bankRoute = await import('@/app/api/admin/question-bank/route')
+const bankDetailRoute = await import('@/app/api/admin/question-bank/[id]/route')
 
 describe('distractor rationale consistency rules & admin review override', () => {
   test('accepts the exact corrected Q2 rationale for a TF=true question without false positives', () => {
@@ -188,5 +204,68 @@ describe('distractor rationale consistency rules & admin review override', () =>
     expect(overrideAudit?.targetType).toBe('ProgramQuestion')
     expect(overrideAudit?.targetId).toBe('q-bad')
     expect(overrideAudit?.detail).toContain('تمت مراجعة الصياغة أكاديمياً')
+  })
+
+  test('QuestionBankItem detail GET and PATCH enforce distractor-rationale edit and audited override', async () => {
+    auditEvents.length = 0
+    bankUpdates.length = 0
+    mockBankItem = {
+      id: 'cmxc3epk2001kmi02y4zc8j55',
+      programId: 'qa-flex-cefb7bd4cb-classic',
+      bookId: null,
+      type: 'TF',
+      text: 'سؤال صح/خطأ من الكتاب',
+      options: JSON.stringify(['صح', 'خطأ']),
+      correctAnswer: '0',
+      cognitiveSkill: 'REMEMBER',
+      difficulty: 'EASY',
+      sourceBookTitle: 'Inventory Control in Practice',
+      distractorRationales: JSON.stringify(['العبارة خاطئة لأن الإجراءات المذكورة في النص تتطابق حرفياً مع ما ورد قبل عملية العد.']),
+      qualityFlags: '["SOURCE_GROUNDED"]',
+      reviewNotes: null,
+      status: 'PENDING_REVIEW',
+    }
+
+    const detailRes = await bankDetailRoute.GET(
+      new NextRequest('http://x/api/admin/question-bank/cmxc3epk2001kmi02y4zc8j55'),
+      { params: Promise.resolve({ id: 'cmxc3epk2001kmi02y4zc8j55' }) },
+    )
+    expect(detailRes.status).toBe(200)
+    const detailBody = await detailRes.json()
+    expect(detailBody.item.distractorRationaleIssues.length).toBeGreaterThan(0)
+
+    const blocked = await bankRoute.PATCH(new NextRequest('http://x/api/admin/question-bank', {
+      method: 'PATCH',
+      body: JSON.stringify({ id: 'cmxc3epk2001kmi02y4zc8j55', status: 'APPROVED' }),
+    }))
+    expect(blocked.status).toBe(409)
+    expect((await blocked.json()).code).toBe('DISTRACTOR_RATIONALE_CONTRADICTION')
+
+    const overridden = await bankRoute.PATCH(new NextRequest('http://x/api/admin/question-bank', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        id: 'cmxc3epk2001kmi02y4zc8j55',
+        status: 'APPROVED',
+        overrideDistractorRationale: true,
+        overrideReason: 'اعتماد إداري مؤقت بتعليل واضح ومكتوب',
+      }),
+    }))
+    expect(overridden.status).toBe(200)
+    const bankOverrideAudit = auditEvents.find(
+      (e) => e.action === 'OVERRIDE_DISTRACTOR_RATIONALE' && e.targetType === 'QuestionBankItem',
+    )
+    expect(bankOverrideAudit).toBeDefined()
+    expect(bankOverrideAudit?.targetId).toBe('cmxc3epk2001kmi02y4zc8j55')
+
+    const edited = await bankRoute.PATCH(new NextRequest('http://x/api/admin/question-bank', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        id: 'cmxc3epk2001kmi02y4zc8j55',
+        distractorRationales: [Q2_FIXED_RATIONALE],
+      }),
+    }))
+    expect(edited.status).toBe(200)
+    const editedBody = await edited.json()
+    expect(editedBody.item.distractorRationaleIssues).toEqual([])
   })
 })

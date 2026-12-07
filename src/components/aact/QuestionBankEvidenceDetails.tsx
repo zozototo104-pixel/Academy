@@ -4,12 +4,16 @@ import { useState } from 'react'
 import { api } from '@/lib/store'
 import { Button } from '@/components/ui/button'
 
+import { normalizeDistractorRationaleEntries } from '@/lib/distractor-rationale-consistency'
+
 type Evidence = {
   id: string
   sourceEvidence?: string | null
   sourceBookTitle?: string | null
   linkedBookTitle?: string | null
   sourceLocator?: string | null
+  distractorRationales?: string | null
+  distractorRationaleIssues?: string[]
   programExamCognitiveSkillAllowed?: boolean
   verification?: {
     provider: string | null
@@ -43,6 +47,7 @@ export function QuestionBankEvidenceDetails({ questionId }: { questionId: string
   }
 
   const verification = item?.verification
+  const distractorEntries = item ? normalizeDistractorRationaleEntries(item.distractorRationales) : []
   return <div className="mt-2 min-w-0 space-y-2">
     <Button type="button" size="sm" variant="outline" aria-expanded={!!item} disabled={busy} onClick={toggle}>
       {busy ? 'جارٍ تحميل الدليل…' : item ? 'إخفاء تفاصيل الدليل' : 'عرض الدليل الكامل والتحقق'}
@@ -54,6 +59,18 @@ export function QuestionBankEvidenceDetails({ questionId }: { questionId: string
       {item.sourceLocator && <p><strong>موضع الدليل:</strong> {item.sourceLocator}</p>}
       {item.programExamCognitiveSkillAllowed === false && <p className="text-amber-800">هذه المهارة المعرفية لا تدخل في اختيار أسئلة امتحان البرنامج، حتى لو اعتمدت السؤال في البنك.</p>}
       <p className="whitespace-pre-wrap" dir="auto"><strong>الدليل العلمي الكامل:</strong> {item.sourceEvidence || 'لا يوجد دليل مسجل.'}</p>
+      {distractorEntries.length > 0 && (
+        <div className="rounded-md bg-white/80 p-2 text-xs text-slate-700">
+          <p className="font-bold">تبرير الخيارات الخاطئة:</p>
+          {distractorEntries.map((entry, idx) => <p key={idx}>• {entry.reason}</p>)}
+        </div>
+      )}
+      {(item.distractorRationaleIssues?.length || 0) > 0 && (
+        <div role="alert" className="rounded-md border border-rose-300 bg-rose-50 p-2 text-xs font-bold text-rose-800">
+          <p>تناقض في تبرير المشتتات (يمكن التعديل أو الاعتماد بتعليل إداري):</p>
+          {item.distractorRationaleIssues!.map((issue, idx) => <p key={idx}>• {issue}</p>)}
+        </div>
+      )}
       {verification ? <>
         {verification.pending && <p><strong>التحقق معلّق</strong></p>}
         {(verification.provider || verification.model) && <p><strong>المحقق:</strong> {[verification.provider, verification.model].filter(Boolean).join(' · ')}</p>}
