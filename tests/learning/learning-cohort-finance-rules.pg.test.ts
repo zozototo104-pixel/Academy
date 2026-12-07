@@ -562,7 +562,7 @@ afterAll(async () => {
   await db.learningCohort.update({ where: { id: startedTarget }, data: { activatedAt: enrollment.createdAt } })
   await db.learningWaitingRegistration.create({ data: {
     admissionId: admissionId(startedMember), userId: startedMember.id, programId: pid,
-    cohortId: startedTarget, activatedAt: enrollment.createdAt,
+    cohortId: startedTarget, reservedAt: enrollment.createdAt, activatedAt: enrollment.createdAt,
   } })
   const laterId = admissionId(startedMember) + '-later'
   await db.admissionApplication.create({ data: {
