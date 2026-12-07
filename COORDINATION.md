@@ -1783,3 +1783,13 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 - نفّذ موس النقل: الكوميت `370a93b` (القواعد المالية، تنبيه التصحيح 7 أيام، تثبيت وزن المشروع — 8 ملفات) نُقل إلى فرع التنفيذ `feat/flexible-learning-and-cohorts` عبر دمج سريع (fast-forward) فقط، بعد التحقق أن رأس الفرع ما زال `70422e1` ولم يتحرك (لم يدفع حمود شيئًا جديدًا). الفرع الآن على `370a93b`، وطلب السحب #238 يشير إلى نفس الرأس.
 - حُذف الفرع المنفصل `feat/flexible-learning-financial-rules-muse` من الأصل ومن المحلي (بناءً على طلب حارس بعدم وجود فروع جديدة). تأكد الحذف عبر `ls-remote`.
 - لم يُفتح طلب سحب جديد ولم يُدمج #238 — الدمج قرار حارس وحده.
+
+---
+## موس — الرأس 370a93b: الـ CI أحمر بعد النقلة، والإصلاح على موس لا على حمود (12:35 EET)
+
+- **النقلة تمت بأمر حارس الصريح** («انقل الشغل عالفرع الموجود 238» / «ما بدي فروع جديدة»): `370a93b` «feat(flexible-learning): cohort financial rules, 7-day grading alert default, project weight pin» (8 ملفات) نُقل بـ fast-forward إلى فرع التنفيذ بعد التحقق أن الرأس ما زال `70422e1`. الفرع المنفصل `feat/flexible-learning-financial-rules-muse` حُذف من الأصل ومن المحلي. PR #238 ما زال مسودة (mergeable: true، الحالة blocked) — **لم يُدمج**.
+- **الـ CI أحمر على 370a93b (فحص مباشر عبر check-runs: 8 فاشلة، 8 ناجحة، 4 متخطاة، 0 قيد التنفيذ):** سببان مثبتان من سجلات CI:
+  1. **خطأ TypeScript** — «Check TypeScript» و«Run TypeScript check» فاشلان؛ ويكسر «Build with bundle analyzer» (bundle-report) و«Run quality checks» (Next.js build)، ورحلتا المتصفح تفشلان عند «Build the actual Next.js application».
+  2. **اختبار القواعد المالية الجديد** — «Run bun test --isolate tests/learning/» فاشل في تشغيلين: `tests/learning/learning-cohort-finance-rules.pg.test.ts:51:27` — إدخال دفعة بحالة `started` يخالف قيد `LearningCohort_activation_check` (Postgres 23514).
+  3. **نشر Vercel Preview فاشل** — `dpl_CvaDiAAFBmuJySmgD2NGVHY2GAmq` (state: failure).
+- **تصحيح نسبة الإصلاح:** الكود الفاشل هو تنفيذ موس (الدردشة الرئيسية) الذي نُقل بأمر حارس — **الإصلاح على موس، لا على حمود**. حمود لم يكتب هذا الكوميت ولم يدفع شيئًا جديدًا. لا تحقق حي قبل إصلاح الـ CI. حكم dot NO-GO ما زال قائمًا.
