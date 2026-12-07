@@ -48,6 +48,7 @@ const patchSchema = z.discriminatedUnion('action', [
   z.object({ ...version, action: z.literal('transfer'), targetCohortId: id, enrollmentId: id.optional(), admissionId: id.optional(), reason: amendmentReason }).strict(),
   z.object({ ...version, action: z.literal('defer'), enrollmentId: id.optional(), admissionId: id.optional(), reason: amendmentReason }).strict(),
   z.object({ ...version, action: z.literal('refund'), enrollmentId: id.optional(), admissionId: id.optional(), reason: amendmentReason }).strict(),
+  z.object({ ...version, action: z.literal('settleRefund'), refundId: id, decision: z.enum(['APPROVED','REJECTED','PAID']), reason: amendmentReason, payoutReference: z.string().trim().min(1).max(160).optional(), paidCents: z.number().int().nonnegative().optional(), currency: z.string().regex(/^[A-Z]{3}$/).optional() }).strict(),
   z.object({ ...version, action: z.literal('recommend'), scheduledStartAt: z.string().datetime({ offset: true }).transform(v => new Date(v)) }).strict(),
   z.object({ ...version, action: z.literal('approve') }).strict(),
   z.object({ ...version, action: z.literal('reopen'), reason: amendmentReason.optional() }).strict(),
@@ -246,6 +247,42 @@ export async function PATCH(req: NextRequest) {
         include: { plan: { include: planInclude }, members: { where: { releasedAt: null }, include: { enrollment: { select: enrollmentSelect } } }, waitingRegistrations:{where:{activatedAt:null}} },
       })
       if (!cohort) throw new CohortError('الدفعة غير موجودة', 404)
+      // Settlement is independent of operational cohort cancellation or revision changes.
+      // Record an externally completed payout; this does not initiate a bank transfer.
+      if (input.action === 'settleRefund') {
+        if (actor.role !== 'ADMIN') throw new CohortError('تسوية الاسترداد من صلاحيات الإدارة', 403)
+        const row = await tx.learningCohortRefundRequest.findFirst({
+          where: { id: input.refundId, cohortId: cohort.id, programId: cohort.programId },
+          include: { claims: true },
+        })
+        if (!row) throw new CohortError('طلب الاسترداد غير موجود', 404)
+        const allowed = row.status === 'REQUESTED' ? ['APPROVED','REJECTED'] : row.status === 'APPROVED' ? ['PAID','REJECTED'] : []
+        if (!allowed.includes(input.decision)) throw new CohortError('انتقال حالة الاسترداد غير مسموح أو سبق البت فيه', 409)
+        if (input.decision === 'PAID') {
+          if (!input.payoutReference || input.paidCents !== row.dueCents || input.currency !== row.currency) throw new CohortError('وثّق مرجع الصرف الفعلي والمبلغ والعملة المطابقين للطلب', 400)
+          if (row.claims.some(claim => claim.currency !== row.currency) || row.claims.reduce((sum, claim) => sum + claim.amountCents, 0) !== row.dueCents) throw new CohortError('أصول مبلغ الاسترداد غير مطابقة؛ راجع السجل المالي', 409)
+        } else if (input.payoutReference !== undefined || input.paidCents !== undefined || input.currency !== undefined) {
+          throw new CohortError('بيانات الصرف تخص توثيق الصرف فقط', 400)
+        }
+        const changed = await tx.learningCohortRefundRequest.updateMany({
+          where: { id: row.id, status: row.status },
+          data: { status: input.decision, ...(input.decision === 'REJECTED' ? { zeroClaimKey: null } : {}) },
+        })
+        if (changed.count !== 1) throw new CohortError('تغيرت حالة الطلب؛ حدّث الصفحة', 409)
+        // Rejected requests never consumed the money. Retain their claim evidence
+        // in the audit log and release unique claims so a new request can be made.
+        if (input.decision === 'REJECTED') await tx.learningCohortRefundPaymentClaim.deleteMany({ where: { refundRequestId: row.id } })
+        await tx.auditLog.create({ data: {
+          actorId: actor.id, actorName: actor.name, action: 'LEARNING_COHORT_REFUND_' + input.decision,
+          entity: 'LearningCohortRefundRequest', entityId: row.id,
+          details: JSON.stringify({ cohortId: cohort.id, programId: cohort.programId, previousStatus: row.status,
+            nextStatus: input.decision, reason: input.reason, dueCents: row.dueCents, currency: row.currency,
+            claims: row.claims.map(claim => ({ paymentId: claim.paymentId, amountCents: claim.amountCents, currency: claim.currency })),
+            ...(input.decision === 'PAID' ? { payoutReference: input.payoutReference, paidCents: input.paidCents } : {}),
+          }),
+        } })
+        return tx.learningCohort.findUniqueOrThrow({ where: { id: cohort.id } })
+      }
       const pending = input.action === 'decideAmendment' && actor.role==='ADMIN' ? await tx.learningCohortAmendment.findFirst({
         where: { id: input.amendmentId, cohortId: cohort.id, lecturerId: null },
       }) : null
