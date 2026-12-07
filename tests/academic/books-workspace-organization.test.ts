@@ -83,7 +83,12 @@ const ORIGINAL_API_CALL_COUNT = 79 // Reviewed 81-call baseline minus two unsafe
 // تحديث مقصود 2026-11-24 (PR #212، إصلاح الوحدات القديمة الخاطئة): أربعة
 // نداءات جديدة أُضيفت كفئة مراجَعة مستثناة — قائمة الوحدات المتضررة، وإعادة
 // توليد الوحدة كمسودة معاينة، واعتماد المعاينة، ورفضها. العدد يبقى 79.
-const ORIGINAL_API_DIGEST = '6d7014593582d1de6dda2823cd5837dd04e14af32ebbf5715e3fd434b1210bc9'
+// تحديث مقصود 2026-12-07 (PR #238، تجاوز تناقض تبرير المشتتات بتعليل):
+// العدد بقي 79، وكل أجسام الدوال المحمية بقيت مطابقة؛ وتعبيران فقط تغيّرا —
+// نداءا PATCH /api/admin/question-bank (patchUnitQuestion وupdateQuestionBankStatus)
+// يرسلان اختياريًا { overrideDistractorRationale: true, overrideReason } فقط بعد
+// رد 409 DISTRACTOR_RATIONALE_CONTRADICTION وكتابة تعليل إداري ≥ 8 أحرف.
+const ORIGINAL_API_DIGEST = '4c648ba73bea4c3307404d05702e0dcf72378b25695fbe980de8d290b05b5ced'
 
 function parseSource() {
   return ts.createSourceFile('AdminBooks.tsx', SOURCE, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
