@@ -6,6 +6,25 @@ import { requireUser } from '@/lib/auth'
 import { notifyLearningStaff } from '@/lib/learning-notices'
 import { eligibleWaitingAdmissions, readWaitingEligibility } from '@/lib/learning-waiting-registration'
 import { canActOnCohort, cohortScheduleErrors, eligibleCohortRegistration } from '@/lib/learning-cohort-policy'
+import {
+  COHORT_DEFERRAL_FEE_CENTS,
+  COHORT_TRANSFER_FEE_CENTS,
+  canDefer,
+  canTransfer,
+  hasActivePaymentArrangement,
+  readCohortMemberFinance,
+  refundDueBy,
+  refundDueCents,
+  verifiedPaidTuitionCents,
+  type TransferBlockReason,
+} from '@/lib/learning-cohort-finance-rules'
+
+const transferBlockMessages: Record<TransferBlockReason, string> = {
+  TARGET_ALREADY_STARTED: 'الدفعة المستهدفة بدأت دراستها؛ النقل قبل فتح الدفعة فقط',
+  TARGET_CANCELLED: 'الدفعة المستهدفة ملغاة',
+  TARGET_FULL: 'اكتمل الحد الأقصى للدفعة المستهدفة',
+  NO_PAYMENT_ARRANGEMENT: 'النقل يتطلب ترتيباً مالياً سارياً (دفع المبلغ المتفق عليه أو تقسيط نشط أو منحة)',
+}
 
 const id = z.string().trim().min(1).max(100)
 const createSchema = z.object({ programId: id, title: z.string().trim().min(1).max(160) }).strict()
@@ -20,6 +39,8 @@ const patchSchema = z.discriminatedUnion('action', [
   z.object({ ...version, action: z.literal('addWaiting'), admissionId: id }).strict(),
   z.object({ ...version, action: z.literal('removeWaiting'), admissionId: id }).strict(),
   z.object({ ...version, action: z.literal('remove'), enrollmentId: id }).strict(),
+  z.object({ ...version, action: z.literal('transfer'), targetCohortId: id, enrollmentId: id, reason: amendmentReason }).strict(),
+  z.object({ ...version, action: z.literal('defer'), enrollmentId: id, reason: amendmentReason }).strict(),
   z.object({ ...version, action: z.literal('recommend'), scheduledStartAt: z.string().datetime({ offset: true }).transform(v => new Date(v)) }).strict(),
   z.object({ ...version, action: z.literal('approve') }).strict(),
   z.object({ ...version, action: z.literal('reopen'), reason: amendmentReason.optional() }).strict(),
@@ -130,6 +151,11 @@ export async function PATCH(req: NextRequest) {
     const parsed = patchSchema.safeParse(await req.json().catch(() => null))
     if (!parsed.success) return fail('بيانات غير صالحة', 400)
     const input = parsed.data
+    // Financial outcomes computed inside the transaction, recorded in the
+    // audit log there and returned in the response (never a silent side effect).
+    let refund: { dueCents: number | null; dueBy?: string; currency?: string; reason?: string } | null = null
+    let transfer: { targetCohortId: string; feeCents: number; feeCurrency: string } | null = null
+    let deferral: { feeCents: number; feeCurrency: string } | null = null
     const updated = await db.$transaction(async tx => {
       const cohort = await tx.learningCohort.findFirst({
         where: { id: input.cohortId, ...(actor.role === 'SUPERVISOR' ? { plan: { supervisorId: actor.id } } : {}) },
@@ -270,6 +296,68 @@ export async function PATCH(req: NextRequest) {
       } else if (input.action === 'remove') {
         const result = await tx.learningCohortMember.updateMany({ where: { cohortId: cohort.id, enrollmentId: input.enrollmentId, releasedAt: null }, data: { releasedAt: now } })
         if (result.count !== 1) throw new CohortError('التسجيل غير موجود في الدفعة', 404)
+        // A removal settles the refund: paid tuition minus the non-refundable
+        // $30 seat fee, due within 30 days of this request. An activated
+        // cohort never reaches this branch (member changes are blocked once
+        // study has started), so the started-cohort refund of zero is
+        // enforced by that guard and by refundDueCents alike.
+        const memberEnrollment = await tx.enrollment.findUnique({ where: { id: input.enrollmentId }, select: { id: true, userId: true, programId: true } })
+        if (memberEnrollment) {
+          const finance = await readCohortMemberFinance(tx, { userId: memberEnrollment.userId, programId: memberEnrollment.programId, enrollmentId: memberEnrollment.id })
+          const paid = verifiedPaidTuitionCents(finance.payments)
+          refund = paid.ok
+            ? (() => {
+              const dueCents = refundDueCents({ cohortStarted: cohort.activatedAt !== null, paidTuitionCents: paid.cents })
+              return { dueCents, currency: paid.currency, ...(dueCents > 0 ? { dueBy: refundDueBy(now).toISOString() } : {}) }
+            })()
+            : { dueCents: null, reason: paid.reason }
+        }
+      } else if (input.action === 'transfer') {
+        if (actor.role !== 'ADMIN') throw new CohortError('النقل من صلاحيات الإدارة', 403)
+        const member = cohort.members.find(m => m.enrollmentId === input.enrollmentId)
+        if (!member) throw new CohortError('التسجيل غير موجود في الدفعة', 404)
+        if (input.targetCohortId === cohort.id) throw new CohortError('الدفعة المستهدفة هي نفس الدفعة', 400)
+        const target = await tx.learningCohort.findFirst({
+          where: { id: input.targetCohortId, programId: cohort.programId },
+          include: { plan: { include: planInclude }, members: { where: { releasedAt: null }, select: { enrollmentId: true } }, waitingRegistrations: { where: { activatedAt: null }, select: { admissionId: true } } },
+        })
+        if (!target) throw new CohortError('الدفعة المستهدفة غير موجودة', 404)
+        const memberEnrollment = await tx.enrollment.findUnique({ where: { id: input.enrollmentId }, select: { id: true, userId: true, programId: true } })
+        if (!memberEnrollment) throw new CohortError('التسجيل غير موجود', 404)
+        const finance = await readCohortMemberFinance(tx, { userId: memberEnrollment.userId, programId: memberEnrollment.programId, enrollmentId: memberEnrollment.id })
+        const gate = canTransfer({
+          target: { activatedAt: target.activatedAt, status: target.status, maximumStudents: target.maximumStudents, memberCount: target.members.length },
+          hasArrangement: hasActivePaymentArrangement(finance),
+        })
+        if (!gate.ok) throw new CohortError(transferBlockMessages[gate.reason], 409)
+        assertApprovedPlan(target.plan)
+        if (target.planRevision !== target.plan.revision) throw new CohortError('حدّث مرجع الخطة أولًا', 409)
+        if (target.waitingRegistrations.length) throw new CohortError('لا تخلط التسجيلات النشطة مع تسجيلات الانتظار', 409)
+        const enrollment = await tx.enrollment.findUnique({ where: { id: input.enrollmentId }, select: enrollmentSelect })
+        if (!enrollment || !eligibleCohortRegistration(enrollment, cohort.programId, now)) throw new CohortError('التسجيل غير مؤهل لهذه الدفعة', 400)
+        if (await tx.learningCohortMember.findFirst({ where: { cohortId: target.id, enrollmentId: enrollment.id, releasedAt: null }, select: { id: true } })) throw new CohortError('التسجيل مضاف إلى الدفعة المستهدفة بالفعل', 409)
+        const released = await tx.learningCohortMember.updateMany({ where: { cohortId: cohort.id, enrollmentId: enrollment.id, releasedAt: null }, data: { releasedAt: now } })
+        if (released.count !== 1) throw new CohortError('التسجيل غير موجود في الدفعة', 404)
+        await tx.learningCohortMember.upsert({ where: { cohortId_enrollmentId: { cohortId: target.id, enrollmentId: enrollment.id } }, create: { cohortId: target.id, enrollmentId: enrollment.id }, update: { releasedAt: null } })
+        const targetBumped = await tx.learningCohort.updateMany({ where: { id: target.id, revision: target.revision }, data: { revision: { increment: 1 } } })
+        if (targetBumped.count !== 1) throw new CohortError('تغيرت الدفعة المستهدفة؛ حدّث الصفحة', 409)
+        await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'LEARNING_COHORT_MEMBER_TRANSFERRED', entity: 'LearningCohort', entityId: target.id, details: JSON.stringify({ programId: cohort.programId, enrollmentId: enrollment.id, fromCohortId: cohort.id, toCohortId: target.id, feeCents: COHORT_TRANSFER_FEE_CENTS, feeCurrency: 'USD', reason: input.reason }) } })
+        transfer = { targetCohortId: target.id, feeCents: COHORT_TRANSFER_FEE_CENTS, feeCurrency: 'USD' }
+        notice = 'نقل طالب إلى دفعة أخرى'
+      } else if (input.action === 'defer') {
+        if (actor.role !== 'ADMIN') throw new CohortError('التأجيل من صلاحيات الإدارة', 403)
+        const member = cohort.members.find(m => m.enrollmentId === input.enrollmentId)
+        if (!member) throw new CohortError('التسجيل غير موجود في الدفعة', 404)
+        const memberEnrollment = await tx.enrollment.findUnique({ where: { id: input.enrollmentId }, select: { id: true, userId: true, programId: true } })
+        if (!memberEnrollment) throw new CohortError('التسجيل غير موجود', 404)
+        const finance = await readCohortMemberFinance(tx, { userId: memberEnrollment.userId, programId: memberEnrollment.programId, enrollmentId: memberEnrollment.id })
+        const gate = canDefer({ hasArrangement: hasActivePaymentArrangement(finance) })
+        if (!gate.ok) throw new CohortError('التأجيل يتطلب ترتيباً مالياً سارياً (دفع المبلغ المتفق عليه أو تقسيط نشط أو منحة)', 409)
+        const released = await tx.learningCohortMember.updateMany({ where: { cohortId: cohort.id, enrollmentId: memberEnrollment.id, releasedAt: null }, data: { releasedAt: now } })
+        if (released.count !== 1) throw new CohortError('التسجيل غير موجود في الدفعة', 404)
+        await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'LEARNING_COHORT_MEMBER_DEFERRED', entity: 'LearningCohort', entityId: cohort.id, details: JSON.stringify({ programId: cohort.programId, enrollmentId: memberEnrollment.id, feeCents: COHORT_DEFERRAL_FEE_CENTS, feeCurrency: 'USD', reason: input.reason }) } })
+        deferral = { feeCents: COHORT_DEFERRAL_FEE_CENTS, feeCurrency: 'USD' }
+        notice = 'تأجيل طالب إلى دفعة لاحقة'
       } else if (input.action === 'recommend' || input.action === 'approve') {
         const date = input.action === 'recommend' ? input.scheduledStartAt : cohort.scheduledStartAt
         if (!date) throw new CohortError('موعد البدء مطلوب', 400)
@@ -290,10 +378,10 @@ export async function PATCH(req: NextRequest) {
       }
       const result = await tx.learningCohort.updateMany({ where: { id: cohort.id, revision: input.revision, status: cohort.status }, data: { ...data, revision: { increment: 1 } } })
       if (result.count !== 1) throw new CohortError('تغيرت الدفعة؛ حدّث الصفحة', 409)
-      await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'LEARNING_COHORT_UPDATED', entity: 'LearningCohort', entityId: cohort.id, details: JSON.stringify({ action: input.action, previousStatus: cohort.status, previousRevision: cohort.revision, ...((input.action==='cancel'||input.action==='reopen')?{from:cohort.scheduledStartAt,to:input.action==='cancel'?cohort.scheduledStartAt:null,reason:input.reason,nextRevision:cohort.revision+1}:{}), ...('enrollmentId' in input ? { enrollmentId: input.enrollmentId } : {}), ...data }) } })
+      await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'LEARNING_COHORT_UPDATED', entity: 'LearningCohort', entityId: cohort.id, details: JSON.stringify({ action: input.action, previousStatus: cohort.status, previousRevision: cohort.revision, ...((input.action==='cancel'||input.action==='reopen')?{from:cohort.scheduledStartAt,to:input.action==='cancel'?cohort.scheduledStartAt:null,reason:input.reason,nextRevision:cohort.revision+1}:{}), ...('enrollmentId' in input ? { enrollmentId: input.enrollmentId } : {}), ...(refund ? { refund } : {}), ...(transfer ? { transfer } : {}), ...(deferral ? { deferral } : {}), ...data }) } })
       if (notice) await notifyLearningStaff(tx, cohort.plan.supervisorId, notice, 'برنامج «' + cohort.plan.program.titleAr + '» — دفعة «' + cohort.title + '». راجع الوضع الحالي في لوحة الخطط والدفعات.')
       return tx.learningCohort.findUniqueOrThrow({ where: { id: cohort.id } })
     }, { isolationLevel: 'Serializable' })
-    return NextResponse.json({ cohort: updated })
+    return NextResponse.json({ cohort: updated, ...(refund ? { refund } : {}), ...(transfer ? { transfer } : {}), ...(deferral ? { deferral } : {}) })
   } catch (error) { return handle(error) }
 }

@@ -63,7 +63,9 @@ async function run(request: NextRequest) {
   const lectureEvidenceReviews = await stage('lectureEvidenceReviews', () => scanLectureEvidenceReviews(db, new Date(), { budgetMs: 2_000 }))
   const resultRecommendationNotices = await stage('resultRecommendationNotices', () => scanUnnotifiedResultRecommendations(db, new Date(), { budgetMs: 2_000 }))
   const gradingNow = new Date()
-  const gradingCutoff = assignmentGradingCutoff(process.env.AACT_ASSIGNMENT_GRADING_ALERT_DAYS, gradingNow)
+  // Approved policy (2026-12-07): the 7-day grading alert is on by default.
+  // The environment setting only overrides the number of days.
+  const gradingCutoff = assignmentGradingCutoff(process.env.AACT_ASSIGNMENT_GRADING_ALERT_DAYS ?? '7', gradingNow)
   const assignmentGradingNotices = gradingCutoff
     ? await stage('assignmentGradingNotices', () => scanAssignmentGradingNotices(db, gradingNow, gradingCutoff, { budgetMs: 2_000 }))
     : null

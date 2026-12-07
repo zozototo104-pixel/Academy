@@ -2,7 +2,7 @@ import { enrollmentArchiveMode } from './enrollment-status'
 import type { PlanActor, StartPolicy } from './learning-plan-policy'
 
 export type CohortStatus = 'COLLECTING' | 'RECOMMENDED' | 'SCHEDULE_APPROVED' | 'CANCELLED'
-export type CohortAction = 'add' | 'remove' | 'addWaiting' | 'removeWaiting' | 'recommend' | 'approve' | 'reopen' | 'cancel' | 'refresh'
+export type CohortAction = 'add' | 'remove' | 'transfer' | 'defer' | 'addWaiting' | 'removeWaiting' | 'recommend' | 'approve' | 'reopen' | 'cancel' | 'refresh'
 export type CohortSettings = { startPolicy: StartPolicy; minimumStudents: number | null; maximumStudents: number | null; plannedStartAt: Date | null; planRevision: number }
 type Registration = Parameters<typeof enrollmentArchiveMode>[0] & { programId: string; user: { status: string; role: string } }
 

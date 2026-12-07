@@ -81,7 +81,7 @@ mock.module('@/lib/learning-material-alerts', () => ({ scanOverdueLearningMateri
 } }))
 let gradingNoticeLoadFails = false
 mock.module('@/lib/learning-assignment-grading-notices', () => ({
-  assignmentGradingCutoff: (setting: string | undefined, now: Date) => setting === '2' ? new Date(now.getTime() - 172_800_000) : null,
+  assignmentGradingCutoff: (setting: string | undefined, now: Date) => setting === '2' ? new Date(now.getTime() - 172_800_000) : setting === '7' ? new Date(now.getTime() - 604_800_000) : null,
   scanAssignmentGradingNotices: async () => {
     healthCalls.push('assignmentGradingNotices')
     if (gradingNoticeLoadFails) throw Error('synthetic assignment scan outage')
@@ -89,25 +89,27 @@ mock.module('@/lib/learning-assignment-grading-notices', () => ({
   },
 }))
 
-test('the authorized lifecycle skips unconfigured assignment alerts and reports an enabled failure', async () => {
+test('the authorized lifecycle defaults unconfigured assignment alerts to 7 days and reports an enabled failure', async () => {
   const prior = process.env.AACT_ASSIGNMENT_GRADING_ALERT_DAYS
   process.env.CRON_SECRET = 'fixture-secret'
   const url = 'http://x/api/cron/academic-lifecycle'
   const authorized = () => new NextRequest(url, { headers: { authorization: 'Bearer fixture-secret' } })
+  const gradingCalls = () => healthCalls.filter(call => call === 'assignmentGradingNotices').length
   try {
     delete process.env.AACT_ASSIGNMENT_GRADING_ALERT_DAYS
-    const skipped = await lifecycleRoute.GET(authorized())
-    expect(skipped.status).toBe(200)
-    expect(await skipped.json()).toMatchObject({ assignmentGradingNotices: null })
-    expect(healthCalls).not.toContain('assignmentGradingNotices')
-    expect(healthDb.setting.values.has('CRON_STATUS:academic-lifecycle:assignmentGradingNotices')).toBe(false)
+    const before = gradingCalls()
+    const defaulted = await lifecycleRoute.GET(authorized())
+    expect(defaulted.status).toBe(200)
+    expect(await defaulted.json()).toMatchObject({ assignmentGradingNotices: { notified: 0 } })
+    expect(gradingCalls()).toBe(before + 1)
+    expect(healthDb.setting.values.has('CRON_STATUS:academic-lifecycle:assignmentGradingNotices')).toBe(true)
     process.env.AACT_ASSIGNMENT_GRADING_ALERT_DAYS = '2'
     expect((await lifecycleRoute.GET(new NextRequest(url))).status).toBe(401)
-    expect(healthCalls).not.toContain('assignmentGradingNotices')
+    expect(gradingCalls()).toBe(before + 1)
     gradingNoticeLoadFails = true
     const failed = await lifecycleRoute.GET(authorized())
     expect(failed.status).toBe(503)
-    expect(healthCalls.filter(call => call === 'assignmentGradingNotices')).toHaveLength(1)
+    expect(gradingCalls()).toBe(before + 2)
     expect(await failed.json()).toMatchObject({ stages: { assignmentGradingNotices: { ok: false, errors: 1 } } })
   } finally {
     gradingNoticeLoadFails = false
