@@ -161,7 +161,7 @@ export function canDefer(input: { hasArrangement: boolean }):
 }
 
 // ---- Database read (mirrors the cohort finance route) ---------------------
-// Reads the financial evidence for one enrolled cohort member: the latest
+// Reads the financial evidence for one enrolled cohort member: the evidenced
 // admission's payments, any direct enrollment payments, the latest open
 // installment appeal, the full-scholarship flag, and the program price.
 // Payments are deduplicated by id because the same invoice can be linked
@@ -182,13 +182,43 @@ export type CohortMemberFinance = {
   scholarshipFull: boolean
 }
 
+export class CohortFinanceOriginError extends Error {
+  constructor() { super('COHORT_FINANCE_ORIGIN_UNVERIFIED') }
+}
+
 export async function readCohortMemberFinance(
   tx: Prisma.TransactionClient,
   input: { userId: string; programId: string; enrollmentId: string },
 ): Promise<CohortMemberFinance> {
-  const admission = await tx.admissionApplication.findFirst({
-    where: { userId: input.userId, programId: input.programId },
-    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+  const enrollment = await tx.enrollment.findFirst({
+    where: { id: input.enrollmentId, userId: input.userId, programId: input.programId },
+    select: { createdAt: true },
+  })
+  if (!enrollment) throw new CohortFinanceOriginError()
+  const enrollmentPayments = await tx.payment.findMany({
+    where: { enrollmentId: input.enrollmentId },
+    select: { ...financePaymentSelect, admissionId: true },
+  })
+  // The deferred launch transaction creates Enrollment and activates the
+  // waiting reservation at exactly the same instant, with a cohort membership.
+  // The original membership remains evidence even if subsequently released.
+  const origin = await tx.learningWaitingRegistration.findFirst({
+    where: {
+      userId: input.userId, programId: input.programId, activatedAt: enrollment.createdAt,
+      cohort: { is: { programId: input.programId, activatedAt: enrollment.createdAt,
+        members: { some: { enrollmentId: input.enrollmentId } } } },
+    },
+    select: { admissionId: true },
+  })
+  const linkedIds = new Set(enrollmentPayments
+    .filter(p => ['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT'].includes(p.purpose) && p.admissionId)
+    .map(p => p.admissionId!))
+  if (origin) linkedIds.add(origin.admissionId)
+  if (linkedIds.size > 1) throw new CohortFinanceOriginError()
+  const linkedId = [...linkedIds][0]
+  const admissions = await tx.admissionApplication.findMany({
+    where: { userId: input.userId, programId: input.programId, ...(linkedId ? { id: linkedId } : {}) },
+    take: 2,
     select: {
       id: true,
       scholarshipFull: true,
@@ -196,10 +226,10 @@ export async function readCohortMemberFinance(
       programRef: { select: { price: true } },
     },
   })
-  const enrollmentPayments = await tx.payment.findMany({
-    where: { enrollmentId: input.enrollmentId },
-    select: financePaymentSelect,
-  })
+  // Preserve the old single-application case, but never guess the newest
+  // application when multiple candidates exist or an explicit link is invalid.
+  if (admissions.length > 1 || (linkedId && admissions.length !== 1)) throw new CohortFinanceOriginError()
+  const admission = admissions[0] ?? null
   const byId = new Map<string, CohortFinancePaymentRow>()
   for (const row of [...(admission?.payments ?? []), ...enrollmentPayments]) {
     const payment = row as unknown as CohortFinancePaymentRow
