@@ -121,6 +121,34 @@ function HistoryPagination({page,busy,onPage}:{page:HistoryPage;busy:boolean;onP
   </div>
 }
 
+function RefundSettlement({request,busy,act}:{request:RefundRequestRow;busy:boolean;act:(action:string,body:Record<string,unknown>)=>Promise<boolean>}) {
+  const [decision,setDecision]=useState<'APPROVED'|'REJECTED'|'PAID'|null>(null)
+  const [reason,setReason]=useState('')
+  const [reference,setReference]=useState('')
+  const [confirmed,setConfirmed]=useState(false)
+  if(!['REQUESTED','APPROVED'].includes(request.status))return null
+  const reset=()=>{setDecision(null);setReason('');setReference('');setConfirmed(false)}
+  return <div className="mt-2 space-y-2">
+    {!decision?<div className="flex flex-wrap gap-2">
+      {request.status==='REQUESTED'&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>setDecision('APPROVED')}>اعتماد طلب الاسترداد</Button>}
+      {request.status==='APPROVED'&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>setDecision('PAID')}>توثيق الصرف الفعلي</Button>}
+      <Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>setDecision('REJECTED')}>رفض طلب الاسترداد</Button>
+    </div>:<form className="space-y-2 rounded border p-2" onSubmit={async e=>{
+      e.preventDefault()
+      if(busy||!reason.trim()||(decision==='PAID'&&(!reference.trim()||!confirmed)))return
+      if(await act('settleRefund',{refundId:request.id,decision,reason:reason.trim(),...(decision==='PAID'?{payoutReference:reference.trim(),paidCents:request.dueCents,currency:request.currency}:{})}))reset()
+    }}>
+      <p className="font-bold">{decision==='PAID'?'توثيق صرف '+(request.dueCents/100).toFixed(2)+' '+request.currency+' (لا ينفذ تحويلًا ماليًا)':decision==='APPROVED'?'اعتماد طلب الاسترداد':'رفض طلب الاسترداد'}</p>
+      <label className="block space-y-1">سبب القرار<Input required maxLength={500} value={reason} disabled={busy} onChange={e=>setReason(e.target.value)}/></label>
+      {decision==='PAID'&&<>
+        <label className="block space-y-1">مرجع إثبات الصرف<Input required maxLength={160} value={reference} disabled={busy} onChange={e=>setReference(e.target.value)}/></label>
+        <label className="flex items-start gap-2"><input type="checkbox" required checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/>أؤكد أن المبلغ صُرف فعليًا خارج المنصة، أو أن الاستحقاق صفر.</label>
+      </>}
+      <div className="flex flex-wrap gap-2"><Button type="submit" size="sm" disabled={busy||!reason.trim()||(decision==='PAID'&&(!reference.trim()||!confirmed))}>تأكيد القرار</Button><Button type="button" size="sm" variant="ghost" disabled={busy} onClick={reset}>تراجع</Button></div>
+    </form>}
+  </div>
+}
+
 function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCohorts,admin,planApproved,candidates,waitingCandidates,deferred,busy,save,launch}: {
   programId:string;cohort:Cohort;otherMemberCohorts:Array<{id:string;title:string}>;otherWaitingCohorts:Array<{id:string;title:string}>;admin:boolean;planApproved:boolean;candidates:Candidate[];waitingCandidates:WaitingCandidate[];deferred:boolean;busy:boolean
   launch:()=>Promise<boolean>
@@ -271,7 +299,9 @@ function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCohorts,a
             <Badge variant="outline">{refundStatusLabels[req.status]??req.status}</Badge>
           </div>
           <p className="text-slate-600">السبب: {req.reason}</p>
+          <p className="break-all text-slate-500">مرجع الطلب: {req.id}</p>
           <p className="text-slate-500">تاريخ الطلب: {new Date(req.createdAt).toLocaleDateString('ar-EG')}{req.dueBy?` · الاستحقاق خلال 30 يومًا حتى ${new Date(req.dueBy).toLocaleDateString('ar-EG')}`:''}</p>
+          <RefundSettlement request={req} busy={busy||historyBusy} act={act}/>
         </div>)}
         <HistoryPagination page={refundHistory} busy={busy||historyBusy} onPage={page=>void loadHistory('refund',page)}/>
       </div>
@@ -337,6 +367,8 @@ export function LearningCohortsWorkspace({programId,planApproved,admin}:{program
         setNotice(`تم تأجيل الطالب وإصدار فاتورة رسوم التأجيل (${result.deferral.feeInvoiceNo}) بقيمة ${(result.deferral.feeCents/100).toFixed(2)} ${result.deferral.feeCurrency}.`)
       }else if(result?.refund){
         setNotice(`تم تسجيل طلب الاسترداد بقيمة ${(result.refund.dueCents/100).toFixed(2)} ${result.refund.currency}${result.refund.dueBy?` (الاستحقاق حتى ${new Date(result.refund.dueBy).toLocaleDateString('ar-EG')})`:''}.`)
+      }else if(body.action==='settleRefund'){
+        setNotice('تم حفظ قرار تسوية الاسترداد في السجل المالي.')
       }else{
         setNotice('تم حفظ بيانات الدفعة.')
       }
