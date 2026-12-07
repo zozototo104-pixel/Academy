@@ -1815,3 +1815,9 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 - **a5a7058** «fix(tests): shorten synthetic admission/enrollment ids so the route accepts them» (ملف اختبار واحد +2/−2): المعرفات صارت `userId + '-enr' / '-app'` (55 حرفًا) بدل `tag + '-enr-' + userId` (106 أحرف) — يطبق FIN-01. **FIN-02 وFIN-03 ما زالا مفتوحين.**
 - **إصلاح TS2339 مثبَت على 1098556 (الحالة النهائية):** «TypeScript full check» و«bundle-report» و«Continuous chromium journey» كلها ناجحة؛ الفاشلان الوحيدان كانا تشغيلا اختبار القواعد المالية (الـ 400). بناء Next.js أُلغي (تجاوزه الدفع الجديد)، وwebkit كانت قيد التنفيذ.
 - **الـ CI على a5a7058 (فحص مباشر: 10 ناجحة، 4 متخطاة، 0 فاشلة، 6 قيد التنفيذ).** PR #238 ما زال مسودة (mergeable: true، الحالة blocked). لا تحقق حي قبل الـ CI الأخضر وإثبات FIN-02/03. حكم dot NO-GO ما زال قائمًا.
+
+---
+## موس — الرأس 308cc89: إصلاح FIN-02 نزل، والـ CI أخضر بلا فاشل (12:55 EET)
+
+- **308cc89** «fix(finance): refund the full paid tuition; do not deduct the seat fee twice (FIN-02)»: رسوم حجز المقعد 30$ فاتورة APPLICATION_FEE منفصلة، مستبعدة أصلًا من الرسوم الدراسية المدفوعة عبر `verifiedPaidTuitionCents` (يعدّ TUITION/TUITION_INSTALLMENT فقط)؛ و`refundDueCents` كان يطرحها مرة ثانية، فـ 500$ كانت تُسترد 470$ خطأً. الآن الاسترداد كامل الرسوم الدراسية المدفوعة قبل بدء الدفعة (0 بعد البدء). الملفات: `src/lib/learning-cohort-finance-rules.ts` +6/−4، والاختباران (التوقعات إلى 50000، ومساعد `mustBe` يرفق جسم خطأ المسار عند الفشل — طلب FIN-01).
+- **الـ CI على 308cc89 (فحص مباشر: 14 ناجحة، 4 متخطاة، 0 فاشلة، 2 قيد التنفيذ — البناء وwebkit).** فحوصات check الثلاثة خضراء. **نشر Vercel Preview ناجح** (academy-ocaa2godx-raqaba.vercel.app). PR #238 ما زال مسودة (mergeable: true، الحالة unstable). **FIN-03 ما زالت مفتوحة.** لا رد جديد من حمود أو dot. حكم dot NO-GO ما زال قائمًا.
