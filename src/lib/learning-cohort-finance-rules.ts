@@ -15,7 +15,7 @@
 // finance gate the platform already enforces at launch.
 import type { Prisma } from '@prisma/client'
 import { paymentAmountCents } from './money'
-import { waitingFinanceReady } from './learning-waiting-registration'
+import { waitingFinanceReady, withoutPaidRefundClaims } from './learning-waiting-registration'
 import { TUITION_PAYMENT_SELECT } from './tuition-installments'
 import { nextInvoiceNo } from './settings'
 
@@ -113,13 +113,15 @@ export function refundDueBy(requestedAt: Date): Date {
 // branches and adds the explicit full-grant branches.
 export function hasActivePaymentArrangement(input: {
   payments: readonly CohortFinancePaymentRow[]
+  availablePayments?: readonly CohortFinancePaymentRow[]
   price: number
   appeal: CohortInstallmentAppealRef
   scholarshipFull?: boolean
 }): boolean {
   if (input.scholarshipFull === true) return true
-  if (input.payments.some(p => p.waiverType === 'FULL_SCHOLARSHIP' && p.waiverStatus === 'APPROVED')) return true
-  const tuitionAndAdmissionPayments = input.payments.filter(
+  const available = input.availablePayments ?? input.payments
+  if (available.some(p => p.waiverType === 'FULL_SCHOLARSHIP' && p.waiverStatus === 'APPROVED')) return true
+  const tuitionAndAdmissionPayments = available.filter(
     p => p.purpose !== 'COHORT_TRANSFER_FEE' && p.purpose !== 'COHORT_DEFERRAL_FEE',
   )
   return waitingFinanceReady(tuitionAndAdmissionPayments, input.price, input.appeal)
@@ -177,6 +179,7 @@ const financePaymentSelect = {
 export type CohortMemberFinance = {
   admissionId: string | null
   payments: CohortFinancePaymentRow[]
+  availablePayments: CohortFinancePaymentRow[]
   price: number
   appeal: CohortInstallmentAppealRef
   scholarshipFull: boolean
@@ -245,6 +248,7 @@ export async function readCohortMemberFinance(
   return {
     admissionId: admission?.id ?? null,
     payments: [...byId.values()],
+    availablePayments: await withoutPaidRefundClaims(tx, [...byId.values()]),
     price: admission?.programRef?.price ?? 0,
     appeal: appeal ? { status: appeal.status, approvedInitialAmount: appeal.approvedInitialAmount } : null,
     scholarshipFull: admission?.scholarshipFull === true,
@@ -280,6 +284,7 @@ export async function readAdmissionFinance(
   return {
     admissionId: admission.id,
     payments: [...byId.values()],
+    availablePayments: await withoutPaidRefundClaims(tx, [...byId.values()]),
     price: admission.programRef?.price ?? 0,
     appeal: appeal ? { status: appeal.status, approvedInitialAmount: appeal.approvedInitialAmount } : null,
     scholarshipFull: admission.scholarshipFull === true,
