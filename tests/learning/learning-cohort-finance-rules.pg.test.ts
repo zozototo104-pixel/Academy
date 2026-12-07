@@ -473,6 +473,13 @@ afterAll(async () => {
     })
     mustBe(wMoveRef, 200)
     expect(wMoveRef.body.refund.dueCents).toBe(50000)
+    // Paid receipts remain intact, but a pending refund cannot fund another seat.
+    const rebook = await edit(wSrc, await rev(wSrc), 'addWaiting', { admissionId: wMove.id + '-app' })
+    expect(rebook.status).toBe(409)
+    expect((await db.learningWaitingRegistration.findUniqueOrThrow({ where: { admissionId: wMove.id + '-app' } })).cohortId).toBeNull()
+    const candidates = await api.GET(new NextRequest(`http://localhost/api/learning-cohorts?programId=${wPid}&candidates=1`))
+    const candidateBody = await candidates.json() as { waitingCandidates: Array<{ admissionId: string }> }
+    expect(candidateBody.waitingCandidates.some(row => row.admissionId === wMove.id + '-app')).toBe(false)
     expect((await edit(wSrc, await rev(wSrc), 'refund', {
       admissionId: wMove.id + '-app', reason: 'Cross-cohort duplicate waiting refund',
     })).status).toBe(409)
@@ -507,7 +514,24 @@ afterAll(async () => {
     const admWGet = await api.GET(new NextRequest(`http://localhost/api/learning-cohorts?programId=${wPid}`))
     const admWBody = await admWGet.json() as { cohorts: Array<{ id: string; releasedWaiting?: unknown[] }> }
     expect(admWBody.cohorts.find(c => c.id === wCancelC)?.releasedWaiting?.length).toBe(1)
+    // More than one page of history must remain accessible to admin only.
+    await db.learningCohortRefundRequest.createMany({ data: Array.from({length: 51}, (_, i) => ({
+      cohortId: wCancelC, programId: wPid, userId: wCanc.id, admissionId: wCanc.id + '-app',
+      dueCents: 0, currency: 'USD', status: 'REJECTED', reason: 'Synthetic pagination row ' + i, requestedById: admin.id,
+    })) })
+    const historyUrl = `http://localhost/api/learning-cohorts?programId=${wPid}&historyCohortId=${wCancelC}`
+    const page1 = await api.GET(new NextRequest(historyUrl))
+    const page2 = await api.GET(new NextRequest(historyUrl + '&refundPage=2'))
+    type HistoryResult = { cohorts: Array<{ refundRequests: Array<{id:string}>; refundHistory: {page:number;pageSize:number;total:number} }> }
+    const first = ((await page1.json()) as HistoryResult).cohorts[0]
+    const second = ((await page2.json()) as HistoryResult).cohorts[0]
+    expect(first.refundHistory).toEqual({page:1,pageSize:50,total:52})
+    expect(second.refundHistory).toEqual({page:2,pageSize:50,total:52})
+    expect(first.refundRequests.length).toBe(50)
+    expect(second.refundRequests.length).toBe(2)
+    expect(new Set([...first.refundRequests,...second.refundRequests].map(row=>row.id)).size).toBe(52)
     actor = supervisor
+    expect((await api.GET(new NextRequest(historyUrl))).status).toBe(403)
     const supWGet = await api.GET(new NextRequest(`http://localhost/api/learning-cohorts?programId=${wPid}`))
     const supWBody = await supWGet.json() as { cohorts: Array<{ releasedWaiting?: unknown; refundRequests?: unknown }> }
     for (const c of supWBody.cohorts) {
