@@ -232,8 +232,8 @@ export default function StudentReminderBanner({ enrollmentId, archiveMode, onRef
       </div>
     </div>
   ) : (
-    <Button type="button" size="sm" variant="outline" disabled={submitting} onClick={() => { setFormOpen(key); setFormDays(''); setFormReason('') }} className={compact ? 'h-8 border-slate-200 text-xs font-bold text-[#0f2b46] hover:bg-slate-50' : 'mt-2 h-9 border-red-300 text-xs font-black text-red-700 hover:bg-red-50'}>
-      {compact ? 'طلب تمديد البرنامج' : <><AlertTriangle className="ml-1 h-3.5 w-3.5" /> تقديم التماس {label}</>}
+    <Button type="button" size="sm" variant="outline" disabled={submitting} onClick={() => { setFormOpen(key); setFormDays(''); setFormReason('') }} className={compact ? 'h-auto min-h-8 max-w-full whitespace-normal border-slate-200 py-1.5 text-start text-xs font-bold leading-5 text-[#0f2b46] hover:bg-slate-50' : 'mt-2 h-auto min-h-9 max-w-full whitespace-normal border-red-300 py-1.5 text-start text-xs font-black leading-5 text-red-700 hover:bg-red-50'}>
+      {compact ? 'طلب تمديد البرنامج' : <><AlertTriangle className="ml-1 h-3.5 w-3.5 shrink-0" /> تقديم التماس {label}</>}
     </Button>
   )}</div>
   }
