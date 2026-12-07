@@ -2,7 +2,7 @@ import { enrollmentArchiveMode } from './enrollment-status'
 import type { PlanActor, StartPolicy } from './learning-plan-policy'
 
 export type CohortStatus = 'COLLECTING' | 'RECOMMENDED' | 'SCHEDULE_APPROVED' | 'CANCELLED'
-export type CohortAction = 'add' | 'remove' | 'transfer' | 'defer' | 'addWaiting' | 'removeWaiting' | 'recommend' | 'approve' | 'reopen' | 'cancel' | 'refresh'
+export type CohortAction = 'add' | 'remove' | 'transfer' | 'defer' | 'refund' | 'addWaiting' | 'removeWaiting' | 'recommend' | 'approve' | 'reopen' | 'cancel' | 'refresh'
 export type CohortSettings = { startPolicy: StartPolicy; minimumStudents: number | null; maximumStudents: number | null; plannedStartAt: Date | null; planRevision: number }
 type Registration = Parameters<typeof enrollmentArchiveMode>[0] & { programId: string; user: { status: string; role: string } }
 
@@ -23,6 +23,10 @@ export function canActOnCohort(actor: PlanActor, supervisorId: string, status: C
   if (action === 'approve') return status === 'RECOMMENDED'
   if (action === 'reopen') return status === 'RECOMMENDED' || status === 'SCHEDULE_APPROVED'
   if (action === 'cancel') return true
+  // A refund is a financial settlement, not a membership change: an admin
+  // may request it in any non-cancelled status (the route's activatedAt
+  // guard still blocks started cohorts, where the refund is zero).
+  if (action === 'refund') return true
   return status === 'COLLECTING'
 }
 

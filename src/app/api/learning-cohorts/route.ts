@@ -41,6 +41,7 @@ const patchSchema = z.discriminatedUnion('action', [
   z.object({ ...version, action: z.literal('remove'), enrollmentId: id }).strict(),
   z.object({ ...version, action: z.literal('transfer'), targetCohortId: id, enrollmentId: id, reason: amendmentReason }).strict(),
   z.object({ ...version, action: z.literal('defer'), enrollmentId: id, reason: amendmentReason }).strict(),
+  z.object({ ...version, action: z.literal('refund'), enrollmentId: id, reason: amendmentReason }).strict(),
   z.object({ ...version, action: z.literal('recommend'), scheduledStartAt: z.string().datetime({ offset: true }).transform(v => new Date(v)) }).strict(),
   z.object({ ...version, action: z.literal('approve') }).strict(),
   z.object({ ...version, action: z.literal('reopen'), reason: amendmentReason.optional() }).strict(),
@@ -153,7 +154,9 @@ export async function PATCH(req: NextRequest) {
     const input = parsed.data
     // Financial outcomes computed inside the transaction, recorded in the
     // audit log there and returned in the response (never a silent side effect).
-    let refund: { dueCents: number | null; dueBy?: string; currency?: string; reason?: string } | null = null
+    // FIN-03: `refund` is set only by the explicit `refund` action, never by
+    // `remove` — it always holds a confirmed amount, never a null/uncertain one.
+    let refund: { dueCents: number; dueBy?: string; currency: string; enrollmentId: string } | null = null
     let transfer: { targetCohortId: string; feeCents: number; feeCurrency: string } | null = null
     let deferral: { feeCents: number; feeCurrency: string } | null = null
     const updated = await db.$transaction(async tx => {
@@ -294,24 +297,12 @@ export async function PATCH(req: NextRequest) {
         const before = cohort.members.filter(m => eligibleCohortRegistration(m.enrollment, cohort.programId, now)).length
         if (cohort.minimumStudents !== null && before < cohort.minimumStudents && before + 1 >= cohort.minimumStudents) notice = 'اكتمل الحد الأدنى للدفعة'
       } else if (input.action === 'remove') {
+        // FIN-03: removal is operational only — it unlinks the member and
+        // settles no refund. A refund is a separate explicit `refund`
+        // request, so an unverified amount is never shown as a confirmed
+        // due amount here.
         const result = await tx.learningCohortMember.updateMany({ where: { cohortId: cohort.id, enrollmentId: input.enrollmentId, releasedAt: null }, data: { releasedAt: now } })
         if (result.count !== 1) throw new CohortError('التسجيل غير موجود في الدفعة', 404)
-        // A removal settles the refund: paid tuition minus the non-refundable
-        // $30 seat fee, due within 30 days of this request. An activated
-        // cohort never reaches this branch (member changes are blocked once
-        // study has started), so the started-cohort refund of zero is
-        // enforced by that guard and by refundDueCents alike.
-        const memberEnrollment = await tx.enrollment.findUnique({ where: { id: input.enrollmentId }, select: { id: true, userId: true, programId: true } })
-        if (memberEnrollment) {
-          const finance = await readCohortMemberFinance(tx, { userId: memberEnrollment.userId, programId: memberEnrollment.programId, enrollmentId: memberEnrollment.id })
-          const paid = verifiedPaidTuitionCents(finance.payments)
-          refund = paid.ok
-            ? (() => {
-              const dueCents = refundDueCents({ cohortStarted: cohort.activatedAt !== null, paidTuitionCents: paid.cents })
-              return { dueCents, currency: paid.currency, ...(dueCents > 0 ? { dueBy: refundDueBy(now).toISOString() } : {}) }
-            })()
-            : { dueCents: null, reason: paid.reason }
-        }
       } else if (input.action === 'transfer') {
         if (actor.role !== 'ADMIN') throw new CohortError('النقل من صلاحيات الإدارة', 403)
         const member = cohort.members.find(m => m.enrollmentId === input.enrollmentId)
@@ -358,6 +349,36 @@ export async function PATCH(req: NextRequest) {
         await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'LEARNING_COHORT_MEMBER_DEFERRED', entity: 'LearningCohort', entityId: cohort.id, details: JSON.stringify({ programId: cohort.programId, enrollmentId: memberEnrollment.id, feeCents: COHORT_DEFERRAL_FEE_CENTS, feeCurrency: 'USD', reason: input.reason }) } })
         deferral = { feeCents: COHORT_DEFERRAL_FEE_CENTS, feeCurrency: 'USD' }
         notice = 'تأجيل طالب إلى دفعة لاحقة'
+      } else if (input.action === 'refund') {
+        // FIN-03: a refund is a separate explicit request, never part of
+        // removal. The amount is calculated only when the payment is
+        // verified; an unverified payment fails with an explicit error
+        // instead of returning a null/uncertain amount as a confirmed due
+        // amount. One permanent audit record per (cohort, enrollment).
+        if (actor.role !== 'ADMIN') throw new CohortError('الاسترداد من صلاحيات الإدارة', 403)
+        const memberEnrollment = await tx.enrollment.findUnique({ where: { id: input.enrollmentId }, select: { id: true, userId: true, programId: true } })
+        if (!memberEnrollment || memberEnrollment.programId !== cohort.programId) throw new CohortError('التسجيل غير موجود', 404)
+        const memberRecord = await tx.learningCohortMember.findFirst({ where: { cohortId: cohort.id, enrollmentId: memberEnrollment.id }, select: { id: true } })
+        const waitingRecord = memberRecord ? null : await tx.learningWaitingRegistration.findFirst({ where: { cohortId: cohort.id, userId: memberEnrollment.userId, activatedAt: null }, select: { admissionId: true } })
+        if (!memberRecord && !waitingRecord) throw new CohortError('التسجيل غير مرتبط بهذه الدفعة', 404)
+        const existing = await tx.auditLog.findFirst({
+          where: { action: 'LEARNING_COHORT_REFUND_REQUESTED', entityId: cohort.id, details: { contains: `"enrollmentId":"${memberEnrollment.id}"` } },
+          select: { id: true },
+        })
+        if (existing) throw new CohortError('سبق طلب استرداد لهذا التسجيل في هذه الدفعة', 409)
+        const finance = await readCohortMemberFinance(tx, { userId: memberEnrollment.userId, programId: memberEnrollment.programId, enrollmentId: memberEnrollment.id })
+        const paid = verifiedPaidTuitionCents(finance.payments)
+        if (!paid.ok) throw new CohortError(`تعذر تأكيد مبلغ الاسترداد: المدفوعات غير موثّقة (${paid.reason})`, 409)
+        const dueCents = refundDueCents({ cohortStarted: cohort.activatedAt !== null, paidTuitionCents: paid.cents })
+        const dueBy = dueCents > 0 ? refundDueBy(now).toISOString() : undefined
+        refund = { dueCents, currency: paid.currency, enrollmentId: memberEnrollment.id, ...(dueBy ? { dueBy } : {}) }
+        await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'LEARNING_COHORT_REFUND_REQUESTED', entity: 'LearningCohort', entityId: cohort.id, details: JSON.stringify({ programId: cohort.programId, enrollmentId: memberEnrollment.id, dueCents, currency: paid.currency, ...(dueBy ? { dueBy } : {}), reason: input.reason }) } })
+        await notifyLearningStaff(tx, cohort.plan.supervisorId, 'طلب استرداد لطالب', 'برنامج «' + cohort.plan.program.titleAr + '» — دفعة «' + cohort.title + '». راجع طلب الاسترداد في ملف الدفعة.')
+        // A refund does not change the cohort itself, so it returns without
+        // bumping the revision (and without a second generic audit record —
+        // the LEARNING_COHORT_REFUND_REQUESTED row above is the one
+        // permanent record for this request).
+        return tx.learningCohort.findUniqueOrThrow({ where: { id: cohort.id } })
       } else if (input.action === 'recommend' || input.action === 'approve') {
         const date = input.action === 'recommend' ? input.scheduledStartAt : cohort.scheduledStartAt
         if (!date) throw new CohortError('موعد البدء مطلوب', 400)

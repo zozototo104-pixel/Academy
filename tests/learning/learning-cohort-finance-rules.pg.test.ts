@@ -18,7 +18,8 @@ const unpaid = { id: tag + 'u', role: 'STUDENT', name: 'Unpaid' }
 const grant = { id: tag + 'g', role: 'STUDENT', name: 'Grant' }
 const unverified = { id: tag + 'v', role: 'STUDENT', name: 'Unverified' }
 const filler = { id: tag + 'f', role: 'STUDENT', name: 'Filler' }
-const users = [admin, supervisor, paid, paid2, unpaid, grant, unverified, filler]
+const waiting = { id: tag + 'w', role: 'STUDENT', name: 'Waiting' }
+const users = [admin, supervisor, paid, paid2, unpaid, grant, unverified, filler, waiting]
 const ids = users.map(u => u.id)
 const source = tag + '-source'
 const target = tag + '-target'
@@ -65,7 +66,7 @@ beforeAll(async () => {
     userId: u.id, status: 'AWAITING_TUITION', ...extra,
   })
   await db.admissionApplication.createMany({ data: [
-    app(paid), app(paid2), app(unpaid), app(grant, { scholarshipFull: true }), app(unverified), app(filler),
+    app(paid), app(paid2), app(unpaid), app(grant, { scholarshipFull: true }), app(unverified), app(filler), app(waiting),
   ] })
   const fee = (u: { id: string }, status: string, waiverType?: string, waiverStatus?: string) => ({
     userId: u.id, admissionId: admissionId(u), purpose: 'APPLICATION_FEE', amount: 30, amountCents: 3000,
@@ -84,8 +85,9 @@ beforeAll(async () => {
     fee(grant, 'WAIVED', 'FULL_SCHOLARSHIP', 'APPROVED'),
     tuition(grant, 50000, 'WAIVED', false, 'FULL_SCHOLARSHIP', 'APPROVED'),
     fee(unverified, 'PAID'), tuition(unverified, 50000, 'PAID', false),
+    fee(waiting, 'PAID'), tuition(waiting, 50000, 'PAID', true),
   ] })
-  await db.enrollment.createMany({ data: [paid, paid2, unpaid, grant, unverified, filler].map(u => ({
+  await db.enrollment.createMany({ data: [paid, paid2, unpaid, grant, unverified, filler, waiting].map(u => ({
     id: enrollmentId(u), userId: u.id, programId: pid, status: 'ACTIVE',
   })) })
   await db.learningCohortMember.createMany({ data: [
@@ -96,10 +98,16 @@ beforeAll(async () => {
     { cohortId: source, enrollmentId: enrollmentId(unverified) },
     { cohortId: fullTarget, enrollmentId: enrollmentId(filler) },
   ] })
+  // Pre-launch waiting member (not a cohort member yet): linked to the
+  // source cohort only through a waiting registration.
+  await db.learningWaitingRegistration.create({ data: {
+    admissionId: admissionId(waiting), userId: waiting.id, programId: pid, cohortId: source,
+  } })
 })
 
 afterAll(async () => {
   if (url) {
+    await db.learningWaitingRegistration.deleteMany({ where: { cohortId: source } })
     await db.learningCohortMember.deleteMany({ where: { cohortId: { in: cohorts } } })
     await db.payment.deleteMany({ where: { admissionId: { startsWith: tag } } })
     await db.enrollment.deleteMany({ where: { id: { startsWith: tag } } })
@@ -179,31 +187,100 @@ afterAll(async () => {
   actor = admin
 })
 
-;(url ? test : test.skip)('removal settles the refund: paid tuition minus the $30 seat fee, due in 30 days', async () => {
+;(url ? test : test.skip)('removal only unlinks the member and returns no refund (FIN-03)', async () => {
   actor = admin
-  const before = Date.now()
   const res = await edit(source, await rev(source), 'remove', { enrollmentId: enrollmentId(paid2) })
   mustBe(res, 200)
-  expect(res.body.refund.dueCents).toBe(50000)
-  expect(res.body.refund.currency).toBe('USD')
-  const dueBy = new Date(res.body.refund.dueBy).getTime()
-  expect(dueBy - before).toBeGreaterThanOrEqual(30 * 86400_000 - 60_000)
-  expect(dueBy - before).toBeLessThanOrEqual(30 * 86400_000 + 60_000)
+  // FIN-03: removal is operational only — no refund is calculated or returned.
+  expect(res.body.refund).toBeUndefined()
+  expect(res.body.cohort).toBeDefined()
   expect(await memberOf(source, enrollmentId(paid2))).toBeNull()
   const audit = await db.auditLog.findFirst({
     where: { action: 'LEARNING_COHORT_UPDATED', entityId: source },
     orderBy: { createdAt: 'desc' },
   })
-  expect(JSON.parse(String(audit!.details)).refund).toMatchObject({ dueCents: 50000 })
+  expect(JSON.parse(String(audit!.details)).refund).toBeUndefined()
 
-  // Unverified paid tuition never produces a fabricated refund number.
+  // Removal still succeeds for an unverified member — and still returns no refund.
   const unverifiedRes = await edit(source, await rev(source), 'remove', { enrollmentId: enrollmentId(unverified) })
   mustBe(unverifiedRes, 200)
-  expect(unverifiedRes.body.refund).toEqual({ dueCents: null, reason: 'UNVERIFIED_PAYMENT' })
+  expect(unverifiedRes.body.refund).toBeUndefined()
   expect(await memberOf(source, enrollmentId(unverified))).toBeNull()
 
-  // No paid tuition at all refunds nothing.
+  // Removal of a member with no paid tuition also returns no refund.
   const fillerRes = await edit(fullTarget, await rev(fullTarget), 'remove', { enrollmentId: enrollmentId(filler) })
   mustBe(fillerRes, 200)
+  expect(fillerRes.body.refund).toBeUndefined()
+  expect(await memberOf(fullTarget, enrollmentId(filler))).toBeNull()
+})
+
+;(url ? test : test.skip)('refund is a separate explicit request: verified amount only, never an unverified number (FIN-03)', async () => {
+  actor = admin
+  const before = Date.now()
+
+  // Happy path: paid2 was removed above, but a refund is still requestable
+  // for a released member — the refund is a financial settlement, not a
+  // membership change.
+  const res = await edit(source, await rev(source), 'refund', {
+    enrollmentId: enrollmentId(paid2), reason: 'Student left before the cohort started',
+  })
+  mustBe(res, 200)
+  expect(res.body.refund.dueCents).toBe(50000)
+  expect(res.body.refund.currency).toBe('USD')
+  expect(res.body.refund.enrollmentId).toBe(enrollmentId(paid2))
+  const dueBy = new Date(res.body.refund.dueBy).getTime()
+  expect(dueBy - before).toBeGreaterThanOrEqual(30 * 86400_000 - 60_000)
+  expect(dueBy - before).toBeLessThanOrEqual(30 * 86400_000 + 60_000)
+  // A refund does not unlink or relink anyone: paid2 stays released.
+  expect(await memberOf(source, enrollmentId(paid2))).toBeNull()
+  // One permanent record for this request.
+  const audit = await db.auditLog.findFirst({ where: { action: 'LEARNING_COHORT_REFUND_REQUESTED', entityId: source } })
+  expect(audit).not.toBeNull()
+  expect(JSON.parse(String(audit!.details))).toMatchObject({ dueCents: 50000, enrollmentId: enrollmentId(paid2) })
+
+  // A second refund for the same member is rejected — one record per request.
+  expect((await edit(source, await rev(source), 'refund', {
+    enrollmentId: enrollmentId(paid2), reason: 'Duplicate refund request',
+  })).status).toBe(409)
+
+  // Unverified payment: the request fails explicitly and returns NO
+  // confirmed due amount — never a 200 with a null/uncertain amount.
+  const unverifiedRes = await edit(source, await rev(source), 'refund', {
+    enrollmentId: enrollmentId(unverified), reason: 'Refund the unverified student',
+  })
+  expect(unverifiedRes.status).toBe(409)
+  expect(unverifiedRes.body.refund).toBeUndefined()
+  expect(JSON.stringify(unverifiedRes.body)).not.toContain('dueCents')
+
+  // No paid tuition at all refunds zero (a confirmed zero, not a null).
+  const fillerRes = await edit(fullTarget, await rev(fullTarget), 'refund', {
+    enrollmentId: enrollmentId(filler), reason: 'Refund the member with no payments',
+  })
+  mustBe(fillerRes, 200)
   expect(fillerRes.body.refund.dueCents).toBe(0)
+  expect(fillerRes.body.refund.currency).toBe('USD')
+  expect(fillerRes.body.refund.dueBy).toBeUndefined()
+
+  // Waiting / pre-launch: a refund for a waiting member works from the
+  // same financial path (cohort not started, paid tuition refunds in full).
+  const waitingRes = await edit(source, await rev(source), 'refund', {
+    enrollmentId: enrollmentId(waiting), reason: 'Refund the waiting student',
+  })
+  mustBe(waitingRes, 200)
+  expect(waitingRes.body.refund.dueCents).toBe(50000)
+  expect(waitingRes.body.refund.currency).toBe('USD')
+  // The waiting registration is untouched by a refund request.
+  expect(await db.learningWaitingRegistration.findUnique({ where: { admissionId: admissionId(waiting) } })).not.toBeNull()
+
+  // Supervisor cannot request a refund.
+  actor = supervisor
+  expect((await edit(target, await rev(target), 'refund', {
+    enrollmentId: enrollmentId(paid), reason: 'Supervisor refund',
+  })).status).toBe(403)
+  actor = admin
+
+  // An enrollment never associated with this cohort cannot be refunded.
+  expect((await edit(target, await rev(target), 'refund', {
+    enrollmentId: enrollmentId(unpaid), reason: 'Refund a stranger',
+  })).status).toBe(404)
 })
