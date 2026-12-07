@@ -97,7 +97,23 @@ function paymentMatches(payment: Record<string, any>, where: Record<string, any>
   return true
 }
 
+const cohortPaidRefundPaymentIds = new Set<string>()
+const cohortBlockedRefundKeys = new Set<string>()
+
 const db: any = {
+  learningCohortRefundPaymentClaim: {
+    findMany: async ({ where }: any) => {
+      const ids: string[] = Array.isArray(where?.paymentId?.in) ? where.paymentId.in : []
+      return ids.filter((id) => cohortPaidRefundPaymentIds.has(id)).map((paymentId) => ({ paymentId }))
+    },
+  },
+  learningCohortRefundRequest: {
+    findMany: async ({ where }: any) => {
+      const pid = where?.programId
+      const userIds: string[] = Array.isArray(where?.userId?.in) ? where.userId.in : []
+      return userIds.filter((uid) => cohortBlockedRefundKeys.has(`${pid}:${uid}`)).map((userId) => ({ userId }))
+    },
+  },
   scholarshipGrantOperation: {
     findUnique: async ({ where }: any) => scholarshipOperations.get(where.id) || null,
     groupBy: async ({ where }: any) => {
@@ -775,6 +791,8 @@ const { hasLifecycleFootprint, progressionGate } = await import('../../src/lib/p
 
 beforeEach(() => {
   delete process.env.SCHOLARSHIP_ORGANIZATION_ENABLED
+  cohortPaidRefundPaymentIds.clear()
+  cohortBlockedRefundKeys.clear()
   scholarshipDefinitions.clear()
   scholarshipOperations.clear()
   scholarshipLinks.clear()

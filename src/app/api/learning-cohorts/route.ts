@@ -142,7 +142,7 @@ export async function GET(req: NextRequest) {
                 orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
                 skip: (refundPage.data - 1) * historyPageSize,
                 take: historyPageSize,
-                select: { id: true, cohortId: true, enrollmentId: true, admissionId: true, dueCents: true, currency: true, dueBy: true, status: true, reason: true, createdAt: true },
+                select: { id: true, cohortId: true, userId: true, enrollmentId: true, admissionId: true, dueCents: true, currency: true, dueBy: true, status: true, reason: true, createdAt: true },
               },
               waitingHistory: {
                 where: releasedWaitingWhere,
@@ -161,9 +161,53 @@ export async function GET(req: NextRequest) {
     const eligibleWaiting = await eligibleWaitingAdmissions(db, programId, rows.flatMap(row => row.waitingRegistrations))
     const blockedMembers = await cohortRefundBlockedUsers(db, programId, rows.flatMap(row => row.members.map(m => m.enrollment.userId)))
     const paidBlockedMembers = await cohortPaidRefundBlockedEnrollments(db, programId, rows.flatMap(row => row.members.map(m => m.enrollment)))
+    type RawRefundRow = { id: string; cohortId: string; userId: string; enrollmentId: string | null; admissionId: string | null; dueCents: number; currency: string; dueBy: Date | null; status: string; reason: string; createdAt: Date }
+    const allAdminRefunds: RawRefundRow[] = isAdmin
+      ? rows.flatMap(row => ('refundRequests' in row ? ((row as unknown as { refundRequests?: RawRefundRow[] }).refundRequests ?? []) : []))
+      : []
+    const refundUserNames = new Map<string, string>()
+    const refundAdmissionRefs = new Map<string, string>()
+    const refundPayoutRefs = new Map<string, string>()
+    if (isAdmin && allAdminRefunds.length) {
+      const refundUserIds = [...new Set(allAdminRefunds.map(r => r.userId).filter(Boolean))]
+      const refundAdmissionIds = [...new Set(allAdminRefunds.map(r => r.admissionId).filter((v): v is string => Boolean(v)))]
+      const paidRefundIds = [...new Set(allAdminRefunds.filter(r => r.status === 'PAID').map(r => r.id))]
+      const [refundUsers, refundAdmissions, payoutLogs] = await Promise.all([
+        refundUserIds.length ? db.user.findMany({ where: { id: { in: refundUserIds } }, select: { id: true, name: true } }) : [],
+        refundAdmissionIds.length ? db.admissionApplication.findMany({ where: { id: { in: refundAdmissionIds } }, select: { id: true, reference: true } }) : [],
+        paidRefundIds.length
+          ? db.auditLog.findMany({
+              where: { entity: 'LearningCohortRefundRequest', action: 'LEARNING_COHORT_REFUND_PAID', entityId: { in: paidRefundIds } },
+              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+              select: { entityId: true, details: true },
+            })
+          : [],
+      ])
+      for (const u of refundUsers) if (u.name?.trim()) refundUserNames.set(u.id, u.name)
+      for (const a of refundAdmissions) if (a.reference?.trim()) refundAdmissionRefs.set(a.id, a.reference)
+      for (const log of payoutLogs) {
+        if (!log.entityId || refundPayoutRefs.has(log.entityId) || !log.details) continue
+        try {
+          const parsedDetails = JSON.parse(log.details) as { payoutReference?: unknown }
+          if (typeof parsedDetails?.payoutReference === 'string' && parsedDetails.payoutReference.trim()) {
+            refundPayoutRefs.set(log.entityId, parsedDetails.payoutReference.trim())
+          }
+        } catch {
+          // Ignore malformed audit details without guessing a payout reference.
+        }
+      }
+    }
     const cohorts = rows.map((row) => {
       const { members: allMembers, waitingRegistrations, amendments, ...rest } = row
-      const refundRequests = isAdmin && 'refundRequests' in rest ? (rest as unknown as { refundRequests?: unknown[] }).refundRequests : undefined
+      const rawRefunds = isAdmin && 'refundRequests' in rest ? ((rest as unknown as { refundRequests?: RawRefundRow[] }).refundRequests ?? []) : undefined
+      const refundRequests = isAdmin
+        ? (rawRefunds ?? []).map(({ userId, ...item }) => ({
+            ...item,
+            studentName: refundUserNames.get(userId) ?? null,
+            admissionReference: item.admissionId ? (refundAdmissionRefs.get(item.admissionId) ?? null) : null,
+            payoutReference: item.status === 'PAID' ? (refundPayoutRefs.get(item.id) ?? null) : null,
+          }))
+        : undefined
       const waitingHistoryRows = isAdmin && 'waitingHistory' in rest
         ? (rest as unknown as { waitingHistory?: Array<{ admissionId: string; releasedAt: Date | null; waiting: { user: { name: string } } }> }).waitingHistory
         : undefined

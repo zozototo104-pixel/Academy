@@ -1,5 +1,6 @@
 import { db } from '@/lib/db'
 import { paymentAmountDollars } from '@/lib/money'
+import { withoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
 
 export const TUITION_PURPOSES = ['TUITION', 'TUITION_INSTALLMENT']
 
@@ -187,7 +188,8 @@ export async function computeTuitionCoverage(userId: string, programId: string):
   ])
   const due = inferTotalTuition(payments, Number(program?.price || 0))
   if ((app as any)?.scholarshipFull === true) return { due, covered: due, ratio: 1 }
-  const rawCovered = tuitionPaidTotal(payments)
+  const availablePayments = await withoutPaidRefundClaims(db, payments)
+  const rawCovered = tuitionPaidTotal(availablePayments)
   const covered = due > 0 ? roundMoney(Math.min(due, rawCovered)) : rawCovered
   const ratio = due <= 0 ? 1 : Math.max(0, Math.min(1, covered / due))
   return { due, covered, ratio }
@@ -222,12 +224,15 @@ export async function getAdmissionTuitionPlan(admissionId: string): Promise<Tuit
     },
   })
   if (!app) return null
-  const appeal = await findActiveAppeal(app.id)
+  const [appeal, availablePayments] = await Promise.all([
+    findActiveAppeal(app.id),
+    withoutPaidRefundClaims(db, app.payments),
+  ])
   const totalTuition = inferTotalTuition(app.payments, Number(app.programRef?.price || 0))
-  const paidTuition = tuitionPaidTotal(app.payments)
+  const paidTuition = tuitionPaidTotal(availablePayments)
   const remainingTuition = roundMoney(Math.max(0, totalTuition - paidTuition))
   const { halfRequired, finalRequired } = installmentThresholds(totalTuition, appeal)
-  const feePaid = applicationFeePaid(app.payments)
+  const feePaid = applicationFeePaid(availablePayments)
   const eligibility = installmentAppealEligibility({
     admissionStatus: app.status,
     applicationFeePaid: feePaid,
@@ -267,14 +272,17 @@ export async function getStudentTuitionPlan(userId: string, programId: string): 
     },
   })
   if (!app) return null
-  const appeal = await findActiveAppeal(app.id)
-  const coverage = await computeTuitionCoverage(userId, programId)
+  const [appeal, coverage, availablePayments] = await Promise.all([
+    findActiveAppeal(app.id),
+    computeTuitionCoverage(userId, programId),
+    withoutPaidRefundClaims(db, app.payments),
+  ])
   const fallbackTuition = Number(app.programRef?.price || 0)
   const totalTuition = coverage?.due ?? inferTotalTuition(app.payments, fallbackTuition)
-  const paidTuition = coverage?.covered ?? tuitionPaidTotal(app.payments)
+  const paidTuition = coverage?.covered ?? tuitionPaidTotal(availablePayments)
   const remainingTuition = roundMoney(Math.max(0, totalTuition - paidTuition))
   const { halfRequired, finalRequired } = installmentThresholds(totalTuition, appeal)
-  const feePaid = applicationFeePaid(app.payments)
+  const feePaid = applicationFeePaid(availablePayments)
   const eligibility = installmentAppealEligibility({
     admissionStatus: app.status,
     applicationFeePaid: feePaid,

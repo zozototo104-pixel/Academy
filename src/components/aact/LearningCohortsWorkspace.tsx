@@ -17,6 +17,7 @@ type ReleasedMember = { enrollmentId: string; name: string; releasedAt: string }
 type ReleasedWaiting = { admissionId: string; name: string; releasedAt: string }
 type RefundRequestRow = {
   id: string; cohortId: string; enrollmentId: string | null; admissionId: string | null
+  studentName?: string | null; admissionReference?: string | null; payoutReference?: string | null
   dueCents: number; currency: string; dueBy: string | null; status: string; reason: string; createdAt: string
 }
 type LifecycleChange = 'POSTPONE'|'CANCEL'
@@ -302,8 +303,15 @@ function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCohorts,a
             <strong>{(req.dueCents/100).toFixed(2)} {req.currency}</strong>
             <Badge variant="outline">{refundStatusLabels[req.status]??req.status}</Badge>
           </div>
+          <p className="font-bold text-slate-800">الطالب: {req.studentName || 'غير متوفر'}</p>
+          {(req.admissionReference || req.admissionId || req.enrollmentId) && <p className="break-all text-slate-600">
+            {req.admissionReference ? `مرجع القبول: ${req.admissionReference}` : req.admissionId ? `معرف القبول: ${req.admissionId}` : ''}
+            {(req.admissionReference || req.admissionId) && req.enrollmentId ? ' · ' : ''}
+            {req.enrollmentId ? `مرجع التسجيل: ${req.enrollmentId}` : ''}
+          </p>}
           <p className="text-slate-600">السبب: {req.reason}</p>
           <p className="break-all text-slate-500">مرجع الطلب: {req.id}</p>
+          {req.status==='PAID'&&req.payoutReference&&<p className="break-all font-bold text-emerald-800">مرجع الصرف الموثّق: {req.payoutReference}</p>}
           <p className="text-slate-500">تاريخ الطلب: {new Date(req.createdAt).toLocaleDateString('ar-EG')}{req.dueBy?` · الاستحقاق خلال 30 يومًا حتى ${new Date(req.dueBy).toLocaleDateString('ar-EG')}`:''}</p>
           <RefundSettlement request={req} busy={busy||historyBusy} act={act}/>
         </div>)}

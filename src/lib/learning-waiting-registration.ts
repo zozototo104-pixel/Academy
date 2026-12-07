@@ -14,31 +14,10 @@ export function waitingFinanceReady(payments: FinancialRow[], price: number, app
   return appeal?.status==='APPROVED'&&appeal.approvedInitialAmount!==null&&covered>=appeal.approvedInitialAmount
 }
 
-// Refund claims remain linked to the original receipt after actual payout.
-// Never change a historical Payment from PAID or count it as spendable again.
-export async function withoutPaidRefundClaims<T extends { id?: string }>(tx: Prisma.TransactionClient, payments: readonly T[]): Promise<T[]> {
-  const ids = payments.flatMap(row => row.id ? [row.id] : [])
-  if (!ids.length) return [...payments]
-  const claims = await tx.learningCohortRefundPaymentClaim.findMany({
-    where: { paymentId: { in: ids }, refundRequest: { status: 'PAID' } },
-    select: { paymentId: true },
-  })
-  const refunded = new Set(claims.map(row => row.paymentId))
-  return payments.filter(row => !row.id || !refunded.has(row.id))
-}
+import { cohortRefundBlockedUsers, withoutPaidRefundClaims } from './learning-cohort-refund-claims'
+export { cohortRefundBlockedUsers, withoutPaidRefundClaims }
 
 type Reservation = { admissionId: string; userId: string; programId: string }
-
-// A pending settlement must not reuse the same program's reserved seat.
-// Keep payment receipts unchanged: a refund request is not a payment reversal.
-export async function cohortRefundBlockedUsers(tx: Prisma.TransactionClient, programId: string, userIds: string[]): Promise<Set<string>> {
-  if (!userIds.length) return new Set()
-  const rows = await tx.learningCohortRefundRequest.findMany({
-    where: { programId, userId: { in: [...new Set(userIds)] }, status: { in: ['REQUESTED', 'APPROVED'] } },
-    select: { userId: true },
-  })
-  return new Set(rows.map(row => row.userId))
-}
 
 export async function eligibleWaitingAdmissions(tx: Prisma.TransactionClient, programId: string, reservations: Reservation[]) {
   const owners = new Map(reservations.filter(row => row.programId === programId).map(row => [row.admissionId, row.userId]))

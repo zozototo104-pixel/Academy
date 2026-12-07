@@ -3,6 +3,7 @@ import { nextCertSerial, nextReceiptNo } from '@/lib/settings'
 import { notify, audit } from '@/lib/notify'
 import { emailCertificateIssued, emailPaymentReceipt, emailFinalRegistration } from '@/lib/mailer'
 import { getAdmissionTuitionPlan } from '@/lib/tuition-installments'
+import { cohortRefundBlockedUsers, withoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
 import { grantGeminiLiveCredit } from '@/lib/live-usage-guard'
 import { paymentAmountDollars } from '@/lib/money'
 import { captureEnrollmentSnapshot } from '@/lib/rules-snapshot'
@@ -221,10 +222,15 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
   }
 
   const all = await tx.payment.findMany({ where: { admissionId: app.id } })
+  const available = await withoutPaidRefundClaims(tx, all)
+  const refundBlocked = Boolean(
+    app.programId && linkedUserId && (await cohortRefundBlockedUsers(tx, app.programId, [linkedUserId])).has(linkedUserId)
+  )
   const isSettled = (status?: string | null) => status === 'PAID' || status === 'WAIVED'
-  const allSettled = all.length > 0 && all.every((p: any) => isSettled(p.status))
-  const feeSettled = all.some((p: any) => p.purpose === 'APPLICATION_FEE' && isSettled(p.status))
-  const tuitionSettled = all.some((p: any) => ['TUITION', 'TUITION_INSTALLMENT'].includes(p.purpose) && isSettled(p.status))
+  const rawTuition = all.filter((p: any) => ['TUITION', 'TUITION_INSTALLMENT'].includes(p.purpose))
+  const feeSettled = available.some((p: any) => p.purpose === 'APPLICATION_FEE' && isSettled(p.status))
+  const tuitionSettled = available.some((p: any) => ['TUITION', 'TUITION_INSTALLMENT'].includes(p.purpose) && isSettled(p.status))
+  const allSettled = available.length > 0 && available.every((p: any) => isSettled(p.status)) && (!rawTuition.length || tuitionSettled)
 
   if (opts.source === 'PAYMENT') {
     const payment = opts.payment
@@ -257,10 +263,10 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     }
 
     // 2) بعد موافقة الإدارة وسداد الرسوم الدراسية كاملة، أو قبول التقسيط وسداد الدفعة الأولى المعتمدة: تفعيل الالتحاق
-    if ((all.every((p: any) => isSettled(p.status)) || installmentActivationReady) && app.status === 'AWAITING_TUITION') {
+    if (!refundBlocked && (allSettled || installmentActivationReady) && app.status === 'AWAITING_TUITION') {
       newStatus = app.supervisorId ? 'THESIS' : 'SUPERVISOR_ASSIGNED'
       finalRegistration = true
-      installmentRegistration = !!installmentActivationReady && !all.every((p: any) => isSettled(p.status))
+      installmentRegistration = !!installmentActivationReady && !allSettled
       if (app.programId && linkedUserId) {
         const waiting = await reserveDeferredAdmission(tx, app.id, linkedUserId, app.programId)
         if (waiting) {
@@ -337,7 +343,7 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     await tx.admissionApplication.update({ where: { id: app.id }, data: { status: 'AWAITING_TUITION' } })
   }
 
-  if (allSettled && tuitionSettled && ['AWAITING_FEE', 'UNDER_REVIEW', 'AWAITING_TUITION'].includes(String(app.status || ''))) {
+  if (!refundBlocked && allSettled && tuitionSettled && ['AWAITING_FEE', 'UNDER_REVIEW', 'AWAITING_TUITION'].includes(String(app.status || ''))) {
     const newStatus = app.supervisorId ? 'THESIS' : 'SUPERVISOR_ASSIGNED'
     // ترتيب الآثار (بند 7 — مرآة فرع PAYMENT): الالتحاق يُنشأ ويُهيَّأ
     // أولًا، وحالة القبول تُكتب بعده. كتابة الحالة أولًا كانت تجعل أي

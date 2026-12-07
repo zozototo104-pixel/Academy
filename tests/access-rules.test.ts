@@ -24,6 +24,8 @@ let programs: ProgramRow[] = []
 let enrollments: EnrollmentRow[] = []
 let admissions: AdmissionRow[] = []
 let enrollmentPayments: PaymentRow[] = []
+let paidRefundClaimIds: string[] = []
+let failRefundClaimRead = false
 
 function selectedProgram(row: ProgramRow | null, select: any) {
   if (!row || !select) return row
@@ -82,6 +84,13 @@ const db: any = {
   tuitionInstallmentAppeal: {
     findFirst: async () => null,
   },
+  learningCohortRefundPaymentClaim: {
+    findMany: async ({ where }: any) => {
+      if (failRefundClaimRead) throw new Error('SIMULATED_REFUND_CLAIM_TABLE_UNAVAILABLE')
+      const ids: string[] = Array.isArray(where?.paymentId?.in) ? where.paymentId.in : []
+      return paidRefundClaimIds.filter((id) => ids.includes(id)).map((paymentId) => ({ paymentId }))
+    },
+  },
 }
 
 mock.module('@/lib/db', () => ({ db }))
@@ -97,6 +106,8 @@ function resetRows() {
   enrollments = []
   admissions = []
   enrollmentPayments = []
+  paidRefundClaimIds = []
+  failRefundClaimRead = false
 }
 
 function enroll(programId = 'program-a', status = 'ACTIVE', userId = 'student-1') {
@@ -242,5 +253,62 @@ describe('tuition coverage exam gates', () => {
     expect((await semesterGate(1)).ok).toBe(false)
     expect((await semesterGate(2)).ok).toBe(false)
     expect((await computeTuitionCoverage('student-1', 'program-a')).covered).toBe(0)
+  })
+
+  test('PAID cohort refund excludes refunded tuition receipt from semester exam gates without lowering due, and fresh payment restores access', async () => {
+    enroll()
+    admit([tuitionPayment({ id: 'tuition-refunded', status: 'PAID', amount: 100 })])
+    paidRefundClaimIds = ['tuition-refunded']
+
+    const covAfterRefund = await computeTuitionCoverage('student-1', 'program-a')
+    expect(covAfterRefund).toEqual({ due: 100, covered: 0, ratio: 0 })
+    const gate1Blocked = await semesterGate(1)
+    expect(gate1Blocked.ok).toBe(false)
+    expect(gate1Blocked.code).toBe('TUITION_HALF_REQUIRED')
+    const gate2Blocked = await semesterGate(2)
+    expect(gate2Blocked.ok).toBe(false)
+    expect(gate2Blocked.code).toBe('TUITION_FULL_REQUIRED')
+
+    // Adding a fresh 50% installment opens semester 1 while keeping semester 2 locked.
+    admit([
+      tuitionPayment({ id: 'tuition-refunded', status: 'PAID', amount: 100 }),
+      tuitionPayment({ id: 'tuition-fresh-1', purpose: 'TUITION_INSTALLMENT', status: 'PAID', amount: 50 }),
+    ])
+    expect((await computeTuitionCoverage('student-1', 'program-a'))).toEqual({ due: 100, covered: 50, ratio: 0.5 })
+    expect((await semesterGate(1)).ok).toBe(true)
+    expect((await semesterGate(2)).ok).toBe(false)
+
+    // Completing the remaining 50% opens semester 2 as well.
+    admit([
+      tuitionPayment({ id: 'tuition-refunded', status: 'PAID', amount: 100 }),
+      tuitionPayment({ id: 'tuition-fresh-1', purpose: 'TUITION_INSTALLMENT', status: 'PAID', amount: 50 }),
+      tuitionPayment({ id: 'tuition-fresh-2', purpose: 'TUITION_INSTALLMENT', status: 'PAID', amount: 50 }),
+    ])
+    expect((await semesterGate(2)).ok).toBe(true)
+  })
+
+  test('partial waiver remains counted when only a separate cash installment was refunded, and full scholarship stays unaffected', async () => {
+    enroll()
+    admit([
+      tuitionPayment({ id: 'tuition-waiver', status: 'UNPAID', amount: 70, originalAmount: 100, waivedAmount: 30, waiverType: 'PARTIAL_TUITION', waiverStatus: 'APPROVED' }),
+      tuitionPayment({ id: 'inst-refunded', purpose: 'TUITION_INSTALLMENT', status: 'PAID', amount: 20 }),
+    ])
+    paidRefundClaimIds = ['inst-refunded']
+
+    expect(await computeTuitionCoverage('student-1', 'program-a')).toEqual({ due: 100, covered: 30, ratio: 0.3 })
+    expect((await semesterGate(1)).ok).toBe(false)
+
+    admissions = [{ id: 'adm-full', userId: 'student-1', programId: 'program-a', status: 'APPROVED', payments: [], scholarshipFull: true }]
+    expect(await computeTuitionCoverage('student-1', 'program-a')).toEqual({ due: 100, covered: 100, ratio: 1 })
+    expect((await semesterGate(2)).ok).toBe(true)
+  })
+
+  test('refund claim read errors fail closed and never grant fake financial eligibility', async () => {
+    enroll()
+    admit([tuitionPayment({ id: 'tuition-1', status: 'PAID', amount: 100 })])
+    failRefundClaimRead = true
+
+    await expect(computeTuitionCoverage('student-1', 'program-a')).rejects.toThrow('SIMULATED_REFUND_CLAIM_TABLE_UNAVAILABLE')
+    await expect(semesterGate(1)).rejects.toThrow('SIMULATED_REFUND_CLAIM_TABLE_UNAVAILABLE')
   })
 })
