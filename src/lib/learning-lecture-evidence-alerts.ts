@@ -13,7 +13,8 @@ export function lectureEvidenceReviewWhere(from: Date, now: Date): Prisma.Lectur
     status: { in: ['SCHEDULED', 'LIVE', 'ENDED'] },
     deliveryMode: 'EXTERNAL_LINK',
     endsAt: { gte: from, lt: now },
-    attendances: { none: {} },
+    // JOINED records a link-opening attempt, not a confirmed attendance decision.
+    attendances: { none: { status: { in: ['PRESENT', 'ABSENT'] }, confirmedAt: { not: null } } },
     videos: { none: {} },
     series: {
       active: true,
@@ -49,7 +50,7 @@ export async function recordLectureEvidenceReview(tx: Prisma.TransactionClient, 
     select: { id: true, email: true, role: true },
   })
   const title = 'محاضرة تحتاج مراجعة التوثيق'
-  const body = `برنامج «${cohort.plan.program.titleAr}» · دفعة «${cohort.title}» · محاضرة «${row.title}». انتهى موعدها المجدول ولا يوجد في المنصة سجل حضور أو تسجيل مرتبط. هذا لا يحدد إن كانت المحاضرة انعقدت.`
+  const body = `برنامج «${cohort.plan.program.titleAr}» · دفعة «${cohort.title}» · محاضرة «${row.title}». انتهى موعدها المجدول ولا يوجد في المنصة حضور أو غياب مؤكّد أو تسجيل مرتبط. محاولة فتح رابط الانضمام لا تُعد توثيقًا مؤكّدًا. هذا لا يحدد إن كانت المحاضرة انعقدت.`
   let notified = 0
   for (const user of recipients) {
     if (isAactTestEmail(user.email)) continue
