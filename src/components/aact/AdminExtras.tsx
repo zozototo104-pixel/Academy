@@ -1739,6 +1739,8 @@ export function AdminFinanceTab() {
     ACCREDITATION_APP: 'تقديم اعتماد',
     ACCREDITATION_FEE: 'رسوم تقديم اعتماد',
     ACCREDITATION: 'اعتماد',
+    COHORT_TRANSFER_FEE: 'رسوم نقل دفعة',
+    COHORT_DEFERRAL_FEE: 'رسوم تأجيل دفعة',
     SERVICE_FEE: 'رسوم خدمة',
     AI_LIVE_CREDIT: 'باقة دقائق صوت للمشرف الذكي',
     OTHER: 'أخرى',

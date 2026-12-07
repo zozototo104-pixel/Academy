@@ -49,15 +49,28 @@ test('refund is due within 30 days of the request', () => {
 
 test('verified paid tuition counts only verified cash tuition', () => {
   expect(verifiedPaidTuitionCents([paidTuition(50000), paidInstallment(10000)])).toEqual({
-    ok: true, cents: 60000, currency: 'USD',
+    ok: true,
+    cents: 60000,
+    currency: 'USD',
+    paidRows: [
+      { id: 'pay-tuition', amountCents: 50000, currency: 'USD' },
+      { id: 'pay-installment', amountCents: 10000, currency: 'USD' },
+    ],
   })
   expect(verifiedPaidTuitionCents([
     paidTuition(50000),
     { ...paidTuition(20000, { id: 'pay-unpaid', status: 'UNPAID' }) },
     { ...paidTuition(30000, { id: 'pay-waived', status: 'WAIVED', waiverType: 'FULL_SCHOLARSHIP', waiverStatus: 'APPROVED' }) },
+    { ...paidTuition(3000, { id: 'pay-transfer', purpose: 'COHORT_TRANSFER_FEE' }) },
+    { ...paidTuition(3000, { id: 'pay-defer', purpose: 'COHORT_DEFERRAL_FEE' }) },
     settledAppFee,
-  ])).toEqual({ ok: true, cents: 50000, currency: 'USD' })
-  expect(verifiedPaidTuitionCents([])).toEqual({ ok: true, cents: 0, currency: 'USD' })
+  ])).toEqual({
+    ok: true,
+    cents: 50000,
+    currency: 'USD',
+    paidRows: [{ id: 'pay-tuition', amountCents: 50000, currency: 'USD' }],
+  })
+  expect(verifiedPaidTuitionCents([])).toEqual({ ok: true, cents: 0, currency: 'USD', paidRows: [] })
   expect(verifiedPaidTuitionCents([paidTuition(50000, { receiptNo: null })])).toEqual({
     ok: false, reason: 'UNVERIFIED_PAYMENT',
   })

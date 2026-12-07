@@ -12,7 +12,9 @@ describe('shared cohort UI and study isolation',()=>{
   })
   test('cohort API does not write existing enrollment, AI, grading, or program entities',()=>{
     const route=readFileSync('src/app/api/learning-cohorts/route.ts','utf8')
-    expect(route).not.toMatch(/\b(?:db|tx)\.(?:program|enrollment|payment|unit|book|exam|programExam|certificate)\.(?:update|create|delete|upsert)/)
+    expect(route).not.toMatch(/\b(?:db|tx)\.(?:program|enrollment|unit|book|exam|programExam|certificate)\.(?:update|create|delete|upsert)/)
+    expect(route).not.toMatch(/\b(?:db|tx)\.payment\.(?:update|delete|upsert)/)
+    expect(route).toContain('issueCohortFeeInvoice')
     expect(route).toContain("isolationLevel: 'Serializable'")
     expect(route).toContain('eligibleCohortRegistration')
   })

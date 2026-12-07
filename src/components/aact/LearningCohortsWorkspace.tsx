@@ -13,8 +13,14 @@ import { CohortTeachingReadiness } from './CohortTeachingReadiness'
 
 type Candidate = { enrollmentId: string; name: string }
 type WaitingCandidate = { admissionId: string; name: string }
+type ReleasedMember = { enrollmentId: string; name: string; releasedAt: string }
+type RefundRequestRow = {
+  id: string; cohortId: string; enrollmentId: string | null; admissionId: string | null
+  dueCents: number; currency: string; dueBy: string | null; status: string; reason: string; createdAt: string
+}
 type LifecycleChange = 'POSTPONE'|'CANCEL'
 const lifecycleLabels: Record<LifecycleChange,string> = { POSTPONE:'تأجيل الدفعة', CANCEL:'إلغاء الدفعة' }
+const refundStatusLabels: Record<string,string> = { REQUESTED:'مسجّل بانتظار التسوية', APPROVED:'معتمد للتسوية', PAID:'تم الصرف', REJECTED:'مرفوض' }
 type Amendment = { lifecycleChange?:LifecycleChange|null; previousCohortStatus?:CohortStatus|null; previousScheduledStartAt?:string|null; id:string;status:'PENDING'|'APPROVED'|'RETURNED'|'REJECTED';title:string;previousTitle:string;minimumStudents:number|null;maximumStudents:number|null;previousMinimum:number|null;previousMaximum:number|null;reason:string;proposedByName:string;createdAt:string;decidedByName:string|null;decisionReason:string|null;decidedAt:string|null;baseCohortRevision:number;basePlanRevision:number }
 type Cohort = {
   pendingLecturerProposal?:boolean; amendments?:Amendment[]
@@ -23,8 +29,20 @@ type Cohort = {
   plannedStartAt: string | null; scheduledStartAt: string | null; stalePlan: boolean; eligibleCount: number
   members: (Candidate & { eligible: boolean })[]
   waiting: (WaitingCandidate & { eligible: boolean })[]; activatedAt:string|null
+  releasedMembers?: ReleasedMember[]
+  refundRequests?: RefundRequestRow[]
 }
 type CohortData = { cohorts: Cohort[]; candidates?: Candidate[]; candidatesLimited?: boolean; waitingCandidates?: WaitingCandidate[]; deferredEnrollmentEnabled?:boolean }
+type MutateResult = {
+  transfer?: { targetCohortId: string; feeCents: number; feeCurrency: string; feePaymentId: string; feeInvoiceNo: string }
+  deferral?: { feeCents: number; feeCurrency: string; feePaymentId: string; feeInvoiceNo: string }
+  refund?: { id: string; dueCents: number; dueBy?: string; currency: string; status: string }
+}
+type FinanceFormState =
+  | { kind: 'refund'; enrollmentId?: string; admissionId?: string; label: string }
+  | { kind: 'transfer'; enrollmentId: string; label: string }
+  | { kind: 'defer'; enrollmentId: string; label: string }
+  | null
 const statuses: Record<CohortStatus,string> = { COLLECTING: 'تجميع الطلاب', RECOMMENDED: 'موعد مقترح للاعتماد', SCHEDULE_APPROVED: 'موعد معتمد (تنظيميًا)', CANCELLED: 'ملغاة' }
 const issues: Record<string,string> = { planRevision: 'مرجع الخطة غير معتمد أو قديم', inactive: 'البرنامج أو المشرف غير نشط', ineligibleRegistration: 'توجد تسجيلات غير مؤهلة', minimumStudents: 'لم يكتمل الحد الأدنى', maximumStudents: 'تم تجاوز الحد الأعلى', scheduledStartAt: 'موعد البدء غير صالح أو سابق للموعد المحدد', teachingReadiness: 'يلزم أن يوصي المشرف بجاهزية اللقاء الأول الحالي وتعتمدها الإدارة قبل إطلاق الدراسة' }
 function message(e: unknown) {
@@ -88,8 +106,8 @@ function CohortAmendments({cohort,admin,enabled,busy,act}:{cohort:Cohort;admin:b
   </details>
 }
 
-function CohortEditor({cohort,admin,planApproved,candidates,waitingCandidates,deferred,busy,save,launch}: {
-  cohort:Cohort;admin:boolean;planApproved:boolean;candidates:Candidate[];waitingCandidates:WaitingCandidate[];deferred:boolean;busy:boolean
+function CohortEditor({cohort,otherCohorts,admin,planApproved,candidates,waitingCandidates,deferred,busy,save,launch}: {
+  cohort:Cohort;otherCohorts:Array<{id:string;title:string}>;admin:boolean;planApproved:boolean;candidates:Candidate[];waitingCandidates:WaitingCandidate[];deferred:boolean;busy:boolean
   launch:()=>Promise<boolean>
   save:(body:Record<string,unknown>)=>Promise<boolean>
 }) {
@@ -99,8 +117,12 @@ function CohortEditor({cohort,admin,planApproved,candidates,waitingCandidates,de
   const [date,setDate]=useState('')
   const [directAction,setDirectAction]=useState<'reopen'|'cancel'|null>(null)
   const [directReason,setDirectReason]=useState('')
+  const [financeForm,setFinanceForm]=useState<FinanceFormState>(null)
+  const [financeReason,setFinanceReason]=useState('')
+  const [transferTargetId,setTransferTargetId]=useState('')
   const collecting=cohort.status==='COLLECTING'
   const cancelled=cohort.status==='CANCELLED'
+  const preLaunch=admin&&!cancelled&&!cohort.activatedAt
   const total=cohort.members.length+cohort.waiting.length
   // Waiting registrations are rechecked by the server before approval and launch.
   const eligibleWaiting=cohort.waiting.filter(row=>row.eligible).length
@@ -109,12 +131,32 @@ function CohortEditor({cohort,admin,planApproved,candidates,waitingCandidates,de
   const full=cohort.maximumStudents!==null && total>=cohort.maximumStudents
   const validPlan=planApproved&&!cohort.stalePlan
   const act=(action:string,body:Record<string,unknown>={})=>save({cohortId:cohort.id,revision:cohort.revision,action,...body})
+  const closeFinanceForm=()=>{setFinanceForm(null);setFinanceReason('');setTransferTargetId('')}
   async function recommend(e:FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const parsed=new Date(date)
     if(!Number.isFinite(parsed.getTime()))return
     await act('recommend',{scheduledStartAt:parsed.toISOString()})
   }
+  async function submitFinanceForm(e:FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if(!financeForm||!financeReason.trim())return
+    let ok=false
+    if(financeForm.kind==='refund'){
+      ok=await act('refund',{
+        ...(financeForm.enrollmentId?{enrollmentId:financeForm.enrollmentId}:{admissionId:financeForm.admissionId}),
+        reason:financeReason.trim(),
+      })
+    }else if(financeForm.kind==='transfer'){
+      if(!transferTargetId)return
+      ok=await act('transfer',{enrollmentId:financeForm.enrollmentId,targetCohortId:transferTargetId,reason:financeReason.trim()})
+    }else if(financeForm.kind==='defer'){
+      ok=await act('defer',{enrollmentId:financeForm.enrollmentId,reason:financeReason.trim()})
+    }
+    if(ok)closeFinanceForm()
+  }
+  const releasedMembers=admin?(cohort.releasedMembers??[]):[]
+  const refundRequests=admin?(cohort.refundRequests??[]):[]
   return <article className="min-w-0 space-y-3 rounded-xl border border-slate-200 p-3">
     <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="break-words text-sm font-black">{cohort.title}</h4><Badge variant="outline">{cohort.activatedAt?'بدأت الدراسة':statuses[cohort.status]}</Badge></div>
     <div className="grid gap-2 rounded-lg bg-slate-50 p-3 text-xs font-bold sm:grid-cols-2">
@@ -129,9 +171,66 @@ function CohortEditor({cohort,admin,planApproved,candidates,waitingCandidates,de
     <div className="space-y-1">
       <h5 className="text-xs font-black">طلاب الدفعة</h5>
       {total===0&&<p className="text-xs text-slate-500">لا توجد تسجيلات حاليًا.</p>}
-      {cohort.members.map(m=><div key={m.enrollmentId} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-2"><span className="min-w-0 break-words text-xs">{m.name} · {m.eligible?'مؤهل':'غير مؤهل حاليًا'}</span><CohortFinanceStatus cohortId={cohort.id} enrollmentId={m.enrollmentId}/>{admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('remove',{enrollmentId:m.enrollmentId})}>إزالة من الدفعة</Button>}</div>)}
+      {cohort.members.map(m=><div key={m.enrollmentId} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-2">
+        <span className="min-w-0 break-words text-xs">{m.name} · {m.eligible?'مؤهل':'غير مؤهل حاليًا'}</span>
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <CohortFinanceStatus cohortId={cohort.id} enrollmentId={m.enrollmentId}/>
+          {admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('remove',{enrollmentId:m.enrollmentId})}>إزالة من الدفعة</Button>}
+          {preLaunch&&collecting&&otherCohorts.length>0&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'transfer',enrollmentId:m.enrollmentId,label:m.name});setTransferTargetId(otherCohorts[0]?.id??'');setFinanceReason('')}}>نقل دفعة (30$)</Button>}
+          {preLaunch&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'defer',enrollmentId:m.enrollmentId,label:m.name});setFinanceReason('')}}>تأجيل (30$)</Button>}
+          {preLaunch&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'refund',enrollmentId:m.enrollmentId,label:m.name});setFinanceReason('')}}>طلب استرداد</Button>}
+        </div>
+      </div>)}
     </div>
-    {cohort.waiting.map(w=><div key={w.admissionId} className="flex flex-wrap justify-between gap-2 rounded-lg bg-amber-50 p-2 text-xs"><span>{w.name} — {w.eligible?'انتظار بدء الدراسة':'غير مؤهل حاليًا'}</span><CohortFinanceStatus cohortId={cohort.id} admissionId={w.admissionId}/>{admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('removeWaiting',{admissionId:w.admissionId})}>إزالة من الدفعة</Button>}</div>)}
+    {cohort.waiting.map(w=><div key={w.admissionId} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 p-2 text-xs">
+      <span className="min-w-0 break-words">{w.name} — {w.eligible?'انتظار بدء الدراسة':'غير مؤهل حاليًا'}</span>
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <CohortFinanceStatus cohortId={cohort.id} admissionId={w.admissionId}/>
+        {admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('removeWaiting',{admissionId:w.admissionId})}>إزالة من الدفعة</Button>}
+        {preLaunch&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'refund',admissionId:w.admissionId,label:w.name});setFinanceReason('')}}>طلب استرداد</Button>}
+      </div>
+    </div>)}
+    {preLaunch&&releasedMembers.length>0&&<details className="min-w-0 rounded-lg border border-slate-200 p-2 text-xs">
+      <summary className="cursor-pointer font-bold">أعضاء أُزيلوا أو أُجّلوا من الدفعة ({releasedMembers.length})</summary>
+      <div className="mt-2 space-y-1.5">
+        {releasedMembers.map(r=><div key={r.enrollmentId} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded bg-slate-50 p-2">
+          <span className="min-w-0 break-words">{r.name} · أُزيل في {new Date(r.releasedAt).toLocaleDateString('ar-EG')}</span>
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'refund',enrollmentId:r.enrollmentId,label:r.name});setFinanceReason('')}}>طلب استرداد</Button>
+        </div>)}
+      </div>
+    </details>}
+    {admin&&financeForm&&<form className="min-w-0 space-y-2 rounded-lg border border-amber-300 bg-amber-50/70 p-3 text-xs" onSubmit={submitFinanceForm}>
+      <p className="font-bold">
+        {financeForm.kind==='refund'&&`تسجيل طلب استرداد مستقل للطالب: ${financeForm.label} (لا يُصرف المبلغ تلقائيًا؛ المدة النظامية خلال 30 يومًا)`}
+        {financeForm.kind==='transfer'&&`نقل الطالب ${financeForm.label} إلى دفعة أخرى مع إصدار فاتورة رسوم نقل بقيمة 30$`}
+        {financeForm.kind==='defer'&&`تأجيل الطالب ${financeForm.label} مع إصدار فاتورة رسوم تأجيل بقيمة 30$`}
+      </p>
+      {financeForm.kind==='transfer'&&<label className="block min-w-0 space-y-1 font-bold">الدفعة المستهدفة
+        <select aria-label="الدفعة المستهدفة" required className="h-10 w-full min-w-0 rounded-md border bg-white px-2" value={transferTargetId} disabled={busy} onChange={e=>setTransferTargetId(e.target.value)}>
+          {otherCohorts.map(o=><option key={o.id} value={o.id}>{o.title}</option>)}
+        </select>
+      </label>}
+      <label className="block min-w-0 space-y-1 font-bold">السبب (إلزامي)<Input required maxLength={500} value={financeReason} disabled={busy} onChange={e=>setFinanceReason(e.target.value)}/></label>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" size="sm" disabled={busy||!financeReason.trim()||(financeForm.kind==='transfer'&&!transferTargetId)}>
+          {financeForm.kind==='refund'?'تأكيد تسجيل طلب الاسترداد':financeForm.kind==='transfer'?'تأكيد النقل وإصدار الفاتورة':'تأكيد التأجيل وإصدار الفاتورة'}
+        </Button>
+        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={closeFinanceForm}>تراجع</Button>
+      </div>
+    </form>}
+    {admin&&refundRequests.length>0&&<details className="min-w-0 rounded-lg border border-emerald-200 bg-emerald-50/40 p-2 text-xs">
+      <summary className="cursor-pointer font-bold">طلبات الاسترداد المسجّلة لهذه الدفعة ({refundRequests.length})</summary>
+      <div className="mt-2 space-y-1.5">
+        {refundRequests.map(req=><div key={req.id} className="min-w-0 space-y-0.5 break-words rounded bg-white p-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong>{(req.dueCents/100).toFixed(2)} {req.currency}</strong>
+            <Badge variant="outline">{refundStatusLabels[req.status]??req.status}</Badge>
+          </div>
+          <p className="text-slate-600">السبب: {req.reason}</p>
+          <p className="text-slate-500">تاريخ الطلب: {new Date(req.createdAt).toLocaleDateString('ar-EG')}{req.dueBy?` · الاستحقاق خلال 30 يومًا حتى ${new Date(req.dueBy).toLocaleDateString('ar-EG')}`:''}</p>
+        </div>)}
+      </div>
+    </details>}
     {admin&&collecting&&deferred&&!cohort.members.length&&<form className="flex flex-wrap items-end gap-2" onSubmit={async e=>{e.preventDefault();if(waiting&&await act('addWaiting',{admissionId:waiting}))setWaiting('')}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">إضافة طالب من قائمة الانتظار<select className="h-10 w-full min-w-0 rounded-md border bg-white px-2" required value={waiting} disabled={busy||full||!validPlan} onChange={e=>setWaiting(e.target.value)}><option value="">اختر طالبًا</option>{waitingCandidates.map(w=><option key={w.admissionId} value={w.admissionId}>{w.name}</option>)}</select></label><Button type="submit" disabled={busy||full||!validPlan||!waiting}>إضافة للدفعة</Button></form>}
     {admin&&collecting&&!cohort.waiting.length&&<form className="flex flex-wrap items-end gap-2" onSubmit={async e=>{e.preventDefault();if(student&&await act('add',{enrollmentId:student}))setStudent('')}}>
       <label className="min-w-0 flex-1 space-y-1 text-xs font-bold">إضافة تسجيل مؤهل<select className="h-10 w-full min-w-0 rounded-md border border-slate-200 bg-white px-2" required value={student} onChange={e=>setStudent(e.target.value)} disabled={busy||full||!validPlan}><option value="">اختر طالبًا</option>{candidates.map(c=><option key={c.enrollmentId} value={c.enrollmentId}>{c.name}</option>)}</select></label>
@@ -186,8 +285,16 @@ export function LearningCohortsWorkspace({programId,planApproved,admin}:{program
   async function mutate(method:'POST'|'PATCH',body:Record<string,unknown>){
     setBusy(true);setError('');setNotice('')
     try{
-      await api('/api/learning-cohorts',{method,body:JSON.stringify(body)})
-      setNotice('تم حفظ بيانات الدفعة.')
+      const result=await api<MutateResult>('/api/learning-cohorts',{method,body:JSON.stringify(body)})
+      if(result?.transfer){
+        setNotice(`تم نقل الطالب وإصدار فاتورة رسوم النقل (${result.transfer.feeInvoiceNo}) بقيمة ${(result.transfer.feeCents/100).toFixed(2)} ${result.transfer.feeCurrency}.`)
+      }else if(result?.deferral){
+        setNotice(`تم تأجيل الطالب وإصدار فاتورة رسوم التأجيل (${result.deferral.feeInvoiceNo}) بقيمة ${(result.deferral.feeCents/100).toFixed(2)} ${result.deferral.feeCurrency}.`)
+      }else if(result?.refund){
+        setNotice(`تم تسجيل طلب الاسترداد بقيمة ${(result.refund.dueCents/100).toFixed(2)} ${result.refund.currency}${result.refund.dueBy?` (الاستحقاق حتى ${new Date(result.refund.dueBy).toLocaleDateString('ar-EG')})`:''}.`)
+      }else{
+        setNotice('تم حفظ بيانات الدفعة.')
+      }
       await load(search)
       return true
     }catch(e){setError(message(e));return false}
@@ -209,6 +316,6 @@ export function LearningCohortsWorkspace({programId,planApproved,admin}:{program
     {admin&&planApproved&&<form className="flex flex-wrap items-end gap-2" onSubmit={async e=>{e.preventDefault();if(title.trim()&&await mutate('POST',{programId,title:title.trim()}))setTitle('')}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">اسم الدفعة<Input required maxLength={160} placeholder="مثال: دفعة يناير" value={title} onChange={e=>setTitle(e.target.value)} disabled={busy||loading}/></label><Button type="submit" disabled={busy||loading||!title.trim()}>إنشاء دفعة</Button></form>}
     {admin&&<form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();void load(search)}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">بحث عن تسجيل مؤهل<Input value={search} onChange={e=>setSearch(e.target.value)} maxLength={100} placeholder="اسم الطالب" disabled={busy||loading}/></label><Button type="submit" variant="outline" disabled={busy||loading}>بحث</Button></form>}
     {admin&&data.candidatesLimited&&<p className="text-xs text-slate-600">نتائج البحث محدودة إلى 100 تسجيل. استخدم اسم الطالب لتضييق البحث.</p>}
-    {loading?<p role="status" className="text-sm">جارٍ تحميل الدفعات…</p>:data.cohorts.length===0?<p className="text-xs text-slate-600">لا توجد دفعات لهذا البرنامج.</p>:data.cohorts.map(c=><CohortEditor key={c.id+':'+c.revision} cohort={c} admin={admin} planApproved={planApproved} candidates={data.candidates??[]} waitingCandidates={data.waitingCandidates??[]} deferred={!!data.deferredEnrollmentEnabled} busy={busy||loading} save={body=>mutate('PATCH',body)} launch={()=>launch(c)}/>)}
+    {loading?<p role="status" className="text-sm">جارٍ تحميل الدفعات…</p>:data.cohorts.length===0?<p className="text-xs text-slate-600">لا توجد دفعات لهذا البرنامج.</p>:data.cohorts.map(c=><CohortEditor key={c.id+':'+c.revision} cohort={c} otherCohorts={data.cohorts.filter(o=>o.id!==c.id&&!o.activatedAt&&o.status!=='CANCELLED'&&!o.waiting.length).map(o=>({id:o.id,title:o.title}))} admin={admin} planApproved={planApproved} candidates={data.candidates??[]} waitingCandidates={data.waitingCandidates??[]} deferred={!!data.deferredEnrollmentEnabled} busy={busy||loading} save={body=>mutate('PATCH',body)} launch={()=>launch(c)}/>)}
   </CardContent></Card>
 }

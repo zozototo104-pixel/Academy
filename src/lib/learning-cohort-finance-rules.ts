@@ -17,6 +17,7 @@ import type { Prisma } from '@prisma/client'
 import { paymentAmountCents } from './money'
 import { waitingFinanceReady } from './learning-waiting-registration'
 import { TUITION_PAYMENT_SELECT } from './tuition-installments'
+import { nextInvoiceNo } from './settings'
 
 export const SEAT_RESERVATION_FEE_CENTS = 3000
 export const COHORT_TRANSFER_FEE_CENTS = 3000
@@ -55,11 +56,18 @@ const validCents = (value: number | null | undefined): value is number =>
 // as cash. Waiver credit, application fees, pending installments and merely
 // issued invoices are never cash. An unverified paid row blocks the quote
 // instead of silently understating it.
+export type VerifiedPaidTuitionRow = {
+  id: string
+  amountCents: number
+  currency: string
+}
+
 export function verifiedPaidTuitionCents(
   payments: readonly CohortFinancePaymentRow[],
-): { ok: true; cents: number; currency: string } | { ok: false; reason: 'UNVERIFIED_PAYMENT' | 'CURRENCY_MISMATCH' } {
+): { ok: true; cents: number; currency: string; paidRows: VerifiedPaidTuitionRow[] } | { ok: false; reason: 'UNVERIFIED_PAYMENT' | 'CURRENCY_MISMATCH' } {
   let cents = 0
   let currency: string | null = null
+  const paidRows: VerifiedPaidTuitionRow[] = []
   for (const row of payments) {
     if (!['TUITION', 'TUITION_INSTALLMENT'].includes(row.purpose) || row.status !== 'PAID') continue
     const rowCurrency = row.currency ?? 'USD'
@@ -77,9 +85,10 @@ export function verifiedPaidTuitionCents(
     }
     if (!validCents(rowCents)) return { ok: false, reason: 'UNVERIFIED_PAYMENT' }
     cents += rowCents
+    paidRows.push({ id: row.id, amountCents: rowCents, currency: rowCurrency })
   }
   if (!validCents(cents)) return { ok: false, reason: 'UNVERIFIED_PAYMENT' }
-  return { ok: true, cents, currency: currency ?? 'USD' }
+  return { ok: true, cents, currency: currency ?? 'USD', paidRows }
 }
 
 // Refund due when a member leaves a cohort. A started cohort refunds
@@ -163,6 +172,7 @@ const financePaymentSelect = {
 } as const
 
 export type CohortMemberFinance = {
+  admissionId: string | null
   payments: CohortFinancePaymentRow[]
   price: number
   appeal: CohortInstallmentAppealRef
@@ -200,9 +210,82 @@ export async function readCohortMemberFinance(
       })
     : null
   return {
+    admissionId: admission?.id ?? null,
     payments: [...byId.values()],
     price: admission?.programRef?.price ?? 0,
     appeal: appeal ? { status: appeal.status, approvedInitialAmount: appeal.approvedInitialAmount } : null,
     scholarshipFull: admission?.scholarshipFull === true,
   }
 }
+
+// Reads financial evidence directly from a pre-launch waiting student's
+// AdmissionApplication without requiring an Enrollment row.
+export async function readAdmissionFinance(
+  tx: Prisma.TransactionClient,
+  input: { admissionId: string; userId: string; programId: string },
+): Promise<CohortMemberFinance | null> {
+  const admission = await tx.admissionApplication.findFirst({
+    where: { id: input.admissionId, userId: input.userId, programId: input.programId },
+    select: {
+      id: true,
+      scholarshipFull: true,
+      payments: { select: financePaymentSelect },
+      programRef: { select: { price: true } },
+    },
+  })
+  if (!admission) return null
+  const byId = new Map<string, CohortFinancePaymentRow>()
+  for (const row of admission.payments) {
+    const payment = row as unknown as CohortFinancePaymentRow
+    if (payment.id && !byId.has(payment.id)) byId.set(payment.id, payment)
+  }
+  const appeal = await tx.tuitionInstallmentAppeal.findFirst({
+    where: { admissionId: admission.id, status: { in: ['PENDING', 'APPROVED'] } },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { status: true, approvedInitialAmount: true },
+  })
+  return {
+    admissionId: admission.id,
+    payments: [...byId.values()],
+    price: admission.programRef?.price ?? 0,
+    appeal: appeal ? { status: appeal.status, approvedInitialAmount: appeal.approvedInitialAmount } : null,
+    scholarshipFull: admission.scholarshipFull === true,
+  }
+}
+
+export type CohortFeePurpose = 'COHORT_TRANSFER_FEE' | 'COHORT_DEFERRAL_FEE'
+
+// Issues a real UNPAID $30 fee invoice in Payment for a cohort transfer or
+// deferral so the fee appears in both Admin and Student billing screens.
+// Intentionally links userId + enrollmentId (and leaves admissionId null)
+// so it never interferes with AdmissionApplication settlement checks or
+// tuition refund calculations.
+export async function issueCohortFeeInvoice(
+  tx: Prisma.TransactionClient,
+  input: {
+    userId: string
+    enrollmentId: string
+    purpose: CohortFeePurpose
+    description: string
+    amountCents?: number
+  },
+): Promise<{ id: string; invoiceNo: string; amountCents: number; currency: string }> {
+  const amountCents = input.amountCents ?? (input.purpose === 'COHORT_TRANSFER_FEE' ? COHORT_TRANSFER_FEE_CENTS : COHORT_DEFERRAL_FEE_CENTS)
+  const invoiceNo = await nextInvoiceNo(tx)
+  const created = await tx.payment.create({
+    data: {
+      userId: input.userId,
+      enrollmentId: input.enrollmentId,
+      invoiceNo,
+      purpose: input.purpose,
+      description: input.description,
+      amount: amountCents / 100,
+      amountCents,
+      currency: 'USD',
+      status: 'UNPAID',
+    },
+    select: { id: true, invoiceNo: true },
+  })
+  return { id: created.id, invoiceNo: created.invoiceNo, amountCents, currency: 'USD' }
+}
+

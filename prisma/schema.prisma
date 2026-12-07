@@ -550,6 +550,7 @@ model LearningCohort {
   academicSupervision LearningCohortSupervision?
   lecturerAssignments LearningCohortLecturerAssignment[]
   releasedMaterials LearningMaterialMilestone[]
+  refundRequests LearningCohortRefundRequest[]
 
   @@unique([programId, title])
   @@index([programId, status])
@@ -680,6 +681,49 @@ model LearningCohortMember {
 
   @@unique([cohortId, enrollmentId])
   @@index([enrollmentId])
+}
+
+// Explicit cohort refund request separated from operational member removal.
+// Underlying tuition payments are claimed atomically via LearningCohortRefundPaymentClaim.paymentId (@unique),
+// preventing double refund across cohort transfers and under concurrent requests.
+model LearningCohortRefundRequest {
+  id String @id @default(cuid())
+  cohortId String
+  cohort LearningCohort @relation(fields: [cohortId], references: [id], onDelete: Restrict)
+  programId String
+  userId String
+  enrollmentId String?
+  admissionId String?
+  dueCents Int
+  currency String @default("USD")
+  dueBy DateTime?
+  status String @default("REQUESTED") // REQUESTED
+  reason String
+  requestedById String
+  // Non-null only for confirmed $0 refund requests (no tuition Payment rows to claim),
+  // preventing duplicate $0 requests for the same cohort + registration.
+  zeroClaimKey String? @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  claims LearningCohortRefundPaymentClaim[]
+
+  @@index([cohortId, createdAt])
+  @@index([userId, programId])
+  @@index([enrollmentId])
+  @@index([admissionId])
+}
+
+model LearningCohortRefundPaymentClaim {
+  id String @id @default(cuid())
+  refundRequestId String
+  refundRequest LearningCohortRefundRequest @relation(fields: [refundRequestId], references: [id], onDelete: Cascade)
+  paymentId String @unique
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  amountCents Int
+  currency String @default("USD")
+  createdAt DateTime @default(now())
+
+  @@index([refundRequestId])
 }
 
 // Additional, program-scoped lecturer duties. Does not assign students,
@@ -1265,6 +1309,7 @@ model Payment {
   waiverApprovedAt        DateTime?
   waiverCodes             PaymentWaiverCode[]
   proofs       PaymentProof[]
+  refundClaim  LearningCohortRefundPaymentClaim?
   paidAt      DateTime?
   payerName   String?
   payerEmail  String?
