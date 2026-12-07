@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { cohortSupervisorReadScope } from '@/lib/learning-cohort-supervision'
-import { waitingFinanceReady } from '@/lib/learning-waiting-registration'
+import { cohortRefundBlockedUsers, waitingFinanceReady } from '@/lib/learning-waiting-registration'
 
 // Select only the accounting fields required by the existing eligibility calculation.
 // No proof, bank details, invoice numbers, contact data, waiver codes or provider records.
@@ -55,7 +55,8 @@ export async function GET(req:NextRequest) {
         tx.tuitionInstallmentAppeal.findFirst({where:{admissionId:recordId,status:{in:['PENDING','APPROVED']}},orderBy:[{createdAt:'desc'},{id:'desc'}],select:{status:true,approvedInitialAmount:true}}),
       ]):[null,null]
       // Direct enrollments do not necessarily share the deferred admissions rule. No guessed eligibility.
-      const eligible=waiting?(waitingFinanceReady(invoices,waiting.admission.programRef?.price??0,active)?'ELIGIBLE':'NOT_ELIGIBLE'):'NOT_ASSESSED'
+      const refundBlocked=waiting?(await cohortRefundBlockedUsers(tx,cohort.programId,[waiting.userId])).has(waiting.userId):false
+      const eligible=waiting?(!refundBlocked&&waitingFinanceReady(invoices,waiting.admission.programRef?.price??0,active)?'ELIGIBLE':'NOT_ELIGIBLE'):'NOT_ASSESSED'
       const installment=latest?.status
       return {eligibility:eligible,applicationFee:feeState(invoices.filter(p=>p.purpose==='APPLICATION_FEE')),tuition:feeState(invoices.filter(p=>['TUITION','TUITION_INSTALLMENT'].includes(p.purpose))),grant:grantState(invoices,waiting?.admission.scholarshipFull===true),installment:installment&&['PENDING','APPROVED','REJECTED','CANCELLED'].includes(installment)?installment:'NO_RECORD'}
     },{isolationLevel:'RepeatableRead'})
