@@ -551,6 +551,7 @@ model LearningCohort {
   lecturerAssignments LearningCohortLecturerAssignment[]
   releasedMaterials LearningMaterialMilestone[]
   refundRequests LearningCohortRefundRequest[]
+  waitingHistory LearningCohortWaitingHistory[]
 
   @@unique([programId, title])
   @@index([programId, status])
@@ -664,10 +665,24 @@ model LearningWaitingRegistration {
   cohort LearningCohort? @relation(fields: [cohortId], references: [id], onDelete: SetNull)
   reservedAt DateTime @default(now())
   activatedAt DateTime?
+  cohortHistory LearningCohortWaitingHistory[]
 
   @@unique([userId, programId])
   @@index([programId, activatedAt])
   @@index([cohortId, activatedAt])
+}
+
+model LearningCohortWaitingHistory {
+  id String @id @default(cuid())
+  cohortId String
+  cohort LearningCohort @relation(fields: [cohortId], references: [id], onDelete: Cascade)
+  admissionId String
+  waiting LearningWaitingRegistration @relation(fields: [admissionId], references: [admissionId], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  releasedAt DateTime?
+
+  @@unique([cohortId, admissionId])
+  @@index([admissionId])
 }
 
 model LearningCohortMember {

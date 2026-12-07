@@ -14,6 +14,7 @@ import { CohortTeachingReadiness } from './CohortTeachingReadiness'
 type Candidate = { enrollmentId: string; name: string }
 type WaitingCandidate = { admissionId: string; name: string }
 type ReleasedMember = { enrollmentId: string; name: string; releasedAt: string }
+type ReleasedWaiting = { admissionId: string; name: string; releasedAt: string }
 type RefundRequestRow = {
   id: string; cohortId: string; enrollmentId: string | null; admissionId: string | null
   dueCents: number; currency: string; dueBy: string | null; status: string; reason: string; createdAt: string
@@ -30,6 +31,7 @@ type Cohort = {
   members: (Candidate & { eligible: boolean })[]
   waiting: (WaitingCandidate & { eligible: boolean })[]; activatedAt:string|null
   releasedMembers?: ReleasedMember[]
+  releasedWaiting?: ReleasedWaiting[]
   refundRequests?: RefundRequestRow[]
 }
 type CohortData = { cohorts: Cohort[]; candidates?: Candidate[]; candidatesLimited?: boolean; waitingCandidates?: WaitingCandidate[]; deferredEnrollmentEnabled?:boolean }
@@ -40,8 +42,8 @@ type MutateResult = {
 }
 type FinanceFormState =
   | { kind: 'refund'; enrollmentId?: string; admissionId?: string; label: string }
-  | { kind: 'transfer'; enrollmentId: string; label: string }
-  | { kind: 'defer'; enrollmentId: string; label: string }
+  | { kind: 'transfer'; enrollmentId?: string; admissionId?: string; label: string }
+  | { kind: 'defer'; enrollmentId?: string; admissionId?: string; label: string }
   | null
 const statuses: Record<CohortStatus,string> = { COLLECTING: 'تجميع الطلاب', RECOMMENDED: 'موعد مقترح للاعتماد', SCHEDULE_APPROVED: 'موعد معتمد (تنظيميًا)', CANCELLED: 'ملغاة' }
 const issues: Record<string,string> = { planRevision: 'مرجع الخطة غير معتمد أو قديم', inactive: 'البرنامج أو المشرف غير نشط', ineligibleRegistration: 'توجد تسجيلات غير مؤهلة', minimumStudents: 'لم يكتمل الحد الأدنى', maximumStudents: 'تم تجاوز الحد الأعلى', scheduledStartAt: 'موعد البدء غير صالح أو سابق للموعد المحدد', teachingReadiness: 'يلزم أن يوصي المشرف بجاهزية اللقاء الأول الحالي وتعتمدها الإدارة قبل إطلاق الدراسة' }
@@ -106,8 +108,8 @@ function CohortAmendments({cohort,admin,enabled,busy,act}:{cohort:Cohort;admin:b
   </details>
 }
 
-function CohortEditor({cohort,otherCohorts,admin,planApproved,candidates,waitingCandidates,deferred,busy,save,launch}: {
-  cohort:Cohort;otherCohorts:Array<{id:string;title:string}>;admin:boolean;planApproved:boolean;candidates:Candidate[];waitingCandidates:WaitingCandidate[];deferred:boolean;busy:boolean
+function CohortEditor({cohort,otherMemberCohorts,otherWaitingCohorts,admin,planApproved,candidates,waitingCandidates,deferred,busy,save,launch}: {
+  cohort:Cohort;otherMemberCohorts:Array<{id:string;title:string}>;otherWaitingCohorts:Array<{id:string;title:string}>;admin:boolean;planApproved:boolean;candidates:Candidate[];waitingCandidates:WaitingCandidate[];deferred:boolean;busy:boolean
   launch:()=>Promise<boolean>
   save:(body:Record<string,unknown>)=>Promise<boolean>
 }) {
@@ -123,6 +125,7 @@ function CohortEditor({cohort,otherCohorts,admin,planApproved,candidates,waiting
   const collecting=cohort.status==='COLLECTING'
   const cancelled=cohort.status==='CANCELLED'
   const preLaunch=admin&&!cancelled&&!cohort.activatedAt
+  const preLaunchRefundable=admin&&!cohort.activatedAt
   const total=cohort.members.length+cohort.waiting.length
   // Waiting registrations are rechecked by the server before approval and launch.
   const eligibleWaiting=cohort.waiting.filter(row=>row.eligible).length
@@ -132,6 +135,9 @@ function CohortEditor({cohort,otherCohorts,admin,planApproved,candidates,waiting
   const validPlan=planApproved&&!cohort.stalePlan
   const act=(action:string,body:Record<string,unknown>={})=>save({cohortId:cohort.id,revision:cohort.revision,action,...body})
   const closeFinanceForm=()=>{setFinanceForm(null);setFinanceReason('');setTransferTargetId('')}
+  const transferTargets=financeForm?.kind==='transfer'
+    ? (financeForm.admissionId ? otherWaitingCohorts : otherMemberCohorts)
+    : []
   async function recommend(e:FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const parsed=new Date(date)
@@ -141,21 +147,20 @@ function CohortEditor({cohort,otherCohorts,admin,planApproved,candidates,waiting
   async function submitFinanceForm(e:FormEvent<HTMLFormElement>) {
     e.preventDefault()
     if(!financeForm||!financeReason.trim())return
+    const targetRef=financeForm.enrollmentId?{enrollmentId:financeForm.enrollmentId}:{admissionId:financeForm.admissionId}
     let ok=false
     if(financeForm.kind==='refund'){
-      ok=await act('refund',{
-        ...(financeForm.enrollmentId?{enrollmentId:financeForm.enrollmentId}:{admissionId:financeForm.admissionId}),
-        reason:financeReason.trim(),
-      })
+      ok=await act('refund',{...targetRef,reason:financeReason.trim()})
     }else if(financeForm.kind==='transfer'){
       if(!transferTargetId)return
-      ok=await act('transfer',{enrollmentId:financeForm.enrollmentId,targetCohortId:transferTargetId,reason:financeReason.trim()})
+      ok=await act('transfer',{...targetRef,targetCohortId:transferTargetId,reason:financeReason.trim()})
     }else if(financeForm.kind==='defer'){
-      ok=await act('defer',{enrollmentId:financeForm.enrollmentId,reason:financeReason.trim()})
+      ok=await act('defer',{...targetRef,reason:financeReason.trim()})
     }
     if(ok)closeFinanceForm()
   }
   const releasedMembers=admin?(cohort.releasedMembers??[]):[]
+  const releasedWaiting=admin?(cohort.releasedWaiting??[]):[]
   const refundRequests=admin?(cohort.refundRequests??[]):[]
   return <article className="min-w-0 space-y-3 rounded-xl border border-slate-200 p-3">
     <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="break-words text-sm font-black">{cohort.title}</h4><Badge variant="outline">{cohort.activatedAt?'بدأت الدراسة':statuses[cohort.status]}</Badge></div>
@@ -176,9 +181,9 @@ function CohortEditor({cohort,otherCohorts,admin,planApproved,candidates,waiting
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <CohortFinanceStatus cohortId={cohort.id} enrollmentId={m.enrollmentId}/>
           {admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('remove',{enrollmentId:m.enrollmentId})}>إزالة من الدفعة</Button>}
-          {preLaunch&&collecting&&otherCohorts.length>0&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'transfer',enrollmentId:m.enrollmentId,label:m.name});setTransferTargetId(otherCohorts[0]?.id??'');setFinanceReason('')}}>نقل دفعة (30$)</Button>}
+          {preLaunch&&collecting&&otherMemberCohorts.length>0&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'transfer',enrollmentId:m.enrollmentId,label:m.name});setTransferTargetId(otherMemberCohorts[0]?.id??'');setFinanceReason('')}}>نقل دفعة (30$)</Button>}
           {preLaunch&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'defer',enrollmentId:m.enrollmentId,label:m.name});setFinanceReason('')}}>تأجيل (30$)</Button>}
-          {preLaunch&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'refund',enrollmentId:m.enrollmentId,label:m.name});setFinanceReason('')}}>طلب استرداد</Button>}
+          {preLaunchRefundable&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'refund',enrollmentId:m.enrollmentId,label:m.name});setFinanceReason('')}}>طلب استرداد</Button>}
         </div>
       </div>)}
     </div>
@@ -187,15 +192,21 @@ function CohortEditor({cohort,otherCohorts,admin,planApproved,candidates,waiting
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         <CohortFinanceStatus cohortId={cohort.id} admissionId={w.admissionId}/>
         {admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('removeWaiting',{admissionId:w.admissionId})}>إزالة من الدفعة</Button>}
-        {preLaunch&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'refund',admissionId:w.admissionId,label:w.name});setFinanceReason('')}}>طلب استرداد</Button>}
+        {preLaunch&&collecting&&otherWaitingCohorts.length>0&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'transfer',admissionId:w.admissionId,label:w.name});setTransferTargetId(otherWaitingCohorts[0]?.id??'');setFinanceReason('')}}>نقل دفعة (30$)</Button>}
+        {preLaunch&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'defer',admissionId:w.admissionId,label:w.name});setFinanceReason('')}}>تأجيل (30$)</Button>}
+        {preLaunchRefundable&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'refund',admissionId:w.admissionId,label:w.name});setFinanceReason('')}}>طلب استرداد</Button>}
       </div>
     </div>)}
-    {preLaunch&&releasedMembers.length>0&&<details className="min-w-0 rounded-lg border border-slate-200 p-2 text-xs">
-      <summary className="cursor-pointer font-bold">أعضاء أُزيلوا أو أُجّلوا من الدفعة ({releasedMembers.length})</summary>
+    {preLaunchRefundable&&(releasedMembers.length>0||releasedWaiting.length>0)&&<details className="min-w-0 rounded-lg border border-slate-200 p-2 text-xs">
+      <summary className="cursor-pointer font-bold">أعضاء وحجوزات أُزيلت أو أُجّلت أو أُلغيت من الدفعة ({releasedMembers.length+releasedWaiting.length})</summary>
       <div className="mt-2 space-y-1.5">
         {releasedMembers.map(r=><div key={r.enrollmentId} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded bg-slate-50 p-2">
           <span className="min-w-0 break-words">{r.name} · أُزيل في {new Date(r.releasedAt).toLocaleDateString('ar-EG')}</span>
           <Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'refund',enrollmentId:r.enrollmentId,label:r.name});setFinanceReason('')}}>طلب استرداد</Button>
+        </div>)}
+        {releasedWaiting.map(r=><div key={r.admissionId} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded bg-amber-50/70 p-2">
+          <span className="min-w-0 break-words">{r.name} (حجز انتظار) · فُكّ في {new Date(r.releasedAt).toLocaleDateString('ar-EG')}</span>
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'refund',admissionId:r.admissionId,label:r.name});setFinanceReason('')}}>طلب استرداد</Button>
         </div>)}
       </div>
     </details>}
@@ -207,7 +218,7 @@ function CohortEditor({cohort,otherCohorts,admin,planApproved,candidates,waiting
       </p>
       {financeForm.kind==='transfer'&&<label className="block min-w-0 space-y-1 font-bold">الدفعة المستهدفة
         <select aria-label="الدفعة المستهدفة" required className="h-10 w-full min-w-0 rounded-md border bg-white px-2" value={transferTargetId} disabled={busy} onChange={e=>setTransferTargetId(e.target.value)}>
-          {otherCohorts.map(o=><option key={o.id} value={o.id}>{o.title}</option>)}
+          {transferTargets.map(o=><option key={o.id} value={o.id}>{o.title}</option>)}
         </select>
       </label>}
       <label className="block min-w-0 space-y-1 font-bold">السبب (إلزامي)<Input required maxLength={500} value={financeReason} disabled={busy} onChange={e=>setFinanceReason(e.target.value)}/></label>
@@ -316,6 +327,6 @@ export function LearningCohortsWorkspace({programId,planApproved,admin}:{program
     {admin&&planApproved&&<form className="flex flex-wrap items-end gap-2" onSubmit={async e=>{e.preventDefault();if(title.trim()&&await mutate('POST',{programId,title:title.trim()}))setTitle('')}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">اسم الدفعة<Input required maxLength={160} placeholder="مثال: دفعة يناير" value={title} onChange={e=>setTitle(e.target.value)} disabled={busy||loading}/></label><Button type="submit" disabled={busy||loading||!title.trim()}>إنشاء دفعة</Button></form>}
     {admin&&<form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();void load(search)}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">بحث عن تسجيل مؤهل<Input value={search} onChange={e=>setSearch(e.target.value)} maxLength={100} placeholder="اسم الطالب" disabled={busy||loading}/></label><Button type="submit" variant="outline" disabled={busy||loading}>بحث</Button></form>}
     {admin&&data.candidatesLimited&&<p className="text-xs text-slate-600">نتائج البحث محدودة إلى 100 تسجيل. استخدم اسم الطالب لتضييق البحث.</p>}
-    {loading?<p role="status" className="text-sm">جارٍ تحميل الدفعات…</p>:data.cohorts.length===0?<p className="text-xs text-slate-600">لا توجد دفعات لهذا البرنامج.</p>:data.cohorts.map(c=><CohortEditor key={c.id+':'+c.revision} cohort={c} otherCohorts={data.cohorts.filter(o=>o.id!==c.id&&!o.activatedAt&&o.status!=='CANCELLED'&&!o.waiting.length).map(o=>({id:o.id,title:o.title}))} admin={admin} planApproved={planApproved} candidates={data.candidates??[]} waitingCandidates={data.waitingCandidates??[]} deferred={!!data.deferredEnrollmentEnabled} busy={busy||loading} save={body=>mutate('PATCH',body)} launch={()=>launch(c)}/>)}
+    {loading?<p role="status" className="text-sm">جارٍ تحميل الدفعات…</p>:data.cohorts.length===0?<p className="text-xs text-slate-600">لا توجد دفعات لهذا البرنامج.</p>:data.cohorts.map(c=><CohortEditor key={c.id+':'+c.revision} cohort={c} otherMemberCohorts={data.cohorts.filter(o=>o.id!==c.id&&!o.activatedAt&&o.status!=='CANCELLED'&&!o.waiting.length).map(o=>({id:o.id,title:o.title}))} otherWaitingCohorts={data.cohorts.filter(o=>o.id!==c.id&&!o.activatedAt&&o.status!=='CANCELLED'&&!o.members.length).map(o=>({id:o.id,title:o.title}))} admin={admin} planApproved={planApproved} candidates={data.candidates??[]} waitingCandidates={data.waitingCandidates??[]} deferred={!!data.deferredEnrollmentEnabled} busy={busy||loading} save={body=>mutate('PATCH',body)} launch={()=>launch(c)}/>)}
   </CardContent></Card>
 }

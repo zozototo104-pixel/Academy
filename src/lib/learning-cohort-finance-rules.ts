@@ -119,7 +119,10 @@ export function hasActivePaymentArrangement(input: {
 }): boolean {
   if (input.scholarshipFull === true) return true
   if (input.payments.some(p => p.waiverType === 'FULL_SCHOLARSHIP' && p.waiverStatus === 'APPROVED')) return true
-  return waitingFinanceReady([...input.payments], input.price, input.appeal)
+  const tuitionAndAdmissionPayments = input.payments.filter(
+    p => p.purpose !== 'COHORT_TRANSFER_FEE' && p.purpose !== 'COHORT_DEFERRAL_FEE',
+  )
+  return waitingFinanceReady(tuitionAndAdmissionPayments, input.price, input.appeal)
 }
 
 export type TransferTarget = {
@@ -257,25 +260,28 @@ export type CohortFeePurpose = 'COHORT_TRANSFER_FEE' | 'COHORT_DEFERRAL_FEE'
 
 // Issues a real UNPAID $30 fee invoice in Payment for a cohort transfer or
 // deferral so the fee appears in both Admin and Student billing screens.
-// Intentionally links userId + enrollmentId (and leaves admissionId null)
-// so it never interferes with AdmissionApplication settlement checks or
-// tuition refund calculations.
+// Populates payerName + normalized payerEmail (required by studentPaymentOwnershipWhere)
+// and leaves admissionId null so it never interferes with AdmissionApplication
+// settlement checks or tuition refund calculations.
 export async function issueCohortFeeInvoice(
   tx: Prisma.TransactionClient,
   input: {
     userId: string
-    enrollmentId: string
+    enrollmentId?: string | null
     purpose: CohortFeePurpose
     description: string
     amountCents?: number
   },
 ): Promise<{ id: string; invoiceNo: string; amountCents: number; currency: string }> {
   const amountCents = input.amountCents ?? (input.purpose === 'COHORT_TRANSFER_FEE' ? COHORT_TRANSFER_FEE_CENTS : COHORT_DEFERRAL_FEE_CENTS)
-  const invoiceNo = await nextInvoiceNo(tx)
+  const [invoiceNo, payer] = await Promise.all([
+    nextInvoiceNo(tx),
+    tx.user.findUnique({ where: { id: input.userId }, select: { name: true, email: true } }),
+  ])
   const created = await tx.payment.create({
     data: {
       userId: input.userId,
-      enrollmentId: input.enrollmentId,
+      enrollmentId: input.enrollmentId ?? null,
       invoiceNo,
       purpose: input.purpose,
       description: input.description,
@@ -283,6 +289,8 @@ export async function issueCohortFeeInvoice(
       amountCents,
       currency: 'USD',
       status: 'UNPAID',
+      payerName: payer?.name ?? null,
+      payerEmail: payer?.email ? payer.email.trim().toLowerCase() : null,
     },
     select: { id: true, invoiceNo: true },
   })

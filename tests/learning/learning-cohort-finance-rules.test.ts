@@ -117,6 +117,16 @@ test('active payment arrangement: paid in full, approved installment, or grant â
   expect(hasActivePaymentArrangement({
     payments: [{ ...paidTuition(50000, { status: 'UNPAID' }) }], price, appeal: null,
   })).toBe(false)
+  // Unpaid $30 cohort transfer/deferral fee invoices must never invalidate an active tuition arrangement.
+  expect(hasActivePaymentArrangement({
+    payments: [
+      settledAppFee,
+      paidTuition(50000),
+      { id: 'pay-xfer-unpaid', purpose: 'COHORT_TRANSFER_FEE', status: 'UNPAID', amount: 30, amountCents: 3000, currency: 'USD' },
+      { id: 'pay-defer-unpaid', purpose: 'COHORT_DEFERRAL_FEE', status: 'UNPAID', amount: 30, amountCents: 3000, currency: 'USD' },
+    ],
+    price, appeal: null,
+  })).toBe(true)
   // Unsettled application fee blocks the arrangement.
   expect(hasActivePaymentArrangement({
     payments: [{ ...settledAppFee, status: 'UNPAID' }, paidTuition(50000)], price, appeal: null,

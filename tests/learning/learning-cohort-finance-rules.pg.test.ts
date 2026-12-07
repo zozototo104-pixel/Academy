@@ -383,3 +383,149 @@ afterAll(async () => {
     enrollmentId: enrollmentId(unpaid), reason: 'Refund a stranger',
   })).status).toBe(404)
 })
+
+;(url ? test : test.skip)('waiting students can transfer/defer without Enrollment and remain refundable after removeWaiting or cohort cancel (dot audit 6767b08)', async () => {
+  actor = admin
+  const wTag = tag + '-wflow'
+  const wPid = wTag + '-prog'
+  const wMove = { id: wTag + '-move', role: 'STUDENT', name: 'WMove', email: wTag + '-move@example.test' }
+  const wPeer = { id: wTag + '-peer', role: 'STUDENT', name: 'WPeer', email: wTag + '-peer@example.test' }
+  const wFullStu = { id: wTag + '-full', role: 'STUDENT', name: 'WFull', email: wTag + '-full@example.test' }
+  const wRem = { id: wTag + '-rem', role: 'STUDENT', name: 'WRem', email: wTag + '-rem@example.test' }
+  const wCanc = { id: wTag + '-canc', role: 'STUDENT', name: 'WCanc', email: wTag + '-canc@example.test' }
+  const wUsers = [wMove, wPeer, wFullStu, wRem, wCanc]
+  const wIds = wUsers.map(u => u.id)
+  const wSrc = wTag + '-src'
+  const wDst = wTag + '-dst'
+  const wFull = wTag + '-fullc'
+  const wCancelC = wTag + '-cancelc'
+  const wCohorts = [wSrc, wDst, wFull, wCancelC]
+
+  await db.user.createMany({ data: wUsers.map(u => ({ ...u, password: 'test-only', status: 'ACTIVE' })) })
+  await db.program.create({ data: { id: wPid, slug: wPid, titleAr: 'QA Deferred', description: 'QA', category: 'DIPLOMA', active: true, price: 500, maxStudyDays: 365 } })
+  await db.programLearningPlan.create({ data: { programId: wPid, supervisorId: supervisor.id, status: 'APPROVED', approvedAt: new Date(), teachingMode: 'HUMAN_LED', contentPolicy: 'PRELOADED', startPolicy: 'MANUAL', deferredEnrollmentEnabled: true } })
+  await db.learningCohort.createMany({ data: [
+    { id: wSrc, programId: wPid, title: 'wSrc', status: 'COLLECTING', planRevision: 1, startPolicy: 'MANUAL', maximumStudents: 10 },
+    { id: wDst, programId: wPid, title: 'wDst', status: 'COLLECTING', planRevision: 1, startPolicy: 'MANUAL', maximumStudents: 2 },
+    { id: wFull, programId: wPid, title: 'wFull', status: 'COLLECTING', planRevision: 1, startPolicy: 'MANUAL', maximumStudents: 1 },
+    { id: wCancelC, programId: wPid, title: 'wCancel', status: 'COLLECTING', planRevision: 1, startPolicy: 'MANUAL', maximumStudents: 10 },
+  ] })
+  await db.admissionApplication.createMany({
+    data: wUsers.map(u => ({
+      id: u.id + '-app', reference: u.id + '-app', fullName: u.name, email: u.email,
+      phone: '000', country: 'TEST', education: 'HIGH_SCHOOL', program: wPid, programId: wPid,
+      userId: u.id, status: 'AWAITING_TUITION', approvedAt: new Date(),
+    })),
+  })
+  await db.payment.createMany({
+    data: wUsers.flatMap(u => ([
+      { userId: u.id, admissionId: u.id + '-app', purpose: 'APPLICATION_FEE', amount: 30, amountCents: 3000, status: 'PAID', description: 'seat', invoiceNo: wTag + '-fee-' + u.id, payerEmail: u.email },
+      { userId: u.id, admissionId: u.id + '-app', purpose: 'TUITION', amount: 500, amountCents: 50000, status: 'PAID', description: 'tuition', invoiceNo: wTag + '-tui-' + u.id, receiptNo: wTag + '-rec-' + u.id, paidAt, payerEmail: u.email },
+    ])),
+  })
+  // Note: NONE of these 5 waiting students has an Enrollment row.
+  await db.learningWaitingRegistration.createMany({ data: [
+    { admissionId: wMove.id + '-app', userId: wMove.id, programId: wPid, cohortId: wSrc },
+    { admissionId: wRem.id + '-app', userId: wRem.id, programId: wPid, cohortId: wSrc },
+    { admissionId: wPeer.id + '-app', userId: wPeer.id, programId: wPid, cohortId: wDst },
+    { admissionId: wFullStu.id + '-app', userId: wFullStu.id, programId: wPid, cohortId: wFull },
+    { admissionId: wCanc.id + '-app', userId: wCanc.id, programId: wPid, cohortId: wCancelC },
+  ] })
+
+  try {
+    // 1) Capacity check blocks transferring wMove into wFull (1/1 waiting seat taken).
+    expect((await edit(wSrc, await rev(wSrc), 'transfer', {
+      targetCohortId: wFull, admissionId: wMove.id + '-app', reason: 'Move to full waiting cohort',
+    })).status).toBe(409)
+
+    // 2) Transfer wMove into wDst (which ALREADY holds wPeer waiting — 1/2 seats taken!).
+    const xferRes = await edit(wSrc, await rev(wSrc), 'transfer', {
+      targetCohortId: wDst, admissionId: wMove.id + '-app', reason: 'Waiting student transfer',
+    })
+    mustBe(xferRes, 200)
+    expect(xferRes.body.transfer).toMatchObject({ targetCohortId: wDst, feeCents: 3000, feeCurrency: 'USD', admissionId: wMove.id + '-app' })
+    const xferPay = await db.payment.findUniqueOrThrow({ where: { id: xferRes.body.transfer.feePaymentId } })
+    expect(xferPay.purpose).toBe('COHORT_TRANSFER_FEE')
+    expect(xferPay.status).toBe('UNPAID')
+    expect(xferPay.enrollmentId).toBeNull()
+    expect(xferPay.admissionId).toBeNull()
+    expect(xferPay.payerEmail).toBe(wMove.email.toLowerCase())
+    expect((await db.learningWaitingRegistration.findUniqueOrThrow({ where: { admissionId: wMove.id + '-app' } })).cohortId).toBe(wDst)
+    expect(await db.enrollment.count({ where: { userId: wMove.id } })).toBe(0)
+
+    // 3) Defer wMove from wDst (even with unpaid COHORT_TRANSFER_FEE present!) — creates $30 deferral invoice & 0 Enrollment.
+    const deferRes = await edit(wDst, await rev(wDst), 'defer', {
+      admissionId: wMove.id + '-app', reason: 'Waiting student defer',
+    })
+    mustBe(deferRes, 200)
+    expect(deferRes.body.deferral).toMatchObject({ feeCents: 3000, feeCurrency: 'USD', admissionId: wMove.id + '-app' })
+    const deferPay = await db.payment.findUniqueOrThrow({ where: { id: deferRes.body.deferral.feePaymentId } })
+    expect(deferPay.purpose).toBe('COHORT_DEFERRAL_FEE')
+    expect(deferPay.status).toBe('UNPAID')
+    expect(deferPay.enrollmentId).toBeNull()
+    expect(deferPay.payerEmail).toBe(wMove.email.toLowerCase())
+    expect((await db.learningWaitingRegistration.findUniqueOrThrow({ where: { admissionId: wMove.id + '-app' } })).cohortId).toBeNull()
+    expect(await db.enrollment.count({ where: { userId: wMove.id } })).toBe(0)
+
+    // Refund wMove on wDst AFTER deferral succeeds via historical waiting link, and cross-cohort refund on wSrc fails 409!
+    const wMoveRef = await edit(wDst, await rev(wDst), 'refund', {
+      admissionId: wMove.id + '-app', reason: 'Refund after waiting transfer + defer',
+    })
+    mustBe(wMoveRef, 200)
+    expect(wMoveRef.body.refund.dueCents).toBe(50000)
+    expect((await edit(wSrc, await rev(wSrc), 'refund', {
+      admissionId: wMove.id + '-app', reason: 'Cross-cohort duplicate waiting refund',
+    })).status).toBe(409)
+
+    // 4) Refund AFTER removeWaiting succeeds via LearningCohortWaitingHistory, and duplicate fails 409!
+    const remRes = await edit(wSrc, await rev(wSrc), 'removeWaiting', { admissionId: wRem.id + '-app' })
+    mustBe(remRes, 200)
+    expect((await db.learningWaitingRegistration.findUniqueOrThrow({ where: { admissionId: wRem.id + '-app' } })).cohortId).toBeNull()
+    const remRef = await edit(wSrc, await rev(wSrc), 'refund', {
+      admissionId: wRem.id + '-app', reason: 'Refund after removeWaiting',
+    })
+    mustBe(remRef, 200)
+    expect(remRef.body.refund.dueCents).toBe(50000)
+    expect((await edit(wSrc, await rev(wSrc), 'refund', {
+      admissionId: wRem.id + '-app', reason: 'Duplicate after removeWaiting',
+    })).status).toBe(409)
+
+    // 5) Refund AFTER cohort cancel (CANCELLED, pre-launch) succeeds via LearningCohortWaitingHistory, and duplicate fails 409!
+    const cancRes = await edit(wCancelC, await rev(wCancelC), 'cancel', { reason: 'Cancel cohort before start' })
+    mustBe(cancRes, 200)
+    expect((await db.learningWaitingRegistration.findUniqueOrThrow({ where: { admissionId: wCanc.id + '-app' } })).cohortId).toBeNull()
+    const cancRef = await edit(wCancelC, await rev(wCancelC), 'refund', {
+      admissionId: wCanc.id + '-app', reason: 'Refund after cohort cancellation',
+    })
+    mustBe(cancRef, 200)
+    expect(cancRef.body.refund.dueCents).toBe(50000)
+    expect((await edit(wCancelC, await rev(wCancelC), 'refund', {
+      admissionId: wCanc.id + '-app', reason: 'Duplicate after cancel',
+    })).status).toBe(409)
+
+    // 6) Admin GET exposes releasedWaiting; Supervisor GET hides releasedWaiting & refundRequests.
+    const admWGet = await api.GET(new NextRequest(`http://localhost/api/learning-cohorts?programId=${wPid}`))
+    const admWBody = await admWGet.json() as { cohorts: Array<{ id: string; releasedWaiting?: unknown[] }> }
+    expect(admWBody.cohorts.find(c => c.id === wCancelC)?.releasedWaiting?.length).toBe(1)
+    actor = supervisor
+    const supWGet = await api.GET(new NextRequest(`http://localhost/api/learning-cohorts?programId=${wPid}`))
+    const supWBody = await supWGet.json() as { cohorts: Array<{ releasedWaiting?: unknown; refundRequests?: unknown }> }
+    for (const c of supWBody.cohorts) {
+      expect(c.releasedWaiting).toBeUndefined()
+      expect(c.refundRequests).toBeUndefined()
+    }
+    actor = admin
+  } finally {
+    await db.learningCohortRefundRequest.deleteMany({ where: { cohortId: { in: wCohorts } } })
+    await db.learningCohortWaitingHistory.deleteMany({ where: { cohortId: { in: wCohorts } } })
+    await db.learningWaitingRegistration.deleteMany({ where: { programId: wPid } })
+    await db.payment.deleteMany({ where: { userId: { in: wIds } } })
+    await db.admissionApplication.deleteMany({ where: { programId: wPid } })
+    await db.learningCohort.deleteMany({ where: { id: { in: wCohorts } } })
+    await db.programLearningPlan.deleteMany({ where: { programId: wPid } })
+    await db.program.deleteMany({ where: { id: wPid } })
+    await db.auditLog.deleteMany({ where: { entityId: { in: wCohorts } } })
+    await db.notification.deleteMany({ where: { userId: { in: [...wIds, admin.id, supervisor.id] } } })
+    await db.user.deleteMany({ where: { id: { in: wIds } } })
+  }
+})

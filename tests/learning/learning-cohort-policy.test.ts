@@ -24,6 +24,8 @@ describe('optional cohort planning policy', () => {
     expect(canActOnCohort(supervisor,'s','RECOMMENDED','approve')).toBe(false)
     expect(canActOnCohort(admin,'s','RECOMMENDED','approve')).toBe(true)
     expect(canActOnCohort(admin,'s','CANCELLED','add')).toBe(false)
+    expect(canActOnCohort(admin,'s','CANCELLED','refund')).toBe(true)
+    expect(canActOnCohort(supervisor,'s','CANCELLED','refund')).toBe(false)
   })
   test('rechecks counts, current approved plan, active staff and time before recommendation and approval', () => {
     expect(cohortScheduleErrors(settings,2,2,date,plan,now)).toEqual([])

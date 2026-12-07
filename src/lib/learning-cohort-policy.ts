@@ -17,16 +17,16 @@ export function eligibleCohortRegistration(registration: Registration, programId
 export function canActOnCohort(actor: PlanActor, supervisorId: string, status: CohortStatus, action: CohortAction) {
   const admin = actor.role === 'ADMIN'
   if (!admin && !(actor.role === 'SUPERVISOR' && actor.id === supervisorId)) return false
+  // A refund is a pre-launch financial settlement, not a cohort mutation:
+  // an admin may request it regardless of whether removal or cancellation
+  // happened first (the route's activatedAt guard still blocks started cohorts).
+  if (action === 'refund') return admin
   if (status === 'CANCELLED') return false
   if (action === 'recommend') return !admin && status === 'COLLECTING'
   if (!admin) return false
   if (action === 'approve') return status === 'RECOMMENDED'
   if (action === 'reopen') return status === 'RECOMMENDED' || status === 'SCHEDULE_APPROVED'
   if (action === 'cancel') return true
-  // A refund is a financial settlement, not a membership change: an admin
-  // may request it in any non-cancelled status (the route's activatedAt
-  // guard still blocks started cohorts, where the refund is zero).
-  if (action === 'refund') return true
   return status === 'COLLECTING'
 }
 
