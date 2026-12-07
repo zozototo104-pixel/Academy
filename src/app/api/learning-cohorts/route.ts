@@ -8,6 +8,7 @@ import { cohortRefundBlockedUsers, eligibleWaitingAdmissions, readWaitingEligibi
 import { canActOnCohort, cohortScheduleErrors, eligibleCohortRegistration } from '@/lib/learning-cohort-policy'
 import {
   COHORT_DEFERRAL_FEE_CENTS,
+  CohortFinanceOriginError,
   COHORT_TRANSFER_FEE_CENTS,
   canDefer,
   canTransfer,
@@ -60,6 +61,7 @@ class CohortError extends Error {
 function fail(error: string, status: number, issues?: string[]) { return NextResponse.json({ error, ...(issues ? { issues } : {}) }, { status }) }
 function handle(error: unknown) {
   if (error instanceof CohortError) return fail(error.message, error.status, error.issues)
+  if (error instanceof CohortFinanceOriginError) return fail('تعذر التحقق من طلب القبول الذي موّل التسجيل؛ يلزم مراجعة السجل المالي قبل المتابعة', 409)
   if (error instanceof Error && error.message === 'UNAUTHORIZED') return fail('غير مصرح', 401)
   if (error && typeof error === 'object' && 'code' in error && ['P2002', 'P2034'].includes(String(error.code))) return fail('تعارض مع تعديل آخر أو طلب مسجّل مسبقًا؛ حدّث الصفحة', 409)
   console.error('learning-cohort request failed', error)
