@@ -174,7 +174,14 @@ function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCohorts,a
   const complete=eligible>=Math.max(1,cohort.minimumStudents??1) && eligible===total
   const full=cohort.maximumStudents!==null && total>=cohort.maximumStudents
   const validPlan=planApproved&&!cohort.stalePlan
-  const act=(action:string,body:Record<string,unknown>={})=>save({cohortId:cohort.id,revision:cohort.revision,action,...body})
+  const [history,setHistory]=useState<Cohort|null>(null)
+  const [historyBusy,setHistoryBusy]=useState(false)
+  const [historyError,setHistoryError]=useState('')
+  const act=async(action:string,body:Record<string,unknown>={})=>{
+    const ok=await save({cohortId:cohort.id,revision:cohort.revision,action,...body})
+    if(ok)setHistory(null)
+    return ok
+  }
   const closeFinanceForm=()=>{setFinanceForm(null);setFinanceReason('');setTransferTargetId('')}
   const transferTargets=financeForm?.kind==='transfer'
     ? (financeForm.admissionId ? otherWaitingCohorts : otherMemberCohorts)
@@ -200,9 +207,6 @@ function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCohorts,a
     }
     if(ok)closeFinanceForm()
   }
-  const [history,setHistory]=useState<Cohort|null>(null)
-  const [historyBusy,setHistoryBusy]=useState(false)
-  const [historyError,setHistoryError]=useState('')
   const visibleHistory=history??cohort
   const releasedMembers=admin?(cohort.releasedMembers??[]):[]
   const releasedWaiting=admin?(visibleHistory.releasedWaiting??[]):[]

@@ -33,6 +33,7 @@ let actor: { id: string; role: string; name: string } = admin
 mock.module('@/lib/db', () => ({ db }))
 mock.module('@/lib/auth', () => ({ requireUser: async () => actor }))
 const api = await import('../../src/app/api/learning-cohorts/route')
+const financeApi = await import('../../src/app/api/learning-cohorts/finance/route')
 
 const paidAt = new Date('2026-12-01T10:00:00Z')
 const edit = async (cohortId: string, revision: number, action: string, extra: Record<string, unknown> = {}) => {
@@ -580,4 +581,212 @@ afterAll(async () => {
   // Remove only the synthetic proof, not either payment. The ambiguous origin must fail closed.
   await db.learningWaitingRegistration.update({ where: { admissionId: admissionId(startedMember) }, data: { activatedAt: null } })
   await expect(readCohortMemberFinance(db, input)).rejects.toBeInstanceOf(CohortFinanceOriginError)
+})
+
+;(url ? test : test.skip)('settles refunds (approve/reject/paid), blocks transfer/defer/add while pending, blocks reuse of refunded receipts, and unblocks after fresh payment', async () => {
+  const sTag = 'settle-' + crypto.randomUUID()
+  const sPid = sTag + '-program'
+  const sWaitA = sTag + '-wa'
+  const sWaitB = sTag + '-wb'
+  const sMemA = sTag + '-ma'
+  const sMemB = sTag + '-mb'
+  const sCohorts = [sWaitA, sWaitB, sMemA, sMemB]
+  const sWait = { id: sTag + '-w', email: sTag + '-w@example.test', name: 'SettleWait' }
+  const sEnr = { id: sTag + '-e', email: sTag + '-e@example.test', name: 'SettleEnr' }
+  const sUsers = [sWait, sEnr]
+  const sUserIds = sUsers.map(u => u.id)
+  const wAdmId = sWait.id + '-app'
+  const eAdmId = sEnr.id + '-app'
+  const eEnrId = sEnr.id + '-enr'
+
+  await db.user.createMany({ data: sUsers.map(u => ({ id: u.id, email: u.email, password: 'x', name: u.name, role: 'STUDENT', status: 'ACTIVE' })) })
+  await db.program.create({ data: { id: sPid, titleAr: sPid, titleEn: sPid, slug: sPid, description: 'QA', category: 'DIPLOMA', price: 500, maxStudyDays: 365, active: true, academicApproved: true, academicReadinessStatus: 'APPROVED' } })
+  await db.programLearningPlan.create({ data: {
+    programId: sPid, teachingMode: 'HUMAN_LED', contentPolicy: 'PRELOADED', startPolicy: 'MINIMUM', minimumStudents: 1, maximumStudents: 3,
+    status: 'APPROVED', supervisorId: supervisor.id, deferredEnrollmentEnabled: true,
+    approvedAt: paidAt, revision: 1,
+  } })
+  await db.learningCohort.createMany({ data: sCohorts.map(id => ({
+    id, programId: sPid, title: id, status: 'COLLECTING', startPolicy: 'MINIMUM',
+    minimumStudents: 1, maximumStudents: 3, planRevision: 1, revision: 1,
+  })) })
+  await db.admissionApplication.createMany({ data: [
+    { id: wAdmId, reference: wAdmId, fullName: sWait.name, email: sWait.email, phone: '000', country: 'TEST', education: 'HIGH_SCHOOL', program: sPid, programId: sPid, userId: sWait.id, status: 'AWAITING_TUITION', approvedAt: paidAt },
+    { id: eAdmId, reference: eAdmId, fullName: sEnr.name, email: sEnr.email, phone: '000', country: 'TEST', education: 'HIGH_SCHOOL', program: sPid, programId: sPid, userId: sEnr.id, status: 'APPROVED', approvedAt: paidAt },
+  ] })
+  await db.enrollment.create({ data: { id: eEnrId, userId: sEnr.id, programId: sPid, status: 'ACTIVE' } })
+  await db.learningCohortMember.create({ data: { cohortId: sMemA, enrollmentId: eEnrId } })
+  await db.learningWaitingRegistration.create({ data: { admissionId: wAdmId, userId: sWait.id, programId: sPid, cohortId: sWaitA } })
+  const pWait1Id = sTag + '-pw1'
+  const pEnr1Id = sTag + '-pe1'
+  await db.payment.createMany({ data: [
+    { userId: sWait.id, admissionId: wAdmId, purpose: 'APPLICATION_FEE', amount: 30, amountCents: 3000, status: 'PAID', description: 'seat', invoiceNo: sTag + '-wf', payerEmail: sWait.email },
+    { id: pWait1Id, userId: sWait.id, admissionId: wAdmId, purpose: 'TUITION', amount: 500, amountCents: 50000, status: 'PAID', description: 'tuition', invoiceNo: sTag + '-wt1', receiptNo: sTag + '-wr1', paidAt, payerEmail: sWait.email },
+    { userId: sEnr.id, admissionId: eAdmId, enrollmentId: eEnrId, purpose: 'APPLICATION_FEE', amount: 30, amountCents: 3000, status: 'PAID', description: 'seat', invoiceNo: sTag + '-ef', payerEmail: sEnr.email },
+    { id: pEnr1Id, userId: sEnr.id, admissionId: eAdmId, enrollmentId: eEnrId, purpose: 'TUITION', amount: 500, amountCents: 50000, status: 'PAID', description: 'tuition', invoiceNo: sTag + '-et1', receiptNo: sTag + '-er1', paidAt, payerEmail: sEnr.email },
+  ] })
+
+  const readFinanceSummary = async (cohortId: string, admissionIdParam: string) => {
+    const res = await financeApi.GET(new NextRequest(`http://localhost/api/learning-cohorts/finance?cohortId=${cohortId}&admissionId=${admissionIdParam}`))
+    return { status: res.status, body: await res.json() as { summary?: { eligibility: string; tuition: string } } }
+  }
+
+  try {
+    // 1) Waiting student requests refund -> transfer, defer, and finance eligibility are blocked while REQUESTED.
+    const wRef1 = await edit(sWaitA, await rev(sWaitA), 'refund', { admissionId: wAdmId, reason: 'Initial refund request' })
+    mustBe(wRef1, 200)
+    const ref1Id = wRef1.body.refund.id as string
+    expect((await edit(sWaitA, await rev(sWaitA), 'transfer', { targetCohortId: sWaitB, admissionId: wAdmId, reason: 'Blocked while requested' })).status).toBe(409)
+    expect((await edit(sWaitA, await rev(sWaitA), 'defer', { admissionId: wAdmId, reason: 'Blocked while requested' })).status).toBe(409)
+    expect((await readFinanceSummary(sWaitA, wAdmId)).body.summary?.eligibility).toBe('NOT_ELIGIBLE')
+
+    // Supervisor cannot settle refunds (403); invalid transitions & mismatched payout payloads fail.
+    actor = supervisor
+    expect((await edit(sWaitA, await rev(sWaitA), 'settleRefund', { refundId: ref1Id, decision: 'APPROVED', reason: 'Supervisor attempt' })).status).toBe(403)
+    actor = admin
+    expect((await edit(sWaitA, await rev(sWaitA), 'settleRefund', { refundId: ref1Id, decision: 'PAID', reason: 'Skip approve', payoutReference: 'REF-1', paidCents: 50000, currency: 'USD' })).status).toBe(409)
+    expect((await edit(sWaitA, await rev(sWaitA), 'settleRefund', { refundId: ref1Id, decision: 'APPROVED', reason: 'Bad payout field', payoutReference: 'REF-1' })).status).toBe(400)
+
+    // 2) REJECTED releases claims (keeping audit log), immediately unblocks transfer, and permits a new legitimate refund request.
+    mustBe(await edit(sWaitA, await rev(sWaitA), 'settleRefund', { refundId: ref1Id, decision: 'REJECTED', reason: 'Student withdrew refund request' }), 200)
+    expect(await db.learningCohortRefundPaymentClaim.count({ where: { refundRequestId: ref1Id } })).toBe(0)
+    const rejAudit = await db.auditLog.findFirst({ where: { entityId: ref1Id, action: 'LEARNING_COHORT_REFUND_REJECTED' } })
+    expect(rejAudit?.details).toContain(pWait1Id)
+    expect((await readFinanceSummary(sWaitA, wAdmId)).body.summary?.eligibility).toBe('ELIGIBLE')
+    mustBe(await edit(sWaitA, await rev(sWaitA), 'transfer', { targetCohortId: sWaitB, admissionId: wAdmId, reason: 'Transfer after rejection' }), 200)
+
+    // 3) Re-request refund -> APPROVED (still blocked) -> PAID (validates payout reference/cents/currency).
+    const wRef2 = await edit(sWaitB, await rev(sWaitB), 'refund', { admissionId: wAdmId, reason: 'Legitimate refund after earlier rejection' })
+    mustBe(wRef2, 200)
+    const ref2Id = wRef2.body.refund.id as string
+    mustBe(await edit(sWaitB, await rev(sWaitB), 'settleRefund', { refundId: ref2Id, decision: 'APPROVED', reason: 'Approved for payout' }), 200)
+    expect((await edit(sWaitB, await rev(sWaitB), 'defer', { admissionId: wAdmId, reason: 'Blocked while approved' })).status).toBe(409)
+    expect((await edit(sWaitB, await rev(sWaitB), 'transfer', { targetCohortId: sWaitA, admissionId: wAdmId, reason: 'Blocked while approved' })).status).toBe(409)
+    expect((await readFinanceSummary(sWaitB, wAdmId)).body.summary?.eligibility).toBe('NOT_ELIGIBLE')
+
+    // Missing/mismatched payout proof rejected (400), then exact documented payout succeeds (200).
+    expect((await edit(sWaitB, await rev(sWaitB), 'settleRefund', { refundId: ref2Id, decision: 'PAID', reason: 'Missing ref', paidCents: 50000, currency: 'USD' })).status).toBe(400)
+    expect((await edit(sWaitB, await rev(sWaitB), 'settleRefund', { refundId: ref2Id, decision: 'PAID', reason: 'Wrong cents', payoutReference: 'WIRE-QA-1', paidCents: 10000, currency: 'USD' })).status).toBe(400)
+    expect((await edit(sWaitB, await rev(sWaitB), 'settleRefund', { refundId: ref2Id, decision: 'PAID', reason: 'Wrong currency', payoutReference: 'WIRE-QA-1', paidCents: 50000, currency: 'EUR' })).status).toBe(400)
+    mustBe(await edit(sWaitB, await rev(sWaitB), 'settleRefund', { refundId: ref2Id, decision: 'PAID', reason: 'Bank transfer verified', payoutReference: 'WIRE-QA-1', paidCents: 50000, currency: 'USD' }), 200)
+    expect((await edit(sWaitB, await rev(sWaitB), 'settleRefund', { refundId: ref2Id, decision: 'REJECTED', reason: 'Already paid' })).status).toBe(409)
+
+    // Historical Payment stays PAID, cannot be re-refunded, and cannot fund transfer/defer/addWaiting or finance summary!
+    expect((await db.payment.findUniqueOrThrow({ where: { id: pWait1Id } })).status).toBe('PAID')
+    expect((await edit(sWaitB, await rev(sWaitB), 'refund', { admissionId: wAdmId, reason: 'Re-refund spent receipt' })).status).toBe(409)
+    expect((await edit(sWaitB, await rev(sWaitB), 'transfer', { targetCohortId: sWaitA, admissionId: wAdmId, reason: 'Reuse refunded receipt' })).status).toBe(409)
+    expect((await edit(sWaitB, await rev(sWaitB), 'defer', { admissionId: wAdmId, reason: 'Reuse refunded receipt' })).status).toBe(409)
+    const finAfterPaid = await readFinanceSummary(sWaitB, wAdmId)
+    expect(finAfterPaid.body.summary?.eligibility).toBe('NOT_ELIGIBLE')
+    expect(finAfterPaid.body.summary?.tuition).toBe('NO_RECORD')
+    mustBe(await edit(sWaitB, await rev(sWaitB), 'removeWaiting', { admissionId: wAdmId }), 200)
+    expect((await edit(sWaitB, await rev(sWaitB), 'addWaiting', { admissionId: wAdmId })).status).toBe(409)
+    const candBlocked = await (await api.GET(new NextRequest(`http://localhost/api/learning-cohorts?programId=${sPid}&candidates=1`))).json() as { waitingCandidates: Array<{ admissionId: string }> }
+    expect(candBlocked.waitingCandidates.some(w => w.admissionId === wAdmId)).toBe(false)
+
+    // Fresh paid tuition receipt restores waiting eligibility, finance summary, addWaiting, and defer.
+    await db.payment.create({ data: { userId: sWait.id, admissionId: wAdmId, purpose: 'TUITION', amount: 500, amountCents: 50000, status: 'PAID', description: 'fresh tuition', invoiceNo: sTag + '-wt2', receiptNo: sTag + '-wr2', paidAt, payerEmail: sWait.email } })
+    mustBe(await edit(sWaitB, await rev(sWaitB), 'addWaiting', { admissionId: wAdmId }), 200)
+    const finFresh = await readFinanceSummary(sWaitB, wAdmId)
+    expect(finFresh.body.summary?.eligibility).toBe('ELIGIBLE')
+    expect(finFresh.body.summary?.tuition).toBe('SETTLED')
+    mustBe(await edit(sWaitB, await rev(sWaitB), 'defer', { admissionId: wAdmId, reason: 'Defer with fresh payment' }), 200)
+
+    // 4) Enrolled member: pending blocks transfer/defer/add; PAID blocks add/candidates until fresh enrollment payment arrives.
+    const eRef = await edit(sMemA, await rev(sMemA), 'refund', { enrollmentId: eEnrId, reason: 'Enrolled member refund' })
+    mustBe(eRef, 200)
+    const eRefId = eRef.body.refund.id as string
+    expect((await edit(sMemA, await rev(sMemA), 'transfer', { targetCohortId: sMemB, enrollmentId: eEnrId, reason: 'Blocked pending' })).status).toBe(409)
+    expect((await edit(sMemA, await rev(sMemA), 'defer', { enrollmentId: eEnrId, reason: 'Blocked pending' })).status).toBe(409)
+    mustBe(await edit(sMemA, await rev(sMemA), 'remove', { enrollmentId: eEnrId }), 200)
+    expect((await edit(sMemA, await rev(sMemA), 'add', { enrollmentId: eEnrId })).status).toBe(409)
+    mustBe(await edit(sMemA, await rev(sMemA), 'settleRefund', { refundId: eRefId, decision: 'APPROVED', reason: 'Approve enrolled refund' }), 200)
+    mustBe(await edit(sMemA, await rev(sMemA), 'settleRefund', { refundId: eRefId, decision: 'PAID', reason: 'Payout completed', payoutReference: 'WIRE-QA-2', paidCents: 50000, currency: 'USD' }), 200)
+    expect((await edit(sMemA, await rev(sMemA), 'add', { enrollmentId: eEnrId })).status).toBe(409)
+    const enrCandBlocked = await (await api.GET(new NextRequest(`http://localhost/api/learning-cohorts?programId=${sPid}&candidates=1`))).json() as { candidates: Array<{ enrollmentId: string }> }
+    expect(enrCandBlocked.candidates.some(c => c.enrollmentId === eEnrId)).toBe(false)
+
+    // Fresh tuition payment unlocks enrolled member re-addition and transfer.
+    await db.payment.create({ data: { userId: sEnr.id, admissionId: eAdmId, enrollmentId: eEnrId, purpose: 'TUITION', amount: 500, amountCents: 50000, status: 'PAID', description: 'fresh enrolled tuition', invoiceNo: sTag + '-et2', receiptNo: sTag + '-er2', paidAt, payerEmail: sEnr.email } })
+    mustBe(await edit(sMemA, await rev(sMemA), 'add', { enrollmentId: eEnrId }), 200)
+    mustBe(await edit(sMemA, await rev(sMemA), 'transfer', { targetCohortId: sMemB, enrollmentId: eEnrId, reason: 'Transfer with fresh payment' }), 200)
+  } finally {
+    await db.learningCohortRefundRequest.deleteMany({ where: { cohortId: { in: sCohorts } } })
+    await db.learningCohortWaitingHistory.deleteMany({ where: { cohortId: { in: sCohorts } } })
+    await db.learningWaitingRegistration.deleteMany({ where: { programId: sPid } })
+    await db.learningCohortMember.deleteMany({ where: { cohortId: { in: sCohorts } } })
+    await db.payment.deleteMany({ where: { userId: { in: sUserIds } } })
+    await db.enrollment.deleteMany({ where: { programId: sPid } })
+    await db.admissionApplication.deleteMany({ where: { programId: sPid } })
+    await db.learningCohort.deleteMany({ where: { id: { in: sCohorts } } })
+    await db.programLearningPlan.deleteMany({ where: { programId: sPid } })
+    await db.program.deleteMany({ where: { id: sPid } })
+    await db.auditLog.deleteMany({ where: { entityId: { in: sCohorts } } })
+    await db.auditLog.deleteMany({ where: { entity: 'LearningCohortRefundRequest', actorId: admin.id, details: { contains: sPid } } })
+    await db.notification.deleteMany({ where: { userId: { in: [...sUserIds, admin.id, supervisor.id] } } })
+    await db.user.deleteMany({ where: { id: { in: sUserIds } } })
+  }
+})
+
+;(url ? test : test.skip)('paginates released waiting history independently beyond 50 rows and restricts access to admin', async () => {
+  const pTag = 'wpage-' + crypto.randomUUID()
+  const pPid = pTag + '-program'
+  const pCohort = pTag + '-cohort'
+  const pUsers = Array.from({ length: 52 }, (_, i) => ({
+    id: `${pTag}-u${i}`, email: `${pTag}-u${i}@example.test`, name: `WaitHist ${i}`,
+  }))
+  const pUserIds = pUsers.map(u => u.id)
+
+  await db.user.createMany({ data: pUsers.map(u => ({ id: u.id, email: u.email, password: 'x', name: u.name, role: 'STUDENT', status: 'ACTIVE' })) })
+  await db.program.create({ data: { id: pPid, titleAr: pPid, titleEn: pPid, slug: pPid, description: 'QA', category: 'DIPLOMA', price: 500, maxStudyDays: 365, active: true, academicApproved: true, academicReadinessStatus: 'APPROVED' } })
+  await db.programLearningPlan.create({ data: {
+    programId: pPid, teachingMode: 'HUMAN_LED', contentPolicy: 'PRELOADED', startPolicy: 'MINIMUM', minimumStudents: 1, maximumStudents: 100,
+    status: 'APPROVED', supervisorId: supervisor.id, deferredEnrollmentEnabled: true,
+    approvedAt: paidAt, revision: 1,
+  } })
+  await db.learningCohort.create({ data: {
+    id: pCohort, programId: pPid, title: pCohort, status: 'CANCELLED', startPolicy: 'MINIMUM',
+    minimumStudents: 1, maximumStudents: 100, planRevision: 1, revision: 1,
+  } })
+  await db.admissionApplication.createMany({ data: pUsers.map(u => ({
+    id: u.id + '-app', reference: u.id + '-app', fullName: u.name, email: u.email, phone: '000', country: 'TEST',
+    education: 'HIGH_SCHOOL', program: pPid, programId: pPid, userId: u.id, status: 'AWAITING_TUITION', approvedAt: paidAt,
+  })) })
+  await db.learningWaitingRegistration.createMany({ data: pUsers.map(u => ({
+    admissionId: u.id + '-app', userId: u.id, programId: pPid, cohortId: null,
+  })) })
+  await db.learningCohortWaitingHistory.createMany({ data: pUsers.map((u, i) => ({
+    cohortId: pCohort, admissionId: u.id + '-app', releasedAt: new Date(paidAt.getTime() + i * 1000),
+  })) })
+
+  try {
+    // Requesting waitingPage > 1 without historyCohortId must fail with 400.
+    expect((await api.GET(new NextRequest(`http://localhost/api/learning-cohorts?programId=${pPid}&waitingPage=2`))).status).toBe(400)
+
+    const baseUrl = `http://localhost/api/learning-cohorts?programId=${pPid}&historyCohortId=${pCohort}`
+    const p1Res = await api.GET(new NextRequest(baseUrl + '&waitingPage=1'))
+    const p2Res = await api.GET(new NextRequest(baseUrl + '&waitingPage=2'))
+    expect(p1Res.status).toBe(200)
+    expect(p2Res.status).toBe(200)
+    type WaitingPageResp = { cohorts: Array<{ releasedWaiting: Array<{ admissionId: string }>; waitingHistoryPage: { page: number; pageSize: number; total: number } }> }
+    const page1 = ((await p1Res.json()) as WaitingPageResp).cohorts[0]
+    const page2 = ((await p2Res.json()) as WaitingPageResp).cohorts[0]
+    expect(page1.waitingHistoryPage).toEqual({ page: 1, pageSize: 50, total: 52 })
+    expect(page2.waitingHistoryPage).toEqual({ page: 2, pageSize: 50, total: 52 })
+    expect(page1.releasedWaiting.length).toBe(50)
+    expect(page2.releasedWaiting.length).toBe(2)
+    expect(new Set([...page1.releasedWaiting, ...page2.releasedWaiting].map(r => r.admissionId)).size).toBe(52)
+
+    actor = supervisor
+    expect((await api.GET(new NextRequest(baseUrl + '&waitingPage=1'))).status).toBe(403)
+    actor = admin
+  } finally {
+    await db.learningCohortWaitingHistory.deleteMany({ where: { cohortId: pCohort } })
+    await db.learningWaitingRegistration.deleteMany({ where: { programId: pPid } })
+    await db.admissionApplication.deleteMany({ where: { programId: pPid } })
+    await db.learningCohort.deleteMany({ where: { id: pCohort } })
+    await db.programLearningPlan.deleteMany({ where: { programId: pPid } })
+    await db.program.deleteMany({ where: { id: pPid } })
+    await db.user.deleteMany({ where: { id: { in: pUserIds } } })
+  }
 })
