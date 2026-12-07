@@ -515,7 +515,7 @@ pgTest('ended cohort lecture with no linked evidence asks staff to review withou
       deliveryMode:i===3?'RECORDED_ONLY':'EXTERNAL_LINK',
       meetingUrl:'https://example.test/lecture-evidence',
     }))})
-    await raw.lectureAttendance.create({data:{sessionId:cases[4],userId:students[0].id,status:'PRESENT'}})
+    await raw.lectureAttendance.create({data:{sessionId:cases[4],userId:students[0].id,status:'PRESENT',confirmedAt:now}})
     await raw.lectureVideoResource.create({data:{
       id:tag+'-evidence-video',programId:pid,cohortId:cid(1),sessionId:cases[7],
       title:'Existing linked recording',source:'EXTERNAL',url:'https://example.test/existing-video',status:'DRAFT',
