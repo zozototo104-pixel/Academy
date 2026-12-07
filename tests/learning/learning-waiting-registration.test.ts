@@ -1,7 +1,7 @@
 import {describe,expect,test} from 'bun:test'
-import {waitingFinanceReady} from '../../src/lib/learning-waiting-registration'
-const fee={purpose:'APPLICATION_FEE',status:'PAID',amount:30}
-const tuition={purpose:'TUITION',status:'PAID',amount:350}
+import {projectWithoutPaidRefundClaims,waitingFinanceReady} from '../../src/lib/learning-waiting-registration'
+const fee={id:'fee-1',purpose:'APPLICATION_FEE',status:'PAID',amount:30}
+const tuition={id:'tui-1',purpose:'TUITION',status:'PAID',amount:350}
 describe('financial eligibility for deferred enrollment',()=>{
   test('requires fee and tuition, including a fully settled bill',()=>{
     expect(waitingFinanceReady([fee],350,null)).toBe(false)
@@ -15,5 +15,14 @@ describe('financial eligibility for deferred enrollment',()=>{
     expect(waitingFinanceReady(rows,350,{status:'APPROVED',approvedInitialAmount:100})).toBe(true)
     expect(waitingFinanceReady([fee,{...tuition,status:'WAIVED',amount:0,originalAmount:350,waiverType:'FULL_SCHOLARSHIP',waiverStatus:'APPROVED',waivedAmount:350}],350,null)).toBe(true)
     expect(waitingFinanceReady([fee,{...tuition,status:'WAIVED',amount:0,originalAmount:350}],350,null)).toBe(false)
+  })
+  test('preserves approved partial waiver on a refunded single row and requires full net replacement or approved installment',()=>{
+    const mixed={id:'mix-1',purpose:'TUITION',status:'PAID',amount:70,originalAmount:100,waiverType:'PARTIAL_TUITION',waiverStatus:'APPROVED',waivedAmount:30}
+    const refunded=new Set(['mix-1'])
+    const projected=projectWithoutPaidRefundClaims([fee,mixed],refunded)
+    expect(waitingFinanceReady(projected,100,null)).toBe(false)
+    expect(waitingFinanceReady(projected,100,{status:'APPROVED',approvedInitialAmount:30})).toBe(true)
+    expect(waitingFinanceReady([...projected,{id:'rep-20',purpose:'TUITION_INSTALLMENT',status:'PAID',amount:20}],100,null)).toBe(false)
+    expect(waitingFinanceReady([...projected,{id:'rep-70',purpose:'TUITION_INSTALLMENT',status:'PAID',amount:70}],100,null)).toBe(true)
   })
 })

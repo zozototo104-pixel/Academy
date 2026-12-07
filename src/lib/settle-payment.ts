@@ -2,8 +2,8 @@ import { db } from '@/lib/db'
 import { nextCertSerial, nextReceiptNo } from '@/lib/settings'
 import { notify, audit } from '@/lib/notify'
 import { emailCertificateIssued, emailPaymentReceipt, emailFinalRegistration } from '@/lib/mailer'
-import { getAdmissionTuitionPlan } from '@/lib/tuition-installments'
-import { cohortRefundBlockedUsers, withoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
+import { getAdmissionTuitionPlan, inferTotalTuition, tuitionPaidTotal } from '@/lib/tuition-installments'
+import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
 import { grantGeminiLiveCredit } from '@/lib/live-usage-guard'
 import { paymentAmountDollars } from '@/lib/money'
 import { captureEnrollmentSnapshot } from '@/lib/rules-snapshot'
@@ -221,16 +221,38 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     await tx.payment.updateMany({ where: { admissionId: app.id, OR: [{ userId: null }, { NOT: { userId: linkedUserId } }] }, data: { userId: linkedUserId } }).catch(() => {})
   }
 
-  const all = await tx.payment.findMany({ where: { admissionId: app.id } })
-  const available = await withoutPaidRefundClaims(tx, all)
+  const all: any[] = await tx.payment.findMany({ where: { admissionId: app.id } })
+  const refundedIds = await paidRefundClaimPaymentIds(tx, all)
+  const hasPaidRefund = refundedIds.size > 0
+  const available: any[] = projectWithoutPaidRefundClaims(all, refundedIds)
   const refundBlocked = Boolean(
     app.programId && linkedUserId && (await cohortRefundBlockedUsers(tx, app.programId, [linkedUserId])).has(linkedUserId)
   )
   const isSettled = (status?: string | null) => status === 'PAID' || status === 'WAIVED'
-  const rawTuition = all.filter((p: any) => ['TUITION', 'TUITION_INSTALLMENT'].includes(p.purpose))
+  const isTuition = (p: any) => ['TUITION', 'TUITION_INSTALLMENT'].includes(p.purpose)
+  const rawTuition = all.filter(isTuition)
   const feeSettled = available.some((p: any) => p.purpose === 'APPLICATION_FEE' && isSettled(p.status))
-  const tuitionSettled = available.some((p: any) => ['TUITION', 'TUITION_INSTALLMENT'].includes(p.purpose) && isSettled(p.status))
-  const allSettled = available.length > 0 && available.every((p: any) => isSettled(p.status)) && (!rawTuition.length || tuitionSettled)
+  const tuitionSettled = available.some((p: any) => isTuition(p) && isSettled(p.status))
+  let allSettled = available.length > 0 && available.every((p: any) => isSettled(p.status)) && (!rawTuition.length || tuitionSettled)
+
+  if (hasPaidRefund && rawTuition.length > 0) {
+    // After a PAID cohort refund, paying a small replacement invoice (e.g. $20 out of $500)
+    // must never satisfy full settlement unless net covered tuition (including any preserved
+    // approved waiver on a mixed receipt) actually covers total due tuition.
+    const fullGrant = app.scholarshipFull === true || available.some((p: any) => p.waiverType === 'FULL_SCHOLARSHIP' && p.waiverStatus === 'APPROVED')
+    const nonTuitionSettled = available.filter((p: any) => !isTuition(p)).every((p: any) => isSettled(p.status))
+    if (fullGrant) {
+      allSettled = available.length > 0 && nonTuitionSettled
+    } else {
+      const program = app.programId
+        ? await tx.program.findUnique({ where: { id: app.programId }, select: { price: true } })
+        : null
+      const due = inferTotalTuition(all, Number(program?.price || 0))
+      const covered = tuitionPaidTotal(available)
+      const tuitionFullyCovered = due > 0 ? covered >= due : tuitionSettled
+      allSettled = available.length > 0 && nonTuitionSettled && tuitionFullyCovered
+    }
+  }
 
   if (opts.source === 'PAYMENT') {
     const payment = opts.payment
@@ -425,24 +447,46 @@ async function applySettlementEffects(args: {
   }
 
   // تفعيل التسجيل المباشر في البرنامج بعد سداد فاتورته
-  if (payment.enrollmentId) {
+  if (payment.enrollmentId && payment.purpose !== 'COHORT_TRANSFER_FEE' && payment.purpose !== 'COHORT_DEFERRAL_FEE') {
     const enrollment = await db.enrollment.findUnique({
       where: { id: payment.enrollmentId },
       include: { program: { select: { titleAr: true } } },
     })
     if (enrollment && enrollment.status === 'PENDING_PAYMENT') {
-      await initializeAcademicEnrollment(db, enrollment)
-      await db.enrollment.update({ where: { id: enrollment.id }, data: { status: 'ACTIVE' } })
-      await notify(
-        enrollment.userId,
-        'PAYMENT',
-        'تم تفعيل تسجيلك في البرنامج',
-        `مبروك! بعد سداد الفاتورة أصبح تسجيلك في «${enrollment.program.titleAr}» فعالاً — يمكنك الآن الوصول لجميع الوحدات والاختبارات والمشرف الذكي.`,
-        'dashboard'
-      )
-      const student = await db.user.findUnique({ where: { id: enrollment.userId }, select: { email: true, name: true } })
-      if (student) await emailFinalRegistration(student.email, student.name, enrollment.program.titleAr)
-      await audit(actor, 'ACTIVATE_ENROLLMENT', 'Enrollment', enrollment.id, `${enrollment.program.titleAr} — ${receiptNo}`)
+      const cohortRefunds = await db.learningCohortRefundRequest.findMany({
+        where: { programId: enrollment.programId, userId: enrollment.userId, status: { in: ['REQUESTED', 'APPROVED', 'PAID'] } },
+        select: { status: true },
+      })
+      const hasPendingRefund = cohortRefunds.some((r) => r.status === 'REQUESTED' || r.status === 'APPROVED')
+      const hasPaidRefund = cohortRefunds.some((r) => r.status === 'PAID')
+      let canActivate = !hasPendingRefund
+      if (canActivate && hasPaidRefund) {
+        const { computeTuitionCoverage, getStudentTuitionPlan } = await import('@/lib/tuition-installments')
+        const [coverage, plan] = await Promise.all([
+          computeTuitionCoverage(enrollment.userId, enrollment.programId),
+          getStudentTuitionPlan(enrollment.userId, enrollment.programId),
+        ])
+        const installmentReady = Boolean(
+          plan?.appealStatus === 'APPROVED' &&
+          plan.approvedInitialAmount !== null &&
+          plan.paidTuition >= plan.approvedInitialAmount
+        )
+        canActivate = coverage.due <= 0 || coverage.covered >= coverage.due || installmentReady
+      }
+      if (canActivate) {
+        await initializeAcademicEnrollment(db, enrollment)
+        await db.enrollment.update({ where: { id: enrollment.id }, data: { status: 'ACTIVE' } })
+        await notify(
+          enrollment.userId,
+          'PAYMENT',
+          'تم تفعيل تسجيلك في البرنامج',
+          `مبروك! بعد سداد الفاتورة أصبح تسجيلك في «${enrollment.program.titleAr}» فعالاً — يمكنك الآن الوصول لجميع الوحدات والاختبارات والمشرف الذكي.`,
+          'dashboard'
+        )
+        const student = await db.user.findUnique({ where: { id: enrollment.userId }, select: { email: true, name: true } })
+        if (student) await emailFinalRegistration(student.email, student.name, enrollment.program.titleAr)
+        await audit(actor, 'ACTIVATE_ENROLLMENT', 'Enrollment', enrollment.id, `${enrollment.program.titleAr} — ${receiptNo}`)
+      }
     }
   }
 

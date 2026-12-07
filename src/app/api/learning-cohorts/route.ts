@@ -709,7 +709,7 @@ export async function PATCH(req: NextRequest) {
         }
 
         const paid = verifiedPaidTuitionCents(finance.availablePayments)
-        if (paid.ok && paid.paidRows.length === 0 && finance.availablePayments.length < finance.payments.length) throw new CohortError('لا توجد مدفوعات جديدة قابلة للاسترداد', 409)
+        if (paid.ok && paid.paidRows.length === 0 && finance.hasPaidRefundClaims) throw new CohortError('لا توجد مدفوعات جديدة قابلة للاسترداد', 409)
         if (!paid.ok) throw new CohortError(`تعذر تأكيد مبلغ الاسترداد: المدفوعات غير موثّقة (${paid.reason})`, 409)
         const dueCents = refundDueCents({ cohortStarted: cohort.activatedAt !== null, paidTuitionCents: paid.cents })
         const dueByDate = dueCents > 0 ? refundDueBy(now) : null

@@ -9,13 +9,14 @@ export function waitingFinanceReady(payments: FinancialRow[], price: number, app
   if (!payments.some(p=>p.purpose==='APPLICATION_FEE'&&settled(p))) return false
   const tuition=payments.filter(p=>p.purpose==='TUITION'||p.purpose==='TUITION_INSTALLMENT')
   if (!tuition.length) return false
+  const nonTuition=payments.filter(p=>p.purpose!=='TUITION'&&p.purpose!=='TUITION_INSTALLMENT')
   const covered=tuitionPaidTotal(tuition), due=inferTotalTuition(tuition,price)
-  if (payments.every(settled) && (covered>=due || (due===0&&tuition.every(settled)))) return true
+  if (nonTuition.every(settled) && ((due>0&&covered>=due) || (due===0&&tuition.every(settled)))) return true
   return appeal?.status==='APPROVED'&&appeal.approvedInitialAmount!==null&&covered>=appeal.approvedInitialAmount
 }
 
-import { cohortRefundBlockedUsers, withoutPaidRefundClaims } from './learning-cohort-refund-claims'
-export { cohortRefundBlockedUsers, withoutPaidRefundClaims }
+import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, withoutPaidRefundClaims } from './learning-cohort-refund-claims'
+export { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, withoutPaidRefundClaims }
 
 type Reservation = { admissionId: string; userId: string; programId: string }
 
@@ -37,9 +38,9 @@ export async function eligibleWaitingAdmissions(tx: Prisma.TransactionClient, pr
   }) : []
   const byAdmission = new Map(appeals.map(appeal => [appeal.admissionId, appeal]))
   const blocked = await cohortRefundBlockedUsers(tx, programId, [...owners.values()])
-  const available = new Set((await withoutPaidRefundClaims(tx, applications.flatMap(app => app.payments))).map(row => row.id))
+  const refundedIds = await paidRefundClaimPaymentIds(tx, applications.flatMap(app => app.payments))
   const eligible = applications.filter(app => app.userId === owners.get(app.id) && app.userId !== null && !blocked.has(app.userId) &&
-    waitingFinanceReady(app.payments.filter(row => available.has(row.id)), inferTotalTuition(app.payments, app.programRef?.price ?? 0), byAdmission.get(app.id) ?? null))
+    waitingFinanceReady(projectWithoutPaidRefundClaims(app.payments, refundedIds), inferTotalTuition(app.payments, app.programRef?.price ?? 0), byAdmission.get(app.id) ?? null))
   return new Map(eligible.map(app => [app.id, app]))
 }
 

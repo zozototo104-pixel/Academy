@@ -1011,3 +1011,205 @@ afterAll(async () => {
     await db.user.deleteMany({ where: { id: { in: xUserIds } } })
   }
 })
+
+;(url ? test : test.skip)('audit c09c1bd: preserves approved partial waiver on single-row cash refund and blocks tiny post-refund repayment from activating admissions or PENDING_PAYMENT enrollments', async () => {
+  const cTag = 'c09c-' + crypto.randomUUID()
+  const cPidMix = cTag + '-mix-prog'
+  const cPidAct = cTag + '-act-prog'
+  const cCohortA = cTag + '-mix-ca'
+  const cCohortB = cTag + '-mix-cb'
+  const cCohortAct = cTag + '-act-ca'
+  const cCohortDir = cTag + '-dir-ca'
+  const cCohorts = [cCohortA, cCohortB, cCohortAct, cCohortDir]
+  const cPids = [cPidMix, cPidAct]
+
+  const mixStu = { id: cTag + '-mix', email: cTag + '-mix@example.test', name: 'طالب الإعفاء المختلط' }
+  const actStu = { id: cTag + '-act', email: cTag + '-act@example.test', name: 'طالب الدفع الجزئي بعد الاسترداد' }
+  const dirStu = { id: cTag + '-dir', email: cTag + '-dir@example.test', name: 'طالب التفعيل المباشر' }
+  const cUsers = [mixStu, actStu, dirStu]
+  const cUserIds = cUsers.map(u => u.id)
+
+  const mixAdmId = mixStu.id + '-app'
+  const actAdmId = actStu.id + '-app'
+  const dirAdmId = dirStu.id + '-app'
+  const dirEnrId = dirStu.id + '-enr'
+
+  await db.user.createMany({ data: cUsers.map(u => ({ id: u.id, email: u.email, password: 'x', name: u.name, role: 'STUDENT', status: 'ACTIVE' })) })
+  await db.program.createMany({ data: [
+    { id: cPidMix, titleAr: cPidMix, titleEn: cPidMix, slug: cPidMix, description: 'QA', category: 'DIPLOMA', semestersCount: 2, price: 100, maxStudyDays: 365, active: true, academicApproved: true, academicReadinessStatus: 'APPROVED' },
+    { id: cPidAct, titleAr: cPidAct, titleEn: cPidAct, slug: cPidAct, description: 'QA', category: 'DIPLOMA', semestersCount: 2, price: 500, maxStudyDays: 365, active: true, academicApproved: true, academicReadinessStatus: 'APPROVED' },
+  ] })
+  await db.programLearningPlan.createMany({ data: [
+    { programId: cPidMix, teachingMode: 'HUMAN_LED', contentPolicy: 'PRELOADED', startPolicy: 'MINIMUM', minimumStudents: 1, maximumStudents: 10, status: 'APPROVED', supervisorId: supervisor.id, deferredEnrollmentEnabled: true, approvedAt: paidAt, revision: 1 },
+    { programId: cPidAct, teachingMode: 'HUMAN_LED', contentPolicy: 'PRELOADED', startPolicy: 'MINIMUM', minimumStudents: 1, maximumStudents: 10, status: 'APPROVED', supervisorId: supervisor.id, deferredEnrollmentEnabled: false, approvedAt: paidAt, revision: 1 },
+  ] })
+  await db.learningCohort.createMany({ data: [
+    { id: cCohortA, programId: cPidMix, title: cCohortA, status: 'COLLECTING', startPolicy: 'MINIMUM', minimumStudents: 1, maximumStudents: 10, planRevision: 1, revision: 1 },
+    { id: cCohortB, programId: cPidMix, title: cCohortB, status: 'COLLECTING', startPolicy: 'MINIMUM', minimumStudents: 1, maximumStudents: 10, planRevision: 1, revision: 1 },
+    { id: cCohortAct, programId: cPidAct, title: cCohortAct, status: 'COLLECTING', startPolicy: 'MINIMUM', minimumStudents: 1, maximumStudents: 10, planRevision: 1, revision: 1 },
+    { id: cCohortDir, programId: cPidAct, title: cCohortDir, status: 'COLLECTING', startPolicy: 'MINIMUM', minimumStudents: 1, maximumStudents: 10, planRevision: 1, revision: 1 },
+  ] })
+  await db.admissionApplication.createMany({ data: [
+    { id: mixAdmId, reference: 'MIX-' + cTag.slice(0, 10), fullName: mixStu.name, email: mixStu.email, phone: '000', country: 'TEST', education: 'HIGH_SCHOOL', program: cPidMix, programId: cPidMix, userId: mixStu.id, status: 'AWAITING_TUITION', approvedAt: paidAt },
+    { id: actAdmId, reference: 'ACT-' + cTag.slice(0, 10), fullName: actStu.name, email: actStu.email, phone: '000', country: 'TEST', education: 'HIGH_SCHOOL', program: cPidAct, programId: cPidAct, userId: actStu.id, status: 'AWAITING_TUITION', approvedAt: paidAt },
+    { id: dirAdmId, reference: 'DIR-' + cTag.slice(0, 10), fullName: dirStu.name, email: dirStu.email, phone: '000', country: 'TEST', education: 'HIGH_SCHOOL', program: cPidAct, programId: cPidAct, userId: dirStu.id, status: 'APPROVED', approvedAt: paidAt },
+  ] })
+  await db.learningWaitingRegistration.createMany({ data: [
+    { admissionId: mixAdmId, userId: mixStu.id, programId: cPidMix, cohortId: cCohortA },
+    { admissionId: actAdmId, userId: actStu.id, programId: cPidAct, cohortId: cCohortAct },
+  ] })
+  await db.enrollment.create({ data: { id: dirEnrId, userId: dirStu.id, programId: cPidAct, status: 'PENDING_PAYMENT' } })
+  await db.learningCohortMember.create({ data: { cohortId: cCohortDir, enrollmentId: dirEnrId, releasedAt: paidAt } })
+
+  // Mixed single-row receipt ($100 due, $30 APPROVED partial waiver + $70 cash paid), plus full $500 cash receipts for actStu & dirStu.
+  const pMixId = cTag + '-pmix'
+  const pActId = cTag + '-pact'
+  const pDirId = cTag + '-pdir'
+  await db.payment.createMany({ data: [
+    { userId: mixStu.id, admissionId: mixAdmId, purpose: 'APPLICATION_FEE', amount: 30, amountCents: 3000, status: 'PAID', description: 'seat', invoiceNo: cTag + '-mf', payerEmail: mixStu.email },
+    {
+      id: pMixId, userId: mixStu.id, admissionId: mixAdmId, purpose: 'TUITION',
+      amount: 70, amountCents: 7000, originalAmount: 100, originalAmountCents: 10000,
+      waivedAmount: 30, waivedAmountCents: 3000, waiverType: 'PARTIAL_TUITION', waiverStatus: 'APPROVED',
+      status: 'PAID', description: 'mixed tuition', invoiceNo: cTag + '-mt1', receiptNo: cTag + '-mr1', paidAt, payerEmail: mixStu.email,
+    },
+    { userId: actStu.id, admissionId: actAdmId, purpose: 'APPLICATION_FEE', amount: 30, amountCents: 3000, status: 'PAID', description: 'seat', invoiceNo: cTag + '-af', payerEmail: actStu.email },
+    { id: pActId, userId: actStu.id, admissionId: actAdmId, purpose: 'TUITION', amount: 500, amountCents: 50000, status: 'PAID', description: 'tuition', invoiceNo: cTag + '-at1', receiptNo: cTag + '-ar1', paidAt, payerEmail: actStu.email },
+    { userId: dirStu.id, admissionId: dirAdmId, enrollmentId: dirEnrId, purpose: 'APPLICATION_FEE', amount: 30, amountCents: 3000, status: 'PAID', description: 'seat', invoiceNo: cTag + '-df', payerEmail: dirStu.email },
+    { id: pDirId, userId: dirStu.id, admissionId: dirAdmId, enrollmentId: dirEnrId, purpose: 'TUITION', amount: 500, amountCents: 50000, status: 'PAID', description: 'tuition', invoiceNo: cTag + '-dt1', receiptNo: cTag + '-dr1', paidAt, payerEmail: dirStu.email },
+  ] })
+
+  const readFinance = async (cohortId: string, admissionId: string) => {
+    const res = await financeApi.GET(new NextRequest(`http://localhost/api/learning-cohorts/finance?cohortId=${cohortId}&admissionId=${admissionId}`))
+    return { status: res.status, body: await res.json().catch(() => null) as any }
+  }
+  const readStudentWaiting = async (user: { id: string; name: string }) => {
+    actor = { id: user.id, role: 'STUDENT', name: user.name }
+    const res = await myCohortsApi.GET()
+    actor = admin
+    expect(res.status).toBe(200)
+    return ((await res.json()) as { cohorts: Array<{ enrollmentId: string; financiallyEligible?: boolean }> }).cohorts
+  }
+
+  try {
+    // --- Part A: Single-row mixed partial waiver ($30) + cash ($70) refunded -> waiver preserved, only $70 cash excluded ---
+    const mixRef = await edit(cCohortA, await rev(cCohortA), 'refund', { admissionId: mixAdmId, reason: 'استرداد النقد فقط من فاتورة مختلطة' })
+    mustBe(mixRef, 200)
+    expect(mixRef.body.refund.dueCents).toBe(7000)
+    const mixRefId = mixRef.body.refund.id as string
+    mustBe(await edit(cCohortA, await rev(cCohortA), 'settleRefund', { refundId: mixRefId, decision: 'APPROVED', reason: 'اعتماد الاسترداد النقدي' }), 200)
+    mustBe(await edit(cCohortA, await rev(cCohortA), 'settleRefund', { refundId: mixRefId, decision: 'PAID', reason: 'صرف 70 دولارًا نقدًا', payoutReference: 'WIRE-MIX-70', paidCents: 7000, currency: 'USD' }), 200)
+
+    // Historical Payment remains PAID and cannot be re-refunded (even as a $0 zero-claim refund).
+    expect((await db.payment.findUniqueOrThrow({ where: { id: pMixId } })).status).toBe('PAID')
+    expect((await edit(cCohortA, await rev(cCohortA), 'refund', { admissionId: mixAdmId, reason: 'محاولة إعادة استرداد المختلط' })).status).toBe(409)
+
+    // Installments & exam gates keep the $30 approved waiver (30/100) while stripping the refunded $70 cash.
+    expect(await tuitionInstallments.computeTuitionCoverage(mixStu.id, cPidMix)).toEqual({ due: 100, covered: 30, ratio: 0.3 })
+    const mixPlanAfter = await tuitionInstallments.getAdmissionTuitionPlan(mixAdmId)
+    expect(mixPlanAfter?.totalTuition).toBe(100)
+    expect(mixPlanAfter?.paidTuition).toBe(30)
+    expect(mixPlanAfter?.remainingTuition).toBe(70)
+    expect((await tuitionInstallments.enforceSemesterTuitionGate(mixStu.id, cPidMix, 1)).ok).toBe(false)
+
+    // Finance summary preserves grant: 'PARTIAL', marks tuition UNPAID and eligibility NOT_ELIGIBLE; waiting & transfer/defer blocked.
+    const mixFinAfter = await readFinance(cCohortA, mixAdmId)
+    expect(mixFinAfter.body.summary).toMatchObject({ eligibility: 'NOT_ELIGIBLE', grant: 'PARTIAL', tuition: 'UNPAID' })
+    expect((await readStudentWaiting(mixStu)).find(c => c.enrollmentId === 'waiting:' + mixAdmId)?.financiallyEligible).toBe(false)
+    expect((await edit(cCohortA, await rev(cCohortA), 'transfer', { targetCohortId: cCohortB, admissionId: mixAdmId, reason: 'نقل بلا تغطية' })).status).toBe(409)
+
+    // Paying $20 fresh cash ($30 waiver + $20 = $50) opens Semester 1, but still does NOT cover $100 due for waiting/transfer/finalization.
+    await db.payment.create({ data: { userId: mixStu.id, admissionId: mixAdmId, purpose: 'TUITION_INSTALLMENT', amount: 20, amountCents: 2000, status: 'PAID', description: 'fresh 20', invoiceNo: cTag + '-mt2', receiptNo: cTag + '-mr2', paidAt, payerEmail: mixStu.email } })
+    expect(await tuitionInstallments.computeTuitionCoverage(mixStu.id, cPidMix)).toEqual({ due: 100, covered: 50, ratio: 0.5 })
+    expect((await tuitionInstallments.enforceSemesterTuitionGate(mixStu.id, cPidMix, 1)).ok).toBe(true)
+    expect((await tuitionInstallments.enforceSemesterTuitionGate(mixStu.id, cPidMix, 2)).ok).toBe(false)
+    expect((await readStudentWaiting(mixStu)).find(c => c.enrollmentId === 'waiting:' + mixAdmId)?.financiallyEligible).toBe(false)
+    const partialFin = await settlePayment.finalizeAdmissionAfterSettlement(db, mixAdmId, { source: 'PAYMENT', resume: true })
+    expect(partialFin?.allSettled).toBe(false)
+    expect(await db.enrollment.count({ where: { userId: mixStu.id, programId: cPidMix } })).toBe(0)
+
+    // Paying the remaining $50 fresh cash ($30 preserved waiver + $70 fresh cash = $100) restores full eligibility & transfer without overpaying.
+    await db.payment.create({ data: { userId: mixStu.id, admissionId: mixAdmId, purpose: 'TUITION_INSTALLMENT', amount: 50, amountCents: 5000, status: 'PAID', description: 'fresh 50', invoiceNo: cTag + '-mt3', receiptNo: cTag + '-mr3', paidAt, payerEmail: mixStu.email } })
+    expect(await tuitionInstallments.computeTuitionCoverage(mixStu.id, cPidMix)).toEqual({ due: 100, covered: 100, ratio: 1 })
+    expect((await tuitionInstallments.enforceSemesterTuitionGate(mixStu.id, cPidMix, 2)).ok).toBe(true)
+    expect((await readStudentWaiting(mixStu)).find(c => c.enrollmentId === 'waiting:' + mixAdmId)?.financiallyEligible).toBe(true)
+    expect((await readFinance(cCohortA, mixAdmId)).body.summary).toMatchObject({ eligibility: 'ELIGIBLE', grant: 'PARTIAL' })
+    mustBe(await edit(cCohortA, await rev(cCohortA), 'transfer', { targetCohortId: cCohortB, admissionId: mixAdmId, reason: 'نقل بعد استكمال 70 نقدًا مع الإعفاء 30' }), 200)
+
+    // --- Part B1: Post-refund tiny $20 payment must NEVER activate full enrollment via finalizeAdmissionAfterSettlement ---
+    const actRef = await edit(cCohortAct, await rev(cCohortAct), 'refund', { admissionId: actAdmId, reason: 'استرداد 500 قبل البدء' })
+    mustBe(actRef, 200)
+    const actRefId = actRef.body.refund.id as string
+    mustBe(await edit(cCohortAct, await rev(cCohortAct), 'settleRefund', { refundId: actRefId, decision: 'APPROVED', reason: 'اعتماد 500' }), 200)
+    mustBe(await edit(cCohortAct, await rev(cCohortAct), 'settleRefund', { refundId: actRefId, decision: 'PAID', reason: 'صرف 500', payoutReference: 'WIRE-ACT-500', paidCents: 50000, currency: 'USD' }), 200)
+
+    // Remove the waiting reservation so finalizeAdmissionAfterSettlement exercises the direct non-deferred activation path.
+    await db.learningWaitingRegistration.deleteMany({ where: { admissionId: actAdmId } })
+
+    // Student pays only $20 on a new invoice (no approved installment appeal) -> settlement must NOT activate!
+    await db.payment.create({ data: { userId: actStu.id, admissionId: actAdmId, purpose: 'TUITION_INSTALLMENT', amount: 20, amountCents: 2000, status: 'PAID', description: 'tiny 20', invoiceNo: cTag + '-at2', receiptNo: cTag + '-ar2', paidAt, payerEmail: actStu.email } })
+    const actPayRes = await settlePayment.finalizeAdmissionAfterSettlement(db, actAdmId, { source: 'PAYMENT', resume: true })
+    expect(actPayRes?.allSettled).toBe(false)
+    expect(actPayRes?.finalRegistration).toBe(false)
+    const actWaivRes = await settlePayment.finalizeAdmissionAfterSettlement(db, actAdmId, { source: 'WAIVER' })
+    expect(actWaivRes?.allSettled).toBe(false)
+    expect((await db.admissionApplication.findUniqueOrThrow({ where: { id: actAdmId } })).status).toBe('AWAITING_TUITION')
+    expect(await db.enrollment.count({ where: { userId: actStu.id, programId: cPidAct } })).toBe(0)
+
+    // With an APPROVED installment appeal requiring $100 initial, $20 still does NOT activate; reaching $100 DOES activate.
+    await db.tuitionInstallmentAppeal.create({
+      data: { admissionId: actAdmId, userId: actStu.id, reason: 'تقسيط بعد الاسترداد', status: 'APPROVED', requestedInitialAmount: 100, approvedInitialAmount: 100, firstSemesterRequiredAmount: 250, finalRequiredAmount: 500 },
+    })
+    await settlePayment.finalizeAdmissionAfterSettlement(db, actAdmId, { source: 'PAYMENT', resume: true })
+    expect(await db.enrollment.count({ where: { userId: actStu.id, programId: cPidAct } })).toBe(0)
+
+    await db.payment.create({ data: { userId: actStu.id, admissionId: actAdmId, purpose: 'TUITION_INSTALLMENT', amount: 80, amountCents: 8000, status: 'PAID', description: 'initial remainder 80', invoiceNo: cTag + '-at3', receiptNo: cTag + '-ar3', paidAt, payerEmail: actStu.email } })
+    const actInstallmentRes = await settlePayment.finalizeAdmissionAfterSettlement(db, actAdmId, { source: 'PAYMENT', resume: true })
+    expect(actInstallmentRes?.allSettled).toBe(false)
+    expect(actInstallmentRes?.finalRegistration).toBe(true)
+    expect(await db.enrollment.count({ where: { userId: actStu.id, programId: cPidAct } })).toBe(1)
+
+    // --- Part B2: Direct PENDING_PAYMENT enrollment branch (markInvoicePaid) cannot be activated by cohort fee or tiny post-refund payment ---
+    const dirRef = await edit(cCohortDir, await rev(cCohortDir), 'refund', { enrollmentId: dirEnrId, reason: 'استرداد تسجيل مباشر' })
+    mustBe(dirRef, 200)
+    const dirRefId = dirRef.body.refund.id as string
+    mustBe(await edit(cCohortDir, await rev(cCohortDir), 'settleRefund', { refundId: dirRefId, decision: 'APPROVED', reason: 'اعتماد مباشر' }), 200)
+    mustBe(await edit(cCohortDir, await rev(cCohortDir), 'settleRefund', { refundId: dirRefId, decision: 'PAID', reason: 'صرف مباشر', payoutReference: 'WIRE-DIR-500', paidCents: 50000, currency: 'USD' }), 200)
+
+    // Paying a $30 COHORT_TRANSFER_FEE or a tiny $20 TUITION_INSTALLMENT linked to enrollmentId leaves PENDING_PAYMENT unactivated.
+    const feeInvNo = cTag + '-dfee'
+    const tinyInvNo = cTag + '-dt20'
+    const restInvNo = cTag + '-dt480'
+    await db.payment.createMany({ data: [
+      { userId: dirStu.id, enrollmentId: dirEnrId, purpose: 'COHORT_TRANSFER_FEE', amount: 30, amountCents: 3000, status: 'UNPAID', description: 'transfer fee', invoiceNo: feeInvNo, payerEmail: dirStu.email },
+      { userId: dirStu.id, enrollmentId: dirEnrId, purpose: 'TUITION_INSTALLMENT', amount: 20, amountCents: 2000, status: 'UNPAID', description: 'tiny 20 direct', invoiceNo: tinyInvNo, payerEmail: dirStu.email },
+      { userId: dirStu.id, enrollmentId: dirEnrId, purpose: 'TUITION_INSTALLMENT', amount: 480, amountCents: 48000, status: 'UNPAID', description: 'rest 480 direct', invoiceNo: restInvNo, payerEmail: dirStu.email },
+    ] })
+    const settleOpts = { actor: { id: admin.id, name: admin.name } }
+    expect((await settlePayment.markInvoicePaid(feeInvNo, 'CASH', settleOpts)).ok).toBe(true)
+    expect((await db.enrollment.findUniqueOrThrow({ where: { id: dirEnrId } })).status).toBe('PENDING_PAYMENT')
+
+    expect((await settlePayment.markInvoicePaid(tinyInvNo, 'CASH', settleOpts)).ok).toBe(true)
+    expect((await db.enrollment.findUniqueOrThrow({ where: { id: dirEnrId } })).status).toBe('PENDING_PAYMENT')
+
+    // Completing the full $500 net tuition ($20 + $480) activates the PENDING_PAYMENT enrollment cleanly.
+    expect((await settlePayment.markInvoicePaid(restInvNo, 'CASH', settleOpts)).ok).toBe(true)
+    expect((await db.enrollment.findUniqueOrThrow({ where: { id: dirEnrId } })).status).toBe('ACTIVE')
+  } finally {
+    await db.tuitionInstallmentAppeal.deleteMany({ where: { userId: { in: cUserIds } } })
+    await db.learningCohortRefundRequest.deleteMany({ where: { cohortId: { in: cCohorts } } })
+    await db.learningCohortWaitingHistory.deleteMany({ where: { cohortId: { in: cCohorts } } })
+    await db.learningWaitingRegistration.deleteMany({ where: { programId: { in: cPids } } })
+    await db.learningCohortMember.deleteMany({ where: { cohortId: { in: cCohorts } } })
+    await db.payment.deleteMany({ where: { userId: { in: cUserIds } } })
+    await db.enrollment.deleteMany({ where: { programId: { in: cPids } } })
+    await db.admissionApplication.deleteMany({ where: { programId: { in: cPids } } })
+    await db.learningCohort.deleteMany({ where: { id: { in: cCohorts } } })
+    await db.programLearningPlan.deleteMany({ where: { programId: { in: cPids } } })
+    await db.program.deleteMany({ where: { id: { in: cPids } } })
+    await db.auditLog.deleteMany({ where: { entityId: { in: [...cCohorts, mixAdmId, actAdmId, dirAdmId, dirEnrId] } } })
+    await db.auditLog.deleteMany({ where: { entity: 'LearningCohortRefundRequest', actorId: admin.id, details: { contains: cTag } } })
+    await db.notification.deleteMany({ where: { userId: { in: [...cUserIds, admin.id, supervisor.id] } } })
+    await db.user.deleteMany({ where: { id: { in: cUserIds } } })
+  }
+})

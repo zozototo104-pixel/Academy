@@ -303,6 +303,67 @@ describe('tuition coverage exam gates', () => {
     expect((await semesterGate(2)).ok).toBe(true)
   })
 
+  test('single-row partial waiver plus cash paid then refunded preserves approved waiver credit and strips only refunded cash', async () => {
+    enroll()
+    // $100 tuition, $30 APPROVED partial waiver, $70 cash paid on the SAME Payment row, then $70 cash refunded (PAID).
+    const mixedRow = tuitionPayment({
+      id: 'tuition-mixed-1',
+      status: 'PAID',
+      amount: 70,
+      amountCents: 7000,
+      originalAmount: 100,
+      originalAmountCents: 10000,
+      waivedAmount: 30,
+      waivedAmountCents: 3000,
+      waiverType: 'PARTIAL_TUITION',
+      waiverStatus: 'APPROVED',
+    })
+    admit([mixedRow])
+    paidRefundClaimIds = ['tuition-mixed-1']
+
+    // Refunded $70 cash is excluded, while the independently approved $30 waiver remains counted.
+    expect(await computeTuitionCoverage('student-1', 'program-a')).toEqual({ due: 100, covered: 30, ratio: 0.3 })
+    expect((await semesterGate(1)).ok).toBe(false)
+    expect((await semesterGate(2)).ok).toBe(false)
+
+    // Paying $20 fresh cash combines with the preserved $30 waiver -> 50% (opens S1, keeps S2 locked).
+    admit([
+      mixedRow,
+      tuitionPayment({ id: 'fresh-inst-20', purpose: 'TUITION_INSTALLMENT', status: 'PAID', amount: 20 }),
+    ])
+    expect(await computeTuitionCoverage('student-1', 'program-a')).toEqual({ due: 100, covered: 50, ratio: 0.5 })
+    expect((await semesterGate(1)).ok).toBe(true)
+    expect((await semesterGate(2)).ok).toBe(false)
+
+    // Paying the remaining $50 fresh cash ($30 waiver + $70 fresh cash = $100) opens S2 without overpaying.
+    admit([
+      mixedRow,
+      tuitionPayment({ id: 'fresh-inst-20', purpose: 'TUITION_INSTALLMENT', status: 'PAID', amount: 20 }),
+      tuitionPayment({ id: 'fresh-inst-50', purpose: 'TUITION_INSTALLMENT', status: 'PAID', amount: 50 }),
+    ])
+    expect(await computeTuitionCoverage('student-1', 'program-a')).toEqual({ due: 100, covered: 100, ratio: 1 })
+    expect((await semesterGate(2)).ok).toBe(true)
+
+    // 50% partial waiver on a refunded single row still keeps S1 open and S2 locked.
+    const mixedHalf = tuitionPayment({
+      id: 'tuition-mixed-half',
+      status: 'PAID',
+      amount: 50,
+      amountCents: 5000,
+      originalAmount: 100,
+      originalAmountCents: 10000,
+      waivedAmount: 50,
+      waivedAmountCents: 5000,
+      waiverType: 'PARTIAL_TUITION',
+      waiverStatus: 'APPROVED',
+    })
+    admit([mixedHalf])
+    paidRefundClaimIds = ['tuition-mixed-half']
+    expect(await computeTuitionCoverage('student-1', 'program-a')).toEqual({ due: 100, covered: 50, ratio: 0.5 })
+    expect((await semesterGate(1)).ok).toBe(true)
+    expect((await semesterGate(2)).ok).toBe(false)
+  })
+
   test('refund claim read errors fail closed and never grant fake financial eligibility', async () => {
     enroll()
     admit([tuitionPayment({ id: 'tuition-1', status: 'PAID', amount: 100 })])

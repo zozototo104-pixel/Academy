@@ -15,7 +15,7 @@
 // finance gate the platform already enforces at launch.
 import type { Prisma } from '@prisma/client'
 import { paymentAmountCents } from './money'
-import { waitingFinanceReady, withoutPaidRefundClaims } from './learning-waiting-registration'
+import { paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, waitingFinanceReady } from './learning-waiting-registration'
 import { inferTotalTuition, TUITION_PAYMENT_SELECT } from './tuition-installments'
 import { nextInvoiceNo } from './settings'
 
@@ -180,6 +180,7 @@ export type CohortMemberFinance = {
   admissionId: string | null
   payments: CohortFinancePaymentRow[]
   availablePayments: CohortFinancePaymentRow[]
+  hasPaidRefundClaims: boolean
   price: number
   appeal: CohortInstallmentAppealRef
   scholarshipFull: boolean
@@ -245,10 +246,13 @@ export async function readCohortMemberFinance(
         select: { status: true, approvedInitialAmount: true },
       })
     : null
+  const payments = [...byId.values()]
+  const refundedIds = await paidRefundClaimPaymentIds(tx, payments)
   return {
     admissionId: admission?.id ?? null,
-    payments: [...byId.values()],
-    availablePayments: await withoutPaidRefundClaims(tx, [...byId.values()]),
+    payments,
+    availablePayments: projectWithoutPaidRefundClaims(payments, refundedIds),
+    hasPaidRefundClaims: refundedIds.size > 0,
     price: admission?.programRef?.price ?? 0,
     appeal: appeal ? { status: appeal.status, approvedInitialAmount: appeal.approvedInitialAmount } : null,
     scholarshipFull: admission?.scholarshipFull === true,
@@ -281,10 +285,13 @@ export async function readAdmissionFinance(
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     select: { status: true, approvedInitialAmount: true },
   })
+  const payments = [...byId.values()]
+  const refundedIds = await paidRefundClaimPaymentIds(tx, payments)
   return {
     admissionId: admission.id,
-    payments: [...byId.values()],
-    availablePayments: await withoutPaidRefundClaims(tx, [...byId.values()]),
+    payments,
+    availablePayments: projectWithoutPaidRefundClaims(payments, refundedIds),
+    hasPaidRefundClaims: refundedIds.size > 0,
     price: admission.programRef?.price ?? 0,
     appeal: appeal ? { status: appeal.status, approvedInitialAmount: appeal.approvedInitialAmount } : null,
     scholarshipFull: admission.scholarshipFull === true,
