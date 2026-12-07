@@ -40,8 +40,8 @@ const edit = async (cohortId: string, revision: number, action: string, extra: R
 const rev = async (cohortId: string) => (await db.learningCohort.findUniqueOrThrow({ where: { id: cohortId } })).revision
 const memberOf = async (cohortId: string, enrollmentId: string) =>
   db.learningCohortMember.findFirst({ where: { cohortId, enrollmentId, releasedAt: null } })
-const admissionId = (u: { id: string }) => tag + '-app-' + u.id
-const enrollmentId = (u: { id: string }) => tag + '-enr-' + u.id
+const admissionId = (u: { id: string }) => u.id + '-app'
+const enrollmentId = (u: { id: string }) => u.id + '-enr'
 
 beforeAll(async () => {
   if (!url) return
