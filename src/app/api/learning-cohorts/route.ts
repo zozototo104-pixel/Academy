@@ -30,6 +30,9 @@ const transferBlockMessages: Record<TransferBlockReason, string> = {
 }
 
 const id = z.string().trim().min(1).max(100)
+const historyPageSize = 50
+const historyPageSchema = z.string().regex(/^[1-9]\d{0,5}$/).transform(Number)
+const releasedWaitingWhere = { releasedAt: { not: null }, waiting: { activatedAt: null } } satisfies Prisma.LearningCohortWaitingHistoryWhereInput
 const createSchema = z.object({ programId: id, title: z.string().trim().min(1).max(160) }).strict()
 const version = { cohortId: id, revision: z.number().int().positive() }
 const amendmentReason = z.string().trim().min(1).max(500)
@@ -118,23 +121,32 @@ export async function GET(req: NextRequest) {
     const plan = await db.programLearningPlan.findFirst({ where: { programId, ...(actor.role === 'SUPERVISOR' ? { supervisorId: actor.id } : {}) }, select: { revision: true, status: true, deferredEnrollmentEnabled: true } })
     if (!plan) return fail('الخطة غير موجودة', 404)
     const isAdmin = actor.role === 'ADMIN'
+    const historyCohortId = req.nextUrl.searchParams.get('historyCohortId')
+    const refundPage = historyPageSchema.safeParse(req.nextUrl.searchParams.get('refundPage') ?? '1')
+    const waitingPage = historyPageSchema.safeParse(req.nextUrl.searchParams.get('waitingPage') ?? '1')
+    if (historyCohortId !== null && !isAdmin) return fail('سجلات الاسترداد والحجوزات السابقة من صلاحيات الإدارة', 403)
+    if (!refundPage.success || !waitingPage.success || (historyCohortId !== null && !id.safeParse(historyCohortId).success)) return fail('صفحة السجلات غير صالحة', 400)
+    if (historyCohortId === null && (refundPage.data !== 1 || waitingPage.data !== 1)) return fail('حدد الدفعة لعرض صفحة السجلات', 400)
     const rows = await db.learningCohort.findMany({
-      where: { programId, ...(actor.role === 'SUPERVISOR' ? { plan: { supervisorId: actor.id } } : {}) },
+      where: { programId, ...(historyCohortId !== null ? { id: historyCohortId } : {}), ...(actor.role === 'SUPERVISOR' ? { plan: { supervisorId: actor.id } } : {}) },
       include: {
         amendments: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20 },
         members: { include: { enrollment: { select: enrollmentSelect } }, orderBy: { createdAt: 'asc' } },
         waitingRegistrations: { where: { activatedAt: null }, include: { user: { select: { name: true } } } },
         ...(isAdmin
           ? {
+              _count: { select: { refundRequests: true, waitingHistory: { where: releasedWaitingWhere } } },
               refundRequests: {
                 orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-                take: 50,
+                skip: (refundPage.data - 1) * historyPageSize,
+                take: historyPageSize,
                 select: { id: true, cohortId: true, enrollmentId: true, admissionId: true, dueCents: true, currency: true, dueBy: true, status: true, reason: true, createdAt: true },
               },
               waitingHistory: {
-                where: { releasedAt: { not: null }, waiting: { activatedAt: null } },
+                where: releasedWaitingWhere,
                 orderBy: [{ releasedAt: 'desc' }, { id: 'desc' }],
-                take: 50,
+                skip: (waitingPage.data - 1) * historyPageSize,
+                take: historyPageSize,
                 select: { admissionId: true, releasedAt: true, waiting: { select: { user: { select: { name: true } } } } },
               },
             }
@@ -142,6 +154,7 @@ export async function GET(req: NextRequest) {
       },
       orderBy: { createdAt: 'desc' },
     })
+    if (historyCohortId !== null && !rows.length) return fail('الدفعة غير موجودة في البرنامج', 404)
     const now = new Date()
     const eligibleWaiting = await eligibleWaitingAdmissions(db, programId, rows.flatMap(row => row.waitingRegistrations))
     const blockedMembers = await cohortRefundBlockedUsers(db, programId, rows.flatMap(row => row.members.map(m => m.enrollment.userId)))
@@ -151,17 +164,18 @@ export async function GET(req: NextRequest) {
       const waitingHistoryRows = isAdmin && 'waitingHistory' in rest
         ? (rest as unknown as { waitingHistory?: Array<{ admissionId: string; releasedAt: Date | null; waiting: { user: { name: string } } }> }).waitingHistory
         : undefined
+      const counts = (rest as unknown as { _count?: { refundRequests: number; waitingHistory: number } })._count
       const cohort = { ...rest }
+      delete (cohort as { _count?: unknown })._count
       delete (cohort as { refundRequests?: unknown }).refundRequests
       delete (cohort as { waitingHistory?: unknown }).waitingHistory
       const activeMembers = allMembers.filter(m => m.releasedAt === null)
       const releasedMembers = isAdmin
         ? allMembers.filter(m => m.releasedAt !== null).map(m => ({ enrollmentId: m.enrollmentId, name: m.enrollment.user.name, releasedAt: m.releasedAt }))
         : undefined
-      const activeWaitingIds = new Set(waitingRegistrations.map(w => w.admissionId))
       const releasedWaiting = isAdmin
         ? (waitingHistoryRows ?? [])
-            .filter(h => !activeWaitingIds.has(h.admissionId) && h.releasedAt !== null)
+            .filter(h => h.releasedAt !== null)
             .map(h => ({ admissionId: h.admissionId, name: h.waiting.user.name, releasedAt: h.releasedAt }))
         : undefined
       return {
@@ -170,7 +184,10 @@ export async function GET(req: NextRequest) {
         members: activeMembers.map(m => ({ enrollmentId: m.enrollmentId, name: m.enrollment.user.name, eligible: !blockedMembers.has(m.enrollment.userId) && eligibleCohortRegistration(m.enrollment, programId, now) })),
         eligibleCount: activeMembers.filter(m => !blockedMembers.has(m.enrollment.userId) && eligibleCohortRegistration(m.enrollment, programId, now)).length,
         waiting: waitingRegistrations.map(w => ({ admissionId: w.admissionId, name: w.user.name, eligible: eligibleWaiting.has(w.admissionId) })),
-        ...(isAdmin ? { releasedMembers, releasedWaiting, refundRequests: refundRequests ?? [] } : {}),
+        ...(isAdmin ? { releasedMembers, releasedWaiting, refundRequests: refundRequests ?? [],
+          refundHistory: { page: refundPage.data, pageSize: historyPageSize, total: counts?.refundRequests ?? 0 },
+          waitingHistoryPage: { page: waitingPage.data, pageSize: historyPageSize, total: counts?.waitingHistory ?? 0 },
+        } : {}),
       }
     })
     if (actor.role !== 'ADMIN' || req.nextUrl.searchParams.get('candidates') !== '1') return NextResponse.json({ cohorts, deferredEnrollmentEnabled:plan.deferredEnrollmentEnabled })
