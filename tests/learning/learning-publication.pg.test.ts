@@ -8,7 +8,8 @@ const pgTest=url?test:test.skip
 const raw=new PrismaClient({datasources:{db:{url:url||'postgresql://unused@127.0.0.1:1/flexible_ci'}}})
 const tag='pub-'+crypto.randomUUID()
 const pid=tag+'-new',legacyPid=tag+'-legacy',admin={id:tag+'-admin',role:'ADMIN',name:'Admin'},supervisor={id:tag+'-supervisor',role:'SUPERVISOR',name:'Supervisor'},student={id:tag+'-student',role:'STUDENT',name:'Student'}
-const users=[admin,supervisor,student],ids=users.map(u=>u.id)
+const otherSupervisor={id:tag+'-other-supervisor',role:'SUPERVISOR',name:'Other supervisor'}
+const users=[admin,supervisor,student,otherSupervisor],ids=users.map(u=>u.id)
 let actor:{id:string;role:string;name:string}=admin
 mock.module('@/lib/db',()=>({db:raw}))
 mock.module('@/lib/auth',()=>({requireUser:async()=>actor,getCurrentUser:async()=>({...actor,email:actor.id+'@example.test',emailVerifiedAt:new Date()})}))
@@ -43,6 +44,12 @@ beforeAll(async()=>{
 afterAll(async()=>{
   if(url){
     await raw.auditLog.deleteMany({where:{OR:[{actorId:{in:ids}},{entity:'LearningAcademicMonitorSnapshot',entityId:{in:[pid,legacyPid]}}]}})
+    const reportKeys=[pid,legacyPid].map(id=>({idempotencyKey:{startsWith:`learning-monitor-report:${id}:`}}))
+    const reportRecipients=await raw.notificationOutbox.findMany({where:{OR:reportKeys},select:{recipientUserId:true,title:true}})
+    for(const row of reportRecipients){
+      if(row.recipientUserId)await raw.notification.deleteMany({where:{userId:row.recipientUserId,type:'LEARNING_ACADEMIC_MONITOR_REPORT',title:row.title}})
+    }
+    await raw.notificationOutbox.deleteMany({where:{OR:reportKeys}})
     await raw.notification.deleteMany({where:{userId:{in:ids}}})
     await raw.payment.deleteMany({where:{userId:{in:ids}}})
     await raw.admissionApplication.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
@@ -197,6 +204,19 @@ pgTest('academic monitor reads actual records for assigned staff only and change
   const verified=await (await get(pid)).json()
   expect(verified.snapshot.capturedAt).toBe('2026-12-06T00:05:00.000Z')
   expect(verified.snapshot.summary).toBeTruthy()
+  const reportKind='LEARNING_ACADEMIC_MONITOR_REPORT'
+  const reportOutbox=await raw.notificationOutbox.findMany({where:{kind:reportKind,idempotencyKey:{startsWith:`learning-monitor-report:${pid}:`},recipientUserId:{in:ids}}})
+  expect(reportOutbox).toHaveLength(4)
+  for(const recipient of [admin,supervisor]){
+    const notices=await raw.notification.findMany({where:{userId:recipient.id,type:reportKind,title:{endsWith:pid}}})
+    expect(notices).toHaveLength(2)
+    expect(notices.some(n=>n.body===verified.snapshot.summary)).toBe(true)
+    expect(notices.every(n=>!['PRIVATE_Q','PRIVATE_ANSWER','PRIVATE_ERROR','Reading in progress'].some(value=>n.body.includes(value)))).toBe(true)
+    expect(reportOutbox.filter(n=>n.recipientUserId===recipient.id)).toHaveLength(2)
+  }
+  expect(reportOutbox.every(n=>n.status==='SENT'&&n.emailStatus==='SKIPPED')).toBe(true)
+  expect(await raw.notification.count({where:{userId:{in:[student.id,otherSupervisor.id]},type:reportKind}})).toBe(0)
+  expect(await raw.notificationOutbox.count({where:{idempotencyKey:{startsWith:`learning-monitor-report:${legacyPid}:`}}})).toBe(0)
   for(const value of ['PRIVATE_Q','PRIVATE_ANSWER','PRIVATE_ERROR','Reading in progress'])expect(JSON.stringify(verified.snapshot)).not.toContain(value)
   const plan=await raw.programLearningPlan.findUniqueOrThrow({where:{programId:pid}})
   await raw.programLearningPlan.update({where:{programId:pid},data:{revision:{increment:1}}})
