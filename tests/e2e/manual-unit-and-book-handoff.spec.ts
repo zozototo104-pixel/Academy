@@ -1,0 +1,102 @@
+import {expect,test} from '@playwright/test'
+import {execFileSync} from 'node:child_process'
+import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
+import {join} from 'node:path'
+import {createRequire} from 'node:module'
+
+test('manual unit rows stay aligned after deleting non-final rows and review is reset by edits; book delivery retains identity on retry',async({page})=>{
+  const dir=mkdtempSync(join(process.cwd(),'.manual-unit-book-browser-'))
+  const origin='http://localhost:8126'
+  try{
+    const entry=join(dir,'fixture.tsx'),output=join(dir,'fixture.js')
+    writeFileSync(entry,`import {createRoot} from 'react-dom/client'
+import {ManualUnitWorkspace} from '@/components/aact/ManualUnitWorkspace'
+import {BookSubmissionWorkspace} from '@/components/aact/BookSubmissionWorkspace'
+createRoot(document.getElementById('root')!).render(location.pathname==='/units'?<ManualUnitWorkspace/>:<BookSubmissionWorkspace admin={location.pathname==='/admin'}/>)`)
+    execFileSync('bun',['build',entry,'--target=browser','--format=esm','--define','process.env.NODE_ENV="production"','--outfile='+output])
+    const script=readFileSync(output,'utf8')
+    const requireModule=createRequire(join(process.cwd(),'package.json')),tailwind=requireModule('@tailwindcss/postcss')
+    const cssPath=join(process.cwd(),'src/app/globals.css')
+    const css=(await requireModule('postcss')([(tailwind.default??tailwind)({base:process.cwd()})]).process(readFileSync(cssPath,'utf8'),{from:cssPath})).css
+    const program={id:'p',titleAr:'برنامج اختبار',semestersCount:2}
+    const unit={id:'u',revision:'r1',order:1,semester:1,sourceBookId:null,title:'وحدة اختبار',summary:'ملخص',objectives:'["هدف"]',
+      content:JSON.stringify([{heading:'المحور الأول',body:'شرح أول',pageRefs:['11']},{heading:'المحور الثاني',body:'شرح ثان',pageRefs:['22']}]),
+      studyGuides:[{status:'DRAFT',title:'دليل',overview:'نظرة عامة',objectives:'["هدف"]',keyTerms:'["مفهوم"]',sections:JSON.stringify([{title:'دليل أول',summary:'شرح',outcomes:['مخرج أول'],pageRefs:['33']},{title:'دليل ثان',summary:'شرح',outcomes:['مخرج ثان'],pageRefs:['44']}]),activities:'["نشاط"]',discussionQuestions:'["نقاش"]',sourceKnowledgeIds:'[]'}],
+      exam:{title:'اختبار',passScore:60,_count:{attempts:0},questions:[1,2,3,4].map(i=>({id:'q'+i,type:'MCQ',text:'سؤال رقم '+i,options:JSON.stringify(['خيار '+i+' أ','خيار '+i+' ب']),correctAnswer:'1',points:10}))}}
+    let saved:any=null,submission:any=null,firstComplete=true
+    const writes:any[]=[],chunks=new Map<number,Buffer>()
+    const sample=Buffer.from('Manual resource.\n'.repeat(28000))
+    await page.route('**/*',async route=>{
+      const u=new URL(route.request().url())
+      if(u.origin!==origin)return route.abort()
+      if(['/units','/staff','/admin'].includes(u.pathname))return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/fixture.css"><main id="root"></main><script type="module" src="/fixture.js"></script></html>'})
+      if(u.pathname==='/fixture.js')return route.fulfill({contentType:'application/javascript',body:script})
+      if(u.pathname==='/fixture.css')return route.fulfill({contentType:'text/css',body:css})
+      if(u.pathname==='/favicon.ico')return route.fulfill({status:204})
+      if(u.pathname==='/api/supervisor/manual-units'){
+        if(route.request().method()==='GET')return route.fulfill({json:u.searchParams.has('programId')?{program,units:[unit],books:[]}:{programs:[program]}})
+        saved=route.request().postDataJSON()
+        return route.fulfill({json:{ok:true,message:'تم حفظ الحزمة'}})
+      }
+      if(u.pathname==='/api/supervisor/book-submissions'){
+        if(route.request().method()==='GET')return route.fulfill({json:{programs:[program],submissions:submission&&submission.status!=='UPLOADING'?[submission]:[]}})
+        const b=route.request().postDataJSON();writes.push(b)
+        if(b.action==='start'){
+          if(!submission)submission={id:b.submissionId,title:b.title,programTitle:program.titleAr,supervisorName:'محاضر اختبار',size:b.size,fileName:b.fileName,status:'UPLOADING'}
+          return route.fulfill({json:{ok:true,status:submission.status}})
+        }
+        if(b.action==='chunk'){chunks.set(b.index,Buffer.from(b.chunk,'base64'));return route.fulfill({json:{ok:true}})}
+        if(b.action==='complete'){
+          if(firstComplete){firstComplete=false;return route.fulfill({status:409,json:{error:'أعد المحاولة'}})}
+          submission.status='SUBMITTED';return route.fulfill({json:{ok:true,status:'SUBMITTED'}})
+        }
+        if(b.action==='review'){submission.status=b.status;submission.adminNote=b.adminNote;return route.fulfill({json:{ok:true,status:b.status}})}
+      }
+      return route.abort()
+    })
+    await page.setViewportSize({width:390,height:840})
+    await page.goto(origin+'/units')
+    await page.getByRole('button',{name:'تعديل الوحدة وامتحانها'}).click()
+    const modal=page.getByRole('dialog')
+    await expect(modal).toBeVisible()
+    await expect(modal.getByRole('alert')).toContainText('يجب فحص امتحانها')
+    await modal.getByRole('button',{name:'إزالة المحور',exact:true}).first().click()
+    await expect(modal.getByLabel('عنوان المحور 1',{exact:true})).toHaveValue('المحور الثاني')
+    await expect(modal.getByLabel('مراجع الصفحات (اختياري)',{exact:true}).first()).toHaveValue('22')
+    await modal.getByRole('button',{name:'إزالة المحور',exact:true}).last().click()
+    await expect(modal.getByLabel('محور الدليل 1',{exact:true})).toHaveValue('دليل ثان')
+    await expect(modal.getByLabel('مخرجات المحور',{exact:true})).toHaveValue('مخرج ثان')
+    await modal.getByRole('button',{name:'حذف السؤال',exact:true}).first().click()
+    await expect(modal.getByLabel('نص السؤال',{exact:true}).first()).toHaveValue('سؤال رقم 2')
+    await expect(modal.getByLabel('خيارات الإجابة',{exact:true}).first()).toHaveValue('خيار 2 أ\nخيار 2 ب')
+    const review=modal.getByRole('checkbox',{name:/راجعت امتحان الوحدة/})
+    await review.check()
+    await modal.getByRole('checkbox',{name:/أؤكد أن هذا التعديل/}).check()
+    await modal.getByLabel('ملخص الوحدة',{exact:true}).fill('ملخص جديد')
+    await expect(review).not.toBeChecked()
+    await expect(modal.getByRole('button',{name:'حفظ الوحدة وامتحانها'})).toBeDisabled()
+    await review.check()
+    await modal.getByRole('button',{name:'حفظ الوحدة وامتحانها'}).click()
+    await expect.poll(()=>saved?.summary).toBe('ملخص جديد')
+    expect(saved.content.map((s:any)=>[s.heading,s.pageRefs])).toEqual([['المحور الثاني',['22']]])
+    expect(saved.guide.sections.map((s:any)=>[s.title,s.outcomes])).toEqual([['دليل ثان',['مخرج ثان']]])
+    expect(saved.exam.questions.map((q:any)=>q.id)).toEqual(['q2','q3','q4'])
+    expect(saved.exam.questions[0].options).toEqual(['خيار 2 أ','خيار 2 ب'])
+    await page.goto(origin+'/staff')
+    await page.getByLabel('عنوان الكتاب',{exact:true}).fill('كتاب اختبار')
+    await page.locator('input[type=file]').setInputFiles({name:'book.txt',mimeType:'text/plain',buffer:sample})
+    await page.getByRole('button',{name:'رفع وتسليم الكتاب'}).click()
+    await expect(page.getByRole('alert')).toContainText('أعد المحاولة')
+    await page.getByRole('button',{name:'متابعة الرفع'}).click()
+    await expect(page.getByText('تم تسليم الكتاب للإدارة. لم يُنشر ولم يبدأ تحليل المحتوى.')).toBeVisible()
+    expect(new Set(writes.map(b=>b.submissionId)).size).toBe(1)
+    expect(Buffer.concat([...chunks.entries()].sort((a,b)=>a[0]-b[0]).map(([,v])=>v)).equals(sample)).toBe(true)
+    await expect(page.getByRole('link',{name:'تنزيل ملف الكتاب'})).toHaveCount(0)
+    await page.goto(origin+'/admin')
+    await expect(page.getByRole('link',{name:'تنزيل ملف الكتاب'})).toBeVisible()
+    await page.getByLabel('ملاحظة الاستلام / سبب الإعادة').fill('وصل الكتاب')
+    await page.getByRole('button',{name:'تأكيد الاستلام'}).click()
+    await expect(page.getByText('استلمته الإدارة',{exact:true})).toBeVisible()
+    await expect(page.getByRole('button',{name:'تأكيد الاستلام'})).toHaveCount(0)
+  }finally{rmSync(dir,{recursive:true,force:true})}
+})
