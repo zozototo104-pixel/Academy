@@ -110,6 +110,34 @@ afterAll(async()=>{
   if(oldFlag===undefined)delete process.env.LECTURES_ENABLED;else process.env.LECTURES_ENABLED=oldFlag
   if(oldPilot===undefined)delete process.env.LECTURES_PILOT_PROGRAM_IDS;else process.env.LECTURES_PILOT_PROGRAM_IDS=oldPilot
 })
+pgTest('AI supervisor schedule follows the same activated cohort audience as student lectures',async()=>{
+  const {buildScheduleContextBlock}=await import('../../src/lib/supervisor-ai')
+  const first=await buildScheduleContextBlock(students[0].id)
+  expect(first).toContain('Lecture 0')
+  expect(first).toContain('Lecture 1')
+  expect(first).not.toContain('Lecture 2')
+  expect(first).not.toContain('Lecture 3')
+  expect(first).not.toContain('https://example.test/meeting/')
+  const second=await buildScheduleContextBlock(students[1].id)
+  expect(second).toContain('Lecture 0')
+  expect(second).toContain('Lecture 2')
+  expect(second).not.toContain('Lecture 1')
+  const classic=await buildScheduleContextBlock(students[2].id)
+  expect(classic).toContain('Lecture 0')
+  expect(classic).not.toContain('Lecture 1')
+  expect(classic).not.toContain('Lecture 2')
+  expect(await buildScheduleContextBlock(students[3].id)).toBe('')
+  const enrollment=await raw.enrollment.findUniqueOrThrow({where:{userId_programId:{userId:students[0].id,programId:pid}}})
+  const membership=await raw.learningCohortMember.findFirstOrThrow({where:{cohortId:cid(1),enrollmentId:enrollment.id}})
+  try{
+    await raw.learningCohortMember.updateMany({where:{cohortId:cid(1),enrollmentId:enrollment.id},data:{releasedAt:new Date()}})
+    const released=await buildScheduleContextBlock(students[0].id)
+    expect(released).toContain('Lecture 0')
+    expect(released).not.toContain('Lecture 1')
+  }finally{
+    await raw.learningCohortMember.updateMany({where:{cohortId:cid(1),enrollmentId:enrollment.id},data:{releasedAt:membership.releasedAt}})
+  }
+})
 pgTest('admin cannot create or edit a mislabeled Zoom lecture with unusable credentials',async()=>{
   const edit=await import('../../src/app/api/admin/lectures/sessions/[id]/route')
   actor=admin
