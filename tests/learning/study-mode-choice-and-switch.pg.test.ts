@@ -1112,7 +1112,7 @@ test('5) Post-switch activation fault recovery: preserves saved AI_SELF_STUDY + 
     new NextRequest('http://localhost/api/learning-cohorts/pre-cohort-refunds', {
       method: 'POST',
       body: JSON.stringify({
-        action: 'request',
+        action: 'refund',
         programId: humanPlanProgramId,
         admissionId: unpaidAppId,
         reason: 'محاولة استرداد على طلب ذاتي غير مفعّل',
@@ -1120,6 +1120,7 @@ test('5) Post-switch activation fault recovery: preserves saved AI_SELF_STUDY + 
     }),
   )
   expect(aiPreRefundRes.status).toBe(409)
+  expect((await aiPreRefundRes.json()).error).toContain('المسار البشري')
 
   // 2) Closed / REJECTED human-track admission -> 409
   await db.admissionApplication.update({
@@ -1130,7 +1131,7 @@ test('5) Post-switch activation fault recovery: preserves saved AI_SELF_STUDY + 
     new NextRequest('http://localhost/api/learning-cohorts/pre-cohort-refunds', {
       method: 'POST',
       body: JSON.stringify({
-        action: 'request',
+        action: 'refund',
         programId: humanPlanProgramId,
         admissionId: unpaidAppId,
         reason: 'محاولة استرداد على طلب مرفوض مغلق',
@@ -1138,6 +1139,7 @@ test('5) Post-switch activation fault recovery: preserves saved AI_SELF_STUDY + 
     }),
   )
   expect(rejectedPreRefundRes.status).toBe(409)
+  expect((await rejectedPreRefundRes.json()).error).toContain('مغلقة')
 
   // 3) Waiting student already attached to an active cohort (hum2AppId in readyCohortId) -> 409
   //    directing admin to the cohort's own refund route without creating a pre-cohort claim.
@@ -1146,7 +1148,7 @@ test('5) Post-switch activation fault recovery: preserves saved AI_SELF_STUDY + 
     new NextRequest('http://localhost/api/learning-cohorts/pre-cohort-refunds', {
       method: 'POST',
       body: JSON.stringify({
-        action: 'request',
+        action: 'refund',
         programId: humanPlanProgramId,
         admissionId: hum2AppId,
         reason: 'محاولة استرداد ما قبل الدفعة لطالب مرتبط بدفعة قائمة',
@@ -1154,6 +1156,7 @@ test('5) Post-switch activation fault recovery: preserves saved AI_SELF_STUDY + 
     }),
   )
   expect(cohortAttachedPreRefundRes.status).toBe(409)
+  expect((await cohortAttachedPreRefundRes.json()).error).toContain('مرتبط بدفعة قائمة')
   const strayClaims = await db.learningCohortRefundRequest.count({
     where: { programId: humanPlanProgramId, cohortId: null, userId: { in: [studentUnpaidSwitch.id, studentHumanReady.id] } },
   })
