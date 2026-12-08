@@ -24,7 +24,7 @@ type Q=Draft['exam']['questions'][number]
 let nextKey=0
 const keyed=<T extends object,>(value:T):Keyed<T>=>({...value,clientKey:'unit-row-'+(++nextKey)})
 const split=(s:string)=>s.split('\n').map(v=>v.trim()).filter(Boolean)
-const array=(v:unknown):any[]=>{if(Array.isArray(v))return v;if(typeof v==='string')try{const p=JSON.parse(v);return Array.isArray(p)?p:[]}catch{}return []}
+const array=(v:unknown):any[]=>{if(Array.isArray(v))return v;if(typeof v==='string')try{const p=JSON.parse(v);return Array.isArray(p)?p:[]}catch{/* Invalid legacy JSON is displayed as an empty list. */}return []}
 const emptyQ=():Q=>keyed({type:'MCQ' as const,text:'',options:['',''],correctAnswer:'0',modelAnswer:'',rubric:'',points:10})
 const createDraft=(programId:string,u?:any):Draft=>{
   const g=u?.studyGuides?.find((v:any)=>v.status!=='ARCHIVED')
@@ -42,8 +42,8 @@ const selectClass='h-10 w-full min-w-0 rounded-md border bg-white px-2'
 function Lines({label,value,onChange}:{label:string;value:string[];onChange:(v:string[])=>void}){
   // Keep the user's unfinished newline while typing, normalizing only on blur.
   const [raw,setRaw]=useState(value.join('\n'))
-  useEffect(()=>{setRaw(previous=>JSON.stringify(split(previous))===JSON.stringify(value)?previous:value.join('\n'))},[value])
-  return <label className={fieldClass}>{label}<Textarea rows={3} value={raw} onChange={e=>{setRaw(e.target.value);onChange(split(e.target.value))}} placeholder="عنصر واحد في كل سطر"/></label>
+  const displayed=JSON.stringify(split(raw))===JSON.stringify(value)?raw:value.join('\n')
+  return <label className={fieldClass}>{label}<Textarea rows={3} value={displayed} onChange={e=>{setRaw(e.target.value);onChange(split(e.target.value))}} placeholder="عنصر واحد في كل سطر"/></label>
 }
 export function ManualUnitWorkspace(){
   const {confirmAction,dialog}=useAdminActionDialog()
@@ -56,13 +56,12 @@ export function ManualUnitWorkspace(){
   const [error,setError]=useState('')
   const [notice,setNotice]=useState('')
   const load=useCallback(async(id:string)=>{
-    setLoading(true);setData(null);setError('')
     try{const d=await api<Data>('/api/supervisor/manual-units?programId='+encodeURIComponent(id));setData(d)}
     catch(e){setError(e instanceof Error?e.message:'تعذر تحميل الوحدات')}
     finally{setLoading(false)}
   },[])
   useEffect(()=>{let live=true
-    api<{programs:Program[]}>('/api/supervisor/manual-units').then(r=>{if(live){setPrograms(r.programs);setSelected(r.programs[0]?.id||'');setLoading(false)}}).catch(e=>{if(live){setError(e instanceof Error?e.message:'تعذر تحميل البرامج');setLoading(false)}})
+    api<{programs:Program[]}>('/api/supervisor/manual-units').then(r=>{if(live){setPrograms(r.programs);setSelected(r.programs[0]?.id||'');if(!r.programs.length)setLoading(false)}}).catch(e=>{if(live){setError(e instanceof Error?e.message:'تعذر تحميل البرامج');setLoading(false)}})
     return()=>{live=false}
   },[])
   useEffect(()=>{if(selected)void load(selected)},[selected,load])
@@ -92,7 +91,7 @@ export function ManualUnitWorkspace(){
     <p className="text-xs leading-6 text-slate-600">نفس هيكل الوحدة والدليل والامتحان الحالي، من دون توليد بالذكاء الاصطناعي. التعديل هنا للمنهج المشترك للبرنامج فقط وفق التكليف الأكاديمي أو تكليف المحاضر على مستوى البرنامج؛ تكليف دفعة وحده لا يسمح بتغيير منهج بقية الطلاب.</p>
     {error&&!draft&&<p role="alert" className="break-words text-sm text-red-700">{error}</p>}
     {notice&&<p role="status" className="text-sm text-emerald-700">{notice}</p>}
-    <div className="flex flex-wrap items-end gap-2"><label className={fieldClass+' flex-1'}>البرنامج<select className={selectClass} value={selected} disabled={busy||!!draft} onChange={e=>setSelected(e.target.value)}>{programs.map(p=><option key={p.id} value={p.id}>{p.titleAr}</option>)}</select></label>
+    <div className="flex flex-wrap items-end gap-2"><label className={fieldClass+' flex-1'}>البرنامج<select className={selectClass} value={selected} disabled={busy||!!draft} onChange={e=>{setLoading(true);setData(null);setError('');setSelected(e.target.value)}}>{programs.map(p=><option key={p.id} value={p.id}>{p.titleAr}</option>)}</select></label>
       <Button type="button" disabled={busy||loading||!data||data.program.id!==selected} onClick={()=>{setError('');setDraft(createDraft(selected))}}>إضافة وحدة متكاملة</Button></div>
     {loading&&<p role="status">جارٍ تحميل الوحدات…</p>}
     {data?.program.id===selected&&data.units.map(u=><div key={u.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
