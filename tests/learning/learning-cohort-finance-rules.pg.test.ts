@@ -612,7 +612,7 @@ afterAll(async () => {
   await db.admissionApplication.create({ data: {
     id: laterId, reference: laterId, fullName: startedMember.name, email: startedMember.id + '@example.test',
     phone: '000', country: 'TEST', education: 'HIGH_SCHOOL', program: pid, programId: pid,
-    userId: startedMember.id, status: 'AWAITING_TUITION', createdAt: new Date(enrollment.createdAt.getTime() + 1000),
+    userId: startedMember.id, status: 'AWAITING_TUITION', scholarshipFull: true, createdAt: new Date(enrollment.createdAt.getTime() + 1000),
   } })
   await db.payment.create({ data: {
     userId: startedMember.id, admissionId: laterId, purpose: 'TUITION', amount: 100, amountCents: 10000,
@@ -622,9 +622,20 @@ afterAll(async () => {
   const finance = await readCohortMemberFinance(db, input)
   expect(finance.admissionId).toBe(admissionId(startedMember))
   expect(verifiedPaidTuitionCents(finance.payments)).toMatchObject({ ok: true, cents: 50000 })
+  expect(await tuitionInstallments.computeTuitionCoverage(startedMember.id, pid)).toEqual({ due: 500, covered: 500, ratio: 1 })
+  // A later full scholarship cannot cover the original student's unpaid balance.
+  const originalPayment = await db.payment.findFirstOrThrow({ where: { admissionId: admissionId(startedMember), purpose: 'TUITION' } })
+  await db.payment.update({ where: { id: originalPayment.id }, data: { amount: 100, amountCents: 10000, originalAmount: 500, originalAmountCents: 50000 } })
+  try {
+    expect(await tuitionInstallments.computeTuitionCoverage(startedMember.id, pid)).toEqual({ due: 500, covered: 100, ratio: 0.2 })
+    expect(await tuitionInstallments.enforceSemesterTuitionGate(startedMember.id, pid, 1)).toMatchObject({ ok: false, code: 'TUITION_HALF_REQUIRED' })
+  } finally {
+    await db.payment.update({ where: { id: originalPayment.id }, data: { amount: originalPayment.amount, amountCents: originalPayment.amountCents, originalAmount: originalPayment.originalAmount, originalAmountCents: originalPayment.originalAmountCents } })
+  }
   // Remove only the synthetic proof, not either payment. The ambiguous origin must fail closed.
   await db.learningWaitingRegistration.update({ where: { admissionId: admissionId(startedMember) }, data: { activatedAt: null } })
   await expect(readCohortMemberFinance(db, input)).rejects.toBeInstanceOf(CohortFinanceOriginError)
+  expect(await tuitionInstallments.enforceSemesterTuitionGate(startedMember.id, pid, 2)).toMatchObject({ ok: false, code: 'TUITION_ORIGIN_UNVERIFIED' })
 })
 
 ;(url ? test : test.skip)('settles refunds (approve/reject/paid), blocks transfer/defer/add while pending, blocks reuse of refunded receipts, and unblocks after fresh payment', async () => {
