@@ -23,10 +23,17 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     if (session.status === 'CANCELLED') {
       return NextResponse.json({ error: 'هذا اللقاء ملغي أصلًا' }, { status: 400 })
     }
-    const updated = await db.lectureSession.update({
-      where: { id },
-      data: { status: 'CANCELLED', updatedById: actor.id },
+    const updated = await db.$transaction(async (tx) => {
+      const claimed = await tx.lectureSession.updateMany({
+        where: { id, status: session.status, updatedAt: session.updatedAt },
+        data: { status: 'CANCELLED', updatedById: actor.id },
+      })
+      if (claimed.count !== 1) return null
+      return tx.lectureSession.findUniqueOrThrow({ where: { id } })
     })
+    if (!updated) {
+      return NextResponse.json({ error: 'تغيّر اللقاء أثناء الإلغاء. حدّث القائمة قبل إعادة المحاولة.' }, { status: 409 })
+    }
     await notifyProgramStudents(session.series.programId, {
       type: 'LECTURE_CANCELLED',
       title: 'إلغاء محاضرة',
