@@ -100,7 +100,7 @@ export async function GET(req:NextRequest){
       db.program.findMany({where:{id:{in:[...new Set(submissions.map(s=>s.programId))]}},select:{id:true,titleAr:true}}),
       actor.role==='ADMIN'?db.user.findMany({where:{id:{in:[...new Set(submissions.map(s=>s.supervisorId))]}},select:{id:true,name:true}}):Promise.resolve([]),
     ])
-    const titles=new Map(names.map(p=>[p.id,p.titleAr])),people=new Map(staff.map(u=>[u.id,u.name]))
+    const titles=new Map<string,string>(names.map(p=>[p.id,p.titleAr] as const)),people=new Map<string,string>(staff.map(u=>[u.id,u.name] as const))
     return NextResponse.json({programs,submissions:submissions.map(s=>({...s,programTitle:titles.get(s.programId)||'برنامج سابق',supervisorName:people.get(s.supervisorId)||null}))},{headers})
   }catch(e){return handle(e)}
 }
