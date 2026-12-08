@@ -332,16 +332,44 @@ export async function PATCH(req: NextRequest) {
         data.holderName = holderName
         if (holderName !== cert.holderName) holderNameChange = { from: cert.holderName, to: holderName }
       }
+      if (holderNameChange && (cert.uploadedFileKey || cert.stampedFileKey)) {
+        return NextResponse.json({
+          error: 'لهذه الشهادة ملف ثابت. اختر ملفاً مصححاً واحفظ الاسم والملف معاً من أدوات الشهادة.',
+          code: 'CERTIFICATE_NAME_REPLACEMENT_REQUIRED',
+        }, { status: 409 })
+      }
       if ('holderNameEn' in body) data.holderNameEn = cleanEnglishName(body.holderNameEn)
       if ('programEn' in body) data.programEn = cleanOptional(body.programEn)
       if ('gradeEn' in body) data.gradeEn = cleanOptional(body.gradeEn)
       if (!Object.keys(data).length) {
         return NextResponse.json({ error: 'لا توجد حقول للتحديث' }, { status: 400 })
       }
-      const updated = await db.certificate.update({ where: { id: certId }, data })
+      let updated
       if (holderNameChange) {
-        await audit(admin, 'UPDATE_CERTIFICATE_HOLDER_NAME', 'Certificate', certId,
-          JSON.stringify({ serial: cert.serial, from: holderNameChange.from, to: holderNameChange.to }))
+        const change = holderNameChange
+        try {
+          updated = await db.$transaction(async (tx) => {
+            const row = await tx.certificate.update({
+              where: { id: certId, holderName: change.from, uploadedFileKey: null, stampedFileKey: null },
+              data,
+            })
+            await tx.auditLog.create({
+              data: {
+                actorId: admin.id, actorName: admin.name || 'Admin',
+                action: 'UPDATE_CERTIFICATE_HOLDER_NAME', entity: 'Certificate', entityId: certId,
+                details: JSON.stringify({ serial: cert.serial, from: change.from, to: change.to }),
+              },
+            })
+            return row
+          })
+        } catch (error) {
+          if ((error as { code?: string })?.code === 'P2025') {
+            return NextResponse.json({ error: 'تغيرت الشهادة أثناء التعديل. حدّث القائمة وأعد المحاولة.' }, { status: 409 })
+          }
+          throw error
+        }
+      } else {
+        updated = await db.certificate.update({ where: { id: certId }, data })
       }
       if ('holderNameEn' in data || 'programEn' in data || 'gradeEn' in data) {
         await audit(admin, 'UPDATE_CERTIFICATE_ENGLISH_FIELDS', 'Certificate', certId, `${cert.serial} — ${updated.holderName}`)

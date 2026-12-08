@@ -208,6 +208,16 @@ describe('application fee display state', () => {
 })
 
 describe('PATCH certificate holder name', () => {
+  test('a fixed PDF cannot silently keep the old printed name after a direct name edit', async () => {
+    seedCert({ stampedFileKey: 'certificates/regular-stamped/original.pdf' })
+    const original = { ...certificates.get('cert-1') }
+    const response = await certsRoute.PATCH(jsonReq({ action: 'update', id: 'cert-1', holderName: 'Corrected Holder' }))
+    expect(response.status).toBe(409)
+    expect((await response.json()).code).toBe('CERTIFICATE_NAME_REPLACEMENT_REQUIRED')
+    expect(certificates.get('cert-1')).toEqual(original)
+    expect(audits.find((entry) => entry.action === 'UPDATE_CERTIFICATE_HOLDER_NAME')).toBeUndefined()
+  })
+
   test('corrects the Arabic name in place and audits old to new', async () => {
     seedCert()
     const res = await certsRoute.PATCH(jsonReq({ action: 'update', id: 'cert-1', holderName: 'محمود جمعة الكردي' }))

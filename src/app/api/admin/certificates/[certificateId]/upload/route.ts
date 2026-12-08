@@ -139,6 +139,21 @@ export async function POST(req: NextRequest, context: RouteContext) {
     const form = json ? null : await req.formData()
     const file = form?.get('file')
     const preview = body?.action === 'PREVIEW' || isPreview(req.nextUrl.searchParams.get('preview')) || isPreview(form?.get('preview'))
+    const replacementName = json ? body?.replacementHolderName : form?.get('replacementHolderName')
+    const expectedName = json ? body?.expectedHolderName : form?.get('expectedHolderName')
+    const hasNameReplacement = replacementName != null
+    const newHolderName = typeof replacementName === 'string' ? replacementName.trim() : ''
+    if (hasNameReplacement) {
+      if (preview || !newHolderName || newHolderName.length > 200) {
+        return NextResponse.json({ error: 'أدخل اسم صاحب الشهادة المصحح عند الحفظ (حتى 200 حرف).' }, { status: 400 })
+      }
+      if (expectedName !== cert.holderName) {
+        return NextResponse.json({ error: 'تغيّر اسم صاحب الشهادة. حدّث القائمة وأعد المحاولة.' }, { status: 409 })
+      }
+      if (!(json && body?.key) && !(file instanceof File)) {
+        return NextResponse.json({ error: 'أرفق ملف الشهادة المصحح قبل حفظ الاسم.' }, { status: 409 })
+      }
+    }
     const qrSize = normalizeQrSize((json ? body?.qrSize : form?.get('qrSize')) || cert.qrSize || 'M')
     const stampLayout = normalizeStampLayout((json ? body?.stampLayout || body?.qrPosition : form?.get('stampLayout') || form?.get('qrPosition')) || cert.qrPosition || 'BOTTOM_LEFT', qrSize)
     const serializedStampLayout = serializeStampLayout(stampLayout)
@@ -202,7 +217,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
       stampLayout,
       qrSize,
       values: {
-        holderName: cert.holderName,
+        holderName: hasNameReplacement ? newHolderName : cert.holderName,
         holderNameEn: cert.holderNameEn,
         program: cert.program,
         programEn: cert.programEn,
@@ -222,22 +237,49 @@ export async function POST(req: NextRequest, context: RouteContext) {
     try {
       originalStored = hasNewFile ? await storeRegularCertificateOriginal(originalBuffer, originalFileName, originalMime) : null
       stampedStored = await storeRegularCertificateStamped(stampedBuffer, stampedFileName(cert.serial))
-      updated = await db.certificate.update({
-        where: { id: cert.id },
+      const update = {
+        where: {
+          id: cert.id,
+          holderName: cert.holderName,
+          uploadedFileKey: cert.uploadedFileKey,
+          stampedFileKey: cert.stampedFileKey,
+        },
         data: {
           ...(originalStored ? {
             uploadedFileKey: originalStored.key,
             uploadedFileName: originalFileName,
             uploadedMime: originalMime,
           } : {}),
+          ...(hasNameReplacement ? { holderName: newHolderName } : {}),
           stampedFileKey: stampedStored.key,
           qrPosition: serializedStampLayout,
           qrSize: 'CUSTOM',
         },
-      })
+      }
+      if (hasNameReplacement) {
+        updated = await db.$transaction(async (tx) => {
+          const row = await tx.certificate.update(update)
+          await tx.auditLog.create({
+            data: {
+              actorId: admin.id,
+              actorName: admin.name || 'Admin',
+              action: 'UPDATE_CERTIFICATE_HOLDER_NAME',
+              entity: 'Certificate',
+              entityId: cert.id,
+              details: JSON.stringify({ serial: cert.serial, from: cert.holderName, to: newHolderName, replacement: true }),
+            },
+          })
+          return row
+        })
+      } else {
+        updated = await db.certificate.update(update)
+      }
     } catch (error) {
       if (originalStored) await deleteStoredFile(originalStored.key).catch(() => false)
       if (stampedStored) await deleteStoredFile(stampedStored.key).catch(() => false)
+      if ((error as { code?: string })?.code === 'P2025') {
+        return NextResponse.json({ error: 'تغيّرت الشهادة أثناء الحفظ. حدّث القائمة وأعد المحاولة.' }, { status: 409 })
+      }
       throw error
     }
     // The finalized originals are stored under their own private keys;
@@ -245,7 +287,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
     if (directKey) await deleteStoredFile(directKey).catch(() => false)
     await deleteStoredFile(regularCertificatePreviewKey(cert.id, admin.id)).catch(() => false)
 
-    await db.auditLog.create({
+    if (!hasNameReplacement) await db.auditLog.create({
       data: {
         actorId: admin.id,
         actorName: admin.name || 'Admin',

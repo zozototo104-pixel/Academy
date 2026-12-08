@@ -2934,10 +2934,11 @@ export function AdminCertificatesTab() {
     }
   }
 
-  const uploadRegularCertFile = async (certificate: CertificateData) => {
+  const uploadRegularCertFile = async (certificate: CertificateData, replacementHolderName?: string) => {
     const id = certificate.id
     if (!id) return toast({ title: 'تعذر الحفظ', description: 'معرّف الشهادة غير متوفر.', variant: 'destructive' })
     const file = certUploadFileBySerial[certificate.serial] || null
+    if (!file && replacementHolderName) return toast({ title: 'اختر ملف الشهادة بالاسم المصحح أولاً', variant: 'destructive' })
     if (!file && !certificate.uploadedFileKey) return toast({ title: 'ارفع ملف الشهادة أولاً', variant: 'destructive' })
     setCertUploadBusy(`cert-upload-${certificate.serial}`)
     try {
@@ -2947,15 +2948,20 @@ export function AdminCertificatesTab() {
         data = await api<{ stampedFileKey?: string }>(regularCertUploadUrl(certificate), {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'SAVE', key, size: file.size, fileName: file.name,
-            stampLayout: regularCertStampLayoutJson(certificate) }),
+            stampLayout: regularCertStampLayoutJson(certificate),
+            ...(replacementHolderName ? { replacementHolderName, expectedHolderName: certificate.holderName } : {}) }),
         })
       } else {
         const fd = new FormData()
         if (file) fd.append('file', file)
         fd.append('stampLayout', regularCertStampLayoutJson(certificate))
+        if (replacementHolderName) {
+          fd.append('replacementHolderName', replacementHolderName)
+          fd.append('expectedHolderName', certificate.holderName || '')
+        }
         data = await api<{ stampedFileKey?: string }>(regularCertUploadUrl(certificate), { method: 'POST', body: fd })
       }
-      toast({ title: 'تم حفظ الشهادة المختومة', description: data.stampedFileKey || certificate.serial })
+      toast({ title: replacementHolderName ? 'تم تصحيح الاسم وحفظ الشهادة المطابقة' : 'تم حفظ الشهادة المختومة', description: certificate.serial || data.stampedFileKey })
       setCertUploadFileBySerial((prev) => ({ ...prev, [certificate.serial]: null }))
       setCertUploadDirectBySerial((prev) => ({ ...prev, [certificate.serial]: undefined }))
       setCertUploadPreviewUrlBySerial((prev) => ({ ...prev, [certificate.serial]: null }))
@@ -2994,9 +3000,19 @@ export function AdminCertificatesTab() {
   const editCertificateHolderName = async (certificate: CertificateData) => {
     const id = certificate.id
     if (!id) return toast({ title: 'تعذر التعديل', description: 'معرّف الشهادة غير متوفر.', variant: 'destructive' })
+    const requiresReplacement = Boolean(certificate.uploadedFileKey || certificate.stampedFileKey)
+    if (requiresReplacement && (!canUploadCertificateFile(certificate) || !certUploadFileBySerial[certificate.serial])) {
+      return toast({
+        title: 'يلزم ملف مطابق للاسم الجديد',
+        description: canUploadCertificateFile(certificate) ? 'اختر النسخة المصححة من أدوات رفع الشهادة ثم اضغط «تعديل الاسم».' : 'لا يمكن تغيير اسم شهادة مؤرشفة من مسار الشهادات العادية.',
+        variant: 'destructive',
+      })
+    }
     const holderName = await promptAction({
       title: 'تعديل اسم صاحب الشهادة',
-      description: 'يتصحح الاسم على نفس الشهادة وبنفس الرقم التسلسلي ورمز التحقق، ويُوثق التغيير في سجل التدقيق.',
+      description: requiresReplacement
+        ? 'تأكد من أن الاسم الجديد مطابق للملف الذي اخترته. يُحفظان معاً من دون تغيير الرقم أو رمز التحقق.'
+        : 'يتصحح الاسم على نفس الشهادة وبنفس الرقم التسلسلي ورمز التحقق، ويُوثق التغيير في سجل التدقيق.',
       fieldLabel: 'اسم صاحب الشهادة',
       defaultValue: certificate.holderName || '',
       confirmLabel: 'حفظ الاسم',
@@ -3004,6 +3020,10 @@ export function AdminCertificatesTab() {
     })
     if (holderName === null) return
     if (!holderName.trim()) return toast({ title: 'الاسم مطلوب', variant: 'destructive' })
+    if (requiresReplacement) {
+      await uploadRegularCertFile(certificate, holderName.trim())
+      return
+    }
     setBusy(true)
     try {
       await api('/api/admin/certificates', { method: 'PATCH', body: JSON.stringify({ action: 'update', id, holderName: holderName.trim() }) })

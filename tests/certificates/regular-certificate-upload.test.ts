@@ -10,9 +10,20 @@ const certificates = new Map<string, AnyRecord>()
 const audits: AnyRecord[] = []
 const storedFiles = new Map<string, { buffer: Buffer; mimeType: string }>()
 let storageSeq = 0
+let failNameAudit = false
 let currentAdmin: AnyRecord | null = { id: 'admin-1', name: 'Admin', role: 'ADMIN' }
 
 const fakeDb: any = {
+  async $transaction(run: (tx: any) => Promise<any>) {
+    const snapshots = [...certificates.entries()].map(([id, row]) => [id, { ...row }] as const)
+    const count = audits.length
+    try { return await run(fakeDb) } catch (error) {
+      certificates.clear()
+      for (const [id, row] of snapshots) certificates.set(id, row)
+      audits.splice(count)
+      throw error
+    }
+  },
   certificate: {
     findUnique: async ({ where }: AnyRecord) => {
       const row = certificates.get(where?.id)
@@ -39,6 +50,7 @@ const fakeDb: any = {
   },
   auditLog: {
     create: async ({ data }: AnyRecord) => {
+      if (failNameAudit && data.action === 'UPDATE_CERTIFICATE_HOLDER_NAME') throw new Error('audit temporarily unavailable')
       const row = { id: `audit-${audits.length + 1}`, ...data }
       audits.push(row)
       return row
@@ -99,6 +111,7 @@ function reset() {
   audits.splice(0)
   storedFiles.clear()
   storageSeq = 0
+  failNameAudit = false
   currentAdmin = { id: 'admin-1', name: 'Admin', role: 'ADMIN' }
 }
 
@@ -225,6 +238,34 @@ describe('regular certificate upload guards', () => {
 })
 
 describe('regular certificate upload stamping', () => {
+  test('name correction requires a replacement document and keeps the same certificate identity', async () => {
+    const old = { ...seedRegularCert({ type: 'ACCREDITATION', stampedFileKey: 'certificates/regular-stamped/old.pdf' }) }
+    const url = 'https://aactacademy.test/api/admin/certificates/cert-1/upload'
+    const form = new FormData()
+    form.append('replacementHolderName', 'Corrected Holder')
+    form.append('expectedHolderName', old.holderName)
+    expect((await uploadRoute.POST(formReq(form, url), ctx())).status).toBe(409)
+    expect(certificates.get('cert-1')).toEqual(old)
+    form.append('file', new File([await minimalPdf()], 'corrected.pdf', { type: 'application/pdf' }))
+    form.set('expectedHolderName', 'stale name')
+    expect((await uploadRoute.POST(formReq(form, url), ctx())).status).toBe(409)
+    expect(certificates.get('cert-1')).toEqual(old)
+    form.set('expectedHolderName', old.holderName)
+    failNameAudit = true
+    expect((await uploadRoute.POST(formReq(form, url), ctx())).status).toBe(500)
+    expect(certificates.get('cert-1')).toEqual(old)
+    expect(storedFiles.size).toBe(0)
+    failNameAudit = false
+    expect((await uploadRoute.POST(formReq(form, url), ctx())).status).toBe(200)
+    const row = certificates.get('cert-1')!
+    expect(row.holderName).toBe('Corrected Holder')
+    expect(row.serial).toBe(old.serial)
+    expect(row.qrToken).toBe(old.qrToken)
+    expect(row.stampedFileKey).not.toBe(old.stampedFileKey)
+    expect(storedFiles.has(row.stampedFileKey)).toBe(true)
+    expect(audits.map((entry) => entry.action)).toEqual(['UPDATE_CERTIFICATE_HOLDER_NAME'])
+  })
+
   test('PDF upload stores original and stamped files with the certificate serial and QR token', async () => {
     seedRegularCert()
     const fd = new FormData()
