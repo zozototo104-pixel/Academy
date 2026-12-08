@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { studentUnitObjectives } from '@/lib/student-unit-objectives'
-import { visibleStudyBooks } from '@/lib/learning-material-policy'
+import { visibleStudyBooks, canReadStudyUnitSource } from '@/lib/learning-material-policy'
 import { requireUser } from '@/lib/auth'
 import { getStudentTuitionPlan } from '@/lib/tuition-installments'
 import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
@@ -23,7 +23,7 @@ export async function GET(req: NextRequest) {
     if (!unit) return NextResponse.json({ error: 'الوحدة غير موجودة' }, { status: 404 })
 
     const enrollment = await db.enrollment.findUnique({
-      include: { program: { select: studyPeriodFields } },
+      include: { program: { select: { ...studyPeriodFields, learningPlan: { select: { progressiveMaterialsEnabled: true } } } } },
       where: { userId_programId: { userId: user.id, programId: unit.programId } },
     })
     if (!enrollment) {
@@ -34,6 +34,9 @@ export async function GET(req: NextRequest) {
         { error: 'تسجيلك بانتظار سداد الفاتورة — أكمل الدفع لفتح محتوى الوحدات', code: 'PENDING_PAYMENT' },
         { status: 402 }
       )
+    }
+    if (!await canReadStudyUnitSource(db, user.id, unit, enrollment.program.learningPlan)) {
+      return NextResponse.json({ error: 'الوحدة ليست ضمن المواد المتاحة لك حاليًا', code: 'UNIT_SOURCE_NOT_RELEASED' }, { status: 403 })
     }
     // بوابة الانتقال (المرحلة 5): محتوى فصل ٢+ مغلق كليًا حتى نجاح
     // الفصول السابقة بنتائج معتمدة — حجب خادمي على المحتوى نفسه.
