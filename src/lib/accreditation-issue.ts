@@ -21,7 +21,7 @@ export type ManualAccreditationIssueResult =
 export async function issueAccreditationCertificateManually(
   agentId: string,
 ): Promise<ManualAccreditationIssueResult> {
-  return db.$transaction(async (tx: any) => {
+  return db.$transaction(async (tx: any): Promise<ManualAccreditationIssueResult> => {
     await tx.$queryRaw`SELECT id FROM "AgentApplication" WHERE id = ${agentId} FOR UPDATE`
     const agent = await tx.agentApplication.findUnique({
       where: { id: agentId },
