@@ -1168,7 +1168,7 @@ model ExamAttempt {
   id          String    @id @default(cuid())
   userId      String
   examId      String
-  exam        Exam      @relation(fields: [examId], references: [id], onDelete: Cascade)
+  exam        Exam      @relation(fields: [examId], references: [id], onDelete: Restrict)
   score       Float?
   passed      Boolean?
   status      String    @default("SUBMITTED") // STARTED | EXPIRED | SUBMITTED | NEEDS_REVIEW | GRADED
