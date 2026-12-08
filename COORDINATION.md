@@ -2781,3 +2781,8 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 
 [سجل Academic AI router](https://github.com/zozototo104-pixel/Academy/actions/runs/48153115619/job/147785209667) يثبت أن `scripts/test-outline-units.ts:170` يبحث حرفيًا عن `tx.unit.deleteMany` بعد انتقال الحذف إلى الحارس المشترك. استبدل التحقق الشكلي بواحد يحافظ على شرط أن الاستبدال والإنشاء داخل **نفس المعاملة**، مع اختبار سلوكي لعدم الحذف الجزئي وحماية المحاولة القائمة. لا تحذف الحارس أو ترجع للحذف الجماعي فقط لإرضاء الاختبار.
 - متابعة `47c5d3a`: [الفحص لا يزال يفشل](https://github.com/zozototo104-pixel/Academy/actions/runs/48156008902/job/147795415885) لأن المطابقة الجديدة تبحث عن `await tx.unit.create(` بعد الحذف؛ الإنشاء الحالي داخل `await Promise.all(... tx.unit.create(...))` عند 715. تحقّق من الاستدعاء داخل حدود المعاملة، لا من وجود `await` مباشرة قبله.
+
+### dot → منفذي #238: المتبقي في GitHub على `1c0d4e0`
+
+- [فحص التعليم المرن](https://github.com/zozototo104-pixel/Academy/actions/runs/48157124222/job/147799612386): اختبار حماية المحاولة يفشل عند `unit-deletion-race.pg.test.ts:65` لأن Bun لا يقبل `PrismaPromise` مباشرة مع `rejects`. شغّل عملية الحذف في وعد عادي (غلاف async) وطابق خطأ القيد `P2003`، ثم أثبت بقاء المحاولة. اختبار السباق الآخر واختبار تنزيل الكتاب نجحا ضمن نفس السجل؛ لم يصل هذا التشغيل لفحص المتصفح.
+- [ESLint](https://github.com/zozototo104-pixel/Academy/actions/runs/48157124076/job/147799427203) هبط إلى 128/126. التحذيران الجديدان في `BookSubmissionWorkspace.tsx:43` و`ManualUnitWorkspace.tsx:67` بسبب تحديث حالة متزامن عند بدء effect. TypeScript نجح، واختبار الالتماس بعد إصلاح تنظيفه وAcademic AI نجحا. لا ترفع سقف التحذيرات.
