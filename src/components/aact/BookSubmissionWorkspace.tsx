@@ -31,9 +31,8 @@ export function BookSubmissionWorkspace({admin=false}:{admin?:boolean}){
   const [error,setError]=useState('')
   const [notes,setNotes]=useState<Record<string,string>>({})
   const input=useRef<HTMLInputElement>(null)
-  const resume=useRef<{id:string;file:File;metadata:string}|null>(null)
+  const [resume,setResume]=useState<{id:string;file:File;metadata:string}|null>(null)
   const load=useCallback(async()=>{
-    setLoading(true)
     try{
       const result=await api<Data>(endpoint)
       setData(result)
@@ -49,11 +48,11 @@ export function BookSubmissionWorkspace({admin=false}:{admin?:boolean}){
     if(!/\.(pdf|docx?|txt)$/i.test(file.name)){setError('اختر PDF أو Word أو TXT');return}
     const metadata={...form,semester:form.semester?Number(form.semester):null,fileName:file.name,size:file.size,mimeType:file.type||'application/octet-stream'}
     const encoded=JSON.stringify(metadata)
-    if(resume.current&&(resume.current.file!==file||resume.current.metadata!==encoded)){
+    if(resume&&(resume.file!==file||resume.metadata!==encoded)){
       setError('هناك رفع غير مكتمل. ألغِه أولًا قبل تغيير الملف أو بياناته.');return
     }
-    const id=resume.current?.id||crypto.randomUUID()
-    resume.current={id,file,metadata:encoded}
+    const id=resume?.id||crypto.randomUUID()
+    setResume({id,file,metadata:encoded})
     setBusy(true);setError('');setNotice('');setPercent(0)
     try{
       const started=await write({action:'start',submissionId:id,...metadata})
@@ -66,18 +65,18 @@ export function BookSubmissionWorkspace({admin=false}:{admin?:boolean}){
         }
         await write({action:'complete',submissionId:id})
       }
-      resume.current=null;setPercent(100);setFile(null);if(input.current)input.current.value=''
+      setResume(null);setPercent(100);setFile(null);if(input.current)input.current.value=''
       setForm({...empty,programId:form.programId})
       await load();setNotice('تم تسليم الكتاب للإدارة. لم يُنشر ولم يبدأ تحليل المحتوى.')
     }catch(e){setError(e instanceof Error?e.message:'تعذر تسليم الكتاب. يمكنك إعادة المحاولة دون إعادة إنشاء تسليم جديد.')}
     finally{setBusy(false)}
   }
   async function abort(){
-    const current=resume.current
+    const current=resume
     if(!current||busy)return
     setBusy(true);setError('')
-    try{await write({action:'abort',submissionId:current.id});resume.current=null;setPercent(0);setNotice('أُلغي الرفع غير المكتمل.')}
-    catch(e){const status=(e as {status?:number})?.status;if(status===404){resume.current=null;setPercent(0)}else setError(e instanceof Error?e.message:'تعذر إلغاء الرفع')}
+    try{await write({action:'abort',submissionId:current.id});setResume(null);setPercent(0);setNotice('أُلغي الرفع غير المكتمل.')}
+    catch(e){const status=(e as {status?:number})?.status;if(status===404){setResume(null);setPercent(0)}else setError(e instanceof Error?e.message:'تعذر إلغاء الرفع')}
     finally{setBusy(false)}
   }
   async function download(s:Submission){
@@ -115,13 +114,13 @@ export function BookSubmissionWorkspace({admin=false}:{admin?:boolean}){
   return <Card dir="rtl"><CardContent className="min-w-0 space-y-4 p-4">
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div className="min-w-0"><h3 className="font-black text-[#0f2b46]">{admin?'الكتب المسلّمة للإدارة':'تسليم كتاب للإدارة'}</h3><p className="text-xs leading-6 text-slate-600">{admin?'استلم الملف ونزّله ثم أضفه من إدارة الكتب. لا يؤدي الاستلام إلى نشر الكتاب أو تشغيل التوليد.':'ارفع كتابًا لبرنامج ضمن تكليفك. تتولى الإدارة إضافته واعتماده وتحليله وتوليد محتواه بالطريقة الحالية.'}</p></div>
-      <Button type="button" variant="outline" disabled={loading||busy} onClick={()=>void load()}>تحديث</Button>
+      <Button type="button" variant="outline" disabled={loading||busy} onClick={()=>{setLoading(true);void load()}}>تحديث</Button>
     </div>
     {error&&<p role="alert" className="break-words text-sm text-red-700">{error}</p>}
     {admin&&busy&&percent>0&&<progress className="w-full" max={100} value={percent} aria-label="تقدم تنزيل الكتاب"/>}
     {notice&&<p role="status" className="break-words text-sm text-emerald-700">{notice}</p>}
     {!admin&&selected&&<form className="min-w-0 space-y-3 rounded-lg border p-3" onSubmit={e=>{e.preventDefault();void submit()}}>
-      <fieldset disabled={busy||!!resume.current} className="min-w-0 space-y-3">
+      <fieldset disabled={busy||!!resume} className="min-w-0 space-y-3">
         <label className="block space-y-1 text-sm font-bold">البرنامج<select className="h-10 w-full rounded-md border bg-white px-2" value={form.programId} onChange={e=>setForm(f=>({...f,programId:e.target.value,semester:''}))}>{data.programs.map(p=><option key={p.id} value={p.id}>{p.titleAr}</option>)}</select></label>
         <label className="block space-y-1 text-sm font-bold">عنوان الكتاب<Input required maxLength={220} value={form.title} onChange={e=>setForm(f=>({...f,title:e.target.value}))}/></label>
         <label className="block space-y-1 text-sm font-bold">المؤلف (اختياري)<Input maxLength={180} value={form.author} onChange={e=>setForm(f=>({...f,author:e.target.value}))}/></label>
@@ -130,7 +129,7 @@ export function BookSubmissionWorkspace({admin=false}:{admin?:boolean}){
         <label className="block space-y-1 text-sm font-bold">ملف الكتاب (PDF / Word / TXT، حتى 10 ميجابايت)<Input ref={input} type="file" accept=".pdf,.doc,.docx,.txt" onChange={e=>setFile(e.target.files?.[0]||null)}/></label>
       </fieldset>
       {(busy||percent>0)&&<progress className="w-full" max={100} value={percent} aria-label="تقدم رفع الكتاب"/>}
-      <div className="flex flex-wrap gap-2"><Button type="submit" disabled={busy||!file||!form.title.trim()}>{busy?'جارٍ التسليم…':resume.current?'متابعة الرفع':'رفع وتسليم الكتاب'}</Button>{resume.current&&!busy&&<Button type="button" variant="outline" onClick={()=>void abort()}>إلغاء الرفع</Button>}</div>
+      <div className="flex flex-wrap gap-2"><Button type="submit" disabled={busy||!file||!form.title.trim()}>{busy?'جارٍ التسليم…':resume?'متابعة الرفع':'رفع وتسليم الكتاب'}</Button>{resume&&!busy&&<Button type="button" variant="outline" onClick={()=>void abort()}>إلغاء الرفع</Button>}</div>
     </form>}
     {loading?<p role="status" className="text-sm">جارٍ تحميل الكتب المسلّمة…</p>:data.submissions.length===0?<p className="text-sm text-slate-500">لا توجد كتب مسلّمة بعد.</p>:data.submissions.map(s=><div key={s.id} className="min-w-0 space-y-2 rounded-lg border p-3">
       <div className="flex flex-wrap justify-between gap-2"><h4 className="min-w-0 break-words font-bold">{s.title}</h4><span className="text-xs font-bold">{labels[s.status]}</span></div>
