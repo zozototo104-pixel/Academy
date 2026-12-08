@@ -31,8 +31,8 @@ export async function GET(req:NextRequest){
       const plan=await tx.programLearningPlan.findFirst({where:{programId,...(actor.role==='SUPERVISOR'?{supervisorId:actor.id}:{})},select:{programId:true,supervisorId:true}})
       if(!plan)throw new AssignmentError('الخطة غير موجودة',404)
       const assignments=await tx.learningLecturerAssignment.findMany({where:{programId,active:true},select:{lecturerId:true,lecturer:{select:{name:true,role:true,status:true}}},orderBy:{createdAt:'asc'}})
-      const candidates=actor.role==='ADMIN'?await tx.user.findMany({where:{role:'SUPERVISOR',status:'ACTIVE',id:{not:plan.supervisorId}},select:{id:true,name:true},orderBy:{name:'asc'}}):[]
-      return {assignments,candidates}
+      const candidates=actor.role==='ADMIN'?await tx.user.findMany({where:{role:'SUPERVISOR',status:'ACTIVE'},select:{id:true,name:true},orderBy:{name:'asc'}}):[]
+      return {assignments,candidates,academicSupervisorId:plan.supervisorId}
     },{isolationLevel:'RepeatableRead'})
     return NextResponse.json(data,{headers:{'Cache-Control':'private, no-store'}})
   }catch(e){return handle(e)}
@@ -49,7 +49,6 @@ export async function PATCH(req:NextRequest){
       if(!plan)throw new AssignmentError('الخطة غير موجودة',404)
       const existing=await tx.learningLecturerAssignment.findUnique({where:{programId_lecturerId:{programId:input.programId,lecturerId:input.lecturerId}}})
       if(input.active){
-        if(plan.supervisorId===input.lecturerId)throw new AssignmentError('مشرف الخطة لديه الصلاحيات أصلًا',400)
         const user=await tx.user.findFirst({where:{id:input.lecturerId,role:'SUPERVISOR',status:'ACTIVE'},select:{id:true}})
         if(!user)throw new AssignmentError('اختر حساب مشرف نشطًا للمحاضر',400)
       }else if(!existing)throw new AssignmentError('التعيين غير موجود',404)
