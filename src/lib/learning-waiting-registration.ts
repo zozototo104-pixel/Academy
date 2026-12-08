@@ -21,17 +21,26 @@ export { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaid
 
 type Reservation = { admissionId: string; userId: string; programId: string }
 
-export async function eligibleWaitingAdmissions(tx: Prisma.TransactionClient, programId: string, reservations: Reservation[]) {
+async function filterFinanciallyEligibleByMode(
+  tx: Prisma.TransactionClient,
+  programId: string,
+  reservations: Reservation[],
+  studyModeWhere: Prisma.AdmissionApplicationWhereInput,
+) {
   const owners = new Map(reservations.filter(row => row.programId === programId).map(row => [row.admissionId, row.userId]))
   const ids = [...owners.keys()]
   const applications = ids.length ? await tx.admissionApplication.findMany({
     where: {
       id: { in: ids }, programId, approvedAt: { not: null }, status: 'AWAITING_TUITION',
-      OR: [{ studyModeChoice: null }, { studyModeChoice: 'HUMAN_LECTURER' }],
+      ...studyModeWhere,
       user: { role: 'STUDENT', status: 'ACTIVE', enrollments: { none: { programId } } },
     },
-    select: { id: true, userId: true, supervisorId: true, supervisorAt: true, supervisionMode: true, thesisDeadline: true, email: true, fullName: true, studyModeChoice: true, deferredStudyProgramId: true,
-      payments: { select: TUITION_PAYMENT_SELECT }, programRef: { select: { price: true } } },
+    select: {
+      id: true, userId: true, supervisorId: true, supervisorAt: true, supervisionMode: true,
+      thesisDeadline: true, email: true, fullName: true, studyModeChoice: true, deferredStudyProgramId: true,
+      scholarshipFull: true,
+      payments: { select: TUITION_PAYMENT_SELECT }, programRef: { select: { price: true } },
+    },
   }) : []
   const appeals = applications.length ? await tx.tuitionInstallmentAppeal.findMany({
     where: { admissionId: { in: applications.map(app => app.id) }, status: { in: ['PENDING', 'APPROVED'] } },
@@ -41,9 +50,29 @@ export async function eligibleWaitingAdmissions(tx: Prisma.TransactionClient, pr
   const byAdmission = new Map(appeals.map(appeal => [appeal.admissionId, appeal]))
   const blocked = await cohortRefundBlockedUsers(tx, programId, [...owners.values()])
   const refundedIds = await paidRefundClaimPaymentIds(tx, applications.flatMap(app => app.payments))
-  const eligible = applications.filter(app => app.userId === owners.get(app.id) && app.userId !== null && !blocked.has(app.userId) &&
-    waitingFinanceReady(projectWithoutPaidRefundClaims(app.payments, refundedIds), inferTotalTuition(app.payments, app.programRef?.price ?? 0), byAdmission.get(app.id) ?? null))
+  const eligible = applications.filter(app => {
+    if (app.userId !== owners.get(app.id) || app.userId === null || blocked.has(app.userId)) return false
+    const netPayments = projectWithoutPaidRefundClaims(app.payments, refundedIds)
+    const feeSettled = netPayments.some(p => p.purpose === 'APPLICATION_FEE' && (p.status === 'PAID' || p.status === 'WAIVED'))
+    if (app.scholarshipFull === true && feeSettled) return true
+    return waitingFinanceReady(netPayments, inferTotalTuition(app.payments, app.programRef?.price ?? 0), byAdmission.get(app.id) ?? null)
+  })
   return new Map(eligible.map(app => [app.id, app]))
+}
+
+export async function eligibleWaitingAdmissions(tx: Prisma.TransactionClient, programId: string, reservations: Reservation[]) {
+  return filterFinanciallyEligibleByMode(tx, programId, reservations, {
+    OR: [{ studyModeChoice: null }, { studyModeChoice: 'HUMAN_LECTURER' }],
+  })
+}
+
+// Separate financial-readiness evaluator strictly for AI self-study admissions
+// (activation recovery after switch, Quality Center AI financial readiness, and
+// student tracking parity). Never admits AI_SELF_STUDY into cohort waitlists or launch.
+export async function eligibleAiSelfStudyAdmissions(tx: Prisma.TransactionClient, programId: string, reservations: Reservation[]) {
+  return filterFinanciallyEligibleByMode(tx, programId, reservations, {
+    OR: [{ studyModeChoice: 'AI_SELF_STUDY' }, { studyModeChoice: null, deferredStudyProgramId: null }],
+  })
 }
 
 export async function readWaitingEligibility(tx: Prisma.TransactionClient, admissionId: string, userId: string, programId: string) {

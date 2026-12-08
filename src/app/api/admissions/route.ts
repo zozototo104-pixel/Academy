@@ -24,6 +24,7 @@ import { withTimedResponse, withTiming } from '@/lib/timing'
 import { DEFERRED_STUDY_NOTICE } from '@/lib/learning-publication-policy'
 import { isHumanLecturerAdmission, parseStudentStudyMode, STUDENT_STUDY_MODES, studyModeLabelAr } from '@/lib/study-mode-choice'
 import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
+import { eligibleAiSelfStudyAdmissions } from '@/lib/learning-waiting-registration'
 
 // المستندات الرسمية الإلزامية وفق دليل إجراءات وشروط الالتحاق.
 // المصدر التنفيذي المشترك مع ApplyView موجود في src/lib/admission-required-documents.ts.
@@ -765,6 +766,7 @@ export async function GET(req: NextRequest) {
         .map((a) => ({ userId: String(a.userId), programId: String(a.programId) }))
       const enrollmentSet = new Set<string>()
       const refundBlockedSet = new Set<string>()
+      const aiActivationReadyIds = new Set<string>()
       if (pairs.length) {
         const userIds = Array.from(new Set(pairs.map((p) => p.userId)))
         const programIds = Array.from(new Set(pairs.map((p) => p.programId)))
@@ -777,12 +779,32 @@ export async function GET(req: NextRequest) {
           const usersForProgram = pairs.filter((p) => p.programId === pid).map((p) => p.userId)
           const blocked = await cohortRefundBlockedUsers(db, pid, usersForProgram)
           for (const uid of blocked) refundBlockedSet.add(`${uid}:${pid}`)
+          const aiResumeCandidates = apps
+            .filter(
+              (a) =>
+                a.userId &&
+                a.programId === pid &&
+                a.studyModeChoice === STUDENT_STUDY_MODES.AI_SELF_STUDY &&
+                a.initialStudyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER &&
+                a.studyModeSwitchedAt != null &&
+                a.status === 'AWAITING_TUITION' &&
+                !enrollmentSet.has(`${a.userId}:${pid}`),
+            )
+            .map((a) => ({ admissionId: String(a.id), userId: String(a.userId), programId: pid }))
+          if (aiResumeCandidates.length) {
+            const eligibleAi = await eligibleAiSelfStudyAdmissions(db, pid, aiResumeCandidates)
+            for (const id of eligibleAi.keys()) aiActivationReadyIds.add(id)
+          }
         }
       }
-      return { refundedIds, enrollmentSet, refundBlockedSet }
+      return { refundedIds, enrollmentSet, refundBlockedSet, aiActivationReadyIds }
     }
 
-    const serialize = (app: any, ctx: { refundedIds: Set<string>; enrollmentSet: Set<string>; refundBlockedSet: Set<string> }, viewerUser: any) => {
+    const serialize = (
+      app: any,
+      ctx: { refundedIds: Set<string>; enrollmentSet: Set<string>; refundBlockedSet: Set<string>; aiActivationReadyIds: Set<string> },
+      viewerUser: any,
+    ) => {
       const flow = getServiceFlow(app.programRef?.slug)
       const isStudyProgram = flow ? flow.isStudyProgram : app.programRef?.category !== 'SERVICE'
       const requestKind = flow?.kind || (isStudyProgram ? 'DEGREE_STUDY' : 'SERVICE_REQUEST')
@@ -853,7 +875,8 @@ export async function GET(req: NextRequest) {
         app.studyModeSwitchedAt != null &&
         app.status === 'AWAITING_TUITION' &&
         !hasEnrollment &&
-        !refundBlocked
+        !refundBlocked &&
+        ctx.aiActivationReadyIds.has(String(app.id))
       )
       const documentReplacementRequest = extractAdmissionDocumentReplacement(app.notes)
       const docRequirements = resolveProgramAdmissionDocumentRequirements(app.programRef, (app.files || []).map((f: any) => f.docType))
@@ -1005,7 +1028,7 @@ export async function GET(req: NextRequest) {
       studentOwnsAdmission(user as any, app)
     )
     const verified = ownsApplication || trackingVerifierMatches(app, trackingEmail, trackingPhoneLast4)
-    const ctx = verified ? await loadTrackingContext([app]) : { refundedIds: new Set<string>(), enrollmentSet: new Set<string>(), refundBlockedSet: new Set<string>() }
+    const ctx = verified ? await loadTrackingContext([app]) : { refundedIds: new Set<string>(), enrollmentSet: new Set<string>(), refundBlockedSet: new Set<string>(), aiActivationReadyIds: new Set<string>() }
     return NextResponse.json({ application: verified ? serialize(app, ctx, user) : serializePublic(app), verified, verificationRequired: !verified })
   } catch (e: any) {
     console.error('admissions GET error:', e)

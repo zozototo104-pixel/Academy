@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
-import { cohortRefundBlockedUsers, eligibleWaitingAdmissions } from '@/lib/learning-waiting-registration'
+import { cohortRefundBlockedUsers, eligibleAiSelfStudyAdmissions, eligibleWaitingAdmissions } from '@/lib/learning-waiting-registration'
 import { approvedTeachingMode } from '@/lib/learning-plan-policy'
 import { STUDENT_STUDY_MODES } from '@/lib/study-mode-choice'
 
@@ -171,23 +171,28 @@ export async function GET() {
         Boolean(a.programId && !waitingAdmissionIds.has(a.id) && !enrolledProgramIds.has(a.programId)),
     )
 
-    // Reuse canonical waiting eligibility (pending refund guard + net non-refunded receipts)
-    // strictly within the authenticated student's own scope; never expose raw invoices/appeals.
+    // Reuse canonical financial eligibility strictly within the authenticated student's own scope:
+    // - Human/legacy waiting registrations use eligibleWaitingAdmissions (human-only waitlist rules)
+    // - Switched-to-AI admissions awaiting activation use eligibleAiSelfStudyAdmissions (never enters waitlist/launch)
     const eligibleIds = new Set<string>()
+    const aiEligibleIds = new Set<string>()
     const refundBlockedProgramIds = new Set<string>()
-    const allWaitingItems = [
+    const humanWaitingItems = [
       ...ownWaiting.map((w) => ({ admissionId: w.admissionId, userId: actor.id, programId: w.programId })),
       ...activePrePlan.map((a) => ({ admissionId: a.id, userId: actor.id, programId: a.programId })),
-      ...activeSwitchedPending.map((a) => ({ admissionId: a.id, userId: actor.id, programId: a.programId })),
     ]
-    const programIds = [...new Set(allWaitingItems.map((w) => w.programId))]
+    const aiPendingItems = activeSwitchedPending.map((a) => ({ admissionId: a.id, userId: actor.id, programId: a.programId }))
+    const programIds = [...new Set([...humanWaitingItems, ...aiPendingItems].map((w) => w.programId))]
     for (const pid of programIds) {
-      const scoped = allWaitingItems.filter((w) => w.programId === pid)
-      const [eligible, blocked] = await Promise.all([
-        eligibleWaitingAdmissions(db, pid, scoped),
+      const scopedHuman = humanWaitingItems.filter((w) => w.programId === pid)
+      const scopedAi = aiPendingItems.filter((w) => w.programId === pid)
+      const [eligibleHuman, eligibleAi, blocked] = await Promise.all([
+        scopedHuman.length ? eligibleWaitingAdmissions(db, pid, scopedHuman) : new Map(),
+        scopedAi.length ? eligibleAiSelfStudyAdmissions(db, pid, scopedAi) : new Map(),
         cohortRefundBlockedUsers(db, pid, [actor.id]),
       ])
-      for (const admissionId of eligible.keys()) eligibleIds.add(admissionId)
+      for (const admissionId of eligibleHuman.keys()) eligibleIds.add(admissionId)
+      for (const admissionId of eligibleAi.keys()) aiEligibleIds.add(admissionId)
       if (blocked.has(actor.id)) refundBlockedProgramIds.add(pid)
     }
 
@@ -257,7 +262,7 @@ export async function GET() {
 
     const switchedPendingReservations = activeSwitchedPending.map((a) => {
       const refundBlocked = refundBlockedProgramIds.has(a.programId)
-      const financiallyEligible = eligibleIds.has(a.id)
+      const financiallyEligible = aiEligibleIds.has(a.id)
       return {
         financiallyEligible,
         activatedAt: null,

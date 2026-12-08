@@ -5,7 +5,7 @@ import { audit } from '@/lib/notify'
 import { getServiceFlow } from '@/lib/service-flows'
 import { textAiDiagnostics } from '@/lib/text-ai'
 import { getProgramKnowledgeItems } from '@/lib/knowledge-bank'
-import { cohortRefundBlockedUsers, eligibleWaitingAdmissions } from '@/lib/learning-waiting-registration'
+import { cohortRefundBlockedUsers, eligibleAiSelfStudyAdmissions, eligibleWaitingAdmissions } from '@/lib/learning-waiting-registration'
 import { isHumanLecturerAdmission, STUDENT_STUDY_MODES } from '@/lib/study-mode-choice'
 
 const READINESS_STATUSES = new Set(['NEEDS_PREPARATION', 'IN_PREPARATION', 'READY_FOR_REVIEW', 'APPROVED'])
@@ -263,7 +263,7 @@ async function buildProgramReadiness(programId: string, aiDiag?: any) {
   const allAwaitingUserIds = Array.from(new Set([...awaitingHumanCandidates, ...awaitingAiCandidates].map((c) => c.userId)))
   const [eligibleHumanMap, eligibleAiMap, blockedUsers] = await Promise.all([
     awaitingHumanCandidates.length ? eligibleWaitingAdmissions(db, program.id, awaitingHumanCandidates) : new Map(),
-    awaitingAiCandidates.length ? eligibleWaitingAdmissions(db, program.id, awaitingAiCandidates) : new Map(),
+    awaitingAiCandidates.length ? eligibleAiSelfStudyAdmissions(db, program.id, awaitingAiCandidates) : new Map(),
     allAwaitingUserIds.length ? cohortRefundBlockedUsers(db, program.id, allAwaitingUserIds) : new Set<string>(),
   ])
 

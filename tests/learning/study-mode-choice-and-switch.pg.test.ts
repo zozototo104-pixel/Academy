@@ -25,6 +25,7 @@ const studentSwitch = { id: tag + '-sw1', role: 'STUDENT', name: 'Student Switch
 const studentRace = { id: tag + '-race1', role: 'STUDENT', name: 'Student Race', email: tag + '-race1@aact.test', emailVerifiedAt: new Date() }
 const studentBuddy = { id: tag + '-race2', role: 'STUDENT', name: 'Student Buddy', email: tag + '-race2@aact.test', emailVerifiedAt: new Date() }
 const studentFault = { id: tag + '-fault1', role: 'STUDENT', name: 'Student Fault Recovery', email: tag + '-fault1@aact.test', emailVerifiedAt: new Date() }
+const studentUnpaidSwitch = { id: tag + '-unpaid1', role: 'STUDENT', name: 'Student Unpaid Switch', email: tag + '-unpaid1@aact.test', emailVerifiedAt: new Date() }
 
 const users = [
   admin,
@@ -37,6 +38,7 @@ const users = [
   studentRace,
   studentBuddy,
   studentFault,
+  studentUnpaidSwitch,
 ]
 
 const unprepProgramId = tag + '-prog-unprep'
@@ -956,7 +958,98 @@ test('5) Post-switch activation fault recovery: preserves saved AI_SELF_STUDY + 
   expect(pendingRow.studyModeChoice).toBe('AI_SELF_STUDY')
   expect(pendingRow.canResumeAiActivation).toBe(true)
 
-  // Retry switch/resume after transient fault clears: activates strictly 1 AI_SELF_STUDY enrollment, 0 fees, no re-reservation.
+  // Quality Center distinguishes paid-pending AI student (financiallyReadyCount = enrolledCount + 1)
+  // without leaking them into humanTrack.launchEligibleCount.
+  actor = admin
+  const qcBeforeRes = await readinessApi.GET(new NextRequest('http://localhost/api/admin/program-readiness?programId=' + humanPlanProgramId))
+  expect(qcBeforeRes.status).toBe(200)
+  const qcBefore = (await qcBeforeRes.json()).item
+  expect(qcBefore.aiTrack.financiallyReadyCount).toBe(qcBefore.aiTrack.enrolledCount + 1)
+
+  // Unpaid student who switches HUMAN -> AI must have canResumeAiActivation=false in BOTH
+  // tracking (/api/admissions) and student cohorts (/api/my/learning-cohorts), and must NOT
+  // inflate aiTrack.financiallyReadyCount in Quality Center.
+  const unpaidAppId = appId(studentUnpaidSwitch)
+  await db.admissionApplication.create({
+    data: {
+      id: unpaidAppId,
+      reference: 'REF-' + unpaidAppId,
+      fullName: studentUnpaidSwitch.name,
+      email: studentUnpaidSwitch.email,
+      phone: '+970591234567',
+      country: 'الأردن',
+      education: 'BACHELOR',
+      program: 'برنامج بخطة بشرية معتمدة ' + tag,
+      programId: humanPlanProgramId,
+      userId: studentUnpaidSwitch.id,
+      status: 'AWAITING_TUITION',
+      approvedAt: new Date(),
+      studyModeChoice: 'HUMAN_LECTURER',
+      initialStudyModeChoice: 'HUMAN_LECTURER',
+      deferredStudyProgramId: humanPlanProgramId,
+      acknowledged: true,
+      acknowledgedAt: new Date(),
+    },
+  })
+  await db.payment.createMany({
+    data: [
+      {
+        id: unpaidAppId + '-fee',
+        admissionId: unpaidAppId,
+        userId: studentUnpaidSwitch.id,
+        invoiceNo: 'INV-FEE-' + unpaidAppId,
+        purpose: 'APPLICATION_FEE',
+        description: 'رسوم تقديم',
+        amount: 30,
+        amountCents: 3000,
+        status: 'PAID',
+        receiptNo: 'REC-FEE-' + unpaidAppId,
+        paidAt,
+        payerName: studentUnpaidSwitch.name,
+        payerEmail: studentUnpaidSwitch.email,
+      },
+      {
+        id: unpaidAppId + '-tui',
+        admissionId: unpaidAppId,
+        userId: studentUnpaidSwitch.id,
+        invoiceNo: 'INV-TUI-' + unpaidAppId,
+        purpose: 'TUITION',
+        description: 'رسوم دراسية غير مدفوعة',
+        amount: 500,
+        amountCents: 50000,
+        status: 'UNPAID',
+        payerName: studentUnpaidSwitch.name,
+        payerEmail: studentUnpaidSwitch.email,
+      },
+    ],
+  })
+  actor = studentUnpaidSwitch
+  const unpaidSwitchRes = await switchApi.POST(
+    new NextRequest('http://localhost/api/my/study-mode-switch', {
+      method: 'POST',
+      body: JSON.stringify({ admissionId: unpaidAppId, targetMode: 'AI_SELF_STUDY' }),
+    }),
+  )
+  expect(unpaidSwitchRes.status).toBe(200)
+  expect((await unpaidSwitchRes.json()).activated).toBe(false)
+
+  const unpaidTrack = await (await admissionsApi.GET(new NextRequest('http://localhost/api/admissions?ref=REF-' + unpaidAppId))).json()
+  expect(unpaidTrack.application.studyModeChoice).toBe('AI_SELF_STUDY')
+  expect(unpaidTrack.application.canResumeAiActivation).toBe(false)
+
+  const unpaidCohorts = await (await myCohortsApi.GET()).json()
+  const unpaidRow = unpaidCohorts.cohorts.find((c: any) => c.admissionId === unpaidAppId)
+  expect(unpaidRow?.status).toBe('SWITCHED_ACTIVATION_PENDING')
+  expect(unpaidRow?.financiallyEligible).toBe(false)
+  expect(unpaidRow?.canResumeAiActivation).toBe(false)
+
+  actor = admin
+  const qcWithUnpaid = (await (await readinessApi.GET(new NextRequest('http://localhost/api/admin/program-readiness?programId=' + humanPlanProgramId))).json()).item
+  expect(qcWithUnpaid.aiTrack.financiallyReadyCount).toBe(qcBefore.aiTrack.financiallyReadyCount)
+  expect(qcWithUnpaid.aiTrack.applicantsCount).toBe(qcBefore.aiTrack.applicantsCount + 1)
+
+  // Retry switch/resume for paid studentFault after transient fault clears: activates strictly 1 AI_SELF_STUDY enrollment, 0 fees, no re-reservation.
+  actor = studentFault
   const retryRes = await switchApi.POST(
     new NextRequest('http://localhost/api/my/study-mode-switch', {
       method: 'POST',
@@ -982,4 +1075,9 @@ test('5) Post-switch activation fault recovery: preserves saved AI_SELF_STUDY + 
   expect(feeRows).toHaveLength(0)
   expect(waitingAfterResume?.releasedAt).not.toBeNull()
   expect(waitingAfterResume?.cohortId).toBeNull()
+
+  actor = admin
+  const qcAfter = (await (await readinessApi.GET(new NextRequest('http://localhost/api/admin/program-readiness?programId=' + humanPlanProgramId))).json()).item
+  expect(qcAfter.aiTrack.enrolledCount).toBe(qcBefore.aiTrack.enrolledCount + 1)
+  expect(qcAfter.aiTrack.financiallyReadyCount).toBe(qcBefore.aiTrack.financiallyReadyCount)
 })
