@@ -95,6 +95,6 @@ export function sameExamQuestions(unit:ManualUnitRow, input:ManualUnitPackage) {
 }
 export function safeArray(value:unknown):unknown[] {
   if(Array.isArray(value))return value
-  if(typeof value==='string')try{const parsed=JSON.parse(value);return Array.isArray(parsed)?parsed:[]}catch{}
+  if(typeof value==='string')try{const parsed=JSON.parse(value);return Array.isArray(parsed)?parsed:[]}catch{/* Invalid legacy JSON has no usable list entries. */}
   return []
 }
