@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { visibleStudyBooks } from '@/lib/learning-material-policy'
+import { visibleStudyBooks, canReadStudyUnitSource } from '@/lib/learning-material-policy'
 import { requireUser } from '@/lib/auth'
 import { getExamsGate } from '@/lib/exam-gate'
 import { academicProfileFromRules } from '@/lib/program-tracks'
@@ -414,39 +414,48 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'معرف البرنامج والوحدة مطلوبان' }, { status: 400 })
     }
 
-    const enrollment = await db.enrollment.findUnique({
-      include: { program: { select: studyPeriodFields } },
-      where: { userId_programId: { userId: user.id, programId } },
-    })
-    if (!enrollment) return NextResponse.json({ error: 'غير مسجل في البرنامج' }, { status: 403 })
-    if (enrollmentArchiveMode(enrollment)) return NextResponse.json({ error: 'هذا التسجيل مؤرشف ولا يقبل تعديل التقدم الدراسي.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
-    if (!['ACTIVE', 'COMPLETED'].includes(enrollment.status)) {
-      return NextResponse.json({ error: 'تسجيلك غير مفعّل — افتح بوابة الدفعات لاستكمال السداد أو اعتماد الإعفاء', code: 'ENROLLMENT_NOT_ACTIVE' }, { status: 403 })
-    }
+    // Serialize completion with unit deletion and other completions.
+    const completion = await db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "Program" WHERE "id" = ${programId} FOR UPDATE`
+      const enrollment = await tx.enrollment.findUnique({
+        include: { program: { select: studyPeriodFields } },
+        where: { userId_programId: { userId: user.id, programId } },
+      })
+      if (!enrollment) return { denied: NextResponse.json({ error: 'غير مسجل في البرنامج' }, { status: 403 }) } as const
+      if (enrollmentArchiveMode(enrollment)) return { denied: NextResponse.json({ error: 'هذا التسجيل مؤرشف ولا يقبل تعديل التقدم الدراسي.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 }) } as const
+      if (!['ACTIVE', 'COMPLETED'].includes(enrollment.status)) {
+        return { denied: NextResponse.json({ error: 'تسجيلك غير مفعّل — افتح بوابة الدفعات لاستكمال السداد أو اعتماد الإعفاء', code: 'ENROLLMENT_NOT_ACTIVE' }, { status: 403 }) } as const
+      }
 
-    // تحقق صارم: الوحدة يجب أن تنتمي فعلاً لهذا البرنامج (منع تجميع وحدات برامج أخرى)
-    const unit = await db.unit.findFirst({ where: { id: unitId, programId }, select: { id: true, semester: true } })
-    if (!unit) return NextResponse.json({ error: 'الوحدة لا تنتمي لهذا البرنامج' }, { status: 400 })
-    const programWindow = await db.program.findUnique({
-      where: { id: programId }, select: { ...studyPeriodFields, semestersCount: true },
-    })
-    if (!programWindow) return NextResponse.json({ error: 'البرنامج غير موجود' }, { status: 404 })
-    // Reading remains available; recording new completion requires an
-    // open semester. Unit-specific appeal rules still apply to assessments.
-    const completionWindow = await submissionWindowCheck(db, { enrollment, program: programWindow, semester: unit.semester })
-    if (!completionWindow.ok) return NextResponse.json({ error: completionWindow.message, code: completionWindow.code }, { status: 403 })
+      // تحقق صارم: الوحدة يجب أن تنتمي فعلاً لهذا البرنامج (منع تجميع وحدات برامج أخرى)
+      const unit = await tx.unit.findFirst({ where: { id: unitId, programId }, select: { id: true, programId: true, semester: true, sourceBookId: true } })
+      if (!unit) return { denied: NextResponse.json({ error: 'الوحدة لا تنتمي لهذا البرنامج' }, { status: 400 }) } as const
+      const programWindow = await tx.program.findUnique({
+        where: { id: programId }, select: { ...studyPeriodFields, semestersCount: true, learningPlan: { select: { progressiveMaterialsEnabled: true } } },
+      })
+      if (!programWindow) return { denied: NextResponse.json({ error: 'البرنامج غير موجود' }, { status: 404 }) } as const
+      if (!await canReadStudyUnitSource(tx, user.id, unit, programWindow.learningPlan)) return { denied: NextResponse.json({ error: 'الوحدة ليست ضمن المواد المتاحة لك حاليًا', code: 'UNIT_SOURCE_NOT_RELEASED' }, { status: 403 }) } as const
+      // Reading remains available; recording new completion requires an
+      // open semester. Unit-specific appeal rules still apply to assessments.
+      const completionWindow = await submissionWindowCheck(tx, { enrollment, program: programWindow, semester: unit.semester })
+      if (!completionWindow.ok) return { denied: NextResponse.json({ error: completionWindow.message, code: completionWindow.code }, { status: 403 }) } as const
 
-    const completedUnits: string[] = JSON.parse(enrollment.completedUnits || '[]')
-    if (!completedUnits.includes(unitId)) completedUnits.push(unitId)
+      const completedUnits: string[] = JSON.parse(enrollment.completedUnits || '[]')
+      if (!completedUnits.includes(unitId)) completedUnits.push(unitId)
 
-    const totalUnits = await db.unit.count({ where: { programId } })
+      const totalUnits = await tx.unit.count({ where: { programId } })
 
-    // Marking a unit as read does not certify graduation or compute a final mark.
-    // Those decisions belong solely to the weighted certificate eligibility service.
-    const updated = await db.enrollment.update({
-      where: { id: enrollment.id },
-      data: { completedUnits: JSON.stringify(completedUnits) },
-    })
+      // Marking a unit as read does not certify graduation or compute a final mark.
+      // Those decisions belong solely to the weighted certificate eligibility service.
+      const updated = await tx.enrollment.update({
+        where: { id: enrollment.id },
+        data: { completedUnits: JSON.stringify(completedUnits) },
+      })
+
+      return { denied: null, completedUnits, totalUnits, updated, enrollment } as const
+    }, { isolationLevel: 'ReadCommitted' })
+    if (completion.denied) return completion.denied
+    const { completedUnits, totalUnits, updated, enrollment } = completion
 
     // Keep these counts for student guidance only: failed units/assignments cost
     // weighted points but are NOT stand-alone certificate blockers.
