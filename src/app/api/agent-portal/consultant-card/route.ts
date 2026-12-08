@@ -59,7 +59,21 @@ export async function GET(req: NextRequest) {
 
     const download = req.nextUrl.searchParams.get('download') === '1'
     const ext = mime === 'application/pdf' ? 'pdf' : mime === 'image/png' ? 'png' : 'jpg'
-    return new NextResponse(new Uint8Array(stored.buffer), {
+    // Serve the validated bytes in chunks; buffered function responses can
+    // reject a card above 4.5 MB even though uploads support up to 10 MiB.
+    let offset = 0
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (offset >= stored.buffer.byteLength) {
+          controller.close()
+          return
+        }
+        const end = Math.min(offset + 64 * 1024, stored.buffer.byteLength)
+        controller.enqueue(new Uint8Array(stored.buffer.subarray(offset, end)))
+        offset = end
+      },
+    })
+    return new NextResponse(stream, {
       headers: {
         'Content-Type': mime,
         'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename="consultant-card-${cert.serial}.${ext}"`,
