@@ -1080,4 +1080,28 @@ test('5) Post-switch activation fault recovery: preserves saved AI_SELF_STUDY + 
   const qcAfter = (await (await readinessApi.GET(new NextRequest('http://localhost/api/admin/program-readiness?programId=' + humanPlanProgramId))).json()).item
   expect(qcAfter.aiTrack.enrolledCount).toBe(qcBefore.aiTrack.enrolledCount + 1)
   expect(qcAfter.aiTrack.financiallyReadyCount).toBe(qcBefore.aiTrack.financiallyReadyCount)
+
+  // Bare scholarshipFull=true flag WITHOUT a documented WAIVED/PAID tuition row must NOT pass
+  // either AI activation readiness or human waiting eligibility; documented WAIVED tuition MUST pass.
+  const waitingMod = await import('../../src/lib/learning-waiting-registration')
+  await db.admissionApplication.update({ where: { id: unpaidAppId }, data: { scholarshipFull: true } })
+  const aiBareFlag = await waitingMod.eligibleAiSelfStudyAdmissions(db, humanPlanProgramId, [{ admissionId: unpaidAppId, userId: studentUnpaidSwitch.id, programId: humanPlanProgramId }])
+  expect(aiBareFlag.has(unpaidAppId)).toBe(false)
+  await db.admissionApplication.update({ where: { id: unpaidAppId }, data: { studyModeChoice: 'HUMAN_LECTURER' } })
+  const humanBareFlag = await waitingMod.eligibleWaitingAdmissions(db, humanPlanProgramId, [{ admissionId: unpaidAppId, userId: studentUnpaidSwitch.id, programId: humanPlanProgramId }])
+  expect(humanBareFlag.has(unpaidAppId)).toBe(false)
+
+  // Documented WAIVED full-scholarship tuition row passes BOTH modes according to each admission's mode.
+  await db.payment.update({
+    where: { id: unpaidAppId + '-tui' },
+    data: { status: 'WAIVED', amount: 0, amountCents: 0, waivedAmount: 500, waivedAmountCents: 50000, originalAmount: 500, originalAmountCents: 50000, waiverType: 'FULL_SCHOLARSHIP', waiverStatus: 'APPROVED' },
+  })
+  const humanDocWaived = await waitingMod.eligibleWaitingAdmissions(db, humanPlanProgramId, [{ admissionId: unpaidAppId, userId: studentUnpaidSwitch.id, programId: humanPlanProgramId }])
+  expect(humanDocWaived.has(unpaidAppId)).toBe(true)
+  await db.admissionApplication.update({ where: { id: unpaidAppId }, data: { studyModeChoice: 'AI_SELF_STUDY' } })
+  const aiDocWaived = await waitingMod.eligibleAiSelfStudyAdmissions(db, humanPlanProgramId, [{ admissionId: unpaidAppId, userId: studentUnpaidSwitch.id, programId: humanPlanProgramId }])
+  expect(aiDocWaived.has(unpaidAppId)).toBe(true)
+  // And AI_SELF_STUDY is strictly excluded from human waiting/launch eligibility even with documented waiver!
+  const humanExcludesAi = await waitingMod.eligibleWaitingAdmissions(db, humanPlanProgramId, [{ admissionId: unpaidAppId, userId: studentUnpaidSwitch.id, programId: humanPlanProgramId }])
+  expect(humanExcludesAi.has(unpaidAppId)).toBe(false)
 })

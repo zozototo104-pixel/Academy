@@ -38,7 +38,6 @@ async function filterFinanciallyEligibleByMode(
     select: {
       id: true, userId: true, supervisorId: true, supervisorAt: true, supervisionMode: true,
       thesisDeadline: true, email: true, fullName: true, studyModeChoice: true, deferredStudyProgramId: true,
-      scholarshipFull: true,
       payments: { select: TUITION_PAYMENT_SELECT }, programRef: { select: { price: true } },
     },
   }) : []
@@ -50,13 +49,8 @@ async function filterFinanciallyEligibleByMode(
   const byAdmission = new Map(appeals.map(appeal => [appeal.admissionId, appeal]))
   const blocked = await cohortRefundBlockedUsers(tx, programId, [...owners.values()])
   const refundedIds = await paidRefundClaimPaymentIds(tx, applications.flatMap(app => app.payments))
-  const eligible = applications.filter(app => {
-    if (app.userId !== owners.get(app.id) || app.userId === null || blocked.has(app.userId)) return false
-    const netPayments = projectWithoutPaidRefundClaims(app.payments, refundedIds)
-    const feeSettled = netPayments.some(p => p.purpose === 'APPLICATION_FEE' && (p.status === 'PAID' || p.status === 'WAIVED'))
-    if (app.scholarshipFull === true && feeSettled) return true
-    return waitingFinanceReady(netPayments, inferTotalTuition(app.payments, app.programRef?.price ?? 0), byAdmission.get(app.id) ?? null)
-  })
+  const eligible = applications.filter(app => app.userId === owners.get(app.id) && app.userId !== null && !blocked.has(app.userId) &&
+    waitingFinanceReady(projectWithoutPaidRefundClaims(app.payments, refundedIds), inferTotalTuition(app.payments, app.programRef?.price ?? 0), byAdmission.get(app.id) ?? null))
   return new Map(eligible.map(app => [app.id, app]))
 }
 
