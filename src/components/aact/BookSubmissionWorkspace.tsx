@@ -40,7 +40,10 @@ export function BookSubmissionWorkspace({admin=false}:{admin?:boolean}){
     }catch(e){setError(e instanceof Error?e.message:'تعذر تحميل التسليمات')}
     finally{setLoading(false)}
   },[])
-  useEffect(()=>{void load()},[load])
+  useEffect(()=>{let live=true
+    api<Data>(endpoint).then(result=>{if(live){setData(result);setForm(f=>result.programs.some(p=>p.id===f.programId)?f:{...f,programId:result.programs[0]?.id||'',semester:''});setLoading(false)}}).catch(e=>{if(live){setError(e instanceof Error?e.message:'تعذر تحميل التسليمات');setLoading(false)}})
+    return()=>{live=false}
+  },[])
   const selected=data.programs.find(p=>p.id===form.programId)
   async function submit(){
     if(busy||!file||!form.title.trim()||!selected)return
