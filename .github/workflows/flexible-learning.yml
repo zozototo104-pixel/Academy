@@ -85,6 +85,7 @@ jobs:
           bunx playwright test --config=playwright.config.ts tests/e2e/cohort-lecturer-schedule.spec.ts --output=test-results/flexible-lecturer-schedule --grep "isolated lecturer workspace" --retries=0 --reporter=list
           bunx playwright test --config=playwright.config.ts tests/e2e/cohort-supervision.spec.ts --output=test-results/cohort-supervision --retries=0 --reporter=list
           bunx playwright test --config=playwright.config.ts tests/e2e/cohort-material-intake.spec.ts --output=test-results/flexible-material-intake --retries=0 --reporter=list
+          bunx playwright test --config=playwright.config.ts tests/e2e/manual-unit-and-book-handoff.spec.ts --output=test-results/manual-unit-book --retries=0 --reporter=list
       - name: Exercise in-Academy Zoom room at phone widths (synthetic SDK)
         env:
           E2E_BASE_URL: http://127.0.0.1:1
