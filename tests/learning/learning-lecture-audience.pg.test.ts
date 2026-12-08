@@ -371,12 +371,21 @@ pgTest('cohort audience prevents cross-cohort access to meetings, recordings, at
   expect((await postpone.POST(request('postpone','POST',{startsAt:earlier.toISOString()}),{params:Promise.resolve({id:lid(3)})})).status).toBe(400)
   delivered.length=0;emails.length=0
   actor=stranger
-  const postponed=await postpone.POST(request('postpone','POST',{startsAt:start.toISOString()}),{params:Promise.resolve({id:lid(1)})})
-  expect(postponed.status).toBe(200)
+  const targetDates=[start,new Date(start.getTime()+60000)]
+  const beforePostpone=await raw.lectureSession.count({where:{seriesId:sid(1)}})
+  const postponeTo=(startsAt:Date)=>postpone.POST(request('postpone','POST',{startsAt:startsAt.toISOString()}),{params:Promise.resolve({id:lid(1)})})
+  const results=await Promise.all(targetDates.map(postponeTo))
+  expect(results.map(r=>r.status).sort((a,b)=>a-b)).toEqual([200,409])
+  const winner=results[0].status===200?0:1
+  const {session:replacementRow}=await results[winner].json()
+  const replacement=replacementRow.id
+  expect(replacementRow.startsAt).toBe(targetDates[winner].toISOString())
+  expect(await raw.lectureSession.count({where:{seriesId:sid(1)}})).toBe(beforePostpone+1)
+  expect((await raw.lectureSession.findUniqueOrThrow({where:{id:lid(1)}})).status).toBe('RESCHEDULED')
+  expect((await postponeTo(targetDates[1-winner])).status).toBe(409)
   await syncDelivered()
   expect(delivered.map(n=>n.userId)).toEqual([students[0].id])
   expect(emails).toEqual([students[0].id+'@example.test'])
-  const replacement=(await postponed.json()).session.id
   actor=students[0]
   expect((await calendar.GET(request('my/lectures'),params(lid(1)))).status).toBe(409)
   const newCalendar=await calendar.GET(request('my/lectures'),params(replacement))
