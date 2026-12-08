@@ -60,7 +60,7 @@ export function manualUnitProgramScope(actor:SupervisorActor):Prisma.ProgramWher
   if(actor.role==='ADMIN')return {category:{not:'SERVICE'}}
   if(actor.role!=='SUPERVISOR')return {id:{in:[]}}
   return {category:{not:'SERVICE'},OR:[
-    {AND:[{admissions:{some:{supervisorId:actor.id}}},{OR:[{learningPlan:null},{learningPlan:{is:{teachingMode:'SELF_STUDY',progressiveMaterialsEnabled:false,deferredEnrollmentEnabled:false}}}]}]},
+    // Individual student supervision is not a delegation to edit the shared curriculum.
     {learningPlan:{is:{supervisorId:actor.id}}},
     {learningPlan:{is:{teachingMode:{in:['HUMAN_LED','HYBRID']},lecturers:{some:{lecturerId:actor.id,active:true}}}}},
   ]}
