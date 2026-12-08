@@ -1092,48 +1092,49 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
       const program = enrollment.program
       if (!program?.learningPlan?.progressiveMaterialsEnabled) return enrollment
       const visibleBookIds = new Set((program.books || []).map((book: any) => book.id).filter(Boolean))
-      if (enrollment.studyMode === 'AI_SELF_STUDY') {
-        const units = (program.units || []).filter((unit: any) => !unit.sourceBookId || visibleBookIds.has(unit.sourceBookId))
-        const visibleUnitIds = new Set(units.map((u: any) => u.id).filter(Boolean))
-        return { ...enrollment, program: {
-          ...program, units,
-          studyGuides: (program.studyGuides || []).filter((g: any) => !g.unitId || visibleUnitIds.has(g.unitId)),
-          questionBankItems: (program.questionBankItems || []).filter((item: any) => !item.bookId || visibleBookIds.has(item.bookId)),
-        } }
-      }
       const units = (program.units || []).filter((unit: any) => visibleBookIds.has(unit.sourceBookId))
-      // Do not infer source authorization from a title or free-form evidence.
-      // The exam itself and the student's grades remain accessible through
-      // their existing academic routes; only unproven AI study evidence is hidden.
+      // Both study modes require explicit source authorization. Guides and
+      // program exams can aggregate several books; assignment descriptions
+      // have no reliable book provenance. Do not expose their titles/evidence
+      // from a progressive curriculum until an explicit entitlement exists.
+      // The student's own submitted attempts and grades use separate routes.
       return { ...enrollment, program: {
         ...program, units,
-        studyGuides: [], // A guide can aggregate multiple books; unitId alone is not proof.
+        studyGuides: [],
         questionBankItems: (program.questionBankItems || []).filter((item: any) => visibleBookIds.has(item.bookId)),
-        programExams: (program.programExams || []).map((exam: any) => ({ ...exam, booksUsed: null, questions: [] })),
-        assignments: (program.assignments || []).map((assignment: any) => ({ ...assignment, description: null, rubric: null })),
+        programExams: [],
+        assignments: [],
       } }
     })
     const enrolledProgramIds = Array.isArray(enrollments)
       ? enrollments.map((enr: any) => enr?.programId || enr?.program?.id).filter(Boolean)
       : []
-    const assignedUnitExams = enrolledProgramIds.length
+    // Program-level assignment/exam availability is not proof that a
+    // progressive curriculum item is visible to this particular student.
+    const unrestrictedProgramIds = enrollments
+      .filter((enr: any) => !enr.program?.learningPlan?.progressiveMaterialsEnabled)
+      .map((enr: any) => enr?.programId || enr?.program?.id).filter(Boolean)
+    const visibleUnitIds = enrollments
+      .filter((enr: any) => enr.program?.learningPlan?.progressiveMaterialsEnabled)
+      .flatMap((enr: any) => (enr.program.units || []).map((unit: any) => unit.id).filter(Boolean))
+    const assignedUnitExams = unrestrictedProgramIds.length || visibleUnitIds.length
       ? await unitExamStore?.findMany({
-          where: { unit: { programId: { in: enrolledProgramIds } }, status: 'READY' },
+          where: { unit: { OR: [{ programId: { in: unrestrictedProgramIds } }, { id: { in: visibleUnitIds } }] }, status: 'READY' },
           take: 20,
           select: { title: true, unit: { select: { title: true, semester: true } } },
         }).catch(() => []) || []
       : []
-    const assignedProgramExams = enrolledProgramIds.length
+    const assignedProgramExams = unrestrictedProgramIds.length
       ? await programExamStore?.findMany({
-          where: { programId: { in: enrolledProgramIds }, status: 'READY' },
+          where: { programId: { in: unrestrictedProgramIds }, status: 'READY' },
           orderBy: { semester: 'asc' },
           take: 12,
           select: { title: true, semester: true },
         }).catch(() => []) || []
       : []
-    const assignedAssignments = enrolledProgramIds.length
+    const assignedAssignments = unrestrictedProgramIds.length
       ? await programAssignmentStore?.findMany({
-          where: { programId: { in: enrolledProgramIds }, status: 'PUBLISHED' },
+          where: { programId: { in: unrestrictedProgramIds }, status: 'PUBLISHED' },
           orderBy: { semester: 'asc' },
           take: 12,
           select: { title: true, type: true, semester: true },
