@@ -130,7 +130,7 @@ export async function PATCH(req: NextRequest) {
     if (!id || !['PENDING', 'APPROVED', 'REJECTED', 'REVOKED'].includes(status)) {
       return NextResponse.json({ error: 'بيانات غير صحيحة' }, { status: 400 })
     }
-    let app = await db.agentApplication.findUnique({
+    const app = await db.agentApplication.findUnique({
       where: { id },
       include: { certificates: true }, // ضروري لحارس التكرار وتعطيل شهادة الاعتماد عند السحب
     })
@@ -270,12 +270,11 @@ export async function PATCH(req: NextRequest) {
           })
         }
         const row = await tx.agentApplication.update({ where: { id }, data: { status: 'APPROVED' } })
-        return { app: fresh, updated: row, categoryInvoice: invoice, certSerial: serial, invoiceEmail }
+        return { updated: row, categoryInvoice: invoice, certSerial: serial, invoiceEmail }
       })
       if (outcome.error) {
         return NextResponse.json({ error: outcome.error }, { status: outcome.status })
       }
-      app = outcome.app
       updated = outcome.updated
       categoryInvoice = outcome.categoryInvoice
       certSerial = outcome.certSerial
