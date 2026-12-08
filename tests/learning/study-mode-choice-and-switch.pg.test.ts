@@ -279,22 +279,11 @@ beforeAll(async () => {
         id: readyCohortId,
         programId: humanPlanProgramId,
         title: 'دفعة جاهزة',
-        status: 'SCHEDULE_APPROVED',
+        status: 'COLLECTING',
         planRevision: 1,
         startPolicy: 'MANUAL',
         maximumStudents: 2,
         scheduledStartAt: new Date(Date.now() + 7 * 86400_000),
-      },
-      {
-        id: raceCohortId,
-        programId: humanPlanProgramId,
-        title: 'دفعة سباق الإطلاق والتحويل',
-        status: 'SCHEDULE_APPROVED',
-        planRevision: 1,
-        startPolicy: 'MANUAL',
-        minimumStudents: null,
-        maximumStudents: 5,
-        scheduledStartAt: new Date(Date.now() + 60_000),
       },
       {
         id: selfCohortId,
@@ -303,7 +292,7 @@ beforeAll(async () => {
         status: 'SCHEDULE_APPROVED',
         planRevision: 1,
         startPolicy: 'MANUAL',
-        scheduledStartAt: new Date(Date.now() + 60_000),
+        scheduledStartAt: new Date(Date.now() - 60_000),
       },
     ],
   })
@@ -751,6 +740,20 @@ test('3) Free switch HUMAN->AI: zero fee, frees seat, activates AI enrollment, i
 
 test('4) True Concurrency Race: simultaneous student switch vs admin cohort launch yields strictly one winner and consistent final state', async () => {
   if (!url) return
+
+  await db.learningCohort.create({
+    data: {
+      id: raceCohortId,
+      programId: humanPlanProgramId,
+      title: 'دفعة سباق الإطلاق والتحويل',
+      status: 'SCHEDULE_APPROVED',
+      planRevision: 1,
+      startPolicy: 'MANUAL',
+      minimumStudents: null,
+      maximumStudents: 5,
+      scheduledStartAt: new Date(Date.now() - 60_000),
+    },
+  })
 
   const raceAppId = appId(studentRace)
   const buddyAppId = appId(studentBuddy)
