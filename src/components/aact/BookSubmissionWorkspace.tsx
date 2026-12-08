@@ -7,7 +7,7 @@ import {Card,CardContent} from '@/components/ui/card'
 import {Input} from '@/components/ui/input'
 import {Textarea} from '@/components/ui/textarea'
 type Program={id:string;titleAr:string;semestersCount:number|null}
-type Submission={id:string;title:string;author:string|null;programTitle:string;supervisorName:string|null;semester:number|null;note:string|null;fileName:string;size:number;status:'SUBMITTED'|'RECEIVED'|'RETURNED';adminNote:string|null}
+type Submission={id:string;mimeType?:string;title:string;author:string|null;programTitle:string;supervisorName:string|null;semester:number|null;note:string|null;fileName:string;size:number;status:'SUBMITTED'|'RECEIVED'|'RETURNED';adminNote:string|null}
 type Data={programs:Program[];submissions:Submission[]}
 const endpoint='/api/supervisor/book-submissions'
 const labels={SUBMITTED:'بانتظار استلام الإدارة',RECEIVED:'استلمته الإدارة',RETURNED:'أعيد للمراجعة'}
@@ -80,6 +80,28 @@ export function BookSubmissionWorkspace({admin=false}:{admin?:boolean}){
     catch(e){const status=(e as {status?:number})?.status;if(status===404){resume.current=null;setPercent(0)}else setError(e instanceof Error?e.message:'تعذر إلغاء الرفع')}
     finally{setBusy(false)}
   }
+  async function download(s:Submission){
+    if(busy)return
+    setBusy(true);setError('');setPercent(0);setNotice('')
+    try{
+      const parts:ArrayBuffer[]=[]
+      const count=Math.ceil(s.size/chunkSize)
+      for(let index=0;index<count;index++){
+        const response=await fetch(endpoint+'?download='+encodeURIComponent(s.id)+'&index='+index,{cache:'no-store'})
+        if(!response.ok)throw new Error('تعذر تنزيل جزء من الكتاب؛ أعد المحاولة.')
+        const bytes=await response.arrayBuffer()
+        if(bytes.byteLength!==Math.min(chunkSize,s.size-index*chunkSize))throw new Error('الملف غير مكتمل؛ أعد التنزيل.')
+        parts.push(bytes);setPercent(Math.floor((index+1)/count*100))
+      }
+      const blob=new Blob(parts,{type:s.mimeType||'application/octet-stream'})
+      if(blob.size!==s.size)throw new Error('حجم الملف النهائي غير مطابق')
+      const url=URL.createObjectURL(blob)
+      const link=document.createElement('a');link.href=url;link.download=s.fileName;document.body.appendChild(link);link.click();link.remove()
+      window.setTimeout(()=>URL.revokeObjectURL(url),30000)
+      setNotice('اكتمل تنزيل ملف الكتاب.')
+    }catch(e){setError(e instanceof Error?e.message:'تعذر تنزيل الكتاب')}
+    finally{setBusy(false)}
+  }
   async function review(s:Submission,status:'RECEIVED'|'RETURNED'){
     if(busy)return
     const adminNote=notes[s.id]?.trim()||''
@@ -96,6 +118,7 @@ export function BookSubmissionWorkspace({admin=false}:{admin?:boolean}){
       <Button type="button" variant="outline" disabled={loading||busy} onClick={()=>void load()}>تحديث</Button>
     </div>
     {error&&<p role="alert" className="break-words text-sm text-red-700">{error}</p>}
+    {admin&&busy&&percent>0&&<progress className="w-full" max={100} value={percent} aria-label="تقدم تنزيل الكتاب"/>}
     {notice&&<p role="status" className="break-words text-sm text-emerald-700">{notice}</p>}
     {!admin&&selected&&<form className="min-w-0 space-y-3 rounded-lg border p-3" onSubmit={e=>{e.preventDefault();void submit()}}>
       <fieldset disabled={busy||!!resume.current} className="min-w-0 space-y-3">
@@ -115,7 +138,7 @@ export function BookSubmissionWorkspace({admin=false}:{admin?:boolean}){
       <p className="break-all text-xs">{s.fileName} — {(s.size/1024).toFixed(1)} كيلوبايت</p>
       {s.note&&<p className="whitespace-pre-wrap break-words text-sm">{s.note}</p>}
       {s.adminNote&&<p className="whitespace-pre-wrap break-words text-sm">ملاحظة الإدارة: {s.adminNote}</p>}
-      {admin&&<><a className="inline-block rounded-md border px-3 py-2 text-sm font-bold" href={endpoint+'?download='+encodeURIComponent(s.id)} download>تنزيل ملف الكتاب</a>
+      {admin&&<><Button type="button" variant="outline" disabled={busy} onClick={()=>void download(s)}>تنزيل ملف الكتاب</Button>
       {s.status==='SUBMITTED'&&<><label className="block space-y-1 text-sm">ملاحظة الاستلام / سبب الإعادة<Textarea value={notes[s.id]||''} maxLength={2000} disabled={busy} onChange={e=>setNotes(n=>({...n,[s.id]:e.target.value}))}/></label><div className="flex flex-wrap gap-2"><Button type="button" disabled={busy} onClick={()=>void review(s,'RECEIVED')}>تأكيد الاستلام</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>void review(s,'RETURNED')}>إعادة للمراجعة</Button></div></>}</>}
     </div>)}
   </CardContent></Card>
