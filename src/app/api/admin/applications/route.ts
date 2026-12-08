@@ -7,7 +7,7 @@ import { adminPaginationMeta, cleanAdminQuery, parseAdminPagination } from '@/li
 import { randomBytes } from 'crypto'
 import { createRepresentativeQrToken, hashRepresentativeVerifier, normalizeRepresentativeSlug } from '@/lib/academy-representatives'
 import { emailAgentInvoice, emailRepresentativeOnboardingInvitation } from '@/lib/mailer'
-import { accreditationHolderName } from '@/lib/accreditation-certificate'
+import { accreditationHolderName, accreditationCategoryInvoiceSettled } from '@/lib/accreditation-certificate'
 
 const ACC_TYPE_LABEL: Record<string, string> = {
   COMPANY: 'اعتماد هيئة تدريبية (شركة/مؤسسة/مركز)',
@@ -178,13 +178,33 @@ export async function PATCH(req: NextRequest) {
       data.revokedAt = new Date()
       data.revokedReason = reason.slice(0, 1200)
       data.revokedById = admin.id
-      revokedCertificates = await db.certificate.updateMany({
-        where: { agentId: app.id, valid: true },
-        data: { valid: false },
-      }).then((r) => r.count)
     }
 
     let updated: any = null
+    if (status === 'REVOKED') {
+      // قرار السحب وتعطيل الشهادات معاملة واحدة تحت قفل صف الطلب:
+      // فشل الحفظ بعد تعطيل الشهادة كان يترك شهادة معطّلة وطلباً
+      // «معتمداً». الكل أو لا شيء.
+      const outcome: any = await db.$transaction(async (tx: any) => {
+        await tx.$queryRaw`SELECT id FROM "AgentApplication" WHERE id = ${id} FOR UPDATE`
+        const fresh = await tx.agentApplication.findUnique({ where: { id } })
+        if (!fresh) return { error: 'الطلب غير موجود', status: 404 }
+        if (fresh.status !== 'APPROVED') {
+          return { error: 'لا يمكن سحب الاعتماد إلا من طلب مقبول/معتمد فعلياً', status: 400 }
+        }
+        const row = await tx.agentApplication.update({ where: { id }, data })
+        const disabled = await tx.certificate.updateMany({
+          where: { agentId: id, valid: true },
+          data: { valid: false },
+        })
+        return { updated: row, revokedCertificates: disabled.count }
+      })
+      if (outcome.error) {
+        return NextResponse.json({ error: outcome.error }, { status: outcome.status })
+      }
+      updated = outcome.updated
+      revokedCertificates = outcome.revokedCertificates
+    }
     if (status === 'APPROVED' && app.kind === 'ACCREDITATION') {
       // قبول الاعتماد ذرّي تحت قفل صف الطلب: إعادة القبول قبل تسوية
       // فاتورة الفئة كانت تنشئ فاتورة ACCREDITATION ثانية وإيميلاً
@@ -213,7 +233,7 @@ export async function PATCH(req: NextRequest) {
         }
         const liveInvoice = await tx.payment.findFirst({
           where: { agentId: id, purpose: 'ACCREDITATION', status: { notIn: ['CANCELLED', 'REFUNDED'] } },
-          select: { invoiceNo: true, status: true, amount: true, description: true },
+          select: { invoiceNo: true, status: true, amount: true, amountCents: true, description: true },
         })
         // قاعدة رسمية: لا قبول اعتماد قبل سداد رسوم تقديم الاعتماد (من الإعدادات)
         // أو إعفائها المعتمد — كما في بوابة قبول الطالب (PAID أو WAIVED).
@@ -245,7 +265,7 @@ export async function PATCH(req: NextRequest) {
           // استئناف طلب عالق على نفس الفاتورة: لا فاتورة ثانية أبداً.
           // مسددة/معفاة (بنفس تعريف تسوية الدفع) → شهادة مرة واحدة؛
           // غير مسددة → اعتماد وإعادة إرسال إيميل نفس الفاتورة.
-          const settled = liveInvoice.status === 'PAID' || (liveInvoice.status === 'WAIVED' && Number(liveInvoice.amount) === 0)
+          const settled = accreditationCategoryInvoiceSettled(liveInvoice)
           if (settled) {
             await issueCertificate()
           } else {

@@ -8,7 +8,7 @@ import { paymentAmountDollars } from '@/lib/money'
 import { captureEnrollmentSnapshot } from '@/lib/rules-snapshot'
 import { ensureSemesterStates } from '@/lib/semester-lifecycle'
 import { randomBytes } from 'crypto'
-import { accreditationHolderName } from '@/lib/accreditation-certificate'
+import { accreditationHolderName, accreditationCategoryInvoiceSettled } from '@/lib/accreditation-certificate'
 
 const ACC_TYPE_LABEL_SETTLE: Record<string, string> = {
   COMPANY: 'اعتماد هيئة تدريبية (شركة/مؤسسة/مركز)',
@@ -25,11 +25,7 @@ export function accreditationCertificateDue(
   payment: { purpose?: string | null; agentId?: string | null; status?: string | null; amount?: number | null; amountCents?: number | null },
   agent: { status?: string | null; kind?: string | null; revokedAt?: unknown; certificates?: unknown[] | null } | null,
 ): boolean {
-  const settled = payment.status === 'PAID' || (
-    payment.status === 'WAIVED' &&
-    (payment.amountCents === 0 || (payment.amountCents == null && payment.amount === 0)) &&
-    (payment.amount == null || payment.amount === 0)
-  )
+  const settled = accreditationCategoryInvoiceSettled(payment)
   return (
     payment.purpose === 'ACCREDITATION' &&
     !!payment.agentId &&

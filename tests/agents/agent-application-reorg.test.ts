@@ -27,6 +27,8 @@ let storedKeys: string[] = []
 let deletedKeys: string[] = []
 let failCreate = false
 let failPayment = false
+let failCertDisable = false
+let failAppUpdate = false
 
 const AGENT_RULES = {
   requiredDocuments: ['LICENSE', 'ID', 'PHOTO', 'CV', 'CUSTOM_A1B2C3'],
@@ -55,7 +57,24 @@ mock.module('@/lib/db', () => {
     // Serialize transactions in the fake to model the row lock the
     // approval path takes with SELECT ... FOR UPDATE.
     async $transaction(run: (tx: any) => Promise<any>) {
-      const result = txQueue.then(() => run(db))
+      // Snapshot/restore models rollback: a throw inside the
+      // transaction undoes every write it made.
+      const attempt = async () => {
+        const snapshot = {
+          agentApp: agentApp ? structuredClone(agentApp) : agentApp,
+          payments: structuredClone(createdPayments),
+          certificates: structuredClone(createdCertificates),
+        }
+        try {
+          return await run(db)
+        } catch (error) {
+          agentApp = snapshot.agentApp
+          createdPayments = snapshot.payments
+          createdCertificates = snapshot.certificates
+          throw error
+        }
+      }
+      const result = txQueue.then(attempt)
       txQueue = result.catch(() => {})
       return result
     },
@@ -73,7 +92,7 @@ mock.module('@/lib/db', () => {
         return agentApp
       },
       findUnique: async () => agentApp,
-      update: async (args: any) => { agentApp = { ...agentApp, ...args.data }; return agentApp },
+      update: async (args: any) => { if (failAppUpdate) throw new Error('application update DB down'); agentApp = { ...agentApp, ...args.data }; return agentApp },
     },
     payment: {
       create: async (args: any) => { if (failPayment) throw new Error('payment DB down'); const p = { id: `pay-${createdPayments.length}`, ...args.data }; createdPayments.push(p); return p },
@@ -84,10 +103,18 @@ mock.module('@/lib/db', () => {
         }
         return paidPurposes.includes(args.where.purpose) ? { id: 'pay-paid', status: 'PAID', purpose: args.where.purpose } : null
       },
-      findMany: async () => [],
+      findMany: async (args: any) => createdPayments.filter((p) => p.purpose === args.where.purpose && p.agentId === args.where.agentId),
     },
     certificate: {
       create: async (args: any) => { const c = { id: `cert-${createdCertificates.length}`, ...args.data }; createdCertificates.push(c); return c },
+      updateMany: async (args: any) => {
+        if (failCertDisable) throw new Error('certificate update DB down')
+        let count = 0
+        for (const c of agentApp?.certificates || []) {
+          if (args.where.agentId === agentApp.id && c.valid === args.where.valid) { Object.assign(c, args.data); count += 1 }
+        }
+        return { count }
+      },
     },
     user: {
       findUnique: async () => (currentUser ? { id: currentUser.id } : null),
@@ -619,6 +646,91 @@ describe('application-submission reorganization', () => {
     expect((await cent.json()).categoryInvoice.amount).toBe(0.01)
     expect(createdPayments.find((p) => p.purpose === 'ACCREDITATION').amount).toBe(0.01)
     expect(createdCertificates).toHaveLength(0)
+  })
+
+  test('contradictory waiver settles nowhere: manual issue, resume, and settlement agree', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    const { accreditationCategoryInvoiceSettled } = await import('@/lib/accreditation-certificate')
+    const { accreditationCertificateDue } = await import('@/lib/settle-payment')
+    const { issueAccreditationCertificateManually } = await import('@/lib/accreditation-issue')
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const agent = { status: 'APPROVED', kind: 'ACCREDITATION', certificates: [] }
+    const contradictory = [
+      { status: 'WAIVED', amount: 350, amountCents: 0 },
+      { status: 'WAIVED', amount: 0, amountCents: 35000 },
+    ]
+    for (const bad of contradictory) {
+      expect(accreditationCategoryInvoiceSettled(bad)).toBe(false)
+      expect(accreditationCertificateDue({ purpose: 'ACCREDITATION', agentId: 'app1', ...bad }, agent)).toBe(false)
+      // الإصدار اليدوي يرفض نفس الفاتورة
+      createdPayments = [{ id: 'pay-bad', agentId: 'app1', purpose: 'ACCREDITATION', invoiceNo: 'INV-BAD', ...bad }]
+      createdCertificates = []
+      agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'APPROVED', contractNo: null, certificates: [] }
+      const manual = await issueAccreditationCertificateManually('app1')
+      expect(manual.ok).toBe(false)
+      expect(createdCertificates).toHaveLength(0)
+      // واستئناف القبول لا يصدر بها شهادة (يعاملها غير مسوّاة)
+      emailInvoices = []
+      agentApp = { ...agentApp, status: 'PENDING' }
+      const res = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+      expect(res.status).toBe(200)
+      expect((await res.json()).certSerial).toBeNull()
+      expect(createdCertificates).toHaveLength(0)
+      expect(createdPayments).toHaveLength(1)
+    }
+    // إعفاء صفر حقيقي ومدفوع: تسوية في كل المسارات
+    expect(accreditationCategoryInvoiceSettled({ status: 'WAIVED', amount: 0, amountCents: 0 })).toBe(true)
+    expect(accreditationCategoryInvoiceSettled({ status: 'PAID', amount: 350, amountCents: 35000 })).toBe(true)
+    createdPayments = [{ id: 'pay-waived', agentId: 'app1', purpose: 'ACCREDITATION', invoiceNo: 'INV-W', status: 'WAIVED', amount: 0, amountCents: 0 }]
+    createdCertificates = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'APPROVED', contractNo: null, certificates: [] }
+    expect((await issueAccreditationCertificateManually('app1')).ok).toBe(true)
+    expect(createdCertificates).toHaveLength(1)
+  })
+
+  test('revocation is atomic: decision and certificate disabling succeed or roll back together', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const revoke = () => PATCH(new NextRequest('http://localhost/api/admin/applications', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        id: 'app1', status: 'REVOKED',
+        revokedReason: 'مخالفة مهنية موثقة بتقرير رقابي مفصل ومحضر اجتماع',
+        revocationAcknowledged: true,
+      }),
+    }))
+    const approvedApp = () => ({
+      id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org',
+      repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'APPROVED',
+      contractNo: null, certificates: [{ id: 'c1', type: 'ACCREDITATION', valid: true, revokedAt: null }],
+    })
+    // فشل تعطيل الشهادة بعد حفظ القرار: يتراجع القرار كله
+    agentApp = approvedApp()
+    failCertDisable = true
+    let res
+    try { res = await revoke() } finally { failCertDisable = false }
+    expect(res.status).toBe(500)
+    expect(agentApp.status).toBe('APPROVED')
+    expect(agentApp.revokedAt).toBeUndefined()
+    expect(agentApp.certificates[0].valid).toBe(true)
+    // فشل حفظ القرار نفسه: الشهادة تبقى سارية
+    agentApp = approvedApp()
+    failAppUpdate = true
+    try { res = await revoke() } finally { failAppUpdate = false }
+    expect(res.status).toBe(500)
+    expect(agentApp.status).toBe('APPROVED')
+    expect(agentApp.certificates[0].valid).toBe(true)
+    // نجاح: القرار والتعطيل معاً
+    agentApp = approvedApp()
+    res = await revoke()
+    expect(res.status).toBe(200)
+    expect((await res.json()).revokedCertificates).toBe(1)
+    expect(agentApp.status).toBe('REVOKED')
+    expect(agentApp.revokedAt).toBeTruthy()
+    expect(agentApp.revokedReason).toContain('مخالفة مهنية')
+    expect(agentApp.revokedById).toBe('admin1')
+    expect(agentApp.certificates[0].valid).toBe(false)
   })
 
   test('settle-payment certificate guard: only category-fee payment on an approved accreditation with no certificate', async () => {

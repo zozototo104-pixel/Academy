@@ -14,6 +14,21 @@ export function accreditationHolderName(agent: {
   return String(preferred || fallback || '').trim()
 }
 
+// تعريف واحد صارم لتسوية فاتورة رسوم فئة الاعتماد، يستخدمه كل
+// مسار يصدر شهادة: تسوية الدفع، الإصدار اليدوي، واستئناف القبول.
+// مسددة PAID، أو معفاة WAIVED بصفر فعلي في المبلغ والسنتات معاً —
+// إعفاء متناقض (مبلغ موجب وسنتات صفر، أو العكس) ليس تسوية أبداً،
+// فلا يصدر مسارٌ شهادةً يرفضها مسار آخر لنفس الفاتورة.
+export function accreditationCategoryInvoiceSettled(
+  payment: { status?: string | null; amount?: number | null; amountCents?: number | null } | null | undefined,
+): boolean {
+  if (!payment) return false
+  if (payment.status === 'PAID') return true
+  return payment.status === 'WAIVED' &&
+    (payment.amountCents === 0 || (payment.amountCents == null && payment.amount === 0)) &&
+    (payment.amount == null || payment.amount === 0)
+}
+
 export type ApplicationFeeState = 'PAID' | 'WAIVED' | 'UNPAID'
 
 // حالة رسوم تقديم الاعتماد للعرض: المسددة PAID، والمعفاة بالمنحة

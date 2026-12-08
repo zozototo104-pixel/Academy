@@ -1,6 +1,6 @@
 import { db } from '@/lib/db'
 import { nextCertSerial } from '@/lib/settings'
-import { accreditationHolderName } from '@/lib/accreditation-certificate'
+import { accreditationHolderName, accreditationCategoryInvoiceSettled } from '@/lib/accreditation-certificate'
 import { randomBytes } from 'node:crypto'
 
 const ACC_LABEL: Record<string, string> = {
@@ -39,9 +39,7 @@ export async function issueAccreditationCertificateManually(
       where: { agentId, purpose: 'ACCREDITATION' },
       select: { status: true, amount: true, amountCents: true },
     })
-    const settled = categoryPayments.some((pay: any) =>
-      pay.status === 'PAID' ||
-      (pay.status === 'WAIVED' && (pay.amountCents === 0 || pay.amount === 0)))
+    const settled = categoryPayments.some((pay: any) => accreditationCategoryInvoiceSettled(pay))
     if (!settled) {
       return {
         ok: false,
