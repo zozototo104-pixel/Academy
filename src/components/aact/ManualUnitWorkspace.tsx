@@ -1,0 +1,136 @@
+'use client'
+
+import {useCallback,useEffect,useState} from 'react'
+import type {ManualUnitPackage} from '@/lib/manual-unit-package'
+import {api} from '@/lib/store'
+import {Button} from '@/components/ui/button'
+import {Card,CardContent} from '@/components/ui/card'
+import {Input} from '@/components/ui/input'
+import {Textarea} from '@/components/ui/textarea'
+import {Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle} from '@/components/ui/dialog'
+import {useAdminActionDialog} from './AdminActionDialog'
+
+type Program={id:string;titleAr:string;semestersCount?:number|null}
+type Book={id:string;title:string;semester:number|null}
+type Data={program:Program;units:any[];books:Book[]}
+type Draft=Omit<ManualUnitPackage,'acknowledgeShared'> & {acknowledgeShared:boolean}
+type Q=Draft['exam']['questions'][number]
+const split=(s:string)=>s.split('\n').map(v=>v.trim()).filter(Boolean)
+const array=(v:unknown):any[]=>{if(Array.isArray(v))return v;if(typeof v==='string')try{const p=JSON.parse(v);return Array.isArray(p)?p:[]}catch{}return []}
+const emptyQ=():Q=>({type:'MCQ',text:'',options:['',''],correctAnswer:'0',modelAnswer:'',rubric:'',points:10})
+const createDraft=(programId:string,u?:any):Draft=>{
+  const g=u?.studyGuides?.find((v:any)=>v.status!=='ARCHIVED')
+  const content=array(u?.content).map(v=>({heading:v.heading||'',body:v.body||'',pageRefs:array(v.pageRefs)}))
+  const sections=array(g?.sections).map(v=>typeof v==='string'?{title:v,summary:'',outcomes:[]}:{title:v.title||'',summary:v.summary||'',outcomes:array(v.outcomes),pageRefs:array(v.pageRefs)})
+  const qs=(u?.exam?.questions||[]).map((q:any)=>({id:q.id,type:q.type,text:q.text,options:array(q.options),correctAnswer:q.correctAnswer,modelAnswer:q.modelAnswer||'',rubric:q.rubric||'',points:q.points}))
+  return {programId,unitId:u?.id,expectedRevision:u?.revision,title:u?.title||'',summary:u?.summary||'',semester:u?.semester||1,sourceBookId:u?.sourceBookId||null,objectives:array(u?.objectives),
+    content:content.length?content:[{heading:'',body:'',pageRefs:[]}],
+    guide:{title:g?.title||'',overview:g?.overview||'',objectives:array(g?.objectives),keyTerms:array(g?.keyTerms),sections:sections.length?sections:[{title:'',summary:'',outcomes:[],pageRefs:[]}],activities:array(g?.activities),discussionQuestions:array(g?.discussionQuestions),sourceKnowledgeIds:array(g?.sourceKnowledgeIds)},
+    exam:{title:u?.exam?.title||'',passScore:u?.exam?.passScore??60,questions:qs.length?qs:[emptyQ(),emptyQ(),emptyQ()]},
+    reviewedExam:false,acknowledgeShared:false}
+}
+const fieldClass='block min-w-0 space-y-1 text-sm font-bold'
+const selectClass='h-10 w-full min-w-0 rounded-md border bg-white px-2'
+function Lines({label,value,onChange}:{label:string;value:string[];onChange:(v:string[])=>void}){
+  // Keep the user's unfinished newline while typing, normalizing only on blur.
+  const [raw,setRaw]=useState(value.join('\n'))
+  return <label className={fieldClass}>{label}<Textarea rows={3} value={raw} onChange={e=>{setRaw(e.target.value);onChange(split(e.target.value))}} placeholder="عنصر واحد في كل سطر"/></label>
+}
+export function ManualUnitWorkspace(){
+  const {confirmAction,dialog}=useAdminActionDialog()
+  const [programs,setPrograms]=useState<Program[]>([])
+  const [selected,setSelected]=useState('')
+  const [data,setData]=useState<Data|null>(null)
+  const [draft,setDraft]=useState<Draft|null>(null)
+  const [busy,setBusy]=useState(false)
+  const [loading,setLoading]=useState(true)
+  const [error,setError]=useState('')
+  const [notice,setNotice]=useState('')
+  const load=useCallback(async(id:string)=>{
+    setLoading(true);setData(null);setError('')
+    try{const d=await api<Data>('/api/supervisor/manual-units?programId='+encodeURIComponent(id));setData(d)}
+    catch(e){setError(e instanceof Error?e.message:'تعذر تحميل الوحدات')}
+    finally{setLoading(false)}
+  },[])
+  useEffect(()=>{let live=true
+    api<{programs:Program[]}>('/api/supervisor/manual-units').then(r=>{if(live){setPrograms(r.programs);setSelected(r.programs[0]?.id||'');setLoading(false)}}).catch(e=>{if(live){setError(e instanceof Error?e.message:'تعذر تحميل البرامج');setLoading(false)}})
+    return()=>{live=false}
+  },[])
+  useEffect(()=>{if(selected)void load(selected)},[selected,load])
+  const update=(p:Partial<Draft>)=>setDraft(d=>d?{...d,...p,reviewedExam:false}:d)
+  const updateGuide=(p:Partial<Draft['guide']>)=>setDraft(d=>d?{...d,guide:{...d.guide,...p},reviewedExam:false}:d)
+  const updateExam=(p:Partial<Draft['exam']>)=>setDraft(d=>d?{...d,exam:{...d.exam,...p},reviewedExam:false}:d)
+  const updateQ=(i:number,p:Partial<Q>)=>{if(draft)updateExam({questions:draft.exam.questions.map((q,j)=>i===j?{...q,...p}:q)})}
+  async function save(){
+    if(!draft||busy||!draft.reviewedExam||!draft.acknowledgeShared)return
+    setBusy(true);setError('');setNotice('')
+    try{const result=await api<{message:string}>('/api/supervisor/manual-units',{method:'POST',body:JSON.stringify(draft)})
+      setDraft(null);await load(selected);setNotice(result.message)}
+    catch(e){setError(e instanceof Error?e.message:'تعذر حفظ الوحدة')}
+    finally{setBusy(false)}
+  }
+  async function remove(u:any){
+    if(busy||!await confirmAction({title:'حذف الوحدة وملحقاتها',description:'سيُحذف محتوى الوحدة وامتحانها وأسئلتها ودليلها والواجبات المرتبطة بها. يمنع النظام حذف أي سجل له محاولات أو درجات أو تقدم محفوظ. هل تؤكد حذف هذه الوحدة من المنهج المشترك؟',confirmLabel:'حذف الوحدة'}))return
+    setBusy(true);setError('');setNotice('')
+    try{await api('/api/supervisor/manual-units',{method:'DELETE',body:JSON.stringify({programId:selected,unitId:u.id,expectedRevision:u.revision,confirmCascade:true})});await load(selected);setNotice('حُذفت الوحدة وملحقاتها المرتبطة.')}
+    catch(e){setError(e instanceof Error?e.message:'تعذر حذف الوحدة')}
+    finally{setBusy(false)}
+  }
+  if(!loading&&!programs.length&&!error)return null
+  return <Card dir="rtl"><CardContent className="min-w-0 space-y-4 p-4">
+    {dialog}
+    <h3 className="font-black text-[#0f2b46]">تأليف الوحدات الدراسية يدويًا</h3>
+    <p className="text-xs leading-6 text-slate-600">نفس هيكل الوحدة والدليل والامتحان الحالي، من دون توليد بالذكاء الاصطناعي. التعديل هنا للمنهج المشترك للبرنامج فقط وفق التكليف الأكاديمي أو تكليف المحاضر على مستوى البرنامج؛ تكليف دفعة وحده لا يسمح بتغيير منهج بقية الطلاب.</p>
+    {error&&!draft&&<p role="alert" className="break-words text-sm text-red-700">{error}</p>}
+    {notice&&<p role="status" className="text-sm text-emerald-700">{notice}</p>}
+    <div className="flex flex-wrap items-end gap-2"><label className={fieldClass+' flex-1'}>البرنامج<select className={selectClass} value={selected} disabled={busy||!!draft} onChange={e=>setSelected(e.target.value)}>{programs.map(p=><option key={p.id} value={p.id}>{p.titleAr}</option>)}</select></label>
+      <Button type="button" disabled={busy||loading||!data||data.program.id!==selected} onClick={()=>{setError('');setDraft(createDraft(selected))}}>إضافة وحدة متكاملة</Button></div>
+    {loading&&<p role="status">جارٍ تحميل الوحدات…</p>}
+    {data?.program.id===selected&&data.units.map(u=><div key={u.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
+      <div className="min-w-0 break-words"><p className="font-bold">{u.order}. {u.title}</p><p className="text-xs text-slate-500">الفصل {u.semester} — {u.exam?.questions?.length||0} سؤال — {u.exam?._count?.attempts||0} محاولة</p></div>
+      <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={busy||!!draft} onClick={()=>{setError('');setDraft(createDraft(selected,u))}}>تعديل الوحدة وامتحانها</Button><Button type="button" variant="outline" disabled={busy||!!draft||!!u.exam?._count?.attempts} className="text-red-700" onClick={()=>void remove(u)}>حذف الوحدة</Button></div>
+    </div>)}
+    <Dialog open={!!draft} onOpenChange={open=>{if(!open&&!busy){setDraft(null);setError('')}}}>
+      <DialogContent className="max-h-[90vh] w-[calc(100%-1rem)] max-w-3xl overflow-y-auto" dir="rtl">
+        {draft&&<><DialogHeader><DialogTitle>{draft.unitId?'تعديل حزمة الوحدة':'إضافة وحدة متكاملة'}</DialogTitle><DialogDescription className="leading-6">اكتب جميع عناصر الوحدة بنفسك. راجع الامتحان وإجاباته قبل الحفظ. لا تتغير طريقة التوليد أو صلاحيات الإدارة.</DialogDescription></DialogHeader>
+          {draft.unitId&&<p role="alert" className="rounded-md bg-amber-50 p-3 text-sm font-bold text-amber-900">تنبيه: عند تعديل الوحدة يجب فحص امتحانها كاملًا والتأكد من مطابقة الأسئلة والإجابات للمحتوى والأهداف بعد التعديل.</p>}
+          {error&&<p role="alert" className="break-words text-sm text-red-700">{error}</p>}
+          <fieldset disabled={busy} className="min-w-0 space-y-5">
+            <section className="space-y-3"><h4 className="font-black">١. بيانات الوحدة والمحتوى</h4>
+              <label className={fieldClass}>عنوان الوحدة<Input value={draft.title} onChange={e=>update({title:e.target.value})}/></label>
+              <label className={fieldClass}>ملخص الوحدة<Textarea value={draft.summary} onChange={e=>update({summary:e.target.value})}/></label>
+              <label className={fieldClass}>الفصل<select className={selectClass} disabled={!!draft.unitId} value={draft.semester} onChange={e=>update({semester:Number(e.target.value),sourceBookId:null})}>{Array.from({length:Math.min(12,data?.program.semestersCount||2)},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></label>
+              <label className={fieldClass}>الكتاب المقرر<select className={selectClass} disabled={!!draft.unitId} value={draft.sourceBookId||''} onChange={e=>update({sourceBookId:e.target.value||null})}><option value="">دون كتاب محدد (إن سمحت الخطة)</option>{data?.books.filter(b=>b.semester==null||b.semester===draft.semester||b.id===draft.sourceBookId).map(b=><option key={b.id} value={b.id}>{b.title}</option>)}</select></label>
+              <Lines label="أهداف التعلم" value={draft.objectives} onChange={objectives=>update({objectives})}/>
+              {draft.content.map((s,i)=><div key={i} className="space-y-2 rounded-lg border p-3"><label className={fieldClass}>عنوان المحور {i+1}<Input value={s.heading} onChange={e=>update({content:draft.content.map((v,j)=>i===j?{...v,heading:e.target.value}:v)})}/></label><label className={fieldClass}>الشرح والمحتوى<Textarea rows={5} value={s.body} onChange={e=>update({content:draft.content.map((v,j)=>i===j?{...v,body:e.target.value}:v)})}/></label><Lines label="مراجع الصفحات (اختياري)" value={s.pageRefs||[]} onChange={pageRefs=>update({content:draft.content.map((v,j)=>i===j?{...v,pageRefs}:v)})}/><Button type="button" variant="outline" disabled={draft.content.length<=1} onClick={()=>update({content:draft.content.filter((_,j)=>j!==i)})}>إزالة المحور</Button></div>)}
+              <Button type="button" variant="outline" disabled={draft.content.length>=12} onClick={()=>update({content:[...draft.content,{heading:'',body:'',pageRefs:[]}]})}>إضافة محور محتوى</Button>
+            </section>
+            <section className="space-y-3 border-t pt-4"><h4 className="font-black">٢. الدليل الدراسي</h4>
+              <label className={fieldClass}>عنوان الدليل<Input value={draft.guide.title} onChange={e=>updateGuide({title:e.target.value})}/></label>
+              <label className={fieldClass}>نظرة عامة<Textarea value={draft.guide.overview} onChange={e=>updateGuide({overview:e.target.value})}/></label>
+              <Lines label="أهداف الدليل" value={draft.guide.objectives} onChange={objectives=>updateGuide({objectives})}/>
+              <Lines label="المصطلحات والمفاهيم" value={draft.guide.keyTerms} onChange={keyTerms=>updateGuide({keyTerms})}/>
+              {draft.guide.sections.map((s,i)=><div key={i} className="space-y-2 rounded-lg border p-3"><label className={fieldClass}>محور الدليل {i+1}<Input value={s.title} onChange={e=>updateGuide({sections:draft.guide.sections.map((v,j)=>i===j?{...v,title:e.target.value}:v)})}/></label><label className={fieldClass}>ملخص المحور<Textarea value={s.summary} onChange={e=>updateGuide({sections:draft.guide.sections.map((v,j)=>i===j?{...v,summary:e.target.value}:v)})}/></label><Lines label="مخرجات المحور" value={s.outcomes} onChange={outcomes=>updateGuide({sections:draft.guide.sections.map((v,j)=>i===j?{...v,outcomes}:v)})}/><Lines label="مراجع الصفحات (اختياري)" value={s.pageRefs||[]} onChange={pageRefs=>updateGuide({sections:draft.guide.sections.map((v,j)=>i===j?{...v,pageRefs}:v)})}/><Button type="button" variant="outline" disabled={draft.guide.sections.length<=1} onClick={()=>updateGuide({sections:draft.guide.sections.filter((_,j)=>i!==j)})}>إزالة المحور</Button></div>)}
+              <Button type="button" variant="outline" disabled={draft.guide.sections.length>=20} onClick={()=>updateGuide({sections:[...draft.guide.sections,{title:'',summary:'',outcomes:[],pageRefs:[]}]})}>إضافة محور للدليل</Button>
+              <Lines label="الأنشطة والتطبيقات" value={draft.guide.activities} onChange={activities=>updateGuide({activities})}/>
+              <Lines label="أسئلة النقاش والمراجعة" value={draft.guide.discussionQuestions} onChange={discussionQuestions=>updateGuide({discussionQuestions})}/>
+            </section>
+            <section className="space-y-3 border-t pt-4"><h4 className="font-black">٣. امتحان الوحدة ومفتاح التصحيح</h4>
+              <label className={fieldClass}>عنوان الامتحان<Input value={draft.exam.title} onChange={e=>updateExam({title:e.target.value})}/></label>
+              <label className={fieldClass}>حد النجاح (%)<Input type="number" min={1} max={100} disabled={!!draft.unitId} value={draft.exam.passScore} onChange={e=>updateExam({passScore:Number(e.target.value)})}/></label>
+              {draft.exam.questions.map((q,i)=><div key={i} className="space-y-2 rounded-lg border p-3"><p className="font-black">سؤال {i+1}</p><label className={fieldClass}>نوع السؤال<select className={selectClass} value={q.type} onChange={e=>{const type=e.target.value as Q['type'];updateQ(i,{type,options:type==='TF'?['صح','خطأ']:type==='MCQ'?['','']:[],correctAnswer:type==='MCQ'||type==='TF'?'0':null})}}><option value="MCQ">اختيار من متعدد</option><option value="TF">صح أو خطأ</option><option value="SHORT">إجابة قصيرة</option><option value="ESSAY">مقالي</option></select></label>
+                <label className={fieldClass}>نص السؤال<Textarea value={q.text} onChange={e=>updateQ(i,{text:e.target.value})}/></label>
+                {(q.type==='MCQ'||q.type==='TF')?<><Lines label="خيارات الإجابة" value={q.options} onChange={options=>updateQ(i,{options})}/><label className={fieldClass}>الإجابة الصحيحة<select className={selectClass} value={q.correctAnswer??''} onChange={e=>updateQ(i,{correctAnswer:e.target.value})}><option value="">حدد الإجابة</option>{q.options.map((o,j)=><option key={j} value={String(j)}>{o||'الخيار '+(j+1)}</option>)}</select></label></>:<><label className={fieldClass}>الإجابة النموذجية<Textarea value={q.modelAnswer||''} onChange={e=>updateQ(i,{modelAnswer:e.target.value})}/></label><label className={fieldClass}>معايير التصحيح<Textarea value={q.rubric||''} onChange={e=>updateQ(i,{rubric:e.target.value})}/></label></>}
+                <label className={fieldClass}>الدرجة<Input type="number" min={1} max={50} value={q.points} onChange={e=>updateQ(i,{points:Number(e.target.value)})}/></label><Button type="button" variant="outline" disabled={draft.exam.questions.length<=3} onClick={()=>updateExam({questions:draft.exam.questions.filter((_,j)=>j!==i)})}>حذف السؤال</Button></div>)}
+              <Button type="button" variant="outline" disabled={draft.exam.questions.length>=20} onClick={()=>updateExam({questions:[...draft.exam.questions,emptyQ()]})}>إضافة سؤال</Button>
+            </section>
+            <label className="flex items-start gap-2 rounded-md bg-amber-50 p-3 text-sm"><input type="checkbox" checked={draft.reviewedExam} onChange={e=>setDraft(d=>d?{...d,reviewedExam:e.target.checked}:d)}/>راجعت امتحان الوحدة والأسئلة والإجابات النموذجية وتأكدت من مطابقتها للأهداف والمحتوى الحالي.</label>
+            <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={draft.acknowledgeShared} onChange={e=>setDraft(d=>d?{...d,acknowledgeShared:e.target.checked}:d)}/>أؤكد أن هذا التعديل للمنهج المشترك للبرنامج، وليس لدفعة واحدة.</label>
+            <Button type="button" className="w-full" disabled={busy||!draft.reviewedExam||!draft.acknowledgeShared} onClick={()=>void save()}>{busy?'جارٍ الحفظ…':'حفظ الوحدة وامتحانها'}</Button>
+            <p className="text-xs text-slate-600">يبقى دليل الدراسة في مراجعة الإدارة وفق قواعد النشر الحالية، وتحفظ المحاولات السابقة.</p>
+          </fieldset>
+        </>}
+      </DialogContent>
+    </Dialog>
+  </CardContent></Card>
+}
