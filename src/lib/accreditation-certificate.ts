@@ -160,9 +160,7 @@ export function portalCardHolderName(
   return accreditationHolderName(contract)
 }
 
-// الاعتماد «ساري» ما لم تكن كل شهادات اعتماده ملغية: شهادة ملغية
-// وحدها لا تُبقي البطاقة تدّعي السريان. بلا شهادة بعد (اعتماد
-// مقبول بانتظار الإصدار) يبقى سارياً، ووجود شهادة سارية واحدة يكفي.
+// تثبت حالة الإلغاء عندما تكون كل شهادات الاعتماد الصادرة ملغاة.
 export function portalAccreditationRevoked(
   certificates: Array<{
     type?: string | null
@@ -172,4 +170,18 @@ export function portalAccreditationRevoked(
 ): boolean {
   const accreditation = certificates.filter((c) => c.type === 'ACCREDITATION')
   return accreditation.length > 0 && accreditation.every(portalCertificateRevoked)
+}
+
+// 'Approved' describes the application, not a credential that has not
+// been issued yet. Only a valid accreditation certificate earns ACTIVE.
+export function portalAccreditationStatus(
+  certificates: Array<{
+    type?: string | null
+    valid?: boolean | null
+    revokedAt?: string | Date | null
+  }>,
+): 'ACTIVE' | 'REVOKED' | 'PENDING_ISSUE' {
+  const current = certificates.filter((c) => c.type === 'ACCREDITATION')
+  if (current.some((c) => c.valid === true && !portalCertificateRevoked(c))) return 'ACTIVE'
+  return portalAccreditationRevoked(current) ? 'REVOKED' : 'PENDING_ISSUE'
 }

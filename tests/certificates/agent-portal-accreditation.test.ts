@@ -291,7 +291,7 @@ describe('portal card name and revocation state (live QA 2026-12-08)', () => {
     ])).toBe('اسم ملغي وحيد')
   })
 
-  test('revoked-only accreditation is not ساري; valid or unissued stays ساري', () => {
+  test('the revocation predicate is true only for revoked issued accreditations', () => {
     expect(lib.portalAccreditationRevoked([
       { type: 'ACCREDITATION', valid: false, revokedAt: '2026-12-08' },
     ])).toBe(true)
@@ -308,11 +308,21 @@ describe('portal card name and revocation state (live QA 2026-12-08)', () => {
     expect(lib.portalCertificateRevoked({ valid: true, revokedAt: null })).toBe(false)
   })
 
+  test('an approved request without an issued accreditation is not shown as active', () => {
+    const valid = { type: 'ACCREDITATION', valid: true }
+    const revoked = { type: 'ACCREDITATION', valid: false }
+    expect(lib.portalAccreditationStatus([])).toBe('PENDING_ISSUE')
+    expect(lib.portalAccreditationStatus([{ type: 'PROGRAM_COMPLETION', valid: true }])).toBe('PENDING_ISSUE')
+    expect(lib.portalAccreditationStatus([revoked])).toBe('REVOKED')
+    expect(lib.portalAccreditationStatus([revoked, valid])).toBe('ACTIVE')
+  })
+
   test('portal component renders revoked state, no print for revoked cert', async () => {
     const { readFileSync } = await import('node:fs')
     const tab = readFileSync('src/components/aact/AgentPortalTab.tsx', 'utf8')
     expect(tab).toContain('portalCardHolderName(contract, certificates)')
     expect(tab).toContain('اعتماد ملغي')
+    expect(tab).toContain('طلب مقبول، بانتظار إصدار الشهادة')
     expect(tab).toContain('شهادة ملغاة')
     expect(tab).toContain('portalCertificateRevoked(c) ?')
   })

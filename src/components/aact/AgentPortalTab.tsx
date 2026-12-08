@@ -10,7 +10,7 @@ import { useToast } from '@/hooks/use-toast'
 import { CertificateDialog, CertificateData } from '@/components/aact/CertificateDialog'
 import {
   accreditationTypeLabel,
-  portalAccreditationRevoked,
+  portalAccreditationStatus,
   portalCardHolderName,
   portalCertificateRevoked,
   portalViewKind,
@@ -150,8 +150,8 @@ export function AgentPortalTab() {
   // فقط — بلا عقد تمثيل ولا عمولات ولا مستحقات، فتلك صفحة الممثلين.
   if (portalViewKind(contract.kind) === 'ACCREDITATION') {
     const holderName = portalCardHolderName(contract, certificates)
-    const accreditationRevoked = portalAccreditationRevoked(certificates)
-    const validCertificates = certificates.filter((c) => !portalCertificateRevoked(c))
+    const accreditationStatus = portalAccreditationStatus(certificates)
+    const validCertificates = certificates.filter((c) => c.type === 'ACCREDITATION' && c.valid === true && !portalCertificateRevoked(c))
     const cards = certificates.filter((c) => c.hasConsultantCard && c.id)
     return (
       <div className="mt-6 space-y-5">
@@ -171,10 +171,12 @@ export function AgentPortalTab() {
                   )}
                 </div>
               </div>
-              {accreditationRevoked ? (
+              {accreditationStatus === 'REVOKED' ? (
                 <Badge className="bg-red-100 text-red-700 hover:bg-red-100">اعتماد ملغي</Badge>
-              ) : (
+              ) : accreditationStatus === 'ACTIVE' ? (
                 <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100">اعتماد ساري</Badge>
+              ) : (
+                <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100">طلب مقبول، بانتظار إصدار الشهادة</Badge>
               )}
             </div>
 
