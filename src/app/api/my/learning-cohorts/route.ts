@@ -146,6 +146,31 @@ export async function GET() {
         Boolean(a.programId && !waitingAdmissionIds.has(a.id) && !enrolledProgramIds.has(a.programId)),
     )
 
+    // Also include recently switched-to-AI admissions that are still in AWAITING_TUITION
+    // without an activated enrollment (e.g. if post-switch finalization hit a transient fault)
+    // so reloading never loses visibility of the saved AI mode or the resume-activation action.
+    const switchedPendingApps = await db.admissionApplication.findMany({
+      where: {
+        userId: actor.id,
+        studyModeChoice: STUDENT_STUDY_MODES.AI_SELF_STUDY,
+        initialStudyModeChoice: STUDENT_STUDY_MODES.HUMAN_LECTURER,
+        studyModeSwitchedAt: { not: null },
+        status: 'AWAITING_TUITION',
+        programId: { not: null },
+      },
+      select: {
+        id: true,
+        programId: true,
+        program: true,
+        programRef: { select: { titleAr: true } },
+      },
+      orderBy: { studyModeSwitchedAt: 'desc' },
+    })
+    const activeSwitchedPending = switchedPendingApps.filter(
+      (a): a is typeof a & { programId: string } =>
+        Boolean(a.programId && !waitingAdmissionIds.has(a.id) && !enrolledProgramIds.has(a.programId)),
+    )
+
     // Reuse canonical waiting eligibility (pending refund guard + net non-refunded receipts)
     // strictly within the authenticated student's own scope; never expose raw invoices/appeals.
     const eligibleIds = new Set<string>()
@@ -153,6 +178,7 @@ export async function GET() {
     const allWaitingItems = [
       ...ownWaiting.map((w) => ({ admissionId: w.admissionId, userId: actor.id, programId: w.programId })),
       ...activePrePlan.map((a) => ({ admissionId: a.id, userId: actor.id, programId: a.programId })),
+      ...activeSwitchedPending.map((a) => ({ admissionId: a.id, userId: actor.id, programId: a.programId })),
     ]
     const programIds = [...new Set(allWaitingItems.map((w) => w.programId))]
     for (const pid of programIds) {
@@ -188,6 +214,7 @@ export async function GET() {
         admissionId: w.admissionId,
         studyModeChoice: w.admission.studyModeChoice || null,
         canSwitchToAiSelfStudy,
+        canResumeAiActivation: false,
         refundBlocked,
         programId: w.programId,
         programTitle: w.plan.program.titleAr,
@@ -217,6 +244,7 @@ export async function GET() {
         admissionId: a.id,
         studyModeChoice: STUDENT_STUDY_MODES.HUMAN_LECTURER,
         canSwitchToAiSelfStudy: !refundBlocked,
+        canResumeAiActivation: false,
         refundBlocked,
         programId: a.programId,
         programTitle: a.programRef?.titleAr || a.program,
@@ -227,8 +255,30 @@ export async function GET() {
       }
     })
 
+    const switchedPendingReservations = activeSwitchedPending.map((a) => {
+      const refundBlocked = refundBlockedProgramIds.has(a.programId)
+      const financiallyEligible = eligibleIds.has(a.id)
+      return {
+        financiallyEligible,
+        activatedAt: null,
+        teachingMode: null,
+        enrollmentId: 'switched:' + a.id,
+        admissionId: a.id,
+        studyModeChoice: STUDENT_STUDY_MODES.AI_SELF_STUDY,
+        canSwitchToAiSelfStudy: false,
+        canResumeAiActivation: financiallyEligible && !refundBlocked,
+        refundBlocked,
+        programId: a.programId,
+        programTitle: a.programRef?.titleAr || a.program,
+        title: 'تم التحويل للدراسة بالذكاء الاصطناعي — بانتظار التفعيل',
+        status: 'SWITCHED_ACTIVATION_PENDING',
+        scheduledStartAt: null,
+        waiting: false,
+      }
+    })
+
     return NextResponse.json(
-      { cohorts: [...cohorts, ...reservations, ...prePlanReservations] },
+      { cohorts: [...cohorts, ...reservations, ...prePlanReservations, ...switchedPendingReservations] },
       { headers: { 'Cache-Control': 'private, no-store' } },
     )
   } catch (error) {

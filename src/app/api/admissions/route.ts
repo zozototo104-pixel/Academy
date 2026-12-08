@@ -844,6 +844,17 @@ export async function GET(req: NextRequest) {
         !waitingReg?.activatedAt &&
         !refundBlocked
       )
+      const canResumeAiActivation = Boolean(
+        viewerUser?.role === 'STUDENT' &&
+        studentOwnsAdmission(viewerUser as any, app) &&
+        isStudyProgram &&
+        app.studyModeChoice === STUDENT_STUDY_MODES.AI_SELF_STUDY &&
+        app.initialStudyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER &&
+        app.studyModeSwitchedAt != null &&
+        app.status === 'AWAITING_TUITION' &&
+        !hasEnrollment &&
+        !refundBlocked
+      )
       const documentReplacementRequest = extractAdmissionDocumentReplacement(app.notes)
       const docRequirements = resolveProgramAdmissionDocumentRequirements(app.programRef, (app.files || []).map((f: any) => f.docType))
       return {
@@ -864,6 +875,7 @@ export async function GET(req: NextRequest) {
       hasPaidRefund,
       refundBlocked,
       canSwitchToAiSelfStudy,
+      canResumeAiActivation,
       serviceWorkflow,
       cohortRegistration,
       status: app.status,

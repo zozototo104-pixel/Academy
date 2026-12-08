@@ -268,12 +268,23 @@ export async function POST(req: NextRequest) {
     // If the student was already in AWAITING_TUITION with settled tuition / approved installment / full grant,
     // activate AI self-study enrollment automatically through the canonical settlement finalizer.
     // Unpaid or refunded students remain cleanly in AWAITING_TUITION without premature activation.
+    // If post-commit activation encounters a transient fault, NEVER mask the already-committed switch
+    // with a generic 500: truthfully report saved AI mode, activationPending=true, and resume path.
+    let activationError: string | null = null
     if (outcome.shouldFinalize) {
-      await finalizeAdmissionAfterSettlement(db, outcome.admissionId, {
-        source: 'PAYMENT',
-        resume: true,
-        actor: { id: actor.id, name: actor.name },
-      })
+      const blockedNow = await cohortRefundBlockedUsers(db, outcome.programId, [actor.id])
+      if (!blockedNow.has(actor.id)) {
+        try {
+          await finalizeAdmissionAfterSettlement(db, outcome.admissionId, {
+            source: 'PAYMENT',
+            resume: true,
+            actor: { id: actor.id, name: actor.name },
+          })
+        } catch (err) {
+          console.error('study-mode-switch post-commit finalization failed:', err)
+          activationError = 'تم حفظ التحويل للدراسة بالذكاء الاصطناعي وتحرير مقعد الانتظار بنجاح، لكن تعذر إكمال التفعيل الآلي الآن. يمكنك إعادة محاولة التفعيل دون أي رسوم.'
+        }
+      }
     }
 
     const [finalApp, finalEnrollment] = await Promise.all([
@@ -287,6 +298,9 @@ export async function POST(req: NextRequest) {
       }),
     ])
 
+    const activated = Boolean(finalEnrollment && ['ACTIVE', 'COMPLETED'].includes(finalEnrollment.status))
+    const activationPending = Boolean(outcome.shouldFinalize && !activated && (finalApp?.status || outcome.status) === 'AWAITING_TUITION')
+
     return NextResponse.json({
       ok: true,
       alreadySwitched: outcome.alreadySwitched,
@@ -297,7 +311,10 @@ export async function POST(req: NextRequest) {
       initialStudyModeChoice: finalApp?.initialStudyModeChoice || STUDENT_STUDY_MODES.HUMAN_LECTURER,
       studyModeSwitchedAt: finalApp?.studyModeSwitchedAt || null,
       status: finalApp?.status || outcome.status,
-      activated: Boolean(finalEnrollment && ['ACTIVE', 'COMPLETED'].includes(finalEnrollment.status)),
+      activated,
+      activationPending,
+      canResumeActivation: activationPending,
+      activationError,
       enrollmentId: finalEnrollment?.id || null,
       enrollmentStudyMode: finalEnrollment?.studyMode || null,
     })

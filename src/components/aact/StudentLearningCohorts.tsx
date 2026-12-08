@@ -15,10 +15,11 @@ type StudentCohort = {
   programId: string
   programTitle: string
   title: string
-  status: 'COLLECTING' | 'RECOMMENDED' | 'SCHEDULE_APPROVED' | 'UNDER_REVIEW' | 'WAITING' | 'WAITING_PREPARATION' | 'STARTED'
+  status: 'COLLECTING' | 'RECOMMENDED' | 'SCHEDULE_APPROVED' | 'UNDER_REVIEW' | 'WAITING' | 'WAITING_PREPARATION' | 'SWITCHED_ACTIVATION_PENDING' | 'STARTED'
   teachingMode?: TeachingMode | null
   studyModeChoice?: string | null
   canSwitchToAiSelfStudy?: boolean
+  canResumeAiActivation?: boolean
   refundBlocked?: boolean
   scheduledStartAt: string | null
   activatedAt?: string | null
@@ -33,6 +34,7 @@ const labels: Record<StudentCohort['status'], string> = {
   UNDER_REVIEW: 'قيد مراجعة الخطة',
   WAITING: 'بانتظار الدفعة',
   WAITING_PREPARATION: 'بانتظار تجهيز المسار البشري',
+  SWITCHED_ACTIVATION_PENDING: 'تم التحويل للذكاء الاصطناعي — بانتظار التفعيل',
   STARTED: 'بدأت الدراسة',
 }
 
@@ -63,24 +65,33 @@ export function StudentLearningCohorts() {
     return () => window.clearTimeout(timer)
   }, [load])
 
-  const confirmSwitchToAi = async () => {
-    if (!switchTarget) return
-    const targetAdmissionId = switchTarget.admissionId || (switchTarget.enrollmentId.startsWith('waiting:') ? switchTarget.enrollmentId.slice('waiting:'.length) : null)
+  const executeSwitchOrResume = async (target: StudentCohort) => {
+    const targetAdmissionId =
+      target.admissionId ||
+      (target.enrollmentId.startsWith('waiting:')
+        ? target.enrollmentId.slice('waiting:'.length)
+        : target.enrollmentId.startsWith('switched:')
+          ? target.enrollmentId.slice('switched:'.length)
+          : null)
     if (!targetAdmissionId) return
     setSwitchBusy(true)
     setSwitchError('')
     setSwitchNotice('')
     try {
-      const res = await api<{ activated?: boolean }>('/api/my/study-mode-switch', {
+      const res = await api<{ activated?: boolean; activationPending?: boolean; activationError?: string | null }>('/api/my/study-mode-switch', {
         method: 'POST',
         body: JSON.stringify({ admissionId: targetAdmissionId, targetMode: 'AI_SELF_STUDY' }),
       })
       setSwitchTarget(null)
-      setSwitchNotice(
-        res.activated
-          ? 'تم التحويل مجاناً إلى الدراسة بالذكاء الاصطناعي وتفعيل قيدك الدراسي بنجاح — حدّث بوابة الطالب للبدء.'
-          : 'تم التحويل مجاناً إلى الدراسة بالذكاء الاصطناعي بنجاح. سيُفعَّل تسجيلك تلقائياً فور استيفاء الرسوم الدراسية.',
-      )
+      if (res.activationError) {
+        setSwitchError(res.activationError)
+      } else {
+        setSwitchNotice(
+          res.activated
+            ? 'تم التحويل مجاناً إلى الدراسة بالذكاء الاصطناعي وتفعيل قيدك الدراسي بنجاح — حدّث بوابة الطالب للبدء.'
+            : 'تم التحويل مجاناً إلى الدراسة بالذكاء الاصطناعي بنجاح. سيُفعَّل تسجيلك تلقائياً فور استيفاء الرسوم الدراسية.',
+        )
+      }
       await load()
     } catch (err: any) {
       setSwitchError(err?.message || 'تعذر تنفيذ التحويل حالياً')
@@ -89,8 +100,13 @@ export function StudentLearningCohorts() {
     }
   }
 
+  const confirmSwitchToAi = async () => {
+    if (!switchTarget) return
+    await executeSwitchOrResume(switchTarget)
+  }
+
   if (loading && rows.length === 0) return null
-  if (!failed && rows.length === 0 && !switchNotice) return null
+  if (!failed && rows.length === 0 && !switchNotice && !switchError) return null
 
   return (
     <Card className="mb-5 min-w-0 border-[#0f2b46]/10" dir="rtl">
@@ -106,7 +122,9 @@ export function StudentLearningCohorts() {
           <StudentLearningCohortRow
             key={c.enrollmentId}
             cohort={c}
+            busy={switchBusy}
             onRequestSwitch={c.canSwitchToAiSelfStudy ? () => { setSwitchError(''); setSwitchTarget(c) } : undefined}
+            onResumeActivation={c.canResumeAiActivation ? () => { void executeSwitchOrResume(c) } : undefined}
           />
         ))}
         <p className="text-xs leading-6 text-slate-600">التسجيلات النشطة القائمة تستمر دون تغيير. عند إطلاق الدفعة الجديدة، حدّث بوابة الطالب للوصول إلى التسجيل الدراسي.</p>
@@ -133,7 +151,17 @@ export function StudentLearningCohorts() {
   )
 }
 
-export function StudentLearningCohortRow({ cohort: c, onRequestSwitch }: { cohort: StudentCohort; onRequestSwitch?: () => void }) {
+export function StudentLearningCohortRow({
+  cohort: c,
+  busy,
+  onRequestSwitch,
+  onResumeActivation,
+}: {
+  cohort: StudentCohort
+  busy?: boolean
+  onRequestSwitch?: () => void
+  onResumeActivation?: () => void
+}) {
   const admissionId = c.admissionId || (c.waiting && c.enrollmentId.startsWith('waiting:') ? c.enrollmentId.slice('waiting:'.length) : null)
   const modeLabel = approvedTeachingModeLabel(c.teachingMode)
   return (
@@ -147,18 +175,28 @@ export function StudentLearningCohortRow({ cohort: c, onRequestSwitch }: { cohor
         <p className="text-sm">{c.financiallyEligible ? 'المتطلبات المالية مستوفاة' : 'المتطلبات المالية غير مستوفاة حاليًا'}</p>
       )}
       {c.waiting && <p className="text-xs leading-6 text-slate-700">لم يبدأ تسجيل الدراسة بعد؛ لا تُحتسب مدة الانتظار من مدة البرنامج.</p>}
+      {c.status === 'SWITCHED_ACTIVATION_PENDING' && (
+        <p className="text-xs leading-6 text-amber-800">تم حفظ التحويل للدراسة بالذكاء الاصطناعي وتحرير مقعد الانتظار دون أي رسوم؛ يمكنك استكمال التفعيل مباشرة دون إعادة حجز.</p>
+      )}
       {c.scheduledStartAt && <p className="text-sm">الموعد المعتمد: {new Date(c.scheduledStartAt).toLocaleString('ar-EG')}</p>}
       {c.status === 'STARTED' && c.activatedAt && (
         <p className="text-sm">بداية الدراسة الفعلية: <time dateTime={c.activatedAt}>{new Date(c.activatedAt).toLocaleString('ar-EG')}</time></p>
       )}
       {c.canSwitchToAiSelfStudy && onRequestSwitch && (
         <div className="pt-1">
-          <Button type="button" size="sm" variant="outline" onClick={onRequestSwitch} className="border-[#0f2b46]/30 text-xs font-extrabold text-[#0f2b46]">
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onRequestSwitch} className="border-[#0f2b46]/30 text-xs font-extrabold text-[#0f2b46]">
             التحويل مجاناً إلى الدراسة بالذكاء الاصطناعي
           </Button>
         </div>
       )}
-      {admissionId && c.status !== 'WAITING_PREPARATION' && <StudentLearningWaitingRequests admissionId={admissionId} />}
+      {c.canResumeAiActivation && onResumeActivation && (
+        <div className="pt-1">
+          <Button type="button" size="sm" disabled={busy} onClick={onResumeActivation} className="bg-[#0f2b46] text-xs font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
+            {busy ? 'جارٍ التفعيل…' : 'استكمال تفعيل الدراسة بالذكاء الاصطناعي'}
+          </Button>
+        </div>
+      )}
+      {admissionId && c.status !== 'WAITING_PREPARATION' && c.status !== 'SWITCHED_ACTIVATION_PENDING' && <StudentLearningWaitingRequests admissionId={admissionId} />}
     </div>
   )
 }

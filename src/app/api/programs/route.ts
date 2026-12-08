@@ -91,6 +91,7 @@ async function loadHumanTrackStatusMap(programs: any[]) {
     hasSupervisor: boolean
     teachingMode: string | null
     cohortReady: boolean
+    cohortStatus: string | null
     scheduledStartAt: string | null
     maximumStudents: number | null
     availableSeats: number | null
@@ -153,12 +154,14 @@ async function loadHumanTrackStatusMap(programs: any[]) {
     const best = matching[0] || null
     const occupied = best ? (countByCohort.get(best.id) || 0) : 0
     const maxSeats = best && typeof best.maximumStudents === 'number' ? best.maximumStudents : null
+    const hasApprovedSchedule = Boolean(best && best.status === 'SCHEDULE_APPROVED' && best.scheduledStartAt)
     map.set(p.id, {
       planReady: true,
       hasSupervisor: true,
       teachingMode: p.learningPlan?.teachingMode || null,
-      cohortReady: Boolean(best),
-      scheduledStartAt: best?.status === 'SCHEDULE_APPROVED' && best.scheduledStartAt ? best.scheduledStartAt.toISOString() : null,
+      cohortReady: hasApprovedSchedule,
+      cohortStatus: best?.status ?? null,
+      scheduledStartAt: hasApprovedSchedule && best?.scheduledStartAt ? best.scheduledStartAt.toISOString() : null,
       maximumStudents: maxSeats,
       availableSeats: maxSeats != null ? Math.max(0, maxSeats - occupied) : null,
     })
@@ -344,6 +347,7 @@ export async function GET(req: NextRequest) {
               hasSupervisor: Boolean(row.learningPlan?.supervisorId),
               teachingMode: null,
               cohortReady: false,
+              cohortStatus: null,
               scheduledStartAt: null,
               maximumStudents: null,
               availableSeats: null,

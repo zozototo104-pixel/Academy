@@ -24,6 +24,7 @@ const studentHumanReady = { id: tag + '-hum2', role: 'STUDENT', name: 'Student H
 const studentSwitch = { id: tag + '-sw1', role: 'STUDENT', name: 'Student Switch', email: tag + '-sw1@aact.test', emailVerifiedAt: new Date() }
 const studentRace = { id: tag + '-race1', role: 'STUDENT', name: 'Student Race', email: tag + '-race1@aact.test', emailVerifiedAt: new Date() }
 const studentBuddy = { id: tag + '-race2', role: 'STUDENT', name: 'Student Buddy', email: tag + '-race2@aact.test', emailVerifiedAt: new Date() }
+const studentFault = { id: tag + '-fault1', role: 'STUDENT', name: 'Student Fault Recovery', email: tag + '-fault1@aact.test', emailVerifiedAt: new Date() }
 
 const users = [
   admin,
@@ -35,6 +36,7 @@ const users = [
   studentSwitch,
   studentRace,
   studentBuddy,
+  studentFault,
 ]
 
 const unprepProgramId = tag + '-prog-unprep'
@@ -45,12 +47,47 @@ const readyCohortId = tag + '-coh-ready'
 const raceCohortId = tag + '-coh-race'
 const selfCohortId = tag + '-coh-self'
 const tradBookId = tag + '-book-trad'
+const unlinkedDraftBookId = tag + '-book-unlinked-draft'
 const milestoneBookId = tag + '-book-milestone'
 const milestoneId = tag + '-ms-1'
 
 let actor: any = admin
+let failNextEnrollmentCreate = false
 
-mock.module('@/lib/db', () => ({ db }))
+function wrapFaultyDb<T extends object>(client: T): T {
+  return new Proxy(client, {
+    get(target: any, prop: string | symbol) {
+      if (prop === 'enrollment') {
+        return new Proxy(target.enrollment, {
+          get(eTarget: any, eProp: string | symbol) {
+            if (eProp === 'create') {
+              return async (...args: any[]) => {
+                if (failNextEnrollmentCreate) {
+                  failNextEnrollmentCreate = false
+                  throw new Error('INJECTED_POST_SWITCH_ACTIVATION_FAULT')
+                }
+                return eTarget.create(...args)
+              }
+            }
+            const v = eTarget[eProp]
+            return typeof v === 'function' ? v.bind(eTarget) : v
+          },
+        })
+      }
+      if (prop === '$transaction') {
+        return (fn: any, opts?: any) =>
+          typeof fn === 'function'
+            ? target.$transaction((tx: any) => fn(wrapFaultyDb(tx)), opts)
+            : target.$transaction(fn, opts)
+      }
+      const val = target[prop]
+      return typeof val === 'function' ? val.bind(target) : val
+    },
+  })
+}
+
+const dbForRoutes = wrapFaultyDb(db)
+mock.module('@/lib/db', () => ({ db: dbForRoutes }))
 mock.module('@/lib/auth', () => ({
   requireUser: async () => actor,
   requireAdmin: async () => {
@@ -251,6 +288,13 @@ beforeAll(async () => {
         availableToLegacyStudents: true,
       },
       {
+        id: unlinkedDraftBookId,
+        programId: humanPlanProgramId,
+        title: 'كتاب مسودة غير مصنّف ولا مرتبط بمرحلة',
+        semester: 1,
+        availableToLegacyStudents: false,
+      },
+      {
         id: milestoneBookId,
         programId: humanPlanProgramId,
         title: 'ملف دفعة بشرية حصري غير مفرج عنه',
@@ -341,13 +385,16 @@ test('1) Unprepared program: AI activates traditionally, Human waits without fak
     hasSupervisor: false,
     teachingMode: null,
     cohortReady: false,
+    cohortStatus: null,
     scheduledStartAt: null,
     maximumStudents: null,
     availableSeats: null,
   })
   expect(readyProg?.humanTrackStatus?.planReady).toBe(true)
   expect(readyProg?.humanTrackStatus?.hasSupervisor).toBe(true)
-  expect(readyProg?.humanTrackStatus?.cohortReady).toBe(true)
+  expect(readyProg?.humanTrackStatus?.cohortReady).toBe(false)
+  expect(readyProg?.humanTrackStatus?.cohortStatus).toBe('COLLECTING')
+  expect(readyProg?.humanTrackStatus?.scheduledStartAt).toBeNull()
   expect(readyProg?.humanTrackStatus?.maximumStudents).toBe(2)
   expect(readyProg?.humanTrackStatus?.availableSeats).toBe(2)
   expect(svcProg?.humanTrackStatus).toBeUndefined()
@@ -613,8 +660,9 @@ test('2) Approved human plan: AI skips waiting & sees traditional books without 
     select: { id: true },
   })
   const aiBookIds = aiVisibleBooks.map((b) => b.id)
-  expect(aiBookIds).toContain(tradBookId)
+  expect(aiBookIds).toEqual([tradBookId])
   expect(aiBookIds).not.toContain(milestoneBookId)
+  expect(aiBookIds).not.toContain(unlinkedDraftBookId)
 
   // Human student stays in LearningWaitingRegistration with ZERO enrollment and ZERO book visibility!
   const hum2Waiting = await db.learningWaitingRegistration.findUnique({ where: { admissionId: hum2AppId } })
@@ -755,6 +803,18 @@ test('4) True Concurrency Race: simultaneous student switch vs admin cohort laun
     },
   })
 
+  // Now that a SCHEDULE_APPROVED cohort with an approved start date exists on humanPlanProgramId,
+  // GET /api/programs must report cohortReady=true with its real scheduledStartAt and availableSeats.
+  const approvedProgRes = await programsApi.GET(new NextRequest('http://localhost/api/programs?summary=1'))
+  const approvedProgJson = await approvedProgRes.json()
+  const approvedReadyProg = approvedProgJson.programs.find((p: any) => p.id === humanPlanProgramId)
+  expect(approvedReadyProg?.humanTrackStatus?.planReady).toBe(true)
+  expect(approvedReadyProg?.humanTrackStatus?.cohortReady).toBe(true)
+  expect(approvedReadyProg?.humanTrackStatus?.cohortStatus).toBe('SCHEDULE_APPROVED')
+  expect(approvedReadyProg?.humanTrackStatus?.scheduledStartAt).not.toBeNull()
+  expect(approvedReadyProg?.humanTrackStatus?.maximumStudents).toBe(5)
+  expect(approvedReadyProg?.humanTrackStatus?.availableSeats).toBe(5)
+
   const raceAppId = appId(studentRace)
   const buddyAppId = appId(studentBuddy)
   await seedPaidAdmission({
@@ -840,4 +900,86 @@ test('4) True Concurrency Race: simultaneous student switch vs admin cohort laun
     )
     expect(postLaunchSwitch.status).toBe(409)
   }
+})
+
+test('5) Post-switch activation fault recovery: preserves saved AI_SELF_STUDY + released seat, exposes resume path in tracking and my/learning-cohorts, and retry activates strictly one enrollment with zero fee', async () => {
+  if (!url) return
+
+  const faultAppId = appId(studentFault)
+  await seedPaidAdmission({
+    id: faultAppId,
+    user: studentFault,
+    programId: humanPlanProgramId,
+    programTitle: 'برنامج بخطة بشرية معتمدة ' + tag,
+    studyModeChoice: 'HUMAN_LECTURER',
+  })
+  await settlePayment.finalizeAdmissionAfterSettlement(db, faultAppId, { source: 'PAYMENT', resume: true })
+
+  // Inject a one-time post-commit activation fault during the student's free switch.
+  actor = studentFault
+  failNextEnrollmentCreate = true
+  const firstSwitchRes = await switchApi.POST(
+    new NextRequest('http://localhost/api/my/study-mode-switch', {
+      method: 'POST',
+      body: JSON.stringify({ admissionId: faultAppId, targetMode: 'AI_SELF_STUDY', reason: 'اختبار تعافي التفعيل' }),
+    }),
+  )
+  expect(firstSwitchRes.status).toBe(200)
+  const firstJson = await firstSwitchRes.json()
+  expect(firstJson.ok).toBe(true)
+  expect(firstJson.feeCents).toBe(0)
+  expect(firstJson.studyModeChoice).toBe('AI_SELF_STUDY')
+  expect(firstJson.activated).toBe(false)
+  expect(firstJson.activationPending).toBe(true)
+  expect(firstJson.canResumeActivation).toBe(true)
+  expect(typeof firstJson.activationError).toBe('string')
+
+  // Waiting seat is already released and never re-reserved.
+  const waitingAfterFault = await db.learningWaitingRegistration.findUnique({ where: { admissionId: faultAppId } })
+  expect(waitingAfterFault?.releasedAt).not.toBeNull()
+  expect(waitingAfterFault?.cohortId).toBeNull()
+
+  // Both tracking (/api/admissions) and student cohorts (/api/my/learning-cohorts) still expose the saved AI mode + resume action after reload!
+  const trackRes = await admissionsApi.GET(new NextRequest('http://localhost/api/admissions?ref=REF-' + faultAppId))
+  expect(trackRes.status).toBe(200)
+  const trackJson = await trackRes.json()
+  expect(trackJson.application.studyModeChoice).toBe('AI_SELF_STUDY')
+  expect(trackJson.application.canResumeAiActivation).toBe(true)
+  expect(trackJson.application.canSwitchToAiSelfStudy).toBe(false)
+
+  const myCohortsRes = await myCohortsApi.GET()
+  expect(myCohortsRes.status).toBe(200)
+  const myCohortsJson = await myCohortsRes.json()
+  const pendingRow = myCohortsJson.cohorts.find((c: any) => c.admissionId === faultAppId)
+  expect(pendingRow).toBeTruthy()
+  expect(pendingRow.status).toBe('SWITCHED_ACTIVATION_PENDING')
+  expect(pendingRow.studyModeChoice).toBe('AI_SELF_STUDY')
+  expect(pendingRow.canResumeAiActivation).toBe(true)
+
+  // Retry switch/resume after transient fault clears: activates strictly 1 AI_SELF_STUDY enrollment, 0 fees, no re-reservation.
+  const retryRes = await switchApi.POST(
+    new NextRequest('http://localhost/api/my/study-mode-switch', {
+      method: 'POST',
+      body: JSON.stringify({ admissionId: faultAppId, targetMode: 'AI_SELF_STUDY' }),
+    }),
+  )
+  expect(retryRes.status).toBe(200)
+  const retryJson = await retryRes.json()
+  expect(retryJson.ok).toBe(true)
+  expect(retryJson.alreadySwitched).toBe(true)
+  expect(retryJson.feeCents).toBe(0)
+  expect(retryJson.activated).toBe(true)
+  expect(retryJson.activationPending).toBe(false)
+  expect(retryJson.enrollmentStudyMode).toBe('AI_SELF_STUDY')
+
+  const [enrRows, feeRows, waitingAfterResume] = await Promise.all([
+    db.enrollment.findMany({ where: { userId: studentFault.id, programId: humanPlanProgramId } }),
+    db.payment.findMany({ where: { userId: studentFault.id, purpose: { in: ['COHORT_TRANSFER_FEE', 'COHORT_DEFERRAL_FEE'] } } }),
+    db.learningWaitingRegistration.findUnique({ where: { admissionId: faultAppId } }),
+  ])
+  expect(enrRows).toHaveLength(1)
+  expect(enrRows[0].studyMode).toBe('AI_SELF_STUDY')
+  expect(feeRows).toHaveLength(0)
+  expect(waitingAfterResume?.releasedAt).not.toBeNull()
+  expect(waitingAfterResume?.cohortId).toBeNull()
 })

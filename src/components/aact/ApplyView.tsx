@@ -51,6 +51,7 @@ interface ProgramHumanTrackStatus {
   hasSupervisor: boolean
   teachingMode?: string | null
   cohortReady: boolean
+  cohortStatus?: string | null
   scheduledStartAt?: string | null
   maximumStudents?: number | null
   availableSeats?: number | null
@@ -739,22 +740,31 @@ export function ApplyView() {
     }
   }
 
-  const confirmSwitchToAi = async () => {
-    if (!switchDialogApp?.id) return
+  const confirmSwitchToAi = async (directTarget?: any) => {
+    const targetApp = directTarget || switchDialogApp
+    if (!targetApp?.id) return
     setSwitchBusy(true)
     try {
-      const res = await api<{ activated?: boolean }>('/api/my/study-mode-switch', {
+      const res = await api<{ activated?: boolean; activationPending?: boolean; activationError?: string | null }>('/api/my/study-mode-switch', {
         method: 'POST',
-        body: JSON.stringify({ admissionId: switchDialogApp.id, targetMode: STUDENT_STUDY_MODES.AI_SELF_STUDY }),
+        body: JSON.stringify({ admissionId: targetApp.id, targetMode: STUDENT_STUDY_MODES.AI_SELF_STUDY }),
       })
-      const switchedRef = switchDialogApp.reference
+      const switchedRef = targetApp.reference
       setSwitchDialogApp(null)
-      toast({
-        title: 'تم التحويل مجاناً إلى الدراسة بالذكاء الاصطناعي',
-        description: res.activated
-          ? 'تم تفعيل قيدك الدراسي تلقائياً — يمكنك الآن الدخول لبوابة الطالب والبدء.'
-          : 'تم تحويل مسار طلبك بنجاح بدون أي رسوم إضافية.',
-      })
+      if (res.activationError) {
+        toast({
+          title: 'تم حفظ التحويل للدراسة بالذكاء الاصطناعي — بانتظار إكمال التفعيل',
+          description: res.activationError,
+          variant: 'destructive',
+        })
+      } else {
+        toast({
+          title: 'تم التحويل مجاناً إلى الدراسة بالذكاء الاصطناعي',
+          description: res.activated
+            ? 'تم تفعيل قيدك الدراسي تلقائياً — يمكنك الآن الدخول لبوابة الطالب والبدء.'
+            : 'تم تحويل مسار طلبك بنجاح بدون أي رسوم إضافية.',
+        })
+      }
       if (user?.role === 'STUDENT') {
         const mineData = await api<{ application: any | null; applications?: any[] }>('/api/admissions?mine=1').catch(() => null)
         if (mineData) {
@@ -890,6 +900,23 @@ export function ApplyView() {
                 className="shrink-0 border-[#0f2b46] font-extrabold text-[#0f2b46] hover:bg-[#0f2b46] hover:text-[#f5f0e1]"
               >
                 التحويل مجاناً إلى الذكاء الاصطناعي
+              </Button>
+            </div>
+          )}
+
+          {app.canResumeAiActivation && (
+            <div className="mt-4 flex flex-col gap-3 rounded-2xl border border-amber-200 bg-amber-50/80 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="text-xs leading-6 text-amber-950">
+                <p className="font-black text-[#0f2b46]">تم حفظ التحويل للدراسة بالذكاء الاصطناعي — بانتظار إكمال التفعيل</p>
+                <p className="mt-0.5 font-semibold">تم تحرير مقعد الانتظار وحفظ مسارك المجاني؛ اضغط لاستكمال التفعيل دون أي رسوم.</p>
+              </div>
+              <Button
+                type="button"
+                disabled={switchBusy}
+                onClick={() => void confirmSwitchToAi(app)}
+                className="shrink-0 bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c]"
+              >
+                {switchBusy ? 'جارٍ التفعيل…' : 'استكمال تفعيل الدراسة بالذكاء الاصطناعي'}
               </Button>
             </div>
           )}
@@ -1350,6 +1377,18 @@ export function ApplyView() {
                             ) : (
                               <div role="status" data-testid="human-track-wait-notice" className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
                                 <p className="text-sm font-black text-amber-900">{HUMAN_WAIT_INLINE_NOTICE.title}</p>
+                                {selectedProgram.humanTrackStatus?.planReady && (
+                                  <div className="flex flex-wrap gap-2 text-[11px] font-bold">
+                                    <Badge className="bg-amber-800 text-white hover:bg-amber-800">
+                                      الخطة معتمدة — {selectedProgram.humanTrackStatus.cohortStatus === 'COLLECTING' || selectedProgram.humanTrackStatus.cohortStatus === 'RECOMMENDED' ? 'الدفعة قيد التجميع ولم يُعتمد موعد البدء بعد' : 'بانتظار جدولة الدفعة'}
+                                    </Badge>
+                                    {selectedProgram.humanTrackStatus.availableSeats != null && (
+                                      <Badge className="bg-white text-amber-950 hover:bg-white">
+                                        المقاعد المتاحة: {selectedProgram.humanTrackStatus.availableSeats}
+                                      </Badge>
+                                    )}
+                                  </div>
+                                )}
                                 <p className="font-bold leading-6 text-amber-950">{HUMAN_WAIT_INLINE_NOTICE.body}</p>
                                 <div className="flex flex-wrap items-center gap-2 pt-1">
                                   <Button
@@ -1530,6 +1569,13 @@ export function ApplyView() {
                         </Button>
                       </div>
                     )}
+                    {!tracked.publicTracking && tracked.canResumeAiActivation && (
+                      <div className="mt-3">
+                        <Button type="button" size="sm" disabled={switchBusy} onClick={() => void confirmSwitchToAi(tracked)} className="bg-[#0f2b46] text-xs font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
+                          {switchBusy ? 'جارٍ التفعيل…' : 'استكمال تفعيل الدراسة بالذكاء الاصطناعي'}
+                        </Button>
+                      </div>
+                    )}
                     {tracked.publicTracking && (
                       <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-bold leading-6 text-amber-800">
                         هذه نتيجة تتبع عامة ومحجوبة لحماية بيانات صاحب الطلب. أدخل البريد الإلكتروني المسجل وآخر 4 أرقام من الهاتف معاً ثم اضغط بحث لعرض التفاصيل، أو سجّل الدخول بحساب الطالب.
@@ -1576,7 +1622,7 @@ export function ApplyView() {
           </DialogHeader>
           <div className="flex flex-wrap justify-end gap-2 pt-2">
             <Button type="button" variant="outline" disabled={switchBusy} onClick={() => setSwitchDialogApp(null)}>تراجع</Button>
-            <Button type="button" disabled={switchBusy} onClick={confirmSwitchToAi} className="bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
+            <Button type="button" disabled={switchBusy} onClick={() => void confirmSwitchToAi()} className="bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
               {switchBusy ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : null}
               تأكيد التحويل المجاني
             </Button>
