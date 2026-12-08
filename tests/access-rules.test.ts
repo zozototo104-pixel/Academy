@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, mock, test } from 'bun:test'
 
 type ProgramRow = { id: string; price: number; category: string; semestersCount?: number | null }
-type EnrollmentRow = { userId: string; programId: string; status: string }
+type EnrollmentRow = { id: string; createdAt: Date; userId: string; programId: string; status: string }
 type PaymentRow = {
   id: string
   purpose: string
@@ -15,15 +15,18 @@ type PaymentRow = {
   waivedAmountCents?: number | null
   originalAmount?: number | null
   originalAmountCents?: number | null
+  admissionId?: string | null
+  enrollmentId?: string | null
   enrollmentUserId?: string | null
   enrollmentProgramId?: string | null
 }
-type AdmissionRow = { id: string; userId: string; programId: string; status: string; payments: PaymentRow[]; scholarshipFull?: boolean }
+type AdmissionRow = { id: string; userId: string; programId: string; status: string; payments: PaymentRow[]; scholarshipFull?: boolean; createdAt?: Date }
 
 let programs: ProgramRow[] = []
 let enrollments: EnrollmentRow[] = []
 let admissions: AdmissionRow[] = []
 let enrollmentPayments: PaymentRow[] = []
+let waitingOrigins: { admissionId: string }[] = []
 let paidRefundClaimIds: string[] = []
 let failRefundClaimRead = false
 
@@ -50,12 +53,17 @@ const db: any = {
   enrollment: {
     findMany: async ({ where }: any) => enrollments.filter((row) =>
       row.userId === where?.userId
+      && (!where?.programId || row.programId === where.programId)
+      && (!where?.id || row.id === where.id)
       && matchesStatus(row.status, where)
       && isNonServiceEnrollment(row, where)
     ),
   },
   program: {
     findUnique: async ({ where, select }: any) => selectedProgram(programs.find((row) => row.id === where?.id) || null, select),
+  },
+  learningWaitingRegistration: {
+    findMany: async () => waitingOrigins,
   },
   admissionApplication: {
     findFirst: async ({ where }: any) => {
@@ -70,13 +78,24 @@ const db: any = {
         programRef: programs.find((program) => program.id === row.programId) || null,
       }
     },
-    findMany: async ({ where }: any) => admissions.filter((row) => row.userId === where?.userId && row.programId === where?.programId),
+    findMany: async ({ where, take }: any) => admissions
+      .filter(row => row.userId === where?.userId && row.programId === where?.programId && (!where.id || row.id === where.id))
+      .slice(0, take ?? admissions.length)
+      .map(row => ({
+        ...row,
+        createdAt: row.createdAt ?? new Date('2026-01-01'),
+        reference: row.id,
+        program: 'برنامج أكاديمي',
+        programRef: programs.find(program => program.id === row.programId) || null,
+      })),
   },
   payment: {
     findMany: async ({ where, take }: any) => {
       const purposeIn = Array.isArray(where?.purpose?.in) ? where.purpose.in : null
       const rows = enrollmentPayments
-        .filter((row) => row.enrollmentUserId === where?.enrollment?.is?.userId && row.enrollmentProgramId === where?.enrollment?.is?.programId)
+        .filter(row => where?.enrollmentId
+          ? (row.enrollmentId || enrollments.find(e => e.userId === row.enrollmentUserId && e.programId === row.enrollmentProgramId)?.id) === where.enrollmentId
+          : row.enrollmentUserId === where?.enrollment?.is?.userId && row.enrollmentProgramId === where?.enrollment?.is?.programId)
         .filter((row) => !purposeIn || purposeIn.includes(row.purpose))
       return typeof take === 'number' ? rows.slice(0, take) : rows
     },
@@ -106,12 +125,13 @@ function resetRows() {
   enrollments = []
   admissions = []
   enrollmentPayments = []
+  waitingOrigins = []
   paidRefundClaimIds = []
   failRefundClaimRead = false
 }
 
 function enroll(programId = 'program-a', status = 'ACTIVE', userId = 'student-1') {
-  enrollments = [{ userId, programId, status }]
+  enrollments = [{ id: 'enr-1', createdAt: new Date('2026-02-01'), userId, programId, status }]
 }
 
 function admit(payments: PaymentRow[], programId = 'program-a', userId = 'student-1', scholarshipFull = false) {
@@ -131,6 +151,8 @@ function tuitionPayment(partial: Partial<PaymentRow>): PaymentRow {
     waivedAmountCents: partial.waivedAmountCents ?? null,
     originalAmount: partial.originalAmount ?? null,
     originalAmountCents: partial.originalAmountCents ?? null,
+    admissionId: partial.admissionId ?? null,
+    enrollmentId: partial.enrollmentId ?? null,
     enrollmentUserId: partial.enrollmentUserId ?? null,
     enrollmentProgramId: partial.enrollmentProgramId ?? null,
   }
@@ -358,6 +380,36 @@ describe('tuition coverage exam gates', () => {
     ])
     expect(await computeTuitionCoverage('student-1', 'program-a')).toEqual({ due: 100, covered: 100, ratio: 1 })
     expect((await semesterGate(2)).ok).toBe(true)
+  })
+
+  test('linked original admission wins over a newer full scholarship and duplicate invoices count once', async () => {
+    enroll()
+    const original = tuitionPayment({ id: 'original', status: 'PAID', amount: 20, originalAmount: 100, admissionId: 'adm-1', enrollmentId: 'enr-1' })
+    admit([original])
+    admissions.unshift({ id: 'later', userId: 'student-1', programId: 'program-a', status: 'AWAITING_TUITION', payments: [], scholarshipFull: true, createdAt: new Date('2026-03-01') })
+    enrollmentPayments = [original]
+    expect(await computeTuitionCoverage('student-1', 'program-a')).toEqual({ due: 100, covered: 20, ratio: 0.2 })
+    expect((await semesterGate(1)).ok).toBe(false)
+    expect((await semesterGate(2)).ok).toBe(false)
+  })
+
+  test('ambiguous or conflicting financial origins fail closed', async () => {
+    enroll()
+    admit([])
+    admissions.push({ id: 'later', userId: 'student-1', programId: 'program-a', status: 'AWAITING_TUITION', payments: [], scholarshipFull: true })
+    expect(await semesterGate(1)).toMatchObject({ ok: false, code: 'TUITION_ORIGIN_UNVERIFIED' })
+    await expect(computeTuitionCoverage('student-1', 'program-a')).rejects.toThrow('COHORT_FINANCE_ORIGIN_UNVERIFIED')
+    waitingOrigins = [{ admissionId: 'adm-1' }]
+    expect((await semesterGate(1)).ok).toBe(false)
+    enrollmentPayments = [tuitionPayment({ status: 'PAID', amount: 100, admissionId: 'later', enrollmentId: 'enr-1' })]
+    expect(await semesterGate(2)).toMatchObject({ ok: false, code: 'TUITION_ORIGIN_UNVERIFIED' })
+  })
+
+  test('a sole application created after enrollment cannot grant a new scholarship to the old enrollment', async () => {
+    enroll()
+    admit([], 'program-a', 'student-1', true)
+    admissions[0].createdAt = new Date('2026-03-01')
+    expect(await semesterGate(1)).toMatchObject({ ok: false, code: 'TUITION_ORIGIN_UNVERIFIED' })
   })
 
   test('refund claim read errors fail closed and never grant fake financial eligibility', async () => {
