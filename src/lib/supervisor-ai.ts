@@ -5,6 +5,7 @@ import type { AiKnowledgeScope } from '@/lib/ai-knowledge-policy'
 import { deriveMeetingStatus } from '@/lib/admin-meetings'
 import { db } from '@/lib/db'
 import { getActiveLectureProgramIds } from '@/lib/lectures/access'
+import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
 import { textAiCompleteJson } from '@/lib/text-ai'
 
 export type SupervisorPersona = 'CHAT' | 'EXAM' | 'DEFENSE'
@@ -848,7 +849,7 @@ export async function buildScheduleContextBlock(userId: string, now: Date = new 
 
   const sessions = programIds.length
     ? await (sessionStore?.findMany({
-        where: { series: { programId: { in: programIds } }, startsAt: { gte: windowStart, lte: windowEnd } },
+        where: { series: studentLectureAudience(userId, programIds), startsAt: { gte: windowStart, lte: windowEnd } },
         orderBy: { startsAt: 'asc' },
         take: 12,
         select: {
@@ -943,6 +944,7 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
       enrollmentStore?.findMany({
         where: { userId, status: { in: ['ACTIVE', 'COMPLETED'] } },
         include: {
+          _count: { select: { cohortMemberships: true } },
           cohortMemberships: { where: { releasedAt: null, cohort: { activatedAt: { not: null }, status: { not: 'CANCELLED' } } }, select: { cohort: { select: { programId: true } } } },
           program: {
             include: {
@@ -1102,6 +1104,10 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
     const enrollments = (enrollmentRows || []).filter((e: any) =>
       !enrollmentArchiveMode(e) && (!hasRestrictedCurriculum(e.program?.learningPlan) ||
         e.studyMode === 'AI_SELF_STUDY' ||
+        // A snapshot-protected old enrollment is traditional, not a
+        // pre-launch or released cohort member. Keep its existing book scope.
+        (e.studyMode == null && e._count?.cohortMemberships === 0 &&
+          (e.legacyBookAccess === true || !e.program?.learningPlan?.progressiveMaterialsEnabled)) ||
         e.cohortMemberships?.some((membership: any) => membership.cohort?.programId === e.programId))
     ).map((enrollment: any) => {
       const program = enrollment.program
