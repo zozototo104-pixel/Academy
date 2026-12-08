@@ -1364,14 +1364,17 @@ export function ApplyView() {
                                   <Badge className="bg-emerald-700 text-white hover:bg-emerald-700">الخطة معتمدة</Badge>
                                   <Badge className="bg-white text-emerald-900 hover:bg-white">المشرف الأكاديمي معيّن</Badge>
                                   <Badge className="bg-white text-emerald-900 hover:bg-white">
-                                    موعد البدء: {selectedProgram.humanTrackStatus.scheduledStartAt ? new Date(selectedProgram.humanTrackStatus.scheduledStartAt).toLocaleDateString('ar-EG') : 'لم يُحدد الموعد بعد'}
+                                    الموعد المعتمد للدفعة: {selectedProgram.humanTrackStatus.scheduledStartAt ? new Date(selectedProgram.humanTrackStatus.scheduledStartAt).toLocaleDateString('ar-EG') : 'لم يُحدد الموعد بعد'}
                                   </Badge>
                                   {selectedProgram.humanTrackStatus.availableSeats != null && (
                                     <Badge className="bg-white text-emerald-900 hover:bg-white">
-                                      المقاعد المتاحة: {selectedProgram.humanTrackStatus.availableSeats}
+                                      المقاعد المتاحة في دفعة قيد التجميع: {selectedProgram.humanTrackStatus.availableSeats}
                                     </Badge>
                                   )}
                                 </div>
+                                <p className="text-[11px] font-bold leading-5 text-emerald-900">
+                                  الموعد المعروض يخص دفعة أُغلق باب الإضافة إليها، ولا يعني حجز مقعد فيها.
+                                </p>
                                 <p className="text-[11px] font-bold leading-5 text-emerald-900">{DEFERRED_STUDY_NOTICE}</p>
                               </div>
                             ) : (

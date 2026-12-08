@@ -134,9 +134,7 @@ async function loadHumanTrackStatusMap(programs: any[]) {
   for (const row of waitingCounts) {
     if (row.cohortId) countByCohort.set(row.cohortId, (countByCohort.get(row.cohortId) || 0) + row._count._all)
   }
-  for (const row of memberCounts) {
-    if (row.cohortId) countByCohort.set(row.cohortId, (countByCohort.get(row.cohortId) || 0) + row._count._all)
-  }
+  const memberCountByCohort = new Map(memberCounts.map(row => [row.cohortId, row._count._all]))
 
   for (const p of readyPrograms) {
     const rev = Number(p.learningPlan?.revision ?? 1)
@@ -152,8 +150,16 @@ async function loadHumanTrackStatusMap(programs: any[]) {
         return a.createdAt.getTime() - b.createdAt.getTime()
       })
     const best = matching[0] || null
-    const occupied = best ? (countByCohort.get(best.id) || 0) : 0
     const maxSeats = best && typeof best.maximumStudents === 'number' ? best.maximumStudents : null
+    // The cohort with an approved schedule is informational: its roster is
+    // closed to new additions. Seats refer only to a collecting waiting cohort.
+    const intake = p.learningPlan?.deferredEnrollmentEnabled === true
+      ? matching.find(c => c.status === 'COLLECTING' && !memberCountByCohort.get(c.id) &&
+        (c.maximumStudents == null || (countByCohort.get(c.id) ?? 0) < c.maximumStudents))
+      : undefined
+    const availableSeats = typeof intake?.maximumStudents === 'number'
+      ? intake.maximumStudents - (countByCohort.get(intake.id) ?? 0)
+      : null
     const hasApprovedSchedule = Boolean(best && best.status === 'SCHEDULE_APPROVED' && best.scheduledStartAt)
     map.set(p.id, {
       planReady: true,
@@ -163,7 +169,7 @@ async function loadHumanTrackStatusMap(programs: any[]) {
       cohortStatus: best?.status ?? null,
       scheduledStartAt: hasApprovedSchedule && best?.scheduledStartAt ? best.scheduledStartAt.toISOString() : null,
       maximumStudents: maxSeats,
-      availableSeats: maxSeats != null ? Math.max(0, maxSeats - occupied) : null,
+      availableSeats,
     })
   }
   return map

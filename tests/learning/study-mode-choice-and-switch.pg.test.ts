@@ -806,7 +806,7 @@ test('4) True Concurrency Race: simultaneous student switch vs admin cohort laun
   })
 
   // Now that a SCHEDULE_APPROVED cohort with an approved start date exists on humanPlanProgramId,
-  // GET /api/programs must report cohortReady=true with its real scheduledStartAt and availableSeats.
+  // GET /api/programs reports the approved date, but seats only from the collecting cohort.
   const approvedProgRes = await programsApi.GET(new NextRequest('http://localhost/api/programs?summary=1'))
   const approvedProgJson = await approvedProgRes.json()
   const approvedReadyProg = approvedProgJson.programs.find((p: any) => p.id === humanPlanProgramId)
@@ -815,7 +815,18 @@ test('4) True Concurrency Race: simultaneous student switch vs admin cohort laun
   expect(approvedReadyProg?.humanTrackStatus?.cohortStatus).toBe('SCHEDULE_APPROVED')
   expect(approvedReadyProg?.humanTrackStatus?.scheduledStartAt).not.toBeNull()
   expect(approvedReadyProg?.humanTrackStatus?.maximumStudents).toBe(5)
-  expect(approvedReadyProg?.humanTrackStatus?.availableSeats).toBe(5)
+  // Five unused places in the approved roster are not open for placement.
+  expect(approvedReadyProg?.humanTrackStatus?.availableSeats).toBe(1)
+
+  // With no collecting roster, the approved date still appears but no seats are advertised.
+  await db.learningCohort.update({ where: { id: readyCohortId }, data: { status: 'CANCELLED' } })
+  try {
+    const closedOnly = await (await programsApi.GET(new NextRequest('http://localhost/api/programs?summary=1'))).json()
+    const status = closedOnly.programs.find((p: any) => p.id === humanPlanProgramId)?.humanTrackStatus
+    expect(status).toMatchObject({ cohortReady: true, cohortStatus: 'SCHEDULE_APPROVED', maximumStudents: 5, availableSeats: null })
+  } finally {
+    await db.learningCohort.update({ where: { id: readyCohortId }, data: { status: 'COLLECTING' } })
+  }
 
   const raceAppId = appId(studentRace)
   const buddyAppId = appId(studentBuddy)
