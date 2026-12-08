@@ -96,3 +96,110 @@ jobs:
           name: flexible-learning-browser-evidence
           path: test-results/
           if-no-files-found: warn
+
+  upgrade-and-restore:
+    name: Rehearse flexible upgrade and cohort-safe restore
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: flexible_ci
+          POSTGRES_PASSWORD: flexible_ci_only
+          POSTGRES_DB: flexible_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U flexible_ci -d flexible_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://flexible_ci:flexible_ci_only@127.0.0.1:5432/flexible_ci
+      DIRECT_URL: postgresql://flexible_ci:flexible_ci_only@127.0.0.1:5432/flexible_ci
+      FLEXIBLE_LEARNING_TEST_DB: postgresql://flexible_ci:flexible_ci_only@127.0.0.1:5432/flexible_ci
+      NODE_ENV: production
+      LECTURES_ENABLED: 'true'
+      BASE_REF: ${{ github.event.pull_request.base.sha || 'e1527d656fe09b08e1ee6cda3b0dd530c9429c2c' }}
+      RESTORE_REF: 4695e3891c74ff782147eddf64363d196c52daca
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: Prepare isolated base and restoration worktrees
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/academy-base" "$BASE_REF"
+          git worktree add --detach "$RUNNER_TEMP/academy-restore" "$RESTORE_REF"
+          git rev-parse HEAD
+          git -C "$RUNNER_TEMP/academy-base" rev-parse HEAD
+          git -C "$RUNNER_TEMP/academy-restore" rev-parse HEAD
+      - name: Deploy base and seed traditional enrollment
+        working-directory: ${{ runner.temp }}/academy-base
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --production=false
+          bunx prisma generate
+          bunx prisma migrate deploy
+          cat > upgrade-fixture.ts <<'TS'
+          import assert from 'node:assert/strict'
+          import { db } from './src/lib/db'
+          import { computeTuitionCoverage, enforceSemesterTuitionGate } from './src/lib/tuition-installments'
+          import { getActiveLectureProgramIds } from './src/lib/lectures/access'
+          const url = new URL(process.env.DATABASE_URL || '')
+          assert.equal(url.hostname, '127.0.0.1')
+          assert.equal(url.pathname, '/flexible_ci')
+          const uid = 'upgrade-fixture-student'
+          const pid = 'upgrade-fixture-program'
+          try {
+            if (process.argv.includes('--seed')) {
+              await db.user.create({data:{id:uid,email:uid+'@example.test',name:'Upgrade fixture',password:'test-only'}})
+              await db.program.create({data:{id:pid,slug:pid,titleAr:'Upgrade fixture',description:'Synthetic',category:'DIPLOMA',price:500,semestersCount:2,maxStudyDays:365}})
+              const enrollment = await db.enrollment.create({data:{userId:uid,programId:pid,status:'ACTIVE'}})
+              await db.payment.create({data:{id:'upgrade-fixture-payment',userId:uid,enrollmentId:enrollment.id,purpose:'TUITION',amount:500,amountCents:50000,status:'PAID',description:'Synthetic tuition',invoiceNo:'upgrade-fixture-invoice',receiptNo:'upgrade-fixture-receipt',paidAt:new Date()}})
+              await db.book.create({data:{id:'upgrade-fixture-book',programId:pid,title:'Synthetic old book'}})
+            }
+            const enrollment = await db.enrollment.findUniqueOrThrow({where:{userId_programId:{userId:uid,programId:pid}}})
+            assert.equal(enrollment.status, 'ACTIVE')
+            assert.equal((await db.payment.findUniqueOrThrow({where:{id:'upgrade-fixture-payment'}})).receiptNo,'upgrade-fixture-receipt')
+            assert.equal((await db.book.findUniqueOrThrow({where:{id:'upgrade-fixture-book'}})).title,'Synthetic old book')
+            assert.deepEqual(await computeTuitionCoverage(uid,pid),{due:500,covered:500,ratio:1})
+            assert.equal((await enforceSemesterTuitionGate(uid,pid,2)).ok,true)
+            assert.ok((await getActiveLectureProgramIds(uid)).includes(pid))
+            console.log('PASS: traditional registration, book, receipt, tuition gate and lecture eligibility')
+          } finally {
+            await db.$disconnect()
+          }
+          TS
+          bun upgrade-fixture.ts --seed
+      - name: Upgrade populated base to exact candidate head
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --production=false
+          bunx prisma generate
+          bunx prisma migrate deploy
+          bunx prisma migrate status
+      - name: Verify old application reads the same upgraded database
+        working-directory: ${{ runner.temp }}/academy-base
+        run: bun upgrade-fixture.ts
+      - name: Verify candidate tuition gates and cohort isolation after upgrade
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/academy-base/upgrade-fixture.ts" ./upgrade-fixture.ts
+          bun upgrade-fixture.ts
+          rm upgrade-fixture.ts
+          bun test --isolate tests/learning/learning-material-release.pg.test.ts tests/learning/learning-lecture-audience.pg.test.ts tests/learning/learning-cohort-finance-rules.pg.test.ts
+      - name: Verify cohort audience isolation on approved restoration reference without schema rollback
+        working-directory: ${{ runner.temp }}/academy-restore
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --production=false
+          bunx prisma generate
+          bun test --isolate tests/learning/learning-material-release.pg.test.ts tests/learning/learning-lecture-audience.pg.test.ts
+          echo "Restoration reference checked for cohort book and lecture isolation only; it predates the latest financial and AI fixes."
+
