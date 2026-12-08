@@ -1,0 +1,100 @@
+import {afterAll,beforeAll,expect,mock,test} from 'bun:test'
+import {PrismaClient} from '@prisma/client'
+import {NextRequest} from 'next/server'
+const url=process.env.FLEXIBLE_LEARNING_TEST_DB
+if(url){const p=new URL(url);if(p.hostname!=='127.0.0.1'||p.pathname!=='/flexible_ci')throw Error('Dedicated local flexible_ci database required')}
+const pgTest=url?test:test.skip
+const db=new PrismaClient({datasources:{db:{url:url||'postgresql://unused@127.0.0.1:1/flexible_ci'}}})
+const tag='book-handoff-'+crypto.randomUUID(),pid=tag+'-p',other=tag+'-other',cohort=tag+'-cohort'
+const users=['ADMIN','SUPERVISOR','SUPERVISOR','SUPERVISOR','STUDENT'].map((role,i)=>({id:tag+'-'+i,email:tag+'-'+i+'@example.test',name:'QA '+i,password:'test-only',role}))
+const [admin,supervisor,lecturer,stranger,student]=users
+let actor=supervisor
+mock.module('@/lib/db',()=>({db}))
+mock.module('@/lib/auth',()=>({requireUser:async()=>actor}))
+const route=await import('../../src/app/api/supervisor/book-submissions/route')
+const base='http://localhost/api/supervisor/book-submissions'
+const get=(query='')=>route.GET(new NextRequest(base+query))
+const post=(body:unknown)=>route.POST(new NextRequest(base,{method:'POST',body:JSON.stringify(body),headers:{'content-type':'application/json'}}))
+const size=384*1024
+const file=Buffer.from('Human-authored study resource.\n'.repeat(22000),'utf8')
+const start=(submissionId:string,programId=pid,bytes=file)=>({action:'start',submissionId,programId,title:'Private manual resource',semester:1,fileName:'notes.txt',mimeType:'application/octet-stream',size:bytes.length})
+beforeAll(async()=>{
+  if(!url)return
+  await db.user.createMany({data:users})
+  await db.program.createMany({data:[pid,other].map(id=>({id,slug:id,titleAr:id,description:'Synthetic book delivery',category:'DIPLOMA',semestersCount:2}))})
+  await db.programLearningPlan.create({data:{programId:pid,supervisorId:supervisor.id,teachingMode:'HUMAN_LED',status:'APPROVED',approvedAt:new Date()}})
+  await db.learningCohort.create({data:{id:cohort,title:'Cohort',programId:pid,planRevision:1,startPolicy:'MANUAL'}})
+  await db.learningCohortLecturerAssignment.create({data:{cohortId:cohort,lecturerId:lecturer.id}})
+})
+afterAll(async()=>{
+  if(url){
+    await db.supervisorBookSubmission.deleteMany({where:{programId:{in:[pid,other]}}})
+    await db.auditLog.deleteMany({where:{actorId:{in:users.map(u=>u.id)}}})
+    await db.notification.deleteMany({where:{userId:{in:users.map(u=>u.id)}}})
+    await db.learningCohortLecturerAssignment.deleteMany({where:{cohortId:cohort}})
+    await db.learningCohort.deleteMany({where:{id:cohort}})
+    await db.program.deleteMany({where:{id:{in:[pid,other]}}})
+    await db.user.deleteMany({where:{id:{in:users.map(u=>u.id)}}})
+  }
+  await db.$disconnect()
+})
+pgTest('book handoff is private, scope checked, byte exact, idempotent and never creates curriculum',async()=>{
+  const id=crypto.randomUUID()
+  actor=stranger
+  expect((await post(start(id))).status).toBe(403)
+  actor=student
+  expect((await get()).status).toBe(403)
+  actor=lecturer
+  expect((await post(start(id,other))).status).toBe(403)
+  expect((await (await get()).json()).programs.map((p:any)=>p.id)).toEqual([pid])
+  expect((await post(start(id))).status).toBe(200)
+  expect((await post({action:'complete',submissionId:id})).status).toBe(409)
+  expect((await post({action:'chunk',submissionId:id,index:0,chunk:Buffer.from('short').toString('base64')})).status).toBe(400)
+  actor=supervisor
+  expect((await post({action:'abort',submissionId:id})).status).toBe(404)
+  actor=lecturer
+  const chunks=Array.from({length:Math.ceil(file.length/size)},(_,index)=>({action:'chunk',submissionId:id,index,chunk:file.subarray(index*size,(index+1)*size).toString('base64')}))
+  for(const chunk of chunks)expect((await post(chunk)).status).toBe(200)
+  expect((await post(chunks[0])).status).toBe(200)
+  const changed=Buffer.from(file.subarray(0,size));changed[0]^=1
+  expect((await post({...chunks[0],chunk:changed.toString('base64')})).status).toBe(409)
+  expect((await post({action:'complete',submissionId:id})).status).toBe(200)
+  expect((await post({action:'complete',submissionId:id})).status).toBe(200)
+  expect((await (await post(start(id))).json()).status).toBe('SUBMITTED')
+  expect(await db.auditLog.count({where:{entityId:id,action:'BOOK_SUBMISSION_DELIVERED'}})).toBe(1)
+  expect(await db.book.count({where:{programId:pid}})).toBe(0)
+  expect(await db.bookKnowledgeItem.count({where:{programId:pid}})).toBe(0)
+  expect((await get('?download='+id)).status).toBe(403)
+  expect((await post({action:'review',submissionId:id,status:'RECEIVED',adminNote:''})).status).toBe(403)
+  expect((await (await get()).json()).submissions[0]).toMatchObject({id,status:'SUBMITTED'})
+  actor=supervisor
+  expect((await (await get()).json()).submissions).toEqual([])
+  actor=admin
+  const download=await get('?download='+id)
+  expect(download.status).toBe(200)
+  expect(Buffer.from(await download.arrayBuffer()).equals(file)).toBe(true)
+  expect(download.headers.get('content-disposition')).toContain('attachment')
+  expect(download.headers.get('cache-control')).toContain('no-store')
+  expect((await post({action:'review',submissionId:id,status:'RETURNED',adminNote:''})).status).toBe(400)
+  expect((await post({action:'review',submissionId:id,status:'RECEIVED',adminNote:'Received for review'})).status).toBe(200)
+  expect((await post({action:'review',submissionId:id,status:'RECEIVED',adminNote:'Received for review'})).status).toBe(200)
+  expect(await db.auditLog.count({where:{entityId:id,action:'BOOK_SUBMISSION_RECEIVED'}})).toBe(1)
+  expect(await db.book.count({where:{programId:pid}})).toBe(0)
+  actor=lecturer
+  expect((await (await get()).json()).submissions[0]).toMatchObject({id,status:'RECEIVED',adminNote:'Received for review'})
+  const next=crypto.randomUUID()
+  expect((await post(start(next))).status).toBe(200)
+  await db.learningCohortLecturerAssignment.update({where:{cohortId_lecturerId:{cohortId:cohort,lecturerId:lecturer.id}},data:{active:false}})
+  expect((await post({...chunks[0],submissionId:next})).status).toBe(403)
+  expect((await post({action:'abort',submissionId:next})).status).toBe(200)
+})
+pgTest('invalid file signature and incomplete upload never notify or become delivered',async()=>{
+  actor=supervisor
+  const id=crypto.randomUUID(),bytes=Buffer.from('not a pdf')
+  expect((await post({...start(id,pid,bytes),fileName:'false.pdf',mimeType:'application/pdf'})).status).toBe(200)
+  expect((await post({action:'chunk',submissionId:id,index:0,chunk:bytes.toString('base64')})).status).toBe(200)
+  expect((await post({action:'complete',submissionId:id})).status).toBe(400)
+  expect((await db.supervisorBookSubmission.findUnique({where:{id}}))?.status).toBe('UPLOADING')
+  expect(await db.auditLog.count({where:{entityId:id,action:'BOOK_SUBMISSION_DELIVERED'}})).toBe(0)
+  expect((await post({action:'abort',submissionId:id})).status).toBe(200)
+})
