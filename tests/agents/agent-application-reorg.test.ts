@@ -670,14 +670,17 @@ describe('application-submission reorganization', () => {
       const manual = await issueAccreditationCertificateManually('app1')
       expect(manual.ok).toBe(false)
       expect(createdCertificates).toHaveLength(0)
-      // واستئناف القبول لا يصدر بها شهادة (يعاملها غير مسوّاة)
+      // حالة إعفاء متناقضة تُحال للمراجعة، ولا تتحول إلى مطالبة دفع.
       emailInvoices = []
       agentApp = { ...agentApp, status: 'PENDING' }
       const res = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
-      expect(res.status).toBe(200)
-      expect((await res.json()).certSerial).toBeNull()
+      expect(res.status).toBe(409)
+      expect((await res.json()).code).toBe('ACCREDITATION_WAIVER_INCONSISTENT')
+      expect(agentApp.status).toBe('PENDING')
+      expect(emailInvoices).toHaveLength(0)
       expect(createdCertificates).toHaveLength(0)
       expect(createdPayments).toHaveLength(1)
+      expect(createdPayments[0]).toMatchObject({ invoiceNo: 'INV-BAD', ...bad })
     }
     // إعفاء صفر حقيقي ومدفوع: تسوية في كل المسارات
     expect(accreditationCategoryInvoiceSettled({ status: 'WAIVED', amount: 0, amountCents: 0 })).toBe(true)
