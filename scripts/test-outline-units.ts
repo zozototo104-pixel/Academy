@@ -167,7 +167,12 @@ function testSmallIntersectionAlsoRequiresReview() {
 function testUnitGenerationIsAtomicAndRejectsStalePlans() {
   const route = readFileSync('src/app/api/admin/program-units/suggest/route.ts', 'utf8')
   assert(route.includes('await db.$transaction(async (tx) => {'), 'إنشاء الوحدات وحالة البرنامج يجب أن يكونا بمعاملة واحدة')
-  assert(route.includes('await tx.unit.deleteMany('), 'الحذف في وضع الاستبدال يجب أن يكون داخل المعاملة')
+  const txStart = route.lastIndexOf('await db.$transaction(async (tx) => {')
+  const deletion = route.indexOf('await deleteUnusedUnitPackage(tx, programId, current)', txStart)
+  const creation = route.indexOf('await tx.unit.create(', txStart)
+  const txEnd = route.indexOf('return { created, replaceProtection, generationAudit }', txStart)
+  assert(txStart >= 0 && deletion > txStart && creation > deletion && txEnd > creation, 'الحذف المحمي والإنشاء يجب أن يجريا داخل المعاملة نفسها')
+  assert(route.includes('await lockUnitDeletion(tx, programId, candidate.id)'), 'يجب قفل الوحدة والامتحان قبل الحذف')
   assert(route.includes('await tx.unit.create('), 'إنشاء الوحدات يجب أن يجري داخل نفس المعاملة')
   assert(route.includes('await tx.program.update('), 'تغيير الجاهزية يجب أن يحفظ مع الوحدات معًا')
   assert(route.includes('UNIT_PLAN_STALE_RETRY'), 'يجب رفض إعادة خطة قديمة بدل مضاعفة الوحدات')
