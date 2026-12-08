@@ -721,18 +721,30 @@ export async function buildFollowUpContextBlock(userId: string): Promise<string>
 
   const enrollments = await (enrollmentStore?.findMany({
     where: { userId, status: { in: ['ACTIVE', 'SUPERVISOR_ASSIGNED'] } },
-    select: { id: true, programId: true, createdAt: true, followUpCount: true },
+    select: { id: true, programId: true, createdAt: true, followUpCount: true, program: { select: { learningPlan: { select: { progressiveMaterialsEnabled: true } } } } },
   }).catch(() => []) || [])
   if (!enrollments.length) return ''
   const programIds = [...new Set(enrollments.map((e: any) => e.programId))]
 
+  // Follow-up is another AI context source: program membership alone
+  // does not authorize the titles of unreleased exams or assignments.
+  const unrestrictedIds = [...new Set(enrollments.filter((e: any) => !e.program?.learningPlan?.progressiveMaterialsEnabled).map((e: any) => e.programId))]
+  const progressiveIds = [...new Set(enrollments.filter((e: any) => e.program?.learningPlan?.progressiveMaterialsEnabled).map((e: any) => e.programId))]
+  const visibleBooks = progressiveIds.length
+    ? await (db as any).book?.findMany({ where: { programId: { in: progressiveIds }, AND: [visibleStudyBooks(userId)] }, select: { id: true, programId: true } }).catch(() => []) || []
+    : []
+  const examUnitScope = progressiveIds.length
+    ? { OR: [{ programId: { in: unrestrictedIds } }, ...progressiveIds.map(programId => ({
+        programId, sourceBookId: { in: visibleBooks.filter((book: any) => book.programId === programId).map((book: any) => book.id) },
+      }))] }
+    : { programId: { in: programIds } }
   const [user, videosTotal, progressRows, exams, passedAttempts, assignments, submissions, adminCount, adminLatest] = await Promise.all([
     userStore?.findUnique({ where: { id: userId }, select: { lastActivityAt: true } }).catch(() => null),
     videoStore?.count({ where: { programId: { in: programIds } } }).catch(() => 0) ?? 0,
     progressStore?.findMany({ where: { userId }, select: { watchedPercent: true, completedAt: true } }).catch(() => []) || [],
-    examStore?.findMany({ where: { unit: { programId: { in: programIds } } }, select: { id: true, title: true } }).catch(() => []) || [],
+    examStore?.findMany({ where: { unit: examUnitScope }, select: { id: true, title: true } }).catch(() => []) || [],
     attemptStore?.findMany({ where: { userId, passed: true }, select: { examId: true } }).catch(() => []) || [],
-    assignmentStore?.findMany({ where: { programId: { in: programIds }, status: 'PUBLISHED' }, select: { id: true, title: true } }).catch(() => []) || [],
+    unrestrictedIds.length ? assignmentStore?.findMany({ where: { programId: { in: unrestrictedIds }, status: 'PUBLISHED' }, select: { id: true, title: true } }).catch(() => []) || [] : [],
     submissionStore?.findMany({ where: { userId, assignment: { programId: { in: programIds } } }, select: { assignmentId: true } }).catch(() => []) || [],
     channelStore?.count({ where: { studentId: userId, scope: 'ADMIN' } }).catch(() => 0) ?? 0,
     channelStore?.findFirst({ where: { studentId: userId, scope: 'ADMIN' }, orderBy: { createdAt: 'desc' }, select: { createdAt: true } }).catch(() => null),
@@ -748,16 +760,19 @@ export async function buildFollowUpContextBlock(userId: string): Promise<string>
 
   const watchedCount = (progressRows as any[]).filter((r) => (r.watchedPercent || 0) > 0 || r.completedAt).length
   const completedCount = (progressRows as any[]).filter((r) => r.completedAt).length
-  const passedExamIds = new Set((passedAttempts as any[]).map((a) => a.examId))
+  const visibleExamIds = new Set((exams as any[]).map(e => e.id))
+  const passedExamIds = new Set((passedAttempts as any[]).filter(a => !progressiveIds.length || visibleExamIds.has(a.examId)).map(a => a.examId))
   const unpassedExams = (exams as any[]).filter((e) => !passedExamIds.has(e.id))
-  const submittedIds = new Set((submissions as any[]).map((s) => s.assignmentId))
+  const visibleAssignmentIds = new Set((assignments as any[]).map(a => a.id))
+  const submittedIds = new Set((submissions as any[]).filter(s => !progressiveIds.length || visibleAssignmentIds.has(s.assignmentId)).map(s => s.assignmentId))
   const unsubmittedAssignments = (assignments as any[]).filter((a) => !submittedIds.has(a.id))
 
   const lines: string[] = ['متابعة الطالب وواجباته (بيانات خدمة المتابعة):']
   // التقدم الفعلي المحسوب من بيانات الإنجاز نفسها أدناه — حقيقة صريحة حتى لا
   // يستنتج النموذج «مرحلة» الطالب من غياب البيانات أو من وجود تسجيل/بحث.
   lines.push(`- التقدم الفعلي المحسوب: اجتاز ${passedExamIds.size} من ${(exams as any[]).length} اختبارات وحدات، سلّم ${submittedIds.size} من ${(assignments as any[]).length} واجبات، أكمل ${completedCount} من ${videosTotal} محاضرات مسجلة.`)
-  if (passedExamIds.size === 0 && submittedIds.size === 0 && completedCount === 0 && watchedCount === 0) {
+  if (progressiveIds.length) lines.push('- أعداد الاختبارات والواجبات هنا تقتصر على المحتوى المتحقق من إتاحته؛ لا تستنتج غياب الإنجاز من هذه القائمة الجزئية.')
+  if (!progressiveIds.length && passedExamIds.size === 0 && submittedIds.size === 0 && completedCount === 0 && watchedCount === 0) {
     lines.push('- لم يبدأ الطالب أي نشاط دراسي فعلي بعد — لا إنجاز مسجل له في أي مكوّن.')
   }
   lines.push(`- آخر نشاط للطالب على المنصة: ${lastActivityAt ? lastActivityAt.toISOString().slice(0, 10) : 'لا يوجد ختم نشاط بعد'} — أيام الغياب الحالية: ${daysAbsent}. رسائل متابعة الغياب المرسلة إليه: ${maxFollowUpCount} من 3${needsIntervention ? ' — بلغ حد المتابعة الآلية وحالته الآن «يحتاج تدخل» بشري' : ''}.`)
