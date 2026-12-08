@@ -157,7 +157,7 @@ export function StudentLearningCohorts() {
               <Button type="button" variant="outline" disabled={switchBusy || loading} className="h-auto min-w-0 whitespace-normal py-3 text-right" onClick={() => { setSwitchError(''); setLegacyTarget({ app, mode: 'AI_SELF_STUDY' }) }}>متابعة الدراسة بالذكاء الاصطناعي</Button>
               <Button type="button" variant="outline" disabled={switchBusy || loading} className="h-auto min-w-0 whitespace-normal py-3 text-right" onClick={() => { setSwitchError(''); setLegacyTarget({ app, mode: 'HUMAN_LECTURER' }) }}>الدراسة بمحاضر بشري</Button>
             </div>
-            <p className="text-xs leading-6 text-slate-600">الذاتي: استكمال السداد والتفعيل المعتاد. البشري: استكمال السداد ثم انتظار إطلاق الدفعة. لن يبدأ التسجيل الدراسي بمجرد الاختيار.</p>
+            <p className="text-xs leading-6 text-slate-600">الذاتي: استكمال السداد والتفعيل المعتاد. البشري: استكمال السداد ثم انتظار إطلاق الدفعة. إذا لم تختر أيًّا من الخيارين، فستستمر تلقائيًا بالدراسة بالذكاء الاصطناعي وفق النظام الحالي عند استيفاء شروط التفعيل، ولن تنتقل إلى المسار البشري. لن يبدأ التسجيل الدراسي بمجرد الاختيار.</p>
           </section>
         ))}
         {rows.map((c) => (
