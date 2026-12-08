@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
-import { cohortRefundBlockedUsers, eligibleAiSelfStudyAdmissions, eligibleWaitingAdmissions } from '@/lib/learning-waiting-registration'
+import { cohortRefundBlockedUsers, eligibleAiSelfStudyAdmissions, eligibleWaitingAdmissions, readLegacyStudyChoiceAdmissions } from '@/lib/learning-waiting-registration'
 import { approvedTeachingMode } from '@/lib/learning-plan-policy'
 import { STUDENT_STUDY_MODES } from '@/lib/study-mode-choice'
 
@@ -282,8 +282,9 @@ export async function GET() {
       }
     })
 
+    const legacyStudyChoices = await readLegacyStudyChoiceAdmissions(db, actor.id)
     return NextResponse.json(
-      { cohorts: [...cohorts, ...reservations, ...prePlanReservations, ...switchedPendingReservations] },
+      { cohorts: [...cohorts, ...reservations, ...prePlanReservations, ...switchedPendingReservations], legacyStudyChoices },
       { headers: { 'Cache-Control': 'private, no-store' } },
     )
   } catch (error) {
