@@ -16,10 +16,44 @@ export function waitingFinanceReady(payments: FinancialRow[], price: number, app
 }
 
 import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, withoutPaidRefundClaims } from './learning-cohort-refund-claims'
-import { isHumanLecturerAdmission } from './study-mode-choice'
+import { isHumanLecturerAdmission, legacyStudyChoiceWhere } from './study-mode-choice'
 export { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, withoutPaidRefundClaims }
 
 type Reservation = { admissionId: string; userId: string; programId: string }
+
+// Shared by the student's list and the locked write. Preserve all accounting
+// rows; eligibility is read-only and rejects already activation-ready credit.
+export async function readLegacyStudyChoiceAdmissions(tx: Prisma.TransactionClient, userId: string, admissionId?: string) {
+  const candidates = await tx.admissionApplication.findMany({
+    where: { ...legacyStudyChoiceWhere(userId), ...(admissionId ? { id: admissionId } : {}) },
+    select: { id: true, programId: true, program: true, status: true,
+      payments: { select: TUITION_PAYMENT_SELECT },
+      programRef: { select: { titleAr: true, price: true } },
+    },
+    orderBy: { createdAt: 'desc' },
+  })
+  const eligible: { id: string; programId: string; programTitle: string }[] = []
+  for (const app of candidates) {
+    if (!app.programId || !app.programRef) continue
+    const [enrollment, blocked, appeal] = await Promise.all([
+      tx.enrollment.findUnique({ where: { userId_programId: { userId, programId: app.programId } }, select: { id: true } }),
+      cohortRefundBlockedUsers(tx, app.programId, [userId]),
+      tx.tuitionInstallmentAppeal.findFirst({ where: { admissionId: app.id, status: { in: ['PENDING', 'APPROVED'] } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { status: true, approvedInitialAmount: true } }),
+    ])
+    if (enrollment || blocked.has(userId)) continue
+    // A zero or fully covered first installment can already activate the
+    // student even without a PAID tuition invoice. Never reopen that choice.
+    const due = inferTotalTuition(app.payments, app.programRef.price ?? 0)
+    if (app.status === 'AWAITING_TUITION' &&
+        (due <= 0 || waitingFinanceReady(app.payments, due, appeal) ||
+          (appeal?.status === 'APPROVED' && appeal.approvedInitialAmount !== null &&
+            tuitionPaidTotal(app.payments) >= appeal.approvedInitialAmount))) continue
+    eligible.push({ id: app.id, programId: app.programId, programTitle: app.programRef.titleAr || app.program })
+  }
+  return eligible
+}
+
 
 async function filterFinanciallyEligibleByMode(
   tx: Prisma.TransactionClient,
