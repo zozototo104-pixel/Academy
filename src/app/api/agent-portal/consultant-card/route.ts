@@ -8,8 +8,9 @@ import {
 
 // GET /api/agent-portal/consultant-card?certificateId=<id>
 // معاينة/تنزيل كارنيه المستشار لصاحبه فقط: حساب مسجل، طلب اعتماد
-// معتمد مطابق لبريد الحساب، وشهادة تابعة لذلك الطلب نفسه وفيها
-// كارنيه مرفوع. أي حالة أخرى 404 حتى لا تتسرب معلومات عن شهادات
+// معتمد مطابق لبريد الحساب، وشهادة سارية (غير ملغية) تابعة لذلك
+// الطلب نفسه وفيها كارنيه مرفوع. إلغاء الشهادة يسكّر الكارنيه عن
+// صاحبه أيضاً. أي حالة أخرى 404 حتى لا تتسرب معلومات عن شهادات
 // غيره. مفتاح التخزين لا يظهر في الرابط ولا في الرد أبداً.
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -42,7 +43,8 @@ export async function GET(req: NextRequest) {
     const cert = await db.certificate.findFirst({
       where: { id: certificateId, agentId: app.id },
     })
-    if (!cert || cert.legacy || cert.comprehensiveExamId || cert.type !== 'ACCREDITATION') {
+    if (!cert || cert.legacy || cert.comprehensiveExamId || cert.type !== 'ACCREDITATION' ||
+        !cert.valid || cert.revokedAt) {
       return notFound()
     }
     if (!cert.consultantCardFileKey) return notFound()

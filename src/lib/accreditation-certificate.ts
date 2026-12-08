@@ -72,8 +72,10 @@ export function portalViewKind(kind?: string | null): PortalViewKind {
 // تخزين (uploadedFileKey/stampedFileKey/consultantCardFileKey لا
 // تصل العميل أبداً). الكارنيه يُعرض بمسار مالك مخصص يتحقق من
 // الملكية خادمياً، فيكفي العميلَ علمُ وجوده وبياناته الوصفية.
+// الشهادة الملغية لا تعلن كارنيهاً أصلاً: المسار يرفضه، فلا تعرض
+// البوابة ما لا يستطيع صاحبه فتحه.
 export function mapPortalCertificate(cert: Record<string, any>) {
-  const hasConsultantCard = Boolean(cert.consultantCardFileKey)
+  const hasConsultantCard = Boolean(cert.consultantCardFileKey) && cert.valid === true && !cert.revokedAt
   return {
     id: cert.id,
     serial: cert.serial,

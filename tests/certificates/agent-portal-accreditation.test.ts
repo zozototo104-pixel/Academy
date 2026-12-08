@@ -157,6 +157,23 @@ describe('portal certificate mapping', () => {
     expect(mapped.consultantCardUploadedAt).toBeNull()
   })
 
+  test('revoked certificate advertises no card and no card metadata', () => {
+    const cert = certificates.get('cert-1')!
+    cert.valid = false
+    cert.revokedAt = new Date('2026-12-08T12:00:00Z')
+    const mapped = lib.mapPortalCertificate(cert)
+    expect(mapped.hasConsultantCard).toBe(false)
+    expect(mapped.consultantCardFileName).toBeNull()
+    expect(mapped.consultantCardMime).toBeNull()
+    expect(mapped.consultantCardUploadedAt).toBeNull()
+    // Either revocation marker alone closes the card.
+    cert.valid = true
+    expect(lib.mapPortalCertificate(cert).hasConsultantCard).toBe(false)
+    cert.revokedAt = null
+    cert.valid = false
+    expect(lib.mapPortalCertificate(cert).hasConsultantCard).toBe(false)
+  })
+
   test('GET /api/agent-portal sends mapped certificates, shares/totals intact', async () => {
     const res = await portalRoute.GET()
     expect(res.status).toBe(200)
@@ -187,6 +204,23 @@ describe('owner consultant-card route authorization', () => {
     const res = await cardRoute.GET(cardRequest('?certificateId=cert-1&download=1'))
     expect(res.status).toBe(200)
     expect(res.headers.get('content-disposition')).toContain('attachment')
+  })
+
+  test('revoked certificate closes the card to its owner', async () => {
+    const cert = certificates.get('cert-1')!
+    cert.valid = false
+    cert.revokedAt = new Date('2026-12-08T12:00:00Z')
+    expect((await cardRoute.GET(cardRequest('?certificateId=cert-1'))).status).toBe(404)
+    expect((await cardRoute.GET(cardRequest('?certificateId=cert-1&download=1'))).status).toBe(404)
+    // Either revocation marker alone closes it.
+    cert.valid = true
+    expect((await cardRoute.GET(cardRequest('?certificateId=cert-1'))).status).toBe(404)
+    cert.revokedAt = null
+    cert.valid = false
+    expect((await cardRoute.GET(cardRequest('?certificateId=cert-1'))).status).toBe(404)
+    // Restoring validity reopens the owner's own card.
+    cert.valid = true
+    expect((await cardRoute.GET(cardRequest('?certificateId=cert-1'))).status).toBe(200)
   })
 
   test("another agent's certificate is 404", async () => {
