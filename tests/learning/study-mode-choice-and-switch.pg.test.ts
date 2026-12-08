@@ -58,6 +58,9 @@ mock.module('@/lib/auth', () => ({
     return actor
   },
   getCurrentUser: async () => actor,
+  hashPassword: async (p: string) => 'hashed-' + p,
+  verifyPassword: async () => true,
+  setSessionCookie: async () => {},
 }))
 
 const admissionsApi = await import('../../src/app/api/admissions/route')
@@ -307,10 +310,7 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
-  if (!url) {
-    await db.$disconnect()
-    return
-  }
+  if (!url) return
   const programIds = [unprepProgramId, humanPlanProgramId, selfStudyPlanProgramId, serviceProgramId]
   const userIds = users.map((u) => u.id)
   await db.auditLog.deleteMany({ where: { OR: [{ actorId: { in: userIds } }, { entityId: { in: programIds } }] } }).catch(() => {})

@@ -48,6 +48,9 @@ const dbMock: Row = {
     findFirst: async ({ where }: any) => paymentsOf(where.admissionId).find((p) => !where.purpose || p.purpose === where.purpose) || null,
     findMany: async ({ where }: any) => paymentsOf(where.admissionId),
   },
+  learningCohortRefundPaymentClaim: {
+    findMany: async () => [],
+  },
   $transaction: async (fn: any) => fn({
     $queryRaw: async () => [],
     payment: {
