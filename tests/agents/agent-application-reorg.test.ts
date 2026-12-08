@@ -50,13 +50,12 @@ mock.module('@/lib/settings', () => ({
 }))
 
 let txQueue: Promise<any> = Promise.resolve()
-mock.module('@/lib/db', () => ({
-  db: {
+mock.module('@/lib/db', () => {
+  const db: any = {
     // Serialize transactions in the fake to model the row lock the
     // approval path takes with SELECT ... FOR UPDATE.
     async $transaction(run: (tx: any) => Promise<any>) {
-      const self = this
-      const result = txQueue.then(() => run(self))
+      const result = txQueue.then(() => run(db))
       txQueue = result.catch(() => {})
       return result
     },
@@ -96,8 +95,9 @@ mock.module('@/lib/db', () => ({
     },
     academyRepresentative: { create: async (args: any) => ({ id: 'rep1', ...args.data }) },
     setting: { upsert: async () => ({}), findUnique: async () => null },
-  },
-}))
+  }
+  return { db }
+})
 
 mock.module('@/lib/notify', () => ({
   notify: async (...args: any[]) => { notifies.push(args); return {} },
