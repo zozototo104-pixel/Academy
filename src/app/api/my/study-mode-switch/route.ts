@@ -4,7 +4,7 @@ import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { cohortRefundBlockedUsers } from '@/lib/learning-cohort-refund-claims'
 import { finalizeAdmissionAfterSettlement } from '@/lib/settle-payment'
-import { STUDENT_STUDY_MODES } from '@/lib/study-mode-choice'
+import { STUDENT_STUDY_MODES, studyModeLabelAr } from '@/lib/study-mode-choice'
 import { readLegacyStudyChoiceAdmissions } from '@/lib/learning-waiting-registration'
 
 export const dynamic = 'force-dynamic'
@@ -56,9 +56,16 @@ export async function POST(req: NextRequest) {
               select: { id: true, programId: true, status: true, studyModeChoice: true, initialStudyModeChoice: true, studyModeSwitchedAt: true, studyModeSwitchReason: true },
             })
             if (!owned) throw new SwitchError('طلب الالتحاق غير موجود', 404, 'ADMISSION_NOT_FOUND')
-            if (owned.studyModeChoice === targetMode && owned.initialStudyModeChoice === targetMode &&
-                owned.studyModeSwitchReason === 'LEGACY_INITIAL_CHOICE' && owned.studyModeSwitchedAt) {
-              return { ...owned, alreadySelected: true }
+            if (owned.studyModeSwitchReason === 'LEGACY_INITIAL_CHOICE' && owned.studyModeSwitchedAt) {
+              if (owned.studyModeChoice === targetMode && owned.initialStudyModeChoice === targetMode) {
+                return { ...owned, alreadySelected: true }
+              }
+              const savedMode = studyModeLabelAr(owned.studyModeChoice)
+              throw new SwitchError(
+                savedMode ? `سبق حفظ اختيارك: ${savedMode}. حدّث الصفحة للاطلاع على الحالة الحالية.`
+                  : 'سبق حفظ اختيار آلية الدراسة لهذا الطلب. حدّث الصفحة للاطلاع على الحالة الحالية.',
+                409, 'LEGACY_CHOICE_ALREADY_SELECTED',
+              )
             }
             const [eligible] = await readLegacyStudyChoiceAdmissions(tx, actor.id, admissionId)
             if (!eligible) throw new SwitchError('لا يتاح إعادة اختيار آلية الدراسة لهذا الطلب؛ ربما بدأ التسجيل أو تغيرت حالته المالية.', 409, 'LEGACY_CHOICE_NOT_ELIGIBLE')
@@ -87,8 +94,13 @@ export async function POST(req: NextRequest) {
             studyModeChoice: saved.studyModeChoice, alreadySelected: saved.alreadySelected, feeCents: 0,
           })
         } catch (err: any) {
-          if (err?.code === 'P2034' && attempt < 3) continue
-          throw err
+          // Prisma reports serialization failures from raw FOR UPDATE as
+          // P2010 with PostgreSQL SQLSTATE 40001, not only P2034.
+          const retryable = err?.code === 'P2034' ||
+            (err?.code === 'P2010' && ['40001', '40P01'].includes(String(err?.meta?.code)))
+          if (!retryable) throw err
+          if (attempt < 3) continue
+          throw new SwitchError('تعارض أثناء حفظ الاختيار؛ حدّث الصفحة للتحقق من الاختيار المحفوظ.', 409, 'CONFLICT')
         }
       }
       throw new SwitchError('تعارض أثناء حفظ الاختيار؛ حدّث الصفحة وحاول مجدداً.', 409, 'CONFLICT')
