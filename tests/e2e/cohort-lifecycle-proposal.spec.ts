@@ -46,6 +46,7 @@ createRoot(document.getElementById('root')!).render(<LearningCohortsWorkspace pr
           }
           return r.fulfill({json:{ok:true}})
         }
+        if(u.pathname==='/api/learning-cohorts/pre-cohort-refunds')return r.fulfill({json:{waitingCandidates:[],refundRequests:[]}})
         if(u.pathname==='/favicon.ico')return r.fulfill({status:204})
       }
       errors.push(u.pathname);return r.abort()
@@ -107,6 +108,7 @@ createRoot(document.getElementById('root')!).render(<LearningCohortsWorkspace pr
       if(u.origin!==origin)return route.abort()
       if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module" src="/fixture.js"></script></html>'})
       if(u.pathname==='/fixture.js')return route.fulfill({contentType:'application/javascript',body:script})
+      if(u.pathname==='/api/learning-cohorts/pre-cohort-refunds')return route.fulfill({json:{waitingCandidates:[],refundRequests:[]}})
       if(u.pathname!=='/api/learning-cohorts')return route.abort()
       if(route.request().method()==='PATCH'){
         requests.push(route.request().postDataJSON())
