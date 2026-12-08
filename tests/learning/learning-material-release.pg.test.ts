@@ -292,13 +292,24 @@ pgTest('changing to progressive releases preserves only the books the existing s
     programId:classic, supervisorId:supervisor.id, status:'APPROVED',
     approvedAt:new Date(), startPolicy:'MANUAL', teachingMode:'HUMAN_LED', contentPolicy:'PROGRESSIVE',
   }})
+  const legacyUnit=await db.unit.create({data:{programId:classic,sourceBookId:classic+'-book',order:1,title:'LEGACY_UNIT_VISIBLE',summary:'LEGACY_UNIT_EVIDENCE',content:'[]',status:'APPROVED'}})
+  const {buildSupervisorContext}=await import('../../src/lib/supervisor-ai')
   actor=first
   expect(await books(classic)).toEqual([classic+'-book'])
+  expect(await buildSupervisorContext(first.id)).toContain('LEGACY_UNIT_VISIBLE')
   actor=admin
   expect((await deferred(classic,1,true)).status).toBe(200)
   actor=first
-  const futureBook=await db.book.create({data:{programId:classic,title:'Future book',semester:1,link:'https://example.test/reading'}})
+  const futureBook=await db.book.create({data:{programId:classic,title:'Future book',semester:1,link:'https://example.test/reading',textContent:'FUTURE_BOOK_HIDDEN'}})
+  const futureUnit=await db.unit.create({data:{programId:classic,sourceBookId:futureBook.id,order:2,title:'FUTURE_UNIT_HIDDEN',content:'[]',status:'APPROVED'}})
   expect(await books(classic)).toEqual([classic+'-book'])
+  const detail=(await (await catalog.GET(request('/api/programs?detail='+classic))).json()).program
+  expect(detail.units.map((u:{id:string})=>u.id)).toEqual([legacyUnit.id])
+  expect(detail.units.some((u:{id:string})=>u.id===futureUnit.id)).toBe(false)
+  const contextAfter=await buildSupervisorContext(first.id)
+  expect(contextAfter).toContain('LEGACY_UNIT_VISIBLE')
+  expect(contextAfter).not.toContain('FUTURE_UNIT_HIDDEN')
+  expect(contextAfter).not.toContain('FUTURE_BOOK_HIDDEN')
   await checkFile(classic+'-book',302)
   await checkFile(futureBook.id,404)
   actor=outsider
@@ -306,6 +317,8 @@ pgTest('changing to progressive releases preserves only the books the existing s
   await checkFile(classic+'-book',403)
   await db.enrollment.create({data:{userId:outsider.id,programId:classic,status:'ACTIVE'}})
   expect(await books(classic)).toEqual([])
+  expect(await buildSupervisorContext(outsider.id)).not.toContain('LEGACY_UNIT_VISIBLE')
+  expect(await buildSupervisorContext(outsider.id)).not.toContain('FUTURE_UNIT_HIDDEN')
   await checkFile(classic+'-book',404)
   await checkFile(futureBook.id,404)
   actor=admin
