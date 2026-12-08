@@ -1,0 +1,71 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { db } from '@/lib/db'
+import { getCurrentUser } from '@/lib/auth'
+import {
+  readLegacyCertificateStoredFile,
+  sniffLegacyCertificateMime,
+} from '@/lib/legacy-certificate-files'
+
+// GET /api/agent-portal/consultant-card?certificateId=<id>
+// معاينة/تنزيل كارنيه المستشار لصاحبه فقط: حساب مسجل، طلب اعتماد
+// معتمد مطابق لبريد الحساب، وشهادة تابعة لذلك الطلب نفسه وفيها
+// كارنيه مرفوع. أي حالة أخرى 404 حتى لا تتسرب معلومات عن شهادات
+// غيره. مفتاح التخزين لا يظهر في الرابط ولا في الرد أبداً.
+export const runtime = 'nodejs'
+export const dynamic = 'force-dynamic'
+
+function notFound() {
+  return NextResponse.json({ error: 'الكارنيه غير موجود' }, { status: 404 })
+}
+
+export async function GET(req: NextRequest) {
+  try {
+    const user = await getCurrentUser()
+    if (!user) return NextResponse.json({ error: 'تسجيل الدخول مطلوب' }, { status: 401 })
+    if (['ADMIN', 'SUPERVISOR'].includes(user.role)) {
+      return NextResponse.json(
+        { error: 'بوابة المعتمد مخصصة لصاحب الطلب فقط، وليست لحساب الإدارة أو المشرف.' },
+        { status: 403 },
+      )
+    }
+
+    const certificateId = req.nextUrl.searchParams.get('certificateId')?.trim()
+    if (!certificateId) return notFound()
+
+    const app = await db.agentApplication.findFirst({
+      where: { email: user.email, status: 'APPROVED' },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true },
+    })
+    if (!app) return notFound()
+
+    const cert = await db.certificate.findFirst({
+      where: { id: certificateId, agentId: app.id },
+    })
+    if (!cert || cert.legacy || cert.comprehensiveExamId || cert.type !== 'ACCREDITATION') {
+      return notFound()
+    }
+    if (!cert.consultantCardFileKey) return notFound()
+
+    const stored = await readLegacyCertificateStoredFile(
+      cert.consultantCardFileKey,
+      cert.consultantCardMime,
+    )
+    if (!stored) return notFound()
+    const mime = sniffLegacyCertificateMime(stored.buffer)
+    if (!mime) return NextResponse.json({ error: 'الكارنيه المخزن غير مدعوم' }, { status: 400 })
+
+    const download = req.nextUrl.searchParams.get('download') === '1'
+    const ext = mime === 'application/pdf' ? 'pdf' : mime === 'image/png' ? 'png' : 'jpg'
+    return new NextResponse(new Uint8Array(stored.buffer), {
+      headers: {
+        'Content-Type': mime,
+        'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename="consultant-card-${cert.serial}.${ext}"`,
+        'Cache-Control': 'no-store',
+      },
+    })
+  } catch (error) {
+    console.error('agent portal consultant card error:', error)
+    return NextResponse.json({ error: 'تعذر عرض الكارنيه' }, { status: 500 })
+  }
+}

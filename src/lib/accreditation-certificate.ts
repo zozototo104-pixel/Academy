@@ -45,3 +45,53 @@ export function canUploadCertificateFile(cert: {
   return !cert.legacy && !cert.comprehensiveExamId &&
     (cert.type === 'PROGRAM_COMPLETION' || cert.type === 'ACCREDITATION')
 }
+
+// تسميات فئات الاعتماد كما تظهر على الشهادة نفسها (نفس نصوص
+// settle-payment وaccreditation-issue).
+export const ACCREDITATION_TYPE_LABELS: Record<string, string> = {
+  COMPANY: 'اعتماد هيئة تدريبية (شركة/مؤسسة/مركز)',
+  CONSULTANT: 'اعتماد مستشار دولي',
+  TRAINER: 'اعتماد مدرب دولي معتمد',
+  QUALITY: 'اعتماد الجودة',
+}
+
+export function accreditationTypeLabel(type?: string | null): string {
+  return (type && ACCREDITATION_TYPE_LABELS[type]) || 'اعتماد دولي'
+}
+
+// بوابة «بوابتي»: صفحة الممثلين (وكالة/تمثيل) غير صفحة المعتمدين.
+// الوكيل يرى العقد والعمولات والمستحقات؛ المستشار/المدرب/الشركة/
+// الجودة يرون اعتمادهم وشهاداتهم وكارنيههم فقط.
+export type PortalViewKind = 'AGENCY' | 'ACCREDITATION'
+
+export function portalViewKind(kind?: string | null): PortalViewKind {
+  return kind === 'ACCREDITATION' ? 'ACCREDITATION' : 'AGENCY'
+}
+
+// شهادة كما تصل بوابة صاحبها: قائمة سماح صريحة بلا أي مفاتيح
+// تخزين (uploadedFileKey/stampedFileKey/consultantCardFileKey لا
+// تصل العميل أبداً). الكارنيه يُعرض بمسار مالك مخصص يتحقق من
+// الملكية خادمياً، فيكفي العميلَ علمُ وجوده وبياناته الوصفية.
+export function mapPortalCertificate(cert: Record<string, any>) {
+  const hasConsultantCard = Boolean(cert.consultantCardFileKey)
+  return {
+    id: cert.id,
+    serial: cert.serial,
+    qrToken: cert.qrToken ?? null,
+    type: cert.type,
+    holderName: cert.holderName,
+    holderNameEn: cert.holderNameEn ?? null,
+    program: cert.program,
+    programEn: cert.programEn ?? null,
+    grade: cert.grade ?? null,
+    gradeEn: cert.gradeEn ?? null,
+    country: cert.country ?? null,
+    issuedAt: cert.issuedAt,
+    valid: cert.valid,
+    revokedAt: cert.revokedAt ?? null,
+    hasConsultantCard,
+    consultantCardFileName: hasConsultantCard ? (cert.consultantCardFileName ?? null) : null,
+    consultantCardMime: hasConsultantCard ? (cert.consultantCardMime ?? null) : null,
+    consultantCardUploadedAt: hasConsultantCard ? (cert.consultantCardUploadedAt ?? null) : null,
+  }
+}
