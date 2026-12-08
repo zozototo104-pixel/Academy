@@ -113,10 +113,10 @@ export async function POST(req:NextRequest){
       })
       const data={title:p.title,summary:p.summary,objectives:JSON.stringify(p.objectives),content:JSON.stringify(mergedContent),status:'APPROVED'}
       const unit=previous?await tx.unit.update({where:{id:previous.id},data:{...data,generationVersion:{increment:1}}}):
-        await tx.unit.create({data:{programId:p.programId,semester:p.semester,sourceBookId,order:(await tx.unit.aggregate({where:{programId:p.programId},_max:{order:true}}))._max.order!+1,...data,generationVersion:1}})
+        await tx.unit.create({data:{programId:p.programId,semester:p.semester,sourceBookId,order:((await tx.unit.aggregate({where:{programId:p.programId},_max:{order:true}}))._max.order??0)+1,...data,generationVersion:1}})
       // A complete human-authored guide uses the existing guide model and
       // is left for the existing administration publication/source review.
-      const guideData={programId:p.programId,unitId:unit.id,semester:p.semester,title:p.guide.title,overview:p.guide.overview,objectives:JSON.stringify(p.guide.objectives),keyTerms:JSON.stringify(p.guide.keyTerms),sections:JSON.stringify(p.guide.sections),activities:JSON.stringify(p.guide.activities),discussionQuestions:JSON.stringify(p.guide.discussionQuestions),sourceKnowledgeIds:JSON.stringify(refs),status:'DRAFT',generatedBy:'MANUAL'}
+      const guideData={programId:p.programId,unitId:unit.id,semester:p.semester,title:p.guide.title,overview:p.guide.overview,objectives:JSON.stringify(p.guide.objectives),keyTerms:JSON.stringify(p.guide.keyTerms),sections:JSON.stringify(p.guide.sections),activities:JSON.stringify(p.guide.activities),discussionQuestions:JSON.stringify(p.guide.discussionQuestions),sourceKnowledgeIds:JSON.stringify(refs),status:'DRAFT',generatedBy:'MANUAL_UNIT'}
       if(priorGuide)await tx.programStudyGuide.update({where:{id:priorGuide.id},data:guideData})
       else await tx.programStudyGuide.create({data:guideData})
       const exam=previous?.exam?await tx.exam.update({where:{id:previous.exam.id},data:{title:p.exam.title,passScore:p.exam.passScore,status:'READY'}}):
