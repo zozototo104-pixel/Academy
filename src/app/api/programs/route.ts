@@ -267,7 +267,7 @@ export async function GET(req: NextRequest) {
           orderBy: [{ category: 'asc' }, { order: 'asc' }, { titleAr: 'asc' }],
           include: {
             learningPlan: { select: { status: true, teachingMode: true, deferredEnrollmentEnabled: true, progressiveMaterialsEnabled: true, supervisorId: true, revision: true } },
-            units: { orderBy: { order: 'asc' }, select: { id: true, order: true, title: true } },
+            units: { orderBy: { order: 'asc' }, select: { id: true, order: true, title: true, sourceBookId: true } },
             books: { where: visibleStudyBooks(user?.id), orderBy: { createdAt: 'asc' }, select: { id: true, title: true, titleEn: true, semester: true, source: true } },
             assignments: { where: { status: 'PUBLISHED' }, orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], select: { id: true, title: true, semester: true, points: true, status: true } },
             studyGuides: { where: { status: 'PUBLISHED' }, orderBy: [{ semester: 'asc' }, { updatedAt: 'desc' }], select: { id: true, title: true, semester: true, overview: true } },
@@ -290,6 +290,7 @@ export async function GET(req: NextRequest) {
     let enrolledProgramIds: string[] = []
     const legacyBookProgramIds = new Set<string>()
     const activatedStudyProgramIds = new Set<string>()
+    const traditionalLegacyProgramIds = new Set<string>()
     if (user) {
       const enrolls = await db.enrollment.findMany({
         where: { userId: user.id },
@@ -298,6 +299,7 @@ export async function GET(req: NextRequest) {
           status: true,
           studyMode: true,
           legacyBookAccess: true,
+          _count: { select: { cohortMemberships: true } },
           cohortMemberships: {
             where: { releasedAt: null, cohort: { activatedAt: { not: null }, status: { not: 'CANCELLED' } } },
             select: { cohort: { select: { programId: true } } },
@@ -307,6 +309,7 @@ export async function GET(req: NextRequest) {
       enrolledProgramIds = enrolls.map((e) => e.programId)
       for (const enrollment of enrolls) {
         if (enrollment.legacyBookAccess && canReadEnrollmentStudy(enrollment)) legacyBookProgramIds.add(enrollment.programId)
+        if (canReadEnrollmentStudy(enrollment) && enrollment.studyMode == null && enrollment._count.cohortMemberships === 0) traditionalLegacyProgramIds.add(enrollment.programId)
         if (
           canReadEnrollmentStudy(enrollment) &&
           (enrollment.studyMode === 'AI_SELF_STUDY' ||
@@ -334,10 +337,18 @@ export async function GET(req: NextRequest) {
         const restrictedStudy = Boolean(row.learningPlan?.deferredEnrollmentEnabled || row.learningPlan?.progressiveMaterialsEnabled)
         const canSeeStudyDetails = !restrictedStudy || user?.role === 'ADMIN'
           || (user?.role === 'SUPERVISOR' && user.id === row.learningPlan?.supervisorId)
-          || (user?.role === 'STUDENT' && activatedStudyProgramIds.has(row.id))
-        const units = canSeeStudyDetails && Array.isArray(row.units) ? row.units : []
+          || (user?.role === 'STUDENT' && (activatedStudyProgramIds.has(row.id) ||
+            (!row.learningPlan?.progressiveMaterialsEnabled && traditionalLegacyProgramIds.has(row.id))))
+        const legacyScopedStudy = user?.role === 'STUDENT' && row.learningPlan?.progressiveMaterialsEnabled &&
+          traditionalLegacyProgramIds.has(row.id) && legacyBookProgramIds.has(row.id)
         const canSeeBooks = canSeeStudyDetails || (row.learningPlan?.progressiveMaterialsEnabled && legacyBookProgramIds.has(row.id))
         const books = canSeeBooks && Array.isArray(row.books) ? row.books : []
+        const bookIds = new Set(books.map((book: any) => book.id))
+        // A traditional enrollment present at the snapshot can see its proven
+        // units without gaining a later cohort's unpublished material.
+        const units = (Array.isArray(row.units) ? (canSeeStudyDetails ? row.units :
+          legacyScopedStudy ? row.units.filter((unit: any) => bookIds.has(unit.sourceBookId)) : []) : [])
+          .map(({ id, order, title }: any) => ({ id, order, title }))
         const assignments = canSeeStudyDetails && Array.isArray(row.assignments) ? row.assignments : []
         const studyGuides = canSeeStudyDetails && Array.isArray(row.studyGuides) ? row.studyGuides : []
         const programExams = canSeeStudyDetails && Array.isArray(row.programExams) ? row.programExams : []
@@ -378,7 +389,7 @@ export async function GET(req: NextRequest) {
           price: row.price,
           icon: row.icon,
           features: safeParseProgramFeatures(row.features),
-          unitsCount: canSeeStudyDetails ? (liteOnly ? Number(row._count?.units || 0) : units.length) : 0,
+          unitsCount: canSeeStudyDetails && liteOnly ? Number(row._count?.units || 0) : units.length,
           units,
           books,
           assignments,
