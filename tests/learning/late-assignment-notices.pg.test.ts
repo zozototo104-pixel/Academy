@@ -77,6 +77,11 @@ pgTest('late assignment notices warn only actively studying students who missed 
     expect(saved[0].sentAt?.getTime()).toBe(now.getTime())
     expect(saved[0].link).toBe('dashboard')
     expect(saved[0].kind).toBe('LEARNING_LATE_ASSIGNMENT')
+    const expectedBody = `برنامج «${tag}» · واجب «${tag}-assignment». انتهى موعد التسليم. راجع حالة الواجب من لوحة الطالب.`
+    expect(saved[0].body).toBe(expectedBody)
+    const visibleNotice = await db.notification.findFirstOrThrow({ where: { ...visible, userId: student } })
+    expect(visibleNotice.body).toBe(expectedBody)
+    expect(visibleNotice.link).toBe('dashboard')
     expect(JSON.stringify(saved)).not.toContain('CONFIDENTIAL')
     expect(await notify()).toBe(0) // Idempotent: the same deadline warns once.
 
