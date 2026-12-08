@@ -38,8 +38,13 @@ const labels: Record<StudentCohort['status'], string> = {
   STARTED: 'بدأت الدراسة',
 }
 
+type LegacyStudyChoice = { id: string; programId: string; programTitle: string }
+type LegacyStudyMode = 'AI_SELF_STUDY' | 'HUMAN_LECTURER'
+
 export function StudentLearningCohorts() {
   const [rows, setRows] = useState<StudentCohort[]>([])
+  const [legacyChoices, setLegacyChoices] = useState<LegacyStudyChoice[]>([])
+  const [legacyTarget, setLegacyTarget] = useState<{ app: LegacyStudyChoice; mode: LegacyStudyMode } | null>(null)
   const [failed, setFailed] = useState(false)
   const [loading, setLoading] = useState(true)
   const [switchTarget, setSwitchTarget] = useState<StudentCohort | null>(null)
@@ -50,10 +55,13 @@ export function StudentLearningCohorts() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      setRows((await api<{ cohorts: StudentCohort[] }>('/api/my/learning-cohorts')).cohorts)
+      const result = await api<{ cohorts: StudentCohort[]; legacyStudyChoices?: LegacyStudyChoice[] }>('/api/my/learning-cohorts')
+      setRows(result.cohorts)
+      setLegacyChoices(result.legacyStudyChoices || [])
       setFailed(false)
     } catch {
       setRows([])
+      setLegacyChoices([])
       setFailed(true)
     } finally {
       setLoading(false)
@@ -105,8 +113,31 @@ export function StudentLearningCohorts() {
     await executeSwitchOrResume(switchTarget)
   }
 
-  if (loading && rows.length === 0) return null
-  if (!failed && rows.length === 0 && !switchNotice && !switchError) return null
+  const confirmLegacyChoice = async () => {
+    if (!legacyTarget || switchBusy) return
+    const { app, mode } = legacyTarget
+    setSwitchBusy(true)
+    setSwitchError('')
+    setSwitchNotice('')
+    try {
+      await api('/api/my/study-mode-switch', {
+        method: 'POST',
+        body: JSON.stringify({ admissionId: app.id, targetMode: mode, legacyChoice: true }),
+      })
+      setLegacyTarget(null)
+      setSwitchNotice(mode === 'HUMAN_LECTURER'
+        ? 'تم حفظ اختيار الدراسة بمحاضر بشري. رسوم الحجز والتقسيط محفوظة؛ استكمل السداد وانتظر إطلاق الدفعة.'
+        : 'تم حفظ اختيار الدراسة بالذكاء الاصطناعي. رسوم الحجز والتقسيط محفوظة؛ استكمل إجراءات السداد المعتادة.')
+      await load()
+    } catch (err: any) {
+      setSwitchError(err?.message || 'تعذر حفظ اختيار آلية الدراسة')
+    } finally {
+      setSwitchBusy(false)
+    }
+  }
+
+  if (loading && rows.length === 0 && legacyChoices.length === 0) return null
+  if (!failed && rows.length === 0 && legacyChoices.length === 0 && !switchNotice && !switchError) return null
 
   return (
     <Card className="mb-5 min-w-0 border-[#0f2b46]/10" dir="rtl">
@@ -118,6 +149,17 @@ export function StudentLearningCohorts() {
         {failed && <p role="alert" className="text-xs text-red-700">تعذر تحميل بيانات الدفعات، أعد المحاولة.</p>}
         {switchNotice && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs font-bold text-emerald-800">{switchNotice}</p>}
         {switchError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs font-bold text-red-700">{switchError}</p>}
+        {legacyChoices.map(app => (
+          <section key={app.id} data-testid="legacy-study-choice" className="min-w-0 space-y-3 rounded-xl border border-sky-200 bg-sky-50 p-4">
+            <h3 className="break-words text-sm font-black text-[#0f2b46]">اختيار آلية الدراسة — {app.programTitle}</h3>
+            <p className="text-xs leading-6 text-slate-700">أصبح البرنامج يتيح الدراسة بمحاضر بشري إلى جانب الدراسة بالذكاء الاصطناعي. اختر الآلية المناسبة لك مجانًا؛ يبقى طلب الالتحاق ورسم الحجز والمدفوعات والتقسيط والإعفاءات كما هي.</p>
+            <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+              <Button type="button" variant="outline" disabled={switchBusy || loading} className="h-auto min-w-0 whitespace-normal py-3 text-right" onClick={() => { setSwitchError(''); setLegacyTarget({ app, mode: 'AI_SELF_STUDY' }) }}>متابعة الدراسة بالذكاء الاصطناعي</Button>
+              <Button type="button" variant="outline" disabled={switchBusy || loading} className="h-auto min-w-0 whitespace-normal py-3 text-right" onClick={() => { setSwitchError(''); setLegacyTarget({ app, mode: 'HUMAN_LECTURER' }) }}>الدراسة بمحاضر بشري</Button>
+            </div>
+            <p className="text-xs leading-6 text-slate-600">الذاتي: استكمال السداد والتفعيل المعتاد. البشري: استكمال السداد ثم انتظار إطلاق الدفعة. لن يبدأ التسجيل الدراسي بمجرد الاختيار.</p>
+          </section>
+        ))}
         {rows.map((c) => (
           <StudentLearningCohortRow
             key={c.enrollmentId}
@@ -130,6 +172,21 @@ export function StudentLearningCohorts() {
         <p className="text-xs leading-6 text-slate-600">التسجيلات النشطة القائمة تستمر دون تغيير. عند إطلاق الدفعة الجديدة، حدّث بوابة الطالب للوصول إلى التسجيل الدراسي.</p>
       </CardContent>
 
+      <Dialog open={Boolean(legacyTarget)} onOpenChange={open => { if (!open && !switchBusy) setLegacyTarget(null) }}>
+        <DialogContent className="max-w-md" dir="rtl">
+          <DialogHeader>
+            <DialogTitle className="text-right font-black">تأكيد اختيار آلية الدراسة</DialogTitle>
+            <DialogDescription className="break-words text-right leading-6">
+              سيتم حفظ اختيارك لبرنامج «{legacyTarget?.app.programTitle}»: {legacyTarget?.mode === 'HUMAN_LECTURER' ? 'الدراسة بمحاضر بشري وانتظار إطلاق الدفعة بعد استيفاء الشروط المالية' : 'متابعة الدراسة بالذكاء الاصطناعي وفق آلية السداد الحالية'}. لا رسوم إضافية ولا تغيير للتقسيط أو المدفوعات.
+            </DialogDescription>
+          </DialogHeader>
+          {switchError && <p role="alert" className="text-xs text-red-700">{switchError}</p>}
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button type="button" variant="outline" disabled={switchBusy} onClick={() => setLegacyTarget(null)}>تراجع</Button>
+            <Button type="button" disabled={switchBusy} onClick={confirmLegacyChoice}>{switchBusy ? 'جارٍ الحفظ…' : 'تأكيد الاختيار المجاني'}</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
       <Dialog open={Boolean(switchTarget)} onOpenChange={(open) => { if (!open && !switchBusy) setSwitchTarget(null) }}>
         <DialogContent className="max-w-md" dir="rtl">
           <DialogHeader>
