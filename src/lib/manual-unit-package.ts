@@ -38,7 +38,7 @@ export const manualUnitPackage = z.object({
     activities:list(500,20),discussionQuestions:list(500,20),
     sourceKnowledgeIds:z.array(id).max(250).default([]),
   }),
-  exam:z.object({title:text(220),passScore:z.number().int().min(1).max(100),questions:z.array(question).min(3).max(150)}),
+  exam:z.object({title:text(220),passScore:z.number().int().min(1).max(100),questions:z.array(question).min(3).max(20)}),
   reviewedExam:z.boolean(),
   acknowledgeShared:z.literal(true),
 }).superRefine((p,ctx)=>{
@@ -58,7 +58,7 @@ export function manualUnitProgramScope(actor:SupervisorActor):Prisma.ProgramWher
   if(actor.role==='ADMIN')return {category:{not:'SERVICE'}}
   if(actor.role!=='SUPERVISOR')return {id:{in:[]}}
   return {category:{not:'SERVICE'},OR:[
-    {admissions:{some:{supervisorId:actor.id}}},
+    {AND:[{admissions:{some:{supervisorId:actor.id}}},{OR:[{learningPlan:null},{learningPlan:{is:{teachingMode:'SELF_STUDY',progressiveMaterialsEnabled:false,deferredEnrollmentEnabled:false}}}]}]},
     {learningPlan:{is:{supervisorId:actor.id}}},
     {learningPlan:{is:{teachingMode:{in:['HUMAN_LED','HYBRID']},lecturers:{some:{lecturerId:actor.id,active:true}}}}},
   ]}
@@ -78,7 +78,7 @@ export function manualUnitView(row:ManualUnitRow) {
 export function manualExamData(q:ManualUnitPackage['exam']['questions'][number],order:number) {
   const choice=q.type==='MCQ'||q.type==='TF'
   return {order,type:q.type,text:q.text,options:choice?JSON.stringify(q.options):null,
-    correctAnswer:choice?q.correctAnswer??null:null,modelAnswer:q.modelAnswer||null,rubric:q.rubric||null,points:q.points}
+    correctAnswer:choice?String(Number(q.correctAnswer)):null,modelAnswer:q.modelAnswer||null,rubric:q.rubric||null,points:q.points}
 }
 export function sameExamQuestions(unit:ManualUnitRow, input:ManualUnitPackage) {
   const existing=unit.exam
