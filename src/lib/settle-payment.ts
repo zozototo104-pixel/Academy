@@ -9,6 +9,7 @@ import { paymentAmountDollars } from '@/lib/money'
 import { captureEnrollmentSnapshot } from '@/lib/rules-snapshot'
 import { ensureSemesterStates } from '@/lib/semester-lifecycle'
 import { reserveDeferredAdmission } from '@/lib/learning-waiting-registration'
+import { isHumanLecturerAdmission } from '@/lib/study-mode-choice'
 import { ADMISSION_SUPERVISOR_PLAN_DERIVED, derivePlanSupervisorId } from '@/lib/admission-supervisor-linking'
 import { randomBytes } from 'crypto'
 
@@ -150,9 +151,11 @@ async function initializeAcademicEnrollment(tx: any, enrollment: {
 // المستدعين الحاليين يمررون عميل الجذر (db) في وضع الالتزام التلقائي،
 // فإعادة القراءة بعد الاصطدام آمنة؛ داخل معاملة تفاعلية حقيقية تُبطل
 // PostgreSQL المعاملة عند P2002 ولا يصلح معها إلا إعادة تنفيذها كلها.
-async function createEnrollmentAfterRace(tx: any, userId: string, programId: string) {
+async function createEnrollmentAfterRace(tx: any, userId: string, programId: string, studyMode?: string | null) {
   try {
-    return await tx.enrollment.create({ data: { userId, programId, status: 'ACTIVE', legacyBookAccess: true } })
+    return await tx.enrollment.create({
+      data: { userId, programId, status: 'ACTIVE', legacyBookAccess: true, ...(studyMode ? { studyMode } : {}) },
+    })
   } catch (error: any) {
     if (error?.code !== 'P2002') throw error
     const winner = await tx.enrollment.findUnique({ where: { userId_programId: { userId, programId } } })
@@ -166,8 +169,8 @@ async function createEnrollmentAfterRace(tx: any, userId: string, programId: str
 // إداري سابق (supervisorAt فارغ)؛ ويُكتب مع تحديث الحالة نفسه عند
 // إنشاء/تفعيل الالتحاق فعلًا — لا في فرع الانتظار المؤجل. مشرف الدفعة
 // لا يُكتب أبدًا: دوره إضافي ولا يمنح صلاحيات تصحيح أو ملف طالب.
-async function derivePlanSupervisorForActivation(tx: any, app: { supervisorId?: string | null; supervisorAt?: Date | string | null; programId?: string | null }): Promise<string | null> {
-  if (!app || app.supervisorId || app.supervisorAt) return null
+async function derivePlanSupervisorForActivation(tx: any, app: { supervisorId?: string | null; supervisorAt?: Date | string | null; programId?: string | null; studyModeChoice?: string | null }): Promise<string | null> {
+  if (!app || app.supervisorId || app.supervisorAt || app.studyModeChoice === 'AI_SELF_STUDY') return null
   return derivePlanSupervisorId(tx, app.programId)
 }
 
@@ -237,8 +240,7 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
 
   if (hasPaidRefund && rawTuition.length > 0) {
     // After a PAID cohort refund, paying a small replacement invoice (e.g. $20 out of $500)
-    // must never satisfy full settlement unless net covered tuition (including any preserved
-    // approved waiver on a mixed receipt) actually covers total due tuition.
+    // must never satisfy full settlement unless net covered tuition actually covers total due tuition.
     const fullGrant = app.scholarshipFull === true || available.some((p: any) => p.waiverType === 'FULL_SCHOLARSHIP' && p.waiverStatus === 'APPROVED')
     const nonTuitionSettled = available.filter((p: any) => !isTuition(p)).every((p: any) => isSettled(p.status))
     if (fullGrant) {
@@ -253,6 +255,10 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
       allSettled = available.length > 0 && nonTuitionSettled && tuitionFullyCovered
     }
   }
+
+  const isExplicitAi = app.studyModeChoice === 'AI_SELF_STUDY'
+  const shouldCheckDeferred = !isExplicitAi && (isHumanLecturerAdmission(app) || app.studyModeChoice == null)
+  const enrollmentStudyMode = isExplicitAi ? 'AI_SELF_STUDY' : null
 
   if (opts.source === 'PAYMENT') {
     const payment = opts.payment
@@ -290,18 +296,20 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
       finalRegistration = true
       installmentRegistration = !!installmentActivationReady && !allSettled
       if (app.programId && linkedUserId) {
-        const waiting = await reserveDeferredAdmission(tx, app.id, linkedUserId, app.programId)
+        const waiting = shouldCheckDeferred
+          ? await reserveDeferredAdmission(tx, app.id, linkedUserId, app.programId)
+          : false
         if (waiting) {
           // Keep the admission open, retain the receipt path below, and do
           // not run the legacy final-registration notice or academic clocks.
           newStatus = app.status
           finalRegistration = false
         } else {
-        const existingEnrollment = await tx.enrollment.findUnique({
-          where: { userId_programId: { userId: linkedUserId, programId: app.programId } },
-        })
-        const activeEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId)
-        await initializeAcademicEnrollment(tx, activeEnrollment)
+          const existingEnrollment = await tx.enrollment.findUnique({
+            where: { userId_programId: { userId: linkedUserId, programId: app.programId } },
+          })
+          const activeEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId, enrollmentStudyMode)
+          await initializeAcademicEnrollment(tx, activeEnrollment)
         }
       }
     }
@@ -376,15 +384,17 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     let waiting = false
     let transitioned = false
     if (app.programId && linkedUserId) {
-      waiting = await reserveDeferredAdmission(tx, app.id, linkedUserId, app.programId)
+      waiting = shouldCheckDeferred
+        ? await reserveDeferredAdmission(tx, app.id, linkedUserId, app.programId)
+        : false
       if (!waiting) {
-      const existingEnrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: linkedUserId, programId: app.programId } } })
-      const foundEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId)
-      const activeEnrollment = !['ACTIVE', 'COMPLETED'].includes(foundEnrollment.status)
-        ? await tx.enrollment.update({ where: { id: foundEnrollment.id }, data: { status: 'ACTIVE' } })
-        : foundEnrollment
-      await initializeAcademicEnrollment(tx, activeEnrollment)
-      activated = true
+        const existingEnrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: linkedUserId, programId: app.programId } } })
+        const foundEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId, enrollmentStudyMode)
+        const activeEnrollment = !['ACTIVE', 'COMPLETED'].includes(foundEnrollment.status)
+          ? await tx.enrollment.update({ where: { id: foundEnrollment.id }, data: { status: 'ACTIVE' } })
+          : foundEnrollment
+        await initializeAcademicEnrollment(tx, activeEnrollment)
+        activated = true
       }
     }
     if (!waiting) {

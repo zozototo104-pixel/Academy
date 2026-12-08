@@ -47,7 +47,7 @@ export async function GET(req:NextRequest) {
         recordId=(await tx.learningWaitingRegistration.findFirst({where:{cohortId,userId:memberUserId,programId:cohort.programId,activatedAt:{not:null}},select:{admissionId:true}}))?.admissionId??null
         if (!recordId) direct=await getDirectPayments(enrollmentId)
       }
-      const waiting=recordId?await tx.learningWaitingRegistration.findFirst({where:{admissionId:recordId,cohortId,programId:cohort.programId,...(memberUserId?{userId:memberUserId,activatedAt:{not:null}}:{activatedAt:null})},select:{userId:true,admission:{select:admissionFields}}}):null
+      const waiting=recordId?await tx.learningWaitingRegistration.findFirst({where:{admissionId:recordId,cohortId,programId:cohort.programId,...(memberUserId?{userId:memberUserId,activatedAt:{not:null}}:{activatedAt:null,releasedAt:null})},select:{userId:true,admission:{select:admissionFields}}}):null
       if (recordId && (!waiting||waiting.admission.programId!==cohort.programId||waiting.admission.userId!==waiting.userId)) return null
       const invoices=waiting?.admission.payments??direct
       const availableInvoices=await withoutPaidRefundClaims(tx,invoices)

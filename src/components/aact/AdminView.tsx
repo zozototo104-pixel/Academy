@@ -1267,6 +1267,12 @@ export function AdminView() {
                 <Badge className={isStudyAdmission ? 'bg-[#0f2b46] text-[#e0b83a] hover:bg-[#0f2b46]' : 'bg-purple-100 text-purple-700 hover:bg-purple-100'}>
                   {a.requestLabel || (isStudyAdmission ? 'طلب التحاق دراسي' : 'طلب خدمة مهنية')}
                 </Badge>
+                {isStudyAdmission && (a as any).studyModeChoice && (
+                  <Badge className={(a as any).studyModeChoice === 'HUMAN_LECTURER' ? 'bg-amber-100 text-amber-800 hover:bg-amber-100' : 'bg-sky-100 text-sky-800 hover:bg-sky-100'}>
+                    {(a as any).studyModeLabel || ((a as any).studyModeChoice === 'HUMAN_LECTURER' ? 'الدراسة بمحاضر بشري' : 'الدراسة بالذكاء الاصطناعي')}
+                    {(a as any).studyModeSwitchedAt ? ' (محوّل)' : ''}
+                  </Badge>
+                )}
                 {missingDocumentLabels.length > 0 && (
                   <Badge className="bg-red-100 text-red-700 hover:bg-red-100">ناقص: {missingDocumentLabels.join('، ')}</Badge>
                 )}

@@ -61,6 +61,8 @@ function buildCatalogVersion(programs: any[]) {
       p.disclosureConsentText,
       p.registrationStatus,
       ...(p.learningPlan?.deferredEnrollmentEnabled ? ['DEFERRED_STUDY'] : []),
+      ...(p.learningPlan?.status ? [`LP:${p.learningPlan.status}:${p.learningPlan.teachingMode || ''}:${p.learningPlan.supervisorId ? 'SUP' : 'NOSUP'}:${p.learningPlan.revision ?? 0}`] : []),
+      ...(p.humanTrackStatus ? [`HT:${JSON.stringify(p.humanTrackStatus)}`] : []),
       JSON.stringify(p.admissionRules || null),
     ].join('|'))
     .sort()
@@ -70,6 +72,98 @@ function buildCatalogVersion(programs: any[]) {
     hash = ((hash << 5) - hash + signature.charCodeAt(i)) | 0
   }
   return `${programs.length}-${Math.abs(hash).toString(36)}`
+}
+
+const COHORT_READINESS_PRIORITY: Record<string, number> = {
+  SCHEDULE_APPROVED: 3,
+  RECOMMENDED: 2,
+  COLLECTING: 1,
+}
+
+async function loadHumanTrackStatusMap(programs: any[]) {
+  const readyPrograms = programs.filter((p) =>
+    p.learningPlan?.status === 'APPROVED' &&
+    p.learningPlan?.teachingMode !== 'SELF_STUDY' &&
+    Boolean(p.learningPlan?.supervisorId)
+  )
+  const map = new Map<string, {
+    planReady: boolean
+    hasSupervisor: boolean
+    teachingMode: string | null
+    cohortReady: boolean
+    scheduledStartAt: string | null
+    maximumStudents: number | null
+    availableSeats: number | null
+  }>()
+  if (!readyPrograms.length) return map
+
+  const readyIds = readyPrograms.map((p) => p.id)
+  const cohorts = await db.learningCohort.findMany({
+    where: {
+      programId: { in: readyIds },
+      activatedAt: null,
+      status: { in: ['COLLECTING', 'RECOMMENDED', 'SCHEDULE_APPROVED'] },
+    },
+    select: {
+      id: true,
+      programId: true,
+      planRevision: true,
+      status: true,
+      scheduledStartAt: true,
+      maximumStudents: true,
+      createdAt: true,
+    },
+  })
+  const cohortIds = cohorts.map((c) => c.id)
+  const [waitingCounts, memberCounts] = cohortIds.length
+    ? await Promise.all([
+        db.learningWaitingRegistration.groupBy({
+          by: ['cohortId'],
+          where: { cohortId: { in: cohortIds }, activatedAt: null, releasedAt: null },
+          _count: { _all: true },
+        }),
+        db.learningCohortMember.groupBy({
+          by: ['cohortId'],
+          where: { cohortId: { in: cohortIds }, releasedAt: null },
+          _count: { _all: true },
+        }),
+      ])
+    : [[], []]
+  const countByCohort = new Map<string, number>()
+  for (const row of waitingCounts) {
+    if (row.cohortId) countByCohort.set(row.cohortId, (countByCohort.get(row.cohortId) || 0) + row._count._all)
+  }
+  for (const row of memberCounts) {
+    if (row.cohortId) countByCohort.set(row.cohortId, (countByCohort.get(row.cohortId) || 0) + row._count._all)
+  }
+
+  for (const p of readyPrograms) {
+    const rev = Number(p.learningPlan?.revision ?? 1)
+    const matching = cohorts
+      .filter((c) => c.programId === p.id && c.planRevision === rev)
+      .sort((a, b) => {
+        const pa = COHORT_READINESS_PRIORITY[a.status] || 0
+        const pb = COHORT_READINESS_PRIORITY[b.status] || 0
+        if (pb !== pa) return pb - pa
+        const ta = a.scheduledStartAt ? a.scheduledStartAt.getTime() : Number.MAX_SAFE_INTEGER
+        const tb = b.scheduledStartAt ? b.scheduledStartAt.getTime() : Number.MAX_SAFE_INTEGER
+        if (ta !== tb) return ta - tb
+        return a.createdAt.getTime() - b.createdAt.getTime()
+      })
+    const best = matching[0] || null
+    const occupied = best ? (countByCohort.get(best.id) || 0) : 0
+    const maxSeats = best && typeof best.maximumStudents === 'number' ? best.maximumStudents : null
+    map.set(p.id, {
+      planReady: true,
+      hasSupervisor: true,
+      teachingMode: p.learningPlan?.teachingMode || null,
+      cohortReady: Boolean(best),
+      scheduledStartAt: best?.status === 'SCHEDULE_APPROVED' && best.scheduledStartAt ? best.scheduledStartAt.toISOString() : null,
+      maximumStudents: maxSeats,
+      availableSeats: maxSeats != null ? Math.max(0, maxSeats - occupied) : null,
+    })
+  }
+  return map
 }
 
 export async function GET(req: NextRequest) {
@@ -113,7 +207,7 @@ export async function GET(req: NextRequest) {
           disclosureConsentText: true,
           registrationStatus: true,
           admissionRules: true,
-          learningPlan: { select: { deferredEnrollmentEnabled: true } },
+          learningPlan: { select: { status: true, teachingMode: true, deferredEnrollmentEnabled: true, supervisorId: true, revision: true } },
         },
       })
       const visibleCountRows = countRows.filter((p) => !isGenericAllSpecializationsProgram(p) && !isInternalQaProgram(p))
@@ -155,7 +249,7 @@ export async function GET(req: NextRequest) {
             disclosureConsentText: true,
             registrationStatus: true,
             admissionRules: true,
-            learningPlan: { select: { deferredEnrollmentEnabled: true, progressiveMaterialsEnabled: true, supervisorId: true } },
+            learningPlan: { select: { status: true, teachingMode: true, deferredEnrollmentEnabled: true, progressiveMaterialsEnabled: true, supervisorId: true, revision: true } },
             _count: { select: { units: true } },
           },
         })
@@ -163,7 +257,7 @@ export async function GET(req: NextRequest) {
           where: programWhere,
           orderBy: [{ category: 'asc' }, { order: 'asc' }, { titleAr: 'asc' }],
           include: {
-            learningPlan: { select: { deferredEnrollmentEnabled: true, progressiveMaterialsEnabled: true, supervisorId: true } },
+            learningPlan: { select: { status: true, teachingMode: true, deferredEnrollmentEnabled: true, progressiveMaterialsEnabled: true, supervisorId: true, revision: true } },
             units: { orderBy: { order: 'asc' }, select: { id: true, order: true, title: true } },
             books: { where: visibleStudyBooks(user?.id), orderBy: { createdAt: 'asc' }, select: { id: true, title: true, titleEn: true, semester: true, source: true } },
             assignments: { where: { status: 'PUBLISHED' }, orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], select: { id: true, title: true, semester: true, points: true, status: true } },
@@ -182,6 +276,8 @@ export async function GET(req: NextRequest) {
         return oa - ob || a.order - b.order || a.titleAr.localeCompare(b.titleAr, 'ar')
       })
 
+    const humanTrackStatusMap = await loadHumanTrackStatusMap(programs)
+
     let enrolledProgramIds: string[] = []
     const legacyBookProgramIds = new Set<string>()
     const activatedStudyProgramIds = new Set<string>()
@@ -191,6 +287,7 @@ export async function GET(req: NextRequest) {
         select: {
           programId: true,
           status: true,
+          studyMode: true,
           legacyBookAccess: true,
           cohortMemberships: {
             where: { releasedAt: null, cohort: { activatedAt: { not: null }, status: { not: 'CANCELLED' } } },
@@ -201,13 +298,21 @@ export async function GET(req: NextRequest) {
       enrolledProgramIds = enrolls.map((e) => e.programId)
       for (const enrollment of enrolls) {
         if (enrollment.legacyBookAccess && canReadEnrollmentStudy(enrollment)) legacyBookProgramIds.add(enrollment.programId)
-        if (canReadEnrollmentStudy(enrollment) && enrollment.cohortMemberships.some((membership) => membership.cohort.programId === enrollment.programId)) {
+        if (
+          canReadEnrollmentStudy(enrollment) &&
+          (enrollment.studyMode === 'AI_SELF_STUDY' ||
+            enrollment.cohortMemberships.some((membership) => membership.cohort.programId === enrollment.programId))
+        ) {
           activatedStudyProgramIds.add(enrollment.programId)
         }
       }
     }
 
-    const catalogVersion = buildCatalogVersion(programs as any[])
+    const enrichedForVersion = programs.map((p) => ({
+      ...p,
+      humanTrackStatus: humanTrackStatusMap.get(p.id) || null,
+    }))
+    const catalogVersion = buildCatalogVersion(enrichedForVersion as any[])
 
     const payload = {
       catalogVersion,
@@ -215,7 +320,8 @@ export async function GET(req: NextRequest) {
         const row = p as any
         // Keep the public catalogue and traditional programme previews intact.
         // Deferred/progressive study details require a released, active cohort
-        // membership and a readable enrollment, or authorized planning staff.
+        // membership (or an explicit active AI self-study enrollment, whose books
+        // are independently filtered by visibleStudyBooks) or authorized staff.
         const restrictedStudy = Boolean(row.learningPlan?.deferredEnrollmentEnabled || row.learningPlan?.progressiveMaterialsEnabled)
         const canSeeStudyDetails = !restrictedStudy || user?.role === 'ADMIN'
           || (user?.role === 'SUPERVISOR' && user.id === row.learningPlan?.supervisorId)
@@ -232,6 +338,17 @@ export async function GET(req: NextRequest) {
         const admissionRules = parsedAdmissionRules
           ? resolveRules(row.category, parsedAdmissionRules, isStudyProgram)
           : (buildServiceAdmissionDefaults(flow) || resolveRules(row.category, parsedAdmissionRules, isStudyProgram))
+        const humanTrackStatus = isStudyProgram
+          ? (humanTrackStatusMap.get(row.id) || {
+              planReady: false,
+              hasSupervisor: Boolean(row.learningPlan?.supervisorId),
+              teachingMode: null,
+              cohortReady: false,
+              scheduledStartAt: null,
+              maximumStudents: null,
+              availableSeats: null,
+            })
+          : null
         return {
           id: row.id,
           slug: row.slug,
@@ -243,7 +360,8 @@ export async function GET(req: NextRequest) {
           trademarkNotice: row.trademarkNotice || null,
           disclosureConsentText: row.disclosureConsentText || null,
           registrationStatus: row.registrationStatus || 'OPEN',
-          ...(isStudyProgram&&row.learningPlan?.deferredEnrollmentEnabled?{deferredStudy:true}:{}),
+          ...(isStudyProgram && row.learningPlan?.deferredEnrollmentEnabled ? { deferredStudy: true } : {}),
+          ...(isStudyProgram ? { humanTrackStatus } : {}),
           categoryLabel: PROGRAM_CATEGORY_AR[row.category] || row.category,
           specialty: programSpecialtyLabel(row),
           hours: row.hours,

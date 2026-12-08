@@ -26,7 +26,7 @@ export async function POST(req:NextRequest){
     const result=await db.$transaction(async tx=>{
       const cohort=await tx.learningCohort.findUnique({where:{id:cohortId},include:{
         plan:{include:{program:true,supervisor:{select:{role:true,status:true}}}},
-        waitingRegistrations:{where:{activatedAt:null},orderBy:{admissionId:'asc'}},
+        waitingRegistrations:{where:{activatedAt:null,releasedAt:null},orderBy:{admissionId:'asc'}},
         _count:{select:{members:{where:{releasedAt:null}}}},
       }})
       if(!cohort)throw new LaunchError('الدفعة غير موجودة',404)
@@ -34,13 +34,14 @@ export async function POST(req:NextRequest){
       if(cohort.revision!==revision)throw new LaunchError('تغيرت الدفعة؛ حدّث الصفحة',409)
       const now=new Date()
       const {plan}=cohort
+      if(plan.teachingMode==='SELF_STUDY')throw new LaunchError('لا يجوز إطلاق طلاب المسار البشري ضمن خطة تعليم ذاتي',409)
       const program=plan.program
       const rows=cohort.waitingRegistrations
       const admissions: { row: (typeof rows)[number]; app: NonNullable<Awaited<ReturnType<typeof readWaitingEligibility>>> }[] = []
       for(const row of rows){
         if(row.programId!==cohort.programId)throw new LaunchError('تسجيل من برنامج آخر',409)
         const app=await readWaitingEligibility(tx,row.admissionId,row.userId,row.programId)
-        if(app)admissions.push({row,app})
+        if(app && app.studyModeChoice !== 'AI_SELF_STUDY')admissions.push({row,app})
       }
       // Re-read the approved fingerprint in this same serializable transaction.
       // A changed/cancelled lecture or stale plan must not start any enrollment.
@@ -53,12 +54,12 @@ export async function POST(req:NextRequest){
       if(claimed.count!==1)throw new LaunchError('تغيرت الدفعة',409)
       const units=await tx.unit.findMany({where:{programId:cohort.programId},select:{id:true,semester:true,order:true}})
       for(const {row,app} of admissions){
-        const enrollment=await tx.enrollment.create({data:{userId:row.userId,programId:row.programId,status:'ACTIVE',createdAt:now}})
+        const enrollment=await tx.enrollment.create({data:{userId:row.userId,programId:row.programId,status:'ACTIVE',studyMode:'HUMAN_LECTURER',createdAt:now}})
         if(!await captureEnrollmentSnapshot(tx,enrollment,'ENROLLMENT'))throw new Error('ENROLLMENT_RULES_SNAPSHOT_REQUIRED')
         const states=await ensureSemesterStates(tx,enrollment,program)
         if(states.length!==getSemesterWindows(now,program,units).length)throw new Error('ENROLLMENT_SEMESTER_STATES_REQUIRED')
         await tx.learningCohortMember.create({data:{cohortId,enrollmentId:enrollment.id}})
-        const reserved=await tx.learningWaitingRegistration.updateMany({where:{admissionId:row.admissionId,cohortId,activatedAt:null},data:{activatedAt:now}})
+        const reserved=await tx.learningWaitingRegistration.updateMany({where:{admissionId:row.admissionId,cohortId,activatedAt:null,releasedAt:null},data:{activatedAt:now}})
         if(reserved.count!==1)throw new LaunchError('تغير تسجيل الانتظار',409)
         // Preserve the pre-reservation elapsed time; exclude only the actual
         // waiting interval from an existing thesis deadline.

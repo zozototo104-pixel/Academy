@@ -32,7 +32,7 @@ export async function GET(req: NextRequest) {
           ...(actor.role === 'SUPERVISOR' ? { supervisorId: actor.id } : {}),
           // Exact cohort↔admission link only. Historical roster entries without
           // this link are never guessed from email, name or a different application.
-          ...(cohortId ? { learningWaitingRegistration: { is: { programId, cohortId } } } : {}),
+          ...(cohortId ? { learningWaitingRegistration: { is: { programId, cohortId, releasedAt: null } } } : {}),
           ...(search ? { fullName: { contains: search, mode: 'insensitive' } } : {}),
           ...(after ? { id: { gt: after } } : {}),
         },

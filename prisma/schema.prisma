@@ -665,6 +665,7 @@ model LearningWaitingRegistration {
   cohort LearningCohort? @relation(fields: [cohortId], references: [id], onDelete: SetNull)
   reservedAt DateTime @default(now())
   activatedAt DateTime?
+  releasedAt DateTime?
   cohortHistory LearningCohortWaitingHistory[]
 
   @@unique([userId, programId])
@@ -698,13 +699,13 @@ model LearningCohortMember {
   @@index([enrollmentId])
 }
 
-// Explicit cohort refund request separated from operational member removal.
+// Explicit cohort or pre-cohort refund request separated from operational member removal.
 // Underlying tuition payments are claimed atomically via LearningCohortRefundPaymentClaim.paymentId (@unique),
-// preventing double refund across cohort transfers and under concurrent requests.
+// preventing double refund across pre-cohort waiting, cohort transfers, and concurrent requests.
 model LearningCohortRefundRequest {
   id String @id @default(cuid())
-  cohortId String
-  cohort LearningCohort @relation(fields: [cohortId], references: [id], onDelete: Restrict)
+  cohortId String?
+  cohort LearningCohort? @relation(fields: [cohortId], references: [id], onDelete: Restrict)
   programId String
   userId String
   enrollmentId String?
@@ -1111,6 +1112,7 @@ model Enrollment {
   userId         String
   programId      String
   status         String    @default("ACTIVE") // ACTIVE | COMPLETED
+  studyMode      String?   // AI_SELF_STUDY | HUMAN_LECTURER | null (legacy)
   legacyBookAccess Boolean @default(false)
   completedUnits String    @default("[]") // JSON array of unit ids
   examReadiness  String    @default("[]") // JSON array of semester numbers the student explicitly marked ready for
@@ -2396,6 +2398,11 @@ model AdmissionApplication {
   program    String // اسم البرنامج المختار
   programId  String? // ربط بكائن البرنامج (للتسعير والتسجيل النهائي التلقائي)
   deferredStudyProgramId String? // Program whose deferred terms this applicant accepted
+  // Explicit student study-mode choice at registration: AI_SELF_STUDY | HUMAN_LECTURER | null (legacy).
+  studyModeChoice         String?
+  initialStudyModeChoice  String?
+  studyModeSwitchedAt     DateTime?
+  studyModeSwitchReason   String?
   programRef Program? @relation(fields: [programId], references: [id])
   // التخصص المطلوب للمعادلة (خدمة المعادلة فقط): مرجع إلى صف برنامج
   // دراسي — لا نص حر؛ يُملأ من نموذج التقديم، لا من قواعد القبول.
@@ -2446,6 +2453,7 @@ model AdmissionApplication {
   @@index([supervisorId])
   @@index([userId])
   @@index([specializationProgramId])
+  @@index([programId, studyModeChoice])
 }
 
 // Optional staff offers never replace a student's approved title.

@@ -17,7 +17,7 @@ async function reservations(tx:Tx,q:Query,price:number){
   let after:string|undefined,waiting=0,financeEligible=0,launchEligible=0
   for(;;){
     const page=await tx.learningWaitingRegistration.findMany({
-      where:{programId:q.programId,activatedAt:null,...(q.cohortId?{cohortId:q.cohortId}:{}),...(after?{admissionId:{gt:after}}:{})},
+      where:{programId:q.programId,activatedAt:null,releasedAt:null,...(q.cohortId?{cohortId:q.cohortId}:{}),...(after?{admissionId:{gt:after}}:{})},
       orderBy:{admissionId:'asc'},take:250,
       select:{admissionId:true,userId:true,user:{select:{role:true,status:true}},admission:{select:{approvedAt:true,status:true,programId:true,userId:true,payments:{select:paymentFields}}}},
     })

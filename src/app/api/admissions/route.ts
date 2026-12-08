@@ -22,6 +22,8 @@ import { validateAdmissionFileSignature } from '@/lib/file-signature'
 import { dollarsToCents } from '@/lib/money'
 import { withTimedResponse, withTiming } from '@/lib/timing'
 import { DEFERRED_STUDY_NOTICE } from '@/lib/learning-publication-policy'
+import { isHumanLecturerAdmission, parseStudentStudyMode, STUDENT_STUDY_MODES, studyModeLabelAr } from '@/lib/study-mode-choice'
+import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
 
 // المستندات الرسمية الإلزامية وفق دليل إجراءات وشروط الالتحاق.
 // المصدر التنفيذي المشترك مع ApplyView موجود في src/lib/admission-required-documents.ts.
@@ -370,8 +372,30 @@ export async function POST(req: NextRequest) {
       )
     }
     const uniqueFiles = uniqueAdmissionFiles(files)
-    const deferredStudy = !isServiceRequest && programRec.learningPlan?.deferredEnrollmentEnabled === true
-    if(deferredStudy && fields.deferredStudyAcknowledged!=='true')return NextResponse.json({error:'يجب الموافقة على إقرار التسجيل المؤجل قبل التقديم',code:'DEFERRED_STUDY_CONSENT_REQUIRED'},{status:400})
+    const rawStudyMode = typeof fields.studyModeChoice === 'string' ? fields.studyModeChoice.trim() : ''
+    let studyModeChoice: 'AI_SELF_STUDY' | 'HUMAN_LECTURER' | null = null
+    let legacyDeferredStudy = false
+    if (!isServiceRequest) {
+      if (rawStudyMode) {
+        const parsedMode = parseStudentStudyMode(rawStudyMode)
+        if (!parsedMode) {
+          return NextResponse.json(
+            { error: 'آلية الدراسة المختارة غير صالحة — يرجى اختيار الدراسة بالذكاء الاصطناعي أو الدراسة بمحاضر بشري.', code: 'INVALID_STUDY_MODE' },
+            { status: 400 },
+          )
+        }
+        studyModeChoice = parsedMode
+      } else if (programRec.learningPlan?.deferredEnrollmentEnabled === true) {
+        // Legacy callers omitting studyModeChoice preserve the exact prior deferred contract.
+        legacyDeferredStudy = true
+        if (fields.deferredStudyAcknowledged !== 'true') {
+          return NextResponse.json({ error: 'يجب الموافقة على إقرار التسجيل المؤجل قبل التقديم', code: 'DEFERRED_STUDY_CONSENT_REQUIRED' }, { status: 400 })
+        }
+      } else {
+        studyModeChoice = STUDENT_STUDY_MODES.AI_SELF_STUDY
+      }
+    }
+    const isHumanTrackRequest = !isServiceRequest && (studyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER || legacyDeferredStudy)
 
     // ===== الخطوة 3: الإقرار الإلزامي =====
     if (acknowledged !== 'true' && acknowledged !== '1') {
@@ -474,7 +498,7 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      if (deferredStudy) {
+      if (legacyDeferredStudy) {
         // The plan switch uses a serializable transaction that checks for
         // pending consents. Read it in this same serializable write so a
         // concurrent switch cannot commit alongside a newly signed request.
@@ -511,7 +535,9 @@ export async function POST(req: NextRequest) {
           education: educationValue,
           program: selectedTitle,
           programId: programRec?.id || null,
-          deferredStudyProgramId: deferredStudy ? programRec.id : null,
+          deferredStudyProgramId: isHumanTrackRequest ? programRec.id : null,
+          studyModeChoice: isServiceRequest ? null : studyModeChoice,
+          initialStudyModeChoice: isServiceRequest ? null : studyModeChoice,
           specializationProgramId: specializationProgram?.id || null,
           documents: JSON.stringify(uniqueFiles.map((f) => f.docType)),
           notes: notes?.trim() ? String(notes).slice(0, 2000) : null,
@@ -533,7 +559,22 @@ export async function POST(req: NextRequest) {
           },
         },
       })
-      if(deferredStudy)await tx.auditLog.create({data:{actorId:owner?.id??null,actorName:owner?.name??fullName.trim(),action:'DEFERRED_STUDY_ACKNOWLEDGED',entity:'AdmissionApplication',entityId:app.id,details:JSON.stringify({programId:programRec.id,notice:DEFERRED_STUDY_NOTICE})}})
+      if (isHumanTrackRequest) {
+        await tx.auditLog.create({
+          data: {
+            actorId: owner?.id ?? null,
+            actorName: owner?.name ?? fullName.trim(),
+            action: 'DEFERRED_STUDY_ACKNOWLEDGED',
+            entity: 'AdmissionApplication',
+            entityId: app.id,
+            details: JSON.stringify({
+              programId: programRec.id,
+              studyModeChoice: studyModeChoice || 'LEGACY_DEFERRED',
+              notice: DEFERRED_STUDY_NOTICE,
+            }),
+          },
+        })
+      }
       // A direct study application cannot commit AWAITING_FEE without its
       // invoice. A failed write rolls back the application and attached rows.
       const feeInvoice = stagedUpload || isServiceRequest ? null : await tx.payment.create({ data: {
@@ -549,7 +590,7 @@ export async function POST(req: NextRequest) {
         payerCountry: country.trim(),
       } })
       return { duplicateOpen: null, app, feeInvoice }
-    }, deferredStudy ? { isolationLevel: 'Serializable' } : undefined)))
+    }, legacyDeferredStudy ? { isolationLevel: 'Serializable' } : undefined)))
 
     if (admissionState.duplicateOpen) {
       const duplicateOpen = admissionState.duplicateOpen
@@ -578,6 +619,7 @@ export async function POST(req: NextRequest) {
         staged: canResumeUpload,
         existingOpen: true,
         status: duplicateOpen.status,
+        studyModeChoice: duplicateOpen.studyModeChoice || null,
         invoice: serializeExistingInvoice(duplicateOpen.payments?.[0]),
       })
     }
@@ -592,6 +634,7 @@ export async function POST(req: NextRequest) {
         applicationId: app.id,
         uploadToken: createAdmissionUploadToken(app),
         staged: true,
+        studyModeChoice: app.studyModeChoice || null,
         documentsCount: uniqueFiles.length,
       })
     }
@@ -642,7 +685,7 @@ export async function POST(req: NextRequest) {
       app.id,
       isServiceRequest
         ? `${reference} — طلب خدمة: ${selectedTitle} — مرفقات: ${uniqueFiles.length} + إقرار`
-        : `${reference} — ${selectedTitle} — مستندات: ${uniqueFiles.length}/4 + إقرار — فاتورة رسوم تقديم ${appFee}$`
+        : `${reference} — ${selectedTitle} — مسار: ${studyModeLabelAr(app.studyModeChoice)} — مستندات: ${uniqueFiles.length}/4 + إقرار — فاتورة رسوم تقديم ${appFee}$`
     ))
 
     return NextResponse.json({
@@ -652,6 +695,7 @@ export async function POST(req: NextRequest) {
       reference: app.reference,
       applicationFee: isServiceRequest ? 0 : ADMISSION_FEES.applicationFee,
       documentsCount: uniqueFiles.length,
+      studyModeChoice: app.studyModeChoice || null,
       invoice: feeInvoice ? {
         invoiceNo: feeInvoice.invoiceNo,
         amount: feeInvoice.amount,
@@ -682,12 +726,21 @@ export async function GET(req: NextRequest) {
     const trackingPhoneLast4 = req.nextUrl.searchParams.get('phoneLast4') || req.nextUrl.searchParams.get('phone')
     const include: any = {
       supervisor: { select: { name: true } },
-      programRef: { select: { slug: true, category: true, titleAr: true, admissionRules: true, learningPlan: { select: { deferredEnrollmentEnabled: true } } } },
-      learningWaitingRegistration: { select: { activatedAt: true } },
+      programRef: {
+        select: {
+          slug: true,
+          category: true,
+          titleAr: true,
+          admissionRules: true,
+          learningPlan: { select: { status: true, teachingMode: true, deferredEnrollmentEnabled: true, supervisorId: true } },
+        },
+      },
+      learningWaitingRegistration: { select: { activatedAt: true, releasedAt: true, cohortId: true } },
       specializationProgram: { select: { id: true, titleAr: true, titleEn: true, category: true } },
       files: { select: { id: true, docType: true, fileName: true, size: true, storageKey: true } },
       payments: {
         select: {
+          id: true,
           invoiceNo: true, purpose: true, amount: true, amountCents: true, status: true,
           description: true, receiptNo: true, paidAt: true, createdAt: true,
           originalAmount: true, originalAmountCents: true, waivedAmount: true, waivedAmountCents: true, waiverType: true, waiverStatus: true,
@@ -703,7 +756,33 @@ export async function GET(req: NextRequest) {
         orderBy: { createdAt: 'desc' as const },
       },
     }
-    const serialize = (app: any) => {
+
+    const loadTrackingContext = async (apps: any[]) => {
+      const allPayments = apps.flatMap((a) => a.payments || [])
+      const refundedIds = await paidRefundClaimPaymentIds(db, allPayments)
+      const pairs = apps
+        .filter((a) => a.userId && a.programId)
+        .map((a) => ({ userId: String(a.userId), programId: String(a.programId) }))
+      const enrollmentSet = new Set<string>()
+      const refundBlockedSet = new Set<string>()
+      if (pairs.length) {
+        const userIds = Array.from(new Set(pairs.map((p) => p.userId)))
+        const programIds = Array.from(new Set(pairs.map((p) => p.programId)))
+        const enrolls = await db.enrollment.findMany({
+          where: { userId: { in: userIds }, programId: { in: programIds } },
+          select: { userId: true, programId: true },
+        })
+        for (const e of enrolls) enrollmentSet.add(`${e.userId}:${e.programId}`)
+        for (const pid of programIds) {
+          const usersForProgram = pairs.filter((p) => p.programId === pid).map((p) => p.userId)
+          const blocked = await cohortRefundBlockedUsers(db, pid, usersForProgram)
+          for (const uid of blocked) refundBlockedSet.add(`${uid}:${pid}`)
+        }
+      }
+      return { refundedIds, enrollmentSet, refundBlockedSet }
+    }
+
+    const serialize = (app: any, ctx: { refundedIds: Set<string>; enrollmentSet: Set<string>; refundBlockedSet: Set<string> }, viewerUser: any) => {
       const flow = getServiceFlow(app.programRef?.slug)
       const isStudyProgram = flow ? flow.isStudyProgram : app.programRef?.category !== 'SERVICE'
       const requestKind = flow?.kind || (isStudyProgram ? 'DEGREE_STUDY' : 'SERVICE_REQUEST')
@@ -713,8 +792,11 @@ export async function GET(req: NextRequest) {
         payments: app.payments,
         deliverables: app.deliverables,
       })
-      const totalTuition = isStudyProgram ? inferTotalTuition(app.payments || []) : 0
-      const paidTuition = isStudyProgram ? tuitionPaidTotal(app.payments || []) : 0
+      const rawPayments: any[] = app.payments || []
+      const availablePayments: any[] = projectWithoutPaidRefundClaims(rawPayments, ctx.refundedIds)
+      const hasPaidRefund = rawPayments.some((p: any) => p.id && ctx.refundedIds.has(p.id))
+      const totalTuition = isStudyProgram ? inferTotalTuition(rawPayments) : 0
+      const paidTuition = isStudyProgram ? tuitionPaidTotal(availablePayments) : 0
       const tuitionPlan = isStudyProgram && totalTuition > 0 ? {
         totalTuition,
         paidTuition,
@@ -722,14 +804,46 @@ export async function GET(req: NextRequest) {
         halfRequired: roundMoney(totalTuition / 2),
         finalRequired: totalTuition,
       } : null
-      let cohortRegistration: 'RESERVED' | 'DEFERRED' | 'PLAN_DISABLED' | null = null
-      if (isStudyProgram && (app.status === 'AWAITING_TUITION' || app.status === 'SUPERVISOR_ASSIGNED') &&
-          app.learningWaitingRegistration?.activatedAt === null) {
+      const pairKey = app.userId && app.programId ? `${app.userId}:${app.programId}` : ''
+      const hasEnrollment = Boolean(pairKey && ctx.enrollmentSet.has(pairKey))
+      const refundBlocked = Boolean(pairKey && ctx.refundBlockedSet.has(pairKey))
+      const plan = app.programRef?.learningPlan
+      const planReadyForHuman = Boolean(plan && plan.status === 'APPROVED' && plan.teachingMode !== 'SELF_STUDY' && plan.deferredEnrollmentEnabled)
+      const waitingReg = app.learningWaitingRegistration
+      const activeWaitingSeat = Boolean(waitingReg && waitingReg.activatedAt === null && waitingReg.releasedAt === null)
+      const preLaunchStatuses = ['AWAITING_FEE', 'UNDER_REVIEW', 'DOCUMENTS_NEED_REPLACEMENT', 'AWAITING_TUITION']
+      let cohortRegistration: 'RESERVED' | 'WAITING_PREPARATION' | 'DEFERRED' | 'PLAN_DISABLED' | null = null
+      if (isStudyProgram && (app.status === 'AWAITING_TUITION' || app.status === 'SUPERVISOR_ASSIGNED') && activeWaitingSeat) {
         cohortRegistration = 'RESERVED'
-      } else if (isStudyProgram && app.status === 'AWAITING_TUITION' &&
-          !app.learningWaitingRegistration && app.deferredStudyProgramId && app.deferredStudyProgramId === app.programId) {
-        cohortRegistration = app.programRef?.learningPlan?.deferredEnrollmentEnabled ? 'DEFERRED' : 'PLAN_DISABLED'
+      } else if (
+        isStudyProgram &&
+        app.studyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER &&
+        preLaunchStatuses.includes(app.status) &&
+        !hasEnrollment &&
+        !waitingReg?.activatedAt
+      ) {
+        cohortRegistration = planReadyForHuman ? 'DEFERRED' : 'WAITING_PREPARATION'
+      } else if (
+        isStudyProgram &&
+        app.status === 'AWAITING_TUITION' &&
+        !activeWaitingSeat &&
+        !waitingReg?.activatedAt &&
+        app.studyModeChoice == null &&
+        app.deferredStudyProgramId &&
+        app.deferredStudyProgramId === app.programId
+      ) {
+        cohortRegistration = plan?.deferredEnrollmentEnabled ? 'DEFERRED' : 'PLAN_DISABLED'
       }
+      const canSwitchToAiSelfStudy = Boolean(
+        viewerUser?.role === 'STUDENT' &&
+        studentOwnsAdmission(viewerUser as any, app) &&
+        isStudyProgram &&
+        app.studyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER &&
+        preLaunchStatuses.includes(app.status) &&
+        !hasEnrollment &&
+        !waitingReg?.activatedAt &&
+        !refundBlocked
+      )
       const documentReplacementRequest = extractAdmissionDocumentReplacement(app.notes)
       const docRequirements = resolveProgramAdmissionDocumentRequirements(app.programRef, (app.files || []).map((f: any) => f.docType))
       return {
@@ -743,11 +857,20 @@ export async function GET(req: NextRequest) {
       requestKind,
       requestLabel: flow?.title || (isStudyProgram ? 'طلب التحاق دراسي' : 'طلب خدمة مهنية'),
       isStudyProgram,
+      studyModeChoice: isStudyProgram ? (app.studyModeChoice || null) : null,
+      studyModeLabel: isStudyProgram ? studyModeLabelAr(app.studyModeChoice) : null,
+      initialStudyModeChoice: isStudyProgram ? (app.initialStudyModeChoice || null) : null,
+      studyModeSwitchedAt: app.studyModeSwitchedAt || null,
+      hasPaidRefund,
+      refundBlocked,
+      canSwitchToAiSelfStudy,
       serviceWorkflow,
       cohortRegistration,
       status: app.status,
       statusLabel: cohortRegistration === 'PLAN_DISABLED' ? 'بانتظار مراجعة التسجيل المؤجل'
-        : cohortRegistration === 'RESERVED' ? 'مقعد انتظار — بانتظار إطلاق الدفعة' : STATUS_LABEL[app.status] || app.status,
+        : cohortRegistration === 'RESERVED' ? 'مقعد انتظار — بانتظار إطلاق الدفعة'
+        : cohortRegistration === 'WAITING_PREPARATION' && app.status === 'AWAITING_TUITION' ? 'بانتظار تجهيز المسار البشري وإطلاق الدفعة'
+        : STATUS_LABEL[app.status] || app.status,
       supervisorName: app.supervisor?.name || null,
       thesisDeadline: app.thesisDeadline,
       createdAt: app.createdAt,
@@ -758,7 +881,7 @@ export async function GET(req: NextRequest) {
       missingDocs: docRequirements.missingDocs,
       documentReplacementRequest,
       replacementUploadToken: app.status === 'DOCUMENTS_NEED_REPLACEMENT' && documentReplacementRequest ? createAdmissionUploadToken(app) : null,
-      payments: app.payments || [],
+      payments: rawPayments,
       tuitionPlan,
       theses: app.theses || [],
       nextAction: cohortRegistration === 'PLAN_DISABLED'
@@ -770,22 +893,24 @@ export async function GET(req: NextRequest) {
           : !isStudyProgram && serviceWorkflow
             ? serviceWorkflow.clientNextAction
             : cohortRegistration === 'RESERVED'
-              ? 'حُجز لك مقعد انتظار. تبدأ الدراسة ومدتها عند إطلاق الدفعة.'
-              : app.status === 'AWAITING_FEE'
-                ? (isStudyProgram ? 'سداد رسوم التقديم وحجز المقعد حتى ينتقل الملف للإدارة.' : 'سداد رسوم فتح الطلب حتى ينتقل ملف الخدمة للإدارة.')
-                : app.status === 'UNDER_REVIEW'
-                  ? 'ملفك قيد دراسة الإدارة. ستصلك رسالة عند صدور قرار القبول أو تعليمات المتابعة.'
-                  : app.status === 'AWAITING_TUITION'
-                    ? cohortRegistration === 'DEFERRED'
-                      ? 'تم قبول طلبك. استكمل المتطلبات المالية لحجز مقعد انتظار. تبدأ الدراسة عند إطلاق الدفعة.'
-                      : 'تمت الموافقة المبدئية. يرجى سداد الرسوم الدراسية لاستكمال التسجيل النهائي والدخول للبرنامج.'
-                    : app.status === 'SUPERVISOR_ASSIGNED' || app.status === 'THESIS'
-                      ? 'تم تفعيل قيدك الدراسي. يمكنك متابعة البرنامج من بوابة الطالب.'
-                      : app.status === 'REJECTED'
-                        ? 'تم رفض الطلب. يمكنك التواصل مع الإدارة لمعرفة السبب أو تقديم طلب جديد عند السماح.'
-                        : isStudyProgram
-                          ? 'تابع تعليمات الإدارة في بوابة الطالب.'
-                          : 'تابع تعليمات الإدارة بشأن طلب الخدمة والمرفقات أو الموعد أو التسعير.',
+              ? 'حُجز لك مقعد انتظار. تبدأ الدراسة ومدتها عند إطلاق الدفعة، ويمكنك التحويل مجاناً للدراسة بالذكاء الاصطناعي قبل بدء الدفعة.'
+              : cohortRegistration === 'WAITING_PREPARATION' && app.status === 'AWAITING_TUITION'
+                ? 'طلبك مسجل في مسار المحاضر البشري بانتظار تجهيز البرنامج واكتمال العدد وإطلاق الدفعة. لا تبدأ المدة الدراسية قبل الإطلاق، ويمكنك التحويل مجاناً للدراسة بالذكاء الاصطناعي.'
+                : app.status === 'AWAITING_FEE'
+                  ? (isStudyProgram ? 'سداد رسوم التقديم وحجز المقعد حتى ينتقل الملف للإدارة.' : 'سداد رسوم فتح الطلب حتى ينتقل ملف الخدمة للإدارة.')
+                  : app.status === 'UNDER_REVIEW'
+                    ? 'ملفك قيد دراسة الإدارة. ستصلك رسالة عند صدور قرار القبول أو تعليمات المتابعة.'
+                    : app.status === 'AWAITING_TUITION'
+                      ? cohortRegistration === 'DEFERRED'
+                        ? 'تم قبول طلبك. استكمل المتطلبات المالية لحجز مقعد انتظار. تبدأ الدراسة عند إطلاق الدفعة.'
+                        : 'تمت الموافقة المبدئية. يرجى سداد الرسوم الدراسية لاستكمال التسجيل النهائي والدخول للبرنامج.'
+                      : app.status === 'SUPERVISOR_ASSIGNED' || app.status === 'THESIS'
+                        ? 'تم تفعيل قيدك الدراسي. يمكنك متابعة البرنامج من بوابة الطالب.'
+                        : app.status === 'REJECTED'
+                          ? 'تم رفض الطلب. يمكنك التواصل مع الإدارة لمعرفة السبب أو تقديم طلب جديد عند السماح.'
+                          : isStudyProgram
+                            ? 'تابع تعليمات الإدارة في بوابة الطالب.'
+                            : 'تابع تعليمات الإدارة بشأن طلب الخدمة والمرفقات أو الموعد أو التسعير.',
       }
     }
 
@@ -800,6 +925,8 @@ export async function GET(req: NextRequest) {
         requestKind,
         requestLabel: flow?.title || (isStudyProgram ? 'طلب التحاق دراسي' : 'طلب خدمة مهنية'),
         isStudyProgram,
+        studyModeChoice: isStudyProgram ? (app.studyModeChoice || null) : null,
+        studyModeLabel: isStudyProgram ? studyModeLabelAr(app.studyModeChoice) : null,
         status: app.status,
         statusLabel: STATUS_LABEL[app.status] || app.status,
         createdAt: app.createdAt,
@@ -824,7 +951,8 @@ export async function GET(req: NextRequest) {
           take: 50,
           include,
         }))
-        const serialized = apps.map(serialize)
+        const ctx = await loadTrackingContext(apps)
+        const serialized = apps.map((a) => serialize(a, ctx, user))
         return NextResponse.json({ applications: serialized, application: serialized[0] || null, supervisorMode: true })
       }
       if (user.role !== 'STUDENT') {
@@ -837,7 +965,8 @@ export async function GET(req: NextRequest) {
         take: 10,
         include,
       }))
-      const serialized = apps.map(serialize)
+      const ctx = await loadTrackingContext(apps)
+      const serialized = apps.map((a) => serialize(a, ctx, user))
       return NextResponse.json({ applications: serialized, application: serialized[0] || null })
     }
 
@@ -864,7 +993,8 @@ export async function GET(req: NextRequest) {
       studentOwnsAdmission(user as any, app)
     )
     const verified = ownsApplication || trackingVerifierMatches(app, trackingEmail, trackingPhoneLast4)
-    return NextResponse.json({ application: verified ? serialize(app) : serializePublic(app), verified, verificationRequired: !verified })
+    const ctx = verified ? await loadTrackingContext([app]) : { refundedIds: new Set<string>(), enrollmentSet: new Set<string>(), refundBlockedSet: new Set<string>() }
+    return NextResponse.json({ application: verified ? serialize(app, ctx, user) : serializePublic(app), verified, verificationRequired: !verified })
   } catch (e: any) {
     console.error('admissions GET error:', e)
     return NextResponse.json({ error: 'حدث خطأ أثناء البحث عن الطلب' }, { status: 500 })

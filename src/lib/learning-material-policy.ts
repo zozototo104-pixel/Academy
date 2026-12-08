@@ -51,7 +51,14 @@ export function visibleStudyBooks(userId?: string): Prisma.BookWhereInput {
     availableToLegacyStudents: true,
     program: { enrollments: { some: { userId, legacyBookAccess: true, status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] } } } },
   }
-  return { OR: [legacy, previouslyAvailable, {
+  // An activated AI_SELF_STUDY enrollment on a shared program accesses traditional
+  // program books (legacy-available or not tied to human-cohort milestones) without
+  // leaking unreleased or human-cohort-only materials.
+  const aiSelfStudyBook = {
+    OR: [{ availableToLegacyStudents: true }, { learningMilestones: { none: {} } }],
+    program: { enrollments: { some: { userId, studyMode: 'AI_SELF_STUDY', status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] } } } },
+  }
+  return { OR: [legacy, previouslyAvailable, aiSelfStudyBook, {
     learningMilestones: { some: {
       status: 'CONFIRMED', releasedAt: { not: null },
       // A release is an independent administrative decision. Reopening a

@@ -303,7 +303,7 @@ describe('tuition coverage exam gates', () => {
     expect((await semesterGate(2)).ok).toBe(true)
   })
 
-  test('single-row partial waiver plus cash paid then refunded preserves approved waiver credit and strips only refunded cash', async () => {
+  test('single-row partial waiver plus cash paid then refunded drops coverage to zero on PAID payout per Section 13 policy', async () => {
     enroll()
     // $100 tuition, $30 APPROVED partial waiver, $70 cash paid on the SAME Payment row, then $70 cash refunded (PAID).
     const mixedRow = tuitionPayment({
@@ -319,49 +319,45 @@ describe('tuition coverage exam gates', () => {
       waiverStatus: 'APPROVED',
     })
     admit([mixedRow])
-    paidRefundClaimIds = ['tuition-mixed-1']
+    // Before PAID disbursement (no PAID claim), the mixed row covers 100/100.
+    paidRefundClaimIds = []
+    expect(await computeTuitionCoverage('student-1', 'program-a')).toEqual({ due: 100, covered: 100, ratio: 1 })
+    expect((await semesterGate(2)).ok).toBe(true)
 
-    // Refunded $70 cash is excluded, while the independently approved $30 waiver remains counted.
-    expect(await computeTuitionCoverage('student-1', 'program-a')).toEqual({ due: 100, covered: 30, ratio: 0.3 })
+    // Once PAID refund is disbursed, both the refunded $70 cash AND the $30 partial waiver on that receipt drop -> 0/100.
+    paidRefundClaimIds = ['tuition-mixed-1']
+    expect(await computeTuitionCoverage('student-1', 'program-a')).toEqual({ due: 100, covered: 0, ratio: 0 })
     expect((await semesterGate(1)).ok).toBe(false)
     expect((await semesterGate(2)).ok).toBe(false)
 
-    // Paying $20 fresh cash combines with the preserved $30 waiver -> 50% (opens S1, keeps S2 locked).
+    // Fresh $20 -> 20% (S1 still locked).
     admit([
       mixedRow,
       tuitionPayment({ id: 'fresh-inst-20', purpose: 'TUITION_INSTALLMENT', status: 'PAID', amount: 20 }),
+    ])
+    expect(await computeTuitionCoverage('student-1', 'program-a')).toEqual({ due: 100, covered: 20, ratio: 0.2 })
+    expect((await semesterGate(1)).ok).toBe(false)
+    expect((await semesterGate(2)).ok).toBe(false)
+
+    // Fresh $50 total ($20 + $30) -> 50% (S1 opens, S2 locked).
+    admit([
+      mixedRow,
+      tuitionPayment({ id: 'fresh-inst-20', purpose: 'TUITION_INSTALLMENT', status: 'PAID', amount: 20 }),
+      tuitionPayment({ id: 'fresh-inst-30', purpose: 'TUITION_INSTALLMENT', status: 'PAID', amount: 30 }),
     ])
     expect(await computeTuitionCoverage('student-1', 'program-a')).toEqual({ due: 100, covered: 50, ratio: 0.5 })
     expect((await semesterGate(1)).ok).toBe(true)
     expect((await semesterGate(2)).ok).toBe(false)
 
-    // Paying the remaining $50 fresh cash ($30 waiver + $70 fresh cash = $100) opens S2 without overpaying.
+    // Fresh $100 total ($20 + $30 + $50) -> 100% (S2 opens).
     admit([
       mixedRow,
       tuitionPayment({ id: 'fresh-inst-20', purpose: 'TUITION_INSTALLMENT', status: 'PAID', amount: 20 }),
+      tuitionPayment({ id: 'fresh-inst-30', purpose: 'TUITION_INSTALLMENT', status: 'PAID', amount: 30 }),
       tuitionPayment({ id: 'fresh-inst-50', purpose: 'TUITION_INSTALLMENT', status: 'PAID', amount: 50 }),
     ])
     expect(await computeTuitionCoverage('student-1', 'program-a')).toEqual({ due: 100, covered: 100, ratio: 1 })
     expect((await semesterGate(2)).ok).toBe(true)
-
-    // 50% partial waiver on a refunded single row still keeps S1 open and S2 locked.
-    const mixedHalf = tuitionPayment({
-      id: 'tuition-mixed-half',
-      status: 'PAID',
-      amount: 50,
-      amountCents: 5000,
-      originalAmount: 100,
-      originalAmountCents: 10000,
-      waivedAmount: 50,
-      waivedAmountCents: 5000,
-      waiverType: 'PARTIAL_TUITION',
-      waiverStatus: 'APPROVED',
-    })
-    admit([mixedHalf])
-    paidRefundClaimIds = ['tuition-mixed-half']
-    expect(await computeTuitionCoverage('student-1', 'program-a')).toEqual({ due: 100, covered: 50, ratio: 0.5 })
-    expect((await semesterGate(1)).ok).toBe(true)
-    expect((await semesterGate(2)).ok).toBe(false)
   })
 
   test('refund claim read errors fail closed and never grant fake financial eligibility', async () => {

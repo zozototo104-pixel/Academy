@@ -136,7 +136,7 @@ export async function GET(req: NextRequest) {
       include: {
         amendments: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20 },
         members: { include: { enrollment: { select: enrollmentSelect } }, orderBy: { createdAt: 'asc' } },
-        waitingRegistrations: { where: { activatedAt: null }, include: { user: { select: { name: true } } } },
+        waitingRegistrations: { where: { activatedAt: null, releasedAt: null }, include: { user: { select: { name: true } } } },
         ...(isAdmin
           ? {
               _count: { select: { refundRequests: true, waitingHistory: { where: releasedWaitingWhere } } },
@@ -171,7 +171,7 @@ export async function GET(req: NextRequest) {
     })).map(e => e.userId) : [])
     const blockedMembers = await cohortRefundBlockedUsers(db, programId, rows.flatMap(row => row.members.map(m => m.enrollment.userId)))
     const paidBlockedMembers = await cohortPaidRefundBlockedEnrollments(db, programId, rows.flatMap(row => row.members.map(m => m.enrollment)))
-    type RawRefundRow = { id: string; cohortId: string; userId: string; enrollmentId: string | null; admissionId: string | null; dueCents: number; currency: string; dueBy: Date | null; status: string; reason: string; createdAt: Date }
+    type RawRefundRow = { id: string; cohortId: string | null; userId: string; enrollmentId: string | null; admissionId: string | null; dueCents: number; currency: string; dueBy: Date | null; status: string; reason: string; createdAt: Date }
     const allAdminRefunds: RawRefundRow[] = isAdmin
       ? rows.flatMap(row => ('refundRequests' in row ? ((row as unknown as { refundRequests?: RawRefundRow[] }).refundRequests ?? []) : []))
       : []
@@ -255,7 +255,36 @@ export async function GET(req: NextRequest) {
         cohortMemberships: { none: { releasedAt: null } } },
       select: enrollmentSelect, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], take: 100,
     })
-    const waitingCandidates = plan.deferredEnrollmentEnabled ? await db.learningWaitingRegistration.findMany({where:{programId,activatedAt:null,cohortId:null,...(search?{user:{name:{contains:search,mode:'insensitive'}}}:{})},select:{admissionId:true,userId:true,programId:true,user:{select:{name:true}}},orderBy:{reservedAt:'asc'},take:100}) : []
+    const existingWaitingCandidates = plan.deferredEnrollmentEnabled
+      ? await db.learningWaitingRegistration.findMany({
+          where: { programId, activatedAt: null, releasedAt: null, cohortId: null, ...(search ? { user: { name: { contains: search, mode: 'insensitive' } } } : {}) },
+          select: { admissionId: true, userId: true, programId: true, user: { select: { name: true } } },
+          orderBy: { reservedAt: 'asc' },
+          take: 100,
+        })
+      : []
+    const prePlanHumanAdmissions = plan.deferredEnrollmentEnabled
+      ? await db.admissionApplication.findMany({
+          where: {
+            programId,
+            status: 'AWAITING_TUITION',
+            studyModeChoice: 'HUMAN_LECTURER',
+            userId: { not: null },
+            learningWaitingRegistration: null,
+            user: { role: 'STUDENT', status: 'ACTIVE', ...(search ? { name: { contains: search, mode: 'insensitive' } } : {}) },
+          },
+          select: { id: true, userId: true, programId: true, user: { select: { name: true } } },
+          orderBy: { createdAt: 'asc' },
+          take: 100,
+        })
+      : []
+    const seenWaitingAdmissionIds = new Set(existingWaitingCandidates.map((w) => w.admissionId))
+    const waitingCandidates = [
+      ...existingWaitingCandidates,
+      ...prePlanHumanAdmissions
+        .filter((a): a is typeof a & { userId: string; programId: string; user: { name: string } } => Boolean(a.userId && a.programId && a.user && !seenWaitingAdmissionIds.has(a.id)))
+        .map((a) => ({ admissionId: a.id, userId: a.userId, programId: a.programId, user: a.user })),
+    ]
     const blockedCandidates = await cohortRefundBlockedUsers(db, programId, [...candidates.map(e=>e.userId), ...waitingCandidates.map(w=>w.userId)])
     const eligibleCandidates = await eligibleWaitingAdmissions(db, programId, waitingCandidates)
     const paidBlockedCandidates = await cohortPaidRefundBlockedEnrollments(db, programId, candidates)
@@ -302,7 +331,7 @@ export async function PATCH(req: NextRequest) {
     const updated = await db.$transaction(async tx => {
       const cohort = await tx.learningCohort.findFirst({
         where: { id: input.cohortId, ...(actor.role === 'SUPERVISOR' ? { plan: { supervisorId: actor.id } } : {}) },
-        include: { plan: { include: planInclude }, members: { where: { releasedAt: null }, include: { enrollment: { select: enrollmentSelect } } }, waitingRegistrations:{where:{activatedAt:null}} },
+        include: { plan: { include: planInclude }, members: { where: { releasedAt: null }, include: { enrollment: { select: enrollmentSelect } } }, waitingRegistrations:{where:{activatedAt:null,releasedAt:null}} },
       })
       if (!cohort) throw new CohortError('الدفعة غير موجودة', 404)
       // Settlement is independent of operational cohort cancellation or revision changes.
@@ -458,10 +487,22 @@ export async function PATCH(req: NextRequest) {
           assertApprovedPlan(cohort.plan)
           if(!cohort.plan.deferredEnrollmentEnabled||cohort.planRevision!==cohort.plan.revision||cohort.members.length)throw new CohortError('استخدم دفعة مخصصة للتسجيل المؤجل وخطة معتمدة حديثة',409)
           if(cohort.maximumStudents!==null&&cohort.waitingRegistrations.length>=cohort.maximumStudents)throw new CohortError('اكتمل الحد الأقصى للدفعة',409)
-          const row=await tx.learningWaitingRegistration.findUnique({where:{admissionId:input.admissionId}})
-          if(!row||row.programId!==cohort.programId||row.activatedAt||row.cohortId||!await readWaitingEligibility(tx,row.admissionId,row.userId,row.programId))throw new CohortError('تسجيل الانتظار غير مؤهل أو مرتبط بدفعة أخرى',409)
-          const changed=await tx.learningWaitingRegistration.updateMany({where:{admissionId:row.admissionId,activatedAt:null,cohortId:null},data:{cohortId:cohort.id}})
-          if(changed.count!==1)throw new CohortError('تغير تسجيل الانتظار',409)
+          let row=await tx.learningWaitingRegistration.findUnique({where:{admissionId:input.admissionId}})
+          if(!row){
+            const prePlanApp = await tx.admissionApplication.findFirst({
+              where: { id: input.admissionId, programId: cohort.programId, status: 'AWAITING_TUITION', studyModeChoice: 'HUMAN_LECTURER', userId: { not: null } },
+              select: { id: true, userId: true, programId: true },
+            })
+            if(!prePlanApp || !prePlanApp.userId || !prePlanApp.programId)throw new CohortError('تسجيل الانتظار غير مؤهل أو مرتبط بدفعة أخرى',409)
+            if(!await readWaitingEligibility(tx,prePlanApp.id,prePlanApp.userId,prePlanApp.programId))throw new CohortError('تسجيل الانتظار غير مؤهل أو مرتبط بدفعة أخرى',409)
+            row = await tx.learningWaitingRegistration.create({
+              data: { admissionId: prePlanApp.id, userId: prePlanApp.userId, programId: prePlanApp.programId, cohortId: cohort.id },
+            })
+          } else {
+            if(row.programId!==cohort.programId||row.activatedAt||row.releasedAt||row.cohortId||!await readWaitingEligibility(tx,row.admissionId,row.userId,row.programId))throw new CohortError('تسجيل الانتظار غير مؤهل أو مرتبط بدفعة أخرى',409)
+            const changed=await tx.learningWaitingRegistration.updateMany({where:{admissionId:row.admissionId,activatedAt:null,releasedAt:null,cohortId:null},data:{cohortId:cohort.id}})
+            if(changed.count!==1)throw new CohortError('تغير تسجيل الانتظار',409)
+          }
           await tx.learningCohortWaitingHistory.upsert({
             where: { cohortId_admissionId: { cohortId: cohort.id, admissionId: row.admissionId } },
             create: { cohortId: cohort.id, admissionId: row.admissionId, releasedAt: null },
@@ -472,7 +513,7 @@ export async function PATCH(req: NextRequest) {
             if (before < cohort.minimumStudents && before + 1 >= cohort.minimumStudents) notice = 'اكتمل الحد الأدنى للدفعة'
           }
         }else{
-          const changed=await tx.learningWaitingRegistration.updateMany({where:{admissionId:input.admissionId,cohortId:cohort.id,activatedAt:null},data:{cohortId:null}})
+          const changed=await tx.learningWaitingRegistration.updateMany({where:{admissionId:input.admissionId,cohortId:cohort.id,activatedAt:null,releasedAt:null},data:{cohortId:null}})
           if(changed.count!==1)throw new CohortError('تسجيل الانتظار غير موجود في الدفعة',404)
           await tx.learningCohortWaitingHistory.upsert({
             where: { cohortId_admissionId: { cohortId: cohort.id, admissionId: input.admissionId } },
@@ -505,14 +546,14 @@ export async function PATCH(req: NextRequest) {
         if (input.targetCohortId === cohort.id) throw new CohortError('الدفعة المستهدفة هي نفس الدفعة', 400)
         const target = await tx.learningCohort.findFirst({
           where: { id: input.targetCohortId, programId: cohort.programId },
-          include: { plan: { include: planInclude }, members: { where: { releasedAt: null }, select: { enrollmentId: true } }, waitingRegistrations: { where: { activatedAt: null }, select: { admissionId: true } } },
+          include: { plan: { include: planInclude }, members: { where: { releasedAt: null }, select: { enrollmentId: true } }, waitingRegistrations: { where: { activatedAt: null, releasedAt: null }, select: { admissionId: true } } },
         })
         if (!target) throw new CohortError('الدفعة المستهدفة غير موجودة', 404)
         const targetOccupiedCount = target.members.length + target.waitingRegistrations.length
 
         if (input.admissionId) {
           const waitingRecord = await tx.learningWaitingRegistration.findFirst({
-            where: { admissionId: input.admissionId, cohortId: cohort.id, programId: cohort.programId, activatedAt: null },
+            where: { admissionId: input.admissionId, cohortId: cohort.id, programId: cohort.programId, activatedAt: null, releasedAt: null },
             select: { admissionId: true, userId: true },
           })
           if (!waitingRecord) throw new CohortError('تسجيل الانتظار غير موجود في الدفعة', 404)
@@ -529,7 +570,7 @@ export async function PATCH(req: NextRequest) {
           if (target.members.length) throw new CohortError('لا تخلط تسجيلات الانتظار مع التسجيلات النشطة', 409)
           if (!await readWaitingEligibility(tx, waitingRecord.admissionId, waitingRecord.userId, cohort.programId)) throw new CohortError('تسجيل الانتظار غير مؤهل للنقل حاليًا', 409)
           const moved = await tx.learningWaitingRegistration.updateMany({
-            where: { admissionId: waitingRecord.admissionId, cohortId: cohort.id, activatedAt: null },
+            where: { admissionId: waitingRecord.admissionId, cohortId: cohort.id, activatedAt: null, releasedAt: null },
             data: { cohortId: target.id },
           })
           if (moved.count !== 1) throw new CohortError('تغير تسجيل الانتظار؛ حدّث الصفحة', 409)
@@ -594,7 +635,7 @@ export async function PATCH(req: NextRequest) {
         if (actor.role !== 'ADMIN') throw new CohortError('التأجيل من صلاحيات الإدارة', 403)
         if (input.admissionId) {
           const waitingRecord = await tx.learningWaitingRegistration.findFirst({
-            where: { admissionId: input.admissionId, cohortId: cohort.id, programId: cohort.programId, activatedAt: null },
+            where: { admissionId: input.admissionId, cohortId: cohort.id, programId: cohort.programId, activatedAt: null, releasedAt: null },
             select: { admissionId: true, userId: true },
           })
           if (!waitingRecord) throw new CohortError('تسجيل الانتظار غير موجود في الدفعة', 404)
@@ -604,7 +645,7 @@ export async function PATCH(req: NextRequest) {
           const gate = canDefer({ hasArrangement: hasActivePaymentArrangement(finance) })
           if (!gate.ok) throw new CohortError('التأجيل يتطلب ترتيباً مالياً سارياً (دفع المبلغ المتفق عليه أو تقسيط نشط أو منحة)', 409)
           const released = await tx.learningWaitingRegistration.updateMany({
-            where: { admissionId: waitingRecord.admissionId, cohortId: cohort.id, activatedAt: null },
+            where: { admissionId: waitingRecord.admissionId, cohortId: cohort.id, activatedAt: null, releasedAt: null },
             data: { cohortId: null },
           })
           if (released.count !== 1) throw new CohortError('تسجيل الانتظار غير موجود في الدفعة', 404)

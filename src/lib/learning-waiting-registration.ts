@@ -16,6 +16,7 @@ export function waitingFinanceReady(payments: FinancialRow[], price: number, app
 }
 
 import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, withoutPaidRefundClaims } from './learning-cohort-refund-claims'
+import { isHumanLecturerAdmission } from './study-mode-choice'
 export { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, withoutPaidRefundClaims }
 
 type Reservation = { admissionId: string; userId: string; programId: string }
@@ -26,9 +27,10 @@ export async function eligibleWaitingAdmissions(tx: Prisma.TransactionClient, pr
   const applications = ids.length ? await tx.admissionApplication.findMany({
     where: {
       id: { in: ids }, programId, approvedAt: { not: null }, status: 'AWAITING_TUITION',
+      OR: [{ studyModeChoice: null }, { studyModeChoice: 'HUMAN_LECTURER' }],
       user: { role: 'STUDENT', status: 'ACTIVE', enrollments: { none: { programId } } },
     },
-    select: { id: true, userId: true, supervisorId: true, supervisorAt: true, supervisionMode: true, thesisDeadline: true, email: true, fullName: true,
+    select: { id: true, userId: true, supervisorId: true, supervisorAt: true, supervisionMode: true, thesisDeadline: true, email: true, fullName: true, studyModeChoice: true, deferredStudyProgramId: true,
       payments: { select: TUITION_PAYMENT_SELECT }, programRef: { select: { price: true } } },
   }) : []
   const appeals = applications.length ? await tx.tuitionInstallmentAppeal.findMany({
@@ -49,32 +51,65 @@ export async function readWaitingEligibility(tx: Prisma.TransactionClient, admis
   return eligible.get(admissionId) ?? null
 }
 
-// Existing enrollments and non-opted-in programs retain their settlement path.
-// The original admission remains open until cohort activation. A retry of
-// the paid invoice finds the same durable reservation and cannot start study.
+// Existing enrollments and AI_SELF_STUDY choices retain their immediate settlement path.
+// Explicit HUMAN_LECTURER admissions NEVER auto-activate an academic Enrollment on
+// payment alone: if a qualifying ProgramLearningPlan exists, a durable
+// LearningWaitingRegistration row is created; if the program has no plan yet (or plan is
+// not ready), the admission stays safely in AWAITING_TUITION pre-plan waiting without
+// creating a fake plan or losing payments.
 export async function reserveDeferredAdmission(client: PrismaClient, admissionId:string, userId:string, programId:string):Promise<boolean>{
   const application = await client.admissionApplication.findUnique({
     where: { id: admissionId },
-    select: { deferredStudyProgramId: true, learningWaitingRegistration: { select: { activatedAt: true } } },
+    select: {
+      deferredStudyProgramId: true,
+      studyModeChoice: true,
+      learningWaitingRegistration: { select: { activatedAt: true, releasedAt: true } },
+    },
   })
-  if (application?.learningWaitingRegistration) return application.learningWaitingRegistration.activatedAt === null
-  if (application?.deferredStudyProgramId !== programId) return false
+  if (application?.studyModeChoice === 'AI_SELF_STUDY') return false
+  if (application?.learningWaitingRegistration) {
+    if (application.learningWaitingRegistration.releasedAt !== null) return false
+    return application.learningWaitingRegistration.activatedAt === null
+  }
+  if (!isHumanLecturerAdmission({ programId, deferredStudyProgramId: application?.deferredStudyProgramId, studyModeChoice: application?.studyModeChoice })) return false
   for(let attempt=0;attempt<3;attempt++){
     try{
       return await client.$transaction(async tx=>{
-        const [admission] = await tx.$queryRaw<{ deferredStudyProgramId: string | null }[]>`
-          SELECT "deferredStudyProgramId" FROM "AdmissionApplication" WHERE id = ${admissionId} FOR UPDATE
+        const [admission] = await tx.$queryRaw<{ deferredStudyProgramId: string | null; studyModeChoice: string | null }[]>`
+          SELECT "deferredStudyProgramId", "studyModeChoice" FROM "AdmissionApplication" WHERE id = ${admissionId} FOR UPDATE
         `
+        if (admission?.studyModeChoice === 'AI_SELF_STUDY') return false
         const existing=await tx.learningWaitingRegistration.findUnique({where:{admissionId}})
-        if(existing)return existing.activatedAt===null
-        if(admission?.deferredStudyProgramId !== programId)return false
+        if(existing)return existing.releasedAt===null&&existing.activatedAt===null
+        const explicitHuman = admission?.studyModeChoice === 'HUMAN_LECTURER'
+        if(!explicitHuman && admission?.deferredStudyProgramId !== programId)return false
         if(await tx.enrollment.findUnique({where:{userId_programId:{userId,programId}},select:{id:true}}))return false
         const plan=await tx.programLearningPlan.findUnique({where:{programId},include:{program:{select:{titleAr:true}}}})
-        // A previous consent is not an authorization to start ordinary study
-        // if the queue was closed while the request was rejected or dormant.
-        if(!plan?.deferredEnrollmentEnabled)throw new Error('DEFERRED_ADMISSION_PLAN_DISABLED')
         const app=await readWaitingEligibility(tx,admissionId,userId,programId)
         if(!app)throw new Error('DEFERRED_ADMISSION_NOT_FINANCIALLY_ELIGIBLE')
+        if (explicitHuman && (!plan || plan.teachingMode === 'SELF_STUDY' || !plan.deferredEnrollmentEnabled)) {
+          // Program is not yet prepared for human cohorts: hold the student safely in
+          // pre-plan waiting without creating a fake ProgramLearningPlan or activating study.
+          const logged = await tx.auditLog.findFirst({
+            where: { entity: 'AdmissionApplication', entityId: admissionId, action: 'LEARNING_HUMAN_WAITING_PRE_PLAN' },
+            select: { id: true },
+          })
+          if (!logged) {
+            await tx.auditLog.create({
+              data: {
+                actorId: userId,
+                actorName: app.fullName,
+                action: 'LEARNING_HUMAN_WAITING_PRE_PLAN',
+                entity: 'AdmissionApplication',
+                entityId: admissionId,
+                details: JSON.stringify({ programId, hasPlan: Boolean(plan), planStatus: plan?.status ?? null }),
+              },
+            })
+          }
+          return true
+        }
+        // Legacy pre-choice deferred consent still refuses when the queue is closed.
+        if(!plan?.deferredEnrollmentEnabled)throw new Error('DEFERRED_ADMISSION_PLAN_DISABLED')
         const row=await tx.learningWaitingRegistration.create({data:{admissionId,userId,programId}})
         await tx.auditLog.create({data:{actorId:userId,actorName:app.fullName,action:'LEARNING_WAITING_REGISTERED',entity:'AdmissionApplication',entityId:admissionId,details:JSON.stringify({programId,reservedAt:row.reservedAt})}})
         await notifyLearningStaff(tx,plan.supervisorId,'طالب مؤهل بانتظار الدفعة','برنامج «'+plan.program.titleAr+'» — اكتملت متطلبات التسجيل المالية لطالب جديد.')

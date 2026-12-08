@@ -5,9 +5,23 @@ import { audit } from '@/lib/notify'
 import { getServiceFlow } from '@/lib/service-flows'
 import { textAiDiagnostics } from '@/lib/text-ai'
 import { getProgramKnowledgeItems } from '@/lib/knowledge-bank'
+import { cohortRefundBlockedUsers, eligibleWaitingAdmissions } from '@/lib/learning-waiting-registration'
+import { isHumanLecturerAdmission, STUDENT_STUDY_MODES } from '@/lib/study-mode-choice'
 
 const READINESS_STATUSES = new Set(['NEEDS_PREPARATION', 'IN_PREPARATION', 'READY_FOR_REVIEW', 'APPROVED'])
 const REGISTRATION_STATUSES = new Set(['OPEN', 'CLOSED'])
+const ACTIVE_ADMISSION_STATUSES = new Set([
+  'AWAITING_FEE',
+  'UNDER_REVIEW',
+  'DOCUMENTS_NEED_REPLACEMENT',
+  'AWAITING_TUITION',
+  'SUPERVISOR_ASSIGNED',
+  'THESIS',
+  'SCHEDULED',
+  'RESULT_APPROVED',
+  'CERTIFIED',
+  'PENDING',
+])
 
 function cleanText(value: unknown, max = 1000) {
   return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max) || null
@@ -97,28 +111,83 @@ function daysFromNow(days: number) {
 }
 
 async function buildProgramReadiness(programId: string, aiDiag?: any) {
-  const program = await db.program.findUnique({
-    where: { id: programId },
-    include: {
-      books: {
-        select: {
-          id: true,
-          title: true,
-          semester: true,
-          textContent: true,
-          linkReadStatus: true,
-          linkReadNote: true,
-          readingDepth: true,
-          levelPolicy: true,
-          assessmentOrientation: true,
+  const [program, upcomingCohorts] = await Promise.all([
+    db.program.findUnique({
+      where: { id: programId },
+      include: {
+        books: {
+          select: {
+            id: true,
+            title: true,
+            semester: true,
+            textContent: true,
+            linkReadStatus: true,
+            linkReadNote: true,
+            readingDepth: true,
+            levelPolicy: true,
+            assessmentOrientation: true,
+          },
+        },
+        units: { select: { id: true, objectives: true, exam: { select: { id: true } } } },
+        assignments: { select: { id: true, status: true } },
+        programExams: { select: { id: true, status: true, _count: { select: { questions: true } } } },
+        learningPlan: {
+          select: {
+            status: true,
+            teachingMode: true,
+            deferredEnrollmentEnabled: true,
+            supervisorId: true,
+            revision: true,
+            supervisor: { select: { name: true, role: true, status: true } },
+          },
+        },
+        admissions: {
+          select: {
+            id: true,
+            userId: true,
+            status: true,
+            approvedAt: true,
+            studyModeChoice: true,
+            deferredStudyProgramId: true,
+            programId: true,
+            user: { select: { role: true, status: true } },
+          },
+        },
+        enrollments: {
+          select: {
+            id: true,
+            userId: true,
+            status: true,
+            studyMode: true,
+            cohortMemberships: {
+              where: { releasedAt: null, cohort: { status: { not: 'CANCELLED' } } },
+              select: { id: true },
+            },
+          },
+        },
+        _count: { select: { enrollments: true, admissions: true } },
+      },
+    }),
+    db.learningCohort.findMany({
+      where: { programId, activatedAt: null, status: { not: 'CANCELLED' } },
+      select: {
+        id: true,
+        status: true,
+        planRevision: true,
+        maximumStudents: true,
+        minimumStudents: true,
+        scheduledStartAt: true,
+        members: {
+          where: { releasedAt: null },
+          select: { enrollmentId: true },
+        },
+        waitingRegistrations: {
+          where: { activatedAt: null, releasedAt: null },
+          select: { admissionId: true },
         },
       },
-      units: { select: { id: true, objectives: true, exam: { select: { id: true } } } },
-      assignments: { select: { id: true, status: true } },
-      programExams: { select: { id: true, status: true, _count: { select: { questions: true } } } },
-      _count: { select: { enrollments: true, admissions: true } },
-    },
-  })
+    }),
+  ])
   if (!program) return null
   if (!isCurriculumProgram(program)) return null
 
@@ -148,7 +217,89 @@ async function buildProgramReadiness(programId: string, aiDiag?: any) {
   const publishedAssignments = program.assignments.filter((a) => a.status === 'PUBLISHED').length
   const unitExams = program.units.filter((u) => !!u.exam).length
   const assessments = readyExams + publishedAssignments + unitExams
-  const demandCount = program._count.enrollments + program._count.admissions
+
+  // Distinct per-student metrics separated cleanly into AI track vs Human track
+  // without double-counting an admission and enrollment for the same student.
+  const activeAdmissions = program.admissions.filter((a) => ACTIVE_ADMISSION_STATUSES.has(a.status))
+  const enrollmentByUser = new Map(program.enrollments.map((e) => [e.userId, e]))
+  const humanAdmissions = activeAdmissions.filter((a) => isHumanLecturerAdmission(a))
+  const aiAdmissions = activeAdmissions.filter((a) => !isHumanLecturerAdmission(a))
+
+  const humanUserIdsFromAdmissions = new Set(humanAdmissions.map((a) => a.userId).filter((v): v is string => Boolean(v)))
+  const humanApplicantKeys = new Set<string>()
+  const aiApplicantKeys = new Set<string>()
+  const aiEnrolledKeys = new Set<string>()
+  const humanEnrolledKeys = new Set<string>()
+
+  for (const a of humanAdmissions) humanApplicantKeys.add(a.userId ? `u:${a.userId}` : `a:${a.id}`)
+  for (const a of aiAdmissions) aiApplicantKeys.add(a.userId ? `u:${a.userId}` : `a:${a.id}`)
+
+  for (const e of program.enrollments) {
+    const key = `u:${e.userId}`
+    const isActiveOrDone = ['ACTIVE', 'COMPLETED'].includes(e.status)
+    const isHumanEnrollment =
+      e.studyMode === STUDENT_STUDY_MODES.HUMAN_LECTURER ||
+      (e.studyMode == null && (humanUserIdsFromAdmissions.has(e.userId) || e.cohortMemberships.length > 0))
+    if (isHumanEnrollment) {
+      humanApplicantKeys.add(key)
+      if (isActiveOrDone) humanEnrolledKeys.add(key)
+    } else {
+      aiApplicantKeys.add(key)
+      if (isActiveOrDone) aiEnrolledKeys.add(key)
+    }
+  }
+
+  const awaitingHumanCandidates = humanAdmissions
+    .filter((a): a is typeof a & { userId: string } => Boolean(a.userId && a.status === 'AWAITING_TUITION'))
+    .map((a) => ({ admissionId: a.id, userId: a.userId, programId: program.id, approvedAt: a.approvedAt, user: a.user }))
+  const awaitingAiCandidates = aiAdmissions
+    .filter((a): a is typeof a & { userId: string } => Boolean(a.userId && a.status === 'AWAITING_TUITION'))
+    .map((a) => ({ admissionId: a.id, userId: a.userId, programId: program.id }))
+
+  const allAwaitingUserIds = Array.from(new Set([...awaitingHumanCandidates, ...awaitingAiCandidates].map((c) => c.userId)))
+  const [eligibleHumanMap, eligibleAiMap, blockedUsers] = await Promise.all([
+    awaitingHumanCandidates.length ? eligibleWaitingAdmissions(db, program.id, awaitingHumanCandidates) : new Map(),
+    awaitingAiCandidates.length ? eligibleWaitingAdmissions(db, program.id, awaitingAiCandidates) : new Map(),
+    allAwaitingUserIds.length ? cohortRefundBlockedUsers(db, program.id, allAwaitingUserIds) : new Set<string>(),
+  ])
+
+  const humanFinanciallyReadyKeys = new Set<string>(humanEnrolledKeys)
+  const humanLaunchEligibleKeys = new Set<string>()
+  for (const c of awaitingHumanCandidates) {
+    if (blockedUsers.has(c.userId) || !eligibleHumanMap.has(c.admissionId)) continue
+    const key = `u:${c.userId}`
+    humanFinanciallyReadyKeys.add(key)
+    const alreadyEnrolled = enrollmentByUser.has(c.userId)
+    if (c.approvedAt && !alreadyEnrolled && c.user?.role === 'STUDENT' && c.user?.status === 'ACTIVE') {
+      humanLaunchEligibleKeys.add(key)
+    }
+  }
+
+  const aiFinanciallyReadyKeys = new Set<string>(aiEnrolledKeys)
+  for (const c of awaitingAiCandidates) {
+    if (blockedUsers.has(c.userId) || !eligibleAiMap.has(c.admissionId)) continue
+    aiFinanciallyReadyKeys.add(`u:${c.userId}`)
+  }
+
+  const plan = program.learningPlan
+  const planReady = Boolean(
+    plan &&
+      plan.status === 'APPROVED' &&
+      plan.teachingMode !== 'SELF_STUDY' &&
+      plan.supervisorId &&
+      plan.supervisor.role === 'SUPERVISOR' &&
+      plan.supervisor.status === 'ACTIVE',
+  )
+  const matchingUpcomingCohorts = planReady && plan
+    ? upcomingCohorts.filter((c) => c.planRevision === plan.revision)
+    : []
+  const cappedCohorts = matchingUpcomingCohorts.filter((c) => typeof c.maximumStudents === 'number')
+  const availableSeats = cappedCohorts.length > 0
+    ? cappedCohorts.reduce((sum, c) => sum + Math.max(0, Number(c.maximumStudents) - c.members.length - c.waitingRegistrations.length), 0)
+    : null
+
+  const distinctTotalApplicants = new Set([...aiApplicantKeys, ...humanApplicantKeys]).size
+  const demandCount = distinctTotalApplicants
 
   const checks = {
     description: String(program.description || '').trim().length >= 40,
@@ -182,6 +333,27 @@ async function buildProgramReadiness(programId: string, aiDiag?: any) {
     curriculumDueAt: program.curriculumDueAt,
     curriculumPreparationNote: program.curriculumPreparationNote,
     semestersCount,
+    aiTrack: {
+      applicantsCount: aiApplicantKeys.size,
+      enrolledCount: aiEnrolledKeys.size,
+      financiallyReadyCount: aiFinanciallyReadyKeys.size,
+      hasDemand: aiApplicantKeys.size > 0,
+    },
+    humanTrack: {
+      applicantsCount: humanApplicantKeys.size,
+      enrolledCount: humanEnrolledKeys.size,
+      financiallyReadyCount: humanFinanciallyReadyKeys.size,
+      launchEligibleCount: humanLaunchEligibleKeys.size,
+      availableSeats,
+      planStatus: plan?.status ?? 'NONE',
+      teachingMode: plan?.teachingMode ?? null,
+      deferredEnrollmentEnabled: Boolean(plan?.deferredEnrollmentEnabled),
+      hasSupervisor: Boolean(plan?.supervisorId),
+      supervisorName: plan?.supervisor?.name ?? null,
+      planReady,
+      upcomingCohortsCount: matchingUpcomingCohorts.length,
+      hasDemand: humanApplicantKeys.size > 0 || Boolean(plan && plan.teachingMode !== 'SELF_STUDY'),
+    },
     counts: {
       books: program.books.length,
       readableBooks,
@@ -285,6 +457,7 @@ export async function GET(req: NextRequest) {
         OR: [
           { enrollments: { some: {} } },
           { admissions: { some: {} } },
+          { learningPlan: { isNot: null } },
         ],
       },
       select: { id: true, slug: true, category: true },
@@ -294,7 +467,18 @@ export async function GET(req: NextRequest) {
     const curriculumDemanded = demanded.filter((p) => isCurriculumProgram(p))
     const items = (await Promise.all(curriculumDemanded.map((p) => buildProgramReadiness(p.id, aiDiag)))).filter(Boolean) as any[]
     const needsPreparation = items.filter((item) => !item.isCurriculumReady || item.registrationStatus !== 'OPEN')
-    return NextResponse.json({ items: needsPreparation, generatedAt: new Date() })
+    const aiReadinessItems = items
+      .filter((item) => item.aiTrack.hasDemand && (!item.isCurriculumReady || item.registrationStatus !== 'OPEN' || item.aiTrack.applicantsCount > 0))
+      .sort((a, b) => b.aiTrack.applicantsCount - a.aiTrack.applicantsCount || a.titleAr.localeCompare(b.titleAr, 'ar'))
+    const humanReadinessItems = items
+      .filter((item) => item.humanTrack.hasDemand)
+      .sort((a, b) => b.humanTrack.applicantsCount - a.humanTrack.applicantsCount || a.titleAr.localeCompare(b.titleAr, 'ar'))
+    return NextResponse.json({
+      items: needsPreparation,
+      aiReadinessItems,
+      humanReadinessItems,
+      generatedAt: new Date(),
+    })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
     console.error('program readiness GET error:', e)

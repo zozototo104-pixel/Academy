@@ -1086,11 +1086,21 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
     }).catch(() => null) : null
     const enrollments = (enrollmentRows || []).filter((e: any) =>
       !enrollmentArchiveMode(e) && (!hasRestrictedCurriculum(e.program?.learningPlan) ||
+        e.studyMode === 'AI_SELF_STUDY' ||
         e.cohortMemberships?.some((membership: any) => membership.cohort?.programId === e.programId))
     ).map((enrollment: any) => {
       const program = enrollment.program
       if (!program?.learningPlan?.progressiveMaterialsEnabled) return enrollment
       const visibleBookIds = new Set((program.books || []).map((book: any) => book.id).filter(Boolean))
+      if (enrollment.studyMode === 'AI_SELF_STUDY') {
+        const units = (program.units || []).filter((unit: any) => !unit.sourceBookId || visibleBookIds.has(unit.sourceBookId))
+        const visibleUnitIds = new Set(units.map((u: any) => u.id).filter(Boolean))
+        return { ...enrollment, program: {
+          ...program, units,
+          studyGuides: (program.studyGuides || []).filter((g: any) => !g.unitId || visibleUnitIds.has(g.unitId)),
+          questionBankItems: (program.questionBankItems || []).filter((item: any) => !item.bookId || visibleBookIds.has(item.bookId)),
+        } }
+      }
       const units = (program.units || []).filter((unit: any) => visibleBookIds.has(unit.sourceBookId))
       // Do not infer source authorization from a title or free-form evidence.
       // The exam itself and the student's grades remain accessible through

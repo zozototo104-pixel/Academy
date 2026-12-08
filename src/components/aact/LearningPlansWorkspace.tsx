@@ -10,7 +10,7 @@ import { Badge } from '@/components/ui/badge'
 import type { TeachingMode, ContentPolicy, StartPolicy, PlanStatus, PlanAdministrativeDecision } from '@/lib/learning-plan-policy'
 import { LearningPlanPolicyProposal, teachingModes as modes, contentPolicies as policies, type PlanPolicyProposal } from './LearningPlanPolicyProposal'
 import { LearningSharedOverview } from './LearningSharedOverview'
-import { LearningCohortsWorkspace } from './LearningCohortsWorkspace'
+import { LearningCohortsWorkspace, PreCohortRefundsPanel } from './LearningCohortsWorkspace'
 import { LearningMaterialsWorkspace } from './LearningMaterialsWorkspace'
 import { LearningLecturersWorkspace, OwnLecturerWorkspace } from './LearningLecturersWorkspace'
 import { ManageCohortSupervision, OwnCohortSupervision } from './LearningCohortSupervisionWorkspace'
@@ -147,6 +147,7 @@ export function LearningPlansWorkspace({surface}:{surface:'admin'|'supervisor'})
     const timer=window.setTimeout(()=>{void load()},0)
     return ()=>window.clearTimeout(timer)
   },[load])
+  const [prePlanRefundProgramId, setPrePlanRefundProgramId] = useState('')
   const plan=data.plans.find(p=>p.programId===selected)
   async function save(method:'POST'|'PATCH',body:Record<string,unknown>){
     setBusy(true);setError('');setNotice('')
@@ -178,6 +179,15 @@ export function LearningPlansWorkspace({surface}:{surface:'admin'|'supervisor'})
       </div>}
     </CardContent></Card>
     {creating&&admin&&!loading&&<Card><CardContent className="space-y-3 p-4"><SettingsEditor programs={data.programs??[]} supervisors={data.supervisors??[]} busy={busy} save={(programId,settings)=>save('POST',{programId,settings})}/><Button type="button" variant="ghost" disabled={busy} onClick={()=>setCreating(false)}>إلغاء</Button></CardContent></Card>}
+    {admin&&!plan&&!loading&&(data.programs?.length??0)>0&&<Card><CardContent className="space-y-3 p-4">
+      <label className="block space-y-1 text-xs font-bold">استردادات طلاب الانتظار قبل إنشاء خطة للبرنامج
+        <select className="h-10 w-full min-w-0 rounded-md border bg-white px-2 text-xs" value={prePlanRefundProgramId} onChange={e=>setPrePlanRefundProgramId(e.target.value)}>
+          <option value="">اختر برنامجاً بلا خطة لمراجعة طلبات الاسترداد قبل التجهيز</option>
+          {(data.programs??[]).map(p=><option key={p.id} value={p.id}>{p.titleAr}</option>)}
+        </select>
+      </label>
+      {prePlanRefundProgramId&&<PreCohortRefundsPanel key={'preplan:'+prePlanRefundProgramId} programId={prePlanRefundProgramId}/>}
+    </CardContent></Card>}
     {plan&&!creating&&<LearningSharedOverview key={'overview:'+plan.programId} programId={plan.programId} planRevision={plan.revision} sections={{
       plan:<Card><CardContent className="p-4"><PlanEditor key={plan.programId+':'+plan.revision} plan={plan} admin={admin} supervisors={data.supervisors??[]} busy={busy} save={body=>save('PATCH',body)} publish={publish}/></CardContent></Card>,
       roster:!loading&&<>

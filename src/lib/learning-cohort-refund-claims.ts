@@ -5,19 +5,6 @@ type RefundRequestClient = Pick<Prisma.TransactionClient, 'learningCohortRefundR
 
 type RefundablePaymentLike = {
   id?: string
-  status?: string
-  waiverType?: string | null
-  waiverStatus?: string | null
-  waivedAmount?: number | null
-  waivedAmountCents?: number | null
-}
-
-function preservesApprovedTuitionWaiver(row: RefundablePaymentLike): boolean {
-  if (row.waiverStatus !== 'APPROVED') return false
-  if (row.waiverType !== 'PARTIAL_TUITION' && row.waiverType !== 'FULL_SCHOLARSHIP') return false
-  const waivedCents = Number(row.waivedAmountCents || 0)
-  const waived = Number(row.waivedAmount || 0)
-  return waivedCents > 0 || waived > 0 || row.waiverType === 'FULL_SCHOLARSHIP'
 }
 
 export async function paidRefundClaimPaymentIds(
@@ -34,28 +21,21 @@ export async function paidRefundClaimPaymentIds(
 }
 
 // Pure projection over a pre-fetched set of PAID-refunded payment IDs.
-// Cash-only refunded receipts are dropped completely. If the same Payment row also
-// carries an independently APPROVED tuition waiver (e.g. $30 PARTIAL_TUITION + $70 cash
-// paid then refunded), project `status: 'UNPAID'` in memory so ONLY the refunded cash
-// is excluded while the approved waiver credit stays intact and cannot be re-refunded.
+// Owner final policy (Section 13): once a refund claim is actually disbursed (PAID),
+// the entire claimed Payment row (refunded cash AND any partial waiver attached to that
+// receipt) is excluded from net coverage so remaining coverage drops to 0. Pending
+// (REQUESTED/APPROVED) or REJECTED requests do NOT exclude the receipt, historical
+// Payment rows are never mutated, and independent un-claimed grants remain intact.
 export function projectWithoutPaidRefundClaims<T extends RefundablePaymentLike>(
   payments: readonly T[],
   refundedIds: ReadonlySet<string>,
 ): T[] {
   if (!refundedIds.size) return [...payments]
-  const out: T[] = []
-  for (const row of payments) {
-    if (!row.id || !refundedIds.has(row.id)) {
-      out.push(row)
-    } else if (preservesApprovedTuitionWaiver(row)) {
-      out.push({ ...row, status: 'UNPAID' })
-    }
-  }
-  return out
+  return payments.filter(row => !row.id || !refundedIds.has(row.id))
 }
 
 // Refund claims remain linked to the original receipt after actual payout.
-// Never change a historical Payment from PAID or count refunded cash as spendable again.
+// Never change a historical Payment from PAID or count refunded receipts as spendable again.
 // Fail closed: any database read error propagates instead of granting eligibility.
 export async function withoutPaidRefundClaims<T extends RefundablePaymentLike>(
   tx: RefundClaimClient,

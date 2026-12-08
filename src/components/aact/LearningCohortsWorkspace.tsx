@@ -406,5 +406,195 @@ export function LearningCohortsWorkspace({programId,planApproved,admin}:{program
     {admin&&<form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();void load(search)}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">بحث عن تسجيل مؤهل<Input value={search} onChange={e=>setSearch(e.target.value)} maxLength={100} placeholder="اسم الطالب" disabled={busy||loading}/></label><Button type="submit" variant="outline" disabled={busy||loading}>بحث</Button></form>}
     {admin&&data.candidatesLimited&&<p className="text-xs text-slate-600">نتائج البحث محدودة إلى 100 تسجيل. استخدم اسم الطالب لتضييق البحث.</p>}
     {loading?<p role="status" className="text-sm">جارٍ تحميل الدفعات…</p>:data.cohorts.length===0?<p className="text-xs text-slate-600">لا توجد دفعات لهذا البرنامج.</p>:data.cohorts.map(c=><CohortEditor key={c.id+':'+c.revision} programId={programId} cohort={c} otherMemberCohorts={data.cohorts.filter(o=>o.id!==c.id&&!o.activatedAt&&o.status!=='CANCELLED'&&!o.waiting.length).map(o=>({id:o.id,title:o.title}))} otherWaitingCohorts={data.cohorts.filter(o=>o.id!==c.id&&!o.activatedAt&&o.status!=='CANCELLED'&&!o.members.length).map(o=>({id:o.id,title:o.title}))} admin={admin} planApproved={planApproved} candidates={data.candidates??[]} waitingCandidates={data.waitingCandidates??[]} deferred={!!data.deferredEnrollmentEnabled} busy={busy||loading} save={body=>mutate('PATCH',body)} launch={()=>launch(c)}/>)}
+    {admin && <PreCohortRefundsPanel programId={programId} />}
   </CardContent></Card>
+}
+
+type PreCohortCandidate = {
+  admissionId: string
+  reference: string
+  studentName: string
+  status: string
+  refundableCents: number
+  currency: string
+  hasPaidRefund: boolean
+  refundBlocked: boolean
+  canRequestRefund: boolean
+}
+
+type PreCohortRefundRow = {
+  id: string
+  admissionId: string | null
+  studentName: string | null
+  admissionReference: string | null
+  dueCents: number
+  currency: string
+  dueBy: string | null
+  status: string
+  reason: string
+  payoutReference?: string | null
+  createdAt: string
+}
+
+export function PreCohortRefundsPanel({ programId }: { programId: string }) {
+  const [candidates, setCandidates] = useState<PreCohortCandidate[]>([])
+  const [refunds, setRefunds] = useState<PreCohortRefundRow[]>([])
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [selectedAdmissionId, setSelectedAdmissionId] = useState('')
+  const [reason, setReason] = useState('')
+  const [settlingId, setSettlingId] = useState<string | null>(null)
+  const [settleDecision, setSettleDecision] = useState<'APPROVED' | 'REJECTED' | 'PAID'>('APPROVED')
+  const [settleReason, setSettleReason] = useState('')
+  const [payoutRef, setPayoutRef] = useState('')
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    try {
+      const res = await api<{ waitingCandidates: PreCohortCandidate[]; refundRequests: PreCohortRefundRow[] }>(
+        `/api/learning-cohorts/pre-cohort-refunds?programId=${encodeURIComponent(programId)}`,
+      )
+      setCandidates(res.waitingCandidates || [])
+      setRefunds(res.refundRequests || [])
+      setError('')
+    } catch (e) {
+      setError(message(e))
+    } finally {
+      setLoading(false)
+    }
+  }, [programId])
+
+  useEffect(() => {
+    const t = window.setTimeout(() => { void load() }, 0)
+    return () => window.clearTimeout(t)
+  }, [load])
+
+  const submitRefund = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!selectedAdmissionId || !reason.trim()) return
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const res = await api<{ refund: { dueCents: number; currency: string } }>('/api/learning-cohorts/pre-cohort-refunds', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'refund', programId, admissionId: selectedAdmissionId, reason: reason.trim() }),
+      })
+      setNotice(`تم تسجيل طلب استرداد ما قبل الدفعة بقيمة ${(res.refund.dueCents / 100).toFixed(2)} ${res.refund.currency}.`)
+      setSelectedAdmissionId('')
+      setReason('')
+      await load()
+    } catch (err) {
+      setError(message(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const submitSettle = async (req: PreCohortRefundRow) => {
+    if (!settleReason.trim()) return
+    setBusy(true); setError(''); setNotice('')
+    try {
+      await api('/api/learning-cohorts/pre-cohort-refunds', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'settleRefund',
+          programId,
+          refundId: req.id,
+          decision: settleDecision,
+          reason: settleReason.trim(),
+          ...(settleDecision === 'PAID' ? { payoutReference: payoutRef.trim(), paidCents: req.dueCents, currency: req.currency } : {}),
+        }),
+      })
+      setNotice('تم تحديث قرار تسوية استرداد ما قبل الدفعة.')
+      setSettlingId(null); setSettleReason(''); setPayoutRef('')
+      await load()
+    } catch (err) {
+      setError(message(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const requestable = candidates.filter((c) => c.canRequestRefund)
+  if (!loading && candidates.length === 0 && refunds.length === 0) return null
+
+  return (
+    <section className="space-y-3 rounded-xl border border-amber-200 bg-amber-50/40 p-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h4 className="font-black text-[#0f2b46]">استرداد طلاب الانتظار قبل تشكيل الدفعة (للإدارة فقط)</h4>
+          <p className="text-[11px] text-slate-600">لطلاب المسار البشري المنتظرين قبل إنشاء/إطلاق دفعة، بنفس سجل المطالبات الفريد ومنع الاسترداد بعد تفعيل الدراسة.</p>
+        </div>
+        <Button type="button" size="sm" variant="outline" disabled={loading || busy} onClick={() => void load()}>تحديث</Button>
+      </div>
+      {error && <p role="alert" className="rounded bg-red-50 p-2 text-red-700">{error}</p>}
+      {notice && <p role="status" className="rounded bg-emerald-50 p-2 text-emerald-800">{notice}</p>}
+      {requestable.length > 0 && (
+        <form onSubmit={submitRefund} className="grid gap-2 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+          <label className="min-w-0 space-y-1 font-bold">
+            طالب انتظار قبل الدفعة
+            <select
+              className="h-9 w-full min-w-0 rounded-md border bg-white px-2 text-xs"
+              value={selectedAdmissionId}
+              disabled={busy}
+              onChange={(e) => setSelectedAdmissionId(e.target.value)}
+              required
+            >
+              <option value="">اختر طالباً</option>
+              {requestable.map((c) => (
+                <option key={c.admissionId} value={c.admissionId}>
+                  {c.studentName} ({c.reference}) — {(c.refundableCents / 100).toFixed(2)} {c.currency}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="min-w-0 space-y-1 font-bold">
+            سبب الاسترداد
+            <Input required maxLength={500} value={reason} disabled={busy} onChange={(e) => setReason(e.target.value)} placeholder="سبب طلب الاسترداد قبل الدفعة" />
+          </label>
+          <Button type="submit" size="sm" disabled={busy || !selectedAdmissionId || !reason.trim()}>تسجيل طلب استرداد</Button>
+        </form>
+      )}
+      {refunds.length > 0 && (
+        <div className="space-y-2">
+          {refunds.map((req) => (
+            <div key={req.id} className="space-y-1.5 rounded-lg border bg-white p-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-black text-[#0f2b46]">
+                  {req.studentName || 'طالب'} {req.admissionReference ? `(${req.admissionReference})` : ''} — {(req.dueCents / 100).toFixed(2)} {req.currency}
+                </span>
+                <Badge variant="outline">{req.status}</Badge>
+              </div>
+              <p className="text-[11px] text-slate-600">{req.reason}</p>
+              {req.payoutReference && <p className="text-[11px] font-bold text-emerald-700">مرجع الصرف: {req.payoutReference}</p>}
+              {(req.status === 'REQUESTED' || req.status === 'APPROVED') && settlingId !== req.id && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {req.status === 'REQUESTED' && (
+                    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { setSettlingId(req.id); setSettleDecision('APPROVED'); setSettleReason(''); setPayoutRef('') }}>اعتماد</Button>
+                  )}
+                  {req.status === 'APPROVED' && (
+                    <Button type="button" size="sm" disabled={busy} onClick={() => { setSettlingId(req.id); setSettleDecision('PAID'); setSettleReason(''); setPayoutRef('') }}>توثيق الصرف (PAID)</Button>
+                  )}
+                  <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => { setSettlingId(req.id); setSettleDecision('REJECTED'); setSettleReason(''); setPayoutRef('') }}>رفض</Button>
+                </div>
+              )}
+              {settlingId === req.id && (
+                <div className="space-y-2 rounded bg-slate-50 p-2">
+                  <Input required maxLength={500} value={settleReason} disabled={busy} onChange={(e) => setSettleReason(e.target.value)} placeholder="سبب القرار" />
+                  {settleDecision === 'PAID' && (
+                    <Input required maxLength={160} value={payoutRef} disabled={busy} onChange={(e) => setPayoutRef(e.target.value)} placeholder="مرجع الصرف الفعلي (مطلوب)" />
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    <Button type="button" size="sm" disabled={busy || !settleReason.trim() || (settleDecision === 'PAID' && !payoutRef.trim())} onClick={() => void submitSettle(req)}>حفظ القرار</Button>
+                    <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setSettlingId(null)}>تراجع</Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  )
 }

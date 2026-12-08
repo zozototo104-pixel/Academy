@@ -153,7 +153,7 @@ export async function PATCH(req: NextRequest) {
         if (!fresh || fresh.revision !== input.revision) return 'STALE'
         if (fresh.deferredEnrollmentEnabled === input.enabled) return 'OK'
         if (input.enabled && (fresh.status !== 'APPROVED' || fresh.startPolicy === 'IMMEDIATE' || !fresh.program.active || fresh.supervisor.role !== 'SUPERVISOR' || fresh.supervisor.status !== 'ACTIVE')) return 'PLAN'
-        if (!input.enabled && (await tx.learningWaitingRegistration.count({where:{programId:plan.programId,activatedAt:null}}) || await tx.admissionApplication.count({where:{programId:plan.programId,deferredStudyProgramId:plan.programId,status:{in:['UPLOADING_DOCUMENTS','STAGED','AWAITING_FEE','UNDER_REVIEW','DOCUMENTS_NEED_REPLACEMENT','AWAITING_TUITION','PENDING']}}}))) return 'WAITING'
+        if (!input.enabled && (await tx.learningWaitingRegistration.count({where:{programId:plan.programId,activatedAt:null,releasedAt:null}}) || await tx.admissionApplication.count({where:{programId:plan.programId,deferredStudyProgramId:plan.programId,NOT:{studyModeChoice:'AI_SELF_STUDY'},status:{in:['UPLOADING_DOCUMENTS','STAGED','AWAITING_FEE','UNDER_REVIEW','DOCUMENTS_NEED_REPLACEMENT','AWAITING_TUITION','PENDING']}}}))) return 'WAITING'
         // Turning off an unused opt-in restores the ordinary book path. Once
         // a cohort has started or a release is scheduled, preserve its audience.
         const keepScopedMaterials = fresh.progressiveMaterialsEnabled && !input.enabled && Boolean(

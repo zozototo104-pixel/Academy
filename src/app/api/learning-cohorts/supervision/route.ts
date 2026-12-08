@@ -53,7 +53,7 @@ export async function GET(req:NextRequest){
           select:{enrollmentId:true,enrollment:{select:{user:{select:{name:true}}}}},orderBy:{enrollmentId:'asc'},take:take+1})
         return {rows:rows.slice(0,take).map(x=>({id:x.enrollmentId,name:x.enrollment.user.name})),next:rows.length>take?rows[take-1].enrollmentId:null}
       }
-      const rows=await tx.learningWaitingRegistration.findMany({where:{cohortId:q.cohortId,programId:cohort.programId,activatedAt:null,admission:{programId:cohort.programId},
+      const rows=await tx.learningWaitingRegistration.findMany({where:{cohortId:q.cohortId,programId:cohort.programId,activatedAt:null,releasedAt:null,admission:{programId:cohort.programId},
         ...(q.after?{admissionId:{gt:q.after}}:{})},select:{admissionId:true,userId:true,admission:{select:{userId:true}},user:{select:{name:true}}},orderBy:{admissionId:'asc'},take:take+1})
       return {rows:rows.slice(0,take).filter(x=>x.userId===x.admission.userId).map(x=>({id:x.admissionId,name:x.user.name})),next:rows.length>take?rows[take-1].admissionId:null}
     },{isolationLevel:'RepeatableRead'})

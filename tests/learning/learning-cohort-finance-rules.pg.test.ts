@@ -1128,49 +1128,71 @@ afterAll(async () => {
   }
 
   try {
-    // --- Part A: Single-row mixed partial waiver ($30) + cash ($70) refunded -> waiver preserved, only $70 cash excluded ---
+    // --- Part A (Section 13): Single-row mixed partial waiver ($30) + cash ($70): REJECTED keeps waiver; PAID drops entire receipt to 0/100 ---
+    const mixRej = await edit(cCohortA, await rev(cCohortA), 'refund', { admissionId: mixAdmId, reason: 'طلب استرداد سيُرفض لاختبار بقاء الإعفاء' })
+    mustBe(mixRej, 200)
+    expect(mixRej.body.refund.dueCents).toBe(7000)
+    const mixRejId = mixRej.body.refund.id as string
+    // While REQUESTED (before PAID payout), coverage & waiver stay intact (100/100).
+    expect(await tuitionInstallments.computeTuitionCoverage(mixStu.id, cPidMix)).toEqual({ due: 100, covered: 100, ratio: 1 })
+    // REJECTED: waiver stays intact and student remains fully covered & eligible.
+    mustBe(await edit(cCohortA, await rev(cCohortA), 'settleRefund', { refundId: mixRejId, decision: 'REJECTED', reason: 'رفض الاسترداد وبقاء الإعفاء' }), 200)
+    expect(await tuitionInstallments.computeTuitionCoverage(mixStu.id, cPidMix)).toEqual({ due: 100, covered: 100, ratio: 1 })
+    expect((await readFinance(cCohortA, mixAdmId)).body.summary).toMatchObject({ eligibility: 'ELIGIBLE', grant: 'PARTIAL' })
+
+    // Re-request -> APPROVED -> PAID ($70 actual cash refunded): entire receipt (cash + $30 partial waiver) drops to 0/100!
     const mixRef = await edit(cCohortA, await rev(cCohortA), 'refund', { admissionId: mixAdmId, reason: 'استرداد النقد فقط من فاتورة مختلطة' })
     mustBe(mixRef, 200)
     expect(mixRef.body.refund.dueCents).toBe(7000)
     const mixRefId = mixRef.body.refund.id as string
     mustBe(await edit(cCohortA, await rev(cCohortA), 'settleRefund', { refundId: mixRefId, decision: 'APPROVED', reason: 'اعتماد الاسترداد النقدي' }), 200)
+    // Even after APPROVED (before PAID), waiver has NOT fallen yet.
+    expect(await tuitionInstallments.computeTuitionCoverage(mixStu.id, cPidMix)).toEqual({ due: 100, covered: 100, ratio: 1 })
     mustBe(await edit(cCohortA, await rev(cCohortA), 'settleRefund', { refundId: mixRefId, decision: 'PAID', reason: 'صرف 70 دولارًا نقدًا', payoutReference: 'WIRE-MIX-70', paidCents: 7000, currency: 'USD' }), 200)
 
-    // Historical Payment remains PAID and cannot be re-refunded (even as a $0 zero-claim refund).
-    expect((await db.payment.findUniqueOrThrow({ where: { id: pMixId } })).status).toBe('PAID')
+    // Historical Payment remains PAID with waivedAmount=30 preserved in history, and cannot be re-refunded.
+    const histMix = await db.payment.findUniqueOrThrow({ where: { id: pMixId } })
+    expect(histMix.status).toBe('PAID')
+    expect(histMix.waivedAmountCents).toBe(3000)
     expect((await edit(cCohortA, await rev(cCohortA), 'refund', { admissionId: mixAdmId, reason: 'محاولة إعادة استرداد المختلط' })).status).toBe(409)
 
-    // Installments & exam gates keep the $30 approved waiver (30/100) while stripping the refunded $70 cash.
-    expect(await tuitionInstallments.computeTuitionCoverage(mixStu.id, cPidMix)).toEqual({ due: 100, covered: 30, ratio: 0.3 })
+    // Section 13: After PAID disbursement, net coverage is 0/100 and remaining tuition is $100 (partial waiver fell with the refunded receipt).
+    expect(await tuitionInstallments.computeTuitionCoverage(mixStu.id, cPidMix)).toEqual({ due: 100, covered: 0, ratio: 0 })
     const mixPlanAfter = await tuitionInstallments.getAdmissionTuitionPlan(mixAdmId)
     expect(mixPlanAfter?.totalTuition).toBe(100)
-    expect(mixPlanAfter?.paidTuition).toBe(30)
-    expect(mixPlanAfter?.remainingTuition).toBe(70)
+    expect(mixPlanAfter?.paidTuition).toBe(0)
+    expect(mixPlanAfter?.remainingTuition).toBe(100)
     expect((await tuitionInstallments.enforceSemesterTuitionGate(mixStu.id, cPidMix, 1)).ok).toBe(false)
 
-    // Finance summary preserves grant: 'PARTIAL', marks tuition UNPAID and eligibility NOT_ELIGIBLE; waiting & transfer/defer blocked.
+    // Finance summary & waiting eligibility reflect 0 coverage; transfer/defer blocked.
     const mixFinAfter = await readFinance(cCohortA, mixAdmId)
-    expect(mixFinAfter.body.summary).toMatchObject({ eligibility: 'NOT_ELIGIBLE', grant: 'PARTIAL', tuition: 'UNPAID' })
+    expect(mixFinAfter.body.summary).toMatchObject({ eligibility: 'NOT_ELIGIBLE', grant: 'NO_RECORD', tuition: 'NO_RECORD' })
     expect((await readStudentWaiting(mixStu)).find(c => c.enrollmentId === 'waiting:' + mixAdmId)?.financiallyEligible).toBe(false)
     expect((await edit(cCohortA, await rev(cCohortA), 'transfer', { targetCohortId: cCohortB, admissionId: mixAdmId, reason: 'نقل بلا تغطية' })).status).toBe(409)
 
-    // Paying $20 fresh cash ($30 waiver + $20 = $50) opens Semester 1, but still does NOT cover $100 due for waiting/transfer/finalization.
+    // Fresh $20 -> 20% coverage (S1 still locked, no premature activation).
     await db.payment.create({ data: { userId: mixStu.id, admissionId: mixAdmId, purpose: 'TUITION_INSTALLMENT', amount: 20, amountCents: 2000, status: 'PAID', description: 'fresh 20', invoiceNo: cTag + '-mt2', receiptNo: cTag + '-mr2', paidAt, payerEmail: mixStu.email } })
-    expect(await tuitionInstallments.computeTuitionCoverage(mixStu.id, cPidMix)).toEqual({ due: 100, covered: 50, ratio: 0.5 })
-    expect((await tuitionInstallments.enforceSemesterTuitionGate(mixStu.id, cPidMix, 1)).ok).toBe(true)
-    expect((await tuitionInstallments.enforceSemesterTuitionGate(mixStu.id, cPidMix, 2)).ok).toBe(false)
+    expect(await tuitionInstallments.computeTuitionCoverage(mixStu.id, cPidMix)).toEqual({ due: 100, covered: 20, ratio: 0.2 })
+    expect((await tuitionInstallments.enforceSemesterTuitionGate(mixStu.id, cPidMix, 1)).ok).toBe(false)
     expect((await readStudentWaiting(mixStu)).find(c => c.enrollmentId === 'waiting:' + mixAdmId)?.financiallyEligible).toBe(false)
     const partialFin = await settlePayment.finalizeAdmissionAfterSettlement(db, mixAdmId, { source: 'PAYMENT', resume: true })
     expect(partialFin?.allSettled).toBe(false)
     expect(await db.enrollment.count({ where: { userId: mixStu.id, programId: cPidMix } })).toBe(0)
 
-    // Paying the remaining $50 fresh cash ($30 preserved waiver + $70 fresh cash = $100) restores full eligibility & transfer without overpaying.
-    await db.payment.create({ data: { userId: mixStu.id, admissionId: mixAdmId, purpose: 'TUITION_INSTALLMENT', amount: 50, amountCents: 5000, status: 'PAID', description: 'fresh 50', invoiceNo: cTag + '-mt3', receiptNo: cTag + '-mr3', paidAt, payerEmail: mixStu.email } })
+    // Fresh $50 total ($20 + $30) -> 50% coverage (S1 opens, S2 stays locked, still not 100% for waiting transfer without appeal).
+    await db.payment.create({ data: { userId: mixStu.id, admissionId: mixAdmId, purpose: 'TUITION_INSTALLMENT', amount: 30, amountCents: 3000, status: 'PAID', description: 'fresh 30', invoiceNo: cTag + '-mt3', receiptNo: cTag + '-mr3', paidAt, payerEmail: mixStu.email } })
+    expect(await tuitionInstallments.computeTuitionCoverage(mixStu.id, cPidMix)).toEqual({ due: 100, covered: 50, ratio: 0.5 })
+    expect((await tuitionInstallments.enforceSemesterTuitionGate(mixStu.id, cPidMix, 1)).ok).toBe(true)
+    expect((await tuitionInstallments.enforceSemesterTuitionGate(mixStu.id, cPidMix, 2)).ok).toBe(false)
+    expect((await readStudentWaiting(mixStu)).find(c => c.enrollmentId === 'waiting:' + mixAdmId)?.financiallyEligible).toBe(false)
+
+    // Fresh $100 total ($20 + $30 + $50) -> 100% coverage (S2 opens, full waiting eligibility & transfer restored).
+    await db.payment.create({ data: { userId: mixStu.id, admissionId: mixAdmId, purpose: 'TUITION_INSTALLMENT', amount: 50, amountCents: 5000, status: 'PAID', description: 'fresh 50', invoiceNo: cTag + '-mt4', receiptNo: cTag + '-mr4', paidAt, payerEmail: mixStu.email } })
     expect(await tuitionInstallments.computeTuitionCoverage(mixStu.id, cPidMix)).toEqual({ due: 100, covered: 100, ratio: 1 })
     expect((await tuitionInstallments.enforceSemesterTuitionGate(mixStu.id, cPidMix, 2)).ok).toBe(true)
     expect((await readStudentWaiting(mixStu)).find(c => c.enrollmentId === 'waiting:' + mixAdmId)?.financiallyEligible).toBe(true)
-    expect((await readFinance(cCohortA, mixAdmId)).body.summary).toMatchObject({ eligibility: 'ELIGIBLE', grant: 'PARTIAL' })
-    mustBe(await edit(cCohortA, await rev(cCohortA), 'transfer', { targetCohortId: cCohortB, admissionId: mixAdmId, reason: 'نقل بعد استكمال 70 نقدًا مع الإعفاء 30' }), 200)
+    expect((await readFinance(cCohortA, mixAdmId)).body.summary).toMatchObject({ eligibility: 'ELIGIBLE' })
+    mustBe(await edit(cCohortA, await rev(cCohortA), 'transfer', { targetCohortId: cCohortB, admissionId: mixAdmId, reason: 'نقل بعد سداد 100 كاملة' }), 200)
 
     // --- Part B1: Post-refund tiny $20 payment must NEVER activate full enrollment via finalizeAdmissionAfterSettlement ---
     const actRef = await edit(cCohortAct, await rev(cCohortAct), 'refund', { admissionId: actAdmId, reason: 'استرداد 500 قبل البدء' })
