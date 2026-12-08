@@ -56,6 +56,8 @@ const patchSchema = z.discriminatedUnion('action', [
   z.object({ ...version, action: z.literal('cancel'), reason: amendmentReason.optional() }).strict(),
   z.object({ ...version, action: z.literal('refresh') }).strict(),
 ])
+const notYetStudying = (status: string) => status === 'PENDING_PAYMENT'
+const refundAfterStudyError = 'لا يوجد استرداد بعد تفعيل التسجيل في البرنامج'
 const enrollmentSelect = { id: true, userId: true, programId: true, status: true, certificateNo: true, createdAt: true, extensionDays: true, renewedUntil: true,
   user: { select: { name: true, role: true, status: true } }, program: { select: { maxStudyDays: true, category: true } } } as const
 const planInclude = { supervisor: { select: { role: true, status: true } }, program: { select: { active: true, titleAr: true } } } as const
@@ -149,7 +151,7 @@ export async function GET(req: NextRequest) {
                 orderBy: [{ releasedAt: 'desc' }, { id: 'desc' }],
                 skip: (waitingPage.data - 1) * historyPageSize,
                 take: historyPageSize,
-                select: { admissionId: true, releasedAt: true, waiting: { select: { user: { select: { name: true } } } } },
+                select: { admissionId: true, releasedAt: true, waiting: { select: { userId: true, user: { select: { name: true } } } } },
               },
             }
           : {}),
@@ -159,6 +161,14 @@ export async function GET(req: NextRequest) {
     if (historyCohortId !== null && !rows.length) return fail('الدفعة غير موجودة في البرنامج', 404)
     const now = new Date()
     const eligibleWaiting = await eligibleWaitingAdmissions(db, programId, rows.flatMap(row => row.waitingRegistrations))
+    const waitingUserIds = isAdmin ? [...new Set(rows.flatMap(row => [
+      ...row.waitingRegistrations.map(w => w.userId),
+      ...(('waitingHistory' in row ? row.waitingHistory : []) as Array<{ waiting: { userId: string } }>).map(h => h.waiting.userId),
+    ]))] : []
+    const startedWaitingUsers = new Set(waitingUserIds.length ? (await db.enrollment.findMany({
+      where: { programId, userId: { in: waitingUserIds }, status: { not: 'PENDING_PAYMENT' } },
+      select: { userId: true },
+    })).map(e => e.userId) : [])
     const blockedMembers = await cohortRefundBlockedUsers(db, programId, rows.flatMap(row => row.members.map(m => m.enrollment.userId)))
     const paidBlockedMembers = await cohortPaidRefundBlockedEnrollments(db, programId, rows.flatMap(row => row.members.map(m => m.enrollment)))
     type RawRefundRow = { id: string; cohortId: string; userId: string; enrollmentId: string | null; admissionId: string | null; dueCents: number; currency: string; dueBy: Date | null; status: string; reason: string; createdAt: Date }
@@ -209,7 +219,7 @@ export async function GET(req: NextRequest) {
           }))
         : undefined
       const waitingHistoryRows = isAdmin && 'waitingHistory' in rest
-        ? (rest as unknown as { waitingHistory?: Array<{ admissionId: string; releasedAt: Date | null; waiting: { user: { name: string } } }> }).waitingHistory
+        ? (rest as unknown as { waitingHistory?: Array<{ admissionId: string; releasedAt: Date | null; waiting: { userId: string; user: { name: string } } }> }).waitingHistory
         : undefined
       const counts = (rest as unknown as { _count?: { refundRequests: number; waitingHistory: number } })._count
       const cohort = { ...rest }
@@ -218,19 +228,19 @@ export async function GET(req: NextRequest) {
       delete (cohort as { waitingHistory?: unknown }).waitingHistory
       const activeMembers = allMembers.filter(m => m.releasedAt === null)
       const releasedMembers = isAdmin
-        ? allMembers.filter(m => m.releasedAt !== null).map(m => ({ enrollmentId: m.enrollmentId, name: m.enrollment.user.name, releasedAt: m.releasedAt }))
+        ? allMembers.filter(m => m.releasedAt !== null).map(m => ({ enrollmentId: m.enrollmentId, name: m.enrollment.user.name, releasedAt: m.releasedAt, canRequestRefund: notYetStudying(m.enrollment.status) }))
         : undefined
       const releasedWaiting = isAdmin
         ? (waitingHistoryRows ?? [])
             .filter(h => h.releasedAt !== null)
-            .map(h => ({ admissionId: h.admissionId, name: h.waiting.user.name, releasedAt: h.releasedAt }))
+            .map(h => ({ admissionId: h.admissionId, name: h.waiting.user.name, releasedAt: h.releasedAt, canRequestRefund: !startedWaitingUsers.has(h.waiting.userId) }))
         : undefined
       return {
         amendments: amendments.filter(a => !a.lecturerId), pendingLecturerProposal: amendments.some(a => a.lecturerId && a.status === 'PENDING'),
         ...cohort, stalePlan: cohort.planRevision !== plan.revision || plan.status !== 'APPROVED',
-        members: activeMembers.map(m => ({ enrollmentId: m.enrollmentId, name: m.enrollment.user.name, eligible: !blockedMembers.has(m.enrollment.userId) && !paidBlockedMembers.has(m.enrollmentId) && eligibleCohortRegistration(m.enrollment, programId, now) })),
+        members: activeMembers.map(m => ({ enrollmentId: m.enrollmentId, name: m.enrollment.user.name, ...(isAdmin ? { canRequestRefund: notYetStudying(m.enrollment.status) } : {}), eligible: !blockedMembers.has(m.enrollment.userId) && !paidBlockedMembers.has(m.enrollmentId) && eligibleCohortRegistration(m.enrollment, programId, now) })),
         eligibleCount: activeMembers.filter(m => !blockedMembers.has(m.enrollment.userId) && !paidBlockedMembers.has(m.enrollmentId) && eligibleCohortRegistration(m.enrollment, programId, now)).length,
-        waiting: waitingRegistrations.map(w => ({ admissionId: w.admissionId, name: w.user.name, eligible: eligibleWaiting.has(w.admissionId) })),
+        waiting: waitingRegistrations.map(w => ({ admissionId: w.admissionId, name: w.user.name, ...(isAdmin ? { canRequestRefund: !startedWaitingUsers.has(w.userId) } : {}), eligible: eligibleWaiting.has(w.admissionId) })),
         ...(isAdmin ? { releasedMembers, releasedWaiting, refundRequests: refundRequests ?? [],
           refundHistory: { page: refundPage.data, pageSize: historyPageSize, total: counts?.refundRequests ?? 0 },
           waitingHistoryPage: { page: waitingPage.data, pageSize: historyPageSize, total: counts?.waitingHistory ?? 0 },
@@ -638,7 +648,7 @@ export async function PATCH(req: NextRequest) {
         }
       } else if (input.action === 'refund') {
         // FIN-03: explicit refund request separated from operational removal/cancellation.
-        // Supports BOTH enrolled/released cohort members (`enrollmentId`) AND
+        // Supports pre-study registrations (`enrollmentId`) and
         // pre-launch waiting registrations without any Enrollment (`admissionId`),
         // whether the waiting link is still active or historically recorded
         // before removeWaiting / defer / cancel.
@@ -666,6 +676,11 @@ export async function PATCH(req: NextRequest) {
                 select: { id: true },
               }))
           if (!linkedHistorically) throw new CohortError('حجز الانتظار غير مرتبط بهذه الدفعة', 404)
+          const studying = await tx.enrollment.findFirst({
+            where: { userId: waitingRecord.userId, programId: cohort.programId, status: { not: 'PENDING_PAYMENT' } },
+            select: { id: true },
+          })
+          if (studying) throw new CohortError(refundAfterStudyError, 409)
           const admissionFinance = await readAdmissionFinance(tx, {
             admissionId: waitingRecord.admissionId,
             userId: waitingRecord.userId,
@@ -677,7 +692,7 @@ export async function PATCH(req: NextRequest) {
           finance = admissionFinance
         } else {
           const enrollmentId = input.enrollmentId!
-          const memberEnrollment = await tx.enrollment.findUnique({ where: { id: enrollmentId }, select: { id: true, userId: true, programId: true } })
+          const memberEnrollment = await tx.enrollment.findUnique({ where: { id: enrollmentId }, select: { id: true, userId: true, programId: true, status: true } })
           if (!memberEnrollment || memberEnrollment.programId !== cohort.programId) throw new CohortError('التسجيل غير موجود', 404)
           const memberRecord = await tx.learningCohortMember.findFirst({ where: { cohortId: cohort.id, enrollmentId: memberEnrollment.id }, select: { id: true } })
           const waitingRecord = memberRecord
@@ -695,6 +710,7 @@ export async function PATCH(req: NextRequest) {
                 select: { admissionId: true },
               })
           if (!memberRecord && !waitingRecord) throw new CohortError('التسجيل غير مرتبط بهذه الدفعة', 404)
+          if (!notYetStudying(memberEnrollment.status)) throw new CohortError(refundAfterStudyError, 409)
           targetUserId = memberEnrollment.userId
           resolvedEnrollmentId = memberEnrollment.id
           if (waitingRecord) {

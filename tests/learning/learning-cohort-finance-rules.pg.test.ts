@@ -56,6 +56,17 @@ const memberOf = async (cohortId: string, enrollmentId: string) =>
 const admissionId = (u: { id: string }) => u.id + '-app'
 const enrollmentId = (u: { id: string }) => u.id + '-enr'
 
+// Existing refunds can still be read and settled. Seed a legacy request rather
+// than creating a new refund for a student whose program has already started.
+async function legacyRefund(input: { cohortId: string; programId: string; userId: string; enrollmentId: string; admissionId: string; paymentId: string }) {
+  const { paymentId, ...target } = input
+  return db.learningCohortRefundRequest.create({ data: {
+    ...target, dueCents: 50000, currency: 'USD', dueBy: new Date(Date.now() + 30 * 86400_000),
+    reason: 'Legacy request', requestedById: admin.id,
+    claims: { create: { paymentId, amountCents: 50000, currency: 'USD' } },
+  } })
+}
+
 beforeAll(async () => {
   if (!url) return
   await db.user.createMany({ data: users.map(u => ({ ...u, email: u.id + '@example.test', password: 'test-only', status: 'ACTIVE' })) })
@@ -250,11 +261,41 @@ afterAll(async () => {
   expect(await memberOf(fullTarget, enrollmentId(filler))).toBeNull()
 })
 
+;(url ? test : test.skip)('refuses new refunds for active study by either target in a cohort that has not launched', async () => {
+  actor = admin
+  expect((await db.learningCohort.findUniqueOrThrow({ where: { id: source } })).activatedAt).toBeNull()
+  expect((await db.enrollment.findUniqueOrThrow({ where: { id: enrollmentId(waiting) } })).status).toBe('ACTIVE')
+  for (const refundTarget of [
+    { cohortId: target, enrollmentId: enrollmentId(paid), userId: paid.id },
+    { cohortId: source, enrollmentId: enrollmentId(paid2), userId: paid2.id },
+    { cohortId: source, admissionId: admissionId(waiting), userId: waiting.id },
+  ]) {
+    const { cohortId, userId, ...params } = refundTarget
+    const rejected = await edit(cohortId, await rev(cohortId), 'refund', { ...params, reason: 'Program already started' })
+    mustBe(rejected, 409)
+    expect(JSON.stringify(rejected.body)).toContain('لا يوجد استرداد بعد تفعيل التسجيل')
+    expect(await db.learningCohortRefundRequest.count({ where: { userId, programId: pid } })).toBe(0)
+  }
+  const res = await api.GET(new NextRequest(`http://localhost/api/learning-cohorts?programId=${pid}`))
+  expect(res.status).toBe(200)
+  const result = (await res.json()).cohorts
+  expect(result.find((c: { id: string }) => c.id === target).members).toContainEqual(expect.objectContaining({ enrollmentId: enrollmentId(paid), canRequestRefund: false }))
+  const sourceView = result.find((c: { id: string }) => c.id === source)
+  expect(sourceView.releasedMembers).toContainEqual(expect.objectContaining({ enrollmentId: enrollmentId(paid2), canRequestRefund: false }))
+  expect(sourceView.waiting).toContainEqual(expect.objectContaining({ admissionId: admissionId(waiting), canRequestRefund: false }))
+  expect(sourceView.waiting).toContainEqual(expect.objectContaining({ admissionId: admissionId(waitingNoEnr), canRequestRefund: true }))
+})
+
 ;(url ? test : test.skip)('refund supports waiting students without Enrollment, deduplicates across cohort transfer and concurrent races, and blocks started cohorts (FIN-03)', async () => {
   actor = admin
   const before = Date.now()
 
-  // 1) Happy path for operationally released member (paid2).
+  // The transfer/removal fixtures above exercised active members. Here the
+  // legacy enrollment-shaped fixtures represent registrations awaiting payment,
+  // with no study access. The separate test keeps active status and expects 409.
+  await db.enrollment.updateMany({ where: { id: { in: [paid, paid2, unverified, filler, waiting, concurrent].map(enrollmentId) } }, data: { status: 'PENDING_PAYMENT' } })
+
+  // 1) Happy path for operationally released, not-yet-activated registration (paid2).
   const res = await edit(source, await rev(source), 'refund', {
     enrollmentId: enrollmentId(paid2), reason: 'Student left before the cohort started',
   })
@@ -696,9 +737,7 @@ afterAll(async () => {
     mustBe(await edit(sWaitB, await rev(sWaitB), 'defer', { admissionId: wAdmId, reason: 'Defer with fresh payment' }), 200)
 
     // 4) Enrolled member: pending blocks transfer/defer/add; PAID blocks add/candidates until fresh enrollment payment arrives.
-    const eRef = await edit(sMemA, await rev(sMemA), 'refund', { enrollmentId: eEnrId, reason: 'Enrolled member refund' })
-    mustBe(eRef, 200)
-    const eRefId = eRef.body.refund.id as string
+    const eRefId = (await legacyRefund({ cohortId: sMemA, programId: sPid, userId: sEnr.id, enrollmentId: eEnrId, admissionId: eAdmId, paymentId: pEnr1Id })).id
     expect((await edit(sMemA, await rev(sMemA), 'transfer', { targetCohortId: sMemB, enrollmentId: eEnrId, reason: 'Blocked pending' })).status).toBe(409)
     expect((await edit(sMemA, await rev(sMemA), 'defer', { enrollmentId: eEnrId, reason: 'Blocked pending' })).status).toBe(409)
     mustBe(await edit(sMemA, await rev(sMemA), 'remove', { enrollmentId: eEnrId }), 200)
@@ -901,9 +940,8 @@ afterAll(async () => {
     // Policy separation: pending refund requests (REQUESTED / APPROVED) do NOT exclude receipts from the tuition ledger
     // or block semester exam gates before actual payout, while cohort membership changes stay frozen (`add` -> 409).
     // Only once the refund is actually disbursed (`PAID`) does `withoutPaidRefundClaims` exclude the receipt.
-    const erPending = await edit(xEnrCohort, await rev(xEnrCohort), 'refund', { enrollmentId: enrId, reason: 'طلب استرداد معلق للمسجل' })
-    mustBe(erPending, 200)
-    const erPendingId = erPending.body.refund.id as string
+    const enrolledTarget = { cohortId: xEnrCohort, programId: xPid, userId: xEnrStu.id, enrollmentId: enrId, admissionId: enrAdmId, paymentId: xTag + '-et1' }
+    const erPendingId = (await legacyRefund(enrolledTarget)).id
     // REQUESTED: tuition plan & S1/S2 exam gates stay open (money not yet disbursed), while cohort re-addition is blocked (409).
     expect(await tuitionInstallments.computeTuitionCoverage(xEnrStu.id, xPid)).toEqual({ due: 500, covered: 500, ratio: 1 })
     const enrPlanReq = await tuitionInstallments.getStudentTuitionPlan(xEnrStu.id, xPid)
@@ -934,9 +972,7 @@ afterAll(async () => {
     mustBe(await edit(xEnrCohort, await rev(xEnrCohort), 'remove', { enrollmentId: enrId }), 200)
 
     // Re-request -> APPROVED -> PAID: actual disbursement excludes the receipt from net tuition & blocks S1/S2 exam gates while preserving Payment.status = 'PAID'.
-    const er = await edit(xEnrCohort, await rev(xEnrCohort), 'refund', { enrollmentId: enrId, reason: 'استرداد مسجل نهائي' })
-    mustBe(er, 200)
-    const erId = er.body.refund.id as string
+    const erId = (await legacyRefund(enrolledTarget)).id
     mustBe(await edit(xEnrCohort, await rev(xEnrCohort), 'settleRefund', { refundId: erId, decision: 'APPROVED', reason: 'اعتماد المسجل' }), 200)
     mustBe(await edit(xEnrCohort, await rev(xEnrCohort), 'settleRefund', { refundId: erId, decision: 'PAID', reason: 'صرف المسجل', payoutReference: 'BANK-ENR-99', paidCents: 50000, currency: 'USD' }), 200)
     expect((await db.payment.findUniqueOrThrow({ where: { id: xTag + '-et1' } })).status).toBe('PAID')

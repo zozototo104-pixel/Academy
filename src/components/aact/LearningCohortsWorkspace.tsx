@@ -13,8 +13,8 @@ import { CohortTeachingReadiness } from './CohortTeachingReadiness'
 
 type Candidate = { enrollmentId: string; name: string }
 type WaitingCandidate = { admissionId: string; name: string }
-type ReleasedMember = { enrollmentId: string; name: string; releasedAt: string }
-type ReleasedWaiting = { admissionId: string; name: string; releasedAt: string }
+type ReleasedMember = { enrollmentId: string; name: string; releasedAt: string; canRequestRefund?: boolean }
+type ReleasedWaiting = { admissionId: string; name: string; releasedAt: string; canRequestRefund?: boolean }
 type RefundRequestRow = {
   id: string; cohortId: string; enrollmentId: string | null; admissionId: string | null
   studentName?: string | null; admissionReference?: string | null; payoutReference?: string | null
@@ -30,8 +30,8 @@ type Cohort = {
   id: string; title: string; revision: number; planRevision: number; status: CohortStatus
   startPolicy: StartPolicy; minimumStudents: number | null; maximumStudents: number | null
   plannedStartAt: string | null; scheduledStartAt: string | null; stalePlan: boolean; eligibleCount: number
-  members: (Candidate & { eligible: boolean })[]
-  waiting: (WaitingCandidate & { eligible: boolean })[]; activatedAt:string|null
+  members: (Candidate & { eligible: boolean; canRequestRefund?: boolean })[]
+  waiting: (WaitingCandidate & { eligible: boolean; canRequestRefund?: boolean })[]; activatedAt:string|null
   releasedMembers?: ReleasedMember[]
   releasedWaiting?: ReleasedWaiting[]
   refundRequests?: RefundRequestRow[]
@@ -247,7 +247,7 @@ function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCohorts,a
           {admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('remove',{enrollmentId:m.enrollmentId})}>إزالة من الدفعة</Button>}
           {preLaunch&&collecting&&otherMemberCohorts.length>0&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'transfer',enrollmentId:m.enrollmentId,label:m.name});setTransferTargetId(otherMemberCohorts[0]?.id??'');setFinanceReason('')}}>نقل دفعة (30$)</Button>}
           {preLaunch&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'defer',enrollmentId:m.enrollmentId,label:m.name});setFinanceReason('')}}>تأجيل (30$)</Button>}
-          {preLaunchRefundable&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'refund',enrollmentId:m.enrollmentId,label:m.name});setFinanceReason('')}}>طلب استرداد</Button>}
+          {preLaunchRefundable&&m.canRequestRefund&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'refund',enrollmentId:m.enrollmentId,label:m.name});setFinanceReason('')}}>طلب استرداد</Button>}
         </div>
       </div>)}
     </div>
@@ -258,7 +258,7 @@ function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCohorts,a
         {admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('removeWaiting',{admissionId:w.admissionId})}>إزالة من الدفعة</Button>}
         {preLaunch&&collecting&&otherWaitingCohorts.length>0&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'transfer',admissionId:w.admissionId,label:w.name});setTransferTargetId(otherWaitingCohorts[0]?.id??'');setFinanceReason('')}}>نقل دفعة (30$)</Button>}
         {preLaunch&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'defer',admissionId:w.admissionId,label:w.name});setFinanceReason('')}}>تأجيل (30$)</Button>}
-        {preLaunchRefundable&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'refund',admissionId:w.admissionId,label:w.name});setFinanceReason('')}}>طلب استرداد</Button>}
+        {preLaunchRefundable&&w.canRequestRefund&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'refund',admissionId:w.admissionId,label:w.name});setFinanceReason('')}}>طلب استرداد</Button>}
       </div>
     </div>)}
     {historyError&&<p role="alert" className="text-xs text-red-700">{historyError}</p>}
@@ -267,11 +267,11 @@ function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCohorts,a
       <div className="mt-2 space-y-1.5">
         {releasedMembers.map(r=><div key={r.enrollmentId} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded bg-slate-50 p-2">
           <span className="min-w-0 break-words">{r.name} · أُزيل في {new Date(r.releasedAt).toLocaleDateString('ar-EG')}</span>
-          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'refund',enrollmentId:r.enrollmentId,label:r.name});setFinanceReason('')}}>طلب استرداد</Button>
+          {r.canRequestRefund&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'refund',enrollmentId:r.enrollmentId,label:r.name});setFinanceReason('')}}>طلب استرداد</Button>}
         </div>)}
         {releasedWaiting.map(r=><div key={r.admissionId} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded bg-amber-50/70 p-2">
           <span className="min-w-0 break-words">{r.name} (حجز انتظار) · فُكّ في {new Date(r.releasedAt).toLocaleDateString('ar-EG')}</span>
-          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'refund',admissionId:r.admissionId,label:r.name});setFinanceReason('')}}>طلب استرداد</Button>
+          {r.canRequestRefund&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'refund',admissionId:r.admissionId,label:r.name});setFinanceReason('')}}>طلب استرداد</Button>}
         </div>)}
         <HistoryPagination page={waitingHistory} busy={busy||historyBusy} onPage={page=>void loadHistory('waiting',page)}/>
       </div>
