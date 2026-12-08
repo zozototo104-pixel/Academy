@@ -86,6 +86,14 @@ export async function GET(req: NextRequest) {
     // لا نحتسب الوقت القادم من المتصفح؛ createdAt محفوظ من قاعدة البيانات.
     const attemptState = await db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${user.id} FOR UPDATE`
+      // Serialize new attempts with manual curriculum edits and deletion.
+      // The initial questions were read outside the transaction: reject a
+      // stale snapshot after acquiring the same exam lock as the editor.
+      await tx.$queryRaw`SELECT "id" FROM "Exam" WHERE "id" = ${examId} FOR UPDATE`
+      const currentExam = await tx.exam.findUnique({ where: { id: examId }, select: { id: true, status: true, passScore: true, title: true } })
+      if (!currentExam || currentExam.status !== 'READY' || currentExam.passScore !== exam.passScore || currentExam.title !== exam.title) throw new Error('UNIT_EXAM_CHANGED')
+      const currentQuestions = await tx.question.findMany({ where: { examId }, orderBy: { order: 'asc' } })
+      if (JSON.stringify(currentQuestions) !== JSON.stringify(questions)) throw new Error('UNIT_EXAM_CHANGED')
       const maxAttempts = await getExamMaxAttempts('UNIT', tx)
       const completedAttempts = await tx.examAttempt.count({
         where: { userId: user.id, examId, status: { in: COMPLETED_UNIT_ATTEMPT_STATUSES }, createdAt: { gte: EXAM_ATTEMPT_POLICY_SINCE } },
@@ -222,6 +230,7 @@ export async function GET(req: NextRequest) {
       })),
     })
   } catch (e: any) {
+    if (e?.message === 'UNIT_EXAM_CHANGED') return NextResponse.json({ error: 'تم تحديث امتحان الوحدة؛ أعد فتح الامتحان لتحميل نسخته الحالية.', code: 'UNIT_EXAM_CHANGED' }, { status: 409 })
     if (e?.message === 'UNAUTHORIZED') {
       return NextResponse.json({ error: 'يجب تسجيل الدخول أولاً' }, { status: 401 })
     }
