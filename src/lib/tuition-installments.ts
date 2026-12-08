@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { paymentAmountDollars } from '@/lib/money'
 import { withoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
@@ -157,42 +158,87 @@ function uniquePayments(payments: TuitionPayment[]): TuitionPayment[] {
   return result
 }
 
-async function hasEnrollmentTuitionInvoice(userId: string, programId: string): Promise<boolean> {
-  const payments = await db.payment.findMany({
-    where: {
-      enrollment: { is: { userId, programId } },
-      purpose: { in: TUITION_PURPOSES },
-    },
-    select: { id: true },
-    take: 1,
+// Shared enrollment origin for both the cohort ledger and semester gates.
+export const ENROLLMENT_FINANCE_PAYMENT_SELECT = {
+  ...TUITION_PAYMENT_SELECT,
+  admissionId: true,
+  enrollmentId: true,
+  currency: true,
+  receiptNo: true,
+  paidAt: true,
+} as const
+
+export class CohortFinanceOriginError extends Error {
+  constructor() { super('COHORT_FINANCE_ORIGIN_UNVERIFIED') }
+}
+
+export async function resolveEnrollmentTuitionOrigin(
+  tx: Prisma.TransactionClient,
+  input: { userId: string; programId: string; enrollmentId?: string },
+) {
+  const enrollments = await tx.enrollment.findMany({
+    where: { userId: input.userId, programId: input.programId, ...(input.enrollmentId ? { id: input.enrollmentId } : {}) },
+    select: { id: true, createdAt: true },
+    take: 2,
   })
-  return payments.length > 0
+  if (enrollments.length > 1 || (input.enrollmentId && enrollments.length !== 1)) throw new CohortFinanceOriginError()
+  const enrollment = enrollments[0] ?? null
+  const enrollmentPayments = enrollment ? await tx.payment.findMany({
+    where: { enrollmentId: enrollment.id },
+    select: ENROLLMENT_FINANCE_PAYMENT_SELECT,
+  }) : []
+  // The launch timestamp plus historical membership proves the original
+  // waiting registration even after a transfer or release.
+  const origins = enrollment ? await tx.learningWaitingRegistration.findMany({
+    where: {
+      userId: input.userId, programId: input.programId, activatedAt: enrollment.createdAt,
+      cohort: { is: { programId: input.programId, activatedAt: enrollment.createdAt,
+        members: { some: { enrollmentId: enrollment.id } } } },
+    },
+    select: { admissionId: true },
+    take: 2,
+  }) : []
+  const linkedIds = new Set(enrollmentPayments
+    .filter(p => ['APPLICATION_FEE', ...TUITION_PURPOSES].includes(p.purpose) && p.admissionId)
+    .map(p => p.admissionId!))
+  for (const origin of origins) linkedIds.add(origin.admissionId)
+  if (linkedIds.size > 1) throw new CohortFinanceOriginError()
+  const linkedId = [...linkedIds][0]
+  const admissions = await tx.admissionApplication.findMany({
+    where: { userId: input.userId, programId: input.programId, ...(linkedId ? { id: linkedId } : {}) },
+    take: 2,
+    include: {
+      payments: {
+        where: { OR: [{ enrollmentId: null }, ...(enrollment ? [{ enrollmentId: enrollment.id }] : [])] },
+        select: ENROLLMENT_FINANCE_PAYMENT_SELECT,
+      },
+      programRef: { select: { price: true } },
+    },
+  })
+  if (admissions.length > 1 || (linkedId && admissions.length !== 1)) throw new CohortFinanceOriginError()
+  const admission = admissions[0] ?? null
+  // A later application by itself does not prove the origin of an existing
+  // registration. Retain the legacy single earlier application fallback.
+  if (!linkedId && enrollment && admission && admission.createdAt > enrollment.createdAt) throw new CohortFinanceOriginError()
+  return { admission, enrollmentPayments }
+}
+
+async function readStudentTuitionEvidence(userId: string, programId: string) {
+  const [program, origin] = await Promise.all([
+    db.program.findUnique({ where: { id: programId }, select: { price: true } }),
+    resolveEnrollmentTuitionOrigin(db, { userId, programId }),
+  ])
+  const payments = uniquePayments([...(origin.admission?.payments ?? []), ...origin.enrollmentPayments])
+  const due = inferTotalTuition(payments, Number(program?.price || 0))
+  const availablePayments = await withoutPaidRefundClaims(db, payments)
+  const rawCovered = tuitionPaidTotal(availablePayments)
+  const covered = origin.admission?.scholarshipFull === true ? due : due > 0 ? roundMoney(Math.min(due, rawCovered)) : rawCovered
+  const ratio = due <= 0 ? 1 : Math.max(0, Math.min(1, covered / due))
+  return { ...origin, availablePayments, coverage: { due, covered, ratio } }
 }
 
 export async function computeTuitionCoverage(userId: string, programId: string): Promise<TuitionCoverage> {
-  const [program, app, enrollmentPayments] = await Promise.all([
-    db.program.findUnique({ where: { id: programId }, select: { price: true } }),
-    db.admissionApplication.findFirst({
-      where: { userId, programId },
-      include: { payments: { select: TUITION_PAYMENT_SELECT } },
-      orderBy: { createdAt: 'desc' },
-    }),
-    db.payment.findMany({
-      where: { enrollment: { is: { userId, programId } } },
-      select: TUITION_PAYMENT_SELECT,
-    }),
-  ])
-  const payments = uniquePayments([
-    ...(Array.isArray((app as any)?.payments) ? (app as any).payments : []),
-    ...enrollmentPayments,
-  ])
-  const due = inferTotalTuition(payments, Number(program?.price || 0))
-  if ((app as any)?.scholarshipFull === true) return { due, covered: due, ratio: 1 }
-  const availablePayments = await withoutPaidRefundClaims(db, payments)
-  const rawCovered = tuitionPaidTotal(availablePayments)
-  const covered = due > 0 ? roundMoney(Math.min(due, rawCovered)) : rawCovered
-  const ratio = due <= 0 ? 1 : Math.max(0, Math.min(1, covered / due))
-  return { due, covered, ratio }
+  return (await readStudentTuitionEvidence(userId, programId)).coverage
 }
 
 function requiredCoverageRatioForSemester(semester: number, semestersCount?: number | null): number {
@@ -267,23 +313,15 @@ export async function getAdmissionTuitionPlan(admissionId: string): Promise<Tuit
 // counted in the payments ledger and do NOT block semester exams prior to payout; pending requests
 // only freeze cohort waiting/transfer/defer/activation transitions via `cohortRefundBlockedUsers`.
 export async function getStudentTuitionPlan(userId: string, programId: string): Promise<TuitionPlanSummary | null> {
-  const app = await db.admissionApplication.findFirst({
-    where: { userId, programId },
-    orderBy: { createdAt: 'desc' },
-    include: {
-      payments: { select: TUITION_PAYMENT_SELECT },
-      programRef: { select: { price: true } },
-    },
-  })
+  return studentTuitionPlanFromEvidence(await readStudentTuitionEvidence(userId, programId))
+}
+
+async function studentTuitionPlanFromEvidence(evidence: Awaited<ReturnType<typeof readStudentTuitionEvidence>>): Promise<TuitionPlanSummary | null> {
+  const { admission: app, coverage, availablePayments } = evidence
   if (!app) return null
-  const [appeal, coverage, availablePayments] = await Promise.all([
-    findActiveAppeal(app.id),
-    computeTuitionCoverage(userId, programId),
-    withoutPaidRefundClaims(db, app.payments),
-  ])
-  const fallbackTuition = Number(app.programRef?.price || 0)
-  const totalTuition = coverage?.due ?? inferTotalTuition(app.payments, fallbackTuition)
-  const paidTuition = coverage?.covered ?? tuitionPaidTotal(availablePayments)
+  const appeal = await findActiveAppeal(app.id)
+  const totalTuition = coverage.due
+  const paidTuition = coverage.covered
   const remainingTuition = roundMoney(Math.max(0, totalTuition - paidTuition))
   const { halfRequired, finalRequired } = installmentThresholds(totalTuition, appeal)
   const feePaid = applicationFeePaid(availablePayments)
@@ -317,15 +355,23 @@ export async function getStudentTuitionPlan(userId: string, programId: string): 
 }
 
 export async function enforceSemesterTuitionGate(userId: string, programId: string, semester: number) {
+  const evidence = await readStudentTuitionEvidence(userId, programId).catch(error => {
+    if (!(error instanceof CohortFinanceOriginError)) throw error
+    return null
+  })
+  if (!evidence) return {
+    ok: false as const,
+    code: 'TUITION_ORIGIN_UNVERIFIED',
+    plan: null,
+    error: 'تعذر التحقق من أصل التسجيل المالي. يرجى مراجعة الإدارة قبل فتح الامتحان.',
+  }
   const [plan, program] = await Promise.all([
-    getStudentTuitionPlan(userId, programId),
+    studentTuitionPlanFromEvidence(evidence),
     db.program.findUnique({ where: { id: programId }, select: { semestersCount: true } }),
   ])
-  if (!plan && !(await hasEnrollmentTuitionInvoice(userId, programId))) return { ok: true as const, plan }
+  if (!plan && !evidence.enrollmentPayments.some(isTuitionPayment)) return { ok: true as const, plan }
 
-  const coverage = plan
-    ? { due: plan.totalTuition, covered: plan.paidTuition, ratio: plan.totalTuition <= 0 ? 1 : Math.max(0, Math.min(1, plan.paidTuition / plan.totalTuition)) }
-    : await computeTuitionCoverage(userId, programId)
+  const coverage = evidence.coverage
   if (coverage.due <= 0) return { ok: true as const, plan }
 
   const requiredRatio = requiredCoverageRatioForSemester(semester, program?.semestersCount)
