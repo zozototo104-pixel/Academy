@@ -23,6 +23,7 @@ import { Loader2, Users2, GraduationCap, FileText, Video, RefreshCcw, MessageCir
 import { SupervisorLiveVoiceCall } from '@/components/aact/SupervisorLiveVoiceCall'
 import { SupervisorFollowUpBoard } from '@/components/aact/SupervisorFollowUpBoard'
 import { SupervisorContentTab } from '@/components/aact/SupervisorContentTab'
+import { ManualUnitWorkspace } from '@/components/aact/ManualUnitWorkspace'
 import { LearningPlansWorkspace } from '@/components/aact/LearningPlansWorkspace'
 import { OwnCohortSupervision } from '@/components/aact/LearningCohortSupervisionWorkspace'
 import { SupervisorGradeReviewTab } from '@/components/aact/SupervisorGradeReviewTab'
@@ -996,7 +997,7 @@ export function SupervisorView() {
       </>)}
 
       {mainSection === 'lectures' && <AdminLectures surface="supervisor" />}
-      {mainSection === 'content' && <SupervisorContentTab />}
+      {mainSection === 'content' && <><ManualUnitWorkspace /><SupervisorContentTab /></>}
       {mainSection === 'learning-plans' && <LearningPlansWorkspace surface="supervisor" />}
       {mainSection === 'review' && <SupervisorGradeReviewTab focus={reviewFocus} />}
 
