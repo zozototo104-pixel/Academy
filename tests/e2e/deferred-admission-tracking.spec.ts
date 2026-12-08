@@ -228,3 +228,56 @@ createRoot(document.getElementById('root')).render(student ? <StudentLearningWai
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+
+test('isolated flexible learning workspaces offer old unpaid applicants both study modes and confirm exactly the selected one', async ({page}) => {
+  const dir=mkdtempSync(join(process.cwd(),'.legacy-study-choice-'))
+  const origin='http://localhost:8125'
+  try {
+    const entry=join(dir,'fixture.tsx'), output=join(dir,'fixture.js')
+    writeFileSync(entry, `import {createRoot} from 'react-dom/client'
+import {StudentLearningCohorts} from '@/components/aact/StudentLearningCohorts'
+createRoot(document.getElementById('root')).render(<StudentLearningCohorts />)`)
+    execFileSync('bun',['build',entry,'--target=browser','--format=esm','--define','process.env.NODE_ENV="production"','--outfile='+output])
+    const script=readFileSync(output,'utf8')
+    const applicant={id:'legacy-app',programId:'legacy-program',programTitle:'برنامج الاختبار القديم'}
+    let selected:string|null=null
+    const posts:unknown[]=[]
+    await page.route('**/*',async route=>{
+      const u=new URL(route.request().url())
+      if(u.origin!==origin)return route.abort()
+      if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<html dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/app.js"></script></html>'})
+      if(u.pathname==='/app.js')return route.fulfill({contentType:'text/javascript',body:script})
+      if(u.pathname==='/api/my/learning-cohorts')return route.fulfill({json:{cohorts:[],legacyStudyChoices:selected?[]:[applicant]}})
+      if(u.pathname==='/api/my/study-mode-switch'){
+        const payload=route.request().postDataJSON()
+        posts.push(payload)
+        selected=payload.targetMode
+        return route.fulfill({json:{ok:true,studyModeChoice:selected,feeCents:0}})
+      }
+      return route.abort()
+    })
+    for(const [mode,label] of [['AI_SELF_STUDY','متابعة الدراسة بالذكاء الاصطناعي'],['HUMAN_LECTURER','الدراسة بمحاضر بشري']]){
+      selected=null
+      posts.length=0
+      await page.setViewportSize({width:390,height:800})
+      await page.goto(origin)
+      const card=page.getByTestId('legacy-study-choice')
+      await expect(card).toBeVisible()
+      await expect(card.getByRole('button')).toHaveCount(2)
+      await card.getByRole('button',{name:label,exact:true}).click()
+      await expect(page.getByRole('dialog')).toBeVisible()
+      await page.getByRole('button',{name:'تراجع',exact:true}).click()
+      expect(posts).toHaveLength(0)
+      await card.getByRole('button',{name:label,exact:true}).click()
+      await page.getByRole('button',{name:'تأكيد الاختيار المجاني'}).click()
+      await expect(page.getByRole('status')).toContainText('رسوم الحجز والتقسيط محفوظة')
+      await expect(card).toHaveCount(0)
+      expect(posts).toEqual([{admissionId:applicant.id,targetMode:mode,legacyChoice:true}])
+      await page.reload()
+      await expect(card).toHaveCount(0)
+    }
+  } finally {
+    rmSync(dir,{recursive:true,force:true})
+  }
+})
