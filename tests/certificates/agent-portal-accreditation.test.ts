@@ -247,3 +247,43 @@ describe('owner consultant-card route authorization', () => {
     expect((await cardRoute.GET(cardRequest('?certificateId=cert-1'))).status).toBe(404)
   })
 })
+
+describe('portal card name and revocation state (live QA 2026-12-08)', () => {
+  const contract = { accreditationType: 'CONSULTANT', orgName: 'مؤسسة اختبار', repName: 'مستشار اختبار' }
+
+  test('card name follows edited certificate holderName, else category rule', () => {
+    expect(lib.portalCardHolderName(contract, [
+      { type: 'ACCREDITATION', holderName: 'مستشار اختبار المعدل' },
+    ])).toBe('مستشار اختبار المعدل')
+    expect(lib.portalCardHolderName(contract, [])).toBe('مستشار اختبار')
+    expect(lib.portalCardHolderName(contract, [
+      { type: 'PROGRAM_COMPLETION', holderName: 'اسم آخر' },
+    ])).toBe('مستشار اختبار')
+  })
+
+  test('revoked-only accreditation is not ساري; valid or unissued stays ساري', () => {
+    expect(lib.portalAccreditationRevoked([
+      { type: 'ACCREDITATION', valid: false, revokedAt: '2026-12-08' },
+    ])).toBe(true)
+    expect(lib.portalAccreditationRevoked([
+      { type: 'ACCREDITATION', valid: true, revokedAt: null },
+    ])).toBe(false)
+    expect(lib.portalAccreditationRevoked([
+      { type: 'ACCREDITATION', valid: false, revokedAt: '2026-12-08' },
+      { type: 'ACCREDITATION', valid: true, revokedAt: null },
+    ])).toBe(false)
+    expect(lib.portalAccreditationRevoked([])).toBe(false)
+    expect(lib.portalCertificateRevoked({ valid: false })).toBe(true)
+    expect(lib.portalCertificateRevoked({ valid: true, revokedAt: '2026-12-08' })).toBe(true)
+    expect(lib.portalCertificateRevoked({ valid: true, revokedAt: null })).toBe(false)
+  })
+
+  test('portal component renders revoked state, no print for revoked cert', async () => {
+    const { readFileSync } = await import('node:fs')
+    const tab = readFileSync('src/components/aact/AgentPortalTab.tsx', 'utf8')
+    expect(tab).toContain('portalCardHolderName(contract, certificates)')
+    expect(tab).toContain('اعتماد ملغي')
+    expect(tab).toContain('شهادة ملغاة')
+    expect(tab).toContain('portalCertificateRevoked(c) ?')
+  })
+})

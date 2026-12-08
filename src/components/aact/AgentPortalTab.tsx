@@ -9,8 +9,10 @@ import { Button } from '@/components/ui/button'
 import { useToast } from '@/hooks/use-toast'
 import { CertificateDialog, CertificateData } from '@/components/aact/CertificateDialog'
 import {
-  accreditationHolderName,
   accreditationTypeLabel,
+  portalAccreditationRevoked,
+  portalCardHolderName,
+  portalCertificateRevoked,
   portalViewKind,
 } from '@/lib/accreditation-certificate'
 import {
@@ -123,14 +125,20 @@ export function AgentPortalTab() {
             <div key={c.serial} className="rounded-xl bg-white p-4">
               <p className="text-xs font-black text-[#0f2b46]">{c.program}</p>
               <p className="mt-0.5 font-mono text-[10px] text-slate-400" dir="ltr">{c.serial}</p>
-              <Button
-                size="sm"
-                variant="outline"
-                className="mt-2 w-full border-[#c9a227] font-bold text-[#a8841a]"
-                onClick={() => { setCert(c); setCertOpen(true) }}
-              >
-                عرض وطباعة
-              </Button>
+              {portalCertificateRevoked(c) ? (
+                <Badge className="mt-2 w-full justify-center bg-red-100 py-1.5 font-bold text-red-700 hover:bg-red-100">
+                  شهادة ملغاة
+                </Badge>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="mt-2 w-full border-[#c9a227] font-bold text-[#a8841a]"
+                  onClick={() => { setCert(c); setCertOpen(true) }}
+                >
+                  عرض وطباعة
+                </Button>
+              )}
             </div>
           ))}
         </div>
@@ -141,7 +149,9 @@ export function AgentPortalTab() {
   // عرض المعتمد (مستشار/مدرب/شركة/جودة): الاعتماد وشهاداته وكارنيهه
   // فقط — بلا عقد تمثيل ولا عمولات ولا مستحقات، فتلك صفحة الممثلين.
   if (portalViewKind(contract.kind) === 'ACCREDITATION') {
-    const holderName = accreditationHolderName(contract)
+    const holderName = portalCardHolderName(contract, certificates)
+    const accreditationRevoked = portalAccreditationRevoked(certificates)
+    const validCertificates = certificates.filter((c) => !portalCertificateRevoked(c))
     const cards = certificates.filter((c) => c.hasConsultantCard && c.id)
     return (
       <div className="mt-6 space-y-5">
@@ -161,7 +171,11 @@ export function AgentPortalTab() {
                   )}
                 </div>
               </div>
-              <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100">اعتماد ساري</Badge>
+              {accreditationRevoked ? (
+                <Badge className="bg-red-100 text-red-700 hover:bg-red-100">اعتماد ملغي</Badge>
+              ) : (
+                <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100">اعتماد ساري</Badge>
+              )}
             </div>
 
             <div className="mt-5 grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
@@ -171,7 +185,7 @@ export function AgentPortalTab() {
               </div>
               <div className="rounded-xl bg-[#f7edd0]/50 p-3.5">
                 <p className="flex items-center gap-1.5 font-bold text-slate-400"><Award className="h-3.5 w-3.5" /> شهادات معتمدة</p>
-                <p className="mt-1 font-black text-[#0f2b46]">{certificates.length}</p>
+                <p className="mt-1 font-black text-[#0f2b46]">{validCertificates.length}</p>
               </div>
               {contract.startDate && (
                 <div className="rounded-xl bg-[#f7edd0]/50 p-3.5">

@@ -97,3 +97,55 @@ export function mapPortalCertificate(cert: Record<string, any>) {
     consultantCardUploadedAt: hasConsultantCard ? (cert.consultantCardUploadedAt ?? null) : null,
   }
 }
+
+// رفع الشهادة الجاهزة: الرفع المباشر الموقّع إلى التخزين قد يُحجب
+// من المتصفح (CORS/شبكة من نطاق المعاينة مثلاً) فيفشل بـ Failed to
+// fetch رغم سلامة الخادم. الملفات حتى 4MB تستطيع السفر عبر طلب
+// multipart العادي (حد Vercel ~4.5MB)، فتسقط إليه بدل الخطأ؛
+// الأكبر يبقى خطأ واضحاً لأن لا مسار بديلاً له.
+export const MULTIPART_UPLOAD_FALLBACK_MAX_BYTES = 4 * 1024 * 1024
+
+export function shouldFallbackToMultipartUpload(fileSizeBytes: number): boolean {
+  return Number.isFinite(fileSizeBytes) && fileSizeBytes > 0 &&
+    fileSizeBytes <= MULTIPART_UPLOAD_FALLBACK_MAX_BYTES
+}
+
+// حالة شهادة في بوابة صاحبها: ملغية صراحة (valid=false أو revokedAt).
+export function portalCertificateRevoked(cert: {
+  valid?: boolean | null
+  revokedAt?: string | Date | null
+}): boolean {
+  return cert.valid === false || Boolean(cert.revokedAt)
+}
+
+// اسم بطاقة الاعتماد في البوابة يتبع الشهادة نفسها: إن صحّحت
+// الإدارة اسم صاحب الشهادة («تعديل الاسم») ظهر المصحَّح في البطاقة
+// أيضاً، لا اسم الطلب قبل التعديل. بلا شهادة بعد: قاعدة الفئة.
+export function portalCardHolderName(
+  contract: {
+    accreditationType?: string | null
+    orgName?: string | null
+    repName?: string | null
+  },
+  certificates: Array<{ type?: string | null; holderName?: string | null }>,
+): string {
+  const cert = certificates.find(
+    (c) => c.type === 'ACCREDITATION' && String(c.holderName || '').trim(),
+  )
+  if (cert) return String(cert.holderName).trim()
+  return accreditationHolderName(contract)
+}
+
+// الاعتماد «ساري» ما لم تكن كل شهادات اعتماده ملغية: شهادة ملغية
+// وحدها لا تُبقي البطاقة تدّعي السريان. بلا شهادة بعد (اعتماد
+// مقبول بانتظار الإصدار) يبقى سارياً، ووجود شهادة سارية واحدة يكفي.
+export function portalAccreditationRevoked(
+  certificates: Array<{
+    type?: string | null
+    valid?: boolean | null
+    revokedAt?: string | Date | null
+  }>,
+): boolean {
+  const accreditation = certificates.filter((c) => c.type === 'ACCREDITATION')
+  return accreditation.length > 0 && accreditation.every(portalCertificateRevoked)
+}

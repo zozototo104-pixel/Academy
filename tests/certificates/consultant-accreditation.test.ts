@@ -121,7 +121,7 @@ mock.module('@/lib/storage', () => ({
   },
 }))
 
-const { accreditationHolderName, applicationFeeState, applicationFeeSettled, canUploadCertificateFile } =
+const { accreditationHolderName, applicationFeeState, applicationFeeSettled, canUploadCertificateFile, shouldFallbackToMultipartUpload } =
   await import('@/lib/accreditation-certificate')
 const certsRoute = await import('../../src/app/api/admin/certificates/route')
 const cardRoute = await import('../../src/app/api/admin/certificates/[certificateId]/consultant-card/route')
@@ -350,5 +350,29 @@ describe('consultant ID card upload', () => {
     const bad = await cardRoute.POST(badReq, { params: Promise.resolve({ certificateId: 'cert-1' }) } as any)
     expect(bad.status).toBe(400)
     expect(certificates.get('cert-1')!.consultantCardFileKey).toBeNull()
+  })
+})
+
+describe('stamp upload multipart fallback (live QA 2026-12-08)', () => {
+  test('small files fall back when direct PUT is blocked; large do not', () => {
+    expect(shouldFallbackToMultipartUpload(1024)).toBe(true)
+    expect(shouldFallbackToMultipartUpload(4 * 1024 * 1024)).toBe(true)
+    expect(shouldFallbackToMultipartUpload(4 * 1024 * 1024 + 1)).toBe(false)
+    expect(shouldFallbackToMultipartUpload(10 * 1024 * 1024)).toBe(false)
+    expect(shouldFallbackToMultipartUpload(0)).toBe(false)
+  })
+
+  test('client catches blocked PUT and falls back instead of Failed to fetch', () => {
+    const extras = readFileSync('src/components/aact/AdminExtras.tsx', 'utf8')
+    expect(extras).toContain('shouldFallbackToMultipartUpload(file.size)) return null')
+    expect(extras).toContain('أكبر من 4MB')
+  })
+
+  test('agents list row badges waived fees as معفاة, unpaid stays رسوم غير مسددة', () => {
+    const adminView = readFileSync('src/components/aact/AdminView.tsx', 'utf8')
+    expect(adminView).toContain("feeState === 'WAIVED'")
+    expect(adminView).toContain("feeState === 'UNPAID'")
+    expect(adminView).toContain('>معفاة</Badge>')
+    expect(adminView).toContain('>رسوم غير مسددة</Badge>')
   })
 })

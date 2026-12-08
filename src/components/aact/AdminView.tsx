@@ -2639,6 +2639,8 @@ export function AdminView() {
                     <tbody>
                       {pagedApps.map((a) => {
                         const submittedByStaff = !!a.submittedByStaff || (!!a.user && ['ADMIN', 'SUPERVISOR'].includes(a.user.role))
+                        const feeState = a.applicationFee ? applicationFeeState(a.applicationFee) : null
+                        const showDocs = a.kind === 'ACCREDITATION' && (a.documents?.length || 0) < 4
                         return (
                           <tr key={a.id} className="border-t border-slate-100 transition-colors hover:bg-slate-50">
                             <td className="px-3 py-3">
@@ -2670,12 +2672,13 @@ export function AdminView() {
                             </td>
                             <td className="px-3 py-3 text-slate-500">{new Date(a.createdAt).toLocaleDateString('ar-EG')}</td>
                             <td className="px-3 py-3">
-                              {a.kind !== 'ACCREDITATION' || ((a.documents?.length || 0) >= 4 && (!a.applicationFee || applicationFeeSettled(a.applicationFee))) ? (
+                              {!showDocs && !feeState ? (
                                 <span className="text-slate-300">—</span>
                               ) : (
                                 <div className="flex flex-wrap items-center gap-1.5">
-                                  {(a.documents?.length || 0) < 4 && <span className="font-bold text-slate-600">وثائق {a.documents?.length || 0}/4</span>}
-                                  {a.applicationFee && !applicationFeeSettled(a.applicationFee) && <Badge className="bg-amber-100 text-[10px] text-amber-700 hover:bg-amber-100">رسوم غير مسددة</Badge>}
+                                  {showDocs && <span className="font-bold text-slate-600">وثائق {a.documents?.length || 0}/4</span>}
+                                  {feeState === 'WAIVED' && <Badge className="bg-blue-100 text-[10px] text-blue-700 hover:bg-blue-100">معفاة</Badge>}
+                                  {feeState === 'UNPAID' && <Badge className="bg-amber-100 text-[10px] text-amber-700 hover:bg-amber-100">رسوم غير مسددة</Badge>}
                                 </div>
                               )}
                             </td>

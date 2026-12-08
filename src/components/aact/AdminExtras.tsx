@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { api, getToken } from '@/lib/store'
+import { shouldFallbackToMultipartUpload } from '@/lib/accreditation-certificate'
 import { ThesisFileReport, type ArchivedThesisFile } from '@/components/aact/ThesisFileReport'
 import { AdminThesisExtensions } from '@/components/aact/ThesisExtensions'
 import { StaffThesisTitles } from '@/components/aact/StaffThesisTitles'
@@ -2846,7 +2847,10 @@ export function AdminCertificatesTab() {
 
   // Prefer the already-configured S3 direct-upload path. A 10MB file
   // cannot travel through a normal Vercel Function request (4.5MB by
-  // default). Only small files fall back to multipart during local setup.
+  // default). Small files (≤4MB) fall back to multipart when direct
+  // upload is unavailable — including when the browser PUT to storage
+  // is blocked (CORS/network, «Failed to fetch» on preview origins,
+  // proven live 2026-12-08) — instead of failing the stamp save.
   const directRegularCertFile = async (certificate: CertificateData, file: File) => {
     const cached = certUploadDirectBySerial[certificate.serial]
     if (cached?.file === file) return cached.key
@@ -2859,13 +2863,24 @@ export function AdminCertificatesTab() {
       body: JSON.stringify({ action: 'PRESIGN', size: file.size, mimeType }),
     })
     if (!res.ok) {
-      if (res.status === 422 && file.size <= 4 * 1024 * 1024) return null
+      if (res.status === 422 && shouldFallbackToMultipartUpload(file.size)) return null
       const error = await res.json().catch(() => ({}))
       throw new Error(String(error?.error || 'تعذر تجهيز الرفع المباشر للتخزين'))
     }
     const { uploadUrl, key } = await res.json()
-    const put = await fetch(uploadUrl, { method: 'PUT', headers: { 'Content-Type': mimeType }, body: file })
-    if (!put.ok) throw new Error(`فشل نقل الملف إلى التخزين (HTTP ${put.status})`)
+    let put: Response
+    try {
+      put = await fetch(uploadUrl, { method: 'PUT', headers: { 'Content-Type': mimeType }, body: file })
+    } catch {
+      // حجب المتصفح النقل المباشر إلى التخزين (CORS/شبكة): الملف
+      // الصغير يسقط إلى multipart بدل فشل حفظ المختوم كله.
+      if (shouldFallbackToMultipartUpload(file.size)) return null
+      throw new Error('تعذر نقل الملف إلى التخزين مباشرة، والملف أكبر من 4MB فلا يمكن رفعه عبر المسار البديل. جرّب ملفاً أصغر أو أعد المحاولة.')
+    }
+    if (!put.ok) {
+      if (shouldFallbackToMultipartUpload(file.size)) return null
+      throw new Error(`فشل نقل الملف إلى التخزين (HTTP ${put.status})، والملف أكبر من 4MB فلا يمكن رفعه عبر المسار البديل.`)
+    }
     setCertUploadDirectBySerial((prev) => ({ ...prev, [certificate.serial]: { file, key } }))
     return String(key)
   }
