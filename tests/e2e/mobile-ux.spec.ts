@@ -367,6 +367,7 @@ createRoot(document.getElementById('root')!).render(role === 'my-lectures' ? <St
       }
       if(u.pathname==='/api/learning-plans')return route.fulfill({json:{plans:[{...plan,policyApprovalBlockedByUse:true,policyAmendments:policyDecision?[policyRow()]:[]}],programs:[],supervisors:[plan.supervisor]}})
       if(u.pathname==='/api/learning-cohorts')return route.fulfill({json:{cohorts,deferredEnrollmentEnabled:true,candidates:[],waitingCandidates:[]}})
+      if(u.pathname==='/api/learning-cohorts/pre-cohort-refunds'){expect(role).toBe('admin');return route.fulfill({json:{waitingCandidates:[],refundRequests:[]}})}
       if(u.pathname==='/api/learning-lecturers')return route.fulfill({json:{assignments:[],candidates:[],own:[]}})
       if(u.pathname==='/api/learning-materials')return route.fulfill({json:{cohorts:[{id:'active',title:'الدفعة النشطة'}],releaseEnabled:true,canPlan:true,semestersCount:2,books:[book],lectures:[],materials:[{id:'published',title:'مادة معتمدة منشورة',semester:1,dueAt:date,status:'CONFIRMED',revision:1,book,sourcePresent:true,overdue:false,releasedAt:date,releaseCohortId:'active'}]}})
       if(u.pathname==='/api/learning-shared-message-recipients'){
