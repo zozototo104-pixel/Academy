@@ -1104,4 +1104,58 @@ test('5) Post-switch activation fault recovery: preserves saved AI_SELF_STUDY + 
   // And AI_SELF_STUDY is strictly excluded from human waiting/launch eligibility even with documented waiver!
   const humanExcludesAi = await waitingMod.eligibleWaitingAdmissions(db, humanPlanProgramId, [{ admissionId: unpaidAppId, userId: studentUnpaidSwitch.id, programId: humanPlanProgramId }])
   expect(humanExcludesAi.has(unpaidAppId)).toBe(false)
+
+  // Pre-cohort refund POST creation enforces exact same eligibility as GET:
+  // 1) Unactivated AI_SELF_STUDY admission -> 409
+  actor = admin
+  const aiPreRefundRes = await preCohortRefundsApi.POST(
+    new NextRequest('http://localhost/api/learning-cohorts/pre-cohort-refunds', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'request',
+        programId: humanPlanProgramId,
+        admissionId: unpaidAppId,
+        reason: 'محاولة استرداد على طلب ذاتي غير مفعّل',
+      }),
+    }),
+  )
+  expect(aiPreRefundRes.status).toBe(409)
+
+  // 2) Closed / REJECTED human-track admission -> 409
+  await db.admissionApplication.update({
+    where: { id: unpaidAppId },
+    data: { studyModeChoice: 'HUMAN_LECTURER', status: 'REJECTED' },
+  })
+  const rejectedPreRefundRes = await preCohortRefundsApi.POST(
+    new NextRequest('http://localhost/api/learning-cohorts/pre-cohort-refunds', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'request',
+        programId: humanPlanProgramId,
+        admissionId: unpaidAppId,
+        reason: 'محاولة استرداد على طلب مرفوض مغلق',
+      }),
+    }),
+  )
+  expect(rejectedPreRefundRes.status).toBe(409)
+
+  // 3) Waiting student already attached to an active cohort (hum2AppId in readyCohortId) -> 409
+  //    directing admin to the cohort's own refund route without creating a pre-cohort claim.
+  const hum2AppId = appId(studentHumanReady)
+  const cohortAttachedPreRefundRes = await preCohortRefundsApi.POST(
+    new NextRequest('http://localhost/api/learning-cohorts/pre-cohort-refunds', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'request',
+        programId: humanPlanProgramId,
+        admissionId: hum2AppId,
+        reason: 'محاولة استرداد ما قبل الدفعة لطالب مرتبط بدفعة قائمة',
+      }),
+    }),
+  )
+  expect(cohortAttachedPreRefundRes.status).toBe(409)
+  const strayClaims = await db.learningCohortRefundRequest.count({
+    where: { programId: humanPlanProgramId, cohortId: null, userId: { in: [studentUnpaidSwitch.id, studentHumanReady.id] } },
+  })
+  expect(strayClaims).toBe(0)
 })

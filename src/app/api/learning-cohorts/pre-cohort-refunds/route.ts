@@ -48,6 +48,14 @@ function fail(error: string, status: number) {
   return NextResponse.json({ error }, { status })
 }
 
+const PRE_COHORT_REFUND_ELIGIBLE_STATUSES = [
+  'AWAITING_FEE',
+  'UNDER_REVIEW',
+  'DOCUMENTS_NEED_REPLACEMENT',
+  'AWAITING_TUITION',
+] as const
+const PRE_COHORT_REFUND_STATUS_SET = new Set<string>(PRE_COHORT_REFUND_ELIGIBLE_STATUSES)
+
 // GET /api/learning-cohorts/pre-cohort-refunds?programId=...
 // Admin-only view of pre-plan / pre-cohort waiting students and their refund requests
 // (stored in the same LearningCohortRefundRequest table with cohortId = null).
@@ -65,7 +73,7 @@ export async function GET(req: NextRequest) {
         where: {
           programId,
           userId: { not: null },
-          status: { in: ['AWAITING_FEE', 'UNDER_REVIEW', 'DOCUMENTS_NEED_REPLACEMENT', 'AWAITING_TUITION'] },
+          status: { in: [...PRE_COHORT_REFUND_ELIGIBLE_STATUSES] },
           OR: [
             { studyModeChoice: STUDENT_STUDY_MODES.HUMAN_LECTURER },
             { studyModeChoice: null, deferredStudyProgramId: programId },
@@ -314,6 +322,22 @@ export async function POST(req: NextRequest) {
       })
       if (studying) {
         throw new PreCohortRefundError(refundAfterStudyError, 409)
+      }
+      const isEligibleHumanTrack =
+        app.studyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER ||
+        (app.studyModeChoice === null && app.deferredStudyProgramId === app.programId)
+      if (!isEligibleHumanTrack) {
+        throw new PreCohortRefundError('استرداد ما قبل الدفعة متاح فقط لطلبات انتظار المسار البشري غير المفعّلة', 409)
+      }
+      if (!PRE_COHORT_REFUND_STATUS_SET.has(app.status)) {
+        throw new PreCohortRefundError('حالة طلب القبول مغلقة أو غير مؤهلة لاسترداد ما قبل الدفعة', 409)
+      }
+      if (
+        app.learningWaitingRegistration &&
+        app.learningWaitingRegistration.releasedAt === null &&
+        app.learningWaitingRegistration.cohortId !== null
+      ) {
+        throw new PreCohortRefundError('هذا الطالب مرتبط بدفعة قائمة؛ يرجى تنفيذ الاسترداد من ملف الدفعة نفسها', 409)
       }
 
       const finance = await readAdmissionFinance(tx, {
