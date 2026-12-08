@@ -37,6 +37,24 @@ export function hasRestrictedCurriculum(plan?: { deferredEnrollmentEnabled?: boo
 }
 
 
+// Unit content inherits the same explicit book entitlement as the catalogue
+// and AI supervisor. No-source units in a progressive curriculum have no
+// proven audience. Ordinary programmes retain their previous behaviour.
+export async function canReadStudyUnitSource(
+  client: Pick<Prisma.TransactionClient, 'book'>,
+  userId: string,
+  unit: { programId: string; sourceBookId?: string | null },
+  plan?: { progressiveMaterialsEnabled?: boolean } | null,
+): Promise<boolean> {
+  if (!plan?.progressiveMaterialsEnabled) return true
+  if (!unit.sourceBookId) return false
+  return Boolean(await client.book.findFirst({
+    where: { id: unit.sourceBookId, programId: unit.programId, AND: [visibleStudyBooks(userId)] },
+    select: { id: true },
+  }))
+}
+
+
 // Public catalog callers have no study entitlement. The audience check stays
 // in the book query so changing a release also changes direct-link access.
 export function visibleStudyBooks(userId?: string): Prisma.BookWhereInput {
