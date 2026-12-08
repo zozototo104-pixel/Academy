@@ -55,6 +55,8 @@ afterAll(async()=>{
     await raw.admissionApplication.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
     await raw.enrollmentRulesSnapshot.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
     await raw.enrollment.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
+    // Only remove attempts belonging to the isolated fixture users and programs.
+    await raw.examAttempt.deleteMany({where:{userId:{in:ids},exam:{unit:{programId:{in:[pid,legacyPid]}}}}})
     await raw.unit.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
     await raw.book.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
     await raw.programExam.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
