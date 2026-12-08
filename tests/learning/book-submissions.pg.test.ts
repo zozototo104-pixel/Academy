@@ -16,7 +16,7 @@ const base='http://localhost/api/supervisor/book-submissions'
 const get=(query='')=>route.GET(new NextRequest(base+query))
 const post=(body:unknown)=>route.POST(new NextRequest(base,{method:'POST',body:JSON.stringify(body),headers:{'content-type':'application/json'}}))
 const size=384*1024
-const file=Buffer.from('Human-authored study resource.\n'.repeat(22000),'utf8')
+const file=Buffer.from('Human-authored study resource.\n'.repeat(200000),'utf8')
 const start=(submissionId:string,programId=pid,bytes=file)=>({action:'start',submissionId,programId,title:'Private manual resource',semester:1,fileName:'notes.txt',mimeType:'application/octet-stream',size:bytes.length})
 beforeAll(async()=>{
   if(!url)return
@@ -70,11 +70,18 @@ pgTest('book handoff is private, scope checked, byte exact, idempotent and never
   actor=supervisor
   expect((await (await get()).json()).submissions).toEqual([])
   actor=admin
-  const download=await get('?download='+id)
-  expect(download.status).toBe(200)
-  expect(Buffer.from(await download.arrayBuffer()).equals(file)).toBe(true)
-  expect(download.headers.get('content-disposition')).toContain('attachment')
-  expect(download.headers.get('cache-control')).toContain('no-store')
+  expect(file.length).toBeGreaterThan(5*1024*1024)
+  expect((await get('?download='+id)).status).toBe(409)
+  expect((await get('?download='+id+'&index=999')).status).toBe(400)
+  const downloaded:Buffer[]=[]
+  for(const {index} of chunks){
+    const part=await get('?download='+id+'&index='+index)
+    expect(part.status).toBe(200)
+    expect(part.headers.get('content-disposition')).toContain('attachment')
+    expect(part.headers.get('cache-control')).toContain('no-store')
+    downloaded.push(Buffer.from(await part.arrayBuffer()))
+  }
+  expect(Buffer.concat(downloaded).equals(file)).toBe(true)
   expect((await post({action:'review',submissionId:id,status:'RETURNED',adminNote:''})).status).toBe(400)
   expect((await post({action:'review',submissionId:id,status:'RECEIVED',adminNote:'Received for review'})).status).toBe(200)
   expect((await post({action:'review',submissionId:id,status:'RECEIVED',adminNote:'Received for review'})).status).toBe(200)
