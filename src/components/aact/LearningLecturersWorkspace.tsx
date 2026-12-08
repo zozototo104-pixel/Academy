@@ -10,7 +10,7 @@ import { LearningMaterialsWorkspace } from './LearningMaterialsWorkspace'
 
 type Candidate={id:string;name:string}
 type Assignment={lecturerId:string;lecturer:{name:string;role:string;status:string}}
-type Data={assignments:Assignment[];candidates:Candidate[]}
+type Data={assignments:Assignment[];candidates:Candidate[];academicSupervisorId?:string}
 type Own={programId:string;title:string}
 
 export function LearningLecturersWorkspace({programId,admin}:{programId:string;admin:boolean}){
@@ -37,12 +37,12 @@ export function LearningLecturersWorkspace({programId,admin}:{programId:string;a
   }
   const available=data.candidates.filter(c=>!data.assignments.some(a=>a.lecturerId===c.id))
   return <Card><CardContent className="min-w-0 space-y-3 p-4">
-    <div className="flex flex-wrap justify-between gap-2"><div><h3 className="font-black">محاضرو البرنامج</h3><p className="text-xs leading-6 text-slate-600">تعيين اختياري من حسابات المشرفين النشطة، يقتصر على متابعة وتسليم المواد لهذا البرنامج. إدارة اللقاءات تبقى وفق آليتها الحالية.</p></div><Button type="button" variant="outline" disabled={busy||loading} onClick={load}>تحديث</Button></div>
+    <div className="flex flex-wrap justify-between gap-2"><div><h3 className="font-black">محاضرو البرنامج</h3><p className="text-xs leading-6 text-slate-600">يمكن للإدارة تكليف المشرف الأكاديمي نفسه بالتدريس أو اختيار محاضر آخر. تكليف التدريس وحده لا يمنح صلاحيات الإشراف أو الإدارة؛ وتبقى إدارة اللقاءات وفق آليتها الحالية.</p></div><Button type="button" variant="outline" disabled={busy||loading} onClick={load}>تحديث</Button></div>
     {error&&<p role="alert" className="text-sm text-red-700">{error}</p>}
     {loading?<p role="status" className="text-xs">جارٍ التحميل…</p>:<>
       {!data.assignments.length&&<p className="text-xs text-slate-500">لا يوجد محاضر إضافي معيّن.</p>}
-      {data.assignments.map(a=><div key={a.lecturerId} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-3"><span className="break-words text-sm font-bold">{a.lecturer.name}{a.lecturer.status!=='ACTIVE'||a.lecturer.role!=='SUPERVISOR'?' (غير مؤهل حاليًا)':''}</span>{admin&&<Button type="button" variant="outline" disabled={busy} onClick={()=>change(a.lecturerId,false)}>إلغاء التعيين</Button>}</div>)}
-      {admin&&<form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();if(selected)void change(selected,true)}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">تعيين محاضر<select className="h-10 w-full min-w-0 rounded-md border bg-white px-2" required value={selected} onChange={e=>setSelected(e.target.value)} disabled={busy}><option value="">اختر حساب المحاضر</option>{available.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label><Button type="submit" disabled={busy||!selected}>تعيين</Button></form>}
+      {data.assignments.map(a=><div key={a.lecturerId} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-3"><span className="break-words text-sm font-bold">{a.lecturer.name}{a.lecturerId===data.academicSupervisorId?' (مشرف أكاديمي ومحاضر)':''}{a.lecturer.status!=='ACTIVE'||a.lecturer.role!=='SUPERVISOR'?' (غير مؤهل حاليًا)':''}</span>{admin&&<Button type="button" variant="outline" disabled={busy} onClick={()=>change(a.lecturerId,false)}>إلغاء التعيين</Button>}</div>)}
+      {admin&&<form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();if(selected)void change(selected,true)}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">تعيين محاضر<select className="h-10 w-full min-w-0 rounded-md border bg-white px-2" required value={selected} onChange={e=>setSelected(e.target.value)} disabled={busy}><option value="">اختر حساب المحاضر</option>{available.map(c=><option key={c.id} value={c.id}>{c.name}{c.id===data.academicSupervisorId?' — المشرف الأكاديمي نفسه':''}</option>)}</select></label><Button type="submit" disabled={busy||!selected}>تعيين</Button></form>}
     </>}
     <CohortLecturerAssignments key={programId} programId={programId} admin={admin}/>
   </CardContent></Card>
