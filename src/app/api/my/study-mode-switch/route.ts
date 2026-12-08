@@ -271,19 +271,20 @@ export async function POST(req: NextRequest) {
     // If post-commit activation encounters a transient fault, NEVER mask the already-committed switch
     // with a generic 500: truthfully report saved AI mode, activationPending=true, and resume path.
     let activationError: string | null = null
+    const pendingMessage = 'تم حفظ التحويل للدراسة بالذكاء الاصطناعي، لكن تعذر التحقق من التفعيل الآن. حدّث الصفحة للتحقق أو أعد محاولة التفعيل دون أي رسوم.'
     if (outcome.shouldFinalize) {
-      const blockedNow = await cohortRefundBlockedUsers(db, outcome.programId, [actor.id])
-      if (!blockedNow.has(actor.id)) {
-        try {
+      try {
+        const blockedNow = await cohortRefundBlockedUsers(db, outcome.programId, [actor.id])
+        if (!blockedNow.has(actor.id)) {
           await finalizeAdmissionAfterSettlement(db, outcome.admissionId, {
             source: 'PAYMENT',
             resume: true,
             actor: { id: actor.id, name: actor.name },
           })
-        } catch (err) {
-          console.error('study-mode-switch post-commit finalization failed:', err)
-          activationError = 'تم حفظ التحويل للدراسة بالذكاء الاصطناعي وتحرير مقعد الانتظار بنجاح، لكن تعذر إكمال التفعيل الآلي الآن. يمكنك إعادة محاولة التفعيل دون أي رسوم.'
         }
+      } catch (err) {
+        console.error('study-mode-switch post-commit finalization failed:', err)
+        activationError = pendingMessage
       }
     }
 
@@ -296,7 +297,11 @@ export async function POST(req: NextRequest) {
         where: { userId_programId: { userId: actor.id, programId: outcome.programId } },
         select: { id: true, status: true, studyMode: true },
       }),
-    ])
+    ]).catch((err) => {
+      console.error('study-mode-switch post-commit read failed:', err)
+      activationError = pendingMessage
+      return [null, null] as const
+    })
 
     const activated = Boolean(finalEnrollment && ['ACTIVE', 'COMPLETED'].includes(finalEnrollment.status))
     const activationPending = Boolean(outcome.shouldFinalize && !activated && (finalApp?.status || outcome.status) === 'AWAITING_TUITION')
