@@ -5,6 +5,7 @@ import {join} from 'node:path'
 import {createRequire} from 'node:module'
 
 test('manual unit rows stay aligned after deleting non-final rows and review is reset by edits; book delivery retains identity on retry',async({page})=>{
+  test.setTimeout(120_000)
   const dir=mkdtempSync(join(process.cwd(),'.manual-unit-book-browser-'))
   const origin='http://localhost:8126'
   try{
@@ -25,7 +26,7 @@ createRoot(document.getElementById('root')!).render(location.pathname==='/units'
       exam:{title:'اختبار',passScore:60,_count:{attempts:0},questions:[1,2,3,4].map(i=>({id:'q'+i,type:'MCQ',text:'سؤال رقم '+i,options:JSON.stringify(['خيار '+i+' أ','خيار '+i+' ب']),correctAnswer:'1',points:10}))}}
     let saved:any=null,submission:any=null,firstComplete=true
     const writes:any[]=[],chunks=new Map<number,Buffer>()
-    const sample=Buffer.from('Manual resource.\n'.repeat(28000))
+    const sample=Buffer.from('Manual resource.\n'.repeat(350000))
     await page.route('**/*',async route=>{
       const u=new URL(route.request().url())
       if(u.origin!==origin)return route.abort()
@@ -39,7 +40,13 @@ createRoot(document.getElementById('root')!).render(location.pathname==='/units'
         return route.fulfill({json:{ok:true,message:'تم حفظ الحزمة'}})
       }
       if(u.pathname==='/api/supervisor/book-submissions'){
-        if(route.request().method()==='GET')return route.fulfill({json:{programs:[program],submissions:submission&&submission.status!=='UPLOADING'?[submission]:[]}})
+        if(route.request().method()==='GET'){
+          if(u.searchParams.has('download')){
+            const bytes=chunks.get(Number(u.searchParams.get('index')))
+            return bytes?route.fulfill({contentType:'application/octet-stream',body:bytes}):route.fulfill({status:404})
+          }
+          return route.fulfill({json:{programs:[program],submissions:submission&&submission.status!=='UPLOADING'?[submission]:[]}})
+        }
         const b=route.request().postDataJSON();writes.push(b)
         if(b.action==='start'){
           if(!submission)submission={id:b.submissionId,title:b.title,programTitle:program.titleAr,supervisorName:'محاضر اختبار',size:b.size,fileName:b.fileName,status:'UPLOADING'}
@@ -91,9 +98,16 @@ createRoot(document.getElementById('root')!).render(location.pathname==='/units'
     await expect(page.getByText('تم تسليم الكتاب للإدارة. لم يُنشر ولم يبدأ تحليل المحتوى.')).toBeVisible()
     expect(new Set(writes.map(b=>b.submissionId)).size).toBe(1)
     expect(Buffer.concat([...chunks.entries()].sort((a,b)=>a[0]-b[0]).map(([,v])=>v)).equals(sample)).toBe(true)
-    await expect(page.getByRole('link',{name:'تنزيل ملف الكتاب'})).toHaveCount(0)
+    await expect(page.getByRole('button',{name:'تنزيل ملف الكتاب'})).toHaveCount(0)
     await page.goto(origin+'/admin')
-    await expect(page.getByRole('link',{name:'تنزيل ملف الكتاب'})).toBeVisible()
+    await expect(page.getByRole('button',{name:'تنزيل ملف الكتاب'})).toBeVisible()
+    expect(sample.length).toBeGreaterThan(5*1024*1024)
+    const downloadPromise=page.waitForEvent('download')
+    await page.getByRole('button',{name:'تنزيل ملف الكتاب'}).click()
+    const download=await downloadPromise
+    expect(download.suggestedFilename()).toBe('book.txt')
+    const savedFile=await download.path()
+    expect(readFileSync(savedFile!).equals(sample)).toBe(true)
     await page.getByLabel('ملاحظة الاستلام / سبب الإعادة').fill('وصل الكتاب')
     await page.getByRole('button',{name:'تأكيد الاستلام'}).click()
     await expect(page.getByText('استلمته الإدارة',{exact:true})).toBeVisible()
