@@ -5,6 +5,7 @@ import { requireSupervisor, type SupervisorActor } from '@/lib/supervisor-scope'
 import { manualUnitPackage, manualUnitProgramScope, manualUnitInclude, manualUnitView, unitPackageRevision, manualExamData, sameExamQuestions, safeArray, type ManualUnitRow } from '@/lib/manual-unit-package'
 import { notifyProgramNeedsQualityApproval } from '@/lib/notify'
 import { canPublishUnitExamFromQuestions } from '@/lib/unit-exam-policy'
+import { deleteUnusedUnitPackage, UnitDeletionError, unitMutationConflict } from '@/lib/unit-deletion-protection'
 
 export const runtime='nodejs'
 export const dynamic='force-dynamic'
@@ -12,10 +13,10 @@ const headers={'Cache-Control':'private, no-store'}
 class UnitError extends Error { constructor(message:string,readonly status=409){super(message)} }
 const fail=(message:string,status:number)=>NextResponse.json({error:message},{status,headers})
 function handle(error:unknown){
-  if(error instanceof UnitError)return fail(error.message,error.status)
+  if(error instanceof UnitError||error instanceof UnitDeletionError)return fail(error.message,error.status)
   const e=error as {message?:string;code?:string;meta?:{code?:string}}
   if(e?.message==='UNAUTHORIZED')return fail('صلاحيات الإشراف أو الإدارة مطلوبة',403)
-  if(e?.code==='P2034'||e?.code==='P2002'||e?.code==='P2025'||(e?.code==='P2010'&&['40001','40P01'].includes(String(e.meta?.code))))return fail('تغيّر المحتوى أثناء العمل؛ حدّث الوحدة وأعد المراجعة.',409)
+  if(e?.code==='P2002'||unitMutationConflict(e))return fail('تغيّر المحتوى أثناء العمل؛ حدّث الوحدة وأعد المراجعة.',409)
   console.error('manual unit package error',error)
   return fail('تعذر تنفيذ إجراء الوحدة',500)
 }
@@ -148,19 +149,9 @@ export async function DELETE(req:NextRequest){
     await db.$transaction(async tx=>{
       await lockProgram(tx,actor,programId)
       const unit=await lockUnit(tx,programId,id,revision)
-      const history=await academicHistory(tx,programId,unit.semester,unit)
-      if(history.frozen||history.completed||unit.exam?._count.attempts)throw new UnitError('لا يمكن حذف وحدة لها تقدم أو نتائج أو محاولات محفوظة.')
-      if(unit.exam&&await tx.examDraft.count({where:{examId:unit.exam.id,examType:'UNIT'}}))throw new UnitError('لا يمكن حذف امتحان له إجابات محفوظة.')
-      const assignments=await tx.programAssignment.findMany({where:{programId,unitId:id},select:{id:true,_count:{select:{submissions:true}}}})
-      if(assignments.some(a=>a._count.submissions))throw new UnitError('توجد تسليمات واجبات محفوظة لهذه الوحدة.')
-      if(await tx.lectureSeries.count({where:{unitId:id}})||await tx.lectureVideoResource.count({where:{unitId:id}}))throw new UnitError('الوحدة مرتبطة بمحاضرات أو تسجيلات؛ أعد ربطها أولًا لحفظ سجل الحضور.')
-      await tx.studyScheduleItem.deleteMany({where:{programId,OR:[{unitId:id},{studyGuideId:{in:unit.studyGuides.map(g=>g.id)}},{assignmentId:{in:assignments.map(a=>a.id)}},...(unit.exam?[{examId:unit.exam.id,type:'EXAM' as const}]:[])]}})
-      await tx.programAssignment.deleteMany({where:{programId,unitId:id}})
-      await tx.questionBankItem.deleteMany({where:{programId,unitId:id}})
-      await tx.questionBankGenerationJob.deleteMany({where:{programId,unitId:id}})
-      await tx.unit.delete({where:{id}})
-      await notifyAndAudit(tx,actor,programId,id,'MANUAL_UNIT_PACKAGE_DELETED',{programId,title:unit.title,examId:unit.exam?.id,revision,linkedAssignments:assignments.length})
-    },{isolationLevel:'Serializable',timeout:30000})
+      const deleted=await deleteUnusedUnitPackage(tx,programId,unit)
+      await notifyAndAudit(tx,actor,programId,id,'MANUAL_UNIT_PACKAGE_DELETED',{programId,title:unit.title,examId:unit.exam?.id,revision,linkedAssignments:deleted.linkedAssignments})
+    },{isolationLevel:'ReadCommitted',timeout:30000})
     await notifyProgramNeedsQualityApproval(programId,'حذف وحدة وامتحانها وملحقاتها')
     return NextResponse.json({ok:true},{headers})
   }catch(e){return handle(e)}
