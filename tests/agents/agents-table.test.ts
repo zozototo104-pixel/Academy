@@ -65,12 +65,12 @@ describe('agents tab — Pattern A table + detail (presentation only)', () => {
 
   test('documents/fees cell: dash only when complete, otherwise the specific gap', () => {
     // «—» للاعتماد فقط عند وثائق 4/4 ولا رسوم غير مسددة؛ ولغير الاعتماد دائمًا.
-    expect(tableSlice).toContain("(a.documents?.length || 0) >= 4 && (!a.applicationFee || a.applicationFee.status === 'PAID')")
+    expect(tableSlice).toContain('(a.documents?.length || 0) >= 4 && (!a.applicationFee || applicationFeeSettled(a.applicationFee))')
     expect(tableSlice).toContain("a.kind !== 'ACCREDITATION'")
     // النقص يظهر بعينه.
     expect(tableSlice).toContain('وثائق {a.documents?.length || 0}/4')
     expect(tableSlice).toContain('رسوم غير مسددة')
-    expect(tableSlice).toContain("a.applicationFee.status !== 'PAID'")
+    expect(tableSlice).toContain('!applicationFeeSettled(a.applicationFee)')
   })
 
   test('selection is a total assignment and the detail derives from the loaded page', () => {

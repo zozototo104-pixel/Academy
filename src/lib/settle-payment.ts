@@ -8,6 +8,7 @@ import { paymentAmountDollars } from '@/lib/money'
 import { captureEnrollmentSnapshot } from '@/lib/rules-snapshot'
 import { ensureSemesterStates } from '@/lib/semester-lifecycle'
 import { randomBytes } from 'crypto'
+import { accreditationHolderName } from '@/lib/accreditation-certificate'
 
 const ACC_TYPE_LABEL_SETTLE: Record<string, string> = {
   COMPANY: 'اعتماد هيئة تدريبية (شركة/مؤسسة/مركز)',
@@ -66,7 +67,7 @@ export async function issueAccreditationCertificateIfDue(
             serial,
             qrToken: randomBytes(16).toString('hex'),
             type: 'ACCREDITATION',
-            holderName: agent.orgName,
+            holderName: accreditationHolderName(agent),
             program: ACC_TYPE_LABEL_SETTLE[agent.accreditationType || ''] || 'اعتماد دولي',
             country: agent.country,
             agentId: agent.id,
@@ -89,7 +90,7 @@ export async function issueAccreditationCertificateIfDue(
       agentOwner.id,
       'AGENT',
       'تم إصدار شهادة اعتمادك',
-      `تم إصدار شهادة الاعتماد رقم ${serial} باسم ${agent.orgName} بعد ${source === 'WAIVER' ? 'إعفاء' : 'سداد'} رسوم الفئة. راجع بوابتك أو صفحة التحقق.`,
+      `تم إصدار شهادة الاعتماد رقم ${serial} باسم ${accreditationHolderName(agent)} بعد ${source === 'WAIVER' ? 'إعفاء' : 'سداد'} رسوم الفئة. راجع بوابتك أو صفحة التحقق.`,
       'agent'
     ).catch(() => {})
   }

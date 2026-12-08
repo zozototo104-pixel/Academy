@@ -10,6 +10,9 @@ import { createHash } from 'node:crypto'
 import { certificateNoticeCallback, certificateNoticeKey, certificateNoticeReceiptKey, createCertificateNoticeLedger, dispatchCertificateNotice, isDefinitiveWhatsAppRejection, noticeCanSend, noticeView, reconcileCertificateNoticeReceipt, type NoticeChannel, type NoticeOutcome, type NoticeView } from '@/lib/certificate-identity'
 import { certificateVerificationUrl } from '@/lib/w3c/certificate-credential'
 import { certificateRestorationBlockReason } from '@/lib/certificate-identity'
+import { accreditationHolderName } from '@/lib/accreditation-certificate'
+import { nextCertSerial } from '@/lib/settings'
+import { randomBytes } from 'node:crypto'
 
 type CertificateNoticeSource = 'regular' | 'comprehensive' | 'legacy'
 type CertificateNoticeSelection = { source: CertificateNoticeSource; examId?: string; candidateId?: string }
@@ -319,15 +322,32 @@ export async function PATCH(req: NextRequest) {
     if (!cert) return NextResponse.json({ error: 'الشهادة غير موجودة' }, { status: 404 })
 
     if (body.action === 'update') {
-      const updated = await db.certificate.update({
-        where: { id: certId },
-        data: {
-          holderNameEn: cleanEnglishName(body.holderNameEn),
-          programEn: cleanOptional(body.programEn),
-          gradeEn: cleanOptional(body.gradeEn),
-        },
-      })
-      await audit(admin, 'UPDATE_CERTIFICATE_ENGLISH_FIELDS', 'Certificate', certId, `${cert.serial} — ${cert.holderName}`)
+      // تحديث الحقول المرسلة فقط — تعديل الاسم العربي لا يمسح الحقول
+      // الإنجليزية، والعكس صحيح.
+      const data: Record<string, string | null> = {}
+      let holderNameChange: { from: string; to: string } | null = null
+      if ('holderName' in body) {
+        const holderName = cleanOptional(body.holderName)
+        if (!holderName || holderName.length > 200) {
+          return NextResponse.json({ error: 'اسم صاحب الشهادة مطلوب (حتى 200 حرف)' }, { status: 400 })
+        }
+        data.holderName = holderName
+        if (holderName !== cert.holderName) holderNameChange = { from: cert.holderName, to: holderName }
+      }
+      if ('holderNameEn' in body) data.holderNameEn = cleanEnglishName(body.holderNameEn)
+      if ('programEn' in body) data.programEn = cleanOptional(body.programEn)
+      if ('gradeEn' in body) data.gradeEn = cleanOptional(body.gradeEn)
+      if (!Object.keys(data).length) {
+        return NextResponse.json({ error: 'لا توجد حقول للتحديث' }, { status: 400 })
+      }
+      const updated = await db.certificate.update({ where: { id: certId }, data })
+      if (holderNameChange) {
+        await audit(admin, 'UPDATE_CERTIFICATE_HOLDER_NAME', 'Certificate', certId,
+          JSON.stringify({ serial: cert.serial, from: holderNameChange.from, to: holderNameChange.to }))
+      }
+      if ('holderNameEn' in data || 'programEn' in data || 'gradeEn' in data) {
+        await audit(admin, 'UPDATE_CERTIFICATE_ENGLISH_FIELDS', 'Certificate', certId, `${cert.serial} — ${updated.holderName}`)
+      }
       return NextResponse.json({ ok: true, certificate: updated })
     }
 
@@ -456,6 +476,61 @@ export async function POST(req: NextRequest) {
       try { return await certificateNoticeSend(req, body, admin) }
       catch (error) { return certificateNoticeErrorResponse(error) }
     }
+    if (body?.action === 'issue-accreditation') {
+      // إصدار يدوي لشهادة اعتماد لطلب معتمد بلا شهادة صالحة. الحارس:
+      // طلب اعتماد معتمد + رسوم فئة مسوّاة (مسددة أو معفاة بصفر) أو
+      // بلا فاتورة فئة أصلاً (فئة صفرية) + لا شهادة صالحة قائمة.
+      const agentId = String(body.agentId || '').trim()
+      if (!agentId) return NextResponse.json({ error: 'معرّف طلب الاعتماد مطلوب' }, { status: 400 })
+      const ACC_LABEL: Record<string, string> = {
+        COMPANY: 'اعتماد هيئة تدريبية (شركة/مؤسسة/مركز)',
+        CONSULTANT: 'اعتماد مستشار دولي',
+        TRAINER: 'اعتماد مدرب دولي معتمد',
+        QUALITY: 'اعتماد الجودة',
+      }
+      const issued = await db.$transaction(async (tx: any) => {
+        await tx.$queryRaw`SELECT id FROM "AgentApplication" WHERE id = ${agentId} FOR UPDATE`
+        const agent = await tx.agentApplication.findUnique({ where: { id: agentId }, include: { certificates: true } })
+        if (!agent) return { error: 'طلب الاعتماد غير موجود', status: 404 }
+        if (agent.kind !== 'ACCREDITATION' || agent.status !== 'APPROVED') {
+          return { error: 'الإصدار اليدوي لطلبات الاعتماد المعتمدة فقط', status: 409 }
+        }
+        if ((agent.certificates || []).some((c: any) => c.type === 'ACCREDITATION' && c.valid && !c.revokedAt)) {
+          return { error: 'توجد شهادة اعتماد صالحة لهذا الطلب أصلاً', status: 409 }
+        }
+        const categoryPayments = await tx.payment.findMany({
+          where: { agentId, purpose: 'ACCREDITATION' },
+          select: { status: true, amount: true, amountCents: true },
+        })
+        const settled = categoryPayments.some((pay: any) =>
+          pay.status === 'PAID' ||
+          (pay.status === 'WAIVED' && (pay.amountCents === 0 || pay.amount === 0)))
+        if (categoryPayments.length && !settled) {
+          return { error: 'رسوم فئة الاعتماد غير مسوّاة بعد — لا إصدار قبل السداد أو الإعفاء', status: 409 }
+        }
+        const serial = await nextCertSerial()
+        const certificate = await tx.certificate.create({
+          data: {
+            serial,
+            qrToken: randomBytes(16).toString('hex'),
+            type: 'ACCREDITATION',
+            holderName: accreditationHolderName(agent),
+            program: ACC_LABEL[agent.accreditationType || ''] || 'اعتماد دولي',
+            country: agent.country,
+            agentId: agent.id,
+          },
+        })
+        return { certificate }
+      })
+      if ((issued as any).error) {
+        return NextResponse.json({ error: (issued as any).error }, { status: (issued as any).status })
+      }
+      const certificate = (issued as any).certificate
+      await audit(admin, 'ISSUE_ACCREDITATION_CERTIFICATE_MANUAL', 'Certificate', certificate.id,
+        `${certificate.serial} — ${certificate.holderName} (${certificate.program}) — agent=${agentId}`)
+      return NextResponse.json({ ok: true, certificate })
+    }
+
     const { admissionId, holderName, program, country, userId, enrollmentId } = body
 
     const app = admissionId

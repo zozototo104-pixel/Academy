@@ -7,6 +7,7 @@ import { adminPaginationMeta, cleanAdminQuery, parseAdminPagination } from '@/li
 import { randomBytes } from 'crypto'
 import { createRepresentativeQrToken, hashRepresentativeVerifier, normalizeRepresentativeSlug } from '@/lib/academy-representatives'
 import { emailAgentInvoice, emailRepresentativeOnboardingInvitation } from '@/lib/mailer'
+import { accreditationHolderName } from '@/lib/accreditation-certificate'
 
 const ACC_TYPE_LABEL: Record<string, string> = {
   COMPANY: 'اعتماد هيئة تدريبية (شركة/مؤسسة/مركز)',
@@ -260,7 +261,7 @@ export async function PATCH(req: NextRequest) {
               serial: certSerial,
               qrToken: randomBytes(16).toString('hex'),
               type: 'ACCREDITATION',
-              holderName: app.orgName,
+              holderName: accreditationHolderName(app),
               program: ACC_TYPE_LABEL[app.accreditationType || ''] || 'اعتماد دولي',
               country: app.country,
               agentId: app.id,

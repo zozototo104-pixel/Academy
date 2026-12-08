@@ -2625,6 +2625,8 @@ export function AdminCertificatesTab() {
   const [certUploadBackdropUrlBySerial, setCertUploadBackdropUrlBySerial] = useState<Record<string, string | null>>({})
   const [certUploadPreviewUrlBySerial, setCertUploadPreviewUrlBySerial] = useState<Record<string, string | null>>({})
   const [certUploadBusy, setCertUploadBusy] = useState<string | null>(null)
+  const [consultantCardFileBySerial, setConsultantCardFileBySerial] = useState<Record<string, File | null>>({})
+  const [consultantCardBusy, setConsultantCardBusy] = useState<string | null>(null)
 
   const load = () => setCertRefresh((v) => v + 1)
 
@@ -2971,6 +2973,62 @@ export function AdminCertificatesTab() {
       toast({ title: 'تعذر حفظ الحقول الإنجليزية', description: e.message, variant: 'destructive' })
     } finally {
       setBusy(false)
+    }
+  }
+
+  const editCertificateHolderName = async (certificate: CertificateData) => {
+    const id = certificate.id
+    if (!id) return toast({ title: 'تعذر التعديل', description: 'معرّف الشهادة غير متوفر.', variant: 'destructive' })
+    const holderName = await promptAction({
+      title: 'تعديل اسم صاحب الشهادة',
+      description: 'يتصحح الاسم على نفس الشهادة وبنفس الرقم التسلسلي ورمز التحقق، ويُوثق التغيير في سجل التدقيق.',
+      fieldLabel: 'اسم صاحب الشهادة',
+      defaultValue: certificate.holderName || '',
+      confirmLabel: 'حفظ الاسم',
+      required: true,
+    })
+    if (holderName === null) return
+    if (!holderName.trim()) return toast({ title: 'الاسم مطلوب', variant: 'destructive' })
+    setBusy(true)
+    try {
+      await api('/api/admin/certificates', { method: 'PATCH', body: JSON.stringify({ action: 'update', id, holderName: holderName.trim() }) })
+      toast({ title: 'تم تصحيح اسم صاحب الشهادة', description: certificate.serial })
+      load()
+    } catch (e: any) {
+      toast({ title: 'تعذر تصحيح الاسم', description: e.message, variant: 'destructive' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // رفع كارنيه المستشار بجانب شهادة الاعتماد (نفس الرفع المباشر للشهادة).
+  const uploadConsultantCard = async (certificate: CertificateData) => {
+    const id = certificate.id
+    if (!id) return toast({ title: 'تعذر الرفع', description: 'معرّف الشهادة غير متوفر.', variant: 'destructive' })
+    const file = consultantCardFileBySerial[certificate.serial] || null
+    if (!file) return toast({ title: 'اختر ملف الكارنيه أولاً', variant: 'destructive' })
+    const url = `/api/admin/certificates/${id}/consultant-card`
+    setConsultantCardBusy(certificate.serial)
+    try {
+      const key = await directRegularCertFile(certificate, file).catch(() => null)
+      if (key) {
+        await api(url, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'SAVE', key, size: file.size, fileName: file.name }),
+        })
+      } else {
+        const fd = new FormData()
+        fd.append('file', file)
+        await api(url, { method: 'POST', body: fd })
+      }
+      toast({ title: 'تم رفع كارنيه المستشار', description: certificate.serial })
+      setConsultantCardFileBySerial((prev) => ({ ...prev, [certificate.serial]: null }))
+      setCertUploadDirectBySerial((prev) => ({ ...prev, [certificate.serial]: undefined }))
+      load()
+    } catch (e: any) {
+      toast({ title: 'تعذر رفع الكارنيه', description: e.message, variant: 'destructive' })
+    } finally {
+      setConsultantCardBusy(null)
     }
   }
 
@@ -3568,6 +3626,7 @@ export function AdminCertificatesTab() {
                   {c.revokedReason && <p className="mt-1 line-clamp-2 text-[10px] font-bold text-red-600">سبب الإلغاء: {c.revokedReason}</p>}
                   <div className="mt-3 grid gap-2">
                     <Button size="sm" variant="outline" className="w-full border-[#c9a227] font-bold text-[#a8841a]" onClick={() => { setSelected(c); setOpen(true) }}><FileDown className="ml-1 h-3.5 w-3.5" /> عرض / طباعة</Button>
+                    <Button size="sm" variant="outline" disabled={busy} className="w-full border-slate-200 font-bold text-[#0f2b46]" onClick={() => editCertificateHolderName(c)}>تعديل الاسم</Button>
                     <Button size="sm" variant="outline" disabled={busy} className="w-full border-slate-200 font-bold text-[#0f2b46]" onClick={() => editCertificateEnglishFields(c)}>تعديل الحقول الإنجليزية</Button>
                     {c.valid !== false && !c.revokedAt ? (
                       <Button size="sm" variant="outline" disabled={busy} className="w-full border-red-200 font-bold text-red-600" onClick={() => changeCertificateValidity(c)}><XCircle className="ml-1 h-3.5 w-3.5" /> إلغاء الشهادة</Button>
@@ -3577,7 +3636,7 @@ export function AdminCertificatesTab() {
                       <p className="text-xs text-slate-600">{c.restoreBlockedReason}</p>
                     ) : null}
                   </div>
-                  {!c.legacy && !c.comprehensiveExamId && c.type === 'PROGRAM_COMPLETION' && (
+                  {!c.legacy && !c.comprehensiveExamId && (c.type === 'PROGRAM_COMPLETION' || c.type === 'ACCREDITATION') && (
                     <div className="mt-2 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
                       <div className="flex flex-wrap items-center gap-2 text-[11px] font-black">
                         <span>رفع شهادة جاهزة وختم QR والرقم</span>
@@ -3625,8 +3684,32 @@ export function AdminCertificatesTab() {
                         <Button size="sm" onClick={() => uploadRegularCertFile(c)} disabled={Boolean(certUploadBusy)}>
                           {certUploadBusy === `cert-upload-${c.serial}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />} حفظ المختوم
                         </Button>
-                        {c.id && c.valid !== false && !c.revokedAt && c.uploadedFileKey && c.stampedFileKey && <CertificateStudentNotifyButton certificateId={c.id} source="regular" disabled={Boolean(certUploadBusy)} />}
+                        {c.id && c.type === 'PROGRAM_COMPLETION' && c.valid !== false && !c.revokedAt && c.uploadedFileKey && c.stampedFileKey && <CertificateStudentNotifyButton certificateId={c.id} source="regular" disabled={Boolean(certUploadBusy)} />}
                       </div>
+                      {c.type === 'ACCREDITATION' && (
+                        <div className="space-y-2 rounded-lg border border-[#c9a227]/40 bg-white p-2">
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] font-black">
+                            <span>رفع كارنيه مستشار</span>
+                            {c.consultantCardFileKey
+                              ? <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100">كارنيه مرفوع{c.consultantCardFileName ? `: ${c.consultantCardFileName}` : ''}</Badge>
+                              : <Badge variant="outline">بلا كارنيه</Badge>}
+                          </div>
+                          <Input type="file" accept="application/pdf,image/png,image/jpeg" onChange={(e) => {
+                            setConsultantCardFileBySerial((prev) => ({ ...prev, [c.serial]: e.target.files?.[0] || null }))
+                          }} />
+                          {consultantCardFileBySerial[c.serial] && <p className="text-[11px] text-slate-500">{consultantCardFileBySerial[c.serial]?.name}</p>}
+                          <div className="flex flex-wrap gap-2">
+                            <Button size="sm" onClick={() => uploadConsultantCard(c)} disabled={Boolean(consultantCardBusy)}>
+                              {consultantCardBusy === c.serial ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />} رفع الكارنيه
+                            </Button>
+                            {c.id && c.consultantCardFileKey && (
+                              <Button size="sm" variant="outline" asChild>
+                                <a href={`/api/admin/certificates/${c.id}/consultant-card`} target="_blank" rel="noreferrer">معاينة الكارنيه</a>
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </CardContent>

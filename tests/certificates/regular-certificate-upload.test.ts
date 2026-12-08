@@ -178,7 +178,7 @@ beforeEach(reset)
 describe('regular certificate upload guards', () => {
   test('admin upload UI excludes comprehensive exam certificates, matching the API guard', () => {
     const adminUI = readFileSync('src/components/aact/AdminExtras.tsx', 'utf8')
-    expect(adminUI).toContain("!c.legacy && !c.comprehensiveExamId && c.type === 'PROGRAM_COMPLETION'")
+    expect(adminUI).toContain("!c.legacy && !c.comprehensiveExamId && (c.type === 'PROGRAM_COMPLETION' || c.type === 'ACCREDITATION')")
   })
 
   test('legacy certificate is 404', async () => {
@@ -212,8 +212,8 @@ describe('regular certificate upload guards', () => {
     currentAdmin = { id: 'admin-1', name: 'Admin', role: 'ADMIN' }
   })
 
-  test('comprehensive, agency and accreditation certificates cannot use the regular-graduate route', async () => {
-    for (const type of ['COMPREHENSIVE_EXAM', 'AGENCY', 'ACCREDITATION']) {
+  test('comprehensive and agency certificates cannot use the regular-graduate route', async () => {
+    for (const type of ['COMPREHENSIVE_EXAM', 'AGENCY']) {
       seedRegularCert({ type, comprehensiveExamId: type === 'COMPREHENSIVE_EXAM' ? 'exam-1' : null })
       const fd = new FormData()
       fd.append('file', new File([await minimalPdf()], 'grad.pdf', { type: 'application/pdf' }))

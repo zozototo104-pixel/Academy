@@ -1,0 +1,354 @@
+// Consultant-accreditation fix batch (2026-12-08): holder name by
+// category, WAIVED fee display, Arabic name edit + audit, manual
+// accreditation issue guards, upload gate for ACCREDITATION, and the
+// consultant ID-card upload. Real routes; DB/auth/storage faked.
+import { beforeEach, describe, expect, mock, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+
+type AnyRecord = Record<string, any>
+
+const certificates = new Map<string, AnyRecord>()
+const agents = new Map<string, AnyRecord>()
+const payments: AnyRecord[] = []
+const audits: AnyRecord[] = []
+const storedFiles = new Map<string, { buffer: Buffer; mimeType: string }>()
+let storageSeq = 0
+let currentAdmin: AnyRecord | null = { id: 'admin-1', name: 'Admin', role: 'ADMIN' }
+
+const fakeDb: any = {
+  async $transaction(run: (tx: any) => Promise<any>) { return run(fakeDb) },
+  $queryRaw: async () => [],
+  certificate: {
+    findUnique: async ({ where }: AnyRecord) => {
+      const row = certificates.get(where?.id)
+      return row ? { ...row } : null
+    },
+    create: async ({ data }: AnyRecord) => {
+      const row = { id: `cert-${certificates.size + 1}`, valid: true, revokedAt: null, legacy: false, comprehensiveExamId: null, ...data }
+      certificates.set(row.id, row)
+      return { ...row }
+    },
+    update: async ({ where, data }: AnyRecord) => {
+      const row = certificates.get(where?.id)
+      if (!row) throw new Error('NOT_FOUND')
+      Object.assign(row, data)
+      return { ...row }
+    },
+  },
+  agentApplication: {
+    findUnique: async ({ where }: AnyRecord) => {
+      const row = agents.get(where?.id)
+      if (!row) return null
+      return { ...row, certificates: [...certificates.values()].filter((c) => c.agentId === row.id) }
+    },
+  },
+  payment: {
+    findMany: async ({ where }: AnyRecord) =>
+      payments.filter((p) => p.agentId === where.agentId && p.purpose === where.purpose),
+  },
+  auditLog: {
+    create: async ({ data }: AnyRecord) => {
+      const row = { id: `audit-${audits.length + 1}`, ...data }
+      audits.push(row)
+      return row
+    },
+  },
+}
+
+mock.module('@/lib/db', () => ({ db: fakeDb }))
+mock.module('@/lib/auth', () => ({
+  requireAdmin: async () => {
+    if (!currentAdmin) throw new Error('UNAUTHORIZED')
+    return currentAdmin
+  },
+  getCurrentUser: async () => currentAdmin,
+}))
+mock.module('@/lib/notify', () => ({
+  notify: async () => ({}),
+  audit: async (actor: any, action: string, entity: string, entityId: string, details?: string) => {
+    audits.push({ actorId: actor?.id, action, entity, entityId, details })
+    return {}
+  },
+}))
+mock.module('@/lib/mailer', () => ({ emailCertificateIssued: async () => true }))
+mock.module('@/lib/settings', () => ({ nextCertSerial: async () => 'AACT-C-2026-00999' }))
+mock.module('@/lib/enrollment-completion', () => ({ completeEnrollmentIfEligible: async () => ({ ok: false }) }))
+mock.module('@/lib/admin-query', () => ({
+  adminPaginationMeta: () => ({}),
+  cleanAdminQuery: (v: any) => String(v || '').trim(),
+  parseAdminPagination: () => ({ page: 1, pageSize: 25, skip: 0, take: 25 }),
+}))
+mock.module('@/lib/certificate-identity', () => ({
+  certificateNoticeCallback: () => '',
+  certificateNoticeKey: () => '',
+  certificateNoticeReceiptKey: () => '',
+  createCertificateNoticeLedger: () => ({}),
+  dispatchCertificateNotice: async () => ({}),
+  isDefinitiveWhatsAppRejection: () => false,
+  noticeCanSend: () => false,
+  noticeView: () => ({}),
+  reconcileCertificateNoticeReceipt: async () => null,
+  certificateRestorationBlockReason: () => null,
+}))
+mock.module('@/lib/w3c/certificate-credential', () => ({
+  certificateVerificationUrl: (input: any) => `https://verify.test/${input?.qrToken || 'x'}`,
+}))
+mock.module('@/lib/storage', () => ({
+  createSignedStorageUrlForKey: (key: string) => `https://storage.example.test/${key}?signed=1`,
+  deleteStoredFile: async (key: string) => storedFiles.delete(String(key)),
+  readStoredFile: async (input: { key?: string | null; mimeType?: string | null }) => {
+    const stored = input.key ? storedFiles.get(input.key) : null
+    return stored ? { buffer: stored.buffer, mimeType: stored.mimeType } : null
+  },
+  storeFileBuffer: async (input: { buffer: Buffer; fileName: string; mimeType?: string | null; namespace: string }) => {
+    const key = `${input.namespace}/file-${++storageSeq}-${input.fileName}`
+    storedFiles.set(key, { buffer: input.buffer, mimeType: input.mimeType || 'application/octet-stream' })
+    return { provider: 'local', key, url: `/uploads/${key}`, size: input.buffer.byteLength, mimeType: input.mimeType }
+  },
+  storeFileBufferAtKey: async (input: { buffer: Buffer; key: string; mimeType?: string | null }) => {
+    storedFiles.set(input.key, { buffer: input.buffer, mimeType: input.mimeType || 'application/octet-stream' })
+    return { provider: 's3', key: input.key, url: '', size: input.buffer.byteLength, mimeType: input.mimeType }
+  },
+  getFileStreamFromStorageOrBase64: async (input: { key?: string | null }) => {
+    const found = input.key ? storedFiles.get(input.key) : null
+    if (!found) return null
+    return {
+      size: found.buffer.length, mimeType: found.mimeType,
+      stream: new ReadableStream<Uint8Array>({
+        start(controller) { controller.enqueue(new Uint8Array(found.buffer)); controller.close() },
+      }),
+    }
+  },
+}))
+
+const { accreditationHolderName, applicationFeeState, applicationFeeSettled, canUploadCertificateFile } =
+  await import('@/lib/accreditation-certificate')
+const certsRoute = await import('../../src/app/api/admin/certificates/route')
+const cardRoute = await import('../../src/app/api/admin/certificates/[certificateId]/consultant-card/route')
+const uploadRoute = await import('../../src/app/api/admin/certificates/[certificateId]/upload/route')
+
+function reset() {
+  certificates.clear()
+  agents.clear()
+  payments.splice(0)
+  audits.splice(0)
+  storedFiles.clear()
+  storageSeq = 0
+  currentAdmin = { id: 'admin-1', name: 'Admin', role: 'ADMIN' }
+}
+beforeEach(reset)
+
+function seedCert(over: AnyRecord = {}) {
+  const cert: AnyRecord = {
+    id: 'cert-1', serial: 'AACT-C-2026-00062', qrToken: 'qr-1', type: 'ACCREDITATION',
+    holderName: 'الكتاب والحكمة لدراسة العلوم الشرعية والقانونية', holderNameEn: null,
+    program: 'اعتماد مستشار دولي', programEn: null, grade: null, gradeEn: null,
+    country: 'فلسطين', valid: true, revokedAt: null, legacy: false,
+    comprehensiveExamId: null, agentId: 'agent-1', uploadedFileKey: null,
+    stampedFileKey: null, consultantCardFileKey: null, consultantCardFileName: null,
+    consultantCardMime: null, consultantCardUploadedAt: null,
+    issuedAt: new Date('2026-12-07T00:00:00Z'),
+    ...over,
+  }
+  certificates.set(cert.id, cert)
+  return cert
+}
+
+function seedAgent(over: AnyRecord = {}) {
+  const agent: AnyRecord = {
+    id: 'agent-1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT',
+    orgName: 'الكتاب والحكمة لدراسة العلوم الشرعية والقانونية',
+    repName: 'محمود جمعة الكردي', email: 'rep@test.com', country: 'فلسطين',
+    status: 'APPROVED', ...over,
+  }
+  agents.set(agent.id, agent)
+  return agent
+}
+
+function jsonReq(body: AnyRecord, url = 'https://aactacademy.test/api/admin/certificates') {
+  return {
+    headers: new Headers({ 'Content-Type': 'application/json' }),
+    json: async () => body,
+    nextUrl: new URL(url),
+    url,
+  } as any
+}
+
+describe('accreditation holder name by category', () => {
+  test('consultant and trainer are people; company and quality are institutions', () => {
+    const base = { orgName: 'مؤسسة الاختبار', repName: 'شخص الاختبار' }
+    expect(accreditationHolderName({ ...base, accreditationType: 'CONSULTANT' })).toBe('شخص الاختبار')
+    expect(accreditationHolderName({ ...base, accreditationType: 'TRAINER' })).toBe('شخص الاختبار')
+    expect(accreditationHolderName({ ...base, accreditationType: 'COMPANY' })).toBe('مؤسسة الاختبار')
+    expect(accreditationHolderName({ ...base, accreditationType: 'QUALITY' })).toBe('مؤسسة الاختبار')
+  })
+
+  test('both issuance sites use the category rule', () => {
+    const settle = readFileSync('src/lib/settle-payment.ts', 'utf8')
+    const applications = readFileSync('src/app/api/admin/applications/route.ts', 'utf8')
+    expect(settle).toContain('holderName: accreditationHolderName(agent)')
+    expect(applications).toContain('holderName: accreditationHolderName(app)')
+    expect(settle).not.toContain('holderName: agent.orgName')
+    expect(applications).not.toContain('holderName: app.orgName')
+  })
+})
+
+describe('application fee display state', () => {
+  test('waived and zero are settled as معفاة, never unpaid', () => {
+    expect(applicationFeeState({ status: 'WAIVED', amount: 0 })).toBe('WAIVED')
+    expect(applicationFeeState({ status: 'UNPAID', amount: 0 })).toBe('WAIVED')
+    expect(applicationFeeState({ status: 'PAID', amount: 100 })).toBe('PAID')
+    expect(applicationFeeState({ status: 'UNPAID', amount: 100 })).toBe('UNPAID')
+    expect(applicationFeeSettled({ status: 'WAIVED', amount: 0 })).toBe(true)
+    expect(applicationFeeSettled({ status: 'UNPAID', amount: 100 })).toBe(false)
+    const adminView = readFileSync('src/components/aact/AdminView.tsx', 'utf8')
+    expect(adminView).toContain("'معفاة'")
+    expect(adminView).not.toContain("applicationFee.status !== 'PAID'")
+  })
+})
+
+describe('PATCH certificate holder name', () => {
+  test('corrects the Arabic name in place and audits old to new', async () => {
+    seedCert()
+    const res = await certsRoute.PATCH(jsonReq({ action: 'update', id: 'cert-1', holderName: 'محمود جمعة الكردي' }))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.certificate.holderName).toBe('محمود جمعة الكردي')
+    expect(body.certificate.serial).toBe('AACT-C-2026-00062')
+    const auditRow = audits.find((a) => a.action === 'UPDATE_CERTIFICATE_HOLDER_NAME')
+    expect(auditRow).toBeTruthy()
+    expect(JSON.parse(auditRow!.details)).toEqual({
+      serial: 'AACT-C-2026-00062',
+      from: 'الكتاب والحكمة لدراسة العلوم الشرعية والقانونية',
+      to: 'محمود جمعة الكردي',
+    })
+  })
+
+  test('name edit does not wipe English fields, and empty name is refused', async () => {
+    seedCert({ holderNameEn: 'Mahmoud Al-Kurdi', programEn: 'Consultant' })
+    const res = await certsRoute.PATCH(jsonReq({ action: 'update', id: 'cert-1', holderName: 'محمود الكردي' }))
+    const body = await res.json()
+    expect(body.certificate.holderNameEn).toBe('Mahmoud Al-Kurdi')
+    expect(body.certificate.programEn).toBe('Consultant')
+
+    const empty = await certsRoute.PATCH(jsonReq({ action: 'update', id: 'cert-1', holderName: '   ' }))
+    expect(empty.status).toBe(400)
+    expect(certificates.get('cert-1')!.holderName).toBe('محمود الكردي')
+  })
+})
+
+describe('manual accreditation issue', () => {
+  test('issues with the person name when the category fee is waived-settled', async () => {
+    seedAgent()
+    payments.push({ agentId: 'agent-1', purpose: 'ACCREDITATION', status: 'WAIVED', amount: 0, amountCents: 0 })
+    const res = await certsRoute.POST(jsonReq({ action: 'issue-accreditation', agentId: 'agent-1' }))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.certificate.holderName).toBe('محمود جمعة الكردي')
+    expect(body.certificate.type).toBe('ACCREDITATION')
+    expect(audits.some((a) => a.action === 'ISSUE_ACCREDITATION_CERTIFICATE_MANUAL')).toBe(true)
+  })
+
+  test('refuses duplicate active certificate and unsettled category fee', async () => {
+    seedAgent()
+    seedCert()
+    payments.push({ agentId: 'agent-1', purpose: 'ACCREDITATION', status: 'PAID', amount: 350, amountCents: 35000 })
+    const dup = await certsRoute.POST(jsonReq({ action: 'issue-accreditation', agentId: 'agent-1' }))
+    expect(dup.status).toBe(409)
+
+    reset()
+    seedAgent()
+    payments.push({ agentId: 'agent-1', purpose: 'ACCREDITATION', status: 'UNPAID', amount: 350, amountCents: 35000 })
+    const unpaid = await certsRoute.POST(jsonReq({ action: 'issue-accreditation', agentId: 'agent-1' }))
+    expect(unpaid.status).toBe(409)
+    expect(certificates.size).toBe(0)
+  })
+
+  test('refuses non-approved and non-accreditation agents', async () => {
+    seedAgent({ status: 'PENDING' })
+    const pending = await certsRoute.POST(jsonReq({ action: 'issue-accreditation', agentId: 'agent-1' }))
+    expect(pending.status).toBe(409)
+    reset()
+    seedAgent({ kind: 'AGENCY', accreditationType: null })
+    const agency = await certsRoute.POST(jsonReq({ action: 'issue-accreditation', agentId: 'agent-1' }))
+    expect(agency.status).toBe(409)
+  })
+})
+
+describe('certificate file upload gate', () => {
+  test('accreditation accepted; legacy and comprehensive still refused', async () => {
+    expect(canUploadCertificateFile({ type: 'ACCREDITATION', legacy: false, comprehensiveExamId: null })).toBe(true)
+    expect(canUploadCertificateFile({ type: 'PROGRAM_COMPLETION', legacy: false, comprehensiveExamId: null })).toBe(true)
+    expect(canUploadCertificateFile({ type: 'PROGRAM_COMPLETION', legacy: true, comprehensiveExamId: null })).toBe(false)
+    expect(canUploadCertificateFile({ type: 'COMPREHENSIVE_EXAM', legacy: false, comprehensiveExamId: 'exam-1' })).toBe(false)
+
+    seedCert()
+    const presign = await uploadRoute.POST(
+      jsonReq({ action: 'PRESIGN', size: 100, mimeType: 'application/pdf' }, 'https://aactacademy.test/api/admin/certificates/cert-1/upload'),
+      { params: Promise.resolve({ certificateId: 'cert-1' }) } as any,
+    )
+    // 422 = direct upload not configured in test env; either way the
+    // accreditation certificate passed the type gate (not 404).
+    expect([200, 422]).toContain(presign.status)
+
+    reset()
+    seedCert({ type: 'COMPREHENSIVE_EXAM', comprehensiveExamId: 'exam-1' })
+    const refused = await uploadRoute.POST(
+      jsonReq({ action: 'PRESIGN', size: 100, mimeType: 'application/pdf' }, 'https://aactacademy.test/api/admin/certificates/cert-1/upload'),
+      { params: Promise.resolve({ certificateId: 'cert-1' }) } as any,
+    )
+    expect(refused.status).toBe(404)
+  })
+})
+
+describe('consultant ID card upload', () => {
+  const png = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.alloc(64, 1),
+  ])
+
+  test('multipart upload stores the card, audits, and preview serves it', async () => {
+    seedCert()
+    const form = new FormData()
+    form.append('file', new File([new Uint8Array(png)], 'card.png', { type: 'image/png' }))
+    const req = {
+      headers: new Headers(),
+      formData: async () => form,
+      json: async () => ({}),
+      nextUrl: new URL('https://aactacademy.test/api/admin/certificates/cert-1/consultant-card'),
+    } as any
+    const res = await cardRoute.POST(req, { params: Promise.resolve({ certificateId: 'cert-1' }) } as any)
+    expect(res.status).toBe(200)
+    const saved = certificates.get('cert-1')!
+    expect(saved.consultantCardFileKey).toContain('certificates/consultant-cards/')
+    expect(saved.consultantCardMime).toBe('image/png')
+    expect(audits.some((a) => a.action === 'UPLOAD_CONSULTANT_CARD')).toBe(true)
+
+    const preview = await cardRoute.GET(req, { params: Promise.resolve({ certificateId: 'cert-1' }) } as any)
+    expect(preview.status).toBe(200)
+    expect(preview.headers.get('Content-Type')).toBe('image/png')
+  })
+
+  test('refuses non-accreditation certificates and bad file types', async () => {
+    seedCert({ type: 'PROGRAM_COMPLETION' })
+    const form = new FormData()
+    form.append('file', new File([new Uint8Array(png)], 'card.png', { type: 'image/png' }))
+    const req = {
+      headers: new Headers(),
+      formData: async () => form,
+      json: async () => ({}),
+      nextUrl: new URL('https://aactacademy.test/api/admin/certificates/cert-1/consultant-card'),
+    } as any
+    const refused = await cardRoute.POST(req, { params: Promise.resolve({ certificateId: 'cert-1' }) } as any)
+    expect(refused.status).toBe(404)
+
+    reset()
+    seedCert()
+    const badForm = new FormData()
+    badForm.append('file', new File(['not an image'], 'card.txt', { type: 'text/plain' }))
+    const badReq = { ...req, formData: async () => badForm }
+    const bad = await cardRoute.POST(badReq, { params: Promise.resolve({ certificateId: 'cert-1' }) } as any)
+    expect(bad.status).toBe(400)
+    expect(certificates.get('cert-1')!.consultantCardFileKey).toBeNull()
+  })
+})

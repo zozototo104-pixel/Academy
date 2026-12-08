@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { createSignedStorageUrlForKey, deleteStoredFile } from '@/lib/storage'
+import { canUploadCertificateFile } from '@/lib/accreditation-certificate'
 import {
   LEGACY_CERTIFICATE_UPLOAD_MAX_BYTES,
   createRegularCertificateUploadUrl,
@@ -36,12 +37,12 @@ function stampedFileName(serial: string) {
   return `${String(serial || 'certificate').replace(/[^a-zA-Z0-9._-]+/g, '-')}-stamped.pdf`
 }
 
-// Only regular program-completion certificates belong to this route.
-// Legacy graduates, comprehensive exams, accreditation and agency
-// certificates all have separate business workflows.
+// Regular program-completion and accreditation certificates belong to
+// this route (upload a ready certificate + stamp QR/serial). Legacy
+// graduates and comprehensive exams keep their separate workflows.
 async function loadRegularCertificate(certificateId: string) {
   const cert = await db.certificate.findUnique({ where: { id: certificateId } })
-  if (!cert || cert.legacy || cert.type !== 'PROGRAM_COMPLETION' || cert.comprehensiveExamId) return null
+  if (!cert || !canUploadCertificateFile(cert)) return null
   return cert
 }
 
