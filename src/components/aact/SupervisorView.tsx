@@ -24,6 +24,7 @@ import { SupervisorLiveVoiceCall } from '@/components/aact/SupervisorLiveVoiceCa
 import { SupervisorFollowUpBoard } from '@/components/aact/SupervisorFollowUpBoard'
 import { SupervisorContentTab } from '@/components/aact/SupervisorContentTab'
 import { ManualUnitWorkspace } from '@/components/aact/ManualUnitWorkspace'
+import { BookSubmissionWorkspace } from '@/components/aact/BookSubmissionWorkspace'
 import { LearningPlansWorkspace } from '@/components/aact/LearningPlansWorkspace'
 import { OwnCohortSupervision } from '@/components/aact/LearningCohortSupervisionWorkspace'
 import { SupervisorGradeReviewTab } from '@/components/aact/SupervisorGradeReviewTab'
@@ -997,7 +998,7 @@ export function SupervisorView() {
       </>)}
 
       {mainSection === 'lectures' && <AdminLectures surface="supervisor" />}
-      {mainSection === 'content' && <><ManualUnitWorkspace /><SupervisorContentTab /></>}
+      {mainSection === 'content' && <><BookSubmissionWorkspace /><ManualUnitWorkspace /><SupervisorContentTab /></>}
       {mainSection === 'learning-plans' && <LearningPlansWorkspace surface="supervisor" />}
       {mainSection === 'review' && <SupervisorGradeReviewTab focus={reviewFocus} />}
 
