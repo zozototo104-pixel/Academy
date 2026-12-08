@@ -241,7 +241,7 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
   if (hasPaidRefund && rawTuition.length > 0) {
     // After a PAID cohort refund, paying a small replacement invoice (e.g. $20 out of $500)
     // must never satisfy full settlement unless net covered tuition actually covers total due tuition.
-    const fullGrant = app.scholarshipFull === true || available.some((p: any) => p.waiverType === 'FULL_SCHOLARSHIP' && p.waiverStatus === 'APPROVED')
+    const fullGrant = available.some((p: any) => isTuition(p) && isSettled(p.status) && p.waiverType === 'FULL_SCHOLARSHIP' && p.waiverStatus === 'APPROVED')
     const nonTuitionSettled = available.filter((p: any) => !isTuition(p)).every((p: any) => isSettled(p.status))
     if (fullGrant) {
       allSettled = available.length > 0 && nonTuitionSettled
