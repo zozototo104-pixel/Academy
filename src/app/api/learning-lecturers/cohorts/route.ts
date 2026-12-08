@@ -55,8 +55,8 @@ export async function GET(req:NextRequest) {
           amendments:{orderBy:[{createdAt:'desc'},{id:'desc'}],take:20,select:{id:true,lecturerId:true,lecturerName:true,baseCohortRevision:true,basePlanRevision:true,proposedByName:true,reason:true,status:true,decidedByName:true,decisionReason:true}},
           lecturerAssignments:{where:actor.role==='ADMIN'?{}:{active:true},select:{lecturerId:true,revision:true,active:true,lecturer:{select:{name:true,status:true,role:true}}},orderBy:{createdAt:'asc'}},
         }})
-        const candidates=await tx.user.findMany({where:{role:'SUPERVISOR',status:'ACTIVE',id:{not:plan.supervisorId}},select:{id:true,name:true},orderBy:[{name:'asc'},{id:'asc'}]})
-        return {cohorts:cohorts.map(({amendments,...row})=>({...row,lecturerProposals:amendments.filter(a=>a.lecturerId),pendingAmendment:amendments.some(a=>a.status==='PENDING')})),candidates,planRevision:plan.revision,approvedPlan:plan.status==='APPROVED'&&plan.program.active}
+        const candidates=await tx.user.findMany({where:{role:'SUPERVISOR',status:'ACTIVE',...(actor.role==='ADMIN'?{}:{id:{not:plan.supervisorId}})},select:{id:true,name:true},orderBy:[{name:'asc'},{id:'asc'}]})
+        return {cohorts:cohorts.map(({amendments,...row})=>({...row,lecturerProposals:amendments.filter(a=>a.lecturerId),pendingAmendment:amendments.some(a=>a.status==='PENDING')})),candidates,academicSupervisorId:plan.supervisorId,planRevision:plan.revision,approvedPlan:plan.status==='APPROVED'&&plan.program.active}
       }
       if(actor.role!=='SUPERVISOR')throw new ScopeError('هذه المساحة للمحاضرين المكلفين',403)
       const scope={lecturerId:actor.id,active:true,lecturer:{role:'SUPERVISOR',status:'ACTIVE'},cohort:{status:{not:'CANCELLED' as const}}}
