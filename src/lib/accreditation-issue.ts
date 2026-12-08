@@ -1,0 +1,61 @@
+import { db } from '@/lib/db'
+import { nextCertSerial } from '@/lib/settings'
+import { accreditationHolderName } from '@/lib/accreditation-certificate'
+import { randomBytes } from 'node:crypto'
+
+const ACC_LABEL: Record<string, string> = {
+  COMPANY: 'اعتماد هيئة تدريبية (شركة/مؤسسة/مركز)',
+  CONSULTANT: 'اعتماد مستشار دولي',
+  TRAINER: 'اعتماد مدرب دولي معتمد',
+  QUALITY: 'اعتماد الجودة',
+}
+
+export type ManualAccreditationIssueResult =
+  | { ok: true; certificate: any }
+  | { ok: false; error: string; status: number }
+
+// إصدار يدوي لشهادة اعتماد لطلب معتمد بلا شهادة صالحة. الحارس:
+// طلب اعتماد معتمد + رسوم فئة مسوّاة (مسددة أو معفاة بصفر) أو بلا
+// فاتورة فئة أصلاً (فئة صفرية) + لا شهادة اعتماد صالحة قائمة.
+// القفل على صف الطلب يمنع الإصدار المكرر المتزامن.
+export async function issueAccreditationCertificateManually(
+  agentId: string,
+): Promise<ManualAccreditationIssueResult> {
+  return db.$transaction(async (tx: any) => {
+    await tx.$queryRaw`SELECT id FROM "AgentApplication" WHERE id = ${agentId} FOR UPDATE`
+    const agent = await tx.agentApplication.findUnique({
+      where: { id: agentId },
+      include: { certificates: true },
+    })
+    if (!agent) return { ok: false, error: 'طلب الاعتماد غير موجود', status: 404 }
+    if (agent.kind !== 'ACCREDITATION' || agent.status !== 'APPROVED') {
+      return { ok: false, error: 'الإصدار اليدوي لطلبات الاعتماد المعتمدة فقط', status: 409 }
+    }
+    if ((agent.certificates || []).some((c: any) => c.type === 'ACCREDITATION' && c.valid && !c.revokedAt)) {
+      return { ok: false, error: 'توجد شهادة اعتماد صالحة لهذا الطلب أصلاً', status: 409 }
+    }
+    const categoryPayments = await tx.payment.findMany({
+      where: { agentId, purpose: 'ACCREDITATION' },
+      select: { status: true, amount: true, amountCents: true },
+    })
+    const settled = categoryPayments.some((pay: any) =>
+      pay.status === 'PAID' ||
+      (pay.status === 'WAIVED' && (pay.amountCents === 0 || pay.amount === 0)))
+    if (categoryPayments.length && !settled) {
+      return { ok: false, error: 'رسوم فئة الاعتماد غير مسوّاة بعد — لا إصدار قبل السداد أو الإعفاء', status: 409 }
+    }
+    const serial = await nextCertSerial()
+    const certificate = await tx.certificate.create({
+      data: {
+        serial,
+        qrToken: randomBytes(16).toString('hex'),
+        type: 'ACCREDITATION',
+        holderName: accreditationHolderName(agent),
+        program: ACC_LABEL[agent.accreditationType || ''] || 'اعتماد دولي',
+        country: agent.country,
+        agentId: agent.id,
+      },
+    })
+    return { ok: true, certificate }
+  })
+}
