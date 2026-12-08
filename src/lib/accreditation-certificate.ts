@@ -127,11 +127,20 @@ export function portalCardHolderName(
     orgName?: string | null
     repName?: string | null
   },
-  certificates: Array<{ type?: string | null; holderName?: string | null }>,
+  certificates: Array<{
+    type?: string | null
+    holderName?: string | null
+    valid?: boolean | null
+    revokedAt?: string | Date | null
+  }>,
 ): string {
-  const cert = certificates.find(
+  const named = certificates.filter(
     (c) => c.type === 'ACCREDITATION' && String(c.holderName || '').trim(),
   )
+  // الشهادات مرتبة الأحدث أولاً: شهادة ملغية أحدث لا تحجب اسم
+  // شهادة سارية أقدم تحت شارة «اعتماد ساري». الملغية تُستخدم فقط
+  // إن لم توجد سارية (بطاقة «اعتماد ملغي» تحمل اسم آخر شهادة).
+  const cert = named.find((c) => !portalCertificateRevoked(c)) || named[0]
   if (cert) return String(cert.holderName).trim()
   return accreditationHolderName(contract)
 }

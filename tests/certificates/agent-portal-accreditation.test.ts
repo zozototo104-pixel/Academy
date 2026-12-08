@@ -261,6 +261,16 @@ describe('portal card name and revocation state (live QA 2026-12-08)', () => {
     ])).toBe('مستشار اختبار')
   })
 
+  test('card name prefers a valid certificate over a newer revoked one', () => {
+    expect(lib.portalCardHolderName(contract, [
+      { type: 'ACCREDITATION', holderName: 'اسم ملغي أحدث', valid: false, revokedAt: '2026-12-08' },
+      { type: 'ACCREDITATION', holderName: 'اسم سارٍ أقدم', valid: true, revokedAt: null },
+    ])).toBe('اسم سارٍ أقدم')
+    expect(lib.portalCardHolderName(contract, [
+      { type: 'ACCREDITATION', holderName: 'اسم ملغي وحيد', valid: false, revokedAt: '2026-12-08' },
+    ])).toBe('اسم ملغي وحيد')
+  })
+
   test('revoked-only accreditation is not ساري; valid or unissued stays ساري', () => {
     expect(lib.portalAccreditationRevoked([
       { type: 'ACCREDITATION', valid: false, revokedAt: '2026-12-08' },

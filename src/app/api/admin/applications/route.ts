@@ -130,7 +130,7 @@ export async function PATCH(req: NextRequest) {
     if (!id || !['PENDING', 'APPROVED', 'REJECTED', 'REVOKED'].includes(status)) {
       return NextResponse.json({ error: 'بيانات غير صحيحة' }, { status: 400 })
     }
-    const app = await db.agentApplication.findUnique({
+    let app = await db.agentApplication.findUnique({
       where: { id },
       include: { certificates: true }, // ضروري لحارس التكرار وتعطيل شهادة الاعتماد عند السحب
     })
@@ -181,43 +181,42 @@ export async function PATCH(req: NextRequest) {
       }).then((r) => r.count)
     }
 
-    if (status === 'APPROVED' && !app.contractNo && !app.certificates?.length) {
-      if (app.kind === 'AGENCY') {
-        // قاعدة رسمية: لا عقد وكالة قبل سداد رسوم تقديم الوكالة (من الإعدادات)
-        const agencyFeePaid = await db.payment.findFirst({
-          where: { agentId: app.id, purpose: 'AGENCY_FEE', status: 'PAID' },
+    let updated: any = null
+    if (status === 'APPROVED' && app.kind === 'ACCREDITATION') {
+      // قبول الاعتماد ذرّي تحت قفل صف الطلب: إعادة القبول قبل تسوية
+      // فاتورة الفئة كانت تنشئ فاتورة ACCREDITATION ثانية وإيميلاً
+      // ثانياً كل مرة (لا عقد ولا شهادة بعد فيحرس التكرار القديم لا
+      // يمسكها). الآن: المعتمد أصلاً أو صاحب فاتورة فئة حية يُرفض
+      // 409، والقفل يجعل القبولين المتزامنين واحداً ناجحاً فقط.
+      // الإيميل بعد نجاح المعاملة حتى لا يصل عن فاتورة لم تُحفظ.
+      const outcome: any = await db.$transaction(async (tx: any) => {
+        await tx.$queryRaw`SELECT id FROM "AgentApplication" WHERE id = ${id} FOR UPDATE`
+        const fresh = await tx.agentApplication.findUnique({
+          where: { id },
+          include: { certificates: true },
         })
-        if (!agencyFeePaid) {
-          const agencyFee = await getSettingNum('FEE_AGENCY_APPLICATION')
-          return NextResponse.json(
-            { error: `لا يمكن إصدار عقد الوكالة قبل سداد صاحب الطلب رسوم التقديم (${agencyFee}$) — راجع تبويب الطلبات للحالة` },
-            { status: 400 }
-          )
+        if (!fresh) return { error: 'الطلب غير موجود', status: 404 }
+        if (fresh.status === 'APPROVED') {
+          return { error: 'هذا الطلب معتمد أصلاً — لا تُنشأ فاتورة رسوم فئة ثانية', status: 409 }
         }
-        // وفق عقد التمثيل والتفويض الدولي: مدة سنة قابلة للتجديد + عمولة من الإعدادات
-        const settings = await getSettings()
-        const start = new Date()
-        const end = new Date(start)
-        end.setFullYear(end.getFullYear() + 1)
-        contractNo = await nextContractNo()
-        data.contractNo = contractNo
-        data.commissionRate = parseFloat(settings.AGENT_COMMISSION_RATE || '25')
-        data.committeeFee = parseFloat(settings.COMMITTEE_MEMBER_FEE || '100')
-        data.exclusive = exclusive ?? true
-        data.startDate = start
-        data.endDate = end
-      } else {
+        const liveInvoice = await tx.payment.findFirst({
+          where: { agentId: id, purpose: 'ACCREDITATION', status: { notIn: ['CANCELLED', 'REFUNDED'] } },
+          select: { invoiceNo: true, status: true },
+        })
+        if (liveInvoice) {
+          return { error: `توجد فاتورة رسوم فئة قائمة لهذا الطلب (${liveInvoice.invoiceNo}) — لا تُنشأ فاتورة ثانية`, status: 409 }
+        }
+        if ((fresh.certificates || []).some((c: any) => c.type === 'ACCREDITATION' && c.valid && !c.revokedAt)) {
+          return { error: 'توجد شهادة اعتماد صالحة لهذا الطلب أصلاً', status: 409 }
+        }
         // قاعدة رسمية: لا قبول اعتماد قبل سداد رسوم تقديم الاعتماد (من الإعدادات)
         // أو إعفائها المعتمد — كما في بوابة قبول الطالب (PAID أو WAIVED).
-        const feeSettled = await db.payment.findFirst({
-          where: { agentId: app.id, purpose: 'ACCREDITATION_FEE', status: { in: ['PAID', 'WAIVED'] } },
+        const feeSettled = await tx.payment.findFirst({
+          where: { agentId: id, purpose: 'ACCREDITATION_FEE', status: { in: ['PAID', 'WAIVED'] } },
         })
         if (!feeSettled) {
           const applicationFee = await getSettingNum('FEE_ACC_APPLICATION')
-          return NextResponse.json(
-            { error: `لا يمكن إصدار الاعتماد قبل سداد صاحب الطلب رسوم التقديم (${applicationFee}$) — راجع تبويب «طلبات الاعتماد» للحالة` },
-            { status: 400 }
-          )
+          return { error: `لا يمكن إصدار الاعتماد قبل سداد صاحب الطلب رسوم التقديم (${applicationFee}$) — راجع تبويب «طلبات الاعتماد» للحالة`, status: 400 }
         }
         // اعتماد: فاتورة رسوم الفئة من الإعدادات فقط — الشهادة لا تُصدر هنا،
         // بل تلقائياً عند سداد فاتورة الفئة (تسوية الدفع). فئة بمبلغ 0
@@ -229,49 +228,91 @@ export async function PATCH(req: NextRequest) {
           TRAINER: settings.FEE_ACC_TRAINER || '200',
           QUALITY: settings.FEE_ACC_QUALITY || '0',
         }
-        const amount = parseFloat(feeMap[app.accreditationType || ''] || '0')
+        const amount = parseFloat(feeMap[fresh.accreditationType || ''] || '0')
+        let invoice: { invoiceNo: string; amount: number } | null = null
+        let serial: string | null = null
+        let invoiceEmail: any = null
         if (amount > 0) {
-          const owner = await db.user.findUnique({ where: { email: app.email }, select: { id: true } })
-          const categoryPayment = await db.payment.create({
+          const owner = await tx.user.findUnique({ where: { email: fresh.email }, select: { id: true } })
+          const categoryPayment = await tx.payment.create({
             data: {
-              agentId: app.id,
+              agentId: fresh.id,
               userId: owner?.id || null,
-              invoiceNo: await nextInvoiceNo(),
+              invoiceNo: await nextInvoiceNo(tx),
               purpose: 'ACCREDITATION',
-              description: `رسوم ${ACC_TYPE_LABEL[app.accreditationType || '']} — ${app.orgName}`,
+              description: `رسوم ${ACC_TYPE_LABEL[fresh.accreditationType || '']} — ${fresh.orgName}`,
               amount,
-              payerName: app.repName,
-              payerEmail: app.email,
-              payerCountry: app.country,
+              payerName: fresh.repName,
+              payerEmail: fresh.email,
+              payerCountry: fresh.country,
             },
           })
-          categoryInvoice = { invoiceNo: categoryPayment.invoiceNo, amount }
-          // إيميل فاتورة الفئة برابط الدفع — القبول وحده لا يكفي بلا تبليغ.
-          await emailAgentInvoice(app.email, {
-            name: app.repName,
+          invoice = { invoiceNo: categoryPayment.invoiceNo, amount }
+          invoiceEmail = {
+            name: fresh.repName,
             kind: 'ACCREDITATION',
-            invoiceNo: categoryInvoice.invoiceNo,
-            amount: categoryInvoice.amount,
+            invoiceNo: invoice.invoiceNo,
+            amount: invoice.amount,
             description: categoryPayment.description,
-          }).catch(() => false)
+          }
         } else {
-          certSerial = await nextCertSerial()
-          await db.certificate.create({
+          serial = await nextCertSerial()
+          await tx.certificate.create({
             data: {
-              serial: certSerial,
+              serial,
               qrToken: randomBytes(16).toString('hex'),
               type: 'ACCREDITATION',
-              holderName: accreditationHolderName(app),
-              program: ACC_TYPE_LABEL[app.accreditationType || ''] || 'اعتماد دولي',
-              country: app.country,
-              agentId: app.id,
+              holderName: accreditationHolderName(fresh),
+              program: ACC_TYPE_LABEL[fresh.accreditationType || ''] || 'اعتماد دولي',
+              country: fresh.country,
+              agentId: fresh.id,
             },
           })
         }
+        const row = await tx.agentApplication.update({ where: { id }, data: { status: 'APPROVED' } })
+        return { app: fresh, updated: row, categoryInvoice: invoice, certSerial: serial, invoiceEmail }
+      })
+      if (outcome.error) {
+        return NextResponse.json({ error: outcome.error }, { status: outcome.status })
+      }
+      app = outcome.app
+      updated = outcome.updated
+      categoryInvoice = outcome.categoryInvoice
+      certSerial = outcome.certSerial
+      // إيميل فاتورة الفئة برابط الدفع — القبول وحده لا يكفي بلا تبليغ،
+      // ويُرسل مرة واحدة من القبول الناجح فقط بعد حفظ الفاتورة.
+      if (outcome.invoiceEmail) {
+        await emailAgentInvoice(app.email, outcome.invoiceEmail).catch(() => false)
       }
     }
 
-    const updated = await db.agentApplication.update({ where: { id }, data })
+    if (status === 'APPROVED' && app.kind === 'AGENCY' && !app.contractNo && !app.certificates?.length) {
+      // قاعدة رسمية: لا عقد وكالة قبل سداد رسوم تقديم الوكالة (من الإعدادات)
+      const agencyFeePaid = await db.payment.findFirst({
+        where: { agentId: app.id, purpose: 'AGENCY_FEE', status: 'PAID' },
+      })
+      if (!agencyFeePaid) {
+        const agencyFee = await getSettingNum('FEE_AGENCY_APPLICATION')
+        return NextResponse.json(
+          { error: `لا يمكن إصدار عقد الوكالة قبل سداد صاحب الطلب رسوم التقديم (${agencyFee}$) — راجع تبويب الطلبات للحالة` },
+          { status: 400 }
+        )
+      }
+      // وفق عقد التمثيل والتفويض الدولي: مدة سنة قابلة للتجديد + عمولة من الإعدادات
+      const settings = await getSettings()
+      const start = new Date()
+      const end = new Date(start)
+      end.setFullYear(end.getFullYear() + 1)
+      contractNo = await nextContractNo()
+      data.contractNo = contractNo
+      data.commissionRate = parseFloat(settings.AGENT_COMMISSION_RATE || '25')
+      data.committeeFee = parseFloat(settings.COMMITTEE_MEMBER_FEE || '100')
+      data.exclusive = exclusive ?? true
+      data.startDate = start
+      data.endDate = end
+    }
+
+    if (!updated) updated = await db.agentApplication.update({ where: { id }, data })
 
     if (status === 'APPROVED' && app.kind === 'AGENCY') {
       const existingRep = await db.academyRepresentative.findFirst({

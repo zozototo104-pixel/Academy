@@ -49,9 +49,18 @@ mock.module('@/lib/settings', () => ({
   nextReceiptNo: async () => 'RC-1',
 }))
 
+let txQueue: Promise<any> = Promise.resolve()
 mock.module('@/lib/db', () => ({
   db: {
-    async $transaction(run: (tx: any) => Promise<any>) { return run(this) },
+    // Serialize transactions in the fake to model the row lock the
+    // approval path takes with SELECT ... FOR UPDATE.
+    async $transaction(run: (tx: any) => Promise<any>) {
+      const self = this
+      const result = txQueue.then(() => run(self))
+      txQueue = result.catch(() => {})
+      return result
+    },
+    $queryRaw: async () => [],
     agentPendingUpload: {
       deleteMany: async ({ where }: any) => ({
         count: where.storageKey.in.filter((key: string) => pendingUploads.delete(key)).length,
@@ -69,7 +78,13 @@ mock.module('@/lib/db', () => ({
     },
     payment: {
       create: async (args: any) => { if (failPayment) throw new Error('payment DB down'); const p = { id: `pay-${createdPayments.length}`, ...args.data }; createdPayments.push(p); return p },
-      findFirst: async (args: any) => (paidPurposes.includes(args.where.purpose) ? { id: 'pay-paid', status: 'PAID', purpose: args.where.purpose } : null),
+      findFirst: async (args: any) => {
+        if (args.where.purpose === 'ACCREDITATION') {
+          return createdPayments.find((p) => p.purpose === 'ACCREDITATION' && p.agentId === args.where.agentId &&
+            !(args.where.status?.notIn || []).includes(p.status)) || null
+        }
+        return paidPurposes.includes(args.where.purpose) ? { id: 'pay-paid', status: 'PAID', purpose: args.where.purpose } : null
+      },
       findMany: async () => [],
     },
     certificate: {
@@ -403,6 +418,65 @@ describe('application-submission reorganization', () => {
     expect(body.certSerial).toBeNull()
     expect(createdCertificates.length).toBe(0)
     expect(createdPayments.find((p) => p.purpose === 'ACCREDITATION')).toBeTruthy()
+  })
+
+  test('re-approving an accreditation before settlement creates no second invoice or email', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    createdPayments = []
+    emailInvoices = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'PENDING', contractNo: null, certificates: [] }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const approve = () => PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+    expect((await approve()).status).toBe(200)
+    expect(agentApp.status).toBe('APPROVED')
+    const again = await approve()
+    expect(again.status).toBe(409)
+    expect(createdPayments.filter((p) => p.purpose === 'ACCREDITATION')).toHaveLength(1)
+    expect(emailInvoices).toHaveLength(1)
+  })
+
+  test('two concurrent accreditation approvals create exactly one category invoice', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    createdPayments = []
+    emailInvoices = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'PENDING', contractNo: null, certificates: [] }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const approve = () => PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+    const [a, b] = await Promise.all([approve(), approve()])
+    expect([a.status, b.status].sort()).toEqual([200, 409])
+    expect(createdPayments.filter((p) => p.purpose === 'ACCREDITATION')).toHaveLength(1)
+    expect(emailInvoices).toHaveLength(1)
+  })
+
+  test('an already-approved accreditation is refused even with no live invoice or valid certificate', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    createdPayments = []
+    createdCertificates = []
+    emailInvoices = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'QUALITY', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'APPROVED', contractNo: null, certificates: [{ id: 'c1', type: 'ACCREDITATION', valid: false, revokedAt: new Date() }] }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const res = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+    expect(res.status).toBe(409)
+    expect(createdCertificates).toHaveLength(0)
+    expect(createdPayments).toHaveLength(0)
+  })
+
+  test('approval is refused when a live category invoice already exists', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    createdPayments = [{ id: 'pay-old', agentId: 'app1', purpose: 'ACCREDITATION', status: 'UNPAID', invoiceNo: 'INV-OLD', amount: 350 }]
+    emailInvoices = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'PENDING', contractNo: null, certificates: [] }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const res = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+    expect(res.status).toBe(409)
+    expect(createdPayments).toHaveLength(1)
+    expect(emailInvoices).toHaveLength(0)
+    const route = readFileSync('src/app/api/admin/applications/route.ts', 'utf8')
+    expect(route).toContain('FOR UPDATE')
   })
 
   test('accreditation approval with a 0 category fee issues the certificate immediately', async () => {

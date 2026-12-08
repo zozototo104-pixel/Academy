@@ -3025,7 +3025,7 @@ export function AdminCertificatesTab() {
     const url = `/api/admin/certificates/${id}/consultant-card`
     setConsultantCardBusy(certificate.serial)
     try {
-      const key = await directRegularCertFile(certificate, file).catch(() => null)
+      const key = await directRegularCertFile(certificate, file)
       if (key) {
         await api(url, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },

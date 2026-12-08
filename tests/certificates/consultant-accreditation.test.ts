@@ -187,9 +187,9 @@ describe('accreditation holder name by category', () => {
     const settle = readFileSync('src/lib/settle-payment.ts', 'utf8')
     const applications = readFileSync('src/app/api/admin/applications/route.ts', 'utf8')
     expect(settle).toContain('holderName: accreditationHolderName(agent)')
-    expect(applications).toContain('holderName: accreditationHolderName(app)')
+    expect(applications).toContain('holderName: accreditationHolderName(fresh)')
     expect(settle).not.toContain('holderName: agent.orgName')
-    expect(applications).not.toContain('holderName: app.orgName')
+    expect(applications).not.toContain('holderName: fresh.orgName')
   })
 })
 
@@ -366,6 +366,13 @@ describe('stamp upload multipart fallback (live QA 2026-12-08)', () => {
     const extras = readFileSync('src/components/aact/AdminExtras.tsx', 'utf8')
     expect(extras).toContain('shouldFallbackToMultipartUpload(file.size)) return null')
     expect(extras).toContain('أكبر من 4MB')
+  })
+
+  test('consultant card upload does not swallow the clear large-file error', () => {
+    const extras = readFileSync('src/components/aact/AdminExtras.tsx', 'utf8')
+    expect(extras).not.toContain('directRegularCertFile(certificate, file).catch(() => null)')
+    const cardUpload = extras.slice(extras.indexOf('const uploadConsultantCard'), extras.indexOf('const changeCertificateValidity'))
+    expect(cardUpload).toContain('const key = await directRegularCertFile(certificate, file)')
   })
 
   test('agents list row badges waived fees as معفاة, unpaid stays رسوم غير مسددة', () => {
