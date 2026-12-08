@@ -266,6 +266,13 @@ export async function PATCH(req: NextRequest) {
           // مسددة/معفاة (بنفس تعريف تسوية الدفع) → شهادة مرة واحدة؛
           // غير مسددة → اعتماد وإعادة إرسال إيميل نفس الفاتورة.
           const settled = accreditationCategoryInvoiceSettled(liveInvoice)
+          if (liveInvoice.status === 'WAIVED' && !settled) {
+            return {
+              error: 'بيانات إعفاء رسوم الاعتماد غير متطابقة. راجع الفاتورة قبل اعتماد الطلب أو إرسال مطالبة دفع.',
+              status: 409,
+              code: 'ACCREDITATION_WAIVER_INCONSISTENT',
+            }
+          }
           if (settled) {
             await issueCertificate()
           } else {
