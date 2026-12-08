@@ -143,7 +143,7 @@ jobs:
         working-directory: ${{ runner.temp }}/academy-base
         run: |
           set -euo pipefail
-          bun install --frozen-lockfile --production=false
+          NODE_ENV=development bun install --frozen-lockfile
           bunx prisma generate
           bunx prisma migrate deploy
           cat > upgrade-fixture.ts <<'TS'
@@ -180,7 +180,7 @@ jobs:
       - name: Upgrade populated base to exact candidate head
         run: |
           set -euo pipefail
-          bun install --frozen-lockfile --production=false
+          NODE_ENV=development bun install --frozen-lockfile
           bunx prisma generate
           bunx prisma migrate deploy
           bunx prisma migrate status
@@ -198,7 +198,7 @@ jobs:
         working-directory: ${{ runner.temp }}/academy-restore
         run: |
           set -euo pipefail
-          bun install --frozen-lockfile --production=false
+          NODE_ENV=development bun install --frozen-lockfile
           bunx prisma generate
           bun test --isolate tests/learning/learning-material-release.pg.test.ts tests/learning/learning-lecture-audience.pg.test.ts
           echo "Restoration reference checked for cohort book and lecture isolation only; it predates the latest financial and AI fixes."
