@@ -43,7 +43,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       return NextResponse.json({ error: 'لا يمكن تأجيل لقاء ملغي' }, { status: 400 })
     }
     if (session.status === 'RESCHEDULED') {
-      return NextResponse.json({ error: 'هذا اللقاء مؤجل أصلًا؛ أجّل اللقاء البديل' }, { status: 400 })
+      return NextResponse.json({ error: 'هذا اللقاء مؤجل أصلًا؛ أجّل اللقاء البديل' }, { status: 409 })
     }
 
     const newStartsAt = new Date(parsed.data.startsAt)
@@ -57,10 +57,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       return NextResponse.json({ error: 'وقت النهاية يجب أن يكون بعد وقت البداية' }, { status: 400 })
     }
 
-    // R-07: إنشاء البديل ووسم الأصل في معاملة واحدة — لا لقاء مؤجل
-    // بلا بديل، ولا بديل مكرر عند فشل جزئي.
+    // Claim the unchanged original before creating a replacement. A competing
+    // writer gets no row, and a failed create rolls the claim back.
     const replacement = await db.$transaction(async (tx) => {
-      const created = await tx.lectureSession.create({
+      const claimed = await tx.lectureSession.updateMany({
+        where: { id, status: session.status, updatedAt: session.updatedAt },
+        data: { status: 'RESCHEDULED', updatedById: actor.id },
+      })
+      if (claimed.count !== 1) return null
+      return tx.lectureSession.create({
         data: {
           seriesId: session.seriesId,
           lecturerId: session.lecturerId,
@@ -75,12 +80,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           status: 'SCHEDULED',
         },
       })
-      await tx.lectureSession.update({
-        where: { id },
-        data: { status: 'RESCHEDULED', updatedById: actor.id },
-      })
-      return created
     })
+    if (!replacement) {
+      return NextResponse.json({ error: 'تغيّر اللقاء أثناء التأجيل. حدّث القائمة قبل إعادة المحاولة.' }, { status: 409 })
+    }
 
     const tz = session.series.timezone
     await notifyProgramStudents(session.series.programId, {
