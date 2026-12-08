@@ -394,9 +394,18 @@ pgTest('cohort audience prevents cross-cohort access to meetings, recordings, at
   expect(await newCalendar.text()).toContain('UID:lecture-'+replacement+'@aact.academy')
   actor=stranger
   delivered.length=0;emails.length=0
-  expect((await cancel.POST(request('cancel','POST'),{params:Promise.resolve({id:replacement})})).status).toBe(200)
+  const cancelReplacement=()=>cancel.POST(request('cancel','POST'),{params:Promise.resolve({id:replacement})})
+  const cancellations=await Promise.all([cancelReplacement(),cancelReplacement()])
+  const cancellationStatuses=cancellations.map(r=>r.status).sort((a,b)=>a-b)
+  expect(cancellationStatuses[0]).toBe(200)
+  // A request that arrives after the first transaction sees an already-cancelled row.
+  expect([400,409]).toContain(cancellationStatuses[1])
+  const successfulCancellation=cancellations.find(r=>r.status===200)
+  expect((await successfulCancellation?.json())?.session).toMatchObject({id:replacement,status:'CANCELLED'})
+  expect((await cancelReplacement()).status).toBe(400)
   await syncDelivered()
-  expect(delivered.map(n=>n.userId)).toEqual([students[0].id])
+  expect(delivered.filter(n=>n.type==='LECTURE_CANCELLED').map(n=>n.userId)).toEqual([students[0].id])
+  expect(delivered).toHaveLength(1)
   expect(emails).toEqual([students[0].id+'@example.test'])
   actor=students[0]
   expect((await calendar.GET(request('my/lectures'),params(replacement))).status).toBe(409)
