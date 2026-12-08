@@ -5,6 +5,7 @@ import { requireUser } from '@/lib/auth'
 import { cohortRefundBlockedUsers } from '@/lib/learning-cohort-refund-claims'
 import { finalizeAdmissionAfterSettlement } from '@/lib/settle-payment'
 import { STUDENT_STUDY_MODES } from '@/lib/study-mode-choice'
+import { readLegacyStudyChoiceAdmissions } from '@/lib/learning-waiting-registration'
 
 export const dynamic = 'force-dynamic'
 
@@ -12,6 +13,7 @@ const switchSchema = z.object({
   admissionId: z.string().trim().min(1).max(100),
   targetMode: z.enum([STUDENT_STUDY_MODES.AI_SELF_STUDY, STUDENT_STUDY_MODES.HUMAN_LECTURER]).default(STUDENT_STUDY_MODES.AI_SELF_STUDY),
   reason: z.string().trim().max(500).optional(),
+  legacyChoice: z.literal(true).optional(),
 }).strict()
 
 const PRE_LAUNCH_STATUSES = new Set([
@@ -38,7 +40,59 @@ export async function POST(req: NextRequest) {
     if (!parsed.success) {
       return NextResponse.json({ error: 'بيانات التحويل غير صالحة', code: 'INVALID_INPUT' }, { status: 400 })
     }
-    const { admissionId, targetMode, reason } = parsed.data
+    const { admissionId, targetMode, reason, legacyChoice } = parsed.data
+
+    if (legacyChoice) {
+      // First explicit choice of a pre-choice, not-yet-activated application.
+      // Payment first, admission second: the same lock order as settlement
+      // and waiver processing. Serializable conflicts retry from fresh state.
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const saved = await db.$transaction(async tx => {
+            await tx.$queryRaw`SELECT id FROM "Payment" WHERE "admissionId" = ${admissionId} ORDER BY id FOR UPDATE`
+            await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${admissionId} FOR UPDATE`
+            const owned = await tx.admissionApplication.findFirst({
+              where: { id: admissionId, userId: actor.id },
+              select: { id: true, programId: true, status: true, studyModeChoice: true, initialStudyModeChoice: true, studyModeSwitchedAt: true, studyModeSwitchReason: true },
+            })
+            if (!owned) throw new SwitchError('طلب الالتحاق غير موجود', 404, 'ADMISSION_NOT_FOUND')
+            if (owned.studyModeChoice === targetMode && owned.initialStudyModeChoice === targetMode &&
+                owned.studyModeSwitchReason === 'LEGACY_INITIAL_CHOICE' && owned.studyModeSwitchedAt) {
+              return { ...owned, alreadySelected: true }
+            }
+            const [eligible] = await readLegacyStudyChoiceAdmissions(tx, actor.id, admissionId)
+            if (!eligible) throw new SwitchError('لا يتاح إعادة اختيار آلية الدراسة لهذا الطلب؛ ربما بدأ التسجيل أو تغيرت حالته المالية.', 409, 'LEGACY_CHOICE_NOT_ELIGIBLE')
+            const changed = await tx.admissionApplication.updateMany({
+              where: { id: admissionId, userId: actor.id, studyModeChoice: null, initialStudyModeChoice: null,
+                studyModeSwitchedAt: null, deferredStudyProgramId: null, status: owned.status },
+              data: {
+                studyModeChoice: targetMode,
+                initialStudyModeChoice: targetMode,
+                studyModeSwitchedAt: new Date(),
+                studyModeSwitchReason: 'LEGACY_INITIAL_CHOICE',
+                deferredStudyProgramId: targetMode === STUDENT_STUDY_MODES.HUMAN_LECTURER ? eligible.programId : null,
+              },
+            })
+            if (changed.count !== 1) throw new SwitchError('تغيرت حالة الطلب؛ حدّث الصفحة.', 409, 'ADMISSION_STATE_CONFLICT')
+            await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name,
+              action: 'LEGACY_STUDY_MODE_SELECTED', entity: 'AdmissionApplication', entityId: admissionId,
+              details: JSON.stringify({ programId: eligible.programId, to: targetMode, feeCents: 0 }),
+            } })
+            return { ...owned, studyModeChoice: targetMode, alreadySelected: false }
+          }, { isolationLevel: 'Serializable' })
+          // Do not call settlement here. This action saves a choice only.
+          // The existing payment/waiver finalizer decides when study can begin.
+          return NextResponse.json({
+            ok: true, admissionId: saved.id, programId: saved.programId, status: saved.status,
+            studyModeChoice: saved.studyModeChoice, alreadySelected: saved.alreadySelected, feeCents: 0,
+          })
+        } catch (err: any) {
+          if (err?.code === 'P2034' && attempt < 3) continue
+          throw err
+        }
+      }
+      throw new SwitchError('تعارض أثناء حفظ الاختيار؛ حدّث الصفحة وحاول مجدداً.', 409, 'CONFLICT')
+    }
 
     if (targetMode !== STUDENT_STUDY_MODES.AI_SELF_STUDY) {
       return NextResponse.json(
