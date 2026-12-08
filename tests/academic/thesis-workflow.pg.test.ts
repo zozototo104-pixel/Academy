@@ -256,6 +256,8 @@ pgTest('grade appeal claims and in-app notices roll back together and are unique
     await db.notification.deleteMany({ where: whereNotices })
     await db.admissionApplication.deleteMany({ where: { id } })
     await db.enrollment.deleteMany({ where: { id } })
+    // Fixture teardown only: the real exam deletion guard remains restrictive.
+    await db.examAttempt.deleteMany({ where: { id, userId: student.id, exam: { unit: { programId: id } } } })
     await db.program.deleteMany({ where: { id } })
   }
 })
