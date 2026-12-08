@@ -64,7 +64,10 @@ export function ManualUnitWorkspace(){
     api<{programs:Program[]}>('/api/supervisor/manual-units').then(r=>{if(live){setPrograms(r.programs);setSelected(r.programs[0]?.id||'');if(!r.programs.length)setLoading(false)}}).catch(e=>{if(live){setError(e instanceof Error?e.message:'تعذر تحميل البرامج');setLoading(false)}})
     return()=>{live=false}
   },[])
-  useEffect(()=>{if(selected)void load(selected)},[selected,load])
+  useEffect(()=>{if(!selected)return;let live=true
+    api<Data>('/api/supervisor/manual-units?programId='+encodeURIComponent(selected)).then(d=>{if(live){setData(d);setLoading(false)}}).catch(e=>{if(live){setError(e instanceof Error?e.message:'تعذر تحميل الوحدات');setLoading(false)}})
+    return()=>{live=false}
+  },[selected])
   const update=(p:Partial<Draft>)=>setDraft(d=>d?{...d,...p,reviewedExam:false}:d)
   const updateGuide=(p:Partial<Draft['guide']>)=>setDraft(d=>d?{...d,guide:{...d.guide,...p},reviewedExam:false}:d)
   const updateExam=(p:Partial<Draft['exam']>)=>setDraft(d=>d?{...d,exam:{...d.exam,...p},reviewedExam:false}:d)
