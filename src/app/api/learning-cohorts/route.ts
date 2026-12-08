@@ -163,7 +163,7 @@ export async function GET(req: NextRequest) {
     const eligibleWaiting = await eligibleWaitingAdmissions(db, programId, rows.flatMap(row => row.waitingRegistrations))
     const waitingUserIds = isAdmin ? [...new Set(rows.flatMap(row => [
       ...row.waitingRegistrations.map(w => w.userId),
-      ...(('waitingHistory' in row ? row.waitingHistory : []) as Array<{ waiting: { userId: string } }>).map(h => h.waiting.userId),
+      ...((row as unknown as { waitingHistory?: Array<{ waiting: { userId: string } }> }).waitingHistory ?? []).map(h => h.waiting.userId),
     ]))] : []
     const startedWaitingUsers = new Set(waitingUserIds.length ? (await db.enrollment.findMany({
       where: { programId, userId: { in: waitingUserIds }, status: { not: 'PENDING_PAYMENT' } },
