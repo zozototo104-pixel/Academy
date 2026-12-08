@@ -27,7 +27,7 @@ const studentBuddy = { id: tag + '-race2', role: 'STUDENT', name: 'Student Buddy
 const studentFault = { id: tag + '-fault1', role: 'STUDENT', name: 'Student Fault Recovery', email: tag + '-fault1@aact.test', emailVerifiedAt: new Date() }
 const studentUnpaidSwitch = { id: tag + '-unpaid1', role: 'STUDENT', name: 'Student Unpaid Switch', email: tag + '-unpaid1@aact.test', emailVerifiedAt: new Date() }
 
-const legacyStudents = ['human','ai','paid','explicit','started','refund','race','double','unprepared'].map(label => ({
+const legacyStudents = ['human','ai','paid','explicit','started','refund','race','double','unprepared','default','default-installment','same-choice'].map(label => ({
   id: tag+'-legacy-'+label, role:'STUDENT', name:'Legacy '+label, email:tag+'-legacy-'+label+'@aact.test', emailVerifiedAt:new Date(),
 }))
 const legacyProgramId = tag+'-legacy-program'
@@ -1184,7 +1184,7 @@ test('5) Post-switch activation fault recovery: preserves saved AI_SELF_STUDY + 
 
 test('6) Legacy unpaid applications can choose either study mode once, preserving booking and installments, with no premature enrollment or race leak', async () => {
   if (!url) return
-  const [human, ai, paid, explicit, started, refund, race, double, unprepared] = legacyStudents
+  const [human, ai, paid, explicit, started, refund, race, double, unprepared, defaultAi, defaultInstallment, sameChoice] = legacyStudents
   await db.program.create({data:{
     id:legacyProgramId,slug:legacyProgramId,titleAr:'Legacy choice fixture',description:'Synthetic legacy applications',
     category:'DIPLOMA',active:true,price:500,maxStudyDays:365,registrationStatus:'OPEN',
@@ -1269,9 +1269,48 @@ test('6) Legacy unpaid applications can choose either study mode once, preservin
     }
   }
 
+  // No response to the optional offer must preserve the traditional AI path,
+  // including when the student pays only the approved first installment.
+  for (const [student, installment] of [[defaultAi,false],[defaultInstallment,true]] as const) {
+    const id=appId(student,'legacy')
+    expect(await listChoices(student)).toContainEqual(expect.objectContaining({id}))
+    expect(await db.admissionApplication.findUniqueOrThrow({where:{id}})).toMatchObject({studyModeChoice:null,initialStudyModeChoice:null,deferredStudyProgramId:null})
+    await db.payment.update({where:{id:id+'-tui'},data:{
+      status:'PAID',paidAt:new Date(),receiptNo:'REC-DEFAULT-'+id,
+      ...(installment?{amount:100,amountCents:10000,originalAmount:500,originalAmountCents:50000}:{}),
+    }})
+    if(installment) await db.payment.create({data:{
+      id:id+'-balance',admissionId:id,userId:student.id,invoiceNo:'INV-BALANCE-'+id,
+      purpose:'TUITION_INSTALLMENT',description:'Remaining tuition',amount:400,amountCents:40000,status:'UNPAID',
+    }})
+    await settlePayment.finalizeAdmissionAfterSettlement(db,id,{source:'PAYMENT',resume:true})
+    const enrolled=await db.enrollment.findUnique({where:{userId_programId:{userId:student.id,programId:legacyProgramId}}})
+    expect(enrolled).toMatchObject({status:'ACTIVE'})
+    expect(enrolled?.studyMode).not.toBe('HUMAN_LECTURER')
+    expect(await db.learningWaitingRegistration.count({where:{admissionId:id}})).toBe(0)
+    expect(await db.auditLog.count({where:{entityId:id,action:'LEGACY_STUDY_MODE_SELECTED'}})).toBe(0)
+    expect(await listChoices(student)).toEqual([])
+    expect((await choose(student,'HUMAN_LECTURER')).status).toBe(409)
+  }
+
+  // Concurrent retries of the SAME choice both succeed, but only one writes.
+  const sameResponses=await Promise.all([choose(sameChoice,'AI_SELF_STUDY'),choose(sameChoice,'AI_SELF_STUDY')])
+  expect(sameResponses.map(r=>r.status)).toEqual([200,200])
+  const sameBodies=await Promise.all(sameResponses.map(r=>r.json()))
+  expect(sameBodies.map(r=>r.alreadySelected).sort()).toEqual([false,true])
+  expect(await db.auditLog.count({where:{entityId:appId(sameChoice,'legacy'),action:'LEGACY_STUDY_MODE_SELECTED'}})).toBe(1)
+
   // Concurrent opposing choices: exactly one initial choice and one audit.
   const [one,two]=await Promise.all([choose(double,'AI_SELF_STUDY'),choose(double,'HUMAN_LECTURER')])
   expect([one.status,two.status].sort()).toEqual([200,409])
+  const winner=one.status===200?one:two
+  const loser=one.status===409?one:two
+  const selected=await winner.json()
+  const rejected=await loser.json()
+  expect(rejected.code).toBe('LEGACY_CHOICE_ALREADY_SELECTED')
+  expect(rejected.error).toContain('سبق حفظ اختيارك')
+  expect(rejected.error).toContain(selected.studyModeChoice==='AI_SELF_STUDY'?'الدراسة بالذكاء الاصطناعي':'الدراسة بمحاضر بشري')
+  expect(await db.admissionApplication.findUniqueOrThrow({where:{id:appId(double,'legacy')}})).toMatchObject({studyModeChoice:selected.studyModeChoice,initialStudyModeChoice:selected.studyModeChoice})
   expect(await db.auditLog.count({where:{entityId:appId(double,'legacy'),action:'LEGACY_STUDY_MODE_SELECTED'}})).toBe(1)
 
   // Concurrent settlement vs choice using actual PostgreSQL payment writes.
