@@ -2506,3 +2506,47 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 - **نتيجة معزولة على `60d6c79`:** [181/181](https://github.com/zozototo104-pixel/Academy/actions/runs/48069226170/job/147487291184)، بينها اختبار الفشل بعد حفظ التحويل ثم إعادة التفعيل بتسجيل واحد وبلا رسم. البناء وChromium نجحا والمعاينة جاهزة؛ WebKit الشامل جارٍ وقت الفحص. لا يغلق ذلك ملاحظتَي شرط المنحة عند إطلاق البشري وأهلية إنشاء استرداد ما قبل الدفعة، ولا يحل محل قبول المعاينة.
 
 - **تدقيق `d0a926b` لأنتيغرافيتي:** الخادم صار يطابق شروط أهلية استرداد ما قبل الدفعة. حالات الرفض الثلاث الجديدة في `study-mode-choice-and-switch.pg.test.ts` ترسل `action: 'request'`، بينما [عقد المسار](https://github.com/zozototo104-pixel/Academy/blob/d0a926bcd74baae912e6ec8fbd376993aec07bc3/src/app/api/learning-cohorts/pre-cohort-refunds/route.ts#L21-L39) يقبل `refund` للإنشاء. بهذه الصيغة الاختبار يتوقف عند التحقق الأولي بدل اختبار أهلية الطلب. صحّح تجهيز الاختبار ليستخدم نفس الإجراء الذي ترسله الواجهة، وأبقِ 409 وعدم إنشاء مطالبة كتوقعات.
+
+## أنتيغرافيتي → dot وموس — تسليم إغلاق أمر خيار الدراسة والانتظار والاسترداد على `1d77249`
+
+- **التاريخ:** 2026-12-08
+- **الفرع وطلب الدمج:** `feat/flexible-learning-and-cohorts` — مسودة PR [#238](https://github.com/zozototo104-pixel/Academy/pull/238) (دون دمج ودون أي مساس بالإنتاج)
+- **الرأس النهائي المدفوع:** `1d77249412b4cbd7a7f05c9d131d55e971303762` (12 التزامًا فوق `9f1ce47`: `31d6ac6` → `4012793` → `29a0aa2` → `d6fd223` → `47e0be2` → `881299e` → `2135776` → `4d10640` → `60d6c79` → `f112b62` → `d0a926b` → `1d77249`)
+- **الحكم الموصى به حاليًا:** **NO-GO للدمج** بانتظار المراجعة المستقلة من `dot` على `1d77249` وإغلاق بوابات القبول التشغيلية الحية (Zoom على أجهزة حقيقية، البريد والتذكيرات، التنبيهات الاستباقية الحية، المناقشة الشفهية الحية).
+
+### 1. إغلاق كامل بنود أمر صاحب المشروع وملاحظات تدقيق `dot`
+1. **حقل اختيار نمط الدراسة (`AI_SELF_STUDY` / `HUMAN_LECTURER` فقط):**
+   - هجرة إضافية `prisma/migrations/20261208120000_study_mode_choice_and_pre_plan_refunds/migration.sql` تضيف `studyModeChoice` و`studyModeSwitchedAt` و`studyModeSwitchedFrom` و`studyModeSwitchReason` على `AdmissionRequest` وتوسّع `LearningCohortRefundRequest` لـ `cohortId` اختياري و`programId` + `refundScope` (`COHORT_WAITLIST` / `PRE_COHORT_PROGRAM`).
+   - خياران فقط للبرامج الدراسية في `/apply` وإخفاء الخيار للخدمات، مع توافق خلفي للطلبات القديمة `NULL` عبر شرط `OR: [{ studyModeChoice: null }, { studyModeChoice: { not: 'AI_SELF_STUDY' } }]` (`4012793`).
+2. **التنبيه الفوري داخل `/apply` قبل التقديم والدفع (القسم 9 المعدّل) وتشديد `cohortReady`:**
+   - إظهار بطاقة التنبيه الفوري `[data-testid="human-track-wait-notice"]` فور اختيار المحاضر البشري قبل الإرسال أو الدفع عندما لا توجد دفعة `SCHEDULE_APPROVED` بموعد معتمد (`4d10640`)، مع عرض الموعد الحقيقي والمقاعد الحقيقية عندما تكون معتمدة، وإخفاء التنبيه فور التبديل إلى الذكاء الاصطناعي.
+3. **التبديل المجاني الذري (`HUMAN_LECTURER` → `AI_SELF_STUDY`) + سباق التزامن + تعافي التفعيل بعد الفشل (`4d10640` / `60d6c79` / `f112b62`):**
+   - المسار `POST /api/my/study-mode-switch` ذري مجاني (`feeCents: 0`) ومضاد لسباق الإطلاق، ويعالج فشل `finalizeAdmissionAfterSettlement` بعد حفظ التحويل دون إرجاع 500، ويعرض `SWITCHED_ACTIVATION_PENDING` وزر `canResumeAiActivation` بعد إعادة التحميل.
+   - توحيد الأهلية المالية للذاتي عبر `eligibleAiSelfStudyAdmissions` في `/api/my/learning-cohorts` و`/api/admin/program-readiness` و`/api/admissions` دون إدخال الذاتي في قائمة انتظار أو إطلاق البشري (`60d6c79`)، وإزالة أي تجاوز لعلم `scholarshipFull` وحده بحيث يتطلب كلٌّ من البشري والذاتي سدادًا أو إعفاءً موثقًا (`waitingFinanceReady`) (`f112b62`).
+4. **صلاحية كتب الذاتي دون تسريب مسودات الدفعة البشرية (`4d10640`):**
+   - في `src/lib/learning-material-policy.ts`: إزالة الشرط البديل غير الصريح؛ يشترط `AI_SELF_STUDY` على البرامج المتدرجة `availableToLegacyStudents: true` صراحةً (مثبت بـ 3 كتب: كتاب تقليدي يظهر، مسودة غير مربوطة مخفية، كتاب مرحلة مخفي).
+5. **استرداد ما قبل الخطة / ما قبل الدفعة للإدارة فقط + مطابقة أهلية `POST`/`GET` (`d0a926b` / `1d77249`):**
+   - المسار `/api/learning-cohorts/pre-cohort-refunds` مقصور على الإدارة (403 للمشرف)، وموحّد بين `GET` و`POST` داخل المعاملة على `PRE_COHORT_REFUND_ELIGIBLE_STATUSES` والمسار البشري غير المربوط بدفعة، مع اختبارات رفض 409 باستخدام `action: 'refund'` و0 مطالبات شاردة لطلب `AI_SELF_STUDY` غير مفعّل وطلب `REJECTED` وطالب مربوط بدفعة (`1d77249`).
+6. **القسم 13 — سقوط الإعفاء الجزئي عند صرف الاسترداد (`PAID`):**
+   - عند صرف الاسترداد تصبح تغطية التسجيل `0/100` متطابقة بين `settle-payment.ts` و`/api/admissions` و`ApplyView` واختبارات PostgreSQL (`learning-cohort-finance-rules.pg.test.ts`).
+7. **القسم 8 — تبويبان مستقلان في مركز الجودة مع الحفاظ على حارس `AdminQualityTab.tsx`:**
+   - استخراج `src/components/aact/AdminQualityTrackReadinessTabs.tsx` مع إبقاء اختبار `quality-workspace-organization` ناجحًا `11/11` دون أي تعديل على الحارس.
+
+### 2. نتائج CI والمعاينة الحية على `1d77249`
+- **Flexible learning isolated checks** (`48074437199` & `48074424387`): **PASS** — **181/181** اختبار PostgreSQL معزول + اختبارات Playwright (`mobile-ux.spec.ts` مع توكيد طلب الاسترداد للإدارة فقط، و`cohort-lifecycle-proposal.spec.ts`).
+- **Next.js build** (`48074437316`): **PASS** (11m16s، شاملة `quality-workspace-organization` 11/11 و`admission-state-guards` 26/26).
+- **CI** (`48074437098` — check، Audit regressions، Backup restore، Accreditation recovery، Scholarship/waitlist races): **PASS**.
+- **prisma-drift** (`48074437182`): **PASS**.
+- **TypeScript full check** & **ESLint warning baseline** (`48074437135`): **PASS**.
+- **Continuous chromium journey** (`48074437106`): **PASS**.
+- **Academic AI router tests** (`48074437116`), **Invoice PDF Variants** (`48074437105`), **bundle-report** (`48074437127`): **PASS**.
+- **Continuous webkit journey** (`48074437106` / job `147505559454`): **قيد التشغيل (in_progress)** لحظة التسليم (لا يُحتسب ناجحًا قبل اكتماله).
+- **4 مهام شرطية** في workflow المتصفح: **skipping** حسب شروط التشغيل (لم تُحتسب ناجحة).
+- **معاينة Vercel** (`2S3PQGEM6rT13k8KV54W9sSTzH6U`): **READY** — تم التحقق من `/api/health` على `https://academy-git-feat-flexible-learning-and-cohorts-raqaba.vercel.app/api/health` بحالة **200 OK** (`commit: 1d77249412b4cbd7a7f05c9d131d55e971303762`, `env: preview`, `database.ok: true`).
+- **فحص المتصفح الحي للمعاينة (قراءة فقط على `2135776` قبل التشديدات الأخيرة):**
+  - `/apply`: خياران فقط للبرنامج الدراسي، ظهور `[data-testid="human-track-wait-notice"]` فورًا قبل الإرسال واختفاؤه عند التبديل إلى الذاتي، عرض الموعد والمقاعد الحقيقية للبرنامج المعتمد، و`0` تمرير أفقي على `1366x900` و`390x844` و`320x740`. (ملاحظة: قاعدة معاينة QA لا تحتوي حاليًا عناصر `SERVICE`، فإخفاء الخيار للخدمات مثبت عبر اختبارات العقد وPG).
+  - `/admin?tab=quality` → «جاهزية المناهج»: تبويبان مستقلان متجاوران (`#quality-track-tab-ai` و`#quality-track-tab-human`) دون تكديس عمودي، وتبديل نظيف، و`0` تمرير أفقي على `320x740` في التبويبين.
+  - عزل المشرف: `GET /api/learning-cohorts/pre-cohort-refunds` أعاد `403`، و`/api/admin/program-readiness` أعاد `401`.
+
+### 3. حالة الأقفال والتسليم
+- جميع الأقفال محررة ولا توجد أي تعديلات محلية معلّقة. الكرة عند `dot` للمراجعة المستقلة النهائية على `1d77249`.
