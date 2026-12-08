@@ -115,7 +115,7 @@ export async function POST(req:NextRequest){
         const data={programId:p.programId,supervisorId:actor.id,title:p.title,author:p.author||null,semester:p.semester??null,note:p.note||null,fileName:p.fileName,mimeType:p.mimeType||'application/octet-stream',size:p.size}
         if(row){
           if(row.supervisorId!==actor.id)throw new SubmissionError('التسليم غير موجود',404)
-          if(Object.entries(data).some(([k,v])=>row[k as keyof typeof row]!==v))throw new SubmissionError('معرّف رفع مستخدم لبيانات مختلفة')
+          if(Object.entries(data).some(([k,v])=>(k!=='mimeType'||row.status==='UPLOADING')&&row[k as keyof typeof row]!==v))throw new SubmissionError('معرّف رفع مستخدم لبيانات مختلفة')
           return {ok:true,submissionId:row.id,status:row.status}
         }
         await tx.supervisorBookSubmission.deleteMany({where:{supervisorId:actor.id,status:'UPLOADING',updatedAt:{lt:new Date(Date.now()-24*3600000)}}})
