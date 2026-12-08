@@ -346,7 +346,8 @@ export async function GET(req: NextRequest) {
         const bookIds = new Set(books.map((book: any) => book.id))
         // A traditional enrollment present at the snapshot can see its proven
         // units without gaining a later cohort's unpublished material.
-        const units = (Array.isArray(row.units) ? (canSeeStudyDetails ? row.units :
+        const units = (Array.isArray(row.units) ? (canSeeStudyDetails ? (user?.role === 'STUDENT' && row.learningPlan?.progressiveMaterialsEnabled
+          ? row.units.filter((unit: any) => bookIds.has(unit.sourceBookId)) : row.units) :
           legacyScopedStudy ? row.units.filter((unit: any) => bookIds.has(unit.sourceBookId)) : []) : [])
           .map(({ id, order, title }: any) => ({ id, order, title }))
         const assignments = canSeeStudyDetails && Array.isArray(row.assignments) ? row.assignments : []
