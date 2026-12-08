@@ -73,10 +73,24 @@ export async function GET(req:NextRequest){
     const download=req.nextUrl.searchParams.get('download')
     if(download){
       if(actor.role!=='ADMIN')return fail('تنزيل الملف المسلم من صلاحية الإدارة',403)
-      const row=await db.supervisorBookSubmission.findFirst({where:{id:download,status:{in:['SUBMITTED','RECEIVED','RETURNED']}},include:{chunks:{orderBy:{index:'asc'}}}})
+      const row=await db.supervisorBookSubmission.findFirst({where:{id:download,status:{in:['SUBMITTED','RECEIVED','RETURNED']}},select:{id:true,size:true,mimeType:true,fileName:true}})
       if(!row)return fail('الملف المسلم غير موجود',404)
-      const bytes=assemble(row)
-      return new NextResponse(new Uint8Array(bytes),{headers:{...headers,'Content-Type':row.mimeType,'Content-Length':String(bytes.length),'Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(row.fileName).replace(/'/g,'%27'),'X-Content-Type-Options':'nosniff'}})
+      const requested=req.nextUrl.searchParams.get('index')
+      let bytes:Buffer
+      if(requested!==null){
+        const index=Number(requested)
+        if(!/^[0-9]+$/.test(requested)||!Number.isSafeInteger(index)||index>=Math.ceil(row.size/CHUNK_BYTES))return fail('رقم جزء التنزيل غير صالح',400)
+        const chunk=await db.supervisorBookSubmissionChunk.findUnique({where:{submissionId_index:{submissionId:row.id,index}}})
+        if(!chunk||chunk.chunk.byteLength!==Math.min(CHUNK_BYTES,row.size-index*CHUNK_BYTES))return fail('جزء من الملف مفقود أو تالف',409)
+        bytes=Buffer.from(chunk.chunk)
+      }else{
+        // Never exceed the platform's buffered response limit. Large books
+        // use individually authenticated immutable chunks.
+        if(row.size>4*1024*1024)return fail('استخدم التنزيل المجزأ للملف الكبير',409)
+        const chunks=await db.supervisorBookSubmissionChunk.findMany({where:{submissionId:row.id},orderBy:{index:'asc'}})
+        bytes=assemble({...row,chunks})
+      }
+      return new NextResponse(new Uint8Array(bytes),{headers:{...headers,'Content-Type':requested===null?row.mimeType:'application/octet-stream','Content-Length':String(bytes.length),'Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(row.fileName).replace(/'/g,'%27'),'X-Content-Type-Options':'nosniff'}})
     }
     const [programs,submissions]=await Promise.all([
       actor.role==='ADMIN'?Promise.resolve([]):db.program.findMany({where:submissionPrograms(actor),select:{id:true,titleAr:true,semestersCount:true},orderBy:{titleAr:'asc'}}),
