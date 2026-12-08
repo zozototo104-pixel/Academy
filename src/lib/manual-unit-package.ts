@@ -24,6 +24,13 @@ const question = z.object({
   }
   if(!choice && (!q.modelAnswer || !q.rubric)) ctx.addIssue({code:'custom',message:'الإجابة النموذجية ومعايير التصحيح مطلوبة للسؤال المقالي والقصير'})
 })
+export const manualUnitGuide = z.object({
+    title:text(220),overview:text(4000),objectives:list(240,12),keyTerms:list(260,30),
+    sections:z.array(z.object({title:text(160),summary:text(3000),outcomes:list(240,12),pageRefs:z.array(text(80)).max(20).optional()})).min(1).max(20),
+    activities:list(500,20),discussionQuestions:list(500,20),
+    sourceKnowledgeIds:z.array(id).max(250).default([]),
+  })
+
 export const manualUnitPackage = z.object({
   programId:id,
   unitId:id.optional(),
@@ -32,12 +39,7 @@ export const manualUnitPackage = z.object({
   sourceBookId:id.nullable().optional(),
   objectives:list(240,12),
   content:z.array(z.object({heading:text(160),body:text(16000),pageRefs:z.array(text(80)).max(20).optional()})).min(1).max(12),
-  guide:z.object({
-    title:text(220),overview:text(4000),objectives:list(240,12),keyTerms:list(260,30),
-    sections:z.array(z.object({title:text(160),summary:text(3000),outcomes:list(240,12),pageRefs:z.array(text(80)).max(20).optional()})).min(1).max(20),
-    activities:list(500,20),discussionQuestions:list(500,20),
-    sourceKnowledgeIds:z.array(id).max(250).default([]),
-  }),
+  guide:manualUnitGuide,
   exam:z.object({title:text(220),passScore:z.number().int().min(1).max(100),questions:z.array(question).min(3).max(20)}),
   reviewedExam:z.boolean(),
   acknowledgeShared:z.literal(true),
