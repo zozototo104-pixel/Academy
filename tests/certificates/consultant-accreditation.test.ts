@@ -264,6 +264,15 @@ describe('manual accreditation issue', () => {
     expect(certificates.size).toBe(0)
   })
 
+  test('refuses approved agent with no category invoice at all (zero is manual pricing, not free)', async () => {
+    seedAgent()
+    const res = await certsRoute.POST(jsonReq({ action: 'issue-accreditation', agentId: 'agent-1' }))
+    expect(res.status).toBe(409)
+    const body = await res.json()
+    expect(body.error).toContain('بلا فاتورة رسوم فئة مسوّاة')
+    expect(certificates.size).toBe(0)
+  })
+
   test('refuses non-approved and non-accreditation agents', async () => {
     seedAgent({ status: 'PENDING' })
     const pending = await certsRoute.POST(jsonReq({ action: 'issue-accreditation', agentId: 'agent-1' }))

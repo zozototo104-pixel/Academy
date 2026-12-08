@@ -15,8 +15,9 @@ export type ManualAccreditationIssueResult =
   | { ok: false; error: string; status: number }
 
 // إصدار يدوي لشهادة اعتماد لطلب معتمد بلا شهادة صالحة. الحارس:
-// طلب اعتماد معتمد + رسوم فئة مسوّاة (مسددة أو معفاة بصفر) أو بلا
-// فاتورة فئة أصلاً (فئة صفرية) + لا شهادة اعتماد صالحة قائمة.
+// طلب اعتماد معتمد + فاتورة رسوم فئة مسوّاة فعلاً (مسددة أو معفاة
+// بصفر) + لا شهادة اعتماد صالحة قائمة. بلا فاتورة أصلاً لا إصدار:
+// صفر الإعدادات تسعير يدوي مش مجاني، فلا شهادة بلا إثبات دفع/إعفاء.
 // القفل على صف الطلب يمنع الإصدار المكرر المتزامن.
 export async function issueAccreditationCertificateManually(
   agentId: string,
@@ -41,8 +42,14 @@ export async function issueAccreditationCertificateManually(
     const settled = categoryPayments.some((pay: any) =>
       pay.status === 'PAID' ||
       (pay.status === 'WAIVED' && (pay.amountCents === 0 || pay.amount === 0)))
-    if (categoryPayments.length && !settled) {
-      return { ok: false, error: 'رسوم فئة الاعتماد غير مسوّاة بعد — لا إصدار قبل السداد أو الإعفاء', status: 409 }
+    if (!settled) {
+      return {
+        ok: false,
+        error: categoryPayments.length
+          ? 'رسوم فئة الاعتماد غير مسوّاة بعد — لا إصدار قبل السداد أو الإعفاء'
+          : 'لا إصدار بلا فاتورة رسوم فئة مسوّاة — أصدر الفاتورة/التسعير أولاً ثم سوِّها بالسداد أو الإعفاء',
+        status: 409,
+      }
     }
     const serial = await nextCertSerial()
     const certificate = await tx.certificate.create({

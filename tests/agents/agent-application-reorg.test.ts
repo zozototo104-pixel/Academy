@@ -598,6 +598,29 @@ describe('application-submission reorganization', () => {
     )).toBe(true)
   })
 
+  test('tiny manual amount that rounds to zero refuses; one cent invoices 0.01 with no certificate', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    createdPayments = []
+    createdCertificates = []
+    emailInvoices = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'QUALITY', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'PENDING', contractNo: null, certificates: [] }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const tiny = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED', manualAmount: 0.001 }) }))
+    expect(tiny.status).toBe(400)
+    expect((await tiny.json()).code).toBe('MANUAL_AMOUNT_REQUIRED')
+    expect(agentApp.status).toBe('PENDING')
+    expect(createdPayments).toHaveLength(0)
+    expect(createdCertificates).toHaveLength(0)
+    expect(emailInvoices).toHaveLength(0)
+
+    const cent = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED', manualAmount: 0.01 }) }))
+    expect(cent.status).toBe(200)
+    expect((await cent.json()).categoryInvoice.amount).toBe(0.01)
+    expect(createdPayments.find((p) => p.purpose === 'ACCREDITATION').amount).toBe(0.01)
+    expect(createdCertificates).toHaveLength(0)
+  })
+
   test('settle-payment certificate guard: only category-fee payment on an approved accreditation with no certificate', async () => {
     const { accreditationCertificateDue } = await import('@/lib/settle-payment')
     const agent = { status: 'APPROVED', kind: 'ACCREDITATION', certificates: [] }

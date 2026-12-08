@@ -272,14 +272,17 @@ export async function PATCH(req: NextRequest) {
           let amount = parseFloat(feeMap[fresh.accreditationType || ''] || '0')
           if (!(amount > 0)) {
             const manual = Number(manualAmount)
-            if (!Number.isFinite(manual) || manual <= 0 || manual > 1000000) {
+            // التقريب لسنتين أولاً: مبلغ صغير مثل 0.001 كان يقبل ثم
+            // يقرّب لفاتورة صفر — صفر مش تسعير. الحد الأدنى سنت واحد.
+            const rounded = Number.isFinite(manual) ? Math.round(manual * 100) / 100 : NaN
+            if (!Number.isFinite(manual) || manual > 1000000 || !(rounded >= 0.01)) {
               return {
-                error: 'رسوم هذه الفئة تُحدد يدوياً عند القبول — أدخل مبلغاً صحيحاً أكبر من صفر لتصدر الفاتورة به، ولا تُصدر الشهادة قبل السداد أو الإعفاء',
+                error: 'رسوم هذه الفئة تُحدد يدوياً عند القبول — أدخل مبلغاً صحيحاً لا يقل عن 0.01$ لتصدر الفاتورة به، ولا تُصدر الشهادة قبل السداد أو الإعفاء',
                 status: 400,
                 code: 'MANUAL_AMOUNT_REQUIRED',
               }
             }
-            amount = Math.round(manual * 100) / 100
+            amount = rounded
           }
           const owner = await tx.user.findUnique({ where: { email: fresh.email }, select: { id: true } })
           const categoryPayment = await tx.payment.create({
