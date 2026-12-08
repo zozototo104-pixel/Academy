@@ -13,7 +13,6 @@ export async function applyCohortLecturerAssignment(tx:Prisma.TransactionClient,
   if((existing?.revision??0)!==input.revision)throw new ScopeError('تغيّر التكليف؛ حدّث الصفحة',409)
   if(input.active){
     if(cohort.status==='CANCELLED')throw new ScopeError('لا يمكن التعيين في دفعة ملغاة',409)
-    if(cohort.plan.supervisorId===input.lecturerId)throw new ScopeError('مشرف الخطة يتابع دفعاته دون تكليف كمحاضر',400)
     if(!await tx.user.findFirst({where:{id:input.lecturerId,role:'SUPERVISOR',status:'ACTIVE'},select:{id:true}}))throw new ScopeError('اختر حساب محاضر نشطًا',400)
   } else if(!existing)throw new ScopeError('التكليف غير موجود',404)
   if(existing?.active===input.active)return existing
@@ -23,6 +22,6 @@ export async function applyCohortLecturerAssignment(tx:Prisma.TransactionClient,
   const body='برنامج «'+cohort.plan.program.titleAr+'» — دفعة «'+cohort.title+'».'
   await notifyLearningStaff(tx,cohort.plan.supervisorId,title,body)
   const lecturer=await tx.user.findUniqueOrThrow({where:{id:input.lecturerId},select:{email:true}})
-  if(!isAactTestEmail(lecturer.email))await tx.notification.create({data:{userId:input.lecturerId,type:'GENERAL',title,body,link:'supervisor'}})
+  if(input.lecturerId!==cohort.plan.supervisorId&&!isAactTestEmail(lecturer.email))await tx.notification.create({data:{userId:input.lecturerId,type:'GENERAL',title,body,link:'supervisor'}})
   return assignment
 }
