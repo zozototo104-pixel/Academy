@@ -28,7 +28,7 @@ export async function issueAccreditationCertificateManually(
       include: { certificates: true },
     })
     if (!agent) return { ok: false, error: 'طلب الاعتماد غير موجود', status: 404 }
-    if (agent.kind !== 'ACCREDITATION' || agent.status !== 'APPROVED') {
+    if (agent.kind !== 'ACCREDITATION' || agent.status !== 'APPROVED' || agent.revokedAt) {
       return { ok: false, error: 'الإصدار اليدوي لطلبات الاعتماد المعتمدة فقط', status: 409 }
     }
     if ((agent.certificates || []).some((c: any) => c.type === 'ACCREDITATION' && c.valid && !c.revokedAt)) {

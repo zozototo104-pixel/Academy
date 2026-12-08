@@ -506,6 +506,40 @@ describe('application-submission reorganization', () => {
     expect(createdCertificates).toHaveLength(1)
   })
 
+  test('revoked accreditation with a paid live invoice is refused — no resurrection certificate', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    createdPayments = [{ id: 'pay-old', agentId: 'app1', purpose: 'ACCREDITATION', status: 'PAID', invoiceNo: 'INV-OLD', amount: 350, description: 'رسوم اعتماد مستشار دولي — Test Org' }]
+    createdCertificates = []
+    emailInvoices = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'REVOKED', revokedAt: new Date(), contractNo: null, certificates: [{ id: 'c1', type: 'ACCREDITATION', valid: false, revokedAt: new Date() }] }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const res = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+    const body = await res.json()
+    expect(res.status).toBe(409)
+    expect(body.error).toContain('اعتماد مسحوب')
+    expect(agentApp.status).toBe('REVOKED')
+    expect(createdCertificates).toHaveLength(0)
+    expect(createdPayments).toHaveLength(1)
+    expect(emailInvoices).toHaveLength(0)
+  })
+
+  test('revoked accreditation with an unpaid live invoice is refused — no invoice, no email', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    createdPayments = [{ id: 'pay-old', agentId: 'app1', purpose: 'ACCREDITATION', status: 'UNPAID', invoiceNo: 'INV-OLD', amount: 350, description: 'رسوم اعتماد مستشار دولي — Test Org' }]
+    createdCertificates = []
+    emailInvoices = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'REVOKED', revokedAt: new Date(), contractNo: null, certificates: [{ id: 'c1', type: 'ACCREDITATION', valid: false, revokedAt: new Date() }] }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const res = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+    expect(res.status).toBe(409)
+    expect(agentApp.status).toBe('REVOKED')
+    expect(createdCertificates).toHaveLength(0)
+    expect(createdPayments).toHaveLength(1)
+    expect(emailInvoices).toHaveLength(0)
+  })
+
   test('two concurrent resume approvals yield one result and one invoice email', async () => {
     currentUser = { id: 'u1', role: 'STUDENT' }
     paidPurposes = ['ACCREDITATION_FEE']
@@ -575,6 +609,8 @@ describe('application-submission reorganization', () => {
     expect(accreditationCertificateDue({ ...paid, purpose: 'ACCREDITATION_FEE' }, agent)).toBe(false)
     expect(accreditationCertificateDue({ ...paid, purpose: 'APPLICATION_FEE' }, agent)).toBe(false)
     expect(accreditationCertificateDue(paid, { ...agent, status: 'PENDING' })).toBe(false)
+    expect(accreditationCertificateDue(paid, { ...agent, status: 'REVOKED' })).toBe(false)
+    expect(accreditationCertificateDue(paid, { ...agent, revokedAt: new Date() })).toBe(false)
     expect(accreditationCertificateDue(paid, { ...agent, kind: 'AGENCY' })).toBe(false)
     expect(accreditationCertificateDue(paid, { ...agent, certificates: [{ id: 'c1' }] })).toBe(false)
     expect(accreditationCertificateDue({ ...paid, agentId: null }, agent)).toBe(false)

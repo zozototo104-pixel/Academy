@@ -203,6 +203,11 @@ export async function PATCH(req: NextRequest) {
         if (fresh.status === 'APPROVED') {
           return { error: 'هذا الطلب معتمد أصلاً — لا تُنشأ فاتورة رسوم فئة ثانية', status: 409 }
         }
+        if (fresh.status === 'REVOKED' || fresh.revokedAt) {
+          // الاعتماد المسحوب لا يُبعث بزر القبول العادي ولا بمسار
+          // استئناف الفاتورة الحية — إعادة الاعتماد قرار مستقل/طلب جديد.
+          return { error: 'هذا اعتماد مسحوب — لا يُستأنف بزر القبول العادي، وإعادة الاعتماد تحتاج قراراً مستقلاً أو طلباً جديداً', status: 409 }
+        }
         if ((fresh.certificates || []).some((c: any) => c.type === 'ACCREDITATION' && c.valid && !c.revokedAt)) {
           return { error: 'توجد شهادة اعتماد صالحة لهذا الطلب أصلاً', status: 409 }
         }

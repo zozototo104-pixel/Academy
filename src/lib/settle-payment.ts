@@ -23,7 +23,7 @@ const ACC_TYPE_LABEL_SETTLE: Record<string, string> = {
 // تصدر شهادة أبداً؛ شهادات الطلاب من المسار الأكاديمي فقط.
 export function accreditationCertificateDue(
   payment: { purpose?: string | null; agentId?: string | null; status?: string | null; amount?: number | null; amountCents?: number | null },
-  agent: { status?: string | null; kind?: string | null; certificates?: unknown[] | null } | null,
+  agent: { status?: string | null; kind?: string | null; revokedAt?: unknown; certificates?: unknown[] | null } | null,
 ): boolean {
   const settled = payment.status === 'PAID' || (
     payment.status === 'WAIVED' &&
@@ -36,6 +36,7 @@ export function accreditationCertificateDue(
     settled &&
     !!agent &&
     agent.status === 'APPROVED' &&
+    !agent.revokedAt &&
     agent.kind === 'ACCREDITATION' &&
     !(agent.certificates && agent.certificates.length > 0)
   )
