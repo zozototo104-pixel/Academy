@@ -283,7 +283,7 @@ beforeAll(async () => {
         planRevision: 1,
         startPolicy: 'MANUAL',
         maximumStudents: 2,
-        scheduledStartAt: new Date(Date.now() + 7 * 86400_000),
+        scheduledStartAt: null,
       },
       {
         id: selfCohortId,
