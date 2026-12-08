@@ -62,7 +62,7 @@ pgTest('started attempt survives both application deletion routes and direct cas
     const unit=await createUnit('Started guard '+adminPath)
     expect((await start(unit)).status).toBe(200)
     expect((await remove(unit,adminPath)).status).toBe(409)
-    await expect(db.unit.delete({where:{id:unit.id}})).rejects.toThrow()
+    await expect((async()=>{await db.unit.delete({where:{id:unit.id}})})()).rejects.toMatchObject({code:'P2003'})
     expect(await db.examAttempt.count({where:{examId:unit.exam!.id,userId:student.id,status:'STARTED'}})).toBe(1)
   }
 })
