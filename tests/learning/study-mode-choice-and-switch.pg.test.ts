@@ -27,7 +27,13 @@ const studentBuddy = { id: tag + '-race2', role: 'STUDENT', name: 'Student Buddy
 const studentFault = { id: tag + '-fault1', role: 'STUDENT', name: 'Student Fault Recovery', email: tag + '-fault1@aact.test', emailVerifiedAt: new Date() }
 const studentUnpaidSwitch = { id: tag + '-unpaid1', role: 'STUDENT', name: 'Student Unpaid Switch', email: tag + '-unpaid1@aact.test', emailVerifiedAt: new Date() }
 
+const legacyStudents = ['human','ai','paid','explicit','started','refund','race','double','unprepared'].map(label => ({
+  id: tag+'-legacy-'+label, role:'STUDENT', name:'Legacy '+label, email:tag+'-legacy-'+label+'@aact.test', emailVerifiedAt:new Date(),
+}))
+const legacyProgramId = tag+'-legacy-program'
+
 const users = [
+  ...legacyStudents,
   admin,
   supervisor,
   studentAiUnprep,
@@ -346,7 +352,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (!url) return
-  const programIds = [unprepProgramId, humanPlanProgramId, selfStudyPlanProgramId, serviceProgramId]
+  const programIds = [unprepProgramId, humanPlanProgramId, selfStudyPlanProgramId, serviceProgramId, legacyProgramId]
   const userIds = users.map((u) => u.id)
   await db.auditLog.deleteMany({ where: { OR: [{ actorId: { in: userIds } }, { entityId: { in: programIds } }] } }).catch(() => {})
   await db.notification.deleteMany({ where: { userId: { in: userIds } } }).catch(() => {})
@@ -358,6 +364,7 @@ afterAll(async () => {
   await db.learningMaterialMilestone.deleteMany({ where: { programId: { in: programIds } } }).catch(() => {})
   await db.learningCohort.deleteMany({ where: { programId: { in: programIds } } }).catch(() => {})
   await db.programLearningPlan.deleteMany({ where: { programId: { in: programIds } } }).catch(() => {})
+  await db.tuitionInstallmentAppeal.deleteMany({ where: { userId: { in: userIds } } }).catch(() => {})
   await db.payment.deleteMany({ where: { userId: { in: userIds } } }).catch(() => {})
   const enrs = await db.enrollment.findMany({ where: { userId: { in: userIds } }, select: { id: true } }).catch(() => [])
   if (enrs.length) {
@@ -1172,4 +1179,121 @@ test('5) Post-switch activation fault recovery: preserves saved AI_SELF_STUDY + 
     where: { programId: humanPlanProgramId, cohortId: null, userId: { in: [studentUnpaidSwitch.id, studentHumanReady.id] } },
   })
   expect(strayClaims).toBe(0)
+})
+
+
+test('6) Legacy unpaid applications can choose either study mode once, preserving booking and installments, with no premature enrollment or race leak', async () => {
+  if (!url) return
+  const [human, ai, paid, explicit, started, refund, race, double, unprepared] = legacyStudents
+  await db.program.create({data:{
+    id:legacyProgramId,slug:legacyProgramId,titleAr:'Legacy choice fixture',description:'Synthetic legacy applications',
+    category:'DIPLOMA',active:true,price:500,maxStudyDays:365,registrationStatus:'OPEN',
+  }})
+  await db.programLearningPlan.create({data:{
+    programId:legacyProgramId,supervisorId:supervisor.id,status:'APPROVED',approvedAt:new Date(),
+    teachingMode:'HUMAN_LED',contentPolicy:'PRELOADED',startPolicy:'MANUAL',deferredEnrollmentEnabled:true,
+  }})
+  for (const student of legacyStudents) {
+    const id=appId(student,'legacy')
+    const programId=student===unprepared?unprepProgramId:legacyProgramId
+    await seedPaidAdmission({id,user:student,programId,programTitle:'Legacy fixture',studyModeChoice:student===explicit?'AI_SELF_STUDY':null})
+    if(student!==paid) await db.payment.update({where:{id:id+'-tui'},data:{status:'UNPAID',paidAt:null,receiptNo:null}})
+    await db.tuitionInstallmentAppeal.create({data:{
+      admissionId:id,userId:student.id,programId,requestedInitialAmount:100,
+      status:student===ai?'PENDING':'APPROVED',approvedInitialAmount:student===ai?null:100,
+      proposedSchedule:'Synthetic schedule',
+    }})
+  }
+  const choose=(student:typeof human,mode:'AI_SELF_STUDY'|'HUMAN_LECTURER',id=appId(student,'legacy'))=>{
+    actor=student
+    return switchApi.POST(new NextRequest('http://localhost/api/my/study-mode-switch',{
+      method:'POST',body:JSON.stringify({admissionId:id,targetMode:mode,legacyChoice:true}),
+    }))
+  }
+  const listChoices=async(student:typeof human)=>{
+    actor=student
+    const res=await myCohortsApi.GET()
+    expect(res.status).toBe(200)
+    return (await res.json()).legacyStudyChoices as {id:string;programId:string}[]
+  }
+  await db.enrollment.create({data:{userId:started.id,programId:unprepProgramId,status:'ACTIVE'}})
+  await db.learningCohortRefundRequest.create({data:{
+    programId:legacyProgramId,userId:refund.id,admissionId:appId(refund,'legacy'),dueCents:0,
+    reason:'Synthetic pending refund',requestedById:admin.id,status:'REQUESTED',
+  }})
+  for (const [student,mode] of [[human,'HUMAN_LECTURER'],[ai,'AI_SELF_STUDY']] as const) {
+    const id=appId(student,'legacy')
+    expect(await listChoices(student)).toEqual([expect.objectContaining({id,programId:legacyProgramId})])
+    const beforePayments=await db.payment.findMany({where:{admissionId:id},orderBy:{id:'asc'}})
+    const beforeAppeals=await db.tuitionInstallmentAppeal.findMany({where:{admissionId:id},orderBy:{id:'asc'}})
+    const res=await choose(student,mode)
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({studyModeChoice:mode,feeCents:0,alreadySelected:false})
+    expect(await db.admissionApplication.findUnique({where:{id}})).toMatchObject({
+      studyModeChoice:mode,initialStudyModeChoice:mode,status:'AWAITING_TUITION',
+      deferredStudyProgramId:mode==='HUMAN_LECTURER'?legacyProgramId:null,
+    })
+    expect(await db.payment.findMany({where:{admissionId:id},orderBy:{id:'asc'}})).toEqual(beforePayments)
+    expect(await db.tuitionInstallmentAppeal.findMany({where:{admissionId:id},orderBy:{id:'asc'}})).toEqual(beforeAppeals)
+    expect(await db.enrollment.count({where:{userId:student.id}})).toBe(0)
+    expect(await db.learningWaitingRegistration.count({where:{admissionId:id}})).toBe(0)
+    expect(await listChoices(student)).toEqual([])
+    expect((await (await choose(student,mode)).json()).alreadySelected).toBe(true)
+    expect((await choose(student,mode==='HUMAN_LECTURER'?'AI_SELF_STUDY':'HUMAN_LECTURER')).status).toBe(409)
+    expect(await db.auditLog.count({where:{entityId:id,action:'LEGACY_STUDY_MODE_SELECTED'}})).toBe(1)
+    if(mode==='HUMAN_LECTURER') {
+      actor=student
+      const body=await (await myCohortsApi.GET()).json()
+      expect(body.cohorts).toContainEqual(expect.objectContaining({admissionId:id,financiallyEligible:false,studyModeChoice:mode}))
+    }
+  }
+  for(const student of [paid,explicit,started,refund,unprepared]){
+    expect(await listChoices(student)).toEqual([])
+    expect((await choose(student,'HUMAN_LECTURER')).status).toBe(409)
+  }
+  expect((await choose(ai,'HUMAN_LECTURER',appId(race,'legacy'))).status).toBe(404)
+
+  // Later normal settlement, not selection, activates AI and queues human.
+  for(const [student,mode] of [[human,'HUMAN_LECTURER'],[ai,'AI_SELF_STUDY']] as const) {
+    const id=appId(student,'legacy')
+    await db.payment.update({where:{id:id+'-tui'},data:{status:'PAID',paidAt:new Date(),receiptNo:'REC-LATER-'+id}})
+    await settlePayment.finalizeAdmissionAfterSettlement(db,id,{source:'PAYMENT',resume:true})
+    const enrollment=await db.enrollment.findUnique({where:{userId_programId:{userId:student.id,programId:legacyProgramId}}})
+    const waiting=await db.learningWaitingRegistration.findUnique({where:{admissionId:id}})
+    if(mode==='HUMAN_LECTURER'){
+      expect(enrollment).toBeNull()
+      expect(waiting).toMatchObject({activatedAt:null,releasedAt:null})
+    }else{
+      expect(enrollment).toMatchObject({status:'ACTIVE',studyMode:'AI_SELF_STUDY'})
+      expect(waiting).toBeNull()
+    }
+  }
+
+  // Concurrent opposing choices: exactly one initial choice and one audit.
+  const [one,two]=await Promise.all([choose(double,'AI_SELF_STUDY'),choose(double,'HUMAN_LECTURER')])
+  expect([one.status,two.status].sort()).toEqual([200,409])
+  expect(await db.auditLog.count({where:{entityId:appId(double,'legacy'),action:'LEGACY_STUDY_MODE_SELECTED'}})).toBe(1)
+
+  // Concurrent settlement vs choice using actual PostgreSQL payment writes.
+  const raceId=appId(race,'legacy')
+  const [selection]=await Promise.all([
+    choose(race,'HUMAN_LECTURER'),
+    (async()=>{
+      await db.payment.update({where:{id:raceId+'-tui'},data:{status:'PAID',paidAt:new Date(),receiptNo:'REC-RACE-'+raceId}})
+      await settlePayment.finalizeAdmissionAfterSettlement(db,raceId,{source:'PAYMENT',resume:true})
+    })(),
+  ])
+  expect([200,409]).toContain(selection.status)
+  const saved=await db.admissionApplication.findUniqueOrThrow({where:{id:raceId}})
+  const enrollment=await db.enrollment.findUnique({where:{userId_programId:{userId:race.id,programId:legacyProgramId}}})
+  const waiting=await db.learningWaitingRegistration.findUnique({where:{admissionId:raceId}})
+  if(selection.status===200){
+    expect(saved.studyModeChoice).toBe('HUMAN_LECTURER')
+    expect(enrollment).toBeNull()
+    expect(waiting).toMatchObject({activatedAt:null,releasedAt:null})
+  }else{
+    expect(saved.studyModeChoice).toBeNull()
+    expect(enrollment).toMatchObject({status:'ACTIVE'})
+    expect(waiting).toBeNull()
+  }
 })
