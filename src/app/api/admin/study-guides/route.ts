@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { audit } from '@/lib/notify'
+import { manualUnitGuide } from '@/lib/manual-unit-package'
 import { buildUnitStudyGuideDraft, type UnitContentSection } from '@/lib/outline-units'
 import { withTimedResponse, withTiming } from '@/lib/timing'
 
@@ -381,16 +382,32 @@ export async function PATCH(req: NextRequest) {
     if (body.status !== undefined && ['DRAFT', 'PUBLISHED', 'ARCHIVED'].includes(String(body.status).toUpperCase())) data.status = String(body.status).toUpperCase()
     const existing = await db.programStudyGuide.findUnique({
       where: { id },
-      select: { programId: true, status: true, sourceKnowledgeIds: true, sections: true },
+      select: { programId: true, unitId: true, generatedBy: true, status: true, title: true, overview: true, objectives: true, keyTerms: true, activities: true, discussionQuestions: true, sourceKnowledgeIds: true, sections: true },
     })
     if (!existing) return NextResponse.json({ error: 'دليل الدراسة غير موجود' }, { status: 404 })
     const isPublishingOrRevisingReferences = (data.status === 'PUBLISHED' ||
       (existing.status === 'PUBLISHED' && (data.sourceKnowledgeIds !== undefined || data.sections !== undefined)))
     if (isPublishingOrRevisingReferences) {
-      await assertStudyGuideReferences(existing.programId, {
-        sourceKnowledgeIds: data.sourceKnowledgeIds ?? existing.sourceKnowledgeIds,
-        sections: data.sections ?? existing.sections,
-      })
+      const refs = data.sourceKnowledgeIds ?? existing.sourceKnowledgeIds
+      const sections = data.sections ?? existing.sections
+      if (existing.generatedBy === 'MANUAL_UNIT' && existing.unitId) {
+        // A genuinely human-authored guide may be published by administration
+        // without invented AI knowledge IDs. Existing AI/source-derived guides
+        // retain the original source verification contract.
+        const complete = manualUnitGuide.safeParse({
+          title: data.title ?? existing.title, overview: data.overview ?? existing.overview,
+          objectives: parseArray(data.objectives ?? existing.objectives),
+          keyTerms: parseArray(data.keyTerms ?? existing.keyTerms),
+          activities: parseArray(data.activities ?? existing.activities),
+          discussionQuestions: parseArray(data.discussionQuestions ?? existing.discussionQuestions),
+          sections: parseArray(sections), sourceKnowledgeIds: parseArray(refs),
+        })
+        if (!complete.success) throw new Error('STUDY_GUIDE_MANUAL_INCOMPLETE')
+        const hasRefs = parseArray(refs).length || parseArray(sections).some(s => parseArray(s?.sourceKnowledgeIds).length || s?.sourceReviewRequired === true)
+        if (hasRefs) await assertStudyGuideReferences(existing.programId, { sourceKnowledgeIds: refs, sections })
+      } else {
+        await assertStudyGuideReferences(existing.programId, { sourceKnowledgeIds: refs, sections })
+      }
     }
     const guide = await withTiming('db_study_guides_patch_update', () => db.programStudyGuide.update({ where: { id }, data }))
     return NextResponse.json({ guide: mapGuide(guide) })
