@@ -1,6 +1,7 @@
 import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { canReadStudyUnitSource } from '@/lib/learning-material-policy'
 import { requireUser } from '@/lib/auth'
 import { EXAM_ATTEMPT_POLICY_SINCE, getExamMaxAttempts } from '@/lib/exam-attempt-policy'
 import { submissionWindowCheck, windowContextFor } from '@/lib/semester-lifecycle'
@@ -31,7 +32,7 @@ export async function GET(req: NextRequest) {
     if (exam.status !== 'READY') return NextResponse.json({ error: 'اختبار الوحدة غير منشور لأنه يحتوي أسئلة تحتاج مراجعة.' }, { status: 403 })
 
     const enrollment = await db.enrollment.findUnique({
-      include: { program: { select: studyPeriodFields } },
+      include: { program: { select: { ...studyPeriodFields, learningPlan: { select: { progressiveMaterialsEnabled: true } } } } },
       where: { userId_programId: { userId: user.id, programId: exam.unit.programId } },
     })
     if (!enrollment) return NextResponse.json({ error: 'يجب التسجيل في البرنامج أولاً' }, { status: 403 })
@@ -52,6 +53,9 @@ export async function GET(req: NextRequest) {
       select: { id: true },
     })
     if (!hasStarted) {
+      if (!await canReadStudyUnitSource(db, user.id, exam.unit, enrollment.program?.learningPlan)) {
+        return NextResponse.json({ error: 'امتحان الوحدة ليس ضمن المواد المتاحة لك حاليًا', code: 'UNIT_SOURCE_NOT_RELEASED' }, { status: 403 })
+      }
       const ctx = await windowContextFor(db, user.id, exam.unit.programId)
       if (ctx) {
         const verdict = await submissionWindowCheck(db, {
