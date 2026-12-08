@@ -1774,6 +1774,43 @@ model StudentFollowUpLog {
   @@index([enrollmentId, createdAt])
 }
 
+// Private handoff to administration; never a Book or a knowledge-bank source.
+model SupervisorBookSubmission {
+  id              String   @id @default(cuid())
+  supervisorId    String
+  programId       String
+  title           String
+  author          String?
+  semester        Int?
+  note            String?
+  fileName        String
+  mimeType        String
+  size            Int
+  storageProvider String?
+  storageKey      String?
+  status          String   @default("UPLOADING")
+  adminNote       String?
+  resolvedById    String?
+  resolvedAt      DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  chunks          SupervisorBookSubmissionChunk[]
+
+  @@index([supervisorId, status])
+  @@index([programId, status, createdAt])
+  @@index([status, createdAt])
+}
+
+model SupervisorBookSubmissionChunk {
+  submissionId String
+  submission   SupervisorBookSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  index        Int
+  chunk        Bytes
+  createdAt    DateTime @default(now())
+
+  @@id([submissionId, index])
+}
+
 // اقتراحات المشرف البشري على الوحدات: المشرف يقترح فقط (إضافة/تعديل/حذف/ملاحظة)
 // والإدارة تقرر — لا تغيير مباشر منه على بنية الوحدات أبدًا.
 model SupervisorUnitProposal {
