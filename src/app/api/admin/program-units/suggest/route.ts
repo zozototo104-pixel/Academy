@@ -5,6 +5,7 @@ import { geminiCompleteJson, geminiLastTextResult } from '@/lib/gemini'
 import { audit } from '@/lib/notify'
 import { textAiDiagnostics } from '@/lib/text-ai'
 import { planOutlineUnitsFromSections, safeReplaceDraftUnitWhere, summarizeReplaceUnitProtection } from '@/lib/outline-units'
+import { lockUnitDeletion, deleteUnusedUnitPackage, UnitDeletionError, unitMutationConflict } from '@/lib/unit-deletion-protection'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300
@@ -674,8 +675,20 @@ export async function POST(req: NextRequest) {
         },
       })
       replaceProtection = summarizeReplaceUnitProtection(unitsBeforeReplace)
-      const deleted = await tx.unit.deleteMany({ where: safeReplaceDraftUnitWhere(programId) })
-      replaceProtection.deleted = deleted.count
+      const candidates = await tx.unit.findMany({ where: safeReplaceDraftUnitWhere(programId), select: { id: true }, orderBy: { id: 'asc' } })
+      replaceProtection.deleted = 0
+      for (const candidate of candidates) {
+        const current = await lockUnitDeletion(tx, programId, candidate.id)
+        // A student may have started an attempt since the initial candidate
+        // query. Recheck under the exam lock instead of cascading its history.
+        if (current.exam?._count.attempts) {
+          replaceProtection.keptWithAttempts++
+          continue
+        }
+        if (current.status !== 'DRAFT' || !await tx.unit.findFirst({ where: { id: current.id, ...safeReplaceDraftUnitWhere(programId) }, select: { id: true } })) continue
+        await deleteUnusedUnitPackage(tx, programId, current)
+        replaceProtection.deleted++
+      }
       const remainingOrder = await tx.unit.aggregate({ where: { programId }, _max: { order: true } })
       orderOffset = Number(remainingOrder._max.order || 0)
     }
@@ -754,6 +767,8 @@ export async function POST(req: NextRequest) {
     if (e?.message === 'UNIT_PLAN_STALE_RETRY') {
       return NextResponse.json({ error: 'تغيرت وحدات البرنامج أثناء التوليد؛ لم يُحفظ أي تغيير جزئي. حدّث الصفحة وأعد المراجعة.', code: 'UNIT_PLAN_STALE_RETRY' }, { status: 409 })
     }
+    if (e instanceof UnitDeletionError) return NextResponse.json({ error: e.message }, { status: e.status })
+    if (unitMutationConflict(e)) return NextResponse.json({ error: 'تغيّر المحتوى أو بدأ طالب محاولة؛ لم يُستبدل أي محتوى جزئيًا.', code: 'UNIT_PLAN_STALE_RETRY' }, { status: 409 })
     console.error('suggest program units error:', e)
     return NextResponse.json({ error: 'تعذر اقتراح وحدات البرنامج من الكتب وبنك المعرفة' }, { status: 500 })
   }
