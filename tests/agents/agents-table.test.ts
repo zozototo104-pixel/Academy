@@ -88,7 +88,9 @@ describe('agents tab — Pattern A table + detail (presentation only)', () => {
   })
 
   test('frozen surfaces: toolbar, fetch, actions and pager counts are unchanged', () => {
-    expect(count('setAppStatus')).toBe(4)
+    // 6 بعد تسعير يدوي عند صفر (إعادة قبول بالمبلغ) وزر قبول
+    // لاستئناف طلب اعتماد غير معتمد على فاتورته الحية (2026-12-08).
+    expect(count('setAppStatus')).toBe(6)
     expect(count('revokeApp')).toBe(2)
     expect(count('openAgentPreview')).toBe(4)
     expect(count('/api/admin/applications')).toBe(2)

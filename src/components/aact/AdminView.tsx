@@ -939,6 +939,26 @@ export function AdminView() {
                 : `حالة الطلب أصبحت: ${label}`,
       })
     } catch (e: any) {
+      // فئة مضبوطة على صفر = تسعير يدوي عند القبول: الخادم يطلب
+      // المبلغ، فنأخذه من الإدارة ونعيد القبول به — بلا مبلغ لا فاتورة
+      // ولا شهادة.
+      if (status === 'APPROVED' && e?.code === 'MANUAL_AMOUNT_REQUIRED' && extra?.manualAmount === undefined) {
+        const entered = await promptAction({
+          title: 'تسعير يدوي لرسوم الاعتماد',
+          description: 'رسوم هذه الفئة تُحدد يدوياً عند القبول. أدخل المبلغ بالدولار لتصدر الفاتورة به، وتُصدر الشهادة بعد السداد أو الإعفاء.',
+          fieldLabel: 'المبلغ ($)',
+          defaultValue: '',
+          confirmLabel: 'قبول وإصدار الفاتورة',
+        })
+        if (entered === null) return
+        const manualAmount = Number(String(entered).trim())
+        if (!Number.isFinite(manualAmount) || manualAmount <= 0) {
+          toast({ title: 'مبلغ غير صالح', description: 'أدخل مبلغاً صحيحاً أكبر من صفر.', variant: 'destructive' })
+          return
+        }
+        await setAppStatus(id, status, { ...(extra || {}), manualAmount })
+        return
+      }
       toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
     }
   }
@@ -1990,6 +2010,12 @@ export function AdminView() {
                       )}
                       {a.status !== 'PENDING' && a.status !== 'APPROVED' && (
                         <div className="grid w-full grid-cols-1 gap-2 sm:w-40">
+                          {/* طلب اعتماد غير معتمد يستأنف على فاتورته الحية إن وجدت */}
+                          {a.kind === 'ACCREDITATION' && !submittedByStaff && (
+                            <Button size="sm" onClick={() => setAppStatus(a.id, 'APPROVED')} className="bg-emerald-600 font-bold text-white hover:bg-emerald-700">
+                              <CheckCircle2 className="ml-1 h-3.5 w-3.5" /> قبول
+                            </Button>
+                          )}
                           <Button size="sm" variant="outline" onClick={() => openAgentPreview(a.id)} className="border-[#c9a227]/50 font-bold text-[#a8841a] hover:bg-[#fff7df]">
                             <Eye className="ml-1 h-3.5 w-3.5" /> معاينة
                           </Button>

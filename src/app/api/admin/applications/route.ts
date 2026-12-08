@@ -120,13 +120,16 @@ export async function GET(req: NextRequest) {
 
 // PATCH /api/admin/applications — تحديث حالة الطلب
 // عند القبول: وكالة → بعد سداد رسوم التقديم، عقد سنة بعمولة من الإعدادات |
-// اعتماد → بعد سداد رسوم التقديم، فاتورة رسوم فئة من الإعدادات فقط،
-// والشهادة لا تُصدر إلا عند سداد فاتورة الفئة (إصدار تلقائي في تسوية
-// الدفع) — إلا فئة الجودة بمبلغ 0 فشهادتها فورية لعدم وجود فاتورة.
+// اعتماد → بعد سداد رسوم التقديم، فاتورة رسوم فئة من الإعدادات، والشهادة
+// لا تُصدر إلا عند سداد فاتورة الفئة (إصدار تلقائي في تسوية الدفع).
+// فئة مضبوطة على 0 تعني تسعيراً يدوياً عند القبول (قرار حارس
+// 2026-12-08: «تسعيرة مش مجاني») — الإدارة تُدخل المبلغ فتصدر فاتورة
+// به، ولا شهادة قبل السداد/الإعفاء. طلب غير معتمد ومعه فاتورة فئة حية
+// يستأنف على نفس الفاتورة بدل أن يعلق مرفوضاً للأبد.
 export async function PATCH(req: NextRequest) {
   try {
     const admin = await requireAdmin()
-    const { id, status, exclusive, revokedReason, revocationAcknowledged } = await req.json()
+    const { id, status, exclusive, revokedReason, revocationAcknowledged, manualAmount } = await req.json()
     if (!id || !['PENDING', 'APPROVED', 'REJECTED', 'REVOKED'].includes(status)) {
       return NextResponse.json({ error: 'بيانات غير صحيحة' }, { status: 400 })
     }
@@ -185,10 +188,11 @@ export async function PATCH(req: NextRequest) {
     if (status === 'APPROVED' && app.kind === 'ACCREDITATION') {
       // قبول الاعتماد ذرّي تحت قفل صف الطلب: إعادة القبول قبل تسوية
       // فاتورة الفئة كانت تنشئ فاتورة ACCREDITATION ثانية وإيميلاً
-      // ثانياً كل مرة (لا عقد ولا شهادة بعد فيحرس التكرار القديم لا
-      // يمسكها). الآن: المعتمد أصلاً أو صاحب فاتورة فئة حية يُرفض
-      // 409، والقفل يجعل القبولين المتزامنين واحداً ناجحاً فقط.
-      // الإيميل بعد نجاح المعاملة حتى لا يصل عن فاتورة لم تُحفظ.
+      // ثانياً كل مرة. الآن: المعتمد أصلاً أو صاحب شهادة صالحة يُرفض
+      // 409، وغير المعتمد صاحب فاتورة فئة حية يستأنف على نفس
+      // الفاتورة برقمها (إعادة إرسال إيميلها إن غير مدفوعة، وإصدار
+      // الشهادة مرة واحدة إن مدفوعة/معفاة)، والقفل يجعل القبولين
+      // المتزامنين نتيجة واحدة فقط. الإيميل بعد نجاح المعاملة.
       const outcome: any = await db.$transaction(async (tx: any) => {
         await tx.$queryRaw`SELECT id FROM "AgentApplication" WHERE id = ${id} FOR UPDATE`
         const fresh = await tx.agentApplication.findUnique({
@@ -199,16 +203,13 @@ export async function PATCH(req: NextRequest) {
         if (fresh.status === 'APPROVED') {
           return { error: 'هذا الطلب معتمد أصلاً — لا تُنشأ فاتورة رسوم فئة ثانية', status: 409 }
         }
-        const liveInvoice = await tx.payment.findFirst({
-          where: { agentId: id, purpose: 'ACCREDITATION', status: { notIn: ['CANCELLED', 'REFUNDED'] } },
-          select: { invoiceNo: true, status: true },
-        })
-        if (liveInvoice) {
-          return { error: `توجد فاتورة رسوم فئة قائمة لهذا الطلب (${liveInvoice.invoiceNo}) — لا تُنشأ فاتورة ثانية`, status: 409 }
-        }
         if ((fresh.certificates || []).some((c: any) => c.type === 'ACCREDITATION' && c.valid && !c.revokedAt)) {
           return { error: 'توجد شهادة اعتماد صالحة لهذا الطلب أصلاً', status: 409 }
         }
+        const liveInvoice = await tx.payment.findFirst({
+          where: { agentId: id, purpose: 'ACCREDITATION', status: { notIn: ['CANCELLED', 'REFUNDED'] } },
+          select: { invoiceNo: true, status: true, amount: true, description: true },
+        })
         // قاعدة رسمية: لا قبول اعتماد قبل سداد رسوم تقديم الاعتماد (من الإعدادات)
         // أو إعفائها المعتمد — كما في بوابة قبول الطالب (PAID أو WAIVED).
         const feeSettled = await tx.payment.findFirst({
@@ -218,21 +219,63 @@ export async function PATCH(req: NextRequest) {
           const applicationFee = await getSettingNum('FEE_ACC_APPLICATION')
           return { error: `لا يمكن إصدار الاعتماد قبل سداد صاحب الطلب رسوم التقديم (${applicationFee}$) — راجع تبويب «طلبات الاعتماد» للحالة`, status: 400 }
         }
-        // اعتماد: فاتورة رسوم الفئة من الإعدادات فقط — الشهادة لا تُصدر هنا،
-        // بل تلقائياً عند سداد فاتورة الفئة (تسوية الدفع). فئة بمبلغ 0
-        // (جودة افتراضياً) لا فاتورة لها فشهادتها فورية.
-        const settings = await getSettings()
-        const feeMap: Record<string, string> = {
-          COMPANY: settings.FEE_ACC_COMPANY || '1000',
-          CONSULTANT: settings.FEE_ACC_CONSULTANT || '350',
-          TRAINER: settings.FEE_ACC_TRAINER || '200',
-          QUALITY: settings.FEE_ACC_QUALITY || '0',
-        }
-        const amount = parseFloat(feeMap[fresh.accreditationType || ''] || '0')
         let invoice: { invoiceNo: string; amount: number } | null = null
         let serial: string | null = null
         let invoiceEmail: any = null
-        if (amount > 0) {
+        const issueCertificate = async () => {
+          serial = await nextCertSerial()
+          await tx.certificate.create({
+            data: {
+              serial,
+              qrToken: randomBytes(16).toString('hex'),
+              type: 'ACCREDITATION',
+              holderName: accreditationHolderName(fresh),
+              program: ACC_TYPE_LABEL[fresh.accreditationType || ''] || 'اعتماد دولي',
+              country: fresh.country,
+              agentId: fresh.id,
+            },
+          })
+        }
+        if (liveInvoice) {
+          // استئناف طلب عالق على نفس الفاتورة: لا فاتورة ثانية أبداً.
+          // مسددة/معفاة (بنفس تعريف تسوية الدفع) → شهادة مرة واحدة؛
+          // غير مسددة → اعتماد وإعادة إرسال إيميل نفس الفاتورة.
+          const settled = liveInvoice.status === 'PAID' || (liveInvoice.status === 'WAIVED' && Number(liveInvoice.amount) === 0)
+          if (settled) {
+            await issueCertificate()
+          } else {
+            invoice = { invoiceNo: liveInvoice.invoiceNo, amount: Number(liveInvoice.amount) }
+            invoiceEmail = {
+              name: fresh.repName,
+              kind: 'ACCREDITATION',
+              invoiceNo: invoice.invoiceNo,
+              amount: invoice.amount,
+              description: liveInvoice.description || `رسوم ${ACC_TYPE_LABEL[fresh.accreditationType || '']} — ${fresh.orgName}`,
+            }
+          }
+        } else {
+          // فاتورة رسوم الفئة من الإعدادات — الشهادة عند سدادها فقط.
+          // مبلغ إعداد صفر = تسعير يدوي عند القبول، مش مجاني: بلا
+          // مبلغ يدوي صالح يُرفض القبول ولا يصدر شيء.
+          const settings = await getSettings()
+          const feeMap: Record<string, string> = {
+            COMPANY: settings.FEE_ACC_COMPANY || '1000',
+            CONSULTANT: settings.FEE_ACC_CONSULTANT || '350',
+            TRAINER: settings.FEE_ACC_TRAINER || '200',
+            QUALITY: settings.FEE_ACC_QUALITY || '0',
+          }
+          let amount = parseFloat(feeMap[fresh.accreditationType || ''] || '0')
+          if (!(amount > 0)) {
+            const manual = Number(manualAmount)
+            if (!Number.isFinite(manual) || manual <= 0 || manual > 1000000) {
+              return {
+                error: 'رسوم هذه الفئة تُحدد يدوياً عند القبول — أدخل مبلغاً صحيحاً أكبر من صفر لتصدر الفاتورة به، ولا تُصدر الشهادة قبل السداد أو الإعفاء',
+                status: 400,
+                code: 'MANUAL_AMOUNT_REQUIRED',
+              }
+            }
+            amount = Math.round(manual * 100) / 100
+          }
           const owner = await tx.user.findUnique({ where: { email: fresh.email }, select: { id: true } })
           const categoryPayment = await tx.payment.create({
             data: {
@@ -255,25 +298,12 @@ export async function PATCH(req: NextRequest) {
             amount: invoice.amount,
             description: categoryPayment.description,
           }
-        } else {
-          serial = await nextCertSerial()
-          await tx.certificate.create({
-            data: {
-              serial,
-              qrToken: randomBytes(16).toString('hex'),
-              type: 'ACCREDITATION',
-              holderName: accreditationHolderName(fresh),
-              program: ACC_TYPE_LABEL[fresh.accreditationType || ''] || 'اعتماد دولي',
-              country: fresh.country,
-              agentId: fresh.id,
-            },
-          })
         }
         const row = await tx.agentApplication.update({ where: { id }, data: { status: 'APPROVED' } })
         return { updated: row, categoryInvoice: invoice, certSerial: serial, invoiceEmail }
       })
       if (outcome.error) {
-        return NextResponse.json({ error: outcome.error }, { status: outcome.status })
+        return NextResponse.json({ error: outcome.error, ...(outcome.code ? { code: outcome.code } : {}) }, { status: outcome.status })
       }
       updated = outcome.updated
       categoryInvoice = outcome.categoryInvoice
