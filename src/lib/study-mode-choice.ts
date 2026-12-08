@@ -1,3 +1,44 @@
+import type { Prisma } from '@prisma/client'
+
+// A legacy ordinary application never recorded either an explicit choice
+// or deferred-study consent. Only a prepared, enabled human track may
+// offer a new choice; a settled tuition invoice or prior study disqualifies.
+export function legacyStudyChoiceWhere(userId: string): Prisma.AdmissionApplicationWhereInput {
+  return {
+    userId,
+    studyModeChoice: null,
+    initialStudyModeChoice: null,
+    studyModeSwitchedAt: null,
+    deferredStudyProgramId: null,
+    learningWaitingRegistration: null,
+    scholarshipFull: false,
+    status: { in: ['AWAITING_FEE', 'UNDER_REVIEW', 'DOCUMENTS_NEED_REPLACEMENT', 'AWAITING_TUITION'] },
+    user: { is: { role: 'STUDENT', status: 'ACTIVE', enrollments: { none: {
+      status: { in: ['ACTIVE', 'SUPERVISOR_ASSIGNED', 'THESIS', 'COMPLETED', 'CERTIFIED', 'EXPIRED'] },
+    } } } },
+    programRef: { is: {
+      active: true,
+      category: { not: 'SERVICE' },
+      learningPlan: { is: {
+        status: 'APPROVED',
+        deferredEnrollmentEnabled: true,
+        teachingMode: { in: ['HUMAN_LED', 'HYBRID'] },
+        supervisor: { role: 'SUPERVISOR', status: 'ACTIVE' },
+      } },
+    } },
+    payments: { none: {
+      purpose: { in: ['TUITION', 'TUITION_INSTALLMENT'] },
+      OR: [{ status: { in: ['PAID', 'WAIVED'] } }, { paidAt: { not: null } }],
+    } },
+    // A broken tuition-stage application with no invoice at all cannot
+    // prove that payment/activation has not already occurred.
+    OR: [
+      { status: { not: 'AWAITING_TUITION' } },
+      { payments: { some: { purpose: { in: ['TUITION', 'TUITION_INSTALLMENT'] }, status: 'UNPAID' } } },
+    ],
+  }
+}
+
 export const STUDENT_STUDY_MODES = {
   AI_SELF_STUDY: 'AI_SELF_STUDY',
   HUMAN_LECTURER: 'HUMAN_LECTURER',
