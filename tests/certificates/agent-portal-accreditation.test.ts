@@ -135,7 +135,7 @@ describe('portal view branching', () => {
 
 describe('portal certificate mapping', () => {
   test('never leaks storage keys, exposes card presence only', () => {
-    const mapped = lib.mapPortalCertificate(certificates.get('cert-1'))
+    const mapped = lib.mapPortalCertificate(certificates.get('cert-1')!)
     const json = JSON.stringify(mapped)
     expect(json).not.toContain('uploadedFileKey')
     expect(json).not.toContain('stampedFileKey')
@@ -150,7 +150,7 @@ describe('portal certificate mapping', () => {
   })
 
   test('no card uploaded means no card metadata', () => {
-    const mapped = lib.mapPortalCertificate(certificates.get('cert-2'))
+    const mapped = lib.mapPortalCertificate(certificates.get('cert-2')!)
     expect(mapped.hasConsultantCard).toBe(false)
     expect(mapped.consultantCardFileName).toBeNull()
     expect(mapped.consultantCardMime).toBeNull()
