@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { api, getToken } from '@/lib/store'
-import { shouldFallbackToMultipartUpload } from '@/lib/accreditation-certificate'
+import { canUploadCertificateFile, shouldFallbackToMultipartUpload } from '@/lib/accreditation-certificate'
 import { ThesisFileReport, type ArchivedThesisFile } from '@/components/aact/ThesisFileReport'
 import { AdminThesisExtensions } from '@/components/aact/ThesisExtensions'
 import { StaffThesisTitles } from '@/components/aact/StaffThesisTitles'
