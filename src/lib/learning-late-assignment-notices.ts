@@ -110,7 +110,7 @@ export async function recordLateAssignmentNotices(
   const progression = assignment.semester > 1 ? await import('./progression') : null
 
   const title = 'واجب متأخر لم يُسلَّم'
-  const body = `برنامج «${assignment.program.titleAr}» · واجب «${assignment.title}». انتهى موعد التسليم؛ سلّم الواجب من لوحة الطالب.`
+  const body = `برنامج «${assignment.program.titleAr}» · واجب «${assignment.title}». انتهى موعد التسليم. راجع حالة الواجب من لوحة الطالب.`
   let notified = 0
   for (const enrollment of enrollments) {
     if (isAactTestEmail(enrollment.user.email)) continue
