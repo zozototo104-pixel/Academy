@@ -60,7 +60,9 @@ describe('student study mode policy & UI contracts', () => {
   })
 
   test('AdminQualityTab separates AI and Human tracks into 2 dedicated tabs (not stacked vertically)', () => {
-    const src = readFileSync(join(root, 'src/components/aact/AdminQualityTab.tsx'), 'utf8')
+    const parentSrc = readFileSync(join(root, 'src/components/aact/AdminQualityTab.tsx'), 'utf8')
+    expect(parentSrc).toContain('AdminQualityTrackReadinessTabs')
+    const src = readFileSync(join(root, 'src/components/aact/AdminQualityTrackReadinessTabs.tsx'), 'utf8')
     expect(src).toContain('id="quality-track-tab-ai"')
     expect(src).toContain('id="quality-track-tab-human"')
     expect(src).toContain('التسجيل بالذكاء الاصطناعي')

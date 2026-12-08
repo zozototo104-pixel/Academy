@@ -810,7 +810,7 @@ export async function GET(req: NextRequest) {
       const plan = app.programRef?.learningPlan
       const planReadyForHuman = Boolean(plan && plan.status === 'APPROVED' && plan.teachingMode !== 'SELF_STUDY' && plan.deferredEnrollmentEnabled)
       const waitingReg = app.learningWaitingRegistration
-      const activeWaitingSeat = Boolean(waitingReg && waitingReg.activatedAt === null && waitingReg.releasedAt === null)
+      const activeWaitingSeat = Boolean(waitingReg && waitingReg.activatedAt == null && waitingReg.releasedAt == null)
       const preLaunchStatuses = ['AWAITING_FEE', 'UNDER_REVIEW', 'DOCUMENTS_NEED_REPLACEMENT', 'AWAITING_TUITION']
       let cohortRegistration: 'RESERVED' | 'WAITING_PREPARATION' | 'DEFERRED' | 'PLAN_DISABLED' | null = null
       if (isStudyProgram && (app.status === 'AWAITING_TUITION' || app.status === 'SUPERVISOR_ASSIGNED') && activeWaitingSeat) {
@@ -893,7 +893,7 @@ export async function GET(req: NextRequest) {
           : !isStudyProgram && serviceWorkflow
             ? serviceWorkflow.clientNextAction
             : cohortRegistration === 'RESERVED'
-              ? 'حُجز لك مقعد انتظار. تبدأ الدراسة ومدتها عند إطلاق الدفعة، ويمكنك التحويل مجاناً للدراسة بالذكاء الاصطناعي قبل بدء الدفعة.'
+              ? 'حُجز لك مقعد انتظار. تبدأ الدراسة ومدتها عند إطلاق الدفعة.'
               : cohortRegistration === 'WAITING_PREPARATION' && app.status === 'AWAITING_TUITION'
                 ? 'طلبك مسجل في مسار المحاضر البشري بانتظار تجهيز البرنامج واكتمال العدد وإطلاق الدفعة. لا تبدأ المدة الدراسية قبل الإطلاق، ويمكنك التحويل مجاناً للدراسة بالذكاء الاصطناعي.'
                 : app.status === 'AWAITING_FEE'

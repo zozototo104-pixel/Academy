@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Textarea } from '@/components/ui/textarea'
 import { useAdminActionDialog } from './AdminActionDialog'
 import { LegacyThesisTitleScope } from './LegacyThesisTitleScope'
+import AdminQualityTrackReadinessTabs from './AdminQualityTrackReadinessTabs'
 import {
   AlertTriangle,
   Award,
@@ -256,27 +257,6 @@ interface ProgramReadinessItem {
   academicApproved: boolean
   curriculumDueAt?: string | null
   semestersCount: number
-  aiTrack?: {
-    applicantsCount: number
-    enrolledCount: number
-    financiallyReadyCount: number
-    hasDemand: boolean
-  }
-  humanTrack?: {
-    applicantsCount: number
-    enrolledCount: number
-    financiallyReadyCount: number
-    launchEligibleCount: number
-    availableSeats: number | null
-    planStatus: string
-    teachingMode: string | null
-    deferredEnrollmentEnabled: boolean
-    hasSupervisor: boolean
-    supervisorName: string | null
-    planReady: boolean
-    upcomingCohortsCount: number
-    hasDemand: boolean
-  }
   counts: {
     books: number
     readableBooks?: number
@@ -460,9 +440,6 @@ export function AdminQualityTab() {
   const [data, setData] = useState<AcademicQualityData | null>(null)
   const [reviewItems, setReviewItems] = useState<ChatReviewItem[]>([])
   const [readinessItems, setReadinessItems] = useState<ProgramReadinessItem[]>([])
-  const [aiReadinessItems, setAiReadinessItems] = useState<ProgramReadinessItem[]>([])
-  const [humanReadinessItems, setHumanReadinessItems] = useState<ProgramReadinessItem[]>([])
-  const [readinessTrackTab, setReadinessTrackTab] = useState<'ai' | 'human'>('ai')
   const [storageReport, setStorageReport] = useState<StorageSafetyReport | null>(null)
   const [storageReportLoading, setStorageReportLoading] = useState(false)
   const [catalogBusy, setCatalogBusy] = useState<string | null>(null)
@@ -557,21 +534,16 @@ export function AdminQualityTab() {
       setData(res)
       setReviewItems([])
       setReadinessItems([])
-      setAiReadinessItems([])
-      setHumanReadinessItems([])
       setStorageReport(null)
 
       Promise.all([
         api<{ items: ChatReviewItem[] }>('/api/chat-feedback').catch(() => { setSecondaryFailed((p) => ({ ...p, reviews: true })); return { items: [] } }),
-        api<{ items: ProgramReadinessItem[]; aiReadinessItems?: ProgramReadinessItem[]; humanReadinessItems?: ProgramReadinessItem[] }>('/api/admin/program-readiness').catch(() => { setSecondaryFailed((p) => ({ ...p, readiness: true })); return { items: [], aiReadinessItems: [], humanReadinessItems: [] } }),
+        api<{ items: ProgramReadinessItem[] }>('/api/admin/program-readiness').catch(() => { setSecondaryFailed((p) => ({ ...p, readiness: true })); return { items: [] } }),
         api<StorageSafetyReport>('/api/admin/storage-safety').catch(() => null),
       ])
         .then(([reviews, readiness, storage]) => {
           setReviewItems(reviews.items || [])
-          const fallbackItems = readiness.items || []
-          setReadinessItems(fallbackItems)
-          setAiReadinessItems(Array.isArray(readiness.aiReadinessItems) ? readiness.aiReadinessItems : fallbackItems)
-          setHumanReadinessItems(Array.isArray(readiness.humanReadinessItems) ? readiness.humanReadinessItems : [])
+          setReadinessItems(readiness.items || [])
           setStorageReport(storage)
           setSecondaryLoaded(true)
         })
@@ -652,8 +624,6 @@ export function AdminQualityTab() {
         body: JSON.stringify({ programId, ...body }),
       })
       setReadinessItems((prev) => prev.map((item) => item.id === programId ? res.item : item))
-      setAiReadinessItems((prev) => prev.map((item) => item.id === programId ? res.item : item))
-      setHumanReadinessItems((prev) => prev.map((item) => item.id === programId ? res.item : item))
     } finally {
       setReadinessBusyId(null)
     }
@@ -665,12 +635,10 @@ export function AdminQualityTab() {
       method: 'POST',
       body: JSON.stringify({ programId: program.id, regenerateDrafts, legacyConfirmed: Boolean(options.legacyConfirmed), append: Boolean(options.legacyConfirmed) }),
     })
-    const readiness = await api<{ items: ProgramReadinessItem[]; aiReadinessItems?: ProgramReadinessItem[]; humanReadinessItems?: ProgramReadinessItem[] }>('/api/admin/program-readiness')
+    const readiness = await api<{ items: ProgramReadinessItem[] }>('/api/admin/program-readiness')
     const refreshedItems = readiness.items || []
     const refreshedProgram = refreshedItems.find((item) => item.id === program.id) || program
     setReadinessItems(refreshedItems)
-    setAiReadinessItems(Array.isArray(readiness.aiReadinessItems) ? readiness.aiReadinessItems : refreshedItems)
-    setHumanReadinessItems(Array.isArray(readiness.humanReadinessItems) ? readiness.humanReadinessItems : [])
     setUnitGenerationResult({ ...result, programId: program.id })
     setUnitSuggestionConflict(null)
     if (result.warnings?.length) await alertAction({ title: 'ملاحظات توليد الوحدات', description: result.warnings.join('\n'), tone: 'warning' })
@@ -1434,297 +1402,194 @@ export function AdminQualityTab() {
           {secondaryLoaded && secondaryFailed.readiness && (
             <p className="rounded-xl bg-red-50 p-3 text-[11px] font-bold leading-6 text-red-700">تعذّر تحميل بيانات الجاهزية — ما يظهر داخل البطاقة التالية ليس حالة نهائية.</p>
           )}
+          <AdminQualityTrackReadinessTabs
+            items={readinessItems}
+            aiContent={(
           <Card className="border-amber-200 bg-amber-50/50">
             <CardContent className="p-5">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-black text-[#0f2b46]">تجهيز واعتماد البرامج حسب مسار التسجيل</h3>
-                  <p className="mt-1 text-[11px] font-bold text-slate-500">توزيع مستقل لكل من مسار الذكاء الاصطناعي ومسار المحاضر البشري، بأعداد طلاب فريدة دون تكرار.</p>
+                  <h3 className="text-sm font-black text-[#0f2b46]">تجهيز واعتماد المناهج للبرامج المسجل بها</h3>
+                  <p className="mt-1 text-[11px] font-bold text-slate-500">تظهر هنا فقط البرامج التي عليها طلبات أو طلاب فعلياً وتحتاج تجهيزاً أو اعتماداً أكاديمياً.</p>
                 </div>
-                <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="مسارات التسجيل في مركز الجودة">
-                  <button
-                    type="button"
-                    role="tab"
-                    id="quality-track-tab-ai"
-                    aria-selected={readinessTrackTab === 'ai'}
-                    aria-controls="quality-track-panel-ai"
-                    onClick={() => setReadinessTrackTab('ai')}
-                    className={`rounded-xl border px-3 py-2 text-xs font-black transition ${
-                      readinessTrackTab === 'ai'
-                        ? 'border-[#0f2b46] bg-[#0f2b46] text-[#e0b83a] shadow-sm'
-                        : 'border-[#0f2b46]/15 bg-white text-[#0f2b46] hover:bg-slate-50'
-                    }`}
-                  >
-                    التسجيل بالذكاء الاصطناعي ({aiReadinessItems.length})
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    id="quality-track-tab-human"
-                    aria-selected={readinessTrackTab === 'human'}
-                    aria-controls="quality-track-panel-human"
-                    onClick={() => setReadinessTrackTab('human')}
-                    className={`rounded-xl border px-3 py-2 text-xs font-black transition ${
-                      readinessTrackTab === 'human'
-                        ? 'border-[#0f2b46] bg-[#0f2b46] text-[#e0b83a] shadow-sm'
-                        : 'border-[#0f2b46]/15 bg-white text-[#0f2b46] hover:bg-slate-50'
-                    }`}
-                  >
-                    التسجيل بمحاضر بشري ({humanReadinessItems.length})
-                  </button>
-                </div>
+                <Badge className="bg-amber-100 text-amber-700 hover:bg-amber-100">{readinessItems.length} برنامج</Badge>
               </div>
 
-              {readinessTrackTab === 'ai' ? (
-                <div id="quality-track-panel-ai" role="tabpanel" aria-labelledby="quality-track-tab-ai">
-                  {aiReadinessItems.length === 0 ? (
-                    <p className="rounded-xl bg-emerald-50 p-4 text-center text-xs font-bold text-emerald-700">لا توجد برامج مطلوبة في مسار الذكاء الاصطناعي حالياً.</p>
-                  ) : (
-                    <div className="space-y-4">
-                      {aiReadinessItems.map((item) => {
-                        const busy = readinessBusyId === item.id
-                        const due = item.curriculumDueAt ? new Date(item.curriculumDueAt) : null
-                        const aiMetrics = item.aiTrack
-                        return (
-                          <article key={item.id} className="rounded-2xl border border-amber-100 bg-white p-4 text-xs shadow-sm">
-                            <div className="flex flex-wrap items-start justify-between gap-3">
+              {readinessItems.length === 0 ? (
+                <p className="rounded-xl bg-emerald-50 p-4 text-center text-xs font-bold text-emerald-700">لا توجد برامج مطلوبة تحتاج تجهيزاً حالياً.</p>
+              ) : (
+                <div className="space-y-4">
+                  {readinessItems.map((item) => {
+                    const busy = readinessBusyId === item.id
+                    const due = item.curriculumDueAt ? new Date(item.curriculumDueAt) : null
+                    return (
+                      <article key={item.id} className="rounded-2xl border border-amber-100 bg-white p-4 text-xs shadow-sm">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div>
+                            <h4 className="text-sm font-black text-[#0f2b46]">{item.titleAr}</h4>
+                            <p className="mt-1 font-bold text-slate-500">طلاب/طلبات: {item.demandCount} · تسجيلات {item.enrollments} · طلبات قبول {item.admissions}</p>
+                            {due && <p className="mt-1 font-bold text-amber-700">موعد التجهيز المتوقع: {due.toLocaleString('ar-EG')}</p>}
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <Badge className="bg-[#0f2b46] text-[#e0b83a] hover:bg-[#0f2b46]">{CURRICULUM_STATUS_LABEL[item.academicReadinessStatus]}</Badge>
+                            <Badge className={item.registrationStatus === 'OPEN' ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : 'bg-slate-100 text-slate-700 hover:bg-slate-100'}>
+                              التسجيل: {item.registrationStatus === 'OPEN' ? 'مفتوح' : 'مغلق'}
+                            </Badge>
+                          </div>
+                        </div>
+
+                        <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                          <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-slate-600">الكتب: {item.counts.books}/{item.targets.books}</div>
+                          <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-slate-600">الوحدات: {item.counts.units}/{item.targets.units}</div>
+                          <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-slate-600">بنك المعرفة: {item.counts.knowledgeItems} قابل للاستخدام{item.counts.storedKnowledgeItems != null ? ` من ${item.counts.storedKnowledgeItems} محفوظ` : ''}</div>
+                          <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-slate-600">الاختبارات/الواجبات: {item.counts.assessments}/{item.targets.assessments}</div>
+                        </div>
+
+                        {item.sourceReadiness ? (
+                          <div className={`mt-3 rounded-2xl border p-3 ${item.sourceReadiness.ready ? 'border-emerald-100 bg-emerald-50' : 'border-red-100 bg-red-50'}`}>
+                            <div className="flex flex-wrap items-start justify-between gap-2">
                               <div>
-                                <h4 className="text-sm font-black text-[#0f2b46]">{item.titleAr}</h4>
-                                <p className="mt-1 font-bold text-slate-500">
-                                  المتقدمون (ذكاء اصطناعي): {aiMetrics ? aiMetrics.applicantsCount : item.demandCount}
-                                  {' · '}الجاهزون مالياً: {aiMetrics ? aiMetrics.financiallyReadyCount : item.enrollments}
-                                  {' · '}الفعّالون: {aiMetrics ? aiMetrics.enrolledCount : item.enrollments}
+                                <p className={`font-black ${item.sourceReadiness.ready ? 'text-emerald-800' : 'text-red-800'}`}>
+                                  {item.sourceReadiness.ready ? 'مصادر التوليد جاهزة' : 'مصادر التوليد غير جاهزة'}
                                 </p>
-                                {due && <p className="mt-1 font-bold text-amber-700">موعد التجهيز المتوقع: {due.toLocaleString('ar-EG')}</p>}
+                                <p className="mt-1 text-[11px] font-bold leading-5 text-slate-600">{item.sourceReadiness.message}</p>
                               </div>
-                              <div className="flex flex-wrap gap-2">
-                                <Badge className="bg-[#0f2b46] text-[#e0b83a] hover:bg-[#0f2b46]">{CURRICULUM_STATUS_LABEL[item.academicReadinessStatus]}</Badge>
-                                <Badge className={item.registrationStatus === 'OPEN' ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : 'bg-slate-100 text-slate-700 hover:bg-slate-100'}>
-                                  التسجيل: {item.registrationStatus === 'OPEN' ? 'مفتوح' : 'مغلق'}
+                              <div className="flex flex-col items-start gap-1 sm:items-end">
+                                <Badge className={`${item.sourceReadiness.aiProvider ? 'bg-[#0f2b46]' : 'bg-slate-500'} text-[#f5f0e1] hover:bg-[#0f2b46]`}>
+                                  آخر تحليل فعلي: {item.sourceReadiness.aiProvider && item.sourceReadiness.aiModel
+                                    ? `${item.sourceReadiness.aiProvider}/${item.sourceReadiness.aiModel}`
+                                    : 'لم يتم توليد وحدات بعد'}
                                 </Badge>
+                                {item.sourceReadiness.aiGeneratedAt ? (
+                                  <span className="text-[10px] font-bold text-slate-500">آخر تشغيل: {safeDateLabel(item.sourceReadiness.aiGeneratedAt) || 'غير محدد'}</span>
+                                ) : (
+                                  <span className="text-[10px] font-bold text-slate-500">الإعداد الحالي: {item.sourceReadiness.configuredProvider}/{item.sourceReadiness.configuredModel}</span>
+                                )}
                               </div>
                             </div>
-
-                            <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                              <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-slate-600">الكتب: {item.counts.books}/{item.targets.books}</div>
-                              <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-slate-600">الوحدات: {item.counts.units}/{item.targets.units}</div>
-                              <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-slate-600">بنك المعرفة: {item.counts.knowledgeItems} قابل للاستخدام{item.counts.storedKnowledgeItems != null ? ` من ${item.counts.storedKnowledgeItems} محفوظ` : ''}</div>
-                              <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-slate-600">الاختبارات/الواجبات: {item.counts.assessments}/{item.targets.assessments}</div>
+                            <div className="mt-3 grid gap-2 sm:grid-cols-4">
+                              <div className="rounded-xl bg-white/80 p-2 font-black text-slate-600">كتب مقروءة: {item.sourceReadiness.readableBooks}/{item.counts.books}</div>
+                              <div className="rounded-xl bg-white/80 p-2 font-black text-slate-600">كتب محللة: {item.sourceReadiness.analyzedBooks}/{item.counts.books}</div>
+                              <div className="rounded-xl bg-white/80 p-2 font-black text-slate-600">معرفة الكتب: {item.sourceReadiness.booksWithKnowledge}/{item.counts.books}</div>
+                              <div className="rounded-xl bg-white/80 p-2 font-black text-slate-600">نصوص: {Math.round((item.sourceReadiness.extractedTextChars || 0) / 1000)} ألف حرف</div>
                             </div>
-
-                            {item.sourceReadiness ? (
-                              <div className={`mt-3 rounded-2xl border p-3 ${item.sourceReadiness.ready ? 'border-emerald-100 bg-emerald-50' : 'border-red-100 bg-red-50'}`}>
-                                <div className="flex flex-wrap items-start justify-between gap-2">
-                                  <div>
-                                    <p className={`font-black ${item.sourceReadiness.ready ? 'text-emerald-800' : 'text-red-800'}`}>
-                                      {item.sourceReadiness.ready ? 'مصادر التوليد جاهزة' : 'مصادر التوليد غير جاهزة'}
-                                    </p>
-                                    <p className="mt-1 text-[11px] font-bold leading-5 text-slate-600">{item.sourceReadiness.message}</p>
-                                  </div>
-                                  <div className="flex flex-col items-start gap-1 sm:items-end">
-                                    <Badge className={`${item.sourceReadiness.aiProvider ? 'bg-[#0f2b46]' : 'bg-slate-500'} text-[#f5f0e1] hover:bg-[#0f2b46]`}>
-                                      آخر تحليل فعلي: {item.sourceReadiness.aiProvider && item.sourceReadiness.aiModel
-                                        ? `${item.sourceReadiness.aiProvider}/${item.sourceReadiness.aiModel}`
-                                        : 'لم يتم توليد وحدات بعد'}
-                                    </Badge>
-                                    {item.sourceReadiness.aiGeneratedAt ? (
-                                      <span className="text-[10px] font-bold text-slate-500">آخر تشغيل: {safeDateLabel(item.sourceReadiness.aiGeneratedAt) || 'غير محدد'}</span>
-                                    ) : (
-                                      <span className="text-[10px] font-bold text-slate-500">الإعداد الحالي: {item.sourceReadiness.configuredProvider}/{item.sourceReadiness.configuredModel}</span>
-                                    )}
-                                  </div>
+                            {item.sourceReadiness.aiGeneratedAt ? (
+                              <div className="mt-3 rounded-2xl border border-emerald-100 bg-white/80 p-3 text-[11px] font-bold text-slate-700">
+                                <div className="flex flex-wrap gap-2">
+                                  <Badge className="bg-emerald-700 text-white hover:bg-emerald-700">
+                                    {item.sourceReadiness.generationMode === 'append' ? 'آخر عملية: إضافة إلى الموجود' : item.sourceReadiness.generationMode === 'replace' ? 'آخر عملية: استبدال الموجود' : 'آخر عملية: إنشاء جديد'}
+                                  </Badge>
+                                  <Badge className="bg-[#0f2b46] text-[#f5f0e1] hover:bg-[#0f2b46]">
+                                    مصادر: {asObjectArray<{ bookTitle?: string }>(item.sourceReadiness.generationSourceBooks).length} كتاب
+                                  </Badge>
                                 </div>
-                                <div className="mt-3 grid gap-2 sm:grid-cols-4">
-                                  <div className="rounded-xl bg-white/80 p-2 font-black text-slate-600">كتب مقروءة: {item.sourceReadiness.readableBooks}/{item.counts.books}</div>
-                                  <div className="rounded-xl bg-white/80 p-2 font-black text-slate-600">كتب محللة: {item.sourceReadiness.analyzedBooks}/{item.counts.books}</div>
-                                  <div className="rounded-xl bg-white/80 p-2 font-black text-slate-600">معرفة الكتب: {item.sourceReadiness.booksWithKnowledge}/{item.counts.books}</div>
-                                  <div className="rounded-xl bg-white/80 p-2 font-black text-slate-600">نصوص: {Math.round((item.sourceReadiness.extractedTextChars || 0) / 1000)} ألف حرف</div>
-                                </div>
-                                {item.sourceReadiness.aiGeneratedAt ? (
-                                  <div className="mt-3 rounded-2xl border border-emerald-100 bg-white/80 p-3 text-[11px] font-bold text-slate-700">
-                                    <div className="flex flex-wrap gap-2">
-                                      <Badge className="bg-emerald-700 text-white hover:bg-emerald-700">
-                                        {item.sourceReadiness.generationMode === 'append' ? 'آخر عملية: إضافة إلى الموجود' : item.sourceReadiness.generationMode === 'replace' ? 'آخر عملية: استبدال الموجود' : 'آخر عملية: إنشاء جديد'}
-                                      </Badge>
-                                      <Badge className="bg-[#0f2b46] text-[#f5f0e1] hover:bg-[#0f2b46]">
-                                        مصادر: {asObjectArray<{ bookTitle?: string }>(item.sourceReadiness.generationSourceBooks).length} كتاب
-                                      </Badge>
-                                    </div>
-                                    {asObjectArray<{ stage?: string; ok?: boolean; provider?: string; model?: string }>(item.sourceReadiness.aiTrace).length ? (
-                                      <p className="mt-2 leading-5">
-                                        مراحل التشغيل: {asObjectArray<{ stage?: string; ok?: boolean; provider?: string; model?: string }>(item.sourceReadiness.aiTrace).filter((t) => t.ok).map((t) => `${t.stage || 'مرحلة'}${t.provider && t.model ? ` (${t.provider}/${t.model})` : ''}`).join(' ← ') || 'لا توجد مراحل ناجحة مسجلة'}
-                                      </p>
-                                    ) : null}
-                                    {asObjectArray<{ bookTitle?: string }>(item.sourceReadiness.generationSourceBooks).length ? (
-                                      <p className="mt-1 leading-5">
-                                        الكتب المستخدمة: {asObjectArray<{ bookTitle?: string }>(item.sourceReadiness.generationSourceBooks).slice(0, 4).map((book) => book.bookTitle).filter(Boolean).join('، ')}
-                                      </p>
-                                    ) : null}
-                                  </div>
+                                {asObjectArray<{ stage?: string; ok?: boolean; provider?: string; model?: string }>(item.sourceReadiness.aiTrace).length ? (
+                                  <p className="mt-2 leading-5">
+                                    مراحل التشغيل: {asObjectArray<{ stage?: string; ok?: boolean; provider?: string; model?: string }>(item.sourceReadiness.aiTrace).filter((t) => t.ok).map((t) => `${t.stage || 'مرحلة'}${t.provider && t.model ? ` (${t.provider}/${t.model})` : ''}`).join(' ← ') || 'لا توجد مراحل ناجحة مسجلة'}
+                                  </p>
                                 ) : null}
-                                {item.sourceReadiness.books?.length ? (
-                                  <div className="mt-3 max-h-44 space-y-1 overflow-y-auto rounded-xl bg-white/70 p-2">
-                                    {item.sourceReadiness.books.slice(0, 8).map((book) => (
-                                      <div key={book.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-white px-2 py-1.5 text-[10px] font-bold text-slate-600">
-                                        <span className="max-w-[15rem] truncate font-black text-[#0f2b46]">{book.title}</span>
-                                        <span>{book.readStatusLabel}</span>
-                                        <span>{book.textChars >= 800 ? 'مقروء' : 'نص ناقص'} · {book.knowledgeItems} معرفة</span>
-                                      </div>
-                                    ))}
-                                  </div>
+                                {asObjectArray<{ bookTitle?: string }>(item.sourceReadiness.generationSourceBooks).length ? (
+                                  <p className="mt-1 leading-5">
+                                    الكتب المستخدمة: {asObjectArray<{ bookTitle?: string }>(item.sourceReadiness.generationSourceBooks).slice(0, 4).map((book) => book.bookTitle).filter(Boolean).join('، ')}
+                                  </p>
                                 ) : null}
                               </div>
                             ) : null}
-
-                            <div className="mt-3 flex flex-wrap gap-1.5">
-                              {Object.entries(item.checks).map(([key, ok]) => (
-                                <span key={key} className={`rounded-full px-2 py-1 text-[10px] font-black ${ok ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
-                                  {ok ? '✓' : '×'} {READINESS_CHECK_LABEL[key] || key}
-                                </span>
-                              ))}
-                            </div>
-
-                            <div className="mt-4 flex flex-wrap gap-2">
-                              <Button size="sm" variant="outline" className="border-[#c9a227] text-xs font-black text-[#a8841a]" onClick={() => window.dispatchEvent(new CustomEvent('aact-admin-tab', { detail: { tab: 'books', programId: item.id, section: 'books', subSection: 'add' } }))}>رفع كتب البرنامج</Button>
-                              <Button size="sm" variant="outline" className="border-[#c9a227] text-xs font-black text-[#a8841a]" onClick={() => window.dispatchEvent(new CustomEvent('aact-admin-tab', { detail: { tab: 'books', programId: item.id, section: 'knowledge' } }))}>بناء بنك المعرفة</Button>
-                              <Button size="sm" variant="outline" className="gap-2 text-xs font-black" disabled={busy} onClick={() => suggestUnits(item)}>
-                                {busy ? <Loader2 className="ml-1 h-3 w-3 animate-spin" /> : null}
-                                توليد الوحدات
-                                <span
-                                  role="checkbox"
-                                  aria-checked={Boolean(unitRegenerateDrafts[item.id])}
-                                  tabIndex={0}
-                                  onClick={(event) => { event.stopPropagation(); setUnitRegenerateDrafts((prev) => ({ ...prev, [item.id]: !prev[item.id] })) }}
-                                  onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); setUnitRegenerateDrafts((prev) => ({ ...prev, [item.id]: !prev[item.id] })) } }}
-                                  className={`inline-flex h-4 w-4 items-center justify-center rounded border text-[10px] ${unitRegenerateDrafts[item.id] ? 'border-[#a8841a] bg-[#c9a227] text-white' : 'border-slate-300 bg-white text-transparent'}`}
-                                >✓</span>
-                                <span className="text-[10px] text-slate-500">إعادة توليد المسودات</span>
-                              </Button>
-                              <Button size="sm" variant="outline" className="text-xs font-black" onClick={() => openUnitReview(item)}>مراجعة الوحدات</Button>
-                              <Button size="sm" variant="outline" className="text-xs font-black" disabled={questionBankBusyId === 'generate'} onClick={() => generateQuestionBank(item)}>
-                                {questionBankBusyId === 'generate' ? <Loader2 className="ml-1 h-3 w-3 animate-spin" /> : null}
-                                توليد أسئلة للبنك
-                              </Button>
-                              <Button size="sm" variant="outline" className="text-xs font-black" onClick={() => openQuestionBank(item)}>مراجعة بنك الأسئلة</Button>
-                              <Button size="sm" variant="outline" className="text-xs font-black" disabled={busy} onClick={() => generateExamFromQuestionBank(item, 1)}>
-                                {busy ? <Loader2 className="ml-1 h-3 w-3 animate-spin" /> : null}
-                                امتحان فصل 1 من البنك
-                              </Button>
-                              <Button size="sm" variant="outline" className="text-xs font-black" disabled={busy} onClick={() => generateExamFromQuestionBank(item, 2)}>
-                                {busy ? <Loader2 className="ml-1 h-3 w-3 animate-spin" /> : null}
-                                امتحان فصل 2 من البنك
-                              </Button>
-                              <Button size="sm" variant="outline" className="text-xs font-black" onClick={() => window.dispatchEvent(new CustomEvent('aact-admin-tab', { detail: { tab: 'books', programId: item.id, section: 'exams' } }))}>توليد/مراجعة الاختبارات</Button>
-                              <Button
-                                size="sm"
-                                disabled={busy || !item.readyWithoutManualApproval}
-                                onClick={() => updateProgramReadiness(item.id, { approve: true })}
-                                className="bg-emerald-700 text-xs font-black text-white hover:bg-emerald-800 disabled:opacity-50"
-                              >
-                                {busy ? <Loader2 className="ml-1 h-3 w-3 animate-spin" /> : <CheckCircle2 className="ml-1 h-3 w-3" />}
-                                اعتماد المنهج
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={busy}
-                                onClick={() => updateProgramReadiness(item.id, { registrationStatus: item.registrationStatus === 'OPEN' ? 'CLOSED' : 'OPEN' })}
-                                className="text-xs font-black"
-                              >
-                                {item.registrationStatus === 'OPEN' ? 'إغلاق التسجيل' : 'فتح التسجيل'}
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={busy}
-                                onClick={() => updateProgramReadiness(item.id, { reopenPreparation: true, setDue24h: true })}
-                                className="text-xs font-black"
-                              >
-                                بدء تجهيز 24 ساعة
-                              </Button>
-                            </div>
-                            {!item.readyWithoutManualApproval && (
-                              <p className="mt-3 rounded-xl bg-amber-50 p-3 font-bold leading-6 text-amber-700">
-                                لا يمكن اعتماد المنهج بعد: أكمل العناصر الناقصة أولاً، ثم عُد للاعتماد اليدوي.
-                              </p>
-                            )}
-                          </article>
-                        )
-                      })}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div id="quality-track-panel-human" role="tabpanel" aria-labelledby="quality-track-tab-human">
-                  {humanReadinessItems.length === 0 ? (
-                    <p className="rounded-xl bg-emerald-50 p-4 text-center text-xs font-bold text-emerald-700">لا توجد طلبات أو برامج مفتوحة في مسار المحاضر البشري حالياً.</p>
-                  ) : (
-                    <div className="space-y-4">
-                      {humanReadinessItems.map((item) => {
-                        const ht = item.humanTrack
-                        const planStatusLabel =
-                          !ht || ht.planStatus === 'NONE'
-                            ? 'لا توجد خطة بعد — جاهز للتجهيز عند الطلب'
-                            : ht.planStatus === 'APPROVED'
-                              ? 'خطة معتمدة'
-                              : ht.planStatus === 'IN_REVIEW'
-                                ? 'خطة بانتظار الاعتماد'
-                                : 'مسودة خطة'
-                        return (
-                          <article key={item.id} className="rounded-2xl border border-amber-200 bg-white p-4 text-xs shadow-sm">
-                            <div className="flex flex-wrap items-start justify-between gap-3">
-                              <div className="min-w-0">
-                                <h4 className="text-sm font-black text-[#0f2b46]">{item.titleAr}</h4>
-                                <p className="mt-1 font-bold text-slate-600">
-                                  حالة خطة البرنامج: <span className="text-[#0f2b46]">{planStatusLabel}</span>
-                                  {ht?.supervisorName ? ` · المشرف: ${ht.supervisorName}` : ' · لم يُعيّن مشرف بعد'}
-                                </p>
+                            {item.sourceReadiness.books?.length ? (
+                              <div className="mt-3 max-h-44 space-y-1 overflow-y-auto rounded-xl bg-white/70 p-2">
+                                {item.sourceReadiness.books.slice(0, 8).map((book) => (
+                                  <div key={book.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-white px-2 py-1.5 text-[10px] font-bold text-slate-600">
+                                    <span className="max-w-[15rem] truncate font-black text-[#0f2b46]">{book.title}</span>
+                                    <span>{book.readStatusLabel}</span>
+                                    <span>{book.textChars >= 800 ? 'مقروء' : 'نص ناقص'} · {book.knowledgeItems} معرفة</span>
+                                  </div>
+                                ))}
                               </div>
-                              <div className="flex flex-wrap gap-2">
-                                <Badge className={ht?.planReady ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : 'bg-amber-100 text-amber-800 hover:bg-amber-100'}>
-                                  {ht?.planReady ? 'جاهز للدفعات البشرية' : 'بانتظار تجهيز الخطة البشرية'}
-                                </Badge>
-                                <Badge className="bg-[#0f2b46] text-[#e0b83a] hover:bg-[#0f2b46]">
-                                  دفعات قادمة: {ht?.upcomingCohortsCount ?? 0}
-                                </Badge>
-                              </div>
-                            </div>
+                            ) : null}
+                          </div>
+                        ) : null}
 
-                            <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                              <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-[#0f2b46]">المتقدمون (مسار بشري): {ht?.applicantsCount ?? 0}</div>
-                              <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-emerald-800">الجاهزون مالياً: {ht?.financiallyReadyCount ?? 0}</div>
-                              <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-sky-800">المؤهلون للإطلاق: {ht?.launchEligibleCount ?? 0}</div>
-                              <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-slate-700">
-                                المقاعد المتاحة: {ht?.availableSeats != null ? ht.availableSeats : 'غير محدد بسقف'}
-                              </div>
-                            </div>
+                        <div className="mt-3 flex flex-wrap gap-1.5">
+                          {Object.entries(item.checks).map(([key, ok]) => (
+                            <span key={key} className={`rounded-full px-2 py-1 text-[10px] font-black ${ok ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
+                              {ok ? '✓' : '×'} {READINESS_CHECK_LABEL[key] || key}
+                            </span>
+                          ))}
+                        </div>
 
-                            <div className="mt-4 flex flex-wrap gap-2">
-                              <Button
-                                size="sm"
-                                className="bg-[#0f2b46] text-xs font-black text-[#f5f0e1] hover:bg-[#12365c]"
-                                onClick={() => window.dispatchEvent(new CustomEvent('aact-admin-tab', { detail: { tab: 'learning-plans', programId: item.id } }))}
-                              >
-                                إدارة الخطة والدفعات
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="border-[#c9a227] text-xs font-black text-[#a8841a]"
-                                onClick={() => window.dispatchEvent(new CustomEvent('aact-admin-tab', { detail: { tab: 'books', programId: item.id, section: 'books', subSection: 'add' } }))}
-                              >
-                                ملفات ومنهج البرنامج
-                              </Button>
-                            </div>
-                          </article>
-                        )
-                      })}
-                    </div>
-                  )}
+                        <div className="mt-4 flex flex-wrap gap-2">
+                          <Button size="sm" variant="outline" className="border-[#c9a227] text-xs font-black text-[#a8841a]" onClick={() => window.dispatchEvent(new CustomEvent('aact-admin-tab', { detail: { tab: 'books', programId: item.id, section: 'books', subSection: 'add' } }))}>رفع كتب البرنامج</Button>
+                          <Button size="sm" variant="outline" className="border-[#c9a227] text-xs font-black text-[#a8841a]" onClick={() => window.dispatchEvent(new CustomEvent('aact-admin-tab', { detail: { tab: 'books', programId: item.id, section: 'knowledge' } }))}>بناء بنك المعرفة</Button>
+                          <Button size="sm" variant="outline" className="gap-2 text-xs font-black" disabled={busy} onClick={() => suggestUnits(item)}>
+                            {busy ? <Loader2 className="ml-1 h-3 w-3 animate-spin" /> : null}
+                            توليد الوحدات
+                            <span
+                              role="checkbox"
+                              aria-checked={Boolean(unitRegenerateDrafts[item.id])}
+                              tabIndex={0}
+                              onClick={(event) => { event.stopPropagation(); setUnitRegenerateDrafts((prev) => ({ ...prev, [item.id]: !prev[item.id] })) }}
+                              onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); setUnitRegenerateDrafts((prev) => ({ ...prev, [item.id]: !prev[item.id] })) } }}
+                              className={`inline-flex h-4 w-4 items-center justify-center rounded border text-[10px] ${unitRegenerateDrafts[item.id] ? 'border-[#a8841a] bg-[#c9a227] text-white' : 'border-slate-300 bg-white text-transparent'}`}
+                            >✓</span>
+                            <span className="text-[10px] text-slate-500">إعادة توليد المسودات</span>
+                          </Button>
+                          <Button size="sm" variant="outline" className="text-xs font-black" onClick={() => openUnitReview(item)}>مراجعة الوحدات</Button>
+                          <Button size="sm" variant="outline" className="text-xs font-black" disabled={questionBankBusyId === 'generate'} onClick={() => generateQuestionBank(item)}>
+                            {questionBankBusyId === 'generate' ? <Loader2 className="ml-1 h-3 w-3 animate-spin" /> : null}
+                            توليد أسئلة للبنك
+                          </Button>
+                          <Button size="sm" variant="outline" className="text-xs font-black" onClick={() => openQuestionBank(item)}>مراجعة بنك الأسئلة</Button>
+                          <Button size="sm" variant="outline" className="text-xs font-black" disabled={busy} onClick={() => generateExamFromQuestionBank(item, 1)}>
+                            {busy ? <Loader2 className="ml-1 h-3 w-3 animate-spin" /> : null}
+                            امتحان فصل 1 من البنك
+                          </Button>
+                          <Button size="sm" variant="outline" className="text-xs font-black" disabled={busy} onClick={() => generateExamFromQuestionBank(item, 2)}>
+                            {busy ? <Loader2 className="ml-1 h-3 w-3 animate-spin" /> : null}
+                            امتحان فصل 2 من البنك
+                          </Button>
+                          <Button size="sm" variant="outline" className="text-xs font-black" onClick={() => window.dispatchEvent(new CustomEvent('aact-admin-tab', { detail: { tab: 'books', programId: item.id, section: 'exams' } }))}>توليد/مراجعة الاختبارات</Button>
+                          <Button
+                            size="sm"
+                            disabled={busy || !item.readyWithoutManualApproval}
+                            onClick={() => updateProgramReadiness(item.id, { approve: true })}
+                            className="bg-emerald-700 text-xs font-black text-white hover:bg-emerald-800 disabled:opacity-50"
+                          >
+                            {busy ? <Loader2 className="ml-1 h-3 w-3 animate-spin" /> : <CheckCircle2 className="ml-1 h-3 w-3" />}
+                            اعتماد المنهج
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => updateProgramReadiness(item.id, { registrationStatus: item.registrationStatus === 'OPEN' ? 'CLOSED' : 'OPEN' })}
+                            className="text-xs font-black"
+                          >
+                            {item.registrationStatus === 'OPEN' ? 'إغلاق التسجيل' : 'فتح التسجيل'}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => updateProgramReadiness(item.id, { reopenPreparation: true, setDue24h: true })}
+                            className="text-xs font-black"
+                          >
+                            بدء تجهيز 24 ساعة
+                          </Button>
+                        </div>
+                        {!item.readyWithoutManualApproval && (
+                          <p className="mt-3 rounded-xl bg-amber-50 p-3 font-bold leading-6 text-amber-700">
+                            لا يمكن اعتماد المنهج بعد: أكمل العناصر الناقصة أولاً، ثم عُد للاعتماد اليدوي.
+                          </p>
+                        )}
+                      </article>
+                    )
+                  })}
                 </div>
               )}
             </CardContent>
           </Card>
+            )}
+          />
         </div>
       </section>
       <section aria-label="مراجعة المشرف الذكي">

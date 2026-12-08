@@ -34,7 +34,6 @@ export async function POST(req:NextRequest){
       if(cohort.revision!==revision)throw new LaunchError('تغيرت الدفعة؛ حدّث الصفحة',409)
       const now=new Date()
       const {plan}=cohort
-      if(plan.teachingMode==='SELF_STUDY')throw new LaunchError('لا يجوز إطلاق طلاب المسار البشري ضمن خطة تعليم ذاتي',409)
       const program=plan.program
       const rows=cohort.waitingRegistrations
       const admissions: { row: (typeof rows)[number]; app: NonNullable<Awaited<ReturnType<typeof readWaitingEligibility>>> }[] = []
@@ -48,6 +47,7 @@ export async function POST(req:NextRequest){
       const readiness=usesProgressiveTeachingReadiness(plan)?await readTeachingReadiness(tx,cohortId,now):null
       const issues=launchErrors(cohort,{revision:plan.revision,status:plan.status,deferredEnrollmentEnabled:plan.deferredEnrollmentEnabled,programActive:program.active,academicApproved:program.academicApproved&&program.academicReadinessStatus==='APPROVED',supervisorActive:plan.supervisor.role==='SUPERVISOR'&&plan.supervisor.status==='ACTIVE',teachingMode:plan.teachingMode,contentPolicy:plan.contentPolicy,firstTeachingApproved:readiness?.approved===true},admissions.length,rows.length,cohort._count.members,now)
       if(issues.length)throw new LaunchError('لم تكتمل شروط إطلاق الدراسة',409,issues)
+      if(plan.teachingMode==='SELF_STUDY'&&admissions.some(a=>a.app.studyModeChoice==='HUMAN_LECTURER'))throw new LaunchError('لا يجوز إطلاق طلاب المسار البشري ضمن خطة تعليم ذاتي',409)
       // The CAS and all enrollments, snapshots, deadlines and notifications
       // commit together or roll back together. Never mutate legacy enrollment dates.
       const claimed=await tx.learningCohort.updateMany({where:{id:cohortId,revision,activatedAt:null,status:'SCHEDULE_APPROVED'},data:{activatedAt:now,revision:{increment:1}}})

@@ -168,25 +168,27 @@ async function buildProgramReadiness(programId: string, aiDiag?: any) {
         _count: { select: { enrollments: true, admissions: true } },
       },
     }),
-    db.learningCohort.findMany({
-      where: { programId, activatedAt: null, status: { not: 'CANCELLED' } },
-      select: {
-        id: true,
-        status: true,
-        planRevision: true,
-        maximumStudents: true,
-        minimumStudents: true,
-        scheduledStartAt: true,
-        members: {
-          where: { releasedAt: null },
-          select: { enrollmentId: true },
-        },
-        waitingRegistrations: {
-          where: { activatedAt: null, releasedAt: null },
-          select: { admissionId: true },
-        },
-      },
-    }),
+    db.learningCohort?.findMany
+      ? db.learningCohort.findMany({
+          where: { programId, activatedAt: null, status: { not: 'CANCELLED' } },
+          select: {
+            id: true,
+            status: true,
+            planRevision: true,
+            maximumStudents: true,
+            minimumStudents: true,
+            scheduledStartAt: true,
+            members: {
+              where: { releasedAt: null },
+              select: { enrollmentId: true },
+            },
+            waitingRegistrations: {
+              where: { activatedAt: null, releasedAt: null },
+              select: { admissionId: true },
+            },
+          },
+        })
+      : Promise.resolve([]),
   ])
   if (!program) return null
   if (!isCurriculumProgram(program)) return null
@@ -220,8 +222,10 @@ async function buildProgramReadiness(programId: string, aiDiag?: any) {
 
   // Distinct per-student metrics separated cleanly into AI track vs Human track
   // without double-counting an admission and enrollment for the same student.
-  const activeAdmissions = program.admissions.filter((a) => ACTIVE_ADMISSION_STATUSES.has(a.status))
-  const enrollmentByUser = new Map(program.enrollments.map((e) => [e.userId, e]))
+  const programAdmissions = Array.isArray(program.admissions) ? program.admissions : []
+  const programEnrollments = Array.isArray(program.enrollments) ? program.enrollments : []
+  const activeAdmissions = programAdmissions.filter((a) => ACTIVE_ADMISSION_STATUSES.has(a.status))
+  const enrollmentByUser = new Map(programEnrollments.map((e) => [e.userId, e]))
   const humanAdmissions = activeAdmissions.filter((a) => isHumanLecturerAdmission(a))
   const aiAdmissions = activeAdmissions.filter((a) => !isHumanLecturerAdmission(a))
 
@@ -234,12 +238,12 @@ async function buildProgramReadiness(programId: string, aiDiag?: any) {
   for (const a of humanAdmissions) humanApplicantKeys.add(a.userId ? `u:${a.userId}` : `a:${a.id}`)
   for (const a of aiAdmissions) aiApplicantKeys.add(a.userId ? `u:${a.userId}` : `a:${a.id}`)
 
-  for (const e of program.enrollments) {
+  for (const e of programEnrollments) {
     const key = `u:${e.userId}`
     const isActiveOrDone = ['ACTIVE', 'COMPLETED'].includes(e.status)
     const isHumanEnrollment =
       e.studyMode === STUDENT_STUDY_MODES.HUMAN_LECTURER ||
-      (e.studyMode == null && (humanUserIdsFromAdmissions.has(e.userId) || e.cohortMemberships.length > 0))
+      (e.studyMode == null && (humanUserIdsFromAdmissions.has(e.userId) || (e.cohortMemberships?.length ?? 0) > 0))
     if (isHumanEnrollment) {
       humanApplicantKeys.add(key)
       if (isActiveOrDone) humanEnrolledKeys.add(key)

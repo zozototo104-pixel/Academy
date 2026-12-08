@@ -84,7 +84,7 @@ export async function GET() {
         admission: {
           userId: actor.id,
           status: 'AWAITING_TUITION',
-          NOT: { studyModeChoice: STUDENT_STUDY_MODES.AI_SELF_STUDY },
+          OR: [{ studyModeChoice: null }, { studyModeChoice: { not: STUDENT_STUDY_MODES.AI_SELF_STUDY } }],
         },
       },
       select: {
