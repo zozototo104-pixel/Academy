@@ -332,6 +332,14 @@ export async function PATCH(req: NextRequest) {
         data.holderName = holderName
         if (holderName !== cert.holderName) holderNameChange = { from: cert.holderName, to: holderName }
       }
+      // Historical proof may match the holder name against the original
+      // exam candidate and issuance audit. Do not rewrite that identity here.
+      if (holderNameChange && (cert.legacy || cert.comprehensiveExamId || cert.type === 'COMPREHENSIVE_EXAM')) {
+        return NextResponse.json({
+          error: 'اسم هذه الشهادة مرتبط بسجل إصدار تاريخي. استخدم مسار تصحيح السجل المختص.',
+          code: 'CERTIFICATE_NAME_HISTORICAL_RECORD',
+        }, { status: 409 })
+      }
       if (holderNameChange && (cert.uploadedFileKey || cert.stampedFileKey)) {
         return NextResponse.json({
           error: 'لهذه الشهادة ملف ثابت. اختر ملفاً مصححاً واحفظ الاسم والملف معاً من أدوات الشهادة.',
