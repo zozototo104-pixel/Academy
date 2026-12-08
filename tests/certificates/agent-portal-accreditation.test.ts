@@ -200,6 +200,26 @@ describe('owner consultant-card route authorization', () => {
     expect(await res.text()).toContain('%PDF-1.4')
   })
 
+  test('owner streams a card larger than the buffered response limit without changing its bytes', async () => {
+    const buffer = Buffer.alloc(6 * 1024 * 1024, 0x61)
+    buffer.write('%PDF-1.4')
+    storedFiles.set(CARD_KEY, { buffer, mimeType: 'application/pdf' })
+    const res = await cardRoute.GET(cardRequest('?certificateId=cert-1&download=1'))
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe('application/pdf')
+    expect(res.headers.get('content-disposition')).toContain('attachment')
+    expect(res.headers.get('cache-control')).toBe('no-store')
+    const reader = res.body!.getReader()
+    const chunks: Uint8Array[] = []
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      chunks.push(value)
+    }
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(Buffer.concat(chunks).equals(buffer)).toBe(true)
+  })
+
   test('owner downloads own card as attachment', async () => {
     const res = await cardRoute.GET(cardRequest('?certificateId=cert-1&download=1'))
     expect(res.status).toBe(200)
