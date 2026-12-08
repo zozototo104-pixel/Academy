@@ -47,7 +47,21 @@ export async function GET(_req: NextRequest, context: RouteContext) {
     if (!stored) return NextResponse.json({ error: 'تعذر قراءة الكارنيه المخزن' }, { status: 404 })
     const mime = sniffLegacyCertificateMime(stored.buffer)
     if (!mime) return NextResponse.json({ error: 'الكارنيه المخزن غير مدعوم' }, { status: 400 })
-    return new NextResponse(new Uint8Array(stored.buffer), {
+    // Serve the validated bytes in chunks; buffered function responses can
+    // reject a card above 4.5 MB even though uploads support up to 10 MiB.
+    let offset = 0
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (offset >= stored.buffer.byteLength) {
+          controller.close()
+          return
+        }
+        const end = Math.min(offset + 64 * 1024, stored.buffer.byteLength)
+        controller.enqueue(new Uint8Array(stored.buffer.subarray(offset, end)))
+        offset = end
+      },
+    })
+    return new NextResponse(stream, {
       headers: {
         'Content-Type': mime,
         'Content-Disposition': `inline; filename="consultant-card-${cert.serial}"`,
