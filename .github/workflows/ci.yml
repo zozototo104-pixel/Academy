@@ -438,4 +438,29 @@ jobs:
         env:
           AACT_ALLOW_LOCAL_UPLOADS: "true"
         run: bunx tsx scripts/test-backup-snapshot.ts
+      - name: Restore a matching consultant-card snapshot and verify PDF bytes
+        env:
+          ACADEMY_CARD_RECOVERY_SOURCE_URL: postgresql://restore:restore_test_only@127.0.0.1:5432/academy_card_source_ci
+          ACADEMY_CARD_RECOVERY_TARGET_URL: postgresql://restore:restore_test_only@127.0.0.1:5432/academy_card_target_ci
+          AACT_ALLOW_LOCAL_UPLOADS: "true"
+          AACT_BACKUP_INCLUDE_SESSIONS: "false"
+        run: |
+          set -euo pipefail
+          bun -e '
+            import { SQL } from "bun";
+            const base = new URL(process.env.DATABASE_URL ?? "");
+            if (!["localhost","127.0.0.1"].includes(base.hostname) || base.pathname !== "/academy_restore_smoke") {
+              throw Error("Dedicated local backup-smoke service required");
+            }
+            base.pathname = "/postgres";
+            const admin = new SQL(base.toString());
+            try {
+              await admin.unsafe("CREATE DATABASE academy_card_source_ci");
+              await admin.unsafe("CREATE DATABASE academy_card_target_ci");
+            } finally { await admin.close(); }
+          '
+          for db in "$ACADEMY_CARD_RECOVERY_SOURCE_URL" "$ACADEMY_CARD_RECOVERY_TARGET_URL"; do
+            DATABASE_URL="$db" DIRECT_URL="$db" bunx prisma migrate deploy
+          done
+          bun test --isolate tests/backup/card-file-recovery.pg.test.ts
 
