@@ -75,8 +75,11 @@ export async function GET(req: NextRequest) {
     const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { id: true, createdAt: true, status: true, cohortCurriculumVersionId: true, program: { select: { learningPlan: { select: { progressiveMaterialsEnabled: true } } } } } })
     if (!enrollment) return NextResponse.json({ error: 'التسجيل غير موجود' }, { status: 404 })
     if (!['ACTIVE', 'COMPLETED'].includes(enrollment.status)) return NextResponse.json({ enrollmentCreatedAt: enrollment.createdAt, items: [] })
+    // Compute cumulative dates from the entire academic scope, even when
+    // the caller requests only one semester. Filtering before this calculation
+    // would reset later semesters to the enrollment date.
     const items = await db.studyScheduleItem.findMany({
-      where: { programId, status: 'PUBLISHED', ...(Number.isFinite(semester) ? { semester } : {}) },
+      where: { programId, status: 'PUBLISHED' },
       orderBy: [{ semester: 'asc' }, { week: 'asc' }, { dayOffset: 'asc' }, { order: 'asc' }, { createdAt: 'asc' }],
     })
     const [academic, current] = enrollment.cohortCurriculumVersionId
@@ -89,7 +92,8 @@ export async function GET(req: NextRequest) {
       progressive: enrollment.program?.learningPlan?.progressiveMaterialsEnabled === true,
     })
     const bases = semesterBaseOffsets(academicItems)
-    return NextResponse.json({ enrollmentCreatedAt: enrollment.createdAt, items: visibleItems.map((item) => mapItem(item, enrollment.createdAt, bases.get(item.semester) || 0)) })
+    const selected = Number.isFinite(semester) ? visibleItems.filter(item => item.semester === semester) : visibleItems
+    return NextResponse.json({ enrollmentCreatedAt: enrollment.createdAt, items: selected.map((item) => mapItem(item, enrollment.createdAt, bases.get(item.semester) || 0)) })
   } catch (error: any) {
     if (error?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'تسجيل الدخول مطلوب' }, { status: 401 })
     return NextResponse.json({ error: 'تعذر تحميل جدول الدراسة' }, { status: 500 })
