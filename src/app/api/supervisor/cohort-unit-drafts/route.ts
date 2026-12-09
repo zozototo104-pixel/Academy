@@ -63,8 +63,7 @@ const revisionSchema=z.string().regex(/^[1-9][0-9]{0,8}$/)
 const reviewSchema=z.object({cohortId:z.string().min(1).max(128),unitId:z.string().uuid(),expectedRevision:revisionSchema,action:z.enum(['review','return']),note:z.string().trim().max(2000).default('')})
 const removeSchema=z.object({cohortId:z.string().min(1).max(128),unitId:z.string().uuid(),expectedRevision:revisionSchema,confirmCascade:z.literal(true)})
 function canonicalPayload(p:CohortManualUnitPackage){
-  const {unitId,expectedRevision,...payload}=p
-  return JSON.stringify(payload)
+  return JSON.stringify({...p,unitId:undefined,expectedRevision:undefined})
 }
 async function lockDraft(tx:Prisma.TransactionClient,cohortId:string,id:string,expectedRevision:string){
   await tx.$queryRaw`SELECT "id" FROM "CohortManualUnitDraft" WHERE "id" = ${id} AND "cohortId" = ${cohortId} FOR UPDATE`
