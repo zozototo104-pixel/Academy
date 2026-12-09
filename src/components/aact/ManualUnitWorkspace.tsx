@@ -12,10 +12,12 @@ import {useAdminActionDialog} from './AdminActionDialog'
 
 type Program={id:string;titleAr:string;semestersCount?:number|null}
 type Book={id:string;title:string;semester:number|null}
-type Data={program:Program;units:any[];books:Book[]}
+type Cohort={id:string;programId:string;title:string;planRevision:number;program:Program}
+type Data={program:Program;units:any[];books:Book[];cohortId?:string;planRevision?:number;canReview?:boolean}
 type Keyed<T>=T & {clientKey:string}
-type Draft=Omit<ManualUnitPackage,'acknowledgeShared'|'content'|'guide'|'exam'> & {
+type Draft=Omit<ManualUnitPackage,'acknowledgeShared'|'content'|'guide'|'exam'|'cohortId'|'acknowledgeCohort'> & {
   acknowledgeShared:boolean
+  requestId:string
   content:Keyed<ManualUnitPackage['content'][number]>[]
   guide:Omit<ManualUnitPackage['guide'],'sections'> & {sections:Keyed<ManualUnitPackage['guide']['sections'][number]>[]}
   exam:Omit<ManualUnitPackage['exam'],'questions'> & {questions:Keyed<ManualUnitPackage['exam']['questions'][number]>[]}
@@ -31,7 +33,7 @@ const createDraft=(programId:string,u?:any):Draft=>{
   const content=array(u?.content).map(v=>keyed({heading:v.heading||'',body:v.body||'',pageRefs:array(v.pageRefs)}))
   const sections=array(g?.sections).map(v=>keyed(typeof v==='string'?{title:v,summary:'',outcomes:[],pageRefs:[]}:{title:v.title||'',summary:v.summary||'',outcomes:array(v.outcomes),pageRefs:array(v.pageRefs)}))
   const qs=(u?.exam?.questions||[]).map((q:any)=>keyed({id:q.id,type:q.type,text:q.text,options:array(q.options),correctAnswer:q.correctAnswer,modelAnswer:q.modelAnswer||'',rubric:q.rubric||'',points:q.points}))
-  return {programId,unitId:u?.id,expectedRevision:u?.revision,title:u?.title||'',summary:u?.summary||'',semester:u?.semester||1,sourceBookId:u?.sourceBookId||null,objectives:array(u?.objectives),
+  return {programId,requestId:u?.id||crypto.randomUUID(),unitId:u?.id,expectedRevision:u?.revision,title:u?.title||'',summary:u?.summary||'',semester:u?.semester||1,sourceBookId:u?.sourceBookId||null,objectives:array(u?.objectives),
     content:content.length?content:[keyed({heading:'',body:'',pageRefs:[]})],
     guide:{title:g?.title||'',overview:g?.overview||'',objectives:array(g?.objectives),keyTerms:array(g?.keyTerms),sections:sections.length?sections:[keyed({title:'',summary:'',outcomes:[],pageRefs:[]})],activities:array(g?.activities),discussionQuestions:array(g?.discussionQuestions),sourceKnowledgeIds:array(g?.sourceKnowledgeIds)},
     exam:{title:u?.exam?.title||'',passScore:u?.exam?.passScore??60,questions:qs.length?qs:[emptyQ(),emptyQ(),emptyQ()]},
@@ -49,9 +51,14 @@ function Lines({label,value,onChange}:{label:string;value:string[];onChange:(v:s
   const displayed=JSON.stringify(split(raw))===JSON.stringify(value)?raw:value.join('\n')
   return <LabeledTextarea label={label} rows={3} value={displayed} onChange={e=>{setRaw(e.target.value);onChange(split(e.target.value))}} placeholder="عنصر واحد في كل سطر"/>
 }
-export function ManualUnitWorkspace(){
+export function ManualUnitWorkspace({cohortOnly=false}:{cohortOnly?:boolean}){
   const {confirmAction,dialog}=useAdminActionDialog()
   const [programs,setPrograms]=useState<Program[]>([])
+  const [cohorts,setCohorts]=useState<Cohort[]>([])
+  const [scope,setScope]=useState<'shared'|'cohort'>(cohortOnly?'cohort':'shared')
+  const endpoint=scope==='cohort'?'/api/supervisor/cohort-unit-drafts':'/api/supervisor/manual-units'
+  const queryKey=scope==='cohort'?'cohortId':'programId'
+  const currentId=(d:Data|null)=>scope==='cohort'?d?.cohortId:d?.program.id
   const [selected,setSelected]=useState('')
   const [data,setData]=useState<Data|null>(null)
   const [draft,setDraft]=useState<Draft|null>(null)
@@ -60,18 +67,18 @@ export function ManualUnitWorkspace(){
   const [error,setError]=useState('')
   const [notice,setNotice]=useState('')
   const load=useCallback(async(id:string)=>{
-    try{const d=await api<Data>('/api/supervisor/manual-units?programId='+encodeURIComponent(id));setData(d)}
+    try{const d=await api<Data>(endpoint+'?'+queryKey+'='+encodeURIComponent(id));setData(d)}
     catch(e){setError(e instanceof Error?e.message:'تعذر تحميل الوحدات')}
     finally{setLoading(false)}
-  },[])
+  },[endpoint,queryKey])
   useEffect(()=>{let live=true
-    api<{programs:Program[]}>('/api/supervisor/manual-units').then(r=>{if(live){setPrograms(r.programs);setSelected(r.programs[0]?.id||'');if(!r.programs.length)setLoading(false)}}).catch(e=>{if(live){setError(e instanceof Error?e.message:'تعذر تحميل البرامج');setLoading(false)}})
+    Promise.all([cohortOnly?Promise.resolve({programs:[] as Program[]}):api<{programs:Program[]}>('/api/supervisor/manual-units'),api<{cohorts:Cohort[]}>('/api/supervisor/cohort-unit-drafts')]).then(([p,c])=>{if(live){setPrograms(p.programs);setCohorts(c.cohorts);if(p.programs.length&&!cohortOnly){setScope('shared');setSelected(p.programs[0].id)}else{setScope('cohort');setSelected(c.cohorts[0]?.id||'');if(!c.cohorts.length)setLoading(false)}}}).catch(e=>{if(live){setError(e instanceof Error?e.message:'تعذر تحميل نطاق التأليف');setLoading(false)}})
     return()=>{live=false}
-  },[])
+  },[cohortOnly])
   useEffect(()=>{if(!selected)return;let live=true
-    api<Data>('/api/supervisor/manual-units?programId='+encodeURIComponent(selected)).then(d=>{if(live){setData(d);setLoading(false)}}).catch(e=>{if(live){setError(e instanceof Error?e.message:'تعذر تحميل الوحدات');setLoading(false)}})
+    api<Data>(endpoint+'?'+queryKey+'='+encodeURIComponent(selected)).then(d=>{if(live){setData(d);setLoading(false)}}).catch(e=>{if(live){setError(e instanceof Error?e.message:'تعذر تحميل الوحدات');setLoading(false)}})
     return()=>{live=false}
-  },[selected])
+  },[selected,endpoint,queryKey])
   const update=(p:Partial<Draft>)=>setDraft(d=>d?{...d,...p,reviewedExam:false}:d)
   const updateGuide=(p:Partial<Draft['guide']>)=>setDraft(d=>d?{...d,guide:{...d.guide,...p},reviewedExam:false}:d)
   const updateExam=(p:Partial<Draft['exam']>)=>setDraft(d=>d?{...d,exam:{...d.exam,...p},reviewedExam:false}:d)
@@ -79,31 +86,39 @@ export function ManualUnitWorkspace(){
   async function save(){
     if(!draft||busy||!draft.reviewedExam||!draft.acknowledgeShared)return
     setBusy(true);setError('');setNotice('')
-    try{const result=await api<{message:string}>('/api/supervisor/manual-units',{method:'POST',body:JSON.stringify(draft)})
+    try{const {acknowledgeShared,requestId,...fields}=draft
+      const payload=scope==='cohort'?{...fields,cohortId:data?.cohortId,planRevision:data?.planRevision,requestId,acknowledgeCohort:acknowledgeShared}:{...fields,acknowledgeShared}
+      const result=await api<{message:string}>(endpoint,{method:'POST',body:JSON.stringify(payload)})
       setDraft(null);await load(selected);setNotice(result.message)}
     catch(e){setError(e instanceof Error?e.message:'تعذر حفظ الوحدة')}
     finally{setBusy(false)}
   }
   async function remove(u:any){
-    if(busy||!await confirmAction({title:'حذف الوحدة وملحقاتها',description:'سيُحذف محتوى الوحدة وامتحانها وأسئلتها ودليلها والواجبات المرتبطة بها. يمنع النظام حذف أي سجل له محاولات أو درجات أو تقدم محفوظ. هل تؤكد حذف هذه الوحدة من المنهج المشترك؟',confirmLabel:'حذف الوحدة'}))return
+    if(busy||!await confirmAction({title:'حذف الوحدة وملحقاتها',description:scope==='cohort'?'سيتم حذف مسودة الوحدة وامتحانها من هذه الدفعة فقط.':'سيُحذف محتوى الوحدة وامتحانها وأسئلتها ودليلها والواجبات المرتبطة بها. يمنع النظام حذف أي سجل له محاولات أو درجات أو تقدم محفوظ. هل تؤكد حذف هذه الوحدة من المنهج المشترك؟',confirmLabel:'حذف الوحدة'}))return
     setBusy(true);setError('');setNotice('')
-    try{await api('/api/supervisor/manual-units',{method:'DELETE',body:JSON.stringify({programId:selected,unitId:u.id,expectedRevision:u.revision,confirmCascade:true})});await load(selected);setNotice('حُذفت الوحدة وملحقاتها المرتبطة.')}
+    try{await api(endpoint,{method:'DELETE',body:JSON.stringify({...(scope==='cohort'?{cohortId:selected}:{programId:selected}),unitId:u.id,expectedRevision:u.revision,confirmCascade:true})});await load(selected);setNotice('حُذفت الوحدة وملحقاتها المرتبطة.')}
     catch(e){setError(e instanceof Error?e.message:'تعذر حذف الوحدة')}
     finally{setBusy(false)}
   }
-  if(!loading&&!programs.length&&!error)return null
+  async function review(u:any,action:'review'|'return'){
+    const note=action==='return'?window.prompt('سبب إعادة المسودة للمحاضر أو المشرف')?.trim():''
+    if(busy||(action==='return'&&!note))return
+    setBusy(true);setError('');setNotice('')
+    try{const r=await api<{message:string}>(endpoint,{method:'PATCH',body:JSON.stringify({cohortId:selected,unitId:u.id,expectedRevision:u.revision,action,note})});await load(selected);setNotice(r.message)}catch(e){setError(e instanceof Error?e.message:'تعذر مراجعة المسودة')}finally{setBusy(false)}
+  }
+  if(!loading&&!programs.length&&!cohorts.length&&!error)return null
   return <Card dir="rtl"><CardContent className="min-w-0 space-y-4 p-4">
     {dialog}
     <h3 className="font-black text-[#0f2b46]">تأليف الوحدات الدراسية يدويًا</h3>
-    <p className="text-xs leading-6 text-slate-600">نفس هيكل الوحدة والدليل والامتحان الحالي، من دون توليد بالذكاء الاصطناعي. التعديل هنا للمنهج المشترك للبرنامج فقط وفق التكليف الأكاديمي أو تكليف المحاضر على مستوى البرنامج؛ تكليف دفعة وحده لا يسمح بتغيير منهج بقية الطلاب.</p>
+    <p className="text-xs leading-6 text-slate-600">نفس هيكل الوحدة والدليل والامتحان الحالي دون توليد بالذكاء الاصطناعي. اختر المنهج المشترك أو دفعة ضمن تكليفك. مسودات الدفعة مستقلة ولا تظهر للطلاب أو تؤثر على الدرجات قبل استكمال اعتماد المنهج.</p>
     {error&&!draft&&<p role="alert" className="break-words text-sm text-red-700">{error}</p>}
     {notice&&<p role="status" className="text-sm text-emerald-700">{notice}</p>}
-    <div className="flex flex-wrap items-end gap-2"><label className={fieldClass+' flex-1'}>البرنامج<select className={selectClass} value={selected} disabled={busy||!!draft} onChange={e=>{setLoading(true);setData(null);setError('');setSelected(e.target.value)}}>{programs.map(p=><option key={p.id} value={p.id}>{p.titleAr}</option>)}</select></label>
-      <Button type="button" disabled={busy||loading||!data||data.program.id!==selected} onClick={()=>{setError('');setDraft(createDraft(selected))}}>إضافة وحدة متكاملة</Button></div>
+    <div className="flex flex-wrap items-end gap-2">{programs.length>0&&cohorts.length>0&&<label className={fieldClass+' flex-1'}>نطاق التأليف<select className={selectClass} disabled={busy||!!draft} value={scope} onChange={e=>{const value=e.target.value as 'shared'|'cohort';setScope(value);setSelected(value==='shared'?programs[0].id:cohorts[0].id);setLoading(true);setData(null);setError('')}}><option value="shared">المنهج المشترك</option><option value="cohort">مسودات دفعة محددة</option></select></label>}<label className={fieldClass+' flex-1'}>{scope==='cohort'?'الدفعة':'البرنامج'}<select className={selectClass} value={selected} disabled={busy||!!draft} onChange={e=>{setLoading(true);setData(null);setError('');setSelected(e.target.value)}}>{scope==='cohort'?cohorts.map(c=><option key={c.id} value={c.id}>{c.program.titleAr} — {c.title}</option>):programs.map(p=><option key={p.id} value={p.id}>{p.titleAr}</option>)}</select></label>
+      <Button type="button" disabled={busy||loading||!data||currentId(data)!==selected} onClick={()=>{setError('');setDraft(createDraft(data!.program.id))}}>إضافة وحدة متكاملة</Button></div>
     {loading&&<p role="status">جارٍ تحميل الوحدات…</p>}
-    {data?.program.id===selected&&data.units.map(u=><div key={u.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
-      <div className="min-w-0 break-words"><p className="font-bold">{u.order}. {u.title}</p><p className="text-xs text-slate-500">الفصل {u.semester} — {u.exam?.questions?.length||0} سؤال — {u.exam?._count?.attempts||0} محاولة</p></div>
-      <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={busy||!!draft} onClick={()=>{setError('');setDraft(createDraft(selected,u))}}>تعديل الوحدة وامتحانها</Button><Button type="button" variant="outline" disabled={busy||!!draft||!!u.exam?._count?.attempts} className="text-red-700" onClick={()=>void remove(u)}>حذف الوحدة</Button></div>
+    {data&&currentId(data)===selected&&data.units.map(u=><div key={u.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
+      <div className="min-w-0 break-words"><p className="font-bold">{u.order?u.order+'. ':''}{u.title}</p><p className="text-xs text-slate-500">الفصل {u.semester} — {u.exam?.questions?.length||0} سؤال — {u.exam?._count?.attempts||0} محاولة</p>{scope==='cohort'&&<p className="text-xs">{u.status==='REVIEWED'?'راجعتها الإدارة (غير منشورة)':u.status==='RETURNED'?'معادة للمراجعة':'مسودة غير منشورة'}{u.reviewNote?' — '+u.reviewNote:''}</p>}</div>
+      <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={busy||!!draft} onClick={()=>{setError('');setDraft(createDraft(data.program.id,u))}}>تعديل الوحدة وامتحانها</Button><Button type="button" variant="outline" disabled={busy||!!draft||!!u.exam?._count?.attempts} className="text-red-700" onClick={()=>void remove(u)}>حذف الوحدة</Button>{scope==='cohort'&&data.canReview&&<><Button type="button" variant="outline" disabled={busy||!!draft} onClick={()=>void review(u,'review')}>تأكيد المراجعة</Button><Button type="button" variant="outline" disabled={busy||!!draft} onClick={()=>void review(u,'return')}>إعادة المسودة</Button></>}</div>
     </div>)}
     <Dialog open={!!draft} onOpenChange={open=>{if(!open&&!busy){setDraft(null);setError('')}}}>
       <DialogContent className="max-h-[90vh] w-[calc(100%-1rem)] max-w-3xl overflow-y-auto" dir="rtl">
@@ -140,9 +155,9 @@ export function ManualUnitWorkspace(){
               <Button type="button" variant="outline" disabled={draft.exam.questions.length>=20} onClick={()=>updateExam({questions:[...draft.exam.questions,emptyQ()]})}>إضافة سؤال</Button>
             </section>
             <label className="flex items-start gap-2 rounded-md bg-amber-50 p-3 text-sm"><input type="checkbox" checked={draft.reviewedExam} onChange={e=>setDraft(d=>d?{...d,reviewedExam:e.target.checked}:d)}/>راجعت امتحان الوحدة والأسئلة والإجابات النموذجية وتأكدت من مطابقتها للأهداف والمحتوى الحالي.</label>
-            <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={draft.acknowledgeShared} onChange={e=>setDraft(d=>d?{...d,acknowledgeShared:e.target.checked}:d)}/>أؤكد أن هذا التعديل للمنهج المشترك للبرنامج، وليس لدفعة واحدة.</label>
+            <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={draft.acknowledgeShared} onChange={e=>setDraft(d=>d?{...d,acknowledgeShared:e.target.checked}:d)}/>{scope==='cohort'?'أؤكد أن هذه الحزمة خاصة بالدفعة المختارة ولا تُنشر بمجرد حفظها.':'أؤكد أن هذا التعديل للمنهج المشترك للبرنامج، وليس لدفعة واحدة.'}</label>
             <Button type="button" className="w-full" disabled={busy||!draft.reviewedExam||!draft.acknowledgeShared} onClick={()=>void save()}>{busy?'جارٍ الحفظ…':'حفظ الوحدة وامتحانها'}</Button>
-            <p className="text-xs text-slate-600">يبقى دليل الدراسة في مراجعة الإدارة وفق قواعد النشر الحالية، وتحفظ المحاولات السابقة.</p>
+            <p className="text-xs text-slate-600">{scope==='cohort'?'حفظ مسودة الدفعة لا يفعّل وحدتها أو امتحانها للطلاب.':'يبقى دليل الدراسة في مراجعة الإدارة وفق قواعد النشر الحالية، وتحفظ المحاولات السابقة.'}</p>
           </fieldset>
         </>}
       </DialogContent>
