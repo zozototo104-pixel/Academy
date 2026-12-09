@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/badge'
 import { Loader2, UserCheck, KeyRound, UserPlus, ShieldCheck, RefreshCcw } from 'lucide-react'
 import { useAdminActionDialog } from './AdminActionDialog'
 import { BookSubmissionWorkspace } from './BookSubmissionWorkspace'
+import { ManualUnitWorkspace } from './ManualUnitWorkspace'
 
 // Passwords are masked by default; revealing one is local to its own field.
 function SupervisorPasswordInput({ value, onChange, label }: { value: string; onChange: (value: string) => void; label: string }) {
@@ -131,6 +132,7 @@ export function AdminSupervisorsTab() {
   return (
     <div className="space-y-5">
       <BookSubmissionWorkspace admin />
+      <ManualUnitWorkspace cohortOnly />
       <Card className="border-[#c9a227]/35 bg-gradient-to-br from-white to-[#fffaf0]">
         <CardContent className="p-5">
           <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
