@@ -200,3 +200,119 @@ pg('a first attachment staged during withdrawal cannot create a submission and i
     await updateRelease(startedAt)
   }
 })
+
+pg('pinned curricula control assignments sharing one book, preserve academic deadlines and recheck the first write', async () => {
+  const p = key('versioned'), book = key('bothRead'), release = key('bothRelease')
+  const student = { a: key('versionLearnerA'), b: key('versionLearnerB'), legacy: key('versionLegacy') }
+  const cohort = { a: key('versionGroupA'), b: key('versionGroupB') }
+  const version = { a: key('versionA'), b: key('versionB'), staged: key('versionStaged') }
+  const unit = { shared: key('versionSharedUnit'), a: key('versionOnlyA'), b: key('versionOnlyB'), b2: key('versionOnlyB2'), b3: key('versionOnlyB3') }
+  const start = new Date(startedAt)
+  start.setDate(start.getDate() - 10)
+  const plus = (days: number) => { const d = new Date(start); d.setDate(d.getDate() + days); return d.toISOString() }
+  const row = (name: string, values: Partial<Prisma.ProgramAssignmentCreateManyInput> = {}) =>
+    assignment(name, { programId: p, dueAt: null, ...values })
+  const get = async (who: string, name: string) => (await list(who, p)).find(r => r.id === key(name))
+  const send = (who: string, name: string, form?: FormData) => {
+    userId = who
+    return route.POST(new NextRequest('http://localhost/api/assignments', {
+      method: 'POST', ...(form ? { body: form } : { headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ assignmentId: key(name), answerText: 'إجابة لهذه الدفعة' }),
+      }),
+    }))
+  }
+  const saved = (who: string, name: string) => db.assignmentSubmission.findUnique({
+    where: { assignmentId_userId: { assignmentId: key(name), userId: who } },
+  })
+  try {
+    await db.user.createMany({ data: Object.values(student).map(id => ({ id, email: id + '@example.test', name: 'Test only', password: 'test-only' })) })
+    await db.program.create({ data: { id: p, slug: p, titleAr: 'برنامج تجريبي للدفعات', description: 'Test only',
+      category: 'DIPLOMA', semestersCount: 1, maxStudyDays: 30 } })
+    await db.programLearningPlan.create({ data: { programId: p, supervisorId: key('supervisor'), status: 'APPROVED',
+      approvedAt: start, teachingMode: 'HYBRID', contentPolicy: 'PROGRESSIVE', progressiveMaterialsEnabled: true } })
+    await db.learningCohort.createMany({ data: (['a', 'b'] as const).map(k => ({
+      id: cohort[k], programId: p, title: k, planRevision: 1, status: 'SCHEDULE_APPROVED', startPolicy: 'MANUAL',
+      scheduledStartAt: start, activatedAt: start,
+    })) })
+    await db.cohortCurriculumVersion.createMany({ data: (['a', 'b', 'staged'] as const).map(k => ({
+      id: version[k], cohortId: k === 'b' ? cohort.b : cohort.a, planRevision: 1, revision: k === 'staged' ? 2 : 1,
+      manifest: [], createdById: key('supervisor'), activatedAt: k === 'staged' ? null : start,
+    })) })
+    let membershipA = ''
+    for (const k of ['a', 'b'] as const) {
+      const enrollment = await db.enrollment.create({ data: { userId: student[k], programId: p, status: 'ACTIVE',
+        createdAt: start, studyMode: 'HUMAN_LECTURER', cohortCurriculumVersionId: version[k] } })
+      const member = await db.learningCohortMember.create({ data: { cohortId: cohort[k], enrollmentId: enrollment.id } })
+      if (k === 'a') membershipA = member.id
+    }
+    await db.enrollment.create({ data: { userId: student.legacy, programId: p, createdAt: start, legacyBookAccess: true } })
+    await db.book.create({ data: { id: book, programId: p, title: 'مرجع مشترك بين المسارين', availableToLegacyStudents: true } })
+    await db.learningMaterialMilestone.create({ data: { id: release, title: 'مرجع مشترك', programId: p, semester: 1,
+      dueAt: start, bookId: book, status: 'CONFIRMED', releasedAt: start, releaseCohortId: null } })
+    await db.unit.createMany({ data: Object.entries(unit).map(([k, id], i) => ({
+      id, title: 'وحدة للاختبار', content: '[]', status: 'APPROVED', semester: 1, order: i + 1,
+      programId: p, sourceBookId: book, cohortCurriculumVersionId: k === 'shared' ? null : k === 'a' ? version.a : version.b,
+    })) })
+    await db.programAssignment.createMany({ data: [
+      row('versionShared', { unitId: unit.shared }),
+      row('versionOwnA', { unitId: unit.a, cohortCurriculumVersionId: version.a }),
+      row('versionOwnB', { unitId: unit.b, cohortCurriculumVersionId: version.b }),
+      row('versionLinkedB', { unitId: unit.b }),
+      row('versionMixedRefs', { unitId: unit.b, cohortCurriculumVersionId: version.a }),
+      row('versionStage', { cohortCurriculumVersionId: version.staged }),
+      row('versionFirstUpload', { unitId: unit.a, cohortCurriculumVersionId: version.a }),
+      row('versionFirstAfterRelease', { unitId: unit.a, cohortCurriculumVersionId: version.a }),
+    ] })
+
+    expect(await get(student.a, 'versionShared')).toMatchObject({ dueAt: plus(15) })
+    expect(await get(student.b, 'versionShared')).toMatchObject({ dueAt: plus(7) })
+    expect(await get(student.legacy, 'versionShared')).toMatchObject({ dueAt: plus(30) })
+    expect(await get(student.a, 'versionOwnA')).toMatchObject({ dueAt: plus(30), unitId: unit.a })
+    expect(await get(student.b, 'versionOwnB')).toBeDefined()
+    expect(await get(student.a, 'versionOwnB')).toBeUndefined()
+    expect(await get(student.a, 'versionLinkedB')).toBeUndefined()
+    expect(await get(student.a, 'versionMixedRefs')).toBeUndefined()
+    expect(await get(student.a, 'versionStage')).toBeUndefined()
+    expect(await get(student.legacy, 'versionOwnA')).toBeUndefined()
+    expect((await send(student.a, 'versionShared')).status).toBe(200)
+    expect((await send(student.b, 'versionShared')).status).toBe(400)
+    const denied = await send(student.a, 'versionLinkedB')
+    expect(denied.status).toBe(403)
+    expect((await denied.json()).code).toBe('ASSIGNMENT_SOURCE_NOT_RELEASED')
+    expect(await saved(student.a, 'versionLinkedB')).toBeNull()
+    const revision = await db.assignmentSubmission.create({ data: {
+      assignmentId: key('versionOwnA'), userId: student.a, status: 'NEEDS_REVISION', feedback: 'تعليق خاص بالطالب',
+      answerText: 'الإجابة المحفوظة',
+    } })
+
+    const form = new FormData()
+    form.set('assignmentId', key('versionFirstUpload'))
+    form.set('file', new File(['%PDF-1.4\n%%EOF'], 'synthetic-cohort.pdf', { type: 'application/pdf' }))
+    const pastStaged = staged.length, pastRemoved = removed.length
+    onStage = () => db.learningCohortMember.update({ where: { id: membershipA }, data: { releasedAt: new Date() } })
+    expect((await send(student.a, 'versionFirstUpload', form)).status).toBe(403)
+    expect(await saved(student.a, 'versionFirstUpload')).toBeNull()
+    expect(staged.slice(pastStaged)).toHaveLength(1)
+    expect(removed.slice(pastRemoved)).toEqual(staged.slice(pastStaged))
+    expect(await get(student.a, 'versionOwnA')).toMatchObject({ title: 'تسليم واجب محفوظ', rubric: null, unitId: null,
+      dueAt: plus(30), submission: { id: revision.id, status: 'NEEDS_REVISION', feedback: 'تعليق خاص بالطالب' } })
+    expect(await get(student.a, 'versionFirstAfterRelease')).toBeUndefined()
+    expect((await send(student.a, 'versionFirstAfterRelease')).status).toBe(403)
+    expect((await send(student.a, 'versionOwnA')).status).toBe(200)
+    expect(await saved(student.a, 'versionOwnA')).toMatchObject({ id: revision.id, status: 'SUBMITTED' })
+    await db.assignmentSubmission.update({ where: { id: revision.id }, data: { status: 'GRADED', score: 7, gradedAt: startedAt } })
+    expect(await get(student.a, 'versionOwnA')).toMatchObject({ dueAt: plus(30), rubric: null,
+      submission: { status: 'GRADED', score: 7 } })
+  } finally {
+    onStage = async () => null
+    await db.assignmentSubmission.deleteMany({ where: { assignment: { programId: p } } })
+    await db.programAssignment.deleteMany({ where: { programId: p } })
+    await db.learningMaterialMilestone.deleteMany({ where: { programId: p } })
+    await db.learningCohortMember.deleteMany({ where: { cohortId: { in: Object.values(cohort) } } })
+    await db.enrollment.deleteMany({ where: { programId: p } })
+    await db.unit.deleteMany({ where: { programId: p } })
+    await db.cohortCurriculumVersion.deleteMany({ where: { id: { in: Object.values(version) } } })
+    await db.program.deleteMany({ where: { id: p } })
+    await db.user.deleteMany({ where: { id: { in: Object.values(student) } } })
+  }
+})

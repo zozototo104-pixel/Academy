@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import type { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
+import { getAcademicCohortScopeForEnrollment, getCurrentCohortContentScope } from '@/lib/cohort-curriculum-scope'
 import { readableProgressiveAssignments } from '@/lib/cohort-study-resource-visibility'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { notify } from '@/lib/notify'
@@ -37,7 +38,25 @@ const submissionProgramSelect = {
 } as const
 type SubmissionAssignment = Prisma.ProgramAssignmentGetPayload<{ include: { program: { select: typeof submissionProgramSelect } } }>
 
+type AssignmentCurriculum = Pick<SubmissionAssignment, 'programId' | 'cohortCurriculumVersionId'>
+type LinkedUnitCurriculum = { programId: string; cohortCurriculumVersionId: string | null; status: string }
+
+function inCurrentCurriculum(assignment: AssignmentCurriculum, unit: LinkedUnitCurriculum | undefined, versionId: string | null) {
+  if (assignment.cohortCurriculumVersionId && assignment.cohortCurriculumVersionId !== versionId) return false
+  // A linked cohort unit is also an audience boundary, even for assignments
+  // with no explicit version or with a source book shared by both cohorts.
+  return !unit?.cohortCurriculumVersionId || (unit.programId === assignment.programId
+    && unit.cohortCurriculumVersionId === versionId && unit.status === 'APPROVED')
+}
+
+const linkedUnitSelect = { id: true, programId: true, cohortCurriculumVersionId: true, status: true } as const
+
 async function visibleForFirstSubmission(client: Prisma.TransactionClient, userId: string, assignment: SubmissionAssignment) {
+  const unit = assignment.unitId
+    ? await client.unit.findUnique({ where: { id: assignment.unitId }, select: linkedUnitSelect }) : null
+  const versionId = assignment.cohortCurriculumVersionId || unit?.cohortCurriculumVersionId
+    ? (await getCurrentCohortContentScope(client, userId, assignment.programId)).versionId : null
+  if (!inCurrentCurriculum(assignment, unit ?? undefined, versionId)) return false
   return !assignment.program.learningPlan?.progressiveMaterialsEnabled
     || (await readableProgressiveAssignments(client, userId, [assignment])).has(assignment.id)
 }
@@ -99,7 +118,7 @@ export async function GET(req: NextRequest) {
     const programId = req.nextUrl.searchParams.get('programId') || undefined
     const enrollments = await db.enrollment.findMany({
       where: { userId: user.id, status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] }, ...(programId ? { programId } : {}) },
-      select: { id: true, programId: true, createdAt: true, extensionDays: true },
+      select: { id: true, programId: true, createdAt: true, extensionDays: true, cohortCurriculumVersionId: true },
     })
     const enrollmentMap = new Map(enrollments.map((e) => [e.programId, e]))
     const programIds = enrollments.map((e) => e.programId)
@@ -117,8 +136,17 @@ export async function GET(req: NextRequest) {
     })
     const openedAtByKey = new Map(approvalRows.map((ap) => [`${ap.enrollmentId}:${ap.semester}`, semesterOpenedAtFromApproval(ap)]))
 
+    const scopes = await Promise.all(enrollments.map(async enrollment => {
+      const [academic, current] = await Promise.all([
+        getAcademicCohortScopeForEnrollment(db, enrollment),
+        enrollment.cohortCurriculumVersionId
+          ? getCurrentCohortContentScope(db, user.id, enrollment.programId) : null,
+      ])
+      return { programId: enrollment.programId, academic, currentVersionId: current?.versionId ?? null }
+    }))
+    const scopeByProgram = new Map(scopes.map(s => [s.programId, s] as const))
     const units = await db.unit.findMany({
-      where: { programId: { in: programIds } },
+      where: { OR: scopes.map(s => ({ programId: s.programId, ...s.academic.unit })) },
       select: { id: true, programId: true, semester: true, order: true },
     })
     const unitsByProgram = new Map<string, AssignmentUnit[]>()
@@ -133,11 +161,19 @@ export async function GET(req: NextRequest) {
       },
     })
 
-    const progressive = assignments.filter(a => a.program.learningPlan?.progressiveMaterialsEnabled)
+    const linkedUnitIds = [...new Set(assignments.flatMap(a => a.unitId ? [a.unitId] : []))]
+    const linkedUnits = linkedUnitIds.length ? await db.unit.findMany({
+      where: { id: { in: linkedUnitIds } }, select: linkedUnitSelect,
+    }) : []
+    const linkedUnitsById = new Map(linkedUnits.map(u => [u.id, u] as const))
+    const audienceAllows = (a: (typeof assignments)[number]) => inCurrentCurriculum(
+      a, a.unitId ? linkedUnitsById.get(a.unitId) : undefined, scopeByProgram.get(a.programId)?.currentVersionId ?? null,
+    )
+    const progressive = assignments.filter(a => a.program.learningPlan?.progressiveMaterialsEnabled && audienceAllows(a))
     const readable = await readableProgressiveAssignments(db, user.id, progressive)
 
     return NextResponse.json({ assignments: assignments.map((a) => {
-      const showPrompt = !a.program.learningPlan?.progressiveMaterialsEnabled || readable.has(a.id)
+      const showPrompt = audienceAllows(a) && (!a.program.learningPlan?.progressiveMaterialsEnabled || readable.has(a.id))
       // Existing submissions are the student's record, not an entitlement to
       // the current prompt or source. Keep their history and deadline rules.
       if (!showPrompt && !a.submissions.length) return null
@@ -206,8 +242,9 @@ export async function POST(req: NextRequest) {
     const enrollment = await db.enrollment.findFirst({ where: { userId: user.id, programId: assignment.programId, status: { in: ['ACTIVE', 'COMPLETED'] } } })
     if (!enrollment) return NextResponse.json({ error: 'هذا الواجب خاص ببرنامج غير مسجل في حسابك' }, { status: 403 })
     if (enrollmentArchiveMode({ ...enrollment, program: assignment.program })) return NextResponse.json({ error: 'هذا التسجيل مؤرشف ولا يقبل تسليم واجبات جديدة.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
-    const units = assignment.unitId ? await db.unit.findMany({
-      where: { programId: assignment.programId },
+    const academic = assignment.unitId ? await getAcademicCohortScopeForEnrollment(db, enrollment) : null
+    const units = academic ? await db.unit.findMany({
+      where: { programId: assignment.programId, ...academic.unit },
       select: { id: true, semester: true, order: true },
     }) : []
     const unitIsTeaching = units.some((u) => u.id === assignment.unitId && u.semester === assignment.semester)
@@ -291,8 +328,8 @@ export async function POST(req: NextRequest) {
             status: 'SUBMITTED', score: null, feedback: null, gradedAt: null, gradedBy: null, submittedAt },
         })
       } else {
-        // Upload may take time. Read publication, audience and first write
-        // together so a newer committed material withdrawal takes effect.
+        // Upload may take time. Read publication, the current curriculum and
+        // source audience together with the first write.
         const first = await db.$transaction(async (tx) => {
           const current = await tx.programAssignment.findUnique({
             where: { id: assignmentId }, include: { program: { select: submissionProgramSelect } },
