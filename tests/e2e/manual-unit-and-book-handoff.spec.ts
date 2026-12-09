@@ -300,3 +300,32 @@ for(const mode of ['admin-retry','admin-retry-after-reload','admin-conflict','ad
     }finally{release()}
   })
 }
+
+test('admin reads the saved version history after reload and changing cohort, without another save',async({page})=>{
+  await page.setViewportSize({width:390,height:844})
+  const program={id:'p-ledger',titleAr:'برنامج اختبار'}
+  const A={id:'qa-A',programId:program.id,title:'الدفعة الأولى',planRevision:7,program}
+  const B={...A,id:'qa-B',title:'الدفعة الثانية'}
+  let writes=0
+  await page.route(origin+stagePath,async route=>{writes++;await route.abort()})
+  await page.route(origin+cohortDraftsPath+'*',async route=>{
+    const cohortId=new URL(route.request().url()).searchParams.get('cohortId')
+    if(!cohortId)return route.fulfill({json:{cohorts:[A,B]}})
+    const isA=cohortId===A.id
+    return route.fulfill({json:{program,cohortId,planRevision:7,canReview:true,books:[],units:[],curriculumVersions:[
+      {id:cohortId+'-version',revision:isA?12:3,planRevision:isA?6:7,createdAt:'2026-12-09T20:00:00Z',activatedAt:null},
+    ]}})
+  })
+  await page.goto(origin+'/units/cohort-only')
+  const history=page.getByRole('region',{name:'إصدارات المنهج المحفوظة'})
+  await expect(history).toContainText('الإصدار 12')
+  await expect(history).toContainText('خطة مختلفة عن الخطة الحالية')
+  await expect(history).toContainText('غير منشور')
+  await page.reload()
+  await expect(history).toContainText('الإصدار 12')
+  await page.getByRole('combobox',{name:'الدفعة',exact:true}).selectOption(B.id)
+  await expect(history).toContainText('الإصدار 3')
+  await expect(history).not.toContainText('الإصدار 12')
+  expect(await history.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true)
+  expect(writes).toBe(0)
+})

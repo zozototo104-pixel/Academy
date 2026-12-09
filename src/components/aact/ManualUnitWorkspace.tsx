@@ -15,7 +15,8 @@ type Scope='shared'|'cohort'
 type ScopeList<T>={items:T[];error?:string}
 type Book={id:string;title:string;semester:number|null}
 type Cohort={id:string;programId:string;title:string;planRevision:number;program:Program}
-type Data={program:Program;units:any[];books:Book[];cohortId?:string;planRevision?:number;canReview?:boolean}
+type CurriculumReceipt={id:string;revision:number;planRevision:number;createdAt:string;activatedAt:string|null}
+type Data={program:Program;units:any[];books:Book[];cohortId?:string;planRevision?:number;canReview?:boolean;curriculumVersions?:CurriculumReceipt[]}
 type DraftRef={id:string;revision:number}
 type StageResult={ok:true;version:{id:string;revision:number;activatedAt:string|null;replayed:boolean};message:string}
 type DetailResult={url:string;data?:Data;error?:string}
@@ -113,6 +114,18 @@ function CohortCurriculumStaging({cohortId,planRevision,units,disabled,requestId
     </fieldset>:<p className="text-sm text-slate-600">لا توجد مسودات راجعتها الإدارة على هذه الخطة.</p>}
     {chosen.length>100&&<p role="alert" className="text-sm text-red-700">اختر 100 مسودة على الأكثر لكل إصدار.</p>}
     <Button type="button" className="h-auto min-h-10 max-w-full whitespace-normal" disabled={disabled||!drafts.length||drafts.length>100||fingerprint===savedSelection} onClick={()=>void stage()}>حفظ إصدار للمراجعة النهائية</Button>
+  </section>
+}
+function CurriculumReceipts({versions,planRevision}:{versions:CurriculumReceipt[];planRevision:number}){
+  return <section aria-label="إصدارات المنهج المحفوظة" className="min-w-0 space-y-2 rounded-lg border p-3">
+    <h4 className="font-black">إصدارات المنهج المحفوظة</h4>
+    {versions.length===0
+      ?<p className="text-sm text-slate-600">لا توجد إصدارات منهج محفوظة لهذه الدفعة.</p>
+      :<><p className="text-sm text-slate-600">أحدث عشرة إصدارات محفوظة لهذه الدفعة.</p>
+        <ul className="space-y-1 text-sm">{versions.map(v=><li key={v.id} className="flex min-w-0 flex-wrap gap-x-3 gap-y-1 rounded-md border p-2">
+          <strong>الإصدار {v.revision}</strong><span>الخطة {v.planRevision}{v.planRevision!==planRevision?' (خطة مختلفة عن الخطة الحالية)':''}</span>
+          <span>{v.activatedAt?'سبق تفعيله':'غير منشور'}</span><time dateTime={v.createdAt}>{new Date(v.createdAt).toLocaleDateString('ar')}</time>
+        </li>)}</ul></>}
   </section>
 }
 export function ManualUnitWorkspace({cohortOnly=false}:{cohortOnly?:boolean}){
@@ -231,6 +244,10 @@ function ManualUnitAuthoring({cohortOnly}:{cohortOnly:boolean}){
       const result=await api<StageResult>('/api/admin/cohort-curriculum',{method:'POST',body:JSON.stringify(input)})
       if(result.ok!==true||result.version?.id!==input.requestId||!Number.isSafeInteger(result.version.revision)
         ||result.version.revision<1||typeof result.message!=='string')throw new Error('تعذر تأكيد حفظ الإصدار؛ أعد محاولة الطلب نفسه.')
+      if(data.curriculumVersions){
+        const updated=await readDetail(detailUrl)
+        if(updated.data)setResponse(updated)
+      }
       setNotice(result.version.activatedAt
         ?'أُعيد عرض إصدار المنهج رقم '+result.version.revision+'. لم يغيّر هذا الطلب حالة النشر أو الدرجات.'
         :result.message+' رقم إصدار المنهج: '+result.version.revision+'.')
@@ -268,6 +285,8 @@ function ManualUnitAuthoring({cohortOnly}:{cohortOnly:boolean}){
     {scope==='cohort'&&data?.cohortId===selected&&data.canReview===true&&data.planRevision!=null&&data.planRevision>0&&
       <CohortCurriculumStaging key={JSON.stringify([data.cohortId,data.planRevision])} cohortId={selected} planRevision={data.planRevision}
         units={data.units} disabled={busy||!!draft} requestIdFor={requestIdFor} confirmRequest={confirmStageRequest} submit={stageCurriculum}/>}
+    {scope==='cohort'&&data?.cohortId===selected&&data.canReview===true&&data.planRevision!=null&&data.curriculumVersions&&
+      <CurriculumReceipts versions={data.curriculumVersions} planRevision={data.planRevision}/>}
     <Dialog open={!!draft} onOpenChange={open=>{if(!open&&!busy){setDraft(null);setError('')}}}>
       <DialogContent className="max-h-[90vh] w-[calc(100%-1rem)] max-w-3xl overflow-y-auto" dir="rtl">
         {draft&&<><DialogHeader><DialogTitle>{draft.unitId?'تعديل حزمة الوحدة':'إضافة وحدة متكاملة'}</DialogTitle><DialogDescription className="leading-6">اكتب جميع عناصر الوحدة بنفسك. راجع الامتحان وإجاباته قبل الحفظ. لا تتغير طريقة التوليد أو صلاحيات الإدارة.</DialogDescription></DialogHeader>

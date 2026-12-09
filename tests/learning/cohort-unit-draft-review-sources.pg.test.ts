@@ -58,6 +58,7 @@ beforeAll(async () => {
 afterAll(async () => {
   if (url) {
     await db.auditLog.deleteMany({ where: { actorId: { in: [admin.id, teacher.id] } } })
+    await db.cohortCurriculumVersion.deleteMany({where:{cohortId:{in:[cohort,other,plainC]}}})
     await db.cohortManualUnitDraft.deleteMany({ where: { cohortId: { in: [cohort, other, plainC] } } })
     await db.learningMaterialMilestone.deleteMany({ where: { programId: p } })
     await db.program.deleteMany({ where: { id: { in: [p, plain] } } })
@@ -173,3 +174,33 @@ pg('review blocked behind an in-flight withdrawal cannot commit stale evidence',
   expect((await draft(pkg.requestId)).revision).toBe(1)
   expect(await trail(pkg.requestId)).toHaveLength(1)
 }, 20000)
+
+pg('saved curriculum history is metadata-only, limited and scoped to active administrators and the selected cohort', async () => {
+  const stamp=new Date('2026-01-01T12:00:00.000Z')
+  const make=(cohortId:string,revision:number,planRevision=1)=>({id:crypto.randomUUID(),cohortId,revision,planRevision,createdById:admin.id,
+    manifest:[{title:'INTERNAL_TEST_MANIFEST'}],createdAt:stamp,activatedAt:revision===4?stamp:null})
+  await db.cohortCurriculumVersion.createMany({data:[...Array.from({length:12},(_,i)=>make(cohort,i+1,1)),make(other,1,2)]})
+  const history=async(id:string)=>route.GET(new NextRequest('http://localhost/api/supervisor/cohort-unit-drafts?cohortId='+id))
+  actor=admin
+  const first=await history(cohort)
+  expect(first.status).toBe(200)
+  expect(first.headers.get('cache-control')).toBe('private, no-store')
+  const list=(await first.json()).curriculumVersions
+  expect(list).toHaveLength(10)
+  expect(list.map((x:{revision:number})=>x.revision)).toEqual([12,11,10,9,8,7,6,5,4,3])
+  expect(list.find((x:{revision:number})=>x.revision===4)).toMatchObject({planRevision:1,createdAt:stamp.toISOString(),activatedAt:stamp.toISOString()})
+  expect(JSON.stringify(list)).not.toContain('INTERNAL_TEST_MANIFEST')
+  expect(JSON.stringify(list)).not.toContain('createdById')
+  expect((await (await history(other)).json()).curriculumVersions).toMatchObject([{revision:1,planRevision:2}])
+  actor=teacher
+  const teaching=await history(cohort)
+  expect(teaching.status).toBe(200)
+  expect(await teaching.json()).not.toHaveProperty('curriculumVersions')
+  actor=admin
+  await db.user.update({where:{id:admin.id},data:{status:'DISABLED'}})
+  try{expect((await history(cohort)).status).toBe(403)}
+  finally{await db.user.update({where:{id:admin.id},data:{status:'ACTIVE'}})}
+  const firstAgain=await history(cohort)
+  expect((await firstAgain.json()).curriculumVersions).toEqual(list)
+  expect(await db.cohortCurriculumVersion.count({where:{cohortId:cohort}})).toBe(12)
+})

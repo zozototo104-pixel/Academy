@@ -83,11 +83,19 @@ export async function GET(req:NextRequest){
       return NextResponse.json({cohorts:cohorts.map(c=>({id:c.id,programId:c.programId,title:c.title,planRevision:c.planRevision,program:c.plan.program}))},{headers})
     }
     const c=await scope(db,actor,cohortId)
-    const [units,books]=await Promise.all([
+    const canReview=actor.role==='ADMIN'
+    const [units,books,curriculumVersions]=await Promise.all([
       db.cohortManualUnitDraft.findMany({where:{cohortId},orderBy:[{createdAt:'asc'},{id:'asc'}]}),
       db.book.findMany({where:booksScope(cohortId,c.programId),select:{id:true,title:true,semester:true},orderBy:{title:'asc'}}),
+      // Only an administrator sees version receipts. Never include the manifest or its review evidence.
+      canReview?db.cohortCurriculumVersion.findMany({
+        where:{cohortId:c.id},orderBy:{revision:'desc'},take:10,
+        select:{id:true,revision:true,planRevision:true,createdAt:true,activatedAt:true},
+      }):Promise.resolve(undefined),
     ])
-    return NextResponse.json({program:c.plan.program,cohortId,planRevision:c.planRevision,units:units.map(view),books,canReview:actor.role==='ADMIN'},{headers})
+    return NextResponse.json({program:c.plan.program,cohortId,planRevision:c.planRevision,units:units.map(view),books,canReview,
+      ...(canReview?{curriculumVersions}:{}),
+    },{headers})
   }catch(e){return handle(e)}
 }
 export async function POST(req:NextRequest){
