@@ -9,8 +9,15 @@ import { Button } from '@/components/ui/button'
 import { useToast } from '@/hooks/use-toast'
 import { CertificateDialog, CertificateData } from '@/components/aact/CertificateDialog'
 import {
+  accreditationTypeLabel,
+  portalAccreditationStatus,
+  portalCardHolderName,
+  portalCertificateRevoked,
+  portalViewKind,
+} from '@/lib/accreditation-certificate'
+import {
   ScrollText, Percent, Banknote, CalendarClock, Loader2, MapPin, ShieldAlert,
-  Award, AlarmClock, Handshake, Gavel, Upload, Ban,
+  Award, AlarmClock, Handshake, Gavel, Upload, Ban, ShieldCheck, IdCard, Download, Eye,
 } from 'lucide-react'
 
 interface Share {
@@ -22,6 +29,13 @@ interface Share {
   dueDate?: string | null
   paidAt?: string | null
   createdAt: string
+}
+
+interface PortalCertificate extends CertificateData {
+  hasConsultantCard?: boolean
+  consultantCardFileName?: string | null
+  consultantCardMime?: string | null
+  consultantCardUploadedAt?: string | null
 }
 
 interface PortalData {
@@ -40,7 +54,7 @@ interface PortalData {
     country: string
   }
   shares: Share[]
-  certificates: CertificateData[]
+  certificates: PortalCertificate[]
   totals: { due: number; paid: number; dueCount: number }
   nextDueDate?: string | null
 }
@@ -67,8 +81,8 @@ export function AgentPortalTab() {
           <Handshake className="mx-auto mb-3 h-10 w-10 text-[#a8841a]" />
           <h3 className="text-base font-black text-[#0f2b46]">بوابة الوكيل والمعتمدين</h3>
           <p className="mx-auto mt-2 max-w-md text-xs leading-relaxed text-slate-600">
-            سجّل الدخول بنفس البريد الذي قدّمت به طلب الوكالة أو الاعتماد لعرض عقدك ونطاق
-            التمثيل والعمولات والمستحقات المالية وشهادتك الرقمية.
+            سجّل الدخول بنفس البريد الذي قدّمت به طلب الوكالة أو الاعتماد لعرض عقدك أو
+            اعتمادك وشهادتك الرقمية.
           </p>
           <Button onClick={() => navigate('auth')} className="mt-4 bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
             تسجيل الدخول
@@ -98,6 +112,167 @@ export function AgentPortalTab() {
   const endSoon = contract.endDate
     ? (new Date(contract.endDate).getTime() - Date.now()) / 86400000 < 60
     : false
+
+  // قسم الشهادات الرقمية مشترك بين عرض الممثل وعرض المعتمد كما هو.
+  const certificatesSection = certificates.length > 0 && (
+    <Card className="border-[#c9a227]/40 bg-[#f7edd0]/40">
+      <CardContent className="p-5">
+        <h3 className="mb-3 flex items-center gap-2 text-sm font-black text-[#0f2b46]">
+          <Award className="h-5 w-5 text-[#a8841a]" /> شهاداتك الرقمية
+        </h3>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {certificates.map((c) => (
+            <div key={c.serial} className="rounded-xl bg-white p-4">
+              <p className="text-xs font-black text-[#0f2b46]">{c.program}</p>
+              <p className="mt-0.5 font-mono text-[10px] text-slate-400" dir="ltr">{c.serial}</p>
+              {portalCertificateRevoked(c) ? (
+                <Badge className="mt-2 w-full justify-center bg-red-100 py-1.5 font-bold text-red-700 hover:bg-red-100">
+                  شهادة ملغاة
+                </Badge>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="mt-2 w-full border-[#c9a227] font-bold text-[#a8841a]"
+                  onClick={() => { setCert(c); setCertOpen(true) }}
+                >
+                  عرض وطباعة
+                </Button>
+              )}
+            </div>
+          ))}
+        </div>
+      </CardContent>
+    </Card>
+  )
+
+  // عرض المعتمد (مستشار/مدرب/شركة/جودة): الاعتماد وشهاداته وكارنيهه
+  // فقط — بلا عقد تمثيل ولا عمولات ولا مستحقات، فتلك صفحة الممثلين.
+  if (portalViewKind(contract.kind) === 'ACCREDITATION') {
+    const holderName = portalCardHolderName(contract, certificates)
+    const accreditationStatus = portalAccreditationStatus(certificates)
+    const validCertificates = certificates.filter((c) => c.type === 'ACCREDITATION' && c.valid === true && !portalCertificateRevoked(c))
+    const cards = certificates.filter((c) => c.hasConsultantCard && c.id)
+    return (
+      <div className="mt-6 space-y-5">
+        <Card className="border-[#0f2b46]/15 shadow-md">
+          <CardContent className="p-5 sm:p-6">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <span className="rounded-2xl bg-[#0f2b46] p-3 text-[#e0b83a]">
+                  <ShieldCheck className="h-6 w-6" />
+                </span>
+                <div>
+                  <h3 className="text-base font-black text-[#0f2b46]">
+                    {accreditationTypeLabel(contract.accreditationType)}
+                  </h3>
+                  {holderName && (
+                    <p className="mt-0.5 text-sm font-bold text-[#a8841a]">{holderName}</p>
+                  )}
+                </div>
+              </div>
+              {accreditationStatus === 'REVOKED' ? (
+                <Badge className="bg-red-100 text-red-700 hover:bg-red-100">اعتماد ملغي</Badge>
+              ) : accreditationStatus === 'ACTIVE' ? (
+                <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100">اعتماد ساري</Badge>
+              ) : (
+                <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100">طلب مقبول، بانتظار إصدار الشهادة</Badge>
+              )}
+            </div>
+
+            <div className="mt-5 grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-xl bg-[#f7edd0]/50 p-3.5">
+                <p className="flex items-center gap-1.5 font-bold text-slate-400"><MapPin className="h-3.5 w-3.5" /> البلد</p>
+                <p className="mt-1 font-black text-[#0f2b46]">{contract.country || '—'}</p>
+              </div>
+              <div className="rounded-xl bg-[#f7edd0]/50 p-3.5">
+                <p className="flex items-center gap-1.5 font-bold text-slate-400"><Award className="h-3.5 w-3.5" /> شهادات معتمدة</p>
+                <p className="mt-1 font-black text-[#0f2b46]">{validCertificates.length}</p>
+              </div>
+              {contract.startDate && (
+                <div className="rounded-xl bg-[#f7edd0]/50 p-3.5">
+                  <p className="flex items-center gap-1.5 font-bold text-slate-400"><CalendarClock className="h-3.5 w-3.5" /> تاريخ بدء الاعتماد</p>
+                  <p className="mt-1 font-black text-[#0f2b46]">
+                    {new Date(contract.startDate).toLocaleDateString('ar-EG')}
+                  </p>
+                </div>
+              )}
+              {contract.endDate && (
+                <div className="rounded-xl bg-[#f7edd0]/50 p-3.5">
+                  <p className="flex items-center gap-1.5 font-bold text-slate-400"><CalendarClock className="h-3.5 w-3.5" /> تاريخ انتهاء الاعتماد</p>
+                  <p className="mt-1 font-black text-[#0f2b46]">
+                    {new Date(contract.endDate).toLocaleDateString('ar-EG')}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-4 rounded-xl border border-red-200 bg-red-50/50 p-3 text-[11px] font-bold leading-relaxed text-red-700">
+              <Ban className="ml-1 inline h-4 w-4" />
+              يُمنع تعديل أو تكرار أو إعادة إنتاج أي مواد تدريبية أو شهادات دون موافقة كتابية من الأكاديمية.
+            </div>
+          </CardContent>
+        </Card>
+
+        {certificatesSection}
+
+        {cards.length > 0 && (
+          <Card className="border-[#c9a227]/40 bg-[#f7edd0]/40">
+            <CardContent className="p-5">
+              <h3 className="mb-3 flex items-center gap-2 text-sm font-black text-[#0f2b46]">
+                <IdCard className="h-5 w-5 text-[#a8841a]" /> كارنيه المستشار
+              </h3>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {cards.map((c) => (
+                  <div key={c.serial} className="rounded-xl bg-white p-4">
+                    <p className="text-xs font-black text-[#0f2b46]">
+                      {c.consultantCardFileName || 'كارنيه المستشار'}
+                    </p>
+                    <p className="mt-0.5 font-mono text-[10px] text-slate-400" dir="ltr">{c.serial}</p>
+                    {c.consultantCardUploadedAt && (
+                      <p className="mt-1 text-[10px] text-slate-400">
+                        رُفع بتاريخ {new Date(c.consultantCardUploadedAt).toLocaleDateString('ar-EG')}
+                      </p>
+                    )}
+                    <div className="mt-2 grid grid-cols-2 gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="border-[#c9a227] font-bold text-[#a8841a]"
+                        asChild
+                      >
+                        <a
+                          href={`/api/agent-portal/consultant-card?certificateId=${encodeURIComponent(c.id!)}`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <Eye className="ml-1 h-4 w-4" /> معاينة
+                        </a>
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="border-[#c9a227] font-bold text-[#a8841a]"
+                        asChild
+                      >
+                        <a
+                          href={`/api/agent-portal/consultant-card?certificateId=${encodeURIComponent(c.id!)}&download=1`}
+                        >
+                          <Download className="ml-1 h-4 w-4" /> تنزيل
+                        </a>
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        <CertificateDialog certificate={cert} open={certOpen} onClose={() => setCertOpen(false)} />
+      </div>
+    )
+  }
 
   return (
     <div className="mt-6 space-y-5">
@@ -242,31 +417,7 @@ export function AgentPortalTab() {
       </Card>
 
       {/* الشهادات */}
-      {certificates.length > 0 && (
-        <Card className="border-[#c9a227]/40 bg-[#f7edd0]/40">
-          <CardContent className="p-5">
-            <h3 className="mb-3 flex items-center gap-2 text-sm font-black text-[#0f2b46]">
-              <Award className="h-5 w-5 text-[#a8841a]" /> شهاداتك الرقمية
-            </h3>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {certificates.map((c) => (
-                <div key={c.serial} className="rounded-xl bg-white p-4">
-                  <p className="text-xs font-black text-[#0f2b46]">{c.program}</p>
-                  <p className="mt-0.5 font-mono text-[10px] text-slate-400" dir="ltr">{c.serial}</p>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="mt-2 w-full border-[#c9a227] font-bold text-[#a8841a]"
-                    onClick={() => { setCert(c); setCertOpen(true) }}
-                  >
-                    عرض وطباعة
-                  </Button>
-                </div>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
-      )}
+      {certificatesSection}
 
       {/* رفع بيانات المتدربين */}
       <Card className="border-[#0f2b46]/10">

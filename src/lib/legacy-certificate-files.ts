@@ -388,6 +388,12 @@ export async function storeRegularCertificateStamped(buffer: Buffer, fileName: s
   return storeFileBuffer({ buffer, fileName, mimeType: 'application/pdf', namespace: 'certificates/regular-stamped' })
 }
 
+// Consultant ID cards are private objects beside the accreditation
+// certificate, exposed only through the authenticated admin route.
+export async function storeConsultantCard(buffer: Buffer, fileName: string, mimeType: LegacyCertificateMime) {
+  return storeFileBuffer({ buffer, fileName, mimeType, namespace: 'certificates/consultant-cards' })
+}
+
 export const REGULAR_CERTIFICATE_UPLOAD_PREFIX = 'certificates/regular-pending/'
 const REGULAR_CERTIFICATE_MIME_EXT: Record<LegacyCertificateMime, string> = {
   'application/pdf': 'pdf', 'image/png': 'png', 'image/jpeg': 'jpg',

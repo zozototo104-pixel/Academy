@@ -16,6 +16,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useAdminActionDialog } from '@/components/aact/AdminActionDialog'
+import { applicationFeeSettled, applicationFeeState } from '@/lib/accreditation-certificate'
 import { AdminListToolbar, AdminPager, matchesAdminSearch, pageItems, safePage } from '@/components/aact/AdminListTools'
 import AdminExtensionRequests from '@/components/aact/AdminExtensionRequests'
 import {
@@ -939,12 +940,51 @@ export function AdminView() {
                 : `حالة الطلب أصبحت: ${label}`,
       })
     } catch (e: any) {
+      // فئة مضبوطة على صفر = تسعير يدوي عند القبول: الخادم يطلب
+      // المبلغ، فنأخذه من الإدارة ونعيد القبول به — بلا مبلغ لا فاتورة
+      // ولا شهادة.
+      if (status === 'APPROVED' && e?.code === 'MANUAL_AMOUNT_REQUIRED' && extra?.manualAmount === undefined) {
+        const entered = await promptAction({
+          title: 'تسعير يدوي لرسوم الاعتماد',
+          description: 'رسوم هذه الفئة تُحدد يدوياً عند القبول. أدخل المبلغ بالدولار لتصدر الفاتورة به، وتُصدر الشهادة بعد السداد أو الإعفاء.',
+          fieldLabel: 'المبلغ ($)',
+          defaultValue: '',
+          confirmLabel: 'قبول وإصدار الفاتورة',
+        })
+        if (entered === null) return
+        const manualAmount = Number(String(entered).trim())
+        if (!Number.isFinite(manualAmount) || manualAmount <= 0) {
+          toast({ title: 'مبلغ غير صالح', description: 'أدخل مبلغاً صحيحاً أكبر من صفر.', variant: 'destructive' })
+          return
+        }
+        await setAppStatus(id, status, { ...(extra || {}), manualAmount })
+        return
+      }
       toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
     }
   }
 
   const revokeApp = async (a: AgentApp) => {
     setRevokeDialog({ app: a, reason: '' })
+  }
+
+  // إصدار يدوي لشهادة اعتماد لطلب معتمد بلا شهادة صالحة (الخادم يتحقق
+  // من تسوية رسوم الفئة ويرفض التكرار).
+  const issueAccreditationCert = async (a: AgentApp) => {
+    try {
+      const d = await api<{ certificate?: { id: string; serial: string; valid: boolean; issuedAt: string } }>('/api/admin/certificates', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'issue-accreditation', agentId: a.id }),
+      })
+      if (d.certificate) {
+        setApps((prev) => prev.map((x) => (x.id === a.id
+          ? { ...x, certificates: [d.certificate!, ...(x.certificates || [])] }
+          : x)))
+      }
+      toast({ title: 'تم إصدار شهادة الاعتماد', description: d.certificate ? `رقم الشهادة ${d.certificate.serial} — ظاهرة في تبويب الشهادات.` : 'أُصدرت الشهادة.' })
+    } catch (e: any) {
+      toast({ title: 'تعذر إصدار شهادة الاعتماد', description: e.message, variant: 'destructive' })
+    }
   }
 
   const submitRevokeApp = async () => {
@@ -1918,8 +1958,8 @@ export function AdminView() {
                                 الوثائق الرسمية المرفوعة: {a.documents?.length || 0} / 4
                               </p>
                               {a.applicationFee && (
-                                <Badge className={a.applicationFee.status === 'PAID' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}>
-                                  رسوم التقديم {a.applicationFee.amount}$ — {a.applicationFee.status === 'PAID' ? 'مسددة' : 'غير مسددة'} ({a.applicationFee.invoiceNo})
+                                <Badge className={applicationFeeSettled(a.applicationFee) ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}>
+                                  رسوم التقديم {a.applicationFee.amount}$ — {applicationFeeState(a.applicationFee) === 'PAID' ? 'مسددة' : applicationFeeState(a.applicationFee) === 'WAIVED' ? 'معفاة' : 'غير مسددة'} ({a.applicationFee.invoiceNo})
                                 </Badge>
                               )}
                             </div>
@@ -1962,6 +2002,11 @@ export function AdminView() {
                           <Button size="sm" variant="outline" onClick={() => openAgentPreview(a.id)} className="border-[#c9a227]/50 font-bold text-[#a8841a] hover:bg-[#fff7df]">
                             <Eye className="ml-1 h-3.5 w-3.5" /> معاينة
                           </Button>
+                          {a.kind === 'ACCREDITATION' && !(a.certificates || []).some((c) => c.valid) && (
+                            <Button size="sm" variant="outline" onClick={() => issueAccreditationCert(a)} className="border-emerald-200 font-bold text-emerald-700 hover:bg-emerald-50">
+                              <Award className="ml-1 h-3.5 w-3.5" /> إصدار شهادة اعتماد
+                            </Button>
+                          )}
                           <Button size="sm" variant="outline" onClick={() => revokeApp(a)} className="border-red-200 bg-red-50 font-bold text-red-600 hover:bg-red-100">
                             <AlertTriangle className="ml-1 h-3.5 w-3.5" /> إلغاء الاعتماد
                           </Button>
@@ -1972,6 +2017,12 @@ export function AdminView() {
                       )}
                       {a.status !== 'PENDING' && a.status !== 'APPROVED' && (
                         <div className="grid w-full grid-cols-1 gap-2 sm:w-40">
+                          {/* طلب اعتماد غير معتمد يستأنف على فاتورته الحية إن وجدت */}
+                          {a.kind === 'ACCREDITATION' && !submittedByStaff && (
+                            <Button size="sm" onClick={() => setAppStatus(a.id, 'APPROVED')} className="bg-emerald-600 font-bold text-white hover:bg-emerald-700">
+                              <CheckCircle2 className="ml-1 h-3.5 w-3.5" /> قبول
+                            </Button>
+                          )}
                           <Button size="sm" variant="outline" onClick={() => openAgentPreview(a.id)} className="border-[#c9a227]/50 font-bold text-[#a8841a] hover:bg-[#fff7df]">
                             <Eye className="ml-1 h-3.5 w-3.5" /> معاينة
                           </Button>
@@ -2622,6 +2673,8 @@ export function AdminView() {
                     <tbody>
                       {pagedApps.map((a) => {
                         const submittedByStaff = !!a.submittedByStaff || (!!a.user && ['ADMIN', 'SUPERVISOR'].includes(a.user.role))
+                        const feeState = a.applicationFee ? applicationFeeState(a.applicationFee) : null
+                        const showDocs = a.kind === 'ACCREDITATION' && (a.documents?.length || 0) < 4
                         return (
                           <tr key={a.id} className="border-t border-slate-100 transition-colors hover:bg-slate-50">
                             <td className="px-3 py-3">
@@ -2653,12 +2706,13 @@ export function AdminView() {
                             </td>
                             <td className="px-3 py-3 text-slate-500">{new Date(a.createdAt).toLocaleDateString('ar-EG')}</td>
                             <td className="px-3 py-3">
-                              {a.kind !== 'ACCREDITATION' || ((a.documents?.length || 0) >= 4 && (!a.applicationFee || a.applicationFee.status === 'PAID')) ? (
+                              {!showDocs && !feeState ? (
                                 <span className="text-slate-300">—</span>
                               ) : (
                                 <div className="flex flex-wrap items-center gap-1.5">
-                                  {(a.documents?.length || 0) < 4 && <span className="font-bold text-slate-600">وثائق {a.documents?.length || 0}/4</span>}
-                                  {a.applicationFee && a.applicationFee.status !== 'PAID' && <Badge className="bg-amber-100 text-[10px] text-amber-700 hover:bg-amber-100">رسوم غير مسددة</Badge>}
+                                  {showDocs && <span className="font-bold text-slate-600">وثائق {a.documents?.length || 0}/4</span>}
+                                  {feeState === 'WAIVED' && <Badge className="bg-blue-100 text-[10px] text-blue-700 hover:bg-blue-100">معفاة</Badge>}
+                                  {feeState === 'UNPAID' && <Badge className="bg-amber-100 text-[10px] text-amber-700 hover:bg-amber-100">رسوم غير مسددة</Badge>}
                                 </div>
                               )}
                             </td>

@@ -12,6 +12,7 @@ import { reserveDeferredAdmission } from '@/lib/learning-waiting-registration'
 import { isHumanLecturerAdmission } from '@/lib/study-mode-choice'
 import { ADMISSION_SUPERVISOR_PLAN_DERIVED, derivePlanSupervisorId } from '@/lib/admission-supervisor-linking'
 import { randomBytes } from 'crypto'
+import { accreditationHolderName, accreditationCategoryInvoiceSettled } from '@/lib/accreditation-certificate'
 
 const ACC_TYPE_LABEL_SETTLE: Record<string, string> = {
   COMPANY: 'اعتماد هيئة تدريبية (شركة/مؤسسة/مركز)',
@@ -26,19 +27,16 @@ const ACC_TYPE_LABEL_SETTLE: Record<string, string> = {
 // تصدر شهادة أبداً؛ شهادات الطلاب من المسار الأكاديمي فقط.
 export function accreditationCertificateDue(
   payment: { purpose?: string | null; agentId?: string | null; status?: string | null; amount?: number | null; amountCents?: number | null },
-  agent: { status?: string | null; kind?: string | null; certificates?: unknown[] | null } | null,
+  agent: { status?: string | null; kind?: string | null; revokedAt?: unknown; certificates?: unknown[] | null } | null,
 ): boolean {
-  const settled = payment.status === 'PAID' || (
-    payment.status === 'WAIVED' &&
-    (payment.amountCents === 0 || (payment.amountCents == null && payment.amount === 0)) &&
-    (payment.amount == null || payment.amount === 0)
-  )
+  const settled = accreditationCategoryInvoiceSettled(payment)
   return (
     payment.purpose === 'ACCREDITATION' &&
     !!payment.agentId &&
     settled &&
     !!agent &&
     agent.status === 'APPROVED' &&
+    !agent.revokedAt &&
     agent.kind === 'ACCREDITATION' &&
     !(agent.certificates && agent.certificates.length > 0)
   )
@@ -70,7 +68,7 @@ export async function issueAccreditationCertificateIfDue(
             serial,
             qrToken: randomBytes(16).toString('hex'),
             type: 'ACCREDITATION',
-            holderName: agent.orgName,
+            holderName: accreditationHolderName(agent),
             program: ACC_TYPE_LABEL_SETTLE[agent.accreditationType || ''] || 'اعتماد دولي',
             country: agent.country,
             agentId: agent.id,
@@ -93,7 +91,7 @@ export async function issueAccreditationCertificateIfDue(
       agentOwner.id,
       'AGENT',
       'تم إصدار شهادة اعتمادك',
-      `تم إصدار شهادة الاعتماد رقم ${serial} باسم ${agent.orgName} بعد ${source === 'WAIVER' ? 'إعفاء' : 'سداد'} رسوم الفئة. راجع بوابتك أو صفحة التحقق.`,
+      `تم إصدار شهادة الاعتماد رقم ${serial} باسم ${accreditationHolderName(agent)} بعد ${source === 'WAIVER' ? 'إعفاء' : 'سداد'} رسوم الفئة. راجع بوابتك أو صفحة التحقق.`,
       'agent'
     ).catch(() => {})
   }

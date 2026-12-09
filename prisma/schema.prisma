@@ -1464,6 +1464,11 @@ model Certificate {
   stampedFileKey String?
   qrPosition String?
   qrSize     String?
+  // كارنيه المستشار المرفوع يدوياً بجانب شهادة الاعتماد (رفع فقط، بلا توليد)
+  consultantCardFileKey String?
+  consultantCardFileName String?
+  consultantCardMime String?
+  consultantCardUploadedAt DateTime?
   userId      String?  // إن كان صاحبه مستخدماً مسجلاً
   user        User?    @relation(fields: [userId], references: [id], onDelete: Restrict)
   enrollmentId String?
