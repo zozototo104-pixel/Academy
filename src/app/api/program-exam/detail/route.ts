@@ -78,7 +78,7 @@ export async function GET(req: NextRequest) {
     const readiness = await calculateSemesterReadiness(user.id, exam.programId, exam.semester)
     if (!readiness.readyMarked) {
       return NextResponse.json(
-        { error: 'اضغط أولاً زر «جاهز للامتحان» من بوابة الطالب لتأكيد اطلاعك على حالة الاختبارات والواجبات الفصلية.', code: 'EXAM_NOT_READY_MARKED', readiness },
+        { error: 'اضغط أولاً زر «جاهز للامتحان» من بوابة الطالب لتأكيد اطلاعك على حالة الاختبارات والواجبات الفصلية.', code: 'EXAM_NOT_READY_MARKED', readiness: { readyMarked: readiness.readyMarked } },
         { status: 403 }
       )
     }
@@ -159,7 +159,7 @@ export async function GET(req: NextRequest) {
         programCategory: exam.program.category,
         booksCount: books.length,
         books: books.map((b) => ({ id: b.id, title: b.title, author: b.author })),
-        readiness,
+        readiness: { readyMarked: readiness.readyMarked },
         maxAttempts,
         attemptsUsed: completedAttempts,
         hasActiveAttempt: !!currentActiveAttempt,

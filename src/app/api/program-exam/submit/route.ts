@@ -519,7 +519,7 @@ export async function POST(req: NextRequest) {
     const roundedScore = Math.round(percentage * 10) / 10
     const roundedRawScore = Math.round(rawPercentage * 10) / 10
     const fallbackOverall = fallbackProgramFeedback(exam.program.titleAr, percentage, passed, weakPoints)
-    const gradeMetadata = { rawScoreBeforeCourseworkCap: roundedRawScore, maxExamScore: 100, gradeCapApplied: false, readiness }
+    const gradeMetadata = { rawScoreBeforeCourseworkCap: roundedRawScore, maxExamScore: 100, gradeCapApplied: false }
     const initialFeedback = JSON.stringify({ ...fallbackOverall, ...gradeMetadata, feedbackSource: 'FALLBACK' })
 
     // Persist the objective + essay result BEFORE requesting optional AI prose.
