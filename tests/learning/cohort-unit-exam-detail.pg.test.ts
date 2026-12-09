@@ -130,3 +130,79 @@ pgTest('unit question delivery preserves an owned start but only starts fresh wo
     await raw.user.deleteMany({ where: { id: { in: users } } })
   }
 }, 20000)
+
+pgTest('a shared progressive exam rechecks a withdrawn release before a new start and preserves an existing attempt', async () => {
+  const programId = 'shared-exam-release-' + crypto.randomUUID()
+  const student = programId + '-student'
+  const supervisor = programId + '-supervisor'
+  const now = new Date()
+  try {
+    await raw.user.createMany({ data: [student, supervisor].map(id => ({
+      id, email: id + '@example.test', name: id, password: 'test-fixture', role: id === supervisor ? 'SUPERVISOR' : 'STUDENT',
+    })) })
+    await raw.program.create({ data: { id: programId, slug: programId, titleAr: 'Test programme', description: 'Synthetic', category: 'DIPLOMA', semestersCount: 1 } })
+    await raw.programLearningPlan.create({ data: {
+      programId, supervisorId: supervisor, status: 'APPROVED', approvedAt: now, teachingMode: 'HYBRID',
+      contentPolicy: 'PROGRESSIVE', progressiveMaterialsEnabled: true,
+    } })
+    const cohort = await raw.learningCohort.create({ data: {
+      programId, title: 'Active cohort', planRevision: 1, startPolicy: 'IMMEDIATE', status: 'SCHEDULE_APPROVED',
+      scheduledStartAt: now, activatedAt: now,
+    } })
+    const enrollment = await raw.enrollment.create({ data: { programId, userId: student, studyMode: 'HUMAN_LECTURER' } })
+    await raw.learningCohortMember.create({ data: { cohortId: cohort.id, enrollmentId: enrollment.id } })
+    const book = await raw.book.create({ data: { programId, title: 'Progressive source' } })
+    const release = await raw.learningMaterialMilestone.create({ data: {
+      programId, bookId: book.id, semester: 1, title: 'Authorized release', dueAt: now, status: 'CONFIRMED',
+      releasedAt: now, releaseCohortId: cohort.id,
+    } })
+    const exams: { id: string }[] = []
+    for (const order of [1, 2]) {
+      const unit = await raw.unit.create({ data: {
+        programId, title: 'Shared unit ' + order, content: '[]', order, status: 'APPROVED', sourceBookId: book.id,
+      } })
+      exams.push(await raw.exam.create({ data: {
+        unitId: unit.id, title: unit.title, status: 'READY',
+        questions: { create: { order: 1, type: 'MCQ', text: 'Shared question', points: 10, options: '["yes","no"]', correctAnswer: '0' } },
+      } }))
+    }
+    actor = { ...actor, id: student }
+    const open = (id: string) => GET(new NextRequest('http://localhost/api/exam/detail?examId=' + id))
+    const first = await open(exams[0].id)
+    expect(first.status).toBe(200)
+    const firstBody = await first.json()
+    expect(firstBody.questions[0]).not.toHaveProperty('correctAnswer')
+    beforeQuestionRead = async () => {
+      await raw.learningMaterialMilestone.update({
+        where: { id: release.id }, data: { releasedAt: null, releaseCohortId: null, revision: { increment: 1 } },
+      })
+    }
+    const denied = await open(exams[1].id)
+    expect(denied.status).toBe(403)
+    const deniedBody = await denied.json()
+    expect(deniedBody.code).toBe('UNIT_SOURCE_NOT_RELEASED')
+    expect(deniedBody).not.toHaveProperty('questions')
+    expect(await raw.examAttempt.count({ where: { userId: student, examId: exams[1].id } })).toBe(0)
+    const resumed = await open(exams[0].id)
+    expect(resumed.status).toBe(200)
+    const resumedBody = await resumed.json()
+    expect(resumedBody.exam.startedAt).toBe(firstBody.exam.startedAt)
+    expect(resumedBody.questions).toEqual(firstBody.questions)
+    expect(await raw.examAttempt.count({ where: { userId: student, examId: exams[0].id } })).toBe(1)
+
+    // Releasing the unchanged source deliberately makes it available again.
+    await raw.learningMaterialMilestone.update({
+      where: { id: release.id }, data: { releasedAt: new Date(), releaseCohortId: cohort.id, revision: { increment: 1 } },
+    })
+    expect((await open(exams[1].id)).status).toBe(200)
+    expect(await raw.examAttempt.count({ where: { userId: student, examId: exams[1].id } })).toBe(1)
+  } finally {
+    beforeQuestionRead = undefined
+    await raw.examAttempt.deleteMany({ where: { userId: student, exam: { unit: { programId } } } })
+    await raw.unit.deleteMany({ where: { programId } })
+    await raw.learningMaterialMilestone.deleteMany({ where: { programId } })
+    await raw.enrollment.deleteMany({ where: { programId } })
+    await raw.program.deleteMany({ where: { id: programId } })
+    await raw.user.deleteMany({ where: { id: { in: [student, supervisor] } } })
+  }
+}, 20000)

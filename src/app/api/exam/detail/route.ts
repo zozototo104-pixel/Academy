@@ -115,7 +115,16 @@ export async function GET(req: NextRequest) {
       // The initial questions were read outside the transaction: reject a
       // stale snapshot after acquiring the same exam lock as the editor.
       await tx.$queryRaw`SELECT "id" FROM "Exam" WHERE "id" = ${examId} FOR UPDATE`
-      const currentExam = await tx.exam.findUnique({ where: { id: examId }, select: { id: true, status: true, passScore: true, title: true, unit: { select: { cohortCurriculumVersionId: true } } } })
+      const currentExam = await tx.exam.findUnique({
+        where: { id: examId },
+        select: {
+          id: true, status: true, passScore: true, title: true,
+          unit: { select: {
+            cohortCurriculumVersionId: true,
+            program: { select: { learningPlan: { select: { progressiveMaterialsEnabled: true } } } },
+          } },
+        },
+      })
       if (!currentExam || currentExam.status !== 'READY' || currentExam.passScore !== exam.passScore || currentExam.title !== exam.title
         || (currentExam.unit?.cohortCurriculumVersionId ?? null) !== (exam.unit.cohortCurriculumVersionId ?? null)) throw new Error('UNIT_EXAM_CHANGED')
       const currentQuestions = await tx.question.findMany({ where: { examId }, orderBy: { order: 'asc' } })
@@ -175,10 +184,12 @@ export async function GET(req: NextRequest) {
         orderBy: { createdAt: 'desc' },
         select: { id: true, createdAt: true },
       })
-      if (!existing && exam.unit.cohortCurriculumVersionId) {
-        // Keep the eligibility of a *new* versioned attempt stable through
-        // creation. Membership release/transfer writes the existing member
-        // row; enrollment's lock also protects its version pin.
+      const recheckMaterialAccess = enrollment.program?.learningPlan?.progressiveMaterialsEnabled
+        || currentExam.unit?.program?.learningPlan?.progressiveMaterialsEnabled
+      if (!existing && (exam.unit.cohortCurriculumVersionId || recheckMaterialAccess)) {
+        // Protect a new scoped attempt, including a common unit in a
+        // progressive programme. Resuming an existing start needs no new
+        // material or membership entitlement.
         await tx.$queryRaw`SELECT "id" FROM "Enrollment" WHERE "id" = ${enrollment.id} FOR UPDATE`
         await tx.$queryRaw`SELECT "id" FROM "LearningCohortMember" WHERE "enrollmentId" = ${enrollment.id} AND "releasedAt" IS NULL ORDER BY "id" FOR SHARE`
         const currentEnrollment = await tx.enrollment.findUnique({
@@ -188,7 +199,22 @@ export async function GET(req: NextRequest) {
         if (!currentEnrollment || !['ACTIVE', 'COMPLETED'].includes(currentEnrollment.status) || enrollmentArchiveMode(currentEnrollment)) {
           return outsideCohort()
         }
-        const denial = await newAttemptDenial(tx, user.id, exam, currentEnrollment.program.learningPlan)
+        const unit = await tx.unit.findUnique({
+          where: { id: exam.unitId },
+          select: { programId: true, semester: true, sourceBookId: true, cohortCurriculumVersionId: true },
+        })
+        if (!unit || unit.programId !== exam.unit.programId || (unit.cohortCurriculumVersionId ?? null) !== (exam.unit.cohortCurriculumVersionId ?? null)) {
+          throw new Error('UNIT_EXAM_CHANGED')
+        }
+        if (currentEnrollment.program.learningPlan?.progressiveMaterialsEnabled && unit.sourceBookId) {
+          // A withdrawal or source replacement updates a release row. Hold
+          // the current source's active releases through the first write,
+          // then run the normal entitlement check against fresh unit data.
+          await tx.$queryRaw`SELECT "id" FROM "LearningMaterialMilestone"
+            WHERE "programId" = ${unit.programId} AND "bookId" = ${unit.sourceBookId} AND "releasedAt" IS NOT NULL
+            ORDER BY "id" FOR SHARE`
+        }
+        const denial = await newAttemptDenial(tx, user.id, { unitId: exam.unitId, unit }, currentEnrollment.program.learningPlan)
         if (denial) return denial
       }
       const attempt = existing ?? await tx.examAttempt.create({
