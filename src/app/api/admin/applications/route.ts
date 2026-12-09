@@ -243,7 +243,7 @@ export async function PATCH(req: NextRequest) {
           select: { id: true, invoiceNo: true, status: true, amount: true, amountCents: true, description: true, createdAt: true },
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         })
-        const liveInvoice = selectResumeCategoryInvoice(liveInvoices)
+        const liveInvoice: any = selectResumeCategoryInvoice(liveInvoices)
         // قاعدة رسمية: لا قبول اعتماد قبل سداد رسوم تقديم الاعتماد (من الإعدادات)
         // أو إعفائها المعتمد — كما في بوابة قبول الطالب (PAID أو WAIVED).
         const feeSettled = await tx.payment.findFirst({
