@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { readableProgressiveSchedule } from '@/lib/cohort-study-resource-visibility'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 
@@ -70,7 +71,7 @@ export async function GET(req: NextRequest) {
     const semesterText = req.nextUrl.searchParams.get('semester')
     const semester = semesterText ? Number(semesterText) : undefined
     if (!programId) return NextResponse.json({ error: 'معرف البرنامج مطلوب' }, { status: 400 })
-    const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { id: true, createdAt: true, status: true } })
+    const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { id: true, createdAt: true, status: true, program: { select: { learningPlan: { select: { progressiveMaterialsEnabled: true } } } } } })
     if (!enrollment) return NextResponse.json({ error: 'التسجيل غير موجود' }, { status: 404 })
     if (!['ACTIVE', 'COMPLETED'].includes(enrollment.status)) return NextResponse.json({ enrollmentCreatedAt: enrollment.createdAt, items: [] })
     const items = await db.studyScheduleItem.findMany({
@@ -78,7 +79,10 @@ export async function GET(req: NextRequest) {
       orderBy: [{ semester: 'asc' }, { week: 'asc' }, { dayOffset: 'asc' }, { order: 'asc' }, { createdAt: 'asc' }],
     })
     const bases = semesterBaseOffsets(items)
-    return NextResponse.json({ enrollmentCreatedAt: enrollment.createdAt, items: items.map((item) => mapItem(item, enrollment.createdAt, bases.get(item.semester) || 0)) })
+    // Preserve calendar positions even when an earlier linked item is not visible.
+    const readable = enrollment.program?.learningPlan?.progressiveMaterialsEnabled
+      ? await readableProgressiveSchedule(db, user.id, programId, items) : items
+    return NextResponse.json({ enrollmentCreatedAt: enrollment.createdAt, items: readable.map((item) => mapItem(item, enrollment.createdAt, bases.get(item.semester) || 0)) })
   } catch (error: any) {
     if (error?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'تسجيل الدخول مطلوب' }, { status: 401 })
     return NextResponse.json({ error: 'تعذر تحميل جدول الدراسة' }, { status: 500 })
