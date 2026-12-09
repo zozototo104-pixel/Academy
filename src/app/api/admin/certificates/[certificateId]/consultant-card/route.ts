@@ -23,6 +23,8 @@ export const maxDuration = 300
 
 type RouteContext = { params: Promise<{ certificateId: string }> }
 
+class ConsultantCardConflict extends Error {}
+
 async function loadAccreditationCertificate(certificateId: string) {
   const cert = await db.certificate.findUnique({ where: { id: certificateId } })
   if (!cert || cert.legacy || cert.comprehensiveExamId || cert.type !== 'ACCREDITATION') return null
@@ -146,38 +148,58 @@ export async function POST(req: NextRequest, context: RouteContext) {
     const mime = sniffLegacyCertificateMime(buffer)
     if (!mime) return NextResponse.json({ error: 'الصيغة مرفوضة. ارفع PDF أو JPG أو PNG فقط' }, { status: 400 })
 
-    let stored: Awaited<ReturnType<typeof storeConsultantCard>> | null = null
+    // Storage is staged separately. The current card and its audit must
+    // become visible together, and only one update from the same snapshot
+    // may replace the card.
+    const stored = await storeConsultantCard(buffer, fileName, mime)
+    let readyToCommit = false
     let updated
     try {
-      stored = await storeConsultantCard(buffer, fileName, mime)
-      updated = await db.certificate.update({
-        where: { id: cert.id },
-        data: {
-          consultantCardFileKey: stored.key,
-          consultantCardFileName: fileName,
-          consultantCardMime: mime,
-          consultantCardUploadedAt: new Date(),
-        },
+      updated = await db.$transaction(async (tx) => {
+        const changed = await tx.certificate.updateMany({
+          where: {
+            id: cert.id,
+            legacy: false,
+            comprehensiveExamId: null,
+            type: 'ACCREDITATION',
+            consultantCardFileKey: cert.consultantCardFileKey,
+          },
+          data: {
+            consultantCardFileKey: stored.key,
+            consultantCardFileName: fileName,
+            consultantCardMime: mime,
+            consultantCardUploadedAt: new Date(),
+          },
+        })
+        if (changed.count !== 1) throw new ConsultantCardConflict()
+
+        const next = await tx.certificate.findUniqueOrThrow({ where: { id: cert.id } })
+        await tx.auditLog.create({
+          data: {
+            actorId: admin.id,
+            actorName: admin.name || 'Admin',
+            action: 'UPLOAD_CONSULTANT_CARD',
+            entity: 'Certificate',
+            entityId: next.id,
+            details: `${next.serial} — ${next.holderName} — ${fileName}`,
+          },
+        })
+        readyToCommit = true
+        return next
       })
     } catch (error) {
-      if (stored) await deleteStoredFile(stored.key).catch(() => false)
+      // If the callback reached commit but the acknowledgement was lost,
+      // keep the staged object rather than delete a potentially active card.
+      if (!readyToCommit) await deleteStoredFile(stored.key).catch(() => false)
+      if (error instanceof ConsultantCardConflict) {
+        return NextResponse.json({ error: 'تغيّر الكارنيه. حدّث الصفحة وحاول مرة أخرى.' }, { status: 409 })
+      }
       throw error
     }
     if (directKey) await deleteStoredFile(directKey).catch(() => false)
     if (cert.consultantCardFileKey && cert.consultantCardFileKey !== stored.key) {
       await deleteStoredFile(cert.consultantCardFileKey).catch(() => false)
     }
-
-    await db.auditLog.create({
-      data: {
-        actorId: admin.id,
-        actorName: admin.name || 'Admin',
-        action: 'UPLOAD_CONSULTANT_CARD',
-        entity: 'Certificate',
-        entityId: cert.id,
-        details: `${cert.serial} — ${cert.holderName} — ${fileName}`,
-      },
-    })
 
     return NextResponse.json({ ok: true, certificate: updated })
   } catch (error: any) {

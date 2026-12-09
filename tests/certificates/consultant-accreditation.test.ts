@@ -14,6 +14,7 @@ const audits: AnyRecord[] = []
 const storedFiles = new Map<string, { buffer: Buffer; mimeType: string }>()
 let storageSeq = 0
 let failManualIssueAudit = false
+let failCardAudit = false
 let beforeCertificateUpdate: ((row: AnyRecord) => void) | undefined
 let currentAdmin: AnyRecord | null = { id: 'admin-1', name: 'Admin', role: 'ADMIN' }
 
@@ -25,6 +26,19 @@ const fakeDb: any = {
       ...fakeDb,
       certificate: {
         ...fakeDb.certificate,
+        updateMany: async ({ where, data }: AnyRecord) => {
+          const row = certificates.get(where.id)
+          if (!row) return { count: 0 }
+          beforeCertificateUpdate?.(row)
+          if (Object.entries(where).some(([field, value]) => row[field] !== value)) return { count: 0 }
+          createdCertificates.set(row.id, { ...row, ...data })
+          return { count: 1 }
+        },
+        findUniqueOrThrow: async ({ where }: AnyRecord) => {
+          const row = createdCertificates.get(where.id) ?? certificates.get(where.id)
+          if (!row) throw new Error('NOT_FOUND')
+          return { ...row }
+        },
         create: async ({ data }: AnyRecord) => {
           const row = { id: `cert-${certificates.size + createdCertificates.size + 1}`, valid: true, revokedAt: null, ...data }
           createdCertificates.set(row.id, row)
@@ -33,6 +47,9 @@ const fakeDb: any = {
       },
       auditLog: {
         create: async ({ data }: AnyRecord) => {
+          if (failCardAudit && data.action === 'UPLOAD_CONSULTANT_CARD') {
+            throw new Error('synthetic consultant-card audit write failure')
+          }
           if (failManualIssueAudit && data.action === 'ISSUE_ACCREDITATION_CERTIFICATE_MANUAL') {
             throw new Error('synthetic issuance audit write failure')
           }
@@ -169,6 +186,7 @@ function reset() {
   storedFiles.clear()
   storageSeq = 0
   failManualIssueAudit = false
+  failCardAudit = false
   beforeCertificateUpdate = undefined
   currentAdmin = { id: 'admin-1', name: 'Admin', role: 'ADMIN' }
 }
@@ -483,6 +501,70 @@ describe('consultant ID card upload', () => {
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     Buffer.alloc(64, 1),
   ])
+
+  function makeUpload(transport: 'multipart' | 'signed storage', bytes: Buffer, name: string) {
+    const url = 'https://aactacademy.test/api/admin/certificates/cert-1/consultant-card'
+    if (transport === 'signed storage') {
+      const key = 'certificates/regular-pending/cert-1/00000000-0000-4000-8000-000000000001.png'
+      storedFiles.set(key, { buffer: bytes, mimeType: 'image/png' })
+      return jsonReq({ action: 'SAVE', key, size: bytes.length, fileName: name }, url)
+    }
+    const form = new FormData()
+    form.append('file', new File([new Uint8Array(bytes)], name, { type: 'image/png' }))
+    return { headers: new Headers(), formData: async () => form, url } as any
+  }
+
+  const context = { params: Promise.resolve({ certificateId: 'cert-1' }) }
+  const oldCardKey = 'certificates/consultant-cards/old.png'
+  const replacement = Buffer.concat([png, Buffer.from('new card')])
+
+  for (const transport of ['multipart', 'signed storage'] as const) {
+    test(`${transport}: failed audit keeps the old card, retry commits one audited replacement`, async () => {
+      const initial = seedCert({
+        consultantCardFileKey: oldCardKey, consultantCardFileName: 'old.png',
+        consultantCardMime: 'image/png', consultantCardUploadedAt: new Date('2026-12-08T08:00:00Z'),
+      })
+      const snapshot = { ...initial }
+      storedFiles.set(oldCardKey, { buffer: png, mimeType: 'image/png' })
+      const request = makeUpload(transport, replacement, 'fresh.png')
+      const initialKeys = [...storedFiles.keys()]
+
+      failCardAudit = true
+      expect((await cardRoute.POST(request, context)).status).toBe(500)
+      expect(certificates.get('cert-1')).toEqual(snapshot)
+      expect(audits).toHaveLength(0)
+      expect([...storedFiles.keys()]).toEqual(initialKeys)
+      expect(Buffer.from(await (await cardRoute.GET(request, context)).arrayBuffer())).toEqual(png)
+
+      failCardAudit = false
+      expect((await cardRoute.POST(request, context)).status).toBe(200)
+      const saved = certificates.get('cert-1')!
+      expect(saved.consultantCardFileKey).not.toBe(oldCardKey)
+      expect(saved.consultantCardFileName).toBe('fresh.png')
+      expect([saved.serial, saved.qrToken]).toEqual([snapshot.serial, snapshot.qrToken])
+      expect(audits).toHaveLength(1)
+      expect(audits[0]).toMatchObject({ actorId: 'admin-1', action: 'UPLOAD_CONSULTANT_CARD', entityId: 'cert-1' })
+      expect([...storedFiles.keys()]).toEqual([saved.consultantCardFileKey])
+      expect(Buffer.from(await (await cardRoute.GET(request, context)).arrayBuffer())).toEqual(replacement)
+    })
+  }
+
+  test('a concurrent update wins without being overwritten or losing its stored bytes', async () => {
+    seedCert({ consultantCardFileKey: oldCardKey, consultantCardFileName: 'old.png', consultantCardMime: 'image/png' })
+    storedFiles.set(oldCardKey, { buffer: png, mimeType: 'image/png' })
+    const winningKey = 'certificates/consultant-cards/winner.png'
+    beforeCertificateUpdate = (row) => {
+      storedFiles.set(winningKey, { buffer: png, mimeType: 'image/png' })
+      row.consultantCardFileKey = winningKey
+      row.consultantCardFileName = 'winner.png'
+    }
+
+    const request = makeUpload('multipart', replacement, 'stale.png')
+    expect((await cardRoute.POST(request, context)).status).toBe(409)
+    expect(certificates.get('cert-1')!.consultantCardFileKey).toBe(winningKey)
+    expect(audits).toHaveLength(0)
+    expect([...storedFiles.keys()]).toEqual([oldCardKey, winningKey])
+  })
 
   test('multipart upload stores the card, audits, and preview serves it', async () => {
     seedCert()
