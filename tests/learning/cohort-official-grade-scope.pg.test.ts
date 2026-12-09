@@ -32,10 +32,11 @@ pgTest('official and semester grades preserve shared work and count only the pin
       await tx.programLearningPlan.create({ data: { programId, supervisorId: student('supervisor'), teachingMode: 'HYBRID' } })
       const version: Record<string, string> = {}
       const cohort: Record<string, string> = {}
+      const launchedAt = new Date()
       for (const key of ['A', 'B']) {
         const c = await tx.learningCohort.create({ data: {
           programId, title: key, planRevision: 1, startPolicy: 'IMMEDIATE',
-          status: 'SCHEDULE_APPROVED', activatedAt: new Date(),
+          status: 'SCHEDULE_APPROVED', scheduledStartAt: launchedAt, activatedAt: launchedAt,
         } })
         cohort[key] = c.id
         const v = await tx.cohortCurriculumVersion.create({ data: {

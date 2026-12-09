@@ -49,7 +49,7 @@ beforeAll(async () => {
   await db.user.createMany({ data: [teacher, admin].map(a => ({ ...a, password: 'test-only', email: a.id + '@example.test' })) })
   await db.program.createMany({ data: [p, plain].map(id => ({ id, slug: id, titleAr: id, description: 'QA', category: 'DIPLOMA', semestersCount: 2 })) })
   for (const id of [p, plain]) await db.programLearningPlan.create({ data: {
-    programId: id, supervisorId: teacher.id, progressiveMaterialsEnabled: id === p, teachingMode: 'HUMAN_LED', status: 'APPROVED',
+    programId: id, supervisorId: teacher.id, progressiveMaterialsEnabled: id === p, teachingMode: 'HUMAN_LED', status: 'APPROVED', approvedAt: new Date(),
   } })
   for (const id of [cohort, other, plainC]) await db.learningCohort.create({ data: {
     id, title: id, programId: id === plainC ? plain : p, planRevision: 1, startPolicy: 'MANUAL',

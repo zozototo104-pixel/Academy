@@ -17,7 +17,12 @@ function fixture(versionId: string, cohortId: string, membershipId: string | nul
   }
 }
 
-function database(row: ReturnType<typeof fixture> | null) {
+type ScopeFixture = Omit<ReturnType<typeof fixture>, 'cohortCurriculumVersionId' | 'cohortCurriculumVersion'> & {
+  cohortCurriculumVersionId: string | null
+  cohortCurriculumVersion: ReturnType<typeof fixture>['cohortCurriculumVersion'] | null
+}
+
+function database(row: ScopeFixture | null) {
   return {
     enrollment: {
       findUnique: async ({ where, select }: any) => {
@@ -33,7 +38,7 @@ const shared = { cohortCurriculumVersionId: null }
 const own = (id: string) => ({ OR: [shared, { cohortCurriculumVersionId: id }] })
 
 test('traditional and AI enrollment scopes exclude every cohort version', async () => {
-  for (const client of [database(null), database({ ...fixture('v-A', 'a'), cohortCurriculumVersionId: null })]) {
+  for (const client of [database(null), database({ cohortCurriculumVersionId: null, cohortCurriculumVersion: null, cohortMemberships: [] })]) {
     expect(await getAcademicCohortScope(client, user, academy)).toEqual({ versionId: null, unit: shared, assignment: shared })
     expect(await getCurrentCohortContentScope(client, user, academy, now)).toEqual({ versionId: null, unit: shared, assignment: shared })
   }
