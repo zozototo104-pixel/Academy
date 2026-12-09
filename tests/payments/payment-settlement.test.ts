@@ -601,9 +601,10 @@ const db: any = {
   },
   enrollment: {
     findUnique: async ({ where }: { where: Record<string, any> }) => {
-      if (where.id) return enrollments.get(where.id) || null
-      const key = `${where.userId_programId.userId}:${where.userId_programId.programId}`
-      return enrollments.get(key) || null
+      const enrollment = where.id
+        ? [...enrollments.values()].find(row => row.id === where.id && (!where.programId || row.programId === where.programId))
+        : enrollments.get(`${where.userId_programId.userId}:${where.userId_programId.programId}`)
+      return enrollment ? { cohortCurriculumVersionId: null, ...enrollment } : null
     },
     create: async ({ data }: { data: Record<string, any> }) => {
       if (enrollmentCreateFails) throw new Error('INJECTED_ENROLLMENT_CREATE_OUTAGE')
@@ -611,13 +612,13 @@ const db: any = {
         enrollmentRacePhantom = false
         const key = `${data.userId}:${data.programId}`
         if (!enrollments.has(key)) {
-          enrollments.set(key, { ...data, id: 'enrollment-winner', createdAt: new Date(), extensionDays: 0 })
+          enrollments.set(key, { cohortCurriculumVersionId: null, ...data, id: 'enrollment-winner', createdAt: new Date(), extensionDays: 0 })
         }
         const error: any = new Error('Unique constraint failed on the fields: (`userId`, `programId`)')
         error.code = 'P2002'
         throw error
       }
-      const enrollment = { ...data, id: `enrollment-${enrollments.size + 1}`, createdAt: new Date(), extensionDays: 0 }
+      const enrollment = { cohortCurriculumVersionId: null, ...data, id: `enrollment-${enrollments.size + 1}`, createdAt: new Date(), extensionDays: 0 }
       enrollments.set(`${data.userId}:${data.programId}`, enrollment)
       return { ...enrollment }
     },
@@ -625,7 +626,7 @@ const db: any = {
       const entry = [...enrollments.entries()].find(([, value]) => value.id === where.id)
       if (!entry) throw new Error('ENROLLMENT_NOT_FOUND')
       Object.assign(entry[1], data)
-      return { ...entry[1] }
+      return { cohortCurriculumVersionId: null, ...entry[1] }
     },
   },
   program: {

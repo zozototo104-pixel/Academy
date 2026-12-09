@@ -210,10 +210,13 @@ describe('التماسات إعادة الفتح', () => {
       enrollmentSemesterState: world.db.enrollmentSemesterState,
       reopenAppeal: world.db.reopenAppeal,
     }
-    const v = await submissionWindowCheck(unitsClient, {
-      enrollment: { id: 'enr1', programId: 'p1', createdAt: new Date('2026-01-01T00:00:00Z'), extensionDays: 0 },
+    const input = {
+      enrollment: { id: 'enr1', programId: 'p1', cohortCurriculumVersionId: null, createdAt: new Date('2026-01-01T00:00:00Z'), extensionDays: 0 },
       program, semester: 1, unitId: 'u1a', now: new Date('2026-01-30T00:00:00Z'),
-    })
+    }
+    const withoutGrant = await submissionWindowCheck({ ...unitsClient, reopenAppeal: { findFirst: async () => null } }, input)
+    expect(withoutGrant).toMatchObject({ ok: false, code: 'UNIT_WINDOW_ENDED' })
+    const v = await submissionWindowCheck(unitsClient, input)
     expect(v.ok).toBe(true)
   })
 
