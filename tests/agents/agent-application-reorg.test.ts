@@ -21,12 +21,15 @@ let agentApp: any = null
 let paidPurposes: string[] = []
 let createdPayments: any[] = []
 let createdCertificates: any[] = []
+let issuerAudits: any[] = []
 let emailInvoices: any[] = []
 let notifies: any[] = []
 let storedKeys: string[] = []
 let deletedKeys: string[] = []
 let failCreate = false
 let failPayment = false
+let failCertDisable = false
+let failAppUpdate = false
 
 const AGENT_RULES = {
   requiredDocuments: ['LICENSE', 'ID', 'PHOTO', 'CV', 'CUSTOM_A1B2C3'],
@@ -49,9 +52,36 @@ mock.module('@/lib/settings', () => ({
   nextReceiptNo: async () => 'RC-1',
 }))
 
-mock.module('@/lib/db', () => ({
-  db: {
-    async $transaction(run: (tx: any) => Promise<any>) { return run(this) },
+let txQueue: Promise<any> = Promise.resolve()
+mock.module('@/lib/db', () => {
+  const db: any = {
+    // Serialize transactions in the fake to model the row lock the
+    // approval path takes with SELECT ... FOR UPDATE.
+    async $transaction(run: (tx: any) => Promise<any>) {
+      // Snapshot/restore models rollback: a throw inside the
+      // transaction undoes every write it made.
+      const attempt = async () => {
+        const snapshot = {
+          agentApp: agentApp ? structuredClone(agentApp) : agentApp,
+          payments: structuredClone(createdPayments),
+          certificates: structuredClone(createdCertificates),
+          issuerAudits: structuredClone(issuerAudits),
+        }
+        try {
+          return await run(db)
+        } catch (error) {
+          agentApp = snapshot.agentApp
+          createdPayments = snapshot.payments
+          createdCertificates = snapshot.certificates
+          issuerAudits = snapshot.issuerAudits
+          throw error
+        }
+      }
+      const result = txQueue.then(attempt)
+      txQueue = result.catch(() => {})
+      return result
+    },
+    $queryRaw: async () => [],
     agentPendingUpload: {
       deleteMany: async ({ where }: any) => ({
         count: where.storageKey.in.filter((key: string) => pendingUploads.delete(key)).length,
@@ -65,24 +95,46 @@ mock.module('@/lib/db', () => ({
         return agentApp
       },
       findUnique: async () => agentApp,
-      update: async (args: any) => { agentApp = { ...agentApp, ...args.data }; return agentApp },
+      update: async (args: any) => { if (failAppUpdate) throw new Error('application update DB down'); agentApp = { ...agentApp, ...args.data }; return agentApp },
     },
     payment: {
       create: async (args: any) => { if (failPayment) throw new Error('payment DB down'); const p = { id: `pay-${createdPayments.length}`, ...args.data }; createdPayments.push(p); return p },
-      findFirst: async (args: any) => (paidPurposes.includes(args.where.purpose) ? { id: 'pay-paid', status: 'PAID', purpose: args.where.purpose } : null),
-      findMany: async () => [],
+      findFirst: async (args: any) => {
+        if (args.where.purpose === 'ACCREDITATION') {
+          return createdPayments.find((p) => p.purpose === 'ACCREDITATION' && p.agentId === args.where.agentId &&
+            !(args.where.status?.notIn || []).includes(p.status)) || null
+        }
+        return paidPurposes.includes(args.where.purpose) ? { id: 'pay-paid', status: 'PAID', purpose: args.where.purpose } : null
+      },
+      findMany: async (args: any) => createdPayments
+        .filter((p) => p.purpose === args.where.purpose && p.agentId === args.where.agentId &&
+          !(args.where.status?.notIn || []).includes(p.status))
+        .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) ||
+          String(a.id).localeCompare(String(b.id))),
     },
     certificate: {
       create: async (args: any) => { const c = { id: `cert-${createdCertificates.length}`, ...args.data }; createdCertificates.push(c); return c },
+      updateMany: async (args: any) => {
+        if (failCertDisable) throw new Error('certificate update DB down')
+        let count = 0
+        for (const c of agentApp?.certificates || []) {
+          if (args.where.agentId === agentApp.id && c.valid === args.where.valid) { Object.assign(c, args.data); count += 1 }
+        }
+        return { count }
+      },
     },
     user: {
       findUnique: async () => (currentUser ? { id: currentUser.id } : null),
       findMany: async () => [],
     },
+    auditLog: {
+      create: async ({ data }: any) => { const row = { id: 'audit-' + issuerAudits.length, ...data }; issuerAudits.push(row); return row },
+    },
     academyRepresentative: { create: async (args: any) => ({ id: 'rep1', ...args.data }) },
     setting: { upsert: async () => ({}), findUnique: async () => null },
-  },
-}))
+  }
+  return { db }
+})
 
 mock.module('@/lib/notify', () => ({
   notify: async (...args: any[]) => { notifies.push(args); return {} },
@@ -405,18 +457,390 @@ describe('application-submission reorganization', () => {
     expect(createdPayments.find((p) => p.purpose === 'ACCREDITATION')).toBeTruthy()
   })
 
-  test('accreditation approval with a 0 category fee issues the certificate immediately', async () => {
+  test('re-approving an accreditation before settlement creates no second invoice or email', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    createdPayments = []
+    emailInvoices = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'PENDING', contractNo: null, certificates: [] }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const approve = () => PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+    expect((await approve()).status).toBe(200)
+    expect(agentApp.status).toBe('APPROVED')
+    const again = await approve()
+    expect(again.status).toBe(409)
+    expect(createdPayments.filter((p) => p.purpose === 'ACCREDITATION')).toHaveLength(1)
+    expect(emailInvoices).toHaveLength(1)
+  })
+
+  test('two concurrent accreditation approvals create exactly one category invoice', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    createdPayments = []
+    emailInvoices = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'PENDING', contractNo: null, certificates: [] }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const approve = () => PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+    const [a, b] = await Promise.all([approve(), approve()])
+    expect([a.status, b.status].sort()).toEqual([200, 409])
+    expect(createdPayments.filter((p) => p.purpose === 'ACCREDITATION')).toHaveLength(1)
+    expect(emailInvoices).toHaveLength(1)
+  })
+
+  test('an already-approved accreditation is refused even with no live invoice or valid certificate', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
     paidPurposes = ['ACCREDITATION_FEE']
     createdPayments = []
     createdCertificates = []
-    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'QUALITY', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', contractNo: null, certificates: [] }
+    emailInvoices = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'QUALITY', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'APPROVED', contractNo: null, certificates: [{ id: 'c1', type: 'ACCREDITATION', valid: false, revokedAt: new Date() }] }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const res = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+    expect(res.status).toBe(409)
+    expect(createdCertificates).toHaveLength(0)
+    expect(createdPayments).toHaveLength(0)
+  })
+
+  test('pending application with a live unpaid invoice resumes on the same invoice, no second invoice', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    createdPayments = [{ id: 'pay-old', agentId: 'app1', purpose: 'ACCREDITATION', status: 'UNPAID', invoiceNo: 'INV-OLD', amount: 350, description: 'رسوم اعتماد مستشار دولي — Test Org' }]
+    createdCertificates = []
+    emailInvoices = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'PENDING', contractNo: null, certificates: [] }
     const { PATCH } = await import('@/app/api/admin/applications/route')
     const res = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
     const body = await res.json()
     expect(res.status).toBe(200)
+    expect(agentApp.status).toBe('APPROVED')
+    expect(body.categoryInvoice).toEqual({ invoiceNo: 'INV-OLD', amount: 350 })
+    expect(body.certSerial).toBeNull()
+    expect(createdPayments).toHaveLength(1)
+    expect(createdCertificates).toHaveLength(0)
+    expect(emailInvoices).toHaveLength(1)
+    expect(emailInvoices[0].invoiceNo).toBe('INV-OLD')
+    const route = readFileSync('src/app/api/admin/applications/route.ts', 'utf8')
+    expect(route).toContain('FOR UPDATE')
+  })
+
+  test('rejected application with a paid live invoice resumes and issues the certificate once', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    createdPayments = [{ id: 'pay-old', agentId: 'app1', purpose: 'ACCREDITATION', status: 'PAID', invoiceNo: 'INV-OLD', amount: 350, description: 'رسوم اعتماد مستشار دولي — Test Org' }]
+    createdCertificates = []
+    emailInvoices = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'REJECTED', contractNo: null, certificates: [] }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const approve = () => PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+    const res = await approve()
+    const body = await res.json()
+    expect(res.status).toBe(200)
     expect(body.certSerial).toBe('CERT-1001')
-    expect(body.categoryInvoice).toBeNull()
-    expect(createdCertificates.length).toBe(1)
+    expect(createdCertificates).toHaveLength(1)
+    expect(createdPayments).toHaveLength(1)
+    expect(emailInvoices).toHaveLength(0)
+    expect((await approve()).status).toBe(409)
+    expect(createdCertificates).toHaveLength(1)
+  })
+
+  test('revoked accreditation with a paid live invoice is refused — no resurrection certificate', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    createdPayments = [{ id: 'pay-old', agentId: 'app1', purpose: 'ACCREDITATION', status: 'PAID', invoiceNo: 'INV-OLD', amount: 350, description: 'رسوم اعتماد مستشار دولي — Test Org' }]
+    createdCertificates = []
+    emailInvoices = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'REVOKED', revokedAt: new Date(), contractNo: null, certificates: [{ id: 'c1', type: 'ACCREDITATION', valid: false, revokedAt: new Date() }] }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const res = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+    const body = await res.json()
+    expect(res.status).toBe(409)
+    expect(body.error).toContain('اعتماد مسحوب')
+    expect(agentApp.status).toBe('REVOKED')
+    expect(createdCertificates).toHaveLength(0)
+    expect(createdPayments).toHaveLength(1)
+    expect(emailInvoices).toHaveLength(0)
+  })
+
+  test('revoked accreditation with an unpaid live invoice is refused — no invoice, no email', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    createdPayments = [{ id: 'pay-old', agentId: 'app1', purpose: 'ACCREDITATION', status: 'UNPAID', invoiceNo: 'INV-OLD', amount: 350, description: 'رسوم اعتماد مستشار دولي — Test Org' }]
+    createdCertificates = []
+    emailInvoices = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'REVOKED', revokedAt: new Date(), contractNo: null, certificates: [{ id: 'c1', type: 'ACCREDITATION', valid: false, revokedAt: new Date() }] }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const res = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+    expect(res.status).toBe(409)
+    expect(agentApp.status).toBe('REVOKED')
+    expect(createdCertificates).toHaveLength(0)
+    expect(createdPayments).toHaveLength(1)
+    expect(emailInvoices).toHaveLength(0)
+  })
+
+  test('two concurrent resume approvals yield one result and one invoice email', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    createdPayments = [{ id: 'pay-old', agentId: 'app1', purpose: 'ACCREDITATION', status: 'UNPAID', invoiceNo: 'INV-OLD', amount: 350, description: 'رسوم اعتماد مستشار دولي — Test Org' }]
+    emailInvoices = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'PENDING', contractNo: null, certificates: [] }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const approve = () => PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+    const [a, b] = await Promise.all([approve(), approve()])
+    expect([a.status, b.status].sort()).toEqual([200, 409])
+    expect(createdPayments).toHaveLength(1)
+    expect(emailInvoices).toHaveLength(1)
+  })
+
+  test('zero-configured category without a manual amount refuses and issues nothing', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    createdPayments = []
+    createdCertificates = []
+    emailInvoices = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'QUALITY', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'PENDING', contractNo: null, certificates: [] }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const res = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+    const body = await res.json()
+    expect(res.status).toBe(400)
+    expect(body.code).toBe('MANUAL_AMOUNT_REQUIRED')
+    expect(body.error).toContain('تُحدد يدوياً')
+    expect(agentApp.status).toBe('PENDING')
+    expect(createdPayments).toHaveLength(0)
+    expect(createdCertificates).toHaveLength(0)
+    expect(emailInvoices).toHaveLength(0)
+  })
+
+  test('zero-configured category with a manual amount invoices that amount, certificate only after settlement', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    createdPayments = []
+    createdCertificates = []
+    emailInvoices = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'QUALITY', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'PENDING', contractNo: null, certificates: [] }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const res = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED', manualAmount: 500 }) }))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.categoryInvoice.amount).toBe(500)
+    expect(body.certSerial).toBeNull()
+    expect(createdCertificates).toHaveLength(0)
+    const invoice = createdPayments.find((p) => p.purpose === 'ACCREDITATION')
+    expect(invoice.amount).toBe(500)
+    expect(emailInvoices).toHaveLength(1)
+    // بعد السداد تصدر الشهادة عبر تسوية الدفع — نفس حارس الإصدار.
+    const { accreditationCertificateDue } = await import('@/lib/settle-payment')
+    expect(accreditationCertificateDue(
+      { purpose: 'ACCREDITATION', agentId: 'app1', status: 'PAID', amount: 500, amountCents: 50000 },
+      { status: 'APPROVED', kind: 'ACCREDITATION', certificates: [] },
+    )).toBe(true)
+  })
+
+  test('tiny manual amount that rounds to zero refuses; one cent invoices 0.01 with no certificate', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    createdPayments = []
+    createdCertificates = []
+    emailInvoices = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'QUALITY', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'PENDING', contractNo: null, certificates: [] }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const tiny = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED', manualAmount: 0.001 }) }))
+    expect(tiny.status).toBe(400)
+    expect((await tiny.json()).code).toBe('MANUAL_AMOUNT_REQUIRED')
+    expect(agentApp.status).toBe('PENDING')
+    expect(createdPayments).toHaveLength(0)
+    expect(createdCertificates).toHaveLength(0)
+    expect(emailInvoices).toHaveLength(0)
+
+    const cent = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED', manualAmount: 0.01 }) }))
+    expect(cent.status).toBe(200)
+    expect((await cent.json()).categoryInvoice.amount).toBe(0.01)
+    expect(createdPayments.find((p) => p.purpose === 'ACCREDITATION').amount).toBe(0.01)
+    expect(createdCertificates).toHaveLength(0)
+  })
+
+  test('contradictory waiver settles nowhere: manual issue, resume, and settlement agree', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    const { accreditationCategoryInvoiceSettled } = await import('@/lib/accreditation-certificate')
+    const { accreditationCertificateDue } = await import('@/lib/settle-payment')
+    const { issueAccreditationCertificateManually } = await import('@/lib/accreditation-issue')
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const agent = { status: 'APPROVED', kind: 'ACCREDITATION', certificates: [] }
+    const issuer = { id: 'admin1', name: 'Admin' }
+    issuerAudits = []
+    const contradictory = [
+      { status: 'WAIVED', amount: 350, amountCents: 0 },
+      { status: 'WAIVED', amount: 0, amountCents: 35000 },
+    ]
+    for (const bad of contradictory) {
+      expect(accreditationCategoryInvoiceSettled(bad)).toBe(false)
+      expect(accreditationCertificateDue({ purpose: 'ACCREDITATION', agentId: 'app1', ...bad }, agent)).toBe(false)
+      // الإصدار اليدوي يرفض نفس الفاتورة
+      createdPayments = [{ id: 'pay-bad', agentId: 'app1', purpose: 'ACCREDITATION', invoiceNo: 'INV-BAD', ...bad }]
+      createdCertificates = []
+      agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'APPROVED', contractNo: null, certificates: [] }
+      const manual = await issueAccreditationCertificateManually('app1', issuer)
+      expect(manual.ok).toBe(false)
+      expect(createdCertificates).toHaveLength(0)
+      expect(issuerAudits).toHaveLength(0)
+      // حالة إعفاء متناقضة تُحال للمراجعة، ولا تتحول إلى مطالبة دفع.
+      emailInvoices = []
+      agentApp = { ...agentApp, status: 'PENDING' }
+      const res = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+      expect(res.status).toBe(409)
+      expect((await res.json()).code).toBe('ACCREDITATION_WAIVER_INCONSISTENT')
+      expect(agentApp.status).toBe('PENDING')
+      expect(emailInvoices).toHaveLength(0)
+      expect(createdCertificates).toHaveLength(0)
+      expect(createdPayments).toHaveLength(1)
+      expect(createdPayments[0]).toMatchObject({ invoiceNo: 'INV-BAD', ...bad })
+    }
+    // إعفاء صفر حقيقي ومدفوع: تسوية في كل المسارات
+    expect(accreditationCategoryInvoiceSettled({ status: 'WAIVED', amount: 0, amountCents: 0 })).toBe(true)
+    expect(accreditationCategoryInvoiceSettled({ status: 'PAID', amount: 350, amountCents: 35000 })).toBe(true)
+    createdPayments = [{ id: 'pay-waived', agentId: 'app1', purpose: 'ACCREDITATION', invoiceNo: 'INV-W', status: 'WAIVED', amount: 0, amountCents: 0 }]
+    createdCertificates = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'APPROVED', contractNo: null, certificates: [] }
+    expect((await issueAccreditationCertificateManually('app1', issuer)).ok).toBe(true)
+    expect(createdCertificates).toHaveLength(1)
+    expect(issuerAudits).toHaveLength(1)
+    expect(issuerAudits[0]).toMatchObject({
+      entityId: createdCertificates[0].id, action: 'ISSUE_ACCREDITATION_CERTIFICATE_MANUAL', actorId: issuer.id,
+    })
+  })
+
+  test('revocation is atomic: decision and certificate disabling succeed or roll back together', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const revoke = () => PATCH(new NextRequest('http://localhost/api/admin/applications', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        id: 'app1', status: 'REVOKED',
+        revokedReason: 'مخالفة مهنية موثقة بتقرير رقابي مفصل ومحضر اجتماع',
+        revocationAcknowledged: true,
+      }),
+    }))
+    const approvedApp = () => ({
+      id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org',
+      repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'APPROVED',
+      contractNo: null, certificates: [{ id: 'c1', type: 'ACCREDITATION', valid: true, revokedAt: null }],
+    })
+    // فشل تعطيل الشهادة بعد حفظ القرار: يتراجع القرار كله
+    agentApp = approvedApp()
+    failCertDisable = true
+    let res
+    try { res = await revoke() } finally { failCertDisable = false }
+    expect(res.status).toBe(500)
+    expect(agentApp.status).toBe('APPROVED')
+    expect(agentApp.revokedAt).toBeUndefined()
+    expect(agentApp.certificates[0].valid).toBe(true)
+    // فشل حفظ القرار نفسه: الشهادة تبقى سارية
+    agentApp = approvedApp()
+    failAppUpdate = true
+    try { res = await revoke() } finally { failAppUpdate = false }
+    expect(res.status).toBe(500)
+    expect(agentApp.status).toBe('APPROVED')
+    expect(agentApp.certificates[0].valid).toBe(true)
+    // نجاح: القرار والتعطيل معاً
+    agentApp = approvedApp()
+    res = await revoke()
+    expect(res.status).toBe(200)
+    expect((await res.json()).revokedCertificates).toBe(1)
+    expect(agentApp.status).toBe('REVOKED')
+    expect(agentApp.revokedAt).toBeTruthy()
+    expect(agentApp.revokedReason).toContain('مخالفة مهنية')
+    expect(agentApp.revokedById).toBe('admin1')
+    expect(agentApp.certificates[0].valid).toBe(false)
+    expect(agentApp.certificates[0].revokedAt).toBeTruthy()
+    expect(agentApp.certificates[0].revokedReason).toContain('مخالفة مهنية')
+    expect(agentApp.certificates[0].revokedById).toBe('admin1')
+  })
+
+  test('individually revoked certificate does not resurrect via manual issue or approve-resume', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    const { issueAccreditationCertificateManually } = await import('@/lib/accreditation-issue')
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const issuer = { id: 'admin1', name: 'Admin' }
+    const revokedCert = { id: 'c1', type: 'ACCREDITATION', valid: false, revokedAt: new Date(), revokedReason: 'مخالفة', revokedById: 'admin1' }
+    // طلب معتمد، شهادته أُلغيت فردياً، فاتورته مسوّاة: الإصدار اليدوي يرفض
+    createdPayments = [{ id: 'pay-old', agentId: 'app1', purpose: 'ACCREDITATION', status: 'PAID', invoiceNo: 'INV-OLD', amount: 350, amountCents: 35000, createdAt: '2026-12-01' }]
+    createdCertificates = []
+    issuerAudits = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'APPROVED', contractNo: null, certificates: [revokedCert] }
+    const manual = await issueAccreditationCertificateManually('app1', issuer)
+    expect(manual.ok).toBe(false)
+    if (!manual.ok) expect(manual.error).toContain('ملغاة')
+    expect(createdCertificates).toHaveLength(0)
+    expect(issuerAudits).toHaveLength(0)
+    // نفس الشكل عبر استئناف القبول (طلب غير معتمد + فاتورة مسوّاة)
+    emailInvoices = []
+    agentApp = { ...agentApp, status: 'PENDING' }
+    const res = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toContain('ملغاة')
+    expect(agentApp.status).toBe('PENDING')
+    expect(createdCertificates).toHaveLength(0)
+    expect(emailInvoices).toHaveLength(0)
+    // شهادة معطّلة بلا ختم (سحب قديم) تُعامل ملغاة أيضاً
+    agentApp = { ...agentApp, status: 'APPROVED', certificates: [{ id: 'c1', type: 'ACCREDITATION', valid: false, revokedAt: null }] }
+    expect((await issueAccreditationCertificateManually('app1', issuer)).ok).toBe(false)
+    expect(createdCertificates).toHaveLength(0)
+    // إصدار أول بلا أي شهادة يبقى يعمل
+    agentApp = { ...agentApp, certificates: [] }
+    expect((await issueAccreditationCertificateManually('app1', issuer)).ok).toBe(true)
+    expect(createdCertificates).toHaveLength(1)
+  })
+
+  test('resume invoice selection is deterministic with legacy duplicate live invoices', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const approve = () => PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+    const baseApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'PENDING', contractNo: null, certificates: [] }
+    // غير مدفوعة أقدم + مدفوعة: المسوّاة تفوز، شهادة مرة واحدة بلا إعادة إيميل
+    createdPayments = [
+      { id: 'pay-unpaid', agentId: 'app1', purpose: 'ACCREDITATION', status: 'UNPAID', invoiceNo: 'INV-UNPAID', amount: 350, amountCents: 35000, createdAt: '2026-12-01', description: 'رسوم' },
+      { id: 'pay-paid', agentId: 'app1', purpose: 'ACCREDITATION', status: 'PAID', invoiceNo: 'INV-PAID', amount: 350, amountCents: 35000, createdAt: '2026-12-02', description: 'رسوم' },
+    ]
+    createdCertificates = []
+    emailInvoices = []
+    agentApp = { ...baseApp }
+    let res = await approve()
+    expect(res.status).toBe(200)
+    expect((await res.json()).certSerial).toBe('CERT-1001')
+    expect(createdCertificates).toHaveLength(1)
+    expect(emailInvoices).toHaveLength(0)
+    expect(createdPayments).toHaveLength(2)
+    expect(createdCertificates[0].holderName).toBe('Test Rep')
+    expect(notifies.at(-1)?.[3]).toContain(`باسم ${createdCertificates[0].holderName}.`)
+    // إعفاء متناقض أقدم + مسوّاة: المسوّاة تفوز ولا يُحال للمراجعة
+    createdPayments = [
+      { id: 'pay-bad', agentId: 'app1', purpose: 'ACCREDITATION', status: 'WAIVED', invoiceNo: 'INV-BAD', amount: 350, amountCents: 0, createdAt: '2026-12-01', description: 'رسوم' },
+      { id: 'pay-waived', agentId: 'app1', purpose: 'ACCREDITATION', status: 'WAIVED', invoiceNo: 'INV-W', amount: 0, amountCents: 0, createdAt: '2026-12-02', description: 'رسوم' },
+    ]
+    createdCertificates = []
+    emailInvoices = []
+    agentApp = { ...baseApp }
+    res = await approve()
+    expect(res.status).toBe(200)
+    expect(createdCertificates).toHaveLength(1)
+    expect(emailInvoices).toHaveLength(0)
+    // غير مدفوعتين: الأقدم تُعاد إرسالها برقمها
+    createdPayments = [
+      { id: 'pay-new', agentId: 'app1', purpose: 'ACCREDITATION', status: 'UNPAID', invoiceNo: 'INV-NEW', amount: 350, amountCents: 35000, createdAt: '2026-12-02', description: 'رسوم' },
+      { id: 'pay-old', agentId: 'app1', purpose: 'ACCREDITATION', status: 'UNPAID', invoiceNo: 'INV-OLD', amount: 350, amountCents: 35000, createdAt: '2026-12-01', description: 'رسوم' },
+    ]
+    createdCertificates = []
+    emailInvoices = []
+    agentApp = { ...baseApp }
+    res = await approve()
+    expect(res.status).toBe(200)
+    expect((await res.json()).categoryInvoice.invoiceNo).toBe('INV-OLD')
+    expect(emailInvoices).toHaveLength(1)
+    expect(emailInvoices[0].invoiceNo).toBe('INV-OLD')
+    expect(createdCertificates).toHaveLength(0)
+    expect(createdPayments).toHaveLength(2)
   })
 
   test('settle-payment certificate guard: only category-fee payment on an approved accreditation with no certificate', async () => {
@@ -430,6 +854,8 @@ describe('application-submission reorganization', () => {
     expect(accreditationCertificateDue({ ...paid, purpose: 'ACCREDITATION_FEE' }, agent)).toBe(false)
     expect(accreditationCertificateDue({ ...paid, purpose: 'APPLICATION_FEE' }, agent)).toBe(false)
     expect(accreditationCertificateDue(paid, { ...agent, status: 'PENDING' })).toBe(false)
+    expect(accreditationCertificateDue(paid, { ...agent, status: 'REVOKED' })).toBe(false)
+    expect(accreditationCertificateDue(paid, { ...agent, revokedAt: new Date() })).toBe(false)
     expect(accreditationCertificateDue(paid, { ...agent, kind: 'AGENCY' })).toBe(false)
     expect(accreditationCertificateDue(paid, { ...agent, certificates: [{ id: 'c1' }] })).toBe(false)
     expect(accreditationCertificateDue({ ...paid, agentId: null }, agent)).toBe(false)

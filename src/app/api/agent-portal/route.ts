@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
+import { mapPortalCertificate } from '@/lib/accreditation-certificate'
 
-// GET /api/agent-portal — بوابة الوكيل: بيانات العقد + العمولات والمستحقات
-// يطابق الوكيل المُعتمد عبر بريد حسابه المسجل
+// GET /api/agent-portal — بوابة «بوابتي»: الممثل (وكالة) يرى العقد
+// والعمولات والمستحقات؛ المعتمد (مستشار/مدرب/شركة/جودة) يرى
+// اعتماده وشهاداته. يطابق صاحب الطلب المعتمد عبر بريد حسابه.
+// الشهادات تُرسل بقائمة سماح صريحة بلا مفاتيح تخزين.
 export async function GET() {
   try {
     const user = await getCurrentUser()
@@ -46,7 +49,7 @@ export async function GET() {
           country: app.country,
         },
         shares: app.revenueShares,
-        certificates: app.certificates,
+        certificates: app.certificates.map(mapPortalCertificate),
         totals: {
           due: due.reduce((s, r) => s + r.amount, 0),
           paid: paid.reduce((s, r) => s + r.amount, 0),

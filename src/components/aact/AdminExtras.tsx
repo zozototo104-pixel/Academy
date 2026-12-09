@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { api, getToken } from '@/lib/store'
+import { regularCertificateSnapshot } from '@/lib/regular-certificate-snapshot'
+import { canUploadCertificateFile, shouldFallbackToMultipartUpload } from '@/lib/accreditation-certificate'
 import { ThesisFileReport, type ArchivedThesisFile } from '@/components/aact/ThesisFileReport'
 import { AdminThesisExtensions } from '@/components/aact/ThesisExtensions'
 import { StaffThesisTitles } from '@/components/aact/StaffThesisTitles'
@@ -2619,12 +2621,17 @@ export function AdminCertificatesTab() {
   // وقسم شهادة المعادلة): الملف الأصلي لا يُعاد رسمه؛ يُضاف QR والرقم
   // التسلسلي فقط فوق الملف كما رُفع. الحالة لكل شهادة برقمها التسلسلي.
   const [certUploadFileBySerial, setCertUploadFileBySerial] = useState<Record<string, File | null>>({})
+  // Pin both selected bytes and layout-only drafts to the row the admin saw,
+  // even when background pagination/refresh replaces the certificate object.
+  const [certDraftSnapshotBySerial, setCertDraftSnapshotBySerial] = useState<Record<string, string | undefined>>({})
   const [certUploadDirectBySerial, setCertUploadDirectBySerial] = useState<Record<string, { file: File; key: string } | undefined>>({})
   const [certUploadStampLayoutBySerial, setCertUploadStampLayoutBySerial] = useState<Record<string, CertificateStampLayout>>({})
   const [certUploadSelectedStampFieldBySerial, setCertUploadSelectedStampFieldBySerial] = useState<Record<string, CertificateStampField>>({})
   const [certUploadBackdropUrlBySerial, setCertUploadBackdropUrlBySerial] = useState<Record<string, string | null>>({})
   const [certUploadPreviewUrlBySerial, setCertUploadPreviewUrlBySerial] = useState<Record<string, string | null>>({})
   const [certUploadBusy, setCertUploadBusy] = useState<string | null>(null)
+  const [consultantCardDrafts, setConsultantCardDrafts] = useState<Record<string, { file: File; expectedCardFileKey: string | null } | undefined>>({})
+  const [consultantCardBusy, setConsultantCardBusy] = useState<string | null>(null)
 
   const load = () => setCertRefresh((v) => v + 1)
 
@@ -2844,27 +2851,50 @@ export function AdminCertificatesTab() {
 
   // Prefer the already-configured S3 direct-upload path. A 10MB file
   // cannot travel through a normal Vercel Function request (4.5MB by
-  // default). Only small files fall back to multipart during local setup.
-  const directRegularCertFile = async (certificate: CertificateData, file: File) => {
-    const cached = certUploadDirectBySerial[certificate.serial]
+  // default). Small files (≤4MB) fall back to multipart when direct
+  // upload is unavailable — including when the browser PUT to storage
+  // is blocked (CORS/network, «Failed to fetch» on preview origins,
+  // proven live 2026-12-08) — instead of failing the stamp save.
+  const directRegularCertFile = async (
+    certificate: CertificateData,
+    file: File,
+    cardUpload?: { url: string; expectedCardFileKey: string | null },
+  ) => {
+    const cached = cardUpload ? undefined : certUploadDirectBySerial[certificate.serial]
     if (cached?.file === file) return cached.key
     if (file.size <= 0 || file.size > 10 * 1024 * 1024) throw new Error('حجم الشهادة يجب أن يكون بين 1 بايت و10MB')
     const ext = file.name.toLowerCase().split('.').pop()
     const mimeType = ext === 'pdf' ? 'application/pdf' : ext === 'png' ? 'image/png' : ['jpg', 'jpeg'].includes(ext || '') ? 'image/jpeg' : ''
     if (!mimeType) throw new Error('الصيغة المسموحة PDF أو JPG أو PNG فقط')
-    const res = await fetch(regularCertUploadUrl(certificate), {
+    const res = await fetch(cardUpload?.url ?? regularCertUploadUrl(certificate), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'PRESIGN', size: file.size, mimeType }),
+      body: JSON.stringify({
+        action: 'PRESIGN', size: file.size, mimeType,
+        ...(cardUpload ? { expectedCardFileKey: cardUpload.expectedCardFileKey } : {}),
+      }),
     })
     if (!res.ok) {
-      if (res.status === 422 && file.size <= 4 * 1024 * 1024) return null
+      if (res.status === 422 && shouldFallbackToMultipartUpload(file.size)) return null
       const error = await res.json().catch(() => ({}))
-      throw new Error(String(error?.error || 'تعذر تجهيز الرفع المباشر للتخزين'))
+      throw Object.assign(
+        new Error(String(error?.error || 'تعذر تجهيز الرفع المباشر للتخزين')), { status: res.status },
+      )
     }
     const { uploadUrl, key } = await res.json()
-    const put = await fetch(uploadUrl, { method: 'PUT', headers: { 'Content-Type': mimeType }, body: file })
-    if (!put.ok) throw new Error(`فشل نقل الملف إلى التخزين (HTTP ${put.status})`)
-    setCertUploadDirectBySerial((prev) => ({ ...prev, [certificate.serial]: { file, key } }))
+    let put: Response
+    try {
+      put = await fetch(uploadUrl, { method: 'PUT', headers: { 'Content-Type': mimeType }, body: file })
+    } catch {
+      // حجب المتصفح النقل المباشر إلى التخزين (CORS/شبكة): الملف
+      // الصغير يسقط إلى multipart بدل فشل حفظ المختوم كله.
+      if (shouldFallbackToMultipartUpload(file.size)) return null
+      throw new Error('تعذر نقل الملف إلى التخزين مباشرة، والملف أكبر من 4MB فلا يمكن رفعه عبر المسار البديل. جرّب ملفاً أصغر أو أعد المحاولة.')
+    }
+    if (!put.ok) {
+      if (shouldFallbackToMultipartUpload(file.size)) return null
+      throw new Error(`فشل نقل الملف إلى التخزين (HTTP ${put.status})، والملف أكبر من 4MB فلا يمكن رفعه عبر المسار البديل.`)
+    }
+    if (!cardUpload) setCertUploadDirectBySerial((prev) => ({ ...prev, [certificate.serial]: { file, key } }))
     return String(key)
   }
 
@@ -2917,11 +2947,13 @@ export function AdminCertificatesTab() {
     }
   }
 
-  const uploadRegularCertFile = async (certificate: CertificateData) => {
+  const uploadRegularCertFile = async (certificate: CertificateData, replacementHolderName?: string) => {
     const id = certificate.id
     if (!id) return toast({ title: 'تعذر الحفظ', description: 'معرّف الشهادة غير متوفر.', variant: 'destructive' })
     const file = certUploadFileBySerial[certificate.serial] || null
+    if (!file && replacementHolderName) return toast({ title: 'اختر ملف الشهادة بالاسم المصحح أولاً', variant: 'destructive' })
     if (!file && !certificate.uploadedFileKey) return toast({ title: 'ارفع ملف الشهادة أولاً', variant: 'destructive' })
+    const certificateSnapshot = certDraftSnapshotBySerial[certificate.serial] ?? regularCertificateSnapshot(certificate)
     setCertUploadBusy(`cert-upload-${certificate.serial}`)
     try {
       const key = file ? await directRegularCertFile(certificate, file) : null
@@ -2929,16 +2961,24 @@ export function AdminCertificatesTab() {
       if (key && file) {
         data = await api<{ stampedFileKey?: string }>(regularCertUploadUrl(certificate), {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'SAVE', key, size: file.size, fileName: file.name,
-            stampLayout: regularCertStampLayoutJson(certificate) }),
+          body: JSON.stringify({ action: 'SAVE', key, size: file.size, fileName: file.name, certificateSnapshot,
+            stampLayout: regularCertStampLayoutJson(certificate),
+            ...(replacementHolderName ? { replacementHolderName, expectedHolderName: certificate.holderName } : {}) }),
         })
       } else {
         const fd = new FormData()
+        fd.append('certificateSnapshot', certificateSnapshot)
         if (file) fd.append('file', file)
         fd.append('stampLayout', regularCertStampLayoutJson(certificate))
+        if (replacementHolderName) {
+          fd.append('replacementHolderName', replacementHolderName)
+          fd.append('expectedHolderName', certificate.holderName || '')
+        }
         data = await api<{ stampedFileKey?: string }>(regularCertUploadUrl(certificate), { method: 'POST', body: fd })
       }
-      toast({ title: 'تم حفظ الشهادة المختومة', description: data.stampedFileKey || certificate.serial })
+      toast({ title: replacementHolderName ? 'تم تصحيح الاسم وحفظ الشهادة المطابقة' : 'تم حفظ الشهادة المختومة', description: certificate.serial || data.stampedFileKey })
+      setCertDraftSnapshotBySerial((prev) => ({ ...prev, [certificate.serial]: undefined }))
+      setCertUploadStampLayoutBySerial((prev) => { const next = { ...prev }; delete next[certificate.serial]; return next })
       setCertUploadFileBySerial((prev) => ({ ...prev, [certificate.serial]: null }))
       setCertUploadDirectBySerial((prev) => ({ ...prev, [certificate.serial]: undefined }))
       setCertUploadPreviewUrlBySerial((prev) => ({ ...prev, [certificate.serial]: null }))
@@ -2971,6 +3011,82 @@ export function AdminCertificatesTab() {
       toast({ title: 'تعذر حفظ الحقول الإنجليزية', description: e.message, variant: 'destructive' })
     } finally {
       setBusy(false)
+    }
+  }
+
+  const editCertificateHolderName = async (certificate: CertificateData) => {
+    const id = certificate.id
+    if (!id) return toast({ title: 'تعذر التعديل', description: 'معرّف الشهادة غير متوفر.', variant: 'destructive' })
+    const requiresReplacement = Boolean(certificate.uploadedFileKey || certificate.stampedFileKey)
+    if (requiresReplacement && (!canUploadCertificateFile(certificate) || !certUploadFileBySerial[certificate.serial])) {
+      return toast({
+        title: 'يلزم ملف مطابق للاسم الجديد',
+        description: canUploadCertificateFile(certificate) ? 'اختر النسخة المصححة من أدوات رفع الشهادة ثم اضغط «تعديل الاسم».' : 'لا يمكن تغيير اسم شهادة مؤرشفة من مسار الشهادات العادية.',
+        variant: 'destructive',
+      })
+    }
+    const expectedHolderName = certificate.holderName || ''
+    const holderName = await promptAction({
+      title: 'تعديل اسم صاحب الشهادة',
+      description: requiresReplacement
+        ? 'تأكد من أن الاسم الجديد مطابق للملف الذي اخترته. يُحفظان معاً من دون تغيير الرقم أو رمز التحقق.'
+        : 'يتصحح الاسم على نفس الشهادة وبنفس الرقم التسلسلي ورمز التحقق، ويُوثق التغيير في سجل التدقيق.',
+      fieldLabel: 'اسم صاحب الشهادة',
+      defaultValue: expectedHolderName,
+      confirmLabel: 'حفظ الاسم',
+      required: true,
+    })
+    if (holderName === null) return
+    if (!holderName.trim()) return toast({ title: 'الاسم مطلوب', variant: 'destructive' })
+    if (requiresReplacement) {
+      await uploadRegularCertFile(certificate, holderName.trim())
+      return
+    }
+    setBusy(true)
+    try {
+      await api('/api/admin/certificates', { method: 'PATCH', body: JSON.stringify({ action: 'update', id, holderName: holderName.trim(), expectedHolderName }) })
+      toast({ title: holderName.trim() === expectedHolderName ? 'لم يتغيّر اسم صاحب الشهادة' : 'تم تصحيح اسم صاحب الشهادة', description: certificate.serial })
+      load()
+    } catch (e: any) {
+      toast({ title: 'تعذر تصحيح الاسم', description: e.message, variant: 'destructive' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // رفع كارنيه المستشار بجانب شهادة الاعتماد (نفس الرفع المباشر للشهادة).
+  const uploadConsultantCard = async (certificate: CertificateData) => {
+    const id = certificate.id
+    if (!id) return toast({ title: 'تعذر الرفع', description: 'معرّف الشهادة غير متوفر.', variant: 'destructive' })
+    const draft = consultantCardDrafts[certificate.serial]
+    if (!draft) return toast({ title: 'اختر ملف الكارنيه أولاً', variant: 'destructive' })
+    const { file, expectedCardFileKey } = draft
+    if (expectedCardFileKey !== (certificate.consultantCardFileKey ?? null)) {
+      return toast({ title: 'تغيّر الكارنيه. اختر الملف من جديد.', variant: 'destructive' })
+    }
+    const url = `/api/admin/certificates/${id}/consultant-card`
+    setConsultantCardBusy(certificate.serial)
+    try {
+      const key = await directRegularCertFile(certificate, file, { url, expectedCardFileKey })
+      if (key) {
+        await api(url, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'SAVE', key, size: file.size, fileName: file.name, expectedCardFileKey }),
+        })
+      } else {
+        const fd = new FormData()
+        fd.append('file', file)
+        fd.append('expectedCardFileKey', expectedCardFileKey ?? '')
+        await api(url, { method: 'POST', body: fd })
+      }
+      toast({ title: 'تم رفع كارنيه المستشار', description: certificate.serial })
+      setConsultantCardDrafts((prev) => ({ ...prev, [certificate.serial]: undefined }))
+      load()
+    } catch (error: unknown) {
+      if (error instanceof Error && 'status' in error && error.status === 409) load()
+      toast({ title: 'تعذر رفع الكارنيه', description: error instanceof Error ? error.message : undefined, variant: 'destructive' })
+    } finally {
+      setConsultantCardBusy(null)
     }
   }
 
@@ -3568,6 +3684,9 @@ export function AdminCertificatesTab() {
                   {c.revokedReason && <p className="mt-1 line-clamp-2 text-[10px] font-bold text-red-600">سبب الإلغاء: {c.revokedReason}</p>}
                   <div className="mt-3 grid gap-2">
                     <Button size="sm" variant="outline" className="w-full border-[#c9a227] font-bold text-[#a8841a]" onClick={() => { setSelected(c); setOpen(true) }}><FileDown className="ml-1 h-3.5 w-3.5" /> عرض / طباعة</Button>
+                    {!c.legacy && !c.comprehensiveExamId && c.type !== 'COMPREHENSIVE_EXAM' && (
+                    <Button size="sm" variant="outline" disabled={busy} className="w-full border-slate-200 font-bold text-[#0f2b46]" onClick={() => editCertificateHolderName(c)}>تعديل الاسم</Button>
+                    )}
                     <Button size="sm" variant="outline" disabled={busy} className="w-full border-slate-200 font-bold text-[#0f2b46]" onClick={() => editCertificateEnglishFields(c)}>تعديل الحقول الإنجليزية</Button>
                     {c.valid !== false && !c.revokedAt ? (
                       <Button size="sm" variant="outline" disabled={busy} className="w-full border-red-200 font-bold text-red-600" onClick={() => changeCertificateValidity(c)}><XCircle className="ml-1 h-3.5 w-3.5" /> إلغاء الشهادة</Button>
@@ -3577,7 +3696,7 @@ export function AdminCertificatesTab() {
                       <p className="text-xs text-slate-600">{c.restoreBlockedReason}</p>
                     ) : null}
                   </div>
-                  {!c.legacy && !c.comprehensiveExamId && c.type === 'PROGRAM_COMPLETION' && (
+                  {!c.legacy && !c.comprehensiveExamId && (c.type === 'PROGRAM_COMPLETION' || c.type === 'ACCREDITATION') && (
                     <div className="mt-2 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
                       <div className="flex flex-wrap items-center gap-2 text-[11px] font-black">
                         <span>رفع شهادة جاهزة وختم QR والرقم</span>
@@ -3596,12 +3715,21 @@ export function AdminCertificatesTab() {
                         const oldBackdrop = certUploadBackdropUrlBySerial[c.serial]
                         if (oldBackdrop) URL.revokeObjectURL(oldBackdrop)
                         setCertUploadBackdropUrlBySerial((prev) => ({ ...prev, [c.serial]: file && file.type.startsWith('image/') ? URL.createObjectURL(file) : null }))
+                        const currentSnapshot = regularCertificateSnapshot(c)
+                        if (certDraftSnapshotBySerial[c.serial] !== currentSnapshot) {
+                          setCertUploadStampLayoutBySerial((prev) => { const next = { ...prev }; delete next[c.serial]; return next })
+                        }
+                        setCertDraftSnapshotBySerial((prev) => ({ ...prev, [c.serial]: currentSnapshot }))
+                        e.target.value = '' // permit deliberately reselecting the same file after a conflict
                         setCertUploadFileBySerial((prev) => ({ ...prev, [c.serial]: file }))
                       }} />
                       {certUploadFileBySerial[c.serial] && <p className="text-[11px] text-slate-500">{certUploadFileBySerial[c.serial]?.name}</p>}
                       <CertificateStampEditor
                         layout={regularCertStampLayout(c)}
-                        onLayoutChange={(next) => setCertUploadStampLayoutBySerial((prev) => ({ ...prev, [c.serial]: next }))}
+                        onLayoutChange={(next) => {
+                          setCertDraftSnapshotBySerial((prev) => ({ ...prev, [c.serial]: prev[c.serial] ?? regularCertificateSnapshot(c) }))
+                          setCertUploadStampLayoutBySerial((prev) => ({ ...prev, [c.serial]: next }))
+                        }}
                         fields={['qr', 'serial']}
                         fieldTexts={{ qr: 'QR', serial: c.serial }}
                         backdropUrl={certUploadBackdropUrlBySerial[c.serial] || null}
@@ -3625,8 +3753,48 @@ export function AdminCertificatesTab() {
                         <Button size="sm" onClick={() => uploadRegularCertFile(c)} disabled={Boolean(certUploadBusy)}>
                           {certUploadBusy === `cert-upload-${c.serial}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />} حفظ المختوم
                         </Button>
-                        {c.id && c.valid !== false && !c.revokedAt && c.uploadedFileKey && c.stampedFileKey && <CertificateStudentNotifyButton certificateId={c.id} source="regular" disabled={Boolean(certUploadBusy)} />}
+                        {c.id && c.type === 'PROGRAM_COMPLETION' && c.valid !== false && !c.revokedAt && c.uploadedFileKey && c.stampedFileKey && <CertificateStudentNotifyButton certificateId={c.id} source="regular" disabled={Boolean(certUploadBusy)} />}
                       </div>
+                      {c.type === 'ACCREDITATION' && (
+                        <div className="space-y-2 rounded-lg border border-[#c9a227]/40 bg-white p-2">
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] font-black">
+                            <span>رفع كارنيه مستشار</span>
+                            {c.consultantCardFileKey
+                              ? <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100">كارنيه مرفوع{c.consultantCardFileName ? `: ${c.consultantCardFileName}` : ''}</Badge>
+                              : <Badge variant="outline">بلا كارنيه</Badge>}
+                          </div>
+                          <Input type="file" aria-label="اختر ملف كارنيه المستشار" accept="application/pdf,image/png,image/jpeg" disabled={Boolean(consultantCardBusy || loading)} onChange={(e) => {
+                            const file = e.currentTarget.files?.[0]
+                            if (!file) return
+                            // A later row refresh must not update the selected file's snapshot.
+                            setConsultantCardDrafts((prev) => ({
+                              ...prev, [c.serial]: { file, expectedCardFileKey: c.consultantCardFileKey ?? null },
+                            }))
+                            e.currentTarget.value = ''
+                          }} />
+                          {consultantCardDrafts[c.serial] && (
+                            <p className="text-[11px] text-slate-500">
+                              {consultantCardDrafts[c.serial]?.file.name}
+                              {consultantCardDrafts[c.serial]?.expectedCardFileKey !== (c.consultantCardFileKey ?? null) && (
+                                <span role="status" className="block text-amber-800">تغيّر الكارنيه. اختر الملف من جديد.</span>
+                              )}
+                            </p>
+                          )}
+                          <div className="flex flex-wrap gap-2">
+                            <Button size="sm" onClick={() => uploadConsultantCard(c)} disabled={Boolean(
+                              consultantCardBusy || loading || !consultantCardDrafts[c.serial]
+                              || consultantCardDrafts[c.serial]?.expectedCardFileKey !== (c.consultantCardFileKey ?? null)
+                            )}>
+                              {consultantCardBusy === c.serial ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />} رفع الكارنيه
+                            </Button>
+                            {c.id && c.consultantCardFileKey && (
+                              <Button size="sm" variant="outline" asChild>
+                                <a href={`/api/admin/certificates/${c.id}/consultant-card`} target="_blank" rel="noreferrer">معاينة الكارنيه</a>
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </CardContent>

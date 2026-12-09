@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto'
 import { certificateNoticeCallback, certificateNoticeKey, certificateNoticeReceiptKey, createCertificateNoticeLedger, dispatchCertificateNotice, isDefinitiveWhatsAppRejection, noticeCanSend, noticeView, reconcileCertificateNoticeReceipt, type NoticeChannel, type NoticeOutcome, type NoticeView } from '@/lib/certificate-identity'
 import { certificateVerificationUrl } from '@/lib/w3c/certificate-credential'
 import { certificateRestorationBlockReason } from '@/lib/certificate-identity'
+import { issueAccreditationCertificateManually } from '@/lib/accreditation-issue'
 
 type CertificateNoticeSource = 'regular' | 'comprehensive' | 'legacy'
 type CertificateNoticeSelection = { source: CertificateNoticeSource; examId?: string; candidateId?: string }
@@ -319,15 +320,74 @@ export async function PATCH(req: NextRequest) {
     if (!cert) return NextResponse.json({ error: 'الشهادة غير موجودة' }, { status: 404 })
 
     if (body.action === 'update') {
-      const updated = await db.certificate.update({
-        where: { id: certId },
-        data: {
-          holderNameEn: cleanEnglishName(body.holderNameEn),
-          programEn: cleanOptional(body.programEn),
-          gradeEn: cleanOptional(body.gradeEn),
-        },
-      })
-      await audit(admin, 'UPDATE_CERTIFICATE_ENGLISH_FIELDS', 'Certificate', certId, `${cert.serial} — ${cert.holderName}`)
+      // تحديث الحقول المرسلة فقط — تعديل الاسم العربي لا يمسح الحقول
+      // الإنجليزية، والعكس صحيح.
+      const data: Record<string, string | null> = {}
+      const staleName = () => NextResponse.json({
+        error: 'تغيّرت الشهادة أثناء التعديل. حدّث القائمة وأعد المحاولة.',
+        code: 'CERTIFICATE_NAME_STALE',
+      }, { status: 409 })
+      let holderNameChange: { from: string; to: string } | null = null
+      if ('holderName' in body) {
+        const holderName = cleanOptional(body.holderName)
+        if (!holderName || holderName.length > 200) {
+          return NextResponse.json({ error: 'اسم صاحب الشهادة مطلوب (حتى 200 حرف)' }, { status: 400 })
+        }
+        if (body.expectedHolderName !== cert.holderName) return staleName()
+        if (holderName !== cert.holderName) {
+          data.holderName = holderName
+          holderNameChange = { from: cert.holderName, to: holderName }
+        }
+      }
+      // Historical proof may match the holder name against the original
+      // exam candidate and issuance audit. Do not rewrite that identity here.
+      if (holderNameChange && (cert.legacy || cert.comprehensiveExamId || cert.type === 'COMPREHENSIVE_EXAM')) {
+        return NextResponse.json({
+          error: 'اسم هذه الشهادة مرتبط بسجل إصدار تاريخي. استخدم مسار تصحيح السجل المختص.',
+          code: 'CERTIFICATE_NAME_HISTORICAL_RECORD',
+        }, { status: 409 })
+      }
+      if (holderNameChange && (cert.uploadedFileKey || cert.stampedFileKey)) {
+        return NextResponse.json({
+          error: 'لهذه الشهادة ملف ثابت. اختر ملفاً مصححاً واحفظ الاسم والملف معاً من أدوات الشهادة.',
+          code: 'CERTIFICATE_NAME_REPLACEMENT_REQUIRED',
+        }, { status: 409 })
+      }
+      if ('holderNameEn' in body) data.holderNameEn = cleanEnglishName(body.holderNameEn)
+      if ('programEn' in body) data.programEn = cleanOptional(body.programEn)
+      if ('gradeEn' in body) data.gradeEn = cleanOptional(body.gradeEn)
+      if (!Object.keys(data).length) {
+        if ('holderName' in body) return NextResponse.json({ ok: true, certificate: cert })
+        return NextResponse.json({ error: 'لا توجد حقول للتحديث' }, { status: 400 })
+      }
+      let updated
+      if (holderNameChange) {
+        const change = holderNameChange
+        try {
+          updated = await db.$transaction(async (tx) => {
+            const row = await tx.certificate.update({
+              where: { id: certId, holderName: change.from, uploadedFileKey: null, stampedFileKey: null },
+              data,
+            })
+            await tx.auditLog.create({
+              data: {
+                actorId: admin.id, actorName: admin.name || 'Admin',
+                action: 'UPDATE_CERTIFICATE_HOLDER_NAME', entity: 'Certificate', entityId: certId,
+                details: JSON.stringify({ serial: cert.serial, from: change.from, to: change.to }),
+              },
+            })
+            return row
+          })
+        } catch (error) {
+          if ((error as { code?: string })?.code === 'P2025') return staleName()
+          throw error
+        }
+      } else {
+        updated = await db.certificate.update({ where: { id: certId }, data })
+      }
+      if ('holderNameEn' in data || 'programEn' in data || 'gradeEn' in data) {
+        await audit(admin, 'UPDATE_CERTIFICATE_ENGLISH_FIELDS', 'Certificate', certId, `${cert.serial} — ${updated.holderName}`)
+      }
       return NextResponse.json({ ok: true, certificate: updated })
     }
 
@@ -456,6 +516,14 @@ export async function POST(req: NextRequest) {
       try { return await certificateNoticeSend(req, body, admin) }
       catch (error) { return certificateNoticeErrorResponse(error) }
     }
+    if (body?.action === 'issue-accreditation') {
+      const agentId = String(body.agentId || '').trim()
+      if (!agentId) return NextResponse.json({ error: 'معرّف طلب الاعتماد مطلوب' }, { status: 400 })
+      const issued = await issueAccreditationCertificateManually(agentId, admin)
+      if (!issued.ok) return NextResponse.json({ error: issued.error }, { status: issued.status })
+      return NextResponse.json({ ok: true, certificate: issued.certificate })
+    }
+
     const { admissionId, holderName, program, country, userId, enrollmentId } = body
 
     const app = admissionId

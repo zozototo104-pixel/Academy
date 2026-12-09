@@ -32,6 +32,11 @@ export interface CertificateData {
   stampedFileKey?: string | null
   qrPosition?: string | null
   qrSize?: string | null
+  agentId?: string | null
+  consultantCardFileKey?: string | null
+  consultantCardFileName?: string | null
+  consultantCardMime?: string | null
+  consultantCardUploadedAt?: string | null
 }
 
 const TYPE_LABEL: Record<string, string> = {

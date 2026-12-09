@@ -64,13 +64,16 @@ describe('agents tab — Pattern A table + detail (presentation only)', () => {
   })
 
   test('documents/fees cell: dash only when complete, otherwise the specific gap', () => {
-    // «—» للاعتماد فقط عند وثائق 4/4 ولا رسوم غير مسددة؛ ولغير الاعتماد دائمًا.
-    expect(tableSlice).toContain("(a.documents?.length || 0) >= 4 && (!a.applicationFee || a.applicationFee.status === 'PAID')")
-    expect(tableSlice).toContain("a.kind !== 'ACCREDITATION'")
-    // النقص يظهر بعينه.
+    // «—» فقط عندما لا نقص ولا حالة رسوم تُعرض؛ المعفاة تظهر وسماً
+    // «معفاة» في الصف نفسه (إصلاح فحص QA الحي 2026-12-08) لا تختبئ.
+    expect(tableSlice).toContain('!showDocs && !feeState')
+    expect(tableSlice).toContain("a.kind === 'ACCREDITATION' && (a.documents?.length || 0) < 4")
+    // النقص والحالة يظهران بعينهما.
     expect(tableSlice).toContain('وثائق {a.documents?.length || 0}/4')
     expect(tableSlice).toContain('رسوم غير مسددة')
-    expect(tableSlice).toContain("a.applicationFee.status !== 'PAID'")
+    expect(tableSlice).toContain("feeState === 'UNPAID'")
+    expect(tableSlice).toContain("feeState === 'WAIVED'")
+    expect(tableSlice).toContain('>معفاة</Badge>')
   })
 
   test('selection is a total assignment and the detail derives from the loaded page', () => {
@@ -85,7 +88,9 @@ describe('agents tab — Pattern A table + detail (presentation only)', () => {
   })
 
   test('frozen surfaces: toolbar, fetch, actions and pager counts are unchanged', () => {
-    expect(count('setAppStatus')).toBe(4)
+    // 6 بعد تسعير يدوي عند صفر (إعادة قبول بالمبلغ) وزر قبول
+    // لاستئناف طلب اعتماد غير معتمد على فاتورته الحية (2026-12-08).
+    expect(count('setAppStatus')).toBe(6)
     expect(count('revokeApp')).toBe(2)
     expect(count('openAgentPreview')).toBe(4)
     expect(count('/api/admin/applications')).toBe(2)

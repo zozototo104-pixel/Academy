@@ -963,6 +963,49 @@ async function scenarioAccreditationRecovery(db: any, approvePaymentWaiver: any,
   check(scope + ': exactly one financial approval audit', approvalAudits === 1, String(approvalAudits))
 }
 
+// Exercise a real transaction rollback using AuditLog's actor foreign key.
+async function scenarioManualAccreditationAudit(db: any) {
+  const { issueAccreditationCertificateManually } = await import('@/lib/accreditation-issue')
+  const scope = 'manual accreditation issuer audit'
+  const userId = 'pgw-acc-manual-user'
+  const agentId = 'pgw-acc-manual-agent'
+  const paymentId = 'pgw-acc-manual-payment'
+  const email = 'pgw-acc-manual@example.test'
+  await db.user.create({ data: { id: userId, email, password: 'synthetic-fixture-only', name: 'Synthetic consultant', role: 'AGENT' } })
+  await db.agentApplication.create({ data: { id: agentId, userId, email, repName: 'Synthetic consultant',
+    orgName: 'Synthetic consultancy', phone: '+12025550100', country: 'PS',
+    kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', status: 'APPROVED' } })
+  await db.payment.create({ data: { id: paymentId, agentId, userId, invoiceNo: 'PGW-ACC-MANUAL',
+    purpose: 'ACCREDITATION', description: 'Synthetic category invoice', status: 'PAID', amount: 200, amountCents: 20000 } })
+  const auditWhere = { action: 'ISSUE_ACCREDITATION_CERTIFICATE_MANUAL' }
+  const auditCountBefore = await db.auditLog.count({ where: auditWhere })
+  const certCount = () => db.certificate.count({ where: { agentId } })
+  const failed = await issueAccreditationCertificateManually(agentId, { id: 'pgw-missing-issuer', name: 'Missing fixture issuer' })
+    .then(() => null, (error: unknown) => error)
+  check(scope + ': real issuer audit foreign-key failure surfaced',
+    (failed as { code?: string } | null)?.code === 'P2003', failed ? describeError(failed) : 'unexpected success')
+  check(scope + ': certificate insert rolled back', await certCount() === 0, 'count checked')
+  check(scope + ': failed transaction wrote no audit', await db.auditLog.count({ where: auditWhere }) === auditCountBefore, 'count checked')
+
+  const issuer = { id: ADMIN_ID, name: ADMIN_NAME }
+  const recovered = await Promise.all([
+    issueAccreditationCertificateManually(agentId, issuer),
+    issueAccreditationCertificateManually(agentId, issuer),
+  ])
+  const success = recovered.find(result => result.ok)
+  check(scope + ': concurrent retries issue once; the other conflicts',
+    recovered.filter(result => result.ok).length === 1 && recovered.some(result => !result.ok && result.status === 409),
+    recovered.map(result => result.ok ? 'issued' : result.status).join(','))
+  check(scope + ': one durable credential', await certCount() === 1, 'count checked')
+  const issuerAudits = await db.auditLog.findMany({ where: auditWhere })
+  const linkedAudits = issuerAudits.filter((row: { entityId?: string | null }) => row.entityId === (success?.ok ? success.certificate.id : null))
+  check(scope + ': one audit linked to certificate and authenticated administrator',
+    issuerAudits.length === auditCountBefore + 1 && linkedAudits.length === 1 &&
+    linkedAudits[0]?.actorId === ADMIN_ID && linkedAudits[0]?.actorName === ADMIN_NAME, 'linked record checked')
+  const payment = await db.payment.findUnique({ where: { id: paymentId } })
+  check(scope + ': existing settled payment unchanged', payment?.status === 'PAID' && payment.amountCents === 20000, 'settlement checked')
+}
+
 async function cleanup() {
   if (dbRef) {
     await dbRef.$disconnect().catch(() => {})
@@ -990,6 +1033,7 @@ async function main(): Promise<number> {
   await scenarioF(db, approvePaymentWaiver, markInvoicePaid)
   await scenarioG(db, approvePaymentWaiver)
   await scenarioAccreditationRecovery(db, approvePaymentWaiver, databaseUrl)
+  await scenarioManualAccreditationAudit(db)
   if (failures.length) {
     console.error(`\nWAIVER_PG_CONCURRENCY: FAILED — ${failures.length} assertion(s) failed`)
     return 1
