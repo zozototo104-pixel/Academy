@@ -69,7 +69,8 @@ describe('الأسلاك (مصادر)', () => {
     const route = read('src/app/api/assignments/route.ts')
     expect(route).toContain('hasApprovedReopenGrant')
     expect(route).toContain('if (!granted) return NextResponse.json({ error: \'انتهى موعد التسليم\' }')
-    expect(route).toContain('unitId: a.unitId ?? null')
+    expect(route).toContain('unitId: (assignment as any).unitId ?? null')
+    expect(route).toContain('unitId: showPrompt ? a.unitId ?? null : null')
   })
   test('واجهة الطالب على بطاقة الواجب المنتهي موعده', () => {
     const comp = read('src/components/aact/ReopenAppeal.tsx')

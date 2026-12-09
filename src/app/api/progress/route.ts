@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { visibleStudyBooks, canReadStudyUnitSource } from '@/lib/learning-material-policy'
 import { requireUser } from '@/lib/auth'
-import { getExamsGate } from '@/lib/exam-gate'
+import { getAcademicCohortScope, getCurrentCohortContentScope } from '@/lib/cohort-curriculum-scope'
+import { readableProgressiveAssignments } from '@/lib/cohort-study-resource-visibility'
+import type { Prisma } from '@prisma/client'
 import { academicProfileFromRules } from '@/lib/program-tracks'
 import { calculateSemesterReadiness, markSemesterReady } from '@/lib/semester-readiness'
 import { progressionGate, markSemesterReadyAfterApprovedResult } from '@/lib/progression'
@@ -17,9 +19,54 @@ import { canReadEnrollmentStudy, enrollmentArchiveMode, studyPeriodFields } from
 import { submissionWindowCheck } from '@/lib/semester-lifecycle'
 import { graduationResearchRequirement, readEnrollmentSnapshot } from '@/lib/rules-snapshot'
 
-// Only remove identifying presentation fields, never recalculate readiness.
-function presentReadiness<T extends { missingUnitExams: { id: string }[] }>(readiness: T, hiddenExamIds: ReadonlySet<string>): T {
-  return { ...readiness, missingUnitExams: readiness.missingUnitExams.filter(exam => !hiddenExamIds.has(exam.id)) }
+const assignmentSelect = {
+  id: true, title: true, semester: true, points: true, status: true, programId: true,
+  unitId: true, sourceKnowledgeIds: true, cohortCurriculumVersionId: true,
+} satisfies Prisma.ProgramAssignmentSelect
+type ProgressAssignment = Prisma.ProgramAssignmentGetPayload<{ select: typeof assignmentSelect }>
+type ProgressUnit = {
+  id: string; title: string; cohortCurriculumVersionId: string | null; sourceBookId: string | null
+  exam: { id: string; title: string } | null
+}
+
+function inCurriculum(row: { cohortCurriculumVersionId: string | null }, versionId: string | null) {
+  return row.cohortCurriculumVersionId == null || row.cohortCurriculumVersionId === versionId
+}
+
+async function presentResources<U extends ProgressUnit>(
+  userId: string, versionId: string | null, restricted: boolean, visibleBookIds: ReadonlySet<string>,
+  units: U[], assignments: ProgressAssignment[],
+) {
+  const visibleUnits = units.filter(u => inCurriculum(u, versionId)
+    && (!restricted || (u.sourceBookId !== null && visibleBookIds.has(u.sourceBookId))))
+  const visibleUnitIds = new Set(visibleUnits.map(u => u.id))
+  const candidateAssignments = assignments.filter(a => inCurriculum(a, versionId)
+    && (!a.unitId || visibleUnitIds.has(a.unitId)))
+  const readable = restricted ? await readableProgressiveAssignments(db, userId, candidateAssignments) : null
+  const visibleAssignments = candidateAssignments.filter(a => !readable || readable.has(a.id))
+  const visibleAssignmentIds = new Set(visibleAssignments.map(a => a.id))
+  const hiddenUnits = units.filter(u => !visibleUnitIds.has(u.id))
+  const hiddenAssignments = assignments.filter(a => !visibleAssignmentIds.has(a.id))
+  return {
+    visibleUnits, visibleUnitIds, visibleAssignments,
+    hiddenExamIds: new Set(hiddenUnits.flatMap(u => u.exam ? [u.exam.id] : [])),
+    hiddenUnitTitles: new Set(hiddenUnits.flatMap(u => [u.title, ...(u.exam ? [u.exam.title] : [])]).filter(Boolean)),
+    hiddenAssignmentIds: new Set(hiddenAssignments.map(a => a.id)),
+    hiddenAssignmentTitles: new Set(hiddenAssignments.map(a => a.title)),
+  }
+}
+
+// Remove identifying details from a read-only copy. The official readiness
+// result (including counts, completion and the stored decision) does not change.
+function presentReadiness<T extends { missingUnitExams: { id: string }[]; missingAssignments: { id: string }[]; assignments: { id: string }[] }>(
+  readiness: T, hiddenExamIds: ReadonlySet<string>, hiddenAssignmentIds: ReadonlySet<string>,
+): T {
+  return {
+    ...readiness,
+    missingUnitExams: readiness.missingUnitExams.filter(exam => !hiddenExamIds.has(exam.id)),
+    missingAssignments: readiness.missingAssignments.filter(a => !hiddenAssignmentIds.has(a.id)),
+    assignments: readiness.assignments.filter(a => !hiddenAssignmentIds.has(a.id)),
+  }
 }
 
 // GET /api/progress?programId=xxx — تفاصيل البرنامج مع وحداته وتقدم الطالب
@@ -52,7 +99,7 @@ export async function GET(req: NextRequest) {
         },
         learningPlan: { select: { progressiveMaterialsEnabled: true } },
         books: { where: visibleStudyBooks(user.id), orderBy: { createdAt: 'asc' }, select: { id: true, title: true, titleEn: true, semester: true, source: true, fileName: true, storageKey: true, fileUrl: true, link: true } },
-        assignments: { where: { status: 'PUBLISHED' }, orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], select: { id: true, title: true, semester: true, points: true, status: true } },
+        assignments: { where: { status: 'PUBLISHED' }, orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], select: assignmentSelect },
         programExams: { orderBy: [{ semester: 'asc' }, { createdAt: 'desc' }], select: { id: true, title: true, semester: true, status: true, _count: { select: { questions: true } } } },
       },
     })
@@ -62,13 +109,19 @@ export async function GET(req: NextRequest) {
     // the official grade/readiness calculations when a book is withheld.
     const restricted = program.learningPlan?.progressiveMaterialsEnabled === true
     const visibleBookIds = new Set(program.books.map(b => b.id))
-    const visibleUnits = restricted ? program.units.filter(u => u.sourceBookId && visibleBookIds.has(u.sourceBookId)) : program.units
-    const visibleUnitIds = new Set(visibleUnits.map(u => u.id))
-    const hiddenUnits = program.units.filter(u => !visibleUnitIds.has(u.id))
-    const hiddenExamIds = new Set(hiddenUnits.flatMap(u => u.exam ? [u.exam.id] : []))
-    const hiddenTitles = new Set(hiddenUnits.flatMap(u => [u.title, ...(u.exam ? [u.exam.title] : [])]).filter(Boolean))
-    const redactTitles = (titles: string[]) => titles.map(title => hiddenTitles.has(title) ? 'مادة دراسية لم تتح إتاحتها بعد' : title)
-    const redactMissing = (titles: string[]) => titles.map(title => [...hiddenTitles].some(hidden => title === 'اختبار وحدة: ' + hidden || title === hidden) ? 'اختبار وحدة لم تتح إتاحتها بعد' : title)
+    const [currentScope, academicScope] = await Promise.all([
+      getCurrentCohortContentScope(db, user.id, programId),
+      getAcademicCohortScope(db, user.id, programId),
+    ])
+    const { visibleUnits, visibleUnitIds, visibleAssignments, hiddenExamIds, hiddenUnitTitles, hiddenAssignmentIds, hiddenAssignmentTitles } =
+      await presentResources(user.id, currentScope.versionId, restricted, visibleBookIds, program.units, program.assignments)
+    const redactTitles = (titles: string[], hidden: ReadonlySet<string>) =>
+      titles.map(title => hidden.has(title) ? 'مادة دراسية غير متاحة لك حاليًا' : title)
+    const hiddenGradeLabels = new Set([
+      ...[...hiddenUnitTitles].map(title => 'اختبار وحدة: ' + title),
+      ...[...hiddenAssignmentTitles].map(title => 'واجب منشور غير مكتمل أو غير مجتاز: ' + title),
+      ...hiddenUnitTitles,
+    ])
     // أفضل محاولة لكل اختبار
     const examIds = visibleUnits.map((u) => u.exam?.id).filter(Boolean) as string[]
     const attempts = examIds.length
@@ -93,8 +146,10 @@ export async function GET(req: NextRequest) {
     }
 
     const completedUnits: string[] = JSON.parse(enrollment.completedUnits || '[]')
-    const totalUnits = program.units.length
-    const progress = totalUnits ? Math.round((completedUnits.length / totalUnits) * 100) : 0
+    const academicUnitIds = new Set(program.units.filter(u => inCurriculum(u, academicScope.versionId)).map(u => u.id))
+    const completedCount = new Set(completedUnits.filter(id => academicUnitIds.has(id))).size
+    const totalUnits = academicUnitIds.size
+    const progress = totalUnits ? Math.round((completedCount / totalUnits) * 100) : 0
 
     // 12.2: امتحانا الفصلين المبنيان على الكتب المقررة + عدد الكتب
     const [readyExams, reviewCount, booksCount, knowledgeCount] = await Promise.all([
@@ -138,7 +193,7 @@ export async function GET(req: NextRequest) {
     // despite the server-side progression guard rejecting their content.
     const progressionSemesters = [...new Set([
       ...semesterExams.map((e) => e.semester),
-      ...program.units.map((u) => u.semester),
+      ...visibleUnits.map((u) => u.semester),
     ])]
     const progressionEntries = await Promise.all(
       progressionSemesters.map(async (semester) => {
@@ -225,7 +280,7 @@ export async function GET(req: NextRequest) {
           hasFile: Boolean(b.fileName || b.storageKey || b.fileUrl),
           hasLink: Boolean(b.link),
         })),
-        assignments: program.assignments,
+        assignments: visibleAssignments.map(({ id, title, semester, points, status }) => ({ id, title, semester, points, status })),
         exams: program.programExams.map((e) => ({ id: e.id, title: e.title, semester: e.semester, status: e.status, questionCount: e._count.questions })),
         academicProfile: academicProfileFromRules(program.admissionRules),
         curriculumReadiness: {
@@ -258,12 +313,12 @@ export async function GET(req: NextRequest) {
         earned: grade.progressScore,
         complete: grade.score !== null,
         components: grade.components,
-        missing: restricted ? redactMissing(grade.missing) : grade.missing,
+        missing: redactTitles(grade.missing, hiddenGradeLabels),
         weightSource: grade.weightSource,
         weightWarning: grade.weightWarning || null,
       },
       semesterTracking,
-      completedUnits: restricted ? completedUnits.filter(id => visibleUnitIds.has(id)) : completedUnits,
+      completedUnits: completedUnits.filter(id => visibleUnitIds.has(id)),
       booksCount,
       finalExam,
       pendingReviewExams: reviewCount,
@@ -275,9 +330,13 @@ export async function GET(req: NextRequest) {
         const brief = decisionBriefs[examIndex] ?? null
         return {
           ...exam,
-          readiness: restricted && readiness ? presentReadiness(readiness, hiddenExamIds) : readiness,
+          readiness: readiness ? presentReadiness(readiness, hiddenExamIds, hiddenAssignmentIds) : null,
           progression: progressionBySemester.get(exam.semester) ?? { open: false, reasons: ['تعذر التحقق من حالة الفصل السابق'] },
-          decisionBrief: restricted && brief ? { ...brief, units: { ...brief.units, missingTitles: redactTitles(brief.units.missingTitles) } } : brief,
+          decisionBrief: brief ? {
+            ...brief,
+            units: { ...brief.units, missingTitles: redactTitles(brief.units.missingTitles, hiddenUnitTitles) },
+            assignments: { ...brief.assignments, missingTitles: redactTitles(brief.assignments.missingTitles, hiddenAssignmentTitles) },
+          } : null,
           activityWindow: activityByExam.get(exam.id) ?? { open: false, message: 'تعذر التحقق من نافذة الفصل.', canResume: false },
           tuitionGate: {
             allowed,
@@ -429,12 +488,18 @@ export async function POST(req: NextRequest) {
       // Match the GET presentation boundary even when the student marks
       // a semester ready directly. The stored decision and official counts
       // above deliberately still include every required unit.
-      let presented = readiness
-      if (enrollment.program.learningPlan?.progressiveMaterialsEnabled) {
-        const visibleBooks = await db.book.findMany({ where: { programId, AND: [visibleStudyBooks(user.id)] }, select: { id: true } })
-        const hidden = await db.exam.findMany({ where: { unit: { programId, OR: [{ sourceBookId: null }, { sourceBookId: { notIn: visibleBooks.map(book => book.id) } }] } }, select: { id: true } })
-        presented = presentReadiness(readiness, new Set(hidden.map(exam => exam.id)))
-      }
+      const restricted = enrollment.program.learningPlan?.progressiveMaterialsEnabled === true
+      const [currentScope, books, units, assignments] = await Promise.all([
+        getCurrentCohortContentScope(db, user.id, programId),
+        restricted ? db.book.findMany({ where: { programId, AND: [visibleStudyBooks(user.id)] }, select: { id: true } }) : [],
+        db.unit.findMany({ where: { programId }, select: {
+          id: true, title: true, sourceBookId: true, cohortCurriculumVersionId: true, exam: { select: { id: true, title: true } },
+        } }),
+        db.programAssignment.findMany({ where: { programId, semester: requestedSemester, status: 'PUBLISHED' }, select: assignmentSelect }),
+      ])
+      const { hiddenExamIds, hiddenAssignmentIds } =
+        await presentResources(user.id, currentScope.versionId, restricted, new Set(books.map(book => book.id)), units, assignments)
+      const presented = presentReadiness(readiness, hiddenExamIds, hiddenAssignmentIds)
       return NextResponse.json({ ok: true, readiness: presented, message })
     }
     if (!programId || !unitId) {
@@ -455,7 +520,8 @@ export async function POST(req: NextRequest) {
       }
 
       // تحقق صارم: الوحدة يجب أن تنتمي فعلاً لهذا البرنامج (منع تجميع وحدات برامج أخرى)
-      const unit = await tx.unit.findFirst({ where: { id: unitId, programId }, select: { id: true, programId: true, semester: true, sourceBookId: true } })
+      const currentScope = await getCurrentCohortContentScope(tx, user.id, programId)
+      const unit = await tx.unit.findFirst({ where: { id: unitId, programId, ...currentScope.unit }, select: { id: true, programId: true, semester: true, sourceBookId: true } })
       if (!unit) return { denied: NextResponse.json({ error: 'الوحدة لا تنتمي لهذا البرنامج' }, { status: 400 }) } as const
       const programWindow = await tx.program.findUnique({
         where: { id: programId }, select: { ...studyPeriodFields, semestersCount: true, learningPlan: { select: { progressiveMaterialsEnabled: true } } },
@@ -470,7 +536,21 @@ export async function POST(req: NextRequest) {
       const completedUnits: string[] = JSON.parse(enrollment.completedUnits || '[]')
       if (!completedUnits.includes(unitId)) completedUnits.push(unitId)
 
-      const totalUnits = await tx.unit.count({ where: { programId } })
+      const academicScope = await getAcademicCohortScope(tx, user.id, programId)
+      const readableBookIds = programWindow.learningPlan?.progressiveMaterialsEnabled
+        ? (await tx.book.findMany({ where: { programId, AND: [visibleStudyBooks(user.id)] }, select: { id: true } })).map(b => b.id)
+        : null
+      const [totalUnits, completedCount, visibleCompleted] = await Promise.all([
+        tx.unit.count({ where: { programId, ...academicScope.unit } }),
+        tx.unit.count({ where: { programId, ...academicScope.unit, id: { in: completedUnits } } }),
+        tx.unit.findMany({
+          where: { programId, ...currentScope.unit, id: { in: completedUnits },
+            ...(readableBookIds ? { sourceBookId: { in: readableBookIds } } : {}),
+          },
+          select: { id: true },
+        }),
+      ])
+      const visibleCompletedIds = new Set(visibleCompleted.map(u => u.id))
 
       // Marking a unit as read does not certify graduation or compute a final mark.
       // Those decisions belong solely to the weighted certificate eligibility service.
@@ -479,20 +559,21 @@ export async function POST(req: NextRequest) {
         data: { completedUnits: JSON.stringify(completedUnits) },
       })
 
-      return { denied: null, completedUnits, totalUnits, updated, enrollment } as const
+      return { denied: null, completedUnits: completedUnits.filter(id => visibleCompletedIds.has(id)), totalUnits, completedCount, academicScope, updated, enrollment } as const
     }, { isolationLevel: 'ReadCommitted' })
     if (completion.denied) return completion.denied
-    const { completedUnits, totalUnits, updated, enrollment } = completion
+    const { completedUnits, totalUnits, completedCount, academicScope, updated, enrollment } = completion
 
     // Keep these counts for student guidance only: failed units/assignments cost
     // weighted points but are NOT stand-alone certificate blockers.
     let examsNotPassed = 0
     let assignmentsNotPassed = 0
-    if (totalUnits > 0 && completedUnits.length >= totalUnits) {
-      const gate = await getExamsGate(user.id, programId)
-      examsNotPassed = gate.missing.filter((item) => item.kind === 'UNIT').length
+    if (totalUnits > 0 && completedCount >= totalUnits) {
+      examsNotPassed = await db.exam.count({
+        where: { unit: { programId, ...academicScope.unit }, questions: { some: {} }, attempts: { none: { userId: user.id, passed: true } } },
+      })
       const requiredAssignments = await db.programAssignment.findMany({
-        where: { programId, status: 'PUBLISHED' },
+        where: { programId, status: 'PUBLISHED', ...academicScope.assignment },
         select: { id: true, points: true, submissions: { where: { userId: user.id }, select: { score: true, status: true }, take: 1 } },
       })
       assignmentsNotPassed = requiredAssignments.filter((assignment) => {
@@ -514,7 +595,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       completedUnits,
-      progress: totalUnits ? Math.round((completedUnits.length / totalUnits) * 100) : 0,
+      progress: totalUnits ? Math.round((completedCount / totalUnits) * 100) : 0,
       status: registration?.status === 'ISSUED' ? 'COMPLETED' : updated.status,
       finalScore: updated.finalScore,
       examsNotPassed,
