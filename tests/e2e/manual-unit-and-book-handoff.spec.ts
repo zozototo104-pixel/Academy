@@ -198,7 +198,7 @@ const stagePath='/api/admin/cohort-curriculum'
 const cohortDraftsPath='/api/supervisor/cohort-unit-drafts'
 const reviewedUnitId='590b85e9-0a2a-4b3e-8ed9-63d189c241fa'
 
-for(const mode of ['admin-retry','admin-conflict','admin-conflict-reload-fails','supervisor'] as const){
+for(const mode of ['admin-retry','admin-retry-after-reload','admin-conflict','admin-conflict-reload-fails','supervisor'] as const){
   test('cohort curriculum staging on mobile: '+mode,async({page})=>{
     await page.setViewportSize({width:390,height:844})
     const program={id:'p-stage',titleAr:'برنامج تجريبي'}
@@ -209,6 +209,8 @@ for(const mode of ['admin-retry','admin-conflict','admin-conflict-reload-fails',
     const gate=new Promise<void>(resolve=>{release=resolve})
     const admin=mode!=='supervisor'
     const conflicts=mode.startsWith('admin-conflict')
+    const reloadRetry=mode==='admin-retry-after-reload'
+    const storedVersions=new Map<string,number>()
     await page.route(origin+cohortDraftsPath+'*',async route=>{
       const cohortId=new URL(route.request().url()).searchParams.get('cohortId')
       if(!cohortId)return route.fulfill({json:{cohorts:[cohort,other]}})
@@ -226,11 +228,13 @@ for(const mode of ['admin-retry','admin-conflict','admin-conflict-reload-fails',
       expect(route.request().method()).toBe('POST')
       const request=route.request().postDataJSON()
       written.push(request)
+      if(reloadRetry&&!storedVersions.has(request.requestId))storedVersions.set(request.requestId,11+storedVersions.size+1)
       if(written.length===1){
         await gate
         return route.fulfill({status:conflicts?409:503,json:{error:conflicts?'تغير إصدار الخطة':'تعذر تأكيد الطلب'}})
       }
-      return route.fulfill({status:conflicts?201:200,json:{ok:true,version:{id:request.requestId,revision:12,activatedAt:null,replayed:mode==='admin-retry'},message:'حُفظ إصدار المنهج للمراجعة النهائية. لم يُنشر للطلاب.'}})
+      const revision=storedVersions.get(request.requestId)??12
+      return route.fulfill({status:conflicts?201:200,json:{ok:true,version:{id:request.requestId,revision,activatedAt:null,replayed:mode==='admin-retry'||(reloadRetry&&revision===12)},message:'حُفظ إصدار المنهج للمراجعة النهائية. لم يُنشر للطلاب.'}})
     })
     try{
       await page.route(origin+'/api/supervisor/manual-units',route=>route.fulfill({json:{programs:[]}}))
@@ -277,6 +281,12 @@ for(const mode of ['admin-retry','admin-conflict','admin-conflict-reload-fails',
         await checks.check()
       }else{
         await expect(page.getByRole('alert')).toContainText('تعذر تأكيد الطلب')
+        if(reloadRetry){
+          expect(storedVersions.size).toBe(1)
+          await page.reload()
+          await expect(checks).not.toBeChecked()
+          await checks.check()
+        }
       }
       await stage.click()
       await expect(page.getByRole('status')).toContainText('لم يُنشر للطلاب. رقم إصدار المنهج: 12.')
@@ -286,6 +296,7 @@ for(const mode of ['admin-retry','admin-conflict','admin-conflict-reload-fails',
         expect(written[1]).toEqual({cohortId:cohort.id,planRevision:8,requestId:expect.any(String),drafts:[{id:reviewedUnitId,revision:6}]})
         expect(written[1].requestId).not.toBe(written[0].requestId)
       }else expect(written[1]).toEqual(written[0])
+      if(reloadRetry)expect(storedVersions.size).toBe(1)
     }finally{release()}
   })
 }

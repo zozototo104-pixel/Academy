@@ -2,7 +2,7 @@
 
 import {useEffect,useId,useRef,useState,type ComponentProps} from 'react'
 import type {ManualUnitPackage} from '@/lib/manual-unit-package'
-import {api} from '@/lib/store'
+import {api,useAppStore} from '@/lib/store'
 import {Button} from '@/components/ui/button'
 import {Card,CardContent} from '@/components/ui/card'
 import {Input} from '@/components/ui/input'
@@ -19,6 +19,8 @@ type Data={program:Program;units:any[];books:Book[];cohortId?:string;planRevisio
 type DraftRef={id:string;revision:number}
 type StageResult={ok:true;version:{id:string;revision:number;activatedAt:string|null;replayed:boolean};message:string}
 type DetailResult={url:string;data?:Data;error?:string}
+const stageRequestKey=(fingerprint:string)=>'aact:pending-cohort-curriculum:v1:'+JSON.stringify([useAppStore.getState().user?.id??null,fingerprint])
+const uuidPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 async function readDetail(url:string):Promise<DetailResult>{
   try{return {url,data:await api<Data>(url)}}
   catch(e){return {url,error:e instanceof Error?e.message:'تعذر تحميل الوحدات'}}
@@ -60,12 +62,13 @@ function Lines({label,value,onChange}:{label:string;value:string[];onChange:(v:s
   const displayed=JSON.stringify(split(raw))===JSON.stringify(value)?raw:value.join('\n')
   return <LabeledTextarea label={label} rows={3} value={displayed} onChange={e=>{setRaw(e.target.value);onChange(split(e.target.value))}} placeholder="عنصر واحد في كل سطر"/>
 }
-function CohortCurriculumStaging({cohortId,planRevision,units,disabled,requestIdFor,submit}:{
+function CohortCurriculumStaging({cohortId,planRevision,units,disabled,requestIdFor,confirmRequest,submit}:{
   cohortId:string
   planRevision:number
   units:Data['units']
   disabled:boolean
   requestIdFor:(fingerprint:string)=>string
+  confirmRequest:(fingerprint:string,requestId:string)=>void
   submit:(input:{cohortId:string;planRevision:number;requestId:string;drafts:DraftRef[]})=>Promise<'saved'|'conflict'|'failed'>
 }){
   const [checked,setChecked]=useState<DraftRef[]>([])
@@ -83,8 +86,12 @@ function CohortCurriculumStaging({cohortId,planRevision,units,disabled,requestId
     if(disabled||inFlight.current||!drafts.length||drafts.length>100||fingerprint===savedSelection)return
     inFlight.current=true
     try{
-      const outcome=await submit({cohortId,planRevision,requestId:requestIdFor(fingerprint),drafts})
-      if(outcome==='saved')setSavedSelection(fingerprint)
+      const requestId=requestIdFor(fingerprint)
+      const outcome=await submit({cohortId,planRevision,requestId,drafts})
+      if(outcome==='saved'){
+        confirmRequest(fingerprint,requestId)
+        setSavedSelection(fingerprint)
+      }
       if(outcome==='conflict')setChecked([])
     }finally{inFlight.current=false}
   }
@@ -132,11 +139,28 @@ function ManualUnitAuthoring({cohortOnly}:{cohortOnly:boolean}){
   const [busy,setBusy]=useState(false)
   const requestIds=useRef(new Map<string,string>())
   function requestIdFor(fingerprint:string){
-    const existing=requestIds.current.get(fingerprint)
+    const key=stageRequestKey(fingerprint)
+    const existing=requestIds.current.get(key)
     if(existing)return existing
-    const id=crypto.randomUUID()
-    requestIds.current.set(fingerprint,id)
+    let id:string|undefined
+    // A lost acknowledgement can be retried after a reload without staging twice.
+    try{
+      const saved=window.sessionStorage.getItem(key)
+      if(saved&&uuidPattern.test(saved))id=saved
+    }catch{/* Keep retries available in memory when tab storage is unavailable. */}
+    if(!id){
+      id=crypto.randomUUID()
+      try{window.sessionStorage.setItem(key,id)}catch{/* Storage may be blocked. */}
+    }
+    requestIds.current.set(key,id)
     return id
+  }
+  function confirmStageRequest(fingerprint:string,requestId:string){
+    const key=stageRequestKey(fingerprint)
+    if(requestIds.current.get(key)===requestId)requestIds.current.delete(key)
+    try{
+      if(window.sessionStorage.getItem(key)===requestId)window.sessionStorage.removeItem(key)
+    }catch{/* A confirmed response does not depend on tab storage. */}
   }
   const loading=selected?!detail:!sharedList||!cohortList
   const [actionError,setError]=useState('')
@@ -243,7 +267,7 @@ function ManualUnitAuthoring({cohortOnly}:{cohortOnly:boolean}){
     </div>)}
     {scope==='cohort'&&data?.cohortId===selected&&data.canReview===true&&data.planRevision!=null&&data.planRevision>0&&
       <CohortCurriculumStaging key={JSON.stringify([data.cohortId,data.planRevision])} cohortId={selected} planRevision={data.planRevision}
-        units={data.units} disabled={busy||!!draft} requestIdFor={requestIdFor} submit={stageCurriculum}/>}
+        units={data.units} disabled={busy||!!draft} requestIdFor={requestIdFor} confirmRequest={confirmStageRequest} submit={stageCurriculum}/>}
     <Dialog open={!!draft} onOpenChange={open=>{if(!open&&!busy){setDraft(null);setError('')}}}>
       <DialogContent className="max-h-[90vh] w-[calc(100%-1rem)] max-w-3xl overflow-y-auto" dir="rtl">
         {draft&&<><DialogHeader><DialogTitle>{draft.unitId?'تعديل حزمة الوحدة':'إضافة وحدة متكاملة'}</DialogTitle><DialogDescription className="leading-6">اكتب جميع عناصر الوحدة بنفسك. راجع الامتحان وإجاباته قبل الحفظ. لا تتغير طريقة التوليد أو صلاحيات الإدارة.</DialogDescription></DialogHeader>

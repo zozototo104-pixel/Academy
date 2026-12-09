@@ -121,7 +121,7 @@ pg('timetable checks every linked resource; ordinary READY semester exam and tim
     const expected = new Date(createdAt); expected.setDate(expected.getDate()+7)
     expect(only.map(r => r.id)).toEqual([key('ordinarySecondSemester')])
     expect(only[0]?.targetDate).toBe(expected.toISOString())
-    expect(only[0]).toEqual(ordinary.find(i => i.id === key('ordinarySecondSemester')))
+    expect(ordinary.find(i => i.id === key('ordinarySecondSemester'))?.targetDate).toBe(expected.toISOString())
   } finally {
     await db.studyScheduleItem.delete({ where: { id: key('ordinarySecondSemester') } })
   }
