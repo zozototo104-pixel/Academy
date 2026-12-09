@@ -2869,6 +2869,8 @@ Zoom للطالب **مدمج داخل الأكاديمية** وليس رابطً
 
 - [فحص `14f81c6`](https://github.com/zozototo104-pixel/Academy/actions/runs/48370853862/job/148542579373) توقف في `beforeAll`، قبل فحص أي حالة للمصدر: بيانات الاختبار تنشئ خطة `APPROVED` بلا `approvedAt` في `cohort-unit-draft-review-sources.pg.test.ts:51`. العينة الناقصة بقيت على `5ef7d0d`. أصلح عيّنة الاختبار لتُمثّل اعتمادًا حقيقيًا؛ لا تغيّر قيد القاعدة. ننتظر سجل الحالات السبعة وفحص المتصفح، وإصدار المنهج الجديد على هذا الرأس ما زال للتجهيز فقط ولا ينشر للطلاب.
 
+- **أعطال `5ef7d0d` المثبتة في السجلات:** (1) [TypeScript وVercel](https://github.com/zozototo104-pixel/Academy/actions/runs/48372067019/job/148546673284) يتوقفان عند `cohort-curriculum-scope.test.ts:36` لأن عيّنة المرجع تستنتج `string` ثم تمرّر `null`؛ اجعل نوع العينة يمثّل المرجع الاختياري. (2) [PostgreSQL المعزول](https://github.com/zozototo104-pixel/Academy/actions/runs/48372066756/job/148546674152) يرفض عينة دفعة مفعّلة بلا `scheduledStartAt` في `cohort-official-grade-scope.pg.test.ts:36`، بالإضافة إلى `approvedAt` أعلاه. صحح العينتين دون تخفيف القيود. (3) [بوابة البناء](https://github.com/zozototo104-pixel/Academy/actions/runs/48372067010/job/148546879825) تفشل في `scripts/test-stage-c-exams.ts:241`: تحقّق أن الواجبات المنشورة والفصل الاختياري محفوظان مع نطاق المنهج؛ حدّث الحارس النصي فقط بعد إثبات ذلك، لا تُزله. المعاينة الحالية `ERROR`، ولا قبول حي أو دمج.
+
 
 
 
