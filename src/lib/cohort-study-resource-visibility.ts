@@ -74,23 +74,58 @@ export async function readableProgressiveAssignments(db: Reader, userId: string,
   return new Set(refs.filter(allowed).map(r => r.id))
 }
 
-export async function readableProgressiveSchedule<T extends Item>(db: Reader, userId: string, programId: string, items: T[]) {
+type ScheduleAudience = { academicVersionId: string | null; currentVersionId: string | null; progressive: boolean }
+
+export async function scopedStudySchedule<T extends Item>(
+  db: Reader, userId: string, programId: string, items: T[], audience: ScheduleAudience,
+) {
   const linked = (key: 'studyGuideId' | 'assignmentId' | 'examId') => [...new Set(items.map(i => i[key]).filter((id): id is string => !!id))]
   const g = linked('studyGuideId'), a = linked('assignmentId'), e = linked('examId')
   const [guides, assignments, exams] = await Promise.all([
-    g.length ? db.programStudyGuide.findMany({ where: { id: { in: g }, programId, status: 'PUBLISHED' }, select: { id: true, programId: true, unitId: true, sections: true, sourceKnowledgeIds: true } }) : [],
-    a.length ? db.programAssignment.findMany({ where: { id: { in: a }, programId, status: 'PUBLISHED' }, select: { id: true, programId: true, unitId: true, sourceKnowledgeIds: true } }) : [],
-    e.length ? db.programExam.findMany({ where: { id: { in: e }, programId, status: 'READY' }, select: { id: true } }) : [],
+    g.length ? db.programStudyGuide.findMany({ where: { id: { in: g } }, select: { id: true, programId: true, unitId: true, sections: true, sourceKnowledgeIds: true, status: true } }) : [],
+    a.length ? db.programAssignment.findMany({ where: { id: { in: a } }, select: { id: true, programId: true, unitId: true, sourceKnowledgeIds: true, cohortCurriculumVersionId: true, status: true } }) : [],
+    audience.progressive && e.length ? db.programExam.findMany({ where: { id: { in: e }, programId, status: 'READY' }, select: { id: true } }) : [],
   ])
-  const guideRefs = guides.map(guideSources)
-  const assignmentRefs = assignments.map(assignmentSources)
+  const guideById = new Map(guides.map(row => [row.id, row] as const))
+  const assignmentById = new Map(assignments.map(row => [row.id, row] as const))
+  const unitIds = [...new Set([...items, ...guides, ...assignments].flatMap(row => row.unitId ? [row.unitId] : []))]
+  const units = unitIds.length ? await db.unit.findMany({
+    where: { id: { in: unitIds } },
+    select: { id: true, programId: true, cohortCurriculumVersionId: true, status: true },
+  }) : []
+  const unitById = new Map(units.map(row => [row.id, row] as const))
+
+  function withinCurriculum(i: Item, versionId: string | null, visible: boolean) {
+    if (i.programId !== programId) return false
+    const guide = i.studyGuideId ? guideById.get(i.studyGuideId) : undefined
+    const assignment = i.assignmentId ? assignmentById.get(i.assignmentId) : undefined
+    if (guide && guide.programId !== programId) return false
+    if (assignment && (assignment.programId !== programId || (assignment.cohortCurriculumVersionId
+      && (assignment.cohortCurriculumVersionId !== versionId || (visible && assignment.status !== 'PUBLISHED'))))) return false
+    return [i.unitId, guide?.unitId, assignment?.unitId].every(id => {
+      const unit = id ? unitById.get(id) : undefined
+      // Untagged legacy timetable rows keep their existing behavior; the
+      // progressive release check still verifies that their links exist.
+      return !unit || (unit.programId === programId && (!unit.cohortCurriculumVersionId
+        || (unit.cohortCurriculumVersionId === versionId && (!visible || unit.status === 'APPROVED'))))
+    })
+  }
+
+  // Visibility may shrink after withdrawal, but another curriculum (or the
+  // disappearance of a book from the current audience) must not shift dates.
+  const academicItems = items.filter(i => withinCurriculum(i, audience.academicVersionId, false))
+  const currentItems = academicItems.filter(i => withinCurriculum(i, audience.currentVersionId, true))
+  if (!audience.progressive) return { academicItems, visibleItems: currentItems }
+
+  const guideRefs = guides.filter(r => r.programId === programId && r.status === 'PUBLISHED').map(guideSources)
+  const assignmentRefs = assignments.filter(r => r.programId === programId && r.status === 'PUBLISHED').map(assignmentSources)
   const unitRef = (i: Item): Resource => ({ id: i.id, programId: i.programId, unitId: i.unitId, ids: [] })
-  const allowed = await resourceChecks(db, userId, [...guideRefs, ...assignmentRefs, ...items.map(unitRef)])
+  const allowed = await resourceChecks(db, userId, [...guideRefs, ...assignmentRefs, ...currentItems.map(unitRef)])
   const guideIds = new Set(guideRefs.filter(r => (r.unitId || r.ids?.length) && allowed(r)).map(r => r.id))
   const assignmentIds = new Set(assignmentRefs.filter(allowed).map(r => r.id))
   const examIds = new Set(exams.map(r => r.id))
-  return items.filter(i => {
-    if (i.programId !== programId || !allowed(unitRef(i))) return false
+  const visibleItems = currentItems.filter(i => {
+    if (!allowed(unitRef(i))) return false
     if (i.studyGuideId && !guideIds.has(i.studyGuideId)) return false
     if (i.assignmentId && !assignmentIds.has(i.assignmentId)) return false
     if (i.examId && !examIds.has(i.examId)) return false
@@ -101,4 +136,5 @@ export async function readableProgressiveSchedule<T extends Item>(db: Reader, us
     // Unlinked generated/imported reading text has no authoritative audience.
     return !!(i.unitId || i.studyGuideId || i.assignmentId || i.examId)
   })
+  return { academicItems, visibleItems }
 }

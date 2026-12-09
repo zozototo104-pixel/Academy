@@ -116,3 +116,79 @@ pg('a withdrawn release immediately removes its material rows without removing i
     await db.learningMaterialMilestone.update({ where:{id:key('releaseA')},data:{releasedAt:createdAt} })
   }
 })
+
+pg('same-book guides and schedule references still follow the pinned version and leave other calendar dates unchanged', async () => {
+  const versions = ['versionA', 'versionB', 'versionStage']
+  const unitNames = ['versionUnitA', 'versionUnitB', 'versionUnitStage']
+  const guideNames = ['versionGuideA', 'versionGuideB', 'versionGuideStage']
+  const assignmentNames = ['versionAssignmentA', 'versionAssignmentB', 'versionAssignmentStage']
+  const scheduleNames = ['versionScheduleA', 'versionScheduleB', 'versionScheduleStage', 'versionLinkedA', 'versionAssignmentsB', 'versionMixed']
+  const userA = key('studentA'), userB = key('studentB')
+  const enrolledA = await db.enrollment.findUniqueOrThrow({ where: { userId_programId: { userId: userA, programId: program } } })
+  const membership = await db.learningCohortMember.findFirstOrThrow({ where: { enrollmentId: enrolledA.id, cohortId: key('A') } })
+  const examTime = async (who: string) => (await payload('items', who, program)).find(i => i.id === key('sExam'))?.targetDate
+  const adds = (days: number) => { const d = new Date(createdAt); d.setDate(d.getDate() + days); return d.toISOString() }
+  const original = await examTime('studentA')
+  const selection = (rows: { id: string }[], set: string[]) => ids(rows).filter(id => set.includes(id))
+  try {
+    await db.book.create({ data: { id: key('sharedVersionBook'), programId: program, title: 'كتاب مقرر لكلا الدفعتين' } })
+    await db.learningMaterialMilestone.create({ data: { id: key('sharedVersionRelease'), programId: program,
+      title: 'مادة مشتركة بين الدفعات', semester: 1, status: 'CONFIRMED', dueAt: createdAt,
+      releasedAt: createdAt, releaseCohortId: null, bookId: key('sharedVersionBook') } })
+    await db.cohortCurriculumVersion.createMany({ data: versions.map((id, i) => ({
+      id: key(id), cohortId: key(i === 1 ? 'B' : 'A'), revision: i === 2 ? 2 : 1, planRevision: 1, manifest: [],
+      createdById: key('teacher'), activatedAt: i === 2 ? null : createdAt,
+    })) })
+    await db.unit.createMany({ data: unitNames.map((id, i) => ({
+      id: key(id), title: 'درس نسخة معتمدة', content: '[]', programId: program, semester: 1, order: 8 + i,
+      cohortCurriculumVersionId: key(versions[i]), sourceBookId: key('sharedVersionBook'), status: 'APPROVED',
+    })) })
+    await db.programStudyGuide.createMany({ data: guideNames.map((name, i) => guide(name, unitNames[i], [], [])) })
+    await db.programAssignment.createMany({ data: assignmentNames.map((id, i) => ({
+      id: key(id), programId: program, title: 'تقرير مقرر خاص بالدفعة', description: 'تمرين تحليلي',
+      cohortCurriculumVersionId: key(versions[i]), ...(i === 1 ? {} : { unitId: key(unitNames[i]) }),
+    })) })
+    await db.studyScheduleItem.createMany({ data: [
+      { ...schedule('versionScheduleA', 'UNIT', { unitId: unitNames[0] }), week: 6 },
+      { ...schedule('versionScheduleB', 'STUDY_GUIDE', { studyGuideId: guideNames[1] }), week: 9 },
+      { ...schedule('versionScheduleStage', 'UNIT', { unitId: unitNames[2] }), week: 19 },
+      schedule('versionLinkedA', 'ASSIGNMENT', { assignmentId: assignmentNames[0] }),
+      schedule('versionAssignmentsB', 'ASSIGNMENT', { assignmentId: assignmentNames[1] }),
+      { ...schedule('versionMixed', 'STUDY_GUIDE', { unitId: unitNames[0], studyGuideId: guideNames[1] }), week: 24 },
+    ] })
+    expect(original).toBe(adds(21))
+    expect(await examTime('studentA')).toBe(original)
+    expect(selection(await payload('guides', 'studentA', program), guideNames)).toEqual([])
+    expect(selection(await payload('items', 'studentA', program), scheduleNames)).toEqual([])
+
+    await db.enrollment.updateMany({ where: { programId: program, userId: userA }, data: { cohortCurriculumVersionId: key(versions[0]) } })
+    await db.enrollment.updateMany({ where: { programId: program, userId: userB }, data: { cohortCurriculumVersionId: key(versions[1]) } })
+    expect(selection(await payload('guides', 'studentA', program), guideNames)).toEqual([guideNames[0]])
+    expect(selection(await payload('guides', 'studentB', program), guideNames)).toEqual([guideNames[1]])
+    expect(selection(await payload('items', 'studentA', program), scheduleNames)).toEqual(['versionLinkedA', 'versionScheduleA'])
+    expect(selection(await payload('items', 'studentB', program), scheduleNames)).toEqual(['versionAssignmentsB', 'versionScheduleB'])
+    expect(await examTime('studentA')).toBe(adds(42))
+    expect(await examTime('studentB')).toBe(adds(63))
+
+    await db.learningMaterialMilestone.update({ where: { id: key('sharedVersionRelease') }, data: { releasedAt: null } })
+    expect(selection(await payload('guides', 'studentA', program), guideNames)).toEqual([])
+    expect(selection(await payload('items', 'studentA', program), scheduleNames)).toEqual([])
+    expect(await examTime('studentA')).toBe(adds(42))
+    await db.learningMaterialMilestone.update({ where: { id: key('sharedVersionRelease') }, data: { releasedAt: createdAt } })
+    await db.learningCohortMember.update({ where: { id: membership.id }, data: { releasedAt: new Date() } })
+    expect(selection(await payload('guides', 'studentA', program), guideNames)).toEqual([])
+    expect(selection(await payload('items', 'studentA', program), scheduleNames)).toEqual([])
+    expect(await examTime('studentA')).toBe(adds(42))
+    expect(await examTime('studentB')).toBe(adds(63))
+  } finally {
+    await db.learningCohortMember.update({ where: { id: membership.id }, data: { releasedAt: null } })
+    await db.enrollment.updateMany({ where: { programId: program, userId: { in: [userA, userB] } }, data: { cohortCurriculumVersionId: null } })
+    await db.studyScheduleItem.deleteMany({ where: { id: { in: scheduleNames.map(key) } } })
+    await db.programStudyGuide.deleteMany({ where: { id: { in: guideNames.map(key) } } })
+    await db.programAssignment.deleteMany({ where: { id: { in: assignmentNames.map(key) } } })
+    await db.unit.deleteMany({ where: { id: { in: unitNames.map(key) } } })
+    await db.cohortCurriculumVersion.deleteMany({ where: { id: { in: versions.map(key) } } })
+    await db.learningMaterialMilestone.deleteMany({ where: { id: key('sharedVersionRelease') } })
+    await db.book.deleteMany({ where: { id: key('sharedVersionBook') } })
+  }
+})
