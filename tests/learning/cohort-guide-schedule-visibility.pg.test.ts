@@ -82,10 +82,10 @@ afterAll(async () => {
   }
   await db.$disconnect()
 })
-async function payload(type: 'guides'|'items', user: string, p?: string) {
+async function payload(type: 'guides'|'items', user: string, p?: string, semester?: number) {
   actor=key(user)
   const route = type==='guides' ? guideRoute : scheduleRoute
-  const response = await route.GET(new NextRequest('http://localhost/api/test'+(p ? '?programId='+p : '')))
+  const response = await route.GET(new NextRequest('http://localhost/api/test'+(p ? '?programId='+p : '')+(semester ? '&semester='+semester : '')))
   expect(response.status).toBe(200)
   return (await response.json())[type] as { id:string;targetDate?:string }[]
 }
@@ -105,7 +105,26 @@ pg('timetable checks every linked resource; ordinary READY semester exam and tim
   const nextSemester = new Date(createdAt); nextSemester.setDate(nextSemester.getDate()+21)
   expect(a.find(i=>i.id===key('sExam'))?.targetDate).toBe(nextSemester.toISOString())
   expect(ids(await payload('items','studentB',program))).toEqual(['sExam','sUnitB'])
+  for (const who of ['studentA', 'studentB']) {
+    const only = await payload('items', who, program, 2)
+    expect(only.map(r => r.id)).toEqual([key('sExam')])
+    expect(only[0]?.targetDate).toBe(nextSemester.toISOString())
+    expect((await payload('items', who, program, 3))).toEqual([])
+  }
   expect(ids(await payload('items','studentA',plain))).toEqual(['plainSchedule'])
+  await db.studyScheduleItem.create({ data: {
+    ...schedule('ordinarySecondSemester', 'READING', {}, plain), semester: 2,
+  } })
+  try {
+    const ordinary = await payload('items', 'studentA', plain)
+    const only = await payload('items', 'studentA', plain, 2)
+    const expected = new Date(createdAt); expected.setDate(expected.getDate()+7)
+    expect(only.map(r => r.id)).toEqual([key('ordinarySecondSemester')])
+    expect(only[0]?.targetDate).toBe(expected.toISOString())
+    expect(only[0]).toEqual(ordinary.find(i => i.id === key('ordinarySecondSemester')))
+  } finally {
+    await db.studyScheduleItem.delete({ where: { id: key('ordinarySecondSemester') } })
+  }
 })
 pg('a withdrawn release immediately removes its material rows without removing independent exam dates', async () => {
   await db.learningMaterialMilestone.update({ where:{id:key('releaseA')},data:{releasedAt:null} })
@@ -169,6 +188,8 @@ pg('same-book guides and schedule references still follow the pinned version and
     expect(selection(await payload('items', 'studentB', program), scheduleNames)).toEqual(['versionAssignmentsB', 'versionScheduleB'])
     expect(await examTime('studentA')).toBe(adds(42))
     expect(await examTime('studentB')).toBe(adds(63))
+    expect((await payload('items', 'studentA', program, 2))[0]?.targetDate).toBe(adds(42))
+    expect((await payload('items', 'studentB', program, 2))[0]?.targetDate).toBe(adds(63))
 
     await db.learningMaterialMilestone.update({ where: { id: key('sharedVersionRelease') }, data: { releasedAt: null } })
     expect(selection(await payload('guides', 'studentA', program), guideNames)).toEqual([])
