@@ -11,18 +11,26 @@ const audits: AnyRecord[] = []
 const storedFiles = new Map<string, { buffer: Buffer; mimeType: string }>()
 let storageSeq = 0
 let failNameAudit = false
+let failPresentationAudit = false
+let loseCommitAcknowledgement = false
+let beforeTransaction: (() => void) | undefined
 let currentAdmin: AnyRecord | null = { id: 'admin-1', name: 'Admin', role: 'ADMIN' }
 
 const fakeDb: any = {
   async $transaction(run: (tx: any) => Promise<any>) {
+    beforeTransaction?.()
+    beforeTransaction = undefined
     const snapshots = [...certificates.entries()].map(([id, row]) => [id, { ...row }] as const)
     const count = audits.length
-    try { return await run(fakeDb) } catch (error) {
+    let result
+    try { result = await run(fakeDb) } catch (error) {
       certificates.clear()
       for (const [id, row] of snapshots) certificates.set(id, row)
       audits.splice(count)
       throw error
     }
+    if (loseCommitAcknowledgement) throw new Error('commit acknowledgement lost')
+    return result
   },
   certificate: {
     findUnique: async ({ where }: AnyRecord) => {
@@ -43,13 +51,16 @@ const fakeDb: any = {
     },
     update: async ({ where, data }: AnyRecord) => {
       const row = certificates.get(where?.id)
-      if (!row) throw new Error('NOT_FOUND')
+      if (!row || !Object.entries(where).every(([key, value]) => value === undefined || row[key] === value)) {
+        throw Object.assign(new Error('certificate changed'), { code: 'P2025' })
+      }
       Object.assign(row, data)
       return { ...row }
     },
   },
   auditLog: {
     create: async ({ data }: AnyRecord) => {
+      if (failPresentationAudit && ['UPLOAD_REGULAR_CERTIFICATE_FILE', 'RESTAMP_REGULAR_CERTIFICATE_FILE'].includes(data.action)) throw new Error('audit unavailable')
       if (failNameAudit && data.action === 'UPDATE_CERTIFICATE_HOLDER_NAME') throw new Error('audit temporarily unavailable')
       const row = { id: `audit-${audits.length + 1}`, ...data }
       audits.push(row)
@@ -112,6 +123,9 @@ function reset() {
   storedFiles.clear()
   storageSeq = 0
   failNameAudit = false
+  failPresentationAudit = false
+  loseCommitAcknowledgement = false
+  beforeTransaction = undefined
   currentAdmin = { id: 'admin-1', name: 'Admin', role: 'ADMIN' }
 }
 
@@ -149,12 +163,19 @@ function jsonReq(url: string) {
   return { formData: async () => new FormData(), json: async () => ({}), nextUrl: new URL(url) } as any
 }
 
-function formReq(form: FormData, url: string) {
+// The list's version is captured before constructing a browser SAVE request.
+function displayedVersion(row = certificates.get('cert-1')) {
+  return row ? JSON.stringify([row.holderName, row.uploadedFileKey ?? null, row.stampedFileKey ?? null, row.qrPosition ?? null, row.qrSize ?? null]) : null
+}
+
+function formReq(form: FormData, url: string, observed: string | null = displayedVersion()) {
+  if (observed !== null && !form.has('certificateSnapshot')) form.set('certificateSnapshot', observed)
   return { formData: async () => form, json: async () => ({}), nextUrl: new URL(url) } as any
 }
 
 function jsonActionReq(body: AnyRecord, url = 'https://aactacademy.test/api/admin/certificates/cert-1/upload') {
-  return { headers: new Headers({ 'Content-Type': 'application/json' }), json: async () => body, nextUrl: new URL(url), url } as any
+  const payload = body.action === 'SAVE' ? { certificateSnapshot: displayedVersion(), ...body } : body
+  return { headers: new Headers({ 'Content-Type': 'application/json' }), json: async () => payload, nextUrl: new URL(url), url } as any
 }
 
 function ctx(certificateId = 'cert-1') {
@@ -354,6 +375,81 @@ describe('regular certificate upload stamping', () => {
     expect(cert.stampedFileKey).toBeTruthy()
     expect(audits.length).toBe(1)
     expect(audits[0].action).toBe('RESTAMP_REGULAR_CERTIFICATE_FILE')
+  })
+
+  const saveUrl = 'https://aactacademy.test/api/admin/certificates/cert-1/upload'
+  for (const transport of ['direct', 'multipart', 'restamp'] as const) {
+    test(`${transport}: missing and stale editor versions cannot replace the current presentation`, async () => {
+      const row = seedRegularCert({ uploadedFileKey: 'old/original', stampedFileKey: 'old/stamped' })
+      const observed = displayedVersion(row)
+      const pdf = await minimalPdf()
+      storedFiles.set('old/original', { buffer: pdf, mimeType: 'application/pdf' })
+      row.stampedFileKey = 'current/stamped'
+      storedFiles.set(row.stampedFileKey, { buffer: pdf, mimeType: 'application/pdf' })
+      for (const snapshot of [null, observed]) {
+        const form = new FormData()
+        if (transport === 'multipart') form.set('file', new File([pdf], 'cert.pdf'))
+        const request = transport === 'direct'
+          ? jsonActionReq({ action: 'SAVE', certificateSnapshot: snapshot, key: 'unused', size: pdf.length })
+          : formReq(form, saveUrl, snapshot)
+        expect((await uploadRoute.POST(request, ctx())).status).toBe(409)
+      }
+      expect(certificates.get('cert-1')!.stampedFileKey).toBe('current/stamped')
+      expect(storedFiles.size).toBe(2)
+      expect(audits).toHaveLength(0)
+    })
+
+    test(`${transport}: audit failure restores the previous PDF, QR layout and stored bytes`, async () => {
+      const row = seedRegularCert({ uploadedFileKey: 'old/original', stampedFileKey: 'old/stamped', qrPosition: 'TOP_LEFT', qrSize: 'M' })
+      const before = { ...row }
+      const pdf = await minimalPdf()
+      storedFiles.set('old/original', { buffer: pdf, mimeType: 'application/pdf' })
+      storedFiles.set('old/stamped', { buffer: pdf, mimeType: 'application/pdf' })
+      const form = new FormData()
+      if (transport === 'multipart') form.set('file', new File([pdf], 'cert.pdf'))
+      let request = formReq(form, saveUrl)
+      if (transport === 'direct') {
+        const { payload } = await presignRegularFile(pdf.length)
+        storedFiles.set(payload.key, { buffer: pdf, mimeType: 'application/pdf' })
+        request = jsonActionReq({ action: 'SAVE', key: payload.key, size: pdf.length, fileName: 'cert.pdf' })
+      }
+      const keys = [...storedFiles.keys()]
+      failPresentationAudit = true
+      expect((await uploadRoute.POST(request, ctx())).status).toBe(500)
+      expect(certificates.get('cert-1')).toEqual(before)
+      expect([...storedFiles.keys()]).toEqual(keys)
+      expect(storedFiles.get('old/stamped')!.buffer.equals(pdf)).toBe(true)
+      expect(audits).toHaveLength(0)
+    })
+  }
+
+  test('a concurrent QR layout change during stamping wins without losing bytes or audit history', async () => {
+    const row = seedRegularCert({ uploadedFileKey: 'old/pdf', stampedFileKey: 'old/stamp', qrPosition: 'TOP_LEFT' })
+    const pdf = await minimalPdf()
+    storedFiles.set('old/pdf', { buffer: pdf, mimeType: 'application/pdf' })
+    storedFiles.set('old/stamp', { buffer: pdf, mimeType: 'application/pdf' })
+    const req = formReq(new FormData(), saveUrl, displayedVersion(row))
+    beforeTransaction = () => { row.qrPosition = 'TOP_RIGHT' }
+    expect((await uploadRoute.POST(req, ctx())).status).toBe(409)
+    expect(certificates.get(row.id)!.qrPosition).toBe('TOP_RIGHT')
+    expect(certificates.get(row.id)!.stampedFileKey).toBe('old/stamp')
+    expect([...storedFiles.keys()]).toEqual(['old/pdf', 'old/stamp'])
+    expect(audits).toHaveLength(0)
+  })
+
+  test('a lost commit acknowledgement never deletes the committed bytes; retry requires refresh', async () => {
+    const row = seedRegularCert()
+    const form = new FormData()
+    form.set('file', new File([await minimalPdf()], 'cert.pdf'))
+    const request = formReq(form, saveUrl, displayedVersion(row))
+    loseCommitAcknowledgement = true
+    expect((await uploadRoute.POST(request, ctx())).status).toBe(500)
+    expect(storedFiles.has(row.uploadedFileKey)).toBe(true)
+    expect(storedFiles.has(row.stampedFileKey)).toBe(true)
+    expect(audits.map(a => [a.actorId, a.action])).toEqual([['admin-1', 'UPLOAD_REGULAR_CERTIFICATE_FILE']])
+    loseCommitAcknowledgement = false
+    expect((await uploadRoute.POST(request, ctx())).status).toBe(409)
+    expect(audits).toHaveLength(1)
   })
 
   test('upload without a file and without a stored original is 400', async () => {

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { api, getToken } from '@/lib/store'
+import { regularCertificateSnapshot } from '@/lib/regular-certificate-snapshot'
 import { canUploadCertificateFile, shouldFallbackToMultipartUpload } from '@/lib/accreditation-certificate'
 import { ThesisFileReport, type ArchivedThesisFile } from '@/components/aact/ThesisFileReport'
 import { AdminThesisExtensions } from '@/components/aact/ThesisExtensions'
@@ -2620,6 +2621,9 @@ export function AdminCertificatesTab() {
   // وقسم شهادة المعادلة): الملف الأصلي لا يُعاد رسمه؛ يُضاف QR والرقم
   // التسلسلي فقط فوق الملف كما رُفع. الحالة لكل شهادة برقمها التسلسلي.
   const [certUploadFileBySerial, setCertUploadFileBySerial] = useState<Record<string, File | null>>({})
+  // Pin both selected bytes and layout-only drafts to the row the admin saw,
+  // even when background pagination/refresh replaces the certificate object.
+  const [certDraftSnapshotBySerial, setCertDraftSnapshotBySerial] = useState<Record<string, string | undefined>>({})
   const [certUploadDirectBySerial, setCertUploadDirectBySerial] = useState<Record<string, { file: File; key: string } | undefined>>({})
   const [certUploadStampLayoutBySerial, setCertUploadStampLayoutBySerial] = useState<Record<string, CertificateStampLayout>>({})
   const [certUploadSelectedStampFieldBySerial, setCertUploadSelectedStampFieldBySerial] = useState<Record<string, CertificateStampField>>({})
@@ -2940,6 +2944,7 @@ export function AdminCertificatesTab() {
     const file = certUploadFileBySerial[certificate.serial] || null
     if (!file && replacementHolderName) return toast({ title: 'اختر ملف الشهادة بالاسم المصحح أولاً', variant: 'destructive' })
     if (!file && !certificate.uploadedFileKey) return toast({ title: 'ارفع ملف الشهادة أولاً', variant: 'destructive' })
+    const certificateSnapshot = certDraftSnapshotBySerial[certificate.serial] ?? regularCertificateSnapshot(certificate)
     setCertUploadBusy(`cert-upload-${certificate.serial}`)
     try {
       const key = file ? await directRegularCertFile(certificate, file) : null
@@ -2947,12 +2952,13 @@ export function AdminCertificatesTab() {
       if (key && file) {
         data = await api<{ stampedFileKey?: string }>(regularCertUploadUrl(certificate), {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'SAVE', key, size: file.size, fileName: file.name,
+          body: JSON.stringify({ action: 'SAVE', key, size: file.size, fileName: file.name, certificateSnapshot,
             stampLayout: regularCertStampLayoutJson(certificate),
             ...(replacementHolderName ? { replacementHolderName, expectedHolderName: certificate.holderName } : {}) }),
         })
       } else {
         const fd = new FormData()
+        fd.append('certificateSnapshot', certificateSnapshot)
         if (file) fd.append('file', file)
         fd.append('stampLayout', regularCertStampLayoutJson(certificate))
         if (replacementHolderName) {
@@ -2962,6 +2968,8 @@ export function AdminCertificatesTab() {
         data = await api<{ stampedFileKey?: string }>(regularCertUploadUrl(certificate), { method: 'POST', body: fd })
       }
       toast({ title: replacementHolderName ? 'تم تصحيح الاسم وحفظ الشهادة المطابقة' : 'تم حفظ الشهادة المختومة', description: certificate.serial || data.stampedFileKey })
+      setCertDraftSnapshotBySerial((prev) => ({ ...prev, [certificate.serial]: undefined }))
+      setCertUploadStampLayoutBySerial((prev) => { const next = { ...prev }; delete next[certificate.serial]; return next })
       setCertUploadFileBySerial((prev) => ({ ...prev, [certificate.serial]: null }))
       setCertUploadDirectBySerial((prev) => ({ ...prev, [certificate.serial]: undefined }))
       setCertUploadPreviewUrlBySerial((prev) => ({ ...prev, [certificate.serial]: null }))
@@ -3693,12 +3701,21 @@ export function AdminCertificatesTab() {
                         const oldBackdrop = certUploadBackdropUrlBySerial[c.serial]
                         if (oldBackdrop) URL.revokeObjectURL(oldBackdrop)
                         setCertUploadBackdropUrlBySerial((prev) => ({ ...prev, [c.serial]: file && file.type.startsWith('image/') ? URL.createObjectURL(file) : null }))
+                        const currentSnapshot = regularCertificateSnapshot(c)
+                        if (certDraftSnapshotBySerial[c.serial] !== currentSnapshot) {
+                          setCertUploadStampLayoutBySerial((prev) => { const next = { ...prev }; delete next[c.serial]; return next })
+                        }
+                        setCertDraftSnapshotBySerial((prev) => ({ ...prev, [c.serial]: currentSnapshot }))
+                        e.target.value = '' // permit deliberately reselecting the same file after a conflict
                         setCertUploadFileBySerial((prev) => ({ ...prev, [c.serial]: file }))
                       }} />
                       {certUploadFileBySerial[c.serial] && <p className="text-[11px] text-slate-500">{certUploadFileBySerial[c.serial]?.name}</p>}
                       <CertificateStampEditor
                         layout={regularCertStampLayout(c)}
-                        onLayoutChange={(next) => setCertUploadStampLayoutBySerial((prev) => ({ ...prev, [c.serial]: next }))}
+                        onLayoutChange={(next) => {
+                          setCertDraftSnapshotBySerial((prev) => ({ ...prev, [c.serial]: prev[c.serial] ?? regularCertificateSnapshot(c) }))
+                          setCertUploadStampLayoutBySerial((prev) => ({ ...prev, [c.serial]: next }))
+                        }}
                         fields={['qr', 'serial']}
                         fieldTexts={{ qr: 'QR', serial: c.serial }}
                         backdropUrl={certUploadBackdropUrlBySerial[c.serial] || null}

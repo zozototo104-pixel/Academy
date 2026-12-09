@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { regularCertificateSnapshot } from '@/lib/regular-certificate-snapshot'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { createSignedStorageUrlForKey, deleteStoredFile } from '@/lib/storage'
@@ -139,6 +140,12 @@ export async function POST(req: NextRequest, context: RouteContext) {
     const form = json ? null : await req.formData()
     const file = form?.get('file')
     const preview = body?.action === 'PREVIEW' || isPreview(req.nextUrl.searchParams.get('preview')) || isPreview(form?.get('preview'))
+    if (!preview) {
+      const observed = json ? body?.certificateSnapshot : form?.get('certificateSnapshot')
+      if (observed !== regularCertificateSnapshot(cert)) {
+        return NextResponse.json({ error: 'تغيّرت الشهادة أو أن النسخة المعروضة قديمة. حدّث الصفحة واختر الملف أو مواضع الختم من جديد.' }, { status: 409 })
+      }
+    }
     const replacementName = json ? body?.replacementHolderName : form?.get('replacementHolderName')
     const expectedName = json ? body?.expectedHolderName : form?.get('expectedHolderName')
     const hasNameReplacement = replacementName != null
@@ -234,6 +241,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
     let originalStored: Awaited<ReturnType<typeof storeRegularCertificateOriginal>> | null = null
     let stampedStored: Awaited<ReturnType<typeof storeRegularCertificateStamped>> | null = null
     let updated
+    let transactionPrepared = false
     try {
       originalStored = hasNewFile ? await storeRegularCertificateOriginal(originalBuffer, originalFileName, originalMime) : null
       stampedStored = await storeRegularCertificateStamped(stampedBuffer, stampedFileName(cert.serial))
@@ -241,6 +249,10 @@ export async function POST(req: NextRequest, context: RouteContext) {
         where: {
           id: cert.id,
           holderName: cert.holderName,
+          qrPosition: cert.qrPosition,
+          qrSize: cert.qrSize,
+          valid: cert.valid,
+          revokedAt: cert.revokedAt,
           uploadedFileKey: cert.uploadedFileKey,
           stampedFileKey: cert.stampedFileKey,
         },
@@ -256,27 +268,31 @@ export async function POST(req: NextRequest, context: RouteContext) {
           qrSize: 'CUSTOM',
         },
       }
-      if (hasNameReplacement) {
-        updated = await db.$transaction(async (tx) => {
-          const row = await tx.certificate.update(update)
-          await tx.auditLog.create({
-            data: {
-              actorId: admin.id,
-              actorName: admin.name || 'Admin',
-              action: 'UPDATE_CERTIFICATE_HOLDER_NAME',
-              entity: 'Certificate',
-              entityId: cert.id,
-              details: JSON.stringify({ serial: cert.serial, from: cert.holderName, to: newHolderName, replacement: true }),
-            },
-          })
-          return row
+      updated = await db.$transaction(async (tx) => {
+        const row = await tx.certificate.update(update)
+        await tx.auditLog.create({
+          data: {
+            actorId: admin.id,
+            actorName: admin.name || 'Admin',
+            action: hasNameReplacement ? 'UPDATE_CERTIFICATE_HOLDER_NAME'
+              : hasNewFile ? 'UPLOAD_REGULAR_CERTIFICATE_FILE' : 'RESTAMP_REGULAR_CERTIFICATE_FILE',
+            entity: 'Certificate',
+            entityId: cert.id,
+            details: hasNameReplacement
+              ? JSON.stringify({ serial: cert.serial, from: cert.holderName, to: newHolderName, replacement: true })
+              : `${cert.serial} — ${cert.holderName} — custom-stamp-layout`,
+          },
         })
-      } else {
-        updated = await db.certificate.update(update)
-      }
+        // Once the callback returns, COMMIT may have succeeded even if its
+        // acknowledgement is lost. Never delete potentially referenced bytes.
+        transactionPrepared = true
+        return row
+      })
     } catch (error) {
-      if (originalStored) await deleteStoredFile(originalStored.key).catch(() => false)
-      if (stampedStored) await deleteStoredFile(stampedStored.key).catch(() => false)
+      if (!transactionPrepared) {
+        if (originalStored) await deleteStoredFile(originalStored.key).catch(() => false)
+        if (stampedStored) await deleteStoredFile(stampedStored.key).catch(() => false)
+      }
       if ((error as { code?: string })?.code === 'P2025') {
         return NextResponse.json({ error: 'تغيّرت الشهادة أثناء الحفظ. حدّث القائمة وأعد المحاولة.' }, { status: 409 })
       }
@@ -286,17 +302,6 @@ export async function POST(req: NextRequest, context: RouteContext) {
     // temporary browser uploads and stamp previews are no longer needed.
     if (directKey) await deleteStoredFile(directKey).catch(() => false)
     await deleteStoredFile(regularCertificatePreviewKey(cert.id, admin.id)).catch(() => false)
-
-    if (!hasNameReplacement) await db.auditLog.create({
-      data: {
-        actorId: admin.id,
-        actorName: admin.name || 'Admin',
-        action: hasNewFile ? 'UPLOAD_REGULAR_CERTIFICATE_FILE' : 'RESTAMP_REGULAR_CERTIFICATE_FILE',
-        entity: 'Certificate',
-        entityId: cert.id,
-        details: `${cert.serial} — ${cert.holderName} — custom-stamp-layout`,
-      },
-    })
 
     return NextResponse.json({ ok: true, certificate: updated, stampedFileKey: stampedStored.key })
   } catch (error: any) {
