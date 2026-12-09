@@ -306,6 +306,26 @@ pgTest('changing to progressive releases preserves only the books the existing s
   const detail=(await (await catalog.GET(request('/api/programs?detail='+classic))).json()).program
   expect(detail.units.map((u:{id:string})=>u.id)).toEqual([legacyUnit.id])
   expect(detail.units.some((u:{id:string})=>u.id===futureUnit.id)).toBe(false)
+  // A released-book restriction changes presentation, never the academic
+  // requirements or the recorded grade. Check the real progress endpoint.
+  const hiddenExam=await db.exam.create({data:{unitId:futureUnit.id,title:'FUTURE_EXAM_HIDDEN',status:'READY',passScore:60,questions:{create:{order:1,type:'MCQ',text:'Question',options:'["A","B"]',correctAnswer:'0',points:10}}}})
+  const progressRoute=await import('../../src/app/api/progress/route')
+  const {calculateFinalGrade}=await import('../../src/lib/final-grade')
+  const officialGrade=await calculateFinalGrade({userId:first.id,programId:classic})
+  const progressResponse=await progressRoute.GET(request('/api/progress?programId='+classic))
+  expect(progressResponse.status).toBe(200)
+  const shown=await progressResponse.json()
+  expect(shown.units.map((u:{id:string})=>u.id)).toEqual([legacyUnit.id])
+  expect(shown.program.units.map((u:{id:string})=>u.id)).toEqual([legacyUnit.id])
+  expect(JSON.stringify(shown)).not.toContain(futureUnit.id)
+  expect(JSON.stringify(shown)).not.toContain(hiddenExam.id)
+  expect(JSON.stringify(shown)).not.toContain('FUTURE_UNIT_HIDDEN')
+  expect(JSON.stringify(shown)).not.toContain('FUTURE_EXAM_HIDDEN')
+  expect(shown.gradeProgress.score).toBe(officialGrade.score)
+  expect(shown.gradeProgress.earned).toBe(officialGrade.progressScore)
+  expect(shown.gradeProgress.components).toEqual(officialGrade.components)
+  expect(await db.exam.count({where:{id:hiddenExam.id,status:'READY'}})).toBe(1)
+
   const contextAfter=await buildSupervisorContext(first.id)
   expect(contextAfter).toContain('LEGACY_UNIT_VISIBLE')
   expect(contextAfter).not.toContain('FUTURE_UNIT_HIDDEN')
