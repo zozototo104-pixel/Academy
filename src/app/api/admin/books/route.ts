@@ -1,6 +1,7 @@
 import { lookup } from 'node:dns/promises'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { bookSourceConflictMessage, prepareBookSourceUpdate, StagedBookSource } from '@/lib/book-source-revision'
 import { legacyBookProgram } from '@/lib/learning-material-policy'
 import { requireAdmin } from '@/lib/auth'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
@@ -387,6 +388,7 @@ export async function POST(req: NextRequest) {
 
 // PATCH /api/admin/books — تحديث مصدر قراءة كتاب موجود: رفع ملف أو إضافة رابط رسمي مباشر
 export async function PATCH(req: NextRequest) {
+  const staged = new StagedBookSource()
   try {
     const admin = await requireAdmin()
     const limited = enforceApiRateLimit(req, 'admin-books-source-update', 10, 60 * 1000, admin.id)
@@ -437,6 +439,7 @@ export async function PATCH(req: NextRequest) {
         mimeType,
         namespace: `books/${book.program.slug || book.program.id}`,
       })
+      staged.track(stored.key, book.storageKey)
       size = stored.size || file.size
       storageProvider = stored.provider
       storageKey = stored.key
@@ -460,6 +463,7 @@ export async function PATCH(req: NextRequest) {
             mimeType,
             namespace: `books/${book.program.slug || book.program.id}`,
           })
+          staged.track(stored.key, book.storageKey)
           size = stored.size || fetched.buffer.length
           storageProvider = stored.provider
           storageKey = stored.key
@@ -485,24 +489,16 @@ export async function PATCH(req: NextRequest) {
     }
 
     const replacingStoredFile = (file != null && file.size > 0) || storageKey !== book.storageKey || fileUrl !== book.fileUrl
-    if (replacingStoredFile) {
-      const linkedUnits = await db.unit.count({ where: { sourceBookId: bookId } })
-      if (linkedUnits > 0) return NextResponse.json({ error: 'الكتاب مربوط بوحدات' }, { status: 409 })
-    }
-
+    const extractedText = textContent && textContent.length >= 160 ? textContent.slice(0, MAX_BOOK_TEXT_CHARS) : null
+    const sourceChanged = replacingStoredFile || link !== book.link || (extractedText !== null && extractedText !== book.textContent)
     const updated = await db.$transaction(async (tx) => {
+      await prepareBookSourceUpdate(tx, book, admin, { changed: sourceChanged, replacingFile: replacingStoredFile })
       if (replacingStoredFile) {
         await tx.bookChunk.deleteMany({ where: { bookId } })
         await tx.bookKnowledgeItem.deleteMany({ where: { bookId, kbVersion: 2 } })
         await tx.bookReadJob.deleteMany({ where: { bookId } })
       }
-      if (replacingStoredFile || link !== book.link) {
-        await tx.learningMaterialMilestone.updateMany({
-          where: { bookId, releasedAt: { not: null } },
-          data: { releasedAt: null, releaseCohortId: null, revision: { increment: 1 } },
-        })
-      }
-      return tx.book.update({
+      return staged.readyToCommit(tx.book.update({
         where: { id: bookId },
         data: {
           link,
@@ -513,12 +509,13 @@ export async function PATCH(req: NextRequest) {
           storageProvider,
           storageKey,
           fileUrl,
-          ...(textContent && textContent.length >= 160 ? { textContent: textContent.slice(0, MAX_BOOK_TEXT_CHARS) } : {}),
+          ...(extractedText !== null ? { textContent: extractedText } : {}),
           linkReadStatus,
           linkReadNote: linkNote,
         },
-      })
-    })
+      }))
+    }, { isolationLevel: 'Serializable' })
+    staged.didCommit()
 
     // لا نبني بنك المعرفة أثناء تحديث المصدر أيضاً؛ هذا الطلب مخصص لحفظ الملف/الرابط فقط.
     // البناء يتم من زر بنك المعرفة حتى لا يعلق رفع الملفات أو يفشل بسبب مدة المعالجة.
@@ -561,7 +558,10 @@ export async function PATCH(req: NextRequest) {
       knowledgeItemsInserted,
     })
   } catch (e: any) {
+    await staged.discardIfRolledBack(e)
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
+    const conflict = bookSourceConflictMessage(e)
+    if (conflict) return NextResponse.json({ error: conflict }, { status: 409 })
     const raw = String(e?.message || e || '')
     if (raw.includes('FILE_STORAGE') || raw.includes('S3_UPLOAD') || raw.includes('EMPTY_FILE')) {
       return NextResponse.json({ error: storageErrorMessage(e) }, { status: 500 })

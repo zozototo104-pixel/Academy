@@ -43,9 +43,9 @@ function MaterialRow({row,books,admin,canPlan,busy,save,cohorts,releaseEnabled,i
       <p className="text-xs font-bold">{row.releasedAt && !row.sourcePresent ? 'الإتاحة مسجّلة، لكن المصدر مفقود أو غير مطابق' : row.releasedAt ? 'متاحة للطلاب · '+(row.releaseCohortId ? cohorts.find(c=>c.id===row.releaseCohortId)?.title ?? 'الدفعة المحددة' : 'جميع دفعات البرنامج') : 'غير متاحة للطلاب'}</p>
       {admin && (row.releasedAt
         ? <Button type="button" variant="outline" disabled={busy} onClick={()=>act('withdraw')}>سحب الإتاحة</Button>
-        : <form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();void act('release',{cohortId:cohortId || null})}}>
-          <label className="min-w-0 flex-1 text-xs font-bold">نطاق الإتاحة<select className="h-10 w-full rounded-md border bg-white px-2" value={cohortId} onChange={e=>setCohortId(e.target.value)} disabled={busy}><option value="">جميع دفعات البرنامج</option>{cohorts.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}</select></label>
-          <Button type="submit" disabled={busy||!row.sourcePresent}>إتاحة للطلاب</Button>
+        : <form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();if(cohortId)void act('release',{cohortId:cohortId==='*'?null:cohortId})}}>
+          <label className="min-w-0 flex-1 text-xs font-bold">نطاق الإتاحة<select className="h-10 w-full rounded-md border bg-white px-2" value={cohortId} required onChange={e=>setCohortId(e.target.value)} disabled={busy}><option disabled value="">اختر نطاق الإتاحة</option><option value="*">جميع دفعات البرنامج</option>{cohorts.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}</select></label>
+          <Button type="submit" disabled={busy||!row.sourcePresent||!cohortId}>إتاحة للطلاب</Button>
         </form>)}
     </div>}
     {admin&&row.status!=='EXPECTED'&&<div className="flex flex-wrap gap-2">{row.status==='RECEIVED'&&<Button type="button" disabled={busy||!row.sourcePresent} onClick={()=>act('confirm')}>تأكيد الاستلام</Button>}<Button type="button" variant="outline" disabled={busy} onClick={()=>act('reopen')}>إعادة الطلب</Button></div>}

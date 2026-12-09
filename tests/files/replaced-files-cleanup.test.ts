@@ -51,7 +51,9 @@ const txMock: any = {
   bookChunk: { deleteMany: async () => ({ count: 0 }) },
   bookKnowledgeItem: { deleteMany: async () => ({ count: 0 }) },
   bookReadJob: { deleteMany: async () => ({ count: 0 }) },
-  book: { update: async ({ data }: any) => ({ id: 'book-1', title: 'كتاب', program: { titleAr: 'برنامج' }, ...data }) },
+  unit: { count: async () => 0 },
+  learningMaterialMilestone: { findMany: async () => [] },
+  book: { findUnique: async () => ({ storageKey: state.bookFileKey }), update: async ({ data }: any) => ({ id: 'book-1', title: 'كتاب', program: { titleAr: 'برنامج' }, ...data }) },
 }
 
 mock.module('@/lib/db', () => ({
