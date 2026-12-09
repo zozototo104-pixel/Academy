@@ -563,6 +563,7 @@ model LearningCohort {
   refundRequests LearningCohortRefundRequest[]
   waitingHistory LearningCohortWaitingHistory[]
   manualUnitDrafts CohortManualUnitDraft[]
+  curriculumVersions CohortCurriculumVersion[]
 
   @@unique([programId, title])
   @@index([programId, status])
@@ -588,6 +589,27 @@ model CohortManualUnitDraft {
   updatedAt DateTime @updatedAt
 
   @@index([cohortId, status])
+  @@index([cohortId, planRevision])
+}
+
+// An explicitly reviewed immutable curriculum version. The manifest records
+// the reviewed draft revisions and source identities. A staged version is
+// never assigned to enrollments or student-visible until it is activated.
+model CohortCurriculumVersion {
+  id String @id @default(cuid())
+  cohortId String
+  cohort LearningCohort @relation(fields: [cohortId], references: [id], onDelete: Restrict)
+  planRevision Int
+  revision Int
+  manifest Json
+  createdById String
+  createdAt DateTime @default(now())
+  activatedAt DateTime?
+  enrollments Enrollment[]
+  units Unit[]
+  assignments ProgramAssignment[]
+
+  @@unique([cohortId, revision])
   @@index([cohortId, planRevision])
 }
 
@@ -1053,6 +1075,10 @@ model Unit {
   regenerationIntents UnitRegenerationIntent[]
   lectureSeries LectureSeries[]
   lectureVideos LectureVideoResource[]
+  cohortCurriculumVersionId String?
+  cohortCurriculumVersion CohortCurriculumVersion? @relation(fields: [cohortCurriculumVersionId], references: [id], onDelete: Restrict)
+
+  @@index([cohortCurriculumVersionId])
 
   @@index([programId, semester])
   @@index([outlineSectionId])
@@ -1167,6 +1193,12 @@ model Enrollment {
   certificates   Certificate[]
   extensionRequests ProgramExtensionRequest[]
   cohortMemberships LearningCohortMember[]
+  // A pinned academic version is retained after membership changes.
+  // Existing enrollments and self-study keep null; no implicit backfill.
+  cohortCurriculumVersionId String?
+  cohortCurriculumVersion CohortCurriculumVersion? @relation(fields: [cohortCurriculumVersionId], references: [id], onDelete: Restrict)
+
+  @@index([cohortCurriculumVersionId])
 
   @@unique([userId, programId])
 }
@@ -3090,6 +3122,10 @@ model ProgramAssignment {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
   submissions AssignmentSubmission[]
+  cohortCurriculumVersionId String?
+  cohortCurriculumVersion CohortCurriculumVersion? @relation(fields: [cohortCurriculumVersionId], references: [id], onDelete: Restrict)
+
+  @@index([cohortCurriculumVersionId])
 
   @@index([programId])
   @@index([unitId])
