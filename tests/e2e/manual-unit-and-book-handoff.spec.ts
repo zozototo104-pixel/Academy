@@ -34,6 +34,7 @@ createRoot(document.getElementById('root')!).render(location.pathname==='/units'
       if(u.pathname==='/fixture.js')return route.fulfill({contentType:'application/javascript',body:script})
       if(u.pathname==='/fixture.css')return route.fulfill({contentType:'text/css',body:css})
       if(u.pathname==='/favicon.ico')return route.fulfill({status:204})
+      if(u.pathname==='/api/supervisor/cohort-unit-drafts')return route.fulfill({json:{cohorts:[]}})
       if(u.pathname==='/api/supervisor/manual-units'){
         if(route.request().method()==='GET')return route.fulfill({json:u.searchParams.has('programId')?{program,units:[unit],books:[]}:{programs:[program]}})
         saved=route.request().postDataJSON()
