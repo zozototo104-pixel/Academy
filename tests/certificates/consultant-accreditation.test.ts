@@ -13,11 +13,40 @@ const payments: AnyRecord[] = []
 const audits: AnyRecord[] = []
 const storedFiles = new Map<string, { buffer: Buffer; mimeType: string }>()
 let storageSeq = 0
+let failManualIssueAudit = false
 let beforeCertificateUpdate: ((row: AnyRecord) => void) | undefined
 let currentAdmin: AnyRecord | null = { id: 'admin-1', name: 'Admin', role: 'ADMIN' }
 
 const fakeDb: any = {
-  async $transaction(run: (tx: any) => Promise<any>) { return run(fakeDb) },
+  async $transaction(run: (tx: any) => Promise<any>) {
+    const createdCertificates = new Map<string, AnyRecord>()
+    const createdAudits: AnyRecord[] = []
+    const tx = {
+      ...fakeDb,
+      certificate: {
+        ...fakeDb.certificate,
+        create: async ({ data }: AnyRecord) => {
+          const row = { id: `cert-${certificates.size + createdCertificates.size + 1}`, valid: true, revokedAt: null, ...data }
+          createdCertificates.set(row.id, row)
+          return { ...row }
+        },
+      },
+      auditLog: {
+        create: async ({ data }: AnyRecord) => {
+          if (failManualIssueAudit && data.action === 'ISSUE_ACCREDITATION_CERTIFICATE_MANUAL') {
+            throw new Error('synthetic issuance audit write failure')
+          }
+          const row = { id: `audit-${audits.length + createdAudits.length + 1}`, ...data }
+          createdAudits.push(row)
+          return row
+        },
+      },
+    }
+    const result = await run(tx)
+    for (const [id, row] of createdCertificates) certificates.set(id, row)
+    audits.push(...createdAudits)
+    return result
+  },
   $queryRaw: async () => [],
   certificate: {
     findUnique: async ({ where }: AnyRecord) => {
@@ -139,6 +168,7 @@ function reset() {
   audits.splice(0)
   storedFiles.clear()
   storageSeq = 0
+  failManualIssueAudit = false
   beforeCertificateUpdate = undefined
   currentAdmin = { id: 'admin-1', name: 'Admin', role: 'ADMIN' }
 }
@@ -354,6 +384,37 @@ describe('manual accreditation issue', () => {
     expect(body.certificate.holderName).toBe('محمود جمعة الكردي')
     expect(body.certificate.type).toBe('ACCREDITATION')
     expect(audits.some((a) => a.action === 'ISSUE_ACCREDITATION_CERTIFICATE_MANUAL')).toBe(true)
+  })
+
+  test('rolls back manual issuance on failed audit and records exactly one authenticated issuer on retry', async () => {
+    seedAgent()
+    const settled = { agentId: 'agent-1', purpose: 'ACCREDITATION', status: 'PAID', amount: 350, amountCents: 35000 }
+    payments.push({ ...settled })
+    const issue = () => certsRoute.POST(jsonReq({
+      action: 'issue-accreditation', agentId: 'agent-1',
+      actorId: 'not-the-authenticated-admin',
+    }))
+
+    failManualIssueAudit = true
+    expect((await issue()).status).toBe(500)
+    expect(certificates.size).toBe(0)
+    expect(audits).toHaveLength(0)
+    expect(payments).toEqual([settled])
+
+    failManualIssueAudit = false
+    const retry = await issue()
+    expect(retry.status).toBe(200)
+    const { certificate } = await retry.json()
+    expect(certificates.size).toBe(1)
+    expect(audits).toHaveLength(1)
+    expect(audits[0]).toMatchObject({
+      action: 'ISSUE_ACCREDITATION_CERTIFICATE_MANUAL', entity: 'Certificate', entityId: certificate.id,
+      actorId: 'admin-1', actorName: 'Admin',
+    })
+    expect((await issue()).status).toBe(409)
+    expect(certificates.size).toBe(1)
+    expect(audits).toHaveLength(1)
+    expect(payments).toEqual([settled])
   })
 
   test('refuses duplicate active certificate and unsettled category fee', async () => {

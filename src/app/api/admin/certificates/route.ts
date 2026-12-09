@@ -519,12 +519,9 @@ export async function POST(req: NextRequest) {
     if (body?.action === 'issue-accreditation') {
       const agentId = String(body.agentId || '').trim()
       if (!agentId) return NextResponse.json({ error: 'معرّف طلب الاعتماد مطلوب' }, { status: 400 })
-      const issued = await issueAccreditationCertificateManually(agentId)
+      const issued = await issueAccreditationCertificateManually(agentId, admin)
       if (!issued.ok) return NextResponse.json({ error: issued.error }, { status: issued.status })
-      const certificate = issued.certificate
-      await audit(admin, 'ISSUE_ACCREDITATION_CERTIFICATE_MANUAL', 'Certificate', certificate.id,
-        `${certificate.serial} — ${certificate.holderName} (${certificate.program}) — agent=${agentId}`)
-      return NextResponse.json({ ok: true, certificate })
+      return NextResponse.json({ ok: true, certificate: issued.certificate })
     }
 
     const { admissionId, holderName, program, country, userId, enrollmentId } = body

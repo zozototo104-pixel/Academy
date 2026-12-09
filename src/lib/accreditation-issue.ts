@@ -21,6 +21,7 @@ export type ManualAccreditationIssueResult =
 // القفل على صف الطلب يمنع الإصدار المكرر المتزامن.
 export async function issueAccreditationCertificateManually(
   agentId: string,
+  issuer: { id: string; name: string },
 ): Promise<ManualAccreditationIssueResult> {
   return db.$transaction(async (tx: any): Promise<ManualAccreditationIssueResult> => {
     await tx.$queryRaw`SELECT id FROM "AgentApplication" WHERE id = ${agentId} FOR UPDATE`
@@ -59,6 +60,17 @@ export async function issueAccreditationCertificateManually(
         program: ACC_LABEL[agent.accreditationType || ''] || 'اعتماد دولي',
         country: agent.country,
         agentId: agent.id,
+      },
+    })
+    // Issuance and the authenticated issuer's audit must commit together.
+    await tx.auditLog.create({
+      data: {
+        actorId: issuer.id,
+        actorName: issuer.name,
+        action: 'ISSUE_ACCREDITATION_CERTIFICATE_MANUAL',
+        entity: 'Certificate',
+        entityId: certificate.id,
+        details: `${certificate.serial} — ${certificate.holderName} (${certificate.program}) — agent=${agentId}`,
       },
     })
     return { ok: true, certificate }
