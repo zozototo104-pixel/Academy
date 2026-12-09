@@ -52,7 +52,8 @@ export async function POST(req:NextRequest){
       // commit together or roll back together. Never mutate legacy enrollment dates.
       const claimed=await tx.learningCohort.updateMany({where:{id:cohortId,revision,activatedAt:null,status:'SCHEDULE_APPROVED'},data:{activatedAt:now,revision:{increment:1}}})
       if(claimed.count!==1)throw new LaunchError('تغيرت الدفعة',409)
-      const units=await tx.unit.findMany({where:{programId:cohort.programId},select:{id:true,semester:true,order:true}})
+      // These enrollments are not yet bound to a cohort curriculum version.
+      const units=await tx.unit.findMany({where:{programId:cohort.programId,cohortCurriculumVersionId:null},select:{id:true,semester:true,order:true}})
       for(const {row,app} of admissions){
         const enrollment=await tx.enrollment.create({data:{userId:row.userId,programId:row.programId,status:'ACTIVE',studyMode:'HUMAN_LECTURER',createdAt:now}})
         if(!await captureEnrollmentSnapshot(tx,enrollment,'ENROLLMENT'))throw new Error('ENROLLMENT_RULES_SNAPSHOT_REQUIRED')

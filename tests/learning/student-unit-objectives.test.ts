@@ -12,7 +12,7 @@ mock.module('@/lib/auth', () => ({ requireUser: async () => {
   return { id: 'student-1' }
 } }))
 mock.module('@/lib/db', () => ({ db: {
-  unit: { findUnique: async () => ({ id: 'unit-1', order: 1, semester: 1, programId: 'program-1',
+  unit: { findUnique: async () => ({ id: 'unit-1', order: 1, semester: 1, programId: 'program-1', cohortCurriculumVersionId: null,
     program: { id: 'program-1', titleAr: 'برنامج', slug: 'program', category: 'DIPLOMA' },
     title: 'درس', summary: 'ملخص', content: JSON.stringify(content), objectives: raw, exam: null }) },
   // Include the program relation returned by the real enrollment query.

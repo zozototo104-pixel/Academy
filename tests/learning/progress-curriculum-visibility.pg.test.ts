@@ -39,9 +39,9 @@ beforeAll(async () => {
   await db.program.createMany({ data: [program, ordinary].map(id => ({
     id, titleAr: id, slug: id, price: 0, category: 'DIPLOMA', description: 'Local QA', semestersCount: 1, maxStudyDays: 90,
   })) })
-  await db.programLearningPlan.create({ data: { programId: program, supervisorId: teacher.id, status: 'APPROVED', progressiveMaterialsEnabled: true } })
+  await db.programLearningPlan.create({ data: { programId: program, supervisorId: teacher.id, status: 'APPROVED', approvedAt: now, progressiveMaterialsEnabled: true } })
   for (const [cohortId, versionId] of [[own, ownVersion], [sibling, siblingVersion]]) {
-    await db.learningCohort.create({ data: { id: cohortId, programId: program, title: cohortId, planRevision: 1, startPolicy: 'MANUAL', status: 'SCHEDULE_APPROVED', activatedAt: now } })
+    await db.learningCohort.create({ data: { id: cohortId, programId: program, title: cohortId, planRevision: 1, startPolicy: 'MANUAL', status: 'SCHEDULE_APPROVED', scheduledStartAt: now, activatedAt: now } })
     await db.cohortCurriculumVersion.create({ data: { id: versionId, cohortId, planRevision: 1, revision: 1, manifest: {}, createdById: teacher.id, activatedAt: now } })
   }
   await db.enrollment.createMany({ data: [

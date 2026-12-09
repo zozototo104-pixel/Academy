@@ -14,9 +14,9 @@ function requirementsFor(versionId: string | null) {
   }
 }
 
-async function readPinnedVersion(client: ScopeClient, userId: string, programId: string) {
+async function readPinnedVersion(client: ScopeClient, where: Prisma.EnrollmentWhereUniqueInput) {
   return client.enrollment.findUnique({
-    where: { userId_programId: { userId, programId } },
+    where,
     select: {
       cohortCurriculumVersionId: true,
       cohortCurriculumVersion: {
@@ -50,9 +50,29 @@ function assertAcademicVersion(
 
 /** Membership changes and source withdrawal must never reduce the pinned denominator. */
 export async function getAcademicCohortScope(client: ScopeClient, userId: string, programId: string) {
-  const enrollment = await readPinnedVersion(client, userId, programId)
+  const enrollment = await readPinnedVersion(client, { userId_programId: { userId, programId } })
   if (!enrollment?.cohortCurriculumVersionId) return requirementsFor(null)
   return requirementsFor(assertAcademicVersion(enrollment, programId).id)
+}
+
+/**
+ * Academic deadlines use the enrollment's pinned requirements even after
+ * current cohort access ends. A loaded, unpinned enrollment uses the common
+ * programme and needs no further lookup.
+ */
+export async function getAcademicCohortScopeForEnrollment(
+  client: ScopeClient,
+  enrollment: { id: string; programId: string; cohortCurriculumVersionId?: string | null },
+) {
+  if (enrollment.cohortCurriculumVersionId === null) return requirementsFor(null)
+  const saved = await readPinnedVersion(client, { id: enrollment.id, programId: enrollment.programId })
+  if (!saved || (enrollment.cohortCurriculumVersionId !== undefined
+    && enrollment.cohortCurriculumVersionId !== saved.cohortCurriculumVersionId)) {
+    throw new Error('INVALID_ACADEMIC_COHORT_CURRICULUM_VERSION')
+  }
+  return saved.cohortCurriculumVersionId
+    ? requirementsFor(assertAcademicVersion(saved, enrollment.programId).id)
+    : requirementsFor(null)
 }
 
 /**
@@ -66,7 +86,7 @@ export async function getCurrentCohortContentScope(
   programId: string,
   now = new Date(),
 ) {
-  const enrollment = await readPinnedVersion(client, userId, programId)
+  const enrollment = await readPinnedVersion(client, { userId_programId: { userId, programId } })
   if (!enrollment?.cohortCurriculumVersionId) return requirementsFor(null)
   const version = assertAcademicVersion(enrollment, programId)
   const [membership] = enrollment.cohortMemberships

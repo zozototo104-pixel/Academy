@@ -4,7 +4,7 @@ import { submissionWindowCheck } from '../../src/lib/semester-lifecycle'
 // حارس نوافذ التقديم (المرحلة 4): محاولات الوحدات وتسليمات الفصل تجري
 // داخل فتراتها فقط — الرفض من المنطق الخادمي نفسه الذي تستدعيه المسارات.
 const PROGRAM = { category: 'DIPLOMA', maxStudyDays: 90, semestersCount: 2 }
-const ENROLLMENT = { id: 'enr1', programId: 'p1', createdAt: new Date('2026-01-01T00:00:00Z'), extensionDays: 0 }
+const ENROLLMENT = { id: 'enr1', programId: 'p1', createdAt: new Date('2026-01-01T00:00:00Z'), extensionDays: 0, cohortCurriculumVersionId: null }
 // المدة 90 يومًا على فصلين: الفصل 1 حتى 15 شباط، ووحدتاه: الأولى حتى
 // 23 كانون الثاني، والثانية حتى 15 شباط.
 const UNITS = [

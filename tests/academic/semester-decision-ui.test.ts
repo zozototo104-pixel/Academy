@@ -69,7 +69,9 @@ describe('مسار الطالب الخادمي', () => {
 describe('حارس واجهة الوحدات عبر الفصول', () => {
   test('يحسب الخادم حالة الفصل لكل وحدة حتى بدون امتحان فصلي منشور', () => {
     const progressionSemestersBlock = progressRoute.split('const progressionSemesters =')[1]?.split('const progressionEntries =')[0] || ''
-    expect(progressionSemestersBlock).toContain('...program.units.map((u) => u.semester)')
+    // Visible units supply their own semesters even when no semester exam is published.
+    expect(progressionSemestersBlock).toContain('...visibleUnits.map((u) => u.semester)')
+    expect(progressionSemestersBlock).toContain('...semesterExams.map((e) => e.semester)')
     expect(progressRoute).toContain('progression: progressionBySemester.get(u.semester)')
     expect(progressRoute).toContain('progression: progressionBySemester.get(exam.semester)')
   })

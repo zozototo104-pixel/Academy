@@ -46,8 +46,9 @@ pgTest('unit question delivery preserves an owned start but only starts fresh wo
     await raw.programLearningPlan.create({
       data: { programId: tag, supervisorId: supervisor, teachingMode: 'HYBRID' },
     })
+    const launchedAt = new Date()
     const [a, b] = await Promise.all(['A', 'B'].map(title => raw.learningCohort.create({
-      data: { programId: tag, title, planRevision: 1, startPolicy: 'IMMEDIATE', status: 'SCHEDULE_APPROVED', activatedAt: new Date() },
+      data: { programId: tag, title, planRevision: 1, startPolicy: 'IMMEDIATE', status: 'SCHEDULE_APPROVED', scheduledStartAt: launchedAt, activatedAt: launchedAt },
     })))
     const [versionA, versionB] = await Promise.all([a, b].map(cohort => raw.cohortCurriculumVersion.create({
       data: { cohortId: cohort.id, planRevision: 1, revision: 1, manifest: {}, createdById: supervisor, activatedAt: new Date() },
