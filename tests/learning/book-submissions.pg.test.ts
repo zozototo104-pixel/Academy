@@ -54,7 +54,10 @@ pgTest('book handoff is private, scope checked, byte exact, idempotent and never
   expect((await post({action:'abort',submissionId:id})).status).toBe(404)
   actor=lecturer
   const chunks=Array.from({length:Math.ceil(file.length/size)},(_,index)=>({action:'chunk',submissionId:id,index,chunk:file.subarray(index*size,(index+1)*size).toString('base64')}))
-  for(const chunk of chunks)expect((await post(chunk)).status).toBe(200)
+  expect((await post(chunks[0])).status).toBe(200)
+  expect(await (await post(start(id))).json()).toMatchObject({submissionId:id,status:'UPLOADING'})
+  expect(await db.supervisorBookSubmissionChunk.count({where:{submissionId:id}})).toBe(1)
+  for(const chunk of chunks.slice(1))expect((await post(chunk)).status).toBe(200)
   expect((await post(chunks[0])).status).toBe(200)
   const changed=Buffer.from(file.subarray(0,size));changed[0]^=1
   expect((await post({...chunks[0],chunk:changed.toString('base64')})).status).toBe(409)
@@ -62,6 +65,7 @@ pgTest('book handoff is private, scope checked, byte exact, idempotent and never
   expect((await post({action:'complete',submissionId:id})).status).toBe(200)
   expect((await (await post(start(id))).json()).status).toBe('SUBMITTED')
   expect(await db.auditLog.count({where:{entityId:id,action:'BOOK_SUBMISSION_DELIVERED'}})).toBe(1)
+  expect(await db.notification.count({where:{userId:admin.id}})).toBe(1)
   expect(await db.book.count({where:{programId:pid}})).toBe(0)
   expect(await db.bookKnowledgeItem.count({where:{programId:pid}})).toBe(0)
   expect((await get('?download='+id)).status).toBe(403)
@@ -86,6 +90,7 @@ pgTest('book handoff is private, scope checked, byte exact, idempotent and never
   expect((await post({action:'review',submissionId:id,status:'RECEIVED',adminNote:'Received for review'})).status).toBe(200)
   expect((await post({action:'review',submissionId:id,status:'RECEIVED',adminNote:'Received for review'})).status).toBe(200)
   expect(await db.auditLog.count({where:{entityId:id,action:'BOOK_SUBMISSION_RECEIVED'}})).toBe(1)
+  expect(await db.notification.count({where:{userId:lecturer.id}})).toBe(1)
   expect(await db.book.count({where:{programId:pid}})).toBe(0)
   actor=lecturer
   expect((await (await get()).json()).submissions[0]).toMatchObject({id,status:'RECEIVED',adminNote:'Received for review'})
@@ -98,10 +103,16 @@ pgTest('book handoff is private, scope checked, byte exact, idempotent and never
 pgTest('invalid file signature and incomplete upload never notify or become delivered',async()=>{
   actor=supervisor
   const id=crypto.randomUUID(),bytes=Buffer.from('not a pdf')
+  const adminNotices=()=>db.notification.count({where:{userId:admin.id}})
+  const beforeNotices=await adminNotices()
   expect((await post({...start(id,pid,bytes),fileName:'false.pdf',mimeType:'application/pdf'})).status).toBe(200)
   expect((await post({action:'chunk',submissionId:id,index:0,chunk:bytes.toString('base64')})).status).toBe(200)
   expect((await post({action:'complete',submissionId:id})).status).toBe(400)
   expect((await db.supervisorBookSubmission.findUnique({where:{id}}))?.status).toBe('UPLOADING')
   expect(await db.auditLog.count({where:{entityId:id,action:'BOOK_SUBMISSION_DELIVERED'}})).toBe(0)
+  expect(await db.supervisorBookSubmissionChunk.count({where:{submissionId:id}})).toBe(1)
   expect((await post({action:'abort',submissionId:id})).status).toBe(200)
+  expect(await db.supervisorBookSubmission.count({where:{id}})).toBe(0)
+  expect(await db.supervisorBookSubmissionChunk.count({where:{submissionId:id}})).toBe(0)
+  expect(await adminNotices()).toBe(beforeNotices)
 })
