@@ -329,3 +329,51 @@ test('admin reads the saved version history after reload and changing cohort, wi
   expect(await history.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true)
   expect(writes).toBe(0)
 })
+
+test('admin reads immutable unit content and answer key on mobile; a delayed response cannot follow the admin to another cohort',async({page})=>{
+  await page.setViewportSize({width:390,height:844})
+  const program={id:'snapshot-program',titleAr:'برنامج اختبار'}
+  const A={id:'snapshot-a',programId:program.id,title:'الدفعة الأولى',planRevision:7,program}
+  const B={...A,id:'snapshot-b',title:'الدفعة الثانية'}
+  const version=(c:string)=>({id:c+'-saved',revision:c===A.id?12:3,planRevision:7,createdAt:'2026-12-09T20:00:00Z',activatedAt:null})
+  let release!:()=>void, seenA=0
+  const blocked=new Promise<void>(resolve=>{release=resolve})
+  await page.route(origin+cohortDraftsPath+'*',async route=>{
+    const cohortId=new URL(route.request().url()).searchParams.get('cohortId')
+    if(!cohortId)return route.fulfill({json:{cohorts:[A,B]}})
+    return route.fulfill({json:{program,cohortId,planRevision:7,canReview:true,books:[],units:[],curriculumVersions:[version(cohortId)]}})
+  })
+  await page.route(origin+stagePath+'*',async route=>{
+    expect(route.request().method()).toBe('GET')
+    const query=new URL(route.request().url()).searchParams, cohortId=query.get('cohortId')!
+    expect(query.get('versionId')).toBe(version(cohortId).id)
+    const outline={id:cohortId+'-unit',title:cohortId===A.id?'وحدة النسخة الأولى':'وحدة النسخة الثانية',semester:1,revision:2}
+    if(!query.has('draftId'))return route.fulfill({json:{version:version(cohortId),units:[outline]}})
+    expect(query.get('draftId')).toBe(outline.id)
+    if(cohortId===A.id){seenA++;await blocked}
+    return route.fulfill({json:{version:version(cohortId),unit:{...outline,summary:cohortId===A.id?'محتوى قديم للدفعة الأولى':'ملخص النسخة المحفوظة',
+      objectives:['هدف موثّق'],content:[{heading:'المحور المحفوظ',body:'نص المنهج المحفوظ',pageRefs:['17']}],
+      guide:{title:'الدليل الأصلي',overview:'مقدمة الدليل',objectives:['هدف'],keyTerms:['مصطلح'],sections:[],activities:['تمرين'],discussionQuestions:['سؤال مناقشة؟']},
+      exam:{title:'الامتحان الأصلي',passScore:60,questions:[{type:'MCQ',text:'سؤال ثابت؟',options:['الخيار الصحيح','خيارات أخرى'],correctAnswer:'0',points:10}]},
+    }}})
+  })
+  try{
+    await page.goto(origin+'/units/cohort-only')
+    await page.getByRole('button',{name:'عرض محتوى الإصدار 12'}).click()
+    const panel=page.getByRole('region',{name:'محتوى الإصدار المحفوظ'})
+    await panel.getByRole('combobox',{name:'وحدة الإصدار المحفوظ'}).selectOption(A.id+'-unit')
+    await expect.poll(()=>seenA).toBe(1)
+    await page.getByRole('combobox',{name:'الدفعة',exact:true}).selectOption(B.id)
+    await expect(panel).toHaveCount(0)
+    await page.getByRole('button',{name:'عرض محتوى الإصدار 3'}).click()
+    await panel.getByRole('combobox',{name:'وحدة الإصدار المحفوظ'}).selectOption(B.id+'-unit')
+    await expect(panel).toContainText('نص المنهج المحفوظ')
+    release()
+    await panel.getByText('امتحان الوحدة المحفوظ',{exact:true}).click()
+    await expect(panel.getByText('الإجابة الصحيحة: الخيار الصحيح')).toBeVisible()
+    await expect(panel).not.toContainText('محتوى قديم للدفعة الأولى')
+    expect(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true)
+    await panel.getByRole('button',{name:'إغلاق محتوى الإصدار'}).click()
+    await expect(panel).toHaveCount(0)
+  }finally{release()}
+})

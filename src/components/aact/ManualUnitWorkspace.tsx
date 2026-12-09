@@ -116,7 +116,85 @@ function CohortCurriculumStaging({cohortId,planRevision,units,disabled,requestId
     <Button type="button" className="h-auto min-h-10 max-w-full whitespace-normal" disabled={disabled||!drafts.length||drafts.length>100||fingerprint===savedSelection} onClick={()=>void stage()}>حفظ إصدار للمراجعة النهائية</Button>
   </section>
 }
-function CurriculumReceipts({versions,planRevision}:{versions:CurriculumReceipt[];planRevision:number}){
+type CurriculumUnitIndex={id:string;revision:number;title:string;semester:number}
+type CurriculumUnitContents=CurriculumUnitIndex&Pick<ManualUnitPackage,'summary'|'objectives'|'content'|'exam'>&{
+  guide:Omit<ManualUnitPackage['guide'],'sourceKnowledgeIds'>
+}
+type ReviewLoad<T>={key:string;data?:T;error?:string}
+const listText=(items:string[])=><ul className="list-inside list-disc">{items.map((text,i)=><li key={i}>{text}</li>)}</ul>
+
+function SavedCurriculumReview({cohortId,version,onClose}:{cohortId:string;version:CurriculumReceipt;onClose:()=>void}){
+  const [index,setIndex]=useState<ReviewLoad<CurriculumUnitIndex[]>|null>(null)
+  const [selected,setSelected]=useState('')
+  const [detail,setDetail]=useState<ReviewLoad<CurriculumUnitContents>|null>(null)
+  const [retry,setRetry]=useState(0)
+  const address='/api/admin/cohort-curriculum?'+new URLSearchParams({cohortId,versionId:version.id}).toString()
+  const detailAddress=selected?address+'&draftId='+encodeURIComponent(selected):''
+  const indexKey=JSON.stringify([address,retry])
+  const detailKey=JSON.stringify([detailAddress,retry])
+  const currentIndex=index?.key===indexKey?index:null
+  const currentDetail=detail?.key===detailKey?detail:null
+  useEffect(()=>{
+    let active=true
+    api<{version:CurriculumReceipt;units:CurriculumUnitIndex[]}>(address).then(result=>{
+      if(result.version?.id!==version.id||!Array.isArray(result.units))throw new Error('تعذر التحقق من قائمة الإصدار')
+      if(active)setIndex({key:indexKey,data:result.units})
+    }).catch(error=>{if(active)setIndex({key:indexKey,error:error instanceof Error?error.message:'تعذر تحميل الإصدار'})})
+    return()=>{active=false}
+  },[address,indexKey,version.id])
+  useEffect(()=>{
+    if(!detailAddress)return
+    let active=true
+    api<{version:CurriculumReceipt;unit:CurriculumUnitContents}>(detailAddress).then(result=>{
+      if(result.version?.id!==version.id||result.unit?.id!==selected)throw new Error('تعذر التحقق من حزمة الوحدة')
+      if(active)setDetail({key:detailKey,data:result.unit})
+    }).catch(error=>{if(active)setDetail({key:detailKey,error:error instanceof Error?error.message:'تعذر تحميل الوحدة'})})
+    return()=>{active=false}
+  },[detailAddress,detailKey,selected,version.id])
+  const unit=currentDetail?.data
+  return <section aria-label="محتوى الإصدار المحفوظ" className="min-w-0 space-y-3 rounded-md border p-3 text-sm">
+    <div className="flex flex-wrap items-center justify-between gap-2"><h5 className="font-bold">مراجعة الإصدار {version.revision}</h5>
+      <Button type="button" variant="outline" onClick={onClose}>إغلاق محتوى الإصدار</Button></div>
+    <p>هذه نسخة محفوظة للقراءة فقط. عرضها لا ينشر المحتوى ولا يغيّر الدرجات.</p>
+    {!currentIndex&&<p role="status">جارٍ تحميل قائمة الوحدات…</p>}
+    {currentIndex?.error&&<p role="alert">{currentIndex.error}</p>}
+    {currentIndex?.data&&<label className={fieldClass}>وحدة الإصدار المحفوظ
+      <select className={selectClass} value={selected} onChange={event=>setSelected(event.target.value)}>
+        <option value="">اختر وحدة للمراجعة</option>
+        {currentIndex.data.map(row=><option key={row.id} value={row.id}>{row.title} (الفصل {row.semester})</option>)}
+      </select></label>}
+    {detailAddress&&!currentDetail&&<p role="status">جارٍ تحميل محتوى الوحدة…</p>}
+    {detailAddress&&currentDetail?.error&&<p role="alert">{currentDetail.error}</p>}
+    {(currentIndex?.error||currentDetail?.error)&&<Button type="button" variant="outline" onClick={()=>setRetry(n=>n+1)}>إعادة تحميل الإصدار</Button>}
+    {unit&&<article aria-label="الوحدة المحفوظة" className="min-w-0 space-y-3 whitespace-pre-wrap break-words">
+      <h6 className="font-bold">{unit.title} (مراجعة {unit.revision})</h6><p>{unit.summary}</p>
+      <div><p className="font-bold">أهداف الوحدة</p>{listText(unit.objectives)}</div>
+      {unit.content.map((part,i)=><div key={i} className="rounded border p-2"><p className="font-bold">{part.heading}</p>
+        <p>{part.body}</p>{part.pageRefs?.length?<p>الصفحات: {part.pageRefs.join('، ')}</p>:null}</div>)}
+      <details className="rounded border p-2"><summary className="cursor-pointer font-bold">دليل الدراسة المحفوظ</summary>
+        <p className="font-bold">{unit.guide.title}</p><p>{unit.guide.overview}</p>
+        <p className="font-bold">الأهداف</p>{listText(unit.guide.objectives)}
+        <p className="font-bold">المصطلحات</p>{listText(unit.guide.keyTerms)}
+        {unit.guide.sections.map((part,i)=><div key={i} className="mt-2"><p className="font-bold">{part.title}</p>
+          <p>{part.summary}</p>{listText(part.outcomes)}{part.pageRefs?.length?<p>الصفحات: {part.pageRefs.join('، ')}</p>:null}</div>)}
+        <p className="font-bold">الأنشطة</p>{listText(unit.guide.activities)}
+        <p className="font-bold">أسئلة النقاش</p>{listText(unit.guide.discussionQuestions)}</details>
+      <details className="rounded border p-2"><summary className="cursor-pointer font-bold">امتحان الوحدة المحفوظ</summary>
+        <p>{unit.exam.title} · درجة النجاح {unit.exam.passScore}%</p>
+        <ol className="space-y-2">{unit.exam.questions.map((question,i)=><li key={i} className="border-t pt-2">
+          <p className="font-bold">{i+1}. {question.text} ({question.points} درجة)</p>
+          {question.options.length>0&&listText(question.options)}
+          {question.correctAnswer!=null&&<p>الإجابة الصحيحة: {question.options[Number(question.correctAnswer)]}</p>}
+          {question.modelAnswer&&<p>الإجابة النموذجية: {question.modelAnswer}</p>}
+          {question.rubric&&<p>معايير التصحيح: {question.rubric}</p>}
+        </li>)}</ol></details>
+    </article>}
+  </section>
+}
+
+function CurriculumReceipts({cohortId,versions,planRevision}:{cohortId:string;versions:CurriculumReceipt[];planRevision:number}){
+  const [versionId,setVersionId]=useState('')
+  const activeVersion=versions.find(version=>version.id===versionId)
   return <section aria-label="إصدارات المنهج المحفوظة" className="min-w-0 space-y-2 rounded-lg border p-3">
     <h4 className="font-black">إصدارات المنهج المحفوظة</h4>
     {versions.length===0
@@ -125,7 +203,9 @@ function CurriculumReceipts({versions,planRevision}:{versions:CurriculumReceipt[
         <ul className="space-y-1 text-sm">{versions.map(v=><li key={v.id} className="flex min-w-0 flex-wrap gap-x-3 gap-y-1 rounded-md border p-2">
           <strong>الإصدار {v.revision}</strong><span>الخطة {v.planRevision}{v.planRevision!==planRevision?' (خطة مختلفة عن الخطة الحالية)':''}</span>
           <span>{v.activatedAt?'سبق تفعيله':'غير منشور'}</span><time dateTime={v.createdAt}>{new Date(v.createdAt).toLocaleDateString('ar')}</time>
+          <Button type="button" variant="outline" className="h-auto min-h-10 max-w-full whitespace-normal" onClick={()=>setVersionId(v.id)}>عرض محتوى الإصدار {v.revision}</Button>
         </li>)}</ul></>}
+    {activeVersion&&<SavedCurriculumReview key={activeVersion.id} cohortId={cohortId} version={activeVersion} onClose={()=>setVersionId('')}/>}
   </section>
 }
 export function ManualUnitWorkspace({cohortOnly=false}:{cohortOnly?:boolean}){
@@ -286,7 +366,7 @@ function ManualUnitAuthoring({cohortOnly}:{cohortOnly:boolean}){
       <CohortCurriculumStaging key={JSON.stringify([data.cohortId,data.planRevision])} cohortId={selected} planRevision={data.planRevision}
         units={data.units} disabled={busy||!!draft} requestIdFor={requestIdFor} confirmRequest={confirmStageRequest} submit={stageCurriculum}/>}
     {scope==='cohort'&&data?.cohortId===selected&&data.canReview===true&&data.planRevision!=null&&data.curriculumVersions&&
-      <CurriculumReceipts versions={data.curriculumVersions} planRevision={data.planRevision}/>}
+      <CurriculumReceipts key={data.cohortId} cohortId={data.cohortId} versions={data.curriculumVersions} planRevision={data.planRevision}/>}
     <Dialog open={!!draft} onOpenChange={open=>{if(!open&&!busy){setDraft(null);setError('')}}}>
       <DialogContent className="max-h-[90vh] w-[calc(100%-1rem)] max-w-3xl overflow-y-auto" dir="rtl">
         {draft&&<><DialogHeader><DialogTitle>{draft.unitId?'تعديل حزمة الوحدة':'إضافة وحدة متكاملة'}</DialogTitle><DialogDescription className="leading-6">اكتب جميع عناصر الوحدة بنفسك. راجع الامتحان وإجاباته قبل الحفظ. لا تتغير طريقة التوليد أو صلاحيات الإدارة.</DialogDescription></DialogHeader>

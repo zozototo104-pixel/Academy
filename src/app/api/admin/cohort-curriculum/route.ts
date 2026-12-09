@@ -27,6 +27,64 @@ class StagingError extends Error {
   constructor(message: string, readonly status = 409) { super(message) }
 }
 
+const reviewQuery = z.object({
+  cohortId: z.string().trim().min(1).max(128),
+  versionId: z.string().uuid(),
+  draftId: z.string().uuid().optional(),
+})
+
+export async function GET(req: NextRequest) {
+  try {
+    const actor = await requireAdmin()
+    const parsed = reviewQuery.safeParse({
+      cohortId: req.nextUrl.searchParams.get('cohortId'),
+      versionId: req.nextUrl.searchParams.get('versionId'),
+      draftId: req.nextUrl.searchParams.get('draftId') ?? undefined,
+    })
+    if (!parsed.success) return NextResponse.json({ error: 'اختر دفعة وإصدارًا محفوظًا' }, { status: 400, headers })
+    const { cohortId, versionId, draftId } = parsed.data
+    const admin = await db.user.findFirst({ where: { id: actor.id, status: 'ACTIVE', role: 'ADMIN' }, select: { id: true } })
+    if (!admin) throw new StagingError('صلاحيات الإدارة مطلوبة', 403)
+    const stored = await db.cohortCurriculumVersion.findFirst({
+      where: { id: versionId, cohortId, cohort: { status: { not: 'CANCELLED' } } },
+      select: { id: true, revision: true, planRevision: true, createdAt: true, activatedAt: true,
+        manifest: true, cohort: { select: { programId: true } } },
+    })
+    if (!stored) throw new StagingError('الإصدار غير موجود لهذه الدفعة', 404)
+
+    const parsedManifest = draftList.min(1).max(100).safeParse(stored.manifest)
+    if (!parsedManifest.success || new Set(parsedManifest.data.map(row => row.id)).size !== parsedManifest.data.length) {
+      throw new StagingError('تعذر التحقق من حزم هذا الإصدار المحفوظ')
+    }
+    const version = { id: stored.id, revision: stored.revision, planRevision: stored.planRevision, createdAt: stored.createdAt, activatedAt: stored.activatedAt }
+    const rows = draftId ? parsedManifest.data.filter(row => row.id === draftId) : parsedManifest.data
+    if (!rows.length) throw new StagingError('الوحدة لا تنتمي إلى الإصدار المحدد', 404)
+    const units = rows.map(row => {
+      const reviewed = cohortManualUnitPackage.safeParse(row.payload)
+      if (!reviewed.success || reviewed.data.cohortId !== cohortId || reviewed.data.programId !== stored.cohort.programId ||
+        reviewed.data.planRevision !== stored.planRevision) throw new StagingError('تعذر التحقق من حزمة الوحدة المحفوظة')
+      const unit = reviewed.data
+      const summary = { id: row.id, revision: row.revision, title: unit.title, semester: unit.semester }
+      if (!draftId) return summary
+      // Keep response size bounded to one unit. Omit internal storage and evidence identifiers.
+      const guide = unit.guide
+      return { ...summary, summary: unit.summary, objectives: unit.objectives, content: unit.content,
+        guide: { title: guide.title, overview: guide.overview, objectives: guide.objectives, keyTerms: guide.keyTerms,
+          sections: guide.sections, activities: guide.activities, discussionQuestions: guide.discussionQuestions },
+        exam: { title: unit.exam.title, passScore: unit.exam.passScore, questions: unit.exam.questions.map(q => ({
+          type: q.type, text: q.text, options: q.options, correctAnswer: q.correctAnswer, modelAnswer: q.modelAnswer, rubric: q.rubric, points: q.points,
+        })) },
+      }
+    })
+    return NextResponse.json(draftId ? { version, unit: units[0] } : { version, units }, { headers })
+  } catch (error: unknown) {
+    if (error instanceof StagingError) return NextResponse.json({ error: error.message }, { status: error.status, headers })
+    if (error instanceof Error && error.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 403, headers })
+    console.error('cohort curriculum review error', error)
+    return NextResponse.json({ error: 'تعذر فتح الإصدار المحفوظ' }, { status: 500, headers })
+  }
+}
+
 export async function POST(req: NextRequest) {
   try {
     const actor = await requireAdmin()

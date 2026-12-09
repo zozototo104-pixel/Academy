@@ -22,7 +22,7 @@ mock.module('@/lib/auth', () => ({ requireAdmin: async () => {
   return actor
 } }))
 
-const { POST } = await import('../../src/app/api/admin/cohort-curriculum/route')
+const { GET, POST } = await import('../../src/app/api/admin/cohort-curriculum/route')
 const { captureCohortDraftSourceEvidence } = await import('../../src/lib/cohort-draft-source-evidence')
 const stamp = new Date()
 
@@ -119,4 +119,38 @@ pg('stage rejects wrong cohort, unreviewed or stale source and teaching-only use
     expect((await POST(input(sourced))).status).toBe(403)
   } finally { actor = admin }
   expect(await db.cohortCurriculumVersion.count({ where: { cohortId: a } })).toBe(count)
+})
+
+pg('active admin can read immutable reviewed content one unit at a time without publishing it', async () => {
+  actor=admin
+  const original=await createDraft(b)
+  const id=crypto.randomUUID()
+  const response=await POST(request({cohortId:b,planRevision:1,requestId:id,drafts:[{id:original.id,revision:original.revision}]}))
+  expect(response.status).toBe(201)
+  const get=(cohortId=b,draftId?:string)=>GET(new NextRequest('https://example.test/api/admin/cohort-curriculum?cohortId='+cohortId+'&versionId='+id+(draftId?'&draftId='+draftId:'')))
+  const summary=await get()
+  expect(summary.status).toBe(200)
+  expect(summary.headers.get('cache-control')).toBe('private, no-store')
+  expect(await summary.json()).toMatchObject({version:{id,activatedAt:null},units:[{id:original.id,revision:2,title:'Synthetic curriculum',semester:1}]})
+  await db.cohortManualUnitDraft.update({where:{id:original.id},data:{payload:'{}',revision:{increment:1},status:'DRAFT'}})
+  const detail=await get(b,original.id)
+  expect(detail.status).toBe(200)
+  const result=await detail.json()
+  expect(result.unit).toMatchObject({title:'Synthetic curriculum',summary:'Summary',content:[{heading:'Section',body:'Sample content'}],exam:{title:'Sample assessment'}})
+  expect(result.unit.exam.questions).toHaveLength(3)
+  expect(result.unit.exam.questions[0]).toMatchObject({text:'Synthetic question 1',correctAnswer:'0'})
+  expect(result.unit.guide).not.toHaveProperty('sourceKnowledgeIds')
+  expect(result.unit).not.toHaveProperty('_sourceEvidence')
+  expect(result.unit).not.toHaveProperty('requestId')
+  expect((await get(a,original.id)).status).toBe(404)
+  expect((await get(b,crypto.randomUUID())).status).toBe(404)
+  actor=supervisor
+  try{expect((await get(b,original.id)).status).toBe(403)}
+  finally{actor=admin}
+  await db.user.update({where:{id:admin.id},data:{status:'DISABLED'}})
+  try{expect((await get(b,original.id)).status).toBe(403)}
+  finally{await db.user.update({where:{id:admin.id},data:{status:'ACTIVE'}})}
+  expect(await db.auditLog.count({where:{entityId:id}})).toBe(1)
+  expect((await db.cohortCurriculumVersion.findUniqueOrThrow({where:{id}})).activatedAt).toBeNull()
+  expect(await db.unit.count({where:{programId:program}})).toBe(0)
 })
