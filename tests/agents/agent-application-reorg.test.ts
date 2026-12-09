@@ -21,6 +21,7 @@ let agentApp: any = null
 let paidPurposes: string[] = []
 let createdPayments: any[] = []
 let createdCertificates: any[] = []
+let issuerAudits: any[] = []
 let emailInvoices: any[] = []
 let notifies: any[] = []
 let storedKeys: string[] = []
@@ -64,6 +65,7 @@ mock.module('@/lib/db', () => {
           agentApp: agentApp ? structuredClone(agentApp) : agentApp,
           payments: structuredClone(createdPayments),
           certificates: structuredClone(createdCertificates),
+          issuerAudits: structuredClone(issuerAudits),
         }
         try {
           return await run(db)
@@ -71,6 +73,7 @@ mock.module('@/lib/db', () => {
           agentApp = snapshot.agentApp
           createdPayments = snapshot.payments
           createdCertificates = snapshot.certificates
+          issuerAudits = snapshot.issuerAudits
           throw error
         }
       }
@@ -119,6 +122,9 @@ mock.module('@/lib/db', () => {
     user: {
       findUnique: async () => (currentUser ? { id: currentUser.id } : null),
       findMany: async () => [],
+    },
+    auditLog: {
+      create: async ({ data }: any) => { const row = { id: 'audit-' + issuerAudits.length, ...data }; issuerAudits.push(row); return row },
     },
     academyRepresentative: { create: async (args: any) => ({ id: 'rep1', ...args.data }) },
     setting: { upsert: async () => ({}), findUnique: async () => null },
@@ -656,6 +662,8 @@ describe('application-submission reorganization', () => {
     const { issueAccreditationCertificateManually } = await import('@/lib/accreditation-issue')
     const { PATCH } = await import('@/app/api/admin/applications/route')
     const agent = { status: 'APPROVED', kind: 'ACCREDITATION', certificates: [] }
+    const issuer = { id: 'admin1', name: 'Admin' }
+    issuerAudits = []
     const contradictory = [
       { status: 'WAIVED', amount: 350, amountCents: 0 },
       { status: 'WAIVED', amount: 0, amountCents: 35000 },
@@ -667,9 +675,10 @@ describe('application-submission reorganization', () => {
       createdPayments = [{ id: 'pay-bad', agentId: 'app1', purpose: 'ACCREDITATION', invoiceNo: 'INV-BAD', ...bad }]
       createdCertificates = []
       agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'APPROVED', contractNo: null, certificates: [] }
-      const manual = await issueAccreditationCertificateManually('app1')
+      const manual = await issueAccreditationCertificateManually('app1', issuer)
       expect(manual.ok).toBe(false)
       expect(createdCertificates).toHaveLength(0)
+      expect(issuerAudits).toHaveLength(0)
       // حالة إعفاء متناقضة تُحال للمراجعة، ولا تتحول إلى مطالبة دفع.
       emailInvoices = []
       agentApp = { ...agentApp, status: 'PENDING' }
@@ -688,8 +697,12 @@ describe('application-submission reorganization', () => {
     createdPayments = [{ id: 'pay-waived', agentId: 'app1', purpose: 'ACCREDITATION', invoiceNo: 'INV-W', status: 'WAIVED', amount: 0, amountCents: 0 }]
     createdCertificates = []
     agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'APPROVED', contractNo: null, certificates: [] }
-    expect((await issueAccreditationCertificateManually('app1')).ok).toBe(true)
+    expect((await issueAccreditationCertificateManually('app1', issuer)).ok).toBe(true)
     expect(createdCertificates).toHaveLength(1)
+    expect(issuerAudits).toHaveLength(1)
+    expect(issuerAudits[0]).toMatchObject({
+      entityId: createdCertificates[0].id, action: 'ISSUE_ACCREDITATION_CERTIFICATE_MANUAL', actorId: issuer.id,
+    })
   })
 
   test('revocation is atomic: decision and certificate disabling succeed or roll back together', async () => {
