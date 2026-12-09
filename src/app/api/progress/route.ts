@@ -17,6 +17,11 @@ import { canReadEnrollmentStudy, enrollmentArchiveMode, studyPeriodFields } from
 import { submissionWindowCheck } from '@/lib/semester-lifecycle'
 import { graduationResearchRequirement, readEnrollmentSnapshot } from '@/lib/rules-snapshot'
 
+// Only remove identifying presentation fields, never recalculate readiness.
+function presentReadiness<T extends { missingUnitExams: { id: string }[] }>(readiness: T, hiddenExamIds: ReadonlySet<string>): T {
+  return { ...readiness, missingUnitExams: readiness.missingUnitExams.filter(exam => !hiddenExamIds.has(exam.id)) }
+}
+
 // GET /api/progress?programId=xxx — تفاصيل البرنامج مع وحداته وتقدم الطالب
 export async function GET(req: NextRequest) {
   try {
@@ -270,7 +275,7 @@ export async function GET(req: NextRequest) {
         const brief = decisionBriefs[examIndex] ?? null
         return {
           ...exam,
-          readiness: restricted && readiness ? { ...readiness, missingUnitExams: readiness.missingUnitExams.filter(u => !hiddenExamIds.has(u.id)) } : readiness,
+          readiness: restricted && readiness ? presentReadiness(readiness, hiddenExamIds) : readiness,
           progression: progressionBySemester.get(exam.semester) ?? { open: false, reasons: ['تعذر التحقق من حالة الفصل السابق'] },
           decisionBrief: restricted && brief ? { ...brief, units: { ...brief.units, missingTitles: redactTitles(brief.units.missingTitles) } } : brief,
           activityWindow: activityByExam.get(exam.id) ?? { open: false, message: 'تعذر التحقق من نافذة الفصل.', canResume: false },
@@ -403,7 +408,7 @@ export async function POST(req: NextRequest) {
       if (!programId || !semester) return NextResponse.json({ error: 'معرف البرنامج والفصل مطلوبان' }, { status: 400 })
       const requestedSemester = Number(semester)
       if (!Number.isInteger(requestedSemester) || requestedSemester < 1) return NextResponse.json({ error: 'رقم الفصل غير صالح' }, { status: 400 })
-      const enrollment = await db.enrollment.findUnique({ include: { program: { select: { ...studyPeriodFields, semestersCount: true } } }, where: { userId_programId: { userId: user.id, programId } } })
+      const enrollment = await db.enrollment.findUnique({ include: { program: { select: { ...studyPeriodFields, semestersCount: true, learningPlan: { select: { progressiveMaterialsEnabled: true } } } } }, where: { userId_programId: { userId: user.id, programId } } })
       if (!enrollment || enrollmentArchiveMode(enrollment)) return NextResponse.json({ error: 'هذا التسجيل لا يقبل أنشطة دراسية جديدة.', code: 'ENROLLMENT_ARCHIVED' }, { status: 403 })
       if (enrollment.program.semestersCount != null && requestedSemester > enrollment.program.semestersCount) return NextResponse.json({ error: 'رقم الفصل غير صالح' }, { status: 400 })
       const window = await submissionWindowCheck(db, { enrollment, program: enrollment.program, semester: requestedSemester })
@@ -421,7 +426,16 @@ export async function POST(req: NextRequest) {
       const message = readiness.complete
         ? 'تم تفعيل زر بدء امتحان الفصل. جميع الاختبارات والواجبات الفصلية مكتملة.'
         : 'تم تفعيل زر بدء امتحان الفصل. الوحدات والواجبات الناقصة تظل متطلبات مستقلة ويُحتسب إنجازها في المجموع التراكمي دون خصم من الامتحان الفصلي.'
-      return NextResponse.json({ ok: true, readiness, message })
+      // Match the GET presentation boundary even when the student marks
+      // a semester ready directly. The stored decision and official counts
+      // above deliberately still include every required unit.
+      let presented = readiness
+      if (enrollment.program.learningPlan?.progressiveMaterialsEnabled) {
+        const visibleBooks = await db.book.findMany({ where: { programId, AND: [visibleStudyBooks(user.id)] }, select: { id: true } })
+        const hidden = await db.exam.findMany({ where: { unit: { programId, OR: [{ sourceBookId: null }, { sourceBookId: { notIn: visibleBooks.map(book => book.id) } }] } }, select: { id: true } })
+        presented = presentReadiness(readiness, new Set(hidden.map(exam => exam.id)))
+      }
+      return NextResponse.json({ ok: true, readiness: presented, message })
     }
     if (!programId || !unitId) {
       return NextResponse.json({ error: 'معرف البرنامج والوحدة مطلوبان' }, { status: 400 })
