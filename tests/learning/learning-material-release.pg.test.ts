@@ -309,6 +309,8 @@ pgTest('changing to progressive releases preserves only the books the existing s
   // A released-book restriction changes presentation, never the academic
   // requirements or the recorded grade. Check the real progress endpoint.
   const hiddenExam=await db.exam.create({data:{unitId:futureUnit.id,title:'FUTURE_EXAM_HIDDEN',status:'READY',passScore:60,questions:{create:{order:1,type:'MCQ',text:'Question',options:'["A","B"]',correctAnswer:'0',points:10}}}})
+  const visibleExam=await db.exam.create({data:{unitId:legacyUnit.id,title:'LEGACY_EXAM_VISIBLE',status:'READY',passScore:60,questions:{create:{order:1,type:'MCQ',text:'Question',options:'["A","B"]',correctAnswer:'0',points:10}}}})
+  const semesterExam=await db.programExam.create({data:{programId:classic,semester:1,title:'Semester fixture',status:'READY',totalPoints:10,questions:{create:{order:1,type:'MCQ',text:'Published question',options:'["A","B"]',correctAnswer:'0',points:10,status:'PUBLISHED'}}}})
   const progressRoute=await import('../../src/app/api/progress/route')
   const {calculateFinalGrade}=await import('../../src/lib/final-grade')
   const officialGrade=await calculateFinalGrade({userId:first.id,programId:classic})
@@ -321,6 +323,20 @@ pgTest('changing to progressive releases preserves only the books the existing s
   expect(JSON.stringify(shown)).not.toContain(hiddenExam.id)
   expect(JSON.stringify(shown)).not.toContain('FUTURE_UNIT_HIDDEN')
   expect(JSON.stringify(shown)).not.toContain('FUTURE_EXAM_HIDDEN')
+  const readiness=shown.semesterExams.find((exam:{id:string})=>exam.id===semesterExam.id)?.readiness
+  expect(readiness).toBeDefined()
+  expect(readiness.complete).toBe(false)
+  expect(readiness.unitExamsCount).toBe(2)
+  expect(readiness.missingUnitExams).toEqual([{id:visibleExam.id,title:'LEGACY_EXAM_VISIBLE'}])
+  const ready=await progressRoute.POST(new NextRequest('https://example.test/api/progress',{method:'POST',body:JSON.stringify({programId:classic,semester:1,action:'READY_FOR_EXAM'})}))
+  expect(ready.status).toBe(200)
+  const marked=(await ready.json()).readiness
+  expect(marked.readyMarked).toBe(true)
+  expect(marked.complete).toBe(false)
+  expect(marked.unitExamsCount).toBe(2)
+  expect(marked.missingUnitExams).toEqual(readiness.missingUnitExams)
+  expect(JSON.stringify(marked)).not.toContain(hiddenExam.id)
+  expect(JSON.stringify(marked)).not.toContain('FUTURE_EXAM_HIDDEN')
   expect(shown.gradeProgress.score).toBe(officialGrade.score)
   expect(shown.gradeProgress.earned).toBe(officialGrade.progressScore)
   expect(shown.gradeProgress.components).toEqual(officialGrade.components)
