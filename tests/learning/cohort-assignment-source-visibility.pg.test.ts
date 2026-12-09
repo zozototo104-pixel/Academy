@@ -13,6 +13,21 @@ const actors = ['studentA','studentB','legacy','supervisor']
 let userId = key('studentA')
 mock.module('@/lib/db', () => ({ db }))
 mock.module('@/lib/auth', () => ({ requireUser: async () => ({ id: userId, name: 'Fixture student' }) }))
+const storage = await import('@/lib/storage')
+const notifications = await import('@/lib/notify')
+const staged: string[] = [], removed: string[] = []
+let onStage: () => Promise<unknown> = async () => null
+mock.module('@/lib/storage', () => ({
+  ...storage,
+  storeFileBuffer: async () => {
+    const key = 'assignments/test-only/' + crypto.randomUUID() + '.pdf'
+    staged.push(key)
+    await onStage()
+    return { provider: 'LOCAL', key, url: null }
+  },
+  deleteStoredFile: async (key: string) => { removed.push(key); return true },
+}))
+mock.module('@/lib/notify', () => ({ ...notifications, notify: async () => null }))
 const route = await import('../../src/app/api/assignments/route')
 
 const startedAt = new Date()
@@ -122,4 +137,66 @@ pg('withdrawing material hides the prompt while retaining the student’s own su
     await db.learningMaterialMilestone.update({ where: { id: key('releaseA') }, data: { releasedAt: startedAt } })
   }
   expect((await list(users.a, programId)).find(a => a.id === key('aUnitA'))?.title).toBe(prompt!.title)
+})
+
+
+function submitFirst(assignmentId: string, body?: FormData) {
+  userId = users.a
+  return route.POST(new NextRequest('http://localhost/api/assignments', {
+    method: 'POST',
+    ...(body ? { body } : {
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ assignmentId, answerText: 'إجابة تجريبية جديدة' }),
+    }),
+  }))
+}
+const submissionFor = (assignmentId: string) => db.assignmentSubmission.findUnique({
+  where: { assignmentId_userId: { assignmentId, userId: users.a } },
+})
+function updateRelease(releasedAt: Date | null) {
+  return db.learningMaterialMilestone.update({ where: { id: key('releaseA') }, data: { releasedAt } })
+}
+
+pg('first submission honors withdrawn and restored sources, without changing an existing revision', async () => {
+  const entry = await db.programAssignment.create({ data: assignment('first', { sourceKnowledgeIds: [key('knowledgeA')] }) })
+  const visibleFirst = await db.programAssignment.create({ data: assignment('visibleFirst', { sourceKnowledgeIds: [key('knowledgeA')] }) })
+  expect((await submitFirst(visibleFirst.id)).status).toBe(200)
+  expect(await submissionFor(visibleFirst.id)).toMatchObject({ status: 'SUBMITTED' })
+  await db.assignmentSubmission.update({
+    where: { assignmentId_userId: { assignmentId: visibleFirst.id, userId: users.a } },
+    data: { status: 'NEEDS_REVISION', answerText: 'مسودة سابقة' },
+  })
+  await updateRelease(null)
+  try {
+    const denied = await submitFirst(entry.id)
+    expect(denied.status).toBe(403)
+    expect((await denied.json()).code).toBe('ASSIGNMENT_SOURCE_NOT_RELEASED')
+    expect(await submissionFor(entry.id)).toBeNull()
+    expect((await submitFirst(visibleFirst.id)).status).toBe(200)
+    expect(await submissionFor(visibleFirst.id)).toMatchObject({ status: 'SUBMITTED', answerText: 'إجابة تجريبية جديدة' })
+  } finally {
+    await updateRelease(startedAt)
+  }
+  expect((await submitFirst(entry.id)).status).toBe(200)
+  expect(await submissionFor(entry.id)).toMatchObject({ status: 'SUBMITTED' })
+})
+
+pg('a first attachment staged during withdrawal cannot create a submission and is the only attachment removed', async () => {
+  const entry = await db.programAssignment.create({ data: assignment('duringUpload', { unitId: key('unitA') }) })
+  const form = new FormData()
+  form.set('assignmentId', entry.id)
+  form.set('file', new File(['%PDF-1.4\n%%EOF'], 'synthetic.pdf', { type: 'application/pdf' }))
+  const priorStaged = staged.length, priorRemoved = removed.length
+  onStage = () => updateRelease(null)
+  try {
+    const denied = await submitFirst(entry.id, form)
+    expect(denied.status).toBe(403)
+    expect((await denied.json()).code).toBe('ASSIGNMENT_SOURCE_NOT_RELEASED')
+    expect(await submissionFor(entry.id)).toBeNull()
+    expect(staged.slice(priorStaged)).toHaveLength(1)
+    expect(removed.slice(priorRemoved)).toEqual(staged.slice(priorStaged))
+  } finally {
+    onStage = async () => null
+    await updateRelease(startedAt)
+  }
 })

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { visibleStudyBooks } from '@/lib/learning-material-policy'
+import { readableProgressiveAssignments, readableProgressiveGuides } from '@/lib/cohort-study-resource-visibility'
 import { getCurrentUser } from '@/lib/auth'
 import { canReadEnrollmentStudy } from '@/lib/enrollment-status'
 import { ensureCoreSeed } from '@/lib/bootstrap'
@@ -259,7 +260,7 @@ export async function GET(req: NextRequest) {
             registrationStatus: true,
             admissionRules: true,
             learningPlan: { select: { status: true, teachingMode: true, deferredEnrollmentEnabled: true, progressiveMaterialsEnabled: true, supervisorId: true, revision: true } },
-            _count: { select: { units: true } },
+            _count: { select: { units: { where: { cohortCurriculumVersionId: null } } } },
           },
         })
       : await db.program.findMany({
@@ -267,10 +268,10 @@ export async function GET(req: NextRequest) {
           orderBy: [{ category: 'asc' }, { order: 'asc' }, { titleAr: 'asc' }],
           include: {
             learningPlan: { select: { status: true, teachingMode: true, deferredEnrollmentEnabled: true, progressiveMaterialsEnabled: true, supervisorId: true, revision: true } },
-            units: { orderBy: { order: 'asc' }, select: { id: true, order: true, title: true, sourceBookId: true } },
+            units: { where: { cohortCurriculumVersionId: null }, orderBy: { order: 'asc' }, select: { id: true, order: true, title: true, sourceBookId: true } },
             books: { where: visibleStudyBooks(user?.id), orderBy: { createdAt: 'asc' }, select: { id: true, title: true, titleEn: true, semester: true, source: true } },
-            assignments: { where: { status: 'PUBLISHED' }, orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], select: { id: true, title: true, semester: true, points: true, status: true } },
-            studyGuides: { where: { status: 'PUBLISHED' }, orderBy: [{ semester: 'asc' }, { updatedAt: 'desc' }], select: { id: true, title: true, semester: true, overview: true } },
+            assignments: { where: { status: 'PUBLISHED', cohortCurriculumVersionId: null }, orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], select: { id: true, programId: true, unitId: true, sourceKnowledgeIds: true, title: true, semester: true, points: true, status: true } },
+            studyGuides: { where: { status: 'PUBLISHED', OR: [{ unitId: null }, { unit: { is: { cohortCurriculumVersionId: null } } }] }, orderBy: [{ semester: 'asc' }, { updatedAt: 'desc' }], select: { id: true, programId: true, unitId: true, sourceKnowledgeIds: true, sections: true, title: true, semester: true, overview: true } },
             programExams: { orderBy: [{ semester: 'asc' }, { createdAt: 'desc' }], select: { id: true, title: true, semester: true, status: true, _count: { select: { questions: true } } } },
           },
         })
@@ -320,6 +321,18 @@ export async function GET(req: NextRequest) {
       }
     }
 
+    // The catalogue carries common programme content only. For a progressive
+    // student view, use the same release check as the actual study and assignment routes.
+    const progressiveRows = !liteOnly && user?.role === 'STUDENT'
+      ? programs.filter(p => p.learningPlan?.progressiveMaterialsEnabled && activatedStudyProgramIds.has(p.id))
+      : []
+    const [readableAssignments, readableGuides] = user?.role === 'STUDENT' && progressiveRows.length
+      ? await Promise.all([
+          readableProgressiveAssignments(db, user.id, progressiveRows.flatMap(p => 'assignments' in p ? p.assignments : [])),
+          readableProgressiveGuides(db, user.id, progressiveRows.flatMap(p => 'studyGuides' in p ? p.studyGuides : [])),
+        ])
+      : [new Set<string>(), new Set<string>()]
+
     const enrichedForVersion = programs.map((p) => ({
       ...p,
       humanTrackStatus: humanTrackStatusMap.get(p.id) || null,
@@ -350,8 +363,13 @@ export async function GET(req: NextRequest) {
           ? row.units.filter((unit: any) => bookIds.has(unit.sourceBookId)) : row.units) :
           legacyScopedStudy ? row.units.filter((unit: any) => bookIds.has(unit.sourceBookId)) : []) : [])
           .map(({ id, order, title }: any) => ({ id, order, title }))
-        const assignments = canSeeStudyDetails && Array.isArray(row.assignments) ? row.assignments : []
-        const studyGuides = canSeeStudyDetails && Array.isArray(row.studyGuides) ? row.studyGuides : []
+        const restrictSources = user?.role === 'STUDENT' && row.learningPlan?.progressiveMaterialsEnabled
+        const assignments = (canSeeStudyDetails && Array.isArray(row.assignments) ? row.assignments : [])
+          .filter(({ id }) => !restrictSources || readableAssignments.has(id))
+          .map(({ id, title, semester, points, status }) => ({ id, title, semester, points, status }))
+        const studyGuides = (canSeeStudyDetails && Array.isArray(row.studyGuides) ? row.studyGuides : [])
+          .filter(({ id }) => !restrictSources || readableGuides.has(id))
+          .map(({ id, title, semester, overview }) => ({ id, title, semester, overview }))
         const programExams = canSeeStudyDetails && Array.isArray(row.programExams) ? row.programExams : []
         const flow = getServiceFlow(row.slug)
         const isStudyProgram = flow ? flow.isStudyProgram : row.category !== 'SERVICE'

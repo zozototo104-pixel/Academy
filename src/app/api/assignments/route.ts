@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import type { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { readableProgressiveAssignments } from '@/lib/cohort-study-resource-visibility'
@@ -29,6 +30,21 @@ const ALLOWED_EXT = /\.(pdf|doc|docx|xls|xlsx|txt|png|jpe?g)$/i
 
 type AssignmentEnrollment = { createdAt: Date; extensionDays: number }
 type AssignmentUnit = { id: string; semester: number; order: number }
+
+const submissionProgramSelect = {
+  id: true, titleAr: true, category: true, maxStudyDays: true, semestersCount: true,
+  learningPlan: { select: { progressiveMaterialsEnabled: true } },
+} as const
+type SubmissionAssignment = Prisma.ProgramAssignmentGetPayload<{ include: { program: { select: typeof submissionProgramSelect } } }>
+
+async function visibleForFirstSubmission(client: Prisma.TransactionClient, userId: string, assignment: SubmissionAssignment) {
+  return !assignment.program.learningPlan?.progressiveMaterialsEnabled
+    || (await readableProgressiveAssignments(client, userId, [assignment])).has(assignment.id)
+}
+
+function unavailableAssignmentSource() {
+  return NextResponse.json({ error: 'مصدر هذا الواجب غير متاح لك حاليًا.', code: 'ASSIGNMENT_SOURCE_NOT_RELEASED' }, { status: 403 })
+}
 
 function mapAssignment(a: any, enrollment: AssignmentEnrollment, units: AssignmentUnit[], semesterOpenedAt?: Date | null, showPrompt = true) {
   const window = assignmentWindow({
@@ -183,7 +199,7 @@ export async function POST(req: NextRequest) {
 
     const assignment = await db.programAssignment.findUnique({
       where: { id: assignmentId },
-      include: { program: { select: { id: true, titleAr: true, category: true, maxStudyDays: true, semestersCount: true } } },
+      include: { program: { select: submissionProgramSelect } },
     })
     if (!assignment || assignment.status !== 'PUBLISHED') return NextResponse.json({ error: 'الواجب غير متاح للتسليم' }, { status: 404 })
 
@@ -239,6 +255,12 @@ export async function POST(req: NextRequest) {
     const existingSubmission = await db.assignmentSubmission.findUnique({ where: { assignmentId_userId: { assignmentId, userId: user.id } }, select: { id: true, status: true, fileStorageKey: true, submittedAt: true, updatedAt: true } })
     if (existingSubmission?.status === 'GRADED') return NextResponse.json({ error: 'لا يمكن إعادة تسليم واجب تم تقييمه' }, { status: 409 })
 
+    // Keep existing submission revisions (and their prior permissions) intact;
+    // a new submission may only begin while the assignment is available.
+    if (!existingSubmission && !await visibleForFirstSubmission(db, user.id, assignment)) {
+      return unavailableAssignmentSource()
+    }
+
     if (pendingFileBuffer && fileName) {
       try {
         const stored = await storeFileBuffer({
@@ -269,13 +291,30 @@ export async function POST(req: NextRequest) {
             status: 'SUBMITTED', score: null, feedback: null, gradedAt: null, gradedBy: null, submittedAt },
         })
       } else {
-        submission = await db.assignmentSubmission.create({
-          data: { assignmentId, userId: user.id, answerText: answerText || null, ...attachment, status: 'SUBMITTED' },
-        })
+        // Upload may take time. Read publication, audience and first write
+        // together so a newer committed material withdrawal takes effect.
+        const first = await db.$transaction(async (tx) => {
+          const current = await tx.programAssignment.findUnique({
+            where: { id: assignmentId }, include: { program: { select: submissionProgramSelect } },
+          })
+          if (!current || current.status !== 'PUBLISHED' || current.programId !== assignment.programId) {
+            return { state: 'unpublished' } as const
+          }
+          if (!await visibleForFirstSubmission(tx, user.id, current)) return { state: 'source-withdrawn' } as const
+          return { state: 'saved', submission: await tx.assignmentSubmission.create({
+            data: { assignmentId, userId: user.id, answerText: answerText || null, ...attachment, status: 'SUBMITTED' },
+          }) } as const
+        }, { isolationLevel: 'Serializable' })
+        if (first.state !== 'saved') {
+          if (fileStorageKey) await deleteStoredFile(fileStorageKey).catch(() => false)
+          if (first.state === 'source-withdrawn') return unavailableAssignmentSource()
+          return NextResponse.json({ error: 'الواجب غير متاح للتسليم' }, { status: 404 })
+        }
+        submission = first.submission
       }
     } catch (error) {
       const code = prismaWriteCode(error)
-      if (code !== 'P2002' && code !== 'P2025') throw error
+      if (code !== 'P2002' && code !== 'P2025' && code !== 'P2034') throw error
       if (fileStorageKey) await deleteStoredFile(fileStorageKey).catch(() => false)
       return NextResponse.json({ error: submissionChangedMessage, code: 'SUBMISSION_CHANGED' }, { status: 409 })
     }

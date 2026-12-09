@@ -1,6 +1,6 @@
 'use client'
 
-import {useEffect,useId,useState,type ComponentProps} from 'react'
+import {useEffect,useId,useRef,useState,type ComponentProps} from 'react'
 import type {ManualUnitPackage} from '@/lib/manual-unit-package'
 import {api} from '@/lib/store'
 import {Button} from '@/components/ui/button'
@@ -16,6 +16,8 @@ type ScopeList<T>={items:T[];error?:string}
 type Book={id:string;title:string;semester:number|null}
 type Cohort={id:string;programId:string;title:string;planRevision:number;program:Program}
 type Data={program:Program;units:any[];books:Book[];cohortId?:string;planRevision?:number;canReview?:boolean}
+type DraftRef={id:string;revision:number}
+type StageResult={ok:true;version:{id:string;revision:number;activatedAt:string|null;replayed:boolean};message:string}
 type DetailResult={url:string;data?:Data;error?:string}
 async function readDetail(url:string):Promise<DetailResult>{
   try{return {url,data:await api<Data>(url)}}
@@ -58,6 +60,54 @@ function Lines({label,value,onChange}:{label:string;value:string[];onChange:(v:s
   const displayed=JSON.stringify(split(raw))===JSON.stringify(value)?raw:value.join('\n')
   return <LabeledTextarea label={label} rows={3} value={displayed} onChange={e=>{setRaw(e.target.value);onChange(split(e.target.value))}} placeholder="عنصر واحد في كل سطر"/>
 }
+function CohortCurriculumStaging({cohortId,planRevision,units,disabled,requestIdFor,submit}:{
+  cohortId:string
+  planRevision:number
+  units:Data['units']
+  disabled:boolean
+  requestIdFor:(fingerprint:string)=>string
+  submit:(input:{cohortId:string;planRevision:number;requestId:string;drafts:DraftRef[]})=>Promise<'saved'|'conflict'|'failed'>
+}){
+  const [checked,setChecked]=useState<DraftRef[]>([])
+  const [savedSelection,setSavedSelection]=useState('')
+  const inFlight=useRef(false)
+  const eligible=units.flatMap(u=>{
+    const revision=typeof u.revision==='string'&&/^[1-9][0-9]{0,8}$/.test(u.revision)?Number(u.revision):0
+    if(u.status!=='REVIEWED'||u.cohortId!==cohortId||u.planRevision!==planRevision||!revision)return []
+    return [{id:u.id as string,revision,title:u.title as string}]
+  })
+  const chosen=eligible.filter(u=>checked.some(c=>c.id===u.id&&c.revision===u.revision))
+  const drafts=chosen.map(({id,revision})=>({id,revision})).sort((a,b)=>a.id.localeCompare(b.id))
+  const fingerprint=JSON.stringify([cohortId,planRevision,drafts])
+  async function stage(){
+    if(disabled||inFlight.current||!drafts.length||drafts.length>100||fingerprint===savedSelection)return
+    inFlight.current=true
+    try{
+      const outcome=await submit({cohortId,planRevision,requestId:requestIdFor(fingerprint),drafts})
+      if(outcome==='saved')setSavedSelection(fingerprint)
+      if(outcome==='conflict')setChecked([])
+    }finally{inFlight.current=false}
+  }
+  return <section aria-label="إعداد إصدار منهج الدفعة" className="min-w-0 space-y-3 rounded-lg border p-3">
+    <h4 className="font-black">إعداد إصدار منهج الدفعة</h4>
+    <p className="text-sm leading-6">اختر المسودات التي راجعتها الإدارة لخطة الدفعة رقم {planRevision}. يُحفظ الإصدار للمراجعة النهائية فقط؛ لا يُنشر للطلاب ولا يؤثر على الدرجات.</p>
+    {eligible.length?<fieldset disabled={disabled} className="min-w-0 space-y-2">
+      <legend className="text-sm font-bold">المسودات المراجعة لهذه الخطة</legend>
+      {eligible.map(u=>{
+        const isChecked=chosen.some(c=>c.id===u.id&&c.revision===u.revision)
+        return <label key={u.id} className="flex min-w-0 items-start gap-2 p-1 text-sm">
+          <input type="checkbox" checked={isChecked} className="mt-1 shrink-0" onChange={e=>{
+            const next=e.target.checked
+            setChecked(c=>next?[...c.filter(r=>r.id!==u.id),{id:u.id,revision:u.revision}]:c.filter(r=>r.id!==u.id))
+          }}/>
+          <span className="min-w-0 break-words">{u.title} (المراجعة {u.revision})</span>
+        </label>
+      })}
+    </fieldset>:<p className="text-sm text-slate-600">لا توجد مسودات راجعتها الإدارة على هذه الخطة.</p>}
+    {chosen.length>100&&<p role="alert" className="text-sm text-red-700">اختر 100 مسودة على الأكثر لكل إصدار.</p>}
+    <Button type="button" className="h-auto min-h-10 max-w-full whitespace-normal" disabled={disabled||!drafts.length||drafts.length>100||fingerprint===savedSelection} onClick={()=>void stage()}>حفظ إصدار للمراجعة النهائية</Button>
+  </section>
+}
 export function ManualUnitWorkspace({cohortOnly=false}:{cohortOnly?:boolean}){
   // A role change also drops a draft/selection belonging to the old scope.
   return <ManualUnitAuthoring key={cohortOnly?'cohort':'all'} cohortOnly={cohortOnly}/>
@@ -80,11 +130,28 @@ function ManualUnitAuthoring({cohortOnly}:{cohortOnly:boolean}){
   const data=detail?.data??null
   const [draft,setDraft]=useState<Draft|null>(null)
   const [busy,setBusy]=useState(false)
+  const requestIds=useRef(new Map<string,string>())
+  function requestIdFor(fingerprint:string){
+    const existing=requestIds.current.get(fingerprint)
+    if(existing)return existing
+    const id=crypto.randomUUID()
+    requestIds.current.set(fingerprint,id)
+    return id
+  }
   const loading=selected?!detail:!sharedList||!cohortList
   const [actionError,setError]=useState('')
   const error=actionError||detail?.error||''
   const [notice,setNotice]=useState('')
-  const refresh=async()=>setResponse(await readDetail(detailUrl))
+  async function refresh(){
+    const result=await readDetail(detailUrl)
+    setResponse(result)
+    return result
+  }
+  async function retryDetail(){
+    if(!detailUrl||busy)return
+    pinSelection();setBusy(true);setError('')
+    try{await refresh()}finally{setBusy(false)}
+  }
   useEffect(()=>{let live=true
     // One unavailable service must not hide or stall the other authorized editor.
     if(!cohortOnly)api<{programs:Program[]}>('/api/supervisor/manual-units')
@@ -114,10 +181,13 @@ function ManualUnitAuthoring({cohortOnly}:{cohortOnly:boolean}){
     finally{setBusy(false)}
   }
   async function remove(u:any){
+    if(busy)return
     pinSelection()
-    if(busy||!await confirmAction({title:'حذف الوحدة وملحقاتها',description:scope==='cohort'?'سيتم حذف مسودة الوحدة وامتحانها من هذه الدفعة فقط.':'سيُحذف محتوى الوحدة وامتحانها وأسئلتها ودليلها والواجبات المرتبطة بها. يمنع النظام حذف أي سجل له محاولات أو درجات أو تقدم محفوظ. هل تؤكد حذف هذه الوحدة من المنهج المشترك؟',confirmLabel:'حذف الوحدة'}))return
-    setBusy(true);setError('');setNotice('')
-    try{await api(endpoint,{method:'DELETE',body:JSON.stringify({...(scope==='cohort'?{cohortId:selected}:{programId:selected}),unitId:u.id,expectedRevision:u.revision,confirmCascade:true})});await refresh();setNotice('حُذفت الوحدة وملحقاتها المرتبطة.')}
+    setBusy(true)
+    try{
+      if(!await confirmAction({title:'حذف الوحدة وملحقاتها',description:scope==='cohort'?'سيتم حذف مسودة الوحدة وامتحانها من هذه الدفعة فقط.':'سيُحذف محتوى الوحدة وامتحانها وأسئلتها ودليلها والواجبات المرتبطة بها. يمنع النظام حذف أي سجل له محاولات أو درجات أو تقدم محفوظ. هل تؤكد حذف هذه الوحدة من المنهج المشترك؟',confirmLabel:'حذف الوحدة'}))return
+      setError('');setNotice('')
+      await api(endpoint,{method:'DELETE',body:JSON.stringify({...(scope==='cohort'?{cohortId:selected}:{programId:selected}),unitId:u.id,expectedRevision:u.revision,confirmCascade:true})});await refresh();setNotice('حُذفت الوحدة وملحقاتها المرتبطة.')}
     catch(e){setError(e instanceof Error?e.message:'تعذر حذف الوحدة')}
     finally{setBusy(false)}
   }
@@ -127,6 +197,32 @@ function ManualUnitAuthoring({cohortOnly}:{cohortOnly:boolean}){
     if(busy||(action==='return'&&!note))return
     setBusy(true);setError('');setNotice('')
     try{const r=await api<{message:string}>(endpoint,{method:'PATCH',body:JSON.stringify({cohortId:selected,unitId:u.id,expectedRevision:u.revision,action,note})});await refresh();setNotice(r.message)}catch(e){setError(e instanceof Error?e.message:'تعذر مراجعة المسودة')}finally{setBusy(false)}
+  }
+  async function stageCurriculum(input:{cohortId:string;planRevision:number;requestId:string;drafts:DraftRef[]}):Promise<'saved'|'conflict'|'failed'>{
+    if(busy||draft||scope!=='cohort'||input.cohortId!==selected||data?.cohortId!==selected
+      ||data?.canReview!==true||input.planRevision!==data.planRevision)return 'failed'
+    pinSelection()
+    setBusy(true);setError('');setNotice('')
+    try{
+      const result=await api<StageResult>('/api/admin/cohort-curriculum',{method:'POST',body:JSON.stringify(input)})
+      if(result.ok!==true||result.version?.id!==input.requestId||!Number.isSafeInteger(result.version.revision)
+        ||result.version.revision<1||typeof result.message!=='string')throw new Error('تعذر تأكيد حفظ الإصدار؛ أعد محاولة الطلب نفسه.')
+      setNotice(result.version.activatedAt
+        ?'أُعيد عرض إصدار المنهج رقم '+result.version.revision+'. لم يغيّر هذا الطلب حالة النشر أو الدرجات.'
+        :result.message+' رقم إصدار المنهج: '+result.version.revision+'.')
+      return 'saved'
+    }catch(e){
+      const message=e instanceof Error?e.message:'تعذر حفظ إصدار المنهج'
+      if((e as {status?:number}|null)?.status===409){
+        const refreshed=await refresh()
+        setError(message+(refreshed.error
+          ?' لم تُحمّل بيانات الدفعة. أعد تحميل الوحدات قبل المحاولة.'
+          :' أُعيد تحميل بيانات الدفعة؛ راجع المسودات واخترها من جديد.'))
+        return 'conflict'
+      }
+      setError(message)
+      return 'failed'
+    }finally{setBusy(false)}
   }
   if(!loading&&!programs.length&&!cohorts.length&&!sharedList?.error&&!cohortList?.error&&!error)return null
   return <Card dir="rtl"><CardContent className="min-w-0 space-y-4 p-4">
@@ -140,10 +236,14 @@ function ManualUnitAuthoring({cohortOnly}:{cohortOnly:boolean}){
     <div className="flex flex-wrap items-end gap-2">{programs.length>0&&cohorts.length>0&&<label className={fieldClass+' flex-1'}>نطاق التأليف<select className={selectClass} disabled={busy||!!draft} value={scope} onChange={e=>{const value=e.target.value as 'shared'|'cohort';setChoice({scope:value,id:value==='shared'?programs[0].id:cohorts[0].id});setResponse(null);setError('');setNotice('')}}><option value="shared">المنهج المشترك</option><option value="cohort">مسودات دفعة محددة</option></select></label>}<label className={fieldClass+' flex-1'}>{scope==='cohort'?'الدفعة':'البرنامج'}<select className={selectClass} value={selected} disabled={busy||!!draft} onChange={e=>{setResponse(null);setError('');setNotice('');setChoice({scope,id:e.target.value})}}>{scope==='cohort'?cohorts.map(c=><option key={c.id} value={c.id}>{c.program.titleAr} — {c.title}</option>):programs.map(p=><option key={p.id} value={p.id}>{p.titleAr}</option>)}</select></label>
       <Button type="button" disabled={busy||loading||!data||currentId(data)!==selected} onClick={()=>{pinSelection();setError('');setDraft(createDraft(data!.program.id))}}>إضافة وحدة متكاملة</Button></div>
     {loading&&<p role="status">جارٍ تحميل الوحدات…</p>}
+    {detail?.error&&<Button type="button" variant="outline" disabled={busy||!!draft} onClick={()=>void retryDetail()}>إعادة تحميل الوحدات</Button>}
     {data&&currentId(data)===selected&&data.units.map(u=><div key={u.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
       <div className="min-w-0 break-words"><p className="font-bold">{u.order?u.order+'. ':''}{u.title}</p><p className="text-xs text-slate-500">الفصل {u.semester} — {u.exam?.questions?.length||0} سؤال — {u.exam?._count?.attempts||0} محاولة</p>{scope==='cohort'&&<p className="text-xs">{u.status==='REVIEWED'?'راجعتها الإدارة (غير منشورة)':u.status==='RETURNED'?'معادة للمراجعة':'مسودة غير منشورة'}{u.reviewNote?' — '+u.reviewNote:''}</p>}</div>
       <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={busy||!!draft} onClick={()=>{pinSelection();setError('');setDraft(createDraft(data.program.id,u))}}>تعديل الوحدة وامتحانها</Button><Button type="button" variant="outline" disabled={busy||!!draft||!!u.exam?._count?.attempts} className="text-red-700" onClick={()=>void remove(u)}>حذف الوحدة</Button>{scope==='cohort'&&data.canReview&&<><Button type="button" variant="outline" disabled={busy||!!draft} onClick={()=>void review(u,'review')}>تأكيد المراجعة</Button><Button type="button" variant="outline" disabled={busy||!!draft} onClick={()=>void review(u,'return')}>إعادة المسودة</Button></>}</div>
     </div>)}
+    {scope==='cohort'&&data?.cohortId===selected&&data.canReview===true&&data.planRevision!=null&&data.planRevision>0&&
+      <CohortCurriculumStaging key={JSON.stringify([data.cohortId,data.planRevision])} cohortId={selected} planRevision={data.planRevision}
+        units={data.units} disabled={busy||!!draft} requestIdFor={requestIdFor} submit={stageCurriculum}/>}
     <Dialog open={!!draft} onOpenChange={open=>{if(!open&&!busy){setDraft(null);setError('')}}}>
       <DialogContent className="max-h-[90vh] w-[calc(100%-1rem)] max-w-3xl overflow-y-auto" dir="rtl">
         {draft&&<><DialogHeader><DialogTitle>{draft.unitId?'تعديل حزمة الوحدة':'إضافة وحدة متكاملة'}</DialogTitle><DialogDescription className="leading-6">اكتب جميع عناصر الوحدة بنفسك. راجع الامتحان وإجاباته قبل الحفظ. لا تتغير طريقة التوليد أو صلاحيات الإدارة.</DialogDescription></DialogHeader>

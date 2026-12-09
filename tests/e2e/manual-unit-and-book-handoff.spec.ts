@@ -193,3 +193,99 @@ test('late shared scope cannot stall or retarget a cohort draft already open',as
     await expect(page.getByRole('combobox',{name:'نطاق التأليف',exact:true})).toHaveValue('cohort')
   }finally{release()}
 })
+
+const stagePath='/api/admin/cohort-curriculum'
+const cohortDraftsPath='/api/supervisor/cohort-unit-drafts'
+const reviewedUnitId='590b85e9-0a2a-4b3e-8ed9-63d189c241fa'
+
+for(const mode of ['admin-retry','admin-conflict','admin-conflict-reload-fails','supervisor'] as const){
+  test('cohort curriculum staging on mobile: '+mode,async({page})=>{
+    await page.setViewportSize({width:390,height:844})
+    const program={id:'p-stage',titleAr:'برنامج تجريبي'}
+    const cohort={id:'c-stage',programId:program.id,title:'دفعة الاختبار',planRevision:7,program}
+    const other={...cohort,id:'c-other',title:'دفعة أخرى'}
+    const written:{cohortId:string;planRevision:number;requestId:string;drafts:{id:string;revision:number}[]}[]=[]
+    let reads=0, release!:()=>void
+    const gate=new Promise<void>(resolve=>{release=resolve})
+    const admin=mode!=='supervisor'
+    const conflicts=mode.startsWith('admin-conflict')
+    await page.route(origin+cohortDraftsPath+'*',async route=>{
+      const cohortId=new URL(route.request().url()).searchParams.get('cohortId')
+      if(!cohortId)return route.fulfill({json:{cohorts:[cohort,other]}})
+      const refresh=++reads>1&&conflicts
+      if(reads===2&&mode==='admin-conflict-reload-fails')return route.fulfill({status:503,json:{error:'القائمة غير متاحة'}})
+      const planRevision=refresh?8:7
+      const draft={cohortId,planRevision,id:reviewedUnitId,title:'وحدة راجعتها الإدارة',revision:refresh?'6':'5',status:'REVIEWED',semester:1}
+      return route.fulfill({json:{program,cohortId,planRevision,canReview:admin,books:[],units:[
+        draft,
+        {...draft,id:'6dc8fbfa-bc10-446c-931f-1558f741eb0c',title:'مسودة لم تُراجع',status:'DRAFT'},
+        {...draft,id:'faba910f-00d1-4863-b535-cb82974b47b9',title:'مراجعة بخطة قديمة',planRevision:planRevision-1},
+      ]}})
+    })
+    await page.route(origin+stagePath,async route=>{
+      expect(route.request().method()).toBe('POST')
+      const request=route.request().postDataJSON()
+      written.push(request)
+      if(written.length===1){
+        await gate
+        return route.fulfill({status:conflicts?409:503,json:{error:conflicts?'تغير إصدار الخطة':'تعذر تأكيد الطلب'}})
+      }
+      return route.fulfill({status:conflicts?201:200,json:{ok:true,version:{id:request.requestId,revision:12,activatedAt:null,replayed:mode==='admin-retry'},message:'حُفظ إصدار المنهج للمراجعة النهائية. لم يُنشر للطلاب.'}})
+    })
+    try{
+      await page.route(origin+'/api/supervisor/manual-units',route=>route.fulfill({json:{programs:[]}}))
+      await page.goto(origin+(admin?'/units/cohort-only':'/units'))
+      await expect(page.getByText('وحدة راجعتها الإدارة',{exact:true})).toBeVisible()
+      const panel=page.getByRole('region',{name:'إعداد إصدار منهج الدفعة'})
+      if(!admin){
+        await expect(panel).toHaveCount(0)
+        await expect(page.getByRole('button',{name:'تأكيد المراجعة'})).toHaveCount(0)
+        expect(written).toHaveLength(0)
+        return
+      }
+      await expect(panel).toBeVisible()
+      await expect(panel).toContainText('لا يُنشر للطلاب ولا يؤثر على الدرجات')
+      const overflow=await panel.evaluate(element=>element.scrollWidth>element.clientWidth)
+      expect(overflow).toBe(false)
+      const checks=panel.getByRole('checkbox')
+      await expect(checks).toHaveCount(1)
+      await expect(checks).toHaveAccessibleName('وحدة راجعتها الإدارة (المراجعة 5)')
+      const stage=panel.getByRole('button',{name:'حفظ إصدار للمراجعة النهائية'})
+      await expect(stage).toBeDisabled()
+      await checks.check()
+      await stage.click()
+      await expect.poll(()=>written.length).toBe(1)
+      await expect(stage).toBeDisabled()
+      await expect(checks).toBeDisabled()
+      await expect(page.getByRole('combobox',{name:'الدفعة',exact:true})).toBeDisabled()
+      await expect(page.getByRole('button',{name:'تأكيد المراجعة'}).first()).toBeDisabled()
+      await stage.evaluate((button:HTMLButtonElement)=>button.click())
+      expect(written[0]).toEqual({cohortId:cohort.id,planRevision:7,requestId:expect.stringMatching(/^[0-9a-f-]{36}$/),drafts:[{id:reviewedUnitId,revision:5}]})
+      release()
+      if(conflicts){
+        await expect(page.getByRole('alert')).toContainText('تغير إصدار الخطة')
+        if(mode==='admin-conflict-reload-fails'){
+          await expect(page.getByRole('alert')).toContainText('لم تُحمّل بيانات الدفعة')
+          await expect(panel).toHaveCount(0)
+          await page.getByRole('button',{name:'إعادة تحميل الوحدات'}).click()
+        }
+        await expect(panel).toContainText('خطة الدفعة رقم 8')
+        await expect(checks).not.toBeChecked()
+        await expect(stage).toBeDisabled()
+        expect(reads).toBe(mode==='admin-conflict-reload-fails'?3:2)
+        await expect(checks).toHaveAccessibleName('وحدة راجعتها الإدارة (المراجعة 6)')
+        await checks.check()
+      }else{
+        await expect(page.getByRole('alert')).toContainText('تعذر تأكيد الطلب')
+      }
+      await stage.click()
+      await expect(page.getByRole('status')).toContainText('لم يُنشر للطلاب. رقم إصدار المنهج: 12.')
+      await expect(stage).toBeDisabled()
+      expect(written).toHaveLength(2)
+      if(conflicts){
+        expect(written[1]).toEqual({cohortId:cohort.id,planRevision:8,requestId:expect.any(String),drafts:[{id:reviewedUnitId,revision:6}]})
+        expect(written[1].requestId).not.toBe(written[0].requestId)
+      }else expect(written[1]).toEqual(written[0])
+    }finally{release()}
+  })
+}
