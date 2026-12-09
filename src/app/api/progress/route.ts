@@ -53,8 +53,19 @@ export async function GET(req: NextRequest) {
     })
     if (!program) return NextResponse.json({ error: 'البرنامج غير موجود' }, { status: 404 })
 
+    // Presentation scope only. Do not change the academic denominator or
+    // the official grade/readiness calculations when a book is withheld.
+    const restricted = program.learningPlan?.progressiveMaterialsEnabled === true
+    const visibleBookIds = new Set(program.books.map(b => b.id))
+    const visibleUnits = restricted ? program.units.filter(u => u.sourceBookId && visibleBookIds.has(u.sourceBookId)) : program.units
+    const visibleUnitIds = new Set(visibleUnits.map(u => u.id))
+    const hiddenUnits = program.units.filter(u => !visibleUnitIds.has(u.id))
+    const hiddenExamIds = new Set(hiddenUnits.flatMap(u => u.exam ? [u.exam.id] : []))
+    const hiddenTitles = new Set(hiddenUnits.flatMap(u => [u.title, ...(u.exam ? [u.exam.title] : [])]).filter(Boolean))
+    const redactTitles = (titles: string[]) => titles.map(title => hiddenTitles.has(title) ? 'مادة دراسية لم تتح إتاحتها بعد' : title)
+    const redactMissing = (titles: string[]) => titles.map(title => [...hiddenTitles].some(hidden => title === 'اختبار وحدة: ' + hidden || title === hidden) ? 'اختبار وحدة لم تتح إتاحتها بعد' : title)
     // أفضل محاولة لكل اختبار
-    const examIds = program.units.map((u) => u.exam?.id).filter(Boolean) as string[]
+    const examIds = visibleUnits.map((u) => u.exam?.id).filter(Boolean) as string[]
     const attempts = examIds.length
       ? await db.examAttempt.findMany({
           where: { userId: user.id, examId: { in: examIds } },
@@ -88,7 +99,7 @@ export async function GET(req: NextRequest) {
       }),
       db.programExam.count({ where: { programId, status: 'REVIEW' } }),
       db.book.count({ where: { programId, ...visibleStudyBooks(user.id) } }),
-      db.bookKnowledgeItem.count({ where: { programId } }),
+      db.bookKnowledgeItem.count({ where: { programId, ...(restricted ? { bookId: { in: [...visibleBookIds] } } : {}) } }),
     ])
 
     const examMeta = await Promise.all(
@@ -197,8 +208,8 @@ export async function GET(req: NextRequest) {
         category: program.category,
         hours: program.hours,
         price: program.price,
-        unitsCount: program.units.length,
-        units: program.units.map((u) => ({ id: u.id, order: u.order, title: u.title })),
+        unitsCount: visibleUnits.length,
+        units: visibleUnits.map((u) => ({ id: u.id, order: u.order, title: u.title })),
         books: program.books.map((b) => ({
           id: b.id,
           title: b.title,
@@ -221,8 +232,8 @@ export async function GET(req: NextRequest) {
           note: program.curriculumPreparationNote,
           counts: {
             books: booksCount,
-            units: program.units.length,
-            unitsWithObjectives: program.units.filter((u) => Boolean(u.objectives && String(u.objectives).trim().length > 8)).length,
+            units: visibleUnits.length,
+            unitsWithObjectives: visibleUnits.filter((u) => Boolean(u.objectives && String(u.objectives).trim().length > 8)).length,
             knowledgeItems: knowledgeCount,
             readyExams: readyExams.length,
             reviewExams: reviewCount,
@@ -242,12 +253,12 @@ export async function GET(req: NextRequest) {
         earned: grade.progressScore,
         complete: grade.score !== null,
         components: grade.components,
-        missing: grade.missing,
+        missing: restricted ? redactMissing(grade.missing) : grade.missing,
         weightSource: grade.weightSource,
         weightWarning: grade.weightWarning || null,
       },
       semesterTracking,
-      completedUnits,
+      completedUnits: restricted ? completedUnits.filter(id => visibleUnitIds.has(id)) : completedUnits,
       booksCount,
       finalExam,
       pendingReviewExams: reviewCount,
@@ -255,11 +266,13 @@ export async function GET(req: NextRequest) {
       semesterExams: semesterExams.map((exam, examIndex) => {
         const requiredAmount = exam.semester >= 2 ? tuitionPlan?.finalRequired ?? 0 : tuitionPlan?.halfRequired ?? 0
         const allowed = !tuitionPlan || tuitionPlan.totalTuition <= 0 || (exam.semester >= 2 ? tuitionPlan.secondSemesterAllowed : tuitionPlan.firstSemesterAllowed)
+        const readiness = semesterReadiness.find((r) => r.semester === exam.semester) || null
+        const brief = decisionBriefs[examIndex] ?? null
         return {
           ...exam,
-          readiness: semesterReadiness.find((r) => r.semester === exam.semester) || null,
+          readiness: restricted && readiness ? { ...readiness, missingUnitExams: readiness.missingUnitExams.filter(u => !hiddenExamIds.has(u.id)) } : readiness,
           progression: progressionBySemester.get(exam.semester) ?? { open: false, reasons: ['تعذر التحقق من حالة الفصل السابق'] },
-          decisionBrief: decisionBriefs[examIndex] ?? null,
+          decisionBrief: restricted && brief ? { ...brief, units: { ...brief.units, missingTitles: redactTitles(brief.units.missingTitles) } } : brief,
           activityWindow: activityByExam.get(exam.id) ?? { open: false, message: 'تعذر التحقق من نافذة الفصل.', canResume: false },
           tuitionGate: {
             allowed,
@@ -276,7 +289,7 @@ export async function GET(req: NextRequest) {
           },
         }
       }),
-      units: program.units.map((u) => ({
+      units: visibleUnits.map((u) => ({
         id: u.id,
         order: u.order,
         semester: u.semester,
