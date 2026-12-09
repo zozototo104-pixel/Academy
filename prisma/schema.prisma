@@ -729,6 +729,8 @@ model LearningCohortRefundRequest {
   // Non-null only for confirmed $0 refund requests (no tuition Payment rows to claim),
   // preventing duplicate $0 requests for the same cohort + registration.
   zeroClaimKey String? @unique
+  // Exact trimmed external reference. Nullable for historical audit-only payouts.
+  payoutReference String? @unique
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   claims LearningCohortRefundPaymentClaim[]

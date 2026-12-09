@@ -77,6 +77,53 @@ function handle(error: unknown) {
   console.error('learning-cohort request failed', error)
   return fail('تعذر تنفيذ العملية', 500)
 }
+type RefundPayoutEvidence = { id: string; cohortId: string | null; programId: string; status: string; dueCents: number; currency: string }
+
+function readScopedLegacyPayout(details: string | null, refund: RefundPayoutEvidence): { reference: string; amountsMatch: boolean } | null {
+  if (!details || refund.status !== 'PAID') return null
+  try {
+    const event = JSON.parse(details) as Record<string, unknown> | null
+    if (!event || event.cohortId !== refund.cohortId || event.programId !== refund.programId ||
+        event.previousStatus !== 'APPROVED' || event.nextStatus !== 'PAID') return null
+    const reference = typeof event.payoutReference === 'string' ? event.payoutReference.trim() : ''
+    return reference.length && reference.length <= 160
+      ? { reference, amountsMatch: event.paidCents === refund.dueCents && event.dueCents === refund.dueCents && event.currency === refund.currency }
+      : null
+  } catch { return null }
+}
+
+function readLegacyPayoutEvidence(details: string | null, refund: RefundPayoutEvidence): string | null {
+  const evidence = readScopedLegacyPayout(details, refund)
+  return evidence?.amountsMatch ? evidence.reference : null
+}
+
+async function legacyPayoutAlreadyUsed(tx: Prisma.TransactionClient, reference: string, refundId: string) {
+  // The contains filter narrows candidates; only an exact trimmed field value
+  // linked to a real, already-PAID refund can block the operation. Evidence
+  // that disagrees about amount/currency requires reconciliation.
+  const logs = await tx.auditLog.findMany({
+    where: { entity: 'LearningCohortRefundRequest', action: 'LEARNING_COHORT_REFUND_PAID',
+      entityId: { not: refundId }, details: { contains: JSON.stringify(reference).slice(1, -1) } },
+    select: { entityId: true, details: true },
+  })
+  const ids = [...new Set(logs.flatMap(log => log.entityId ? [log.entityId] : []))]
+  if (!ids.length) return false
+  const refunds = await tx.learningCohortRefundRequest.findMany({
+    where: { id: { in: ids }, status: 'PAID', payoutReference: null },
+    select: { id: true, cohortId: true, programId: true, status: true, dueCents: true, currency: true },
+  })
+  const scoped = new Map(refunds.map(refund => [refund.id, refund]))
+  let duplicate = false
+  for (const log of logs) {
+    const refund = log.entityId && scoped.get(log.entityId)
+    const evidence = refund ? readScopedLegacyPayout(log.details, refund) : null
+    if (evidence?.reference !== reference) continue
+    if (!evidence.amountsMatch) throw new CohortError('مرجع الصرف مرتبط بسجل مصروف لا يتطابق مبلغه أو عملته؛ راجع السجل المالي قبل التوثيق', 409)
+    duplicate = true
+  }
+  return duplicate
+}
+
 function snapshot(plan: { revision: number; startPolicy: 'IMMEDIATE' | 'DATE' | 'MINIMUM' | 'MANUAL'; minimumStudents: number | null; maximumStudents: number | null; plannedStartAt: Date | null }) {
   return { planRevision: plan.revision, startPolicy: plan.startPolicy, minimumStudents: plan.minimumStudents, maximumStudents: plan.maximumStudents, plannedStartAt: plan.plannedStartAt }
 }
@@ -147,7 +194,7 @@ export async function GET(req: NextRequest) {
                 orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
                 skip: (refundPage.data - 1) * historyPageSize,
                 take: historyPageSize,
-                select: { id: true, cohortId: true, userId: true, enrollmentId: true, admissionId: true, dueCents: true, currency: true, dueBy: true, status: true, reason: true, createdAt: true },
+                select: { id: true, cohortId: true, userId: true, enrollmentId: true, admissionId: true, dueCents: true, currency: true, dueBy: true, status: true, reason: true, createdAt: true, programId: true, payoutReference: true },
               },
               waitingHistory: {
                 where: releasedWaitingWhere,
@@ -174,7 +221,7 @@ export async function GET(req: NextRequest) {
     })).map(e => e.userId) : [])
     const blockedMembers = await cohortRefundBlockedUsers(db, programId, rows.flatMap(row => row.members.map(m => m.enrollment.userId)))
     const paidBlockedMembers = await cohortPaidRefundBlockedEnrollments(db, programId, rows.flatMap(row => row.members.map(m => m.enrollment)))
-    type RawRefundRow = { id: string; cohortId: string | null; userId: string; enrollmentId: string | null; admissionId: string | null; dueCents: number; currency: string; dueBy: Date | null; status: string; reason: string; createdAt: Date }
+    type RawRefundRow = { id: string; cohortId: string | null; programId: string; payoutReference: string | null; userId: string; enrollmentId: string | null; admissionId: string | null; dueCents: number; currency: string; dueBy: Date | null; status: string; reason: string; createdAt: Date }
     const allAdminRefunds: RawRefundRow[] = isAdmin
       ? rows.flatMap(row => ('refundRequests' in row ? ((row as unknown as { refundRequests?: RawRefundRow[] }).refundRequests ?? []) : []))
       : []
@@ -184,7 +231,7 @@ export async function GET(req: NextRequest) {
     if (isAdmin && allAdminRefunds.length) {
       const refundUserIds = [...new Set(allAdminRefunds.map(r => r.userId).filter(Boolean))]
       const refundAdmissionIds = [...new Set(allAdminRefunds.map(r => r.admissionId).filter((v): v is string => Boolean(v)))]
-      const paidRefundIds = [...new Set(allAdminRefunds.filter(r => r.status === 'PAID').map(r => r.id))]
+      const paidRefundIds = [...new Set(allAdminRefunds.filter(r => r.status === 'PAID' && !r.payoutReference).map(r => r.id))]
       const [refundUsers, refundAdmissions, payoutLogs] = await Promise.all([
         refundUserIds.length ? db.user.findMany({ where: { id: { in: refundUserIds } }, select: { id: true, name: true } }) : [],
         refundAdmissionIds.length ? db.admissionApplication.findMany({ where: { id: { in: refundAdmissionIds } }, select: { id: true, reference: true } }) : [],
@@ -198,27 +245,23 @@ export async function GET(req: NextRequest) {
       ])
       for (const u of refundUsers) if (u.name?.trim()) refundUserNames.set(u.id, u.name)
       for (const a of refundAdmissions) if (a.reference?.trim()) refundAdmissionRefs.set(a.id, a.reference)
+      const refundsById = new Map(allAdminRefunds.map(refund => [refund.id, refund]))
       for (const log of payoutLogs) {
-        if (!log.entityId || refundPayoutRefs.has(log.entityId) || !log.details) continue
-        try {
-          const parsedDetails = JSON.parse(log.details) as { payoutReference?: unknown }
-          if (typeof parsedDetails?.payoutReference === 'string' && parsedDetails.payoutReference.trim()) {
-            refundPayoutRefs.set(log.entityId, parsedDetails.payoutReference.trim())
-          }
-        } catch {
-          // Ignore malformed audit details without guessing a payout reference.
-        }
+        if (!log.entityId || refundPayoutRefs.has(log.entityId)) continue
+        const refund = refundsById.get(log.entityId)
+        const reference = refund && readLegacyPayoutEvidence(log.details, refund)
+        if (reference) refundPayoutRefs.set(log.entityId, reference)
       }
     }
     const cohorts = rows.map((row) => {
       const { members: allMembers, waitingRegistrations, amendments, ...rest } = row
       const rawRefunds = isAdmin && 'refundRequests' in rest ? ((rest as unknown as { refundRequests?: RawRefundRow[] }).refundRequests ?? []) : undefined
       const refundRequests = isAdmin
-        ? (rawRefunds ?? []).map(({ userId, ...item }) => ({
+        ? (rawRefunds ?? []).map(({ userId, programId: _programId, payoutReference, ...item }) => ({
             ...item,
             studentName: refundUserNames.get(userId) ?? null,
             admissionReference: item.admissionId ? (refundAdmissionRefs.get(item.admissionId) ?? null) : null,
-            payoutReference: item.status === 'PAID' ? (refundPayoutRefs.get(item.id) ?? null) : null,
+            payoutReference: item.status === 'PAID' ? (payoutReference ?? refundPayoutRefs.get(item.id) ?? null) : null,
           }))
         : undefined
       const waitingHistoryRows = isAdmin && 'waitingHistory' in rest
@@ -347,16 +390,32 @@ export async function PATCH(req: NextRequest) {
         })
         if (!row) throw new CohortError('طلب الاسترداد غير موجود', 404)
         const allowed = row.status === 'REQUESTED' ? ['APPROVED','REJECTED'] : row.status === 'APPROVED' ? ['PAID','REJECTED'] : []
-        if (!allowed.includes(input.decision)) throw new CohortError('انتقال حالة الاسترداد غير مسموح أو سبق البت فيه', 409)
-        if (input.decision === 'PAID') {
+        let payoutReference: string | undefined
+        if (input.decision === 'PAID' && (row.status === 'APPROVED' || row.status === 'PAID')) {
           if (!input.payoutReference || input.paidCents !== row.dueCents || input.currency !== row.currency) throw new CohortError('وثّق مرجع الصرف الفعلي والمبلغ والعملة المطابقين للطلب', 400)
+          payoutReference = input.payoutReference
+          if (row.status === 'PAID') {
+            const logs = row.payoutReference ? [] : await tx.auditLog.findMany({
+              where: { entity: 'LearningCohortRefundRequest', entityId: row.id, action: 'LEARNING_COHORT_REFUND_PAID' }, select: { details: true },
+            })
+            const historical = [...new Set(logs.flatMap(log => readScopedLegacyPayout(log.details, row)?.reference ?? []))]
+            const inconsistent = logs.some(log => {
+              const evidence = readScopedLegacyPayout(log.details, row)
+              return evidence && !evidence.amountsMatch
+            })
+            if (inconsistent || (row.payoutReference ?? (historical.length === 1 ? historical[0] : null)) !== payoutReference) throw new CohortError('الطلب مصروف مسبقًا بمرجع مختلف أو يتطلب مراجعة سجل الصرف', 409)
+            return tx.learningCohort.findUniqueOrThrow({ where: { id: cohort.id } })
+          }
           if (row.claims.some(claim => claim.currency !== row.currency) || row.claims.reduce((sum, claim) => sum + claim.amountCents, 0) !== row.dueCents) throw new CohortError('أصول مبلغ الاسترداد غير مطابقة؛ راجع السجل المالي', 409)
-        } else if (input.payoutReference !== undefined || input.paidCents !== undefined || input.currency !== undefined) {
+          const owner = await tx.learningCohortRefundRequest.findUnique({ where: { payoutReference }, select: { id: true } })
+          if (owner || await legacyPayoutAlreadyUsed(tx, payoutReference, row.id)) throw new CohortError('مرجع الصرف موثّق لطلب استرداد آخر', 409)
+        } else if (input.decision !== 'PAID' && (input.payoutReference !== undefined || input.paidCents !== undefined || input.currency !== undefined)) {
           throw new CohortError('بيانات الصرف تخص توثيق الصرف فقط', 400)
         }
+        if (!allowed.includes(input.decision)) throw new CohortError('انتقال حالة الاسترداد غير مسموح أو سبق البت فيه', 409)
         const changed = await tx.learningCohortRefundRequest.updateMany({
           where: { id: row.id, status: row.status },
-          data: { status: input.decision, ...(input.decision === 'REJECTED' ? { zeroClaimKey: null } : {}) },
+          data: { status: input.decision, ...(payoutReference ? { payoutReference } : {}), ...(input.decision === 'REJECTED' ? { zeroClaimKey: null } : {}) },
         })
         if (changed.count !== 1) throw new CohortError('تغيرت حالة الطلب؛ حدّث الصفحة', 409)
         // Rejected requests never consumed the money. Retain their claim evidence
