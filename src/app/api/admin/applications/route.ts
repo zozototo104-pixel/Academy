@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import type { Payment } from '@prisma/client'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { audit, notify } from '@/lib/notify'
@@ -8,6 +9,10 @@ import { randomBytes } from 'crypto'
 import { createRepresentativeQrToken, hashRepresentativeVerifier, normalizeRepresentativeSlug } from '@/lib/academy-representatives'
 import { emailAgentInvoice, emailRepresentativeOnboardingInvitation } from '@/lib/mailer'
 import { accreditationHolderName, accreditationCategoryInvoiceSettled, hasRevokedAccreditationCertificate, selectResumeCategoryInvoice } from '@/lib/accreditation-certificate'
+
+type ResumeCategoryInvoice = Pick<Payment,
+  'id' | 'invoiceNo' | 'status' | 'amount' | 'amountCents' | 'description' | 'createdAt'
+>
 
 const ACC_TYPE_LABEL: Record<string, string> = {
   COMPANY: 'اعتماد هيئة تدريبية (شركة/مؤسسة/مركز)',
@@ -238,12 +243,12 @@ export async function PATCH(req: NextRequest) {
           // يصدر شهادة جديدة فيبعث اعتماداً مسحوباً بلا قرار مستقل.
           return { error: 'شهادة اعتماد هذا الطلب ملغاة — لا تُستأنف بزر القبول العادي، وإعادة الاعتماد تحتاج قراراً مستقلاً أو طلباً جديداً', status: 409 }
         }
-        const liveInvoices = await tx.payment.findMany({
+        const liveInvoices: ResumeCategoryInvoice[] = await tx.payment.findMany({
           where: { agentId: id, purpose: 'ACCREDITATION', status: { notIn: ['CANCELLED', 'REFUNDED'] } },
           select: { id: true, invoiceNo: true, status: true, amount: true, amountCents: true, description: true, createdAt: true },
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         })
-        const liveInvoice: any = selectResumeCategoryInvoice(liveInvoices)
+        const liveInvoice = selectResumeCategoryInvoice(liveInvoices)
         // قاعدة رسمية: لا قبول اعتماد قبل سداد رسوم تقديم الاعتماد (من الإعدادات)
         // أو إعفائها المعتمد — كما في بوابة قبول الطالب (PAID أو WAIVED).
         const feeSettled = await tx.payment.findFirst({
@@ -458,7 +463,7 @@ export async function PATCH(req: NextRequest) {
             ? `تم اعتماد وكالتك بنطاق ${app.territory || app.country}. رقم العقد ${contractNo} — العمولة ${updated.commissionRate ?? app.commissionRate}% ومستحقات اللجان ${updated.committeeFee ?? app.committeeFee}$ لكل بحث. ${representativeOnboardingLink ? `يرجى استكمال ملف ممثل الأكاديمية ورفع السيرة والصورة والملفات عبر الرابط: ${representativeOnboardingLink}` : 'راجع بوابة الوكيل.'}`
             : categoryInvoice
               ? `تم قبول اعتماد ${app.orgName}. سدد رسوم الفئة (${categoryInvoice.amount}$) — فاتورة ${categoryInvoice.invoiceNo} — لتُصدر شهادة الاعتماد تلقائياً بعد السداد.`
-              : `تم إصدار شهادة الاعتماد رقم ${certSerial} باسم ${app.orgName}. راجع تبويب بوابتك أو صفحة التحقق.`,
+              : `تم إصدار شهادة الاعتماد رقم ${certSerial} باسم ${accreditationHolderName(updated)}. راجع تبويب بوابتك أو صفحة التحقق.`,
           'agent'
         )
       } else if (status === 'REJECTED') {

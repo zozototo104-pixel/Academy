@@ -812,6 +812,8 @@ describe('application-submission reorganization', () => {
     expect(createdCertificates).toHaveLength(1)
     expect(emailInvoices).toHaveLength(0)
     expect(createdPayments).toHaveLength(2)
+    expect(createdCertificates[0].holderName).toBe('Test Rep')
+    expect(notifies.at(-1)?.[3]).toContain(`باسم ${createdCertificates[0].holderName}.`)
     // إعفاء متناقض أقدم + مسوّاة: المسوّاة تفوز ولا يُحال للمراجعة
     createdPayments = [
       { id: 'pay-bad', agentId: 'app1', purpose: 'ACCREDITATION', status: 'WAIVED', invoiceNo: 'INV-BAD', amount: 350, amountCents: 0, createdAt: '2026-12-01', description: 'رسوم' },
