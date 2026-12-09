@@ -562,9 +562,33 @@ model LearningCohort {
   releasedMaterials LearningMaterialMilestone[]
   refundRequests LearningCohortRefundRequest[]
   waitingHistory LearningCohortWaitingHistory[]
+  manualUnitDrafts CohortManualUnitDraft[]
 
   @@unique([programId, title])
   @@index([programId, status])
+}
+
+
+// Staged human-authored unit package, never queried by student curriculum or
+// grading until an approved cohort curriculum version can be activated.
+model CohortManualUnitDraft {
+  id String @id
+  cohortId String
+  cohort LearningCohort @relation(fields: [cohortId], references: [id], onDelete: Restrict)
+  planRevision Int
+  revision Int @default(1)
+  payload String
+  status String @default("DRAFT")
+  createdById String
+  updatedById String
+  reviewedById String?
+  reviewNote String?
+  reviewedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([cohortId, status])
+  @@index([cohortId, planRevision])
 }
 
 // One independently versioned appointment per cohort. Null means revoked; history is in AuditLog.
