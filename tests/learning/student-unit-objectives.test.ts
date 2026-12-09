@@ -15,7 +15,10 @@ mock.module('@/lib/db', () => ({ db: {
   unit: { findUnique: async () => ({ id: 'unit-1', order: 1, semester: 1, programId: 'program-1',
     program: { id: 'program-1', titleAr: 'برنامج', slug: 'program', category: 'DIPLOMA' },
     title: 'درس', summary: 'ملخص', content: JSON.stringify(content), objectives: raw, exam: null }) },
-  enrollment: { findUnique: async () => enrollmentStatus ? { id: 'enrollment-1', status: enrollmentStatus } : null },
+  // Include the program relation returned by the real enrollment query.
+  enrollment: { findUnique: async () => enrollmentStatus
+    ? { id: 'enrollment-1', status: enrollmentStatus, program: { learningPlan: null } }
+    : null },
   book: { findMany: findBooks }, programExam: { findMany: async () => [] },
 } }))
 mock.module('@/lib/tuition-installments', () => ({ getStudentTuitionPlan: async () => null }))
