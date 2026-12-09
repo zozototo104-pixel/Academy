@@ -5,6 +5,7 @@ import { db } from '@/lib/db'
 import { requireSupervisor, type SupervisorActor } from '@/lib/supervisor-scope'
 import { cohortManualUnitPackage, type CohortManualUnitPackage } from '@/lib/manual-unit-package'
 import { canPublishUnitExamFromQuestions } from '@/lib/unit-exam-policy'
+import { captureCohortDraftSourceEvidence, cohortDraftSourceStillCurrent } from '@/lib/cohort-draft-source-evidence'
 import { unitMutationConflict } from '@/lib/unit-deletion-protection'
 
 export const runtime='nodejs'
@@ -49,7 +50,7 @@ async function lockedScope(tx:Prisma.TransactionClient,actor:SupervisorActor,coh
 function booksScope(cohortId:string,programId:string):Prisma.BookWhereInput {
   return {programId,OR:[
     {program:{learningPlan:{progressiveMaterialsEnabled:false}}},
-    {learningMilestones:{some:{status:'CONFIRMED',releasedAt:{not:null},OR:[{releaseCohortId:cohortId},{releaseCohortId:null}]}}},
+    {learningMilestones:{some:{programId,status:'CONFIRMED',releasedAt:{not:null},OR:[{releaseCohortId:cohortId},{releaseCohortId:null}]}}},
   ]}
 }
 const view=(row:{id:string;cohortId:string;planRevision:number;revision:number;status:string;payload:string;reviewNote:string|null;updatedAt:Date})=>{
@@ -62,8 +63,8 @@ const audit=(tx:Prisma.TransactionClient,actor:SupervisorActor,id:string,action:
 const revisionSchema=z.string().regex(/^[1-9][0-9]{0,8}$/)
 const reviewSchema=z.object({cohortId:z.string().min(1).max(128),unitId:z.string().uuid(),expectedRevision:revisionSchema,action:z.enum(['review','return']),note:z.string().trim().max(2000).default('')})
 const removeSchema=z.object({cohortId:z.string().min(1).max(128),unitId:z.string().uuid(),expectedRevision:revisionSchema,confirmCascade:z.literal(true)})
-function canonicalPayload(p:CohortManualUnitPackage){
-  return JSON.stringify({...p,unitId:undefined,expectedRevision:undefined})
+function canonicalPayload(p:CohortManualUnitPackage,sourceEvidence:Awaited<ReturnType<typeof captureCohortDraftSourceEvidence>>){
+  return JSON.stringify({...p,unitId:undefined,expectedRevision:undefined,_sourceEvidence:sourceEvidence??undefined})
 }
 async function lockDraft(tx:Prisma.TransactionClient,cohortId:string,id:string,expectedRevision:string){
   await tx.$queryRaw`SELECT "id" FROM "CohortManualUnitDraft" WHERE "id" = ${id} AND "cohortId" = ${cohortId} FOR UPDATE`
@@ -102,22 +103,30 @@ export async function POST(req:NextRequest){
       if(c.planRevision!==p.planRevision)throw new DraftError('تغير إصدار خطة الدفعة؛ أعد المراجعة')
       if(p.semester>(c.plan.program.semestersCount||2))throw new DraftError('الفصل خارج البرنامج',400)
       if(p.guide.sourceKnowledgeIds.length)throw new DraftError('استخدم مراجع الصفحات اليدوية؛ لا تربط معرفات بنك المعرفة من هذه المسودة',400)
-      if(p.sourceBookId&&!await tx.book.findFirst({where:{id:p.sourceBookId,...booksScope(c.id,c.programId),AND:[{OR:[{semester:null},{semester:p.semester}]}]},select:{id:true}}))throw new DraftError('الكتاب غير متاح لهذه الدفعة والفصل',400)
-      const payload=canonicalPayload(p)
+      // A lost CREATE acknowledgement must not bind an old request to a different release.
+      if(!p.unitId){
+        const existing=await tx.cohortManualUnitDraft.findUnique({where:{id:p.requestId}})
+        if(existing){
+          if(existing.cohortId!==c.id||existing.createdById!==actor.id)throw new DraftError('معرف طلب مستخدم سابقًا لبيانات مختلفة')
+          const raw:unknown=JSON.parse(existing.payload)
+          const prior=cohortManualUnitPackage.safeParse(raw)
+          if(!prior.success||canonicalPayload(prior.data,null)!==canonicalPayload(p,null)||
+            !await cohortDraftSourceStillCurrent(tx,p,raw))throw new DraftError('تغيرت بيانات الطلب أو مصدره؛ أعد فتح المسودة قبل تعديلها')
+          return existing
+        }
+      }
+      const sourceEvidence=await captureCohortDraftSourceEvidence(tx,p)
+      if(p.sourceBookId&&!sourceEvidence)throw new DraftError('الكتاب غير متاح لهذه الدفعة والفصل',400)
+      const payload=canonicalPayload(p,sourceEvidence)
       if(p.unitId){
         const row=await lockDraft(tx,c.id,p.unitId,p.expectedRevision!)
         if(row.planRevision!==c.planRevision)throw new DraftError('هذه المسودة تخص إصدارًا سابقًا من خطة الدفعة')
         const updated=await tx.cohortManualUnitDraft.update({where:{id:row.id},data:{payload,revision:{increment:1},status:'DRAFT',updatedById:actor.id,reviewNote:null,reviewedAt:null,reviewedById:null}})
-        await audit(tx,actor,row.id,'COHORT_UNIT_DRAFT_UPDATED',{cohortId:c.id,planRevision:c.planRevision,revision:updated.revision,examReviewed:true})
+        await audit(tx,actor,row.id,'COHORT_UNIT_DRAFT_UPDATED',{cohortId:c.id,planRevision:c.planRevision,revision:updated.revision,examReviewed:true,sourceEvidence})
         return updated
       }
-      const existing=await tx.cohortManualUnitDraft.findUnique({where:{id:p.requestId}})
-      if(existing){
-        if(existing.cohortId!==c.id||existing.createdById!==actor.id||existing.payload!==payload)throw new DraftError('معرف طلب مستخدم سابقًا لبيانات مختلفة')
-        return existing
-      }
       const row=await tx.cohortManualUnitDraft.create({data:{id:p.requestId,cohortId:c.id,planRevision:c.planRevision,payload,createdById:actor.id,updatedById:actor.id}})
-      await audit(tx,actor,row.id,'COHORT_UNIT_DRAFT_CREATED',{cohortId:c.id,planRevision:c.planRevision,examReviewed:true})
+      await audit(tx,actor,row.id,'COHORT_UNIT_DRAFT_CREATED',{cohortId:c.id,planRevision:c.planRevision,examReviewed:true,sourceEvidence})
       return row
     },{isolationLevel:'Serializable',timeout:30000})
     return NextResponse.json({ok:true,unit:view(saved),message:'حُفظت حزمة الدفعة للمراجعة. لم تُنشر للطلاب ولم تدخل في متطلبات الدرجات.'},{headers})
@@ -135,6 +144,12 @@ export async function PATCH(req:NextRequest){
       const c=await lockedScope(tx,actor,p.cohortId)
       const draft=await lockDraft(tx,c.id,p.unitId,p.expectedRevision)
       if(draft.planRevision!==c.planRevision)throw new DraftError('هذه المسودة تخص إصدارًا سابقًا من الخطة')
+      if(p.action==='review'){
+        const raw:unknown=JSON.parse(draft.payload)
+        const saved=cohortManualUnitPackage.safeParse(raw)
+        if(!saved.success||!await cohortDraftSourceStillCurrent(tx,{cohortId:c.id,programId:c.programId,semester:saved.data.semester,sourceBookId:saved.data.sourceBookId},raw))
+          throw new DraftError('تغير مصدر المسودة أو إتاحته؛ أعدها للتعديل ثم احفظ المصدر الحالي قبل المراجعة.')
+      }
       const updated=await tx.cohortManualUnitDraft.update({where:{id:draft.id},data:{status:p.action==='review'?'REVIEWED':'RETURNED',revision:{increment:1},reviewedById:actor.id,reviewedAt:new Date(),reviewNote:p.note||null}})
       await audit(tx,actor,draft.id,'COHORT_UNIT_DRAFT_'+updated.status,{cohortId:c.id,revision:updated.revision,note:p.note})
       return updated

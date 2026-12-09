@@ -4,21 +4,35 @@ import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {createRequire} from 'node:module'
 
-test('manual unit rows stay aligned after deleting non-final rows and review is reset by edits; book delivery retains identity on retry',async({page})=>{
-  test.setTimeout(120_000)
-  const dir=mkdtempSync(join(process.cwd(),'.manual-unit-book-browser-'))
-  const origin='http://localhost:8126'
-  try{
-    const entry=join(dir,'fixture.tsx'),output=join(dir,'fixture.js')
-    writeFileSync(entry,`import {createRoot} from 'react-dom/client'
+const origin='http://localhost:8126'
+let dir:string,script:string,css:string
+test.beforeAll(async()=>{
+  dir=mkdtempSync(join(process.cwd(),'.manual-unit-book-browser-'))
+  const entry=join(dir,'fixture.tsx'),output=join(dir,'fixture.js')
+  writeFileSync(entry,`import {createRoot} from 'react-dom/client'
 import {ManualUnitWorkspace} from '@/components/aact/ManualUnitWorkspace'
 import {BookSubmissionWorkspace} from '@/components/aact/BookSubmissionWorkspace'
-createRoot(document.getElementById('root')!).render(location.pathname==='/units'?<ManualUnitWorkspace/>:<BookSubmissionWorkspace admin={location.pathname==='/admin'}/>)`)
-    execFileSync('bun',['build',entry,'--target=browser','--format=esm','--define','process.env.NODE_ENV="production"','--outfile='+output])
-    const script=readFileSync(output,'utf8')
-    const requireModule=createRequire(join(process.cwd(),'package.json')),tailwind=requireModule('@tailwindcss/postcss')
-    const cssPath=join(process.cwd(),'src/app/globals.css')
-    const css=(await requireModule('postcss')([(tailwind.default??tailwind)({base:process.cwd()})]).process(readFileSync(cssPath,'utf8'),{from:cssPath})).css
+createRoot(document.getElementById('root')!).render(location.pathname.startsWith('/units')?<ManualUnitWorkspace cohortOnly={location.pathname==='/units/cohort-only'}/>:<BookSubmissionWorkspace admin={location.pathname==='/admin'}/>)`)
+  execFileSync('bun',['build',entry,'--target=browser','--format=esm','--define','process.env.NODE_ENV="production"','--outfile='+output])
+  script=readFileSync(output,'utf8')
+  const requireModule=createRequire(join(process.cwd(),'package.json')),tailwind=requireModule('@tailwindcss/postcss')
+  const cssPath=join(process.cwd(),'src/app/globals.css')
+  css=(await requireModule('postcss')([(tailwind.default??tailwind)({base:process.cwd()})]).process(readFileSync(cssPath,'utf8'),{from:cssPath})).css
+})
+test.afterAll(()=>{if(dir)rmSync(dir,{recursive:true,force:true})})
+test.beforeEach(async({page})=>{
+  await page.route('**/*',async route=>{
+    const u=new URL(route.request().url())
+    if(u.origin!==origin)return route.abort()
+    if(['/units','/units/cohort-only','/staff','/admin'].includes(u.pathname))return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/fixture.css"><main id="root"></main><script type="module" src="/fixture.js"></script></html>'})
+    if(u.pathname==='/fixture.js')return route.fulfill({contentType:'application/javascript',body:script})
+    if(u.pathname==='/fixture.css')return route.fulfill({contentType:'text/css',body:css})
+    if(u.pathname==='/favicon.ico')return route.fulfill({status:204})
+    return route.abort()
+  })
+})
+test('manual unit rows stay aligned after deleting non-final rows and review is reset by edits; book delivery retains identity on retry',async({page})=>{
+  test.setTimeout(120_000)
     const program={id:'p',titleAr:'برنامج اختبار',semestersCount:2}
     const unit={id:'u',revision:'r1',order:1,semester:1,sourceBookId:null,title:'وحدة اختبار',summary:'ملخص',objectives:'["هدف"]',
       content:JSON.stringify([{heading:'المحور الأول',body:'شرح أول',pageRefs:['11']},{heading:'المحور الثاني',body:'شرح ثان',pageRefs:['22']}]),
@@ -27,13 +41,9 @@ createRoot(document.getElementById('root')!).render(location.pathname==='/units'
     let saved:any=null,submission:any=null,firstComplete=true
     const writes:any[]=[],chunks=new Map<number,Buffer>()
     const sample=Buffer.from('Manual resource.\n'.repeat(350000))
-    await page.route('**/*',async route=>{
+    await page.route(origin+'/api/**',async route=>{
       const u=new URL(route.request().url())
       if(u.origin!==origin)return route.abort()
-      if(['/units','/staff','/admin'].includes(u.pathname))return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/fixture.css"><main id="root"></main><script type="module" src="/fixture.js"></script></html>'})
-      if(u.pathname==='/fixture.js')return route.fulfill({contentType:'application/javascript',body:script})
-      if(u.pathname==='/fixture.css')return route.fulfill({contentType:'text/css',body:css})
-      if(u.pathname==='/favicon.ico')return route.fulfill({status:204})
       if(u.pathname==='/api/supervisor/cohort-unit-drafts')return route.fulfill({json:{cohorts:[]}})
       if(u.pathname==='/api/supervisor/manual-units'){
         if(route.request().method()==='GET')return route.fulfill({json:u.searchParams.has('programId')?{program,units:[unit],books:[]}:{programs:[program]}})
@@ -113,5 +123,73 @@ createRoot(document.getElementById('root')!).render(location.pathname==='/units'
     await page.getByRole('button',{name:'تأكيد الاستلام'}).click()
     await expect(page.getByText('استلمته الإدارة',{exact:true})).toBeVisible()
     await expect(page.getByRole('button',{name:'تأكيد الاستلام'})).toHaveCount(0)
-  }finally{rmSync(dir,{recursive:true,force:true})}
+})
+
+for(const mode of ['shared-available','cohort-available','cohort-only'] as const){
+  test('manual authoring keeps its authorized scope: '+mode,async({page})=>{
+    const shared=mode==='shared-available',cohortOnly=mode==='cohort-only'
+    const program={id:'program-1',titleAr:'برنامج التأليف'}
+    const cohort={id:'cohort-1',title:'دفعة التأليف',program,programId:program.id,planRevision:4}
+    const requests:string[]=[]
+    const fail=(scope:'shared'|'cohort')=>scope==='shared'?'قائمة البرامج غير متاحة':'قائمة الدفعات غير متاحة'
+    await page.route(origin+'/api/supervisor/**',async route=>{
+      const u=new URL(route.request().url()),isShared=u.pathname==='/api/supervisor/manual-units'
+      if(!isShared&&u.pathname!=='/api/supervisor/cohort-unit-drafts')return route.abort()
+      requests.push(u.pathname+u.search)
+      if(isShared!==shared)return route.fulfill({status:503,json:{error:fail(isShared?'shared':'cohort')}})
+      if(!u.search)return route.fulfill({json:isShared?{programs:[program]}:{cohorts:[cohort]}})
+      if(u.search!==(isShared?'?programId=program-1':'?cohortId=cohort-1'))return route.fulfill({status:400})
+      return route.fulfill({json:{program,units:[],books:[],...(isShared?{}:{cohortId:cohort.id,planRevision:cohort.planRevision,canReview:false})}})
+    })
+    await page.goto(origin+(cohortOnly?'/units/cohort-only':'/units'))
+    const selector=page.getByRole('combobox',{name:shared?'البرنامج':'الدفعة',exact:true})
+    await expect(selector).toHaveValue(shared?program.id:cohort.id)
+    await expect(page.getByRole('combobox',{name:shared?'الدفعة':'البرنامج',exact:true})).toHaveCount(0)
+    await expect(page.getByRole('combobox',{name:'نطاق التأليف'})).toHaveCount(0)
+    const create=page.getByRole('button',{name:'إضافة وحدة متكاملة',exact:true})
+    await expect(create).toBeEnabled()
+    if(cohortOnly){
+      expect(requests.some(p=>p.startsWith('/api/supervisor/manual-units'))).toBe(false)
+      await expect(page.getByRole('alert')).toHaveCount(0)
+    }else{
+      const alert=page.getByRole('alert')
+      await expect(alert).toContainText(shared?'مسودات الدفعات':'المنهج المشترك')
+      await expect(alert).toContainText(fail(shared?'cohort':'shared'))
+    }
+    await expect(page.getByText('جارٍ تحميل الوحدات…',{exact:true})).toHaveCount(0)
+    await create.click()
+    const dialog=page.getByRole('dialog')
+    await expect(dialog.getByRole('checkbox',{name:shared?/أؤكد أن هذا التعديل للمنهج المشترك/:/أؤكد أن هذه الحزمة خاصة بالدفعة/})).toBeVisible()
+    await expect(dialog.getByRole('checkbox',{name:shared?/أؤكد أن هذه الحزمة خاصة بالدفعة/:/أؤكد أن هذا التعديل للمنهج المشترك/})).toHaveCount(0)
+  })
+}
+
+test('late shared scope cannot stall or retarget a cohort draft already open',async({page})=>{
+  const program={id:'p-late',titleAr:'برنامج مشترك'}
+  const cohort={id:'c-early',title:'دفعة مبكرة',program,programId:program.id,planRevision:3}
+  let release!:()=>void
+  const gate=new Promise<void>(resolve=>{release=resolve})
+  await page.route(origin+'/api/supervisor/manual-units',async route=>{
+    await gate
+    await route.fulfill({json:{programs:[program]}})
+  })
+  await page.route(origin+'/api/supervisor/cohort-unit-drafts*',route=>
+    route.fulfill({json:new URL(route.request().url()).search?
+      {program,cohortId:cohort.id,planRevision:3,units:[],books:[],canReview:false}:{cohorts:[cohort]}}))
+  try{
+    await page.goto(origin+'/units')
+    await expect(page.getByRole('combobox',{name:'الدفعة',exact:true})).toHaveValue(cohort.id)
+    await page.getByRole('button',{name:'إضافة وحدة متكاملة'}).click()
+    const dialog=page.getByRole('dialog')
+    await dialog.getByLabel('عنوان الوحدة',{exact:true}).fill('مسودة غير منشورة')
+    release()
+    // Radix makes the workspace inert behind the dialog, so select the switch by its
+    // actual scope option while verifying the late shared list has rendered.
+    const switcher=page.locator('select').filter({has:page.locator('option[value="shared"]')})
+    await expect(switcher).toHaveValue('cohort')
+    await expect(dialog.getByLabel('عنوان الوحدة',{exact:true})).toHaveValue('مسودة غير منشورة')
+    await expect(dialog.getByRole('checkbox',{name:/أؤكد أن هذه الحزمة خاصة بالدفعة/})).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('combobox',{name:'نطاق التأليف',exact:true})).toHaveValue('cohort')
+  }finally{release()}
 })
