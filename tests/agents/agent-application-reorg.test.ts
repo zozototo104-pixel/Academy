@@ -106,7 +106,11 @@ mock.module('@/lib/db', () => {
         }
         return paidPurposes.includes(args.where.purpose) ? { id: 'pay-paid', status: 'PAID', purpose: args.where.purpose } : null
       },
-      findMany: async (args: any) => createdPayments.filter((p) => p.purpose === args.where.purpose && p.agentId === args.where.agentId),
+      findMany: async (args: any) => createdPayments
+        .filter((p) => p.purpose === args.where.purpose && p.agentId === args.where.agentId &&
+          !(args.where.status?.notIn || []).includes(p.status))
+        .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) ||
+          String(a.id).localeCompare(String(b.id))),
     },
     certificate: {
       create: async (args: any) => { const c = { id: `cert-${createdCertificates.length}`, ...args.data }; createdCertificates.push(c); return c },
@@ -747,6 +751,94 @@ describe('application-submission reorganization', () => {
     expect(agentApp.revokedReason).toContain('مخالفة مهنية')
     expect(agentApp.revokedById).toBe('admin1')
     expect(agentApp.certificates[0].valid).toBe(false)
+    expect(agentApp.certificates[0].revokedAt).toBeTruthy()
+    expect(agentApp.certificates[0].revokedReason).toContain('مخالفة مهنية')
+    expect(agentApp.certificates[0].revokedById).toBe('admin1')
+  })
+
+  test('individually revoked certificate does not resurrect via manual issue or approve-resume', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    const { issueAccreditationCertificateManually } = await import('@/lib/accreditation-issue')
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const issuer = { id: 'admin1', name: 'Admin' }
+    const revokedCert = { id: 'c1', type: 'ACCREDITATION', valid: false, revokedAt: new Date(), revokedReason: 'مخالفة', revokedById: 'admin1' }
+    // طلب معتمد، شهادته أُلغيت فردياً، فاتورته مسوّاة: الإصدار اليدوي يرفض
+    createdPayments = [{ id: 'pay-old', agentId: 'app1', purpose: 'ACCREDITATION', status: 'PAID', invoiceNo: 'INV-OLD', amount: 350, amountCents: 35000, createdAt: '2026-12-01' }]
+    createdCertificates = []
+    issuerAudits = []
+    agentApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'APPROVED', contractNo: null, certificates: [revokedCert] }
+    const manual = await issueAccreditationCertificateManually('app1', issuer)
+    expect(manual.ok).toBe(false)
+    if (!manual.ok) expect(manual.error).toContain('ملغاة')
+    expect(createdCertificates).toHaveLength(0)
+    expect(issuerAudits).toHaveLength(0)
+    // نفس الشكل عبر استئناف القبول (طلب غير معتمد + فاتورة مسوّاة)
+    emailInvoices = []
+    agentApp = { ...agentApp, status: 'PENDING' }
+    const res = await PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toContain('ملغاة')
+    expect(agentApp.status).toBe('PENDING')
+    expect(createdCertificates).toHaveLength(0)
+    expect(emailInvoices).toHaveLength(0)
+    // شهادة معطّلة بلا ختم (سحب قديم) تُعامل ملغاة أيضاً
+    agentApp = { ...agentApp, status: 'APPROVED', certificates: [{ id: 'c1', type: 'ACCREDITATION', valid: false, revokedAt: null }] }
+    expect((await issueAccreditationCertificateManually('app1', issuer)).ok).toBe(false)
+    expect(createdCertificates).toHaveLength(0)
+    // إصدار أول بلا أي شهادة يبقى يعمل
+    agentApp = { ...agentApp, certificates: [] }
+    expect((await issueAccreditationCertificateManually('app1', issuer)).ok).toBe(true)
+    expect(createdCertificates).toHaveLength(1)
+  })
+
+  test('resume invoice selection is deterministic with legacy duplicate live invoices', async () => {
+    currentUser = { id: 'u1', role: 'STUDENT' }
+    paidPurposes = ['ACCREDITATION_FEE']
+    const { PATCH } = await import('@/app/api/admin/applications/route')
+    const approve = () => PATCH(new NextRequest('http://localhost/api/admin/applications', { method: 'PATCH', body: JSON.stringify({ id: 'app1', status: 'APPROVED' }) }))
+    const baseApp = { id: 'app1', kind: 'ACCREDITATION', accreditationType: 'CONSULTANT', orgName: 'Test Org', repName: 'Test Rep', email: 'rep@test.com', country: 'مصر', status: 'PENDING', contractNo: null, certificates: [] }
+    // غير مدفوعة أقدم + مدفوعة: المسوّاة تفوز، شهادة مرة واحدة بلا إعادة إيميل
+    createdPayments = [
+      { id: 'pay-unpaid', agentId: 'app1', purpose: 'ACCREDITATION', status: 'UNPAID', invoiceNo: 'INV-UNPAID', amount: 350, amountCents: 35000, createdAt: '2026-12-01', description: 'رسوم' },
+      { id: 'pay-paid', agentId: 'app1', purpose: 'ACCREDITATION', status: 'PAID', invoiceNo: 'INV-PAID', amount: 350, amountCents: 35000, createdAt: '2026-12-02', description: 'رسوم' },
+    ]
+    createdCertificates = []
+    emailInvoices = []
+    agentApp = { ...baseApp }
+    let res = await approve()
+    expect(res.status).toBe(200)
+    expect((await res.json()).certSerial).toBe('CERT-1001')
+    expect(createdCertificates).toHaveLength(1)
+    expect(emailInvoices).toHaveLength(0)
+    expect(createdPayments).toHaveLength(2)
+    // إعفاء متناقض أقدم + مسوّاة: المسوّاة تفوز ولا يُحال للمراجعة
+    createdPayments = [
+      { id: 'pay-bad', agentId: 'app1', purpose: 'ACCREDITATION', status: 'WAIVED', invoiceNo: 'INV-BAD', amount: 350, amountCents: 0, createdAt: '2026-12-01', description: 'رسوم' },
+      { id: 'pay-waived', agentId: 'app1', purpose: 'ACCREDITATION', status: 'WAIVED', invoiceNo: 'INV-W', amount: 0, amountCents: 0, createdAt: '2026-12-02', description: 'رسوم' },
+    ]
+    createdCertificates = []
+    emailInvoices = []
+    agentApp = { ...baseApp }
+    res = await approve()
+    expect(res.status).toBe(200)
+    expect(createdCertificates).toHaveLength(1)
+    expect(emailInvoices).toHaveLength(0)
+    // غير مدفوعتين: الأقدم تُعاد إرسالها برقمها
+    createdPayments = [
+      { id: 'pay-new', agentId: 'app1', purpose: 'ACCREDITATION', status: 'UNPAID', invoiceNo: 'INV-NEW', amount: 350, amountCents: 35000, createdAt: '2026-12-02', description: 'رسوم' },
+      { id: 'pay-old', agentId: 'app1', purpose: 'ACCREDITATION', status: 'UNPAID', invoiceNo: 'INV-OLD', amount: 350, amountCents: 35000, createdAt: '2026-12-01', description: 'رسوم' },
+    ]
+    createdCertificates = []
+    emailInvoices = []
+    agentApp = { ...baseApp }
+    res = await approve()
+    expect(res.status).toBe(200)
+    expect((await res.json()).categoryInvoice.invoiceNo).toBe('INV-OLD')
+    expect(emailInvoices).toHaveLength(1)
+    expect(emailInvoices[0].invoiceNo).toBe('INV-OLD')
+    expect(createdCertificates).toHaveLength(0)
+    expect(createdPayments).toHaveLength(2)
   })
 
   test('settle-payment certificate guard: only category-fee payment on an approved accreditation with no certificate', async () => {

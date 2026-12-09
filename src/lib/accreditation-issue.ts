@@ -1,6 +1,6 @@
 import { db } from '@/lib/db'
 import { nextCertSerial } from '@/lib/settings'
-import { accreditationHolderName, accreditationCategoryInvoiceSettled } from '@/lib/accreditation-certificate'
+import { accreditationHolderName, accreditationCategoryInvoiceSettled, hasRevokedAccreditationCertificate } from '@/lib/accreditation-certificate'
 import { randomBytes } from 'node:crypto'
 
 const ACC_LABEL: Record<string, string> = {
@@ -35,6 +35,11 @@ export async function issueAccreditationCertificateManually(
     }
     if ((agent.certificates || []).some((c: any) => c.type === 'ACCREDITATION' && c.valid && !c.revokedAt)) {
       return { ok: false, error: 'توجد شهادة اعتماد صالحة لهذا الطلب أصلاً', status: 409 }
+    }
+    if (hasRevokedAccreditationCertificate(agent.certificates)) {
+      // إلغاء الشهادة فردياً يترك الطلب معتمداً وفاتورته مسوّاة،
+      // فكان الإصدار اليدوي يبعث اعتماداً مسحوباً بشهادة جديدة.
+      return { ok: false, error: 'شهادة اعتماد هذا الطلب ملغاة — لا تُبعث بالإصدار اليدوي، وإعادة الاعتماد تحتاج قراراً مستقلاً أو طلباً جديداً', status: 409 }
     }
     const categoryPayments = await tx.payment.findMany({
       where: { agentId, purpose: 'ACCREDITATION' },

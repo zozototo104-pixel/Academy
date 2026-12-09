@@ -29,6 +29,35 @@ export function accreditationCategoryInvoiceSettled(
     (payment.amount == null || payment.amount === 0)
 }
 
+// شهادة اعتماد ملغاة على الطلب (إلغاء فردي للشهادة أو سحب الاعتماد):
+// وجودها يعني أن الاعتماد صدر ثم سُحب، فلا يُبعث بإصدار يدوي أو
+// استئناف قبول — إعادة الاعتماد قرار مستقل أو طلب جديد. بلا أي
+// شهادة أصلاً (إصدار أول) لا ينطبق هذا الحارس.
+export function hasRevokedAccreditationCertificate(
+  certificates: Array<{ type?: string | null; valid?: boolean | null; revokedAt?: string | Date | null }> | null | undefined,
+): boolean {
+  return (certificates || []).some(
+    (c) => c.type === 'ACCREDITATION' && (c.valid === false || Boolean(c.revokedAt)),
+  )
+}
+
+// اختيار فاتورة الاستئناف حتمي حتى مع فواتير حية مكررة قديمة:
+// المسوّاة أولاً (بالتعريف الصارم) ثم الأقدم إنشاءً. بلا ترتيب كان
+// findFirst يرجع أي فاتورة، فيتغير السلوك بين تشغيل وآخر.
+export function selectResumeCategoryInvoice<T extends {
+  status?: string | null; amount?: number | null; amountCents?: number | null
+  createdAt?: string | Date | null; id?: string | null
+}>(invoices: T[]): T | null {
+  if (!invoices.length) return null
+  const byAge = [...invoices].sort((a, b) => {
+    const at = a.createdAt ? new Date(a.createdAt).getTime() : 0
+    const bt = b.createdAt ? new Date(b.createdAt).getTime() : 0
+    if (at !== bt) return at - bt
+    return String(a.id || '').localeCompare(String(b.id || ''))
+  })
+  return byAge.find((inv) => accreditationCategoryInvoiceSettled(inv)) || byAge[0]
+}
+
 export type ApplicationFeeState = 'PAID' | 'WAIVED' | 'UNPAID'
 
 // حالة رسوم تقديم الاعتماد للعرض: المسددة PAID، والمعفاة بالمنحة

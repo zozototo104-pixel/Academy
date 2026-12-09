@@ -7,7 +7,7 @@ import { adminPaginationMeta, cleanAdminQuery, parseAdminPagination } from '@/li
 import { randomBytes } from 'crypto'
 import { createRepresentativeQrToken, hashRepresentativeVerifier, normalizeRepresentativeSlug } from '@/lib/academy-representatives'
 import { emailAgentInvoice, emailRepresentativeOnboardingInvitation } from '@/lib/mailer'
-import { accreditationHolderName, accreditationCategoryInvoiceSettled } from '@/lib/accreditation-certificate'
+import { accreditationHolderName, accreditationCategoryInvoiceSettled, hasRevokedAccreditationCertificate, selectResumeCategoryInvoice } from '@/lib/accreditation-certificate'
 
 const ACC_TYPE_LABEL: Record<string, string> = {
   COMPANY: 'اعتماد هيئة تدريبية (شركة/مؤسسة/مركز)',
@@ -195,7 +195,9 @@ export async function PATCH(req: NextRequest) {
         const row = await tx.agentApplication.update({ where: { id }, data })
         const disabled = await tx.certificate.updateMany({
           where: { agentId: id, valid: true },
-          data: { valid: false },
+          // ختم السحب على الشهادة نفسها كالإلغاء الفردي، حتى لا
+          // تظهر شهادة معطّلة بلا سبب/تاريخ في أي مسار لاحق.
+          data: { valid: false, revokedAt: data.revokedAt, revokedReason: data.revokedReason, revokedById: data.revokedById },
         })
         return { updated: row, revokedCertificates: disabled.count }
       })
@@ -231,10 +233,17 @@ export async function PATCH(req: NextRequest) {
         if ((fresh.certificates || []).some((c: any) => c.type === 'ACCREDITATION' && c.valid && !c.revokedAt)) {
           return { error: 'توجد شهادة اعتماد صالحة لهذا الطلب أصلاً', status: 409 }
         }
-        const liveInvoice = await tx.payment.findFirst({
+        if (hasRevokedAccreditationCertificate(fresh.certificates)) {
+          // شهادة ملغاة فردياً والطلب غير معتمد بعد: الاستئناف كان
+          // يصدر شهادة جديدة فيبعث اعتماداً مسحوباً بلا قرار مستقل.
+          return { error: 'شهادة اعتماد هذا الطلب ملغاة — لا تُستأنف بزر القبول العادي، وإعادة الاعتماد تحتاج قراراً مستقلاً أو طلباً جديداً', status: 409 }
+        }
+        const liveInvoices = await tx.payment.findMany({
           where: { agentId: id, purpose: 'ACCREDITATION', status: { notIn: ['CANCELLED', 'REFUNDED'] } },
-          select: { invoiceNo: true, status: true, amount: true, amountCents: true, description: true },
+          select: { id: true, invoiceNo: true, status: true, amount: true, amountCents: true, description: true, createdAt: true },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         })
+        const liveInvoice = selectResumeCategoryInvoice(liveInvoices)
         // قاعدة رسمية: لا قبول اعتماد قبل سداد رسوم تقديم الاعتماد (من الإعدادات)
         // أو إعفائها المعتمد — كما في بوابة قبول الطالب (PAID أو WAIVED).
         const feeSettled = await tx.payment.findFirst({
