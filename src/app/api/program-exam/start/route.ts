@@ -164,14 +164,28 @@ export async function POST(req: NextRequest) {
           select: { id: true },
         })
         if (passedAttempt) return { blocked: 'PASSED' as const, attempt: null, maxAttempts, completedAttempts }
+        // Shared by independent student starts; manual question-set changes take
+        // FOR UPDATE on this same exam. Re-read in a separate READ COMMITTED
+        // statement after acquiring the lock: preflight preceded the transaction.
+        await tx.$queryRaw`SELECT "id" FROM "ProgramExam" WHERE "id" = ${examId} FOR SHARE`
+        const current = await tx.programExam.findUnique({
+          where: { id: examId },
+          select: { status: true, questions: { where: { status: 'PUBLISHED', points: { gt: 0 } }, take: 1, select: { id: true } } },
+        })
+        if (!current) return { blocked: 'NOT_FOUND' as const, attempt: null, maxAttempts, completedAttempts }
+        if (current.status !== 'READY') return { blocked: 'NOT_READY' as const, attempt: null, maxAttempts, completedAttempts }
+        if (!current.questions.length) return { blocked: 'NO_QUESTIONS' as const, attempt: null, maxAttempts, completedAttempts }
         startedAttempt = await tx.programExamAttempt.create({
           data: { userId: user.id, examId, status: 'STARTED', startedAt: now },
           select: { id: true, startedAt: true, createdAt: true },
         })
       }
       return { blocked: null, attempt: startedAttempt, maxAttempts, completedAttempts }
-    })
+    }, { isolationLevel: 'ReadCommitted' })
 
+    if (startState.blocked === 'NOT_FOUND') return NextResponse.json({ error: 'الاختبار غير موجود' }, { status: 404 })
+    if (startState.blocked === 'NOT_READY') return NextResponse.json({ error: 'الاختبار غير متاح حالياً' }, { status: 400 })
+    if (startState.blocked === 'NO_QUESTIONS') return NextResponse.json({ error: 'الاختبار لا يحتوي أسئلة منشورة صالحة بعد', code: 'EXAM_HAS_NO_QUESTIONS' }, { status: 409 })
     if (startState.blocked === 'MAX_ATTEMPTS') {
       return NextResponse.json({ error: 'استنفدت عدد محاولات هذا الاختبار', code: 'MAX_ATTEMPTS_REACHED', maxAttempts: startState.maxAttempts, attemptsUsed: startState.completedAttempts }, { status: 403 })
     }

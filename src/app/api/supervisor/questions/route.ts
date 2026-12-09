@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import type { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { audit, notifyAdmins } from '@/lib/notify'
 import { canAccessProgram, requireSupervisor, type SupervisorActor } from '@/lib/supervisor-scope'
@@ -78,9 +79,20 @@ async function notifyQuestionChange(actor: SupervisorActor, action: 'ADD' | 'EDI
   )
 }
 
-async function refreshProgramExamTotals(examId: string) {
-  const agg = await db.programQuestion.aggregate({ where: { examId, status: 'PUBLISHED' }, _sum: { points: true } })
-  await db.programExam.update({ where: { id: examId }, data: { totalPoints: agg._sum.points || 0 } }).catch(() => {})
+// Lock the parent row before checking attempts or changing the live question set.
+// The student start route uses a compatible-between-students FOR SHARE lock
+// on this row before checking readiness and creating a first attempt.
+async function lockProgramQuestionSet(tx: Prisma.TransactionClient, examId: string) {
+  const rows = await tx.$queryRaw<{ status: string }[]>`SELECT "status" FROM "ProgramExam" WHERE "id" = ${examId} FOR UPDATE`
+  if (!rows.length) return { error: 'الامتحان غير موجود', status: 404 } as const
+  const used = await tx.programExamAttempt.findFirst({ where: { examId }, select: { id: true } })
+  if (used) return { error: 'بدأ الطلاب محاولات على هذه النسخة؛ استخدم نسخة جديدة لتغيير أسئلة الامتحان', status: 409 } as const
+  return { examStatus: rows[0].status } as const
+}
+
+async function refreshProgramExamTotals(tx: Prisma.TransactionClient, examId: string) {
+  const agg = await tx.programQuestion.aggregate({ where: { examId, status: 'PUBLISHED' }, _sum: { points: true } })
+  await tx.programExam.update({ where: { id: examId }, data: { totalPoints: agg._sum.points || 0 } })
 }
 
 // POST /api/supervisor/questions — إنشاء سؤال يدوي (BANK | PROGRAM)
@@ -132,28 +144,34 @@ export async function POST(req: NextRequest) {
       const exam = await db.programExam.findUnique({ where: { id: examId }, select: { id: true, title: true, programId: true, program: { select: { titleAr: true } }, _count: { select: { questions: true } } } })
       if (!exam) return NextResponse.json({ error: 'الامتحان غير موجود' }, { status: 404 })
       if (!(await canAccessProgram(actor, exam.programId))) return NextResponse.json({ error: 'هذا البرنامج ليس ضمن برامجك' }, { status: 403 })
-      const last = await db.programQuestion.findFirst({ where: { examId }, orderBy: { order: 'desc' }, select: { order: true } })
-      const item = await db.programQuestion.create({
-        data: {
-          examId,
-          order: (last?.order ?? 0) + 1,
-          type: q.type,
-          text: q.text,
-          options: q.options,
-          correctAnswer: q.correctAnswer,
-          modelAnswer: q.modelAnswer,
-          rubric: q.rubric,
-          difficulty: q.difficulty,
-          points: q.points ?? 2,
-          status: 'PUBLISHED',
-          approvedBy: actor.id,
-          approvedAt: new Date(),
-          reviewNotes: `أضافه المشرف ${actor.name} يدويًا`,
-        },
-      })
-      await refreshProgramExamTotals(examId)
+      const result = await db.$transaction(async (tx) => {
+        const lock = await lockProgramQuestionSet(tx, examId)
+        if (lock.error) return lock
+        const last = await tx.programQuestion.findFirst({ where: { examId }, orderBy: { order: 'desc' }, select: { order: true } })
+        const item = await tx.programQuestion.create({
+          data: {
+            examId,
+            order: (last?.order ?? 0) + 1,
+            type: q.type,
+            text: q.text,
+            options: q.options,
+            correctAnswer: q.correctAnswer,
+            modelAnswer: q.modelAnswer,
+            rubric: q.rubric,
+            difficulty: q.difficulty,
+            points: q.points ?? 2,
+            status: 'PUBLISHED',
+            approvedBy: actor.id,
+            approvedAt: new Date(),
+            reviewNotes: `أضافه المشرف ${actor.name} يدويًا`,
+          },
+        })
+        await refreshProgramExamTotals(tx, examId)
+        return { question: item } as const
+      }, { isolationLevel: 'ReadCommitted' })
+      if ('error' in result) return NextResponse.json({ error: result.error }, { status: result.status })
       await notifyQuestionChange(actor, 'ADD', exam.program.titleAr, `الامتحان الفصلي «${exam.title}»`, q.text)
-      return NextResponse.json({ ok: true, question: item })
+      return NextResponse.json({ ok: true, question: result.question })
     }
 
     return NextResponse.json({ error: 'نوع الهدف غير صالح' }, { status: 400 })
@@ -192,18 +210,21 @@ export async function PATCH(req: NextRequest) {
       const item = await db.programQuestion.findUnique({ where: { id: questionId }, select: { id: true, text: true, exam: { select: { id: true, title: true, status: true, programId: true, program: { select: { titleAr: true } } } } } })
       if (!item) return NextResponse.json({ error: 'السؤال غير موجود' }, { status: 404 })
       if (!(await canAccessProgram(actor, item.exam.programId))) return NextResponse.json({ error: 'هذا البرنامج ليس ضمن برامجك' }, { status: 403 })
-      // نفس حارس الحذف: سؤال في امتحان منشور (READY) أو أجاب عليه طالب لا
-      // يُعدّل في مكانه — الطلاب في نفس الدفعة يجب أن يختبروا على النسخة
-      // نفسها، وتعديل نقاط/إجابة سؤال مُجاب يكسر محاولات قائمة.
-      if (item.exam.status === 'READY') return NextResponse.json({ error: 'لا يمكن تعديل سؤال في امتحان منشور — راسل الإدارة لإصدار نسخة جديدة من الامتحان' }, { status: 409 })
-      const answered = await db.programAnswer.count({ where: { questionId } })
-      if (answered > 0) return NextResponse.json({ error: 'لا يمكن تعديل سؤال أجاب عليه طلاب — راسل الإدارة' }, { status: 409 })
-      const data: any = { type: q.type, text: q.text, options: q.options, correctAnswer: q.correctAnswer, modelAnswer: q.modelAnswer, rubric: q.rubric, difficulty: q.difficulty }
-      if (q.points != null) data.points = q.points
-      const updated = await db.programQuestion.update({ where: { id: questionId }, data })
-      await refreshProgramExamTotals(item.exam.id)
+      const result = await db.$transaction(async (tx) => {
+        const lock = await lockProgramQuestionSet(tx, item.exam.id)
+        if (lock.error) return lock
+        if (lock.examStatus === 'READY') return { error: 'لا يمكن تعديل سؤال في امتحان منشور — راسل الإدارة لإصدار نسخة جديدة من الامتحان', status: 409 } as const
+        const answered = await tx.programAnswer.count({ where: { questionId } })
+        if (answered > 0) return { error: 'لا يمكن تعديل سؤال أجاب عليه طلاب — راسل الإدارة', status: 409 } as const
+        const data: any = { type: q.type, text: q.text, options: q.options, correctAnswer: q.correctAnswer, modelAnswer: q.modelAnswer, rubric: q.rubric, difficulty: q.difficulty }
+        if (q.points != null) data.points = q.points
+        const updated = await tx.programQuestion.update({ where: { id: questionId }, data })
+        await refreshProgramExamTotals(tx, item.exam.id)
+        return { question: updated } as const
+      }, { isolationLevel: 'ReadCommitted' })
+      if ('error' in result) return NextResponse.json({ error: result.error }, { status: result.status })
       await notifyQuestionChange(actor, 'EDIT', item.exam.program.titleAr, `الامتحان الفصلي «${item.exam.title}»`, q.text)
-      return NextResponse.json({ ok: true, question: updated })
+      return NextResponse.json({ ok: true, question: result.question })
     }
 
     return NextResponse.json({ error: 'نوع الهدف غير صالح' }, { status: 400 })
@@ -238,10 +259,16 @@ export async function DELETE(req: NextRequest) {
       const item = await db.programQuestion.findUnique({ where: { id: questionId }, select: { id: true, text: true, exam: { select: { id: true, title: true, programId: true, program: { select: { titleAr: true } } } } } })
       if (!item) return NextResponse.json({ error: 'السؤال غير موجود' }, { status: 404 })
       if (!(await canAccessProgram(actor, item.exam.programId))) return NextResponse.json({ error: 'هذا البرنامج ليس ضمن برامجك' }, { status: 403 })
-      const answered = await db.programAnswer.count({ where: { questionId } })
-      if (answered > 0) return NextResponse.json({ error: 'لا يمكن حذف سؤال أجاب عليه طلاب — عدّله بدل حذفه، أو راسل الإدارة' }, { status: 409 })
-      await db.programQuestion.delete({ where: { id: questionId } })
-      await refreshProgramExamTotals(item.exam.id)
+      const blocked = await db.$transaction(async (tx) => {
+        const lock = await lockProgramQuestionSet(tx, item.exam.id)
+        if (lock.error) return lock
+        const answered = await tx.programAnswer.count({ where: { questionId } })
+        if (answered > 0) return { error: 'لا يمكن حذف سؤال أجاب عليه طلاب — راسل الإدارة لإصدار نسخة جديدة', status: 409 } as const
+        await tx.programQuestion.delete({ where: { id: questionId } })
+        await refreshProgramExamTotals(tx, item.exam.id)
+        return null
+      }, { isolationLevel: 'ReadCommitted' })
+      if (blocked) return NextResponse.json({ error: blocked.error }, { status: blocked.status })
       await notifyQuestionChange(actor, 'DELETE', item.exam.program.titleAr, `الامتحان الفصلي «${item.exam.title}»`, item.text)
       return NextResponse.json({ ok: true })
     }
