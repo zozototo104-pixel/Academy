@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
+import { readableProgressiveAssignments } from '@/lib/cohort-study-resource-visibility'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { notify } from '@/lib/notify'
 import { prismaWriteCode, submissionChangedMessage } from '@/lib/assignment-submission-version'
@@ -29,16 +30,16 @@ const ALLOWED_EXT = /\.(pdf|doc|docx|xls|xlsx|txt|png|jpe?g)$/i
 type AssignmentEnrollment = { createdAt: Date; extensionDays: number }
 type AssignmentUnit = { id: string; semester: number; order: number }
 
-function mapAssignment(a: any, enrollment: AssignmentEnrollment, units: AssignmentUnit[], semesterOpenedAt?: Date | null) {
+function mapAssignment(a: any, enrollment: AssignmentEnrollment, units: AssignmentUnit[], semesterOpenedAt?: Date | null, showPrompt = true) {
   const window = assignmentWindow({
     enrolledAt: enrollment.createdAt, extensionDays: enrollment.extensionDays,
     semester: a.semester, unitId: a.unitId, dueDays: a.dueDays,
     dueAtFixed: a.dueAt, program: a.program, units, semesterOpenedAt,
   })
   const submission = a.submissions?.[0] || null
-  const title = cleanAcademicOutput(a.title, 220)
-  const description = cleanAcademicOutput(a.description, 6000)
-  const rubric = a.rubric ? cleanAcademicOutput(a.rubric, 2200) : null
+  const title = showPrompt ? cleanAcademicOutput(a.title, 220) : 'تسليم واجب محفوظ'
+  const description = showPrompt ? cleanAcademicOutput(a.description, 6000) : 'محتوى هذا الواجب غير متاح حاليًا. يمكنك الاطلاع على تسليمك السابق.'
+  const rubric = showPrompt && a.rubric ? cleanAcademicOutput(a.rubric, 2200) : null
   if (looksLikeBrokenGeneratedArabic(`${title}. ${description}`)) return null
   return {
     id: a.id,
@@ -47,7 +48,7 @@ function mapAssignment(a: any, enrollment: AssignmentEnrollment, units: Assignme
     title,
     description,
     semester: a.semester,
-    unitId: a.unitId ?? null,
+    unitId: showPrompt ? a.unitId ?? null : null,
     type: a.type,
     points: a.points,
     weight: a.weight,
@@ -111,15 +112,22 @@ export async function GET(req: NextRequest) {
       where: { programId: { in: programIds }, status: 'PUBLISHED' },
       orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }],
       include: {
-        program: { select: { titleAr: true, category: true, maxStudyDays: true, semestersCount: true } },
+        program: { select: { titleAr: true, category: true, maxStudyDays: true, semestersCount: true, learningPlan: { select: { progressiveMaterialsEnabled: true } } } },
         submissions: { where: { userId: user.id }, take: 1 },
       },
     })
 
+    const progressive = assignments.filter(a => a.program.learningPlan?.progressiveMaterialsEnabled)
+    const readable = await readableProgressiveAssignments(db, user.id, progressive)
+
     return NextResponse.json({ assignments: assignments.map((a) => {
+      const showPrompt = !a.program.learningPlan?.progressiveMaterialsEnabled || readable.has(a.id)
+      // Existing submissions are the student's record, not an entitlement to
+      // the current prompt or source. Keep their history and deadline rules.
+      if (!showPrompt && !a.submissions.length) return null
       const enrollment = enrollmentMap.get(a.programId)!
       const openedAt = openedAtByKey.get(`${enrollment.id}:${a.semester - 1}`) ?? null
-      const mapped = mapAssignment(a, enrollment, unitsByProgram.get(a.programId) || [], openedAt)
+      const mapped = mapAssignment(a, enrollment, unitsByProgram.get(a.programId) || [], openedAt, showPrompt)
       const renewal = renewals.find(g => g.enrollmentId === enrollment.id && (g.semester === null || g.semester === a.semester))
       return mapped ? { ...mapped, dueAt: assignmentDueAtWithRenewal(mapped.dueAt, renewal?.validUntil) } : mapped
     }).filter(Boolean) })

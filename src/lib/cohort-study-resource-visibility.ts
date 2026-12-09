@@ -4,6 +4,7 @@ import { visibleStudyBooks } from './learning-material-policy'
 type Reader = Pick<Prisma.TransactionClient, 'unit' | 'book' | 'bookKnowledgeItem' | 'programStudyGuide' | 'programAssignment' | 'programExam'>
 type Resource = { id: string; programId: string; unitId: string | null; ids: string[] | null }
 type Guide = Pick<Prisma.ProgramStudyGuideGetPayload<object>, 'id' | 'programId' | 'unitId' | 'sections' | 'sourceKnowledgeIds'>
+type Assignment = Pick<Prisma.ProgramAssignmentGetPayload<object>, 'id' | 'programId' | 'unitId' | 'sourceKnowledgeIds'>
 type Item = Pick<Prisma.StudyScheduleItemGetPayload<object>, 'id' | 'programId' | 'type' | 'unitId' | 'studyGuideId' | 'assignmentId' | 'examId'>
 
 function array(value: unknown): unknown[] | null {
@@ -35,6 +36,10 @@ function guideSources(guide: Guide): Resource {
   return { id: guide.id, programId: guide.programId, unitId: guide.unitId, ids }
 }
 
+function assignmentSources(a: Assignment): Resource {
+  return { id: a.id, programId: a.programId, unitId: a.unitId, ids: sourceIds(a.sourceKnowledgeIds) }
+}
+
 // Batched equivalent of canReadStudyUnitSource: validate every linked unit,
 // and every cited knowledge item's own book, against the same canonical
 // current-reader predicate. Never infer a release from a title or program ID.
@@ -63,6 +68,12 @@ export async function readableProgressiveGuides(db: Reader, userId: string, guid
   return new Set(refs.filter(r => (r.unitId || r.ids?.length) && allowed(r)).map(r => r.id))
 }
 
+export async function readableProgressiveAssignments(db: Reader, userId: string, assignments: Assignment[]) {
+  const refs = assignments.map(assignmentSources)
+  const allowed = await resourceChecks(db, userId, refs)
+  return new Set(refs.filter(allowed).map(r => r.id))
+}
+
 export async function readableProgressiveSchedule<T extends Item>(db: Reader, userId: string, programId: string, items: T[]) {
   const linked = (key: 'studyGuideId' | 'assignmentId' | 'examId') => [...new Set(items.map(i => i[key]).filter((id): id is string => !!id))]
   const g = linked('studyGuideId'), a = linked('assignmentId'), e = linked('examId')
@@ -72,7 +83,7 @@ export async function readableProgressiveSchedule<T extends Item>(db: Reader, us
     e.length ? db.programExam.findMany({ where: { id: { in: e }, programId, status: 'READY' }, select: { id: true } }) : [],
   ])
   const guideRefs = guides.map(guideSources)
-  const assignmentRefs = assignments.map(a => ({ id: a.id, programId: a.programId, unitId: a.unitId, ids: sourceIds(a.sourceKnowledgeIds) }))
+  const assignmentRefs = assignments.map(assignmentSources)
   const unitRef = (i: Item): Resource => ({ id: i.id, programId: i.programId, unitId: i.unitId, ids: [] })
   const allowed = await resourceChecks(db, userId, [...guideRefs, ...assignmentRefs, ...items.map(unitRef)])
   const guideIds = new Set(guideRefs.filter(r => (r.unitId || r.ids?.length) && allowed(r)).map(r => r.id))
