@@ -12,7 +12,7 @@ const admin = { id: p + '-admin', name: 'Test administrator', role: 'ADMIN' }
 const link = 'https://books.google.com/books?id=synthetic'
 let rejectAudit = false
 let loseCommitReply = false
-const stagedKeys: string[] = [], deletedKeys: string[] = []
+const stagedKeys: string[] = [], deletedKeys: string[] = [], completedBookAudits: string[] = []
 let afterStage: (() => Promise<void>) | null = null
 const routeDb = db.$extends({ query: { auditLog: { async createMany({ args, query }) {
   if (rejectAudit) throw new Error('synthetic unavailable audit')
@@ -29,7 +29,9 @@ const routeClient = new Proxy(routeDb, { get(target, key, receiver) {
 mock.module('@/lib/db', () => ({ db: routeClient }))
 mock.module('@/lib/auth', () => ({ requireAdmin: async () => admin, requireUser: async () => admin }))
 mock.module('@/lib/rate-limit', () => ({ enforceApiRateLimit: () => null }))
-mock.module('@/lib/notify', () => ({ audit: async () => {}, notify: async () => {}, notifyProgramNeedsQualityApproval: async () => {} }))
+mock.module('@/lib/notify', () => ({ audit: async (_actor: unknown, action: string, entity: string, id: string) => {
+  if (action === 'UPLOAD_BOOK_FILE_CHUNKED' && entity === 'Book') completedBookAudits.push(id)
+}, notify: async () => {}, notifyProgramNeedsQualityApproval: async () => {} }))
 mock.module('@/lib/learning-notices', () => ({ notifyLearningStaff: async () => {} }))
 mock.module('node:dns/promises', () => ({ lookup: async () => [{ address: '192.0.2.7' }] }))
 mock.module('@/lib/document-extract', () => ({ extractDocumentText: async () => { throw new Error('No external source allowed') } }))
@@ -176,4 +178,39 @@ for (const mode of ['file','chunk'] as const) for (const outcome of ['rollback',
     expect(await db.learningMaterialMilestone.findUniqueOrThrow({where:{id:materialId}})).toMatchObject(
       outcome==='rollback'?{status:'CONFIRMED',revision:7,releaseCohortId:p+'-A'}:{status:'RECEIVED',revision:8,releasedAt:null,releaseCohortId:null})
     expect(await db.auditLog.count({where:{entityId:materialId}})).toBe(outcome==='rollback'?0:1)
+  })
+
+for (const timing of ['already-linked', 'linked-during-staging'] as const)
+  pg(`chunked completion rejects a book linked to a unit (${timing})`, async () => {
+    const id=p+'-guard-'+timing, materialId=id+'-m', prior='books/'+id+'/prior', uploadId=id+'-upload'
+    const releasedAt=new Date('2026-01-01T00:00:00Z')
+    await db.book.create({data:{id,programId:p,title:'Existing source',semester:1,storageKey:prior,link}})
+    await db.learningMaterialMilestone.create({data:{id:materialId,programId:p,bookId:id,title:'Published material',
+      semester:1,dueAt:new Date(),status:'CONFIRMED',revision:7,releasedAt,releaseCohortId:p+'-A'}})
+    const addUnit=async () => {
+      await db.unit.create({data:{programId:p,order:1,title:'Existing unit',content:'[]',sourceBookId:id}})
+    }
+    const bytes=Buffer.from('%PDF-1.4\nfixture\n%%EOF')
+    const route='/api/admin/books/upload-chunk'
+    expect((await chunk.POST(request(route,{bookId:id,uploadId,index:0,total:1,size:bytes.length,
+      chunk:bytes.toString('base64'),fileName:'replacement.pdf',mimeType:'application/pdf'}))).status).toBe(200)
+    const stagedBefore=stagedKeys.length, deletedBefore=deletedKeys.length
+    if (timing==='already-linked') await addUnit()
+    else afterStage=addUnit
+    try {
+      const response=await chunk.POST(request(route,{bookId:id,uploadId,action:'complete'}))
+      expect(response.status).toBe(409)
+      expect(await response.json()).toEqual({error:'الكتاب مربوط بوحدات'})
+    } finally { afterStage=null }
+    expect(await db.book.findUniqueOrThrow({where:{id}})).toMatchObject({storageKey:prior,link})
+    expect(await db.learningMaterialMilestone.findUniqueOrThrow({where:{id:materialId}})).toMatchObject({
+      bookId:id,status:'CONFIRMED',revision:7,releaseCohortId:p+'-A',releasedAt,
+    })
+    expect(await db.unit.count({where:{sourceBookId:id}})).toBe(1)
+    expect(await db.auditLog.count({where:{entityId:{in:[id,materialId]}}})).toBe(0)
+    expect(completedBookAudits).not.toContain(id)
+    const staged=stagedKeys.slice(stagedBefore)
+    expect(staged).toHaveLength(timing==='already-linked'?0:1)
+    expect(staged).not.toContain(prior)
+    expect(deletedKeys.slice(deletedBefore)).toEqual(staged)
   })

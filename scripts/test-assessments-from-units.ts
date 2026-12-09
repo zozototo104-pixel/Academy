@@ -409,10 +409,23 @@ function testExamTimingUsesStartedAtNotClientDuration() {
 }
 
 function testBookReplacementProtectedWhenUnitsLinked() {
-  const books = src('src/app/api/admin/books/route.ts')
-  const chunkUpload = src('src/app/api/admin/books/upload-chunk/route.ts')
-  assert(books.includes("sourceBookId: bookId") && books.includes('الكتاب مربوط بوحدات'), 'تغيير ملف كتاب مربوط بوحدات يجب أن يُرفض')
-  assert(chunkUpload.includes("sourceBookId: bookId") && chunkUpload.includes('الكتاب مربوط بوحدات'), 'الرفع المجزأ لكتاب مربوط بوحدات يجب أن يُرفض')
+  const guard = src('src/lib/book-source-revision.ts')
+  assert(guard.includes('options.replacingFile && await tx.unit.count({ where: { sourceBookId: previous.id } }) > 0') &&
+    guard.includes("throw new BookSourceConflict('الكتاب مربوط بوحدات')"), 'الحارس المشترك يجب أن يرفض استبدال ملف كتاب مرتبط بوحدات')
+
+  for (const [path, fileFlag] of [
+    ['src/app/api/admin/books/route.ts', 'replacingFile: replacingStoredFile'],
+    ['src/app/api/admin/books/upload-chunk/route.ts', 'replacingFile: true'],
+  ]) {
+    const route = src(path)
+    assert(route.includes("from '@/lib/book-source-revision'"), `يجب استخدام الحارس المشترك في ${path}`)
+    const call = route.indexOf('await prepareBookSourceUpdate(tx, book, admin, {')
+    const transaction = route.lastIndexOf('db.$transaction(async (tx) => {', call)
+    const write = route.indexOf('tx.book.update(', call)
+    const end = route.indexOf("}, { isolationLevel: 'Serializable' })", call)
+    assert(transaction >= 0 && call > transaction && write > call && end > write &&
+      route.slice(call, write).includes(fileFlag), `يجب فحص الارتباط قبل تغيير الكتاب في نفس المعاملة: ${path}`)
+  }
 }
 
 function testQuestionBankPatchValidatesCorrectAnswer() {
