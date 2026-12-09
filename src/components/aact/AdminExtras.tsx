@@ -2630,7 +2630,7 @@ export function AdminCertificatesTab() {
   const [certUploadBackdropUrlBySerial, setCertUploadBackdropUrlBySerial] = useState<Record<string, string | null>>({})
   const [certUploadPreviewUrlBySerial, setCertUploadPreviewUrlBySerial] = useState<Record<string, string | null>>({})
   const [certUploadBusy, setCertUploadBusy] = useState<string | null>(null)
-  const [consultantCardFileBySerial, setConsultantCardFileBySerial] = useState<Record<string, File | null>>({})
+  const [consultantCardDrafts, setConsultantCardDrafts] = useState<Record<string, { file: File; expectedCardFileKey: string | null } | undefined>>({})
   const [consultantCardBusy, setConsultantCardBusy] = useState<string | null>(null)
 
   const load = () => setCertRefresh((v) => v + 1)
@@ -2855,21 +2855,30 @@ export function AdminCertificatesTab() {
   // upload is unavailable — including when the browser PUT to storage
   // is blocked (CORS/network, «Failed to fetch» on preview origins,
   // proven live 2026-12-08) — instead of failing the stamp save.
-  const directRegularCertFile = async (certificate: CertificateData, file: File) => {
-    const cached = certUploadDirectBySerial[certificate.serial]
+  const directRegularCertFile = async (
+    certificate: CertificateData,
+    file: File,
+    cardUpload?: { url: string; expectedCardFileKey: string | null },
+  ) => {
+    const cached = cardUpload ? undefined : certUploadDirectBySerial[certificate.serial]
     if (cached?.file === file) return cached.key
     if (file.size <= 0 || file.size > 10 * 1024 * 1024) throw new Error('حجم الشهادة يجب أن يكون بين 1 بايت و10MB')
     const ext = file.name.toLowerCase().split('.').pop()
     const mimeType = ext === 'pdf' ? 'application/pdf' : ext === 'png' ? 'image/png' : ['jpg', 'jpeg'].includes(ext || '') ? 'image/jpeg' : ''
     if (!mimeType) throw new Error('الصيغة المسموحة PDF أو JPG أو PNG فقط')
-    const res = await fetch(regularCertUploadUrl(certificate), {
+    const res = await fetch(cardUpload?.url ?? regularCertUploadUrl(certificate), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'PRESIGN', size: file.size, mimeType }),
+      body: JSON.stringify({
+        action: 'PRESIGN', size: file.size, mimeType,
+        ...(cardUpload ? { expectedCardFileKey: cardUpload.expectedCardFileKey } : {}),
+      }),
     })
     if (!res.ok) {
       if (res.status === 422 && shouldFallbackToMultipartUpload(file.size)) return null
       const error = await res.json().catch(() => ({}))
-      throw new Error(String(error?.error || 'تعذر تجهيز الرفع المباشر للتخزين'))
+      throw Object.assign(
+        new Error(String(error?.error || 'تعذر تجهيز الرفع المباشر للتخزين')), { status: res.status },
+      )
     }
     const { uploadUrl, key } = await res.json()
     let put: Response
@@ -2885,7 +2894,7 @@ export function AdminCertificatesTab() {
       if (shouldFallbackToMultipartUpload(file.size)) return null
       throw new Error(`فشل نقل الملف إلى التخزين (HTTP ${put.status})، والملف أكبر من 4MB فلا يمكن رفعه عبر المسار البديل.`)
     }
-    setCertUploadDirectBySerial((prev) => ({ ...prev, [certificate.serial]: { file, key } }))
+    if (!cardUpload) setCertUploadDirectBySerial((prev) => ({ ...prev, [certificate.serial]: { file, key } }))
     return String(key)
   }
 
@@ -3049,28 +3058,33 @@ export function AdminCertificatesTab() {
   const uploadConsultantCard = async (certificate: CertificateData) => {
     const id = certificate.id
     if (!id) return toast({ title: 'تعذر الرفع', description: 'معرّف الشهادة غير متوفر.', variant: 'destructive' })
-    const file = consultantCardFileBySerial[certificate.serial] || null
-    if (!file) return toast({ title: 'اختر ملف الكارنيه أولاً', variant: 'destructive' })
+    const draft = consultantCardDrafts[certificate.serial]
+    if (!draft) return toast({ title: 'اختر ملف الكارنيه أولاً', variant: 'destructive' })
+    const { file, expectedCardFileKey } = draft
+    if (expectedCardFileKey !== (certificate.consultantCardFileKey ?? null)) {
+      return toast({ title: 'تغيّر الكارنيه. اختر الملف من جديد.', variant: 'destructive' })
+    }
     const url = `/api/admin/certificates/${id}/consultant-card`
     setConsultantCardBusy(certificate.serial)
     try {
-      const key = await directRegularCertFile(certificate, file)
+      const key = await directRegularCertFile(certificate, file, { url, expectedCardFileKey })
       if (key) {
         await api(url, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'SAVE', key, size: file.size, fileName: file.name }),
+          body: JSON.stringify({ action: 'SAVE', key, size: file.size, fileName: file.name, expectedCardFileKey }),
         })
       } else {
         const fd = new FormData()
         fd.append('file', file)
+        fd.append('expectedCardFileKey', expectedCardFileKey ?? '')
         await api(url, { method: 'POST', body: fd })
       }
       toast({ title: 'تم رفع كارنيه المستشار', description: certificate.serial })
-      setConsultantCardFileBySerial((prev) => ({ ...prev, [certificate.serial]: null }))
-      setCertUploadDirectBySerial((prev) => ({ ...prev, [certificate.serial]: undefined }))
+      setConsultantCardDrafts((prev) => ({ ...prev, [certificate.serial]: undefined }))
       load()
-    } catch (e: any) {
-      toast({ title: 'تعذر رفع الكارنيه', description: e.message, variant: 'destructive' })
+    } catch (error: unknown) {
+      if (error instanceof Error && 'status' in error && error.status === 409) load()
+      toast({ title: 'تعذر رفع الكارنيه', description: error instanceof Error ? error.message : undefined, variant: 'destructive' })
     } finally {
       setConsultantCardBusy(null)
     }
@@ -3749,12 +3763,28 @@ export function AdminCertificatesTab() {
                               ? <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100">كارنيه مرفوع{c.consultantCardFileName ? `: ${c.consultantCardFileName}` : ''}</Badge>
                               : <Badge variant="outline">بلا كارنيه</Badge>}
                           </div>
-                          <Input type="file" accept="application/pdf,image/png,image/jpeg" onChange={(e) => {
-                            setConsultantCardFileBySerial((prev) => ({ ...prev, [c.serial]: e.target.files?.[0] || null }))
+                          <Input type="file" aria-label="اختر ملف كارنيه المستشار" accept="application/pdf,image/png,image/jpeg" disabled={Boolean(consultantCardBusy || loading)} onChange={(e) => {
+                            const file = e.currentTarget.files?.[0]
+                            if (!file) return
+                            // A later row refresh must not update the selected file's snapshot.
+                            setConsultantCardDrafts((prev) => ({
+                              ...prev, [c.serial]: { file, expectedCardFileKey: c.consultantCardFileKey ?? null },
+                            }))
+                            e.currentTarget.value = ''
                           }} />
-                          {consultantCardFileBySerial[c.serial] && <p className="text-[11px] text-slate-500">{consultantCardFileBySerial[c.serial]?.name}</p>}
+                          {consultantCardDrafts[c.serial] && (
+                            <p className="text-[11px] text-slate-500">
+                              {consultantCardDrafts[c.serial]?.file.name}
+                              {consultantCardDrafts[c.serial]?.expectedCardFileKey !== (c.consultantCardFileKey ?? null) && (
+                                <span role="status" className="block text-amber-800">تغيّر الكارنيه. اختر الملف من جديد.</span>
+                              )}
+                            </p>
+                          )}
                           <div className="flex flex-wrap gap-2">
-                            <Button size="sm" onClick={() => uploadConsultantCard(c)} disabled={Boolean(consultantCardBusy)}>
+                            <Button size="sm" onClick={() => uploadConsultantCard(c)} disabled={Boolean(
+                              consultantCardBusy || loading || !consultantCardDrafts[c.serial]
+                              || consultantCardDrafts[c.serial]?.expectedCardFileKey !== (c.consultantCardFileKey ?? null)
+                            )}>
                               {consultantCardBusy === c.serial ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />} رفع الكارنيه
                             </Button>
                             {c.id && c.consultantCardFileKey && (

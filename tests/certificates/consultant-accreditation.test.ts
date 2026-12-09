@@ -66,6 +66,10 @@ const fakeDb: any = {
   },
   $queryRaw: async () => [],
   certificate: {
+    findFirst: async ({ where }: AnyRecord) => {
+      const row = certificates.get(where?.id)
+      return row && row.agentId === where?.agentId ? { ...row } : null
+    },
     findUnique: async ({ where }: AnyRecord) => {
       const row = certificates.get(where?.id)
       return row ? { ...row } : null
@@ -87,6 +91,8 @@ const fakeDb: any = {
     },
   },
   agentApplication: {
+    findFirst: async ({ where }: AnyRecord) =>
+      [...agents.values()].find(row => row.email === where.email && row.status === where.status) ?? null,
     findUnique: async ({ where }: AnyRecord) => {
       const row = agents.get(where?.id)
       if (!row) return null
@@ -176,6 +182,7 @@ const { accreditationHolderName, applicationFeeState, applicationFeeSettled, can
   await import('@/lib/accreditation-certificate')
 const certsRoute = await import('../../src/app/api/admin/certificates/route')
 const cardRoute = await import('../../src/app/api/admin/certificates/[certificateId]/consultant-card/route')
+const ownerCardRoute = await import('../../src/app/api/agent-portal/consultant-card/route')
 const uploadRoute = await import('../../src/app/api/admin/certificates/[certificateId]/upload/route')
 
 function reset() {
@@ -502,15 +509,18 @@ describe('consultant ID card upload', () => {
     Buffer.alloc(64, 1),
   ])
 
-  function makeUpload(transport: 'multipart' | 'signed storage', bytes: Buffer, name: string) {
+  function makeUpload(
+    transport: 'multipart' | 'signed storage', bytes: Buffer, name: string, snapshot?: string | null,
+  ) {
     const url = 'https://aactacademy.test/api/admin/certificates/cert-1/consultant-card'
     if (transport === 'signed storage') {
       const key = 'certificates/regular-pending/cert-1/00000000-0000-4000-8000-000000000001.png'
       storedFiles.set(key, { buffer: bytes, mimeType: 'image/png' })
-      return jsonReq({ action: 'SAVE', key, size: bytes.length, fileName: name }, url)
+      return jsonReq({ action: 'SAVE', key, size: bytes.length, fileName: name, ...(snapshot === undefined ? {} : { expectedCardFileKey: snapshot }) }, url)
     }
     const form = new FormData()
     form.append('file', new File([new Uint8Array(bytes)], name, { type: 'image/png' }))
+    if (snapshot !== undefined) form.append('expectedCardFileKey', snapshot ?? '')
     return { headers: new Headers(), formData: async () => form, url } as any
   }
 
@@ -519,6 +529,39 @@ describe('consultant ID card upload', () => {
   const replacement = Buffer.concat([png, Buffer.from('new card')])
 
   for (const transport of ['multipart', 'signed storage'] as const) {
+    test(`${transport}: stale selection is refused and the owner keeps the newer bytes`, async () => {
+      const newerKey = 'certificates/consultant-cards/newer.png'
+      const current = seedCert({
+        consultantCardFileKey: newerKey, consultantCardFileName: 'newer.png', consultantCardMime: 'image/png',
+      })
+      const agency = seedAgent()
+      storedFiles.set(newerKey, { buffer: replacement, mimeType: 'image/png' })
+      const request = makeUpload(transport, png, 'old-selection.png', oldCardKey)
+      const res = await cardRoute.POST(request, context)
+      expect(res.status).toBe(409)
+      expect(await res.json()).toMatchObject({ code: 'CONSULTANT_CARD_CHANGED' })
+      expect(certificates.get(current.id)).toEqual(current)
+      expect(audits).toHaveLength(0)
+      expect(storageSeq).toBe(0)
+      const ownerReq = { nextUrl: new URL('https://qa.example.test/api/agent-portal/consultant-card?certificateId=cert-1&download=1') } as any
+      currentAdmin = { id: 'owner-1', email: agency.email, role: 'STUDENT' }
+      const owner = await ownerCardRoute.GET(ownerReq)
+      expect(owner.status).toBe(200)
+      expect(owner.headers.get('Content-Disposition')).toContain(current.serial)
+      expect(Buffer.from(await owner.arrayBuffer())).toEqual(replacement)
+    })
+
+    test(`${transport}: absent snapshot cannot start a first upload; explicit no-card can`, async () => {
+      seedCert()
+      expect((await cardRoute.POST(makeUpload(transport, png, 'missing.png'), context)).status).toBe(409)
+      expect(certificates.get('cert-1')!.consultantCardFileKey).toBeNull()
+      expect(audits).toHaveLength(0)
+      expect(storageSeq).toBe(0)
+      expect((await cardRoute.POST(makeUpload(transport, png, 'new.png', null), context)).status).toBe(200)
+      expect((await cardRoute.POST(makeUpload(transport, replacement, 'second.png', null), context)).status).toBe(409)
+      expect(audits).toHaveLength(1)
+    })
+
     test(`${transport}: failed audit keeps the old card, retry commits one audited replacement`, async () => {
       const initial = seedCert({
         consultantCardFileKey: oldCardKey, consultantCardFileName: 'old.png',
@@ -526,7 +569,7 @@ describe('consultant ID card upload', () => {
       })
       const snapshot = { ...initial }
       storedFiles.set(oldCardKey, { buffer: png, mimeType: 'image/png' })
-      const request = makeUpload(transport, replacement, 'fresh.png')
+      const request = makeUpload(transport, replacement, 'fresh.png', oldCardKey)
       const initialKeys = [...storedFiles.keys()]
 
       failCardAudit = true
@@ -549,6 +592,49 @@ describe('consultant ID card upload', () => {
     })
   }
 
+  test('presign checks the selected revision before preparing signed storage', async () => {
+    seedCert({ consultantCardFileKey: oldCardKey })
+    const request = (expectedCardFileKey: string | null) => jsonReq({
+      action: 'PRESIGN', size: png.length, mimeType: 'image/png', expectedCardFileKey,
+    })
+    const config = {
+      AACT_S3_ENDPOINT: 'https://storage.example.test', AACT_S3_BUCKET: 'synthetic',
+      AACT_S3_ACCESS_KEY_ID: 'synthetic-key', AACT_S3_SECRET_ACCESS_KEY: 'synthetic-secret',
+    }
+    const previous = Object.entries(config).map(([name, value]) => {
+      const original = process.env[name]
+      process.env[name] = value
+      return [name, original] as const
+    })
+    try {
+      expect((await cardRoute.POST(request(null), context)).status).toBe(409)
+      const fresh = await cardRoute.POST(request(oldCardKey), context)
+      expect(fresh.status).toBe(200)
+      expect((await fresh.json()).uploadUrl).toStartWith('https://storage.example.test/')
+      expect(audits).toHaveLength(0)
+      expect(storedFiles.size).toBe(0)
+    } finally {
+      for (const [name, original] of previous) {
+        if (original === undefined) delete process.env[name]
+        else process.env[name] = original
+      }
+    }
+  })
+
+  test('an accredited owner downloads the exact fresh card above 6 MiB', async () => {
+    const current = seedCert()
+    const agency = seedAgent()
+    const largePng = Buffer.concat([png, Buffer.alloc(6 * 1024 * 1024 + 7, 21)])
+    expect((await cardRoute.POST(makeUpload('signed storage', largePng, 'large.png', null), context)).status).toBe(200)
+    currentAdmin = { id: 'owner-1', email: agency.email, role: 'STUDENT' }
+    const owner = await ownerCardRoute.GET({
+      nextUrl: new URL('https://qa.example.test/api/agent-portal/consultant-card?certificateId=cert-1&download=1'),
+    } as any)
+    expect(owner.status).toBe(200)
+    expect(owner.headers.get('Content-Disposition')).toContain(current.serial)
+    expect(Buffer.from(await owner.arrayBuffer())).toEqual(largePng)
+  })
+
   test('a concurrent update wins without being overwritten or losing its stored bytes', async () => {
     seedCert({ consultantCardFileKey: oldCardKey, consultantCardFileName: 'old.png', consultantCardMime: 'image/png' })
     storedFiles.set(oldCardKey, { buffer: png, mimeType: 'image/png' })
@@ -559,7 +645,7 @@ describe('consultant ID card upload', () => {
       row.consultantCardFileName = 'winner.png'
     }
 
-    const request = makeUpload('multipart', replacement, 'stale.png')
+    const request = makeUpload('multipart', replacement, 'stale.png', oldCardKey)
     expect((await cardRoute.POST(request, context)).status).toBe(409)
     expect(certificates.get('cert-1')!.consultantCardFileKey).toBe(winningKey)
     expect(audits).toHaveLength(0)
@@ -570,6 +656,7 @@ describe('consultant ID card upload', () => {
     seedCert()
     const form = new FormData()
     form.append('file', new File([new Uint8Array(png)], 'card.png', { type: 'image/png' }))
+    form.append('expectedCardFileKey', '')
     const req = {
       headers: new Headers(),
       formData: async () => form,
@@ -605,6 +692,7 @@ describe('consultant ID card upload', () => {
     seedCert()
     const badForm = new FormData()
     badForm.append('file', new File(['not an image'], 'card.txt', { type: 'text/plain' }))
+    badForm.append('expectedCardFileKey', '')
     const badReq = { ...req, formData: async () => badForm }
     const bad = await cardRoute.POST(badReq, { params: Promise.resolve({ certificateId: 'cert-1' }) } as any)
     expect(bad.status).toBe(400)
@@ -631,7 +719,12 @@ describe('stamp upload multipart fallback (live QA 2026-12-08)', () => {
     const extras = readFileSync('src/components/aact/AdminExtras.tsx', 'utf8')
     expect(extras).not.toContain('directRegularCertFile(certificate, file).catch(() => null)')
     const cardUpload = extras.slice(extras.indexOf('const uploadConsultantCard'), extras.indexOf('const changeCertificateValidity'))
-    expect(cardUpload).toContain('const key = await directRegularCertFile(certificate, file)')
+    expect(cardUpload).toContain('const key = await directRegularCertFile(certificate, file, { url, expectedCardFileKey })')
+    expect(cardUpload).toContain('const { file, expectedCardFileKey } = draft')
+    expect(cardUpload).toContain("fd.append('expectedCardFileKey', expectedCardFileKey ?? '')")
+    expect(cardUpload).toContain('fileName: file.name, expectedCardFileKey')
+    expect(extras).toContain('[c.serial]: { file, expectedCardFileKey: c.consultantCardFileKey ?? null }')
+    expect(extras).toContain("e.currentTarget.value = ''")
   })
 
   test('agents list row badges waived fees as معفاة, unpaid stays رسوم غير مسددة', () => {

@@ -25,6 +25,13 @@ type RouteContext = { params: Promise<{ certificateId: string }> }
 
 class ConsultantCardConflict extends Error {}
 
+function cardConflict() {
+  return NextResponse.json({
+    code: 'CONSULTANT_CARD_CHANGED',
+    error: 'تغيّر الكارنيه منذ اختيار الملف. حدّث بيانات الشهادة واختر الملف من جديد.',
+  }, { status: 409 })
+}
+
 async function loadAccreditationCertificate(certificateId: string) {
   const cert = await db.certificate.findUnique({ where: { id: certificateId } })
   if (!cert || cert.legacy || cert.comprehensiveExamId || cert.type !== 'ACCREDITATION') return null
@@ -87,6 +94,18 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
     const json = req.headers?.get?.('content-type')?.includes('application/json') || false
     const body: any = json ? await req.json().catch(() => ({})) : null
+    if (json && body?.action !== 'PRESIGN' && body?.action !== 'SAVE') {
+      return NextResponse.json({ error: 'عملية رفع غير معروفة' }, { status: 400 })
+    }
+    const form = json ? null : await req.formData()
+    const formSnapshot = form?.get('expectedCardFileKey')
+    // JSON null and a present empty form field both explicitly mean no card.
+    // Missing fields are not the same as an observed empty card slot.
+    const expectedCardFileKey: unknown = json ? body?.expectedCardFileKey
+      : formSnapshot === '' ? null : formSnapshot ?? undefined
+    if ((expectedCardFileKey !== null && typeof expectedCardFileKey !== 'string')
+      || expectedCardFileKey !== cert.consultantCardFileKey) return cardConflict()
+
     if (json && body?.action === 'PRESIGN') {
       const size = Number(body.size)
       const mimeType = String(body.mimeType || '') as LegacyCertificateMime
@@ -98,15 +117,12 @@ export async function POST(req: NextRequest, context: RouteContext) {
       if (!key || !uploadUrl) return NextResponse.json({ error: 'الرفع المباشر غير متاح أو صيغة الملف غير مدعومة' }, { status: 422 })
       return NextResponse.json({ uploadUrl, key, maxBytes: LEGACY_CERTIFICATE_UPLOAD_MAX_BYTES })
     }
-    if (json && body?.action !== 'SAVE') {
-      return NextResponse.json({ error: 'عملية رفع غير معروفة' }, { status: 400 })
-    }
 
     let buffer: Buffer | null = null
     let fileName = 'consultant-card'
     let directKey: string | null = null
-    if (json && body?.key) {
-      if (!isRegularCertificateUploadKey(body.key, cert.id)) {
+    if (json) {
+      if (typeof body?.key !== 'string' || !isRegularCertificateUploadKey(body.key, cert.id)) {
         return NextResponse.json({ error: 'مفتاح الملف لا يتبع هذه الشهادة' }, { status: 400 })
       }
       const expectedSize = Number(body.size)
@@ -134,7 +150,6 @@ export async function POST(req: NextRequest, context: RouteContext) {
       fileName = String(body.fileName || fileName).replace(/[\\/\u0000-\u001f\u007f]/g, '-').slice(0, 200)
       directKey = body.key
     } else {
-      const form = await req.formData()
       const file = form?.get('file')
       if (!(file instanceof File)) return NextResponse.json({ error: 'ارفع ملف الكارنيه أولاً' }, { status: 400 })
       if (file.size <= 0) return NextResponse.json({ error: 'الملف فارغ' }, { status: 400 })
@@ -162,7 +177,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
             legacy: false,
             comprehensiveExamId: null,
             type: 'ACCREDITATION',
-            consultantCardFileKey: cert.consultantCardFileKey,
+            consultantCardFileKey: expectedCardFileKey,
           },
           data: {
             consultantCardFileKey: stored.key,
@@ -192,7 +207,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
       // keep the staged object rather than delete a potentially active card.
       if (!readyToCommit) await deleteStoredFile(stored.key).catch(() => false)
       if (error instanceof ConsultantCardConflict) {
-        return NextResponse.json({ error: 'تغيّر الكارنيه. حدّث الصفحة وحاول مرة أخرى.' }, { status: 409 })
+        return cardConflict()
       }
       throw error
     }
