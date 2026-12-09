@@ -1,6 +1,6 @@
 'use client'
 
-import {useCallback,useEffect,useState} from 'react'
+import {useCallback,useEffect,useId,useState,type ComponentProps} from 'react'
 import type {ManualUnitPackage} from '@/lib/manual-unit-package'
 import {api} from '@/lib/store'
 import {Button} from '@/components/ui/button'
@@ -39,11 +39,15 @@ const createDraft=(programId:string,u?:any):Draft=>{
 }
 const fieldClass='block min-w-0 space-y-1 text-sm font-bold'
 const selectClass='h-10 w-full min-w-0 rounded-md border bg-white px-2'
+function LabeledTextarea({label,...props}:ComponentProps<typeof Textarea>&{label:string}){
+  const id=useId()
+  return <div className={fieldClass}><label className="block" htmlFor={id}>{label}</label><Textarea {...props} id={id}/></div>
+}
 function Lines({label,value,onChange}:{label:string;value:string[];onChange:(v:string[])=>void}){
   // Keep the user's unfinished newline while typing, normalizing only on blur.
   const [raw,setRaw]=useState(value.join('\n'))
   const displayed=JSON.stringify(split(raw))===JSON.stringify(value)?raw:value.join('\n')
-  return <label className={fieldClass}>{label}<Textarea rows={3} value={displayed} onChange={e=>{setRaw(e.target.value);onChange(split(e.target.value))}} placeholder="عنصر واحد في كل سطر"/></label>
+  return <LabeledTextarea label={label} rows={3} value={displayed} onChange={e=>{setRaw(e.target.value);onChange(split(e.target.value))}} placeholder="عنصر واحد في كل سطر"/>
 }
 export function ManualUnitWorkspace(){
   const {confirmAction,dialog}=useAdminActionDialog()
@@ -109,19 +113,19 @@ export function ManualUnitWorkspace(){
           <fieldset disabled={busy} className="min-w-0 space-y-5">
             <section className="space-y-3"><h4 className="font-black">١. بيانات الوحدة والمحتوى</h4>
               <label className={fieldClass}>عنوان الوحدة<Input value={draft.title} onChange={e=>update({title:e.target.value})}/></label>
-              <label className={fieldClass}>ملخص الوحدة<Textarea value={draft.summary} onChange={e=>update({summary:e.target.value})}/></label>
+              <LabeledTextarea label="ملخص الوحدة" value={draft.summary} onChange={e=>update({summary:e.target.value})}/>
               <label className={fieldClass}>الفصل<select className={selectClass} disabled={!!draft.unitId} value={draft.semester} onChange={e=>update({semester:Number(e.target.value),sourceBookId:null})}>{Array.from({length:Math.min(12,data?.program.semestersCount||2)},(_,i)=><option key={i+1} value={i+1}>{i+1}</option>)}</select></label>
               <label className={fieldClass}>الكتاب المقرر<select className={selectClass} disabled={!!draft.unitId} value={draft.sourceBookId||''} onChange={e=>update({sourceBookId:e.target.value||null})}><option value="">دون كتاب محدد (إن سمحت الخطة)</option>{data?.books.filter(b=>b.semester==null||b.semester===draft.semester||b.id===draft.sourceBookId).map(b=><option key={b.id} value={b.id}>{b.title}</option>)}</select></label>
               <Lines label="أهداف التعلم" value={draft.objectives} onChange={objectives=>update({objectives})}/>
-              {draft.content.map((s,i)=><div key={s.clientKey} className="space-y-2 rounded-lg border p-3"><label className={fieldClass}>عنوان المحور {i+1}<Input value={s.heading} onChange={e=>update({content:draft.content.map((v,j)=>i===j?{...v,heading:e.target.value}:v)})}/></label><label className={fieldClass}>الشرح والمحتوى<Textarea rows={5} value={s.body} onChange={e=>update({content:draft.content.map((v,j)=>i===j?{...v,body:e.target.value}:v)})}/></label><Lines label="مراجع الصفحات (اختياري)" value={s.pageRefs||[]} onChange={pageRefs=>update({content:draft.content.map((v,j)=>i===j?{...v,pageRefs}:v)})}/><Button type="button" variant="outline" disabled={draft.content.length<=1} onClick={()=>update({content:draft.content.filter((_,j)=>j!==i)})}>إزالة المحور</Button></div>)}
+              {draft.content.map((s,i)=><div key={s.clientKey} className="space-y-2 rounded-lg border p-3"><label className={fieldClass}>عنوان المحور {i+1}<Input value={s.heading} onChange={e=>update({content:draft.content.map((v,j)=>i===j?{...v,heading:e.target.value}:v)})}/></label><LabeledTextarea label="الشرح والمحتوى" rows={5} value={s.body} onChange={e=>update({content:draft.content.map((v,j)=>i===j?{...v,body:e.target.value}:v)})}/><Lines label="مراجع الصفحات (اختياري)" value={s.pageRefs||[]} onChange={pageRefs=>update({content:draft.content.map((v,j)=>i===j?{...v,pageRefs}:v)})}/><Button type="button" variant="outline" disabled={draft.content.length<=1} onClick={()=>update({content:draft.content.filter((_,j)=>j!==i)})}>إزالة المحور</Button></div>)}
               <Button type="button" variant="outline" disabled={draft.content.length>=12} onClick={()=>update({content:[...draft.content,keyed({heading:'',body:'',pageRefs:[]})]})}>إضافة محور محتوى</Button>
             </section>
             <section className="space-y-3 border-t pt-4"><h4 className="font-black">٢. الدليل الدراسي</h4>
               <label className={fieldClass}>عنوان الدليل<Input value={draft.guide.title} onChange={e=>updateGuide({title:e.target.value})}/></label>
-              <label className={fieldClass}>نظرة عامة<Textarea value={draft.guide.overview} onChange={e=>updateGuide({overview:e.target.value})}/></label>
+              <LabeledTextarea label="نظرة عامة" value={draft.guide.overview} onChange={e=>updateGuide({overview:e.target.value})}/>
               <Lines label="أهداف الدليل" value={draft.guide.objectives} onChange={objectives=>updateGuide({objectives})}/>
               <Lines label="المصطلحات والمفاهيم" value={draft.guide.keyTerms} onChange={keyTerms=>updateGuide({keyTerms})}/>
-              {draft.guide.sections.map((s,i)=><div key={s.clientKey} className="space-y-2 rounded-lg border p-3"><label className={fieldClass}>محور الدليل {i+1}<Input value={s.title} onChange={e=>updateGuide({sections:draft.guide.sections.map((v,j)=>i===j?{...v,title:e.target.value}:v)})}/></label><label className={fieldClass}>ملخص المحور<Textarea value={s.summary} onChange={e=>updateGuide({sections:draft.guide.sections.map((v,j)=>i===j?{...v,summary:e.target.value}:v)})}/></label><Lines label="مخرجات المحور" value={s.outcomes} onChange={outcomes=>updateGuide({sections:draft.guide.sections.map((v,j)=>i===j?{...v,outcomes}:v)})}/><Lines label="مراجع الصفحات (اختياري)" value={s.pageRefs||[]} onChange={pageRefs=>updateGuide({sections:draft.guide.sections.map((v,j)=>i===j?{...v,pageRefs}:v)})}/><Button type="button" variant="outline" disabled={draft.guide.sections.length<=1} onClick={()=>updateGuide({sections:draft.guide.sections.filter((_,j)=>i!==j)})}>إزالة المحور</Button></div>)}
+              {draft.guide.sections.map((s,i)=><div key={s.clientKey} className="space-y-2 rounded-lg border p-3"><label className={fieldClass}>محور الدليل {i+1}<Input value={s.title} onChange={e=>updateGuide({sections:draft.guide.sections.map((v,j)=>i===j?{...v,title:e.target.value}:v)})}/></label><LabeledTextarea label="ملخص المحور" value={s.summary} onChange={e=>updateGuide({sections:draft.guide.sections.map((v,j)=>i===j?{...v,summary:e.target.value}:v)})}/><Lines label="مخرجات المحور" value={s.outcomes} onChange={outcomes=>updateGuide({sections:draft.guide.sections.map((v,j)=>i===j?{...v,outcomes}:v)})}/><Lines label="مراجع الصفحات (اختياري)" value={s.pageRefs||[]} onChange={pageRefs=>updateGuide({sections:draft.guide.sections.map((v,j)=>i===j?{...v,pageRefs}:v)})}/><Button type="button" variant="outline" disabled={draft.guide.sections.length<=1} onClick={()=>updateGuide({sections:draft.guide.sections.filter((_,j)=>i!==j)})}>إزالة المحور</Button></div>)}
               <Button type="button" variant="outline" disabled={draft.guide.sections.length>=20} onClick={()=>updateGuide({sections:[...draft.guide.sections,keyed({title:'',summary:'',outcomes:[],pageRefs:[]})]})}>إضافة محور للدليل</Button>
               <Lines label="الأنشطة والتطبيقات" value={draft.guide.activities} onChange={activities=>updateGuide({activities})}/>
               <Lines label="أسئلة النقاش والمراجعة" value={draft.guide.discussionQuestions} onChange={discussionQuestions=>updateGuide({discussionQuestions})}/>
@@ -130,8 +134,8 @@ export function ManualUnitWorkspace(){
               <label className={fieldClass}>عنوان الامتحان<Input value={draft.exam.title} onChange={e=>updateExam({title:e.target.value})}/></label>
               <label className={fieldClass}>حد النجاح (%)<Input type="number" min={1} max={100} disabled={!!draft.unitId} value={draft.exam.passScore} onChange={e=>updateExam({passScore:Number(e.target.value)})}/></label>
               {draft.exam.questions.map((q,i)=><div key={q.clientKey} className="space-y-2 rounded-lg border p-3"><p className="font-black">سؤال {i+1}</p><label className={fieldClass}>نوع السؤال<select className={selectClass} value={q.type} onChange={e=>{const type=e.target.value as Q['type'];updateQ(i,{type,options:type==='TF'?['صح','خطأ']:type==='MCQ'?['','']:[],correctAnswer:type==='MCQ'||type==='TF'?'0':null})}}><option value="MCQ">اختيار من متعدد</option><option value="TF">صح أو خطأ</option><option value="SHORT">إجابة قصيرة</option><option value="ESSAY">مقالي</option></select></label>
-                <label className={fieldClass}>نص السؤال<Textarea value={q.text} onChange={e=>updateQ(i,{text:e.target.value})}/></label>
-                {(q.type==='MCQ'||q.type==='TF')?<><Lines label="خيارات الإجابة" value={q.options} onChange={options=>updateQ(i,{options})}/><label className={fieldClass}>الإجابة الصحيحة<select className={selectClass} value={q.correctAnswer??''} onChange={e=>updateQ(i,{correctAnswer:e.target.value})}><option value="">حدد الإجابة</option>{q.options.map((o,j)=><option key={j} value={String(j)}>{o||'الخيار '+(j+1)}</option>)}</select></label></>:<><label className={fieldClass}>الإجابة النموذجية<Textarea value={q.modelAnswer||''} onChange={e=>updateQ(i,{modelAnswer:e.target.value})}/></label><label className={fieldClass}>معايير التصحيح<Textarea value={q.rubric||''} onChange={e=>updateQ(i,{rubric:e.target.value})}/></label></>}
+                <LabeledTextarea label="نص السؤال" value={q.text} onChange={e=>updateQ(i,{text:e.target.value})}/>
+                {(q.type==='MCQ'||q.type==='TF')?<><Lines label="خيارات الإجابة" value={q.options} onChange={options=>updateQ(i,{options})}/><label className={fieldClass}>الإجابة الصحيحة<select className={selectClass} value={q.correctAnswer??''} onChange={e=>updateQ(i,{correctAnswer:e.target.value})}><option value="">حدد الإجابة</option>{q.options.map((o,j)=><option key={j} value={String(j)}>{o||'الخيار '+(j+1)}</option>)}</select></label></>:<><LabeledTextarea label="الإجابة النموذجية" value={q.modelAnswer||''} onChange={e=>updateQ(i,{modelAnswer:e.target.value})}/><LabeledTextarea label="معايير التصحيح" value={q.rubric||''} onChange={e=>updateQ(i,{rubric:e.target.value})}/></>}
                 <label className={fieldClass}>الدرجة<Input type="number" min={1} max={50} value={q.points} onChange={e=>updateQ(i,{points:Number(e.target.value)})}/></label><Button type="button" variant="outline" disabled={draft.exam.questions.length<=3} onClick={()=>updateExam({questions:draft.exam.questions.filter((_,j)=>j!==i)})}>حذف السؤال</Button></div>)}
               <Button type="button" variant="outline" disabled={draft.exam.questions.length>=20} onClick={()=>updateExam({questions:[...draft.exam.questions,emptyQ()]})}>إضافة سؤال</Button>
             </section>

@@ -70,7 +70,7 @@ createRoot(document.getElementById('root')!).render(location.pathname==='/units'
     await modal.getByRole('button',{name:'إزالة المحور',exact:true}).first().click()
     await expect(modal.getByLabel('عنوان المحور 1',{exact:true})).toHaveValue('المحور الثاني')
     await expect(modal.getByLabel('مراجع الصفحات (اختياري)',{exact:true}).first()).toHaveValue('22')
-    await modal.getByRole('button',{name:'إزالة المحور',exact:true}).last().click()
+    await modal.locator('section').filter({hasText:'٢. الدليل الدراسي'}).getByRole('button',{name:'إزالة المحور',exact:true}).first().click()
     await expect(modal.getByLabel('محور الدليل 1',{exact:true})).toHaveValue('دليل ثان')
     await expect(modal.getByLabel('مخرجات المحور',{exact:true})).toHaveValue('مخرج ثان')
     await modal.getByRole('button',{name:'حذف السؤال',exact:true}).first().click()
