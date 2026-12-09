@@ -31,7 +31,7 @@ export const manualUnitGuide = z.object({
     sourceKnowledgeIds:z.array(id).max(250).default([]),
   })
 
-export const manualUnitPackage = z.object({
+const manualUnitFields = z.object({
   programId:id,
   unitId:id.optional(),
   expectedRevision:z.string().max(128).optional(),
@@ -42,16 +42,24 @@ export const manualUnitPackage = z.object({
   guide:manualUnitGuide,
   exam:z.object({title:text(220),passScore:z.number().int().min(1).max(100),questions:z.array(question).min(3).max(20)}),
   reviewedExam:z.boolean(),
-  acknowledgeShared:z.literal(true),
-}).superRefine((p,ctx)=>{
+})
+function checkCompletePackage(p:z.infer<typeof manualUnitFields>,ctx:z.RefinementCtx){
   if(p.unitId&&!p.expectedRevision)ctx.addIssue({code:'custom',message:'حدّث الوحدة قبل تعديلها'})
   if(!p.reviewedExam)ctx.addIssue({code:'custom',message:'راجع امتحان الوحدة وأكد مطابقته للمحتوى والأهداف قبل الحفظ'})
   const keys=p.exam.questions.map(q=>q.text.trim().replace(/\s+/g,' '))
   if(new Set(keys).size!==keys.length)ctx.addIssue({code:'custom',message:'لا يجوز تكرار سؤال الامتحان'})
   const questionIds=p.exam.questions.map(q=>q.id).filter(Boolean)
   if(new Set(questionIds).size!==questionIds.length)ctx.addIssue({code:'custom',message:'معرّف سؤال مكرر'})
-})
+}
+export const manualUnitPackage = manualUnitFields.extend({acknowledgeShared:z.literal(true),cohortId:z.never().optional(),acknowledgeCohort:z.never().optional()}).superRefine(checkCompletePackage)
 export type ManualUnitPackage=z.infer<typeof manualUnitPackage>
+
+// Reuse the identical authoring validation without granting shared-program rights.
+export const cohortManualUnitPackage = manualUnitFields.extend({
+  cohortId:id, planRevision:z.number().int().positive(), requestId:z.string().uuid(),
+  acknowledgeCohort:z.literal(true), acknowledgeShared:z.never().optional(),
+}).superRefine(checkCompletePackage)
+export type CohortManualUnitPackage=z.infer<typeof cohortManualUnitPackage>
 
 // Program-level appointment only. A cohort assignment is never permission
 // to mutate the shared program curriculum (including the self-study track).
