@@ -9,6 +9,8 @@ import { canActOnCohort, cohortScheduleErrors, eligibleCohortRegistration } from
 import {
   COHORT_DEFERRAL_FEE_CENTS,
   CohortFinanceOriginError,
+  CohortChangeHistoryError,
+  reserveFirstIndividualChange,
   cohortPaidRefundBlockedEnrollments,
   COHORT_TRANSFER_FEE_CENTS,
   canDefer,
@@ -68,6 +70,7 @@ class CohortError extends Error {
 function fail(error: string, status: number, issues?: string[]) { return NextResponse.json({ error, ...(issues ? { issues } : {}) }, { status }) }
 function handle(error: unknown) {
   if (error instanceof CohortError) return fail(error.message, error.status, error.issues)
+  if (error instanceof CohortChangeHistoryError) return fail('تعذر مطابقة سجل التأجيل مع السجل المالي؛ لم يُنفّذ التأجيل أو تُصدر فاتورة', 409)
   if (error instanceof CohortFinanceOriginError) return fail('تعذر التحقق من طلب القبول الذي موّل التسجيل؛ يلزم مراجعة السجل المالي قبل المتابعة', 409)
   if (error instanceof Error && error.message === 'UNAUTHORIZED') return fail('غير مصرح', 401)
   if (error && typeof error === 'object' && 'code' in error && ['P2002', 'P2034'].includes(String(error.code))) return fail('تعارض مع تعديل آخر أو طلب مسجّل مسبقًا؛ حدّث الصفحة', 409)
@@ -327,7 +330,7 @@ export async function PATCH(req: NextRequest) {
     // `remove` — it always holds a confirmed amount, never a null/uncertain one.
     let refund: { id: string; dueCents: number; dueBy?: string; currency: string; status: string; enrollmentId?: string; admissionId?: string; paymentIds: string[] } | null = null
     let transfer: { targetCohortId: string; feeCents: number; feeCurrency: string; feePaymentId: string; feeInvoiceNo: string; enrollmentId?: string; admissionId?: string } | null = null
-    let deferral: { feeCents: number; feeCurrency: string; feePaymentId: string; feeInvoiceNo: string; enrollmentId?: string; admissionId?: string } | null = null
+    let deferral: { feeCents: number; feeCurrency: string; feePaymentId: string | null; feeInvoiceNo: string | null; enrollmentId?: string; admissionId?: string } | null = null
     const updated = await db.$transaction(async tx => {
       const cohort = await tx.learningCohort.findFirst({
         where: { id: input.cohortId, ...(actor.role === 'SUPERVISOR' ? { plan: { supervisorId: actor.id } } : {}) },
@@ -633,6 +636,16 @@ export async function PATCH(req: NextRequest) {
         }
       } else if (input.action === 'defer') {
         if (actor.role !== 'ADMIN') throw new CohortError('التأجيل من صلاحيات الإدارة', 403)
+        const recordDeferral = async (userId: string, origin: { enrollmentId: string } | { admissionId: string }) => {
+          const free = await reserveFirstIndividualChange(tx, userId)
+          const invoice = free ? null : await issueCohortFeeInvoice(tx, {
+            userId, enrollmentId: 'enrollmentId' in origin ? origin.enrollmentId : null,
+            purpose: 'COHORT_DEFERRAL_FEE', description: `رسوم تأجيل دفعة: ${cohort.title}`, amountCents: COHORT_DEFERRAL_FEE_CENTS,
+          })
+          const result = { ...origin, feeCents: invoice?.amountCents ?? 0, feeCurrency: 'USD', feePaymentId: invoice?.id ?? null, feeInvoiceNo: invoice?.invoiceNo ?? null }
+          await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'LEARNING_COHORT_MEMBER_DEFERRED', entity: 'LearningCohort', entityId: cohort.id, details: JSON.stringify({ programId: cohort.programId, userId, ...result, reason: input.reason }) } })
+          return result
+        }
         if (input.admissionId) {
           const waitingRecord = await tx.learningWaitingRegistration.findFirst({
             where: { admissionId: input.admissionId, cohortId: cohort.id, programId: cohort.programId, activatedAt: null, releasedAt: null },
@@ -654,15 +667,7 @@ export async function PATCH(req: NextRequest) {
             create: { cohortId: cohort.id, admissionId: waitingRecord.admissionId, releasedAt: now },
             update: { releasedAt: now },
           })
-          const feeInvoice = await issueCohortFeeInvoice(tx, {
-            userId: waitingRecord.userId,
-            enrollmentId: null,
-            purpose: 'COHORT_DEFERRAL_FEE',
-            description: `رسوم تأجيل دفعة: ${cohort.title}`,
-            amountCents: COHORT_DEFERRAL_FEE_CENTS,
-          })
-          await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'LEARNING_COHORT_MEMBER_DEFERRED', entity: 'LearningCohort', entityId: cohort.id, details: JSON.stringify({ programId: cohort.programId, admissionId: waitingRecord.admissionId, feeCents: COHORT_DEFERRAL_FEE_CENTS, feeCurrency: 'USD', feePaymentId: feeInvoice.id, feeInvoiceNo: feeInvoice.invoiceNo, reason: input.reason }) } })
-          deferral = { feeCents: COHORT_DEFERRAL_FEE_CENTS, feeCurrency: 'USD', feePaymentId: feeInvoice.id, feeInvoiceNo: feeInvoice.invoiceNo, admissionId: waitingRecord.admissionId }
+          deferral = await recordDeferral(waitingRecord.userId, { admissionId: waitingRecord.admissionId })
           notice = 'تأجيل طالب انتظار إلى دفعة لاحقة'
         } else {
           const enrollmentId = input.enrollmentId!
@@ -676,15 +681,7 @@ export async function PATCH(req: NextRequest) {
           if (!gate.ok) throw new CohortError('التأجيل يتطلب ترتيباً مالياً سارياً (دفع المبلغ المتفق عليه أو تقسيط نشط أو منحة)', 409)
           const released = await tx.learningCohortMember.updateMany({ where: { cohortId: cohort.id, enrollmentId: memberEnrollment.id, releasedAt: null }, data: { releasedAt: now } })
           if (released.count !== 1) throw new CohortError('التسجيل غير موجود في الدفعة', 404)
-          const feeInvoice = await issueCohortFeeInvoice(tx, {
-            userId: memberEnrollment.userId,
-            enrollmentId: memberEnrollment.id,
-            purpose: 'COHORT_DEFERRAL_FEE',
-            description: `رسوم تأجيل دفعة: ${cohort.title}`,
-            amountCents: COHORT_DEFERRAL_FEE_CENTS,
-          })
-          await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'LEARNING_COHORT_MEMBER_DEFERRED', entity: 'LearningCohort', entityId: cohort.id, details: JSON.stringify({ programId: cohort.programId, enrollmentId: memberEnrollment.id, feeCents: COHORT_DEFERRAL_FEE_CENTS, feeCurrency: 'USD', feePaymentId: feeInvoice.id, feeInvoiceNo: feeInvoice.invoiceNo, reason: input.reason }) } })
-          deferral = { feeCents: COHORT_DEFERRAL_FEE_CENTS, feeCurrency: 'USD', feePaymentId: feeInvoice.id, feeInvoiceNo: feeInvoice.invoiceNo, enrollmentId: memberEnrollment.id }
+          deferral = await recordDeferral(memberEnrollment.userId, { enrollmentId: memberEnrollment.id })
           notice = 'تأجيل طالب إلى دفعة لاحقة'
         }
       } else if (input.action === 'refund') {

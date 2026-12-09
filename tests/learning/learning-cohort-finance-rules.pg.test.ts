@@ -33,6 +33,7 @@ let actor: { id: string; role: string; name: string } = admin
 mock.module('@/lib/db', () => ({ db }))
 mock.module('@/lib/auth', () => ({ requireUser: async () => actor }))
 const api = await import('../../src/app/api/learning-cohorts/route')
+const { reserveFirstIndividualChange, CohortChangeHistoryError } = await import('../../src/lib/learning-cohort-finance-rules')
 const financeApi = await import('../../src/app/api/learning-cohorts/finance/route')
 const myCohortsApi = await import('../../src/app/api/my/learning-cohorts/route')
 const tuitionInstallments = await import('../../src/lib/tuition-installments')
@@ -199,28 +200,37 @@ afterAll(async () => {
   actor = admin
 })
 
-;(url ? test : test.skip)('deferral needs an active payment arrangement and issues a real $30 fee invoice', async () => {
+;(url ? test : test.skip)('eligible first member deferral is free once; repeat on another cohort bills $30 and stale requests do not bill again', async () => {
   actor = admin
   const res = await edit(source, await rev(source), 'defer', {
     enrollmentId: enrollmentId(grant), reason: 'Student defers to a later cohort',
   })
   mustBe(res, 200)
-  expect(res.body.deferral).toMatchObject({ feeCents: 3000, feeCurrency: 'USD' })
-  expect(typeof res.body.deferral.feePaymentId).toBe('string')
-  expect(typeof res.body.deferral.feeInvoiceNo).toBe('string')
-  const feePayment = await db.payment.findUnique({ where: { id: res.body.deferral.feePaymentId } })
-  expect(feePayment).not.toBeNull()
-  expect(feePayment!.purpose).toBe('COHORT_DEFERRAL_FEE')
-  expect(feePayment!.amountCents).toBe(3000)
-  expect(feePayment!.currency).toBe('USD')
-  expect(feePayment!.status).toBe('UNPAID')
-  expect(feePayment!.userId).toBe(grant.id)
-  expect(feePayment!.enrollmentId).toBe(enrollmentId(grant))
-  expect(feePayment!.admissionId).toBeNull()
+  const feeWhere = { userId: grant.id, purpose: 'COHORT_DEFERRAL_FEE' }
+  expect(res.body.deferral).toMatchObject({ feeCents: 0, feeCurrency: 'USD', feePaymentId: null, feeInvoiceNo: null, enrollmentId: enrollmentId(grant) })
+  expect(await db.payment.count({ where: feeWhere })).toBe(0)
   expect(await memberOf(source, enrollmentId(grant))).toBeNull()
-  const audit = await db.auditLog.findFirst({ where: { action: 'LEARNING_COHORT_MEMBER_DEFERRED', entityId: source } })
-  expect(audit).not.toBeNull()
-  expect(JSON.parse(String(audit!.details))).toMatchObject({ feeCents: 3000, feePaymentId: feePayment!.id, feeInvoiceNo: feePayment!.invoiceNo, enrollmentId: enrollmentId(grant) })
+  const audit = await db.auditLog.findFirstOrThrow({ where: { action: 'LEARNING_COHORT_MEMBER_DEFERRED', entityId: source } })
+  expect(JSON.parse(String(audit.details))).toMatchObject({ feeCents: 0, feePaymentId: null, feeInvoiceNo: null, enrollmentId: enrollmentId(grant) })
+
+  // Audit retention must not reset the entitlement. This deletes only the disposable test's own event.
+  await db.auditLog.delete({ where: { id: audit.id } })
+  // Fresh assignment, same student: first entitlement does not reset by cohort.
+  mustBe(await edit(target, await rev(target), 'add', { enrollmentId: enrollmentId(grant) }), 200)
+  const chargedRevision = await rev(target)
+  const again = await edit(target, chargedRevision, 'defer', {
+    enrollmentId: enrollmentId(grant), reason: 'Second individual deferral',
+  })
+  mustBe(again, 200)
+  expect(again.body.deferral).toMatchObject({ feeCents: 3000, feeCurrency: 'USD' })
+  expect(typeof again.body.deferral.feePaymentId).toBe('string')
+  expect(typeof again.body.deferral.feeInvoiceNo).toBe('string')
+  const invoice = await db.payment.findUniqueOrThrow({ where: { id: again.body.deferral.feePaymentId } })
+  expect(invoice).toMatchObject({ purpose: 'COHORT_DEFERRAL_FEE', status: 'UNPAID', amountCents: 3000, currency: 'USD', userId: grant.id, enrollmentId: enrollmentId(grant), admissionId: null })
+  const charged = await db.auditLog.findFirstOrThrow({ where: { action: 'LEARNING_COHORT_MEMBER_DEFERRED', entityId: target } })
+  expect(JSON.parse(String(charged.details))).toMatchObject({ feeCents: 3000, feePaymentId: invoice.id, feeInvoiceNo: invoice.invoiceNo })
+  mustBe(await edit(target, chargedRevision, 'defer', { enrollmentId: enrollmentId(grant), reason: 'Replay second deferral' }), 409)
+  expect(await db.payment.count({ where: feeWhere })).toBe(1)
 
   // No payment arrangement.
   expect((await edit(source, await rev(source), 'defer', {
@@ -232,6 +242,63 @@ afterAll(async () => {
     enrollmentId: enrollmentId(unpaid), reason: 'Supervisor defer',
   })).status).toBe(403)
   actor = admin
+})
+
+;(url ? test : test.skip)('first-use entitlement is transactionally unique across cohorts, rolls back on failure and survives legacy individual deferrals', async () => {
+  const attempt = (userId: string, abort = false) => db.$transaction(async tx => {
+    const free = await reserveFirstIndividualChange(tx, userId)
+    if (abort) throw Error('forced rollback')
+    return free
+  }, { isolationLevel: 'Serializable' })
+  const account = tag + '-allowance'
+  const old = tag + '-old-allowance'
+  const orphan = tag + '-orphan-allowance'
+  const testUsers = [account, old, orphan]
+  await db.user.createMany({ data: testUsers.map(id => ({ id, name: id, role: 'STUDENT', email: id + '@example.test', password: 'test-only', status: 'ACTIVE' })) })
+  try {
+    await expect(attempt(account, true)).rejects.toThrow('forced rollback')
+    const results = await Promise.allSettled([attempt(account), attempt(account)])
+    expect(results.filter(r => r.status === 'fulfilled' && r.value === true)).toHaveLength(1)
+    for (const r of results) if (r.status === 'rejected') expect(['P2002', 'P2034']).toContain(r.reason?.code)
+    expect(await attempt(account)).toBe(false)
+    expect(await db.learningIndividualChangeUsage.count({ where: { userId: account } })).toBe(1)
+
+    // A legacy fee on its own is not evidence. A matching completed-action
+    // audit proves the old right was used even if that invoice is still unpaid.
+    await db.admissionApplication.create({ data: { id: old + '-admission', reference: old, fullName: 'Legacy QA', email: old + '@example.test', phone: '000', country: 'TEST', education: 'HIGH_SCHOOL', program: pid, programId: pid, userId: old, status: 'AWAITING_TUITION' } })
+    for (const userId of [old, orphan]) {
+      const fee = await db.payment.create({ data: { userId, purpose: 'COHORT_DEFERRAL_FEE', status: 'UNPAID', amount: 30, amountCents: 3000, description: 'QA', invoiceNo: userId + '-invoice' } })
+      if (userId === old) await db.auditLog.create({ data: { actorId: admin.id, actorName: admin.name, entity: 'LearningCohort', entityId: source, action: 'LEARNING_COHORT_MEMBER_DEFERRED', details: JSON.stringify({ admissionId: old + '-admission', feeCents: 3000, feePaymentId: fee.id, feeInvoiceNo: fee.invoiceNo }) } })
+    }
+    expect(await attempt(old)).toBe(false)
+    await expect(attempt(orphan)).rejects.toThrow(CohortChangeHistoryError)
+    expect(await db.learningIndividualChangeUsage.count({ where: { userId: orphan } })).toBe(0)
+  } finally {
+    await db.payment.deleteMany({ where: { userId: { in: testUsers } } })
+    await db.admissionApplication.deleteMany({ where: { id: old + '-admission' } })
+    await db.user.deleteMany({ where: { id: { in: testUsers } } })
+  }
+})
+
+;(url ? test : test.skip)('unmatched historical deferral fee returns 409 and rolls back waiting changes, fees and staff notices', async () => {
+  actor = admin
+  const userId = waitingNoEnr.id
+  const payment = await db.payment.create({ data: { userId, purpose: 'COHORT_DEFERRAL_FEE', status: 'UNPAID', amount: 30, amountCents: 3000, description: 'QA orphan', invoiceNo: tag + '-orphan-fee' } })
+  try {
+    const revision = await rev(source)
+    const staff = { userId: { in: [admin.id, supervisor.id] } }
+    const beforeNotices = await db.notification.count({ where: staff })
+    const result = await edit(source, revision, 'defer', { admissionId: admissionId(waitingNoEnr), reason: 'Historical reconciliation required' })
+    mustBe(result, 409)
+    expect(result.body.error).toContain('مطابقة سجل التأجيل')
+    expect(await rev(source)).toBe(revision)
+    expect((await db.learningWaitingRegistration.findUniqueOrThrow({ where: { admissionId: admissionId(waitingNoEnr) } })).cohortId).toBe(source)
+    expect(await db.payment.count({ where: { purpose: 'COHORT_DEFERRAL_FEE', userId } })).toBe(1)
+    expect(await db.learningIndividualChangeUsage.count({ where: { userId } })).toBe(0)
+    expect(await db.notification.count({ where: staff })).toBe(beforeNotices)
+  } finally {
+    await db.payment.delete({ where: { id: payment.id } })
+  }
 })
 
 ;(url ? test : test.skip)('removal only unlinks the member and returns no refund (FIN-03)', async () => {
@@ -498,17 +565,13 @@ afterAll(async () => {
     expect((await db.learningWaitingRegistration.findUniqueOrThrow({ where: { admissionId: wMove.id + '-app' } })).cohortId).toBe(wDst)
     expect(await db.enrollment.count({ where: { userId: wMove.id } })).toBe(0)
 
-    // 3) Defer wMove from wDst (even with unpaid COHORT_TRANSFER_FEE present!) — creates $30 deferral invoice & 0 Enrollment.
+    // A move within one program is not a qualifying program change. The first waiting deferral is still free.
     const deferRes = await edit(wDst, await rev(wDst), 'defer', {
       admissionId: wMove.id + '-app', reason: 'Waiting student defer',
     })
     mustBe(deferRes, 200)
-    expect(deferRes.body.deferral).toMatchObject({ feeCents: 3000, feeCurrency: 'USD', admissionId: wMove.id + '-app' })
-    const deferPay = await db.payment.findUniqueOrThrow({ where: { id: deferRes.body.deferral.feePaymentId } })
-    expect(deferPay.purpose).toBe('COHORT_DEFERRAL_FEE')
-    expect(deferPay.status).toBe('UNPAID')
-    expect(deferPay.enrollmentId).toBeNull()
-    expect(deferPay.payerEmail).toBe(wMove.email.toLowerCase())
+    expect(deferRes.body.deferral).toMatchObject({ feeCents: 0, feeCurrency: 'USD', feePaymentId: null, feeInvoiceNo: null, admissionId: wMove.id + '-app' })
+    expect(await db.payment.count({ where: { userId: wMove.id, purpose: 'COHORT_DEFERRAL_FEE' } })).toBe(0)
     expect((await db.learningWaitingRegistration.findUniqueOrThrow({ where: { admissionId: wMove.id + '-app' } })).cohortId).toBeNull()
     expect(await db.enrollment.count({ where: { userId: wMove.id } })).toBe(0)
 

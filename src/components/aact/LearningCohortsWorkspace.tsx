@@ -41,7 +41,7 @@ type Cohort = {
 type CohortData = { cohorts: Cohort[]; candidates?: Candidate[]; candidatesLimited?: boolean; waitingCandidates?: WaitingCandidate[]; deferredEnrollmentEnabled?:boolean }
 type MutateResult = {
   transfer?: { targetCohortId: string; feeCents: number; feeCurrency: string; feePaymentId: string; feeInvoiceNo: string }
-  deferral?: { feeCents: number; feeCurrency: string; feePaymentId: string; feeInvoiceNo: string }
+  deferral?: { feeCents: number; feeCurrency: string; feePaymentId: string | null; feeInvoiceNo: string | null }
   refund?: { id: string; dueCents: number; dueBy?: string; currency: string; status: string }
 }
 type FinanceFormState =
@@ -246,7 +246,7 @@ function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCohorts,a
           <CohortFinanceStatus cohortId={cohort.id} enrollmentId={m.enrollmentId}/>
           {admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('remove',{enrollmentId:m.enrollmentId})}>إزالة من الدفعة</Button>}
           {preLaunch&&collecting&&otherMemberCohorts.length>0&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'transfer',enrollmentId:m.enrollmentId,label:m.name});setTransferTargetId(otherMemberCohorts[0]?.id??'');setFinanceReason('')}}>نقل دفعة (30$)</Button>}
-          {preLaunch&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'defer',enrollmentId:m.enrollmentId,label:m.name});setFinanceReason('')}}>تأجيل (30$)</Button>}
+          {preLaunch&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'defer',enrollmentId:m.enrollmentId,label:m.name});setFinanceReason('')}}>تأجيل</Button>}
           {preLaunchRefundable&&m.canRequestRefund&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'refund',enrollmentId:m.enrollmentId,label:m.name});setFinanceReason('')}}>طلب استرداد</Button>}
         </div>
       </div>)}
@@ -257,7 +257,7 @@ function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCohorts,a
         <CohortFinanceStatus cohortId={cohort.id} admissionId={w.admissionId}/>
         {admin&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>act('removeWaiting',{admissionId:w.admissionId})}>إزالة من الدفعة</Button>}
         {preLaunch&&collecting&&otherWaitingCohorts.length>0&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'transfer',admissionId:w.admissionId,label:w.name});setTransferTargetId(otherWaitingCohorts[0]?.id??'');setFinanceReason('')}}>نقل دفعة (30$)</Button>}
-        {preLaunch&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'defer',admissionId:w.admissionId,label:w.name});setFinanceReason('')}}>تأجيل (30$)</Button>}
+        {preLaunch&&collecting&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'defer',admissionId:w.admissionId,label:w.name});setFinanceReason('')}}>تأجيل</Button>}
         {preLaunchRefundable&&w.canRequestRefund&&<Button type="button" size="sm" variant="outline" disabled={busy} onClick={()=>{setFinanceForm({kind:'refund',admissionId:w.admissionId,label:w.name});setFinanceReason('')}}>طلب استرداد</Button>}
       </div>
     </div>)}
@@ -280,7 +280,7 @@ function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCohorts,a
       <p className="font-bold">
         {financeForm.kind==='refund'&&`تسجيل طلب استرداد مستقل للطالب: ${financeForm.label} (لا يُصرف المبلغ تلقائيًا؛ المدة النظامية خلال 30 يومًا)`}
         {financeForm.kind==='transfer'&&`نقل الطالب ${financeForm.label} إلى دفعة أخرى مع إصدار فاتورة رسوم نقل بقيمة 30$`}
-        {financeForm.kind==='defer'&&`تأجيل الطالب ${financeForm.label} مع إصدار فاتورة رسوم تأجيل بقيمة 30$`}
+        {financeForm.kind==='defer'&&`تأجيل الطالب ${financeForm.label}؛ أول تأجيل أو انتقال بين برنامجين مجاني، وبعد المرة الأولى رسوم قدرها 30 دولارًا`}
       </p>
       {financeForm.kind==='transfer'&&<label className="block min-w-0 space-y-1 font-bold">الدفعة المستهدفة
         <select aria-label="الدفعة المستهدفة" required className="h-10 w-full min-w-0 rounded-md border bg-white px-2" value={transferTargetId} disabled={busy} onChange={e=>setTransferTargetId(e.target.value)}>
@@ -376,7 +376,7 @@ export function LearningCohortsWorkspace({programId,planApproved,admin}:{program
       if(result?.transfer){
         setNotice(`تم نقل الطالب وإصدار فاتورة رسوم النقل (${result.transfer.feeInvoiceNo}) بقيمة ${(result.transfer.feeCents/100).toFixed(2)} ${result.transfer.feeCurrency}.`)
       }else if(result?.deferral){
-        setNotice(`تم تأجيل الطالب وإصدار فاتورة رسوم التأجيل (${result.deferral.feeInvoiceNo}) بقيمة ${(result.deferral.feeCents/100).toFixed(2)} ${result.deferral.feeCurrency}.`)
+        setNotice(result.deferral.feeCents === 0 ? 'تم تأجيل الطالب دون رسوم؛ لم تصدر فاتورة.' : `تم تأجيل الطالب وإصدار فاتورة رسوم التأجيل (${result.deferral.feeInvoiceNo}) بقيمة ${(result.deferral.feeCents/100).toFixed(2)} ${result.deferral.feeCurrency}.`)
       }else if(result?.refund){
         setNotice(`تم تسجيل طلب الاسترداد بقيمة ${(result.refund.dueCents/100).toFixed(2)} ${result.refund.currency}${result.refund.dueBy?` (الاستحقاق حتى ${new Date(result.refund.dueBy).toLocaleDateString('ar-EG')})`:''}.`)
       }else if(body.action==='settleRefund'){

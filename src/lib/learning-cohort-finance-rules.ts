@@ -5,7 +5,7 @@
 // reservation fee, and the refund is paid within 30 days of the request.
 // Transfer: only before the target cohort opens, only when it still has
 // seats, and only for a student with an active payment arrangement; $30 fee.
-// Deferral: only for a student with an active payment arrangement; $30 fee.
+// Individual deferral: active arrangement required. First qualifying change per student is free; later changes cost $30.
 //
 // "دافع" (active payment arrangement) means the student paid the agreed
 // amount to open the program. It does NOT mean paid in full: an active
@@ -279,6 +279,68 @@ export async function cohortPaidRefundBlockedEnrollments(tx: Prisma.TransactionC
   return blocked
 }
 
+// The old deferral route wrote its specific audit entry and fee invoice in the
+// same transaction. The invoice alone is not proof of a completed change.
+// Cohort-to-cohort transfers stay in the same program and do not consume this right.
+export class CohortChangeHistoryError extends Error {}
+
+async function priorIndividualDeferral(tx: Prisma.TransactionClient, userId: string): Promise<boolean> {
+  const [enrollments, admissions, fees] = await Promise.all([
+    tx.enrollment.findMany({ where: { userId }, select: { id: true } }),
+    tx.admissionApplication.findMany({ where: { userId }, select: { id: true } }),
+    tx.payment.findMany({ where: { userId, purpose: 'COHORT_DEFERRAL_FEE' }, select: { id: true } }),
+  ])
+  const ownerKeys = {
+    enrollmentId: new Set(enrollments.map(row => row.id)),
+    admissionId: new Set(admissions.map(row => row.id)),
+    feePaymentId: new Set(fees.map(row => row.id)),
+  }
+  // Narrow the SQL search first, then parse the legacy JSON and check exact
+  // property values. A reason mentioning a student's ID is not ownership.
+  const needles = Object.entries(ownerKeys).flatMap(([key, ids]) =>
+    Array.from(ids, id => JSON.stringify({ [key]: id }).slice(1, -1)))
+  for (let i = 0; i < needles.length; i += 50) {
+    const rows = await tx.auditLog.findMany({ where: {
+      action: 'LEARNING_COHORT_MEMBER_DEFERRED', entity: 'LearningCohort',
+      OR: needles.slice(i, i + 50).map(needle => ({ details: { contains: needle } })),
+    }, select: { details: true } })
+    for (const row of rows) {
+      let parsed: unknown
+      try { parsed = JSON.parse(row.details ?? '') } catch { throw new CohortChangeHistoryError() }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
+      const event = parsed as Record<string, unknown>
+      const matches = (key: keyof typeof ownerKeys) => typeof event[key] === 'string' && ownerKeys[key].has(event[key] as string)
+      if (!matches('enrollmentId') && !matches('admissionId') && !matches('feePaymentId')) continue
+      // Require the student's specific origin AND matching fee (unless the
+      // event explicitly records a free change). Conflicting evidence must
+      // not transfer one person's fee history to another.
+      const origins = (['enrollmentId', 'admissionId'] as const).filter(key => event[key] != null)
+      const free = event.feeCents === 0 && event.feePaymentId === null && event.feeInvoiceNo === null
+      if (origins.length !== 1 || !matches(origins[0]) || (event.userId != null && event.userId !== userId) ||
+          (!free && (event.feeCents !== COHORT_DEFERRAL_FEE_CENTS || !matches('feePaymentId')))) throw new CohortChangeHistoryError()
+      return true
+    }
+  }
+  if (fees.length) throw new CohortChangeHistoryError()
+  return false
+}
+
+// Call only in the same transaction as the authorized, successful change.
+// A unique primary key is shared across all programs/admissions of this user.
+// Concurrent first changes cannot both commit as free: a conflicting request
+// rolls back (409), and re-evaluates history on a fresh transaction on retry.
+export async function reserveFirstIndividualChange(
+  tx: Prisma.TransactionClient,
+  userId: string,
+): Promise<boolean> {
+  if (await tx.learningIndividualChangeUsage.findUnique({ where: { userId }, select: { userId: true } })) return false
+  const prior = await priorIndividualDeferral(tx, userId)
+  await tx.learningIndividualChangeUsage.create({ data: {
+    userId, basis: prior ? 'PRIOR_COMPLETED_DEFERRAL' : 'FIRST_INDIVIDUAL_DEFERRAL',
+  } })
+  return !prior
+}
+
 export type CohortFeePurpose = 'COHORT_TRANSFER_FEE' | 'COHORT_DEFERRAL_FEE'
 
 // Issues a real UNPAID $30 fee invoice in Payment for a cohort transfer or
@@ -319,4 +381,3 @@ export async function issueCohortFeeInvoice(
   })
   return { id: created.id, invoiceNo: created.invoiceNo, amountCents, currency: 'USD' }
 }
-

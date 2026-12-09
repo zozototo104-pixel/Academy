@@ -10,6 +10,15 @@ datasource db {
   directUrl = env("DIRECT_URL")
 }
 
+// One immutable receipt that the student's single free qualifying change has
+// been used. Independent of application, cohort membership and audit retention.
+model LearningIndividualChangeUsage {
+  userId    String   @id
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  basis     String   // FIRST_INDIVIDUAL_DEFERRAL | PRIOR_COMPLETED_DEFERRAL
+  createdAt DateTime @default(now())
+}
+
 model User {
   id             String       @id @default(cuid())
   email          String       @unique
@@ -70,6 +79,7 @@ model User {
   learningLecturerAssignments LearningLecturerAssignment[]
   learningCohortLecturerAssignments LearningCohortLecturerAssignment[]
   supervisedCohorts LearningCohortSupervision[]
+  learningIndividualChangeUsage LearningIndividualChangeUsage?
   learningWaitingRegistrations LearningWaitingRegistration[]
   lectureSeriesSupervised LectureSeries[] @relation("LectureSeriesSupervisor")
   lectureSeriesCreated LectureSeries[] @relation("LectureSeriesCreator")
