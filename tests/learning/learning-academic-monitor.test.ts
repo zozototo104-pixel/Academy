@@ -12,6 +12,20 @@ describe('read-only academic monitor',()=>{
     expect(report.counts.analyzedBooks).toBe(1)
     expect(report).not.toHaveProperty('academicApproved')
   })
+  test('flags an approved manual package without its exam, not every unit without an exam',()=>{
+    const missing={...unit,hasManualPackageGuide:true,exam:null}
+    const report=(units:Parameters<typeof academicSemesterReport>[1]['units'])=>
+      academicSemesterReport(1,{books:[book],units,exams:[ready],assignments:[],materials:[]})
+    const result=report([missing,unit])
+    expect(result.issues).toEqual(['unitExams'])
+    // Counts describe actual rows, never a synthetic exam.
+    expect(result.counts.unitExams).toBe(1)
+    expect(result.counts.readyUnitExams).toBe(1)
+    expect(report([{...missing,hasManualPackageGuide:false}]).issues).toEqual([])
+    expect(report([{...missing,status:'DRAFT'}]).issues).toEqual(['unitReview'])
+    expect(report([unit,{...missing,semester:2}]).issues).toEqual([])
+    expect(report([{...missing,exam:unit.exam}]).issues).toEqual([])
+  })
   test('uses displayable objectives and does not treat broken serialized data as unit readiness',()=>{
     const report=(objectives:string)=>academicSemesterReport(1,{books:[book],units:[{...unit,objectives}],exams:[ready],assignments:[],materials:[]})
     const broken=report('["حلّل المفاهيم الأساسية",')

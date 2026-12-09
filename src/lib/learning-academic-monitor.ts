@@ -23,7 +23,7 @@ export function examDiagnostics(questions:MonitorQuestion[],category:string,gene
   return {publishedQuestions:published.length,pendingQuestions,publicationChecksMet:!incomplete&&criteria.length===0&&pendingQuestions===0}
 }
 export type AcademicBook = {id:string;title:string;semester:number|null;linkReadStatus:string|null;hasStoredText:boolean;knowledgeItems:number;pages:ReturnType<typeof monitorPages>}
-export type AcademicUnit = {id:string;title:string;semester:number;status:string;objectives:string|null;exam:{id:string;status:string;questionCount:number;needsReview:boolean}|null}
+export type AcademicUnit = {id:string;title:string;semester:number;status:string;objectives:string|null;hasManualPackageGuide?:boolean;exam:{id:string;status:string;questionCount:number;needsReview:boolean}|null}
 export type AcademicExam = {id:string;title:string;semester:number;status:string;questionCount:number;publishedQuestions:number;pendingQuestions:number;publicationChecksMet:boolean;createdAt:Date}
 export type AcademicAssignment = {id:string;title:string;semester:number;status:string;weight:number;points:number;hasRubric:boolean}
 export type AcademicMaterial = {id:string;semester:number;status:string;sourcePresent:boolean;overdue:boolean}
@@ -52,7 +52,10 @@ export function academicSemesterReport(semester:number,input:{books:AcademicBook
   else if(bookAnalyzed.length<books.length)issues.push('sourceAnalysis')
   if(partialBooks.length)issues.push('partialBookPages')
   if(!units.length||unitReady.length!==units.length)issues.push('unitReview')
-  if(unitExams.length!==usableUnitExams.length)issues.push('unitExams')
+  // A current manual unit package includes an exam by contract; an absent row
+  // is not evidence that every legacy or special unit requires an exam.
+  const missingPackageExam=units.some(u=>u.status==='APPROVED'&&u.hasManualPackageGuide&&!u.exam)
+  if(missingPackageExam||unitExams.length!==usableUnitExams.length)issues.push('unitExams')
   if(!designated.length||publishedExams.length!==designated.length)issues.push('semesterExams')
   if(publishedAssignments.some(a=>!a.hasRubric))issues.push('assignmentRubric')
   if(materials.some(m=>m.overdue||(m.status!=='EXPECTED'&&!m.sourcePresent)))issues.push('materialReceipt')

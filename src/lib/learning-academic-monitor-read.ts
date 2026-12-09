@@ -13,7 +13,7 @@ export async function readLearningAcademicMonitor(tx: Prisma.TransactionClient, 
     // Return only IDs, never the stored text or private source URLs.
     tx.book.findMany({where:{programId,textContent:{not:''}},select:{id:true}}),
     tx.book.findMany({where:{programId,OR:[{link:{not:''}},{storageKey:{not:''}},{fileUrl:{not:''}},{data:{not:''}}]},select:{id:true,programId:true,semester:true}}),
-    tx.unit.findMany({where:{programId},select:{id:true,title:true,semester:true,status:true,objectives:true,exam:{select:{id:true,status:true,questions:{where:{text:{contains:UNIT_EXAM_REVIEW_LABEL}},take:1,select:{id:true}},_count:{select:{questions:{where:{points:{gt:0}}}}}}}},orderBy:{order:'asc'}}),
+    tx.unit.findMany({where:{programId},select:{id:true,title:true,semester:true,status:true,objectives:true,_count:{select:{studyGuides:{where:{generatedBy:'MANUAL_UNIT',status:{not:'ARCHIVED'}}}}},exam:{select:{id:true,status:true,questions:{where:{text:{contains:UNIT_EXAM_REVIEW_LABEL}},take:1,select:{id:true}},_count:{select:{questions:{where:{points:{gt:0}}}}}}}},orderBy:{order:'asc'}}),
     tx.programExam.findMany({where:{programId},select:{id:true,title:true,semester:true,status:true,createdAt:true,generatedBy:true,_count:{select:{questions:true}},questions:{where:{status:{not:'REJECTED'}},select:{type:true,status:true,text:true,points:true,modelAnswer:true,sourceEvidence:true,sourceBookTitle:true,sourceLocator:true,cognitiveSkill:true,difficulty:true,correctRationale:true,distractorRationales:true}}},orderBy:[{createdAt:'desc'},{id:'asc'}]}),
     tx.programAssignment.findMany({where:{programId},select:{id:true,title:true,semester:true,status:true,weight:true,points:true}}),
     tx.programAssignment.findMany({where:{programId,rubric:{not:''}},select:{id:true}}),
@@ -27,7 +27,7 @@ export async function readLearningAcademicMonitor(tx: Prisma.TransactionClient, 
   const input={
     progressiveMaterials:plan.progressiveMaterialsEnabled,
     books:bookRows.map(({_count,readJobs,...b})=>({...b,pages:monitorPages(readJobs[0]),hasStoredText:textIds.has(b.id),knowledgeItems:_count.knowledgeItems})),
-    units:unitRows.map(({exam,...u})=>({...u,exam:exam?{id:exam.id,status:exam.status,questionCount:exam._count.questions,needsReview:exam.questions.length>0}:null})),
+    units:unitRows.map(({exam,_count,...u})=>({...u,hasManualPackageGuide:_count.studyGuides>0,exam:exam?{id:exam.id,status:exam.status,questionCount:exam._count.questions,needsReview:exam.questions.length>0}:null})),
     exams:examRows.map(({_count,questions,generatedBy,...e})=>({...e,questionCount:_count.questions,...examDiagnostics(questions,plan.program.category,generatedBy)})),
     assignments:assignmentRows.map(a=>({...a,hasRubric:rubricIds.has(a.id)})),
     materials:materialRows.map(m=>{
