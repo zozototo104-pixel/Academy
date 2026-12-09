@@ -3008,13 +3008,14 @@ export function AdminCertificatesTab() {
         variant: 'destructive',
       })
     }
+    const expectedHolderName = certificate.holderName || ''
     const holderName = await promptAction({
       title: 'تعديل اسم صاحب الشهادة',
       description: requiresReplacement
         ? 'تأكد من أن الاسم الجديد مطابق للملف الذي اخترته. يُحفظان معاً من دون تغيير الرقم أو رمز التحقق.'
         : 'يتصحح الاسم على نفس الشهادة وبنفس الرقم التسلسلي ورمز التحقق، ويُوثق التغيير في سجل التدقيق.',
       fieldLabel: 'اسم صاحب الشهادة',
-      defaultValue: certificate.holderName || '',
+      defaultValue: expectedHolderName,
       confirmLabel: 'حفظ الاسم',
       required: true,
     })
@@ -3026,8 +3027,8 @@ export function AdminCertificatesTab() {
     }
     setBusy(true)
     try {
-      await api('/api/admin/certificates', { method: 'PATCH', body: JSON.stringify({ action: 'update', id, holderName: holderName.trim() }) })
-      toast({ title: 'تم تصحيح اسم صاحب الشهادة', description: certificate.serial })
+      await api('/api/admin/certificates', { method: 'PATCH', body: JSON.stringify({ action: 'update', id, holderName: holderName.trim(), expectedHolderName }) })
+      toast({ title: holderName.trim() === expectedHolderName ? 'لم يتغيّر اسم صاحب الشهادة' : 'تم تصحيح اسم صاحب الشهادة', description: certificate.serial })
       load()
     } catch (e: any) {
       toast({ title: 'تعذر تصحيح الاسم', description: e.message, variant: 'destructive' })

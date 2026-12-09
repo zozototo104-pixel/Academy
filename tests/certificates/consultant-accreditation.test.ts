@@ -13,6 +13,7 @@ const payments: AnyRecord[] = []
 const audits: AnyRecord[] = []
 const storedFiles = new Map<string, { buffer: Buffer; mimeType: string }>()
 let storageSeq = 0
+let beforeCertificateUpdate: ((row: AnyRecord) => void) | undefined
 let currentAdmin: AnyRecord | null = { id: 'admin-1', name: 'Admin', role: 'ADMIN' }
 
 const fakeDb: any = {
@@ -31,6 +32,10 @@ const fakeDb: any = {
     update: async ({ where, data }: AnyRecord) => {
       const row = certificates.get(where?.id)
       if (!row) throw new Error('NOT_FOUND')
+      beforeCertificateUpdate?.(row)
+      if (Object.entries(where).some(([key, value]) => row[key] !== value)) {
+        throw Object.assign(new Error('Record changed'), { code: 'P2025' })
+      }
       Object.assign(row, data)
       return { ...row }
     },
@@ -134,6 +139,7 @@ function reset() {
   audits.splice(0)
   storedFiles.clear()
   storageSeq = 0
+  beforeCertificateUpdate = undefined
   currentAdmin = { id: 'admin-1', name: 'Admin', role: 'ADMIN' }
 }
 beforeEach(reset)
@@ -211,7 +217,7 @@ describe('PATCH certificate holder name', () => {
   test('direct edits do not change the name used to verify a historical exam certificate', async () => {
     seedCert({ type: 'COMPREHENSIVE_EXAM', comprehensiveExamId: 'fixture-exam' })
     const original = { ...certificates.get('cert-1') }
-    const response = await certsRoute.PATCH(jsonReq({ action: 'update', id: 'cert-1', holderName: 'Corrected Holder' }))
+    const response = await certsRoute.PATCH(jsonReq({ action: 'update', id: 'cert-1', holderName: 'Corrected Holder', expectedHolderName: original.holderName }))
     expect(response.status).toBe(409)
     expect((await response.json()).code).toBe('CERTIFICATE_NAME_HISTORICAL_RECORD')
     expect(certificates.get('cert-1')).toEqual(original)
@@ -221,7 +227,7 @@ describe('PATCH certificate holder name', () => {
   test('a fixed PDF cannot silently keep the old printed name after a direct name edit', async () => {
     seedCert({ stampedFileKey: 'certificates/regular-stamped/original.pdf' })
     const original = { ...certificates.get('cert-1') }
-    const response = await certsRoute.PATCH(jsonReq({ action: 'update', id: 'cert-1', holderName: 'Corrected Holder' }))
+    const response = await certsRoute.PATCH(jsonReq({ action: 'update', id: 'cert-1', holderName: 'Corrected Holder', expectedHolderName: original.holderName }))
     expect(response.status).toBe(409)
     expect((await response.json()).code).toBe('CERTIFICATE_NAME_REPLACEMENT_REQUIRED')
     expect(certificates.get('cert-1')).toEqual(original)
@@ -229,8 +235,8 @@ describe('PATCH certificate holder name', () => {
   })
 
   test('corrects the Arabic name in place and audits old to new', async () => {
-    seedCert()
-    const res = await certsRoute.PATCH(jsonReq({ action: 'update', id: 'cert-1', holderName: 'محمود جمعة الكردي' }))
+    const cert = seedCert()
+    const res = await certsRoute.PATCH(jsonReq({ action: 'update', id: 'cert-1', holderName: 'محمود جمعة الكردي', expectedHolderName: cert.holderName }))
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.certificate.holderName).toBe('محمود جمعة الكردي')
@@ -245,8 +251,8 @@ describe('PATCH certificate holder name', () => {
   })
 
   test('name edit does not wipe English fields, and empty name is refused', async () => {
-    seedCert({ holderNameEn: 'Mahmoud Al-Kurdi', programEn: 'Consultant' })
-    const res = await certsRoute.PATCH(jsonReq({ action: 'update', id: 'cert-1', holderName: 'محمود الكردي' }))
+    const cert = seedCert({ holderNameEn: 'Mahmoud Al-Kurdi', programEn: 'Consultant' })
+    const res = await certsRoute.PATCH(jsonReq({ action: 'update', id: 'cert-1', holderName: 'محمود الكردي', expectedHolderName: cert.holderName }))
     const body = await res.json()
     expect(body.certificate.holderNameEn).toBe('Mahmoud Al-Kurdi')
     expect(body.certificate.programEn).toBe('Consultant')
@@ -254,6 +260,87 @@ describe('PATCH certificate holder name', () => {
     const empty = await certsRoute.PATCH(jsonReq({ action: 'update', id: 'cert-1', holderName: '   ' }))
     expect(empty.status).toBe(400)
     expect(certificates.get('cert-1')!.holderName).toBe('محمود الكردي')
+  })
+})
+
+describe('certificate edit snapshots', () => {
+  test('the dialog displays and submits the same original Arabic name', () => {
+    const ui = readFileSync('src/components/aact/AdminExtras.tsx', 'utf8')
+    const dialog = ui.slice(ui.indexOf('const editCertificateHolderName'), ui.indexOf('const uploadConsultantCard'))
+    expect(dialog).toContain("const expectedHolderName = certificate.holderName || ''")
+    expect(dialog).toContain('defaultValue: expectedHolderName')
+    expect(dialog).toContain('holderName: holderName.trim(), expectedHolderName')
+  })
+
+  test('a second open dialog cannot undo a corrected certificate name', async () => {
+    const cert = seedCert({ holderName: 'Original holder' })
+    const expectedHolderName = cert.holderName
+    const correct = await certsRoute.PATCH(jsonReq({
+      action: 'update', id: cert.id, holderName: 'Corrected holder', expectedHolderName,
+    }))
+    expect(correct.status).toBe(200)
+
+    const stale = await certsRoute.PATCH(jsonReq({
+      action: 'update', id: cert.id, holderName: expectedHolderName, expectedHolderName,
+    }))
+    expect(stale.status).toBe(409)
+    expect((await stale.json()).code).toBe('CERTIFICATE_NAME_STALE')
+    expect(cert.holderName).toBe('Corrected holder')
+    expect(cert.serial).toBe('AACT-C-2026-00062')
+    expect(cert.qrToken).toBe('qr-1')
+    expect(audits.map((entry) => entry.action)).toEqual(['UPDATE_CERTIFICATE_HOLDER_NAME'])
+  })
+
+  test('a missing snapshot is rejected and a current no-op does not write or audit', async () => {
+    const cert = seedCert({ holderName: 'Current holder' })
+    const missing = await certsRoute.PATCH(jsonReq({
+      action: 'update', id: cert.id, holderName: 'Another holder',
+    }))
+    expect(missing.status).toBe(409)
+    expect((await missing.json()).code).toBe('CERTIFICATE_NAME_STALE')
+    beforeCertificateUpdate = () => { throw new Error('Unexpected write for an unchanged name') }
+    const unchanged = await certsRoute.PATCH(jsonReq({
+      action: 'update', id: cert.id, holderName: cert.holderName, expectedHolderName: cert.holderName,
+    }))
+    expect(unchanged.status).toBe(200)
+    expect(cert.holderName).toBe('Current holder')
+    expect(audits).toHaveLength(0)
+  })
+
+  test('refresh-required conflict also covers a name changed after the server read', async () => {
+    const cert = seedCert({ holderName: 'Original holder' })
+    const expectedHolderName = cert.holderName
+    beforeCertificateUpdate = (row) => { row.holderName = 'Other saved holder' }
+    const stale = await certsRoute.PATCH(jsonReq({
+      action: 'update', id: cert.id, holderName: 'My correction', expectedHolderName,
+    }))
+    expect(stale.status).toBe(409)
+    expect((await stale.json()).code).toBe('CERTIFICATE_NAME_STALE')
+    expect(cert.holderName).toBe('Other saved holder')
+    expect(audits).toHaveLength(0)
+  })
+
+  test('keeping the old Arabic value while editing English does not overwrite a corrected name and PDF', async () => {
+    const cert = seedCert({ holderName: 'Original holder', stampedFileKey: 'certificates/original.pdf' })
+    const expectedHolderName = cert.holderName
+    beforeCertificateUpdate = (row) => {
+      row.holderName = 'Corrected holder'
+      row.stampedFileKey = 'certificates/corrected.pdf'
+    }
+    const edit = await certsRoute.PATCH(jsonReq({
+      action: 'update', id: cert.id, holderName: expectedHolderName, expectedHolderName, programEn: 'New English label',
+    }))
+    expect(edit.status).toBe(200)
+    expect(cert.holderName).toBe('Corrected holder')
+    expect(cert.stampedFileKey).toBe('certificates/corrected.pdf')
+    expect(cert.programEn).toBe('New English label')
+    expect(audits.map((entry) => entry.action)).toEqual(['UPDATE_CERTIFICATE_ENGLISH_FIELDS'])
+
+    beforeCertificateUpdate = undefined
+    const englishOnly = await certsRoute.PATCH(jsonReq({ action: 'update', id: cert.id, gradeEn: 'Excellent' }))
+    expect(englishOnly.status).toBe(200)
+    expect(cert.holderName).toBe('Corrected holder')
+    expect(cert.gradeEn).toBe('Excellent')
   })
 })
 

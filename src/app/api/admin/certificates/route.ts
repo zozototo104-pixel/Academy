@@ -323,14 +323,21 @@ export async function PATCH(req: NextRequest) {
       // تحديث الحقول المرسلة فقط — تعديل الاسم العربي لا يمسح الحقول
       // الإنجليزية، والعكس صحيح.
       const data: Record<string, string | null> = {}
+      const staleName = () => NextResponse.json({
+        error: 'تغيّرت الشهادة أثناء التعديل. حدّث القائمة وأعد المحاولة.',
+        code: 'CERTIFICATE_NAME_STALE',
+      }, { status: 409 })
       let holderNameChange: { from: string; to: string } | null = null
       if ('holderName' in body) {
         const holderName = cleanOptional(body.holderName)
         if (!holderName || holderName.length > 200) {
           return NextResponse.json({ error: 'اسم صاحب الشهادة مطلوب (حتى 200 حرف)' }, { status: 400 })
         }
-        data.holderName = holderName
-        if (holderName !== cert.holderName) holderNameChange = { from: cert.holderName, to: holderName }
+        if (body.expectedHolderName !== cert.holderName) return staleName()
+        if (holderName !== cert.holderName) {
+          data.holderName = holderName
+          holderNameChange = { from: cert.holderName, to: holderName }
+        }
       }
       // Historical proof may match the holder name against the original
       // exam candidate and issuance audit. Do not rewrite that identity here.
@@ -350,6 +357,7 @@ export async function PATCH(req: NextRequest) {
       if ('programEn' in body) data.programEn = cleanOptional(body.programEn)
       if ('gradeEn' in body) data.gradeEn = cleanOptional(body.gradeEn)
       if (!Object.keys(data).length) {
+        if ('holderName' in body) return NextResponse.json({ ok: true, certificate: cert })
         return NextResponse.json({ error: 'لا توجد حقول للتحديث' }, { status: 400 })
       }
       let updated
@@ -371,9 +379,7 @@ export async function PATCH(req: NextRequest) {
             return row
           })
         } catch (error) {
-          if ((error as { code?: string })?.code === 'P2025') {
-            return NextResponse.json({ error: 'تغيرت الشهادة أثناء التعديل. حدّث القائمة وأعد المحاولة.' }, { status: 409 })
-          }
+          if ((error as { code?: string })?.code === 'P2025') return staleName()
           throw error
         }
       } else {
