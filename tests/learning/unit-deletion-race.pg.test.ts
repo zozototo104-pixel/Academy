@@ -83,6 +83,54 @@ pgTest('start and delete requests racing on both paths cannot both succeed',asyn
     }
   }
 })
+// Isolate the unrelated post-completion graduation and semester notices;
+// completion itself and both deletion routes use the real PostgreSQL database.
+mock.module('@/lib/enrollment-completion',()=>({registerGraduationRequest:async()=>null}))
+mock.module('@/lib/semester-raise-hooks',()=>({matureSemesterRaisesAfterGrading:async()=>{}}))
+const progress=await import('../../src/app/api/progress/route')
+const complete=(u:Fixture)=>{actor=student;return progress.POST(request('POST','/api/progress',{programId:pid,unitId:u.id}))}
+const savedCompletions=async()=>JSON.parse((await db.enrollment.findUniqueOrThrow({where:{userId_programId:{userId:student.id,programId:pid}}})).completedUnits||'[]') as string[]
+
+pgTest('recorded reading prevents deletion and deleted units cannot be marked read',async()=>{
+  for(const adminPath of [false,true]){
+    const read=await createUnit('Read before deletion '+adminPath)
+    expect((await complete(read)).status).toBe(200)
+    expect((await remove(read,adminPath)).status).toBe(409)
+    expect(await savedCompletions()).toContain(read.id)
+    expect(await db.unit.count({where:{id:read.id}})).toBe(1)
+    const deleted=await createUnit('Deleted before reading '+adminPath)
+    expect((await remove(deleted,adminPath)).status).toBe(200)
+    expect((await complete(deleted)).status).toBe(400)
+    expect(await savedCompletions()).not.toContain(deleted.id)
+  }
+})
+pgTest('reading and deletion cannot both succeed on either authorized path',async()=>{
+  for(const adminPath of [false,true]){
+    const unit=await createUnit('Read delete race '+adminPath)
+    const [read,deleted]=await Promise.all([complete(unit),remove(unit,adminPath)])
+    expect(Number(read.status===200)+Number(deleted.status===200)).toBe(1)
+    if(read.status===200){
+      expect(deleted.status).toBe(409)
+      expect(await savedCompletions()).toContain(unit.id)
+      expect(await db.unit.count({where:{id:unit.id}})).toBe(1)
+    }else{
+      expect(read.status).toBe(400)
+      expect(deleted.status).toBe(200)
+      expect(await savedCompletions()).not.toContain(unit.id)
+      expect(await db.unit.count({where:{id:unit.id}})).toBe(0)
+    }
+  }
+})
+pgTest('concurrent unit completions preserve both progress records',async()=>{
+  const a=await createUnit('Read concurrently A'),b=await createUnit('Read concurrently B')
+  const responses=await Promise.all([complete(a),complete(b),complete(a)])
+  expect(responses.map(r=>r.status)).toEqual([200,200,200])
+  const saved=await savedCompletions()
+  expect(saved).toContain(a.id)
+  expect(saved).toContain(b.id)
+  expect(saved.filter(id=>id===a.id)).toHaveLength(1)
+})
+
 pgTest('protected replacement failure rolls back earlier unused-unit deletion',async()=>{
   const unused=await createUnit('Unused replacement fixture')
   const used=await createUnit('Protected replacement fixture')
