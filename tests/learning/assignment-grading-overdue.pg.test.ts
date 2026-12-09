@@ -78,6 +78,29 @@ pgTest('assignment grading notices respect activation and current scope; concurr
       { ...app, id: cross, reference: cross, programId: otherProgramId, createdAt: at(3), supervisorId: cross },
     ] })
     expect(await notify()).toBe(0) // Active enrollment alone is not an activated cohort.
+    // Explicit AI self-study is an activated path in this approved program,
+    // even though it never creates a cohort membership.
+    await expect(db.$transaction(async tx => {
+      await tx.enrollment.update({
+        where: { id: enrollmentId }, data: { studyMode: 'AI_SELF_STUDY', createdAt: at(5) },
+      })
+      expect(await recordAssignmentGradingNotice(tx, submissionId, now, at(4))).toBe(0)
+      await tx.enrollment.update({ where: { id: enrollmentId }, data: { createdAt: at(2) } })
+      await tx.learningWaitingRegistration.create({
+        data: { admissionId: currentAdmission, programId, userId: student, reservedAt: at(2) },
+      })
+      expect(await recordAssignmentGradingNotice(tx, submissionId, now, at(4))).toBe(0)
+      await tx.learningWaitingRegistration.update({
+        where: { admissionId: currentAdmission }, data: { releasedAt: at(3) },
+      })
+      expect(await recordAssignmentGradingNotice(tx, submissionId, now, at(4))).toBe(2)
+      expect(await recordAssignmentGradingNotice(tx, submissionId, now, at(4))).toBe(0)
+      const delivered = await tx.notification.findMany({
+        where: { ...visible, userId: { in: ids } }, select: { userId: true },
+      })
+      expect(delivered.map(n => n.userId).sort()).toEqual([admin, supervisor].sort())
+      throw Error('replay direct assignment fixture')
+    })).rejects.toThrow('replay direct assignment fixture')
     await db.learningCohortMember.create({ data: { cohortId, enrollmentId, createdAt: at(5) } })
     expect(await notify()).toBe(0) // Cannot attribute a submission to a cohort joined later.
     await db.learningCohortMember.update({
@@ -144,6 +167,10 @@ pgTest('assignment grading notices respect activation and current scope; concurr
       where: { cohortId_enrollmentId: { cohortId, enrollmentId } }, data: { releasedAt: at(7) },
     })
     expect(await notify(at(8), at(6))).toBe(0)
+    await db.enrollment.update({
+      where: { id: enrollmentId }, data: { studyMode: 'AI_SELF_STUDY', createdAt: at(2) },
+    })
+    expect(await notify(at(8), at(6))).toBe(0) // A released cohort does not become direct study.
   } finally {
     await db.notification.deleteMany({ where: visible })
     await db.notificationOutbox.deleteMany({ where: outbox })

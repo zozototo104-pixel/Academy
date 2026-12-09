@@ -113,6 +113,21 @@ pgTest('unit and program exam grading follow-up notices enforce >7d submittedAt,
     await db.programExamAttempt.update({ where: { id: programAttemptId }, data: { submittedAt: pastCutoff } })
     expect(await notifyProgram()).toBe(0)
 
+    await expect(db.$transaction(async tx => {
+      await tx.enrollment.update({
+        where: { id: enrollmentId }, data: { studyMode: 'AI_SELF_STUDY', createdAt: at(1) },
+      })
+      expect(await recordUnitExamGradingNotice(tx, unitAttemptId, now, cutoff)).toBe(2)
+      expect(await recordProgramExamGradingNotice(tx, programAttemptId, now, cutoff)).toBe(2)
+      expect(await recordUnitExamGradingNotice(tx, unitAttemptId, now, cutoff)).toBe(0)
+      expect(await recordProgramExamGradingNotice(tx, programAttemptId, now, cutoff)).toBe(0)
+      const delivered = await tx.notification.findMany({
+        where: { ...visible, userId: { in: ids } }, select: { userId: true },
+      })
+      expect(delivered.map(n => n.userId).sort()).toEqual([admin, admin, supervisor, supervisor].sort())
+      throw Error('replay direct exam fixture')
+    })).rejects.toThrow('replay direct exam fixture')
+
     // Add cohort membership valid at submission time.
     await db.learningCohortMember.create({ data: { cohortId, enrollmentId, createdAt: at(1) } })
 
