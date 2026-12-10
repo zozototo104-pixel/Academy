@@ -534,7 +534,21 @@ export async function PATCH(req: NextRequest) {
           notice = {APPROVED:'اعتماد تعديل الدفعة',RETURNED:'إعادة اقتراح الدفعة للتعديل',REJECTED:'رفض اقتراح تعديل الدفعة'}[input.decision]
         }
         await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,action:'LEARNING_COHORT_AMENDMENT_'+(input.action==='proposeAmendment'?'PROPOSED':input.decision),entity:'LearningCohort',entityId:cohort.id,details:JSON.stringify({programId:cohort.programId,proposalId,proposalCohortRevision:pending?.baseCohortRevision??cohort.revision,proposalPlanRevision:pending?.basePlanRevision??cohort.plan.revision,before,proposed,applied:applies,reason:input.reason})}})
-        await notifyLearningStaff(tx,cohort.plan.supervisorId,notice,'برنامج «'+cohort.plan.program.titleAr+'» / دفعة «'+cohort.title+'». راجع القرار في ملف الدفعة.')
+        let minimumReached = false
+        // Put the threshold transition in the existing decision notice, not a
+        // second delivery. Count eligible students, never just occupied seats.
+        const nextMinimum = proposed.minimumStudents
+        if (applies && nextMinimum !== null && before.minimumStudents !== null && nextMinimum < before.minimumStudents
+          && cohort.members.length + cohort.waitingRegistrations.length >= nextMinimum) {
+          const active = await eligibleCohortEnrollmentIds(tx, cohort.programId, cohort.members.map(row => row.enrollment), new Date())
+          const waiting = await eligibleWaitingAdmissions(tx, cohort.programId, cohort.waitingRegistrations)
+          const eligible = active.size + waiting.size
+          minimumReached = eligible >= nextMinimum && eligible < before.minimumStudents
+        }
+        const thresholdNote = minimumReached ? ' اكتمل الحد الأدنى للدفعة بعد اعتماد هذا التعديل.' : ''
+        await notifyLearningStaff(tx, cohort.plan.supervisorId, notice,
+          'برنامج «' + cohort.plan.program.titleAr + '» / دفعة «' + (applies ? proposed.title : cohort.title) + '».'
+          + thresholdNote + ' راجع القرار في ملف الدفعة.')
         return tx.learningCohort.findUniqueOrThrow({where:{id:cohort.id}})
       }
       if ((input.action === 'refund' || input.action === 'transfer' || input.action === 'defer') && actor.role !== 'ADMIN') {
