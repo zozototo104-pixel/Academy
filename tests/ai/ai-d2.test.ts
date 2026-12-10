@@ -56,6 +56,19 @@ function makeProgramQuestions(skill = 'UNDERSTAND') {
 
 const db: any = {
   $transaction: async (work: (tx: any) => Promise<any>) => work(db),
+  // Generation uses real source guards; this fixture represents an untracked
+  // traditional book. PostgreSQL tests cover the tracked replacements.
+  $queryRaw: async (sql: TemplateStringsArray, id: string, programId: string) => {
+    const query = sql.join('?').replace(/\s+/g, ' ').trim()
+    if (programId !== 'program-1') throw Error('Unexpected fixture program lock')
+    if (query === 'SELECT id FROM "Unit" WHERE id = ? AND "programId" = ? FOR SHARE' && id === 'unit-1') return [{ id }]
+    if (query === 'SELECT id FROM "Book" WHERE id = ? AND "programId" = ? FOR SHARE' && id === 'book-1') return [{ id }]
+    throw Error(`Unexpected fixture source lock: ${query}`)
+  },
+  book: {
+    findFirst: async ({ where }: { where: { id: string; programId: string } }) =>
+      where.id === 'book-1' && where.programId === 'program-1' ? { progressiveSourceRevision: null } : null,
+  },
   unit: {
     findFirst: async () => ({ id: 'unit-1', title: 'وحدة محدودة المعرفة', sourceBookId: 'book-1', chunkStartIndex: 0, chunkEndIndex: 10, semester: 1, exam: null }),
   },
