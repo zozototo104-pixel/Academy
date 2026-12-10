@@ -31,11 +31,16 @@ async function lockProgram(tx:Prisma.TransactionClient,actor:SupervisorActor,id:
   return scopedProgram(tx,actor,id)
 }
 async function lockUnit(tx:Prisma.TransactionClient,programId:string,id:string,revision:string){
-  await tx.$queryRaw`SELECT "id" FROM "Unit" WHERE "id" = ${id} AND "programId" = ${programId} FOR UPDATE`
+  // Published cohort packages are immutable here, even for an administrator.
+  // The shared editor must not expose or mutate a different academic version.
+  await tx.$queryRaw`SELECT "id" FROM "Unit" WHERE "id" = ${id} AND "programId" = ${programId} AND "cohortCurriculumVersionId" IS NULL FOR UPDATE`
+  const unit=await tx.unit.findFirst({where:{id,programId,cohortCurriculumVersionId:null},include:manualUnitInclude})
+  if(!unit)throw new UnitError('الوحدة غير موجودة ضمن المنهج المشترك للبرنامج',404)
   await tx.$queryRaw`SELECT "id" FROM "Exam" WHERE "unitId" = ${id} FOR UPDATE`
-  const unit=await tx.unit.findFirst({where:{id,programId},include:manualUnitInclude})
-  if(!unit)throw new UnitError('الوحدة غير موجودة ضمن البرنامج',404)
-  if(unitPackageRevision(unit)!==revision)throw new UnitError('تغيّرت نسخة الوحدة أو امتحانها؛ أعد تحميلها ومراجعتها.')
+  // Re-read after locking the exam to preserve the existing revision fence.
+  const locked=await tx.unit.findFirst({where:{id,programId,cohortCurriculumVersionId:null},include:manualUnitInclude})
+  if(!locked)throw new UnitError('الوحدة غير موجودة ضمن المنهج المشترك للبرنامج',404)
+  if(unitPackageRevision(locked)!==revision)throw new UnitError('تغيّرت نسخة الوحدة أو امتحانها؛ أعد تحميلها ومراجعتها.')
   const [jobs,bankJobs,intents,drafts]=await Promise.all([
     tx.unitGenerationJob.count({where:{unitId:id,status:{in:['QUEUED','RUNNING','PAUSED']}}}),
     tx.questionBankGenerationJob.count({where:{programId,unitId:id,status:{in:['QUEUED','RUNNING','PAUSED']}}}),
@@ -43,7 +48,7 @@ async function lockUnit(tx:Prisma.TransactionClient,programId:string,id:string,r
     tx.unitRegenerationDraft.count({where:{unitId:id,status:'PENDING'}}),
   ])
   if(jobs||bankJobs||intents||drafts)throw new UnitError('يوجد عمل توليد أو إصلاح قيد التنفيذ؛ أنهه أو ألغِه من الإدارة أولًا.')
-  return unit
+  return locked
 }
 async function academicHistory(tx:Prisma.TransactionClient,programId:string,semester:number,unit?:ManualUnitRow){
   const enrollments=await tx.enrollment.findMany({where:{programId},select:{id:true,status:true,certificateNo:true,completedUnits:true}})
@@ -66,7 +71,7 @@ export async function GET(req:NextRequest){
       return NextResponse.json({programs},{headers})
     }
     const program=await scopedProgram(db,actor,programId)
-    const units=await db.unit.findMany({where:{programId},include:manualUnitInclude,orderBy:[{semester:'asc'},{order:'asc'},{id:'asc'}]})
+    const units=await db.unit.findMany({where:{programId,cohortCurriculumVersionId:null},include:manualUnitInclude,orderBy:[{semester:'asc'},{order:'asc'},{id:'asc'}]})
     const books=await db.book.findMany({where:{programId},select:{id:true,title:true,semester:true},orderBy:{title:'asc'}})
     return NextResponse.json({program,units:units.map(manualUnitView),books},{headers})
   }catch(e){return handle(e)}
@@ -114,7 +119,7 @@ export async function POST(req:NextRequest){
       })
       const data={title:p.title,summary:p.summary,objectives:JSON.stringify(p.objectives),content:JSON.stringify(mergedContent),status:'APPROVED'}
       const unit=previous?await tx.unit.update({where:{id:previous.id},data:{...data,generationVersion:{increment:1}}}):
-        await tx.unit.create({data:{programId:p.programId,semester:p.semester,sourceBookId,order:((await tx.unit.aggregate({where:{programId:p.programId},_max:{order:true}}))._max.order??0)+1,...data,generationVersion:1}})
+        await tx.unit.create({data:{programId:p.programId,semester:p.semester,sourceBookId,order:((await tx.unit.aggregate({where:{programId:p.programId,cohortCurriculumVersionId:null},_max:{order:true}}))._max.order??0)+1,...data,generationVersion:1}})
       // A complete human-authored guide uses the existing guide model and
       // is left for the existing administration publication/source review.
       const guideData={programId:p.programId,unitId:unit.id,semester:p.semester,title:p.guide.title,overview:p.guide.overview,objectives:JSON.stringify(p.guide.objectives),keyTerms:JSON.stringify(p.guide.keyTerms),sections:JSON.stringify(p.guide.sections),activities:JSON.stringify(p.guide.activities),discussionQuestions:JSON.stringify(p.guide.discussionQuestions),sourceKnowledgeIds:JSON.stringify(refs),status:'DRAFT',generatedBy:'MANUAL_UNIT'}
