@@ -37,6 +37,7 @@ test('admin question detail returns full proof and structured reviewer metadata,
   expect(item.sourceEvidence).toBe(evidence)
   expect(item.sourceBookTitle).toBeNull()
   expect(item.linkedBookTitle).toBe('Linked title')
+  expect(item.verifierCoverage).toBe('content-only')
   expect(item.verification).toMatchObject({ reason, verifiedAt, provider: 'fixture-provider', model: 'fixture-model', pending: false })
 })
 

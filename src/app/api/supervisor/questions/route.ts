@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import type { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
+import { bankReviewEditMetadata, bankReviewRevisionWhere } from '@/lib/question-bank-review-provenance'
 import { audit, notifyAdmins } from '@/lib/notify'
 import { canAccessProgram, requireSupervisor, type SupervisorActor } from '@/lib/supervisor-scope'
 
@@ -195,12 +196,13 @@ export async function PATCH(req: NextRequest) {
     const q = v.data
 
     if (kind === 'BANK') {
-      const item = await db.questionBankItem.findUnique({ where: { id: questionId }, select: { id: true, programId: true, unitId: true, text: true, program: { select: { titleAr: true } } } })
+      const item = await db.questionBankItem.findUnique({ where: { id: questionId }, include: { program: { select: { titleAr: true } } } })
       if (!item) return NextResponse.json({ error: 'السؤال غير موجود' }, { status: 404 })
       if (!(await canAccessProgram(actor, item.programId))) return NextResponse.json({ error: 'هذا البرنامج ليس ضمن برامجك' }, { status: 403 })
+      const data = { type: q.type, text: q.text, options: q.options, correctAnswer: q.correctAnswer, modelAnswer: q.modelAnswer, rubric: q.rubric, difficulty: q.difficulty }
       const updated = await db.questionBankItem.update({
-        where: { id: questionId },
-        data: { type: q.type, text: q.text, options: q.options, correctAnswer: q.correctAnswer, modelAnswer: q.modelAnswer, rubric: q.rubric, difficulty: q.difficulty },
+        where: bankReviewRevisionWhere(item),
+        data: { ...data, ...bankReviewEditMetadata(item, { ...item, ...data }, undefined) },
       })
       await notifyQuestionChange(actor, 'EDIT', item.program.titleAr, `بنك الوحدة`, q.text)
       return NextResponse.json({ ok: true, question: updated })
@@ -230,6 +232,7 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: 'نوع الهدف غير صالح' }, { status: 400 })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'هذه الصفحة مخصصة للمشرفين والإدارة' }, { status: 403 })
+    if (e?.code === 'P2025') return NextResponse.json({ error: 'تغيّر السؤال أثناء التعديل. حدّث الصفحة وحاول مجددًا.' }, { status: 409 })
     console.error('supervisor questions PATCH error:', e)
     return NextResponse.json({ error: 'تعذر تعديل السؤال' }, { status: 500 })
   }

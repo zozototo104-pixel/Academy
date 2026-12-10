@@ -7,6 +7,7 @@ const routerCalls: Record<string, unknown>[] = []
 let restrictedBehavior: 'throw' | 'respond' = 'throw'
 let responseContext: { provider: string; model: string; family?: string } = { provider: 'ANTHROPIC', model: 'claude-v' }
 let academicFit: boolean | undefined
+let classificationFit: boolean | undefined
 let generatorFamilyOverride = 'gemini'
 mock.module('@/lib/text-ai', () => ({
   pipelineConfigSnapshot: async () => ({ policy: 'balanced', allowedModels: [], verifierPreferred: [] }),
@@ -33,7 +34,7 @@ mock.module('@/lib/text-ai', () => ({
       err.code = 'AI_VERIFIER_UNAVAILABLE'
       throw err
     }
-    const text = JSON.stringify({ results: [{ index: 0, academicFit, valid: true, answerSupported: true, evidenceSupportsQuestion: true, reason: 'مدعوم بالمصدر' }] })
+    const text = JSON.stringify({ results: [{ index: 0, academicFit, classificationFit, valid: true, answerSupported: true, evidenceSupportsQuestion: true, reason: 'مدعوم بالمصدر' }] })
     ;(opts.validate as ((t: string, c: { provider: string; model: string; family?: string }) => void) | undefined)?.(text, responseContext)
     return text
   },
@@ -178,6 +179,24 @@ test('internet exam review requires an explicit match to the selected axis and l
       expect(reviewed.qualityFlags?.includes('SOURCE_GROUNDED')).toBe(verdict === true)
     }
   } finally { academicFit = undefined }
+})
+
+test('the bank reviewer receives both classifications and must explicitly validate them', async () => {
+  const question = { ...QUESTION, cognitiveSkill: 'ANALYZE', difficulty: 'ADVANCED' }
+  try {
+    for (const verdict of [undefined, false, true]) {
+      classificationFit = verdict
+      const [reviewed] = await verifyQuestionsWithCrossProvider({
+        questions: [question], sources: [{ text: SOURCE_TEXT }],
+        generatorProvider: 'GEMINI', generatorModel: 'gemini-2.5-pro', reviewBankClassification: true,
+      })
+      const prompt = JSON.stringify(routerCalls.at(-1)?.history)
+      expect(prompt).toContain('cognitiveSkill: ANALYZE')
+      expect(prompt).toContain('difficulty: ADVANCED')
+      expect(reviewed.qualityFlags?.includes('SOURCE_GROUNDED')).toBe(verdict === true)
+      if (verdict === undefined) expect(reviewed.verificationReason).toContain('MISSING_BANK_CLASSIFICATION_VERDICT')
+    }
+  } finally { classificationFit = undefined }
 })
 
 describe('D2.4 scope guards', () => {

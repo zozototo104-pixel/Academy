@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { bankReviewContentFingerprint, bankReviewRevisionWhere } from '@/lib/question-bank-review-provenance'
 import { requireAdmin } from '@/lib/auth'
 import { audit } from '@/lib/notify'
 import { unitExamQualityFlags } from '@/lib/unit-exam-policy'
@@ -92,18 +93,6 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
     const items = await db.questionBankItem.findMany({
       where: { unitId: unit.id, status: 'APPROVED' },
       orderBy: { createdAt: 'asc' },
-      select: {
-        id: true,
-        knowledgeItemId: true,
-        text: true,
-        type: true,
-        options: true,
-        correctAnswer: true,
-        modelAnswer: true,
-        sourceEvidence: true,
-        qualityFlags: true,
-        reviewNotes: true,
-      },
     })
     const candidates = items.filter((item) => !hasGroundedFlag(item.qualityFlags))
 
@@ -123,7 +112,7 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
       : []
     const chunkById = new Map(chunkRows.map((row) => [row.id, row] as const))
 
-    type Prepared = { item: (typeof candidates)[number]; question: VerifiableQuestion; sourceText: string; provenance: { provider: string; model: string }; textProvenance: VerifiableQuestion['textProvenance'] }
+    type Prepared = { reviewClassification: boolean; item: (typeof candidates)[number]; question: VerifiableQuestion; sourceText: string; provenance: { provider: string; model: string }; textProvenance: VerifiableQuestion['textProvenance'] }
     const verifiable: Prepared[] = []
     let skippedNoSource = 0
     let skippedNoProvenance = 0
@@ -139,7 +128,7 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
       // Terminal: the AI verifier already rejected this item in an earlier
       // reverify press (marker written below on rejection). Do not re-send.
       const verifierNote = notes.verifier
-      if (verifierNote && typeof verifierNote === 'object' && !Array.isArray(verifierNote) && (verifierNote as Record<string, unknown>).source === 'reverify') {
+      if (verifierNote && typeof verifierNote === 'object' && !Array.isArray(verifierNote) && (verifierNote as Record<string, unknown>).source === 'reverify' && (verifierNote as Record<string, unknown>).pending !== true) {
         alreadyRechecked += 1
         continue
       }
@@ -166,6 +155,7 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
         continue
       }
       verifiable.push({
+        reviewClassification: Boolean(item.cognitiveSkill?.trim() && item.difficulty?.trim()),
         item,
         question: {
           type: item.type,
@@ -173,6 +163,9 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
           options: parseOptions(item.options),
           correctAnswer: item.correctAnswer,
           modelAnswer: item.modelAnswer,
+          cognitiveSkill: item.cognitiveSkill,
+          difficulty: item.difficulty,
+          distractorRationales: item.distractorRationales,
           sourceEvidence: item.sourceEvidence,
           qualityFlags: unitExamQualityFlags(item.qualityFlags),
           sourceIndex: 0, // set per group below
@@ -190,7 +183,7 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
     // The verifier excludes the generator's provider, so group by generator.
     const groups = new Map<string, Prepared[]>()
     for (const entry of batch) {
-      const key = `${entry.provenance.provider}|||${entry.provenance.model}`
+      const key = `${entry.provenance.provider}|||${entry.provenance.model}|||${entry.reviewClassification}`
       const list = groups.get(key) || []
       list.push(entry)
       groups.set(key, list)
@@ -211,6 +204,7 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
         // Reverify-only, owner-approved: the verifier may stamp OCR
         // questions it confirms. Generation never passes this flag.
         allowOcrGrounding: true,
+        reviewBankClassification: group[0].reviewClassification,
       })
       for (let index = 0; index < group.length; index += 1) {
         const entry = group[index]
@@ -225,8 +219,8 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
           // is never erased, even when the verifier confirms the question.
           const merged = [...new Set([...unitExamQualityFlags(entry.item.qualityFlags), 'SOURCE_GROUNDED', ...(entry.textProvenance === 'VISION_OCR' ? ['OCR_DERIVED_SOURCE'] : [])])]
           const notes = parseNotes(entry.item.reviewNotes)
-          await db.questionBankItem.update({
-            where: { id: entry.item.id },
+          const saved = await db.questionBankItem.updateMany({
+            where: bankReviewRevisionWhere(entry.item),
             data: {
               qualityFlags: JSON.stringify(merged),
               reviewNotes: JSON.stringify({
@@ -236,11 +230,13 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
                   model: result.verifierModel || null,
                   reason: result.verifierReason || null,
                   verifiedAt: result.verifiedAt || new Date().toISOString(),
+                  contentFingerprint: bankReviewContentFingerprint(entry.item, entry.reviewClassification ? 'v2' : 'v1'),
                 },
               }),
             },
           })
-          stamped += 1
+          stamped += saved.count
+          pending += 1 - saved.count
         } else if (result.verificationPending) {
           pending += 1
         } else {
@@ -248,8 +244,8 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
           // reverify-decided, so later presses never re-send it. Still
           // never stamped.
           const notes = parseNotes(entry.item.reviewNotes)
-          await db.questionBankItem.update({
-            where: { id: entry.item.id },
+          const saved = await db.questionBankItem.updateMany({
+            where: bankReviewRevisionWhere(entry.item),
             data: {
               reviewNotes: JSON.stringify({
                 ...notes,
@@ -263,7 +259,8 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: strin
               }),
             },
           })
-          rejected += 1
+          rejected += saved.count
+          pending += 1 - saved.count
         }
       }
     }

@@ -15,6 +15,7 @@ type Evidence = {
   distractorRationales?: string | null
   distractorRationaleIssues?: string[]
   programExamCognitiveSkillAllowed?: boolean
+  verifierCoverage?: 'content-only' | 'content-and-classification' | null
   verification?: {
     provider: string | null
     model: string | null
@@ -72,6 +73,8 @@ export function QuestionBankEvidenceDetails({ questionId }: { questionId: string
         </div>
       )}
       {verification ? <>
+        {item.verifierCoverage === 'content-only' && <p>يشمل التدقيق السابق محتوى السؤال فقط. لم تُدقَّق المهارة والصعوبة.</p>}
+        {item.verifierCoverage === 'content-and-classification' && <p>يشمل التدقيق محتوى السؤال والمهارة المعرفية والصعوبة.</p>}
         {verification.pending && <p><strong>التحقق معلّق</strong></p>}
         {(verification.provider || verification.model) && <p><strong>المحقق:</strong> {[verification.provider, verification.model].filter(Boolean).join(' · ')}</p>}
         {verification.verifiedAt && <p><strong>وقت التحقق:</strong> <bdi>{verification.verifiedAt}</bdi></p>}

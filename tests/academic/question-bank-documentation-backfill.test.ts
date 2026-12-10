@@ -13,6 +13,7 @@ const items: ItemRow[] = []
 const updates: Array<{ id: string; data: Record<string, any> }> = []
 const aiCalls: any[] = []
 const aiScript: Array<{ throw?: Error; rows?: any[] }> = []
+let beforeAiResponse: (() => void) | undefined
 const settings: Record<string, string> = {}
 const warns: any[][] = []
 const origWarn = console.warn
@@ -24,7 +25,7 @@ function makeItem(id: string, n: number): ItemRow {
     correctAnswer: 'أ', sourceEvidence: `دليل ${id}`,
     sourceBookTitle: 'كتاب الاختبار', sourceLocator: 'ص 1',
     cognitiveSkill: null, difficulty: null, correctRationale: null, distractorRationales: '[]',
-    knowledgeItemId: null, qualityFlags: '[]',
+    knowledgeItemId: null, qualityFlags: '[]', reviewNotes: null, updatedAt: new Date(n),
     createdAt: new Date(n),
   }
 }
@@ -90,12 +91,12 @@ const fakeDb: any = {
       if (orderBy?.createdAt) rows.sort((a, b) => +a.createdAt - +b.createdAt)
       return rows.map((row) => project(row, select))
     },
-    update: async ({ where, data }: any) => {
-      const row = items.find((r) => r.id === where.id)
-      if (!row) throw new Error(`item not found: ${where.id}`)
+    updateMany: async ({ where, data }: any) => {
+      const row = items.find(r => matches(r, where))
+      if (!row) return { count: 0 }
       Object.assign(row, data)
       updates.push({ id: where.id, data: { ...data } })
-      return { ...row }
+      return { count: 1 }
     },
   },
   bookKnowledgeItem: { findMany: async () => [] },
@@ -108,6 +109,7 @@ mock.module('@/lib/text-ai', () => ({
   ...realTextAi,
   textAiCompleteJson: async (args: any) => {
     aiCalls.push(args)
+    beforeAiResponse?.()
     const step = aiScript.shift()
     if (!step) throw new Error('AI script exhausted')
     if (step.throw) throw step.throw
@@ -128,6 +130,7 @@ beforeEach(() => {
   aiCalls.length = 0
   aiScript.length = 0
   warns.length = 0
+  beforeAiResponse = undefined
   for (const k of Object.keys(settings)) delete settings[k]
   console.warn = (...args: any[]) => { warns.push(args) }
 })
@@ -150,6 +153,36 @@ describe('documentation backfill: per-question independent save', () => {
     expect(q5.cognitiveSkill).toBeNull()
     expect(q5.correctRationale).toBeNull()
     expect(warns.some((w) => w[0] === '[question-bank-doc] item backfill failed' && w[1]?.id === 'q5' && w[1]?.error === 'QUESTION_BANK_DOC_AI_ROWS_MISSING')).toBe(true)
+  })
+
+  test('a classification backfill invalidates the previous verdict and retains complete long JSON', async () => {
+    setItems(['q'])
+    Object.assign(items[0], { status: 'APPROVED', qualityFlags: '["SOURCE_GROUNDED"]',
+      reviewNotes: JSON.stringify({ verifier: { provider: 'old', model: 'fixture', verifiedAt: '2026-01-01' } }) })
+    const reasons = ['a'.repeat(700), 'b'.repeat(700), 'c'.repeat(700)]
+    setAiScript([{ rows: [{ ...fullRow('q'), distractorRationales: reasons }] }])
+    const result = await backfillQuestionBankAcademicFields(PROGRAM_ID)
+    expect(result.filled).toBe(4)
+    expect(JSON.parse(items[0].qualityFlags)).not.toContain('SOURCE_GROUNDED')
+    expect(JSON.parse(items[0].reviewNotes).verifier.pending).toBe(true)
+    expect(JSON.parse(items[0].distractorRationales)).toEqual(reasons)
+  })
+
+  test.each(['REMEMBER', 'CREATE'])('a valid bank skill %s is preserved during documentation', async skill => {
+    setItems(['q'])
+    Object.assign(items[0], { ...fullRow('q'), cognitiveSkill: skill, distractorRationales: '["reason"]' })
+    expect((await backfillQuestionBankAcademicFields(PROGRAM_ID)).done).toBe(true)
+    expect(aiCalls).toHaveLength(0)
+    expect(items[0].cognitiveSkill).toBe(skill)
+  })
+
+  test('a background response cannot overwrite a newer human edit', async () => {
+    setItems(['q'])
+    setAiScript([{ rows: [fullRow('q')] }])
+    beforeAiResponse = () => { items[0].text = 'A newer question' }
+    expect((await backfillQuestionBankAcademicFields(PROGRAM_ID)).filled).toBe(0)
+    expect(items[0].difficulty).toBeNull()
+    expect(items[0].text).toBe('A newer question')
   })
 
   test('an incomplete row (no fillable fields) is skipped like a missing row', async () => {
