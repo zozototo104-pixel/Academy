@@ -88,6 +88,7 @@ jobs:
           bunx playwright test --config=playwright.config.ts tests/e2e/cohort-supervision.spec.ts --output=test-results/cohort-supervision --retries=0 --reporter=list
           bunx playwright test --config=playwright.config.ts tests/e2e/cohort-material-intake.spec.ts --output=test-results/flexible-material-intake --retries=0 --reporter=list
           bunx playwright test --config=playwright.config.ts tests/e2e/manual-unit-and-book-handoff.spec.ts --output=test-results/manual-unit-book --retries=0 --reporter=list
+          bunx playwright test --config=playwright.config.ts tests/e2e/cohort-curriculum-publication.spec.ts --output=test-results/cohort-curriculum-publication --retries=0 --reporter=list
       - name: Exercise in-Academy Zoom room at phone widths (synthetic SDK)
         env:
           E2E_BASE_URL: http://127.0.0.1:1
@@ -126,9 +127,9 @@ jobs:
       LECTURES_ENABLED: 'true'
       BASE_REF: ${{ github.event.pull_request.base.sha || 'a2d1e474dae9bcf8591d5aafc411a82b74cc295e' }}
       RESTORE_REF: 4695e3891c74ff782147eddf64363d196c52daca
-      # Rehearsal only: includes waiting receipt guards and the cohort finance summary fixes.
+      # Rehearsal only: includes waiting/finance protections and edition-aware semester readiness.
       # Keep the separately scoped historical audience reference above.
-      RECOVERY_CANDIDATE_REF: 8f32cc093880449a4d7081d541d377514e07f27f
+      RECOVERY_CANDIDATE_REF: 88b04a229f7c34cf3bec767b069ea557ef024a99
     steps:
       - uses: actions/checkout@v4
         with:
@@ -241,7 +242,7 @@ jobs:
           git worktree add --detach "$recovery" "$RECOVERY_CANDIDATE_REF"
           test "$(git -C "$recovery" rev-parse HEAD)" = "$RECOVERY_CANDIDATE_REF"
           ACADEMY_UPGRADE_COHORT_PROOF=seed bun test --isolate tests/backup/upgrade-recovery-compatibility.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/academy-cohort-academics-candidate.log"
-          grep -F '(pass) candidate and recovery calculate the same official grades from persisted cohort scopes' "$RUNNER_TEMP/academy-cohort-academics-candidate.log"
+          grep -F '(pass) candidate and recovery preserve official grades and semester readiness from persisted cohort scopes' "$RUNNER_TEMP/academy-cohort-academics-candidate.log"
           mkdir -p "$recovery/tests/backup"
           cp tests/backup/upgrade-recovery-compatibility.pg.test.ts "$recovery/tests/backup/"
           cp "$RUNNER_TEMP/academy-base/upgrade-fixture.ts" "$recovery/"
@@ -251,7 +252,7 @@ jobs:
           # Run against the already-upgraded database. Do not migrate with older code.
           bun upgrade-fixture.ts
           ACADEMY_UPGRADE_COHORT_PROOF=verify bun test --isolate tests/backup/upgrade-recovery-compatibility.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/academy-cohort-academics-restored.log"
-          grep -F '(pass) candidate and recovery calculate the same official grades from persisted cohort scopes' "$RUNNER_TEMP/academy-cohort-academics-restored.log"
+          grep -F '(pass) candidate and recovery preserve official grades and semester readiness from persisted cohort scopes' "$RUNNER_TEMP/academy-cohort-academics-restored.log"
           bun test --isolate tests/learning/cohort-guide-schedule-visibility.pg.test.ts tests/learning/learning-material-release.pg.test.ts tests/learning/learning-lecture-audience.pg.test.ts tests/learning/learning-cohort-finance-rules.pg.test.ts tests/learning/program-exam-current-source.pg.test.ts
           verify_waiting_and_finance restored
           echo "Previous application verified on the disposable upgraded database; no authorization to redeploy."

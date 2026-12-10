@@ -162,9 +162,10 @@ if (!fileRoot) {
 
     // This checks the persisted records across the code swap, not the separate
     // semester readiness gate or authorization to publish a curriculum.
-    test('candidate and recovery calculate the same official grades from persisted cohort scopes', async () => {
+    test('candidate and recovery preserve official grades and semester readiness from persisted cohort scopes', async () => {
       const { calculateFinalGrade } = await import('../../src/lib/final-grade')
       const { calculateSemesterAverages } = await import('../../src/lib/semester-grade')
+      const { calculateSemesterReadiness } = await import('../../src/lib/semester-readiness')
       const { ensureEnrollmentSnapshot } = await import('../../src/lib/rules-snapshot')
       const academicKeys = [...cohortKeys, 'shared'] as const
       const legacy = programId + '-legacy'
@@ -217,6 +218,10 @@ if (!fileRoot) {
         const semester = (await calculateSemesterAverages({ client: db, userId, programId })).semesters[0]
         expect(semester.gradesComplete).toBe(true)
         expect(semester.average).toBeCloseTo(expected)
+        const readiness = await calculateSemesterReadiness(userId, programId, 1)
+        expect(readiness).toMatchObject({ complete: true, unitsCount: scopeItems(key).length,
+          passedUnitExamsCount: scopeItems(key).length, passedAssignmentsCount: scopeItems(key).length,
+          missingAssignments: [], missingUnitExams: [] })
         expect(await db.enrollmentRulesSnapshot.findUniqueOrThrow({ where: { enrollmentId: enrollment.id } })).toEqual(frozen)
         const attempts = await db.examAttempt.findMany({ where: { userId }, select: { examId: true, status: true, score: true }, orderBy: { examId: 'asc' } })
         expect(attempts).toEqual(scopeItems(key).sort().map(item => ({ examId: quizFor(item), status: 'GRADED', score: quizScore(item) })))
