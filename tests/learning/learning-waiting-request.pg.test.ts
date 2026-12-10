@@ -253,6 +253,53 @@ pgTest('waiting request is owner-only, idempotent across admin triage, and does 
   await db.enrollment.delete({ where: { id: enrollment.id } })
   expect((await requestInInbox(transferContact)).waitingRequest.settlement).toBe('PAID_RECORD_PRESENT')
 
+  // An inter-program intent is distinct from moving between cohorts. An
+  // accepted review can neither observe money on its behalf nor execute it.
+  const programTransfer = { ...payload, kind: 'TRANSFER_PROGRAM', requestKey: crypto.randomUUID() }
+  const destinationProgramName = 'برنامج الإدارة — دفعة الاختبار'
+  actor = student
+  expect((await post(programTransfer)).status).toBe(400)
+  expect((await post({ ...programTransfer, destinationProgramName: '    ' })).status).toBe(400)
+  expect((await post({ ...programTransfer, destinationProgramName: 'برنامج\nآخر' })).status).toBe(400)
+  expect((await post({ ...programTransfer, destinationProgramName: 'برنامج\0آخر' })).status).toBe(400)
+  expect((await post({ ...payload, destinationProgramName })).status).toBe(400)
+  const verifiedPayload = { ...programTransfer, destinationProgramName }
+  actor = other
+  expect((await post(verifiedPayload)).status).toBe(404)
+  actor = student
+  const freeBefore = await db.learningIndividualChangeUsage.findMany({ where: { userId: student.id } })
+  const [newProgram, retryProgram] = await Promise.all([
+    post(verifiedPayload), post({ ...programTransfer, destinationProgramName: '  ' + destinationProgramName + '  ' }),
+  ])
+  expect([newProgram.status, retryProgram.status].sort()).toEqual([200, 201])
+  const { request: programRequest } = await newProgram.json()
+  expect((await retryProgram.json()).request).toEqual(programRequest)
+  expect(programRequest).toMatchObject({ kind: 'TRANSFER_PROGRAM', destinationProgramName, status: 'SUBMITTED' })
+  expect((await post({ ...programTransfer, destinationProgramName: 'برنامج آخر' })).status).toBe(409)
+  expect((await post({ ...payload, requestKey: programTransfer.requestKey })).status).toBe(409)
+  expect((await post({ ...payload, requestKey: crypto.randomUUID() })).status).toBe(409)
+  expect((await (await list()).json()).requests[0]).toEqual(programRequest)
+  const programTicket = await db.humanHandoffRequest.findUniqueOrThrow({ where: { id: programRequest.id } })
+  expect(programTicket.message).toBe(payload.reason)
+  const programContact = programTicket.contactMessageId!
+  actor = admin
+  const pendingProgram = await requestInInbox(programContact)
+  expect(pendingProgram.subject).toContain('انتقال إلى برنامج آخر')
+  expect(pendingProgram.message).toContain(destinationProgramName)
+  expect((await decide({ id: programContact, review: acceptedReview })).status).toBe(200)
+  expect((await requestInInbox(programContact)).waitingRequest).toEqual({ review: acceptedReview })
+  expect((await requestInInbox(transferContact)).waitingRequest.settlement).toBe('PAID_RECORD_PRESENT')
+  actor = student
+  const reviewedProgram = { ...programRequest, status: 'HANDLED', review: acceptedReview }
+  expect((await (await list()).json()).requests).toContainEqual(reviewedProgram)
+  expect((await (await post(verifiedPayload)).json()).request).toEqual(reviewedProgram)
+  expect(await db.learningIndividualChangeUsage.findMany({ where: { userId: student.id } })).toEqual(freeBefore)
+  expect(await db.payment.findMany({ where: { admissionId }, orderBy: { id: 'asc' } })).toEqual(beforeProjection)
+  expect(await db.learningWaitingRegistration.findUnique({ where: { admissionId } })).toEqual(reservation)
+  expect(await db.admissionApplication.findUnique({ where: { id: admissionId } })).toEqual(admission)
+  expect(await db.enrollment.count({ where: { userId: student.id } })).toBe(0)
+
+  actor = admin
   const activatedAt = new Date()
   const cohort = await db.learningCohort.create({ data: {
     programId, title: 'QA cohort', planRevision: 1, startPolicy: 'MINIMUM', minimumStudents: 1, status: 'SCHEDULE_APPROVED',

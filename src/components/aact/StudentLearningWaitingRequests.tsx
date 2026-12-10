@@ -19,6 +19,7 @@ export function StudentLearningWaitingRequests({ admissionId }: { admissionId: s
   const [expanded, setExpanded] = useState(false)
   const [kind, setKind] = useState<LearningWaitingRequestKind>('DEFER')
   const [reason, setReason] = useState('')
+  const [destinationProgramName, setDestinationProgramName] = useState('')
   const [requests, setRequests] = useState<LearningWaitingRequestReceipt[]>([])
   const [loading, setLoading] = useState(false)
   const [sending, setSending] = useState(false)
@@ -44,20 +45,22 @@ export function StudentLearningWaitingRequests({ admissionId }: { admissionId: s
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const trimmedReason = reason.trim()
-    if (inFlight.current || loading || !trimmedReason) return
+    const destination = kind === 'TRANSFER_PROGRAM' ? destinationProgramName.trim() : undefined
+    if (inFlight.current || loading || !trimmedReason || destination === '') return
     inFlight.current = true
     setSuccess(false)
     setError('')
     setSending(true)
     try {
-      attempt.current = waitingRequestAttempt(attempt.current, admissionId, kind, trimmedReason, () => crypto.randomUUID())
+      attempt.current = waitingRequestAttempt(attempt.current, admissionId, kind, trimmedReason, () => crypto.randomUUID(), destination)
       const { request } = await api<{ request: LearningWaitingRequestReceipt }>(route, {
-        method: 'POST', body: JSON.stringify({ admissionId, kind, reason: trimmedReason, requestKey: attempt.current.key }),
+        method: 'POST', body: JSON.stringify({ admissionId, kind, reason: trimmedReason, requestKey: attempt.current.key, ...(destination ? { destinationProgramName: destination } : {}) }),
       })
       setRequests(prev => [request, ...prev.filter(item => item.id !== request.id)])
       attempt.current = null
       setSuccess(true)
       setReason('')
+      setDestinationProgramName('')
     } catch (error) {
       setError(error instanceof Error ? error.message : 'تعذر إرسال الطلب')
     } finally {
@@ -79,6 +82,7 @@ export function StudentLearningWaitingRequests({ admissionId }: { admissionId: s
       {requests.length > 0 && <ul className="space-y-1 text-sm">
         {requests.map(row => <li key={row.id}>
           {learningWaitingRequestLabels[row.kind]}: {row.review ? waitingReviewLabels[row.review.outcome] : row.status === 'HANDLED' ? 'عولجت الرسالة (ليست موافقة)' : 'بانتظار المعالجة'}
+          {row.destinationProgramName && <p className="break-words text-xs">البرنامج المطلوب: {row.destinationProgramName}</p>}
           {row.review && <p className="break-words text-xs">السبب: {row.review.reason}</p>}
         </li>)}
       </ul>}
@@ -89,12 +93,17 @@ export function StudentLearningWaitingRequests({ admissionId }: { admissionId: s
         <label className="block text-sm" htmlFor={formId + '-kind'}>نوع الطلب</label>
         <select id={formId + '-kind'} className="max-w-full rounded border bg-white p-2 text-sm" value={kind} disabled={sending}
           onChange={e => setKind(e.target.value as LearningWaitingRequestKind)}>
-          {Object.entries(learningWaitingRequestLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          {Object.entries(learningWaitingRequestLabels).map(([value, label]) => <option key={value} value={value}>{value === 'TRANSFER' ? 'انتقال إلى دفعة أخرى في البرنامج نفسه' : label}</option>)}
         </select>
+        {kind === 'TRANSFER_PROGRAM' && <div className="space-y-1">
+          <label className="block text-sm" htmlFor={formId + '-destination'}>اسم البرنامج المطلوب</label>
+          <input id={formId + '-destination'} className="w-full min-w-0 rounded border bg-white p-2 text-sm"
+            required maxLength={160} value={destinationProgramName} disabled={sending} onChange={e => setDestinationProgramName(e.target.value)} />
+        </div>}
         <label className="block text-sm" htmlFor={formId + '-reason'}>سبب الطلب</label>
         <textarea id={formId + '-reason'} className="w-full min-w-0 rounded border bg-white p-2 text-sm" rows={3}
           required maxLength={1200} value={reason} disabled={sending} onChange={e => setReason(e.target.value)} />
-        <Button type="submit" size="sm" disabled={sending || loading || !reason.trim()}>إرسال للمراجعة</Button>
+        <Button type="submit" size="sm" disabled={sending || loading || !reason.trim() || (kind === 'TRANSFER_PROGRAM' && !destinationProgramName.trim())}>إرسال للمراجعة</Button>
       </form>}
     </div>}
   </div>

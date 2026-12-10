@@ -5,6 +5,7 @@ export const learningWaitingRequestLockKey = (admissionId: string) => 'waiting-r
 export const learningWaitingRequestLabels = {
   DEFER: 'تأجيل',
   TRANSFER: 'انتقال إلى دفعة أخرى',
+  TRANSFER_PROGRAM: 'انتقال إلى برنامج آخر',
   CANCEL: 'إلغاء',
 } as const
 
@@ -12,6 +13,7 @@ export type LearningWaitingRequestKind = keyof typeof learningWaitingRequestLabe
 export type LearningWaitingRequestReceipt = {
   id: string
   kind: LearningWaitingRequestKind
+  destinationProgramName?: string
   status: 'SUBMITTED' | 'HANDLED'
   createdAt: string
   review?: WaitingReview
@@ -26,8 +28,11 @@ export function waitingRequestAttempt(
   kind: LearningWaitingRequestKind,
   reason: string,
   createKey: () => string,
+  destinationProgramName?: string,
 ): WaitingRequestAttempt {
-  const payload = JSON.stringify([admissionId, kind, reason.trim()])
+  const payload = JSON.stringify(kind === 'TRANSFER_PROGRAM'
+    ? [admissionId, kind, reason.trim(), destinationProgramName?.trim()]
+    : [admissionId, kind, reason.trim()])
   return previous?.payload === payload ? previous : { payload, key: createKey() }
 }
 

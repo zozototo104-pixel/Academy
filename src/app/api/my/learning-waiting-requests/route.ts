@@ -9,13 +9,31 @@ import { LEARNING_WAITING_REQUEST_SOURCE as source, learningWaitingRequestLabels
 
 export const dynamic = 'force-dynamic'
 const admissionIdSchema = z.string().trim().min(1).max(100)
-const kindSchema = z.enum(['DEFER', 'TRANSFER', 'CANCEL'])
-const submission = z.object({
+// An unverified program name for the inbox, not a selectable program or a transfer instruction.
+const destinationSchema = z.string().trim().min(1).max(160).regex(/^[^\r\n\u2028\u2029]+$/u).refine(name => !name.includes('\0'))
+const requestFields = {
   admissionId: admissionIdSchema,
-  kind: kindSchema,
   requestKey: z.string().uuid(),
   reason: z.string().trim().min(1).max(1200),
-}).strict()
+}
+const submission = z.discriminatedUnion('kind', [
+  z.object({ ...requestFields, kind: z.enum(['DEFER', 'TRANSFER', 'CANCEL']) }).strict(),
+  z.object({ ...requestFields, kind: z.literal('TRANSFER_PROGRAM'), destinationProgramName: destinationSchema }).strict(),
+])
+const intakeAction = 'LEARNING_WAITING_REQUEST_SUBMITTED'
+const intakeAuditPrefix = 'waiting-intake:'
+const intakeAuditId = (requestId: string) => intakeAuditPrefix + requestId
+function recordedDestination(details: string | null, requestId: string, contactMessageId: string | null) {
+  if (!details || !contactMessageId) return undefined
+  try {
+    const data: unknown = JSON.parse(details)
+    if (!data || typeof data !== 'object' || !('kind' in data) || data.kind !== 'TRANSFER_PROGRAM'
+      || !('requestId' in data) || data.requestId !== requestId || !('contactMessageId' in data)
+      || data.contactMessageId !== contactMessageId || !('destinationProgramName' in data)) return undefined
+    const parsed = destinationSchema.safeParse(data.destinationProgramName)
+    return parsed.success ? parsed.data : undefined
+  } catch { return undefined }
+}
 const subject = (kind: LearningWaitingRequestKind) => `طلب بشأن انتظار الدفعة: ${learningWaitingRequestLabels[kind]}`
 const kinds = Object.keys(learningWaitingRequestLabels) as LearningWaitingRequestKind[]
 const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } })
@@ -35,10 +53,15 @@ function ownAdmission(tx: Pick<Prisma.TransactionClient, 'admissionApplication'>
 async function receipts(tx: Pick<Prisma.TransactionClient, '$queryRaw'>, admissionId: string, userId: string) {
   // Keep unresolved requests visible even if an older ticket was reopened
   // after many newer ones were handled. The same ordering guards intake.
-  const records = await tx.$queryRaw<Array<{ id: string; subject: string; createdAt: Date; handled: boolean }>>`
-    SELECT h.id, h.subject, h."createdAt", COALESCE(c.handled, FALSE) AS handled
+  const records = await tx.$queryRaw<Array<{ id: string; subject: string; createdAt: Date; handled: boolean;
+    contactMessageId: string | null; intakeDetails: string | null }>>`
+    SELECT h.id, h.subject, h."createdAt", COALESCE(c.handled, FALSE) AS handled, c.id AS "contactMessageId",
+      i.details AS "intakeDetails"
     FROM "HumanHandoffRequest" h
     LEFT JOIN "ContactMessage" c ON c.id = h."contactMessageId"
+    LEFT JOIN "AuditLog" i ON h.subject = ${subject('TRANSFER_PROGRAM')} AND i.id = ${intakeAuditPrefix} || h.id
+      AND i.action = ${intakeAction} AND i.entity = 'AdmissionApplication'
+      AND i."actorId" = h."requesterId" AND i."entityId" = h."sourceRef"
     WHERE h.source = ${source} AND h."sourceRef" = ${admissionId} AND h."requesterId" = ${userId}
       AND h.subject IN (${Prisma.join(kinds.map(subject))})
     ORDER BY COALESCE(c.handled, FALSE) ASC, COALESCE((
@@ -51,8 +74,10 @@ async function receipts(tx: Pick<Prisma.TransactionClient, '$queryRaw'>, admissi
   return records.flatMap(row => {
     const kind = kinds.find(candidate => subject(candidate) === row.subject)
     if (!kind) return []
+    const destinationProgramName = kind === 'TRANSFER_PROGRAM'
+      ? recordedDestination(row.intakeDetails, row.id, row.contactMessageId) : undefined
     return [{
-      id: row.id, kind, createdAt: row.createdAt,
+      id: row.id, kind, createdAt: row.createdAt, ...(destinationProgramName ? { destinationProgramName } : {}),
       status: row.handled ? 'HANDLED' as const : 'SUBMITTED' as const,
     }]
   })
@@ -87,8 +112,9 @@ export async function POST(req: NextRequest) {
     const actor = await requireUser()
     if (actor.role !== 'STUDENT') return json({ error: 'غير مصرح' }, 403)
     const parsed = submission.safeParse(await req.json().catch(() => null))
-    if (!parsed.success) return json({ error: 'اختر نوع الطلب وأدخل سببًا لا يتجاوز ١٢٠٠ حرفًا' }, 400)
+    if (!parsed.success) return json({ error: 'أدخل نوع الطلب وسببه (حتى ١٢٠٠ حرف)، واسم البرنامج المطلوب عند الانتقال إلى برنامج آخر (حتى ١٦٠ حرفًا)' }, 400)
     const { admissionId, kind, reason, requestKey } = parsed.data
+    const destination = parsed.data.kind === 'TRANSFER_PROGRAM' ? { destinationProgramName: parsed.data.destinationProgramName } : {}
     const ticketId = 'learning-' + createHash('sha256').update(JSON.stringify([actor.id, admissionId, requestKey])).digest('hex')
     return await db.$transaction(async tx => {
       // Serializes double-clicks and legitimate retries. Lock the reservation along
@@ -102,6 +128,15 @@ export async function POST(req: NextRequest) {
       })
       if (replay) {
         if (replay.subject !== subject(kind) || replay.message !== reason) return json({ error: 'مرجع الإرسال مستخدم لطلب مختلف' }, 409)
+        if (destination.destinationProgramName) {
+          const intake = await tx.auditLog.findUnique({
+            where: { id: intakeAuditId(replay.id), action: intakeAction, entity: 'AdmissionApplication', actorId: actor.id, entityId: admissionId },
+            select: { details: true },
+          })
+          if (recordedDestination(intake?.details ?? null, replay.id, replay.contactMessageId) !== destination.destinationProgramName) {
+            return json({ error: 'مرجع الإرسال مستخدم لطلب مختلف' }, 409)
+          }
+        }
         const contact = replay.contactMessageId ? await tx.contactMessage.findUnique({
           where: { id: replay.contactMessageId }, select: { handled: true },
         }) : null
@@ -110,7 +145,7 @@ export async function POST(req: NextRequest) {
           select: { details: true },
         }) : null
         const review = waitingReviewFromAudit(decision?.details ?? null)
-        return json({ request: { id: replay.id, kind, createdAt: replay.createdAt,
+        return json({ request: { id: replay.id, kind, createdAt: replay.createdAt, ...destination,
           status: contact?.handled ? 'HANDLED' : 'SUBMITTED', ...(review ? { review } : {}) } })
       }
       const reserved = await tx.$queryRaw<{ admissionId: string }[]>`
@@ -126,12 +161,13 @@ export async function POST(req: NextRequest) {
       }
 
       const label = subject(kind)
+      const destinationLine = destination.destinationProgramName ? `البرنامج المطلوب (كما كتبه الطالب): ${destination.destinationProgramName}\n` : ''
       const name = actor.name.slice(0, 120)
       const email = actor.email.slice(0, 160)
       const message = await tx.contactMessage.create({
         data: {
           name, email, subject: label,
-          message: `مرجع الالتحاق: ${app.reference}\nالبرنامج: ${app.program}\nطلب للمراجعة فقط، لا يعدّل التسجيل أو الرسوم تلقائيًا.\n\nالسبب:\n${reason}`,
+          message: `مرجع الالتحاق: ${app.reference}\nالبرنامج: ${app.program}\n${destinationLine}طلب للمراجعة فقط، لا يعدّل التسجيل أو الرسوم تلقائيًا.\n\nالسبب:\n${reason}`,
         },
         select: { id: true },
       })
@@ -140,10 +176,11 @@ export async function POST(req: NextRequest) {
         select: { id: true, createdAt: true },
       })
       await tx.auditLog.create({ data: {
-        actorId: actor.id, actorName: name, action: 'LEARNING_WAITING_REQUEST_SUBMITTED',
-        entity: 'AdmissionApplication', entityId: admissionId, details: JSON.stringify({ requestId: request.id, contactMessageId: message.id, kind }),
+        ...(destination.destinationProgramName ? { id: intakeAuditId(request.id) } : {}),
+        actorId: actor.id, actorName: name, action: intakeAction,
+        entity: 'AdmissionApplication', entityId: admissionId, details: JSON.stringify({ requestId: request.id, contactMessageId: message.id, kind, ...destination }),
       } })
-      return json({ request: { ...request, kind, status: 'SUBMITTED' } }, 201)
+      return json({ request: { ...request, kind, ...destination, status: 'SUBMITTED' } }, 201)
     })
   } catch (error) {
     return fail(error)

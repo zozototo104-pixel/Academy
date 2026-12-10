@@ -71,7 +71,8 @@ test('isolated flexible learning workspaces keep waiting request retry keys scop
   const dir = mkdtempSync(join(process.cwd(), '.waiting-request-'))
   // Loopback is a secure context for the real form's crypto.randomUUID.
   const origin = 'http://localhost:8123'
-  const posts: { admissionId: string; kind: string; reason: string; requestKey: string }[] = []
+  const posts: { admissionId: string; kind: string; reason: string; requestKey: string; destinationProgramName?: string }[] = []
+  let saved: { id: string; kind: string; status: string; createdAt: string; destinationProgramName: string } | null = null
   let releaseFirst!: () => void
   const firstInFlight = new Promise<void>(resolve => { releaseFirst = resolve })
   try {
@@ -88,11 +89,16 @@ createRoot(document.getElementById('root')).render(<StudentLearningWaitingReques
       if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<html dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/app.js"></script></html>' })
       if (url.pathname === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: script })
       if (url.pathname !== '/api/my/learning-waiting-requests') return route.abort()
-      if (route.request().method() === 'GET') return route.fulfill({ json: { requests: [] } })
+      if (route.request().method() === 'GET') return route.fulfill({ json: { requests: saved ? [saved] : [] } })
       const payload = route.request().postDataJSON()
       const position = posts.push(payload)
       if (position === 1) await firstInFlight
-      if (position < 3) return route.fulfill({ status: 503, json: { error: 'فشل تجريبي' } })
+      if (position < 3 || position === 4 || position === 5) return route.fulfill({ status: 503, json: { error: 'فشل تجريبي' } })
+      if (payload.kind === 'TRANSFER_PROGRAM') {
+        saved = { id: 'transfer-qa', kind: payload.kind, status: 'SUBMITTED', createdAt: '2026-12-06T10:00:00Z',
+          destinationProgramName: payload.destinationProgramName }
+        return route.fulfill({ status: 201, json: { request: saved } })
+      }
       return route.fulfill({ status: 201, json: { request: {
         id: 'waiting-qa', kind: payload.kind, status: 'SUBMITTED', createdAt: '2026-12-06T09:00:00Z',
       } } })
@@ -133,6 +139,30 @@ createRoot(document.getElementById('root')).render(<StudentLearningWaitingReques
     expect(posts[2].requestKey).not.toBe(posts[0].requestKey)
     await expect(page.getByText('تأجيل: بانتظار المعالجة')).toBeVisible()
     await expect(toggle).toBeEnabled()
+    // A different admission-review intent has its own destination and retry identity.
+    await toggle.click()
+    await toggle.click()
+    await kind.selectOption('TRANSFER_PROGRAM')
+    const destination = page.getByLabel('اسم البرنامج المطلوب')
+    await reason.fill('انتقال لاختبار المتابعة')
+    await expect(submit).toBeDisabled()
+    await destination.fill(' برنامج أ ')
+    await submit.click()
+    await expect(page.getByRole('alert')).toHaveText('فشل تجريبي')
+    expect(posts[3]).toMatchObject({ kind: 'TRANSFER_PROGRAM', destinationProgramName: 'برنامج أ' })
+    await submit.click()
+    await expect(page.getByRole('alert')).toHaveText('فشل تجريبي')
+    expect(posts[4]).toEqual(posts[3])
+    await destination.fill('برنامج ب')
+    await submit.click()
+    await expect(page.getByRole('status')).toHaveText('وصل طلبك إلى صندوق الإدارة.')
+    expect(posts[5].destinationProgramName).toBe('برنامج ب')
+    expect(posts[5].requestKey).not.toBe(posts[3].requestKey)
+    await expect(page.getByText('البرنامج المطلوب: برنامج ب', { exact: true })).toBeVisible()
+    await page.reload()
+    await toggle.click()
+    await expect(page.getByText('البرنامج المطلوب: برنامج ب', { exact: true })).toBeVisible()
+
   } finally {
     releaseFirst()
     rmSync(dir, { recursive: true, force: true })
