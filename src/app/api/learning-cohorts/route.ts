@@ -4,6 +4,7 @@ import { Prisma, type LearningCohortStatus } from '@prisma/client'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { notifyLearningStaff } from '@/lib/learning-notices'
+import { readLegacyPayoutEvidence, readScopedLegacyPayout, refundPayoutReferenceConflict } from '@/lib/learning-cohort-refund-claims'
 import { cohortRefundBlockedUsers, eligibleWaitingAdmissions, readWaitingEligibility } from '@/lib/learning-waiting-registration'
 import { canActOnCohort, cohortScheduleErrors, eligibleCohortRegistration } from '@/lib/learning-cohort-policy'
 import {
@@ -77,52 +78,6 @@ function handle(error: unknown) {
   if (error && typeof error === 'object' && 'code' in error && ['P2002', 'P2034'].includes(String(error.code))) return fail('تعارض مع تعديل آخر أو طلب مسجّل مسبقًا؛ حدّث الصفحة', 409)
   console.error('learning-cohort request failed', error)
   return fail('تعذر تنفيذ العملية', 500)
-}
-type RefundPayoutEvidence = { id: string; cohortId: string | null; programId: string; status: string; dueCents: number; currency: string }
-
-function readScopedLegacyPayout(details: string | null, refund: RefundPayoutEvidence): { reference: string; amountsMatch: boolean } | null {
-  if (!details || refund.status !== 'PAID') return null
-  try {
-    const event = JSON.parse(details) as Record<string, unknown> | null
-    if (!event || event.cohortId !== refund.cohortId || event.programId !== refund.programId ||
-        event.previousStatus !== 'APPROVED' || event.nextStatus !== 'PAID') return null
-    const reference = typeof event.payoutReference === 'string' ? event.payoutReference.trim() : ''
-    return reference.length && reference.length <= 160
-      ? { reference, amountsMatch: event.paidCents === refund.dueCents && event.dueCents === refund.dueCents && event.currency === refund.currency }
-      : null
-  } catch { return null }
-}
-
-function readLegacyPayoutEvidence(details: string | null, refund: RefundPayoutEvidence): string | null {
-  const evidence = readScopedLegacyPayout(details, refund)
-  return evidence?.amountsMatch ? evidence.reference : null
-}
-
-async function legacyPayoutAlreadyUsed(tx: Prisma.TransactionClient, reference: string, refundId: string) {
-  // The contains filter narrows candidates; only an exact trimmed field value
-  // linked to a real, already-PAID refund can block the operation. Evidence
-  // that disagrees about amount/currency requires reconciliation.
-  const logs = await tx.auditLog.findMany({
-    where: { entity: 'LearningCohortRefundRequest', action: 'LEARNING_COHORT_REFUND_PAID',
-      entityId: { not: refundId }, details: { contains: JSON.stringify(reference).slice(1, -1) } },
-    select: { entityId: true, details: true },
-  })
-  const ids = [...new Set(logs.flatMap(log => log.entityId ? [log.entityId] : []))]
-  if (!ids.length) return false
-  const refunds = await tx.learningCohortRefundRequest.findMany({
-    where: { id: { in: ids }, status: 'PAID', payoutReference: null },
-    select: { id: true, cohortId: true, programId: true, status: true, dueCents: true, currency: true },
-  })
-  const scoped = new Map(refunds.map(refund => [refund.id, refund]))
-  let duplicate = false
-  for (const log of logs) {
-    const refund = log.entityId && scoped.get(log.entityId)
-    const evidence = refund ? readScopedLegacyPayout(log.details, refund) : null
-    if (evidence?.reference !== reference) continue
-    if (!evidence.amountsMatch) throw new CohortError('مرجع الصرف مرتبط بسجل مصروف لا يتطابق مبلغه أو عملته؛ راجع السجل المالي قبل التوثيق', 409)
-    duplicate = true
-  }
-  return duplicate
 }
 
 function snapshot(plan: { revision: number; startPolicy: 'IMMEDIATE' | 'DATE' | 'MINIMUM' | 'MANUAL'; minimumStudents: number | null; maximumStudents: number | null; plannedStartAt: Date | null }) {
@@ -408,8 +363,9 @@ export async function PATCH(req: NextRequest) {
             return tx.learningCohort.findUniqueOrThrow({ where: { id: cohort.id } })
           }
           if (row.claims.some(claim => claim.currency !== row.currency) || row.claims.reduce((sum, claim) => sum + claim.amountCents, 0) !== row.dueCents) throw new CohortError('أصول مبلغ الاسترداد غير مطابقة؛ راجع السجل المالي', 409)
-          const owner = await tx.learningCohortRefundRequest.findUnique({ where: { payoutReference }, select: { id: true } })
-          if (owner || await legacyPayoutAlreadyUsed(tx, payoutReference, row.id)) throw new CohortError('مرجع الصرف موثّق لطلب استرداد آخر', 409)
+          const conflict = await refundPayoutReferenceConflict(tx, payoutReference, row.id)
+          if (conflict === 'RECONCILE') throw new CohortError('مرجع الصرف مرتبط بسجل مصروف لا يتطابق مبلغه أو عملته؛ راجع السجل المالي قبل التوثيق', 409)
+          if (conflict === 'USED') throw new CohortError('مرجع الصرف موثّق لطلب استرداد آخر', 409)
         } else if (input.decision !== 'PAID' && (input.payoutReference !== undefined || input.paidCents !== undefined || input.currency !== undefined)) {
           throw new CohortError('بيانات الصرف تخص توثيق الصرف فقط', 400)
         }
