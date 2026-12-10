@@ -92,16 +92,23 @@ export async function GET(req:NextRequest){
       }
       return new NextResponse(new Uint8Array(bytes),{headers:{...headers,'Content-Type':requested===null?row.mimeType:'application/octet-stream','Content-Length':String(bytes.length),'Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(row.fileName).replace(/'/g,'%27'),'X-Content-Type-Options':'nosniff'}})
     }
-    const [programs,submissions]=await Promise.all([
+    const [programs,submissions,pendingUploads]=await Promise.all([
       actor.role==='ADMIN'?Promise.resolve([]):db.program.findMany({where:submissionPrograms(actor),select:{id:true,titleAr:true,semestersCount:true},orderBy:{titleAr:'asc'}}),
       db.supervisorBookSubmission.findMany({where:actor.role==='ADMIN'?{status:{not:'UPLOADING'}}:{supervisorId:actor.id,status:{not:'UPLOADING'}},select:submissionSelect,orderBy:[{createdAt:'desc'},{id:'desc'}],take:200}),
+      // The owner can abandon an incomplete upload even after a page reload
+      // or removal of their assignment. Never expose pending bytes to anyone.
+      actor.role==='ADMIN'?Promise.resolve([]):db.supervisorBookSubmission.findMany({
+        where:{supervisorId:actor.id,status:'UPLOADING'},
+        select:{id:true,title:true,fileName:true,size:true},
+        orderBy:[{updatedAt:'desc'},{id:'desc'}],take:3,
+      }),
     ])
     const [names,staff]=await Promise.all([
       db.program.findMany({where:{id:{in:[...new Set(submissions.map(s=>s.programId))]}},select:{id:true,titleAr:true}}),
       actor.role==='ADMIN'?db.user.findMany({where:{id:{in:[...new Set(submissions.map(s=>s.supervisorId))]}},select:{id:true,name:true}}):Promise.resolve([]),
     ])
     const titles=new Map<string,string>(names.map(p=>[p.id,p.titleAr] as const)),people=new Map<string,string>(staff.map(u=>[u.id,u.name] as const))
-    return NextResponse.json({programs,submissions:submissions.map(s=>({...s,programTitle:titles.get(s.programId)||'برنامج سابق',supervisorName:people.get(s.supervisorId)||null}))},{headers})
+    return NextResponse.json({programs,pendingUploads,submissions:submissions.map(s=>({...s,programTitle:titles.get(s.programId)||'برنامج سابق',supervisorName:people.get(s.supervisorId)||null}))},{headers})
   }catch(e){return handle(e)}
 }
 export async function POST(req:NextRequest){
