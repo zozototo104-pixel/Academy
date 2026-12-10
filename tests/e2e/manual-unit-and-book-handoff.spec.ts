@@ -377,3 +377,91 @@ test('admin reads immutable unit content and answer key on mobile; a delayed res
     await expect(panel).toHaveCount(0)
   }finally{release()}
 })
+
+for(const resolution of [{name:'mobile',width:390,height:840},{name:'laptop',width:1366,height:900}]){
+  test('book receipt survives a lost completion response and actual reload: '+resolution.name,async({page})=>{
+    type Handoff={id:string;title:string;status:'UPLOADING'|'SUBMITTED'|'RECEIVED'}
+    const program={id:'qa-book-recovery',titleAr:'برنامج اختبار الإيصال',semestersCount:1}
+    const saved=new Map<string,Handoff>()
+    const events:Array<{action:string;id:string}>=[]
+    const receiptReads:string[]=[]
+    const committed:string[]=[]
+    await page.route(url=>url.origin===origin&&url.pathname==='/api/supervisor/book-submissions',async route=>{
+      const request=route.request(),url=new URL(request.url())
+      if(request.method()==='GET'){
+        const receiptId=url.searchParams.get('receipt')
+        if(receiptId){
+          receiptReads.push(receiptId)
+          const receipt=saved.get(receiptId)
+          return receipt?route.fulfill({json:{receipt}}):route.fulfill({status:404,json:{error:'إيصال التسليم غير موجود'}})
+        }
+        // Recovery cannot rely on a paginated/current list returning the original.
+        return route.fulfill({json:{programs:[program],submissions:[],pendingUploads:[]}})
+      }
+      const input=request.postDataJSON() as {action:string;submissionId:string;title?:string}
+      const id=input.submissionId
+      events.push({action:input.action,id})
+      if(input.action==='start'&&input.title){
+        if(!saved.has(id))saved.set(id,{id,title:input.title,status:'UPLOADING'})
+        return route.fulfill({json:{ok:true,status:saved.get(id)?.status}})
+      }
+      const row=saved.get(id)
+      if(!row)return route.fulfill({status:404,json:{error:'تسليم اختبار غير موجود'}})
+      if(input.action==='chunk')return route.fulfill({json:{ok:true}})
+      if(input.action==='complete'){
+        if(row.status==='UPLOADING'){
+          row.status='SUBMITTED'
+          committed.push(id)
+        }
+        // Lose the response for this operation and each automatic HTTP retry.
+        // The committed data above is written only once.
+        if(id===committed[0])return route.abort('connectionreset')
+        return route.fulfill({json:{ok:true,status:row.status}})
+      }
+      return route.fulfill({status:400,json:{error:'إجراء غير متوقع في الاختبار'}})
+    })
+    await page.setViewportSize({width:resolution.width,height:resolution.height})
+    await page.goto(origin+'/staff')
+    const titleField=page.getByLabel('عنوان الكتاب',{exact:true})
+    const fileField=page.locator('input[type=file]')
+    const submit=page.getByRole('button',{name:'رفع وتسليم الكتاب',exact:true})
+    const firstTitle='كتاب اختبار الإيصال الأول'
+    await titleField.fill(firstTitle)
+    await fileField.setInputFiles({name:'first.txt',mimeType:'text/plain',buffer:Buffer.from('Synthetic receipt fixture only.\n')})
+    await submit.click()
+    await expect(page.getByRole('alert')).toBeVisible()
+    await expect(page.getByRole('button',{name:'متابعة الرفع',exact:true})).toBeVisible()
+    expect(committed).toHaveLength(1)
+    const receiptId=committed[0]
+    expect(saved.get(receiptId)?.status).toBe('SUBMITTED')
+    expect(events.slice(0,2)).toEqual(['start','chunk'].map(action=>({action,id:receiptId})))
+    expect(events.slice(2)).toHaveLength(3)
+    expect(events.slice(2).every(event=>event.id===receiptId&&event.action==='complete')).toBe(true)
+    const firstWriteCount=events.length
+
+    await page.reload()
+    const recovered=page.getByRole('region',{name:'إيصال التسليم السابق',exact:true})
+    await expect(recovered.getByText(firstTitle+' — بانتظار استلام الإدارة',{exact:true})).toBeVisible()
+    await expect(recovered.getByRole('status')).toContainText('لا حاجة لإعادة رفعه')
+    expect(receiptReads).toEqual([receiptId])
+    await expect(titleField).toBeDisabled()
+    await expect(fileField).toBeDisabled()
+    await expect(submit).toBeDisabled()
+    expect(saved.size).toBe(1)
+    expect(events).toHaveLength(firstWriteCount)
+
+    await recovered.getByRole('button',{name:'فهمت، تسليم كتاب آخر',exact:true}).click()
+    await expect(recovered).toHaveCount(0)
+    await expect(titleField).toBeEnabled()
+    expect(events).toHaveLength(firstWriteCount)
+    await titleField.fill('كتاب مختلف باختيار المشرف')
+    await fileField.setInputFiles({name:'second.txt',mimeType:'text/plain',buffer:Buffer.from('A distinct intentional submission.\n')})
+    await submit.click()
+    await expect(page.getByRole('status').filter({hasText:'تم تسليم الكتاب للإدارة'})).toBeVisible()
+    expect(committed).toHaveLength(2)
+    const secondId=committed[1]
+    expect(secondId).not.toBe(receiptId)
+    expect(saved.size).toBe(2)
+    expect(events.slice(firstWriteCount)).toEqual(['start','chunk','complete'].map(action=>({action,id:secondId})))
+  })
+}
