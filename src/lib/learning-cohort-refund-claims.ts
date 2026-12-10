@@ -60,3 +60,59 @@ export async function cohortRefundBlockedUsers(
   })
   return new Set(rows.map(row => row.userId))
 }
+
+type RefundPayoutEvidence = { id: string; cohortId: string | null; programId: string; status: string; dueCents: number; currency: string }
+
+export function readScopedLegacyPayout(details: string | null, refund: RefundPayoutEvidence): { reference: string; amountsMatch: boolean } | null {
+  if (!details || refund.status !== 'PAID') return null
+  try {
+    const event = JSON.parse(details) as Record<string, unknown> | null
+    if (!event || event.cohortId !== refund.cohortId || event.programId !== refund.programId ||
+        event.previousStatus !== 'APPROVED' || event.nextStatus !== 'PAID') return null
+    const reference = typeof event.payoutReference === 'string' ? event.payoutReference.trim() : ''
+    return reference.length && reference.length <= 160
+      ? { reference, amountsMatch: event.paidCents === refund.dueCents && event.dueCents === refund.dueCents && event.currency === refund.currency }
+      : null
+  } catch { return null }
+}
+
+export function readLegacyPayoutEvidence(details: string | null, refund: RefundPayoutEvidence): string | null {
+  const evidence = readScopedLegacyPayout(details, refund)
+  return evidence?.amountsMatch ? evidence.reference : null
+}
+
+type RefundPayoutClient = Pick<Prisma.TransactionClient, 'learningCohortRefundRequest' | 'auditLog'>
+
+export async function refundPayoutReferenceConflict(
+  tx: RefundPayoutClient,
+  reference: string,
+  refundId: string,
+): Promise<'USED' | 'RECONCILE' | null> {
+  // Both settlement routes claim the same unique database column in the same transaction.
+  const owner = await tx.learningCohortRefundRequest.findUnique({ where: { payoutReference: reference }, select: { id: true } })
+  if (owner) return 'USED'
+  // The contains filter narrows candidates; only an exact trimmed field value
+  // linked to a real, already-PAID refund can block the operation. Evidence
+  // that disagrees about amount/currency requires reconciliation.
+  const logs = await tx.auditLog.findMany({
+    where: { entity: 'LearningCohortRefundRequest', action: 'LEARNING_COHORT_REFUND_PAID',
+      entityId: { not: refundId }, details: { contains: JSON.stringify(reference).slice(1, -1) } },
+    select: { entityId: true, details: true },
+  })
+  const ids = [...new Set(logs.flatMap(log => log.entityId ? [log.entityId] : []))]
+  if (!ids.length) return null
+  const refunds = await tx.learningCohortRefundRequest.findMany({
+    where: { id: { in: ids }, status: 'PAID', payoutReference: null },
+    select: { id: true, cohortId: true, programId: true, status: true, dueCents: true, currency: true },
+  })
+  const scoped = new Map(refunds.map(refund => [refund.id, refund]))
+  let duplicate = false
+  for (const log of logs) {
+    const refund = log.entityId && scoped.get(log.entityId)
+    const evidence = refund ? readScopedLegacyPayout(log.details, refund) : null
+    if (evidence?.reference !== reference) continue
+    if (!evidence.amountsMatch) return 'RECONCILE'
+    duplicate = true
+  }
+  return duplicate ? 'USED' : null
+}
