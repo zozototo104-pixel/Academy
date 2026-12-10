@@ -1,13 +1,31 @@
 import { createHash } from 'node:crypto'
 
-export const BANK_REVIEW_CONTENT_FIELDS = [
+const V1_FIELDS = [
   'programId', 'knowledgeItemId', 'bookId', 'type', 'text', 'options',
   'correctAnswer', 'modelAnswer', 'sourceEvidence', 'sourceBookTitle',
   'sourceLocator', 'rubric', 'correctRationale', 'distractorRationales',
 ] as const
 
+const BANK_REVIEW_CONTENT_FIELDS = [...V1_FIELDS, 'cognitiveSkill', 'difficulty'] as const
+
 type ReviewField = (typeof BANK_REVIEW_CONTENT_FIELDS)[number]
 type ReviewContent = Partial<Record<ReviewField, unknown>>
+
+type ReviewSnapshot = ReviewContent & {
+  id: string
+  updatedAt: Date
+  status: string
+  reviewNotes: string | null
+  qualityFlags: string | null
+}
+
+export function bankReviewRevisionWhere(item: ReviewSnapshot) {
+  return {
+    id: item.id, updatedAt: item.updatedAt, status: item.status,
+    reviewNotes: item.reviewNotes, qualityFlags: item.qualityFlags,
+    ...Object.fromEntries(BANK_REVIEW_CONTENT_FIELDS.filter(key => key in item).map(key => [key, item[key]])),
+  }
+}
 
 function parseRecord(value: unknown): Record<string, unknown> | null {
   try {
@@ -24,21 +42,29 @@ function jsonArrayOrValue(value: unknown): unknown {
   } catch { return value }
 }
 
-// The ordered fields and tag preserve the meaning of stored v1 fingerprints.
-export function bankReviewContentFingerprint(content: ReviewContent): string {
-  const fields = BANK_REVIEW_CONTENT_FIELDS.map(field => {
+export function bankReviewContentFingerprint(content: ReviewContent, version: 'v1' | 'v2' = 'v2'): string {
+  const keys = version === 'v1' ? V1_FIELDS : BANK_REVIEW_CONTENT_FIELDS
+  const fields = keys.map(field => {
     const value = content[field] ?? null
     return field === 'options' || field === 'distractorRationales' ? jsonArrayOrValue(value) : value
   })
-  return 'v1:' + createHash('sha256').update(JSON.stringify(fields)).digest('hex')
+  return version + ':' + createHash('sha256').update(JSON.stringify(fields)).digest('hex')
+}
+
+export function bankVerifierCoverage(item: ReviewContent & { reviewNotes?: string | null }) {
+  const verifier = parseRecord(parseRecord(item.reviewNotes)?.verifier)
+  if (!verifier?.provider || !verifier.model || !verifier.verifiedAt || verifier.pending || verifier.source === 'reverify') return null
+  // Untouched historical verdicts cover content and never attest the classification.
+  if (!Object.hasOwn(verifier, 'contentFingerprint')) return 'content-only'
+  const fingerprint = verifier.contentFingerprint
+  if (typeof fingerprint !== 'string') return null
+  const version = fingerprint.startsWith('v1:') ? 'v1' : 'v2'
+  if (fingerprint !== bankReviewContentFingerprint(item, version)) return null
+  return version === 'v1' ? 'content-only' : 'content-and-classification'
 }
 
 export function hasCurrentBankVerifierVerdict(item: ReviewContent & { reviewNotes?: string | null }) {
-  const verifier = parseRecord(parseRecord(item.reviewNotes)?.verifier)
-  if (!verifier?.provider || !verifier.model || !verifier.verifiedAt || verifier.pending) return false
-  // Preserve older untouched results. Future generated rows carry an exact
-  // witness, and this route explicitly invalidates older results on edit.
-  return !Object.hasOwn(verifier, 'contentFingerprint') || verifier.contentFingerprint === bankReviewContentFingerprint(item)
+  return bankVerifierCoverage(item) !== null
 }
 
 export function bankReviewEditMetadata(
@@ -51,7 +77,7 @@ export function bankReviewEditMetadata(
   const verifier = parseRecord(notes.verifier)
   const parsedFlags = jsonArrayOrValue(next.qualityFlags)
   const flags = Array.isArray(parsedFlags) ? parsedFlags.map(String) : []
-  const independentReviewStale = (flags.includes('SOURCE_GROUNDED') || Boolean(verifier?.provider && verifier.verifiedAt))
+  const independentReviewStale = (flags.includes('SOURCE_GROUNDED') || Boolean(verifier?.provider && verifier.verifiedAt) || verifier?.source === 'reverify')
     && bankReviewContentFingerprint(previous) !== bankReviewContentFingerprint(next)
   if (humanNote !== undefined && humanNote !== previous.reviewNotes) {
     // A note sent by a human never supplies or replaces machine results.

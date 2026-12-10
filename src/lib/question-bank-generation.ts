@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
-const cognitiveSkillSchema = z.enum(['REMEMBER', 'UNDERSTAND', 'APPLY', 'ANALYZE', 'EVALUATE', 'CREATE'])
+export const QUESTION_BANK_COGNITIVE_SKILLS = ['REMEMBER', 'UNDERSTAND', 'APPLY', 'ANALYZE', 'EVALUATE', 'CREATE'] as const
+const cognitiveSkillSchema = z.enum(QUESTION_BANK_COGNITIVE_SKILLS)
 // D3.3: فصل الطول الشكلي عن الجوهري. حدود اليوم التاريخية صارت خط
 // التحذير الشكلي (SOFT): تجاوزها لا يقتل السؤال، بل يوسم بعلم
 // LENGTH_FORMAL ويصل للمراجع البشري. حدود المخطط هنا هي الصلبة

@@ -34,7 +34,11 @@ mock.module('@/lib/db', () => ({
   },
 }))
 mock.module('@/lib/auth', () => ({ requireAdmin: async () => ({ id: 'admin-qa', name: 'QA' }) }))
-mock.module('@/lib/notify', () => ({ audit: async () => {} }))
+mock.module('@/lib/notify', () => ({ audit: async () => {}, notifyAdmins: async () => {} }))
+mock.module('@/lib/supervisor-scope', () => ({
+  requireSupervisor: async () => ({ id: 'supervisor-qa', name: 'QA' }),
+  canAccessProgram: async () => true,
+}))
 mock.module('@/lib/rate-limit', () => ({ enforceApiRateLimit: async () => {} }))
 mock.module('@/lib/ai-generation-progress', () => ({ getAiGenerationProgress: async () => ({}) }))
 mock.module('@/lib/question-bank-job', () => ({
@@ -53,7 +57,9 @@ mock.module('@/lib/program-exam-current-book-scope', () => ({
   lockProgramExamAssembly: async () => {}, programExamBankId: () => null, staleDraftQuestionSourceCount: async () => 0,
 }))
 
+const { bankReviewContentFingerprint, bankVerifierCoverage } = await import('@/lib/question-bank-review-provenance')
 const { PATCH } = await import('@/app/api/admin/question-bank/route')
+const { PATCH: editSupervisorQuestion } = await import('@/app/api/supervisor/questions/route')
 const { buildQuestionBankRecord } = await import('@/lib/question-bank-evidence')
 const { __testQualifiedQuestionBankItemForProgramExamForTests: qualifies } = await import('@/lib/program-exam-assembly')
 
@@ -87,6 +93,33 @@ test('editing the answer and stem keeps history but cannot reuse the old verdict
   expect(isQualified()).toBe(false)
 })
 
+test.each([{ difficulty: 'ADVANCED' }, { cognitiveSkill: 'APPLY' }])('editing classification %j invalidates an old approval', async change => {
+  expect((await patch({ status: 'APPROVED', ...change })).status).toBe(200)
+  expect(notes().verifier.pending).toBe(true)
+  expect(isQualified()).toBe(false)
+})
+
+test('a supervisor changing a bank question cannot carry its previous independent verdict forward', async () => {
+  row.program = { titleAr: 'QA' }
+  const response = await editSupervisorQuestion(new NextRequest('http://fixture.invalid/api/supervisor/questions', {
+    method: 'PATCH', body: JSON.stringify({ kind: 'BANK', questionId: baseline.id, type: 'TF',
+      text: baseline.text, options: ['صح', 'خطأ'], correctAnswer: '0', difficulty: 'ADVANCED' }),
+  }))
+  expect(response.status).toBe(200)
+  expect(notes().verifier.pending).toBe(true)
+  expect(JSON.parse(String(row.qualityFlags))).not.toContain('SOURCE_GROUNDED')
+})
+
+test('legacy stamps cover content only and never attest the current classification', () => {
+  const original = JSON.parse(baseline.reviewNotes).verifier
+  const withV1 = { ...baseline, reviewNotes: JSON.stringify({ verifier: {
+    ...original, contentFingerprint: bankReviewContentFingerprint(baseline, 'v1'),
+  } }) }
+  expect(bankVerifierCoverage(baseline)).toBe('content-only')
+  expect(bankVerifierCoverage(withV1)).toBe('content-only')
+  expect(bankVerifierCoverage({ ...withV1, text: 'A different question' })).toBeNull()
+})
+
 test('a human note is stored separately and cannot replace the verifier or reset a stale verdict', async () => {
   const clone = JSON.stringify({ verifier: { provider: 'untrusted-input', model: 'not-a-verifier-result', verifiedAt: reviewedAt, pending: false } })
   expect((await patch({ reviewNotes: clone })).status).toBe(200)
@@ -116,9 +149,12 @@ test('newly saved provenance is bound to the actual stored text, options, answer
     correctRationale: baseline.correctRationale, cognitiveSkill: baseline.cognitiveSkill, difficulty: baseline.difficulty,
     qualityFlags: ['SOURCE_GROUNDED'], verifierProvider: verdict.provider, verifierModel: verdict.model,
     verifiedAt: verdict.verifiedAt, verifierReason: verdict.reason,
-  }, { programId: baseline.programId, knowledgeItemId: baseline.knowledgeItemId, bookId: baseline.bookId, provider: 'GEMINI', model: 'test-generator' })
+  }, { programId: baseline.programId, knowledgeItemId: baseline.knowledgeItemId, bookId: baseline.bookId, classificationReviewed: true, provider: 'GEMINI', model: 'test-generator' })
   const approved = { ...saved, status: 'APPROVED' }
   expect(qualifies(approved)).toBe(true)
+  expect(bankVerifierCoverage(approved)).toBe('content-and-classification')
+  expect(qualifies({ ...approved, difficulty: 'ADVANCED' })).toBe(false)
+  expect(qualifies({ ...approved, cognitiveSkill: 'APPLY' })).toBe(false)
   expect(qualifies({ ...approved, correctAnswer: '1' })).toBe(false)
   expect(qualifies({ ...approved, knowledgeItemId: 'different-extract' })).toBe(false)
   expect(qualifies({ ...approved, qualityFlags: '[]' })).toBe(false)

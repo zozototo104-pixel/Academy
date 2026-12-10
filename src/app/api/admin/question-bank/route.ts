@@ -1,5 +1,5 @@
 import { cleanApprovedQualityFlags } from '@/lib/question-bank-review'
-import { BANK_REVIEW_CONTENT_FIELDS, bankReviewEditMetadata } from '@/lib/question-bank-review-provenance'
+import { bankReviewRevisionWhere, bankReviewEditMetadata } from '@/lib/question-bank-review-provenance'
 import { after, NextRequest, NextResponse } from 'next/server'
 import { Prisma, type QuestionBankItem } from '@prisma/client'
 import { db } from '@/lib/db'
@@ -80,7 +80,7 @@ function parseImportedQuestions(value: unknown) {
   })).filter((q) => cleanText(q.text, 1200).length > 8)
 }
 
-function sanitizeQuestion(raw: any, fallback: any = {}) {
+function sanitizeQuestion(raw: any, fallback: any, distractorRationales: string | null) {
   const type = TYPES.has(String(raw?.type || '').toUpperCase()) ? String(raw.type).toUpperCase() : 'MCQ'
   const difficulty = DIFFICULTIES.has(String(raw?.difficulty || '').toUpperCase()) ? String(raw.difficulty).toUpperCase() : 'MEDIUM'
   const text = cleanText(raw?.text || raw?.question || fallback.title, 1200)
@@ -104,7 +104,7 @@ function sanitizeQuestion(raw: any, fallback: any = {}) {
     cognitiveSkill: cleanText(raw?.cognitiveSkill || 'UNDERSTAND', 40) || 'UNDERSTAND',
     difficulty,
     correctRationale: cleanText(raw?.correctRationale || raw?.rationale, 1000) || null,
-    distractorRationales: raw?.distractorRationales ? JSON.stringify(raw.distractorRationales).slice(0, 1800) : null,
+    distractorRationales,
     qualityFlags: JSON.stringify(['SOURCE_LINKED', 'NEEDS_HUMAN_REVIEW']),
   }
 }
@@ -115,7 +115,9 @@ async function insertBankQuestions(programId: string, questions: any[], meta: { 
   const rows: any[] = []
   let skippedDuplicates = 0
   for (const raw of questions) {
-    const q = sanitizeQuestion(raw, meta.fallback || {})
+    const rationales = serializeDistractorRationalesSafe(raw?.distractorRationales ?? null)
+    if (!rationales.ok) return { inserted: 0, skippedDuplicates, error: rationales.error }
+    const q = sanitizeQuestion(raw, meta.fallback || {}, rationales.value)
     if (!q.text || q.text.length < 12) continue
     const key = norm(q.text)
     if (seen.has(key)) {
@@ -219,6 +221,7 @@ export async function POST(req: NextRequest) {
 
     if (source === 'MANUAL') {
       const result = await insertBankQuestions(programId, [body?.question || body], { generatedBy: 'MANUAL', status: body?.approveNow ? 'APPROVED' : 'PENDING_REVIEW' })
+      if (result.error) return NextResponse.json({ error: result.error }, { status: 400 })
       if (!result.inserted) return NextResponse.json({ error: 'لم يتم حفظ السؤال؛ قد يكون مكررًا أو غير مكتمل', skippedDuplicates: result.skippedDuplicates }, { status: 409 })
       await withTiming('db_audit_question_bank_manual', () => audit({ id: admin.id, name: admin.name }, 'ADD_QUESTION_BANK_ITEM', 'Program', programId, `إضافة ${result.inserted} سؤال يدوي إلى بنك أسئلة ${program.titleAr}`))
       return NextResponse.json({ ok: true, ...result, stats: await questionStats(programId), ...(await listQuestions(programId)) })
@@ -236,6 +239,7 @@ export async function POST(req: NextRequest) {
     if (source === 'IMPORT') {
       const imported = parseImportedQuestions(body?.questions || body?.text || body?.csv)
       const result = await insertBankQuestions(programId, imported, { generatedBy: 'IMPORT', status: body?.approveNow ? 'APPROVED' : 'PENDING_REVIEW' })
+      if (result.error) return NextResponse.json({ error: result.error }, { status: 400 })
       if (!result.inserted) return NextResponse.json({ error: 'لم يتم استيراد أسئلة جديدة؛ تحقق من التنسيق أو التكرار', skippedDuplicates: result.skippedDuplicates }, { status: 409 })
       await withTiming('db_audit_question_bank_import', () => audit({ id: admin.id, name: admin.name }, 'IMPORT_QUESTION_BANK', 'Program', programId, `استيراد ${result.inserted} سؤال إلى بنك أسئلة ${program.titleAr} وتجاوز ${result.skippedDuplicates} مكرر`))
       return NextResponse.json({ ok: true, ...result, stats: await questionStats(programId), ...(await listQuestions(programId)) })
@@ -315,11 +319,7 @@ export async function PATCH(req: NextRequest) {
     Object.assign(data, bankReviewEditMetadata(existing, { ...existing, ...data }, humanNote))
     // Compare the exact revision used for validation and approval. Concurrent
     // changes must win rather than restoring old proof or clearing a new edit.
-    const reviewedRevision = {
-      id, updatedAt: existing.updatedAt, status: existing.status, reviewNotes: existing.reviewNotes,
-      qualityFlags: existing.qualityFlags,
-      ...Object.fromEntries(BANK_REVIEW_CONTENT_FIELDS.map(key => [key, existing[key]])),
-    }
+    const reviewedRevision = bankReviewRevisionWhere(existing)
     let rationaleOverrideDetail: string | null = null
     if (data.status === 'APPROVED') {
       const rationaleCheck = detectDistractorRationaleContradictions({

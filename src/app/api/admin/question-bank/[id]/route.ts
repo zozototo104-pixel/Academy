@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { bankVerifierCoverage } from '@/lib/question-bank-review-provenance'
 import { requireAdmin } from '@/lib/auth'
 import { programExamAllowsCognitiveSkill } from '@/lib/program-exam-bank-policy'
 import { detectDistractorRationaleContradictions } from '@/lib/distractor-rationale-consistency'
@@ -35,6 +36,7 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
     return NextResponse.json({
       item: { ...item, verifierReason: item.reviewNotes || null, linkedBookTitle: linkedBook?.title ?? null,
         verification: storedVerifier(item.reviewNotes),
+        verifierCoverage: bankVerifierCoverage(item),
         distractorRationaleIssues: detectDistractorRationaleContradictions(item).reasons,
         programExamCognitiveSkillAllowed: programExamAllowsCognitiveSkill(item.cognitiveSkill) },
     }, { headers: privateHeaders })

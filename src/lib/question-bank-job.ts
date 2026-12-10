@@ -192,7 +192,7 @@ function sanitizeQuestion(raw: GeneratedQuestionCandidate, fallback: Partial<Que
     cognitiveSkill: cognitiveSkill || null,
     difficulty,
     correctRationale: cleanText(raw.correctRationale || raw.rationale, 2000) || null,
-    distractorRationales: raw.distractorRationales ? JSON.stringify(raw.distractorRationales).slice(0, 1800) : null,
+    distractorRationales: raw.distractorRationales ? JSON.stringify(raw.distractorRationales) : null,
     qualityFlags: Array.isArray(raw.qualityFlags) ? raw.qualityFlags.map(String).filter(Boolean) : [],
   }
 }
@@ -580,7 +580,7 @@ async function generateBatch(job: { id: string; programId: string; unitId: strin
   const reviewUsage: StageUsage = { fallbackUsed: false }
   const verified = await withPipelineRun(
     { stage: 'REVIEW', batchId: job.id, unitId: job.unitId ?? null, bookId: selected[0]?.bookId ?? null, inputText: validation.accepted.map((q) => q.text).join('\n'), profileStamp: reviewPlan.profileStamp, fallbackUsed: !reviewPlan.isStage, liveState: reviewUsage, detail: reviewPlan.detail },
-    () => verifyQuestionsWithCrossProvider({ questions: validation.accepted, sources: evidenceSources, generatorProvider: raw.provider, generatorModel: raw.model, timeBudgetMs: verifierBudgetMs, routing: reviewPlan.routing, onFallbackAttempt: () => { reviewUsage.fallbackUsed = true; reviewUsage.fallbackReason = 'all-stage-models-failed' } }),
+    () => verifyQuestionsWithCrossProvider({ questions: validation.accepted, sources: evidenceSources, reviewBankClassification: true, generatorProvider: raw.provider, generatorModel: raw.model, timeBudgetMs: verifierBudgetMs, routing: reviewPlan.routing, onFallbackAttempt: () => { reviewUsage.fallbackUsed = true; reviewUsage.fallbackReason = 'all-stage-models-failed' } }),
     (v) => describeQuestionBankReview(v, { generatorProvider: raw.provider, generatorModel: raw.model, inputCount: validation.accepted.length }),
   )
   const traceReasons: string[] = [...(parsed.rejectedReasons || []), ...validation.rejected.map((item) => item.reason)]
@@ -637,7 +637,7 @@ async function generateBatch(job: { id: string; programId: string; unitId: strin
     seen.add(key)
     ideaHistory.push({ text: q.text, knowledgeItemId: source.id })
     rows.push({
-      ...buildQuestionBankRecord({ ...q, qualityFlags: item.qualityFlags || [], verifierProvider: item.verifierProvider, verifierModel: item.verifierModel, verifiedAt: item.verifiedAt, verifierReason: item.verifierReason, verificationPending: item.verificationPending, verificationReason: item.verificationReason, textProvenance: item.textProvenance }, { programId: job.programId, knowledgeItemId: source.id, bookId: source.bookId || null, semester: source.semester || scope.unit?.semester || null, provider: raw.provider, model: raw.model }),
+      ...buildQuestionBankRecord({ ...q, qualityFlags: item.qualityFlags || [], verifierProvider: item.verifierProvider, verifierModel: item.verifierModel, verifiedAt: item.verifiedAt, verifierReason: item.verifierReason, verificationPending: item.verificationPending, verificationReason: item.verificationReason, textProvenance: item.textProvenance }, { programId: job.programId, knowledgeItemId: source.id, bookId: source.bookId || null, semester: source.semester || scope.unit?.semester || null, classificationReviewed: true, provider: raw.provider, model: raw.model }),
       unitId: job.unitId || null,
     } as Prisma.QuestionBankItemCreateManyInput)
     if (rows.length >= count) break

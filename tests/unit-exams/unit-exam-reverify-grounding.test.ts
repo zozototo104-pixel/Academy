@@ -19,6 +19,7 @@ import { readFileSync } from 'node:fs'
 // items per press, so skipped items never consume a batch slot.
 
 const updateCalls: any[] = []
+let beforeSave: (() => void) | undefined
 const prov = JSON.stringify({ aiProvenance: { provider: 'GROQ', model: 'llama-3' } })
 const CHUNK_TEXT = 'original book chunk text that is long enough to pass the forty character threshold for verification'
 
@@ -38,10 +39,14 @@ mock.module('@/lib/db', () => ({
   db: {
     unit: { findUnique: async () => ({ id: 'u1', title: 'Unit', programId: 'p1' }) },
     questionBankItem: {
-      findMany: async () => bankItems,
-      update: async (args: any) => {
+      findMany: async () => bankItems.map(item => ({ ...item })),
+      updateMany: async (args: any) => {
+        beforeSave?.()
+        const item = bankItems.find(row => Object.entries(args.where).every(([key, value]) => row[key] === value))
+        if (!item) return { count: 0 }
         updateCalls.push(args)
-        return {}
+        Object.assign(item, args.data)
+        return { count: 1 }
       },
     },
     bookKnowledgeItem: {
@@ -158,6 +163,27 @@ describe('unit exam reverify grounding', () => {
     expect(body.stamped).toBe(1)
     expect(body.verifiableRemaining).toBe(0)
     expect(updateCalls.slice(mark).map((call) => call.where.id)).toEqual(['q-pass'])
+  })
+
+  test('a corrected rejection can be checked again and the verdict covers its classification', async () => {
+    const item = { ...verifiableItem('edited', 'PASS corrected'), cognitiveSkill: 'APPLY', difficulty: 'EASY',
+      distractorRationales: '["first reason"]', reviewNotes: JSON.stringify({ ...JSON.parse(prov), verifier: { source: 'reverify', pending: true } }) }
+    bankItems = [item]
+    expect((await callReverify()).stamped).toBe(1)
+    expect(lastVerifierOpts.reviewBankClassification).toBe(true)
+    expect(lastVerifierOpts.questions[0]).toMatchObject({ difficulty: 'EASY', cognitiveSkill: 'APPLY', distractorRationales: '["first reason"]' })
+    expect(JSON.parse(item.reviewNotes).verifier.contentFingerprint).toStartWith('v2:')
+  })
+
+  test.each(['PASS old question', 'REJECT old question'])('an in-flight verdict cannot overwrite an editor: %s', async text => {
+    bankItems = [verifiableItem('race', text)]
+    beforeSave = () => { bankItems[0].text = 'Edited while review was running' }
+    try {
+      const body = await callReverify()
+      expect(body.stamped + body.rejected).toBe(0)
+      expect(body.verifiableRemaining).toBe(1)
+      expect(bankItems[0].reviewNotes).toBe(prov)
+    } finally { beforeSave = undefined }
   })
 
   test('the admin UI offers reverify, shows the skip breakdown, and hides the button when nothing verifiable remains', () => {

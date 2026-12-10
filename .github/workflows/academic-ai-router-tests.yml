@@ -4,7 +4,7 @@ on:
   push:
     branches: [phase2/full-book-reading, phase2/enrich-knowledge, phase2/assessments-from-units, stage3/grading, stage3/thesis, stage4/ai-reliability, stage5/supervisor-whatsapp, feat/graduation-research-workflow]
   pull_request:
-    branches: [main]
+    branches: [main, feat/flexible-learning-and-cohorts]
 
 jobs:
   router-tests:
@@ -45,6 +45,15 @@ jobs:
       - run: bunx tsx scripts/test-comprehensive-exam-source-validation.ts
       - run: bunx tsx scripts/test-comprehensive-exam-insufficient-source.ts
       - run: bunx tsx scripts/test-question-verifier.ts
+      - name: Verify question bank review, editing and concurrent saves
+        run: >
+          bun test --isolate
+          tests/ai/ai-stage-review.test.ts
+          tests/exams/question-bank-verification-revision.test.ts
+          tests/exams/question-bank-evidence-detail.test.ts
+          tests/academic/question-bank-documentation-backfill.test.ts
+          tests/unit-exams/unit-exam-reverify-grounding.test.ts
+          tests/supervisor/supervisor-powers.test.ts
       - run: bunx tsx scripts/test-text-provenance.ts
       - run: bunx tsx scripts/test-text-ai-persistent-state.ts
       - run: bunx tsx scripts/test-router-health.ts

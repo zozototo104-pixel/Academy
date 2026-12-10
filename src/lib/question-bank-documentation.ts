@@ -1,10 +1,12 @@
 import type { QuestionBankItem } from '@prisma/client'
 import { db } from '@/lib/db'
+import { bankReviewEditMetadata, bankReviewRevisionWhere } from '@/lib/question-bank-review-provenance'
 import { sourceLocatorFromKnowledge } from '@/lib/program-exam-assembly'
+import { QUESTION_BANK_COGNITIVE_SKILLS } from './question-bank-generation'
 import { textAiCompleteJson } from '@/lib/text-ai'
 import { DISTRACTOR_RATIONALE_CONSISTENCY_RULE } from '@/lib/distractor-rationale-consistency'
 
-const SKILLS = new Set(['UNDERSTAND', 'APPLY', 'ANALYZE', 'EVALUATE'])
+const SKILLS = new Set<string>(QUESTION_BANK_COGNITIVE_SKILLS)
 const DIFFICULTIES = new Set(['EASY', 'MEDIUM', 'ADVANCED'])
 
 function isMissing(value: string | null | undefined) {
@@ -32,8 +34,15 @@ async function cleanApprovedQuestionBankReviewFlags(programId: string) {
     where: { programId, status: 'APPROVED', OR: [{ qualityFlags: { contains: 'NEEDS_HUMAN_REVIEW' } }, { qualityFlags: { contains: 'LEGACY_GROUNDING_UNVERIFIED' } }] },
     select: { id: true, qualityFlags: true },
   })
-  for (const item of items) await db.questionBankItem.update({ where: { id: item.id }, data: { qualityFlags: cleanApprovedQualityFlags(item.qualityFlags) } })
-  return items.length
+  let cleaned = 0
+  for (const item of items) {
+    const result = await db.questionBankItem.updateMany({
+      where: { id: item.id, status: 'APPROVED', qualityFlags: item.qualityFlags },
+      data: { qualityFlags: cleanApprovedQualityFlags(item.qualityFlags) },
+    })
+    cleaned += result.count
+  }
+  return cleaned
 }
 
 function parseAiRows(raw: string): Array<{ id: string; difficulty?: string; cognitiveSkill?: string; correctRationale?: string; distractorRationales?: string[] }> {
@@ -79,7 +88,7 @@ function documentationPatch(item: QuestionBankItem, row: ReturnType<typeof parse
   if ((isMissing(item.difficulty) || !DIFFICULTIES.has(String(item.difficulty || ''))) && row.difficulty) data.difficulty = row.difficulty
   if ((isMissing(item.cognitiveSkill) || !SKILLS.has(String(item.cognitiveSkill || ''))) && row.cognitiveSkill) data.cognitiveSkill = row.cognitiveSkill
   if (isMissing(item.correctRationale) && row.correctRationale) data.correctRationale = row.correctRationale
-  if ((item.type === 'MCQ' || item.type === 'TF') && safeJsonArray(item.distractorRationales).length === 0 && row.distractorRationales?.length) data.distractorRationales = JSON.stringify(row.distractorRationales).slice(0, 1800)
+  if ((item.type === 'MCQ' || item.type === 'TF') && safeJsonArray(item.distractorRationales).length === 0 && row.distractorRationales?.length) data.distractorRationales = JSON.stringify(row.distractorRationales)
   return data
 }
 
@@ -107,9 +116,21 @@ async function countQuestionBankDocumentationBlockedNoEvidence(programId: string
   return items.filter((item) => needsAiDocumentation(item as any) && isMissing(item.sourceEvidence)).length
 }
 
-type BankDocumentationUpdate = { item: BankDocumentationTarget; data: Record<string, any> | null; error: string | null }
+type ReviewState = Pick<QuestionBankItem, 'id' | 'updatedAt' | 'status' | 'qualityFlags' | 'reviewNotes'>
+type StoredDocumentationTarget = BankDocumentationTarget & ReviewState
 
-function buildQuestionBankDocumentationUpdates(needs: BankDocumentationTarget[], raw: string): BankDocumentationUpdate[] {
+async function saveDocumentationPatch(item: Parameters<typeof bankReviewRevisionWhere>[0], data: Record<string, unknown>) {
+  const metadata = bankReviewEditMetadata(item, { ...item, ...data }, undefined)
+  const result = await db.questionBankItem.updateMany({
+    where: bankReviewRevisionWhere(item),
+    data: { ...data, ...metadata },
+  })
+  return result.count * Object.keys(data).length
+}
+
+type BankDocumentationUpdate = { item: StoredDocumentationTarget; data: Record<string, any> | null; error: string | null }
+
+function buildQuestionBankDocumentationUpdates(needs: StoredDocumentationTarget[], raw: string): BankDocumentationUpdate[] {
   const rows = new Map(parseAiRows(raw).map((row) => [row.id, row]))
   return needs.map((item) => {
     const row = rows.get(item.id)
@@ -120,10 +141,10 @@ function buildQuestionBankDocumentationUpdates(needs: BankDocumentationTarget[],
   })
 }
 
-async function runQuestionBankDocumentationAiBatch(programId: string, needs: BankDocumentationTarget[], deadlineMs: number) {
+async function runQuestionBankDocumentationAiBatch(programId: string, needs: StoredDocumentationTarget[], deadlineMs: number) {
   const raw = await textAiCompleteJson({
     taskLevel: 'ACADEMIC_CRITICAL',
-    system: `أنت مدقق أكاديمي. أعد JSON فقط. لا تغير نص السؤال أو الخيارات أو الإجابة الصحيحة أو حالة السؤال أو أعلام الجودة. املأ فقط difficulty من EASY/MEDIUM/ADVANCED و cognitiveSkill من UNDERSTAND/APPLY/ANALYZE/EVALUATE و correctRationale من الدليل. للأسئلة الموضوعية أعط distractorRationales مختصرة لكل خيار خاطئ، وفي صح/خطأ سبباً واحداً لعكس الإجابة. ${DISTRACTOR_RATIONALE_CONSISTENCY_RULE}`,
+    system: `أنت مدقق أكاديمي. أعد JSON فقط. لا تغير نص السؤال أو الخيارات أو الإجابة الصحيحة أو حالة السؤال أو أعلام الجودة. املأ فقط difficulty من EASY/MEDIUM/ADVANCED و cognitiveSkill من ${QUESTION_BANK_COGNITIVE_SKILLS.join('/')} و correctRationale من الدليل. للأسئلة الموضوعية أعط distractorRationales مختصرة لكل خيار خاطئ، وفي صح/خطأ سبباً واحداً لعكس الإجابة. ${DISTRACTOR_RATIONALE_CONSISTENCY_RULE}`,
     history: [{ role: 'user', text: JSON.stringify({ questions: needs.map((q) => ({ id: q.id, type: q.type, question: q.text, options: safeJsonArray(q.options), correctAnswer: q.correctAnswer, evidence: q.sourceEvidence })) }) }],
     maxOutputTokens: 6000,
     deadlineMs,
@@ -134,8 +155,7 @@ async function runQuestionBankDocumentationAiBatch(programId: string, needs: Ban
     if (error) console.warn('[question-bank-doc] item backfill failed', { programId, id: item.id, error })
     if (error || !data) continue
     if (!Object.keys(data).length) continue
-    filled += Object.keys(data).length
-    await db.questionBankItem.update({ where: { id: item.id }, data })
+    filled += await saveDocumentationPatch(item, data)
   }
   return filled
 }
@@ -143,7 +163,7 @@ async function runQuestionBankDocumentationAiBatch(programId: string, needs: Ban
 export async function syncQuestionBankDocumentationFromKnowledge(programId: string) {
   const items = await db.questionBankItem.findMany({
     where: { programId, status: { not: 'REJECTED' } },
-    select: { id: true, knowledgeItemId: true, sourceBookTitle: true, sourceLocator: true, sourceEvidence: true },
+    select: { id: true, updatedAt: true, status: true, reviewNotes: true, qualityFlags: true, knowledgeItemId: true, sourceBookTitle: true, sourceLocator: true, sourceEvidence: true },
   })
   const knowledgeIds = [...new Set(items.map((item) => item.knowledgeItemId).filter((id): id is string => Boolean(id)))]
   if (!knowledgeIds.length) return 0
@@ -166,8 +186,7 @@ export async function syncQuestionBankDocumentationFromKnowledge(programId: stri
     }
     if (isMissing(item.sourceEvidence) && knowledgeItem.excerpt) data.sourceEvidence = knowledgeItem.excerpt
     if (Object.keys(data).length) {
-      filled += Object.keys(data).length
-      await db.questionBankItem.update({ where: { id: item.id }, data })
+      filled += await saveDocumentationPatch(item, data)
     }
   }
   return filled
@@ -193,7 +212,7 @@ export async function backfillQuestionBankAcademicFields(programId: string, time
     const deadlineMs = startedAt + timeBudgetMs
     const candidates = await db.questionBankItem.findMany({
       where: { programId, status: { not: 'REJECTED' } },
-      select: { id: true, type: true, text: true, options: true, correctAnswer: true, sourceEvidence: true, cognitiveSkill: true, difficulty: true, correctRationale: true, distractorRationales: true },
+      select: { id: true, updatedAt: true, status: true, reviewNotes: true, qualityFlags: true, type: true, text: true, options: true, correctAnswer: true, sourceEvidence: true, cognitiveSkill: true, difficulty: true, correctRationale: true, distractorRationales: true },
       orderBy: { createdAt: 'asc' },
     })
     while (deadlineMs - Date.now() >= 20_000) {

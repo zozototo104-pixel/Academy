@@ -88,6 +88,7 @@ export function buildQuestionBankRecord<T extends Record<string, unknown>>(
     knowledgeItemId: string
     bookId?: string | null
     semester?: number | null
+    classificationReviewed?: boolean
     provider?: string
     model?: string
   }
@@ -121,7 +122,7 @@ export function buildQuestionBankRecord<T extends Record<string, unknown>>(
   return {
     ...storedQuestion,
     qualityFlags: JSON.stringify(questionQualityFlags(question)),
-    reviewNotes: questionReviewNotes(question, context, bankReviewContentFingerprint(storedQuestion)),
+    reviewNotes: questionReviewNotes(question, context, bankReviewContentFingerprint(storedQuestion, context.classificationReviewed ? 'v2' : 'v1')),
     status: 'PENDING_REVIEW',
     generatedBy: 'AI',
   }

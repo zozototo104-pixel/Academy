@@ -163,7 +163,7 @@ function academicBackfillData(question: AcademicQuestionPatchTarget, row: Academ
   if (isMissing(question.difficulty) && row.difficulty) data.difficulty = row.difficulty
   if (isMissing(question.cognitiveSkill) && row.cognitiveSkill) data.cognitiveSkill = row.cognitiveSkill
   if (isMissing(question.correctRationale) && row.correctRationale) data.correctRationale = row.correctRationale
-  if ((question.type === 'MCQ' || question.type === 'TF') && isMissing(question.distractorRationales) && row.distractorRationales?.length) data.distractorRationales = JSON.stringify(row.distractorRationales).slice(0, 1800)
+  if ((question.type === 'MCQ' || question.type === 'TF') && isMissing(question.distractorRationales) && row.distractorRationales?.length) data.distractorRationales = JSON.stringify(row.distractorRationales)
   return data
 }
 
