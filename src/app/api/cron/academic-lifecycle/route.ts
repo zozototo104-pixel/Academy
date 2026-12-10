@@ -10,7 +10,7 @@ import { scanDefenseCommitteeReminders } from '@/lib/defense-reminders'
 import { scanOverdueLearningMaterials } from '@/lib/learning-material-alerts'
 import { scanLearningMonitorReports } from '@/lib/learning-monitor-report-scan'
 import { scanLectureEvidenceReviews } from '@/lib/learning-lecture-evidence-alerts'
-import { scanUnnotifiedResultRecommendations } from '@/lib/learning-result-recommendation-notices'
+import { scanOverdueResultRecommendations, scanUnnotifiedResultRecommendations } from '@/lib/learning-result-recommendation-notices'
 import { assignmentGradingCutoff, scanAssignmentGradingNotices } from '@/lib/learning-assignment-grading-notices'
 import { scanProgramExamGradingNotices, scanUnitExamGradingNotices } from '@/lib/learning-exam-grading-notices'
 import { scanLateAssignmentNotices } from '@/lib/learning-late-assignment-notices'
@@ -65,6 +65,11 @@ async function run(request: NextRequest) {
   const lectureEvidenceReviews = await stage('lectureEvidenceReviews', () => scanLectureEvidenceReviews(db, new Date(), { budgetMs: 2_000 }))
   const resultRecommendationNotices = await stage('resultRecommendationNotices', () => scanUnnotifiedResultRecommendations(db, new Date(), { budgetMs: 2_000 }))
   const gradingNow = new Date()
+  // Result recommendation follow-up has no approved default interval.
+  const recommendationCutoff = assignmentGradingCutoff(process.env.AACT_RESULT_RECOMMENDATION_FOLLOWUP_DAYS, gradingNow)
+  const overdueResultRecommendationNotices = recommendationCutoff
+    ? await stage('overdueResultRecommendationNotices', () => scanOverdueResultRecommendations(db, gradingNow, recommendationCutoff, { budgetMs: 1_500 }))
+    : null
   // Approved policy (2026-12-07): the 7-day grading alert is on by default.
   // The environment setting only overrides the number of days.
   const gradingCutoff = assignmentGradingCutoff(process.env.AACT_ASSIGNMENT_GRADING_ALERT_DAYS ?? '7', gradingNow)
@@ -78,7 +83,7 @@ async function run(request: NextRequest) {
     ? await stage('programExamGradingNotices', () => scanProgramExamGradingNotices(db, gradingNow, gradingCutoff, { budgetMs: 1_500 }))
     : null
   const lateAssignmentNotices = await stage('lateAssignmentNotices', () => scanLateAssignmentNotices(db, new Date(), { budgetMs: 2_000 }))
-  const stages = { dispatch, escalated, deadlineRaises, readyGraduationNotices, lapsed, warnings, defenseReminders, overdueLearningMaterials, recordingCleanup, finalDispatch, learningMonitorReports, lectureEvidenceReviews, resultRecommendationNotices, assignmentGradingNotices, unitExamGradingNotices, programExamGradingNotices, lateAssignmentNotices }
+  const stages = { dispatch, escalated, deadlineRaises, readyGraduationNotices, lapsed, warnings, defenseReminders, overdueLearningMaterials, recordingCleanup, finalDispatch, learningMonitorReports, lectureEvidenceReviews, resultRecommendationNotices, overdueResultRecommendationNotices, assignmentGradingNotices, unitExamGradingNotices, programExamGradingNotices, lateAssignmentNotices }
   const errors = Object.values(stages).reduce((sum, value) => sum + (value?.errors || 0), 0)
   const busy = Object.values(stages).some((value) => value?.busy)
   return NextResponse.json({
@@ -87,6 +92,7 @@ async function run(request: NextRequest) {
     readyGraduationNotices: readyGraduationNotices.result, lapsed: lapsed.result, warnings: warnings.result, defenseReminders: defenseReminders.result, overdueLearningMaterials: overdueLearningMaterials.result,
     learningMonitorReports: learningMonitorReports.result, lectureEvidenceReviews: lectureEvidenceReviews.result,
     resultRecommendationNotices: resultRecommendationNotices.result,
+    overdueResultRecommendationNotices: overdueResultRecommendationNotices?.result ?? null,
     assignmentGradingNotices: assignmentGradingNotices?.result ?? null,
     unitExamGradingNotices: unitExamGradingNotices?.result ?? null,
     programExamGradingNotices: programExamGradingNotices?.result ?? null,

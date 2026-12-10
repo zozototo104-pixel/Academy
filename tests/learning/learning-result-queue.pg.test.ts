@@ -23,7 +23,7 @@ mock.module('@/lib/notify', () => ({ audit: async () => {} }))
 const recommendation = await import('../../src/app/api/supervisor/flexible-semester-recommendation/route')
 const adminRoute = await import('../../src/app/api/admin/semester-approvals/route')
 const queue = await import('../../src/app/api/learning-result-queue/route')
-const { notifyOldResultRecommendation } = await import('../../src/lib/learning-result-recommendation-notices')
+const { notifyOldResultRecommendation, notifyOverdueResultRecommendation, scanOverdueResultRecommendations } = await import('../../src/lib/learning-result-recommendation-notices')
 const list = (query = '') => queue.GET(new NextRequest('http://localhost?programId=' + pid + '&' + query))
 const semester = 1
 const request = (data: object) => new NextRequest('http://localhost', { method: 'POST', body: JSON.stringify(data), headers: { 'content-type': 'application/json' } })
@@ -34,8 +34,11 @@ afterAll(async () => {
     const enrollments = await raw.enrollment.findMany({ where: { programId: pid }, select: { id: true } })
     const enrollmentIds = enrollments.map(e => e.id)
     const recommendations = await raw.auditLog.findMany({ where: { actorId: { in: actors }, action: 'RECOMMEND_FLEXIBLE_SEMESTER_RESULT' }, select: { id: true } })
-    await raw.notificationOutbox.deleteMany({ where: { OR: [{ recipientUserId: sid }, ...recommendations.map(row => ({ idempotencyKey: { startsWith: 'flexible-result-recommended:' + row.id + ':' } }))] } })
-    await raw.notification.deleteMany({ where: { userId: { in: actors }, type: 'LEARNING_RESULT_RECOMMENDED' } })
+    await raw.notificationOutbox.deleteMany({ where: { OR: [{ recipientUserId: sid }, ...recommendations.flatMap(row => [
+      { idempotencyKey: { startsWith: 'flexible-result-recommended:' + row.id + ':' } },
+      { idempotencyKey: { startsWith: 'flexible-result-overdue:' + row.id + ':' } },
+    ])] } })
+    await raw.notification.deleteMany({ where: { userId: { in: actors }, type: { in: ['LEARNING_RESULT_RECOMMENDED','LEARNING_RESULT_RECOMMENDATION_OVERDUE'] } } })
     await raw.auditLog.deleteMany({ where: { actorId: { in: actors } } })
     await raw.gradeApproval.deleteMany({ where: { programId: pid } })
     await raw.enrollmentSemesterState.deleteMany({ where: { enrollmentId: { in: enrollmentIds } } })
@@ -130,6 +133,22 @@ pg('real result queue is scoped, read-only and version-bound, not a list of hist
   expect(delivered.filter(Boolean)).toHaveLength(1)
   expect(await raw.notification.findMany({ where: ownNotices, select: { userId: true } })).toEqual([{ userId: admin }])
   expect(await raw.notificationOutbox.findFirstOrThrow({ where: { ...marker, recipientUserId: admin } })).toMatchObject({ status: 'SENT', emailStatus: 'SKIPPED' })
+  const overdue = { type: 'LEARNING_RESULT_RECOMMENDATION_OVERDUE', userId: { in: actors } }
+  const overdueMarker = { idempotencyKey: { startsWith: 'flexible-result-overdue:' + rec + ':' } }
+  const cutoff = new Date(Date.now() + 60_000), controlledNow = new Date(cutoff.getTime() + 60_000)
+  expect(await notifyOverdueResultRecommendation(raw, rec, controlledNow, new Date(0))).toBe(0)
+  // A just-backfilled initial notice is not itself overdue.
+  await raw.notificationOutbox.updateMany({ where: marker, data: { sentAt: controlledNow } })
+  expect(await notifyOverdueResultRecommendation(raw, rec, controlledNow, cutoff)).toBe(0)
+  expect(await raw.notification.count({ where: overdue })).toBe(0)
+  await raw.notificationOutbox.updateMany({ where: marker, data: { sentAt: new Date(cutoff.getTime() - 1000) } })
+  const followUp = await scanOverdueResultRecommendations(raw, controlledNow, cutoff)
+  expect(followUp.notices).toBe(2)
+  expect((await scanOverdueResultRecommendations(raw, controlledNow, cutoff)).notices).toBe(0)
+  expect(await raw.notification.findMany({ where: overdue, select: { userId:true }, orderBy: { userId:'asc' } }))
+    .toEqual([admin,supervisor].sort().map(userId=>({userId})))
+  expect(await raw.notificationOutbox.findMany({ where: overdueMarker, select: { status:true,emailStatus:true }, orderBy: { recipientUserId:'asc' } }))
+    .toEqual(Array.from({length:2},()=>({status:'SENT',emailStatus:'SKIPPED'})))
   const activeMembers = raw.learningCohortMember
   await activeMembers.update({ where: { id: membership.id }, data: { releasedAt: new Date() } })
   const moved = await activeMembers.create({ data: { cohortId: second.id, enrollmentId: enrollment.id } })
@@ -141,6 +160,10 @@ pg('real result queue is scoped, read-only and version-bound, not a list of hist
   await raw.enrollment.update({ where: { id: enrollment.id }, data: { certificateNo: null } })
   expect((await adminRoute.POST(request({ enrollmentId: enrollment.id, semester, recommendationId: rec }))).status).toBe(200)
   expect((await (await list()).json()).items).toEqual([])
+  // Verify the decision guard even when no overdue dedup marker remains.
+  await raw.notificationOutbox.deleteMany({ where: overdueMarker })
+  expect(await notifyOverdueResultRecommendation(raw, rec, controlledNow, cutoff)).toBe(0)
+  expect(await raw.notificationOutbox.count({ where: overdueMarker })).toBe(0)
   await raw.notificationOutbox.deleteMany({ where: marker })
   expect(await notifyOldResultRecommendation(raw, rec, new Date())).toBe(0)
   expect(await raw.notificationOutbox.count({ where: marker })).toBe(0)

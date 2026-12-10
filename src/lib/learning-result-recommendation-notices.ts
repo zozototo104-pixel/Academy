@@ -6,15 +6,18 @@ import { isAactTestEmail } from './prod-safety'
 
 const noticeType = 'LEARNING_RESULT_RECOMMENDED'
 const noticeKey = (id: string) => 'flexible-result-recommended:' + id + ':'
+const followUpType = 'LEARNING_RESULT_RECOMMENDATION_OVERDUE'
+const followUpKey = (id: string) => 'flexible-result-overdue:' + id + ':'
 
-export async function notifyOldResultRecommendation(client: PrismaClient, id: string, now: Date) {
+async function notifyPendingRecommendation(client: PrismaClient, id: string, now: Date, cutoff: Date | null) {
+  if (cutoff && (!Number.isFinite(cutoff.getTime()) || cutoff >= now)) return 0
   return client.$transaction(async tx => {
     const entry = await tx.auditLog.findFirst({
-      where: { id, action: RESULT_RECOMMENDATION, entity: RESULT_ENTITY, createdAt: { lte: now } },
-      select: { entityId: true },
+      where: { id, action: RESULT_RECOMMENDATION, entity: RESULT_ENTITY, createdAt: cutoff ? { lt: cutoff } : { lte: now } },
+      select: { entityId: true, actorId: true },
     })
     const key = entry?.entityId?.match(/^(.+):(1[0-2]|[1-9])$/)
-    if (!key) return 0
+    if (!entry || !key) return 0
 
     // The same enrollment row is locked when recording a recommendation or
     // deciding a semester result. Recheck eligibility and the marker after it.
@@ -23,8 +26,20 @@ export async function notifyOldResultRecommendation(client: PrismaClient, id: st
       SELECT "programId" FROM "Enrollment" WHERE id = ${enrollmentId} FOR UPDATE
     `
     if (!enrollment) return 0
-    const prefix = noticeKey(id)
+    if (cutoff) {
+      const [plan] = await tx.$queryRaw<Array<{ supervisorId: string }>>`
+        SELECT "supervisorId" FROM "ProgramLearningPlan" WHERE "programId" = ${enrollment.programId}
+          AND status = 'APPROVED' FOR SHARE
+      `
+      if (!plan || plan.supervisorId !== entry.actorId) return 0
+    }
+    const prefix = cutoff ? followUpKey(id) : noticeKey(id)
     if (await tx.notificationOutbox.findFirst({ where: { idempotencyKey: { startsWith: prefix } }, select: { id: true } })) return 0
+    // Don't remind for an old record whose first notification was just backfilled.
+    if (cutoff && !await tx.notificationOutbox.findFirst({
+      where: { idempotencyKey: { startsWith: noticeKey(id) }, kind: noticeType, status: 'SENT', sentAt: { lt: cutoff } },
+      select: { id: true },
+    })) return 0
 
     const admins = (await tx.user.findMany({
       where: { role: 'ADMIN', status: 'ACTIVE' }, select: { id: true, email: true },
@@ -36,21 +51,37 @@ export async function notifyOldResultRecommendation(client: PrismaClient, id: st
     const active = await readResultQueue(tx, { id: admins[0].id, role: 'ADMIN' }, enrollment.programId, null, null, id)
     const recommendation = active?.items.find(item => item.id === id)
     if (!recommendation) return 0
-    const title = 'توصية بنتيجة فصل تنتظر المراجعة'
+    // The queue has revalidated that the author is the current assigned
+    // supervisor and this exact version still awaits administrative review.
+    const responsible = cutoff && entry.actorId ? await tx.user.findFirst({
+      where: { id: entry.actorId, role: 'SUPERVISOR', status: 'ACTIVE' }, select: { id: true, email: true },
+    }) : null
+    const recipients = [
+      ...admins.map(admin => ({ id: admin.id, link: '/?view=admin&tab=certs' })),
+      ...(responsible && !isAactTestEmail(responsible.email) ? [{ id: responsible.id, link: 'supervisor' }] : []),
+    ]
+    const kind = cutoff ? followUpType : noticeType
+    const title = cutoff ? 'تأخرت مراجعة توصية بنتيجة فصل' : 'توصية بنتيجة فصل تنتظر المراجعة'
     const body = `توصية بنتيجة الفصل ${recommendation.semester} ما زالت تنتظر المراجعة ضمن متابعة الفصول.`
-    const link = '/?view=admin&tab=certs'
 
-    // In-app only. Commit the notice and delivery marker together, with the
-    // same key namespace used by newly submitted recommendations.
-    await tx.notificationOutbox.createMany({ data: admins.map(admin => ({
-      idempotencyKey: prefix + admin.id, recipientUserId: admin.id, kind: noticeType,
-      title, body, link, status: 'SENT', emailStatus: 'SKIPPED', sentAt: now,
+    // In-app only. Keep the one follow-up separate from the initial notice.
+    await tx.notificationOutbox.createMany({ data: recipients.map(recipient => ({
+      idempotencyKey: prefix + recipient.id, recipientUserId: recipient.id, kind,
+      title, body, link: recipient.link, status: 'SENT', emailStatus: 'SKIPPED', sentAt: now,
     })) })
-    await tx.notification.createMany({ data: admins.map(admin => ({
-      userId: admin.id, type: noticeType, title, body, link,
+    await tx.notification.createMany({ data: recipients.map(recipient => ({
+      userId: recipient.id, type: kind, title, body, link: recipient.link,
     })) })
-    return admins.length
+    return recipients.length
   })
+}
+
+export function notifyOldResultRecommendation(client: PrismaClient, id: string, now: Date) {
+  return notifyPendingRecommendation(client, id, now, null)
+}
+
+export function notifyOverdueResultRecommendation(client: PrismaClient, id: string, now: Date, cutoff: Date) {
+  return notifyPendingRecommendation(client, id, now, cutoff)
 }
 
 export async function scanUnnotifiedResultRecommendations(client: PrismaClient, now = new Date(), options: ScanOptions = {}) {
@@ -68,6 +99,31 @@ export async function scanUnnotifiedResultRecommendations(client: PrismaClient, 
       ORDER BY a.id ASC LIMIT ${take}
     `),
     process: async ({ id }) => { notices += await notifyOldResultRecommendation(client, id, now) },
+  })
+  return { notices, ...progress }
+}
+
+// Calling code must have an explicitly configured age; there is no default.
+export async function scanOverdueResultRecommendations(client: PrismaClient, now: Date, cutoff: Date, options: ScanOptions = {}) {
+  let notices = 0
+  const progress = await runCursorScan<{ id: string }>(client, {
+    key: 'learning-overdue-result-recommendations', batchSize: 10, limit: 15, ...options,
+    load: (after, take) => client.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      SELECT a.id FROM "AuditLog" a WHERE a.action = ${RESULT_RECOMMENDATION} AND a.entity = ${RESULT_ENTITY}
+        AND a."createdAt" < ${cutoff}
+        ${after ? Prisma.sql`AND a.id > ${after}` : Prisma.empty}
+        AND EXISTS (
+          SELECT 1 FROM "NotificationOutbox" n
+          WHERE n."idempotencyKey" LIKE 'flexible-result-recommended:' || a.id || ':%'
+            AND n.kind = ${noticeType} AND n.status = 'SENT' AND n."sentAt" < ${cutoff}
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM "NotificationOutbox" n
+          WHERE n."idempotencyKey" LIKE 'flexible-result-overdue:' || a.id || ':%'
+        )
+      ORDER BY a.id ASC LIMIT ${take}
+    `),
+    process: async ({ id }) => { notices += await notifyOverdueResultRecommendation(client, id, now, cutoff) },
   })
   return { notices, ...progress }
 }
