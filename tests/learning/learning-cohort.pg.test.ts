@@ -15,6 +15,7 @@ mock.module('@/lib/db',()=>({db:raw}))
 mock.module('@/lib/auth',()=>({requireUser:async()=>actor}))
 const plans=await import('../../src/app/api/learning-plans/route')
 const cohorts=await import('../../src/app/api/learning-cohorts/route')
+const {GET:overview}=await import('../../src/app/api/learning-shared-overview/route')
 const studentCohorts=await import('../../src/app/api/my/learning-cohorts/route')
 const materials=await import('../../src/app/api/learning-materials/route')
 const lecturers=await import('../../src/app/api/learning-lecturers/route')
@@ -185,6 +186,27 @@ pgTest('shared planning and cohort scheduling on PostgreSQL: scope, races, count
   await raw.enrollment.update({where:{id:eid('two')},data:{status:original.status,updatedAt:original.updatedAt}})
   expect((await change(winner.id,4,'approve')).status).toBe(200)
   expect((await raw.learningCohort.findUniqueOrThrow({where:{id:winner.id}})).status).toBe('SCHEDULE_APPROVED')
+  const decisionView=(id:string)=>overview(request('learning-shared-overview?programId='+programId+'&cohortId='+id+'&kind=decisions'))
+  const adminDecisions=await decisionView(winner.id)
+  expect(adminDecisions.status).toBe(200)
+  const readScheduleDecisions=async (res:Response)=>{
+    const {audit:{events}}=await res.json()
+    return events.filter((event:{action:string})=>event.action.startsWith('LEARNING_COHORT_START_'))
+  }
+  const dates=await readScheduleDecisions(adminDecisions)
+  expect(dates).toHaveLength(2) // rejected, unauthorized and stale decisions are not audited as success
+  expect(dates.find((event:{action:string})=>event.action==='LEARNING_COHORT_START_RECOMMENDED')).toMatchObject({
+    label:'التوصية بموعد بدء الدفعة',actorName:supervisor.name,
+    previous:['الإصدار: 3','COLLECTING'],next:['الإصدار: 4','RECOMMENDED',date],
+  })
+  expect(dates.find((event:{action:string})=>event.action==='LEARNING_COHORT_START_APPROVED')).toMatchObject({
+    label:'اعتماد موعد بدء الدفعة',actorName:admin.name,
+    previous:['الإصدار: 4','RECOMMENDED',date],next:['الإصدار: 5','SCHEDULE_APPROVED',date],
+  })
+  expect(await readScheduleDecisions(await decisionView(loser.id))).toEqual([])
+  actor=supervisor
+  expect(await readScheduleDecisions(await decisionView(winner.id))).toEqual(dates)
+
   actor=students[0]
   expect((await (await studentCohorts.GET()).json()).cohorts[0].scheduledStartAt).toBe(date)
   actor=admin

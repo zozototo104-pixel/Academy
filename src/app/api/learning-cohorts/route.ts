@@ -968,7 +968,20 @@ export async function PATCH(req: NextRequest) {
       }
       const result = await tx.learningCohort.updateMany({ where: { id: cohort.id, revision: input.revision, status: cohort.status }, data: { ...data, revision: { increment: 1 } } })
       if (result.count !== 1) throw new CohortError('تغيرت الدفعة؛ حدّث الصفحة', 409)
-      await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name, action: 'LEARNING_COHORT_UPDATED', entity: 'LearningCohort', entityId: cohort.id, details: JSON.stringify({ action: input.action, previousStatus: cohort.status, previousRevision: cohort.revision, ...((input.action==='cancel'||input.action==='reopen')?{from:cohort.scheduledStartAt,to:input.action==='cancel'?cohort.scheduledStartAt:null,reason:input.reason,nextRevision:cohort.revision+1}:{}), ...('enrollmentId' in input ? { enrollmentId: input.enrollmentId } : {}), ...(refund ? { refund } : {}), ...(transfer ? { transfer } : {}), ...(deferral ? { deferral } : {}), ...data }) } })
+      const dateDecision=input.action==='recommend'||input.action==='approve'
+      const auditAction=input.action==='recommend'?'LEARNING_COHORT_START_RECOMMENDED'
+        :input.action==='approve'?'LEARNING_COHORT_START_APPROVED':'LEARNING_COHORT_UPDATED'
+      await tx.auditLog.create({ data: {
+        actorId:actor.id,actorName:actor.name,action:auditAction,entity:'LearningCohort',entityId:cohort.id,
+        details:JSON.stringify({
+          action:input.action,previousStatus:cohort.status,previousRevision:cohort.revision,
+          ...((input.action==='cancel'||input.action==='reopen')?
+            {from:cohort.scheduledStartAt,to:input.action==='cancel'?cohort.scheduledStartAt:null,reason:input.reason,nextRevision:cohort.revision+1}:{}),
+          ...(dateDecision?{from:cohort.scheduledStartAt,nextRevision:cohort.revision+1}:{}),
+          ...('enrollmentId' in input ? { enrollmentId: input.enrollmentId } : {}),
+          ...(refund ? { refund } : {}), ...(transfer ? { transfer } : {}), ...(deferral ? { deferral } : {}), ...data,
+        }),
+      } })
       if (notice) await notifyLearningStaff(tx, cohort.plan.supervisorId, notice, 'برنامج «' + cohort.plan.program.titleAr + '» — دفعة «' + cohort.title + '». راجع الوضع الحالي في لوحة الخطط والدفعات.')
       return tx.learningCohort.findUniqueOrThrow({ where: { id: cohort.id } })
     }, { isolationLevel: 'Serializable' })

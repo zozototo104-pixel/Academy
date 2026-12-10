@@ -43,3 +43,10 @@ test('material availability audit distinguishes recorded scope from missing hist
   const unknown=safeAuditProjection('LEARNING_MATERIAL_UPDATED',JSON.stringify({action:'withdraw',previousReleasedAt:'malformed',releasedAt:null,releaseCohortId:null}))
   expect(unknown).toEqual({previous:[],next:['غير متاحة'],operation:'سحب الإتاحة',reason:null})
 })
+
+test('historical scheduling audit displays the recorded date without inventing a previous date',()=>{
+  const at='2030-01-01T10:00:00.000Z'
+  expect(safeAuditProjection('LEARNING_COHORT_UPDATED',JSON.stringify({
+    action:'recommend',previousRevision:3,previousStatus:'COLLECTING',status:'RECOMMENDED',scheduledStartAt:at,
+  }))).toEqual({previous:['الإصدار: 3','COLLECTING'],next:['RECOMMENDED',at],operation:'توصية',reason:null})
+})

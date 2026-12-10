@@ -5,6 +5,7 @@ export const overviewActions = {
   LEARNING_PLAN_CREATED:'إنشاء الخطة', LEARNING_PLAN_UPDATED:'تعديل الخطة', LEARNING_REGISTRATION_PUBLISHED:'نشر التسجيل',
   LEARNING_DEFERRED_ENROLLMENT_CHANGED:'تغيير التسجيل المؤجل', LEARNING_LECTURER_ASSIGNED:'تكليف محاضر', LEARNING_LECTURER_REVOKED:'إلغاء تكليف محاضر',
   LEARNING_COHORT_CREATED:'إنشاء الدفعة', LEARNING_COHORT_UPDATED:'تحديث الدفعة', LEARNING_COHORT_ACTIVATED:'إطلاق الدراسة',
+  LEARNING_COHORT_START_RECOMMENDED:'التوصية بموعد بدء الدفعة', LEARNING_COHORT_START_APPROVED:'اعتماد موعد بدء الدفعة',
   LEARNING_COHORT_AMENDMENT_PROPOSED:'اقتراح تعديل الدفعة', LEARNING_COHORT_AMENDMENT_APPROVED:'اعتماد الاقتراح', LEARNING_COHORT_AMENDMENT_REJECTED:'رفض الاقتراح', LEARNING_COHORT_AMENDMENT_RETURNED:'إعادة الاقتراح',
   LEARNING_TEACHING_RECOMMEND:'التوصية بجاهزية اللقاء', LEARNING_TEACHING_APPROVE:'اعتماد جاهزية اللقاء',
   LEARNING_MATERIAL_CREATED:'إنشاء متطلب مادة', LEARNING_MATERIAL_UPDATED:'تعديل المادة',
@@ -15,6 +16,7 @@ export const decisionActions = [
   'LEARNING_PLAN_POLICY_PROPOSED','LEARNING_PLAN_POLICY_APPROVED','LEARNING_PLAN_POLICY_RETURNED','LEARNING_PLAN_POLICY_REJECTED',
   'LEARNING_COHORT_AMENDMENT_PROPOSED','LEARNING_COHORT_AMENDMENT_APPROVED','LEARNING_COHORT_AMENDMENT_REJECTED','LEARNING_COHORT_AMENDMENT_RETURNED',
   'LEARNING_COHORT_LECTURER_PROPOSAL_PROPOSED','LEARNING_COHORT_LECTURER_PROPOSAL_APPROVED','LEARNING_COHORT_LECTURER_PROPOSAL_RETURNED','LEARNING_COHORT_LECTURER_PROPOSAL_REJECTED',
+  'LEARNING_COHORT_START_RECOMMENDED','LEARNING_COHORT_START_APPROVED',
   'LEARNING_TEACHING_RECOMMEND','LEARNING_TEACHING_APPROVE','LEARNING_COHORT_ACTIVATED',
 ] as const satisfies readonly OverviewAction[]
 export function isOverviewAction(value:string):value is OverviewAction {return Object.hasOwn(overviewActions,value)}
@@ -65,7 +67,11 @@ export function safeAuditProjection(action:OverviewAction,raw:string|null){
   add(previous,'الإصدار',r.previousRevision); add(next,'الإصدار',r.nextRevision??r.revision)
   if(typeof r.previousStatus==='string'&&statuses.has(r.previousStatus))previous.push(r.previousStatus)
   if(typeof r.status==='string'&&statuses.has(r.status))next.push(r.status)
-  for(const [target,date] of [[previous,safeTime(r.from)],[next,safeTime(r.to??r.activatedAt)]] as const){if(date)target.push(date)}
+  const scheduledStartStamp=(
+    action==='LEARNING_COHORT_START_RECOMMENDED'||action==='LEARNING_COHORT_START_APPROVED'||
+    (action==='LEARNING_COHORT_UPDATED'&&(r.action==='recommend'||r.action==='approve'))
+  )?r.scheduledStartAt:null
+  for(const [target,date] of [[previous,safeTime(r.from)],[next,safeTime(r.to??r.activatedAt??scheduledStartStamp)]] as const){if(date)target.push(date)}
   if(action.startsWith('LEARNING_COHORT_AMENDMENT_')){
     for(const [target,obj] of [[previous,record(r.before)],[next,record(r.proposed)]] as const){
       add(target,'الحد الأدنى',obj.minimumStudents);add(target,'الحد الأقصى',obj.maximumStudents)
