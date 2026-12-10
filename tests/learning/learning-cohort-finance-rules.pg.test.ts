@@ -34,6 +34,7 @@ let actor: { id: string; role: string; name: string } = admin
 mock.module('@/lib/db', () => ({ db }))
 mock.module('@/lib/auth', () => ({ requireUser: async () => actor }))
 const api = await import('../../src/app/api/learning-cohorts/route')
+const preCohortRefundsApi = await import('../../src/app/api/learning-cohorts/pre-cohort-refunds/route')
 const { reserveFirstIndividualChange, CohortChangeHistoryError } = await import('../../src/lib/learning-cohort-finance-rules')
 const financeApi = await import('../../src/app/api/learning-cohorts/finance/route')
 const myCohortsApi = await import('../../src/app/api/my/learning-cohorts/route')
@@ -138,7 +139,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (url) {
-    await db.learningCohortRefundRequest.deleteMany({ where: { cohortId: { in: cohorts } } })
+    await db.learningCohortRefundRequest.deleteMany({ where: { programId: pid } })
     await db.learningWaitingRegistration.deleteMany({ where: { programId: pid } })
     await db.learningCohortMember.deleteMany({ where: { cohortId: { in: cohorts } } })
     await db.payment.deleteMany({ where: { OR: [{ admissionId: { startsWith: tag } }, { userId: { in: ids } }] } })
@@ -318,7 +319,7 @@ afterAll(async () => {
 
 // Fixtures use real PostgreSQL constraints and the real PATCH endpoint, never a
 // payment provider or a bank. These rows prove only the admin documentation flow.
-async function payoutReferenceFixture(suffix: string, cohortId: string, status = 'APPROVED') {
+async function payoutReferenceFixture(suffix: string, cohortId: string | null, status = 'APPROVED') {
   const id = tag + '-reference-' + suffix
   const payment = await db.payment.create({ data: { userId: payoutTester.id, purpose: 'TUITION', amount: 1, amountCents: 100,
     status: 'PAID', description: 'Disposable payout documentation fixture', invoiceNo: id + '-invoice', paidAt, receiptNo: id + '-receipt' } })
@@ -393,6 +394,72 @@ async function payoutReferenceFixture(suffix: string, cohortId: string, status =
   expect((await db.learningCohortRefundRequest.findUniqueOrThrow({ where: { id: prior.id } })).payoutReference).toBeNull()
   expect(await db.auditLog.count({ where: { entityId: prior.id, action: 'LEARNING_COHORT_REFUND_PAID' } })).toBe(2)
   mustBe(await document(next, unrelated), 200)
+})
+
+const documentFixturePayout = async (row: Awaited<ReturnType<typeof payoutReferenceFixture>>, payoutReference: string) => {
+  const details = { refundId: row.id, decision: 'PAID', reason: 'Verify recorded payout', payoutReference, paidCents: 100, currency: 'USD' }
+  if (row.cohortId) return edit(row.cohortId, await rev(row.cohortId), 'settleRefund', details)
+  const res = await preCohortRefundsApi.POST(new NextRequest('http://localhost/api/learning-cohorts/pre-cohort-refunds', {
+    method: 'POST', body: JSON.stringify({ programId: pid, action: 'settleRefund', ...details }),
+  }))
+  return { status: res.status, body: await res.json() }
+}
+
+;(url ? test : test.skip)('pre-cohort payout records reserve the same normalized reference as cohort payouts', async () => {
+  actor = admin
+  const pre = await payoutReferenceFixture('pre-once', null)
+  const otherPre = await payoutReferenceFixture('pre-other', null)
+  const cohort = await payoutReferenceFixture('pre-cross', target)
+  const reference = tag + '-pre-shared-reference'
+  const otherReference = reference + '-new'
+  const read = (id: string) => db.learningCohortRefundRequest.findUniqueOrThrow({ where: { id }, include: { claims: true } })
+  mustBe(await documentFixturePayout(pre, '  ' + reference + ' '), 200)
+  mustBe(await documentFixturePayout(otherPre, reference), 409)
+  mustBe(await documentFixturePayout(cohort, reference), 409)
+  expect(await read(pre.id)).toMatchObject({ status: 'PAID', payoutReference: reference })
+  expect(await read(otherPre.id)).toMatchObject({ status: 'APPROVED', payoutReference: null, claims: [{ amountCents: 100 }] })
+  expect(await db.auditLog.count({ where: { entityId: otherPre.id, action: 'LEARNING_COHORT_REFUND_PAID' } })).toBe(0)
+  mustBe(await documentFixturePayout(cohort, otherReference), 200)
+  mustBe(await documentFixturePayout(otherPre, otherReference), 409)
+  mustBe(await documentFixturePayout(otherPre, otherReference + '-distinct'), 200)
+  const adminGet = await preCohortRefundsApi.GET(new NextRequest('http://localhost/api/learning-cohorts/pre-cohort-refunds?programId=' + pid))
+  expect(adminGet.status).toBe(200)
+  expect((await adminGet.json()).refundRequests).toContainEqual(expect.objectContaining({ id: pre.id, payoutReference: reference }))
+})
+
+;(url ? test : test.skip)('pre-cohort and cohort writers cannot concurrently document the same reference', async () => {
+  actor = admin
+  const entries = [await payoutReferenceFixture('pre-race', null), await payoutReferenceFixture('pre-race-cohort', source)]
+  const reference = tag + '-pre-concurrent-reference'
+  const results = await Promise.all(entries.map(row => documentFixturePayout(row, reference)))
+  expect(results.map(r => r.status).sort()).toEqual([200, 409])
+  const winner = entries[results.findIndex(r => r.status === 200)]
+  const loser = entries[results.findIndex(r => r.status === 409)]
+  expect(await db.learningCohortRefundRequest.findUniqueOrThrow({ where: { id: winner.id } })).toMatchObject({ status: 'PAID', payoutReference: reference })
+  expect(await db.learningCohortRefundRequest.findUniqueOrThrow({ where: { id: loser.id }, include: { claims: true } })).toMatchObject({ status: 'APPROVED', payoutReference: null, claims: [{ amountCents: 100 }] })
+  expect(await db.auditLog.count({ where: { entityId: { in: entries.map(row => row.id) }, action: 'LEARNING_COHORT_REFUND_PAID' } })).toBe(1)
+})
+
+;(url ? test : test.skip)('pre-cohort settlement respects historical audit-only payout references', async () => {
+  actor = admin
+  const historic = await payoutReferenceFixture('pre-legacy', null, 'PAID')
+  const discrepant = await payoutReferenceFixture('pre-legacy-mismatch', source, 'PAID')
+  const next = await payoutReferenceFixture('pre-legacy-next', null)
+  const reference = tag + '-pre-legacy-reference'
+  const disputed = tag + '-pre-legacy-disputed'
+  const record = async (row: typeof historic, payoutReference: string, currency: string) => db.auditLog.create({ data: {
+    actorId: admin.id, actorName: admin.name, entity: 'LearningCohortRefundRequest', entityId: row.id, action: 'LEARNING_COHORT_REFUND_PAID',
+    details: JSON.stringify({ cohortId: row.cohortId, programId: pid, previousStatus: 'APPROVED', nextStatus: 'PAID', dueCents: 100, paidCents: 100, currency, payoutReference }),
+  } })
+  await record(historic, ' ' + reference + ' ', 'USD')
+  await record(discrepant, disputed, 'EUR')
+  mustBe(await documentFixturePayout(next, reference), 409)
+  const conflict = await documentFixturePayout(next, disputed)
+  mustBe(conflict, 409)
+  expect(conflict.body.error).toContain('راجع السجل المالي')
+  expect(await db.auditLog.count({ where: { entityId: next.id, action: 'LEARNING_COHORT_REFUND_PAID' } })).toBe(0)
+  expect((await db.learningCohortRefundRequest.findUniqueOrThrow({ where: { id: historic.id } })).payoutReference).toBeNull()
+  mustBe(await documentFixturePayout(next, reference + '-valid-new'), 200)
 })
 
 ;(url ? test : test.skip)('removal only unlinks the member and returns no refund (FIN-03)', async () => {
