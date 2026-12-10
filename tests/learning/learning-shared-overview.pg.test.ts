@@ -201,6 +201,55 @@ pg('immutable scoped audit pagination works on timestamp ties; date/action filte
   expect((await (await get('action=LEARNING_COHORT_CREATED')).json()).audit.events.map((e:{id:string})=>e.id)).toEqual([b+'log'])
 })
 
+pg('material audience filter follows immutable history and paginates after excluding unrelated events',async()=>{
+  actor={role:'SUPERVISOR',id:supervisor}
+  const action='LEARNING_MATERIAL_UPDATED'
+  const material=stem+'audit-material',external=stem+'foreign-material'
+  await db.learningMaterialMilestone.createMany({data:[
+    {id:material,programId:pid,title:'Audit-only fixture',semester:1,dueAt:time,releaseCohortId:b},
+    {id:external,programId:other,title:'Different programme',semester:1,dueAt:time},
+  ]})
+  const date=time.toISOString()
+  const row=(id:string,details:unknown,entityId=material)=>({
+    id:stem+'mat-'+id,createdAt:time,action,actorName:'QA Reviewer',entity:'LearningMaterialMilestone',entityId,
+    details:typeof details==='string'?details:JSON.stringify(details),
+  })
+  const publication={action:'release',releasedAt:date,releaseCohortId:a}
+  try{
+    await db.auditLog.createMany({data:[
+      ...Array.from({length:32},(_,i)=>row('a-'+String(i).padStart(2,'0'),publication)),
+      ...Array.from({length:105},(_,i)=>row('z-'+String(i).padStart(3,'0'),{action:'withdraw',receipt:{previousReleaseCohortId:a},previousReleasedAt:date,releasedAt:null})),
+      row('z-malformed','{ "previousReleaseCohortId": '+JSON.stringify(a)),
+      row('z-no-date',{action:'withdraw',previousReleaseCohortId:a,previousReleasedAt:'unknown',releasedAt:null}),
+      row('z-other-action',{...publication,action:'confirm'}),
+      row('z-spoofed-withdraw',{...publication,action:'withdraw',releasedAt:null}),
+      row('z-legacy-unknown',{action:'withdraw',releasedAt:null,releaseCohortId:null}),
+      row('z-all',{...publication,releaseCohortId:null}),
+      row('z-sibling',{...publication,releaseCohortId:b}),
+      row('z-foreign',publication,external),
+    ]})
+    const find=async (cohort:string,next?:{at:string;id:string})=>{
+      const q='cohortId='+cohort+'&action='+action+'&from=2026-12-01&until=2026-12-01'
+      const res=await get(q+(next?'&beforeTime='+encodeURIComponent(next.at)+'&beforeId='+encodeURIComponent(next.id):''))
+      expect(res.status).toBe(200)
+      return (await res.json()).audit
+    }
+    const first=await find(a)
+    expect(first.events).toHaveLength(30)
+    expect(first.next).toEqual({at:date,id:stem+'mat-a-02'})
+    const last=await find(a,first.next)
+    expect(last.next).toBeNull()
+    expect(last.events.map((e:{id:string})=>e.id)).toEqual(['01','00'].map(i=>stem+'mat-a-'+i))
+    expect(new Set([...first.events,...last.events].map(e=>e.id)).size).toBe(32)
+    expect((await find(b)).events.map((e:{id:string})=>e.id)).toEqual([stem+'mat-z-sibling'])
+    const unscoped=await get('action='+action).then(r=>r.json())
+    expect(unscoped.audit.events).toHaveLength(30)
+    expect(unscoped.audit.events.map((e:{id:string})=>e.id)).not.toContain(stem+'mat-z-foreign')
+  }finally{
+    await db.auditLog.deleteMany({where:{id:{startsWith:stem+'mat-'}}})
+    await db.learningMaterialMilestone.deleteMany({where:{id:{in:[material,external]}}})
+  }
+})
 pg('decision view filters exact decision events in the same cohort before paginating',async()=>{
   actor={role:'SUPERVISOR',id:supervisor}
   const res=await get('cohortId='+a+'&kind=decisions')

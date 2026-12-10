@@ -263,6 +263,7 @@ pgTest('receipt, confirmation and release have independent effects on catalog an
   expect(JSON.stringify(displayed)).not.toContain(cohortId)
 
 
+
   actor=first
   expect(await books()).toEqual([])
   await checkFile(bookId,404)
@@ -280,6 +281,20 @@ pgTest('receipt, confirmation and release have independent effects on catalog an
   actor=second
   expect(await books()).toEqual([bookId])
   await checkStoredPdf()
+  const scopedAudit=async (selected:string)=>{
+    const response=await overview(request('/api/learning-shared-overview?programId='+pid+'&action=LEARNING_MATERIAL_UPDATED&cohortId='+selected))
+    expect(response.status).toBe(200)
+    return (await response.json()).audit.events
+  }
+  for(const staff of [supervisor,admin]){
+    actor=staff
+    const scoped=await scopedAudit(cohortId)
+    expect(scoped.map((event:{operation:string})=>event.operation).sort()).toEqual(['إتاحة المادة','سحب الإتاحة'].sort())
+    expect(scoped.find((event:{operation:string})=>event.operation==='سحب الإتاحة')).toMatchObject(projection)
+    expect(JSON.stringify(scoped)).not.toContain(cohortId)
+    expect(await scopedAudit(pid+'-B')).toEqual([])
+  }
+
 })
 
 pgTest('AI catalogue and student context never disclose unreleased progressive book evidence', async () => {

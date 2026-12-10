@@ -64,23 +64,55 @@ async function enrolledMembers(tx:Tx,q:Query,now:Date){
   return {count,eligible}
 }
 
+type AuditRow={id:string;actorName:string;action:OverviewAction;entity:string;createdAt:Date;details:string|null}
+function materialAvailabilityTouchedCohort(raw:string|null,cohort:string){
+  try{
+    const event=JSON.parse(raw??'{}')
+    if(!event||typeof event!=='object'||Array.isArray(event))return false
+    const recordedDate=(value:unknown)=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)
+    if(event.action==='release')return event.releaseCohortId===cohort&&recordedDate(event.releasedAt)
+    if(event.action==='withdraw')return event.previousReleaseCohortId===cohort&&recordedDate(event.previousReleasedAt)&&event.releasedAt===null
+    return false
+  }catch{
+    // Audit details predate a typed schema. Never infer a scope from malformed history.
+    return false
+  }
+}
+
 async function auditPage(tx:Tx,q:Query){
   const program=q.programId,cohort=q.cohortId
-  const rows=await tx.$queryRaw<Array<{id:string;actorName:string;action:OverviewAction;createdAt:Date;details:string|null}>>(Prisma.sql`
-    SELECT a.id, a."actorName", a.action, a."createdAt", a.details FROM "AuditLog" a
-    WHERE a.action IN (${Prisma.join(q.action?[q.action]:q.kind==='decisions'?decisionActions:Object.keys(overviewActions))}) AND (
-      (a.entity = 'LearningCohort' AND EXISTS (SELECT 1 FROM "LearningCohort" c WHERE c.id=a."entityId" AND c."programId"=${program} ${cohort?Prisma.sql`AND c.id=${cohort}`:Prisma.empty}))
-      OR (a.entity = 'LectureSession' AND EXISTS (SELECT 1 FROM "LectureSession" l JOIN "LectureSeries" s ON s.id=l."seriesId" WHERE l.id=a."entityId" AND s."programId"=${program} ${cohort?Prisma.sql`AND s."cohortId"=${cohort}`:Prisma.empty}))
-      ${cohort?Prisma.empty:Prisma.sql`OR (a.entity IN ('Program','ProgramLearningPlan') AND a."entityId"=${program})
-        OR (a.entity='LearningMaterialMilestone' AND EXISTS (SELECT 1 FROM "LearningMaterialMilestone" m WHERE m.id=a."entityId" AND m."programId"=${program}))`}
-    )
-    ${q.from?Prisma.sql`AND a."createdAt">=(${q.from}::timestamptz AT TIME ZONE 'UTC')`:Prisma.empty}
-    ${q.until?Prisma.sql`AND a."createdAt"<(${q.until}::timestamptz AT TIME ZONE 'UTC')`:Prisma.empty}
-    ${q.before?Prisma.sql`AND (a."createdAt",a.id)<((${q.before.at}::timestamptz AT TIME ZONE 'UTC'),${q.before.id})`:Prisma.empty}
-    ORDER BY a."createdAt" DESC,a.id DESC LIMIT 31
-  `)
+  const scanMaterialHistory=!!cohort&&q.kind!=='decisions'&&(!q.action||q.action==='LEARNING_MATERIAL_UPDATED')
+  const limit=scanMaterialHistory?100:31
+  const rows:AuditRow[]=[]
+  let before=q.before
+  while(rows.length<31){
+    const candidates=await tx.$queryRaw<AuditRow[]>(Prisma.sql`
+      SELECT a.id, a."actorName", a.action, a.entity, a."createdAt", a.details FROM "AuditLog" a
+      WHERE a.action IN (${Prisma.join(q.action?[q.action]:q.kind==='decisions'?decisionActions:Object.keys(overviewActions))}) AND (
+        (a.entity = 'LearningCohort' AND EXISTS (SELECT 1 FROM "LearningCohort" c WHERE c.id=a."entityId" AND c."programId"=${program} ${cohort?Prisma.sql`AND c.id=${cohort}`:Prisma.empty}))
+        OR (a.entity = 'LectureSession' AND EXISTS (SELECT 1 FROM "LectureSession" l JOIN "LectureSeries" s ON s.id=l."seriesId" WHERE l.id=a."entityId" AND s."programId"=${program} ${cohort?Prisma.sql`AND s."cohortId"=${cohort}`:Prisma.empty}))
+        ${cohort?Prisma.empty:Prisma.sql`OR (a.entity IN ('Program','ProgramLearningPlan') AND a."entityId"=${program})`}
+        ${!cohort||scanMaterialHistory?Prisma.sql`OR (a.entity='LearningMaterialMilestone' AND EXISTS (SELECT 1 FROM "LearningMaterialMilestone" m WHERE m.id=a."entityId" AND m."programId"=${program})
+          ${cohort?Prisma.sql`AND a.action='LEARNING_MATERIAL_UPDATED' AND strpos(a.details,to_json(${cohort}::text)::text)>0`:Prisma.empty})`:Prisma.empty}
+      )
+      ${q.from?Prisma.sql`AND a."createdAt">=(${q.from}::timestamptz AT TIME ZONE 'UTC')`:Prisma.empty}
+      ${q.until?Prisma.sql`AND a."createdAt"<(${q.until}::timestamptz AT TIME ZONE 'UTC')`:Prisma.empty}
+      ${before?Prisma.sql`AND (a."createdAt",a.id)<((${before.at}::timestamptz AT TIME ZONE 'UTC'),${before.id})`:Prisma.empty}
+      ORDER BY a."createdAt" DESC,a.id DESC LIMIT ${limit}
+    `)
+    for(const row of candidates){
+      // The text predicate is only a cheap prefilter. Use the recorded root-level
+      // audience, not the current release state, to scope historical events.
+      if(cohort&&row.entity==='LearningMaterialMilestone'&&!materialAvailabilityTouchedCohort(row.details,cohort))continue
+      rows.push(row)
+      if(rows.length===31)break
+    }
+    if(candidates.length<limit)break
+    const last=candidates[candidates.length-1]
+    before={at:last.createdAt,id:last.id}
+  }
   const last=rows[29]
-  return {events:rows.slice(0,30).map(({details,...e})=>({...e,createdAt:e.createdAt.toISOString(),label:overviewActions[e.action],...safeAuditProjection(e.action,details)})),
+  return {events:rows.slice(0,30).map(({id,actorName,action,createdAt,details})=>({id,actorName,action,createdAt:createdAt.toISOString(),label:overviewActions[action],...safeAuditProjection(action,details)})),
     next:rows.length>30?{at:last.createdAt.toISOString(),id:last.id}:null}
 }
 
