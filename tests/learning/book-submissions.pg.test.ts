@@ -166,6 +166,45 @@ pgTest('old unreviewed book handoffs remain visible ahead of the 200-row history
     await db.supervisorBookSubmission.deleteMany({where:{id:{in:allIds}}})
   }
 })
+pgTest('a lost completion response can recover the original private receipt without a duplicate handoff',async()=>{
+  const id=crypto.randomUUID(),bytes=Buffer.from('Receipt recovery test book')
+  actor=supervisor
+  const adminNotices=()=>db.notification.count({where:{userId:admin.id}})
+  const beforeNotices=await adminNotices()
+  try{
+    expect((await post(start(id,pid,bytes))).status).toBe(200)
+    const pending=await get('?receipt='+id)
+    expect(pending.status).toBe(200)
+    expect(await pending.json()).toEqual({receipt:{id,title:'Private manual resource',status:'UPLOADING'}})
+    expect((await post({action:'chunk',submissionId:id,index:0,chunk:bytes.toString('base64')})).status).toBe(200)
+    // Commit the request but deliberately do not consume its success body.
+    expect((await post({action:'complete',submissionId:id})).status).toBe(200)
+    const recovered=await get('?receipt='+id)
+    expect(recovered.status).toBe(200)
+    expect(recovered.headers.get('cache-control')).toContain('no-store')
+    expect(await recovered.json()).toEqual({receipt:{id,title:'Private manual resource',status:'SUBMITTED'}})
+    for(const person of [lecturer,stranger,student,admin]){
+      actor=person
+      expect((await get('?receipt='+id)).status).toBe(person===admin||person===student?403:404)
+    }
+    actor=supervisor
+    expect((await get('?receipt=invalid')).status).toBe(400)
+    expect((await get('?receipt='+crypto.randomUUID())).status).toBe(404)
+    expect((await post({action:'complete',submissionId:id})).status).toBe(200)
+    expect(await db.supervisorBookSubmission.count({where:{id}})).toBe(1)
+    expect(await db.auditLog.count({where:{entityId:id,action:'BOOK_SUBMISSION_DELIVERED'}})).toBe(1)
+    expect(await adminNotices()).toBe(beforeNotices+1)
+    expect(await db.book.count({where:{programId:pid}})).toBe(0)
+    expect(await db.bookKnowledgeItem.count({where:{programId:pid}})).toBe(0)
+    actor=admin
+    expect((await post({action:'review',submissionId:id,status:'RECEIVED',adminNote:'Receipt recovery verified'})).status).toBe(200)
+    actor=supervisor
+    expect(await (await get('?receipt='+id)).json()).toEqual({receipt:{id,title:'Private manual resource',status:'RECEIVED'}})
+  }finally{
+    actor=supervisor
+    await db.supervisorBookSubmission.deleteMany({where:{id}})
+  }
+})
 pgTest('invalid file signature and incomplete upload never notify or become delivered',async()=>{
   actor=supervisor
   const id=crypto.randomUUID(),bytes=Buffer.from('not a pdf')
