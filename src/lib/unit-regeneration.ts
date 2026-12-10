@@ -1,3 +1,5 @@
+import { BookKnowledgeSourceChanged } from '@/lib/book-knowledge-source-pin'
+import { assertCurrentBookKnowledgeSources, currentBookChunkSource, currentBookKnowledgeForStudy, currentScopedUnitKnowledgeIds } from '@/lib/book-knowledge-source-scope'
 import { db } from '@/lib/db'
 import {
   assessUnitSources,
@@ -60,14 +62,14 @@ export async function loadUnitRegenerationSources(unitId: string): Promise<UnitR
   const chunkStartIndex = unit.chunkStartIndex
   const chunkEndIndex = unit.chunkEndIndex
   const chunks = await db.bookChunk.findMany({
-    where: { bookId: unit.sourceBookId, status: { not: 'FAILED' }, index: { gte: unit.chunkStartIndex, lte: unit.chunkEndIndex } },
+    where: { bookId: unit.sourceBookId, book: currentBookChunkSource, status: { not: 'FAILED' }, index: { gte: unit.chunkStartIndex, lte: unit.chunkEndIndex } },
     orderBy: { index: 'asc' },
     select: { id: true, index: true, pageStart: true, pageEnd: true, headingPath: true, text: true },
   })
   if (!chunks.length) throw new Error('UNIT_SOURCE_CHUNKS_REQUIRED')
   const chunkIds = chunks.map((chunk) => chunk.id)
   const knowledge = await db.bookKnowledgeItem.findMany({
-    where: { bookId: unit.sourceBookId, kbVersion: 2, chunkId: { in: chunkIds } },
+    where: { bookId: unit.sourceBookId, kbVersion: 2, AND: [currentBookKnowledgeForStudy], chunkId: { in: chunkIds } },
     orderBy: [{ pageStart: 'asc' }, { importance: 'desc' }, { createdAt: 'asc' }],
     select: { id: true, category: true, title: true, summary: true, excerpt: true, pageStart: true, pageEnd: true, chunkId: true },
   })
@@ -163,7 +165,7 @@ export async function runUnitRegeneration(
       throw error
     }
     job = createdJob
-    const { chunks, knowledge, assessment } = await loadUnitRegenerationSources(unitId)
+    const { unit: sourceUnit, chunks, knowledge, assessment } = await loadUnitRegenerationSources(unitId)
     assertUnitRegenerationHasHealthySources(assessment)
     const generated = await generateUnitContentWithAi({
       programTitle: unit.program.titleAr || unit.program.titleEn || 'البرنامج الأكاديمي',
@@ -185,6 +187,14 @@ export async function runUnitRegeneration(
       data: { lockedUntil: new Date(Date.now() + 60_000) },
     })
     const draft = await db.$transaction(async (tx) => {
+      const allowedIds = await currentScopedUnitKnowledgeIds(tx, unit.programId, unit.id, true)
+      if (allowedIds !== null) {
+        const currentIds = new Set(allowedIds)
+        if (knowledge.some(item => !currentIds.has(item.id))) throw new BookKnowledgeSourceChanged()
+      }
+      const currentSource = await tx.unit.findUnique({ where: { id: unit.id }, select: { sourceBookId: true } })
+      if (currentSource?.sourceBookId !== sourceUnit.sourceBookId) throw new BookKnowledgeSourceChanged()
+      await assertCurrentBookKnowledgeSources(tx, unit.programId, knowledge.map(item => ({ knowledgeItemId: item.id, bookId: sourceUnit.sourceBookId })))
       const claimed = await tx.unitGenerationJob.updateMany({
         where: { id: job!.id, unitId: unit.id, status: 'RUNNING', phase: 'REGENERATE', lockedUntil: { gt: new Date() } },
         data: { status: 'COMPLETED', phase: 'REGENERATE', unitsDone: 1, finishedAt: new Date(), lockedUntil: null, lastError: null },

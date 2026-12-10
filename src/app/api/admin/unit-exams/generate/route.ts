@@ -1,3 +1,5 @@
+import { BookKnowledgeSourceChanged } from '@/lib/book-knowledge-source-pin'
+import { currentBookChunkSource, currentBookKnowledgeForStudy, currentScopedUnitKnowledgeIds } from '@/lib/book-knowledge-source-scope'
 import { after, NextRequest, NextResponse } from 'next/server'
 import type { Prisma, QuestionBankItem } from '@prisma/client'
 import { db } from '@/lib/db'
@@ -68,12 +70,14 @@ function toExamQuestion(item: UnitExamBankItem, index: number, needsReview: bool
 }
 
 async function unitQuestionCandidates(programId: string, unitId: string, requiredQuestions: number, includePending: boolean): Promise<UnitExamBankItem[]> {
+  const sourceIds = await currentScopedUnitKnowledgeIds(db, programId, unitId)
   return db.questionBankItem.findMany({
     where: {
       programId,
       unitId,
       qualityFlags: { contains: 'SOURCE_GROUNDED' },
       status: includePending ? { in: ['APPROVED', 'PENDING_REVIEW'] } : 'APPROVED',
+      ...(sourceIds === null ? {} : { knowledgeItemId: { in: sourceIds } }),
     },
     orderBy: [{ status: 'asc' }, { usageCount: 'asc' }, { createdAt: 'desc' }],
     take: Math.max(40, requiredQuestions * 4),
@@ -101,13 +105,13 @@ async function queueQuestionBankJob(programId: string, unitId: string, requiredQ
 async function unitKnowledgeAvailability(programId: string, unit: { sourceBookId: string | null; chunkStartIndex: number | null; chunkEndIndex: number | null; semester: number | null }) {
   const minRaw = await getSetting('UNIT_MIN_KNOWLEDGE_ITEMS').catch(() => process.env.UNIT_MIN_KNOWLEDGE_ITEMS || '15')
   const minItems = Math.max(1, Number(minRaw || 15) || 15)
-  const where: Prisma.BookKnowledgeItemWhereInput = { programId }
+  const where: Prisma.BookKnowledgeItemWhereInput = { programId, AND: [currentBookKnowledgeForStudy] }
 
   if (unit?.sourceBookId) {
     where.bookId = unit.sourceBookId
     if (Number.isFinite(Number(unit.chunkStartIndex)) && Number.isFinite(Number(unit.chunkEndIndex))) {
       const chunks = await db.bookChunk.findMany({
-        where: { bookId: unit.sourceBookId, index: { gte: Number(unit.chunkStartIndex), lte: Number(unit.chunkEndIndex) } },
+        where: { bookId: unit.sourceBookId, book: currentBookChunkSource, index: { gte: Number(unit.chunkStartIndex), lte: Number(unit.chunkEndIndex) } },
         select: { id: true },
       }).catch(() => [])
       const chunkIds = chunks.map((chunk) => chunk.id)
@@ -192,6 +196,13 @@ export async function POST(req: NextRequest) {
     const examQuestions = scoped.questions.map((item, index) => toExamQuestion(item, index, reviewRequired))
 
     const result = await db.$transaction(async (tx) => {
+      const sourceIds = await currentScopedUnitKnowledgeIds(tx, programId, unitId, true)
+      if (sourceIds !== null) {
+        const allowed = new Set(sourceIds)
+        if (scoped.questions.some(item => !item.knowledgeItemId || !allowed.has(item.knowledgeItemId))) {
+          throw new BookKnowledgeSourceChanged()
+        }
+      }
       const exam = unit.exam
         // إعادة التوليد على امتحان منشور لا تعيد ضبط حدّه (مثبّت لإصداره —
         // قرار المالك 2026-11-05)؛ الحدّ الافتراضي 60 يسري قبل النشر فقط.
@@ -228,6 +239,7 @@ export async function POST(req: NextRequest) {
     })
   } catch (error: unknown) {
     if (error instanceof Error && error.message === 'UNAUTHORIZED') return NextResponse.json({ ok: false, error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
+    if (error instanceof BookKnowledgeSourceChanged) return NextResponse.json({ ok: false, error: error.message }, { status: 409 })
     console.error('unit exam generator error:', error)
     return NextResponse.json({ ok: false, error: 'تعذر توليد اختبار الوحدة' }, { status: 500 })
   }

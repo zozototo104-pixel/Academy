@@ -1191,11 +1191,19 @@ async function persistBookTextIfNeeded(bookId: string, text: string, shouldPersi
   pin.textContent = textContent
 }
 
+function knowledgeSourceScope(bookId: string | null, pin?: BookKnowledgePin): Prisma.BookKnowledgeItemWhereInput {
+  if (!pin?.progressiveSourceRevision) return { bookId }
+  // This workflow produces v1 items. A previous snapshot or a v2 analysis
+  // must not be counted as proof that the current manual build succeeded.
+  return { bookId, programId: pin.programId, kbVersion: 1, progressiveSourceRevision: pin.progressiveSourceRevision, progressiveArchivedByRevision: null }
+}
+
 async function countBookKnowledge(bookId: string, pin?: BookKnowledgePin) {
-  if (!pin) return db.bookKnowledgeItem.count({ where: { bookId } })
+  const where = knowledgeSourceScope(bookId, pin)
+  if (!pin) return db.bookKnowledgeItem.count({ where })
   return db.$transaction(async tx => {
     await assertBookKnowledgeSource(tx, pin)
-    return tx.bookKnowledgeItem.count({ where: { bookId } })
+    return tx.bookKnowledgeItem.count({ where })
   })
 }
 
@@ -1323,9 +1331,9 @@ async function createKnowledgeRows(programId: string, bookId: string | null, ite
 
 type KnowledgeWriter = Pick<Prisma.TransactionClient, 'bookKnowledgeItem'>
 
-async function cleanupDuplicateKnowledgeRows(programId: string, bookId: string | null, client: KnowledgeWriter) {
+async function cleanupDuplicateKnowledgeRows(where: Prisma.BookKnowledgeItemWhereInput, client: KnowledgeWriter) {
   const rows = await client.bookKnowledgeItem.findMany({
-    where: { programId, bookId },
+    where,
     select: { id: true, category: true, title: true, summary: true, excerpt: true, keywords: true, importance: true, sourceNote: true, createdAt: true },
     orderBy: [{ importance: 'desc' }, { createdAt: 'asc' }],
   })
@@ -1353,12 +1361,12 @@ async function cleanupDuplicateKnowledgeRows(programId: string, bookId: string |
   return removeIds.length
 }
 
-async function mergeKnowledgeRows(programId: string, bookId: string | null, data: ReturnType<typeof prepareKnowledgeRows>, client: KnowledgeWriter) {
-  const removedDuplicates = await cleanupDuplicateKnowledgeRows(programId, bookId, client)
+async function mergeKnowledgeRows(where: Prisma.BookKnowledgeItemWhereInput, data: ReturnType<typeof prepareKnowledgeRows>, client: KnowledgeWriter) {
+  const removedDuplicates = await cleanupDuplicateKnowledgeRows(where, client)
   if (data.length === 0) return { inserted: 0, updated: 0, skipped: 0, removedDuplicates }
 
   const existing = await client.bookKnowledgeItem.findMany({
-    where: { programId, bookId },
+    where,
     select: { id: true, category: true, title: true, summary: true, excerpt: true, keywords: true, importance: true, sourceNote: true },
   })
   const exact = new Map(existing.map((row) => [knowledgeRowKey(row), row]))
@@ -1410,12 +1418,15 @@ async function mergeKnowledgeRows(programId: string, bookId: string | null, data
 }
 
 async function mergeBookKnowledgeRows(programId: string, bookId: string, items: KnowledgeItemDraft[], pin?: BookKnowledgePin) {
-  const data = prepareKnowledgeRows(programId, bookId, items)
-  if (!pin) return mergeKnowledgeRows(programId, bookId, data, db)
+  const scope = { programId, ...knowledgeSourceScope(bookId, pin) }
+  const revision = pin?.progressiveSourceRevision
+  const rows = prepareKnowledgeRows(programId, bookId, items)
+  const data = revision ? rows.map(row => ({ ...row, kbVersion: 1, progressiveSourceRevision: revision })) : rows
+  if (!pin) return mergeKnowledgeRows(scope, data, db)
   // Provider work and input preparation are outside the locked transaction.
   return db.$transaction(async tx => {
     await assertBookKnowledgeSource(tx, pin)
-    return mergeKnowledgeRows(programId, bookId, data, tx)
+    return mergeKnowledgeRows(scope, data, tx)
   })
 }
 
@@ -1687,7 +1698,7 @@ async function rebuildKnowledgeForBookByUnits(
   if (!units.length) throw new Error('لم يتم العثور على وحدات نصية صالحة داخل الكتاب المرفوع بعد التنظيف.')
 
   const existingUnitNotes = await db.bookKnowledgeItem.findMany({
-    where: { bookId: book.id },
+    where: knowledgeSourceScope(book.id, pin),
     select: { sourceNote: true },
   })
   const completedUnitKeys = new Set<string>()

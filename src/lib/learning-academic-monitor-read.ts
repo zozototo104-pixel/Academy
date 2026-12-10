@@ -1,3 +1,4 @@
+import { currentBookChunkSource, currentBookKnowledgeForStudy } from '@/lib/book-knowledge-source-scope'
 import type { Prisma } from '@prisma/client'
 import { academicSemesterReport, examDiagnostics, monitorPages } from '@/lib/learning-academic-monitor'
 import { UNIT_EXAM_REVIEW_LABEL } from '@/lib/unit-exam-policy'
@@ -9,7 +10,7 @@ export async function readLearningAcademicMonitor(tx: Prisma.TransactionClient, 
   const plan=await tx.programLearningPlan.findFirst({where:{programId,...(scope.supervisorId?{supervisorId:scope.supervisorId}:{}),...(scope.approvedActiveOnly?{status:'APPROVED',program:{active:true}}:{})},select:{status:true,assessmentPlan:true,revision:true,progressiveMaterialsEnabled:true,program:{select:{category:true,semestersCount:true,academicApproved:true,academicReadinessStatus:true}}}})
   if(!plan)return null
   const [bookRows,textRows,sourceRows,unitRows,examRows,assignmentRows,rubricRows,materialRows,generationRows,recheckRows]=await Promise.all([
-    tx.book.findMany({where:{programId},select:{id:true,title:true,semester:true,linkReadStatus:true,readJobs:{take:1,orderBy:[{createdAt:'desc'},{id:'desc'}],select:{totalPages:true,pagesDone:true,lastError:true}},_count:{select:{knowledgeItems:true}}},orderBy:{title:'asc'}}),
+    tx.book.findMany({where:{programId},select:{id:true,title:true,semester:true,linkReadStatus:true,readJobs:{where:{book:currentBookChunkSource},take:1,orderBy:[{createdAt:'desc'},{id:'desc'}],select:{totalPages:true,pagesDone:true,lastError:true}},_count:{select:{knowledgeItems:{where:currentBookKnowledgeForStudy}}}},orderBy:{title:'asc'}}),
     // Return only IDs, never the stored text or private source URLs.
     tx.book.findMany({where:{programId,textContent:{not:''}},select:{id:true}}),
     tx.book.findMany({where:{programId,OR:[{link:{not:''}},{storageKey:{not:''}},{fileUrl:{not:''}},{data:{not:''}}]},select:{id:true,programId:true,semester:true}}),

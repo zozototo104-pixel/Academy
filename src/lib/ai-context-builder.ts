@@ -1,3 +1,4 @@
+import { currentBookKnowledgeForStudy } from '@/lib/book-knowledge-source-scope'
 import { db } from '@/lib/db'
 import { hasRestrictedCurriculum, publicCurriculumProgram } from '@/lib/learning-material-policy'
 import { formatAiKnowledgePolicyForPrompt, getAiKnowledgePolicy, type AiKnowledgeScope } from '@/lib/ai-knowledge-policy'
@@ -178,7 +179,7 @@ async function loadProgramCatalog(limit: number, scope: AiKnowledgeScope): Promi
         take: 8,
         select: { title: true, semester: true, status: true, passScore: true, booksUsed: true },
       },
-      _count: { select: { books: true, units: true, knowledgeItems: true, questionBankItems: true, assignments: true, programExams: true, enrollments: true } },
+      _count: { select: { books: true, units: true, knowledgeItems: { where: currentBookKnowledgeForStudy }, questionBankItems: true, assignments: true, programExams: true, enrollments: true } },
     },
   }).catch(() => [])
 

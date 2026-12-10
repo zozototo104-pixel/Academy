@@ -1,3 +1,4 @@
+import { assertCurrentBookKnowledgeSources, currentBookChunkSource, currentBookKnowledgeForStudy } from '@/lib/book-knowledge-source-scope'
 import type { QuestionBankItem } from '@prisma/client'
 import { db } from '@/lib/db'
 import { validateLiteralEvidence } from '@/lib/evidence-validator'
@@ -62,11 +63,11 @@ function qualified(item: QuestionBankItem, source: { excerpt: string | null; boo
 async function loadUnitPools(programId: string, units: ExamUnit[]): Promise<UnitPool[]> {
   return Promise.all(units.map(async (unit) => {
     if (!unit.sourceBookId || unit.chunkStartIndex == null || unit.chunkEndIndex == null) return { unit, candidates: [], sources: [], scopeReady: false, pendingReviewCount: 0 }
-    const chunks = await db.bookChunk.findMany({ where: { bookId: unit.sourceBookId, status: { not: 'FAILED' }, index: { gte: unit.chunkStartIndex, lte: unit.chunkEndIndex } }, select: { id: true, text: true } })
+    const chunks = await db.bookChunk.findMany({ where: { bookId: unit.sourceBookId, book: currentBookChunkSource, status: { not: 'FAILED' }, index: { gte: unit.chunkStartIndex, lte: unit.chunkEndIndex } }, select: { id: true, text: true } })
     if (!chunks.length) return { unit, candidates: [], sources: [], scopeReady: false, pendingReviewCount: 0 }
     const chunkTextById = new Map(chunks.map((chunk) => [chunk.id, chunk.text]))
     const sources = await db.bookKnowledgeItem.findMany({
-      where: { programId, kbVersion: 2, chunkId: { in: chunks.map((chunk) => chunk.id) }, category: { notIn: ['QUESTION_SEED', 'LEGACY'] } },
+      where: { programId, kbVersion: 2, AND: [currentBookKnowledgeForStudy], chunkId: { in: chunks.map((chunk) => chunk.id) }, category: { notIn: ['QUESTION_SEED', 'LEGACY'] } },
       select: { id: true, bookId: true, chunkId: true, excerpt: true, title: true, pageStart: true, pageEnd: true },
     })
     if (!sources.length) return { unit, candidates: [], sources: [], scopeReady: false, pendingReviewCount: 0 }
@@ -383,6 +384,9 @@ export async function advanceProgramExamFromVerifiedBank(examId: string, options
       byUnit[next.unitId] = (byUnit[next.unitId] || 0) + 1
     }
     if (taken.length) {
+      const sourceBookByItem = new Map(pools.flatMap(pool => pool.sources.map(source => [source.id, source.bookId] as const)))
+      await assertCurrentBookKnowledgeSources(tx, exam.programId, taken.flatMap(({ item }) => item.knowledgeItemId
+        ? [{ knowledgeItemId: item.knowledgeItemId, bookId: sourceBookByItem.get(item.knowledgeItemId) ?? null }] : []))
       const firstOrder = Math.max(0, ...existing.map((q) => q.order)) + 1
       await tx.programQuestion.createMany({ data: taken.map((candidate, index) => toQuestion(examId, firstOrder + index, candidate)) })
       await tx.questionBankItem.updateMany({ where: { id: { in: taken.map((candidate) => candidate.item.id) } }, data: { usageCount: { increment: 1 } } })

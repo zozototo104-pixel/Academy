@@ -1,3 +1,4 @@
+import { currentBookChunkSource, currentBookKnowledgeForStudy } from '@/lib/book-knowledge-source-scope'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
@@ -238,13 +239,13 @@ async function listDamagedUnits(programId: string) {
   const damaged: any[] = []
   for (const unit of units) {
     const chunks = await db.bookChunk.findMany({
-      where: { bookId: unit.sourceBookId!, status: { not: 'FAILED' }, index: { gte: unit.chunkStartIndex!, lte: unit.chunkEndIndex! } },
+      where: { bookId: unit.sourceBookId!, book: currentBookChunkSource, status: { not: 'FAILED' }, index: { gte: unit.chunkStartIndex!, lte: unit.chunkEndIndex! } },
       orderBy: { index: 'asc' },
       select: { id: true, index: true, pageStart: true, pageEnd: true, headingPath: true, text: true },
     })
     const chunkIds = chunks.map((chunk) => chunk.id)
     const knowledge = chunkIds.length ? await db.bookKnowledgeItem.findMany({
-      where: { bookId: unit.sourceBookId!, kbVersion: 2, chunkId: { in: chunkIds } },
+      where: { bookId: unit.sourceBookId!, kbVersion: 2, AND: [currentBookKnowledgeForStudy], chunkId: { in: chunkIds } },
       select: { id: true, category: true, title: true, summary: true, excerpt: true, pageStart: true, pageEnd: true, chunkId: true },
     }) : []
     const assessment = assessUnitSources(chunks, knowledge)

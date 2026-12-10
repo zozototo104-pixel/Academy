@@ -3020,11 +3020,14 @@ model BookKnowledgeItem {
   pageEnd     Int?
   textProvenance String?
   kbVersion   Int      @default(1)
+  progressiveSourceRevision String?
+  progressiveArchivedByRevision String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
   @@index([programId])
   @@index([bookId])
+  @@index([bookId, progressiveSourceRevision])
   @@index([programId, semester])
   @@index([category])
 }

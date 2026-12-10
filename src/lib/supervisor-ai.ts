@@ -1,3 +1,4 @@
+import { currentBookChunkSource, currentBookKnowledgeForStudy } from '@/lib/book-knowledge-source-scope'
 import { visibleStudyBooks, legacyBookProgram, hasRestrictedCurriculum, publicCurriculumProgram } from './learning-material-policy'
 import { enrollmentArchiveMode } from './enrollment-status'
 import { buildScopedProgramCatalogSnapshot } from '@/lib/ai-context-builder'
@@ -257,7 +258,7 @@ async function fetchSupervisorBookSnippetSources(programIds: string[], dbTerms: 
       ? bookChunkStore.findMany({
           where: {
             programId: { in: programIds },
-            book: visibleStudyBooks(userId),
+            book: { AND: [visibleStudyBooks(userId), currentBookChunkSource] },
             OR: dbTerms.map((term) => ({ text: { contains: term, mode: 'insensitive' } })),
           },
           orderBy: [{ bookId: 'asc' }, { index: 'asc' }],
@@ -279,7 +280,7 @@ async function fetchSupervisorBookSnippetSources(programIds: string[], dbTerms: 
       ? knowledgeStore.findMany({
           where: {
             programId: { in: programIds },
-            AND: { OR: [{ program: legacyBookProgram }, { book: visibleStudyBooks(userId) }] },
+            AND: [currentBookKnowledgeForStudy, { OR: [{ program: legacyBookProgram }, { book: visibleStudyBooks(userId) }] }],
             OR: dbTerms.flatMap((term) => [
               { title: { contains: term, mode: 'insensitive' } },
               { summary: { contains: term, mode: 'insensitive' } },
@@ -964,6 +965,7 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
                   assessmentOrientation: true,
                   levelPolicy: true,
                   knowledgeItems: {
+                    where: currentBookKnowledgeForStudy,
                     orderBy: [{ importance: 'desc' }, { createdAt: 'asc' }],
                     take: 8,
                     select: { title: true, summary: true, excerpt: true, sourceNote: true, textProvenance: true, category: true, importance: true, pageStart: true, pageEnd: true },
@@ -988,7 +990,7 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
                 select: { unitId: true, title: true, semester: true, overview: true, objectives: true, keyTerms: true, sections: true, activities: true, discussionQuestions: true },
               },
               knowledgeItems: {
-                where: { OR: [{ program: legacyBookProgram }, { book: visibleStudyBooks(userId) }] },
+                where: { AND: [currentBookKnowledgeForStudy, { OR: [{ program: legacyBookProgram }, { book: visibleStudyBooks(userId) }] }] },
                 orderBy: [{ importance: 'desc' }, { updatedAt: 'desc' }],
                 take: 24,
                 select: { title: true, summary: true, excerpt: true, category: true, importance: true, semester: true, pageStart: true, pageEnd: true, sourceNote: true, textProvenance: true, book: { select: { title: true } } },

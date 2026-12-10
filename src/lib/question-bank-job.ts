@@ -1,3 +1,5 @@
+import { BookKnowledgeSourceChanged } from '@/lib/book-knowledge-source-pin'
+import { assertCurrentBookKnowledgeSources, currentBookChunkSource, currentBookKnowledgeForStudy, currentScopedUnitKnowledgeIds } from '@/lib/book-knowledge-source-scope'
 import type { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { withQuestionBankJobLease } from '@/lib/question-bank-job-lease'
@@ -350,12 +352,12 @@ async function scopedKnowledge(job: { programId: string; unitId: string | null }
     // A chunk whose (re-)analysis exhausted its attempts is FAILED: any
     // items still attached to it predate its current text and must not
     // ground new questions.
-    const chunks = await db.bookChunk.findMany({ where: { bookId: unit.sourceBookId, status: { not: 'FAILED' }, index: { gte: unit.chunkStartIndex, lte: unit.chunkEndIndex } }, orderBy: { index: 'asc' }, select: { id: true } })
+    const chunks = await db.bookChunk.findMany({ where: { bookId: unit.sourceBookId, book: currentBookChunkSource, status: { not: 'FAILED' }, index: { gte: unit.chunkStartIndex, lte: unit.chunkEndIndex } }, orderBy: { index: 'asc' }, select: { id: true } })
     const chunkIds = chunks.map((chunk) => chunk.id)
-    const knowledge = await db.bookKnowledgeItem.findMany({ where: { programId: job.programId, kbVersion: 2, chunkId: { in: chunkIds }, category: { notIn: ['QUESTION_SEED', 'LEGACY'] } }, orderBy: [{ importance: 'desc' }, { pageStart: 'asc' }], take: 120 })
+    const knowledge = await db.bookKnowledgeItem.findMany({ where: { programId: job.programId, kbVersion: 2, AND: [currentBookKnowledgeForStudy], chunkId: { in: chunkIds }, category: { notIn: ['QUESTION_SEED', 'LEGACY'] } }, orderBy: [{ importance: 'desc' }, { pageStart: 'asc' }], take: 120 })
     return { unit, knowledge, title: unit.title, scopeLabel: `الوحدة: ${unit.title}` }
   }
-  const programKnowledge = await db.bookKnowledgeItem.findMany({ where: { programId: job.programId, kbVersion: 2, category: { notIn: ['QUESTION_SEED', 'LEGACY'] } }, orderBy: [{ importance: 'desc' }, { updatedAt: 'desc' }], take: 400 })
+  const programKnowledge = await db.bookKnowledgeItem.findMany({ where: { programId: job.programId, kbVersion: 2, AND: [currentBookKnowledgeForStudy], category: { notIn: ['QUESTION_SEED', 'LEGACY'] } }, orderBy: [{ importance: 'desc' }, { updatedAt: 'desc' }], take: 400 })
   // Same FAILED-chunk exclusion as the unit scope above (this path does
   // not join chunks, so filter the fetched items by their chunk's state).
   const knowledgeChunkIds = [...new Set(programKnowledge.map((item) => item.chunkId).filter((id): id is string => Boolean(id)))]
@@ -422,10 +424,12 @@ export function questionBankJobMatchesResumableRunner(job: { status: string; loc
   return false
 }
 
-async function countApprovedUnitQuestionBankItems(client: Pick<Prisma.TransactionClient, 'questionBankItem'>, job: { programId: string; unitId: string | null }) {
+async function countApprovedUnitQuestionBankItems(client: Prisma.TransactionClient, job: { programId: string; unitId: string | null }, lock = false) {
   if (!job.unitId) return 0
+  const sourceIds = await currentScopedUnitKnowledgeIds(client, job.programId, job.unitId, lock)
   const candidates = await client.questionBankItem.findMany({
-    where: { programId: job.programId, unitId: job.unitId, status: 'APPROVED', qualityFlags: { contains: 'SOURCE_GROUNDED' } },
+    where: { programId: job.programId, unitId: job.unitId, status: 'APPROVED', qualityFlags: { contains: 'SOURCE_GROUNDED' },
+      ...(sourceIds === null ? {} : { knowledgeItemId: { in: sourceIds } }) },
     select: { id: true, status: true, qualityFlags: true },
   })
   return candidates.filter(isApprovedQuestion).length
@@ -437,9 +441,11 @@ async function completeUnitQuestionBankJobIfReady(job: { id: string; programId: 
   const approved = await countApprovedUnitQuestionBankItems(db, job)
   if (resolveUnitQuestionBankJobStatus({ jobStatus: 'RUNNING', approved, required }) !== 'COMPLETED') return false
   return Boolean(await withQuestionBankJobLease(db, job.id, leaseUntil, async (tx) => {
+    const current = await countApprovedUnitQuestionBankItems(tx, job, true)
+    if (resolveUnitQuestionBankJobStatus({ jobStatus: 'RUNNING', approved: current, required }) !== 'COMPLETED') return false
     await tx.questionBankGenerationJob.update({
       where: { id: job.id },
-      data: { status: 'COMPLETED', saved: Math.max(Number(job.saved || 0), approved), lockedUntil: null, retryAt: null, lastError: null, finishedAt: new Date() },
+      data: { status: 'COMPLETED', saved: Math.max(Number(job.saved || 0), current), lockedUntil: null, retryAt: null, lastError: null, finishedAt: new Date() },
     })
     await resetJobFailureState(job.id, tx)
     return true
@@ -468,7 +474,7 @@ async function generateBatch(job: { id: string; programId: string; unitId: strin
   let selected = window.indexes.map((index) => knowledge[index]).filter(Boolean)
   if (!selected.length) throw new Error('QUESTION_BANK_JOB_NO_SOURCE_WINDOW')
   const chunkRows = await db.bookChunk.findMany({
-    where: { id: { in: [...new Set(selected.map((item) => item.chunkId).filter((id): id is string => Boolean(id)))] } },
+    where: { id: { in: [...new Set(selected.map((item) => item.chunkId).filter((id): id is string => Boolean(id)))] }, book: currentBookChunkSource },
     select: { id: true, index: true, pageStart: true, pageEnd: true, text: true },
   })
   const chunksById = new Map(chunkRows.map((chunk) => [chunk.id, chunk] as const))
@@ -713,13 +719,23 @@ export async function runQuestionBankGenerationJobStep(jobId: string, deadlineMs
     attemptTrace = batch.trace
     if (batch.trace && !batch.rows.length) throw new Error('QUESTION_BANK_JOB_EMPTY_BATCH')
     await withQuestionBankJobLease(db, jobId, leaseUntil, async (tx) => {
+      const sourceIds = job.unitId ? await currentScopedUnitKnowledgeIds(tx, job.programId, job.unitId, true) : null
+      if (sourceIds !== null) {
+        const allowed = new Set(sourceIds)
+        if (batch.rows.some(row => !row.knowledgeItemId || !allowed.has(row.knowledgeItemId))) {
+          throw new BookKnowledgeSourceChanged()
+        }
+      }
+      await assertCurrentBookKnowledgeSources(tx, job.programId, batch.rows.flatMap(row => row.knowledgeItemId
+        ? [{ knowledgeItemId: row.knowledgeItemId, bookId: row.bookId ?? null }] : []))
       const inserted = batch.rows.length ? (await tx.questionBankItem.createMany({ data: batch.rows })).count : 0
       if (batch.trace) await saveJobTrace(tx, jobId, batch.trace)
       await resetJobFailureState(jobId, tx)
       let readyToBuild = job.saved + inserted >= job.requested
       if (job.unitId) {
         const candidates = await tx.questionBankItem.findMany({
-          where: { programId: job.programId, unitId: job.unitId, qualityFlags: { contains: 'SOURCE_GROUNDED' }, status: { in: ['APPROVED', 'PENDING_REVIEW'] } },
+          where: { programId: job.programId, unitId: job.unitId, qualityFlags: { contains: 'SOURCE_GROUNDED' }, status: { in: ['APPROVED', 'PENDING_REVIEW'] },
+            ...(sourceIds === null ? {} : { knowledgeItemId: { in: sourceIds } }) },
           select: { id: true, status: true, qualityFlags: true },
           orderBy: [{ status: 'asc' }, { usageCount: 'asc' }, { createdAt: 'desc' }],
         })

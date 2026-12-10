@@ -1,3 +1,4 @@
+import { currentBookChunkSource, currentBookKnowledgeForStudy } from '@/lib/book-knowledge-source-scope'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
@@ -128,7 +129,7 @@ async function buildMissingUnitGuide(programId: string, programTitle: string, un
 
   const chunks = await db.bookChunk.findMany({
     where: {
-      programId, bookId: unit.sourceBookId, status: 'ANALYZED',
+      programId, bookId: unit.sourceBookId, book: currentBookChunkSource, status: 'ANALYZED',
       index: unit.chunkStartIndex != null && unit.chunkEndIndex != null
         ? { gte: unit.chunkStartIndex, lte: unit.chunkEndIndex }
         : { in: allIndexes },
@@ -138,7 +139,7 @@ async function buildMissingUnitGuide(programId: string, programTitle: string, un
   if (!chunks.length) throw new Error(`STUDY_GUIDE_UNIT_SOURCE_MISSING: لا توجد مقاطع محللة للوحدة «${unit.title}».`)
   const indexByChunk = new Map(chunks.map((chunk) => [chunk.id, chunk.index]))
   const knowledge = await db.bookKnowledgeItem.findMany({
-    where: { programId, bookId: unit.sourceBookId, chunkId: { in: chunks.map((chunk) => chunk.id) } },
+    where: { programId, bookId: unit.sourceBookId, AND: [currentBookKnowledgeForStudy], chunkId: { in: chunks.map((chunk) => chunk.id) } },
     select: { id: true, category: true, title: true, summary: true, excerpt: true, pageStart: true, pageEnd: true, chunkId: true },
     orderBy: [{ importance: 'desc' }, { createdAt: 'asc' }],
   })

@@ -1,3 +1,4 @@
+import { currentBookKnowledgeForStudy } from '@/lib/book-knowledge-source-scope'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
@@ -291,6 +292,7 @@ async function generateUnitPlan(programId: string) {
         orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }],
       },
       knowledgeItems: {
+        where: currentBookKnowledgeForStudy,
         select: {
           id: true,
           bookId: true,

@@ -81,6 +81,13 @@ export async function prepareBookSourceUpdate(
     })) })
   }
   const progressiveSourceRevision = randomUUID()
+  // Older manually derived knowledge remains available as historical data,
+  // but may not be treated as current ingest after this revision.
+  await tx.bookKnowledgeItem.updateMany({
+    where: { bookId: previous.id, kbVersion: 1, progressiveArchivedByRevision: null },
+    data: { progressiveArchivedByRevision: progressiveSourceRevision },
+  })
+
   if (previous.textContent) {
     await tx.bookSourceTextArchive.create({ data: {
       bookId: previous.id, previousRevision: previous.progressiveSourceRevision, previousSourceKind: previous.progressiveSourceKind,
