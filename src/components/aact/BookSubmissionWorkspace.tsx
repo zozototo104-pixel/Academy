@@ -8,7 +8,8 @@ import {Input} from '@/components/ui/input'
 import {Textarea} from '@/components/ui/textarea'
 type Program={id:string;titleAr:string;semestersCount:number|null}
 type Submission={id:string;mimeType?:string;title:string;author:string|null;programTitle:string;supervisorName:string|null;semester:number|null;note:string|null;fileName:string;size:number;status:'SUBMITTED'|'RECEIVED'|'RETURNED';adminNote:string|null}
-type Data={programs:Program[];submissions:Submission[]}
+type PendingUpload={id:string;title:string;fileName:string;size:number}
+type Data={programs:Program[];submissions:Submission[];pendingUploads?:PendingUpload[]}
 const endpoint='/api/supervisor/book-submissions'
 const labels={SUBMITTED:'بانتظار استلام الإدارة',RECEIVED:'استلمته الإدارة',RETURNED:'أعيد للمراجعة'}
 const chunkSize=384*1024
@@ -74,13 +75,19 @@ export function BookSubmissionWorkspace({admin=false}:{admin?:boolean}){
     }catch(e){setError(e instanceof Error?e.message:'تعذر تسليم الكتاب. يمكنك إعادة المحاولة دون إعادة إنشاء تسليم جديد.')}
     finally{setBusy(false)}
   }
-  async function abort(){
-    const current=resume
-    if(!current||busy)return
-    setBusy(true);setError('')
-    try{await write({action:'abort',submissionId:current.id});setResume(null);setPercent(0);setNotice('أُلغي الرفع غير المكتمل.')}
-    catch(e){const status=(e as {status?:number})?.status;if(status===404){setResume(null);setPercent(0)}else setError(e instanceof Error?e.message:'تعذر إلغاء الرفع')}
-    finally{setBusy(false)}
+  async function abort(id=resume?.id){
+    if(!id||busy)return
+    setBusy(true);setError('');setNotice('')
+    try{
+      await write({action:'abort',submissionId:id})
+      if(resume?.id===id){setResume(null);setPercent(0)}
+      await load();setNotice('أُلغي الرفع غير المكتمل.')
+    }catch(e){
+      if((e as {status?:number})?.status===404){
+        if(resume?.id===id){setResume(null);setPercent(0)}
+        await load()
+      }else setError(e instanceof Error?e.message:'تعذر إلغاء الرفع')
+    }finally{setBusy(false)}
   }
   async function download(s:Submission){
     if(busy)return
@@ -113,7 +120,8 @@ export function BookSubmissionWorkspace({admin=false}:{admin?:boolean}){
     catch(e){setError(e instanceof Error?e.message:'تعذر حفظ قرار الاستلام')}
     finally{setBusy(false)}
   }
-  if(!admin&&!loading&&!data.programs.length&&!data.submissions.length&&!error)return null
+  const pending=(data.pendingUploads??[]).filter(p=>p.id!==resume?.id||!selected)
+  if(!admin&&!loading&&!data.programs.length&&!data.submissions.length&&!pending.length&&!error)return null
   return <Card dir="rtl"><CardContent className="min-w-0 space-y-4 p-4">
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div className="min-w-0"><h3 className="font-black text-[#0f2b46]">{admin?'الكتب المسلّمة للإدارة':'تسليم كتاب للإدارة'}</h3><p className="text-xs leading-6 text-slate-600">{admin?'استلم الملف ونزّله ثم أضفه من إدارة الكتب. لا يؤدي الاستلام إلى نشر الكتاب أو تشغيل التوليد.':'ارفع كتابًا لبرنامج ضمن تكليفك. تتولى الإدارة إضافته واعتماده وتحليله وتوليد محتواه بالطريقة الحالية.'}</p></div>
@@ -122,6 +130,14 @@ export function BookSubmissionWorkspace({admin=false}:{admin?:boolean}){
     {error&&<p role="alert" className="break-words text-sm text-red-700">{error}</p>}
     {admin&&busy&&percent>0&&<progress className="w-full" max={100} value={percent} aria-label="تقدم تنزيل الكتاب"/>}
     {notice&&<p role="status" className="break-words text-sm text-emerald-700">{notice}</p>}
+    {!admin&&pending.length>0&&<section className="min-w-0 space-y-2 rounded-lg border p-3" aria-label="عمليات رفع الكتب غير المكتملة">
+      <h4 className="font-bold">عمليات رفع غير مكتملة</h4>
+      <p className="text-xs leading-6 text-slate-600">لم تُسلّم هذه الملفات للإدارة. يمكنك إلغاء الرفع القديم ثم اختيار الملف ورفعه من جديد.</p>
+      {pending.map(p=><div key={p.id} className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 break-all text-sm">{p.title} — {p.fileName}</div>
+        <Button type="button" variant="outline" disabled={busy} onClick={()=>void abort(p.id)}>إلغاء رفع {p.title}</Button>
+      </div>)}
+    </section>}
     {!admin&&selected&&<form className="min-w-0 space-y-3 rounded-lg border p-3" onSubmit={e=>{e.preventDefault();void submit()}}>
       <fieldset disabled={busy||!!resume} className="min-w-0 space-y-3">
         <label className="block space-y-1 text-sm font-bold">البرنامج<select className="h-10 w-full rounded-md border bg-white px-2" value={form.programId} onChange={e=>setForm(f=>({...f,programId:e.target.value,semester:''}))}>{data.programs.map(p=><option key={p.id} value={p.id}>{p.titleAr}</option>)}</select></label>
