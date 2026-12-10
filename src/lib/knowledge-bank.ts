@@ -6,6 +6,8 @@ import { cleanAcademicOutput as sharedCleanAcademicOutput, looksLikeBrokenGenera
 import { getFileBufferFromStorageOrBase64 } from '@/lib/storage'
 import { appendTextProvenanceNote } from '@/lib/text-provenance'
 import { createHash } from 'crypto'
+import type { Prisma } from '@prisma/client'
+import { assertBookKnowledgeSource, BookKnowledgeSourceChanged, pinBookKnowledgeSource, type BookKnowledgePin } from '@/lib/book-knowledge-source-pin'
 
 export interface KnowledgeItemDraft {
   category: string
@@ -1174,9 +1176,27 @@ CONCEPT, THEORY, METHOD, CASE, DEFINITION, QUESTION_SEED, SUMMARY
   }
 }
 
-async function persistBookTextIfNeeded(bookId: string | undefined, text: string, shouldPersist: boolean) {
-  if (!bookId || !shouldPersist || text.length < 160) return
-  await db.book.update({ where: { id: bookId }, data: { textContent: text.slice(0, 180000) } }).catch(() => {})
+async function persistBookTextIfNeeded(bookId: string, text: string, shouldPersist: boolean, pin?: BookKnowledgePin) {
+  if (!shouldPersist || text.length < 160) return
+  const textContent = text.slice(0, 180000)
+  if (!pin) {
+    await db.book.update({ where: { id: bookId }, data: { textContent } }).catch(() => {})
+    return
+  }
+  await db.$transaction(async tx => {
+    await assertBookKnowledgeSource(tx, pin)
+    await tx.book.update({ where: { id: bookId }, data: { textContent } })
+  })
+  // Only this completed normalization may advance the local expected text.
+  pin.textContent = textContent
+}
+
+async function countBookKnowledge(bookId: string, pin?: BookKnowledgePin) {
+  if (!pin) return db.bookKnowledgeItem.count({ where: { bookId } })
+  return db.$transaction(async tx => {
+    await assertBookKnowledgeSource(tx, pin)
+    return tx.bookKnowledgeItem.count({ where: { bookId } })
+  })
 }
 
 function knowledgeRowKey(row: { category?: string | null; title?: string | null; summary?: string | null }) {
@@ -1301,8 +1321,10 @@ async function createKnowledgeRows(programId: string, bookId: string | null, ite
   return data.length
 }
 
-async function cleanupDuplicateKnowledgeRows(programId: string, bookId: string | null) {
-  const rows = await db.bookKnowledgeItem.findMany({
+type KnowledgeWriter = Pick<Prisma.TransactionClient, 'bookKnowledgeItem'>
+
+async function cleanupDuplicateKnowledgeRows(programId: string, bookId: string | null, client: KnowledgeWriter) {
+  const rows = await client.bookKnowledgeItem.findMany({
     where: { programId, bookId },
     select: { id: true, category: true, title: true, summary: true, excerpt: true, keywords: true, importance: true, sourceNote: true, createdAt: true },
     orderBy: [{ importance: 'desc' }, { createdAt: 'asc' }],
@@ -1326,17 +1348,16 @@ async function cleanupDuplicateKnowledgeRows(programId: string, bookId: string |
   }
 
   if (removeIds.length > 0) {
-    await db.bookKnowledgeItem.deleteMany({ where: { id: { in: removeIds } } })
+    await client.bookKnowledgeItem.deleteMany({ where: { id: { in: removeIds } } })
   }
   return removeIds.length
 }
 
-async function mergeKnowledgeRows(programId: string, bookId: string | null, items: KnowledgeItemDraft[]) {
-  const removedDuplicates = await cleanupDuplicateKnowledgeRows(programId, bookId)
-  const data = prepareKnowledgeRows(programId, bookId, items)
+async function mergeKnowledgeRows(programId: string, bookId: string | null, data: ReturnType<typeof prepareKnowledgeRows>, client: KnowledgeWriter) {
+  const removedDuplicates = await cleanupDuplicateKnowledgeRows(programId, bookId, client)
   if (data.length === 0) return { inserted: 0, updated: 0, skipped: 0, removedDuplicates }
 
-  const existing = await db.bookKnowledgeItem.findMany({
+  const existing = await client.bookKnowledgeItem.findMany({
     where: { programId, bookId },
     select: { id: true, category: true, title: true, summary: true, excerpt: true, keywords: true, importance: true, sourceNote: true },
   })
@@ -1354,7 +1375,7 @@ async function mergeKnowledgeRows(programId: string, bookId: string | null, item
     const topicKey = knowledgeTopicKey(row)
     const current = exact.get(exactKey) || byTitle.get(titleKey) || byTopic.get(topicKey) || existing.find((candidate) => areKnowledgeRowsDuplicate(candidate, row))
     if (!current) {
-      const created = await db.bookKnowledgeItem.create({ data: row })
+      const created = await client.bookKnowledgeItem.create({ data: row })
       inserted++
       const indexed = { ...row, id: created.id } as any
       existing.push(indexed)
@@ -1368,7 +1389,7 @@ async function mergeKnowledgeRows(programId: string, bookId: string | null, item
     const hasBetterExcerpt = !!row.excerpt && String(row.excerpt || '').length > String(current.excerpt || '').length + 80
     const hasBetterImportance = Number(row.importance || 0) > Number(current.importance || 0)
     if (hasBetterSummary || hasBetterExcerpt || hasBetterImportance) {
-      await db.bookKnowledgeItem.update({
+      await client.bookKnowledgeItem.update({
         where: { id: current.id },
         data: {
           summary: hasBetterSummary ? row.summary : current.summary,
@@ -1386,6 +1407,16 @@ async function mergeKnowledgeRows(programId: string, bookId: string | null, item
   }
 
   return { inserted, updated, skipped, removedDuplicates }
+}
+
+async function mergeBookKnowledgeRows(programId: string, bookId: string, items: KnowledgeItemDraft[], pin?: BookKnowledgePin) {
+  const data = prepareKnowledgeRows(programId, bookId, items)
+  if (!pin) return mergeKnowledgeRows(programId, bookId, data, db)
+  // Provider work and input preparation are outside the locked transaction.
+  return db.$transaction(async tx => {
+    await assertBookKnowledgeSource(tx, pin)
+    return mergeKnowledgeRows(programId, bookId, data, tx)
+  })
 }
 
 function looksLikeKnowledgeHeading(line: string) {
@@ -1649,7 +1680,8 @@ async function rebuildKnowledgeForBookByUnits(
   book: RawBookForHydration & { id: string; programId: string; program: ProgramMeta; semester?: number | null },
   sourceText: string,
   semester?: number | null,
-  sourceNote?: string | null
+  sourceNote?: string | null,
+  pin?: BookKnowledgePin,
 ): Promise<KnowledgeBuildResult> {
   const units = splitBookIntoKnowledgeUnits(sourceText)
   if (!units.length) throw new Error('لم يتم العثور على وحدات نصية صالحة داخل الكتاب المرفوع بعد التنظيف.')
@@ -1700,7 +1732,7 @@ async function rebuildKnowledgeForBookByUnits(
       skippedUnits++
       continue
     }
-    const merge = await mergeKnowledgeRows(book.programId, book.id, uniqueItems)
+    const merge = await mergeBookKnowledgeRows(book.programId, book.id, uniqueItems, pin)
     if (merge.inserted > 0 || merge.updated > 0) {
       inserted += merge.inserted
       updated += merge.updated
@@ -1710,7 +1742,7 @@ async function rebuildKnowledgeForBookByUnits(
     }
   }
 
-  const existingAfterMerge = await db.bookKnowledgeItem.count({ where: { bookId: book.id } })
+  const existingAfterMerge = await countBookKnowledge(book.id, pin)
   if (existingAfterMerge === 0) {
     throw new Error('لم يكتمل استخراج عناصر معرفة صالحة من أي وحدة في الكتاب المرفوع. لم يتم توليد عناصر افتراضية أو عامة.')
   }
@@ -1729,21 +1761,24 @@ export async function rebuildKnowledgeForBook(bookId: string, options: { strictF
   const strictFullRead = options.strictFullRead === true
   const book = await db.book.findUnique({
     where: { id: bookId },
-    include: { program: { select: { id: true, titleAr: true, titleEn: true, category: true, description: true } } },
+    include: { program: { select: { id: true, titleAr: true, titleEn: true, category: true, description: true,
+      learningPlan: { select: { progressiveMaterialsEnabled: true } } } } },
   })
   if (!book) throw new Error('الكتاب غير موجود')
 
+  const pin = book.program.learningPlan?.progressiveMaterialsEnabled ? pinBookKnowledgeSource(book) : undefined
   const hydrated = await hydrateBookContentForExam(book)
   const sourceText = cleanKnowledgeSourceText(hydrated.textContent || '')
-  await persistBookTextIfNeeded(book.id, sourceText || hydrated.textContent, hydrated.shouldPersistText && sourceText.length >= 160)
+  await persistBookTextIfNeeded(book.id, sourceText || hydrated.textContent, hydrated.shouldPersistText && sourceText.length >= 160, pin)
   const semester = book.semester ?? null
 
   // المسار الصحيح للكتب المقروءة: تقسيم الكتاب إلى أبواب/وحدات وتحليل كل وحدة وحدها.
   // إذا تعثرت وحدة واحدة، تُتجاوز فقط ولا تُسقط تحليل بقية الكتاب، ولا يتم توليد أي عناصر افتراضية.
   if (sourceText.length >= 900) {
     try {
-      return await rebuildKnowledgeForBookByUnits(book as any, sourceText, semester, hydrated.sourceNote)
+      return await rebuildKnowledgeForBookByUnits(book as any, sourceText, semester, hydrated.sourceNote, pin)
     } catch (e: any) {
+      if (e instanceof BookKnowledgeSourceChanged) throw e
       console.error('unit-based knowledge build failed:', String(e?.message || e).slice(0, 320))
       if (strictFullRead) {
         throw new Error(`فشل تحليل الكتاب كاملاً على شكل مقاطع/وحدات من النص المستخرج: ${String(e?.message || e).slice(0, 240)}`)
@@ -1812,9 +1847,9 @@ export async function rebuildKnowledgeForBook(bookId: string, options: { strictF
     if (buildMode === 'METADATA') items = items.map((item) => ({ ...item, textProvenance: 'METADATA_ONLY' }))
   }
 
-  const beforeCount = await db.bookKnowledgeItem.count({ where: { bookId: book.id } })
-  const merge = await mergeKnowledgeRows(book.programId, book.id, items)
-  const afterCount = await db.bookKnowledgeItem.count({ where: { bookId: book.id } })
+  const beforeCount = await countBookKnowledge(book.id, pin)
+  const merge = await mergeBookKnowledgeRows(book.programId, book.id, items, pin)
+  const afterCount = await countBookKnowledge(book.id, pin)
   const inserted = merge.inserted
   const deleted = { count: 0 }
   const qualityNote = buildMode === 'TEXT'
