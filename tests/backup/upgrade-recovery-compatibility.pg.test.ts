@@ -112,7 +112,7 @@ if (!fileRoot) {
         await db.user.createMany({ data: [payerId, ...cohortKeys.map(studentId)].map(id => ({
           id, name: 'Test student', email: id + '@example.test', password: 'synthetic-fixture-only',
         })) })
-        await db.program.create({ data: { id: programId, slug: programId, titleAr: 'برنامج اختبار', description: 'Test', category: 'DIPLOMA' } })
+        await db.program.create({ data: { id: programId, slug: programId, titleAr: 'برنامج اختبار', description: 'Test', category: 'DIPLOMA', semestersCount: 1 } })
         await db.programLearningPlan.create({ data: { programId, supervisorId: admin.id, teachingMode: 'HUMAN_LED',
           progressiveMaterialsEnabled: true, contentPolicy: 'PROGRESSIVE', status: 'APPROVED', approvedAt: activatedAt } })
         const bookId = programId + '-book'
@@ -158,6 +158,71 @@ if (!fileRoot) {
       await expect((async () => db.learningCohortRefundRequest.create({ data: money }))()).rejects.toHaveProperty('code', 'P2002')
       await expect((async () => db.learningIndividualChangeUsage.create({ data: { userId: payerId, basis: 'FIRST_INDIVIDUAL_DEFERRAL' } }))())
         .rejects.toHaveProperty('code', 'P2002')
+    })
+
+    // This checks the persisted records across the code swap, not the separate
+    // semester readiness gate or authorization to publish a curriculum.
+    test('candidate and recovery calculate the same official grades from persisted cohort scopes', async () => {
+      const { calculateFinalGrade } = await import('../../src/lib/final-grade')
+      const { calculateSemesterAverages } = await import('../../src/lib/semester-grade')
+      const { ensureEnrollmentSnapshot } = await import('../../src/lib/rules-snapshot')
+      const academicKeys = [...cohortKeys, 'shared'] as const
+      const legacy = programId + '-legacy'
+      const learnerFor = (k: typeof academicKeys[number]) => k === 'shared' ? legacy : studentId(k)
+      const quizFor = (k: string) => programId + '-quiz-' + k
+      const assignmentFor = (k: string) => programId + '-assignment-' + k
+      const final = programId + '-final'
+      const scopeItems = (k: typeof academicKeys[number]) => k === 'shared' ? ['shared'] : ['shared', k]
+      const quizScore = (k: string) => k === 'alpha' ? 60 : k === 'beta' ? 100 : 80
+      const assignmentScore = (k: string) => k === 'alpha' ? 60 : k === 'beta' ? 80 : 100
+
+      if (cohortMode === 'seed') {
+        await db.user.create({ data: { id: legacy, name: 'Traditional test student', email: legacy + '@example.test', password: 'synthetic-fixture-only' } })
+        await db.enrollment.create({ data: { userId: legacy, programId, createdAt: activatedAt } })
+        const sharedUnit = programId + '-shared-unit'
+        await db.unit.create({ data: { id: sharedUnit, programId, title: 'Common work', content: '[]', semester: 1, order: 0, status: 'APPROVED' } })
+        for (const key of academicKeys) {
+          const unitId = key === 'shared' ? sharedUnit : studentId(key) + '-unit'
+          const versionId = key === 'shared' ? null : studentId(key) + '-version'
+          await db.exam.create({ data: { id: quizFor(key), unitId, title: key, status: 'READY',
+            questions: { create: { order: 1, type: 'ESSAY', text: 'Synthetic quiz ' + key } } } })
+          await db.programAssignment.create({ data: { id: assignmentFor(key), programId, unitId, cohortCurriculumVersionId: versionId,
+            title: key, description: 'Synthetic assignment', points: 100, weight: 0, semester: 1, status: 'PUBLISHED' } })
+        }
+        await db.programExam.create({ data: { id: final, programId, title: 'Common final', status: 'READY', semester: 1 } })
+        for (const key of academicKeys) {
+          const userId = learnerFor(key)
+          const enrollment = await db.enrollment.findUniqueOrThrow({ where: { userId_programId: { userId, programId } } })
+          expect(await ensureEnrollmentSnapshot(db, enrollment)).toBeTruthy()
+          for (const item of scopeItems(key)) {
+            await db.examAttempt.create({ data: { examId: quizFor(item), userId, status: 'GRADED', passed: true, score: quizScore(item) } })
+            await db.assignmentSubmission.create({ data: { assignmentId: assignmentFor(item), userId, status: 'GRADED', score: assignmentScore(item) } })
+          }
+          await db.programExamAttempt.create({ data: { examId: final, userId, status: 'GRADED', passed: true, score: 90 } })
+        }
+      }
+
+      for (const key of academicKeys) {
+        const userId = learnerFor(key)
+        const enrollment = await db.enrollment.findUniqueOrThrow({ where: { userId_programId: { userId, programId } } })
+        expect(enrollment.cohortCurriculumVersionId).toBe(key === 'shared' ? null : studentId(key) + '-version')
+        const frozen = await db.enrollmentRulesSnapshot.findUniqueOrThrow({ where: { enrollmentId: enrollment.id } })
+        const [quiz, assignment] = key === 'alpha' ? [70, 80] : key === 'beta' ? [90, 90] : [80, 100]
+        const expected = 0.2 * quiz + 0.2 * assignment + 0.6 * 90
+        const result = await calculateFinalGrade({ client: db, userId, programId })
+        expect(result.components.map(component => [component.key, component.weight, component.score]))
+          .toEqual([['quizzes', 20, quiz], ['assignments', 20, assignment], ['final_exam', 60, 90]])
+        expect(result.missing).toEqual([])
+        expect(result.score).toBeCloseTo(expected)
+        const semester = (await calculateSemesterAverages({ client: db, userId, programId })).semesters[0]
+        expect(semester.gradesComplete).toBe(true)
+        expect(semester.average).toBeCloseTo(expected)
+        expect(await db.enrollmentRulesSnapshot.findUniqueOrThrow({ where: { enrollmentId: enrollment.id } })).toEqual(frozen)
+        const attempts = await db.examAttempt.findMany({ where: { userId }, select: { examId: true, status: true, score: true }, orderBy: { examId: 'asc' } })
+        expect(attempts).toEqual(scopeItems(key).sort().map(item => ({ examId: quizFor(item), status: 'GRADED', score: quizScore(item) })))
+        const submissions = await db.assignmentSubmission.findMany({ where: { userId }, select: { assignmentId: true, status: true, score: true }, orderBy: { assignmentId: 'asc' } })
+        expect(submissions).toEqual(scopeItems(key).sort().map(item => ({ assignmentId: assignmentFor(item), status: 'GRADED', score: assignmentScore(item) })))
+      }
     })
   }
 }

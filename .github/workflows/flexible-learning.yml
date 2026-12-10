@@ -240,7 +240,8 @@ jobs:
           recovery="$RUNNER_TEMP/academy-recovery-candidate"
           git worktree add --detach "$recovery" "$RECOVERY_CANDIDATE_REF"
           test "$(git -C "$recovery" rev-parse HEAD)" = "$RECOVERY_CANDIDATE_REF"
-          ACADEMY_UPGRADE_COHORT_PROOF=seed bun test --isolate tests/backup/upgrade-recovery-compatibility.pg.test.ts
+          ACADEMY_UPGRADE_COHORT_PROOF=seed bun test --isolate tests/backup/upgrade-recovery-compatibility.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/academy-cohort-academics-candidate.log"
+          grep -F '(pass) candidate and recovery calculate the same official grades from persisted cohort scopes' "$RUNNER_TEMP/academy-cohort-academics-candidate.log"
           mkdir -p "$recovery/tests/backup"
           cp tests/backup/upgrade-recovery-compatibility.pg.test.ts "$recovery/tests/backup/"
           cp "$RUNNER_TEMP/academy-base/upgrade-fixture.ts" "$recovery/"
@@ -249,7 +250,8 @@ jobs:
           bunx prisma generate
           # Run against the already-upgraded database. Do not migrate with older code.
           bun upgrade-fixture.ts
-          ACADEMY_UPGRADE_COHORT_PROOF=verify bun test --isolate tests/backup/upgrade-recovery-compatibility.pg.test.ts
+          ACADEMY_UPGRADE_COHORT_PROOF=verify bun test --isolate tests/backup/upgrade-recovery-compatibility.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/academy-cohort-academics-restored.log"
+          grep -F '(pass) candidate and recovery calculate the same official grades from persisted cohort scopes' "$RUNNER_TEMP/academy-cohort-academics-restored.log"
           bun test --isolate tests/learning/cohort-guide-schedule-visibility.pg.test.ts tests/learning/learning-material-release.pg.test.ts tests/learning/learning-lecture-audience.pg.test.ts tests/learning/learning-cohort-finance-rules.pg.test.ts tests/learning/program-exam-current-source.pg.test.ts
           verify_waiting_and_finance restored
           echo "Previous application verified on the disposable upgraded database; no authorization to redeploy."
