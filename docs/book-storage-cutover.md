@@ -6,7 +6,11 @@ CDN. The inventory below is metadata only: it never opens an object, copies
 files, deletes files, changes permissions or asserts that any object is private.
 
 1. On the dedicated QA database only, provide a **read-only** connection via
-   `BOOK_STORAGE_QA_URL`. Run `bun scripts/inventory-book-storage.ts --limit=100`.
+   `BOOK_STORAGE_QA_URL`. Supply the independently approved QA project, branch
+   and database as `AACT_QA_DB_IDENTITY` (the same identity used for preview
+   verification). The inventory rejects a same-named database on another
+   branch before reading book records. Run
+   `bun scripts/inventory-book-storage.ts --limit=100`.
    Save each JSON result in a restricted work log; continue with
    `--after=<next>` until `next` is null. The report lists identifiers and
    source flags, not keys, URLs, credentials, or document contents. Rescan
