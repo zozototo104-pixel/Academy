@@ -50,8 +50,8 @@ export async function publishPreparedCohortCurriculum(
     throw new CurriculumPublicationError('يلزم إصدار حديث لدفعة لم تبدأ وخطة بشرية أو مدمجة معتمدة')
   }
   if (await tx.cohortCurriculumVersion.findFirst({
-    where: { cohortId: cohort.id, activatedAt: { not: null } }, select: { id: true },
-  })) throw new CurriculumPublicationError('لهذه الدفعة إصدار منشور بالفعل؛ لا يُستبدل تلقائيًا')
+    where: { cohortId: cohort.id, planRevision: input.planRevision, activatedAt: { not: null } }, select: { id: true },
+  })) throw new CurriculumPublicationError('لهذه الدفعة إصدار منشور على نسخة الخطة الحالية؛ لا يُستبدل تلقائيًا')
 
   const manifest = storedManifest.safeParse(version.manifest)
   if (!manifest.success || new Set(manifest.data.map(row => row.id)).size !== manifest.data.length) {
@@ -107,4 +107,22 @@ export async function publishPreparedCohortCurriculum(
       versionRevision: version.revision, units: reviewed.length }),
   } })
   return { id: version.id, activatedAt: now, replayed: false }
+}
+
+// Called while launch holds the cohort lock. No silent old-version selection
+// and no fallback to unpinned study once an edition exists for this cohort.
+export async function readCohortCurriculumForLaunch(
+  tx: Prisma.TransactionClient,
+  input: { cohortId: string; planRevision: number; selectedVersionId?: string },
+) {
+  const editions = await tx.cohortCurriculumVersion.findMany({
+    where: { cohortId: input.cohortId, activatedAt: { not: null } },
+    select: { id: true, planRevision: true },
+  })
+  if (!editions.length && !input.selectedVersionId) return null
+  const selected = editions.find(edition => edition.id === input.selectedVersionId)
+  if (!selected || selected.planRevision !== input.planRevision) {
+    throw new CurriculumPublicationError('اختر إصدار المنهج المنشور لخطة الدفعة الحالية قبل الإطلاق')
+  }
+  return selected.id
 }
