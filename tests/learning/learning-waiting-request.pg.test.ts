@@ -24,6 +24,7 @@ mock.module('@/lib/auth', () => ({
 }))
 const intake = await import('../../src/app/api/my/learning-waiting-requests/route')
 const inbox = await import('../../src/app/api/admin/contact/route')
+const ownCohorts = await import('../../src/app/api/my/learning-cohorts/route')
 const { hasRecentHumanHandoffRequest } = await import('../../src/lib/human-handoff')
 const list = () => intake.GET(new NextRequest('http://localhost/api/my/learning-waiting-requests?admissionId=' + admissionId))
 const post = (body: unknown) => intake.POST(new NextRequest('http://localhost/api/my/learning-waiting-requests', { method: 'POST', body: JSON.stringify(body) }))
@@ -300,6 +301,8 @@ pgTest('waiting request is owner-only, idempotent across admin triage, and does 
   expect(await db.admissionApplication.findUnique({ where: { id: admissionId } })).toEqual(admission)
   expect(await db.enrollment.count({ where: { userId: student.id } })).toBe(0)
 
+  expect((await (await ownCohorts.GET()).json()).waitingRequestHistory).toEqual([])
+
   // A mode switch can release the wait reservation before self-study
   // activation completes. The admission still shows AWAITING_TUITION.
   const releasedAt = new Date()
@@ -321,6 +324,11 @@ pgTest('waiting request is owner-only, idempotent across admin triage, and does 
   expect(await db.payment.findMany({ where: { admissionId }, orderBy: { id: 'asc' } })).toEqual(beforeProjection)
   expect(await db.learningIndividualChangeUsage.findMany({ where: { userId: student.id } })).toEqual(freeBefore)
   expect(await db.enrollment.count({ where: { userId: student.id } })).toBe(0)
+  const expectedHistory = [{ admissionId, reference: admission.reference, programTitle: 'QA program' }]
+  expect((await (await ownCohorts.GET()).json()).waitingRequestHistory).toEqual(expectedHistory)
+  actor = other
+  expect((await (await ownCohorts.GET()).json()).waitingRequestHistory).toEqual([])
+  actor = student
   // Restore this synthetic row for the separately covered activation case.
   await db.$transaction([
     db.admissionApplication.update({ where: { id: admissionId }, data: { studyModeChoice: admission.studyModeChoice } }),
@@ -378,4 +386,5 @@ pgTest('waiting request is owner-only, idempotent across admin triage, and does 
   actor = student
   expect((await post({ ...payload, requestKey: crypto.randomUUID() })).status).toBe(409)
   expect((await list()).status).toBe(200)
+  expect((await (await ownCohorts.GET()).json()).waitingRequestHistory).toEqual(expectedHistory)
 })

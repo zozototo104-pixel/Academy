@@ -40,10 +40,12 @@ const labels: Record<StudentCohort['status'], string> = {
 
 type LegacyStudyChoice = { id: string; programId: string; programTitle: string }
 type LegacyStudyMode = 'AI_SELF_STUDY' | 'HUMAN_LECTURER'
+type WaitingHistoryEntry = { admissionId: string; reference: string; programTitle: string }
 
 export function StudentLearningCohorts() {
   const [rows, setRows] = useState<StudentCohort[]>([])
   const [legacyChoices, setLegacyChoices] = useState<LegacyStudyChoice[]>([])
+  const [waitingHistory, setWaitingHistory] = useState<WaitingHistoryEntry[]>([])
   const [legacyTarget, setLegacyTarget] = useState<{ app: LegacyStudyChoice; mode: LegacyStudyMode } | null>(null)
   const [failed, setFailed] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -55,13 +57,15 @@ export function StudentLearningCohorts() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const result = await api<{ cohorts: StudentCohort[]; legacyStudyChoices?: LegacyStudyChoice[] }>('/api/my/learning-cohorts')
+      const result = await api<{ cohorts: StudentCohort[]; legacyStudyChoices?: LegacyStudyChoice[]; waitingRequestHistory?: WaitingHistoryEntry[] }>('/api/my/learning-cohorts')
       setRows(result.cohorts)
       setLegacyChoices(result.legacyStudyChoices || [])
+      setWaitingHistory(result.waitingRequestHistory || [])
       setFailed(false)
     } catch {
       setRows([])
       setLegacyChoices([])
+      setWaitingHistory([])
       setFailed(true)
     } finally {
       setLoading(false)
@@ -136,8 +140,8 @@ export function StudentLearningCohorts() {
     }
   }
 
-  if (loading && rows.length === 0 && legacyChoices.length === 0) return null
-  if (!failed && rows.length === 0 && legacyChoices.length === 0 && !switchNotice && !switchError) return null
+  if (loading && rows.length === 0 && legacyChoices.length === 0 && waitingHistory.length === 0) return null
+  if (!failed && rows.length === 0 && legacyChoices.length === 0 && waitingHistory.length === 0 && !switchNotice && !switchError) return null
 
   return (
     <Card className="mb-5 min-w-0 border-[#0f2b46]/10" dir="rtl">
@@ -169,7 +173,21 @@ export function StudentLearningCohorts() {
             onResumeActivation={c.canResumeAiActivation ? () => { void executeSwitchOrResume(c) } : undefined}
           />
         ))}
-        <p className="text-xs leading-6 text-slate-600">التسجيلات النشطة القائمة تستمر دون تغيير. عند إطلاق الدفعة الجديدة، حدّث بوابة الطالب للوصول إلى التسجيل الدراسي.</p>
+        {waitingHistory.length > 0 && (
+          <section className="min-w-0 space-y-2">
+            <h3 className="text-sm font-black text-[#0f2b46]">سجل طلبات الانتظار السابقة</h3>
+            {waitingHistory.map(entry => (
+              <div key={entry.admissionId} className="min-w-0 space-y-1 rounded-xl bg-slate-50 p-3">
+                <p className="break-words text-sm font-bold">{entry.programTitle}</p>
+                <p className="break-all text-xs text-slate-600">مرجع الطلب: {entry.reference}</p>
+                <StudentLearningWaitingRequests admissionId={entry.admissionId} readOnly />
+              </div>
+            ))}
+          </section>
+        )}
+        {(rows.length > 0 || legacyChoices.length > 0) && (
+          <p className="text-xs leading-6 text-slate-600">التسجيلات النشطة القائمة تستمر دون تغيير. عند إطلاق الدفعة الجديدة، حدّث بوابة الطالب للوصول إلى التسجيل الدراسي.</p>
+        )}
       </CardContent>
 
       <Dialog open={Boolean(legacyTarget)} onOpenChange={open => { if (!open && !switchBusy) setLegacyTarget(null) }}>

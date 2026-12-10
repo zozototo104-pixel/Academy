@@ -4,6 +4,7 @@ import { requireUser } from '@/lib/auth'
 import { cohortRefundBlockedUsers, eligibleAiSelfStudyAdmissions, eligibleWaitingAdmissions, readLegacyStudyChoiceAdmissions } from '@/lib/learning-waiting-registration'
 import { approvedTeachingMode } from '@/lib/learning-plan-policy'
 import { STUDENT_STUDY_MODES } from '@/lib/study-mode-choice'
+import { LEARNING_WAITING_REQUEST_SOURCE } from '@/lib/learning-waiting-request-types'
 
 export const dynamic = 'force-dynamic'
 
@@ -13,7 +14,7 @@ export async function GET() {
   try {
     const actor = await requireUser()
     if (actor.role !== 'STUDENT') return NextResponse.json({ error: 'غير مصرح' }, { status: 403 })
-    const [members, allEnrollments] = await Promise.all([
+    const [members, allEnrollments, waitingRequestHistory] = await Promise.all([
       db.learningCohortMember.findMany({
         where: { releasedAt: null, enrollment: { userId: actor.id }, cohort: { status: { not: 'CANCELLED' } } },
         select: {
@@ -46,6 +47,26 @@ export async function GET() {
         where: { userId: actor.id },
         select: { programId: true },
       }),
+      // The active waiting rows already show their own receipts. Keep prior
+      // receipts discoverable when the reservation ends, even after activation.
+      db.$queryRaw<Array<{ admissionId: string; reference: string; programTitle: string }>>`
+        SELECT a.id AS "admissionId", a.reference, COALESCE(p."titleAr", a.program) AS "programTitle"
+        FROM "AdmissionApplication" a LEFT JOIN "Program" p ON p.id = a."programId"
+        WHERE a."userId" = ${actor.id}
+          AND EXISTS (
+            SELECT 1 FROM "HumanHandoffRequest" h
+            WHERE h."requesterId" = a."userId" AND h."sourceRef" = a.id
+              AND h.source = ${LEARNING_WAITING_REQUEST_SOURCE}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "LearningWaitingRegistration" w
+            WHERE w."admissionId" = a.id AND w."userId" = a."userId" AND w."programId" = a."programId"
+              AND w."releasedAt" IS NULL AND w."activatedAt" IS NULL AND a.status = 'AWAITING_TUITION'
+              AND a."studyModeChoice" IS DISTINCT FROM ${STUDENT_STUDY_MODES.AI_SELF_STUDY}
+          )
+        ORDER BY a."createdAt" DESC, a.id DESC
+        LIMIT 30
+      `,
     ])
     const enrolledProgramIds = new Set(allEnrollments.map((e) => e.programId))
 
@@ -284,7 +305,7 @@ export async function GET() {
 
     const legacyStudyChoices = await readLegacyStudyChoiceAdmissions(db, actor.id)
     return NextResponse.json(
-      { cohorts: [...cohorts, ...reservations, ...prePlanReservations, ...switchedPendingReservations], legacyStudyChoices },
+      { cohorts: [...cohorts, ...reservations, ...prePlanReservations, ...switchedPendingReservations], legacyStudyChoices, waitingRequestHistory },
       { headers: { 'Cache-Control': 'private, no-store' } },
     )
   } catch (error) {

@@ -311,3 +311,65 @@ createRoot(document.getElementById('root')).render(<StudentLearningCohorts />)`)
     rmSync(dir,{recursive:true,force:true})
   }
 })
+
+test('isolated flexible learning workspaces retain read-only waiting history after switching and activation', async ({ page }) => {
+  const dir = mkdtempSync(join(process.cwd(), '.released-waiting-history-'))
+  const origin = 'http://localhost:8139'
+  const row = { admissionId: 'qa-admission-history', programId: 'qa-program-history', programTitle: 'برنامج الاختبار', title: 'قائمة الانتظار', scheduledStartAt: null }
+  const history = { admissionId: row.admissionId, reference: 'QA-REQUEST-HISTORY', programTitle: row.programTitle }
+  const receipt = { id: 'qa-decision-history', kind: 'TRANSFER_PROGRAM', status: 'HANDLED', createdAt: '2026-12-06T10:00:00Z',
+    destinationProgramName: 'البرنامج المطلوب سابقاً', review: { outcome: 'RETURNED', reason: 'سبب مراجعة سجل الاختبار' } }
+  let phase: 'waiting' | 'switched' | 'activated' = 'waiting'
+  const reads: string[] = []
+  const writes: string[] = []
+  try {
+    const entry = join(dir, 'fixture.tsx')
+    const output = join(dir, 'fixture.js')
+    writeFileSync(entry, `import {createRoot} from 'react-dom/client'
+import {StudentLearningCohorts} from '@/components/aact/StudentLearningCohorts'
+createRoot(document.getElementById('root')).render(<StudentLearningCohorts />)`)
+    execFileSync('bun', ['build', entry, '--target=browser', '--format=esm', '--define', 'process.env.NODE_ENV="production"', '--outfile='+output])
+    const script = readFileSync(output, 'utf8')
+    await page.route('**/*', async route => {
+      const url = new URL(route.request().url())
+      if (url.origin !== origin) return route.abort()
+      if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<html dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/app.js"></script></html>' })
+      if (url.pathname === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: script })
+      if (url.pathname === '/api/my/learning-cohorts') return route.fulfill({ json: {
+        cohorts: phase === 'activated' ? [] : [{ ...row, enrollmentId: phase + ':qa',
+          waiting: phase === 'waiting', status: phase === 'waiting' ? 'WAITING' : 'SWITCHED_ACTIVATION_PENDING' }],
+        waitingRequestHistory: phase === 'waiting' ? [] : [history],
+      } })
+      if (url.pathname !== '/api/my/learning-waiting-requests') return route.abort()
+      if (route.request().method() !== 'GET') {
+        writes.push(route.request().method())
+        return route.fulfill({ status: 405, json: { error: 'Only reads in this fixture' } })
+      }
+      reads.push(url.searchParams.get('admissionId') || '')
+      return route.fulfill({ json: { requests: [receipt] } })
+    })
+
+    await page.setViewportSize({ width: 390, height: 800 })
+    await page.goto(origin)
+    await page.getByRole('button', { name: 'طلب تأجيل أو انتقال أو إلغاء' }).click()
+    await expect(page.getByLabel('نوع الطلب')).toBeVisible()
+    await expect(page.getByText('السبب: سبب مراجعة سجل الاختبار')).toBeVisible()
+
+    for (const next of ['switched', 'activated'] as const) {
+      phase = next
+      await page.reload()
+      await expect(page.getByRole('heading', { name: 'سجل طلبات الانتظار السابقة' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'طلب تأجيل أو انتقال أو إلغاء' })).toHaveCount(0)
+      await page.getByRole('button', { name: 'عرض الطلبات السابقة' }).click()
+      await expect(page.getByText('السبب: سبب مراجعة سجل الاختبار')).toBeVisible()
+      await expect(page.getByText('البرنامج المطلوب: البرنامج المطلوب سابقاً')).toBeVisible()
+      await expect(page.getByLabel('نوع الطلب')).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'إرسال للمراجعة' })).toHaveCount(0)
+      if (next === 'activated') await expect(page.getByText(/عند إطلاق الدفعة الجديدة/)).toHaveCount(0)
+    }
+    expect(reads).toEqual([row.admissionId, row.admissionId, row.admissionId])
+    expect(writes).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
