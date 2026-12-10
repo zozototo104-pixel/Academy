@@ -27,6 +27,10 @@ mock.module('@/lib/cohort-curriculum-qa',()=>({
 }))
 const launch=await import('../../src/app/api/learning-cohorts/launch/route')
 const {publishPreparedCohortCurriculum}=await import('../../src/lib/cohort-curriculum-publication')
+const materialsForReview=await import('../../src/app/api/learning-materials/route')
+const {captureCohortDraftSourceEvidence}=await import('../../src/lib/cohort-draft-source-evidence')
+const {visibleStudyBooks}=await import('../../src/lib/learning-material-policy')
+const {getAcademicCohortScope}=await import('../../src/lib/cohort-curriculum-scope')
 const studentCohorts=await import('../../src/app/api/my/learning-cohorts/route')
 const readiness=await import('../../src/app/api/learning-cohorts/teaching-readiness/route')
 const lectureOptions=await import('../../src/app/api/learning-cohorts/lecture-options/route')
@@ -46,7 +50,7 @@ beforeAll(async()=>{
   process.env.ZOOM_MEETING_SDK_CLIENT_SECRET='isolated-lecture-test-secret'
   await raw.user.createMany({data:[admin,supervisor,...students].map(u=>({...u,email:u.id+'@example.test',password:'disposable-test'}))})
   await raw.program.createMany({data:[pid,legacyPid].map(id=>({id,slug:id,titleAr:id,description:'Disposable test program',category:'DIPLOMA',price:350,semestersCount:2,academicApproved:true,academicReadinessStatus:'APPROVED'}))})
-  await raw.programLearningPlan.create({data:{programId:pid,supervisorId:supervisor.id,teachingMode:'HUMAN_LED',contentPolicy:'PROGRESSIVE',startPolicy:'MINIMUM',minimumStudents:2,maximumStudents:2,outline:'Lectures',assessmentPlan:'Existing rules',status:'APPROVED',approvedAt:new Date()}})
+  await raw.programLearningPlan.create({data:{programId:pid,supervisorId:supervisor.id,teachingMode:'HUMAN_LED',contentPolicy:'PROGRESSIVE',progressiveMaterialsEnabled:true,startPolicy:'MINIMUM',minimumStudents:2,maximumStudents:2,outline:'Lectures',assessmentPlan:'Existing rules',status:'APPROVED',approvedAt:new Date()}})
   await createApplicant(3,false)
   await createApplicant(4,false)
 })
@@ -62,6 +66,7 @@ afterAll(async()=>{
     await raw.enrollment.updateMany({where:{programId:pid,userId:{in:uid}},data:{cohortCurriculumVersionId:null}})
     await raw.unit.deleteMany({where:{programId:pid,cohortCurriculumVersionId:{not:null}}})
     await raw.cohortCurriculumVersion.deleteMany({where:{cohort:{programId:pid}}})
+    await raw.learningMaterialMilestone.deleteMany({where:{programId:pid}})
     await raw.learningCohort.deleteMany({where:{programId:pid}})
     await raw.programLearningPlan.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
     await raw.payment.deleteMany({where:{admissionId:{in:ids}}})
@@ -310,8 +315,19 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
     manifest:[],activatedAt:new Date(),
   }})
   const draftId=crypto.randomUUID(), versionId=crypto.randomUUID()
+  const unrelated=await raw.learningMaterialMilestone.create({data:{programId:pid,title:'Unrelated future reading',semester:2,dueAt:new Date(Date.now()+86400000)}})
+  expect(unrelated.status).toBe('EXPECTED')
+  const source=await raw.book.create({data:{programId:pid, title:'Isolated fixture source',semester:1,data:'c3ludGhldGlj',fileName:'fixture.txt'}})
+  const milestone=await raw.learningMaterialMilestone.create({data:{programId:pid,title:'Isolated source release',semester:1,dueAt:new Date(),bookId:source.id,status:'CONFIRMED'}})
+  const release=await materialsForReview.PATCH(request('learning-materials','PATCH',{action:'release',materialId:milestone.id,revision:milestone.revision,cohortId:c.id}))
+  expect(release.status).toBe(200)
+  const released=await raw.learningMaterialMilestone.findUniqueOrThrow({where:{id:milestone.id}})
+  expect(released.releasedAt).toBeInstanceOf(Date)
+  const sourceScope={cohortId:c.id,programId:pid,semester:1,sourceBookId:source.id}
+  const witness=await raw.$transaction(tx=>captureCohortDraftSourceEvidence(tx,sourceScope,milestone.id),{isolationLevel:'Serializable'})
+  expect(witness?.release?.id).toBe(milestone.id)
   const content={
-    cohortId:c.id,programId:pid,semester:1,planRevision,requestId:draftId,acknowledgeCohort:true,reviewedExam:true,
+    ...sourceScope,_sourceEvidence:witness,planRevision,requestId:draftId,acknowledgeCohort:true,reviewedExam:true,
     title:'Cohort-only unit',summary:'Synthetic for launch',objectives:['Explain'],
     content:[{heading:'One',body:'Synthetic text'}],
     guide:{title:'Guide',overview:'Overview',objectives:['Explain'],keyTerms:['Scope'],
@@ -325,10 +341,29 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   }})
   await raw.$transaction(tx=>publishPreparedCohortCurriculum(tx,admin.id,{cohortId:c.id,versionId,planRevision,versionRevision:2}),
     {isolationLevel:'Serializable'})
+  const withdraw=async(revision:number)=>materialsForReview.PATCH(request('learning-materials','PATCH',{action:'withdraw',materialId:milestone.id,revision}))
+  expect((await withdraw(released.revision)).status).toBe(200)
+  expect((await raw.learningMaterialMilestone.findUniqueOrThrow({where:{id:milestone.id}})).releasedAt).toBeNull()
+  const launchAudit=()=>raw.auditLog.count({where:{entityId:c.id,action:'LEARNING_COHORT_ACTIVATED'}})
   const beforeEditionLaunch=await beforeLaunch()
+  expect(beforeEditionLaunch.enrollments).toBe(0)
   expect((await runLaunch(5)).status).toBe(409)
   expect((await runLaunch(5,older.id)).status).toBe(409)
+  const sourceBlocked=await runLaunch(5,versionId)
+  expect(sourceBlocked.status).toBe(409)
+  expect((await sourceBlocked.json()).error).toContain('سُحبت إتاحته')
   expect(await beforeLaunch()).toEqual(beforeEditionLaunch)
+  expect(await launchAudit()).toBe(0)
+  const restored=await materialsForReview.PATCH(request('learning-materials','PATCH',{action:'release',materialId:milestone.id,revision:released.revision+1,cohortId:c.id}))
+  expect(restored.status).toBe(200)
+  // Re-release is not permission to use different bytes than the reviewed source.
+  await raw.book.update({where:{id:source.id},data:{textContent:'An unreviewed source revision'}})
+  const beforeChangedSourceLaunch=await beforeLaunch()
+  expect((await runLaunch(5,versionId)).status).toBe(409)
+  expect(await beforeLaunch()).toEqual(beforeChangedSourceLaunch)
+  expect(await launchAudit()).toBe(0)
+  await raw.book.update({where:{id:source.id},data:{textContent:source.textContent}})
+  expect((await raw.learningMaterialMilestone.findUniqueOrThrow({where:{id:unrelated.id}})).status).toBe('EXPECTED')
   const started=await runLaunch(5,versionId)
   expect(started.status).toBe(200)
   const info=await started.json()
@@ -340,6 +375,19 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   const enrollments=await raw.enrollment.findMany({where:{programId:pid}})
   expect(enrollments).toHaveLength(2)
   expect(enrollments.map(e=>e.cohortCurriculumVersionId)).toEqual([versionId,versionId])
+  const core=await raw.unit.findFirstOrThrow({where:{programId:pid,cohortCurriculumVersionId:versionId,sourceBookId:source.id}})
+  const academic=await getAcademicCohortScope(raw,students[0].id,pid)
+  expect(academic.versionId).toBe(versionId)
+  expect(await raw.unit.findFirst({where:{id:core.id,...academic.unit}})).not.toBeNull()
+  const visibleSource=()=>raw.book.findFirst({where:{id:source.id,AND:[visibleStudyBooks(students[0].id)]}})
+  expect(await visibleSource()).not.toBeNull()
+  expect(await launchAudit()).toBe(1)
+  // A later withdrawal must still prevent access without replacing existing pins.
+  expect((await withdraw(released.revision+2)).status).toBe(200)
+  expect(await visibleSource()).toBeNull()
+  expect((await getAcademicCohortScope(raw,students[0].id,pid)).versionId).toBe(versionId)
+  expect((await runLaunch(5,versionId)).status).toBe(200)
+  expect(await launchAudit()).toBe(1)
   expect(enrollments.every(e=>e.status==='ACTIVE'&&e.createdAt.toISOString()===info.activatedAt)).toBe(true)
   // Admission workflow labels must not override the active enrollment used by the cohort roster.
   const admissionStatuses=await raw.admissionApplication.findMany({where:{id:{in:ids.slice(0,2)}},select:{id:true,status:true},orderBy:{id:'asc'}})

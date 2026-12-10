@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { cohortManualUnitPackage, manualExamData, type CohortManualUnitPackage } from './manual-unit-package'
-import { cohortDraftSourceStillCurrent } from './cohort-draft-source-evidence'
+import { cohortDraftSourceReadyAtLaunch, cohortDraftSourceStillCurrent } from './cohort-draft-source-evidence'
 import { canPublishUnitExamFromQuestions } from './unit-exam-policy'
 
 const storedManifest = z.array(z.object({
@@ -125,4 +125,26 @@ export async function readCohortCurriculumForLaunch(
     throw new CurriculumPublicationError('اختر إصدار المنهج المنشور لخطة الدفعة الحالية قبل الإطلاق')
   }
   return selected.id
+}
+
+// Revalidate only the selected edition under the launch transaction. Do not
+// block progressive starts on unrelated missing material, or alter old pins.
+export async function assertCohortCurriculumSourcesReadyAtLaunch(
+  tx: Prisma.TransactionClient,
+  input: { cohortId: string; programId: string; versionId: string; planRevision: number },
+) {
+  const version = await tx.cohortCurriculumVersion.findFirst({
+    where: { id: input.versionId, cohortId: input.cohortId, planRevision: input.planRevision, activatedAt: { not: null } },
+    select: { manifest: true },
+  })
+  const manifest = storedManifest.safeParse(version?.manifest)
+  if (!manifest.success) throw new CurriculumPublicationError('تعذر التحقق من محتوى إصدار المنهج قبل الإطلاق')
+  for (const item of manifest.data) {
+    const pkg = cohortManualUnitPackage.safeParse(item.payload)
+    if (!pkg.success || pkg.data.cohortId !== input.cohortId || pkg.data.programId !== input.programId
+      || pkg.data.planRevision !== input.planRevision || (pkg.data.sourceBookId
+        && !await cohortDraftSourceReadyAtLaunch(tx, pkg.data, item.payload))) {
+      throw new CurriculumPublicationError('مصدر إحدى وحدات الإصدار المحدد تغيّر أو سُحبت إتاحته؛ راجع المصدر قبل إطلاق الدفعة')
+    }
+  }
 }

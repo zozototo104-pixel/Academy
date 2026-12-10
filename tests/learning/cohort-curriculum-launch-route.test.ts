@@ -27,7 +27,21 @@ const tx = {
       return { count: 1 }
     },
   },
-  cohortCurriculumVersion: { findMany: async () => [{ id: stale, planRevision: 1 }, { id: edition, planRevision: 2 }] },
+  cohortCurriculumVersion: {
+    findMany: async () => [{ id: stale, planRevision: 1 }, { id: edition, planRevision: 2 }],
+    findFirst: async () => ({ manifest: [{
+      id: edition, revision: 1, payload: {
+        cohortId, programId, semester: 1, planRevision: 2, reviewedExam: true,
+        acknowledgeCohort: true, requestId: edition, title: 'Synthetic unit', summary: 'Reviewed scope', objectives: ['Explain'],
+        content: [{ heading: 'Topic', body: 'Synthetic content' }],
+        guide: { title: 'Guide', overview: 'Overview', objectives: ['Explain'], keyTerms: ['Scope'],
+          sections: [{ title: 'Topic', summary: 'Summary', outcomes: ['Describe'] }], activities: ['Practice'], discussionQuestions: ['Explain?'] },
+        exam: { title: 'Exam', passScore: 60, questions: [1, 2, 3].map(i => ({
+          type: 'MCQ', text: 'Synthetic ' + i, options: ['A', 'B'], correctAnswer: '0', points: 10,
+        })) },
+      },
+    }] }),
+  },
   unit: { findMany: async ({ where }: { where: Record<string, unknown> }) => { unitsRead.push(where); return [] } },
   enrollment: { create: async ({ data }: { data: Record<string, unknown> }) => {
     enrollments.push(data)

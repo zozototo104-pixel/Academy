@@ -11,7 +11,7 @@ import { readTeachingReadiness } from '@/lib/learning-teaching-readiness'
 import { notifyLearningStaff } from '@/lib/learning-notices'
 import { ADMISSION_SUPERVISOR_PLAN_DERIVED, derivePlanSupervisorId } from '@/lib/admission-supervisor-linking'
 import { isAactTestEmail } from '@/lib/prod-safety'
-import { CurriculumPublicationError, readCohortCurriculumForLaunch } from '@/lib/cohort-curriculum-publication'
+import { assertCohortCurriculumSourcesReadyAtLaunch, CurriculumPublicationError, readCohortCurriculumForLaunch } from '@/lib/cohort-curriculum-publication'
 import { curriculumPublicationQaIdentity, isMatchingCurriculumQaDatabase } from '@/lib/cohort-curriculum-qa'
 
 const schema=z.object({cohortId:z.string().trim().min(1).max(100),revision:z.number().int().positive(),curriculumVersionId:z.string().uuid().optional()}).strict()
@@ -69,6 +69,7 @@ export async function POST(req:NextRequest){
       if(versionId){
         const identity=curriculumPublicationQaIdentity()
         if(!identity||!await isMatchingCurriculumQaDatabase(tx,identity))throw new LaunchError('ربط إصدار المنهج غير متاح خارج المعاينة التجريبية المصرح بها',409)
+        await assertCohortCurriculumSourcesReadyAtLaunch(tx,{cohortId,programId:cohort.programId,versionId,planRevision:plan.revision})
       }
       // The CAS and all enrollments, snapshots, deadlines and notifications
       // commit together or roll back together. Never mutate legacy enrollment dates.

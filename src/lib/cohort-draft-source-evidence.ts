@@ -43,7 +43,9 @@ export async function captureCohortDraftSourceEvidence(tx: Prisma.TransactionCli
 
 // Only pass the persisted package here. Input schemas strip this reserved field.
 // Older sourced rows must be explicitly saved again; do not backdate evidence.
-export async function cohortDraftSourceStillCurrent(tx: Prisma.TransactionClient, s: Scope, rawPayload: unknown): Promise<boolean> {
+async function matchPersistedSource(
+  tx: Prisma.TransactionClient, s: Scope, rawPayload: unknown, allowSameSourceRerelease: boolean,
+): Promise<boolean> {
   if (!rawPayload || typeof rawPayload !== 'object') return false
   const row = rawPayload as Record<string, unknown>
   if (row.cohortId !== s.cohortId || row.programId !== s.programId || row.semester !== s.semester ||
@@ -52,5 +54,24 @@ export async function cohortDraftSourceStillCurrent(tx: Prisma.TransactionClient
   const stored = evidence.safeParse(row._sourceEvidence)
   if (!stored.success) return false
   const current = await captureCohortDraftSourceEvidence(tx, s, stored.data.release?.id)
-  return !!current && JSON.stringify(evidence.parse(current)) === JSON.stringify(stored.data)
+  if (!current) return false
+  const saved = stored.data
+  if (!allowSameSourceRerelease) return JSON.stringify(evidence.parse(current)) === JSON.stringify(saved)
+  // Before first start, the exact reviewed source must be readable now. An
+  // explicit re-release of identical content to the same audience is enough;
+  // a changed source, witness, or audience still requires a fresh review.
+  return current.sourceHash === saved.sourceHash && current.cohortId === saved.cohortId
+    && current.programId === saved.programId && current.semester === saved.semester
+    && current.bookId === saved.bookId && (current.release === null && saved.release === null
+      || !!current.release && !!saved.release && current.release.id === saved.release.id
+        && current.release.audience === saved.release.audience
+        && Date.parse(current.release.releasedAt) <= Date.now())
+}
+
+export function cohortDraftSourceStillCurrent(tx: Prisma.TransactionClient, s: Scope, rawPayload: unknown) {
+  return matchPersistedSource(tx, s, rawPayload, false)
+}
+
+export function cohortDraftSourceReadyAtLaunch(tx: Prisma.TransactionClient, s: Scope, rawPayload: unknown) {
+  return matchPersistedSource(tx, s, rawPayload, true)
 }
