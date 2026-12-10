@@ -67,6 +67,62 @@ pg('metrics reflect the selected cohort, distinguish calendar/receipt and exclud
   expect(changed.waiting).toEqual({waiting:1,financeEligible:0,launchEligible:0});expect(changed.activated).toBe(0)
   expect(JSON.stringify(changed)).not.toContain('@aact.test')
 })
+pg('shared launch readiness excludes self-study and claimed refunds without changing payments',async()=>{
+  actor={role:'SUPERVISOR',id:supervisor}
+  const planSelect={status:true,approvedAt:true,deferredEnrollmentEnabled:true,teachingMode:true,contentPolicy:true} as const
+  const programSelect={active:true,academicApproved:true,academicReadinessStatus:true} as const
+  const cohortSelect={status:true,scheduledStartAt:true,minimumStudents:true} as const
+  const plan=await db.programLearningPlan.findUniqueOrThrow({where:{programId:pid},select:planSelect})
+  const program=await db.program.findUniqueOrThrow({where:{id:pid},select:programSelect})
+  const cohort=await db.learningCohort.findUniqueOrThrow({where:{id:a},select:cohortSelect})
+  const tuition=await db.payment.findFirstOrThrow({where:{admissionId:admission,purpose:'TUITION'}})
+  const refund=stem+'-read-only-refund'
+  try{
+    await db.programLearningPlan.update({where:{programId:pid},data:{status:'APPROVED',approvedAt:time,deferredEnrollmentEnabled:true,teachingMode:'HUMAN_LED',contentPolicy:'PRELOADED'}})
+    await db.program.update({where:{id:pid},data:{active:true,academicApproved:true,academicReadinessStatus:'APPROVED'}})
+    await db.learningCohort.update({where:{id:a},data:{status:'SCHEDULE_APPROVED',scheduledStartAt:time,minimumStudents:1}})
+    await db.payment.update({where:{id:tuition.id},data:{status:'PAID'}})
+    const overview=async()=>{
+      const response=await get('cohortId='+a)
+      expect(response.status).toBe(200)
+      const {waiting,launchReady}=await response.json()
+      return {waiting,launchReady}
+    }
+    const eligible=await overview()
+    await db.admissionApplication.update({where:{id:admission},data:{studyModeChoice:'AI_SELF_STUDY'}})
+    const switched=await overview()
+    await db.admissionApplication.update({where:{id:admission},data:{studyModeChoice:'HUMAN_LECTURER'}})
+    await db.programLearningPlan.update({where:{programId:pid},data:{teachingMode:'SELF_STUDY'}})
+    const mismatched=await overview()
+    await db.programLearningPlan.update({where:{programId:pid},data:{teachingMode:'HUMAN_LED'}})
+    await db.admissionApplication.update({where:{id:admission},data:{studyModeChoice:null}})
+    await db.learningCohortRefundRequest.create({data:{id:refund,cohortId:a,programId:pid,userId:student,admissionId:admission,
+      requestedById:supervisor,dueCents:35000,reason:'Synthetic read-only fixture',status:'REQUESTED',
+      claims:{create:{paymentId:tuition.id,amountCents:35000,currency:'USD'}},
+    }})
+    const pending=await overview()
+    await db.learningCohortRefundRequest.update({where:{id:refund},data:{status:'PAID'}})
+    const settled=await overview()
+    expect({eligible,switched,mismatched,pending,settled}).toEqual({
+      eligible:{waiting:{waiting:1,financeEligible:1,launchEligible:1},launchReady:true},
+      switched:{waiting:{waiting:1,financeEligible:1,launchEligible:0},launchReady:false},
+      mismatched:{waiting:{waiting:1,financeEligible:1,launchEligible:0},launchReady:false},
+      pending:{waiting:{waiting:1,financeEligible:0,launchEligible:0},launchReady:false},
+      settled:{waiting:{waiting:1,financeEligible:0,launchEligible:0},launchReady:false},
+    })
+    const sibling=await get('cohortId='+b).then(r=>r.json())
+    expect(sibling.waiting).toEqual({waiting:0,financeEligible:0,launchEligible:0})
+    expect(await db.payment.findUniqueOrThrow({where:{id:tuition.id}})).toMatchObject({status:'PAID',amount:tuition.amount})
+    expect(await db.enrollment.count({where:{programId:pid,userId:student}})).toBe(0)
+  }finally{
+    await db.learningCohortRefundRequest.deleteMany({where:{id:refund}})
+    await db.payment.update({where:{id:tuition.id},data:{status:tuition.status}})
+    await db.admissionApplication.update({where:{id:admission},data:{studyModeChoice:null}})
+    await db.learningCohort.update({where:{id:a},data:cohort})
+    await db.programLearningPlan.update({where:{programId:pid},data:plan})
+    await db.program.update({where:{id:pid},data:program})
+  }
+})
 pg('lecture metrics follow the clock and ignore attendance from cancelled or postponed slots',async()=>{
   actor={role:'SUPERVISOR',id:supervisor}
   const current=new Date(),past=new Date(current.getTime()-60000),future=new Date(current.getTime()+60000)

@@ -2,37 +2,42 @@ import { Prisma } from '@prisma/client'
 import { eligibleCohortRegistration } from './learning-cohort-policy'
 import { launchErrors, usesProgressiveTeachingReadiness } from './learning-launch-policy'
 import { readTeachingReadiness } from './learning-teaching-readiness'
-import { waitingFinanceReady } from './learning-waiting-registration'
+import { cohortRefundBlockedUsers, eligibleWaitingAdmissions, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, waitingFinanceReady } from './learning-waiting-registration'
+import { inferTotalTuition, TUITION_PAYMENT_SELECT } from './tuition-installments'
 import { materialOverdue, materialBookMatches } from './learning-material-policy'
 import { countOverviewLectures, lecturesWithApplicableAttendance } from './learning-overview-lecture-counts'
 import { decisionActions, overviewActions, overviewPlanScope, overviewQuery, safeAuditProjection, type OverviewAction } from './learning-overview-policy'
 
 type Tx=Prisma.TransactionClient
 type Query=ReturnType<typeof overviewQuery>
-const paymentFields={purpose:true,status:true,amount:true,amountCents:true,waiverType:true,waiverStatus:true,originalAmount:true,originalAmountCents:true,waivedAmount:true,waivedAmountCents:true} as const
 
 // Aggregate only. Match the reservation/launch financial rules, limiting each read
 // to 250 candidates, not one whole admission/payment graph per application.
-async function reservations(tx:Tx,q:Query,price:number){
+async function reservations(tx:Tx,q:Query,price:number,teachingMode:string){
   let after:string|undefined,waiting=0,financeEligible=0,launchEligible=0
   for(;;){
     const page=await tx.learningWaitingRegistration.findMany({
       where:{programId:q.programId,activatedAt:null,releasedAt:null,...(q.cohortId?{cohortId:q.cohortId}:{}),...(after?{admissionId:{gt:after}}:{})},
       orderBy:{admissionId:'asc'},take:250,
-      select:{admissionId:true,userId:true,user:{select:{role:true,status:true}},admission:{select:{approvedAt:true,status:true,programId:true,userId:true,payments:{select:paymentFields}}}},
+      select:{admissionId:true,userId:true,programId:true,admission:{select:{programId:true,userId:true,payments:{select:TUITION_PAYMENT_SELECT}}}},
     })
     if(!page.length)break
-    const [appeals,enrolled]=await Promise.all([
+    const [appeals,blocked,refundedIds,eligible]=await Promise.all([
       tx.tuitionInstallmentAppeal.findMany({where:{admissionId:{in:page.map(x=>x.admissionId)},status:{in:['PENDING','APPROVED']}},orderBy:[{createdAt:'desc'},{id:'desc'}],distinct:['admissionId'],select:{admissionId:true,status:true,approvedInitialAmount:true}}),
-      tx.enrollment.findMany({where:{programId:q.programId,userId:{in:page.map(x=>x.userId)}},select:{userId:true}}),
+      cohortRefundBlockedUsers(tx,q.programId,page.map(row=>row.userId)),
+      paidRefundClaimPaymentIds(tx,page.flatMap(row=>row.admission.payments)),
+      eligibleWaitingAdmissions(tx,q.programId,page),
     ])
-    const byAdmission=new Map(appeals.map(a=>[a.admissionId,a])),alreadyEnrolled=new Set(enrolled.map(e=>e.userId))
-    for(const x of page){
-      waiting++
-      const a=x.admission
-      if(a.programId!==q.programId||a.userId!==x.userId||!waitingFinanceReady(a.payments,price,byAdmission.get(x.admissionId)??null))continue
-      financeEligible++
-      if(a.approvedAt&&a.status==='AWAITING_TUITION'&&x.user.role==='STUDENT'&&x.user.status==='ACTIVE'&&!alreadyEnrolled.has(x.userId))launchEligible++
+    const byAdmission=new Map(appeals.map(a=>[a.admissionId,a]))
+    waiting+=page.length
+    // Payment coverage and readiness to start are deliberately separate.
+    // Use the launch reader for the latter, including mode and admission gates.
+    launchEligible+=[...eligible.values()].filter(app=>teachingMode!=='SELF_STUDY'||app.studyModeChoice!=='HUMAN_LECTURER').length
+    for(const row of page){
+      const a=row.admission
+      if(a.programId!==q.programId||a.userId!==row.userId||blocked.has(row.userId))continue
+      if(waitingFinanceReady(projectWithoutPaidRefundClaims(a.payments,refundedIds),
+        inferTotalTuition(a.payments,price),byAdmission.get(row.admissionId)??null))financeEligible++
     }
     if(page.length<250)break
     after=page[page.length-1].admissionId
@@ -89,7 +94,7 @@ export async function readSharedOverview(tx:Tx,actor:{id:string;role:string},q:Q
   if(q.cohortId&&!selected)return null
   const series={programId:q.programId,...(q.cohortId?{cohortId:q.cohortId}:{})}
   const [waiting,enrolled,activated,sessions,attendanceRows,materials,sources,examRows,assignmentRows,audit]=await Promise.all([
-    reservations(tx,q,plan.program.price??0),
+    reservations(tx,q,plan.program.price??0,plan.teachingMode),
     enrolledMembers(tx,q,now),
     tx.learningWaitingRegistration.count({where:{programId:q.programId,activatedAt:{not:null},...(q.cohortId?{cohortId:q.cohortId}:{})}}),
     countOverviewLectures(tx,series,now),
