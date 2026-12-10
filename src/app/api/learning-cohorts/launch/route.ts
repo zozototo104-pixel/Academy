@@ -10,8 +10,10 @@ import { readTeachingReadiness } from '@/lib/learning-teaching-readiness'
 import { notifyLearningStaff } from '@/lib/learning-notices'
 import { ADMISSION_SUPERVISOR_PLAN_DERIVED, derivePlanSupervisorId } from '@/lib/admission-supervisor-linking'
 import { isAactTestEmail } from '@/lib/prod-safety'
+import { CurriculumPublicationError, readCohortCurriculumForLaunch } from '@/lib/cohort-curriculum-publication'
+import { curriculumPublicationQaIdentity, isMatchingCurriculumQaDatabase } from '@/lib/cohort-curriculum-qa'
 
-const schema=z.object({cohortId:z.string().trim().min(1).max(100),revision:z.number().int().positive()}).strict()
+const schema=z.object({cohortId:z.string().trim().min(1).max(100),revision:z.number().int().positive(),curriculumVersionId:z.string().uuid().optional()}).strict()
 class LaunchError extends Error {
   constructor(message:string,readonly status:number,readonly issues?:string[]){super(message)}
 }
@@ -22,15 +24,26 @@ export async function POST(req:NextRequest){
     if(actor.role!=='ADMIN')return fail('إطلاق الدفعة من صلاحية الإدارة',403)
     const parsed=schema.safeParse(await req.json().catch(()=>null))
     if(!parsed.success)return fail('بيانات غير صالحة',400)
-    const {cohortId,revision}=parsed.data
+    const {cohortId,revision,curriculumVersionId}=parsed.data
     const result=await db.$transaction(async tx=>{
+      // Share the edition-publication lock before inspecting the cohort or its versions.
+      await tx.$queryRaw`SELECT id FROM "LearningCohort" WHERE id = ${cohortId} FOR UPDATE`
       const cohort=await tx.learningCohort.findUnique({where:{id:cohortId},include:{
         plan:{include:{program:true,supervisor:{select:{role:true,status:true}}}},
         waitingRegistrations:{where:{activatedAt:null,releasedAt:null},orderBy:{admissionId:'asc'}},
         _count:{select:{members:{where:{releasedAt:null}}}},
       }})
       if(!cohort)throw new LaunchError('الدفعة غير موجودة',404)
-      if(cohort.activatedAt)return {activatedAt:cohort.activatedAt,alreadyStarted:true,count:await tx.learningWaitingRegistration.count({where:{cohortId,activatedAt:{not:null}}})}
+      if(cohort.activatedAt){
+        if(curriculumVersionId){
+          const launchRecord=await tx.auditLog.findFirst({where:{action:'LEARNING_COHORT_ACTIVATED',entity:'LearningCohort',entityId:cohortId},
+            orderBy:{createdAt:'desc'},select:{details:true}})
+          let savedVersion:unknown
+          try{savedVersion=JSON.parse(launchRecord?.details??'{}').curriculumVersionId}catch{/* no verified edition */}
+          if(savedVersion!==curriculumVersionId)throw new LaunchError('أُطلقت الدفعة بإصدار مختلف أو بلا إصدار مثبت',409)
+        }
+        return {activatedAt:cohort.activatedAt,alreadyStarted:true,count:await tx.learningWaitingRegistration.count({where:{cohortId,activatedAt:{not:null}}})}
+      }
       if(cohort.revision!==revision)throw new LaunchError('تغيرت الدفعة؛ حدّث الصفحة',409)
       const now=new Date()
       const {plan}=cohort
@@ -48,14 +61,20 @@ export async function POST(req:NextRequest){
       const issues=launchErrors(cohort,{revision:plan.revision,status:plan.status,deferredEnrollmentEnabled:plan.deferredEnrollmentEnabled,programActive:program.active,academicApproved:program.academicApproved&&program.academicReadinessStatus==='APPROVED',supervisorActive:plan.supervisor.role==='SUPERVISOR'&&plan.supervisor.status==='ACTIVE',teachingMode:plan.teachingMode,contentPolicy:plan.contentPolicy,firstTeachingApproved:readiness?.approved===true},admissions.length,rows.length,cohort._count.members,now)
       if(issues.length)throw new LaunchError('لم تكتمل شروط إطلاق الدراسة',409,issues)
       if(plan.teachingMode==='SELF_STUDY'&&admissions.some(a=>a.app.studyModeChoice==='HUMAN_LECTURER'))throw new LaunchError('لا يجوز إطلاق طلاب المسار البشري ضمن خطة تعليم ذاتي',409)
+      const versionId=await readCohortCurriculumForLaunch(tx,{cohortId,planRevision:plan.revision,selectedVersionId:curriculumVersionId})
+      if(versionId){
+        const identity=curriculumPublicationQaIdentity()
+        if(!identity||!await isMatchingCurriculumQaDatabase(tx,identity))throw new LaunchError('ربط إصدار المنهج غير متاح خارج المعاينة التجريبية المصرح بها',409)
+      }
       // The CAS and all enrollments, snapshots, deadlines and notifications
       // commit together or roll back together. Never mutate legacy enrollment dates.
       const claimed=await tx.learningCohort.updateMany({where:{id:cohortId,revision,activatedAt:null,status:'SCHEDULE_APPROVED'},data:{activatedAt:now,revision:{increment:1}}})
       if(claimed.count!==1)throw new LaunchError('تغيرت الدفعة',409)
-      // These enrollments are not yet bound to a cohort curriculum version.
-      const units=await tx.unit.findMany({where:{programId:cohort.programId,cohortCurriculumVersionId:null},select:{id:true,semester:true,order:true}})
+      const units=await tx.unit.findMany({where:{programId:cohort.programId,...(versionId
+        ? {OR:[{cohortCurriculumVersionId:null},{cohortCurriculumVersionId:versionId}]}
+        : {cohortCurriculumVersionId:null})},select:{id:true,semester:true,order:true}})
       for(const {row,app} of admissions){
-        const enrollment=await tx.enrollment.create({data:{userId:row.userId,programId:row.programId,status:'ACTIVE',studyMode:'HUMAN_LECTURER',createdAt:now}})
+        const enrollment=await tx.enrollment.create({data:{userId:row.userId,programId:row.programId,status:'ACTIVE',studyMode:'HUMAN_LECTURER',cohortCurriculumVersionId:versionId,createdAt:now}})
         if(!await captureEnrollmentSnapshot(tx,enrollment,'ENROLLMENT'))throw new Error('ENROLLMENT_RULES_SNAPSHOT_REQUIRED')
         const states=await ensureSemesterStates(tx,enrollment,program)
         if(states.length!==getSemesterWindows(now,program,units).length)throw new Error('ENROLLMENT_SEMESTER_STATES_REQUIRED')
@@ -88,13 +107,14 @@ export async function POST(req:NextRequest){
         if(changed.count!==1)throw new LaunchError('تغيرت حالة القبول',409)
         if(!isAactTestEmail(app.email))await tx.notification.create({data:{userId:row.userId,type:'ADMISSION',title:'بدأت الدراسة في دفعتك',body:'برنامج «'+program.titleAr+'» — تم تفعيل تسجيلك وتبدأ مدة الدراسة من اليوم.',link:'dashboard'}})
       }
-      await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,action:'LEARNING_COHORT_ACTIVATED',entity:'LearningCohort',entityId:cohortId,details:JSON.stringify({activatedAt:now,students:rows.length,revision})}})
+      await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,action:'LEARNING_COHORT_ACTIVATED',entity:'LearningCohort',entityId:cohortId,details:JSON.stringify({activatedAt:now,students:rows.length,revision,...(versionId?{curriculumVersionId:versionId}:{})})}})
       await notifyLearningStaff(tx,plan.supervisorId,'بدأت الدراسة في الدفعة','برنامج «'+program.titleAr+'» — دفعة «'+cohort.title+'»؛ تم إنشاء التسجيلات الأكاديمية.')
       return {activatedAt:now,count:rows.length,alreadyStarted:false}
     },{isolationLevel:'Serializable',timeout:60000})
     return NextResponse.json(result)
   }catch(e){
     if(e instanceof LaunchError)return fail(e.message,e.status,e.issues)
+    if(e instanceof CurriculumPublicationError)return fail(e.message,e.status)
     if(e instanceof Error&&e.message==='UNAUTHORIZED')return fail('غير مصرح',401)
     if(e&&typeof e==='object'&&'code' in e&&['P2002','P2034'].includes(String(e.code)))return fail('تعارض مع تعديل آخر؛ حدّث الصفحة',409)
     console.error('learning cohort launch',e)
