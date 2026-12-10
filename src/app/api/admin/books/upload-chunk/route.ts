@@ -97,7 +97,7 @@ export async function POST(req: NextRequest) {
       }
 
       const updated = await db.$transaction(async (tx) => {
-        await prepareBookSourceUpdate(tx, book, admin, { changed: true, replacingFile: true })
+        const sourceUpdate = await prepareBookSourceUpdate(tx, book, admin, { changed: true, replacingFile: true, kind: 'FILE', extractedText: null })
         await tx.bookChunk.deleteMany({ where: { bookId } })
         await tx.bookKnowledgeItem.deleteMany({ where: { bookId, kbVersion: 2 } })
         await tx.bookReadJob.deleteMany({ where: { bookId } })
@@ -111,6 +111,7 @@ export async function POST(req: NextRequest) {
             storageProvider: stored.provider,
             storageKey: stored.key,
             fileUrl: stored.url,
+            ...sourceUpdate,
             linkReadStatus: 'FILE_UPLOADED',
             linkReadNote: 'تم حفظ ملف الكتاب عبر رفع مجزأ آمن في التخزين الخارجي. اضغط بناء/تحديث بنك المعرفة ليتم التحليل والاستخراج.',
           },

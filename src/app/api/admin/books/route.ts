@@ -492,7 +492,10 @@ export async function PATCH(req: NextRequest) {
     const extractedText = textContent && textContent.length >= 160 ? textContent.slice(0, MAX_BOOK_TEXT_CHARS) : null
     const sourceChanged = replacingStoredFile || link !== book.link || (extractedText !== null && extractedText !== book.textContent)
     const updated = await db.$transaction(async (tx) => {
-      await prepareBookSourceUpdate(tx, book, admin, { changed: sourceChanged, replacingFile: replacingStoredFile })
+      const sourceUpdate = await prepareBookSourceUpdate(tx, book, admin, {
+        changed: sourceChanged, replacingFile: replacingStoredFile, kind: replacingStoredFile ? 'FILE' : 'LINK',
+        extractedText: linkReadStatus === 'TEXT_EXTRACTED' ? extractedText : null,
+      })
       if (replacingStoredFile) {
         await tx.bookChunk.deleteMany({ where: { bookId } })
         await tx.bookKnowledgeItem.deleteMany({ where: { bookId, kbVersion: 2 } })
@@ -510,6 +513,7 @@ export async function PATCH(req: NextRequest) {
           storageKey,
           fileUrl,
           ...(extractedText !== null ? { textContent: extractedText } : {}),
+          ...sourceUpdate,
           linkReadStatus,
           linkReadNote: linkNote,
         },

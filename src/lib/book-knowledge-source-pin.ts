@@ -11,6 +11,8 @@ const sourceFields = {
   data: true,
   link: true,
   linkReadStatus: true,
+  progressiveSourceRevision: true,
+  progressiveSourceKind: true,
   textContent: true,
 } as const
 type BookSource = Prisma.BookGetPayload<{ select: typeof sourceFields }>
@@ -26,8 +28,9 @@ export class BookKnowledgeSourceChanged extends Error {
 // same Book lock, so a derived write holds its source until it commits.
 export function pinBookKnowledgeSource(book: BookSource): BookSource {
   const { id, programId, storageProvider, storageKey, fileUrl, fileName, mimeType, data, link,
-    linkReadStatus, textContent } = book
-  return { id, programId, storageProvider, storageKey, fileUrl, fileName, mimeType, data, link, linkReadStatus, textContent }
+    linkReadStatus, progressiveSourceRevision, progressiveSourceKind, textContent } = book
+  return { id, programId, storageProvider, storageKey, fileUrl, fileName, mimeType, data, link, linkReadStatus,
+    progressiveSourceRevision, progressiveSourceKind, textContent }
 }
 export type BookKnowledgePin = ReturnType<typeof pinBookKnowledgeSource>
 

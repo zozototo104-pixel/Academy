@@ -65,7 +65,9 @@ if(!sourceUrl&&!targetUrl){
     await source.user.createMany({data:['A','B','waiting'].map(n=>({id:'qa-'+n,email:'qa-'+n+'@example.test',name:'Synthetic learner',password:'fixture-password'}))})
     await source.program.create({data:{id:programme,slug:programme,titleAr:'برنامج اختبار',description:'Synthetic programme',category:'DIPLOMA'}})
     await source.programLearningPlan.create({data:{programId:programme,supervisorId:admin.id,teachingMode:'HUMAN_LED',progressiveMaterialsEnabled:true,contentPolicy:'PROGRESSIVE',status:'APPROVED',approvedAt:stamp}})
-    await source.book.create({data:{id:'qa-shared',programId:programme,title:'Synthetic shared book'}})
+    await source.book.create({data:{id:'qa-shared',programId:programme,title:'Synthetic shared book',progressiveSourceRevision:'qa-source-new',progressiveSourceKind:'LINK'}})
+    await source.bookSourceTextArchive.create({data:{bookId:'qa-shared',previousRevision:'qa-source-old',previousSourceKind:'FILE',
+      replacedByRevision:'qa-source-new',textContent:'Historical extracted QA text, not an active source.'}})
     await source.learningMaterialMilestone.create({data:{programId:programme,bookId:'qa-shared',title:'Shared book',semester:1,status:'CONFIRMED',dueAt:stamp,releasedAt:stamp}})
     for(const s of ['A','B']){
       await source.learningCohort.create({data:{id:'qa-cohort-'+s,programId:programme,title:'Cohort '+s,planRevision:1,startPolicy:'MANUAL',status:'SCHEDULE_APPROVED',activatedAt:stamp,scheduledStartAt:stamp}})
@@ -126,6 +128,10 @@ if(!sourceUrl&&!targetUrl){
       const restored=await restoreStoredDatabaseBackup({...snapshot.storage,confirm:'RESTORE'})
       expect(restored.ok).toBe(true)
       await assertScheduleScope()
+      expect(await target.bookSourceTextArchive.findUnique({where:{replacedByRevision:'qa-source-new'}})).toMatchObject({
+        bookId:'qa-shared',previousRevision:'qa-source-old',textContent:'Historical extracted QA text, not an active source.',
+      })
+      expect(await target.book.findUnique({where:{id:'qa-shared'}})).toMatchObject({progressiveSourceRevision:'qa-source-new',textContent:null})
       expect(await target.learningIndividualChangeUsage.findUnique({where:{userId:'qa-waiting'}})).toMatchObject({basis:'FIRST_INDIVIDUAL_DEFERRAL'})
       expect(await target.learningCohortRefundRequest.findUnique({where:{payoutReference:'qa-snapshot-payout'},include:{claims:true}})).toMatchObject({status:'PAID',claims:[{amountCents:4000,paymentId:'qa-paid-tuition'}]})
       expect(await target.payment.findUnique({where:{id:'qa-paid-tuition'}})).toMatchObject({status:'PAID',receiptNo:'QA-SNAPSHOT-RECEIPT',amountCents:4000})

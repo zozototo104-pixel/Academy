@@ -995,7 +995,7 @@ function bookMimeForVision(book: RawBookForHydration) {
 }
 
 function hasUploadedBookFile(book: RawBookForHydration) {
-  return !!(book.data || book.storageKey || book.fileUrl)
+  return book.progressiveSourceKind !== 'LINK' && !!(book.data || book.storageKey || book.fileUrl)
 }
 
 function canReadBookFileWithGemini(book: RawBookForHydration) {
@@ -1766,7 +1766,8 @@ export async function rebuildKnowledgeForBook(bookId: string, options: { strictF
   })
   if (!book) throw new Error('الكتاب غير موجود')
 
-  const pin = book.program.learningPlan?.progressiveMaterialsEnabled ? pinBookKnowledgeSource(book) : undefined
+  const pin = book.progressiveSourceRevision || book.program.learningPlan?.progressiveMaterialsEnabled
+    ? pinBookKnowledgeSource(book) : undefined
   const hydrated = await hydrateBookContentForExam(book)
   const sourceText = cleanKnowledgeSourceText(hydrated.textContent || '')
   await persistBookTextIfNeeded(book.id, sourceText || hydrated.textContent, hydrated.shouldPersistText && sourceText.length >= 160, pin)

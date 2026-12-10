@@ -32,6 +32,7 @@ export interface RawBookForHydration {
   fileUrl?: string | null
   link?: string | null
   textContent?: string | null
+  progressiveSourceKind?: string | null
   linkReadStatus?: string | null
   linkReadNote?: string | null
   levelPolicy?: string | null
@@ -412,8 +413,9 @@ export async function hydrateBookContentForExam(book: RawBookForHydration): Prom
   const hadPageCounterArtifacts = /\b\d{1,5}\s+of\s+\d{1,5}\b/i.test(rawStored) || /(?:^|\s)of\s+\d{1,5}\b/i.test(rawStored)
   const stored = repairExtractedAcademicText(rawStored, MAX_BOOK_CONTEXT_CHARS)
   const storedLooksGenerated = looksLikeGeneratedStudyScaffold(stored)
-  const hasStoredFileRef = !!book.data || !!book.storageKey || !!book.fileUrl
-  const hasReadableBackingSource = hasStoredFileRef || !!book.link
+  const hasStoredFileRef = book.progressiveSourceKind !== 'LINK' && (!!book.data || !!book.storageKey || !!book.fileUrl)
+  const hasLinkRef = book.progressiveSourceKind !== 'FILE' && !!book.link
+  const hasReadableBackingSource = hasStoredFileRef || hasLinkRef
   const storedFallbackAllowed = isUsableBookText(stored, MIN_STRONG_TEXT) && (!storedLooksGenerated || !hasReadableBackingSource)
   const storedIsRichEnough = stored.length >= MIN_RICH_STORED_TEXT || !hasReadableBackingSource
   const returnStored = (sourceNote: string): HydratedExamBook => ({
@@ -456,7 +458,7 @@ export async function hydrateBookContentForExam(book: RawBookForHydration): Prom
     }
   }
 
-  if (book.link) {
+  if (hasLinkRef) {
     const fromLink = await fetchLinkContent(book)
     if (isUsableBookText(fromLink.text, MIN_USABLE_TEXT)) {
       return {

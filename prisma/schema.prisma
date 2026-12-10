@@ -2814,6 +2814,8 @@ model SupervisorAssessmentAttemptWindow {
 
 model Book {
   availableToLegacyStudents Boolean @default(false)
+  progressiveSourceRevision String?
+  progressiveSourceKind     String?  // FILE | LINK; set when a scoped source is replaced
   id              String   @id @default(cuid())
   programId       String
   program         Program  @relation(fields: [programId], references: [id], onDelete: Cascade)
@@ -2847,6 +2849,21 @@ model Book {
   uploadChunks BookUploadChunk[]
   materialIntakes LearningMaterialIntake[]
   learningMilestones LearningMaterialMilestone[]
+  sourceTextArchive BookSourceTextArchive[]
+}
+
+// Preserves earlier extracted text without leaving it active in course content.
+model BookSourceTextArchive {
+  id                 String   @id @default(cuid())
+  bookId             String
+  book               Book     @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  previousRevision   String?
+  previousSourceKind String?
+  replacedByRevision String   @unique
+  textContent        String
+  archivedAt         DateTime @default(now())
+
+  @@index([bookId, archivedAt])
 }
 
 model BookOutline {

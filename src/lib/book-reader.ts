@@ -538,6 +538,7 @@ export async function runExtractStep(jobId: string, deadlineMs: number, claimedA
   if (job.phase !== 'EXTRACT') return { pagesDone: job.pagesDone, totalPages: job.totalPages, totalChunks: job.totalChunks, phase: job.phase }
   const book = await db.book.findUnique({ where: { id: job.bookId } })
   if (!book) throw new Error('BOOK_NOT_FOUND')
+  if (book.progressiveSourceKind === 'LINK') throw new Error('BOOK_PDF_REQUIRED')
   const stored = await getFileBufferFromStorageOrBase64({ provider: book.storageProvider, key: book.storageKey, url: book.fileUrl, data: book.data, mimeType: book.mimeType })
   if (!stored?.buffer?.length || !/^%PDF-/.test(stored.buffer.subarray(0, 5).toString())) throw new Error('BOOK_PDF_REQUIRED')
   const pdf = await PDFDocument.load(stored.buffer)
