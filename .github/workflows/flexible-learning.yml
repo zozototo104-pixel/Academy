@@ -84,6 +84,7 @@ jobs:
           bunx playwright test --config=playwright.config.ts tests/e2e/mobile-ux.spec.ts --output=test-results/flexible-workspaces --grep "isolated flexible learning workspaces" --retries=0 --reporter=list
           bunx playwright test --config=playwright.config.ts tests/e2e/cohort-lifecycle-proposal.spec.ts --output=test-results/flexible-lifecycle --grep "isolated flexible learning workspaces" --retries=0 --reporter=list
           bunx playwright test --config=playwright.config.ts tests/e2e/cohort-lecturer-schedule.spec.ts --output=test-results/flexible-lecturer-schedule --grep "isolated lecturer workspace" --retries=0 --reporter=list
+          bunx playwright test --config=playwright.config.ts tests/e2e/student-postponed-lecture.spec.ts --output=test-results/student-postponed-lecture --retries=0 --reporter=list
           bunx playwright test --config=playwright.config.ts tests/e2e/cohort-supervision.spec.ts --output=test-results/cohort-supervision --retries=0 --reporter=list
           bunx playwright test --config=playwright.config.ts tests/e2e/cohort-material-intake.spec.ts --output=test-results/flexible-material-intake --retries=0 --reporter=list
           bunx playwright test --config=playwright.config.ts tests/e2e/manual-unit-and-book-handoff.spec.ts --output=test-results/manual-unit-book --retries=0 --reporter=list
