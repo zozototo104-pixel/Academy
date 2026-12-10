@@ -20,7 +20,13 @@ const plans=await import('../../src/app/api/learning-plans/route')
 const cohorts=await import('../../src/app/api/learning-cohorts/route')
 const finance=await import('../../src/app/api/learning-cohorts/finance/route')
 const financeView=(cohortId:string,key:'admissionId'|'enrollmentId',id:string)=>finance.GET(request('learning-cohorts/finance?'+new URLSearchParams({cohortId,[key]:id})))
+// The app-connection attestation is covered by the separate guarded route test.
+mock.module('@/lib/cohort-curriculum-qa',()=>({
+  curriculumPublicationQaIdentity:()=> 'isolated-postgres-fixture',
+  isMatchingCurriculumQaDatabase:async()=>true,
+}))
 const launch=await import('../../src/app/api/learning-cohorts/launch/route')
+const {publishPreparedCohortCurriculum}=await import('../../src/lib/cohort-curriculum-publication')
 const studentCohorts=await import('../../src/app/api/my/learning-cohorts/route')
 const readiness=await import('../../src/app/api/learning-cohorts/teaching-readiness/route')
 const lectureOptions=await import('../../src/app/api/learning-cohorts/lecture-options/route')
@@ -53,6 +59,9 @@ afterAll(async()=>{
     await raw.learningWaitingRegistration.deleteMany({where:{userId:{in:uid}}})
     await raw.learningCohortMember.deleteMany({where:{cohort:{programId:pid}}})
     await raw.lectureSeries.deleteMany({where:{programId:pid}})
+    await raw.enrollment.updateMany({where:{programId:pid,userId:{in:uid}},data:{cohortCurriculumVersionId:null}})
+    await raw.unit.deleteMany({where:{programId:pid,cohortCurriculumVersionId:{not:null}}})
+    await raw.cohortCurriculumVersion.deleteMany({where:{cohort:{programId:pid}}})
     await raw.learningCohort.deleteMany({where:{programId:pid}})
     await raw.programLearningPlan.deleteMany({where:{programId:{in:[pid,legacyPid]}}})
     await raw.payment.deleteMany({where:{admissionId:{in:ids}}})
@@ -230,7 +239,7 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   actor=admin
   expect((await decide('approve',3)).status).toBe(200)
   expect(await raw.enrollment.count({where:{programId:pid}})).toBe(0)
-  const runLaunch=(revision:number)=>launch.POST(request('learning-cohorts/launch','POST',{cohortId:c.id,revision}))
+  const runLaunch=(revision:number,curriculumVersionId?:string)=>launch.POST(request('learning-cohorts/launch','POST',{cohortId:c.id,revision,curriculumVersionId}))
   expect((await runLaunch(5)).status).toBe(409)
   // Move the approved fixture's date into the past without relying on wall-clock sleeps.
   await raw.learningCohort.update({where:{id:c.id},data:{scheduledStartAt:new Date(Date.now()-1000)}})
@@ -295,15 +304,42 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   expect((await runLaunch(5)).status).toBe(403)
   actor=admin
   await raw.admissionApplication.update({where:{id:ids[1]},data:{supervisorId:supervisor.id}})
-  const started=await runLaunch(5)
+  const {planRevision}=await raw.learningCohort.findUniqueOrThrow({where:{id:c.id},select:{planRevision:true}})
+  const older=await raw.cohortCurriculumVersion.create({data:{
+    id:crypto.randomUUID(),cohortId:c.id,planRevision:planRevision-1,revision:1,createdById:admin.id,
+    manifest:[],activatedAt:new Date(),
+  }})
+  const draftId=crypto.randomUUID(), versionId=crypto.randomUUID()
+  const content={
+    cohortId:c.id,programId:pid,semester:1,planRevision,requestId:draftId,acknowledgeCohort:true,reviewedExam:true,
+    title:'Cohort-only unit',summary:'Synthetic for launch',objectives:['Explain'],
+    content:[{heading:'One',body:'Synthetic text'}],
+    guide:{title:'Guide',overview:'Overview',objectives:['Explain'],keyTerms:['Scope'],
+      sections:[{title:'One',summary:'Summary',outcomes:['Describe']}],activities:['Practice'],discussionQuestions:['Explain?']},
+    exam:{title:'Assessment',passScore:60,questions:[1,2,3].map(i=>({
+      type:'MCQ',text:'Synthetic question '+i,options:['A','B'],correctAnswer:'0',points:10,
+    }))},
+  }
+  await raw.cohortCurriculumVersion.create({data:{
+    id:versionId,cohortId:c.id,planRevision,revision:2,createdById:admin.id,manifest:[{id:draftId,revision:1,payload:content}],
+  }})
+  await raw.$transaction(tx=>publishPreparedCohortCurriculum(tx,admin.id,{cohortId:c.id,versionId,planRevision,versionRevision:2}),
+    {isolationLevel:'Serializable'})
+  const beforeEditionLaunch=await beforeLaunch()
+  expect((await runLaunch(5)).status).toBe(409)
+  expect((await runLaunch(5,older.id)).status).toBe(409)
+  expect(await beforeLaunch()).toEqual(beforeEditionLaunch)
+  const started=await runLaunch(5,versionId)
   expect(started.status).toBe(200)
   const info=await started.json()
   expect(info.count).toBe(2)
   expect(await raw.program.findUniqueOrThrow({where:{id:pid},select:{academicApproved:true,academicReadinessStatus:true}})).toEqual({academicApproved:false,academicReadinessStatus:'NEEDS_PREPARATION'})
   expect(await raw.enrollment.count({where:{programId:legacyPid}})).toBe(0)
-  expect((await runLaunch(5)).status).toBe(200)
+  expect((await runLaunch(5,versionId)).status).toBe(200)
+  expect((await runLaunch(5,older.id)).status).toBe(409)
   const enrollments=await raw.enrollment.findMany({where:{programId:pid}})
   expect(enrollments).toHaveLength(2)
+  expect(enrollments.map(e=>e.cohortCurriculumVersionId)).toEqual([versionId,versionId])
   expect(enrollments.every(e=>e.status==='ACTIVE'&&e.createdAt.toISOString()===info.activatedAt)).toBe(true)
   // Admission workflow labels must not override the active enrollment used by the cohort roster.
   const admissionStatuses=await raw.admissionApplication.findMany({where:{id:{in:ids.slice(0,2)}},select:{id:true,status:true},orderBy:{id:'asc'}})
@@ -334,7 +370,7 @@ pgTest('deferred admissions remain unstarted until an eligible approved cohort i
   await finalizeAdmissionAfterSettlement(raw,ids[4],{source:'PAYMENT',resume:true})
   expect(await raw.learningWaitingRegistration.count({where:{admissionId:ids[4]}})).toBe(0)
   expect(await raw.enrollment.findUniqueOrThrow({where:{userId_programId:{userId:students[4].id,programId:pid}}}))
-    .toMatchObject({status:'ACTIVE',legacyBookAccess:true})
+    .toMatchObject({status:'ACTIVE',legacyBookAccess:true,cohortCurriculumVersionId:null})
 
 })
 
