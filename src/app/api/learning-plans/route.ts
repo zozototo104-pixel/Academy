@@ -204,7 +204,8 @@ export async function PATCH(req: NextRequest) {
       })
       if (result.count !== 1) return null
       if (input.action === 'approve' && !plan.progressiveMaterialsEnabled && usesProgressiveTeachingReadiness(plan)) await preserveLegacyStudyBooks(tx, plan.programId)
-      const decisionAction = input.action === 'return' ? RETURNED : input.action === 'reject' ? REJECTED : null
+      const decisionAction = input.action === 'return' ? RETURNED : input.action === 'reject' ? REJECTED
+        : input.action === 'approve' ? 'LEARNING_PLAN_APPROVED' : null
       await tx.auditLog.create({ data: {
         actorId: actor.id, actorName: actor.name, action: decisionAction ?? 'LEARNING_PLAN_UPDATED',
         entity: 'ProgramLearningPlan', entityId: plan.programId,

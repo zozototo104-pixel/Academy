@@ -50,3 +50,12 @@ test('historical scheduling audit displays the recorded date without inventing a
     action:'recommend',previousRevision:3,previousStatus:'COLLECTING',status:'RECOMMENDED',scheduledStartAt:at,
   }))).toEqual({previous:['الإصدار: 3','COLLECTING'],next:['RECOMMENDED',at],operation:'توصية',reason:null})
 })
+
+test('historic plan approval shows the recorded status and never a credential-like return reason',()=>{
+  expect(safeAuditProjection('LEARNING_PLAN_UPDATED', JSON.stringify({
+    action:'approve',previousRevision:3,nextRevision:4,previousStatus:'SUBMITTED',nextStatus:'APPROVED',
+  }))).toEqual({previous:['الإصدار: 3','SUBMITTED'],next:['الإصدار: 4','APPROVED'],operation:'اعتماد',reason:null})
+  expect(safeAuditProjection('LEARNING_PLAN_RETURNED', JSON.stringify({
+    action:'return',previousStatus:'SUBMITTED',nextStatus:'DRAFT',reason:'token=do-not-display',
+  }))).toEqual({previous:['SUBMITTED'],next:['DRAFT'],operation:'إعادة للتعديل',reason:null})
+})

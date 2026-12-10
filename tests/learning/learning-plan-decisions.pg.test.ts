@@ -19,6 +19,7 @@ let actor = admin
 mock.module('@/lib/db', () => ({ db: raw }))
 mock.module('@/lib/auth', () => ({ requireUser: async () => actor }))
 const route = await import('../../src/app/api/learning-plans/route')
+const { GET: sharedOverview } = await import('../../src/app/api/learning-shared-overview/route')
 const endpoint = 'http://localhost/api/learning-plans?programId=' + programId
 const patch = (revision: number, action: string, extra: object = {}) => route.PATCH(new NextRequest(endpoint,
   { method: 'PATCH', body: JSON.stringify({ programId, revision, action, ...extra }), headers: { 'content-type': 'application/json' } }))
@@ -79,6 +80,34 @@ pg('admin decisions bind to a submitted version, preserve the plan and notify it
   expect((await patch(4, 'submit')).status).toBe(200)
   actor = admin
   expect((await patch(5, 'approve')).status).toBe(200)
+  const decisionView = () => sharedOverview(new NextRequest('http://localhost/api/learning-shared-overview?programId=' + programId + '&kind=decisions'))
+  const readEvents = async () => {
+    const reply = await decisionView()
+    expect(reply.status).toBe(200)
+    const {audit:{events}} = await reply.json()
+    return events
+  }
+  const events = await readEvents()
+  expect(events).toHaveLength(3)
+  const event = (action:string) => events.find((row:{action:string}) => row.action === action)
+  expect(event('LEARNING_PLAN_RETURNED')).toMatchObject({
+    actorName:admin.name,operation:'إعادة للتعديل',reason:'حدّد ساعات اللقاء',
+    previous:['الإصدار: 1','SUBMITTED'],next:['الإصدار: 2','DRAFT'],
+  })
+  expect(event('LEARNING_PLAN_REJECTED')).toMatchObject({
+    actorName:admin.name,operation:'رفض الإصدار',reason:'المقترح الحالي لا يوضح الخطة العملية',
+    previous:['الإصدار: 3','SUBMITTED'],next:['الإصدار: 4','DRAFT'],
+  })
+  expect(event('LEARNING_PLAN_APPROVED')).toMatchObject({
+    actorName:admin.name,operation:'اعتماد',reason:null,
+    previous:['الإصدار: 5','SUBMITTED'],next:['الإصدار: 6','APPROVED'],
+  })
+  actor = assigned
+  expect(await readEvents()).toEqual(events)
+  actor = stranger
+  expect((await decisionView()).status).toBe(404)
+  actor = admin
+
   expect((await patch(6, 'reopen')).status).toBe(200)
   expect(await raw.program.findUniqueOrThrow({ where: { id: programId } })).toEqual(program)
 })

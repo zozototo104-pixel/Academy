@@ -3,6 +3,7 @@ export const overviewActions = {
   LEARNING_PLAN_POLICY_PROPOSED:'اقتراح سياسة التدريس',LEARNING_PLAN_POLICY_APPROVED:'اعتماد سياسة التدريس',LEARNING_PLAN_POLICY_RETURNED:'إعادة اقتراح السياسة',LEARNING_PLAN_POLICY_REJECTED:'رفض اقتراح السياسة',
   LEARNING_COHORT_LECTURER_PROPOSAL_PROPOSED:'اقتراح محاضر للدفعة', LEARNING_COHORT_LECTURER_PROPOSAL_APPROVED:'اعتماد محاضر للدفعة', LEARNING_COHORT_LECTURER_PROPOSAL_RETURNED:'إعادة اقتراح المحاضر', LEARNING_COHORT_LECTURER_PROPOSAL_REJECTED:'رفض اقتراح المحاضر',
   LEARNING_PLAN_CREATED:'إنشاء الخطة', LEARNING_PLAN_UPDATED:'تعديل الخطة', LEARNING_REGISTRATION_PUBLISHED:'نشر التسجيل',
+  LEARNING_PLAN_APPROVED:'اعتماد إصدار الخطة', LEARNING_PLAN_RETURNED:'إعادة إصدار الخطة للتعديل', LEARNING_PLAN_REJECTED:'رفض إصدار الخطة',
   LEARNING_DEFERRED_ENROLLMENT_CHANGED:'تغيير التسجيل المؤجل', LEARNING_LECTURER_ASSIGNED:'تكليف محاضر', LEARNING_LECTURER_REVOKED:'إلغاء تكليف محاضر',
   LEARNING_COHORT_CREATED:'إنشاء الدفعة', LEARNING_COHORT_UPDATED:'تحديث الدفعة', LEARNING_COHORT_ACTIVATED:'إطلاق الدراسة',
   LEARNING_COHORT_START_RECOMMENDED:'التوصية بموعد بدء الدفعة', LEARNING_COHORT_START_APPROVED:'اعتماد موعد بدء الدفعة',
@@ -13,6 +14,7 @@ export const overviewActions = {
 } as const
 export type OverviewAction = keyof typeof overviewActions
 export const decisionActions = [
+  'LEARNING_PLAN_APPROVED','LEARNING_PLAN_RETURNED','LEARNING_PLAN_REJECTED',
   'LEARNING_PLAN_POLICY_PROPOSED','LEARNING_PLAN_POLICY_APPROVED','LEARNING_PLAN_POLICY_RETURNED','LEARNING_PLAN_POLICY_REJECTED',
   'LEARNING_COHORT_AMENDMENT_PROPOSED','LEARNING_COHORT_AMENDMENT_APPROVED','LEARNING_COHORT_AMENDMENT_REJECTED','LEARNING_COHORT_AMENDMENT_RETURNED',
   'LEARNING_COHORT_LECTURER_PROPOSAL_PROPOSED','LEARNING_COHORT_LECTURER_PROPOSAL_APPROVED','LEARNING_COHORT_LECTURER_PROPOSAL_RETURNED','LEARNING_COHORT_LECTURER_PROPOSAL_REJECTED',
@@ -66,7 +68,12 @@ export function safeAuditProjection(action:OverviewAction,raw:string|null){
   const add=(target:string[],name:string,value:unknown)=>{if(typeof value==='number'&&Number.isSafeInteger(value)&&value>=0)target.push(name+': '+value)}
   add(previous,'الإصدار',r.previousRevision); add(next,'الإصدار',r.nextRevision??r.revision)
   if(typeof r.previousStatus==='string'&&statuses.has(r.previousStatus))previous.push(r.previousStatus)
-  if(typeof r.status==='string'&&statuses.has(r.status))next.push(r.status)
+  const returnedPlan=action==='LEARNING_PLAN_RETURNED'
+  const rejectedPlan=action==='LEARNING_PLAN_REJECTED'
+  const planDecision=returnedPlan||rejectedPlan||action==='LEARNING_PLAN_APPROVED'||
+    (action==='LEARNING_PLAN_UPDATED'&&r.action==='approve')
+  const nextStatus=planDecision?(r.nextStatus??r.status):r.status
+  if(typeof nextStatus==='string'&&statuses.has(nextStatus))next.push(nextStatus)
   const scheduledStartStamp=(
     action==='LEARNING_COHORT_START_RECOMMENDED'||action==='LEARNING_COHORT_START_APPROVED'||
     (action==='LEARNING_COHORT_UPDATED'&&(r.action==='recommend'||r.action==='approve'))
@@ -108,6 +115,8 @@ export function safeAuditProjection(action:OverviewAction,raw:string|null){
   }
   const directCohortLifecycle=action==='LEARNING_COHORT_UPDATED'&&(r.action==='reopen'||r.action==='cancel')
   const materialIntake=action==='LEARNING_MATERIAL_UPDATED'&&(r.action==='assignIntake'||r.action==='clearIntake')
-  return {operation:typeof r.action==='string'&&Object.hasOwn(changes,r.action)?changes[r.action]:null,previous,next,
-    reason:(supervision||materialIntake||directCohortLifecycle||action.startsWith('LEARNING_COHORT_LECTURER_PROPOSAL_')||action.startsWith('LEARNING_COHORT_AMENDMENT_')||action.startsWith('LEARNING_PLAN_POLICY_'))?safeReason(r.reason):null}
+  const operation=returnedPlan?'إعادة للتعديل':rejectedPlan?'رفض الإصدار':
+    typeof r.action==='string'&&Object.hasOwn(changes,r.action)?changes[r.action]:null
+  return {operation,previous,next,
+    reason:(returnedPlan||rejectedPlan||supervision||materialIntake||directCohortLifecycle||action.startsWith('LEARNING_COHORT_LECTURER_PROPOSAL_')||action.startsWith('LEARNING_COHORT_AMENDMENT_')||action.startsWith('LEARNING_PLAN_POLICY_'))?safeReason(r.reason):null}
 }
