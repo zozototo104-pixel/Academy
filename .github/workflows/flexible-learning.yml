@@ -127,9 +127,9 @@ jobs:
       LECTURES_ENABLED: 'true'
       BASE_REF: ${{ github.event.pull_request.base.sha || 'a2d1e474dae9bcf8591d5aafc411a82b74cc295e' }}
       RESTORE_REF: 4695e3891c74ff782147eddf64363d196c52daca
-      # Rehearsal only: includes scoped readiness and the first-start source guard.
+      # Rehearsal only: this pinned version also protects pre-cohort payout references.
       # Keep the separately scoped historical audience reference above.
-      RECOVERY_CANDIDATE_REF: 189adb43ced622f724c51bcaf23be07d34783368
+      RECOVERY_CANDIDATE_REF: 1eb655ad05ebc7b21828f89c4dab5a265e9093f5
     steps:
       - uses: actions/checkout@v4
         with:
@@ -253,6 +253,8 @@ jobs:
           mkdir -p "$recovery/tests/backup" "$recovery/tests/learning"
           cp tests/learning/learning-deferred.pg.test.ts "$recovery/tests/learning/"
           cmp tests/learning/learning-deferred.pg.test.ts "$recovery/tests/learning/learning-deferred.pg.test.ts"
+          cp tests/learning/learning-cohort-finance-rules.pg.test.ts "$recovery/tests/learning/"
+          cmp tests/learning/learning-cohort-finance-rules.pg.test.ts "$recovery/tests/learning/learning-cohort-finance-rules.pg.test.ts"
           cp tests/backup/upgrade-recovery-compatibility.pg.test.ts "$recovery/tests/backup/"
           cp "$RUNNER_TEMP/academy-base/upgrade-fixture.ts" "$recovery/"
           cd "$recovery"
@@ -262,7 +264,13 @@ jobs:
           bun upgrade-fixture.ts
           ACADEMY_UPGRADE_COHORT_PROOF=verify bun test --isolate tests/backup/upgrade-recovery-compatibility.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/academy-cohort-academics-restored.log"
           grep -F '(pass) candidate and recovery preserve official grades and semester readiness from persisted cohort scopes' "$RUNNER_TEMP/academy-cohort-academics-restored.log"
-          bun test --isolate tests/learning/cohort-guide-schedule-visibility.pg.test.ts tests/learning/learning-material-release.pg.test.ts tests/learning/learning-lecture-audience.pg.test.ts tests/learning/learning-cohort-finance-rules.pg.test.ts tests/learning/program-exam-current-source.pg.test.ts
+          bun test --isolate tests/learning/cohort-guide-schedule-visibility.pg.test.ts tests/learning/learning-material-release.pg.test.ts tests/learning/learning-lecture-audience.pg.test.ts tests/learning/program-exam-current-source.pg.test.ts
+          payout_log="$RUNNER_TEMP/academy-recovery-pre-cohort-payout.log"
+          bun test --isolate tests/learning/learning-cohort-finance-rules.pg.test.ts 2>&1 | tee "$payout_log"
+          # Fail if any required database case was omitted or skipped on the rollback application.
+          grep -F '(pass) pre-cohort payout records reserve the same normalized reference as cohort payouts' "$payout_log"
+          grep -F '(pass) pre-cohort and cohort writers cannot concurrently document the same reference' "$payout_log"
+          grep -F '(pass) pre-cohort settlement respects historical audit-only payout references' "$payout_log"
           verify_waiting_and_finance restored
           verify_launch_source_guard restored
           echo "Previous application verified on the disposable upgraded database; no authorization to redeploy."
