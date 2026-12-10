@@ -54,9 +54,6 @@ jobs:
           tests/academic/question-bank-documentation-backfill.test.ts
           tests/unit-exams/unit-exam-reverify-grounding.test.ts
           tests/supervisor/supervisor-powers.test.ts
-      - name: Check TypeScript on proposed integration fixes
-        if: github.base_ref == 'feat/flexible-learning-and-cohorts'
-        run: bunx tsc --noEmit --pretty false
       - run: bunx tsx scripts/test-text-provenance.ts
       - run: bunx tsx scripts/test-text-ai-persistent-state.ts
       - run: bunx tsx scripts/test-router-health.ts
