@@ -57,7 +57,7 @@ mock.module('@/lib/student-reminders', () => ({ processDailyReminders: async () 
 mock.module('@/lib/student-follow-up', () => ({ processInactivityFollowUps: async () => {
   healthCalls.push('follow-up')
   if (followUpFails) throw new Error('synthetic follow-up outage')
-  return { checked: 0, sent: 0, needsIntervention: 0, returned: 0 }
+  return { checked: 0, sent: 0, failed: 0, needsIntervention: 0, returned: 0 }
 } }))
 mock.module('@/lib/outbox', () => ({ dispatchOutboxBatch: async () => {
   healthCalls.push('dispatch')
@@ -79,13 +79,15 @@ mock.module('@/lib/lifecycle-scans', () => ({ scanDeadlineWarnings: async () => 
 mock.module('@/lib/learning-material-alerts', () => ({ scanOverdueLearningMaterials: async () => {
   return { notified: 0, errors: 0, busy: false }
 } }))
+const assignmentCutoffAges: number[] = []
 let gradingNoticeLoadFails = false
 let unitExamGradingLoadFails = false
 let programExamGradingLoadFails = false
 mock.module('@/lib/learning-assignment-grading-notices', () => ({
   assignmentGradingCutoff: (setting: string | undefined, now: Date) => setting === '2' ? new Date(now.getTime() - 172_800_000) : setting === '7' ? new Date(now.getTime() - 604_800_000) : null,
-  scanAssignmentGradingNotices: async () => {
+  scanAssignmentGradingNotices: async (_db: unknown, now: Date, cutoff: Date) => {
     healthCalls.push('assignmentGradingNotices')
+    assignmentCutoffAges.push(now.getTime() - cutoff.getTime())
     if (gradingNoticeLoadFails) throw Error('synthetic assignment scan outage')
     return { notified: 0, errors: 0, busy: false }
   },
@@ -176,11 +178,54 @@ test('the authorized lifecycle defaults unconfigured assignment and exam grading
 })
 
 let resultNoticeLoadFails = false
-mock.module('@/lib/learning-result-recommendation-notices', () => ({ scanUnnotifiedResultRecommendations: async () => {
-  healthCalls.push('resultRecommendationNotices')
-  if (resultNoticeLoadFails) throw Error('synthetic recommendation scan outage')
-  return { notices: 0, errors: 0, busy: false }
-} }))
+const recommendationCutoffAges: number[] = []
+mock.module('@/lib/learning-result-recommendation-notices', () => ({
+  scanUnnotifiedResultRecommendations: async () => {
+    healthCalls.push('resultRecommendationNotices')
+    if (resultNoticeLoadFails) throw Error('synthetic recommendation scan outage')
+    return { notices: 0, errors: 0, busy: false }
+  },
+  scanOverdueResultRecommendations: async (_db: unknown, now: Date, cutoff: Date) => {
+    recommendationCutoffAges.push(now.getTime() - cutoff.getTime())
+    return { notices: 0, errors: 0, busy: false }
+  },
+}))
+
+test('overdue recommendation follow-up stays off without its own setting and leaves the grading cutoff unchanged', async () => {
+  const grading = process.env.AACT_ASSIGNMENT_GRADING_ALERT_DAYS
+  const followUp = process.env.AACT_RESULT_RECOMMENDATION_FOLLOWUP_DAYS
+  const secret = process.env.CRON_SECRET
+  process.env.CRON_SECRET = 'fixture-secret'
+  const url = 'http://x/api/cron/academic-lifecycle'
+  const request = () => new NextRequest(url, { headers: { authorization: 'Bearer fixture-secret' } })
+  const before = recommendationCutoffAges.length
+  const beforeGrading = assignmentCutoffAges.length
+  try {
+    delete process.env.AACT_ASSIGNMENT_GRADING_ALERT_DAYS
+    delete process.env.AACT_RESULT_RECOMMENDATION_FOLLOWUP_DAYS
+    const unconfigured = await lifecycleRoute.GET(request())
+    expect(unconfigured.status).toBe(200)
+    expect(await unconfigured.json()).toMatchObject({ overdueResultRecommendationNotices: null })
+    expect(recommendationCutoffAges).toHaveLength(before)
+    expect(healthDb.setting.values.has('CRON_STATUS:academic-lifecycle:overdueResultRecommendationNotices')).toBe(false)
+
+    process.env.AACT_RESULT_RECOMMENDATION_FOLLOWUP_DAYS = '2'
+    expect((await lifecycleRoute.GET(new NextRequest(url))).status).toBe(401)
+    expect(recommendationCutoffAges).toHaveLength(before)
+    const configured = await lifecycleRoute.GET(request())
+    expect(configured.status).toBe(200)
+    expect(await configured.json()).toMatchObject({ overdueResultRecommendationNotices: { notices: 0 } })
+    expect(recommendationCutoffAges.slice(before)).toEqual([172_800_000])
+    expect(assignmentCutoffAges.slice(beforeGrading)).toEqual([604_800_000, 604_800_000])
+  } finally {
+    if (grading === undefined) delete process.env.AACT_ASSIGNMENT_GRADING_ALERT_DAYS
+    else process.env.AACT_ASSIGNMENT_GRADING_ALERT_DAYS = grading
+    if (followUp === undefined) delete process.env.AACT_RESULT_RECOMMENDATION_FOLLOWUP_DAYS
+    else process.env.AACT_RESULT_RECOMMENDATION_FOLLOWUP_DAYS = followUp
+    if (secret === undefined) delete process.env.CRON_SECRET
+    else process.env.CRON_SECRET = secret
+  }
+})
 
 test('an authorized lifecycle reports recommendation scan failures without weakening cron auth', async () => {
   process.env.CRON_SECRET = 'fixture-secret'
