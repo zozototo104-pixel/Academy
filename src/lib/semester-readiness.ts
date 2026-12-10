@@ -1,4 +1,5 @@
 import { db } from '@/lib/db'
+import { getAcademicCohortScope } from '@/lib/cohort-curriculum-scope'
 
 /**
  * FREEZE EXCEPTION — APPROVED BY THE OWNER 2026-11-05 (documented in
@@ -99,15 +100,19 @@ function passedScore(score: number | null | undefined, max: number | null | unde
 export async function calculateSemesterReadiness(userId: string, programId: string, semester: number) {
   const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId, programId } } })
   const readySemesters = parseJsonArray(enrollment?.examReadiness).map((x) => Number(x)).filter(Boolean)
+  // Owner-requested curriculum isolation: academic requirements follow the
+  // immutable enrollment pin, not current membership or material availability.
+  // The common curriculum, grading thresholds and first-semester lock stay intact.
+  const scope = await getAcademicCohortScope(db, userId, programId)
 
   const [units, assignments] = await Promise.all([
     db.unit.findMany({
-      where: { programId, semester },
+      where: { programId, semester, ...scope.unit },
       include: { exam: { select: { id: true, title: true, passScore: true } } },
       orderBy: { order: 'asc' },
     }),
     db.programAssignment.findMany({
-      where: { programId, semester, status: 'PUBLISHED' },
+      where: { programId, semester, status: 'PUBLISHED', ...scope.assignment },
       select: {
         id: true,
         title: true,
@@ -185,6 +190,8 @@ export async function markSemesterReady(userId: string, programId: string, semes
   if (!Number.isInteger(semester) || semester < 1 || (program?.semestersCount != null && semester > program.semestersCount)) {
     throw new Error('INVALID_SEMESTER')
   }
+  // Reject a corrupt or unactivated pin before writing a readiness marker.
+  if (enrollment.cohortCurriculumVersionId) await getAcademicCohortScope(db, userId, programId)
   const ready = new Set(parseJsonArray(enrollment.examReadiness).map((x) => Number(x)).filter(Boolean))
   ready.add(semester)
   await db.enrollment.update({
