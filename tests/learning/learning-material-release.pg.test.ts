@@ -3,6 +3,7 @@ import { PrismaClient } from '@prisma/client'
 import { mkdir, writeFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { NextRequest } from 'next/server'
+import { safeAuditProjection } from '@/lib/learning-overview-policy'
 
 const databaseUrl = process.env.FLEXIBLE_LEARNING_TEST_DB
 if (databaseUrl) {
@@ -22,6 +23,7 @@ mock.module('@/lib/bootstrap', () => ({ ensureCoreSeed: async () => {} }))
 mock.module('@/lib/auth', () => ({ requireUser: async () => { if (anonymous) throw Error('UNAUTHORIZED'); return actor }, getCurrentUser: async () => anonymous ? null : actor }))
 const plans = await import('../../src/app/api/learning-plans/route')
 const materials = await import('../../src/app/api/learning-materials/route')
+const { GET: overview } = await import('../../src/app/api/learning-shared-overview/route')
 const catalog = await import('../../src/app/api/programs/route')
 const file = await import('../../src/app/api/books/[id]/file/route')
 const download = await import('../../src/app/api/books/[id]/download/route')
@@ -231,6 +233,36 @@ pgTest('receipt, confirmation and release have independent effects on catalog an
   }
   actor=admin
   expect((await patch('withdraw',4)).status).toBe(200)
+  const audit = await db.auditLog.findMany({
+    where:{entityId:prefix,entity:'LearningMaterialMilestone',action:'LEARNING_MATERIAL_UPDATED'},
+    select:{details:true},
+  })
+  const events = audit.map(event=>JSON.parse(event.details ?? '{}'))
+  const releaseEvent = events.find(event=>event.action==='release'&&event.previousRevision===3)
+  const withdrawEvent = events.find(event=>event.action==='withdraw'&&event.previousRevision===4)
+  expect(releaseEvent).toMatchObject({previousReleasedAt:null,previousReleaseCohortId:null,nextRevision:4,releaseCohortId:cohortId})
+  expect(withdrawEvent).toMatchObject({previousReleasedAt:releaseEvent.releasedAt,previousReleaseCohortId:cohortId,nextRevision:5,releasedAt:null,releaseCohortId:null})
+  expect(safeAuditProjection('LEARNING_MATERIAL_UPDATED',JSON.stringify(releaseEvent))).toMatchObject({
+    previous:['الإصدار: 3','CONFIRMED','غير متاحة'],
+    next:['الإصدار: 4','متاحة لدفعة محددة',releaseEvent.releasedAt],
+    operation:'إتاحة المادة',
+  })
+  const projection=safeAuditProjection('LEARNING_MATERIAL_UPDATED',JSON.stringify(withdrawEvent))
+  expect(projection).toMatchObject({
+    previous:['الإصدار: 4','CONFIRMED','متاحة لدفعة محددة',releaseEvent.releasedAt],
+    next:['الإصدار: 5','غير متاحة'],
+    operation:'سحب الإتاحة',
+  })
+  expect(JSON.stringify(projection)).not.toContain(cohortId)
+  actor=supervisor
+  const auditView=await overview(request('/api/learning-shared-overview?programId='+pid+'&action=LEARNING_MATERIAL_UPDATED'))
+  expect(auditView.status).toBe(200)
+  const {audit:{events:shown}}=await auditView.json()
+  const displayed=shown.find((event:{operation:string})=>event.operation==='سحب الإتاحة')
+  expect(displayed).toMatchObject(projection)
+  expect(JSON.stringify(displayed)).not.toContain(cohortId)
+
+
   actor=first
   expect(await books()).toEqual([])
   await checkFile(bookId,404)

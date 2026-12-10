@@ -34,3 +34,12 @@ test('material handoff audit shows only approved labels, revisions and sanitized
   })
   expect(safeAuditProjection('LEARNING_MATERIAL_UPDATED',JSON.stringify({...event,action:'clearIntake',reason:'token=internal'})).reason).toBeNull()
 })
+
+test('material availability audit distinguishes recorded scope from missing historical state',()=>{
+  const at='2030-01-01T10:00:00.000Z'
+  const event={action:'release',previousRevision:3,releasedAt:at,releaseCohortId:null,providerUrl:'https://secret.example'}
+  const carry=safeAuditProjection('LEARNING_MATERIAL_UPDATED',JSON.stringify(event))
+  expect(carry).toEqual({previous:['الإصدار: 3'],next:['متاحة للبرنامج',at],operation:'إتاحة المادة',reason:null})
+  const unknown=safeAuditProjection('LEARNING_MATERIAL_UPDATED',JSON.stringify({action:'withdraw',previousReleasedAt:'malformed',releasedAt:null,releaseCohortId:null}))
+  expect(unknown).toEqual({previous:[],next:['غير متاحة'],operation:'سحب الإتاحة',reason:null})
+})

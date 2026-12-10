@@ -82,6 +82,17 @@ export function safeAuditProjection(action:OverviewAction,raw:string|null){
     for(const [target,obj] of [[previous,record(r.before)],[next,record(r.proposed)]] as const)
       for(const key of ['teachingMode','contentPolicy']){const v=obj[key];if(typeof v==='string'&&allowed.has(v))target.push(v)}
   }
+  if(action==='LEARNING_MATERIAL_UPDATED'&&(r.action==='release'||r.action==='withdraw')){
+    const addAvailability=(target:string[],released:unknown,cohortId:unknown)=>{
+      if(released===null){target.push('غير متاحة');return}
+      const at=safeTime(released)
+      if(!at)return
+      // Present the scope, never its identifier. Missing history stays unknown.
+      target.push(cohortId===null?'متاحة للبرنامج':typeof cohortId==='string'&&cohortId.length?'متاحة لدفعة محددة':'متاحة',at)
+    }
+    addAvailability(previous,r.previousReleasedAt,r.previousReleaseCohortId)
+    addAvailability(next,r.releasedAt,r.releaseCohortId)
+  }
   const supervision=action==='LEARNING_COHORT_SUPERVISION_CHANGED'
   if(supervision){
     for(const [target,name] of [[previous,r.previousName],[next,r.nextName]] as const) {

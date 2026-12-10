@@ -164,7 +164,11 @@ export async function PATCH(req:NextRequest){
       else data={dueAt:input.dueAt}
       const updated=await tx.learningMaterialMilestone.updateMany({where:{id:row.id,revision:input.revision,status:row.status},data:{...data,revision:{increment:1}}})
       if(updated.count!==1)throw new MaterialError('تغيرت المادة؛ حدّث الصفحة',409)
-      await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,action:'LEARNING_MATERIAL_UPDATED',entity:'LearningMaterialMilestone',entityId:row.id,details:JSON.stringify({action:input.action,previousStatus:row.status,previousRevision:row.revision,...data})}})
+      const availabilityBefore=input.action==='release'||input.action==='withdraw'
+        ? {previousReleasedAt:row.releasedAt,previousReleaseCohortId:row.releaseCohortId}
+        : {}
+      await tx.auditLog.create({data:{actorId:actor.id,actorName:actor.name,action:'LEARNING_MATERIAL_UPDATED',entity:'LearningMaterialMilestone',entityId:row.id,
+        details:JSON.stringify({action:input.action,previousStatus:row.status,previousRevision:row.revision,nextRevision:row.revision+1,...availabilityBefore,...data})}})
       const title=input.action==='release'?'إتاحة المادة للطلاب':input.action==='withdraw'?'سحب إتاحة المادة':input.action==='receive'?'مادة مستلمة للمراجعة':input.action==='confirm'?'تم تأكيد استلام المادة':input.action==='reopen'?'إعادة طلب المادة':'تغيير موعد تسليم المادة'
       await notifyLearningStaff(tx,row.plan.supervisorId,title,'برنامج «'+row.plan.program.titleAr+'» — مادة «'+row.title+'». راجع جدول التسليم.')
       if(permittedIntake)return {id:row.id,revision:input.revision+1,status:'RECEIVED'}
