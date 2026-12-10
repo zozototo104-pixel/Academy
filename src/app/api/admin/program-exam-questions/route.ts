@@ -7,6 +7,8 @@ import { emailExamPublished } from '@/lib/mailer'
 import { getSetting } from '@/lib/settings'
 import { cognitivePolicyArabicMessage, validateCognitiveDistribution } from '@/lib/exam-cognitive-policy'
 import { validateProgramExamPublicationReadiness } from '@/lib/program-exam-publication-readiness'
+import { lockProgramExamAssembly, staleDraftQuestionSourceCount } from '@/lib/program-exam-current-book-scope'
+import type { Prisma } from '@prisma/client'
 import {
   detectDistractorRationaleContradictions,
   detectExamDistractorRationaleContradictions,
@@ -373,55 +375,10 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    let result: { count: number }
-    let totalQ = 0
-    if (rationaleOverrideDetail) {
-      // Atomic publish + mandatory override audit: if auditLog insert fails,
-      // neither the pending questions nor the exam status are committed.
-      const txResult = await db.$transaction(async (tx) => {
-        for (const q of pendingQuestions) {
-          await tx.programQuestion.update({
-            where: { id: q.id },
-            data: {
-              status: 'PUBLISHED',
-              text: cleanInternalExamMeta(q.text, 3000),
-              options: cleanOptions(q.options),
-              modelAnswer: q.modelAnswer ? cleanInternalExamMeta(q.modelAnswer, 4000) : q.modelAnswer,
-              sourceEvidence: q.sourceEvidence ? cleanInternalExamMeta(q.sourceEvidence, 2500) : q.sourceEvidence,
-              approvedBy: admin.id,
-              approvedAt: new Date(),
-              rejectedReason: null,
-            },
-          })
-        }
-        const txPublishedQuestions = await tx.programQuestion.findMany({ where: { examId, status: 'PUBLISHED' }, select: { points: true } })
-        const txTotalPoints = txPublishedQuestions.reduce((s, q) => s + q.points, 0)
-        const txTotalQ = txPublishedQuestions.length
-        await tx.programExam.update({
-          where: { id: examId },
-          data: {
-            status: 'READY',
-            totalPoints: txTotalPoints,
-            durationMin: Math.max(120, Math.min(240, Math.round(txTotalQ * 2))),
-          },
-        })
-        await tx.auditLog.create({
-          data: {
-            actorId: admin.id || null,
-            actorName: admin.name || 'النظام',
-            action: 'OVERRIDE_DISTRACTOR_RATIONALE',
-            entity: 'ProgramExam',
-            entityId: examId,
-            details: rationaleOverrideDetail,
-          },
-        })
-        return { count: pendingQuestions.length, totalQ: txTotalQ }
-      })
-      result = { count: txResult.count }
-      totalQ = txResult.totalQ
-    } else {
-      for (const q of pendingQuestions) {
-        await db.programQuestion.update({
+    type PublicationDb = Pick<Prisma.TransactionClient, 'programExam' | 'programQuestion' | 'auditLog'>
+    const writePublication = async (client: PublicationDb, pending: typeof pendingQuestions) => {
+      for (const q of pending) {
+        await client.programQuestion.update({
           where: { id: q.id },
           data: {
             status: 'PUBLISHED',
@@ -435,11 +392,10 @@ export async function POST(req: NextRequest) {
           },
         })
       }
-      result = { count: pendingQuestions.length }
-      const publishedQuestions = await db.programQuestion.findMany({ where: { examId, status: 'PUBLISHED' }, select: { points: true } })
-      const totalPoints = publishedQuestions.reduce((s, q) => s + q.points, 0)
-      totalQ = publishedQuestions.length
-      await db.programExam.update({
+      const publishedQuestions = await client.programQuestion.findMany({ where: { examId, status: 'PUBLISHED' }, select: { points: true } })
+      const totalPoints = publishedQuestions.reduce((sum, q) => sum + q.points, 0)
+      const totalQ = publishedQuestions.length
+      await client.programExam.update({
         where: { id: examId },
         data: {
           status: 'READY',
@@ -447,7 +403,52 @@ export async function POST(req: NextRequest) {
           durationMin: Math.max(120, Math.min(240, Math.round(totalQ * 2))),
         },
       })
+      if (rationaleOverrideDetail) {
+        // Keep the existing mandatory override audit in the same transaction.
+        await client.auditLog.create({
+          data: {
+            actorId: admin.id || null,
+            actorName: admin.name || 'النظام',
+            action: 'OVERRIDE_DISTRACTOR_RATIONALE',
+            entity: 'ProgramExam',
+            entityId: examId,
+            details: rationaleOverrideDetail,
+          },
+        })
+      }
+      return { ok: true as const, count: pending.length, totalQ }
     }
+
+    const verifyDraftSources = exam.generatedBy === 'AI' && exam.status !== 'READY'
+    const publication = verifyDraftSources || rationaleOverrideDetail
+      ? await db.$transaction(async tx => {
+        if (!verifyDraftSources) return writePublication(tx, pendingQuestions)
+        await lockProgramExamAssembly(tx, examId)
+        await tx.$queryRaw`SELECT id FROM "ProgramExam" WHERE id = ${examId} FOR UPDATE`
+        const state = await tx.programExam.findUnique({ where: { id: examId }, select: { status: true, generatedBy: true, semester: true, programId: true } })
+        if (!state || state.status !== exam.status || state.generatedBy !== exam.generatedBy ||
+            state.semester !== exam.semester || state.programId !== exam.programId) {
+          return { ok: false as const, rejected: NextResponse.json({ error: 'تغيّر الامتحان أثناء المراجعة. حدّث الصفحة ثم أعد المراجعة.', code: 'PROGRAM_EXAM_DRAFT_CHANGED' }, { status: 409 }) }
+        }
+        await tx.$queryRaw`SELECT id FROM "ProgramQuestion" WHERE "examId" = ${examId} ORDER BY id FOR UPDATE`
+        const fresh = await tx.programQuestion.findMany({ where: { examId, status: { not: 'REJECTED' } } })
+        const reviewed = new Map(publicationCandidates.map(question => [question.id, JSON.stringify(question)]))
+        if (fresh.length !== reviewed.size || fresh.some(question => reviewed.get(question.id) !== JSON.stringify(question))) {
+          return { ok: false as const, rejected: NextResponse.json({ error: 'تغيّرت أسئلة الامتحان أثناء المراجعة. حدّث الصفحة ثم أعد المراجعة.', code: 'PROGRAM_EXAM_DRAFT_CHANGED' }, { status: 409 }) }
+        }
+        const stale = await staleDraftQuestionSourceCount(tx, exam.programId, exam.semester, fresh)
+        if (stale > 0) {
+          return { ok: false as const, rejected: NextResponse.json({
+            error: `${stale} من أسئلة الامتحان مرتبطة بمصدر كتاب سابق أو غير صالح. راجعها قبل النشر.`,
+            code: 'PROGRAM_EXAM_BOOK_SOURCE_CHANGED',
+          }, { status: 409 }) }
+        }
+        return writePublication(tx, fresh.filter(question => question.status === 'PENDING_REVIEW'))
+      }, { maxWait: 15_000, timeout: 20_000 })
+      : await writePublication(db, pendingQuestions)
+    if (!publication.ok) return publication.rejected
+    const result = publication
+    const { totalQ } = result
     const publishedExam = await db.programExam.findUnique({
       where: { id: examId },
       select: { id: true, status: true, totalPoints: true, durationMin: true },
