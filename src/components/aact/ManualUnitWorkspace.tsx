@@ -1,6 +1,6 @@
 'use client'
 
-import {useEffect,useId,useRef,useState,type ComponentProps} from 'react'
+import {useEffect,useId,useRef,useState,type ComponentProps,type ReactNode} from 'react'
 import type {ManualUnitPackage} from '@/lib/manual-unit-package'
 import {api,useAppStore} from '@/lib/store'
 import {Button} from '@/components/ui/button'
@@ -123,7 +123,7 @@ type CurriculumUnitContents=CurriculumUnitIndex&Pick<ManualUnitPackage,'summary'
 type ReviewLoad<T>={key:string;data?:T;error?:string}
 const listText=(items:string[])=><ul className="list-inside list-disc">{items.map((text,i)=><li key={i}>{text}</li>)}</ul>
 
-function SavedCurriculumReview({cohortId,version,onClose}:{cohortId:string;version:CurriculumReceipt;onClose:()=>void}){
+function SavedCurriculumReview({cohortId,version,onClose,publication}:{cohortId:string;version:CurriculumReceipt;onClose:()=>void;publication?:ReactNode}){
   const [index,setIndex]=useState<ReviewLoad<CurriculumUnitIndex[]>|null>(null)
   const [selected,setSelected]=useState('')
   const [detail,setDetail]=useState<ReviewLoad<CurriculumUnitContents>|null>(null)
@@ -158,6 +158,7 @@ function SavedCurriculumReview({cohortId,version,onClose}:{cohortId:string;versi
     <p>هذه نسخة محفوظة للقراءة فقط. عرضها لا ينشر المحتوى ولا يغيّر الدرجات.</p>
     {!currentIndex&&<p role="status">جارٍ تحميل قائمة الوحدات…</p>}
     {currentIndex?.error&&<p role="alert">{currentIndex.error}</p>}
+    {!!currentIndex?.data?.length&&publication}
     {currentIndex?.data&&<label className={fieldClass}>وحدة الإصدار المحفوظ
       <select className={selectClass} value={selected} onChange={event=>setSelected(event.target.value)}>
         <option value="">اختر وحدة للمراجعة</option>
@@ -192,20 +193,57 @@ function SavedCurriculumReview({cohortId,version,onClose}:{cohortId:string;versi
   </section>
 }
 
+function PublishSavedEdition({cohortId,version,onPublished}:{cohortId:string;version:CurriculumReceipt;onPublished:(id:string,activatedAt:string)=>void}){
+  const [enabled,setEnabled]=useState(false)
+  const [confirmed,setConfirmed]=useState(false)
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState('')
+  const endpoint='/api/admin/cohort-curriculum/publish'
+  useEffect(()=>{
+    let current=true
+    api<{canPublish?:boolean}>(endpoint+'?'+new URLSearchParams({cohortId})).then(result=>{
+      if(current)setEnabled(result.canPublish===true)
+    }).catch(()=>{})
+    return()=>{current=false}
+  },[cohortId,version.id])
+  if(!enabled)return null
+  async function publish(){
+    setBusy(true);setError('')
+    try{
+      const result=await api<{version:{id:string;activatedAt:string}}>(endpoint,{
+        method:'POST',body:JSON.stringify({cohortId,versionId:version.id,planRevision:version.planRevision,versionRevision:version.revision}),
+      })
+      if(result.version?.id!==version.id||!result.version.activatedAt)throw new Error('تعذر تأكيد نشر الإصدار؛ أعد تحميل الحالة.')
+      onPublished(version.id,result.version.activatedAt)
+    }catch(e){setError(e instanceof Error?e.message:'تعذر نشر الإصدار')}
+    finally{setBusy(false)}
+  }
+  return <div className="space-y-2">
+    <label className="flex items-center gap-2"><input type="checkbox" checked={confirmed} disabled={busy} onChange={event=>setConfirmed(event.target.checked)}/> أؤكد النشر لهذه الدفعة التجريبية فقط</label>
+    <Button type="button" variant="outline" disabled={busy||!confirmed} onClick={()=>void publish()}>اعتماد نشر الإصدار {version.revision} على المعاينة</Button>
+    <p className="text-xs">يُحضّر هذا الإصدار لهذه الدفعة فقط. لا يبدأ تسجيل أي طالب حتى قرار الإطلاق المنفصل.</p>
+    {error&&<p role="alert">{error}</p>}
+  </div>
+}
+
 function CurriculumReceipts({cohortId,versions,planRevision}:{cohortId:string;versions:CurriculumReceipt[];planRevision:number}){
   const [versionId,setVersionId]=useState('')
-  const activeVersion=versions.find(version=>version.id===versionId)
+  const [localPublications,setLocalPublications]=useState<Record<string,string>>({})
+  const receipts=versions.map(version=>({...version,activatedAt:localPublications[version.id]??version.activatedAt}))
+  const activeVersion=receipts.find(version=>version.id===versionId)
   return <section aria-label="إصدارات المنهج المحفوظة" className="min-w-0 space-y-2 rounded-lg border p-3">
     <h4 className="font-black">إصدارات المنهج المحفوظة</h4>
     {versions.length===0
       ?<p className="text-sm text-slate-600">لا توجد إصدارات منهج محفوظة لهذه الدفعة.</p>
       :<><p className="text-sm text-slate-600">أحدث عشرة إصدارات محفوظة لهذه الدفعة.</p>
-        <ul className="space-y-1 text-sm">{versions.map(v=><li key={v.id} className="flex min-w-0 flex-wrap gap-x-3 gap-y-1 rounded-md border p-2">
+        <ul className="space-y-1 text-sm">{receipts.map(v=><li key={v.id} className="flex min-w-0 flex-wrap gap-x-3 gap-y-1 rounded-md border p-2">
           <strong>الإصدار {v.revision}</strong><span>الخطة {v.planRevision}{v.planRevision!==planRevision?' (خطة مختلفة عن الخطة الحالية)':''}</span>
           <span>{v.activatedAt?'سبق تفعيله':'غير منشور'}</span><time dateTime={v.createdAt}>{new Date(v.createdAt).toLocaleDateString('ar')}</time>
           <Button type="button" variant="outline" className="h-auto min-h-10 max-w-full whitespace-normal" onClick={()=>setVersionId(v.id)}>عرض محتوى الإصدار {v.revision}</Button>
         </li>)}</ul></>}
-    {activeVersion&&<SavedCurriculumReview key={activeVersion.id} cohortId={cohortId} version={activeVersion} onClose={()=>setVersionId('')}/>}
+    {activeVersion&&<SavedCurriculumReview key={activeVersion.id} cohortId={cohortId} version={activeVersion} onClose={()=>setVersionId('')} publication={!activeVersion.activatedAt&&activeVersion.planRevision===planRevision
+      ?<PublishSavedEdition key={activeVersion.id} cohortId={cohortId} version={activeVersion}
+        onPublished={(id,activatedAt)=>setLocalPublications(previous=>({...previous,[id]:activatedAt}))}/>:null}/>}
   </section>
 }
 export function ManualUnitWorkspace({cohortOnly=false}:{cohortOnly?:boolean}){

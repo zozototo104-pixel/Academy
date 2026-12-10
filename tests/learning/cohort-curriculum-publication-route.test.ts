@@ -9,7 +9,12 @@ let admin = true
 let transactions = 0
 let writes = 0
 let replayed = false
-const tx = { $queryRaw: async () => [current] }
+const tx = { $queryRaw: async () => [current],
+  learningCohort: { findUnique: async () => ({ id: 'fixture-cohort', planRevision: 2, status: 'COLLECTING', activatedAt: null,
+    plan: { revision: 2, status: 'APPROVED', teachingMode: 'HUMAN_LED' } }) },
+  cohortCurriculumVersion: { findMany: async () => [{ id: 'old-edition', revision: 1, planRevision: 1 },
+    { id: versionId, revision: 2, planRevision: 2 }] },
+}
 mock.module('@/lib/auth', () => ({ requireAdmin: async () => {
   if (!admin) throw new Error('UNAUTHORIZED')
   return { id: 'fixture-admin' }
@@ -30,7 +35,7 @@ mock.module('@/lib/cohort-curriculum-publication', () => ({
   },
 }))
 
-const { POST } = await import('../../src/app/api/admin/cohort-curriculum/publish/route')
+const { GET, POST } = await import('../../src/app/api/admin/cohort-curriculum/publish/route')
 const request = (planRevision = 1) => new NextRequest('http://localhost/api/admin/cohort-curriculum/publish', {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
     cohortId: 'fixture-cohort', versionId, planRevision, versionRevision: 2,
@@ -65,6 +70,10 @@ test('publication is opt-in and reaches its writer only for the approved preview
     expect(stored.headers.get('cache-control')).toContain('no-store')
     replayed = true
     expect((await POST(request())).status).toBe(200)
+    expect(writes).toBe(1)
+    const check = await GET(new NextRequest('http://localhost/api/admin/cohort-curriculum/publish?cohortId=fixture-cohort'))
+    expect(await check.json()).toEqual({ enabled: true, requiresEdition: true, canPublish: false,
+      versions: [{ id: versionId, revision: 2, planRevision: 2 }] })
     expect(writes).toBe(1)
   } finally {
     keys.forEach((key, i) => {

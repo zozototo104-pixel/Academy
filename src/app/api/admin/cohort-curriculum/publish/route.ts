@@ -18,6 +18,38 @@ const inputSchema = z.object({
 const reply = (body: unknown, status: number) =>
   NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } })
 
+export async function GET(request: NextRequest) {
+  const disabled = { enabled: false, requiresEdition: false, canPublish: false, versions: [] }
+  try {
+    await requireAdmin()
+    const identity = curriculumPublicationQaIdentity()
+    if (!identity) return reply(disabled, 200)
+    const cohortId = z.string().trim().min(1).max(128).safeParse(request.nextUrl.searchParams.get('cohortId'))
+    if (!cohortId.success) return reply({ error: 'حدّد الدفعة' }, 400)
+    return await db.$transaction(async tx => {
+      if (!await isMatchingCurriculumQaDatabase(tx, identity)) return reply(disabled, 200)
+      const cohort = await tx.learningCohort.findUnique({
+        where: { id: cohortId.data },
+        select: { id: true, planRevision: true, status: true, activatedAt: true,
+          plan: { select: { revision: true, status: true, teachingMode: true } } },
+      })
+      if (!cohort) return reply({ error: 'الدفعة غير موجودة' }, 404)
+      const published = await tx.cohortCurriculumVersion.findMany({
+        where: { cohortId: cohort.id, activatedAt: { not: null } },
+        select: { id: true, revision: true, planRevision: true }, orderBy: { revision: 'desc' },
+      })
+      const current = cohort.planRevision === cohort.plan.revision && cohort.plan.status === 'APPROVED'
+      const versions = current ? published.filter(v => v.planRevision === cohort.planRevision) : []
+      return reply({ enabled: true, requiresEdition: published.length > 0, versions,
+        canPublish: current && !cohort.activatedAt && cohort.status !== 'CANCELLED'
+          && ['HUMAN_LED', 'HYBRID'].includes(cohort.plan.teachingMode) && versions.length === 0 }, 200)
+    }, { isolationLevel: 'RepeatableRead' })
+  } catch (error) {
+    if (error instanceof Error && error.message === 'UNAUTHORIZED') return reply({ error: 'صلاحيات الإدارة مطلوبة' }, 403)
+    return reply({ error: 'تعذر تحميل حالة نشر الإصدار' }, 500)
+  }
+}
+
 export async function POST(request: NextRequest) {
   try {
     const actor = await requireAdmin()

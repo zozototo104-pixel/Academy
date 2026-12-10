@@ -152,12 +152,31 @@ function RefundSettlement({request,busy,act}:{request:RefundRequestRow;busy:bool
 
 function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCohorts,admin,planApproved,candidates,waitingCandidates,deferred,busy,save,launch}: {
   programId:string;cohort:Cohort;otherMemberCohorts:Array<{id:string;title:string}>;otherWaitingCohorts:Array<{id:string;title:string}>;admin:boolean;planApproved:boolean;candidates:Candidate[];waitingCandidates:WaitingCandidate[];deferred:boolean;busy:boolean
-  launch:()=>Promise<boolean>
+  launch:(curriculumVersionId?:string)=>Promise<boolean>
   save:(body:Record<string,unknown>)=>Promise<boolean>
 }) {
   const [student,setStudent]=useState('')
   const [waiting,setWaiting]=useState('')
   const [confirmLaunch,setConfirmLaunch]=useState(false)
+  const [launchEdition,setLaunchEdition]=useState('')
+  const [editionOptions,setEditionOptions]=useState<{
+    requiresEdition:boolean; versions:Array<{id:string;revision:number;planRevision:number}>
+  }|null>(null)
+  const [editionError,setEditionError]=useState('')
+  useEffect(()=>{
+    if(!confirmLaunch)return
+    let current=true
+    api<{requiresEdition:boolean;versions:Array<{id:string;revision:number;planRevision:number}>}>(
+      '/api/admin/cohort-curriculum/publish?'+new URLSearchParams({cohortId:cohort.id}),
+    ).then(result=>{
+      if(typeof result.requiresEdition!=='boolean'||!Array.isArray(result.versions))throw new Error('تعذر تأكيد إصدارات المنهج')
+      if(current)setEditionOptions(result)
+    }).catch(e=>{if(current)setEditionError(e instanceof Error?e.message:'تعذر تحميل إصدارات المنهج')})
+    return()=>{current=false}
+  },[confirmLaunch,cohort.id])
+  function openLaunch(){
+    setLaunchEdition('');setEditionOptions(null);setEditionError('');setConfirmLaunch(true)
+  }
   const [date,setDate]=useState('')
   const [directAction,setDirectAction]=useState<'reopen'|'cancel'|null>(null)
   const [directReason,setDirectReason]=useState('')
@@ -331,7 +350,11 @@ function CohortEditor({programId,cohort,otherMemberCohorts,otherWaitingCohorts,a
     {!cancelled&&admin&&!cohort.activatedAt&&<div className="flex flex-wrap gap-2">
       {collecting&&cohort.stalePlan&&planApproved&&<Button type="button" variant="outline" disabled={busy} onClick={()=>act('refresh')}>تحديث مرجع الخطة</Button>}
       {cohort.status==='RECOMMENDED'&&<Button type="button" disabled={busy||!validPlan||!complete} onClick={()=>act('approve')}>اعتماد موعد الدفعة</Button>}
-      {deferred&&cohort.status==='SCHEDULE_APPROVED'&&cohort.waiting.length>0&&<>{confirmLaunch?<><Button type="button" disabled={busy} onClick={async()=>{await launch();setConfirmLaunch(false)}}>تأكيد بدء الدراسة وإنشاء التسجيلات</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>setConfirmLaunch(false)}>تراجع</Button></>:<Button type="button" disabled={busy||!validPlan||!complete||!cohort.scheduledStartAt||new Date(cohort.scheduledStartAt)>new Date()} onClick={()=>setConfirmLaunch(true)}>إطلاق الدراسة</Button>}</>}
+      {deferred&&cohort.status==='SCHEDULE_APPROVED'&&cohort.waiting.length>0&&<>{confirmLaunch?<>{editionError?<p role="alert" className="text-xs text-red-700">{editionError}</p>:!editionOptions?<p role="status" className="text-xs">جارٍ التحقق من إصدار المنهج…</p>:editionOptions.requiresEdition&&<label className="space-y-1 text-xs font-bold">إصدار المنهج المنشور للدفعة
+      <select className="block h-9 max-w-full rounded-md border bg-white px-2" disabled={busy} value={launchEdition} onChange={event=>setLaunchEdition(event.target.value)}>
+        <option value="">اختر إصدار الخطة الحالية</option>{editionOptions.versions.map(v=><option key={v.id} value={v.id}>الإصدار {v.revision}، الخطة {v.planRevision}</option>)}
+      </select>{editionOptions.versions.length===0&&<span>لا يوجد إصدار منشور للخطة الحالية.</span>}
+    </label>}<Button type="button" disabled={busy||!editionOptions||!!editionError||(editionOptions.requiresEdition&&!editionOptions.versions.some(v=>v.id===launchEdition))} onClick={async()=>{if(await launch(launchEdition||undefined))setConfirmLaunch(false)}}>تأكيد بدء الدراسة وإنشاء التسجيلات</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>setConfirmLaunch(false)}>تراجع</Button></>:<Button type="button" disabled={busy||!validPlan||!complete||!cohort.scheduledStartAt||new Date(cohort.scheduledStartAt)>new Date()} onClick={openLaunch}>إطلاق الدراسة</Button>}</>}
       {!directAction&&<>{!collecting&&<Button type="button" variant="outline" disabled={busy} onClick={()=>setDirectAction('reopen')}>إعادة إلى التجميع</Button>}
         <Button type="button" variant="outline" disabled={busy} onClick={()=>setDirectAction('cancel')}>إلغاء الدفعة</Button></>}
       {directAction&&<form className="flex min-w-0 flex-wrap items-end gap-2" onSubmit={async e=>{
@@ -389,10 +412,10 @@ export function LearningCohortsWorkspace({programId,planApproved,admin}:{program
     }catch(e){setError(message(e));return false}
     finally{setBusy(false)}
   }
-  async function launch(cohort:Cohort){
+  async function launch(cohort:Cohort,curriculumVersionId?:string){
     setBusy(true);setError('');setNotice('')
     try{
-      const result=await api<{count:number}>('/api/learning-cohorts/launch',{method:'POST',body:JSON.stringify({cohortId:cohort.id,revision:cohort.revision})})
+      const result=await api<{count:number}>('/api/learning-cohorts/launch',{method:'POST',body:JSON.stringify({cohortId:cohort.id,revision:cohort.revision,curriculumVersionId})})
       setNotice('تم بدء الدراسة في الدفعة: '+result.count+' تسجيل.');await load(search);return true
     }catch(e){setError(message(e));return false}
     finally{setBusy(false)}
@@ -405,7 +428,7 @@ export function LearningCohortsWorkspace({programId,planApproved,admin}:{program
     {admin&&planApproved&&<form className="flex flex-wrap items-end gap-2" onSubmit={async e=>{e.preventDefault();if(title.trim()&&await mutate('POST',{programId,title:title.trim()}))setTitle('')}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">اسم الدفعة<Input required maxLength={160} placeholder="مثال: دفعة يناير" value={title} onChange={e=>setTitle(e.target.value)} disabled={busy||loading}/></label><Button type="submit" disabled={busy||loading||!title.trim()}>إنشاء دفعة</Button></form>}
     {admin&&<form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();void load(search)}}><label className="min-w-0 flex-1 space-y-1 text-xs font-bold">بحث عن تسجيل مؤهل<Input value={search} onChange={e=>setSearch(e.target.value)} maxLength={100} placeholder="اسم الطالب" disabled={busy||loading}/></label><Button type="submit" variant="outline" disabled={busy||loading}>بحث</Button></form>}
     {admin&&data.candidatesLimited&&<p className="text-xs text-slate-600">نتائج البحث محدودة إلى 100 تسجيل. استخدم اسم الطالب لتضييق البحث.</p>}
-    {loading?<p role="status" className="text-sm">جارٍ تحميل الدفعات…</p>:data.cohorts.length===0?<p className="text-xs text-slate-600">لا توجد دفعات لهذا البرنامج.</p>:data.cohorts.map(c=><CohortEditor key={c.id+':'+c.revision} programId={programId} cohort={c} otherMemberCohorts={data.cohorts.filter(o=>o.id!==c.id&&!o.activatedAt&&o.status!=='CANCELLED'&&!o.waiting.length).map(o=>({id:o.id,title:o.title}))} otherWaitingCohorts={data.cohorts.filter(o=>o.id!==c.id&&!o.activatedAt&&o.status!=='CANCELLED'&&!o.members.length).map(o=>({id:o.id,title:o.title}))} admin={admin} planApproved={planApproved} candidates={data.candidates??[]} waitingCandidates={data.waitingCandidates??[]} deferred={!!data.deferredEnrollmentEnabled} busy={busy||loading} save={body=>mutate('PATCH',body)} launch={()=>launch(c)}/>)}
+    {loading?<p role="status" className="text-sm">جارٍ تحميل الدفعات…</p>:data.cohorts.length===0?<p className="text-xs text-slate-600">لا توجد دفعات لهذا البرنامج.</p>:data.cohorts.map(c=><CohortEditor key={c.id+':'+c.revision} programId={programId} cohort={c} otherMemberCohorts={data.cohorts.filter(o=>o.id!==c.id&&!o.activatedAt&&o.status!=='CANCELLED'&&!o.waiting.length).map(o=>({id:o.id,title:o.title}))} otherWaitingCohorts={data.cohorts.filter(o=>o.id!==c.id&&!o.activatedAt&&o.status!=='CANCELLED'&&!o.members.length).map(o=>({id:o.id,title:o.title}))} admin={admin} planApproved={planApproved} candidates={data.candidates??[]} waitingCandidates={data.waitingCandidates??[]} deferred={!!data.deferredEnrollmentEnabled} busy={busy||loading} save={body=>mutate('PATCH',body)} launch={versionId=>launch(c,versionId)}/>)}
     {admin && <PreCohortRefundsPanel programId={programId} />}
   </CardContent></Card>
 }
