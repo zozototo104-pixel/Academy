@@ -150,7 +150,7 @@ export async function POST(req: NextRequest) {
       }
       const reserved = await tx.$queryRaw<{ admissionId: string }[]>`
         SELECT "admissionId" FROM "LearningWaitingRegistration"
-        WHERE "admissionId" = ${admissionId} AND "userId" = ${actor.id} AND "programId" = ${app.programId} AND "activatedAt" IS NULL
+        WHERE "admissionId" = ${admissionId} AND "userId" = ${actor.id} AND "programId" = ${app.programId} AND "activatedAt" IS NULL AND "releasedAt" IS NULL
         FOR UPDATE
       `
       if (!reserved.length || app.status !== 'AWAITING_TUITION') return json({ error: 'التسجيل ليس في قائمة انتظار الدفعة حاليًا' }, 409)

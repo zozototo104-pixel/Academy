@@ -83,7 +83,7 @@ export async function GET(req: NextRequest) {
       FROM (VALUES ${Prisma.join(candidates)}) AS t(request_id, requester_id, admission_id, defer_details, transfer_details, cancel_details)
       JOIN "AdmissionApplication" a ON a.id = t.admission_id AND a."userId" = t.requester_id AND a.status = 'AWAITING_TUITION'
       JOIN "LearningWaitingRegistration" w ON w."admissionId" = a.id AND w."userId" = a."userId"
-        AND w."programId" = a."programId" AND w."activatedAt" IS NULL
+        AND w."programId" = a."programId" AND w."activatedAt" IS NULL AND w."releasedAt" IS NULL
       WHERE NOT EXISTS (
         SELECT 1 FROM "Enrollment" e WHERE e."userId" = a."userId" AND e."programId" = a."programId"
       ) AND (

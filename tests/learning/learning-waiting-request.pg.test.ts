@@ -1,6 +1,7 @@
 import { afterAll, expect, mock, test } from 'bun:test'
 import { PrismaClient } from '@prisma/client'
 import { NextRequest } from 'next/server'
+import { setTimeout as delay } from 'node:timers/promises'
 
 const url = process.env.FLEXIBLE_LEARNING_TEST_DB
 if (url && (new URL(url).hostname !== '127.0.0.1' || new URL(url).pathname !== '/flexible_ci')) {
@@ -298,6 +299,72 @@ pgTest('waiting request is owner-only, idempotent across admin triage, and does 
   expect(await db.learningWaitingRegistration.findUnique({ where: { admissionId } })).toEqual(reservation)
   expect(await db.admissionApplication.findUnique({ where: { id: admissionId } })).toEqual(admission)
   expect(await db.enrollment.count({ where: { userId: student.id } })).toBe(0)
+
+  // A mode switch can release the wait reservation before self-study
+  // activation completes. The admission still shows AWAITING_TUITION.
+  const releasedAt = new Date()
+  await db.$transaction([
+    db.admissionApplication.update({ where: { id: admissionId }, data: { studyModeChoice: 'AI_SELF_STUDY' } }),
+    db.learningWaitingRegistration.update({ where: { admissionId }, data: { releasedAt } }),
+  ])
+  expect((await db.admissionApplication.findUniqueOrThrow({ where: { id: admissionId } })).status).toBe('AWAITING_TUITION')
+  const beforeReleaseCheck = await db.humanHandoffRequest.count({ where: { requesterId: student.id } })
+  actor = admin
+  const pastReview = (await requestInInbox(transferContact)).waitingRequest
+  actor = student
+  const attempted = await post({ ...payload, requestKey: crypto.randomUUID() })
+  expect({ submitted: attempted.status, settlement: pastReview.settlement }).toEqual({ submitted: 409, settlement: undefined })
+  expect(pastReview.review).toEqual(acceptedReview)
+  expect((await (await post(verifiedPayload)).json()).request).toEqual(reviewedProgram)
+  expect((await (await list()).json()).requests).toContainEqual(reviewedProgram)
+  expect(await db.humanHandoffRequest.count({ where: { requesterId: student.id } })).toBe(beforeReleaseCheck)
+  expect(await db.payment.findMany({ where: { admissionId }, orderBy: { id: 'asc' } })).toEqual(beforeProjection)
+  expect(await db.learningIndividualChangeUsage.findMany({ where: { userId: student.id } })).toEqual(freeBefore)
+  expect(await db.enrollment.count({ where: { userId: student.id } })).toBe(0)
+  // Restore this synthetic row for the separately covered activation case.
+  await db.$transaction([
+    db.admissionApplication.update({ where: { id: admissionId }, data: { studyModeChoice: admission.studyModeChoice } }),
+    db.learningWaitingRegistration.update({ where: { admissionId }, data: { releasedAt: null } }),
+  ])
+
+  // Replacement of the wait reservation and submission may race. The
+  // request must recheck the release predicate after the row lock is granted.
+  const switchReady = Promise.withResolvers<void>()
+  const switchCommit = Promise.withResolvers<void>()
+  const switching = db.$transaction(async tx => {
+    await tx.admissionApplication.update({ where: { id: admissionId }, data: { studyModeChoice: 'AI_SELF_STUDY' } })
+    await tx.learningWaitingRegistration.update({ where: { admissionId }, data: { releasedAt } })
+    switchReady.resolve()
+    await switchCommit.promise
+  }, { timeout: 10_000 })
+  await Promise.race([switchReady.promise, switching])
+  const submit = post({ ...payload, requestKey: crypto.randomUUID() })
+  const observed = submit.then(response => ({ response }), error => ({ error }))
+  try {
+    const deadline = Date.now() + 2500
+    let blocked = false
+    while (!blocked && Date.now() < deadline) {
+      const [probe] = await db.$queryRaw<Array<{ blocked: boolean }>>`
+        SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+          AND wait_event_type = 'Lock' AND query LIKE '%FROM "LearningWaitingRegistration"%FOR UPDATE%') AS blocked
+      `
+      blocked = Boolean(probe?.blocked)
+      if (!blocked) await delay(15)
+    }
+    expect(blocked).toBe(true)
+  } finally {
+    switchCommit.resolve()
+    await switching
+    await observed
+  }
+  const afterSwitch = await observed
+  if ('error' in afterSwitch) throw afterSwitch.error
+  expect(afterSwitch.response.status).toBe(409)
+  expect(await db.humanHandoffRequest.count({ where: { requesterId: student.id } })).toBe(beforeReleaseCheck)
+  await db.$transaction([
+    db.admissionApplication.update({ where: { id: admissionId }, data: { studyModeChoice: admission.studyModeChoice } }),
+    db.learningWaitingRegistration.update({ where: { admissionId }, data: { releasedAt: null } }),
+  ])
 
   actor = admin
   const activatedAt = new Date()
