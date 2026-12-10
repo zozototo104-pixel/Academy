@@ -138,6 +138,34 @@ pgTest('owner can recover upload slots after page reload without exposing unfini
     for(const id of [...pending,replacement])await post({action:'abort',submissionId:id})
   }
 })
+pgTest('old unreviewed book handoffs remain visible ahead of the 200-row history limit',async()=>{
+  const oldest=crypto.randomUUID(),newer=crypto.randomUUID()
+  const historical=Array.from({length:201},()=>crypto.randomUUID())
+  const allIds=[oldest,newer,...historical]
+  const fixture={supervisorId:supervisor.id,programId:pid,title:'Synthetic review queue',fileName:'notes.txt',mimeType:'text/plain',size:1,storageProvider:'db-chunks'}
+  try{
+    await db.supervisorBookSubmission.createMany({data:[
+      {...fixture,id:oldest,status:'SUBMITTED',createdAt:new Date('2000-01-01T00:00:00Z')},
+      {...fixture,id:newer,status:'SUBMITTED',createdAt:new Date('2001-01-01T00:00:00Z')},
+      ...historical.map((id,index)=>({...fixture,id,status:'RECEIVED',createdAt:new Date(Date.UTC(2020,0,1,0,0,index)),resolvedById:admin.id,resolvedAt:new Date('2021-01-01T00:00:00Z')})),
+    ]})
+    for(const person of [admin,supervisor]){
+      actor=person
+      const response=await get()
+      expect(response.status).toBe(200)
+      const {submissions}=await response.json()
+      expect(submissions).toHaveLength(200)
+      expect(submissions.slice(0,2).map((row:{id:string})=>row.id)).toEqual([oldest,newer])
+      expect(submissions.some((row:{id:string})=>row.id===historical[200])).toBe(true)
+      expect(new Set(submissions.map((row:{id:string})=>row.id)).size).toBe(200)
+    }
+    actor=stranger
+    expect((await (await get()).json()).submissions.some((row:{id:string})=>allIds.includes(row.id))).toBe(false)
+  }finally{
+    actor=supervisor
+    await db.supervisorBookSubmission.deleteMany({where:{id:{in:allIds}}})
+  }
+})
 pgTest('invalid file signature and incomplete upload never notify or become delivered',async()=>{
   actor=supervisor
   const id=crypto.randomUUID(),bytes=Buffer.from('not a pdf')
