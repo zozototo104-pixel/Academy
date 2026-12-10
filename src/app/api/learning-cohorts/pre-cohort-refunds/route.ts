@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
-import { cohortRefundBlockedUsers } from '@/lib/learning-cohort-refund-claims'
+import { cohortRefundBlockedUsers, readLegacyPayoutEvidence, refundPayoutReferenceConflict } from '@/lib/learning-cohort-refund-claims'
 import {
   readAdmissionFinance,
   refundDueBy,
@@ -107,6 +107,7 @@ export async function GET(req: NextRequest) {
           currency: true,
           dueBy: true,
           status: true,
+          payoutReference: true,
           reason: true,
           createdAt: true,
         },
@@ -121,6 +122,7 @@ export async function GET(req: NextRequest) {
         ...preCohortRefunds.map((r) => r.userId).filter(Boolean),
       ]),
     )
+    const legacyPayouts = new Map(preCohortRefunds.filter(r => r.status === 'PAID' && !r.payoutReference).map(r => [r.id, r]))
     const [enrollments, blockedUsers, refundUsers, refundAdmissions, payoutLogs] = await Promise.all([
       userIds.length
         ? db.enrollment.findMany({
@@ -138,12 +140,12 @@ export async function GET(req: NextRequest) {
             select: { id: true, reference: true },
           })
         : [],
-      preCohortRefunds.some((r) => r.status === 'PAID')
+      legacyPayouts.size
         ? db.auditLog.findMany({
             where: {
               entity: 'LearningCohortRefundRequest',
               action: 'LEARNING_COHORT_REFUND_PAID',
-              entityId: { in: preCohortRefunds.filter((r) => r.status === 'PAID').map((r) => r.id) },
+              entityId: { in: [...legacyPayouts.keys()] },
             },
             orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             select: { entityId: true, details: true },
@@ -157,14 +159,9 @@ export async function GET(req: NextRequest) {
     const payoutRefs = new Map<string, string>()
     for (const log of payoutLogs) {
       if (!log.entityId || payoutRefs.has(log.entityId) || !log.details) continue
-      try {
-        const parsed = JSON.parse(log.details) as { payoutReference?: unknown }
-        if (typeof parsed?.payoutReference === 'string' && parsed.payoutReference.trim()) {
-          payoutRefs.set(log.entityId, parsed.payoutReference.trim())
-        }
-      } catch {
-        // Ignore malformed audit metadata
-      }
+      const refund = legacyPayouts.get(log.entityId)
+      const reference = refund && readLegacyPayoutEvidence(log.details, refund)
+      if (reference) payoutRefs.set(log.entityId, reference)
     }
 
     const waitingCandidates: Array<{
@@ -202,11 +199,11 @@ export async function GET(req: NextRequest) {
       })
     }
 
-    const refundRequests = preCohortRefunds.map(({ userId, ...item }) => ({
+    const refundRequests = preCohortRefunds.map(({ userId, payoutReference, ...item }) => ({
       ...item,
       studentName: userNames.get(userId) ?? null,
       admissionReference: item.admissionId ? (admissionRefs.get(item.admissionId) ?? null) : null,
-      payoutReference: item.status === 'PAID' ? (payoutRefs.get(item.id) ?? null) : null,
+      payoutReference: item.status === 'PAID' ? (payoutReference ?? payoutRefs.get(item.id) ?? null) : null,
     }))
 
     return NextResponse.json(
@@ -240,6 +237,7 @@ export async function POST(req: NextRequest) {
         if (!row) throw new PreCohortRefundError('طلب الاسترداد غير موجود', 404)
         const allowed = row.status === 'REQUESTED' ? ['APPROVED', 'REJECTED'] : row.status === 'APPROVED' ? ['PAID', 'REJECTED'] : []
         if (!allowed.includes(input.decision)) throw new PreCohortRefundError('انتقال حالة الاسترداد غير مسموح أو سبق البت فيه', 409)
+        let payoutReference: string | undefined
         if (input.decision === 'PAID') {
           if (!input.payoutReference || input.paidCents !== row.dueCents || input.currency !== row.currency) {
             throw new PreCohortRefundError('وثّق مرجع الصرف الفعلي والمبلغ والعملة المطابقين للطلب', 400)
@@ -250,12 +248,16 @@ export async function POST(req: NextRequest) {
           ) {
             throw new PreCohortRefundError('أصول مبلغ الاسترداد غير مطابقة؛ راجع السجل المالي', 409)
           }
+          const conflict = await refundPayoutReferenceConflict(tx, input.payoutReference, row.id)
+          if (conflict === 'RECONCILE') throw new PreCohortRefundError('مرجع الصرف مرتبط بسجل مصروف لا يتطابق مبلغه أو عملته؛ راجع السجل المالي قبل التوثيق', 409)
+          if (conflict === 'USED') throw new PreCohortRefundError('مرجع الصرف موثّق لطلب استرداد آخر', 409)
+          payoutReference = input.payoutReference
         } else if (input.payoutReference !== undefined || input.paidCents !== undefined || input.currency !== undefined) {
           throw new PreCohortRefundError('بيانات الصرف تخص توثيق الصرف فقط', 400)
         }
         const changed = await tx.learningCohortRefundRequest.updateMany({
           where: { id: row.id, status: row.status },
-          data: { status: input.decision, ...(input.decision === 'REJECTED' ? { zeroClaimKey: null } : {}) },
+          data: { status: input.decision, ...(payoutReference ? { payoutReference } : {}), ...(input.decision === 'REJECTED' ? { zeroClaimKey: null } : {}) },
         })
         if (changed.count !== 1) throw new PreCohortRefundError('تغيرت حالة الطلب؛ حدّث الصفحة', 409)
         if (input.decision === 'REJECTED') {
