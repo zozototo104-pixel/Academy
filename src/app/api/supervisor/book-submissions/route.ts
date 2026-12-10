@@ -94,7 +94,22 @@ export async function GET(req:NextRequest){
     }
     const [programs,submissions,pendingUploads]=await Promise.all([
       actor.role==='ADMIN'?Promise.resolve([]):db.program.findMany({where:submissionPrograms(actor),select:{id:true,titleAr:true,semestersCount:true},orderBy:{titleAr:'asc'}}),
-      db.supervisorBookSubmission.findMany({where:actor.role==='ADMIN'?{status:{not:'UPLOADING'}}:{supervisorId:actor.id,status:{not:'UPLOADING'}},select:submissionSelect,orderBy:[{createdAt:'desc'},{id:'desc'}],take:200}),
+      db.$transaction(async tx=>{
+        // An old unreviewed handoff must not disappear behind newer resolved
+        // history. Show the oldest awaiting review first, then recent history.
+        // Both reads share a snapshot so a concurrent review cannot duplicate a row.
+        const scope=actor.role==='ADMIN'?{}:{supervisorId:actor.id}
+        const awaiting=await tx.supervisorBookSubmission.findMany({
+          where:{...scope,status:'SUBMITTED'},select:submissionSelect,
+          orderBy:[{createdAt:'asc'},{id:'asc'}],take:200,
+        })
+        if(awaiting.length===200)return awaiting
+        const history=await tx.supervisorBookSubmission.findMany({
+          where:{...scope,status:{notIn:['UPLOADING','SUBMITTED']}},select:submissionSelect,
+          orderBy:[{createdAt:'desc'},{id:'desc'}],take:200-awaiting.length,
+        })
+        return [...awaiting,...history]
+      },{isolationLevel:'RepeatableRead'}),
       // The owner can abandon an incomplete upload even after a page reload
       // or removal of their assignment. Never expose pending bytes to anyone.
       actor.role==='ADMIN'?Promise.resolve([]):db.supervisorBookSubmission.findMany({
