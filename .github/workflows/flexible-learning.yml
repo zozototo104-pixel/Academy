@@ -12,6 +12,7 @@ on:
       - 'src/lib/learning-*.ts'
       - 'src/components/aact/Learning*Workspace.tsx'
       - 'tests/learning/**'
+      - 'tests/backup/upgrade-recovery-compatibility.pg.test.ts'
       - 'prisma/schema.prisma'
       - 'prisma/migrations/**'
       - '.github/workflows/flexible-learning.yml'
@@ -122,8 +123,10 @@ jobs:
       FLEXIBLE_LEARNING_TEST_DB: postgresql://flexible_ci:flexible_ci_only@127.0.0.1:5432/flexible_ci
       NODE_ENV: production
       LECTURES_ENABLED: 'true'
-      BASE_REF: ${{ github.event.pull_request.base.sha || 'e1527d656fe09b08e1ee6cda3b0dd530c9429c2c' }}
+      BASE_REF: ${{ github.event.pull_request.base.sha || 'a2d1e474dae9bcf8591d5aafc411a82b74cc295e' }}
       RESTORE_REF: 4695e3891c74ff782147eddf64363d196c52daca
+      # Candidate for a code-only recovery rehearsal of this branch, never a deployment instruction.
+      RECOVERY_CANDIDATE_REF: 115bb2c551dc3dd79e24ad70b52b5448e746b10a
     steps:
       - uses: actions/checkout@v4
         with:
@@ -178,6 +181,16 @@ jobs:
           }
           TS
           bun upgrade-fixture.ts --seed
+      - name: Seed the existing consultant card before upgrading the branch database
+        if: github.head_ref == 'feat/flexible-learning-and-cohorts' || github.ref == 'refs/heads/feat/flexible-learning-and-cohorts'
+        run: |
+          set -euo pipefail
+          proof_dir="$(mktemp -d "$RUNNER_TEMP/academy-proof-files-XXXXXX")"
+          printf 'ACADEMY_UPGRADE_PROOF_FILES=%s\n' "$proof_dir" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/academy-base/tests/backup"
+          cp tests/backup/upgrade-recovery-compatibility.pg.test.ts "$RUNNER_TEMP/academy-base/tests/backup/"
+          cd "$RUNNER_TEMP/academy-base"
+          ACADEMY_UPGRADE_PROOF_FILES="$proof_dir" ACADEMY_UPGRADE_SEED_CARD=true bun test --isolate tests/backup/upgrade-recovery-compatibility.pg.test.ts
       - name: Upgrade populated base to exact candidate head
         run: |
           set -euo pipefail
@@ -188,6 +201,10 @@ jobs:
       - name: Verify old application reads the same upgraded database
         working-directory: ${{ runner.temp }}/academy-base
         run: bun upgrade-fixture.ts
+      - name: Verify the consultant card through the old application before activating any cohorts
+        if: github.head_ref == 'feat/flexible-learning-and-cohorts' || github.ref == 'refs/heads/feat/flexible-learning-and-cohorts'
+        working-directory: ${{ runner.temp }}/academy-base
+        run: bun test --isolate tests/backup/upgrade-recovery-compatibility.pg.test.ts
       - name: Verify candidate tuition gates and cohort isolation after upgrade
         run: |
           set -euo pipefail
@@ -195,7 +212,7 @@ jobs:
           bun upgrade-fixture.ts
           rm upgrade-fixture.ts
           bun test --isolate tests/learning/learning-material-release.pg.test.ts tests/learning/learning-lecture-audience.pg.test.ts tests/learning/learning-cohort-finance-rules.pg.test.ts
-      - name: Verify cohort audience isolation on approved restoration reference without schema rollback
+      - name: Verify cohort audience isolation on historical reference without schema rollback
         working-directory: ${{ runner.temp }}/academy-restore
         run: |
           set -euo pipefail
@@ -204,3 +221,23 @@ jobs:
           bun test --isolate tests/learning/learning-material-release.pg.test.ts tests/learning/learning-lecture-audience.pg.test.ts
           echo "Restoration reference checked for cohort book and lecture isolation only; it predates the latest financial and AI fixes."
 
+      - name: Verify candidate and prior application on the upgraded database
+        if: github.head_ref == 'feat/flexible-learning-and-cohorts' || github.ref == 'refs/heads/feat/flexible-learning-and-cohorts'
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$RECOVERY_CANDIDATE_REF" HEAD
+          recovery="$RUNNER_TEMP/academy-recovery-candidate"
+          git worktree add --detach "$recovery" "$RECOVERY_CANDIDATE_REF"
+          test "$(git -C "$recovery" rev-parse HEAD)" = "$RECOVERY_CANDIDATE_REF"
+          ACADEMY_UPGRADE_COHORT_PROOF=seed bun test --isolate tests/backup/upgrade-recovery-compatibility.pg.test.ts
+          mkdir -p "$recovery/tests/backup"
+          cp tests/backup/upgrade-recovery-compatibility.pg.test.ts "$recovery/tests/backup/"
+          cp "$RUNNER_TEMP/academy-base/upgrade-fixture.ts" "$recovery/"
+          cd "$recovery"
+          NODE_ENV=development bun install --frozen-lockfile
+          bunx prisma generate
+          # Run against the already-upgraded database. Do not migrate with older code.
+          bun upgrade-fixture.ts
+          ACADEMY_UPGRADE_COHORT_PROOF=verify bun test --isolate tests/backup/upgrade-recovery-compatibility.pg.test.ts
+          bun test --isolate tests/learning/cohort-guide-schedule-visibility.pg.test.ts tests/learning/learning-material-release.pg.test.ts tests/learning/learning-lecture-audience.pg.test.ts tests/learning/learning-cohort-finance-rules.pg.test.ts tests/learning/program-exam-current-source.pg.test.ts
+          echo "Previous application verified on the disposable upgraded database; no authorization to redeploy."
