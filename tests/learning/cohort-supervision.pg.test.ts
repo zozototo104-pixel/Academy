@@ -77,6 +77,15 @@ pg('limited finance summary keeps verified enrollment installments and original 
     // make the student appear covered even though the final installment is unpaid.
     expect(await (await summary()).json()).toEqual({summary:{...expected.summary,eligibility:'NOT_ELIGIBLE',tuition:'PARTIAL'}})
     await db.payment.update({where:{id:second},data:{status:'PAID'}})
+    // An unrelated application invoice is harmless until it is attached to
+    // this same enrollment, when there are two contradictory admission origins.
+    await db.payment.update({where:{id:unrelated},data:{enrollmentId:en}})
+    const conflicting=await summary()
+    expect(conflicting.status).toBe(409)
+    expect(await conflicting.json()).toEqual({error:'تعذّر تأكيد مرجع الرسوم لهذا التسجيل'})
+    expect(await db.payment.findUnique({where:{id:unrelated},select:{admissionId:true,enrollmentId:true,status:true}}))
+      .toEqual({admissionId:differentId,enrollmentId:en,status:'UNPAID'})
+    await db.payment.update({where:{id:unrelated},data:{enrollmentId:null}})
     await db.$transaction([
       db.learningCohortMember.updateMany({where:{cohortId:c,enrollmentId:en},data:{releasedAt:new Date()}}),
       db.learningCohortMember.create({data:{cohortId:sibling,enrollmentId:en}}),

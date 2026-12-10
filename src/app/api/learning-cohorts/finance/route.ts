@@ -3,7 +3,7 @@ import { requireUser } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { cohortSupervisorReadScope } from '@/lib/learning-cohort-supervision'
 import { cohortRefundBlockedUsers, waitingFinanceReady, withoutPaidRefundClaims } from '@/lib/learning-waiting-registration'
-import { findEnrollmentWaitingActivationOrigins, inferTotalTuition } from '@/lib/tuition-installments'
+import { CohortFinanceOriginError, findEnrollmentWaitingActivationOrigins, inferTotalTuition, linkedEnrollmentTuitionAdmissionIds } from '@/lib/tuition-installments'
 
 // Select only the accounting fields required by the existing eligibility calculation.
 // No proof, bank details, invoice numbers, contact data, waiver codes or provider records.
@@ -41,11 +41,10 @@ export async function GET(req:NextRequest) {
       let personId:string|null=null
       let admission:Awaited<ReturnType<typeof getAdmission>>=null
       let direct:Awaited<ReturnType<typeof getDirectPayments>>=[]
-      function getDirectPayments(id:string, originId:string|null) {
+      function getDirectPayments(id:string) {
         return tx.payment.findMany({
-          where:{enrollmentId:id,purpose:{in:['APPLICATION_FEE','TUITION','TUITION_INSTALLMENT']},
-            ...(originId?{OR:[{admissionId:null},{admissionId:originId}]}:{})},
-          select:financialFields,
+          where:{enrollmentId:id,purpose:{in:['APPLICATION_FEE','TUITION','TUITION_INSTALLMENT']}},
+          select:{...financialFields,admissionId:true},
         })
       }
       function getAdmission(id:string,userId:string) {
@@ -60,13 +59,13 @@ export async function GET(req:NextRequest) {
         if (!member) return null
         personId=member.enrollment.userId
         const origins=await findEnrollmentWaitingActivationOrigins(tx,{userId:personId,programId,enrollmentId,enrolledAt:member.enrollment.createdAt})
-        if (origins.length>1) return null
+        direct=await getDirectPayments(enrollmentId)
+        if (linkedEnrollmentTuitionAdmissionIds(direct,origins).size>1) throw new CohortFinanceOriginError()
         recordId=origins[0]?.admissionId??null
         if (recordId) {
           admission=await getAdmission(recordId,personId)
           if (!admission) return null
         }
-        direct=await getDirectPayments(enrollmentId,recordId)
       } else if (recordId) {
         const waiting=await tx.learningWaitingRegistration.findFirst({where:{admissionId:recordId,cohortId,programId,activatedAt:null,releasedAt:null},select:{userId:true,admission:{select:admissionFields}}})
         if (!waiting||waiting.admission.programId!==programId||waiting.admission.userId!==waiting.userId) return null
@@ -90,6 +89,7 @@ export async function GET(req:NextRequest) {
     },{isolationLevel:'RepeatableRead'})
     return result?json({summary:result}):json({error:'لا يوجد تسجيل في نطاق التكليف'},404)
   } catch(e) {
+    if (e instanceof CohortFinanceOriginError) return json({error:'تعذّر تأكيد مرجع الرسوم لهذا التسجيل'},409)
     if (e instanceof Error && e.message==='UNAUTHORIZED') return json({error:'غير مصرح'},401)
     return json({error:'تعذرت قراءة الحالة المالية'},500)
   }

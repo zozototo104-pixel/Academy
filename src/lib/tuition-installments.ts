@@ -189,6 +189,18 @@ export function findEnrollmentWaitingActivationOrigins(
   })
 }
 
+// Take the same origin evidence for financial operations and read-only summaries.
+export function linkedEnrollmentTuitionAdmissionIds(
+  payments: readonly { purpose: string; admissionId: string | null }[],
+  origins: readonly { admissionId: string }[],
+): Set<string> {
+  const ids = new Set(origins.map(row => row.admissionId))
+  for (const row of payments) {
+    if (row.admissionId && ['APPLICATION_FEE', ...TUITION_PURPOSES].includes(row.purpose)) ids.add(row.admissionId)
+  }
+  return ids
+}
+
 export async function resolveEnrollmentTuitionOrigin(
   tx: Prisma.TransactionClient,
   input: { userId: string; programId: string; enrollmentId?: string },
@@ -207,10 +219,7 @@ export async function resolveEnrollmentTuitionOrigin(
   const origins = enrollment ? await findEnrollmentWaitingActivationOrigins(tx, {
     userId: input.userId, programId: input.programId, enrollmentId: enrollment.id, enrolledAt: enrollment.createdAt,
   }) : []
-  const linkedIds = new Set(enrollmentPayments
-    .filter(p => ['APPLICATION_FEE', ...TUITION_PURPOSES].includes(p.purpose) && p.admissionId)
-    .map(p => p.admissionId!))
-  for (const origin of origins) linkedIds.add(origin.admissionId)
+  const linkedIds = linkedEnrollmentTuitionAdmissionIds(enrollmentPayments, origins)
   if (linkedIds.size > 1) throw new CohortFinanceOriginError()
   const linkedId = [...linkedIds][0]
   const admissions = await tx.admissionApplication.findMany({
