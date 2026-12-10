@@ -1,4 +1,5 @@
 import { cleanApprovedQualityFlags } from '@/lib/question-bank-review'
+import { BANK_REVIEW_CONTENT_FIELDS, bankReviewEditMetadata } from '@/lib/question-bank-review-provenance'
 import { after, NextRequest, NextResponse } from 'next/server'
 import { Prisma, type QuestionBankItem } from '@prisma/client'
 import { db } from '@/lib/db'
@@ -274,10 +275,7 @@ export async function PATCH(req: NextRequest) {
     const body = await req.json()
     const id = cleanText(body?.id, 80)
     if (!id) return NextResponse.json({ error: 'معرف السؤال مطلوب' }, { status: 400 })
-    const existing = await withTiming('db_question_bank_item_for_patch', () => db.questionBankItem.findUnique({
-      where: { id },
-      select: { type: true, options: true, correctAnswer: true, qualityFlags: true, distractorRationales: true, reviewNotes: true },
-    }))
+    const existing = await withTiming('db_question_bank_item_for_patch', () => db.questionBankItem.findUnique({ where: { id } }))
     if (!existing) return NextResponse.json({ error: 'السؤال غير موجود' }, { status: 404 })
     const data: any = {}
     if (body?.status !== undefined) {
@@ -287,7 +285,7 @@ export async function PATCH(req: NextRequest) {
       if (status === 'APPROVED') { data.approvedBy = admin.id; data.approvedAt = new Date(); data.rejectedReason = null; data.qualityFlags = cleanApprovedQualityFlags(existing.qualityFlags) }
       if (status === 'REJECTED') { data.approvedBy = null; data.approvedAt = null; data.rejectedReason = cleanText(body?.rejectedReason, 500) || 'رفضته الإدارة أثناء المراجعة' }
     }
-    for (const field of ['text', 'modelAnswer', 'sourceEvidence', 'sourceBookTitle', 'sourceLocator', 'cognitiveSkill', 'difficulty', 'correctRationale', 'reviewNotes']) {
+    for (const field of ['text', 'modelAnswer', 'sourceEvidence', 'sourceBookTitle', 'sourceLocator', 'cognitiveSkill', 'difficulty', 'correctRationale']) {
       if (body?.[field] !== undefined) data[field] = cleanText(body[field], field === 'text' ? 1200 : 1800) || null
     }
     if (body?.distractorRationales !== undefined) {
@@ -312,6 +310,15 @@ export async function PATCH(req: NextRequest) {
         if (!Number.isInteger(answerIndex) || answerIndex < 0 || answerIndex >= finalOptions.length) return NextResponse.json({ error: 'الإجابة الصحيحة خارج نطاق الخيارات' }, { status: 400 })
       }
       if (finalType === 'TF' && !['0', '1'].includes(String(finalCorrectAnswer))) return NextResponse.json({ error: 'إجابة صح/خطأ يجب أن تكون 0 أو 1' }, { status: 400 })
+    }
+    const humanNote = body?.reviewNotes === undefined ? undefined : cleanText(body.reviewNotes, 1800) || null
+    Object.assign(data, bankReviewEditMetadata(existing, { ...existing, ...data }, humanNote))
+    // Compare the exact revision used for validation and approval. Concurrent
+    // changes must win rather than restoring old proof or clearing a new edit.
+    const reviewedRevision = {
+      id, updatedAt: existing.updatedAt, status: existing.status, reviewNotes: existing.reviewNotes,
+      qualityFlags: existing.qualityFlags,
+      ...Object.fromEntries(BANK_REVIEW_CONTENT_FIELDS.map(key => [key, existing[key]])),
     }
     let rationaleOverrideDetail: string | null = null
     if (data.status === 'APPROVED') {
@@ -343,7 +350,7 @@ export async function PATCH(req: NextRequest) {
     const item = rationaleOverrideDetail
       ? await withTiming('db_question_bank_item_override_tx', () =>
           db.$transaction(async (tx) => {
-            const updated = await tx.questionBankItem.update({ where: { id }, data })
+            const updated = await tx.questionBankItem.update({ where: reviewedRevision, data })
             await tx.auditLog.create({
               data: {
                 actorId: admin.id || null,
@@ -357,7 +364,7 @@ export async function PATCH(req: NextRequest) {
             return updated
           }),
         )
-      : await withTiming('db_question_bank_item_update', () => db.questionBankItem.update({ where: { id }, data }))
+      : await withTiming('db_question_bank_item_update', () => db.questionBankItem.update({ where: reviewedRevision, data }))
     await withTiming('db_audit_question_bank_patch', () => audit({ id: admin.id, name: admin.name }, 'REVIEW_QUESTION_BANK_ITEM', 'QuestionBankItem', id, `تحديث سؤال بنك الأسئلة إلى الحالة ${item.status}`))
     return NextResponse.json({
       ok: true,
@@ -368,6 +375,7 @@ export async function PATCH(req: NextRequest) {
     })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
+    if (e?.code === 'P2025') return NextResponse.json({ error: 'تغيّر السؤال أثناء الحفظ. حدّث الصفحة وراجع الإصدار الحالي.' }, { status: 409 })
     console.error('question bank PATCH error:', e)
     return NextResponse.json({ error: 'تعذر تحديث سؤال بنك الأسئلة' }, { status: 500 })
   }

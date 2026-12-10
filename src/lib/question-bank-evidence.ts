@@ -1,4 +1,5 @@
 import { sourceTextAtOneBasedIndex, validateLiteralEvidence } from './evidence-validator'
+import { bankReviewContentFingerprint } from './question-bank-review-provenance'
 
 export function knowledgeEvidenceText(item: { excerpt?: unknown }): string {
   return String(item.excerpt ?? '')
@@ -63,7 +64,7 @@ function questionQualityFlags(question: Record<string, unknown>): string[] {
     : ['SOURCE_LINKED', 'NEEDS_HUMAN_REVIEW']
 }
 
-function questionReviewNotes(question: Record<string, unknown>, context: { provider?: string; model?: string }): string {
+function questionReviewNotes(question: Record<string, unknown>, context: { provider?: string; model?: string }, fingerprint: string): string {
   return JSON.stringify({
     aiProvenance: { provider: context.provider || null, model: context.model || null },
     source: { textProvenance: question.textProvenance || null },
@@ -74,6 +75,8 @@ function questionReviewNotes(question: Record<string, unknown>, context: { provi
       reason: question.verifierReason || null,
       pending: question.verificationPending || false,
       pendingReason: question.verificationReason || null,
+      ...(question.verifierProvider && question.verifierModel && question.verifiedAt && !question.verificationPending
+        ? { contentFingerprint: fingerprint } : {}),
     },
   })
 }
@@ -108,14 +111,17 @@ export function buildQuestionBankRecord<T extends Record<string, unknown>>(
   void verificationPending
   void verificationReason
   void textProvenance
-  return {
+  const storedQuestion = {
     programId: context.programId,
     knowledgeItemId: context.knowledgeItemId,
     bookId: context.bookId || null,
     semester: context.semester || null,
     ...persistableQuestion,
+  }
+  return {
+    ...storedQuestion,
     qualityFlags: JSON.stringify(questionQualityFlags(question)),
-    reviewNotes: questionReviewNotes(question, context),
+    reviewNotes: questionReviewNotes(question, context, bankReviewContentFingerprint(storedQuestion)),
     status: 'PENDING_REVIEW',
     generatedBy: 'AI',
   }

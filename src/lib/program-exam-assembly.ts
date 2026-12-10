@@ -1,3 +1,4 @@
+import { hasCurrentBankVerifierVerdict } from '@/lib/question-bank-review-provenance'
 import { assertCurrentBookKnowledgeSources, currentBookChunkSource, currentBookKnowledgeForStudy } from '@/lib/book-knowledge-source-scope'
 import type { QuestionBankItem } from '@prisma/client'
 import { db } from '@/lib/db'
@@ -33,18 +34,10 @@ function distribution(category?: string | null): Record<ExamQuestionType, number
   if (category === 'ACCREDITATION' || category === 'INTL_CERT') return { MCQ: 30, TF: 16, SHORT: 16, ESSAY: 5 }
   return { MCQ: 20, TF: 12, SHORT: 10, ESSAY: 8 }
 }
-function verificationAccepted(item: QuestionBankItem) {
-  try {
-    const notes: unknown = JSON.parse(item.reviewNotes || '{}')
-    if (!notes || typeof notes !== 'object') return false
-    const verifier = (notes as { verifier?: { provider?: string; model?: string; verifiedAt?: string; pending?: boolean } }).verifier
-    return Boolean(verifier?.provider && verifier.model && verifier.verifiedAt && !verifier.pending)
-  } catch { return false }
-}
 function qualified(item: QuestionBankItem, source: { excerpt: string | null; bookId: string | null; chunkText: string }) {
   if (!item.knowledgeItemId || !source.bookId || item.bookId !== source.bookId || item.generatedBy !== 'AI') return false
   if (item.status !== 'APPROVED' || !array(item.qualityFlags).includes('SOURCE_GROUNDED')) return false
-  if (!verificationAccepted(item) || !item.sourceEvidence || !item.sourceLocator || !item.correctRationale) return false
+  if (!hasCurrentBankVerifierVerdict(item) || !item.sourceEvidence || !item.sourceLocator || !item.correctRationale) return false
   if (!programExamAllowsCognitiveSkill(item.cognitiveSkill) || !DIFFICULTIES.has(item.difficulty || '')) return false
   if (!TYPES.includes(item.type as ExamQuestionType) || !item.text?.trim()) return false
   if (!source.excerpt || !source.chunkText || !validateLiteralEvidence({ evidence: source.excerpt, sourceText: source.chunkText }).ok) return false
