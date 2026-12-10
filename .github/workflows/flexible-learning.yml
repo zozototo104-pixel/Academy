@@ -127,9 +127,9 @@ jobs:
       LECTURES_ENABLED: 'true'
       BASE_REF: ${{ github.event.pull_request.base.sha || 'a2d1e474dae9bcf8591d5aafc411a82b74cc295e' }}
       RESTORE_REF: 4695e3891c74ff782147eddf64363d196c52daca
-      # Rehearsal only: includes waiting/finance protections and edition-aware semester readiness.
+      # Rehearsal only: includes scoped readiness and the first-start source guard.
       # Keep the separately scoped historical audience reference above.
-      RECOVERY_CANDIDATE_REF: 88b04a229f7c34cf3bec767b069ea557ef024a99
+      RECOVERY_CANDIDATE_REF: 189adb43ced622f724c51bcaf23be07d34783368
     steps:
       - uses: actions/checkout@v4
         with:
@@ -236,14 +236,23 @@ jobs:
             grep -F '(pass) waiting request is owner-only, idempotent across admin triage, and does not change registration or money' "$log"
             grep -F '(pass) limited finance summary keeps verified enrollment installments and original admission after a cohort move' "$log"
           }
+          verify_launch_source_guard() {
+            local log="$RUNNER_TEMP/academy-recovery-launch-source-$1.log"
+            bun test --isolate tests/learning/learning-deferred.pg.test.ts 2>&1 | tee "$log"
+            # Match the executed case; an omitted or skipped database test is not evidence.
+            grep -F '(pass) deferred admissions remain unstarted until an eligible approved cohort is launched atomically' "$log"
+          }
           # Same disposable, already-upgraded database; tests seed separate synthetic IDs.
           verify_waiting_and_finance candidate
+          verify_launch_source_guard candidate
           recovery="$RUNNER_TEMP/academy-recovery-candidate"
           git worktree add --detach "$recovery" "$RECOVERY_CANDIDATE_REF"
           test "$(git -C "$recovery" rev-parse HEAD)" = "$RECOVERY_CANDIDATE_REF"
           ACADEMY_UPGRADE_COHORT_PROOF=seed bun test --isolate tests/backup/upgrade-recovery-compatibility.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/academy-cohort-academics-candidate.log"
           grep -F '(pass) candidate and recovery preserve official grades and semester readiness from persisted cohort scopes' "$RUNNER_TEMP/academy-cohort-academics-candidate.log"
-          mkdir -p "$recovery/tests/backup"
+          mkdir -p "$recovery/tests/backup" "$recovery/tests/learning"
+          cp tests/learning/learning-deferred.pg.test.ts "$recovery/tests/learning/"
+          cmp tests/learning/learning-deferred.pg.test.ts "$recovery/tests/learning/learning-deferred.pg.test.ts"
           cp tests/backup/upgrade-recovery-compatibility.pg.test.ts "$recovery/tests/backup/"
           cp "$RUNNER_TEMP/academy-base/upgrade-fixture.ts" "$recovery/"
           cd "$recovery"
@@ -255,4 +264,5 @@ jobs:
           grep -F '(pass) candidate and recovery preserve official grades and semester readiness from persisted cohort scopes' "$RUNNER_TEMP/academy-cohort-academics-restored.log"
           bun test --isolate tests/learning/cohort-guide-schedule-visibility.pg.test.ts tests/learning/learning-material-release.pg.test.ts tests/learning/learning-lecture-audience.pg.test.ts tests/learning/learning-cohort-finance-rules.pg.test.ts tests/learning/program-exam-current-source.pg.test.ts
           verify_waiting_and_finance restored
+          verify_launch_source_guard restored
           echo "Previous application verified on the disposable upgraded database; no authorization to redeploy."
