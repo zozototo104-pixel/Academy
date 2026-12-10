@@ -98,7 +98,45 @@ pgTest('book handoff is private, scope checked, byte exact, idempotent and never
   expect((await post(start(next))).status).toBe(200)
   await db.learningCohortLecturerAssignment.update({where:{cohortId_lecturerId:{cohortId:cohort,lecturerId:lecturer.id}},data:{active:false}})
   expect((await post({...chunks[0],submissionId:next})).status).toBe(403)
+  const afterRevocation=await (await get()).json()
+  expect(afterRevocation.programs).toEqual([])
+  expect(afterRevocation.pendingUploads.map((row:{id:string})=>row.id)).toEqual([next])
   expect((await post({action:'abort',submissionId:next})).status).toBe(200)
+  expect((await (await get()).json()).pendingUploads).toEqual([])
+})
+pgTest('owner can recover upload slots after page reload without exposing unfinished files',async()=>{
+  const bytes=Buffer.from('Small test book')
+  const pending=Array.from({length:3},()=>crypto.randomUUID())
+  const replacement=crypto.randomUUID()
+  actor=supervisor
+  try{
+    for(const id of pending)expect((await post(start(id,pid,bytes))).status).toBe(200)
+    expect((await post({action:'chunk',submissionId:pending[0],index:0,chunk:bytes.toString('base64')})).status).toBe(200)
+    expect((await post(start(replacement,pid,bytes))).status).toBe(429)
+    const list=await get()
+    expect(list.headers.get('cache-control')).toContain('no-store')
+    const body=await list.json()
+    expect(body.pendingUploads.map((row:{id:string})=>row.id).sort()).toEqual([...pending].sort())
+    expect(body.pendingUploads.every((row:object)=>Object.keys(row).sort().join(',')==='fileName,id,size,title')).toBe(true)
+    expect(body.submissions).toEqual([])
+    for(const person of [lecturer,stranger,admin]){
+      actor=person
+      const foreign=await (await get()).json()
+      expect(foreign.pendingUploads).toEqual([])
+      expect(foreign.submissions.some((row:{id:string})=>pending.includes(row.id))).toBe(false)
+      expect((await post({action:'abort',submissionId:pending[0]})).status).toBe(person===admin?403:404)
+    }
+    expect((await get('?download='+pending[0]+'&index=0')).status).toBe(404)
+    actor=supervisor
+    expect((await post({action:'abort',submissionId:pending[0]})).status).toBe(200)
+    expect(await db.supervisorBookSubmissionChunk.count({where:{submissionId:pending[0]}})).toBe(0)
+    expect((await post(start(replacement,pid,bytes))).status).toBe(200)
+    const refreshed=await (await get()).json()
+    expect(refreshed.pendingUploads.map((row:{id:string})=>row.id).sort()).toEqual([...pending.slice(1),replacement].sort())
+  }finally{
+    actor=supervisor
+    for(const id of [...pending,replacement])await post({action:'abort',submissionId:id})
+  }
 })
 pgTest('invalid file signature and incomplete upload never notify or become delivered',async()=>{
   actor=supervisor
