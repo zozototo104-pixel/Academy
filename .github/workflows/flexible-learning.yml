@@ -126,8 +126,9 @@ jobs:
       LECTURES_ENABLED: 'true'
       BASE_REF: ${{ github.event.pull_request.base.sha || 'a2d1e474dae9bcf8591d5aafc411a82b74cc295e' }}
       RESTORE_REF: 4695e3891c74ff782147eddf64363d196c52daca
-      # Candidate for a code-only recovery rehearsal of this branch, never a deployment instruction.
-      RECOVERY_CANDIDATE_REF: 115bb2c551dc3dd79e24ad70b52b5448e746b10a
+      # Rehearsal only: includes waiting receipt guards and the cohort finance summary fixes.
+      # Keep the separately scoped historical audience reference above.
+      RECOVERY_CANDIDATE_REF: 8f32cc093880449a4d7081d541d377514e07f27f
     steps:
       - uses: actions/checkout@v4
         with:
@@ -227,6 +228,15 @@ jobs:
         run: |
           set -euo pipefail
           git merge-base --is-ancestor "$RECOVERY_CANDIDATE_REF" HEAD
+          verify_waiting_and_finance() {
+            local log="$RUNNER_TEMP/academy-recovery-$1.log"
+            bun test --isolate tests/learning/learning-waiting-request.pg.test.ts tests/learning/cohort-supervision.pg.test.ts 2>&1 | tee "$log"
+            # A skipped database test is not rollback evidence.
+            grep -F '(pass) waiting request is owner-only, idempotent across admin triage, and does not change registration or money' "$log"
+            grep -F '(pass) limited finance summary keeps verified enrollment installments and original admission after a cohort move' "$log"
+          }
+          # Same disposable, already-upgraded database; tests seed separate synthetic IDs.
+          verify_waiting_and_finance candidate
           recovery="$RUNNER_TEMP/academy-recovery-candidate"
           git worktree add --detach "$recovery" "$RECOVERY_CANDIDATE_REF"
           test "$(git -C "$recovery" rev-parse HEAD)" = "$RECOVERY_CANDIDATE_REF"
@@ -241,4 +251,5 @@ jobs:
           bun upgrade-fixture.ts
           ACADEMY_UPGRADE_COHORT_PROOF=verify bun test --isolate tests/backup/upgrade-recovery-compatibility.pg.test.ts
           bun test --isolate tests/learning/cohort-guide-schedule-visibility.pg.test.ts tests/learning/learning-material-release.pg.test.ts tests/learning/learning-lecture-audience.pg.test.ts tests/learning/learning-cohort-finance-rules.pg.test.ts tests/learning/program-exam-current-source.pg.test.ts
+          verify_waiting_and_finance restored
           echo "Previous application verified on the disposable upgraded database; no authorization to redeploy."
