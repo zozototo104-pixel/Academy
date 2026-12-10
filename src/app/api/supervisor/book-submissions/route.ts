@@ -70,6 +70,19 @@ export async function GET(req:NextRequest){
   try{
     const actor=await requireSupervisor()
     await activeActor(db,actor)
+    const receiptId=req.nextUrl.searchParams.get('receipt')
+    if(receiptId!==null){
+      // Recovery reads only the authenticated uploader's own receipt,
+      // independently of the current teaching assignment or list limit.
+      if(actor.role!=='SUPERVISOR')return fail('الإيصال خاص بصاحب التسليم',403)
+      if(!uploadId.safeParse(receiptId).success)return fail('معرّف الإيصال غير صالح',400)
+      const receipt=await db.supervisorBookSubmission.findFirst({
+        where:{id:receiptId,supervisorId:actor.id,status:{in:['UPLOADING','SUBMITTED','RECEIVED','RETURNED']}},
+        select:{id:true,title:true,status:true},
+      })
+      if(!receipt)return fail('إيصال التسليم غير موجود',404)
+      return NextResponse.json({receipt},{headers})
+    }
     const download=req.nextUrl.searchParams.get('download')
     if(download){
       if(actor.role!=='ADMIN')return fail('تنزيل الملف المسلم من صلاحية الإدارة',403)
