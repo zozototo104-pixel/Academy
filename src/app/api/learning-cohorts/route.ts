@@ -62,6 +62,14 @@ const notYetStudying = (status: string) => status === 'PENDING_PAYMENT'
 const refundAfterStudyError = 'لا يوجد استرداد بعد تفعيل التسجيل في البرنامج'
 const enrollmentSelect = { id: true, userId: true, programId: true, status: true, certificateNo: true, createdAt: true, extensionDays: true, renewedUntil: true,
   user: { select: { name: true, role: true, status: true } }, program: { select: { maxStudyDays: true, category: true } } } as const
+type CohortEnrollment = Prisma.EnrollmentGetPayload<{ select: typeof enrollmentSelect }>
+
+async function eligibleCohortEnrollmentIds(tx: Prisma.TransactionClient, programId: string, enrollments: CohortEnrollment[], now: Date) {
+  const blocked = await cohortRefundBlockedUsers(tx, programId, enrollments.map(row => row.userId))
+  const paidBlocked = await cohortPaidRefundBlockedEnrollments(tx, programId, enrollments)
+  return new Set(enrollments.filter(row => !blocked.has(row.userId) && !paidBlocked.has(row.id) && eligibleCohortRegistration(row, programId, now)).map(row => row.id))
+}
+
 const planInclude = { supervisor: { select: { role: true, status: true } }, program: { select: { active: true, titleAr: true } } } as const
 
 class CohortError extends Error {
@@ -608,10 +616,15 @@ export async function PATCH(req: NextRequest) {
         if (input.targetCohortId === cohort.id) throw new CohortError('الدفعة المستهدفة هي نفس الدفعة', 400)
         const target = await tx.learningCohort.findFirst({
           where: { id: input.targetCohortId, programId: cohort.programId },
-          include: { plan: { include: planInclude }, members: { where: { releasedAt: null }, select: { enrollmentId: true } }, waitingRegistrations: { where: { activatedAt: null, releasedAt: null }, select: { admissionId: true } } },
+          include: { plan: { include: planInclude }, members: { where: { releasedAt: null }, select: { enrollmentId: true } }, waitingRegistrations: { where: { activatedAt: null, releasedAt: null }, select: { admissionId: true, userId: true, programId: true } } },
         })
         if (!target) throw new CohortError('الدفعة المستهدفة غير موجودة', 404)
         const targetOccupiedCount = target.members.length + target.waitingRegistrations.length
+        // A transfer can reach the destination threshold just like an addition.
+        // Count only eligible people, not every occupied seat.
+        const threshold = target.minimumStudents !== null && targetOccupiedCount + 1 >= target.minimumStudents
+          ? target.minimumStudents : null
+        let reachedMinimum = false
 
         if (input.admissionId) {
           const waitingRecord = await tx.learningWaitingRegistration.findFirst({
@@ -631,6 +644,10 @@ export async function PATCH(req: NextRequest) {
           if (!target.plan.deferredEnrollmentEnabled || target.planRevision !== target.plan.revision) throw new CohortError('حدّث مرجع الخطة وفعّل التسجيل المؤجل للدفعة المستهدفة أولًا', 409)
           if (target.members.length) throw new CohortError('لا تخلط تسجيلات الانتظار مع التسجيلات النشطة', 409)
           if (!await readWaitingEligibility(tx, waitingRecord.admissionId, waitingRecord.userId, cohort.programId)) throw new CohortError('تسجيل الانتظار غير مؤهل للنقل حاليًا', 409)
+          if (threshold !== null) {
+            const before = await eligibleWaitingAdmissions(tx, target.programId, target.waitingRegistrations)
+            reachedMinimum = before.size + 1 === threshold
+          }
           const moved = await tx.learningWaitingRegistration.updateMany({
             where: { admissionId: waitingRecord.admissionId, cohortId: cohort.id, activatedAt: null, releasedAt: null },
             data: { cohortId: target.id },
@@ -677,6 +694,13 @@ export async function PATCH(req: NextRequest) {
           const enrollment = await tx.enrollment.findUnique({ where: { id: enrollmentId }, select: enrollmentSelect })
           if (!enrollment || !eligibleCohortRegistration(enrollment, cohort.programId, now)) throw new CohortError('التسجيل غير مؤهل لهذه الدفعة', 400)
           if (await tx.learningCohortMember.findFirst({ where: { cohortId: target.id, enrollmentId: enrollment.id, releasedAt: null }, select: { id: true } })) throw new CohortError('التسجيل مضاف إلى الدفعة المستهدفة بالفعل', 409)
+          if (threshold !== null) {
+            const existing = target.members.length ? await tx.enrollment.findMany({
+              where: { id: { in: target.members.map(row => row.enrollmentId) } }, select: enrollmentSelect,
+            }) : []
+            const after = await eligibleCohortEnrollmentIds(tx, target.programId, [...existing, enrollment], now)
+            reachedMinimum = after.size === threshold && after.has(enrollment.id)
+          }
           const released = await tx.learningCohortMember.updateMany({ where: { cohortId: cohort.id, enrollmentId: enrollment.id, releasedAt: null }, data: { releasedAt: now } })
           if (released.count !== 1) throw new CohortError('التسجيل غير موجود في الدفعة', 404)
           await tx.learningCohortMember.upsert({ where: { cohortId_enrollmentId: { cohortId: target.id, enrollmentId: enrollment.id } }, create: { cohortId: target.id, enrollmentId: enrollment.id }, update: { releasedAt: null } })
@@ -693,6 +717,10 @@ export async function PATCH(req: NextRequest) {
           transfer = { targetCohortId: target.id, feeCents: COHORT_TRANSFER_FEE_CENTS, feeCurrency: 'USD', feePaymentId: feeInvoice.id, feeInvoiceNo: feeInvoice.invoiceNo, enrollmentId: enrollment.id }
           notice = 'نقل طالب إلى دفعة أخرى'
         }
+        // Use the same in-app notice, in the same serializable transaction as
+        // the destination revision update, so a failed or stale move can't alert.
+        if (reachedMinimum) await notifyLearningStaff(tx, target.plan.supervisorId, 'اكتمل الحد الأدنى للدفعة',
+          'برنامج «' + target.plan.program.titleAr + '» — دفعة «' + target.title + '». راجع الوضع الحالي في لوحة الخطط والدفعات.')
       } else if (input.action === 'defer') {
         if (actor.role !== 'ADMIN') throw new CohortError('التأجيل من صلاحيات الإدارة', 403)
         const recordDeferral = async (userId: string, origin: { enrollmentId: string } | { admissionId: string }) => {
@@ -916,9 +944,7 @@ export async function PATCH(req: NextRequest) {
       } else if (input.action === 'recommend' || input.action === 'approve') {
         const date = input.action === 'recommend' ? input.scheduledStartAt : cohort.scheduledStartAt
         if (!date) throw new CohortError('موعد البدء مطلوب', 400)
-        const blocked = await cohortRefundBlockedUsers(tx, cohort.programId, cohort.members.map(m=>m.enrollment.userId))
-        const paidBlocked = await cohortPaidRefundBlockedEnrollments(tx, cohort.programId, cohort.members.map(m => m.enrollment))
-        let eligible = cohort.members.filter(m => !blocked.has(m.enrollment.userId) && !paidBlocked.has(m.enrollmentId) && eligibleCohortRegistration(m.enrollment, cohort.programId, now)).length
+        let eligible = (await eligibleCohortEnrollmentIds(tx, cohort.programId, cohort.members.map(row => row.enrollment), now)).size
         for(const w of cohort.waitingRegistrations)if(w.programId===cohort.programId&&await readWaitingEligibility(tx,w.admissionId,w.userId,w.programId))eligible++
         const errors = cohortScheduleErrors(cohort, eligible, cohort.members.length+cohort.waitingRegistrations.length, date, { revision: cohort.plan.revision, status: cohort.plan.status, supervisorActive: supervisorActive(cohort.plan), programActive: cohort.plan.program.active }, now)
         if (errors.length) throw new CohortError('لم تكتمل شروط اعتماد الموعد', 409, errors)

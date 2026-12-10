@@ -53,6 +53,11 @@ const mustBe = (res: { status: number; body: unknown }, expected: number) => {
   if (res.status !== expected) throw new Error(`expected HTTP ${expected}, got ${res.status}: ${JSON.stringify(res.body)}`)
 }
 const rev = async (cohortId: string) => (await db.learningCohort.findUniqueOrThrow({ where: { id: cohortId } })).revision
+const minimumStaff = async (cohortTitle: string) => (await db.notification.findMany({
+  where: { userId: { in: [admin.id, supervisor.id] }, title: 'اكتمل الحد الأدنى للدفعة', body: { contains: 'دفعة «' + cohortTitle + '»' } },
+  select: { userId: true }, orderBy: { userId: 'asc' },
+})).map(row => row.userId)
+const staffIds = [admin.id, supervisor.id].sort()
 const memberOf = async (cohortId: string, enrollmentId: string) =>
   db.learningCohortMember.findFirst({ where: { cohortId, enrollmentId, releasedAt: null } })
 const admissionId = (u: { id: string }) => u.id + '-app'
@@ -76,7 +81,7 @@ beforeAll(async () => {
   await db.programLearningPlan.create({ data: { programId: pid, supervisorId: supervisor.id, status: 'APPROVED', approvedAt: new Date(), teachingMode: 'HUMAN_LED', contentPolicy: 'PRELOADED', startPolicy: 'MANUAL', deferredEnrollmentEnabled: false } })
   await db.learningCohort.createMany({ data: [
     { id: source, programId: pid, title: 'source', status: 'COLLECTING', planRevision: 1, startPolicy: 'MANUAL', maximumStudents: 10 },
-    { id: target, programId: pid, title: 'target', status: 'COLLECTING', planRevision: 1, startPolicy: 'MANUAL', maximumStudents: 10 },
+    { id: target, programId: pid, title: 'target', status: 'COLLECTING', planRevision: 1, startPolicy: 'MINIMUM', minimumStudents: 1, maximumStudents: 10 },
     { id: fullTarget, programId: pid, title: 'full', status: 'COLLECTING', planRevision: 1, startPolicy: 'MANUAL', maximumStudents: 1 },
     { id: startedTarget, programId: pid, title: 'started', status: 'SCHEDULE_APPROVED', planRevision: 1, startPolicy: 'MANUAL', maximumStudents: 10, scheduledStartAt: new Date(Date.now() - 3600_000), activatedAt: new Date() },
   ] })
@@ -152,7 +157,9 @@ afterAll(async () => {
 ;(url ? test : test.skip)('transfer enforces the deadline, seats and payment arrangement and issues a real $30 fee invoice', async () => {
   actor = admin
   const before = await rev(target)
-  const res = await edit(source, await rev(source), 'transfer', {
+  const sourceRevision = await rev(source)
+  expect(await minimumStaff('target')).toEqual([])
+  const res = await edit(source, sourceRevision, 'transfer', {
     targetCohortId: target, enrollmentId: enrollmentId(paid), reason: 'Student requested a later cohort',
   })
   mustBe(res, 200)
@@ -176,6 +183,13 @@ afterAll(async () => {
   expect(JSON.parse(String(audit!.details))).toMatchObject({
     fromCohortId: source, toCohortId: target, feeCents: 3000, feePaymentId: feePayment!.id, feeInvoiceNo: feePayment!.invoiceNo, enrollmentId: enrollmentId(paid),
   })
+
+  expect(await minimumStaff('target')).toEqual(staffIds)
+  expect(await minimumStaff('source')).toEqual([])
+  expect((await edit(source, sourceRevision, 'transfer', {
+    targetCohortId: target, enrollmentId: enrollmentId(paid), reason: 'Retry the same transfer',
+  })).status).toBe(409)
+  expect(await minimumStaff('target')).toEqual(staffIds)
 
   // Target full: the grant student has an arrangement, so only the seat blocks it.
   expect((await edit(source, await rev(source), 'transfer', {
@@ -598,7 +612,7 @@ async function payoutReferenceFixture(suffix: string, cohortId: string, status =
   await db.programLearningPlan.create({ data: { programId: wPid, supervisorId: supervisor.id, status: 'APPROVED', approvedAt: new Date(), teachingMode: 'HUMAN_LED', contentPolicy: 'PRELOADED', startPolicy: 'MANUAL', deferredEnrollmentEnabled: true } })
   await db.learningCohort.createMany({ data: [
     { id: wSrc, programId: wPid, title: 'wSrc', status: 'COLLECTING', planRevision: 1, startPolicy: 'MANUAL', maximumStudents: 10 },
-    { id: wDst, programId: wPid, title: 'wDst', status: 'COLLECTING', planRevision: 1, startPolicy: 'MANUAL', maximumStudents: 2 },
+    { id: wDst, programId: wPid, title: 'wDst', status: 'COLLECTING', planRevision: 1, startPolicy: 'MINIMUM', minimumStudents: 2, maximumStudents: 2 },
     { id: wFull, programId: wPid, title: 'wFull', status: 'COLLECTING', planRevision: 1, startPolicy: 'MANUAL', maximumStudents: 1 },
     { id: wCancelC, programId: wPid, title: 'wCancel', status: 'COLLECTING', planRevision: 1, startPolicy: 'MANUAL', maximumStudents: 10 },
   ] })
@@ -630,6 +644,8 @@ async function payoutReferenceFixture(suffix: string, cohortId: string, status =
       targetCohortId: wFull, admissionId: wMove.id + '-app', reason: 'Move to full waiting cohort',
     })).status).toBe(409)
 
+    expect(await minimumStaff('wDst')).toEqual([])
+
     // 2) Transfer wMove into wDst (which ALREADY holds wPeer waiting — 1/2 seats taken!).
     const xferRes = await edit(wSrc, await rev(wSrc), 'transfer', {
       targetCohortId: wDst, admissionId: wMove.id + '-app', reason: 'Waiting student transfer',
@@ -644,6 +660,9 @@ async function payoutReferenceFixture(suffix: string, cohortId: string, status =
     expect(xferPay.payerEmail).toBe(wMove.email.toLowerCase())
     expect((await db.learningWaitingRegistration.findUniqueOrThrow({ where: { admissionId: wMove.id + '-app' } })).cohortId).toBe(wDst)
     expect(await db.enrollment.count({ where: { userId: wMove.id } })).toBe(0)
+
+    expect(await minimumStaff('wDst')).toEqual(staffIds)
+    expect(await minimumStaff('wSrc')).toEqual([])
 
     // A move within one program is not a qualifying program change. The first waiting deferral is still free.
     const deferRes = await edit(wDst, await rev(wDst), 'defer', {
