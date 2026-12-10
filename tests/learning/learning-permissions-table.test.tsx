@@ -17,6 +17,7 @@ describe('three-role permissions reference table (axis 2.2)', () => {
     expect(html).toContain('المحاضر')
     expect(html).toContain('مرجع قراءة فقط')
     expect(html).toContain('بلا مستندات دفع وبلا اعتماد مالي')
+    expect(html).toContain('حالة الرسوم والمنحة وطلب التقسيط ضمن تكليفه')
     expect(html).toContain('بلا نشر تلقائي وبلا اعتماد كتب')
     expect(html).toContain('سحب التكليف ينهي الوصول فورًا')
     expect(html).toContain('لا يؤكّد محاضر في الدفعة حضور لقاء محاضر آخر')

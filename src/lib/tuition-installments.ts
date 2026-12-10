@@ -172,6 +172,23 @@ export class CohortFinanceOriginError extends Error {
   constructor() { super('COHORT_FINANCE_ORIGIN_UNVERIFIED') }
 }
 
+// The launch timestamp plus historical membership proves the original
+// waiting registration even after a transfer or release. Return only its ID.
+export function findEnrollmentWaitingActivationOrigins(
+  tx: Prisma.TransactionClient,
+  input: { userId: string; programId: string; enrollmentId: string; enrolledAt: Date },
+) {
+  return tx.learningWaitingRegistration.findMany({
+    where: {
+      userId: input.userId, programId: input.programId, activatedAt: input.enrolledAt,
+      cohort: { is: { programId: input.programId, activatedAt: input.enrolledAt,
+        members: { some: { enrollmentId: input.enrollmentId } } } },
+    },
+    select: { admissionId: true },
+    take: 2,
+  })
+}
+
 export async function resolveEnrollmentTuitionOrigin(
   tx: Prisma.TransactionClient,
   input: { userId: string; programId: string; enrollmentId?: string },
@@ -187,16 +204,8 @@ export async function resolveEnrollmentTuitionOrigin(
     where: { enrollmentId: enrollment.id },
     select: ENROLLMENT_FINANCE_PAYMENT_SELECT,
   }) : []
-  // The launch timestamp plus historical membership proves the original
-  // waiting registration even after a transfer or release.
-  const origins = enrollment ? await tx.learningWaitingRegistration.findMany({
-    where: {
-      userId: input.userId, programId: input.programId, activatedAt: enrollment.createdAt,
-      cohort: { is: { programId: input.programId, activatedAt: enrollment.createdAt,
-        members: { some: { enrollmentId: enrollment.id } } } },
-    },
-    select: { admissionId: true },
-    take: 2,
+  const origins = enrollment ? await findEnrollmentWaitingActivationOrigins(tx, {
+    userId: input.userId, programId: input.programId, enrollmentId: enrollment.id, enrolledAt: enrollment.createdAt,
   }) : []
   const linkedIds = new Set(enrollmentPayments
     .filter(p => ['APPLICATION_FEE', ...TUITION_PURPOSES].includes(p.purpose) && p.admissionId)

@@ -100,9 +100,9 @@ export const LEARNING_PERMISSIONS_MATRIX: readonly LearningPermissionRow[] = [
     domain: 'الأهلية المالية وطلبات الانتظار',
     capability: 'الاعتماد المالي، مراجعة إيصالات السداد، ومعالجة طلبات الانتظار (تأجيل/نقل/إلغاء)',
     admin: 'الاعتماد المالي والاطلاع على قيد السداد ومراجعة طلبات الانتظار',
-    supervisor: 'اطلاع محدود على حالة الأهلية المالية فقط (مستوفٍ/غير مستوفٍ) بلا مستندات دفع وبلا اعتماد مالي',
+    supervisor: 'اطلاع محدود على الأهلية وحالة الرسوم والمنحة وطلب التقسيط ضمن تكليفه، بلا مستندات دفع وبلا اعتماد مالي',
     lecturer: 'غير مخوّل',
-    source: 'src/lib/learning-waiting-registration.ts',
+    source: 'src/app/api/learning-cohorts/finance/route.ts',
   },
   {
     id: 'assignments-and-results',

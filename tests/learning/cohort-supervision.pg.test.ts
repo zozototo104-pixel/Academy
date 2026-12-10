@@ -49,6 +49,55 @@ afterAll(async()=>{
   }
   await db.$disconnect()
 })
+pg('limited finance summary keeps verified enrollment installments and original admission after a cohort move',async()=>{
+  actor=owner
+  const admissionId=tag+'original',differentId=tag+'later',paidFee=tag+'fee',first=tag+'initial',second=tag+'remaining',unrelated=tag+'unrelated'
+  const {createdAt}=await db.enrollment.findUniqueOrThrow({where:{id:en},select:{createdAt:true}})
+  const makeAdmission=(id:string)=>({id,reference:id,programId:pid,program:pid,fullName:m.name,userId:m.id,email:m.id+'@aact.test',country:'TEST',phone:'000',education:'HIGH_SCHOOL'})
+  await db.program.update({where:{id:pid},data:{price:100}})
+  await db.learningCohort.update({where:{id:c},data:{activatedAt:createdAt,status:'SCHEDULE_APPROVED',scheduledStartAt:createdAt}})
+  try {
+    await db.admissionApplication.createMany({data:[makeAdmission(admissionId),makeAdmission(differentId)]})
+    await db.learningWaitingRegistration.create({data:{admissionId,userId:m.id,programId:pid,cohortId:c,activatedAt:createdAt,reservedAt:new Date(createdAt.getTime()-1)}})
+    const invoice=(id:string,purpose:string,amount:number,links:{admissionId?:string;enrollmentId?:string},status='PAID')=>({id,invoiceNo:id,description:'fixture-only',userId:m.id,purpose,amount,amountCents:amount*100,status,...links})
+    await db.payment.createMany({data:[
+      invoice(paidFee,'APPLICATION_FEE',30,{admissionId,enrollmentId:en}),
+      invoice(first,'TUITION_INSTALLMENT',60,{admissionId,enrollmentId:en}),
+      invoice(second,'TUITION_INSTALLMENT',40,{enrollmentId:en}),
+      invoice(unrelated,'TUITION_INSTALLMENT',999,{admissionId:differentId},'UNPAID'),
+    ]})
+    await db.tuitionInstallmentAppeal.create({data:{id:tag+'appeal',admissionId,status:'REJECTED',requestedInitialAmount:50}})
+    const expected={summary:{eligibility:'ELIGIBLE',applicationFee:'SETTLED',tuition:'SETTLED',grant:'NO_RECORD',installment:'REJECTED'}}
+    const original=await summary()
+    expect(original.status).toBe(200)
+    expect(original.headers.get('Cache-Control')).toContain('no-store')
+    expect(await original.json()).toEqual(expected)
+    await db.payment.update({where:{id:second},data:{status:'UNPAID'}})
+    // The first invoice appears in both relations. Double-counting it would
+    // make the student appear covered even though the final installment is unpaid.
+    expect(await (await summary()).json()).toEqual({summary:{...expected.summary,eligibility:'NOT_ELIGIBLE',tuition:'PARTIAL'}})
+    await db.payment.update({where:{id:second},data:{status:'PAID'}})
+    await db.$transaction([
+      db.learningCohortMember.updateMany({where:{cohortId:c,enrollmentId:en},data:{releasedAt:new Date()}}),
+      db.learningCohortMember.create({data:{cohortId:sibling,enrollmentId:en}}),
+    ])
+    expect((await summary()).status).toBe(404)
+    const moved=await summary(sibling)
+    expect(moved.status).toBe(200)
+    expect(await moved.json()).toEqual(expected)
+    expect(await db.payment.count({where:{id:{in:[paidFee,first,second,unrelated]}}})).toBe(4)
+  } finally {
+    await db.tuitionInstallmentAppeal.deleteMany({where:{id:tag+'appeal'}})
+    await db.payment.deleteMany({where:{id:{in:[paidFee,first,second,unrelated]}}})
+    await db.learningWaitingRegistration.deleteMany({where:{admissionId}})
+    await db.admissionApplication.deleteMany({where:{id:{in:[admissionId,differentId]}}})
+    await db.learningCohortMember.deleteMany({where:{cohortId:sibling,enrollmentId:en}})
+    await db.learningCohortMember.updateMany({where:{cohortId:c,enrollmentId:en},data:{releasedAt:null}})
+    await db.learningCohort.update({where:{id:c},data:{activatedAt:null,status:'COLLECTING',scheduledStartAt:null}})
+    await db.program.update({where:{id:pid},data:{price:0}})
+  }
+})
+
 pg('assign, replace and revoke an independent cohort supervisor with revisioned audit; no legacy scope or role inheritance',async()=>{
   actor=admin
   expect((await assign(m.id,0)).status).toBe(400)
