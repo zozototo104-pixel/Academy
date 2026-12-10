@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
@@ -26,8 +27,6 @@ export async function POST(req:NextRequest){
     if(!parsed.success)return fail('بيانات غير صالحة',400)
     const {cohortId,revision,curriculumVersionId}=parsed.data
     const result=await db.$transaction(async tx=>{
-      // Share the edition-publication lock before inspecting the cohort or its versions.
-      await tx.$queryRaw`SELECT id FROM "LearningCohort" WHERE id = ${cohortId} FOR UPDATE`
       const cohort=await tx.learningCohort.findUnique({where:{id:cohortId},include:{
         plan:{include:{program:true,supervisor:{select:{role:true,status:true}}}},
         waitingRegistrations:{where:{activatedAt:null,releasedAt:null},orderBy:{admissionId:'asc'}},
@@ -49,6 +48,11 @@ export async function POST(req:NextRequest){
       const {plan}=cohort
       const program=plan.program
       const rows=cohort.waitingRegistrations
+      // The study-mode switch locks its admission before its cohort. Keep the
+      // same order here so a valid switch cannot deadlock with launch.
+      if(rows.length)await tx.$queryRaw`SELECT id FROM "AdmissionApplication"
+        WHERE id IN (${Prisma.join(rows.map(row=>row.admissionId))}) ORDER BY id FOR UPDATE`
+      await tx.$queryRaw`SELECT id FROM "LearningCohort" WHERE id = ${cohortId} FOR UPDATE`
       const admissions: { row: (typeof rows)[number]; app: NonNullable<Awaited<ReturnType<typeof readWaitingEligibility>>> }[] = []
       for(const row of rows){
         if(row.programId!==cohort.programId)throw new LaunchError('تسجيل من برنامج آخر',409)
@@ -116,7 +120,8 @@ export async function POST(req:NextRequest){
     if(e instanceof LaunchError)return fail(e.message,e.status,e.issues)
     if(e instanceof CurriculumPublicationError)return fail(e.message,e.status)
     if(e instanceof Error&&e.message==='UNAUTHORIZED')return fail('غير مصرح',401)
-    if(e&&typeof e==='object'&&'code' in e&&['P2002','P2034'].includes(String(e.code)))return fail('تعارض مع تعديل آخر؛ حدّث الصفحة',409)
+    if(e instanceof Prisma.PrismaClientKnownRequestError&&(['P2002','P2034'].includes(e.code)
+      || (e.code==='P2010'&&['40001','40P01'].includes(String(e.meta?.code)))))return fail('تعارض مع تعديل آخر؛ حدّث الصفحة',409)
     console.error('learning cohort launch',e)
     return fail('تعذر إطلاق الدفعة؛ لم يُعتمد أي تسجيل جزئي',500)
   }
