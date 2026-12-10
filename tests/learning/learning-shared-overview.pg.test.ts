@@ -166,7 +166,24 @@ pg('shared minimum reports active eligible members of the selected organizationa
     expect((await get().then(r=>r.json())).enrolled).toEqual({count:2,eligible:1})
     expect(JSON.stringify(mine)).not.toContain('Synthetic member')
     expect(JSON.stringify(mine)).not.toContain('@aact.test')
+
+    // Historic data may still carry a roster link after a refund is recorded.
+    // The roster size is unchanged; only the scheduling eligibility differs.
+    const refund=await db.learningCohortRefundRequest.create({data:{cohortId:b,programId:pid,userId:uids[0],enrollmentId:enrollments[0],
+      requestedById:supervisor,reason:'Synthetic historical refund',dueCents:10000,status:'REQUESTED'}})
+    const current=async()=>(await get('cohortId='+b).then(r=>r.json())).enrolled
+    const pending=await current()
+    await db.learningCohortRefundRequest.update({where:{id:refund.id},data:{status:'REJECTED'}})
+    const rejected=await current()
+    await db.learningCohortRefundRequest.update({where:{id:refund.id},data:{status:'PAID'}})
+    const paid=await current()
+    expect({pending,rejected,paid}).toEqual({
+      pending:{count:2,eligible:0},rejected:{count:2,eligible:1},paid:{count:2,eligible:0},
+    })
+    expect((await get('cohortId='+a).then(r=>r.json())).enrolled).toEqual({count:0,eligible:0})
+    expect(await db.enrollment.findUniqueOrThrow({where:{id:enrollments[0]}})).toMatchObject({status:'ACTIVE'})
   }finally{
+    await db.learningCohortRefundRequest.deleteMany({where:{userId:{in:uids}}})
     await db.enrollment.deleteMany({where:{id:{in:enrollments}}})
     await db.user.deleteMany({where:{id:{in:uids}}})
   }

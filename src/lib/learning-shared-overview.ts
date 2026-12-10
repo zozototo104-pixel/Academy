@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client'
-import { eligibleCohortRegistration } from './learning-cohort-policy'
+import { eligibleCohortEnrollmentIds } from './learning-cohort-finance-rules'
 import { launchErrors, usesProgressiveTeachingReadiness } from './learning-launch-policy'
 import { readTeachingReadiness } from './learning-teaching-readiness'
 import { cohortRefundBlockedUsers, eligibleWaitingAdmissions, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, waitingFinanceReady } from './learning-waiting-registration'
@@ -53,11 +53,11 @@ async function enrolledMembers(tx:Tx,q:Query,now:Date){
     const page=await tx.learningCohortMember.findMany({
       where:{releasedAt:null,cohort:{programId:q.programId,status:{not:'CANCELLED'},...(q.cohortId?{id:q.cohortId}:{})},...(after?{id:{gt:after}}:{})},
       orderBy:{id:'asc'},take:250,
-      select:{id:true,enrollment:{select:{programId:true,status:true,certificateNo:true,createdAt:true,extensionDays:true,renewedUntil:true,
+      select:{id:true,enrollment:{select:{id:true,userId:true,programId:true,status:true,certificateNo:true,createdAt:true,extensionDays:true,renewedUntil:true,
         user:{select:{role:true,status:true}},program:{select:{maxStudyDays:true,category:true}}}}},
     })
     count+=page.length
-    for(const row of page)if(eligibleCohortRegistration(row.enrollment,q.programId,now))eligible++
+    eligible+=(await eligibleCohortEnrollmentIds(tx,q.programId,page.map(row=>row.enrollment),now)).size
     if(page.length<250)break
     after=page[page.length-1].id
   }

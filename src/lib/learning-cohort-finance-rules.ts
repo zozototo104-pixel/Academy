@@ -15,7 +15,8 @@
 // finance gate the platform already enforces at launch.
 import type { Prisma } from '@prisma/client'
 import { paymentAmountCents } from './money'
-import { paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, waitingFinanceReady } from './learning-waiting-registration'
+import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, waitingFinanceReady } from './learning-waiting-registration'
+import { eligibleCohortRegistration } from './learning-cohort-policy'
 import { inferTotalTuition, TUITION_PAYMENT_SELECT, CohortFinanceOriginError, resolveEnrollmentTuitionOrigin } from './tuition-installments'
 export { CohortFinanceOriginError } from './tuition-installments'
 import { nextInvoiceNo } from './settings'
@@ -277,6 +278,20 @@ export async function cohortPaidRefundBlockedEnrollments(tx: Prisma.TransactionC
     }
   }
   return blocked
+}
+
+type CohortEligibilityEnrollment = Parameters<typeof eligibleCohortRegistration>[0] & { id: string; userId: string }
+
+// Keep scheduling decisions and read-only counts on the same operational and
+// financial guards. A roster link may remain in history without being eligible.
+export async function eligibleCohortEnrollmentIds(
+  tx: Prisma.TransactionClient, programId: string, enrollments: readonly CohortEligibilityEnrollment[], now: Date,
+) {
+  const active = enrollments.filter(row => eligibleCohortRegistration(row, programId, now))
+  if (!active.length) return new Set<string>()
+  const blocked = await cohortRefundBlockedUsers(tx, programId, active.map(row => row.userId))
+  const paidBlocked = await cohortPaidRefundBlockedEnrollments(tx, programId, active)
+  return new Set(active.filter(row => !blocked.has(row.userId) && !paidBlocked.has(row.id)).map(row => row.id))
 }
 
 // The old deferral route wrote its specific audit entry and fee invoice in the

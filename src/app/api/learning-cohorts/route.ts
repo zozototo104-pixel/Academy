@@ -12,6 +12,7 @@ import {
   CohortChangeHistoryError,
   reserveFirstIndividualChange,
   cohortPaidRefundBlockedEnrollments,
+  eligibleCohortEnrollmentIds,
   COHORT_TRANSFER_FEE_CENTS,
   canDefer,
   canTransfer,
@@ -62,14 +63,6 @@ const notYetStudying = (status: string) => status === 'PENDING_PAYMENT'
 const refundAfterStudyError = 'لا يوجد استرداد بعد تفعيل التسجيل في البرنامج'
 const enrollmentSelect = { id: true, userId: true, programId: true, status: true, certificateNo: true, createdAt: true, extensionDays: true, renewedUntil: true,
   user: { select: { name: true, role: true, status: true } }, program: { select: { maxStudyDays: true, category: true } } } as const
-type CohortEnrollment = Prisma.EnrollmentGetPayload<{ select: typeof enrollmentSelect }>
-
-async function eligibleCohortEnrollmentIds(tx: Prisma.TransactionClient, programId: string, enrollments: CohortEnrollment[], now: Date) {
-  const blocked = await cohortRefundBlockedUsers(tx, programId, enrollments.map(row => row.userId))
-  const paidBlocked = await cohortPaidRefundBlockedEnrollments(tx, programId, enrollments)
-  return new Set(enrollments.filter(row => !blocked.has(row.userId) && !paidBlocked.has(row.id) && eligibleCohortRegistration(row, programId, now)).map(row => row.id))
-}
-
 const planInclude = { supervisor: { select: { role: true, status: true } }, program: { select: { active: true, titleAr: true } } } as const
 
 class CohortError extends Error {
