@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client'
 import { z } from 'zod'
-import { cohortManualUnitPackage, manualExamData } from './manual-unit-package'
+import { cohortManualUnitPackage, manualExamData, type CohortManualUnitPackage } from './manual-unit-package'
 import { cohortDraftSourceStillCurrent } from './cohort-draft-source-evidence'
 import { canPublishUnitExamFromQuestions } from './unit-exam-policy'
 
@@ -57,7 +57,7 @@ export async function publishPreparedCohortCurriculum(
   if (!manifest.success || new Set(manifest.data.map(row => row.id)).size !== manifest.data.length) {
     throw new CurriculumPublicationError('تعذر التحقق من الحزم المحفوظة')
   }
-  const reviewed = []
+  const reviewed: CohortManualUnitPackage[] = []
   for (const item of manifest.data) {
     const pkg = cohortManualUnitPackage.safeParse(item.payload)
     if (!pkg.success || pkg.data.cohortId !== cohort.id || pkg.data.programId !== cohort.programId
