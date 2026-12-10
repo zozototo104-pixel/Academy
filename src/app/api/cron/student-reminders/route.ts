@@ -31,7 +31,7 @@ export async function GET(request: NextRequest) {
       checked: stats?.checked, warned: stats?.warned, reminded: stats?.reminded, expired: stats?.closed, gradeErrors: stats?.gradeErrors,
     })
     const followUp = request.nextUrl.searchParams.get('kind') === 'reminders' ? null
-      : await runCronStage(db, 'student-reminders:follow-up', () => processInactivityFollowUps())
+      : await runCronStage(db, 'student-reminders:follow-up', () => processInactivityFollowUps(), (result) => result.failed)
     const errors = reminders.errors + (followUp?.errors ?? 0)
     const busy = reminders.busy || (followUp?.busy ?? false)
     const ok = errors === 0 && !busy

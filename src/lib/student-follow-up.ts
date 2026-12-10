@@ -1,6 +1,7 @@
 import { enrollmentArchiveMode, studyPeriodFields } from './enrollment-status'
 import { db } from '@/lib/db'
 import { notify } from '@/lib/notify'
+import { isAactTestEmail } from '@/lib/prod-safety'
 import type { Prisma } from '@prisma/client'
 import { sendEmailDetailed, emailTemplate } from '@/lib/mailer'
 import { officialWhatsAppConfigured, sendOfficialWhatsAppHumanFollowup, sendOfficialWhatsAppText } from '@/lib/whatsapp-cloud'
@@ -138,7 +139,7 @@ async function sendFollowUpWhatsApp(user: { name: string; phone: string | null }
   }
 }
 
-export async function processInactivityFollowUps(now = new Date()): Promise<{ checked: number; sent: number; needsIntervention: number; returned: number }> {
+export async function processInactivityFollowUps(now = new Date()): Promise<{ checked: number; sent: number; failed: number; needsIntervention: number; returned: number }> {
   const enrollments = await db.enrollment.findMany({
     where: { status: { in: [...FOLLOW_UP_ENROLLMENT_STATUSES] } },
     include: {
@@ -148,12 +149,14 @@ export async function processInactivityFollowUps(now = new Date()): Promise<{ ch
     },
   })
   let sent = 0
+  let failed = 0
   let needsIntervention = 0
   let returned = 0
   for (const enrollment of enrollments) {
     if (enrollmentArchiveMode(enrollment, now)) continue
     const user = (enrollment as any).user as { id: string; name: string; email: string; phone: string | null; lastActivityAt: Date | null } | null
-    if (!user) continue
+    // An intentionally excluded test recipient is neither a send nor a delivery failure.
+    if (!user || isAactTestEmail(user.email)) continue
     const deferredActivatedAt = deferredActivationAt(enrollment)
     if (deferredActivatedAt && deferredActivatedAt > now) continue
     const followUpCount = Number((enrollment as any).followUpCount || 0)
@@ -197,11 +200,14 @@ export async function processInactivityFollowUps(now = new Date()): Promise<{ ch
         body,
       },
     }).catch(() => {})
-    if (!anyChannelSucceeded) continue
+    if (!anyChannelSucceeded) {
+      failed++
+      continue
+    }
     await db.enrollment.update({ where: { id: enrollment.id }, data: { followUpCount: messageIndex, lastFollowUpAt: now } as any })
     sent++
   }
-  return { checked: enrollments.length, sent, needsIntervention, returned }
+  return { checked: enrollments.length, sent, failed, needsIntervention, returned }
 }
 
 // ===== لوحة المتابعة وسجل الطالب (المرحلة 2) =====
