@@ -43,6 +43,10 @@ export interface PipelineRunContext {
 }
 
 export interface PipelineRunOutcome {
+  // Some stages return a recoverable result instead of throwing. They can
+  // record an incomplete outcome without changing the returned value.
+  success?: boolean
+  failureCategory?: string
   provider?: string | null
   model?: string | null
   outputId?: string | null
@@ -182,7 +186,9 @@ export async function withPipelineRun<T>(
   const startedAt = Date.now()
   try {
     const result = await fn()
-    await recordPipelineOperation({ ...ctx, latencyMs: Date.now() - startedAt, success: true, outcome: mapOutcome?.(result) })
+    const outcome = mapOutcome?.(result)
+    await recordPipelineOperation({ ...ctx, latencyMs: Date.now() - startedAt,
+      success: outcome?.success ?? true, failureCategory: outcome?.failureCategory, outcome })
     return result
   } catch (error) {
     await recordPipelineOperation({

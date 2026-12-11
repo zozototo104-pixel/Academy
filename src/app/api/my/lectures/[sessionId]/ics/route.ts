@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
+import { isCohortLectureMember } from '@/lib/lectures/cohort-audience'
 import { LECTURE_SESSION_INCLUDE, canStudentAccessProgram } from '@/lib/lectures/access'
-import { buildLectureIcs } from '@/lib/lectures/ics'
+import { buildLectureIcs, canExportLectureCalendar } from '@/lib/lectures/ics'
 
 // GET /api/my/lectures/[sessionId]/ics — ملف تقويم للمحاضرة (دون رابط الاجتماع).
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ sessionId: string }> }) {
@@ -14,8 +15,11 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ ses
       include: LECTURE_SESSION_INCLUDE,
     })
     if (!session) return NextResponse.json({ error: 'المحاضرة غير موجودة' }, { status: 404 })
-    if (!(await canStudentAccessProgram(user.id, session.series.programId))) {
+    if (!(await canStudentAccessProgram(user.id, session.series.programId)) || !(await isCohortLectureMember(user.id, session.series))) {
       return NextResponse.json({ error: 'المحاضرة غير موجودة' }, { status: 404 })
+    }
+    if (!canExportLectureCalendar(session.status)) {
+      return NextResponse.json({ error: 'ملف التقويم غير متاح لهذا الموعد الملغى أو المؤجل' }, { status: 409, headers: { 'Cache-Control': 'private, no-store' } })
     }
     const ics = buildLectureIcs({
       sessionId: session.id,
@@ -27,6 +31,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ ses
     return new Response(ics, {
       headers: {
         'Content-Type': 'text/calendar; charset=utf-8',
+        'Cache-Control': 'private, no-store',
         'Content-Disposition': `attachment; filename="lecture-${session.id}.ics"`,
       },
     })

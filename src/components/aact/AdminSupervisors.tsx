@@ -9,6 +9,8 @@ import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { Loader2, UserCheck, KeyRound, UserPlus, ShieldCheck, RefreshCcw } from 'lucide-react'
 import { useAdminActionDialog } from './AdminActionDialog'
+import { BookSubmissionWorkspace } from './BookSubmissionWorkspace'
+import { ManualUnitWorkspace } from './ManualUnitWorkspace'
 
 // Passwords are masked by default; revealing one is local to its own field.
 function SupervisorPasswordInput({ value, onChange, label }: { value: string; onChange: (value: string) => void; label: string }) {
@@ -129,6 +131,8 @@ export function AdminSupervisorsTab() {
 
   return (
     <div className="space-y-5">
+      <BookSubmissionWorkspace admin />
+      <ManualUnitWorkspace cohortOnly />
       <Card className="border-[#c9a227]/35 bg-gradient-to-br from-white to-[#fffaf0]">
         <CardContent className="p-5">
           <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -194,7 +198,7 @@ export function AdminSupervisorsTab() {
       <Card className="border-[#0f2b46]/10">
         <CardContent className="p-5">
           <h3 className="mb-1 text-lg font-black text-[#0f2b46]">اقتراحات المشرفين على الوحدات ({proposals.filter((p) => p.status === 'PENDING').length} بانتظار البت)</h3>
-          <p className="mb-4 text-xs font-bold leading-6 text-slate-500">المشرف يقترح فقط — القبول لا ينفّذ التغيير تلقائيًا؛ نفّذ التعديل بنفسك في الكتب والوحدات إن قبلته. تعديلات المشرفين على الأسئلة نفسها مباشرة وتصلك إشعارات بها (سجل التدقيق).</p>
+          <p className="mb-4 text-xs font-bold leading-6 text-slate-500">قبول هذا الاقتراح لا ينفّذ التغيير تلقائيًا؛ نفّذ التعديل بنفسك في الكتب والوحدات إن قبلته. تعديلات المشرفين على الأسئلة نفسها مباشرة وتصلك إشعارات بها (سجل التدقيق).</p>
           {proposals.length === 0 ? (
             <div className="rounded-2xl bg-slate-50 p-6 text-center text-sm font-bold text-slate-500">لا اقتراحات بعد.</div>
           ) : (

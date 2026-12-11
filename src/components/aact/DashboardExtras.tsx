@@ -137,6 +137,8 @@ const PURPOSE_LABEL: Record<string, string> = {
   ACCREDITATION_APP: 'رسوم تقديم اعتماد',
   ACCREDITATION_FEE: 'رسوم تقديم اعتماد',
   ACCREDITATION: 'رسوم اعتماد',
+  COHORT_TRANSFER_FEE: 'رسوم نقل دفعة',
+  COHORT_DEFERRAL_FEE: 'رسوم تأجيل دفعة',
   SERVICE_FEE: 'رسوم تنفيذ خدمة',
   AI_LIVE_CREDIT: 'باقة دقائق صوت للمشرف الذكي',
   OTHER: 'رسوم أخرى',

@@ -26,6 +26,8 @@ let ocrSourcePages: Record<number, string> = {}
 let ocrPageRequests: number[][] = []
 
 let rosterEnrollments: any[] | null = null
+let rosterPriorApproval: Date | null = null
+let rosterRenewals: {enrollmentId:string;semester:number|null;validUntil:Date}[] = []
 let rosterAdmissions: Record<string, { supervisorId: string; fullName: string }[]> = {}
 
 const submission: any = {
@@ -68,6 +70,19 @@ const submissionPdf: any = {
 }
 
 const db: any = {
+  $transaction: async (fn: (client: unknown) => Promise<unknown>) => fn(db),
+  $queryRaw: async (query: TemplateStringsArray, owner: string, programId: string, cursor: string | null, sameCursor: string | null, cursorProgram: string, take: number, offset: number) => {
+    expect(query.join('')).toContain('JOIN LATERAL')
+    expect(programId).toBe(cursorProgram)
+    expect(cursor).toBe(sameCursor)
+    const rows = rosterEnrollments ?? [{ id: 'enroll-1', userId: 'student-1', createdAt: new Date('2020-01-01'), status: 'ACTIVE' }]
+    const ordered = rows.filter(e => ['ACTIVE', 'COMPLETED'].includes(e.status) &&
+      (rosterEnrollments ? rosterAdmissions[e.userId]?.[0]?.supervisorId === owner : owner !== 'other-supervisor'))
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id))
+    const anchor = cursor ? rows.find(e => e.id === cursor) : null
+    const selected = (cursor ? (anchor ? ordered.filter(e => e.createdAt < anchor.createdAt || (e.createdAt.getTime() === anchor.createdAt.getTime() && e.id.localeCompare(anchor.id) < 0)) : []) : ordered).slice(offset, offset + take)
+    return selected.length ? selected.map(e => ({ id: e.id, total: ordered.length })) : [{ id: null, total: ordered.length }]
+  },
   assignmentSubmission: {
     findMany: async () => [{ id: 'sub-1', userId: 'student-1', assignmentId: 'assign-1', status: 'GRADED', score: 85, submittedAt: new Date() }],
     findUnique: async (args: any) => (args?.where?.id === 'sub-pdf' ? submissionPdf : submission),
@@ -87,11 +102,8 @@ const db: any = {
     },
     findMany: async (args: any) => {
       const rows = rosterEnrollments ?? [{ id: 'enroll-1', userId: 'student-1', createdAt: new Date('2020-01-01'), status: 'ACTIVE' }]
-      const sorted = rows.filter((e: any) => ['ACTIVE', 'COMPLETED'].includes(e.status) && (
-        !args.where.user || (rosterEnrollments
-          ? (rosterAdmissions[e.userId] || []).some(a => a.supervisorId === args.where.user.ownedAdmissions.some.supervisorId)
-          : args.where.user.ownedAdmissions.some.supervisorId !== 'other-supervisor')
-      )).sort((a: any, b: any) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id))
+      const sorted = rows.filter((e: any) => ['ACTIVE', 'COMPLETED'].includes(e.status)
+        && (!args.where.id || args.where.id.in.includes(e.id))).sort((a: any, b: any) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id))
       const index = args.cursor ? sorted.findIndex((e: any) => e.id === args.cursor.id) : -1
       const selected = sorted.slice(args.cursor ? index + (args.skip || 0) : (args.skip || 0), (args.cursor ? index + (args.skip || 0) : (args.skip || 0)) + args.take)
       return selected.map((e: any) => ({
@@ -110,8 +122,24 @@ const db: any = {
     }].slice(args.skip, args.skip + args.take),
   },
   program: { findUnique: async () => ({ id: 'prog-1', titleAr: 'إدارة الموارد البشرية', category: 'DIPLOMA' }) },
+  programExtensionRequest: {
+    findMany: async (args: any) => {
+      expect(args.where.status).toBe('APPROVED')
+      return rosterRenewals.filter(g=>args.where.enrollmentId.in.includes(g.enrollmentId)
+        && g.validUntil > args.where.validUntil.gt && args.where.OR.some((x:{semester:number|null})=>x.semester===g.semester))
+        .sort((a,b)=>b.validUntil.getTime()-a.validUntil.getTime())
+    },
+  },
+  semesterResultApproval: {
+    findMany: async (args: any) => {
+      expect(args.where).toEqual({ enrollmentId:{in:['enroll-1']},semester:1 })
+      return rosterPriorApproval ? [{ enrollmentId:'enroll-1',decidedAt:rosterPriorApproval }] : []
+    },
+  },
   programAssignment: {
-    findMany: async (args: any) => args.where.semester === 1 && args.where.status === 'PUBLISHED'
+    findMany: async (args: any) => rosterPriorApproval && args.where.semester === 2 && args.where.status === 'PUBLISHED'
+      ? [{ id:'semester-2-task',title:'واجب الفصل الثاني',points:20,dueAt:null,dueDays:2,type:'SUMMARY' }]
+      : args.where.semester === 1 && args.where.status === 'PUBLISHED'
       ? [{ id: 'assign-1', title: 'تكليف منشور', points: 100, dueAt: new Date('2020-01-01'), type: 'REPORT' },
         { id: 'assign-2', title: 'واجب متأخر', points: 20, dueAt: null, dueDays: 2, type: 'SUMMARY' },
         { id: 'assign-3', title: 'واجب لم تنته مهلته', points: 20, dueAt: new Date('2099-01-01'), dueDays: 2, type: 'SUMMARY' }] : [],
@@ -256,6 +284,46 @@ describe('semester roster API', () => {
     expect(data.students[0].assignments[0].score).toBe(85)
   })
 
+  test('uses the previous approval clock instead of flagging a second-semester task from an old enrollment', async () => {
+    currentUser = { id:'sup-1',role:'SUPERVISOR',name:'المشرف' }
+    rosterPriorApproval = new Date()
+    const due = new Date(rosterPriorApproval)
+    due.setDate(due.getDate()+2)
+    try {
+      const route = await import('@/app/api/supervisor/assignments/route')
+      const res = await route.GET(new NextRequest('http://localhost/api/supervisor/assignments?mode=roster&programId=prog-1&semester=2'))
+      expect(res.status).toBe(200)
+      const data = await res.json()
+      expect(data.students[0].assignments[0]).toMatchObject({id:'semester-2-task',dueAt:due.toISOString(),status:'NOT_SUBMITTED'})
+    } finally { rosterPriorApproval = null }
+  })
+
+  test('roster only replaces an overdue deadline with the latest valid matching renewal', async () => {
+    currentUser = {id:'sup-1',role:'SUPERVISOR',name:'المشرف'}
+    const soon=new Date(Date.now()+3_600_000), later=new Date(Date.now()+7_200_000)
+    const route=await import('@/app/api/supervisor/assignments/route')
+    const roster=async()=>{
+      const res=await route.GET(new NextRequest('http://localhost/api/supervisor/assignments?mode=roster&programId=prog-1&semester=1'))
+      expect(res.status).toBe(200)
+      return (await res.json()).students[0].assignments
+    }
+    try {
+      rosterRenewals=[
+        {enrollmentId:'different-enrollment',semester:null,validUntil:later},
+        {enrollmentId:'enroll-1',semester:2,validUntil:later},
+        {enrollmentId:'enroll-1',semester:1,validUntil:new Date(Date.now()-1)},
+      ]
+      expect((await roster())[1].status).toBe('OVERDUE')
+      rosterRenewals.push({enrollmentId:'enroll-1',semester:1,validUntil:soon})
+      expect((await roster())[1]).toMatchObject({dueAt:soon.toISOString(),status:'NOT_SUBMITTED'})
+      rosterRenewals.push({enrollmentId:'enroll-1',semester:null,validUntil:later})
+      const items=await roster()
+      expect(items[1]).toMatchObject({dueAt:later.toISOString(),status:'NOT_SUBMITTED'})
+      expect(items[0].status).toBe('GRADED')
+      expect(items[2]).toMatchObject({id:'assign-3',dueAt:new Date('2099-01-01').toISOString(),status:'NOT_SUBMITTED'})
+    } finally { rosterRenewals=[] }
+  })
+
   test('rejects invalid semester and page before any data query', async () => {
     const route = await import('@/app/api/supervisor/assignments/route')
     const res = await route.GET(new NextRequest('http://localhost/api/supervisor/assignments?mode=roster&programId=prog-1&semester=0&page=-1'))
@@ -358,9 +426,19 @@ describe('AI_OUTPUT_INVALID rejection diagnostics', () => {
     expect(classifyAssignmentAiOutput(JSON.stringify({ score: 'oops', feedback: 'هذه ملاحظة طويلة وكافية عن الإجابة' }))).toBe('INVALID_SCORE')
   })
 
-  test('rejects an empty-string score rather than silently treating it as zero', async () => {
-    const { classifyAssignmentAiOutput } = await import('@/lib/supervisor-assignment-grading')
-    expect(classifyAssignmentAiOutput(JSON.stringify({ score: '', feedback: 'هذه ملاحظة طويلة وكافية عن الإجابة' }))).toBe('INVALID_SCORE')
+  test('AI suggestions require an explicit numeric score, including zero', async () => {
+    const { classifyAssignmentAiOutput, normalizeAiDraft } = await import('@/lib/supervisor-assignment-grading')
+    const feedback = 'تشرح إجابة الطالب خطوات التحليل بوضوح وتستند إلى أمثلة من الدرس.'
+    for (const score of [null, '', true, false, [], [8], {}]) {
+      const output = { score, feedback }
+      expect(classifyAssignmentAiOutput(JSON.stringify(output))).toBe('INVALID_SCORE')
+      expect(normalizeAiDraft(output, 10, [])).toBeNull()
+    }
+    for (const score of [0, '0']) {
+      expect(normalizeAiDraft({ score, feedback }, 10, [])?.score).toBe(0)
+    }
+    const invalidCriterion = { score: 0, feedback, criteria: [{ points: false }] }
+    expect(normalizeAiDraft(invalidCriterion, 10, [{ label: 'التحليل', weightPct: 100 }])?.criteria).toBeNull()
   })
 
   test('classifies broken Arabic output after feedback length validation', async () => {
@@ -880,6 +958,29 @@ describe('supervisor assignments route — scope is the gate, analyze never save
     const approved = await route.POST(postRequest({ ...body, sourceReviewed: true }))
     expect(approved.status).toBe(200)
     expect(updateCalls).toHaveLength(1)
+  })
+
+  test('blank grades are never saved as zero and an explicitly awarded zero remains valid', async () => {
+    const route = await import('@/app/api/supervisor/assignments/route')
+    const grade = { action: 'grade', submissionId: 'sub-1', feedback: 'ملاحظة تفصيلية للطالب.', status: 'GRADED' }
+    for (const score of ['', '  ', null, false]) {
+      expect((await route.POST(postRequest({ ...grade, score }))).status).toBe(400)
+    }
+    expect(updateCalls).toHaveLength(0)
+    expect((await route.POST(postRequest({ ...grade, score: 0 }))).status).toBe(200)
+    expect(updateCalls[0].data.score).toBe(0)
+    expect((await route.POST(postRequest({ ...grade, score: null, status: 'NEEDS_REVISION' }))).status).toBe(200)
+    expect(updateCalls[1].data.score).toBeNull()
+  })
+
+  test('a supervisor reviewing an older student revision gets a conflict before grading or notifying', async () => {
+    const route = await import('@/app/api/supervisor/assignments/route')
+    const res = await route.POST(postRequest({ action: 'grade', submissionId: 'sub-1', score: 80, status: 'GRADED',
+      expectedSubmittedAt: new Date(submission.submittedAt.getTime() - 1).toISOString() }))
+    expect(res.status).toBe(409)
+    expect((await res.json()).code).toBe('SUBMISSION_CHANGED')
+    expect(updateCalls).toHaveLength(0)
+    expect(notifyCalls).toHaveLength(0)
   })
 
   test('grade above assignment points is rejected without saving', async () => {

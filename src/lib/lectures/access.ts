@@ -33,6 +33,7 @@ export const LECTURE_SESSION_INCLUDE = {
   series: {
     select: {
       programId: true,
+      cohortId: true,
       unitId: true,
       timezone: true,
       supervisor: { select: { name: true } },
@@ -40,3 +41,11 @@ export const LECTURE_SESSION_INCLUDE = {
     },
   },
 } as const
+
+// One attendance per (session, student). Never fetch or return a class roster here.
+export function studentSessionInclude(userId: string) {
+  return {
+    ...LECTURE_SESSION_INCLUDE,
+    attendances: { where: { userId }, select: { status: true, confirmedAt: true } },
+  } as const
+}

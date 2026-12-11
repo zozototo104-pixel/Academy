@@ -1,4 +1,7 @@
 import { createHmac } from 'node:crypto'
+import { lectureUsesZoom } from '@/lib/lectures/zoom-room'
+
+export { lectureUsesZoom } from '@/lib/lectures/zoom-room'
 
 // Same Meeting SDK participant signature and environment as student meetings.
 // Never mint a host signature or expose the SDK secret.
@@ -15,11 +18,27 @@ export function defenseZoomUrl(raw: string | null | undefined): URL | null {
   } catch { return null }
 }
 
+// The Web Meeting SDK requires the actual meeting passcode, not the
+// encrypted pwd token attached to an invitation URL.
+export function lectureZoomConfigurationProblem(raw: string | null | undefined, passcode: string | null | undefined, provider: string | null | undefined = 'ZOOM') {
+  if (!lectureUsesZoom(provider, raw)) return null
+  const url = defenseZoomUrl(raw)
+  if (!url) return { code: 'ZOOM_LINK_INVALID', error: 'أدخل رابط انضمام Zoom صالحًا يحتوي على رقم الاجتماع.' }
+  if (url.searchParams.has('pwd') && !passcode?.trim()) {
+    return { code: 'ZOOM_PASSCODE_REQUIRED', error: 'أدخل رمز الاجتماع الأصلي في حقل رمز الدخول؛ رمز الدعوة المشفر داخل الرابط لا يكفي للقاعة المدمجة.' }
+  }
+  return null
+}
+
+export function zoomMeetingSdkConfigured(env = process.env) {
+  return Boolean(env.ZOOM_MEETING_SDK_CLIENT_ID?.trim() && env.ZOOM_MEETING_SDK_CLIENT_SECRET?.trim())
+}
+
 export function defenseZoomSdk(url: URL, name: string | null, passcode: string | null,
   env = process.env, now = Math.floor(Date.now() / 1000)) {
   const match = url.pathname.match(/^\/j\/(\d{9,11})\/?$/)
-  const sdkKey = env.ZOOM_MEETING_SDK_CLIENT_ID
-  const sdkSecret = env.ZOOM_MEETING_SDK_CLIENT_SECRET
+  const sdkKey = env.ZOOM_MEETING_SDK_CLIENT_ID?.trim()
+  const sdkSecret = env.ZOOM_MEETING_SDK_CLIENT_SECRET?.trim()
   if (!match || !sdkKey || !sdkSecret) return null
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url')
   const unsigned = encode({ alg: 'HS256', typ: 'JWT' }) + '.' + encode({

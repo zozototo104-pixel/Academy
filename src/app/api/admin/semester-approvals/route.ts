@@ -1,6 +1,8 @@
+import { hasIssuedResultEvidence, issuedResultEvidence } from '@/lib/flexible-result-history'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
+import { activatedCohortResultScope, currentResultRecommendation } from '@/lib/flexible-semester-recommendation'
 import {
   SEMESTER_APPROVAL_ACTIVE,
   approveSemesterResult,
@@ -37,7 +39,7 @@ export async function GET(req: NextRequest) {
         userId: true,
         programId: true,
         createdAt: true,
-        status: true,
+        ...issuedResultEvidence,
         extensionDays: true, renewedUntil: true,
         program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
       },
@@ -45,11 +47,13 @@ export async function GET(req: NextRequest) {
     if (!enrollment) {
       return NextResponse.json({ ok: false, code: 'ENROLLMENT_NOT_FOUND' }, { status: 404 })
     }
+    const flexScope = await activatedCohortResultScope(db, enrollment)
+    const historicalResultLocked = Boolean(flexScope && hasIssuedResultEvidence(enrollment))
     // Recover an existing pending early-finish request before rendering
     // approval eligibility. The canonical maturity gate still checks every
     // blocker and the student's saved consent under the decision lock.
     const { matureSemesterRaisesAfterGrading } = await import('@/lib/semester-raise-hooks')
-    await matureSemesterRaisesAfterGrading(db, { enrollmentId, semester })
+    if (!historicalResultLocked) await matureSemesterRaisesAfterGrading(db, { enrollmentId, semester })
     const [blockers, approval] = await Promise.all([
       collectSemesterApprovalBlockers(db, {
         userId: enrollment.userId,
@@ -137,12 +141,13 @@ export async function GET(req: NextRequest) {
         gradesFinal = false
       }
     }
+    const recommendation = flexScope && !historicalResultLocked && entry?.average != null ? await currentResultRecommendation(db, enrollment, flexScope, entry) : null
     const canApprove = Boolean(
-      SEMESTER_APPROVAL_ACTIVE &&
+      SEMESTER_APPROVAL_ACTIVE && !historicalResultLocked &&
       blockers.length === 0 &&
       closureAllowed &&
       entry?.average != null &&
-      gradesFinal,
+      gradesFinal && (!flexScope || recommendation),
     )
     return NextResponse.json({
       ok: true,
@@ -150,6 +155,9 @@ export async function GET(req: NextRequest) {
       semester,
       approvalActive: SEMESTER_APPROVAL_ACTIVE,
       canApprove,
+      flexibleRecommendationRequired: Boolean(flexScope),
+      historicalResultLocked,
+      recommendation,
       blockers,
       approval,
       averages,
@@ -169,6 +177,8 @@ const STATUS_BY_CODE: Record<string, number> = {
   INVALID_SEMESTER_APPROVAL_INPUT: 400,
   ENROLLMENT_NOT_FOUND: 404,
   SEMESTER_GRADES_INCOMPLETE: 409,
+  FLEXIBLE_RESULT_RECOMMENDATION_REQUIRED: 409,
+  FLEXIBLE_RESULT_ALREADY_ISSUED: 409,
   SEMESTER_NOT_RAISED: 409,
   SEMESTER_APPROVAL_NOT_ACTIVE: 409,
   SEMESTER_APPROVAL_FORBIDDEN: 403,
@@ -181,6 +191,8 @@ const ERROR_BY_CODE: Record<string, string> = {
   SEMESTER_GRADES_INCOMPLETE: 'توجد في هذا الفصل درجات غير مكتملة أو غير معتمدة أو إجراءات مفتوحة تمنع الاعتماد',
   SEMESTER_NOT_RAISED: 'لا يمكن اعتماد هذا الفصل الآن: فترته ما زالت مفتوحة والطالب لم يرفع نتيجته للاعتماد بعد — الاعتماد يتم بطلب الطالب أو عند انتهاء فترة الفصل',
   SEMESTER_APPROVAL_NOT_ACTIVE: 'اعتماد نتيجة الفصل النهائي غير مفعّل بعد — يُفعَّل بعد اكتمال حساب معدلات الفصول ودورة حياة الفصل',
+  FLEXIBLE_RESULT_ALREADY_ISSUED: 'هذه نتيجة تاريخية صدرت عنها شهادة، فلا يمكن تغيير اعتمادها من هذا المسار.',
+  FLEXIBLE_RESULT_RECOMMENDATION_REQUIRED: 'نتيجة الدفعة تحتاج توصية حديثة من المشرف المكلّف على نفس نسخة الدرجات. حدّث البيانات قبل الاعتماد.',
   SEMESTER_APPROVAL_FORBIDDEN: 'قرار اعتماد نتيجة الفصل للإدارة فقط',
   SEMESTER_SCORE_NOT_VERIFIED: 'الدرجة الرسمية للفصل غير متاحة بعد — لا تُقبل درجة مرسلة يدويًا',
 }
@@ -192,6 +204,7 @@ export async function POST(req: NextRequest) {
       enrollmentId?: string
       semester?: number
       score?: number | null
+      recommendationId?: string | null
       note?: string | null
     } | null
     const result = await approveSemesterResult({
@@ -199,6 +212,7 @@ export async function POST(req: NextRequest) {
       semester: Number(body?.semester || 0),
       actor: { id: admin.id },
       score: body?.score ?? null,
+      recommendationId: typeof body?.recommendationId === 'string' ? body.recommendationId : null,
       note: body?.note ?? null,
     })
     if (!result.ok) {
@@ -211,6 +225,7 @@ export async function POST(req: NextRequest) {
   } catch (error: any) {
     if (error?.message === 'UNAUTHORIZED') return NextResponse.json({ ok: false, code: 'UNAUTHORIZED' }, { status: 401 })
     if (error?.message === 'FORBIDDEN') return NextResponse.json({ ok: false, code: 'FORBIDDEN' }, { status: 403 })
+    if (error?.code === 'P2034') return NextResponse.json({ ok: false, code: 'SEMESTER_VERSION_CHANGED', error: 'تغيّرت النتيجة أثناء الاعتماد. حدّث البيانات وأعد مراجعة النسخة.' }, { status: 409 })
     console.error('semester-approval decision failed:', error)
     return NextResponse.json({ ok: false, code: 'SEMESTER_DECISION_FAILED', error: 'تعذر اعتماد نتيجة الفصل بسبب خطأ خادمي' }, { status: 503 })
   }

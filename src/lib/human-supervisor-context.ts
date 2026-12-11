@@ -1,3 +1,4 @@
+import { currentBookKnowledgeForStudy } from '@/lib/book-knowledge-source-scope'
 import { db } from '@/lib/db'
 
 type AssignedAdmissionRow = any
@@ -130,11 +131,11 @@ export async function buildHumanSupervisorAssignedStudentsContext(supervisorId: 
           books: {
             orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }],
             take: 16,
-            select: { title: true, titleEn: true, author: true, semester: true, description: true, readingDepth: true, assessmentOrientation: true, levelPolicy: true, knowledgeItems: { orderBy: [{ importance: 'desc' }, { createdAt: 'asc' }], take: 6, select: { title: true, summary: true, excerpt: true, importance: true } } },
+            select: { title: true, titleEn: true, author: true, semester: true, description: true, readingDepth: true, assessmentOrientation: true, levelPolicy: true, knowledgeItems: { where: currentBookKnowledgeForStudy, orderBy: [{ importance: 'desc' }, { createdAt: 'asc' }], take: 6, select: { title: true, summary: true, excerpt: true, importance: true } } },
           },
           units: { orderBy: [{ semester: 'asc' }, { order: 'asc' }], take: 14, select: { title: true, semester: true, summary: true, objectives: true, status: true } },
           studyGuides: { where: { status: 'PUBLISHED' }, orderBy: [{ semester: 'asc' }, { updatedAt: 'desc' }], take: 8, select: { title: true, semester: true, overview: true, objectives: true, keyTerms: true } },
-          knowledgeItems: { orderBy: [{ importance: 'desc' }, { updatedAt: 'desc' }], take: 16, select: { title: true, summary: true, excerpt: true, importance: true, category: true, book: { select: { title: true } } } },
+          knowledgeItems: { where: currentBookKnowledgeForStudy, orderBy: [{ importance: 'desc' }, { updatedAt: 'desc' }], take: 16, select: { title: true, summary: true, excerpt: true, importance: true, category: true, book: { select: { title: true } } } },
           questionBankItems: { where: { status: 'APPROVED' }, orderBy: [{ qualityScore: 'desc' }, { updatedAt: 'desc' }], take: 14, select: { sourceEvidence: true, sourceBookTitle: true, sourceLocator: true, cognitiveSkill: true, difficulty: true, type: true } },
         },
       },

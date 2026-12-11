@@ -7,7 +7,7 @@ import { isLecturesEnabled } from '@/lib/lectures/config'
 async function loadManagedSession(actor: { id: string; name: string; role: string }, id: string) {
   const session = await db.lectureSession.findUnique({
     where: { id },
-    include: { series: { select: { supervisorId: true, programId: true } } },
+    include: { series: { select: { supervisorId: true, programId: true, cohortId: true } } },
   })
   if (!session) return { error: NextResponse.json({ error: 'اللقاء غير موجود' }, { status: 404 }) }
   if (!canManageSession(actor, session, session.series)) {
@@ -27,12 +27,12 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     const { id } = await params
     const { session, error } = await loadManagedSession(actor, id)
     if (error) return error
+    const studentIds = await getProgramStudentIds(session.series.programId, session.series.cohortId)
     const attendances = await db.lectureAttendance.findMany({
-      where: { sessionId: id },
+      where: { sessionId: id, ...(session.series.cohortId ? { userId: { in: studentIds } } : {}) },
       orderBy: { joinedAt: 'asc' },
       include: { user: { select: { id: true, name: true, email: true } } },
     })
-    const studentIds = await getProgramStudentIds(session.series.programId)
     const students = studentIds.length
       ? await db.user.findMany({ where: { id: { in: studentIds } }, select: { id: true, name: true, email: true } })
       : []
@@ -65,7 +65,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     if (!parsed.success) {
       return NextResponse.json({ error: 'بيانات غير صالحة', issues: parsed.error.issues }, { status: 400 })
     }
-    const studentIds = await getProgramStudentIds(session.series.programId)
+    const studentIds = await getProgramStudentIds(session.series.programId, session.series.cohortId)
     if (!studentIds.includes(parsed.data.userId)) {
       return NextResponse.json({ error: 'الطالب غير مسجّل في برنامج هذا اللقاء' }, { status: 400 })
     }

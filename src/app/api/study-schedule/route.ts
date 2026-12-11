@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { getAcademicCohortScope, getCurrentCohortContentScope } from '@/lib/cohort-curriculum-scope'
+import { scopedStudySchedule } from '@/lib/cohort-study-resource-visibility'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 
@@ -70,15 +72,28 @@ export async function GET(req: NextRequest) {
     const semesterText = req.nextUrl.searchParams.get('semester')
     const semester = semesterText ? Number(semesterText) : undefined
     if (!programId) return NextResponse.json({ error: 'معرف البرنامج مطلوب' }, { status: 400 })
-    const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { id: true, createdAt: true, status: true } })
+    const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId: user.id, programId } }, select: { id: true, createdAt: true, status: true, cohortCurriculumVersionId: true, program: { select: { learningPlan: { select: { progressiveMaterialsEnabled: true } } } } } })
     if (!enrollment) return NextResponse.json({ error: 'التسجيل غير موجود' }, { status: 404 })
     if (!['ACTIVE', 'COMPLETED'].includes(enrollment.status)) return NextResponse.json({ enrollmentCreatedAt: enrollment.createdAt, items: [] })
+    // Compute cumulative dates from the entire academic scope, even when
+    // the caller requests only one semester. Filtering before this calculation
+    // would reset later semesters to the enrollment date.
     const items = await db.studyScheduleItem.findMany({
-      where: { programId, status: 'PUBLISHED', ...(Number.isFinite(semester) ? { semester } : {}) },
+      where: { programId, status: 'PUBLISHED' },
       orderBy: [{ semester: 'asc' }, { week: 'asc' }, { dayOffset: 'asc' }, { order: 'asc' }, { createdAt: 'asc' }],
     })
-    const bases = semesterBaseOffsets(items)
-    return NextResponse.json({ enrollmentCreatedAt: enrollment.createdAt, items: items.map((item) => mapItem(item, enrollment.createdAt, bases.get(item.semester) || 0)) })
+    const [academic, current] = enrollment.cohortCurriculumVersionId
+      ? await Promise.all([
+        getAcademicCohortScope(db, user.id, programId), getCurrentCohortContentScope(db, user.id, programId),
+      ]) : [null, null]
+    const { academicItems, visibleItems } = await scopedStudySchedule(db, user.id, programId, items, {
+      academicVersionId: academic?.versionId ?? null,
+      currentVersionId: current?.versionId ?? null,
+      progressive: enrollment.program?.learningPlan?.progressiveMaterialsEnabled === true,
+    })
+    const bases = semesterBaseOffsets(academicItems)
+    const selected = Number.isFinite(semester) ? visibleItems.filter(item => item.semester === semester) : visibleItems
+    return NextResponse.json({ enrollmentCreatedAt: enrollment.createdAt, items: selected.map((item) => mapItem(item, enrollment.createdAt, bases.get(item.semester) || 0)) })
   } catch (error: any) {
     if (error?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'تسجيل الدخول مطلوب' }, { status: 401 })
     return NextResponse.json({ error: 'تعذر تحميل جدول الدراسة' }, { status: 500 })

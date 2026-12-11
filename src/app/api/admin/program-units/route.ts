@@ -1,11 +1,13 @@
+import { currentBookChunkSource, currentBookKnowledgeForStudy } from '@/lib/book-knowledge-source-scope'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
-import { hasUnitExamAttempts, assessUnitSources, parseUnitRegenerationDraft } from '@/lib/outline-units'
+import { assessUnitSources, parseUnitRegenerationDraft } from '@/lib/outline-units'
 import { selectUnitExamQuestionsApprovedFirst, unitExamRequiredQuestions, UNIT_EXAM_REVIEW_LABEL } from '@/lib/unit-exam-policy'
 import { collectTimings, withServerTiming, withTiming } from '@/lib/timing'
 import { resolveUnitQuestionBankJobStatus } from '@/lib/unit-question-bank-status'
 import { notifyProgramNeedsQualityApproval } from '@/lib/notify'
+import { lockUnitDeletion, deleteUnusedUnitPackage, UnitDeletionError, unitMutationConflict } from '@/lib/unit-deletion-protection'
 
 const QUESTION_BANK_TRACE_PREFIX = 'QUESTION_BANK_JOB_TRACE:'
 
@@ -237,13 +239,13 @@ async function listDamagedUnits(programId: string) {
   const damaged: any[] = []
   for (const unit of units) {
     const chunks = await db.bookChunk.findMany({
-      where: { bookId: unit.sourceBookId!, status: { not: 'FAILED' }, index: { gte: unit.chunkStartIndex!, lte: unit.chunkEndIndex! } },
+      where: { bookId: unit.sourceBookId!, book: currentBookChunkSource, status: { not: 'FAILED' }, index: { gte: unit.chunkStartIndex!, lte: unit.chunkEndIndex! } },
       orderBy: { index: 'asc' },
       select: { id: true, index: true, pageStart: true, pageEnd: true, headingPath: true, text: true },
     })
     const chunkIds = chunks.map((chunk) => chunk.id)
     const knowledge = chunkIds.length ? await db.bookKnowledgeItem.findMany({
-      where: { bookId: unit.sourceBookId!, kbVersion: 2, chunkId: { in: chunkIds } },
+      where: { bookId: unit.sourceBookId!, kbVersion: 2, AND: [currentBookKnowledgeForStudy], chunkId: { in: chunkIds } },
       select: { id: true, category: true, title: true, summary: true, excerpt: true, pageStart: true, pageEnd: true, chunkId: true },
     }) : []
     const assessment = assessUnitSources(chunks, knowledge)
@@ -393,22 +395,23 @@ export async function DELETE(req: NextRequest) {
     const unitId = cleanText(req.nextUrl.searchParams.get('unitId'), 80)
     const force = req.nextUrl.searchParams.get('force') === 'true'
     if (!programId || !unitId) return NextResponse.json({ error: 'معرف البرنامج والوحدة مطلوبان' }, { status: 400 })
-    const unit = await db.unit.findFirst({
-      where: { id: unitId, programId },
-      select: { id: true, title: true, status: true, exam: { select: { _count: { select: { attempts: true } } } } },
-    })
-    if (!unit) return NextResponse.json({ error: 'الوحدة غير موجودة' }, { status: 404 })
-    if (hasUnitExamAttempts(unit)) return NextResponse.json({ error: 'الوحدة فيها محاولات طلاب، لا يمكن حذفها' }, { status: 409 })
-    const blocked = unit.status === 'APPROVED'
-    if (blocked && !force) {
-      return NextResponse.json({ error: 'لا يمكن حذف هذه الوحدة لأنها الوحدة معتمدة. استخدم الحذف الإجباري بعد تأكيد إداري صريح.' }, { status: 409 })
-    }
-    await db.unit.deleteMany({ where: { id: unitId, programId } })
-    await db.program.update({ where: { id: programId }, data: { academicReadinessStatus: 'READY_FOR_REVIEW', academicApproved: false, academicApprovedAt: null, academicApprovedById: null } })
+    await db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "Program" WHERE "id" = ${programId} FOR UPDATE`
+      const unit = await lockUnitDeletion(tx, programId, unitId)
+      if (unit.status === 'APPROVED' && !force) {
+        throw new UnitDeletionError('لا يمكن حذف هذه الوحدة لأنها معتمدة. يلزم تأكيد إداري صريح.')
+      }
+      // Force confirms deletion of approved, unused content only. It never
+      // bypasses academic history or a started examination.
+      await deleteUnusedUnitPackage(tx, programId, unit)
+      await tx.program.update({ where: { id: programId }, data: { academicReadinessStatus: 'READY_FOR_REVIEW', academicApproved: false, academicApprovedAt: null, academicApprovedById: null } })
+    }, { isolationLevel: 'ReadCommitted', timeout: 30000 })
     await notifyProgramNeedsQualityApproval(programId, 'حذف وحدة منهج')
     return NextResponse.json({ ok: true, units: await listProgramUnits(programId) })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
+    if (e instanceof UnitDeletionError) return NextResponse.json({ error: e.message }, { status: e.status })
+    if (unitMutationConflict(e)) return NextResponse.json({ error: 'تغيّرت حالة الوحدة أو بدأت محاولة؛ لا يمكن حذفها الآن.' }, { status: 409 })
     console.error('program units DELETE error:', e)
     return NextResponse.json({ error: 'تعذر حذف الوحدة' }, { status: 500 })
   }

@@ -1,6 +1,8 @@
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { setTimeout as wait } from 'node:timers/promises'
+import { directNeonPreviewMigrationUrl, retryPreviewMigration } from './preview-migration-retry'
 
 const deployCandidates = [
   // Prefer direct/unpooled URLs for Prisma schema operations.
@@ -91,7 +93,11 @@ const env: NodeJS.ProcessEnv = {
 // Prisma CLI uses directUrl for migration operations. Pin both datasource
 // variables to the exact attested connection in Preview, so the CLI cannot
 // silently choose another inherited DIRECT_URL after the read-only check.
-if (isIsolatedPreview) env.DIRECT_URL = env.DATABASE_URL
+if (isIsolatedPreview) {
+  const migrationUrl = directNeonPreviewMigrationUrl(env.DATABASE_URL!)
+  env.DATABASE_URL = migrationUrl
+  env.DIRECT_URL = migrationUrl
+}
 
 async function attestPreviewMigrationTarget() {
   const expected = process.env.AACT_QA_DB_IDENTITY?.trim()
@@ -193,8 +199,21 @@ async function main() {
   const runMigrateDeploy = shouldRunMigrateDeploy(args)
   if (runMigrateDeploy) {
     assertMigrationsAvailableForDeploy()
-    run('npx', ['prisma', 'migrate', 'deploy', '--schema', 'prisma/schema.prisma'])
-    process.exit(0)
+    const migration = ['prisma', 'migrate', 'deploy', '--schema', 'prisma/schema.prisma']
+    if (!isIsolatedPreview) {
+      run('npx', migration)
+      process.exit(0)
+    }
+    // The exact runtime and migration connections were attested above.
+    // Capture the CLI output only here to distinguish a busy advisory lock
+    // from invalid SQL, connection failures and build configuration errors.
+    const result = await retryPreviewMigration(() => {
+      const child = spawnSync('npx', migration, { shell: process.platform === 'win32', env, encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 })
+      const output = String(child.stdout ?? '') + '\n' + String(child.stderr ?? '')
+      process.stdout.write(output.replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[connection redacted]'))
+      return { status: child.status, output }
+    }, wait, delay => console.warn('QA migration advisory lock busy; retrying in '+(delay / 1000)+' seconds.'))
+    process.exit(result.status ?? 1)
   }
 
   if (args.has('--push')) {

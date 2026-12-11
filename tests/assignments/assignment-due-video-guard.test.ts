@@ -120,11 +120,21 @@ describe('assignment source and grading guardrails', () => {
   })
 
   test('server validates and stores original knowledge IDs against exact unit chunks', () => {
-    expect(adminAssignmentsRoute).toContain("id: { in: validatedSourceIds }")
-    expect(adminAssignmentsRoute).toContain('sources.length !== validatedSourceIds.length')
-    expect(adminAssignmentsRoute).toContain('sourceKnowledgeIds: validatedSourceIds === undefined ? undefined')
-    expect(adminAssignmentsRoute).toContain('Prisma.DbNull')
-    expect(adminAssignmentsRoute).not.toContain('status: 409')
+    const postAt = adminAssignmentsRoute.indexOf('export async function POST(')
+    const gradeAt = adminAssignmentsRoute.indexOf('export async function PATCH(')
+    const deleteAt = adminAssignmentsRoute.indexOf('export async function DELETE(')
+    expect(postAt).toBeGreaterThanOrEqual(0)
+    expect(gradeAt).toBeGreaterThan(postAt)
+    expect(deleteAt).toBeGreaterThan(gradeAt)
+    const sourceWrite = adminAssignmentsRoute.slice(postAt, gradeAt)
+    const gradeWrite = adminAssignmentsRoute.slice(gradeAt, deleteAt)
+    expect(sourceWrite).toContain("id: { in: validatedSourceIds }")
+    expect(sourceWrite).toContain('sources.length !== validatedSourceIds.length')
+    expect(sourceWrite).toContain('بعض عناصر المعرفة لا تنتمي للوحدة والبرنامج المحددين')
+    expect(sourceWrite).toContain('sourceKnowledgeIds: validatedSourceIds === undefined ? undefined')
+    expect(sourceWrite).toContain('Prisma.DbNull')
+    expect(sourceWrite).not.toContain('status: 409')
+    expect(gradeWrite).toContain("code: 'SUBMISSION_CHANGED' }, { status: 409 }")
   })
 
   test('both UI submission routes retain source IDs and changing unit clears stale evidence', () => {

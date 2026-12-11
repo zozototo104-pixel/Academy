@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
-import { notify, notifyAdmins } from '@/lib/notify'
+import { isAactTestEmail } from '@/lib/prod-safety'
 import { assignedHumanSupervisorForStudent } from '@/lib/supervisor-scope'
 import { getSemesterState, windowContextFor } from '@/lib/semester-lifecycle'
 
@@ -56,17 +56,43 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    await dbAny.examAttempt.update({
-      where: { id: attempt.id },
-      data: { appealStatus: 'PENDING', appealReason: String(reason).trim().slice(0, 2000), appealedAt: new Date() },
-    })
+    const filed = await db.$transaction(async tx => {
+      // Claim this attempt and save its in-app notices atomically. A failed
+      // notice write must leave the attempt eligible for another submission.
+      const claimed = await tx.examAttempt.updateMany({
+        where: { id: attempt.id, userId: user.id, status: 'GRADED', appealStatus: attempt.appealStatus ?? null },
+        data: { appealStatus: 'PENDING', appealReason: String(reason).trim().slice(0, 2000), appealedAt: new Date() },
+      })
+      if (claimed.count !== 1) return false
 
-    const programId = attempt.exam?.unit?.programId
-    const assigned = programId ? await assignedHumanSupervisorForStudent(user.id, programId).catch(() => null) : null
-    if (assigned?.supervisorId) {
-      await notify(assigned.supervisorId, 'GENERAL', 'التماس مراجعة جديد من طالبك', `${user.name} التمس مراجعة تصحيح «${attempt.exam.title}» (وحدة: ${attempt.exam.unit?.title || ''}) — الالتماس بانتظار بتّك في بوابتك.`, '/?view=supervisor')
+      const admins = await tx.user.findMany({ where: { role: 'ADMIN', status: 'ACTIVE' }, select: { id: true, email: true } })
+      const notices = admins.filter(admin => !isAactTestEmail(admin.email)).map(admin => ({
+        userId: admin.id,
+        type: 'GENERAL',
+        title: 'التماس مراجعة على امتحان وحدة',
+        body: `${user.name} التمس مراجعة تصحيح «${attempt.exam.title}» — بانتظار المراجعة اليدوية من الإدارة أو المشرف المختص.`,
+        link: 'admin',
+      }))
+      const programId = attempt.exam?.unit?.programId
+      const assigned = programId ? await assignedHumanSupervisorForStudent(user.id, programId, tx) : null
+      // An active administrator assigned as supervisor already has a notice
+      // in their administration queue. Do not send the same appeal twice.
+      if (assigned && !notices.some(notice => notice.userId === assigned.supervisorId)) {
+        const supervisor = await tx.user.findUnique({ where: { id: assigned.supervisorId }, select: { email: true } })
+        if (supervisor && !isAactTestEmail(supervisor.email)) notices.push({
+          userId: assigned.supervisorId,
+          type: 'GENERAL',
+          title: 'التماس مراجعة جديد من طالبك',
+          body: `${user.name} التمس مراجعة تصحيح «${attempt.exam.title}» (وحدة: ${attempt.exam.unit?.title || ''}) — الالتماس بانتظار بتّك في بوابتك.`,
+          link: '/?view=supervisor',
+        })
+      }
+      if (notices.length) await tx.notification.createMany({ data: notices })
+      return true
+    })
+    if (!filed) {
+      return NextResponse.json({ error: 'تغيّرت حالة المحاولة؛ حدّث الصفحة للتحقق من حالة الالتماس' }, { status: 409 })
     }
-    await notifyAdmins('GENERAL', 'التماس مراجعة على امتحان وحدة', `${user.name} التمس مراجعة تصحيح «${attempt.exam.title}» — بانتظار المراجعة اليدوية من الإدارة أو المشرف المختص.`, 'admin')
 
     return NextResponse.json({ ok: true })
   } catch (e: any) {

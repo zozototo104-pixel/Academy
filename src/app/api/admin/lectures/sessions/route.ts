@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
-import { auditLecture, canManageSeries, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
+import { auditLecture, canManageSeries, getProgramStudentIds, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
 import { isLecturesEnabled } from '@/lib/lectures/config'
 import { isValidDateYmd, isValidTimeHm, zonedTimeToUtc } from '@/lib/lectures/recurrence'
 
@@ -38,11 +38,21 @@ export async function POST(req: NextRequest) {
     }
 
     const startsAt = zonedTimeToUtc(input.startDate, input.timeOfDay, series.timezone)
+    if(series.cohortId){
+      const cohort=await db.learningCohort.findFirst({where:{id:series.cohortId,programId:series.programId,status:'SCHEDULE_APPROVED'},select:{activatedAt:true,scheduledStartAt:true}})
+      if(!cohort||(!cohort.activatedAt&&(!cohort.scheduledStartAt||startsAt<cohort.scheduledStartAt)))return NextResponse.json({error:'لا يجوز جدولة اللقاء قبل موعد الدفعة المعتمد'},{status:400})
+    }
     const clash = await db.lectureSession.findFirst({
       where: { seriesId: series.id, startsAt, status: { not: 'CANCELLED' } },
       select: { id: true },
     })
     if (clash) return NextResponse.json({ error: 'يوجد لقاء قائم في هذا الموعد ضمن السلسلة' }, { status: 409 })
+
+    if ((input.deliveryMode ?? 'EXTERNAL_LINK') === 'EXTERNAL_LINK' && input.meetingUrl) {
+      const { lectureZoomConfigurationProblem } = await import('@/lib/defense-zoom-sdk')
+      const problem = lectureZoomConfigurationProblem(input.meetingUrl, input.meetingPasscode, input.provider ?? 'OTHER')
+      if (problem) return NextResponse.json(problem, { status: 400 })
+    }
 
     const durationMin = input.durationMin ?? series.durationMin
     const session = await db.lectureSession.create({
@@ -64,7 +74,7 @@ export async function POST(req: NextRequest) {
       title: 'محاضرة جديدة',
       body: `أُضيفت محاضرة «${session.title}» إلى برنامجك. الموعد: ${startsAt.toISOString()}.`,
       emailSubject: 'محاضرة جديدة في برنامجك',
-    })
+    }, series.cohortId ? await getProgramStudentIds(series.programId, series.cohortId) : undefined)
     await auditLecture(actor, 'LECTURE_SESSION_CREATED', 'LectureSession', session.id, {
       seriesId: series.id,
       programId: series.programId,

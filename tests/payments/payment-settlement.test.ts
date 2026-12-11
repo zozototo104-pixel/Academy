@@ -23,6 +23,7 @@ const audits: Record<string, any>[] = []
 const receiptEmails: Record<string, any>[] = []
 const finalRegistrationEmails: Record<string, any>[] = []
 let admissionFindUniqueCalls = 0
+let programLearningPlanFindUniqueCalls = 0
 let receiptSequence = 0
 let tuitionPlan: Record<string, any> | null = null
 const agentApplications: RecordMap = new Map()
@@ -76,6 +77,7 @@ function cloneArray(items: Record<string, any>[]) {
 function paymentMatches(payment: Record<string, any>, where: Record<string, any>) {
   if (where.id?.in && !where.id.in.includes(payment.id)) return false
   if (typeof where.id === 'string' && payment.id !== where.id) return false
+  if (where.receiptNo === null && payment.receiptNo != null) return false
   if (where.invoiceNo && payment.invoiceNo !== where.invoiceNo) return false
   if (where.admissionId && payment.admissionId !== where.admissionId) return false
   if (typeof where.agentId === 'string' && payment.agentId !== where.agentId) return false
@@ -95,7 +97,23 @@ function paymentMatches(payment: Record<string, any>, where: Record<string, any>
   return true
 }
 
+const cohortPaidRefundPaymentIds = new Set<string>()
+const cohortBlockedRefundKeys = new Set<string>()
+
 const db: any = {
+  learningCohortRefundPaymentClaim: {
+    findMany: async ({ where }: any) => {
+      const ids: string[] = Array.isArray(where?.paymentId?.in) ? where.paymentId.in : []
+      return ids.filter((id) => cohortPaidRefundPaymentIds.has(id)).map((paymentId) => ({ paymentId }))
+    },
+  },
+  learningCohortRefundRequest: {
+    findMany: async ({ where }: any) => {
+      const pid = where?.programId
+      const userIds: string[] = Array.isArray(where?.userId?.in) ? where.userId.in : []
+      return userIds.filter((uid) => cohortBlockedRefundKeys.has(`${pid}:${uid}`)).map((userId) => ({ userId }))
+    },
+  },
   scholarshipGrantOperation: {
     findUnique: async ({ where }: any) => scholarshipOperations.get(where.id) || null,
     groupBy: async ({ where }: any) => {
@@ -342,6 +360,7 @@ const db: any = {
       scholarshipLinks: cloneMap(scholarshipLinks),
       waiverCodes: cloneArray(waiverCodes),
       waiverAttempts: cloneArray(waiverAttempts),
+      audits: cloneArray(audits),
     }
     try {
       // Prisma's interactive transaction client is distinct from the root
@@ -358,6 +377,7 @@ const db: any = {
       replaceMap(scholarshipLinks, snapshot.scholarshipLinks)
       waiverCodes.splice(0, waiverCodes.length, ...snapshot.waiverCodes)
       waiverAttempts.splice(0, waiverAttempts.length, ...snapshot.waiverAttempts)
+      audits.splice(0, audits.length, ...snapshot.audits)
       throw error
     }
   },
@@ -557,6 +577,17 @@ const db: any = {
       Object.assign(app, data)
       return { ...app }
     },
+    updateMany: async ({ where, data }: { where: Record<string, any>; data: Record<string, any> }) => {
+      // يعكس دلالات العميل الحقيقي للشروط التي يستخدمها التفعيل:
+      // supervisorId/supervisorAt فارغان، أو الحالة كما قُرئت.
+      const app = admissions.get(where.id)
+      if (!app) return { count: 0 }
+      if (where.supervisorId === null && app.supervisorId !== null && app.supervisorId !== undefined) return { count: 0 }
+      if (where.supervisorAt === null && app.supervisorAt !== null && app.supervisorAt !== undefined) return { count: 0 }
+      if (typeof where.status === 'string' && app.status !== where.status) return { count: 0 }
+      Object.assign(app, data)
+      return { count: 1 }
+    },
   },
   user: {
     findUnique: async ({ where }: { where: Record<string, any> }) => {
@@ -570,9 +601,10 @@ const db: any = {
   },
   enrollment: {
     findUnique: async ({ where }: { where: Record<string, any> }) => {
-      if (where.id) return enrollments.get(where.id) || null
-      const key = `${where.userId_programId.userId}:${where.userId_programId.programId}`
-      return enrollments.get(key) || null
+      const enrollment = where.id
+        ? [...enrollments.values()].find(row => row.id === where.id && (!where.programId || row.programId === where.programId))
+        : enrollments.get(`${where.userId_programId.userId}:${where.userId_programId.programId}`)
+      return enrollment ? { cohortCurriculumVersionId: null, ...enrollment } : null
     },
     create: async ({ data }: { data: Record<string, any> }) => {
       if (enrollmentCreateFails) throw new Error('INJECTED_ENROLLMENT_CREATE_OUTAGE')
@@ -580,13 +612,13 @@ const db: any = {
         enrollmentRacePhantom = false
         const key = `${data.userId}:${data.programId}`
         if (!enrollments.has(key)) {
-          enrollments.set(key, { ...data, id: 'enrollment-winner', createdAt: new Date(), extensionDays: 0 })
+          enrollments.set(key, { cohortCurriculumVersionId: null, ...data, id: 'enrollment-winner', createdAt: new Date(), extensionDays: 0 })
         }
         const error: any = new Error('Unique constraint failed on the fields: (`userId`, `programId`)')
         error.code = 'P2002'
         throw error
       }
-      const enrollment = { ...data, id: `enrollment-${enrollments.size + 1}`, createdAt: new Date(), extensionDays: 0 }
+      const enrollment = { cohortCurriculumVersionId: null, ...data, id: `enrollment-${enrollments.size + 1}`, createdAt: new Date(), extensionDays: 0 }
       enrollments.set(`${data.userId}:${data.programId}`, enrollment)
       return { ...enrollment }
     },
@@ -594,7 +626,7 @@ const db: any = {
       const entry = [...enrollments.entries()].find(([, value]) => value.id === where.id)
       if (!entry) throw new Error('ENROLLMENT_NOT_FOUND')
       Object.assign(entry[1], data)
-      return { ...entry[1] }
+      return { cohortCurriculumVersionId: null, ...entry[1] }
     },
   },
   program: {
@@ -602,6 +634,13 @@ const db: any = {
     count: async ({ where }: any) => (where?.id?.in || []).filter(
       (id: string) => ['program-1', 'program-A', 'program-B'].includes(id),
     ).length,
+  },
+  programLearningPlan: {
+    // لا خطة في هذه المحاكاة: الاشتقاق يُقرأ فعلًا فيُعيد null فلا تعبئة.
+    findUnique: async () => {
+      programLearningPlanFindUniqueCalls++
+      return null
+    },
   },
   unit: {
     findMany: async () => [
@@ -691,7 +730,11 @@ const db: any = {
   },
   programExamAttempt: { count: async () => 0 },
   graduationRequest: { findUnique: async () => null },
-  auditLog: { create: async ({ data }: { data: Record<string, any> }) => ({ id: `audit-${audits.length + 1}`, ...data }) },
+  auditLog: { create: async ({ data }: { data: Record<string, any> }) => {
+    const row = { id: `audit-${audits.length + 1}`, ...data, actor: { id: data.actorId, name: data.actorName } }
+    audits.push(row)
+    return row
+  } },
   notification: { create: async ({ data }: { data: Record<string, any> }) => ({ id: `notification-${notifications.length + 1}`, ...data }) },
 }
 
@@ -749,6 +792,8 @@ const { hasLifecycleFootprint, progressionGate } = await import('../../src/lib/p
 
 beforeEach(() => {
   delete process.env.SCHOLARSHIP_ORGANIZATION_ENABLED
+  cohortPaidRefundPaymentIds.clear()
+  cohortBlockedRefundKeys.clear()
   scholarshipDefinitions.clear()
   scholarshipOperations.clear()
   scholarshipLinks.clear()
@@ -768,6 +813,7 @@ beforeEach(() => {
   receiptEmails.splice(0, receiptEmails.length)
   finalRegistrationEmails.splice(0, finalRegistrationEmails.length)
   admissionFindUniqueCalls = 0
+  programLearningPlanFindUniqueCalls = 0
   receiptSequence = 0
   tuitionPlan = null
   agentApplications.clear()
@@ -1388,6 +1434,8 @@ describe('new academic enrollment lifecycle', () => {
     seedAcademicAdmission('UNPAID')
     const paid = await markInvoicePaid('INV-TUITION', 'CARD', { actor: { id: 'admin-1', name: 'Admin' } })
     expect(paid.ok).toBe(true)
+    // قراءة الخطة تمّت فعلًا (لا خطة → null → لا تعبئة) لا عبر مساعد دفاعي.
+    expect(programLearningPlanFindUniqueCalls).toBe(1)
     const enrollment = enrollments.get('student-1:program-1')
     expect(enrollment?.status).toBe('ACTIVE')
     expect(rulesSnapshots.get(enrollment!.id)?.basis).toBe('ENROLLMENT')

@@ -60,6 +60,9 @@ jobs:
       - name: Install Chromium for guide editor tests
         run: bunx playwright install --with-deps --only-shell chromium
 
+      - name: Generate Prisma Client before quality tests
+        run: bun run db:generate
+
       - name: Run quality checks
         run: bun run quality
 

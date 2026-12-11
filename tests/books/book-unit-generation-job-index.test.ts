@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, mock, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { legacyRegenerationBook, lockRegenerationSource, matchesRegenerationSource } from '../helpers/book-regeneration-source'
 
 // Fix 2 (PR #212): partial unique index on UnitGenerationJob (unitId,
 // phase) WHERE status IN ('QUEUED', 'RUNNING'). Two concurrent same-phase
@@ -15,7 +16,7 @@ import { join } from 'node:path'
 const cleanText = 'الأصول المتداولة هي الأصول التي يتوقع تحويلها إلى نقد خلال سنة مالية واحدة، وتشمل النقدية والمخزون والذمم المدينة التي تتحول إلى نقد خلال دورة التشغيل العادية للمنشأة. '.repeat(4)
 const cleanChunk = (index: number) => ({ id: `chunk-${index}`, bookId: 'book-1', index, pageStart: index * 2 + 1, pageEnd: index * 2 + 2, headingPath: 'الباب الأول', text: cleanText, contentHash: `hash-${index}`, status: 'ANALYZED' })
 const cleanItem = (id: string, chunkId: string) => ({
-  id, category: 'CONCEPT', bookId: 'book-1', kbVersion: 2,
+  id, category: 'CONCEPT', bookId: 'book-1', programId: 'prog-1', kbVersion: 2,
   title: 'الأصول المتداولة',
   summary: 'الأصول المتداولة هي الأصول التي يتوقع تحويلها إلى نقد خلال سنة مالية واحدة.',
   excerpt: 'تشمل الأصول المتداولة النقدية والمخزون والذمم المدينة التي تتحول إلى نقد خلال دورة التشغيل العادية للمنشأة.',
@@ -109,18 +110,21 @@ function activeJobClash(data: any): boolean {
 }
 
 const fakeDb: any = {
+  $queryRaw: lockRegenerationSource,
   unit: {
+    findFirst: async ({ where }: any) => units.find((u) => matches(u, where)) ?? null,
     findUnique: async ({ where }: any) => {
       const row = units.find((u) => matches(u, where))
       return row ? { ...row, program: { ...row.program } } : null
     },
   },
+  book: { findFirst: async ({ where }: any) => matches(legacyRegenerationBook, where) ? legacyRegenerationBook : null },
   bookChunk: {
     findMany: async ({ where, orderBy }: any) =>
-      sortRows(chunks.filter((c) => matches(c, where)).map((c) => ({ ...c })), orderBy ?? { index: 'asc' }),
+      sortRows(chunks.filter((c) => matchesRegenerationSource(c, where, legacyRegenerationBook)).map((c) => ({ ...c })), orderBy ?? { index: 'asc' }),
   },
   bookKnowledgeItem: {
-    findMany: async ({ where }: any) => knowledge.filter((k) => matches(k, where)).map((k) => ({ ...k })),
+    findMany: async ({ where }: any) => knowledge.filter((k) => matchesRegenerationSource(k, where, legacyRegenerationBook)).map((k) => ({ ...k })),
   },
   unitGenerationJob: {
     findFirst: async ({ where, orderBy }: any) => {

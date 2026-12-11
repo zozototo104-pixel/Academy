@@ -10,6 +10,15 @@ datasource db {
   directUrl = env("DIRECT_URL")
 }
 
+// One immutable receipt that the student's single free qualifying change has
+// been used. Independent of application, cohort membership and audit retention.
+model LearningIndividualChangeUsage {
+  userId    String   @id
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  basis     String   // FIRST_INDIVIDUAL_DEFERRAL | PRIOR_COMPLETED_DEFERRAL
+  createdAt DateTime @default(now())
+}
+
 model User {
   id             String       @id @default(cuid())
   email          String       @unique
@@ -66,6 +75,12 @@ model User {
   aiUsageLogs   AiUsageLog[]
   humanHandoffRequests HumanHandoffRequest[] @relation("HumanHandoffRequester")
   certificates Certificate[]
+  learningPlans ProgramLearningPlan[] @relation("LearningPlanSupervisor")
+  learningLecturerAssignments LearningLecturerAssignment[]
+  learningCohortLecturerAssignments LearningCohortLecturerAssignment[]
+  supervisedCohorts LearningCohortSupervision[]
+  learningIndividualChangeUsage LearningIndividualChangeUsage?
+  learningWaitingRegistrations LearningWaitingRegistration[]
   lectureSeriesSupervised LectureSeries[] @relation("LectureSeriesSupervisor")
   lectureSeriesCreated LectureSeries[] @relation("LectureSeriesCreator")
   lectureSessionsUpdated LectureSession[] @relation("LectureSessionUpdater")
@@ -388,6 +403,7 @@ model Program {
   academicApprovedById    String?
   curriculumDueAt         DateTime?
   curriculumPreparationNote String?
+  learningPlan ProgramLearningPlan?
   units       Unit[]
   enrollments Enrollment[]
   extensionRequests ProgramExtensionRequest[]
@@ -453,6 +469,416 @@ model StudyScheduleItem {
   @@index([programId, semester, status])
 }
 
+// Optional planning only. Existing study, AI generation and grading paths
+// deliberately do not depend on this model until the cohort gates are integrated.
+enum ProgramTeachingMode {
+  SELF_STUDY
+  HUMAN_LED
+  HYBRID
+}
+
+enum ProgramContentPolicy {
+  PRELOADED
+  PROGRESSIVE
+  LECTURER_MATERIALS
+  MIXED
+}
+
+enum ProgramStartPolicy {
+  IMMEDIATE
+  DATE
+  MINIMUM
+  MANUAL
+}
+
+enum ProgramLearningPlanStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+}
+
+model ProgramLearningPlan {
+  programId       String @id
+  program         Program @relation(fields: [programId], references: [id], onDelete: Cascade)
+  supervisorId    String
+  supervisor      User @relation("LearningPlanSupervisor", fields: [supervisorId], references: [id], onDelete: Restrict)
+  teachingMode    ProgramTeachingMode @default(SELF_STUDY)
+  contentPolicy   ProgramContentPolicy @default(PRELOADED)
+  startPolicy     ProgramStartPolicy @default(IMMEDIATE)
+  minimumStudents Int?
+  maximumStudents Int?
+  plannedStartAt  DateTime?
+  outline         String @default("")
+  assessmentPlan  String @default("")
+  status          ProgramLearningPlanStatus @default(DRAFT)
+  revision        Int @default(1)
+  approvedAt      DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  cohorts         LearningCohort[]
+  materials       LearningMaterialMilestone[]
+  lecturers       LearningLecturerAssignment[]
+  deferredEnrollmentEnabled Boolean @default(false)
+  progressiveMaterialsEnabled Boolean @default(false)
+  policyAmendments LearningPlanPolicyAmendment[]
+  waitingRegistrations LearningWaitingRegistration[]
+
+  @@index([supervisorId, status])
+}
+
+// Organizational cohort roster and schedule approval. No study access change
+// occurs until the separate enrollment-start integration is implemented.
+enum LearningCohortStatus {
+  COLLECTING
+  RECOMMENDED
+  SCHEDULE_APPROVED
+  CANCELLED
+}
+
+model LearningCohort {
+  id String @id @default(cuid())
+  programId String
+  plan ProgramLearningPlan @relation(fields: [programId], references: [programId], onDelete: Cascade)
+  title String
+  planRevision Int
+  startPolicy ProgramStartPolicy
+  minimumStudents Int?
+  maximumStudents Int?
+  plannedStartAt DateTime?
+  scheduledStartAt DateTime?
+  status LearningCohortStatus @default(COLLECTING)
+  revision Int @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  members LearningCohortMember[]
+  waitingRegistrations LearningWaitingRegistration[]
+  activatedAt DateTime?
+  lectureSeries LectureSeries[]
+  lectureVideos LectureVideoResource[]
+  amendments LearningCohortAmendment[]
+  teachingReadiness LearningCohortTeachingReadiness?
+  academicSupervision LearningCohortSupervision?
+  lecturerAssignments LearningCohortLecturerAssignment[]
+  releasedMaterials LearningMaterialMilestone[]
+  refundRequests LearningCohortRefundRequest[]
+  waitingHistory LearningCohortWaitingHistory[]
+  manualUnitDrafts CohortManualUnitDraft[]
+  curriculumVersions CohortCurriculumVersion[]
+
+  @@unique([programId, title])
+  @@index([programId, status])
+}
+
+
+// Staged human-authored unit package, never queried by student curriculum or
+// grading until an approved cohort curriculum version can be activated.
+model CohortManualUnitDraft {
+  id String @id
+  cohortId String
+  cohort LearningCohort @relation(fields: [cohortId], references: [id], onDelete: Restrict)
+  planRevision Int
+  revision Int @default(1)
+  payload String
+  status String @default("DRAFT")
+  createdById String
+  updatedById String
+  reviewedById String?
+  reviewNote String?
+  reviewedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([cohortId, status])
+  @@index([cohortId, planRevision])
+}
+
+// An explicitly reviewed immutable curriculum version. The manifest records
+// the reviewed draft revisions and source identities. A staged version is
+// never assigned to enrollments or student-visible until it is activated.
+model CohortCurriculumVersion {
+  id String @id @default(cuid())
+  cohortId String
+  cohort LearningCohort @relation(fields: [cohortId], references: [id], onDelete: Restrict)
+  planRevision Int
+  revision Int
+  manifest Json
+  createdById String
+  createdAt DateTime @default(now())
+  activatedAt DateTime?
+  enrollments Enrollment[]
+  units Unit[]
+  assignments ProgramAssignment[]
+
+  @@unique([cohortId, revision])
+  @@index([cohortId, planRevision])
+}
+
+// One independently versioned appointment per cohort. Null means revoked; history is in AuditLog.
+model LearningCohortSupervision {
+  cohortId String @id
+  cohort LearningCohort @relation(fields: [cohortId], references: [id], onDelete: Restrict)
+  supervisorId String?
+  supervisor User? @relation(fields: [supervisorId], references: [id], onDelete: Restrict)
+  revision Int @default(1)
+
+  @@index([supervisorId])
+}
+
+enum CohortAmendmentStatus {
+  PENDING
+  APPROVED
+  RETURNED
+  REJECTED
+}
+
+// A proposal is a separate snapshot: proposing or returning it cannot alter the effective plan.
+model LearningPlanPolicyAmendment {
+  id                   String @id @default(cuid())
+  programId            String
+  plan                 ProgramLearningPlan @relation(fields: [programId], references: [programId], onDelete: Restrict)
+  pendingSlot          String? @unique
+  baseRevision         Int
+  previousTeachingMode ProgramTeachingMode
+  previousContentPolicy ProgramContentPolicy
+  teachingMode         ProgramTeachingMode
+  contentPolicy        ProgramContentPolicy
+  proposedById         String
+  proposedByName       String
+  reason               String
+  status               CohortAmendmentStatus @default(PENDING)
+  decidedById          String?
+  decidedByName        String?
+  decisionReason       String?
+  decidedAt            DateTime?
+  createdAt            DateTime @default(now())
+
+  @@index([programId, createdAt])
+}
+
+model LearningCohortAmendment {
+  id String @id @default(cuid())
+  cohortId String
+  cohort LearningCohort @relation(fields: [cohortId], references: [id], onDelete: Restrict)
+  // null after a decision. Unique while pending, including during concurrent proposals.
+  pendingSlot String? @unique
+  baseCohortRevision Int
+  basePlanRevision Int
+  // When present, this is an add-lecturer proposal, never an amendment of capacity/title.
+  lecturerId String?
+  lecturerName String?
+  baseAssignmentRevision Int?
+  // Null on earlier title/capacity or lecturer proposals. Preserve the reviewed schedule.
+  lifecycleChange String?
+  previousCohortStatus LearningCohortStatus?
+  previousScheduledStartAt DateTime?
+  previousTitle String
+  previousMinimum Int?
+  previousMaximum Int?
+  title String
+  minimumStudents Int?
+  maximumStudents Int?
+  proposedById String
+  proposedByName String
+  reason String
+  status CohortAmendmentStatus @default(PENDING)
+  decidedById String?
+  decidedByName String?
+  decisionReason String?
+  decidedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([cohortId, createdAt])
+}
+
+// A financially eligible admission that has not begun study. No Enrollment
+// or academic clocks exist until the actual, approved cohort launch.
+// An explicit approval of the first live teaching session, not a curriculum
+// approval. Session ID is a snapshot: deleting a lecture invalidates readiness
+// without changing the existing lecture deletion procedure.
+model LearningCohortTeachingReadiness {
+  cohortId String @id
+  cohort LearningCohort @relation(fields: [cohortId], references: [id], onDelete: Cascade)
+  cohortRevision Int
+  planRevision Int
+  sessionId String
+  fingerprint String
+  note String
+  recommendedById String
+  recommendedAt DateTime @default(now())
+  approvedById String?
+  approvedAt DateTime?
+  revision Int @default(1)
+}
+
+model LearningWaitingRegistration {
+  admissionId String @id
+  admission AdmissionApplication @relation(fields: [admissionId], references: [id], onDelete: Restrict)
+  programId String
+  plan ProgramLearningPlan @relation(fields: [programId], references: [programId], onDelete: Restrict)
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  cohortId String?
+  cohort LearningCohort? @relation(fields: [cohortId], references: [id], onDelete: SetNull)
+  reservedAt DateTime @default(now())
+  activatedAt DateTime?
+  releasedAt DateTime?
+  cohortHistory LearningCohortWaitingHistory[]
+
+  @@unique([userId, programId])
+  @@index([programId, activatedAt])
+  @@index([cohortId, activatedAt])
+}
+
+model LearningCohortWaitingHistory {
+  id String @id @default(cuid())
+  cohortId String
+  cohort LearningCohort @relation(fields: [cohortId], references: [id], onDelete: Cascade)
+  admissionId String
+  waiting LearningWaitingRegistration @relation(fields: [admissionId], references: [admissionId], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  releasedAt DateTime?
+
+  @@unique([cohortId, admissionId])
+  @@index([admissionId])
+}
+
+model LearningCohortMember {
+  id String @id @default(cuid())
+  cohortId String
+  cohort LearningCohort @relation(fields: [cohortId], references: [id], onDelete: Cascade)
+  enrollmentId String
+  enrollment Enrollment @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  releasedAt DateTime?
+
+  @@unique([cohortId, enrollmentId])
+  @@index([enrollmentId])
+}
+
+// Explicit cohort or pre-cohort refund request separated from operational member removal.
+// Underlying tuition payments are claimed atomically via LearningCohortRefundPaymentClaim.paymentId (@unique),
+// preventing double refund across pre-cohort waiting, cohort transfers, and concurrent requests.
+model LearningCohortRefundRequest {
+  id String @id @default(cuid())
+  cohortId String?
+  cohort LearningCohort? @relation(fields: [cohortId], references: [id], onDelete: Restrict)
+  programId String
+  userId String
+  enrollmentId String?
+  admissionId String?
+  dueCents Int
+  currency String @default("USD")
+  dueBy DateTime?
+  status String @default("REQUESTED") // REQUESTED
+  reason String
+  requestedById String
+  // Non-null only for confirmed $0 refund requests (no tuition Payment rows to claim),
+  // preventing duplicate $0 requests for the same cohort + registration.
+  zeroClaimKey String? @unique
+  // Exact trimmed external reference. Nullable for historical audit-only payouts.
+  payoutReference String? @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  claims LearningCohortRefundPaymentClaim[]
+
+  @@index([cohortId, createdAt])
+  @@index([userId, programId])
+  @@index([enrollmentId])
+  @@index([admissionId])
+}
+
+model LearningCohortRefundPaymentClaim {
+  id String @id @default(cuid())
+  refundRequestId String
+  refundRequest LearningCohortRefundRequest @relation(fields: [refundRequestId], references: [id], onDelete: Cascade)
+  paymentId String @unique
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  amountCents Int
+  currency String @default("USD")
+  createdAt DateTime @default(now())
+
+  @@index([refundRequestId])
+}
+
+// Additional, program-scoped lecturer duties. Does not assign students,
+// grant legacy supervisor scope, or replace the existing lecturer role.
+model LearningLecturerAssignment {
+  programId String
+  plan ProgramLearningPlan @relation(fields: [programId], references: [programId], onDelete: Cascade)
+  lecturerId String
+  lecturer User @relation(fields: [lecturerId], references: [id], onDelete: Cascade)
+  active Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@id([programId, lecturerId])
+  @@index([lecturerId, active])
+}
+
+// Cohort duties never create a program lecturer assignment or a user role.
+model LearningCohortLecturerAssignment {
+  cohortId String
+  cohort LearningCohort @relation(fields: [cohortId], references: [id], onDelete: Restrict)
+  lecturerId String
+  lecturer User @relation(fields: [lecturerId], references: [id], onDelete: Restrict)
+  active Boolean @default(true)
+  revision Int @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  materialIntakes LearningMaterialIntake[]
+  @@id([cohortId, lecturerId])
+  @@index([lecturerId, active])
+}
+
+enum LearningMaterialStatus {
+  EXPECTED
+  RECEIVED
+  CONFIRMED
+}
+
+// Optional delivery checklist, independent of the current AI and study pipeline.
+model LearningMaterialMilestone {
+  id String @id @default(cuid())
+  programId String
+  plan ProgramLearningPlan @relation(fields: [programId], references: [programId], onDelete: Cascade)
+  title String
+  semester Int
+  dueAt DateTime
+  status LearningMaterialStatus @default(EXPECTED)
+  releasedAt DateTime?
+  releaseCohortId String?
+  releaseCohort LearningCohort? @relation(fields: [releaseCohortId], references: [id], onDelete: Restrict)
+
+  intake LearningMaterialIntake?
+
+  @@index([releaseCohortId])
+  bookId String?
+  book Book? @relation(fields: [bookId], references: [id], onDelete: SetNull)
+  revision Int @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([programId, dueAt])
+  @@index([bookId])
+}
+
+// Restricts an existing handoff to one nominated source and one appointment version.
+model LearningMaterialIntake {
+  materialId String @id
+  material LearningMaterialMilestone @relation(fields: [materialId], references: [id], onDelete: Cascade)
+  cohortId String
+  lecturerId String
+  assignment LearningCohortLecturerAssignment @relation(fields: [cohortId, lecturerId], references: [cohortId, lecturerId], onDelete: Cascade)
+  assignmentRevision Int
+  sourceBookId String?
+  sourceBook Book? @relation(fields: [sourceBookId], references: [id], onDelete: SetNull)
+  active Boolean @default(true)
+  updatedAt DateTime @updatedAt
+
+  @@index([lecturerId, active])
+}
+
 enum LectureDeliveryMode {
   EXTERNAL_LINK
   RECORDED_ONLY
@@ -504,6 +930,8 @@ model LectureSeries {
   id String @id @default(cuid())
   programId String
   program Program @relation(fields: [programId], references: [id], onDelete: Cascade)
+  cohortId String?
+  cohort LearningCohort? @relation(fields: [cohortId], references: [id], onDelete: Restrict)
   unitId String?
   unit Unit? @relation(fields: [unitId], references: [id], onDelete: SetNull)
   supervisorId String
@@ -525,6 +953,7 @@ model LectureSeries {
   @@index([programId, active])
   @@index([supervisorId])
   @@index([unitId])
+  @@index([cohortId])
 }
 
 model LectureSession {
@@ -577,6 +1006,8 @@ model LectureVideoResource {
   id String @id @default(cuid())
   programId String
   program Program @relation(fields: [programId], references: [id], onDelete: Cascade)
+  cohortId String?
+  cohort LearningCohort? @relation(fields: [cohortId], references: [id], onDelete: Restrict)
   unitId String?
   unit Unit? @relation(fields: [unitId], references: [id], onDelete: SetNull)
   sessionId String?
@@ -601,6 +1032,7 @@ model LectureVideoResource {
   watchProgress LectureWatchProgress[]
 
   @@index([programId, status, order])
+  @@index([cohortId])
   @@index([sessionId])
   @@index([unitId])
 }
@@ -643,6 +1075,10 @@ model Unit {
   regenerationIntents UnitRegenerationIntent[]
   lectureSeries LectureSeries[]
   lectureVideos LectureVideoResource[]
+  cohortCurriculumVersionId String?
+  cohortCurriculumVersion CohortCurriculumVersion? @relation(fields: [cohortCurriculumVersionId], references: [id], onDelete: Restrict)
+
+  @@index([cohortCurriculumVersionId])
 
   @@index([programId, semester])
   @@index([outlineSectionId])
@@ -738,6 +1174,8 @@ model Enrollment {
   userId         String
   programId      String
   status         String    @default("ACTIVE") // ACTIVE | COMPLETED
+  studyMode      String?   // AI_SELF_STUDY | HUMAN_LECTURER | null (legacy)
+  legacyBookAccess Boolean @default(false)
   completedUnits String    @default("[]") // JSON array of unit ids
   examReadiness  String    @default("[]") // JSON array of semester numbers the student explicitly marked ready for
   renewedUntil   DateTime? // exact end of an approved program reopening
@@ -754,6 +1192,13 @@ model Enrollment {
   payments       Payment[]
   certificates   Certificate[]
   extensionRequests ProgramExtensionRequest[]
+  cohortMemberships LearningCohortMember[]
+  // A pinned academic version is retained after membership changes.
+  // Existing enrollments and self-study keep null; no implicit backfill.
+  cohortCurriculumVersionId String?
+  cohortCurriculumVersion CohortCurriculumVersion? @relation(fields: [cohortCurriculumVersionId], references: [id], onDelete: Restrict)
+
+  @@index([cohortCurriculumVersionId])
 
   @@unique([userId, programId])
 }
@@ -791,7 +1236,7 @@ model ExamAttempt {
   id          String    @id @default(cuid())
   userId      String
   examId      String
-  exam        Exam      @relation(fields: [examId], references: [id], onDelete: Cascade)
+  exam        Exam      @relation(fields: [examId], references: [id], onDelete: Restrict)
   score       Float?
   passed      Boolean?
   status      String    @default("SUBMITTED") // STARTED | EXPIRED | SUBMITTED | NEEDS_REVIEW | GRADED
@@ -949,6 +1394,7 @@ model Payment {
   waiverApprovedAt        DateTime?
   waiverCodes             PaymentWaiverCode[]
   proofs       PaymentProof[]
+  refundClaim  LearningCohortRefundPaymentClaim?
   paidAt      DateTime?
   payerName   String?
   payerEmail  String?
@@ -1399,6 +1845,43 @@ model StudentFollowUpLog {
 
   @@index([userId, createdAt])
   @@index([enrollmentId, createdAt])
+}
+
+// Private handoff to administration; never a Book or a knowledge-bank source.
+model SupervisorBookSubmission {
+  id              String   @id @default(cuid())
+  supervisorId    String
+  programId       String
+  title           String
+  author          String?
+  semester        Int?
+  note            String?
+  fileName        String
+  mimeType        String
+  size            Int
+  storageProvider String?
+  storageKey      String?
+  status          String   @default("UPLOADING")
+  adminNote       String?
+  resolvedById    String?
+  resolvedAt      DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  chunks          SupervisorBookSubmissionChunk[]
+
+  @@index([supervisorId, status])
+  @@index([programId, status, createdAt])
+  @@index([status, createdAt])
+}
+
+model SupervisorBookSubmissionChunk {
+  submissionId String
+  submission   SupervisorBookSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  index        Int
+  chunk        Bytes
+  createdAt    DateTime @default(now())
+
+  @@id([submissionId, index])
 }
 
 // اقتراحات المشرف البشري على الوحدات: المشرف يقترح فقط (إضافة/تعديل/حذف/ملاحظة)
@@ -2024,6 +2507,12 @@ model AdmissionApplication {
   education  String // الحالة التعليمية: HIGH_SCHOOL | BACHELOR | MASTER | OTHER
   program    String // اسم البرنامج المختار
   programId  String? // ربط بكائن البرنامج (للتسعير والتسجيل النهائي التلقائي)
+  deferredStudyProgramId String? // Program whose deferred terms this applicant accepted
+  // Explicit student study-mode choice at registration: AI_SELF_STUDY | HUMAN_LECTURER | null (legacy).
+  studyModeChoice         String?
+  initialStudyModeChoice  String?
+  studyModeSwitchedAt     DateTime?
+  studyModeSwitchReason   String?
   programRef Program? @relation(fields: [programId], references: [id])
   // التخصص المطلوب للمعادلة (خدمة المعادلة فقط): مرجع إلى صف برنامج
   // دراسي — لا نص حر؛ يُملأ من نموذج التقديم، لا من قواعد القبول.
@@ -2066,6 +2555,7 @@ model AdmissionApplication {
   files      AdmissionDocument[]
   comprehensiveExamCandidates ComprehensiveExamCandidate[] @relation("ComprehensiveExamAdmission")
   deliverables ServiceDeliverable[]
+  learningWaitingRegistration LearningWaitingRegistration?
   scholarshipFull Boolean @default(false) // منحة كاملة معتمدة: أي فواتير دراسية لاحقة لهذا الطلب تُنشأ معفاة تلقائياً
   // نوع الإشراف الأكاديمي: AI = مشرف ذكي فقط، HUMAN = مشرف بشري معيّن من الإدارة، HYBRID = الاثنين معاً
   supervisionMode String @default("AI")
@@ -2073,6 +2563,7 @@ model AdmissionApplication {
   @@index([supervisorId])
   @@index([userId])
   @@index([specializationProgramId])
+  @@index([programId, studyModeChoice])
 }
 
 // Optional staff offers never replace a student's approved title.
@@ -2322,6 +2813,9 @@ model SupervisorAssessmentAttemptWindow {
 // ===== الكتب المقررة والاختبارات الشاملة من الكتب =====
 
 model Book {
+  availableToLegacyStudents Boolean @default(false)
+  progressiveSourceRevision String?
+  progressiveSourceKind     String?  // FILE | LINK; set when a scoped source is replaced
   id              String   @id @default(cuid())
   programId       String
   program         Program  @relation(fields: [programId], references: [id], onDelete: Cascade)
@@ -2353,6 +2847,23 @@ model Book {
   repairJobs BookRepairJob[]
   outlines BookOutline[]
   uploadChunks BookUploadChunk[]
+  materialIntakes LearningMaterialIntake[]
+  learningMilestones LearningMaterialMilestone[]
+  sourceTextArchive BookSourceTextArchive[]
+}
+
+// Preserves earlier extracted text without leaving it active in course content.
+model BookSourceTextArchive {
+  id                 String   @id @default(cuid())
+  bookId             String
+  book               Book     @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  previousRevision   String?
+  previousSourceKind String?
+  replacedByRevision String   @unique
+  textContent        String
+  archivedAt         DateTime @default(now())
+
+  @@index([bookId, archivedAt])
 }
 
 model BookOutline {
@@ -2509,11 +3020,14 @@ model BookKnowledgeItem {
   pageEnd     Int?
   textProvenance String?
   kbVersion   Int      @default(1)
+  progressiveSourceRevision String?
+  progressiveArchivedByRevision String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
   @@index([programId])
   @@index([bookId])
+  @@index([bookId, progressiveSourceRevision])
   @@index([programId, semester])
   @@index([category])
 }
@@ -2628,6 +3142,10 @@ model ProgramAssignment {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
   submissions AssignmentSubmission[]
+  cohortCurriculumVersionId String?
+  cohortCurriculumVersion CohortCurriculumVersion? @relation(fields: [cohortCurriculumVersionId], references: [id], onDelete: Restrict)
+
+  @@index([cohortCurriculumVersionId])
 
   @@index([programId])
   @@index([unitId])

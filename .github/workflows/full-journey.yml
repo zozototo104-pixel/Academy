@@ -250,6 +250,8 @@ jobs:
       BROWSER_JOURNEY_LOCAL: "1"
       BROWSER_JOURNEY_ENGINE: ${{ matrix.engine }}
       CRON_SECRET: disposable-browser-cron-only
+      LECTURES_ENABLED: "true"
+      LECTURES_PILOT_PROGRAM_IDS: loopback-lecture-reminders
       E2E_BASE_URL: https://127.0.0.1:3443
       NEXT_PUBLIC_APP_URL: https://127.0.0.1:3443
       AACT_ALLOW_LOCAL_UPLOADS: "true"
@@ -327,6 +329,7 @@ jobs:
           grep -F "BROWSER_PREFLIGHT_SUPERVISOR:" test-results/continuous-browser/preflight.txt >/dev/null
           grep -F "BROWSER_PREFLIGHT_FILENAME:" test-results/continuous-browser/preflight.txt >/dev/null
           bunx playwright test --config=playwright.config.ts tests/e2e/full-journey.spec.ts --grep "isolated continuous Chromium student journey" --retries=0 --reporter=list --output=test-results/browser-playwright 2>&1 | tee test-results/continuous-browser/checkpoints.txt
+          grep -F "LECTURE_REMINDER_SMTP: two authenticated runs delivered one reminder to the cohort member" test-results/continuous-browser/checkpoints.txt >/dev/null
           grep -Fx "BROWSER_ENGINE_VERIFIED: ${BROWSER_JOURNEY_ENGINE}" test-results/continuous-browser/checkpoints.txt >/dev/null
           grep -F "BROWSER_RECORDING: exact 20 MiB HTTP upload/download, duplicate suppression and authenticated expiry passed" test-results/continuous-browser/checkpoints.txt >/dev/null
           for stage in {1..6}; do

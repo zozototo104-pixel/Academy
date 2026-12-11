@@ -1,0 +1,375 @@
+import { expect, test } from '@playwright/test'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+test('isolated flexible learning workspaces show the application invoice and distinguish a reserved seat from active study', async ({page}) => {
+  const dir = mkdtempSync(join(process.cwd(), '.admission-tracking-'))
+  const origin = 'http://admission-tracking.test'
+  try {
+    const entry = join(dir, 'fixture.tsx')
+    const output = join(dir, 'fixture.js')
+    writeFileSync(entry, `import {createRoot} from 'react-dom/client'
+import {ApplyView} from '@/components/aact/ApplyView'
+import {useAppStore} from '@/lib/store'
+useAppStore.setState({user:{id:'qa',role:'STUDENT',name:'QA',email:'qa@example.test'}})
+createRoot(document.getElementById('root')).render(<ApplyView />)`)
+    execFileSync('bun', ['build', entry, '--target=browser', '--format=esm', '--define', 'process.env.NODE_ENV="production"', '--outfile='+output])
+    const script = readFileSync(output, 'utf8')
+    const base = {id:'a', reference:'QA', fullName:'QA', program:'QA', isStudyProgram:true}
+    const fee = {invoiceNo:'QA-F', purpose:'APPLICATION_FEE', amount:17, status:'UNPAID', description:'رسوم طلب الاختبار'}
+    const grant = {invoiceNo:'QA-G', purpose:'TUITION', amount:0, status:'WAIVED', description:'منحة الاختبار'}
+    const pending = {...base, status:'AWAITING_FEE', payments:[fee]}
+    const reserved = {...base, status:'AWAITING_TUITION', statusLabel:'مقعد انتظار — بانتظار إطلاق الدفعة', cohortRegistration:'RESERVED', payments:[grant], tuitionPlan:{totalTuition:350,paidTuition:350,remainingTuition:0}}
+    const reservedWithSupervisorStatus = {...reserved, status:'SUPERVISOR_ASSIGNED'}
+    const activated = {...reservedWithSupervisorStatus, statusLabel:'تم تعيين مشرف', cohortRegistration:null}
+    const onHold = {...base, status:'AWAITING_TUITION', statusLabel:'بانتظار مراجعة التسجيل المؤجل',
+      cohortRegistration:'PLAN_DISABLED', nextAction:'راجع الإدارة قبل دفع أي مبلغ إضافي.',
+      payments:[{...grant, status:'UNPAID', amount:350}],
+    }
+    let application: typeof pending | typeof reserved | typeof activated | typeof onHold = pending
+    await page.route('**/*', async route => {
+      const url = new URL(route.request().url())
+      if (url.origin !== origin) return route.abort()
+      if (url.pathname === '/') return route.fulfill({contentType:'text/html',body:'<html dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/app.js"></script></html>'})
+      if (url.pathname === '/app.js') return route.fulfill({contentType:'text/javascript',body:script})
+      if (url.pathname === '/api/admissions') return route.fulfill({json:{applications:[application]}})
+      if (url.pathname === '/api/settings') return route.fulfill({json:{values:{FEE_APPLICATION:'30'}}})
+      if (url.pathname === '/api/programs') return route.fulfill({json:{programs:[]}})
+      return route.abort()
+    })
+    await page.goto(origin)
+    await expect(page.getByRole('heading', {name:'تم استلام طلبك — بانتظار سداد رسوم التقديم (17$)'})).toBeVisible()
+    application = reserved
+    await page.reload()
+    await expect(page.getByRole('heading', {name:'حُجز لك مقعد انتظار'})).toBeVisible()
+    await expect(page.getByText('معفاة', {exact:true})).toBeVisible()
+    await expect(page.getByRole('button', {name:/ادفع|إدارة التقسيط/})).toHaveCount(0)
+    await expect(page.getByText(/وفتح البرنامج والكتب والاختبارات/)).toHaveCount(0)
+    application = onHold
+    await page.reload()
+    await expect(page.getByRole('heading', {name:'بانتظار مراجعة التسجيل المؤجل'})).toBeVisible()
+    await expect(page.getByText('راجع الإدارة قبل دفع أي مبلغ إضافي.')).toBeVisible()
+    await expect(page.getByRole('button', {name:/ادفع|إدارة التقسيط/})).toHaveCount(0)
+    await expect(page.getByText(/وفتح البرنامج والكتب والاختبارات/)).toHaveCount(0)
+    application = reservedWithSupervisorStatus
+    await page.reload()
+    await expect(page.getByRole('heading', {name:'حُجز لك مقعد انتظار'})).toBeVisible()
+    await expect(page.getByText('مقعد انتظار — بانتظار إطلاق الدفعة', {exact:true})).toBeVisible()
+    await expect(page.getByText(/تم استكمال التسجيل|تم تفعيل قيدك الدراسي/)).toHaveCount(0)
+    await expect(page.getByRole('button', {name:'دخول بوابة الطالب'})).toHaveCount(0)
+    application = activated
+    await page.reload()
+    await expect(page.getByRole('heading', {name:'تم تفعيل قيدك الدراسي'})).toBeVisible()
+  } finally {
+    rmSync(dir,{recursive:true,force:true})
+  }
+})
+
+
+test('isolated flexible learning workspaces keep waiting request retry keys scoped to the form payload', async ({ page }) => {
+  const dir = mkdtempSync(join(process.cwd(), '.waiting-request-'))
+  // Loopback is a secure context for the real form's crypto.randomUUID.
+  const origin = 'http://localhost:8123'
+  const posts: { admissionId: string; kind: string; reason: string; requestKey: string; destinationProgramName?: string }[] = []
+  let saved: { id: string; kind: string; status: string; createdAt: string; destinationProgramName: string } | null = null
+  let releaseFirst!: () => void
+  const firstInFlight = new Promise<void>(resolve => { releaseFirst = resolve })
+  try {
+    const entry = join(dir, 'fixture.tsx')
+    const output = join(dir, 'fixture.js')
+    writeFileSync(entry, `import {createRoot} from 'react-dom/client'
+import {StudentLearningWaitingRequests} from '@/components/aact/StudentLearningWaitingRequests'
+createRoot(document.getElementById('root')).render(<StudentLearningWaitingRequests admissionId="admission-qa" />)`)
+    execFileSync('bun', ['build', entry, '--target=browser', '--format=esm', '--define', 'process.env.NODE_ENV="production"', '--outfile='+output])
+    const script = readFileSync(output, 'utf8')
+    await page.route('**/*', async route => {
+      const url = new URL(route.request().url())
+      if (url.origin !== origin) return route.abort()
+      if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<html dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/app.js"></script></html>' })
+      if (url.pathname === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: script })
+      if (url.pathname !== '/api/my/learning-waiting-requests') return route.abort()
+      if (route.request().method() === 'GET') return route.fulfill({ json: { requests: saved ? [saved] : [] } })
+      const payload = route.request().postDataJSON()
+      const position = posts.push(payload)
+      if (position === 1) await firstInFlight
+      if (position < 3 || position === 4 || position === 5) return route.fulfill({ status: 503, json: { error: 'فشل تجريبي' } })
+      if (payload.kind === 'TRANSFER_PROGRAM') {
+        saved = { id: 'transfer-qa', kind: payload.kind, status: 'SUBMITTED', createdAt: '2026-12-06T10:00:00Z',
+          destinationProgramName: payload.destinationProgramName }
+        return route.fulfill({ status: 201, json: { request: saved } })
+      }
+      return route.fulfill({ status: 201, json: { request: {
+        id: 'waiting-qa', kind: payload.kind, status: 'SUBMITTED', createdAt: '2026-12-06T09:00:00Z',
+      } } })
+    })
+    await page.setViewportSize({ width: 390, height: 800 })
+    await page.goto(origin)
+    const toggle = page.getByRole('button', { name: /طلبات الانتظار|طلب تأجيل أو انتقال أو إلغاء/ })
+    await toggle.click()
+    const reason = page.getByLabel('سبب الطلب')
+    const kind = page.getByLabel('نوع الطلب')
+    const submit = page.getByRole('button', { name: 'إرسال للمراجعة' })
+    await reason.fill(' سبب تجريبي ')
+    await expect(submit).toBeEnabled()
+    // Two form submissions in the same event turn, before React renders disabled fields.
+    await submit.evaluate((button: HTMLButtonElement) => {
+      const form = button.form!
+      for (let i = 0; i < 2; i++) form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    await expect.poll(() => posts.length).toBe(1)
+    await expect(reason).toBeDisabled()
+    await expect(kind).toBeDisabled()
+    await expect(submit).toBeDisabled()
+    await expect(toggle).toBeDisabled()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    releaseFirst()
+    await expect(page.getByRole('alert')).toHaveText('فشل تجريبي')
+    expect(posts).toHaveLength(1)
+    expect(posts[0]).toMatchObject({ admissionId: 'admission-qa', kind: 'DEFER', reason: 'سبب تجريبي' })
+    await submit.click()
+    await expect(page.getByRole('alert')).toHaveText('فشل تجريبي')
+    expect(posts).toHaveLength(2)
+    expect(posts[1]).toEqual(posts[0])
+    await reason.fill('سبب مصحح')
+    await submit.click()
+    await expect(page.getByRole('status')).toHaveText('وصل طلبك إلى صندوق الإدارة.')
+    expect(posts).toHaveLength(3)
+    expect(posts[2].reason).toBe('سبب مصحح')
+    expect(posts[2].requestKey).not.toBe(posts[0].requestKey)
+    await expect(page.getByText('تأجيل: بانتظار المعالجة')).toBeVisible()
+    await expect(toggle).toBeEnabled()
+    // A different admission-review intent has its own destination and retry identity.
+    await toggle.click()
+    await toggle.click()
+    await kind.selectOption('TRANSFER_PROGRAM')
+    const destination = page.getByLabel('اسم البرنامج المطلوب')
+    await reason.fill('انتقال لاختبار المتابعة')
+    await expect(submit).toBeDisabled()
+    await destination.fill(' برنامج أ ')
+    await submit.click()
+    await expect(page.getByRole('alert')).toHaveText('فشل تجريبي')
+    expect(posts[3]).toMatchObject({ kind: 'TRANSFER_PROGRAM', destinationProgramName: 'برنامج أ' })
+    await submit.click()
+    await expect(page.getByRole('alert')).toHaveText('فشل تجريبي')
+    expect(posts[4]).toEqual(posts[3])
+    await destination.fill('برنامج ب')
+    await submit.click()
+    await expect(page.getByRole('status')).toHaveText('وصل طلبك إلى صندوق الإدارة.')
+    expect(posts[5].destinationProgramName).toBe('برنامج ب')
+    expect(posts[5].requestKey).not.toBe(posts[3].requestKey)
+    await expect(page.getByText('البرنامج المطلوب: برنامج ب', { exact: true })).toBeVisible()
+    await page.reload()
+    await toggle.click()
+    await expect(page.getByText('البرنامج المطلوب: برنامج ب', { exact: true })).toBeVisible()
+
+  } finally {
+    releaseFirst()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+
+test('isolated flexible learning workspaces record an inbox review and show its reason to the waiting student', async ({ page }) => {
+  const dir = mkdtempSync(join(process.cwd(), '.waiting-review-'))
+  const origin = 'http://localhost:8124'
+  let review: { outcome: string; reason: string } | null = null
+  let settlement: 'PAID_RECORD_PRESENT' | 'NO_PAID_RECORD_OBSERVED' = 'PAID_RECORD_PRESENT'
+  const writes: unknown[] = []
+  try {
+    const entry = join(dir, 'fixture.tsx')
+    const output = join(dir, 'fixture.js')
+    writeFileSync(entry, `import {createRoot} from 'react-dom/client'
+import {AdminMessagesTab} from '@/components/aact/AdminExtras'
+import {StudentLearningWaitingRequests} from '@/components/aact/StudentLearningWaitingRequests'
+const student = new URLSearchParams(location.search).get('role') === 'student'
+createRoot(document.getElementById('root')).render(student ? <StudentLearningWaitingRequests admissionId="qa-reservation" /> : <AdminMessagesTab />)`)
+    execFileSync('bun', ['build', entry, '--target=browser', '--format=esm', '--define', 'process.env.NODE_ENV="production"', '--outfile='+output])
+    const script = readFileSync(output, 'utf8')
+    const base = { name: 'QA Student', email: 'student@example.test', message: 'QA only', createdAt: '2026-12-06T09:00:00Z' }
+    await page.route('**/*', async route => {
+      const url = new URL(route.request().url())
+      if (url.origin !== origin) return route.abort()
+      if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<html dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/app.js"></script></html>' })
+      if (url.pathname === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: script })
+      if (url.pathname === '/api/admin/contact') {
+        if (route.request().method() === 'PATCH') {
+          const payload = route.request().postDataJSON()
+          writes.push(payload)
+          review = payload.review
+          return route.fulfill({ json: { ok: true, review } })
+        }
+        const waiting = { ...base, id: 'qa-waiting', subject: 'طلب انتظار QA', handled: !!review,
+          waitingRequest: { review, ...(review?.outcome === 'ACCEPT_FOR_PROCESSING' && { settlement }) },
+        }
+        const generic = { ...base, id: 'qa-generic', subject: 'رسالة عامة QA', handled: false }
+        const status = url.searchParams.get('status')
+        const messages = [waiting, generic].filter(row => status === 'OPEN' ? !row.handled : status === 'HANDLED' ? row.handled : true)
+        return route.fulfill({ json: { messages, total: messages.length } })
+      }
+      if (url.pathname === '/api/my/learning-waiting-requests' && route.request().method() === 'GET') {
+        return route.fulfill({ json: { requests: [{ id: 'qa-request', kind: review?.outcome === 'ACCEPT_FOR_PROCESSING' ? 'TRANSFER' : 'DEFER',
+          status: review ? 'HANDLED' : 'SUBMITTED', createdAt: base.createdAt, ...(review ? { review } : {}),
+        }] } })
+      }
+      return route.abort()
+    })
+    await page.setViewportSize({ width: 390, height: 800 })
+    const cases = [
+      { outcome: 'RETURNED', label: 'إعادة الطلب لتقديم معلومات إضافية', reason: 'يرجى تحديد وقت مناسب للدراسة' },
+      { outcome: 'ACCEPT_FOR_PROCESSING', label: 'موافقة مبدئية على متابعة الإجراء', reason: 'يُمكن متابعة الطلب إداريًا' },
+      { outcome: 'REJECTED', label: 'رفض الطلب', reason: 'لا ينطبق هذا المسار على الطلب' },
+    ]
+    for (const { outcome, label, reason } of cases) {
+      review = null
+      writes.length = 0
+      await page.goto(origin)
+      await expect(page.getByRole('heading', { name: 'رسالة عامة QA' })).toBeVisible()
+      const reviewSubmit = page.getByRole('button', { name: 'تسجيل قرار المراجعة' })
+      await expect(reviewSubmit).toHaveCount(1)
+      await expect(reviewSubmit).toBeDisabled()
+      await page.getByLabel('قرار المراجعة').selectOption(outcome)
+      await page.getByLabel('سبب القرار (يظهر للطالب)').fill(reason)
+      await reviewSubmit.click()
+      await expect(page.getByRole('heading', { name: 'طلب انتظار QA' })).toHaveCount(0)
+      expect(writes).toEqual([{ id: 'qa-waiting', review: { outcome, reason } }])
+      if (outcome === 'ACCEPT_FOR_PROCESSING') {
+        for (const state of ['PAID_RECORD_PRESENT', 'NO_PAID_RECORD_OBSERVED'] as const) {
+          settlement = state
+          await page.goto(origin)
+          await page.getByRole('combobox').filter({ hasText: 'الجديدة/المفتوحة' }).click()
+          await page.getByRole('option', { name: 'المعالجة', exact: true }).click()
+          await expect(page.getByText('مراجعة سجل الرسوم قبل بدء الدراسة')).toBeVisible()
+          await expect(page.getByText(state === 'PAID_RECORD_PRESENT'
+            ? 'يوجد قيد سداد نقدي للرسوم الدراسية في السجل.'
+            : 'لم نجد قيد سداد نقدي مثبت للرسوم الدراسية في هذا الطلب.')).toBeVisible()
+          await expect(page.getByText(/لا يمكن تأكيد مبلغ متاح/)).toBeVisible()
+          await expect(page.getByRole('button', { name: /تنفيذ.*(النقل|الاسترداد)|ردّ المبلغ/ })).toHaveCount(0)
+          expect(writes).toHaveLength(1)
+        }
+      }
+      await page.goto(origin + '/?role=student')
+      await page.getByRole('button', { name: 'طلب تأجيل أو انتقال أو إلغاء' }).click()
+      await expect(page.getByText(new RegExp((outcome === 'ACCEPT_FOR_PROCESSING' ? 'انتقال إلى دفعة أخرى: ' : 'تأجيل: ') + label))).toBeVisible()
+      await expect(page.getByText('السبب: ' + reason)).toBeVisible()
+      await expect(page.getByText('مراجعة سجل الرسوم قبل بدء الدراسة')).toHaveCount(0)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+
+test('isolated flexible learning workspaces offer old unpaid applicants both study modes and confirm exactly the selected one', async ({page}) => {
+  const dir=mkdtempSync(join(process.cwd(),'.legacy-study-choice-'))
+  const origin='http://localhost:8125'
+  try {
+    const entry=join(dir,'fixture.tsx'), output=join(dir,'fixture.js')
+    writeFileSync(entry, `import {createRoot} from 'react-dom/client'
+import {StudentLearningCohorts} from '@/components/aact/StudentLearningCohorts'
+createRoot(document.getElementById('root')).render(<StudentLearningCohorts />)`)
+    execFileSync('bun',['build',entry,'--target=browser','--format=esm','--define','process.env.NODE_ENV="production"','--outfile='+output])
+    const script=readFileSync(output,'utf8')
+    const applicant={id:'legacy-app',programId:'legacy-program',programTitle:'برنامج الاختبار القديم'}
+    let selected:string|null=null
+    const posts:unknown[]=[]
+    await page.route('**/*',async route=>{
+      const u=new URL(route.request().url())
+      if(u.origin!==origin)return route.abort()
+      if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<html dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/app.js"></script></html>'})
+      if(u.pathname==='/app.js')return route.fulfill({contentType:'text/javascript',body:script})
+      if(u.pathname==='/api/my/learning-cohorts')return route.fulfill({json:{cohorts:[],legacyStudyChoices:selected?[]:[applicant]}})
+      if(u.pathname==='/api/my/study-mode-switch'){
+        const payload=route.request().postDataJSON()
+        posts.push(payload)
+        selected=payload.targetMode
+        return route.fulfill({json:{ok:true,studyModeChoice:selected,feeCents:0}})
+      }
+      return route.abort()
+    })
+    for(const [mode,label] of [['AI_SELF_STUDY','متابعة الدراسة بالذكاء الاصطناعي'],['HUMAN_LECTURER','الدراسة بمحاضر بشري']]){
+      selected=null
+      posts.length=0
+      await page.setViewportSize({width:390,height:800})
+      await page.goto(origin)
+      const card=page.getByTestId('legacy-study-choice')
+      await expect(card).toBeVisible()
+      await expect(card.getByRole('button')).toHaveCount(2)
+      await card.getByRole('button',{name:label,exact:true}).click()
+      await expect(page.getByRole('dialog')).toBeVisible()
+      await page.getByRole('button',{name:'تراجع',exact:true}).click()
+      expect(posts).toHaveLength(0)
+      await card.getByRole('button',{name:label,exact:true}).click()
+      await page.getByRole('button',{name:'تأكيد الاختيار المجاني'}).click()
+      await expect(page.getByRole('status')).toContainText('رسوم الحجز والتقسيط محفوظة')
+      await expect(card).toHaveCount(0)
+      expect(posts).toEqual([{admissionId:applicant.id,targetMode:mode,legacyChoice:true}])
+      await page.reload()
+      await expect(card).toHaveCount(0)
+    }
+  } finally {
+    rmSync(dir,{recursive:true,force:true})
+  }
+})
+
+test('isolated flexible learning workspaces retain read-only waiting history after switching and activation', async ({ page }) => {
+  const dir = mkdtempSync(join(process.cwd(), '.released-waiting-history-'))
+  const origin = 'http://localhost:8139'
+  const row = { admissionId: 'qa-admission-history', programId: 'qa-program-history', programTitle: 'برنامج الاختبار', title: 'قائمة الانتظار', scheduledStartAt: null }
+  const history = { admissionId: row.admissionId, reference: 'QA-REQUEST-HISTORY', programTitle: row.programTitle }
+  const receipt = { id: 'qa-decision-history', kind: 'TRANSFER_PROGRAM', status: 'HANDLED', createdAt: '2026-12-06T10:00:00Z',
+    destinationProgramName: 'البرنامج المطلوب سابقاً', review: { outcome: 'RETURNED', reason: 'سبب مراجعة سجل الاختبار' } }
+  let phase: 'waiting' | 'switched' | 'activated' = 'waiting'
+  const reads: string[] = []
+  const writes: string[] = []
+  try {
+    const entry = join(dir, 'fixture.tsx')
+    const output = join(dir, 'fixture.js')
+    writeFileSync(entry, `import {createRoot} from 'react-dom/client'
+import {StudentLearningCohorts} from '@/components/aact/StudentLearningCohorts'
+createRoot(document.getElementById('root')).render(<StudentLearningCohorts />)`)
+    execFileSync('bun', ['build', entry, '--target=browser', '--format=esm', '--define', 'process.env.NODE_ENV="production"', '--outfile='+output])
+    const script = readFileSync(output, 'utf8')
+    await page.route('**/*', async route => {
+      const url = new URL(route.request().url())
+      if (url.origin !== origin) return route.abort()
+      if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<html dir="rtl"><meta charset="utf-8"><div id="root"></div><script type="module" src="/app.js"></script></html>' })
+      if (url.pathname === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: script })
+      if (url.pathname === '/api/my/learning-cohorts') return route.fulfill({ json: {
+        cohorts: phase === 'activated' ? [] : [{ ...row, enrollmentId: phase + ':qa',
+          waiting: phase === 'waiting', status: phase === 'waiting' ? 'WAITING' : 'SWITCHED_ACTIVATION_PENDING' }],
+        waitingRequestHistory: phase === 'waiting' ? [] : [history],
+      } })
+      if (url.pathname !== '/api/my/learning-waiting-requests') return route.abort()
+      if (route.request().method() !== 'GET') {
+        writes.push(route.request().method())
+        return route.fulfill({ status: 405, json: { error: 'Only reads in this fixture' } })
+      }
+      reads.push(url.searchParams.get('admissionId') || '')
+      return route.fulfill({ json: { requests: [receipt] } })
+    })
+
+    await page.setViewportSize({ width: 390, height: 800 })
+    await page.goto(origin)
+    await page.getByRole('button', { name: 'طلب تأجيل أو انتقال أو إلغاء' }).click()
+    await expect(page.getByLabel('نوع الطلب')).toBeVisible()
+    await expect(page.getByText('السبب: سبب مراجعة سجل الاختبار')).toBeVisible()
+
+    for (const next of ['switched', 'activated'] as const) {
+      phase = next
+      await page.reload()
+      await expect(page.getByRole('heading', { name: 'سجل طلبات الانتظار السابقة' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'طلب تأجيل أو انتقال أو إلغاء' })).toHaveCount(0)
+      await page.getByRole('button', { name: 'عرض الطلبات السابقة' }).click()
+      await expect(page.getByText('السبب: سبب مراجعة سجل الاختبار')).toBeVisible()
+      await expect(page.getByText('البرنامج المطلوب: البرنامج المطلوب سابقاً')).toBeVisible()
+      await expect(page.getByLabel('نوع الطلب')).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'إرسال للمراجعة' })).toHaveCount(0)
+      if (next === 'activated') await expect(page.getByText(/عند إطلاق الدفعة الجديدة/)).toHaveCount(0)
+    }
+    expect(reads).toEqual([row.admissionId, row.admissionId, row.admissionId])
+    expect(writes).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

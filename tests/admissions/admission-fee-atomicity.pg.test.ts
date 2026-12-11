@@ -18,10 +18,20 @@ poolUrl.searchParams.set('connection_limit', '2')
 const raw = new PrismaClient({ datasources: { db: { url: poolUrl.toString() } } })
 let failPayment = false
 let collision = false
+let disableDeferredAfterProgramRead = false
 let invoiceWrites = 0
 let uploadSequence = 0
 const removedUploads: string[] = []
-const db = raw.$extends({ query: { payment: { async create({ args, query }) {
+const db = raw.$extends({ query: {
+  program: { async findFirst({ args, query }) {
+    const result = await query(args)
+    if (disableDeferredAfterProgramRead && args?.where?.id === programId) {
+      disableDeferredAfterProgramRead = false
+      await raw.programLearningPlan.update({ where: { programId }, data: { deferredEnrollmentEnabled: false } })
+    }
+    return result
+  } },
+  payment: { async create({ args, query }) {
   invoiceWrites++
   if (failPayment) throw new Error('injected invoice write failure')
   if (collision) {
@@ -34,6 +44,7 @@ const db = raw.$extends({ query: { payment: { async create({ args, query }) {
 } } } })
 const student = { id: 'audit-route-student', name: 'طالب اختبار محلي', email: 'audit-route-student@example.test', role: 'STUDENT', emailVerifiedAt: new Date() }
 const programId = 'audit-route-program'
+const planSupervisorId = 'audit-route-plansup'
 const otherProgramId = 'audit-route-other-program'
 mock.module('@/lib/db', () => ({ db }))
 mock.module('@/lib/auth', () => ({ getCurrentUser: async () => student }))
@@ -55,7 +66,9 @@ async function cleanup() {
   await raw.payment.deleteMany({ where: { OR: [
     { userId: student.id }, { invoiceNo: { startsWith: 'AUDIT-INV-' } },
   ] } })
+  await raw.auditLog.deleteMany({ where: { actorId: student.id, action: 'DEFERRED_STUDY_ACKNOWLEDGED' } })
   await raw.admissionApplication.deleteMany({ where: { userId: student.id } })
+  await raw.programLearningPlan.deleteMany({ where: { programId } })
 }
 beforeAll(async () => {
   if (!url) return
@@ -72,16 +85,17 @@ afterAll(async () => {
   if (url) {
     await cleanup()
     await raw.program.deleteMany({ where: { id: { in: [programId, otherProgramId] } } })
-    await raw.user.delete({ where: { id: student.id } })
+    await raw.user.deleteMany({ where: { id: { in: [student.id, planSupervisorId] } } })
   }
   await raw.$disconnect()
 })
 
-async function submit(staged = false, requestedProgramId = programId) {
+async function submit(staged = false, requestedProgramId = programId, deferredConsent = false) {
   const fields = {
     fullName: student.name, email: student.email, phone: '+970599000000', country: 'فلسطين',
     programId: requestedProgramId, program: 'برنامج اختبار محلي', nationalId: 'AUDIT-123456', birthDate: '1995-01-01',
     education: 'HIGH_SCHOOL', acknowledged: 'true', ...(staged ? { stagedUpload: 'true' } : {}),
+    ...(deferredConsent ? { deferredStudyAcknowledged: 'true' } : {}),
   }
   const form = new FormData()
   for (const [key, value] of Object.entries(fields)) form.append(key, value)
@@ -164,4 +178,31 @@ pgTest('staged applications still wait for document finalization before billing'
   expect(result.status).toBe(200)
   expect(result.body.staged).toBe(true)
   expect(await raw.payment.count({ where: { userId: student.id } })).toBe(0)
+})
+
+pgTest('a switch after reading deferred terms cannot leave a signed application or invoice under stale terms', async () => {
+  await raw.user.upsert({ where: { id: planSupervisorId }, update: {}, create: {
+    id: planSupervisorId, role: 'SUPERVISOR', status: 'ACTIVE', name: 'QA Supervisor',
+    email: 'qa-admission-plan-supervisor@example.test', password: 'unused-local-fixture',
+  } })
+  await raw.programLearningPlan.create({ data: {
+    programId, supervisorId: planSupervisorId, status: 'APPROVED', approvedAt: new Date(),
+    teachingMode: 'HUMAN_LED', contentPolicy: 'PROGRESSIVE', startPolicy: 'MANUAL', deferredEnrollmentEnabled: true,
+  } })
+  disableDeferredAfterProgramRead = true
+  try {
+    const rejected = await submit(false, programId, true)
+    expect(rejected.status).toBe(409)
+    expect(rejected.body.code).toBe('DEFERRED_STUDY_TERMS_CHANGED')
+    expect(await raw.admissionApplication.count({ where: { userId: student.id } })).toBe(0)
+    expect(await raw.payment.count({ where: { userId: student.id } })).toBe(0)
+    expect(removedUploads).toEqual(['admissions/test-1.png'])
+  } finally {
+    disableDeferredAfterProgramRead = false
+  }
+  await raw.programLearningPlan.update({ where: { programId }, data: { deferredEnrollmentEnabled: true } })
+  expect((await submit(false, programId, true)).status).toBe(200)
+  const app = await raw.admissionApplication.findFirstOrThrow({ where: { userId: student.id } })
+  expect(app.deferredStudyProgramId).toBe(programId)
+  expect(await raw.auditLog.count({ where: { entityId: app.id, action: 'DEFERRED_STUDY_ACKNOWLEDGED' } })).toBe(1)
 })

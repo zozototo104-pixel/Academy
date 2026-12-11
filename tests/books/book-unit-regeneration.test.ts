@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, mock, test } from 'bun:test'
 import { NextRequest } from 'next/server'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { legacyRegenerationBook, lockRegenerationSource, matchesRegenerationSource } from '../helpers/book-regeneration-source'
 
 // Part 3 (PR #212): damaged-unit regeneration. Identification, draft preview,
 // approve-only-content-fields, refuse-when-no-healthy-sources and gaps are
@@ -157,9 +158,18 @@ const fakeDb: AnyRow = {
     await tick(world.txDelayMs)
     return fn(txDb)
   },
+  $queryRaw: lockRegenerationSource,
+  book: {
+    findFirst: async ({ where }: AnyRow) =>
+      matchesRegenerationSource(legacyRegenerationBook, where, legacyRegenerationBook) ? legacyRegenerationBook : null,
+  },
   unitRegenerationDraft: draftApi(() => world.updateManyDelayMs),
   unit: {
     findUnique: async ({ where }: AnyRow) => world.units.get(where.id) ?? null,
+    findFirst: async ({ where }: AnyRow) => {
+      const unit = world.units.get(where.id)
+      return unit?.programId === where.programId ? unit : null
+    },
     update: async ({ where, data }: AnyRow) => {
       const row = world.units.get(where.id)
       if (!row) throw new Error('UNIT_NOT_FOUND')
@@ -196,11 +206,11 @@ const fakeDb: AnyRow = {
   },
   bookChunk: {
     findMany: async ({ where }: AnyRow) =>
-      world.chunks.filter((c) => c.index >= where.index.gte && c.index <= where.index.lte),
+      world.chunks.filter((c) => matchesRegenerationSource(c, where, legacyRegenerationBook)),
   },
   bookKnowledgeItem: {
     findMany: async ({ where }: AnyRow) =>
-      world.knowledge.filter((k) => where.chunkId.in.includes(k.chunkId)),
+      world.knowledge.filter((k) => matchesRegenerationSource(k, where, legacyRegenerationBook)),
   },
 }
 
@@ -260,17 +270,17 @@ const { runUnitRegeneration } = await import('../../src/lib/unit-regeneration')
 
 const cleanText = 'الأصول المتداولة هي الأصول التي يتوقع تحويلها إلى نقد خلال سنة مالية واحدة، وتشمل النقدية والمخزون والذمم المدينة التي تتحول إلى نقد خلال دورة التشغيل العادية للمنشأة. '.repeat(4)
 const garbledPage = ('□ '.repeat(300) + 'א ב ג K W J □ '.repeat(60)).repeat(2)
-const cleanChunk = (index: number) => ({ id: `chunk-${index}`, index, pageStart: index * 2 + 1, pageEnd: index * 2 + 2, headingPath: 'الباب الأول', text: cleanText })
-const garbledChunk = (index: number) => ({ id: `chunk-${index}`, index, pageStart: index * 2 + 1, pageEnd: index * 2 + 2, headingPath: 'الباب الأول', text: garbledPage })
+const cleanChunk = (index: number) => ({ id: `chunk-${index}`, bookId: 'book-1', programId: 'prog-1', status: 'ANALYZED', index, pageStart: index * 2 + 1, pageEnd: index * 2 + 2, headingPath: 'الباب الأول', text: cleanText })
+const garbledChunk = (index: number) => ({ id: `chunk-${index}`, bookId: 'book-1', programId: 'prog-1', status: 'ANALYZED', index, pageStart: index * 2 + 1, pageEnd: index * 2 + 2, headingPath: 'الباب الأول', text: garbledPage })
 const cleanItem = (id: string, chunkId: string) => ({
-  id, category: 'CONCEPT',
+  id, category: 'CONCEPT', bookId: 'book-1', programId: 'prog-1', kbVersion: 2,
   title: 'الأصول المتداولة',
   summary: 'الأصول المتداولة هي الأصول التي يتوقع تحويلها إلى نقد خلال سنة مالية واحدة.',
   excerpt: 'تشمل الأصول المتداولة النقدية والمخزون والذمم المدينة التي تتحول إلى نقد خلال دورة التشغيل العادية للمنشأة.',
   pageStart: 5, pageEnd: 6, chunkId,
 })
 const garbledItem = (id: string, chunkId: string) => ({
-  id, category: 'CONCEPT',
+  id, category: 'CONCEPT', bookId: 'book-1', programId: 'prog-1', kbVersion: 2,
   title: garbledPage.slice(0, 400),
   summary: garbledPage.slice(0, 400),
   excerpt: garbledPage.slice(0, 400),

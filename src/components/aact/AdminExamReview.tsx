@@ -48,7 +48,8 @@ interface ReviewQuestion {
   cognitiveSkill?: string | null
   difficulty?: string | null
   correctRationale?: string | null
-  distractorRationales?: DistractorRationale[]
+  distractorRationales?: Array<DistractorRationale | string>
+  distractorRationaleIssues?: string[]
   qualityFlags?: string[]
   reviewNotes?: string | null
   points: number
@@ -99,6 +100,7 @@ export function QuestionReviewDialog({
   const [filter, setFilter] = useState<'ALL' | 'PENDING_REVIEW' | 'PUBLISHED' | 'REJECTED'>('ALL')
   const [examGeneratedBy, setExamGeneratedBy] = useState<string | null>(null)
   const [cognitiveOverride, setCognitiveOverride] = useState<null | { message: string; details: string[]; reason: string }>(() => initialCognitiveOverride ? { message: initialCognitiveOverride.message, details: initialCognitiveOverride.details || [], reason: '' } : null)
+  const [rationaleOverride, setRationaleOverride] = useState<null | { scope: 'QUESTION' | 'EXAM'; questionId?: string; message: string; details: string[]; reason: string; includeCognitiveOverride?: boolean }>(null)
   const dialogContentRef = useRef<HTMLDivElement | null>(null)
   const { confirmAction, dialog: actionDialog } = useAdminActionDialog()
 
@@ -126,11 +128,31 @@ export function QuestionReviewDialog({
     window.setTimeout(() => { if (dialogContentRef.current) dialogContentRef.current.scrollTop = 0 }, 50)
   }, [toast])
 
+  const showRationaleOverride = useCallback((scope: 'QUESTION' | 'EXAM', message: string, details: string[], options?: { questionId?: string; includeCognitiveOverride?: boolean; initialReason?: string }) => {
+    setRationaleOverride((prev) => ({
+      scope,
+      questionId: options?.questionId,
+      message,
+      details,
+      includeCognitiveOverride: options?.includeCognitiveOverride,
+      reason: options?.initialReason || prev?.reason || '',
+    }))
+    toast({ title: 'مطلوب تعليل لاعتماد سؤال بتبرير متعارض', description: 'راجع سبب التناقض في أعلى نافذة المراجعة، ثم صحّح التبرير أو اكتب تعليلاً إدارياً (8 أحرف على الأقل).' })
+    window.setTimeout(() => { if (dialogContentRef.current) dialogContentRef.current.scrollTop = 0 }, 50)
+  }, [toast])
+
   const startEdit = (q: ReviewQuestion) => {
     const options = q.options || (q.type === 'TF' ? ['صح', 'خطأ'] : ['', '', '', ''])
     const correctAnswer = q.correctAnswer || '0'
-    const existingRationales = q.distractorRationales?.length
-      ? q.distractorRationales
+    const fallbackWrongIndex = options.findIndex((_, i) => String(i) !== correctAnswer)
+    const existingRationales: DistractorRationale[] = q.distractorRationales?.length
+      ? q.distractorRationales.map((item, idx) => {
+          if (typeof item === 'string') {
+            const optionIndex = fallbackWrongIndex >= 0 ? fallbackWrongIndex : idx
+            return { optionIndex, option: options[optionIndex] || '', reason: item }
+          }
+          return item
+        })
       : options
           .map((option, i) => String(i) === correctAnswer ? null : ({
             optionIndex: i,
@@ -187,26 +209,9 @@ export function QuestionReviewDialog({
           points: draft.points,
         }),
       })
-      setQuestions((prev) => prev.map((q) => (q.id === id ? {
-        ...q,
-        text: draft.text,
-        options: draft.options,
-        correctAnswer: draft.correctAnswer,
-        modelAnswer: draft.modelAnswer,
-        sourceEvidence: draft.sourceEvidence,
-        sourceBookTitle: draft.sourceBookTitle,
-        sourceChapter: draft.sourceChapter,
-        sourceLocator: draft.sourceLocator,
-        cognitiveSkill: draft.cognitiveSkill,
-        difficulty: draft.difficulty,
-        correctRationale: draft.correctRationale,
-        distractorRationales: draft.distractorRationales,
-        qualityFlags: draft.qualityFlags,
-        reviewNotes: draft.reviewNotes,
-        points: draft.points,
-      } : q)))
       setEditing(null)
       setDraft(null)
+      await load()
       toast({ title: 'تم حفظ التعديل' })
     } catch (e: any) {
       toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
@@ -215,12 +220,27 @@ export function QuestionReviewDialog({
     }
   }
 
-  const act = async (questionId: string, action: 'APPROVE' | 'REJECT') => {
+  const act = async (questionId: string, action: 'APPROVE' | 'REJECT', overrideReason?: string) => {
     setBusy(true)
     try {
-      await api('/api/admin/program-exam-questions', { method: 'PATCH', body: JSON.stringify({ questionId, action }) })
+      await api('/api/admin/program-exam-questions', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          questionId,
+          action,
+          ...(overrideReason ? { overrideDistractorRationale: true, overrideReason } : {}),
+        }),
+      })
+      if (rationaleOverride?.questionId === questionId) setRationaleOverride(null)
       setQuestions((prev) => prev.map((q) => (q.id === questionId ? { ...q, status: action === 'APPROVE' ? 'PUBLISHED' : 'REJECTED' } : q)))
+      if (overrideReason) toast({ title: 'تم اعتماد السؤال بتعليل مسجّل في سجل التدقيق' })
     } catch (e: any) {
+      const code = e?.code || e?.data?.code
+      if (action === 'APPROVE' && e?.status === 409 && code === 'DISTRACTOR_RATIONALE_CONTRADICTION') {
+        const details = Array.isArray(e?.data?.details) ? e.data.details : []
+        showRationaleOverride('QUESTION', e.message || 'تبرير الخيارات الخاطئة يتعارض مع الإجابة الصحيحة.', details, { questionId })
+        return
+      }
       toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
     } finally {
       setBusy(false)
@@ -244,8 +264,10 @@ export function QuestionReviewDialog({
     }
   }
 
+  const nonRejectedCount = questions.filter((q) => q.status !== 'REJECTED').length
+
   const continueGeneration = async () => {
-    if (!(await confirmAction({ title: 'استكمال أسئلة الامتحان', description: `هذا الامتحان فيه ${questions.length} سؤالاً فقط من ${FULL_EXAM_TARGET}. سيتم استكمال بقية الأسئلة من محتوى الكتب دون حذف الحالي.`, confirmLabel: 'متابعة الاستكمال', tone: 'warning' }))) return
+    if (!(await confirmAction({ title: 'استكمال أسئلة الامتحان', description: `هذا الامتحان فيه ${nonRejectedCount} سؤالاً فقط من ${FULL_EXAM_TARGET}. سيتم استكمال بقية الأسئلة من محتوى الكتب دون حذف الحالي.`, confirmLabel: 'متابعة الاستكمال', tone: 'warning' }))) return
     setBusy(true)
     try {
       const d = await api<{ ok?: boolean; error?: string; questionCount?: number; inserted?: number; status?: string }>('/api/admin/program-exams/generate', {
@@ -255,7 +277,7 @@ export function QuestionReviewDialog({
       if (d.ok === false) throw new Error(d.error || 'تعذر استكمال التوليد')
       toast({
         title: 'تم تحريك استكمال الامتحان',
-        description: `أصبح العدد ${d.questionCount || questions.length} سؤالاً، وستكمل صفحة الكتب بقية الدفعات إذا بقيت مفتوحة`,
+        description: `أصبح العدد ${d.questionCount ?? nonRejectedCount} سؤالاً، وستكمل صفحة الكتب بقية الدفعات إذا بقيت مفتوحة`,
       })
       await load()
       onPublished()
@@ -271,7 +293,7 @@ export function QuestionReviewDialog({
     setBusy(true)
     try {
       setAcademicBackfillSourceMessage('')
-      let remaining = questions.length
+      let remaining = nonRejectedCount
       let stagnant = 0
       for (let attempt = 0; attempt < 30; attempt++) {
         setAcademicBackfillMessage(`جارٍ الاستكمال... المتبقي: ${remaining}`)
@@ -299,23 +321,32 @@ export function QuestionReviewDialog({
     }
   }
 
-  const publish = async (overrideReason?: string) => {
-    if (examGeneratedBy !== 'QUESTION_BANK' && questions.length < FULL_EXAM_TARGET) {
+  const publish = async (overrideReason?: string, flags?: { overrideCognitivePolicy?: boolean; overrideDistractorRationale?: boolean }) => {
+    if (examGeneratedBy !== 'QUESTION_BANK' && nonRejectedCount < FULL_EXAM_TARGET) {
       toast({
         title: 'الامتحان غير مكتمل',
-        description: `لا يمكن النشر الآن: الموجود ${questions.length} من ${FULL_EXAM_TARGET} سؤال. استخدم استكمال التوليد أو إعادة البناء أولاً.`,
+        description: `لا يمكن النشر الآن: الموجود ${nonRejectedCount} من ${FULL_EXAM_TARGET} سؤال. استخدم استكمال التوليد أو إعادة البناء أولاً.`,
         variant: 'destructive',
       })
       return
     }
+    const useCognitive = flags?.overrideCognitivePolicy ?? Boolean(overrideReason)
+    const useRationale = flags?.overrideDistractorRationale ?? false
     setBusy(true)
     try {
       const d = await api<{ published: number; exam?: { id: string; status: string; totalPoints?: number | null; durationMin?: number | null } }>('/api/admin/program-exam-questions', {
         method: 'POST',
-        body: JSON.stringify({ examId, action: 'APPROVE_ALL', ...(overrideReason ? { overrideCognitivePolicy: true, overrideReason } : {}) }),
+        body: JSON.stringify({
+          examId,
+          action: 'APPROVE_ALL',
+          ...(overrideReason ? { overrideReason } : {}),
+          ...(overrideReason && useCognitive ? { overrideCognitivePolicy: true } : {}),
+          ...(overrideReason && useRationale ? { overrideDistractorRationale: true } : {}),
+        }),
       })
       if (!d) throw new Error('لم يكتمل نشر الامتحان')
       setCognitiveOverride(null)
+      setRationaleOverride(null)
       toast({ title: 'نُشر الامتحان', description: `${d.published} سؤالاً معتمداً — وصل إشعار للطلاب المتسجلين` })
       await onPublished(d.exam)
       onClose()
@@ -326,6 +357,12 @@ export function QuestionReviewDialog({
         const details = Array.isArray(e?.data?.details) ? e.data.details : []
         const message = e.message || 'توزيع المستويات المعرفية غير مناسب للنشر.'
         showCognitiveOverride(message, details)
+        return
+      }
+      if (e?.status === 409 && code === 'DISTRACTOR_RATIONALE_CONTRADICTION') {
+        const details = Array.isArray(e?.data?.details) ? e.data.details : []
+        const message = e.message || 'توجد أسئلة تحتوي على تناقض في تبرير الخيارات الخاطئة مع الإجابة الصحيحة.'
+        showRationaleOverride('EXAM', message, details, { includeCognitiveOverride: useCognitive, initialReason: overrideReason })
         return
       }
       const details = Array.isArray(e?.data?.details) ? `\n${e.data.details.join('\n')}` : ''
@@ -366,10 +403,10 @@ export function QuestionReviewDialog({
 الاستكمال يضيف أسئلة جديدة من بنك المعرفة V2 بعد التحقق من الكتاب، دون حذف الأسئلة السابقة أو مراجعاتها. راجع الأسئلة القديمة يدويًا إذا كانت تحتاج تعديلًا.
             </p>
             <div className="flex flex-wrap gap-2">
-              {questions.length > 0 && questions.length < FULL_EXAM_TARGET && (
+              {questions.length > 0 && nonRejectedCount < FULL_EXAM_TARGET && (
                 <Button size="sm" variant="outline" onClick={continueGeneration} disabled={busy} className="border-orange-300 text-[10px] font-black text-orange-700 hover:bg-orange-100">
                   {busy ? <Loader2 className="ml-1 h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="ml-1 h-3.5 w-3.5" />}
-                  استكمال بقية الامتحان ({questions.length}/{FULL_EXAM_TARGET})
+                  استكمال بقية الامتحان ({nonRejectedCount}/{FULL_EXAM_TARGET})
                 </Button>
               )}
               {academicMissingCount > 0 && (
@@ -397,7 +434,50 @@ export function QuestionReviewDialog({
             </div>
             <div className="flex flex-col gap-2 sm:flex-row">
               <Button variant="outline" onClick={() => setCognitiveOverride(null)} className="flex-1 font-black">إلغاء</Button>
-              <Button onClick={() => publish(cognitiveOverride.reason.trim())} disabled={busy || cognitiveOverride.reason.trim().length < 8} className="flex-1 bg-[#0f2b46] font-black text-[#f5f0e1] hover:bg-[#12365c]">تأكيد التجاوز والنشر</Button>
+              <Button onClick={() => publish(cognitiveOverride.reason.trim(), { overrideCognitivePolicy: true })} disabled={busy || cognitiveOverride.reason.trim().length < 8} className="flex-1 bg-[#0f2b46] font-black text-[#f5f0e1] hover:bg-[#12365c]">تأكيد التجاوز والنشر</Button>
+            </div>
+          </div>
+        )}
+
+        {rationaleOverride && (
+          <div className="mb-3 space-y-4 rounded-xl border border-rose-200 bg-rose-50 p-3">
+            <div>
+              <h3 className="flex items-center gap-2 font-black text-[#0f2b46]"><AlertTriangle className="h-5 w-5 text-rose-600" />تنبيه تناقض تبرير المشتتات — اعتماد بتعليل</h3>
+              <p className="mt-1 text-sm font-bold leading-7 text-slate-700">{rationaleOverride.message}</p>
+            </div>
+            {rationaleOverride.details.length > 0 && (
+              <div className="rounded-xl bg-white/80 p-3 text-xs font-bold leading-6 text-rose-800">
+                {rationaleOverride.details.map((detail, index) => <p key={index}>• {detail}</p>)}
+              </div>
+            )}
+            <div className="space-y-1.5">
+              <Label className="text-xs font-black text-slate-700">تعليل الاعتماد الإداري (يُسجّل في سجل التدقيق)</Label>
+              <Textarea
+                value={rationaleOverride.reason}
+                onChange={(e) => setRationaleOverride((prev) => prev ? { ...prev, reason: e.target.value } : prev)}
+                className="min-h-24 text-xs"
+                placeholder="اكتب تعليلاً واضحاً لا يقل عن 8 أحرف..."
+              />
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Button variant="outline" onClick={() => setRationaleOverride(null)} className="flex-1 font-black">إلغاء</Button>
+              <Button
+                onClick={() => {
+                  const reason = rationaleOverride.reason.trim()
+                  if (rationaleOverride.scope === 'QUESTION' && rationaleOverride.questionId) {
+                    void act(rationaleOverride.questionId, 'APPROVE', reason)
+                  } else {
+                    void publish(reason, {
+                      overrideCognitivePolicy: Boolean(rationaleOverride.includeCognitiveOverride),
+                      overrideDistractorRationale: true,
+                    })
+                  }
+                }}
+                disabled={busy || rationaleOverride.reason.trim().length < 8}
+                className="flex-1 bg-[#0f2b46] font-black text-[#f5f0e1] hover:bg-[#12365c]"
+              >
+                {rationaleOverride.scope === 'QUESTION' ? 'تأكيد اعتماد السؤال بالتعليل' : 'تأكيد الاعتماد والنشر بالتعليل'}
+              </Button>
             </div>
           </div>
         )}
@@ -606,7 +686,17 @@ export function QuestionReviewDialog({
                       {(q.distractorRationales?.length || 0) > 0 && (
                         <div className="mt-1.5 rounded-lg bg-red-50/70 p-2 text-[10px] font-bold leading-5 text-red-700">
                           <strong>سبب خطأ الخيارات الأخرى:</strong>
-                          {q.distractorRationales!.map((r, i) => <p key={i}>• خيار {r.optionIndex + 1}: {r.reason}</p>)}
+                          {q.distractorRationales!.map((r, i) => (
+                            <p key={i}>
+                              • {typeof r === 'string' ? r : `خيار ${(Number.isFinite(r.optionIndex) ? r.optionIndex : i) + 1}: ${r.reason}`}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                      {(q.distractorRationaleIssues?.length || 0) > 0 && (
+                        <div className="mt-1.5 rounded-lg border border-rose-300 bg-rose-50 p-2 text-[10px] font-bold leading-5 text-rose-800">
+                          <strong className="flex items-center gap-1"><AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-600" />تناقض في تبرير المشتتات (يمكن التعديل أو الاعتماد بتعليل):</strong>
+                          {q.distractorRationaleIssues!.map((issue, i) => <p key={i}>• {issue}</p>)}
                         </div>
                       )}
                       {q.modelAnswer && (

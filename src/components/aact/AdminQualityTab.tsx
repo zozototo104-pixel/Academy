@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '@/lib/store'
+import { QuestionBankEvidenceDetails } from '@/components/aact/QuestionBankEvidenceDetails'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
@@ -9,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Textarea } from '@/components/ui/textarea'
 import { useAdminActionDialog } from './AdminActionDialog'
 import { LegacyThesisTitleScope } from './LegacyThesisTitleScope'
+import AdminQualityTrackReadinessTabs from './AdminQualityTrackReadinessTabs'
 import {
   AlertTriangle,
   Award,
@@ -264,6 +266,7 @@ interface ProgramReadinessItem {
     units: number
     unitsWithObjectives: number
     knowledgeItems: number
+    storedKnowledgeItems?: number
     exams: number
     readyExams: number
     assignments: number
@@ -1399,6 +1402,9 @@ export function AdminQualityTab() {
           {secondaryLoaded && secondaryFailed.readiness && (
             <p className="rounded-xl bg-red-50 p-3 text-[11px] font-bold leading-6 text-red-700">تعذّر تحميل بيانات الجاهزية — ما يظهر داخل البطاقة التالية ليس حالة نهائية.</p>
           )}
+          <AdminQualityTrackReadinessTabs
+            items={readinessItems}
+            aiContent={(
           <Card className="border-amber-200 bg-amber-50/50">
             <CardContent className="p-5">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
@@ -1435,7 +1441,7 @@ export function AdminQualityTab() {
                         <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
                           <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-slate-600">الكتب: {item.counts.books}/{item.targets.books}</div>
                           <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-slate-600">الوحدات: {item.counts.units}/{item.targets.units}</div>
-                          <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-slate-600">بنك المعرفة: {item.counts.knowledgeItems > 0 ? 'جاهز' : 'غير جاهز'} ({item.counts.knowledgeItems})</div>
+                          <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-slate-600">بنك المعرفة: {item.counts.knowledgeItems} قابل للاستخدام{item.counts.storedKnowledgeItems != null ? ` من ${item.counts.storedKnowledgeItems} محفوظ` : ''}</div>
                           <div className="rounded-xl bg-[#f8fafc] p-3 font-black text-slate-600">الاختبارات/الواجبات: {item.counts.assessments}/{item.targets.assessments}</div>
                         </div>
 
@@ -1582,6 +1588,8 @@ export function AdminQualityTab() {
               )}
             </CardContent>
           </Card>
+            )}
+          />
         </div>
       </section>
       <section aria-label="مراجعة المشرف الذكي">
@@ -2782,8 +2790,8 @@ export function AdminQualityTab() {
                       <div className="flex flex-wrap gap-2">
                         <Badge className="bg-[#0f2b46] text-[#e0b83a] hover:bg-[#0f2b46]">{question.type}</Badge>
                         <Badge className="bg-slate-100 text-slate-700 hover:bg-slate-100">{question.difficulty || 'MEDIUM'}</Badge>
-                        <Badge className={question.status === 'APPROVED' ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : question.status === 'REJECTED' ? 'bg-red-100 text-red-700 hover:bg-red-100' : 'bg-amber-100 text-amber-700 hover:bg-amber-100'}>
-                          {question.status === 'APPROVED' ? 'معتمد' : question.status === 'REJECTED' ? 'مرفوض' : 'بانتظار المراجعة'}
+                        <Badge className={question.status === 'APPROVED' ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : question.status === 'REJECTED' ? 'bg-red-100 text-red-700 hover:bg-red-100' : question.status === 'ARCHIVED' ? 'bg-slate-200 text-slate-700 hover:bg-slate-200' : 'bg-amber-100 text-amber-700 hover:bg-amber-100'}>
+                          {question.status === 'APPROVED' ? 'معتمد' : question.status === 'REJECTED' ? 'مرفوض' : question.status === 'ARCHIVED' ? 'مؤرشف' : 'بانتظار المراجعة'}
                         </Badge>
                       </div>
                       <div className="flex gap-2">
@@ -2801,7 +2809,8 @@ export function AdminQualityTab() {
                       </div>
                     )}
                     {question.modelAnswer && <p className="mt-2 rounded-xl bg-blue-50 p-3 font-bold leading-6 text-blue-700">الإجابة النموذجية: {question.modelAnswer}</p>}
-                    {question.sourceEvidence && <p className="mt-2 rounded-xl bg-[#fffaf0] p-3 font-bold leading-6 text-[#8a6d16]">الدليل العلمي: {question.sourceEvidence}</p>}
+                    {question.sourceEvidence && <p className="mt-2 rounded-xl bg-[#fffaf0] p-3 font-bold leading-6 text-[#8a6d16]">معاينة الدليل: {question.sourceEvidence}</p>}
+                    <QuestionBankEvidenceDetails questionId={question.id} />
                     {question.sourceBookTitle && <p className="mt-2 text-[11px] font-bold text-slate-400">المصدر: {question.sourceBookTitle}</p>}
                     {questionBankBusyId === question.id && <p className="mt-2 text-xs font-bold text-amber-700">جاري تحديث حالة السؤال...</p>}
                   </article>

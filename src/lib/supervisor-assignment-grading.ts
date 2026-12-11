@@ -1,4 +1,7 @@
+import { reviewedSubmissionWhere, prismaWriteCode, SubmissionChangedError } from '@/lib/assignment-submission-version'
 import { db } from '@/lib/db'
+import { parseAssignmentScore } from '@/lib/assignment-score'
+import { assignmentAdmissionOrder } from '@/lib/supervisor-assignment-roster'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { textAiCompleteJson, textAiCompleteJsonWithMetadata } from '@/lib/text-ai'
@@ -154,7 +157,7 @@ export type AssignmentAiRejectionReason = 'INVALID_JSON' | 'INVALID_SCORE' | 'SH
 export function classifyAssignmentAiOutput(raw: string): AssignmentAiRejectionReason | null {
   const parsed = parseAiJson(raw)
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'INVALID_JSON'
-  if (parsed.score === null || parsed.score === undefined || String(parsed.score).trim() === '' || !Number.isFinite(Number(parsed.score))) return 'INVALID_SCORE'
+  if (!Number.isFinite(parseAssignmentScore(parsed.score))) return 'INVALID_SCORE'
   const feedback = cleanAcademicOutput(parsed.feedback, 4000)
   if (feedback.length < 20) return 'SHORT_FEEDBACK'
   if (looksLikeBrokenGeneratedArabic(feedback)) return 'BROKEN_ARABIC'
@@ -164,8 +167,8 @@ export function classifyAssignmentAiOutput(raw: string): AssignmentAiRejectionRe
 /** تطبيع مخرجات الذكاء الخام إلى مسودة صالحة، أو null إذا كانت غير صالحة. */
 export function normalizeAiDraft(raw: any, points: number, criteria: RubricCriterion[]): AiGradingDraft | null {
   if (!raw || typeof raw !== 'object') return null
-  const scoreRaw = Number((raw as any).score)
-  if (!Number.isFinite(scoreRaw)) return null
+  const scoreRaw = parseAssignmentScore(raw.score)
+  if (scoreRaw == null || !Number.isFinite(scoreRaw)) return null
   const score = Math.min(points, Math.max(0, Math.round(scoreRaw * 100) / 100))
   // صياغة الرد بنفس حارس مخرجات الكتب: تنظيف مخرجات أكاديمية، ثم حارس العربية المكسورة.
   const feedback = cleanAcademicOutput((raw as any).feedback, 4000)
@@ -178,8 +181,8 @@ export function normalizeAiDraft(raw: any, points: number, criteria: RubricCrite
     let valid = true
     for (let i = 0; i < criteria.length; i++) {
       const maxPoints = Math.round(((points * criteria[i].weightPct) / 100) * 100) / 100
-      const value = Number(rawCriteria[i]?.points)
-      if (!Number.isFinite(value) || value < 0 || value > maxPoints + 0.01) {
+      const value = parseAssignmentScore(rawCriteria[i]?.points)
+      if (value == null || !Number.isFinite(value) || value < 0 || value > maxPoints + 0.01) {
         valid = false
         break
       }
@@ -255,7 +258,7 @@ export async function assertSupervisorScope(user: { id: string; role: string }, 
   }
   const admission = await db.admissionApplication.findFirst({
     where: { userId: submission.userId, programId: submission.assignment.programId },
-    orderBy: { createdAt: 'desc' },
+    orderBy: assignmentAdmissionOrder,
     select: { id: true, supervisorId: true, supervisionMode: true },
   })
   if (!admission || admission.supervisorId !== user.id) {
@@ -805,7 +808,7 @@ ${citations.evidenceText || 'لا توجد صفحات صريحة متاحة لل
 export async function gradeAssignmentSubmission(
   submissionId: string,
   user: { id: string; role: string; name?: string | null },
-  input: { score: number; feedback: string; status: 'GRADED' | 'NEEDS_REVISION'; sourceReviewed?: boolean }
+  input: { score: number | null; feedback: string; status: 'GRADED' | 'NEEDS_REVISION'; sourceReviewed?: boolean; expectedSubmittedAt?: unknown }
 ) {
   const submission = await db.assignmentSubmission.findUnique({
     where: { id: submissionId },
@@ -817,6 +820,12 @@ export async function gradeAssignmentSubmission(
     throw error
   }
   await assertSupervisorScope(user, submission)
+  const version = reviewedSubmissionWhere(submission, input.expectedSubmittedAt)
+  const points = submission.assignment.points
+  const score = input.score
+  if (score == null ? input.status === 'GRADED' : !Number.isFinite(score) || score < 0 || score > points) {
+    throw Object.assign(new Error('INVALID_SCORE'), { status: 400 })
+  }
 
   if (input.status === 'GRADED') {
     const book = await loadBookContext(submission.assignment.programId, submission.assignment.unitId, submission.assignment.semester, submission.assignment.sourceKnowledgeIds)
@@ -829,13 +838,6 @@ export async function gradeAssignmentSubmission(
     }
   }
 
-  const points = submission.assignment.points
-  const score = Number(input.score)
-  if (!Number.isFinite(score) || score < 0 || score > points) {
-    const error = new Error('INVALID_SCORE') as Error & { status?: number }
-    error.status = 400
-    throw error
-  }
   const feedback = String(input.feedback || '').trim()
   if (input.status === 'NEEDS_REVISION' && feedback.length < 8) {
     const error = new Error('FEEDBACK_REQUIRED') as Error & { status?: number }
@@ -844,7 +846,7 @@ export async function gradeAssignmentSubmission(
   }
 
   const updated = await db.assignmentSubmission.update({
-    where: { id: submissionId },
+    where: version,
     data: {
       score,
       feedback: feedback || null,
@@ -853,19 +855,23 @@ export async function gradeAssignmentSubmission(
       gradedAt: new Date(),
     },
     include: { user: { select: { id: true, name: true, email: true } }, assignment: true },
+  }).catch((error: unknown) => {
+    if (prismaWriteCode(error) === 'P2025') throw new SubmissionChangedError()
+    throw error
   })
 
+  const gradeLabel = score == null ? 'طُلب تعديل الواجب' : `${score}/${points}`
   await notify(
     submission.userId,
     'ASSIGNMENT',
     input.status === 'NEEDS_REVISION' ? 'واجب يحتاج تعديل' : 'تم تصحيح واجبك',
-    `واجب «${submission.assignment.title}»: ${score}/${points}${feedback ? ` — ${feedback.slice(0, 120)}` : ''}`,
+    `واجب «${submission.assignment.title}»: ${gradeLabel}${feedback ? ` — ${feedback.slice(0, 120)}` : ''}`,
     'dashboard'
   )
   if (updated.user?.email) {
     await emailAssignmentGraded(updated.user.email, updated.user.name || 'الطالب', submission.assignment.title, input.status, score, points, feedback || null)
   }
-  await audit(user as any, 'GRADE_ASSIGNMENT_SUPERVISOR', 'AssignmentSubmission', submissionId, `تصحيح مشرف لواجب ${submission.assignment.title} للطالب ${submission.user?.name || ''} — ${score}/${points}`)
+  await audit(user as any, 'GRADE_ASSIGNMENT_SUPERVISOR', 'AssignmentSubmission', submissionId, `تصحيح مشرف لواجب ${submission.assignment.title} للطالب ${submission.user?.name || ''} — ${gradeLabel}`)
   if (input.status === 'GRADED') {
     // Re-evaluate the cumulative mark; a component's individual passing flag is not a prerequisite.
     await registerGraduationRequest({ userId: submission.userId, programId: submission.assignment.programId })

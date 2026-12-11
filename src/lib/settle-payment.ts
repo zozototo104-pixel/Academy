@@ -2,11 +2,15 @@ import { db } from '@/lib/db'
 import { nextCertSerial, nextReceiptNo } from '@/lib/settings'
 import { notify, audit } from '@/lib/notify'
 import { emailCertificateIssued, emailPaymentReceipt, emailFinalRegistration } from '@/lib/mailer'
-import { getAdmissionTuitionPlan } from '@/lib/tuition-installments'
+import { getAdmissionTuitionPlan, inferTotalTuition, tuitionPaidTotal } from '@/lib/tuition-installments'
+import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
 import { grantGeminiLiveCredit } from '@/lib/live-usage-guard'
 import { paymentAmountDollars } from '@/lib/money'
 import { captureEnrollmentSnapshot } from '@/lib/rules-snapshot'
 import { ensureSemesterStates } from '@/lib/semester-lifecycle'
+import { reserveDeferredAdmission } from '@/lib/learning-waiting-registration'
+import { isHumanLecturerAdmission } from '@/lib/study-mode-choice'
+import { ADMISSION_SUPERVISOR_PLAN_DERIVED, derivePlanSupervisorId } from '@/lib/admission-supervisor-linking'
 import { randomBytes } from 'crypto'
 import { accreditationHolderName, accreditationCategoryInvoiceSettled } from '@/lib/accreditation-certificate'
 
@@ -145,15 +149,61 @@ async function initializeAcademicEnrollment(tx: any, enrollment: {
 // المستدعين الحاليين يمررون عميل الجذر (db) في وضع الالتزام التلقائي،
 // فإعادة القراءة بعد الاصطدام آمنة؛ داخل معاملة تفاعلية حقيقية تُبطل
 // PostgreSQL المعاملة عند P2002 ولا يصلح معها إلا إعادة تنفيذها كلها.
-async function createEnrollmentAfterRace(tx: any, userId: string, programId: string) {
+async function createEnrollmentAfterRace(tx: any, userId: string, programId: string, studyMode?: string | null) {
   try {
-    return await tx.enrollment.create({ data: { userId, programId, status: 'ACTIVE' } })
+    return await tx.enrollment.create({
+      data: { userId, programId, status: 'ACTIVE', legacyBookAccess: true, ...(studyMode ? { studyMode } : {}) },
+    })
   } catch (error: any) {
     if (error?.code !== 'P2002') throw error
     const winner = await tx.enrollment.findUnique({ where: { userId_programId: { userId, programId } } })
     if (!winner) throw error
     return winner
   }
+}
+
+// ربط مشرف الخطة عند التفعيل (إصلاح الجذر — التعبئة التلقائية):
+// يُشتق مشرف الخطة المعتمدة فقط إن لم يكن للطلب مشرف مسمّى ولا قرار
+// إداري سابق (supervisorAt فارغ)؛ ويُكتب مع تحديث الحالة نفسه عند
+// إنشاء/تفعيل الالتحاق فعلًا — لا في فرع الانتظار المؤجل. مشرف الدفعة
+// لا يُكتب أبدًا: دوره إضافي ولا يمنح صلاحيات تصحيح أو ملف طالب.
+async function derivePlanSupervisorForActivation(tx: any, app: { supervisorId?: string | null; supervisorAt?: Date | string | null; programId?: string | null; studyModeChoice?: string | null }): Promise<string | null> {
+  if (!app || app.supervisorId || app.supervisorAt || app.studyModeChoice === 'AI_SELF_STUDY') return null
+  return derivePlanSupervisorId(tx, app.programId)
+}
+
+// سجل العلامة الذي يثبت مصدر الإشراف (لقائمة الفجوات وإثبات المصدر) —
+// يُكتب مباشرة عبر tx لا عبر مساعد audit الذي يستخدم العميل العام
+// ويبتلع الأخطاء. تغيير مشرف الخطة لاحقًا لا يحرّك هذا الربط أبدًا.
+async function recordPlanSupervisorDerived(tx: any, app: { id: string; programId?: string | null }, planSupervisorId: string, source: 'SETTLEMENT' | 'LAUNCH', actor: { id?: string | null; name: string } | null, previousId?: string | null) {
+  await tx.auditLog.create({ data: { actorId: actor?.id ?? null, actorName: actor?.name ?? source, action: ADMISSION_SUPERVISOR_PLAN_DERIVED, entity: 'AdmissionApplication', entityId: app.id, details: JSON.stringify({ planSupervisorId, previousId: previousId ?? null, programId: app.programId ?? null, source }) } })
+}
+
+// كتابة رابط التفعيل ذرّيًا (AUD-238-004): انتقال الحالة + التعيين +
+// سجل مصدره ينجحون معًا أو يتراجعون معًا بمعاملة DB قصيرة. الكتابة
+// مشروطة ببقاء حقلي المشرف فارغين لحظة الكتابة نفسها (count صفر يعني
+// سبقنا تعيين آخر فتُكتب الحالة وحدها دون تعبئة ولا علامة)؛ والبريد
+// والتنبيهات تبقى خارج المعاملة كما هي. كل المستدعين الحاليين يمررون
+// عميل الجذر (db) فالمعاملة القصيرة آمنة هنا — ومسار الإطلاق مجمّع
+// أصلًا بمعاملته فلا يمر من هنا. تعيد true فقط إن غيّرت هذه المحاولة
+// الحالة فعلًا؛ محاولة متزامنة سبقتها تعيد false فلا تنبيه ولا بريد
+// ولا سجل تفعيل منها.
+async function writeActivationLink(tx: any, app: { id: string; programId?: string | null; status?: string | null }, newStatus: string, planSupervisorId: string | null, actor: { id?: string | null; name: string } | null): Promise<boolean> {
+  if (planSupervisorId) {
+    const filled = await tx.admissionApplication.updateMany({ where: { id: app.id, status: app.status, supervisorId: null, supervisorAt: null }, data: { status: newStatus, supervisorId: planSupervisorId, supervisorAt: new Date(), supervisionMode: 'HYBRID' } })
+    if (filled.count === 1) {
+      await recordPlanSupervisorDerived(tx, app, planSupervisorId, 'SETTLEMENT', actor)
+      return true
+    }
+  }
+  return writeActivationStatusOnly(tx, app, newStatus)
+}
+
+// انتقال الحالة وحده، مشروطًا ببقاء الحالة كما قُرئت — محاولة متزامنة
+// سبقتنا تعني count صفر فلا تنبيه ولا بريد ولا سجل تفعيل منها.
+async function writeActivationStatusOnly(tx: any, app: { id: string; status?: string | null }, newStatus: string): Promise<boolean> {
+  const moved = await tx.admissionApplication.updateMany({ where: { id: app.id, status: app.status }, data: { status: newStatus } })
+  return moved.count > 0
 }
 
 export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: string, opts: FinalizeAdmissionAfterSettlementOptions = { source: 'PAYMENT' }) {
@@ -172,11 +222,41 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     await tx.payment.updateMany({ where: { admissionId: app.id, OR: [{ userId: null }, { NOT: { userId: linkedUserId } }] }, data: { userId: linkedUserId } }).catch(() => {})
   }
 
-  const all = await tx.payment.findMany({ where: { admissionId: app.id } })
+  const all: any[] = await tx.payment.findMany({ where: { admissionId: app.id } })
+  const refundedIds = await paidRefundClaimPaymentIds(tx, all)
+  const hasPaidRefund = refundedIds.size > 0
+  const available: any[] = projectWithoutPaidRefundClaims(all, refundedIds)
+  const refundBlocked = Boolean(
+    app.programId && linkedUserId && (await cohortRefundBlockedUsers(tx, app.programId, [linkedUserId])).has(linkedUserId)
+  )
   const isSettled = (status?: string | null) => status === 'PAID' || status === 'WAIVED'
-  const allSettled = all.length > 0 && all.every((p: any) => isSettled(p.status))
-  const feeSettled = all.some((p: any) => p.purpose === 'APPLICATION_FEE' && isSettled(p.status))
-  const tuitionSettled = all.some((p: any) => ['TUITION', 'TUITION_INSTALLMENT'].includes(p.purpose) && isSettled(p.status))
+  const isTuition = (p: any) => ['TUITION', 'TUITION_INSTALLMENT'].includes(p.purpose)
+  const rawTuition = all.filter(isTuition)
+  const feeSettled = available.some((p: any) => p.purpose === 'APPLICATION_FEE' && isSettled(p.status))
+  const tuitionSettled = available.some((p: any) => isTuition(p) && isSettled(p.status))
+  let allSettled = available.length > 0 && available.every((p: any) => isSettled(p.status)) && (!rawTuition.length || tuitionSettled)
+
+  if (hasPaidRefund && rawTuition.length > 0) {
+    // After a PAID cohort refund, paying a small replacement invoice (e.g. $20 out of $500)
+    // must never satisfy full settlement unless net covered tuition actually covers total due tuition.
+    const fullGrant = available.some((p: any) => isTuition(p) && isSettled(p.status) && p.waiverType === 'FULL_SCHOLARSHIP' && p.waiverStatus === 'APPROVED')
+    const nonTuitionSettled = available.filter((p: any) => !isTuition(p)).every((p: any) => isSettled(p.status))
+    if (fullGrant) {
+      allSettled = available.length > 0 && nonTuitionSettled
+    } else {
+      const program = app.programId
+        ? await tx.program.findUnique({ where: { id: app.programId }, select: { price: true } })
+        : null
+      const due = inferTotalTuition(all, Number(program?.price || 0))
+      const covered = tuitionPaidTotal(available)
+      const tuitionFullyCovered = due > 0 ? covered >= due : tuitionSettled
+      allSettled = available.length > 0 && nonTuitionSettled && tuitionFullyCovered
+    }
+  }
+
+  const isExplicitAi = app.studyModeChoice === 'AI_SELF_STUDY'
+  const shouldCheckDeferred = !isExplicitAi && (isHumanLecturerAdmission(app) || app.studyModeChoice == null)
+  const enrollmentStudyMode = isExplicitAi ? 'AI_SELF_STUDY' : null
 
   if (opts.source === 'PAYMENT') {
     const payment = opts.payment
@@ -209,21 +289,35 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     }
 
     // 2) بعد موافقة الإدارة وسداد الرسوم الدراسية كاملة، أو قبول التقسيط وسداد الدفعة الأولى المعتمدة: تفعيل الالتحاق
-    if ((all.every((p: any) => isSettled(p.status)) || installmentActivationReady) && app.status === 'AWAITING_TUITION') {
+    if (!refundBlocked && (allSettled || installmentActivationReady) && app.status === 'AWAITING_TUITION') {
       newStatus = app.supervisorId ? 'THESIS' : 'SUPERVISOR_ASSIGNED'
       finalRegistration = true
-      installmentRegistration = !!installmentActivationReady && !all.every((p: any) => isSettled(p.status))
+      installmentRegistration = !!installmentActivationReady && !allSettled
       if (app.programId && linkedUserId) {
-        const existingEnrollment = await tx.enrollment.findUnique({
-          where: { userId_programId: { userId: linkedUserId, programId: app.programId } },
-        })
-        const activeEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId)
-        await initializeAcademicEnrollment(tx, activeEnrollment)
+        const waiting = shouldCheckDeferred
+          ? await reserveDeferredAdmission(tx, app.id, linkedUserId, app.programId)
+          : false
+        if (waiting) {
+          // Keep the admission open, retain the receipt path below, and do
+          // not run the legacy final-registration notice or academic clocks.
+          newStatus = app.status
+          finalRegistration = false
+        } else {
+          const existingEnrollment = await tx.enrollment.findUnique({
+            where: { userId_programId: { userId: linkedUserId, programId: app.programId } },
+          })
+          const activeEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId, enrollmentStudyMode)
+          await initializeAcademicEnrollment(tx, activeEnrollment)
+        }
       }
     }
 
+    let transitioned = false
     if (newStatus !== app.status) {
-      await tx.admissionApplication.update({ where: { id: app.id }, data: { status: newStatus } })
+      const planSupervisorId = finalRegistration && linkedUserId ? await derivePlanSupervisorForActivation(tx, app) : null
+      transitioned = planSupervisorId
+        ? await tx.$transaction((ttx: any) => writeActivationLink(ttx, app, newStatus, planSupervisorId, opts.actor || null))
+        : await writeActivationStatusOnly(tx, app, newStatus)
     }
     if (payment && receiptNo && !opts.resume) {
       await notify(
@@ -250,7 +344,7 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
         await audit(opts.actor || null, 'SERVICE_READY_FOR_DELIVERY', 'AdmissionApplication', app.id, `${app.reference} — خدمة مدفوعة وجاهزة للتسليم`)
       }
     }
-    if (finalRegistration && linkedUserId) {
+    if (finalRegistration && transitioned && linkedUserId) {
       await notify(
         linkedUserId,
         'ADMISSION',
@@ -277,7 +371,7 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     await tx.admissionApplication.update({ where: { id: app.id }, data: { status: 'AWAITING_TUITION' } })
   }
 
-  if (allSettled && tuitionSettled && ['AWAITING_FEE', 'UNDER_REVIEW', 'AWAITING_TUITION'].includes(String(app.status || ''))) {
+  if (!refundBlocked && allSettled && tuitionSettled && ['AWAITING_FEE', 'UNDER_REVIEW', 'AWAITING_TUITION'].includes(String(app.status || ''))) {
     const newStatus = app.supervisorId ? 'THESIS' : 'SUPERVISOR_ASSIGNED'
     // ترتيب الآثار (بند 7 — مرآة فرع PAYMENT): الالتحاق يُنشأ ويُهيَّأ
     // أولًا، وحالة القبول تُكتب بعده. كتابة الحالة أولًا كانت تجعل أي
@@ -285,29 +379,48 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     // التحاق وشرط دخول هذا الفرع منتفيًا — فلا ترى إعادة المحاولة
     // شيئًا تستأنفه ويضيع التفعيل بصمت رغم التزام المال.
     let activated = false
+    let waiting = false
+    let transitioned = false
     if (app.programId && linkedUserId) {
-      const existingEnrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: linkedUserId, programId: app.programId } } })
-      const foundEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId)
-      const activeEnrollment = !['ACTIVE', 'COMPLETED'].includes(foundEnrollment.status)
-        ? await tx.enrollment.update({ where: { id: foundEnrollment.id }, data: { status: 'ACTIVE' } })
-        : foundEnrollment
-      await initializeAcademicEnrollment(tx, activeEnrollment)
-      activated = true
+      waiting = shouldCheckDeferred
+        ? await reserveDeferredAdmission(tx, app.id, linkedUserId, app.programId)
+        : false
+      if (!waiting) {
+        const existingEnrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: linkedUserId, programId: app.programId } } })
+        const foundEnrollment = existingEnrollment || await createEnrollmentAfterRace(tx, linkedUserId, app.programId, enrollmentStudyMode)
+        const activeEnrollment = !['ACTIVE', 'COMPLETED'].includes(foundEnrollment.status)
+          ? await tx.enrollment.update({ where: { id: foundEnrollment.id }, data: { status: 'ACTIVE' } })
+          : foundEnrollment
+        await initializeAcademicEnrollment(tx, activeEnrollment)
+        activated = true
+      }
     }
-    await tx.admissionApplication.update({ where: { id: app.id }, data: { status: newStatus } })
-    if (activated && linkedUserId) {
+    if (!waiting) {
+      const planSupervisorId = activated ? await derivePlanSupervisorForActivation(tx, app) : null
+      transitioned = await tx.$transaction(async (ttx: any) => {
+        if (!(await writeActivationLink(ttx, app, newStatus, planSupervisorId, opts.actor || null))) return false
+        await ttx.auditLog.create({ data: {
+          actorId: opts.actor?.id ?? null, actorName: opts.actor?.name ?? opts.source,
+          action: 'FINAL_REGISTRATION_BY_WAIVER', entity: 'AdmissionApplication', entityId: app.id,
+          details: `${app.reference} — ${app.program}`,
+        } })
+        return true
+      })
+    }
+    if (activated && transitioned && linkedUserId) {
       await notify(linkedUserId, 'ADMISSION', 'تم تفعيل تسجيلك بمنحة/إعفاء', `أصبح تسجيلك في «${app.program}» فعالاً.`, 'dashboard')
       const student = await tx.user.findUnique({ where: { id: linkedUserId }, select: { email: true, name: true } }).catch(() => null)
       if (student) await emailFinalRegistration(student.email, student.name, app.program)
     }
-    await audit(opts.actor || { name: opts.source }, 'FINAL_REGISTRATION_BY_WAIVER', 'AdmissionApplication', app.id, `${app.reference} — ${app.program}`)
   }
 
   const waived = all.find((p: any) => p.status === 'WAIVED' && !p.receiptNo)
   if (waived) {
     const receiptNo = await nextReceiptNo()
-    await tx.payment.update({ where: { id: waived.id }, data: { receiptNo, method: 'WAIVER', paidAt: new Date() } }).catch(() => null)
-    if (linkedUserId) await notify(linkedUserId, 'PAYMENT', 'تم اعتماد الإعفاء/المنحة', `تمت تسوية الفاتورة ${waived.invoiceNo} كإعفاء/منحة بقيمة 0$ — رقم الإيصال ${receiptNo}.`, 'dashboard')
+    const receipt = await tx.payment.updateMany({
+      where: { id: waived.id, status: 'WAIVED', receiptNo: null }, data: { receiptNo, method: 'WAIVER', paidAt: new Date() },
+    })
+    if (receipt.count === 1 && linkedUserId) await notify(linkedUserId, 'PAYMENT', 'تم اعتماد الإعفاء/المنحة', `تمت تسوية الفاتورة ${waived.invoiceNo} كإعفاء/منحة بقيمة 0$ — رقم الإيصال ${receiptNo}.`, 'dashboard')
   }
   return { admissionId: app.id, userId: linkedUserId, allSettled, feeSettled, tuitionSettled }
 }
@@ -342,24 +455,46 @@ async function applySettlementEffects(args: {
   }
 
   // تفعيل التسجيل المباشر في البرنامج بعد سداد فاتورته
-  if (payment.enrollmentId) {
+  if (payment.enrollmentId && payment.purpose !== 'COHORT_TRANSFER_FEE' && payment.purpose !== 'COHORT_DEFERRAL_FEE') {
     const enrollment = await db.enrollment.findUnique({
       where: { id: payment.enrollmentId },
       include: { program: { select: { titleAr: true } } },
     })
     if (enrollment && enrollment.status === 'PENDING_PAYMENT') {
-      await initializeAcademicEnrollment(db, enrollment)
-      await db.enrollment.update({ where: { id: enrollment.id }, data: { status: 'ACTIVE' } })
-      await notify(
-        enrollment.userId,
-        'PAYMENT',
-        'تم تفعيل تسجيلك في البرنامج',
-        `مبروك! بعد سداد الفاتورة أصبح تسجيلك في «${enrollment.program.titleAr}» فعالاً — يمكنك الآن الوصول لجميع الوحدات والاختبارات والمشرف الذكي.`,
-        'dashboard'
-      )
-      const student = await db.user.findUnique({ where: { id: enrollment.userId }, select: { email: true, name: true } })
-      if (student) await emailFinalRegistration(student.email, student.name, enrollment.program.titleAr)
-      await audit(actor, 'ACTIVATE_ENROLLMENT', 'Enrollment', enrollment.id, `${enrollment.program.titleAr} — ${receiptNo}`)
+      const cohortRefunds = await db.learningCohortRefundRequest.findMany({
+        where: { programId: enrollment.programId, userId: enrollment.userId, status: { in: ['REQUESTED', 'APPROVED', 'PAID'] } },
+        select: { status: true },
+      })
+      const hasPendingRefund = cohortRefunds.some((r) => r.status === 'REQUESTED' || r.status === 'APPROVED')
+      const hasPaidRefund = cohortRefunds.some((r) => r.status === 'PAID')
+      let canActivate = !hasPendingRefund
+      if (canActivate && hasPaidRefund) {
+        const { computeTuitionCoverage, getStudentTuitionPlan } = await import('@/lib/tuition-installments')
+        const [coverage, plan] = await Promise.all([
+          computeTuitionCoverage(enrollment.userId, enrollment.programId),
+          getStudentTuitionPlan(enrollment.userId, enrollment.programId),
+        ])
+        const installmentReady = Boolean(
+          plan?.appealStatus === 'APPROVED' &&
+          plan.approvedInitialAmount !== null &&
+          plan.paidTuition >= plan.approvedInitialAmount
+        )
+        canActivate = coverage.due <= 0 || coverage.covered >= coverage.due || installmentReady
+      }
+      if (canActivate) {
+        await initializeAcademicEnrollment(db, enrollment)
+        await db.enrollment.update({ where: { id: enrollment.id }, data: { status: 'ACTIVE' } })
+        await notify(
+          enrollment.userId,
+          'PAYMENT',
+          'تم تفعيل تسجيلك في البرنامج',
+          `مبروك! بعد سداد الفاتورة أصبح تسجيلك في «${enrollment.program.titleAr}» فعالاً — يمكنك الآن الوصول لجميع الوحدات والاختبارات والمشرف الذكي.`,
+          'dashboard'
+        )
+        const student = await db.user.findUnique({ where: { id: enrollment.userId }, select: { email: true, name: true } })
+        if (student) await emailFinalRegistration(student.email, student.name, enrollment.program.titleAr)
+        await audit(actor, 'ACTIVATE_ENROLLMENT', 'Enrollment', enrollment.id, `${enrollment.program.titleAr} — ${receiptNo}`)
+      }
     }
   }
 

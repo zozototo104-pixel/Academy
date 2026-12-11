@@ -2,6 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, useAppStore } from '@/lib/store'
+import type { StudentAttendanceStatus } from '@/lib/lectures/student'
+import { canExportLectureCalendar } from '@/lib/lectures/ics'
+import { preferZoomClientView } from '@/lib/lectures/zoom-room'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
 import { LecturePlayer } from '@/components/aact/LecturePlayer'
@@ -33,8 +36,10 @@ type PublicSession = {
   endsAt: string
   deliveryMode: string
   provider: string
+  zoomInAcademy?: boolean
   status: string
   canJoin: boolean
+  myAttendance?: StudentAttendanceStatus
   joinOpensAt: string
 }
 
@@ -78,8 +83,12 @@ function localStatus(s: PublicSession, now: number): string {
   return 'ENDED'
 }
 
+function isAcademyZoom(s: PublicSession): boolean {
+  return s.zoomInAcademy === true || s.provider === 'ZOOM'
+}
+
 function localCanJoin(s: PublicSession, now: number): boolean {
-  if (s.deliveryMode !== 'EXTERNAL_LINK' || s.status === 'CANCELLED') return false
+  if (s.deliveryMode !== 'EXTERNAL_LINK' || s.status === 'CANCELLED' || s.status === 'RESCHEDULED') return false
   return now >= new Date(s.joinOpensAt).getTime() && now <= new Date(s.endsAt).getTime()
 }
 
@@ -516,6 +525,7 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
 
   const join = useCallback(
     async (s: PublicSession) => {
+      const zoomInAcademy = isAcademyZoom(s)
       setJoiningId(s.id)
       try {
         const res = await api<{
@@ -531,6 +541,8 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
           setZoomError(null)
           setZoomStatus('preparing')
           setEmbeddedZoom({ title: s.title, meetingUrl: res.meetingUrl, ...res.zoomSdk })
+        } else if (zoomInAcademy) {
+          toast({ title: 'تعذر الانضمام', description: 'قاعة Zoom داخل الأكاديمية غير متاحة حاليًا. تواصل مع إدارة الأكاديمية.', variant: 'destructive' })
         } else {
           window.open(res.meetingUrl, '_blank', 'noopener')
           toast({
@@ -626,21 +638,39 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
       return st === 'ENDED' || st === 'CANCELLED'
     })
     .reverse()
-  const next = upcoming.find((s) => localStatus(s, now) !== 'RESCHEDULED') ?? upcoming[0] ?? null
+  const next = upcoming.find((s) => localStatus(s, now) !== 'RESCHEDULED') ?? null
   const nextStatus = next ? localStatus(next, now) : null
   const nextCanJoin = next ? localCanJoin(next, now) : false
+
+  const attendanceSessions = sessions.filter(s => s.status !== 'CANCELLED' && s.status !== 'RESCHEDULED')
+  const present = attendanceSessions.filter(s => s.myAttendance === 'PRESENT').length
+  const absent = attendanceSessions.filter(s => s.myAttendance === 'ABSENT').length
 
   const joinButton = (s: PublicSession, big = false) => {
     if (s.deliveryMode !== 'EXTERNAL_LINK') {
       return <span className="text-xs text-slate-500">محاضرة مسجلة — تتوفر في التسجيلات</span>
     }
     const can = localCanJoin(s, now)
+    const disabled = !can || joiningId === s.id
+    const size = big ? 'default' : 'sm'
+    const label = <>
+      {joiningId === s.id ? <Loader2 className="ml-1 h-4 w-4 animate-spin" /> : <Video className="ml-1 h-4 w-4" />}
+      انضم إلى المحاضرة
+    </>
     return (
       <div className="flex flex-col items-start gap-1">
-        <Button size={big ? 'default' : 'sm'} disabled={!can || joiningId === s.id} onClick={() => void join(s)}>
-          {joiningId === s.id ? <Loader2 className="ml-1 h-4 w-4 animate-spin" /> : <Video className="ml-1 h-4 w-4" />}
-          انضم إلى المحاضرة
-        </Button>
+        {isAcademyZoom(s) && !disabled ? (
+          <Button asChild size={size}>
+            <a href={`/lecture-room/${encodeURIComponent(s.id)}`} onClick={event => {
+              // Client View loads a standalone HTML document. Desktop keeps the embedded meeting.
+              if (preferZoomClientView(navigator, window.matchMedia('(hover: none) and (pointer: coarse)').matches)) return
+              event.preventDefault()
+              void join(s)
+            }}>{label}</a>
+          </Button>
+        ) : (
+          <Button size={size} disabled={disabled} onClick={() => void join(s)}>{label}</Button>
+        )}
         {!can && localStatus(s, now) === 'SCHEDULED' && (
           <span className="flex items-center gap-1 text-[11px] text-slate-500">
             <AlarmClock className="h-3 w-3" /> يفتح الانضمام قبل الموعد بـ 15 دقيقة
@@ -660,6 +690,11 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
             <span className="font-bold text-slate-800">{s.title}</span>
             <Badge className={meta.className}>{meta.label}</Badge>
           </div>
+          {st !== 'CANCELLED' && st !== 'RESCHEDULED' && (s.myAttendance || st === 'ENDED' || st === 'LIVE') && (
+            <p className="mt-1 text-sm text-slate-700">
+              {s.myAttendance === 'PRESENT' ? 'حضور مؤكّد' : s.myAttendance === 'ABSENT' ? 'غياب مؤكّد' : s.myAttendance === 'JOINED' ? 'محاولة انضمام، لم يُؤكّد الحضور' : 'لا يوجد سجل حضور مؤكّد'}
+            </p>
+          )}
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
             <span className="flex items-center gap-1">
               <CalendarDays className="h-3.5 w-3.5" /> {fmtWhen(s.startsAt)}
@@ -673,11 +708,13 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <a href={`/api/my/lectures/${s.id}/ics`} download>
-            <Button variant="ghost" size="sm" title="أضف إلى تقويمك">
-              <CalendarPlus className="h-4 w-4" />
+          {canExportLectureCalendar(s.status) && (
+            <Button variant="ghost" size="sm" asChild>
+              <a href={`/api/my/lectures/${s.id}/ics`} download aria-label="أضف إلى تقويمك" title="أضف إلى تقويمك">
+                <CalendarPlus className="h-4 w-4" aria-hidden="true" />
+              </a>
             </Button>
-          </a>
+          )}
           {(st === 'SCHEDULED' || st === 'LIVE') && joinButton(s)}
         </div>
       </div>
@@ -704,8 +741,7 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
           )}
           {zoomError && (
             <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
-              {zoomError} — يمكنك فتح المحاضرة في Zoom مباشرة.
-              <a className="mr-2 underline" href={embeddedZoom?.meetingUrl} target="_blank" rel="noopener noreferrer">فتح الرابط الخارجي</a>
+              {zoomError} — يرجى إعادة المحاولة داخل الأكاديمية أو التواصل مع الإدارة.
               {!zoomRetryBlocked && <Button variant="outline" size="sm" className="mr-2" onClick={() => { setZoomError(null); setZoomStatus('preparing'); setZoomAttempt((n) => n + 1) }}>إعادة المحاولة داخل المنصة</Button>}
             </div>
           )}
@@ -743,11 +779,11 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
             </div>
             <div className="flex flex-wrap items-center gap-3">
               {joinButton(next, true)}
-              <a href={`/api/my/lectures/${next.id}/ics`} download>
-                <Button variant="outline" size="sm">
-                  <CalendarPlus className="ml-1 h-4 w-4" /> أضف إلى تقويمك
-                </Button>
-              </a>
+              <Button variant="outline" size="sm" asChild>
+                <a href={`/api/my/lectures/${next.id}/ics`} download>
+                  <CalendarPlus className="ml-1 h-4 w-4" aria-hidden="true" /> أضف إلى تقويمك
+                </a>
+              </Button>
               {!nextCanJoin && nextStatus === 'SCHEDULED' && <span className="text-xs text-slate-500">الرابط لا يظهر قبل فتح نافذة الانضمام حمايةً للمحاضرة.</span>}
             </div>
           </CardContent>
@@ -761,6 +797,11 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
       <Card>
         <CardContent className="py-4">
           <h3 className="mb-2 text-base font-black text-slate-800">جدول المحاضرات</h3>
+          <section aria-label="ملخص حضوري" className="mb-3 rounded-lg bg-slate-50 p-3 text-sm">
+            <h4 className="font-bold">حضوري وغيابي</h4>
+            <p>حضور مؤكّد: {present} · غياب مؤكّد: {absent}</p>
+            <p className="text-xs text-slate-600">يشمل الملخص المحاضرات غير الملغاة أو المؤجلة. محاولة الانضمام وحدها لا تُحتسب حضورًا، وغياب السجل لا يعني الغياب.</p>
+          </section>
           {upcoming.length === 0 && past.length === 0 && (
             <p className="py-4 text-center text-sm text-slate-500">لا توجد محاضرات بعد.</p>
           )}

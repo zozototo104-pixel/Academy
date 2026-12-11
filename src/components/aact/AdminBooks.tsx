@@ -1,10 +1,12 @@
 'use client'
 
 import { api } from '@/lib/store'
+import { QuestionBankEvidenceDetails } from '@/components/aact/QuestionBankEvidenceDetails'
 import { runBookRepairScanFlow } from '@/lib/book-repair-scan-flow'
 import { aiProgressLabel, aiProgressPercent, arabicAiStatusMessage } from '@/lib/ai-error-messages'
 import { buildAcademicProgramProfile } from '@/lib/program-tracks'
 import { cleanAcademicOutput, looksLikeBrokenGeneratedArabic, sanitizeAcademicList, sanitizeAcademicLabelList, conciseAcademicLabel } from '@/lib/academic-output-quality'
+import { normalizeDistractorRationaleEntries } from '@/lib/distractor-rationale-consistency'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast, useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -438,6 +440,8 @@ interface QuestionBankItemRow {
   model?: string | null
   generatorModel?: string | null
   rejectedReason?: string | null
+  distractorRationales?: string | null
+  distractorRationaleIssues?: string[]
   createdAt?: string | null
 }
 
@@ -624,6 +628,7 @@ interface UnitQuestionReviewPayload {
   unit: { id: string; title: string; programId: string }
   requiredQuestions: number
   readyToBuild: boolean
+  currentEligibleCount: number
   publishable: boolean
   ungroundedApproved?: number
   counts: { APPROVED: number; PENDING_REVIEW: number; REJECTED: number; total: number }
@@ -636,7 +641,7 @@ interface ProgramReadinessSnapshot {
   academicReadinessStatus: 'NEEDS_PREPARATION' | 'IN_PREPARATION' | 'READY_FOR_REVIEW' | 'APPROVED'
   academicApproved: boolean
   semestersCount: number
-  counts: { books: number; units: number; unitsWithObjectives: number; knowledgeItems: number; exams: number; readyExams: number; assignments: number; assessments: number }
+  counts: { books: number; units: number; unitsWithObjectives: number; knowledgeItems: number; storedKnowledgeItems?: number; exams: number; readyExams: number; assignments: number; assessments: number }
   targets: { books: number; units: number; knowledgeItems: number; assessments: number }
   checks: Record<string, boolean>
   missing: string[]
@@ -838,7 +843,7 @@ export function AdminBooksTab() {
   const [selectedUnitQuestionIds, setSelectedUnitQuestionIds] = useState<string[]>([])
   const [questionBankFilter, setQuestionBankFilter] = useState({ search: '', status: 'ALL', type: 'ALL', difficulty: 'ALL', grounding: 'ALL' })
   const [editingBankQuestion, setEditingBankQuestion] = useState<QuestionBankItemRow | null>(null)
-  const [editingBankQuestionForm, setEditingBankQuestionForm] = useState({ type: 'MCQ', text: '', options: '', correctAnswer: '0', modelAnswer: '', sourceEvidence: '', difficulty: 'MEDIUM' })
+  const [editingBankQuestionForm, setEditingBankQuestionForm] = useState({ type: 'MCQ', text: '', options: '', correctAnswer: '0', modelAnswer: '', sourceEvidence: '', difficulty: 'MEDIUM', distractorRationales: '' })
   const [examImportOpen, setExamImportOpen] = useState(false)
   const [examImportItems, setExamImportItems] = useState<ExamImportRow[]>([])
   const [selectedImportExamId, setSelectedImportExamId] = useState('')
@@ -2184,7 +2189,31 @@ export function AdminBooksTab() {
   const patchUnitQuestion = async (questionId: string, status: 'APPROVED' | 'REJECTED', rejectedReason?: string) => {
     setQuestionBankBusy(questionId)
     try {
-      await api('/api/admin/question-bank', { method: 'PATCH', body: JSON.stringify({ id: questionId, status, rejectedReason }) })
+      const send = (overrideReason?: string) => api('/api/admin/question-bank', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          id: questionId,
+          status,
+          rejectedReason,
+          ...(overrideReason ? { overrideDistractorRationale: true, overrideReason } : {}),
+        }),
+      })
+      try {
+        await send()
+      } catch (e: any) {
+        const code = e?.code || e?.data?.code
+        if (status === 'APPROVED' && e?.status === 409 && code === 'DISTRACTOR_RATIONALE_CONTRADICTION') {
+          const reason = await askCognitiveOverride({
+            title: 'اعتماد سؤال بتعليل — تناقض تبرير المشتتات',
+            message: e.message || 'يوجد تناقض بين تبرير الخيارات الخاطئة والإجابة الصحيحة.',
+            details: Array.isArray(e?.data?.details) ? e.data.details : [],
+          })
+          if (!reason || reason.trim().length < 8) throw new Error('يجب كتابة تعليل واضح لا يقل عن 8 أحرف لاعتماد السؤال.')
+          await send(reason.trim())
+        } else {
+          throw e
+        }
+      }
       if (unitQuestionsUnit) await loadUnitQuestions(unitQuestionsUnit.id)
       if (programId) await refreshCurriculumUnits(programId)
     } catch (e: any) {
@@ -2409,7 +2438,31 @@ export function AdminBooksTab() {
   const updateQuestionBankStatus = async (id: string, status: QuestionBankItemRow['status']) => {
     setQuestionBankBusy(id)
     try {
-      const res = await api<{ item: QuestionBankItemRow }>('/api/admin/question-bank', { method: 'PATCH', body: JSON.stringify({ id, status }) })
+      const send = (overrideReason?: string) => api<{ item: QuestionBankItemRow }>('/api/admin/question-bank', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          id,
+          status,
+          ...(overrideReason ? { overrideDistractorRationale: true, overrideReason } : {}),
+        }),
+      })
+      let res: { item: QuestionBankItemRow }
+      try {
+        res = await send()
+      } catch (e: any) {
+        const code = e?.code || e?.data?.code
+        if (status === 'APPROVED' && e?.status === 409 && code === 'DISTRACTOR_RATIONALE_CONTRADICTION') {
+          const reason = await askCognitiveOverride({
+            title: 'اعتماد سؤال بتعليل — تناقض تبرير المشتتات',
+            message: e.message || 'يوجد تناقض بين تبرير الخيارات الخاطئة والإجابة الصحيحة.',
+            details: Array.isArray(e?.data?.details) ? e.data.details : [],
+          })
+          if (!reason || reason.trim().length < 8) throw new Error('يجب كتابة تعليل واضح لا يقل عن 8 أحرف لاعتماد السؤال.')
+          res = await send(reason.trim())
+        } else {
+          throw e
+        }
+      }
       setQuestionBankItems((prev) => prev.map((q) => q.id === id ? res.item : q))
       if (programId) await refreshQuestionBank(programId)
     } catch (e: any) {
@@ -2435,6 +2488,7 @@ export function AdminBooksTab() {
         modelAnswer: fullQuestion.modelAnswer || '',
         sourceEvidence: fullQuestion.sourceEvidence || '',
         difficulty: fullQuestion.difficulty || 'MEDIUM',
+        distractorRationales: normalizeDistractorRationaleEntries(fullQuestion.distractorRationales).map((entry) => entry.reason).join('\n'),
       })
     } catch (e: any) {
       toast({ title: 'تعذر تحميل تفاصيل السؤال', description: e.message, variant: 'destructive' })
@@ -2458,6 +2512,9 @@ export function AdminBooksTab() {
           modelAnswer: editingBankQuestionForm.modelAnswer,
           sourceEvidence: editingBankQuestionForm.sourceEvidence,
           difficulty: editingBankQuestionForm.difficulty,
+          ...(editingBankQuestionForm.type === 'MCQ' || editingBankQuestionForm.type === 'TF'
+            ? { distractorRationales: editingBankQuestionForm.distractorRationales.split('\n').map((x) => x.trim()).filter(Boolean) }
+            : {}),
         }),
       })
       setQuestionBankItems((prev) => prev.map((q) => q.id === editingBankQuestion.id ? res.item : q))
@@ -3383,6 +3440,7 @@ export function AdminBooksTab() {
         method: 'PATCH',
         body: JSON.stringify({
           submissionId: submission.id,
+          expectedSubmittedAt: submission.submittedAt,
           score: mode === 'GRADE' ? String(parsedScore) : undefined,
           feedback,
           status: mode === 'GRADE' ? 'GRADED' : 'NEEDS_REVISION',
@@ -3552,7 +3610,6 @@ export function AdminBooksTab() {
 
   const hasGeneratingExam = exams.some((e) => e.status === 'GENERATING')
   const activeUnitQuestionRows = unitQuestions ? unitQuestions.questions[unitQuestionsTab] || [] : []
-  const unitQuestionMissing = unitQuestions ? Math.max(0, unitQuestions.requiredQuestions - (unitQuestions.counts.APPROVED + unitQuestions.counts.PENDING_REVIEW)) : 0
   const draftPendingCount = unitQuestions?.exam?.status === 'DRAFT' ? unitQuestions.counts.PENDING_REVIEW : 0
 
   if (loading) {
@@ -3666,7 +3723,7 @@ export function AdminBooksTab() {
                 <div className="rounded-xl bg-white p-3 text-xs font-black text-slate-600 ring-1 ring-emerald-100">الكتب<br /><span className="text-lg text-[#0f2b46]">{programReadiness.counts.books}/{programReadiness.targets.books}</span></div>
                 <div className="rounded-xl bg-white p-3 text-xs font-black text-slate-600 ring-1 ring-emerald-100">الوحدات<br /><span className="text-lg text-[#0f2b46]">{programReadiness.counts.units}/{programReadiness.targets.units}</span></div>
                 <div className="rounded-xl bg-white p-3 text-xs font-black text-slate-600 ring-1 ring-emerald-100">أهداف الوحدات<br /><span className="text-lg text-[#0f2b46]">{programReadiness.counts.unitsWithObjectives}/{programReadiness.counts.units || 0}</span></div>
-                <div className="rounded-xl bg-white p-3 text-xs font-black text-slate-600 ring-1 ring-emerald-100">بنك المعرفة<br /><span className="text-lg text-[#0f2b46]">{programReadiness.counts.knowledgeItems}</span></div>
+                <div className="rounded-xl bg-white p-3 text-xs font-black text-slate-600 ring-1 ring-emerald-100">بنك المعرفة القابل للاستخدام<br /><span className="text-lg text-[#0f2b46]">{programReadiness.counts.knowledgeItems}</span>{programReadiness.counts.storedKnowledgeItems != null && <span className="text-slate-500"> من {programReadiness.counts.storedKnowledgeItems} محفوظ</span>}</div>
                 <div className="rounded-xl bg-white p-3 text-xs font-black text-slate-600 ring-1 ring-emerald-100">الاختبارات/الواجبات<br /><span className="text-lg text-[#0f2b46]">{programReadiness.counts.assessments}/{programReadiness.targets.assessments}</span></div>
               </div>
               <div className="mt-3 flex flex-wrap gap-1.5">
@@ -4536,7 +4593,7 @@ export function AdminBooksTab() {
                     <FileCheck2 className="h-4.5 w-4.5 text-[#a8841a]" />
                     الواجبات والتكليفات الأكاديمية ({assignments.length})
                   </h2>
-                  <p className="mt-1 text-[11px] font-bold leading-5 text-slate-500">هذه الواجبات تظهر للطالب، يسلّمها نصاً أو ملفاً، ثم تصححها الإدارة وتدخل في المسار الأكاديمي.</p>
+                  <p className="mt-1 text-[11px] font-bold leading-5 text-slate-500">هذه الواجبات تظهر للطالب، ويسلّمها نصاً أو ملفاً. تصحّحها الإدارة أو المشرف المكلّف، وتدخل في المسار الأكاديمي.</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <Button size="sm" variant="outline" onClick={suggestAssignments} disabled={suggestingAssignments || books.length === 0} className="border-[#c9a227] text-xs font-bold text-[#a8841a]">
@@ -5447,7 +5504,7 @@ export function AdminBooksTab() {
                                   {generating ? <Loader2 className="ml-1 h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="ml-1 h-3.5 w-3.5" />}
                                   تحريك / استكمال الآن
                                 </Button>
-                                {e.questionCount > 0 && (
+                                {(e.questionCount > 0 || e.rejectedCount > 0) && (
                                   <Button
                                     size="sm"
                                     variant="outline"
@@ -5509,7 +5566,7 @@ export function AdminBooksTab() {
                               {stoppingExamId === e.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <StopCircle className="h-3.5 w-3.5" />}
                             </Button>
                           )}
-                          {e.status === 'GENERATING' && e.questionCount > 0 && (
+                          {e.status === 'GENERATING' && (e.questionCount > 0 || e.rejectedCount > 0) && (
                             <Button
                               size="sm"
                               variant="outline"
@@ -5532,7 +5589,7 @@ export function AdminBooksTab() {
                               {generating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
                             </Button>
                           )}
-                          {(e.status === 'REVIEW' || e.status === 'READY' || (e.status === 'PAUSED' && e.questionCount > 0)) && (
+                          {(e.status === 'REVIEW' || e.status === 'READY' || (e.status === 'PAUSED' && (e.questionCount > 0 || e.rejectedCount > 0))) && (
                             <Button size="sm" onClick={() => setReviewingExam({ id: e.id, title: e.title })}
                               className={`h-8 text-[10px] font-black ${e.status === 'REVIEW' ? 'bg-[#c9a227] text-[#0f2b46] hover:bg-[#e0b83a]' : 'border border-[#0f2b46]/20 bg-transparent text-[#0f2b46] hover:bg-slate-50'}`}>
                               <FileCheck2 className="ml-1 h-3 w-3" />
@@ -5673,11 +5730,11 @@ export function AdminBooksTab() {
                       {isDocumentedQuestion(q) ? (
                         <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100">موثق</Badge>
                       ) : q.status === 'PENDING_REVIEW' ? (
-                        <Badge className="bg-slate-100 text-slate-700 hover:bg-slate-100" title={q.verifierReason || undefined}>بحاجة لمراجعة</Badge>
+                        <Badge className="bg-slate-100 text-slate-700 hover:bg-slate-100">بحاجة لمراجعة</Badge>
                       ) : null}
                       {q.verifierModel?.includes(':free') && <Badge className="bg-violet-100 text-violet-700 hover:bg-violet-100" title={q.verifierModel}>تحقق بموديل مجاني</Badge>}
-                      <Badge className={q.status === 'APPROVED' ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : q.status === 'REJECTED' ? 'bg-red-100 text-red-700 hover:bg-red-100' : 'bg-amber-100 text-amber-700 hover:bg-amber-100'}>
-                        {q.status === 'APPROVED' ? 'معتمد' : q.status === 'REJECTED' ? 'مرفوض' : 'بانتظار المراجعة'}
+                      <Badge className={q.status === 'APPROVED' ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : q.status === 'REJECTED' ? 'bg-red-100 text-red-700 hover:bg-red-100' : q.status === 'ARCHIVED' ? 'bg-slate-200 text-slate-700 hover:bg-slate-200' : 'bg-amber-100 text-amber-700 hover:bg-amber-100'}>
+                        {q.status === 'APPROVED' ? 'معتمد' : q.status === 'REJECTED' ? 'مرفوض' : q.status === 'ARCHIVED' ? 'مؤرشف' : 'بانتظار المراجعة'}
                       </Badge>
                     </div>
                     <div className="flex gap-2">
@@ -5690,7 +5747,8 @@ export function AdminBooksTab() {
                   <p className="rounded-xl bg-slate-50 p-3 text-sm font-bold leading-7 text-[#0f2b46]">{q.text}</p>
                   {options.length > 0 && <p className="mt-2 font-bold text-slate-500">الخيارات: {options.join(' — ')}</p>}
                   {q.modelAnswer && <p className="mt-2 rounded-xl bg-blue-50 p-3 font-bold leading-6 text-blue-700">الإجابة النموذجية: {q.modelAnswer}</p>}
-                  {q.sourceEvidence && <p className="mt-2 rounded-xl bg-[#fffaf0] p-3 font-bold leading-6 text-[#8a6d16]">الدليل العلمي: {q.sourceEvidence}</p>}
+                  {q.sourceEvidence && <p className="mt-2 rounded-xl bg-[#fffaf0] p-3 font-bold leading-6 text-[#8a6d16]">معاينة الدليل: {q.sourceEvidence}</p>}
+                  <QuestionBankEvidenceDetails questionId={q.id} />
                 </article>
               )
             })}
@@ -5708,7 +5766,7 @@ export function AdminBooksTab() {
             <div className="rounded-2xl border border-indigo-100 bg-indigo-50/70 p-3 text-xs font-bold text-indigo-900">
               بنك أسئلة الوحدة: {unitQuestions.counts.APPROVED} معتمد · {unitQuestions.counts.PENDING_REVIEW} بانتظار المراجعة · {unitQuestions.counts.REJECTED} مرفوض — الاختبار: {unitExamLabel(unitQuestions.exam)}
               {unitQuestions.exam?.generationWarning === 'LIMITED_KNOWLEDGE' && <Badge className="mr-2 bg-amber-100 text-amber-700 hover:bg-amber-100">معرفة الوحدة محدودة</Badge>}
-              {!unitQuestions.readyToBuild && unitQuestions.counts.total > 0 && <p className="mt-2 rounded-xl bg-white/70 p-2 text-indigo-800">جاهز الآن {unitQuestions.counts.total} من {unitQuestions.requiredQuestions}. يمكنك مراجعة الموجود وبناء مسودة من الأسئلة الجاهزة، أو استكمال التوليد للعدد الكامل.</p>}
+              {!unitQuestions.readyToBuild && unitQuestions.counts.total > 0 && <p className="mt-2 rounded-xl bg-white/70 p-2 text-indigo-800">جاهز للبناء {unitQuestions.currentEligibleCount} من {unitQuestions.requiredQuestions} سؤالًا معتمدًا وموثّقًا.</p>}
             </div>
             <Tabs value={unitQuestionsTab} onValueChange={(value) => { setUnitQuestionsTab(value as typeof unitQuestionsTab); setSelectedUnitQuestionIds([]) }} dir="rtl">
               <TabsList className="grid w-full grid-cols-3"><TabsTrigger value="PENDING_REVIEW">بانتظار المراجعة ({unitQuestions.counts.PENDING_REVIEW})</TabsTrigger><TabsTrigger value="APPROVED">معتمد ({unitQuestions.counts.APPROVED})</TabsTrigger><TabsTrigger value="REJECTED">مرفوض ({unitQuestions.counts.REJECTED})</TabsTrigger></TabsList>
@@ -5752,8 +5810,8 @@ export function AdminBooksTab() {
                 </div>
               )}
               {!unitQuestions.readyToBuild ? <div className="flex flex-wrap items-center gap-2">
-                <Button disabled={!unitQuestionsUnit || unitBusyId === unitQuestionsUnit?.id} onClick={() => runUnitQuestionPanelAction()} className="bg-[#0f2b46] text-[#f5f0e1]">توليد أسئلة إضافية (ناقص {unitQuestionMissing})</Button>
-                {unitQuestions.counts.total >= 3 && !unitQuestions.exam && <Button disabled={!unitQuestionsUnit || unitBusyId === unitQuestionsUnit?.id} variant="outline" onClick={() => runUnitQuestionPanelAction(unitQuestions.counts.total)} className="border-indigo-200 bg-white text-indigo-700">بناء مسودة من {unitQuestions.counts.total} أسئلة جاهزة</Button>}
+                <Button disabled={!unitQuestionsUnit || unitBusyId === unitQuestionsUnit?.id} onClick={() => runUnitQuestionPanelAction()} className="bg-[#0f2b46] text-[#f5f0e1]">استكمال توليد الأسئلة</Button>
+                {unitQuestions.currentEligibleCount >= 3 && !unitQuestions.exam && <Button disabled={!unitQuestionsUnit || unitBusyId === unitQuestionsUnit?.id} variant="outline" onClick={() => runUnitQuestionPanelAction(unitQuestions.currentEligibleCount)} className="border-indigo-200 bg-white text-indigo-700">بناء مسودة من {unitQuestions.currentEligibleCount} أسئلة جاهزة</Button>}
               </div> : !unitQuestions.exam ? <Button disabled={!unitQuestionsUnit || unitBusyId === unitQuestionsUnit?.id} onClick={() => runUnitQuestionPanelAction()} className="bg-indigo-700 text-white hover:bg-indigo-800">بناء الاختبار الآن</Button> : unitQuestions.exam.status === 'DRAFT' && draftPendingCount === 0 ? <Button disabled={!unitQuestionsUnit || unitBusyId === unitQuestionsUnit?.id} onClick={() => runUnitQuestionPanelAction()} className="bg-emerald-700 text-white hover:bg-emerald-800">تحديث الاختبار ونشره</Button> : unitQuestions.exam.status === 'DRAFT' ? <span className="text-amber-700">باقي {draftPendingCount} سؤال بانتظار المراجعة</span> : <span className="text-emerald-700">الاختبار جاهز للنشر للطلاب.</span>}
             </div>
           </div> : <p className="rounded-xl bg-slate-50 p-5 text-center text-sm font-bold text-slate-500">اختر وحدة لعرض أسئلتها.</p>}
@@ -5774,6 +5832,22 @@ export function AdminBooksTab() {
             </div>
             <Textarea value={editingBankQuestionForm.text} onChange={(e) => setEditingBankQuestionForm((p) => ({ ...p, text: e.target.value }))} placeholder="نص السؤال" className="min-h-24" />
             {(editingBankQuestionForm.type === 'MCQ' || editingBankQuestionForm.type === 'TF') && <Textarea value={editingBankQuestionForm.options} onChange={(e) => setEditingBankQuestionForm((p) => ({ ...p, options: e.target.value }))} placeholder="الخيارات — خيار في كل سطر" className="min-h-24" />}
+            {(editingBankQuestionForm.type === 'MCQ' || editingBankQuestionForm.type === 'TF') && (
+              <div className="space-y-1.5">
+                <Label className="text-xs font-black text-slate-700">تبرير الخيارات الخاطئة (سطر لكل تبرير)</Label>
+                {(editingBankQuestion?.distractorRationaleIssues?.length || 0) > 0 && (
+                  <div role="alert" className="rounded-lg border border-rose-300 bg-rose-50 p-2 text-xs font-bold text-rose-800">
+                    {editingBankQuestion!.distractorRationaleIssues!.map((issue, idx) => <p key={idx}>• {issue}</p>)}
+                  </div>
+                )}
+                <Textarea
+                  value={editingBankQuestionForm.distractorRationales}
+                  onChange={(e) => setEditingBankQuestionForm((p) => ({ ...p, distractorRationales: e.target.value }))}
+                  placeholder="تبرير الخيارات الخاطئة — سطر لكل خيار خاطئ (وفي صح/خطأ سبب واحد لعكس الإجابة دون مناقضة الإجابة الصحيحة)"
+                  className="min-h-20"
+                />
+              </div>
+            )}
             <Textarea value={editingBankQuestionForm.modelAnswer} onChange={(e) => setEditingBankQuestionForm((p) => ({ ...p, modelAnswer: e.target.value }))} placeholder="الإجابة النموذجية / التعليل" className="min-h-20" />
             <Textarea value={editingBankQuestionForm.sourceEvidence} onChange={(e) => setEditingBankQuestionForm((p) => ({ ...p, sourceEvidence: e.target.value }))} placeholder="الدليل العلمي أو المصدر" className="min-h-16" />
             <div className="flex gap-2"><Button variant="outline" className="flex-1" onClick={() => setEditingBankQuestion(null)}>إلغاء</Button><Button className="flex-1 bg-[#0f2b46] font-black text-[#f5f0e1]" disabled={questionBankBusy === editingBankQuestion?.id || editingBankQuestionForm.text.trim().length < 8} onClick={saveEditedBankQuestion}>{questionBankBusy === editingBankQuestion?.id ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : null} حفظ التعديل</Button></div>

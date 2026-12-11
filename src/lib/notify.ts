@@ -9,14 +9,16 @@ export async function notify(
   title: string,
   body: string,
   link?: string
-) {
-  if (!userId) return
+): Promise<boolean> {
+  if (!userId) return false
   try {
     const user = await db.user.findUnique({ where: { id: userId }, select: { email: true } }).catch(() => null)
-    if (isAactTestEmail(user?.email)) return
+    if (isAactTestEmail(user?.email)) return false
     await db.notification.create({ data: { userId, type, title, body, link } })
+    return true
   } catch (e) {
     console.error('notify error', e)
+    return false
   }
 }
 

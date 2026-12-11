@@ -1,3 +1,4 @@
+import { currentBookKnowledgeForStudy } from '@/lib/book-knowledge-source-scope'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
@@ -32,7 +33,7 @@ async function serializeProgram(programId: string) {
       admissionRules: true,
       units: { select: { title: true, objectives: true, summary: true }, orderBy: [{ semester: 'asc' }, { order: 'asc' }], take: 30 },
       books: { select: { title: true, author: true, description: true, semester: true }, orderBy: [{ semester: 'asc' }, { createdAt: 'asc' }], take: 20 },
-      knowledgeItems: { select: { title: true, summary: true, keywords: true }, orderBy: [{ importance: 'desc' }], take: 40 },
+      knowledgeItems: { where: currentBookKnowledgeForStudy, select: { title: true, summary: true, keywords: true }, orderBy: [{ importance: 'desc' }], take: 40 },
     },
   })
 }

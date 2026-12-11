@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
+import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
 import { isLecturesEnabled } from '@/lib/lectures/config'
 import { getActiveLectureProgramIds } from '@/lib/lectures/access'
 
@@ -18,7 +19,7 @@ export async function GET(req: NextRequest) {
     if (!programIds.length) return NextResponse.json({ videos: [] })
 
     const videos = await db.lectureVideoResource.findMany({
-      where: { programId: { in: programIds }, status: 'PUBLISHED' },
+      where: { ...studentLectureAudience(user.id, programIds), status: 'PUBLISHED' },
       orderBy: [{ order: 'asc' }, { createdAt: 'desc' }],
       include: {
         watchProgress: {

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
-import { auditLecture, canManageSession, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
+import { auditLecture, canManageSession, getProgramStudentIds, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
 import { isLecturesEnabled } from '@/lib/lectures/config'
 
 const postponeSchema = z.object({
@@ -33,7 +33,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     }
     const session = await db.lectureSession.findUnique({
       where: { id },
-      include: { series: { select: { supervisorId: true, programId: true, timezone: true } } },
+      include: { series: { select: { supervisorId: true, programId: true, cohortId: true, timezone: true } } },
     })
     if (!session) return NextResponse.json({ error: 'اللقاء غير موجود' }, { status: 404 })
     if (!canManageSession(actor, session, session.series)) {
@@ -43,20 +43,29 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       return NextResponse.json({ error: 'لا يمكن تأجيل لقاء ملغي' }, { status: 400 })
     }
     if (session.status === 'RESCHEDULED') {
-      return NextResponse.json({ error: 'هذا اللقاء مؤجل أصلًا؛ أجّل اللقاء البديل' }, { status: 400 })
+      return NextResponse.json({ error: 'هذا اللقاء مؤجل أصلًا؛ أجّل اللقاء البديل' }, { status: 409 })
     }
 
     const newStartsAt = new Date(parsed.data.startsAt)
+    if(session.series.cohortId){
+      const cohort=await db.learningCohort.findFirst({where:{id:session.series.cohortId,programId:session.series.programId,status:'SCHEDULE_APPROVED'},select:{activatedAt:true,scheduledStartAt:true}})
+      if(!cohort||(!cohort.activatedAt&&(!cohort.scheduledStartAt||newStartsAt<cohort.scheduledStartAt)))return NextResponse.json({error:'لا يجوز تأجيل اللقاء إلى ما قبل موعد الدفعة المعتمد'},{status:400})
+    }
     const durationMs = session.endsAt.getTime() - session.startsAt.getTime()
     const newEndsAt = parsed.data.endsAt ? new Date(parsed.data.endsAt) : new Date(newStartsAt.getTime() + durationMs)
     if (newEndsAt.getTime() <= newStartsAt.getTime()) {
       return NextResponse.json({ error: 'وقت النهاية يجب أن يكون بعد وقت البداية' }, { status: 400 })
     }
 
-    // R-07: إنشاء البديل ووسم الأصل في معاملة واحدة — لا لقاء مؤجل
-    // بلا بديل، ولا بديل مكرر عند فشل جزئي.
+    // Claim the unchanged original before creating a replacement. A competing
+    // writer gets no row, and a failed create rolls the claim back.
     const replacement = await db.$transaction(async (tx) => {
-      const created = await tx.lectureSession.create({
+      const claimed = await tx.lectureSession.updateMany({
+        where: { id, status: session.status, updatedAt: session.updatedAt },
+        data: { status: 'RESCHEDULED', updatedById: actor.id },
+      })
+      if (claimed.count !== 1) return null
+      return tx.lectureSession.create({
         data: {
           seriesId: session.seriesId,
           lecturerId: session.lecturerId,
@@ -71,12 +80,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           status: 'SCHEDULED',
         },
       })
-      await tx.lectureSession.update({
-        where: { id },
-        data: { status: 'RESCHEDULED', updatedById: actor.id },
-      })
-      return created
     })
+    if (!replacement) {
+      return NextResponse.json({ error: 'تغيّر اللقاء أثناء التأجيل. حدّث القائمة قبل إعادة المحاولة.' }, { status: 409 })
+    }
 
     const tz = session.series.timezone
     await notifyProgramStudents(session.series.programId, {
@@ -84,7 +91,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       title: 'تأجيل محاضرة',
       body: `تأجلت محاضرة «${session.title}» من ${formatWhen(session.startsAt, tz)} إلى ${formatWhen(newStartsAt, tz)}.`,
       emailSubject: 'تأجيل محاضرة في برنامجك',
-    })
+    }, session.series.cohortId ? await getProgramStudentIds(session.series.programId, session.series.cohortId) : undefined)
     await auditLecture(actor, 'LECTURE_SESSION_POSTPONED', 'LectureSession', id, {
       from: session.startsAt.toISOString(),
       to: newStartsAt.toISOString(),

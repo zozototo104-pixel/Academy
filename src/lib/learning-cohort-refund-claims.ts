@@ -1,0 +1,118 @@
+import type { Prisma } from '@prisma/client'
+
+type RefundClaimClient = Pick<Prisma.TransactionClient, 'learningCohortRefundPaymentClaim'>
+type RefundRequestClient = Pick<Prisma.TransactionClient, 'learningCohortRefundRequest'>
+
+type RefundablePaymentLike = {
+  id?: string
+}
+
+export async function paidRefundClaimPaymentIds(
+  tx: RefundClaimClient,
+  payments: readonly { id?: string }[],
+): Promise<Set<string>> {
+  const ids = payments.flatMap(row => (row.id ? [row.id] : []))
+  if (!ids.length) return new Set()
+  const claims = await tx.learningCohortRefundPaymentClaim.findMany({
+    where: { paymentId: { in: ids }, refundRequest: { status: 'PAID' } },
+    select: { paymentId: true },
+  })
+  return new Set(claims.map(row => row.paymentId))
+}
+
+// Pure projection over a pre-fetched set of PAID-refunded payment IDs.
+// Owner final policy (Section 13): once a refund claim is actually disbursed (PAID),
+// the entire claimed Payment row (refunded cash AND any partial waiver attached to that
+// receipt) is excluded from net coverage so remaining coverage drops to 0. Pending
+// (REQUESTED/APPROVED) or REJECTED requests do NOT exclude the receipt, historical
+// Payment rows are never mutated, and independent un-claimed grants remain intact.
+export function projectWithoutPaidRefundClaims<T extends RefundablePaymentLike>(
+  payments: readonly T[],
+  refundedIds: ReadonlySet<string>,
+): T[] {
+  if (!refundedIds.size) return [...payments]
+  return payments.filter(row => !row.id || !refundedIds.has(row.id))
+}
+
+// Refund claims remain linked to the original receipt after actual payout.
+// Never change a historical Payment from PAID or count refunded receipts as spendable again.
+// Fail closed: any database read error propagates instead of granting eligibility.
+export async function withoutPaidRefundClaims<T extends RefundablePaymentLike>(
+  tx: RefundClaimClient,
+  payments: readonly T[],
+): Promise<T[]> {
+  const refunded = await paidRefundClaimPaymentIds(tx, payments)
+  return projectWithoutPaidRefundClaims(payments, refunded)
+}
+
+// A pending settlement must not reuse the same program's reserved seat or trigger activation.
+// Keep payment receipts unchanged: a refund request is not a payment reversal.
+// Fail closed: any database read error propagates instead of clearing the guard.
+export async function cohortRefundBlockedUsers(
+  tx: RefundRequestClient,
+  programId: string,
+  userIds: string[],
+): Promise<Set<string>> {
+  if (!userIds.length) return new Set()
+  const rows = await tx.learningCohortRefundRequest.findMany({
+    where: { programId, userId: { in: [...new Set(userIds)] }, status: { in: ['REQUESTED', 'APPROVED'] } },
+    select: { userId: true },
+  })
+  return new Set(rows.map(row => row.userId))
+}
+
+type RefundPayoutEvidence = { id: string; cohortId: string | null; programId: string; status: string; dueCents: number; currency: string }
+
+export function readScopedLegacyPayout(details: string | null, refund: RefundPayoutEvidence): { reference: string; amountsMatch: boolean } | null {
+  if (!details || refund.status !== 'PAID') return null
+  try {
+    const event = JSON.parse(details) as Record<string, unknown> | null
+    if (!event || event.cohortId !== refund.cohortId || event.programId !== refund.programId ||
+        event.previousStatus !== 'APPROVED' || event.nextStatus !== 'PAID') return null
+    const reference = typeof event.payoutReference === 'string' ? event.payoutReference.trim() : ''
+    return reference.length && reference.length <= 160
+      ? { reference, amountsMatch: event.paidCents === refund.dueCents && event.dueCents === refund.dueCents && event.currency === refund.currency }
+      : null
+  } catch { return null }
+}
+
+export function readLegacyPayoutEvidence(details: string | null, refund: RefundPayoutEvidence): string | null {
+  const evidence = readScopedLegacyPayout(details, refund)
+  return evidence?.amountsMatch ? evidence.reference : null
+}
+
+type RefundPayoutClient = Pick<Prisma.TransactionClient, 'learningCohortRefundRequest' | 'auditLog'>
+
+export async function refundPayoutReferenceConflict(
+  tx: RefundPayoutClient,
+  reference: string,
+  refundId: string,
+): Promise<'USED' | 'RECONCILE' | null> {
+  // Both settlement routes claim the same unique database column in the same transaction.
+  const owner = await tx.learningCohortRefundRequest.findUnique({ where: { payoutReference: reference }, select: { id: true } })
+  if (owner) return 'USED'
+  // The contains filter narrows candidates; only an exact trimmed field value
+  // linked to a real, already-PAID refund can block the operation. Evidence
+  // that disagrees about amount/currency requires reconciliation.
+  const logs = await tx.auditLog.findMany({
+    where: { entity: 'LearningCohortRefundRequest', action: 'LEARNING_COHORT_REFUND_PAID',
+      entityId: { not: refundId }, details: { contains: JSON.stringify(reference).slice(1, -1) } },
+    select: { entityId: true, details: true },
+  })
+  const ids = [...new Set(logs.flatMap(log => log.entityId ? [log.entityId] : []))]
+  if (!ids.length) return null
+  const refunds = await tx.learningCohortRefundRequest.findMany({
+    where: { id: { in: ids }, status: 'PAID', payoutReference: null },
+    select: { id: true, cohortId: true, programId: true, status: true, dueCents: true, currency: true },
+  })
+  const scoped = new Map(refunds.map(refund => [refund.id, refund]))
+  let duplicate = false
+  for (const log of logs) {
+    const refund = log.entityId && scoped.get(log.entityId)
+    const evidence = refund ? readScopedLegacyPayout(log.details, refund) : null
+    if (evidence?.reference !== reference) continue
+    if (!evidence.amountsMatch) return 'RECONCILE'
+    duplicate = true
+  }
+  return duplicate ? 'USED' : null
+}

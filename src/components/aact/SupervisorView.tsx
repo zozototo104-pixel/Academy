@@ -23,6 +23,10 @@ import { Loader2, Users2, GraduationCap, FileText, Video, RefreshCcw, MessageCir
 import { SupervisorLiveVoiceCall } from '@/components/aact/SupervisorLiveVoiceCall'
 import { SupervisorFollowUpBoard } from '@/components/aact/SupervisorFollowUpBoard'
 import { SupervisorContentTab } from '@/components/aact/SupervisorContentTab'
+import { ManualUnitWorkspace } from '@/components/aact/ManualUnitWorkspace'
+import { BookSubmissionWorkspace } from '@/components/aact/BookSubmissionWorkspace'
+import { LearningPlansWorkspace } from '@/components/aact/LearningPlansWorkspace'
+import { OwnCohortSupervision } from '@/components/aact/LearningCohortSupervisionWorkspace'
 import { SupervisorGradeReviewTab } from '@/components/aact/SupervisorGradeReviewTab'
 import { SemesterTrackingCard, type StudentTrackingView } from '@/components/aact/SemesterTrackingCard'
 import { AdminLectures } from '@/components/aact/AdminLectures'
@@ -170,7 +174,7 @@ export function SupervisorView() {
   const [reviewDrafts, setReviewDrafts] = useState<Record<string, string>>({})
   const [reviewBusy, setReviewBusy] = useState(false)
   const [loading, setLoading] = useState(true)
-  const [mainSection, setMainSection] = useState<'students' | 'lectures' | 'content' | 'review'>('students')
+  const [mainSection, setMainSection] = useState<'students' | 'lectures' | 'content' | 'review' | 'learning-plans'>('students')
   useEffect(() => {
     // Direct URL and the in-app notification bell open the review workspace.
     const directLink = new URLSearchParams(window.location.search).get('section') === 'review'
@@ -442,8 +446,8 @@ export function SupervisorView() {
 
   const submitSupervisorGrading = async (status: 'GRADED' | 'NEEDS_REVISION') => {
     if (!gradingDetail) return
-    const parsedScore = Number(gradingScore)
-    if (!Number.isFinite(parsedScore) || parsedScore < 0 || parsedScore > gradingDetail.assignmentPoints) {
+    const parsedScore = gradingScore.trim() === '' ? null : Number(gradingScore)
+    if (parsedScore == null ? status === 'GRADED' : !Number.isFinite(parsedScore) || parsedScore < 0 || parsedScore > gradingDetail.assignmentPoints) {
       toast({ title: 'درجة غير صالحة', description: `أدخل درجة بين 0 و ${gradingDetail.assignmentPoints}.`, variant: 'destructive' })
       return
     }
@@ -457,13 +461,13 @@ export function SupervisorView() {
     }
     setGradingSaving(true)
     try {
-      await api('/api/supervisor/assignments', { method: 'POST', body: JSON.stringify({ action: 'grade', submissionId: gradingDetail.submissionId, score: parsedScore, feedback: gradingFeedback.trim(), status, sourceReviewed }) })
+      await api('/api/supervisor/assignments', { method: 'POST', body: JSON.stringify({ action: 'grade', submissionId: gradingDetail.submissionId, expectedSubmittedAt: gradingDetail.submittedAt, score: parsedScore, feedback: gradingFeedback.trim(), status, sourceReviewed }) })
       toast({ title: status === 'GRADED' ? 'تم اعتماد التصحيح' : 'تم طلب تعديل الواجب' })
       setGradingDetail(null)
       setGradingDraft(null)
       await load()
     } catch (e: any) {
-      if (e?.status === 409 || /راجع صفحات المصدر|تأكيد المشرف|تعذر التحقق/.test(String(e?.message || ''))) {
+      if (e?.code === 'SOURCE_REVIEW_REQUIRED' || /راجع صفحات المصدر|تأكيد المشرف|تعذر التحقق/.test(String(e?.message || ''))) {
         setSourceReviewRequired(true)
         setSourceReviewed(false)
       }
@@ -515,6 +519,7 @@ export function SupervisorView() {
           { key: 'students', label: 'طلابي والمتابعة' },
           { key: 'lectures', label: 'محاضراتي' },
           { key: 'content', label: 'المحتوى والوحدات' },
+          { key: 'learning-plans', label: 'الخطط والدفعات الدراسية' },
           { key: 'review', label: 'مراجعة الدرجات والالتماسات' },
         ] as const).map((s) => (
           <button
@@ -529,6 +534,7 @@ export function SupervisorView() {
       </div>
 
       {mainSection === 'students' && (<>
+      <OwnCohortSupervision />
       <AssignedResearchReviews />
       <AssignedDefenseSessions />
       <SupervisorFollowUpBoard onOpenStudent={(userId, admissionId) => {
@@ -540,7 +546,7 @@ export function SupervisorView() {
       {loading ? (
         <div className="flex h-60 items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-[#c9a227]" /></div>
       ) : students.length === 0 ? (
-        <Card className="border-dashed"><CardContent className="p-8 text-center text-sm font-bold leading-7 text-slate-500">لا يوجد طلاب معيّنون لك حالياً. التعيين يتم من لوحة الإدارة.</CardContent></Card>
+        <Card className="border-dashed"><CardContent className="p-8 text-center text-sm font-bold leading-7 text-slate-500">لا يوجد طلاب معيّنون لك بشكل مباشر في طلبات الالتحاق. لمتابعة تكليف دفعة، افتح «عرض دفعاتي بصفة مشرف» أعلاه.</CardContent></Card>
       ) : (
         <div className="grid w-full min-w-0 gap-4 lg:grid-cols-[minmax(0,310px)_minmax(0,1fr)]">
           <aside className="min-w-0 space-y-3">
@@ -992,7 +998,8 @@ export function SupervisorView() {
       </>)}
 
       {mainSection === 'lectures' && <AdminLectures surface="supervisor" />}
-      {mainSection === 'content' && <SupervisorContentTab />}
+      {mainSection === 'content' && <><BookSubmissionWorkspace /><ManualUnitWorkspace /><SupervisorContentTab /></>}
+      {mainSection === 'learning-plans' && <LearningPlansWorkspace surface="supervisor" />}
       {mainSection === 'review' && <SupervisorGradeReviewTab focus={reviewFocus} />}
 
       <Dialog open={!!gradingDetail} onOpenChange={(open) => { if (!open) { setGradingDetail(null); setGradingDraft(null) } }}>

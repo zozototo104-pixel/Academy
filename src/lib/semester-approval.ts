@@ -1,4 +1,10 @@
+import { hasIssuedResultEvidence, issuedResultEvidence } from '@/lib/flexible-result-history'
 import { db } from '@/lib/db'
+import type { Prisma } from '@prisma/client'
+import {
+  activatedCohortResultScope, currentResultRecommendation, flexibleSemesterVersion,
+  RESULT_ENTITY, RESULT_DECISION, resultKey, resultAuditPayload,
+} from '@/lib/flexible-semester-recommendation'
 import { audit } from '@/lib/notify'
 import { calculateSemesterAverages } from '@/lib/semester-grade'
 import { closeSemesterState, ensureSemesterStates } from '@/lib/semester-lifecycle'
@@ -355,6 +361,8 @@ export type SemesterApprovalDecision =
         | 'SEMESTER_APPROVAL_FORBIDDEN'
         | 'SEMESTER_SCORE_NOT_VERIFIED'
         | 'SEMESTER_NOT_RAISED'
+        | 'FLEXIBLE_RESULT_RECOMMENDATION_REQUIRED'
+        | 'FLEXIBLE_RESULT_ALREADY_ISSUED'
       blockers?: SemesterBlocker[]
       decision?: { status: string | null; periodEnded: boolean; reason: string }
     }
@@ -374,6 +382,7 @@ export async function approveSemesterResult(input: {
   semester: number
   actor: { id: string }
   score?: number | null
+  recommendationId?: string | null
   note?: string | null
 }): Promise<SemesterApprovalDecision> {
   if (!input.enrollmentId?.trim() || !Number.isInteger(input.semester) || input.semester < 1 || !input.actor?.id?.trim()) {
@@ -387,7 +396,7 @@ export async function approveSemesterResult(input: {
     const enrollment = await tx.enrollment.findUnique({
       where: { id: input.enrollmentId },
       select: {
-        id: true, userId: true, programId: true, createdAt: true, extensionDays: true,
+        id: true, userId: true, programId: true, createdAt: true, extensionDays: true, ...issuedResultEvidence,
         program: { select: { semestersCount: true, category: true, maxStudyDays: true } },
       },
     })
@@ -406,6 +415,10 @@ export async function approveSemesterResult(input: {
     const actor = await tx.user.findUnique({ where: { id: input.actor.id }, select: { role: true, name: true } })
     if (actor?.role !== 'ADMIN') return { ok: false, code: 'SEMESTER_APPROVAL_FORBIDDEN' } as const
     if (!SEMESTER_APPROVAL_ACTIVE) return { ok: false, code: 'SEMESTER_APPROVAL_NOT_ACTIVE' } as const
+    const flexScope = await activatedCohortResultScope(tx as Prisma.TransactionClient, enrollment)
+    if (flexScope && hasIssuedResultEvidence(enrollment)) {
+      return { ok: false, code: 'FLEXIBLE_RESULT_ALREADY_ISSUED' } as const
+    }
     // STUDENT CLOSURE RIGHT (decision record): while the semester's own
     // period is still open, approval is lawful only on the student's
     // matured raise; the period end grants the right on its own. The
@@ -520,6 +533,21 @@ export async function approveSemesterResult(input: {
         },
       } as const
     }
+    const recommendation = flexScope ? await currentResultRecommendation(tx as Prisma.TransactionClient, enrollment, flexScope, entry) : null
+    if (flexScope && (!recommendation || recommendation.id !== input.recommendationId)) {
+      return { ok: false, code: 'FLEXIBLE_RESULT_RECOMMENDATION_REQUIRED' } as const
+    }
+    if (recommendation) {
+      const prior = await storedSemesterApproval(tx, input.enrollmentId, input.semester)
+      const stamped = prior?.decidedAt && await tx.auditLog.findFirst({
+        where: { entity: RESULT_ENTITY, entityId: resultKey(input.enrollmentId, input.semester), action: RESULT_DECISION },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { details: true },
+      })
+      const payload = resultAuditPayload(stamped ? stamped.details : null)
+      if (prior && payload?.approvalId === prior.id && payload?.decidedAt === prior.decidedAt?.toISOString() && payload?.version === recommendation.version) {
+        return { ok: true, approval: prior } as const
+      }
+    }
     const passed = entry.passed === true
     const approval = await tx.semesterResultApproval.upsert({
       where: { enrollmentId_semester: { enrollmentId: input.enrollmentId, semester: input.semester } },
@@ -540,6 +568,14 @@ export async function approveSemesterResult(input: {
         decisionNote: input.note ?? null,
       },
     })
+    if (recommendation) {
+      await tx.auditLog.create({ data: {
+        actorId: input.actor.id, actorName: actor.name || 'مسؤول', action: RESULT_DECISION,
+        entity: RESULT_ENTITY, entityId: resultKey(input.enrollmentId, input.semester),
+        details: JSON.stringify({ approvalId: approval.id, decidedAt: approval.decidedAt.toISOString(),
+          version: recommendation.version, recommendationId: recommendation.id }),
+      } })
+    }
     // Approval ⟹ closure, atomically: lifecycle stamp + outbox events.
     await ensureSemesterStates(tx, enrollment, enrollment.program || {})
     await closeSemesterState(tx, {
@@ -589,7 +625,7 @@ export async function approveSemesterResult(input: {
       `semester=${input.semester} score=${entry.average} passed=${passed}`,
     )
     return { ok: true, approval } as const
-  })) as SemesterApprovalDecision
+  }, { isolationLevel: 'RepeatableRead' })) as SemesterApprovalDecision
   return outcome
 }
 
@@ -614,7 +650,22 @@ export async function semesterApprovalState(
     })
     const entry = averages.semesters.find((s) => s.semester === semester)
     if (!entry || entry.average === null) return 'STALE'
-    return Math.abs(entry.average - Number(stored.score)) <= 0.009 ? 'APPROVED' : 'STALE'
+    if (Math.abs(entry.average - Number(stored.score)) > 0.009) return 'STALE'
+    // Historic approvals have no version stamp and keep their previous
+    // interpretation. Only new, explicitly versioned decisions gain this gate.
+    if (typeof client.auditLog?.findFirst === 'function' &&
+      await activatedCohortResultScope(client as Prisma.TransactionClient, enrollment)) {
+      const stamp = await client.auditLog.findFirst({
+        where: { entity: RESULT_ENTITY, entityId: resultKey(enrollment.id, semester), action: RESULT_DECISION },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { details: true },
+      })
+      if (stamp) {
+        const payload = resultAuditPayload(stamp.details)
+        if (!payload || payload.approvalId !== stored.id || payload.decidedAt !== stored.decidedAt?.toISOString()) return 'STALE'
+        if (payload.version !== await flexibleSemesterVersion(client as Prisma.TransactionClient, enrollment, entry)) return 'STALE'
+      }
+    }
+    return 'APPROVED'
   } catch {
     return 'STALE'
   }

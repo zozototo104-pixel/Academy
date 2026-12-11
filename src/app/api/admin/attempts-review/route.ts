@@ -6,7 +6,6 @@ import { EssayNeedsReviewError, gradeEssayWithRubric } from '@/lib/essay-grading
 import { buildEssaySourceMap } from '@/lib/essay-source'
 import { notifyStudentReviewResolved } from '@/lib/exam-attempt-notifications'
 import { applyScoreAdjustments } from '@/lib/supervisor-grade-review'
-import { calculateSemesterReadiness } from '@/lib/semester-readiness'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { findDuplicateAnswerQuestionIds, findMissingAnswerQuestionIds, findUngradedAnswers, sumRequiredAnswerPoints, gradeObjectiveAnswer, parseObjectiveIndex, parseObjectiveOptions } from '@/lib/answer-completeness'
@@ -15,7 +14,6 @@ export const runtime = 'nodejs'
 export const maxDuration = 300
 
 type AttemptType = 'UNIT' | 'PROGRAM'
-type ReviewReadiness = Awaited<ReturnType<typeof calculateSemesterReadiness>> | null
 
 function clean(value: unknown, max = 200) {
   return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max)
@@ -196,12 +194,6 @@ async function programDetail(id: string) {
   return { type: 'PROGRAM', id: attempt.id, status: attempt.status, score: attempt.score, student: attempt.user, exam: { id: attempt.exam.id, title: attempt.exam.title, programTitle: attempt.exam.program.titleAr, passScore: attempt.exam.passScore }, answers: rows }
 }
 
-async function readinessForProgramAttempt(attemptId: string): Promise<ReviewReadiness> {
-  const attempt = await db.programExamAttempt.findUnique({ where: { id: attemptId }, select: { userId: true, exam: { select: { programId: true, semester: true } } } })
-  if (!attempt) return null
-  return calculateSemesterReadiness(attempt.userId, attempt.exam.programId, attempt.exam.semester)
-}
-
 async function ensureNeedsReview(tx: any, type: AttemptType, attemptId: string) {
   const table = type === 'UNIT' ? tx.examAttempt : tx.programExamAttempt
   const guarded = await table.updateMany({ where: { id: attemptId, status: 'NEEDS_REVIEW' }, data: { status: 'NEEDS_REVIEW' } })
@@ -265,7 +257,7 @@ async function recomputeUnitAttempt(tx: any, attemptId: string) {
   return { score, passed }
 }
 
-async function recomputeProgramAttempt(tx: any, attemptId: string, readiness: ReviewReadiness) {
+async function recomputeProgramAttempt(tx: any, attemptId: string) {
   const attempt = await tx.programExamAttempt.findUnique({
     where: { id: attemptId },
     include: { exam: { include: { questions: { where: { status: 'PUBLISHED' } } } }, answers: true },
@@ -284,7 +276,6 @@ async function recomputeProgramAttempt(tx: any, attemptId: string, readiness: Re
         rawScoreBeforeCourseworkCap: score,
         maxExamScore: 100,
         gradeCapApplied: false,
-        readiness,
       }),
       // submittedAt is the student's original submission time; approval
       // must never rewrite it (the review moment lives in this feedback).
@@ -348,7 +339,6 @@ export async function POST(req: NextRequest) {
     const detail = type === 'UNIT' ? await unitDetail(id) : await programDetail(id)
     if (!detail) return NextResponse.json({ error: 'المحاولة غير موجودة' }, { status: 404 })
     if (detail.status !== 'NEEDS_REVIEW') return NextResponse.json({ error: 'تم اعتماد هذه المحاولة مسبقاً' }, { status: 409 })
-    const readiness = type === 'PROGRAM' ? await readinessForProgramAttempt(id) : null
     const graded: Array<{ answerId: string; points: number; feedback: string; isCorrect?: boolean }> = []
     // A program exam may retain answer rows for questions rejected after
     // submission. Regrade only the PUBLISHED set used by the final score.
@@ -385,7 +375,7 @@ export async function POST(req: NextRequest) {
         else await tx.programAnswer.update({ where: { id: item.answerId }, data })
       }
       await ensureAllAnswersGraded(tx, type, id)
-      return type === 'UNIT' ? recomputeUnitAttempt(tx, id) : recomputeProgramAttempt(tx, id, readiness)
+      return type === 'UNIT' ? recomputeUnitAttempt(tx, id) : recomputeProgramAttempt(tx, id)
     }, { timeout: 120000, maxWait: 10000 })
     const registration = await registerGraduationAfterReview(type, id, result.passed)
     try {
@@ -452,7 +442,6 @@ export async function PATCH(req: NextRequest) {
       )
       return NextResponse.json({ ok: true, ...result })
     }
-    const readiness = type === 'PROGRAM' ? await readinessForProgramAttempt(id) : null
     const result = await db.$transaction(async (tx) => {
       await ensureNeedsReview(tx, type, id)
       await ensureManualAnswerIdsBelongToAttempt(tx, type, id, answerIds)
@@ -472,7 +461,7 @@ export async function PATCH(req: NextRequest) {
         }
       }
       await ensureAllAnswersGraded(tx, type, id)
-      return type === 'UNIT' ? recomputeUnitAttempt(tx, id) : recomputeProgramAttempt(tx, id, readiness)
+      return type === 'UNIT' ? recomputeUnitAttempt(tx, id) : recomputeProgramAttempt(tx, id)
     }, { timeout: 120000, maxWait: 10000 })
     const registration = await registerGraduationAfterReview(type, id, result.passed)
     try {

@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client'
 import { enrollmentArchiveMode } from './enrollment-status'
+import { getAcademicCohortScopeForEnrollment } from './cohort-curriculum-scope'
 import { addDays, getEnrollmentDeadline, getProgramMaxDays, getSemesterUnitWindows, type UnitWindow } from './program-duration'
 
 // دورة حياة الفصل (المرحلة 4): حالة محفوظة لكل (التحاق × فصل). النوافذ
@@ -49,12 +50,13 @@ export function unitWindowFor(
   return getSemesterUnitWindows(enrollmentCreatedAt, program, units, extensionDays).find((w) => w.unitId === unitId) ?? null
 }
 
-type EnrollmentLike = { id: string; createdAt: Date | string; extensionDays?: number | null }
+type EnrollmentLike = { id: string; createdAt: Date | string; extensionDays?: number | null; cohortCurriculumVersionId?: string | null }
 type ProgramLike = { category?: string | null; maxStudyDays?: number | null; semestersCount?: number | null }
 
-async function loadUnits(client: AnyClient, programId: string) {
+async function loadUnits(client: AnyClient, enrollment: EnrollmentLike & { programId: string }) {
+  const { unit } = await getAcademicCohortScopeForEnrollment(client, enrollment)
   return client.unit.findMany({
-    where: { programId },
+    where: { programId: enrollment.programId, ...unit },
     select: { id: true, semester: true, order: true },
   })
 }
@@ -64,7 +66,7 @@ async function loadUnits(client: AnyClient, programId: string) {
 export async function ensureSemesterStates(client: AnyClient, enrollment: EnrollmentLike & { programId: string }, program: ProgramLike) {
   const store = (client as AnyClient)?.enrollmentSemesterState
   if (!store?.findUnique || !store?.create) return []
-  const units = await loadUnits(client, enrollment.programId)
+  const units = await loadUnits(client, enrollment)
   const windows = getSemesterWindows(new Date(enrollment.createdAt), program, units, enrollment.extensionDays || 0)
   const states: any[] = []
   for (const [i, w] of windows.entries()) {
@@ -139,7 +141,7 @@ export type WindowVerdict =
 export async function submissionWindowCheck(
   client: AnyClient,
   args: {
-    enrollment: { id: string; userId?: string; status?: string; certificateNo?: string | null; renewedUntil?: Date | null; createdAt: Date | string; extensionDays?: number | null; programId: string }
+    enrollment: EnrollmentLike & { userId?: string; status?: string; certificateNo?: string | null; renewedUntil?: Date | null; programId: string }
     program: ProgramLike
     semester: number
     unitId?: string | null
@@ -179,7 +181,7 @@ export async function submissionWindowCheck(
     return { ok: false, code: 'SEMESTER_CLOSED', message: 'أُغلق هذا الفصل واعتُمدت نتيجته؛ لا تُقبل محاولات أو تسليمات جديدة فيه.' }
   }
   if (getProgramMaxDays(args.program) == null) return { ok: true }
-  const units = await loadUnits(client, args.enrollment.programId)
+  const units = await loadUnits(client, args.enrollment)
   const renewal = await renewalDeadlineFor(client, args.enrollment.id, args.semester)
   if (renewal && renewal > now) return { ok: true }
   const semesterWindow = getSemesterWindows(new Date(args.enrollment.createdAt), args.program, units, args.enrollment.extensionDays || 0)
@@ -213,7 +215,7 @@ export async function windowContextFor(client: AnyClient, userId: string, progra
   const enrollment = await client.enrollment.findUnique({
     where: { userId_programId: { userId, programId } },
     select: {
-      id: true, userId: true, status: true, certificateNo: true, renewedUntil: true, createdAt: true, extensionDays: true, programId: true,
+      id: true, userId: true, status: true, certificateNo: true, renewedUntil: true, createdAt: true, extensionDays: true, programId: true, cohortCurriculumVersionId: true,
       program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
     },
   })
@@ -241,7 +243,7 @@ export async function renewableSemesters(tx: Client, enrollment: Enrollment, now
   const end = studyDeadline(enrollment)
   if (enrollmentArchiveMode(enrollment, now) || (end && end <= now)) return []
   const [units, states, approvals, grants] = await Promise.all([
-    tx.unit.findMany({ where: { programId: enrollment.programId }, select: { id: true, semester: true, order: true } }),
+    loadUnits(tx, enrollment),
     tx.enrollmentSemesterState.findMany({ where: { enrollmentId: enrollment.id } }),
     tx.semesterResultApproval.findMany({ where: { enrollmentId: enrollment.id }, select: { semester: true } }),
     tx.programExtensionRequest.findMany({ where: { enrollmentId: enrollment.id, status: 'APPROVED', validUntil: { gt: now } }, select: { semester: true } }),

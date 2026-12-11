@@ -27,14 +27,7 @@ export async function GET(req: NextRequest) {
     let programFilter: { programId?: string | { in: string[] } } = {}
     if (programScope) {
       if (programId) {
-        if (!programScope.includes(programId)) {
-          return NextResponse.json({
-            storageConfigured: isLectureStorageConfigured(),
-            uploadMaxBytes: lectureVideoMaxBytes(),
-            videos: [],
-          })
-        }
-        programFilter = { programId }
+        programFilter = { programId: { in: programScope.includes(programId) ? [programId] : [] } }
       } else {
         programFilter = { programId: { in: programScope } }
       }
@@ -43,7 +36,7 @@ export async function GET(req: NextRequest) {
     }
 
     const videos = await db.lectureVideoResource.findMany({
-      where: { ...programFilter },
+      where: isAdmin(actor) ? { ...programFilter } : { ...(programId ? {programId} : {}), OR: [{...programFilter,cohortId:null}, {cohortId:{not:null},cohort:{is:{status:'SCHEDULE_APPROVED',activatedAt:{not:null},plan:{supervisorId:actor.id}}}}] },
       orderBy: [{ order: 'asc' }, { createdAt: 'desc' }],
       take: 200,
       include: {

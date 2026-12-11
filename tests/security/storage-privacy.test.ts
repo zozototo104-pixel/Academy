@@ -30,8 +30,9 @@ describe('تصنيف مفاتيح التخزين', () => {
     }
   })
 
-  test('المحتوى العام يبقى عاماً (لا كسر لروابط الكتب والصور العامة)', () => {
-    for (const key of ['books/book-1.pdf', 'covers/c1.png', 'lecture-videos/lv1.mp4', 'thesisx/not-a-thesis.pdf', 'my-thesis/file.pdf']) {
+  test('كتب الدراسة خاصة والصور العامة تبقى عامة', () => {
+    for (const key of ['books/book-1.pdf', 'Books/course/volume.pdf', 'books']) expect(isPrivateStorageKey(key)).toBe(true)
+    for (const key of ['covers/c1.png', 'lecture-videos/lv1.mp4', 'thesisx/not-a-thesis.pdf', 'my-thesis/file.pdf']) {
       expect(isPrivateStorageKey(key)).toBe(false)
     }
   })

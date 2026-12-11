@@ -656,8 +656,8 @@ export async function approvePaymentWaiver(params: { waiverId: string; actor: { 
   // ومسح المنحة الكاملة — كلها تنجح معاً أو تتراجع معاً. سابقاً كان القلب
   // يلتزم وحده ثم تُقرأ حالة الفاتورة من لقطة قديمة وتُطبَّق الآثار بكتابات
   // منفصلة، فأي رفض أو عطل بعد القلب يترك الكود «معتمداً» بلا آثار مالية
-  // وبلا مسار لإعادة الاعتماد. التفعيل (finalize) والتدقيق يبقيان بعد
-  // الالتزام كما في مسار السداد نفسه: التفعيل محروس بحالته وقابل للاستئناف،
+  // وبلا مسار لإعادة الاعتماد. يُحفظ سجل الاعتماد المالي داخل المعاملة،
+  // ثم يجري التفعيل بعد الالتزام ويمكن استئنافه عند تعثره،
   // ولا نُبقي قفل صف الفاتورة مفتوحاً أثناء إرسال البريد والإشعارات.
   // A unique invoice-number race (P2002) invalidates the whole PostgreSQL
   // transaction. Retry with a fresh transaction, never with the same tx.
@@ -673,7 +673,18 @@ export async function approvePaymentWaiver(params: { waiverId: string; actor: { 
     // downstream certificate effect, never to debit the invoice again.
     if (current.status === 'APPROVED' && current.approvedAt && payment.agentId &&
         purpose === 'ACCREDITATION' && payment.waiverStatus === 'APPROVED') {
-      return { updatedPayment: payment, auditedCents: 0, finalizeAdmissionId: null, resumed: true }
+      return { updatedPayment: payment, finalizeAdmissionId: null }
+    }
+    // A committed academic (tuition) waiver may be resumed only to finish
+    // its downstream activation effect (AUD-238-004), never to debit the
+    // invoice again: the waiver transaction is NOT re-run — only
+    // finalizeAdmissionAfterSettlement re-runs, guarded by the admission's
+    // own status, so an already-activated admission is a no-op. The waiver
+    // computation and policy are untouched; partial waivers (invoice still
+    // UNPAID) never finalized and still cannot resume here.
+    if (current.status === 'APPROVED' && current.approvedAt && !payment.agentId && payment.admissionId &&
+        ['TUITION', 'TUITION_INSTALLMENT'].includes(purpose) && payment.status === 'WAIVED' && payment.waiverStatus === 'APPROVED') {
+      return { updatedPayment: payment, finalizeAdmissionId: payment.admissionId }
     }
     if (current.status !== 'VERIFIED') throw new Error(current.status === 'APPROVED' ? 'تم اعتماد هذا الكود مسبقاً' : 'لا يمكن اعتماد الكود قبل أن يدخله الطالب ويتحقق منه')
     // Expiry constrains the initial approval, not recovery of a committed one.
@@ -705,6 +716,15 @@ export async function approvePaymentWaiver(params: { waiverId: string; actor: { 
 
     const currentCents = paymentAmountCents(payment)
     const originalCents = payment.originalAmountCents ?? currentCents
+
+    async function recordApproval(updatedPayment: typeof payment, auditedCents: number, finalizeAdmissionId: string | null) {
+      await tx.auditLog.create({ data: {
+        actorId: params.actor.id ?? null, actorName: params.actor.name,
+        action: 'PAYMENT_WAIVER_APPROVED', entity: 'Payment', entityId: updatedPayment.id,
+        details: `${updatedPayment.invoiceNo} — ${updatedPayment.waiverType} — ${centsToDollars(auditedCents).toFixed(2)} USD`,
+      } })
+      return { updatedPayment, finalizeAdmissionId }
+    }
 
     if (purpose === 'APPLICATION_FEE' || purpose === 'ACCREDITATION_FEE') {
       const applicationFeeCents = Math.max(originalCents, currentCents)
@@ -750,7 +770,7 @@ export async function approvePaymentWaiver(params: { waiverId: string; actor: { 
       }
 
       const audited = waiver.waiverType === 'PARTIAL_TUITION' ? Math.max(requestedCents, waiveApplicationCents) : waiveApplicationCents
-      return { updatedPayment: updated, auditedCents: audited, finalizeAdmissionId: updated.admissionId || null, resumed: false }
+      return recordApproval(updated, audited, updated.admissionId || null)
     }
 
     const waiveCents = waiver.waiverType === 'PARTIAL_TUITION'
@@ -781,12 +801,8 @@ export async function approvePaymentWaiver(params: { waiverId: string; actor: { 
     if (waiver.waiverType === 'FULL_SCHOLARSHIP' && payment.admissionId) {
       await waiveAllAdmissionTuitionPayments(payment.admissionId, waiver, params.actor, tx)
     }
-    return {
-      updatedPayment: updated,
-      auditedCents: waiveCents,
-      finalizeAdmissionId: (isFull || waiver.waiverType === 'FULL_SCHOLARSHIP') ? updated.admissionId || null : null,
-      resumed: false,
-    }
+    const finalizeId = isFull || waiver.waiverType === 'FULL_SCHOLARSHIP' ? updated.admissionId : null
+    return recordApproval(updated, waiveCents, finalizeId)
   })
 
   let settlement: Awaited<ReturnType<typeof settleOnce>> | null = null
@@ -801,11 +817,8 @@ export async function approvePaymentWaiver(params: { waiverId: string; actor: { 
     }
   }
   if (!settlement) throw new Error('WAIVER_SETTLEMENT_RETRY_EXHAUSTED')
-  const { updatedPayment, auditedCents, finalizeAdmissionId, resumed } = settlement
+  const { updatedPayment, finalizeAdmissionId } = settlement
   if (finalizeAdmissionId) await finalizeAdmissionAfterSettlement(db, finalizeAdmissionId, { source: 'WAIVER', actor: params.actor })
-  if (!resumed) {
-    await audit(params.actor, 'PAYMENT_WAIVER_APPROVED', 'Payment', updatedPayment.id, `${updatedPayment.invoiceNo} — ${updatedPayment.waiverType} — ${centsToDollars(auditedCents).toFixed(2)} USD`)
-  }
   // Only the issuer may create a certificate, after checking the linked
   // settled invoice. A retry never reapplies the financial waiver.
   if (updatedPayment.agentId && String(updatedPayment.purpose || '').toUpperCase() === 'ACCREDITATION') {

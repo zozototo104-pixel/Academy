@@ -47,3 +47,7 @@ export function buildLectureIcs(input: {
   ]
   return lines.join('\r\n') + '\r\n'
 }
+
+export function canExportLectureCalendar(status: string): boolean {
+  return status === 'SCHEDULED' || status === 'LIVE' || status === 'ENDED'
+}

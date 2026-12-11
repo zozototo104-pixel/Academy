@@ -506,7 +506,7 @@ export async function POST(req: NextRequest) {
       })
       const revealCorrectAnswers = shouldRevealCorrectAnswers({ passed: false, completedAttempts: completedAttemptsBeforeSubmit + 1, maxAttempts })
       if (!revealCorrectAnswers) await hidePersistedProgramAnswerFeedback(attempt.id)
-      await notifyAttemptNeedsReview({ studentId: user.id, studentName: user.name, examTitle: exam.title, preliminary })
+      await notifyAttemptNeedsReview({ studentId: user.id, programId: exam.programId, studentName: user.name, examTitle: exam.title, preliminary })
       const results = revealCorrectAnswers ? combinedResults : sanitizeProgramResultsForHiddenAnswers(combinedResults)
       return NextResponse.json({ ok: true, status: 'NEEDS_REVIEW', attemptId: attempt.id, message: 'درجتك أولية — بانتظار تأكيد المشرف', preliminary, results, ...reviewState }, { status: 202 })
     }
@@ -519,7 +519,7 @@ export async function POST(req: NextRequest) {
     const roundedScore = Math.round(percentage * 10) / 10
     const roundedRawScore = Math.round(rawPercentage * 10) / 10
     const fallbackOverall = fallbackProgramFeedback(exam.program.titleAr, percentage, passed, weakPoints)
-    const gradeMetadata = { rawScoreBeforeCourseworkCap: roundedRawScore, maxExamScore: 100, gradeCapApplied: false, readiness }
+    const gradeMetadata = { rawScoreBeforeCourseworkCap: roundedRawScore, maxExamScore: 100, gradeCapApplied: false }
     const initialFeedback = JSON.stringify({ ...fallbackOverall, ...gradeMetadata, feedbackSource: 'FALLBACK' })
 
     // Persist the objective + essay result BEFORE requesting optional AI prose.
@@ -570,7 +570,7 @@ export async function POST(req: NextRequest) {
 
     // النتيجة الواثقة معتمدة — تُشعر الإدارة والمشرف البشري بها مع بقاء
     // خيار إعادة التصحيح من شاشات المراجعة.
-    await notifyAttemptGraded({ studentId: user.id, studentName: user.name, examTitle: exam.title, score: roundedScore })
+    await notifyAttemptGraded({ studentId: user.id, programId: exam.programId, studentName: user.name, examTitle: exam.title, score: roundedScore })
 
     await db.examDraft.deleteMany({ where: { userId: user.id, examId, examType: 'PROGRAM' } }).catch(() => {})
 
@@ -616,7 +616,7 @@ export async function POST(req: NextRequest) {
       }).catch(() => ({ count: 0 }))
       if (recovered.count === 1) {
         claimedProgramAttemptId = null
-        await notifyAttemptNeedsReview({ studentId: user.id, studentName: user.name, examTitle: exam.title })
+        await notifyAttemptNeedsReview({ studentId: user.id, programId: exam.programId, studentName: user.name, examTitle: exam.title })
         return NextResponse.json({ ok: true, status: 'NEEDS_REVIEW', attemptId: attempt.id, message: 'إجاباتك محفوظة للمراجعة، ودرجتك تُعتمد بعد تأكيد المشرف.', ...reviewState }, { status: 202 })
       }
       const persisted = await db.programExamAttempt.findUnique({ where: { id: attempt.id }, select: { status: true, score: true, passed: true } }).catch(() => null)
@@ -645,9 +645,9 @@ export async function POST(req: NextRequest) {
           },
         })
         if (recovered.count === 1) {
-          const recoveredAttempt = await db.programExamAttempt.findUnique({ where: { id: claimedProgramAttemptId }, select: { userId: true, exam: { select: { title: true } } } }).catch(() => null)
+          const recoveredAttempt = await db.programExamAttempt.findUnique({ where: { id: claimedProgramAttemptId }, select: { userId: true, exam: { select: { title: true, programId: true } } } }).catch(() => null)
           if (recoveredAttempt?.userId) {
-            await notifyAttemptNeedsReview({ studentId: recoveredAttempt.userId, examTitle: recoveredAttempt.exam?.title || 'امتحان الفصل' })
+            await notifyAttemptNeedsReview({ studentId: recoveredAttempt.userId, programId: recoveredAttempt.exam?.programId ?? null, examTitle: recoveredAttempt.exam?.title || 'امتحان الفصل' })
           }
           return NextResponse.json({ ok: true, status: 'NEEDS_REVIEW', attemptId: claimedProgramAttemptId, message: 'تم حفظ إجاباتك للمراجعة بعد توقف التصحيح الآلي.' }, { status: 202 })
         }

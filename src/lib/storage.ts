@@ -316,6 +316,7 @@ export function verifyLocalStorageDownloadSignature(key: string, expires: string
 
 export function createSignedStorageUrlForKey(key: string, expiresSeconds = 300, method: 'GET' | 'PUT' = 'GET'): string | null {
   const cleanKey = cleanStorageKey(key)
+  if (cleanKey.toLowerCase().startsWith('books/')) return null
   if (method === 'PUT' && !cleanKey.startsWith('announcements/media/')) throw new Error('STORAGE_UPLOAD_KEY_FORBIDDEN')
   // Public announcement videos can outlast a five-minute media URL. Keep the
   // existing five-minute limit for private files and upload URLs unchanged.

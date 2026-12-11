@@ -147,6 +147,28 @@ export async function assignMercyActivity(
   return { ok: true, mercy: fresh || mercy }
 }
 
+// Both the student's late-submission path and the scheduled scan expire the
+// same assigned activity. Save its existing notice atomically with the state;
+// if either write fails, the scanner can still see ACTIVITY_ASSIGNED.
+async function lapseMercyActivity(client: AnyClient, mercy: { id: string; userId: string; semester: number }, now: Date): Promise<boolean> {
+  return client.$transaction(async (tx: AnyClient) => {
+    const marked = await tx.mercyRequest.updateMany({
+      where: { id: mercy.id, status: 'ACTIVITY_ASSIGNED', dueAt: { lt: now } },
+      data: { status: 'LAPSED' },
+    })
+    if (marked?.count !== 1) return false
+    const notice = await enqueueOutbox(tx, {
+      key: `mercy-lapsed:${mercy.id}`,
+      kind: 'MERCY_LAPSED',
+      recipientUserId: mercy.userId,
+      title: 'انقضت مهلة النشاط العلاجي',
+      body: `انتهت مهلة تسليم النشاط العلاجي (الفصل ${mercy.semester}) دون تسليم؛ تبقى نتيجة الفصل كما اعتُمدت.`,
+    })
+    if (!notice) throw new Error('MERCY_NOTICE_NOT_SAVED')
+    return true
+  })
+}
+
 export async function submitMercyActivity(
   client: AnyClient,
   args: { mercyId: string; userId: string; text: string },
@@ -161,7 +183,11 @@ export async function submitMercyActivity(
   if (!text) return { ok: false, code: 'INVALID_INPUT' }
   const now = new Date()
   if (mercy.dueAt && now.getTime() > new Date(mercy.dueAt).getTime()) {
-    await store.updateMany({ where: { id: args.mercyId, status: 'ACTIVITY_ASSIGNED' }, data: { status: 'LAPSED' } }).catch(() => {})
+    await lapseMercyActivity(client, mercy, now).catch(() => {
+      // The original deadline response still applies; no transition is silently
+      // committed without its notice. The regular scan retries after rollback.
+      console.error('mercy lapse deferred to scheduled scan')
+    })
     return { ok: false, code: 'MERCY_DEADLINE_PASSED' }
   }
   const updated = await store.updateMany({
@@ -229,23 +255,7 @@ export async function lapseOverdueMercy(client: AnyClient, now = new Date(), opt
       orderBy: { id: 'asc' }, take,
     }),
     process: async (mercy) => {
-      const changed = await client.$transaction(async (tx: AnyClient) => {
-        const marked = await tx.mercyRequest.updateMany({
-          where: { id: mercy.id, status: 'ACTIVITY_ASSIGNED', dueAt: { lt: now } },
-          data: { status: 'LAPSED' },
-        })
-        if (marked?.count !== 1) return false
-        const notice = await enqueueOutbox(tx, {
-          key: `mercy-lapsed:${mercy.id}`,
-          kind: 'MERCY_LAPSED',
-          recipientUserId: mercy.userId,
-          title: 'انقضت مهلة النشاط العلاجي',
-          body: `انتهت مهلة تسليم النشاط العلاجي (الفصل ${mercy.semester}) دون تسليم؛ تبقى نتيجة الفصل كما اعتُمدت.`,
-        })
-        if (!notice) throw new Error('MERCY_NOTICE_NOT_SAVED')
-        return true
-      })
-      if (changed) count++
+      if (await lapseMercyActivity(client, mercy, now)) count++
     },
   })
   return count

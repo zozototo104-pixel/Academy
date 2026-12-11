@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
+import { canManageCohortAudience, resolveVideoAudience } from '@/lib/lectures/cohort-audience'
 import { isLecturesEnabled } from '@/lib/lectures/config'
 import { auditLecture, canManageProgram, programLecturesEnabled, requireLectureManager } from '@/lib/lectures/manage'
 import {
@@ -13,6 +14,7 @@ import {
 
 const initSchema = z.object({
   programId: z.string().min(1),
+    cohortId: z.string().min(1).optional(),
   unitId: z.string().min(1).optional(),
   sessionId: z.string().min(1).optional(),
   title: z.string().min(1).max(200),
@@ -54,7 +56,9 @@ export async function POST(req: NextRequest) {
     if (!programLecturesEnabled(input.programId)) {
       return NextResponse.json({ error: 'المحاضرات غير مفعّلة لهذا البرنامج' }, { status: 403 })
     }
-    if (!(await canManageProgram(actor, input.programId))) {
+    const audience = await resolveVideoAudience(input.programId, input.cohortId, input.sessionId)
+    if (!audience.ok) return NextResponse.json({ error: 'اللقاء أو الدفعة لا يطابقان نطاق الفيديو' }, { status: 400 })
+    if (audience.cohortId ? !(await canManageCohortAudience(actor, {programId:input.programId,cohortId:audience.cohortId})) : !(await canManageProgram(actor, input.programId))) {
       return NextResponse.json({ error: 'لا تملك صلاحية إدارة فيديوهات هذا البرنامج' }, { status: 403 })
     }
     const key = newLectureUploadKey(input.mimeType)
@@ -68,6 +72,7 @@ export async function POST(req: NextRequest) {
         programId: input.programId,
         unitId: input.unitId ?? null,
         sessionId: input.sessionId ?? null,
+        ...(audience.cohortId ? { cohortId: audience.cohortId } : {}),
         title: input.title,
         source: 'S3',
         storageKey: key,

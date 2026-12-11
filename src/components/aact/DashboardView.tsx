@@ -16,6 +16,9 @@ import { PaymentsTab, ThesisTab, CertificatesTab, TranscriptTab } from '@/compon
 import { StudentSupervisionTab } from '@/components/aact/StudentSupervisionTab'
 import { StudentAdminMessages } from '@/components/aact/StudentAdminMessages'
 import StudentReminderBanner from '@/components/aact/StudentReminderBanner'
+import { PendingStudyContent } from '@/components/aact/PendingStudyContent'
+import { StudentLearningCohorts } from '@/components/aact/StudentLearningCohorts'
+import { approvedTeachingModeLabel, type TeachingMode } from '@/lib/learning-plan-policy'
 import { StudentLectures } from '@/components/aact/StudentLectures'
 import { StudentGuideVideoTab } from '@/components/aact/StudentGuideVideoTab'
 import { SemesterTrackingCard, type StudentTrackingView } from '@/components/aact/SemesterTrackingCard'
@@ -235,6 +238,7 @@ interface ProgressData {
     exams?: { id?: string; title?: string; semester?: number | null; status?: string | null; questionCount?: number | null }[]
     academicProfile?: any
     curriculumReadiness?: {
+      progressiveMaterialsEnabled?: boolean
       status: string
       registrationStatus: string
       approved: boolean
@@ -321,6 +325,7 @@ interface MyEnrollment {
   programId: string
   status: string
   certificateNo?: string | null
+  approvedTeachingMode?: TeachingMode | null
   program?: { titleAr?: string }
 }
 
@@ -912,6 +917,7 @@ export function DashboardView() {
   const hasStudyIdentity = hasProgramDashboard || hasStudyApplication
   const showDeliverablesTab = !hasStudyIdentity || hasServiceApplication
   const myProgramIds = new Set(enrollments.map((e) => e.programId))
+  const activeTeachingModeLabel = active ? approvedTeachingModeLabel(enrollments.find((e) => e.programId === active.program.id)?.approvedTeachingMode) : null
   const available = hasProgramDashboard ? programs.filter((p) => !myProgramIds.has(p.id)) : []
   const activeAcademicProfile = active ? buildAcademicProgramProfile(active.program) : null
   const curriculumReady = !!active?.program.curriculumReadiness?.approved
@@ -1261,6 +1267,8 @@ export function DashboardView() {
 
       {active && !loadingActive && active.archiveMode !== 'GRADUATED' && <StudentReminderBanner key={active.enrollmentId} enrollmentId={active.enrollmentId} archiveMode={active.archiveMode} onRefreshStudy={() => { if (useAppStore.getState().activeProgramId === active.program.id) void open(active.program.id, true) }} />}
 
+      {user.role === 'STUDENT' && <StudentLearningCohorts key={user.id} />}
+
       {enrollmentsLoadError && (
         <div className="mb-5 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700" role="alert">
           <p>تعذّر تحميل تسجيلاتك الدراسية. برامجك لم تختفِ — حدثت مشكلة أثناء التحميل.</p>
@@ -1377,6 +1385,11 @@ export function DashboardView() {
                 <div data-testid="student-dashboard-progress" className="min-w-0 break-words rounded-3xl border border-white/30 bg-white/95 p-4 text-[#0f2b46] shadow-lg">
                   <p className="text-[11px] font-black text-slate-500">مستواك الأكاديمي الحالي</p>
                   <p className="mt-2 text-sm font-black">{active?.program.titleAr || 'برنامجك الدراسي'}</p>
+                  {activeTeachingModeLabel && (
+                    <Badge variant="outline" className="mt-1.5 border-[#0f2b46]/20 bg-slate-50 text-[11px] font-bold text-[#0f2b46]">
+                      نمط الدراسة المعتمد: {activeTeachingModeLabel}
+                    </Badge>
+                  )}
                   <div className="mt-4 flex items-center gap-4">
                     <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full @min-[600px]/student-hero:h-20 @min-[600px]/student-hero:w-20 bg-gradient-to-br from-blue-100 to-violet-100 text-xl font-black text-[#2f6df6] ring-8 ring-blue-50">
                       {active?.progress ?? 0}%
@@ -1662,6 +1675,11 @@ export function DashboardView() {
               <CardContent className="p-5 sm:p-6">
                 <div className="mb-1 flex flex-wrap items-center gap-2">
                   <h2 className="text-lg font-black text-[#0f2b46]">{active.program.titleAr}</h2>
+                  {activeTeachingModeLabel && (
+                    <Badge variant="secondary" className="font-bold">
+                      نمط الدراسة المعتمد: {activeTeachingModeLabel}
+                    </Badge>
+                  )}
                   {active.status === 'COMPLETED' && (
                     <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100">
                       <Trophy className="ml-1 h-3 w-3" /> مكتمل
@@ -1966,12 +1984,11 @@ export function DashboardView() {
 
                 {/* تنظيم محتوى البرنامج داخل تبويبات فرعية حتى لا تتكدس أدلة الدراسة والواجبات والوحدات في صفحة واحدة */}
                 {programSection === 'content' && (!curriculumReady ? (
-                  <section className="mt-5 rounded-2xl border border-amber-200 bg-white p-6 text-center text-sm font-bold leading-7 text-slate-600">
-                    <Hourglass className="mx-auto mb-2 h-8 w-8 text-amber-600" />
-                    <p className="text-base font-black text-[#0f2b46]">الكتب والوحدات قيد التجهيز</p>
-                    <p className="mt-1">{curriculumMessage}</p>
-                    <p className="mt-2 text-xs text-slate-400">سيتم إظهار الكتب، الوحدات، الواجبات والاختبارات هنا فور اعتماد الإدارة للمنهج.</p>
-                  </section>
+                  <PendingStudyContent
+                    progressive={active.program.curriculumReadiness?.progressiveMaterialsEnabled === true}
+                    books={active.program.books || []}
+                    message={curriculumMessage}
+                  />
                 ) : (
                 <Tabs value={programContentTab} onValueChange={setProgramContentTab} dir="rtl" className="mt-5 space-y-4">
                   <TabsList className="flex h-auto w-full flex-wrap gap-1 bg-slate-50 p-1">

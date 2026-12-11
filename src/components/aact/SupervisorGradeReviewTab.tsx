@@ -31,11 +31,58 @@ function dateAr(value: string | null | undefined) {
   try { return new Date(value).toLocaleDateString('ar-EG', { year: 'numeric', month: 'short', day: 'numeric' }) } catch { return '—' }
 }
 
+function reopenAppealLabel(status: string) {
+  if (status === 'PENDING') return 'بانتظار قرار الإدارة'
+  if (status === 'APPROVED') return 'وافقت الإدارة'
+  if (status === 'REJECTED') return 'رفضت الإدارة'
+  if (status === 'ARCHIVED') return 'مؤرشف'
+  return 'حالة غير معروفة'
+}
+
 function isApprovable(a: any): boolean {
   // UI is a preview only; the server rechecks assigned programme,
   // complete points, finality, appeal state and stored grade on every item.
   return a.status === 'GRADED' && typeof a.score === 'number' &&
     Number.isFinite(a.score) && a.appealStatus !== 'PENDING' && a.approvalState !== 'APPROVED'
+}
+
+function CohortResultRecommendation({ userId, programId, semester }: { userId: string; programId: string; semester: number }) {
+  type Version = { eligible: boolean; version?: string; average?: number; reason?: string; current?: { id: string } | null; components?: { key: string; label: string; score: number | null; weight: number }[] }
+  const [result, setResult] = useState<Version | null>(null)
+  const [note, setNote] = useState('')
+  const [message, setMessage] = useState('')
+  const [working, setWorking] = useState(false)
+  async function load() {
+    setWorking(true); setMessage('')
+    try {
+      const params = new URLSearchParams({ userId, programId, semester: String(semester) })
+      setResult(await api<Version>('/api/supervisor/flexible-semester-recommendation?' + params))
+    } catch (e) {
+      setResult(null); setMessage(e instanceof Error ? e.message : 'تعذر التحقق من التوصية')
+    } finally { setWorking(false) }
+  }
+  async function recommend(version: string) {
+    setWorking(true); setMessage('')
+    try {
+      const saved = await api<{ current: { id: string } }>('/api/supervisor/flexible-semester-recommendation', {
+        method: 'POST', body: JSON.stringify({ userId, programId, semester, version, note }),
+      })
+      setResult(current => current ? { ...current, current: saved.current } : null)
+    } catch (e) {
+      setResult(null); setMessage(e instanceof Error ? e.message : 'تعذر حفظ التوصية')
+    } finally { setWorking(false) }
+  }
+  return <section className="space-y-2 rounded-lg border p-3 text-xs">
+    <div className="flex flex-wrap items-center gap-2"><strong>توصية بنتيجة الفصل {semester} للدفعات</strong><Button variant="outline" size="sm" disabled={working} onClick={() => void load()}>فحص نسخة النتيجة</Button></div>
+    {message && <p role="alert">{message}</p>}
+    {result && <>
+      {result.average != null && <p>المعدل الرسمي: {result.average} / 100</p>}
+      <ul>{result.components?.map(c => <li key={c.key}>{c.label}: {c.score ?? '—'} (الوزن الرسمي {c.weight})</li>)}</ul>
+      {result.current ? <p role="status">التوصية محفوظة على هذه النسخة؛ القرار بيد الإدارة.</p> :
+        result.eligible && result.version ? <div className="flex flex-wrap items-center gap-2"><Input maxLength={400} aria-label="ملاحظة التوصية" placeholder="ملاحظة اختيارية" value={note} onChange={e => setNote(e.target.value)} /><Button type="button" size="sm" disabled={working} onClick={() => { if (result.version) void recommend(result.version) }}>إرسال توصية للإدارة</Button></div> :
+        <p>{result.reason || 'النتيجة غير جاهزة للتوصية'}</p>}
+    </>}
+  </section>
 }
 
 export function SupervisorGradeReviewTab({ focus }: { focus?: { type: 'PROGRAM' | 'UNIT'; id: string; nonce: number } | null }) {
@@ -221,20 +268,20 @@ export function SupervisorGradeReviewTab({ focus }: { focus?: { type: 'PROGRAM' 
         <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-bold leading-6 text-amber-900">هذه القائمة للاطلاع والمتابعة فقط. قرار إعادة فتح الفصل أو الوحدة أو الواجب من صلاحية الإدارة وحدها؛ مراجعة درجات الامتحانات مستقلة أدناه.</p>
         {!reopenAppeals.length && !loadError && <p className="text-xs font-bold text-slate-500">لا توجد التماسات إعادة فتح لطلابك حاليًا.</p>}
         {reopenAppeals.map((a) => (
-          <div key={a.id} className="min-w-0 space-y-2 rounded-xl border border-slate-200 bg-white p-3 text-xs font-bold leading-6 text-slate-700 [overflow-wrap:anywhere]">
+          <article key={a.id} className="min-w-0 space-y-2 rounded-xl border border-slate-200 bg-white p-3 text-xs font-bold leading-6 text-slate-700 [overflow-wrap:anywhere]">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-sm font-black text-[#0f2b46]">{a.studentName}</p>
                 <p>{a.programTitle} · الفصل {a.semester} · {a.unitId ? `وحدة: ${a.unitTitle || 'غير محددة'}` : 'التماس فصلي للواجبات غير المرتبطة بوحدة'}</p>
               </div>
               <Badge variant="outline" className={a.status === 'PENDING' ? 'border-amber-300 text-amber-800' : a.status === 'APPROVED' ? 'border-emerald-300 text-emerald-800' : 'border-slate-300 text-slate-600'}>
-                {a.status === 'PENDING' ? 'بانتظار قرار الإدارة' : a.status === 'APPROVED' ? 'وافقت الإدارة' : a.status === 'REJECTED' ? 'رفضت الإدارة' : 'مؤرشف'}
+                {reopenAppealLabel(a.status)}
               </Badge>
             </div>
             <p className="rounded-lg bg-slate-50 p-2">سبب الطالب: {a.reason}</p>
-            <p className="text-slate-500">قُدّم: {dateAr(a.createdAt)} · {a.status === 'PENDING' ? `مهلة قرار الإدارة: ${dateAr(a.decisionDeadline)}` : `صدر القرار: ${dateAr(a.decidedAt)}`}</p>
+            <p className="text-slate-500">قُدّم: {dateAr(a.createdAt)} · {a.status === 'PENDING' ? `مهلة قرار الإدارة: ${dateAr(a.decisionDeadline)}` : a.decidedAt ? `صدر القرار: ${dateAr(a.decidedAt)}` : 'لا يوجد قرار مسجل'}</p>
             {a.decisionNote && <p className="rounded-lg bg-blue-50 p-2">ملاحظة الإدارة: {a.decisionNote}</p>}
-          </div>
+          </article>
         ))}
       </CardContent></Card>
       <Card className={`w-full min-w-0 overflow-hidden ${appeals.length ? 'border-red-200' : ''}`}><CardContent className="min-w-0 space-y-3 p-3 sm:p-5">
@@ -333,6 +380,7 @@ export function SupervisorGradeReviewTab({ focus }: { focus?: { type: 'PROGRAM' 
                   {detail.appealStatus === 'PENDING' && <span className="text-red-600"> — على هذه المحاولة التماس معلّق: «{detail.appealReason}» (اعتماد تعديلك يقفله تلقائيًا)</span>}
                 </DialogDescription>
               </DialogHeader>
+              {detail.exam.programId && detail.exam.semester && <CohortResultRecommendation key={detail.id} userId={detail.student.id} programId={detail.exam.programId} semester={detail.exam.semester} />}
               <div className="space-y-3">
                 {detail.answers.map((a: any) => (
                   <div key={a.answerId} className="space-y-2 rounded-2xl border border-slate-100 bg-slate-50/70 p-4 text-xs font-bold leading-6 text-slate-600">

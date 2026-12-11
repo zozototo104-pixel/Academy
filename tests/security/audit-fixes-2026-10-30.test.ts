@@ -57,6 +57,12 @@ const fakeDb: any = {
     findFirst: async () => scopeFindFirst,
     findMany: async () => [],
     update: async (args: any) => { admissionUpdates.push(args); if (appRow) Object.assign(appRow, args.data); return appRow },
+    updateMany: async (args: any) => {
+      if (!appRow || args.where.id !== appRow.id || args.where.status !== appRow.status) return { count: 0 }
+      admissionUpdates.push(args)
+      Object.assign(appRow, args.data)
+      return { count: 1 }
+    },
   },
   supervisorAssessment: {
     findMany: async () => [structuredClone(assessmentRow)],
@@ -115,6 +121,8 @@ const fakeDb: any = {
   aiLiveCredit: { findFirst: async () => null },
   agentApplication: { findUnique: async () => null },
   certificate: { create: async (args: any) => ({ id: 'c1', ...args.data }) },
+  learningCohortRefundPaymentClaim: { findMany: async () => [] },
+  learningCohortRefundRequest: { findMany: async () => [] },
 }
 
 mock.module('@/lib/db', () => ({ db: fakeDb }))
@@ -154,7 +162,10 @@ mock.module('@/lib/program-exam-publication-readiness', () => ({
   validateProgramExamPublicationReadiness: async () => ({ ok: true }),
 }))
 mock.module('@/lib/tuition-installments', () => ({
+  TUITION_PAYMENT_SELECT: { id: true },
   getAdmissionTuitionPlan: async () => null,
+  tuitionPaidTotal: () => { throw new Error('UNEXPECTED_DEFERRED_TUITION_IN_SECURITY_FIXTURE') },
+  inferTotalTuition: () => { throw new Error('UNEXPECTED_DEFERRED_TUITION_IN_SECURITY_FIXTURE') },
   enforceSemesterTuitionGate: async () => ({ ok: true }),
 }))
 mock.module('@/lib/semester-readiness', () => ({

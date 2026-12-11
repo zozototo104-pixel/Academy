@@ -22,18 +22,22 @@ export type ReminderCandidate = {
 const HOUR_MS = 3_600_000
 const MIN_MS = 60_000
 
+// Inclusive ranges of session starts, shared by the database scan and the final due check.
+export function reminderScanWindows(now: Date) {
+  const t = now.getTime()
+  return [
+    { kind: 'BEFORE_24H', from: new Date(t + 2 * HOUR_MS), to: new Date(t + 24 * HOUR_MS) },
+    { kind: 'BEFORE_15M', from: new Date(t - 10 * MIN_MS), to: new Date(t + 15 * MIN_MS) },
+  ] as const
+}
+
 export function dueReminders(session: ReminderCandidate, now: Date): ReminderKind[] {
   if (session.status !== 'SCHEDULED') return []
-  const t = now.getTime()
   const start = session.startsAt.getTime()
-  const due: ReminderKind[] = []
-  if (!session.reminder24hSentAt && t >= start - 24 * HOUR_MS && t <= start - 2 * HOUR_MS) {
-    due.push('BEFORE_24H')
-  }
-  if (!session.reminder15mSentAt && t >= start - 15 * MIN_MS && t <= start + 10 * MIN_MS) {
-    due.push('BEFORE_15M')
-  }
-  return due
+  return reminderScanWindows(now).filter(({ kind, from, to }) =>
+    !(kind === 'BEFORE_24H' ? session.reminder24hSentAt : session.reminder15mSentAt) &&
+      start >= from.getTime() && start <= to.getTime(),
+  ).map(({ kind }) => kind)
 }
 
 export function selectDueReminders(

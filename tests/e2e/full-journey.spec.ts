@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { PrismaClient } from '@prisma/client'
+import { verifyLectureReminderDelivery } from './helpers/lecture-reminder-delivery'
 
 const DAY_MS = 86_400_000
 
@@ -751,6 +752,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
   const { createServer: createHttp } = await import('node:http')
   const { once } = await import('node:events')
   const mailTokens = new Map<string, string>()
+  const acceptedMail = new Map<string, number>()
   const smtp = createSmtp(socket => {
     socket.setEncoding('utf8')
     socket.setTimeout(30000, () => socket.destroy())
@@ -776,6 +778,7 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
           }
           const token = parts.join('\n').match(/[?&]token=([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])/)
           if (token && recipient) mailTokens.set(recipient, token[1])
+          acceptedMail.set(recipient, (acceptedMail.get(recipient) ?? 0) + 1)
           message = ''
           reply('250 2.0.0 accepted locally')
         } else if (/^(EHLO|HELO)\s/i.test(line)) reply('250-loopback.test\r\n250 AUTH PLAIN')
@@ -1170,6 +1173,9 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
       const failed = await check(await failure, 'submit failing answer through browser')
       expect(failed).toMatchObject({ attemptId: firstAttempt.id, passed: false, score: 0 })
       expect(JSON.stringify(failed.results)).not.toContain('correctAnswerText')
+      const unitPercentage = learnerPage.getByText('النسبة المئوية', { exact: true }).locator('..')
+      await expect(learnerPage.getByRole('heading', { name: 'لم تجتز هذه المرة — لا تستسلم', exact: true })).toBeVisible()
+      await expect(unitPercentage.getByText('0%', { exact: true })).toBeVisible()
       await approve(failed.attemptId, 'UNIT_EXAM')
       loaded = waitForApi(learnerPage, '/api/exam/detail', 'GET')
       await learnerPage.goto(unitUrl)
@@ -1178,8 +1184,11 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
       const success = waitForApi(learnerPage, '/api/exam/submit', 'POST')
       await learnerPage.getByRole('button', { name: 'تسليم وتصحيح آلي' }).click()
       const passed = await check(await success, 'submit correct answer through browser')
-      expect(passed.passed).toBe(true)
+      expect(passed).toMatchObject({ passed: true, score: 100 })
       expect(passed.attemptId).not.toBe(failed.attemptId)
+      await expect(learnerPage.getByRole('heading', { name: 'مبروك! اجتزت الاختبار', exact: true })).toBeVisible()
+      await expect(unitPercentage.getByText('100%', { exact: true })).toBeVisible()
+      console.log('BROWSER_PLATFORM unit result semester ' + semester + ': visible 0% fail and 100% pass')
       await approve(passed.attemptId, 'UNIT_EXAM')
       await check(await unitDetail(quiz.id), 'passed exam cannot restart', 409)
       await expect.poll(() => db.examDraft.count({ where: { userId: learner.id, examId: quiz.id } })).toBe(0)
@@ -2015,6 +2024,9 @@ test('isolated continuous Chromium student journey', async ({ browser }, testInf
 
     console.log('BROWSER_RESEARCH 8/8: certificate issued once, QR identity and immutable result')
     console.log('BROWSER_PLATFORM 6/6: same student completed research, defense, graduation and QR certificate')
+
+    await verifyLectureReminderDelivery(db, certificateAdminPage.request, acceptedMail, prefix, supervisor.id, admin.id, requiredEnv('CRON_SECRET'))
+    console.log('LECTURE_REMINDER_SMTP: two authenticated runs delivered one reminder to the cohort member')
 
   } finally {
     for (const page of pages.values()) await page.context().close().catch(() => {})

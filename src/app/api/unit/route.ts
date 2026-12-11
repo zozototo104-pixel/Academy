@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { studentUnitObjectives } from '@/lib/student-unit-objectives'
+import { visibleStudyBooks, canReadStudyUnitSource } from '@/lib/learning-material-policy'
 import { requireUser } from '@/lib/auth'
 import { getStudentTuitionPlan } from '@/lib/tuition-installments'
-import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
+import { canReadEnrollmentStudy, enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
+import { getCurrentCohortContentScope } from '@/lib/cohort-curriculum-scope'
+
+const privateResponse = { 'Cache-Control': 'private, no-store' }
+const unitNotFound = () => NextResponse.json({ error: 'الوحدة غير موجودة' }, { status: 404, headers: privateResponse })
 
 // GET /api/unit?id=xxx — محتوى الوحدة التدريبية للمسجلين فقط
 export async function GET(req: NextRequest) {
@@ -18,12 +24,19 @@ export async function GET(req: NextRequest) {
         exam: { select: { id: true, title: true, status: true, passScore: true } },
       },
     })
-    if (!unit) return NextResponse.json({ error: 'الوحدة غير موجودة' }, { status: 404 })
+    if (!unit) return unitNotFound()
 
     const enrollment = await db.enrollment.findUnique({
-      include: { program: { select: studyPeriodFields } },
+      include: { program: { select: { ...studyPeriodFields, learningPlan: { select: { progressiveMaterialsEnabled: true } } } } },
       where: { userId_programId: { userId: user.id, programId: unit.programId } },
     })
+    // Shared units keep the legacy access rules. Cohort units are visible only
+    // in the exact currently entitled version; a historical pin is not access.
+    if (unit.cohortCurriculumVersionId !== null) {
+      if (!enrollment || !canReadEnrollmentStudy(enrollment) || unit.status !== 'APPROVED') return unitNotFound()
+      const scope = await getCurrentCohortContentScope(db, user.id, unit.programId)
+      if (scope.versionId !== unit.cohortCurriculumVersionId) return unitNotFound()
+    }
     if (!enrollment) {
       return NextResponse.json({ error: 'يجب التسجيل في البرنامج أولاً' }, { status: 403 })
     }
@@ -32,6 +45,9 @@ export async function GET(req: NextRequest) {
         { error: 'تسجيلك بانتظار سداد الفاتورة — أكمل الدفع لفتح محتوى الوحدات', code: 'PENDING_PAYMENT' },
         { status: 402 }
       )
+    }
+    if (!await canReadStudyUnitSource(db, user.id, unit, enrollment.program.learningPlan)) {
+      return NextResponse.json({ error: 'الوحدة ليست ضمن المواد المتاحة لك حاليًا', code: 'UNIT_SOURCE_NOT_RELEASED' }, { status: 403 })
     }
     // بوابة الانتقال (المرحلة 5): محتوى فصل ٢+ مغلق كليًا حتى نجاح
     // الفصول السابقة بنتائج معتمدة — حجب خادمي على المحتوى نفسه.
@@ -55,7 +71,7 @@ export async function GET(req: NextRequest) {
     // الكتب المقررة للبرنامج + امتحانات الفصول المبنية عليها (منشورة فقط)
     const [books, readyExams, tuitionPlan] = await Promise.all([
       db.book.findMany({
-        where: { programId: unit.programId },
+        where: { programId: unit.programId, ...visibleStudyBooks(user.id) },
         orderBy: { createdAt: 'asc' },
         select: { id: true, title: true, author: true, year: true, fileName: true, link: true, source: true },
       }),
@@ -103,14 +119,14 @@ export async function GET(req: NextRequest) {
         title: unit.title,
         summary: unit.summary,
         content: JSON.parse(unit.content || '[]'),
-        objectives: JSON.parse(unit.objectives || '[]'),
+        objectives: studentUnitObjectives(unit.objectives),
         exam: unit.exam?.status === 'READY' ? { id: unit.exam.id, title: unit.exam.title, passScore: unit.exam.passScore } : null,
       },
       program: unit.program,
       books: books.map((b) => ({ id: b.id, title: b.title, author: b.author, year: b.year, hasFile: !!b.fileName, link: b.link, source: b.source })),
       finalExam,
       semesterExams: semesterExams.filter((e) => e.questionCount > 0),
-    })
+    }, { headers: privateResponse })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') {
       return NextResponse.json({ error: 'يجب تسجيل الدخول أولاً' }, { status: 401 })

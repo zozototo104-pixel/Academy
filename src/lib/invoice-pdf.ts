@@ -133,6 +133,8 @@ export function purposeLabel(value?: string | null) {
     ACCREDITATION_APP: 'Accreditation Application Fee',
     ACCREDITATION_FEE: 'Accreditation Fee',
     ACCREDITATION: 'Accreditation',
+    COHORT_TRANSFER_FEE: 'Cohort Transfer Fee',
+    COHORT_DEFERRAL_FEE: 'Cohort Deferral Fee',
     SERVICE_FEE: 'Service Fee',
     OTHER: 'Other Fee',
   }

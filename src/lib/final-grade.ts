@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
+import { getAcademicCohortScope } from '@/lib/cohort-curriculum-scope'
 import { gradingFormulaSignature } from '@/lib/program-tracks'
 import { effectiveGradeWeights, ensureEnrollmentSnapshot } from '@/lib/rules-snapshot'
 
@@ -25,6 +26,7 @@ export interface FinalGradeResult {
 }
 
 type DbClient = typeof db | Prisma.TransactionClient
+type AcademicScope = Awaited<ReturnType<typeof getAcademicCohortScope>>
 
 /**
  * A component value. The object form carries two distinct completeness
@@ -166,8 +168,13 @@ function addMissing(missing: string[], label: string) {
 }
 
 export async function unitQuizAverage(client: DbClient, userId: string, programId: string, missing: string[], semester?: number): Promise<ComponentScore> {
+  const scope = await getAcademicCohortScope(client, userId, programId)
+  return scopedUnitQuizAverage(scope, client, userId, programId, missing, semester)
+}
+
+async function scopedUnitQuizAverage(scope: AcademicScope, client: DbClient, userId: string, programId: string, missing: string[], semester?: number): Promise<ComponentScore> {
   const exams = await client.exam.findMany({
-    where: { status: 'READY', unit: { programId, ...(semester ? { semester } : {}) } },
+    where: { status: 'READY', unit: { ...scope.unit, programId, ...(semester ? { semester } : {}) } },
     select: { id: true, title: true, passScore: true, unit: { select: { title: true } }, _count: { select: { questions: true } } },
     orderBy: { unit: { order: 'asc' } },
   })
@@ -264,8 +271,13 @@ export async function programExamAverage(client: DbClient, userId: string, progr
 }
 
 export async function assignmentAverage(client: DbClient, userId: string, programId: string, missing: string[], requiredForGrade: boolean, semester?: number): Promise<ComponentScore> {
+  const scope = await getAcademicCohortScope(client, userId, programId)
+  return scopedAssignmentAverage(scope, client, userId, programId, missing, requiredForGrade, semester)
+}
+
+async function scopedAssignmentAverage(scope: AcademicScope, client: DbClient, userId: string, programId: string, missing: string[], requiredForGrade: boolean, semester?: number): Promise<ComponentScore> {
   const assignments = await client.programAssignment.findMany({
-    where: { programId, status: 'PUBLISHED', ...(semester ? { semester } : {}) },
+    where: { ...scope.assignment, programId, status: 'PUBLISHED', ...(semester ? { semester } : {}) },
     select: { id: true, title: true, points: true, weight: true },
     orderBy: { createdAt: 'asc' },
   })
@@ -368,11 +380,15 @@ export async function calculateFinalGrade(input: {
   const weight = (key: string) => configured.weights[key] || 0
   const missing: string[] = []
 
+  // Resolve once so guidance and every component use the same academic
+  // version, even when the student's current cohort membership has changed.
+  const scope = await getAcademicCohortScope(client, input.userId, input.programId)
+
   // Keep the list of remaining academic activity for guidance only.
   // Graduation eligibility uses the weighted earned score, not an independent pass on each unit.
-  await unitQuizAverage(client, input.userId, input.programId, missing)
+  await scopedUnitQuizAverage(scope, client, input.userId, input.programId, missing)
   await programExamAverage(client, input.userId, input.programId, missing)
-  const assignmentScores = await assignmentAverage(client, input.userId, input.programId, missing, false)
+  const assignmentScores = await scopedAssignmentAverage(scope, client, input.userId, input.programId, missing, false)
   const thesis = weight('thesis') > 0 || weight('defense') > 0
     ? await thesisScores(client, input.userId, input.admissionId, input.programId)
     : { research: null, defense: null }
@@ -380,26 +396,26 @@ export async function calculateFinalGrade(input: {
   let components: FinalGradeComponent[]
   if (category === 'DOCTORATE') {
     components = [
-      component('reading_quizzes', 'اختبارات/تقارير القراءات المتقدمة', weight('reading_quizzes'), await unitQuizAverage(client, input.userId, input.programId, missing, 1)),
+      component('reading_quizzes', 'اختبارات/تقارير القراءات المتقدمة', weight('reading_quizzes'), await scopedUnitQuizAverage(scope, client, input.userId, input.programId, missing, 1)),
       component('reading_exam', 'اختبار مرحلة القراءات المتقدمة', weight('reading_exam'), await programExamAverage(client, input.userId, input.programId, missing, 1)),
-      component('analysis_quizzes', 'اختبارات/حالات التطبيق والتحليل', weight('analysis_quizzes'), await unitQuizAverage(client, input.userId, input.programId, missing, 2)),
+      component('analysis_quizzes', 'اختبارات/حالات التطبيق والتحليل', weight('analysis_quizzes'), await scopedUnitQuizAverage(scope, client, input.userId, input.programId, missing, 2)),
       component('analysis_exam', 'اختبار مرحلة التطبيق والتحليل', weight('analysis_exam'), await programExamAverage(client, input.userId, input.programId, missing, 2)),
       ...(weight('thesis') > 0 ? [component('thesis', 'الأطروحة المهنية', weight('thesis'), thesis.research)] : []),
       ...(weight('defense') > 0 ? [component('defense', 'المناقشة النهائية', weight('defense'), thesis.defense)] : []),
     ]
   } else if (category === 'MASTERS') {
     components = [
-      component('semester1_quizzes', 'اختبارات الفصل الأول القصيرة', weight('semester1_quizzes'), await unitQuizAverage(client, input.userId, input.programId, missing, 1)),
+      component('semester1_quizzes', 'اختبارات الفصل الأول القصيرة', weight('semester1_quizzes'), await scopedUnitQuizAverage(scope, client, input.userId, input.programId, missing, 1)),
       component('semester1_exam', 'امتحان الفصل الأول', weight('semester1_exam'), await programExamAverage(client, input.userId, input.programId, missing, 1)),
-      component('semester2_quizzes', 'اختبارات الفصل الثاني القصيرة', weight('semester2_quizzes'), await unitQuizAverage(client, input.userId, input.programId, missing, 2)),
+      component('semester2_quizzes', 'اختبارات الفصل الثاني القصيرة', weight('semester2_quizzes'), await scopedUnitQuizAverage(scope, client, input.userId, input.programId, missing, 2)),
       component('semester2_exam', 'امتحان الفصل الثاني', weight('semester2_exam'), await programExamAverage(client, input.userId, input.programId, missing, 2)),
       ...(weight('thesis') > 0 ? [component('thesis', 'بحث التخرج المهني', weight('thesis'), thesis.research)] : []),
       ...(weight('defense') > 0 ? [component('defense', 'المناقشة النهائية', weight('defense'), thesis.defense)] : []),
     ]
   } else {
     components = [
-      component('quizzes', 'اختبارات قصيرة ومتابعة', weight('quizzes'), await unitQuizAverage(client, input.userId, input.programId, missing)),
-      component('assignments', 'واجبات أو أنشطة تطبيقية', weight('assignments'), assignmentScores ?? await assignmentAverage(client, input.userId, input.programId, missing, true)),
+      component('quizzes', 'اختبارات قصيرة ومتابعة', weight('quizzes'), await scopedUnitQuizAverage(scope, client, input.userId, input.programId, missing)),
+      component('assignments', 'واجبات أو أنشطة تطبيقية', weight('assignments'), assignmentScores ?? await scopedAssignmentAverage(scope, client, input.userId, input.programId, missing, true)),
       component('final_exam', 'الاختبار النهائي', weight('final_exam'), await programExamAverage(client, input.userId, input.programId, missing)),
       ...(weight('thesis') > 0 ? [component('thesis', 'بحث تخرج', weight('thesis'), thesis.research)] : []),
       ...(weight('defense') > 0 ? [component('defense', 'المناقشة النهائية', weight('defense'), thesis.defense)] : []),

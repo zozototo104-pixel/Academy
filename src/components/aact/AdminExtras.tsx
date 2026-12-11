@@ -1,5 +1,6 @@
 'use client'
 
+import { waitingReviewLabels, type WaitingReview, type WaitingRequestSettlementObservation } from '@/lib/learning-waiting-request-types'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { api, getToken } from '@/lib/store'
@@ -1740,6 +1741,8 @@ export function AdminFinanceTab() {
     ACCREDITATION_APP: 'تقديم اعتماد',
     ACCREDITATION_FEE: 'رسوم تقديم اعتماد',
     ACCREDITATION: 'اعتماد',
+    COHORT_TRANSFER_FEE: 'رسوم نقل دفعة',
+    COHORT_DEFERRAL_FEE: 'رسوم تأجيل دفعة',
     SERVICE_FEE: 'رسوم خدمة',
     AI_LIVE_CREDIT: 'باقة دقائق صوت للمشرف الذكي',
     OTHER: 'أخرى',
@@ -2515,6 +2518,8 @@ interface SemesterCheckState {
   blockers?: { code: string; count: number }[]
   approvalActive?: boolean
   canApprove?: boolean
+  flexibleRecommendationRequired?: boolean
+  recommendation?: { id: string; recommendedAt: string; note: string | null } | null
   hasApproval?: boolean
   gradeApprovals?: { id: string; targetType: string; score: number }[]
   averages?: {
@@ -2729,7 +2734,7 @@ export function AdminCertificatesTab() {
     const key = `${request.enrollmentId}:${semester}`
     setSemesterChecks((prev) => ({ ...prev, [key]: { ...prev[key], loading: true, error: undefined } }))
     try {
-      const data = await api<{ blockers?: { code: string; count: number }[]; approvalActive?: boolean; canApprove?: boolean; approval?: unknown; averages?: SemesterCheckState['averages']; snapshot?: SemesterCheckState['snapshot']; standing?: SemesterCheckState['standing']; decisionSummary?: SemesterCheckState['decisionSummary'] }>(`/api/admin/semester-approvals?enrollmentId=${encodeURIComponent(request.enrollmentId)}&semester=${semester}`)
+      const data = await api<{ blockers?: { code: string; count: number }[]; approvalActive?: boolean; canApprove?: boolean; flexibleRecommendationRequired?: boolean; recommendation?: SemesterCheckState['recommendation']; approval?: unknown; averages?: SemesterCheckState['averages']; snapshot?: SemesterCheckState['snapshot']; standing?: SemesterCheckState['standing']; decisionSummary?: SemesterCheckState['decisionSummary'] }>(`/api/admin/semester-approvals?enrollmentId=${encodeURIComponent(request.enrollmentId)}&semester=${semester}`)
       let gradeApprovals: { id: string; targetType: string; score: number }[] = []
       try {
         const g = await api<{ approvals?: { id: string; targetType: string; score: number }[] }>(`/api/admin/grade-approvals?userId=${encodeURIComponent(request.userId)}&programId=${encodeURIComponent(request.programId)}&semester=${semester}`)
@@ -2742,6 +2747,8 @@ export function AdminCertificatesTab() {
           blockers: Array.isArray(data?.blockers) ? data.blockers : [],
           approvalActive: Boolean(data?.approvalActive),
           canApprove: data?.canApprove === true,
+          flexibleRecommendationRequired: data?.flexibleRecommendationRequired,
+          recommendation: data?.recommendation,
           hasApproval: Boolean(data?.approval),
           gradeApprovals,
           averages: data?.averages ?? null,
@@ -2758,7 +2765,7 @@ export function AdminCertificatesTab() {
   const decideSemester = async (request: GraduationRequestItem, semester: number) => {
     setBusy(true)
     try {
-      await api('/api/admin/semester-approvals', { method: 'POST', body: JSON.stringify({ enrollmentId: request.enrollmentId, semester }) })
+      await api('/api/admin/semester-approvals', { method: 'POST', body: JSON.stringify({ enrollmentId: request.enrollmentId, semester, recommendationId: semesterChecks[`${request.enrollmentId}:${semester}`]?.recommendation?.id }) })
       toast({ title: 'تم اعتماد نتيجة الفصل', description: 'الاعتماد محفوظ في قاعدة البيانات بسجلّه.' })
       void loadSemesterCheck(request, semester)
     } catch (e: any) {
@@ -3413,6 +3420,7 @@ export function AdminCertificatesTab() {
                                   <p className="text-red-700">{chk.error}</p>
                                 ) : (
                                   <>
+                                    {chk.flexibleRecommendationRequired && <p>توصية المشرف على نسخة النتيجة: {chk.recommendation ? `مستلمة (${new Date(chk.recommendation.recommendedAt).toLocaleDateString('ar-EG')})${chk.recommendation.note ? ' — ' + chk.recommendation.note : ''}` : 'مفقودة أو لم تعد مطابقة للنتيجة'}</p>}
                                     {!chk.approvalActive && <p className="text-amber-700">اعتماد نتيجة الفصل النهائي غير مفعّل بعد — يُفعَّل بعد اكتمال حساب معدلات الفصول ودورة حياة الفصل (المرحلتان 3 و4)، والخادم يرفض أي اعتماد حتى ذلك الحين ولو باستدعاء مباشر.</p>}
                                     {chk.blockers && chk.blockers.length > 0 ? (
                                       <ul className="list-inside list-disc space-y-1">
@@ -5446,6 +5454,7 @@ export function AdminAuditTab() {
 // ============ رسائل التواصل ============
 
 interface Msg {
+  waitingRequest?: { review: WaitingReview | null; settlement?: WaitingRequestSettlementObservation }
   id: string
   name: string
   email: string
@@ -5465,6 +5474,7 @@ export function AdminMessagesTab() {
   const [msgPage, setMsgPage] = useState(1)
   const [msgPageSize, setMsgPageSize] = useState(25)
   const [msgTotal, setMsgTotal] = useState(0)
+  const [reviewVersion, setReviewVersion] = useState(0)
 
   useEffect(() => {
     let cancelled = false
@@ -5482,10 +5492,18 @@ export function AdminMessagesTab() {
         .finally(() => { if (!cancelled) setLoading(false) })
     }, 250)
     return () => { cancelled = true; window.clearTimeout(timer) }
-  }, [msgSearch, msgStatusFilter, msgPage, msgPageSize])
+  }, [msgSearch, msgStatusFilter, msgPage, msgPageSize, reviewVersion])
 
   const mark = async (id: string, handled: boolean) => {
-    await api('/api/admin/contact', { method: 'PATCH', body: JSON.stringify({ id, handled }) }).catch(() => {})
+    try {
+      await api('/api/admin/contact', { method: 'PATCH', body: JSON.stringify({ id, handled }) })
+    } catch (error) {
+      const title = error instanceof Error && 'status' in error && error.status === 409 && error.message
+        ? error.message
+        : 'تعذّر تحديث حالة الرسالة'
+      toast({ title, variant: 'destructive' })
+      return
+    }
     setMsgs((prev) => prev.map((m) => (m.id === id ? { ...m, handled } : m)).filter((m) => {
       if (msgStatusFilter === 'OPEN') return !m.handled
       if (msgStatusFilter === 'HANDLED') return m.handled
@@ -5540,15 +5558,26 @@ export function AdminMessagesTab() {
                     )}
                   </div>
                   <p className="mt-1 text-[11px] font-bold text-slate-500" dir="ltr">{m.name} · {m.email} {m.phone ? `· ${m.phone}` : ''}</p>
-                  <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-slate-600">{m.message}</p>
+                  <p className="mt-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-600">{m.message}</p>
                   <p className="mt-1.5 text-[10px] text-slate-300">{new Date(m.createdAt).toLocaleString('ar-EG')}</p>
                 </div>
-                <Button size="sm" variant="outline"
+                {!m.waitingRequest?.review && <Button size="sm" variant="outline"
                   onClick={() => mark(m.id, !m.handled)}
                   className={m.handled ? 'border-slate-200 font-bold text-slate-500' : 'border-emerald-200 font-bold text-emerald-600'}>
                   {m.handled ? <><XCircle className="ml-1 h-3.5 w-3.5" /> إعادة فتح</> : <><CheckCircle2 className="ml-1 h-3.5 w-3.5" /> تمت المعالجة</>}
-                </Button>
+                </Button>}
               </div>
+              {m.waitingRequest?.review && <p className="mt-2 break-words text-sm">
+                {waitingReviewLabels[m.waitingRequest.review.outcome]}: {m.waitingRequest.review.reason}
+              </p>}
+              {m.waitingRequest?.settlement && <div className="mt-2 rounded-lg border border-slate-200 bg-white p-3 text-xs leading-6 text-slate-700">
+                <p className="font-bold">مراجعة سجل الرسوم قبل بدء الدراسة</p>
+                <p>{m.waitingRequest.settlement === 'PAID_RECORD_PRESENT'
+                  ? 'يوجد قيد سداد نقدي للرسوم الدراسية في السجل.'
+                  : 'لم نجد قيد سداد نقدي مثبت للرسوم الدراسية في هذا الطلب.'}</p>
+                <p>لم تتم مطابقة الاستردادات أو الأرصدة المنقولة السابقة. لا يمكن تأكيد مبلغ متاح، ولم يُعتمد أو يُنفّذ أي استرداد أو نقل بهذا الفحص.</p>
+              </div>}
+              {m.waitingRequest && !m.handled && <AdminWaitingReview messageId={m.id} onSaved={() => setReviewVersion(v => v + 1)} />}
             </CardContent>
           </Card>
         ))
@@ -5557,4 +5586,42 @@ export function AdminMessagesTab() {
       {/* REAL_ADMIN_EXTRAS_END */}
     </div>
   )
+}
+
+
+function AdminWaitingReview({ messageId, onSaved }: { messageId: string; onSaved: () => void }) {
+  const [outcome, setOutcome] = useState<WaitingReview['outcome']>('RETURNED')
+  const [reason, setReason] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const pending = useRef(false)
+  async function save() {
+    if (pending.current || !reason.trim()) return
+    pending.current = true
+    setSaving(true)
+    setError('')
+    try {
+      await api('/api/admin/contact', { method: 'PATCH', body: JSON.stringify({ id: messageId, review: { outcome, reason: reason.trim() } }) })
+      onSaved()
+    } catch (error) {
+      setError(error instanceof Error && 'status' in error && error.status === 409 ? error.message : 'تعذّر تسجيل القرار')
+      pending.current = false
+      setSaving(false)
+    }
+  }
+  return <form className="mt-3 min-w-0 space-y-2 border-t pt-3" onSubmit={event => { event.preventDefault(); void save() }}>
+    <p className="text-xs">قرار مراجعة فقط؛ لا ينقل الطالب أو يغيّر التسجيل أو الرسوم تلقائيًا.</p>
+    <label className="block text-sm">قرار المراجعة
+      <select className="block max-w-full rounded border p-2" value={outcome} disabled={saving}
+        onChange={event => setOutcome(event.target.value as WaitingReview['outcome'])}>
+        {Object.entries(waitingReviewLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select>
+    </label>
+    <label className="block text-sm">سبب القرار (يظهر للطالب)
+      <textarea className="block w-full min-w-0 rounded border p-2" value={reason} disabled={saving}
+        maxLength={500} required onChange={event => setReason(event.target.value)} />
+    </label>
+    {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+    <Button type="submit" size="sm" disabled={saving || !reason.trim()}>تسجيل قرار المراجعة</Button>
+  </form>
 }

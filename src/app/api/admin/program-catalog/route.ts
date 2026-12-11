@@ -1,3 +1,4 @@
+import { CatalogBookSourceConflict, createCatalogBookGuard } from '@/lib/book-catalog-import-guard'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
@@ -124,6 +125,10 @@ export async function POST(req: NextRequest) {
     const stats = { programs: 0, units: 0, books: 0, knowledgeItems: 0, questionBankItems: 0, studyGuides: 0, assignments: 0, exams: 0, questions: 0, microCredentials: 0 }
 
     await db.$transaction(async (tx) => {
+      const bookGuard = createCatalogBookGuard(tx, {
+        text: catalog.options?.includeLargeText === false,
+        legacyData: catalog.options?.includeLegacyData === false,
+      })
       for (const p of catalog.programs) {
         const existing = await tx.program.findUnique({ where: { slug: p.slug }, select: { id: true } }).catch(() => null)
         const programData = stripUndefined({
@@ -200,7 +205,10 @@ export async function POST(req: NextRequest) {
             source: book.source || 'ADMIN',
             createdAt: asDate(book.createdAt) ?? undefined,
           })
-          const saved = await tx.book.upsert({ where: { id: book.id }, create: { id: book.id, ...data }, update: data })
+          const guarded = await bookGuard.bookUpdate(book.id, data)
+          const saved = guarded.exists
+            ? await tx.book.update({ where: { id: book.id }, data: guarded.data })
+            : await tx.book.create({ data: { id: book.id, ...guarded.data } })
           bookIdMap.set(book.id, saved.id)
           stats.books++
         }
@@ -219,7 +227,9 @@ export async function POST(req: NextRequest) {
             sourceNote: item.sourceNote ?? null,
             createdAt: asDate(item.createdAt) ?? undefined,
           })
-          const saved = await tx.bookKnowledgeItem.upsert({ where: { id: item.id }, create: { id: item.id, ...data }, update: data })
+          const saved = await bookGuard.preserveExactKnowledge(item.id, data)
+            ? { id: item.id }
+            : await tx.bookKnowledgeItem.upsert({ where: { id: item.id }, create: { id: item.id, ...data }, update: data })
           knowledgeIdMap.set(item.id, saved.id)
           stats.knowledgeItems++
         }
@@ -373,6 +383,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, stats })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
+    if (e instanceof CatalogBookSourceConflict) return NextResponse.json({ error: e.message }, { status: 409 })
     console.error('program catalog import error:', e)
     return NextResponse.json({ error: e?.message || 'تعذر استيراد كتالوج البرامج' }, { status: 500 })
   }

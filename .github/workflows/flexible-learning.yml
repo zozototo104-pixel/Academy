@@ -1,0 +1,276 @@
+name: Flexible learning isolated checks
+on:
+  push:
+    branches: [feat/flexible-learning-and-cohorts]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/app/api/learning-*/**'
+      - 'src/app/api/my/learning-cohorts/**'
+      - 'src/components/aact/StudentLearningCohorts.tsx'
+      - 'src/components/aact/DashboardView.tsx'
+      - 'src/lib/learning-*.ts'
+      - 'src/components/aact/Learning*Workspace.tsx'
+      - 'tests/learning/**'
+      - 'tests/backup/upgrade-recovery-compatibility.pg.test.ts'
+      - 'prisma/schema.prisma'
+      - 'prisma/migrations/**'
+      - '.github/workflows/flexible-learning.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: flexible-learning-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: flexible_ci
+          POSTGRES_PASSWORD: flexible_ci_only
+          POSTGRES_DB: flexible_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U flexible_ci -d flexible_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://flexible_ci:flexible_ci_only@127.0.0.1:5432/flexible_ci
+      DIRECT_URL: postgresql://flexible_ci:flexible_ci_only@127.0.0.1:5432/flexible_ci
+      FLEXIBLE_LEARNING_TEST_DB: postgresql://flexible_ci:flexible_ci_only@127.0.0.1:5432/flexible_ci
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate
+      - run: bunx prisma migrate deploy
+      - run: bun test --isolate tests/learning/
+      - run: bun test --isolate tests/payments/payment-settlement.test.ts
+      - name: Guard enrollment-specific semester tuition eligibility
+        run: bun test --isolate tests/access-rules.test.ts
+      - run: bun test --isolate tests/lectures/
+      - name: Guard the in-Academy mobile Zoom document with a fake SDK
+        run: node --test tests/lectures/mobile-zoom-client-room.node.mjs
+      - run: bun test --isolate tests/follow-up/
+      - name: Guard existing traditional study, grading and semester rules
+        run: bun test --isolate tests/academic/final-grade-golden.test.ts tests/academic/semester-readiness.test.ts tests/academic/semester-journey.test.ts
+      - name: Guard AI generation, independent review and student access (stubbed providers)
+        run: bun test --isolate tests/ai/auto-mode-toggle.test.ts tests/ai/ai-stage-generation.test.ts tests/ai/ai-stage-review.test.ts tests/ai/student-ai-access.test.ts
+      - name: Run complete book and exam regression directories
+        run: bun test --isolate tests/books/ tests/exams/
+      - name: Guard exam notification recipients and independent delivery
+        run: bun test --isolate tests/notifications/attempt-notifications.test.ts
+      - name: Guard storage privacy and AI context access
+        run: bun test --isolate tests/security/storage-privacy.test.ts tests/security/supervisor-context-identity.test.ts tests/ai/supervisor-book-retrieval.test.ts tests/ai/supervisor-performance-context.test.ts
+      - name: Guard existing responsive layout contracts (source assertions, not browser acceptance)
+        run: bun test --isolate tests/admin/mobile-overflow-guard.test.ts
+      - run: bun run typecheck
+      - name: Install Chromium for flexible learning workspace checks
+        run: bunx playwright install --with-deps chromium
+      - name: Exercise actual React workspaces at mobile and laptop widths (synthetic API)
+        env:
+          E2E_BASE_URL: http://127.0.0.1:1
+        run: |
+          bunx playwright test --config=playwright.config.ts tests/e2e/cohort-lecturer-proposal.spec.ts tests/e2e/deferred-admission-tracking.spec.ts --output=test-results/flexible-lecturer --grep "isolated flexible learning workspaces" --retries=0 --reporter=list
+          bunx playwright test --config=playwright.config.ts tests/e2e/mobile-ux.spec.ts --output=test-results/flexible-workspaces --grep "isolated flexible learning workspaces" --retries=0 --reporter=list
+          bunx playwright test --config=playwright.config.ts tests/e2e/cohort-lifecycle-proposal.spec.ts --output=test-results/flexible-lifecycle --grep "isolated flexible learning workspaces" --retries=0 --reporter=list
+          bunx playwright test --config=playwright.config.ts tests/e2e/cohort-lecturer-schedule.spec.ts --output=test-results/flexible-lecturer-schedule --grep "isolated lecturer workspace" --retries=0 --reporter=list
+          bunx playwright test --config=playwright.config.ts tests/e2e/student-postponed-lecture.spec.ts --output=test-results/student-postponed-lecture --retries=0 --reporter=list
+          bunx playwright test --config=playwright.config.ts tests/e2e/cohort-supervision.spec.ts --output=test-results/cohort-supervision --retries=0 --reporter=list
+          bunx playwright test --config=playwright.config.ts tests/e2e/cohort-material-intake.spec.ts --output=test-results/flexible-material-intake --retries=0 --reporter=list
+          bunx playwright test --config=playwright.config.ts tests/e2e/manual-unit-and-book-handoff.spec.ts --output=test-results/manual-unit-book --retries=0 --reporter=list
+          bunx playwright test --config=playwright.config.ts tests/e2e/cohort-curriculum-publication.spec.ts --output=test-results/cohort-curriculum-publication --retries=0 --reporter=list
+      - name: Exercise in-Academy Zoom room at phone widths (synthetic SDK)
+        env:
+          E2E_BASE_URL: http://127.0.0.1:1
+        run: bunx playwright test --config=playwright.config.ts tests/e2e/mobile-zoom-room.spec.ts --output=test-results/mobile-zoom-room --retries=0 --reporter=list
+      - name: Upload flexible workspace browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flexible-learning-browser-evidence
+          path: test-results/
+          if-no-files-found: warn
+
+  upgrade-and-restore:
+    name: Rehearse flexible upgrade and cohort-safe restore
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: flexible_ci
+          POSTGRES_PASSWORD: flexible_ci_only
+          POSTGRES_DB: flexible_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U flexible_ci -d flexible_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://flexible_ci:flexible_ci_only@127.0.0.1:5432/flexible_ci
+      DIRECT_URL: postgresql://flexible_ci:flexible_ci_only@127.0.0.1:5432/flexible_ci
+      FLEXIBLE_LEARNING_TEST_DB: postgresql://flexible_ci:flexible_ci_only@127.0.0.1:5432/flexible_ci
+      NODE_ENV: production
+      LECTURES_ENABLED: 'true'
+      BASE_REF: ${{ github.event.pull_request.base.sha || 'a2d1e474dae9bcf8591d5aafc411a82b74cc295e' }}
+      RESTORE_REF: 4695e3891c74ff782147eddf64363d196c52daca
+      # Rehearsal only: this pinned version also protects pre-cohort payout references.
+      # Keep the separately scoped historical audience reference above.
+      RECOVERY_CANDIDATE_REF: 1eb655ad05ebc7b21828f89c4dab5a265e9093f5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - name: Prepare isolated base and restoration worktrees
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/academy-base" "$BASE_REF"
+          git worktree add --detach "$RUNNER_TEMP/academy-restore" "$RESTORE_REF"
+          git rev-parse HEAD
+          git -C "$RUNNER_TEMP/academy-base" rev-parse HEAD
+          git -C "$RUNNER_TEMP/academy-restore" rev-parse HEAD
+      - name: Deploy base and seed traditional enrollment
+        working-directory: ${{ runner.temp }}/academy-base
+        run: |
+          set -euo pipefail
+          NODE_ENV=development bun install --frozen-lockfile
+          bunx prisma generate
+          bunx prisma migrate deploy
+          cat > upgrade-fixture.ts <<'TS'
+          import assert from 'node:assert/strict'
+          import { db } from './src/lib/db'
+          import { computeTuitionCoverage, enforceSemesterTuitionGate } from './src/lib/tuition-installments'
+          import { getActiveLectureProgramIds } from './src/lib/lectures/access'
+          const url = new URL(process.env.DATABASE_URL || '')
+          assert.equal(url.hostname, '127.0.0.1')
+          assert.equal(url.pathname, '/flexible_ci')
+          const uid = 'upgrade-fixture-student'
+          const pid = 'upgrade-fixture-program'
+          try {
+            if (process.argv.includes('--seed')) {
+              await db.user.create({data:{id:uid,email:uid+'@example.test',name:'Upgrade fixture',password:'test-only'}})
+              await db.program.create({data:{id:pid,slug:pid,titleAr:'Upgrade fixture',description:'Synthetic',category:'DIPLOMA',price:500,semestersCount:2,maxStudyDays:365}})
+              const enrollment = await db.enrollment.create({data:{userId:uid,programId:pid,status:'ACTIVE'}})
+              await db.payment.create({data:{id:'upgrade-fixture-payment',userId:uid,enrollmentId:enrollment.id,purpose:'TUITION',amount:500,amountCents:50000,status:'PAID',description:'Synthetic tuition',invoiceNo:'upgrade-fixture-invoice',receiptNo:'upgrade-fixture-receipt',paidAt:new Date()}})
+              await db.book.create({data:{id:'upgrade-fixture-book',programId:pid,title:'Synthetic old book'}})
+            }
+            const enrollment = await db.enrollment.findUniqueOrThrow({where:{userId_programId:{userId:uid,programId:pid}}})
+            assert.equal(enrollment.status, 'ACTIVE')
+            assert.equal((await db.payment.findUniqueOrThrow({where:{id:'upgrade-fixture-payment'}})).receiptNo,'upgrade-fixture-receipt')
+            assert.equal((await db.book.findUniqueOrThrow({where:{id:'upgrade-fixture-book'}})).title,'Synthetic old book')
+            assert.deepEqual(await computeTuitionCoverage(uid,pid),{due:500,covered:500,ratio:1})
+            assert.equal((await enforceSemesterTuitionGate(uid,pid,2)).ok,true)
+            assert.ok((await getActiveLectureProgramIds(uid)).includes(pid))
+            console.log('PASS: traditional registration, book, receipt, tuition gate and lecture eligibility')
+          } finally {
+            await db.$disconnect()
+          }
+          TS
+          bun upgrade-fixture.ts --seed
+      - name: Seed the existing consultant card before upgrading the branch database
+        if: github.head_ref == 'feat/flexible-learning-and-cohorts' || github.ref == 'refs/heads/feat/flexible-learning-and-cohorts'
+        run: |
+          set -euo pipefail
+          proof_dir="$(mktemp -d "$RUNNER_TEMP/academy-proof-files-XXXXXX")"
+          printf 'ACADEMY_UPGRADE_PROOF_FILES=%s\n' "$proof_dir" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/academy-base/tests/backup"
+          cp tests/backup/upgrade-recovery-compatibility.pg.test.ts "$RUNNER_TEMP/academy-base/tests/backup/"
+          cd "$RUNNER_TEMP/academy-base"
+          ACADEMY_UPGRADE_PROOF_FILES="$proof_dir" ACADEMY_UPGRADE_SEED_CARD=true bun test --isolate tests/backup/upgrade-recovery-compatibility.pg.test.ts
+      - name: Upgrade populated base to exact candidate head
+        run: |
+          set -euo pipefail
+          NODE_ENV=development bun install --frozen-lockfile
+          bunx prisma generate
+          bunx prisma migrate deploy
+          bunx prisma migrate status
+      - name: Verify old application reads the same upgraded database
+        working-directory: ${{ runner.temp }}/academy-base
+        run: bun upgrade-fixture.ts
+      - name: Verify the consultant card through the old application before activating any cohorts
+        if: github.head_ref == 'feat/flexible-learning-and-cohorts' || github.ref == 'refs/heads/feat/flexible-learning-and-cohorts'
+        working-directory: ${{ runner.temp }}/academy-base
+        run: bun test --isolate tests/backup/upgrade-recovery-compatibility.pg.test.ts
+      - name: Verify candidate tuition gates and cohort isolation after upgrade
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/academy-base/upgrade-fixture.ts" ./upgrade-fixture.ts
+          bun upgrade-fixture.ts
+          rm upgrade-fixture.ts
+          bun test --isolate tests/learning/learning-material-release.pg.test.ts tests/learning/learning-lecture-audience.pg.test.ts tests/learning/learning-cohort-finance-rules.pg.test.ts
+      - name: Verify cohort audience isolation on historical reference without schema rollback
+        working-directory: ${{ runner.temp }}/academy-restore
+        run: |
+          set -euo pipefail
+          NODE_ENV=development bun install --frozen-lockfile
+          bunx prisma generate
+          bun test --isolate tests/learning/learning-material-release.pg.test.ts tests/learning/learning-lecture-audience.pg.test.ts
+          echo "Restoration reference checked for cohort book and lecture isolation only; it predates the latest financial and AI fixes."
+
+      - name: Verify candidate and prior application on the upgraded database
+        if: github.head_ref == 'feat/flexible-learning-and-cohorts' || github.ref == 'refs/heads/feat/flexible-learning-and-cohorts'
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$RECOVERY_CANDIDATE_REF" HEAD
+          verify_waiting_and_finance() {
+            local log="$RUNNER_TEMP/academy-recovery-$1.log"
+            bun test --isolate tests/learning/learning-waiting-request.pg.test.ts tests/learning/cohort-supervision.pg.test.ts 2>&1 | tee "$log"
+            # A skipped database test is not rollback evidence.
+            grep -F '(pass) waiting request is owner-only, idempotent across admin triage, and does not change registration or money' "$log"
+            grep -F '(pass) limited finance summary keeps verified enrollment installments and original admission after a cohort move' "$log"
+          }
+          verify_launch_source_guard() {
+            local log="$RUNNER_TEMP/academy-recovery-launch-source-$1.log"
+            bun test --isolate tests/learning/learning-deferred.pg.test.ts 2>&1 | tee "$log"
+            # Match the executed case; an omitted or skipped database test is not evidence.
+            grep -F '(pass) deferred admissions remain unstarted until an eligible approved cohort is launched atomically' "$log"
+          }
+          # Same disposable, already-upgraded database; tests seed separate synthetic IDs.
+          verify_waiting_and_finance candidate
+          verify_launch_source_guard candidate
+          recovery="$RUNNER_TEMP/academy-recovery-candidate"
+          git worktree add --detach "$recovery" "$RECOVERY_CANDIDATE_REF"
+          test "$(git -C "$recovery" rev-parse HEAD)" = "$RECOVERY_CANDIDATE_REF"
+          ACADEMY_UPGRADE_COHORT_PROOF=seed bun test --isolate tests/backup/upgrade-recovery-compatibility.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/academy-cohort-academics-candidate.log"
+          grep -F '(pass) candidate and recovery preserve official grades and semester readiness from persisted cohort scopes' "$RUNNER_TEMP/academy-cohort-academics-candidate.log"
+          mkdir -p "$recovery/tests/backup" "$recovery/tests/learning"
+          cp tests/learning/learning-deferred.pg.test.ts "$recovery/tests/learning/"
+          cmp tests/learning/learning-deferred.pg.test.ts "$recovery/tests/learning/learning-deferred.pg.test.ts"
+          cp tests/learning/learning-cohort-finance-rules.pg.test.ts "$recovery/tests/learning/"
+          cmp tests/learning/learning-cohort-finance-rules.pg.test.ts "$recovery/tests/learning/learning-cohort-finance-rules.pg.test.ts"
+          cp tests/backup/upgrade-recovery-compatibility.pg.test.ts "$recovery/tests/backup/"
+          cp "$RUNNER_TEMP/academy-base/upgrade-fixture.ts" "$recovery/"
+          cd "$recovery"
+          NODE_ENV=development bun install --frozen-lockfile
+          bunx prisma generate
+          # Run against the already-upgraded database. Do not migrate with older code.
+          bun upgrade-fixture.ts
+          ACADEMY_UPGRADE_COHORT_PROOF=verify bun test --isolate tests/backup/upgrade-recovery-compatibility.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/academy-cohort-academics-restored.log"
+          grep -F '(pass) candidate and recovery preserve official grades and semester readiness from persisted cohort scopes' "$RUNNER_TEMP/academy-cohort-academics-restored.log"
+          bun test --isolate tests/learning/cohort-guide-schedule-visibility.pg.test.ts tests/learning/learning-material-release.pg.test.ts tests/learning/learning-lecture-audience.pg.test.ts tests/learning/program-exam-current-source.pg.test.ts
+          payout_log="$RUNNER_TEMP/academy-recovery-pre-cohort-payout.log"
+          bun test --isolate tests/learning/learning-cohort-finance-rules.pg.test.ts 2>&1 | tee "$payout_log"
+          # Fail if any required database case was omitted or skipped on the rollback application.
+          grep -F '(pass) pre-cohort payout records reserve the same normalized reference as cohort payouts' "$payout_log"
+          grep -F '(pass) pre-cohort and cohort writers cannot concurrently document the same reference' "$payout_log"
+          grep -F '(pass) pre-cohort settlement respects historical audit-only payout references' "$payout_log"
+          verify_waiting_and_finance restored
+          verify_launch_source_guard restored
+          echo "Previous application verified on the disposable upgraded database; no authorization to redeploy."

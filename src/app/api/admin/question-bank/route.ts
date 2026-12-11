@@ -1,4 +1,5 @@
 import { cleanApprovedQualityFlags } from '@/lib/question-bank-review'
+import { BANK_REVIEW_CONTENT_FIELDS, bankReviewEditMetadata } from '@/lib/question-bank-review-provenance'
 import { after, NextRequest, NextResponse } from 'next/server'
 import { Prisma, type QuestionBankItem } from '@prisma/client'
 import { db } from '@/lib/db'
@@ -8,6 +9,10 @@ import { getAiGenerationProgress } from '@/lib/ai-generation-progress'
 import { audit } from '@/lib/notify'
 import { ensureQuestionBankGenerationJob, readQuestionBankJobTrace, runQuestionBankGenerationJobStepsUntil } from '@/lib/question-bank-job'
 import { withTimedResponse, withTiming } from '@/lib/timing'
+import {
+  detectDistractorRationaleContradictions,
+  serializeDistractorRationalesSafe,
+} from '@/lib/distractor-rationale-consistency'
 
 export const maxDuration = 300
 
@@ -139,7 +144,7 @@ async function questionStats(programId: string) {
 type ListedQuestion = Pick<QuestionBankItem,
   'id' | 'type' | 'text' | 'options' | 'correctAnswer' | 'modelAnswer' | 'sourceEvidence'
   | 'sourceLocator' | 'sourceBookTitle' | 'knowledgeItemId' | 'cognitiveSkill' | 'difficulty'
-  | 'status' | 'qualityFlags' | 'generatedBy' | 'rejectedReason' | 'createdAt'
+  | 'status' | 'qualityFlags' | 'generatedBy' | 'rejectedReason' | 'createdAt' | 'distractorRationales'
 > & { verifierReason: string | null }
 
 async function listQuestions(programId: string, status?: string | null) {
@@ -148,9 +153,10 @@ async function listQuestions(programId: string, status?: string | null) {
   const total = await withTiming('db_question_bank_items_count', () => db.questionBankItem.count({ where }))
   // Trim the same whitespace as String.trim() before limiting each preview in Postgres.
   const whitespace = ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
-  const items = await withTiming('db_question_bank_items', () => db.$queryRaw<ListedQuestion[]>`
+  const rawItems = await withTiming('db_question_bank_items', () => db.$queryRaw<ListedQuestion[]>`
     SELECT "id", "type", "text", "options", "correctAnswer", "sourceLocator", "sourceBookTitle",
            "knowledgeItemId", "cognitiveSkill", "difficulty", "status", "qualityFlags", "generatedBy", "createdAt",
+           "distractorRationales",
            NULLIF(LEFT(BTRIM("modelAnswer", ${whitespace}), 200), '') AS "modelAnswer",
            NULLIF(LEFT(BTRIM("sourceEvidence", ${whitespace}), 200), '') AS "sourceEvidence",
            NULLIF(LEFT(BTRIM("rejectedReason", ${whitespace}), 200), '') AS "rejectedReason",
@@ -160,6 +166,16 @@ async function listQuestions(programId: string, status?: string | null) {
     ORDER BY ("status" = 'PENDING_REVIEW') DESC, "createdAt" DESC, "id" ASC
     LIMIT 300
   `)
+  const items = rawItems.map((item) => ({
+    ...item,
+    distractorRationaleIssues: detectDistractorRationaleContradictions({
+      type: item.type,
+      options: item.options,
+      correctAnswer: item.correctAnswer,
+      distractorRationales: item.distractorRationales,
+      reviewNotes: item.verifierReason,
+    }).reasons,
+  }))
   return { items, itemsTruncated: total > items.length }
 }
 
@@ -259,7 +275,7 @@ export async function PATCH(req: NextRequest) {
     const body = await req.json()
     const id = cleanText(body?.id, 80)
     if (!id) return NextResponse.json({ error: 'معرف السؤال مطلوب' }, { status: 400 })
-    const existing = await withTiming('db_question_bank_item_for_patch', () => db.questionBankItem.findUnique({ where: { id }, select: { type: true, options: true, correctAnswer: true, qualityFlags: true } }))
+    const existing = await withTiming('db_question_bank_item_for_patch', () => db.questionBankItem.findUnique({ where: { id } }))
     if (!existing) return NextResponse.json({ error: 'السؤال غير موجود' }, { status: 404 })
     const data: any = {}
     if (body?.status !== undefined) {
@@ -269,8 +285,13 @@ export async function PATCH(req: NextRequest) {
       if (status === 'APPROVED') { data.approvedBy = admin.id; data.approvedAt = new Date(); data.rejectedReason = null; data.qualityFlags = cleanApprovedQualityFlags(existing.qualityFlags) }
       if (status === 'REJECTED') { data.approvedBy = null; data.approvedAt = null; data.rejectedReason = cleanText(body?.rejectedReason, 500) || 'رفضته الإدارة أثناء المراجعة' }
     }
-    for (const field of ['text', 'modelAnswer', 'sourceEvidence', 'sourceBookTitle', 'sourceLocator', 'cognitiveSkill', 'difficulty', 'correctRationale', 'reviewNotes']) {
+    for (const field of ['text', 'modelAnswer', 'sourceEvidence', 'sourceBookTitle', 'sourceLocator', 'cognitiveSkill', 'difficulty', 'correctRationale']) {
       if (body?.[field] !== undefined) data[field] = cleanText(body[field], field === 'text' ? 1200 : 1800) || null
+    }
+    if (body?.distractorRationales !== undefined) {
+      const serialized = serializeDistractorRationalesSafe(body.distractorRationales)
+      if (!serialized.ok) return NextResponse.json({ error: serialized.error }, { status: 400 })
+      data.distractorRationales = serialized.value
     }
     if (body?.type !== undefined) {
       const type = cleanText(body.type, 20)
@@ -279,10 +300,10 @@ export async function PATCH(req: NextRequest) {
     if (body?.options !== undefined) data.options = JSON.stringify(safeOptions(body.options, data.type || existing.type || 'MCQ'))
     if (body?.correctAnswer !== undefined) data.correctAnswer = cleanText(body.correctAnswer, 20)
     const shouldValidateAnswer = body?.correctAnswer !== undefined || body?.options !== undefined || data.status === 'APPROVED'
+    const finalType = data.type || existing.type
+    const finalOptions = safeJson(data.options ?? existing.options, [])
+    const finalCorrectAnswer = data.correctAnswer ?? existing.correctAnswer
     if (shouldValidateAnswer) {
-      const finalType = data.type || existing.type
-      const finalOptions = safeJson(data.options ?? existing.options, [])
-      const finalCorrectAnswer = data.correctAnswer ?? existing.correctAnswer
       if (finalType === 'MCQ') {
         if (!Array.isArray(finalOptions) || finalOptions.length < 3 || finalOptions.length > 6) return NextResponse.json({ error: 'خيارات الاختيار المتعدد يجب أن تكون بين 3 و6' }, { status: 400 })
         const answerIndex = Number(finalCorrectAnswer)
@@ -290,11 +311,71 @@ export async function PATCH(req: NextRequest) {
       }
       if (finalType === 'TF' && !['0', '1'].includes(String(finalCorrectAnswer))) return NextResponse.json({ error: 'إجابة صح/خطأ يجب أن تكون 0 أو 1' }, { status: 400 })
     }
-    const item = await withTiming('db_question_bank_item_update', () => db.questionBankItem.update({ where: { id }, data }))
+    const humanNote = body?.reviewNotes === undefined ? undefined : cleanText(body.reviewNotes, 1800) || null
+    Object.assign(data, bankReviewEditMetadata(existing, { ...existing, ...data }, humanNote))
+    // Compare the exact revision used for validation and approval. Concurrent
+    // changes must win rather than restoring old proof or clearing a new edit.
+    const reviewedRevision = {
+      id, updatedAt: existing.updatedAt, status: existing.status, reviewNotes: existing.reviewNotes,
+      qualityFlags: existing.qualityFlags,
+      ...Object.fromEntries(BANK_REVIEW_CONTENT_FIELDS.map(key => [key, existing[key]])),
+    }
+    let rationaleOverrideDetail: string | null = null
+    if (data.status === 'APPROVED') {
+      const rationaleCheck = detectDistractorRationaleContradictions({
+        type: finalType,
+        options: finalOptions,
+        correctAnswer: finalCorrectAnswer,
+        distractorRationales: data.distractorRationales !== undefined ? data.distractorRationales : existing.distractorRationales,
+        reviewNotes: data.reviewNotes !== undefined ? data.reviewNotes : existing.reviewNotes,
+      })
+      if (!rationaleCheck.ok) {
+        const overrideReason = cleanText(body?.overrideReason, 1000)
+        if (body?.overrideDistractorRationale !== true || overrideReason.length < 8) {
+          return NextResponse.json(
+            {
+              error: 'يوجد تناقض بين تبرير الخيارات الخاطئة والإجابة الصحيحة. صحّح التبرير أو اعتمد السؤال بتعليل إداري مكتوب (8 أحرف على الأقل).',
+              details: rationaleCheck.reasons,
+              code: 'DISTRACTOR_RATIONALE_CONTRADICTION',
+            },
+            { status: 409 },
+          )
+        }
+        rationaleOverrideDetail = `${overrideReason} — ${rationaleCheck.reasons.join(' | ')}`
+      }
+    }
+    // When approving via a distractor-rationale override, commit the approval
+    // and the mandatory override audit entry atomically: if audit insert fails,
+    // the transaction rolls back so no unaudited approval is ever persisted.
+    const item = rationaleOverrideDetail
+      ? await withTiming('db_question_bank_item_override_tx', () =>
+          db.$transaction(async (tx) => {
+            const updated = await tx.questionBankItem.update({ where: reviewedRevision, data })
+            await tx.auditLog.create({
+              data: {
+                actorId: admin.id || null,
+                actorName: admin.name || 'النظام',
+                action: 'OVERRIDE_DISTRACTOR_RATIONALE',
+                entity: 'QuestionBankItem',
+                entityId: id,
+                details: rationaleOverrideDetail,
+              },
+            })
+            return updated
+          }),
+        )
+      : await withTiming('db_question_bank_item_update', () => db.questionBankItem.update({ where: reviewedRevision, data }))
     await withTiming('db_audit_question_bank_patch', () => audit({ id: admin.id, name: admin.name }, 'REVIEW_QUESTION_BANK_ITEM', 'QuestionBankItem', id, `تحديث سؤال بنك الأسئلة إلى الحالة ${item.status}`))
-    return NextResponse.json({ ok: true, item })
+    return NextResponse.json({
+      ok: true,
+      item: {
+        ...item,
+        distractorRationaleIssues: detectDistractorRationaleContradictions(item).reasons,
+      },
+    })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
+    if (e?.code === 'P2025') return NextResponse.json({ error: 'تغيّر السؤال أثناء الحفظ. حدّث الصفحة وراجع الإصدار الحالي.' }, { status: 409 })
     console.error('question bank PATCH error:', e)
     return NextResponse.json({ error: 'تعذر تحديث سؤال بنك الأسئلة' }, { status: 500 })
   }

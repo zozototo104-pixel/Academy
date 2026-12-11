@@ -53,40 +53,45 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    await db.programExamAttempt.update({
-      where: { id: attemptId },
-      data: {
-        appealStatus: 'PENDING',
-        appealReason: String(reason).trim().slice(0, 2000),
-        appealedAt: new Date(),
-      },
-    })
-
-    // إشعار الإدارة والمشرف المعيّن لهذا الطالب فقط: الاعتراض يُبتّ عند
-    // مشرف الطالب أو الإدارة، وبثّه لكل المشرفين ضجيج وإفصاح بلا داعٍ.
-    const admins = await db.user.findMany({
-      where: { role: 'ADMIN' },
-      select: { id: true },
-    })
-    const assigned = attempt.exam?.programId
-      ? await db.admissionApplication.findFirst({
-        where: { userId: attempt.userId, programId: attempt.exam.programId, supervisorId: { not: null } },
-        orderBy: { createdAt: 'desc' },
-        select: { supervisorId: true },
-      })
-      : null
-    const recipientIds = new Set(admins.map((r) => r.id))
-    if (assigned?.supervisorId) recipientIds.add(assigned.supervisorId)
-    for (const recipientId of recipientIds) {
-      await db.notification.create({
+    const filed = await db.$transaction(async tx => {
+      const claimed = await tx.programExamAttempt.updateMany({
+        where: { id: attempt.id, userId: user.id, status: 'GRADED', appealStatus: attempt.appealStatus ?? null },
         data: {
+          appealStatus: 'PENDING',
+          appealReason: String(reason).trim().slice(0, 2000),
+          appealedAt: new Date(),
+        },
+      })
+      if (claimed.count !== 1) return false
+
+      // إشعار الإدارة والمشرف المعيّن لهذا الطالب فقط: الاعتراض يُبتّ عند
+      // مشرف الطالب أو الإدارة، وبثّه لكل المشرفين ضجيج وإفصاح بلا داعٍ.
+      const admins = await tx.user.findMany({
+        where: { role: 'ADMIN' },
+        select: { id: true },
+      })
+      const assigned = attempt.exam?.programId
+        ? await tx.admissionApplication.findFirst({
+          where: { userId: attempt.userId, programId: attempt.exam.programId, supervisorId: { not: null } },
+          orderBy: { createdAt: 'desc' },
+          select: { supervisorId: true },
+        })
+        : null
+      const recipientIds = new Set(admins.map((r) => r.id))
+      if (assigned?.supervisorId) recipientIds.add(assigned.supervisorId)
+      if (recipientIds.size) await tx.notification.createMany({
+        data: [...recipientIds].map(recipientId => ({
           userId: recipientId,
           type: 'GENERAL',
           title: 'اعتراض جديد على نتيجة امتحان',
           body: `الطالب ${user.name} اعترض على نتيجته في «${attempt.exam.title}» — يتطلب المراجعة اليدوية من المشرف/الإدارة.`,
           link: 'admin',
-        },
+        })),
       })
+      return true
+    })
+    if (!filed) {
+      return NextResponse.json({ error: 'تغيّرت حالة المحاولة؛ حدّث الصفحة للتحقق من حالة الاعتراض' }, { status: 409 })
     }
 
     return NextResponse.json({ ok: true })

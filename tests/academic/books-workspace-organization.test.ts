@@ -83,7 +83,14 @@ const ORIGINAL_API_CALL_COUNT = 79 // Reviewed 81-call baseline minus two unsafe
 // تحديث مقصود 2026-11-24 (PR #212، إصلاح الوحدات القديمة الخاطئة): أربعة
 // نداءات جديدة أُضيفت كفئة مراجَعة مستثناة — قائمة الوحدات المتضررة، وإعادة
 // توليد الوحدة كمسودة معاينة، واعتماد المعاينة، ورفضها. العدد يبقى 79.
-const ORIGINAL_API_DIGEST = '6d7014593582d1de6dda2823cd5837dd04e14af32ebbf5715e3fd434b1210bc9'
+// تحديث مقصود 2026-12-07 (PR #238، تجاوز وتعديل تبرير المشتتات في بنك الأسئلة):
+// العدد بقي 79، وكل أجسام الدوال المحمية بقيت مطابقة؛ وثلاثة تعبيرات PATCH إلى
+// /api/admin/question-bank فقط تغيّرت:
+// 1-2) patchUnitQuestion وupdateQuestionBankStatus يرسلان اختياريًا
+//      { overrideDistractorRationale: true, overrideReason } بعد 409 وتعليل ≥ 8 أحرف.
+// 3) saveEditedBankQuestion يرسل distractorRationales للأسئلة الموضوعية (MCQ/TF)
+//    بعد تحميلها من تفاصيل السؤال في openEditBankQuestion.
+const ORIGINAL_API_DIGEST = '3fb14ba0848f3e315fcf950f9e227e10f18279428dd03ac6e04938075a4c663c'
 
 function parseSource() {
   return ts.createSourceFile('AdminBooks.tsx', SOURCE, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
@@ -136,6 +143,10 @@ function apiSurface(): { count: number; digest: string } {
   // Explicitly assert that reviewed payload, then normalize ONLY its day
   // expression against the frozen original API digest below. Any different
   // method, endpoint, evidence identifiers or other call still fails the pin.
+  const gradingCalls = calls.filter((call) => call.includes("'/api/admin/assignments'") && call.includes("method: 'PATCH'") && call.includes('submissionId: submission.id'))
+  assert.equal(gradingCalls.length, 1, 'expected one assignment grading call')
+  const reviewedVersion = 'expectedSubmittedAt: submission.submittedAt,'
+  assert.ok(gradingCalls[0].includes(reviewedVersion), 'grade the version the administrator actually reviewed')
   const suggestedAssignmentSaveCalls = calls.filter((call) =>
     call.includes("'/api/admin/assignments'") && call.includes("sourceKnowledgeIds: s.sourceKnowledgeIds || null"))
   assert.equal(suggestedAssignmentSaveCalls.length, 1, 'expected one reviewed suggested assignment save API call')
@@ -287,6 +298,7 @@ function apiSurface(): { count: number; digest: string } {
         !extraEnrichmentCalls.includes(call) && !unitRegenerationCalls.includes(call)
     })
     .map((call) => {
+      if (gradingCalls.includes(call)) return call.replace(reviewedVersion, '')
       if (suggestedAssignmentSaveCalls.includes(call)) return call.replace('dueDays: s.semester === 3 || !s.unitId ? 14 : null', 'dueDays: null')
       if (knowledgeRepairCalls.includes(call)) return call.replace('; needsReview?: number', '').replace('programId: targetProgramId', 'programId')
       return call
@@ -332,6 +344,12 @@ describe('books workspace organization guard', () => {
     const surface = apiSurface()
     assert.equal(surface.count, ORIGINAL_API_CALL_COUNT)
     assert.equal(surface.digest, ORIGINAL_API_DIGEST)
+  })
+
+  it('question bank editor loads and submits distractorRationales for objective questions', () => {
+    assert.ok(SOURCE.includes('normalizeDistractorRationaleEntries(fullQuestion.distractorRationales)'))
+    assert.ok(SOURCE.includes('distractorRationales: editingBankQuestionForm.distractorRationales'))
+    assert.ok(SOURCE.includes('تبرير الخيارات الخاطئة (سطر لكل تبرير)'))
   })
 
   it('manual review UI reaches the review queue and the manual save', () => {

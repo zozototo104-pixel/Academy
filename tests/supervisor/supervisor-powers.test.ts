@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, mock, test } from 'bun:test'
 // Guard: supervisor powers (Haris's locked design 2026-10-29).
 // - Content scope comes from assignments only (his students' programs).
 // - Manual questions are DIRECT + live; admins are notified + audited.
-// - A program question answered by students cannot be deleted.
+// - Once any student starts, the entire program-exam question set is frozen.
 // - Grade review: the assigned supervisor can amend his student's
 //   AI-graded attempt; anyone else gets 403.
 // - Unit-exam appeals are available regardless of human supervision (2026-11-30).
@@ -88,7 +88,7 @@ function seed() {
   }
   const AT2 = { id: 'AT2', userId: 'stu-2', status: 'GRADED', score: 50, passed: false, aiGraded: true, appealStatus: 'NONE', appealReason: null, appealResponse: null, appealedAt: null, reviewedById: null, reviewedAt: null, submittedAt: new Date(), user: { id: 'stu-2', name: 'طالب ثان', email: 's2@x.io' }, exam: AT1.exam, answers: [] }
   const PAT1 = {
-    id: 'PAT1', userId: 'stu-1', status: 'GRADED', score: 55, finalScore: null, passed: false, appealStatus: 'PENDING', appealReason: 'أستحق أكثر', appealResponse: null, appealedAt: new Date(), reviewedById: null, reviewedAt: null, submittedAt: new Date(),
+    id: 'PAT1', examId: 'PE1', userId: 'stu-1', status: 'GRADED', score: 55, finalScore: null, passed: false, appealStatus: 'PENDING', appealReason: 'أستحق أكثر', appealResponse: null, appealedAt: new Date(), reviewedById: null, reviewedAt: null, submittedAt: new Date(),
     user: { id: 'stu-1', name: 'طالب أول', email: 's1@x.io' },
     exam: { id: 'PE1', title: 'فصلي أ', passScore: 60, programId: 'P1', semester: 1, program: { id: 'P1', titleAr: 'برنامج أ' }, questions: [] },
     answers: [],
@@ -97,7 +97,7 @@ function seed() {
   const PA31 = { id: 'PA31', questionId: 'PQ31', attemptId: 'PAT3', points: 50, maxPoints: 60, isCorrect: true, answerText: '', selectedOption: 0, aiFeedback: null, question: { points: 60 } }
   const PA32 = { id: 'PA32', questionId: 'PQ32', attemptId: 'PAT3', points: 30, maxPoints: 40, isCorrect: null, answerText: 'إجابة الطالب', selectedOption: null, aiFeedback: null, question: { points: 40 } }
   const PAT3 = {
-    id: 'PAT3', userId: 'stu-1', status: 'GRADED', score: 80, finalScore: null, passed: true, appealStatus: 'NONE', appealReason: null, appealResponse: null, appealedAt: null, reviewedById: null, reviewedAt: null, submittedAt: new Date(),
+    id: 'PAT3', examId: 'PE2', userId: 'stu-1', status: 'GRADED', score: 80, finalScore: null, passed: true, appealStatus: 'NONE', appealReason: null, appealResponse: null, appealedAt: null, reviewedById: null, reviewedAt: null, submittedAt: new Date(),
     user: { id: 'stu-1', name: 'طالب أول', email: 's1@x.io' },
     // سؤال ثالث مرفوض (40 نقطة) موجود بالامتحان لكنه لم يدخل التصحيح أصلاً
     exam: { id: 'PE2', title: 'فصلي ب', passScore: 60, programId: 'P1', semester: 1, program: { id: 'P1', titleAr: 'برنامج أ' }, questions: [{ id: 'PQ31', points: 60, status: 'PUBLISHED' }, { id: 'PQ32', points: 40, status: 'PUBLISHED' }, { id: 'PQ33', points: 40, status: 'REJECTED' }] },
@@ -145,6 +145,10 @@ mock.module('@/lib/db', () => ({
     enrollment: makeModel(() => S.enrollments),
     notification: { create: async ({ data }: any) => { notifications.push(data); return data }, createMany: async ({ data }: any) => { notifications.push(...data); return { count: data.length } } },
     auditLog: { create: async ({ data }: any) => { audits.push(data); return data } },
+    $queryRaw: async (parts: TemplateStringsArray, examId: string) => {
+      if (parts.join('?') !== 'SELECT "status" FROM "ProgramExam" WHERE "id" = ? FOR UPDATE') throw new Error('Unexpected lock')
+      return S.programExams.filter((exam: any) => exam.id === examId).map((exam: any) => ({ status: exam.status }))
+    },
     $transaction: async (fn: any) => fn((globalThis as any).__fakeDb),
   },
 }))
@@ -231,20 +235,55 @@ describe('supervisor manual questions', () => {
     expect(res.status).toBe(403)
   })
 
-  test('program-exam manual question is PUBLISHED and refreshes exam totals', async () => {
-    const res = await questionsRoute.POST(req('/api/supervisor/questions', 'POST', { kind: 'PROGRAM', examId: 'PE1', type: 'ESSAY', text: 'مقالي جديد', modelAnswer: 'الإجابة', points: 10 }))
-    expect(res.status).toBe(200)
-    const created = S.programQuestions.find((q: any) => q.text === 'مقالي جديد')
-    expect(created.status).toBe('PUBLISHED')
-    expect(S.programExams[0].totalPoints).toBe(17)
-  })
+  function freshExam(status = 'READY') {
+    const original = S.programExams[0]
+    const exam = { ...original, id: 'new-version', status, totalPoints: 2 }
+    S.programExams.push(exam)
+    S.programQuestions.push({ ...S.programQuestions[0], id: 'new-question', examId: exam.id, order: 1, exam })
+    return exam
+  }
 
-  test('deleting an answered program question is 409; an unanswered one deletes', async () => {
-    const blocked = await questionsRoute.DELETE(req('/api/supervisor/questions', 'DELETE', { kind: 'PROGRAM', questionId: 'PQ1' }))
-    expect(blocked.status).toBe(409)
-    const ok = await questionsRoute.DELETE(req('/api/supervisor/questions', 'DELETE', { kind: 'PROGRAM', questionId: 'PQ2' }))
+  for (const status of ['READY', 'REVIEW']) {
+    test(`an unused ${status} exam accepts a manual question, updates its total and notifies administration`, async () => {
+      const exam = freshExam(status)
+      const res = await questionsRoute.POST(req('/api/supervisor/questions', 'POST', { kind: 'PROGRAM', examId: exam.id, type: 'ESSAY', text: 'مقالي جديد', modelAnswer: 'الإجابة', points: 10 }))
+      expect(res.status).toBe(200)
+      const created = S.programQuestions.find((q: any) => q.text === 'مقالي جديد')
+      expect(created.status).toBe('PUBLISHED')
+      expect(exam.totalPoints).toBe(12)
+      expect(S.programExams[0].totalPoints).toBe(7)
+      expect(adminNotices).toHaveLength(1)
+      expect(audits).toHaveLength(1)
+    })
+  }
+
+  for (const state of ['STARTED', 'SUBMITTED', 'NEEDS_REVIEW', 'GRADED', 'EXPIRED']) {
+    test(`a ${state} attempt freezes even unanswered questions on that exam version`, async () => {
+      const exam = freshExam('REVIEW')
+      S.programAttempts.push({ id: 'attempt-on-new', examId: exam.id, status: state })
+      const fields = { kind: 'PROGRAM', examId: exam.id, questionId: 'new-question', type: 'ESSAY', text: 'تعديل', modelAnswer: 'إجابة', points: 10 }
+      const before = JSON.stringify(S.programQuestions)
+      for (const method of ['POST', 'PATCH', 'DELETE'] as const) {
+        const res = await questionsRoute[method](req('/api/supervisor/questions', method, fields))
+        expect(res.status).toBe(409)
+      }
+      expect(JSON.stringify(S.programQuestions)).toBe(before)
+      expect(exam.totalPoints).toBe(2)
+      expect(adminNotices).toHaveLength(0)
+      expect(audits).toHaveLength(0)
+    })
+  }
+
+  test('a used exam rejects deletion irrespective of answers; a fresh unused version permits it', async () => {
+    for (const questionId of ['PQ1', 'PQ2']) {
+      const res = await questionsRoute.DELETE(req('/api/supervisor/questions', 'DELETE', { kind: 'PROGRAM', questionId }))
+      expect(res.status).toBe(409)
+    }
+    const exam = freshExam()
+    const ok = await questionsRoute.DELETE(req('/api/supervisor/questions', 'DELETE', { kind: 'PROGRAM', questionId: 'new-question' }))
     expect(ok.status).toBe(200)
-    expect(S.programQuestions.find((q: any) => q.id === 'PQ2')).toBeUndefined()
+    expect(S.programQuestions.find((q: any) => q.id === 'new-question')).toBeUndefined()
+    expect(exam.totalPoints).toBe(0)
   })
 
   test('U04: editing a program question in a published (READY) exam is 409 — answered or not', async () => {
@@ -254,6 +293,12 @@ describe('supervisor manual questions', () => {
     expect(unanswered.status).toBe(409)
     expect(S.programQuestions.find((q: any) => q.id === 'PQ1').text).toBe('سؤال قائم')
     expect(S.programQuestions.find((q: any) => q.id === 'PQ2').text).toBe('سؤال بلا إجابات')
+  })
+
+  test('an unused published exam still rejects in-place edits (existing PATCH policy)', async () => {
+    freshExam()
+    const res = await questionsRoute.PATCH(req('/api/supervisor/questions', 'PATCH', { kind: 'PROGRAM', questionId: 'new-question', type: 'ESSAY', text: 'تعديل', modelAnswer: 'إجابة' }))
+    expect(res.status).toBe(409)
   })
 
   test('U04: editing a program question in an unpublished (REVIEW) exam still works', async () => {
@@ -322,8 +367,9 @@ describe('appeals', () => {
     const res = await unitAppealRoute.POST(req('/api/unit-exam/appeal', 'POST', { attemptId: 'AT2', reason: 'أراجع تصحيحي من فضلك' }))
     expect(res.status).toBe(200)
     expect(S.unitAttempts.find((a: any) => a.id === 'AT2').appealStatus).toBe('PENDING')
-    expect(notifications).toEqual([])
-    expect(adminNotices.map(n => n.title)).toEqual(['التماس مراجعة على امتحان وحدة'])
+    expect(notifications.map(({ userId, title, link }) => ({ userId, title, link }))).toEqual([
+      { userId: 'admin-1', title: 'التماس مراجعة على امتحان وحدة', link: 'admin' },
+    ])
     asSupervisor()
     const forbidden = await supervisorAppealsRoute.PATCH(req('/api/supervisor/appeals', 'PATCH', { type: 'UNIT', attemptId: 'AT2', action: 'REJECT', response: 'Review' }))
     expect(forbidden.status).toBe(403)

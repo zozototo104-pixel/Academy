@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { getCurrentCohortContentScope } from '@/lib/cohort-curriculum-scope'
+import { readableProgressiveGuides } from '@/lib/cohort-study-resource-visibility'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { STUDY_READ_ENROLLMENT_STATUSES } from '@/lib/enrollment-status'
@@ -62,17 +64,36 @@ export async function GET(req: NextRequest) {
     const programId = req.nextUrl.searchParams.get('programId') || undefined
     const enrollments = await db.enrollment.findMany({
       where: { userId: user.id, status: { in: [...STUDY_READ_ENROLLMENT_STATUSES] }, ...(programId ? { programId } : {}) },
-      select: { programId: true },
+      select: { programId: true, cohortCurriculumVersionId: true, program: { select: { learningPlan: { select: { progressiveMaterialsEnabled: true } } } } },
     })
-    const programIds = enrollments.map((e) => e.programId)
-    if (!programIds.length) return NextResponse.json({ guides: [] })
+    if (!enrollments.length) return NextResponse.json({ guides: [] })
 
+    const audiences = await Promise.all(enrollments.map(async enrollment => {
+      const programId = enrollment.programId
+      const versionId = enrollment.cohortCurriculumVersionId
+        ? (await getCurrentCohortContentScope(db, user.id, programId)).versionId : null
+      return {
+        programId,
+        OR: [
+          { unitId: null },
+          { unit: { is: {
+            programId,
+            OR: [
+              { cohortCurriculumVersionId: null },
+              ...(versionId ? [{ cohortCurriculumVersionId: versionId, status: 'APPROVED' }] : []),
+            ],
+          } } },
+        ],
+      }
+    }))
     const guides = await db.programStudyGuide.findMany({
-      where: { programId: { in: programIds }, status: 'PUBLISHED' },
+      where: { status: 'PUBLISHED', OR: audiences },
       orderBy: [{ semester: 'asc' }, { updatedAt: 'desc' }],
     })
 
-    return NextResponse.json({ guides: guides.map(mapGuide).filter(Boolean) })
+    const restricted = new Set(enrollments.filter(e => e.program?.learningPlan?.progressiveMaterialsEnabled).map(e => e.programId))
+    const readable = await readableProgressiveGuides(db, user.id, guides.filter(g => restricted.has(g.programId)))
+    return NextResponse.json({ guides: guides.filter(g => !restricted.has(g.programId) || readable.has(g.id)).map(mapGuide).filter(Boolean) })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
     console.error('student study guides GET error:', e)

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { reviewedSubmissionWhere, prismaWriteCode, SubmissionChangedError, submissionChangedMessage } from '@/lib/assignment-submission-version'
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
+import { parseAssignmentScore } from '@/lib/assignment-score'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { getProgramMaxDays } from '@/lib/program-duration'
@@ -272,7 +274,7 @@ export async function PATCH(req: NextRequest) {
     const body = await req.json().catch(() => ({}))
     const submissionId = asString(body.submissionId, 80)
     if (!submissionId) return NextResponse.json({ error: 'معرف التسليم مطلوب' }, { status: 400 })
-    const score = body.score == null || String(body.score).trim() === '' ? null : Number(body.score)
+    const score = parseAssignmentScore(body.score)
     if (score != null && (!Number.isFinite(score) || score < 0)) return NextResponse.json({ error: 'درجة غير صالحة' }, { status: 400 })
     const feedback = asString(body.feedback, 4000)
     const status = asString(body.status, 30).toUpperCase()
@@ -287,8 +289,9 @@ export async function PATCH(req: NextRequest) {
     if (score != null && score > existing.assignment.points) return NextResponse.json({ error: `درجة الواجب يجب ألا تتجاوز ${existing.assignment.points}` }, { status: 400 })
     const safeScore = score
 
+    const version = reviewedSubmissionWhere(existing, body.expectedSubmittedAt)
     const submission = await db.assignmentSubmission.update({
-      where: { id: submissionId },
+      where: version,
       data: {
         score: safeScore,
         feedback: feedback || null,
@@ -335,6 +338,9 @@ export async function PATCH(req: NextRequest) {
 
     return NextResponse.json({ submission })
   } catch (e: any) {
+    if (e instanceof SubmissionChangedError || prismaWriteCode(e) === 'P2025') {
+      return NextResponse.json({ error: submissionChangedMessage, code: 'SUBMISSION_CHANGED' }, { status: 409 })
+    }
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
     console.error('admin assignments PATCH error:', e)
     return NextResponse.json({ error: 'تعذر تصحيح الواجب' }, { status: 500 })

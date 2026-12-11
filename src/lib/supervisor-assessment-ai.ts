@@ -1,3 +1,4 @@
+import { currentBookKnowledgeForStudy } from '@/lib/book-knowledge-source-scope'
 import { db } from '@/lib/db'
 import { geminiCompleteJson, ensureGeminiKey } from '@/lib/gemini'
 import { localAgentConfig, localChatComplete } from '@/lib/open-source-llm'
@@ -115,7 +116,7 @@ export async function generateSupervisorQuestions(opts: {
     db.program.findUnique({ where: { id: opts.programId }, select: { titleAr: true, category: true, description: true } }),
     db.book.findMany({ where: whereBooks, take: 8, select: { id: true, title: true, titleEn: true, description: true, readingDepth: true, assessmentOrientation: true, semester: true } }),
     db.bookKnowledgeItem.findMany({
-      where: { programId: opts.programId, ...(opts.bookIds?.length ? { bookId: { in: opts.bookIds } } : {}), ...(opts.semester ? { OR: [{ semester: opts.semester }, { semester: null }] } : {}) },
+      where: { programId: opts.programId, AND: [currentBookKnowledgeForStudy], ...(opts.bookIds?.length ? { bookId: { in: opts.bookIds } } : {}), ...(opts.semester ? { OR: [{ semester: opts.semester }, { semester: null }] } : {}) },
       orderBy: [{ importance: 'desc' }, { updatedAt: 'desc' }],
       take: 50,
       include: { book: { select: { title: true } } },

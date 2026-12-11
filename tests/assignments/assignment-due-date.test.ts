@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { assignmentDueAt, assignmentWindow, semesterOpenedAtFromApproval } from '../../src/lib/assignment-due-date'
+import { assignmentDueAt, assignmentDueAtWithRenewal, assignmentWindow, semesterOpenedAtFromApproval } from '../../src/lib/assignment-due-date'
 
 const enrolled = new Date('2026-10-01T00:00:00.000Z')
 
@@ -161,4 +161,15 @@ describe('advanced-semester deadline anchor', () => {
     expect(semesterOpenedAtFromApproval({})).toBeNull()
     expect(semesterOpenedAtFromApproval({ decidedAt: 'not-a-date' })).toBeNull()
   })
+})
+
+test('display renewal keeps a later assignment deadline and otherwise extends it', () => {
+  const dueAt = new Date('2026-12-15T00:00:00Z')
+  const sooner = new Date('2026-12-13T00:00:00Z')
+  const later = new Date('2026-12-20T00:00:00Z')
+  expect(assignmentDueAtWithRenewal(dueAt, sooner)).toBe(dueAt)
+  expect(assignmentDueAtWithRenewal(dueAt, later)).toBe(later)
+  expect(assignmentDueAtWithRenewal(dueAt, null)).toBe(dueAt)
+  expect(assignmentDueAtWithRenewal(null, later)).toBe(later)
+  expect(assignmentDueAtWithRenewal(null)).toBeNull()
 })

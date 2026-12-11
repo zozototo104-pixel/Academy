@@ -100,6 +100,7 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
     return NextResponse.json({
       unit: { id: unit.id, title: unit.title, programId: unit.programId },
       requiredQuestions,
+      currentEligibleCount: selection.currentEligibleCount,
       readyToBuild: selection.readyToBuild,
       publishable: selection.publishable,
       ungroundedApproved,

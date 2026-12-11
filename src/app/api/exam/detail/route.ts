@@ -1,6 +1,9 @@
 import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import type { Prisma } from '@prisma/client'
+import { getCurrentCohortContentScope } from '@/lib/cohort-curriculum-scope'
+import { canReadStudyUnitSource } from '@/lib/learning-material-policy'
 import { requireUser } from '@/lib/auth'
 import { EXAM_ATTEMPT_POLICY_SINCE, getExamMaxAttempts } from '@/lib/exam-attempt-policy'
 import { submissionWindowCheck, windowContextFor } from '@/lib/semester-lifecycle'
@@ -9,6 +12,45 @@ import { notifyAttemptNeedsReview } from '@/lib/exam-attempt-notifications'
 const UNIT_EXAM_DURATION_MIN = Math.max(1, Number(process.env.AACT_UNIT_EXAM_DURATION_MIN || 60))
 const STALE_SUBMITTED_REVIEW_MS = 2 * 60 * 60 * 1000 // Expired only after the bounded essay grading window
 const COMPLETED_UNIT_ATTEMPT_STATUSES = ['GRADED', 'EXPIRED', 'NEEDS_REVIEW']
+
+function outsideCohort() {
+  return NextResponse.json({ error: 'امتحان الوحدة ليس ضمن المنهج المتاح لدفعتك حاليًا', code: 'UNIT_COHORT_NOT_AVAILABLE' }, { status: 403 })
+}
+
+async function newAttemptDenial(
+  client: Prisma.TransactionClient,
+  userId: string,
+  exam: { unitId: string; unit: { programId: string; semester: number; sourceBookId: string | null; cohortCurriculumVersionId: string | null } },
+  learningPlan: { progressiveMaterialsEnabled: boolean } | null | undefined,
+) {
+  if (exam.unit.cohortCurriculumVersionId) {
+    const scope = await getCurrentCohortContentScope(client, userId, exam.unit.programId)
+    if (scope.versionId !== exam.unit.cohortCurriculumVersionId) return outsideCohort()
+  }
+  if (!await canReadStudyUnitSource(client, userId, exam.unit, learningPlan)) {
+    return NextResponse.json({ error: 'امتحان الوحدة ليس ضمن المواد المتاحة لك حاليًا', code: 'UNIT_SOURCE_NOT_RELEASED' }, { status: 403 })
+  }
+  const ctx = await windowContextFor(client, userId, exam.unit.programId)
+  if (ctx) {
+    const verdict = await submissionWindowCheck(client, {
+      enrollment: ctx.enrollment,
+      program: ctx.program,
+      semester: exam.unit.semester,
+      unitId: exam.unitId,
+    })
+    if (!verdict.ok) {
+      // نافذة الوحدة المنتهية وحدها قابلة للالتماس: أرفق سياق الوحدة
+      // ليُركَّب زر الالتماس على شاشة الامتحان المغلق نفسها.
+      return NextResponse.json(
+        verdict.code === 'UNIT_WINDOW_ENDED'
+          ? { error: verdict.message, code: verdict.code, data: { programId: exam.unit.programId, semester: exam.unit.semester, unitId: exam.unitId } }
+          : { error: verdict.message, code: verdict.code },
+        { status: 403 },
+      )
+    }
+  }
+  return null
+}
 
 // GET /api/exam/detail?examId=xxx — أسئلة الاختبار (بدون الإجابات الصحيحة)
 export async function GET(req: NextRequest) {
@@ -31,7 +73,7 @@ export async function GET(req: NextRequest) {
     if (exam.status !== 'READY') return NextResponse.json({ error: 'اختبار الوحدة غير منشور لأنه يحتوي أسئلة تحتاج مراجعة.' }, { status: 403 })
 
     const enrollment = await db.enrollment.findUnique({
-      include: { program: { select: studyPeriodFields } },
+      include: { program: { select: { ...studyPeriodFields, learningPlan: { select: { progressiveMaterialsEnabled: true } } } } },
       where: { userId_programId: { userId: user.id, programId: exam.unit.programId } },
     })
     if (!enrollment) return NextResponse.json({ error: 'يجب التسجيل في البرنامج أولاً' }, { status: 403 })
@@ -52,25 +94,8 @@ export async function GET(req: NextRequest) {
       select: { id: true },
     })
     if (!hasStarted) {
-      const ctx = await windowContextFor(db, user.id, exam.unit.programId)
-      if (ctx) {
-        const verdict = await submissionWindowCheck(db, {
-          enrollment: ctx.enrollment,
-          program: ctx.program,
-          semester: exam.unit.semester,
-          unitId: exam.unitId,
-        })
-        if (!verdict.ok) {
-          // نافذة الوحدة المنتهية وحدها قابلة للالتماس: أرفق سياق الوحدة
-          // ليُركَّب زر الالتماس على شاشة الامتحان المغلق نفسها.
-          return NextResponse.json(
-            verdict.code === 'UNIT_WINDOW_ENDED'
-              ? { error: verdict.message, code: verdict.code, data: { programId: exam.unit.programId, semester: exam.unit.semester, unitId: exam.unitId } }
-              : { error: verdict.message, code: verdict.code },
-            { status: 403 },
-          )
-        }
-      }
+      const denial = await newAttemptDenial(db, user.id, exam, enrollment.program?.learningPlan)
+      if (denial) return denial
     }
 
     const questions = await db.question.findMany({
@@ -86,6 +111,24 @@ export async function GET(req: NextRequest) {
     // لا نحتسب الوقت القادم من المتصفح؛ createdAt محفوظ من قاعدة البيانات.
     const attemptState = await db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${user.id} FOR UPDATE`
+      // Serialize new attempts with manual curriculum edits and deletion.
+      // The initial questions were read outside the transaction: reject a
+      // stale snapshot after acquiring the same exam lock as the editor.
+      await tx.$queryRaw`SELECT "id" FROM "Exam" WHERE "id" = ${examId} FOR UPDATE`
+      const currentExam = await tx.exam.findUnique({
+        where: { id: examId },
+        select: {
+          id: true, status: true, passScore: true, title: true,
+          unit: { select: {
+            cohortCurriculumVersionId: true,
+            program: { select: { learningPlan: { select: { progressiveMaterialsEnabled: true } } } },
+          } },
+        },
+      })
+      if (!currentExam || currentExam.status !== 'READY' || currentExam.passScore !== exam.passScore || currentExam.title !== exam.title
+        || (currentExam.unit?.cohortCurriculumVersionId ?? null) !== (exam.unit.cohortCurriculumVersionId ?? null)) throw new Error('UNIT_EXAM_CHANGED')
+      const currentQuestions = await tx.question.findMany({ where: { examId }, orderBy: { order: 'asc' } })
+      if (JSON.stringify(currentQuestions) !== JSON.stringify(questions)) throw new Error('UNIT_EXAM_CHANGED')
       const maxAttempts = await getExamMaxAttempts('UNIT', tx)
       const completedAttempts = await tx.examAttempt.count({
         where: { userId: user.id, examId, status: { in: COMPLETED_UNIT_ATTEMPT_STATUSES }, createdAt: { gte: EXAM_ATTEMPT_POLICY_SINCE } },
@@ -141,12 +184,46 @@ export async function GET(req: NextRequest) {
         orderBy: { createdAt: 'desc' },
         select: { id: true, createdAt: true },
       })
+      const recheckMaterialAccess = enrollment.program?.learningPlan?.progressiveMaterialsEnabled
+        || currentExam.unit?.program?.learningPlan?.progressiveMaterialsEnabled
+      if (!existing && (exam.unit.cohortCurriculumVersionId || recheckMaterialAccess)) {
+        // Protect a new scoped attempt, including a common unit in a
+        // progressive programme. Resuming an existing start needs no new
+        // material or membership entitlement.
+        await tx.$queryRaw`SELECT "id" FROM "Enrollment" WHERE "id" = ${enrollment.id} FOR UPDATE`
+        await tx.$queryRaw`SELECT "id" FROM "LearningCohortMember" WHERE "enrollmentId" = ${enrollment.id} AND "releasedAt" IS NULL ORDER BY "id" FOR SHARE`
+        const currentEnrollment = await tx.enrollment.findUnique({
+          where: { id: enrollment.id },
+          include: { program: { select: { ...studyPeriodFields, learningPlan: { select: { progressiveMaterialsEnabled: true } } } } },
+        })
+        if (!currentEnrollment || !['ACTIVE', 'COMPLETED'].includes(currentEnrollment.status) || enrollmentArchiveMode(currentEnrollment)) {
+          return outsideCohort()
+        }
+        const unit = await tx.unit.findUnique({
+          where: { id: exam.unitId },
+          select: { programId: true, semester: true, sourceBookId: true, cohortCurriculumVersionId: true },
+        })
+        if (!unit || unit.programId !== exam.unit.programId || (unit.cohortCurriculumVersionId ?? null) !== (exam.unit.cohortCurriculumVersionId ?? null)) {
+          throw new Error('UNIT_EXAM_CHANGED')
+        }
+        if (currentEnrollment.program.learningPlan?.progressiveMaterialsEnabled && unit.sourceBookId) {
+          // A withdrawal or source replacement updates a release row. Hold
+          // the current source's active releases through the first write,
+          // then run the normal entitlement check against fresh unit data.
+          await tx.$queryRaw`SELECT "id" FROM "LearningMaterialMilestone"
+            WHERE "programId" = ${unit.programId} AND "bookId" = ${unit.sourceBookId} AND "releasedAt" IS NOT NULL
+            ORDER BY "id" FOR SHARE`
+        }
+        const denial = await newAttemptDenial(tx, user.id, { unitId: exam.unitId, unit }, currentEnrollment.program.learningPlan)
+        if (denial) return denial
+      }
       const attempt = existing ?? await tx.examAttempt.create({
         data: { userId: user.id, examId, status: 'STARTED' },
         select: { id: true, createdAt: true },
       })
       return { blocked: false as const, attempt, maxAttempts, completedAttempts }
     })
+    if (attemptState instanceof NextResponse) return attemptState
     if (attemptState.blocked) {
       // تحويل طازج لمحاولة عالقة إلى المراجعة البشرية حدث للتو داخل المعاملة:
       // نُشعر الطالب والإدارة والمشرف المُسند كما يحدث عند التحويل من مسار
@@ -154,7 +231,7 @@ export async function GET(req: NextRequest) {
       // (مراجعة معلّقة سلفًا لا تُشعر من جديد: العلم recovered وحده يميّزها.)
       if ('recovered' in attemptState && attemptState.recovered) {
         try {
-          await notifyAttemptNeedsReview({ studentId: user.id, studentName: user.name || null, examTitle: exam.title })
+          await notifyAttemptNeedsReview({ studentId: user.id, programId: exam.unit.programId, studentName: user.name || null, examTitle: exam.title })
         } catch { /* الإشعار لا يعطّل فتح الامتحان أبدًا */ }
       }
       const pendingAttempt = attemptState.reason === 'NEEDS_REVIEW'
@@ -222,6 +299,8 @@ export async function GET(req: NextRequest) {
       })),
     })
   } catch (e: any) {
+    if (e?.message === 'INVALID_ACADEMIC_COHORT_CURRICULUM_VERSION') return outsideCohort()
+    if (e?.message === 'UNIT_EXAM_CHANGED') return NextResponse.json({ error: 'تم تحديث امتحان الوحدة؛ أعد فتح الامتحان لتحميل نسخته الحالية.', code: 'UNIT_EXAM_CHANGED' }, { status: 409 })
     if (e?.message === 'UNAUTHORIZED') {
       return NextResponse.json({ error: 'يجب تسجيل الدخول أولاً' }, { status: 401 })
     }

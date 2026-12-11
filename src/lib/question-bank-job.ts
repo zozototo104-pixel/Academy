@@ -1,15 +1,19 @@
+import { BookKnowledgeSourceChanged } from '@/lib/book-knowledge-source-pin'
+import { assertCurrentBookKnowledgeSources, currentBookChunkSource, currentBookKnowledgeForStudy, currentScopedUnitKnowledgeIds } from '@/lib/book-knowledge-source-scope'
 import type { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
+import { withQuestionBankJobLease } from '@/lib/question-bank-job-lease'
 import { BOOK_READ_RETRY_MS } from '@/lib/book-read-job-control'
 import { textAiCompleteJsonWithMetadata, textAiDiagnostics, type TextAiPreferredModel, type TextAiProvider, type TextAiRouterPolicy } from '@/lib/text-ai'
 import { parseGeneratedQuestionCandidates } from '@/lib/question-bank-generation'
 import { buildQuestionBankRecord, validateQuestionBatchAgainstKnowledge } from '@/lib/question-bank-evidence'
 import { verifyQuestionsWithCrossProvider } from '@/lib/question-verifier'
 import { withPipelineRun } from '@/lib/ai-pipeline-log'
+import { describeQuestionBankReview } from '@/lib/question-bank-review'
 import { prepareStageRun, runStageAttempt, type StageUsage } from '@/lib/ai-stage-runner'
 import { questionDuplicateKey } from '@/lib/ai-generation-progress'
 import { isDuplicateQuestionIdea } from '@/lib/question-bank-diversity'
-import { selectUnitExamQuestionsApprovedFirst, unitExamRequiredQuestions } from '@/lib/unit-exam-policy'
+import { isApprovedQuestion, selectUnitExamQuestionsApprovedFirst, unitExamRequiredQuestions } from '@/lib/unit-exam-policy'
 import { resolveUnitQuestionBankJobStatus } from '@/lib/unit-question-bank-status'
 import { isKnowledgeItemPendingReview } from '@/lib/knowledge-bank'
 
@@ -265,12 +269,12 @@ export function buildQuestionBankJobSuccessTrace(args: {
   }
 }
 
-async function saveJobTrace(jobId: string, trace: QuestionBankJobTrace) {
-  await db.setting.upsert({ where: { key: traceKey(jobId) }, update: { value: JSON.stringify(trace) }, create: { key: traceKey(jobId), value: JSON.stringify(trace) } }).catch(() => null)
+async function saveJobTrace(client: Prisma.TransactionClient, jobId: string, trace: QuestionBankJobTrace) {
+  await client.setting.upsert({ where: { key: traceKey(jobId) }, update: { value: JSON.stringify(trace) }, create: { key: traceKey(jobId), value: JSON.stringify(trace) } })
 }
 
-export async function readQuestionBankJobTrace(jobId: string): Promise<QuestionBankJobTrace | null> {
-  const row = await db.setting.findUnique({ where: { key: traceKey(jobId) } }).catch(() => null)
+export async function readQuestionBankJobTrace(jobId: string, client: Prisma.TransactionClient = db): Promise<QuestionBankJobTrace | null> {
+  const row = await client.setting.findUnique({ where: { key: traceKey(jobId) } }).catch(() => null)
   if (!row?.value) return null
   const parsed = safeJsonRecord(row.value)
   const rawReasons = Array.isArray(parsed.rejectionReasons) ? parsed.rejectionReasons : []
@@ -289,26 +293,26 @@ export async function readQuestionBankJobTrace(jobId: string): Promise<QuestionB
   }
 }
 
-async function readJobCursor(jobId: string) {
-  const row = await db.setting.findUnique({ where: { key: cursorKey(jobId) } }).catch(() => null)
+async function readJobCursor(client: Prisma.TransactionClient, jobId: string) {
+  const row = await client.setting.findUnique({ where: { key: cursorKey(jobId) } })
   return Math.max(0, Number(row?.value || 0) || 0)
 }
 
-async function saveJobCursor(jobId: string, cursor: number) {
-  await db.setting.upsert({ where: { key: cursorKey(jobId) }, update: { value: String(Math.max(0, cursor)) }, create: { key: cursorKey(jobId), value: String(Math.max(0, cursor)) } }).catch(() => null)
+async function saveJobCursor(client: Prisma.TransactionClient, jobId: string, cursor: number) {
+  await client.setting.upsert({ where: { key: cursorKey(jobId) }, update: { value: String(Math.max(0, cursor)) }, create: { key: cursorKey(jobId), value: String(Math.max(0, cursor)) } })
 }
 
-async function resetJobFailureState(jobId: string) {
-  await db.setting.deleteMany({ where: { key: { in: [failureKey(jobId)] } } }).catch(() => null)
+async function resetJobFailureState(jobId: string, client: Prisma.TransactionClient = db) {
+  await client.setting.deleteMany({ where: { key: { in: [failureKey(jobId)] } } })
 }
 
-async function recordJobFailure(jobId: string, message: string): Promise<JobFailureState> {
-  const previous = await db.setting.findUnique({ where: { key: failureKey(jobId) } }).catch(() => null)
+async function recordJobFailure(client: Prisma.TransactionClient, jobId: string, message: string): Promise<JobFailureState> {
+  const previous = await client.setting.findUnique({ where: { key: failureKey(jobId) } })
   const parsed = safeJsonRecord(previous?.value)
   const lastError = cleanText(parsed.lastError, 1000)
   const count = lastError && lastError === message ? Number(parsed.count || 0) + 1 : 1
   const state = { lastError: message, count }
-  await db.setting.upsert({ where: { key: failureKey(jobId) }, update: { value: JSON.stringify(state) }, create: { key: failureKey(jobId), value: JSON.stringify(state) } }).catch(() => null)
+  await client.setting.upsert({ where: { key: failureKey(jobId) }, update: { value: JSON.stringify(state) }, create: { key: failureKey(jobId), value: JSON.stringify(state) } })
   return state
 }
 
@@ -338,7 +342,7 @@ async function claimQuestionBankJob(id: string, stepDeadlineAt: number, now = ne
     },
     data: { status: 'RUNNING', startedAt: now, lockedUntil: lockUntil },
   })
-  return updated.count === 1
+  return updated.count === 1 ? lockUntil : null
 }
 
 async function scopedKnowledge(job: { programId: string; unitId: string | null }) {
@@ -348,12 +352,12 @@ async function scopedKnowledge(job: { programId: string; unitId: string | null }
     // A chunk whose (re-)analysis exhausted its attempts is FAILED: any
     // items still attached to it predate its current text and must not
     // ground new questions.
-    const chunks = await db.bookChunk.findMany({ where: { bookId: unit.sourceBookId, status: { not: 'FAILED' }, index: { gte: unit.chunkStartIndex, lte: unit.chunkEndIndex } }, orderBy: { index: 'asc' }, select: { id: true } })
+    const chunks = await db.bookChunk.findMany({ where: { bookId: unit.sourceBookId, book: currentBookChunkSource, status: { not: 'FAILED' }, index: { gte: unit.chunkStartIndex, lte: unit.chunkEndIndex } }, orderBy: { index: 'asc' }, select: { id: true } })
     const chunkIds = chunks.map((chunk) => chunk.id)
-    const knowledge = await db.bookKnowledgeItem.findMany({ where: { programId: job.programId, kbVersion: 2, chunkId: { in: chunkIds }, category: { notIn: ['QUESTION_SEED', 'LEGACY'] } }, orderBy: [{ importance: 'desc' }, { pageStart: 'asc' }], take: 120 })
+    const knowledge = await db.bookKnowledgeItem.findMany({ where: { programId: job.programId, kbVersion: 2, AND: [currentBookKnowledgeForStudy], chunkId: { in: chunkIds }, category: { notIn: ['QUESTION_SEED', 'LEGACY'] } }, orderBy: [{ importance: 'desc' }, { pageStart: 'asc' }], take: 120 })
     return { unit, knowledge, title: unit.title, scopeLabel: `الوحدة: ${unit.title}` }
   }
-  const programKnowledge = await db.bookKnowledgeItem.findMany({ where: { programId: job.programId, kbVersion: 2, category: { notIn: ['QUESTION_SEED', 'LEGACY'] } }, orderBy: [{ importance: 'desc' }, { updatedAt: 'desc' }], take: 400 })
+  const programKnowledge = await db.bookKnowledgeItem.findMany({ where: { programId: job.programId, kbVersion: 2, AND: [currentBookKnowledgeForStudy], category: { notIn: ['QUESTION_SEED', 'LEGACY'] } }, orderBy: [{ importance: 'desc' }, { updatedAt: 'desc' }], take: 400 })
   // Same FAILED-chunk exclusion as the unit scope above (this path does
   // not join chunks, so filter the fetched items by their chunk's state).
   const knowledgeChunkIds = [...new Set(programKnowledge.map((item) => item.chunkId).filter((id): id is string => Boolean(id)))]
@@ -369,6 +373,26 @@ async function scopedKnowledge(job: { programId: string; unitId: string | null }
 
 function knowledgeToSource(item: { id: string; title: string; category: string; summary: string | null; excerpt: string | null; sourceNote: string | null; bookId: string | null; semester: number | null; pageStart: number | null; pageEnd: number | null; chunkId?: string | null }): QuestionBankSource {
   return { id: item.id, title: item.title, category: item.category, summary: item.summary, excerpt: item.excerpt, sourceNote: item.sourceNote, bookId: item.bookId, semester: item.semester, pageStart: item.pageStart, pageEnd: item.pageEnd, chunkId: item.chunkId || null }
+}
+
+function eligibleQuestionGenerationSources(items: Parameters<typeof knowledgeToSource>[0][]) {
+  return items.map(knowledgeToSource)
+    .filter((item) => evidenceText(item).length >= 40)
+    .filter((item) => !isKnowledgeItemPendingReview(item))
+}
+
+// Read-only diagnostics must use exactly the same unit evidence scope as the worker.
+export async function readUnitQuestionGenerationReadiness(programId: string, unitId: string) {
+  try {
+    const scope = await scopedKnowledge({ programId, unitId })
+    const eligibleKnowledgeItems = eligibleQuestionGenerationSources(scope.knowledge).length
+    return { eligibleKnowledgeItems, state: eligibleKnowledgeItems > 0 ? 'HAS_SOURCE' : 'NO_ELIGIBLE_SOURCE' }
+  } catch (error) {
+    if (error instanceof Error && error.message === 'UNIT_OUTLINE_SCOPE_REQUIRED') {
+      return { eligibleKnowledgeItems: 0, state: 'OUTLINE_SCOPE_REQUIRED' }
+    }
+    throw error
+  }
 }
 
 export function hasSourceGroundedFlag(question: { qualityFlags?: string[] }) {
@@ -400,25 +424,35 @@ export function questionBankJobMatchesResumableRunner(job: { status: string; loc
   return false
 }
 
-async function countApprovedUnitQuestionBankItems(job: { programId: string; unitId: string | null }) {
+async function countApprovedUnitQuestionBankItems(client: Prisma.TransactionClient, job: { programId: string; unitId: string | null }, lock = false) {
   if (!job.unitId) return 0
-  return db.questionBankItem.count({ where: { programId: job.programId, unitId: job.unitId, status: 'APPROVED' } })
+  const sourceIds = await currentScopedUnitKnowledgeIds(client, job.programId, job.unitId, lock)
+  const candidates = await client.questionBankItem.findMany({
+    where: { programId: job.programId, unitId: job.unitId, status: 'APPROVED', qualityFlags: { contains: 'SOURCE_GROUNDED' },
+      ...(sourceIds === null ? {} : { knowledgeItemId: { in: sourceIds } }) },
+    select: { id: true, status: true, qualityFlags: true },
+  })
+  return candidates.filter(isApprovedQuestion).length
 }
 
-async function completeUnitQuestionBankJobIfReady(job: { id: string; programId: string; unitId: string | null; requested: number; saved?: number | null }) {
+async function completeUnitQuestionBankJobIfReady(job: { id: string; programId: string; unitId: string | null; requested: number; saved?: number | null }, leaseUntil: Date) {
   if (!job.unitId) return false
   const required = unitExamRequiredQuestions(job.requested)
-  const approved = await countApprovedUnitQuestionBankItems(job)
+  const approved = await countApprovedUnitQuestionBankItems(db, job)
   if (resolveUnitQuestionBankJobStatus({ jobStatus: 'RUNNING', approved, required }) !== 'COMPLETED') return false
-  await db.questionBankGenerationJob.updateMany({
-    where: { id: job.id },
-    data: { status: 'COMPLETED', saved: Math.max(Number(job.saved || 0), approved), lockedUntil: null, retryAt: null, lastError: null, finishedAt: new Date() },
-  })
-  await resetJobFailureState(job.id)
-  return true
+  return Boolean(await withQuestionBankJobLease(db, job.id, leaseUntil, async (tx) => {
+    const current = await countApprovedUnitQuestionBankItems(tx, job, true)
+    if (resolveUnitQuestionBankJobStatus({ jobStatus: 'RUNNING', approved: current, required }) !== 'COMPLETED') return false
+    await tx.questionBankGenerationJob.update({
+      where: { id: job.id },
+      data: { status: 'COMPLETED', saved: Math.max(Number(job.saved || 0), current), lockedUntil: null, retryAt: null, lastError: null, finishedAt: new Date() },
+    })
+    await resetJobFailureState(job.id, tx)
+    return true
+  }))
 }
 
-async function generateBatch(job: { id: string; programId: string; unitId: string | null; requested: number; saved: number; batchSize: number }, deadlineMs?: number) {
+async function generateBatch(job: { id: string; programId: string; unitId: string | null; requested: number; saved: number; batchSize: number }, leaseUntil: Date, deadlineMs?: number): Promise<{ rows: Prisma.QuestionBankItemCreateManyInput[]; trace?: QuestionBankJobTrace } | null> {
   const program = await db.program.findUnique({ where: { id: job.programId }, select: { id: true, titleAr: true, category: true, description: true } })
   if (!program) throw new Error('PROGRAM_NOT_FOUND')
   const scope = await scopedKnowledge(job)
@@ -427,18 +461,20 @@ async function generateBatch(job: { id: string; programId: string; unitId: strin
   // never seeds a new question — it is skipped here, at the single selection
   // point both the unit and the program question jobs share. A job whose
   // every source is garbled fails honestly with *_KNOWLEDGE_REQUIRED below.
-  const knowledge = scope.knowledge.map(knowledgeToSource)
-    .filter((item) => evidenceText(item).length >= 40)
-    .filter((item) => !isKnowledgeItemPendingReview(item))
+  const knowledge = eligibleQuestionGenerationSources(scope.knowledge)
   if (!knowledge.length) throw new Error(job.unitId ? 'UNIT_V2_KNOWLEDGE_REQUIRED' : 'PROGRAM_V2_KNOWLEDGE_REQUIRED')
 
-  const cursor = await readJobCursor(job.id)
-  const window = planQuestionBankSourceWindow(knowledge.length, cursor, Math.min(8, knowledge.length))
+  const window = await withQuestionBankJobLease(db, job.id, leaseUntil, async (tx) => {
+    const cursor = await readJobCursor(tx, job.id)
+    const selectedWindow = planQuestionBankSourceWindow(knowledge.length, cursor, Math.min(8, knowledge.length))
+    await saveJobCursor(tx, job.id, selectedWindow.nextCursor)
+    return selectedWindow
+  })
+  if (!window) return null
   let selected = window.indexes.map((index) => knowledge[index]).filter(Boolean)
-  await saveJobCursor(job.id, window.nextCursor)
   if (!selected.length) throw new Error('QUESTION_BANK_JOB_NO_SOURCE_WINDOW')
   const chunkRows = await db.bookChunk.findMany({
-    where: { id: { in: [...new Set(selected.map((item) => item.chunkId).filter((id): id is string => Boolean(id)))] } },
+    where: { id: { in: [...new Set(selected.map((item) => item.chunkId).filter((id): id is string => Boolean(id)))] }, book: currentBookChunkSource },
     select: { id: true, index: true, pageStart: true, pageEnd: true, text: true },
   })
   const chunksById = new Map(chunkRows.map((chunk) => [chunk.id, chunk] as const))
@@ -471,7 +507,7 @@ async function generateBatch(job: { id: string; programId: string; unitId: strin
   const remainingForJob = Math.max(0, requiredForJob - job.saved)
   const rescueMode = remainingForJob <= 2 || job.saved >= Math.max(6, requiredForJob - 2)
   const count = rescueMode ? Math.min(2, remainingForJob) : Math.min(4, job.batchSize || 4, remainingForJob)
-  if (count <= 0) return 0
+  if (count <= 0) return { rows: [] }
   const diversityInstruction = selected.length <= 3
     ? '\nعدد المصادر قليل؛ اختر جانباً مختلفاً من النص ونوع سؤال مختلفاً عن الأسئلة الموجودة قدر الإمكان، ولا تكرر زاوية السؤال أو نفس المهارة المعرفية.'
     : ''
@@ -545,7 +581,7 @@ async function generateBatch(job: { id: string; programId: string; unitId: strin
   const verified = await withPipelineRun(
     { stage: 'REVIEW', batchId: job.id, unitId: job.unitId ?? null, bookId: selected[0]?.bookId ?? null, inputText: validation.accepted.map((q) => q.text).join('\n'), profileStamp: reviewPlan.profileStamp, fallbackUsed: !reviewPlan.isStage, liveState: reviewUsage, detail: reviewPlan.detail },
     () => verifyQuestionsWithCrossProvider({ questions: validation.accepted, sources: evidenceSources, generatorProvider: raw.provider, generatorModel: raw.model, timeBudgetMs: verifierBudgetMs, routing: reviewPlan.routing, onFallbackAttempt: () => { reviewUsage.fallbackUsed = true; reviewUsage.fallbackReason = 'all-stage-models-failed' } }),
-    (v) => ({ provider: v.find((q) => q.verifierProvider)?.verifierProvider ?? null, model: v.find((q) => q.verifierModel)?.verifierModel ?? null, outputCount: v.length, detail: { generatorProvider: raw.provider, generatorModel: raw.model, inputCount: validation.accepted.length } }),
+    (v) => describeQuestionBankReview(v, { generatorProvider: raw.provider, generatorModel: raw.model, inputCount: validation.accepted.length }),
   )
   const traceReasons: string[] = [...(parsed.rejectedReasons || []), ...validation.rejected.map((item) => item.reason)]
   const verifierRejected = verified.filter((item) => !hasSourceGroundedFlag(item))
@@ -608,7 +644,7 @@ async function generateBatch(job: { id: string; programId: string; unitId: strin
   }
   const verifierProvider = cleanText(verified.find((item) => item.verifierProvider)?.verifierProvider, 80) || null
   const verifierModel = cleanText(verified.find((item) => item.verifierModel)?.verifierModel, 160) || null
-  await saveJobTrace(job.id, buildQuestionBankJobSuccessTrace({
+  const trace = buildQuestionBankJobSuccessTrace({
     generated: parsed.accepted.length + parsed.rejected,
     saved: rows.length,
     verifierRejected: verifierRejected.length,
@@ -619,10 +655,8 @@ async function generateBatch(job: { id: string; programId: string; unitId: strin
     verifierProvider,
     verifierModel,
     sameProviderVerifierFallback: raw.provider === 'OPENAI' && verified.some((item) => item.verifierProvider === 'OPENAI'),
-  }))
-  if (!rows.length) throw new Error('QUESTION_BANK_JOB_EMPTY_BATCH')
-  await db.questionBankItem.createMany({ data: rows })
-  return rows.length
+  })
+  return { rows, trace }
 }
 
 export async function ensureQuestionBankGenerationJob(params: { programId: string; unitId?: string | null; requested?: number; startNew?: boolean; manual?: boolean }) {
@@ -631,12 +665,16 @@ export async function ensureQuestionBankGenerationJob(params: { programId: strin
     const statuses = params.manual ? ['QUEUED', 'RUNNING', 'PAUSED', 'FAILED'] : ['QUEUED', 'RUNNING', 'PAUSED']
     const existing = await db.questionBankGenerationJob.findFirst({ where: { programId: params.programId, unitId: params.unitId || null, status: { in: statuses } }, orderBy: { createdAt: 'desc' } })
     if (existing) {
+      // Keep the worker's target and lease unchanged until its current step
+      // ends. A caller changing the target must not create a second runner.
+      if (questionBankJobHasActiveLock(existing)) return existing
       const shouldReactivate = Boolean(params.manual) && ['PAUSED', 'FAILED'].includes(existing.status)
       if (params.unitId) {
-        if (shouldReactivate) await resetJobFailureState(existing.id)
         if (shouldReactivate || existing.requested !== requested) {
-          return db.questionBankGenerationJob.update({
-            where: { id: existing.id },
+          const updated = await db.questionBankGenerationJob.updateMany({
+            // Guard the snapshot: another runner may acquire the lease
+            // after findFirst but before this write.
+            where: { id: existing.id, status: existing.status, requested: existing.requested, lockedUntil: existing.lockedUntil },
             data: {
               requested,
               status: shouldReactivate ? 'QUEUED' : existing.status === 'PAUSED' ? 'QUEUED' : existing.status,
@@ -645,13 +683,19 @@ export async function ensureQuestionBankGenerationJob(params: { programId: strin
               finishedAt: shouldReactivate ? null : existing.finishedAt,
             },
           })
+          if (updated.count === 1 && shouldReactivate) await resetJobFailureState(existing.id)
+          return db.questionBankGenerationJob.findUniqueOrThrow({ where: { id: existing.id } })
         }
         return existing
       }
       const plan = planQuestionBankJobManualReactivation(existing, requested, Boolean(params.manual))
-      if (plan.resetFailureCounter) await resetJobFailureState(existing.id)
       if (plan.shouldUpdate) {
-        return db.questionBankGenerationJob.update({ where: { id: existing.id }, data: { requested: plan.requested, status: plan.status, retryAt: plan.retryAt, lockedUntil: null, finishedAt: plan.resetFailureCounter ? null : existing.finishedAt } })
+        const updated = await db.questionBankGenerationJob.updateMany({
+          where: { id: existing.id, status: existing.status, requested: existing.requested, lockedUntil: existing.lockedUntil },
+          data: { requested: plan.requested, status: plan.status, retryAt: plan.retryAt, lockedUntil: null, finishedAt: plan.resetFailureCounter ? null : existing.finishedAt },
+        })
+        if (updated.count === 1 && plan.resetFailureCounter) await resetJobFailureState(existing.id)
+        return db.questionBankGenerationJob.findUniqueOrThrow({ where: { id: existing.id } })
       }
       return existing
     }
@@ -662,60 +706,79 @@ export async function ensureQuestionBankGenerationJob(params: { programId: strin
 export async function runQuestionBankGenerationJobStep(jobId: string, deadlineMs?: number) {
   const now = new Date()
   const stepDeadlineAt = Math.min(deadlineMs || Date.now() + QUESTION_BANK_STEP_MS, Date.now() + QUESTION_BANK_STEP_MS)
-  const claimed = await claimQuestionBankJob(jobId, stepDeadlineAt, now)
-  if (!claimed) return db.questionBankGenerationJob.findUnique({ where: { id: jobId } })
-  let job = await db.questionBankGenerationJob.findUnique({ where: { id: jobId } })
-  if (!job) return null
+  const leaseUntil = await claimQuestionBankJob(jobId, stepDeadlineAt, now)
+  const current = () => db.questionBankGenerationJob.findUnique({ where: { id: jobId } })
+  if (!leaseUntil) return current()
+  const job = await current()
+  if (!job || job.status !== 'RUNNING' || job.lockedUntil?.getTime() !== leaseUntil.getTime()) return job
+  let attemptTrace: QuestionBankJobTrace | undefined
   try {
-    if (await completeUnitQuestionBankJobIfReady(job)) return db.questionBankGenerationJob.findUnique({ where: { id: jobId } })
-    const inserted = await generateBatch(job, stepDeadlineAt - 2_000)
-    await resetJobFailureState(jobId)
-    let readyToBuild = false
-    if (job.unitId) {
-      const candidates = await db.questionBankItem.findMany({
-        where: { programId: job.programId, unitId: job.unitId, qualityFlags: { contains: 'SOURCE_GROUNDED' }, status: { in: ['APPROVED', 'PENDING_REVIEW'] } },
-        select: { id: true, status: true, qualityFlags: true },
-        orderBy: [{ status: 'asc' }, { usageCount: 'asc' }, { createdAt: 'desc' }],
+    if (await completeUnitQuestionBankJobIfReady(job, leaseUntil)) return current()
+    const batch = await generateBatch(job, leaseUntil, stepDeadlineAt - 2_000)
+    if (!batch) return current()
+    attemptTrace = batch.trace
+    if (batch.trace && !batch.rows.length) throw new Error('QUESTION_BANK_JOB_EMPTY_BATCH')
+    await withQuestionBankJobLease(db, jobId, leaseUntil, async (tx) => {
+      const sourceIds = job.unitId ? await currentScopedUnitKnowledgeIds(tx, job.programId, job.unitId, true) : null
+      if (sourceIds !== null) {
+        const allowed = new Set(sourceIds)
+        if (batch.rows.some(row => !row.knowledgeItemId || !allowed.has(row.knowledgeItemId))) {
+          throw new BookKnowledgeSourceChanged()
+        }
+      }
+      await assertCurrentBookKnowledgeSources(tx, job.programId, batch.rows.flatMap(row => row.knowledgeItemId
+        ? [{ knowledgeItemId: row.knowledgeItemId, bookId: row.bookId ?? null }] : []))
+      const inserted = batch.rows.length ? (await tx.questionBankItem.createMany({ data: batch.rows })).count : 0
+      if (batch.trace) await saveJobTrace(tx, jobId, batch.trace)
+      await resetJobFailureState(jobId, tx)
+      let readyToBuild = job.saved + inserted >= job.requested
+      if (job.unitId) {
+        const candidates = await tx.questionBankItem.findMany({
+          where: { programId: job.programId, unitId: job.unitId, qualityFlags: { contains: 'SOURCE_GROUNDED' }, status: { in: ['APPROVED', 'PENDING_REVIEW'] },
+            ...(sourceIds === null ? {} : { knowledgeItemId: { in: sourceIds } }) },
+          select: { id: true, status: true, qualityFlags: true },
+          orderBy: [{ status: 'asc' }, { usageCount: 'asc' }, { createdAt: 'desc' }],
+        })
+        const requiredQuestions = unitExamRequiredQuestions(job.requested)
+        readyToBuild = selectUnitExamQuestionsApprovedFirst(candidates, requiredQuestions).readyToBuild
+      }
+      await tx.questionBankGenerationJob.update({
+        where: { id: jobId },
+        data: { saved: { increment: inserted }, status: readyToBuild ? 'COMPLETED' : 'QUEUED', lockedUntil: null, retryAt: null, lastError: null, finishedAt: readyToBuild ? new Date() : null },
       })
-      const requiredQuestions = unitExamRequiredQuestions(job.requested)
-      readyToBuild = selectUnitExamQuestionsApprovedFirst(candidates, requiredQuestions).readyToBuild
-    } else {
-      readyToBuild = job.saved + inserted >= job.requested
-    }
-    await db.questionBankGenerationJob.updateMany({
-      where: { id: jobId, status: { not: 'COMPLETED' } },
-      data: { saved: { increment: inserted }, status: readyToBuild ? 'COMPLETED' : 'QUEUED', lockedUntil: null, retryAt: null, lastError: null, finishedAt: readyToBuild ? new Date() : null },
     })
-    return db.questionBankGenerationJob.findUnique({ where: { id: jobId } })
+    return current()
   } catch (error: unknown) {
     const message = cleanText(await normalizeProviderError(error instanceof Error ? error.message : String(error)), 1000)
-    if (message === 'QUESTION_BANK_JOB_EMPTY_BATCH' && job.unitId && await completeUnitQuestionBankJobIfReady(job)) return db.questionBankGenerationJob.findUnique({ where: { id: jobId } })
-    const failure = await recordJobFailure(jobId, message)
-    const previousTrace = await readQuestionBankJobTrace(jobId).catch(() => null)
-    await saveJobTrace(jobId, {
-      generated: previousTrace?.generated || 0,
-      saved: previousTrace?.saved || 0,
-      verifierRejected: previousTrace?.verifierRejected || 0,
-      rejected: 1,
-      rejectionReasons: reasonCounts([message]),
-      aiTrace: previousTrace?.aiTrace,
-      lastSuccess: previousTrace?.lastSuccess,
-      lastError: { code: message, at: new Date().toISOString() },
+    if (message === 'QUESTION_BANK_JOB_EMPTY_BATCH' && job.unitId && await completeUnitQuestionBankJobIfReady(job, leaseUntil)) return current()
+    await withQuestionBankJobLease(db, jobId, leaseUntil, async (tx) => {
+      const failure = await recordJobFailure(tx, jobId, message)
+      const previousTrace = attemptTrace ?? await readQuestionBankJobTrace(jobId, tx)
+      await saveJobTrace(tx, jobId, {
+        generated: previousTrace?.generated || 0,
+        saved: previousTrace?.saved || 0,
+        verifierRejected: previousTrace?.verifierRejected || 0,
+        rejected: 1,
+        rejectionReasons: reasonCounts([message]),
+        aiTrace: previousTrace?.aiTrace,
+        lastSuccess: previousTrace?.lastSuccess,
+        lastError: { code: message, at: new Date().toISOString() },
+      })
+      const paused = isPausableQuestionBankError(message)
+      const emptyBatch = message === 'QUESTION_BANK_JOB_EMPTY_BATCH'
+      const repeatedLimitReached = failure.count >= 3
+      await tx.questionBankGenerationJob.update({
+        where: { id: jobId },
+        data: repeatedLimitReached
+          ? { status: 'FAILED', retryAt: null, lockedUntil: null, lastError: `فشلت وظيفة بنك الأسئلة بعد 3 محاولات متتالية بنفس الخطأ: ${message}`.slice(0, 1000), finishedAt: new Date() }
+          : emptyBatch
+            ? { status: 'QUEUED', retryAt: null, lockedUntil: null, lastError: `${message} — تمت جدولة محاولة إنقاذ بمصدر/نافذة مختلفة`.slice(0, 1000), finishedAt: null }
+            : paused
+              ? { status: 'PAUSED', retryAt: nextQuestionBankRetryAt(), lockedUntil: null, lastError: message }
+              : { status: 'FAILED', retryAt: null, lockedUntil: null, lastError: message, finishedAt: new Date() },
+      })
     })
-    const paused = isPausableQuestionBankError(message)
-    const emptyBatch = message === 'QUESTION_BANK_JOB_EMPTY_BATCH'
-    const repeatedLimitReached = failure.count >= 3
-    await db.questionBankGenerationJob.updateMany({
-      where: { id: jobId, status: { not: 'COMPLETED' } },
-      data: repeatedLimitReached
-        ? { status: 'FAILED', retryAt: null, lockedUntil: null, lastError: `فشلت وظيفة بنك الأسئلة بعد 3 محاولات متتالية بنفس الخطأ: ${message}`.slice(0, 1000), finishedAt: new Date() }
-        : emptyBatch
-          ? { status: 'QUEUED', retryAt: null, lockedUntil: null, lastError: `${message} — تمت جدولة محاولة إنقاذ بمصدر/نافذة مختلفة`.slice(0, 1000), finishedAt: null }
-          : paused
-            ? { status: 'PAUSED', retryAt: nextQuestionBankRetryAt(), lockedUntil: null, lastError: message }
-            : { status: 'FAILED', retryAt: null, lockedUntil: null, lastError: message, finishedAt: new Date() },
-    })
-    return db.questionBankGenerationJob.findUnique({ where: { id: jobId } })
+    return current()
   }
 }
 
@@ -754,24 +817,67 @@ export async function runNextQuestionBankGenerationJobStep(programId?: string, o
     { status: 'RUNNING', OR: runnableRetry },
     { status: 'PAUSED', OR: runnableRetry },
   ]
-  const jobs = await db.questionBankGenerationJob.findMany({
-    where: {
-      ...(programId ? { programId } : {}),
-      AND: [
-        { OR: [{ lockedUntil: null }, { lockedUntil: { lt: now } }] },
-        { OR: statusFilter },
-      ],
-    },
-    orderBy: [{ createdAt: 'asc' }],
+  const scanWhere: Prisma.QuestionBankGenerationJobWhereInput = {
+    ...(programId ? { programId } : {}),
+    AND: [
+      { OR: [{ lockedUntil: null }, { lockedUntil: { lt: now } }] },
+      { OR: statusFilter },
+    ],
+  }
+  const query = {
+    orderBy: [{ createdAt: 'asc' as const }, { id: 'asc' as const }],
     take: 8,
-  })
-  for (const job of jobs) {
+  }
+  async function* scanJobs() {
+    const firstPage = await db.questionBankGenerationJob.findMany({ ...query, where: scanWhere })
+    yield* firstPage
+    if (firstPage.length < query.take) return
+
+    // Review-blocked jobs can remain on the oldest page until a person
+    // approves them. Give unsaturated jobs their own bounded scan when that
+    // page could not dispatch anything. Match the same target normalization
+    // as questionBankJobRequestedTarget, including historical raw targets.
+    const requested = db.questionBankGenerationJob.fields.requested
+    const nextPage = await db.questionBankGenerationJob.findMany({
+      ...query,
+      where: {
+        AND: [
+          scanWhere,
+          { id: { notIn: firstPage.map((job) => job.id) } },
+          { OR: [
+            { unitId: null, requested: { lt: 1 }, saved: { lt: 1 } },
+            { unitId: null, requested: { gte: 1 }, saved: { lt: requested } },
+            { unitId: { not: null }, requested: { lt: 3 }, saved: { lt: 3 } },
+            { unitId: { not: null }, requested: { gte: 3, lte: 20 }, saved: { lt: requested } },
+            { unitId: { not: null }, requested: { gt: 20 }, saved: { lt: 20 } },
+          ] },
+        ],
+      },
+    })
+    yield* nextPage
+  }
+  for await (const job of scanJobs()) {
     const requested = questionBankJobRequestedTarget(job)
     if (job.saved >= requested) {
-      await db.questionBankGenerationJob.updateMany({
-        where: { id: job.id, status: { not: 'COMPLETED' } },
+      const complete = (client: Pick<Prisma.TransactionClient, 'questionBankGenerationJob'>) => client.questionBankGenerationJob.updateMany({
+        // A worker may have claimed or resized this row since the scan.
+        where: { id: job.id, status: job.status, lockedUntil: job.lockedUntil, requested: job.requested, saved: job.saved },
         data: { requested, status: 'COMPLETED', lockedUntil: null, retryAt: null, lastError: null, finishedAt: new Date() },
       })
+      if (job.unitId) {
+        // Saved candidates can still be awaiting review. Only the same approved,
+        // grounded candidates counted by the unit-exam selection may finish it.
+        try {
+          await db.$transaction(async (tx) => {
+            if (await countApprovedUnitQuestionBankItems(tx, job) >= requested) await complete(tx)
+          }, { isolationLevel: 'Serializable' })
+        } catch (error) {
+          // The next scan can reconsider a concurrently changed job or review.
+          if ((error as { code?: string } | null)?.code !== 'P2034') throw error
+        }
+      } else {
+        await complete(db)
+      }
       continue
     }
     if (options.resumable && !questionBankJobMatchesResumableRunner(job, now.getTime())) continue

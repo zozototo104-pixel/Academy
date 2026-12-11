@@ -103,9 +103,24 @@ const db: any = {
   examAttempt: { findMany: async (args: any) => (scenario === 'full' ? filterByUser(unitAttemptRows, args) : []) },
   programExamAttempt: { findMany: async (args: any) => (scenario === 'full' ? filterByUser(programAttemptRows, args) : []) },
   assignmentSubmission: { findMany: async (args: any) => (scenario === 'full' ? filterByUser(submissionRows, args) : []) },
-  exam: { findMany: async () => (scenario === 'empty' ? [] : assignedUnitExams) },
-  programExam: { findMany: async () => (scenario === 'empty' ? [] : [{ title: 'الاختبار النهائي', semester: 2 }]) },
-  programAssignment: { findMany: async () => (scenario === 'empty' ? [] : [{ title: 'واجب تطبيقي', type: 'REPORT', semester: 1 }]) },
+  book: { findMany: async () => enrollmentRow.program.books.map((book: any) => ({ ...book, programId: 'program-1' })) },
+  exam: { findMany: async (args: any) => {
+    if (scenario === 'empty') return []
+    if (!enrollmentRow.program.learningPlan?.progressiveMaterialsEnabled) return assignedUnitExams
+    const candidates = [
+      { id: 'exam-visible', title: 'VISIBLE_UNIT_EXAM', unit: { id: 'unit-visible', programId: 'program-1', sourceBookId: 'book-visible', title: 'VISIBLE_UNIT', semester: 1 } },
+      { id: 'exam-hidden', title: 'HIDDEN_UNIT_EXAM', unit: { id: 'unit-hidden', programId: 'program-1', sourceBookId: 'book-hidden', title: 'HIDDEN_UNIT', semester: 2 } },
+      { id: 'exam-unlinked', title: 'UNLINKED_UNIT_EXAM', unit: { id: 'unit-unlinked', programId: 'program-1', sourceBookId: null, title: 'UNLINKED_UNIT', semester: 2 } },
+    ]
+    const scope = args.where.unit
+    const matches = (row: any, condition: any) =>
+      (!condition.programId || condition.programId === row.unit.programId || condition.programId.in?.includes(row.unit.programId))
+      && (!condition.id || condition.id.in.includes(row.unit.id))
+      && (!condition.sourceBookId || condition.sourceBookId.in.includes(row.unit.sourceBookId))
+    return candidates.filter(row => (scope.OR || [scope]).some((condition: any) => matches(row, condition)))
+  } },
+  programExam: { findMany: async () => (scenario === 'empty' ? [] : [{ title: enrollmentRow.program.learningPlan?.progressiveMaterialsEnabled ? 'HIDDEN_ASSIGNED_EXAM' : 'الاختبار النهائي', semester: 2 }]) },
+  programAssignment: { findMany: async () => (scenario === 'empty' ? [] : [{ title: enrollmentRow.program.learningPlan?.progressiveMaterialsEnabled ? 'HIDDEN_ASSIGNED_ASSIGNMENT' : 'واجب تطبيقي', type: 'REPORT', semester: 1 }]) },
 }
 
 mock.module('@/lib/db', () => ({ db }))
@@ -161,4 +176,45 @@ describe('AI supervisor context — student exam/assignment results', () => {
     expect(context).not.toContain('نتائج الطالب في الامتحانات والواجبات')
     scenario = 'full'
   })
+})
+
+
+describe('progressive curriculum AI isolation', () => {
+  for (const studyMode of ['AI_SELF_STUDY', 'HUMAN_LECTURER']) {
+    test(`${studyMode}: only verified sources enter the entire supervisor context`, async () => {
+      scenario = 'assigned-only'
+      const original = enrollmentRow.program
+      enrollmentRow.studyMode = studyMode
+      enrollmentRow.cohortMemberships = [{ cohort: { programId: 'program-1' } }]
+      enrollmentRow.program = {
+        ...original,
+        learningPlan: { progressiveMaterialsEnabled: true },
+        books: [{ id: 'book-visible', title: 'VISIBLE_BOOK' }],
+        units: [
+          { id: 'unit-visible', title: 'VISIBLE_UNIT', sourceBookId: 'book-visible' },
+          { id: 'unit-hidden', title: 'HIDDEN_UNIT', sourceBookId: 'book-hidden' },
+          { id: 'unit-unlinked', title: 'UNLINKED_UNIT', sourceBookId: null },
+        ],
+        studyGuides: [{ title: 'HIDDEN_GUIDE', unitId: 'unit-visible', overview: 'HIDDEN_GUIDE_EVIDENCE' }],
+        questionBankItems: [
+          { bookId: 'book-visible', sourceEvidence: 'VISIBLE_BANK_EVIDENCE' },
+          { bookId: 'book-hidden', sourceEvidence: 'HIDDEN_BANK_EVIDENCE' },
+          { bookId: null, sourceEvidence: 'UNLINKED_BANK_EVIDENCE' },
+        ],
+        programExams: [{ title: 'HIDDEN_PROGRAM_EXAM', booksUsed: 'HIDDEN_BOOKS_USED', questions: [{ sourceEvidence: 'HIDDEN_EXAM_EVIDENCE' }] }],
+        assignments: [{ title: 'HIDDEN_ASSIGNMENT', description: 'HIDDEN_DESCRIPTION', rubric: 'HIDDEN_RUBRIC' }],
+      }
+      try {
+        const lib = await import('@/lib/supervisor-ai')
+        const context = await lib.buildSupervisorContext('student-1')
+        for (const token of ['VISIBLE_BOOK', 'VISIBLE_UNIT', 'VISIBLE_UNIT_EXAM', 'VISIBLE_BANK_EVIDENCE']) expect(context).toContain(token)
+        for (const token of ['HIDDEN_', 'UNLINKED_']) expect(context).not.toContain(token)
+      } finally {
+        enrollmentRow.program = original
+        delete enrollmentRow.studyMode
+        delete enrollmentRow.cohortMemberships
+        scenario = 'full'
+      }
+    })
+  }
 })

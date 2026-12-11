@@ -2,6 +2,7 @@ import type { QuestionBankItem } from '@prisma/client'
 import { db } from '@/lib/db'
 import { sourceLocatorFromKnowledge } from '@/lib/program-exam-assembly'
 import { textAiCompleteJson } from '@/lib/text-ai'
+import { DISTRACTOR_RATIONALE_CONSISTENCY_RULE } from '@/lib/distractor-rationale-consistency'
 
 const SKILLS = new Set(['UNDERSTAND', 'APPLY', 'ANALYZE', 'EVALUATE'])
 const DIFFICULTIES = new Set(['EASY', 'MEDIUM', 'ADVANCED'])
@@ -122,7 +123,7 @@ function buildQuestionBankDocumentationUpdates(needs: BankDocumentationTarget[],
 async function runQuestionBankDocumentationAiBatch(programId: string, needs: BankDocumentationTarget[], deadlineMs: number) {
   const raw = await textAiCompleteJson({
     taskLevel: 'ACADEMIC_CRITICAL',
-    system: 'أنت مدقق أكاديمي. أعد JSON فقط. لا تغير نص السؤال أو الخيارات أو الإجابة الصحيحة أو حالة السؤال أو أعلام الجودة. املأ فقط difficulty من EASY/MEDIUM/ADVANCED و cognitiveSkill من UNDERSTAND/APPLY/ANALYZE/EVALUATE و correctRationale من الدليل. للأسئلة الموضوعية أعط distractorRationales مختصرة لكل خيار خاطئ، وفي صح/خطأ سبباً واحداً لعكس الإجابة.',
+    system: `أنت مدقق أكاديمي. أعد JSON فقط. لا تغير نص السؤال أو الخيارات أو الإجابة الصحيحة أو حالة السؤال أو أعلام الجودة. املأ فقط difficulty من EASY/MEDIUM/ADVANCED و cognitiveSkill من UNDERSTAND/APPLY/ANALYZE/EVALUATE و correctRationale من الدليل. للأسئلة الموضوعية أعط distractorRationales مختصرة لكل خيار خاطئ، وفي صح/خطأ سبباً واحداً لعكس الإجابة. ${DISTRACTOR_RATIONALE_CONSISTENCY_RULE}`,
     history: [{ role: 'user', text: JSON.stringify({ questions: needs.map((q) => ({ id: q.id, type: q.type, question: q.text, options: safeJsonArray(q.options), correctAnswer: q.correctAnswer, evidence: q.sourceEvidence })) }) }],
     maxOutputTokens: 6000,
     deadlineMs,

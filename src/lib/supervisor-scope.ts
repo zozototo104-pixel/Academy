@@ -1,5 +1,6 @@
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
+import type { Prisma } from '@prisma/client'
 
 // نطاق المشرف البشري — مصدر الحقيقة الواحد لكل صلاحيات المشرف الجديدة.
 // النطاق مشتق دائمًا من التعيينات الفعلية (طلبات الالتحاق التي عيّنته
@@ -43,7 +44,7 @@ export async function supervisorProgramIds(actor: SupervisorActor): Promise<stri
   }
   const [apps, series] = await Promise.all([
     db.admissionApplication.findMany({ where: { supervisorId: actor.id, programId: { not: null } }, select: { programId: true }, distinct: ['programId'] }),
-    db.lectureSeries.findMany({ where: { supervisorId: actor.id }, select: { programId: true }, distinct: ['programId'] }),
+    db.lectureSeries.findMany({ where: { supervisorId: actor.id, cohortId: null }, select: { programId: true }, distinct: ['programId'] }),
   ])
   const ids = new Set<string>()
   for (const r of apps) if (r.programId) ids.add(r.programId)
@@ -70,8 +71,10 @@ export async function isAssignedStudent(actor: SupervisorActor, studentUserId: s
 }
 
 // المشرف البشري المعيّن لطالب معيّن (أحدث طلب التحاق له مشرف) — أو null.
-export async function assignedSupervisorForStudent(studentUserId: string, programId?: string): Promise<{ supervisorId: string; supervisionMode: string | null } | null> {
-  const app = await db.admissionApplication.findFirst({
+type SupervisorAssignmentClient = Pick<Prisma.TransactionClient, 'admissionApplication' | 'user'>
+
+export async function assignedSupervisorForStudent(studentUserId: string, programId?: string, client: SupervisorAssignmentClient = db): Promise<{ supervisorId: string; supervisionMode: string | null } | null> {
+  const app = await client.admissionApplication.findFirst({
     where: { userId: studentUserId, supervisorId: { not: null }, ...(programId !== undefined ? { programId } : {}) },
     orderBy: [{ supervisorAt: 'desc' }, { createdAt: 'desc' }],
     select: { supervisorId: true, supervisionMode: true },
@@ -81,10 +84,10 @@ export async function assignedSupervisorForStudent(studentUserId: string, progra
 }
 
 // المشرف البشري المختص إن وُجد (SUPERVISOR أو ADMIN) — للإشعار والمراجعة، لا شرطًا لتقديم الالتماس.
-export async function assignedHumanSupervisorForStudent(studentUserId: string, programId?: string) {
-  const assigned = await assignedSupervisorForStudent(studentUserId, programId)
+export async function assignedHumanSupervisorForStudent(studentUserId: string, programId?: string, client: SupervisorAssignmentClient = db) {
+  const assigned = await assignedSupervisorForStudent(studentUserId, programId, client)
   if (!assigned) return null
-  const supervisor = await db.user.findUnique({ where: { id: assigned.supervisorId }, select: { role: true, status: true } })
+  const supervisor = await client.user.findUnique({ where: { id: assigned.supervisorId }, select: { role: true, status: true } })
   return supervisor && (supervisor.role === 'SUPERVISOR' || supervisor.role === 'ADMIN') ? assigned : null
 }
 

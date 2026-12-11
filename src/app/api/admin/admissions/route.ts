@@ -23,6 +23,8 @@ import {
   ComprehensiveExamPhase2Error,
   createComprehensiveCandidateFromApplication,
 } from '@/lib/comprehensive-exam-phase2'
+import { isHumanLecturerAdmission, studyModeLabelAr } from '@/lib/study-mode-choice'
+import { paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, withoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
 
 // آلة الحالات الرسمية وفق دليل الإجراءات (الترتيب الصحيح):
 // AWAITING_FEE (بانتظار سداد رسوم التقديم 30$ عند التقديم) → UNDER_REVIEW (قيد دراسة الإدارة بعد السداد)
@@ -137,14 +139,16 @@ export async function GET(req: NextRequest) {
       ? await db.program.findMany({ where: { id: { in: programIds } }, select: { id: true, slug: true, category: true, titleAr: true, admissionRules: true } })
       : []
     const programMap = new Map(programs.map((p) => [p.id, p]))
+    const refundedPaymentIds = await paidRefundClaimPaymentIds(db, apps.flatMap((a) => a.payments))
     const enrichedApps = apps.map((app) => {
       const program = app.programRef || (app.programId ? programMap.get(app.programId) : null)
       const flow = getServiceFlow(program?.slug)
       const isStudyProgram = flow ? flow.isStudyProgram : program?.category !== 'SERVICE'
       const requestKind = flow?.kind || (isStudyProgram ? 'DEGREE_STUDY' : 'SERVICE_REQUEST')
       const tuitionAppeal = appealMap.get(app.id) || null
+      const availablePayments = projectWithoutPaidRefundClaims(app.payments, refundedPaymentIds)
       const totalTuition = inferTotalTuition(app.payments)
-      const paidTuition = tuitionPaidTotal(app.payments)
+      const paidTuition = tuitionPaidTotal(availablePayments)
       const firstSemesterRequiredAmount = roundMoney(Math.max(totalTuition / 2, Number(tuitionAppeal?.firstSemesterRequiredAmount ?? 0)))
       const finalRequiredAmount = roundMoney(Math.max(totalTuition, Number(tuitionAppeal?.finalRequiredAmount ?? 0)))
       const documentReplacementRequest = extractAdmissionDocumentReplacement(app.notes)
@@ -152,6 +156,7 @@ export async function GET(req: NextRequest) {
       const docRequirements = resolveProgramAdmissionDocumentRequirements(program, app.files.map((file) => file.docType))
       return {
         ...app,
+        studyModeLabel: isStudyProgram ? studyModeLabelAr(app.studyModeChoice) : null,
         notes: cleanNotes,
         documentReplacementRequest,
         files: app.files.map((file) => ({
@@ -212,8 +217,8 @@ export async function PATCH(req: NextRequest) {
     const owner = app.userId ? await db.user.findUnique({ where: { id: app.userId }, select: { id: true, role: true, name: true, email: true } }) : null
     const ownerIsStudent = !owner || owner.role === 'STUDENT'
     const programForFlow = app.programId
-      ? await db.program.findUnique({ where: { id: app.programId }, select: { id: true, slug: true, category: true, price: true, admissionRules: true } })
-      : await db.program.findFirst({ where: { titleAr: { contains: app.program.split(' — ')[0] } }, select: { id: true, slug: true, category: true, price: true, admissionRules: true } })
+      ? await db.program.findUnique({ where: { id: app.programId }, select: { id: true, slug: true, category: true, price: true, admissionRules: true, learningPlan: { select: { deferredEnrollmentEnabled: true } } } })
+      : await db.program.findFirst({ where: { titleAr: { contains: app.program.split(' — ')[0] } }, select: { id: true, slug: true, category: true, price: true, admissionRules: true, learningPlan: { select: { deferredEnrollmentEnabled: true } } } })
     const serviceFlow = getServiceFlow(programForFlow?.slug)
     const isStudyRequest = serviceFlow ? serviceFlow.isStudyProgram : programForFlow?.category !== 'SERVICE'
 
@@ -326,6 +331,14 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: 'بيانات غير صحيحة' }, { status: 400 })
     }
 
+    const requiresCohortLaunch =
+      app.studyModeChoice === 'AI_SELF_STUDY'
+        ? false
+        : isHumanLecturerAdmission(app) || Boolean(app.studyModeChoice == null && programForFlow?.learningPlan?.deferredEnrollmentEnabled)
+    if (requiresCohortLaunch && app.status === 'AWAITING_TUITION' && ['SUPERVISOR_ASSIGNED','THESIS','SCHEDULED','RESULT_APPROVED','CERTIFIED'].includes(status)) {
+      const enrollment = app.userId && app.programId ? await db.enrollment.findUnique({where:{userId_programId:{userId:app.userId,programId:app.programId}},select:{id:true}}) : null
+      if(!enrollment) return NextResponse.json({error:'التسجيل المؤجل أو مسار المحاضر البشري يبدأ فقط بإطلاق الدفعة المعتمدة من لوحة الخطط والدفعات',code:'DEFERRED_ENROLLMENT_REQUIRED'},{status:409})
+    }
     const data: any = { status }
 
     // ===== الإقرار بالقبول (دراسة الملف وتعيين المشرف ثم إصدار فاتورة الرسوم الدراسية) =====
@@ -511,6 +524,19 @@ export async function PATCH(req: NextRequest) {
         transitionAllowed = true
       } else if (status === 'UNDER_REVIEW') {
         transitionAllowed = PRE_GATE_STATUSES.includes(FROM) || FROM === 'REJECTED'
+        if (FROM === 'REJECTED' && isStudyRequest && app.programId &&
+            app.studyModeChoice == null &&
+            app.deferredStudyProgramId === app.programId && !programForFlow?.learningPlan?.deferredEnrollmentEnabled) {
+          const reservation = await db.learningWaitingRegistration.findUnique({
+            where: { admissionId: id }, select: { activatedAt: true },
+          })
+          if (!reservation?.activatedAt) {
+            return NextResponse.json({
+              error: 'وافق الطالب على التسجيل المؤجل. فعّل التسجيل المؤجل لهذا البرنامج قبل إعادة الطلب للمراجعة.',
+              code: 'DEFERRED_ADMISSION_PLAN_DISABLED',
+            }, { status: 409 })
+          }
+        }
       } else if (status === 'AWAITING_FEE') {
         transitionAllowed = ['PENDING', 'UPLOADING_DOCUMENTS', 'STAGED', 'UNDER_REVIEW', 'DOCUMENTS_NEED_REPLACEMENT'].includes(FROM)
       } else if (status === 'PENDING') {
@@ -525,11 +551,13 @@ export async function PATCH(req: NextRequest) {
           } else {
             const gatePayments = await db.payment.findMany({
               where: { admissionId: id },
-              select: { purpose: true, status: true, amount: true, amountCents: true, waiverType: true, waiverStatus: true, waivedAmount: true, waivedAmountCents: true, originalAmount: true, originalAmountCents: true },
+              select: { id: true, purpose: true, status: true, amount: true, amountCents: true, waiverType: true, waiverStatus: true, waivedAmount: true, waivedAmountCents: true, originalAmount: true, originalAmountCents: true },
             })
+            const effectiveGatePayments = await withoutPaidRefundClaims(db, gatePayments)
             const tuitionRows = gatePayments.filter((p) => TUITION_PURPOSES.includes(p.purpose))
+            const effectiveTuitionRows = effectiveGatePayments.filter((p) => TUITION_PURPOSES.includes(p.purpose))
             const gateTotal = inferTotalTuition(tuitionRows)
-            const gatePaid = tuitionPaidTotal(tuitionRows)
+            const gatePaid = tuitionPaidTotal(effectiveTuitionRows)
             transitionAllowed = tuitionRows.length > 0 && (gateTotal <= 0 || roundMoney(gatePaid) >= roundMoney(gateTotal))
           }
         }
@@ -563,8 +591,22 @@ export async function PATCH(req: NextRequest) {
 
       const allPayments = await db.payment.findMany({ where: { admissionId: id } })
       if (app.scholarshipFull !== true) {
-        const nonTuitionUnpaid = allPayments.filter((p) => !TUITION_PURPOSES.includes(p.purpose) && !['PAID', 'WAIVED'].includes(p.status))
+        const effectiveAllPayments = await withoutPaidRefundClaims(db, allPayments)
+        const nonTuitionUnpaid = effectiveAllPayments.filter((p) => !TUITION_PURPOSES.includes(p.purpose) && !['PAID', 'WAIVED'].includes(p.status))
         const paymentRows = allPayments.map((p) => ({
+          id: p.id,
+          purpose: p.purpose,
+          status: p.status,
+          amount: p.amount,
+          amountCents: p.amountCents,
+          waiverType: p.waiverType,
+          waiverStatus: p.waiverStatus,
+          waivedAmount: p.waivedAmount,
+          waivedAmountCents: p.waivedAmountCents,
+          originalAmount: p.originalAmount,
+          originalAmountCents: p.originalAmountCents,
+        }))
+        const effectivePaymentRows = effectiveAllPayments.map((p) => ({
           purpose: p.purpose,
           status: p.status,
           amount: p.amount,
@@ -578,7 +620,7 @@ export async function PATCH(req: NextRequest) {
         }))
         const tuitionRows = paymentRows.filter((p) => TUITION_PURPOSES.includes(p.purpose))
         const tuitionTotal = tuitionRows.length ? inferTotalTuition(paymentRows) : 0
-        const tuitionPaid = tuitionPaidTotal(paymentRows)
+        const tuitionPaid = tuitionPaidTotal(effectivePaymentRows)
         const tuitionOk = tuitionTotal <= 0 || roundMoney(tuitionPaid) >= roundMoney(tuitionTotal)
         if (nonTuitionUnpaid.length > 0 || !tuitionOk) {
           return NextResponse.json(

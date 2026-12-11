@@ -28,6 +28,7 @@ import {
 } from 'lucide-react'
 
 type ProgramOption = { id: string; titleAr: string; units?: { id: string; title: string }[] }
+type LectureCohortOption={id:string;title:string;programId:string;activatedAt:string|null}
 type SupervisorOption = { id: string; name: string; email?: string }
 type SessionRow = {
   id: string
@@ -151,8 +152,8 @@ export function AdminLectures({ surface = 'admin' }: { surface?: LecturesSurface
         api<{ videos: VideoRow[]; storageConfigured?: boolean; uploadMaxBytes?: number }>(`/api/admin/lectures/videos/list?${videoParams.toString()}`),
         api<{ programs: ProgramOption[] }>('/api/programs').catch(() => ({ programs: [] as ProgramOption[] })),
         surface === 'supervisor'
-          ? api<{ series: SeriesScopeRow[]; assignedProgramIds?: string[] }>('/api/admin/lectures/series').catch(() => ({ series: [] as SeriesScopeRow[], assignedProgramIds: [] as string[] }))
-          : Promise.resolve({ series: [] as SeriesScopeRow[], assignedProgramIds: [] as string[] }),
+          ? api<{ series: SeriesScopeRow[]; assignedProgramIds?: string[]; cohortProgramIds?:string[] }>('/api/admin/lectures/series').catch(() => ({ series: [] as SeriesScopeRow[], assignedProgramIds: [] as string[], cohortProgramIds: [] as string[] }))
+          : Promise.resolve({ series: [] as SeriesScopeRow[], assignedProgramIds: [] as string[], cohortProgramIds: [] as string[] }),
       ])
       const nextSessions = ses.sessions || []
       const nextVideos = vid.videos || []
@@ -162,6 +163,7 @@ export function AdminLectures({ surface = 'admin' }: { surface?: LecturesSurface
         const allowedProgramIds = new Set<string>()
         for (const series of scopedSeries.series || []) allowedProgramIds.add(series.programId)
         for (const id of scopedSeries.assignedProgramIds || []) allowedProgramIds.add(id)
+        for (const id of scopedSeries.cohortProgramIds || []) allowedProgramIds.add(id)
         for (const session of nextSessions) allowedProgramIds.add(session.series.programId)
         for (const video of nextVideos) allowedProgramIds.add(video.programId)
         visiblePrograms = allPrograms.filter((program) => allowedProgramIds.has(program.id))
@@ -609,28 +611,35 @@ export function AdminLectures({ surface = 'admin' }: { surface?: LecturesSurface
         </CardContent>
       </Card>}
 
-      <CreateSeriesDialog
+      {createOpen && <CreateSeriesDialog
         key={filterProgram || 'all-programs'}
         initialProgramId={filterProgram}
-        open={createOpen}
+        open={true}
         onClose={() => setCreateOpen(false)}
         programs={programs}
         supervisors={supervisors}
         showSupervisorSelect={surface === 'admin'}
         onSubmit={async (payload) => {
-          const saved = await act(() => api('/api/admin/lectures/series', { method: 'POST', body: JSON.stringify(payload) }), 'أُنشئت المحاضرة')
-          if (saved) {
+          // Close on a successful create, before the refresh (which may
+          // temporarily unmount this view when the previous list was empty).
+          try {
+            await api('/api/admin/lectures/series', { method: 'POST', body: JSON.stringify(payload) })
+            setCreateOpen(false)
             setFilterProgram(String(payload.programId))
             setFilterStatus('')
             setContentTab('meetings')
-            setCreateOpen(false)
+            toast({ title: 'أُنشئت المحاضرة' })
+            void load()
+          } catch (e: any) {
+            toast({ title: 'حدث خطأ', description: e?.message || 'حاول مجددًا', variant: 'destructive' })
+            throw e
           }
         }}
-      />
-      <CreateVideoDialog
-        key={filterProgram || 'all-programs'}
+      />}
+      {videoOpen && <CreateVideoDialog
+        key={`video-${filterProgram || 'all-programs'}`}
         initialProgramId={filterProgram}
-        open={videoOpen}
+        saving={busy}
         onClose={() => setVideoOpen(false)}
         programs={programs}
         storageConfigured={storageConfigured}
@@ -650,7 +659,7 @@ export function AdminLectures({ surface = 'admin' }: { surface?: LecturesSurface
             setVideoOpen(false)
           }
         }}
-      />
+      />}
       {editSession && (
         <EditSessionDialog
           session={editSession}
@@ -829,6 +838,35 @@ export function AdminLectures({ surface = 'admin' }: { surface?: LecturesSurface
   )
 }
 
+// Video options remain activated-only; authorized series may be prepared early. Changing programs clears
+// the selection so a previous program's cohort cannot be submitted by accident.
+function CohortAudienceSelect({programId,value,onChange,disabled=false,kind='video'}:{programId:string;value:string;onChange:(v:string)=>void;disabled?:boolean;kind?:'series'|'video'}){
+  const [options,setOptions]=useState<LectureCohortOption[]>([])
+  const [loading,setLoading]=useState(false)
+  const [failed,setFailed]=useState(false)
+  useEffect(()=>{
+    let cancelled=false
+    const timer=window.setTimeout(()=>{
+      setOptions([]);setFailed(false)
+      if(!programId){setLoading(false);return}
+      setLoading(true)
+      api<{cohorts:LectureCohortOption[]}>('/api/learning-cohorts/lecture-options?programId='+encodeURIComponent(programId)+'&kind='+kind)
+        .then(r=>{if(!cancelled)setOptions(r.cohorts)})
+        .catch(()=>{if(!cancelled)setFailed(true)})
+        .finally(()=>{if(!cancelled)setLoading(false)})
+    },0)
+    return ()=>{cancelled=true;window.clearTimeout(timer)}
+  },[programId,kind])
+  return <div className="col-span-2 space-y-1">
+    <label className={labelClass}>نطاق المحاضرة / الفيديو</label>
+    <select aria-label="نطاق المحاضرة / الفيديو" className={selectClass+' w-full'} value={value} onChange={e=>onChange(e.target.value)} disabled={disabled||loading||!programId}>
+      <option value="">كل طلاب البرنامج (الآلية الحالية)</option>
+      {options.filter(o=>o.programId===programId).map(o=><option key={o.id} value={o.id}>{o.title} — {o.activatedAt?'دفعة بدأت':'تجهيز قبل بدء الدراسة'}</option>)}
+    </select>
+    {failed&&<p role="alert" className="text-xs text-red-700">تعذر تحميل الدفعات؛ أعد اختيار البرنامج.</p>}
+  </div>
+}
+
 function CreateSeriesDialog({
   open,
   initialProgramId = '',
@@ -846,9 +884,12 @@ function CreateSeriesDialog({
   showSupervisorSelect: boolean
   onSubmit: (payload: Record<string, unknown>) => Promise<void>
 }) {
+  const [submitting, setSubmitting] = useState(false)
+  const submitLock = useRef(false)
   const [form, setForm] = useState({
     title: '',
     programId: initialProgramId,
+    cohortId: '',
     unitId: '',
     supervisorId: '',
     timezone: 'Asia/Gaza',
@@ -869,19 +910,19 @@ function CreateSeriesDialog({
   const set = (key: string, value: unknown) => setForm((f) => ({ ...f, [key]: value }))
 
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-xl">
+    <Dialog open={open} onOpenChange={(o) => { if (!o && !submitLock.current) onClose() }}>
+      <DialogContent className="max-w-xl" showCloseButton={!submitting} onEscapeKeyDown={e => { if (submitLock.current) e.preventDefault() }} onPointerDownOutside={e => { if (submitLock.current) e.preventDefault() }}>
         <DialogHeader>
           <DialogTitle>محاضرة جديدة</DialogTitle>
         </DialogHeader>
-        <div className="grid max-h-[70vh] grid-cols-2 gap-3 overflow-y-auto pr-1">
+        <div className="grid min-w-0 max-h-[60dvh] grid-cols-2 gap-3 overflow-y-auto overscroll-contain pr-1 [&>*]:min-w-0">
           <div className="col-span-2">
             <label className={labelClass}>العنوان</label>
             <Input value={form.title} onChange={(e) => set('title', e.target.value)} placeholder="عنوان المحاضرة" />
           </div>
           <div>
             <label className={labelClass}>البرنامج</label>
-            <select className={`${selectClass} w-full`} value={form.programId} onChange={(e) => set('programId', e.target.value)}>
+            <select className={`${selectClass} w-full`} value={form.programId} onChange={(e) => setForm(f=>({...f,programId:e.target.value,cohortId:'',unitId:''}))}>
               <option value="">اختر البرنامج</option>
               {programs.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -890,6 +931,7 @@ function CreateSeriesDialog({
               ))}
             </select>
           </div>
+          <CohortAudienceSelect kind="series" programId={form.programId} value={form.cohortId} onChange={v=>set('cohortId',v)}/>
           <div>
             <label className={labelClass}>الوحدة (اختياري)</label>
             <select className={`${selectClass} w-full`} value={form.unitId} onChange={(e) => set('unitId', e.target.value)}>
@@ -949,7 +991,8 @@ function CreateSeriesDialog({
                 </select>
               </div>
               <div>
-                <label className={labelClass}>رمز الدخول (اختياري)</label>
+                <label className={labelClass}>{form.provider === 'ZOOM' ? 'رمز اجتماع Zoom الأصلي (مطلوب إذا كان الاجتماع محميًا)' : 'رمز الدخول (اختياري)'}</label>
+                {form.provider === 'ZOOM' && <p className="mb-1 text-[11px] text-slate-600">انسخ رمز الاجتماع من تفاصيل دعوة Zoom؛ القيمة المشفرة pwd داخل الرابط لا تكفي للانضمام من المنصة.</p>}
                 <Input value={form.meetingPasscode} onChange={(e) => set('meetingPasscode', e.target.value)} dir="ltr" />
               </div>
               <div className="col-span-2">
@@ -1006,15 +1049,20 @@ function CreateSeriesDialog({
           )}
         </div>
         <div className="flex justify-end gap-2">
-          <Button variant="outline" onClick={onClose}>
+          <Button type="button" variant="outline" disabled={submitting} onClick={onClose}>
             إلغاء
           </Button>
           <Button
-            disabled={!form.title || !form.programId || !form.startDate}
-            onClick={() =>
-              void onSubmit({
+            type="button"
+            disabled={submitting || !form.title.trim() || !form.programId || !form.startDate}
+            onClick={async () => {
+              if (submitLock.current) return
+              submitLock.current = true
+              setSubmitting(true)
+              try { await onSubmit({
                 title: form.title,
                 programId: form.programId,
+                ...(form.cohortId ? { cohortId: form.cohortId } : {}),
                 ...(form.unitId ? { unitId: form.unitId } : {}),
                 ...(form.supervisorId ? { supervisorId: form.supervisorId } : {}),
                 timezone: form.timezone,
@@ -1029,10 +1077,11 @@ function CreateSeriesDialog({
                 ...(form.recurring && form.endDate ? { endDate: form.endDate } : {}),
                 ...(form.recurring ? { occurrenceCount: form.occurrenceCount } : {}),
                 ...(form.recurring && form.rotateSupervisor && form.secondSupervisorId ? { secondSupervisorId: form.secondSupervisorId } : {}),
-              })
-            }
+              }) } catch { /* Preserve the draft; the parent displayed the server error. */ }
+              finally { submitLock.current = false; setSubmitting(false) }
+            }}
           >
-            <CalendarPlus className="ml-1 h-4 w-4" /> إنشاء
+            {submitting ? <Loader2 className="ml-1 h-4 w-4 animate-spin" /> : <CalendarPlus className="ml-1 h-4 w-4" />} {submitting ? 'جارٍ الإنشاء...' : 'إنشاء'}
           </Button>
         </div>
       </DialogContent>
@@ -1041,7 +1090,7 @@ function CreateSeriesDialog({
 }
 
 function CreateVideoDialog({
-  open,
+  saving,
   initialProgramId = '',
   onClose,
   programs,
@@ -1050,7 +1099,7 @@ function CreateVideoDialog({
   onSubmit,
   onUploaded,
 }: {
-  open: boolean
+  saving: boolean
   initialProgramId?: string
   onClose: () => void
   programs: ProgramOption[]
@@ -1061,7 +1110,7 @@ function CreateVideoDialog({
 }) {
   const { toast } = useToast()
   const [mode, setMode] = useState<'link' | 'upload'>('link')
-  const [form, setForm] = useState({ title: '', programId: initialProgramId, source: '', url: '' })
+  const [form, setForm] = useState({ title: '', programId: initialProgramId, cohortId: '', source: '', url: '' })
   const [file, setFile] = useState<File | null>(null)
   const [uploading, setUploading] = useState(false)
   const [progress, setProgress] = useState(0)
@@ -1078,7 +1127,7 @@ function CreateVideoDialog({
     try {
       const init = await api<{ video: { id: string }; uploadUrl: string }>('/api/admin/lectures/videos/upload/init', {
         method: 'POST',
-        body: JSON.stringify({ title: form.title, programId: form.programId, mimeType: file.type, sizeBytes: file.size }),
+        body: JSON.stringify({ title: form.title, programId: form.programId, ...(form.cohortId ? {cohortId:form.cohortId}:{}), mimeType: file.type, sizeBytes: file.size }),
       })
       await new Promise<void>((resolve, reject) => {
         const xhr = new XMLHttpRequest()
@@ -1117,8 +1166,12 @@ function CreateVideoDialog({
     }
   }
 
+  const dismiss = () => {
+    if (!uploading && !saving) onClose()
+  }
+
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+    <Dialog open onOpenChange={(o) => !o && dismiss()}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>إضافة فيديو (مسودة)</DialogTitle>
@@ -1130,7 +1183,7 @@ function CreateVideoDialog({
           </div>
           <div>
             <label className={labelClass}>البرنامج</label>
-            <select className={`${selectClass} w-full`} value={form.programId} onChange={(e) => set('programId', e.target.value)}>
+            <select className={`${selectClass} w-full`} value={form.programId} onChange={(e) => setForm(f=>({...f,programId:e.target.value,cohortId:''}))}>
               <option value="">اختر البرنامج</option>
               {programs.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -1139,11 +1192,12 @@ function CreateVideoDialog({
               ))}
             </select>
           </div>
+          <CohortAudienceSelect programId={form.programId} value={form.cohortId} onChange={v=>set('cohortId',v)} disabled={uploading}/>
           <div className="flex gap-2">
-            <Button size="sm" variant={mode === 'link' ? 'default' : 'outline'} onClick={() => setMode('link')}>
+            <Button size="sm" variant={mode === 'link' ? 'default' : 'outline'} onClick={() => setMode('link')} disabled={uploading || saving}>
               برابط
             </Button>
-            <Button size="sm" variant={mode === 'upload' ? 'default' : 'outline'} onClick={() => setMode('upload')}>
+            <Button size="sm" variant={mode === 'upload' ? 'default' : 'outline'} onClick={() => setMode('upload')} disabled={uploading || saving}>
               برفع ملف
             </Button>
           </div>
@@ -1189,17 +1243,18 @@ function CreateVideoDialog({
               )}
               <p className="text-[11px] text-slate-500">يُحفظ الفيديو مسودة لا يراها الطلاب حتى تنشره بعد المعاينة.</p>
               <div className="flex justify-end gap-2">
-                <Button variant="outline" onClick={onClose}>
+                <Button variant="outline" onClick={dismiss} disabled={saving}>
                   إلغاء
                 </Button>
                 <Button
                   disabled={
-                    !form.title || !form.programId || !form.url || !detected || effectiveSource === 'S3'
+                    saving || !form.title || !form.programId || !form.url || !detected || effectiveSource === 'S3'
                   }
                   onClick={() =>
                     void onSubmit({
                       title: form.title,
                       programId: form.programId,
+                      ...(form.cohortId ? {cohortId:form.cohortId}:{}),
                       ...(effectiveSource ? { source: effectiveSource } : {}),
                       url: form.url,
                     })
@@ -1237,7 +1292,7 @@ function CreateVideoDialog({
                   </div>
                 )}
                 <div className="flex justify-end gap-2">
-                  <Button variant="outline" onClick={onClose} disabled={uploading}>
+                  <Button variant="outline" onClick={dismiss} disabled={uploading || saving}>
                     إغلاق
                   </Button>
                   {uploading ? (
@@ -1250,7 +1305,7 @@ function CreateVideoDialog({
                       إلغاء الرفع
                     </Button>
                   ) : (
-                    <Button disabled={!file || !form.title || !form.programId} onClick={() => void startUpload()}>
+                    <Button disabled={saving || !file || !form.title || !form.programId} onClick={() => void startUpload()}>
                       بدء الرفع
                     </Button>
                   )}
@@ -1312,7 +1367,8 @@ function EditSessionDialog({
             </p>
           </div>
           <div>
-            <label className={labelClass}>رمز الدخول</label>
+            <label className={labelClass}>{form.provider === 'ZOOM' ? 'رمز اجتماع Zoom الأصلي' : 'رمز الدخول'}</label>
+            {form.provider === 'ZOOM' && <p className="mb-1 text-[11px] text-slate-600">للاجتماع المحمي أدخل رمز الاجتماع الأصلي، وليس القيمة المشفرة pwd داخل الرابط.</p>}
             <Input value={form.meetingPasscode} onChange={(e) => set('meetingPasscode', e.target.value)} dir="ltr" />
           </div>
           {showSupervisorSelect && (

@@ -68,6 +68,7 @@ interface Program {
   icon: string
   features: string[]
   unitsCount: number
+  deferredStudy?: boolean
   enrolled: boolean
 }
 
@@ -236,6 +237,7 @@ export function ProgramsView() {
                   </div>
 
                   <p className="text-sm leading-relaxed text-slate-600">{displayDescription}</p>
+                  {p.deferredStudy&&!p.enrolled&&<p className="rounded-lg bg-amber-50 p-2 text-xs font-bold leading-6 text-amber-900">تسجيل مؤجل — بدء الدراسة مع الدفعة المعتمدة</p>}
 
                   <div className="mt-4 flex flex-wrap gap-2 text-xs font-bold">
                     {p.hours && (
@@ -249,7 +251,7 @@ export function ProgramsView() {
                       </span>
                     )}
                     <span className="flex items-center gap-1 rounded-full bg-[#0f2b46]/5 px-3 py-1.5 text-[#0f2b46]">
-                      <Users2 className="h-3.5 w-3.5" /> {flow?.metrics?.[0] ? `${flow.metrics[0].value} — ${flow.metrics[0].label}` : p.unitsCount > 0 ? `${p.unitsCount} وحدات` : serviceLike ? 'خدمة مهنية' : 'برنامج اعتماد'}
+                      <Users2 className="h-3.5 w-3.5" /> {flow?.metrics?.[0] ? `${flow.metrics[0].value} — ${flow.metrics[0].label}` : p.unitsCount > 0 ? `${p.unitsCount} وحدات` : serviceLike ? 'خدمة مهنية' : p.deferredStudy ? 'محتوى وفق خطة الدفعة' : 'برنامج اعتماد'}
                     </span>
                   </div>
 

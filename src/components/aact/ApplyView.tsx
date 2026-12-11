@@ -8,6 +8,7 @@ import { api, useAppStore } from '@/lib/store'
 import { peekPendingReturnView, setPendingReturnView } from '@/lib/pending-return-view'
 import { ADMISSION_GUIDE, ACADEMY_INFO } from '@/lib/academyData'
 import { getServiceFlow } from '@/lib/service-flows'
+import { DEFERRED_STUDY_NOTICE } from '@/lib/learning-publication-policy'
 import { EXTRA_ADMISSION_DOCS, REQUIRED_ADMISSION_DOCS, SERVICE_REQUEST_DOCS, resolveAdmissionRequiredDocuments } from '@/lib/admission-required-documents'
 import { SUPPORTED_COUNTRIES, normalizePhone, validateApplicantFullName, validateBirthDateForMinAge, validateNationalIdOrPassport, validatePhone } from '@/lib/admission-validation'
 import { useToast } from '@/hooks/use-toast'
@@ -21,6 +22,8 @@ import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { HUMAN_WAIT_INLINE_NOTICE, STUDENT_STUDY_MODES, studyModeLabelAr, type StudentStudyMode } from '@/lib/study-mode-choice'
 import {
   BadgeCheck,
   Banknote,
@@ -43,6 +46,17 @@ import {
   UploadCloud,
 } from 'lucide-react'
 
+interface ProgramHumanTrackStatus {
+  planReady: boolean
+  hasSupervisor: boolean
+  teachingMode?: string | null
+  cohortReady: boolean
+  cohortStatus?: string | null
+  scheduledStartAt?: string | null
+  maximumStudents?: number | null
+  availableSeats?: number | null
+}
+
 interface ProgramLite {
   id: string
   slug?: string
@@ -53,6 +67,8 @@ interface ProgramLite {
   specialty?: string
   price?: number | null
   registrationStatus?: string | null
+  deferredStudy?: boolean
+  humanTrackStatus?: ProgramHumanTrackStatus | null
   admissionRules?: {
     minEducation?: string
     minAge?: number
@@ -76,7 +92,7 @@ if (typeof window !== 'undefined') {
 
 // قراءة مسودة طلب الالتحاق/الخدمة المحفوظة قبل الدخول — null عند
 // غيابها أو فسادها، مع تسجيل التحذير بدل ابتلاع الخطأ بصمت.
-function readApplyDraft(): { form?: Record<string, string>; selectedCategory?: string; specializationProgramId?: string; acknowledged?: boolean } | null {
+function readApplyDraft(): { form?: Record<string, string>; selectedCategory?: string; specializationProgramId?: string; studyModeChoice?: StudentStudyMode; acknowledged?: boolean } | null {
   if (typeof window === 'undefined') return null
   try {
     let raw = sessionStorage.getItem(APPLY_DRAFT_KEY)
@@ -121,6 +137,15 @@ interface TrackedInvoice {
   currency?: string
   createdAt?: string
   paidAt?: string | null
+}
+
+function invoiceStatusLabel(status: string) {
+  if (status === 'WAIVED') return 'معفاة'
+  return status === 'PAID' ? 'مسددة' : 'بانتظار السداد'
+}
+
+function isSettledInvoice(invoice: TrackedInvoice) {
+  return invoice.status === 'PAID' || invoice.status === 'WAIVED'
 }
 
 interface TrackedTuitionPlan {
@@ -324,6 +349,12 @@ export function ApplyView() {
     ...(readApplyDraft()?.form || {}),
   }))
   const [acknowledged, setAcknowledged] = useState(() => !!readApplyDraft()?.acknowledged)
+  const [studyModeChoice, setStudyModeChoice] = useState<StudentStudyMode>(() => {
+    const saved = readApplyDraft()?.studyModeChoice
+    return saved === STUDENT_STUDY_MODES.HUMAN_LECTURER ? STUDENT_STUDY_MODES.HUMAN_LECTURER : STUDENT_STUDY_MODES.AI_SELF_STUDY
+  })
+  const [switchDialogApp, setSwitchDialogApp] = useState<any | null>(null)
+  const [switchBusy, setSwitchBusy] = useState(false)
   const [files, setFiles] = useState<Record<string, File>>(() => loginFiles || {})
   useEffect(() => {
     if (user?.id) clearApplyDraft()
@@ -333,11 +364,19 @@ export function ApplyView() {
   const [replacementLoading, setReplacementLoading] = useState<string | null>(null)
   const fileInputs = useRef<Record<string, HTMLInputElement | null>>({})
 
-  const statusLabelFor = (statusValue: string, fallbackLabel?: string) => {
+  const statusLabelFor = (app: {status: string; statusLabel?: string; cohortRegistration?: string | null; payments?: TrackedInvoice[]}) => {
+    const statusValue = app.status
+    const fallbackLabel = app.statusLabel
     const base = STATUS_LABEL[statusValue] || { text: fallbackLabel || statusValue, cls: 'bg-slate-100 text-slate-600' }
     if (statusValue === 'AWAITING_FEE') {
-      return { ...base, text: `بانتظار سداد رسوم التقديم (${applicationFee}$)` }
+      const feeInvoice = app.payments?.find(p => p.purpose === 'APPLICATION_FEE' && !isSettledInvoice(p))
+      return { ...base, text: `بانتظار سداد رسوم التقديم (${feeInvoice?.amount ?? applicationFee}$)` }
     }
+    if (app.cohortRegistration === 'RESERVED') return { text: fallbackLabel || 'مقعد انتظار — بانتظار إطلاق الدفعة', cls: 'bg-amber-100 text-amber-700' }
+    if (app.cohortRegistration === 'WAITING_PREPARATION' && statusValue === 'AWAITING_TUITION') {
+      return { text: fallbackLabel || 'بانتظار تجهيز المسار البشري وإطلاق الدفعة', cls: 'bg-amber-100 text-amber-700' }
+    }
+    if (statusValue === 'AWAITING_TUITION' && fallbackLabel && fallbackLabel !== statusValue) return { ...base, text: fallbackLabel }
     return base
   }
 
@@ -591,7 +630,7 @@ export function ApplyView() {
     }
     if (!user) {
       // بوابة الدخول: حفظ المسودة نصوصاً ثم رسالة وزر لشاشة الدخول.
-      try { sessionStorage.setItem(APPLY_DRAFT_KEY, JSON.stringify({ form, selectedCategory, specializationProgramId, acknowledged })) } catch (e) { console.warn('Failed to save application draft.', e) }
+      try { sessionStorage.setItem(APPLY_DRAFT_KEY, JSON.stringify({ form, selectedCategory, specializationProgramId, studyModeChoice, acknowledged })) } catch (e) { console.warn('Failed to save application draft.', e) }
       setLoginPrompt(true)
       return
     }
@@ -645,6 +684,12 @@ export function ApplyView() {
       fd.set('fullName', form.fullName.trim().replace(/\s+/g, ' '))
       fd.set('phone', normalizePhone(form.phone))
       fd.append('programId', selectedProgramId)
+      if (!isServiceRequest) {
+        fd.append('studyModeChoice', studyModeChoice)
+        if (studyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER) {
+          fd.append('deferredStudyAcknowledged', 'true')
+        }
+      }
       if (isEquivalencyService && specializationProgramId) fd.append('specializationProgramId', specializationProgramId)
       fd.append('acknowledged', 'true')
       fd.append('stagedUpload', 'true')
@@ -695,6 +740,53 @@ export function ApplyView() {
     }
   }
 
+  const confirmSwitchToAi = async (directTarget?: any) => {
+    const targetApp = directTarget || switchDialogApp
+    if (!targetApp?.id) return
+    setSwitchBusy(true)
+    try {
+      const res = await api<{ activated?: boolean; activationPending?: boolean; activationError?: string | null }>('/api/my/study-mode-switch', {
+        method: 'POST',
+        body: JSON.stringify({ admissionId: targetApp.id, targetMode: STUDENT_STUDY_MODES.AI_SELF_STUDY }),
+      })
+      const switchedRef = targetApp.reference
+      setSwitchDialogApp(null)
+      if (res.activationError) {
+        toast({
+          title: 'تم حفظ التحويل للدراسة بالذكاء الاصطناعي — بانتظار إكمال التفعيل',
+          description: res.activationError,
+          variant: 'destructive',
+        })
+      } else {
+        toast({
+          title: 'تم التحويل مجاناً إلى الدراسة بالذكاء الاصطناعي',
+          description: res.activated
+            ? 'تم تفعيل قيدك الدراسي تلقائياً — يمكنك الآن الدخول لبوابة الطالب والبدء.'
+            : 'تم تحويل مسار طلبك بنجاح بدون أي رسوم إضافية.',
+        })
+      }
+      if (user?.role === 'STUDENT') {
+        const mineData = await api<{ application: any | null; applications?: any[] }>('/api/admissions?mine=1').catch(() => null)
+        if (mineData) {
+          const apps = Array.isArray(mineData.applications) ? mineData.applications : (mineData.application ? [mineData.application] : [])
+          const blockingApp = apps.find((item: any) => blocksNewApplication(item)) || null
+          setMyApplications(apps)
+          setMyAdmission(blockingApp)
+        }
+      }
+      if (tracked && tracked.reference === switchedRef) {
+        const emailParam = trackEmail.trim() ? `&email=${encodeURIComponent(trackEmail.trim())}` : ''
+        const phoneParam = trackPhoneLast4.trim() ? `&phoneLast4=${encodeURIComponent(trackPhoneLast4.trim())}` : ''
+        const refreshed = await api<{ application: any }>(`/api/admissions?ref=${encodeURIComponent(switchedRef)}${emailParam}${phoneParam}`).catch(() => null)
+        if (refreshed?.application) setTracked(refreshed.application)
+      }
+    } catch (err: any) {
+      toast({ title: 'تعذر التحويل حالياً', description: err?.message || 'حاول مرة أخرى', variant: 'destructive' })
+    } finally {
+      setSwitchBusy(false)
+    }
+  }
+
   const track = async (e?: React.FormEvent) => {
     e?.preventDefault()
     setTracking(true)
@@ -714,7 +806,7 @@ export function ApplyView() {
 
   const renderAdmissionStatusCard = (app: any) => {
     const isStudyApp = app.isStudyProgram !== false
-    const baseStatus = statusLabelFor(app.status, app.statusLabel || app.status)
+    const baseStatus = statusLabelFor(app)
     const status = !isStudyApp && app.status === 'RESULT_APPROVED'
       ? { text: 'تم اعتماد الخدمة', cls: 'bg-emerald-100 text-emerald-700' }
       : !isStudyApp && app.status === 'CERTIFIED'
@@ -723,29 +815,38 @@ export function ApplyView() {
     const rawInvoices: TrackedInvoice[] = sortInvoicesNewest(Array.isArray(app.payments) ? app.payments : [])
     const tuitionPlan: TrackedTuitionPlan | null = app.tuitionPlan || null
     const hasInstallmentInvoices = rawInvoices.some((p) => p.purpose === 'TUITION_INSTALLMENT')
-    const hasTuitionProgress = isStudyApp && !!tuitionPlan && tuitionPlan.totalTuition > 0 && (tuitionPlan.paidTuition > 0 || hasInstallmentInvoices)
-    const invoices = rawInvoices.filter((p) => !(hasTuitionProgress && p.purpose === 'TUITION' && p.status !== 'PAID'))
-    const unpaid = invoices.filter((p) => p.status !== 'PAID')
-    const applicationFee = unpaid.find((p) => p.purpose === 'APPLICATION_FEE') || null
+    const hasTuitionProgress = isStudyApp && !!tuitionPlan && tuitionPlan.totalTuition > 0 && (tuitionPlan.paidTuition > 0 || hasInstallmentInvoices || app.hasPaidRefund === true)
+    const invoices = rawInvoices.filter((p) => !(hasTuitionProgress && p.purpose === 'TUITION' && !isSettledInvoice(p)))
+    const unpaid = invoices.filter((p) => !isSettledInvoice(p))
+    const feeInvoice = unpaid.find((p) => p.purpose === 'APPLICATION_FEE') || null
     const installmentPayable = unpaid.find((p) => p.purpose === 'TUITION_INSTALLMENT') || null
     const fullTuitionPayable = hasTuitionProgress ? null : (unpaid.find((p) => p.purpose === 'TUITION') || null)
     const tuition = installmentPayable || fullTuitionPayable || unpaid.find((p) => p.purpose !== 'APPLICATION_FEE') || null
-    const payable = app.status === 'AWAITING_TUITION' ? tuition : app.status === 'AWAITING_FEE' ? applicationFee : (tuition || applicationFee)
-    const isStudyFinalActive = isStudyApp && ['SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED', 'CERTIFIED'].includes(app.status)
+    const payable = app.status === 'AWAITING_TUITION' ? tuition : app.status === 'AWAITING_FEE' ? feeInvoice : (tuition || feeInvoice)
+    const reservedSeat = isStudyApp && app.cohortRegistration === 'RESERVED'
+    const waitingPreparation = isStudyApp && app.cohortRegistration === 'WAITING_PREPARATION'
+    const waitingForPlanReview = isStudyApp && app.cohortRegistration === 'PLAN_DISABLED'
+    const isStudyFinalActive = isStudyApp && !reservedSeat && !waitingPreparation && ['SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED', 'CERTIFIED'].includes(app.status)
     const isServiceApproved = !isStudyApp && ['RESULT_APPROVED', 'CERTIFIED'].includes(app.status)
     const tuitionSummaryActive = hasTuitionProgress && !!tuitionPlan && tuitionPlan.totalTuition > 0
     const tuitionTotal = Number(tuitionPlan?.totalTuition || 0)
     const tuitionPaid = Number(tuitionPlan?.paidTuition || 0)
     const tuitionRemaining = Number(tuitionPlan?.remainingTuition || 0)
     const canCreateRemainingInvoice = tuitionSummaryActive && !installmentPayable && tuitionRemaining > 0 && app.id
-    const headline = app.status === 'DOCUMENTS_NEED_REPLACEMENT'
+    const headline = waitingForPlanReview
+      ? 'بانتظار مراجعة التسجيل المؤجل'
+      : reservedSeat
+      ? 'حُجز لك مقعد انتظار'
+      : waitingPreparation && app.status === 'AWAITING_TUITION'
+      ? 'مسجل في مسار المحاضر البشري — بانتظار التجهيز وإطلاق الدفعة'
+      : app.status === 'DOCUMENTS_NEED_REPLACEMENT'
       ? 'مطلوب استبدال مستندات قبل متابعة الطلب'
       : app.status === 'AWAITING_TUITION'
         ? 'تمت الموافقة المبدئية على طلبك'
         : app.status === 'UNDER_REVIEW'
           ? (isStudyApp ? 'طلبك قيد دراسة الإدارة' : 'طلب الخدمة قيد مراجعة الإدارة')
           : app.status === 'AWAITING_FEE'
-            ? `تم استلام طلبك — بانتظار رسوم التقديم (${applicationFee}$)`
+            ? `تم استلام طلبك — ${baseStatus.text}`
             : isStudyFinalActive && isStudyApp
               ? 'تم تفعيل قيدك الدراسي'
               : isServiceApproved
@@ -777,8 +878,48 @@ export function ApplyView() {
               <p><b className="text-[#0f2b46]">{isStudyApp ? 'البرنامج' : 'الخدمة'}:</b> {app.program}</p>
               <p><b className="text-[#0f2b46]">تاريخ الطلب:</b> {app.createdAt ? new Date(app.createdAt).toLocaleDateString('ar-EG') : '—'}</p>
               {isStudyApp ? <p><b className="text-[#0f2b46]">المشرف:</b> {app.supervisorName || 'لم يعين بعد'}</p> : <p><b className="text-[#0f2b46]">نوع الطلب:</b> خدمة عابرة</p>}
+              {isStudyApp && (app.studyModeLabel || app.studyModeChoice) && (
+                <p className="sm:col-span-2">
+                  <b className="text-[#0f2b46]">آلية الدراسة:</b> {app.studyModeLabel || studyModeLabelAr(app.studyModeChoice)}
+                  {app.studyModeSwitchedAt ? ' (تم التحويل مجاناً)' : ''}
+                </p>
+              )}
             </div>
           </div>
+
+          {app.canSwitchToAiSelfStudy && (
+            <div className="mt-4 flex flex-col gap-3 rounded-2xl border border-sky-200 bg-sky-50/70 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="text-xs leading-6 text-sky-950">
+                <p className="font-black text-[#0f2b46]">هل ترغب في البدء الفوري دون انتظار الدفعة البشرية؟</p>
+                <p className="mt-0.5 font-semibold">يمكنك التحويل مجاناً (0$) إلى مسار الدراسة بالذكاء الاصطناعي والاحتفاظ بكامل مدفوعاتك، قبل إطلاق الدفعة فقط.</p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setSwitchDialogApp(app)}
+                className="shrink-0 border-[#0f2b46] font-extrabold text-[#0f2b46] hover:bg-[#0f2b46] hover:text-[#f5f0e1]"
+              >
+                التحويل مجاناً إلى الذكاء الاصطناعي
+              </Button>
+            </div>
+          )}
+
+          {app.canResumeAiActivation && (
+            <div className="mt-4 flex flex-col gap-3 rounded-2xl border border-amber-200 bg-amber-50/80 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="text-xs leading-6 text-amber-950">
+                <p className="font-black text-[#0f2b46]">تم حفظ التحويل للدراسة بالذكاء الاصطناعي — بانتظار إكمال التفعيل</p>
+                <p className="mt-0.5 font-semibold">تم تحرير مقعد الانتظار وحفظ مسارك المجاني؛ اضغط لاستكمال التفعيل دون أي رسوم.</p>
+              </div>
+              <Button
+                type="button"
+                disabled={switchBusy}
+                onClick={() => void confirmSwitchToAi(app)}
+                className="shrink-0 bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c]"
+              >
+                {switchBusy ? 'جارٍ التفعيل…' : 'استكمال تفعيل الدراسة بالذكاء الاصطناعي'}
+              </Button>
+            </div>
+          )}
 
           {replacementRequest && (
             <div className="mt-5 rounded-2xl border border-red-200 bg-red-50 p-4">
@@ -837,7 +978,7 @@ export function ApplyView() {
             </div>
           )}
 
-          {app.status === 'AWAITING_TUITION' && (
+          {app.status === 'AWAITING_TUITION' && !app.cohortRegistration && (
             <div className="mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-bold leading-7 text-emerald-800">
               <CheckCircle2 className="ml-1 inline h-5 w-5" />
               مبروك، تمت الموافقة على طلبك بعد دراسة الملف. الخطوة التالية هي سداد الرسوم الدراسية لاستكمال التسجيل النهائي وفتح البرنامج والكتب والاختبارات.
@@ -856,7 +997,7 @@ export function ApplyView() {
                     لا يُحسب المتبقي من الفاتورة الأصلية إذا تم السداد على دفعات؛ يتم احتسابه من إجمالي الرسوم ناقص الدفعات المسددة.
                   </p>
                 </div>
-                {installmentPayable ? (
+                {waitingForPlanReview ? null : installmentPayable ? (
                   <Button
                     onClick={() => openStudentPayments(installmentPayable.invoiceNo)}
                     className="bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]"
@@ -875,7 +1016,7 @@ export function ApplyView() {
             </div>
           )}
 
-          {payable && !(tuitionSummaryActive && ['TUITION', 'TUITION_INSTALLMENT'].includes(payable.purpose)) && (
+          {!waitingForPlanReview && payable && !(tuitionSummaryActive && ['TUITION', 'TUITION_INSTALLMENT'].includes(payable.purpose)) && (
             <div className="mt-5 flex flex-col gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <p className="text-sm font-black text-[#0f2b46]">{payable.description}</p>
@@ -912,14 +1053,14 @@ export function ApplyView() {
             <div className="mt-5 space-y-2">
               <h3 className="text-sm font-black text-[#0f2b46]">فواتير الطلب</h3>
               {invoices.map((inv) => (
-                <div key={inv.invoiceNo} className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 ${inv.status === 'PAID' ? 'border-emerald-200 bg-emerald-50/50' : 'border-amber-200 bg-amber-50/50'}`}>
+                <div key={inv.invoiceNo} className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 ${isSettledInvoice(inv) ? 'border-emerald-200 bg-emerald-50/50' : 'border-amber-200 bg-amber-50/50'}`}>
                   <div>
                     <p className="text-xs font-black text-[#0f2b46]">{inv.description}</p>
                     <p className="mt-1 font-mono text-[10px] font-bold text-slate-500" dir="ltr">{inv.invoiceNo}</p>
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="text-sm font-black text-[#0f2b46]">{inv.amount}$</span>
-                    <Badge className={inv.status === 'PAID' ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : 'bg-amber-100 text-amber-700 hover:bg-amber-100'}>{inv.status === 'PAID' ? 'مسددة' : 'بانتظار السداد'}</Badge>
+                    <Badge className={isSettledInvoice(inv) ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : 'bg-amber-100 text-amber-700 hover:bg-amber-100'}>{invoiceStatusLabel(inv.status)}</Badge>
                   </div>
                 </div>
               ))}
@@ -944,7 +1085,7 @@ export function ApplyView() {
         </Badge>
         <h1 className="text-2xl font-black text-[#0f2b46] sm:text-3xl">تقديم طلب برنامج دراسي أو خدمة مهنية</h1>
         <p className="mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-slate-600">
-          اختر المسار المناسب: البرامج الدراسية تفتح بوابة الطالب بعد القبول والسداد، أما الخدمات العابرة فتُدار كطلب خدمة وتظهر مخرجاتها في بوابة العميل.
+          تابع طلب البرنامج الدراسي من بوابة الطالب. في البرامج المؤجّلة تبدأ الدراسة عند إطلاق الدفعة. تظهر مخرجات الخدمات المهنية في بوابة العميل.
         </p>
       </div>
 
@@ -1011,7 +1152,7 @@ export function ApplyView() {
                     </div>
                     <div className="grid gap-2">
                       {recentApplications.map((app: any) => {
-                        const status = statusLabelFor(app.status, app.statusLabel || app.status)
+                        const status = statusLabelFor(app)
                         return (
                           <div key={app.reference} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-xs">
                             <div className="min-w-0">
@@ -1163,6 +1304,114 @@ export function ApplyView() {
                         </div>
                       )}
 
+                      {!isServiceRequest && selectedProgram && (
+                        <div className="space-y-3 rounded-xl border border-[#0f2b46]/15 bg-slate-50/70 p-4" data-testid="study-mode-selector">
+                          <div>
+                            <Label className="text-xs font-black text-[#0f2b46]">اختر آلية الدراسة *</Label>
+                            <p className="mt-0.5 text-[11px] font-bold text-slate-500">اختر المسار المناسب لك — بنفس الرسوم الدراسية للبرنامج.</p>
+                          </div>
+                          <div className="grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="اختر آلية الدراسة">
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={studyModeChoice === STUDENT_STUDY_MODES.AI_SELF_STUDY}
+                              onClick={() => setStudyModeChoice(STUDENT_STUDY_MODES.AI_SELF_STUDY)}
+                              className={`min-w-0 rounded-xl border-2 p-3.5 text-right transition ${
+                                studyModeChoice === STUDENT_STUDY_MODES.AI_SELF_STUDY
+                                  ? 'border-[#0f2b46] bg-white shadow-sm ring-2 ring-[#c9a227]/40'
+                                  : 'border-slate-200 bg-white/70 hover:border-slate-300'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-black text-[#0f2b46]">الدراسة بالذكاء الاصطناعي</span>
+                                <span className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${studyModeChoice === STUDENT_STUDY_MODES.AI_SELF_STUDY ? 'border-[#0f2b46] bg-[#0f2b46] text-[#e0b83a]' : 'border-slate-300'}`}>
+                                  {studyModeChoice === STUDENT_STUDY_MODES.AI_SELF_STUDY ? '✓' : ''}
+                                </span>
+                              </div>
+                              <p className="mt-1.5 text-[11px] font-bold leading-5 text-slate-600">
+                                ابدأ الدراسة فوراً بعد استيفاء شروط القبول والسداد عبر الكتب المعتمدة والمشرف الذكي، بنفس الرسوم الدراسية.
+                              </p>
+                            </button>
+
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={studyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER}
+                              onClick={() => setStudyModeChoice(STUDENT_STUDY_MODES.HUMAN_LECTURER)}
+                              className={`min-w-0 rounded-xl border-2 p-3.5 text-right transition ${
+                                studyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER
+                                  ? 'border-[#0f2b46] bg-white shadow-sm ring-2 ring-[#c9a227]/40'
+                                  : 'border-slate-200 bg-white/70 hover:border-slate-300'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-black text-[#0f2b46]">الدراسة بمحاضر بشري</span>
+                                <span className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${studyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER ? 'border-[#0f2b46] bg-[#0f2b46] text-[#e0b83a]' : 'border-slate-300'}`}>
+                                  {studyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER ? '✓' : ''}
+                                </span>
+                              </div>
+                              <p className="mt-1.5 text-[11px] font-bold leading-5 text-slate-600">
+                                تتبع خطة محاضر بشري ودفعة معتمدة، ولا تبدأ المدة الدراسية قبل إطلاق الدفعة، بنفس الرسوم الدراسية.
+                              </p>
+                            </button>
+                          </div>
+
+                          {studyModeChoice === STUDENT_STUDY_MODES.HUMAN_LECTURER && (
+                            selectedProgram.humanTrackStatus?.planReady && selectedProgram.humanTrackStatus?.cohortReady ? (
+                              <div role="status" data-testid="human-track-ready-notice" className="space-y-1.5 rounded-xl border border-emerald-300 bg-emerald-50/90 p-3.5 text-xs text-emerald-950">
+                                <p className="font-black text-emerald-900">حالة مسار المحاضر البشري في هذا البرنامج</p>
+                                <div className="flex flex-wrap gap-2 text-[11px] font-bold">
+                                  <Badge className="bg-emerald-700 text-white hover:bg-emerald-700">الخطة معتمدة</Badge>
+                                  <Badge className="bg-white text-emerald-900 hover:bg-white">المشرف الأكاديمي معيّن</Badge>
+                                  <Badge className="bg-white text-emerald-900 hover:bg-white">
+                                    الموعد المعتمد للدفعة: {selectedProgram.humanTrackStatus.scheduledStartAt ? new Date(selectedProgram.humanTrackStatus.scheduledStartAt).toLocaleDateString('ar-EG') : 'لم يُحدد الموعد بعد'}
+                                  </Badge>
+                                  {selectedProgram.humanTrackStatus.availableSeats != null && (
+                                    <Badge className="bg-white text-emerald-900 hover:bg-white">
+                                      المقاعد المتاحة في دفعة قيد التجميع: {selectedProgram.humanTrackStatus.availableSeats}
+                                    </Badge>
+                                  )}
+                                </div>
+                                <p className="text-[11px] font-bold leading-5 text-emerald-900">
+                                  الموعد المعروض يخص دفعة أُغلق باب الإضافة إليها، ولا يعني حجز مقعد فيها.
+                                </p>
+                                <p className="text-[11px] font-bold leading-5 text-emerald-900">{DEFERRED_STUDY_NOTICE}</p>
+                              </div>
+                            ) : (
+                              <div role="status" data-testid="human-track-wait-notice" className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
+                                <p className="text-sm font-black text-amber-900">{HUMAN_WAIT_INLINE_NOTICE.title}</p>
+                                {selectedProgram.humanTrackStatus?.planReady && (
+                                  <div className="flex flex-wrap gap-2 text-[11px] font-bold">
+                                    <Badge className="bg-amber-800 text-white hover:bg-amber-800">
+                                      الخطة معتمدة — {selectedProgram.humanTrackStatus.cohortStatus === 'COLLECTING' || selectedProgram.humanTrackStatus.cohortStatus === 'RECOMMENDED' ? 'الدفعة قيد التجميع ولم يُعتمد موعد البدء بعد' : 'بانتظار جدولة الدفعة'}
+                                    </Badge>
+                                    {selectedProgram.humanTrackStatus.availableSeats != null && (
+                                      <Badge className="bg-white text-amber-950 hover:bg-white">
+                                        المقاعد المتاحة: {selectedProgram.humanTrackStatus.availableSeats}
+                                      </Badge>
+                                    )}
+                                  </div>
+                                )}
+                                <p className="font-bold leading-6 text-amber-950">{HUMAN_WAIT_INLINE_NOTICE.body}</p>
+                                <div className="flex flex-wrap items-center gap-2 pt-1">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    onClick={() => setStudyModeChoice(STUDENT_STUDY_MODES.AI_SELF_STUDY)}
+                                    className="bg-[#0f2b46] text-xs font-extrabold text-[#f5f0e1] hover:bg-[#12365c]"
+                                  >
+                                    اختيار الدراسة بالذكاء الاصطناعي
+                                  </Button>
+                                  <span className="text-[11px] font-extrabold text-amber-900">
+                                    أو الاستمرار بالتسجيل بمحاضر بشري والانتظار دون بدء المدة الدراسية
+                                  </span>
+                                </div>
+                              </div>
+                            )
+                          )}
+                        </div>
+                      )}
+
                       {selectedProgramId && <ScholarshipProgramNotice programId={selectedProgramId} />}
 
                       {selectedFlow ? (
@@ -1299,12 +1548,37 @@ export function ApplyView() {
                         <div className="mt-1 text-base font-black text-[#0f2b46]">{tracked.fullName}</div>
                         <div className="text-xs font-semibold text-slate-600">{tracked.program}</div>
                       </div>
-                      <span className={`rounded-full px-4 py-1.5 text-xs font-black ${statusLabelFor(tracked.status, tracked.statusLabel || tracked.status).cls}`}>
-                        {statusLabelFor(tracked.status, tracked.statusLabel || tracked.status).text}
+                      <span className={`rounded-full px-4 py-1.5 text-xs font-black ${statusLabelFor(tracked).cls}`}>
+                        {statusLabelFor(tracked).text}
                       </span>
                     </div>
+                    {tracked.studyModeLabel && <p className="mt-2 text-xs font-bold text-[#0f2b46]">آلية الدراسة: {tracked.studyModeLabel}{tracked.studyModeSwitchedAt ? ' (تم التحويل مجاناً)' : ''}</p>}
                     {tracked.supervisorName && <p className="mt-2 text-xs font-bold text-purple-600">المشرف الأكاديمي: {tracked.supervisorName}</p>}
                     {tracked.nextAction && <p className="mt-3 rounded-xl bg-white/70 p-3 text-xs font-bold leading-6 text-[#5c4d1a]">الخطوة التالية: {tracked.nextAction}</p>}
+                    {!tracked.publicTracking && tracked.tuitionPlan && tracked.tuitionPlan.totalTuition > 0 && (
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#c9a227]/30 bg-white/90 p-3 text-xs font-bold text-[#0f2b46]">
+                        <span>سعر البرنامج: {tracked.tuitionPlan.totalTuition}$ — المسدد: {tracked.tuitionPlan.paidTuition}$ — المتبقي: {tracked.tuitionPlan.remainingTuition}$</span>
+                        {tracked.tuitionPlan.remainingTuition > 0 && tracked.cohortRegistration !== 'PLAN_DISABLED' && (
+                          <Button size="sm" onClick={() => openStudentPayments()} className="bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]">
+                            <CreditCard className="ml-1 h-3.5 w-3.5" /> بوابة الدفعات
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                    {!tracked.publicTracking && tracked.canSwitchToAiSelfStudy && (
+                      <div className="mt-3">
+                        <Button type="button" size="sm" variant="outline" onClick={() => setSwitchDialogApp(tracked)} className="border-[#0f2b46] text-xs font-extrabold text-[#0f2b46]">
+                          التحويل مجاناً إلى الدراسة بالذكاء الاصطناعي
+                        </Button>
+                      </div>
+                    )}
+                    {!tracked.publicTracking && tracked.canResumeAiActivation && (
+                      <div className="mt-3">
+                        <Button type="button" size="sm" disabled={switchBusy} onClick={() => void confirmSwitchToAi(tracked)} className="bg-[#0f2b46] text-xs font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
+                          {switchBusy ? 'جارٍ التفعيل…' : 'استكمال تفعيل الدراسة بالذكاء الاصطناعي'}
+                        </Button>
+                      </div>
+                    )}
                     {tracked.publicTracking && (
                       <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-bold leading-6 text-amber-800">
                         هذه نتيجة تتبع عامة ومحجوبة لحماية بيانات صاحب الطلب. أدخل البريد الإلكتروني المسجل وآخر 4 أرقام من الهاتف معاً ثم اضغط بحث لعرض التفاصيل، أو سجّل الدخول بحساب الطالب.
@@ -1316,15 +1590,15 @@ export function ApplyView() {
                     <div className="space-y-2">
                       <h3 className="text-sm font-black text-[#0f2b46]">فواتير الطلب</h3>
                       {sortInvoicesNewest(tracked.payments).map((inv: TrackedInvoice) => (
-                        <div key={inv.invoiceNo} className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5 ${inv.status === 'PAID' ? 'border-emerald-200 bg-emerald-50/50' : 'border-amber-200 bg-amber-50/50'}`}>
+                        <div key={inv.invoiceNo} className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5 ${isSettledInvoice(inv) ? 'border-emerald-200 bg-emerald-50/50' : 'border-amber-200 bg-amber-50/50'}`}>
                           <div className="min-w-0">
                             <div className="rounded-md bg-[#0f2b46] px-2 py-0.5 font-mono text-[10px] font-bold text-[#e0b83a]" dir="ltr">{inv.invoiceNo}</div>
                             <p className="mt-1 text-xs font-black text-[#0f2b46]">{inv.description}</p>
-                            <p className="mt-1 text-[11px] font-bold text-slate-500">{inv.status === 'PAID' ? 'مسددة ✓' : 'بانتظار السداد'}</p>
+                            <p className="mt-1 text-[11px] font-bold text-slate-500">{invoiceStatusLabel(inv.status)}</p>
                           </div>
                           <div className="flex items-center gap-3">
                             <span className="text-base font-black text-[#0f2b46]">{inv.amount}$</span>
-                            {inv.status === 'UNPAID' && (
+                            {inv.status === 'UNPAID' && tracked.cohortRegistration !== 'PLAN_DISABLED' && (
                               <Button size="sm" onClick={() => openStudentPayments(inv.invoiceNo)} className="bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]">
                                 <CreditCard className="ml-1 h-3.5 w-3.5" /> ادفع من بوابة الطالب
                               </Button>
@@ -1340,6 +1614,24 @@ export function ApplyView() {
           </Card>
         </TabsContent>
       </Tabs>
+
+      <Dialog open={Boolean(switchDialogApp)} onOpenChange={(open) => { if (!open && !switchBusy) setSwitchDialogApp(null) }}>
+        <DialogContent className="max-w-md" dir="rtl">
+          <DialogHeader>
+            <DialogTitle className="text-right font-black text-[#0f2b46]">تأكيد التحويل المجاني إلى الدراسة بالذكاء الاصطناعي</DialogTitle>
+            <DialogDescription className="text-right text-xs leading-6 text-slate-600">
+              سيتم تحويل طلبك ({switchDialogApp?.reference}) في برنامج «{switchDialogApp?.program}» مجاناً بالكامل (بدون أي رسوم نقل أو تأجيل) من مسار المحاضر البشري إلى مسار الدراسة بالذكاء الاصطناعي، مع تحرير مقعد الانتظار والاحتفاظ بكامل مدفوعاتك ومنحك. لا يمكن التحويل العكسي بعد التنفيذ.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" disabled={switchBusy} onClick={() => setSwitchDialogApp(null)}>تراجع</Button>
+            <Button type="button" disabled={switchBusy} onClick={() => void confirmSwitchToAi()} className="bg-[#0f2b46] font-extrabold text-[#f5f0e1] hover:bg-[#12365c]">
+              {switchBusy ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : null}
+              تأكيد التحويل المجاني
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <div className="mx-auto mt-8 max-w-3xl rounded-xl border border-[#0f2b46]/10 bg-white p-4 text-xs leading-relaxed text-slate-500">
         <Info className="ml-1 inline h-4 w-4 text-[#c9a227]" />

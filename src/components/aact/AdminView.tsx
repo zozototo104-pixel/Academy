@@ -68,6 +68,7 @@ const AdminAITab = dynamic(() => loadAdminAIModule().then((m) => m.AdminAITab), 
 const AdminSystemTab = dynamic(() => loadAdminSystemModule().then((m) => m.AdminSystemTab), { ssr: false, loading: AdminTabLoader })
 const AdminRulesTab = dynamic(() => loadAdminRulesModule().then((m) => m.AdminRulesTab), { ssr: false, loading: AdminTabLoader })
 const AdminQualityTab = dynamic(() => loadAdminQualityModule().then((m) => m.AdminQualityTab), { ssr: false, loading: AdminTabLoader })
+const LearningPlansWorkspace = dynamic(() => import('@/components/aact/LearningPlansWorkspace').then(m => m.LearningPlansWorkspace), { ssr: false, loading: AdminTabLoader })
 const AdminSupervisorsTab = dynamic(() => loadAdminSupervisorsModule().then((m) => m.AdminSupervisorsTab), { ssr: false, loading: AdminTabLoader })
 const AdminWhatsAppInboxTab = dynamic(() => loadAdminWhatsAppInboxModule().then((m) => m.AdminWhatsAppInboxTab), { ssr: false, loading: AdminTabLoader })
 const AdminRepresentativesTab = dynamic(() => loadAdminRepresentativesModule(), { ssr: false, loading: AdminTabLoader })
@@ -492,7 +493,7 @@ export function AdminView() {
   const searchParams = useSearchParams()
   const allowedAdminTabs = useMemo(() => new Set([
     'admissions', 'service-requests', 'rules', 'students', 'supervisors', 'agents',
-    'representatives', 'books', 'knowledge-ai-repair', 'study-schedule', 'quality', 'attempts',
+    'representatives', 'books', 'knowledge-ai-repair', 'study-schedule', 'quality', 'learning-plans', 'attempts',
     'grading-review', 'thesis', 'ai', 'comprehensive-exams', 'finance', 'certs', 'legacy-graduates',
     'system', 'announcements', 'lectures', 'meetings', 'ai-stage-profiles', 'ai-monitoring',
     'settings', 'admins', 'audit', 'messages', 'admin-messages',
@@ -1306,6 +1307,12 @@ export function AdminView() {
                 <Badge className={isStudyAdmission ? 'bg-[#0f2b46] text-[#e0b83a] hover:bg-[#0f2b46]' : 'bg-purple-100 text-purple-700 hover:bg-purple-100'}>
                   {a.requestLabel || (isStudyAdmission ? 'طلب التحاق دراسي' : 'طلب خدمة مهنية')}
                 </Badge>
+                {isStudyAdmission && (a as any).studyModeChoice && (
+                  <Badge className={(a as any).studyModeChoice === 'HUMAN_LECTURER' ? 'bg-amber-100 text-amber-800 hover:bg-amber-100' : 'bg-sky-100 text-sky-800 hover:bg-sky-100'}>
+                    {(a as any).studyModeLabel || ((a as any).studyModeChoice === 'HUMAN_LECTURER' ? 'الدراسة بمحاضر بشري' : 'الدراسة بالذكاء الاصطناعي')}
+                    {(a as any).studyModeSwitchedAt ? ' (محوّل)' : ''}
+                  </Badge>
+                )}
                 {missingDocumentLabels.length > 0 && (
                   <Badge className="bg-red-100 text-red-700 hover:bg-red-100">ناقص: {missingDocumentLabels.join('، ')}</Badge>
                 )}
@@ -2097,6 +2104,7 @@ export function AdminView() {
               <TabsTrigger value="knowledge-ai-repair" className="gap-1 text-[10px] font-bold sm:text-xs">تصحيح المعرفة بالذكاء</TabsTrigger>
               <TabsTrigger value="study-schedule" className="gap-1 text-[10px] font-bold sm:text-xs">جدول الدراسة</TabsTrigger>
               <TabsTrigger value="quality" className="gap-1 text-[10px] font-bold sm:text-xs">مركز الجودة</TabsTrigger>
+              <TabsTrigger value="learning-plans" className="gap-1 text-[10px] font-bold sm:text-xs">الخطط والدفعات الدراسية</TabsTrigger>
               <TabsTrigger value="attempts" className="gap-1 text-[10px] font-bold sm:text-xs">نتائج الامتحانات</TabsTrigger>
               <TabsTrigger value="grading-review" className="gap-1 text-[10px] font-bold sm:text-xs">مراجعة التصحيح</TabsTrigger>
               <TabsTrigger value="thesis" className="gap-1 text-[10px] font-bold sm:text-xs">أبحاث التخرج والمناقشات</TabsTrigger>
@@ -2750,6 +2758,9 @@ export function AdminView() {
         {/* مركز الجودة الأكاديمي الداخلي */}
         <TabsContent value="quality">
           <AdminQualityTab />
+        </TabsContent>
+        <TabsContent value="learning-plans" className="w-full min-w-0 max-w-full overflow-x-hidden">
+          <LearningPlansWorkspace surface="admin" />
         </TabsContent>
 
         {/* 12.1: سجل المشرف الذكي — متاح للمشرف البشري والإدارة */}

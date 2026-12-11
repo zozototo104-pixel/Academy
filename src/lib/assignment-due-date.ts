@@ -83,6 +83,11 @@ export function assignmentWindow(args: {
   return { opensAt: enrolledAt, dueAt: null, mode: 'NONE' }
 }
 
+// A renewal can extend the displayed deadline, never shorten it.
+export function assignmentDueAtWithRenewal(dueAt: Date | null, validUntil?: Date | null): Date | null {
+  return validUntil && (!dueAt || validUntil > dueAt) ? validUntil : dueAt
+}
+
 // Historical two-argument callers retain this compatibility function.
 export function assignmentDueAt(
   enrolledAt: Date,

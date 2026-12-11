@@ -1,14 +1,20 @@
+import { hasCurrentBankVerifierVerdict } from '@/lib/question-bank-review-provenance'
+import { assertCurrentBookKnowledgeSources, currentBookChunkSource, currentBookKnowledgeForStudy } from '@/lib/book-knowledge-source-scope'
 import type { QuestionBankItem } from '@prisma/client'
 import { db } from '@/lib/db'
 import { validateLiteralEvidence } from '@/lib/evidence-validator'
 import { isDuplicateQuestionIdea } from '@/lib/question-bank-diversity'
 import { ensureQuestionBankGenerationJob, runQuestionBankGenerationJobStep } from '@/lib/question-bank-job'
 import { textAiCompleteJson } from '@/lib/text-ai'
+import { programExamAllowsCognitiveSkill } from '@/lib/program-exam-bank-policy'
+import { DISTRACTOR_RATIONALE_CONSISTENCY_RULE } from '@/lib/distractor-rationale-consistency'
+import { lockProgramExamAssembly, programExamBankId, staleDraftQuestionSourceCount } from '@/lib/program-exam-current-book-scope'
+
+export const PROGRAM_EXAM_BACKFILL_SYSTEM_PROMPT = `أنت مدقق أكاديمي. أعد JSON فقط. لا تغير نص السؤال أو الخيارات أو الإجابة الصحيحة. املأ فقط difficulty من EASY/MEDIUM/ADVANCED و cognitiveSkill من UNDERSTAND/APPLY/ANALYZE/EVALUATE و correctRationale من الدليل. للأسئلة الموضوعية أعط distractorRationales مختصرة لكل خيار خاطئ، وفي صح/خطأ سبباً واحداً لعكس الإجابة. ${DISTRACTOR_RATIONALE_CONSISTENCY_RULE}`
 
 export const PROGRAM_EXAM_TARGET = 80
 export type ExamQuestionType = 'MCQ' | 'TF' | 'SHORT' | 'ESSAY'
 const TYPES: ExamQuestionType[] = ['MCQ', 'TF', 'SHORT', 'ESSAY']
-const SKILLS = new Set(['UNDERSTAND', 'APPLY', 'ANALYZE', 'EVALUATE'])
 const DIFFICULTIES = new Set(['EASY', 'MEDIUM', 'ADVANCED'])
 
 type ExamUnit = { id: string; title: string; semester: number; sourceBookId: string | null; chunkStartIndex: number | null; chunkEndIndex: number | null }
@@ -28,19 +34,11 @@ function distribution(category?: string | null): Record<ExamQuestionType, number
   if (category === 'ACCREDITATION' || category === 'INTL_CERT') return { MCQ: 30, TF: 16, SHORT: 16, ESSAY: 5 }
   return { MCQ: 20, TF: 12, SHORT: 10, ESSAY: 8 }
 }
-function verificationAccepted(item: QuestionBankItem) {
-  try {
-    const notes: unknown = JSON.parse(item.reviewNotes || '{}')
-    if (!notes || typeof notes !== 'object') return false
-    const verifier = (notes as { verifier?: { provider?: string; model?: string; verifiedAt?: string; pending?: boolean } }).verifier
-    return Boolean(verifier?.provider && verifier.model && verifier.verifiedAt && !verifier.pending)
-  } catch { return false }
-}
 function qualified(item: QuestionBankItem, source: { excerpt: string | null; bookId: string | null; chunkText: string }) {
   if (!item.knowledgeItemId || !source.bookId || item.bookId !== source.bookId || item.generatedBy !== 'AI') return false
   if (item.status !== 'APPROVED' || !array(item.qualityFlags).includes('SOURCE_GROUNDED')) return false
-  if (!verificationAccepted(item) || !item.sourceEvidence || !item.sourceLocator || !item.correctRationale) return false
-  if (!SKILLS.has(item.cognitiveSkill || '') || !DIFFICULTIES.has(item.difficulty || '')) return false
+  if (!hasCurrentBankVerifierVerdict(item) || !item.sourceEvidence || !item.sourceLocator || !item.correctRationale) return false
+  if (!programExamAllowsCognitiveSkill(item.cognitiveSkill) || !DIFFICULTIES.has(item.difficulty || '')) return false
   if (!TYPES.includes(item.type as ExamQuestionType) || !item.text?.trim()) return false
   if (!source.excerpt || !source.chunkText || !validateLiteralEvidence({ evidence: source.excerpt, sourceText: source.chunkText }).ok) return false
   if (!validateLiteralEvidence({ evidence: item.sourceEvidence, sourceText: source.chunkText }).ok) return false
@@ -59,11 +57,11 @@ function qualified(item: QuestionBankItem, source: { excerpt: string | null; boo
 async function loadUnitPools(programId: string, units: ExamUnit[]): Promise<UnitPool[]> {
   return Promise.all(units.map(async (unit) => {
     if (!unit.sourceBookId || unit.chunkStartIndex == null || unit.chunkEndIndex == null) return { unit, candidates: [], sources: [], scopeReady: false, pendingReviewCount: 0 }
-    const chunks = await db.bookChunk.findMany({ where: { bookId: unit.sourceBookId, status: { not: 'FAILED' }, index: { gte: unit.chunkStartIndex, lte: unit.chunkEndIndex } }, select: { id: true, text: true } })
+    const chunks = await db.bookChunk.findMany({ where: { bookId: unit.sourceBookId, book: currentBookChunkSource, status: { not: 'FAILED' }, index: { gte: unit.chunkStartIndex, lte: unit.chunkEndIndex } }, select: { id: true, text: true } })
     if (!chunks.length) return { unit, candidates: [], sources: [], scopeReady: false, pendingReviewCount: 0 }
     const chunkTextById = new Map(chunks.map((chunk) => [chunk.id, chunk.text]))
     const sources = await db.bookKnowledgeItem.findMany({
-      where: { programId, kbVersion: 2, chunkId: { in: chunks.map((chunk) => chunk.id) }, category: { notIn: ['QUESTION_SEED', 'LEGACY'] } },
+      where: { programId, kbVersion: 2, AND: [currentBookKnowledgeForStudy], chunkId: { in: chunks.map((chunk) => chunk.id) }, category: { notIn: ['QUESTION_SEED', 'LEGACY'] } },
       select: { id: true, bookId: true, chunkId: true, excerpt: true, title: true, pageStart: true, pageEnd: true },
     })
     if (!sources.length) return { unit, candidates: [], sources: [], scopeReady: false, pendingReviewCount: 0 }
@@ -109,10 +107,6 @@ function toQuestion(examId: string, order: number, candidate: Candidate) {
   }
 }
 
-function bankIdFromFlags(value: string | null | undefined): string | null {
-  return array(value).find((flag) => flag.startsWith('QUESTION_BANK_ITEM_ID:'))?.slice('QUESTION_BANK_ITEM_ID:'.length) || null
-}
-
 function isMissing(value: string | null | undefined) {
   return !String(value || '').trim()
 }
@@ -156,7 +150,7 @@ function parseAiBackfill(raw: string): AcademicBackfillRow[] {
       return [{
         id,
         difficulty: DIFFICULTIES.has(difficulty) ? difficulty : undefined,
-        cognitiveSkill: SKILLS.has(cognitiveSkill) ? cognitiveSkill : undefined,
+        cognitiveSkill: programExamAllowsCognitiveSkill(cognitiveSkill) ? cognitiveSkill : undefined,
         correctRationale: String(item.correctRationale || '').trim().slice(0, 1000) || undefined,
         distractorRationales,
       }]
@@ -202,7 +196,7 @@ export function __testQualifiedQuestionBankItemForProgramExamForTests(overrides:
 
 export async function syncProgramExamQuestionsFromBank(examId: string) {
   const questions = await db.programQuestion.findMany({ where: { examId, status: { not: 'REJECTED' } }, select: { id: true, qualityFlags: true, knowledgeItemId: true, sourceBookTitle: true, sourceLocator: true, sourceEvidence: true, cognitiveSkill: true, difficulty: true, correctRationale: true, distractorRationales: true } })
-  const bankIds = [...new Set(questions.map((q) => bankIdFromFlags(q.qualityFlags)).filter((id): id is string => Boolean(id)))]
+  const bankIds = [...new Set(questions.map((q) => programExamBankId(q.qualityFlags)).filter((id): id is string => Boolean(id)))]
   const bankItems = bankIds.length ? await db.questionBankItem.findMany({ where: { id: { in: bankIds } } }) : []
   const bankById = new Map(bankItems.map((item) => [item.id, item]))
   const knowledgeIds = [...new Set([
@@ -215,7 +209,7 @@ export async function syncProgramExamQuestionsFromBank(examId: string) {
   const bookTitles = new Map(books.map((book) => [book.id, book.title]))
   let filled = 0
   for (const question of questions) {
-    const bankId = bankIdFromFlags(question.qualityFlags)
+    const bankId = programExamBankId(question.qualityFlags)
     const bank = bankId ? bankById.get(bankId) : null
     const knowledgeId = bank?.knowledgeItemId || question.knowledgeItemId
     const knowledgeItem = knowledgeId ? knowledgeById.get(knowledgeId) : null
@@ -289,7 +283,7 @@ export async function backfillProgramExamAcademicFields(examId: string, options:
         batchesRun += 1
         const raw = await textAiCompleteJson({
           taskLevel: 'ACADEMIC_CRITICAL',
-          system: 'أنت مدقق أكاديمي. أعد JSON فقط. لا تغير نص السؤال أو الخيارات أو الإجابة الصحيحة. املأ فقط difficulty من EASY/MEDIUM/ADVANCED و cognitiveSkill من UNDERSTAND/APPLY/ANALYZE/EVALUATE و correctRationale من الدليل. للأسئلة الموضوعية أعط distractorRationales مختصرة لكل خيار خاطئ، وفي صح/خطأ سبباً واحداً لعكس الإجابة.',
+          system: PROGRAM_EXAM_BACKFILL_SYSTEM_PROMPT,
           history: [{ role: 'user', text: JSON.stringify({ questions: payload }) }],
           maxOutputTokens: 6000,
           deadlineMs,
@@ -342,11 +336,11 @@ export async function advanceProgramExamFromVerifiedBank(examId: string, options
   const maxPerUnit = Math.ceil(PROGRAM_EXAM_TARGET / units.length)
   const result = await db.$transaction(async (tx) => {
     // Repeated admin clicks and cron ticks cannot pick the same bank item simultaneously.
-    await tx.$queryRaw`SELECT 1 AS acquired FROM pg_advisory_xact_lock(472918, hashtext(${examId}))`
+    await lockProgramExamAssembly(tx, examId)
     const currentExam = await tx.programExam.findUnique({ where: { id: examId }, select: { status: true } })
     const existing = await tx.programQuestion.findMany({ where: { examId }, select: { text: true, type: true, status: true, order: true, points: true, knowledgeItemId: true, qualityFlags: true, sourceEvidence: true, sourceBookTitle: true, sourceLocator: true } })
     const active = existing.filter((question) => question.status !== 'REJECTED')
-    if (currentExam?.status !== 'GENERATING') return { questionCount: active.length, inserted: 0, done: currentExam?.status === 'REVIEW', status: currentExam?.status || 'REVIEW', byType: {} as Record<string, number>, byUnit: {} as Record<string, number> }
+    if (currentExam?.status !== 'GENERATING') return { questionCount: active.length, inserted: 0, done: currentExam?.status === 'REVIEW', status: currentExam?.status || 'REVIEW', byType: {} as Record<string, number>, byUnit: {} as Record<string, number>, sourceBlocked: false, sourceNote: null }
     const byType: Record<string, number> = Object.fromEntries(TYPES.map((type) => [type, active.filter((q) => q.type === type).length]))
     const byUnit: Record<string, number> = Object.fromEntries(units.map((unit) => [unit.id, 0]))
     const seenBankIds = new Set(active.flatMap((q) => array(q.qualityFlags).filter((flag) => flag.startsWith('QUESTION_BANK_ITEM_ID:')).map((flag) => flag.slice('QUESTION_BANK_ITEM_ID:'.length))))
@@ -379,7 +373,23 @@ export async function advanceProgramExamFromVerifiedBank(examId: string, options
       byType[next.item.type] = (byType[next.item.type] || 0) + 1
       byUnit[next.unitId] = (byUnit[next.unitId] || 0) + 1
     }
+    const stale = await staleDraftQuestionSourceCount(
+      tx, exam.programId, exam.semester, active,
+      taken.flatMap(({ item }) => item.bookId ? [item.bookId] : []),
+      new Set(pools.flatMap(pool => pool.sources.map(source => source.id))),
+    )
+    if (stale > 0) {
+      const sourceNote = `توقف الاستكمال: ${stale} من الأسئلة المحفوظة مرتبطة بمصدر كتاب سابق أو غير صالح. راجعها وارفض غير الموثق منها ثم استكمل من المصدر الحالي؛ لم تُحذف الأسئلة.`
+      const paused = await tx.programExam.updateMany({ where: { id: examId, status: 'GENERATING' }, data: { status: 'PAUSED', errorNote: sourceNote } })
+      const current = paused.count ? 'PAUSED' : (await tx.programExam.findUnique({ where: { id: examId }, select: { status: true } }))?.status || 'PAUSED'
+      return { questionCount: active.length, inserted: 0, done: current === 'REVIEW' || current === 'READY', status: current,
+        byType: Object.fromEntries(TYPES.map(type => [type, active.filter(q => q.type === type).length])), byUnit: {},
+        sourceBlocked: true, sourceNote: paused.count ? sourceNote : null }
+    }
     if (taken.length) {
+      const sourceBookByItem = new Map(pools.flatMap(pool => pool.sources.map(source => [source.id, source.bookId] as const)))
+      await assertCurrentBookKnowledgeSources(tx, exam.programId, taken.flatMap(({ item }) => item.knowledgeItemId
+        ? [{ knowledgeItemId: item.knowledgeItemId, bookId: sourceBookByItem.get(item.knowledgeItemId) ?? null }] : []))
       const firstOrder = Math.max(0, ...existing.map((q) => q.order)) + 1
       await tx.programQuestion.createMany({ data: taken.map((candidate, index) => toQuestion(examId, firstOrder + index, candidate)) })
       await tx.questionBankItem.updateMany({ where: { id: { in: taken.map((candidate) => candidate.item.id) } }, data: { usageCount: { increment: 1 } } })
@@ -403,14 +413,14 @@ export async function advanceProgramExamFromVerifiedBank(examId: string, options
       : `مستمر: ${questionCount}/${PROGRAM_EXAM_TARGET} سؤال معتمد؛ بانتظار أسئلة موثقة إضافية من بنك المعرفة V2. ${pendingReviewNote} ${pools.filter((p) => !p.scopeReady).map((p) => p.unit.title).slice(0, 3).join('، ')}`.slice(0, 1000)
     const points = active.reduce((total, q) => total + q.points, 0) + taken.length * 2
     await tx.programExam.updateMany({ where: programExamAutoStatusUpdateWhere(examId), data: { status, errorNote: note, totalPoints: points, durationMin: Math.max(120, Math.min(240, questionCount * 2)), booksUsed: 'بنك الأسئلة الموثق من نصوص الكتب وبنك المعرفة V2' } })
-    return { questionCount, inserted: taken.length, done: complete, status, byType, byUnit }
+    return { questionCount, inserted: taken.length, done: complete, status, byType, byUnit, sourceBlocked: false, sourceNote: null }
   }, { maxWait: 15_000, timeout: 20_000 })
 
-  await syncProgramExamQuestionsFromBank(examId)
-  if (result.done || result.questionCount >= PROGRAM_EXAM_TARGET) await backfillProgramExamAcademicFields(examId)
+  if (!result.sourceBlocked) await syncProgramExamQuestionsFromBank(examId)
+  if (!result.sourceBlocked && (result.done || result.questionCount >= PROGRAM_EXAM_TARGET)) await backfillProgramExamAcademicFields(examId)
 
   let jobId: string | null = null
-  let errorNote: string | null = null
+  let errorNote: string | null = result.sourceNote
   if (!result.done && result.status === 'GENERATING') {
     const scoped = pools.filter((pool) => pool.scopeReady)
     if (!scoped.length) {

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { bookSourceConflictMessage, prepareBookSourceUpdate, StagedBookSource } from '@/lib/book-source-revision'
 import { requireAdmin } from '@/lib/auth'
 import { audit } from '@/lib/notify'
 import { validateAdmissionFileSignature } from '@/lib/file-signature'
@@ -24,6 +25,7 @@ function cleanMime(value: unknown) {
 }
 
 export async function POST(req: NextRequest) {
+  const staged = new StagedBookSource()
   try {
     const admin = await requireAdmin()
     const body = await req.json().catch(() => null) as any
@@ -89,15 +91,17 @@ export async function POST(req: NextRequest) {
           mimeType,
           namespace: `books/${book.program.slug || book.program.id}`,
         })
+        staged.track(stored.key, book.storageKey)
       } catch (error) {
         return NextResponse.json({ error: storageErrorMessage(error) }, { status: 500 })
       }
 
       const updated = await db.$transaction(async (tx) => {
+        const sourceUpdate = await prepareBookSourceUpdate(tx, book, admin, { changed: true, replacingFile: true, kind: 'FILE', extractedText: null })
         await tx.bookChunk.deleteMany({ where: { bookId } })
         await tx.bookKnowledgeItem.deleteMany({ where: { bookId, kbVersion: 2 } })
         await tx.bookReadJob.deleteMany({ where: { bookId } })
-        return tx.book.update({
+        return staged.readyToCommit(tx.book.update({
           where: { id: bookId },
           data: {
             fileName,
@@ -107,11 +111,13 @@ export async function POST(req: NextRequest) {
             storageProvider: stored.provider,
             storageKey: stored.key,
             fileUrl: stored.url,
+            ...sourceUpdate,
             linkReadStatus: 'FILE_UPLOADED',
             linkReadNote: 'تم حفظ ملف الكتاب عبر رفع مجزأ آمن في التخزين الخارجي. اضغط بناء/تحديث بنك المعرفة ليتم التحليل والاستخراج.',
           },
-        })
-      })
+        }))
+      }, { isolationLevel: 'Serializable' })
+      staged.didCommit()
 
       await db.bookUploadChunk.deleteMany({ where: { bookId, uploadId } }).catch(() => {})
       // ملف الكتاب السابق يُحذف من التخزين بعد تثبيت النسخة الجديدة —
@@ -190,7 +196,10 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ ok: true, index, total })
   } catch (e: any) {
+    await staged.discardIfRolledBack(e)
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
+    const conflict = bookSourceConflictMessage(e)
+    if (conflict) return NextResponse.json({ error: conflict }, { status: 409 })
     console.error('book chunk upload error:', e)
     return NextResponse.json({ error: 'تعذر رفع جزء من ملف الكتاب' }, { status: 500 })
   }

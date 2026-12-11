@@ -149,6 +149,22 @@ describe('listFollowUpBoard', () => {
     expect(b.needsIntervention).toBe(false)
   })
 
+  test('deferred enrolment starts at zero, uses newer activity, and does not change legacy rows',async()=>{
+    const member=(date:Date)=>[{cohort:{programId:'p1',activatedAt:date}}]
+    boardEnrollments=[
+      enrollmentRow('user-A',{id:'launch',createdAt:NOW,cohortMemberships:member(NOW),followUpCount:0}),
+      enrollmentRow('user-A',{id:'waiting',createdAt:new Date(NOW.getTime()+DAY),cohortMemberships:member(new Date(NOW.getTime()+DAY))}),
+      enrollmentRow('user-A',{id:'after-launch',createdAt:daysAgo(2),cohortMemberships:member(daysAgo(2)),followUpCount:0}),
+      enrollmentRow('user-A',{id:'after-activity',createdAt:daysAgo(10),cohortMemberships:member(daysAgo(10))}),
+      enrollmentRow('user-A',{id:'legacy',createdAt:NOW,cohortMemberships:[{cohort:{programId:'p1',activatedAt:null}}]}),
+    ]
+    const rows=await listFollowUpBoard()
+    expect(rows.find(r=>r.enrollmentId==='launch')?.daysAbsent).toBe(0)
+    expect(rows.some(r=>r.enrollmentId==='waiting')).toBe(false)
+    expect(rows.find(r=>r.enrollmentId==='after-launch')?.daysAbsent).toBe(2)
+    expect(rows.find(r=>r.enrollmentId==='after-activity')?.daysAbsent).toBe(5)
+    expect(rows.find(r=>r.enrollmentId==='legacy')?.daysAbsent).toBe(5)
+  })
   test('restricts to the given user ids when scoped (supervisor use)', async () => {
     boardEnrollments = [enrollmentRow('user-A')]
     const rows = await listFollowUpBoard({ userIds: ['user-A'] })

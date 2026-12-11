@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, mock, test } from 'bun:test'
 import { NextRequest } from 'next/server'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { legacyRegenerationBook, lockRegenerationSource, matchesRegenerationSource } from '../helpers/book-regeneration-source'
 
 // Repair-first async link (PR #212): a damaged unit whose sources are
 // garbled defers (HTTP 202) with a UnitRegenerationIntent while the book
@@ -13,10 +14,10 @@ import { join } from 'node:path'
 
 const cleanText = 'الأصول المتداولة هي الأصول التي يتوقع تحويلها إلى نقد خلال سنة مالية واحدة، وتشمل النقدية والمخزون والذمم المدينة التي تتحول إلى نقد خلال دورة التشغيل العادية للمنشأة. '.repeat(4)
 const garbledPage = ('□ '.repeat(300) + 'א ב ג K W J □ '.repeat(60)).repeat(2)
-const cleanChunk = (index: number) => ({ id: `chunk-${index}`, bookId: 'book-1', index, pageStart: index * 2 + 1, pageEnd: index * 2 + 2, headingPath: 'الباب الأول', text: cleanText, contentHash: `hash-${index}`, status: 'ANALYZED' })
-const garbledChunk = (index: number) => ({ id: `chunk-${index}`, bookId: 'book-1', index, pageStart: index * 2 + 1, pageEnd: index * 2 + 2, headingPath: 'الباب الأول', text: garbledPage, contentHash: `hash-${index}`, status: 'ANALYZED' })
+const cleanChunk = (index: number) => ({ id: `chunk-${index}`, bookId: 'book-1', programId: 'prog-1', index, pageStart: index * 2 + 1, pageEnd: index * 2 + 2, headingPath: 'الباب الأول', text: cleanText, contentHash: `hash-${index}`, status: 'ANALYZED' })
+const garbledChunk = (index: number) => ({ id: `chunk-${index}`, bookId: 'book-1', programId: 'prog-1', index, pageStart: index * 2 + 1, pageEnd: index * 2 + 2, headingPath: 'الباب الأول', text: garbledPage, contentHash: `hash-${index}`, status: 'ANALYZED' })
 const cleanItem = (id: string, chunkId: string) => ({
-  id, category: 'CONCEPT', bookId: 'book-1', kbVersion: 2,
+  id, category: 'CONCEPT', bookId: 'book-1', programId: 'prog-1', kbVersion: 2,
   title: 'الأصول المتداولة',
   summary: 'الأصول المتداولة هي الأصول التي يتوقع تحويلها إلى نقد خلال سنة مالية واحدة.',
   excerpt: 'تشمل الأصول المتداولة النقدية والمخزون والذمم المدينة التي تتحول إلى نقد خلال دورة التشغيل العادية للمنشأة.',
@@ -63,7 +64,7 @@ function resetState() {
   intents = []
   repairJobs = []
   book = {
-    id: 'book-1', programId: 'prog-1', title: 'كتاب المحاسبة',
+    ...legacyRegenerationBook, title: 'كتاب المحاسبة',
     storageProvider: 'local', storageKey: 'book-1.pdf', fileUrl: null, data: null, mimeType: 'application/pdf',
   }
 }
@@ -109,7 +110,9 @@ function stamp(row: any) {
 }
 
 const fakeDb: any = {
+  $queryRaw: lockRegenerationSource,
   unit: {
+    findFirst: async ({ where }: any) => units.find((u) => matches(u, where)) ?? null,
     findUnique: async ({ where }: any) => {
       const row = units.find((u) => matches(u, where))
       return row ? { ...row, program: { ...row.program } } : null
@@ -117,14 +120,15 @@ const fakeDb: any = {
   },
   book: {
     findUnique: async ({ where }: any) => (book && matches(book, where) ? { ...book } : null),
+    findFirst: async ({ where }: any) => (book && matches(book, where) ? { ...book } : null),
   },
   bookChunk: {
     findMany: async ({ where, orderBy }: any) =>
-      sortRows(chunks.filter((c) => matches(c, where)).map((c) => ({ ...c })), orderBy ?? { index: 'asc' }),
+      sortRows(chunks.filter((c) => matchesRegenerationSource(c, where, book)).map((c) => ({ ...c })), orderBy ?? { index: 'asc' }),
     findUnique: async ({ where }: any) => chunks.find((c) => matches(c, where)) || null,
   },
   bookKnowledgeItem: {
-    findMany: async ({ where }: any) => knowledge.filter((k) => matches(k, where)).map((k) => ({ ...k })),
+    findMany: async ({ where }: any) => knowledge.filter((k) => matchesRegenerationSource(k, where, book)).map((k) => ({ ...k })),
     findUnique: async ({ where }: any) => knowledge.find((k) => matches(k, where)) || null,
   },
   unitGenerationJob: {
@@ -311,6 +315,28 @@ describe('202 deferral (repair first, never skip, never refuse early)', () => {
     expect(res.data.draft).toBeTruthy()
     expect(repairJobs).toHaveLength(0)
     expect(intents).toHaveLength(0)
+    expect(geminiCalls).toBe(1)
+  })
+
+  test('switching the tracked book to a link never sends the old PDF chunks to regeneration', async () => {
+    chunks = [cleanChunk(0), cleanChunk(1)]
+    book.progressiveSourceRevision = 'source-revision-fixture'
+    book.progressiveSourceKind = 'LINK'
+    const res = await postRegenerate()
+    expect(res.data.error).toBe('UNIT_SOURCE_CHUNKS_REQUIRED')
+    expect(drafts).toHaveLength(0)
+    expect(repairJobs).toHaveLength(0)
+    expect(geminiCalls).toBe(0)
+  })
+
+  test('a tracked file still regenerates a draft from its current chunks', async () => {
+    chunks = [cleanChunk(0), cleanChunk(1)]
+    book.progressiveSourceRevision = 'source-revision-fixture'
+    book.progressiveSourceKind = 'FILE'
+    const res = await postRegenerate()
+    expect(res.status).toBe(200)
+    expect(res.data.draft.sourceKnowledgeIds).toEqual(['item-clean'])
+    expect(drafts).toHaveLength(1)
     expect(geminiCalls).toBe(1)
   })
 

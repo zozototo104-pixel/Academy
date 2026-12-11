@@ -114,7 +114,7 @@ describe('حراس نصية للمسارات', () => {
   test('تفاصيل المراجعة: كل أنواع الأسئلة ظاهرة وقابلة لإعادة التصحيح الحتمي', () => {
     const route = read('src/app/api/admin/attempts-review/route.ts')
     const unitDetail = route.slice(route.indexOf('async function unitDetail'), route.indexOf('async function programDetail'))
-    const programDetail = route.slice(route.indexOf('async function programDetail'), route.indexOf('async function readinessForProgramAttempt'))
+    const programDetail = route.slice(route.indexOf('async function programDetail'), route.indexOf('async function ensureNeedsReview'))
     for (const detail of [unitDetail, programDetail]) {
       expect(detail).toContain('questionType')
       expect(detail).not.toContain("['ESSAY', 'SHORT']")

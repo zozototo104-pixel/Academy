@@ -1,3 +1,5 @@
+import { lectureUsesZoom } from './zoom-room'
+
 // Pure lecture-domain logic for the student side: no database or environment
 // access here, so every rule stays unit-testable in isolation.
 
@@ -44,6 +46,7 @@ type SessionWithSeries = SessionTimes & {
   description: string | null
   deliveryMode: string
   provider: string
+  meetingUrl?: string | null
   series: {
     programId: string
     unitId: string | null
@@ -71,6 +74,7 @@ export function toPublicSession(session: SessionWithSeries, now: Date = new Date
     timezone: session.series.timezone,
     deliveryMode: session.deliveryMode,
     provider: session.provider,
+    zoomInAcademy: lectureUsesZoom(session.provider, session.meetingUrl),
     status: deriveEffectiveStatus(session, now),
     canJoin: session.deliveryMode === 'EXTERNAL_LINK' && isJoinWindowOpen(session, now),
     joinOpensAt: joinOpensAt(session).toISOString(),
@@ -78,3 +82,13 @@ export function toPublicSession(session: SessionWithSeries, now: Date = new Date
 }
 
 export type PublicSession = ReturnType<typeof toPublicSession>
+
+export type StudentAttendanceStatus = 'PRESENT' | 'ABSENT' | 'JOINED' | null
+
+// A link click records JOINED, not presence. No row (or no confirmation)
+// is not an absence. Only consume the caller's user-filtered relation.
+export function studentAttendanceStatus(row?: { status: string; confirmedAt: Date | null }): StudentAttendanceStatus {
+  if (row?.status === 'JOINED') return 'JOINED'
+  if (row?.confirmedAt && (row.status === 'PRESENT' || row.status === 'ABSENT')) return row.status
+  return null
+}
