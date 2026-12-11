@@ -169,22 +169,6 @@ export async function ensureActiveLearningStudent() {
 
   const completedUnitIds = await ensurePassedUnitAttempts(student.id, program.id, 'partial')
 
-  await db.enrollment.upsert({
-    where: { userId_programId: { userId: student.id, programId: program.id } },
-    update: {
-      status: 'ACTIVE',
-      completedUnits: JSON.stringify(completedUnitIds),
-      finalScore: null,
-      certificateNo: null,
-    },
-    create: {
-      userId: student.id,
-      programId: program.id,
-      status: 'ACTIVE',
-      completedUnits: JSON.stringify(completedUnitIds),
-    },
-  })
-
   const reference = 'AACT-2026-DEMO-STUDY'
   const approvedAt = plusDays(-14)
   const admission = await db.admissionApplication.upsert({
@@ -230,11 +214,30 @@ export async function ensureActiveLearningStudent() {
     },
   })
 
+  // Persist the admission first, and link its synthetic receipt to the enrollment.
+  const enrollment = await db.enrollment.upsert({
+    where: { userId_programId: { userId: student.id, programId: program.id } },
+    update: {
+      status: 'ACTIVE',
+      completedUnits: JSON.stringify(completedUnitIds),
+      finalScore: null,
+      certificateNo: null,
+    },
+    create: {
+      userId: student.id,
+      programId: program.id,
+      status: 'ACTIVE',
+      completedUnits: JSON.stringify(completedUnitIds),
+    },
+    select: { id: true },
+  })
+
   await db.payment.upsert({
     where: { invoiceNo: 'AACT-INV-2026-DEMO-STUDY-APP' },
     update: {
       userId: student.id,
       admissionId: admission.id,
+      enrollmentId: enrollment.id,
       purpose: 'APPLICATION_FEE',
       description: `رسوم تقديم تجريبية مدفوعة لبرنامج ${program.titleAr}`,
       amount: 30,
@@ -249,6 +252,7 @@ export async function ensureActiveLearningStudent() {
     create: {
       userId: student.id,
       admissionId: admission.id,
+      enrollmentId: enrollment.id,
       invoiceNo: 'AACT-INV-2026-DEMO-STUDY-APP',
       purpose: 'APPLICATION_FEE',
       description: `رسوم تقديم تجريبية مدفوعة لبرنامج ${program.titleAr}`,
