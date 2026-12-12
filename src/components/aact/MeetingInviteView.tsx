@@ -360,7 +360,6 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
   const [regWebsite, setRegWebsite] = useState('')
   const [regBusy, setRegBusy] = useState(false)
   const [regError, setRegError] = useState<string | null>(null)
-  const [regDone, setRegDone] = useState(false)
   const autoClaimTried = useRef(false)
 
   const load = useCallback(async () => {
@@ -558,10 +557,17 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
       })
       const d = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(d?.error || 'تعذّر إنشاء الحساب')
-      // نتذكّر هذه الدعوة في هذا المتصفح: بعد تأكيد البريد وتسجيل
-      // الدخول يعود الضيف إلى هنا ويُستلم تأكيده تلقائيًا.
-      if (token) setPendingMeetingInvite(token)
-      setRegDone(true)
+      // الجلسة أُنشئت مع الحساب: نستلم الدعوة بهذا الحساب فورًا
+      // ونعيد تحميل الحالة فتظهر شاشة الاجتماع وزر الدخول مباشرة.
+      const claim = await fetch(basePath, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'claim' }),
+      })
+      const cd = await claim.json().catch(() => ({}))
+      if (!claim.ok) throw new Error(cd?.error || 'تم إنشاء حسابك، لكن تعذّر استلام الدعوة بهذا الحساب.')
+      clearPendingMeetingInvite()
+      await load()
     } catch (e: any) {
       setRegError(e?.message || 'تعذّر إنشاء الحساب')
     } finally {
@@ -860,23 +866,10 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
                 <p className="text-sm font-bold text-[#0f2b46]">انتهى هذا الاجتماع وأُغلق الدخول إليه.</p>
               </div>
             ) : data?.loginRequired ? (
-              regDone ? (
-                <div className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-center">
-                  <MailCheck className="mx-auto h-8 w-8 text-emerald-600" />
-                  <p className="text-sm font-black text-emerald-900">تم إنشاء حسابك — بقيت خطوة واحدة</p>
-                  <p className="text-xs font-semibold leading-relaxed text-emerald-800">
-                    أرسلنا رابط تأكيد إلى بريدك الإلكتروني. افتح بريدك واضغط رابط التأكيد، ثم سجّل الدخول
-                    بكلمة المرور التي اخترتها — وستعود إلى هذا الاجتماع مباشرة ويُؤكَّد حضورك تلقائيًا.
-                  </p>
-                  <Button onClick={goLogin} className="w-full bg-[#0f2b46] py-5 text-sm font-black text-[#f5f0e1] hover:bg-[#12365c]">
-                    <LogIn className="ml-2 h-5 w-5" /> الذهاب لتسجيل الدخول
-                  </Button>
-                </div>
-              ) : (
                 <div className="space-y-3">
                   <p className="text-center text-xs leading-relaxed text-muted-foreground">
                     هذه الدعوة شخصية لك. أنشئ حساب زائر سريعًا هنا — حساب ضيف للاجتماعات فقط، بلا أي حقوق أكاديمية —
-                    ثم أكّد بريدك وسجّل الدخول، وستصل إلى الاجتماع مباشرة.
+                    وستدخل إلى الاجتماع مباشرة، بلا تأكيد بريد.
                   </p>
                   <input
                     value={regName || data?.myInvite?.inviteeName || ''}
@@ -928,7 +921,6 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
                     وستعود إلى هذا الاجتماع مباشرة.
                   </p>
                 </div>
-              )
             ) : data?.level === 'CLAIMABLE' ? (
               <div className="space-y-3">
                 <p className="text-center text-xs leading-relaxed text-muted-foreground">
