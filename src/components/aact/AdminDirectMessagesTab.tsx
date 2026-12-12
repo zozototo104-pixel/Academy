@@ -70,11 +70,12 @@ export function AdminDirectMessagesTab({ initialAdmissionId }: { initialAdmissio
 
   const mountThreadLoadedRef = useRef(false)
   useEffect(() => {
-    void loadList()
+    const first = window.setTimeout(() => { void loadList() }, 0)
     // The summary list, not just the open thread, must reflect incoming replies.
     const refresh = activeId ? null : window.setInterval(() => { void loadList(true) }, 25_000)
     return () => {
       listRequestId.current += 1
+      window.clearTimeout(first)
       if (refresh !== null) window.clearInterval(refresh)
     }
   }, [activeId, loadList])
