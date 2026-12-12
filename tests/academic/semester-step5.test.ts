@@ -29,7 +29,7 @@ mock.module('@/lib/semester-raise', () => ({
   },
 }))
 
-const { raiseGateOf, isGraduationRaiseEligible, materializeDeadlineRaises, enqueueReadyGraduationAdminNotice, reconcileReadyGraduationNotices, listRaisedSemesterReviews } = await import('../../src/lib/semester-decision')
+const { raiseGateOf, isGraduationRaiseEligible, materializeDeadlineRaises, enqueueReadyGraduationAdminNotice, reconcileReadyGraduationNotices, findRaisedSemesterReview, listRaisedSemesterReviews, parseSemesterReviewCursor } = await import('../../src/lib/semester-decision')
 const { matureSemesterRaisesAfterGrading } = await import('../../src/lib/semester-raise-hooks')
 
 describe('raiseGateOf — بوابة الرفع الواحدة', () => {
@@ -359,24 +359,81 @@ describe('listRaisedSemesterReviews — قائمة مراجعة الفصول ا�
   }
   test('طالب خامل انتهت مدة فصله يظهر باسمه وبرنامجه ولو بلا معاملة تخرج', async () => {
     const db = reviewDb([{ enrollmentId: 'enr1', semester: 1, status: 'RAISED', raiseSource: 'DEADLINE', raisedAt: new Date('2026-02-15T00:00:00Z'), scoreAtRaise: null }])
-    const reviews = await listRaisedSemesterReviews(db, { now: new Date('2026-03-01T00:00:00Z') })
+    const { reviews } = await listRaisedSemesterReviews(db, { now: new Date('2026-03-01T00:00:00Z') })
     expect(reviews).toHaveLength(1)
     expect(reviews[0]).toMatchObject({ enrollmentId: 'enr1', semester: 1, studentName: 'طالب خامل', programTitle: 'دبلوم الاختبار', raiseSource: 'DEADLINE' })
   })
   test('من لم تنتهِ مدته ولم يرفع لا يظهر، والمعتمد يختفي من القائمة', async () => {
     const open = reviewDb([], { createdAt: new Date('2026-02-25T00:00:00Z') })
-    expect(await listRaisedSemesterReviews(open, { now: new Date('2026-03-01T00:00:00Z') })).toHaveLength(0)
+    expect((await listRaisedSemesterReviews(open, { now: new Date('2026-03-01T00:00:00Z') })).reviews).toHaveLength(0)
     const approved = reviewDb(
       [{ enrollmentId: 'enr1', semester: 1, status: 'RAISED', raiseSource: 'DEADLINE', raisedAt: new Date(), scoreAtRaise: null }],
       { approvals: [{ enrollmentId: 'enr1', semester: 1 }] },
     )
-    expect(await listRaisedSemesterReviews(approved, { now: new Date('2026-03-01T00:00:00Z') })).toHaveLength(0)
+    expect((await listRaisedSemesterReviews(approved, { now: new Date('2026-03-01T00:00:00Z') })).reviews).toHaveLength(0)
   })
   test('رفع مهلة أعيد فتح فترته بتمديد لا يظهر حتى تنتهي الفترة فعلًا', async () => {
     const db = reviewDb([{ enrollmentId: 'enr1', semester: 1, status: 'RAISED', raiseSource: 'DEADLINE', raisedAt: new Date('2026-02-15T00:00:00Z'), scoreAtRaise: null }])
     db.programExtensionRequest = { findMany: async () => [{ enrollmentId: 'enr1', semester: 1, validUntil: new Date('2026-04-01T00:00:00Z') }] }
-    expect(await listRaisedSemesterReviews(db, { now: new Date('2026-03-01T00:00:00Z') })).toHaveLength(0)
+    expect((await listRaisedSemesterReviews(db, { now: new Date('2026-03-01T00:00:00Z') })).reviews).toHaveLength(0)
   })
+  const sameTime = new Date('2026-02-01T00:00:00Z')
+  const decisions = (count: number) => Array.from({ length: count }, (_, i) => ({
+    id: String(count - i).padStart(4, '0'), enrollmentId: `e${i}`, semester: 1, status: 'RAISED',
+    raiseSource: 'STUDENT', raisedAt: sameTime, scoreAtRaise: 90,
+  }))
+  function pagingDb(rows: ReturnType<typeof decisions>, closed: number) {
+    const { db, enrollment } = sweepWorld(new Date('2026-01-01T00:00:00Z'))
+    const isAfter = (row: typeof rows[number], where: any) => {
+      if (where.id) return row.raisedAt === null && row.id < where.id.lt
+      if (!where.OR) return true
+      const marker = where.OR[1]
+      return row.raisedAt === null || row.raisedAt.getTime() < marker.raisedAt.getTime()
+        || (row.raisedAt.getTime() === marker.raisedAt.getTime() && row.id < marker.id.lt)
+    }
+    return {
+      semesterDecision: {
+        findMany: async ({ where, take }: any) => rows.filter(row => row.status === where.status && isAfter(row, where)).slice(0, take),
+        findUnique: async ({ where }: any) => rows.find(row => row.enrollmentId === where.enrollmentId_semester.enrollmentId && row.semester === where.enrollmentId_semester.semester),
+      },
+      enrollment: { findMany: async ({ where }: any) => where.id.in.map((id: string) => ({ ...enrollment, id, userId: id })) },
+      enrollmentSemesterState: { findMany: async () => rows.slice(0, closed) },
+      semesterResultApproval: db.semesterResultApproval,
+      unit: db.unit,
+    }
+  }
+
+  test('finds the older eligible row behind 200 closed records, with identical raise timestamps', async () => {
+    const page = await listRaisedSemesterReviews(pagingDb(decisions(201), 200))
+    expect(page.reviews.map(r => r.enrollmentId)).toEqual(['e200'])
+    expect(page.nextCursor).toBeNull()
+  })
+
+  test('uses the eligible boundary without dropping or duplicating rows across pages', async () => {
+    const db = pagingDb(decisions(207), 200)
+    const first = await listRaisedSemesterReviews(db, { limit: 3 })
+    expect(first.reviews.map(r => r.enrollmentId)).toEqual(['e200', 'e201', 'e202'])
+    const cursor = parseSemesterReviewCursor(first.nextCursor)
+    expect(cursor).not.toBeNull()
+    const second = await listRaisedSemesterReviews(db, { limit: 3, cursor })
+    expect(second.reviews.map(r => r.enrollmentId)).toEqual(['e203', 'e204', 'e205'])
+    const last = await listRaisedSemesterReviews(db, { limit: 3, cursor: parseSemesterReviewCursor(second.nextCursor) })
+    expect(last.reviews.map(r => r.enrollmentId)).toEqual(['e206'])
+    expect(last.nextCursor).toBeNull()
+    expect(parseSemesterReviewCursor('broken!')).toBeNull()
+  })
+
+  test('a bounded empty page still continues, and a notification finds its exact eligible row', async () => {
+    const db = pagingDb(decisions(501), 500)
+    const first = await listRaisedSemesterReviews(db)
+    expect(first.reviews).toEqual([])
+    expect(first.nextCursor).not.toBeNull()
+    const next = await listRaisedSemesterReviews(db, { cursor: parseSemesterReviewCursor(first.nextCursor) })
+    expect(next.reviews.map(r => r.enrollmentId)).toEqual(['e500'])
+    expect((await findRaisedSemesterReview(db, 'e500', 1))?.enrollmentId).toBe('e500')
+    expect(await findRaisedSemesterReview(db, 'e10', 1)).toBeNull()
+  })
+
   test('الواجهة والمسار يعرضان القائمة ورابط الإشعار يفتح البطاقة', () => {
     const route = readFileSync(join(import.meta.dir, '..', '..', 'src/app/api/admin/graduation-requests/route.ts'), 'utf8')
     expect(route).toContain('listRaisedSemesterReviews')

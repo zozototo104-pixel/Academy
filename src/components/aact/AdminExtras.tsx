@@ -2695,24 +2695,72 @@ export function AdminCertificatesTab() {
 
   const [gradRequests, setGradRequests] = useState<GraduationRequestItem[]>([])
   const [semesterReviews, setSemesterReviews] = useState<SemesterReviewItem[]>([])
+  const [semesterReviewNextCursor, setSemesterReviewNextCursor] = useState<string | null>(null)
+  const [semesterReviewsUnavailable, setSemesterReviewsUnavailable] = useState(false)
+  const [loadingMoreSemesterReviews, setLoadingMoreSemesterReviews] = useState(false)
   const [highlightedSemesterReview, setHighlightedSemesterReview] = useState<string | null>(null)
+  const [targetSemesterReview, setTargetSemesterReview] = useState<SemesterReviewItem | null>(null)
+  const reviewPageGeneration = useRef(0)
+  const semesterReviewLoadingLock = useRef(false)
+  const reviewKey = (r: SemesterReviewItem) => `${r.enrollmentId}:${r.semester}`
+  const visibleSemesterReviews = targetSemesterReview && reviewKey(targetSemesterReview) === highlightedSemesterReview
+    && !semesterReviews.some(r => reviewKey(r) === highlightedSemesterReview)
+    ? [targetSemesterReview, ...semesterReviews] : semesterReviews
   const [gradLoading, setGradLoading] = useState(true)
   const [gradRefresh, setGradRefresh] = useState(0)
   const [semesterChecks, setSemesterChecks] = useState<Record<string, SemesterCheckState>>({})
 
   useEffect(() => {
     let cancelled = false
+    reviewPageGeneration.current += 1
+    semesterReviewLoadingLock.current = false
+    setLoadingMoreSemesterReviews(false)
     setGradLoading(true)
-    api<{ requests: GraduationRequestItem[]; semesterReviews?: SemesterReviewItem[] }>('/api/admin/graduation-requests')
+    api<{ requests: GraduationRequestItem[]; semesterReviews?: SemesterReviewItem[]; semesterReviewNextCursor?: string | null; semesterReviewsUnavailable?: boolean }>('/api/admin/graduation-requests')
       .then((d) => {
         if (cancelled) return
         setGradRequests(Array.isArray(d.requests) ? d.requests : [])
         setSemesterReviews(Array.isArray(d.semesterReviews) ? d.semesterReviews : [])
+        setSemesterReviewNextCursor(d.semesterReviewNextCursor ?? null)
+        setSemesterReviewsUnavailable(d.semesterReviewsUnavailable === true)
       })
-      .catch(() => { if (!cancelled) { setGradRequests([]); setSemesterReviews([]) } })
+      .catch(() => {
+        if (cancelled) return
+        setGradRequests([])
+        setSemesterReviews([])
+        setSemesterReviewNextCursor(null)
+        setSemesterReviewsUnavailable(true)
+      })
       .finally(() => { if (!cancelled) setGradLoading(false) })
-    return () => { cancelled = true }
+    return () => { cancelled = true; reviewPageGeneration.current += 1 }
   }, [gradRefresh, certRefresh])
+
+  const loadMoreSemesterReviews = async () => {
+    if (!semesterReviewNextCursor || semesterReviewLoadingLock.current || gradLoading) return
+    const generation = reviewPageGeneration.current
+    semesterReviewLoadingLock.current = true
+    setLoadingMoreSemesterReviews(true)
+    try {
+      const d = await api<{ semesterReviews: SemesterReviewItem[]; semesterReviewNextCursor: string | null }>(
+        `/api/admin/graduation-requests?semesterReviewCursor=${encodeURIComponent(semesterReviewNextCursor)}`,
+      )
+      if (generation !== reviewPageGeneration.current) return
+      setSemesterReviews(previous => {
+        const byKey = new Map(previous.map(r => [reviewKey(r), r]))
+        for (const r of d.semesterReviews) byKey.set(reviewKey(r), r)
+        return Array.from(byKey.values())
+      })
+      setSemesterReviewNextCursor(d.semesterReviewNextCursor)
+    } catch {
+      if (generation === reviewPageGeneration.current)
+        toast({ title: 'تعذّر تحميل المزيد من نتائج الفصول', description: 'أعد المحاولة من نفس الصفحة.', variant: 'destructive' })
+    } finally {
+      if (generation === reviewPageGeneration.current) {
+        semesterReviewLoadingLock.current = false
+        setLoadingMoreSemesterReviews(false)
+      }
+    }
+  }
 
   const decideGraduation = async (request: GraduationRequestItem, action: 'APPROVE' | 'REJECT') => {
     let note: string | undefined
@@ -2811,14 +2859,26 @@ export function AdminCertificatesTab() {
     return () => window.removeEventListener('aact-admin-tab', handler as EventListener)
   }, [])
 
+  useEffect(() => {
+    if (!highlightedSemesterReview) return
+    let cancelled = false
+    api<{ semesterReview: SemesterReviewItem | null }>(
+      `/api/admin/graduation-requests?semesterReviewTarget=${encodeURIComponent(highlightedSemesterReview)}`,
+    ).then(d => { if (!cancelled) setTargetSemesterReview(d.semesterReview) })
+      .catch(() => { if (!cancelled) setTargetSemesterReview(null) })
+    return () => { cancelled = true }
+  }, [highlightedSemesterReview, gradRefresh, certRefresh])
+
   const autoOpenedSemesterReview = useRef<string | null>(null)
   useEffect(() => {
     if (!highlightedSemesterReview || autoOpenedSemesterReview.current === highlightedSemesterReview) return
     const target = semesterReviews.find((r) => `${r.enrollmentId}:${r.semester}` === highlightedSemesterReview)
+      ?? (targetSemesterReview && `${targetSemesterReview.enrollmentId}:${targetSemesterReview.semester}` === highlightedSemesterReview
+        ? targetSemesterReview : null)
     if (!target) return
     autoOpenedSemesterReview.current = highlightedSemesterReview
     void loadSemesterCheck(target, target.semester)
-  }, [highlightedSemesterReview, semesterReviews])
+  }, [highlightedSemesterReview, semesterReviews, targetSemesterReview])
 
   const registerGraduationForCandidate = async (candidate: CertificateCandidate) => {
     setBusy(true)
@@ -3354,7 +3414,7 @@ export function AdminCertificatesTab() {
 
       <div role="tablist" aria-label="حالة معاملات الشهادات" className="grid w-full min-w-0 grid-cols-2 gap-2 rounded-2xl border border-slate-200 bg-white p-2">
         <button type="button" role="tab" aria-selected={certificatePhase === 'IN_PROGRESS'} onClick={() => setCertificatePhase('IN_PROGRESS')} className={`min-w-0 rounded-xl px-2 py-3 text-center text-xs font-black sm:text-sm ${certificatePhase === 'IN_PROGRESS' ? 'bg-[#0f2b46] text-white' : 'bg-slate-50 text-[#0f2b46]'}`}>
-          قيد الاستكمال ({gradRequests.filter((r) => r.status !== 'ISSUED').length + semesterReviews.length})
+          قيد الاستكمال ({gradRequests.filter((r) => r.status !== 'ISSUED').length + visibleSemesterReviews.length})
         </button>
         <button type="button" role="tab" aria-selected={certificatePhase === 'COMPLETED'} onClick={() => setCertificatePhase('COMPLETED')} className={`min-w-0 rounded-xl px-2 py-3 text-center text-xs font-black sm:text-sm ${certificatePhase === 'COMPLETED' ? 'bg-[#0f2b46] text-white' : 'bg-slate-50 text-[#0f2b46]'}`}>
           مكتمل / شهادات صادرة ({certTotal})
@@ -3363,7 +3423,7 @@ export function AdminCertificatesTab() {
 
       {certificatePhase === 'IN_PROGRESS' && (
       <>
-      {semesterReviews.length > 0 && (
+      {(visibleSemesterReviews.length > 0 || semesterReviewNextCursor || semesterReviewsUnavailable) && (
       <Card className="w-full min-w-0 overflow-hidden border-teal-300/60 bg-white">
         <CardContent className="min-w-0 space-y-3 p-3 sm:p-4">
           <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
@@ -3371,10 +3431,10 @@ export function AdminCertificatesTab() {
               <h4 className="text-sm font-black text-[#0f2b46]">نتائج فصول مرفوعة للمراجعة</h4>
               <p className="mt-1 text-[11px] font-bold leading-5 text-slate-500">كل فصل رُفعت نتيجته — بطلب الطالب أو بانتهاء مدته — ولم تُعتمد بعد، حتى لو لم يفعل الطالب أي نشاط منذ التسجيل. الاعتماد من زر «اعتماد نتيجة الفصل» بعد فحص الشروط، والخادم يرفض الاعتماد قبل إنهاء تصحيح الأعمال المقدمة والمصادقات.</p>
             </div>
-            <Badge className="bg-teal-100 text-teal-800">{semesterReviews.length} بانتظار المراجعة</Badge>
+            <Badge className="bg-teal-100 text-teal-800">{visibleSemesterReviews.length} نتيجة معروضة</Badge>
           </div>
           <div className="grid gap-3 lg:grid-cols-2">
-            {semesterReviews.map((r) => {
+            {visibleSemesterReviews.map((r) => {
               const key = `${r.enrollmentId}:${r.semester}`
               const chk = semesterChecks[key]
               const highlighted = highlightedSemesterReview === key
@@ -3427,6 +3487,14 @@ export function AdminCertificatesTab() {
               )
             })}
           </div>
+          {semesterReviewsUnavailable && (
+            <Button variant="outline" disabled={gradLoading} onClick={() => setGradRefresh(v => v + 1)}>تعذّر تحميل نتائج الفصول — إعادة المحاولة</Button>
+          )}
+          {semesterReviewNextCursor && (
+            <Button variant="outline" disabled={gradLoading || loadingMoreSemesterReviews} onClick={() => void loadMoreSemesterReviews()}>
+              {loadingMoreSemesterReviews ? 'جارٍ تحميل نتائج الفصول…' : 'عرض المزيد من نتائج الفصول'}
+            </Button>
+          )}
         </CardContent>
       </Card>
       )}

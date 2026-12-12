@@ -327,18 +327,94 @@ export type RaisedSemesterReview = {
   programTitle: string | null
 }
 
+type SemesterReviewDecision = {
+  id: string
+  enrollmentId: string
+  semester: number
+  raiseSource: string | null
+  raisedAt: Date | null
+  scoreAtRaise: number | null
+}
+
+type SemesterReviewCursor = { id: string; raisedAt: number | null }
+const SEMESTER_REVIEW_BATCH = 100
+const SEMESTER_REVIEW_SCAN_LIMIT = 5
+const semesterReviewDecisionFields = {
+  id: true, enrollmentId: true, semester: true, raiseSource: true, raisedAt: true, scoreAtRaise: true,
+} as const
+
+function cursorForReview(row: SemesterReviewDecision): SemesterReviewCursor {
+  return { id: row.id, raisedAt: row.raisedAt ? new Date(row.raisedAt).getTime() : null }
+}
+
+export function parseSemesterReviewCursor(raw: string | null): SemesterReviewCursor | null {
+  if (!raw || raw.length > 256 || !/^[a-zA-Z0-9_-]+$/.test(raw)) return null
+  try {
+    const value = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'))
+    if (typeof value?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(value.id)) return null
+    if (value.raisedAt !== null && (!Number.isSafeInteger(value.raisedAt) || Math.abs(value.raisedAt) > 8.64e15)) return null
+    return { id: value.id, raisedAt: value.raisedAt }
+  } catch { return null }
+}
+
+function encodeSemesterReviewCursor(row: SemesterReviewDecision): string {
+  return Buffer.from(JSON.stringify(cursorForReview(row))).toString('base64url')
+}
+
+function semesterReviewAfter(cursor: SemesterReviewCursor) {
+  if (cursor.raisedAt === null) return { raisedAt: null, id: { lt: cursor.id } }
+  const raisedAt = new Date(cursor.raisedAt)
+  return { OR: [{ raisedAt: { lt: raisedAt } }, { raisedAt, id: { lt: cursor.id } }, { raisedAt: null }] }
+}
+
 export async function listRaisedSemesterReviews(
   client: AnyClient,
-  input: { now?: Date; limit?: number } = {},
-): Promise<RaisedSemesterReview[]> {
-  if (!SEMESTER_DECISION_ACTIVE || !client?.semesterDecision?.findMany) return []
+  input: { now?: Date; limit?: number; cursor?: SemesterReviewCursor | null } = {},
+): Promise<{ reviews: RaisedSemesterReview[]; nextCursor: string | null }> {
+  const reviews: RaisedSemesterReview[] = []
+  if (!SEMESTER_DECISION_ACTIVE || !client?.semesterDecision?.findMany) return { reviews, nextCursor: null }
   const now = input.now ?? new Date()
-  const decisions: any[] = await client.semesterDecision.findMany({
-    where: { status: 'RAISED' },
-    orderBy: { raisedAt: 'desc' },
-    take: Math.min(Math.max(input.limit ?? 200, 1), 500),
-    select: { enrollmentId: true, semester: true, raiseSource: true, raisedAt: true, scoreAtRaise: true },
+  const limit = Math.min(Math.max(input.limit ?? 25, 1), 100)
+  let cursor = input.cursor ?? null
+  let last: SemesterReviewDecision | undefined
+  for (let i = 0; i < SEMESTER_REVIEW_SCAN_LIMIT; i++) {
+    const decisions: SemesterReviewDecision[] = await client.semesterDecision.findMany({
+      where: { status: 'RAISED', ...(cursor ? semesterReviewAfter(cursor) : {}) },
+      orderBy: [{ raisedAt: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],
+      take: SEMESTER_REVIEW_BATCH,
+      select: semesterReviewDecisionFields,
+    })
+    const eligible = await eligibleSemesterReviews(client, decisions, now)
+    const byKey = new Map(eligible.map(r => [`${r.enrollmentId}:${r.semester}`, r]))
+    for (const decision of decisions) {
+      const review = byKey.get(`${decision.enrollmentId}:${decision.semester}`)
+      if (!review) continue
+      if (reviews.length === limit && last) return { reviews, nextCursor: encodeSemesterReviewCursor(last) }
+      reviews.push(review)
+      last = decision
+    }
+    if (decisions.length < SEMESTER_REVIEW_BATCH) return { reviews, nextCursor: null }
+    const end = decisions[decisions.length - 1]
+    cursor = cursorForReview(end)
+    // Advance even through a fully filtered batch; the next page never starts
+    // over at the same closed/approved/renewed records.
+    if (i === SEMESTER_REVIEW_SCAN_LIMIT - 1) return { reviews, nextCursor: encodeSemesterReviewCursor(end) }
+  }
+  return { reviews, nextCursor: null }
+}
+
+export async function findRaisedSemesterReview(client: AnyClient, enrollmentId: string, semester: number, now = new Date()) {
+  if (!SEMESTER_DECISION_ACTIVE || !client?.semesterDecision?.findUnique) return null
+  const row = await client.semesterDecision.findUnique({
+    where: { enrollmentId_semester: { enrollmentId, semester } },
+    select: { ...semesterReviewDecisionFields, status: true },
   })
+  if (row?.status !== 'RAISED') return null
+  const [review] = await eligibleSemesterReviews(client, [row], now)
+  return review ?? null
+}
+
+async function eligibleSemesterReviews(client: AnyClient, decisions: SemesterReviewDecision[], now: Date): Promise<RaisedSemesterReview[]> {
   if (!decisions.length) return []
   const enrollmentIds = [...new Set(decisions.map((d) => d.enrollmentId))]
   const enrollments: any[] = await client.enrollment.findMany({
