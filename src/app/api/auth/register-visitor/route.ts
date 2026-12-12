@@ -1,14 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { destroySession, hashPassword } from '@/lib/auth'
-import { emailVerifyAccount } from '@/lib/mailer'
-import { createEmailVerificationToken, emailVerificationUrl } from '@/lib/email-verification'
+import { createSession, destroySession, hashPassword } from '@/lib/auth'
 import { checkDatabaseRateLimit, clientIpFromHeaders, rateLimitHeaders } from '@/lib/rate-limit'
 import { normalizePhone, validatePhone } from '@/lib/admission-validation'
 
 // تسجيل حساب زائر (VISITOR) — لمدعوّي قاعة الاجتماعات من خارج المنصة.
 // نفس حمايات التسجيل العادي (مصدر نفس الموقع، ترويسة النموذج،
-// فخ العسل، حدود المحاولات) ونفس تحقق البريد، لكن الدور زائر حصرًا:
+// فخ العسل، حدود المحاولات)، لكن بلا تأكيد بريد وبجلسة فورية:
+// ضيف الاجتماع يدخل قاعته بنفس خطوة إنشاء الحساب. الدور زائر حصرًا:
 // لا يصبح طالبًا أبدًا، ولا يكتسب أي حق أكاديمي، ولا تُربط به أي
 // سجلات طلابية بالبريد (الربط التلقائي مقصور على الطلاب الموثّقين).
 
@@ -92,7 +91,6 @@ export async function POST(req: NextRequest) {
 
     await destroySession().catch(() => null)
 
-    const verification = createEmailVerificationToken()
     let user
     try {
       user = await db.user.create({
@@ -102,9 +100,6 @@ export async function POST(req: NextRequest) {
           password: await hashPassword(password),
           phone: phoneValue ? normalizePhone(phoneValue) || null : null,
           role: 'VISITOR',
-          emailVerificationTokenHash: verification.tokenHash,
-          emailVerificationExpiresAt: verification.expiresAt,
-          emailVerificationSentAt: new Date(),
         },
       })
     } catch (e: any) {
@@ -114,15 +109,13 @@ export async function POST(req: NextRequest) {
       throw e
     }
 
-    const verificationSent = await emailVerifyAccount(user.email, user.name, emailVerificationUrl(req, verification.token)).catch(() => false)
+    // جلسة فورية: لا تأكيد بريد ولا تسجيل دخول منفصل لضيف الاجتماع.
+    await createSession(user.id)
 
     return NextResponse.json({
       user: { id: user.id, name: user.name, email: user.email, role: user.role },
-      requiresEmailVerification: true,
-      verificationEmailSent: verificationSent,
-      message: verificationSent
-        ? 'تم إنشاء حساب الزائر. أرسلنا لك رابط تأكيد البريد الإلكتروني — أكّد بريدك ثم سجّل الدخول وارجع إلى رابط الدعوة.'
-        : 'تم إنشاء الحساب، لكن تعذر إرسال بريد التأكيد. جرّب تسجيل الدخول لاحقاً لإعادة الإرسال.',
+      requiresEmailVerification: false,
+      message: 'تم إنشاء حسابك ودخولك مباشرة — يمكنك الآن الدخول إلى الاجتماع.',
     })
   } catch (e) {
     console.error('Visitor register error:', e)
