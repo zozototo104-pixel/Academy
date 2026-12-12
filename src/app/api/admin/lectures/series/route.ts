@@ -35,7 +35,7 @@ const createSeriesSchema = z.object({
   timezone: z.string().refine(isValidTimeZone, 'منطقة زمنية غير صالحة'),
   durationMin: z.number().int().min(5).max(600),
   deliveryMode: z.enum(['EXTERNAL_LINK', 'RECORDED_ONLY']).default('EXTERNAL_LINK'),
-  provider: z.enum(['ZOOM', 'MEET', 'TEAMS', 'OTHER']).default('OTHER'),
+  provider: z.enum(['ZOOM', 'ZOOM_EXTERNAL', 'MEET', 'TEAMS', 'OTHER']).default('OTHER'),
   meetingUrl: z.string().url().max(1000).optional(),
   meetingPasscode: z.string().max(100).optional(),
   recurring: z.boolean().default(false),
@@ -112,7 +112,7 @@ export async function POST(req: NextRequest) {
       if (!unit) return NextResponse.json({ error: 'الوحدة لا تنتمي لهذا البرنامج' }, { status: 400 })
     }
 
-    if (input.deliveryMode === 'EXTERNAL_LINK' && input.meetingUrl) {
+    if (input.deliveryMode === 'EXTERNAL_LINK' && (input.meetingUrl || input.provider === 'ZOOM_EXTERNAL')) {
       const { lectureZoomConfigurationProblem } = await import('@/lib/defense-zoom-sdk')
       const problem = lectureZoomConfigurationProblem(input.meetingUrl, input.meetingPasscode, input.provider ?? 'OTHER')
       if (problem) return NextResponse.json(problem, { status: 400 })

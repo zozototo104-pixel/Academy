@@ -1,6 +1,7 @@
 // Recognize Zoom by its actual host as well as its configured provider.
 // Legacy lectures labelled OTHER must not bypass the embedded-room policy.
 export function lectureUsesZoom(provider: string | null | undefined, raw: string | null | undefined): boolean {
+  if (provider === 'ZOOM_EXTERNAL') return false
   if (provider === 'ZOOM') return true
   try {
     const host = new URL(raw || '').hostname.toLowerCase().replace(/\.$/, '')

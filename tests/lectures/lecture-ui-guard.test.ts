@@ -17,9 +17,12 @@ describe('student lectures UI guards', () => {
     expect(component).toContain('/join')
     expect(component).toContain("method: 'POST'")
     expect(component).toContain('window.open(res.meetingUrl')
-    // All five references still trace to the click-time join response.
-    // Zoom never opens the external fallback; other providers still may.
-    expect((component.match(/meetingUrl/g) ?? []).length).toBe(5)
+    // The external Zoom tab starts blank and only receives the authorized response URL.
+    expect(component).toContain("window.open('about:blank', '_blank')")
+    expect(component).toContain("externalTab.opener = null")
+    expect(component).toContain("res.provider !== 'ZOOM_EXTERNAL'")
+    expect(component).toContain('externalTab.location.replace(res.meetingUrl)')
+    expect(component).not.toMatch(/\bs\.meetingUrl/)
     expect(component).not.toContain('session.meetingUrl')
     expect(component).not.toContain('href={embeddedZoom?.meetingUrl}')
     expect(component).toContain("s.zoomInAcademy === true || s.provider === 'ZOOM'")

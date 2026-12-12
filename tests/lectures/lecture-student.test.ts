@@ -84,6 +84,14 @@ describe('public session projection', () => {
     expect(pub.supervisorName).toBe('المشرف')
   })
 
+  test('external Zoom is explicitly advertised without publishing the invitation', () => {
+    const pub = toPublicSession({ ...session, provider: 'ZOOM_EXTERNAL' } as never, at('2026-10-23T10:05:00Z'))
+    expect(pub.provider).toBe('ZOOM_EXTERNAL')
+    expect(pub.zoomInAcademy).toBe(false)
+    expect(pub.canJoin).toBe(true)
+    expect('meetingUrl' in pub).toBe(false)
+  })
+
   test('canJoin is false before the window even while scheduled', () => {
     const pub = toPublicSession(session as never, at('2026-10-23T09:00:00Z'))
     expect(pub.canJoin).toBe(false)

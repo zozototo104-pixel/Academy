@@ -83,6 +83,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ ses
     if (clientView && !usesZoom) {
       return NextResponse.json({ error: 'هذه المحاضرة لا تستخدم قاعة Zoom.', code: 'ZOOM_CLIENT_VIEW_NOT_AVAILABLE' }, { status: 400 })
     }
+    if (session.provider === 'ZOOM_EXTERNAL' && lectureZoomConfigurationProblem(session.meetingUrl, null, session.provider)) {
+      return NextResponse.json({ error: 'رابط الانضمام عبر Zoom غير صالح. تواصل مع إدارة الأكاديمية.', code: 'ZOOM_LINK_INVALID' }, { status: 409 })
+    }
     if (usesZoom) {
       const problem = lectureZoomConfigurationProblem(session.meetingUrl, session.meetingPasscode)
       if (problem) {

@@ -7,6 +7,7 @@ import {isLecturesEnabledForProgram} from '@/lib/lectures/config'
 type Session={id:string;title:string;startsAt:Date;endsAt:Date;status:string;provider:string;deliveryMode:string;meetingUrl:string|null;meetingPasscode:string|null;lecturerId:string|null;updatedAt:Date;series:{id:string;active:boolean;programId:string;cohortId:string|null;supervisorId:string;updatedAt:Date;unitId:string|null;unit:{programId:string;semester:number}|null};lecturer:{id:string;role:string;status:string;name:string}|null}
 type Staff={id:string;role:string;status:string;name:string}
 export function liveTeachingLinkValid(provider:string,raw:string|null){
+  if(provider==='ZOOM_EXTERNAL')return !lectureZoomConfigurationProblem(raw,null,provider)
   if(!raw||!validateMeetingVideo({provider,meetingUrl:raw}).ok)return false
   try{
     const u=new URL(raw)

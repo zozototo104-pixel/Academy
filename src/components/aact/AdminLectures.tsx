@@ -984,7 +984,8 @@ function CreateSeriesDialog({
               <div>
                 <label className={labelClass}>المزود</label>
                 <select className={`${selectClass} w-full`} value={form.provider} onChange={(e) => set('provider', e.target.value)}>
-                  <option value="ZOOM">Zoom</option>
+                  <option value="ZOOM">Zoom داخل الأكاديمية</option>
+                  <option value="ZOOM_EXTERNAL">Zoom خارجي (تبويب جديد)</option>
                   <option value="MEET">Google Meet</option>
                   <option value="TEAMS">Teams</option>
                   <option value="OTHER">رابط آخر</option>
@@ -996,8 +997,9 @@ function CreateSeriesDialog({
                 <Input value={form.meetingPasscode} onChange={(e) => set('meetingPasscode', e.target.value)} dir="ltr" />
               </div>
               <div className="col-span-2">
-                <label className={labelClass}>رابط الاجتماع</label>
+                <label className={labelClass}>{form.provider === 'ZOOM_EXTERNAL' ? 'رابط انضمام الطلاب من Zoom' : 'رابط الاجتماع'}</label>
                 <Input value={form.meetingUrl} onChange={(e) => set('meetingUrl', e.target.value)} dir="ltr" placeholder="https://..." />
+                {form.provider === 'ZOOM_EXTERNAL' && <p className="mt-1 text-xs text-slate-600">ألصق رابط الدعوة للطلاب من حساب المحاضر، وليس رابط بدء اللقاء للمضيف.</p>}
                 <p className="mt-1 rounded-md bg-amber-50 px-2 py-1.5 text-[11px] text-amber-800">
                   تنبيه: إخفاء الرابط هنا لا يكفي لحماية اللقاء — فعّل غرفة الانتظار وكلمة المرور من إعدادات مزود الاجتماع نفسه
                   (Zoom أو Meet أو Teams).
@@ -1359,8 +1361,20 @@ function EditSessionDialog({
             <label className={labelClass}>الوصف</label>
             <Textarea value={form.description} onChange={(e) => set('description', e.target.value)} />
           </div>
+          {session.deliveryMode === 'EXTERNAL_LINK' && (
+            <div>
+              <label className={labelClass} htmlFor="edit-lecture-provider">المزود</label>
+              <select id="edit-lecture-provider" className={`${selectClass} w-full`} value={form.provider} onChange={(e) => set('provider', e.target.value)}>
+                <option value="ZOOM">Zoom داخل الأكاديمية</option>
+                <option value="ZOOM_EXTERNAL">Zoom خارجي (تبويب جديد)</option>
+                <option value="MEET">Google Meet</option>
+                <option value="TEAMS">Teams</option>
+                <option value="OTHER">رابط آخر</option>
+              </select>
+            </div>
+          )}
           <div>
-            <label className={labelClass}>رابط الاجتماع</label>
+            <label className={labelClass}>{form.provider === 'ZOOM_EXTERNAL' ? 'رابط انضمام الطلاب من Zoom' : 'رابط الاجتماع'}</label>
             <Input value={form.meetingUrl} onChange={(e) => set('meetingUrl', e.target.value)} dir="ltr" />
             <p className="mt-1 rounded-md bg-amber-50 px-2 py-1.5 text-[11px] text-amber-800">
               إخفاء الرابط هنا لا يكفي — فعّل غرفة الانتظار وكلمة المرور من إعدادات مزود الاجتماع نفسه.
