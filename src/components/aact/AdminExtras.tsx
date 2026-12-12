@@ -2818,7 +2818,6 @@ export function AdminCertificatesTab() {
     if (!target) return
     autoOpenedSemesterReview.current = highlightedSemesterReview
     void loadSemesterCheck(target, target.semester)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [highlightedSemesterReview, semesterReviews])
 
   const registerGraduationForCandidate = async (candidate: CertificateCandidate) => {
