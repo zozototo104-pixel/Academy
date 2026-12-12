@@ -38,23 +38,20 @@ export function AdminDirectMessagesTab({ initialAdmissionId }: { initialAdmissio
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
 
-  // Pure fetcher (no setState) so the mount effect can consume it via promise
-  // callbacks instead of calling a state-setting helper from the effect body.
-  const fetchConversations = useCallback(async () => {
-    return api<{ conversations: Conversation[]; total: number }>(`/api/admin/messages?search=${encodeURIComponent(search)}&page=${page}&pageSize=25`)
-  }, [search, page])
-
-  const loadList = useCallback(async () => {
+  const listRequestId = useRef(0)
+  const loadList = useCallback(async (quiet = false) => {
+    const id = ++listRequestId.current
     try {
-      const data = await fetchConversations()
+      const data = await api<{ conversations: Conversation[]; total: number }>(`/api/admin/messages?search=${encodeURIComponent(search)}&page=${page}&pageSize=25`)
+      if (id !== listRequestId.current) return
       setConversations(Array.isArray(data.conversations) ? data.conversations : [])
       setTotal(data.total || 0)
     } catch {
-      toast({ title: 'تعذر تحميل محادثات الإدارة', variant: 'destructive' })
+      if (!quiet && id === listRequestId.current) toast({ title: 'تعذر تحميل محادثات الإدارة', variant: 'destructive' })
     } finally {
-      setLoading(false)
+      if (id === listRequestId.current) setLoading(false)
     }
-  }, [fetchConversations, toast])
+  }, [search, page, toast])
 
   const loadThread = useCallback(async (admissionId: string) => {
     // No synchronous setState here: the mount case is covered by the initial
@@ -73,17 +70,14 @@ export function AdminDirectMessagesTab({ initialAdmissionId }: { initialAdmissio
 
   const mountThreadLoadedRef = useRef(false)
   useEffect(() => {
-    let cancelled = false
-    fetchConversations()
-      .then((data) => {
-        if (cancelled) return
-        setConversations(Array.isArray(data.conversations) ? data.conversations : [])
-        setTotal(data.total || 0)
-      })
-      .catch(() => { if (!cancelled) toast({ title: 'تعذر تحميل محادثات الإدارة', variant: 'destructive' }) })
-      .finally(() => { if (!cancelled) setLoading(false) })
-    return () => { cancelled = true }
-  }, [fetchConversations, toast])
+    void loadList()
+    // The summary list, not just the open thread, must reflect incoming replies.
+    const refresh = activeId ? null : window.setInterval(() => { void loadList(true) }, 25_000)
+    return () => {
+      listRequestId.current += 1
+      if (refresh !== null) window.clearInterval(refresh)
+    }
+  }, [activeId, loadList])
 
   // Mount-time thread only: later opens go through openConversation, and closing
   // the thread must not reopen it when the list reloads.
@@ -101,7 +95,6 @@ export function AdminDirectMessagesTab({ initialAdmissionId }: { initialAdmissio
     setDraft('')
     setMessagesLoading(true)
     void loadThread(admissionId)
-    loadList()
   }
 
   // Keep an open conversation fresh when the student replies, without remounting the list.
@@ -118,7 +111,8 @@ export function AdminDirectMessagesTab({ initialAdmissionId }: { initialAdmissio
       await api('/api/supervisor/messages', { method: 'POST', body: JSON.stringify({ admissionId: activeId, content: draft.trim(), scope: 'ADMIN' }) })
       setDraft('')
       await loadThread(activeId)
-      loadList()
+      if (page === 1) void loadList()
+      else setPage(1)
     } catch (e: any) {
       toast({ title: 'تعذر إرسال الرسالة', description: String(e?.message || ''), variant: 'destructive' })
     } finally {
@@ -178,7 +172,7 @@ export function AdminDirectMessagesTab({ initialAdmissionId }: { initialAdmissio
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button variant="outline" size="sm" disabled={messagesLoading} onClick={() => { setMessagesLoading(true); void loadThread(activeId) }}>تحديث المحادثة</Button>
-                <Button variant="outline" size="sm" onClick={() => { setActiveId(null); setMessages([]); setDraft('') }}>العودة للطلاب</Button>
+                <Button variant="outline" size="sm" onClick={() => { setPage(1); setActiveId(null); setMessages([]); setDraft('') }}>العودة للطلاب</Button>
               </div>
             </div>
             {messagesLoading ? (
