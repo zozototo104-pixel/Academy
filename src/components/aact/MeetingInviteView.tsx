@@ -911,7 +911,7 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
                     className="w-full bg-[#0f2b46] py-6 text-base font-black text-[#f5f0e1] hover:bg-[#12365c]"
                   >
                     {regBusy ? <Loader2 className="ml-2 h-5 w-5 animate-spin" /> : <UserPlus className="ml-2 h-5 w-5" />}
-                    إنشاء حسابي والمتابعة للاجتماع
+                    تسجيل ودخول القاعة
                   </Button>
                   <p className="text-center text-xs leading-relaxed text-muted-foreground">
                     لديك حساب أصلًا؟{' '}
