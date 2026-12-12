@@ -82,6 +82,15 @@ if(!sourceUrl&&!targetUrl){
     await source.learningCohortRefundRequest.create({data:{id:'qa-refund',programId:programme,userId:'qa-waiting',dueCents:4000,currency:'USD',status:'PAID',reason:'Synthetic',requestedById:admin.id,payoutReference:'qa-snapshot-payout'}})
     await source.learningCohortRefundPaymentClaim.create({data:{refundRequestId:'qa-refund',paymentId:'qa-paid-tuition',amountCents:4000}})
   }
+  const lecturerIds=Array.from({length:51},(_,i)=>`qa-backup-lecturer-${String(i).padStart(2,'0')}`)
+  const programAssignments=lecturerIds.map((lecturerId,i)=>({programId:programme,lecturerId,active:i%2===0}))
+  const cohortAssignments=lecturerIds.map((lecturerId,i)=>({cohortId:'qa-cohort-A',lecturerId,active:i%2===0,revision:i+1}))
+  async function seedLecturerAssignments(){
+    // Deliberately insert out of order with the same leading compound key.
+    await source.user.createMany({data:lecturerIds.map(id=>({id,name:'Synthetic lecturer',email:id+'@example.test',password:'synthetic-not-a-credential',role:'SUPERVISOR'}))})
+    await source.learningLecturerAssignment.createMany({data:[...programAssignments].reverse()})
+    await source.learningCohortLecturerAssignment.createMany({data:[...cohortAssignments].reverse()})
+  }
   async function assertScheduleScope(){
     for(const s of ['A','B']){
       viewerId='qa-'+s
@@ -96,6 +105,7 @@ if(!sourceUrl&&!targetUrl){
       if(process.env[key])throw new Error('Only local object storage is allowed for this contract')
     }
     const cwd=process.cwd()
+    const oldBatchSize=process.env.AACT_BACKUP_BATCH_SIZE
     const localStorage=await mkdtemp(join(tmpdir(),'academy-card-recovery-'))
     try{
       process.chdir(localStorage)
@@ -112,9 +122,14 @@ if(!sourceUrl&&!targetUrl){
       const objectSnapshot=await readLegacyCertificateStoredFile(originalKey,'application/pdf')
       expect(digest(objectSnapshot!.buffer)).toBe(digest(original))
       await seedLearningAndFinance()
+      await seedLecturerAssignments()
+      process.env.AACT_BACKUP_BATCH_SIZE='50'
       await assertScheduleScope()
       const snapshot=await createDatabaseBackup('manual-admin')
       expect(snapshot.storage.provider).toBe('local')
+      expect(snapshot.encrypted).toBe(true)
+      expect(snapshot.counts.LearningLecturerAssignment).toBe(51)
+      expect(snapshot.counts.LearningCohortLecturerAssignment).toBe(51)
       const inspect=await inspectStoredDatabaseBackup(snapshot.storage)
       expect(inspect.integrity.valid).toBe(true)
 
@@ -127,6 +142,8 @@ if(!sourceUrl&&!targetUrl){
       selected=target
       const restored=await restoreStoredDatabaseBackup({...snapshot.storage,confirm:'RESTORE'})
       expect(restored.ok).toBe(true)
+      expect(await target.learningLecturerAssignment.findMany({orderBy:[{programId:'asc'},{lecturerId:'asc'}],select:{programId:true,lecturerId:true,active:true}})).toEqual(programAssignments)
+      expect(await target.learningCohortLecturerAssignment.findMany({orderBy:[{cohortId:'asc'},{lecturerId:'asc'}],select:{cohortId:true,lecturerId:true,active:true,revision:true}})).toEqual(cohortAssignments)
       await assertScheduleScope()
       expect(await target.bookSourceTextArchive.findUnique({where:{replacedByRevision:'qa-source-new'}})).toMatchObject({
         bookId:'qa-shared',previousRevision:'qa-source-old',textContent:'Historical extracted QA text, not an active source.',
@@ -145,6 +162,8 @@ if(!sourceUrl&&!targetUrl){
       expect(await downloadDigest()).toBe(digest(original))
       expect(await target.certificate.findUnique({where:{id:certId}})).toMatchObject({serial:'QA-RECOVERY-SERIAL',qrToken:'qa-recovery-qr'})
     }finally{
+      if(oldBatchSize===undefined)delete process.env.AACT_BACKUP_BATCH_SIZE
+      else process.env.AACT_BACKUP_BATCH_SIZE=oldBatchSize
       process.chdir(cwd)
       await rm(localStorage,{recursive:true,force:true})
     }
