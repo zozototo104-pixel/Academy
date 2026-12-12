@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { audit, notify } from '@/lib/notify'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
-import { SEMESTER_DECISION_ACTIVE, isGraduationRaiseEligible, lockSemesterDecision, raiseGateOf, type RaiseGate } from '@/lib/semester-decision'
+import { SEMESTER_DECISION_ACTIVE, isGraduationRaiseEligible, listRaisedSemesterReviews, lockSemesterDecision, raiseGateOf, type RaiseGate } from '@/lib/semester-decision'
 import { renewalDeadlineFor, getSemesterWindows } from '@/lib/semester-lifecycle'
 
 // معاملات التخرج: السجلّ المحفوظ الذي يوثّق فحص الأهلية والمصادقة الإدارية.
@@ -129,7 +129,18 @@ export async function GET(req: NextRequest) {
     // (visible, with their raise-gate chip) but are NOT decidable —
     // the POST handlers below refuse approval/rejection until the
     // student raises, the semester is decided, or the period ends.
+    // نتائج الفصول المرفوعة للمراجعة (بطلب الطالب أو بانتهاء الفترة):
+    // تظهر حتى لو لا معاملة تخرج للطالب أصلًا — طالب سجّل ولم يفعل أي
+    // نشاط وانتهت مدة فصله لا يضيع من شاشة الإدارة. دفاعي: فشل القراءة
+    // يفرّغ القسم وحده ولا يُسقط قائمة المعاملات.
+    let semesterReviews: Awaited<ReturnType<typeof listRaisedSemesterReviews>> = []
+    try {
+      semesterReviews = await listRaisedSemesterReviews(db)
+    } catch (error) {
+      console.error('semester reviews list error:', error)
+    }
     return NextResponse.json({
+      semesterReviews,
       requests: requests.map((r) => ({
         id: r.id,
         enrollmentId: r.enrollmentId,
