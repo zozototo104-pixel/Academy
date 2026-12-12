@@ -2492,6 +2492,19 @@ interface GraduationRequestItem {
   updatedAt: string
 }
 
+interface SemesterReviewItem {
+  enrollmentId: string
+  userId: string
+  programId: string
+  semester: number
+  raiseSource: string | null
+  raisedAt: string | null
+  scoreAtRaise: number | null
+  studentName: string | null
+  studentEmail: string | null
+  programTitle: string | null
+}
+
 // موانع اعتماد نتيجة الفصل كما يرجعها الحارس الخادمي — تسميات عربية للشاشة.
 const SEMESTER_BLOCKER_LABELS: Record<string, string> = {
   UNIT_GRADING_PENDING: 'محاولات وحدات مقدّمة بانتظار التصحيح',
@@ -2681,6 +2694,8 @@ export function AdminCertificatesTab() {
   }, [certSearch, candidateRefresh, certRefresh])
 
   const [gradRequests, setGradRequests] = useState<GraduationRequestItem[]>([])
+  const [semesterReviews, setSemesterReviews] = useState<SemesterReviewItem[]>([])
+  const [highlightedSemesterReview, setHighlightedSemesterReview] = useState<string | null>(null)
   const [gradLoading, setGradLoading] = useState(true)
   const [gradRefresh, setGradRefresh] = useState(0)
   const [semesterChecks, setSemesterChecks] = useState<Record<string, SemesterCheckState>>({})
@@ -2688,9 +2703,13 @@ export function AdminCertificatesTab() {
   useEffect(() => {
     let cancelled = false
     setGradLoading(true)
-    api<{ requests: GraduationRequestItem[] }>('/api/admin/graduation-requests')
-      .then((d) => { if (!cancelled) setGradRequests(Array.isArray(d.requests) ? d.requests : []) })
-      .catch(() => { if (!cancelled) setGradRequests([]) })
+    api<{ requests: GraduationRequestItem[]; semesterReviews?: SemesterReviewItem[] }>('/api/admin/graduation-requests')
+      .then((d) => {
+        if (cancelled) return
+        setGradRequests(Array.isArray(d.requests) ? d.requests : [])
+        setSemesterReviews(Array.isArray(d.semesterReviews) ? d.semesterReviews : [])
+      })
+      .catch(() => { if (!cancelled) { setGradRequests([]); setSemesterReviews([]) } })
       .finally(() => { if (!cancelled) setGradLoading(false) })
     return () => { cancelled = true }
   }, [gradRefresh, certRefresh])
@@ -2730,7 +2749,7 @@ export function AdminCertificatesTab() {
   // شاشة مصادقة نتيجة الفصل: الشروط تأتي من الحارس الخادمي نفسه، والزر
   // معطّل حتى اكتمال القائمة وتفعيل الاعتماد (المرحلتان 3 و4) — التعطيل
   // هنا عرضٌ لقرار الخادم، لا بديل عنه.
-  const loadSemesterCheck = async (request: GraduationRequestItem, semester: number) => {
+  const loadSemesterCheck = async (request: Pick<GraduationRequestItem, 'enrollmentId' | 'userId' | 'programId'>, semester: number) => {
     const key = `${request.enrollmentId}:${semester}`
     setSemesterChecks((prev) => ({ ...prev, [key]: { ...prev[key], loading: true, error: undefined } }))
     try {
@@ -2762,18 +2781,45 @@ export function AdminCertificatesTab() {
     }
   }
 
-  const decideSemester = async (request: GraduationRequestItem, semester: number) => {
+  const decideSemester = async (request: Pick<GraduationRequestItem, 'enrollmentId' | 'userId' | 'programId'>, semester: number) => {
     setBusy(true)
     try {
       await api('/api/admin/semester-approvals', { method: 'POST', body: JSON.stringify({ enrollmentId: request.enrollmentId, semester, recommendationId: semesterChecks[`${request.enrollmentId}:${semester}`]?.recommendation?.id }) })
       toast({ title: 'تم اعتماد نتيجة الفصل', description: 'الاعتماد محفوظ في قاعدة البيانات بسجلّه.' })
       void loadSemesterCheck(request, semester)
+      setGradRefresh((v) => v + 1)
     } catch (e: any) {
       toast({ title: 'تعذر اعتماد نتيجة الفصل', description: e.message, variant: 'destructive' })
     } finally {
       setBusy(false)
     }
   }
+
+  // رابط إشعار انتهاء فترة الفصل يحمل semesterReview=<enrollmentId>:<semester>:
+  // تُبرز بطاقة الطالب في قائمة المراجعة وتُفتح شروط فصله مباشرة.
+  useEffect(() => {
+    const fromUrl = new URLSearchParams(window.location.search).get('semesterReview')
+    if (fromUrl) setHighlightedSemesterReview(fromUrl)
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent).detail || {}
+      if (detail.tab === 'certs' && typeof detail.semesterReview === 'string') {
+        setCertificatePhase('IN_PROGRESS')
+        setHighlightedSemesterReview(detail.semesterReview)
+      }
+    }
+    window.addEventListener('aact-admin-tab', handler as EventListener)
+    return () => window.removeEventListener('aact-admin-tab', handler as EventListener)
+  }, [])
+
+  const autoOpenedSemesterReview = useRef<string | null>(null)
+  useEffect(() => {
+    if (!highlightedSemesterReview || autoOpenedSemesterReview.current === highlightedSemesterReview) return
+    const target = semesterReviews.find((r) => `${r.enrollmentId}:${r.semester}` === highlightedSemesterReview)
+    if (!target) return
+    autoOpenedSemesterReview.current = highlightedSemesterReview
+    void loadSemesterCheck(target, target.semester)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [highlightedSemesterReview, semesterReviews])
 
   const registerGraduationForCandidate = async (candidate: CertificateCandidate) => {
     setBusy(true)
@@ -3309,7 +3355,7 @@ export function AdminCertificatesTab() {
 
       <div role="tablist" aria-label="حالة معاملات الشهادات" className="grid w-full min-w-0 grid-cols-2 gap-2 rounded-2xl border border-slate-200 bg-white p-2">
         <button type="button" role="tab" aria-selected={certificatePhase === 'IN_PROGRESS'} onClick={() => setCertificatePhase('IN_PROGRESS')} className={`min-w-0 rounded-xl px-2 py-3 text-center text-xs font-black sm:text-sm ${certificatePhase === 'IN_PROGRESS' ? 'bg-[#0f2b46] text-white' : 'bg-slate-50 text-[#0f2b46]'}`}>
-          قيد الاستكمال ({gradRequests.filter((r) => r.status !== 'ISSUED').length})
+          قيد الاستكمال ({gradRequests.filter((r) => r.status !== 'ISSUED').length + semesterReviews.length})
         </button>
         <button type="button" role="tab" aria-selected={certificatePhase === 'COMPLETED'} onClick={() => setCertificatePhase('COMPLETED')} className={`min-w-0 rounded-xl px-2 py-3 text-center text-xs font-black sm:text-sm ${certificatePhase === 'COMPLETED' ? 'bg-[#0f2b46] text-white' : 'bg-slate-50 text-[#0f2b46]'}`}>
           مكتمل / شهادات صادرة ({certTotal})
@@ -3318,6 +3364,73 @@ export function AdminCertificatesTab() {
 
       {certificatePhase === 'IN_PROGRESS' && (
       <>
+      {semesterReviews.length > 0 && (
+      <Card className="w-full min-w-0 overflow-hidden border-teal-300/60 bg-white">
+        <CardContent className="min-w-0 space-y-3 p-3 sm:p-4">
+          <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h4 className="text-sm font-black text-[#0f2b46]">نتائج فصول مرفوعة للمراجعة</h4>
+              <p className="mt-1 text-[11px] font-bold leading-5 text-slate-500">كل فصل رُفعت نتيجته — بطلب الطالب أو بانتهاء مدته — ولم تُعتمد بعد، حتى لو لم يفعل الطالب أي نشاط منذ التسجيل. الاعتماد من زر «اعتماد نتيجة الفصل» بعد فحص الشروط، والخادم يرفض الاعتماد قبل إنهاء تصحيح الأعمال المقدمة والمصادقات.</p>
+            </div>
+            <Badge className="bg-teal-100 text-teal-800">{semesterReviews.length} بانتظار المراجعة</Badge>
+          </div>
+          <div className="grid gap-3 lg:grid-cols-2">
+            {semesterReviews.map((r) => {
+              const key = `${r.enrollmentId}:${r.semester}`
+              const chk = semesterChecks[key]
+              const highlighted = highlightedSemesterReview === key
+              return (
+                <div key={key} className={`w-full min-w-0 space-y-2 overflow-hidden rounded-xl border bg-white p-3 ${highlighted ? 'border-teal-500 ring-2 ring-teal-200' : 'border-[#0f2b46]/10'}`}>
+                  <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h5 className="break-words text-sm font-black text-[#0f2b46]">{r.studentName || 'طالب'}</h5>
+                      <p className="break-words text-xs font-bold text-slate-500">{r.programTitle || ''} — الفصل {r.semester}</p>
+                      {r.studentEmail && <p className="mt-1 font-mono text-[10px] text-slate-400" dir="ltr">{r.studentEmail}</p>}
+                    </div>
+                    <Badge className={r.raiseSource === 'DEADLINE' ? 'bg-teal-100 text-teal-800' : 'bg-emerald-100 text-emerald-700'}>
+                      {r.raiseSource === 'DEADLINE' ? 'انتهت فترة الفصل' : 'الطالب رفع نتيجته'}
+                    </Badge>
+                  </div>
+                  <p className="text-[11px] font-bold text-slate-500">
+                    {r.raisedAt ? `رُفعت للمراجعة بتاريخ ${new Date(r.raisedAt).toLocaleDateString('ar-EG')}` : 'مرفوعة للمراجعة'}
+                    {r.scoreAtRaise != null ? ` — المعدل وقت الرفع ${r.scoreAtRaise}` : ''}
+                  </p>
+                  <Button variant="outline" disabled={busy || chk?.loading} onClick={() => loadSemesterCheck(r, r.semester)} className="border-[#0f2b46]/20 font-black text-[#0f2b46] hover:bg-slate-50">
+                    {chk?.loading ? <Loader2 className="ml-2 h-4 w-4 animate-spin" /> : null} فحص شروط اعتماد الفصل {r.semester}
+                  </Button>
+                  {chk && !chk.loading && chk.error && <p className="text-xs font-bold text-red-700">{chk.error}</p>}
+                  {chk && !chk.loading && !chk.error && chk.blockers && (
+                    <div className="space-y-2 rounded-xl bg-slate-50 p-3 text-xs font-bold leading-6 text-slate-700">
+                      {chk.blockers.length > 0 ? (
+                        <ul className="list-inside list-disc space-y-1">
+                          {chk.blockers.map((b, i) => <li key={i}>{SEMESTER_BLOCKER_LABELS[b.code] || b.code} — {b.count}</li>)}
+                        </ul>
+                      ) : (
+                        <p className="text-emerald-700">كل شروط الدرجات مكتملة في هذا الفصل.</p>
+                      )}
+                      {chk.averages && (
+                        <p className="font-bold text-[#0f2b46]">
+                          معدلات الفصول من الخادم:{' '}
+                          {chk.averages.semesters.map((x) => `الفصل ${x.semester}: ${x.average === null ? 'غير متاح بعد' : `${x.average} (${x.passed ? 'ناجح' : 'غير ناجح'})`}`).join(' · ')}
+                        </p>
+                      )}
+                      {chk.hasApproval ? (
+                        <p>يوجد اعتماد نتيجة محفوظ لهذا الفصل.</p>
+                      ) : (
+                        <>
+                          <Button disabled={chk.canApprove !== true || busy} onClick={() => decideSemester(r, r.semester)} className="bg-[#0f2b46] font-black text-[#f5f0e1] hover:bg-[#12365c] disabled:opacity-40">اعتماد نتيجة الفصل</Button>
+                          {chk.canApprove !== true && <p className="text-[11px] text-slate-500">زر الاعتماد معطّل حتى اكتمال كل الشروط — الخادم يرفض الاعتماد قبل ذلك ولو باستدعاء مباشر.</p>}
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </CardContent>
+      </Card>
+      )}
       <Card className="w-full min-w-0 overflow-hidden border-[#c9a227]/40 bg-white">
         <CardContent className="min-w-0 space-y-3 p-3 sm:p-4">
           <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
