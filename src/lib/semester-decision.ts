@@ -194,7 +194,8 @@ export async function materializeDeadlineRaises(
         createdAt: true,
         status: true,
         extensionDays: true,
-        program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
+        user: { select: { name: true } },
+        program: { select: { category: true, maxStudyDays: true, semestersCount: true, titleAr: true, titleEn: true } },
       },
     }),
     process: async (enrollment) => {
@@ -218,7 +219,8 @@ export async function materializeDeadlineRaises(
               createdAt: true,
               programId: true,
               extensionDays: true,
-              program: { select: { category: true, maxStudyDays: true, semestersCount: true } },
+              user: { select: { name: true } },
+              program: { select: { category: true, maxStudyDays: true, semestersCount: true, titleAr: true, titleEn: true } },
             },
           })
           if (fresh?.status !== 'ACTIVE' || !fresh.program) return false
@@ -278,13 +280,18 @@ export async function materializeDeadlineRaises(
             }
           }
           if (count !== 1) return false
+          // الإشعار يسمّي الطالب وبرنامجه وفصله، ورابطه يفتح بطاقة
+          // مراجعة هذا الفصل نفسه في تبويب الشهادات — لا إشعار مجهول
+          // يضيع صاحبه (حارس 2026-12-12).
+          const studentName = fresh.user?.name || enrollment.user?.name || 'طالب'
+          const programTitle = fresh.program.titleAr || fresh.program.titleEn || ''
           await enqueueOutbox(tx, {
             key: `semester-deadline-raised:${enrollment.id}:${window.semester}`,
             kind: 'SEMESTER_DEADLINE_RAISED',
             recipientRole: 'ADMINS',
-            title: `انتهت فترة الفصل ${window.semester} — للمراجعة`,
-            body: `انتهت مدة الفصل ${window.semester} لطالب، وارتفعت نتيجته للمراجعة. تُحتسب الأعمال غير المقدمة صفرًا، ولا يجوز الاعتماد قبل إنهاء تصحيح الأعمال المقدمة والمصادقات المطلوبة.`,
-            link: '/?view=admin&tab=certs',
+            title: `انتهت فترة الفصل ${window.semester} — ${studentName}`,
+            body: `انتهت مدة الفصل ${window.semester} للطالب ${studentName}${programTitle ? ` في برنامج «${programTitle}»` : ''}، وارتفعت نتيجته للمراجعة. تُحتسب الأعمال غير المقدمة صفرًا، ولا يجوز الاعتماد قبل إنهاء تصحيح الأعمال المقدمة والمصادقات المطلوبة.`,
+            link: `/?view=admin&tab=certs&semesterReview=${encodeURIComponent(enrollment.id)}:${window.semester}`,
           })
           // When this was the LAST semester and the student's graduation
           // record is already ready, notify administrators now too.
@@ -298,6 +305,118 @@ export async function materializeDeadlineRaises(
     },
   })
   return raised
+}
+
+// ===== قائمة مراجعة نتائج الفصول المرفوعة =====
+// كل فصل رُفعت نتيجته للمراجعة (بطلب الطالب أو بقوة انتهاء فترته) ولم
+// تُعتمد نتيجته بعد يظهر للإدارة هنا — حتى لو لم يفعل الطالب أي نشاط
+// أكاديمي منذ التسجيل ولم تُنشأ له معاملة تخرج أصلًا. المصدر سجل القرار
+// نفسه، فالحالات القائمة تظهر فورًا دون أي إجراء من الطالب، ومن لم تنتهِ
+// مدته ولم يرفع لا يظهر. رفع المهلة الذي أعيد فتح فترته بتمديد لا يظهر
+// حتى تنتهي الفترة فعلًا. قراءة فقط: لا اعتماد ولا تغيير قواعد هنا.
+export type RaisedSemesterReview = {
+  enrollmentId: string
+  userId: string
+  programId: string
+  semester: number
+  raiseSource: string | null
+  raisedAt: Date | string | null
+  scoreAtRaise: number | null
+  studentName: string | null
+  studentEmail: string | null
+  programTitle: string | null
+}
+
+export async function listRaisedSemesterReviews(
+  client: AnyClient,
+  input: { now?: Date; limit?: number } = {},
+): Promise<RaisedSemesterReview[]> {
+  if (!SEMESTER_DECISION_ACTIVE || !client?.semesterDecision?.findMany) return []
+  const now = input.now ?? new Date()
+  const decisions: any[] = await client.semesterDecision.findMany({
+    where: { status: 'RAISED' },
+    orderBy: { raisedAt: 'desc' },
+    take: Math.min(Math.max(input.limit ?? 200, 1), 500),
+    select: { enrollmentId: true, semester: true, raiseSource: true, raisedAt: true, scoreAtRaise: true },
+  })
+  if (!decisions.length) return []
+  const enrollmentIds = [...new Set(decisions.map((d) => d.enrollmentId))]
+  const enrollments: any[] = await client.enrollment.findMany({
+    where: { id: { in: enrollmentIds } },
+    select: {
+      id: true, userId: true, programId: true, createdAt: true, extensionDays: true,
+      user: { select: { name: true, email: true } },
+      program: { select: { category: true, maxStudyDays: true, semestersCount: true, titleAr: true, titleEn: true } },
+    },
+  })
+  const enrollmentById = new Map(enrollments.map((e) => [e.id, e]))
+  const programIds = [...new Set(enrollments.map((e) => e.programId))]
+  const userIds = [...new Set(enrollments.map((e) => e.userId))]
+  const [approvals, states, units, renewals, admissions]: any[][] = await Promise.all([
+    client.semesterResultApproval?.findMany
+      ? client.semesterResultApproval.findMany({ where: { enrollmentId: { in: enrollmentIds } }, select: { enrollmentId: true, semester: true } })
+      : Promise.resolve([]),
+    client.enrollmentSemesterState?.findMany
+      ? client.enrollmentSemesterState.findMany({ where: { enrollmentId: { in: enrollmentIds }, status: 'CLOSED' }, select: { enrollmentId: true, semester: true } })
+      : Promise.resolve([]),
+    client.unit?.findMany
+      ? client.unit.findMany({ where: { programId: { in: programIds } }, select: { id: true, programId: true, semester: true, order: true } })
+      : Promise.resolve([]),
+    client.programExtensionRequest?.findMany
+      ? client.programExtensionRequest.findMany({
+          where: { enrollmentId: { in: enrollmentIds }, status: 'APPROVED', validUntil: { gt: now } },
+          select: { enrollmentId: true, semester: true, validUntil: true },
+        })
+      : Promise.resolve([]),
+    client.admissionApplication?.findMany
+      ? client.admissionApplication.findMany({
+          where: { userId: { in: userIds }, programId: { in: programIds } },
+          select: { userId: true, programId: true, fullName: true },
+        }).catch(() => [])
+      : Promise.resolve([]),
+  ])
+  const approvedKeys = new Set(approvals.map((a) => `${a.enrollmentId}:${a.semester}`))
+  const closedKeys = new Set(states.map((a) => `${a.enrollmentId}:${a.semester}`))
+  const admissionName = new Map(admissions.map((a) => [`${a.userId}:${a.programId}`, a.fullName]))
+  const unitsByProgram = new Map<string, any[]>()
+  for (const u of units) {
+    const list = unitsByProgram.get(u.programId) || []
+    list.push(u)
+    unitsByProgram.set(u.programId, list)
+  }
+  const reviews: RaisedSemesterReview[] = []
+  for (const d of decisions) {
+    const key = `${d.enrollmentId}:${d.semester}`
+    if (approvedKeys.has(key) || closedKeys.has(key)) continue
+    const enrollment = enrollmentById.get(d.enrollmentId)
+    if (!enrollment?.program) continue
+    if (d.raiseSource === 'DEADLINE') {
+      // A deadline raise whose period was reopened by an extension is
+      // not actionable until the (extended) period actually ends.
+      const windows = getSemesterWindows(
+        new Date(enrollment.createdAt), enrollment.program,
+        unitsByProgram.get(enrollment.programId) || [], enrollment.extensionDays ?? 0,
+      )
+      const window = windows.find((w) => w.semester === d.semester)
+      const renewedUntil = renewals
+        .filter((r) => r.enrollmentId === d.enrollmentId && (r.semester === null || r.semester === d.semester))
+        .reduce((max, r) => Math.max(max, new Date(r.validUntil).getTime()), 0)
+      if (!window || now.getTime() <= Math.max(window.endAt.getTime(), renewedUntil)) continue
+    }
+    reviews.push({
+      enrollmentId: d.enrollmentId,
+      userId: enrollment.userId,
+      programId: enrollment.programId,
+      semester: d.semester,
+      raiseSource: d.raiseSource ?? null,
+      raisedAt: d.raisedAt ?? null,
+      scoreAtRaise: d.scoreAtRaise ?? null,
+      studentName: admissionName.get(`${enrollment.userId}:${enrollment.programId}`) || enrollment.user?.name || null,
+      studentEmail: enrollment.user?.email || null,
+      programTitle: enrollment.program.titleAr || enrollment.program.titleEn || null,
+    })
+  }
+  return reviews
 }
 
 type AnyClient = any
