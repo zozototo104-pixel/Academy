@@ -366,9 +366,11 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
     try {
       const res = await fetch(basePath, { cache: 'no-store' })
       const d = await res.json().catch(() => null)
-      if (d && typeof d.level === 'string') {
-        setData(d as InviteState)
+      if (res.ok && d && typeof d.level === 'string') {
+        const state = d as InviteState
+        setData(state)
         setFailed(false)
+        return state
       } else {
         setData({ level: 'NONE', joinOpen: false, joinOpensAt: '', effectiveStatus: '' })
       }
@@ -519,7 +521,7 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
     }
   }, [])
 
-  const doClaim = async () => {
+  const doClaim = async (enterAfterClaim = false) => {
     setBusy('claim')
     setActionError(null)
     try {
@@ -531,7 +533,8 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
       const d = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(d?.error || 'تعذّر تأكيد الحضور')
       clearPendingMeetingInvite()
-      await load()
+      const state = await load()
+      if (enterAfterClaim) await joinInvitedGuest(state)
     } catch (e: any) {
       setActionError(e?.message || 'تعذّر تأكيد الحضور')
     } finally {
@@ -547,27 +550,23 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
       setRegError('الاسم والبريد الإلكتروني وكلمة مرور من 6 أحرف على الأقل — كلها مطلوبة.')
       return
     }
+    if (!token) {
+      setRegError('افتح رابط الدعوة المخصص لك للتسجيل.')
+      return
+    }
     setRegBusy(true)
     setRegError(null)
     try {
       const res = await fetch('/api/auth/register-visitor', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-aact-register-form': 'web' },
-        body: JSON.stringify({ name: effectiveRegName, email: regEmail.trim(), password: regPassword, website: regWebsite }),
+        body: JSON.stringify({ name: effectiveRegName, email: regEmail.trim(), password: regPassword, website: regWebsite, inviteToken: token }),
       })
       const d = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(d?.error || 'تعذّر إنشاء الحساب')
-      // الجلسة أُنشئت مع الحساب: نستلم الدعوة بهذا الحساب فورًا
-      // ونعيد تحميل الحالة فتظهر شاشة الاجتماع وزر الدخول مباشرة.
-      const claim = await fetch(basePath, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'claim' }),
-      })
-      const cd = await claim.json().catch(() => ({}))
-      if (!claim.ok) throw new Error(cd?.error || 'تم إنشاء حسابك، لكن تعذّر استلام الدعوة بهذا الحساب.')
+      // Registration has already claimed the invite atomically with account creation.
       clearPendingMeetingInvite()
-      await load()
+      await joinInvitedGuest(await load())
     } catch (e: any) {
       setRegError(e?.message || 'تعذّر إنشاء الحساب')
     } finally {
@@ -581,18 +580,7 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
     window.location.assign('/')
   }
 
-  // عودة تلقائية بعد الدخول: من جاء عبر مؤشر الدعوة المعلّقة
-  // (سجّل من هنا أو سجّل دخوله من أجله) يُستلم تأكيده دون نقرة.
-  useEffect(() => {
-    if (!token || !data || data.level !== 'CLAIMABLE' || autoClaimTried.current) return
-    if (peekPendingMeetingInvite() !== token) return
-    autoClaimTried.current = true
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- استلام تلقائي مقصود لمرة واحدة عند عودة الضيف مسجّل الدخول
-    void doClaim()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, data?.level])
-
-  const doJoinExternal = async () => {
+  const doJoinExternal = async (sameTab = false) => {
     setBusy('join')
     setActionError(null)
     try {
@@ -609,6 +597,12 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
         setZoomExternalUrl(d.meetingUrl)
         setZoomError(null)
         setZoomConfig(d.zoomSdk)
+      } else if (sameTab) {
+        // The original tap may no longer activate popups after register and join.
+        const url = new URL(d.meetingUrl)
+        if (url.protocol !== 'https:') throw new Error('رابط الاجتماع غير صالح')
+        window.location.assign(url.toString())
+        return
       } else {
         window.open(d.meetingUrl, '_blank', 'noopener')
         setJoinedExternal(true)
@@ -640,6 +634,28 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
       setBusy(null)
     }
   }
+
+  async function joinInvitedGuest(state: InviteState | undefined) {
+    if (state?.level !== 'FULL' || !state.joinOpen || !state.meeting) return
+    if (state.meeting.provider === 'PLATFORM') await doJoinRoom()
+    else await doJoinExternal(true)
+  }
+
+  // عودة تلقائية بعد الدخول: من جاء عبر مؤشر الدعوة المعلّقة
+  // (سجّل من هنا أو سجّل دخوله من أجله) يُستلم تأكيده دون نقرة.
+  useEffect(() => {
+    if (!token || !data || (data.level !== 'CLAIMABLE' && data.level !== 'FULL') || autoClaimTried.current) return
+    if (peekPendingMeetingInvite() !== token) return
+    autoClaimTried.current = true
+    queueMicrotask(() => {
+      if (data.level === 'CLAIMABLE') void doClaim(true)
+      else {
+        clearPendingMeetingInvite()
+        void joinInvitedGuest(data)
+      }
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, data?.level])
 
   if (inRoom) {
     return (
@@ -869,7 +885,7 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
                 <div className="space-y-3">
                   <p className="text-center text-xs leading-relaxed text-muted-foreground">
                     هذه الدعوة شخصية لك. أنشئ حساب زائر سريعًا هنا — حساب ضيف للاجتماعات فقط، بلا أي حقوق أكاديمية —
-                    وستدخل إلى الاجتماع مباشرة، بلا تأكيد بريد.
+                    وستدخل إلى الاجتماع مباشرة إذا كان باب الدخول مفتوحًا، بلا تأكيد بريد.
                   </p>
                   <input
                     value={regName || data?.myInvite?.inviteeName || ''}
@@ -927,7 +943,7 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
                   هذه الدعوة لم تُربط بحسابك بعد. أكّد حضورك لربطها بهذا الحساب وعرض تفاصيل الاجتماع كاملة.
                 </p>
                 <Button
-                  onClick={doClaim}
+                  onClick={() => void doClaim()}
                   disabled={busy === 'claim'}
                   className="w-full bg-[#0f2b46] py-6 text-base font-black text-[#f5f0e1] hover:bg-[#12365c]"
                 >
@@ -949,7 +965,7 @@ export function MeetingInviteView({ token, inviteId }: { token?: string; inviteI
                     </Button>
                   ) : (
                     <Button
-                      onClick={doJoinExternal}
+                      onClick={() => void doJoinExternal()}
                       disabled={busy === 'join'}
                       className="w-full bg-[#0f2b46] py-6 text-base font-black text-[#f5f0e1] hover:bg-[#12365c]"
                     >

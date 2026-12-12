@@ -3,11 +3,16 @@ import { db } from '@/lib/db'
 import { createSession, destroySession, hashPassword } from '@/lib/auth'
 import { checkDatabaseRateLimit, clientIpFromHeaders, rateLimitHeaders } from '@/lib/rate-limit'
 import { normalizePhone, validatePhone } from '@/lib/admission-validation'
+import { claimGuestEmailException } from '@/lib/admin-meetings'
+import { createEmailVerificationToken, emailVerificationUrl } from '@/lib/email-verification'
+import { emailVerifyAccount } from '@/lib/mailer'
+
+class InvalidGuestInvite extends Error {}
 
 // تسجيل حساب زائر (VISITOR) — لمدعوّي قاعة الاجتماعات من خارج المنصة.
 // نفس حمايات التسجيل العادي (مصدر نفس الموقع، ترويسة النموذج،
-// فخ العسل، حدود المحاولات)، لكن بلا تأكيد بريد وبجلسة فورية:
-// ضيف الاجتماع يدخل قاعته بنفس خطوة إنشاء الحساب. الدور زائر حصرًا:
+// فخ العسل، حدود المحاولات). الإعفاء محصور بدعوة صالحة مربوطة بالحساب.
+// الدور زائر حصرًا:
 // لا يصبح طالبًا أبدًا، ولا يكتسب أي حق أكاديمي، ولا تُربط به أي
 // سجلات طلابية بالبريد (الربط التلقائي مقصور على الطلاب الموثّقين).
 
@@ -49,7 +54,8 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json().catch(() => ({}))
-    const { name, email, password, phone } = body
+    const { name, email, password, phone, inviteToken } = body
+    const invited = inviteToken !== undefined
     const honeypot = normalizeOptionalText(body.website || body.company || body.homepage, 160)
     if (honeypot) {
       return NextResponse.json({ error: 'تعذر معالجة طلب التسجيل.' }, { status: 400 })
@@ -89,27 +95,51 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    await destroySession().catch(() => null)
-
+    const verification = invited ? null : createEmailVerificationToken()
+    const data = {
+      name: normalizeOptionalText(name, 120),
+      email: emailNorm,
+      password: await hashPassword(password),
+      phone: phoneValue ? normalizePhone(phoneValue) || null : null,
+      role: 'VISITOR' as const,
+      ...(verification ? {
+        emailVerificationTokenHash: verification.tokenHash,
+        emailVerificationExpiresAt: verification.expiresAt,
+        emailVerificationSentAt: new Date(),
+      } : {}),
+    }
     let user
     try {
-      user = await db.user.create({
-        data: {
-          name: normalizeOptionalText(name, 120),
-          email: emailNorm,
-          password: await hashPassword(password),
-          phone: phoneValue ? normalizePhone(phoneValue) || null : null,
-          role: 'VISITOR',
-        },
-      })
+      user = invited ? await db.$transaction(async tx => {
+        const guest = await tx.user.create({ data })
+        if (!await claimGuestEmailException(tx, inviteToken, guest)) throw new InvalidGuestInvite()
+        return guest
+      }) : await db.user.create({ data })
     } catch (e: any) {
+      if (e instanceof InvalidGuestInvite) {
+        return NextResponse.json({ error: 'الدعوة غير صالحة لهذا الحساب. افتح رابط الدعوة المخصص لك.', code: 'MEETING_INVITE_INVALID' }, { status: 403 })
+      }
       if (e?.code === 'P2002') {
         return NextResponse.json({ error: 'الإيميل مسجل مسبقاً' }, { status: 409 })
       }
       throw e
     }
 
-    // جلسة فورية: لا تأكيد بريد ولا تسجيل دخول منفصل لضيف الاجتماع.
+    await destroySession().catch(() => null)
+    if (verification) {
+      const verificationEmailSent = await Promise.resolve()
+        .then(() => emailVerifyAccount(user.email, user.name, emailVerificationUrl(req, verification.token)))
+        .catch(() => false)
+      return NextResponse.json({
+        user: { id: user.id, name: user.name, email: user.email, role: user.role },
+        requiresEmailVerification: true,
+        verificationEmailSent,
+        message: verificationEmailSent
+          ? 'تم إنشاء حساب الزائر. أكّد بريدك الإلكتروني قبل تسجيل الدخول.'
+          : 'تم إنشاء حساب الزائر، لكن تعذر إرسال رابط التأكيد. جرّب تسجيل الدخول لاحقاً لإعادة الإرسال.',
+      })
+    }
+    // Create a session only after the transaction binds the valid invitation.
     await createSession(user.id)
 
     return NextResponse.json({

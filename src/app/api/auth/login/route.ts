@@ -11,7 +11,7 @@ const DUMMY_PASSWORD_HASH = '9f2c41aa07b34d5e8c1f6a0b3d5e7f90:b5d77581edeedb11c7
 export async function POST(req: NextRequest) {
   const { result, metrics } = await collectTimings(async () => {
     try {
-      const { email, password } = await req.json()
+      const { email, password, inviteToken } = await req.json()
       if (!email?.trim() || !password) {
         return NextResponse.json({ error: 'البريد الإلكتروني وكلمة المرور مطلوبان' }, { status: 400 })
       }
@@ -48,7 +48,16 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'تم تعطيل هذا الحساب. يرجى التواصل مع الإدارة.' }, { status: 403 })
       }
 
-      if (emailVerification.shouldRequireEmailVerification(user)) {
+      let verifiedByMeetingInvite = false
+      if (user.role === 'VISITOR' && !user.emailVerifiedAt && inviteToken !== undefined) {
+        const { claimGuestEmailException } = await import('@/lib/admin-meetings')
+        verifiedByMeetingInvite = await claimGuestEmailException(db, inviteToken, user)
+        if (!verifiedByMeetingInvite) {
+          return NextResponse.json({ error: 'الدعوة غير صالحة لهذا الحساب. افتح رابط الدعوة المخصص لك.', code: 'MEETING_INVITE_INVALID' }, { status: 403 })
+        }
+      }
+
+      if (emailVerification.shouldRequireEmailVerification(user) && !verifiedByMeetingInvite) {
         let sent = false
         if (emailVerification.shouldIssueNewVerification(user)) {
           const verification = await emailVerification.issueEmailVerificationToken(user.id)

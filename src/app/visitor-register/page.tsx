@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { Loader2, MailCheck, UserPlus } from 'lucide-react'
 
 // إنشاء حساب زائر لمدعوّي الاجتماعات: حساب بلا أي حقوق أكاديمية،
-// يُستخدم لاستلام دعوة الاجتماع والدخول. بلا تأكيد بريد: جلسة فورية.
+// يُستخدم لاستلام دعوة الاجتماع والدخول. التحقق بالبريد إلزامي.
 export default function VisitorRegisterPage() {
   const [form, setForm] = useState({ name: '', email: '', phone: '', password: '', website: '' })
   const [busy, setBusy] = useState(false)
@@ -23,7 +23,7 @@ export default function VisitorRegisterPage() {
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data?.error || 'تعذر إنشاء الحساب')
-      setDone(data?.message || 'تم إنشاء حسابك ودخولك مباشرة.')
+      setDone(data?.message || 'تم إنشاء الحساب. أكّد بريدك من الرابط المرسل إليك.')
     } catch (err: any) {
       setError(err?.message || 'حدث خطأ')
     } finally {
@@ -49,8 +49,8 @@ export default function VisitorRegisterPage() {
           <div className="mt-6 rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-center">
             <MailCheck className="mx-auto mb-2 h-8 w-8 text-emerald-600" />
             <p className="text-sm font-bold leading-7 text-emerald-800">{done}</p>
-            <a href="/visitor" className="mt-4 inline-block rounded-xl bg-[#0f2b46] px-5 py-2.5 text-sm font-black text-[#f5f0e1]">
-              الذهاب إلى اجتماعاتي
+            <a href="/" className="mt-4 inline-block rounded-xl bg-[#0f2b46] px-5 py-2.5 text-sm font-black text-[#f5f0e1]">
+              الذهاب لتسجيل الدخول
             </a>
           </div>
         ) : (
