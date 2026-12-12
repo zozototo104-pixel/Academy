@@ -12,7 +12,7 @@ interface BackupTableSpec {
   name: string
   delegate: string
   includeByDefault?: boolean
-  orderBy: Record<string, 'asc'>
+  orderBy: Array<Record<string, 'asc'>>
 }
 
 /** Prisma is the source of truth: the old hard-coded list omitted 35 academic,
@@ -48,7 +48,8 @@ export function backupTableSpecs(): BackupTableSpec[] {
         name,
         delegate: name.charAt(0).toLowerCase() + name.slice(1),
         includeByDefault: name !== 'Session',
-        orderBy: Object.fromEntries(fallback.map((field) => [field, 'asc' as const])),
+        // Prisma expects an ordered array of one-field objects for compound keys.
+        orderBy: fallback.map((field) => ({ [field]: 'asc' as const })),
       })
       remaining.delete(name)
     }
