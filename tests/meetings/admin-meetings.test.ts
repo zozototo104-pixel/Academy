@@ -4,6 +4,8 @@
 import { describe, expect, mock, test } from 'bun:test'
 import { createHmac } from 'node:crypto'
 import { NextRequest } from 'next/server'
+import { readFileSync } from 'node:fs'
+import { shouldRequireEmailVerification } from '@/lib/email-verification'
 
 // محدّد المعدل قابل للتحكم: الافتراضي نجاح، واختبارات الحارس تقلبه
 // (رمي = الحارس غائب، ok:false = تجاوز الحد) ثم تعيده.
@@ -1026,5 +1028,35 @@ describe('meeting AI academy evidence is admin-only and current', () => {
       certificate: { count: async () => 0 }, program: { findMany: async () => [] } }
     await expect(collectMeetingAcademyEvidence(fake, 'كم عدد الطلاب في المنصة؟', { role: 'ADMIN' }))
       .rejects.toThrow('DB_OFFLINE')
+  })
+})
+
+
+describe('meeting guest without email verification', () => {
+  test('unverified VISITOR (new or pre-existing) is not asked to verify; unverified STUDENT still is', () => {
+    expect(shouldRequireEmailVerification({ role: 'VISITOR', emailVerifiedAt: null })).toBe(false)
+    expect(shouldRequireEmailVerification({ role: 'STUDENT', emailVerifiedAt: null })).toBe(true)
+    expect(shouldRequireEmailVerification({ role: 'STUDENT', emailVerifiedAt: new Date() })).toBe(false)
+  })
+
+  test('guest registration signs in immediately and sends no verification email', () => {
+    const route = readFileSync('src/app/api/auth/register-visitor/route.ts', 'utf8')
+    expect(route).toContain('await createSession(user.id)')
+    expect(route).toContain('requiresEmailVerification: false')
+    expect(route).not.toContain('emailVerifyAccount')
+    expect(route).not.toContain('createEmailVerificationToken')
+    // abuse guards stay
+    expect(route).toContain('checkDatabaseRateLimit')
+    expect(route).toContain('honeypot')
+  })
+
+  test('invite page claims the invite right after guest registration, no verification step', () => {
+    const view = readFileSync('src/components/aact/MeetingInviteView.tsx', 'utf8')
+    const registerAt = view.indexOf("fetch('/api/auth/register-visitor'")
+    const claimAt = view.indexOf("body: JSON.stringify({ action: 'claim' })", registerAt)
+    expect(registerAt).toBeGreaterThan(-1)
+    expect(claimAt).toBeGreaterThan(registerAt)
+    expect(view).not.toContain('أكّد بريدك')
+    expect(view).not.toContain('regDone')
   })
 })
