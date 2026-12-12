@@ -9,7 +9,7 @@ import { AcademyLogo } from '@/components/aact/Shell'
 import { Button } from '@/components/ui/button'
 import {
   CalendarClock, CheckCircle2, Clock3, ExternalLink, KeyRound, Loader2, LogIn,
-  MailCheck, ShieldAlert, Sparkles, User2, UserPlus, Users2, Video,
+  ShieldAlert, Sparkles, User2, UserPlus, Users2, Video,
 } from 'lucide-react'
 
 const MeetingRoom = dynamic(
