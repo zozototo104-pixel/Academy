@@ -74,6 +74,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ ses
       )
     }
 
+    // Recovery build: preserve previously saved external meetings without
+    // silently sending them through the old embedded Zoom flow.
+    if (session.provider === 'ZOOM_EXTERNAL') {
+      return NextResponse.json({
+        code: 'ZOOM_EXTERNAL_PAUSED_FOR_RECOVERY',
+        error: 'الانضمام عبر Zoom الخارجي متوقف مؤقتًا. تواصل مع محاضر اللقاء.',
+      }, { status: 409, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+
     // The student was authenticated and authorized above; no invitation token is required.
     // The Zoom SDK secret remains server-side.
     let zoomSdk: Record<string, string> | null = null

@@ -1,6 +1,7 @@
 {
   "installCommand": "bun install",
-  "buildCommand": "bun run build",
+  "buildCommand": "bun run db:generate && bunx next build && cp -r .next/static .next/standalone/.next/ && cp -r public .next/standalone/",
+  "git": { "deploymentEnabled": { "recovery/243-zoom-read-compatible": false } },
   "framework": "nextjs",
   "regions": [
     "fra1"

@@ -47,6 +47,13 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       return NextResponse.json({ error: 'بيانات غير صالحة', issues: parsed.error.issues }, { status: 400 })
     }
     const { supervisorId, ...sessionData } = parsed.data
+    if (session.provider === 'ZOOM_EXTERNAL'
+      && ['deliveryMode', 'provider', 'meetingUrl', 'meetingPasscode'].some(key => key in sessionData)) {
+      return NextResponse.json({
+        code: 'ZOOM_EXTERNAL_PAUSED_FOR_RECOVERY',
+        error: 'تغيير إعدادات رابط Zoom الخارجي متوقف مؤقتًا. الرابط المحفوظ لم يتغير.',
+      }, { status: 409 })
+    }
     if (['deliveryMode', 'provider', 'meetingUrl', 'meetingPasscode'].some(key => key in sessionData)
       && (sessionData.deliveryMode ?? session.deliveryMode) === 'EXTERNAL_LINK') {
       const url = sessionData.meetingUrl === undefined ? session.meetingUrl : sessionData.meetingUrl
