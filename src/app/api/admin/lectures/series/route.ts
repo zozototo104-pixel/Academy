@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
-import { isLecturesEnabled } from '@/lib/lectures/config'
+import { externalLectureZoomDisabled, isExternalLectureZoomBlocked, isLecturesEnabled } from '@/lib/lectures/config'
 import { getCohortSchedulingAudience } from '@/lib/lectures/cohort-audience'
 import {
   auditLecture,
@@ -58,6 +58,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'بيانات غير صالحة', issues: parsed.error.issues }, { status: 400 })
     }
     const input = parsed.data
+    if (isExternalLectureZoomBlocked(input.provider)) return NextResponse.json(externalLectureZoomDisabled, { status: 409 })
 
     const program = await db.program.findUnique({ where: { id: input.programId }, select: { id: true, titleAr: true } })
     if (!program) return NextResponse.json({ error: 'البرنامج غير موجود' }, { status: 404 })

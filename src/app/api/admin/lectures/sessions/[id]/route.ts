@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { auditLecture, canManageSession, isAdmin, getProgramStudentIds, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
-import { isLecturesEnabled } from '@/lib/lectures/config'
+import { externalLectureZoomDisabled, isExternalLectureZoomBlocked, isLecturesEnabled } from '@/lib/lectures/config'
 import { safeAuditDetails } from '@/lib/lectures/audit'
 
 const deleteSessionSchema = z.object({ reason: z.string().trim().min(10).max(500) })
@@ -47,7 +47,9 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       return NextResponse.json({ error: 'بيانات غير صالحة', issues: parsed.error.issues }, { status: 400 })
     }
     const { supervisorId, ...sessionData } = parsed.data
-    if (['deliveryMode', 'provider', 'meetingUrl', 'meetingPasscode'].some(key => key in sessionData)
+    const changesConnection = ['deliveryMode', 'provider', 'meetingUrl', 'meetingPasscode'].some(key => key in sessionData)
+    if (changesConnection && isExternalLectureZoomBlocked(sessionData.provider ?? session.provider)) return NextResponse.json(externalLectureZoomDisabled, { status: 409 })
+    if (changesConnection
       && (sessionData.deliveryMode ?? session.deliveryMode) === 'EXTERNAL_LINK') {
       const url = sessionData.meetingUrl === undefined ? session.meetingUrl : sessionData.meetingUrl
       const passcode = sessionData.meetingPasscode === undefined ? session.meetingPasscode : sessionData.meetingPasscode

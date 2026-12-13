@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
 import { auditLecture, canManageSeries, getProgramStudentIds, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
-import { isLecturesEnabled } from '@/lib/lectures/config'
+import { externalLectureZoomDisabled, isExternalLectureZoomBlocked, isLecturesEnabled } from '@/lib/lectures/config'
 import { isValidDateYmd, isValidTimeHm, zonedTimeToUtc } from '@/lib/lectures/recurrence'
 
 const createSessionSchema = z.object({
@@ -36,6 +36,7 @@ export async function POST(req: NextRequest) {
     if (!canManageSeries(actor, series)) {
       return NextResponse.json({ error: 'لا تملك صلاحية إدارة هذه السلسلة' }, { status: 403 })
     }
+    if (isExternalLectureZoomBlocked(input.provider)) return NextResponse.json(externalLectureZoomDisabled, { status: 409 })
 
     const startsAt = zonedTimeToUtc(input.startDate, input.timeOfDay, series.timezone)
     if(series.cohortId){

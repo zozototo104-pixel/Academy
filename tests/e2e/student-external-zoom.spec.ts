@@ -16,6 +16,7 @@ test('external Zoom opens one authorized tab and leaves the student portal open'
   let joins = 0
   let navigations = 0
   let allow = true
+  let rolloutPaused = false
   try {
     const entry = join(dir, 'fixture.tsx'), output = join(dir, 'fixture.js')
     writeFileSync(entry, `import {createRoot} from 'react-dom/client'
@@ -33,7 +34,7 @@ createRoot(document.getElementById('root')!).render(<StudentLectures programId="
       if (url.origin !== origin) return route.abort()
       if (url.pathname === '/') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html><html lang="ar" dir="rtl"><meta name="viewport" content="width=device-width"><main id="root"></main><script type="module" src="/fixture.js"></script></html>' })
       if (url.pathname === '/fixture.js') return route.fulfill({ contentType: 'application/javascript', body: readFileSync(output, 'utf8') })
-      if (url.pathname === '/api/my/lectures') return route.fulfill({ json: { sessions: [session] } })
+      if (url.pathname === '/api/my/lectures') return route.fulfill({ json: { sessions: [rolloutPaused ? { ...session, externalZoomBlocked: true, canJoin: false } : session] } })
       if (url.pathname === '/api/my/lecture-videos') return route.fulfill({ json: { videos: [] } })
       if (url.pathname === '/api/my/lectures/external/join' && req.method() === 'POST') {
         joins += 1
@@ -60,6 +61,11 @@ createRoot(document.getElementById('root')!).render(<StudentLectures programId="
     await expect.poll(() => context.pages().length).toBe(1)
     expect(navigations).toBe(1)
     await expect(page).toHaveURL(origin + '/')
+    rolloutPaused = true
+    await page.reload()
+    await expect(page.getByText('الانضمام عبر Zoom الخارجي غير مفعّل حاليًا.').first()).toBeVisible()
+    await expect(joinButton).toHaveCount(0)
+    expect(joins).toBe(2)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -5,6 +5,7 @@ import { isCohortLectureMember } from '@/lib/lectures/cohort-audience'
 import { checkDatabaseRateLimit } from '@/lib/rate-limit'
 import { canStudentAccessProgram } from '@/lib/lectures/access'
 import { isJoinWindowOpen, joinOpensAt } from '@/lib/lectures/student'
+import { externalLectureZoomDisabled, isExternalLectureZoomBlocked } from '@/lib/lectures/config'
 
 // POST /api/my/lectures/[sessionId]/join — يكشف رابط الاجتماع فقط داخل
 // النافذة المسموحة (من 15 دقيقة قبل البداية حتى نهاية المحاضرة)، ويسجّل
@@ -73,6 +74,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ ses
         { status: 403 },
       )
     }
+
+    if (isExternalLectureZoomBlocked(session.provider)) return NextResponse.json(externalLectureZoomDisabled, { status: 409 })
 
     // The student was authenticated and authorized above; no invitation token is required.
     // The Zoom SDK secret remains server-side.

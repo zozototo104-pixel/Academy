@@ -8,6 +8,22 @@ export function isLecturesEnabled(env: Record<string, string | undefined> = proc
   return env.LECTURES_ENABLED === 'true'
 }
 
+// Production remains off until a deployment that can read ZOOM_EXTERNAL
+// records is available as the production rollback target. Until then only
+// an explicitly enabled, isolated QA preview can write the new enum value.
+export function isExternalLectureZoomEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return env.VERCEL_ENV === 'preview' && env.LECTURES_EXTERNAL_ZOOM_ENABLED === 'true'
+}
+
+export function isExternalLectureZoomBlocked(provider: string | null | undefined): boolean {
+  return provider === 'ZOOM_EXTERNAL' && !isExternalLectureZoomEnabled()
+}
+
+export const externalLectureZoomDisabled = {
+  code: 'LECTURE_EXTERNAL_ZOOM_DISABLED',
+  error: 'الانضمام عبر Zoom الخارجي غير مفعّل حاليًا.',
+}
+
 export function isLecturesEnabledForProgram(
   programId: string,
   env: Record<string, string | undefined> = process.env,

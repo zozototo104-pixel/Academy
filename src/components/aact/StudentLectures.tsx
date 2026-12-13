@@ -39,6 +39,7 @@ type PublicSession = {
   zoomInAcademy?: boolean
   status: string
   canJoin: boolean
+  externalZoomBlocked?: boolean
   myAttendance?: StudentAttendanceStatus
   joinOpensAt: string
 }
@@ -88,7 +89,7 @@ function isAcademyZoom(s: PublicSession): boolean {
 }
 
 function localCanJoin(s: PublicSession, now: number): boolean {
-  if (s.deliveryMode !== 'EXTERNAL_LINK' || s.status === 'CANCELLED' || s.status === 'RESCHEDULED') return false
+  if (s.externalZoomBlocked || s.deliveryMode !== 'EXTERNAL_LINK' || s.status === 'CANCELLED' || s.status === 'RESCHEDULED') return false
   return now >= new Date(s.joinOpensAt).getTime() && now <= new Date(s.endsAt).getTime()
 }
 
@@ -665,6 +666,7 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
   const absent = attendanceSessions.filter(s => s.myAttendance === 'ABSENT').length
 
   const joinButton = (s: PublicSession, big = false) => {
+    if (s.externalZoomBlocked) return <span className="text-xs text-slate-500">الانضمام عبر Zoom الخارجي غير مفعّل حاليًا.</span>
     if (s.deliveryMode !== 'EXTERNAL_LINK') {
       return <span className="text-xs text-slate-500">محاضرة مسجلة — تتوفر في التسجيلات</span>
     }

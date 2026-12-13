@@ -1,4 +1,4 @@
-import { beforeEach, expect, mock, test } from 'bun:test'
+import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
 import { NextRequest } from 'next/server'
 
 const invitation = 'https://us02web.zoom.us/j/12345678901?pwd=qa-invitation'
@@ -23,7 +23,17 @@ mock.module('@/lib/lectures/access', () => ({ canStudentAccessProgram: async () 
 mock.module('@/lib/lectures/cohort-audience', () => ({ isCohortLectureMember: async () => member }))
 const { POST } = await import('@/app/api/my/lectures/[sessionId]/join/route')
 
+const originalEnvironment = process.env.VERCEL_ENV
+const originalFlag = process.env.LECTURES_EXTERNAL_ZOOM_ENABLED
+afterEach(() => {
+  if (originalEnvironment === undefined) delete process.env.VERCEL_ENV
+  else process.env.VERCEL_ENV = originalEnvironment
+  if (originalFlag === undefined) delete process.env.LECTURES_EXTERNAL_ZOOM_ENABLED
+  else process.env.LECTURES_EXTERNAL_ZOOM_ENABLED = originalFlag
+})
 beforeEach(() => {
+  process.env.VERCEL_ENV = 'preview'
+  process.env.LECTURES_EXTERNAL_ZOOM_ENABLED = 'true'
   member = true
   inWindow = true
   provider = 'ZOOM_EXTERNAL'
@@ -74,5 +84,20 @@ test('rejects the embedded client endpoint for external links, and retains prote
   const invalid = await join()
   expect(invalid.status).toBe(409)
   expect(await invalid.text()).not.toContain('zak')
+  expect(attendance).not.toHaveBeenCalled()
+})
+
+test('off by default and production cannot return the invitation or record attendance', async () => {
+  delete process.env.LECTURES_EXTERNAL_ZOOM_ENABLED
+  for (const environment of ['preview', 'production']) {
+    process.env.VERCEL_ENV = environment
+    if (environment === 'production') process.env.LECTURES_EXTERNAL_ZOOM_ENABLED = 'true'
+    const res = await join()
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({
+      code: 'LECTURE_EXTERNAL_ZOOM_DISABLED',
+      error: expect.any(String),
+    })
+  }
   expect(attendance).not.toHaveBeenCalled()
 })
