@@ -109,6 +109,7 @@ export function AdminLectures({ surface = 'admin' }: { surface?: LecturesSurface
   const [disabled, setDisabled] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [sessions, setSessions] = useState<SessionRow[]>([])
+  const [externalZoomEnabled, setExternalZoomEnabled] = useState(false)
   const [videos, setVideos] = useState<VideoRow[]>([])
   const [storageConfigured, setStorageConfigured] = useState(false)
   const [uploadMaxBytes, setUploadMaxBytes] = useState(0)
@@ -148,7 +149,7 @@ export function AdminLectures({ surface = 'admin' }: { surface?: LecturesSurface
       }
       if (filterStatus) params.set('status', filterStatus)
       const [ses, vid, prog, scopedSeries] = await Promise.all([
-        api<{ sessions: SessionRow[] }>(`/api/admin/lectures/sessions/list?${params.toString()}`),
+        api<{ sessions: SessionRow[]; externalZoomEnabled?: boolean }>(`/api/admin/lectures/sessions/list?${params.toString()}`),
         api<{ videos: VideoRow[]; storageConfigured?: boolean; uploadMaxBytes?: number }>(`/api/admin/lectures/videos/list?${videoParams.toString()}`),
         api<{ programs: ProgramOption[] }>('/api/programs').catch(() => ({ programs: [] as ProgramOption[] })),
         surface === 'supervisor'
@@ -176,6 +177,7 @@ export function AdminLectures({ surface = 'admin' }: { surface?: LecturesSurface
         }
       }
       setSessions(nextSessions)
+      setExternalZoomEnabled(ses.externalZoomEnabled === true)
       setVideos(nextVideos)
       setStorageConfigured(Boolean(vid.storageConfigured))
       setUploadMaxBytes(vid.uploadMaxBytes ?? 0)
@@ -619,6 +621,7 @@ export function AdminLectures({ surface = 'admin' }: { surface?: LecturesSurface
         programs={programs}
         supervisors={supervisors}
         showSupervisorSelect={surface === 'admin'}
+        externalZoomEnabled={externalZoomEnabled}
         onSubmit={async (payload) => {
           // Close on a successful create, before the refresh (which may
           // temporarily unmount this view when the previous list was empty).
@@ -665,6 +668,7 @@ export function AdminLectures({ surface = 'admin' }: { surface?: LecturesSurface
           session={editSession}
           supervisors={supervisors}
           showSupervisorSelect={surface === 'admin'}
+          externalZoomEnabled={externalZoomEnabled}
           onClose={() => setEditSession(null)}
           onSubmit={async (payload) => {
             await act(
@@ -874,6 +878,7 @@ function CreateSeriesDialog({
   programs,
   supervisors,
   showSupervisorSelect,
+  externalZoomEnabled,
   onSubmit,
 }: {
   open: boolean
@@ -882,6 +887,7 @@ function CreateSeriesDialog({
   programs: ProgramOption[]
   supervisors: SupervisorOption[]
   showSupervisorSelect: boolean
+  externalZoomEnabled: boolean
   onSubmit: (payload: Record<string, unknown>) => Promise<void>
 }) {
   const [submitting, setSubmitting] = useState(false)
@@ -984,7 +990,8 @@ function CreateSeriesDialog({
               <div>
                 <label className={labelClass}>المزود</label>
                 <select className={`${selectClass} w-full`} value={form.provider} onChange={(e) => set('provider', e.target.value)}>
-                  <option value="ZOOM">Zoom</option>
+                  <option value="ZOOM">Zoom داخل الأكاديمية</option>
+                  {externalZoomEnabled && <option value="ZOOM_EXTERNAL">Zoom خارجي (تبويب جديد)</option>}
                   <option value="MEET">Google Meet</option>
                   <option value="TEAMS">Teams</option>
                   <option value="OTHER">رابط آخر</option>
@@ -996,8 +1003,9 @@ function CreateSeriesDialog({
                 <Input value={form.meetingPasscode} onChange={(e) => set('meetingPasscode', e.target.value)} dir="ltr" />
               </div>
               <div className="col-span-2">
-                <label className={labelClass}>رابط الاجتماع</label>
+                <label className={labelClass}>{form.provider === 'ZOOM_EXTERNAL' ? 'رابط انضمام الطلاب من Zoom' : 'رابط الاجتماع'}</label>
                 <Input value={form.meetingUrl} onChange={(e) => set('meetingUrl', e.target.value)} dir="ltr" placeholder="https://..." />
+                {form.provider === 'ZOOM_EXTERNAL' && <p className="mt-1 text-xs text-slate-600">ألصق رابط الدعوة للطلاب من حساب المحاضر، وليس رابط بدء اللقاء للمضيف.</p>}
                 <p className="mt-1 rounded-md bg-amber-50 px-2 py-1.5 text-[11px] text-amber-800">
                   تنبيه: إخفاء الرابط هنا لا يكفي لحماية اللقاء — فعّل غرفة الانتظار وكلمة المرور من إعدادات مزود الاجتماع نفسه
                   (Zoom أو Meet أو Teams).
@@ -1326,12 +1334,14 @@ function EditSessionDialog({
   session,
   supervisors,
   showSupervisorSelect,
+  externalZoomEnabled,
   onClose,
   onSubmit,
 }: {
   session: SessionRow
   supervisors: SupervisorOption[]
   showSupervisorSelect: boolean
+  externalZoomEnabled: boolean
   onClose: () => void
   onSubmit: (payload: Record<string, unknown>) => Promise<void>
 }) {
@@ -1359,8 +1369,22 @@ function EditSessionDialog({
             <label className={labelClass}>الوصف</label>
             <Textarea value={form.description} onChange={(e) => set('description', e.target.value)} />
           </div>
+          {session.deliveryMode === 'EXTERNAL_LINK' && (
+            <div>
+              <label className={labelClass} htmlFor="edit-lecture-provider">المزود</label>
+              <select id="edit-lecture-provider" className={`${selectClass} w-full`} value={form.provider} onChange={(e) => set('provider', e.target.value)}>
+                <option value="ZOOM">Zoom داخل الأكاديمية</option>
+                {(externalZoomEnabled || session.provider === 'ZOOM_EXTERNAL') && (
+                  <option value="ZOOM_EXTERNAL" disabled={!externalZoomEnabled}>Zoom خارجي (تبويب جديد)</option>
+                )}
+                <option value="MEET">Google Meet</option>
+                <option value="TEAMS">Teams</option>
+                <option value="OTHER">رابط آخر</option>
+              </select>
+            </div>
+          )}
           <div>
-            <label className={labelClass}>رابط الاجتماع</label>
+            <label className={labelClass}>{form.provider === 'ZOOM_EXTERNAL' ? 'رابط انضمام الطلاب من Zoom' : 'رابط الاجتماع'}</label>
             <Input value={form.meetingUrl} onChange={(e) => set('meetingUrl', e.target.value)} dir="ltr" />
             <p className="mt-1 rounded-md bg-amber-50 px-2 py-1.5 text-[11px] text-amber-800">
               إخفاء الرابط هنا لا يكفي — فعّل غرفة الانتظار وكلمة المرور من إعدادات مزود الاجتماع نفسه.

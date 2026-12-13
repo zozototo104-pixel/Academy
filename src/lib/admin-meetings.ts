@@ -185,3 +185,32 @@ export async function claimMeetingInvite(db: AnyDb, invite: any, userId: string)
   if (!updated || updated.count !== 1) return { ok: false as const, code: 'CLAIMED_BY_OTHER' }
   return { ok: true as const }
 }
+
+/** Bind the exact personal invite before using it in lieu of email verification. */
+export async function claimGuestEmailException(
+  db: AnyDb, token: unknown, guest: { id: string; email: string; role: string },
+): Promise<boolean> {
+  if (guest.role !== 'VISITOR' || typeof token !== 'string' || !token.trim() || token.length > 256) return false
+  const invite = await findMeetingInviteByToken(db, token)
+  const now = new Date()
+  if (!invite?.meeting || meetingInviteProblem(invite, now)) return false
+  const status = deriveMeetingStatus(invite.meeting, now)
+  if (status === 'CANCELLED' || status === 'ENDED') return false
+  const intended = invite.inviteeEmail?.trim().toLowerCase()
+  if (intended && intended !== guest.email.trim().toLowerCase()) return false
+  if (invite.claimedByUserId === guest.id) return true
+  if (invite.claimedByUserId) return false
+  const claimed = await db.adminMeetingInvite.updateMany({
+    where: {
+      id: invite.id,
+      tokenHash: hashMeetingToken(token.trim()),
+      inviteeEmail: invite.inviteeEmail ?? null,
+      claimedByUserId: null,
+      revokedAt: null,
+      expiresAt: { gt: now },
+      meeting: { is: { status: { not: 'CANCELLED' }, endsAt: { gte: now } } },
+    },
+    data: { claimedByUserId: guest.id, claimedAt: now, lastOpenedAt: now },
+  })
+  return claimed.count === 1
+}

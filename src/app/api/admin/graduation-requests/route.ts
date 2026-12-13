@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { audit, notify } from '@/lib/notify'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
-import { SEMESTER_DECISION_ACTIVE, isGraduationRaiseEligible, lockSemesterDecision, raiseGateOf, type RaiseGate } from '@/lib/semester-decision'
+import { SEMESTER_DECISION_ACTIVE, findRaisedSemesterReview, isGraduationRaiseEligible, listRaisedSemesterReviews, lockSemesterDecision, parseSemesterReviewCursor, raiseGateOf, type RaiseGate } from '@/lib/semester-decision'
 import { renewalDeadlineFor, getSemesterWindows } from '@/lib/semester-lifecycle'
 
 // معاملات التخرج: السجلّ المحفوظ الذي يوثّق فحص الأهلية والمصادقة الإدارية.
@@ -58,6 +58,20 @@ async function liveGraduationRaiseGate(
 export async function GET(req: NextRequest) {
   try {
     await requireAdmin()
+    const params = req.nextUrl.searchParams
+    const reviewTarget = params.get('semesterReviewTarget')
+    if (reviewTarget !== null) {
+      const match = /^([a-zA-Z0-9_-]{1,128}):(\d{1,4})$/.exec(reviewTarget)
+      if (!match || Number(match[2]) < 1) return NextResponse.json({ error: 'الفصل المطلوب غير صالح.' }, { status: 400 })
+      return NextResponse.json({ semesterReview: await findRaisedSemesterReview(db, match[1], Number(match[2])) }, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    const cursorParam = params.get('semesterReviewCursor')
+    if (cursorParam !== null) {
+      const cursor = parseSemesterReviewCursor(cursorParam)
+      if (!cursor) return NextResponse.json({ error: 'تعذّر تحديد صفحة النتائج.' }, { status: 400 })
+      const page = await listRaisedSemesterReviews(db, { cursor })
+      return NextResponse.json({ semesterReviews: page.reviews, semesterReviewNextCursor: page.nextCursor }, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
     const status = String(req.nextUrl.searchParams.get('status') || '').trim().toUpperCase()
     const where: any = status && ['PENDING', 'APPROVED', 'REJECTED', 'ISSUED'].includes(status) ? { status } : {}
     const requests = await db.graduationRequest.findMany({ where, orderBy: { updatedAt: 'desc' }, take: 200 })
@@ -129,7 +143,23 @@ export async function GET(req: NextRequest) {
     // (visible, with their raise-gate chip) but are NOT decidable —
     // the POST handlers below refuse approval/rejection until the
     // student raises, the semester is decided, or the period ends.
+    // نتائج الفصول المرفوعة للمراجعة (بطلب الطالب أو بانتهاء الفترة):
+    // تظهر حتى لو لا معاملة تخرج للطالب أصلًا — طالب سجّل ولم يفعل أي
+    // نشاط وانتهت مدة فصله لا يضيع من شاشة الإدارة. دفاعي: فشل القراءة
+    // يفرّغ القسم وحده ولا يُسقط قائمة المعاملات.
+    let semesterReviewPage: Awaited<ReturnType<typeof listRaisedSemesterReviews>> = { reviews: [], nextCursor: null }
+    let semesterReviewsUnavailable = false
+    try {
+      semesterReviewPage = await listRaisedSemesterReviews(db)
+    } catch (error) {
+      semesterReviewsUnavailable = true
+      console.error('semester reviews list error:', error)
+    }
+    const semesterReviews = semesterReviewPage.reviews
     return NextResponse.json({
+      semesterReviews,
+      semesterReviewNextCursor: semesterReviewPage.nextCursor,
+      semesterReviewsUnavailable,
       requests: requests.map((r) => ({
         id: r.id,
         enrollmentId: r.enrollmentId,

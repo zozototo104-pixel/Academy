@@ -149,7 +149,7 @@ if (process.env.LECTURE_DELETE_PG_CONTRACT === '1') {
     getProgramStudentIds: async () => { throw new Error('CI_UNEXPECTED_ROSTER_LOOKUP') },
     notifyProgramStudents: async () => { throw new Error('CI_UNEXPECTED_NOTIFICATION') },
   }))
-  mock.module('@/lib/lectures/config', () => ({ isLecturesEnabled: () => true }))
+  const originalLecturesEnabled = process.env.LECTURES_ENABLED
   const { DELETE } = await import('../../src/app/api/admin/lectures/sessions/[id]/route')
   const req = (id: string, reason: string) => new NextRequest(
     'https://academy.example/api/admin/lectures/sessions/' + id,
@@ -159,6 +159,7 @@ if (process.env.LECTURE_DELETE_PG_CONTRACT === '1') {
 
   describe('CI PostgreSQL: attended-session deletion, permissions and atomic audit', () => {
     beforeAll(async () => {
+      process.env.LECTURES_ENABLED = 'true'
       await prisma.user.createMany({ data: [
         { id: ids.admin, email: ids.admin + '@example.test', name: 'CI Admin', password: 'test-only', role: 'ADMIN' },
         { id: ids.student, email: ids.student + '@example.test', name: 'CI Student', password: 'test-only', role: 'STUDENT' },
@@ -184,6 +185,8 @@ if (process.env.LECTURE_DELETE_PG_CONTRACT === '1') {
     })
 
     afterAll(async () => {
+      if (originalLecturesEnabled === undefined) delete process.env.LECTURES_ENABLED
+      else process.env.LECTURES_ENABLED = originalLecturesEnabled
       injectAuditFailure = false
       await prisma.auditLog.deleteMany({ where: { entity: 'LectureSession', entityId: { in: [ids.success, ids.rollback] } } })
       await prisma.lectureVideoResource.deleteMany({ where: { programId: ids.program } })

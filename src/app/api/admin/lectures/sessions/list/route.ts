@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { LectureSessionStatus, type Prisma } from '@prisma/client'
 import { deriveEffectiveStatus } from '@/lib/lectures/student'
-import { isLecturesEnabled } from '@/lib/lectures/config'
+import { isExternalLectureZoomEnabled, isLecturesEnabled } from '@/lib/lectures/config'
 import { isAdmin, requireLectureManager } from '@/lib/lectures/manage'
 
 // GET /api/admin/lectures/sessions/list — قائمة اللقاءات لشاشة الإدارة.
@@ -73,7 +73,7 @@ export async function GET(req: NextRequest) {
         _count: { select: { attendances: true } },
       },
     })
-    return NextResponse.json({ sessions: sessions.map((session) => ({
+    return NextResponse.json({ externalZoomEnabled: isExternalLectureZoomEnabled(), sessions: sessions.map((session) => ({
       ...session,
       status: deriveEffectiveStatus(session, now),
     })) })

@@ -29,8 +29,7 @@ export function emailVerificationUrl(_req: NextRequest, token: string) {
 
 export function shouldRequireEmailVerification(user: { role?: string | null; emailVerifiedAt?: Date | string | null }) {
   const role = String(user.role || 'STUDENT')
-  // الطالب والزائر كلاهما يدخل ببريد موثّق — الزائر حساب خارجي
-  // بالكامل فلا يُستثنى من التحقق (كان القصر على STUDENT سيمرّره).
+  // الاستثناء لدعوة الاجتماع يُفحص عند تسجيل الضيف أو دخوله، لا حسب الدور وحده.
   return (role === 'STUDENT' || role === 'VISITOR') && !user.emailVerifiedAt
 }
 

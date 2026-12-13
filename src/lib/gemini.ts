@@ -1,3 +1,4 @@
+import { DEFAULT_GEMINI_TTS_MODEL, geminiAudioPartsToWav, geminiTtsTranscript } from './gemini-tts-audio'
 import { GoogleGenAI } from '@google/genai'
 import { db } from '@/lib/db'
 import { aiRetryDelayMs, wait } from '@/lib/ai-retry'
@@ -47,14 +48,19 @@ const TEXT_MODELS = [
   'gemini-2.5-flash-lite',
 ]
 
-const TTS_MODELS = [
+
+
+export type GeminiLivePurpose = 'SUPERVISOR' | 'DISCUSSION'
+export type GeminiThinkingLevel = 'low' | 'medium' | 'high'
+
+// Keep explicit legacy overrides recognizable; only the supported Lite model is a default.
+const TTS_MODEL_IDS = [
+  DEFAULT_GEMINI_TTS_MODEL,
+  'gemini-3.8-flash-tts',
   'gemini-3.1-flash-tts-preview',
   'gemini-2.5-flash-preview-tts',
   'gemini-2.5-pro-preview-tts',
 ]
-
-export type GeminiLivePurpose = 'SUPERVISOR' | 'DISCUSSION'
-export type GeminiThinkingLevel = 'low' | 'medium' | 'high'
 
 const SUPERVISOR_LIVE_MODELS = [
   // المشرف اليومي: أقل تأخير للمحادثة الصوتية المباشرة.
@@ -95,7 +101,6 @@ let dbDiscussionThinkingLevelCache = ''
 const geminiInstances = new Map<string, GoogleGenAI>()
 let activeTextModel: string | null = null
 let lastTextResult: { provider: 'GEMINI'; model: string; ok: boolean; error?: string; at: string } | null = null
-let activeTtsModel: string | null = null
 let activeSupervisorLiveModel: string | null = null
 let activeDiscussionLiveModel: string | null = null
 
@@ -178,7 +183,7 @@ export function normalizeGeminiModelName(value: unknown): string {
   if (v === 'gemini-3.7-flash') return 'gemini-3.8-flash'
   if (v === 'gemini-2.0-flash') return 'gemini-3.8-flash'
   if (v === 'gemini-2.5-flash-live-preview') return 'gemini-2.5-flash-native-audio-preview-12-2025'
-  const known = [...TEXT_MODELS, ...TTS_MODELS, ...SUPERVISOR_LIVE_MODELS, ...DISCUSSION_LIVE_MODELS, ...VISION_MODELS]
+  const known = [...TEXT_MODELS, ...TTS_MODEL_IDS, ...SUPERVISOR_LIVE_MODELS, ...DISCUSSION_LIVE_MODELS, ...VISION_MODELS]
   if (known.includes(v)) return v
   for (const model of known) {
     if (v.includes(model) || v.endsWith(model.slice(2)) || v.endsWith(model.slice(4))) return model
@@ -301,7 +306,11 @@ async function textModelChain(): Promise<string[]> {
 async function ttsModelChain(): Promise<string[]> {
   await refreshFromDb()
   const custom = normalizeGeminiModelName(dbTtsModelCache || process.env.GEMINI_TTS_MODEL)
-  return [...new Set([custom, activeTtsModel, ...TTS_MODELS].filter(Boolean) as string[])]
+  // A second model can cost more: only try a supported TTS backup explicitly
+  // selected by the deployment owner. Never promote it above the primary.
+  const configuredBackup = process.env.GEMINI_TTS_FALLBACK_MODEL?.trim().toLowerCase().replace(/^models\//, '')
+  const backup = configuredBackup === 'gemini-3.8-flash-tts' ? configuredBackup : ''
+  return [...new Set([custom, DEFAULT_GEMINI_TTS_MODEL, backup].filter(Boolean))]
 }
 
 export async function geminiActiveTextModel(): Promise<string> {
@@ -758,36 +767,6 @@ export async function geminiTestConnection(): Promise<{ ok: boolean; model?: str
   return { ok: false, error: errors.join(' | '), quotaExhausted: sawQuota }
 }
 
-export function pcmToWav(pcm: Buffer, sampleRate = 24000, channels = 1, bitsPerSample = 16): Buffer {
-  const header = Buffer.alloc(44)
-  const byteRate = (sampleRate * channels * bitsPerSample) / 8
-  const blockAlign = (channels * bitsPerSample) / 8
-  header.write('RIFF', 0)
-  header.writeUInt32LE(36 + pcm.length, 4)
-  header.write('WAVE', 8)
-  header.write('fmt ', 12)
-  header.writeUInt32LE(16, 16)
-  header.writeUInt16LE(1, 20)
-  header.writeUInt16LE(channels, 22)
-  header.writeUInt32LE(sampleRate, 24)
-  header.writeUInt32LE(byteRate, 28)
-  header.writeUInt16LE(blockAlign, 32)
-  header.writeUInt16LE(bitsPerSample, 34)
-  header.write('data', 36)
-  header.writeUInt32LE(pcm.length, 40)
-  return Buffer.concat([header, pcm])
-}
-
-function amplifyPcm16(pcm: Buffer, gain = 1.8): Buffer {
-  const out = Buffer.from(pcm)
-  for (let i = 0; i + 1 < out.length; i += 2) {
-    const sample = out.readInt16LE(i)
-    const boosted = Math.max(-32768, Math.min(32767, Math.round(sample * gain)))
-    out.writeInt16LE(boosted, i)
-  }
-  return out
-}
-
 async function generateAudio(text: string): Promise<Buffer> {
   const keys = await nativeGeminiKeys()
   if (!keys.length) throw new Error('GEMINI_NOT_CONFIGURED')
@@ -802,17 +781,14 @@ async function generateAudio(text: string): Promise<Buffer> {
         try {
           const response = await ai.models.generateContent({
             model,
-            contents: [{ role: 'user', parts: [{ text: `اقرأ بصوت أستاذ جامعي طبيعي ودافئ، بسرعة أعلى قليلاً وبدون إطالة أو توقفات كثيرة:\n${text}` }] }],
+            contents: [{ role: 'user', parts: [{ text: geminiTtsTranscript(model, text) }] }],
             config: {
+              httpOptions: { apiVersion: 'v1beta' },
               responseModalities: ['AUDIO'],
               speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
             },
           })
-          const parts = (response as any).candidates?.[0]?.content?.parts || []
-          const buffers = parts.map((p: any) => p?.inlineData?.data).filter(Boolean).map((b64: string) => Buffer.from(b64, 'base64'))
-          if (!buffers.length) throw new Error('GEMINI_TTS_EMPTY')
-          activeTtsModel = model
-          return pcmToWav(amplifyPcm16(Buffer.concat(buffers), 1.85))
+          return geminiAudioPartsToWav(response.candidates?.[0]?.content?.parts || [])
         } catch (e) {
           lastErr = e
           if (isRetryableGeminiKeyError(e)) { keyError = true; break }

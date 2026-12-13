@@ -39,6 +39,7 @@ type PublicSession = {
   zoomInAcademy?: boolean
   status: string
   canJoin: boolean
+  externalZoomBlocked?: boolean
   myAttendance?: StudentAttendanceStatus
   joinOpensAt: string
 }
@@ -88,7 +89,7 @@ function isAcademyZoom(s: PublicSession): boolean {
 }
 
 function localCanJoin(s: PublicSession, now: number): boolean {
-  if (s.deliveryMode !== 'EXTERNAL_LINK' || s.status === 'CANCELLED' || s.status === 'RESCHEDULED') return false
+  if (s.externalZoomBlocked || s.deliveryMode !== 'EXTERNAL_LINK' || s.status === 'CANCELLED' || s.status === 'RESCHEDULED') return false
   return now >= new Date(s.joinOpensAt).getTime() && now <= new Date(s.endsAt).getTime()
 }
 
@@ -526,17 +527,34 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
   const join = useCallback(
     async (s: PublicSession) => {
       const zoomInAcademy = isAcademyZoom(s)
+      const externalZoom = s.provider === 'ZOOM_EXTERNAL'
+      // Open during the click, before awaiting authorization, so mobile browsers
+      // do not block it. The opener is removed before loading any external page.
+      const externalTab = externalZoom ? window.open('about:blank', '_blank') : null
+      if (externalZoom && !externalTab) {
+        toast({ title: 'لم يُفتح تبويب Zoom', description: 'اسمح بفتح التبويبات الجديدة ثم أعد المحاولة.', variant: 'destructive' })
+        return
+      }
+      if (externalTab) externalTab.opener = null
       setJoiningId(s.id)
       try {
         const res = await api<{
           meetingUrl: string
+          provider?: string
           meetingPasscode?: string | null
           zoomSdk?: { signature: string; sdkKey: string; meetingNumber: string; userName: string; password: string }
         }>(
           `/api/my/lectures/${s.id}/join`,
           { method: 'POST' },
         )
-        if (res.zoomSdk) {
+        if (externalTab) {
+          if (res.provider !== 'ZOOM_EXTERNAL' || !res.meetingUrl) throw new Error('تغيّر إعداد اللقاء. حدّث الصفحة وحاول مجددًا.')
+          if (externalTab.closed) throw new Error('تم إغلاق تبويب Zoom. اضغط للانضمام مجددًا.')
+          externalTab.location.replace(res.meetingUrl)
+          toast({ title: 'فُتح Zoom في تبويب جديد', description: res.meetingPasscode ? `رمز الدخول: ${res.meetingPasscode}` : 'المشرف يؤكد الحضور الفعلي.' })
+        } else if (res.provider === 'ZOOM_EXTERNAL') {
+          throw new Error('تغيّر إعداد اللقاء. حدّث الصفحة وحاول مجددًا.')
+        } else if (res.zoomSdk) {
           setZoomRetryBlocked(false)
           setZoomError(null)
           setZoomStatus('preparing')
@@ -551,6 +569,7 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
           })
         }
       } catch (e: any) {
+        externalTab?.close()
         toast({ title: 'تعذر الانضمام', description: e?.message || 'حاول مجددًا بعد قليل', variant: 'destructive' })
       } finally {
         setJoiningId(null)
@@ -647,6 +666,7 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
   const absent = attendanceSessions.filter(s => s.myAttendance === 'ABSENT').length
 
   const joinButton = (s: PublicSession, big = false) => {
+    if (s.externalZoomBlocked) return <span className="text-xs text-slate-500">الانضمام عبر Zoom الخارجي غير مفعّل حاليًا.</span>
     if (s.deliveryMode !== 'EXTERNAL_LINK') {
       return <span className="text-xs text-slate-500">محاضرة مسجلة — تتوفر في التسجيلات</span>
     }
@@ -655,7 +675,7 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
     const size = big ? 'default' : 'sm'
     const label = <>
       {joiningId === s.id ? <Loader2 className="ml-1 h-4 w-4 animate-spin" /> : <Video className="ml-1 h-4 w-4" />}
-      انضم إلى المحاضرة
+      {s.provider === 'ZOOM_EXTERNAL' ? 'انضم عبر Zoom (تبويب جديد)' : 'انضم إلى المحاضرة'}
     </>
     return (
       <div className="flex flex-col items-start gap-1">

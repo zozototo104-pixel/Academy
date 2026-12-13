@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
 import { auditLecture, canManageSeries, getProgramStudentIds, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
-import { isLecturesEnabled } from '@/lib/lectures/config'
+import { externalLectureZoomDisabled, isExternalLectureZoomBlocked, isLecturesEnabled } from '@/lib/lectures/config'
 import { isValidDateYmd, isValidTimeHm, zonedTimeToUtc } from '@/lib/lectures/recurrence'
 
 const createSessionSchema = z.object({
@@ -13,7 +13,7 @@ const createSessionSchema = z.object({
   title: z.string().min(1).max(200).optional(),
   description: z.string().max(2000).optional(),
   deliveryMode: z.enum(['EXTERNAL_LINK', 'RECORDED_ONLY']).optional(),
-  provider: z.enum(['ZOOM', 'MEET', 'TEAMS', 'OTHER']).optional(),
+  provider: z.enum(['ZOOM', 'ZOOM_EXTERNAL', 'MEET', 'TEAMS', 'OTHER']).optional(),
   meetingUrl: z.string().url().max(1000).optional(),
   meetingPasscode: z.string().max(100).optional(),
 })
@@ -36,6 +36,7 @@ export async function POST(req: NextRequest) {
     if (!canManageSeries(actor, series)) {
       return NextResponse.json({ error: 'لا تملك صلاحية إدارة هذه السلسلة' }, { status: 403 })
     }
+    if (isExternalLectureZoomBlocked(input.provider)) return NextResponse.json(externalLectureZoomDisabled, { status: 409 })
 
     const startsAt = zonedTimeToUtc(input.startDate, input.timeOfDay, series.timezone)
     if(series.cohortId){
@@ -48,7 +49,7 @@ export async function POST(req: NextRequest) {
     })
     if (clash) return NextResponse.json({ error: 'يوجد لقاء قائم في هذا الموعد ضمن السلسلة' }, { status: 409 })
 
-    if ((input.deliveryMode ?? 'EXTERNAL_LINK') === 'EXTERNAL_LINK' && input.meetingUrl) {
+    if ((input.deliveryMode ?? 'EXTERNAL_LINK') === 'EXTERNAL_LINK' && (input.meetingUrl || input.provider === 'ZOOM_EXTERNAL')) {
       const { lectureZoomConfigurationProblem } = await import('@/lib/defense-zoom-sdk')
       const problem = lectureZoomConfigurationProblem(input.meetingUrl, input.meetingPasscode, input.provider ?? 'OTHER')
       if (problem) return NextResponse.json(problem, { status: 400 })

@@ -55,17 +55,17 @@ export function AuthView({ initialTab = 'login' }: { initialTab?: 'login' | 'reg
   const doLogin = async (e?: FormEvent) => {
     e?.preventDefault()
     setLoading('login')
+    const pendingInvite = peekPendingMeetingInvite()
     try {
       const d = await api<{ user: any }>('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify(loginData),
+        body: JSON.stringify({ ...loginData, ...(pendingInvite ? { inviteToken: pendingInvite } : {}) }),
       })
       try { sessionStorage.setItem('aact_skip_startup', '1') } catch (error) { console.warn('Failed to persist startup skip flag after login.', error) }
       setUser(d.user)
       toast({ title: `أهلاً بعودتك ${d.user.name}!`, description: 'تم تسجيل الدخول بنجاح' })
       // ضيف اجتماع جاء من رابط دعوة: يُعاد إلى اجتماعه مباشرة بدل
       // لوحته (صفحة الدعوة تستلم تأكيده تلقائيًا هناك).
-      const pendingInvite = peekPendingMeetingInvite()
       if (pendingInvite) {
         // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- صفحة الدعوة مسار Next مستقل خارج هذا التطبيق الأحادي
         window.location.assign(`/meetings/${encodeURIComponent(pendingInvite)}`)

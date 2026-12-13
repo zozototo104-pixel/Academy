@@ -889,6 +889,7 @@ enum LectureProvider {
   MEET
   TEAMS
   OTHER
+  ZOOM_EXTERNAL
 }
 
 enum LectureSessionStatus {

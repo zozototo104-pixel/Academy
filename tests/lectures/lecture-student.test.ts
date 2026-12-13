@@ -84,6 +84,22 @@ describe('public session projection', () => {
     expect(pub.supervisorName).toBe('المشرف')
   })
 
+  test('paused external Zoom remains readable without permitting join or exposing the invitation', () => {
+    const original = process.env.VERCEL_ENV
+    try {
+      process.env.VERCEL_ENV = 'production'
+      const pub = toPublicSession({ ...session, provider: 'ZOOM_EXTERNAL' } as never, at('2026-10-23T10:05:00Z'))
+      expect(pub.provider).toBe('ZOOM_EXTERNAL')
+      expect(pub.zoomInAcademy).toBe(false)
+      expect(pub.externalZoomBlocked).toBe(true)
+      expect(pub.canJoin).toBe(false)
+      expect('meetingUrl' in pub).toBe(false)
+    } finally {
+      if (original === undefined) delete process.env.VERCEL_ENV
+      else process.env.VERCEL_ENV = original
+    }
+  })
+
   test('canJoin is false before the window even while scheduled', () => {
     const pub = toPublicSession(session as never, at('2026-10-23T09:00:00Z'))
     expect(pub.canJoin).toBe(false)

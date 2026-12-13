@@ -5,6 +5,7 @@ import { isCohortLectureMember } from '@/lib/lectures/cohort-audience'
 import { checkDatabaseRateLimit } from '@/lib/rate-limit'
 import { canStudentAccessProgram } from '@/lib/lectures/access'
 import { isJoinWindowOpen, joinOpensAt } from '@/lib/lectures/student'
+import { externalLectureZoomDisabled, isExternalLectureZoomBlocked } from '@/lib/lectures/config'
 
 // POST /api/my/lectures/[sessionId]/join — يكشف رابط الاجتماع فقط داخل
 // النافذة المسموحة (من 15 دقيقة قبل البداية حتى نهاية المحاضرة)، ويسجّل
@@ -74,6 +75,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ ses
       )
     }
 
+    if (isExternalLectureZoomBlocked(session.provider)) return NextResponse.json(externalLectureZoomDisabled, { status: 409 })
+
     // The student was authenticated and authorized above; no invitation token is required.
     // The Zoom SDK secret remains server-side.
     let zoomSdk: Record<string, string> | null = null
@@ -82,6 +85,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ ses
     const usesZoom = lectureUsesZoom(session.provider, session.meetingUrl)
     if (clientView && !usesZoom) {
       return NextResponse.json({ error: 'هذه المحاضرة لا تستخدم قاعة Zoom.', code: 'ZOOM_CLIENT_VIEW_NOT_AVAILABLE' }, { status: 400 })
+    }
+    if (session.provider === 'ZOOM_EXTERNAL' && lectureZoomConfigurationProblem(session.meetingUrl, null, session.provider)) {
+      return NextResponse.json({ error: 'رابط الانضمام عبر Zoom غير صالح. تواصل مع إدارة الأكاديمية.', code: 'ZOOM_LINK_INVALID' }, { status: 409 })
     }
     if (usesZoom) {
       const problem = lectureZoomConfigurationProblem(session.meetingUrl, session.meetingPasscode)

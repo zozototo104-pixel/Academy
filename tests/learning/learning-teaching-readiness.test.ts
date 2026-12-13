@@ -43,6 +43,7 @@ describe('first teaching session readiness',()=>{
     expect(teachingSessionFingerprint({...session,meetingPasscode:'changed'},staff)).not.toBe(teachingSessionFingerprint(session,staff))
   })
   test('Zoom can open the cohort only when the embedded student room is configured',()=>{
+    expect(firstTeachingSessionErrors({...session,provider:'ZOOM_EXTERNAL',meetingUrl:'https://zoom.us/j/123456789?pwd=encrypted',meetingPasscode:null},staff,cohort,now,false)).toEqual([])
     expect(firstTeachingSessionErrors(session,staff,cohort,now,false)).toContain('lectureZoomUnavailable')
     expect(firstTeachingSessionErrors({...session,provider:'OTHER'},staff,cohort,now,false)).toContain('lectureZoomUnavailable')
     expect(firstTeachingSessionErrors({...session,provider:'MEET',meetingUrl:'https://meet.google.com/abc-defg-hij'},staff,cohort,now,false)).toEqual([])

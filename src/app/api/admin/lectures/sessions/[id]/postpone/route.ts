@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
 import { auditLecture, canManageSession, getProgramStudentIds, notifyProgramStudents, requireLectureManager } from '@/lib/lectures/manage'
-import { isLecturesEnabled } from '@/lib/lectures/config'
+import { externalLectureZoomDisabled, isExternalLectureZoomBlocked, isLecturesEnabled } from '@/lib/lectures/config'
 
 const postponeSchema = z.object({
   startsAt: z.string().datetime(),
@@ -39,6 +39,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     if (!canManageSession(actor, session, session.series)) {
       return NextResponse.json({ error: 'لا تملك صلاحية إدارة هذا اللقاء' }, { status: 403 })
     }
+    if (isExternalLectureZoomBlocked(session.provider)) return NextResponse.json(externalLectureZoomDisabled, { status: 409 })
     if (session.status === 'CANCELLED') {
       return NextResponse.json({ error: 'لا يمكن تأجيل لقاء ملغي' }, { status: 400 })
     }

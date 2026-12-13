@@ -4,6 +4,8 @@
 import { describe, expect, mock, test } from 'bun:test'
 import { createHmac } from 'node:crypto'
 import { NextRequest } from 'next/server'
+import { readFileSync } from 'node:fs'
+import { shouldRequireEmailVerification } from '@/lib/email-verification'
 
 // محدّد المعدل قابل للتحكم: الافتراضي نجاح، واختبارات الحارس تقلبه
 // (رمي = الحارس غائب، ok:false = تجاوز الحد) ثم تعيده.
@@ -1026,5 +1028,70 @@ describe('meeting AI academy evidence is admin-only and current', () => {
       certificate: { count: async () => 0 }, program: { findMany: async () => [] } }
     await expect(collectMeetingAcademyEvidence(fake, 'كم عدد الطلاب في المنصة؟', { role: 'ADMIN' }))
       .rejects.toThrow('DB_OFFLINE')
+  })
+})
+
+
+describe('meeting guest email exception', () => {
+  test('generic visitor and student accounts still require email verification', () => {
+    expect(shouldRequireEmailVerification({ role: 'VISITOR', emailVerifiedAt: null })).toBe(true)
+    expect(shouldRequireEmailVerification({ role: 'STUDENT', emailVerifiedAt: null })).toBe(true)
+    expect(shouldRequireEmailVerification({ role: 'STUDENT', emailVerifiedAt: new Date() })).toBe(false)
+  })
+
+  const guest = { id: 'guest', email: 'guest@aact.test', role: 'VISITOR' }
+  const makeInvite = () => ({
+    id: 'invite', inviteeEmail: guest.email, claimedByUserId: null,
+    revokedAt: null, expiresAt: new Date(Date.now() + 60_000),
+    meeting: { startsAt: new Date(Date.now() - 60_000), endsAt: new Date(Date.now() + 60_000), status: 'SCHEDULED' },
+  })
+
+  test('claims only a live reservation for the matching visitor and rejects a lost claim race', async () => {
+    const { claimGuestEmailException, hashMeetingToken } = await import('@/lib/admin-meetings')
+    const invite = makeInvite()
+    const writes: any[] = []
+    let count = 1
+    const db = { adminMeetingInvite: {
+      findUnique: async () => invite,
+      updateMany: async (args: any) => { writes.push(args); return { count } },
+    } }
+    expect(await claimGuestEmailException(db, 'personal-token', guest)).toBe(true)
+    expect(writes[0].where).toMatchObject({
+      id: invite.id, tokenHash: hashMeetingToken('personal-token'), inviteeEmail: guest.email,
+      claimedByUserId: null, revokedAt: null,
+    })
+    count = 0
+    expect(await claimGuestEmailException(db, 'personal-token', guest)).toBe(false)
+  })
+
+  test('does not claim expired, revoked, cancelled, foreign or absent invitations', async () => {
+    const { claimGuestEmailException } = await import('@/lib/admin-meetings')
+    const invite = makeInvite()
+    for (const found of [
+      null, { ...invite, expiresAt: new Date(0) }, { ...invite, revokedAt: new Date() },
+      { ...invite, meeting: { ...invite.meeting, status: 'CANCELLED' } },
+      { ...invite, claimedByUserId: 'someone-else' },
+      { ...invite, inviteeEmail: 'someone-else@aact.test' },
+    ]) {
+      const db = { adminMeetingInvite: { findUnique: async () => found,
+        updateMany: async () => { throw new Error('Invalid invitation must not reach claim') },
+      } }
+      expect(await claimGuestEmailException(db, 'personal-token', guest)).toBe(false)
+    }
+    expect(await claimGuestEmailException({}, undefined, guest)).toBe(false)
+    expect(await claimGuestEmailException({}, 'personal-token', { ...guest, role: 'STUDENT' })).toBe(false)
+    const db = { adminMeetingInvite: { findUnique: async () => ({ ...invite, claimedByUserId: guest.id }) } }
+    expect(await claimGuestEmailException(db, 'personal-token', guest)).toBe(true)
+  })
+
+  test('registering from the invite auto-opens only an available room, while standalone registration still verifies', () => {
+    const route = readFileSync('src/app/api/auth/register-visitor/route.ts', 'utf8')
+    const view = readFileSync('src/components/aact/MeetingInviteView.tsx', 'utf8')
+    expect(route.indexOf('claimGuestEmailException(tx, inviteToken, guest)')).toBeLessThan(route.indexOf('await createSession(user.id)'))
+    expect(route).toContain('requiresEmailVerification: true')
+    expect(route).toContain('checkDatabaseRateLimit')
+    expect(view).toContain('inviteToken: token')
+    expect(view).toContain('await joinInvitedGuest(await load())')
+    expect(view).toContain("state?.level !== 'FULL' || !state.joinOpen")
   })
 })

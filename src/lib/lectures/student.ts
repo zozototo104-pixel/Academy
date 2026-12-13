@@ -1,7 +1,8 @@
 import { lectureUsesZoom } from './zoom-room'
 
-// Pure lecture-domain logic for the student side: no database or environment
-// access here, so every rule stays unit-testable in isolation.
+import { isExternalLectureZoomBlocked } from './config'
+
+// Lecture-domain logic for the student side; no database access.
 
 // Students may reveal the meeting link starting 15 minutes before the
 // session starts, until the session ends.
@@ -60,6 +61,7 @@ type SessionWithSeries = SessionTimes & {
 // part of this shape; they are only revealed by the join endpoint inside the
 // allowed window.
 export function toPublicSession(session: SessionWithSeries, now: Date = new Date()) {
+  const externalZoomBlocked = isExternalLectureZoomBlocked(session.provider)
   return {
     id: session.id,
     seriesId: session.seriesId,
@@ -76,7 +78,8 @@ export function toPublicSession(session: SessionWithSeries, now: Date = new Date
     provider: session.provider,
     zoomInAcademy: lectureUsesZoom(session.provider, session.meetingUrl),
     status: deriveEffectiveStatus(session, now),
-    canJoin: session.deliveryMode === 'EXTERNAL_LINK' && isJoinWindowOpen(session, now),
+    ...(externalZoomBlocked ? { externalZoomBlocked: true } : {}),
+    canJoin: !externalZoomBlocked && session.deliveryMode === 'EXTERNAL_LINK' && isJoinWindowOpen(session, now),
     joinOpensAt: joinOpensAt(session).toISOString(),
   }
 }
