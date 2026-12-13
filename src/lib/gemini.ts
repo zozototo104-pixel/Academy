@@ -101,7 +101,6 @@ let dbDiscussionThinkingLevelCache = ''
 const geminiInstances = new Map<string, GoogleGenAI>()
 let activeTextModel: string | null = null
 let lastTextResult: { provider: 'GEMINI'; model: string; ok: boolean; error?: string; at: string } | null = null
-let activeTtsModel: string | null = null
 let activeSupervisorLiveModel: string | null = null
 let activeDiscussionLiveModel: string | null = null
 
@@ -307,7 +306,11 @@ async function textModelChain(): Promise<string[]> {
 async function ttsModelChain(): Promise<string[]> {
   await refreshFromDb()
   const custom = normalizeGeminiModelName(dbTtsModelCache || process.env.GEMINI_TTS_MODEL)
-  return [...new Set([custom, activeTtsModel, DEFAULT_GEMINI_TTS_MODEL].filter(Boolean) as string[])]
+  // A second model can cost more: only try a supported TTS backup explicitly
+  // selected by the deployment owner. Never promote it above the primary.
+  const configuredBackup = process.env.GEMINI_TTS_FALLBACK_MODEL?.trim().toLowerCase().replace(/^models\//, '')
+  const backup = configuredBackup === 'gemini-3.8-flash-tts' ? configuredBackup : ''
+  return [...new Set([custom, DEFAULT_GEMINI_TTS_MODEL, backup].filter(Boolean))]
 }
 
 export async function geminiActiveTextModel(): Promise<string> {
@@ -785,9 +788,7 @@ async function generateAudio(text: string): Promise<Buffer> {
               speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
             },
           })
-          const audio = geminiAudioPartsToWav(response.candidates?.[0]?.content?.parts || [])
-          activeTtsModel = model
-          return audio
+          return geminiAudioPartsToWav(response.candidates?.[0]?.content?.parts || [])
         } catch (e) {
           lastErr = e
           if (isRetryableGeminiKeyError(e)) { keyError = true; break }
