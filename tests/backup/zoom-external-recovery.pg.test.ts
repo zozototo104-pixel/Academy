@@ -1,3 +1,4 @@
+/// <reference types="bun-types" />
 import { afterAll, expect, mock, test } from 'bun:test'
 import { randomBytes } from 'node:crypto'
 import { PrismaClient } from '@prisma/client'
@@ -74,7 +75,7 @@ if (!from || !to) {
     const byProvider = ['OTHER', 'ZOOM_EXTERNAL']
     async function assertLists() {
       actor = admin
-      let res = await listAdmin(qr)
+      let res: Response = await listAdmin(qr)
       expect(res.status).toBe(200)
       expect((await res.json()).sessions.map((row: { provider: string }) => row.provider).sort()).toEqual(byProvider)
       actor = student
