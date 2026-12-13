@@ -68,11 +68,10 @@ const seriesInput = {
   recurring: true, occurrenceCount: 2, ...external,
 }
 
-for (const mode of ['unconfigured preview', 'production even with the flag']) {
+for (const mode of ['unconfigured preview', 'unconfigured production']) {
   test(`external provider cannot be written in ${mode}`, async () => {
     if (mode.startsWith('production')) {
       process.env.VERCEL_ENV = 'production'
-      process.env.LECTURES_EXTERNAL_ZOOM_ENABLED = 'true'
     }
     const blocked = [
       await createSeries(req(seriesInput)),
