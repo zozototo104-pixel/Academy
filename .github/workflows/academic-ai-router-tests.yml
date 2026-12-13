@@ -35,6 +35,7 @@ jobs:
           bun-version: latest
       - run: bun install
       - run: bunx prisma generate
+      - run: bun test --isolate tests/ai/gemini-tts-audio.test.ts tests/ai/gemini-tts-route.test.ts
       - run: bunx tsx scripts/test-academic-ai-router.ts
       - run: bunx tsx scripts/test-ai-reliability.ts
       - run: bunx tsx scripts/test-stage5-supervisor-whatsapp.ts
