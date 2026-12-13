@@ -87,11 +87,10 @@ test('rejects the embedded client endpoint for external links, and retains prote
   expect(attendance).not.toHaveBeenCalled()
 })
 
-test('off by default and production cannot return the invitation or record attendance', async () => {
+test('while paused, neither Preview nor Production returns the invitation or records attendance', async () => {
   delete process.env.LECTURES_EXTERNAL_ZOOM_ENABLED
   for (const environment of ['preview', 'production']) {
     process.env.VERCEL_ENV = environment
-    if (environment === 'production') process.env.LECTURES_EXTERNAL_ZOOM_ENABLED = 'true'
     const res = await join()
     expect(res.status).toBe(409)
     expect(await res.json()).toEqual({
@@ -100,4 +99,13 @@ test('off by default and production cannot return the invitation or record atten
     })
   }
   expect(attendance).not.toHaveBeenCalled()
+})
+
+test('explicit production opt-in keeps normal invitation handling', async () => {
+  process.env.VERCEL_ENV = 'production'
+  process.env.LECTURES_EXTERNAL_ZOOM_ENABLED = 'true'
+  const res = await join()
+  expect(res.status).toBe(200)
+  expect((await res.json()).meetingUrl).toBe(invitation)
+  expect(attendance).toHaveBeenCalledTimes(1)
 })

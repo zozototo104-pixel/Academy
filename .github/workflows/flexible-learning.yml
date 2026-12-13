@@ -64,6 +64,10 @@ jobs:
       - run: bun test --isolate tests/payments/payment-settlement.test.ts
       - name: Guard enrollment-specific semester tuition eligibility
         run: bun test --isolate tests/access-rules.test.ts
+      - name: Rehearse external Zoom activation and pause on disposable PostgreSQL
+        env:
+          AACT_ZOOM_ROLLOUT_PG: "1"
+        run: bun test --isolate tests/lectures/lecture-external-zoom-activation.pg.test.ts
       - run: bun test --isolate tests/lectures/
       - name: Guard the in-Academy mobile Zoom document with a fake SDK
         run: node --test tests/lectures/mobile-zoom-client-room.node.mjs
