@@ -1,0 +1,357 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { db } from '@/lib/db'
+import { getCurrentUser } from '@/lib/auth'
+import { audit, notify } from '@/lib/notify'
+import { createPaymentWithInvoiceNo } from '@/lib/settings'
+import { storeFileBuffer } from '@/lib/storage'
+import {
+  ACADEMIC_RESEARCHER_SLUG,
+  effectiveResearcherStatus,
+  getAcademicResearchRules,
+  isResearcherAccreditationActive,
+  validateAcademicResearchFile,
+} from '@/lib/academic-research'
+
+export const runtime = 'nodejs'
+export const dynamic = 'force-dynamic'
+
+function cleanText(value: unknown, max = 300): string {
+  return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max)
+}
+
+function cleanLongText(value: unknown, max = 5000): string {
+  return String(value || '').trim().slice(0, max)
+}
+
+export async function GET() {
+  try {
+    const user = await getCurrentUser()
+    if (!user) return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
+
+    const rules = await getAcademicResearchRules(db)
+    const [profile, applications] = await Promise.all([
+      db.academicResearcherProfile.findUnique({
+        where: { userId: user.id },
+        include: {
+          certificate: {
+            select: {
+              id: true, serial: true, qrToken: true, valid: true, issuedAt: true,
+              revokedAt: true, revokedReason: true, stampedFileKey: true, uploadedFileKey: true,
+            },
+          },
+          submissions: {
+            where: { status: { not: 'DELETED' } },
+            include: {
+              reviewPayment: {
+                select: {
+                  id: true, invoiceNo: true, status: true, amount: true, amountCents: true,
+                  originalAmount: true, waivedAmount: true, waiverStatus: true, receiptNo: true, paidAt: true,
+                },
+              },
+              assignments: {
+                where: { status: 'SUBMITTED' },
+                select: { id: true, verdict: true, submittedAt: true },
+              },
+            },
+            orderBy: { createdAt: 'desc' },
+          },
+        },
+      }),
+      db.admissionApplication.findMany({
+        where: {
+          userId: user.id,
+          OR: [
+            { programId: rules.program.id },
+            { programRef: { slug: ACADEMIC_RESEARCHER_SLUG } },
+          ],
+        },
+        include: {
+          payments: {
+            select: { id: true, invoiceNo: true, purpose: true, status: true, amount: true, waivedAmount: true, waiverStatus: true, receiptNo: true, paidAt: true },
+            orderBy: { createdAt: 'desc' },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+      }),
+    ])
+
+    const visibleProfile = profile && profile.status !== 'DELETED'
+      ? {
+          ...profile,
+          effectiveStatus: effectiveResearcherStatus(profile),
+          isAccreditationActive: isResearcherAccreditationActive(profile),
+          hasCertificatePdf: Boolean(profile.certificate?.stampedFileKey),
+          hasIdCard: Boolean(profile.idCardFileKey),
+        }
+      : null
+
+    return NextResponse.json({
+      program: {
+        id: rules.program.id,
+        slug: rules.program.slug,
+        titleAr: rules.program.titleAr,
+        accreditationFeeUsd: rules.accreditationFeeUsd,
+        peerReviewFeeUsd: rules.peerReviewFeeUsd,
+        annualValidityMonths: rules.annualValidityMonths,
+      },
+      profile: visibleProfile,
+      deletedNotice: profile?.status === 'DELETED' ? { deletedAt: profile.deletedAt, reason: profile.deletedReason } : null,
+      applications,
+    }, { headers: { 'Cache-Control': 'no-store' } })
+  } catch (error) {
+    console.error('my academic-research GET error:', error)
+    return NextResponse.json({ error: 'تعذر تحميل بيانات الباحث الأكاديمي' }, { status: 500 })
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const user = await getCurrentUser()
+    if (!user) return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
+
+    const contentType = String(req.headers.get('content-type') || '').toLowerCase()
+
+    // JSON actions (UPDATE_PROFILE)
+    if (contentType.includes('application/json')) {
+      const body = await req.json().catch(() => ({}))
+      const action = cleanText(body.action, 40).toUpperCase()
+      if (action === 'UPDATE_PROFILE') {
+        const profile = await db.academicResearcherProfile.findUnique({ where: { userId: user.id } })
+        if (!profile || profile.status === 'DELETED') {
+          return NextResponse.json({ error: 'ملف الباحث الأكاديمي غير متاح' }, { status: 404 })
+        }
+        const updated = await db.academicResearcherProfile.update({
+          where: { id: profile.id },
+          data: {
+            titleAr: cleanText(body.titleAr, 80) || null,
+            specialization: cleanText(body.specialization, 180) || null,
+            institution: cleanText(body.institution, 180) || null,
+            bio: cleanLongText(body.bio, 2000) || null,
+            fullNameEn: cleanText(body.fullNameEn, 140) || profile.fullNameEn,
+          },
+        })
+        await audit({ id: user.id, name: user.name }, 'RESEARCHER_PROFILE_UPDATED', 'AcademicResearcherProfile', profile.id, 'تحديث الملف التعريفي للباحث')
+        return NextResponse.json({ ok: true, profile: updated })
+      }
+      return NextResponse.json({ error: 'إجراء غير معروف' }, { status: 400 })
+    }
+
+    // Multipart actions (SUBMIT_RESEARCH / REVISE_SUBMISSION)
+    const form = await req.formData()
+    const action = cleanText(form.get('action') || 'SUBMIT_RESEARCH', 40).toUpperCase()
+
+    const profile = await db.academicResearcherProfile.findUnique({ where: { userId: user.id } })
+    if (!profile || profile.status === 'DELETED') {
+      return NextResponse.json({ error: 'لا تملك اعتماد باحث أكاديمي مفعّل حالياً' }, { status: 403 })
+    }
+    if (!isResearcherAccreditationActive(profile)) {
+      const eff = effectiveResearcherStatus(profile)
+      return NextResponse.json({
+        error: eff === 'REVOKED'
+          ? 'تم إلغاء اعتمادك كباحث أكاديمي — لا يمكن رفع بحوث جديدة'
+          : 'انتهت صلاحية اعتمادك السنوي كباحث أكاديمي — يرجى التواصل مع الإدارة للتجديد قبل رفع بحوث جديدة',
+      }, { status: 403 })
+    }
+
+    if (action === 'REVISE_SUBMISSION') {
+      const submissionId = cleanText(form.get('submissionId'), 80)
+      const file = form.get('file')
+      if (!submissionId) return NextResponse.json({ error: 'معرّف البحث مطلوب' }, { status: 400 })
+      if (!(file instanceof File)) return NextResponse.json({ error: 'يرجى إرفاق النسخة المعدّلة من البحث' }, { status: 400 })
+
+      const existing = await db.academicResearchSubmission.findUnique({ where: { id: submissionId } })
+      if (!existing || existing.userId !== user.id || existing.status === 'DELETED') {
+        return NextResponse.json({ error: 'البحث غير موجود' }, { status: 404 })
+      }
+      if (existing.status !== 'REVISIONS_REQUIRED') {
+        return NextResponse.json({ error: 'رفع نسخة معدّلة متاح فقط للبحوث التي طلبت الإدارة تعديلها' }, { status: 409 })
+      }
+
+      const buffer = Buffer.from(await file.arrayBuffer())
+      const validFile = validateAcademicResearchFile(file.name, file.type, buffer)
+      if (!validFile.ok) return NextResponse.json({ error: validFile.error }, { status: 400 })
+
+      const stored = await storeFileBuffer({
+        buffer,
+        fileName: validFile.safeName,
+        mimeType: validFile.mimeType,
+        namespace: 'private/academic-research/submissions',
+      })
+      const nextStatus = existing.track === 'PEER_REVIEW' ? 'IN_REVIEW' : 'SUBMITTED'
+      const updated = await db.academicResearchSubmission.update({
+        where: { id: existing.id },
+        data: {
+          fileKey: stored.key,
+          fileName: validFile.safeName,
+          mimeType: validFile.mimeType,
+          size: stored.size,
+          storageProvider: stored.provider,
+          revisionNumber: existing.revisionNumber + 1,
+          status: nextStatus,
+        },
+      })
+      const admins = await db.user.findMany({ where: { role: 'ADMIN' }, select: { id: true } })
+      for (const admin of admins) {
+        await notify(admin.id, 'ACADEMIC_RESEARCH', 'تم رفع نسخة معدّلة من بحث علمي', `رفع الباحث ${profile.fullName} النسخة المعدّلة (#${updated.revisionNumber}) للبحث «${existing.title}».`, 'admin').catch(() => {})
+      }
+      await audit({ id: user.id, name: user.name }, 'RESEARCH_SUBMISSION_REVISED', 'AcademicResearchSubmission', existing.id, `النسخة #${updated.revisionNumber} — ${existing.title}`)
+      return NextResponse.json({ ok: true, submission: updated })
+    }
+
+    if (action === 'SUBMIT_RESEARCH') {
+      const track = cleanText(form.get('track'), 30).toUpperCase()
+      if (track !== 'PUBLICATION' && track !== 'PEER_REVIEW') {
+        return NextResponse.json({ error: 'اختر مسار البحث: طلب نشر أو طلب تحكيم علمي' }, { status: 400 })
+      }
+      const title = cleanText(form.get('title'), 260)
+      const titleEn = cleanText(form.get('titleEn'), 260) || null
+      const abstract = cleanLongText(form.get('abstract'), 4000)
+      const keywords = cleanText(form.get('keywords'), 300) || null
+      const specialization = cleanText(form.get('specialization') || profile.specialization, 180) || null
+      if (title.length < 5) return NextResponse.json({ error: 'عنوان البحث مطلوب (5 أحرف على الأقل)' }, { status: 400 })
+      if (abstract.length < 20) return NextResponse.json({ error: 'ملخص البحث مطلوب (20 حرفاً على الأقل)' }, { status: 400 })
+
+      const file = form.get('file')
+      if (!(file instanceof File)) return NextResponse.json({ error: 'يرجى إرفاق ملف البحث العلمي' }, { status: 400 })
+      const buffer = Buffer.from(await file.arrayBuffer())
+      const validFile = validateAcademicResearchFile(file.name, file.type, buffer)
+      if (!validFile.ok) return NextResponse.json({ error: validFile.error }, { status: 400 })
+
+      let declaredPeerReviewed = false
+      let committeeNames: string | null = null
+      let committeeProofStored: { key: string; safeName: string; mimeType: string; provider: string } | null = null
+
+      if (track === 'PUBLICATION') {
+        const declaredRaw = String(form.get('declaredPeerReviewed') || '').toLowerCase()
+        declaredPeerReviewed = declaredRaw === 'true' || declaredRaw === '1' || declaredRaw === 'on'
+        committeeNames = cleanLongText(form.get('committeeNames'), 1500)
+        if (!declaredPeerReviewed) {
+          return NextResponse.json({ error: 'لطلب النشر المباشر، يجب الإقرار بأن البحث محكّم علمياً مسبقاً' }, { status: 400 })
+        }
+        if (committeeNames.length < 4) {
+          return NextResponse.json({ error: 'يجب ذكر أسماء لجنة التحكيم التي حكّمت البحث' }, { status: 400 })
+        }
+        const proofFile = form.get('committeeProof')
+        if (proofFile instanceof File && proofFile.size > 0) {
+          const proofBuf = Buffer.from(await proofFile.arrayBuffer())
+          const validProof = validateAcademicResearchFile(proofFile.name, proofFile.type, proofBuf)
+          if (!validProof.ok) return NextResponse.json({ error: `ملف إثبات لجنة التحكيم: ${validProof.error}` }, { status: 400 })
+          const storedProof = await storeFileBuffer({
+            buffer: proofBuf,
+            fileName: validProof.safeName,
+            mimeType: validProof.mimeType,
+            namespace: 'private/academic-research/committee-proofs',
+          })
+          committeeProofStored = {
+            key: storedProof.key,
+            safeName: validProof.safeName,
+            mimeType: validProof.mimeType,
+            provider: storedProof.provider,
+          }
+        }
+      }
+
+      const stored = await storeFileBuffer({
+        buffer,
+        fileName: validFile.safeName,
+        mimeType: validFile.mimeType,
+        namespace: 'private/academic-research/submissions',
+      })
+
+      if (track === 'PUBLICATION') {
+        const created = await db.academicResearchSubmission.create({
+          data: {
+            researcherId: profile.id,
+            userId: user.id,
+            track: 'PUBLICATION',
+            title,
+            titleEn,
+            abstract,
+            keywords,
+            specialization,
+            fileKey: stored.key,
+            fileName: validFile.safeName,
+            mimeType: validFile.mimeType,
+            size: stored.size,
+            storageProvider: stored.provider,
+            declaredPeerReviewed: true,
+            committeeNames,
+            committeeProofFileKey: committeeProofStored?.key || null,
+            committeeProofFileName: committeeProofStored?.safeName || null,
+            committeeProofMime: committeeProofStored?.mimeType || null,
+            committeeProofProvider: committeeProofStored?.provider || null,
+            reviewFeeCents: 0,
+            status: 'SUBMITTED',
+          },
+        })
+        const admins = await db.user.findMany({ where: { role: 'ADMIN' }, select: { id: true } })
+        for (const admin of admins) {
+          await notify(admin.id, 'ACADEMIC_RESEARCH', 'طلب نشر بحث علمي محكّم جديد', `قدم الباحث ${profile.fullName} طلب نشر للبحث «${title}» مرفقاً بإقرار التحكيم وأسماء اللجنة.`, 'admin').catch(() => {})
+        }
+        await audit({ id: user.id, name: user.name }, 'RESEARCH_PUBLICATION_SUBMITTED', 'AcademicResearchSubmission', created.id, `${title} — لجنة: ${committeeNames}`)
+        return NextResponse.json({ ok: true, submission: created }, { status: 201 })
+      }
+
+      // track === 'PEER_REVIEW'
+      const rules = await getAcademicResearchRules(db)
+      const feeUsd = rules.peerReviewFeeUsd
+      const feeCents = rules.peerReviewFeeCents
+
+      const { submission, invoice } = await db.$transaction(async (tx) => {
+        let createdInvoice: { id: string; invoiceNo: string; amount: number } | null = null
+        if (feeCents > 0) {
+          createdInvoice = await createPaymentWithInvoiceNo({
+            userId: user.id,
+            admissionId: profile.admissionId || null,
+            purpose: 'RESEARCH_PEER_REVIEW',
+            description: `رسوم التحكيم العلمي للبحث — ${title.slice(0, 120)}`,
+            amount: feeUsd,
+            amountCents: feeCents,
+            originalAmount: feeUsd,
+            originalAmountCents: feeCents,
+            status: 'UNPAID',
+            payerName: profile.fullName,
+            payerEmail: user.email,
+            payerCountry: profile.country || null,
+          }, tx, 1)
+        }
+        const createdSub = await tx.academicResearchSubmission.create({
+          data: {
+            researcherId: profile.id,
+            userId: user.id,
+            track: 'PEER_REVIEW',
+            title,
+            titleEn,
+            abstract,
+            keywords,
+            specialization,
+            fileKey: stored.key,
+            fileName: validFile.safeName,
+            mimeType: validFile.mimeType,
+            size: stored.size,
+            storageProvider: stored.provider,
+            reviewFeeCents: feeCents,
+            reviewPaymentId: createdInvoice?.id || null,
+            status: feeCents > 0 ? 'AWAITING_REVIEW_FEE' : 'IN_REVIEW',
+          },
+        })
+        return { submission: createdSub, invoice: createdInvoice }
+      })
+
+      if (feeCents === 0) {
+        const admins = await db.user.findMany({ where: { role: 'ADMIN' }, select: { id: true } })
+        for (const admin of admins) {
+          await notify(admin.id, 'ACADEMIC_RESEARCH', 'طلب تحكيم بحث علمي جديد', `قدم الباحث ${profile.fullName} بحثاً جديداً للتحكيم: «${title}».`, 'admin').catch(() => {})
+        }
+      }
+      await audit({ id: user.id, name: user.name }, 'RESEARCH_PEER_REVIEW_SUBMITTED', 'AcademicResearchSubmission', submission.id, `${title} — رسوم: ${feeUsd}$`)
+      return NextResponse.json({ ok: true, submission, invoice }, { status: 201 })
+    }
+
+    return NextResponse.json({ error: 'إجراء غير معروف' }, { status: 400 })
+  } catch (error) {
+    console.error('my academic-research POST error:', error)
+    return NextResponse.json({ error: 'تعذر حفظ الطلب البحثي' }, { status: 500 })
+  }
+}

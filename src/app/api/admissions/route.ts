@@ -5,7 +5,7 @@ import { getCurrentUser } from '@/lib/auth'
 import { ACADEMY_INFO, ADMISSION_FEES } from '@/lib/academyData'
 import { getSettingNum, nextInvoiceNo } from '@/lib/settings'
 import { notify, audit } from '@/lib/notify'
-import { emailAdminNewAdmissionRequest, emailAdmissionSubmitted, emailServiceRequestSubmitted } from '@/lib/mailer'
+import { emailAdminNewAdmissionRequest, emailAdmissionSubmitted, emailResearcherApplicationReceived, emailServiceRequestSubmitted } from '@/lib/mailer'
 import { getStorageDownloadPathForKey, storageErrorMessage, storeFileBuffer, deleteStoredFile } from '@/lib/storage'
 import { clientIpFromHeaders, enforceApiRateLimit } from '@/lib/rate-limit'
 import { buildServiceAdmissionDefaults, getServiceFlow, isCertificateEquivalencyFlow } from '@/lib/service-flows'
@@ -656,7 +656,9 @@ export async function POST(req: NextRequest) {
     }
 
     // إشعار بريدي بكود التتبع وخطوات ما بعد التقديم للبرامج الدراسية؛ الخدمات تُراجع أولاً لتحديد المتطلبات.
-    if (isServiceRequest) {
+    if (serviceFlow?.kind === 'ACADEMIC_RESEARCHER') {
+      emailResearcherApplicationReceived(submittedEmail, fullName.trim(), reference, selectedTitle).catch(() => {})
+    } else if (isServiceRequest) {
       emailServiceRequestSubmitted(submittedEmail, fullName.trim(), reference, selectedTitle).catch(() => {})
     } else {
       emailAdmissionSubmitted(submittedEmail, fullName.trim(), reference, selectedTitle, appFee).catch(() => {})

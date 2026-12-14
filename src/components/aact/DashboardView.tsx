@@ -21,6 +21,7 @@ import { StudentLearningCohorts } from '@/components/aact/StudentLearningCohorts
 import { approvedTeachingModeLabel, type TeachingMode } from '@/lib/learning-plan-policy'
 import { StudentLectures } from '@/components/aact/StudentLectures'
 import { StudentGuideVideoTab } from '@/components/aact/StudentGuideVideoTab'
+import { ResearcherPortalTab } from '@/components/aact/ResearcherPortalTab'
 import { SemesterTrackingCard, type StudentTrackingView } from '@/components/aact/SemesterTrackingCard'
 import {
   SemesterDecisionDialog,
@@ -576,14 +577,14 @@ export function DashboardView() {
 
   useEffect(() => {
     const requestedTab = new URLSearchParams(window.location.search).get('tab')
-    const allowedTabs = ['programs', 'supervision', 'lectures', 'guide', 'payments', 'deliverables', 'notifications', 'messages', 'thesis', 'transcript', 'certs']
+    const allowedTabs = ['programs', 'supervision', 'lectures', 'guide', 'payments', 'deliverables', 'researcher', 'notifications', 'messages', 'thesis', 'transcript', 'certs']
     if (requestedTab && allowedTabs.includes(requestedTab)) setDashboardTab(requestedTab)
   }, [])
 
   // قفزة تنبيه «الخبر العاجل» (Shell): فتح تبويب بعينه — رسائل الإدارة مع
   // معرّف المحادثة، أو تبويب الإشراف — مع التمرير للمحتوى.
   useEffect(() => {
-    const allowedTabs = ['programs', 'supervision', 'lectures', 'guide', 'payments', 'deliverables', 'notifications', 'messages', 'thesis', 'transcript', 'certs']
+    const allowedTabs = ['programs', 'supervision', 'lectures', 'guide', 'payments', 'deliverables', 'researcher', 'notifications', 'messages', 'thesis', 'transcript', 'certs']
     const onOpenTab = (event: Event) => {
       const detail = (event as CustomEvent<any>).detail || {}
       if (detail.tab === 'messages' && detail.admissionId) setAdminMessagesAdmissionId(String(detail.admissionId))
@@ -1139,6 +1140,7 @@ export function DashboardView() {
     { value: 'guide', label: 'شرح خطوات الدراسة واجتياز الامتحانات في المنصة', show: hasProgramDashboard && guideVisible },
     { value: 'payments', label: 'المدفوعات والرسوم', show: true },
     { value: 'deliverables', label: 'المخرجات والخدمات', show: showDeliverablesTab },
+    { value: 'researcher', label: 'الباحث الأكاديمي والبحوث', show: true },
     { value: 'notifications', label: 'الإشعارات والتنبيهات', show: true },
     { value: 'messages', label: 'رسائل الإدارة', show: true },
     { value: 'thesis', label: 'بحث التخرج والمناقشة', show: showResearchTab },
@@ -1584,6 +1586,9 @@ export function DashboardView() {
                   <Award className="ml-1 hidden h-3.5 w-3.5 sm:inline" /> مخرجاتي {serviceDeliverables.length ? `(${serviceDeliverables.length})` : ''}
                 </TabsTrigger>
               )}
+              <TabsTrigger value="researcher" className="text-[11px] font-bold sm:text-sm">
+                <BookMarked className="ml-1 hidden h-3.5 w-3.5 sm:inline" /> الباحث الأكاديمي
+              </TabsTrigger>
               <TabsTrigger value="notifications" className="text-[11px] font-bold sm:text-sm">
                 <Bell className="ml-1 hidden h-3.5 w-3.5 sm:inline" /> الإشعارات {studentSummary?.unread ? `(${studentSummary.unread})` : ''}
               </TabsTrigger>
@@ -2579,6 +2584,12 @@ export function DashboardView() {
 
             <TabsContent value="certs" className="mt-6">
               {dashboardTab === 'certs' ? <CertificatesTab /> : null}
+            </TabsContent>
+
+            <TabsContent value="researcher" className="mt-6">
+              {dashboardTab === 'researcher' ? (
+                <ResearcherPortalTab onOpenPayments={() => selectDashboardTab('payments')} />
+              ) : null}
             </TabsContent>
           </Tabs>
         </div>

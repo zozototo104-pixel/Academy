@@ -106,6 +106,8 @@ interface Rules {
   customRules?: string
   displayNote?: string
   academicProfile?: AcademicProfileDraft | null
+  peerReviewFeeUsd?: number
+  annualValidityMonths?: number
 }
 
 // الوثائق الابتدائية للوكالة والاعتماد — تُستبدل بما يُحفظ في قواعد
@@ -1385,6 +1387,50 @@ export function AdminRulesTab() {
                     onChange={(e) => setDraft({ ...draft, customRules: e.target.value })}
                   />
                 </div>
+
+                {/* إعدادات خاصة ببرنامج الباحث الأكاديمي وتحكيم البحوث */}
+                {selectedFlow?.kind === 'ACADEMIC_RESEARCHER' && (
+                  <div className="rounded-xl border-2 border-[#0f2b46]/15 bg-[#f8fafc] p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-black text-[#0f2b46]">إعدادات برنامج الباحث الأكاديمي وتحكيم البحوث</p>
+                        <p className="mt-0.5 text-[11px] font-bold text-slate-500">
+                          تُحدد رسوم اعتماد الباحث السنوي من حقل «السعر» أعلى الصفحة، بينما تُضبط هنا رسوم التحكيم العلمي (متغيرة بأي وقت دون التأثير على الفواتير السابقة) ومدة صلاحية الاعتماد السنوي.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1.5 block text-xs font-black text-[#0f2b46]">رسوم تحكيم البحث العلمي ($)</label>
+                        <Input
+                          type="number"
+                          dir="ltr"
+                          min={0}
+                          max={100000}
+                          step="0.01"
+                          className="h-9 bg-white text-xs font-bold"
+                          value={draft.peerReviewFeeUsd ?? 100}
+                          onChange={(e) => setDraft({ ...draft, peerReviewFeeUsd: e.target.value === '' ? undefined : Number(e.target.value) })}
+                        />
+                        <p className="mt-1 text-[10px] text-slate-500">تُطبّق فورًا على طلبات التحكيم الجديدة فقط؛ الفواتير المصدرة سابقاً تحتفظ بسعرها.</p>
+                      </div>
+                      <div>
+                        <label className="mb-1.5 block text-xs font-black text-[#0f2b46]">مدة صلاحية الاعتماد (بالأشهر)</label>
+                        <Input
+                          type="number"
+                          dir="ltr"
+                          min={1}
+                          max={60}
+                          step={1}
+                          className="h-9 bg-white text-xs font-bold"
+                          value={draft.annualValidityMonths ?? 12}
+                          onChange={(e) => setDraft({ ...draft, annualValidityMonths: e.target.value === '' ? undefined : Number(e.target.value) })}
+                        />
+                        <p className="mt-1 text-[10px] text-slate-500">الافتراضي 12 شهراً (اعتماد سنوي)، مع إمكانية التجديد أو الإلغاء أو الحذف بسبب من تبويب البحوث الأكاديمية.</p>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {/* ملاحظة للمتقدمين */}
                 <div>

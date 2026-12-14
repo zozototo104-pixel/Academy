@@ -20,6 +20,10 @@ export interface AdmissionRules {
   displayNote?: string
   /** ملف أكاديمي مخصص للبرنامج محفوظ داخل نفس JSON لتجنب Migration إضافي. */
   academicProfile?: unknown
+  /** رسوم تحكيم البحث العلمي بالدولار (لبرنامج الباحث الأكاديمي — قابلة للتعديل من قواعد القبول). */
+  peerReviewFeeUsd?: number
+  /** مدة صلاحية الاعتماد السنوي للباحث بالأشهر (افتراضي 12 شهراً). */
+  annualValidityMonths?: number
 }
 
 export const DEFAULT_REQUIRED_DOCS = ['DEGREE', 'ID', 'PHOTO', 'CV']

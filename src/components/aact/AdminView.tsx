@@ -84,6 +84,7 @@ const AdminLectures = dynamic(() => import('@/components/aact/AdminLectures').th
 const AdminMeetings = dynamic(() => import('@/components/aact/AdminMeetings').then((m) => m.AdminMeetings), { ssr: false, loading: AdminTabLoader })
 const AdminAiStageProfiles = dynamic(() => import('@/components/aact/AdminAiStageProfiles').then((m) => m.AdminAiStageProfiles), { ssr: false, loading: AdminTabLoader })
 const AdminAiMonitoring = dynamic(() => import('@/components/aact/AdminAiMonitoring').then((m) => m.AdminAiMonitoring), { ssr: false, loading: AdminTabLoader })
+const AdminAcademicResearchTab = dynamic(() => import('@/components/aact/AdminAcademicResearchTab').then((m) => m.AdminAcademicResearchTab), { ssr: false, loading: AdminTabLoader })
 
 interface Stats {
   stats: {
@@ -494,7 +495,7 @@ export function AdminView() {
   const allowedAdminTabs = useMemo(() => new Set([
     'admissions', 'service-requests', 'rules', 'students', 'supervisors', 'agents',
     'representatives', 'books', 'knowledge-ai-repair', 'study-schedule', 'quality', 'learning-plans', 'attempts',
-    'grading-review', 'thesis', 'ai', 'comprehensive-exams', 'finance', 'certs', 'legacy-graduates',
+    'grading-review', 'thesis', 'ai', 'comprehensive-exams', 'academic-research', 'finance', 'certs', 'legacy-graduates',
     'system', 'announcements', 'lectures', 'meetings', 'ai-stage-profiles', 'ai-monitoring',
     'settings', 'admins', 'audit', 'messages', 'admin-messages',
     'student-follow-up', 'whatsapp-inbox',
@@ -2110,6 +2111,7 @@ export function AdminView() {
               <TabsTrigger value="thesis" className="gap-1 text-[10px] font-bold sm:text-xs">أبحاث التخرج والمناقشات</TabsTrigger>
               <TabsTrigger value="ai" className="gap-1 text-[10px] font-bold sm:text-xs">سجل المشرف الذكي</TabsTrigger>
               <TabsTrigger value="comprehensive-exams" className="gap-1 text-[10px] font-bold sm:text-xs">تجهيز امتحان شامل</TabsTrigger>
+              <TabsTrigger value="academic-research" className="gap-1 text-[10px] font-bold sm:text-xs">البحوث الأكاديمية والتحكيم</TabsTrigger>
             </TabsList>
           </div>
           <div className="border-t border-dashed border-slate-100 pt-2.5">
@@ -2786,6 +2788,11 @@ export function AdminView() {
         {/* تجهيز امتحان شامل للخريجين الخارجيين */}
         <TabsContent value="comprehensive-exams">
           <AdminComprehensiveExamTab />
+        </TabsContent>
+
+        {/* البحوث الأكاديمية وتحكيمها */}
+        <TabsContent value="academic-research">
+          <AdminAcademicResearchTab />
         </TabsContent>
 
         {/* الرسوم والإعدادات */}

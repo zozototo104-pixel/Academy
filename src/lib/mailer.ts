@@ -594,3 +594,92 @@ export async function emailAdminMessagesDigest(to: string, name: string, message
     html: emailTemplate('رسائل من الإدارة بانتظار قراءتها ✉️', `<p>${greeting(name)}،</p><p>أرسلت لك الإدارة الرسائل التالية ولم تُقرأ بعد:</p>${list}<p>يمكنك قراءتها والرد عليها من حسابك على المنصة.</p>`, { label: 'فتح رسائل الإدارة', url: appLink('/?view=dashboard&tab=messages') }),
   })
 }
+
+// ===== رسائل البريد الإلكتروني لبرنامج البحوث الأكاديمية وتحكيمها =====
+
+export async function emailResearcherApplicationReceived(to: string, name: string, reference: string, programTitle: string) {
+  return sendEmail({
+    to,
+    event: 'RESEARCHER_APPLICATION_RECEIVED',
+    subject: `تم استلام طلب الباحث الأكاديمي وجارٍ دراسته — ${reference}`,
+    html: emailTemplate(
+      'تم إرسال طلب الباحث الأكاديمي إلى الإدارة',
+      `<p>${greeting(name)}،</p><p>تم استلام طلبك للانضمام إلى <strong>${escapeHtml(programTitle)}</strong> مع المرفقات بنجاح، وأُحيل الطلب إلى الإدارة لدراسته ومراجعته.</p>${infoRows([{ label: 'المرجع', value: reference }, { label: 'البرنامج', value: programTitle }, { label: 'الحالة الحالية', value: 'قيد الدراسة من الإدارة' }])}<p>سنُشعرك عبر البريد الإلكتروني فور صدور قرار الإدارة بشأن الطلب.</p>`,
+      { label: 'متابعة حالة الطلب', url: appLink('/apply?tab=track') },
+    ),
+  })
+}
+
+export async function emailResearcherApplicationApproved(to: string, name: string, reference: string, invoiceNo: string, amountDollars: number) {
+  const feeLabel = amountDollars <= 0 ? 'معفى / 0$' : `${amountDollars.toFixed(2)}$`
+  return sendEmail({
+    to,
+    event: 'RESEARCHER_APPLICATION_APPROVED',
+    subject: `تمت الموافقة على طلب الباحث الأكاديمي — يرجى إتمام السداد (${reference})`,
+    html: emailTemplate(
+      'تمت الموافقة على طلب الباحث الأكاديمي ✅',
+      `<p>${greeting(name)}،</p><p>يسعدنا إبلاغك بأن الإدارة وافقت على طلب اعتمادك كباحث أكاديمي. لإتمام تفعيل حسابك وصفحة الباحث الأكاديمي وإتاحة الشهادة والكارنيه، يرجى سداد رسوم الاعتماد السنوي عبر المنصة (أو إدخال كود منحة معتمدة إن وجد).</p>${infoRows([{ label: 'رقم الطلب', value: reference }, { label: 'رقم الفاتورة', value: invoiceNo }, { label: 'المبلغ المستحق', value: feeLabel }])}<p>بعد إتمام السداد ستُفتح لك مباشرة صفحة الباحث الأكاديمي في لوحة التحكم.</p>`,
+      { label: 'الانتقال لسداد الفاتورة', url: appLink(`/?view=dashboard&tab=payments&invoice=${encodeURIComponent(invoiceNo)}`) },
+    ),
+  })
+}
+
+export async function emailResearcherAccreditationActivated(to: string, name: string, expiresAt: Date, serial?: string | null, slug?: string | null) {
+  const expiryStr = expiresAt.toISOString().slice(0, 10)
+  return sendEmail({
+    to,
+    event: 'RESEARCHER_ACCREDITATION_ACTIVATED',
+    subject: 'تم تفعيل اعتمادك السنوي كباحث أكاديمي في الأكاديمية',
+    html: emailTemplate(
+      'أهلاً بك في بوابة الباحث الأكاديمي 🎓',
+      `<p>${greeting(name)}،</p><p>تم تفعيل اعتمادك السنوي كباحث أكاديمي بنجاح! يمكنك الآن الدخول إلى صفحة الباحث الأكاديمي للاطلاع على شهادة الاعتماد والكارنيه الخاص بك ورفع البحوث العلمية للنشر أو التحكيم.</p>${infoRows([{ label: 'صلاحية الاعتماد حتى', value: expiryStr }, ...(serial ? [{ label: 'رقم الشهادة', value: serial }] : []), ...(slug ? [{ label: 'زاويتك البحثية العامة', value: appLink(`/researchers/${encodeURIComponent(slug)}`) }] : [])])}`,
+      { label: 'فتح صفحة الباحث الأكاديمي', url: appLink('/?view=dashboard&tab=researcher') },
+    ),
+  })
+}
+
+export async function emailResearchReviewerInvited(input: {
+  to: string
+  reviewerName: string
+  paperTitle: string
+  abstractText: string
+  specialization?: string | null
+  reviewPath: string
+  expiresAt: Date
+}) {
+  const reviewUrl = appLink(input.reviewPath)
+  const preview = String(input.abstractText || '').trim().slice(0, 500)
+  return sendEmail({
+    to: input.to,
+    event: 'RESEARCH_REVIEWER_INVITED',
+    subject: `دعوة تحكيم بحث علمي — ${input.paperTitle.slice(0, 80)}`,
+    html: emailTemplate(
+      'دعوة رسمية لتحكيم بحث علمي',
+      `<p>${greeting(input.reviewerName)}،</p><p>يسر الأكاديمية الأمريكية للاستشارات والتدريب دعوتكم لتحكيم البحث العلمي التالي ضمن لجنة التحكيم الأكاديمي:</p>${infoRows([{ label: 'عنوان البحث', value: input.paperTitle }, ...(input.specialization ? [{ label: 'التخصص', value: input.specialization }] : []), { label: 'آخر موعد للتحكيم', value: input.expiresAt.toISOString().slice(0, 10) }])}${preview ? `<div style="margin:14px 0;padding:12px 14px;background:#f8fafc;border-right:4px solid #c9a227;border-radius:8px;"><strong>ملخص البحث:</strong><br/>${escapeHtml(preview)}${input.abstractText.length > 500 ? '…' : ''}</div>` : ''}<p>يمكنكم الاطلاع على ملف البحث وتحميله وتسجيل قرار التحكيم والملاحظات مباشرة عبر الرابط الخاص التالي دون الحاجة إلى تسجيل دخول:</p>`,
+      { label: 'فتح البحث وتسجيل نتيجة التحكيم', url: reviewUrl },
+    ),
+  })
+}
+
+export async function emailResearchSubmissionUpdate(input: {
+  to: string
+  name: string
+  paperTitle: string
+  statusLabel: string
+  note?: string | null
+  publicPath?: string | null
+}) {
+  const ctaUrl = input.publicPath ? appLink(input.publicPath) : appLink('/?view=dashboard&tab=researcher')
+  const ctaLabel = input.publicPath ? 'عرض البحث المنشور' : 'فتح صفحة الباحث الأكاديمي'
+  return sendEmail({
+    to: input.to,
+    event: 'RESEARCH_SUBMISSION_UPDATE',
+    subject: `تحديث على بحثك العلمي: ${input.statusLabel}`,
+    html: emailTemplate(
+      `تحديث حالة البحث: ${input.statusLabel}`,
+      `<p>${greeting(input.name)}،</p><p>تم تحديث حالة بحثك العلمي لدى الإدارة الأكاديمية:</p>${infoRows([{ label: 'عنوان البحث', value: input.paperTitle }, { label: 'الحالة الجديدة', value: input.statusLabel }, ...(input.note ? [{ label: 'ملاحظات الإدارة', value: input.note }] : [])])}`,
+      { label: ctaLabel, url: ctaUrl },
+    ),
+  })
+}
+

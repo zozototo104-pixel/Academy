@@ -342,7 +342,13 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
           )
         }
         await audit(opts.actor || null, 'SERVICE_READY_FOR_DELIVERY', 'AdmissionApplication', app.id, `${app.reference} — خدمة مدفوعة وجاهزة للتسليم`)
+        const { activateAcademicResearcherFromAdmission } = await import('@/lib/academic-research')
+        await activateAcademicResearcherFromAdmission(db, app.id, opts.actor || null)
       }
+    }
+    if (payment && payment.purpose === 'SERVICE_FEE' && opts.resume) {
+      const { activateAcademicResearcherFromAdmission } = await import('@/lib/academic-research')
+      await activateAcademicResearcherFromAdmission(db, app.id, opts.actor || null)
     }
     if (finalRegistration && transitioned && linkedUserId) {
       await notify(
@@ -496,6 +502,12 @@ async function applySettlementEffects(args: {
         await audit(actor, 'ACTIVATE_ENROLLMENT', 'Enrollment', enrollment.id, `${enrollment.program.titleAr} — ${receiptNo}`)
       }
     }
+  }
+
+  // آثار سداد رسوم تحكيم البحث العلمي: نقل البحث إلى طابور التحكيم وتنبيه الإدارة
+  if (payment.purpose === 'RESEARCH_PEER_REVIEW') {
+    const { activateResearchSubmissionAfterReviewPayment } = await import('@/lib/academic-research')
+    await activateResearchSubmissionAfterReviewPayment(db, updated.id, actor)
   }
 
   // آثار سداد باقة دقائق الصوت: إضافة الرصيد تلقائياً لحساب المستخدم

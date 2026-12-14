@@ -10,6 +10,7 @@ import { normalizeAcademicProfileOverride } from '@/lib/program-tracks'
 import { clearPublicProgramsCache } from '@/lib/programs-public-cache'
 import { compactChangeSummary, pickChangedFields } from '@/lib/program-rules-audit'
 import { buildOfficialStudyAdmissionDefaults, buildServiceAdmissionDefaults, getServiceFlow } from '@/lib/service-flows'
+import { ensureAcademicResearcherProgram } from '@/lib/academic-research'
 import { withTimedResponse, withTiming } from '@/lib/timing'
 
 function isInternalQaProgram(p: { slug?: string | null; titleAr?: string | null; titleEn?: string | null }) {
@@ -145,6 +146,7 @@ export async function GET() {
   if (!user || user.role !== 'ADMIN') {
     return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 403 })
   }
+  await ensureAcademicResearcherProgram(db).catch(() => null)
   const programs = await withTiming('db_program_rules_programs', () => db.program.findMany({
     orderBy: [{ category: 'asc' }, { order: 'asc' }],
     select: {
@@ -398,6 +400,12 @@ export async function PUT(req: NextRequest) {
       if (Number.isFinite(Number(r.minAge))) clean.minAge = Math.max(12, Math.min(80, Math.round(Number(r.minAge))))
       if (typeof r.customRules === 'string') clean.customRules = r.customRules.slice(0, 3000)
       if (typeof r.displayNote === 'string') clean.displayNote = r.displayNote.slice(0, 600)
+      if (r.peerReviewFeeUsd !== undefined && r.peerReviewFeeUsd !== null && Number.isFinite(Number(r.peerReviewFeeUsd))) {
+        clean.peerReviewFeeUsd = Math.max(0, Math.min(100000, Math.round(Number(r.peerReviewFeeUsd) * 100) / 100))
+      }
+      if (r.annualValidityMonths !== undefined && r.annualValidityMonths !== null && Number.isFinite(Number(r.annualValidityMonths))) {
+        clean.annualValidityMonths = Math.max(1, Math.min(60, Math.round(Number(r.annualValidityMonths))))
+      }
       const academicProfile = normalizeAcademicProfileOverride(r.academicProfile)
       if (academicProfile) clean.academicProfile = academicProfile
       data.admissionRules = JSON.parse(JSON.stringify(clean))

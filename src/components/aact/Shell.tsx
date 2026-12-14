@@ -742,6 +742,7 @@ export function Header() {
     { label: 'الوكيل/المشرف الذكي', target: 'chat', desc: 'محادثة نصية وصوتية حية' },
   ]
   const academyItems: NavItem[] = [
+    { label: 'البحوث الأكاديمية', target: 'research', path: '/research', desc: 'البحوث المحكّمة وزوايا الباحثين المعتمدين' },
     { label: 'التراخيص والوثائق الرسمية', target: 'accreditation', path: '/accreditation', desc: 'وثائق الترخيص والشراكات وروابط التحقق الرسمية' },
     { label: 'الوكالة والاعتماد', target: 'agent', path: '/agent', desc: 'تمثيل دولي واعتماد مؤسسات' },
     { label: 'دليل المعتمدين', target: 'directory', desc: 'وكلاء ومستشارون معتمدون' },

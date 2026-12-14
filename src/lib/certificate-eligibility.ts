@@ -239,6 +239,7 @@ export async function evaluateProgramCertificateEligibility(input: {
 }
 
 export async function evaluateCertificateRecordEligibility(cert: {
+  id?: string | null
   type?: string | null
   userId?: string | null
   admissionId?: string | null
@@ -248,6 +249,26 @@ export async function evaluateCertificateRecordEligibility(cert: {
   grade?: string | null
   legacy?: boolean | null
 }): Promise<ProgramCertificateEligibility> {
+  if (cert.type === 'ACADEMIC_RESEARCHER') {
+    const profile = cert.id
+      ? await db.academicResearcherProfile.findUnique({
+          where: { certificateId: cert.id },
+          select: { status: true, expiresAt: true, revokedAt: true, revokedReason: true, deletedAt: true },
+        }).catch(() => null)
+      : null
+    if (profile) {
+      if (profile.status === 'DELETED' || profile.deletedAt) {
+        return { ok: false, score: null, gradeLabel: null, missing: [], components: [], error: 'تم حذف ملف الباحث الأكاديمي وإلغاء الاعتماد' }
+      }
+      if (profile.status === 'REVOKED' || profile.revokedAt) {
+        return { ok: false, score: null, gradeLabel: null, missing: [], components: [], error: profile.revokedReason || 'تم إلغاء اعتماد الباحث الأكاديمي' }
+      }
+      if (profile.status === 'EXPIRED' || new Date(profile.expiresAt).getTime() <= Date.now()) {
+        return { ok: false, score: null, gradeLabel: null, missing: [], components: [], error: 'انتهت صلاحية الاعتماد السنوي للباحث الأكاديمي' }
+      }
+    }
+    return { ok: true, score: null, gradeLabel: 'باحث أكاديمي معتمد', missing: [], components: [] }
+  }
   if (cert.type && cert.type !== 'PROGRAM_COMPLETION') {
     return { ok: true, score: null, gradeLabel: null, missing: [], components: [] }
   }

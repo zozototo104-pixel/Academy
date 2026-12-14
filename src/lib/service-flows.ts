@@ -9,6 +9,7 @@ export type ServiceFlowKind =
   | 'READY_PACKAGE'
   | 'CUSTOM_PACKAGE'
   | 'CONSULTING'
+  | 'ACADEMIC_RESEARCHER'
 
 export interface ServiceFlowMetric {
   label: string
@@ -409,11 +410,59 @@ export const SERVICE_FLOWS: Record<string, ServiceFlow> = {
     ],
     isStudyProgram: true,
   },
+  'academic-researcher-accreditation': {
+    slug: 'academic-researcher-accreditation',
+    kind: 'ACADEMIC_RESEARCHER',
+    officialPath: '/research',
+    kicker: 'البحث العلمي والنشر والتحكيم الأكاديمي',
+    title: 'برنامج اعتماد الباحث الأكاديمي والبحوث المحكّمة',
+    summary: 'اعتماد سنوي رسمي للباحثين الأكاديميين يمنح الباحث شهادة اعتماد قابلة للتحقق وكارنيه باحث وزاوية بحثية عامة داخل المنصة لنشر البحوث المحكّمة أو إرسالها للتحكيم العلمي المتخصص.',
+    cardAction: 'تقديم طلب باحث أكاديمي',
+    primaryAction: 'تقديم طلب اعتماد باحث أكاديمي',
+    secondaryAction: 'تصفح البحوث الأكاديمية',
+    metrics: [
+      { label: 'مدة الاعتماد', value: 'سنوي (12 شهراً)' },
+      { label: 'الوثائق', value: 'شهادة + كارنيه' },
+      { label: 'المسارات', value: 'نشر / تحكيم علمي' },
+    ],
+    highlights: [
+      'شهادة اعتماد باحث أكاديمي رسمية برقم تحقق وQR',
+      'كارنيه باحث أكاديمي معتمد من الأكاديمية',
+      'زاوية بحثية عامة باسم الباحث لعرض بحوثه المنشورة للزوار',
+      'إمكانية طلب نشر البحوث المحكّمة مسبقاً بصيغ متعددة (PDF/Word وغيرها)',
+      'خدمة التحكيم العلمي المتخصص عبر محكّمين معتمدين',
+    ],
+    steps: [
+      'تقديم طلب باحث أكاديمي ورفع المرفقات المطلوبة عبر المنصة',
+      'استلام إشعار بالبريد الإلكتروني ودراسة الطلب من قبل الإدارة',
+      'الموافقة الإدارية وإشعار المتقدم بسداد رسوم الاعتماد السنوي أو استخدام منحة معتمدة',
+      'تفعيل بوابة الباحث الأكاديمي وإتاحة الشهادة والكارنيه والزاوية البحثية',
+      'رفع البحوث العلمية للنشر (مع إقرار التحكيم) أو لطلب التحكيم العلمي',
+    ],
+    requiredDocuments: [
+      'المؤهل العلمي أو الشهادة الأكاديمية',
+      'السيرة الذاتية الأكاديمية والبحثية (CV)',
+      'إثبات الهوية أو جواز السفر',
+      'صورة شخصية حديثة للكارنيه',
+      'نماذج أبحاث أو خبرات بحثية سابقة (إن وجدت)',
+    ],
+    outputs: [
+      'شهادة اعتماد باحث أكاديمي سنوية قابلة للتحقق الإلكتروني',
+      'كارنيه باحث أكاديمي رسمي',
+      'صفحة وزاوية باحث عامة في قسم البحوث الأكاديمية',
+      'إتاحة رفع البحوث العلمية للنشر أو التحكيم العلمي',
+    ],
+    isStudyProgram: false,
+  },
 }
 
 export function getServiceFlow(slug?: string | null): ServiceFlow | null {
   if (!slug) return null
   return SERVICE_FLOWS[slug] || null
+}
+
+export function isAcademicResearcherFlow(flow: ServiceFlow | null | undefined): boolean {
+  return flow?.kind === 'ACADEMIC_RESEARCHER'
 }
 
 // The equivalency service is identified by its flow KIND, not by a flag,
@@ -445,6 +494,8 @@ export function getDefaultRequiredServiceDocumentTypes(flow?: ServiceFlow | null
       return all.slice(0, 3)
     case 'EXPERIENCE_EQUIVALENCY':
       return all.slice(0, 3)
+    case 'ACADEMIC_RESEARCHER':
+      return all.slice(0, 4)
     case 'CERTIFICATE_EQUIVALENCY':
     case 'ACCREDITATION_MEMBERSHIP':
       return all

@@ -302,9 +302,16 @@ async function certificateOwnerMatches(cert: { userId?: string | null; admission
 
 async function buildVerifyPayload(cert: any, verificationMode: 'QR_TOKEN' | 'SERIAL', includeDetails: boolean) {
   const eligibility = await evaluateCertificateRecordEligibility(cert)
+  const researcherProfile = cert.type === 'ACADEMIC_RESEARCHER' && cert.id
+    ? await db.academicResearcherProfile.findUnique({
+        where: { certificateId: cert.id },
+        select: { slug: true, status: true, expiresAt: true, specialization: true, titleAr: true },
+      }).catch(() => null)
+    : null
   const revokedAt = toIso(cert.revokedAt)
-  const isRevoked = !cert.valid || !!revokedAt
-  const effectiveValid = !isRevoked && eligibility.ok
+  const isRevoked = !cert.valid || !!revokedAt || researcherProfile?.status === 'REVOKED' || researcherProfile?.status === 'DELETED'
+  const isExpired = Boolean(researcherProfile && !isRevoked && (researcherProfile.status === 'EXPIRED' || new Date(researcherProfile.expiresAt).getTime() <= Date.now()))
+  const effectiveValid = !isRevoked && !isExpired && eligibility.ok
   const academicProfile = includeDetails && effectiveValid ? await buildCertificateAcademicProfile(cert) : null
   const academicRecord = includeDetails && effectiveValid ? await buildCertificateAcademicRecord(cert) : null
   return {
@@ -324,10 +331,16 @@ async function buildVerifyPayload(cert: any, verificationMode: 'QR_TOKEN' | 'SER
       gradeEn: includeDetails ? (cert.gradeEn || null) : null,
       country: cert.country,
       issuedAt: cert.issuedAt,
+      expiresAt: researcherProfile ? toIso(researcherProfile.expiresAt) : null,
+      researcherSlug: effectiveValid && researcherProfile?.slug ? researcherProfile.slug : null,
       valid: effectiveValid,
       revokedAt,
       revokedReason: includeDetails || isRevoked ? cert.revokedReason || null : null,
-      statusLabel: isRevoked ? `ملغاة${revokedAt ? ` بتاريخ ${revokedAt.slice(0, 10)}` : ''}` : effectiveValid ? 'سارية' : 'موقوفة',
+      statusLabel: isRevoked
+        ? `ملغاة${revokedAt ? ` بتاريخ ${revokedAt.slice(0, 10)}` : ''}`
+        : isExpired
+          ? `منتهية الصلاحية (${toIso(researcherProfile?.expiresAt)?.slice(0, 10) || ''})`
+          : effectiveValid ? 'سارية' : 'موقوفة',
       detailsAvailable: true,
       academicProfile,
       academicRecord,
@@ -337,11 +350,13 @@ async function buildVerifyPayload(cert: any, verificationMode: 'QR_TOKEN' | 'SER
     },
     message: isRevoked
       ? `الشهادة ملغاة${revokedAt ? ` بتاريخ ${revokedAt.slice(0, 10)}` : ''}${cert.revokedReason ? ` — السبب: ${cert.revokedReason}` : ''}`
-      : effectiveValid
-        ? includeDetails
-          ? 'تم التحقق من بيانات صاحب الشهادة وعرض التفاصيل الأكاديمية الكاملة.'
-          : 'شهادة صحيحة ومسجلة رسمياً. تظهر هنا بيانات التحقق العامة فقط؛ يمكن لصاحب الشهادة فتح التفاصيل بإدخال البريد المسجل وآخر 4 أرقام من الهاتف.'
-        : 'الشهادة موجودة لكنها موقوفة أو لم تعد مستوفية لشروط الإصدار الأكاديمية — يرجى التواصل مع الإدارة',
+      : isExpired
+        ? `انتهت صلاحية الاعتماد السنوي بتاريخ ${toIso(researcherProfile?.expiresAt)?.slice(0, 10) || ''} — يتطلب التجديد لدى الإدارة.`
+        : effectiveValid
+          ? includeDetails
+            ? 'تم التحقق من بيانات صاحب الشهادة وعرض التفاصيل الأكاديمية الكاملة.'
+            : 'شهادة صحيحة ومسجلة رسمياً. تظهر هنا بيانات التحقق العامة فقط؛ يمكن لصاحب الشهادة فتح التفاصيل بإدخال البريد المسجل وآخر 4 أرقام من الهاتف.'
+          : 'الشهادة موجودة لكنها موقوفة أو لم تعد مستوفية لشروط الإصدار الأكاديمية — يرجى التواصل مع الإدارة',
   }
 }
 

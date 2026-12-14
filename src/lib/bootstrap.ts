@@ -3,6 +3,7 @@ import { hashPassword } from '@/lib/auth'
 import { allSeedPrograms } from '@/lib/academyData'
 import { DEFAULT_SETTINGS } from '@/lib/settings'
 import { degreeSpecializationSeedPrograms, GENERIC_ALL_SPECIALIZATIONS_SLUGS } from '@/lib/program-tracks'
+import { ensureAcademicResearcherProgram } from '@/lib/academic-research'
 
 let inflight: Promise<void> | null = null
 let lastCheckedAt = 0
@@ -172,6 +173,7 @@ export async function ensureCoreSeed(force = false): Promise<void> {
     try {
       await seedProgramsIfEmpty()
       await ensureDegreeSpecializationPrograms()
+      await ensureAcademicResearcherProgram(db).catch(() => null)
       await seedAdminIfMissing()
       await seedSettingsIfEmpty()
       lastCheckedAt = Date.now()

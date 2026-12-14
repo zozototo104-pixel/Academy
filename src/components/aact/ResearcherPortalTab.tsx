@@ -1,0 +1,619 @@
+'use client'
+
+import { useCallback, useEffect, useState } from 'react'
+import { api } from '@/lib/store'
+import { useToast } from '@/hooks/use-toast'
+import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Card, CardContent } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
+import {
+  Award, BookOpenCheck, CheckCircle2, CreditCard, Download, ExternalLink, FileCheck2,
+  IdCard, Loader2, Save, ShieldCheck, Upload, AlertTriangle, FileUp,
+} from 'lucide-react'
+
+interface MyResearchPortalData {
+  program: {
+    id: string
+    slug: string
+    titleAr: string
+    accreditationFeeUsd: number
+    peerReviewFeeUsd: number
+    annualValidityMonths: number
+  }
+  profile: {
+    id: string
+    slug: string
+    fullName: string
+    fullNameEn?: string | null
+    titleAr?: string | null
+    specialization?: string | null
+    institution?: string | null
+    bio?: string | null
+    country?: string | null
+    status: string
+    effectiveStatus: 'ACTIVE' | 'EXPIRED' | 'REVOKED' | 'DELETED'
+    isAccreditationActive: boolean
+    accreditedAt: string
+    expiresAt: string
+    revokedReason?: string | null
+    hasCertificatePdf: boolean
+    hasIdCard: boolean
+    idCardFileName?: string | null
+    certificate?: {
+      id: string
+      serial: string
+      valid: boolean
+      issuedAt: string
+    } | null
+    submissions: Array<{
+      id: string
+      track: 'PUBLICATION' | 'PEER_REVIEW'
+      title: string
+      titleEn?: string | null
+      abstract: string
+      keywords?: string | null
+      specialization?: string | null
+      fileName: string
+      mimeType: string
+      revisionNumber: number
+      declaredPeerReviewed: boolean
+      committeeNames?: string | null
+      reviewFeeCents: number
+      status: string
+      adminNote?: string | null
+      decisionReason?: string | null
+      publishedAt?: string | null
+      pubCertFileName?: string | null
+      createdAt: string
+      reviewPayment?: { id: string; invoiceNo: string; status: string; amount: number; waivedAmount?: number } | null
+      assignments: Array<{ id: string; verdict?: string | null; submittedAt?: string | null }>
+    }>
+  } | null
+  deletedNotice?: { deletedAt?: string | null; reason?: string | null } | null
+  applications: Array<{
+    id: string
+    reference: string
+    status: string
+    createdAt: string
+    payments: Array<{ id: string; invoiceNo: string; purpose: string; status: string; amount: number }>
+  }>
+}
+
+const SUB_STATUS_BADGE: Record<string, { label: string; cls: string }> = {
+  SUBMITTED: { label: 'قيد مراجعة الإدارة للنشر', cls: 'bg-amber-100 text-amber-800' },
+  AWAITING_REVIEW_FEE: { label: 'بانتظار سداد رسوم التحكيم', cls: 'bg-orange-100 text-orange-800' },
+  IN_REVIEW: { label: 'قيد التحكيم العلمي', cls: 'bg-blue-100 text-blue-800' },
+  REVISIONS_REQUIRED: { label: 'مطلوب تعديلات — ارفع النسخة المعدّلة', cls: 'bg-purple-100 text-purple-800' },
+  PUBLISHED: { label: 'منشور في البحوث الأكاديمية ✓', cls: 'bg-emerald-100 text-emerald-800' },
+  REJECTED: { label: 'مرفوض', cls: 'bg-red-100 text-red-700' },
+}
+
+export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invoiceNo?: string) => void }) {
+  const { toast } = useToast()
+  const [data, setData] = useState<MyResearchPortalData | null>(null)
+  const [loading, setLoading] = useState(true)
+
+  // Profile editor state
+  const [editingProfile, setEditingProfile] = useState(false)
+  const [profileForm, setProfileForm] = useState({ titleAr: '', specialization: '', institution: '', bio: '', fullNameEn: '' })
+  const [savingProfile, setSavingProfile] = useState(false)
+
+  // Research submission form state
+  const [track, setTrack] = useState<'PUBLICATION' | 'PEER_REVIEW'>('PUBLICATION')
+  const [title, setTitle] = useState('')
+  const [titleEn, setTitleEn] = useState('')
+  const [abstract, setAbstract] = useState('')
+  const [keywords, setKeywords] = useState('')
+  const [specialization, setSpecialization] = useState('')
+  const [paperFile, setPaperFile] = useState<File | null>(null)
+  const [declaredPeerReviewed, setDeclaredPeerReviewed] = useState(false)
+  const [committeeNames, setCommitteeNames] = useState('')
+  const [committeeProofFile, setCommitteeProofFile] = useState<File | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [revisingId, setRevisingId] = useState<string | null>(null)
+
+  const loadData = useCallback(async () => {
+    setLoading(true)
+    try {
+      const res = await api<MyResearchPortalData>('/api/my/academic-research')
+      setData(res)
+      if (res.profile) {
+        setProfileForm({
+          titleAr: res.profile.titleAr || '',
+          specialization: res.profile.specialization || '',
+          institution: res.profile.institution || '',
+          bio: res.profile.bio || '',
+          fullNameEn: res.profile.fullNameEn || '',
+        })
+        setSpecialization((prev) => prev || res.profile?.specialization || '')
+      }
+    } catch (e: any) {
+      toast({ title: 'تعذر تحميل صفحة الباحث الأكاديمي', description: e?.message, variant: 'destructive' })
+    } finally {
+      setLoading(false)
+    }
+  }, [toast])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void loadData() }, 0)
+    return () => window.clearTimeout(timer)
+  }, [loadData])
+
+  const saveProfile = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setSavingProfile(true)
+    try {
+      await api('/api/my/academic-research', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'UPDATE_PROFILE', ...profileForm }),
+      })
+      toast({ title: 'تم تحديث بيانات الباحث الأكاديمي ✅' })
+      setEditingProfile(false)
+      await loadData()
+    } catch (err: any) {
+      toast({ title: 'تعذر حفظ البيانات', description: err?.message, variant: 'destructive' })
+    } finally {
+      setSavingProfile(false)
+    }
+  }
+
+  const handleSubmitResearch = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!paperFile) {
+      toast({ title: 'يرجى إرفاق ملف البحث العلمي', variant: 'destructive' })
+      return
+    }
+    if (track === 'PUBLICATION' && (!declaredPeerReviewed || committeeNames.trim().length < 4)) {
+      toast({ title: 'لطلب النشر يجب الإقرار بتحكيم البحث وذكر أسماء لجنة التحكيم', variant: 'destructive' })
+      return
+    }
+    setSubmitting(true)
+    try {
+      const fd = new FormData()
+      fd.append('action', 'SUBMIT_RESEARCH')
+      fd.append('track', track)
+      fd.append('title', title.trim())
+      if (titleEn.trim()) fd.append('titleEn', titleEn.trim())
+      fd.append('abstract', abstract.trim())
+      if (keywords.trim()) fd.append('keywords', keywords.trim())
+      if (specialization.trim()) fd.append('specialization', specialization.trim())
+      fd.append('file', paperFile)
+      if (track === 'PUBLICATION') {
+        fd.append('declaredPeerReviewed', 'true')
+        fd.append('committeeNames', committeeNames.trim())
+        if (committeeProofFile) fd.append('committeeProof', committeeProofFile)
+      }
+      const res = await fetch('/api/my/academic-research', { method: 'POST', body: fd, credentials: 'same-origin' })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(json?.error || 'تعذر رفع البحث')
+
+      setTitle('')
+      setTitleEn('')
+      setAbstract('')
+      setKeywords('')
+      setPaperFile(null)
+      setDeclaredPeerReviewed(false)
+      setCommitteeNames('')
+      setCommitteeProofFile(null)
+
+      if (track === 'PEER_REVIEW' && json?.invoice?.invoiceNo) {
+        toast({
+          title: 'تم رفع البحث وإصدار فاتورة التحكيم العلمي',
+          description: `رقم الفاتورة ${json.invoice.invoiceNo} بمبلغ ${json.invoice.amount}$ — أكمل السداد لإحالة البحث للتحكيم.`,
+        })
+        await loadData()
+        onOpenPayments?.(json.invoice.invoiceNo)
+      } else {
+        toast({ title: 'تم إرسال البحث بنجاح وهو الآن قيد مراجعة الإدارة ✅' })
+        await loadData()
+      }
+    } catch (err: any) {
+      toast({ title: 'تعذر رفع البحث', description: err?.message, variant: 'destructive' })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleUploadRevision = async (submissionId: string, file: File) => {
+    setRevisingId(submissionId)
+    try {
+      const fd = new FormData()
+      fd.append('action', 'REVISE_SUBMISSION')
+      fd.append('submissionId', submissionId)
+      fd.append('file', file)
+      const res = await fetch('/api/my/academic-research', { method: 'POST', body: fd, credentials: 'same-origin' })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(json?.error || 'تعذر رفع النسخة المعدّلة')
+      toast({ title: 'تم رفع النسخة المعدّلة وإرسالها للمراجعة دون رسوم إضافية ✅' })
+      await loadData()
+    } catch (err: any) {
+      toast({ title: 'تعذر رفع النسخة المعدّلة', description: err?.message, variant: 'destructive' })
+    } finally {
+      setRevisingId(null)
+    }
+  }
+
+  if (loading && !data) {
+    return (
+      <Card className="border-[#0f2b46]/10">
+        <CardContent className="flex h-44 items-center justify-center gap-2 text-xs font-bold text-slate-500">
+          <Loader2 className="h-5 w-5 animate-spin text-[#c9a227]" />
+          جاري تحميل صفحة الباحث الأكاديمي...
+        </CardContent>
+      </Card>
+    )
+  }
+
+  if (data?.deletedNotice) {
+    return (
+      <Card className="border-red-200 bg-red-50">
+        <CardContent className="space-y-2 p-5 text-sm">
+          <p className="font-black text-red-800">تم إغلاق وحذف ملف الباحث الأكاديمي</p>
+          {data.deletedNotice.reason && <p className="text-xs font-bold text-red-700">السبب: {data.deletedNotice.reason}</p>}
+        </CardContent>
+      </Card>
+    )
+  }
+
+  const profile = data?.profile
+  const pendingApp = !profile ? data?.applications?.[0] : null
+
+  if (!profile) {
+    const unpaidInv = pendingApp?.payments?.find((p) => p.purpose === 'SERVICE_FEE' && p.status === 'UNPAID')
+    return (
+      <Card className="border-[#0f2b46]/10">
+        <CardContent className="space-y-4 p-6">
+          <div className="flex items-center gap-2 text-[#0f2b46]">
+            <BookOpenCheck className="h-6 w-6 text-[#c9a227]" />
+            <h2 className="text-lg font-black">برنامج الباحث الأكاديمي والبحوث المحكّمة</h2>
+          </div>
+          {pendingApp ? (
+            <div className="space-y-3 rounded-xl border bg-slate-50 p-4 text-xs">
+              <p className="font-black text-[#0f2b46]">حالة طلبك ({pendingApp.reference}):</p>
+              {pendingApp.status === 'AWAITING_TUITION' && unpaidInv ? (
+                <div className="space-y-2">
+                  <p className="font-bold text-emerald-800">تمت الموافقة على طلبك من الإدارة! يرجى إتمام سداد رسوم الاعتماد السنوي ({unpaidInv.amount}$) لتفعيل صفحة الباحث الأكاديمي.</p>
+                  <Button size="sm" onClick={() => onOpenPayments?.(unpaidInv.invoiceNo)} className="bg-[#0f2b46] font-black">
+                    <CreditCard className="ml-1.5 h-4 w-4" /> سداد الفاتورة ({unpaidInv.invoiceNo})
+                  </Button>
+                </div>
+              ) : pendingApp.status === 'REJECTED' ? (
+                <p className="font-bold text-red-700">تعذّر قبول الطلب الحالي؛ يرجى مراجعة البريد أو التواصل مع الإدارة.</p>
+              ) : (
+                <p className="font-bold text-amber-800">طلبك ومرفقاتك قيد الدراسة حالياً من قبل الإدارة، وسيصلك إشعار عبر البريد الإلكتروني فور الموافقة.</p>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-3 text-xs font-bold text-slate-600">
+              <p>انضم كباحث أكاديمي معتمد للحصول على شهادة اعتماد سنوية وكارنيه باحث وزاوية بحثية عامة لنشر بحوثك العلمية أو إرسالها للتحكيم.</p>
+              <a href="/apply">
+                <Button size="sm" className="bg-[#0f2b46] font-black">تقديم طلب باحث أكاديمي</Button>
+              </a>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    )
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Professional Researcher Hero */}
+      <Card className="overflow-hidden border-[#0f2b46]/15 bg-gradient-to-l from-[#0f2b46] via-[#143758] to-[#1b466f] text-white">
+        <CardContent className="space-y-4 p-5 sm:p-6">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge className={profile.isAccreditationActive ? 'bg-emerald-400/20 text-emerald-200 border border-emerald-300/30' : 'bg-red-500/20 text-red-200 border border-red-300/30'}>
+                  {profile.effectiveStatus === 'ACTIVE' ? 'باحث أكاديمي معتمد ✓' : profile.effectiveStatus === 'EXPIRED' ? 'انتهت صلاحية الاعتماد السنوي' : 'الاعتماد ملغى'}
+                </Badge>
+                {profile.certificate?.serial && (
+                  <span className="rounded bg-white/10 px-2 py-0.5 font-mono text-[11px] font-bold text-[#e0b83a]">{profile.certificate.serial}</span>
+                )}
+              </div>
+              <h2 className="text-xl font-black text-white">
+                {profile.titleAr ? `${profile.titleAr} ` : ''}{profile.fullName}
+              </h2>
+              <p className="text-xs font-bold text-slate-200">
+                {[profile.specialization, profile.institution, profile.country].filter(Boolean).join(' · ') || 'باحث أكاديمي في الأكاديمية الأمريكية'}
+              </p>
+              <p className="text-[11px] text-slate-300">
+                تاريخ الاعتماد: {new Date(profile.accreditedAt).toLocaleDateString('ar-EG')} · صالح حتى: {new Date(profile.expiresAt).toLocaleDateString('ar-EG')}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {profile.effectiveStatus !== 'REVOKED' && (
+                <a href={`/researchers/${encodeURIComponent(profile.slug)}`} target="_blank" rel="noopener noreferrer">
+                  <Button size="sm" className="bg-[#c9a227] font-black text-[#0f2b46] hover:bg-[#d8b136]">
+                    <ExternalLink className="ml-1.5 h-3.5 w-3.5" /> زاويتي البحثية العامة
+                  </Button>
+                </a>
+              )}
+              <Button size="sm" variant="outline" onClick={() => setEditingProfile((v) => !v)} className="border-white/30 bg-white/10 font-bold text-white hover:bg-white/20">
+                تعديل الملف التعريفي
+              </Button>
+            </div>
+          </div>
+
+          {profile.effectiveStatus === 'REVOKED' && (
+            <div className="rounded-xl border border-red-300/40 bg-red-900/40 p-3 text-xs font-bold text-red-100">
+              <AlertTriangle className="ml-1 inline h-4 w-4" />
+              تم إلغاء اعتمادك كباحث أكاديمي{profile.revokedReason ? ` — السبب: ${profile.revokedReason}` : ''}.
+            </div>
+          )}
+          {profile.effectiveStatus === 'EXPIRED' && (
+            <div className="rounded-xl border border-amber-300/40 bg-amber-900/40 p-3 text-xs font-bold text-amber-100">
+              <AlertTriangle className="ml-1 inline h-4 w-4" />
+              انتهت صلاحية اعتمادك السنوي. يرجى التواصل مع الإدارة لتجديد الاعتماد السنوي وإعادة فتح رفع البحوث الجديدة.
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Profile Editor */}
+      {editingProfile && (
+        <Card className="border-[#c9a227]/40 bg-[#fffdf7]">
+          <CardContent className="p-4">
+            <form onSubmit={saveProfile} className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label className="text-xs font-black">اللقب العلمي (مثال: د. / أ.د. / باحث)</Label>
+                <Input value={profileForm.titleAr} onChange={(e) => setProfileForm((p) => ({ ...p, titleAr: e.target.value }))} className="bg-white text-xs" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-black">الاسم بالإنجليزية (اختياري)</Label>
+                <Input dir="ltr" value={profileForm.fullNameEn} onChange={(e) => setProfileForm((p) => ({ ...p, fullNameEn: e.target.value }))} className="bg-white text-xs" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-black">التخصص البحثي</Label>
+                <Input value={profileForm.specialization} onChange={(e) => setProfileForm((p) => ({ ...p, specialization: e.target.value }))} className="bg-white text-xs" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-black">المؤسسة / الجامعة</Label>
+                <Input value={profileForm.institution} onChange={(e) => setProfileForm((p) => ({ ...p, institution: e.target.value }))} className="bg-white text-xs" />
+              </div>
+              <div className="space-y-1 sm:col-span-2">
+                <Label className="text-xs font-black">نبذة تعريفية عن الباحث (تظهر في الزاوية العامة)</Label>
+                <Textarea rows={3} value={profileForm.bio} onChange={(e) => setProfileForm((p) => ({ ...p, bio: e.target.value }))} className="bg-white text-xs" />
+              </div>
+              <div className="flex justify-end gap-2 sm:col-span-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => setEditingProfile(false)}>إلغاء</Button>
+                <Button type="submit" size="sm" disabled={savingProfile} className="bg-[#0f2b46] font-black">
+                  <Save className="ml-1 h-3.5 w-3.5" /> حفظ الملف
+                </Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Credentials Row: Certificate + ID Card */}
+      <div className="grid gap-4 md:grid-cols-2">
+        <Card className="border-[#0f2b46]/10">
+          <CardContent className="space-y-3 p-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Award className="h-5 w-5 text-[#c9a227]" />
+                <h3 className="text-sm font-black text-[#0f2b46]">شهادة اعتماد الباحث الأكاديمي</h3>
+              </div>
+              {profile.certificate?.serial && <Badge variant="secondary" className="font-mono text-[10px]">{profile.certificate.serial}</Badge>}
+            </div>
+            {profile.hasCertificatePdf ? (
+              <div className="flex flex-wrap gap-2">
+                <a href="/api/my/academic-research/file?kind=CERT&inline=1" target="_blank" rel="noopener noreferrer">
+                  <Button size="sm" className="bg-[#0f2b46] text-xs font-black">
+                    <ExternalLink className="ml-1.5 h-3.5 w-3.5" /> عرض الشهادة
+                  </Button>
+                </a>
+                <a href="/api/my/academic-research/file?kind=CERT" download>
+                  <Button size="sm" variant="outline" className="text-xs font-bold">
+                    <Download className="ml-1.5 h-3.5 w-3.5" /> تحميل PDF
+                  </Button>
+                </a>
+                {profile.certificate?.serial && (
+                  <a href={`/verify?serial=${encodeURIComponent(profile.certificate.serial)}`} target="_blank" rel="noopener noreferrer">
+                    <Button size="sm" variant="outline" className="text-xs font-bold text-emerald-700">
+                      <ShieldCheck className="ml-1 h-3.5 w-3.5" /> التحقق الإلكتروني
+                    </Button>
+                  </a>
+                )}
+              </div>
+            ) : (
+              <p className="rounded-lg bg-slate-50 p-3 text-xs font-bold text-slate-500">
+                شهادتك مسجلة بالنظام برقم ({profile.certificate?.serial || '—'}) وبانتظار رفع النسخة المختومة من الإدارة.
+              </p>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className="border-[#0f2b46]/10">
+          <CardContent className="space-y-3 p-4">
+            <div className="flex items-center gap-2">
+              <IdCard className="h-5 w-5 text-[#c9a227]" />
+              <h3 className="text-sm font-black text-[#0f2b46]">كارنيه الباحث الأكاديمي</h3>
+            </div>
+            {profile.hasIdCard ? (
+              <div className="flex flex-wrap gap-2">
+                <a href="/api/my/academic-research/file?kind=ID_CARD&inline=1" target="_blank" rel="noopener noreferrer">
+                  <Button size="sm" className="bg-[#0f2b46] text-xs font-black">
+                    <ExternalLink className="ml-1.5 h-3.5 w-3.5" /> عرض الكارنيه
+                  </Button>
+                </a>
+                <a href="/api/my/academic-research/file?kind=ID_CARD" download>
+                  <Button size="sm" variant="outline" className="text-xs font-bold">
+                    <Download className="ml-1.5 h-3.5 w-3.5" /> تحميل الكارنيه
+                  </Button>
+                </a>
+              </div>
+            ) : (
+              <p className="rounded-lg bg-slate-50 p-3 text-xs font-bold text-slate-500">
+                سيظهر هنا كارنيه الباحث الأكاديمي فور رفعه من قبل الأكاديمية.
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Submit Scientific Research Form */}
+      {profile.isAccreditationActive && (
+        <Card className="border-[#0f2b46]/15">
+          <CardContent className="space-y-4 p-5">
+            <div>
+              <h3 className="flex items-center gap-2 text-base font-black text-[#0f2b46]">
+                <FileUp className="h-5 w-5 text-[#c9a227]" /> رفع بحث علمي جديد (نشر أو تحكيم)
+              </h3>
+              <p className="mt-1 text-xs font-bold text-slate-500">
+                يدعم جميع الصيغ الأكاديمية: PDF, Word (DOC/DOCX), RTF, ODT, PowerPoint, Excel, ZIP.
+              </p>
+            </div>
+
+            {/* Track Switcher */}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => setTrack('PUBLICATION')}
+                className={`rounded-xl border-2 p-3.5 text-right transition ${track === 'PUBLICATION' ? 'border-[#0f2b46] bg-[#0f2b46]/5' : 'border-slate-200 hover:bg-slate-50'}`}
+              >
+                <p className="text-sm font-black text-[#0f2b46]">1. طلب نشر بحث محكّم مسبقاً</p>
+                <p className="mt-1 text-xs text-slate-600">يتطلب إقراراً بأن البحث محكّم وذكر أسماء لجنة التحكيم (مع إمكانية إرفاق ورقة اللجنة). مجاني بعد موافقة الإدارة.</p>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTrack('PEER_REVIEW')}
+                className={`rounded-xl border-2 p-3.5 text-right transition ${track === 'PEER_REVIEW' ? 'border-[#c9a227] bg-[#fffaf0]' : 'border-slate-200 hover:bg-slate-50'}`}
+              >
+                <p className="text-sm font-black text-[#0f2b46]">2. طلب تحكيم علمي عبر الأكاديمية</p>
+                <p className="mt-1 text-xs text-slate-600">
+                  رسوم التحكيم الحالية: <strong className="text-[#0f2b46]">{data?.program.peerReviewFeeUsd ?? 100}$</strong> (قابلة للمنح والإعفاءات الجزئية). تُحال للجنة محكّمين مختصين ثم للنشر.
+                </p>
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitResearch} className="space-y-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label className="text-xs font-black">عنوان البحث *</Label>
+                  <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="اكتب عنوان البحث العلمي..." required className="text-xs" />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs font-black">العنوان بالإنجليزية (اختياري)</Label>
+                  <Input dir="ltr" value={titleEn} onChange={(e) => setTitleEn(e.target.value)} placeholder="Research Title in English" className="text-xs" />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs font-black">التخصص العلمي</Label>
+                  <Input value={specialization} onChange={(e) => setSpecialization(e.target.value)} placeholder="مثال: إدارة الأعمال، القانون، التربية..." className="text-xs" />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs font-black">الكلمات المفتاحية (اختياري)</Label>
+                  <Input value={keywords} onChange={(e) => setKeywords(e.target.value)} placeholder="مثال: التحول الرقمي، القيادة، الحوكمة" className="text-xs" />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-black">ملخص البحث العلمي *</Label>
+                <Textarea rows={4} value={abstract} onChange={(e) => setAbstract(e.target.value)} placeholder="اكتب ملخص البحث (20 حرفاً على الأقل)..." required className="text-xs" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-black">ملف البحث (PDF, DOCX, DOC, RTF, ODT, PPTX, XLSX, ZIP) *</Label>
+                <Input type="file" accept=".pdf,.doc,.docx,.rtf,.odt,.ppt,.pptx,.xls,.xlsx,.txt,.zip" onChange={(e) => setPaperFile(e.target.files?.[0] || null)} required className="text-xs" />
+              </div>
+
+              {track === 'PUBLICATION' && (
+                <div className="space-y-3 rounded-xl border-2 border-amber-200 bg-amber-50/70 p-4">
+                  <label className="flex cursor-pointer items-start gap-2.5 text-xs font-black text-[#0f2b46]">
+                    <input type="checkbox" className="mt-1" checked={declaredPeerReviewed} onChange={(e) => setDeclaredPeerReviewed(e.target.checked)} required />
+                    <span>أقرّ إقراراً صريحاً بأن هذا البحث قد خضع لتحكيم علمي معتمد ومستوفٍ للمعايير الأكاديمية، وأتحمل كامل المسؤولية العلمية عن صحة بيانات لجنة التحكيم المذكورة أدناه.</span>
+                  </label>
+                  <div className="space-y-1">
+                    <Label className="text-xs font-black">أسماء أعضاء لجنة التحكيم *</Label>
+                    <Textarea rows={2} value={committeeNames} onChange={(e) => setCommitteeNames(e.target.value)} placeholder="اذكر أسماء المحكّمين وصفاتهم العلمية..." required className="bg-white text-xs" />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs font-black">ورقة / شهادة لجنة التحكيم (اختياري — يُوصى برفعها لتسريع الموافقة)</Label>
+                    <Input type="file" accept=".pdf,.doc,.docx,.rtf,.zip" onChange={(e) => setCommitteeProofFile(e.target.files?.[0] || null)} className="bg-white text-xs" />
+                  </div>
+                </div>
+              )}
+
+              <Button type="submit" disabled={submitting} className="bg-[#0f2b46] text-xs font-black">
+                {submitting ? <Loader2 className="ml-1.5 h-4 w-4 animate-spin" /> : <Upload className="ml-1.5 h-4 w-4" />}
+                {track === 'PUBLICATION' ? 'إرسال طلب نشر البحث للإدارة' : `إرسال طلب التحكيم العلمي (${data?.program.peerReviewFeeUsd ?? 100}$)`}
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* My Submitted Research Papers */}
+      <Card className="border-[#0f2b46]/10">
+        <CardContent className="space-y-3 p-5">
+          <h3 className="flex items-center gap-2 text-base font-black text-[#0f2b46]">
+            <FileCheck2 className="h-5 w-5 text-[#c9a227]" /> بحوثي المرفوعة ({profile.submissions.length})
+          </h3>
+          {profile.submissions.length === 0 ? (
+            <p className="text-xs font-bold text-slate-500">لم ترفع أي بحوث علمية بعد.</p>
+          ) : profile.submissions.map((sub) => {
+            const st = SUB_STATUS_BADGE[sub.status] || { label: sub.status, cls: 'bg-slate-100 text-slate-700' }
+            return (
+              <div key={sub.id} className="space-y-2.5 rounded-xl border bg-slate-50/60 p-4">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="text-sm font-black text-[#0f2b46]">{sub.title}</h4>
+                      <Badge variant="outline" className="text-[10px] font-black">{sub.track === 'PEER_REVIEW' ? 'تحكيم علمي' : 'طلب نشر'}</Badge>
+                      <Badge className={st.cls}>{st.label}</Badge>
+                    </div>
+                    <p className="text-[11px] font-bold text-slate-500">
+                      الملف: {sub.fileName} · النسخة #{sub.revisionNumber} · {new Date(sub.createdAt).toLocaleDateString('ar-EG')}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <a href={`/api/my/academic-research/file?kind=SUBMISSION&id=${encodeURIComponent(sub.id)}`} download>
+                      <Button size="sm" variant="outline" className="h-8 gap-1 text-xs font-bold">
+                        <Download className="h-3.5 w-3.5" /> ملف البحث
+                      </Button>
+                    </a>
+                    {sub.pubCertFileName && (
+                      <a href={`/api/my/academic-research/file?kind=PUB_CERT&id=${encodeURIComponent(sub.id)}&inline=1`} target="_blank" rel="noopener noreferrer">
+                        <Button size="sm" variant="outline" className="h-8 gap-1 border-emerald-200 text-xs font-black text-emerald-700">
+                          <Award className="h-3.5 w-3.5" /> شهادة البحث
+                        </Button>
+                      </a>
+                    )}
+                    {sub.status === 'AWAITING_REVIEW_FEE' && sub.reviewPayment?.invoiceNo && (
+                      <Button size="sm" onClick={() => onOpenPayments?.(sub.reviewPayment?.invoiceNo)} className="h-8 bg-[#c9a227] text-xs font-black text-[#0f2b46] hover:bg-[#d8b136]">
+                        <CreditCard className="ml-1 h-3.5 w-3.5" /> سداد رسوم التحكيم ({sub.reviewPayment.amount}$)
+                      </Button>
+                    )}
+                    {sub.status === 'REVISIONS_REQUIRED' && profile.isAccreditationActive && (
+                      <label className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md bg-[#0f2b46] px-3 text-xs font-black text-white hover:bg-[#173a5e]">
+                        <Upload className="h-3.5 w-3.5" />
+                        {revisingId === sub.id ? 'جارٍ الرفع...' : 'رفع نسخة معدّلة'}
+                        <input type="file" accept=".pdf,.doc,.docx,.rtf,.odt,.ppt,.pptx,.xls,.xlsx,.txt,.zip" className="hidden" onChange={(e) => {
+                          const f = e.target.files?.[0]
+                          if (f) void handleUploadRevision(sub.id, f)
+                          e.target.value = ''
+                        }} />
+                      </label>
+                    )}
+                    {sub.status === 'PUBLISHED' && (
+                      <a href={`/researchers/${encodeURIComponent(profile.slug)}`} target="_blank" rel="noopener noreferrer">
+                        <Button size="sm" variant="outline" className="h-8 gap-1 text-xs font-bold text-emerald-700">
+                          <CheckCircle2 className="h-3.5 w-3.5" /> عرض بالزاوية العامة
+                        </Button>
+                      </a>
+                    )}
+                  </div>
+                </div>
+                {sub.decisionReason && (
+                  <p className="rounded-lg border bg-white p-2.5 text-xs font-bold text-slate-700">ملاحظة الإدارة: {sub.decisionReason}</p>
+                )}
+              </div>
+            )
+          })}
+        </CardContent>
+      </Card>
+    </div>
+  )
+}

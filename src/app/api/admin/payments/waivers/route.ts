@@ -30,13 +30,17 @@ function grantOrganizationUnavailable() {
     code: 'GRANT_ORGANIZATION_NOT_READY',
   }, { status: 503 })
 }
+const AGENT_ACCREDITATION_TYPES = ['TRAINER', 'CONSULTANT', 'COMPANY', 'QUALITY'] as const
+const RESEARCHER_ACCREDITATION_TYPE = 'ACADEMIC_RESEARCHER'
+const ALL_GRANT_COVERAGES = ['REGISTRATION', 'TUITION', 'BOTH', 'PEER_REVIEW', 'RESEARCH_BOTH'] as const
+
 type GrantPolicy = {
   id: string; title: string; scope: 'GENERAL' | 'PROGRAM' | 'INDIVIDUAL'
   programIds: string[]; admissionId: string | null
-  // Accreditation policies: non-empty accreditationTypes means the policy
-  // targets accreditation (not students); agentId is the INDIVIDUAL target.
+  // Accreditation policies: non-empty accreditationTypes with TRAINER/CONSULTANT/COMPANY/QUALITY
+  // targets accreditation; ['ACADEMIC_RESEARCHER'] targets Academic Researcher & Peer Review.
   accreditationTypes: string[]; agentId: string | null
-  coverage: 'REGISTRATION' | 'TUITION' | 'BOTH'
+  coverage: 'REGISTRATION' | 'TUITION' | 'BOTH' | 'PEER_REVIEW' | 'RESEARCH_BOTH'
   valueMode: 'FULL' | 'PERCENT' | 'AMOUNT'
   value: number; reason: string; active: boolean; createdAt: string
   updatedAt: string; financialLocked?: boolean; canDelete?: boolean
@@ -49,7 +53,7 @@ type GrantPolicy = {
 type GrantQuote = {
   policy: GrantPolicy; paymentId: string
   // Student quotes carry admissionId/programId/userId; accreditation quotes
-  // carry agentId/accreditationType (and the agent's userId when present).
+  // carry agentId/accreditationType; researcher quotes carry userId/admissionId + accreditationType='ACADEMIC_RESEARCHER'.
   admissionId: string | null; programId: string | null; userId: string | null
   agentId: string | null; accreditationType: string | null
   waiverType: 'APPLICATION_FEE' | 'PARTIAL_TUITION' | 'FULL_SCHOLARSHIP'
@@ -78,7 +82,7 @@ type StoredGrantDefinition = {
 }
 function toGrantPolicy(row: StoredGrantDefinition): GrantPolicy {
   if (!['GENERAL', 'PROGRAM', 'INDIVIDUAL'].includes(row.scope)
-    || !['REGISTRATION', 'TUITION', 'BOTH'].includes(row.coverage)
+    || !(ALL_GRANT_COVERAGES as readonly string[]).includes(row.coverage)
     || !['FULL', 'PERCENT', 'AMOUNT'].includes(row.valueMode)) {
     throw grantError('تعريف منحة في قاعدة البيانات يحتوي نوعاً غير معروف؛ أوقف الإصدار')
   }
@@ -87,8 +91,13 @@ function toGrantPolicy(row: StoredGrantDefinition): GrantPolicy {
   }
   const targets = row.operations.filter((operation) => operation.status === 'TARGETED')
   const accreditationTypes = Array.isArray(row.accreditationTypes) ? row.accreditationTypes : []
-  if (accreditationTypes.some((type) => !['TRAINER', 'CONSULTANT', 'COMPANY', 'QUALITY'].includes(type))) {
+  const allowedAccTypes = new Set<string>([...AGENT_ACCREDITATION_TYPES, RESEARCHER_ACCREDITATION_TYPE])
+  if (accreditationTypes.some((type) => !allowedAccTypes.has(type))) {
     throw grantError('تعريف منحة يحتوي نوع اعتماد غير معروف؛ أوقف الإصدار')
+  }
+  const isResearcherPolicy = accreditationTypes.includes(RESEARCHER_ACCREDITATION_TYPE)
+  if (isResearcherPolicy && accreditationTypes.length > 1) {
+    throw grantError('لا يمكن خلط منحة الباحث الأكاديمي مع أنواع اعتماد أخرى')
   }
   if (row.scope === 'INDIVIDUAL') {
     const target = targets[0]
@@ -208,14 +217,28 @@ async function grantQuote(paymentId: string, policyId: string): Promise<GrantQuo
   const payment = await db.payment.findUnique({
     where: { id: paymentId },
     include: {
-      admission: { select: { id: true, programId: true, fullName: true, userId: true } },
+      admission: { select: { id: true, programId: true, fullName: true, userId: true, programRef: { select: { slug: true } } } },
       agent: { select: { id: true, userId: true, email: true, orgName: true, repName: true, accreditationType: true, kind: true, status: true } },
+      academicResearchSubmission: { select: { id: true, researcherId: true, userId: true, researcher: { select: { admissionId: true, userId: true } } } },
     },
   })
   // Accreditation invoices resolve through the agent application, not an
   // admission — same policy engine, different identity.
   if (payment?.agentId && ['ACCREDITATION_FEE', 'ACCREDITATION'].includes(String(payment.purpose || '').toUpperCase())) {
     return grantAccreditationQuote(payment, policy)
+  }
+  const paymentPurposeUpper = String(payment?.purpose || '').toUpperCase()
+  const isResearcherInvoice = Boolean(
+    payment && (
+      paymentPurposeUpper === 'RESEARCH_PEER_REVIEW'
+      || (paymentPurposeUpper === 'SERVICE_FEE' && payment.admission?.programRef?.slug === 'academic-researcher-accreditation')
+    )
+  )
+  if (isResearcherInvoice) {
+    return grantResearcherQuote(payment, policy)
+  }
+  if (policy.accreditationTypes?.includes(RESEARCHER_ACCREDITATION_TYPE)) {
+    throw grantError('هذه المنحة لبرنامج الباحث الأكاديمي والتحكيم وليست لبرامج الدراسة')
   }
   if (policy.accreditationTypes?.length) throw grantError('هذه المنحة لطلبات الاعتماد وليست للطلاب')
   if (!payment || !payment.admission || !payment.admission.programId) {
@@ -447,6 +470,86 @@ async function grantAccreditationQuote(payment: any, policy: GrantPolicy): Promi
   return { policy, paymentId: payment.id, admissionId: null, programId: null, userId: agentUserId, agentId, accreditationType, waiverType, requestedAmount, grantCents, baseCents: basePaymentCents, invoiceBaseCents: basePaymentCents, paymentIds, signature, summary }
 }
 
+async function grantResearcherQuote(payment: any, policy: GrantPolicy): Promise<GrantQuote> {
+  if (payment.status !== 'UNPAID') throw grantError('لا يمكن إعفاء فاتورة مدفوعة أو معفاة')
+  if (!policy.accreditationTypes?.includes(RESEARCHER_ACCREDITATION_TYPE)) {
+    throw grantError('هذه المنحة ليست مخصصة لبرنامج الباحث الأكاديمي والتحكيم')
+  }
+  const purpose = String(payment.purpose || '').toUpperCase()
+  const isAccreditationFee = purpose === 'SERVICE_FEE' && payment.admission?.programRef?.slug === 'academic-researcher-accreditation'
+  const isPeerReviewFee = purpose === 'RESEARCH_PEER_REVIEW'
+  if (!isAccreditationFee && !isPeerReviewFee) {
+    throw grantError('الفاتورة ليست فاتورة اعتماد باحث أكاديمي أو تحكيم بحث')
+  }
+  if (policy.coverage === 'TUITION' && !isAccreditationFee) {
+    throw grantError('هذه المنحة لرسوم اعتماد الباحث الأكاديمي فقط')
+  }
+  if (policy.coverage === 'PEER_REVIEW' && !isPeerReviewFee) {
+    throw grantError('هذه المنحة لرسوم تحكيم البحث العلمي فقط')
+  }
+  if (!['TUITION', 'PEER_REVIEW', 'RESEARCH_BOTH'].includes(policy.coverage)) {
+    throw grantError('نطاق الرسوم في هذه المنحة لا ينطبق على برنامج الباحث الأكاديمي')
+  }
+  const now = Date.now()
+  if (policy.startsAt && now < Date.parse(policy.startsAt)) throw grantError('لم تبدأ فترة إصدار المنحة بعد')
+  if (policy.endsAt && now > Date.parse(policy.endsAt)) throw grantError('انتهت فترة إصدار هذه المنحة')
+
+  const admissionId = payment.admission?.id || payment.academicResearchSubmission?.researcher?.admissionId || null
+  const programId = payment.admission?.programId || null
+  const researcherUserId = payment.userId || payment.admission?.userId || payment.academicResearchSubmission?.userId || payment.academicResearchSubmission?.researcher?.userId || null
+  if (!researcherUserId) throw grantError('هوية الباحث غير مربوطة بحساب موثق؛ لا يجوز إصدار منحة قبل المطابقة')
+
+  if (policy.scope === 'INDIVIDUAL') {
+    const matchesUser = policy.targetUserId && policy.targetUserId === researcherUserId
+    const matchesAdmission = policy.admissionId && admissionId && policy.admissionId === admissionId
+    if (!matchesUser && !matchesAdmission) {
+      throw grantError('هذه منحة فردية لباحث أكاديمي آخر')
+    }
+  }
+
+  const basePaymentCents = amountCents(payment)
+  if (basePaymentCents <= 0) throw grantError('لا توجد رسوم متبقية قابلة للإعفاء')
+  const paymentIds = [payment.id]
+  const pending = await db.paymentWaiverCode.count({
+    where: { paymentId: { in: paymentIds }, status: { in: ['ISSUED', 'VERIFIED'] } },
+  })
+  if (pending) throw grantError('يوجد كود إعفاء نشط مرتبط بالفاتورة؛ أوقف الإصدار حتى تُحسم الأكواد السابقة')
+
+  const grantCents = policy.valueMode === 'FULL' ? basePaymentCents
+    : policy.valueMode === 'PERCENT' ? percentageGrantCents(basePaymentCents, policy.value)
+    : Math.round(policy.value * 100)
+  if (!Number.isSafeInteger(grantCents) || grantCents <= 0 || grantCents > basePaymentCents) {
+    throw grantError('قيمة المنحة أكبر من المستحق أو لا يمكن احتسابها')
+  }
+  if (policy.valueMode !== 'FULL' && grantCents === basePaymentCents) {
+    throw grantError('الإعفاء الجزئي يساوي كامل المتبقي؛ استخدم منحة كاملة')
+  }
+  const waiverType = policy.valueMode === 'FULL' ? 'FULL_SCHOLARSHIP' : 'PARTIAL_TUITION'
+  const requestedAmount = policy.valueMode === 'FULL' ? null : grantCents / 100
+  const signature = [policy.id, payment.id, policy.coverage, policy.valueMode,
+    policy.value, policy.updatedAt, basePaymentCents, grantCents, basePaymentCents, ...paymentIds.sort()].join(':')
+  const feeLabel = isPeerReviewFee ? 'رسوم تحكيم البحث' : 'رسوم اعتماد الباحث الأكاديمي'
+  const summary = `${feeLabel}: أساس ${(basePaymentCents / 100).toFixed(2)} دولار، إعفاء ${(grantCents / 100).toFixed(2)} دولار`
+
+  return {
+    policy,
+    paymentId: payment.id,
+    admissionId,
+    programId,
+    userId: researcherUserId,
+    agentId: null,
+    accreditationType: RESEARCHER_ACCREDITATION_TYPE,
+    waiverType,
+    requestedAmount,
+    grantCents,
+    baseCents: basePaymentCents,
+    invoiceBaseCents: basePaymentCents,
+    paymentIds,
+    signature,
+    summary,
+  }
+}
+
 function cleanText(value: unknown, max = 700) {
   return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max)
 }
@@ -598,7 +701,7 @@ async function validatePolicyTerms(body: any) {
   const value = Number(body.value || 0)
   if (title.length < 3 || reason.length < 6) throw grantError('اسم المنحة وسببها مطلوبان', 400)
   if (!['GENERAL', 'PROGRAM', 'INDIVIDUAL'].includes(scope)) throw grantError('نوع المنحة غير صحيح', 400)
-  if (!['REGISTRATION', 'TUITION', 'BOTH'].includes(coverage)) throw grantError('نطاق الرسوم غير صحيح', 400)
+  if (!(ALL_GRANT_COVERAGES as readonly string[]).includes(coverage)) throw grantError('نطاق الرسوم غير صحيح', 400)
   if (!['FULL', 'PERCENT', 'AMOUNT'].includes(valueMode)) throw grantError('قيمة المنحة غير صحيحة', 400)
   if (coverage === 'REGISTRATION' && valueMode !== 'FULL') {
     throw grantError('إعفاء التسجيل الجزئي غير مدعوم ماليًا في النظام الحالي؛ لا يمكن إصدار وعد غير قابل للتطبيق', 400)
@@ -609,26 +712,37 @@ async function validatePolicyTerms(body: any) {
   if (valueMode === 'AMOUNT' && (!Number.isFinite(value) || value <= 0 || value > 100000 || Math.round(value * 100) / 100 !== value)) {
     throw grantError('المبلغ الجزئي يجب أن يكون موجبًا ودقيقًا بالسنت', 400)
   }
-  // A non-empty accreditationTypes list marks an accreditation policy
-  // (trainer / consultant / company / quality); an empty list is a
-  // student policy. Accreditation policies never carry student programs.
-  const accreditationTypes: string[] = Array.isArray(body.accreditationTypes)
-    ? Array.from(new Set<string>(body.accreditationTypes.filter((t: unknown): t is string => typeof t === 'string' && ['TRAINER', 'CONSULTANT', 'COMPANY', 'QUALITY'].includes(t))))
-    : []
-  const isAccreditation = accreditationTypes.length > 0
-  const programIds: string[] = scope === 'PROGRAM' && !isAccreditation
+  const rawAccTypes = Array.isArray(body.accreditationTypes) ? body.accreditationTypes : []
+  const isResearcher = rawAccTypes.includes(RESEARCHER_ACCREDITATION_TYPE)
+  // A non-empty accreditationTypes list marks either an accreditation policy
+  // (trainer / consultant / company / quality) or a researcher policy (['ACADEMIC_RESEARCHER']).
+  const accreditationTypes: string[] = isResearcher
+    ? [RESEARCHER_ACCREDITATION_TYPE]
+    : Array.from(new Set<string>(rawAccTypes.filter((t: unknown): t is string => typeof t === 'string' && (AGENT_ACCREDITATION_TYPES as readonly string[]).includes(t))))
+  const isAccreditation = !isResearcher && accreditationTypes.length > 0
+  if (isResearcher) {
+    if (!['TUITION', 'PEER_REVIEW', 'RESEARCH_BOTH'].includes(coverage)) {
+      throw grantError('نطاق رسوم منحة الباحث الأكاديمي يجب أن يكون رسوم الاعتماد أو رسوم التحكيم أو الاثنين معاً', 400)
+    }
+    if (scope === 'PROGRAM') {
+      throw grantError('منحة الباحث الأكاديمي تكون عامة لكل الباحثين أو فردية لباحث محدد', 400)
+    }
+  } else if (!['REGISTRATION', 'TUITION', 'BOTH'].includes(coverage)) {
+    throw grantError('نطاق رسوم التحكيم متاح لمنح الباحث الأكاديمي فقط', 400)
+  }
+  const programIds: string[] = scope === 'PROGRAM' && !isAccreditation && !isResearcher
     ? Array.from(new Set<string>((Array.isArray(body.programIds) ? body.programIds : []).filter((id: unknown): id is string => typeof id === 'string' && id.length <= 80)))
     : []
   if (scope === 'PROGRAM' && isAccreditation) {
     if (!accreditationTypes.length || accreditationTypes.length > 4) throw grantError('اختر نوع اعتماد واحداً على الأقل', 400)
   }
-  if (scope === 'PROGRAM' && !isAccreditation) {
+  if (scope === 'PROGRAM' && !isAccreditation && !isResearcher) {
     if (!programIds.length || programIds.length > 100) throw grantError('اختر تخصصًا واحدًا على الأقل', 400)
     const count = await db.program.count({ where: { id: { in: programIds } } })
     if (count !== programIds.length) throw grantError('بعض التخصصات المختارة غير موجودة', 400)
   }
   const seatLimits: Record<string, number | null> = {}
-  if (scope === 'PROGRAM' && !isAccreditation) {
+  if (scope === 'PROGRAM' && !isAccreditation && !isResearcher) {
     const requestedLimits = body.seatLimits
     if (requestedLimits != null && (typeof requestedLimits !== 'object' || Array.isArray(requestedLimits))) {
       throw grantError('بيانات المقاعد لكل تخصص غير صالحة', 400)
@@ -654,7 +768,7 @@ async function validatePolicyTerms(body: any) {
     })
     : null
   if (scope === 'INDIVIDUAL' && !isAccreditation && (!admission?.userId || !admission.programId)) {
-    throw grantError('المنحة الفردية تتطلب طلب قبول مرتبطًا بهوية طالب وبرنامج موثّقين', 400)
+    throw grantError('المنحة الفردية تتطلب طلب قبول مرتبطًا بهوية مستخدم وبرنامج موثّقين', 400)
   }
   const agentId = scope === 'INDIVIDUAL' && isAccreditation ? cleanText(body.agentId, 80) : null
   const agent = scope === 'INDIVIDUAL' && agentId
@@ -1053,6 +1167,63 @@ async function reserveAccreditationGrantOperation(quote: GrantQuote, adminId: st
   })
 }
 
+async function reserveResearcherGrantOperation(quote: GrantQuote, adminId: string) {
+  return db.$transaction(async (tx) => {
+    if (quote.userId) {
+      const userRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "User" WHERE id = ${quote.userId} FOR UPDATE`
+      if (userRows.length !== 1) throw grantError('تعذر تثبيت هوية الباحث وقت إصدار المنحة')
+    }
+    const policyRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "ScholarshipDefinition" WHERE id = ${quote.policy.id} FOR UPDATE`
+    if (policyRows.length !== 1) throw grantError('تعذر تثبيت تعريف المنحة وقت الإصدار')
+    const definition = await tx.scholarshipDefinition.findUnique({ where: { id: quote.policy.id } })
+    assertQuotePolicyVersion(definition, quote)
+    if (!definition?.active) throw grantError('تم إيقاف هذه المنحة')
+    if ((definition.startsAt && new Date() < definition.startsAt)
+      || (definition.endsAt && new Date() > definition.endsAt)) {
+      throw grantError('المنحة خارج فترة الإصدار المسموحة')
+    }
+    if (!definition.accreditationTypes?.includes(RESEARCHER_ACCREDITATION_TYPE)) {
+      throw grantError('هذه المنحة ليست مخصصة لبرنامج الباحث الأكاديمي')
+    }
+    if (definition.scope === 'INDIVIDUAL') {
+      const target = await tx.scholarshipGrantOperation.findFirst({
+        where: { definitionId: quote.policy.id, status: 'TARGETED' },
+        select: { userId: true, admissionId: true },
+      })
+      const matchesUser = Boolean(target?.userId && quote.userId && target.userId === quote.userId)
+      const matchesAdmission = Boolean(target?.admissionId && quote.admissionId && target.admissionId === quote.admissionId)
+      if (!target || (!matchesUser && !matchesAdmission)) {
+        throw grantError('مستفيد المنحة الفردية لا يطابق الباحث الحالي')
+      }
+    }
+    const invoice = await tx.payment.findUnique({
+      where: { id: quote.paymentId },
+      select: { id: true, status: true, purpose: true, amount: true, amountCents: true },
+    })
+    if (!invoice || invoice.status !== 'UNPAID' || amountCents(invoice) !== quote.invoiceBaseCents) {
+      throw grantError('تغيرت الفاتورة؛ أعد معاينة المنحة قبل الإصدار')
+    }
+    const pending = await tx.paymentWaiverCode.count({
+      where: { paymentId: invoice.id, status: { in: ['ISSUED', 'VERIFIED'] } },
+    })
+    if (pending) throw grantError('يوجد كود إعفاء نشط مرتبط بالفاتورة')
+    return tx.scholarshipGrantOperation.create({
+      data: {
+        definitionId: definition.id,
+        userId: quote.userId,
+        admissionId: quote.admissionId,
+        programId: quote.programId,
+        agentId: null,
+        accreditationType: RESEARCHER_ACCREDITATION_TYPE,
+        status: 'ISSUING',
+        expectedCodes: 1,
+        expectedCents: quote.grantCents,
+        createdById: adminId,
+      },
+    })
+  })
+}
+
 export async function POST(req: NextRequest) {
   try {
     const admin = await requireAdmin()
@@ -1071,7 +1242,9 @@ export async function POST(req: NextRequest) {
       }
       const operation = quote.agentId
         ? await reserveAccreditationGrantOperation(quote, admin.id)
-        : await reserveGrantOperation(quote, admin.id)
+        : quote.accreditationType === RESEARCHER_ACCREDITATION_TYPE
+          ? await reserveResearcherGrantOperation(quote, admin.id)
+          : await reserveGrantOperation(quote, admin.id)
       const reason = quote.policy.reason + ' [GRANT:' + quote.policy.id + ']'
       let result: Awaited<ReturnType<typeof createPaymentWaiverCode>>
       try {
