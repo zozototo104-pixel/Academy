@@ -114,11 +114,25 @@ interface AdminResearchData {
     createdAt: string
     researcher: { id: string; fullName: string; slug: string; titleAr?: string | null; specialization?: string | null; status: string }
     reviewPayment?: { id: string; invoiceNo: string; status: string; amount: number; waivedAmount?: number; receiptNo?: string | null } | null
+    peerReviewReadiness?: {
+      canPublish: boolean
+      code: string
+      reason: string
+      currentRevision: number
+      currentActiveAssignmentsCount: number
+      currentPendingCount: number
+      currentSubmittedCount: number
+      currentApprovedCount: number
+      currentNonApprovedCount: number
+      previousVersionSubmittedCount: number
+    }
     assignments: Array<{
       id: string
       status: string
       verdict?: string | null
       notes?: string | null
+      submissionRevision?: number
+      isCurrentVersion?: boolean
       reportFileName?: string | null
       invitedAt: string
       submittedAt?: string | null
@@ -822,6 +836,9 @@ export function AdminAcademicResearchTab() {
           ) : peerReviewSubs.map((sub) => {
             const st = SUB_STATUS_AR[sub.status] || { label: sub.status, cls: 'bg-slate-100 text-slate-700' }
             const feeSettled = sub.reviewFeeCents === 0 || ['PAID', 'WAIVED'].includes(sub.reviewPayment?.status || '')
+            const readiness = sub.peerReviewReadiness
+            const canPublishPeerReviewed = Boolean(readiness?.canPublish)
+            const canAssignReviewers = feeSettled && !['DELETED', 'PUBLISHED', 'REJECTED', 'REVISIONS_REQUIRED'].includes(sub.status)
             return (
               <Card key={sub.id} className="border-[#0f2b46]/10">
                 <CardContent className="space-y-3 p-4">
@@ -835,7 +852,7 @@ export function AdminAcademicResearchTab() {
                         </Badge>
                       </div>
                       <p className="text-xs font-bold text-slate-600">
-                        الباحث: {sub.researcher.fullName}{sub.specialization ? ` · ${sub.specialization}` : ''} · النسخة #{sub.revisionNumber}
+                        الباحث: {sub.researcher.fullName}{sub.specialization ? ` · ${sub.specialization}` : ''} · النسخة الحالية #{sub.revisionNumber}
                         {sub.reviewPayment?.invoiceNo ? ` · الفاتورة: ${sub.reviewPayment.invoiceNo}` : ''}
                       </p>
                       <p className="text-xs leading-6 text-slate-600">{sub.abstract}</p>
@@ -843,17 +860,24 @@ export function AdminAcademicResearchTab() {
                     <div className="flex flex-wrap gap-1.5">
                       <a href={`/api/admin/academic-research/files?kind=SUBMISSION&id=${encodeURIComponent(sub.id)}`} target="_blank" rel="noopener noreferrer">
                         <Button size="sm" variant="outline" className="h-8 gap-1 text-xs font-bold">
-                          <Download className="h-3.5 w-3.5" /> ملف البحث
+                          <Download className="h-3.5 w-3.5" /> ملف البحث (#{sub.revisionNumber})
                         </Button>
                       </a>
-                      {feeSettled && sub.status !== 'DELETED' && (
+                      {canAssignReviewers && (
                         <Button size="sm" onClick={() => { setAssignModalSub(sub); setSelectedReviewerIds([]); setLastReviewLinks([]) }}
                           className="h-8 gap-1 bg-[#0f2b46] text-xs font-black">
-                          <Mail className="h-3.5 w-3.5" /> تحديد المحكّمين وإرسال بالبريد
+                          <Mail className="h-3.5 w-3.5" /> تحديد محكّمي النسخة #{sub.revisionNumber} وإرسال بالبريد
                         </Button>
                       )}
                     </div>
                   </div>
+
+                  {/* Peer-Review Version Readiness Banner */}
+                  {readiness && !['PUBLISHED', 'DELETED', 'REJECTED'].includes(sub.status) && (
+                    <div className={`rounded-xl border px-3 py-2 text-xs font-bold ${readiness.canPublish ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
+                      {readiness.reason}
+                    </div>
+                  )}
 
                   {/* Assigned Reviewers & Verdicts */}
                   {sub.assignments.length > 0 && (
@@ -861,17 +885,26 @@ export function AdminAcademicResearchTab() {
                       <p className="text-xs font-black text-[#0f2b46]">لجنة التحكيم المعيّنة ({sub.assignments.length})</p>
                       {sub.assignments.map((a) => {
                         const v = a.verdict ? VERDICT_AR[a.verdict] : null
+                        const revNum = a.submissionRevision ?? 1
+                        const isCurrent = a.isCurrentVersion !== false && revNum === sub.revisionNumber
                         return (
-                          <div key={a.id} className="rounded-lg border bg-white p-2.5 text-xs">
+                          <div key={a.id} className={`rounded-lg border p-2.5 text-xs ${isCurrent ? 'bg-white' : 'border-dashed bg-slate-100/70 opacity-85'}`}>
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div>
+                              <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="font-black text-[#0f2b46]">{a.reviewer.name}</span>
-                                <span dir="ltr" className="mr-2 text-[11px] text-slate-500">{a.reviewer.email}</span>
+                                <span dir="ltr" className="text-[11px] text-slate-500">{a.reviewer.email}</span>
+                                <Badge variant="outline" className={isCurrent ? 'border-sky-300 bg-sky-50 text-[10px] text-sky-900' : 'border-slate-300 bg-slate-200/70 text-[10px] text-slate-700'}>
+                                  {isCurrent ? `النسخة الحالية #${revNum}` : `نسخة سابقة #${revNum}`}
+                                </Badge>
                               </div>
                               <div className="flex items-center gap-1.5">
                                 {v ? <Badge className={v.cls}>{v.label}</Badge> : (
-                                  <Badge className={a.status === 'REVOKED' ? 'bg-slate-200 text-slate-600' : 'bg-amber-100 text-amber-800'}>
-                                    {a.status === 'REVOKED' ? 'دعوة مسحوبة' : 'بانتظار رد المحكّم'}
+                                  <Badge className={a.status === 'REVOKED' || a.status === 'SUPERSEDED' ? 'bg-slate-200 text-slate-600' : 'bg-amber-100 text-amber-800'}>
+                                    {a.status === 'REVOKED'
+                                      ? 'دعوة مسحوبة'
+                                      : a.status === 'SUPERSEDED'
+                                        ? 'ملغاة (نسخة أحدث)'
+                                        : 'بانتظار رد المحكّم'}
                                   </Badge>
                                 )}
                                 {a.reportFileName && (
@@ -897,8 +930,14 @@ export function AdminAcademicResearchTab() {
 
                   {sub.status !== 'DELETED' && (
                     <div className="flex flex-wrap gap-2 border-t pt-2.5">
-                      {feeSettled && sub.status !== 'PUBLISHED' && (
-                        <Button size="sm" disabled={busyId === `sub:${sub.id}`} onClick={() => void handleSubmissionDecision(sub, 'PUBLISH')} className="h-8 bg-emerald-600 text-xs font-black hover:bg-emerald-700">
+                      {sub.status !== 'PUBLISHED' && (
+                        <Button
+                          size="sm"
+                          disabled={busyId === `sub:${sub.id}` || !canPublishPeerReviewed}
+                          title={canPublishPeerReviewed ? 'اعتماد ونشر النسخة المحكّمة' : (readiness?.reason || 'يلزم اكتمال تحكيم النسخة الحالية قبل النشر')}
+                          onClick={() => void handleSubmissionDecision(sub, 'PUBLISH')}
+                          className="h-8 bg-emerald-600 text-xs font-black hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
                           <CheckCircle2 className="ml-1 h-3.5 w-3.5" /> اعتماد التحكيم ونشر البحث
                         </Button>
                       )}

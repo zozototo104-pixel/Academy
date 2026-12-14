@@ -179,21 +179,37 @@ export async function POST(req: NextRequest) {
         namespace: 'private/academic-research/submissions',
       })
       const nextStatus = existing.track === 'PEER_REVIEW' ? 'IN_REVIEW' : 'SUBMITTED'
-      const updated = await db.academicResearchSubmission.update({
-        where: { id: existing.id },
-        data: {
-          fileKey: stored.key,
-          fileName: validFile.safeName,
-          mimeType: validFile.mimeType,
-          size: stored.size,
-          storageProvider: stored.provider,
-          revisionNumber: existing.revisionNumber + 1,
-          status: nextStatus,
-        },
+      const updated = await db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "AcademicResearchSubmission" WHERE id = ${existing.id} FOR UPDATE`
+        const fresh = await tx.academicResearchSubmission.findUnique({ where: { id: existing.id } })
+        if (!fresh || fresh.userId !== user.id || fresh.status !== 'REVISIONS_REQUIRED') {
+          return null
+        }
+        const nextRev = fresh.revisionNumber + 1
+        // إلغاء أي دعوات تحكيم معلّقة مرتبطة بنسخة سابقة حتى لا يصدر قرار تحكيم على نسخة قديمة بعد رفع النسخة المعدّلة
+        await tx.academicResearchReviewAssignment.updateMany({
+          where: { submissionId: fresh.id, status: 'PENDING' },
+          data: { status: 'SUPERSEDED' },
+        })
+        return tx.academicResearchSubmission.update({
+          where: { id: fresh.id },
+          data: {
+            fileKey: stored.key,
+            fileName: validFile.safeName,
+            mimeType: validFile.mimeType,
+            size: stored.size,
+            storageProvider: stored.provider,
+            revisionNumber: nextRev,
+            status: nextStatus,
+          },
+        })
       })
+      if (!updated) {
+        return NextResponse.json({ error: 'تغيّرت حالة البحث قبل حفظ النسخة المعدّلة' }, { status: 409 })
+      }
       const admins = await db.user.findMany({ where: { role: 'ADMIN' }, select: { id: true } })
       for (const admin of admins) {
-        await notify(admin.id, 'ACADEMIC_RESEARCH', 'تم رفع نسخة معدّلة من بحث علمي', `رفع الباحث ${profile.fullName} النسخة المعدّلة (#${updated.revisionNumber}) للبحث «${existing.title}».`, 'admin').catch(() => {})
+        await notify(admin.id, 'ACADEMIC_RESEARCH', 'تم رفع نسخة معدّلة من بحث علمي', `رفع الباحث ${profile.fullName} النسخة المعدّلة (#${updated.revisionNumber}) للبحث «${existing.title}» — يلزم تعيين/إعادة التحكيم للنسخة الجديدة.`, 'admin').catch(() => {})
       }
       await audit({ id: user.id, name: user.name }, 'RESEARCH_SUBMISSION_REVISED', 'AcademicResearchSubmission', existing.id, `النسخة #${updated.revisionNumber} — ${existing.title}`)
       return NextResponse.json({ ok: true, submission: updated })

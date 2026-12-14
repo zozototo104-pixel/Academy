@@ -410,21 +410,55 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     const movedSub = await raw.academicResearchSubmission.findUnique({ where: { id: peerJson.submission.id } })
     expect(movedSub!.status).toBe('IN_REVIEW')
 
-    // Assign reviewer -> sends email & returns tokenized review link
+    // Publishing right after fee settlement with NO reviewers assigned MUST fail (409)
+    actor = adminUser
+    const pubBeforeAssign = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'APPROVE_PUBLISH_SUBMISSION',
+      submissionId: peerJson.submission.id,
+    }))
+    expect(pubBeforeAssign.status).toBe(409)
+    expect((await pubBeforeAssign.json()).code).toBe('NO_CURRENT_VERSION_REVIEWERS')
+
+    // Add a second reviewer to test multi-reviewer completion and superseding on new file version
+    const rev2Create = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'CREATE_REVIEWER',
+      name: 'د. سارة المحكمة',
+      email: `${tag}-reviewer2@example.test`,
+      specialty: 'الأخلاقيات والذكاء الاصطناعي',
+    }))
+    expect(rev2Create.status).toBe(201)
+    const reviewer2 = (await rev2Create.json()).reviewer
+    createdReviewerIds.push(reviewer2.id)
+
+    // Assign both reviewers to v1 -> sends email & binds assignments to revision #1 + exact fileKey
     const assignRes = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
       action: 'ASSIGN_REVIEWERS',
       submissionId: peerJson.submission.id,
-      reviewerIds: [reviewer.id],
+      reviewerIds: [reviewer.id, reviewer2.id],
     }))
     expect(assignRes.status).toBe(201)
     const assignJson = await assignRes.json()
-    const reviewPath: string = assignJson.assignments[0].reviewPath
-    const rawToken = reviewPath.split('/').pop()!
+    const assign1 = assignJson.assignments.find((a: any) => a.reviewerId === reviewer.id)
+    const assign2 = assignJson.assignments.find((a: any) => a.reviewerId === reviewer2.id)
+    expect(assign1.submissionRevision).toBe(1)
+    expect(assign2.submissionRevision).toBe(1)
+    const rawToken = assign1.reviewPath.split('/').pop()!
+    const rawToken2V1 = assign2.reviewPath.split('/').pop()!
     expect(sentEmails.some((e) => e.to === reviewer.email && e.event === 'RESEARCH_REVIEWER_INVITED')).toBe(true)
 
-    // External reviewer reads paper, downloads manuscript, and submits verdict WITHOUT login
+    // Publishing while reviewers have NOT yet reviewed v1 MUST fail (409)
+    const pubWhilePending = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'APPROVE_PUBLISH_SUBMISSION',
+      submissionId: peerJson.submission.id,
+    }))
+    expect(pubWhilePending.status).toBe(409)
+    expect((await pubWhilePending.json()).code).toBe('CURRENT_VERSION_REVIEW_INCOMPLETE')
+
+    // External reviewer 1 reads paper, downloads manuscript, and submits REVISIONS_REQUIRED WITHOUT login
     const revGet = await reviewRoute.GET(jsonReq(`/api/research-review/${rawToken}`), { params: Promise.resolve({ token: rawToken }) })
     expect(revGet.status).toBe(200)
+    const revGetJson = await revGet.json()
+    expect(revGetJson.assignment.submissionRevision).toBe(1)
     const revDl = await reviewRoute.GET(jsonReq(`/api/research-review/${rawToken}?download=1`), { params: Promise.resolve({ token: rawToken }) })
     expect(revDl.status).toBe(200)
 
@@ -444,13 +478,29 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     )
     expect(revPostDup.status).toBe(409)
 
-    // Admin requests revisions -> Researcher uploads revised version without paying again -> Admin publishes
+    // Publishing while reviewer 2 is still PENDING MUST still fail (409)
+    const pubPartialReview = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'APPROVE_PUBLISH_SUBMISSION',
+      submissionId: peerJson.submission.id,
+    }))
+    expect(pubPartialReview.status).toBe(409)
+    expect((await pubPartialReview.json()).code).toBe('CURRENT_VERSION_REVIEW_INCOMPLETE')
+
+    // Admin requests revisions -> Researcher uploads revised v2 without paying again
     const reqRev = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
       action: 'REQUEST_REVISIONS_SUBMISSION',
       submissionId: peerJson.submission.id,
       reason: 'يرجى تطبيق ملاحظات المحكّم وإعادة الرفع',
     }))
     expect(reqRev.status).toBe(200)
+
+    // Cannot publish while awaiting revision from researcher
+    const pubAwaitingRev = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'APPROVE_PUBLISH_SUBMISSION',
+      submissionId: peerJson.submission.id,
+    }))
+    expect(pubAwaitingRev.status).toBe(409)
+    expect((await pubAwaitingRev.json()).code).toBe('AWAITING_REVISION')
 
     actor = researcherA
     const fdRevise = new FormData()
@@ -462,6 +512,61 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     const revisedJson = await reviseRes.json()
     expect(revisedJson.submission.revisionNumber).toBe(2)
     expect(revisedJson.submission.status).toBe('IN_REVIEW')
+
+    // Reviewer 2's old PENDING v1 token MUST be automatically SUPERSEDED (410) and unusable!
+    const staleGet = await reviewRoute.GET(jsonReq(`/api/research-review/${rawToken2V1}`), { params: Promise.resolve({ token: rawToken2V1 }) })
+    expect(staleGet.status).toBe(410)
+    const stalePost = await reviewRoute.POST(
+      jsonReq(`/api/research-review/${rawToken2V1}`, 'POST', { verdict: 'APPROVED', notes: 'محاولة اعتماد نسخة قديمة بعد رفع نسخة جديدة' }),
+      { params: Promise.resolve({ token: rawToken2V1 }) },
+    )
+    expect(stalePost.status).toBe(410)
+
+    // Publishing v2 before assigning & completing review for v2 MUST fail (409)
+    actor = adminUser
+    const pubV2Unreviewed = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'APPROVE_PUBLISH_SUBMISSION',
+      submissionId: peerJson.submission.id,
+    }))
+    expect(pubV2Unreviewed.status).toBe(409)
+    expect((await pubV2Unreviewed.json()).code).toBe('NO_CURRENT_VERSION_REVIEWERS')
+
+    // Assign reviewer to v2 -> reviewer submits APPROVED bound to v2 -> now publish succeeds!
+    const assignV2Res = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'ASSIGN_REVIEWERS',
+      submissionId: peerJson.submission.id,
+      reviewerIds: [reviewer.id],
+    }))
+    expect(assignV2Res.status).toBe(201)
+    const assignV2Json = await assignV2Res.json()
+    expect(assignV2Json.assignments[0].submissionRevision).toBe(2)
+    const v2Token = assignV2Json.assignments[0].reviewPath.split('/').pop()!
+
+    const revV2Post = await reviewRoute.POST(
+      jsonReq(`/api/research-review/${v2Token}`, 'POST', {
+        verdict: 'APPROVED',
+        notes: 'تم استيفاء جميع الملاحظات العلمية في النسخة الثانية والبحث صالح للنشر.',
+      }),
+      { params: Promise.resolve({ token: v2Token }) },
+    )
+    expect(revV2Post.status).toBe(200)
+    expect((await revV2Post.json()).submissionRevision).toBe(2)
+
+    // Admin GET reports peerReviewReadiness.canPublish === true for v2
+    const adminListAfterV2 = await adminResearchRoute.GET(jsonReq('/api/admin/academic-research'))
+    expect(adminListAfterV2.status).toBe(200)
+    const adminListJson = await adminListAfterV2.json()
+    const peerCard = adminListJson.submissions.find((s: any) => s.id === peerJson.submission.id)
+    expect(peerCard.peerReviewReadiness.canPublish).toBe(true)
+    expect(peerCard.peerReviewReadiness.currentRevision).toBe(2)
+
+    // Now publishing v2 SUCCEEDS (200)
+    const pubV2Ok = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'APPROVE_PUBLISH_SUBMISSION',
+      submissionId: peerJson.submission.id,
+    }))
+    expect(pubV2Ok.status).toBe(200)
+    expect((await pubV2Ok.json()).submission.status).toBe('PUBLISHED')
 
     // 8. Mandatory-Reason Revocation & Deletion
     actor = adminUser

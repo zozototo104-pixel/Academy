@@ -4,7 +4,6 @@ import { db } from '@/lib/db'
 import { audit, notify } from '@/lib/notify'
 import { createCertificateQrToken, nextCertificateSerial } from '@/lib/certificate-identity'
 import { buildServiceAdmissionDefaults, getServiceFlow } from '@/lib/service-flows'
-import { emailResearcherAccreditationActivated } from '@/lib/mailer'
 
 export const ACADEMIC_RESEARCHER_SLUG = 'academic-researcher-accreditation'
 export const DEFAULT_RESEARCHER_ACCREDITATION_FEE_USD = 150
@@ -399,7 +398,9 @@ export async function activateAcademicResearcherFromAdmission(
       'dashboard',
     ).catch(() => {})
     if (app.email) {
-      await emailResearcherAccreditationActivated(app.email, app.fullName, result.profile.expiresAt, result.certificate?.serial, result.profile.slug).catch(() => {})
+      await import('@/lib/mailer')
+        .then((m) => m.emailResearcherAccreditationActivated?.(app.email, app.fullName, result.profile.expiresAt, result.certificate?.serial, result.profile.slug))
+        .catch(() => {})
     }
     await audit(
       actor || { name: 'System' },
@@ -459,4 +460,153 @@ export async function activateResearchSubmissionAfterReviewPayment(
   ).catch(() => {})
 
   return client.academicResearchSubmission.findUnique({ where: { id: submission.id } })
+}
+
+export type PeerReviewReadinessCode =
+  | 'NOT_PEER_REVIEW_TRACK'
+  | 'FEE_UNSETTLED'
+  | 'AWAITING_REVISION'
+  | 'NO_CURRENT_VERSION_REVIEWERS'
+  | 'CURRENT_VERSION_REVIEW_INCOMPLETE'
+  | 'CURRENT_VERSION_NOT_APPROVED'
+  | 'READY_TO_PUBLISH'
+
+export interface PeerReviewReadiness {
+  canPublish: boolean
+  code: PeerReviewReadinessCode
+  reason: string
+  currentRevision: number
+  currentActiveAssignmentsCount: number
+  currentPendingCount: number
+  currentSubmittedCount: number
+  currentApprovedCount: number
+  currentNonApprovedCount: number
+  previousVersionSubmittedCount: number
+}
+
+export function isAssignmentForCurrentSubmissionVersion(
+  submission: { revisionNumber: number; fileKey: string },
+  assignment: { submissionRevision?: number | null; reviewedFileKey?: string | null },
+): boolean {
+  return (
+    assignment.submissionRevision === submission.revisionNumber &&
+    typeof assignment.reviewedFileKey === 'string' &&
+    assignment.reviewedFileKey.length > 0 &&
+    assignment.reviewedFileKey === submission.fileKey
+  )
+}
+
+export function evaluatePeerReviewReadiness(
+  submission: {
+    track: string
+    status: string
+    revisionNumber: number
+    fileKey: string
+    reviewFeeCents: number
+    reviewPayment?: { status: string } | null
+  },
+  assignments: Array<{
+    status: string
+    verdict?: string | null
+    submissionRevision?: number | null
+    reviewedFileKey?: string | null
+  }>,
+): PeerReviewReadiness {
+  const rev = submission.revisionNumber || 1
+  if (submission.track !== 'PEER_REVIEW') {
+    return {
+      canPublish: true,
+      code: 'NOT_PEER_REVIEW_TRACK',
+      reason: 'مسار نشر مباشر لبحث محكّم مسبقاً',
+      currentRevision: rev,
+      currentActiveAssignmentsCount: 0,
+      currentPendingCount: 0,
+      currentSubmittedCount: 0,
+      currentApprovedCount: 0,
+      currentNonApprovedCount: 0,
+      previousVersionSubmittedCount: 0,
+    }
+  }
+
+  const currentActive = assignments.filter(
+    (a) =>
+      a.status !== 'REVOKED' &&
+      a.status !== 'SUPERSEDED' &&
+      isAssignmentForCurrentSubmissionVersion(submission, a),
+  )
+  const currentPending = currentActive.filter((a) => a.status === 'PENDING')
+  const currentSubmitted = currentActive.filter((a) => a.status === 'SUBMITTED')
+  const currentApproved = currentSubmitted.filter((a) => a.verdict === 'APPROVED')
+  const currentNonApproved = currentSubmitted.filter((a) => a.verdict !== 'APPROVED')
+  const previousVersionSubmitted = assignments.filter(
+    (a) => a.status === 'SUBMITTED' && !isAssignmentForCurrentSubmissionVersion(submission, a),
+  )
+
+  const base = {
+    currentRevision: rev,
+    currentActiveAssignmentsCount: currentActive.length,
+    currentPendingCount: currentPending.length,
+    currentSubmittedCount: currentSubmitted.length,
+    currentApprovedCount: currentApproved.length,
+    currentNonApprovedCount: currentNonApproved.length,
+    previousVersionSubmittedCount: previousVersionSubmitted.length,
+  }
+
+  const feeSettled =
+    submission.reviewFeeCents === 0 ||
+    (submission.reviewPayment ? ['PAID', 'WAIVED'].includes(submission.reviewPayment.status) : false)
+  if (!feeSettled) {
+    return {
+      ...base,
+      canPublish: false,
+      code: 'FEE_UNSETTLED',
+      reason: 'لا يمكن اعتماد ونشر بحث تحكيم قبل تسوية رسوم التحكيم',
+    }
+  }
+
+  if (submission.status === 'REVISIONS_REQUIRED') {
+    return {
+      ...base,
+      canPublish: false,
+      code: 'AWAITING_REVISION',
+      reason: 'البحث بانتظار رفع النسخة المعدّلة من الباحث وإعادة تحكيمها قبل النشر',
+    }
+  }
+
+  if (currentActive.length === 0) {
+    return {
+      ...base,
+      canPublish: false,
+      code: 'NO_CURRENT_VERSION_REVIEWERS',
+      reason:
+        previousVersionSubmitted.length > 0
+          ? `قرارات التحكيم السابقة خاصة بنسخة أقدم؛ يجب تعيين محكّمين وإكمال تحكيم النسخة الحالية (#${rev}) قبل النشر`
+          : `لم يُعيّن محكّمون للنسخة الحالية (#${rev}) بعد — يجب إكمال التحكيم على النسخة الحالية قبل النشر`,
+    }
+  }
+
+  if (currentPending.length > 0) {
+    return {
+      ...base,
+      canPublish: false,
+      code: 'CURRENT_VERSION_REVIEW_INCOMPLETE',
+      reason: `تحكيم النسخة الحالية (#${rev}) لم يكتمل بعد — بانتظار رد ${currentPending.length} محكّم (اكتمل ${currentSubmitted.length} من ${currentActive.length})`,
+    }
+  }
+
+  if (currentApproved.length === 0 || currentNonApproved.length > 0) {
+    return {
+      ...base,
+      canPublish: false,
+      code: 'CURRENT_VERSION_NOT_APPROVED',
+      reason: `لا يمكن نشر النسخة الحالية (#${rev}) لعدم اكتمال توصية القبول من المحكّمين (توجد توصية بتعديلات أو رفض)`,
+    }
+  }
+
+  return {
+    ...base,
+    canPublish: true,
+    code: 'READY_TO_PUBLISH',
+    reason: `اكتمل تحكيم النسخة الحالية (#${rev}) بموافقة المحكّمين (${currentApproved.length}/${currentActive.length}) — جاهز للاعتماد والنشر`,
+  }
 }

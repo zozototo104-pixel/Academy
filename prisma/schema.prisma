@@ -4372,24 +4372,27 @@ model AcademicResearchSubmission {
 }
 
 model AcademicResearchReviewAssignment {
-  id             String   @id @default(cuid())
-  submissionId   String
-  submission     AcademicResearchSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
-  reviewerId     String
-  reviewer       AcademicResearchReviewer   @relation(fields: [reviewerId], references: [id], onDelete: Restrict)
-  tokenHash      String   @unique
-  status         String   @default("PENDING") // PENDING | SUBMITTED | REVOKED
-  verdict        String?  // APPROVED | REVISIONS_REQUIRED | REJECTED
-  notes          String?  @db.Text
-  reportFileKey  String?
-  reportFileName String?
-  reportMime     String?
-  reportProvider String?
-  invitedAt      DateTime @default(now())
-  submittedAt    DateTime?
-  expiresAt      DateTime
+  id                 String   @id @default(cuid())
+  submissionId       String
+  submission         AcademicResearchSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  reviewerId         String
+  reviewer           AcademicResearchReviewer   @relation(fields: [reviewerId], references: [id], onDelete: Restrict)
+  submissionRevision Int      @default(1) // رقم نسخة ملف البحث التي صدر عليها هذا التكليف والقرار
+  reviewedFileKey    String?  // مفتاح ملف البحث الفعلي المرتبط بقرار التحكيم
+  tokenHash          String   @unique
+  status             String   @default("PENDING") // PENDING | SUBMITTED | REVOKED | SUPERSEDED
+  verdict            String?  // APPROVED | REVISIONS_REQUIRED | REJECTED
+  notes              String?  @db.Text
+  reportFileKey      String?
+  reportFileName     String?
+  reportMime         String?
+  reportProvider     String?
+  invitedAt          DateTime @default(now())
+  submittedAt        DateTime?
+  expiresAt          DateTime
 
   @@index([submissionId, status])
+  @@index([submissionId, submissionRevision, status])
   @@index([reviewerId, status])
 }
 

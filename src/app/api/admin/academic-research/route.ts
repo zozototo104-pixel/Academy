@@ -10,8 +10,10 @@ import {
   activateAcademicResearcherFromAdmission,
   addMonthsSafe,
   effectiveResearcherStatus,
+  evaluatePeerReviewReadiness,
   generateReviewToken,
   getAcademicResearchRules,
+  isAssignmentForCurrentSubmissionVersion,
 } from '@/lib/academic-research'
 import {
   emailResearcherApplicationApproved,
@@ -117,6 +119,15 @@ export async function GET(req: NextRequest) {
       hasIdCard: Boolean(r.idCardFileKey),
     }))
 
+    const enrichedSubmissions = submissions.map((s) => ({
+      ...s,
+      peerReviewReadiness: evaluatePeerReviewReadiness(s, s.assignments),
+      assignments: s.assignments.map((a) => ({
+        ...a,
+        isCurrentVersion: isAssignmentForCurrentSubmissionVersion(s, a),
+      })),
+    }))
+
     const stats = {
       pendingApplications: applications.filter((a) => ['UNDER_REVIEW', 'PENDING', 'DOCUMENTS_NEED_REPLACEMENT'].includes(a.status)).length,
       awaitingPaymentApplications: applications.filter((a) => a.status === 'AWAITING_TUITION').length,
@@ -140,7 +151,7 @@ export async function GET(req: NextRequest) {
       stats,
       applications: enrichedApplications,
       researchers: enrichedResearchers,
-      submissions,
+      submissions: enrichedSubmissions,
       reviewers,
     }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error: any) {
@@ -367,34 +378,69 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, researcher: updated })
     }
 
-    // 6) اعتماد ونشر بحث علمي (سواء من مسار النشر المباشر أو بعد التحكيم)
+    // 6) اعتماد ونشر بحث علمي (سواء من مسار النشر المباشر أو بعد اكتمال تحكيم النسخة الحالية)
     if (action === 'APPROVE_PUBLISH_SUBMISSION') {
       const submissionId = cleanText(body.submissionId, 80)
       const adminNote = cleanLongText(body.adminNote, 1500)
       if (!submissionId) return NextResponse.json({ error: 'معرّف البحث مطلوب' }, { status: 400 })
-      const submission = await db.academicResearchSubmission.findUnique({
-        where: { id: submissionId },
-        include: {
-          researcher: { select: { id: true, slug: true, fullName: true, status: true } },
-          user: { select: { email: true, name: true } },
-          reviewPayment: { select: { status: true } },
-        },
+
+      const publishResult = await db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "AcademicResearchSubmission" WHERE id = ${submissionId} FOR UPDATE`
+        const submission = await tx.academicResearchSubmission.findUnique({
+          where: { id: submissionId },
+          include: {
+            researcher: { select: { id: true, slug: true, fullName: true, status: true } },
+            user: { select: { email: true, name: true } },
+            reviewPayment: { select: { status: true } },
+            assignments: {
+              select: {
+                id: true,
+                status: true,
+                verdict: true,
+                submissionRevision: true,
+                reviewedFileKey: true,
+              },
+            },
+          },
+        })
+        if (!submission || submission.status === 'DELETED') {
+          return { error: 'البحث غير موجود', status: 404 as const }
+        }
+        if (submission.researcher.status === 'DELETED' || submission.researcher.status === 'REVOKED') {
+          return { error: 'لا يمكن نشر بحث لباحث تم إلغاء اعتماده أو حذفه', status: 409 as const }
+        }
+        if (submission.track === 'PUBLICATION' && (!submission.declaredPeerReviewed || !submission.committeeNames?.trim())) {
+          return { error: 'يلزم إقرار التحكيم وأسماء لجنة التحكيم قبل نشر البحث', status: 400 as const }
+        }
+        if (submission.track === 'PEER_REVIEW') {
+          const readiness = evaluatePeerReviewReadiness(submission, submission.assignments)
+          if (!readiness.canPublish) {
+            return {
+              error: readiness.reason,
+              code: readiness.code,
+              peerReviewReadiness: readiness,
+              status: 409 as const,
+            }
+          }
+        }
+        const updated = await tx.academicResearchSubmission.update({
+          where: { id: submission.id },
+          data: { status: 'PUBLISHED', publishedAt: new Date(), adminNote: adminNote || submission.adminNote, decisionReason: adminNote || null },
+        })
+        return { ok: true as const, submission, updated }
       })
-      if (!submission || submission.status === 'DELETED') return NextResponse.json({ error: 'البحث غير موجود' }, { status: 404 })
-      if (submission.researcher.status === 'DELETED' || submission.researcher.status === 'REVOKED') {
-        return NextResponse.json({ error: 'لا يمكن نشر بحث لباحث تم إلغاء اعتماده أو حذفه' }, { status: 409 })
-      }
-      if (submission.track === 'PUBLICATION' && (!submission.declaredPeerReviewed || !submission.committeeNames?.trim())) {
-        return NextResponse.json({ error: 'يلزم إقرار التحكيم وأسماء لجنة التحكيم قبل نشر البحث' }, { status: 400 })
-      }
-      if (submission.track === 'PEER_REVIEW' && submission.reviewFeeCents > 0 && submission.reviewPayment && !['PAID', 'WAIVED'].includes(submission.reviewPayment.status)) {
-        return NextResponse.json({ error: 'لا يمكن اعتماد ونشر بحث تحكيم قبل تسوية رسوم التحكيم' }, { status: 409 })
+
+      if ('error' in publishResult) {
+        return NextResponse.json(
+          {
+            error: publishResult.error,
+            ...('code' in publishResult ? { code: publishResult.code, peerReviewReadiness: publishResult.peerReviewReadiness } : {}),
+          },
+          { status: publishResult.status },
+        )
       }
 
-      const updated = await db.academicResearchSubmission.update({
-        where: { id: submission.id },
-        data: { status: 'PUBLISHED', publishedAt: new Date(), adminNote: adminNote || submission.adminNote, decisionReason: adminNote || null },
-      })
+      const { submission, updated } = publishResult
       const publicPath = `/researchers/${encodeURIComponent(submission.researcher.slug)}`
       await notify(submission.userId, 'ACADEMIC_RESEARCH', 'تم اعتماد ونشر بحثك العلمي 🎉', `تم نشر بحثك «${submission.title}» في قسم البحوث الأكاديمية وزاويتك البحثية العامة.`, 'dashboard').catch(() => {})
       if (submission.user.email) {
@@ -407,7 +453,7 @@ export async function POST(req: NextRequest) {
           publicPath,
         }).catch(() => {})
       }
-      await audit(actor, 'RESEARCH_SUBMISSION_PUBLISHED', 'AcademicResearchSubmission', submission.id, `${submission.title} (${submission.track})`)
+      await audit(actor, 'RESEARCH_SUBMISSION_PUBLISHED', 'AcademicResearchSubmission', submission.id, `${submission.title} (${submission.track} — النسخة #${submission.revisionNumber})`)
       return NextResponse.json({ ok: true, submission: updated })
     }
 
@@ -491,7 +537,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, reviewer: updated })
     }
 
-    // 10) تعيين محكّم أو أكثر لبحث وإرسال رابط التحكيم بالبريد الإلكتروني فوراً
+    // 10) تعيين محكّم أو أكثر للنسخة الحالية من البحث وإرسال رابط التحكيم بالبريد الإلكتروني فوراً
     if (action === 'ASSIGN_REVIEWERS') {
       const submissionId = cleanText(body.submissionId, 80)
       const reviewerIds: string[] = Array.isArray(body.reviewerIds)
@@ -501,63 +547,104 @@ export async function POST(req: NextRequest) {
       if (!submissionId) return NextResponse.json({ error: 'معرّف البحث مطلوب' }, { status: 400 })
       if (reviewerIds.length === 0) return NextResponse.json({ error: 'اختر محكّماً واحداً على الأقل' }, { status: 400 })
 
-      const submission = await db.academicResearchSubmission.findUnique({
-        where: { id: submissionId },
-        include: { reviewPayment: { select: { status: true } } },
-      })
-      if (!submission || submission.status === 'DELETED') return NextResponse.json({ error: 'البحث غير موجود' }, { status: 404 })
-      if (submission.track !== 'PEER_REVIEW') return NextResponse.json({ error: 'تعيين المحكّمين مخصص لبحوث مسار التحكيم العلمي' }, { status: 400 })
-      if (submission.reviewFeeCents > 0 && submission.reviewPayment && !['PAID', 'WAIVED'].includes(submission.reviewPayment.status)) {
-        return NextResponse.json({ error: 'لا يمكن إرسال البحث للمحكّمين قبل سداد أو إعفاء رسوم التحكيم' }, { status: 409 })
-      }
-
       const reviewers = await db.academicResearchReviewer.findMany({
         where: { id: { in: reviewerIds }, active: true },
       })
       if (reviewers.length === 0) return NextResponse.json({ error: 'لم يتم العثور على محكّمين نشطين' }, { status: 404 })
 
       const expiresAt = new Date(Date.now() + expiresDays * 24 * 60 * 60 * 1000)
-      const createdAssignments: Array<{ id: string; reviewerId: string; reviewerName: string; reviewerEmail: string; reviewPath: string; emailSent: boolean }> = []
 
-      for (const reviewer of reviewers) {
-        const { rawToken, tokenHash } = generateReviewToken()
-        const reviewPath = `/research-review/${rawToken}`
-        const assignment = await db.academicResearchReviewAssignment.create({
-          data: {
-            submissionId: submission.id,
-            reviewerId: reviewer.id,
-            tokenHash,
-            status: 'PENDING',
-            expiresAt,
-          },
+      const txResult = await db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "AcademicResearchSubmission" WHERE id = ${submissionId} FOR UPDATE`
+        const submission = await tx.academicResearchSubmission.findUnique({
+          where: { id: submissionId },
+          include: { reviewPayment: { select: { status: true } } },
         })
+        if (!submission || submission.status === 'DELETED') {
+          return { error: 'البحث غير موجود', status: 404 as const }
+        }
+        if (submission.track !== 'PEER_REVIEW') {
+          return { error: 'تعيين المحكّمين مخصص لبحوث مسار التحكيم العلمي', status: 400 as const }
+        }
+        if (submission.status === 'PUBLISHED' || submission.status === 'REJECTED') {
+          return { error: 'لا يمكن تعيين محكّمين لبحث منشور أو مرفوض', status: 409 as const }
+        }
+        if (submission.status === 'REVISIONS_REQUIRED') {
+          return { error: 'البحث بانتظار رفع النسخة المعدّلة من الباحث أولاً قبل إرساله للتحكيم', status: 409 as const }
+        }
+        if (submission.reviewFeeCents > 0 && (!submission.reviewPayment || !['PAID', 'WAIVED'].includes(submission.reviewPayment.status))) {
+          return { error: 'لا يمكن إرسال البحث للمحكّمين قبل سداد أو إعفاء رسوم التحكيم', status: 409 as const }
+        }
+
+        const pendingCreated: Array<{
+          id: string
+          reviewerId: string
+          reviewerName: string
+          reviewerEmail: string
+          reviewPath: string
+          submissionRevision: number
+        }> = []
+
+        for (const reviewer of reviewers) {
+          // إلغاء أي دعوة معلّقة سابقة لنفس المحكّم على نفس البحث لمنع تكرار الدعوات النشطة
+          await tx.academicResearchReviewAssignment.updateMany({
+            where: { submissionId: submission.id, reviewerId: reviewer.id, status: 'PENDING' },
+            data: { status: 'SUPERSEDED' },
+          })
+          const { rawToken, tokenHash } = generateReviewToken()
+          const reviewPath = `/research-review/${rawToken}`
+          const assignment = await tx.academicResearchReviewAssignment.create({
+            data: {
+              submissionId: submission.id,
+              reviewerId: reviewer.id,
+              submissionRevision: submission.revisionNumber,
+              reviewedFileKey: submission.fileKey,
+              tokenHash,
+              status: 'PENDING',
+              expiresAt,
+            },
+          })
+          pendingCreated.push({
+            id: assignment.id,
+            reviewerId: reviewer.id,
+            reviewerName: reviewer.name,
+            reviewerEmail: reviewer.email,
+            reviewPath,
+            submissionRevision: submission.revisionNumber,
+          })
+        }
+
+        if (submission.status === 'SUBMITTED') {
+          await tx.academicResearchSubmission.update({ where: { id: submission.id }, data: { status: 'IN_REVIEW' } })
+        }
+
+        return { ok: true as const, submission, pendingCreated }
+      })
+
+      if ('error' in txResult) {
+        return NextResponse.json({ error: txResult.error }, { status: txResult.status })
+      }
+
+      const { submission, pendingCreated } = txResult
+      const createdAssignments: Array<{ id: string; reviewerId: string; reviewerName: string; reviewerEmail: string; reviewPath: string; submissionRevision: number; emailSent: boolean }> = []
+
+      for (const item of pendingCreated) {
         let emailSent = false
         try {
           const res = await emailResearchReviewerInvited({
-            to: reviewer.email,
-            reviewerName: reviewer.name,
+            to: item.reviewerEmail,
+            reviewerName: item.reviewerName,
             paperTitle: submission.title,
             abstractText: submission.abstract,
             specialization: submission.specialization,
-            reviewPath,
+            reviewPath: item.reviewPath,
             expiresAt,
           })
           emailSent = Boolean(res)
         } catch (mailError) {
           console.warn('Reviewer invitation email failed:', mailError)
         }
-        createdAssignments.push({
-          id: assignment.id,
-          reviewerId: reviewer.id,
-          reviewerName: reviewer.name,
-          reviewerEmail: reviewer.email,
-          reviewPath,
-          emailSent,
-        })
-      }
-
-      if (submission.status === 'SUBMITTED' || submission.status === 'REVISIONS_REQUIRED') {
-        await db.academicResearchSubmission.update({ where: { id: submission.id }, data: { status: 'IN_REVIEW' } })
+        createdAssignments.push({ ...item, emailSent })
       }
 
       await audit(
@@ -565,7 +652,7 @@ export async function POST(req: NextRequest) {
         'RESEARCH_REVIEWERS_ASSIGNED',
         'AcademicResearchSubmission',
         submission.id,
-        `${submission.title} — تم تعيين ${createdAssignments.map((a) => a.reviewerName).join('، ')}`,
+        `${submission.title} (النسخة #${submission.revisionNumber}) — تم تعيين ${createdAssignments.map((a) => a.reviewerName).join('، ')}`,
       )
 
       return NextResponse.json({ ok: true, assignments: createdAssignments }, { status: 201 })

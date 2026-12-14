@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { audit, notify } from '@/lib/notify'
 import { readStoredFile, storeFileBuffer } from '@/lib/storage'
-import { hashReviewToken, validateAcademicResearchFile } from '@/lib/academic-research'
+import { hashReviewToken, isAssignmentForCurrentSubmissionVersion, validateAcademicResearchFile } from '@/lib/academic-research'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -43,14 +43,22 @@ export async function GET(req: NextRequest, ctx: RouteContext) {
     if (assignment.status === 'REVOKED') {
       return NextResponse.json({ error: 'تم سحب دعوة التحكيم هذه من الإدارة' }, { status: 410 })
     }
+    if (assignment.status === 'SUPERSEDED') {
+      return NextResponse.json({ error: 'تم رفع نسخة أحدث من البحث، وهذه الدعوة خاصة بنسخة سابقة ولم تعد صالحة' }, { status: 410 })
+    }
     if (assignment.status === 'PENDING' && assignment.expiresAt.getTime() < Date.now()) {
       return NextResponse.json({ error: 'انتهت صلاحية رابط التحكيم؛ يرجى التواصل مع الإدارة لتجديده' }, { status: 410 })
     }
+    const matchesCurrentVersion = isAssignmentForCurrentSubmissionVersion(assignment.submission, assignment)
+    if (assignment.status === 'PENDING' && !matchesCurrentVersion) {
+      return NextResponse.json({ error: 'تغيّرت نسخة ملف البحث؛ هذه الدعوة خاصة بنسخة سابقة ولا يمكن تحكيم النسخة الجديدة عبرها' }, { status: 410 })
+    }
 
     if (req.nextUrl.searchParams.get('download') === '1') {
+      const targetFileKey = assignment.reviewedFileKey || assignment.submission.fileKey
       const stored = await readStoredFile({
         provider: assignment.submission.storageProvider,
-        key: assignment.submission.fileKey,
+        key: targetFileKey,
         mimeType: assignment.submission.mimeType,
       })
       if (!stored) return NextResponse.json({ error: 'تعذر قراءة ملف البحث من التخزين' }, { status: 404 })
@@ -71,6 +79,8 @@ export async function GET(req: NextRequest, ctx: RouteContext) {
         status: assignment.status,
         verdict: assignment.verdict,
         notes: assignment.notes,
+        submissionRevision: assignment.submissionRevision,
+        isCurrentVersion: matchesCurrentVersion,
         submittedAt: assignment.submittedAt,
         expiresAt: assignment.expiresAt,
         reviewerName: assignment.reviewer.name,
@@ -96,7 +106,7 @@ export async function GET(req: NextRequest, ctx: RouteContext) {
   }
 }
 
-// POST /api/research-review/[token] — تسليم قرار التحكيم وملاحظات المحكّم وتقرير اختياري
+// POST /api/research-review/[token] — تسليم قرار التحكيم وملاحظات المحكّم وتقرير اختياري (مرتبط بنسخة الملف)
 export async function POST(req: NextRequest, ctx: RouteContext) {
   try {
     const { token } = await ctx.params
@@ -107,11 +117,17 @@ export async function POST(req: NextRequest, ctx: RouteContext) {
     if (assignment.status === 'REVOKED') {
       return NextResponse.json({ error: 'تم سحب دعوة التحكيم هذه' }, { status: 410 })
     }
+    if (assignment.status === 'SUPERSEDED') {
+      return NextResponse.json({ error: 'تم رفع نسخة أحدث من البحث؛ هذه الدعوة خاصة بنسخة سابقة ولم تعد صالحة' }, { status: 410 })
+    }
     if (assignment.status === 'SUBMITTED') {
       return NextResponse.json({ error: 'تم تسليم قرار التحكيم مسبقاً عبر هذا الرابط' }, { status: 409 })
     }
     if (assignment.expiresAt.getTime() < Date.now()) {
       return NextResponse.json({ error: 'انتهت صلاحية رابط التحكيم' }, { status: 410 })
+    }
+    if (!isAssignmentForCurrentSubmissionVersion(assignment.submission, assignment)) {
+      return NextResponse.json({ error: 'تغيّرت نسخة ملف البحث؛ لا يمكن تسليم قرار تحكيم على نسخة قديمة' }, { status: 409 })
     }
 
     const contentType = String(req.headers.get('content-type') || '').toLowerCase()
@@ -152,23 +168,47 @@ export async function POST(req: NextRequest, ctx: RouteContext) {
       reportData = { key: stored.key, safeName: valid.safeName, mimeType: valid.mimeType, provider: stored.provider }
     }
 
-    const updated = await db.academicResearchReviewAssignment.updateMany({
-      where: { id: assignment.id, status: 'PENDING' },
-      data: {
-        status: 'SUBMITTED',
-        verdict,
-        notes,
-        submittedAt: new Date(),
-        ...(reportData ? {
-          reportFileKey: reportData.key,
-          reportFileName: reportData.safeName,
-          reportMime: reportData.mimeType,
-          reportProvider: reportData.provider,
-        } : {}),
-      },
+    const saveResult = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "AcademicResearchSubmission" WHERE id = ${assignment.submissionId} FOR UPDATE`
+      const freshSub = await tx.academicResearchSubmission.findUnique({
+        where: { id: assignment.submissionId },
+        select: { id: true, revisionNumber: true, fileKey: true, status: true },
+      })
+      if (!freshSub || freshSub.status === 'DELETED') {
+        return { error: 'البحث لم يعد متاحاً', status: 404 as const }
+      }
+      if (freshSub.status === 'PUBLISHED') {
+        return { error: 'تم نشر هذا البحث مسبقاً', status: 409 as const }
+      }
+      if (freshSub.status === 'REVISIONS_REQUIRED') {
+        return { error: 'البحث بانتظار رفع نسخة معدّلة من الباحث حالياً', status: 409 as const }
+      }
+      if (!isAssignmentForCurrentSubmissionVersion(freshSub, assignment)) {
+        return { error: 'تغيّرت نسخة ملف البحث أثناء المراجعة؛ يرجى طلب دعوة تحكيم جديدة للنسخة الحالية', status: 409 as const }
+      }
+      const updated = await tx.academicResearchReviewAssignment.updateMany({
+        where: { id: assignment.id, status: 'PENDING' },
+        data: {
+          status: 'SUBMITTED',
+          verdict,
+          notes,
+          submittedAt: new Date(),
+          ...(reportData ? {
+            reportFileKey: reportData.key,
+            reportFileName: reportData.safeName,
+            reportMime: reportData.mimeType,
+            reportProvider: reportData.provider,
+          } : {}),
+        },
+      })
+      if (updated.count === 0) {
+        return { error: 'تم تسليم التحكيم مسبقاً أو تغيرت حالته', status: 409 as const }
+      }
+      return { ok: true as const }
     })
-    if (updated.count === 0) {
-      return NextResponse.json({ error: 'تم تسليم التحكيم مسبقاً أو تغيرت حالته' }, { status: 409 })
+
+    if ('error' in saveResult) {
+      return NextResponse.json({ error: saveResult.error }, { status: saveResult.status })
     }
 
     const verdictAr = verdict === 'APPROVED' ? 'توصية بالقبول والنشر' : verdict === 'REVISIONS_REQUIRED' ? 'توصية بإجراء تعديلات' : 'توصية بالرفض'
@@ -178,7 +218,7 @@ export async function POST(req: NextRequest, ctx: RouteContext) {
         admin.id,
         'ACADEMIC_RESEARCH',
         'وصلت نتيجة تحكيم بحث علمي',
-        `سلّم المحكّم ${assignment.reviewer.name} نتيجة تحكيم البحث «${assignment.submission.title}»: ${verdictAr}.`,
+        `سلّم المحكّم ${assignment.reviewer.name} نتيجة تحكيم البحث «${assignment.submission.title}» (النسخة #${assignment.submissionRevision}): ${verdictAr}.`,
         'admin',
       ).catch(() => {})
     }
@@ -187,10 +227,10 @@ export async function POST(req: NextRequest, ctx: RouteContext) {
       'RESEARCH_REVIEW_SUBMITTED',
       'AcademicResearchReviewAssignment',
       assignment.id,
-      `${assignment.submission.title} — ${verdict}`,
+      `${assignment.submission.title} (النسخة #${assignment.submissionRevision}) — ${verdict}`,
     )
 
-    return NextResponse.json({ ok: true, verdict, verdictAr })
+    return NextResponse.json({ ok: true, verdict, verdictAr, submissionRevision: assignment.submissionRevision })
   } catch (error) {
     console.error('research-review POST error:', error)
     return NextResponse.json({ error: 'تعذر حفظ قرار التحكيم' }, { status: 500 })

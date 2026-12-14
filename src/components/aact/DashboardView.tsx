@@ -577,18 +577,18 @@ export function DashboardView() {
 
   useEffect(() => {
     const requestedTab = new URLSearchParams(window.location.search).get('tab')
-    const allowedTabs = ['programs', 'supervision', 'lectures', 'guide', 'payments', 'deliverables', 'researcher', 'notifications', 'messages', 'thesis', 'transcript', 'certs']
-    if (requestedTab && allowedTabs.includes(requestedTab)) setDashboardTab(requestedTab)
+    const allowedTabs = ['programs', 'supervision', 'lectures', 'guide', 'payments', 'deliverables', 'notifications', 'messages', 'thesis', 'transcript', 'certs']
+    if (requestedTab && (allowedTabs.includes(requestedTab) || requestedTab === 'researcher')) setDashboardTab(requestedTab)
   }, [])
 
   // قفزة تنبيه «الخبر العاجل» (Shell): فتح تبويب بعينه — رسائل الإدارة مع
   // معرّف المحادثة، أو تبويب الإشراف — مع التمرير للمحتوى.
   useEffect(() => {
-    const allowedTabs = ['programs', 'supervision', 'lectures', 'guide', 'payments', 'deliverables', 'researcher', 'notifications', 'messages', 'thesis', 'transcript', 'certs']
+    const allowedTabs = ['programs', 'supervision', 'lectures', 'guide', 'payments', 'deliverables', 'notifications', 'messages', 'thesis', 'transcript', 'certs']
     const onOpenTab = (event: Event) => {
       const detail = (event as CustomEvent<any>).detail || {}
       if (detail.tab === 'messages' && detail.admissionId) setAdminMessagesAdmissionId(String(detail.admissionId))
-      if (detail.tab && allowedTabs.includes(detail.tab)) {
+      if (detail.tab && (allowedTabs.includes(detail.tab) || detail.tab === 'researcher')) {
         setDashboardTab(detail.tab)
         window.dispatchEvent(new CustomEvent('aact:scroll-dashboard-content'))
       }
@@ -1140,7 +1140,6 @@ export function DashboardView() {
     { value: 'guide', label: 'شرح خطوات الدراسة واجتياز الامتحانات في المنصة', show: hasProgramDashboard && guideVisible },
     { value: 'payments', label: 'المدفوعات والرسوم', show: true },
     { value: 'deliverables', label: 'المخرجات والخدمات', show: showDeliverablesTab },
-    { value: 'researcher', label: 'الباحث الأكاديمي والبحوث', show: true },
     { value: 'notifications', label: 'الإشعارات والتنبيهات', show: true },
     { value: 'messages', label: 'رسائل الإدارة', show: true },
     { value: 'thesis', label: 'بحث التخرج والمناقشة', show: showResearchTab },
@@ -1367,6 +1366,14 @@ export function DashboardView() {
                 <ChevronLeft className="h-3.5 w-3.5 opacity-70" />
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => selectDashboardTab('researcher')}
+              className={`flex w-full items-center justify-between rounded-2xl border border-[#c9a227]/30 px-3 py-2.5 text-right text-[11px] font-black transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c9a227] ${dashboardTab === 'researcher' ? 'bg-[#2f6df6] text-white shadow-sm' : 'bg-amber-50/60 text-[#0f2b46] hover:bg-amber-50'}`}
+            >
+              <span>الباحث الأكاديمي والبحوث</span>
+              <ChevronLeft className="h-3.5 w-3.5 opacity-70" />
+            </button>
           </div>
         </aside>
 
@@ -1523,6 +1530,7 @@ export function DashboardView() {
               {dashboardTabOptions.map((item) => (
                 <option key={item.value} value={item.value}>{item.label}</option>
               ))}
+              <option value="researcher">الباحث الأكاديمي والبحوث</option>
             </select>
           </div>
           {!active?.archiveMode && <div className="rounded-[2rem] border border-blue-100 bg-gradient-to-br from-blue-50 to-white p-4 shadow-sm">

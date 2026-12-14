@@ -16,6 +16,8 @@ interface ReviewPayload {
     status: string
     verdict?: string | null
     notes?: string | null
+    submissionRevision?: number
+    isCurrentVersion?: boolean
     submittedAt?: string | null
     expiresAt: string
     reviewerName: string
@@ -135,7 +137,7 @@ export default function PeerReviewerPortalPage() {
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-lg font-black text-[#0f2b46]">{data.submission.title}</h2>
                     {data.submission.specialization && <Badge variant="secondary">{data.submission.specialization}</Badge>}
-                    <Badge variant="outline">النسخة #{data.submission.revisionNumber}</Badge>
+                    <Badge variant="outline">النسخة #{data.assignment.submissionRevision ?? data.submission.revisionNumber}</Badge>
                   </div>
                   {data.submission.titleEn && <p dir="ltr" className="text-right text-xs font-semibold text-slate-500">{data.submission.titleEn}</p>}
                   <p className="whitespace-pre-wrap text-xs leading-6 text-slate-700">{data.submission.abstract}</p>

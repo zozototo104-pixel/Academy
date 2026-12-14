@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { getSettingNum, nextInvoiceNo } from '@/lib/settings'
 import { notify, audit } from '@/lib/notify'
-import { emailAdmissionSubmitted, emailResearcherApplicationReceived, emailServiceRequestSubmitted } from '@/lib/mailer'
+import { emailAdmissionSubmitted, emailServiceRequestSubmitted } from '@/lib/mailer'
 import { resolvePostReplacementAdmissionStatus, resolveProgramAdmissionDocumentRequirements } from '@/lib/admission-document-requirements'
 import { verifyAdmissionUploadToken } from '@/lib/admission-upload-token'
 import { extractAdmissionDocumentReplacement, stripAdmissionDocumentReplacement } from '@/lib/admission-document-replacement'
@@ -163,7 +163,9 @@ export async function POST(req: NextRequest) {
 
     if (!isDocumentReplacement) {
       if (app.programRef?.slug === 'academic-researcher-accreditation') {
-        emailResearcherApplicationReceived(app.email, app.fullName, app.reference, selectedTitle).catch(() => {})
+        import('@/lib/mailer')
+          .then((m) => m.emailResearcherApplicationReceived?.(app.email, app.fullName, app.reference, selectedTitle))
+          .catch(() => {})
       } else if (isServiceRequest) {
         emailServiceRequestSubmitted(app.email, app.fullName, app.reference, selectedTitle).catch(() => {})
       } else {
