@@ -209,6 +209,13 @@ export function HomeView() {
     let alive = true
     setProgramsError(false)
     setLoading(true)
+    // Cached catalog rows can render immediately, but only the current
+    // response may enable researcher intake.
+    const closeCachedResearchIntake = (list: ProgramLite[]) =>
+      list.map((program) => program?.slug === 'academic-researcher-accreditation'
+        ? { ...program, researchIntakeOpen: false }
+        : program)
+    setPrograms(closeCachedResearchIntake)
     let hasCachedList = false
     let idleId: number | null = null
     let timeoutId: ReturnType<typeof setTimeout> | null = null
@@ -219,7 +226,7 @@ export function HomeView() {
       const cachedList = JSON.parse(localStorage.getItem(cacheKey) || '[]')
       if (Array.isArray(cachedList) && cachedList.length > 0) {
         hasCachedList = true
-        setPrograms(cachedList)
+        setPrograms(closeCachedResearchIntake(cachedList))
         setProgramCount(cachedList.length)
         setLoading(false)
       } else {
