@@ -78,6 +78,7 @@ mock.module('@/lib/mailer', () => ({
 let reviewerReminderFailureMode: 'OK' | 'FALSE' | 'THROW' = 'OK'
 
 const {
+  addMonthsSafe,
   ACADEMIC_RESEARCHER_SLUG,
   ensureAcademicResearcherProgram,
   getAcademicResearchRules,
@@ -168,6 +169,15 @@ afterAll(async () => {
 })
 
 describe('Academic Research & Peer Review — File Validation', () => {
+  test('clamps calendar renewals and keeps academic research file keys private', async () => {
+    expect(addMonthsSafe(new Date('2027-01-31T13:00:00Z'), 1).toISOString()).toBe('2027-02-28T13:00:00.000Z')
+    expect(addMonthsSafe(new Date('2024-02-29T08:00:00Z'), 12).toISOString()).toBe('2025-02-28T08:00:00.000Z')
+    const { isPrivateStorageKey } = await import('../../src/lib/prod-safety')
+    for (const folder of ['id-cards', 'pub-certs', 'reviewer-certs', 'submissions', 'review-reports', 'committee-proofs']) {
+      expect(isPrivateStorageKey(`private/academic-research/${folder}/sample.pdf`)).toBe(true)
+    }
+  })
+
   test('allows safe multi-format academic files (PDF, DOCX, RTF, TXT) and blocks dangerous files', () => {
     expect(validateAcademicResearchFile('paper.pdf', 'application/pdf', makeFakePdf()).ok).toBe(true)
     expect(validateAcademicResearchFile('paper.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', makeFakeDocx()).ok).toBe(true)
@@ -319,6 +329,7 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     // 5. Researcher A settles accreditation invoice via normal payment (`markInvoicePaid`)
     const paidA = await markInvoicePaid(approveAData.invoice.invoiceNo, 'STRIPE', { actor: adminUser })
     expect(paidA.ok).toBe(true)
+    expect(await raw.enrollment.count({ where: { userId: researcherA.id, programId } })).toBe(0)
     const profileA = await raw.academicResearcherProfile.findUnique({ where: { userId: researcherA.id }, include: { certificate: true } })
     expect(profileA).not.toBeNull()
     expect(profileA!.status).toBe('ACTIVE')
@@ -358,6 +369,12 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
 
     // Admin approves & publishes the publication request
     actor = adminUser
+    await raw.academicResearchSubmission.update({ where: { id: pubSub.id }, data: { status: 'REVISIONS_REQUIRED' } })
+    const premature = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'APPROVE_PUBLISH_SUBMISSION', submissionId: pubSub.id,
+    }))
+    expect(premature.status).toBe(409)
+    await raw.academicResearchSubmission.update({ where: { id: pubSub.id }, data: { status: 'SUBMITTED' } })
     const publishRes = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
       action: 'APPROVE_PUBLISH_SUBMISSION',
       submissionId: pubSub.id,
@@ -662,6 +679,11 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     // Financial payment records remain intact!
     const preservedPayment = await raw.payment.findUnique({ where: { id: peerJson.invoice.id } })
     expect(preservedPayment).not.toBeNull()
+    expect((await markInvoicePaid(approveAData.invoice.invoiceNo, 'STRIPE', { actor: adminUser })).ok).toBe(true)
+    const replayed = await raw.academicResearcherProfile.findUniqueOrThrow({ where: { id: profileA!.id } })
+    expect(replayed.status).toBe('DELETED')
+    expect(replayed.deletedAt).toEqual(deletedProfile!.deletedAt)
+    expect(replayed.expiresAt).toEqual(deletedProfile!.expiresAt)
   })
 
   pgTest('enhancements wave: Fast-Track, 5-criteria rubric, Admin-uploaded reviewer appreciation cert, paperSerial, journal issues, citations, views/downloads, ORCID/Scholar, AI pre-screen, self-service renewal & reminders cron', async () => {
@@ -831,6 +853,12 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     const journalIssue = (await issueRes.json()).issue
     createdIssueIds.push(journalIssue.id)
 
+    await raw.academicResearchSubmission.update({ where: { id: fastJson.submission.id }, data: { status: 'REJECTED' } })
+    const rejected = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'APPROVE_PUBLISH_SUBMISSION', submissionId: fastJson.submission.id,
+    }))
+    expect(rejected.status).toBe(409)
+    await raw.academicResearchSubmission.update({ where: { id: fastJson.submission.id }, data: { status: 'IN_REVIEW' } })
     const pubFast = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
       action: 'APPROVE_PUBLISH_SUBMISSION',
       submissionId: fastJson.submission.id,
@@ -863,6 +891,11 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     expect(paperDlRes.status).toBe(200)
     const afterDl = await raw.academicResearchSubmission.findUnique({ where: { id: fastJson.submission.id } })
     expect(afterDl!.downloadsCount).toBe(1)
+
+    await raw.academicJournalIssue.update({ where: { id: journalIssue.id }, data: { status: 'DRAFT' } })
+    const draftPaper = await publicResearchRoute.GET(jsonReq(`/api/public/academic-research?paperId=${encodeURIComponent(pubFastSub.paperSerial)}`))
+    expect((await draftPaper.json()).paper.journalIssue).toBeNull()
+    await raw.academicJournalIssue.update({ where: { id: journalIssue.id }, data: { status: 'PUBLISHED' } })
 
     // Public list filters by journalIssueId
     const byIssueRes = await publicResearchRoute.GET(jsonReq(`/api/public/academic-research?journalIssueId=${encodeURIComponent(journalIssue.id)}`))
@@ -1006,5 +1039,22 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     expect(paidRenewal.ok).toBe(true)
     const afterMarkPaid = await raw.academicResearcherProfile.findUnique({ where: { userId: researcherB.id } })
     expect(afterMarkPaid!.expiresAt.getTime()).toBe(renewedProfileB!.expiresAt.getTime())
+
+    const before = new Date(Date.now() + 10 * 86_400_000)
+    await raw.academicResearcherProfile.update({ where: { userId: researcherB.id }, data: { expiresAt: before } })
+    const program = await raw.program.update({ where: { id: programId }, data: { price: 0 } })
+    expect(Number(program.price)).toBe(0)
+    try {
+      const renewFree = () => myResearchRoute.POST(jsonReq('/api/my/academic-research', 'POST', { action: 'REQUEST_RENEWAL' }))
+      const responses = await Promise.all([renewFree(), renewFree()])
+      expect(responses.map(r => r.status).sort()).toEqual([201, 409])
+      const waived = await raw.payment.findMany({ where: { userId: researcherB.id, purpose: 'RESEARCHER_RENEWAL', status: 'WAIVED' } })
+      expect(waived.length).toBe(1)
+      await renewAcademicResearcherAfterPayment(raw, waived[0].id, adminUser)
+      const result = await raw.academicResearcherProfile.findUniqueOrThrow({ where: { userId: researcherB.id } })
+      expect(result.expiresAt).toEqual(addMonthsSafe(before, 12))
+    } finally {
+      await raw.program.update({ where: { id: programId }, data: { price: rules.program.price } })
+    }
   })
 })

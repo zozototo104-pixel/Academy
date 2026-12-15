@@ -104,6 +104,18 @@ jobs:
       - run: bunx prisma generate
       - name: Apply committed migrations to disposable database
         run: bunx prisma migrate deploy
+      - name: Verify academic researcher settlement, concurrent renewal, publication and reminders
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE research_ci'
+          export DATABASE_URL="${DATABASE_URL%/*}/research_ci"
+          export DIRECT_URL="$DATABASE_URL" RESEARCH_TEST_DB="$DATABASE_URL"
+          bunx prisma migrate deploy
+          bun test --timeout 60000 tests/research/academic-research.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/research-tests.txt"
+          count=$(awk '$2 == "pass" {print $1}' "$RUNNER_TEMP/research-tests.txt" | tail -1)
+          test "${count:-0}" -ge 4
+          bun test tests/academic/notification-details.test.ts
       - name: Verify full student journey and research lifecycle regressions
         shell: bash
         run: |
