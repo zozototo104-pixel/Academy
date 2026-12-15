@@ -234,20 +234,41 @@ export async function POST(request: NextRequest, context: Context) {
         error: 'BOOK_REPAIR_JOB_ACTIVE',
         message: 'هناك مهمة إصلاح تشوهات جارية على هذا الكتاب. انتظر اكتمالها قبل استكمال القراءة.',
       }, { status: 409 })
-      const manualStop = current.status === 'PAUSED' && current.retryAt?.getUTCFullYear() === 9999
-      if (body.action === 'STOP' && !manualStop) {
-        await db.bookReadJob.updateMany({
-          where: { id: current.id, status: { in: ['QUEUED', 'RUNNING', 'PAUSED'] } },
-          data: { status: 'PAUSED', retryAt: new Date('9999-12-31T00:00:00.000Z') },
-        })
-      } else if (body.action === 'RESUME' && current.status === 'PAUSED') {
-        await db.bookReadJob.updateMany({
-          where: { id: current.id, status: 'PAUSED' },
-          data: { status: 'QUEUED', retryAt: null },
-        })
-      }
+      // Serialize with workers that may just have saved a new retry deadline.
+      // A stale RESUME must never clear a newer pause or a concurrent STOP.
+      await db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "BookReadJob" WHERE "id" = ${current.id} FOR UPDATE`
+        const live = await tx.bookReadJob.findUniqueOrThrow({ where: { id: current.id } })
+        const manualStop = live.status === 'PAUSED' && live.retryAt?.getUTCFullYear() === 9999
+        const waitUntil = live.status === 'PAUSED' && live.retryAt && live.retryAt.getTime() > Date.now() ? live.retryAt : null
+        if (body.action === 'STOP' && !manualStop) {
+          // While the manual sentinel occupies retryAt, keep the automatic
+          // deadline ahead of the unmodified page and solo-OCR ledgers.
+          await tx.bookReadJob.updateMany({
+            where: { id: current.id, status: { in: ['QUEUED', 'RUNNING', 'PAUSED'] } },
+            data: {
+              status: 'PAUSED', retryAt: new Date('9999-12-31T00:00:00.000Z'),
+              ...(waitUntil ? { lastError: `BOOK_RESUME_AT:${waitUntil.getTime()}\n${live.lastError ?? ''}` } : {}),
+            },
+          })
+        } else if (body.action === 'RESUME' && live.status === 'PAUSED' && current.status === 'PAUSED') {
+          if (live.updatedAt.getTime() !== current.updatedAt.getTime() ||
+              live.retryAt?.getTime() !== current.retryAt?.getTime() || (waitUntil && !manualStop)) return
+          const saved = manualStop && live.lastError?.match(/^BOOK_RESUME_AT:(\d{13})\n/)
+          const deadline = saved ? Number(saved[1]) : 0
+          await tx.bookReadJob.updateMany({
+            where: { id: current.id, status: 'PAUSED' },
+            data: {
+              ...(deadline > Date.now() ? { status: 'PAUSED', retryAt: new Date(deadline) } : { status: 'QUEUED', retryAt: null }),
+              ...(saved ? { lastError: live.lastError?.slice(saved[0].length) || null } : {}),
+            },
+          })
+        }
+      })
       const job = await db.bookReadJob.findUniqueOrThrow({ where: { id: current.id } })
-      return NextResponse.json({ ok: true, job, manuallyStopped: job.status === 'PAUSED' && job.retryAt?.getUTCFullYear() === 9999 })
+      const manuallyStopped = job.status === 'PAUSED' && job.retryAt?.getUTCFullYear() === 9999
+      const early = job.status === 'PAUSED' && !manuallyStopped && job.retryAt && job.retryAt.getTime() > Date.now()
+      return NextResponse.json({ ok: true, job, manuallyStopped, ...(body.action === 'RESUME' && early ? { skipped: 'RETRY_NOT_DUE' } : {}) })
     }
     const existing = await db.bookReadJob.findFirst({ where: { bookId: id, status: { in: ['QUEUED', 'RUNNING', 'PAUSED'] } }, orderBy: { createdAt: 'desc' } })
     if (existing) return NextResponse.json({ ok: true, job: existing, resumed: true })
