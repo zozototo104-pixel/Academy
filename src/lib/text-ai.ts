@@ -4460,12 +4460,12 @@ function rateWindowStart(window: 'rpm' | 'rpd') {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
 }
 
-async function keyRateAllowed(provider: ConcreteProvider, key: string): Promise<boolean> {
+async function keyRateRetryAt(provider: ConcreteProvider, key: string): Promise<number | null> {
   try {
-    if (!hasDatabaseUrl()) return true
+    if (!hasDatabaseUrl()) return null
     const settingKey = `AI_KEY_LIMIT:${provider}`
     const raw = (await settingStore().read([settingKey]))[settingKey]
-    if (!raw) return true
+    if (!raw) return null
     const limits = JSON.parse(raw)
     const hash = keyHashForRateLimit(key)
     for (const window of ['rpm', 'rpd'] as const) {
@@ -4478,12 +4478,12 @@ async function keyRateAllowed(provider: ConcreteProvider, key: string): Promise<
         update: { count: { increment: 1 } },
       })
       const row = await db.keyRateWindow.findUnique({ where: { keyHash_window_windowStart: { keyHash: hash, window, windowStart } }, select: { count: true } })
-      if ((row?.count || 0) > max) return false
+      if ((row?.count || 0) > max) return windowStart.getTime() + (window === 'rpm' ? 60_000 : 86_400_000)
     }
   } catch {
-    return true
+    return null
   }
-  return true
+  return null
 }
 
 // Decision 3 (Haris 2026-11-24): classify a zero-qualified auto outcome
@@ -4930,6 +4930,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       }
       let countedSlot = false
       const failures: Readiness[] = []
+      let localLimit = false
       const rememberCooldown = (cooldown: { until: number; status?: number; reason: string } | null | undefined) => {
         if (!cooldown || (!autoResolution.autoOverride && !effectiveOpts.skipAutoSelection)) return
         const state = failureState(cooldown.status, cooldown.reason) || 'UNAVAILABLE'
@@ -4967,7 +4968,14 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           noteSkip(provider, model, 'COOLDOWN_MODEL')
           continue
         }
-        if (!(await keyRateAllowed(provider, currentKey))) {
+        const retryAt = await keyRateRetryAt(provider, currentKey)
+        if (retryAt != null) {
+          // This key has no slot until the next UTC window. Still try its
+          // siblings before reporting a wait for the whole task.
+          if (autoResolution.autoOverride) {
+            localLimit = true
+            failures.push({ state: 'QUOTA', source: 'task', at: Date.now(), until: retryAt })
+          }
           noteNoCandidate(provider, model, 'REQUEST_FAILED(rate_limit)')
           noteSkip(provider, model, 'RATE_LIMIT')
           continue
@@ -5185,7 +5193,9 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       if (effectiveOpts.skipAutoSelection && failedReadiness) probeFailure = failedReadiness
       if (autoResolution.autoOverride && failedReadiness) {
         waiting.push(failedReadiness)
-        await saveVerdict(settingStore(), { provider, model }, failedReadiness)
+        // A local cap can be edited or another key added. Do not turn it
+        // into a provider-wide model block for other requests.
+        if (!localLimit) await saveVerdict(settingStore(), { provider, model }, failedReadiness)
       }
     }
   }

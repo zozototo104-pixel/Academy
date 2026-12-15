@@ -657,6 +657,38 @@ describe('automatic readiness is enforced before calling a provider', () => {
     expect(calls.map(c => c.model)).toEqual([backup.model, first.model])
   })
 
+  for (const window of ['rpm', 'rpd'] as const) test('local ' + window + ' limit waits for reset without blocking a second key', async () => {
+    setup()
+    const calls = installFetch()
+    const previousUrl = process.env.DATABASE_URL
+    const previousLookup = db.keyRateWindow.findUnique
+    try {
+      process.env.DATABASE_URL = 'postgresql://127.0.0.1/mock'
+      values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([first]))
+      values.set('AI_KEY_LIMIT:GROQ', JSON.stringify({ [window]: 1 }))
+      let reset = 0
+      let lookups = 0
+      db.keyRateWindow.findUnique = async ({ where }: { where: { keyHash_window_windowStart: { windowStart: Date } } }) => {
+        reset = where.keyHash_window_windowStart.windowStart.getTime() + (window === 'rpm' ? 60000 : 86400000)
+        return { count: ++lookups <= 2 ? 2 : 1 }
+      }
+      const error = await textAi.textAiCompleteJson(request).catch((e: unknown) => e)
+      expect(error).toMatchObject({ code: 'AI_AUTO_MODELS_COOLING_DOWN', reasons: ['QUOTA'], retryAt: new Date(reset).toISOString() })
+      expect(calls).toHaveLength(0)
+      expect(values.has(stateKey(first.model))).toBe(false)
+      process.env.GROQ_API_KEY = 'gsk-test-key,gsk-test-backup'
+      textAi.__resetTextAiStateForTests()
+      textAi.__setTextAiSettingStoreForTests(store)
+      await textAi.textAiCompleteJson(request)
+      expect(lookups).toBe(3)
+      expect(calls.map(c => c.model)).toEqual([first.model])
+    } finally {
+      db.keyRateWindow.findUnique = previousLookup
+      if (previousUrl == null) delete process.env.DATABASE_URL
+      else process.env.DATABASE_URL = previousUrl
+    }
+  })
+
   test('all blocked makes zero requests, returns earliest retry and recovers after expiry', async () => {
     setup()
     const calls = installFetch()
