@@ -290,6 +290,14 @@ describe('Notification click routing directs Admin, Student/Researcher, and Supe
     expect(resolveAdminTabForNotification({ type: 'REOPEN_APPEAL', title: 'التماس إعادة فتح', body: '' }, new URLSearchParams('section=reopen-appeals'))).toBe('grading-review')
   })
 
+  test('uses the thesis kind before incidental lecture or invoice keywords on legacy routes', () => {
+    const notice = { type: 'THESIS', title: 'محاضرة عن تاريخ الفواتير', body: 'بحث يتناول رسوم الفصل' }
+    expect(resolveAdminTabForNotification({ ...notice, link: '/admin' })).toBe('thesis')
+    expect(resolveDashboardTabForNotification({ ...notice, link: '/dashboard' })).toBe('thesis')
+    expect(resolveAdminTabForNotification(notice, new URLSearchParams('tab=finance'))).toBe('finance')
+    expect(resolveDashboardTabForNotification(notice, new URLSearchParams('tab=payments'))).toBe('payments')
+  })
+
   test('routes Student & Researcher notifications directly to their exact Dashboard tab', () => {
     expect(resolveDashboardTabForNotification({ type: 'ACADEMIC_RESEARCH', title: 'تم تفعيل اعتمادك السنوي كباحث أكاديمي', body: 'صفحة الباحث الأكاديمي', link: 'dashboard' })).toBe('researcher')
     expect(resolveDashboardTabForNotification({ type: 'ACADEMIC_RESEARCH', title: 'تمت الموافقة على طلب الباحث الأكاديمي — يرجى إتمام السداد', body: 'يرجى سداد فاتورة رسوم الاعتماد السنوي', link: 'dashboard' })).toBe('payments')

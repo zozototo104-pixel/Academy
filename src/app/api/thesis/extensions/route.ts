@@ -31,11 +31,9 @@ export async function POST(req: NextRequest) {
       })
       const prog = await tx.program?.findUnique?.({ where: { id: programId }, select: { titleAr: true } }).catch(() => null)
       const programPart = prog?.titleAr ? ` في برنامج «${prog.titleAr}»` : ''
-      const compactReason = reason.replace(/\s+/g, ' ').trim()
-      const reasonPart = compactReason ? ` — السبب: «${compactReason.length > 100 ? `${compactReason.slice(0, 100)}…` : compactReason}»` : ''
       const event = {
         kind: 'THESIS', title: 'طلب تمديد مهلة بحث التخرج',
-        body: `قدّم الطالب ${user.name} التماس تمديد بحث التخرج${programPart} (طلب ${admission.reference}) لمدة ${requestedDays} يومًا${reasonPart}.`,
+        body: `قدّم الطالب ${user.name} التماس تمديد بحث التخرج${programPart} (طلب ${admission.reference}) لمدة ${requestedDays} يومًا. راجع الطلب داخل المنصة لقراءة التفاصيل.`,
       }
       await enqueueThesisExtensionNotice(tx, { ...event, key: 'thesis-extension:' + request.id + ':admins', recipientRole: 'ADMINS', link: '/admin?tab=thesis' })
       if (admission.supervisorId) await enqueueThesisExtensionNotice(tx, { ...event, key: 'thesis-extension:' + request.id + ':supervisor', recipientUserId: admission.supervisorId, link: '/supervisor' })

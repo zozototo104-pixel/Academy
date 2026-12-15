@@ -1,5 +1,7 @@
 'use client'
 
+import { AgentDocumentPreviewButton } from '@/components/aact/AgentDocumentPreviewButton'
+
 import { useAppStore, api } from '@/lib/store'
 import type { SiteAnnouncement } from '@/lib/site-announcements'
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -1991,16 +1993,15 @@ export function AdminView() {
                             {!!a.documents?.length && (
                               <div className="mt-2 flex flex-wrap gap-1.5">
                                 {a.documents.map((doc) => (
-                                  <a
+                                  <AgentDocumentPreviewButton
                                     key={doc.id}
-                                    href={`/api/agent-docs/${doc.id}`}
-                                    target="_blank"
-                                    rel="noreferrer"
+                                    url={`/api/agent-docs/${encodeURIComponent(doc.id)}`}
+                                    name={doc.fileName}
                                     className="flex items-center gap-1 rounded-full border border-[#c9a227]/40 bg-white px-2.5 py-1 text-[10px] font-bold text-[#0f2b46] hover:bg-[#f7edd0]/60"
                                   >
                                     <Paperclip className="h-3 w-3 text-[#a8841a]" />
                                     {AGENT_DOC_AR[doc.docType] || doc.docType} — {doc.fileName.slice(0, 20)}
-                                  </a>
+                                  </AgentDocumentPreviewButton>
                                 ))}
                               </div>
                             )}

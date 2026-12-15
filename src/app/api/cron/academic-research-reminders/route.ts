@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { notify } from '@/lib/notify'
 import { redactDeep } from '@/lib/secret-crypto'
 import { isAactTestEmail } from '@/lib/prod-safety'
+import { createCertificateNoticeLedger, dispatchCertificateNotice } from '@/lib/certificate-identity'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -51,6 +52,8 @@ export async function GET(request: NextRequest) {
   let sentRenewal7d = 0
   let sentReviewerReminders = 0
   let failedReviewerReminders = 0
+  let uncertainReviewerReminders = 0
+  let reconciledReviewerReminders = 0
   let sentOverdueAlerts = 0
 
   const token = crypto.randomUUID()
@@ -67,6 +70,7 @@ export async function GET(request: NextRequest) {
     owned = true
     const deadline = now.getTime() + 50_000
     const mailer = await import('@/lib/mailer')
+    const reviewerDeliveryLedger = createCertificateNoticeLedger(db)
 
     // Recheck the exact cycle just before delivery and again when recording it.
     for (const field of ['renewalReminder7dSentAt', 'renewalReminder30dSentAt'] as const) {
@@ -141,44 +145,63 @@ export async function GET(request: NextRequest) {
           where, include: { reviewer: { select: { name: true, email: true } }, submission: { select: { title: true } } },
         })
         if (!assign || isAactTestEmail(assign.reviewer.email)) continue
-        let delivered = false
         if (!overdue) {
           if (assign.expiresAt.getTime() <= Date.now()) continue
           const daysLeft = Math.max(1, Math.ceil((assign.expiresAt.getTime() - now.getTime()) / DAY_MS))
-          try {
-            delivered = (await mailer.emailResearchReviewerReminder?.({
+          // Keep delivery state separate from the convenience timestamp on
+          // the assignment. A retry can restore that timestamp without sending
+          // again. An interrupted/unknown provider attempt is never retried.
+          const deliveryKey = ['RESEARCH_REVIEWER_REMINDER_V1', assign.id, assign.reviewerId,
+            assign.submissionRevision, assign.expiresAt.getTime()].join(':')
+          const result = await dispatchCertificateNotice(reviewerDeliveryLedger, deliveryKey, async () => {
+            const current = await db.academicResearchReviewAssignment.findFirst({
+              where: { ...where, reviewer: { ...eligible.reviewer, email: assign.reviewer.email } },
+              select: { id: true },
+            })
+            return current && assign.expiresAt.getTime() > Date.now() ? null : 'REVIEWER_REMINDER_NOT_CURRENT'
+          }, async () => {
+            const status = await mailer.emailResearchReviewerReminder({
               to: assign.reviewer.email,
               reviewerName: assign.reviewer.name,
               paperTitle: assign.submission.title,
               expiresAt: assign.expiresAt,
               daysLeft,
-            })) === true
-          } catch (err) {
-            console.warn('Research reviewer reminder email failed:', err)
+            })
+            return { status }
+          })
+          if (result.view.status !== 'SENT') {
+            if (result.view.status === 'RETRYABLE') failedReviewerReminders += 1
+            if (result.view.status === 'UNKNOWN') uncertainReviewerReminders += 1
+            continue
           }
-          if (!delivered) failedReviewerReminders += 1
-        } else {
-          for (const admin of admins) {
-            if (isAactTestEmail(admin.email)) continue
-            try {
-              const ok = await notify(
-                admin.id,
-                'ACADEMIC_RESEARCH',
-                'تنبيه: تأخر محكّم عن موعد تسليم التحكيم',
-                `انتهت مهلة تحكيم المحكّم ${assign.reviewer.name} للبحث «${assign.submission.title}» (النسخة #${assign.submissionRevision}). يمكنك سحب الدعوة أو تعيين محكّم بديل من تبويب البحوث الأكاديمية.`,
-                '/?view=admin&tab=academic-research',
-              )
-              if (ok === true) delivered = true
-            } catch (err) {
-              console.warn('Research overdue admin notice failed:', err)
-            }
+          // Prefer the original accepted time when repairing a prior run.
+          const marked = await db.academicResearchReviewAssignment.updateMany({
+            where, data: { [field]: new Date(result.view.at ?? Date.now()) },
+          })
+          if (result.newlySent) sentReviewerReminders += 1
+          else if (marked.count) reconciledReviewerReminders += 1
+          continue
+        }
+        let delivered = false
+        for (const admin of admins) {
+          if (isAactTestEmail(admin.email)) continue
+          try {
+            const ok = await notify(
+              admin.id,
+              'ACADEMIC_RESEARCH',
+              'تنبيه: تأخر محكّم عن موعد تسليم التحكيم',
+              `انتهت مهلة تحكيم المحكّم ${assign.reviewer.name} للبحث «${assign.submission.title}» (النسخة #${assign.submissionRevision}). يمكنك سحب الدعوة أو تعيين محكّم بديل من تبويب البحوث الأكاديمية.`,
+              '/?view=admin&tab=academic-research',
+            )
+            if (ok === true) delivered = true
+          } catch (err) {
+            console.warn('Research overdue admin notice failed:', err)
           }
         }
         if (!delivered) continue
         const marked = await db.academicResearchReviewAssignment.updateMany({ where, data: { [field]: new Date() } })
         if (!marked.count) continue
-        if (overdue) sentOverdueAlerts += 1
-        else sentReviewerReminders += 1
+        sentOverdueAlerts += 1
       }
     }
 
@@ -188,6 +211,8 @@ export async function GET(request: NextRequest) {
       sentRenewal7d,
       sentReviewerReminders,
       failedReviewerReminders,
+      uncertainReviewerReminders,
+      reconciledReviewerReminders,
       sentOverdueAlerts,
     })
   } catch (error) {

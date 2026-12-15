@@ -181,7 +181,7 @@ export function classifyCertificateResendResponse(status: number, body: unknown)
   return 'UNKNOWN'
 }
 
-async function sendClaimedExactEmail(input: SendEmailInput, auditPrefix: 'CERTIFICATE_EMAIL' | 'RESEARCH_OUTBOX_EMAIL' | 'COMPREHENSIVE_INVITE_EMAIL'): Promise<CertificateNoticeEmailStatus> {
+async function sendClaimedExactEmail(input: SendEmailInput, auditPrefix: 'CERTIFICATE_EMAIL' | 'RESEARCH_OUTBOX_EMAIL' | 'COMPREHENSIVE_INVITE_EMAIL' | 'REVIEWER_REMINDER_EMAIL'): Promise<CertificateNoticeEmailStatus> {
   // The administrator has confirmed this exact recipient. Do not resolve
   // notificationEmail again or accept a list of recipients.
   const finish = async (status: CertificateNoticeEmailStatus, detail: string, skipped = false) => {
@@ -717,8 +717,8 @@ export async function emailResearchReviewerReminder(input: {
   paperTitle: string
   expiresAt: Date
   daysLeft: number
-}) {
-  return sendEmail({
+}): Promise<CertificateNoticeEmailStatus> {
+  return sendClaimedExactEmail({
     to: input.to,
     event: 'RESEARCH_REVIEWER_REMINDER',
     subject: `تذكير لطيف بموعد تحكيم البحث — ${input.paperTitle.slice(0, 80)}`,
@@ -726,7 +726,7 @@ export async function emailResearchReviewerReminder(input: {
       'تذكير بموعد تسليم نتيجة التحكيم العلمي',
       `<p>${greeting(input.reviewerName)}،</p><p>نشكركم على تعاونكم العلمي مع الأكاديمية الأمريكية. نود تذكيركم بأن مهلة تحكيم البحث التالي تقترب من نهايتها خلال ${input.daysLeft} أيام:</p>${infoRows([{ label: 'عنوان البحث', value: input.paperTitle }, { label: 'آخر موعد للتحكيم', value: input.expiresAt.toISOString().slice(0, 10) }])}<p>يرجى استخدام رابط التحكيم الخاص المرسل لكم في رسالة الدعوة الأولى لتسليم تقييمكم وتوصيتكم العلمية.</p>`,
     ),
-  })
+  }, 'REVIEWER_REMINDER_EMAIL')
 }
 
 export async function emailReviewerAppreciationUploaded(input: {

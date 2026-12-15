@@ -537,8 +537,16 @@ export function AdminAcademicResearchTab() {
         '/api/admin/academic-research',
         { method: 'POST', body: JSON.stringify({ action: 'ASSIGN_REVIEWERS', submissionId: assignModalSub.id, reviewerIds: selectedReviewerIds }) },
       )
-      setLastReviewLinks(res.assignments || [])
-      toast({ title: `تم تعيين ${res.assignments?.length || 0} محكّم وإرسال روابط التحكيم بالبريد ✅` })
+      const assignments = res.assignments || []
+      const emailSentCount = assignments.filter((assignment) => assignment.emailSent === true).length
+      const notSentCount = assignments.length - emailSentCount
+      setLastReviewLinks(assignments)
+      toast({
+        title: `تم تعيين ${assignments.length} محكّم`,
+        description: notSentCount
+          ? `أُرسل ${emailSentCount} من ${assignments.length} رابط بالبريد. انسخ الروابط التي لم تُرسل من قائمة المحكّمين.`
+          : emailSentCount ? `تم إرسال ${emailSentCount} رابط بالبريد.` : undefined,
+      })
       setSelectedReviewerIds([])
       await loadData()
     } catch (err: any) {

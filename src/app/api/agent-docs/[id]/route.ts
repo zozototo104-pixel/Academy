@@ -3,10 +3,13 @@ import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { sameFileAccessEmail } from '@/lib/file-access-policy'
 import { getFileBufferFromStorageOrBase64 } from '@/lib/storage'
+import { agentDocumentFilename, agentDocumentMime } from '@/lib/agent-document-preview'
+
+export const runtime = 'nodejs'
 
 // GET /api/agent-docs/[id] — عرض مستند طلب وكالة/اعتماد (للإدارة أو صاحب الطلب فقط)
 export async function GET(
-  req: NextRequest,
+  _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
@@ -39,11 +42,31 @@ export async function GET(
     })
     if (!stored) return NextResponse.json({ error: 'تعذر العثور على ملف المستند في التخزين' }, { status: 404 })
 
-    return new NextResponse(new Uint8Array(stored.buffer), {
+    const mime = agentDocumentMime(stored.buffer)
+    if (!mime) return NextResponse.json({ error: 'ملف المستند غير صالح للمعاينة كصورة أو PDF' }, { status: 415 })
+    const filename = encodeURIComponent(agentDocumentFilename(doc.fileName)).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase())
+    const buffer = stored.buffer
+    let offset = 0
+    // Stream the verified bytes, rather than enqueue a single buffered response.
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (offset >= buffer.byteLength) {
+          controller.close()
+          return
+        }
+        const end = Math.min(offset + 64 * 1024, buffer.byteLength)
+        controller.enqueue(new Uint8Array(buffer.subarray(offset, end)))
+        offset = end
+      },
+    })
+    return new NextResponse(body, {
       headers: {
-        'Content-Type': stored.mimeType || doc.mimeType,
-        'Content-Disposition': `inline; filename="${encodeURIComponent(doc.fileName)}"`,
-        'Cache-Control': 'private, no-store',
+        'Content-Type': mime,
+        'Content-Disposition': `inline; filename*=UTF-8''${filename}`,
+        'Content-Length': String(buffer.byteLength),
+        'X-Document-Bytes': String(buffer.byteLength),
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'private, no-store, no-transform',
       },
     })
   } catch (e) {

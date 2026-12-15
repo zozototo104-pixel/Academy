@@ -108,6 +108,9 @@ export function resolveAdminTabForNotification(
   if (explicitSection && ALLOWED_ADMIN_TABS.has(explicitSection)) return explicitSection
 
   const type = String(n.type || '').toUpperCase()
+  // A legacy generic link carries no explicit destination. An authoritative
+  // thesis kind must beat incidental lecture/payment text in the title.
+  if (type === 'THESIS' || type === 'THESIS_ELIGIBLE') return 'thesis'
   const text = combinedText(n)
 
   // 1) Direct admin-student messages
@@ -260,8 +263,7 @@ export function resolveAdminTabForNotification(
 
   // 16) Graduation thesis & defense
   if (
-    type === 'THESIS'
-    || type === 'DEFENSE'
+    type === 'DEFENSE'
     || text.includes('بحث التخرج')
     || text.includes('مناقش')
     || text.includes('مسوده البحث')
@@ -312,6 +314,7 @@ export function resolveAdminSectionForNotification(
   }
 
   const type = String(n.type || '').toUpperCase()
+  if (type === 'THESIS' || type === 'THESIS_ELIGIBLE') return null
   const text = combinedText(n)
 
   if (
@@ -343,6 +346,7 @@ export function resolveDashboardTabForNotification(
   if (explicit && ALLOWED_DASHBOARD_TABS.has(explicit)) return explicit
 
   const type = String(n.type || '').toUpperCase()
+  if (type === 'THESIS' || type === 'THESIS_ELIGIBLE') return 'thesis'
   const text = combinedText(n)
 
   if (
@@ -386,8 +390,7 @@ export function resolveDashboardTabForNotification(
   }
 
   if (
-    type === 'THESIS'
-    || type === 'DEFENSE'
+    type === 'DEFENSE'
     || text.includes('بحث التخرج')
     || text.includes('مناقش')
     || text.includes('مسوده البحث')

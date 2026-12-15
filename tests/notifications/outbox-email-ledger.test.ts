@@ -9,12 +9,14 @@
 import { describe, expect, mock, test } from 'bun:test'
 
 const sentTo: string[] = []
+const sentHtml: string[] = []
 const failFor = new Set<string>()
 const uncertainFor = new Set<string>()
 mock.module('@/lib/db', () => ({ db: {} }))
 mock.module('@/lib/mailer', () => ({
-  sendEmailDetailed: async ({ to }: { to: string }) => {
+  sendEmailDetailed: async ({ to, html }: { to: string; html: string }) => {
     sentTo.push(to)
+    sentHtml.push(html)
     return uncertainFor.has(to) ? 'UNKNOWN' : failFor.has(to) ? 'FAILED' : 'SENT'
   },
   emailTemplate: (title: string, body: string) => `<p>${title}</p><p>${body}</p>`,
@@ -129,6 +131,30 @@ async function enqueueAdminsEvent(client: any, key: string) {
 }
 
 describe('E02/E03 outbox email ledger', () => {
+  test('queued thesis extension notices sanitize external email without changing the stored event', async () => {
+    const { client, outboxRows } = fakeWorld()
+    const privateReason = 'PRIVATE_STUDENT_REASON_FIXTURE'
+    await enqueueOutbox(client, { key: 'thesis-extension:fixture:admins', kind: 'THESIS', recipientRole: 'ADMINS',
+      title: 'طلب تمديد مهلة بحث التخرج', body: 'سبب خاص: ' + privateReason })
+    sentHtml.length = 0
+    await dispatchOutboxBatch(client)
+    expect(sentHtml).toHaveLength(3)
+    expect(sentHtml.every(html => html.includes('سجّل الدخول') && !html.includes(privateReason))).toBe(true)
+    expect(outboxRows[0].body).toContain(privateReason)
+  })
+
+  for (const kind of ['EXCEPTIONAL_REVIEW_OPENED', 'REOPEN_APPEAL_CREATED']) {
+    test(`keeps ${kind} reason in-app only`, async () => {
+      const { client } = fakeWorld()
+      await enqueueOutbox(client, { key: 'private-reason:' + kind, kind, recipientRole: 'ADMINS',
+        title: 'التماس أكاديمي', body: 'تم إرسال التماس خاص: INTERNAL_FIXTURE_REASON' })
+      sentHtml.length = 0
+      await dispatchOutboxBatch(client)
+      expect(sentHtml).toHaveLength(3)
+      expect(sentHtml.every(html => html.includes('سجّل الدخول') && !html.includes('INTERNAL_FIXTURE_REASON'))).toBe(true)
+    })
+  }
+
   test('two concurrent dispatchers: one claim, every admin emailed exactly once, ledger complete', async () => {
     const { client, outboxRows, recipientRows } = fakeWorld()
     await enqueueAdminsEvent(client, 'e02-race')

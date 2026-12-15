@@ -1,5 +1,7 @@
 'use client'
 
+import { AgentDocumentPreviewButton } from '@/components/aact/AgentDocumentPreviewButton'
+
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { api, useAppStore } from '@/lib/store'
 import { Badge } from '@/components/ui/badge'
@@ -283,12 +285,12 @@ export function AdminAgentPreview() {
           {app.documents.length === 0 ? <p className="text-sm text-slate-400">لا توجد وثائق مرفوعة.</p> : (
             <div className="grid gap-2 sm:grid-cols-2">
               {app.documents.map((doc) => (
-                <a key={doc.id} href={`/api/agent-docs/${doc.id}`} target="_blank" rel="noreferrer" className="rounded-xl border border-slate-100 bg-slate-50 p-3 text-xs font-bold text-[#0f2b46] hover:bg-[#fff8e6]">
+                <AgentDocumentPreviewButton key={doc.id} url={`/api/agent-docs/${encodeURIComponent(doc.id)}`} name={doc.fileName} className="rounded-xl border border-slate-100 bg-slate-50 p-3 text-right text-xs font-bold text-[#0f2b46] hover:bg-[#fff8e6]">
                   <FileText className="mb-2 h-4 w-4 text-[#a8841a]" />
                   {DOC_AR[doc.docType] || doc.docType}
-                  <p className="mt-1 truncate text-[10px] text-slate-500">{doc.fileName}</p>
-                  <p className="text-[10px] text-slate-400">{Math.round(doc.size / 1024)} KB — {dateAr(doc.createdAt)}</p>
-                </a>
+                  <span className="block"><span className="mt-1 truncate text-[10px] text-slate-500">{doc.fileName}</span></span>
+                  <span className="block"><span className="text-[10px] text-slate-400">{Math.round(doc.size / 1024)} KB — {dateAr(doc.createdAt)}</span></span>
+                </AgentDocumentPreviewButton>
               ))}
             </div>
           )}

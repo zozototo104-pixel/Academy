@@ -64,10 +64,9 @@ mock.module('@/lib/mailer', () => ({
     return true
   },
   emailResearchReviewerReminder: async (input: { to: string; paperTitle: string }) => {
-    if (reviewerReminderFailureMode === 'FALSE') return false
-    if (reviewerReminderFailureMode === 'THROW') throw new Error('SMTP_TEMPORARY_FAILURE')
+    if (reviewerReminderFailureMode === 'RETRYABLE') return 'RETRYABLE' as const
     sentEmails.push({ to: input.to, event: 'RESEARCH_REVIEWER_REMINDER', subject: input.paperTitle })
-    return true
+    return 'SENT' as const
   },
   emailReviewerAppreciationUploaded: async (input: { to: string; paperTitle: string }) => {
     sentEmails.push({ to: input.to, event: 'REVIEWER_APPRECIATION_UPLOADED', subject: input.paperTitle })
@@ -75,7 +74,7 @@ mock.module('@/lib/mailer', () => ({
   },
 }))
 
-let reviewerReminderFailureMode: 'OK' | 'FALSE' | 'THROW' = 'OK'
+let reviewerReminderFailureMode: 'OK' | 'RETRYABLE' = 'OK'
 
 const {
   addMonthsSafe,
@@ -954,8 +953,8 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
       expect((await busy.json()).skipped).toBe('BUSY')
       await raw.setting.update({ where: { key: lease }, data: { updatedAt: new Date(Date.now() - 180_000) } })
 
-      // 8a. When reviewer email returns false, reminderSentAt MUST stay null & count MUST stay 0 (retryable!)
-      reviewerReminderFailureMode = 'FALSE'
+      // No acceptance: confirmed rejection leaves the reminder retryable.
+      reviewerReminderFailureMode = 'RETRYABLE'
       const cronFailFalse = await remindersCronRoute.GET(
         jsonReq('/api/cron/academic-research-reminders', 'GET', undefined, { authorization: 'Bearer test-research-cron-secret' }),
       )
@@ -967,19 +966,7 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
       const afterFalseAssign = await raw.academicResearchReviewAssignment.findUnique({ where: { id: reminderAssign.id } })
       expect(afterFalseAssign!.reminderSentAt).toBeNull()
 
-      // 8b. When reviewer email throws an SMTP error, reminderSentAt MUST STILL stay null & remain retryable!
-      reviewerReminderFailureMode = 'THROW'
-      const cronFailThrow = await remindersCronRoute.GET(
-        jsonReq('/api/cron/academic-research-reminders', 'GET', undefined, { authorization: 'Bearer test-research-cron-secret' }),
-      )
-      expect(cronFailThrow.status).toBe(200)
-      const cronFailThrowJson = await cronFailThrow.json()
-      expect(cronFailThrowJson.sentReviewerReminders).toBe(0)
-      expect(cronFailThrowJson.failedReviewerReminders).toBeGreaterThanOrEqual(1)
-      const afterThrowAssign = await raw.academicResearchReviewAssignment.findUnique({ where: { id: reminderAssign.id } })
-      expect(afterThrowAssign!.reminderSentAt).toBeNull()
-
-      // 8c. Once mail delivery recovers, the next cron run succeeds and persists reminderSentAt
+      // Once mail delivery recovers, the next cron run can send and persist reminderSentAt.
       reviewerReminderFailureMode = 'OK'
       const cronRun1 = await remindersCronRoute.GET(
         jsonReq('/api/cron/academic-research-reminders', 'GET', undefined, { authorization: 'Bearer test-research-cron-secret' }),
@@ -991,7 +978,10 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
       const afterOkAssign = await raw.academicResearchReviewAssignment.findUnique({ where: { id: reminderAssign.id } })
       expect(afterOkAssign!.reminderSentAt).not.toBeNull()
 
-      // Idempotent subsequent run sends 0 duplicates for the same records!
+      // Simulate a lost convenience timestamp after the durable acceptance.
+      // The next run restores it without invoking the transport a second time.
+      const reviewerMailCount = sentEmails.filter(e => e.event === 'RESEARCH_REVIEWER_REMINDER').length
+      await raw.academicResearchReviewAssignment.update({ where: { id: reminderAssign.id }, data: { reminderSentAt: null } })
       const cronRun2 = await remindersCronRoute.GET(
         jsonReq('/api/cron/academic-research-reminders', 'GET', undefined, { authorization: 'Bearer test-research-cron-secret' }),
       )
@@ -999,6 +989,11 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
       const cronJson2 = await cronRun2.json()
       expect(cronJson2.sentRenewal30d).toBe(0)
       expect(cronJson2.sentReviewerReminders).toBe(0)
+      expect(cronJson2.reconciledReviewerReminders).toBeGreaterThanOrEqual(1)
+      expect(sentEmails.filter(e => e.event === 'RESEARCH_REVIEWER_REMINDER')).toHaveLength(reviewerMailCount)
+      const recovered = await raw.academicResearchReviewAssignment.findUnique({ where: { id: reminderAssign.id } })
+      expect(recovered!.reminderSentAt).toEqual(afterOkAssign!.reminderSentAt)
+      await raw.setting.deleteMany({ where: { key: { startsWith: 'RESEARCH_REVIEWER_REMINDER_V1:' + reminderAssign.id + ':' } } })
     } finally {
       reviewerReminderFailureMode = 'OK'
       if (oldCronSecret === undefined) delete process.env.CRON_SECRET
