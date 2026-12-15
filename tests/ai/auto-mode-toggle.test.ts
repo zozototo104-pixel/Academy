@@ -849,3 +849,87 @@ for (const sequence of [[429, 402], [402, 429]]) test('key order does not extend
   expect(row.state).toBe('QUOTA')
   expect(row.until - row.at).toBe(120000)
 })
+
+describe('automatic book waits with mixed provider availability', () => {
+  const free = { provider: 'GROQ', model: 'llama-3.3-70b-versatile', costTier: 'free', score: 1 }
+  const other = { provider: 'GEMINI', model: 'gemini-3.5-flash-lite', score: 0.7 }
+  const request = { system: 'book', history: [{ role: 'user' as const, text: 'test' }],
+    purpose: 'ANALYSIS' as const, taskType: 'BOOK_ANALYSIS', taskLevel: 'ACADEMIC_DRAFT' as const }
+  const key = 'AI_AUTO_READINESS:GROQ:' + free.model
+  function arrange(backup: string) {
+    configureTwoProviders()
+    values.set('AI_AUTO_MODE_ENABLED', '1')
+    values.set('AI_PAID_USAGE_MODE', 'last_resort')
+    values.set('AI_PAID_DAILY_LIMIT_USD', '0.00001')
+    values.set('AI_AUTO_RANKING:ANALYSIS', JSON.stringify([free, { ...other, costTier: backup === 'cap' ? 'paid' : 'free' }]))
+    const now = Date.now()
+    const until = now + 120000
+    values.set(key, JSON.stringify({ state: 'QUOTA', source: 'task', at: now, until }))
+    if (backup === 'health') values.set('AI_MODEL_HEALTH:GEMINI:' + other.model, JSON.stringify({ ok: false, status: 404, checkedAt: new Date(now).toISOString() }))
+    if (backup === 'unconfigured') values.delete('GEMINI_API_KEY')
+    return new Date(until).toISOString()
+  }
+
+  for (const skip of ['cap', 'health', 'unconfigured']) test('retain retry deadline when backup skipped for ' + skip, async () => {
+    const retryAt = arrange(skip)
+    const calls = installFetch()
+    const error = await textAi.textAiCompleteJson(request).catch((e: unknown) => e)
+    expect(error).toMatchObject({ code: 'AI_AUTO_MODELS_COOLING_DOWN', retryAt })
+    expect(calls).toHaveLength(0)
+    values.delete(key)
+    await textAi.textAiCompleteJson(request)
+    expect(calls.map(c => c.model)).toEqual([free.model])
+  })
+
+  test('a new 429 still pauses when the paid reserve cannot be used', async () => {
+    arrange('cap')
+    values.delete(key)
+    let calls = 0
+    globalThis.fetch = mock(async () => {
+      calls++
+      return jsonResponse({ error: { message: 'per model rate limit' } }, 429)
+    }) as any
+    const error = await textAi.textAiCompleteJson(request).catch((e: unknown) => e)
+    expect(error).toMatchObject({ code: 'AI_AUTO_MODELS_COOLING_DOWN', reasons: ['QUOTA'] })
+    expect(calls).toBe(1)
+    expect([...values.keys()].some(k => k.startsWith('AI_PAID_SPEND:'))).toBe(false)
+  })
+
+  test('a usable backup runs and genuine validation failures remain visible', async () => {
+    arrange('ready')
+    const calls = installFetch()
+    await textAi.textAiCompleteJson(request)
+    expect(calls.map(c => c.model)).toEqual([other.model])
+    await expect(textAi.textAiCompleteJson({ ...request, validate: () => {
+      throw Object.assign(new Error('BOOK_INVALID_CONTENT'), { code: 'VALIDATION_REJECTED' })
+    } })).rejects.toThrow('BOOK_INVALID_CONTENT')
+  })
+
+  test('when both limits are full, the daily boundary wins without a second increment', async () => {
+    arrange('cap')
+    values.delete(key)
+    const calls = installFetch()
+    const previous = process.env.DATABASE_URL
+    const { upsert, findUnique } = db.keyRateWindow
+    try {
+      process.env.DATABASE_URL = 'postgresql://127.0.0.1/mock'
+      values.set('AI_KEY_LIMIT:GROQ', JSON.stringify({ rpm: 1, rpd: 2 }))
+      let increments = 0
+      let dayEnd = 0
+      db.keyRateWindow.upsert = async () => { increments++ }
+      db.keyRateWindow.findUnique = async ({ where }: any) => {
+        const current = where.keyHash_window_windowStart
+        if (current.window === 'rpd') dayEnd = current.windowStart.getTime() + 86400000
+        return { count: 2 }
+      }
+      const error = await textAi.textAiCompleteJson(request).catch((e: unknown) => e)
+      expect(error).toMatchObject({ code: 'AI_AUTO_MODELS_COOLING_DOWN', retryAt: new Date(dayEnd).toISOString() })
+      expect(increments).toBe(1)
+      expect(calls).toHaveLength(0)
+    } finally {
+      Object.assign(db.keyRateWindow, { upsert, findUnique })
+      if (previous == null) delete process.env.DATABASE_URL
+      else process.env.DATABASE_URL = previous
+    }
+  })
+})

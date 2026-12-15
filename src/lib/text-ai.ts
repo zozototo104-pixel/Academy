@@ -4478,7 +4478,21 @@ async function keyRateRetryAt(provider: ConcreteProvider, key: string): Promise<
         update: { count: { increment: 1 } },
       })
       const row = await db.keyRateWindow.findUnique({ where: { keyHash_window_windowStart: { keyHash: hash, window, windowStart } }, select: { count: true } })
-      if ((row?.count || 0) > max) return windowStart.getTime() + (window === 'rpm' ? 60_000 : 86_400_000)
+      if ((row?.count || 0) > max) {
+        if (window === 'rpd') return windowStart.getTime() + 86_400_000
+        // A minute reset cannot make a daily-exhausted key usable. Read
+        // the day without charging another slot for a rejected request.
+        const daily = Number(limits.rpd)
+        if (Number.isFinite(daily) && daily > 0) {
+          const day = rateWindowStart('rpd')
+          const used = await db.keyRateWindow.findUnique({
+            where: { keyHash_window_windowStart: { keyHash: hash, window: 'rpd', windowStart: day } },
+            select: { count: true },
+          }).catch(() => null)
+          if ((used?.count || 0) >= daily) return day.getTime() + 86_400_000
+        }
+        return windowStart.getTime() + 60_000
+      }
     }
   } catch {
     return null
@@ -4713,7 +4727,12 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     candidates = candidates.filter(candidate => {
       const record = records.get(readinessKey(candidate))
       if (!record || record.state === 'READY') return true
-      waiting.push(record)
+      // A stale catalog entry without credentials has no usable retry time.
+      const provider = candidate.provider as ConcreteProvider
+      if (providerKeys(s, provider).length && (!visionCall ||
+          modelSupportsVisionAttachment(provider, candidate.model, modelCapabilitiesFor(provider, s, candidate.model), attachments))) {
+        waiting.push(record)
+      }
       return false
     }).map(candidate => ({ ...candidate, readiness: records.get(readinessKey(candidate)) }))
     if (!candidates.length && waiting.length) throw readinessWaitError(waiting)
@@ -4761,6 +4780,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     : null
   if (restrictSet) providers = providers.filter((provider) => restrictSet.has(provider))
   if (!providers.length) {
+    if (autoResolution.autoOverride && waiting.length) throw readinessWaitError(waiting)
     if (isVerifierCall(effectiveOpts)) throw verifierUnavailable([])
     if (taskLevel === 'ACADEMIC_CRITICAL') throw academicProviderUnavailable([])
     throw new Error(visionCall ? 'TEXT_AI_ROUTER_NO_VISION_PROVIDER' : 'TEXT_AI_ROUTER_NOT_CONFIGURED')
@@ -4824,6 +4844,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     estimatedCostCents: estimateAiCostCents(estimatedInputTokens, estimatedOutputTokens),
   })
   let probeFailure: Readiness | undefined
+  let nonWaitFailure = false
   let paidAvailable: boolean | null = null
   let skippedCooldownUntil: number | null = null
   let onlySameFamilyModelsExcluded = false
@@ -5063,6 +5084,9 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             ? (status !== 401 && isExplicitKeyBalanceExhaustion(msg) ? 'PAYMENT_REQUIRED' : failureState(status, msg))
             : undefined
           if (autoResolution.autoOverride) {
+            if (!autoState || autoFailure.failureKind === 'OUTPUT_QUALITY' || autoFailure.failureKind === 'SCHEMA') {
+              nonWaitFailure = true
+            }
             // Record only classified failure metadata, never prompts or keys.
             // This best-effort insert must not delay the next candidate.
             try {
@@ -5211,7 +5235,10 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   }
   if (Number.isFinite(effectiveOpts.deadlineMs || NaN) && Date.now() >= Number(effectiveOpts.deadlineMs)) throw deadlineExceeded()
   if (isVerifierCall(effectiveOpts)) await recordQuestionVerifierNoCandidate(verifierNoCandidate)
-  if (autoResolution.autoOverride && eligibleCount && waiting.length === eligibleCount) throw readinessWaitError(waiting)
+  // Budget, health, capability and key filters may skip alternatives without
+  // making a call. Their presence in the initial ranking must not turn a
+  // temporary wait into a failed book chunk. Keep actual content errors.
+  if (autoResolution.autoOverride && waiting.length && !nonWaitFailure) throw readinessWaitError(waiting)
   if (isVerifierCall(effectiveOpts) && attempts.length === 0 && onlySameFamilyModelsExcluded) throw verifierSameFamilyUnavailable(attempts)
   if (isVerifierCall(effectiveOpts)) throw verifierUnavailable(attempts)
   if (taskLevel === 'ACADEMIC_CRITICAL') {
