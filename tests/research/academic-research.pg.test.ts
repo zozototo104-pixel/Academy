@@ -323,6 +323,7 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     const profileB = await raw.academicResearcherProfile.findUnique({ where: { userId: researcherB.id }, include: { certificate: true } })
     expect(profileB).not.toBeNull()
     expect(profileB!.status).toBe('ACTIVE')
+    expect(await raw.enrollment.count({ where: { userId: researcherB.id, programId } })).toBe(0)
     expect(profileB!.certificate?.type).toBe('ACADEMIC_RESEARCHER')
     expect(profileB!.certificate?.valid).toBe(true)
 
@@ -943,6 +944,15 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
           submissionRevision: 1,
         },
       })
+
+      // A concurrent worker must not mark any reminder. A crashed worker's lease expires.
+      const lease = 'ACADEMIC_RESEARCH_REMINDERS_LEASE'
+      await raw.setting.create({ data: { key: lease, value: 'other-run' } })
+      const busy = await remindersCronRoute.GET(
+        jsonReq('/api/cron/academic-research-reminders', 'GET', undefined, { authorization: 'Bearer test-research-cron-secret' }),
+      )
+      expect((await busy.json()).skipped).toBe('BUSY')
+      await raw.setting.update({ where: { key: lease }, data: { updatedAt: new Date(Date.now() - 180_000) } })
 
       // 8a. When reviewer email returns false, reminderSentAt MUST stay null & count MUST stay 0 (retryable!)
       reviewerReminderFailureMode = 'FALSE'

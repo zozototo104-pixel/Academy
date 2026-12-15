@@ -13,7 +13,7 @@ const DAY_MS = 24 * 60 * 60 * 1000
 // One short-lived owner for this cron. An interrupted run never marks unsent
 // reminders as delivered. Keyset pagination also advances past failed deliveries.
 const runKey = 'ACADEMIC_RESEARCH_REMINDERS_LEASE'
-const realEmail = { not: { endsWith: '@aact.test', mode: 'insensitive' as const } }
+const realRecipient = { NOT: { email: { endsWith: '@aact.test', mode: 'insensitive' as const } } }
 
 async function* batches<T extends { id: string }>(
   read: (page: { take: number; cursor?: { id: string }; skip?: number }) => Promise<T[]>,
@@ -73,7 +73,7 @@ export async function GET(request: NextRequest) {
       const lastWeek = field === 'renewalReminder7dSentAt'
       const eligible = {
         status: 'ACTIVE', deletedAt: null, revokedAt: null, [field]: null,
-        user: { email: realEmail },
+        user: realRecipient,
       }
       const profiles = batches(page => db.academicResearcherProfile.findMany({
         where: { ...eligible, expiresAt: lastWeek ? { gt: now, lte: in7Days } : { gt: in7Days, lte: in30Days } },
@@ -120,7 +120,7 @@ export async function GET(request: NextRequest) {
     for (const field of ['reminderSentAt', 'overdueNotifiedAt'] as const) {
       const overdue = field === 'overdueNotifiedAt'
       const eligible = {
-        status: 'PENDING', [field]: null, reviewer: { active: true, email: realEmail },
+        status: 'PENDING', [field]: null, reviewer: { active: true, ...realRecipient },
         submission: { status: 'IN_REVIEW' },
       }
       const rows = batches(page => db.academicResearchReviewAssignment.findMany({
@@ -130,7 +130,7 @@ export async function GET(request: NextRequest) {
         ...page,
       }), overdue ? deadline : Math.min(deadline, Date.now() + 12_000))
       const admins = overdue ? await db.user.findMany({
-        where: { role: 'ADMIN', status: 'ACTIVE', email: realEmail }, select: { id: true, email: true },
+        where: { role: 'ADMIN', status: 'ACTIVE', ...realRecipient }, select: { id: true, email: true },
       }) : []
       for await (const row of rows) {
         const where = {

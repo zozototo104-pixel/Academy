@@ -30,6 +30,7 @@ export interface ProbeCallResult {
   ok: boolean
   error?: string
   status?: number
+  retryAt?: number
 }
 
 export type ProbeCallFn = (input: ProbeCallInput & { provider: string; model: string }) => Promise<ProbeCallResult>
@@ -41,6 +42,7 @@ export interface ProbeResult {
   pass: boolean
   detail: string
   readiness?: ReadinessState
+  retryAt?: number
 }
 
 export const PROBE_MAX_MODELS_PER_PROVIDER_PER_RUN = 3
@@ -181,6 +183,7 @@ export async function runCapabilityProbes(input: RunCapabilityProbesInput): Prom
         ? (evaluated.pass ? 'READY' : undefined)
         : failureState(outcome.status, outcome.error) || 'UNAVAILABLE'
       results.push({ kind, provider, model, pass: evaluated.pass, readiness,
+        ...(outcome.retryAt ? { retryAt: outcome.retryAt } : {}),
         detail: outcome.ok ? evaluated.detail : String(readiness) })
       if (!outcome.ok) break
       if (outcome.ok) {

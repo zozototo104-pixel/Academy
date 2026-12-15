@@ -5191,11 +5191,11 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   }
 
   logRouterSummary(attempts, false)
-  if (effectiveOpts.skipAutoSelection && attempts.length) {
+  if (effectiveOpts.skipAutoSelection && (attempts.length || probeFailure)) {
     const last = attempts[attempts.length - 1]
     if (probeFailure) {
       const status = { PAYMENT_REQUIRED: 402, QUOTA: 429, UNAVAILABLE: 503, READY: 200 }[probeFailure.state]
-      throw Object.assign(new Error(probeFailure.state), { status })
+      throw Object.assign(new Error(probeFailure.state), { status, retryAt: probeFailure.until })
     }
     throw Object.assign(new Error(last.error || 'PROBE_FAILED'), { status: last.status })
   }

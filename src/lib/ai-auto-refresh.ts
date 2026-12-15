@@ -206,7 +206,7 @@ async function callPinnedProbe(input: ProbeCallInput & { provider: string; model
     if (result.provider !== input.provider || result.model !== input.model) return { text: '', ok: false, error: 'PROBE_MODEL_MISMATCH' }
     return { text: result.text, ok: true }
   } catch (error: any) {
-    return { text: '', ok: false, status: Number(error?.status) || undefined, error: String(error?.message || 'PROBE_CALL_FAILED').slice(0, 120) }
+    return { text: '', ok: false, status: Number(error?.status) || undefined, retryAt: Number(error?.retryAt) || undefined, error: String(error?.message || 'PROBE_CALL_FAILED').slice(0, 120) }
   }
 }
 
@@ -319,7 +319,7 @@ export async function preflightAutoCandidatesForTask(input: TaskPreflightInput):
       ])
       const pass = evaluateProbeResponse(probe.kind, result, probe).pass
       const state = result.ok ? (pass ? 'READY' : undefined) : failureState(result.status, result.error) || 'UNAVAILABLE'
-      if (state) await saveVerdict(input.store, { provider, model }, verdict(state, 'probe', nowMs))
+      if (state) await saveVerdict(input.store, { provider, model }, verdict(state, 'probe', nowMs, result.retryAt ? result.retryAt - nowMs : undefined))
       return { provider, model, pass, available: result.ok, latencyMs: Date.now() - started }
     } catch (error) {
       const state = failureState(undefined, String(error)) || 'UNAVAILABLE'
@@ -626,7 +626,7 @@ export async function runAutoRefresh(input: RunAutoRefreshInput): Promise<RunAut
       // an image-specific error into a general subscription block.
       const textCheck = checks.find(probe => probe.kind === 'json')
       const state = textCheck?.readiness || (checks.some(probe => probe.pass) ? 'READY' : undefined)
-      if (state) await saveVerdict(store, { provider, model }, verdict(state, 'probe', nowMs))
+      if (state) await saveVerdict(store, { provider, model }, verdict(state, 'probe', nowMs, textCheck?.retryAt ? textCheck.retryAt - nowMs : undefined))
     }
     if (Object.keys(probeRun.capabilityUpdates).length) {
       const previousRaw = (await store.read([probeCapabilityKey(provider)]))[probeCapabilityKey(provider)] || ''
