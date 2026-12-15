@@ -73,9 +73,31 @@ async function prepareExpiredUnitAppeals(prisma: PrismaClient, setup: any) {
       },
     }),
   ])
-  await prisma.enrollment.update({
-    where: { id: enrollment.id },
-    data: { createdAt: new Date(Date.now() - 70 * DAY_MS) },
+  // Preserve the original tuition evidence before moving the study clock back.
+  // These are only settled installments for the synthetic admission above.
+  await prisma.$transaction(async (tx) => {
+    const admission = await tx.admissionApplication.findUnique({
+      where: { id: String(setup.admission?.id || '') },
+      select: { id: true, userId: true, programId: true, email: true },
+    })
+    if (!admission || admission.userId !== student.id || admission.programId !== program.id || admission.email !== student.email) {
+      throw new Error('Refusing to link tuition for a non-QA admission')
+    }
+    const linked = await tx.payment.updateMany({
+      where: {
+        admissionId: admission.id,
+        userId: student.id,
+        purpose: 'TUITION_INSTALLMENT',
+        status: 'PAID',
+        OR: [{ enrollmentId: null }, { enrollmentId: enrollment.id }],
+      },
+      data: { enrollmentId: enrollment.id },
+    })
+    if (linked.count === 0) throw new Error('Reopen appeal QA fixture is missing settled tuition evidence')
+    await tx.enrollment.update({
+      where: { id: enrollment.id },
+      data: { createdAt: new Date(Date.now() - 70 * DAY_MS) },
+    })
   })
   if (!endedUnit.exam?.questions[0]) throw new Error('QA expired exam is missing its question')
   return {
