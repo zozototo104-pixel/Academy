@@ -258,7 +258,6 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
       .then((d) => {
         if (!trainerRequestId && d.trainerRequestId) {
           redirected = true
-          // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- private trainer route is outside the app shell
           window.location.replace(trainerPortalHref({ requestId: d.trainerRequestId, invoice, paid, waived: url.get('waiver') === '1' }))
           return
         }
