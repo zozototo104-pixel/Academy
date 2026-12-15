@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { excludeTrainerPayments, trainerApplicationWhere, trainerPaymentWhere } from '@/lib/trainer-portal-scope'
+import { checkoutAgentSelect, checkTrainerCheckout } from '@/lib/trainer-checkout'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { markInvoicePaid } from '@/lib/settle-payment'
@@ -112,7 +113,7 @@ export async function POST(req: NextRequest) {
     if (!invoiceNo || !method) {
       return NextResponse.json({ error: 'رقم الفاتورة وطريقة الدفع مطلوبان' }, { status: 400 })
     }
-    const payment = await db.payment.findUnique({ where: { invoiceNo } })
+    const payment = await db.payment.findUnique({ where: { invoiceNo }, include: { agent: { select: checkoutAgentSelect } } })
     if (!payment) return NextResponse.json({ error: 'الفاتورة غير موجودة' }, { status: 404 })
     if (payment.status === 'PAID') {
       return NextResponse.json({ error: 'الفاتورة مسددة بالفعل' }, { status: 400 })
@@ -124,8 +125,12 @@ export async function POST(req: NextRequest) {
     // تحقق ملكية صارم: الطالب يملك الفاتورة فقط إذا كان بريد الطلب/الفاتورة يطابق بريده المؤكد.
     const email = user.email.toLowerCase()
     const isPrivileged = user.role === 'ADMIN'
+    const trainer = await checkTrainerCheckout(payment, user, isPrivileged)
+    if (trainer && !trainer.ok) return NextResponse.json({ error: trainer.error }, { status: trainer.status })
     let owns = isPrivileged
-    if (!owns && payment.admissionId) {
+    if (trainer) {
+      owns = trainer.ok
+    } else if (!owns && payment.admissionId) {
       const app = await db.admissionApplication.findUnique({
         where: { id: payment.admissionId },
         select: { id: true, userId: true, email: true },

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createHash } from 'crypto'
 import { db } from '@/lib/db'
+import { checkoutAgentSelect, checkTrainerCheckout } from '@/lib/trainer-checkout'
+import { trainerPaymentWhere } from '@/lib/trainer-portal-scope'
 import { requireUser } from '@/lib/auth'
 import { validateAdmissionFileSignature } from '@/lib/file-signature'
 import { storeFileBuffer, storageErrorMessage, deleteStoredFile } from '@/lib/storage'
@@ -80,8 +82,9 @@ export async function POST(req: NextRequest) {
     const payment = await db.payment.findFirst({
       where: user.role === 'ADMIN' || user.role === 'SUPERVISOR'
         ? { id: paymentId }
-        : { AND: [{ id: paymentId }, studentPaymentOwnershipWhere(user)] },
-      select: { id: true, invoiceNo: true, status: true, method: true, provider: true, description: true, amount: true, userId: true },
+        : { id: paymentId, OR: [studentPaymentOwnershipWhere(user), trainerPaymentWhere(user)] },
+      select: { id: true, invoiceNo: true, status: true, method: true, provider: true, description: true, amount: true, userId: true,
+        amountCents: true, purpose: true, agentId: true, agent: { select: checkoutAgentSelect } },
     })
     if (!payment) return NextResponse.json({ error: 'الفاتورة غير موجودة أو غير مرتبطة بحسابك' }, { status: 404 })
     // المشرف يرفع إثباتات لطلابه المعيّنين فقط — بنفس رسالة «غير موجودة»
@@ -91,6 +94,8 @@ export async function POST(req: NextRequest) {
     }
     if (payment.status === 'PAID') return NextResponse.json({ error: 'الفاتورة مسددة بالفعل ولا تحتاج إثبات دفع جديد' }, { status: 400 })
     if (payment.status === 'WAIVED') return NextResponse.json({ error: 'الفاتورة معفاة ولا تحتاج إثبات دفع' }, { status: 400 })
+    const trainer = await checkTrainerCheckout(payment, user, user.role === 'ADMIN' || user.role === 'SUPERVISOR')
+    if (trainer && !trainer.ok) return NextResponse.json({ error: trainer.error }, { status: trainer.status })
     if (declaredAmount === null) return NextResponse.json({ error: 'يرجى إدخال مبلغ التحويل الظاهر في إثبات الدفع حتى تتمكن الإدارة من مطابقته.' }, { status: 400 })
 
     const expectedAmount = paymentAmountDollars(payment)

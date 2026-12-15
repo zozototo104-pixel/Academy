@@ -5,7 +5,7 @@ import { isAssignedStudent } from '@/lib/supervisor-scope'
 import { createProviderCheckout, getGatewayConfig, paymentMethodStatus } from '@/lib/payments'
 import { notify } from '@/lib/notify'
 import { paymentAmountCents, paymentAmountDollars } from '@/lib/money'
-import { TRAINER_FEE_PURPOSES } from '@/lib/trainer-portal-scope'
+import { checkoutAgentSelect, checkTrainerCheckout } from '@/lib/trainer-checkout'
 
 function paymentPurposeLabel(purpose?: string | null) {
   const labels: Record<string, string> = {
@@ -35,21 +35,10 @@ export async function POST(req: NextRequest) {
     }
     const payment = await db.payment.findUnique({
       where: { invoiceNo },
-      include: { admission: { select: { userId: true, email: true } }, agent: { select: { kind: true, accreditationType: true } } },
+      include: { admission: { select: { userId: true, email: true } }, agent: { select: checkoutAgentSelect } },
     })
     if (!payment) return NextResponse.json({ error: 'الفاتورة غير موجودة' }, { status: 404 })
     const isPrivileged = ['ADMIN', 'STAFF', 'SUPERVISOR'].includes(user?.role || '')
-    const userEmail = String(user.email || '').trim().toLowerCase()
-    const verifiedStudent = user.role === 'STUDENT' && Boolean((user as any).emailVerifiedAt)
-    const admissionEmailMatches = verifiedStudent && !!payment.admission?.email && payment.admission.email.trim().toLowerCase() === userEmail
-    const directPaymentMatches = verifiedStudent && !payment.admissionId && payment.userId === user.id && (!payment.payerEmail || payment.payerEmail.trim().toLowerCase() === userEmail)
-    if (admissionEmailMatches && (payment.userId !== user.id || payment.admission?.userId !== user.id)) {
-      await db.$transaction([
-        ...(payment.admissionId ? [db.admissionApplication.update({ where: { id: payment.admissionId }, data: { userId: user.id } })] : []),
-        db.payment.update({ where: { id: payment.id }, data: { userId: user.id } }),
-      ]).catch(() => {})
-    }
-    const ownerMatches = admissionEmailMatches || directPaymentMatches
     // المشرف ليس صاحب امتياز عام: يعمل فقط على فواتير طلابه المعيّنين له،
     // والفاتورة لا تُختم باسمه أبداً — مالكها الطالب دائماً.
     const studentOwnerId = payment.userId || payment.admission?.userId || null
@@ -58,7 +47,21 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'هذه الفاتورة غير مرتبطة بأحد طلابك' }, { status: 403 })
       }
     }
-    const effectivePaymentUserId = user.role === 'SUPERVISOR' ? studentOwnerId : isPrivileged ? (payment.userId || user.id) : user.id
+    const trainer = await checkTrainerCheckout(payment, user, isPrivileged)
+    if (trainer && !trainer.ok) return NextResponse.json({ error: trainer.error }, { status: trainer.status })
+    const userEmail = String(user.email || '').trim().toLowerCase()
+    const verifiedStudent = user.role === 'STUDENT' && Boolean((user as any).emailVerifiedAt)
+    const admissionEmailMatches = !trainer && verifiedStudent && !!payment.admission?.email && payment.admission.email.trim().toLowerCase() === userEmail
+    const directPaymentMatches = verifiedStudent && !payment.admissionId && payment.userId === user.id && (!payment.payerEmail || payment.payerEmail.trim().toLowerCase() === userEmail)
+    if (admissionEmailMatches && (payment.userId !== user.id || payment.admission?.userId !== user.id)) {
+      await db.$transaction([
+        ...(payment.admissionId ? [db.admissionApplication.update({ where: { id: payment.admissionId }, data: { userId: user.id } })] : []),
+        db.payment.update({ where: { id: payment.id }, data: { userId: user.id } }),
+      ]).catch(() => {})
+    }
+    const ownerMatches = trainer?.ok || admissionEmailMatches || directPaymentMatches
+    const effectivePaymentUserId = user.role === 'SUPERVISOR' ? studentOwnerId
+      : trainer && isPrivileged ? payment.userId : isPrivileged ? (payment.userId || user.id) : user.id
     if (!isPrivileged && !ownerMatches) {
       return NextResponse.json({ error: 'هذه الفاتورة غير مرتبطة بحسابك' }, { status: 403 })
     }
@@ -79,7 +82,7 @@ export async function POST(req: NextRequest) {
       const manualProvider = String(method) === 'USDT' ? 'USDT' : 'DIRECT_PAYMENT'
       const purposeLabel = paymentPurposeLabel(payment.purpose)
       await db.payment.update({
-        where: { id: payment.id },
+        where: trainer?.where ?? { id: payment.id },
         data: {
           provider: manualProvider,
           providerRef: `${manualProvider}-${Date.now()}`,
@@ -134,6 +137,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: selectedMethod?.reason || 'طريقة الدفع غير متاحة حالياً.' }, { status: 400 })
     }
 
+    if (trainer && !await db.payment.findFirst({ where: trainer.where, select: { id: true } })) {
+      return NextResponse.json({ error: 'تغيّرت الفاتورة أو حالة الطلب. حدّث الصفحة.' }, { status: 409 })
+    }
     const origin = req.headers.get('origin') || new URL(req.url).origin
     const result = await createProviderCheckout({
       method: String(method),
@@ -143,13 +149,12 @@ export async function POST(req: NextRequest) {
       amountCents,
       payerEmail: payment.payerEmail || user?.email || null,
       origin,
-      trainerRequestId: payment.agent?.kind === 'ACCREDITATION' && payment.agent.accreditationType === 'TRAINER'
-        && TRAINER_FEE_PURPOSES.some((purpose) => purpose === payment.purpose) ? payment.agentId : null,
+      trainerRequestId: trainer ? payment.agentId : null,
     })
 
     if (result.providerRef || result.provider) {
       await db.payment.update({
-        where: { id: payment.id },
+        where: trainer?.where ?? { id: payment.id },
         data: {
           provider: result.provider || 'SANDBOX',
           providerRef: result.providerRef || null,
@@ -171,6 +176,9 @@ export async function POST(req: NextRequest) {
       redirectUrl: result.redirectUrl || null,
     })
   } catch (e) {
+    if ((e as { code?: string })?.code === 'P2025') {
+      return NextResponse.json({ error: 'تغيّرت الفاتورة أو حالة الطلب. حدّث الصفحة.' }, { status: 409 })
+    }
     console.error('payments checkout error:', e)
     return NextResponse.json({ error: 'تعذر بدء عملية الدفع' }, { status: 500 })
   }
