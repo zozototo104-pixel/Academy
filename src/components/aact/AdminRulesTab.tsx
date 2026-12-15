@@ -106,6 +106,7 @@ interface Rules {
   customRules?: string
   displayNote?: string
   academicProfile?: AcademicProfileDraft | null
+  researchIntakeApproved?: boolean
   peerReviewFeeUsd?: number
   fastTrackReviewFeeUsd?: number
   standardReviewDays?: number
@@ -1405,6 +1406,14 @@ export function AdminRulesTab() {
                         </p>
                       </div>
                     </div>
+                    <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-white p-3 text-xs font-bold text-[#0f2b46]">
+                      <input
+                        type="checkbox"
+                        checked={draft.researchIntakeApproved === true}
+                        onChange={(e) => setDraft({ ...draft, researchIntakeApproved: e.target.checked })}
+                      />
+                      <span>اعتمدت الرسوم والمهل وأوافق على فتح تقديم طلبات الاعتماد والأبحاث الجديدة عند الحفظ.</span>
+                    </label>
                     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                       <div>
                         <label className="mb-1.5 block text-xs font-black text-[#0f2b46]">رسوم التحكيم العادي ($)</label>
@@ -1483,10 +1492,10 @@ export function AdminRulesTab() {
                           max={5}
                           step={1}
                           className="h-9 bg-white text-xs font-bold"
-                          value={draft.minReviewersForPublish ?? 2}
+                          value={draft.minReviewersForPublish ?? 1}
                           onChange={(e) => setDraft({ ...draft, minReviewersForPublish: e.target.value === '' ? undefined : Number(e.target.value) })}
                         />
-                        <p className="mt-1 text-[10px] text-slate-500">الافتراضي محكّمان اثنان (2)؛ لا يُسمح بنشر بحث محكّم قبل موافقة هذا العدد على النسخة الحالية.</p>
+                        <p className="mt-1 text-[10px] text-slate-500">الافتراضي محكّم مستقل واحد؛ لا يُسمح بنشر بحث محكّم قبل موافقة هذا العدد على النسخة الحالية.</p>
                       </div>
                       <div>
                         <label className="mb-1.5 block text-xs font-black text-[#0f2b46]">رسوم تجديد اعتماد الباحث ($)</label>

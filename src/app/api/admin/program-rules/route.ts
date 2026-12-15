@@ -10,7 +10,7 @@ import { normalizeAcademicProfileOverride } from '@/lib/program-tracks'
 import { clearPublicProgramsCache } from '@/lib/programs-public-cache'
 import { compactChangeSummary, pickChangedFields } from '@/lib/program-rules-audit'
 import { buildOfficialStudyAdmissionDefaults, buildServiceAdmissionDefaults, getServiceFlow } from '@/lib/service-flows'
-import { ensureAcademicResearcherProgram } from '@/lib/academic-research'
+import { ACADEMIC_RESEARCHER_SLUG, ensureAcademicResearcherProgram } from '@/lib/academic-research'
 import { withTimedResponse, withTiming } from '@/lib/timing'
 
 function isInternalQaProgram(p: { slug?: string | null; titleAr?: string | null; titleEn?: string | null }) {
@@ -365,7 +365,7 @@ export async function PUT(req: NextRequest) {
 
     // reset=true يعيد القواعد الافتراضية (يمسح التخصيص)
     if (rules?.reset) {
-      await withTiming('db_program_rules_reset_update', () => db.program.update({ where: { id: programId }, data: { admissionRules: Prisma.DbNull } }))
+      await withTiming('db_program_rules_reset_update', () => db.program.update({ where: { id: programId }, data: { admissionRules: Prisma.DbNull, ...(program.slug === ACADEMIC_RESEARCHER_SLUG ? { registrationStatus: 'CLOSED' } : {}) } }))
       clearPublicProgramsCache()
       revalidatePublicProgramSurfaces([program.slug])
       const invalidated = await withTiming('db_program_rules_reset_cache_clear', () => clearAdmissionAiReviewCacheForProgram(programId))
@@ -423,6 +423,15 @@ export async function PUT(req: NextRequest) {
       }
       if (r.reviewAcceptanceThreshold !== undefined && r.reviewAcceptanceThreshold !== null && Number.isFinite(Number(r.reviewAcceptanceThreshold))) {
         clean.reviewAcceptanceThreshold = Math.max(5, Math.min(50, Math.round(Number(r.reviewAcceptanceThreshold))))
+      }
+      if (program.slug === ACADEMIC_RESEARCHER_SLUG) {
+        const previous = resolveRules(program.category, program.admissionRules, false)
+        if (typeof r.researchIntakeApproved === 'boolean') {
+          clean.researchIntakeApproved = r.researchIntakeApproved
+          data.registrationStatus = r.researchIntakeApproved ? 'OPEN' : 'CLOSED'
+        } else if (previous.researchIntakeApproved === true) {
+          clean.researchIntakeApproved = true
+        }
       }
       const academicProfile = normalizeAcademicProfileOverride(r.academicProfile)
       if (academicProfile) clean.academicProfile = academicProfile

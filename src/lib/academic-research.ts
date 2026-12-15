@@ -12,7 +12,7 @@ export const DEFAULT_FAST_TRACK_REVIEW_FEE_USD = 200
 export const DEFAULT_STANDARD_REVIEW_DAYS = 14
 export const DEFAULT_FAST_TRACK_REVIEW_DAYS = 5
 export const DEFAULT_RESEARCHER_VALIDITY_MONTHS = 12
-export const DEFAULT_MIN_REVIEWERS_FOR_PUBLISH = 2
+export const DEFAULT_MIN_REVIEWERS_FOR_PUBLISH = 1
 // Initial value only, used while the admin has not saved a threshold yet:
 // 30 of the 50 rubric points (60%). The admin panel setting always wins.
 export const DEFAULT_REVIEW_ACCEPTANCE_THRESHOLD = 30
@@ -222,6 +222,13 @@ export function extractResearcherRejectionReason(notes: string | null | undefine
   return null
 }
 
+export function isAcademicResearchIntakeOpen(program: { active: boolean; registrationStatus: string; admissionRules: unknown }): boolean {
+  const rules = program.admissionRules
+  return program.active && program.registrationStatus === 'OPEN' &&
+    !!rules && typeof rules === 'object' && !Array.isArray(rules) &&
+    (rules as Record<string, unknown>).researchIntakeApproved === true
+}
+
 export async function ensureAcademicResearcherProgram(client: DbClient = db) {
   const existing = await client.program.findUnique({ where: { slug: ACADEMIC_RESEARCHER_SLUG } })
   if (existing) return existing
@@ -249,6 +256,7 @@ export async function ensureAcademicResearcherProgram(client: DbClient = db) {
       icon: 'book-open-check',
       features: JSON.stringify(flow?.highlights || []),
       active: true,
+      registrationStatus: 'CLOSED',
       order: 67,
       credentialType: 'SERVICE',
       admissionRules: JSON.parse(JSON.stringify(defaultRules)),
@@ -291,6 +299,7 @@ export async function getAcademicResearchRules(client: DbClient = db) {
   const renewalFeeUsd = feeOrInitial(raw.renewalFeeUsd, accreditationFeeUsd)
   return {
     program,
+    intakeOpen: isAcademicResearchIntakeOpen(program),
     accreditationFeeUsd,
     peerReviewFeeUsd,
     peerReviewFeeCents: Math.round(peerReviewFeeUsd * 100),

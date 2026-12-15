@@ -332,6 +332,7 @@ export async function GET() {
         id: rules.program.id,
         slug: rules.program.slug,
         titleAr: rules.program.titleAr,
+        intakeOpen: rules.intakeOpen,
         accreditationFeeUsd: rules.accreditationFeeUsd,
         peerReviewFeeUsd: rules.peerReviewFeeUsd,
         fastTrackReviewFeeUsd: rules.fastTrackReviewFeeUsd,
@@ -634,6 +635,10 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'SUBMIT_RESEARCH') {
+      const rules = await getAcademicResearchRules(db)
+      if (!rules.intakeOpen) {
+        return NextResponse.json({ error: 'استقبال الأبحاث الجديدة مغلق حتى اعتماد الإدارة للإعدادات وفتح التقديم.', code: 'RESEARCH_INTAKE_CLOSED' }, { status: 403 })
+      }
       const track = cleanText(form.get('track'), 30).toUpperCase()
       if (track !== 'PUBLICATION' && track !== 'PEER_REVIEW') {
         return NextResponse.json({ error: 'اختر مسار البحث: طلب نشر أو طلب تحكيم علمي' }, { status: 400 })
@@ -679,9 +684,8 @@ export async function POST(req: NextRequest) {
       const reviewSpeed = track === 'PEER_REVIEW'
         ? (cleanText(form.get('reviewSpeed'), 20).toUpperCase() === 'FAST_TRACK' ? 'FAST_TRACK' : 'STANDARD')
         : null
-      const rules = track === 'PEER_REVIEW' ? await getAcademicResearchRules(db) : null
-      const feeUsd = rules ? (reviewSpeed === 'FAST_TRACK' ? rules.fastTrackReviewFeeUsd : rules.peerReviewFeeUsd) : 0
-      const feeCents = rules ? (reviewSpeed === 'FAST_TRACK' ? rules.fastTrackReviewFeeCents : rules.peerReviewFeeCents) : 0
+      const feeUsd = track === 'PEER_REVIEW' ? (reviewSpeed === 'FAST_TRACK' ? rules.fastTrackReviewFeeUsd : rules.peerReviewFeeUsd) : 0
+      const feeCents = track === 'PEER_REVIEW' ? (reviewSpeed === 'FAST_TRACK' ? rules.fastTrackReviewFeeCents : rules.peerReviewFeeCents) : 0
       const speedLabelAr = reviewSpeed === 'FAST_TRACK' ? 'التحكيم المستعجل (Fast-Track)' : 'التحكيم العلمي العادي'
 
       // Idempotency by content, not by a 90-second guess: the identity is a

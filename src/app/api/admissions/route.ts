@@ -25,7 +25,7 @@ import { DEFERRED_STUDY_NOTICE } from '@/lib/learning-publication-policy'
 import { isHumanLecturerAdmission, parseStudentStudyMode, STUDENT_STUDY_MODES, studyModeLabelAr } from '@/lib/study-mode-choice'
 import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
 import { eligibleAiSelfStudyAdmissions } from '@/lib/learning-waiting-registration'
-import { ACADEMIC_RESEARCHER_SLUG, extractResearcherRejectionReason } from '@/lib/academic-research'
+import { ACADEMIC_RESEARCHER_SLUG, extractResearcherRejectionReason, isAcademicResearchIntakeOpen } from '@/lib/academic-research'
 
 // المستندات الرسمية الإلزامية وفق دليل إجراءات وشروط الالتحاق.
 // المصدر التنفيذي المشترك مع ApplyView موجود في src/lib/admission-required-documents.ts.
@@ -307,6 +307,9 @@ export async function POST(req: NextRequest) {
       : db.program.findFirst({ where: { titleAr: requestedProgramTitle, active: true }, include:{learningPlan:{select:{deferredEnrollmentEnabled:true}}} }))
     if (!programRec) {
       return NextResponse.json({ error: 'البرنامج أو الخدمة المحددة غير موجودة أو غير متاحة حالياً. يرجى العودة إلى قائمة البرامج واختيارها من جديد.' }, { status: 400 })
+    }
+    if (programRec.slug === ACADEMIC_RESEARCHER_SLUG && !isAcademicResearchIntakeOpen(programRec)) {
+      return NextResponse.json({ error: 'تقديم طلبات اعتماد الباحث الأكاديمي مغلق حتى اعتماد الإدارة للإعدادات وفتح التقديم.', code: 'RESEARCH_INTAKE_CLOSED' }, { status: 403 })
     }
     if (programRec.registrationStatus !== 'OPEN') {
       return NextResponse.json({ error: 'التسجيل في هذا البرنامج غير مفتوح حالياً. يرجى اختيار برنامج آخر أو متابعة الإعلانات الرسمية عند إعادة فتح التسجيل.', code: 'REGISTRATION_CLOSED' }, { status: 403 })

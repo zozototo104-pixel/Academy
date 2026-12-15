@@ -204,6 +204,9 @@ describe('Academic Research & Peer Review — File Validation', () => {
       status: 'SUBMITTED', verdict: 'APPROVED', reviewerId, rubricTotal,
       submissionRevision: 2, reviewedFileKey: 'k2',
     })
+    // With no admin override, one distinct approval on the current version suffices.
+    expect(evaluatePeerReviewReadiness(submission, []).canPublish).toBe(false)
+    expect(evaluatePeerReviewReadiness(submission, [approval('r1', 44)]).canPublish).toBe(true)
     // The same person approved twice on this version: still one of two.
     const doubled = evaluatePeerReviewReadiness(submission, [approval('r1', 44), approval('r1', 44)], 2, 30)
     expect(doubled.canPublish).toBe(false)
@@ -240,14 +243,33 @@ describe('Academic Research & Peer Review — File Validation', () => {
 
 describe('Academic Research & Peer Review — Full PostgreSQL Integration', () => {
   pgTest('end-to-end flow: admission rules fee, researcher scholarships/waivers, annual activation, publication, peer review, reviewer link, revoke & delete with reason', async () => {
-    // 1. Configure Peer Review Fee in Admission Rules (125$)
+    // A catalog row left open by an old seed still needs an explicit approval.
+    const initial = await getAcademicResearchRules(raw)
+    expect(initial.minReviewersForPublish).toBe(1)
+    expect(initial.intakeOpen).toBe(false)
+    expect(initial.program.registrationStatus).toBe('CLOSED')
+    await raw.program.update({ where: { id: programId }, data: { registrationStatus: 'OPEN' } })
+    actor = researcherA
+    const portal = await myResearchRoute.GET()
+    expect((await portal.json()).program.intakeOpen).toBe(false)
+    const form = new FormData()
+    const fields = { fullName: 'سارة أحمد الباحثة', email: researcherA.email, phone: '+970599111222', country: 'فلسطين', program: initial.program.titleAr, programId, education: 'PHD', acknowledged: 'true' }
+    for (const [key, value] of Object.entries(fields)) form.append(key, value)
+    const denied = await admissionsRoute.POST(new NextRequest('http://localhost/api/admissions', { method: 'POST', body: form }))
+    expect(denied.status).toBe(403)
+    expect((await denied.json()).code).toBe('RESEARCH_INTAKE_CLOSED')
+    expect(await raw.admissionApplication.count({ where: { programId, email: researcherA.email } })).toBe(0)
+    expect(await raw.payment.count({ where: { userId: researcherA.id } })).toBe(0)
+
+    // Deliberately approve intake and configure two reviewers to exercise the stricter override below.
     actor = adminUser
     const rulesRes = await programRulesRoute.PUT(jsonReq('/api/admin/program-rules', 'PUT', {
       programId,
-      rules: { peerReviewFeeUsd: 125, annualValidityMonths: 12, requiredDocuments: ['FLOW_DOC_1', 'FLOW_DOC_2'] },
+      rules: { researchIntakeApproved: true, minReviewersForPublish: 2, peerReviewFeeUsd: 125, annualValidityMonths: 12, requiredDocuments: ['FLOW_DOC_1', 'FLOW_DOC_2'] },
     }))
     expect(rulesRes.status).toBe(200)
     const rules = await getAcademicResearchRules(raw)
+    expect(rules.intakeOpen).toBe(true)
     expect(rules.peerReviewFeeUsd).toBe(125)
     expect(rules.program.slug).toBe(ACADEMIC_RESEARCHER_SLUG)
 
@@ -458,7 +480,7 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     actor = adminUser
     await programRulesRoute.PUT(jsonReq('/api/admin/program-rules', 'PUT', {
       programId,
-      rules: { peerReviewFeeUsd: 200, annualValidityMonths: 12 },
+      rules: { peerReviewFeeUsd: 200, annualValidityMonths: 12, minReviewersForPublish: 2 },
     }))
     const unchangedInv = await raw.payment.findUnique({ where: { id: peerJson.invoice.id } })
     expect(unchangedInv!.amount).toBe(125)
@@ -676,7 +698,7 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     expect(pubV2Unreviewed.status).toBe(409)
     expect((await pubV2Unreviewed.json()).code).toBe('NO_CURRENT_VERSION_REVIEWERS')
 
-    // Assign 1 reviewer to v2 -> 1 approval alone MUST fail with INSUFFICIENT_APPROVED_REVIEWERS (default minReviewersForPublish=2)
+    // Assign 1 reviewer to v2 -> 1 approval alone MUST fail with INSUFFICIENT_APPROVED_REVIEWERS (configured minReviewersForPublish=2)
     const assignV2Res = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
       action: 'ASSIGN_REVIEWERS',
       submissionId: peerJson.submission.id,

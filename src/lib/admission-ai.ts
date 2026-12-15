@@ -30,7 +30,9 @@ export interface AdmissionRules {
   fastTrackReviewDays?: number
   /** مدة صلاحية الاعتماد السنوي للباحث بالأشهر (افتراضي 12 شهراً). */
   annualValidityMonths?: number
-  /** الحد الأدنى لعدد المحكّمين الموافقين قبل السماح بنشر بحث مسار التحكيم (افتراضي 2). */
+  /** موافقة إدارية صريحة على استقبال طلبات اعتماد وأبحاث جديدة. */
+  researchIntakeApproved?: boolean
+  /** الحد الأدنى لعدد المحكّمين الموافقين قبل السماح بنشر بحث مسار التحكيم (افتراضي 1). */
   minReviewersForPublish?: number
   /** رسوم تجديد اعتماد الباحث بالدولار؛ غيابها يعني اتباع رسم الاعتماد كما كان. */
   renewalFeeUsd?: number

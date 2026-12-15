@@ -20,6 +20,7 @@ interface MyResearchPortalData {
     slug: string
     titleAr: string
     accreditationFeeUsd: number
+    intakeOpen?: boolean
     peerReviewFeeUsd: number
     fastTrackReviewFeeUsd?: number
     standardReviewDays?: number
@@ -369,6 +370,7 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
   }
 
   const profile = data?.profile
+  const intakeOpen = data?.program.intakeOpen === true
   const pendingApp = !profile ? data?.applications?.[0] : null
 
   if (!profile) {
@@ -398,11 +400,13 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
                       سبب الرفض: {pendingApp.rejectionReason}
                     </div>
                   )}
-                  <a href="/apply?program=academic-researcher-accreditation">
-                    <Button size="sm" className="bg-[#0f2b46] font-black">
-                      <RotateCcw className="ml-1.5 h-3.5 w-3.5" /> إعادة تقديم طلب باحث أكاديمي
-                    </Button>
-                  </a>
+                  {intakeOpen ? (
+                    <a href="/apply?program=academic-researcher-accreditation">
+                      <Button size="sm" className="bg-[#0f2b46] font-black">
+                        <RotateCcw className="ml-1.5 h-3.5 w-3.5" /> إعادة تقديم طلب باحث أكاديمي
+                      </Button>
+                    </a>
+                  ) : <p>التقديم مغلق حتى اعتماد الإدارة للإعدادات.</p>}
                 </div>
               ) : pendingApp.status === 'DOCUMENTS_NEED_REPLACEMENT' ? (
                 <div className="space-y-2.5">
@@ -430,9 +434,11 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
           ) : (
             <div className="space-y-3 text-xs font-bold text-slate-600">
               <p>انضم كباحث أكاديمي معتمد للحصول على شهادة اعتماد سنوية وكارنيه باحث وزاوية بحثية عامة لنشر بحوثك العلمية أو إرسالها للتحكيم.</p>
-              <a href="/apply?program=academic-researcher-accreditation">
-                <Button size="sm" className="bg-[#0f2b46] font-black">تقديم طلب باحث أكاديمي</Button>
-              </a>
+              {intakeOpen ? (
+                <a href="/apply?program=academic-researcher-accreditation">
+                  <Button size="sm" className="bg-[#0f2b46] font-black">تقديم طلب باحث أكاديمي</Button>
+                </a>
+              ) : <p>التقديم مغلق حتى اعتماد الإدارة للإعدادات.</p>}
             </div>
           )}
         </CardContent>
@@ -647,7 +653,10 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
       </div>
 
       {/* Submit Scientific Research Form */}
-      {profile.isAccreditationActive && (
+      {profile.isAccreditationActive && !intakeOpen && (
+        <p className="rounded-lg bg-slate-50 p-3 text-xs font-bold text-slate-600">استقبال الأبحاث الجديدة مغلق حتى اعتماد الإدارة للإعدادات. طلباتك القائمة تظل متاحة أدناه.</p>
+      )}
+      {profile.isAccreditationActive && intakeOpen && (
         <Card className="border-[#0f2b46]/15">
           <CardContent className="space-y-4 p-5">
             <div>
@@ -865,7 +874,7 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
                         <Upload className="h-3.5 w-3.5" /> {isRevisionOpen ? 'إغلاق نموذج التعديل' : 'تعديل ورفع النسخة المعدّلة'}
                       </Button>
                     )}
-                    {sub.status === 'REJECTED' && profile.isAccreditationActive && (
+                    {sub.status === 'REJECTED' && profile.isAccreditationActive && intakeOpen && (
                       <Button
                         size="sm"
                         type="button"
