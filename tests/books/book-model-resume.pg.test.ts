@@ -62,13 +62,27 @@ pgTest('same book job resumes the pending chunk after both manual and scheduled 
     }
     expect((await (await step()).json()).skipped).toBe('AI_AUTO_MODELS_COOLING_DOWN')
     await paused()
+    const controls = await import('../../src/app/api/admin/books/[id]/read-job/route')
+    const control = async (action: 'RESUME' | 'STOP') => (await controls.POST(new NextRequest('http://localhost/read-job', {
+      method: 'POST', body: JSON.stringify({ action }),
+    }), { params: Promise.resolve({ id: bookId }) })).json()
+    const ledger = 'BOOK_OCR_SOLO:2\nBOOK_PAGE_ISSUES:[{"page":1,"kind":"PARTIAL","reason":"test"}]'
+    await db.bookReadJob.update({ where, data: { lastError: ledger } })
+    expect(await control('RESUME')).toMatchObject({ skipped: 'RETRY_NOT_DUE', job: { id: job.id, retryAt: error.retryAt } })
     expect((await (await step()).json()).skipped).toBe('RETRY_NOT_DUE')
+    expect((await control('STOP')).manuallyStopped).toBe(true)
+    await tick()
+    expect(await control('RESUME')).toMatchObject({
+      manuallyStopped: false, skipped: 'RETRY_NOT_DUE', job: { id: job.id, lastError: ledger, retryAt: error.retryAt },
+    })
+    await paused()
     await tick()
     expect(calls).toEqual(['A', 'B'])
     await due()
     await tick()
     await paused()
     await due()
+    expect(await control('RESUME')).toMatchObject({ job: { id: job.id, status: 'QUEUED', retryAt: null } })
     await tick()
     expect(calls).toEqual(['A', 'B', 'B', 'B'])
     expect(await db.bookReadJob.findUniqueOrThrow({ where })).toMatchObject({ id: job.id, status: 'COMPLETED', phase: 'DONE', chunksAnalyzed: 2, chunksFailed: 0, retryAt: null })
