@@ -145,8 +145,19 @@ export async function GET(req: NextRequest) {
       hasIdCard: Boolean(r.idCardFileKey),
     }))
 
+    const resubmissionClaims = submissions.length
+      ? await db.setting.findMany({
+          where: { key: { in: submissions.map((s) => `RESEARCH_RESUBMISSION:${s.id}`) } },
+          select: { key: true, value: true },
+        }).catch(() => [])
+      : []
+    const resubmissionById = new Map(resubmissionClaims.map((c) => [
+      c.key.slice('RESEARCH_RESUBMISSION:'.length),
+      safeParseJson<{ resubmissionOfId: string; resubmissionOfTitle: string; changeStatement: string }>(c.value),
+    ]))
     const enrichedSubmissions = submissions.map((s) => ({
       ...s,
+      resubmission: resubmissionById.get(s.id) || null,
       peerReviewReadiness: evaluatePeerReviewReadiness(s, s.assignments, rules.minReviewersForPublish, rules.reviewAcceptanceThreshold),
       // A report that read another file (or an unbound legacy one) is never
       // shown for this version, and its nominees are never offered.
@@ -320,7 +331,10 @@ export async function POST(req: NextRequest) {
       })
       if (!rejected.count) return decisionConflict()
       if (app.userId) {
-        await notify(app.userId, 'ACADEMIC_RESEARCH', 'تحديث بشأن طلب الباحث الأكاديمي', `تعذر قبول طلب الباحث الأكاديمي (${app.reference}). السبب: ${reason}`, 'apply').catch(() => {})
+        // The researcher tab is unconditional in the dashboard and shows the
+        // reason plus the resubmission button even with no profile yet; the
+        // old 'apply' link overrode the ACADEMIC_RESEARCH routing.
+        await notify(app.userId, 'ACADEMIC_RESEARCH', 'تحديث بشأن طلب الباحث الأكاديمي', `تعذر قبول طلب الباحث الأكاديمي (${app.reference}). السبب: ${reason}`, '/?view=dashboard&tab=researcher').catch(() => {})
       }
       if (app.email) {
         await emailResearchSubmissionUpdate({

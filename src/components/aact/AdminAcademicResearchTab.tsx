@@ -156,6 +156,7 @@ interface AdminResearchData {
     status: string
     adminNote?: string | null
     decisionReason?: string | null
+    resubmission?: { resubmissionOfId: string; resubmissionOfTitle: string; changeStatement: string } | null
     publishedAt?: string | null
     pubCertFileName?: string | null
     journalIssueId?: string | null
@@ -656,7 +657,7 @@ export function AdminAcademicResearchTab() {
                   <span className="rounded-lg bg-white/10 px-2.5 py-1">الحد الأدنى للمحكّمين: {data.program.minReviewersForPublish ?? 2}</span>
                   <span className="rounded-lg bg-white/10 px-2.5 py-1">تجديد الاعتماد: {data.program.renewalFeeUsd ?? data.program.accreditationFeeUsd}$</span>
                   <span className="rounded-lg bg-white/10 px-2.5 py-1">عتبة قبول التحكيم: {data.program.reviewAcceptanceThreshold ?? 30}/50</span>
-                  <span className="rounded-lg bg-white/10 px-2.5 py-1">تُضبط كلها من قواعد البرنامج</span>
+                  <a href="/?view=admin&tab=rules" className="rounded-lg bg-[#c9a227] px-2.5 py-1 font-black text-[#0f2b46] underline-offset-2 hover:underline">تُضبط كل المبالغ والمدد والعتبة من إعدادات قواعد القبول — افتحها هنا</a>
                 </div>
               )}
             </div>
@@ -922,6 +923,11 @@ export function AdminAcademicResearchTab() {
                         )}
                       </p>
                       <p className="text-xs leading-6 text-slate-600">{sub.abstract}</p>
+                      {sub.resubmission && (
+                        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold leading-6 text-amber-900">
+                          إعادة تقديم لبحث مرفوض «{sub.resubmission.resubmissionOfTitle}» — بيان التعديلات: {sub.resubmission.changeStatement}
+                        </p>
+                      )}
                       {sub.committeeNames && (
                         <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs font-bold text-[#0f2b46]">
                           أسماء لجنة التحكيم: {sub.committeeNames}
@@ -1085,6 +1091,11 @@ export function AdminAcademicResearchTab() {
                         )}
                       </p>
                       <p className="text-xs leading-6 text-slate-600">{sub.abstract}</p>
+                      {sub.resubmission && (
+                        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold leading-6 text-amber-900">
+                          إعادة تقديم لبحث مرفوض «{sub.resubmission.resubmissionOfTitle}» — بيان التعديلات: {sub.resubmission.changeStatement}
+                        </p>
+                      )}
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       <a href={`/api/admin/academic-research/files?kind=SUBMISSION&id=${encodeURIComponent(sub.id)}`} target="_blank" rel="noopener noreferrer">

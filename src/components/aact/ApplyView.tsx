@@ -331,6 +331,8 @@ export function ApplyView() {
   const [myAdmission, setMyAdmission] = useState<any | null>(null)
   const [myApplications, setMyApplications] = useState<any[]>([])
   const [applicationFee, setApplicationFee] = useState(30)
+  const [completionStatement, setCompletionStatement] = useState('')
+  const [resubmissionRequiredByServer, setResubmissionRequiredByServer] = useState(false)
 
   // المسودة تُقرأ في مُهيّئ الحالة لا في تأثير، حتى لا نستدعي setState
   // داخل التأثير (تحذير react-hooks/set-state-in-effect).
@@ -527,6 +529,11 @@ export function ApplyView() {
   const allDocsUploaded = missingRequiredDocs.length === 0
   const canSubmitStudentApplication = !user || user.role === 'STUDENT'
   const recentApplications = myApplications.slice(0, 5)
+  const latestResearcherApp = selectedProgram?.slug === 'academic-researcher-accreditation'
+    ? myApplications.find((a: any) => a.programSlug === 'academic-researcher-accreditation' && a.status !== 'ABANDONED') || null
+    : null
+  const rejectedResearcherApp = latestResearcherApp?.status === 'REJECTED' ? latestResearcherApp : null
+  const showCompletionStatement = Boolean(rejectedResearcherApp) || (resubmissionRequiredByServer && selectedProgram?.slug === 'academic-researcher-accreditation')
   const openStudentPayments = (invoiceNo?: string | null) => {
     navigate('dashboard', { tab: 'payments', invoice: invoiceNo || undefined })
   }
@@ -682,6 +689,10 @@ export function ApplyView() {
       toast({ title: 'المستندات غير مكتملة', description: `يرجى رفع: ${missing.map((m) => m.label).join('، ')}`, variant: 'destructive' })
       return
     }
+    if (showCompletionStatement && completionStatement.trim().length < 20) {
+      toast({ title: 'بيان الاستكمال مطلوب', description: 'طلبك السابق للباحث الأكاديمي مرفوض؛ اكتب بيان استكمال (20 حرفاً على الأقل) يوضح ما استكملته بناءً على سبب الرفض.', variant: 'destructive' })
+      return
+    }
     if (!acknowledged) {
       toast({ title: 'الإقرار مطلوب', description: 'يجب الموافقة على إقرار الطالب قبل تقديم الطلب', variant: 'destructive' })
       return
@@ -704,6 +715,7 @@ export function ApplyView() {
         }
       }
       if (isEquivalencyService && specializationProgramId) fd.append('specializationProgramId', specializationProgramId)
+      if (completionStatement.trim()) fd.append('completionStatement', completionStatement.trim())
       fd.append('acknowledged', 'true')
       fd.append('stagedUpload', 'true')
 
@@ -745,6 +757,7 @@ export function ApplyView() {
       }
       toast({ title: 'تم استلام الطلب', description: isServiceRequest ? 'تم تحويل طلب الخدمة للإدارة لتحديد المتطلبات والمتابعة' : 'سدد رسوم التقديم ليُحوَّل ملفك للإدارة للدراسة' })
     } catch (err: any) {
+      if (err?.data?.code === 'RESEARCHER_RESUBMISSION_STATEMENT_REQUIRED') setResubmissionRequiredByServer(true)
       if (err?.data?.missing?.length) setMissingDocs(err.data.missing)
       if (String(err?.message || '').includes('تسجيل الدخول')) setLoginPrompt(true)
       toast({ title: 'تعذر تقديم الطلب', description: err.message || 'حدث خطأ غير متوقع', variant: 'destructive' })
@@ -1082,7 +1095,7 @@ export function ApplyView() {
 
           {app.status === 'REJECTED' && (
             <div className="mt-5 rounded-2xl border border-red-200 bg-red-50 p-4 text-xs font-bold leading-6 text-red-700">
-              يمكنك التواصل مع الإدارة لمعرفة سبب القرار أو تقديم طلب جديد عند السماح بذلك.
+              {app.rejectionReason ? <>سبب الرفض: {app.rejectionReason} — يمكنك إعادة التقديم مع بيان استكمال من نموذج التقديم.</> : 'يمكنك التواصل مع الإدارة لمعرفة سبب القرار أو تقديم طلب جديد عند السماح بذلك.'}
             </div>
           )}
         </CardContent>
@@ -1507,6 +1520,15 @@ export function ApplyView() {
                     </div>
                   </section>
 
+                  {showCompletionStatement && (
+                    <div className="space-y-2 rounded-xl border-2 border-red-200 bg-red-50/60 p-4">
+                      <p className="text-xs font-black text-red-800">طلبك السابق للباحث الأكاديمي{rejectedResearcherApp ? ` (${rejectedResearcherApp.reference})` : ''} مرفوض، وإعادة التقديم مرتبطة به.</p>
+                      {rejectedResearcherApp?.rejectionReason && <p className="rounded-lg bg-white p-3 text-xs font-bold leading-6 text-red-700">سبب الرفض: {rejectedResearcherApp.rejectionReason}</p>}
+                      <Label htmlFor="ad-completion-statement">بيان الاستكمال بناءً على سبب الرفض *</Label>
+                      <Textarea id="ad-completion-statement" required className="min-h-20 bg-white" value={completionStatement} onChange={(e) => setCompletionStatement(e.target.value)} placeholder="مثال: أرفقت الشهادة المصدّقة المفقودة وحدّثت السيرة الذاتية بالبحوث المنشورة... (20 حرفاً على الأقل)" />
+                    </div>
+                  )}
+
                   <div className="space-y-2">
                     <Label htmlFor="ad-notes">ملاحظات إضافية</Label>
                     <Textarea id="ad-notes" className="min-h-20" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder={isServiceRequest ? 'اشرح الخدمة المطلوبة، الهدف، الملفات المتوفرة، وطريقة التواصل المفضلة...' : 'خبرات، تخصص دقيق، طريقة التواصل المفضلة...'} />
@@ -1568,6 +1590,16 @@ export function ApplyView() {
                     {tracked.studyModeLabel && <p className="mt-2 text-xs font-bold text-[#0f2b46]">آلية الدراسة: {tracked.studyModeLabel}{tracked.studyModeSwitchedAt ? ' (تم التحويل مجاناً)' : ''}</p>}
                     {tracked.supervisorName && <p className="mt-2 text-xs font-bold text-purple-600">المشرف الأكاديمي: {tracked.supervisorName}</p>}
                     {tracked.nextAction && <p className="mt-3 rounded-xl bg-white/70 p-3 text-xs font-bold leading-6 text-[#5c4d1a]">الخطوة التالية: {tracked.nextAction}</p>}
+                    {!tracked.publicTracking && tracked.status === 'REJECTED' && tracked.rejectionReason && (
+                      <div className="mt-3 space-y-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-bold leading-6 text-red-700">
+                        <p>سبب الرفض: {tracked.rejectionReason}</p>
+                        <Button type="button" size="sm" className="bg-[#0f2b46] text-xs font-extrabold text-[#f5f0e1] hover:bg-[#12365c]" onClick={() => {
+                          const prog = programs.find((x) => x.slug === tracked.programSlug)
+                          if (prog) { setForm((f) => ({ ...f, program: prog.titleAr })); setSelectedCategory(prog.category) }
+                          setActiveTab('apply')
+                        }}>إعادة تقديم طلب باحث أكاديمي مع بيان الاستكمال</Button>
+                      </div>
+                    )}
                     {!tracked.publicTracking && tracked.tuitionPlan && tracked.tuitionPlan.totalTuition > 0 && (
                       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#c9a227]/30 bg-white/90 p-3 text-xs font-bold text-[#0f2b46]">
                         <span>سعر البرنامج: {tracked.tuitionPlan.totalTuition}$ — المسدد: {tracked.tuitionPlan.paidTuition}$ — المتبقي: {tracked.tuitionPlan.remainingTuition}$</span>

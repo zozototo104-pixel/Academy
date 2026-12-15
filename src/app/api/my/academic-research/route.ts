@@ -5,13 +5,14 @@ import { audit, notify } from '@/lib/notify'
 import { createPaymentWithInvoiceNo } from '@/lib/settings'
 import { createHash } from 'crypto'
 import type { AcademicResearchSubmission } from '@prisma/client'
-import { deleteStoredFile, storeFileBuffer } from '@/lib/storage'
+import { deleteStoredFile, readStoredFile, storeFileBuffer } from '@/lib/storage'
 import { extractAdmissionDocumentReplacement } from '@/lib/admission-document-replacement'
 import {
   ACADEMIC_RESEARCHER_SLUG,
   applyResearcherRenewalTx,
   finishResearcherRenewal,
   effectiveResearcherStatus,
+  extractResearcherRejectionReason,
   getAcademicResearchRules,
   isResearcherAccreditationActive,
   sanitizeGoogleScholarUrl,
@@ -28,19 +29,6 @@ function cleanText(value: unknown, max = 300): string {
 
 function cleanLongText(value: unknown, max = 5000): string {
   return String(value || '').trim().slice(0, max)
-}
-
-function extractRejectionReason(notes: string | null | undefined): string | null {
-  const raw = String(notes || '').trim()
-  if (!raw) return null
-  const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean)
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const m = lines[i].match(/^سبب الرفض الإداري:\s*(.+)$/)
-    if (m?.[1]?.trim()) return m[1].trim()
-  }
-  // Only the reason the admin wrote for the researcher. Raw notes can carry
-  // internal blocks, so they are never a fallback.
-  return null
 }
 
 function sanitizeOwnInvoice(invoice: {
@@ -328,7 +316,7 @@ export async function GET() {
       id: app.id,
       reference: app.reference,
       status: app.status,
-      rejectionReason: app.status === 'REJECTED' ? extractRejectionReason(app.notes) : null,
+      rejectionReason: app.status === 'REJECTED' ? extractResearcherRejectionReason(app.notes) : null,
       documentReplacement: app.status === 'DOCUMENTS_NEED_REPLACEMENT'
         ? (() => {
             const request = extractAdmissionDocumentReplacement(app.notes)
@@ -688,6 +676,61 @@ export async function POST(req: NextRequest) {
         proofBuffer ? sha256(proofBuffer) : null,
       ]))}`
 
+      // Resubmission conditions, enforced here and not by the form: an
+      // explicit resubmission of a REJECTED paper needs a change statement
+      // and file bytes whose SHA-256 differs from the rejected stored file,
+      // and the exact rejected bytes are refused even with no link at all
+      // (same-size rejected files of this researcher are hashed). A changed
+      // file sent with no link is indistinguishable from a new paper, so the
+      // statement binds the resubmission flow itself. No schema column
+      // exists: the link/statement/hashes are claimed in Setting inside the
+      // creation transaction, the same durable pattern as the identity.
+      const fileSha256 = sha256(buffer)
+      const resubmissionOfId = cleanText(form.get('resubmissionOfId'), 80) || null
+      const changeStatement = cleanLongText(form.get('changeStatement'), 2000)
+      const storedSha256 = async (sub: { fileKey: string; storageProvider: string; mimeType: string }) => {
+        const read = await readStoredFile({ provider: sub.storageProvider, key: sub.fileKey, mimeType: sub.mimeType }).catch(() => null)
+        return read ? sha256(read.buffer) : null
+      }
+      let resubmission: { ofId: string; ofTitle: string; rejectedFileSha256: string } | null = null
+      if (resubmissionOfId) {
+        const rejected = await db.academicResearchSubmission.findUnique({ where: { id: resubmissionOfId } })
+        if (!rejected || rejected.userId !== user.id || rejected.status !== 'REJECTED') {
+          return NextResponse.json({ error: 'البحث المرفوض المرتبط بإعادة التقديم غير موجود أو لم يعد مرفوضاً؛ حدّث الصفحة.' }, { status: 409 })
+        }
+        if (changeStatement.length < 20) {
+          return NextResponse.json({
+            error: 'اكتب بيان تعديلات (20 حرفاً على الأقل) يوضح ما عدّلته بناءً على سبب الرفض قبل إعادة التقديم.',
+            code: 'RESEARCH_RESUBMISSION_STATEMENT_REQUIRED',
+          }, { status: 400 })
+        }
+        const rejectedSha = await storedSha256(rejected)
+        if (!rejectedSha) {
+          return NextResponse.json({ error: 'تعذر قراءة ملف البحث المرفوض للتحقق من اختلاف النسخة؛ تواصل مع الإدارة قبل إعادة التقديم.' }, { status: 409 })
+        }
+        if (rejectedSha === fileSha256) {
+          return NextResponse.json({
+            error: 'هذا هو ملف البحث المرفوض نفسه حرفياً؛ عدّل الملف بناءً على سبب الرفض ثم أعد التقديم.',
+            code: 'RESEARCH_RESUBMISSION_SAME_FILE',
+          }, { status: 400 })
+        }
+        resubmission = { ofId: rejected.id, ofTitle: rejected.title, rejectedFileSha256: rejectedSha }
+      } else {
+        const sameSizeRejected = await db.academicResearchSubmission.findMany({
+          where: { userId: user.id, status: 'REJECTED', size: buffer.byteLength },
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+        })
+        for (const rejected of sameSizeRejected) {
+          if (await storedSha256(rejected) === fileSha256) {
+            return NextResponse.json({
+              error: 'هذا هو ملف بحث مرفوض نفسه حرفياً؛ عدّله وقدّمه من زر «إعادة التقديم كبحث محدّث» مع بيان التعديلات.',
+              code: 'RESEARCH_RESUBMISSION_SAME_FILE',
+            }, { status: 400 })
+          }
+        }
+      }
+
       const stored = await storeFileBuffer({
         buffer,
         fileName: validFile.safeName,
@@ -750,6 +793,14 @@ export async function POST(req: NextRequest) {
             }
           }
 
+          if (resubmission) {
+            const fresh = await tx.academicResearchSubmission.findUnique({
+              where: { id: resubmission.ofId }, select: { userId: true, status: true },
+            })
+            if (!fresh || fresh.userId !== user.id || fresh.status !== 'REJECTED') {
+              throw Object.assign(new Error('RESEARCH_RESUBMISSION_STALE'), { status: 409 })
+            }
+          }
           let createdInvoice: { id: string; invoiceNo: string; amount: number } | null = null
           if (track === 'PEER_REVIEW' && feeCents > 0) {
             createdInvoice = await createPaymentWithInvoiceNo({
@@ -801,6 +852,20 @@ export async function POST(req: NextRequest) {
                   }),
             },
           })
+          if (resubmission) {
+            await tx.setting.create({
+              data: {
+                key: `RESEARCH_RESUBMISSION:${created.id}`,
+                value: JSON.stringify({
+                  resubmissionOfId: resubmission.ofId,
+                  resubmissionOfTitle: resubmission.ofTitle,
+                  changeStatement,
+                  fileSha256,
+                  rejectedFileSha256: resubmission.rejectedFileSha256,
+                }),
+              },
+            })
+          }
           await tx.setting.upsert({
             where: { key: identityKey },
             create: { key: identityKey, value: JSON.stringify({ submissionId: created.id, userId: user.id }) },
@@ -812,6 +877,9 @@ export async function POST(req: NextRequest) {
         // Nothing was saved, so this attempt's uploads must not linger.
         await deleteStoredFile(stored.key).catch(() => false)
         if (committeeProofStored) await deleteStoredFile(committeeProofStored.key).catch(() => false)
+        if ((error as { message?: string })?.message === 'RESEARCH_RESUBMISSION_STALE') {
+          return NextResponse.json({ error: 'تغيّرت حالة البحث المرفوض أثناء الإرسال؛ حدّث الصفحة قبل إعادة التقديم.' }, { status: 409 })
+        }
         throw error
       }
 

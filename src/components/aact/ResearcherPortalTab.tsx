@@ -140,6 +140,8 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
   const [committeeProofFile, setCommitteeProofFile] = useState<File | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [revisingId, setRevisingId] = useState<string | null>(null)
+  const [resubmissionOf, setResubmissionOf] = useState<{ id: string; title: string } | null>(null)
+  const [changeStatement, setChangeStatement] = useState('')
   const [revisionOpenId, setRevisionOpenId] = useState<string | null>(null)
   const [revisionDraft, setRevisionDraft] = useState<{
     title: string
@@ -245,6 +247,10 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
       toast({ title: 'يرجى إرفاق ملف البحث العلمي', variant: 'destructive' })
       return
     }
+    if (resubmissionOf && changeStatement.trim().length < 20) {
+      toast({ title: 'اكتب بيان تعديلات (20 حرفاً على الأقل) يوضح ما عدّلته بناءً على سبب الرفض', variant: 'destructive' })
+      return
+    }
     if (track === 'PUBLICATION' && (!declaredPeerReviewed || committeeNames.trim().length < 4)) {
       toast({ title: 'لطلب النشر يجب الإقرار بتحكيم البحث وذكر أسماء لجنة التحكيم', variant: 'destructive' })
       return
@@ -261,6 +267,10 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
       if (keywords.trim()) fd.append('keywords', keywords.trim())
       if (specialization.trim()) fd.append('specialization', specialization.trim())
       fd.append('file', paperFile)
+      if (resubmissionOf) {
+        fd.append('resubmissionOfId', resubmissionOf.id)
+        fd.append('changeStatement', changeStatement.trim())
+      }
       if (track === 'PUBLICATION') {
         fd.append('declaredPeerReviewed', 'true')
         fd.append('committeeNames', committeeNames.trim())
@@ -278,6 +288,8 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
       setDeclaredPeerReviewed(false)
       setCommitteeNames('')
       setCommitteeProofFile(null)
+      setResubmissionOf(null)
+      setChangeStatement('')
 
       if (json?.duplicate) {
         toast({
@@ -699,6 +711,18 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
             )}
 
             <form onSubmit={handleSubmitResearch} className="space-y-3">
+              {resubmissionOf && (
+                <div className="space-y-2 rounded-xl border-2 border-amber-200 bg-amber-50/70 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-black text-[#0f2b46]">إعادة تقديم البحث المرفوض «{resubmissionOf.title}» — يجب أن يختلف الملف عن المرفوض، والخادم يتحقق من بصمته.</p>
+                    <Button size="sm" type="button" variant="outline" className="h-7 text-[11px] font-bold" onClick={() => { setResubmissionOf(null); setChangeStatement('') }}>إلغاء الربط وتقديم بحث جديد</Button>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs font-black">بيان التعديلات بناءً على سبب الرفض *</Label>
+                    <Textarea rows={3} value={changeStatement} onChange={(e) => setChangeStatement(e.target.value)} placeholder="مثال: أعدت كتابة المنهجية، وأضفت مراجع 2024-2025، وصححت جداول النتائج... (20 حرفاً على الأقل)" required className="bg-white text-xs" />
+                  </div>
+                </div>
+              )}
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
                   <Label className="text-xs font-black">عنوان البحث *</Label>
@@ -857,6 +881,8 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
                           setKeywords(sub.keywords || '')
                           setSpecialization(sub.specialization || '')
                           if (sub.committeeNames) setCommitteeNames(sub.committeeNames)
+                          setResubmissionOf({ id: sub.id, title: sub.title })
+                          setChangeStatement('')
                           toast({ title: 'تم تعبئة بيانات البحث في نموذج الرفع أعلاه', description: 'عدّل الملاحظات المطلوبة وأرفق الملف المحدّث لإعادة التقديم.' })
                         }}
                         className="h-8 gap-1 border-[#0f2b46]/25 text-xs font-black text-[#0f2b46]"

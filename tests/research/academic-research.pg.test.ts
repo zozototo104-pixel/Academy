@@ -98,6 +98,8 @@ const waiversRoute = await import('../../src/app/api/admin/payments/waivers/rout
 const programRulesRoute = await import('../../src/app/api/admin/program-rules/route')
 const verifyCertRoute = await import('../../src/app/api/certificates/verify/route')
 const remindersCronRoute = await import('../../src/app/api/cron/academic-research-reminders/route')
+const w3cCertRoute = await import('../../src/app/api/verify/certificates/[token]/route')
+const admissionsRoute = await import('../../src/app/api/admissions/route')
 
 function jsonReq(path: string, method = 'GET', body?: unknown, extraHeaders?: Record<string, string>) {
   return new NextRequest(`http://localhost${path}`, {
@@ -1624,5 +1626,171 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     }))
     expect(renewRevokedExplicit.status).toBe(200)
     expect((await renewRevokedExplicit.json()).researcher.status).toBe('ACTIVE')
+  })
+
+  pgTest('bot notes: expired researcher certificate on every verify surface, cron mirror, renewal, rejection reason, and resubmission conditions', async () => {
+    const { activateAcademicResearcherFromAdmission } = await import('../../src/lib/academic-research')
+    const mkUser = async (suffix: string, name: string) => {
+      const u = await raw.user.create({ data: { email: `${tag}-${suffix}@example.test`, name, password: 'x', role: 'STUDENT', emailVerifiedAt: new Date() } })
+      extraUserIds.push(u.id)
+      return { id: u.id, name: u.name, email: u.email, role: u.role, emailVerifiedAt: u.emailVerifiedAt || new Date() }
+    }
+    const program = await ensureAcademicResearcherProgram(raw)
+    const researcherD = await mkUser('researcher-d', 'د. ليلى الباحثة')
+    const appD = await raw.admissionApplication.create({
+      data: { reference: `AACT-RES-D-${tag.slice(-6)}`, userId: researcherD.id, programId: program.id, program: program.titleAr,
+        fullName: researcherD.name, email: researcherD.email, phone: '+970599111222', country: 'فلسطين', education: 'PHD', status: 'APPROVED' },
+    })
+    const profD = await activateAcademicResearcherFromAdmission(raw, appD.id, adminUser)
+    expect(profD).not.toBeNull()
+    const certD = (await raw.academicResearcherProfile.findUnique({ where: { id: profD!.id }, include: { certificate: true } }))!.certificate!
+    const w3c = async () => {
+      const res = await w3cCertRoute.GET(jsonReq(`/api/verify/certificates/${certD.qrToken}`), { params: Promise.resolve({ token: certD.qrToken }) })
+      expect(res.status).toBe(200)
+      return res.json()
+    }
+    const verifySerial = async () => (await verifyCertRoute.GET(jsonReq(`/api/certificates/verify?serial=${encodeURIComponent(certD.serial)}`))).json()
+
+    // Valid, then expired by the clock alone (status still ACTIVE, flag still true).
+    expect((await w3c()).valid).toBe(true)
+    await raw.academicResearcherProfile.update({ where: { id: profD!.id }, data: { expiresAt: new Date(Date.now() - 86_400_000) } })
+    const expiredW3c = await w3c()
+    expect(expiredW3c.valid).toBe(false)
+    expect(expiredW3c.statusLabel).toContain('منتهية الصلاحية')
+    expect(expiredW3c.credential.credentialStatus.status).toBe('revoked')
+    expect((await verifySerial()).certificate.statusLabel).toContain('منتهية الصلاحية')
+
+    // Cron mirrors expiry into the stored rows, writing no revocation.
+    const oldSecret = process.env.CRON_SECRET
+    process.env.CRON_SECRET = 'qa-245e-dummy'
+    try {
+      const cron = await remindersCronRoute.GET(jsonReq('/api/cron/academic-research-reminders', 'GET', undefined, { authorization: 'Bearer qa-245e-dummy' }))
+      expect(cron.status).toBe(200)
+      expect((await cron.json()).expiredResearchers).toBeGreaterThanOrEqual(1)
+    } finally {
+      if (oldSecret === undefined) delete process.env.CRON_SECRET
+      else process.env.CRON_SECRET = oldSecret
+    }
+    expect((await raw.academicResearcherProfile.findUnique({ where: { id: profD!.id } }))!.status).toBe('EXPIRED')
+    const sweptCert = await raw.certificate.findUnique({ where: { id: certD.id } })
+    expect(sweptCert!.valid).toBe(false)
+    expect(sweptCert!.revokedAt).toBeNull()
+    // After the sweep it still reads expired, never revoked, on both routes.
+    expect((await w3c()).statusLabel).toContain('منتهية الصلاحية')
+    expect((await verifySerial()).certificate.statusLabel).toContain('منتهية الصلاحية')
+
+    // A paid renewal after expiry restores the flag and every surface.
+    actor = researcherD
+    const renewReq = await myResearchRoute.POST(jsonReq('/api/my/academic-research', 'POST', { action: 'REQUEST_RENEWAL' }))
+    expect([200, 201]).toContain(renewReq.status)
+    const renewInvoice = (await renewReq.json()).invoice
+    await raw.payment.update({ where: { id: renewInvoice.id }, data: { status: 'PAID', paidAt: new Date(), method: 'STRIPE' } })
+    await renewAcademicResearcherAfterPayment(raw, renewInvoice.id, adminUser)
+    expect((await raw.certificate.findUnique({ where: { id: certD.id } }))!.valid).toBe(true)
+    expect((await w3c()).valid).toBe(true)
+    expect((await verifySerial()).valid).toBe(true)
+
+    // Revoked is revoked, not expired.
+    actor = adminUser
+    const revoke = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'REVOKE_RESEARCHER', researcherId: profD!.id, reason: 'إلغاء موثّق لاختبار مسارات التحقق',
+    }))
+    expect(revoke.status).toBe(200)
+    const revokedW3c = await w3c()
+    expect(revokedW3c.valid).toBe(false)
+    expect(revokedW3c.statusLabel).toContain('ملغاة')
+    expect((await verifySerial()).certificate.statusLabel).toContain('ملغاة')
+    // Restore for the submission checks below.
+    const reinstate = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'RENEW_RESEARCHER', researcherId: profD!.id, allowReactivateRevoked: true,
+      reason: 'استعادة موثّقة بعد اختبار مسارات التحقق',
+    }))
+    expect(reinstate.status).toBe(200)
+    expect((await w3c()).valid).toBe(true)
+
+    // Rejected paper: same bytes refused linked and unlinked, no statement
+    // refused, changed bytes with a statement accepted and linked.
+    actor = researcherD
+    const paperFd = (content: string, extra: Record<string, string> = {}) => {
+      const fd = new FormData()
+      fd.append('action', 'SUBMIT_RESEARCH')
+      fd.append('track', 'PUBLICATION')
+      fd.append('title', `بحث شروط إعادة التقديم ${tag}`)
+      fd.append('abstract', 'ملخص علمي مفصل يتجاوز عشرين حرفاً لاختبار شروط إعادة التقديم.')
+      fd.append('declaredPeerReviewed', 'true')
+      fd.append('committeeNames', 'أ.د. محكّم أول، د. محكّمة ثانية')
+      fd.append('file', new File([Buffer.from(content, 'utf8')], 'resubmission.txt', { type: 'text/plain' }))
+      for (const [k, v] of Object.entries(extra)) fd.append(k, v)
+      return fd
+    }
+    const submitPaper = (fd: FormData) => myResearchRoute.POST(new NextRequest('http://localhost/api/my/academic-research', { method: 'POST', body: fd }))
+    const original = 'نص البحث الأصلي قبل الرفض مع منهجية ناقصة ومراجع قديمة.'
+    const first = await submitPaper(paperFd(original))
+    expect(first.status).toBe(201)
+    const rejectedId = (await first.json()).submission.id
+    await raw.academicResearchSubmission.update({ where: { id: rejectedId }, data: { status: 'REJECTED', decisionReason: 'المنهجية ناقصة والمراجع قديمة' } })
+    const statement = 'أعدت كتابة المنهجية كاملة وأضفت مراجع حديثة وصححت جداول النتائج.'
+    const sameLinked = await submitPaper(paperFd(original, { resubmissionOfId: rejectedId, changeStatement: statement }))
+    expect(sameLinked.status).toBe(400)
+    expect((await sameLinked.json()).code).toBe('RESEARCH_RESUBMISSION_SAME_FILE')
+    const sameUnlinked = await submitPaper(paperFd(original))
+    expect(sameUnlinked.status).toBe(400)
+    expect((await sameUnlinked.json()).code).toBe('RESEARCH_RESUBMISSION_SAME_FILE')
+    const changed = 'نص البحث المعدّل بعد الرفض: منهجية كاملة ومراجع 2024 و2025 وجداول مصححة.'
+    const noStatement = await submitPaper(paperFd(changed, { resubmissionOfId: rejectedId }))
+    expect(noStatement.status).toBe(400)
+    expect((await noStatement.json()).code).toBe('RESEARCH_RESUBMISSION_STATEMENT_REQUIRED')
+    const accepted = await submitPaper(paperFd(changed, { resubmissionOfId: rejectedId, changeStatement: statement }))
+    expect(accepted.status).toBe(201)
+    const acceptedId = (await accepted.json()).submission.id
+    const claim = await raw.setting.findUnique({ where: { key: `RESEARCH_RESUBMISSION:${acceptedId}` } })
+    expect(JSON.parse(claim!.value).resubmissionOfId).toBe(rejectedId)
+    expect(JSON.parse(claim!.value).changeStatement).toBe(statement)
+    expect(JSON.parse(claim!.value).fileSha256).not.toBe(JSON.parse(claim!.value).rejectedFileSha256)
+    await raw.setting.deleteMany({ where: { key: `RESEARCH_RESUBMISSION:${acceptedId}` } })
+
+    // Rejected researcher application: notification opens the researcher tab,
+    // the verified admissions payload carries the reason (public does not),
+    // and a new application needs a completion statement linked by the server.
+    const applicantE = await mkUser('applicant-e', 'سامر المتقدم الجديد')
+    const appE = await raw.admissionApplication.create({
+      data: { reference: `AACT-RES-E-${tag.slice(-6)}`, userId: applicantE.id, programId: program.id, program: program.titleAr,
+        fullName: applicantE.name, email: applicantE.email, phone: '+970599111333', country: 'فلسطين', education: 'MASTER', status: 'UNDER_REVIEW' },
+    })
+    actor = adminUser
+    const rejectE = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'REJECT_APPLICATION', admissionId: appE.id, reason: 'الشهادة المصدّقة مفقودة من المرفقات',
+    }))
+    expect(rejectE.status).toBe(200)
+    const notice = await raw.notification.findFirst({ where: { userId: applicantE.id, type: 'ACADEMIC_RESEARCH' }, orderBy: { createdAt: 'desc' } })
+    expect(notice!.link).toBe('/?view=dashboard&tab=researcher')
+    actor = researcherD
+    const publicTrack = await (await admissionsRoute.GET(jsonReq(`/api/admissions?ref=${encodeURIComponent(appE.reference)}`))).json()
+    expect(publicTrack.application.publicTracking).toBe(true)
+    expect(publicTrack.application.rejectionReason).toBeUndefined()
+    actor = applicantE
+    const mine = await (await admissionsRoute.GET(jsonReq('/api/admissions?mine=1'))).json()
+    expect(mine.applications.find((a: any) => a.id === appE.id).rejectionReason).toContain('الشهادة المصدّقة مفقودة')
+    const applyFd = (extra: Record<string, string> = {}) => {
+      const fd = new FormData()
+      const fields: Record<string, string> = {
+        fullName: applicantE.name, email: applicantE.email, phone: '+970599111333', country: 'فلسطين',
+        education: 'MASTER', program: program.titleAr, programId: program.id,
+        acknowledged: 'true', stagedUpload: 'true', ...extra,
+      }
+      for (const [k, v] of Object.entries(fields)) fd.append(k, v)
+      return fd
+    }
+    const blankAgain = await admissionsRoute.POST(new NextRequest('http://localhost/api/admissions', { method: 'POST', body: applyFd() }))
+    expect(blankAgain.status).toBe(400)
+    expect((await blankAgain.json()).code).toBe('RESEARCHER_RESUBMISSION_STATEMENT_REQUIRED')
+    const completed = await admissionsRoute.POST(new NextRequest('http://localhost/api/admissions', {
+      method: 'POST', body: applyFd({ completionStatement: 'أرفقت الشهادة المصدّقة المفقودة وحدّثت السيرة الذاتية بالبحوث.' }),
+    }))
+    expect(completed.status).toBe(200)
+    const newApp = await raw.admissionApplication.findUnique({ where: { reference: (await completed.json()).reference } })
+    expect(newApp!.notes).toContain(appE.reference)
+    expect(newApp!.notes).toContain('بيان الاستكمال')
+    expect(newApp!.notes).toContain('الشهادة المصدّقة المفقودة')
   })
 })

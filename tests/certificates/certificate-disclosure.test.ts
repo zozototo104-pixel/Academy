@@ -29,7 +29,9 @@ const CERT: any = {
   agentId: null,
 }
 
+let researcherProfile: any = null
 const db: any = {
+  academicResearcherProfile: { findUnique: async () => researcherProfile },
   certificate: {
     findFirst: async ({ where }: any) => {
       const ors = where?.OR || []
@@ -134,5 +136,47 @@ describe('verify page disclosure', () => {
     }
     const limitedTree = await pageTree(probeSerial)
     expect(limitedTree.includes('محاولات تحقق كثيرة')).toBe(true)
+  })
+})
+
+describe('annual researcher certificate clock', () => {
+  const asResearcher = async (profile: any, cert: any, run: () => Promise<void>) => {
+    const before = { ...CERT }
+    Object.assign(CERT, { type: 'ACADEMIC_RESEARCHER', valid: true, revokedAt: null, ...cert })
+    researcherProfile = profile
+    try { await run() } finally { Object.assign(CERT, before); researcherProfile = null }
+  }
+  const past = new Date(Date.now() - 86_400_000)
+  const future = new Date(Date.now() + 86_400_000)
+
+  test('expired by the clock alone, expired after the cron flag, valid again after renewal', async () => {
+    await asResearcher({ status: 'ACTIVE', expiresAt: past, revokedAt: null, deletedAt: null }, {}, async () => {
+      const { json } = await w3cBody(CERT.qrToken)
+      expect(json.valid).toBe(false)
+      expect(json.statusLabel).toContain('منتهية الصلاحية')
+      expect((await pageTree(CERT.qrToken)).includes('انتهت صلاحية الاعتماد السنوي')).toBe(true)
+    })
+    await asResearcher({ status: 'EXPIRED', expiresAt: past, revokedAt: null, deletedAt: null }, { valid: false }, async () => {
+      const { json } = await w3cBody(CERT.qrToken)
+      expect(json.valid).toBe(false)
+      expect(json.statusLabel).toContain('منتهية الصلاحية')
+      expect(json.statusLabel).not.toContain('ملغاة')
+    })
+    await asResearcher({ status: 'ACTIVE', expiresAt: future, revokedAt: null, deletedAt: null }, { valid: true }, async () => {
+      expect((await w3cBody(CERT.qrToken)).json.valid).toBe(true)
+      expect((await pageTree(CERT.qrToken)).includes('الشهادة صالحة ومسجلة')).toBe(true)
+    })
+  })
+
+  test('a real revocation stays revoked', async () => {
+    await asResearcher(
+      { status: 'REVOKED', expiresAt: future, revokedAt: past, deletedAt: null },
+      { valid: false, revokedAt: past },
+      async () => {
+        const { json } = await w3cBody(CERT.qrToken)
+        expect(json.valid).toBe(false)
+        expect(json.statusLabel).toContain('ملغاة')
+      },
+    )
   })
 })

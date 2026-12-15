@@ -189,6 +189,39 @@ export function isResearcherAccreditationActive(
   return effectiveResearcherStatus(profile, now) === 'ACTIVE'
 }
 
+// A researcher certificate's truth is the profile clock, not the stored
+// Certificate.valid flag alone: the cron mirrors expiry into that flag for
+// plain readers, but a certificate must already read expired before the
+// cron runs, must read expired (never revoked) after it, and must read
+// valid again the moment a renewal extends expiresAt. Only a real
+// revocation (revokedAt, or a revoked/deleted profile) is REVOKED; a bare
+// valid=false with no revokedAt is the cron's expiry mirror. Returns null
+// when no profile is linked, so callers keep their plain certificate rule.
+export function researcherCertificateState(
+  cert: { valid: boolean; revokedAt?: Date | string | null },
+  profile: { status: string; expiresAt: Date | string; revokedAt?: Date | string | null; deletedAt?: Date | string | null } | null | undefined,
+  now = new Date(),
+): 'VALID' | 'EXPIRED' | 'REVOKED' | null {
+  if (!profile) return null
+  if (cert.revokedAt) return 'REVOKED'
+  const eff = effectiveResearcherStatus(profile, now)
+  if (eff === 'REVOKED' || eff === 'DELETED') return 'REVOKED'
+  return eff === 'EXPIRED' ? 'EXPIRED' : 'VALID'
+}
+
+// Only the reason the admin wrote for the researcher. Raw admission notes
+// can carry internal blocks, so they are never a fallback.
+export function extractResearcherRejectionReason(notes: string | null | undefined): string | null {
+  const raw = String(notes || '').trim()
+  if (!raw) return null
+  const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean)
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = lines[i].match(/^سبب الرفض الإداري:\s*(.+)$/)
+    if (m?.[1]?.trim()) return m[1].trim()
+  }
+  return null
+}
+
 export async function ensureAcademicResearcherProgram(client: DbClient = db) {
   const existing = await client.program.findUnique({ where: { slug: ACADEMIC_RESEARCHER_SLUG } })
   if (existing) return existing

@@ -25,6 +25,7 @@ import { DEFERRED_STUDY_NOTICE } from '@/lib/learning-publication-policy'
 import { isHumanLecturerAdmission, parseStudentStudyMode, STUDENT_STUDY_MODES, studyModeLabelAr } from '@/lib/study-mode-choice'
 import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims } from '@/lib/learning-cohort-refund-claims'
 import { eligibleAiSelfStudyAdmissions } from '@/lib/learning-waiting-registration'
+import { ACADEMIC_RESEARCHER_SLUG, extractResearcherRejectionReason } from '@/lib/academic-research'
 
 // المستندات الرسمية الإلزامية وفق دليل إجراءات وشروط الالتحاق.
 // المصدر التنفيذي المشترك مع ApplyView موجود في src/lib/admission-required-documents.ts.
@@ -499,6 +500,36 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      // A rejected researcher application is not silently replaced by a
+      // blank new one: under the same email/program lock, the latest real
+      // application decides. If it is REJECTED, a completion statement is
+      // mandatory and the server itself stamps the rejected reference/id
+      // into the new record (no schema column exists, and the admin tab
+      // already shows notes). Other programs never reach this branch.
+      let researcherResubmissionNote: string | null = null
+      if (programRec.slug === ACADEMIC_RESEARCHER_SLUG) {
+        const latest = await tx.admissionApplication.findFirst({
+          where: {
+            programId: programRec.id,
+            status: { not: 'ABANDONED' },
+            OR: [...(owner?.id ? [{ userId: owner.id }] : []), { email: submittedEmail }],
+          },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: { id: true, reference: true, status: true },
+        })
+        if (latest?.status === 'REJECTED') {
+          const statement = String(fields.completionStatement || '').trim().slice(0, 2000)
+          if (statement.length < 20) {
+            throw NextResponse.json({
+              error: 'طلبك السابق للباحث الأكاديمي مرفوض؛ اكتب بيان استكمال (20 حرفاً على الأقل) يوضح ما استكملته أو عدّلته بناءً على سبب الرفض قبل إعادة التقديم.',
+              code: 'RESEARCHER_RESUBMISSION_STATEMENT_REQUIRED',
+              rejectedReference: latest.reference,
+            }, { status: 400 })
+          }
+          researcherResubmissionNote = `[إعادة تقديم طلب باحث مرفوض] الطلب المرفوض: ${latest.reference} (${latest.id})\nبيان الاستكمال: ${statement}`
+        }
+      }
+
       if (legacyDeferredStudy) {
         // The plan switch uses a serializable transaction that checks for
         // pending consents. Read it in this same serializable write so a
@@ -541,7 +572,7 @@ export async function POST(req: NextRequest) {
           initialStudyModeChoice: isServiceRequest ? null : studyModeChoice,
           specializationProgramId: specializationProgram?.id || null,
           documents: JSON.stringify(uniqueFiles.map((f) => f.docType)),
-          notes: notes?.trim() ? String(notes).slice(0, 2000) : null,
+          notes: [notes?.trim() ? String(notes).slice(0, 2000) : null, researcherResubmissionNote].filter(Boolean).join('\n') || null,
           acknowledged: true,
           acknowledgedAt: new Date(),
           userId: owner?.id || null,
@@ -906,6 +937,10 @@ export async function GET(req: NextRequest) {
       serviceWorkflow,
       cohortRegistration,
       status: app.status,
+      // Verified/owner payload only; serializePublic below never carries it.
+      rejectionReason: app.status === 'REJECTED' && app.programRef?.slug === ACADEMIC_RESEARCHER_SLUG
+        ? extractResearcherRejectionReason(app.notes)
+        : null,
       statusLabel: cohortRegistration === 'PLAN_DISABLED' ? 'بانتظار مراجعة التسجيل المؤجل'
         : cohortRegistration === 'RESERVED' ? 'مقعد انتظار — بانتظار إطلاق الدفعة'
         : cohortRegistration === 'WAITING_PREPARATION' && app.status === 'AWAITING_TUITION' ? 'بانتظار تجهيز المسار البشري وإطلاق الدفعة'

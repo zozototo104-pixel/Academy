@@ -55,6 +55,7 @@ export async function GET(request: NextRequest) {
   let uncertainReviewerReminders = 0
   let reconciledReviewerReminders = 0
   let sentOverdueAlerts = 0
+  let expiredResearchers = 0
 
   const token = crypto.randomUUID()
   let owned = false
@@ -71,6 +72,35 @@ export async function GET(request: NextRequest) {
     const deadline = now.getTime() + 50_000
     const mailer = await import('@/lib/mailer')
     const reviewerDeliveryLedger = createCertificateNoticeLedger(db)
+
+    // Mirror elapsed annual accreditations into the stored rows so plain
+    // Certificate.valid readers agree with the clock. Verification never
+    // waits for this sweep (it reads expiresAt itself), expiry writes no
+    // revokedAt/reason, and every renewal path restores valid=true in the
+    // same transaction that extends expiresAt. Each profile is rechecked
+    // under its row lock, so a renewal racing the sweep is never invalidated.
+    const elapsed = batches(page => db.academicResearcherProfile.findMany({
+      where: { status: 'ACTIVE', revokedAt: null, deletedAt: null, expiresAt: { lte: now } },
+      select: { id: true },
+      orderBy: [{ expiresAt: 'asc' }, { id: 'asc' }],
+      ...page,
+    }), Math.min(deadline, Date.now() + 12_000))
+    for await (const row of elapsed) {
+      const swept = await db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "AcademicResearcherProfile" WHERE id = ${row.id} FOR UPDATE`
+        const fresh = await tx.academicResearcherProfile.findUnique({ where: { id: row.id } })
+        if (!fresh || fresh.status !== 'ACTIVE' || fresh.revokedAt || fresh.deletedAt || fresh.expiresAt.getTime() > Date.now()) return false
+        await tx.academicResearcherProfile.update({ where: { id: fresh.id }, data: { status: 'EXPIRED' } })
+        if (fresh.certificateId) {
+          await tx.certificate.updateMany({
+            where: { id: fresh.certificateId, type: 'ACADEMIC_RESEARCHER', revokedAt: null },
+            data: { valid: false },
+          })
+        }
+        return true
+      })
+      if (swept) expiredResearchers += 1
+    }
 
     // Recheck the exact cycle just before delivery and again when recording it.
     for (const field of ['renewalReminder7dSentAt', 'renewalReminder30dSentAt'] as const) {
@@ -214,6 +244,7 @@ export async function GET(request: NextRequest) {
       uncertainReviewerReminders,
       reconciledReviewerReminders,
       sentOverdueAlerts,
+      expiredResearchers,
     })
   } catch (error) {
     console.error('academic-research-reminders cron error:', error)

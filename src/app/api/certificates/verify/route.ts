@@ -5,6 +5,7 @@ import { academicProfileFromRules, buildAcademicProgramProfile } from '@/lib/pro
 import { enforceDatabaseApiRateLimit } from '@/lib/rate-limit'
 import { certificateCredentialUrl, certificateVerificationUrl } from '@/lib/w3c/certificate-credential'
 import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
+import { researcherCertificateState } from '@/lib/academic-research'
 
 function toIso(value?: Date | string | null): string | null {
   if (!value) return null
@@ -305,12 +306,16 @@ async function buildVerifyPayload(cert: any, verificationMode: 'QR_TOKEN' | 'SER
   const researcherProfile = cert.type === 'ACADEMIC_RESEARCHER' && cert.id
     ? await db.academicResearcherProfile.findUnique({
         where: { certificateId: cert.id },
-        select: { slug: true, status: true, expiresAt: true, specialization: true, titleAr: true },
+        select: { slug: true, status: true, expiresAt: true, revokedAt: true, deletedAt: true, specialization: true, titleAr: true },
       }).catch(() => null)
     : null
   const revokedAt = toIso(cert.revokedAt)
-  const isRevoked = !cert.valid || !!revokedAt || researcherProfile?.status === 'REVOKED' || researcherProfile?.status === 'DELETED'
-  const isExpired = Boolean(researcherProfile && !isRevoked && (researcherProfile.status === 'EXPIRED' || new Date(researcherProfile.expiresAt).getTime() <= Date.now()))
+  // The profile clock decides a researcher certificate: the cron mirrors
+  // expiry into Certificate.valid=false (no revokedAt), and that must read
+  // expired here, never revoked, and valid again after a renewal.
+  const researcherState = researcherCertificateState(cert, researcherProfile)
+  const isRevoked = researcherState ? researcherState === 'REVOKED' : !cert.valid || !!revokedAt
+  const isExpired = researcherState === 'EXPIRED'
   const effectiveValid = !isRevoked && !isExpired && eligibility.ok
   const academicProfile = includeDetails && effectiveValid ? await buildCertificateAcademicProfile(cert) : null
   const academicRecord = includeDetails && effectiveValid ? await buildCertificateAcademicRecord(cert) : null
