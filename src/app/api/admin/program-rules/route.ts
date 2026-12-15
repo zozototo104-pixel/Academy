@@ -415,6 +415,9 @@ export async function PUT(req: NextRequest) {
       if (r.annualValidityMonths !== undefined && r.annualValidityMonths !== null && Number.isFinite(Number(r.annualValidityMonths))) {
         clean.annualValidityMonths = Math.max(1, Math.min(60, Math.round(Number(r.annualValidityMonths))))
       }
+      if (r.minReviewersForPublish !== undefined && r.minReviewersForPublish !== null && Number.isFinite(Number(r.minReviewersForPublish))) {
+        clean.minReviewersForPublish = Math.max(1, Math.min(5, Math.round(Number(r.minReviewersForPublish))))
+      }
       const academicProfile = normalizeAcademicProfileOverride(r.academicProfile)
       if (academicProfile) clean.academicProfile = academicProfile
       data.admissionRules = JSON.parse(JSON.stringify(clean))

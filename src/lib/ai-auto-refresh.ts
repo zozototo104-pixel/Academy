@@ -263,6 +263,7 @@ export interface TaskPreflightInput {
   candidates: AutoCandidate[] // Already filtered by paid/quota/verifier constraints.
   callModel: ProbeCallFn
   claim?: (purpose: string) => Promise<boolean>
+  keyScopeForProvider?: (provider: string) => string | undefined
   nowMs?: number
   timeoutMs?: number
 }
@@ -312,6 +313,7 @@ export async function preflightAutoCandidatesForTask(input: TaskPreflightInput):
   const verdicts = await Promise.all(chosen.map(async ({ provider, model }): Promise<PreflightVerdict> => {
     const started = Date.now()
     let timer: ReturnType<typeof setTimeout> | undefined
+    const keyScope = input.keyScopeForProvider?.(provider)
     try {
       const result = await Promise.race([
         input.callModel({ ...probe, provider, model }),
@@ -319,11 +321,11 @@ export async function preflightAutoCandidatesForTask(input: TaskPreflightInput):
       ])
       const pass = evaluateProbeResponse(probe.kind, result, probe).pass
       const state = result.ok ? (pass ? 'READY' : undefined) : failureState(result.status, result.error) || 'UNAVAILABLE'
-      if (state) await saveVerdict(input.store, { provider, model }, verdict(state, 'probe', nowMs, result.retryAt ? result.retryAt - nowMs : undefined))
+      if (state) await saveVerdict(input.store, { provider, model, keyScope }, verdict(state, 'probe', nowMs, result.retryAt ? result.retryAt - nowMs : undefined))
       return { provider, model, pass, available: result.ok, latencyMs: Date.now() - started }
     } catch (error) {
       const state = failureState(undefined, String(error)) || 'UNAVAILABLE'
-      await saveVerdict(input.store, { provider, model }, verdict(state, 'probe', nowMs))
+      await saveVerdict(input.store, { provider, model, keyScope }, verdict(state, 'probe', nowMs))
       return { provider, model, pass: false, available: false, latencyMs: Date.now() - started }
     } finally { if (timer) clearTimeout(timer) }
   }))
@@ -600,13 +602,14 @@ export async function runAutoRefresh(input: RunAutoRefreshInput): Promise<RunAut
     // Synthetic calls need explicit free eligibility. Unpriced routes learn
     // from real authorized tasks and never become "free" by passing a test.
     const probePool = result.models.filter(model => policy(model, catalogCapabilities[model]) === 'free')
-    const records = await loadVerdicts(store, probePool.map(model => ({ provider, model })), nowMs)
+    const keyScope = await import('./text-ai').then((m) => m.textAiProviderKeyScope?.(provider)).catch(() => undefined)
+    const records = await loadVerdicts(store, probePool.map(model => ({ provider, model, keyScope })), nowMs)
     const cursorKey = `${AI_AUTO_PROBE_CURSOR_KEY_PREFIX}${provider}`
     const oldCursor = Number((await store.read([cursorKey]))[cursorKey]) || 0
     const size = probePool.length || 1
     const start = ((oldCursor % size) + size) % size
     const rotated = [...probePool.slice(start), ...probePool.slice(0, start)]
-      .filter(model => !records.has(readinessKey({ provider, model })))
+      .filter(model => !records.has(readinessKey({ provider, model, keyScope })))
     const probeRun = await runCapabilityProbes({
       provider,
       models: rotated,
@@ -626,7 +629,7 @@ export async function runAutoRefresh(input: RunAutoRefreshInput): Promise<RunAut
       // an image-specific error into a general subscription block.
       const textCheck = checks.find(probe => probe.kind === 'json')
       const state = textCheck?.readiness || (checks.some(probe => probe.pass) ? 'READY' : undefined)
-      if (state) await saveVerdict(store, { provider, model }, verdict(state, 'probe', nowMs, textCheck?.retryAt ? textCheck.retryAt - nowMs : undefined))
+      if (state) await saveVerdict(store, { provider, model, keyScope }, verdict(state, 'probe', nowMs, textCheck?.retryAt ? textCheck.retryAt - nowMs : undefined))
     }
     if (Object.keys(probeRun.capabilityUpdates).length) {
       const previousRaw = (await store.read([probeCapabilityKey(provider)]))[probeCapabilityKey(provider)] || ''

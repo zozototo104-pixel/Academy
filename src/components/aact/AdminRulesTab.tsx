@@ -111,6 +111,7 @@ interface Rules {
   standardReviewDays?: number
   fastTrackReviewDays?: number
   annualValidityMonths?: number
+  minReviewersForPublish?: number
 }
 
 // الوثائق الابتدائية للوكالة والاعتماد — تُستبدل بما يُحفظ في قواعد
@@ -1470,6 +1471,20 @@ export function AdminRulesTab() {
                           value={draft.fastTrackReviewDays ?? 5}
                           onChange={(e) => setDraft({ ...draft, fastTrackReviewDays: e.target.value === '' ? undefined : Number(e.target.value) })}
                         />
+                      </div>
+                      <div>
+                        <label className="mb-1.5 block text-xs font-black text-[#0f2b46]">الحد الأدنى للمحكّمين الموافقين قبل النشر</label>
+                        <Input
+                          type="number"
+                          dir="ltr"
+                          min={1}
+                          max={5}
+                          step={1}
+                          className="h-9 bg-white text-xs font-bold"
+                          value={draft.minReviewersForPublish ?? 2}
+                          onChange={(e) => setDraft({ ...draft, minReviewersForPublish: e.target.value === '' ? undefined : Number(e.target.value) })}
+                        />
+                        <p className="mt-1 text-[10px] text-slate-500">الافتراضي محكّمان اثنان (2)؛ لا يُسمح بنشر بحث محكّم قبل موافقة هذا العدد على النسخة الحالية.</p>
                       </div>
                     </div>
                   </div>

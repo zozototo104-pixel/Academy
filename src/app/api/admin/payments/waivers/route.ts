@@ -265,9 +265,10 @@ async function grantQuote(paymentId: string, policyId: string): Promise<GrantQuo
       ],
       waiverType: { in: ['FULL_SCHOLARSHIP', 'PARTIAL_TUITION'] },
       payment: { is: {
-        // Accreditation codes live on agent-linked payments; they never
-        // count as a student scholarship.
+        // Accreditation & academic researcher codes are separate domains;
+        // they never count as a student study scholarship.
         agentId: null,
+        purpose: { in: ['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT'] },
         OR: [{ userId: studentUserId }, { admission: { is: { userId: studentUserId } } }],
       } },
     },
@@ -283,6 +284,7 @@ async function grantQuote(paymentId: string, policyId: string): Promise<GrantQuo
       where: {
         userId: studentUserId,
         agentId: null,
+        accreditationType: null,
         status: { in: ['ISSUING', 'ISSUED', 'APPROVED', 'INCOMPLETE'] },
         definition: { is: { coverage: { in: ['TUITION', 'BOTH'] } } },
       },
@@ -510,11 +512,21 @@ async function grantResearcherQuote(payment: any, policy: GrantPolicy): Promise<
 
   const basePaymentCents = amountCents(payment)
   if (basePaymentCents <= 0) throw grantError('لا توجد رسوم متبقية قابلة للإعفاء')
+  if (Number(payment.waivedAmountCents || 0) > 0 || Number(payment.waivedAmount || 0) > 0) {
+    throw grantError('تم تطبيق منحة أو إعفاء مسبق على هذه الفاتورة؛ لا يُسمح بتكرار منحة أخرى فوق نفس الفاتورة')
+  }
   const paymentIds = [payment.id]
-  const pending = await db.paymentWaiverCode.count({
-    where: { paymentId: { in: paymentIds }, status: { in: ['ISSUED', 'VERIFIED'] } },
+  const existingCode = await db.paymentWaiverCode.findFirst({
+    where: { paymentId: { in: paymentIds }, status: { in: ['ISSUED', 'VERIFIED', 'APPROVED'] } },
+    select: { status: true },
   })
-  if (pending) throw grantError('يوجد كود إعفاء نشط مرتبط بالفاتورة؛ أوقف الإصدار حتى تُحسم الأكواد السابقة')
+  if (existingCode) {
+    throw grantError(
+      existingCode.status === 'APPROVED'
+        ? 'تم تطبيق منحة أو إعفاء مسبق على هذه الفاتورة؛ لا يُسمح بتكرار منحة أخرى فوق نفس الفاتورة'
+        : 'يوجد كود إعفاء نشط مرتبط بالفاتورة؛ أوقف الإصدار حتى تُحسم الأكواد السابقة',
+    )
+  }
 
   const grantCents = policy.valueMode === 'FULL' ? basePaymentCents
     : policy.valueMode === 'PERCENT' ? percentageGrantCents(basePaymentCents, policy.value)
@@ -1028,6 +1040,7 @@ async function reserveGrantOperation(quote: GrantQuote, adminId: string) {
         where: {
           userId: quote.userId,
           agentId: null,
+          accreditationType: null,
           status: { in: ['ISSUING', 'ISSUED', 'APPROVED', 'INCOMPLETE'] },
           definition: { is: { coverage: { in: ['TUITION', 'BOTH'] } } },
         },
@@ -1041,7 +1054,13 @@ async function reserveGrantOperation(quote: GrantQuote, adminId: string) {
             { status: { in: ['ISSUED', 'VERIFIED'] }, expiresAt: { gt: new Date() } },
           ],
           waiverType: { in: ['PARTIAL_TUITION', 'FULL_SCHOLARSHIP'] },
-          payment: { is: { agentId: null, OR: [{ userId: quote.userId }, { admission: { is: { userId: quote.userId } } }] } },
+          payment: {
+            is: {
+              agentId: null,
+              purpose: { in: ['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT'] },
+              OR: [{ userId: quote.userId }, { admission: { is: { userId: quote.userId } } }],
+            },
+          },
         },
         select: { id: true },
       })
@@ -1199,15 +1218,25 @@ async function reserveResearcherGrantOperation(quote: GrantQuote, adminId: strin
     }
     const invoice = await tx.payment.findUnique({
       where: { id: quote.paymentId },
-      select: { id: true, status: true, purpose: true, amount: true, amountCents: true },
+      select: { id: true, status: true, purpose: true, amount: true, amountCents: true, waivedAmount: true, waivedAmountCents: true },
     })
     if (!invoice || invoice.status !== 'UNPAID' || amountCents(invoice) !== quote.invoiceBaseCents) {
       throw grantError('تغيرت الفاتورة؛ أعد معاينة المنحة قبل الإصدار')
     }
-    const pending = await tx.paymentWaiverCode.count({
-      where: { paymentId: invoice.id, status: { in: ['ISSUED', 'VERIFIED'] } },
+    if (Number(invoice.waivedAmountCents || 0) > 0 || Number(invoice.waivedAmount || 0) > 0) {
+      throw grantError('تم تطبيق منحة أو إعفاء مسبق على هذه الفاتورة؛ لا يُسمح بتكرار منحة أخرى فوق نفس الفاتورة')
+    }
+    const existingCode = await tx.paymentWaiverCode.findFirst({
+      where: { paymentId: invoice.id, status: { in: ['ISSUED', 'VERIFIED', 'APPROVED'] } },
+      select: { status: true },
     })
-    if (pending) throw grantError('يوجد كود إعفاء نشط مرتبط بالفاتورة')
+    if (existingCode) {
+      throw grantError(
+        existingCode.status === 'APPROVED'
+          ? 'تم تطبيق منحة أو إعفاء مسبق على هذه الفاتورة؛ لا يُسمح بتكرار منحة أخرى فوق نفس الفاتورة'
+          : 'يوجد كود إعفاء نشط مرتبط بالفاتورة',
+      )
+    }
     return tx.scholarshipGrantOperation.create({
       data: {
         definitionId: definition.id,

@@ -12,6 +12,7 @@ export const DEFAULT_FAST_TRACK_REVIEW_FEE_USD = 200
 export const DEFAULT_STANDARD_REVIEW_DAYS = 14
 export const DEFAULT_FAST_TRACK_REVIEW_DAYS = 5
 export const DEFAULT_RESEARCHER_VALIDITY_MONTHS = 12
+export const DEFAULT_MIN_REVIEWERS_FOR_PUBLISH = 2
 export const MAX_RESEARCH_FILE_BYTES = 25 * 1024 * 1024 // 25 MB
 export const MAX_ID_CARD_FILE_BYTES = 15 * 1024 * 1024 // 15 MB
 
@@ -195,6 +196,7 @@ export async function ensureAcademicResearcherProgram(client: DbClient = db) {
     standardReviewDays: DEFAULT_STANDARD_REVIEW_DAYS,
     fastTrackReviewDays: DEFAULT_FAST_TRACK_REVIEW_DAYS,
     annualValidityMonths: DEFAULT_RESEARCHER_VALIDITY_MONTHS,
+    minReviewersForPublish: DEFAULT_MIN_REVIEWERS_FOR_PUBLISH,
   }
 
   return client.program.create({
@@ -241,6 +243,10 @@ export async function getAcademicResearchRules(client: DbClient = db) {
   const annualValidityMonths = Number.isFinite(validityRaw) && validityRaw >= 1 && validityRaw <= 60
     ? Math.round(validityRaw)
     : DEFAULT_RESEARCHER_VALIDITY_MONTHS
+  const minReviewersRaw = Number(raw.minReviewersForPublish)
+  const minReviewersForPublish = Number.isFinite(minReviewersRaw) && minReviewersRaw >= 1 && minReviewersRaw <= 5
+    ? Math.round(minReviewersRaw)
+    : DEFAULT_MIN_REVIEWERS_FOR_PUBLISH
   const accreditationFeeUsd = program.price != null && Number.isFinite(Number(program.price)) && Number(program.price) >= 0
     ? Math.round(Number(program.price) * 100) / 100
     : DEFAULT_RESEARCHER_ACCREDITATION_FEE_USD
@@ -255,6 +261,7 @@ export async function getAcademicResearchRules(client: DbClient = db) {
     standardReviewDays,
     fastTrackReviewDays,
     annualValidityMonths,
+    minReviewersForPublish,
   }
 }
 
@@ -499,6 +506,7 @@ export type PeerReviewReadinessCode =
   | 'NO_CURRENT_VERSION_REVIEWERS'
   | 'CURRENT_VERSION_REVIEW_INCOMPLETE'
   | 'CURRENT_VERSION_NOT_APPROVED'
+  | 'INSUFFICIENT_APPROVED_REVIEWERS'
   | 'READY_TO_PUBLISH'
   | 'DECISION_CLOSED'
 
@@ -507,6 +515,7 @@ export interface PeerReviewReadiness {
   code: PeerReviewReadinessCode
   reason: string
   currentRevision: number
+  minReviewersRequired: number
   currentActiveAssignmentsCount: number
   currentPendingCount: number
   currentSubmittedCount: number
@@ -542,14 +551,17 @@ export function evaluatePeerReviewReadiness(
     submissionRevision?: number | null
     reviewedFileKey?: string | null
   }>,
+  minReviewersRequired = DEFAULT_MIN_REVIEWERS_FOR_PUBLISH,
 ): PeerReviewReadiness {
   const rev = submission.revisionNumber || 1
+  const minRequired = Math.max(1, Math.min(5, Math.round(Number(minReviewersRequired) || DEFAULT_MIN_REVIEWERS_FOR_PUBLISH)))
   if (submission.track !== 'PEER_REVIEW') {
     return {
       canPublish: true,
       code: 'NOT_PEER_REVIEW_TRACK',
       reason: 'مسار نشر مباشر لبحث محكّم مسبقاً',
       currentRevision: rev,
+      minReviewersRequired: 0,
       currentActiveAssignmentsCount: 0,
       currentPendingCount: 0,
       currentSubmittedCount: 0,
@@ -575,6 +587,7 @@ export function evaluatePeerReviewReadiness(
 
   const base = {
     currentRevision: rev,
+    minReviewersRequired: minRequired,
     currentActiveAssignmentsCount: currentActive.length,
     currentPendingCount: currentPending.length,
     currentSubmittedCount: currentSubmitted.length,
@@ -635,6 +648,15 @@ export function evaluatePeerReviewReadiness(
       canPublish: false,
       code: 'CURRENT_VERSION_NOT_APPROVED',
       reason: `لا يمكن نشر النسخة الحالية (#${rev}) لعدم اكتمال توصية القبول من المحكّمين (توجد توصية بتعديلات أو رفض)`,
+    }
+  }
+
+  if (currentApproved.length < minRequired) {
+    return {
+      ...base,
+      canPublish: false,
+      code: 'INSUFFICIENT_APPROVED_REVIEWERS',
+      reason: `يلزم اكتمال موافقة ${minRequired} محكّمين على الأقل للنسخة الحالية (#${rev}) قبل النشر — المكتمل حالياً: ${currentApproved.length} من ${minRequired}`,
     }
   }
 
@@ -767,6 +789,21 @@ export function sanitizeGoogleScholarUrl(value: unknown): string | null {
   }
 }
 
+// ===== كشف تضارب المصالح للمحكّم (منع تحكيم الباحث لبحثه) =====
+
+export function isReviewerConflictedWithAuthor(
+  reviewer: { userId?: string | null; email?: string | null },
+  author: { userId?: string | null; emails?: Array<string | null | undefined> },
+): boolean {
+  if (reviewer.userId && author.userId && reviewer.userId === author.userId) return true
+  const revEmail = String(reviewer.email || '').trim().toLowerCase()
+  if (!revEmail) return false
+  for (const candidate of author.emails || []) {
+    if (String(candidate || '').trim().toLowerCase() === revEmail) return true
+  }
+  return false
+}
+
 // ===== تجديد الاعتماد السنوي بعد تسوية فاتورة التجديد الذاتي =====
 
 export async function renewAcademicResearcherAfterPayment(
@@ -796,10 +833,41 @@ export async function applyResearcherRenewalTx(
     where: { userId: payment.userId },
     include: { user: { select: { email: true } } },
   })
-  if (!profile || profile.status === 'DELETED' || profile.status === 'REVOKED') return null
+  if (!profile) return null
   await tx.$queryRaw`SELECT id FROM "AcademicResearcherProfile" WHERE id = ${profile.id} FOR UPDATE`
   const fresh = await tx.academicResearcherProfile.findUnique({ where: { id: profile.id } })
-  if (!fresh || fresh.status === 'DELETED' || fresh.status === 'REVOKED') return null
+  if (!fresh) return null
+
+  if (fresh.status === 'DELETED' || fresh.status === 'REVOKED') {
+    const blockedKey = `RESEARCHER_RENEWAL_BLOCKED_ALERT:${payment.id}`
+    const alertClaimed = await tx.$queryRaw<Array<{ key: string }>>`
+      INSERT INTO "Setting" ("key", "value", "updatedAt")
+      VALUES (${blockedKey}, ${JSON.stringify({ profileId: fresh.id, status: fresh.status, invoiceNo: payment.invoiceNo, at: now.toISOString() })}, ${now})
+      ON CONFLICT ("key") DO NOTHING
+      RETURNING "key"
+    `
+    if (alertClaimed.length > 0) {
+      await tx.auditLog.create({
+        data: {
+          actorId: actor?.id || null,
+          actorName: actor?.name || 'System',
+          action: 'RESEARCHER_RENEWAL_BLOCKED_STATUS',
+          entity: 'AcademicResearcherProfile',
+          entityId: fresh.id,
+          details: `تعذر تطبيق فاتورة التجديد ${payment.invoiceNo} لأن حالة ملف الباحث ${fresh.fullName} هي ${fresh.status} — يتطلب مراجعة الإدارة`,
+        },
+      })
+    }
+    return {
+      blocked: true as const,
+      shouldNotifyAdmin: alertClaimed.length > 0,
+      profileId: fresh.id,
+      fullName: fresh.fullName,
+      status: fresh.status,
+      invoiceNo: payment.invoiceNo,
+      newlyRenewed: false as const,
+    }
+  }
 
   if (payment.admissionId && payment.admissionId !== fresh.admissionId) return null
   // Atomic single-use claim on this payment inside the exact same DB transaction as the extension.
@@ -811,7 +879,7 @@ export async function applyResearcherRenewalTx(
     RETURNING "key"
   `
   if (claimed.length === 0) {
-    return { profile: fresh, email: profile.user.email, invoiceNo: payment.invoiceNo, newlyRenewed: false }
+    return { blocked: false as const, profile: fresh, email: profile.user.email, invoiceNo: payment.invoiceNo, newlyRenewed: false }
   }
 
   // Legacy compatibility guard for renewals recorded before the Setting claim existed.
@@ -824,7 +892,7 @@ export async function applyResearcherRenewalTx(
     select: { id: true },
   })
   if (alreadyLogged) {
-    return { profile: fresh, email: profile.user.email, invoiceNo: payment.invoiceNo, newlyRenewed: false }
+    return { blocked: false as const, profile: fresh, email: profile.user.email, invoiceNo: payment.invoiceNo, newlyRenewed: false }
   }
 
   const baseDate = fresh.expiresAt > now ? fresh.expiresAt : now
@@ -856,11 +924,26 @@ export async function applyResearcherRenewalTx(
       details: `${updated.fullName} — فاتورة ${payment.invoiceNo} — صلاحية حتى ${nextStr}`,
     },
   })
-  return { profile: updated, email: profile.user.email, invoiceNo: payment.invoiceNo, newlyRenewed: true }
+  return { blocked: false as const, profile: updated, email: profile.user.email, invoiceNo: payment.invoiceNo, newlyRenewed: true }
 }
 
 export async function finishResearcherRenewal(renewed: Awaited<ReturnType<typeof applyResearcherRenewalTx>>) {
   if (!renewed) return null
+  if ('blocked' in renewed && renewed.blocked) {
+    if (renewed.shouldNotifyAdmin) {
+      const admins = await db.user.findMany({ where: { role: 'ADMIN' }, select: { id: true } }).catch(() => [])
+      for (const admin of admins) {
+        await notify(
+          admin.id,
+          'ACADEMIC_RESEARCH',
+          'تنبيه: فاتورة تجديد مسوّاة لملف باحث ملغى أو محذوف',
+          `تمت تسوية فاتورة التجديد (${renewed.invoiceNo}) للباحث ${renewed.fullName}، لكن لم يُمدّد الاعتماد لأن حالة الملف (${renewed.status}). يرجى مراجعة الحالة المالية والإدارية.`,
+          '/?view=admin&tab=academic-research',
+        ).catch(() => {})
+      }
+    }
+    return null
+  }
   if (renewed.newlyRenewed) {
     const nextStr = renewed.profile.expiresAt.toISOString().slice(0, 10)
     await notify(
@@ -879,17 +962,90 @@ export async function finishResearcherRenewal(renewed: Awaited<ReturnType<typeof
   return renewed.profile
 }
 
-// ===== الفحص المبدئي الذكي للإدارة قبل تعيين المحكّمين (اختياري وعند الطلب فقط) =====
+// ===== إعادة تفعيل / إصلاح الأثر بعد تسوية فاتورة باحث أو تحكيم أو تجديد =====
+
+export async function retryResearcherPaymentSettlement(
+  client: typeof db,
+  paymentId: string,
+  actor?: { id?: string | null; name: string } | null,
+): Promise<
+  | { ok: true; kind: 'ACCREDITATION' | 'PEER_REVIEW' | 'RENEWAL'; message: string; entityId: string }
+  | { ok: false; status: number; error: string }
+> {
+  const payment = await client.payment.findUnique({
+    where: { id: paymentId },
+    include: { admission: { select: { id: true, programId: true, program: true } } },
+  })
+  if (!payment) return { ok: false, status: 404, error: 'الفاتورة غير موجودة' }
+  if (!['PAID', 'WAIVED'].includes(payment.status)) {
+    return { ok: false, status: 409, error: 'الفاتورة غير مسددة أو غير معفاة بعد — لا يمكن تنفيذ إعادة التفعيل' }
+  }
+
+  if (payment.purpose === 'RESEARCH_PEER_REVIEW') {
+    const sub = await activateResearchSubmissionAfterReviewPayment(client, payment.id, actor)
+    if (!sub) return { ok: false, status: 404, error: 'لم يتم العثور على بحث مرتبط بهذه الفاتورة' }
+    return { ok: true, kind: 'PEER_REVIEW', entityId: sub.id, message: `تم التحقق وإحالة البحث «${sub.title}» إلى مسار التحكيم (${sub.status})` }
+  }
+
+  if (payment.purpose === 'RESEARCHER_RENEWAL') {
+    const rules = await getAcademicResearchRules(client)
+    const txRes = await client.$transaction(tx => applyResearcherRenewalTx(tx, payment.id, rules.annualValidityMonths, actor))
+    if (!txRes) return { ok: false, status: 404, error: 'لم يتم العثور على ملف باحث مرتبط بفاتورة التجديد' }
+    if ('blocked' in txRes && txRes.blocked) {
+      await finishResearcherRenewal(txRes)
+      return { ok: false, status: 409, error: `لا يمكن تمديد الاعتماد لأن حالة ملف الباحث (${txRes.status}) — استخدم إجراء الاستعادة الإدارية الموثّق إن رغبت` }
+    }
+    await finishResearcherRenewal(txRes)
+    const expStr = txRes.profile.expiresAt.toISOString().slice(0, 10)
+    return {
+      ok: true,
+      kind: 'RENEWAL',
+      entityId: txRes.profile.id,
+      message: txRes.newlyRenewed
+        ? `تم تطبيق التجديد السنوي بنجاح حتى ${expStr}`
+        : `التجديد السنوي مطبّق مسبقاً وسارٍ حتى ${expStr}`,
+    }
+  }
+
+  if (payment.purpose === 'SERVICE_FEE' && payment.admission) {
+    const isRes = await isAcademicResearcherAdmission(client, payment.admission)
+    if (!isRes) return { ok: false, status: 400, error: 'هذه الفاتورة لا تخص برنامج الباحث الأكاديمي' }
+    const profile = await activateAcademicResearcherFromAdmission(client, payment.admission.id, actor)
+    if (!profile) return { ok: false, status: 409, error: 'تعذر تفعيل ملف الباحث الأكاديمي (تحقق من ارتباط الطلب بحساب مستخدم)' }
+    return { ok: true, kind: 'ACCREDITATION', entityId: profile.id, message: `تم التحقق وتفعيل ملف الباحث الأكاديمي «${profile.fullName}» (${profile.status})` }
+  }
+
+  return { ok: false, status: 400, error: 'نوع الفاتورة غير مشمول بإعادة التفعيل البحثي' }
+}
+
+// ===== الفحص المبدئي الذكي الحقيقي لمتن البحث قبل تعيين المحكّمين (عند الطلب فقط — بلا نتائج مزيّفة) =====
 
 export interface ResearchAiPreScreenResult {
   score: number
   readinessLabel: 'جاهز للتحكيم' | 'يحتاج استكمال بيانات مبدئية'
-  provider: 'ai' | 'heuristic'
+  provider: 'ai'
   summary: string
+  manuscriptReader: string
+  manuscriptWordCount: number
+  manuscriptExcerptChars: number
   checklist: Array<{ item: string; passed: boolean; note: string }>
   recommendedReviewerIds: string[]
   recommendedReviewers: Array<{ id: string; name: string; specialty: string | null; reason: string }>
   screenedAt: string
+}
+
+export type ResearchAiPreScreenOutcome =
+  | { ok: true; result: ResearchAiPreScreenResult }
+  | { ok: false; code: 'MANUSCRIPT_UNREADABLE' | 'AI_SCREEN_INCOMPLETE'; error: string }
+
+function buildBalancedManuscriptExcerpt(text: string, maxChars = 12000): string {
+  const clean = text.trim()
+  if (clean.length <= maxChars) return clean
+  const head = clean.slice(0, Math.floor(maxChars * 0.45))
+  const midStart = Math.max(0, Math.floor((clean.length - Math.floor(maxChars * 0.25)) / 2))
+  const mid = clean.slice(midStart, midStart + Math.floor(maxChars * 0.25))
+  const tail = clean.slice(-Math.floor(maxChars * 0.30))
+  return `${head}\n\n[... منتصف البحث ...]\n\n${mid}\n\n[... النتائج والمراجع في نهاية البحث ...]\n\n${tail}`
 }
 
 export async function runResearchAiPreScreen(
@@ -899,124 +1055,182 @@ export async function runResearchAiPreScreen(
     abstract: string
     keywords?: string | null
     specialization?: string | null
+    fileKey: string
+    storageProvider: string
+    mimeType: string
     fileName: string
     size: number
   },
-  activeReviewers: Array<{ id: string; name: string; specialty: string | null; institution: string | null }>,
-): Promise<ResearchAiPreScreenResult> {
-  const titleLen = submission.title.trim().length
-  const abstractWords = submission.abstract.trim().split(/\s+/).filter(Boolean).length
-  const hasKeywords = Boolean(submission.keywords && submission.keywords.trim().length >= 3)
-  const hasSpecialization = Boolean(submission.specialization && submission.specialization.trim().length >= 3)
-  const hasMethodologyHint = /منهج|منهجية|عينة|استبانة|تحليل|دراسة|نتائج|methodology|method|analysis|results|sample/i.test(submission.abstract)
+  activeReviewers: Array<{ id: string; name: string; email?: string | null; userId?: string | null; specialty: string | null; institution: string | null }>,
+  options?: {
+    authorUserId?: string | null
+    authorEmails?: Array<string | null | undefined>
+    readFile?: (input: { provider: string; key: string; mimeType: string; maxBytes: number }) => Promise<{ buffer: Buffer; mimeType: string } | null>
+    aiCompleteJson?: (params: { system: string; history: Array<{ role: 'user' | 'assistant'; text: string }>; maxOutputTokens?: number }) => Promise<string>
+  },
+): Promise<ResearchAiPreScreenOutcome> {
+  // 1) استبعاد أي محكّم لديه تضارب مصالح (المؤلف نفسه) قبل الترشيح
+  const eligibleReviewers = activeReviewers.filter(
+    (rev) => !isReviewerConflictedWithAuthor(rev, { userId: options?.authorUserId, emails: options?.authorEmails }),
+  )
 
-  const checklist = [
-    { item: 'وضوح العنوان الأكاديمي', passed: titleLen >= 15, note: titleLen >= 15 ? 'عنوان واضح ومناسب' : 'العنوان قصير نسبياً' },
-    { item: 'اكتمال الملخص العلمي', passed: abstractWords >= 25, note: `عدد كلمات الملخص: ${abstractWords}` },
-    { item: 'وجود الكلمات المفتاحية', passed: hasKeywords, note: hasKeywords ? 'متوفرة ومفهرسة' : 'يُنصح بإضافة كلمات مفتاحية للفهرسة' },
-    { item: 'تحديد التخصص العلمي', passed: hasSpecialization, note: hasSpecialization ? String(submission.specialization) : 'غير محدد' },
-    { item: 'الإشارة للمنهجية أو النتائج بالملخص', passed: hasMethodologyHint, note: hasMethodologyHint ? 'توجد إشارات منهجية واضحة' : 'يُفضّل توضيح المنهجية والنتائج في الملخص' },
-  ]
-
-  // Deterministic specialty matching for active reviewers
-  const searchBlob = `${submission.title} ${submission.titleEn || ''} ${submission.specialization || ''} ${submission.keywords || ''} ${submission.abstract}`.toLowerCase()
-  const scoredReviewers = activeReviewers
-    .map((rev) => {
-      const specTokens = String(rev.specialty || '')
-        .toLowerCase()
-        .split(/[\s،,/-]+/)
-        .filter((t) => t.length >= 3)
-      let matchScore = 0
-      const matchedTokens: string[] = []
-      for (const tok of specTokens) {
-        if (searchBlob.includes(tok)) {
-          matchScore += 2
-          matchedTokens.push(tok)
-        }
-      }
-      if (rev.specialty && submission.specialization && rev.specialty.toLowerCase().includes(submission.specialization.toLowerCase())) {
-        matchScore += 4
-      }
-      return { rev, matchScore, matchedTokens }
-    })
-    .sort((a, b) => b.matchScore - a.matchScore)
-
-  const topMatched = scoredReviewers
-    .filter((x) => x.matchScore > 0)
-    .slice(0, 3)
-    .map((x) => ({
-      id: x.rev.id,
-      name: x.rev.name,
-      specialty: x.rev.specialty,
-      reason: x.matchedTokens.length > 0 ? `تطابق في التخصص (${x.matchedTokens.slice(0, 3).join('، ')})` : 'تطابق مباشر مع تخصص البحث',
-    }))
-
-  const fallbackReviewers = topMatched.length > 0
-    ? topMatched
-    : activeReviewers.slice(0, 2).map((r) => ({
-        id: r.id,
-        name: r.name,
-        specialty: r.specialty,
-        reason: 'محكّم نشط متاح في الدليل',
-      }))
-
-  const passedCount = checklist.filter((c) => c.passed).length
-  let score = Math.round((passedCount / checklist.length) * 100)
-  let summary = passedCount >= 4
-    ? 'البحث مستوفٍ للعناصر المبدئية الأساسية (العنوان، الملخص، التخصص) وجاهز مبدئياً للإحالة إلى لجنة التحكيم المختصة.'
-    : 'توجد بعض العناصر المبدئية الناقصة في البيانات الوصفية أو الملخص؛ يُنصح بمراجعتها قبل أو أثناء التحكيم.'
-  let provider: 'ai' | 'heuristic' = 'heuristic'
-  let recommendedReviewers = fallbackReviewers
-
-  // Try optional AI enrichment if configured (strictly non-blocking, graceful fallback)
+  // 2) قراءة ملف البحث الفعلي واستخراج متنه النصي
+  let stored: { buffer: Buffer; mimeType: string } | null = null
   try {
-    const { textAiCompleteJson } = await import('@/lib/text-ai')
-    const reviewerListText = activeReviewers.slice(0, 25).map((r) => `- id=${r.id} | ${r.name} | تخصص: ${r.specialty || 'عام'}`).join('\n')
-    const rawJson = await textAiCompleteJson({
-      system: 'أنت مساعد أكاديمي مبدئي للإدارة فقط. قيّم اكتمال البيانات الوصفية وملخص البحث واقترح أنسب المحكّمين من القائمة المتاحة بصيغة JSON فقط: {"score":0-100,"summary":"ملخص عربي موجز من جملتين","recommendedReviewerIds":["id1"]}. لا تصدر قرار قبول أو رفض نهائي.',
-      history: [{
-        role: 'user',
-        text: `عنوان البحث: ${submission.title}\nالتخصص: ${submission.specialization || 'غير محدد'}\nالكلمات المفتاحية: ${submission.keywords || 'غير محددة'}\nالملخص:\n${submission.abstract.slice(0, 1800)}\n\nالمحكّمون المتاحون:\n${reviewerListText || 'لا يوجد محكّمون'}`,
-      }],
-      maxOutputTokens: 350,
-    })
-    const aiOut = JSON.parse(String(rawJson || '{}').replace(/^```json\s*|\s*```$/g, '').trim()) as {
-      score?: number
-      summary?: string
-      recommendedReviewerIds?: string[]
+    if (options?.readFile) {
+      stored = await options.readFile({
+        provider: submission.storageProvider,
+        key: submission.fileKey,
+        mimeType: submission.mimeType,
+        maxBytes: MAX_RESEARCH_FILE_BYTES,
+      })
+    } else {
+      const { readStoredFile } = await import('@/lib/storage')
+      stored = await readStoredFile({
+        provider: submission.storageProvider,
+        key: submission.fileKey,
+        mimeType: submission.mimeType,
+        maxBytes: MAX_RESEARCH_FILE_BYTES,
+      })
     }
-    if (aiOut && typeof aiOut === 'object') {
-      if (typeof aiOut.score === 'number' && Number.isFinite(aiOut.score)) {
-        score = Math.max(0, Math.min(100, Math.round(aiOut.score)))
-      }
-      if (typeof aiOut.summary === 'string' && aiOut.summary.trim().length >= 15) {
-        summary = aiOut.summary.trim().slice(0, 600)
-      }
-      if (Array.isArray(aiOut.recommendedReviewerIds) && aiOut.recommendedReviewerIds.length > 0) {
-        const validSet = new Set(activeReviewers.map((r) => r.id))
-        const aiPick = aiOut.recommendedReviewerIds
-          .filter((id): id is string => typeof id === 'string' && validSet.has(id))
-          .slice(0, 3)
-          .map((id) => {
-            const rev = activeReviewers.find((r) => r.id === id)!
-            return { id: rev.id, name: rev.name, specialty: rev.specialty, reason: 'ترشيح ذكي مطابق لموضوع البحث وتخصص المحكّم' }
-          })
-        if (aiPick.length > 0) recommendedReviewers = aiPick
-      }
-      provider = 'ai'
+  } catch (err: any) {
+    return {
+      ok: false,
+      code: 'MANUSCRIPT_UNREADABLE',
+      error: `تعذر تحميل ملف البحث من التخزين للفحص الذكي: ${String(err?.message || err).slice(0, 140)}`,
     }
-  } catch {
-    // Graceful deterministic fallback — never fails when AI providers are unavailable
   }
 
-  return {
-    score,
-    readinessLabel: score >= 70 ? 'جاهز للتحكيم' : 'يحتاج استكمال بيانات مبدئية',
-    provider,
-    summary,
-    checklist,
-    recommendedReviewerIds: recommendedReviewers.map((r) => r.id),
-    recommendedReviewers,
-    screenedAt: new Date().toISOString(),
+  if (!stored || !stored.buffer?.length) {
+    return {
+      ok: false,
+      code: 'MANUSCRIPT_UNREADABLE',
+      error: 'تعذر العثور على ملف البحث في التخزين؛ لا يمكن تنفيذ فحص ذكي بدون قراءة متن البحث الفعلي.',
+    }
+  }
+
+  const { extractDocumentText } = await import('@/lib/document-extract')
+  const extracted = await extractDocumentText(stored.buffer, stored.mimeType || submission.mimeType, submission.fileName, 24000)
+  if (!extracted.readable || extracted.text.trim().length < 80) {
+    return {
+      ok: false,
+      code: 'MANUSCRIPT_UNREADABLE',
+      error: `تعذر استخراج نص كافٍ من ملف البحث (${extracted.note}). يجب أن يكون الملف قابلاً للقراءة النصية (PDF نصي أو DOCX أو TXT أو RTF) لإتمام الفحص المبدئي الذكي.`,
+    }
+  }
+
+  const manuscriptWordCount = extracted.text.trim().split(/\s+/).filter(Boolean).length
+  const manuscriptExcerpt = buildBalancedManuscriptExcerpt(extracted.text, 12000)
+
+  // 3) استدعاء الذكاء الاصطناعي على متن البحث الحقيقي + التحقق الصارم من اكتمال الاستجابة
+  try {
+    const aiFn = options?.aiCompleteJson ?? (await import('@/lib/text-ai')).textAiCompleteJson
+    const reviewerListText = eligibleReviewers
+      .slice(0, 25)
+      .map((r) => `- id=${r.id} | ${r.name} | تخصص: ${r.specialty || 'عام'} | مؤسسة: ${r.institution || 'غير محددة'}`)
+      .join('\n')
+
+    const rawJson = await aiFn({
+      system:
+        'أنت مساعد تحريري أولي للإدارة فقط (لست محكماً ولا فاحص انتحال). افحص متن البحث المرفق الفعلي مع بياناته الوصفية وأعد كائن JSON صارماً وكاملاً فقط بهذه الحقول الإلزامية:\n' +
+        '{"score":0-100,"summary":"ملخص عربي موضوعي من 2-3 جمل مبني على متن البحث الفعلي","checklist":[{"item":"عنوان المعيار","passed":true,"note":"ملاحظة مستندة لمتن البحث"}],"recommendedReviewerIds":["id1"]}\n' +
+        'يجب أن يحتوي checklist على 5 عناصر تغطي: (1) وضوح العنوان والأهداف في المتن، (2) سلامة المنهجية والعينة في المتن، (3) عرض النتائج والتحليل، (4) التوثيق والمراجع في الملف، (5) السلامة اللغوية والتنظيم. لا تصدر قرار قبول أو رفض نهائي.',
+      history: [{
+        role: 'user',
+        text:
+          `عنوان البحث: ${submission.title}\n` +
+          `العنوان الإنجليزي: ${submission.titleEn || 'غير محدد'}\n` +
+          `التخصص: ${submission.specialization || 'غير محدد'}\n` +
+          `الكلمات المفتاحية: ${submission.keywords || 'غير محددة'}\n` +
+          `الملخص:\n${submission.abstract.slice(0, 2000)}\n\n` +
+          `عدد كلمات المتن المستخرج (${extracted.reader}): ${manuscriptWordCount}\n` +
+          `مقتطف من متن البحث الفعلي:\n${manuscriptExcerpt}\n\n` +
+          `المحكّمون المتاحون (بعد استبعاد المؤلف):\n${reviewerListText || 'لا يوجد محكّمون متاحون'}`,
+      }],
+      maxOutputTokens: 900,
+    })
+
+    const cleaned = String(rawJson || '').replace(/^```json\s*|\s*```$/g, '').trim()
+    if (!cleaned || cleaned === '{}') {
+      return {
+        ok: false,
+        code: 'AI_SCREEN_INCOMPLETE',
+        error: 'أعاد مزود الذكاء الاصطناعي استجابة فارغة؛ لم يُحفظ فحص مزيّف. حاول مجدداً أو راجع إعدادات الذكاء.',
+      }
+    }
+    const aiOut = JSON.parse(cleaned) as {
+      score?: unknown
+      summary?: unknown
+      checklist?: unknown
+      recommendedReviewerIds?: unknown
+    }
+    const scoreNum = typeof aiOut?.score === 'number' && Number.isFinite(aiOut.score)
+      ? Math.max(0, Math.min(100, Math.round(aiOut.score)))
+      : null
+    const summaryStr = typeof aiOut?.summary === 'string' ? aiOut.summary.trim().slice(0, 800) : ''
+    const validChecklist = Array.isArray(aiOut?.checklist)
+      ? aiOut.checklist
+          .filter(
+            (c: any) =>
+              c &&
+              typeof c.item === 'string' &&
+              c.item.trim().length >= 3 &&
+              typeof c.passed === 'boolean' &&
+              typeof c.note === 'string' &&
+              c.note.trim().length >= 3,
+          )
+          .slice(0, 8)
+          .map((c: any) => ({
+            item: c.item.trim().slice(0, 140),
+            passed: Boolean(c.passed),
+            note: c.note.trim().slice(0, 300),
+          }))
+      : []
+
+    if (scoreNum === null || summaryStr.length < 20 || validChecklist.length < 3) {
+      return {
+        ok: false,
+        code: 'AI_SCREEN_INCOMPLETE',
+        error: 'استجابة الفحص الذكي غير مكتملة (نقص في الدرجة أو الملخص أو بنود الفحص) — لم يتم حفظ نتيجة ناقصة.',
+      }
+    }
+
+    const validReviewerMap = new Map(eligibleReviewers.map((r) => [r.id, r]))
+    const recommendedReviewers = Array.isArray(aiOut.recommendedReviewerIds)
+      ? Array.from(new Set(aiOut.recommendedReviewerIds.filter((id): id is string => typeof id === 'string' && validReviewerMap.has(id))))
+          .slice(0, 3)
+          .map((id) => {
+            const rev = validReviewerMap.get(id)!
+            return {
+              id: rev.id,
+              name: rev.name,
+              specialty: rev.specialty,
+              reason: 'ترشيح ذكي مبني على متن البحث وتخصص المحكّم',
+            }
+          })
+      : []
+
+    return {
+      ok: true,
+      result: {
+        score: scoreNum,
+        readinessLabel: scoreNum >= 70 ? 'جاهز للتحكيم' : 'يحتاج استكمال بيانات مبدئية',
+        provider: 'ai',
+        summary: summaryStr,
+        manuscriptReader: extracted.reader,
+        manuscriptWordCount,
+        manuscriptExcerptChars: manuscriptExcerpt.length,
+        checklist: validChecklist,
+        recommendedReviewerIds: recommendedReviewers.map((r) => r.id),
+        recommendedReviewers,
+        screenedAt: new Date().toISOString(),
+      },
+    }
+  } catch (err: any) {
+    return {
+      ok: false,
+      code: 'AI_SCREEN_INCOMPLETE',
+      error: `تعذر إتمام الفحص المبدئي الذكي لمتن البحث: ${String(err?.message || err).slice(0, 160)}. لم يتم حفظ نتيجة مزيّفة.`,
+    }
   }
 }

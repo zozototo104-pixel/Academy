@@ -15,7 +15,9 @@ import {
   generateUniqueResearchPaperSerial,
   getAcademicResearchRules,
   isAssignmentForCurrentSubmissionVersion,
+  isReviewerConflictedWithAuthor,
   parseStoredRubricScores,
+  retryResearcherPaymentSettlement,
   runResearchAiPreScreen,
 } from '@/lib/academic-research'
 import {
@@ -144,7 +146,7 @@ export async function GET(req: NextRequest) {
 
     const enrichedSubmissions = submissions.map((s) => ({
       ...s,
-      peerReviewReadiness: evaluatePeerReviewReadiness(s, s.assignments),
+      peerReviewReadiness: evaluatePeerReviewReadiness(s, s.assignments, rules.minReviewersForPublish),
       aiPreScreen: safeParseJson<Record<string, unknown>>(s.aiPreScreenJson),
       assignments: s.assignments.map((a) => ({
         ...a,
@@ -182,6 +184,7 @@ export async function GET(req: NextRequest) {
         standardReviewDays: rules.standardReviewDays,
         fastTrackReviewDays: rules.fastTrackReviewDays,
         annualValidityMonths: rules.annualValidityMonths,
+        minReviewersForPublish: rules.minReviewersForPublish,
       },
       stats, page, hasMore,
       applications: enrichedApplications,
@@ -324,13 +327,24 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true })
     }
 
-    // 3) تجديد الاعتماد السنوي للباحث (+12 شهراً أو حسب القواعد)
+    // 3) تجديد الاعتماد السنوي للباحث (+12 شهراً أو حسب القواعد) — يتطلب سبباً موثّقاً
     if (action === 'RENEW_RESEARCHER') {
       const researcherId = cleanText(body.researcherId, 80)
+      const reason = cleanLongText(body.reason, 1000)
+      const allowReactivateRevoked = body.allowReactivateRevoked === true
       if (!researcherId) return NextResponse.json({ error: 'معرّف الباحث مطلوب' }, { status: 400 })
+      if (reason.length < 6) {
+        return NextResponse.json({ error: 'يجب توثيق سبب التجديد الإداري اليدوي (6 أحرف على الأقل)' }, { status: 400 })
+      }
       const profile = await db.academicResearcherProfile.findUnique({ where: { id: researcherId }, include: { certificate: true } })
       if (!profile) return NextResponse.json({ error: 'ملف الباحث غير موجود' }, { status: 404 })
       if (profile.status === 'DELETED') return NextResponse.json({ error: 'لا يمكن تجديد ملف باحث محذوف' }, { status: 409 })
+      if (profile.status === 'REVOKED' && !allowReactivateRevoked) {
+        return NextResponse.json({
+          error: 'هذا الباحث تم إلغاء اعتماده مسبقاً — لا يمكن تجديده إلا عبر تأكيد صريح لاستعادة الاعتماد الملغى مع سبب موثّق',
+          code: 'REVOKED_REQUIRES_EXPLICIT_REINSTATE',
+        }, { status: 409 })
+      }
       const rules = await getAcademicResearchRules(db)
       const now = new Date()
       const baseDate = profile.status === 'ACTIVE' && profile.expiresAt > now ? profile.expiresAt : now
@@ -347,9 +361,7 @@ export async function POST(req: NextRequest) {
             expiresAt: nextExpiry,
             renewalReminder30dSentAt: null,
             renewalReminder7dSentAt: null,
-            revokedAt: null,
-            revokedReason: null,
-            revokedById: null,
+            ...(profile.status === 'REVOKED' ? { revokedAt: null, revokedReason: null, revokedById: null } : {}),
           },
         })
         if (profile.certificateId) {
@@ -361,8 +373,21 @@ export async function POST(req: NextRequest) {
         return res
       })
       if (!updated) return decisionConflict()
-      await notify(profile.userId, 'ACADEMIC_RESEARCH', 'تم تجديد اعتمادك السنوي كباحث أكاديمي', `تم تجديد اعتمادك كباحث أكاديمي حتى تاريخ ${nextExpiry.toISOString().slice(0, 10)}.`, '/?view=dashboard&tab=researcher').catch(() => {})
-      await audit(actor, 'RESEARCHER_ACCREDITATION_RENEWED', 'AcademicResearcherProfile', profile.id, `${profile.fullName} — تجديد حتى ${nextExpiry.toISOString().slice(0, 10)}`)
+      const wasRevoked = profile.status === 'REVOKED'
+      await notify(
+        profile.userId,
+        'ACADEMIC_RESEARCH',
+        wasRevoked ? 'تمت استعادة وتجديد اعتمادك كباحث أكاديمي' : 'تم تجديد اعتمادك السنوي كباحث أكاديمي',
+        `تم تجديد اعتمادك كباحث أكاديمي حتى تاريخ ${nextExpiry.toISOString().slice(0, 10)}. السبب الموثّق: ${reason}`,
+        '/?view=dashboard&tab=researcher',
+      ).catch(() => {})
+      await audit(
+        actor,
+        wasRevoked ? 'RESEARCHER_REINSTATED_AND_RENEWED' : 'RESEARCHER_ACCREDITATION_RENEWED',
+        'AcademicResearcherProfile',
+        profile.id,
+        `${profile.fullName} — تجديد حتى ${nextExpiry.toISOString().slice(0, 10)} — السبب: ${reason}`,
+      )
       return NextResponse.json({ ok: true, researcher: updated })
     }
 
@@ -441,6 +466,7 @@ export async function POST(req: NextRequest) {
       const submissionId = cleanText(body.submissionId, 80)
       const adminNote = cleanLongText(body.adminNote, 1500)
       if (!submissionId) return NextResponse.json({ error: 'معرّف البحث مطلوب' }, { status: 400 })
+      const rules = await getAcademicResearchRules(db)
 
       const publishResult = await db.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT id FROM "AcademicResearchSubmission" WHERE id = ${submissionId} FOR UPDATE`
@@ -476,7 +502,7 @@ export async function POST(req: NextRequest) {
           return { error: 'يلزم إقرار التحكيم وأسماء لجنة التحكيم قبل نشر البحث', status: 400 as const }
         }
         if (submission.track === 'PEER_REVIEW') {
-          const readiness = evaluatePeerReviewReadiness(submission, submission.assignments)
+          const readiness = evaluatePeerReviewReadiness(submission, submission.assignments, rules.minReviewersForPublish)
           if (!readiness.canPublish) {
             return {
               error: readiness.reason,
@@ -532,6 +558,45 @@ export async function POST(req: NextRequest) {
         }).catch(() => {})
       }
       await audit(actor, 'RESEARCH_SUBMISSION_PUBLISHED', 'AcademicResearchSubmission', submission.id, `${submission.title} (${submission.track} — النسخة #${submission.revisionNumber} — ${updated.paperSerial})`)
+      return NextResponse.json({ ok: true, submission: updated })
+    }
+
+    // 6b) سحب نشر بحث علمي من العرض العام مع سبب إلزامي (دون حذف السجل أو التحكيم)
+    if (action === 'UNPUBLISH_SUBMISSION') {
+      const submissionId = cleanText(body.submissionId, 80)
+      const reason = cleanLongText(body.reason, 1500)
+      if (!submissionId) return NextResponse.json({ error: 'معرّف البحث مطلوب' }, { status: 400 })
+      if (reason.length < 6) return NextResponse.json({ error: 'يجب ذكر سبب سحب النشر (6 أحرف على الأقل)' }, { status: 400 })
+      const submission = await db.academicResearchSubmission.findUnique({
+        where: { id: submissionId },
+        include: { researcher: { select: { fullName: true } }, user: { select: { email: true } } },
+      })
+      if (!submission || submission.status === 'DELETED') return NextResponse.json({ error: 'البحث غير موجود' }, { status: 404 })
+      if (submission.status !== 'PUBLISHED') {
+        return NextResponse.json({ error: 'سحب النشر متاح فقط للبحوث المنشورة حالياً' }, { status: 409 })
+      }
+      const nextStatus = submission.track === 'PEER_REVIEW' ? 'IN_REVIEW' : 'SUBMITTED'
+      const updated = await db.academicResearchSubmission.update({
+        where: { id: submission.id },
+        data: { status: nextStatus, decisionReason: reason, adminNote: reason },
+      })
+      await notify(
+        submission.userId,
+        'ACADEMIC_RESEARCH',
+        'تم سحب نشر بحث علمي مؤقتاً للمراجعة',
+        `سحبت الإدارة نشر البحث «${submission.title}» من العرض العام. السبب: ${reason}`,
+        '/?view=dashboard&tab=researcher',
+      ).catch(() => {})
+      if (submission.user.email) {
+        await emailResearchSubmissionUpdate({
+          to: submission.user.email,
+          name: submission.researcher.fullName,
+          paperTitle: submission.title,
+          statusLabel: 'تم سحب النشر مؤقتاً من العرض العام للمراجعة',
+          note: reason,
+        }).catch(() => {})
+      }
+      await audit(actor, 'RESEARCH_SUBMISSION_UNPUBLISHED', 'AcademicResearchSubmission', submission.id, `${submission.title} — السبب: ${reason}`)
       return NextResponse.json({ ok: true, submission: updated })
     }
 
@@ -649,7 +714,11 @@ export async function POST(req: NextRequest) {
         await tx.$queryRaw`SELECT id FROM "AcademicResearchSubmission" WHERE id = ${submissionId} FOR UPDATE`
         const submission = await tx.academicResearchSubmission.findUnique({
           where: { id: submissionId },
-          include: { reviewPayment: { select: { status: true } } },
+          include: {
+            reviewPayment: { select: { status: true } },
+            user: { select: { id: true, email: true } },
+            researcher: { select: { userId: true, admission: { select: { email: true } } } },
+          },
         })
         if (!submission || submission.status === 'DELETED') {
           return { error: 'البحث غير موجود', status: 404 as const }
@@ -665,6 +734,19 @@ export async function POST(req: NextRequest) {
         }
         if (submission.reviewFeeCents > 0 && (!submission.reviewPayment || !['PAID', 'WAIVED'].includes(submission.reviewPayment.status))) {
           return { error: 'لا يمكن إرسال البحث للمحكّمين قبل سداد أو إعفاء رسوم التحكيم', status: 409 as const }
+        }
+
+        // منع تضارب المصالح: لا يجوز تعيين مؤلف البحث نفسه محكّماً على بحثه
+        const authorEmails = [submission.user?.email, submission.researcher?.admission?.email]
+        const conflicted = reviewers.find((rev) =>
+          isReviewerConflictedWithAuthor(rev, { userId: submission.userId, emails: authorEmails }),
+        )
+        if (conflicted) {
+          return {
+            error: `تضارب مصالح: لا يمكن تعيين المحكّم «${conflicted.name}» لتحكيم بحث يخصه شخصياً`,
+            code: 'CONFLICT_OF_INTEREST',
+            status: 409 as const,
+          }
         }
 
         const effectiveDays = explicitExpiresDays ?? (submission.reviewSpeed === 'FAST_TRACK' ? rules.fastTrackReviewDays : rules.standardReviewDays)
@@ -716,7 +798,10 @@ export async function POST(req: NextRequest) {
       })
 
       if ('error' in txResult) {
-        return NextResponse.json({ error: txResult.error }, { status: txResult.status })
+        return NextResponse.json(
+          { error: txResult.error, ...('code' in txResult && txResult.code ? { code: txResult.code } : {}) },
+          { status: txResult.status },
+        )
       }
 
       const { submission, pendingCreated, expiresAt } = txResult
@@ -825,27 +910,57 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, submission: updated })
     }
 
-    // 12) الفحص المبدئي الذكي للإدارة عند الطلب فقط (لا يصدر قراراً نهائياً؛ يساعد في فحص العناصر واقتراح المحكّمين)
+    // 12) الفحص المبدئي الذكي الحقيقي لمتن البحث عند الطلب فقط (يرفض حفظ نتائج مزيّفة عند تعذر القراءة أو استجابة الذكاء)
     if (action === 'AI_PRESCREEN_SUBMISSION') {
       const submissionId = cleanText(body.submissionId, 80)
       if (!submissionId) return NextResponse.json({ error: 'معرّف البحث مطلوب' }, { status: 400 })
       const [submission, activeReviewers] = await Promise.all([
-        db.academicResearchSubmission.findUnique({ where: { id: submissionId } }),
+        db.academicResearchSubmission.findUnique({
+          where: { id: submissionId },
+          include: {
+            user: { select: { email: true } },
+            researcher: { select: { admission: { select: { email: true } } } },
+          },
+        }),
         db.academicResearchReviewer.findMany({
           where: { active: true },
-          select: { id: true, name: true, specialty: true, institution: true },
+          select: { id: true, name: true, email: true, userId: true, specialty: true, institution: true },
           take: 50,
         }),
       ])
       if (!submission || submission.status === 'DELETED') return NextResponse.json({ error: 'البحث غير موجود' }, { status: 404 })
 
-      const result = await runResearchAiPreScreen(submission, activeReviewers)
+      const outcome = await runResearchAiPreScreen(submission, activeReviewers, {
+        authorUserId: submission.userId,
+        authorEmails: [submission.user?.email, submission.researcher?.admission?.email],
+      })
+      if (!outcome.ok) {
+        return NextResponse.json({ error: outcome.error, code: outcome.code }, { status: 422 })
+      }
       await db.academicResearchSubmission.update({
         where: { id: submission.id },
-        data: { aiPreScreenJson: JSON.stringify(result), aiPreScreenedAt: new Date() },
+        data: { aiPreScreenJson: JSON.stringify(outcome.result), aiPreScreenedAt: new Date() },
       })
-      await audit(actor, 'RESEARCH_AI_PRESCREENED', 'AcademicResearchSubmission', submission.id, `${submission.title} — درجة الجاهزية ${result.score}/100 (${result.provider})`)
-      return NextResponse.json({ ok: true, aiPreScreen: result })
+      await audit(
+        actor,
+        'RESEARCH_AI_PRESCREENED',
+        'AcademicResearchSubmission',
+        submission.id,
+        `${submission.title} — درجة الجاهزية ${outcome.result.score}/100 (${outcome.result.manuscriptReader}: ${outcome.result.manuscriptWordCount} كلمة)`,
+      )
+      return NextResponse.json({ ok: true, aiPreScreen: outcome.result })
+    }
+
+    // 13) إعادة تفعيل / إصلاح الأثر بعد تسوية فاتورة باحث أو تحكيم أو تجديد (إجراء إصلاح آمن ومتكرر)
+    if (action === 'RETRY_SETTLEMENT_ACTIVATION') {
+      const paymentId = cleanText(body.paymentId, 80)
+      if (!paymentId) return NextResponse.json({ error: 'معرّف الفاتورة مطلوب' }, { status: 400 })
+      const retried = await retryResearcherPaymentSettlement(db, paymentId, actor)
+      if (!retried.ok) {
+        return NextResponse.json({ error: retried.error }, { status: retried.status })
+      }
+      await audit(actor, 'RESEARCHER_SETTLEMENT_RETRIED', 'Payment', paymentId, `${retried.kind} — ${retried.message}`)
+      return NextResponse.json({ ok: true, kind: retried.kind, entityId: retried.entityId, message: retried.message })
     }
 
     return NextResponse.json({ error: 'إجراء غير معروف' }, { status: 400 })

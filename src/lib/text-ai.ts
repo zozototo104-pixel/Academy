@@ -1,5 +1,5 @@
 import { createHash } from 'crypto'
-import { failureState, loadVerdicts, readinessKey, readinessWaitError, saveVerdict, verdict, type Readiness } from '@/lib/ai-auto-readiness'
+import { failureState, loadVerdicts, readinessKey, readinessKeyScope, readinessWaitError, saveVerdict, verdict, type Readiness } from '@/lib/ai-auto-readiness'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { request as httpsRequest } from 'node:https'
@@ -4699,21 +4699,23 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   }
   const waiting: Readiness[] = []
   const eligibleCount = autoResolution.autoCandidates.length
+  const providerScope = (provider: string) => readinessKeyScope(providerKeys(s, provider as ConcreteProvider))
   if (autoResolution.autoOverride && eligibleCount) {
     const pool = autoResolution.autoCandidates
     const store = settingStore()
-    let records = await loadVerdicts(store, pool)
+    const scopedPool = pool.map(c => ({ provider: c.provider, model: c.model, keyScope: providerScope(c.provider) }))
+    let records = await loadVerdicts(store, scopedPool)
     let candidates = pool
     try {
       const refresh = await import('./ai-auto-refresh')
       const key = refresh.taskPreflightKey(taskPurpose)
-      const free = pool.filter(c => c.costTier === 'free' && !records.has(readinessKey(c)))
+      const free = pool.filter(c => c.costTier === 'free' && !records.has(readinessKey({ provider: c.provider, model: c.model, keyScope: providerScope(c.provider) })))
       if (bootstrapOutcome?.claimed && free.length && s.autoConfig.probeBudgetPerRun > 0 && !effectiveOpts.deadlineMs) {
         await refresh.preflightAutoCandidatesForTask({
           store, purpose: taskPurpose, candidates: free,
-          callModel: refresh.callFastAutoProbeModel, timeoutMs: 2000,
+          callModel: refresh.callFastAutoProbeModel, keyScopeForProvider: providerScope, timeoutMs: 2000,
         })
-        records = await loadVerdicts(store, pool)
+        records = await loadVerdicts(store, scopedPool)
       }
       const lastKey = AUTO_LAST_SUCCESS_PREFIX + taskPurpose
       const observations = await store.read([key, lastKey])
@@ -4725,7 +4727,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       )
     } catch { /* Optional probe evidence never overrides known blocks. */ }
     candidates = candidates.filter(candidate => {
-      const record = records.get(readinessKey(candidate))
+      const record = records.get(readinessKey({ provider: candidate.provider, model: candidate.model, keyScope: providerScope(candidate.provider) }))
       if (!record || record.state === 'READY') return true
       // A stale catalog entry without credentials has no usable retry time.
       const provider = candidate.provider as ConcreteProvider
@@ -4734,7 +4736,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         waiting.push(record)
       }
       return false
-    }).map(candidate => ({ ...candidate, readiness: records.get(readinessKey(candidate)) }))
+    }).map(candidate => ({ ...candidate, readiness: records.get(readinessKey({ provider: candidate.provider, model: candidate.model, keyScope: providerScope(candidate.provider) })) }))
     if (!candidates.length && waiting.length) throw readinessWaitError(waiting)
     autoResolution.autoCandidates = candidates
     autoResolution.preferredModels = candidates.map(({ provider, model }) => ({ provider: provider as TextAiPreferredModel['provider'], model }))
@@ -4877,7 +4879,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   for (const batch of batches) {
     const { provider } = batch
     const autoPaid = batch.tier === 'paid'
-    const paidCall = autoPaid || (provider === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID')
+    const paidCall = autoResolution.autoOverride && (autoPaid || (provider === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID'))
     if (paidCall) {
       if (paidAvailable == null) paidAvailable = await paidBudgetAvailable(s, estimatedPaidCost, autoPaid)
       if (!paidAvailable) {
@@ -5036,7 +5038,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             outputText: text,
           })
           if (autoResolution.autoOverride) {
-            await saveVerdict(settingStore(), { provider, model }, verdict('READY', 'task'))
+            await saveVerdict(settingStore(), { provider, model, keyScope: providerScope(provider) }, verdict('READY', 'task'))
             const reason = attempts.length > 1 ? 'fallback' :
               usableSticky?.provider === provider && usableSticky.model === model ? 'sticky' : 'eligible'
             try {
@@ -5219,7 +5221,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         waiting.push(failedReadiness)
         // A local cap can be edited or another key added. Do not turn it
         // into a provider-wide model block for other requests.
-        if (!localLimit) await saveVerdict(settingStore(), { provider, model }, failedReadiness)
+        if (!localLimit) await saveVerdict(settingStore(), { provider, model, keyScope: providerScope(provider) }, failedReadiness)
       }
     }
   }
@@ -5345,3 +5347,13 @@ export async function textAiTestConnection(): Promise<{ ok: boolean; provider?: 
   }
   return { ok: false, error: errors.slice(0, 4).join(' | ') || 'تعذر اختبار أي مزود نصوص متاح. راجع المفاتيح أو النماذج أو حالة cooldown.', ...(nvidiaDiscovery ? { nvidiaDiscovery } : {}) }
 }
+
+export async function textAiProviderKeyScope(provider: string): Promise<string | undefined> {
+  try {
+    const s = await settings()
+    return readinessKeyScope(providerKeys(s, provider as ConcreteProvider))
+  } catch {
+    return undefined
+  }
+}
+

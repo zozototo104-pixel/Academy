@@ -252,10 +252,11 @@ export async function POST(request: NextRequest, context: Context) {
             },
           })
         } else if (body.action === 'RESUME' && live.status === 'PAUSED' && current.status === 'PAUSED') {
+          const forceResume = body.force === true
           if (live.updatedAt.getTime() !== current.updatedAt.getTime() ||
-              live.retryAt?.getTime() !== current.retryAt?.getTime() || (waitUntil && !manualStop)) return
+              live.retryAt?.getTime() !== current.retryAt?.getTime() || (!forceResume && waitUntil && !manualStop)) return
           const saved = manualStop && live.lastError?.match(/^BOOK_RESUME_AT:(\d{13})\n/)
-          const deadline = saved ? Number(saved[1]) : 0
+          const deadline = !forceResume && saved ? Number(saved[1]) : 0
           await tx.bookReadJob.updateMany({
             where: { id: current.id, status: 'PAUSED' },
             data: {

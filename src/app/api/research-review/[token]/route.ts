@@ -191,9 +191,9 @@ export async function POST(req: NextRequest, ctx: RouteContext) {
     if (notes.length < 10) {
       return NextResponse.json({ error: 'يرجى كتابة ملاحظات وتقييم علمي واضح (10 أحرف على الأقل)' }, { status: 400 })
     }
-    const parsedRubric = rawRubric ? parseAndValidateRubricScores(rawRubric) : null
-    if (rawRubric && !parsedRubric) {
-      return NextResponse.json({ error: 'درجات المعايير الخمسة يجب أن تكون أرقاماً بين 1 و10 لكل معيار' }, { status: 400 })
+    const parsedRubric = parseAndValidateRubricScores(rawRubric)
+    if (!parsedRubric) {
+      return NextResponse.json({ error: 'يرجى تقييم جميع المعايير العلمية الخمسة بدرجة واضحة من 1 إلى 10 قبل الإرسال' }, { status: 400 })
     }
 
     let reportData: { key: string; safeName: string; mimeType: string; provider: string } | null = null

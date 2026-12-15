@@ -30,6 +30,8 @@ export interface AdmissionRules {
   fastTrackReviewDays?: number
   /** مدة صلاحية الاعتماد السنوي للباحث بالأشهر (افتراضي 12 شهراً). */
   annualValidityMonths?: number
+  /** الحد الأدنى لعدد المحكّمين الموافقين قبل السماح بنشر بحث مسار التحكيم (افتراضي 2). */
+  minReviewersForPublish?: number
 }
 
 export const DEFAULT_REQUIRED_DOCS = ['DEGREE', 'ID', 'PHOTO', 'CV']

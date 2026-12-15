@@ -232,9 +232,16 @@ export async function GET() {
     const mode = setting('AI_PAID_USAGE_MODE').toLowerCase()
     const order = autoTierOrder(mode === 'last_resort' || mode === 'critical_first' ? mode : 'off', false)
     const successes = new Map(successRows.map(row => [row.key, String(row.value || '')] as const))
-    const readinessByKey = new Map(readinessRows.map(row => [row.key, readVerdict(row.value || '')] as const))
+    const readinessRawByKey = new Map(readinessRows.map(row => [row.key, row.value || ''] as const))
     const rankingByKey = new Map<string, string>(rankingRows.map((row) => [row.key, String(row.value || '')]))
     const preflightByKey = new Map<string, string>(preflightRows.map((row) => [row.key, String(row.value || '')]))
+    const { textAiProviderKeyScope } = await import('@/lib/text-ai')
+    const allProviders = [...new Set(
+      AUTO_PURPOSES.flatMap((purpose) => parseAutoRankingPayload(rankingByKey.get(autoRankingKey(purpose)) || '').candidates.map((c) => c.provider)),
+    )]
+    const keyScopeByProvider = new Map<string, string | undefined>(
+      await Promise.all(allProviders.map(async (provider) => [provider, await textAiProviderKeyScope(provider)] as const)),
+    )
     const rankings: MonitoringRanking[] = AUTO_PURPOSES.map((purpose) => {
       const payload = parseAutoRankingPayload(rankingByKey.get(autoRankingKey(purpose)) || '')
       const snapshot = parseTaskPreflight(preflightByKey.get(`${AI_AUTO_TASK_PREFLIGHT_KEY_PREFIX}${purpose}`) || '')
@@ -244,7 +251,8 @@ export async function GET() {
       const pool = payload.candidates.map(candidate => {
         const costTier = autoCostTier(candidate, tiers[candidate.provider], paid, setting('AI_PROVIDER_TIER_OPENAI_COMPAT'))
         const excludedReason = candidate.excludedReason || (!order.includes(costTier) ? 'PAID_BLOCKED' : undefined)
-        const readiness = readinessByKey.get(readinessKey(candidate))
+        const keyScope = keyScopeByProvider.get(candidate.provider)
+        const readiness = readVerdict(readinessRawByKey.get(readinessKey(candidate)), Date.now(), keyScope)
         const blocked = readiness && readiness.state !== 'READY' ? readiness : undefined
         if (blocked && !excludedReason) nextRetry = Math.min(nextRetry, blocked.until)
         return { ...candidate, costTier, readiness, excludedReason: excludedReason || blocked?.state }

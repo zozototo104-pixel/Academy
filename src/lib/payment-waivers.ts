@@ -271,12 +271,20 @@ export async function createPaymentWaiverCode(params: {
   actor?: { id?: string | null; name: string } | null
   expiresDays?: number | null
 }) {
-  const payment = await db.payment.findUnique({ where: { id: params.paymentId } })
+  const payment = await db.payment.findUnique({
+    where: { id: params.paymentId },
+    include: { admission: { select: { programId: true, program: true } } },
+  })
   if (!payment) throw new Error('الفاتورة غير موجودة')
   if (payment.status === 'PAID') throw new Error('لا يمكن إصدار إعفاء لفاتورة مسددة فعلياً')
   if (payment.status === 'WAIVED') throw new Error('هذه الفاتورة معفاة مسبقاً')
 
   const purpose = String(payment.purpose || '').toUpperCase()
+  const isResearcherServiceFee = purpose === 'SERVICE_FEE' && Boolean(payment.admission) && await (await import('@/lib/academic-research')).isAcademicResearcherAdmission(db, payment.admission!)
+  if (purpose === 'SERVICE_FEE' && !isResearcherServiceFee) {
+    throw new Error('إعفاء رسوم الخدمة مخصص لبرنامج اعتماد الباحث الأكاديمي فقط ولا ينطبق على الخدمات الأخرى')
+  }
+  const isResearcherInvoice = isResearcherServiceFee || purpose === 'RESEARCH_PEER_REVIEW' || purpose === 'RESEARCHER_RENEWAL'
   // فاتورة رسوم تقديم الاعتماد تُعفى كاملة فقط: رصيد الإعفاء الجزئي أو
   // المنحة الكاملة الزائد عن رسوم التقديم لا وجهة له قبل القبول — فاتورة
   // الفئة لا توجد إلا بعد القبول، فتُعفى عندها من فاتورتها الخاصة.
@@ -310,6 +318,20 @@ export async function createPaymentWaiverCode(params: {
 
   const waiver = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${params.paymentId} FOR UPDATE`
+    if (isResearcherInvoice) {
+      const freshPay = await tx.payment.findUnique({
+        where: { id: params.paymentId },
+        select: { waivedAmount: true, waivedAmountCents: true },
+      })
+      const alreadyWaived = Number(freshPay?.waivedAmountCents || 0) > 0 || Number(freshPay?.waivedAmount || 0) > 0
+      const priorApproved = await tx.paymentWaiverCode.findFirst({
+        where: { paymentId: params.paymentId, status: 'APPROVED' },
+        select: { id: true },
+      })
+      if (alreadyWaived || priorApproved) {
+        throw new Error('تم تطبيق منحة أو إعفاء مسبق على هذه الفاتورة؛ لا يُسمح بتكرار منحة أخرى فوق نفس الفاتورة')
+      }
+    }
     const activeWaiver = await tx.paymentWaiverCode.findFirst({
       where: { paymentId: params.paymentId, status: { in: ['ISSUED', 'VERIFIED'] } },
       orderBy: { createdAt: 'desc' },

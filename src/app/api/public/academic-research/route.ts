@@ -219,31 +219,53 @@ export async function GET(req: NextRequest) {
     const journalIssueId = String(req.nextUrl.searchParams.get('journalIssueId') || '').trim()
     const yearParam = Number(req.nextUrl.searchParams.get('year') || '')
     const yearFilter = Number.isInteger(yearParam) && yearParam >= 2000 && yearParam <= 2100 ? yearParam : null
+    const pageRaw = Number(req.nextUrl.searchParams.get('page') || 1)
+    const page = Number.isFinite(pageRaw) && pageRaw >= 1 ? Math.min(1000, Math.floor(pageRaw)) : 1
+    const pageSizeRaw = Number(req.nextUrl.searchParams.get('pageSize') || 24)
+    const pageSize = Number.isFinite(pageSizeRaw) && pageSizeRaw >= 1 ? Math.min(60, Math.floor(pageSizeRaw)) : 24
+    const skip = (page - 1) * pageSize
 
-    const [submissions, researchers, journalIssues] = await Promise.all([
-      db.academicResearchSubmission.findMany({
-        where: {
-          status: 'PUBLISHED',
-          researcher: { status: { notIn: ['REVOKED', 'DELETED'] }, deletedAt: null, revokedAt: null },
-          ...(specialization ? { specialization: { contains: specialization, mode: 'insensitive' } } : {}),
-          ...(journalIssueId ? { journalIssueId, journalIssue: { status: 'PUBLISHED' } } : {}),
-          ...(yearFilter ? {
-            publishedAt: {
-              gte: new Date(Date.UTC(yearFilter, 0, 1)),
-              lt: new Date(Date.UTC(yearFilter + 1, 0, 1)),
-            },
-          } : {}),
-          ...(q ? {
-            OR: [
-              { title: { contains: q, mode: 'insensitive' } },
-              { titleEn: { contains: q, mode: 'insensitive' } },
-              { abstract: { contains: q, mode: 'insensitive' } },
-              { keywords: { contains: q, mode: 'insensitive' } },
-              { paperSerial: { contains: q, mode: 'insensitive' } },
-              { researcher: { fullName: { contains: q, mode: 'insensitive' } } },
-            ],
-          } : {}),
+    const submissionWhere = {
+      status: 'PUBLISHED' as const,
+      researcher: { status: { notIn: ['REVOKED', 'DELETED'] }, deletedAt: null, revokedAt: null },
+      ...(specialization ? { specialization: { contains: specialization, mode: 'insensitive' as const } } : {}),
+      ...(journalIssueId ? { journalIssueId, journalIssue: { status: 'PUBLISHED' as const } } : {}),
+      ...(yearFilter ? {
+        publishedAt: {
+          gte: new Date(Date.UTC(yearFilter, 0, 1)),
+          lt: new Date(Date.UTC(yearFilter + 1, 0, 1)),
         },
+      } : {}),
+      ...(q ? {
+        OR: [
+          { title: { contains: q, mode: 'insensitive' as const } },
+          { titleEn: { contains: q, mode: 'insensitive' as const } },
+          { abstract: { contains: q, mode: 'insensitive' as const } },
+          { keywords: { contains: q, mode: 'insensitive' as const } },
+          { paperSerial: { contains: q, mode: 'insensitive' as const } },
+          { researcher: { fullName: { contains: q, mode: 'insensitive' as const } } },
+        ],
+      } : {}),
+    }
+
+    const researcherWhere = {
+      status: { notIn: ['REVOKED', 'DELETED'] },
+      deletedAt: null,
+      revokedAt: null,
+      ...(q ? {
+        OR: [
+          { fullName: { contains: q, mode: 'insensitive' as const } },
+          { specialization: { contains: q, mode: 'insensitive' as const } },
+          { institution: { contains: q, mode: 'insensitive' as const } },
+        ],
+      } : {}),
+    }
+
+    const issueWhere = { status: 'PUBLISHED' as const }
+
+    const [submissions, submissionsTotal, researchers, researchersTotal, journalIssues, issuesTotal] = await Promise.all([
+      db.academicResearchSubmission.findMany({
+        where: submissionWhere,
         include: {
           researcher: {
             select: { id: true, slug: true, fullName: true, fullNameEn: true, titleAr: true, specialization: true, country: true, orcidId: true, googleScholarUrl: true, status: true, expiresAt: true },
@@ -252,39 +274,42 @@ export async function GET(req: NextRequest) {
             select: { id: true, volumeNumber: true, issueNumber: true, year: true, titleAr: true, status: true },
           },
         },
-        orderBy: { publishedAt: 'desc' },
-        take: 100,
+        orderBy: [{ publishedAt: 'desc' }, { id: 'asc' }],
+        skip,
+        take: pageSize,
       }),
+      db.academicResearchSubmission.count({ where: submissionWhere }),
       db.academicResearcherProfile.findMany({
-        where: {
-          status: { notIn: ['REVOKED', 'DELETED'] },
-          deletedAt: null,
-          revokedAt: null,
-          ...(q ? {
-            OR: [
-              { fullName: { contains: q, mode: 'insensitive' } },
-              { specialization: { contains: q, mode: 'insensitive' } },
-              { institution: { contains: q, mode: 'insensitive' } },
-            ],
-          } : {}),
-        },
+        where: researcherWhere,
         include: {
           _count: { select: { submissions: { where: { status: 'PUBLISHED' } } } },
         },
-        orderBy: { accreditedAt: 'desc' },
+        orderBy: [{ accreditedAt: 'desc' }, { id: 'asc' }],
+        skip,
+        take: pageSize,
+      }),
+      db.academicResearcherProfile.count({ where: researcherWhere }),
+      db.academicJournalIssue.findMany({
+        where: issueWhere,
+        include: {
+          _count: { select: { submissions: { where: { status: 'PUBLISHED' } } } },
+        },
+        orderBy: [{ year: 'desc' }, { volumeNumber: 'desc' }, { issueNumber: 'desc' }, { id: 'asc' }],
         take: 100,
       }),
-      db.academicJournalIssue.findMany({
-        where: { status: 'PUBLISHED' },
-        include: {
-          _count: { select: { submissions: { where: { status: 'PUBLISHED' } } } },
-        },
-        orderBy: [{ year: 'desc' }, { volumeNumber: 'desc' }, { issueNumber: 'desc' }],
-        take: 50,
-      }),
+      db.academicJournalIssue.count({ where: issueWhere }),
     ])
 
     return NextResponse.json({
+      pagination: {
+        page,
+        pageSize,
+        submissionsTotal,
+        researchersTotal,
+        issuesTotal,
+        hasMoreSubmissions: skip + submissions.length < submissionsTotal,
+        hasMoreResearchers: skip + researchers.length < researchersTotal,
+      },
       submissions: submissions.map((s) => {
         if (s.journalIssue?.status !== 'PUBLISHED') s.journalIssue = null
         const paperSlug = s.paperSerial || s.id

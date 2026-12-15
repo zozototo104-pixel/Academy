@@ -2403,12 +2403,17 @@ export function AdminFinanceTab() {
                                 )
                               }
                               const isResearcherInvoice = p.purpose === 'RESEARCH_PEER_REVIEW'
+                                || p.purpose === 'RESEARCHER_RENEWAL'
                                 || (p.purpose === 'SERVICE_FEE' && Boolean(p.admission?.program?.includes('الباحث الأكاديمي')))
                               if (grantOrganizationReady && isResearcherInvoice) {
                                 return (
                                   <div className="flex min-w-0 max-w-[260px] flex-col gap-2">
                                     <label htmlFor={`grant-for-${p.id}`} className="text-[10px] font-black text-[#0f2b46]">
-                                      {p.purpose === 'RESEARCH_PEER_REVIEW' ? 'منحة تحكيم بحث علمي' : 'منحة اعتماد باحث أكاديمي'}
+                                      {p.purpose === 'RESEARCH_PEER_REVIEW'
+                                        ? 'منحة تحكيم بحث علمي'
+                                        : p.purpose === 'RESEARCHER_RENEWAL'
+                                          ? 'منحة تجديد اعتماد باحث أكاديمي'
+                                          : 'منحة اعتماد باحث أكاديمي'}
                                     </label>
                                     <select id={`grant-for-${p.id}`} className="h-9 w-full min-w-0 rounded-lg border bg-white px-2 text-[11px]"
                                       value={grantSelection[p.id] || ''} onChange={(e) => setGrantSelection((prev) => ({ ...prev, [p.id]: e.target.value }))}>
@@ -2454,11 +2459,15 @@ export function AdminFinanceTab() {
                                 // block disappears and issuance is organized-only;
                                 // the server independently refuses legacy
                                 // creation while enabled (GRANT_POLICY_REQUIRED).
+                                const allowLegacyResearcher = p.purpose === 'RESEARCH_PEER_REVIEW'
+                                  || p.purpose === 'RESEARCHER_RENEWAL'
+                                  || (p.purpose === 'SERVICE_FEE' && Boolean(p.admission?.program?.includes('الباحث الأكاديمي')))
+                                const allowLegacyStudy = ['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT'].includes(p.purpose)
                                 return (
                                   <div className="flex flex-wrap gap-1">
                                     {p.purpose === 'APPLICATION_FEE' && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => generateWaiver(p, 'APPLICATION_FEE')} className="h-7 border-blue-200 text-[10px] font-black text-blue-700">{busy ? <Loader2 className="ml-1 h-3 w-3 animate-spin" /> : null}كود إعفاء التسجيل</Button>}
-                                    {['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT', 'SERVICE_FEE', 'RESEARCH_PEER_REVIEW'].includes(p.purpose) && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => generateWaiver(p, 'PARTIAL_TUITION')} className="h-7 border-amber-200 text-[10px] font-black text-amber-700">{busy ? <Loader2 className="ml-1 h-3 w-3 animate-spin" /> : null}إعفاء جزئي</Button>}
-                                    {['TUITION', 'TUITION_INSTALLMENT', 'APPLICATION_FEE', 'SERVICE_FEE', 'RESEARCH_PEER_REVIEW'].includes(p.purpose) && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => generateWaiver(p, 'FULL_SCHOLARSHIP')} className="h-7 border-emerald-200 text-[10px] font-black text-emerald-700">{busy ? <Loader2 className="ml-1 h-3 w-3 animate-spin" /> : null}منحة كاملة</Button>}
+                                    {(allowLegacyStudy || allowLegacyResearcher) && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => generateWaiver(p, 'PARTIAL_TUITION')} className="h-7 border-amber-200 text-[10px] font-black text-amber-700">{busy ? <Loader2 className="ml-1 h-3 w-3 animate-spin" /> : null}إعفاء جزئي</Button>}
+                                    {(allowLegacyStudy || allowLegacyResearcher) && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => generateWaiver(p, 'FULL_SCHOLARSHIP')} className="h-7 border-emerald-200 text-[10px] font-black text-emerald-700">{busy ? <Loader2 className="ml-1 h-3 w-3 animate-spin" /> : null}منحة كاملة</Button>}
                                   </div>
                                 )
                               }
@@ -2481,6 +2490,40 @@ export function AdminFinanceTab() {
                               onClick={() => void approveWaiver(p, true)}>
                               استكمال إصدار شهادة الاعتماد
                             </Button>
+                        )}
+                        {['PAID', 'WAIVED'].includes(p.status) && (
+                          p.purpose === 'RESEARCH_PEER_REVIEW'
+                          || p.purpose === 'RESEARCHER_RENEWAL'
+                          || (p.purpose === 'SERVICE_FEE' && Boolean(p.admission?.program?.includes('الباحث الأكاديمي')))
+                        ) && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={waiverBusy === p.id}
+                            className="mt-2 h-auto min-h-8 whitespace-normal border-indigo-200 px-2 py-1 text-[11px] font-black text-indigo-700"
+                            onClick={async () => {
+                              setWaiverBusy(p.id)
+                              try {
+                                const res = await fetch('/api/admin/academic-research', {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ action: 'RETRY_SETTLEMENT_ACTIVATION', paymentId: p.id }),
+                                })
+                                const json = await res.json().catch(() => ({}))
+                                if (!res.ok) throw new Error(json?.error || 'تعذر إعادة التفعيل')
+                                toast({ title: 'تمت إعادة التفعيل', description: json?.message || 'تم التحقق وإعادة تفعيل أثر الفاتورة بنجاح' })
+                                await load()
+                              } catch (err: any) {
+                                toast({ title: 'تعذر إعادة التفعيل', description: err?.message || 'حدث خطأ غير متوقع', variant: 'destructive' })
+                              } finally {
+                                setWaiverBusy(null)
+                              }
+                            }}
+                          >
+                            {waiverBusy === p.id ? <Loader2 className="ml-1 h-3 w-3 animate-spin" /> : null}
+                            إعادة تفعيل / تسوية الأثر
+                          </Button>
                         )}
                         {p.status !== 'PAID' && (() => {
                           const cancellable = p.waiverCodes?.find((code) => ['ISSUED', 'VERIFIED', 'APPROVED'].includes(code.status))

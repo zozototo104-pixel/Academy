@@ -440,6 +440,19 @@ export function ApplyView() {
   }, [user, applyProgramTitle])
 
   useEffect(() => {
+    if (!programs.length || form.program || typeof window === 'undefined') return
+    const requested = new URLSearchParams(window.location.search).get('program')?.trim()
+    if (!requested) return
+    const matched = programs.find((x) => x.slug === requested || x.id === requested)
+    if (!matched) return
+    const timer = window.setTimeout(() => {
+      setForm((f) => (f.program ? f : { ...f, program: matched.titleAr }))
+      setSelectedCategory((prev) => prev || matched.category)
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [programs, form.program])
+
+  useEffect(() => {
     if (!form.program || selectedCategory) return
     const p = programs.find((x) => x.titleAr === form.program)
     if (p) setSelectedCategory(p.category)

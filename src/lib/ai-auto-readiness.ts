@@ -1,5 +1,8 @@
-// Automatic routing only. Store a bounded verdict per provider/model, never
-// a prompt, response, API key, balance or vendor error string.
+import { createHash } from 'crypto'
+
+// Automatic routing only. Store a bounded verdict per provider/model (scoped by
+// active key-set inside the JSON payload), never a prompt, response, API key,
+// balance or vendor error string.
 export const READINESS_PREFIX = 'AI_AUTO_READINESS:'
 const ttl = {
   READY: 24 * 60 * 60_000,
@@ -8,30 +11,38 @@ const ttl = {
   UNAVAILABLE: 5 * 60_000,
 } as const
 export type ReadinessState = keyof typeof ttl
-export type Readiness = { state: ReadinessState; at: number; until: number; source: 'probe' | 'task' }
-type Identity = { provider: string; model: string }
+export type Readiness = { state: ReadinessState; at: number; until: number; source: 'probe' | 'task'; keyScope?: string }
+type Identity = { provider: string; model: string; keyScope?: string }
 type Store = {
   read(keys: string[]): Promise<Record<string, string>>
   write(key: string, value: string): Promise<void>
+}
+
+export function readinessKeyScope(keys: string[]): string | undefined {
+  const normalized = [...new Set(keys.map(k => String(k || '').trim()).filter(Boolean))].sort()
+  if (!normalized.length) return undefined
+  return createHash('sha256').update(normalized.join('\n')).digest('hex').slice(0, 8)
 }
 
 export function readinessKey(item: Identity) {
   return READINESS_PREFIX + item.provider.toUpperCase() + ':' + item.model
 }
 
-export function verdict(state: ReadinessState, source: Readiness['source'], at = Date.now(), retryMs?: number): Readiness {
+export function verdict(state: ReadinessState, source: Readiness['source'], at = Date.now(), retryMs?: number, keyScope?: string): Readiness {
   const duration = state === 'QUOTA' && retryMs && Number.isFinite(retryMs)
     ? Math.min(86_400_000, Math.max(60_000, retryMs)) : ttl[state]
-  return { state, source, at, until: at + duration }
+  return { state, source, at, until: at + duration, ...(keyScope ? { keyScope } : {}) }
 }
 
-export function readVerdict(raw?: string, now = Date.now()): Readiness | undefined {
+export function readVerdict(raw?: string, now = Date.now(), expectedKeyScope?: string): Readiness | undefined {
   try {
     const row = JSON.parse(raw || 'null')
     if (!row || typeof row.state !== 'string' || !Object.prototype.hasOwnProperty.call(ttl, row.state) ||
         !['task', 'probe'].includes(row.source) || !Number.isFinite(row.at) || row.at <= 0 ||
         row.at > now || !Number.isFinite(row.until) || row.until <= now || row.until - row.at > 86_400_000) return
-    return { state: row.state, source: row.source, at: row.at, until: row.until }
+    const rowScope = typeof row.keyScope === 'string' && row.keyScope.trim() ? row.keyScope.trim() : undefined
+    if (rowScope && expectedKeyScope && rowScope !== expectedKeyScope) return
+    return { state: row.state, source: row.source, at: row.at, until: row.until, ...(rowScope ? { keyScope: rowScope } : {}) }
   } catch { return }
 }
 
@@ -45,22 +56,28 @@ export function failureState(status?: number, detail = ''): Exclude<ReadinessSta
 export async function saveVerdict(store: Store, item: Identity, record: Readiness) {
   try {
     const key = readinessKey(item)
-    // A delayed background result must not replace newer live evidence.
-    if (record.source === 'probe') {
-      const current = readVerdict((await store.read([key]))[key])
-      if (current && current.at > record.at) return
+    const scopedRecord: Readiness = item.keyScope && !record.keyScope ? { ...record, keyScope: item.keyScope } : record
+    // A delayed background result must not replace newer live evidence for the same key-set.
+    if (scopedRecord.source === 'probe') {
+      const current = readVerdict((await store.read([key]))[key], Date.now(), scopedRecord.keyScope)
+      if (current && current.at > scopedRecord.at) return
     }
-    await store.write(key, JSON.stringify(record))
+    await store.write(key, JSON.stringify(scopedRecord))
   } catch { /* A monitoring failure cannot turn a successful task into a retry. */ }
 }
 
 export async function loadVerdicts(store: Store, candidates: Identity[], now = Date.now()) {
-  const keys = [...new Set(candidates.map(readinessKey))]
+  const scopeByKey = new Map<string, string | undefined>()
+  for (const c of candidates) {
+    const k = readinessKey(c)
+    if (!scopeByKey.has(k) || c.keyScope) scopeByKey.set(k, c.keyScope)
+  }
+  const keys = [...scopeByKey.keys()]
   const records = new Map<string, Readiness>()
   if (!keys.length) return records
   const rows = await store.read(keys)
   for (const key of keys) {
-    const record = readVerdict(rows[key], now)
+    const record = readVerdict(rows[key], now, scopeByKey.get(key))
     if (record) records.set(key, record)
   }
   return records

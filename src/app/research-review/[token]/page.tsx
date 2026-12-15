@@ -20,13 +20,14 @@ const RUBRIC_CRITERIA = [
 
 type RubricKey = (typeof RUBRIC_CRITERIA)[number]['key']
 type RubricScores = Record<RubricKey, number>
+type DraftRubricScores = Record<RubricKey, number | null>
 
-const DEFAULT_RUBRIC: RubricScores = {
-  originality: 8,
-  methodology: 8,
-  references: 8,
-  resultsClarity: 8,
-  language: 8,
+const EMPTY_RUBRIC: DraftRubricScores = {
+  originality: null,
+  methodology: null,
+  references: null,
+  resultsClarity: null,
+  language: null,
 }
 
 interface ReviewPayload {
@@ -69,14 +70,16 @@ export default function PeerReviewerPortalPage() {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
 
-  const [verdict, setVerdict] = useState<'APPROVED' | 'REVISIONS_REQUIRED' | 'REJECTED'>('APPROVED')
-  const [rubricScores, setRubricScores] = useState<RubricScores>({ ...DEFAULT_RUBRIC })
+  const [verdict, setVerdict] = useState<'' | 'APPROVED' | 'REVISIONS_REQUIRED' | 'REJECTED'>('')
+  const [rubricScores, setRubricScores] = useState<DraftRubricScores>({ ...EMPTY_RUBRIC })
   const [notes, setNotes] = useState('')
   const [reportFile, setReportFile] = useState<File | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [submittedMessage, setSubmittedMessage] = useState<string | null>(null)
 
-  const currentRubricTotal = RUBRIC_CRITERIA.reduce((sum, c) => sum + (rubricScores[c.key] || 0), 0)
+  const completedCriteriaCount = RUBRIC_CRITERIA.filter((c) => rubricScores[c.key] !== null).length
+  const allCriteriaSelected = completedCriteriaCount === RUBRIC_CRITERIA.length
+  const currentRubricTotal = RUBRIC_CRITERIA.reduce((sum, c) => sum + (rubricScores[c.key] ?? 0), 0)
 
   useEffect(() => {
     if (!token) return
@@ -100,17 +103,26 @@ export default function PeerReviewerPortalPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!allCriteriaSelected) {
+      setError('يرجى تحديد درجة من 1 إلى 10 لجميع المعايير العلمية الخمسة قبل إرسال القرار')
+      return
+    }
+    if (!verdict) {
+      setError('يرجى اختيار توصية التحكيم النهائية (قبول / تعديلات مطلوبة / رفض)')
+      return
+    }
     if (notes.trim().length < 10) {
       setError('يرجى كتابة ملاحظات وتقييم علمي واضح (10 أحرف على الأقل)')
       return
     }
+    const finalRubric = rubricScores as RubricScores
     setSubmitting(true)
     setError(null)
     try {
       const fd = new FormData()
       fd.append('verdict', verdict)
       fd.append('notes', notes.trim())
-      fd.append('rubricScores', JSON.stringify(rubricScores))
+      fd.append('rubricScores', JSON.stringify(finalRubric))
       if (reportFile) fd.append('reportFile', reportFile)
       const res = await fetch(`/api/research-review/${encodeURIComponent(token)}`, { method: 'POST', body: fd })
       const json = await res.json().catch(() => ({}))
@@ -123,7 +135,7 @@ export default function PeerReviewerPortalPage() {
           status: 'SUBMITTED',
           verdict,
           notes: notes.trim(),
-          rubricScores: { ...rubricScores },
+          rubricScores: { ...finalRubric },
           rubricTotal: currentRubricTotal,
           submittedAt: new Date().toISOString(),
         },
@@ -269,29 +281,38 @@ export default function PeerReviewerPortalPage() {
                     <div className="space-y-3 rounded-xl border border-[#0f2b46]/15 bg-slate-50/70 p-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <p className="text-xs font-black text-[#0f2b46]">بطاقة التحكيم العلمي المعيارية (5 معايير × 10 درجات)</p>
-                          <p className="text-[11px] font-bold text-slate-500">قيّم كل معيار من 1 إلى 10 لتوثيق الدرجة العلمية للبحث.</p>
+                          <p className="text-xs font-black text-[#0f2b46]">بطاقة التحكيم العلمي المعيارية (5 معايير × 10 درجات) *</p>
+                          <p className="text-[11px] font-bold text-slate-500">اختر درجة من 1 إلى 10 لكل معيار بشكل صريح (المكتمل: {completedCriteriaCount} من 5).</p>
                         </div>
-                        <Badge className="bg-[#0f2b46] text-xs font-black text-white">المجموع: {currentRubricTotal} / 50</Badge>
+                        <Badge className={allCriteriaSelected ? 'bg-[#0f2b46] text-xs font-black text-white' : 'bg-amber-100 text-xs font-black text-amber-900'}>
+                          {allCriteriaSelected ? `المجموع: ${currentRubricTotal} / 50` : `بانتظار استكمال ${5 - completedCriteriaCount} معايير`}
+                        </Badge>
                       </div>
                       <div className="space-y-2.5">
                         {RUBRIC_CRITERIA.map((c) => {
                           const val = rubricScores[c.key]
                           return (
-                            <div key={c.key} className="flex flex-col gap-1.5 rounded-lg border bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
-                              <Label htmlFor={`rubric-${c.key}`} className="text-xs font-black text-[#0f2b46]">{c.labelAr}</Label>
-                              <div className="flex items-center gap-3">
-                                <input
-                                  id={`rubric-${c.key}`}
-                                  type="range"
-                                  min={1}
-                                  max={10}
-                                  step={1}
-                                  value={val}
-                                  onChange={(e) => setRubricScores((prev) => ({ ...prev, [c.key]: Number(e.target.value) }))}
-                                  className="w-32 accent-[#0f2b46] sm:w-40"
-                                />
-                                <span className="w-12 rounded-md bg-slate-100 py-0.5 text-center font-mono text-xs font-black text-[#0f2b46]">{val}/10</span>
+                            <div key={c.key} className="flex flex-col gap-2 rounded-lg border bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
+                              <Label className="text-xs font-black text-[#0f2b46]">{c.labelAr}</Label>
+                              <div className="flex flex-wrap items-center gap-1">
+                                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((scoreOpt) => (
+                                  <button
+                                    key={scoreOpt}
+                                    type="button"
+                                    onClick={() => setRubricScores((prev) => ({ ...prev, [c.key]: scoreOpt }))}
+                                    className={`h-7 w-7 rounded-md border font-mono text-xs font-black transition ${
+                                      val === scoreOpt
+                                        ? 'border-[#0f2b46] bg-[#0f2b46] text-white'
+                                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-[#0f2b46]/40 hover:bg-slate-100'
+                                    }`}
+                                    aria-label={`${c.labelAr}: ${scoreOpt} من 10`}
+                                  >
+                                    {scoreOpt}
+                                  </button>
+                                ))}
+                                <span className="mr-1 min-w-[3.2rem] rounded-md bg-slate-100 py-1 text-center font-mono text-xs font-black text-[#0f2b46]">
+                                  {val !== null ? `${val}/10` : '—/10'}
+                                </span>
                               </div>
                             </div>
                           )
@@ -299,21 +320,24 @@ export default function PeerReviewerPortalPage() {
                       </div>
                     </div>
 
-                    <div className="grid gap-2 sm:grid-cols-3">
-                      {([
-                        { value: 'APPROVED', label: 'قبول البحث للنشر', cls: 'border-emerald-500 bg-emerald-50 text-emerald-900' },
-                        { value: 'REVISIONS_REQUIRED', label: 'قبول مشروط بتعديلات', cls: 'border-amber-500 bg-amber-50 text-amber-900' },
-                        { value: 'REJECTED', label: 'عدم صلاحية للنشر (رفض)', cls: 'border-red-500 bg-red-50 text-red-900' },
-                      ] as const).map((opt) => (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          onClick={() => setVerdict(opt.value)}
-                          className={`rounded-xl border-2 p-3 text-xs font-black transition ${verdict === opt.value ? opt.cls : 'border-slate-200 hover:bg-slate-50'}`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-black text-[#0f2b46]">التوصية العلمية النهائية * {!verdict && <span className="font-bold text-amber-700">(اختر توصية واحدة)</span>}</Label>
+                      <div className="grid gap-2 sm:grid-cols-3">
+                        {([
+                          { value: 'APPROVED', label: 'قبول البحث للنشر', cls: 'border-emerald-500 bg-emerald-50 text-emerald-900' },
+                          { value: 'REVISIONS_REQUIRED', label: 'قبول مشروط بتعديلات', cls: 'border-amber-500 bg-amber-50 text-amber-900' },
+                          { value: 'REJECTED', label: 'عدم صلاحية للنشر (رفض)', cls: 'border-red-500 bg-red-50 text-red-900' },
+                        ] as const).map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setVerdict(opt.value)}
+                            className={`rounded-xl border-2 p-3 text-xs font-black transition ${verdict === opt.value ? opt.cls : 'border-slate-200 hover:bg-slate-50'}`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                     <div className="space-y-1.5">
                       <Label className="text-xs font-black">تقرير وملاحظات المحكّم العلمية *</Label>

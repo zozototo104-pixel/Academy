@@ -3080,11 +3080,11 @@ export function AdminBooksTab() {
     } finally { if (bookRepairCompleteRunningId !== bookId) setBookReadBusyId(null) }
   }
 
-  const controlBookReadJob = async (bookId: string, action: 'STOP' | 'RESUME') => {
+  const controlBookReadJob = async (bookId: string, action: 'STOP' | 'RESUME', force = false) => {
     setBookReadBusyId(bookId)
     try {
       const response = await api<{ job: BookReadJobRow; manuallyStopped?: boolean }>(`/api/admin/books/${bookId}/read-job`, {
-        method: 'POST', body: JSON.stringify({ action }),
+        method: 'POST', body: JSON.stringify(force ? { action, force: true } : { action }),
       })
       setBookReadJobs((previous) => ({ ...previous, [bookId]: response.job }))
       await fetchBookReadJob(bookId)
@@ -4134,6 +4134,11 @@ export function AdminBooksTab() {
                               {job.status === 'PAUSED' && !manuallyStopped && job.retryAt && <p>موعد الاستئناف التلقائي: {new Date(job.retryAt).toLocaleString('ar')}</p>}
                               {(['QUEUED', 'RUNNING'].includes(job.status) || (job.status === 'PAUSED' && !manuallyStopped)) && <Button size="sm" variant="outline" disabled={bookReadBusyId === b.id} onClick={() => void controlBookReadJob(b.id, 'STOP')}>إيقاف هذا الكتاب</Button>}
                               {job.status === 'PAUSED' && <Button size="sm" variant="outline" disabled={bookReadBusyId === b.id} onClick={() => void controlBookReadJob(b.id, 'RESUME')}>استكمال الآن</Button>}
+                              {job.status === 'PAUSED' && !manuallyStopped && job.retryAt && new Date(job.retryAt).getTime() > Date.now() && (
+                                <Button size="sm" variant="outline" className="border-amber-300 text-amber-800" disabled={bookReadBusyId === b.id} onClick={() => void controlBookReadJob(b.id, 'RESUME', true)}>
+                                  تجاوز الانتظار والاستئناف فوراً
+                                </Button>
+                              )}
                               {(job.status === 'FAILED' || (job.status === 'COMPLETED' && chunksFailed > 0)) && <Button size="sm" variant="outline" disabled={bookReadBusyId === b.id} onClick={() => job.phase === 'ENRICH' ? startBookEnrichment(b.id) : (job.phase === 'ANALYZE' || job.status === 'COMPLETED') && chunksFailed > 0 ? retryFailedBookChunks(b.id) : startBookReadJob(b.id)}>{job.phase === 'ENRICH' ? 'إعادة محاولة استخراج المزيد' : (job.phase === 'ANALYZE' || job.status === 'COMPLETED') && chunksFailed > 0 ? 'إعادة المحاولة للمقاطع الفاشلة' : 'إعادة محاولة قراءة الكتاب'}</Button>}
                               {(saved?.corruptChunks ?? 0) > 0 && <p className="text-amber-700">مقاطع بنص مكسّر تحتاج إعادة قراءة: {saved?.corruptChunks}</p>}
                               {(saved?.corruptChunks ?? 0) > 0 && <Button size="sm" variant="outline" disabled={bookReadBusyId === b.id} onClick={() => void repairCorruptBookPages(b.id)}>إعادة قراءة الصفحات التالفة</Button>}

@@ -25,6 +25,7 @@ interface MyResearchPortalData {
     standardReviewDays?: number
     fastTrackReviewDays?: number
     annualValidityMonths: number
+    minReviewersForPublish?: number
   }
   profile: {
     id: string
@@ -75,14 +76,12 @@ interface MyResearchPortalData {
       committeeNames?: string | null
       reviewFeeCents: number
       status: string
-      adminNote?: string | null
       decisionReason?: string | null
       publishedAt?: string | null
       pubCertFileName?: string | null
       createdAt: string
       journalIssue?: { id: string; volumeNumber: number; issueNumber: number; year: number; titleAr: string } | null
       reviewPayment?: { id: string; invoiceNo: string; status: string; amount: number; waivedAmount?: number } | null
-      assignments: Array<{ id: string; verdict?: string | null; rubricTotal?: number | null; submittedAt?: string | null }>
     }>
   } | null
   deletedNotice?: { deletedAt?: string | null; reason?: string | null } | null
@@ -90,6 +89,7 @@ interface MyResearchPortalData {
     id: string
     reference: string
     status: string
+    rejectionReason?: string | null
     createdAt: string
     payments: Array<{ id: string; invoiceNo: string; purpose: string; status: string; amount: number }>
   }>
@@ -137,6 +137,24 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
   const [committeeProofFile, setCommitteeProofFile] = useState<File | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [revisingId, setRevisingId] = useState<string | null>(null)
+  const [revisionOpenId, setRevisionOpenId] = useState<string | null>(null)
+  const [revisionDraft, setRevisionDraft] = useState<{
+    title: string
+    titleEn: string
+    abstract: string
+    keywords: string
+    specialization: string
+    committeeNames: string
+    file: File | null
+  }>({
+    title: '',
+    titleEn: '',
+    abstract: '',
+    keywords: '',
+    specialization: '',
+    committeeNames: '',
+    file: null,
+  })
 
   const loadData = useCallback(async () => {
     setLoading(true)
@@ -276,17 +294,29 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
     }
   }
 
-  const handleUploadRevision = async (submissionId: string, file: File) => {
+  const handleUploadRevision = async (
+    submissionId: string,
+    file: File,
+    meta?: { title?: string; titleEn?: string; abstract?: string; keywords?: string; specialization?: string; committeeNames?: string },
+  ) => {
     setRevisingId(submissionId)
     try {
       const fd = new FormData()
       fd.append('action', 'REVISE_SUBMISSION')
       fd.append('submissionId', submissionId)
       fd.append('file', file)
+      if (meta?.title !== undefined) fd.append('title', meta.title.trim())
+      if (meta?.titleEn !== undefined) fd.append('titleEn', meta.titleEn.trim())
+      if (meta?.abstract !== undefined) fd.append('abstract', meta.abstract.trim())
+      if (meta?.keywords !== undefined) fd.append('keywords', meta.keywords.trim())
+      if (meta?.specialization !== undefined) fd.append('specialization', meta.specialization.trim())
+      if (meta?.committeeNames !== undefined) fd.append('committeeNames', meta.committeeNames.trim())
       const res = await fetch('/api/my/academic-research', { method: 'POST', body: fd, credentials: 'same-origin' })
       const json = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(json?.error || 'تعذر رفع النسخة المعدّلة')
       toast({ title: 'تم رفع النسخة المعدّلة وإرسالها للمراجعة دون رسوم إضافية ✅' })
+      setRevisionOpenId(null)
+      setRevisionDraft({ title: '', titleEn: '', abstract: '', keywords: '', specialization: '', committeeNames: '', file: null })
       await loadData()
     } catch (err: any) {
       toast({ title: 'تعذر رفع النسخة المعدّلة', description: err?.message, variant: 'destructive' })
@@ -340,7 +370,19 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
                   </Button>
                 </div>
               ) : pendingApp.status === 'REJECTED' ? (
-                <p className="font-bold text-red-700">تعذّر قبول الطلب الحالي؛ يرجى مراجعة البريد أو التواصل مع الإدارة.</p>
+                <div className="space-y-2.5">
+                  <p className="font-bold text-red-700">تعذّر قبول الطلب الحالي من الإدارة.</p>
+                  {pendingApp.rejectionReason && (
+                    <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs font-bold text-red-800">
+                      سبب الرفض: {pendingApp.rejectionReason}
+                    </div>
+                  )}
+                  <a href="/apply?program=academic-researcher-accreditation">
+                    <Button size="sm" className="bg-[#0f2b46] font-black">
+                      <RotateCcw className="ml-1.5 h-3.5 w-3.5" /> إعادة تقديم طلب باحث أكاديمي
+                    </Button>
+                  </a>
+                </div>
               ) : (
                 <p className="font-bold text-amber-800">طلبك ومرفقاتك قيد الدراسة حالياً من قبل الإدارة، وسيصلك إشعار عبر البريد الإلكتروني فور الموافقة.</p>
               )}
@@ -348,7 +390,7 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
           ) : (
             <div className="space-y-3 text-xs font-bold text-slate-600">
               <p>انضم كباحث أكاديمي معتمد للحصول على شهادة اعتماد سنوية وكارنيه باحث وزاوية بحثية عامة لنشر بحوثك العلمية أو إرسالها للتحكيم.</p>
-              <a href="/apply">
+              <a href="/apply?program=academic-researcher-accreditation">
                 <Button size="sm" className="bg-[#0f2b46] font-black">تقديم طلب باحث أكاديمي</Button>
               </a>
             </div>
@@ -653,6 +695,11 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
               <div className="space-y-1">
                 <Label className="text-xs font-black">ملف البحث (PDF, DOCX, DOC, RTF, ODT, PPTX, XLSX, ZIP) *</Label>
                 <Input type="file" accept=".pdf,.doc,.docx,.rtf,.odt,.ppt,.pptx,.xls,.xlsx,.txt,.zip" onChange={(e) => setPaperFile(e.target.files?.[0] || null)} required className="text-xs" />
+                {track === 'PEER_REVIEW' && (
+                  <p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[11px] font-bold text-blue-900">
+                    ملاحظة لسرية التحكيم (التحكيم الأعمى): يُفضّل إزالة اسم الباحث وانتمائه المؤسسي من داخل ملف البحث قبل الرفع للحفاظ على حيادية التحكيم العلمي.
+                  </p>
+                )}
               </div>
 
               {track === 'PUBLICATION' && (
@@ -693,6 +740,7 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
             <p className="text-xs font-bold text-slate-500">لم ترفع أي بحوث علمية بعد.</p>
           ) : profile.submissions.map((sub) => {
             const st = SUB_STATUS_BADGE[sub.status] || { label: sub.status, cls: 'bg-slate-100 text-slate-700' }
+            const isRevisionOpen = revisionOpenId === sub.id
             return (
               <div key={sub.id} className="space-y-2.5 rounded-xl border bg-slate-50/60 p-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -740,15 +788,49 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
                       </Button>
                     )}
                     {sub.status === 'REVISIONS_REQUIRED' && profile.isAccreditationActive && (
-                      <label className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md bg-[#0f2b46] px-3 text-xs font-black text-white hover:bg-[#173a5e]">
-                        <Upload className="h-3.5 w-3.5" />
-                        {revisingId === sub.id ? 'جارٍ الرفع...' : 'رفع نسخة معدّلة'}
-                        <input type="file" accept=".pdf,.doc,.docx,.rtf,.odt,.ppt,.pptx,.xls,.xlsx,.txt,.zip" className="hidden" onChange={(e) => {
-                          const f = e.target.files?.[0]
-                          if (f) void handleUploadRevision(sub.id, f)
-                          e.target.value = ''
-                        }} />
-                      </label>
+                      <Button
+                        size="sm"
+                        type="button"
+                        onClick={() => {
+                          if (isRevisionOpen) {
+                            setRevisionOpenId(null)
+                          } else {
+                            setRevisionOpenId(sub.id)
+                            setRevisionDraft({
+                              title: sub.title,
+                              titleEn: sub.titleEn || '',
+                              abstract: sub.abstract,
+                              keywords: sub.keywords || '',
+                              specialization: sub.specialization || '',
+                              committeeNames: sub.committeeNames || '',
+                              file: null,
+                            })
+                          }
+                        }}
+                        className="h-8 gap-1 bg-[#0f2b46] text-xs font-black text-white hover:bg-[#173a5e]"
+                      >
+                        <Upload className="h-3.5 w-3.5" /> {isRevisionOpen ? 'إغلاق نموذج التعديل' : 'تعديل ورفع النسخة المعدّلة'}
+                      </Button>
+                    )}
+                    {sub.status === 'REJECTED' && profile.isAccreditationActive && (
+                      <Button
+                        size="sm"
+                        type="button"
+                        variant="outline"
+                        onClick={() => {
+                          setTrack(sub.track)
+                          setTitle(sub.title)
+                          setTitleEn(sub.titleEn || '')
+                          setAbstract(sub.abstract)
+                          setKeywords(sub.keywords || '')
+                          setSpecialization(sub.specialization || '')
+                          if (sub.committeeNames) setCommitteeNames(sub.committeeNames)
+                          toast({ title: 'تم تعبئة بيانات البحث في نموذج الرفع أعلاه', description: 'عدّل الملاحظات المطلوبة وأرفق الملف المحدّث لإعادة التقديم.' })
+                        }}
+                        className="h-8 gap-1 border-[#0f2b46]/25 text-xs font-black text-[#0f2b46]"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" /> إعادة التقديم كبحث محدّث
+                      </Button>
                     )}
                     {sub.status === 'PUBLISHED' && (
                       <a href={`/research/${encodeURIComponent(sub.paperSerial || sub.id)}`} target="_blank" rel="noopener noreferrer">
@@ -761,6 +843,76 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
                 </div>
                 {sub.decisionReason && (
                   <p className="rounded-lg border bg-white p-2.5 text-xs font-bold text-slate-700">ملاحظة الإدارة: {sub.decisionReason}</p>
+                )}
+                {isRevisionOpen && sub.status === 'REVISIONS_REQUIRED' && profile.isAccreditationActive && (
+                  <div className="space-y-3 rounded-xl border border-purple-200 bg-white p-4">
+                    <p className="text-xs font-black text-[#0f2b46]">تحديث بيانات البحث ورفع النسخة المعدّلة (#{sub.revisionNumber + 1}) دون رسوم إضافية</p>
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label className="text-[11px] font-black">عنوان البحث *</Label>
+                        <Input value={revisionDraft.title} onChange={(e) => setRevisionDraft((d) => ({ ...d, title: e.target.value }))} className="h-8 text-xs" />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-[11px] font-black">العنوان بالإنجليزية</Label>
+                        <Input dir="ltr" value={revisionDraft.titleEn} onChange={(e) => setRevisionDraft((d) => ({ ...d, titleEn: e.target.value }))} className="h-8 text-xs" />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-[11px] font-black">التخصص</Label>
+                        <Input value={revisionDraft.specialization} onChange={(e) => setRevisionDraft((d) => ({ ...d, specialization: e.target.value }))} className="h-8 text-xs" />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-[11px] font-black">الكلمات المفتاحية</Label>
+                        <Input value={revisionDraft.keywords} onChange={(e) => setRevisionDraft((d) => ({ ...d, keywords: e.target.value }))} className="h-8 text-xs" />
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[11px] font-black">ملخص البحث *</Label>
+                      <Textarea rows={3} value={revisionDraft.abstract} onChange={(e) => setRevisionDraft((d) => ({ ...d, abstract: e.target.value }))} className="text-xs" />
+                    </div>
+                    {sub.track === 'PUBLICATION' && (
+                      <div className="space-y-1">
+                        <Label className="text-[11px] font-black">أسماء أعضاء لجنة التحكيم *</Label>
+                        <Textarea rows={2} value={revisionDraft.committeeNames} onChange={(e) => setRevisionDraft((d) => ({ ...d, committeeNames: e.target.value }))} className="text-xs" />
+                      </div>
+                    )}
+                    <div className="space-y-1">
+                      <Label className="text-[11px] font-black">ملف النسخة المعدّلة *</Label>
+                      <Input
+                        type="file"
+                        accept=".pdf,.doc,.docx,.rtf,.odt,.ppt,.pptx,.xls,.xlsx,.txt,.zip"
+                        onChange={(e) => setRevisionDraft((d) => ({ ...d, file: e.target.files?.[0] || null }))}
+                        className="text-xs"
+                      />
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        type="button"
+                        disabled={revisingId === sub.id || !revisionDraft.file}
+                        onClick={() => {
+                          if (!revisionDraft.file) {
+                            toast({ title: 'يرجى اختيار ملف النسخة المعدّلة أولاً', variant: 'destructive' })
+                            return
+                          }
+                          void handleUploadRevision(sub.id, revisionDraft.file, {
+                            title: revisionDraft.title,
+                            titleEn: revisionDraft.titleEn,
+                            abstract: revisionDraft.abstract,
+                            keywords: revisionDraft.keywords,
+                            specialization: revisionDraft.specialization,
+                            ...(sub.track === 'PUBLICATION' ? { committeeNames: revisionDraft.committeeNames } : {}),
+                          })
+                        }}
+                        className="bg-[#0f2b46] text-xs font-black"
+                      >
+                        {revisingId === sub.id ? <Loader2 className="ml-1.5 h-3.5 w-3.5 animate-spin" /> : <Upload className="ml-1.5 h-3.5 w-3.5" />}
+                        حفظ وإرسال النسخة المعدّلة
+                      </Button>
+                      <Button size="sm" type="button" variant="outline" onClick={() => setRevisionOpenId(null)} className="text-xs font-bold">
+                        إلغاء
+                      </Button>
+                    </div>
+                  </div>
                 )}
               </div>
             )

@@ -28,6 +28,94 @@ function cleanLongText(value: unknown, max = 5000): string {
   return String(value || '').trim().slice(0, max)
 }
 
+function extractRejectionReason(notes: string | null | undefined): string | null {
+  const raw = String(notes || '').trim()
+  if (!raw) return null
+  const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean)
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = lines[i].match(/^سبب الرفض الإداري:\s*(.+)$/)
+    if (m?.[1]?.trim()) return m[1].trim()
+  }
+  return raw.slice(0, 600)
+}
+
+function sanitizeSubmissionForResearcher(sub: {
+  id: string
+  track: string
+  reviewSpeed?: string | null
+  title: string
+  titleEn?: string | null
+  abstract: string
+  keywords?: string | null
+  specialization?: string | null
+  fileName: string
+  mimeType: string
+  size: number
+  declaredPeerReviewed: boolean
+  committeeNames?: string | null
+  committeeProofFileKey?: string | null
+  committeeProofFileName?: string | null
+  reviewFeeCents: number
+  status: string
+  revisionNumber: number
+  decisionReason?: string | null
+  paperSerial?: string | null
+  pubCertFileKey?: string | null
+  pubCertFileName?: string | null
+  publishedAt?: Date | string | null
+  createdAt: Date | string
+  updatedAt?: Date | string | null
+  reviewPayment?: {
+    id: string
+    invoiceNo: string
+    status: string
+    amount: number
+    amountCents: number | null
+    originalAmount: number | null
+    waivedAmount: number
+    waiverStatus: string | null
+    receiptNo: string | null
+    paidAt: Date | string | null
+  } | null
+  journalIssue?: {
+    id: string
+    volumeNumber: number
+    issueNumber: number
+    year: number
+    titleAr: string
+  } | null
+}) {
+  return {
+    id: sub.id,
+    track: sub.track,
+    reviewSpeed: sub.reviewSpeed || 'STANDARD',
+    title: sub.title,
+    titleEn: sub.titleEn ?? null,
+    abstract: sub.abstract,
+    keywords: sub.keywords ?? null,
+    specialization: sub.specialization ?? null,
+    fileName: sub.fileName,
+    mimeType: sub.mimeType,
+    size: sub.size,
+    declaredPeerReviewed: sub.declaredPeerReviewed,
+    committeeNames: sub.committeeNames ?? null,
+    hasCommitteeProof: Boolean(sub.committeeProofFileKey),
+    committeeProofFileName: sub.committeeProofFileName ?? null,
+    reviewFeeCents: sub.reviewFeeCents,
+    status: sub.status,
+    revisionNumber: sub.revisionNumber,
+    decisionReason: ['REVISIONS_REQUIRED', 'REJECTED'].includes(sub.status) ? (sub.decisionReason ?? null) : null,
+    paperSerial: sub.paperSerial ?? null,
+    hasPubCert: Boolean(sub.pubCertFileKey),
+    pubCertFileName: sub.pubCertFileName ?? null,
+    publishedAt: sub.publishedAt ?? null,
+    createdAt: sub.createdAt,
+    updatedAt: sub.updatedAt ?? null,
+    reviewPayment: sub.reviewPayment ?? null,
+    journalIssue: sub.journalIssue ?? null,
+  }
+}
+
 export async function GET() {
   try {
     const user = await getCurrentUser()
@@ -37,28 +125,83 @@ export async function GET() {
     const [profile, applications, openRenewalInvoice] = await Promise.all([
       db.academicResearcherProfile.findUnique({
         where: { userId: user.id },
-        include: {
+        select: {
+          id: true,
+          slug: true,
+          fullName: true,
+          fullNameEn: true,
+          titleAr: true,
+          specialization: true,
+          institution: true,
+          bio: true,
+          orcidId: true,
+          googleScholarUrl: true,
+          country: true,
+          status: true,
+          accreditedAt: true,
+          expiresAt: true,
+          revokedAt: true,
+          revokedReason: true,
+          deletedAt: true,
+          deletedReason: true,
+          idCardFileKey: true,
+          idCardFileName: true,
           certificate: {
             select: {
-              id: true, serial: true, qrToken: true, valid: true, issuedAt: true,
-              revokedAt: true, revokedReason: true, stampedFileKey: true, uploadedFileKey: true,
+              id: true,
+              serial: true,
+              qrToken: true,
+              valid: true,
+              issuedAt: true,
+              revokedAt: true,
+              revokedReason: true,
+              stampedFileKey: true,
             },
           },
           submissions: {
             where: { status: { not: 'DELETED' } },
-            include: {
+            select: {
+              id: true,
+              track: true,
+              reviewSpeed: true,
+              title: true,
+              titleEn: true,
+              abstract: true,
+              keywords: true,
+              specialization: true,
+              fileName: true,
+              mimeType: true,
+              size: true,
+              declaredPeerReviewed: true,
+              committeeNames: true,
+              committeeProofFileKey: true,
+              committeeProofFileName: true,
+              reviewFeeCents: true,
+              status: true,
+              revisionNumber: true,
+              decisionReason: true,
+              paperSerial: true,
+              pubCertFileKey: true,
+              pubCertFileName: true,
+              publishedAt: true,
+              createdAt: true,
+              updatedAt: true,
               reviewPayment: {
                 select: {
-                  id: true, invoiceNo: true, status: true, amount: true, amountCents: true,
-                  originalAmount: true, waivedAmount: true, waiverStatus: true, receiptNo: true, paidAt: true,
+                  id: true,
+                  invoiceNo: true,
+                  status: true,
+                  amount: true,
+                  amountCents: true,
+                  originalAmount: true,
+                  waivedAmount: true,
+                  waiverStatus: true,
+                  receiptNo: true,
+                  paidAt: true,
                 },
               },
               journalIssue: {
                 select: { id: true, volumeNumber: true, issueNumber: true, year: true, titleAr: true },
-              },
-              assignments: {
-                where: { status: 'SUBMITTED' },
-                select: { id: true, verdict: true, rubricTotal: true, submissionRevision: true, submittedAt: true },
               },
             },
             orderBy: { createdAt: 'desc' },
@@ -73,7 +216,12 @@ export async function GET() {
             { programRef: { slug: ACADEMIC_RESEARCHER_SLUG } },
           ],
         },
-        include: {
+        select: {
+          id: true,
+          reference: true,
+          status: true,
+          notes: true,
+          createdAt: true,
           payments: {
             select: { id: true, invoiceNo: true, purpose: true, status: true, amount: true, waivedAmount: true, waiverStatus: true, receiptNo: true, paidAt: true },
             orderBy: { createdAt: 'desc' },
@@ -96,7 +244,35 @@ export async function GET() {
           const daysRemaining = Math.ceil((new Date(profile.expiresAt).getTime() - now) / (24 * 60 * 60 * 1000))
           const canRequestRenewal = eff === 'EXPIRED' || (eff === 'ACTIVE' && daysRemaining <= 60)
           return {
-            ...profile,
+            id: profile.id,
+            slug: profile.slug,
+            fullName: profile.fullName,
+            fullNameEn: profile.fullNameEn,
+            titleAr: profile.titleAr,
+            specialization: profile.specialization,
+            institution: profile.institution,
+            bio: profile.bio,
+            orcidId: profile.orcidId,
+            googleScholarUrl: profile.googleScholarUrl,
+            country: profile.country,
+            status: profile.status,
+            accreditedAt: profile.accreditedAt,
+            expiresAt: profile.expiresAt,
+            revokedAt: profile.revokedAt,
+            revokedReason: profile.revokedReason,
+            idCardFileName: profile.idCardFileName,
+            certificate: profile.certificate
+              ? {
+                  id: profile.certificate.id,
+                  serial: profile.certificate.serial,
+                  qrToken: profile.certificate.qrToken,
+                  valid: profile.certificate.valid,
+                  issuedAt: profile.certificate.issuedAt,
+                  revokedAt: profile.certificate.revokedAt,
+                  revokedReason: profile.certificate.revokedReason,
+                }
+              : null,
+            submissions: profile.submissions.map(sanitizeSubmissionForResearcher),
             effectiveStatus: eff,
             isAccreditationActive: isResearcherAccreditationActive(profile),
             daysRemaining,
@@ -107,6 +283,15 @@ export async function GET() {
           }
         })()
       : null
+
+    const safeApplications = applications.map((app) => ({
+      id: app.id,
+      reference: app.reference,
+      status: app.status,
+      rejectionReason: app.status === 'REJECTED' ? extractRejectionReason(app.notes) : null,
+      createdAt: app.createdAt,
+      payments: app.payments,
+    }))
 
     return NextResponse.json({
       program: {
@@ -119,10 +304,11 @@ export async function GET() {
         standardReviewDays: rules.standardReviewDays,
         fastTrackReviewDays: rules.fastTrackReviewDays,
         annualValidityMonths: rules.annualValidityMonths,
+        minReviewersForPublish: rules.minReviewersForPublish,
       },
       profile: visibleProfile,
       deletedNotice: profile?.status === 'DELETED' ? { deletedAt: profile.deletedAt, reason: profile.deletedReason } : null,
-      applications,
+      applications: safeApplications,
     }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
     console.error('my academic-research GET error:', error)
@@ -306,6 +492,26 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'رفع نسخة معدّلة متاح فقط للبحوث التي طلبت الإدارة تعديلها' }, { status: 409 })
       }
 
+      const rawTitle = form.get('title')
+      const nextTitle = rawTitle !== null ? cleanText(rawTitle, 260) : existing.title
+      if (nextTitle.length < 5) return NextResponse.json({ error: 'عنوان البحث مطلوب (5 أحرف على الأقل)' }, { status: 400 })
+      const rawTitleEn = form.get('titleEn')
+      const nextTitleEn = rawTitleEn !== null ? (cleanText(rawTitleEn, 260) || null) : existing.titleEn
+      const rawAbstract = form.get('abstract')
+      const nextAbstract = rawAbstract !== null ? cleanLongText(rawAbstract, 4000) : existing.abstract
+      if (nextAbstract.length < 20) return NextResponse.json({ error: 'ملخص البحث مطلوب (20 حرفاً على الأقل)' }, { status: 400 })
+      const rawKeywords = form.get('keywords')
+      const nextKeywords = rawKeywords !== null ? (cleanText(rawKeywords, 300) || null) : existing.keywords
+      const rawSpec = form.get('specialization')
+      const nextSpec = rawSpec !== null ? (cleanText(rawSpec, 180) || null) : existing.specialization
+      const rawCommittee = form.get('committeeNames')
+      const nextCommitteeNames = existing.track === 'PUBLICATION' && rawCommittee !== null
+        ? cleanLongText(rawCommittee, 1500)
+        : existing.committeeNames
+      if (existing.track === 'PUBLICATION' && (!nextCommitteeNames || nextCommitteeNames.length < 4)) {
+        return NextResponse.json({ error: 'يجب ذكر أسماء لجنة التحكيم التي حكّمت البحث' }, { status: 400 })
+      }
+
       const buffer = Buffer.from(await file.arrayBuffer())
       const validFile = validateAcademicResearchFile(file.name, file.type, buffer)
       if (!validFile.ok) return NextResponse.json({ error: validFile.error }, { status: 400 })
@@ -332,6 +538,12 @@ export async function POST(req: NextRequest) {
         return tx.academicResearchSubmission.update({
           where: { id: fresh.id },
           data: {
+            title: nextTitle,
+            titleEn: nextTitleEn,
+            abstract: nextAbstract,
+            keywords: nextKeywords,
+            specialization: nextSpec,
+            committeeNames: nextCommitteeNames,
             fileKey: stored.key,
             fileName: validFile.safeName,
             mimeType: validFile.mimeType,
@@ -347,10 +559,10 @@ export async function POST(req: NextRequest) {
       }
       const admins = await db.user.findMany({ where: { role: 'ADMIN' }, select: { id: true } })
       for (const admin of admins) {
-        await notify(admin.id, 'ACADEMIC_RESEARCH', 'تم رفع نسخة معدّلة من بحث علمي', `رفع الباحث ${profile.fullName} النسخة المعدّلة (#${updated.revisionNumber}) للبحث «${existing.title}» — يلزم تعيين/إعادة التحكيم للنسخة الجديدة.`, '/?view=admin&tab=academic-research').catch(() => {})
+        await notify(admin.id, 'ACADEMIC_RESEARCH', 'تم رفع نسخة معدّلة من بحث علمي', `رفع الباحث ${profile.fullName} النسخة المعدّلة (#${updated.revisionNumber}) للبحث «${updated.title}» — يلزم تعيين/إعادة التحكيم للنسخة الجديدة.`, '/?view=admin&tab=academic-research').catch(() => {})
       }
-      await audit({ id: user.id, name: user.name }, 'RESEARCH_SUBMISSION_REVISED', 'AcademicResearchSubmission', existing.id, `النسخة #${updated.revisionNumber} — ${existing.title}`)
-      return NextResponse.json({ ok: true, submission: updated })
+      await audit({ id: user.id, name: user.name }, 'RESEARCH_SUBMISSION_REVISED', 'AcademicResearchSubmission', existing.id, `النسخة #${updated.revisionNumber} — ${updated.title}`)
+      return NextResponse.json({ ok: true, submission: sanitizeSubmissionForResearcher(updated) })
     }
 
     if (action === 'SUBMIT_RESEARCH') {
@@ -371,6 +583,49 @@ export async function POST(req: NextRequest) {
       const buffer = Buffer.from(await file.arrayBuffer())
       const validFile = validateAcademicResearchFile(file.name, file.type, buffer)
       if (!validFile.ok) return NextResponse.json({ error: validFile.error }, { status: 400 })
+
+      // منع تكرار الطلب والفاتورة عند انقطاع الشبكة وإعادة النقر خلال 90 ثانية لنفس البحث ونفس الملف
+      const recentCutoff = new Date(Date.now() - 90 * 1000)
+      const existingRecent = await db.academicResearchSubmission.findFirst({
+        where: {
+          researcherId: profile.id,
+          userId: user.id,
+          track,
+          title,
+          fileName: validFile.safeName,
+          size: buffer.byteLength,
+          status: { not: 'DELETED' },
+          createdAt: { gte: recentCutoff },
+        },
+        include: {
+          reviewPayment: {
+            select: {
+              id: true,
+              invoiceNo: true,
+              status: true,
+              amount: true,
+              amountCents: true,
+              originalAmount: true,
+              waivedAmount: true,
+              waiverStatus: true,
+              receiptNo: true,
+              paidAt: true,
+            },
+          },
+          journalIssue: { select: { id: true, volumeNumber: true, issueNumber: true, year: true, titleAr: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      })
+      if (existingRecent) {
+        return NextResponse.json({
+          ok: true,
+          duplicate: true,
+          submission: sanitizeSubmissionForResearcher(existingRecent),
+          invoice: existingRecent.reviewPayment
+            ? { id: existingRecent.reviewPayment.id, invoiceNo: existingRecent.reviewPayment.invoiceNo, amount: existingRecent.reviewPayment.amount }
+            : null,
+        }, { status: 200 })
+      }
 
       let declaredPeerReviewed = false
       let committeeNames: string | null = null
@@ -444,7 +699,7 @@ export async function POST(req: NextRequest) {
           await notify(admin.id, 'ACADEMIC_RESEARCH', 'طلب نشر بحث علمي محكّم جديد', `قدم الباحث ${profile.fullName} طلب نشر للبحث «${title}» مرفقاً بإقرار التحكيم وأسماء اللجنة.`, '/?view=admin&tab=academic-research').catch(() => {})
         }
         await audit({ id: user.id, name: user.name }, 'RESEARCH_PUBLICATION_SUBMITTED', 'AcademicResearchSubmission', created.id, `${title} — لجنة: ${committeeNames}`)
-        return NextResponse.json({ ok: true, submission: created }, { status: 201 })
+        return NextResponse.json({ ok: true, submission: sanitizeSubmissionForResearcher(created) }, { status: 201 })
       }
 
       // track === 'PEER_REVIEW' (يدعم التحكيم العادي STANDARD والمستعجل FAST_TRACK)
@@ -504,7 +759,7 @@ export async function POST(req: NextRequest) {
         }
       }
       await audit({ id: user.id, name: user.name }, 'RESEARCH_PEER_REVIEW_SUBMITTED', 'AcademicResearchSubmission', submission.id, `${title} — ${reviewSpeed} — رسوم: ${feeUsd}$`)
-      return NextResponse.json({ ok: true, submission, invoice }, { status: 201 })
+      return NextResponse.json({ ok: true, submission: sanitizeSubmissionForResearcher(submission), invoice }, { status: 201 })
     }
 
     return NextResponse.json({ error: 'إجراء غير معروف' }, { status: 400 })

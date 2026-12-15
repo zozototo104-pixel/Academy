@@ -35,6 +35,8 @@ interface AiPreScreenData {
   readinessLabel: string
   provider: 'ai' | 'heuristic'
   summary: string
+  manuscriptReader?: string
+  manuscriptWordCount?: number
   checklist: Array<{ item: string; passed: boolean; note: string }>
   recommendedReviewerIds: string[]
   recommendedReviewers: Array<{ id: string; name: string; specialty: string | null; reason: string }>
@@ -54,6 +56,7 @@ interface AdminResearchData {
     standardReviewDays?: number
     fastTrackReviewDays?: number
     annualValidityMonths: number
+    minReviewersForPublish?: number
   }
   stats: {
     pendingApplications: number
@@ -480,7 +483,35 @@ export function AdminAcademicResearchTab() {
     await postAction({ action: 'DELETE_RESEARCHER', researcherId: r.id, reason: reason.trim() }, `res:${r.id}`, 'تم حذف ملف الباحث وتوثيق السبب')
   }
 
-  const handleSubmissionDecision = async (sub: AdminResearchData['submissions'][number], mode: 'PUBLISH' | 'REVISIONS' | 'REJECT' | 'DELETE') => {
+  const handleRenewResearcher = async (r: AdminResearchData['researchers'][number]) => {
+    const isRevoked = r.effectiveStatus === 'REVOKED'
+    const reason = await promptAction({
+      title: isRevoked ? `استعادة وتجديد اعتماد باحث ملغى: ${r.fullName}` : `تجديد الاعتماد السنوي إدارياً: ${r.fullName}`,
+      description: isRevoked
+        ? 'تنبيه: هذا الباحث تم إلغاء اعتماده مسبقاً. متابعة هذا الإجراء ستعيد تفعيل الاعتماد والشهادة لمدة جديدة وتوثّق القرار في سجل التدقيق.'
+        : 'سيتم تمديد صلاحية اعتماد الباحث إدارياً دون دفع فاتورة جديدة مع توثيق السبب في سجل التدقيق.',
+      fieldLabel: isRevoked ? 'سبب الاستعادة والتجديد (إلزامي)' : 'سبب التجديد الإداري اليدوي (إلزامي)',
+      placeholder: 'اذكر المبرر الإداري بوضوح (6 أحرف على الأقل)...',
+      confirmLabel: isRevoked ? 'تأكيد الاستعادة والتجديد' : 'تأكيد التجديد',
+      tone: isRevoked ? 'warning' : 'info',
+      required: true,
+      minLength: 6,
+      multiline: true,
+    })
+    if (!reason || reason.trim().length < 6) return
+    await postAction(
+      {
+        action: 'RENEW_RESEARCHER',
+        researcherId: r.id,
+        reason: reason.trim(),
+        ...(isRevoked ? { allowReactivateRevoked: true } : {}),
+      },
+      `res:${r.id}`,
+      isRevoked ? 'تمت استعادة وتجديد اعتماد الباحث وتوثيق السبب ✅' : 'تم تجديد الاعتماد السنوي وتوثيق السبب ✅',
+    )
+  }
+
+  const handleSubmissionDecision = async (sub: AdminResearchData['submissions'][number], mode: 'PUBLISH' | 'UNPUBLISH' | 'REVISIONS' | 'REJECT' | 'DELETE') => {
     if (mode === 'PUBLISH') {
       const ok = await confirmAction({
         title: `اعتماد ونشر البحث «${sub.title}»؟`,
@@ -492,6 +523,7 @@ export function AdminAcademicResearchTab() {
       return
     }
     const labels = {
+      UNPUBLISH: { title: 'سحب نشر البحث من العرض العام', fieldLabel: 'سبب سحب النشر (إلزامي)', confirm: 'تأكيد سحب النشر', action: 'UNPUBLISH_SUBMISSION', tone: 'warning' as const },
       REVISIONS: { title: 'طلب تعديلات على البحث', fieldLabel: 'التعديلات المطلوبة من الباحث (إلزامي)', confirm: 'إرسال طلب التعديلات', action: 'REQUEST_REVISIONS_SUBMISSION', tone: 'warning' as const },
       REJECT: { title: 'رفض البحث', fieldLabel: 'سبب رفض البحث (إلزامي)', confirm: 'تأكيد الرفض', action: 'REJECT_SUBMISSION', tone: 'danger' as const },
       DELETE: { title: 'حذف البحث', fieldLabel: 'سبب حذف البحث (إلزامي)', confirm: 'تأكيد الحذف', action: 'DELETE_SUBMISSION', tone: 'danger' as const },
@@ -606,8 +638,9 @@ export function AdminAcademicResearchTab() {
                 <div className="flex flex-wrap gap-2 pt-1 text-[11px] font-bold">
                   <span className="rounded-lg bg-white/10 px-2.5 py-1">رسوم الاعتماد السنوي: {data.program.accreditationFeeUsd}$</span>
                   <span className="rounded-lg bg-white/10 px-2.5 py-1">التحكيم العادي: {data.program.peerReviewFeeUsd}$ ({data.program.standardReviewDays ?? 21} يوماً)</span>
-                  <span className="rounded-lg bg-amber-400/20 px-2.5 py-1 text-amber-100">التحكيم السريع: {data.program.fastTrackReviewFeeUsd ?? 180}$ ({data.program.fastTrackReviewDays ?? 7} أيام)</span>
+                  <span className="rounded-lg bg-amber-400/20 px-2.5 py-1 text-amber-100">التحكيم السريع: {data.program.fastTrackReviewFeeUsd ?? 200}$ ({data.program.fastTrackReviewDays ?? 5} أيام)</span>
                   <span className="rounded-lg bg-white/10 px-2.5 py-1">مدة الصلاحية: {data.program.annualValidityMonths} شهراً</span>
+                  <span className="rounded-lg bg-white/10 px-2.5 py-1">الحد الأدنى للمحكّمين: {data.program.minReviewersForPublish ?? 2}</span>
                 </div>
               )}
             </div>
@@ -823,9 +856,9 @@ export function AdminAcademicResearchTab() {
                   {r.effectiveStatus !== 'DELETED' && (
                     <div className="flex flex-wrap gap-2 border-t pt-2.5">
                       <Button size="sm" variant="outline" disabled={busyId === `res:${r.id}`}
-                        onClick={() => void postAction({ action: 'RENEW_RESEARCHER', researcherId: r.id }, `res:${r.id}`, 'تم تجديد الاعتماد السنوي بنجاح ✅')}
-                        className="h-8 gap-1 border-emerald-200 text-xs font-black text-emerald-700">
-                        <RotateCcw className="h-3.5 w-3.5" /> تجديد الاعتماد (+سنة)
+                        onClick={() => void handleRenewResearcher(r)}
+                        className={`h-8 gap-1 text-xs font-black ${r.effectiveStatus === 'REVOKED' ? 'border-amber-300 text-amber-800' : 'border-emerald-200 text-emerald-700'}`}>
+                        <RotateCcw className="h-3.5 w-3.5" /> {r.effectiveStatus === 'REVOKED' ? 'استعادة وتجديد (بسبب)' : 'تجديد إداري (بسبب)'}
                       </Button>
                       {r.effectiveStatus !== 'REVOKED' && (
                         <Button size="sm" variant="outline" disabled={busyId === `res:${r.id}`}
@@ -945,6 +978,11 @@ export function AdminAcademicResearchTab() {
                       <Button size="sm" variant="outline" disabled={busyId === `sub:${sub.id}` || !['SUBMITTED', 'IN_REVIEW'].includes(sub.status)} onClick={() => void handleSubmissionDecision(sub, 'REJECT')} className="h-8 border-red-200 text-xs font-black text-red-700">
                         رفض
                       </Button>
+                      {sub.status === 'PUBLISHED' && (
+                        <Button size="sm" variant="outline" disabled={busyId === `sub:${sub.id}`} onClick={() => void handleSubmissionDecision(sub, 'UNPUBLISH')} className="h-8 border-amber-300 text-xs font-black text-amber-800">
+                          سحب النشر (بسبب)
+                        </Button>
+                      )}
                       <Button size="sm" variant="outline" disabled={busyId === `sub:${sub.id}`} onClick={() => void handleSubmissionDecision(sub, 'DELETE')} className="h-8 border-slate-300 text-xs font-bold text-slate-600">
                         <Trash2 className="ml-1 h-3.5 w-3.5" /> حذف بسبب
                       </Button>
@@ -1079,7 +1117,9 @@ export function AdminAcademicResearchTab() {
                             الجاهزية: {sub.aiPreScreen.score}/100 ({sub.aiPreScreen.readinessLabel})
                           </Badge>
                           <Badge variant="outline" className="text-[10px]">
-                            {sub.aiPreScreen.provider === 'ai' ? 'تحليل AI' : 'تحليل معياري'}
+                            {sub.aiPreScreen.manuscriptReader
+                              ? `قراءة المتن (${sub.aiPreScreen.manuscriptReader}${sub.aiPreScreen.manuscriptWordCount ? ` · ${sub.aiPreScreen.manuscriptWordCount} كلمة` : ''})`
+                              : sub.aiPreScreen.provider === 'ai' ? 'تحليل AI' : 'تحليل معياري'}
                           </Badge>
                         </div>
                         {canAssignReviewers && sub.aiPreScreen.recommendedReviewerIds.length > 0 && (
@@ -1263,6 +1303,22 @@ export function AdminAcademicResearchTab() {
                           e.target.value = ''
                         }} />
                       </label>
+                      {sub.status === 'AWAITING_REVIEW_FEE' && sub.reviewPayment && ['PAID', 'WAIVED'].includes(sub.reviewPayment.status) && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busyId === `retry:${sub.reviewPayment.id}`}
+                          onClick={() => void postAction({ action: 'RETRY_SETTLEMENT_ACTIVATION', paymentId: sub.reviewPayment!.id }, `retry:${sub.reviewPayment!.id}`, 'تم التحقق وإعادة تفعيل طلب التحكيم ✅')}
+                          className="h-8 border-indigo-200 text-xs font-black text-indigo-700"
+                        >
+                          <RefreshCw className="ml-1 h-3.5 w-3.5" /> إعادة تفعيل أثر الفاتورة
+                        </Button>
+                      )}
+                      {sub.status === 'PUBLISHED' && (
+                        <Button size="sm" variant="outline" disabled={busyId === `sub:${sub.id}`} onClick={() => void handleSubmissionDecision(sub, 'UNPUBLISH')} className="h-8 border-amber-300 text-xs font-black text-amber-800">
+                          سحب النشر (بسبب)
+                        </Button>
+                      )}
                       <Button size="sm" variant="outline" disabled={busyId === `sub:${sub.id}`} onClick={() => void handleSubmissionDecision(sub, 'DELETE')} className="h-8 border-slate-300 text-xs font-bold text-slate-600">
                         <Trash2 className="ml-1 h-3.5 w-3.5" /> حذف بسبب
                       </Button>
