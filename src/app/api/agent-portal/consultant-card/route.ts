@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
+import { trainerApplicationWhere } from '@/lib/trainer-portal-scope'
 import {
   readLegacyCertificateStoredFile,
   sniffLegacyCertificateMime,
@@ -33,8 +34,11 @@ export async function GET(req: NextRequest) {
     const certificateId = req.nextUrl.searchParams.get('certificateId')?.trim()
     if (!certificateId) return notFound()
 
+    const trainer = req.nextUrl.searchParams.get('trainer') === '1'
     const app = await db.agentApplication.findFirst({
-      where: { email: user.email, status: 'APPROVED' },
+      where: trainer
+        ? { ...trainerApplicationWhere(user), status: 'APPROVED', certificates: { some: { id: certificateId } } }
+        : { email: user.email, status: 'APPROVED' },
       orderBy: { createdAt: 'desc' },
       select: { id: true },
     })

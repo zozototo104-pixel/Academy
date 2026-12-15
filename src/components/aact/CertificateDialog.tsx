@@ -33,6 +33,7 @@ export interface CertificateData {
   qrPosition?: string | null
   qrSize?: string | null
   agentId?: string | null
+  agent?: { accreditationType: string | null } | null
   consultantCardFileKey?: string | null
   consultantCardFileName?: string | null
   consultantCardMime?: string | null

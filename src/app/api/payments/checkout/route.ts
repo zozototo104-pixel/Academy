@@ -5,6 +5,7 @@ import { isAssignedStudent } from '@/lib/supervisor-scope'
 import { createProviderCheckout, getGatewayConfig, paymentMethodStatus } from '@/lib/payments'
 import { notify } from '@/lib/notify'
 import { paymentAmountCents, paymentAmountDollars } from '@/lib/money'
+import { TRAINER_FEE_PURPOSES } from '@/lib/trainer-portal-scope'
 
 function paymentPurposeLabel(purpose?: string | null) {
   const labels: Record<string, string> = {
@@ -34,7 +35,7 @@ export async function POST(req: NextRequest) {
     }
     const payment = await db.payment.findUnique({
       where: { invoiceNo },
-      include: { admission: { select: { userId: true, email: true } } },
+      include: { admission: { select: { userId: true, email: true } }, agent: { select: { kind: true, accreditationType: true } } },
     })
     if (!payment) return NextResponse.json({ error: 'الفاتورة غير موجودة' }, { status: 404 })
     const isPrivileged = ['ADMIN', 'STAFF', 'SUPERVISOR'].includes(user?.role || '')
@@ -142,6 +143,8 @@ export async function POST(req: NextRequest) {
       amountCents,
       payerEmail: payment.payerEmail || user?.email || null,
       origin,
+      trainerRequestId: payment.agent?.kind === 'ACCREDITATION' && payment.agent.accreditationType === 'TRAINER'
+        && TRAINER_FEE_PURPOSES.some((purpose) => purpose === payment.purpose) ? payment.agentId : null,
     })
 
     if (result.providerRef || result.provider) {

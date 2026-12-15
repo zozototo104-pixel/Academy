@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { excludeTrainerPayments, trainerApplicationWhere, trainerPaymentWhere } from '@/lib/trainer-portal-scope'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { markInvoicePaid } from '@/lib/settle-payment'
@@ -8,18 +9,37 @@ import { repairVerifiedStudentRecordOwnership, studentAdmissionOwnershipWhere, s
 import { getStorageDownloadPathForKey } from '@/lib/storage'
 
 // GET /api/payments — فواتير المستخدم (حسب حسابه أو بريده في طلبات الالتحاق)
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const user = await getCurrentUser()
     if (!user) return NextResponse.json({ payments: [] })
-    await repairVerifiedStudentRecordOwnership(user).catch(() => null)
-    const ownAdmissions = await db.admissionApplication.findMany({
+    const query = req?.nextUrl.searchParams
+    const scope = query?.get('scope')
+    if (scope === 'trainer-access') {
+      const row = await db.agentApplication.findFirst({ where: trainerApplicationWhere(user), select: { id: true } })
+      return NextResponse.json({ hasTrainerPortal: Boolean(row) }, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    const requestId = query?.get('request')?.trim()
+    const trainerScope = scope === 'trainer'
+    if (trainerScope && !requestId) return NextResponse.json({ payments: [], tuitionPlans: [] })
+    const legacyInvoice = query?.get('target')?.trim()
+    const trainerInvoice = !trainerScope && legacyInvoice
+      ? await db.payment.findFirst({
+          where: { ...trainerPaymentWhere(user), invoiceNo: legacyInvoice },
+          select: { agentId: true },
+        })
+      : null
+    if (trainerInvoice?.agentId) {
+      return NextResponse.json({ trainerRequestId: trainerInvoice.agentId, payments: [], tuitionPlans: [] }, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (!trainerScope) await repairVerifiedStudentRecordOwnership(user).catch(() => null)
+    const ownAdmissions = trainerScope ? [] : await db.admissionApplication.findMany({
       where: studentAdmissionOwnershipWhere(user),
       select: { id: true, reference: true, program: true, fullName: true },
     })
     const admissionIds = ownAdmissions.map((a) => a.id)
     const payments = await db.payment.findMany({
-      where: studentPaymentOwnershipWhere(user),
+      where: trainerScope ? trainerPaymentWhere(user, requestId) : { AND: [studentPaymentOwnershipWhere(user), excludeTrainerPayments] },
       orderBy: { createdAt: 'desc' },
       include: {
         proofs: {
@@ -72,7 +92,7 @@ export async function GET() {
         }),
       })),
       tuitionPlans,
-    })
+    }, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (e) {
     console.error('payments GET error:', e)
     return NextResponse.json({ error: 'تعذر تحميل المدفوعات' }, { status: 500 })

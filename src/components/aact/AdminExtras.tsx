@@ -3250,7 +3250,7 @@ export function AdminCertificatesTab() {
         fd.append('expectedCardFileKey', expectedCardFileKey ?? '')
         await api(url, { method: 'POST', body: fd })
       }
-      toast({ title: 'تم رفع كارنيه المستشار', description: certificate.serial })
+      toast({ title: certificate.agent?.accreditationType === 'TRAINER' ? 'تم رفع كارنيه المدرّب' : 'تم رفع كارنيه المستشار', description: certificate.serial })
       setConsultantCardDrafts((prev) => ({ ...prev, [certificate.serial]: undefined }))
       load()
     } catch (error: unknown) {
@@ -4005,12 +4005,12 @@ export function AdminCertificatesTab() {
                       {c.type === 'ACCREDITATION' && (
                         <div className="space-y-2 rounded-lg border border-[#c9a227]/40 bg-white p-2">
                           <div className="flex flex-wrap items-center gap-2 text-[11px] font-black">
-                            <span>رفع كارنيه مستشار</span>
+                            <span>{c.agent?.accreditationType === 'TRAINER' ? 'رفع كارنيه المدرّب' : 'رفع كارنيه مستشار'}</span>
                             {c.consultantCardFileKey
                               ? <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100">كارنيه مرفوع{c.consultantCardFileName ? `: ${c.consultantCardFileName}` : ''}</Badge>
                               : <Badge variant="outline">بلا كارنيه</Badge>}
                           </div>
-                          <Input type="file" aria-label="اختر ملف كارنيه المستشار" accept="application/pdf,image/png,image/jpeg" disabled={Boolean(consultantCardBusy || loading)} onChange={(e) => {
+                          <Input type="file" aria-label={c.agent?.accreditationType === 'TRAINER' ? 'اختر ملف كارنيه المدرّب' : 'اختر ملف كارنيه المستشار'} accept="application/pdf,image/png,image/jpeg" disabled={Boolean(consultantCardBusy || loading)} onChange={(e) => {
                             const file = e.currentTarget.files?.[0]
                             if (!file) return
                             // A later row refresh must not update the selected file's snapshot.

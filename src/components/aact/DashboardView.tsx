@@ -1,5 +1,7 @@
 'use client'
 
+import Link from 'next/link'
+
 import { useAppStore, api, getToken } from '@/lib/store'
 import { buildAcademicProgramProfile } from '@/lib/program-tracks'
 import { cleanAcademicOutput, looksLikeBrokenGeneratedArabic, sanitizeAcademicList } from '@/lib/academic-output-quality'
@@ -498,6 +500,14 @@ function microSkillLabel(value?: string | null): string {
 export function DashboardView() {
   const { user, navigate, openUnit, openExam, openProgram, openProgramDetails } = useAppStore()
   const { toast } = useToast()
+  const [trainerPortalOwner, setTrainerPortalOwner] = useState<string | null>(null)
+  useEffect(() => {
+    let active = true
+    const id = user?.id
+    if (id) void api<{ hasTrainerPortal: boolean }>('/api/payments?scope=trainer-access')
+      .then((data) => { if (active) setTrainerPortalOwner(data.hasTrainerPortal ? id : null) }).catch(() => {})
+    return () => { active = false }
+  }, [user?.id])
   const [enrollments, setEnrollments] = useState<MyEnrollment[]>([])
   const [programs, setPrograms] = useState<any[]>([])
   const [enrollmentsLoadError, setEnrollmentsLoadError] = useState(false)
@@ -1264,6 +1274,7 @@ export function DashboardView() {
             <span className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-400">Ctrl + K</span>
           </div>
           <div className="flex flex-wrap justify-start gap-2 @min-[1050px]/dashboard:justify-end">
+            {trainerPortalOwner === user.id && <Button asChild variant="outline" className="h-11 rounded-2xl font-bold"><Link href="/trainer">بوابة المدرّب</Link></Button>}
             <Button type="button" variant="outline" onClick={() => selectDashboardTab('notifications')} className="relative h-11 rounded-2xl border-slate-200 bg-white px-3 text-[#0f2b46] hover:bg-slate-50">
               <Bell className="h-4 w-4" />
               {!!studentSummary?.unread && <span className="absolute -right-1 -top-1 rounded-full bg-red-500 px-1.5 py-0.5 text-[10px] font-black text-white">{studentSummary.unread}</span>}

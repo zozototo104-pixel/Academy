@@ -1,7 +1,9 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { api, getToken } from '@/lib/store'
+import { trainerPortalHref } from '@/lib/trainer-portal-scope'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -208,8 +210,9 @@ async function openAuthenticatedPdf(path: string, filename: string, onError: (me
   }
 }
 
-export function PaymentsTab({ requestedInvoice }: { requestedInvoice?: string } = {}) {
+export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPaymentClosed }: { requestedInvoice?: string; trainerRequestId?: string; trainerPaymentClosed?: boolean } = {}) {
   const { toast } = useToast()
+  const router = useRouter()
   const [payments, setPayments] = useState<Payment[]>([])
   const [tuitionPlans, setTuitionPlans] = useState<TuitionPlan[]>([])
   const [loading, setLoading] = useState(true)
@@ -237,18 +240,40 @@ export function PaymentsTab({ requestedInvoice }: { requestedInvoice?: string } 
   const [autoOpenedInvoiceNo, setAutoOpenedInvoiceNo] = useState<string | null>(null)
   const initialWaiverModeRef = useRef(false)
 
-  const load = () => {
-    api<{ payments: Payment[]; tuitionPlans?: TuitionPlan[] }>('/api/payments')
+  const load = async () => {
+    const url = new URLSearchParams(window.location.search)
+    const paid = url.get('paid') || undefined
+    const canceled = url.get('canceled') || undefined
+    const invoice = url.get('invoice') || requestedInvoice
+    const params = new URLSearchParams()
+    if (trainerRequestId) {
+      params.set('scope', 'trainer')
+      params.set('request', trainerRequestId)
+    } else if (paid || canceled || invoice) {
+      params.set('target', (paid || canceled || invoice)!)
+    }
+    let redirected = false
+    let containsPaidInvoice = false
+    await api<{ payments: Payment[]; tuitionPlans?: TuitionPlan[]; trainerRequestId?: string }>(`/api/payments?${params}`)
       .then((d) => {
-        setPayments(Array.isArray(d.payments) ? d.payments : [])
+        if (!trainerRequestId && d.trainerRequestId) {
+          redirected = true
+          // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- private trainer route is outside the app shell
+          window.location.replace(trainerPortalHref({ requestId: d.trainerRequestId, invoice, paid, waived: url.get('waiver') === '1' }))
+          return
+        }
+        const rows = Array.isArray(d.payments) ? d.payments : []
+        containsPaidInvoice = Boolean(paid && rows.some((row) => row.invoiceNo === paid))
+        setPayments(rows)
         setTuitionPlans(Array.isArray(d.tuitionPlans) ? d.tuitionPlans : [])
       })
       .catch(() => {})
-      .finally(() => setLoading(false))
+      .finally(() => { if (!redirected) setLoading(false) })
+    return { redirected, containsPaidInvoice }
   }
 
   useEffect(() => {
-    load()
+    const loaded = load()
     api<PaymentConfig>('/api/payments/config')
       .then((d) => {
         setPayConfig(d)
@@ -263,16 +288,18 @@ export function PaymentsTab({ requestedInvoice }: { requestedInvoice?: string } 
     const invoice = q.get('invoice')
     if (invoice) setInitialInvoiceNo(current => current || invoice)
     const paid = q.get('paid')
-    if (paid) {
+    if (paid) void loaded.then(({ redirected, containsPaidInvoice }) => {
+      if (redirected || (trainerRequestId && !containsPaidInvoice)) return
       api<{ ok: boolean; status: string; receiptNo?: string; note?: string }>(`/api/payments/verify-session?invoiceNo=${encodeURIComponent(paid)}`)
         .then((d) => {
           if (d.status === 'PAID') toast({ title: 'تم تأكيد الدفع', description: `سُددت الفاتورة ${paid} — الإيصال ${d.receiptNo || ''}` })
           else toast({ title: 'الدفع قيد التحقق', description: d.note || 'سيُعتمد تلقائياً عند تأكيد المزود.' })
+          if (trainerRequestId && d.status === 'PAID') router.refresh()
           load()
         })
         .catch(() => {})
-      window.history.replaceState({}, '', '/dashboard?tab=payments')
-    }
+      window.history.replaceState({}, '', trainerRequestId ? trainerPortalHref({ requestId: trainerRequestId }) : '/dashboard?tab=payments')
+    })
   }, [])
 
   const openPaymentDialog = (payment: Payment) => {
@@ -282,7 +309,7 @@ export function PaymentsTab({ requestedInvoice }: { requestedInvoice?: string } 
   }
 
   useEffect(() => {
-    if (!initialInvoiceNo || autoOpenedInvoiceNo === initialInvoiceNo || loading) return
+    if (!initialInvoiceNo || autoOpenedInvoiceNo === initialInvoiceNo || loading || trainerPaymentClosed) return
     const target = payments.find((p) => p.invoiceNo === initialInvoiceNo)
     if (!target) return
     setAutoOpenedInvoiceNo(initialInvoiceNo)
@@ -301,7 +328,7 @@ export function PaymentsTab({ requestedInvoice }: { requestedInvoice?: string } 
     } else {
       toast({ title: 'الفاتورة مسددة', description: `الفاتورة ${initialInvoiceNo} لا تحتاج إلى دفع جديد.` })
     }
-  }, [initialInvoiceNo, autoOpenedInvoiceNo, loading, payments, payConfig, toast])
+  }, [initialInvoiceNo, autoOpenedInvoiceNo, loading, payments, payConfig, toast, trainerPaymentClosed])
 
   const approvedInitialRemaining = (plan: TuitionPlan) =>
     plan.appealStatus === 'APPROVED' && plan.approvedInitialAmount !== null && plan.paidTuition < plan.approvedInitialAmount
@@ -499,6 +526,7 @@ export function PaymentsTab({ requestedInvoice }: { requestedInvoice?: string } 
         body: JSON.stringify({ invoiceNo: payTarget.invoiceNo, method }),
       })
       setReceipt({ payment: { ...payTarget, status: 'PAID', receiptNo: d.receiptNo, method, paidAt: new Date().toISOString() } })
+      if (trainerRequestId) router.refresh()
       setPayTarget(null)
       load()
     } catch (e: any) {
@@ -526,7 +554,7 @@ export function PaymentsTab({ requestedInvoice }: { requestedInvoice?: string } 
 
   return (
     <div className='space-y-4'>
-      <ScholarshipCampaignsCard />
+      {!trainerRequestId && <ScholarshipCampaignsCard />}
       <div className='grid grid-cols-2 gap-3 sm:grid-cols-3'>
         <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-amber-100 p-2.5 text-amber-600'><Clock3 className='h-5 w-5' /></span><div><p className='text-lg font-black text-[#0f2b46]'><Money value={totalDue} /></p><p className='text-[10px] font-bold text-slate-500'>مستحق السداد</p></div></CardContent></Card>
         <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-emerald-100 p-2.5 text-emerald-600'><Wallet className='h-5 w-5' /></span><div><p className='text-lg font-black text-[#0f2b46]'><Money value={totalPaid} /></p><p className='text-[10px] font-bold text-slate-500'>إجمالي المسدد</p></div></CardContent></Card>
@@ -621,6 +649,9 @@ export function PaymentsTab({ requestedInvoice }: { requestedInvoice?: string } 
         )
       })}
 
+      {trainerRequestId && !trainerPaymentClosed && !displayPayments.some((p) => p.purpose === 'ACCREDITATION') && (
+        <p className='rounded-xl border border-amber-200 bg-white p-3 text-sm font-bold'>رسوم اعتماد المدرّب تُستحق بعد القبول وصدور فاتورتها.</p>
+      )}
       {displayPayments.length === 0 ? (
         <Card className='border-[#0f2b46]/10'><CardContent className='p-10 text-center text-sm text-slate-400'>لا توجد فواتير بعد</CardContent></Card>
       ) : (
@@ -635,7 +666,8 @@ export function PaymentsTab({ requestedInvoice }: { requestedInvoice?: string } 
                     {p.status === 'PAID' ? <Badge className='bg-emerald-100 text-emerald-700 hover:bg-emerald-100'><CheckCircle2 className='ml-1 h-3 w-3' /> مسددة</Badge> : p.status === 'WAIVED' ? <Badge className='bg-blue-100 text-blue-700 hover:bg-blue-100'><CheckCircle2 className='ml-1 h-3 w-3' /> معفاة</Badge> : <Badge className='bg-amber-100 text-amber-700 hover:bg-amber-100'><Clock3 className='ml-1 h-3 w-3' /> بانتظار السداد</Badge>}
                   </div>
                   <p className='mt-1 text-[11px] text-slate-500'>{PURPOSE_LABEL[p.purpose] || p.purpose}{p.reference ? ` — طلب ${p.reference}` : ''}{p.method ? ` — عبر ${METHOD_LABEL[p.method] || p.method}` : ''}{p.receiptNo ? ` — إيصال ${p.receiptNo}` : ''}</p>
-                  {p.status === 'UNPAID' && p.method === 'USDT' && (
+                  {trainerRequestId && (p.waivedAmount || 0) > 0 && <p className='mt-1 text-xs font-bold text-blue-800'>إعفاء هذه الفاتورة: <Money value={p.waivedAmount || 0} /> · المتبقي: <Money value={p.status === 'UNPAID' ? p.amount : 0} /></p>}
+                  {!trainerPaymentClosed && p.status === 'UNPAID' && p.method === 'USDT' && (
                     <div className='mt-3 w-full max-w-full overflow-hidden rounded-xl border border-blue-100 bg-blue-50 p-3'>
                       <div className='flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-blue-900'>
                         <span>تحقق USDT: {p.cryptoVerificationStatus === 'VERIFIED' ? 'تم التحقق آلياً — بانتظار تأكيد الإدارة' : p.cryptoVerificationStatus === 'UNSUPPORTED' ? 'الإثبات يحتاج مراجعة يدوية من الإدارة' : p.cryptoVerificationStatus === 'FAILED' ? 'فشل التحقق — راجع Hash أو المبلغ/المحفظة' : 'بانتظار رقم العملية أو Hash التحويل'}</span>
@@ -652,7 +684,7 @@ export function PaymentsTab({ requestedInvoice }: { requestedInvoice?: string } 
                       </div>
                     </div>
                   )}
-                  {p.status === 'UNPAID' && ['DIRECT_PAYMENT', 'BANK_TRANSFER', 'USDT', 'CASH'].includes(String(p.method || '').toUpperCase()) && (
+                  {!trainerPaymentClosed && p.status === 'UNPAID' && ['DIRECT_PAYMENT', 'BANK_TRANSFER', 'USDT', 'CASH'].includes(String(p.method || '').toUpperCase()) && (
                     <div className='mt-3 rounded-xl border border-emerald-100 bg-emerald-50 p-3 text-[11px] font-bold text-emerald-900'>
                       <div className='flex flex-wrap items-center justify-between gap-2'>
                         <span>إثباتات الدفع المرفوعة: {p.proofs?.length || 0}</span>
@@ -692,7 +724,7 @@ export function PaymentsTab({ requestedInvoice }: { requestedInvoice?: string } 
                       </div>
                     </div>
                   )}
-                  {p.status === 'UNPAID' && (p.waiverCodes?.[0] || ['REQUESTED', 'VERIFIED'].includes(String(p.waiverStatus || ''))) && (
+                  {!trainerPaymentClosed && p.status === 'UNPAID' && (p.waiverCodes?.[0] || ['REQUESTED', 'VERIFIED'].includes(String(p.waiverStatus || ''))) && (
                     <div className='mt-3 rounded-xl border border-blue-100 bg-blue-50 p-3 text-[11px] font-bold text-blue-950'>
                       <div className='flex flex-wrap items-center justify-between gap-2'>
                         <span>لديك كود إعفاء من الإدارة؟</span>
@@ -719,6 +751,8 @@ export function PaymentsTab({ requestedInvoice }: { requestedInvoice?: string } 
                     <Button size='sm' variant='outline' onClick={() => setReceipt({ payment: p })} className='border-emerald-200 font-bold text-emerald-700'><ReceiptText className='ml-1 h-3.5 w-3.5' /> الإيصال</Button>
                   ) : p.status === 'WAIVED' ? (
                     <Badge className='bg-blue-100 text-blue-700 hover:bg-blue-100'><CheckCircle2 className='ml-1 h-3 w-3' /> معفاة من الإدارة</Badge>
+                  ) : trainerPaymentClosed ? (
+                    <Badge variant='outline'>الطلب مغلق</Badge>
                   ) : p.method === 'DIRECT_PAYMENT' ? (
                     <Badge className='bg-amber-100 text-amber-700 hover:bg-amber-100'><Clock3 className='ml-1 h-3 w-3' /> بانتظار تأكيد الإدارة</Badge>
                   ) : p.method === 'USDT' ? (

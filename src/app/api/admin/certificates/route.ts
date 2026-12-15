@@ -290,6 +290,7 @@ export async function GET(req: NextRequest) {
     const [certificates, total] = await Promise.all([
       db.certificate.findMany({
         where,
+        include: { agent: { select: { accreditationType: true } } },
         orderBy: { issuedAt: 'desc' },
         skip,
         take,
