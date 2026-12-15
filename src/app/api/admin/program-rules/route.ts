@@ -418,6 +418,12 @@ export async function PUT(req: NextRequest) {
       if (r.minReviewersForPublish !== undefined && r.minReviewersForPublish !== null && Number.isFinite(Number(r.minReviewersForPublish))) {
         clean.minReviewersForPublish = Math.max(1, Math.min(5, Math.round(Number(r.minReviewersForPublish))))
       }
+      if (r.renewalFeeUsd !== undefined && r.renewalFeeUsd !== null && Number.isFinite(Number(r.renewalFeeUsd))) {
+        clean.renewalFeeUsd = Math.max(0, Math.min(100000, Math.round(Number(r.renewalFeeUsd) * 100) / 100))
+      }
+      if (r.reviewAcceptanceThreshold !== undefined && r.reviewAcceptanceThreshold !== null && Number.isFinite(Number(r.reviewAcceptanceThreshold))) {
+        clean.reviewAcceptanceThreshold = Math.max(5, Math.min(50, Math.round(Number(r.reviewAcceptanceThreshold))))
+      }
       const academicProfile = normalizeAcademicProfileOverride(r.academicProfile)
       if (academicProfile) clean.academicProfile = academicProfile
       data.admissionRules = JSON.parse(JSON.stringify(clean))

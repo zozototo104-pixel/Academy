@@ -14,7 +14,7 @@
 // returned text for the planted literal — it never sees the image itself,
 // so it is unit-testable with a stubbed call function.
 import type { ModelCapability } from './text-ai'
-import { failureState, type ReadinessState } from './ai-auto-readiness'
+import { failureReason, failureState, type ReadinessReason, type ReadinessState } from './ai-auto-readiness'
 
 export type ProbeKind = 'ocr' | 'json' | 'long-context'
 
@@ -42,6 +42,8 @@ export interface ProbeResult {
   pass: boolean
   detail: string
   readiness?: ReadinessState
+  httpStatus?: number
+  reason?: ReadinessReason
   retryAt?: number
 }
 
@@ -183,6 +185,10 @@ export async function runCapabilityProbes(input: RunCapabilityProbesInput): Prom
         ? (evaluated.pass ? 'READY' : undefined)
         : failureState(outcome.status, outcome.error) || 'UNAVAILABLE'
       results.push({ kind, provider, model, pass: evaluated.pass, readiness,
+        ...(!outcome.ok && readiness ? {
+          ...(Number.isInteger(outcome.status) && Number(outcome.status) >= 100 && Number(outcome.status) <= 599 ? { httpStatus: outcome.status } : {}),
+          reason: failureReason(readiness, outcome.status, outcome.error || ''),
+        } : {}),
         ...(outcome.retryAt ? { retryAt: outcome.retryAt } : {}),
         detail: outcome.ok ? evaluated.detail : String(readiness) })
       if (!outcome.ok) break

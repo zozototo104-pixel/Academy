@@ -156,8 +156,15 @@ function apiSurface(): { count: number; digest: string } {
   // Two separately reviewed administrative controls use the existing read-job
   // API: ordinary STOP/RESUME and deliberate confirmed REBUILD. Keep every
   // older API expression under the unchanged frozen digest.
-  const bookControlCalls = calls.filter((call) => call.includes('/api/admin/books/${bookId}/read-job') && call.includes('JSON.stringify({ action })'))
+  // 2026-12-15 (PR #245): the SAME single stop/resume call gained a reviewed
+  // forced-resume body. Ordinary use still sends only { action }; force is
+  // sent only as the literal true from the explicit «تجاوز الانتظار» button,
+  // and the server keeps its row lock, staleness and PAUSED-only checks.
+  // Any other body, endpoint or extra read-job control call still fails here.
+  const bookControlCalls = calls.filter((call) => call.includes('/api/admin/books/${bookId}/read-job') && call.includes('JSON.stringify(force ? { action, force: true } : { action })'))
   assert.equal(bookControlCalls.length, 1, 'expected exactly one per-book stop/resume API call')
+  assert.ok(bookControlCalls[0].includes("method: 'POST'"), 'book stop/resume stays a POST')
+  assert.equal(calls.filter((call) => call.includes('force: true')).length, 1, 'forced resume exists in exactly one reviewed call')
   const bookRebuildCalls = calls.filter((call) => call.includes('/api/admin/books/${book.id}/read-job') && call.includes('REBUILD_FROM_ZERO') && call.includes('confirmBookTitle: book.title'))
   assert.equal(bookRebuildCalls.length, 1, 'expected exactly one explicit confirmed book rebuild call')
   // The sanitizer's response type gained one reviewed diagnostic field; its

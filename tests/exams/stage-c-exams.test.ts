@@ -42,7 +42,9 @@ describe('Stage C exam security invariants (static regression)', () => {
   })
   test('exam feedback uses the configured router and never changes scoring', () => {
     const feedback = examAi.slice(examAi.indexOf('export async function generateOverallFeedback('))
-    expect(feedback).toContain('await textAiCompleteJson({')
+    expect(feedback).toContain('textAiCompleteJson({')
+    expect(feedback).toContain('deadlineMs,')
+    expect(feedback).toContain('OVERALL_FEEDBACK_TIMEOUT')
     expect(feedback).toContain("taskType: 'EXAM_FEEDBACK'")
     expect(feedback).toContain('OVERALL_FEEDBACK_INVALID_SCHEMA')
     expect(feedback).not.toContain('getZAI()')

@@ -32,6 +32,10 @@ export interface AdmissionRules {
   annualValidityMonths?: number
   /** الحد الأدنى لعدد المحكّمين الموافقين قبل السماح بنشر بحث مسار التحكيم (افتراضي 2). */
   minReviewersForPublish?: number
+  /** رسوم تجديد اعتماد الباحث بالدولار؛ غيابها يعني اتباع رسم الاعتماد كما كان. */
+  renewalFeeUsd?: number
+  /** عتبة قبول التحكيم من 50 (قيمة أولية 30 عند غياب إعداد الإدارة). */
+  reviewAcceptanceThreshold?: number
 }
 
 export const DEFAULT_REQUIRED_DOCS = ['DEGREE', 'ID', 'PHOTO', 'CV']

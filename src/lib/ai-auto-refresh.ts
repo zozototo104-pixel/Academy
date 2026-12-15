@@ -321,11 +321,11 @@ export async function preflightAutoCandidatesForTask(input: TaskPreflightInput):
       ])
       const pass = evaluateProbeResponse(probe.kind, result, probe).pass
       const state = result.ok ? (pass ? 'READY' : undefined) : failureState(result.status, result.error) || 'UNAVAILABLE'
-      if (state) await saveVerdict(input.store, { provider, model, keyScope }, verdict(state, 'probe', nowMs, result.retryAt ? result.retryAt - nowMs : undefined))
+      if (state) await saveVerdict(input.store, { provider, model, keyScope }, verdict(state, 'probe', nowMs, result.retryAt ? result.retryAt - nowMs : undefined, undefined, result.ok ? undefined : { status: result.status, detail: result.error }))
       return { provider, model, pass, available: result.ok, latencyMs: Date.now() - started }
     } catch (error) {
       const state = failureState(undefined, String(error)) || 'UNAVAILABLE'
-      await saveVerdict(input.store, { provider, model, keyScope }, verdict(state, 'probe', nowMs))
+      await saveVerdict(input.store, { provider, model, keyScope }, verdict(state, 'probe', nowMs, undefined, undefined, { detail: String(error) }))
       return { provider, model, pass: false, available: false, latencyMs: Date.now() - started }
     } finally { if (timer) clearTimeout(timer) }
   }))
@@ -629,7 +629,10 @@ export async function runAutoRefresh(input: RunAutoRefreshInput): Promise<RunAut
       // an image-specific error into a general subscription block.
       const textCheck = checks.find(probe => probe.kind === 'json')
       const state = textCheck?.readiness || (checks.some(probe => probe.pass) ? 'READY' : undefined)
-      if (state) await saveVerdict(store, { provider, model, keyScope }, verdict(state, 'probe', nowMs, textCheck?.retryAt ? textCheck.retryAt - nowMs : undefined))
+      if (state) await saveVerdict(store, { provider, model, keyScope }, {
+        ...verdict(state, 'probe', nowMs, textCheck?.retryAt ? textCheck.retryAt - nowMs : undefined),
+        ...(state !== 'READY' && textCheck?.reason ? { ...(textCheck.httpStatus ? { httpStatus: textCheck.httpStatus } : {}), reason: textCheck.reason } : {}),
+      })
     }
     if (Object.keys(probeRun.capabilityUpdates).length) {
       const previousRaw = (await store.read([probeCapabilityKey(provider)]))[probeCapabilityKey(provider)] || ''

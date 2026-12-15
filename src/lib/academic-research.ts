@@ -13,6 +13,11 @@ export const DEFAULT_STANDARD_REVIEW_DAYS = 14
 export const DEFAULT_FAST_TRACK_REVIEW_DAYS = 5
 export const DEFAULT_RESEARCHER_VALIDITY_MONTHS = 12
 export const DEFAULT_MIN_REVIEWERS_FOR_PUBLISH = 2
+// Initial value only, used while the admin has not saved a threshold yet:
+// 30 of the 50 rubric points (60%). The admin panel setting always wins.
+export const DEFAULT_REVIEW_ACCEPTANCE_THRESHOLD = 30
+export const RESEARCH_RUBRIC_MAX_TOTAL = 50
+export const MAX_RESEARCH_FEE_USD = 100000
 export const MAX_RESEARCH_FILE_BYTES = 25 * 1024 * 1024 // 25 MB
 export const MAX_ID_CARD_FILE_BYTES = 15 * 1024 * 1024 // 15 MB
 
@@ -223,34 +228,34 @@ export async function getAcademicResearchRules(client: DbClient = db) {
   const raw = program.admissionRules && typeof program.admissionRules === 'object' && !Array.isArray(program.admissionRules)
     ? (program.admissionRules as Record<string, unknown>)
     : {}
-  const peerReviewFeeRaw = Number(raw.peerReviewFeeUsd)
-  const peerReviewFeeUsd = Number.isFinite(peerReviewFeeRaw) && peerReviewFeeRaw >= 0
-    ? Math.round(peerReviewFeeRaw * 100) / 100
-    : DEFAULT_PEER_REVIEW_FEE_USD
-  const fastTrackRaw = Number(raw.fastTrackReviewFeeUsd)
-  const fastTrackReviewFeeUsd = Number.isFinite(fastTrackRaw) && fastTrackRaw >= 0
-    ? Math.round(fastTrackRaw * 100) / 100
-    : DEFAULT_FAST_TRACK_REVIEW_FEE_USD
-  const standardDaysRaw = Number(raw.standardReviewDays)
-  const standardReviewDays = Number.isFinite(standardDaysRaw) && standardDaysRaw >= 2 && standardDaysRaw <= 90
-    ? Math.round(standardDaysRaw)
-    : DEFAULT_STANDARD_REVIEW_DAYS
-  const fastTrackDaysRaw = Number(raw.fastTrackReviewDays)
-  const fastTrackReviewDays = Number.isFinite(fastTrackDaysRaw) && fastTrackDaysRaw >= 1 && fastTrackDaysRaw <= 30
-    ? Math.round(fastTrackDaysRaw)
-    : DEFAULT_FAST_TRACK_REVIEW_DAYS
-  const validityRaw = Number(raw.annualValidityMonths)
-  const annualValidityMonths = Number.isFinite(validityRaw) && validityRaw >= 1 && validityRaw <= 60
-    ? Math.round(validityRaw)
-    : DEFAULT_RESEARCHER_VALIDITY_MONTHS
-  const minReviewersRaw = Number(raw.minReviewersForPublish)
-  const minReviewersForPublish = Number.isFinite(minReviewersRaw) && minReviewersRaw >= 1 && minReviewersRaw <= 5
-    ? Math.round(minReviewersRaw)
-    : DEFAULT_MIN_REVIEWERS_FOR_PUBLISH
+  // Every research amount/duration below is an admin setting. A constant is
+  // only the initial value while no valid setting is stored; invoices that
+  // already exist keep the amount snapshotted on them and never re-read this.
+  const feeOrInitial = (value: unknown, initial: number): number => {
+    const n = Number(value)
+    return value !== undefined && value !== null && value !== '' && Number.isFinite(n) && n >= 0 && n <= MAX_RESEARCH_FEE_USD
+      ? Math.round(n * 100) / 100
+      : initial
+  }
+  const intOrInitial = (value: unknown, min: number, max: number, initial: number): number => {
+    const n = Number(value)
+    return Number.isFinite(n) && n >= min && n <= max ? Math.round(n) : initial
+  }
+  const peerReviewFeeUsd = feeOrInitial(raw.peerReviewFeeUsd, DEFAULT_PEER_REVIEW_FEE_USD)
+  const fastTrackReviewFeeUsd = feeOrInitial(raw.fastTrackReviewFeeUsd, DEFAULT_FAST_TRACK_REVIEW_FEE_USD)
+  const standardReviewDays = intOrInitial(raw.standardReviewDays, 2, 90, DEFAULT_STANDARD_REVIEW_DAYS)
+  const fastTrackReviewDays = intOrInitial(raw.fastTrackReviewDays, 1, 30, DEFAULT_FAST_TRACK_REVIEW_DAYS)
+  const annualValidityMonths = intOrInitial(raw.annualValidityMonths, 1, 60, DEFAULT_RESEARCHER_VALIDITY_MONTHS)
+  const minReviewersForPublish = intOrInitial(raw.minReviewersForPublish, 1, 5, DEFAULT_MIN_REVIEWERS_FOR_PUBLISH)
+  const reviewAcceptanceThreshold = intOrInitial(
+    raw.reviewAcceptanceThreshold, 5, RESEARCH_RUBRIC_MAX_TOTAL, DEFAULT_REVIEW_ACCEPTANCE_THRESHOLD,
+  )
   const accreditationFeeUsd = program.price != null && Number.isFinite(Number(program.price)) && Number(program.price) >= 0
     ? Math.round(Number(program.price) * 100) / 100
     : DEFAULT_RESEARCHER_ACCREDITATION_FEE_USD
-
+  // Renewal has its own admin amount. While the admin has not saved one it
+  // follows the accreditation amount, which is exactly the old behaviour.
+  const renewalFeeUsd = feeOrInitial(raw.renewalFeeUsd, accreditationFeeUsd)
   return {
     program,
     accreditationFeeUsd,
@@ -258,6 +263,9 @@ export async function getAcademicResearchRules(client: DbClient = db) {
     peerReviewFeeCents: Math.round(peerReviewFeeUsd * 100),
     fastTrackReviewFeeUsd,
     fastTrackReviewFeeCents: Math.round(fastTrackReviewFeeUsd * 100),
+    renewalFeeUsd,
+    renewalFeeCents: Math.round(renewalFeeUsd * 100),
+    reviewAcceptanceThreshold,
     standardReviewDays,
     fastTrackReviewDays,
     annualValidityMonths,
@@ -548,10 +556,13 @@ export function evaluatePeerReviewReadiness(
   assignments: Array<{
     status: string
     verdict?: string | null
+    reviewerId?: string | null
+    rubricTotal?: number | null
     submissionRevision?: number | null
     reviewedFileKey?: string | null
   }>,
   minReviewersRequired = DEFAULT_MIN_REVIEWERS_FOR_PUBLISH,
+  acceptanceThreshold = DEFAULT_REVIEW_ACCEPTANCE_THRESHOLD,
 ): PeerReviewReadiness {
   const rev = submission.revisionNumber || 1
   const minRequired = Math.max(1, Math.min(5, Math.round(Number(minReviewersRequired) || DEFAULT_MIN_REVIEWERS_FOR_PUBLISH)))
@@ -571,16 +582,34 @@ export function evaluatePeerReviewReadiness(
     }
   }
 
-  const currentActive = assignments.filter(
-    (a) =>
-      a.status !== 'REVOKED' &&
-      a.status !== 'SUPERSEDED' &&
-      isAssignmentForCurrentSubmissionVersion(submission, a),
-  )
+  const threshold = Math.max(5, Math.min(RESEARCH_RUBRIC_MAX_TOTAL,
+    Math.round(Number(acceptanceThreshold) || DEFAULT_REVIEW_ACCEPTANCE_THRESHOLD)))
+  // One person, one voice on this version: re-assigning a reviewer who
+  // already submitted must never turn one approval into two. Assignments
+  // are collapsed per distinct reviewer (a submitted verdict wins over a
+  // stray pending duplicate for the same person).
+  const byReviewer = new Map<string, (typeof assignments)[number]>()
+  assignments
+    .filter(
+      (a) =>
+        a.status !== 'REVOKED' &&
+        a.status !== 'SUPERSEDED' &&
+        isAssignmentForCurrentSubmissionVersion(submission, a),
+    )
+    .forEach((a, index) => {
+      const key = a.reviewerId ? `reviewer:${a.reviewerId}` : `assignment:${index}`
+      const kept = byReviewer.get(key)
+      if (!kept || (kept.status !== 'SUBMITTED' && a.status === 'SUBMITTED')) byReviewer.set(key, a)
+    })
+  const currentActive = Array.from(byReviewer.values())
   const currentPending = currentActive.filter((a) => a.status === 'PENDING')
   const currentSubmitted = currentActive.filter((a) => a.status === 'SUBMITTED')
-  const currentApproved = currentSubmitted.filter((a) => a.verdict === 'APPROVED')
-  const currentNonApproved = currentSubmitted.filter((a) => a.verdict !== 'APPROVED')
+  // An approval only counts when its own rubric total reaches the admin
+  // threshold; a legacy verdict without a rubric total never counts.
+  const currentApproved = currentSubmitted.filter(
+    (a) => a.verdict === 'APPROVED' && typeof a.rubricTotal === 'number' && a.rubricTotal >= threshold,
+  )
+  const currentNonApproved = currentSubmitted.filter((a) => !currentApproved.includes(a))
   const previousVersionSubmitted = assignments.filter(
     (a) => a.status === 'SUBMITTED' && !isAssignmentForCurrentSubmissionVersion(submission, a),
   )
@@ -711,6 +740,24 @@ export function parseAndValidateRubricScores(raw: unknown): { scores: ResearchRu
 export function parseStoredRubricScores(raw: string | null | undefined): ResearchRubricScores | null {
   const parsed = parseAndValidateRubricScores(raw)
   return parsed ? parsed.scores : null
+}
+
+/**
+ * The verdict must agree with the reviewer's own scores and the admin
+ * acceptance threshold: no approval below it, no outright rejection at or
+ * above it. Asking for revisions stays allowed at any total, because a
+ * strong paper can still need a specific fix.
+ */
+export function verdictThresholdError(verdict: string, rubricTotal: number, acceptanceThreshold: number): string | null {
+  const threshold = Math.max(5, Math.min(RESEARCH_RUBRIC_MAX_TOTAL,
+    Math.round(Number(acceptanceThreshold) || DEFAULT_REVIEW_ACCEPTANCE_THRESHOLD)))
+  if (verdict === 'APPROVED' && rubricTotal < threshold) {
+    return `لا تتطابق توصية القبول مع درجاتك: المجموع ${rubricTotal}/50 أقل من عتبة القبول المضبوطة من الإدارة (${threshold}/50). راجع الدرجات أو اختر تعديلات مطلوبة أو الرفض.`
+  }
+  if (verdict === 'REJECTED' && rubricTotal >= threshold) {
+    return `لا تتطابق توصية الرفض مع درجاتك: المجموع ${rubricTotal}/50 يبلغ عتبة القبول المضبوطة من الإدارة (${threshold}/50) أو يتجاوزها. راجع الدرجات أو اختر تعديلات مطلوبة.`
+  }
+  return null
 }
 
 // ===== الرقم البحثي الموثّق (AACT-RES-YYYY-NNNN) =====
@@ -846,6 +893,15 @@ export async function applyResearcherRenewalTx(
       ON CONFLICT ("key") DO NOTHING
       RETURNING "key"
     `
+    // The settled invoice is spent even though it extended nothing: without
+    // this claim, restoring the profile later and retrying the same invoice
+    // would extend a second period on top of the restoration. Any refund or
+    // manual extension stays a documented admin decision.
+    await tx.$queryRaw`
+      INSERT INTO "Setting" ("key", "value", "updatedAt")
+      VALUES (${`RESEARCHER_RENEWAL_CONSUMED:${payment.id}`}, ${JSON.stringify({ profileId: fresh.id, invoiceNo: payment.invoiceNo, blockedStatus: fresh.status, consumedAt: now.toISOString() })}, ${now})
+      ON CONFLICT ("key") DO NOTHING
+    `
     if (alertClaimed.length > 0) {
       await tx.auditLog.create({
         data: {
@@ -862,6 +918,7 @@ export async function applyResearcherRenewalTx(
       blocked: true as const,
       shouldNotifyAdmin: alertClaimed.length > 0,
       profileId: fresh.id,
+      userId: fresh.userId,
       fullName: fresh.fullName,
       status: fresh.status,
       invoiceNo: payment.invoiceNo,
@@ -941,6 +998,14 @@ export async function finishResearcherRenewal(renewed: Awaited<ReturnType<typeof
           '/?view=admin&tab=academic-research',
         ).catch(() => {})
       }
+      // The researcher must hear it too, not only a payment receipt.
+      await notify(
+        renewed.userId,
+        'ACADEMIC_RESEARCH',
+        'لم يُمدّد اعتمادك رغم تسوية فاتورة التجديد',
+        `سُوّيت فاتورة التجديد (${renewed.invoiceNo}) لكن لم يُمدّد الاعتماد لأن حالة ملف الباحث (${renewed.status === 'REVOKED' ? 'ملغى' : 'محذوف'}). يرجى التواصل مع الإدارة لمراجعة الحالة والمبلغ.`,
+        '/?view=dashboard&tab=researcher',
+      ).catch(() => {})
     }
     return null
   }
@@ -969,7 +1034,7 @@ export async function retryResearcherPaymentSettlement(
   paymentId: string,
   actor?: { id?: string | null; name: string } | null,
 ): Promise<
-  | { ok: true; kind: 'ACCREDITATION' | 'PEER_REVIEW' | 'RENEWAL'; message: string; entityId: string }
+  | { ok: true; kind: 'ACCREDITATION' | 'PEER_REVIEW' | 'RENEWAL'; message: string; entityId: string; changed: boolean }
   | { ok: false; status: number; error: string }
 > {
   const payment = await client.payment.findUnique({
@@ -982,9 +1047,18 @@ export async function retryResearcherPaymentSettlement(
   }
 
   if (payment.purpose === 'RESEARCH_PEER_REVIEW') {
+    const before = await client.academicResearchSubmission.findFirst({
+      where: { reviewPaymentId: payment.id }, select: { id: true, status: true },
+    })
     const sub = await activateResearchSubmissionAfterReviewPayment(client, payment.id, actor)
     if (!sub) return { ok: false, status: 404, error: 'لم يتم العثور على بحث مرتبط بهذه الفاتورة' }
-    return { ok: true, kind: 'PEER_REVIEW', entityId: sub.id, message: `تم التحقق وإحالة البحث «${sub.title}» إلى مسار التحكيم (${sub.status})` }
+    const changed = before?.status === 'AWAITING_REVIEW_FEE' && sub.status !== 'AWAITING_REVIEW_FEE'
+    return {
+      ok: true, kind: 'PEER_REVIEW', entityId: sub.id, changed,
+      message: changed
+        ? `تمت إحالة البحث «${sub.title}» إلى مسار التحكيم (${sub.status})`
+        : `لا تغيير: أثر هذه الفاتورة مطبّق مسبقاً وحالة البحث «${sub.title}» هي (${sub.status})`,
+    }
   }
 
   if (payment.purpose === 'RESEARCHER_RENEWAL') {
@@ -1001,18 +1075,27 @@ export async function retryResearcherPaymentSettlement(
       ok: true,
       kind: 'RENEWAL',
       entityId: txRes.profile.id,
+      changed: txRes.newlyRenewed,
       message: txRes.newlyRenewed
         ? `تم تطبيق التجديد السنوي بنجاح حتى ${expStr}`
-        : `التجديد السنوي مطبّق مسبقاً وسارٍ حتى ${expStr}`,
+        : `لا تغيير: التجديد السنوي مطبّق مسبقاً وسارٍ حتى ${expStr}`,
     }
   }
 
   if (payment.purpose === 'SERVICE_FEE' && payment.admission) {
     const isRes = await isAcademicResearcherAdmission(client, payment.admission)
     if (!isRes) return { ok: false, status: 400, error: 'هذه الفاتورة لا تخص برنامج الباحث الأكاديمي' }
+    const alreadyLinked = await client.academicResearcherProfile.findFirst({
+      where: { admissionId: payment.admission.id }, select: { id: true },
+    })
     const profile = await activateAcademicResearcherFromAdmission(client, payment.admission.id, actor)
     if (!profile) return { ok: false, status: 409, error: 'تعذر تفعيل ملف الباحث الأكاديمي (تحقق من ارتباط الطلب بحساب مستخدم)' }
-    return { ok: true, kind: 'ACCREDITATION', entityId: profile.id, message: `تم التحقق وتفعيل ملف الباحث الأكاديمي «${profile.fullName}» (${profile.status})` }
+    return {
+      ok: true, kind: 'ACCREDITATION', entityId: profile.id, changed: !alreadyLinked,
+      message: alreadyLinked
+        ? `لا تغيير: ملف الباحث الأكاديمي «${profile.fullName}» مفعّل مسبقاً لهذا الطلب (${profile.status})`
+        : `تم تفعيل ملف الباحث الأكاديمي «${profile.fullName}» (${profile.status})`,
+    }
   }
 
   return { ok: false, status: 400, error: 'نوع الفاتورة غير مشمول بإعادة التفعيل البحثي' }
@@ -1020,14 +1103,52 @@ export async function retryResearcherPaymentSettlement(
 
 // ===== الفحص المبدئي الذكي الحقيقي لمتن البحث قبل تعيين المحكّمين (عند الطلب فقط — بلا نتائج مزيّفة) =====
 
-export interface ResearchAiPreScreenResult {
+export const AI_SCREEN_EXTRACT_MAX_CHARS = 160000
+export const AI_SCREEN_SENT_MAX_CHARS = 24000
+
+export type ResearchAiRecommendation = 'ACCEPT' | 'MINOR_REVISIONS' | 'MAJOR_REVISIONS' | 'REJECT'
+
+export const RESEARCH_AI_RECOMMENDATION_AR: Record<ResearchAiRecommendation, string> = {
+  ACCEPT: 'قبول مقترح',
+  MINOR_REVISIONS: 'تعديلات بسيطة',
+  MAJOR_REVISIONS: 'تعديلات جوهرية',
+  REJECT: 'رفض مقترح',
+}
+
+export interface ResearchAiCriterionReview {
+  key: ResearchRubricKey
+  labelAr: string
   score: number
+  max: number
+  justification: string
+  evidence: string
+}
+
+export interface ResearchAiPreScreenResult {
+  /** Rubric total scaled to 100, kept for the existing admin badge. */
+  score: number
+  rubricTotal: number
+  acceptanceThreshold: number
   readinessLabel: 'جاهز للتحكيم' | 'يحتاج استكمال بيانات مبدئية'
   provider: 'ai'
   summary: string
+  criteria: ResearchAiCriterionReview[]
+  strengths: string[]
+  weaknesses: string[]
+  requiredRevisions: string[]
+  recommendation: ResearchAiRecommendation
+  recommendationAr: string
+  /** The exact manuscript version this report read; anything else is stale. */
+  submissionRevision: number
+  reviewedFileKey: string
   manuscriptReader: string
   manuscriptWordCount: number
+  manuscriptExtractedChars: number
+  manuscriptSentChars: number
   manuscriptExcerptChars: number
+  manuscriptTruncated: boolean
+  coverageNoteAr: string
+  advisoryNoteAr: string
   checklist: Array<{ item: string; passed: boolean; note: string }>
   recommendedReviewerIds: string[]
   recommendedReviewers: Array<{ id: string; name: string; specialty: string | null; reason: string }>
@@ -1038,7 +1159,21 @@ export type ResearchAiPreScreenOutcome =
   | { ok: true; result: ResearchAiPreScreenResult }
   | { ok: false; code: 'MANUSCRIPT_UNREADABLE' | 'AI_SCREEN_INCOMPLETE'; error: string }
 
-function buildBalancedManuscriptExcerpt(text: string, maxChars = 12000): string {
+/** A stored report only speaks for the version it actually read. */
+export function isAiPreScreenForCurrentVersion(
+  submission: { revisionNumber: number; fileKey: string },
+  report: { submissionRevision?: unknown; reviewedFileKey?: unknown } | null | undefined,
+): boolean {
+  return Boolean(
+    report &&
+    report.submissionRevision === submission.revisionNumber &&
+    typeof report.reviewedFileKey === 'string' &&
+    report.reviewedFileKey.length > 0 &&
+    report.reviewedFileKey === submission.fileKey,
+  )
+}
+
+function buildBalancedManuscriptExcerpt(text: string, maxChars = AI_SCREEN_SENT_MAX_CHARS): string {
   const clean = text.trim()
   if (clean.length <= maxChars) return clean
   const head = clean.slice(0, Math.floor(maxChars * 0.45))
@@ -1046,6 +1181,23 @@ function buildBalancedManuscriptExcerpt(text: string, maxChars = 12000): string 
   const mid = clean.slice(midStart, midStart + Math.floor(maxChars * 0.25))
   const tail = clean.slice(-Math.floor(maxChars * 0.30))
   return `${head}\n\n[... منتصف البحث ...]\n\n${mid}\n\n[... النتائج والمراجع في نهاية البحث ...]\n\n${tail}`
+}
+
+function normalizeForEvidence(text: string): string {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+}
+
+function cleanAiStringList(raw: unknown, maxItems = 6): string[] | null {
+  if (!Array.isArray(raw)) return null
+  const items = raw
+    .filter((v): v is string => typeof v === 'string' && v.trim().length >= 5)
+    .map((v) => v.trim().slice(0, 400))
+    .slice(0, maxItems)
+  return items.length === raw.length || items.length > 0 ? items : null
 }
 
 export async function runResearchAiPreScreen(
@@ -1056,6 +1208,7 @@ export async function runResearchAiPreScreen(
     keywords?: string | null
     specialization?: string | null
     fileKey: string
+    revisionNumber: number
     storageProvider: string
     mimeType: string
     fileName: string
@@ -1065,10 +1218,13 @@ export async function runResearchAiPreScreen(
   options?: {
     authorUserId?: string | null
     authorEmails?: Array<string | null | undefined>
+    acceptanceThreshold?: number
     readFile?: (input: { provider: string; key: string; mimeType: string; maxBytes: number }) => Promise<{ buffer: Buffer; mimeType: string } | null>
     aiCompleteJson?: (params: { system: string; history: Array<{ role: 'user' | 'assistant'; text: string }>; maxOutputTokens?: number }) => Promise<string>
   },
 ): Promise<ResearchAiPreScreenOutcome> {
+  const threshold = Math.max(5, Math.min(RESEARCH_RUBRIC_MAX_TOTAL,
+    Math.round(Number(options?.acceptanceThreshold) || DEFAULT_REVIEW_ACCEPTANCE_THRESHOLD)))
   // 1) استبعاد أي محكّم لديه تضارب مصالح (المؤلف نفسه) قبل الترشيح
   const eligibleReviewers = activeReviewers.filter(
     (rev) => !isReviewerConflictedWithAuthor(rev, { userId: options?.authorUserId, emails: options?.authorEmails }),
@@ -1110,7 +1266,9 @@ export async function runResearchAiPreScreen(
   }
 
   const { extractDocumentText } = await import('@/lib/document-extract')
-  const extracted = await extractDocumentText(stored.buffer, stored.mimeType || submission.mimeType, submission.fileName, 24000)
+  const extracted = await extractDocumentText(
+    stored.buffer, stored.mimeType || submission.mimeType, submission.fileName, AI_SCREEN_EXTRACT_MAX_CHARS,
+  )
   if (!extracted.readable || extracted.text.trim().length < 80) {
     return {
       ok: false,
@@ -1119,22 +1277,45 @@ export async function runResearchAiPreScreen(
     }
   }
 
-  const manuscriptWordCount = extracted.text.trim().split(/\s+/).filter(Boolean).length
-  const manuscriptExcerpt = buildBalancedManuscriptExcerpt(extracted.text, 12000)
+  const extractedText = extracted.text.trim()
+  const manuscriptWordCount = extractedText.split(/\s+/).filter(Boolean).length
+  const manuscriptExcerpt = buildBalancedManuscriptExcerpt(extractedText, AI_SCREEN_SENT_MAX_CHARS)
+  // Honest coverage: extraction itself is capped, and a long manuscript is
+  // sent as a balanced head/middle/tail excerpt. Never claim a full read.
+  const extractionCapped = extractedText.length >= AI_SCREEN_EXTRACT_MAX_CHARS
+  const excerptTruncated = extractedText.length > AI_SCREEN_SENT_MAX_CHARS
+  const manuscriptTruncated = extractionCapped || excerptTruncated
+  const coverageNoteAr = manuscriptTruncated
+    ? `قراءة جزئية معلنة: استُخرج ${extractedText.length} حرفاً${extractionCapped ? ` (عند حد الاستخراج ${AI_SCREEN_EXTRACT_MAX_CHARS} حرفاً، فقد يكون الملف أطول)` : ''} وأُرسل للمزود مقتطف متوازن من البداية والمنتصف والنهاية (${manuscriptExcerpt.length} حرفاً مع علامات الاقتطاع، وحد المتن فيه ${AI_SCREEN_SENT_MAX_CHARS}) — التقرير لا يدّعي قراءة المتن كاملاً.`
+    : `أُرسل متن البحث المستخرج كاملاً (${extractedText.length} حرفاً) دون اقتطاع.`
 
-  // 3) استدعاء الذكاء الاصطناعي على متن البحث الحقيقي + التحقق الصارم من اكتمال الاستجابة
+  // 3) تحكيم مهني متخصص على المتن الحقيقي، بتحقق صارم من شكل الرد وأدلته.
+  // لا مزود مفروض هنا: textAiCompleteJson يمر بموجّه الإدارة واختيارها أولاً.
   try {
     const aiFn = options?.aiCompleteJson ?? (await import('@/lib/text-ai')).textAiCompleteJson
+    // Reviewer names and institutions never leave the platform: an opaque id
+    // and a specialty are enough to nominate.
     const reviewerListText = eligibleReviewers
       .slice(0, 25)
-      .map((r) => `- id=${r.id} | ${r.name} | تخصص: ${r.specialty || 'عام'} | مؤسسة: ${r.institution || 'غير محددة'}`)
+      .map((r) => `- id=${r.id} | تخصص: ${r.specialty || 'عام'}`)
       .join('\n')
+    const criteriaSpec = RESEARCH_RUBRIC_CRITERIA
+      .map((c) => `"${c.key}" (${c.labelAr}، من ${c.max})`)
+      .join('، ')
 
     const rawJson = await aiFn({
       system:
-        'أنت مساعد تحريري أولي للإدارة فقط (لست محكماً ولا فاحص انتحال). افحص متن البحث المرفق الفعلي مع بياناته الوصفية وأعد كائن JSON صارماً وكاملاً فقط بهذه الحقول الإلزامية:\n' +
-        '{"score":0-100,"summary":"ملخص عربي موضوعي من 2-3 جمل مبني على متن البحث الفعلي","checklist":[{"item":"عنوان المعيار","passed":true,"note":"ملاحظة مستندة لمتن البحث"}],"recommendedReviewerIds":["id1"]}\n' +
-        'يجب أن يحتوي checklist على 5 عناصر تغطي: (1) وضوح العنوان والأهداف في المتن، (2) سلامة المنهجية والعينة في المتن، (3) عرض النتائج والتحليل، (4) التوثيق والمراجع في الملف، (5) السلامة اللغوية والتنظيم. لا تصدر قرار قبول أو رفض نهائي.',
+        `أنت محكّم أكاديمي محترف متخصص في ${submission.specialization || 'مجال هذا البحث'}، تكتب تقرير تحكيم استشارياً للإدارة فقط. تقريرك لا ينشر البحث ولا يلغي المحكّمين البشريين ولا قرار الإدارة، وليس فحص انتحال.\n` +
+        'اقرأ متن البحث المرفق فعلياً وأعد كائن JSON صارماً وكاملاً فقط، بلا أي نص خارجه، بهذه الحقول الإلزامية:\n' +
+        '{"summary":"ملخص عربي موضوعي من 2-4 جمل مبني على المتن",' +
+        '"criteria":[{"key":"originality","score":1-10,"justification":"تبرير عربي محدد للدرجة","evidence":"اقتباس حرفي قصير من متن البحث كما ورد تماماً"}],' +
+        '"strengths":["نقطة قوة محددة"],"weaknesses":["نقطة ضعف محددة"],"requiredRevisions":["تعديل مطلوب قابل للتنفيذ"],' +
+        '"recommendation":"ACCEPT|MINOR_REVISIONS|MAJOR_REVISIONS|REJECT","recommendedReviewerIds":["id1"]}\n' +
+        `يجب أن يحتوي criteria على المعايير الخمسة كلها مرة واحدة بالضبط بهذه المفاتيح: ${criteriaSpec}. ` +
+        'كل درجة عدد صحيح من 1 إلى 10، وكل evidence اقتباس حرفي من المتن المرفق لا إعادة صياغة، وكل تبرير يشرح الدرجة بناء على ذلك الدليل. ' +
+        'strengths وweaknesses غير فارغتين، وrequiredRevisions غير فارغة ما لم تكن التوصية ACCEPT. ' +
+        `عتبة القبول المضبوطة من الإدارة ${threshold}/50: اجعل التوصية متسقة مع مجموع درجاتك. ` +
+        'إن كان المتن مقتطفاً فلا تدّعِ قراءة ما لم يصلك، واذكر حدود حكمك في الملخص. رشّح محكّمين من القائمة بمعرفاتهم فقط إن ناسبت تخصصاتهم.',
       history: [{
         role: 'user',
         text:
@@ -1143,56 +1324,75 @@ export async function runResearchAiPreScreen(
           `التخصص: ${submission.specialization || 'غير محدد'}\n` +
           `الكلمات المفتاحية: ${submission.keywords || 'غير محددة'}\n` +
           `الملخص:\n${submission.abstract.slice(0, 2000)}\n\n` +
+          `حدود التغطية: ${coverageNoteAr}\n` +
           `عدد كلمات المتن المستخرج (${extracted.reader}): ${manuscriptWordCount}\n` +
-          `مقتطف من متن البحث الفعلي:\n${manuscriptExcerpt}\n\n` +
-          `المحكّمون المتاحون (بعد استبعاد المؤلف):\n${reviewerListText || 'لا يوجد محكّمون متاحون'}`,
+          `متن البحث${manuscriptTruncated ? ' (مقتطف متوازن)' : ''}:\n${manuscriptExcerpt}\n\n` +
+          `معرفات المحكّمين المتاحين وتخصصاتهم (بعد استبعاد المؤلف):\n${reviewerListText || 'لا يوجد محكّمون متاحون'}`,
       }],
-      maxOutputTokens: 900,
+      maxOutputTokens: 2200,
     })
 
+    const incomplete = (why: string): ResearchAiPreScreenOutcome => ({
+      ok: false,
+      code: 'AI_SCREEN_INCOMPLETE',
+      error: `استجابة الفحص الذكي غير صالحة (${why}) — لم يتم حفظ تقرير ناقص أو مزيّف. حاول مجدداً أو راجع إعدادات الذكاء.`,
+    })
     const cleaned = String(rawJson || '').replace(/^```json\s*|\s*```$/g, '').trim()
-    if (!cleaned || cleaned === '{}') {
-      return {
-        ok: false,
-        code: 'AI_SCREEN_INCOMPLETE',
-        error: 'أعاد مزود الذكاء الاصطناعي استجابة فارغة؛ لم يُحفظ فحص مزيّف. حاول مجدداً أو راجع إعدادات الذكاء.',
-      }
+    if (!cleaned || cleaned === '{}') return incomplete('استجابة فارغة من المزود')
+    let aiOut: Record<string, unknown>
+    try {
+      const parsed = JSON.parse(cleaned)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return incomplete('الرد ليس كائن JSON')
+      aiOut = parsed as Record<string, unknown>
+    } catch {
+      return incomplete('الرد ليس JSON صالحاً')
     }
-    const aiOut = JSON.parse(cleaned) as {
-      score?: unknown
-      summary?: unknown
-      checklist?: unknown
-      recommendedReviewerIds?: unknown
-    }
-    const scoreNum = typeof aiOut?.score === 'number' && Number.isFinite(aiOut.score)
-      ? Math.max(0, Math.min(100, Math.round(aiOut.score)))
-      : null
-    const summaryStr = typeof aiOut?.summary === 'string' ? aiOut.summary.trim().slice(0, 800) : ''
-    const validChecklist = Array.isArray(aiOut?.checklist)
-      ? aiOut.checklist
-          .filter(
-            (c: any) =>
-              c &&
-              typeof c.item === 'string' &&
-              c.item.trim().length >= 3 &&
-              typeof c.passed === 'boolean' &&
-              typeof c.note === 'string' &&
-              c.note.trim().length >= 3,
-          )
-          .slice(0, 8)
-          .map((c: any) => ({
-            item: c.item.trim().slice(0, 140),
-            passed: Boolean(c.passed),
-            note: c.note.trim().slice(0, 300),
-          }))
-      : []
 
-    if (scoreNum === null || summaryStr.length < 20 || validChecklist.length < 3) {
-      return {
-        ok: false,
-        code: 'AI_SCREEN_INCOMPLETE',
-        error: 'استجابة الفحص الذكي غير مكتملة (نقص في الدرجة أو الملخص أو بنود الفحص) — لم يتم حفظ نتيجة ناقصة.',
+    const summaryStr = typeof aiOut.summary === 'string' ? aiOut.summary.trim().slice(0, 1200) : ''
+    if (summaryStr.length < 20) return incomplete('ملخص مفقود أو قصير')
+
+    if (!Array.isArray(aiOut.criteria) || aiOut.criteria.length !== RESEARCH_RUBRIC_CRITERIA.length) {
+      return incomplete('المعايير الخمسة غير مكتملة')
+    }
+    const normalizedExcerpt = normalizeForEvidence(manuscriptExcerpt)
+    const criteria: ResearchAiCriterionReview[] = []
+    for (const spec of RESEARCH_RUBRIC_CRITERIA) {
+      const matches = (aiOut.criteria as unknown[]).filter(
+        (c: any) => c && typeof c === 'object' && c.key === spec.key,
+      ) as Array<Record<string, unknown>>
+      if (matches.length !== 1) return incomplete(`معيار ${spec.labelAr} مفقود أو مكرر`)
+      const c = matches[0]
+      const score = typeof c.score === 'number' && Number.isInteger(c.score) ? c.score : null
+      const justification = typeof c.justification === 'string' ? c.justification.trim().slice(0, 800) : ''
+      const evidence = typeof c.evidence === 'string' ? c.evidence.trim().slice(0, 500) : ''
+      if (score === null || score < 1 || score > spec.max) return incomplete(`درجة ${spec.labelAr} خارج 1-${spec.max}`)
+      if (justification.length < 20) return incomplete(`تبرير ${spec.labelAr} مفقود أو قصير`)
+      const normalizedEvidence = normalizeForEvidence(evidence)
+      if (normalizedEvidence.length < 12 || !normalizedExcerpt.includes(normalizedEvidence)) {
+        return incomplete(`دليل ${spec.labelAr} ليس اقتباساً من متن البحث المرسل`)
       }
+      criteria.push({ key: spec.key, labelAr: spec.labelAr, score, max: spec.max, justification, evidence })
+    }
+
+    const strengths = cleanAiStringList(aiOut.strengths)
+    const weaknesses = cleanAiStringList(aiOut.weaknesses)
+    const requiredRevisions = cleanAiStringList(aiOut.requiredRevisions, 10)
+    if (!strengths?.length) return incomplete('نقاط القوة مفقودة')
+    if (!weaknesses?.length) return incomplete('نقاط الضعف مفقودة')
+    if (requiredRevisions === null) return incomplete('التعديلات المطلوبة ليست قائمة')
+    const recommendation = aiOut.recommendation as ResearchAiRecommendation
+    if (!Object.prototype.hasOwnProperty.call(RESEARCH_AI_RECOMMENDATION_AR, String(recommendation))) {
+      return incomplete('توصية غير معروفة')
+    }
+    if (recommendation !== 'ACCEPT' && requiredRevisions.length === 0) {
+      return incomplete('توصية بلا تعديلات مطلوبة محددة')
+    }
+    const rubricTotal = criteria.reduce((sum, c) => sum + c.score, 0)
+    if (recommendation === 'ACCEPT' && rubricTotal < threshold) {
+      return incomplete(`توصية قبول بمجموع ${rubricTotal}/50 تحت عتبة الإدارة ${threshold}/50`)
+    }
+    if (recommendation === 'REJECT' && rubricTotal >= threshold) {
+      return incomplete(`توصية رفض بمجموع ${rubricTotal}/50 عند عتبة الإدارة ${threshold}/50 أو فوقها`)
     }
 
     const validReviewerMap = new Map(eligibleReviewers.map((r) => [r.id, r]))
@@ -1213,14 +1413,33 @@ export async function runResearchAiPreScreen(
     return {
       ok: true,
       result: {
-        score: scoreNum,
-        readinessLabel: scoreNum >= 70 ? 'جاهز للتحكيم' : 'يحتاج استكمال بيانات مبدئية',
+        score: rubricTotal * 2,
+        rubricTotal,
+        acceptanceThreshold: threshold,
+        readinessLabel: rubricTotal >= threshold ? 'جاهز للتحكيم' : 'يحتاج استكمال بيانات مبدئية',
         provider: 'ai',
         summary: summaryStr,
+        criteria,
+        strengths,
+        weaknesses,
+        requiredRevisions,
+        recommendation,
+        recommendationAr: RESEARCH_AI_RECOMMENDATION_AR[recommendation],
+        submissionRevision: submission.revisionNumber,
+        reviewedFileKey: submission.fileKey,
         manuscriptReader: extracted.reader,
         manuscriptWordCount,
+        manuscriptExtractedChars: extractedText.length,
+        manuscriptSentChars: manuscriptExcerpt.length,
         manuscriptExcerptChars: manuscriptExcerpt.length,
-        checklist: validChecklist,
+        manuscriptTruncated,
+        coverageNoteAr,
+        advisoryNoteAr: 'تقرير استشاري للإدارة فقط: لا ينشر البحث وحده ولا يلغي المحكّمين البشريين ولا قرار الإدارة.',
+        checklist: criteria.map((c) => ({
+          item: `${c.labelAr} (${c.score}/${c.max})`,
+          passed: c.score * RESEARCH_RUBRIC_CRITERIA.length >= threshold,
+          note: c.justification.slice(0, 300),
+        })),
         recommendedReviewerIds: recommendedReviewers.map((r) => r.id),
         recommendedReviewers,
         screenedAt: new Date().toISOString(),

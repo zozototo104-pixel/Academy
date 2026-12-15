@@ -11,7 +11,13 @@ const ttl = {
   UNAVAILABLE: 5 * 60_000,
 } as const
 export type ReadinessState = keyof typeof ttl
-export type Readiness = { state: ReadinessState; at: number; until: number; source: 'probe' | 'task'; keyScope?: string }
+// Fixed diagnostic codes only — never a vendor error string, which can echo
+// keys or account details. PERMISSION_DENIED means the provider explicitly
+// said this key/account may not use the model; a bare 403 (WAF, region,
+// unspecified) stays FORBIDDEN so the two are never confused.
+export const READINESS_REASONS = ['PERMISSION_DENIED', 'FORBIDDEN', 'AUTH_REJECTED', 'PAYMENT_REQUIRED', 'QUOTA', 'NOT_FOUND', 'TIMEOUT', 'PROVIDER_ERROR', 'UNAVAILABLE'] as const
+export type ReadinessReason = typeof READINESS_REASONS[number]
+export type Readiness = { state: ReadinessState; at: number; until: number; source: 'probe' | 'task'; keyScope?: string; httpStatus?: number; reason?: ReadinessReason }
 type Identity = { provider: string; model: string; keyScope?: string }
 type Store = {
   read(keys: string[]): Promise<Record<string, string>>
@@ -28,10 +34,29 @@ export function readinessKey(item: Identity) {
   return READINESS_PREFIX + item.provider.toUpperCase() + ':' + item.model
 }
 
-export function verdict(state: ReadinessState, source: Readiness['source'], at = Date.now(), retryMs?: number, keyScope?: string): Readiness {
+export function failureReason(state: ReadinessState, status?: number, detail = ''): ReadinessReason {
+  if (state === 'PAYMENT_REQUIRED' || state === 'QUOTA') return state
+  if (status === 401) return 'AUTH_REJECTED'
+  if (status === 403) {
+    return /permission|access denied|not allowed|model_not_allowed|key_disabled|key_expired|key_pending_approval|account_suspended|does not have access|not authorized to|insufficient (?:scope|privilege)/i.test(detail)
+      ? 'PERMISSION_DENIED' : 'FORBIDDEN'
+  }
+  if (status === 404) return 'NOT_FOUND'
+  if (status === 408 || status === 504 || /timeout|timed out/i.test(detail)) return 'TIMEOUT'
+  if (status && status >= 500) return 'PROVIDER_ERROR'
+  return 'UNAVAILABLE'
+}
+
+export function verdict(state: ReadinessState, source: Readiness['source'], at = Date.now(), retryMs?: number, keyScope?: string, failure?: { status?: number; detail?: string }): Readiness {
   const duration = state === 'QUOTA' && retryMs && Number.isFinite(retryMs)
     ? Math.min(86_400_000, Math.max(60_000, retryMs)) : ttl[state]
-  return { state, source, at, until: at + duration, ...(keyScope ? { keyScope } : {}) }
+  const httpStatus = Number.isInteger(failure?.status) && Number(failure?.status) >= 100 && Number(failure?.status) <= 599
+    ? Number(failure?.status) : undefined
+  return {
+    state, source, at, until: at + duration, ...(keyScope ? { keyScope } : {}),
+    // Diagnostics only: state and blocking duration are unchanged.
+    ...(state !== 'READY' && failure ? { ...(httpStatus ? { httpStatus } : {}), reason: failureReason(state, httpStatus, failure.detail || '') } : {}),
+  }
 }
 
 export function readVerdict(raw?: string, now = Date.now(), expectedKeyScope?: string): Readiness | undefined {
@@ -42,7 +67,9 @@ export function readVerdict(raw?: string, now = Date.now(), expectedKeyScope?: s
         row.at > now || !Number.isFinite(row.until) || row.until <= now || row.until - row.at > 86_400_000) return
     const rowScope = typeof row.keyScope === 'string' && row.keyScope.trim() ? row.keyScope.trim() : undefined
     if (rowScope && expectedKeyScope && rowScope !== expectedKeyScope) return
-    return { state: row.state, source: row.source, at: row.at, until: row.until, ...(rowScope ? { keyScope: rowScope } : {}) }
+    const httpStatus = Number.isInteger(row.httpStatus) && row.httpStatus >= 100 && row.httpStatus <= 599 ? row.httpStatus : undefined
+    const reason = (READINESS_REASONS as readonly string[]).includes(row.reason) ? row.reason as ReadinessReason : undefined
+    return { state: row.state, source: row.source, at: row.at, until: row.until, ...(rowScope ? { keyScope: rowScope } : {}), ...(httpStatus ? { httpStatus } : {}), ...(reason ? { reason } : {}) }
   } catch { return }
 }
 

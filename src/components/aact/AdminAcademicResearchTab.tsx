@@ -37,6 +37,17 @@ interface AiPreScreenData {
   summary: string
   manuscriptReader?: string
   manuscriptWordCount?: number
+  rubricTotal?: number
+  acceptanceThreshold?: number
+  submissionRevision?: number
+  manuscriptTruncated?: boolean
+  coverageNoteAr?: string
+  advisoryNoteAr?: string
+  recommendationAr?: string
+  criteria?: Array<{ key: string; labelAr: string; score: number; max: number; justification: string; evidence: string }>
+  strengths?: string[]
+  weaknesses?: string[]
+  requiredRevisions?: string[]
   checklist: Array<{ item: string; passed: boolean; note: string }>
   recommendedReviewerIds: string[]
   recommendedReviewers: Array<{ id: string; name: string; specialty: string | null; reason: string }>
@@ -57,6 +68,8 @@ interface AdminResearchData {
     fastTrackReviewDays?: number
     annualValidityMonths: number
     minReviewersForPublish?: number
+    renewalFeeUsd?: number
+    reviewAcceptanceThreshold?: number
   }
   stats: {
     pendingApplications: number
@@ -637,10 +650,13 @@ export function AdminAcademicResearchTab() {
               {data && (
                 <div className="flex flex-wrap gap-2 pt-1 text-[11px] font-bold">
                   <span className="rounded-lg bg-white/10 px-2.5 py-1">رسوم الاعتماد السنوي: {data.program.accreditationFeeUsd}$</span>
-                  <span className="rounded-lg bg-white/10 px-2.5 py-1">التحكيم العادي: {data.program.peerReviewFeeUsd}$ ({data.program.standardReviewDays ?? 21} يوماً)</span>
+                  <span className="rounded-lg bg-white/10 px-2.5 py-1">التحكيم العادي: {data.program.peerReviewFeeUsd}$ ({data.program.standardReviewDays ?? 14} يوماً)</span>
                   <span className="rounded-lg bg-amber-400/20 px-2.5 py-1 text-amber-100">التحكيم السريع: {data.program.fastTrackReviewFeeUsd ?? 200}$ ({data.program.fastTrackReviewDays ?? 5} أيام)</span>
                   <span className="rounded-lg bg-white/10 px-2.5 py-1">مدة الصلاحية: {data.program.annualValidityMonths} شهراً</span>
                   <span className="rounded-lg bg-white/10 px-2.5 py-1">الحد الأدنى للمحكّمين: {data.program.minReviewersForPublish ?? 2}</span>
+                  <span className="rounded-lg bg-white/10 px-2.5 py-1">تجديد الاعتماد: {data.program.renewalFeeUsd ?? data.program.accreditationFeeUsd}$</span>
+                  <span className="rounded-lg bg-white/10 px-2.5 py-1">عتبة قبول التحكيم: {data.program.reviewAcceptanceThreshold ?? 30}/50</span>
+                  <span className="rounded-lg bg-white/10 px-2.5 py-1">تُضبط كلها من قواعد البرنامج</span>
                 </div>
               )}
             </div>
@@ -1083,7 +1099,7 @@ export function AdminAcademicResearchTab() {
                           </Button>
                         </a>
                       )}
-                      {sub.status !== 'DELETED' && (
+                      {['SUBMITTED', 'IN_REVIEW', 'AWAITING_REVIEW_FEE'].includes(sub.status) && (
                         <Button
                           size="sm"
                           variant="outline"
@@ -1138,6 +1154,44 @@ export function AdminAcademicResearchTab() {
                         )}
                       </div>
                       <p className="text-slate-700">{sub.aiPreScreen.summary}</p>
+                      {(sub.aiPreScreen.rubricTotal !== undefined || sub.aiPreScreen.recommendationAr) && (
+                        <p className="font-black text-indigo-900">
+                          تقرير تحكيم ذكي للنسخة #{sub.aiPreScreen.submissionRevision ?? sub.revisionNumber}
+                          {sub.aiPreScreen.rubricTotal !== undefined ? ` — المجموع ${sub.aiPreScreen.rubricTotal}/50 (عتبة الإدارة ${sub.aiPreScreen.acceptanceThreshold ?? 30}/50)` : ''}
+                          {sub.aiPreScreen.recommendationAr ? ` — التوصية: ${sub.aiPreScreen.recommendationAr}` : ''}
+                        </p>
+                      )}
+                      {sub.aiPreScreen.coverageNoteAr && (
+                        <p className={`rounded-lg border p-2 text-[11px] font-bold ${sub.aiPreScreen.manuscriptTruncated ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-indigo-200 bg-white text-slate-600'}`}>
+                          {sub.aiPreScreen.coverageNoteAr}
+                        </p>
+                      )}
+                      {(sub.aiPreScreen.criteria?.length ?? 0) > 0 && (
+                        <div className="space-y-1.5">
+                          {sub.aiPreScreen.criteria!.map((c) => (
+                            <div key={c.key} className="rounded-lg border border-indigo-200 bg-white p-2.5">
+                              <p className="font-black text-[#0f2b46]">{c.labelAr}: {c.score}/{c.max}</p>
+                              <p className="mt-0.5 text-slate-700">{c.justification}</p>
+                              <p className="mt-1 border-r-2 border-[#c9a227] pr-2 text-[11px] font-bold text-slate-500">من المتن: «{c.evidence}»</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {([
+                        ['نقاط القوة', sub.aiPreScreen.strengths],
+                        ['نقاط الضعف', sub.aiPreScreen.weaknesses],
+                        ['التعديلات المطلوبة', sub.aiPreScreen.requiredRevisions],
+                      ] as const).map(([label, items]) => (items?.length ?? 0) > 0 && (
+                        <div key={label}>
+                          <p className="font-black text-indigo-900">{label}</p>
+                          <ul className="list-disc space-y-0.5 pr-5 text-slate-700">
+                            {items!.map((item, idx) => <li key={idx}>{item}</li>)}
+                          </ul>
+                        </div>
+                      ))}
+                      {sub.aiPreScreen.advisoryNoteAr && (
+                        <p className="text-[11px] font-black text-slate-500">{sub.aiPreScreen.advisoryNoteAr}</p>
+                      )}
                       {sub.aiPreScreen.checklist.length > 0 && (
                         <div className="flex flex-wrap gap-1.5">
                           {sub.aiPreScreen.checklist.map((item, idx) => (

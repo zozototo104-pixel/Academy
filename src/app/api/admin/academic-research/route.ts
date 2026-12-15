@@ -14,6 +14,7 @@ import {
   generateReviewToken,
   generateUniqueResearchPaperSerial,
   getAcademicResearchRules,
+  isAiPreScreenForCurrentVersion,
   isAssignmentForCurrentSubmissionVersion,
   isReviewerConflictedWithAuthor,
   parseStoredRubricScores,
@@ -146,8 +147,13 @@ export async function GET(req: NextRequest) {
 
     const enrichedSubmissions = submissions.map((s) => ({
       ...s,
-      peerReviewReadiness: evaluatePeerReviewReadiness(s, s.assignments, rules.minReviewersForPublish),
-      aiPreScreen: safeParseJson<Record<string, unknown>>(s.aiPreScreenJson),
+      peerReviewReadiness: evaluatePeerReviewReadiness(s, s.assignments, rules.minReviewersForPublish, rules.reviewAcceptanceThreshold),
+      // A report that read another file (or an unbound legacy one) is never
+      // shown for this version, and its nominees are never offered.
+      aiPreScreen: (() => {
+        const report = safeParseJson<Record<string, unknown>>(s.aiPreScreenJson)
+        return isAiPreScreenForCurrentVersion(s, report) ? report : null
+      })(),
       assignments: s.assignments.map((a) => ({
         ...a,
         isCurrentVersion: isAssignmentForCurrentSubmissionVersion(s, a),
@@ -185,6 +191,8 @@ export async function GET(req: NextRequest) {
         fastTrackReviewDays: rules.fastTrackReviewDays,
         annualValidityMonths: rules.annualValidityMonths,
         minReviewersForPublish: rules.minReviewersForPublish,
+        renewalFeeUsd: rules.renewalFeeUsd,
+        reviewAcceptanceThreshold: rules.reviewAcceptanceThreshold,
       },
       stats, page, hasMore,
       applications: enrichedApplications,
@@ -222,7 +230,7 @@ export async function POST(req: NextRequest) {
       })
       if (app?.programRef?.slug !== ACADEMIC_RESEARCHER_SLUG) return NextResponse.json({ error: 'طلب الباحث غير موجود' }, { status: 404 })
       const rules = await getAcademicResearchRules(db)
-      const feeUsd = body.customFeeUsd !== undefined && body.customFeeUsd !== null && Number.isFinite(Number(body.customFeeUsd)) && Number(body.customFeeUsd) >= 0
+      const feeUsd = body.customFeeUsd !== undefined && body.customFeeUsd !== null && Number.isFinite(Number(body.customFeeUsd)) && Number(body.customFeeUsd) >= 0 && Number(body.customFeeUsd) <= 100000
         ? Math.round(Number(body.customFeeUsd) * 100) / 100
         : rules.accreditationFeeUsd
       const feeCents = dollarsToCents(feeUsd)
@@ -481,6 +489,8 @@ export async function POST(req: NextRequest) {
                 id: true,
                 status: true,
                 verdict: true,
+                reviewerId: true,
+                rubricTotal: true,
                 submissionRevision: true,
                 reviewedFileKey: true,
               },
@@ -502,7 +512,7 @@ export async function POST(req: NextRequest) {
           return { error: 'يلزم إقرار التحكيم وأسماء لجنة التحكيم قبل نشر البحث', status: 400 as const }
         }
         if (submission.track === 'PEER_REVIEW') {
-          const readiness = evaluatePeerReviewReadiness(submission, submission.assignments, rules.minReviewersForPublish)
+          const readiness = evaluatePeerReviewReadiness(submission, submission.assignments, rules.minReviewersForPublish, rules.reviewAcceptanceThreshold)
           if (!readiness.canPublish) {
             return {
               error: readiness.reason,
@@ -576,10 +586,13 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'سحب النشر متاح فقط للبحوث المنشورة حالياً' }, { status: 409 })
       }
       const nextStatus = submission.track === 'PEER_REVIEW' ? 'IN_REVIEW' : 'SUBMITTED'
-      const updated = await db.academicResearchSubmission.update({
-        where: { id: submission.id },
+      const changed = await db.academicResearchSubmission.updateMany({
+        where: { id: submission.id, status: 'PUBLISHED', revisionNumber: submission.revisionNumber, deletedAt: null },
         data: { status: nextStatus, decisionReason: reason, adminNote: reason },
       })
+      if (!changed.count) return decisionConflict()
+      const updated = await db.academicResearchSubmission.findUnique({ where: { id: submission.id } })
+      if (!updated) return decisionConflict()
       await notify(
         submission.userId,
         'ACADEMIC_RESEARCH',
@@ -708,7 +721,9 @@ export async function POST(req: NextRequest) {
         db.academicResearchReviewer.findMany({ where: { id: { in: reviewerIds }, active: true } }),
         getAcademicResearchRules(db),
       ])
-      if (reviewers.length === 0) return NextResponse.json({ error: 'لم يتم العثور على محكّمين نشطين' }, { status: 404 })
+      if (reviewers.length !== reviewerIds.length) {
+        return NextResponse.json({ error: 'أحد المحكّمين المختارين غير موجود أو موقوف؛ حدّث القائمة واختر محكّمين نشطين فقط', code: 'REVIEWER_NOT_ACTIVE' }, { status: 409 })
+      }
 
       const txResult = await db.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT id FROM "AcademicResearchSubmission" WHERE id = ${submissionId} FOR UPDATE`
@@ -745,6 +760,27 @@ export async function POST(req: NextRequest) {
           return {
             error: `تضارب مصالح: لا يمكن تعيين المحكّم «${conflicted.name}» لتحكيم بحث يخصه شخصياً`,
             code: 'CONFLICT_OF_INTEREST',
+            status: 409 as const,
+          }
+        }
+
+        // One person, one voice per version: a reviewer who already
+        // submitted on this exact file is never re-assigned to it.
+        const alreadySubmitted = await tx.academicResearchReviewAssignment.findFirst({
+          where: {
+            submissionId: submission.id,
+            reviewerId: { in: reviewers.map((r) => r.id) },
+            status: 'SUBMITTED',
+            submissionRevision: submission.revisionNumber,
+            reviewedFileKey: submission.fileKey,
+          },
+          select: { reviewerId: true },
+        })
+        if (alreadySubmitted) {
+          const who = reviewers.find((r) => r.id === alreadySubmitted.reviewerId)
+          return {
+            error: `المحكّم «${who?.name || ''}» سلّم قراره على النسخة الحالية مسبقاً؛ لا يُعيَّن عليها ثانية ولا يُحسب مرتين`,
+            code: 'ALREADY_REVIEWED_CURRENT_VERSION',
             status: 409 as const,
           }
         }
@@ -929,18 +965,37 @@ export async function POST(req: NextRequest) {
         }),
       ])
       if (!submission || submission.status === 'DELETED') return NextResponse.json({ error: 'البحث غير موجود' }, { status: 404 })
-
+      if (!['SUBMITTED', 'IN_REVIEW', 'AWAITING_REVIEW_FEE'].includes(submission.status)) {
+        return NextResponse.json({ error: 'الفحص الذكي متاح لبحث قيد المراجعة أو التحكيم فقط، لا لبحث منشور أو مرفوض أو بانتظار نسخة معدّلة', code: 'AI_SCREEN_STATE_CLOSED' }, { status: 409 })
+      }
+      const rules = await getAcademicResearchRules(db)
       const outcome = await runResearchAiPreScreen(submission, activeReviewers, {
         authorUserId: submission.userId,
         authorEmails: [submission.user?.email, submission.researcher?.admission?.email],
+        acceptanceThreshold: rules.reviewAcceptanceThreshold,
       })
       if (!outcome.ok) {
         return NextResponse.json({ error: outcome.error, code: outcome.code }, { status: 422 })
       }
-      await db.academicResearchSubmission.update({
-        where: { id: submission.id },
-        data: { aiPreScreenJson: JSON.stringify(outcome.result), aiPreScreenedAt: new Date() },
+      // Conditional save under the row lock: if a newer version landed while
+      // the provider was reading, this report is discarded, never attached
+      // to a file it did not read.
+      const saved = await db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "AcademicResearchSubmission" WHERE id = ${submission.id} FOR UPDATE`
+        const changed = await tx.academicResearchSubmission.updateMany({
+          where: {
+            id: submission.id,
+            revisionNumber: outcome.result.submissionRevision,
+            fileKey: outcome.result.reviewedFileKey,
+            status: { in: ['SUBMITTED', 'IN_REVIEW', 'AWAITING_REVIEW_FEE'] },
+          },
+          data: { aiPreScreenJson: JSON.stringify(outcome.result), aiPreScreenedAt: new Date() },
+        })
+        return changed.count > 0
       })
+      if (!saved) {
+        return NextResponse.json({ error: 'تغيّرت نسخة البحث أو حالته أثناء الفحص الذكي؛ رُمي التقرير حتى لا يُربط بملف لم يقرأه. أعد الفحص على النسخة الحالية.', code: 'AI_SCREEN_VERSION_CHANGED' }, { status: 409 })
+      }
       await audit(
         actor,
         'RESEARCH_AI_PRESCREENED',
@@ -960,7 +1015,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: retried.error }, { status: retried.status })
       }
       await audit(actor, 'RESEARCHER_SETTLEMENT_RETRIED', 'Payment', paymentId, `${retried.kind} — ${retried.message}`)
-      return NextResponse.json({ ok: true, kind: retried.kind, entityId: retried.entityId, message: retried.message })
+      return NextResponse.json({ ok: true, kind: retried.kind, entityId: retried.entityId, changed: retried.changed, message: retried.message })
     }
 
     return NextResponse.json({ error: 'إجراء غير معروف' }, { status: 400 })

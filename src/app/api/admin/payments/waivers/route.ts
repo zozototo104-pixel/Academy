@@ -58,6 +58,9 @@ type GrantQuote = {
   agentId: string | null; accreditationType: string | null
   waiverType: 'APPLICATION_FEE' | 'PARTIAL_TUITION' | 'FULL_SCHOLARSHIP'
   requestedAmount: number | null; grantCents: number; baseCents: number; invoiceBaseCents: number
+  // Researcher quotes pin the invoice purpose they were priced for, so the
+  // reservation can refuse an invoice whose purpose moved under the lock.
+  paymentPurpose?: string
   paymentIds: string[]; signature: string; summary: string
 }
 function grantError(message: string, status = 409) {
@@ -161,8 +164,22 @@ async function loadGrantPolicies(): Promise<GrantPolicy[]> {
   const occupied = new Map(counts.map((item) => [
     item.definitionId + ':' + item.programId, item._count._all,
   ]))
-  return rows.map((row) => {
-    const policy = toGrantPolicy(row)
+  // Rollback/forward compatibility for the LIST only: one definition this
+  // code cannot read (an unknown coverage or accreditation type written by
+  // a newer branch, or a malformed individual target) must not take the
+  // whole grants screen down with it. It is skipped and logged by id, never
+  // guessed at. Issuance stays fail-closed: loadGrantPolicy still throws
+  // for that same row, so an unreadable definition can never mint money.
+  // Note this only protects code that CONTAINS this reader — older code
+  // already deployed elsewhere keeps its old all-or-nothing map.
+  return rows.flatMap((row) => {
+    let policy: GrantPolicy
+    try {
+      policy = toGrantPolicy(row)
+    } catch (error) {
+      console.error('Skipping unreadable scholarship definition in grants list:', row.id, error instanceof Error ? error.message : error)
+      return []
+    }
     const hasHistory = !row._count || row._count.links > 0 || row._count.waitlist > 0 || row._count.operations > 0
     policy.financialLocked = hasHistory
     policy.canDelete = !hasHistory && !row.active
@@ -176,7 +193,7 @@ async function loadGrantPolicies(): Promise<GrantPolicy[]> {
         remaining: seats == null ? null : Math.max(0, seats - used),
       }
     })
-    return policy
+    return [policy]
   })
 }
 async function loadGrantPolicy(id: string): Promise<GrantPolicy> {
@@ -539,7 +556,7 @@ async function grantResearcherQuote(payment: any, policy: GrantPolicy): Promise<
   }
   const waiverType = policy.valueMode === 'FULL' ? 'FULL_SCHOLARSHIP' : 'PARTIAL_TUITION'
   const requestedAmount = policy.valueMode === 'FULL' ? null : grantCents / 100
-  const signature = [policy.id, payment.id, policy.coverage, policy.valueMode,
+  const signature = [policy.id, payment.id, purpose, policy.coverage, policy.valueMode,
     policy.value, policy.updatedAt, basePaymentCents, grantCents, basePaymentCents, ...paymentIds.sort()].join(':')
   const feeLabel = isPeerReviewFee ? 'رسوم تحكيم البحث' : 'رسوم اعتماد الباحث الأكاديمي'
   const summary = `${feeLabel}: أساس ${(basePaymentCents / 100).toFixed(2)} دولار، إعفاء ${(grantCents / 100).toFixed(2)} دولار`
@@ -557,6 +574,7 @@ async function grantResearcherQuote(payment: any, policy: GrantPolicy): Promise<
     grantCents,
     baseCents: basePaymentCents,
     invoiceBaseCents: basePaymentCents,
+    paymentPurpose: purpose,
     paymentIds,
     signature,
     summary,
@@ -1216,12 +1234,43 @@ async function reserveResearcherGrantOperation(quote: GrantQuote, adminId: strin
         throw grantError('مستفيد المنحة الفردية لا يطابق الباحث الحالي')
       }
     }
+    // Same stale release the student/accreditation twins run, under the
+    // locks above, before the duplicate checks below read the ledger.
+    await releaseStaleGrantOperations(tx, { userId: quote.userId ?? undefined })
+    // Lock the invoice row itself and re-prove EVERYTHING the quote was
+    // priced on — owner, admission, program, purpose, researcher slug and
+    // coverage fit — from the fresh row, not the pre-lock quote. The quote
+    // is recomputed in POST, but an invoice reassigned or re-purposed
+    // between that quote and this reservation must refuse here, exactly
+    // like the student twin compares admission/owner/program.
+    const invoiceRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Payment" WHERE id = ${quote.paymentId} FOR UPDATE`
+    if (invoiceRows.length !== 1) throw grantError('تعذر تثبيت الفاتورة وقت إصدار المنحة')
     const invoice = await tx.payment.findUnique({
       where: { id: quote.paymentId },
-      select: { id: true, status: true, purpose: true, amount: true, amountCents: true, waivedAmount: true, waivedAmountCents: true },
+      include: {
+        admission: { select: { id: true, programId: true, userId: true, programRef: { select: { slug: true } } } },
+        academicResearchSubmission: { select: { userId: true, researcher: { select: { admissionId: true, userId: true } } } },
+      },
     })
-    if (!invoice || invoice.status !== 'UNPAID' || amountCents(invoice) !== quote.invoiceBaseCents) {
-      throw grantError('تغيرت الفاتورة؛ أعد معاينة المنحة قبل الإصدار')
+    const purpose = String(invoice?.purpose || '').toUpperCase()
+    const isAccreditationFee = purpose === 'RESEARCHER_RENEWAL'
+      || (purpose === 'SERVICE_FEE' && invoice?.admission?.programRef?.slug === 'academic-researcher-accreditation')
+    const isPeerReviewFee = purpose === 'RESEARCH_PEER_REVIEW'
+    const coverageFits = (definition.coverage === 'TUITION' && isAccreditationFee)
+      || (definition.coverage === 'PEER_REVIEW' && isPeerReviewFee)
+      || (definition.coverage === 'RESEARCH_BOTH' && (isAccreditationFee || isPeerReviewFee))
+    const invoiceAdmissionId = invoice?.admission?.id || invoice?.academicResearchSubmission?.researcher?.admissionId || null
+    const invoiceProgramId = invoice?.admission?.programId || null
+    const invoiceUserId = invoice?.userId || invoice?.admission?.userId
+      || invoice?.academicResearchSubmission?.userId || invoice?.academicResearchSubmission?.researcher?.userId || null
+    if (!invoice || invoice.status !== 'UNPAID' || invoice.agentId
+      || amountCents(invoice) !== quote.invoiceBaseCents
+      || !quote.paymentPurpose || purpose !== quote.paymentPurpose
+      || !coverageFits
+      || invoiceUserId !== quote.userId
+      || invoiceAdmissionId !== quote.admissionId
+      || invoiceProgramId !== quote.programId) {
+      throw grantError('تغيرت الفاتورة أو صاحبها أو غرضها؛ أعد معاينة المنحة قبل الإصدار')
     }
     if (Number(invoice.waivedAmountCents || 0) > 0 || Number(invoice.waivedAmount || 0) > 0) {
       throw grantError('تم تطبيق منحة أو إعفاء مسبق على هذه الفاتورة؛ لا يُسمح بتكرار منحة أخرى فوق نفس الفاتورة')
@@ -1236,6 +1285,40 @@ async function reserveResearcherGrantOperation(quote: GrantQuote, adminId: strin
           ? 'تم تطبيق منحة أو إعفاء مسبق على هذه الفاتورة؛ لا يُسمح بتكرار منحة أخرى فوق نفس الفاتورة'
           : 'يوجد كود إعفاء نشط مرتبط بالفاتورة',
       )
+    }
+    // Same invoice, organized layer: a still-occupying operation LINKED to
+    // this invoice (including a stuck INCOMPLETE whose code is no longer
+    // live) blocks a second grant on it until the admin settles it.
+    const linkedOperation = await tx.scholarshipGrantOperation.findFirst({
+      where: {
+        status: { in: ['ISSUING', 'ISSUED', 'APPROVED', 'INCOMPLETE'] },
+        links: { some: { paymentId: invoice.id } },
+      },
+      select: { id: true },
+    })
+    if (linkedOperation) {
+      throw grantError('يوجد عملية منحة قائمة أو عالقة مرتبطة بهذه الفاتورة؛ سوّها قبل إصدار منحة جديدة عليها')
+    }
+    // An operation row carries no paymentId, so an UNLINKED ISSUING or
+    // INCOMPLETE researcher operation cannot be told apart from one that
+    // is minting a code for THIS invoice right now (reservation commits
+    // before the code issuer runs). Serialize only that in-flight window:
+    // once the first grant is ISSUED and linked, a different invoice for
+    // the same researcher issues normally. This is deliberately NOT a
+    // one-grant-per-person rule — issued accreditation, peer-review and
+    // renewal grants on different invoices stay allowed; any wider limit
+    // is the owner's policy decision, not a code guess.
+    const inFlightOperation = await tx.scholarshipGrantOperation.findFirst({
+      where: {
+        userId: quote.userId,
+        accreditationType: RESEARCHER_ACCREDITATION_TYPE,
+        status: { in: ['ISSUING', 'INCOMPLETE'] },
+        links: { none: {} },
+      },
+      select: { id: true },
+    })
+    if (inFlightOperation) {
+      throw grantError('يوجد إصدار منحة باحث قيد التنفيذ أو عالق لهذا الباحث؛ أكمله أو سوّ العملية العالقة ثم أعد المحاولة')
     }
     return tx.scholarshipGrantOperation.create({
       data: {

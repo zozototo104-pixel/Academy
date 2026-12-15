@@ -26,6 +26,8 @@ interface MyResearchPortalData {
     fastTrackReviewDays?: number
     annualValidityMonths: number
     minReviewersForPublish?: number
+    renewalFeeUsd?: number
+    reviewAcceptanceThreshold?: number
   }
   profile: {
     id: string
@@ -90,6 +92,7 @@ interface MyResearchPortalData {
     reference: string
     status: string
     rejectionReason?: string | null
+    documentReplacement?: { note: string; docTypes: string[] } | null
     createdAt: string
     payments: Array<{ id: string; invoiceNo: string; purpose: string; status: string; amount: number }>
   }>
@@ -233,7 +236,7 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
   }
 
   const selectedReviewFeeUsd = reviewSpeed === 'FAST_TRACK'
-    ? (data?.program.fastTrackReviewFeeUsd ?? 180)
+    ? (data?.program.fastTrackReviewFeeUsd ?? 200)
     : (data?.program.peerReviewFeeUsd ?? 100)
 
   const handleSubmitResearch = async (e: React.FormEvent) => {
@@ -276,7 +279,13 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
       setCommitteeNames('')
       setCommitteeProofFile(null)
 
-      if (track === 'PEER_REVIEW' && json?.invoice?.invoiceNo) {
+      if (json?.duplicate) {
+        toast({
+          title: 'هذا البحث مقدّم مسبقاً',
+          description: json.message || 'نفس الملف والبيانات موجودة عندنا؛ لم ننشئ بحثاً أو فاتورة ثانية. إن أردت نسخة مختلفة غيّر الملف أو البيانات.',
+        })
+        await loadData()
+      } else if (track === 'PEER_REVIEW' && json?.invoice?.invoiceNo) {
         toast({
           title: 'تم رفع البحث وإصدار فاتورة التحكيم العلمي',
           description: `رقم الفاتورة ${json.invoice.invoiceNo} بمبلغ ${json.invoice.amount}$ — أكمل السداد لإحالة البحث للتحكيم.`,
@@ -383,6 +392,25 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
                     </Button>
                   </a>
                 </div>
+              ) : pendingApp.status === 'DOCUMENTS_NEED_REPLACEMENT' ? (
+                <div className="space-y-2.5">
+                  <p className="font-bold text-red-700">الإدارة طلبت استبدال مرفقات محددة قبل متابعة طلب الباحث.</p>
+                  {pendingApp.documentReplacement?.note && (
+                    <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs font-bold text-red-800">
+                      {pendingApp.documentReplacement.note}
+                    </div>
+                  )}
+                  <p className="text-[11px] font-bold text-slate-600">المسموح تعديله الآن هو المرفقات المطلوبة فقط، من صفحة التقديم والتتبع؛ بقية الطلب تبقى كما هي حتى تعيد الإدارة دراسته.</p>
+                  <a href="/apply?program=academic-researcher-accreditation">
+                    <Button size="sm" className="bg-[#0f2b46] font-black">
+                      <Upload className="ml-1.5 h-3.5 w-3.5" /> رفع المرفقات البديلة
+                    </Button>
+                  </a>
+                </div>
+              ) : pendingApp.status === 'CERTIFIED' ? (
+                <p className="font-bold text-amber-800">طلبك معتمد في السجل لكن ملف الباحث لم يظهر بعد؛ حدّث الصفحة، وإن بقي مختفياً تواصل مع الإدارة لتشغيل إعادة تفعيل الأثر — لا تقدّم طلباً ثانياً ولا تسدد ثانية.</p>
+              ) : pendingApp.status === 'AWAITING_TUITION' ? (
+                <p className="font-bold text-amber-800">طلبك بانتظار السداد لكن لا توجد فاتورة مفتوحة ظاهرة هنا؛ راجع تبويب المدفوعات، وإن لم تجدها تواصل مع الإدارة قبل أي دفع.</p>
               ) : (
                 <p className="font-bold text-amber-800">طلبك ومرفقاتك قيد الدراسة حالياً من قبل الإدارة، وسيصلك إشعار عبر البريد الإلكتروني فور الموافقة.</p>
               )}
@@ -467,6 +495,7 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
             <div className="rounded-xl border border-red-300/40 bg-red-900/40 p-3 text-xs font-bold text-red-100">
               <AlertTriangle className="ml-1 inline h-4 w-4" />
               تم إلغاء اعتمادك كباحث أكاديمي{profile.revokedReason ? ` — السبب: ${profile.revokedReason}` : ''}.
+              {profile.openRenewalInvoice && ` لا تسدد فاتورة التجديد المفتوحة (${profile.openRenewalInvoice.invoiceNo}): لن تمدّد الاعتماد ما دام ملغى، وراجع الإدارة أولاً.`}
             </div>
           )}
 
@@ -487,7 +516,7 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
                 {requestingRenewal ? <Loader2 className="ml-1.5 h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="ml-1.5 h-3.5 w-3.5" />}
                 {profile.openRenewalInvoice
                   ? `سداد فاتورة التجديد (${profile.openRenewalInvoice.invoiceNo} — ${profile.openRenewalInvoice.amount}$)`
-                  : `تجديد الاعتماد السنوي (${data?.program.accreditationFeeUsd ?? 150}$)`}
+                  : `تجديد الاعتماد السنوي (${data?.program.renewalFeeUsd ?? data?.program.accreditationFeeUsd ?? 150}$)`}
               </Button>
             </div>
           )}
@@ -635,7 +664,7 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
               >
                 <p className="text-sm font-black text-[#0f2b46]">2. طلب تحكيم علمي عبر الأكاديمية</p>
                 <p className="mt-1 text-xs text-slate-600">
-                  تحكيم عادي ({data?.program.peerReviewFeeUsd ?? 100}$) أو سريع ({data?.program.fastTrackReviewFeeUsd ?? 180}$) — قابلة للمنح والإعفاءات الجزئية.
+                  تحكيم عادي ({data?.program.peerReviewFeeUsd ?? 100}$) أو سريع ({data?.program.fastTrackReviewFeeUsd ?? 200}$) — قابلة للمنح والإعفاءات الجزئية.
                 </p>
               </button>
             </div>
@@ -651,7 +680,7 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
                     <span className="text-xs font-black text-[#0f2b46]">التحكيم العلمي العادي</span>
                     <Badge variant="secondary" className="text-[11px] font-black">{data?.program.peerReviewFeeUsd ?? 100}$</Badge>
                   </div>
-                  <p className="mt-1 text-[11px] font-bold text-slate-500">مهلة التحكيم القياسية: {data?.program.standardReviewDays ?? 21} يوماً</p>
+                  <p className="mt-1 text-[11px] font-bold text-slate-500">مهلة التحكيم القياسية: {data?.program.standardReviewDays ?? 14} يوماً</p>
                 </button>
                 <button
                   type="button"
@@ -662,9 +691,9 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
                     <span className="flex items-center gap-1 text-xs font-black text-[#0f2b46]">
                       <Zap className="h-3.5 w-3.5 text-[#c9a227]" /> التحكيم العلمي السريع (Fast-Track)
                     </span>
-                    <Badge className="bg-[#c9a227] text-[11px] font-black text-[#0f2b46]">{data?.program.fastTrackReviewFeeUsd ?? 180}$</Badge>
+                    <Badge className="bg-[#c9a227] text-[11px] font-black text-[#0f2b46]">{data?.program.fastTrackReviewFeeUsd ?? 200}$</Badge>
                   </div>
-                  <p className="mt-1 text-[11px] font-bold text-slate-600">أولوية في الإحالة ومهلة تحكيم مستعجلة: {data?.program.fastTrackReviewDays ?? 7} أيام</p>
+                  <p className="mt-1 text-[11px] font-bold text-slate-600">أولوية في الإحالة ومهلة تحكيم مستعجلة: {data?.program.fastTrackReviewDays ?? 5} أيام</p>
                 </button>
               </div>
             )}
@@ -819,6 +848,9 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
                         variant="outline"
                         onClick={() => {
                           setTrack(sub.track)
+                          setReviewSpeed(sub.reviewSpeed === 'FAST_TRACK' ? 'FAST_TRACK' : 'STANDARD')
+                          setDeclaredPeerReviewed(false)
+                          setPaperFile(null)
                           setTitle(sub.title)
                           setTitleEn(sub.titleEn || '')
                           setAbstract(sub.abstract)
@@ -842,7 +874,12 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
                   </div>
                 </div>
                 {sub.decisionReason && (
-                  <p className="rounded-lg border bg-white p-2.5 text-xs font-bold text-slate-700">ملاحظة الإدارة: {sub.decisionReason}</p>
+                  <p className="rounded-lg border bg-white p-2.5 text-xs font-bold text-slate-700">
+                    {sub.status === 'REJECTED' ? 'سبب الرفض: ' : sub.status === 'REVISIONS_REQUIRED' ? 'التعديلات المطلوبة: ' : 'ملاحظة الإدارة: '}
+                    {sub.decisionReason}
+                    {sub.status === 'REVISIONS_REQUIRED' && ' — المسموح تعديله: العنوان والملخص والكلمات والتخصص واللجنة (للنشر) وملف النسخة المعدّلة، بلا رسوم إضافية وبلا تغيير المسار.'}
+                    {sub.status === 'REJECTED' && ' — إعادة التقديم طلب جديد: عدّل الملف أو البيانات بحسب السبب، ويجوز تغيير المسار والسرعة، وتُحسب رسوم التحكيم المضبوطة من الإدارة من جديد.'}
+                  </p>
                 )}
                 {isRevisionOpen && sub.status === 'REVISIONS_REQUIRED' && profile.isAccreditationActive && (
                   <div className="space-y-3 rounded-xl border border-purple-200 bg-white p-4">

@@ -112,6 +112,8 @@ interface Rules {
   fastTrackReviewDays?: number
   annualValidityMonths?: number
   minReviewersForPublish?: number
+  renewalFeeUsd?: number
+  reviewAcceptanceThreshold?: number
 }
 
 // الوثائق الابتدائية للوكالة والاعتماد — تُستبدل بما يُحفظ في قواعد
@@ -1399,7 +1401,7 @@ export function AdminRulesTab() {
                       <div>
                         <p className="text-xs font-black text-[#0f2b46]">إعدادات برنامج الباحث الأكاديمي وتحكيم البحوث</p>
                         <p className="mt-0.5 text-[11px] font-bold text-slate-500">
-                          تُحدد رسوم اعتماد الباحث السنوي من حقل «السعر» أعلى الصفحة، بينما تُضبط هنا رسوم التحكيم العلمي (متغيرة بأي وقت دون التأثير على الفواتير السابقة) ومدة صلاحية الاعتماد السنوي.
+                          كل مبالغ البحث ومدده من هنا: رسوم الاعتماد من حقل «السعر» أعلى الصفحة، والتجديد والتحكيم العادي والسريع والمهل والصلاحية وحد المحكّمين وعتبة القبول أدناه. أي تغيير يسري على الطلبات الجديدة فقط ولا يغيّر فاتورة صادرة.
                         </p>
                       </div>
                     </div>
@@ -1485,6 +1487,34 @@ export function AdminRulesTab() {
                           onChange={(e) => setDraft({ ...draft, minReviewersForPublish: e.target.value === '' ? undefined : Number(e.target.value) })}
                         />
                         <p className="mt-1 text-[10px] text-slate-500">الافتراضي محكّمان اثنان (2)؛ لا يُسمح بنشر بحث محكّم قبل موافقة هذا العدد على النسخة الحالية.</p>
+                      </div>
+                      <div>
+                        <label className="mb-1.5 block text-xs font-black text-[#0f2b46]">رسوم تجديد اعتماد الباحث ($)</label>
+                        <Input
+                          type="number"
+                          dir="ltr"
+                          min={0}
+                          max={100000}
+                          step="0.01"
+                          className="h-9 bg-white text-xs font-bold"
+                          value={draft.renewalFeeUsd ?? programDraft?.price ?? 150}
+                          onChange={(e) => setDraft({ ...draft, renewalFeeUsd: e.target.value === '' ? undefined : Number(e.target.value) })}
+                        />
+                        <p className="mt-1 text-[10px] text-slate-500">مبلغ مستقل عن رسم الاعتماد؛ قبل حفظه أول مرة يتبع رسم الاعتماد كما كان. يسري على فواتير التجديد الجديدة فقط.</p>
+                      </div>
+                      <div>
+                        <label className="mb-1.5 block text-xs font-black text-[#0f2b46]">عتبة قبول التحكيم (من 50)</label>
+                        <Input
+                          type="number"
+                          dir="ltr"
+                          min={5}
+                          max={50}
+                          step={1}
+                          className="h-9 bg-white text-xs font-bold"
+                          value={draft.reviewAcceptanceThreshold ?? 30}
+                          onChange={(e) => setDraft({ ...draft, reviewAcceptanceThreshold: e.target.value === '' ? undefined : Number(e.target.value) })}
+                        />
+                        <p className="mt-1 text-[10px] text-slate-500">قيمة أولية 30/50 حتى تحفظ الإدارة غيرها؛ لا تُقبل توصية قبول تحتها ولا رفض عندها أو فوقها، والفحص الذكي يلتزمها أيضًا.</p>
                       </div>
                     </div>
                   </div>

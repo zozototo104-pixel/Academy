@@ -6,6 +6,7 @@ import { createProviderCheckout, getGatewayConfig, paymentMethodStatus } from '@
 import { notify } from '@/lib/notify'
 import { paymentAmountCents, paymentAmountDollars } from '@/lib/money'
 import { checkoutAgentSelect, checkTrainerCheckout } from '@/lib/trainer-checkout'
+import { paymentPayabilityRefusal } from '@/lib/payment-payability'
 
 function paymentPurposeLabel(purpose?: string | null) {
   const labels: Record<string, string> = {
@@ -65,9 +66,10 @@ export async function POST(req: NextRequest) {
     if (!isPrivileged && !ownerMatches) {
       return NextResponse.json({ error: 'هذه الفاتورة غير مرتبطة بحسابك' }, { status: 403 })
     }
-    if (payment.status === 'PAID') {
-      return NextResponse.json({ error: 'الفاتورة مسددة بالفعل' }, { status: 400 })
-    }
+    // بعد الملكية وقبل أي جلسة أو تسجيل طلب يدوي: UNPAID بمبلغ مستحق
+    // فقط، وتجديد باحث ملغى/محذوف يُرفض قبل أن تأخذ البوابة مالاً.
+    const unpayable = await paymentPayabilityRefusal(payment, 'checkout')
+    if (unpayable) return NextResponse.json({ error: unpayable.error }, { status: unpayable.status })
 
     const amountCents = paymentAmountCents(payment)
     const amountDollars = paymentAmountDollars(payment)
@@ -82,7 +84,8 @@ export async function POST(req: NextRequest) {
       const manualProvider = String(method) === 'USDT' ? 'USDT' : 'DIRECT_PAYMENT'
       const purposeLabel = paymentPurposeLabel(payment.purpose)
       await db.payment.update({
-        where: trainer?.where ?? { id: payment.id },
+        // الكتابة نفسها مشروطة ببقاء الفاتورة مفتوحة، كفحص المدرب.
+        where: trainer?.where ?? { id: payment.id, status: 'UNPAID' },
         data: {
           provider: manualProvider,
           providerRef: `${manualProvider}-${Date.now()}`,
@@ -154,7 +157,7 @@ export async function POST(req: NextRequest) {
 
     if (result.providerRef || result.provider) {
       await db.payment.update({
-        where: trainer?.where ?? { id: payment.id },
+        where: trainer?.where ?? { id: payment.id, status: 'UNPAID' },
         data: {
           provider: result.provider || 'SANDBOX',
           providerRef: result.providerRef || null,

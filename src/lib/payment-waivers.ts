@@ -103,10 +103,14 @@ async function resolveAdmissionTuitionCents(app: any, client: any = db) {
   if (program?.category === 'SERVICE') return 0
   let tuition = Number(program?.price || 0)
   if (!tuition) {
+    // Admin settings are the only fallback (getSettings already supplies
+    // their registered defaults); no second copy of the amounts lives
+    // here to outvote a cleared or changed setting. An empty setting
+    // means no price is known, so no invoice is invented.
     const settings = await getSettings()
-    if (String(app.program || '').includes('دكتوراة') || String(app.program || '').includes('دكتوراه')) tuition = parseFloat(settings.FEE_DOCTORATE || '1300')
-    else if (app.education === 'MASTER') tuition = parseFloat(settings.FEE_MASTERS || '700')
-    else tuition = parseFloat(settings.FEE_DIPLOMAS_MAX || '350')
+    if (String(app.program || '').includes('دكتوراة') || String(app.program || '').includes('دكتوراه')) tuition = parseFloat(settings.FEE_DOCTORATE || '0')
+    else if (app.education === 'MASTER') tuition = parseFloat(settings.FEE_MASTERS || '0')
+    else tuition = parseFloat(settings.FEE_DIPLOMAS_MAX || '0')
   }
   return dollarsToCents(tuition || 0)
 }
@@ -121,10 +125,12 @@ async function ensureTuitionInvoiceWithWaiverCredit(params: {
   client?: any
 }) {
   const client = params.client || db
-  const tuitionCents = await resolveAdmissionTuitionCents(params.app, client)
-  if (tuitionCents <= 0) return null
-
   const existing = await client.payment.findFirst({ where: { admissionId: params.app.id, purpose: 'TUITION' }, orderBy: { createdAt: 'asc' } })
+  // Today's program price / admin fee setting prices a NEW invoice only.
+  // An existing invoice is frozen on its own stored amounts below, even
+  // if the price has since risen, fallen, or been cleared.
+  const tuitionCents = existing ? 0 : await resolveAdmissionTuitionCents(params.app, client)
+  if (!existing && tuitionCents <= 0) return null
   // فاتورة دراسة مُسوّاة أصلًا (PAID نقدًا أو WAIVED باعتماد سابق) لا
   // تُعاد كتابتها من هذا المسار أبدًا: حساب «المتبقي» من amountCents
   // لفاتورة PAID يعطي كامل قيمتها، فكانت المنحة الكاملة تقلبها إلى
@@ -134,8 +140,10 @@ async function ensureTuitionInvoiceWithWaiverCredit(params: {
   if (existing && (existing.status === 'PAID' || existing.status === 'WAIVED')) {
     return existing
   }
-  const existingOriginalCents = existing?.originalAmountCents || existing?.amountCents || tuitionCents
-  const originalCents = Math.max(existingOriginalCents, tuitionCents)
+  const originalCents = existing
+    ? Number(existing.originalAmountCents || 0)
+      || paymentAmountCents(existing) + Number(existing.waivedAmountCents || 0)
+    : tuitionCents
   const alreadyWaivedCents = existing?.waivedAmountCents || 0
   const currentRemainingCents = existing ? paymentAmountCents(existing) : originalCents
   const creditCents = params.fullScholarship ? currentRemainingCents : Math.max(0, Math.min(params.creditCents, currentRemainingCents))

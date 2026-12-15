@@ -116,7 +116,7 @@ export default function AcademicResearchPublicPage() {
           ...prev.researchers,
           ...(json.researchers || []).filter((r: any) => !prev.researchers.some((x) => x.id === r.id)),
         ],
-        journalIssues: json.journalIssues || prev.journalIssues,
+        journalIssues: prev.journalIssues.length > (json.journalIssues?.length ?? 0) ? prev.journalIssues : (json.journalIssues || prev.journalIssues),
       } : {
         pagination: json.pagination,
         submissions: json.submissions || [],
@@ -130,6 +130,28 @@ export default function AcademicResearchPublicPage() {
       setLoadingMore(false)
     }
   }, [])
+
+  const loadMoreIssues = useCallback(async () => {
+    setLoadingMore(true)
+    setLoadError(null)
+    try {
+      const nextIssuesPage = Math.floor(data.journalIssues.length / 100) + 1
+      const res = await fetch(`/api/public/academic-research?issuesOnly=1&page=${nextIssuesPage}&pageSize=100`, { cache: 'no-store' })
+      const json = await res.json().catch(() => null)
+      if (!res.ok || !json) throw new Error(json?.error || 'تعذر تحميل المزيد من أعداد المجلة')
+      setData((prev) => ({
+        ...prev,
+        journalIssues: [
+          ...prev.journalIssues,
+          ...(json.journalIssues || []).filter((j: any) => !prev.journalIssues.some((x) => x.id === j.id)),
+        ],
+      }))
+    } catch (err: any) {
+      setLoadError(err?.message || 'تعذر الاتصال بالخادم لتحميل أعداد المجلة')
+    } finally {
+      setLoadingMore(false)
+    }
+  }, [data.journalIssues.length])
 
   useEffect(() => {
     const timer = window.setTimeout(() => { void load({ page: 1 }) }, 0)
@@ -371,6 +393,20 @@ export default function AcademicResearchPublicPage() {
                     </CardContent>
                   </Card>
                 ))}
+              </div>
+            )}
+            {(data.pagination?.issuesTotal ?? 0) > data.journalIssues.length && (
+              <div className="flex justify-center pt-4">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={loadingMore}
+                  onClick={() => void loadMoreIssues()}
+                  className="border-[#0f2b46]/25 font-black text-[#0f2b46]"
+                >
+                  {loadingMore ? <Loader2 className="ml-1.5 h-4 w-4 animate-spin" /> : null}
+                  عرض المزيد من أعداد المجلة ({data.journalIssues.length} من {data.pagination?.issuesTotal})
+                </Button>
               </div>
             )}
           </TabsContent>

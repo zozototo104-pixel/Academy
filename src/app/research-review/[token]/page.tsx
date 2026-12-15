@@ -31,6 +31,7 @@ const EMPTY_RUBRIC: DraftRubricScores = {
 }
 
 interface ReviewPayload {
+  reviewAcceptanceThreshold?: number
   assignment: {
     id: string
     status: string
@@ -109,6 +110,15 @@ export default function PeerReviewerPortalPage() {
     }
     if (!verdict) {
       setError('يرجى اختيار توصية التحكيم النهائية (قبول / تعديلات مطلوبة / رفض)')
+      return
+    }
+    const threshold = data?.reviewAcceptanceThreshold ?? 30
+    if (verdict === 'APPROVED' && currentRubricTotal < threshold) {
+      setError(`لا تتطابق توصية القبول مع درجاتك: المجموع ${currentRubricTotal}/50 أقل من عتبة القبول المضبوطة من الإدارة (${threshold}/50)`)
+      return
+    }
+    if (verdict === 'REJECTED' && currentRubricTotal >= threshold) {
+      setError(`لا تتطابق توصية الرفض مع درجاتك: المجموع ${currentRubricTotal}/50 يبلغ عتبة القبول (${threshold}/50) أو يتجاوزها — راجع الدرجات أو اختر تعديلات مطلوبة`)
       return
     }
     if (notes.trim().length < 10) {
@@ -282,7 +292,7 @@ export default function PeerReviewerPortalPage() {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <p className="text-xs font-black text-[#0f2b46]">بطاقة التحكيم العلمي المعيارية (5 معايير × 10 درجات) *</p>
-                          <p className="text-[11px] font-bold text-slate-500">اختر درجة من 1 إلى 10 لكل معيار بشكل صريح (المكتمل: {completedCriteriaCount} من 5).</p>
+                          <p className="text-[11px] font-bold text-slate-500">اختر درجة من 1 إلى 10 لكل معيار بشكل صريح (المكتمل: {completedCriteriaCount} من 5). عتبة القبول المضبوطة من الإدارة: {data.reviewAcceptanceThreshold ?? 30}/50، والتوصية يجب أن تتطابق مع مجموع درجاتك.</p>
                         </div>
                         <Badge className={allCriteriaSelected ? 'bg-[#0f2b46] text-xs font-black text-white' : 'bg-amber-100 text-xs font-black text-amber-900'}>
                           {allCriteriaSelected ? `المجموع: ${currentRubricTotal} / 50` : `بانتظار استكمال ${5 - completedCriteriaCount} معايير`}

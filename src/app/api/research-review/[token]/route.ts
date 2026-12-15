@@ -3,11 +3,14 @@ import { db } from '@/lib/db'
 import { audit, notify } from '@/lib/notify'
 import { readStoredFile, storeFileBuffer } from '@/lib/storage'
 import {
+  getAcademicResearchRules,
   hashReviewToken,
   isAssignmentForCurrentSubmissionVersion,
+  isReviewerConflictedWithAuthor,
   parseAndValidateRubricScores,
   parseStoredRubricScores,
   validateAcademicResearchFile,
+  verdictThresholdError,
 } from '@/lib/academic-research'
 
 export const runtime = 'nodejs'
@@ -26,12 +29,13 @@ async function resolveAssignment(rawToken: string) {
   return db.academicResearchReviewAssignment.findUnique({
     where: { tokenHash },
     include: {
-      reviewer: { select: { id: true, name: true, specialty: true } },
+      reviewer: { select: { id: true, name: true, specialty: true, active: true, email: true, userId: true } },
       submission: {
         select: {
           id: true, title: true, titleEn: true, abstract: true, keywords: true, specialization: true,
           fileKey: true, fileName: true, mimeType: true, size: true, storageProvider: true,
-          revisionNumber: true, reviewSpeed: true, status: true, createdAt: true,
+          revisionNumber: true, reviewSpeed: true, status: true, createdAt: true, userId: true,
+          user: { select: { email: true } },
         },
       },
     },
@@ -102,7 +106,9 @@ export async function GET(req: NextRequest, ctx: RouteContext) {
       })
     }
 
+    const rules = await getAcademicResearchRules(db)
     return NextResponse.json({
+      reviewAcceptanceThreshold: rules.reviewAcceptanceThreshold,
       assignment: {
         id: assignment.id,
         status: assignment.status,
@@ -163,6 +169,17 @@ export async function POST(req: NextRequest, ctx: RouteContext) {
     if (!isAssignmentForCurrentSubmissionVersion(assignment.submission, assignment)) {
       return NextResponse.json({ error: 'تغيّرت نسخة ملف البحث؛ لا يمكن تسليم قرار تحكيم على نسخة قديمة' }, { status: 409 })
     }
+    // Re-checked at submission, not only at assignment: a reviewer stopped
+    // since the invitation, or tied to the author since, cannot deliver.
+    if (!assignment.reviewer.active) {
+      return NextResponse.json({ error: 'تم إيقاف حساب المحكّم هذا من الإدارة؛ يرجى التواصل معها' }, { status: 410 })
+    }
+    if (isReviewerConflictedWithAuthor(assignment.reviewer, {
+      userId: assignment.submission.userId,
+      emails: [assignment.submission.user?.email],
+    })) {
+      return NextResponse.json({ error: 'تضارب مصالح: لا يمكن تحكيم بحث يخصك شخصياً', code: 'CONFLICT_OF_INTEREST' }, { status: 409 })
+    }
 
     const contentType = String(req.headers.get('content-type') || '').toLowerCase()
     let verdict = ''
@@ -194,6 +211,11 @@ export async function POST(req: NextRequest, ctx: RouteContext) {
     const parsedRubric = parseAndValidateRubricScores(rawRubric)
     if (!parsedRubric) {
       return NextResponse.json({ error: 'يرجى تقييم جميع المعايير العلمية الخمسة بدرجة واضحة من 1 إلى 10 قبل الإرسال' }, { status: 400 })
+    }
+    const rules = await getAcademicResearchRules(db)
+    const thresholdError = verdictThresholdError(verdict, parsedRubric.total, rules.reviewAcceptanceThreshold)
+    if (thresholdError) {
+      return NextResponse.json({ error: thresholdError, code: 'VERDICT_SCORE_MISMATCH' }, { status: 400 })
     }
 
     let reportData: { key: string; safeName: string; mimeType: string; provider: string } | null = null

@@ -262,6 +262,43 @@ export async function GET(req: NextRequest) {
     }
 
     const issueWhere = { status: 'PUBLISHED' as const }
+    const issuePapersWhere = {
+      status: 'PUBLISHED' as const,
+      researcher: { status: { notIn: ['REVOKED', 'DELETED'] }, deletedAt: null, revokedAt: null },
+    }
+    const issueDto = (j: {
+      id: string; volumeNumber: number; issueNumber: number; year: number; titleAr: string
+      titleEn: string | null; description: string | null; publishedAt: Date | null
+      _count: { submissions: number }
+    }) => ({
+      id: j.id,
+      volumeNumber: j.volumeNumber,
+      issueNumber: j.issueNumber,
+      year: j.year,
+      titleAr: j.titleAr,
+      titleEn: j.titleEn,
+      description: j.description,
+      publishedAt: j.publishedAt,
+      papersCount: j._count.submissions,
+    })
+
+    // Issues beyond the first page stay reachable without re-loading papers.
+    if (req.nextUrl.searchParams.get('issuesOnly') === '1') {
+      const issuesPageSizeRaw = Number(req.nextUrl.searchParams.get('pageSize') || 100)
+      const issuesPageSize = Number.isFinite(issuesPageSizeRaw) && issuesPageSizeRaw >= 1
+        ? Math.min(100, Math.floor(issuesPageSizeRaw)) : 100
+      const [issues, issuesTotalOnly] = await Promise.all([
+        db.academicJournalIssue.findMany({
+          where: issueWhere,
+          include: { _count: { select: { submissions: { where: issuePapersWhere } } } },
+          orderBy: [{ year: 'desc' }, { volumeNumber: 'desc' }, { issueNumber: 'desc' }, { id: 'asc' }],
+          skip: (page - 1) * issuesPageSize,
+          take: issuesPageSize,
+        }),
+        db.academicJournalIssue.count({ where: issueWhere }),
+      ])
+      return NextResponse.json({ journalIssues: issues.map(issueDto), issuesTotal: issuesTotalOnly, page })
+    }
 
     const [submissions, submissionsTotal, researchers, researchersTotal, journalIssues, issuesTotal] = await Promise.all([
       db.academicResearchSubmission.findMany({
@@ -292,7 +329,7 @@ export async function GET(req: NextRequest) {
       db.academicJournalIssue.findMany({
         where: issueWhere,
         include: {
-          _count: { select: { submissions: { where: { status: 'PUBLISHED' } } } },
+          _count: { select: { submissions: { where: issuePapersWhere } } },
         },
         orderBy: [{ year: 'desc' }, { volumeNumber: 'desc' }, { issueNumber: 'desc' }, { id: 'asc' }],
         take: 100,
@@ -365,17 +402,7 @@ export async function GET(req: NextRequest) {
         effectiveStatus: effectiveResearcherStatus(r),
         publishedCount: r._count.submissions,
       })),
-      journalIssues: journalIssues.map((j) => ({
-        id: j.id,
-        volumeNumber: j.volumeNumber,
-        issueNumber: j.issueNumber,
-        year: j.year,
-        titleAr: j.titleAr,
-        titleEn: j.titleEn,
-        description: j.description,
-        publishedAt: j.publishedAt,
-        papersCount: j._count.submissions,
-      })),
+      journalIssues: journalIssues.map(issueDto),
     })
   } catch (error) {
     console.error('public academic-research GET error:', error)

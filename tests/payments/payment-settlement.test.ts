@@ -143,6 +143,12 @@ const db: any = {
         const def = scholarshipDefinitions.get(op.definitionId)
         if (!def || !where.definition.is.coverage.in.includes(def.coverage)) return false
       }
+      if (typeof where?.accreditationType === 'string' && op.accreditationType !== where.accreditationType) return false
+      if (where?.accreditationType === null && op.accreditationType) return false
+      if (where?.links?.some?.paymentId
+        && ![...scholarshipLinks.values()].some((link) => link.operationId === op.id && link.paymentId === where.links.some.paymentId)) return false
+      if (where?.links?.none
+        && [...scholarshipLinks.values()].some((link) => link.operationId === op.id)) return false
       return true
     }) || null,
     count: async ({ where }: any) => [...scholarshipOperations.values()].filter((op) => {
@@ -339,6 +345,9 @@ const db: any = {
     }
     if (statement.includes('FROM "ScholarshipDefinition"') && statement.includes('FOR UPDATE')) {
       return values[0] && scholarshipDefinitions.has(values[0]) ? [{ id: values[0] }] : []
+    }
+    if (statement.includes('FROM "Payment"') && statement.includes('FOR UPDATE')) {
+      return values[0] && payments.has(values[0]) ? [{ id: values[0] }] : []
     }
     return []
   },
@@ -751,7 +760,9 @@ mock.module('@/lib/notify', () => ({
 const realSettings = await import('../../src/lib/settings')
 mock.module('@/lib/settings', () => ({
   ...realSettings,
-  getSettings: async () => ({ THESIS_MAX_MONTHS: '6' }),
+  // The real getSettings always supplies the registered fee defaults;
+  // payment-waivers keeps no second copy of these amounts.
+  getSettings: async () => ({ THESIS_MAX_MONTHS: '6', FEE_DOCTORATE: '1300', FEE_MASTERS: '700', FEE_DIPLOMAS_MAX: '350' }),
   nextInvoiceNo: async () => `INV-${payments.size + 1}`,
   nextReceiptNo: async () => `RCPT-${++receiptSequence}`,
 }))
@@ -3163,5 +3174,171 @@ describe('accreditation waiver (organized grant for AgentApplication)', () => {
     expect(body.policy.agentId).toBe(AGENT_ID)
     expect(body.policy.active).toBe(false)
     expect(scholarshipDefinitions.get(body.policy.id)?.accreditationTypes).toEqual(['TRAINER'])
+  })
+})
+
+describe('researcher grant reservation, reader compatibility and frozen invoices (PR #245 completion)', () => {
+  const researcherPolicyId = 'researcher-policy-245'
+  function seedDefinition(id: string, overrides: Record<string, any> = {}) {
+    scholarshipDefinitions.set(id, {
+      id, title: 'منحة اختبار ' + id, scope: 'GENERAL', coverage: 'TUITION',
+      valueMode: 'PERCENT', value: 2500, reason: 'قرار لجنة المنح', active: true,
+      accreditationTypes: [], startsAt: null, endsAt: null,
+      createdAt: new Date(), updatedAt: new Date(), programs: [], operations: [],
+      ...overrides,
+    })
+  }
+  function seedResearcherInvoice() {
+    process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
+    seedDefinition(researcherPolicyId, {
+      coverage: 'RESEARCH_BOTH', value: 5000, accreditationTypes: ['ACADEMIC_RESEARCHER'],
+    })
+    users.set('researcher-1', { id: 'researcher-1', email: 'researcher@example.test', name: 'باحث', role: 'STUDENT' })
+    admissions.set('researcher-admission', {
+      id: 'researcher-admission', userId: 'researcher-1', programId: 'program-R',
+      fullName: 'باحث', program: 'اعتماد باحث أكاديمي',
+    })
+    payments.set('researcher-pay', {
+      id: 'researcher-pay', admissionId: 'researcher-admission', userId: 'researcher-1', agentId: null,
+      admission: {
+        id: 'researcher-admission', programId: 'program-R', userId: 'researcher-1',
+        fullName: 'باحث', programRef: { slug: 'academic-researcher-accreditation' },
+      },
+      academicResearchSubmission: null,
+      purpose: 'RESEARCH_PEER_REVIEW', status: 'UNPAID', amount: 100, amountCents: 10_000,
+      waivedAmount: 0, waivedAmountCents: 0, invoiceNo: 'INV-RES-1',
+      payerName: 'باحث', payerEmail: 'researcher@example.test', description: 'رسوم تحكيم بحث',
+    })
+  }
+  async function issueResearcher() {
+    const quoteRes = await waiversRouteGET(new NextRequest(
+      'http://localhost/api/admin/payments/waivers?mode=quote&policyId=' + researcherPolicyId + '&paymentId=researcher-pay'))
+    expect(quoteRes.status).toBe(200)
+    const quote = (await quoteRes.json()).quote
+    return waiversRoutePOST(new NextRequest('http://localhost/api/admin/payments/waivers', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'ISSUE_POLICY', paymentId: 'researcher-pay', policyId: researcherPolicyId, signature: quote.signature }),
+    }))
+  }
+
+  test('one unreadable definition does not take the grants list down, and issuance of it stays fail-closed', async () => {
+    process.env.SCHOLARSHIP_ORGANIZATION_ENABLED = '1'
+    seedDefinition('student-valid')
+    seedDefinition('researcher-valid', { coverage: 'PEER_REVIEW', accreditationTypes: ['ACADEMIC_RESEARCHER'] })
+    seedDefinition('future-coverage', { coverage: 'FUTURE_COVERAGE' })
+    seedDefinition('future-type', { accreditationTypes: ['FUTURE_TYPE'] })
+    const response = await waiversRouteGET(new NextRequest('http://localhost/api/admin/payments/waivers?mode=policies'))
+    expect(response.status).toBe(200)
+    const ids = (await response.json()).policies.map((policy: any) => policy.id)
+    expect(ids).toContain('student-valid')
+    expect(ids).toContain('researcher-valid')
+    expect(ids).not.toContain('future-coverage')
+    expect(ids).not.toContain('future-type')
+    const refused = await waiversRouteGET(new NextRequest(
+      'http://localhost/api/admin/payments/waivers?mode=quote&policyId=future-coverage&paymentId=any'))
+    expect(refused.status).toBe(409)
+  })
+
+  test('an invoice reassigned between quote and reservation is refused inside the lock', async () => {
+    seedResearcherInvoice()
+    beforeTransactionHook = () => { payments.get('researcher-pay')!.userId = 'someone-else' }
+    const response = await issueResearcher()
+    expect(response.status).toBe(409)
+    expect(scholarshipOperations.size).toBe(0)
+    expect(waiverCodes).toHaveLength(0)
+    expect(rawQueries.some((sql) => sql.includes('FROM "Payment"') && sql.includes('FOR UPDATE'))).toBe(true)
+  })
+
+  test('an invoice re-purposed between quote and reservation is refused even when coverage still fits', async () => {
+    seedResearcherInvoice()
+    beforeTransactionHook = () => { payments.get('researcher-pay')!.purpose = 'RESEARCHER_RENEWAL' }
+    const response = await issueResearcher()
+    expect(response.status).toBe(409)
+    expect(scholarshipOperations.size).toBe(0)
+    expect(waiverCodes).toHaveLength(0)
+  })
+
+  test('a stuck operation linked to the same invoice blocks a second grant on it', async () => {
+    seedResearcherInvoice()
+    scholarshipOperations.set('op-linked-stuck', {
+      id: 'op-linked-stuck', definitionId: researcherPolicyId, userId: 'researcher-1',
+      admissionId: 'researcher-admission', programId: 'program-R', agentId: null,
+      accreditationType: 'ACADEMIC_RESEARCHER', status: 'INCOMPLETE',
+      expectedCodes: 1, expectedCents: 5000, createdAt: new Date(), updatedAt: new Date(),
+    })
+    scholarshipLinks.set('link-stuck', {
+      id: 'link-stuck', definitionId: researcherPolicyId, operationId: 'op-linked-stuck',
+      waiverCodeId: 'dead-code', paymentId: 'researcher-pay', userId: 'researcher-1',
+    })
+    const response = await issueResearcher()
+    expect(response.status).toBe(409)
+    expect(scholarshipOperations.size).toBe(1)
+    expect(waiverCodes).toHaveLength(0)
+  })
+
+  test('an unlinked in-flight researcher operation serializes issuance until it is settled', async () => {
+    seedResearcherInvoice()
+    scholarshipOperations.set('op-in-flight', {
+      id: 'op-in-flight', definitionId: researcherPolicyId, userId: 'researcher-1',
+      admissionId: 'researcher-admission', programId: 'program-R', agentId: null,
+      accreditationType: 'ACADEMIC_RESEARCHER', status: 'ISSUING',
+      expectedCodes: 1, expectedCents: 5000, createdAt: new Date(), updatedAt: new Date(),
+    })
+    const response = await issueResearcher()
+    expect(response.status).toBe(409)
+    expect(scholarshipOperations.size).toBe(1)
+    expect(waiverCodes).toHaveLength(0)
+  })
+
+  test('an issued researcher grant on another invoice does not block this one (no one-per-person rule)', async () => {
+    seedResearcherInvoice()
+    payments.set('researcher-pay-other', {
+      id: 'researcher-pay-other', admissionId: 'researcher-admission', userId: 'researcher-1',
+      purpose: 'RESEARCH_PEER_REVIEW', status: 'UNPAID', amount: 100, amountCents: 10_000,
+      invoiceNo: 'INV-RES-0',
+    })
+    scholarshipOperations.set('op-issued-other', {
+      id: 'op-issued-other', definitionId: researcherPolicyId, userId: 'researcher-1',
+      admissionId: 'researcher-admission', programId: 'program-R', agentId: null,
+      accreditationType: 'ACADEMIC_RESEARCHER', status: 'ISSUED',
+      expectedCodes: 1, expectedCents: 5000, createdAt: new Date(), updatedAt: new Date(),
+    })
+    scholarshipLinks.set('link-other', {
+      id: 'link-other', definitionId: researcherPolicyId, operationId: 'op-issued-other',
+      waiverCodeId: 'live-other-code', paymentId: 'researcher-pay-other', userId: 'researcher-1',
+    })
+    waiverCodes.push({
+      id: 'live-other-code', paymentId: 'researcher-pay-other', status: 'ISSUED',
+      waiverType: 'PARTIAL_TUITION', expiresAt: new Date(Date.now() + 86_400_000),
+    })
+    const response = await issueResearcher()
+    expect(response.status).toBe(200)
+    expect(scholarshipOperations.size).toBe(2)
+    expect(waiverCodes.filter((code) => code.paymentId === 'researcher-pay')).toHaveLength(1)
+  })
+
+  test('a waiver credit never reprices an existing tuition invoice to today\'s fee setting', async () => {
+    seedWaiverAdmission()
+    payments.set('fee', {
+      id: 'fee', invoiceNo: 'INV-FEE-FROZEN', admissionId: 'admission-1', userId: 'student-1',
+      status: 'UNPAID', purpose: 'APPLICATION_FEE', description: 'رسوم تقديم', amount: 30, amountCents: 3_000,
+    })
+    // Stored at $200 while the admin diploma fee setting in this harness
+    // is $350: the old Math.max rewrote the original up to $350.
+    payments.set('tuition', {
+      id: 'tuition', invoiceNo: 'INV-TUIT-FROZEN', admissionId: 'admission-1', userId: 'student-1',
+      status: 'UNPAID', purpose: 'TUITION', description: 'رسوم الدراسة',
+      amount: 200, amountCents: 20_000, originalAmount: 200, originalAmountCents: 20_000,
+      waivedAmount: 0, waivedAmountCents: 0,
+    })
+    waiverCodes.push({
+      id: 'wv-frozen', paymentId: 'fee', status: 'VERIFIED', waiverType: 'PARTIAL_TUITION',
+      requestedAmountCents: 8_000, reason: 'إعفاء جزئي موثق', codePreview: '••••-7777',
+      expiresAt: new Date(Date.now() + 60_000), approvedById: null,
+    })
+    await approvePaymentWaiver({ waiverId: 'wv-frozen', actor: { id: 'admin-1', name: 'Admin' } })
+    expect(payments.get('tuition')?.originalAmountCents).toBe(20_000)
+    expect(payments.get('tuition')?.amountCents).toBe(15_000)
+    expect(payments.get('tuition')?.waivedAmountCents).toBe(5_000)
   })
 })

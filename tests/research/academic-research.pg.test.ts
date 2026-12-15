@@ -80,7 +80,10 @@ const {
   addMonthsSafe,
   ACADEMIC_RESEARCHER_SLUG,
   ensureAcademicResearcherProgram,
+  evaluatePeerReviewReadiness,
   getAcademicResearchRules,
+  isAiPreScreenForCurrentVersion,
+  verdictThresholdError,
   renewAcademicResearcherAfterPayment,
   validateAcademicResearchFile,
 } = await import('../../src/lib/academic-research')
@@ -188,6 +191,48 @@ describe('Academic Research & Peer Review — File Validation', () => {
     expect(validateAcademicResearchFile('xss.html', 'text/html', Buffer.from('<html><script>alert(1)</script></html>')).ok).toBe(false)
     expect(validateAcademicResearchFile('vector.svg', 'image/svg+xml', Buffer.from('<svg onload=alert(1)>')).ok).toBe(false)
     expect(validateAcademicResearchFile('spoofed.pdf', 'application/pdf', Buffer.from('<html>not a pdf</html>')).ok).toBe(false)
+  })
+
+  test('one distinct reviewer never counts twice and verdicts must match the admin threshold', () => {
+    const submission = {
+      track: 'PEER_REVIEW', status: 'IN_REVIEW', revisionNumber: 2, fileKey: 'k2',
+      reviewFeeCents: 10000, reviewPayment: { status: 'PAID' },
+    }
+    const approval = (reviewerId: string, rubricTotal: number) => ({
+      status: 'SUBMITTED', verdict: 'APPROVED', reviewerId, rubricTotal,
+      submissionRevision: 2, reviewedFileKey: 'k2',
+    })
+    // The same person approved twice on this version: still one of two.
+    const doubled = evaluatePeerReviewReadiness(submission, [approval('r1', 44), approval('r1', 44)], 2, 30)
+    expect(doubled.canPublish).toBe(false)
+    expect(doubled.code).toBe('INSUFFICIENT_APPROVED_REVIEWERS')
+    expect(doubled.currentApprovedCount).toBe(1)
+    // Two distinct reviewers at the threshold publish; one below it does not.
+    expect(evaluatePeerReviewReadiness(submission, [approval('r1', 44), approval('r2', 30)], 2, 30).canPublish).toBe(true)
+    expect(evaluatePeerReviewReadiness(submission, [approval('r1', 44), approval('r2', 29)], 2, 30).canPublish).toBe(false)
+    // A legacy verdict with no rubric total never counts as an approval.
+    expect(evaluatePeerReviewReadiness(submission, [
+      approval('r1', 44),
+      { status: 'SUBMITTED', verdict: 'APPROVED', reviewerId: 'r2', rubricTotal: null, submissionRevision: 2, reviewedFileKey: 'k2' },
+    ], 2, 30).canPublish).toBe(false)
+    // The admin threshold is the one that binds, not a constant.
+    expect(evaluatePeerReviewReadiness(submission, [approval('r1', 44), approval('r2', 35)], 2, 40).canPublish).toBe(false)
+
+    expect(verdictThresholdError('APPROVED', 5, 30)).not.toBeNull()
+    expect(verdictThresholdError('APPROVED', 30, 30)).toBeNull()
+    expect(verdictThresholdError('REJECTED', 50, 30)).not.toBeNull()
+    expect(verdictThresholdError('REJECTED', 29, 30)).toBeNull()
+    expect(verdictThresholdError('REVISIONS_REQUIRED', 50, 30)).toBeNull()
+    expect(verdictThresholdError('REVISIONS_REQUIRED', 5, 30)).toBeNull()
+  })
+
+  test('an AI report only speaks for the exact version it read', () => {
+    const submission = { revisionNumber: 2, fileKey: 'new-key' }
+    expect(isAiPreScreenForCurrentVersion(submission, { submissionRevision: 2, reviewedFileKey: 'new-key' })).toBe(true)
+    expect(isAiPreScreenForCurrentVersion(submission, { submissionRevision: 1, reviewedFileKey: 'old-key' })).toBe(false)
+    expect(isAiPreScreenForCurrentVersion(submission, { submissionRevision: 2, reviewedFileKey: 'old-key' })).toBe(false)
+    expect(isAiPreScreenForCurrentVersion(submission, {})).toBe(false)
+    expect(isAiPreScreenForCurrentVersion(submission, null)).toBe(false)
   })
 })
 
@@ -1166,14 +1211,14 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     // 1. Submit a peer-review paper + verify duplicate-submission dedupe within 90s creates NO 2nd paper or invoice
     actor = researcherCActor
     const paperContent = 'مقدمة البحث العلمي: تهدف هذه الدراسة إلى تحليل أثر التحول الرقمي والحوكمة التعليمية على جودة البحث العلمي في الجامعات العربية. المنهجية: اعتمد الباحث المنهج الوصفي التحليلي على عينة من 120 أستاذاً جامعياً واستبانة محكّمة. النتائج: أظهرت النتائج وجود أثر إيجابي دال إحصائياً عند مستوى 0.01. المراجع: الأحمد (2024)، الصالح (2025).'
-    const makePeerFd = () => {
+    const makePeerFd = (content = paperContent, title = `دراسة التحول الرقمي والحوكمة الجامعية ${tag}`) => {
       const fd = new FormData()
       fd.append('action', 'SUBMIT_RESEARCH')
       fd.append('track', 'PEER_REVIEW')
-      fd.append('title', `دراسة التحول الرقمي والحوكمة الجامعية ${tag}`)
+      fd.append('title', title)
       fd.append('abstract', 'تتناول هذه الدراسة أثر التحول الرقمي والحوكمة الأكاديمية على جودة الأبحاث العلمية في الجامعات.')
       fd.append('specialization', 'التحول الرقمي')
-      fd.append('file', new File([Buffer.from(paperContent, 'utf8')], 'digital-gov.txt', { type: 'text/plain' }))
+      fd.append('file', new File([Buffer.from(content, 'utf8')], 'digital-gov.txt', { type: 'text/plain' }))
       return fd
     }
     const sub1Res = await myResearchRoute.POST(new NextRequest('http://localhost/api/my/academic-research', { method: 'POST', body: makePeerFd() }))
@@ -1188,6 +1233,25 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     expect(subDupJson.duplicate).toBe(true)
     expect(subDupJson.submission.id).toBe(sub1Json.submission.id)
     expect(subDupJson.invoice.id).toBe(sub1Json.invoice.id)
+
+    // Same title, same file name, same byte size, different bytes: a new
+    // submission, never swallowed as the old one.
+    const differentContent = paperContent.replace('120', '121')
+    expect(Buffer.from(differentContent, 'utf8').byteLength).toBe(Buffer.from(paperContent, 'utf8').byteLength)
+    const subDifferentRes = await myResearchRoute.POST(new NextRequest('http://localhost/api/my/academic-research', { method: 'POST', body: makePeerFd(differentContent) }))
+    expect(subDifferentRes.status).toBe(201)
+    expect((await subDifferentRes.json()).submission.id).not.toBe(sub1Json.submission.id)
+
+    // Two identical requests at once: one submission, one invoice.
+    const concurrentTitle = `بحث متزامن بتبويبين ${tag}`
+    const concurrent = await Promise.all([
+      myResearchRoute.POST(new NextRequest('http://localhost/api/my/academic-research', { method: 'POST', body: makePeerFd(paperContent, concurrentTitle) })),
+      myResearchRoute.POST(new NextRequest('http://localhost/api/my/academic-research', { method: 'POST', body: makePeerFd(paperContent, concurrentTitle) })),
+    ])
+    expect(concurrent.map((r) => r.status).sort()).toEqual([200, 201])
+    const concurrentJson = await Promise.all(concurrent.map((r) => r.json()))
+    expect(concurrentJson[0].submission.id).toBe(concurrentJson[1].submission.id)
+    expect(concurrentJson[0].invoice.id).toBe(concurrentJson[1].invoice.id)
 
     // 2. Scholarship domain isolation + anti-stacking + SERVICE_FEE non-researcher rejection
     // Apply a partial waiver ($30) on researcherC's peer-review invoice
@@ -1325,15 +1389,18 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
         aiCompleteJson: async ({ history }) => {
           seenPrompt = history[0]?.text || ''
           return JSON.stringify({
-            score: 88,
             summary: 'متن البحث مكتمل ويحتوي على منهجية واضحة وعينة من 120 أستاذاً ونتائج ومراجع حديثة.',
-            checklist: [
-              { item: 'وضوح العنوان والأهداف', passed: true, note: 'العنوان واضح ومتسق مع المتن' },
-              { item: 'سلامة المنهجية والعينة', passed: true, note: 'منهج وصفي تحليلي وعينة 120' },
-              { item: 'عرض النتائج والتحليل', passed: true, note: 'نتائج دالة إحصائياً عند 0.01' },
-              { item: 'التوثيق والمراجع', passed: true, note: 'توثيق 2024 و2025 متوفر' },
-              { item: 'السلامة اللغوية', passed: true, note: 'صياغة أكاديمية سليمة' },
+            criteria: [
+              { key: 'originality', score: 9, justification: 'يربط التحول الرقمي بالحوكمة التعليمية في سياق الجامعات العربية ربطاً محدداً', evidence: 'تهدف هذه الدراسة إلى تحليل أثر التحول الرقمي والحوكمة التعليمية' },
+              { key: 'methodology', score: 9, justification: 'منهج وصفي تحليلي معلن وعينة محددة العدد واستبانة محكّمة', evidence: 'اعتمد الباحث المنهج الوصفي التحليلي على عينة من 120 أستاذاً جامعياً' },
+              { key: 'references', score: 8, justification: 'المراجع المذكورة حديثة وإن كانت قائمة المراجع في المتن قصيرة', evidence: 'المراجع: الأحمد (2024)، الصالح (2025)' },
+              { key: 'resultsClarity', score: 9, justification: 'النتيجة معلنة باتجاهها ومستوى دلالتها الإحصائية بوضوح', evidence: 'وجود أثر إيجابي دال إحصائياً عند مستوى 0.01' },
+              { key: 'language', score: 9, justification: 'تنظيم واضح من المقدمة إلى المنهجية والنتائج والمراجع بلغة سليمة', evidence: 'مقدمة البحث العلمي: تهدف هذه الدراسة' },
             ],
+            strengths: ['عينة محددة واستبانة محكّمة', 'نتيجة دالة إحصائياً معلنة'],
+            weaknesses: ['قائمة المراجع قصيرة في المتن المرسل'],
+            requiredRevisions: ['توسيع قائمة المراجع الحديثة وربطها بالمناقشة'],
+            recommendation: 'MINOR_REVISIONS',
             recommendedReviewerIds: [selfReviewer.id, cleanReviewer.id],
           })
         },
@@ -1342,13 +1409,53 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     expect(realAi.ok).toBe(true)
     expect(seenPrompt).toContain('120 أستاذاً جامعياً')
     expect(seenPrompt).not.toContain(selfReviewer.id)
+    // Reviewer names never leave the platform: ids and specialties only.
+    expect(seenPrompt).not.toContain(cleanReviewer.name)
+    expect(seenPrompt).toContain(cleanReviewer.id)
     if (realAi.ok) {
       expect(realAi.result.manuscriptReader).toBe('TEXT')
       expect(realAi.result.manuscriptWordCount).toBeGreaterThan(25)
       expect(realAi.result.recommendedReviewerIds).toEqual([cleanReviewer.id])
+      expect(realAi.result.criteria).toHaveLength(5)
+      expect(realAi.result.rubricTotal).toBe(44)
+      expect(realAi.result.recommendation).toBe('MINOR_REVISIONS')
+      expect(realAi.result.submissionRevision).toBe(storedSubC.revisionNumber)
+      expect(realAi.result.reviewedFileKey).toBe(storedSubC.fileKey)
+      expect(realAi.result.manuscriptTruncated).toBe(false)
+
+      // Evidence that is not in the manuscript, and a verdict against the
+      // admin threshold, are both refused without a saved report.
+      const inventedEvidence = await runResearchAiPreScreen(
+        storedSubC, [cleanReviewer],
+        {
+          authorUserId: researcherC.id,
+          aiCompleteJson: async () => JSON.stringify({
+            summary: 'ملخص طويل بما يكفي لكن أدلته مخترعة من خارج متن البحث المرسل تماماً.',
+            criteria: realAi.result.criteria.map((c) => ({ ...c, evidence: 'اقتباس مخترع لا يوجد في متن هذا البحث أبداً' })),
+            strengths: ['قوة معلنة'], weaknesses: ['ضعف معلن'],
+            requiredRevisions: ['تعديل مطلوب محدد'], recommendation: 'MINOR_REVISIONS',
+            recommendedReviewerIds: [],
+          }),
+        },
+      )
+      expect(inventedEvidence.ok).toBe(false)
+      const againstThreshold = await runResearchAiPreScreen(
+        storedSubC, [cleanReviewer],
+        {
+          authorUserId: researcherC.id,
+          acceptanceThreshold: 30,
+          aiCompleteJson: async () => JSON.stringify({
+            summary: 'ملخص طويل بما يكفي لكن توصيته قبول بدرجات متدنية تحت عتبة الإدارة.',
+            criteria: realAi.result.criteria.map((c) => ({ ...c, score: 2 })),
+            strengths: ['قوة معلنة'], weaknesses: ['ضعف معلن'],
+            requiredRevisions: [], recommendation: 'ACCEPT', recommendedReviewerIds: [],
+          }),
+        },
+      )
+      expect(againstThreshold.ok).toBe(false)
       await raw.academicResearchSubmission.update({
         where: { id: storedSubC.id },
-        data: { aiPreScreenJson: JSON.stringify(realAi.result), aiPreScreenedAt: new Date(), adminNote: 'ملاحظة داخلية سرية للإدارة فقط' },
+        data: { aiPreScreenJson: JSON.stringify(realAi.result), aiPreScreenedAt: new Date(), adminNote: 'ملاحظة داخلية سرية للإدارة فقط', viewsCount: 17, downloadsCount: 4 },
       })
     }
 
@@ -1367,6 +1474,77 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     expect(subDto.storageProvider).toBeUndefined()
     expect(subDto.adminNote).toBeUndefined()
     expect(subDto.decisionReason).toBeNull()
+    expect(subDto.viewsCount).toBe(17)
+    expect(subDto.downloadsCount).toBe(4)
+
+    // UPDATE_PROFILE answers with a whitelist, never the whole row.
+    const profileUpdateC = await myResearchRoute.POST(jsonReq('/api/my/academic-research', 'POST', {
+      action: 'UPDATE_PROFILE', titleAr: 'د.', specialization: 'التحول الرقمي',
+    }))
+    expect(profileUpdateC.status).toBe(200)
+    const profileDtoC = (await profileUpdateC.json()).profile
+    expect(profileDtoC.idCardFileKey).toBeUndefined()
+    expect(profileDtoC.idCardProvider).toBeUndefined()
+    expect(profileDtoC.revokedById).toBeUndefined()
+    expect(profileDtoC.renewalPaymentId).toBeUndefined()
+    expect(profileDtoC.admissionId).toBeUndefined()
+
+    // A revised version invalidates the AI report that read the old file.
+    actor = adminUser
+    const askRevisionsC = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'REQUEST_REVISIONS_SUBMISSION',
+      submissionId: storedSubC.id,
+      reason: 'وسّع قائمة المراجع الحديثة واربطها بمناقشة النتائج',
+    }))
+    expect(askRevisionsC.status).toBe(200)
+    actor = researcherCActor
+    const revisionFd = new FormData()
+    revisionFd.append('action', 'REVISE_SUBMISSION')
+    revisionFd.append('submissionId', storedSubC.id)
+    revisionFd.append('file', new File([Buffer.from(`${paperContent} مراجع موسعة: الحداد (2026).`, 'utf8')], 'digital-gov-v2.txt', { type: 'text/plain' }))
+    const revisedC = await myResearchRoute.POST(new NextRequest('http://localhost/api/my/academic-research', { method: 'POST', body: revisionFd }))
+    expect(revisedC.status).toBe(200)
+    const afterRevisionC = await raw.academicResearchSubmission.findUniqueOrThrow({ where: { id: storedSubC.id } })
+    expect(afterRevisionC.revisionNumber).toBe(storedSubC.revisionNumber + 1)
+    expect(afterRevisionC.aiPreScreenJson).toBeNull()
+    expect(afterRevisionC.aiPreScreenedAt).toBeNull()
+
+    // Verdict/score matching, and the same reviewer never counts twice.
+    actor = adminUser
+    const assignCleanC = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'ASSIGN_REVIEWERS', submissionId: storedSubC.id, reviewerIds: [cleanReviewer.id],
+    }))
+    expect(assignCleanC.status).toBe(201)
+    const cleanTokenC = (await assignCleanC.json()).assignments[0].reviewPath.split('/').pop()!
+    const mismatchC = await reviewRoute.POST(
+      jsonReq(`/api/research-review/${cleanTokenC}`, 'POST', {
+        verdict: 'APPROVED',
+        notes: 'قبول بدرجات متدنية جداً يجب أن يرفضه الخادم.',
+        rubricScores: { originality: 1, methodology: 1, references: 1, resultsClarity: 1, language: 1 },
+      }),
+      { params: Promise.resolve({ token: cleanTokenC }) },
+    )
+    expect(mismatchC.status).toBe(400)
+    expect((await mismatchC.json()).code).toBe('VERDICT_SCORE_MISMATCH')
+    const approveCleanC = await reviewRoute.POST(
+      jsonReq(`/api/research-review/${cleanTokenC}`, 'POST', {
+        verdict: 'APPROVED',
+        notes: 'بحث متماسك المنهجية والنتائج ويستحق النشر بعد التعديل.',
+        rubricScores: { originality: 9, methodology: 9, references: 8, resultsClarity: 9, language: 9 },
+      }),
+      { params: Promise.resolve({ token: cleanTokenC }) },
+    )
+    expect(approveCleanC.status).toBe(200)
+    const reassignSameC = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'ASSIGN_REVIEWERS', submissionId: storedSubC.id, reviewerIds: [cleanReviewer.id],
+    }))
+    expect(reassignSameC.status).toBe(409)
+    expect((await reassignSameC.json()).code).toBe('ALREADY_REVIEWED_CURRENT_VERSION')
+    const publishOneVoiceC = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'APPROVE_PUBLISH_SUBMISSION', submissionId: storedSubC.id,
+    }))
+    expect(publishOneVoiceC.status).toBe(409)
+    expect((await publishOneVoiceC.json()).code).toBe('INSUFFICIENT_APPROVED_REVIEWERS')
 
     // 7. Clean UNPUBLISH_SUBMISSION hides published paper from public API without deleting it
     await raw.academicResearchSubmission.update({
@@ -1390,6 +1568,34 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     expect((await unpubOk.json()).submission.status).toBe('IN_REVIEW')
     const publicHidden = await publicResearchRoute.GET(jsonReq(`/api/public/academic-research?paperId=${encodeURIComponent(storedSubC.id)}`))
     expect(publicHidden.status).toBe(404)
+
+    // 7b. Renewal has its own admin amount; the invoice answer is a whitelist.
+    const renewalRulesPut = await programRulesRoute.PUT(jsonReq('/api/admin/program-rules', 'PUT', {
+      programId,
+      rules: {
+        peerReviewFeeUsd: 110, fastTrackReviewFeeUsd: 195, standardReviewDays: 21,
+        fastTrackReviewDays: 5, annualValidityMonths: 12, minReviewersForPublish: 2,
+        renewalFeeUsd: 77, reviewAcceptanceThreshold: 30,
+      },
+    }))
+    expect(renewalRulesPut.status).toBe(200)
+    const renewalRules = await getAcademicResearchRules(raw)
+    expect(renewalRules.renewalFeeUsd).toBe(77)
+    expect(renewalRules.reviewAcceptanceThreshold).toBe(30)
+    expect(renewalRules.renewalFeeUsd).not.toBe(renewalRules.accreditationFeeUsd)
+    await raw.academicResearcherProfile.update({
+      where: { id: profC!.id },
+      data: { expiresAt: new Date(Date.now() + 10 * 86_400_000) },
+    })
+    actor = researcherCActor
+    const renewalC = await myResearchRoute.POST(jsonReq('/api/my/academic-research', 'POST', { action: 'REQUEST_RENEWAL' }))
+    expect(renewalC.status).toBe(201)
+    const renewalInvoiceC = (await renewalC.json()).invoice
+    expect(renewalInvoiceC.amount).toBe(77)
+    expect(renewalInvoiceC.providerRef).toBeUndefined()
+    expect(renewalInvoiceC.checkoutUrl).toBeUndefined()
+    expect(renewalInvoiceC.manualApprovalNote).toBeUndefined()
+    actor = adminUser
 
     // 8. Guarded manual RENEW_RESEARCHER: requires reason + blocks REVOKED unless allowReactivateRevoked === true
     const renewNoReason = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {

@@ -25,7 +25,7 @@ type ScoreComponents = {
   quota: number
   cost: number
 }
-type Readiness = { state: 'READY' | 'PAYMENT_REQUIRED' | 'QUOTA' | 'UNAVAILABLE'; at: number; until: number; source: 'probe' | 'task' }
+type Readiness = { state: 'READY' | 'PAYMENT_REQUIRED' | 'QUOTA' | 'UNAVAILABLE'; at: number; until: number; source: 'probe' | 'task'; httpStatus?: number; reason?: string }
 type MonitoringCandidate = {
   readiness?: Readiness
   provider: string
@@ -133,9 +133,21 @@ const readinessLabels = {
   UNTESTED: ['غير مختبر حاليًا', 'bg-amber-100 text-amber-800'],
 }
 
+const readinessReasonLabels: Record<string, string> = {
+  PERMISSION_DENIED: 'رفض إذن: المفتاح أو الحساب غير مسموح له بهذا النموذج',
+  FORBIDDEN: 'رفض 403 غير مفسّر من المزود',
+  AUTH_REJECTED: 'مفتاح مرفوض',
+  PAYMENT_REQUIRED: 'يتطلب دفعًا أو اشتراكًا',
+  QUOTA: 'بلغ حدّ الاستخدام',
+  NOT_FOUND: 'النموذج غير موجود عند المزود',
+  TIMEOUT: 'انتهت مهلة الاتصال',
+  PROVIDER_ERROR: 'خطأ عند المزود',
+  UNAVAILABLE: 'تعذر الاتصال',
+}
+
 function readinessBadge(record?: Readiness) {
   const [label, style] = readinessLabels[record?.state || 'UNTESTED']
-  return <Badge className={style}>{label}</Badge>
+  return <Badge className={style}>{record?.reason === 'PERMISSION_DENIED' ? 'رفض إذن' : label}</Badge>
 }
 
 function costBadge(candidate: MonitoringCandidate) {
@@ -391,6 +403,8 @@ export function AdminAiMonitoring() {
                         {candidate.readiness && (
                           <span className="w-full text-[11px] text-slate-600">
                             {candidate.readiness.source === 'task' ? 'نتيجة طلب فعلي' : 'فحص الجاهزية'} · {fmtDate(candidate.readiness.at)}
+                            {candidate.readiness.reason ? ` · ${readinessReasonLabels[candidate.readiness.reason] || candidate.readiness.reason}` : ''}
+                            {candidate.readiness.httpStatus ? ` · HTTP ${candidate.readiness.httpStatus}` : ''}
                             {candidate.readiness.state !== 'READY' && ` · إعادة المحاولة ممكنة بعد ${fmtDate(candidate.readiness.until)}`}
                           </span>
                         )}

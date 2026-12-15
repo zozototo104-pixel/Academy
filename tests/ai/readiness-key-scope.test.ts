@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { loadVerdicts, readinessKey, readinessKeyScope, saveVerdict, verdict } from '../../src/lib/ai-auto-readiness'
+import { failureReason, failureState, loadVerdicts, readinessKey, readinessKeyScope, readVerdict, saveVerdict, verdict } from '../../src/lib/ai-auto-readiness'
 
 function createMemoryStore() {
   const map = new Map<string, string>()
@@ -38,6 +38,36 @@ describe('AI auto-readiness key-set scoping', () => {
     // New key set is completely unblocked!
     const newRecords = await loadVerdicts(store, [{ provider: 'GROQ', model: 'llama-3.3-70b-versatile', keyScope: goodScope }], now + 1000)
     expect(newRecords.size).toBe(0)
+  })
+
+  test('403 carries a fixed reason and HTTP status, and permission denial is distinct', async () => {
+    const denied = verdict('UNAVAILABLE', 'task', Date.now(), undefined, undefined,
+      { status: 403, detail: 'model_not_allowed: this key does not have access' })
+    expect(denied).toMatchObject({ state: 'UNAVAILABLE', httpStatus: 403, reason: 'PERMISSION_DENIED' })
+    // A bare/WAF 403 is not proof the key lacks permission.
+    expect(failureReason('UNAVAILABLE', 403, '403 Forbidden')).toBe('FORBIDDEN')
+    expect(failureReason('UNAVAILABLE', 401, 'invalid key')).toBe('AUTH_REJECTED')
+    // Payment classification still wins over the 403 shape.
+    const paidState = failureState(403, 'requires a paid plan')!
+    expect(failureReason(paidState, 403, 'requires a paid plan')).toBe('PAYMENT_REQUIRED')
+    // Blocking duration is unchanged by diagnostics.
+    expect(denied.until - denied.at).toBe(5 * 60_000)
+    // The vendor string itself is never stored.
+    expect(JSON.stringify(denied)).not.toContain('model_not_allowed')
+
+    const store = createMemoryStore()
+    await saveVerdict(store, { provider: 'GROQ', model: 'm' }, denied)
+    const loaded = await loadVerdicts(store, [{ provider: 'GROQ', model: 'm' }])
+    expect(loaded.get(readinessKey({ provider: 'GROQ', model: 'm' }))).toMatchObject({ httpStatus: 403, reason: 'PERMISSION_DENIED' })
+  })
+
+  test('stored diagnostics are allowlisted and READY carries none', () => {
+    const now = Date.now()
+    const raw = JSON.stringify({ state: 'UNAVAILABLE', source: 'task', at: now, until: now + 60_000, httpStatus: 9999, reason: 'vendor-free-text' })
+    const parsed = readVerdict(raw, now + 1)
+    expect(parsed?.httpStatus).toBeUndefined()
+    expect(parsed?.reason).toBeUndefined()
+    expect(verdict('READY', 'task', now, undefined, undefined, { status: 403, detail: 'permission' }).reason).toBeUndefined()
   })
 
   test('readinessKeyScope is order-insensitive and ignores blank entries', () => {

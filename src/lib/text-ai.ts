@@ -740,20 +740,35 @@ function noBalanceKey(provider: string, keyIndex: number): string {
   return `AI_NO_BALANCE:${provider}:${keyIndex}`
 }
 
-function routerStatePayload(daysOrMs: number, reason: string, status?: number): string {
+function routerStatePayload(daysOrMs: number, reason: string, status?: number, keyValue?: string): string {
   const ms = daysOrMs > 1000 ? daysOrMs : daysOrMs * 24 * 60 * 60 * 1000
-  return JSON.stringify({ until: new Date(Date.now() + ms).toISOString(), reason: reason.slice(0, 180), status: status || null })
+  return JSON.stringify({ until: new Date(Date.now() + ms).toISOString(), reason: reason.slice(0, 180), status: status || null, ...(keyValue ? { keyFp: keyHash(keyValue) } : {}) })
 }
 
-function parseCooldown(value: unknown): { until: number; reason: string; status?: number } | null {
+type PersistedCooldown = { until: number; reason: string; status?: number; keyFp?: string }
+
+function parseCooldown(value: unknown): PersistedCooldown | null {
   try {
     const parsed = JSON.parse(String(value || '{}'))
     const until = Date.parse(String(parsed.until || '')) || Number(parsed.until || 0)
     if (!Number.isFinite(until) || until <= Date.now()) return null
-    return { until, reason: String(parsed.reason || 'cooldown').slice(0, 180), status: Number(parsed.status || 0) || undefined }
+    const keyFp = typeof parsed.keyFp === 'string' && /^[0-9a-f]{10}$/.test(parsed.keyFp) ? parsed.keyFp : undefined
+    return { until, reason: String(parsed.reason || 'cooldown').slice(0, 180), status: Number(parsed.status || 0) || undefined, ...(keyFp ? { keyFp } : {}) }
   } catch {
     return null
   }
+}
+
+// Storage keys stay index-based (admin router-state listing/clearing parses
+// them), but a fingerprinted payload only blocks the key that earned it:
+// replacing a key in the same slot must not inherit the old key's cooldown.
+// Legacy payloads without a fingerprint keep blocking until they expire —
+// we cannot prove which key they belonged to. The fingerprint is a short
+// SHA-256 slice, never the key itself, and is not exposed in snapshots.
+function cooldownForKey(value: unknown, keyValue?: string): PersistedCooldown | null {
+  const parsed = parseCooldown(value)
+  if (parsed?.keyFp && keyValue && parsed.keyFp !== keyHash(keyValue)) return null
+  return parsed
 }
 
 async function loadPersistentCooldowns(): Promise<Record<string, string>> {
@@ -775,28 +790,28 @@ async function loadPersistentCooldowns(): Promise<Record<string, string>> {
   }
 }
 
-function persistentModelCooldown(values: Record<string, string>, provider: string, keyIndex: number, model: string): { until: number; reason: string; status?: number } | null {
-  return parseCooldown(values[persistentCooldownKey(provider, keyIndex, model)])
+function persistentModelCooldown(values: Record<string, string>, provider: string, keyIndex: number, model: string, keyValue?: string): PersistedCooldown | null {
+  return cooldownForKey(values[persistentCooldownKey(provider, keyIndex, model)], keyValue)
 }
 
-function persistentKeyCooldown(values: Record<string, string>, provider: string, keyIndex: number): { until: number; reason: string; status?: number } | null {
-  return parseCooldown(values[persistentCooldownKey(provider, keyIndex)])
+function persistentKeyCooldown(values: Record<string, string>, provider: string, keyIndex: number, keyValue?: string): PersistedCooldown | null {
+  return cooldownForKey(values[persistentCooldownKey(provider, keyIndex)], keyValue)
 }
 
-function persistentCooldown(values: Record<string, string>, provider: string, keyIndex: number, model: string): { until: number; reason: string; status?: number } | null {
-  return persistentModelCooldown(values, provider, keyIndex, model) || persistentKeyCooldown(values, provider, keyIndex)
+function persistentCooldown(values: Record<string, string>, provider: string, keyIndex: number, model: string, keyValue?: string): PersistedCooldown | null {
+  return persistentModelCooldown(values, provider, keyIndex, model, keyValue) || persistentKeyCooldown(values, provider, keyIndex, keyValue)
 }
 
-function isPersistentCooling(values: Record<string, string>, provider: string, keyIndex: number, model: string): boolean {
-  return !!persistentCooldown(values, provider, keyIndex, model)
+function isPersistentCooling(values: Record<string, string>, provider: string, keyIndex: number, model: string, keyValue?: string): boolean {
+  return !!persistentCooldown(values, provider, keyIndex, model, keyValue)
 }
 
 function isPersistentModelDead(values: Record<string, string>, provider: string, model: string): boolean {
   return !!parseCooldown(values[modelDeadKey(provider, model)])
 }
 
-function isPersistentNoBalance(values: Record<string, string>, provider: string, keyIndex: number): boolean {
-  return !!parseCooldown(values[noBalanceKey(provider, keyIndex)])
+function isPersistentNoBalance(values: Record<string, string>, provider: string, keyIndex: number, keyValue?: string): boolean {
+  return !!cooldownForKey(values[noBalanceKey(provider, keyIndex)], keyValue)
 }
 
 async function markPersistentModelDead(provider: string, model: string, reason: string, status?: number, ttlDaysOrMs = 7): Promise<void> {
@@ -808,20 +823,20 @@ async function markPersistentModelDead(provider: string, model: string, reason: 
   }
 }
 
-async function markPersistentNoBalance(provider: string, keyIndex: number, reason: string, status?: number): Promise<void> {
+async function markPersistentNoBalance(provider: string, keyIndex: number, reason: string, status?: number, keyValue?: string): Promise<void> {
   try {
-    await settingStore().write(noBalanceKey(provider, keyIndex), routerStatePayload(24 * 60 * 60 * 1000, reason, status))
+    await settingStore().write(noBalanceKey(provider, keyIndex), routerStatePayload(24 * 60 * 60 * 1000, reason, status, keyValue))
     persistentCooldownCache = null
   } catch {
     // Persistent no-balance state is best-effort.
   }
 }
 
-async function markPersistentCooldown(provider: string, keyIndex: number, model: string | undefined, reason: string, status?: number, minutes?: number): Promise<void> {
+async function markPersistentCooldown(provider: string, keyIndex: number, model: string | undefined, reason: string, status?: number, minutes?: number, keyValue?: string): Promise<void> {
   const fallback = routerCooldownMinutesFallback()
   const ttl = Math.max(1, Math.floor(minutes || fallback))
   const until = Date.now() + ttl * 60 * 1000
-  const payload = JSON.stringify({ until: new Date(until).toISOString(), reason: reason.slice(0, 180), status: status || null })
+  const payload = JSON.stringify({ until: new Date(until).toISOString(), reason: reason.slice(0, 180), status: status || null, ...(keyValue ? { keyFp: keyHash(keyValue) } : {}) })
   try {
     await settingStore().write(persistentCooldownKey(provider, keyIndex, model), payload)
     persistentCooldownCache = null
@@ -1092,7 +1107,7 @@ function highDemandCooldownScope(model: string, message: unknown, status?: numbe
 // explicit balance exhaustion, classified quota scope).
 async function applyTransientModelFailureCooldown(provider: ConcreteProvider, key: string, keyIndex: number, model: string, message: string, status: number | undefined): Promise<void> {
   markModelCooldown(provider, key, model, message, 2, status)
-  await markPersistentCooldown(provider, keyIndex, model, message, status, 2)
+  await markPersistentCooldown(provider, keyIndex, model, message, status, 2, key)
 }
 
 export function __testHighDemandCooldownDecisionForTests(model: string, message: string, status?: number): 'model' | 'key' {
@@ -2373,10 +2388,10 @@ async function discoveryKey(provider: ConcreteProvider, s: Settings): Promise<st
       if (id.startsWith(modelPrefix) && item.until > Date.now()) { memoryModelCooling = true; break }
     }
     if (memoryModelCooling) continue
-    if (persistentKeyCooldown(persistent, provider, index + 1)) continue
-    if (isPersistentNoBalance(persistent, provider, index + 1)) continue
+    if (persistentKeyCooldown(persistent, provider, index + 1, key)) continue
+    if (isPersistentNoBalance(persistent, provider, index + 1, key)) continue
     const persistentPrefix = `${persistentCooldownKey(provider, index + 1)}:`
-    if (Object.entries(persistent).some(([name, value]) => name.startsWith(persistentPrefix) && parseCooldown(value))) continue
+    if (Object.entries(persistent).some(([name, value]) => name.startsWith(persistentPrefix) && cooldownForKey(value, key))) continue
     return key
   }
   return keys[0]
@@ -3702,19 +3717,19 @@ async function handleAlborihiFailure(args: { key: string; keyIndex: number; mode
 
   if (status === 401 && (!code || code === 'invalid_api_key' || code === 'missing_api_key')) {
     markCooldown('ALBORIHI', args.key, reason, 60, status)
-    await markPersistentCooldown('ALBORIHI', args.keyIndex, undefined, reason, status, 60)
+    await markPersistentCooldown('ALBORIHI', args.keyIndex, undefined, reason, status, 60, args.key)
     return 'continue'
   }
 
   if (status === 402 && ['subscription_inactive', 'free_credit_exhausted', 'free_not_eligible'].includes(code)) {
     markCooldown('ALBORIHI', args.key, reason, 24 * 60, status)
-    await markPersistentNoBalance('ALBORIHI', args.keyIndex, reason, status)
+    await markPersistentNoBalance('ALBORIHI', args.keyIndex, reason, status, args.key)
     return 'continue'
   }
 
   if (status === 403 && ['key_pending_approval', 'key_disabled', 'key_expired', 'account_suspended'].includes(code)) {
     markCooldown('ALBORIHI', args.key, reason, 60, status)
-    await markPersistentCooldown('ALBORIHI', args.keyIndex, undefined, reason, status, 60)
+    await markPersistentCooldown('ALBORIHI', args.keyIndex, undefined, reason, status, 60, args.key)
     return 'continue'
   }
 
@@ -3727,11 +3742,11 @@ async function handleAlborihiFailure(args: { key: string; keyIndex: number; mode
     const minutes = retryAfterCooldownMinutes(args.error, 15)
     if (['daily_token_cap', 'plan_quota_exhausted', 'key_budget_exhausted'].includes(code)) {
       markCooldown('ALBORIHI', args.key, reason, 24 * 60, status)
-      await markPersistentNoBalance('ALBORIHI', args.keyIndex, reason, status)
+      await markPersistentNoBalance('ALBORIHI', args.keyIndex, reason, status, args.key)
       return 'continue'
     }
     markCooldown('ALBORIHI', args.key, reason, minutes, status)
-    await markPersistentCooldown('ALBORIHI', args.keyIndex, undefined, reason, status, minutes)
+    await markPersistentCooldown('ALBORIHI', args.keyIndex, undefined, reason, status, minutes, args.key)
     return 'continue'
   }
 
@@ -3768,9 +3783,9 @@ function isAuthOrNoBalanceMemoryCooling(provider: string, key: string): boolean 
   return /AUTH|UNAUTHENTICATED|PERMISSION_DENIED|API_KEY|NO_BALANCE|INSUFFICIENT|BILLING|PAYMENT_REQUIRED/i.test(item.reason)
 }
 
-function isGeminiLivePersistentCooling(values: Record<string, string>, keyIndex: number): boolean {
-  if (persistentModelCooldown(values, 'GEMINI', keyIndex, GEMINI_LIVE_ROUTER_MODEL)) return true
-  const keyCooldown = persistentKeyCooldown(values, 'GEMINI', keyIndex)
+function isGeminiLivePersistentCooling(values: Record<string, string>, keyIndex: number, keyValue?: string): boolean {
+  if (persistentModelCooldown(values, 'GEMINI', keyIndex, GEMINI_LIVE_ROUTER_MODEL, keyValue)) return true
+  const keyCooldown = persistentKeyCooldown(values, 'GEMINI', keyIndex, keyValue)
   if (!keyCooldown) return false
   const status = Number(keyCooldown.status || 0)
   return status === 401 || status === 402 || status === 403
@@ -3781,7 +3796,7 @@ export async function geminiKeysForLive(): Promise<GeminiLiveRouterKey[]> {
   const persistentCooldowns = await loadPersistentCooldowns()
   return providerKeys(s, 'GEMINI')
     .map((key, index) => ({ key, keyIndex: index + 1 }))
-    .filter(({ key, keyIndex }) => !isAuthOrNoBalanceMemoryCooling('GEMINI', key) && !isPersistentNoBalance(persistentCooldowns, 'GEMINI', keyIndex) && !isGeminiLivePersistentCooling(persistentCooldowns, keyIndex))
+    .filter(({ key, keyIndex }) => !isAuthOrNoBalanceMemoryCooling('GEMINI', key) && !isPersistentNoBalance(persistentCooldowns, 'GEMINI', keyIndex, key) && !isGeminiLivePersistentCooling(persistentCooldowns, keyIndex, key))
 }
 
 export function reportGeminiLiveKeySuccess(keyIndex: number, model: string, ms = 0): void {
@@ -3805,7 +3820,7 @@ export async function reportGeminiLiveKeyFailure(keyIndex: number, error: unknow
   if (!key) return
   if (isNoBalanceLike(error)) {
     markCooldown('GEMINI', key, msg, 24 * 60, status)
-    await markPersistentNoBalance('GEMINI', keyIndex, msg, status)
+    await markPersistentNoBalance('GEMINI', keyIndex, msg, status, key)
     return
   }
   if (isQuotaLike(error)) {
@@ -3813,16 +3828,16 @@ export async function reportGeminiLiveKeyFailure(keyIndex: number, error: unknow
     const minutes = rateLimitCooldownMinutes(error, msg, model)
     if (scope === 'model') {
       markModelCooldown('GEMINI', key, model, msg, minutes, status)
-      await markPersistentCooldown('GEMINI', keyIndex, model, msg, status, minutes)
+      await markPersistentCooldown('GEMINI', keyIndex, model, msg, status, minutes, key)
     } else {
       markCooldown('GEMINI', key, msg, minutes, status)
-      await markPersistentCooldown('GEMINI', keyIndex, undefined, msg, status, minutes)
+      await markPersistentCooldown('GEMINI', keyIndex, undefined, msg, status, minutes, key)
     }
     return
   }
   if (isAuthLike(error)) {
     markCooldown('GEMINI', key, msg, 60, status)
-    await markPersistentCooldown('GEMINI', keyIndex, GEMINI_LIVE_ROUTER_MODEL, msg, status, 60)
+    await markPersistentCooldown('GEMINI', keyIndex, GEMINI_LIVE_ROUTER_MODEL, msg, status, 60, key)
   }
 }
 
@@ -4312,9 +4327,9 @@ async function resolveUsableStickyModel(args: {
   const keyIndex = keys.indexOf(sticky.key) + 1
   if (keyIndex <= 0) return { sticky: null, deleteSticky: false }
   if (isPersistentModelDead(args.persistentCooldowns, sticky.provider, sticky.model)) return { sticky: null, deleteSticky: true }
-  if (isPersistentNoBalance(args.persistentCooldowns, sticky.provider, keyIndex)) return { sticky: null, deleteSticky: true }
+  if (isPersistentNoBalance(args.persistentCooldowns, sticky.provider, keyIndex, sticky.key)) return { sticky: null, deleteSticky: true }
   if (activeMemoryCooldown(sticky.provider, sticky.key) || activeMemoryModelCooldown(sticky.provider, sticky.key, sticky.model)) return { sticky: null, deleteSticky: false }
-  if (persistentKeyCooldown(args.persistentCooldowns, sticky.provider, keyIndex) || persistentModelCooldown(args.persistentCooldowns, sticky.provider, keyIndex, sticky.model)) return { sticky: null, deleteSticky: false }
+  if (persistentKeyCooldown(args.persistentCooldowns, sticky.provider, keyIndex, sticky.key) || persistentModelCooldown(args.persistentCooldowns, sticky.provider, keyIndex, sticky.model, sticky.key)) return { sticky: null, deleteSticky: false }
   if (sticky.provider === 'OPENAI_COMPAT' && args.s.openaiCompatTier === 'PAID' && !(await paidBudgetAvailable(args.s, args.estimatedPaidCost))) return { sticky: null, deleteSticky: true }
 
   const providerPreferredModels = args.preferredModels.filter((item) => item.provider === sticky.provider).map((item) => item.model)
@@ -4879,7 +4894,10 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   for (const batch of batches) {
     const { provider } = batch
     const autoPaid = batch.tier === 'paid'
-    const paidCall = autoResolution.autoOverride && (autoPaid || (provider === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID'))
+    // Known-paid calls are budget-gated in manual mode too: the admin's
+    // chosen order stands, but a full daily/monthly cap (or paid OFF)
+    // must mean zero provider calls, and spend is reserved before calling.
+    const paidCall = autoPaid || (provider === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID')
     if (paidCall) {
       if (paidAvailable == null) paidAvailable = await paidBudgetAvailable(s, estimatedPaidCost, autoPaid)
       if (!paidAvailable) {
@@ -4957,20 +4975,20 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       const rememberCooldown = (cooldown: { until: number; status?: number; reason: string } | null | undefined) => {
         if (!cooldown || (!autoResolution.autoOverride && !effectiveOpts.skipAutoSelection)) return
         const state = failureState(cooldown.status, cooldown.reason) || 'UNAVAILABLE'
-        failures.push({ ...verdict(state, 'task'), until: cooldown.until })
+        failures.push({ ...verdict(state, 'task', Date.now(), undefined, undefined, { status: cooldown.status, detail: cooldown.reason }), until: cooldown.until })
       }
       for (const key of candidateKeys(provider, s)) {
         const currentKey = stickyKeyQueue ? (stickyKeyQueue.shift() || key) : key
         const keyIndex = Math.max(1, providerKeys(s, provider).indexOf(currentKey) + 1)
-        const persistedKeyCooldown = persistentKeyCooldown(persistentCooldowns, provider, keyIndex)
+        const persistedKeyCooldown = persistentKeyCooldown(persistentCooldowns, provider, keyIndex, currentKey)
         const autoKeyModel = (autoResolution.autoOverride || effectiveOpts.skipAutoSelection) && providerKeys(s, provider).length > 1
           ? `auto-subscription:${keyHashForRateLimit(currentKey)}:${model}` : undefined
-        const persistedModelCooldown = persistentModelCooldown(persistentCooldowns, provider, keyIndex, model)
-          || (autoKeyModel ? persistentModelCooldown(persistentCooldowns, provider, keyIndex, autoKeyModel) : undefined)
+        const persistedModelCooldown = persistentModelCooldown(persistentCooldowns, provider, keyIndex, model, currentKey)
+          || (autoKeyModel ? persistentModelCooldown(persistentCooldowns, provider, keyIndex, autoKeyModel, currentKey) : undefined)
         const memoryKeyCooldown = activeMemoryCooldown(provider, currentKey)
         const memoryModelCooldown = activeMemoryModelCooldown(provider, currentKey, model)
           || (autoKeyModel ? activeMemoryModelCooldown(provider, currentKey, autoKeyModel) : undefined)
-        if (isPersistentNoBalance(persistentCooldowns, provider, keyIndex)) {
+        if (isPersistentNoBalance(persistentCooldowns, provider, keyIndex, currentKey)) {
           noteNoCandidate(provider, model, 'NO_BALANCE')
           noteSkip(provider, model, 'NO_BALANCE')
           continue
@@ -5110,14 +5128,14 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             const state = autoState
             if (state) {
               const retry = state === 'QUOTA' ? rateLimitCooldownMinutes(e, msg, model) * 60_000 : undefined
-              failures.push(verdict(state, 'task', Date.now(), retry))
+              failures.push(verdict(state, 'task', Date.now(), retry, undefined, { status, detail: msg }))
             }
             // A provider can return 403 for an upgrade. Never cool the whole
             // key for a model subscription; allow a sibling immediately.
             if (state === 'PAYMENT_REQUIRED') {
               if (autoKeyModel) {
                 markModelCooldown(provider, currentKey, autoKeyModel, state, 360, status)
-                await markPersistentCooldown(provider, keyIndex, autoKeyModel, state, status, 360)
+                await markPersistentCooldown(provider, keyIndex, autoKeyModel, state, status, 360, currentKey)
               }
               continue
             }
@@ -5171,7 +5189,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
               break
             }
             markCooldown(provider, currentKey, msg, 24 * 60, status)
-            await markPersistentNoBalance(provider, keyIndex, msg, status)
+            await markPersistentNoBalance(provider, keyIndex, msg, status, currentKey)
             continue
           }
           if (isHighDemandLike(e)) {
@@ -5180,7 +5198,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
               await applyTransientModelFailureCooldown(provider, currentKey, keyIndex, model, msg, status)
             } else {
               markCooldown(provider, currentKey, msg, 1, status)
-              await markPersistentCooldown(provider, keyIndex, undefined, msg, status, 1)
+              await markPersistentCooldown(provider, keyIndex, undefined, msg, status, 1, currentKey)
             }
             break
           }
@@ -5195,19 +5213,19 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             const minutes = rateLimitCooldownMinutes(e, msg, model)
             if (scope === 'key') {
               markCooldown(provider, currentKey, msg, minutes, status)
-              await markPersistentCooldown(provider, keyIndex, undefined, msg, status, minutes)
+              await markPersistentCooldown(provider, keyIndex, undefined, msg, status, minutes, currentKey)
             } else {
               markModelCooldown(provider, currentKey, model, msg, minutes, status)
-              await markPersistentCooldown(provider, keyIndex, model, msg, status, minutes)
+              await markPersistentCooldown(provider, keyIndex, model, msg, status, minutes, currentKey)
               if (!autoResolution.autoOverride && !effectiveOpts.skipAutoSelection && shouldEscalateModelRateLimit(provider, currentKey, model, msg)) {
                 markCooldown(provider, currentKey, msg, minutes, status)
-                await markPersistentCooldown(provider, keyIndex, undefined, msg, status, minutes)
+                await markPersistentCooldown(provider, keyIndex, undefined, msg, status, minutes, currentKey)
               }
             }
           }
           if (isAuthLike(e)) {
             markCooldown(provider, currentKey, msg, 60, status)
-            await markPersistentCooldown(provider, keyIndex, model, msg, status, 60)
+            await markPersistentCooldown(provider, keyIndex, model, msg, status, 60, currentKey)
           }
         }
       }
