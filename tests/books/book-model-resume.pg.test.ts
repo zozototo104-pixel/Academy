@@ -37,7 +37,7 @@ pgTest('same book job resumes the pending chunk after both manual and scheduled 
     if (label === 'B' && calls.length < 4) throw error
     return '{"items":[]}'
   } }))
-  const program = await db.program.create({ data: { slug: 'book-' + crypto.randomUUID(), titleAr: 'اختبار', description: passage } })
+  const program = await db.program.create({ data: { slug: 'book-' + crypto.randomUUID(), category: 'DIPLOMA', titleAr: 'اختبار', description: passage } })
   const programId = program.id
   const book = await db.book.create({ data: { programId, title: 'اختبار الاستئناف' } })
   const bookId = book.id
