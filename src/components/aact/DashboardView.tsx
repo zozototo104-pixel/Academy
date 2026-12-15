@@ -527,6 +527,7 @@ export function DashboardView() {
   const notifMarkTimerRef = useRef<number | null>(null)
   const [serviceDeliverables, setServiceDeliverables] = useState<ServiceDeliverableRow[]>([])
   const [serviceDeliverablesLoading, setServiceDeliverablesLoading] = useState(true)
+  const [researchInvoice, setResearchInvoice] = useState<string | undefined>()
   const [dashboardTab, setDashboardTab] = useState('programs')
   const [adminMessagesAdmissionId, setAdminMessagesAdmissionId] = useState<string | null>(null)
   const [lectureAvailability, setLectureAvailability] = useState<{ programId?: string; visible: boolean } | null>(null)
@@ -1096,6 +1097,7 @@ export function DashboardView() {
   }
 
   const selectDashboardTab = (tab: string) => {
+    if (tab !== 'payments') setResearchInvoice(undefined)
     setDashboardTab(tab === 'thesis' && !showResearchTab ? 'programs' : tab)
     scrollToDashboardContent()
   }
@@ -1103,8 +1105,8 @@ export function DashboardView() {
   // Clicking an admin-message notification opens that admin conversation and marks
   // the notification read. Other notification types keep their current behavior.
   const openAdminMessageNotification = (n: any) => {
-    if (n.type !== 'ADMIN_MESSAGE') return
-    const admissionId = String(n.link || '').replace('admin-messages:', '')
+    if (n.type !== 'ADMIN_MESSAGE' && !/^\/?admin-messages:/i.test(String(n.link || '').trim())) return
+    const admissionId = String(n.link || '').trim().replace(/^\/?admin-messages:/i, '')
     if (!admissionId) return
     api('/api/notifications', { method: 'PATCH', body: JSON.stringify({ id: n.id }) }).catch(() => {})
     setAdminMessagesAdmissionId(admissionId)
@@ -1114,7 +1116,7 @@ export function DashboardView() {
   // كبس أي إشعار في التبويب: رسائل الإدارة تفتح محادثتها (السلوك القائم)، وغيرها
   // يُعلَّم مقروءاً وينقل مباشرة لتبويبه أو صفحته الفعلية.
   const openNotificationItem = (n: any) => {
-    if (n.type === 'ADMIN_MESSAGE' || String(n.link || '').trim().startsWith('admin-messages:')) {
+    if (n.type === 'ADMIN_MESSAGE' || /^\/?admin-messages:/i.test(String(n.link || '').trim())) {
       openAdminMessageNotification(n)
       return
     }
@@ -2513,7 +2515,7 @@ export function DashboardView() {
             </TabsContent>
 
             <TabsContent value="payments" className="mt-6">
-              {dashboardTab === 'payments' ? <PaymentsTab /> : null}
+              {dashboardTab === 'payments' ? <PaymentsTab requestedInvoice={researchInvoice} /> : null}
             </TabsContent>
 
             <TabsContent value="deliverables" className="mt-6">
@@ -2621,7 +2623,7 @@ export function DashboardView() {
 
             <TabsContent value="researcher" className="mt-6">
               {dashboardTab === 'researcher' ? (
-                <ResearcherPortalTab onOpenPayments={() => selectDashboardTab('payments')} />
+                <ResearcherPortalTab onOpenPayments={(invoice) => { setResearchInvoice(invoice); selectDashboardTab('payments') }} />
               ) : null}
             </TabsContent>
           </Tabs>

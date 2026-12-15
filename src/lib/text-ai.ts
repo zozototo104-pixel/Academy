@@ -4823,6 +4823,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     userId: effectiveOpts.userId,
     estimatedCostCents: estimateAiCostCents(estimatedInputTokens, estimatedOutputTokens),
   })
+  let probeFailure: Readiness | undefined
   let paidAvailable: boolean | null = null
   let skippedCooldownUntil: number | null = null
   let onlySameFamilyModelsExcluded = false
@@ -4928,7 +4929,12 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           : null
       }
       let countedSlot = false
-      let failedReadiness: Readiness | undefined
+      const failures: Readiness[] = []
+      const rememberCooldown = (cooldown: { until: number; status?: number; reason: string } | null | undefined) => {
+        if (!cooldown || (!autoResolution.autoOverride && !effectiveOpts.skipAutoSelection)) return
+        const state = failureState(cooldown.status, cooldown.reason) || 'UNAVAILABLE'
+        failures.push({ ...verdict(state, 'task'), until: cooldown.until })
+      }
       for (const key of candidateKeys(provider, s)) {
         const currentKey = stickyKeyQueue ? (stickyKeyQueue.shift() || key) : key
         const keyIndex = Math.max(1, providerKeys(s, provider).indexOf(currentKey) + 1)
@@ -4947,6 +4953,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         }
         if (memoryKeyCooldown || persistedKeyCooldown) {
           const cooldown = persistedKeyCooldown || memoryKeyCooldown
+          rememberCooldown(cooldown)
           if (cooldown) skippedCooldownUntil = skippedCooldownUntil == null ? cooldown.until : Math.min(skippedCooldownUntil, cooldown.until)
           noteNoCandidate(provider, model, `COOLDOWN(key)(${new Date((cooldown?.until || Date.now())).toISOString()})`)
           noteSkip(provider, model, 'COOLDOWN_KEY')
@@ -4954,6 +4961,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         }
         if (memoryModelCooldown || persistedModelCooldown) {
           const cooldown = persistedModelCooldown || memoryModelCooldown
+          rememberCooldown(cooldown)
           if (cooldown) skippedCooldownUntil = skippedCooldownUntil == null ? cooldown.until : Math.min(skippedCooldownUntil, cooldown.until)
           noteNoCandidate(provider, model, `COOLDOWN(model)(${new Date((cooldown?.until || Date.now())).toISOString()})`)
           noteSkip(provider, model, 'COOLDOWN_MODEL')
@@ -5066,9 +5074,9 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           }
           if (autoResolution.autoOverride || effectiveOpts.skipAutoSelection) {
             const state = autoState
-            if (state && autoResolution.autoOverride) {
+            if (state) {
               const retry = state === 'QUOTA' ? rateLimitCooldownMinutes(e, msg, model) * 60_000 : undefined
-              failedReadiness = verdict(state, 'task', Date.now(), retry)
+              failures.push(verdict(state, 'task', Date.now(), retry))
             }
             // A provider can return 403 for an upgrade. Never cool the whole
             // key for a model subscription; allow a sibling immediately.
@@ -5171,7 +5179,11 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       }
       // Only after exhausting the keys for this model. A later working key
       // returns above and must never inherit the previous key's failure.
-      if (failedReadiness) {
+      // A shorter quota wait on one key wins over a subscription block
+      // on another, independent of key order. Keep per-key cooldowns.
+      const failedReadiness = failures.sort((a, b) => a.until - b.until)[0]
+      if (effectiveOpts.skipAutoSelection && failedReadiness) probeFailure = failedReadiness
+      if (autoResolution.autoOverride && failedReadiness) {
         waiting.push(failedReadiness)
         await saveVerdict(settingStore(), { provider, model }, failedReadiness)
       }
@@ -5181,6 +5193,10 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   logRouterSummary(attempts, false)
   if (effectiveOpts.skipAutoSelection && attempts.length) {
     const last = attempts[attempts.length - 1]
+    if (probeFailure) {
+      const status = { PAYMENT_REQUIRED: 402, QUOTA: 429, UNAVAILABLE: 503, READY: 200 }[probeFailure.state]
+      throw Object.assign(new Error(probeFailure.state), { status })
+    }
     throw Object.assign(new Error(last.error || 'PROBE_FAILED'), { status: last.status })
   }
   if (Number.isFinite(effectiveOpts.deadlineMs || NaN) && Date.now() >= Number(effectiveOpts.deadlineMs)) throw deadlineExceeded()

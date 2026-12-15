@@ -263,6 +263,21 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     const receiptNo = opts.receiptNo || payment?.receiptNo || ''
     const amountDollars = opts.amountDollars ?? (payment ? paymentAmountDollars(payment) : 0)
     const amountLabel = amountDollars.toFixed(2)
+    if (payment && ['SERVICE_FEE', 'RESEARCHER_RENEWAL', 'RESEARCH_PEER_REVIEW'].includes(payment.purpose)) {
+      const research = await import('@/lib/academic-research')
+      if (await research.isAcademicResearcherAdmission(tx, app)) {
+        if (payment.purpose === 'SERVICE_FEE') {
+          await research.activateAcademicResearcherFromAdmission(db, app.id, opts.actor || null)
+        }
+        if (receiptNo && !opts.resume) {
+          await notify(linkedUserId, 'PAYMENT', 'تم استلام دفعتك بنجاح',
+            `سُددت فاتورة «${payment.description}» بمبلغ ${amountLabel}$ — رقم الإيصال ${receiptNo}.`,
+            '/?view=dashboard&tab=payments')
+          if (app.email) await emailPaymentReceipt(app.email, app.fullName, payment.invoiceNo, payment.description, amountDollars, receiptNo)
+        }
+        return { admissionId: app.id, userId: linkedUserId, allSettled, feeSettled, tuitionSettled, finalRegistration: false }
+      }
+    }
     const tuitionPlan = await getAdmissionTuitionPlan(app.id)
     const installmentActivationReady =
       tuitionPlan?.appealStatus === 'APPROVED' &&
@@ -342,13 +357,7 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
           )
         }
         await audit(opts.actor || null, 'SERVICE_READY_FOR_DELIVERY', 'AdmissionApplication', app.id, `${app.reference} — خدمة مدفوعة وجاهزة للتسليم`)
-        const { activateAcademicResearcherFromAdmission } = await import('@/lib/academic-research')
-        await activateAcademicResearcherFromAdmission(db, app.id, opts.actor || null)
       }
-    }
-    if (payment && payment.purpose === 'SERVICE_FEE' && opts.resume) {
-      const { activateAcademicResearcherFromAdmission } = await import('@/lib/academic-research')
-      await activateAcademicResearcherFromAdmission(db, app.id, opts.actor || null)
     }
     if (finalRegistration && transitioned && linkedUserId) {
       await notify(

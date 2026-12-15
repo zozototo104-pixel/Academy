@@ -208,7 +208,7 @@ async function openAuthenticatedPdf(path: string, filename: string, onError: (me
   }
 }
 
-export function PaymentsTab() {
+export function PaymentsTab({ requestedInvoice }: { requestedInvoice?: string } = {}) {
   const { toast } = useToast()
   const [payments, setPayments] = useState<Payment[]>([])
   const [tuitionPlans, setTuitionPlans] = useState<TuitionPlan[]>([])
@@ -233,7 +233,7 @@ export function PaymentsTab() {
   const [verifyingUsdt, setVerifyingUsdt] = useState<string | null>(null)
   const [uploadingProof, setUploadingProof] = useState<string | null>(null)
   const [pdfBusy, setPdfBusy] = useState<string | null>(null)
-  const [initialInvoiceNo, setInitialInvoiceNo] = useState<string | null>(null)
+  const [initialInvoiceNo, setInitialInvoiceNo] = useState<string | null>(requestedInvoice || null)
   const [autoOpenedInvoiceNo, setAutoOpenedInvoiceNo] = useState<string | null>(null)
   const initialWaiverModeRef = useRef(false)
 
@@ -261,7 +261,7 @@ export function PaymentsTab() {
     const q = new URLSearchParams(window.location.search)
     initialWaiverModeRef.current = q.get('waiver') === '1'
     const invoice = q.get('invoice')
-    if (invoice) setInitialInvoiceNo(invoice)
+    if (invoice) setInitialInvoiceNo(current => current || invoice)
     const paid = q.get('paid')
     if (paid) {
       api<{ ok: boolean; status: string; receiptNo?: string; note?: string }>(`/api/payments/verify-session?invoiceNo=${encodeURIComponent(paid)}`)

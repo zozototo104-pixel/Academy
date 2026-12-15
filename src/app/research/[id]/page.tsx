@@ -42,6 +42,7 @@ async function fetchPublishedPaper(idOrSerial: string) {
       },
     },
   })
+  if (submission && submission.journalIssue?.status !== 'PUBLISHED') submission.journalIssue = null
   return submission
 }
 

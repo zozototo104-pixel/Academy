@@ -794,3 +794,26 @@ for (const status of [402, 403]) test('mixed catalog keeps free sibling on the s
   expect([...values.keys()].some(k => k.startsWith('AI_NO_BALANCE:') || k === 'AI_COOLDOWN:GROQ:1')).toBe(false)
   expect([...values].filter(([k]) => k.startsWith('AI_PAID_SPEND:')).map(([,v]) => Number(v))).toEqual([0, 0])
 })
+
+for (const sequence of [[429, 402], [402, 429]]) test('key order does not extend the next retry ' + sequence.join('/'), async () => {
+  configureTwoProviders()
+  process.env.GROQ_API_KEY = 'gsk-test-one,gsk-test-two'
+  const model = 'llama-3.3-70b-versatile'
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider: 'GROQ', model, score: 1 }]))
+  let calls = 0
+  globalThis.fetch = mock(async () => {
+    const status = sequence[calls++]
+    return jsonResponse({ error: { message: status === 402 ? 'model requires a subscription' : 'per model rate limit' } }, status)
+  }) as any
+  const req = { system: 'test', history: [{ role: 'user' as const, text: 'hi' }], purpose: 'CHAT' as const }
+  for (let i = 0; i < 2; i++) {
+    let code: string | undefined
+    try { await textAi.textAiCompleteJson(req) } catch (e: any) { code = e.code }
+    expect(code).toBe('AI_AUTO_MODELS_COOLING_DOWN')
+  }
+  expect(calls).toBe(2)
+  const row = JSON.parse(values.get('AI_AUTO_READINESS:GROQ:' + model) || '{}')
+  expect(row.state).toBe('QUOTA')
+  expect(row.until - row.at).toBe(120000)
+})

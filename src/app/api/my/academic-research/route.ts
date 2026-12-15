@@ -6,6 +6,8 @@ import { createPaymentWithInvoiceNo } from '@/lib/settings'
 import { storeFileBuffer } from '@/lib/storage'
 import {
   ACADEMIC_RESEARCHER_SLUG,
+  applyResearcherRenewalTx,
+  finishResearcherRenewal,
   effectiveResearcherStatus,
   getAcademicResearchRules,
   isResearcherAccreditationActive,
@@ -186,6 +188,9 @@ export async function POST(req: NextRequest) {
           if (!fresh || fresh.status === 'DELETED') {
             return { error: 'ملف الباحث غير متاح', status: 404 as const }
           }
+          if (fresh.expiresAt.getTime() !== profile.expiresAt.getTime()) {
+            return { error: 'تغيّرت صلاحية الاعتماد أثناء الطلب. حدّث الصفحة.', status: 409 as const }
+          }
           const eff = effectiveResearcherStatus(fresh)
           if (eff === 'REVOKED') {
             return { error: 'تم إلغاء اعتمادك من الإدارة ولا يمكن تجديده ذاتياً', status: 403 as const }
@@ -223,7 +228,9 @@ export async function POST(req: NextRequest) {
               where: { id: fresh.id },
               data: { renewalPaymentId: createdFree.id },
             })
-            return { ok: true as const, invoice: createdFree, reused: false, freeRenewed: true, profileId: fresh.id }
+            const renewal = await applyResearcherRenewalTx(tx, createdFree.id, rules.annualValidityMonths, { id: user.id, name: user.name || 'Researcher' })
+            if (!renewal?.newlyRenewed) throw new Error('RENEWAL_NOT_APPLIED')
+            return { ok: true as const, invoice: createdFree, reused: false, freeRenewed: true as const, profileId: fresh.id, renewal }
           }
 
           const createdInv = await createPaymentWithInvoiceNo({
@@ -251,9 +258,8 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: renewalResult.error }, { status: renewalResult.status })
         }
 
-        if (renewalResult.freeRenewed) {
-          const { renewAcademicResearcherAfterPayment } = await import('@/lib/academic-research')
-          await renewAcademicResearcherAfterPayment(db, renewalResult.invoice.id, { id: user.id, name: user.name })
+        if ('renewal' in renewalResult && renewalResult.renewal) {
+          await finishResearcherRenewal(renewalResult.renewal)
         }
         if (!renewalResult.reused) {
           await audit({ id: user.id, name: user.name }, 'RESEARCHER_RENEWAL_REQUESTED', 'AcademicResearcherProfile', renewalResult.profileId, `فاتورة ${renewalResult.invoice.invoiceNo} (${renewalResult.invoice.amount}$)`)

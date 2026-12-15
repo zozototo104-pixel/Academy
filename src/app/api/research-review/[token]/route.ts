@@ -219,6 +219,7 @@ export async function POST(req: NextRequest, ctx: RouteContext) {
       if (!freshSub || freshSub.status === 'DELETED') {
         return { error: 'البحث لم يعد متاحاً', status: 404 as const }
       }
+      if (freshSub.status === 'REJECTED') return { error: 'أُغلق التحكيم لهذا البحث', status: 409 as const }
       if (freshSub.status === 'PUBLISHED') {
         return { error: 'تم نشر هذا البحث مسبقاً', status: 409 as const }
       }
@@ -229,7 +230,7 @@ export async function POST(req: NextRequest, ctx: RouteContext) {
         return { error: 'تغيّرت نسخة ملف البحث أثناء المراجعة؛ يرجى طلب دعوة تحكيم جديدة للنسخة الحالية', status: 409 as const }
       }
       const updated = await tx.academicResearchReviewAssignment.updateMany({
-        where: { id: assignment.id, status: 'PENDING' },
+        where: { id: assignment.id, status: 'PENDING', expiresAt: { gt: new Date() } },
         data: {
           status: 'SUBMITTED',
           verdict,

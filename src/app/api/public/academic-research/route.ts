@@ -103,6 +103,7 @@ export async function GET(req: NextRequest) {
         if (bumped) viewsCount = bumped.viewsCount
       }
 
+      if (submission.journalIssue?.status !== 'PUBLISHED') submission.journalIssue = null
       const paperSlug = submission.paperSerial || submission.id
       const paperUrl = `${origin}/research/${encodeURIComponent(paperSlug)}`
       const citations = buildAcademicCitations({
@@ -166,7 +167,7 @@ export async function GET(req: NextRequest) {
               id: true, paperSerial: true, track: true, title: true, titleEn: true, abstract: true, keywords: true,
               specialization: true, fileName: true, mimeType: true, size: true, revisionNumber: true,
               committeeNames: true, publishedAt: true, createdAt: true, viewsCount: true, downloadsCount: true,
-              journalIssue: { select: { id: true, volumeNumber: true, issueNumber: true, year: true, titleAr: true } },
+              journalIssue: { select: { id: true, volumeNumber: true, issueNumber: true, year: true, titleAr: true, status: true } },
             },
           },
         },
@@ -193,6 +194,7 @@ export async function GET(req: NextRequest) {
           certificateSerial: profile.certificate?.valid ? profile.certificate.serial : null,
         },
         submissions: profile.submissions.map((s) => {
+          if (s.journalIssue?.status !== 'PUBLISHED') s.journalIssue = null
           const paperSlug = s.paperSerial || s.id
           return {
             ...s,
@@ -224,7 +226,7 @@ export async function GET(req: NextRequest) {
           status: 'PUBLISHED',
           researcher: { status: { notIn: ['REVOKED', 'DELETED'] }, deletedAt: null, revokedAt: null },
           ...(specialization ? { specialization: { contains: specialization, mode: 'insensitive' } } : {}),
-          ...(journalIssueId ? { journalIssueId } : {}),
+          ...(journalIssueId ? { journalIssueId, journalIssue: { status: 'PUBLISHED' } } : {}),
           ...(yearFilter ? {
             publishedAt: {
               gte: new Date(Date.UTC(yearFilter, 0, 1)),
@@ -284,6 +286,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       submissions: submissions.map((s) => {
+        if (s.journalIssue?.status !== 'PUBLISHED') s.journalIssue = null
         const paperSlug = s.paperSerial || s.id
         return {
           id: s.id,

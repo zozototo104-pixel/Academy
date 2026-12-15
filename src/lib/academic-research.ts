@@ -156,7 +156,9 @@ export function generateReviewToken(): { rawToken: string; tokenHash: string } {
 
 export function addMonthsSafe(base: Date, months: number): Date {
   const next = new Date(base.getTime())
-  next.setMonth(next.getMonth() + Math.max(1, Math.round(months)))
+  const day = next.getUTCDate()
+  next.setUTCMonth(next.getUTCMonth() + Math.max(1, Math.round(months)) + 1, 0)
+  next.setUTCDate(Math.min(day, next.getUTCDate()))
   return next
 }
 
@@ -280,7 +282,7 @@ export async function isAcademicResearcherAdmission(
 ): Promise<boolean> {
   if (admission.programId) {
     const prog = await client.program.findUnique({ where: { id: admission.programId }, select: { slug: true } })
-    if (prog?.slug === ACADEMIC_RESEARCHER_SLUG) return true
+    return prog?.slug === ACADEMIC_RESEARCHER_SLUG
   }
   return String(admission.program || '').includes('الباحث الأكاديمي')
 }
@@ -295,7 +297,7 @@ export async function activateAcademicResearcherFromAdmission(
     include: { programRef: { select: { id: true, slug: true, titleAr: true, titleEn: true } } },
   })
   if (!app) return null
-  const isResearcher = app.programRef?.slug === ACADEMIC_RESEARCHER_SLUG || String(app.program || '').includes('الباحث الأكاديمي')
+  const isResearcher = app.programId ? app.programRef?.slug === ACADEMIC_RESEARCHER_SLUG : String(app.program || '').includes('الباحث الأكاديمي')
   if (!isResearcher) return null
 
   let userId = app.userId
@@ -312,14 +314,17 @@ export async function activateAcademicResearcherFromAdmission(
   const now = new Date()
 
   const result = await client.$transaction(async (tx) => {
+    // Serialize initial activation, including the case with no profile yet.
+    await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`
+    await tx.$queryRaw`SELECT id FROM "AcademicResearcherProfile" WHERE "userId" = ${userId} FOR UPDATE`
     const existing = await tx.academicResearcherProfile.findUnique({
       where: { userId },
       include: { certificate: true },
     })
 
     if (existing) {
-      // Idempotent if already activated for this exact admission and active
-      if (existing.admissionId === app.id && existing.status === 'ACTIVE' && existing.expiresAt > now) {
+      // Settlement replay must never renew or restore a previous accreditation.
+      if (existing.admissionId === app.id || app.createdAt <= existing.accreditedAt) {
         return { profile: existing, certificate: existing.certificate, newlyActivated: false }
       }
       const nextExpiry = addMonthsSafe(existing.expiresAt > now ? existing.expiresAt : now, rules.annualValidityMonths)
@@ -357,6 +362,9 @@ export async function activateAcademicResearcherFromAdmission(
           country: app.country || existing.country,
           status: 'ACTIVE',
           accreditedAt: now,
+          renewalPaymentId: null,
+          renewalReminder30dSentAt: null,
+          renewalReminder7dSentAt: null,
           expiresAt: nextExpiry,
           revokedAt: null,
           revokedReason: null,
@@ -492,6 +500,7 @@ export type PeerReviewReadinessCode =
   | 'CURRENT_VERSION_REVIEW_INCOMPLETE'
   | 'CURRENT_VERSION_NOT_APPROVED'
   | 'READY_TO_PUBLISH'
+  | 'DECISION_CLOSED'
 
 export interface PeerReviewReadiness {
   canPublish: boolean
@@ -593,6 +602,10 @@ export function evaluatePeerReviewReadiness(
       code: 'AWAITING_REVISION',
       reason: 'البحث بانتظار رفع النسخة المعدّلة من الباحث وإعادة تحكيمها قبل النشر',
     }
+  }
+
+  if (!['IN_REVIEW', 'SUBMITTED'].includes(submission.status)) {
+    return { ...base, canPublish: false, code: 'DECISION_CLOSED', reason: 'حالة البحث لا تسمح باعتماد النشر' }
   }
 
   if (currentActive.length === 0) {
@@ -762,81 +775,91 @@ export async function renewAcademicResearcherAfterPayment(
   actor?: { id?: string | null; name: string } | null,
 ) {
   const rules = await getAcademicResearchRules(client)
+  const renewed = await client.$transaction(tx => applyResearcherRenewalTx(tx, paymentId, rules.annualValidityMonths, actor))
+  return finishResearcherRenewal(renewed)
+}
+
+export async function applyResearcherRenewalTx(
+  tx: Prisma.TransactionClient,
+  paymentId: string,
+  annualValidityMonths: number,
+  actor?: { id?: string | null; name: string } | null,
+) {
   const now = new Date()
+  await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${paymentId} FOR UPDATE`
+  const payment = await tx.payment.findUnique({ where: { id: paymentId } })
+  if (!payment || !payment.userId) return null
+  if (payment.purpose !== 'RESEARCHER_RENEWAL') return null
+  if (!['PAID', 'WAIVED'].includes(payment.status)) return null
 
-  const renewed = await client.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${paymentId} FOR UPDATE`
-    const payment = await tx.payment.findUnique({ where: { id: paymentId } })
-    if (!payment || !payment.userId) return null
-    if (payment.purpose !== 'RESEARCHER_RENEWAL') return null
-    if (!['PAID', 'WAIVED'].includes(payment.status)) return null
-
-    const profile = await tx.academicResearcherProfile.findUnique({
-      where: { userId: payment.userId },
-      include: { user: { select: { email: true } } },
-    })
-    if (!profile || profile.status === 'DELETED' || profile.status === 'REVOKED') return null
-    await tx.$queryRaw`SELECT id FROM "AcademicResearcherProfile" WHERE id = ${profile.id} FOR UPDATE`
-    const fresh = await tx.academicResearcherProfile.findUnique({ where: { id: profile.id } })
-    if (!fresh || fresh.status === 'DELETED' || fresh.status === 'REVOKED') return null
-
-    // Atomic single-use claim on this payment inside the exact same DB transaction as the extension.
-    const claimKey = `RESEARCHER_RENEWAL_CONSUMED:${payment.id}`
-    const claimed = await tx.$queryRaw<Array<{ key: string }>>`
-      INSERT INTO "Setting" ("key", "value", "updatedAt")
-      VALUES (${claimKey}, ${JSON.stringify({ profileId: fresh.id, invoiceNo: payment.invoiceNo, consumedAt: now.toISOString() })}, ${now})
-      ON CONFLICT ("key") DO NOTHING
-      RETURNING "key"
-    `
-    if (claimed.length === 0) {
-      return { profile: fresh, email: profile.user.email, invoiceNo: payment.invoiceNo, newlyRenewed: false }
-    }
-
-    // Legacy compatibility guard for renewals recorded before the Setting claim existed.
-    const alreadyLogged = await tx.auditLog.findFirst({
-      where: {
-        action: 'RESEARCHER_SELF_RENEWAL_COMPLETED',
-        entityId: fresh.id,
-        details: { contains: payment.invoiceNo },
-      },
-      select: { id: true },
-    })
-    if (alreadyLogged) {
-      return { profile: fresh, email: profile.user.email, invoiceNo: payment.invoiceNo, newlyRenewed: false }
-    }
-
-    const baseDate = fresh.expiresAt > now ? fresh.expiresAt : now
-    const nextExpiry = addMonthsSafe(baseDate, rules.annualValidityMonths)
-    const updated = await tx.academicResearcherProfile.update({
-      where: { id: fresh.id },
-      data: {
-        status: 'ACTIVE',
-        expiresAt: nextExpiry,
-        renewalReminder30dSentAt: null,
-        renewalReminder7dSentAt: null,
-        renewalPaymentId: fresh.renewalPaymentId === payment.id ? null : fresh.renewalPaymentId,
-      },
-    })
-    if (fresh.certificateId) {
-      await tx.certificate.update({
-        where: { id: fresh.certificateId },
-        data: { valid: true, revokedAt: null, revokedReason: null, revokedById: null },
-      })
-    }
-    const nextStr = nextExpiry.toISOString().slice(0, 10)
-    await tx.auditLog.create({
-      data: {
-        actorId: actor?.id || null,
-        actorName: actor?.name || 'System',
-        action: 'RESEARCHER_SELF_RENEWAL_COMPLETED',
-        entity: 'AcademicResearcherProfile',
-        entityId: updated.id,
-        details: `${updated.fullName} — فاتورة ${payment.invoiceNo} — صلاحية حتى ${nextStr}`,
-      },
-    })
-    return { profile: updated, email: profile.user.email, invoiceNo: payment.invoiceNo, newlyRenewed: true }
+  const profile = await tx.academicResearcherProfile.findUnique({
+    where: { userId: payment.userId },
+    include: { user: { select: { email: true } } },
   })
+  if (!profile || profile.status === 'DELETED' || profile.status === 'REVOKED') return null
+  await tx.$queryRaw`SELECT id FROM "AcademicResearcherProfile" WHERE id = ${profile.id} FOR UPDATE`
+  const fresh = await tx.academicResearcherProfile.findUnique({ where: { id: profile.id } })
+  if (!fresh || fresh.status === 'DELETED' || fresh.status === 'REVOKED') return null
 
+  if (payment.admissionId && payment.admissionId !== fresh.admissionId) return null
+  // Atomic single-use claim on this payment inside the exact same DB transaction as the extension.
+  const claimKey = `RESEARCHER_RENEWAL_CONSUMED:${payment.id}`
+  const claimed = await tx.$queryRaw<Array<{ key: string }>>`
+    INSERT INTO "Setting" ("key", "value", "updatedAt")
+    VALUES (${claimKey}, ${JSON.stringify({ profileId: fresh.id, invoiceNo: payment.invoiceNo, consumedAt: now.toISOString() })}, ${now})
+    ON CONFLICT ("key") DO NOTHING
+    RETURNING "key"
+  `
+  if (claimed.length === 0) {
+    return { profile: fresh, email: profile.user.email, invoiceNo: payment.invoiceNo, newlyRenewed: false }
+  }
+
+  // Legacy compatibility guard for renewals recorded before the Setting claim existed.
+  const alreadyLogged = await tx.auditLog.findFirst({
+    where: {
+      action: 'RESEARCHER_SELF_RENEWAL_COMPLETED',
+      entityId: fresh.id,
+      details: { contains: `فاتورة ${payment.invoiceNo} —` },
+    },
+    select: { id: true },
+  })
+  if (alreadyLogged) {
+    return { profile: fresh, email: profile.user.email, invoiceNo: payment.invoiceNo, newlyRenewed: false }
+  }
+
+  const baseDate = fresh.expiresAt > now ? fresh.expiresAt : now
+  const nextExpiry = addMonthsSafe(baseDate, annualValidityMonths)
+  const updated = await tx.academicResearcherProfile.update({
+    where: { id: fresh.id },
+    data: {
+      status: 'ACTIVE',
+      expiresAt: nextExpiry,
+      renewalReminder30dSentAt: null,
+      renewalReminder7dSentAt: null,
+      renewalPaymentId: fresh.renewalPaymentId === payment.id ? null : fresh.renewalPaymentId,
+    },
+  })
+  if (fresh.certificateId) {
+    await tx.certificate.update({
+      where: { id: fresh.certificateId },
+      data: { valid: true, revokedAt: null, revokedReason: null, revokedById: null },
+    })
+  }
+  const nextStr = nextExpiry.toISOString().slice(0, 10)
+  await tx.auditLog.create({
+    data: {
+      actorId: actor?.id || null,
+      actorName: actor?.name || 'System',
+      action: 'RESEARCHER_SELF_RENEWAL_COMPLETED',
+      entity: 'AcademicResearcherProfile',
+      entityId: updated.id,
+      details: `${updated.fullName} — فاتورة ${payment.invoiceNo} — صلاحية حتى ${nextStr}`,
+    },
+  })
+  return { profile: updated, email: profile.user.email, invoiceNo: payment.invoiceNo, newlyRenewed: true }
+}
+
+export async function finishResearcherRenewal(renewed: Awaited<ReturnType<typeof applyResearcherRenewalTx>>) {
   if (!renewed) return null
   if (renewed.newlyRenewed) {
     const nextStr = renewed.profile.expiresAt.toISOString().slice(0, 10)

@@ -2,6 +2,7 @@ export const PRIVATE_STORAGE_PREFIXES = [
   'representatives-private/',
   // Course files are entitlement-controlled, never public catalog assets.
   'books/',
+  'private/academic-research/',
   'admissions/',
   'payment-proofs/',
   'assignments/',

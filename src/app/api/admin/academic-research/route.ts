@@ -50,6 +50,9 @@ export async function GET(req: NextRequest) {
     const rules = await getAcademicResearchRules(db)
     const program = rules.program
 
+    const page = Math.max(0, Math.min(100000, Math.trunc(Number(req.nextUrl.searchParams.get('page')) || 0)))
+    const limit = 100
+    const paging = { skip: page * limit, take: limit }
     const [applications, researchers, submissions, reviewers, journalIssues] = await Promise.all([
       db.admissionApplication.findMany({
         where: {
@@ -70,8 +73,8 @@ export async function GET(req: NextRequest) {
           },
           academicResearcherProfile: { select: { id: true, status: true, expiresAt: true, slug: true } },
         },
-        orderBy: { createdAt: 'desc' },
-        take: 200,
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        ...paging,
       }),
       db.academicResearcherProfile.findMany({
         where: includeDeleted ? {} : { status: { not: 'DELETED' } },
@@ -87,8 +90,8 @@ export async function GET(req: NextRequest) {
           },
           _count: { select: { submissions: true } },
         },
-        orderBy: { createdAt: 'desc' },
-        take: 200,
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        ...paging,
       }),
       db.academicResearchSubmission.findMany({
         where: includeDeleted ? {} : { status: { not: 'DELETED' } },
@@ -108,18 +111,18 @@ export async function GET(req: NextRequest) {
             orderBy: { invitedAt: 'desc' },
           },
         },
-        orderBy: { createdAt: 'desc' },
-        take: 250,
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        ...paging,
       }),
       db.academicResearchReviewer.findMany({
         include: { _count: { select: { assignments: true } } },
-        orderBy: [{ active: 'desc' }, { name: 'asc' }],
-        take: 200,
+        orderBy: [{ active: 'desc' }, { name: 'asc' }, { id: 'asc' }],
+        ...paging,
       }),
       db.academicJournalIssue.findMany({
         include: { _count: { select: { submissions: { where: { status: 'PUBLISHED' } } } } },
-        orderBy: [{ year: 'desc' }, { volumeNumber: 'desc' }, { issueNumber: 'desc' }],
-        take: 100,
+        orderBy: [{ year: 'desc' }, { volumeNumber: 'desc' }, { issueNumber: 'desc' }, { id: 'asc' }],
+        ...paging,
       }),
     ])
 
@@ -151,17 +154,22 @@ export async function GET(req: NextRequest) {
       })),
     }))
 
-    const stats = {
-      pendingApplications: applications.filter((a) => ['UNDER_REVIEW', 'PENDING', 'DOCUMENTS_NEED_REPLACEMENT'].includes(a.status)).length,
-      awaitingPaymentApplications: applications.filter((a) => a.status === 'AWAITING_TUITION').length,
-      activeResearchers: enrichedResearchers.filter((r) => r.effectiveStatus === 'ACTIVE').length,
-      expiredResearchers: enrichedResearchers.filter((r) => r.effectiveStatus === 'EXPIRED').length,
-      pendingPublications: submissions.filter((s) => s.track === 'PUBLICATION' && s.status === 'SUBMITTED').length,
-      pendingPeerReviews: submissions.filter((s) => s.track === 'PEER_REVIEW' && ['AWAITING_REVIEW_FEE', 'IN_REVIEW', 'REVISIONS_REQUIRED'].includes(s.status)).length,
-      publishedResearch: submissions.filter((s) => s.status === 'PUBLISHED').length,
-      activeReviewers: reviewers.filter((r) => r.active).length,
-      publishedIssues: journalIssues.filter((j) => j.status === 'PUBLISHED').length,
-    }
+    const now = new Date()
+    const [pendingApplications, awaitingPaymentApplications, activeResearchers, expiredResearchers,
+      pendingPublications, pendingPeerReviews, publishedResearch, activeReviewers, publishedIssues] = await Promise.all([
+      db.admissionApplication.count({ where: { programId: program.id, status: { in: pendingApplicationStates } } }),
+      db.admissionApplication.count({ where: { programId: program.id, status: 'AWAITING_TUITION' } }),
+      db.academicResearcherProfile.count({ where: { status: 'ACTIVE', expiresAt: { gt: now }, revokedAt: null, deletedAt: null } }),
+      db.academicResearcherProfile.count({ where: { revokedAt: null, deletedAt: null, OR: [{ status: 'EXPIRED' }, { status: 'ACTIVE', expiresAt: { lte: now } }] } }),
+      db.academicResearchSubmission.count({ where: { track: 'PUBLICATION', status: 'SUBMITTED' } }),
+      db.academicResearchSubmission.count({ where: { track: 'PEER_REVIEW', status: { in: ['AWAITING_REVIEW_FEE', 'IN_REVIEW', 'REVISIONS_REQUIRED'] } } }),
+      db.academicResearchSubmission.count({ where: { status: 'PUBLISHED' } }),
+      db.academicResearchReviewer.count({ where: { active: true } }),
+      db.academicJournalIssue.count({ where: { status: 'PUBLISHED' } }),
+    ])
+    const stats = { pendingApplications, awaitingPaymentApplications, activeResearchers, expiredResearchers,
+      pendingPublications, pendingPeerReviews, publishedResearch, activeReviewers, publishedIssues }
+    const hasMore = [applications, researchers, submissions, reviewers, journalIssues].some(rows => rows.length === limit)
 
     return NextResponse.json({
       program: {
@@ -175,7 +183,7 @@ export async function GET(req: NextRequest) {
         fastTrackReviewDays: rules.fastTrackReviewDays,
         annualValidityMonths: rules.annualValidityMonths,
       },
-      stats,
+      stats, page, hasMore,
       applications: enrichedApplications,
       researchers: enrichedResearchers,
       submissions: enrichedSubmissions,
@@ -190,6 +198,9 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'تعذر تحميل بيانات البحوث الأكاديمية والتحكيم' }, { status: 500 })
   }
 }
+
+const pendingApplicationStates = ['UNDER_REVIEW', 'PENDING', 'DOCUMENTS_NEED_REPLACEMENT']
+const decisionConflict = () => NextResponse.json({ error: 'تغيرت الحالة أو النسخة. حدّث القائمة قبل اتخاذ القرار.' }, { status: 409 })
 
 export async function POST(req: NextRequest) {
   try {
@@ -206,7 +217,7 @@ export async function POST(req: NextRequest) {
         where: { id: admissionId },
         include: { programRef: { select: { id: true, slug: true, titleAr: true, price: true } } },
       })
-      if (!app) return NextResponse.json({ error: 'طلب الباحث غير موجود' }, { status: 404 })
+      if (app?.programRef?.slug !== ACADEMIC_RESEARCHER_SLUG) return NextResponse.json({ error: 'طلب الباحث غير موجود' }, { status: 404 })
       const rules = await getAcademicResearchRules(db)
       const feeUsd = body.customFeeUsd !== undefined && body.customFeeUsd !== null && Number.isFinite(Number(body.customFeeUsd)) && Number(body.customFeeUsd) >= 0
         ? Math.round(Number(body.customFeeUsd) * 100) / 100
@@ -221,6 +232,11 @@ export async function POST(req: NextRequest) {
 
       const invoice = await db.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${app.id} FOR UPDATE`
+        const current = await tx.admissionApplication.findFirst({
+          where: { id: app.id, programId: rules.program.id, status: { in: pendingApplicationStates }, userId: app.userId, scholarshipFull: app.scholarshipFull },
+          select: { id: true },
+        })
+        if (!current) return null
         const existingInv = await tx.payment.findFirst({
           where: { admissionId: app.id, purpose: 'SERVICE_FEE' },
           orderBy: { createdAt: 'asc' },
@@ -258,6 +274,7 @@ export async function POST(req: NextRequest) {
         return createdInv
       })
 
+      if (!invoice) return decisionConflict()
       if (invoice.status === 'WAIVED' || invoice.status === 'PAID') {
         await activateAcademicResearcherFromAdmission(db, app.id, actor)
       } else {
@@ -286,10 +303,11 @@ export async function POST(req: NextRequest) {
       if (reason.length < 6) return NextResponse.json({ error: 'يجب ذكر سبب الرفض (6 أحرف على الأقل)' }, { status: 400 })
       const app = await db.admissionApplication.findUnique({ where: { id: admissionId } })
       if (!app) return NextResponse.json({ error: 'الطلب غير موجود' }, { status: 404 })
-      await db.admissionApplication.update({
-        where: { id: app.id },
+      const rejected = await db.admissionApplication.updateMany({
+        where: { id: app.id, programRef: { slug: ACADEMIC_RESEARCHER_SLUG }, status: { in: pendingApplicationStates }, userId: app.userId, scholarshipFull: app.scholarshipFull },
         data: { status: 'REJECTED', notes: [app.notes, `سبب الرفض الإداري: ${reason}`].filter(Boolean).join('\n') },
       })
+      if (!rejected.count) return decisionConflict()
       if (app.userId) {
         await notify(app.userId, 'ACADEMIC_RESEARCH', 'تحديث بشأن طلب الباحث الأكاديمي', `تعذر قبول طلب الباحث الأكاديمي (${app.reference}). السبب: ${reason}`, 'apply').catch(() => {})
       }
@@ -319,6 +337,9 @@ export async function POST(req: NextRequest) {
       const nextExpiry = addMonthsSafe(baseDate, rules.annualValidityMonths)
 
       const updated = await db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "AcademicResearcherProfile" WHERE id = ${profile.id} FOR UPDATE`
+        const fresh = await tx.academicResearcherProfile.findUnique({ where: { id: profile.id } })
+        if (!fresh || fresh.status !== profile.status || fresh.expiresAt.getTime() !== profile.expiresAt.getTime() || fresh.deletedAt) return null
         const res = await tx.academicResearcherProfile.update({
           where: { id: profile.id },
           data: {
@@ -339,6 +360,7 @@ export async function POST(req: NextRequest) {
         }
         return res
       })
+      if (!updated) return decisionConflict()
       await notify(profile.userId, 'ACADEMIC_RESEARCH', 'تم تجديد اعتمادك السنوي كباحث أكاديمي', `تم تجديد اعتمادك كباحث أكاديمي حتى تاريخ ${nextExpiry.toISOString().slice(0, 10)}.`, '/?view=dashboard&tab=researcher').catch(() => {})
       await audit(actor, 'RESEARCHER_ACCREDITATION_RENEWED', 'AcademicResearcherProfile', profile.id, `${profile.fullName} — تجديد حتى ${nextExpiry.toISOString().slice(0, 10)}`)
       return NextResponse.json({ ok: true, researcher: updated })
@@ -445,6 +467,11 @@ export async function POST(req: NextRequest) {
         if (submission.researcher.status === 'DELETED' || submission.researcher.status === 'REVOKED') {
           return { error: 'لا يمكن نشر بحث لباحث تم إلغاء اعتماده أو حذفه', status: 409 as const }
         }
+        if ((body.revisionNumber != null && Number(body.revisionNumber) !== submission.revisionNumber) ||
+            !['PUBLICATION', 'PEER_REVIEW'].includes(submission.track) ||
+            (submission.track === 'PUBLICATION' && submission.status !== 'SUBMITTED')) {
+          return { error: 'الحالة أو النسخة الحالية لا تسمح بالنشر', status: 409 as const }
+        }
         if (submission.track === 'PUBLICATION' && (!submission.declaredPeerReviewed || !submission.committeeNames?.trim())) {
           return { error: 'يلزم إقرار التحكيم وأسماء لجنة التحكيم قبل نشر البحث', status: 400 as const }
         }
@@ -522,10 +549,22 @@ export async function POST(req: NextRequest) {
 
       const nextStatus = action === 'REQUEST_REVISIONS_SUBMISSION' ? 'REVISIONS_REQUIRED' : 'REJECTED'
       const statusLabel = nextStatus === 'REVISIONS_REQUIRED' ? 'مطلوب تعديلات على البحث' : 'تم رفض البحث'
-      const updated = await db.academicResearchSubmission.update({
-        where: { id: submission.id },
-        data: { status: nextStatus, decisionReason: reason, adminNote: reason },
+      if (!['SUBMITTED', 'IN_REVIEW'].includes(submission.status) ||
+          (body.revisionNumber != null && Number(body.revisionNumber) !== submission.revisionNumber)) return decisionConflict()
+      const updated = await db.$transaction(async tx => {
+        const changed = await tx.academicResearchSubmission.updateMany({
+          where: { id: submission.id, status: submission.status, revisionNumber: submission.revisionNumber },
+          data: { status: nextStatus, decisionReason: reason, adminNote: reason },
+        })
+        if (!changed.count) return null
+        if (nextStatus === 'REJECTED') {
+          await tx.academicResearchReviewAssignment.updateMany({
+            where: { submissionId: submission.id, status: 'PENDING' }, data: { status: 'REVOKED' },
+          })
+        }
+        return tx.academicResearchSubmission.findUnique({ where: { id: submission.id } })
       })
+      if (!updated) return decisionConflict()
       await notify(submission.userId, 'ACADEMIC_RESEARCH', statusLabel, `البحث «${submission.title}»: ${reason}`, '/?view=dashboard&tab=researcher').catch(() => {})
       if (submission.user.email) {
         await emailResearchSubmissionUpdate({

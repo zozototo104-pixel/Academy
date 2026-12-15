@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '@/lib/store'
 import { useToast } from '@/hooks/use-toast'
 import { useAdminActionDialog } from '@/components/aact/AdminActionDialog'
@@ -42,6 +42,8 @@ interface AiPreScreenData {
 }
 
 interface AdminResearchData {
+  page: number
+  hasMore: boolean
   program: {
     id: string
     slug: string
@@ -274,15 +276,27 @@ export function AdminAcademicResearchTab() {
   const [certSelectedField, setCertSelectedField] = useState<CertificateStampField>('qr')
   const [certUploading, setCertUploading] = useState(false)
 
-  const loadData = useCallback(async () => {
+  const loadSeq = useRef(0)
+  const loadData = useCallback(async (page = 0) => {
+    const seq = ++loadSeq.current
     setLoading(true)
     try {
-      const res = await api<AdminResearchData>(`/api/admin/academic-research${includeDeleted ? '?includeDeleted=1' : ''}`)
-      setData(res)
+      const res = await api<AdminResearchData>(`/api/admin/academic-research?page=${page}&includeDeleted=${includeDeleted ? 1 : 0}`)
+      if (seq !== loadSeq.current) return
+      const merge = <T extends { id: string },>(a: T[], b: T[]) =>
+        Array.from(new Map([...a, ...b].map(item => [item.id, item] as const)).values())
+      setData(prev => !prev || !page ? res : {
+        ...res,
+        applications: merge(prev.applications, res.applications),
+        researchers: merge(prev.researchers, res.researchers),
+        submissions: merge(prev.submissions, res.submissions),
+        reviewers: merge(prev.reviewers, res.reviewers),
+        journalIssues: merge(prev.journalIssues || [], res.journalIssues || []),
+      })
     } catch (e: any) {
       toast({ title: 'تعذر تحميل قسم البحوث الأكاديمية', description: e?.message || 'حاول مجدداً', variant: 'destructive' })
     } finally {
-      setLoading(false)
+      if (seq === loadSeq.current) setLoading(false)
     }
   }, [includeDeleted, toast])
 
@@ -474,7 +488,7 @@ export function AdminAcademicResearchTab() {
         confirmLabel: 'اعتماد ونشر الآن',
       })
       if (!ok) return
-      await postAction({ action: 'APPROVE_PUBLISH_SUBMISSION', submissionId: sub.id }, `sub:${sub.id}`, 'تم اعتماد ونشر البحث بنجاح 🎉')
+      await postAction({ action: 'APPROVE_PUBLISH_SUBMISSION', submissionId: sub.id, revisionNumber: sub.revisionNumber }, `sub:${sub.id}`, 'تم اعتماد ونشر البحث بنجاح 🎉')
       return
     }
     const labels = {
@@ -493,7 +507,7 @@ export function AdminAcademicResearchTab() {
       multiline: true,
     })
     if (!reason || reason.trim().length < 6) return
-    await postAction({ action: labels.action, submissionId: sub.id, reason: reason.trim() }, `sub:${sub.id}`, 'تم تحديث حالة البحث')
+    await postAction({ action: labels.action, submissionId: sub.id, revisionNumber: sub.revisionNumber, reason: reason.trim() }, `sub:${sub.id}`, 'تم تحديث حالة البحث')
   }
 
   const handleCreateReviewer = async (e: React.FormEvent) => {
@@ -632,6 +646,11 @@ export function AdminAcademicResearchTab() {
           placeholder="ابحث باسم الباحث، عنوان البحث، الرقم التسلسلي، البريد أو المرجع..."
           className="max-w-md bg-white text-xs"
         />
+        {data?.hasMore && (
+          <Button size="sm" variant="outline" disabled={loading} onClick={() => void loadData(data.page + 1)}>
+            تحميل المزيد للعرض والبحث
+          </Button>
+        )}
         <label className="flex cursor-pointer items-center gap-2 text-xs font-bold text-slate-600">
           <input type="checkbox" checked={includeDeleted} onChange={(e) => setIncludeDeleted(e.target.checked)} />
           عرض السجلات المحذوفة (للتدقيق)
@@ -887,7 +906,7 @@ export function AdminAcademicResearchTab() {
                   </div>
                   {sub.status !== 'DELETED' && (
                     <div className="flex flex-wrap items-center gap-2 border-t pt-2.5">
-                      {sub.status !== 'PUBLISHED' && (
+                      {sub.status === 'SUBMITTED' && (
                         <Button size="sm" disabled={busyId === `sub:${sub.id}`} onClick={() => void handleSubmissionDecision(sub, 'PUBLISH')} className="h-8 bg-emerald-600 text-xs font-black hover:bg-emerald-700">
                           <CheckCircle2 className="ml-1 h-3.5 w-3.5" /> موافقة ونشر في القسم العام
                         </Button>
@@ -912,10 +931,10 @@ export function AdminAcademicResearchTab() {
                           ))}
                         </select>
                       )}
-                      <Button size="sm" variant="outline" disabled={busyId === `sub:${sub.id}`} onClick={() => void handleSubmissionDecision(sub, 'REVISIONS')} className="h-8 text-xs font-black text-amber-800">
+                      <Button size="sm" variant="outline" disabled={busyId === `sub:${sub.id}` || !['SUBMITTED', 'IN_REVIEW'].includes(sub.status)} onClick={() => void handleSubmissionDecision(sub, 'REVISIONS')} className="h-8 text-xs font-black text-amber-800">
                         طلب تعديلات
                       </Button>
-                      <Button size="sm" variant="outline" disabled={busyId === `sub:${sub.id}`} onClick={() => void handleSubmissionDecision(sub, 'REJECT')} className="h-8 border-red-200 text-xs font-black text-red-700">
+                      <Button size="sm" variant="outline" disabled={busyId === `sub:${sub.id}` || !['SUBMITTED', 'IN_REVIEW'].includes(sub.status)} onClick={() => void handleSubmissionDecision(sub, 'REJECT')} className="h-8 border-red-200 text-xs font-black text-red-700">
                         رفض
                       </Button>
                       <Button size="sm" variant="outline" disabled={busyId === `sub:${sub.id}`} onClick={() => void handleSubmissionDecision(sub, 'DELETE')} className="h-8 border-slate-300 text-xs font-bold text-slate-600">
@@ -1190,7 +1209,7 @@ export function AdminAcademicResearchTab() {
 
                   {sub.status !== 'DELETED' && (
                     <div className="flex flex-wrap items-center gap-2 border-t pt-2.5">
-                      {sub.status !== 'PUBLISHED' && (
+                      {['SUBMITTED', 'IN_REVIEW'].includes(sub.status) && (
                         <Button
                           size="sm"
                           disabled={busyId === `sub:${sub.id}` || !canPublishPeerReviewed}
@@ -1221,10 +1240,10 @@ export function AdminAcademicResearchTab() {
                           ))}
                         </select>
                       )}
-                      <Button size="sm" variant="outline" disabled={busyId === `sub:${sub.id}`} onClick={() => void handleSubmissionDecision(sub, 'REVISIONS')} className="h-8 text-xs font-black text-amber-800">
+                      <Button size="sm" variant="outline" disabled={busyId === `sub:${sub.id}` || !['SUBMITTED', 'IN_REVIEW'].includes(sub.status)} onClick={() => void handleSubmissionDecision(sub, 'REVISIONS')} className="h-8 text-xs font-black text-amber-800">
                         طلب تعديلات
                       </Button>
-                      <Button size="sm" variant="outline" disabled={busyId === `sub:${sub.id}`} onClick={() => void handleSubmissionDecision(sub, 'REJECT')} className="h-8 border-red-200 text-xs font-black text-red-700">
+                      <Button size="sm" variant="outline" disabled={busyId === `sub:${sub.id}` || !['SUBMITTED', 'IN_REVIEW'].includes(sub.status)} onClick={() => void handleSubmissionDecision(sub, 'REJECT')} className="h-8 border-red-200 text-xs font-black text-red-700">
                         رفض
                       </Button>
                       <label className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-bold text-[#0f2b46] hover:bg-slate-50">
