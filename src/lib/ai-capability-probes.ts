@@ -14,6 +14,7 @@
 // returned text for the planted literal — it never sees the image itself,
 // so it is unit-testable with a stubbed call function.
 import type { ModelCapability } from './text-ai'
+import { failureState, type ReadinessState } from './ai-auto-readiness'
 
 export type ProbeKind = 'ocr' | 'json' | 'long-context'
 
@@ -28,6 +29,7 @@ export interface ProbeCallResult {
   text: string
   ok: boolean
   error?: string
+  status?: number
 }
 
 export type ProbeCallFn = (input: ProbeCallInput & { provider: string; model: string }) => Promise<ProbeCallResult>
@@ -38,6 +40,7 @@ export interface ProbeResult {
   model: string
   pass: boolean
   detail: string
+  readiness?: ReadinessState
 }
 
 export const PROBE_MAX_MODELS_PER_PROVIDER_PER_RUN = 3
@@ -170,10 +173,16 @@ export async function runCapabilityProbes(input: RunCapabilityProbesInput): Prom
       try {
         outcome = await withTimeout({ ...probe, provider, model })
       } catch (e: any) {
-        outcome = { text: '', ok: false, error: String(e?.message || 'PROBE_ERROR').slice(0, 120) }
+        outcome = { text: '', ok: false, status: Number(e?.status) || undefined, error: String(e?.message || 'PROBE_ERROR').slice(0, 120) }
       }
       const evaluated = evaluateProbeResponse(kind, outcome, probe)
-      results.push({ kind, provider, model, pass: evaluated.pass, detail: evaluated.detail })
+      // A format mismatch is capability evidence, not an outage.
+      const readiness = outcome.ok
+        ? (evaluated.pass ? 'READY' : undefined)
+        : failureState(outcome.status, outcome.error) || 'UNAVAILABLE'
+      results.push({ kind, provider, model, pass: evaluated.pass, readiness,
+        detail: outcome.ok ? evaluated.detail : String(readiness) })
+      if (!outcome.ok) break
       if (outcome.ok) {
         capabilityUpdates[model] = { ...(capabilityUpdates[model] || {}), ...probeCapabilityUpdate(kind, evaluated.pass) }
       }

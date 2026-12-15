@@ -25,7 +25,9 @@ type ScoreComponents = {
   quota: number
   cost: number
 }
+type Readiness = { state: 'READY' | 'PAYMENT_REQUIRED' | 'QUOTA' | 'UNAVAILABLE'; at: number; until: number; source: 'probe' | 'task' }
 type MonitoringCandidate = {
+  readiness?: Readiness
   provider: string
   model: string
   score: number | null
@@ -36,6 +38,7 @@ type MonitoringCandidate = {
   probe: { pass: boolean; latencyMs: number } | null
 }
 type MonitoringRanking = {
+  retryAt?: string | null
   lastSuccess?: { provider: string; model: string; at: string; tier: CostTier; attempts: number; reason: string } | null
   purpose: string
   computedAt: string | null
@@ -120,6 +123,19 @@ function fmtDate(value: string | number | null | undefined): string {
   } catch {
     return '—'
   }
+}
+
+const readinessLabels = {
+  READY: ['متاح ومجرّب', 'bg-emerald-100 text-emerald-800'],
+  PAYMENT_REQUIRED: ['يتطلب دفعًا', 'bg-rose-100 text-rose-800'],
+  QUOTA: ['بلغ حدّ الاستخدام', 'bg-orange-100 text-orange-800'],
+  UNAVAILABLE: ['غير متاح مؤقتًا', 'bg-slate-200 text-slate-800'],
+  UNTESTED: ['غير مختبر حاليًا', 'bg-amber-100 text-amber-800'],
+}
+
+function readinessBadge(record?: Readiness) {
+  const [label, style] = readinessLabels[record?.state || 'UNTESTED']
+  return <Badge className={style}>{label}</Badge>
 }
 
 function costBadge(candidate: MonitoringCandidate) {
@@ -340,7 +356,9 @@ export function AdminAiMonitoring() {
                   {typeof ranking.top.score === 'number' ? ` — النتيجة ${ranking.top.score}` : ''}
                 </p>
               ) : (
-                <p className="text-xs font-bold text-slate-500">لا يوجد نموذج مؤهل بعد لهذه المهمة — ما في رجوع تلقائي لليدوي؛ القرار إلك من التنبيه فوق.</p>
+                <p className="text-xs font-bold text-slate-500">
+                  {ranking.retryAt ? `الخيارات المتاحة متوقفة مؤقتًا. أقرب فرصة للمحاولة ${fmtDate(ranking.retryAt)}` : 'لا يوجد نموذج مؤهل لهذه المهمة حاليًا.'}
+                </p>
               )}
               {ranking.lastSuccess && (
                 <div className="rounded-lg bg-slate-50 p-2 text-xs leading-relaxed text-slate-700">
@@ -360,15 +378,22 @@ export function AdminAiMonitoring() {
                       <li key={`${candidate.provider}:${candidate.model}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2">
                         <span className="text-[11px] font-bold text-slate-800" dir="ltr">{candidate.provider}:{candidate.model}</span>
                         <span className="flex flex-wrap items-center gap-1.5">
+                          {readinessBadge(candidate.readiness)}
                           {costBadge(candidate)}
                           {typeof candidate.score === 'number' && <Badge className="bg-slate-100 text-slate-600">{candidate.score}</Badge>}
                           {candidate.excludedReason
-                            ? <Badge className="bg-rose-50 text-rose-700">مستبعد: {candidate.excludedReason}</Badge>
+                            ? candidate.excludedReason === candidate.readiness?.state ? null : <Badge className="bg-rose-50 text-rose-700">مستبعد: {candidate.excludedReason}</Badge>
                             : <Badge className="bg-emerald-50 text-emerald-700">مؤهل</Badge>}
                           {candidate.probe && <Badge className={candidate.probe.pass ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}>
                             {candidate.probe.pass ? `نجح فحص المهمة · ${candidate.probe.latencyMs}ms` : 'لم ينجح فحص المهمة'}
                           </Badge>}
                         </span>
+                        {candidate.readiness && (
+                          <span className="w-full text-[11px] text-slate-600">
+                            {candidate.readiness.source === 'task' ? 'نتيجة طلب فعلي' : 'فحص الجاهزية'} · {fmtDate(candidate.readiness.at)}
+                            {candidate.readiness.state !== 'READY' && ` · إعادة المحاولة ممكنة بعد ${fmtDate(candidate.readiness.until)}`}
+                          </span>
+                        )}
                         {candidate.components && (
                           <span className="w-full text-[10px] font-bold text-slate-500">
                             جودة {candidate.components.quality} · نجاح مرجّح {candidate.components.recentSuccess} · التزام {candidate.components.adherence} · زمن {candidate.components.latency} · حصة {candidate.components.quota} · تكلفة {candidate.components.cost}
@@ -384,7 +409,7 @@ export function AdminAiMonitoring() {
                   )}
                 </>
               )}
-              <p className="text-[10px] leading-relaxed text-slate-400">الرصيد: غير معروف لكل النماذج — لا توجد واجهة رصيد لدى أي مزود، والحصة تُستدل من أخطاء 402/429 والتبريد فقط.</p>
+              <p className="text-[10px] leading-relaxed text-slate-400">الجاهزية حسب آخر نتيجة. الفحوص الدورية للمجاني المؤهل فقط. تُحدّث الطلبات الفعلية حالة بقية النماذج، ولا يثبت نجاح الطلب أن استخدامه مجاني.</p>
             </CardContent>
           </Card>
         ))}

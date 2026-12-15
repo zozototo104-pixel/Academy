@@ -443,3 +443,17 @@ test('dashboard prefers actual purpose success with unknown cost, until a newer 
   expect((await getChat()).top.model).toBe(other.model)
   expect(fetchCalls).toBe(0)
 })
+
+test('dashboard hides blocked winners, reports the next retry and makes no network call', async () => {
+  seedDashboard()
+  const at = Date.now() - 1000
+  const until = at + 300000
+  values.set('AI_AUTO_READINESS:GROQ:llama-3.3-70b-versatile', JSON.stringify({
+    state: 'PAYMENT_REQUIRED', at, until, source: 'task', raw: 'private error',
+  }))
+  const chat = (await (await GET()).json()).rankings.find((r: any) => r.purpose === 'CHAT')
+  expect(chat.top).toBeNull()
+  expect(chat.retryAt).toBe(new Date(until).toISOString())
+  expect(chat.candidates[0].readiness).toEqual({ state: 'PAYMENT_REQUIRED', at, until, source: 'task' })
+  expect(fetchCalls).toBe(0)
+})

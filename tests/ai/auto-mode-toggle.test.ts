@@ -632,3 +632,70 @@ describe('availability ahead of a free label across providers', () => {
     expect(calls.map(c => c.model)).toEqual([groq.model, gemini.model])
   })
 })
+
+describe('automatic readiness is enforced before calling a provider', () => {
+  const first = { provider: 'GROQ', model: 'llama-3.3-70b-versatile', score: 1 }
+  const backup = { provider: 'GROQ', model: 'openai/gpt-oss-120b', score: 0.3 }
+  const request = { system: 'test', history: [{ role: 'user' as const, text: 'hi' }], purpose: 'CHAT' as const }
+  const stateKey = (model: string) => 'AI_AUTO_READINESS:GROQ:' + model
+  function setup() {
+    configureTwoProviders()
+    values.set('AI_AUTO_MODE_ENABLED', '1')
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([first, backup]))
+  }
+  function save(model: string, state: string, until: number) {
+    values.set(stateKey(model), JSON.stringify({ state, at: Date.now() - 10000, until, source: 'probe' }))
+  }
+
+  test('a proven route outranks untested candidates and a fresh block beats a working pin', async () => {
+    setup()
+    const calls = installFetch()
+    save(backup.model, 'READY', Date.now() + 60000)
+    await textAi.textAiCompleteJson(request)
+    save(backup.model, 'PAYMENT_REQUIRED', Date.now() + 60000)
+    await textAi.textAiCompleteJson(request)
+    expect(calls.map(c => c.model)).toEqual([backup.model, first.model])
+  })
+
+  test('all blocked makes zero requests, returns earliest retry and recovers after expiry', async () => {
+    setup()
+    const calls = installFetch()
+    const retry = Date.now() + 60000
+    save(first.model, 'UNAVAILABLE', retry)
+    save(backup.model, 'QUOTA', retry + 60000)
+    let error: unknown
+    try { await textAi.textAiCompleteJson(request) } catch (e) { error = e }
+    expect(error).toMatchObject({ code: 'AI_AUTO_MODELS_COOLING_DOWN', retryAt: new Date(retry).toISOString() })
+    expect(calls).toHaveLength(0)
+    save(first.model, 'UNAVAILABLE', Date.now() - 100)
+    await textAi.textAiCompleteJson(request)
+    expect(calls.map(c => c.model)).toEqual([first.model])
+  })
+
+  for (const status of [402, 403, 429, 503]) {
+    test('persistent model-only fallback on HTTP ' + status, async () => {
+      setup()
+      const calls: string[] = []
+      globalThis.fetch = mock(async (_url: string | URL | Request, init?: RequestInit) => {
+        const model = JSON.parse(String(init?.body || '{}')).model
+        calls.push(model)
+        if (model === first.model) return jsonResponse({ error: { message: status === 429 ? 'per model rate limit' : status === 503 ? 'busy' : 'model requires a subscription' } }, status)
+        return jsonResponse({ choices: [{ message: { content: '{"ok":true}' } }] })
+      }) as any
+      await textAi.textAiCompleteJson(request)
+      expect(JSON.parse(values.get(stateKey(first.model)) || '{}').state).toBe(status === 429 ? 'QUOTA' : status === 503 ? 'UNAVAILABLE' : 'PAYMENT_REQUIRED')
+      values.set('AI_AUTO_RANKING:REVIEW', JSON.stringify([first, backup]))
+      await textAi.textAiCompleteJson({ ...request, purpose: 'REVIEW' })
+      expect(calls).toEqual([first.model, backup.model, backup.model])
+    })
+  }
+
+  test('manual mode does not use automatic readiness exclusions', async () => {
+    setup()
+    values.set('AI_AUTO_MODE_ENABLED', '0')
+    save(first.model, 'PAYMENT_REQUIRED', Date.now() + 60000)
+    const calls = installFetch()
+    await textAi.textAiCompleteJson({ ...request, restrictToModels: [{ provider: 'GROQ', model: first.model }] })
+    expect(calls.map(c => c.model)).toEqual([first.model])
+  })
+})

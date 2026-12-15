@@ -1,4 +1,5 @@
 import { createHash } from 'crypto'
+import { failureState, loadVerdicts, readinessKey, readinessWaitError, saveVerdict, verdict, type Readiness } from '@/lib/ai-auto-readiness'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { request as httpsRequest } from 'node:https'
@@ -4622,35 +4623,43 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       rankingUsed: s.autoRankings[effectiveOpts.purpose || 'CHAT'] || [],
     })
   }
-  if (autoResolution.autoOverride && autoResolution.autoCandidates.length) {
+  const waiting: Readiness[] = []
+  const eligibleCount = autoResolution.autoCandidates.length
+  if (autoResolution.autoOverride && eligibleCount) {
+    const pool = autoResolution.autoCandidates
+    const store = settingStore()
+    let records = await loadVerdicts(store, pool)
+    let candidates = pool
     try {
       const refresh = await import('./ai-auto-refresh')
-      const pool = autoResolution.autoCandidates
       const key = refresh.taskPreflightKey(taskPurpose)
-      // Known rankings start immediately. Only a truly cold discovery may
-      // probe confirmed free models, never on a deadline or at paid rates.
-      const free = pool.filter(c => c.costTier === 'free')
-      if (bootstrapOutcome?.claimed && free.length && !effectiveOpts.deadlineMs) {
+      const free = pool.filter(c => c.costTier === 'free' && !records.has(readinessKey(c)))
+      if (bootstrapOutcome?.claimed && free.length && s.autoConfig.probeBudgetPerRun > 0 && !effectiveOpts.deadlineMs) {
         await refresh.preflightAutoCandidatesForTask({
-          store: settingStore(), purpose: taskPurpose, candidates: free,
+          store, purpose: taskPurpose, candidates: free,
           callModel: refresh.callFastAutoProbeModel, timeoutMs: 2000,
         })
+        records = await loadVerdicts(store, pool)
       }
       const lastKey = AUTO_LAST_SUCCESS_PREFIX + taskPurpose
-      const observations = await settingStore().read([key, lastKey])
+      const observations = await store.read([key, lastKey])
       const saved = refresh.parseTaskPreflight(observations[key] || '')
       const age = saved ? Date.now() - saved.at : Infinity
-      const candidates = refresh.orderByTaskPreflight(
+      candidates = refresh.orderByTaskPreflight(
         pool, age >= 0 && age < refresh.AI_AUTO_TASK_PREFLIGHT_VALID_MS ? saved : null,
         readLastSuccess(observations[lastKey]),
       )
-      autoResolution.autoCandidates = candidates
-      autoResolution.preferredModels = candidates.map(({ provider, model }) => ({ provider: provider as TextAiPreferredModel['provider'], model }))
-      autoResolution.preferredProviders = [...new Set(candidates.map(({ provider }) => provider))]
-    } catch {
-      // Probe/DB unavailable: never block a real task. Use the persisted
-      // scoring and the router's existing live failover and cooldowns.
-    }
+    } catch { /* Optional probe evidence never overrides known blocks. */ }
+    candidates = candidates.filter(candidate => {
+      const record = records.get(readinessKey(candidate))
+      if (!record || record.state === 'READY') return true
+      waiting.push(record)
+      return false
+    }).map(candidate => ({ ...candidate, readiness: records.get(readinessKey(candidate)) }))
+    if (!candidates.length && waiting.length) throw readinessWaitError(waiting)
+    autoResolution.autoCandidates = candidates
+    autoResolution.preferredModels = candidates.map(({ provider, model }) => ({ provider: provider as TextAiPreferredModel['provider'], model }))
+    autoResolution.preferredProviders = [...new Set(candidates.map(({ provider }) => provider))]
   }
   if (autoResolution.autoOverride) {
     preferredModels = autoResolution.preferredModels
@@ -4830,7 +4839,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       }
     }
     const healthFilteredModels = orderedModels.filter((model) => !recentFailedHealth(health.get(model) || null))
-    const stickyEligibleModels = healthFilteredModels.length ? healthFilteredModels : orderedModels
+    const stickyEligibleModels = autoResolution.autoOverride || healthFilteredModels.length ? healthFilteredModels : orderedModels
     const routedModels = providerModelsForRequest(provider, s, stickyEligibleModels, routerRequestSeq, effectiveOpts.maxProviderModels)
     let models = stickyFirst && usableSticky && usableSticky.provider === provider && stickyEligibleModels.includes(usableSticky.model)
       ? [usableSticky.model, ...routedModels.filter((model) => model !== usableSticky.model)].slice(0, routedModels.length)
@@ -4859,6 +4868,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           : null
       }
       let countedSlot = false
+      let failedReadiness: Readiness | undefined
       for (const key of candidateKeys(provider, s)) {
         const currentKey = stickyKeyQueue ? (stickyKeyQueue.shift() || key) : key
         const keyIndex = Math.max(1, providerKeys(s, provider).indexOf(currentKey) + 1)
@@ -4921,6 +4931,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           })
           if (paidCall) await recordPaidSpend(s, estimatedPaidCost, autoPaid)
           if (autoResolution.autoOverride) {
+            await saveVerdict(settingStore(), { provider, model }, verdict('READY', 'task'))
             const reason = attempts.length > 1 ? 'fallback' :
               usableSticky?.provider === provider && usableSticky.model === model ? 'sticky' : 'eligible'
             try {
@@ -4980,6 +4991,19 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           if (autoFailure.failureKind === 'OUTPUT_QUALITY') {
             skipModelsThisRequest.add(`${provider}:${model}`)
             break
+          }
+          if (autoResolution.autoOverride || effectiveOpts.skipAutoSelection) {
+            const state = failureState(status, msg)
+            if (state && autoResolution.autoOverride) {
+              const retry = state === 'QUOTA' ? rateLimitCooldownMinutes(e, msg, model) * 60_000 : undefined
+              failedReadiness = verdict(state, 'task', Date.now(), retry)
+            }
+            // A provider can return 403 for an upgrade. Never cool the whole
+            // key for a model subscription; allow a sibling immediately.
+            if (state === 'PAYMENT_REQUIRED' && !isExplicitKeyBalanceExhaustion(msg)) {
+              skipModelsThisRequest.add(`${provider}:${model}`)
+              break
+            }
           }
           // Step 5 — PROVIDER_DOWN: repeated 5xx / network / DNS errors
           // across models of one provider cool the WHOLE provider once
@@ -5058,7 +5082,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             } else {
               markModelCooldown(provider, currentKey, model, msg, minutes, status)
               await markPersistentCooldown(provider, keyIndex, model, msg, status, minutes)
-              if (!autoResolution.autoOverride && shouldEscalateModelRateLimit(provider, currentKey, model, msg)) {
+              if (!autoResolution.autoOverride && !effectiveOpts.skipAutoSelection && shouldEscalateModelRateLimit(provider, currentKey, model, msg)) {
                 markCooldown(provider, currentKey, msg, minutes, status)
                 await markPersistentCooldown(provider, keyIndex, undefined, msg, status, minutes)
               }
@@ -5070,12 +5094,23 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           }
         }
       }
+      // Only after exhausting the keys for this model. A later working key
+      // returns above and must never inherit the previous key's failure.
+      if (failedReadiness) {
+        waiting.push(failedReadiness)
+        await saveVerdict(settingStore(), { provider, model }, failedReadiness)
+      }
     }
   }
 
   logRouterSummary(attempts, false)
+  if (effectiveOpts.skipAutoSelection && attempts.length) {
+    const last = attempts[attempts.length - 1]
+    throw Object.assign(new Error(last.error || 'PROBE_FAILED'), { status: last.status })
+  }
   if (Number.isFinite(effectiveOpts.deadlineMs || NaN) && Date.now() >= Number(effectiveOpts.deadlineMs)) throw deadlineExceeded()
   if (isVerifierCall(effectiveOpts)) await recordQuestionVerifierNoCandidate(verifierNoCandidate)
+  if (autoResolution.autoOverride && eligibleCount && waiting.length === eligibleCount) throw readinessWaitError(waiting)
   if (isVerifierCall(effectiveOpts) && attempts.length === 0 && onlySameFamilyModelsExcluded) throw verifierSameFamilyUnavailable(attempts)
   if (isVerifierCall(effectiveOpts)) throw verifierUnavailable(attempts)
   if (taskLevel === 'ACADEMIC_CRITICAL') {

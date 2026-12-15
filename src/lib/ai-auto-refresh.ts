@@ -3,7 +3,7 @@
 // Quota-safe shape, enforced here and not left to callers:
 // - ONE provider per hourly run, round-robin over built-in and enabled custom providers.
 // - One tiny /models fetch per run (the provider's own discovery path).
-// - Hourly capability probes capped (one model per production run), rotated
+// - Hourly capability probes capped (up to three per production run), rotated
 //   per provider; a separate per-purpose first-task preflight has its own
 //   persisted lease/cache and tests at most two models on a cold task.
 // - A failed discovery refresh keeps the last good catalog (the transient
@@ -17,6 +17,7 @@
 // summary are pure functions of the injected store/discover/probe deps,
 // so tests run them with an in-memory store and stubbed fetch.
 import { db } from '@/lib/db'
+import { failureState, loadVerdicts, readinessKey, saveVerdict, verdict } from './ai-auto-readiness'
 import {
   AUTO_PURPOSES,
   autoCostTier,
@@ -35,7 +36,7 @@ import type { ModelCapability, TextAiProvider } from './text-ai'
 
 export const AI_AUTO_LAST_REFRESH_KEY = 'AI_AUTO_LAST_REFRESH'
 export const AI_AUTO_REFRESH_LAST_RUN_KEY = 'AI_AUTO_REFRESH_LAST_RUN'
-// One provider per hour; production also caps probes to one model per run.
+// One provider per hour, with a bounded rotating sample of free models.
 export const AI_AUTO_REFRESH_INTERVAL_MS = 60 * 60 * 1000
 export const AI_AUTO_TASK_BOOTSTRAP_LAST_RUN_KEY = 'AI_AUTO_TASK_BOOTSTRAP_LAST_RUN'
 // A cold task may discover catalogs once. Concurrent/failed tasks cannot
@@ -196,6 +197,7 @@ async function callPinnedProbe(input: ProbeCallInput & { provider: string; model
       system: 'Answer the prompt exactly as instructed, with nothing else.',
       restrictToModels: [{ provider: input.provider as Exclude<TextAiProvider, 'AUTO'>, model: input.model }],
       skipAutoSelection: true,
+      deadlineMs: Date.now() + timeoutMs,
       attachments,
       json: input.kind === 'json',
       maxOutputTokens,
@@ -204,12 +206,12 @@ async function callPinnedProbe(input: ProbeCallInput & { provider: string; model
     if (result.provider !== input.provider || result.model !== input.model) return { text: '', ok: false, error: 'PROBE_MODEL_MISMATCH' }
     return { text: result.text, ok: true }
   } catch (error: any) {
-    return { text: '', ok: false, error: String(error?.message || 'PROBE_CALL_FAILED').slice(0, 120) }
+    return { text: '', ok: false, status: Number(error?.status) || undefined, error: String(error?.message || 'PROBE_CALL_FAILED').slice(0, 120) }
   }
 }
 
 // Preserve the hourly cron's existing allowance; keep first tasks faster.
-export const callPinnedAutoProbeModel: ProbeCallFn = (input) => callPinnedProbe(input, 8_000, 256)
+export const callPinnedAutoProbeModel: ProbeCallFn = (input) => callPinnedProbe(input, 5_000, 128)
 export const callFastAutoProbeModel: ProbeCallFn = (input) => callPinnedProbe(input, 2_000, 128)
 
 function taskProbe(purpose: string): ProbeCallInput {
@@ -315,8 +317,13 @@ export async function preflightAutoCandidatesForTask(input: TaskPreflightInput):
         input.callModel({ ...probe, provider, model }),
         new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('PROBE_TIMEOUT')), timeoutMs) }),
       ])
-      return { provider, model, pass: evaluateProbeResponse(probe.kind, result, probe).pass, available: result.ok, latencyMs: Date.now() - started }
-    } catch {
+      const pass = evaluateProbeResponse(probe.kind, result, probe).pass
+      const state = result.ok ? (pass ? 'READY' : undefined) : failureState(result.status, result.error) || 'UNAVAILABLE'
+      if (state) await saveVerdict(input.store, { provider, model }, verdict(state, 'probe', nowMs))
+      return { provider, model, pass, available: result.ok, latencyMs: Date.now() - started }
+    } catch (error) {
+      const state = failureState(undefined, String(error)) || 'UNAVAILABLE'
+      await saveVerdict(input.store, { provider, model }, verdict(state, 'probe', nowMs))
       return { provider, model, pass: false, available: false, latencyMs: Date.now() - started }
     } finally { if (timer) clearTimeout(timer) }
   }))
@@ -447,7 +454,8 @@ async function computeAndPersistRankings(args: {
       const costTier = policy(model, capability)
       // A recent explicit provider 402 is useful negative evidence. An
       // unknown balance stays unknown; 429 only reduces the quota score.
-      const noBalance = health.status === 402 && /balance|credit|quota|insufficient/i.test(String(health.error || ''))
+      const noBalance = health.status === 402 && nowMs - Date.parse(String(health.checkedAt || '')) < 24 * 60 * 60_000 &&
+        /balance|credit|quota|insufficient/i.test(String(health.error || ''))
       return {
         provider, model, purpose, stats,
         health: typeof health.ok === 'boolean'
@@ -587,18 +595,22 @@ export async function runAutoRefresh(input: RunAutoRefreshInput): Promise<RunAut
   const probeOptIn = (input.probeProviders || []).map((p) => p.toUpperCase())
   const catalogCapabilities: Record<string, ModelCapability> = result.models.length
     ? { ...await input.capabilitiesForProvider?.(provider), ...result.autoCapabilities } : {}
-  if (input.callModel && probeOptIn.includes(provider.toUpperCase()) && result.models.length) {
+  if (input.callModel && result.discoveryOk && probeOptIn.includes(provider.toUpperCase()) && result.models.length) {
     const policy = refreshCostPolicy(await store.read(AUTO_COST_KEYS), provider)
-    const probePool = result.models.filter(model => policy(model, catalogCapabilities[model]) !== 'paid')
+    // Synthetic calls need explicit free eligibility. Unpriced routes learn
+    // from real authorized tasks and never become "free" by passing a test.
+    const probePool = result.models.filter(model => policy(model, catalogCapabilities[model]) === 'free')
+    const records = await loadVerdicts(store, probePool.map(model => ({ provider, model })), nowMs)
     const cursorKey = `${AI_AUTO_PROBE_CURSOR_KEY_PREFIX}${provider}`
     const oldCursor = Number((await store.read([cursorKey]))[cursorKey]) || 0
     const size = probePool.length || 1
     const start = ((oldCursor % size) + size) % size
     const rotated = [...probePool.slice(start), ...probePool.slice(0, start)]
+      .filter(model => !records.has(readinessKey({ provider, model })))
     const probeRun = await runCapabilityProbes({
       provider,
       models: rotated,
-      kinds: input.probeKinds || ['ocr', 'json'],
+      kinds: input.probeKinds || ['json', 'ocr'],
       callModel: input.callModel,
       maxModelsPerRun: input.probeModelsPerRun ?? 2,
       timeoutMs: input.probeTimeoutMs ?? 8_000,
@@ -606,14 +618,24 @@ export async function runAutoRefresh(input: RunAutoRefreshInput): Promise<RunAut
     probes = probeRun.results
     probedModels = probeRun.probedModels
     skippedProbeModels = probeRun.skipped
-    await store.write(cursorKey, String((start + probeRun.probedModels.length) % size))
+    const last = probedModels[probedModels.length - 1]
+    if (last) await store.write(cursorKey, String((probePool.indexOf(last) + 1) % size))
+    for (const model of probedModels) {
+      const checks = probes.filter(probe => probe.model === model)
+      // OCR can be unsupported even on a healthy text model. Never convert
+      // an image-specific error into a general subscription block.
+      const textCheck = checks.find(probe => probe.kind === 'json')
+      const state = textCheck?.readiness || (checks.some(probe => probe.pass) ? 'READY' : undefined)
+      if (state) await saveVerdict(store, { provider, model }, verdict(state, 'probe', nowMs))
+    }
     if (Object.keys(probeRun.capabilityUpdates).length) {
       const previousRaw = (await store.read([probeCapabilityKey(provider)]))[probeCapabilityKey(provider)] || ''
       let previous: Record<string, unknown> = {}
       try { previous = JSON.parse(previousRaw || '{}') || {} } catch { previous = {} }
       await store.write(probeCapabilityKey(provider), JSON.stringify({
         ...previous,
-        ...probeRun.capabilityUpdates,
+        ...Object.fromEntries(Object.entries(probeRun.capabilityUpdates).map(([model, flags]) =>
+          [model, { ...parseRecord(previous[model]), ...flags }])),
         probedAt: new Date(nowMs).toISOString(),
         source: 'probe',
       }))

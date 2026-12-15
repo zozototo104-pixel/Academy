@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { READINESS_PREFIX, readinessKey, readVerdict, type Readiness } from '@/lib/ai-auto-readiness'
 import { requireAdmin } from '@/lib/auth'
 import {
   AUTO_LAST_SUCCESS_PREFIX,
@@ -116,6 +117,7 @@ function noQualifiedModelFromPendingRows(
 }
 
 export interface MonitoringCandidate {
+  readiness?: Readiness
   provider: string
   model: string
   score: number | null
@@ -128,6 +130,7 @@ export interface MonitoringCandidate {
 
 export interface MonitoringRanking {
   purpose: string
+  retryAt: string | null
   lastSuccess: ReturnType<typeof readLastSuccess>
   computedAt: string | null
   taskPreflightAt: string | null
@@ -172,6 +175,7 @@ export async function GET() {
       tiersRow,
       policyRows,
       successRows,
+      readinessRows,
       rankingRows,
       probeRows,
       preflightRows,
@@ -188,6 +192,7 @@ export async function GET() {
       db.setting.findUnique({ where: { key: 'AI_PROVIDER_TIERS' } }),
       db.setting.findMany({ where: { key: { in: ['AI_PAID_MODELS', 'AI_PAID_USAGE_MODE', 'AI_PROVIDER_TIER_OPENAI_COMPAT'] } } }),
       db.setting.findMany({ where: { key: { startsWith: AUTO_LAST_SUCCESS_PREFIX } } }),
+      db.setting.findMany({ where: { key: { startsWith: READINESS_PREFIX } } }),
       db.setting.findMany({ where: { key: { startsWith: 'AI_AUTO_RANKING:' } } }),
       db.setting.findMany({ where: { key: { startsWith: AI_AUTO_CAPABILITY_PROBES_KEY_PREFIX } } }),
       db.setting.findMany({ where: { key: { startsWith: AI_AUTO_TASK_PREFLIGHT_KEY_PREFIX } } }),
@@ -227,6 +232,7 @@ export async function GET() {
     const mode = setting('AI_PAID_USAGE_MODE').toLowerCase()
     const order = autoTierOrder(mode === 'last_resort' || mode === 'critical_first' ? mode : 'off', false)
     const successes = new Map(successRows.map(row => [row.key, String(row.value || '')] as const))
+    const readinessByKey = new Map(readinessRows.map(row => [row.key, readVerdict(row.value || '')] as const))
     const rankingByKey = new Map<string, string>(rankingRows.map((row) => [row.key, String(row.value || '')]))
     const preflightByKey = new Map<string, string>(preflightRows.map((row) => [row.key, String(row.value || '')]))
     const rankings: MonitoringRanking[] = AUTO_PURPOSES.map((purpose) => {
@@ -234,10 +240,14 @@ export async function GET() {
       const snapshot = parseTaskPreflight(preflightByKey.get(`${AI_AUTO_TASK_PREFLIGHT_KEY_PREFIX}${purpose}`) || '')
       const fresh = snapshot && Date.now() >= snapshot.at && Date.now() - snapshot.at < AI_AUTO_TASK_PREFLIGHT_VALID_MS ? snapshot : null
       const lastSuccess = readLastSuccess(successes.get(AUTO_LAST_SUCCESS_PREFIX + purpose))
+      let nextRetry = Infinity
       const pool = payload.candidates.map(candidate => {
         const costTier = autoCostTier(candidate, tiers[candidate.provider], paid, setting('AI_PROVIDER_TIER_OPENAI_COMPAT'))
         const excludedReason = candidate.excludedReason || (!order.includes(costTier) ? 'PAID_BLOCKED' : undefined)
-        return { ...candidate, costTier, excludedReason }
+        const readiness = readinessByKey.get(readinessKey(candidate))
+        const blocked = readiness && readiness.state !== 'READY' ? readiness : undefined
+        if (blocked && !excludedReason) nextRetry = Math.min(nextRetry, blocked.until)
+        return { ...candidate, costTier, readiness, excludedReason: excludedReason || blocked?.state }
       })
       const ordered = [
         ...orderByTaskPreflight(pool.filter(c => !c.excludedReason), fresh, lastSuccess)
@@ -253,6 +263,7 @@ export async function GET() {
           components: candidate.components || null,
           excludedReason: candidate.excludedReason || null,
           costTier: candidate.costTier || 'unknown',
+          ...(candidate.readiness ? { readiness: candidate.readiness } : {}),
           // No balance API: never claim remaining credit is known.
           balance: 'unknown' as const,
           probe: verified ? { pass: verified.pass, latencyMs: verified.latencyMs } : null,
@@ -261,6 +272,7 @@ export async function GET() {
       return {
         purpose,
         lastSuccess,
+        retryAt: Number.isFinite(nextRetry) && !candidates.some(c => !c.excludedReason) ? new Date(nextRetry).toISOString() : null,
         computedAt: payload.computedAt,
         taskPreflightAt: snapshot ? new Date(snapshot.at).toISOString() : null,
         taskPreflightCurrent: !!fresh,

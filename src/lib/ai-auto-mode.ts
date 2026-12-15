@@ -23,6 +23,7 @@
 // - Verifier safety is a hard invariant: excludeProviders /
 //   excludeModelFamilies are NEVER overridden — ranking candidates that
 //   match an exclusion are dropped with a reason, never attempted.
+import type { Readiness } from './ai-auto-readiness'
 import type { ModelCapability, TextAiPreferredModel, TextAiPurpose } from './text-ai'
 
 export const AI_AUTO_MODE_ENABLED_KEY = 'AI_AUTO_MODE_ENABLED'
@@ -52,6 +53,7 @@ export interface AutoCandidate {
   costTier?: 'free' | 'paid' | 'unknown'
   // Transient, derived from the current purpose's verified observations.
   availability?: 'worked' | 'passed' | 'failed'
+  readiness?: Readiness
   // Score breakdown persisted by buildAutoRankingPayload (step 5) so the
   // dashboard can show WHY a model was chosen. Absent on rows written
   // before step 5 / hand-written rows — never invented by the reader.
@@ -95,12 +97,13 @@ export function autoTierOrder(mode: AutoPaidMode, critical: boolean): AutoTier[]
 
 export function autoPriority(candidate: AutoCandidate, order: AutoTier[], pinned = false) {
   // Actual availability never authorizes a paid call or changes a cost label.
-  if (candidate.costTier === 'paid') return order[0] === 'paid' ? -1 : 5
-  if (candidate.availability === 'failed') return 4
+  if (candidate.costTier === 'paid') return order[0] === 'paid' ? -1 : 6
+  if (candidate.availability === 'failed') return 5
   if (pinned) return 0
   if (candidate.availability === 'worked') return 1
   if (candidate.availability === 'passed') return 2
-  return 3
+  if (candidate.readiness?.state === 'READY') return 3
+  return 4
 }
 
 // Across all providers, compare working routes before catalog labels.
@@ -115,6 +118,7 @@ export function autoBatches<P extends string>(
   const groups = new Map<number, Map<P, AutoCandidate[]>>()
   const now = Date.now()
   for (const c of candidates) {
+    if (c.readiness && c.readiness.state !== 'READY') continue
     if (!allowed.has(c.provider) || c.excludedReason || !order.includes(c.costTier || 'unknown')) continue
     const pinned = sticky?.provider === c.provider && sticky.model === c.model &&
       (sticky.at == null || (sticky.at <= now && now - sticky.at < 86_400_000))

@@ -600,7 +600,7 @@ test('background rotation excludes priced models and retains the catalog beyond 
   const result = await autoRefresh.runAutoRefresh({
     store: makeStore(backing), providers: ['ZAI'], probeProviders: ['ZAI'], probeModelsPerRun: 1,
     discover: async () => ({ provider: 'ZAI', models, discoveryOk: true }),
-    capabilitiesForProvider: async () => ({ paid: { costTier: 'paid' as const } }),
+    capabilitiesForProvider: async () => ({ paid: { costTier: 'paid' as const }, first: { costTier: 'free' as const } }),
     callModel: async () => ({ ok: true, text: '{"probe":true,"value":42}' }),
     probeKinds: ['json'], rankAfterRefresh: true,
   })
@@ -640,4 +640,62 @@ test('automatic APINEX discovery accepts zero pricing without a free prefix and 
   const result = await textAi.refreshDiscoveryForProvider('APINEX', true)
   expect(result.models).toEqual(['plain-text-model'])
   expect((await textAi.refreshDiscoveryForProvider('APINEX')).models).toEqual([])
+})
+
+test('readiness rotates across free models, respects TTL and skips paid or unpriced probes', async () => {
+  const backing = new Map<string, string>()
+  const calls: string[] = []
+  const models = ['charged', 'limited', 'down', 'working', 'paid', 'unknown']
+  const input = {
+    store: makeStore(backing), providers: ['ZAI'], probeProviders: ['ZAI'], probeModelsPerRun: 3,
+    discover: async () => ({ provider: 'ZAI', models, discoveryOk: true }),
+    capabilitiesForProvider: async () => Object.fromEntries(models.slice(0, 5).map(id => [id, { costTier: id === 'paid' ? 'paid' as const : 'free' as const }])),
+    callModel: async ({ model, kind, planted }: { model: string; kind: string; planted?: string }) => {
+      calls.push(model)
+      if (model === 'working') return { ok: true, text: kind === 'json' ? '{"probe":true,"value":42}' : String(planted) }
+      return { ok: false, status: model === 'charged' ? 402 : model === 'limited' ? 429 : 503, error: 'sensitive test error', text: '' }
+    },
+  }
+  const nowMs = Date.now()
+  const result = await autoRefresh.runAutoRefresh({ ...input, nowMs })
+  expect(calls).toEqual(['charged', 'limited', 'down'])
+  expect(JSON.stringify(result)).not.toContain('sensitive test error')
+  const state = (model: string) => JSON.parse(backing.get('AI_AUTO_READINESS:ZAI:' + model) || '{}').state
+  expect(models.slice(0, 3).map(state)).toEqual(['PAYMENT_REQUIRED', 'QUOTA', 'UNAVAILABLE'])
+  await autoRefresh.runAutoRefresh({ ...input, nowMs: nowMs + 1_000 })
+  expect(calls.slice(3)).toEqual(['working', 'working'])
+  expect(state('working')).toBe('READY')
+  await autoRefresh.runAutoRefresh({ ...input, nowMs: nowMs + 6 * 60_000 })
+  expect(calls.slice(5)).toEqual(['down'])
+  expect(state('unknown')).toBeUndefined()
+  expect(state('paid')).toBeUndefined()
+})
+
+test('a real pinned background 402 keeps the model out of the following task, then rechecks after expiry', async () => {
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  values.set('AI_PROVIDER_TIERS', 'ZAI:FREE')
+  const models = ['glm-4.5', 'glm-4.6']
+  const calls: string[] = []
+  let recovered = false
+  globalThis.fetch = mock(async (_url: string | URL | Request, init?: RequestInit) => {
+    const model = JSON.parse(String(init?.body || '{}')).model
+    calls.push(model)
+    if (model === models[0] && !recovered) return jsonResponse({ error: { message: 'payment required' } }, 402)
+    return jsonResponse({ choices: [{ message: { content: '{"probe":true,"value":42}' } }] })
+  }) as any
+  const input = {
+    store, providers: ['ZAI'], probeProviders: ['ZAI'], probeModelsPerRun: 2, probeKinds: ['json' as const],
+    discover: async () => ({ provider: 'ZAI', models, discoveryOk: true }),
+    callModel: autoRefresh.callPinnedAutoProbeModel, rankAfterRefresh: true,
+  }
+  const now = Date.now()
+  await autoRefresh.runAutoRefresh({ ...input, nowMs: now })
+  const key = 'AI_AUTO_READINESS:ZAI:glm-4.5'
+  expect(JSON.parse(values.get(key) || '{}')).toMatchObject({ state: 'PAYMENT_REQUIRED', source: 'probe' })
+  await textAi.textAiCompleteJson({ system: 'test', history: [{ role: 'user', text: 'hello' }], purpose: 'CHAT' })
+  expect(calls).toEqual([models[0], models[1], models[1]])
+  recovered = true
+  await autoRefresh.runAutoRefresh({ ...input, nowMs: now + 6 * 60 * 60_000 + 1 })
+  expect(calls).toEqual([models[0], models[1], models[1], models[0]])
+  expect(JSON.parse(values.get(key) || '{}').state).toBe('READY')
 })
