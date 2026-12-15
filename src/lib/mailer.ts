@@ -683,3 +683,66 @@ export async function emailResearchSubmissionUpdate(input: {
   })
 }
 
+export async function emailResearcherRenewalReminder(to: string, name: string, expiresAt: Date, daysLeft: number) {
+  const expiryStr = expiresAt.toISOString().slice(0, 10)
+  return sendEmail({
+    to,
+    event: 'RESEARCHER_RENEWAL_REMINDER',
+    subject: `تذكير بتجديد اعتماد الباحث الأكاديمي — يتبقى ${daysLeft} يوماً`,
+    html: emailTemplate(
+      'تذكير بتجديد اعتمادك السنوي كباحث أكاديمي',
+      `<p>${greeting(name)}،</p><p>نود تذكيرك بأن صلاحية اعتمادك السنوي كباحث أكاديمي في الأكاديمية الأمريكية ستنتهي قريباً. يمكنك طلب التجديد السنوي مباشرة من صفحة الباحث الأكاديمي في لوحة التحكم للحفاظ على استمرار صلاحية رفع ونشر البحوث.</p>${infoRows([{ label: 'تاريخ انتهاء الاعتماد', value: expiryStr }, { label: 'الأيام المتبقية', value: `${daysLeft} يوماً` }])}`,
+      { label: 'تجديد الاعتماد السنوي الآن', url: appLink('/?view=dashboard&tab=researcher') },
+    ),
+  })
+}
+
+export async function emailResearcherRenewed(to: string, name: string, nextExpiresAt: Date) {
+  const expiryStr = nextExpiresAt.toISOString().slice(0, 10)
+  return sendEmail({
+    to,
+    event: 'RESEARCHER_ACCREDITATION_RENEWED',
+    subject: `تم تجديد اعتمادك السنوي كباحث أكاديمي حتى ${expiryStr}`,
+    html: emailTemplate(
+      'تم تجديد اعتماد الباحث الأكاديمي بنجاح ✅',
+      `<p>${greeting(name)}،</p><p>تمت تسوية رسوم التجديد وتمديد اعتمادك السنوي كباحث أكاديمي بنجاح.</p>${infoRows([{ label: 'صلاحية الاعتماد الجديدة حتى', value: expiryStr }])}`,
+      { label: 'فتح صفحة الباحث الأكاديمي', url: appLink('/?view=dashboard&tab=researcher') },
+    ),
+  })
+}
+
+export async function emailResearchReviewerReminder(input: {
+  to: string
+  reviewerName: string
+  paperTitle: string
+  expiresAt: Date
+  daysLeft: number
+}) {
+  return sendEmail({
+    to: input.to,
+    event: 'RESEARCH_REVIEWER_REMINDER',
+    subject: `تذكير لطيف بموعد تحكيم البحث — ${input.paperTitle.slice(0, 80)}`,
+    html: emailTemplate(
+      'تذكير بموعد تسليم نتيجة التحكيم العلمي',
+      `<p>${greeting(input.reviewerName)}،</p><p>نشكركم على تعاونكم العلمي مع الأكاديمية الأمريكية. نود تذكيركم بأن مهلة تحكيم البحث التالي تقترب من نهايتها خلال ${input.daysLeft} أيام:</p>${infoRows([{ label: 'عنوان البحث', value: input.paperTitle }, { label: 'آخر موعد للتحكيم', value: input.expiresAt.toISOString().slice(0, 10) }])}<p>يرجى استخدام رابط التحكيم الخاص المرسل لكم في رسالة الدعوة الأولى لتسليم تقييمكم وتوصيتكم العلمية.</p>`,
+    ),
+  })
+}
+
+export async function emailReviewerAppreciationUploaded(input: {
+  to: string
+  reviewerName: string
+  paperTitle: string
+}) {
+  return sendEmail({
+    to: input.to,
+    event: 'RESEARCH_REVIEWER_APPRECIATION_CERT',
+    subject: `شهادة شكر وتقدير لتحكيم البحث — ${input.paperTitle.slice(0, 70)}`,
+    html: emailTemplate(
+      'شكر وتقدير على مشاركتكم في التحكيم العلمي 🎓',
+      `<p>${greeting(input.reviewerName)}،</p><p>تتقدم الأكاديمية الأمريكية للاستشارات والتدريب بخالص الشكر والتقدير لجهودكم العلمية في تحكيم البحث التالي. لقد تم رفع شهادة الشكر والتقدير الرسمية الخاصة بكم ويمكنكم تحميلها مباشرة عبر نفس رابط التحكيم الخاص بكم:</p>${infoRows([{ label: 'عنوان البحث', value: input.paperTitle }])}`,
+    ),
+  })
+}
+
+

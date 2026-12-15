@@ -107,6 +107,9 @@ interface Rules {
   displayNote?: string
   academicProfile?: AcademicProfileDraft | null
   peerReviewFeeUsd?: number
+  fastTrackReviewFeeUsd?: number
+  standardReviewDays?: number
+  fastTrackReviewDays?: number
   annualValidityMonths?: number
 }
 
@@ -1399,9 +1402,9 @@ export function AdminRulesTab() {
                         </p>
                       </div>
                     </div>
-                    <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                       <div>
-                        <label className="mb-1.5 block text-xs font-black text-[#0f2b46]">رسوم تحكيم البحث العلمي ($)</label>
+                        <label className="mb-1.5 block text-xs font-black text-[#0f2b46]">رسوم التحكيم العادي ($)</label>
                         <Input
                           type="number"
                           dir="ltr"
@@ -1412,7 +1415,21 @@ export function AdminRulesTab() {
                           value={draft.peerReviewFeeUsd ?? 100}
                           onChange={(e) => setDraft({ ...draft, peerReviewFeeUsd: e.target.value === '' ? undefined : Number(e.target.value) })}
                         />
-                        <p className="mt-1 text-[10px] text-slate-500">تُطبّق فورًا على طلبات التحكيم الجديدة فقط؛ الفواتير المصدرة سابقاً تحتفظ بسعرها.</p>
+                        <p className="mt-1 text-[10px] text-slate-500">تُطبّق على طلبات التحكيم العادي الجديدة فقط.</p>
+                      </div>
+                      <div>
+                        <label className="mb-1.5 block text-xs font-black text-[#0f2b46]">رسوم التحكيم المستعجل Fast-Track ($)</label>
+                        <Input
+                          type="number"
+                          dir="ltr"
+                          min={0}
+                          max={100000}
+                          step="0.01"
+                          className="h-9 bg-white text-xs font-bold"
+                          value={draft.fastTrackReviewFeeUsd ?? 200}
+                          onChange={(e) => setDraft({ ...draft, fastTrackReviewFeeUsd: e.target.value === '' ? undefined : Number(e.target.value) })}
+                        />
+                        <p className="mt-1 text-[10px] text-slate-500">خيار التحكيم السريع بمدة أقصر؛ قابل للتعديل في أي وقت.</p>
                       </div>
                       <div>
                         <label className="mb-1.5 block text-xs font-black text-[#0f2b46]">مدة صلاحية الاعتماد (بالأشهر)</label>
@@ -1426,7 +1443,33 @@ export function AdminRulesTab() {
                           value={draft.annualValidityMonths ?? 12}
                           onChange={(e) => setDraft({ ...draft, annualValidityMonths: e.target.value === '' ? undefined : Number(e.target.value) })}
                         />
-                        <p className="mt-1 text-[10px] text-slate-500">الافتراضي 12 شهراً (اعتماد سنوي)، مع إمكانية التجديد أو الإلغاء أو الحذف بسبب من تبويب البحوث الأكاديمية.</p>
+                        <p className="mt-1 text-[10px] text-slate-500">الافتراضي 12 شهراً (اعتماد سنوي قابل للتجديد الذاتي أو الإداري).</p>
+                      </div>
+                      <div>
+                        <label className="mb-1.5 block text-xs font-black text-[#0f2b46]">مهلة التحكيم العادي (بالأيام)</label>
+                        <Input
+                          type="number"
+                          dir="ltr"
+                          min={2}
+                          max={90}
+                          step={1}
+                          className="h-9 bg-white text-xs font-bold"
+                          value={draft.standardReviewDays ?? 14}
+                          onChange={(e) => setDraft({ ...draft, standardReviewDays: e.target.value === '' ? undefined : Number(e.target.value) })}
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1.5 block text-xs font-black text-[#0f2b46]">مهلة التحكيم المستعجل (بالأيام)</label>
+                        <Input
+                          type="number"
+                          dir="ltr"
+                          min={1}
+                          max={30}
+                          step={1}
+                          className="h-9 bg-white text-xs font-bold"
+                          value={draft.fastTrackReviewDays ?? 5}
+                          onChange={(e) => setDraft({ ...draft, fastTrackReviewDays: e.target.value === '' ? undefined : Number(e.target.value) })}
+                        />
                       </div>
                     </div>
                   </div>

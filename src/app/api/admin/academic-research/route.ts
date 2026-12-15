@@ -12,8 +12,11 @@ import {
   effectiveResearcherStatus,
   evaluatePeerReviewReadiness,
   generateReviewToken,
+  generateUniqueResearchPaperSerial,
   getAcademicResearchRules,
   isAssignmentForCurrentSubmissionVersion,
+  parseStoredRubricScores,
+  runResearchAiPreScreen,
 } from '@/lib/academic-research'
 import {
   emailResearcherApplicationApproved,
@@ -31,6 +34,15 @@ function cleanLongText(value: unknown, max = 3000): string {
   return String(value || '').trim().slice(0, max)
 }
 
+function safeParseJson<T>(raw: string | null | undefined): T | null {
+  if (!raw) return null
+  try {
+    return JSON.parse(raw) as T
+  } catch {
+    return null
+  }
+}
+
 export async function GET(req: NextRequest) {
   try {
     await requireAdmin()
@@ -38,7 +50,7 @@ export async function GET(req: NextRequest) {
     const rules = await getAcademicResearchRules(db)
     const program = rules.program
 
-    const [applications, researchers, submissions, reviewers] = await Promise.all([
+    const [applications, researchers, submissions, reviewers, journalIssues] = await Promise.all([
       db.admissionApplication.findMany({
         where: {
           OR: [
@@ -88,6 +100,9 @@ export async function GET(req: NextRequest) {
           reviewPayment: {
             select: { id: true, invoiceNo: true, status: true, amount: true, amountCents: true, waivedAmount: true, waiverStatus: true, receiptNo: true, paidAt: true },
           },
+          journalIssue: {
+            select: { id: true, volumeNumber: true, issueNumber: true, year: true, titleAr: true, status: true },
+          },
           assignments: {
             include: { reviewer: { select: { id: true, name: true, email: true, specialty: true } } },
             orderBy: { invitedAt: 'desc' },
@@ -100,6 +115,11 @@ export async function GET(req: NextRequest) {
         include: { _count: { select: { assignments: true } } },
         orderBy: [{ active: 'desc' }, { name: 'asc' }],
         take: 200,
+      }),
+      db.academicJournalIssue.findMany({
+        include: { _count: { select: { submissions: { where: { status: 'PUBLISHED' } } } } },
+        orderBy: [{ year: 'desc' }, { volumeNumber: 'desc' }, { issueNumber: 'desc' }],
+        take: 100,
       }),
     ])
 
@@ -122,9 +142,12 @@ export async function GET(req: NextRequest) {
     const enrichedSubmissions = submissions.map((s) => ({
       ...s,
       peerReviewReadiness: evaluatePeerReviewReadiness(s, s.assignments),
+      aiPreScreen: safeParseJson<Record<string, unknown>>(s.aiPreScreenJson),
       assignments: s.assignments.map((a) => ({
         ...a,
         isCurrentVersion: isAssignmentForCurrentSubmissionVersion(s, a),
+        parsedRubricScores: parseStoredRubricScores(a.rubricScores),
+        hasAppreciationCert: Boolean(a.appreciationCertFileKey),
       })),
     }))
 
@@ -137,6 +160,7 @@ export async function GET(req: NextRequest) {
       pendingPeerReviews: submissions.filter((s) => s.track === 'PEER_REVIEW' && ['AWAITING_REVIEW_FEE', 'IN_REVIEW', 'REVISIONS_REQUIRED'].includes(s.status)).length,
       publishedResearch: submissions.filter((s) => s.status === 'PUBLISHED').length,
       activeReviewers: reviewers.filter((r) => r.active).length,
+      publishedIssues: journalIssues.filter((j) => j.status === 'PUBLISHED').length,
     }
 
     return NextResponse.json({
@@ -146,6 +170,9 @@ export async function GET(req: NextRequest) {
         titleAr: program.titleAr,
         accreditationFeeUsd: rules.accreditationFeeUsd,
         peerReviewFeeUsd: rules.peerReviewFeeUsd,
+        fastTrackReviewFeeUsd: rules.fastTrackReviewFeeUsd,
+        standardReviewDays: rules.standardReviewDays,
+        fastTrackReviewDays: rules.fastTrackReviewDays,
         annualValidityMonths: rules.annualValidityMonths,
       },
       stats,
@@ -153,6 +180,7 @@ export async function GET(req: NextRequest) {
       researchers: enrichedResearchers,
       submissions: enrichedSubmissions,
       reviewers,
+      journalIssues,
     }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error: any) {
     if (error?.message === 'UNAUTHORIZED') {
@@ -423,9 +451,24 @@ export async function POST(req: NextRequest) {
             }
           }
         }
+        const now = new Date()
+        const paperSerial = submission.paperSerial || await generateUniqueResearchPaperSerial(tx, now)
+        const requestedIssueId = cleanText(body.journalIssueId, 80) || null
+        let validIssueId: string | null | undefined = undefined
+        if (requestedIssueId) {
+          const existsIssue = await tx.academicJournalIssue.findUnique({ where: { id: requestedIssueId }, select: { id: true } })
+          if (existsIssue) validIssueId = existsIssue.id
+        }
         const updated = await tx.academicResearchSubmission.update({
           where: { id: submission.id },
-          data: { status: 'PUBLISHED', publishedAt: new Date(), adminNote: adminNote || submission.adminNote, decisionReason: adminNote || null },
+          data: {
+            status: 'PUBLISHED',
+            publishedAt: submission.publishedAt || now,
+            paperSerial,
+            ...(validIssueId !== undefined ? { journalIssueId: validIssueId } : {}),
+            adminNote: adminNote || submission.adminNote,
+            decisionReason: adminNote || null,
+          },
         })
         return { ok: true as const, submission, updated }
       })
@@ -441,19 +484,19 @@ export async function POST(req: NextRequest) {
       }
 
       const { submission, updated } = publishResult
-      const publicPath = `/researchers/${encodeURIComponent(submission.researcher.slug)}`
-      await notify(submission.userId, 'ACADEMIC_RESEARCH', 'تم اعتماد ونشر بحثك العلمي 🎉', `تم نشر بحثك «${submission.title}» في قسم البحوث الأكاديمية وزاويتك البحثية العامة.`, 'dashboard').catch(() => {})
+      const publicPath = `/research/${encodeURIComponent(updated.paperSerial || submission.id)}`
+      await notify(submission.userId, 'ACADEMIC_RESEARCH', 'تم اعتماد ونشر بحثك العلمي 🎉', `تم نشر بحثك «${submission.title}» برقم بحثي موثّق (${updated.paperSerial}) في قسم البحوث الأكاديمية وزاويتك البحثية العامة.`, 'dashboard').catch(() => {})
       if (submission.user.email) {
         await emailResearchSubmissionUpdate({
           to: submission.user.email,
           name: submission.researcher.fullName,
           paperTitle: submission.title,
-          statusLabel: 'معتمد ومنشور في قسم البحوث الأكاديمية',
+          statusLabel: `معتمد ومنشور (${updated.paperSerial}) في قسم البحوث الأكاديمية`,
           note: adminNote || null,
           publicPath,
         }).catch(() => {})
       }
-      await audit(actor, 'RESEARCH_SUBMISSION_PUBLISHED', 'AcademicResearchSubmission', submission.id, `${submission.title} (${submission.track} — النسخة #${submission.revisionNumber})`)
+      await audit(actor, 'RESEARCH_SUBMISSION_PUBLISHED', 'AcademicResearchSubmission', submission.id, `${submission.title} (${submission.track} — النسخة #${submission.revisionNumber} — ${updated.paperSerial})`)
       return NextResponse.json({ ok: true, submission: updated })
     }
 
@@ -543,16 +586,17 @@ export async function POST(req: NextRequest) {
       const reviewerIds: string[] = Array.isArray(body.reviewerIds)
         ? Array.from(new Set(body.reviewerIds.map((v: unknown) => cleanText(v, 80)).filter(Boolean)))
         : []
-      const expiresDays = Math.max(3, Math.min(90, Math.round(Number(body.expiresDays || 30))))
+      const explicitExpiresDays = body.expiresDays !== undefined && body.expiresDays !== null && Number.isFinite(Number(body.expiresDays))
+        ? Math.max(1, Math.min(90, Math.round(Number(body.expiresDays))))
+        : null
       if (!submissionId) return NextResponse.json({ error: 'معرّف البحث مطلوب' }, { status: 400 })
       if (reviewerIds.length === 0) return NextResponse.json({ error: 'اختر محكّماً واحداً على الأقل' }, { status: 400 })
 
-      const reviewers = await db.academicResearchReviewer.findMany({
-        where: { id: { in: reviewerIds }, active: true },
-      })
+      const [reviewers, rules] = await Promise.all([
+        db.academicResearchReviewer.findMany({ where: { id: { in: reviewerIds }, active: true } }),
+        getAcademicResearchRules(db),
+      ])
       if (reviewers.length === 0) return NextResponse.json({ error: 'لم يتم العثور على محكّمين نشطين' }, { status: 404 })
-
-      const expiresAt = new Date(Date.now() + expiresDays * 24 * 60 * 60 * 1000)
 
       const txResult = await db.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT id FROM "AcademicResearchSubmission" WHERE id = ${submissionId} FOR UPDATE`
@@ -575,6 +619,9 @@ export async function POST(req: NextRequest) {
         if (submission.reviewFeeCents > 0 && (!submission.reviewPayment || !['PAID', 'WAIVED'].includes(submission.reviewPayment.status))) {
           return { error: 'لا يمكن إرسال البحث للمحكّمين قبل سداد أو إعفاء رسوم التحكيم', status: 409 as const }
         }
+
+        const effectiveDays = explicitExpiresDays ?? (submission.reviewSpeed === 'FAST_TRACK' ? rules.fastTrackReviewDays : rules.standardReviewDays)
+        const expiresAt = new Date(Date.now() + effectiveDays * 24 * 60 * 60 * 1000)
 
         const pendingCreated: Array<{
           id: string
@@ -618,14 +665,14 @@ export async function POST(req: NextRequest) {
           await tx.academicResearchSubmission.update({ where: { id: submission.id }, data: { status: 'IN_REVIEW' } })
         }
 
-        return { ok: true as const, submission, pendingCreated }
+        return { ok: true as const, submission, pendingCreated, expiresAt }
       })
 
       if ('error' in txResult) {
         return NextResponse.json({ error: txResult.error }, { status: txResult.status })
       }
 
-      const { submission, pendingCreated } = txResult
+      const { submission, pendingCreated, expiresAt } = txResult
       const createdAssignments: Array<{ id: string; reviewerId: string; reviewerName: string; reviewerEmail: string; reviewPath: string; submissionRevision: number; emailSent: boolean }> = []
 
       for (const item of pendingCreated) {
@@ -655,7 +702,7 @@ export async function POST(req: NextRequest) {
         `${submission.title} (النسخة #${submission.revisionNumber}) — تم تعيين ${createdAssignments.map((a) => a.reviewerName).join('، ')}`,
       )
 
-      return NextResponse.json({ ok: true, assignments: createdAssignments }, { status: 201 })
+      return NextResponse.json({ ok: true, assignments: createdAssignments, expiresAt }, { status: 201 })
     }
 
     if (action === 'REVOKE_REVIEW_ASSIGNMENT') {
@@ -668,6 +715,90 @@ export async function POST(req: NextRequest) {
       if (updated.count === 0) return NextResponse.json({ error: 'لا يمكن سحب هذا التكليف (مكتمل أو مسحوب مسبقاً)' }, { status: 409 })
       await audit(actor, 'RESEARCH_REVIEW_ASSIGNMENT_REVOKED', 'AcademicResearchReviewAssignment', assignmentId, 'سحب دعوة التحكيم')
       return NextResponse.json({ ok: true })
+    }
+
+    // 11) إدارة أعداد المجلة العلمية (المجلد / العدد) وربط البحوث المنشورة بها
+    if (action === 'CREATE_JOURNAL_ISSUE') {
+      const volumeNumber = Math.max(1, Math.min(999, Math.round(Number(body.volumeNumber || 0))))
+      const issueNumber = Math.max(1, Math.min(999, Math.round(Number(body.issueNumber || 0))))
+      const year = Math.max(2000, Math.min(2100, Math.round(Number(body.year || new Date().getUTCFullYear()))))
+      const titleAr = cleanText(body.titleAr, 200)
+      const titleEn = cleanText(body.titleEn, 200) || null
+      const description = cleanLongText(body.description, 1500) || null
+      const publishNow = body.publishNow === true || String(body.status || '').toUpperCase() === 'PUBLISHED'
+      if (!volumeNumber || !issueNumber || titleAr.length < 3) {
+        return NextResponse.json({ error: 'يرجى إدخال رقم المجلد، رقم العدد، وعنوان العدد' }, { status: 400 })
+      }
+      const dup = await db.academicJournalIssue.findUnique({ where: { volumeNumber_issueNumber: { volumeNumber, issueNumber } } })
+      if (dup) return NextResponse.json({ error: `المجلد ${volumeNumber} — العدد ${issueNumber} موجود مسبقاً` }, { status: 409 })
+      const created = await db.academicJournalIssue.create({
+        data: {
+          volumeNumber,
+          issueNumber,
+          year,
+          titleAr,
+          titleEn,
+          description,
+          status: publishNow ? 'PUBLISHED' : 'DRAFT',
+          publishedAt: publishNow ? new Date() : null,
+        },
+      })
+      await audit(actor, 'RESEARCH_JOURNAL_ISSUE_CREATED', 'AcademicJournalIssue', created.id, `المجلد ${volumeNumber} العدد ${issueNumber} (${year}) — ${titleAr}`)
+      return NextResponse.json({ ok: true, issue: created }, { status: 201 })
+    }
+
+    if (action === 'TOGGLE_JOURNAL_ISSUE_STATUS') {
+      const issueId = cleanText(body.issueId, 80)
+      const issue = await db.academicJournalIssue.findUnique({ where: { id: issueId } })
+      if (!issue) return NextResponse.json({ error: 'العدد غير موجود' }, { status: 404 })
+      const nextStatus = issue.status === 'PUBLISHED' ? 'DRAFT' : 'PUBLISHED'
+      const updated = await db.academicJournalIssue.update({
+        where: { id: issue.id },
+        data: { status: nextStatus, publishedAt: nextStatus === 'PUBLISHED' ? (issue.publishedAt || new Date()) : issue.publishedAt },
+      })
+      await audit(actor, 'RESEARCH_JOURNAL_ISSUE_UPDATED', 'AcademicJournalIssue', issue.id, `الحالة: ${nextStatus}`)
+      return NextResponse.json({ ok: true, issue: updated })
+    }
+
+    if (action === 'ASSIGN_SUBMISSION_ISSUE') {
+      const submissionId = cleanText(body.submissionId, 80)
+      const journalIssueId = cleanText(body.journalIssueId, 80) || null
+      if (!submissionId) return NextResponse.json({ error: 'معرّف البحث مطلوب' }, { status: 400 })
+      const sub = await db.academicResearchSubmission.findUnique({ where: { id: submissionId } })
+      if (!sub || sub.status === 'DELETED') return NextResponse.json({ error: 'البحث غير موجود' }, { status: 404 })
+      if (journalIssueId) {
+        const issue = await db.academicJournalIssue.findUnique({ where: { id: journalIssueId } })
+        if (!issue) return NextResponse.json({ error: 'العدد المحدد غير موجود' }, { status: 404 })
+      }
+      const updated = await db.academicResearchSubmission.update({
+        where: { id: sub.id },
+        data: { journalIssueId },
+      })
+      await audit(actor, 'RESEARCH_SUBMISSION_ISSUE_ASSIGNED', 'AcademicResearchSubmission', sub.id, journalIssueId ? `ربط بالعدد ${journalIssueId}` : 'فك الربط عن العدد')
+      return NextResponse.json({ ok: true, submission: updated })
+    }
+
+    // 12) الفحص المبدئي الذكي للإدارة عند الطلب فقط (لا يصدر قراراً نهائياً؛ يساعد في فحص العناصر واقتراح المحكّمين)
+    if (action === 'AI_PRESCREEN_SUBMISSION') {
+      const submissionId = cleanText(body.submissionId, 80)
+      if (!submissionId) return NextResponse.json({ error: 'معرّف البحث مطلوب' }, { status: 400 })
+      const [submission, activeReviewers] = await Promise.all([
+        db.academicResearchSubmission.findUnique({ where: { id: submissionId } }),
+        db.academicResearchReviewer.findMany({
+          where: { active: true },
+          select: { id: true, name: true, specialty: true, institution: true },
+          take: 50,
+        }),
+      ])
+      if (!submission || submission.status === 'DELETED') return NextResponse.json({ error: 'البحث غير موجود' }, { status: 404 })
+
+      const result = await runResearchAiPreScreen(submission, activeReviewers)
+      await db.academicResearchSubmission.update({
+        where: { id: submission.id },
+        data: { aiPreScreenJson: JSON.stringify(result), aiPreScreenedAt: new Date() },
+      })
+      await audit(actor, 'RESEARCH_AI_PRESCREENED', 'AcademicResearchSubmission', submission.id, `${submission.title} — درجة الجاهزية ${result.score}/100 (${result.provider})`)
+      return NextResponse.json({ ok: true, aiPreScreen: result })
     }
 
     return NextResponse.json({ error: 'إجراء غير معروف' }, { status: 400 })

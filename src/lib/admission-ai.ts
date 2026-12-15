@@ -22,6 +22,12 @@ export interface AdmissionRules {
   academicProfile?: unknown
   /** رسوم تحكيم البحث العلمي بالدولار (لبرنامج الباحث الأكاديمي — قابلة للتعديل من قواعد القبول). */
   peerReviewFeeUsd?: number
+  /** رسوم التحكيم السريع (Fast-Track) بالدولار. */
+  fastTrackReviewFeeUsd?: number
+  /** مهلة التحكيم العادي بالأيام (افتراضي 21 يوماً). */
+  standardReviewDays?: number
+  /** مهلة التحكيم السريع بالأيام (افتراضي 7 أيام). */
+  fastTrackReviewDays?: number
   /** مدة صلاحية الاعتماد السنوي للباحث بالأشهر (افتراضي 12 شهراً). */
   annualValidityMonths?: number
 }

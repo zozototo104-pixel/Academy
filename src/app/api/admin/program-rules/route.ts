@@ -403,6 +403,15 @@ export async function PUT(req: NextRequest) {
       if (r.peerReviewFeeUsd !== undefined && r.peerReviewFeeUsd !== null && Number.isFinite(Number(r.peerReviewFeeUsd))) {
         clean.peerReviewFeeUsd = Math.max(0, Math.min(100000, Math.round(Number(r.peerReviewFeeUsd) * 100) / 100))
       }
+      if (r.fastTrackReviewFeeUsd !== undefined && r.fastTrackReviewFeeUsd !== null && Number.isFinite(Number(r.fastTrackReviewFeeUsd))) {
+        clean.fastTrackReviewFeeUsd = Math.max(0, Math.min(100000, Math.round(Number(r.fastTrackReviewFeeUsd) * 100) / 100))
+      }
+      if (r.standardReviewDays !== undefined && r.standardReviewDays !== null && Number.isFinite(Number(r.standardReviewDays))) {
+        clean.standardReviewDays = Math.max(2, Math.min(90, Math.round(Number(r.standardReviewDays))))
+      }
+      if (r.fastTrackReviewDays !== undefined && r.fastTrackReviewDays !== null && Number.isFinite(Number(r.fastTrackReviewDays))) {
+        clean.fastTrackReviewDays = Math.max(1, Math.min(30, Math.round(Number(r.fastTrackReviewDays))))
+      }
       if (r.annualValidityMonths !== undefined && r.annualValidityMonths !== null && Number.isFinite(Number(r.annualValidityMonths))) {
         clean.annualValidityMonths = Math.max(1, Math.min(60, Math.round(Number(r.annualValidityMonths))))
       }

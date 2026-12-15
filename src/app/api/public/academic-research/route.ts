@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { readStoredFile } from '@/lib/storage'
-import { effectiveResearcherStatus } from '@/lib/academic-research'
+import { buildAcademicCitations, effectiveResearcherStatus } from '@/lib/academic-research'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -11,16 +11,24 @@ function contentDisposition(disposition: 'inline' | 'attachment', fileName: stri
   return `${disposition}; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(fileName)}`
 }
 
+function resolveOrigin(req: NextRequest): string {
+  const configured = String(process.env.NEXT_PUBLIC_APP_URL || process.env.NEXTAUTH_URL || '').trim().replace(/\/+$/, '')
+  if (configured) return configured
+  return req.nextUrl.origin
+}
+
 // GET /api/public/academic-research
-//  - ?downloadSubmissionId=... (&inline=1 للـ PDF) — تنزيل أو عرض بحث منشور
+//  - ?downloadSubmissionId=... (&inline=1 للـ PDF) — تنزيل أو عرض بحث منشور مع تحديث عدّاد التحميلات
+//  - ?paperId=... — تفاصيل بحث منشور واحد (بالمعرّف أو paperSerial) مع تحديث عدّاد المشاهدات
 //  - ?slug=... — زاوية الباحث الأكاديمي العامة مع بحوثه المنشورة
-//  - بدون slug — دليل البحوث الأكاديمية المنشورة والباحثين المعتمدين
+//  - بدون slug — دليل البحوث المنشورة والأعداد العلمية والباحثين المعتمدين مع فلاتر العدد/السنة/التخصص
 export async function GET(req: NextRequest) {
   try {
+    const origin = resolveOrigin(req)
     const downloadId = String(req.nextUrl.searchParams.get('downloadSubmissionId') || '').trim()
     if (downloadId) {
-      const submission = await db.academicResearchSubmission.findUnique({
-        where: { id: downloadId },
+      const submission = await db.academicResearchSubmission.findFirst({
+        where: { OR: [{ id: downloadId }, { paperSerial: downloadId }] },
         include: { researcher: { select: { status: true, deletedAt: true, revokedAt: true } } },
       })
       if (
@@ -39,6 +47,13 @@ export async function GET(req: NextRequest) {
         mimeType: submission.mimeType,
       })
       if (!stored) return NextResponse.json({ error: 'تعذر قراءة ملف البحث' }, { status: 404 })
+
+      // تحديث عدّاد التحميلات ذرياً دون تعطيل الاستجابة
+      await db.academicResearchSubmission.update({
+        where: { id: submission.id },
+        data: { downloadsCount: { increment: 1 } },
+      }).catch(() => {})
+
       const inline = req.nextUrl.searchParams.get('inline') === '1' && submission.mimeType === 'application/pdf'
       return new NextResponse(new Uint8Array(stored.buffer), {
         headers: {
@@ -46,6 +61,94 @@ export async function GET(req: NextRequest) {
           'Content-Disposition': contentDisposition(inline ? 'inline' : 'attachment', submission.fileName),
           'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'public, max-age=300',
+        },
+      })
+    }
+
+    const paperId = String(req.nextUrl.searchParams.get('paperId') || '').trim()
+    if (paperId) {
+      const submission = await db.academicResearchSubmission.findFirst({
+        where: { OR: [{ id: paperId }, { paperSerial: paperId }] },
+        include: {
+          researcher: {
+            select: {
+              id: true, slug: true, fullName: true, fullNameEn: true, titleAr: true,
+              specialization: true, institution: true, country: true, orcidId: true, googleScholarUrl: true,
+              status: true, expiresAt: true, deletedAt: true, revokedAt: true,
+            },
+          },
+          journalIssue: {
+            select: { id: true, volumeNumber: true, issueNumber: true, year: true, titleAr: true, titleEn: true, status: true },
+          },
+        },
+      })
+      if (
+        !submission
+        || submission.status !== 'PUBLISHED'
+        || submission.researcher.status === 'DELETED'
+        || submission.researcher.status === 'REVOKED'
+        || submission.researcher.deletedAt
+        || submission.researcher.revokedAt
+      ) {
+        return NextResponse.json({ error: 'البحث غير متاح للعرض العام' }, { status: 404 })
+      }
+
+      let viewsCount = submission.viewsCount
+      if (req.nextUrl.searchParams.get('noTrack') !== '1') {
+        const bumped = await db.academicResearchSubmission.update({
+          where: { id: submission.id },
+          data: { viewsCount: { increment: 1 } },
+          select: { viewsCount: true },
+        }).catch(() => null)
+        if (bumped) viewsCount = bumped.viewsCount
+      }
+
+      const paperSlug = submission.paperSerial || submission.id
+      const paperUrl = `${origin}/research/${encodeURIComponent(paperSlug)}`
+      const citations = buildAcademicCitations({
+        title: submission.title,
+        titleEn: submission.titleEn,
+        authorName: submission.researcher.fullName,
+        authorNameEn: submission.researcher.fullNameEn,
+        publishedAt: submission.publishedAt || submission.createdAt,
+        paperSerial: submission.paperSerial,
+        journalVolume: submission.journalIssue?.volumeNumber ?? null,
+        journalIssue: submission.journalIssue?.issueNumber ?? null,
+        url: paperUrl,
+      })
+
+      return NextResponse.json({
+        paper: {
+          id: submission.id,
+          paperSerial: submission.paperSerial,
+          track: submission.track,
+          title: submission.title,
+          titleEn: submission.titleEn,
+          abstract: submission.abstract,
+          keywords: submission.keywords,
+          specialization: submission.specialization,
+          fileName: submission.fileName,
+          mimeType: submission.mimeType,
+          size: submission.size,
+          committeeNames: submission.committeeNames,
+          publishedAt: submission.publishedAt,
+          viewsCount,
+          downloadsCount: submission.downloadsCount,
+          journalIssue: submission.journalIssue,
+          citations,
+          paperUrl,
+          researcher: {
+            slug: submission.researcher.slug,
+            fullName: submission.researcher.fullName,
+            fullNameEn: submission.researcher.fullNameEn,
+            titleAr: submission.researcher.titleAr,
+            specialization: submission.researcher.specialization,
+            institution: submission.researcher.institution,
+            country: submission.researcher.country,
+            orcidId: submission.researcher.orcidId,
+            googleScholarUrl: submission.researcher.googleScholarUrl,
+            effectiveStatus: effectiveResearcherStatus(submission.researcher),
+          },
         },
       })
     }
@@ -60,9 +163,10 @@ export async function GET(req: NextRequest) {
             where: { status: 'PUBLISHED' },
             orderBy: { publishedAt: 'desc' },
             select: {
-              id: true, track: true, title: true, titleEn: true, abstract: true, keywords: true,
+              id: true, paperSerial: true, track: true, title: true, titleEn: true, abstract: true, keywords: true,
               specialization: true, fileName: true, mimeType: true, size: true, revisionNumber: true,
-              committeeNames: true, publishedAt: true, createdAt: true,
+              committeeNames: true, publishedAt: true, createdAt: true, viewsCount: true, downloadsCount: true,
+              journalIssue: { select: { id: true, volumeNumber: true, issueNumber: true, year: true, titleAr: true } },
             },
           },
         },
@@ -81,37 +185,69 @@ export async function GET(req: NextRequest) {
           institution: profile.institution,
           bio: profile.bio,
           country: profile.country,
+          orcidId: profile.orcidId,
+          googleScholarUrl: profile.googleScholarUrl,
           effectiveStatus: effectiveResearcherStatus(profile),
           accreditedAt: profile.accreditedAt,
           expiresAt: profile.expiresAt,
           certificateSerial: profile.certificate?.valid ? profile.certificate.serial : null,
         },
-        submissions: profile.submissions,
+        submissions: profile.submissions.map((s) => {
+          const paperSlug = s.paperSerial || s.id
+          return {
+            ...s,
+            citations: buildAcademicCitations({
+              title: s.title,
+              titleEn: s.titleEn,
+              authorName: profile.fullName,
+              authorNameEn: profile.fullNameEn,
+              publishedAt: s.publishedAt || s.createdAt,
+              paperSerial: s.paperSerial,
+              journalVolume: s.journalIssue?.volumeNumber ?? null,
+              journalIssue: s.journalIssue?.issueNumber ?? null,
+              url: `${origin}/research/${encodeURIComponent(paperSlug)}`,
+            }),
+          }
+        }),
       })
     }
 
     const q = String(req.nextUrl.searchParams.get('q') || '').trim()
     const specialization = String(req.nextUrl.searchParams.get('specialization') || '').trim()
+    const journalIssueId = String(req.nextUrl.searchParams.get('journalIssueId') || '').trim()
+    const yearParam = Number(req.nextUrl.searchParams.get('year') || '')
+    const yearFilter = Number.isInteger(yearParam) && yearParam >= 2000 && yearParam <= 2100 ? yearParam : null
 
-    const [submissions, researchers] = await Promise.all([
+    const [submissions, researchers, journalIssues] = await Promise.all([
       db.academicResearchSubmission.findMany({
         where: {
           status: 'PUBLISHED',
           researcher: { status: { notIn: ['REVOKED', 'DELETED'] }, deletedAt: null, revokedAt: null },
           ...(specialization ? { specialization: { contains: specialization, mode: 'insensitive' } } : {}),
+          ...(journalIssueId ? { journalIssueId } : {}),
+          ...(yearFilter ? {
+            publishedAt: {
+              gte: new Date(Date.UTC(yearFilter, 0, 1)),
+              lt: new Date(Date.UTC(yearFilter + 1, 0, 1)),
+            },
+          } : {}),
           ...(q ? {
             OR: [
               { title: { contains: q, mode: 'insensitive' } },
               { titleEn: { contains: q, mode: 'insensitive' } },
               { abstract: { contains: q, mode: 'insensitive' } },
               { keywords: { contains: q, mode: 'insensitive' } },
+              { paperSerial: { contains: q, mode: 'insensitive' } },
               { researcher: { fullName: { contains: q, mode: 'insensitive' } } },
             ],
           } : {}),
         },
         include: {
           researcher: {
-            select: { id: true, slug: true, fullName: true, titleAr: true, specialization: true, country: true, status: true, expiresAt: true },
+            select: { id: true, slug: true, fullName: true, fullNameEn: true, titleAr: true, specialization: true, country: true, orcidId: true, googleScholarUrl: true, status: true, expiresAt: true },
+          },
+          journalIssue: {
+            select: { id: true, volumeNumber: true, issueNumber: true, year: true, titleAr: true, status: true },
           },
         },
         orderBy: { publishedAt: 'desc' },
@@ -136,30 +272,58 @@ export async function GET(req: NextRequest) {
         orderBy: { accreditedAt: 'desc' },
         take: 100,
       }),
+      db.academicJournalIssue.findMany({
+        where: { status: 'PUBLISHED' },
+        include: {
+          _count: { select: { submissions: { where: { status: 'PUBLISHED' } } } },
+        },
+        orderBy: [{ year: 'desc' }, { volumeNumber: 'desc' }, { issueNumber: 'desc' }],
+        take: 50,
+      }),
     ])
 
     return NextResponse.json({
-      submissions: submissions.map((s) => ({
-        id: s.id,
-        track: s.track,
-        title: s.title,
-        titleEn: s.titleEn,
-        abstract: s.abstract,
-        keywords: s.keywords,
-        specialization: s.specialization,
-        fileName: s.fileName,
-        mimeType: s.mimeType,
-        size: s.size,
-        publishedAt: s.publishedAt,
-        researcher: {
-          slug: s.researcher.slug,
-          fullName: s.researcher.fullName,
-          titleAr: s.researcher.titleAr,
-          specialization: s.researcher.specialization,
-          country: s.researcher.country,
-          effectiveStatus: effectiveResearcherStatus(s.researcher),
-        },
-      })),
+      submissions: submissions.map((s) => {
+        const paperSlug = s.paperSerial || s.id
+        return {
+          id: s.id,
+          paperSerial: s.paperSerial,
+          track: s.track,
+          title: s.title,
+          titleEn: s.titleEn,
+          abstract: s.abstract,
+          keywords: s.keywords,
+          specialization: s.specialization,
+          fileName: s.fileName,
+          mimeType: s.mimeType,
+          size: s.size,
+          publishedAt: s.publishedAt,
+          viewsCount: s.viewsCount,
+          downloadsCount: s.downloadsCount,
+          journalIssue: s.journalIssue,
+          citations: buildAcademicCitations({
+            title: s.title,
+            titleEn: s.titleEn,
+            authorName: s.researcher.fullName,
+            authorNameEn: s.researcher.fullNameEn,
+            publishedAt: s.publishedAt || s.createdAt,
+            paperSerial: s.paperSerial,
+            journalVolume: s.journalIssue?.volumeNumber ?? null,
+            journalIssue: s.journalIssue?.issueNumber ?? null,
+            url: `${origin}/research/${encodeURIComponent(paperSlug)}`,
+          }),
+          researcher: {
+            slug: s.researcher.slug,
+            fullName: s.researcher.fullName,
+            titleAr: s.researcher.titleAr,
+            specialization: s.researcher.specialization,
+            country: s.researcher.country,
+            orcidId: s.researcher.orcidId,
+            googleScholarUrl: s.researcher.googleScholarUrl,
+            effectiveStatus: effectiveResearcherStatus(s.researcher),
+          },
+        }
+      }),
       researchers: researchers.map((r) => ({
         id: r.id,
         slug: r.slug,
@@ -168,8 +332,21 @@ export async function GET(req: NextRequest) {
         specialization: r.specialization,
         institution: r.institution,
         country: r.country,
+        orcidId: r.orcidId,
+        googleScholarUrl: r.googleScholarUrl,
         effectiveStatus: effectiveResearcherStatus(r),
         publishedCount: r._count.submissions,
+      })),
+      journalIssues: journalIssues.map((j) => ({
+        id: j.id,
+        volumeNumber: j.volumeNumber,
+        issueNumber: j.issueNumber,
+        year: j.year,
+        titleAr: j.titleAr,
+        titleEn: j.titleEn,
+        description: j.description,
+        publishedAt: j.publishedAt,
+        papersCount: j._count.submissions,
       })),
     })
   } catch (error) {

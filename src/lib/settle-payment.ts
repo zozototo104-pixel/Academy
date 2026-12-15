@@ -510,6 +510,12 @@ async function applySettlementEffects(args: {
     await activateResearchSubmissionAfterReviewPayment(db, updated.id, actor)
   }
 
+  // آثار سداد تجديد اعتماد الباحث الأكاديمي السنوي: تمديد الصلاحية سنة جديدة تلقائياً
+  if (payment.purpose === 'RESEARCHER_RENEWAL') {
+    const { renewAcademicResearcherAfterPayment } = await import('@/lib/academic-research')
+    await renewAcademicResearcherAfterPayment(db, updated.id, actor)
+  }
+
   // آثار سداد باقة دقائق الصوت: إضافة الرصيد تلقائياً لحساب المستخدم
   if (payment.purpose === 'AI_LIVE_CREDIT' && updated.userId) {
     const minutesFromDescription = Number((payment.description.match(/(\d+)\s*دقيقة/) || [])[1] || 0)

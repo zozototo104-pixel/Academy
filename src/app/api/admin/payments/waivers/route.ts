@@ -231,6 +231,7 @@ async function grantQuote(paymentId: string, policyId: string): Promise<GrantQuo
   const isResearcherInvoice = Boolean(
     payment && (
       paymentPurposeUpper === 'RESEARCH_PEER_REVIEW'
+      || paymentPurposeUpper === 'RESEARCHER_RENEWAL'
       || (paymentPurposeUpper === 'SERVICE_FEE' && payment.admission?.programRef?.slug === 'academic-researcher-accreditation')
     )
   )
@@ -476,7 +477,7 @@ async function grantResearcherQuote(payment: any, policy: GrantPolicy): Promise<
     throw grantError('هذه المنحة ليست مخصصة لبرنامج الباحث الأكاديمي والتحكيم')
   }
   const purpose = String(payment.purpose || '').toUpperCase()
-  const isAccreditationFee = purpose === 'SERVICE_FEE' && payment.admission?.programRef?.slug === 'academic-researcher-accreditation'
+  const isAccreditationFee = purpose === 'RESEARCHER_RENEWAL' || (purpose === 'SERVICE_FEE' && payment.admission?.programRef?.slug === 'academic-researcher-accreditation')
   const isPeerReviewFee = purpose === 'RESEARCH_PEER_REVIEW'
   if (!isAccreditationFee && !isPeerReviewFee) {
     throw grantError('الفاتورة ليست فاتورة اعتماد باحث أكاديمي أو تحكيم بحث')

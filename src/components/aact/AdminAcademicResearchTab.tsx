@@ -18,9 +18,28 @@ import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
-  Award, BookOpenCheck, CheckCircle2, CreditCard, Download, ExternalLink, FileText,
-  IdCard, Loader2, Mail, Plus, RefreshCw, RotateCcw, Send, ShieldAlert, Trash2, Upload, UserCheck, Users, XCircle,
+  Award, BookOpenCheck, CheckCircle2, CreditCard, Download, ExternalLink, Eye, FileText,
+  IdCard, Layers, Loader2, Mail, Plus, RefreshCw, RotateCcw, Send, ShieldAlert, Sparkles, Trash2, Upload, UserCheck, Users, XCircle, Zap,
 } from 'lucide-react'
+
+const ADMIN_RUBRIC_CRITERIA = [
+  { key: 'originality', labelAr: 'الأصالة والإضافة العلمية' },
+  { key: 'methodology', labelAr: 'سلامة المنهجية البحثية' },
+  { key: 'references', labelAr: 'حداثة التوثيق والمراجع' },
+  { key: 'resultsClarity', labelAr: 'وضوح النتائج والتحليل' },
+  { key: 'language', labelAr: 'السلامة اللغوية والتنظيم' },
+] as const
+
+interface AiPreScreenData {
+  score: number
+  readinessLabel: string
+  provider: 'ai' | 'heuristic'
+  summary: string
+  checklist: Array<{ item: string; passed: boolean; note: string }>
+  recommendedReviewerIds: string[]
+  recommendedReviewers: Array<{ id: string; name: string; specialty: string | null; reason: string }>
+  screenedAt: string
+}
 
 interface AdminResearchData {
   program: {
@@ -29,6 +48,9 @@ interface AdminResearchData {
     titleAr: string
     accreditationFeeUsd: number
     peerReviewFeeUsd: number
+    fastTrackReviewFeeUsd?: number
+    standardReviewDays?: number
+    fastTrackReviewDays?: number
     annualValidityMonths: number
   }
   stats: {
@@ -40,6 +62,7 @@ interface AdminResearchData {
     pendingPeerReviews: number
     publishedResearch: number
     activeReviewers: number
+    publishedIssues?: number
   }
   applications: Array<{
     id: string
@@ -65,6 +88,8 @@ interface AdminResearchData {
     specialization?: string | null
     institution?: string | null
     country?: string | null
+    orcidId?: string | null
+    googleScholarUrl?: string | null
     status: string
     effectiveStatus: 'ACTIVE' | 'EXPIRED' | 'REVOKED' | 'DELETED'
     accreditedAt: string
@@ -93,6 +118,10 @@ interface AdminResearchData {
   submissions: Array<{
     id: string
     track: 'PUBLICATION' | 'PEER_REVIEW'
+    reviewSpeed?: 'STANDARD' | 'FAST_TRACK' | string
+    paperSerial?: string | null
+    viewsCount?: number
+    downloadsCount?: number
     title: string
     titleEn?: string | null
     abstract: string
@@ -111,6 +140,9 @@ interface AdminResearchData {
     decisionReason?: string | null
     publishedAt?: string | null
     pubCertFileName?: string | null
+    journalIssueId?: string | null
+    journalIssue?: { id: string; volumeNumber: number; issueNumber: number; year: number; titleAr: string; status: string } | null
+    aiPreScreen?: AiPreScreenData | null
     createdAt: string
     researcher: { id: string; fullName: string; slug: string; titleAr?: string | null; specialization?: string | null; status: string }
     reviewPayment?: { id: string; invoiceNo: string; status: string; amount: number; waivedAmount?: number; receiptNo?: string | null } | null
@@ -131,6 +163,10 @@ interface AdminResearchData {
       status: string
       verdict?: string | null
       notes?: string | null
+      parsedRubricScores?: Record<string, number> | null
+      rubricTotal?: number | null
+      hasAppreciationCert?: boolean
+      appreciationCertFileName?: string | null
       submissionRevision?: number
       isCurrentVersion?: boolean
       reportFileName?: string | null
@@ -149,6 +185,18 @@ interface AdminResearchData {
     phone?: string | null
     active: boolean
     _count: { assignments: number }
+  }>
+  journalIssues?: Array<{
+    id: string
+    volumeNumber: number
+    issueNumber: number
+    year: number
+    titleAr: string
+    titleEn?: string | null
+    description?: string | null
+    status: 'DRAFT' | 'PUBLISHED' | string
+    publishedAt?: string | null
+    _count: { submissions: number }
   }>
 }
 
@@ -199,6 +247,18 @@ export function AdminAcademicResearchTab() {
   // Reviewers form
   const [newReviewer, setNewReviewer] = useState({ name: '', email: '', specialty: '', institution: '', phone: '' })
   const [addingReviewer, setAddingReviewer] = useState(false)
+
+  // Journal Issue form
+  const [newIssue, setNewIssue] = useState({
+    volumeNumber: '1',
+    issueNumber: '1',
+    year: String(new Date().getFullYear()),
+    titleAr: '',
+    titleEn: '',
+    description: '',
+    publishNow: true,
+  })
+  const [creatingIssue, setCreatingIssue] = useState(false)
 
   // Assign reviewers modal
   const [assignModalSub, setAssignModalSub] = useState<AdminResearchData['submissions'][number] | null>(null)
@@ -273,7 +333,7 @@ export function AdminAcademicResearchTab() {
     }
   }
 
-  const uploadResearcherFile = async (kind: 'ID_CARD' | 'PUB_CERT', targetId: string, file: File) => {
+  const uploadResearcherFile = async (kind: 'ID_CARD' | 'PUB_CERT' | 'REVIEWER_CERT', targetId: string, file: File) => {
     setBusyId(`${kind}:${targetId}`)
     try {
       const fd = new FormData()
@@ -287,7 +347,12 @@ export function AdminAcademicResearchTab() {
       })
       const json = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(json?.error || 'تعذر رفع الملف')
-      toast({ title: kind === 'ID_CARD' ? 'تم رفع كارنيه الباحث الأكاديمي ✅' : 'تم رفع شهادة البحث ✅' })
+      const msg = kind === 'ID_CARD'
+        ? 'تم رفع كارنيه الباحث الأكاديمي ✅'
+        : kind === 'REVIEWER_CERT'
+          ? 'تم رفع شهادة شكر المحكّم وإشعاره بالبريد ✅'
+          : 'تم رفع شهادة البحث ✅'
+      toast({ title: msg })
       await loadData()
     } catch (e: any) {
       toast({ title: 'فشل رفع الملف', description: e?.message, variant: 'destructive' })
@@ -306,6 +371,40 @@ export function AdminAcademicResearchTab() {
       toast({ title: 'تعذر تنفيذ الإجراء', description: e?.message || 'حاول مجدداً', variant: 'destructive' })
     } finally {
       setBusyId(null)
+    }
+  }
+
+  const handleCreateIssue = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!newIssue.titleAr.trim()) return
+    setCreatingIssue(true)
+    try {
+      await api('/api/admin/academic-research', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'CREATE_JOURNAL_ISSUE',
+          volumeNumber: Number(newIssue.volumeNumber),
+          issueNumber: Number(newIssue.issueNumber),
+          year: Number(newIssue.year),
+          titleAr: newIssue.titleAr.trim(),
+          titleEn: newIssue.titleEn.trim() || undefined,
+          description: newIssue.description.trim() || undefined,
+          publishNow: newIssue.publishNow,
+        }),
+      })
+      toast({ title: 'تم إنشاء عدد المجلة العلمية بنجاح ✅' })
+      setNewIssue((prev) => ({
+        ...prev,
+        issueNumber: String(Math.max(1, Number(prev.issueNumber || 1) + 1)),
+        titleAr: '',
+        titleEn: '',
+        description: '',
+      }))
+      await loadData()
+    } catch (err: any) {
+      toast({ title: 'تعذر إنشاء العدد', description: err?.message, variant: 'destructive' })
+    } finally {
+      setCreatingIssue(false)
     }
   }
 
@@ -371,7 +470,7 @@ export function AdminAcademicResearchTab() {
     if (mode === 'PUBLISH') {
       const ok = await confirmAction({
         title: `اعتماد ونشر البحث «${sub.title}»؟`,
-        description: 'سيُعرض البحث فورًا في قسم البحوث الأكاديمية وزاوية الباحث العامة مع إشعار الباحث بالبريد.',
+        description: 'سيُعرض البحث فورًا في قسم البحوث الأكاديمية وزاوية الباحث العامة مع توليد رقم تسلسلي موثّق وإشعار الباحث بالبريد.',
         confirmLabel: 'اعتماد ونشر الآن',
       })
       if (!ok) return
@@ -441,17 +540,18 @@ export function AdminAcademicResearchTab() {
     [data, q],
   )
   const filteredResearchers = useMemo(
-    () => (data?.researchers || []).filter((r) => !q || [r.fullName, r.user.email, r.specialization, r.slug, r.certificate?.serial].some((v) => String(v || '').toLowerCase().includes(q))),
+    () => (data?.researchers || []).filter((r) => !q || [r.fullName, r.user.email, r.specialization, r.slug, r.certificate?.serial, r.orcidId].some((v) => String(v || '').toLowerCase().includes(q))),
     [data, q],
   )
   const publicationSubs = useMemo(
-    () => (data?.submissions || []).filter((s) => s.track === 'PUBLICATION' && (!q || [s.title, s.researcher.fullName, s.committeeNames].some((v) => String(v || '').toLowerCase().includes(q)))),
+    () => (data?.submissions || []).filter((s) => s.track === 'PUBLICATION' && (!q || [s.title, s.paperSerial, s.researcher.fullName, s.committeeNames].some((v) => String(v || '').toLowerCase().includes(q)))),
     [data, q],
   )
   const peerReviewSubs = useMemo(
-    () => (data?.submissions || []).filter((s) => s.track === 'PEER_REVIEW' && (!q || [s.title, s.researcher.fullName, s.specialization].some((v) => String(v || '').toLowerCase().includes(q)))),
+    () => (data?.submissions || []).filter((s) => s.track === 'PEER_REVIEW' && (!q || [s.title, s.paperSerial, s.researcher.fullName, s.specialization].some((v) => String(v || '').toLowerCase().includes(q)))),
     [data, q],
   )
+  const journalIssues = data?.journalIssues || []
 
   if (loading && !data) {
     return (
@@ -483,7 +583,8 @@ export function AdminAcademicResearchTab() {
               {data && (
                 <div className="flex flex-wrap gap-2 pt-1 text-[11px] font-bold">
                   <span className="rounded-lg bg-white/10 px-2.5 py-1">رسوم الاعتماد السنوي: {data.program.accreditationFeeUsd}$</span>
-                  <span className="rounded-lg bg-white/10 px-2.5 py-1">رسوم التحكيم الحالية (من قواعد القبول): {data.program.peerReviewFeeUsd}$</span>
+                  <span className="rounded-lg bg-white/10 px-2.5 py-1">التحكيم العادي: {data.program.peerReviewFeeUsd}$ ({data.program.standardReviewDays ?? 21} يوماً)</span>
+                  <span className="rounded-lg bg-amber-400/20 px-2.5 py-1 text-amber-100">التحكيم السريع: {data.program.fastTrackReviewFeeUsd ?? 180}$ ({data.program.fastTrackReviewDays ?? 7} أيام)</span>
                   <span className="rounded-lg bg-white/10 px-2.5 py-1">مدة الصلاحية: {data.program.annualValidityMonths} شهراً</span>
                 </div>
               )}
@@ -515,8 +616,8 @@ export function AdminAcademicResearchTab() {
                 <p className="text-xl font-black text-sky-200">{data.stats.pendingPublications + data.stats.pendingPeerReviews}</p>
               </div>
               <div className="rounded-xl bg-white/10 p-3">
-                <p className="text-[11px] text-slate-200">بحوث منشورة للجمهور</p>
-                <p className="text-xl font-black text-white">{data.stats.publishedResearch}</p>
+                <p className="text-[11px] text-slate-200">بحوث منشورة · أعداد المجلة</p>
+                <p className="text-xl font-black text-white">{data.stats.publishedResearch} <span className="text-xs font-bold text-slate-300">({data.stats.publishedIssues ?? 0} عدد)</span></p>
               </div>
             </div>
           )}
@@ -528,7 +629,7 @@ export function AdminAcademicResearchTab() {
         <Input
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="ابحث باسم الباحث، عنوان البحث، البريد، رقم الشهادة أو المرجع..."
+          placeholder="ابحث باسم الباحث، عنوان البحث، الرقم التسلسلي، البريد أو المرجع..."
           className="max-w-md bg-white text-xs"
         />
         <label className="flex cursor-pointer items-center gap-2 text-xs font-bold text-slate-600">
@@ -537,7 +638,7 @@ export function AdminAcademicResearchTab() {
         </label>
       </div>
 
-      {/* 4 Clean Sub-tabs */}
+      {/* 5 Clean Sub-tabs */}
       <Tabs value={subTab} onValueChange={setSubTab} dir="rtl">
         <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1 bg-slate-100 p-1">
           <TabsTrigger value="applications" className="gap-1.5 text-xs font-black">
@@ -551,6 +652,9 @@ export function AdminAcademicResearchTab() {
           </TabsTrigger>
           <TabsTrigger value="peer-review" className="gap-1.5 text-xs font-black">
             <Users className="h-3.5 w-3.5" /> التحكيم والمحكّمون ({peerReviewSubs.length})
+          </TabsTrigger>
+          <TabsTrigger value="issues" className="gap-1.5 text-xs font-black">
+            <Layers className="h-3.5 w-3.5" /> أعداد المجلة العلمية ({journalIssues.length})
           </TabsTrigger>
         </TabsList>
 
@@ -731,9 +835,15 @@ export function AdminAcademicResearchTab() {
                         <h3 className="text-sm font-black text-[#0f2b46]">{sub.title}</h3>
                         <Badge className={st.cls}>{st.label}</Badge>
                         {sub.declaredPeerReviewed && <Badge className="bg-emerald-50 text-emerald-800">إقرار تحكيم مسبق ✓</Badge>}
+                        {sub.paperSerial && (
+                          <span className="rounded bg-[#0f2b46]/10 px-2 py-0.5 font-mono text-[10px] font-black text-[#0f2b46]">{sub.paperSerial}</span>
+                        )}
                       </div>
                       <p className="text-xs font-bold text-slate-600">
                         الباحث: {sub.researcher.fullName}{sub.specialization ? ` · ${sub.specialization}` : ''} · النسخة #{sub.revisionNumber}
+                        {sub.status === 'PUBLISHED' && (
+                          <> · <span className="inline-flex items-center gap-0.5"><Eye className="h-3 w-3" /> {sub.viewsCount ?? 0}</span> · <span className="inline-flex items-center gap-0.5"><Download className="h-3 w-3" /> {sub.downloadsCount ?? 0}</span></>
+                        )}
                       </p>
                       <p className="text-xs leading-6 text-slate-600">{sub.abstract}</p>
                       {sub.committeeNames && (
@@ -748,6 +858,13 @@ export function AdminAcademicResearchTab() {
                           <Download className="h-3.5 w-3.5" /> ملف البحث ({sub.fileName})
                         </Button>
                       </a>
+                      {sub.status === 'PUBLISHED' && (
+                        <a href={`/research/${encodeURIComponent(sub.paperSerial || sub.id)}`} target="_blank" rel="noopener noreferrer">
+                          <Button size="sm" variant="outline" className="h-8 gap-1 border-emerald-200 text-xs font-bold text-emerald-700">
+                            <ExternalLink className="h-3.5 w-3.5" /> صفحة البحث
+                          </Button>
+                        </a>
+                      )}
                       {sub.committeeProofFileName && (
                         <a href={`/api/admin/academic-research/files?kind=COMMITTEE_PROOF&id=${encodeURIComponent(sub.id)}`} target="_blank" rel="noopener noreferrer">
                           <Button size="sm" variant="outline" className="h-8 gap-1 border-blue-200 text-xs font-bold text-blue-700">
@@ -769,11 +886,31 @@ export function AdminAcademicResearchTab() {
                     </div>
                   </div>
                   {sub.status !== 'DELETED' && (
-                    <div className="flex flex-wrap gap-2 border-t pt-2.5">
+                    <div className="flex flex-wrap items-center gap-2 border-t pt-2.5">
                       {sub.status !== 'PUBLISHED' && (
                         <Button size="sm" disabled={busyId === `sub:${sub.id}`} onClick={() => void handleSubmissionDecision(sub, 'PUBLISH')} className="h-8 bg-emerald-600 text-xs font-black hover:bg-emerald-700">
                           <CheckCircle2 className="ml-1 h-3.5 w-3.5" /> موافقة ونشر في القسم العام
                         </Button>
+                      )}
+                      {journalIssues.length > 0 && (
+                        <select
+                          aria-label="تعيين عدد المجلة العلمية"
+                          value={sub.journalIssueId || ''}
+                          disabled={busyId === `issue-assign:${sub.id}`}
+                          onChange={(e) => void postAction(
+                            { action: 'ASSIGN_SUBMISSION_ISSUE', submissionId: sub.id, journalIssueId: e.target.value || null },
+                            `issue-assign:${sub.id}`,
+                            'تم تحديث عدد المجلة المرتبط بالبحث ✅',
+                          )}
+                          className="h-8 rounded-md border border-slate-200 bg-white px-2 text-xs font-bold text-[#0f2b46]"
+                        >
+                          <option value="">بدون عدد مجلة</option>
+                          {journalIssues.map((iss) => (
+                            <option key={iss.id} value={iss.id}>
+                              مجلد {iss.volumeNumber} — عدد {iss.issueNumber} ({iss.year}): {iss.titleAr}
+                            </option>
+                          ))}
+                        </select>
                       )}
                       <Button size="sm" variant="outline" disabled={busyId === `sub:${sub.id}`} onClick={() => void handleSubmissionDecision(sub, 'REVISIONS')} className="h-8 text-xs font-black text-amber-800">
                         طلب تعديلات
@@ -847,13 +984,24 @@ export function AdminAcademicResearchTab() {
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-sm font-black text-[#0f2b46]">{sub.title}</h3>
                         <Badge className={st.cls}>{st.label}</Badge>
+                        {sub.reviewSpeed === 'FAST_TRACK' && (
+                          <Badge className="gap-1 bg-amber-100 text-amber-900">
+                            <Zap className="h-3 w-3" /> تحكيم سريع
+                          </Badge>
+                        )}
                         <Badge className={feeSettled ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}>
                           رسوم التحكيم: {(sub.reviewFeeCents / 100).toFixed(2)}$ — {feeSettled ? (sub.reviewPayment?.status === 'WAIVED' ? 'منحة / معفاة' : 'مسددة') : 'غير مسددة'}
                         </Badge>
+                        {sub.paperSerial && (
+                          <span className="rounded bg-[#0f2b46]/10 px-2 py-0.5 font-mono text-[10px] font-black text-[#0f2b46]">{sub.paperSerial}</span>
+                        )}
                       </div>
                       <p className="text-xs font-bold text-slate-600">
                         الباحث: {sub.researcher.fullName}{sub.specialization ? ` · ${sub.specialization}` : ''} · النسخة الحالية #{sub.revisionNumber}
                         {sub.reviewPayment?.invoiceNo ? ` · الفاتورة: ${sub.reviewPayment.invoiceNo}` : ''}
+                        {sub.status === 'PUBLISHED' && (
+                          <> · <span className="inline-flex items-center gap-0.5"><Eye className="h-3 w-3" /> {sub.viewsCount ?? 0}</span> · <span className="inline-flex items-center gap-0.5"><Download className="h-3 w-3" /> {sub.downloadsCount ?? 0}</span></>
+                        )}
                       </p>
                       <p className="text-xs leading-6 text-slate-600">{sub.abstract}</p>
                     </div>
@@ -863,6 +1011,25 @@ export function AdminAcademicResearchTab() {
                           <Download className="h-3.5 w-3.5" /> ملف البحث (#{sub.revisionNumber})
                         </Button>
                       </a>
+                      {sub.status === 'PUBLISHED' && (
+                        <a href={`/research/${encodeURIComponent(sub.paperSerial || sub.id)}`} target="_blank" rel="noopener noreferrer">
+                          <Button size="sm" variant="outline" className="h-8 gap-1 border-emerald-200 text-xs font-bold text-emerald-700">
+                            <ExternalLink className="h-3.5 w-3.5" /> صفحة البحث
+                          </Button>
+                        </a>
+                      )}
+                      {sub.status !== 'DELETED' && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busyId === `prescreen:${sub.id}`}
+                          onClick={() => void postAction({ action: 'AI_PRESCREEN_SUBMISSION', submissionId: sub.id }, `prescreen:${sub.id}`, 'تم إتمام الفحص المبدئي الذكي وترشيح المحكّمين ✅')}
+                          className="h-8 gap-1 border-indigo-200 bg-indigo-50/70 text-xs font-black text-indigo-800 hover:bg-indigo-100"
+                        >
+                          {busyId === `prescreen:${sub.id}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                          {sub.aiPreScreen ? 'تحديث الفحص الذكي' : 'فحص مبدئي ذكي (AI)'}
+                        </Button>
+                      )}
                       {canAssignReviewers && (
                         <Button size="sm" onClick={() => { setAssignModalSub(sub); setSelectedReviewerIds([]); setLastReviewLinks([]) }}
                           className="h-8 gap-1 bg-[#0f2b46] text-xs font-black">
@@ -871,6 +1038,63 @@ export function AdminAcademicResearchTab() {
                       )}
                     </div>
                   </div>
+
+                  {/* Optional On-Demand AI Pre-Screening Result Card */}
+                  {sub.aiPreScreen && (
+                    <div className="space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="flex items-center gap-1 font-black text-indigo-900">
+                            <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+                            الفحص المبدئي المساعد للإدارة
+                          </span>
+                          <Badge className={sub.aiPreScreen.score >= 70 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}>
+                            الجاهزية: {sub.aiPreScreen.score}/100 ({sub.aiPreScreen.readinessLabel})
+                          </Badge>
+                          <Badge variant="outline" className="text-[10px]">
+                            {sub.aiPreScreen.provider === 'ai' ? 'تحليل AI' : 'تحليل معياري'}
+                          </Badge>
+                        </div>
+                        {canAssignReviewers && sub.aiPreScreen.recommendedReviewerIds.length > 0 && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setAssignModalSub(sub)
+                              setSelectedReviewerIds(sub.aiPreScreen?.recommendedReviewerIds || [])
+                              setLastReviewLinks([])
+                            }}
+                            className="h-7 gap-1 border-indigo-300 bg-white text-[11px] font-black text-indigo-900 hover:bg-indigo-50"
+                          >
+                            <UserCheck className="h-3 w-3" /> تعيين المحكّمين المرشّحين ({sub.aiPreScreen.recommendedReviewerIds.length})
+                          </Button>
+                        )}
+                      </div>
+                      <p className="text-slate-700">{sub.aiPreScreen.summary}</p>
+                      {sub.aiPreScreen.checklist.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {sub.aiPreScreen.checklist.map((item, idx) => (
+                            <span
+                              key={idx}
+                              className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${item.passed ? 'bg-emerald-100/80 text-emerald-900' : 'bg-amber-100/80 text-amber-900'}`}
+                            >
+                              {item.passed ? '✓' : '!'} {item.item}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {sub.aiPreScreen.recommendedReviewers.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
+                          <span className="font-black text-indigo-900">المحكّمون المرشّحون:</span>
+                          {sub.aiPreScreen.recommendedReviewers.map((r) => (
+                            <span key={r.id} className="rounded bg-white px-2 py-0.5 font-bold text-[#0f2b46] border border-indigo-200">
+                              {r.name}{r.specialty ? ` (${r.specialty})` : ''}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Peer-Review Version Readiness Banner */}
                   {readiness && !['PUBLISHED', 'DELETED', 'REJECTED'].includes(sub.status) && (
@@ -896,8 +1120,13 @@ export function AdminAcademicResearchTab() {
                                 <Badge variant="outline" className={isCurrent ? 'border-sky-300 bg-sky-50 text-[10px] text-sky-900' : 'border-slate-300 bg-slate-200/70 text-[10px] text-slate-700'}>
                                   {isCurrent ? `النسخة الحالية #${revNum}` : `نسخة سابقة #${revNum}`}
                                 </Badge>
+                                {a.rubricTotal != null && (
+                                  <Badge className="bg-[#0f2b46] text-[10px] font-black text-white">
+                                    التقييم: {a.rubricTotal}/50
+                                  </Badge>
+                                )}
                               </div>
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
                                 {v ? <Badge className={v.cls}>{v.label}</Badge> : (
                                   <Badge className={a.status === 'REVOKED' || a.status === 'SUPERSEDED' ? 'bg-slate-200 text-slate-600' : 'bg-amber-100 text-amber-800'}>
                                     {a.status === 'REVOKED'
@@ -913,6 +1142,28 @@ export function AdminAcademicResearchTab() {
                                     <Download className="h-3 w-3" /> التقرير
                                   </a>
                                 )}
+                                {a.status === 'SUBMITTED' && (
+                                  <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#c9a227]/60 bg-[#fffdf7] px-2 py-0.5 text-[11px] font-black text-[#0f2b46] hover:bg-amber-50">
+                                    <Award className="h-3 w-3 text-[#c9a227]" />
+                                    {busyId === `REVIEWER_CERT:${a.id}` ? 'جارٍ الرفع...' : a.hasAppreciationCert ? 'تحديث شهادة الشكر' : 'رفع شهادة شكر المحكّم'}
+                                    <input
+                                      type="file"
+                                      accept=".pdf,.png,.jpg,.jpeg,.webp"
+                                      className="hidden"
+                                      onChange={(e) => {
+                                        const f = e.target.files?.[0]
+                                        if (f) void uploadResearcherFile('REVIEWER_CERT', a.id, f)
+                                        e.target.value = ''
+                                      }}
+                                    />
+                                  </label>
+                                )}
+                                {a.hasAppreciationCert && (
+                                  <a href={`/api/admin/academic-research/files?kind=REVIEWER_CERT&id=${encodeURIComponent(a.id)}&inline=1`} target="_blank" rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 rounded border border-emerald-200 px-2 py-0.5 text-[11px] font-bold text-emerald-700 hover:bg-emerald-50">
+                                    <ExternalLink className="h-3 w-3" /> عرض شهادة الشكر
+                                  </a>
+                                )}
                                 {a.status === 'PENDING' && (
                                   <Button size="sm" variant="ghost" className="h-6 text-[10px] text-red-700"
                                     onClick={() => void postAction({ action: 'REVOKE_REVIEW_ASSIGNMENT', assignmentId: a.id }, `unassign:${a.id}`, 'تم سحب دعوة التحكيم')}>
@@ -921,6 +1172,15 @@ export function AdminAcademicResearchTab() {
                                 )}
                               </div>
                             </div>
+                            {a.parsedRubricScores && (
+                              <div className="mt-2 flex flex-wrap gap-1.5">
+                                {ADMIN_RUBRIC_CRITERIA.map((c) => (
+                                  <span key={c.key} className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                                    {c.labelAr}: <strong className="text-[#0f2b46]">{a.parsedRubricScores?.[c.key] ?? '—'}/10</strong>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                             {a.notes && <p className="mt-1.5 whitespace-pre-wrap rounded bg-slate-50 p-2 text-slate-700">{a.notes}</p>}
                           </div>
                         )
@@ -929,7 +1189,7 @@ export function AdminAcademicResearchTab() {
                   )}
 
                   {sub.status !== 'DELETED' && (
-                    <div className="flex flex-wrap gap-2 border-t pt-2.5">
+                    <div className="flex flex-wrap items-center gap-2 border-t pt-2.5">
                       {sub.status !== 'PUBLISHED' && (
                         <Button
                           size="sm"
@@ -940,6 +1200,26 @@ export function AdminAcademicResearchTab() {
                         >
                           <CheckCircle2 className="ml-1 h-3.5 w-3.5" /> اعتماد التحكيم ونشر البحث
                         </Button>
+                      )}
+                      {journalIssues.length > 0 && (
+                        <select
+                          aria-label="تعيين عدد المجلة العلمية"
+                          value={sub.journalIssueId || ''}
+                          disabled={busyId === `issue-assign:${sub.id}`}
+                          onChange={(e) => void postAction(
+                            { action: 'ASSIGN_SUBMISSION_ISSUE', submissionId: sub.id, journalIssueId: e.target.value || null },
+                            `issue-assign:${sub.id}`,
+                            'تم تحديث عدد المجلة المرتبط بالبحث ✅',
+                          )}
+                          className="h-8 rounded-md border border-slate-200 bg-white px-2 text-xs font-bold text-[#0f2b46]"
+                        >
+                          <option value="">بدون عدد مجلة</option>
+                          {journalIssues.map((iss) => (
+                            <option key={iss.id} value={iss.id}>
+                              مجلد {iss.volumeNumber} — عدد {iss.issueNumber} ({iss.year}): {iss.titleAr}
+                            </option>
+                          ))}
+                        </select>
                       )}
                       <Button size="sm" variant="outline" disabled={busyId === `sub:${sub.id}`} onClick={() => void handleSubmissionDecision(sub, 'REVISIONS')} className="h-8 text-xs font-black text-amber-800">
                         طلب تعديلات
@@ -965,6 +1245,118 @@ export function AdminAcademicResearchTab() {
               </Card>
             )
           })}
+        </TabsContent>
+
+        {/* Sub-tab 5: Academic Journal Volumes & Issues */}
+        <TabsContent value="issues" className="mt-4 space-y-4">
+          <Card className="border-[#0f2b46]/10 bg-slate-50/70">
+            <CardContent className="space-y-3 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="flex items-center gap-1.5 text-sm font-black text-[#0f2b46]">
+                  <Layers className="h-4 w-4 text-[#c9a227]" /> إنشاء مجلد / عدد جديد للمجلة العلمية
+                </h3>
+                <span className="text-[11px] font-bold text-slate-500">تُستخدم الأعداد لتبويب البحوث المنشورة في صفحة البحوث العامة ووسوم Google Scholar.</span>
+              </div>
+              <form onSubmit={handleCreateIssue} className="grid gap-2 sm:grid-cols-6">
+                <Input
+                  type="number"
+                  min={1}
+                  placeholder="المجلد *"
+                  value={newIssue.volumeNumber}
+                  onChange={(e) => setNewIssue((p) => ({ ...p, volumeNumber: e.target.value }))}
+                  className="bg-white text-xs"
+                  required
+                />
+                <Input
+                  type="number"
+                  min={1}
+                  placeholder="العدد *"
+                  value={newIssue.issueNumber}
+                  onChange={(e) => setNewIssue((p) => ({ ...p, issueNumber: e.target.value }))}
+                  className="bg-white text-xs"
+                  required
+                />
+                <Input
+                  type="number"
+                  min={2000}
+                  max={2100}
+                  placeholder="السنة *"
+                  value={newIssue.year}
+                  onChange={(e) => setNewIssue((p) => ({ ...p, year: e.target.value }))}
+                  className="bg-white text-xs"
+                  required
+                />
+                <Input
+                  placeholder="عنوان العدد بالعربية *"
+                  value={newIssue.titleAr}
+                  onChange={(e) => setNewIssue((p) => ({ ...p, titleAr: e.target.value }))}
+                  className="bg-white text-xs sm:col-span-2"
+                  required
+                />
+                <Button type="submit" disabled={creatingIssue} className="bg-[#0f2b46] text-xs font-black">
+                  {creatingIssue ? <Loader2 className="ml-1 h-3.5 w-3.5 animate-spin" /> : <Plus className="ml-1 h-3.5 w-3.5" />}
+                  إنشاء العدد
+                </Button>
+                <Input
+                  dir="ltr"
+                  placeholder="Issue Title in English (optional)"
+                  value={newIssue.titleEn}
+                  onChange={(e) => setNewIssue((p) => ({ ...p, titleEn: e.target.value }))}
+                  className="bg-white text-xs sm:col-span-3"
+                />
+                <Input
+                  placeholder="وصف موجز للعدد (اختياري)"
+                  value={newIssue.description}
+                  onChange={(e) => setNewIssue((p) => ({ ...p, description: e.target.value }))}
+                  className="bg-white text-xs sm:col-span-2"
+                />
+                <label className="flex cursor-pointer items-center gap-2 rounded-md border bg-white px-2.5 text-xs font-bold text-[#0f2b46]">
+                  <input
+                    type="checkbox"
+                    checked={newIssue.publishNow}
+                    onChange={(e) => setNewIssue((p) => ({ ...p, publishNow: e.target.checked }))}
+                  />
+                  نشر العدد فوراً
+                </label>
+              </form>
+            </CardContent>
+          </Card>
+
+          {journalIssues.length === 0 ? (
+            <Card><CardContent className="p-6 text-center text-xs font-bold text-slate-500">لم يتم إنشاء أعداد للمجلة العلمية بعد.</CardContent></Card>
+          ) : (
+            <div className="grid gap-3 md:grid-cols-2">
+              {journalIssues.map((iss) => (
+                <Card key={iss.id} className="border-[#0f2b46]/10">
+                  <CardContent className="flex flex-wrap items-start justify-between gap-3 p-4">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge className="bg-[#0f2b46] text-xs font-black text-white">
+                          المجلد {iss.volumeNumber} — العدد {iss.issueNumber} ({iss.year})
+                        </Badge>
+                        <Badge className={iss.status === 'PUBLISHED' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'}>
+                          {iss.status === 'PUBLISHED' ? 'منشور للجمهور' : 'مسودة'}
+                        </Badge>
+                      </div>
+                      <h4 className="text-sm font-black text-[#0f2b46]">{iss.titleAr}</h4>
+                      {iss.titleEn && <p dir="ltr" className="text-right text-[11px] font-semibold text-slate-500">{iss.titleEn}</p>}
+                      {iss.description && <p className="text-xs text-slate-600">{iss.description}</p>}
+                      <p className="text-[11px] font-bold text-slate-500">عدد البحوث المنشورة في هذا العدد: {iss._count.submissions}</p>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busyId === `issue:${iss.id}`}
+                      onClick={() => void postAction({ action: 'TOGGLE_JOURNAL_ISSUE_STATUS', issueId: iss.id }, `issue:${iss.id}`, 'تم تحديث حالة عدد المجلة ✅')}
+                      className="h-8 text-xs font-black"
+                    >
+                      {iss.status === 'PUBLISHED' ? 'تحويل لمسودة' : 'نشر للجمهور'}
+                    </Button>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
         </TabsContent>
       </Tabs>
 

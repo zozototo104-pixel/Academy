@@ -8,7 +8,26 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { BookOpenCheck, CheckCircle2, Download, ExternalLink, Loader2, Send } from 'lucide-react'
+import { Award, BookOpenCheck, CheckCircle2, Download, ExternalLink, Loader2, Send, Zap } from 'lucide-react'
+
+const RUBRIC_CRITERIA = [
+  { key: 'originality', labelAr: 'الأصالة والإضافة العلمية' },
+  { key: 'methodology', labelAr: 'سلامة المنهجية البحثية' },
+  { key: 'references', labelAr: 'حداثة التوثيق والمراجع' },
+  { key: 'resultsClarity', labelAr: 'وضوح النتائج والتحليل' },
+  { key: 'language', labelAr: 'السلامة اللغوية والتنظيم' },
+] as const
+
+type RubricKey = (typeof RUBRIC_CRITERIA)[number]['key']
+type RubricScores = Record<RubricKey, number>
+
+const DEFAULT_RUBRIC: RubricScores = {
+  originality: 8,
+  methodology: 8,
+  references: 8,
+  resultsClarity: 8,
+  language: 8,
+}
 
 interface ReviewPayload {
   assignment: {
@@ -16,6 +35,10 @@ interface ReviewPayload {
     status: string
     verdict?: string | null
     notes?: string | null
+    rubricScores?: RubricScores | null
+    rubricTotal?: number | null
+    hasAppreciationCert?: boolean
+    appreciationCertFileName?: string | null
     submissionRevision?: number
     isCurrentVersion?: boolean
     submittedAt?: string | null
@@ -34,6 +57,7 @@ interface ReviewPayload {
     mimeType: string
     size: number
     revisionNumber: number
+    reviewSpeed?: 'STANDARD' | 'FAST_TRACK' | string
     createdAt: string
   }
 }
@@ -46,10 +70,13 @@ export default function PeerReviewerPortalPage() {
   const [loading, setLoading] = useState(true)
 
   const [verdict, setVerdict] = useState<'APPROVED' | 'REVISIONS_REQUIRED' | 'REJECTED'>('APPROVED')
+  const [rubricScores, setRubricScores] = useState<RubricScores>({ ...DEFAULT_RUBRIC })
   const [notes, setNotes] = useState('')
   const [reportFile, setReportFile] = useState<File | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [submittedMessage, setSubmittedMessage] = useState<string | null>(null)
+
+  const currentRubricTotal = RUBRIC_CRITERIA.reduce((sum, c) => sum + (rubricScores[c.key] || 0), 0)
 
   useEffect(() => {
     if (!token) return
@@ -83,12 +110,24 @@ export default function PeerReviewerPortalPage() {
       const fd = new FormData()
       fd.append('verdict', verdict)
       fd.append('notes', notes.trim())
+      fd.append('rubricScores', JSON.stringify(rubricScores))
       if (reportFile) fd.append('reportFile', reportFile)
       const res = await fetch(`/api/research-review/${encodeURIComponent(token)}`, { method: 'POST', body: fd })
       const json = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(json?.error || 'تعذر إرسال نتيجة التحكيم')
       setSubmittedMessage(`تم استلام توصية التحكيم بنجاح (${json.verdictAr || verdict}). شكراً لتعاونكم العلمي مع الأكاديمية الأمريكية.`)
-      setData((prev) => prev ? { ...prev, assignment: { ...prev.assignment, status: 'SUBMITTED', verdict, notes: notes.trim(), submittedAt: new Date().toISOString() } } : prev)
+      setData((prev) => prev ? {
+        ...prev,
+        assignment: {
+          ...prev.assignment,
+          status: 'SUBMITTED',
+          verdict,
+          notes: notes.trim(),
+          rubricScores: { ...rubricScores },
+          rubricTotal: currentRubricTotal,
+          submittedAt: new Date().toISOString(),
+        },
+      } : prev)
     } catch (err: any) {
       setError(err?.message || 'تعذر إرسال التقييم')
     } finally {
@@ -128,9 +167,16 @@ export default function PeerReviewerPortalPage() {
                     <p className="text-xs font-bold text-slate-500">مرحباً بالمحكّم الكريم: <strong className="text-[#0f2b46]">{data.assignment.reviewerName}</strong></p>
                     <p className="text-[11px] text-slate-400">صالح حتى: {new Date(data.assignment.expiresAt).toLocaleDateString('ar-EG')}</p>
                   </div>
-                  <Badge className={data.assignment.status === 'SUBMITTED' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}>
-                    {data.assignment.status === 'SUBMITTED' ? 'تم تسليم التحكيم ✓' : 'بانتظار قرار التحكيم'}
-                  </Badge>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {data.submission.reviewSpeed === 'FAST_TRACK' && (
+                      <Badge className="gap-1 bg-amber-100 text-amber-900">
+                        <Zap className="h-3 w-3" /> تحكيم سريع
+                      </Badge>
+                    )}
+                    <Badge className={data.assignment.status === 'SUBMITTED' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}>
+                      {data.assignment.status === 'SUBMITTED' ? 'تم تسليم التحكيم ✓' : 'بانتظار قرار التحكيم'}
+                    </Badge>
+                  </div>
                 </div>
 
                 <div className="space-y-2 rounded-xl border bg-slate-50 p-4">
@@ -162,22 +208,97 @@ export default function PeerReviewerPortalPage() {
 
             {submittedMessage || data.assignment.status === 'SUBMITTED' ? (
               <Card className="border-emerald-200 bg-emerald-50">
-                <CardContent className="space-y-2 p-6 text-sm">
+                <CardContent className="space-y-3 p-6 text-sm">
                   <div className="flex items-center gap-2 font-black text-emerald-800">
                     <CheckCircle2 className="h-5 w-5" />
                     {submittedMessage || 'تم تسليم قرار التحكيم الخاص بكم لهذا البحث بنجاح.'}
                   </div>
+                  {data.assignment.rubricTotal != null && data.assignment.rubricScores && (
+                    <div className="rounded-xl border border-emerald-200 bg-white p-3.5 text-xs">
+                      <div className="mb-2 flex items-center justify-between">
+                        <span className="font-black text-[#0f2b46]">درجات التقييم العلمي المعياري</span>
+                        <Badge className="bg-emerald-100 font-black text-emerald-900">المجموع: {data.assignment.rubricTotal} / 50</Badge>
+                      </div>
+                      <div className="grid gap-1.5 sm:grid-cols-2">
+                        {RUBRIC_CRITERIA.map((c) => (
+                          <div key={c.key} className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5">
+                            <span className="font-bold text-slate-600">{c.labelAr}</span>
+                            <span className="font-black text-[#0f2b46]">{data.assignment.rubricScores?.[c.key] ?? '—'} / 10</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   {data.assignment.notes && (
                     <p className="whitespace-pre-wrap rounded-lg bg-white p-3 text-xs text-slate-700">{data.assignment.notes}</p>
+                  )}
+                  {data.assignment.hasAppreciationCert ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#c9a227]/40 bg-[#fffdf5] p-3.5">
+                      <div className="flex items-center gap-2 text-xs font-black text-[#0f2b46]">
+                        <Award className="h-5 w-5 text-[#c9a227]" />
+                        شهادة الشكر والتقدير الرسمية للتحكيم جاهزة للتحميل
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <a href={`/api/research-review/${encodeURIComponent(token)}?download=appreciation&inline=1`} target="_blank" rel="noopener noreferrer">
+                          <Button size="sm" variant="outline" className="h-8 gap-1 text-xs font-black">
+                            <ExternalLink className="h-3.5 w-3.5" /> معاينة الشهادة
+                          </Button>
+                        </a>
+                        <a href={`/api/research-review/${encodeURIComponent(token)}?download=appreciation`} download>
+                          <Button size="sm" className="h-8 gap-1 bg-[#0f2b46] text-xs font-black">
+                            <Download className="h-3.5 w-3.5" /> تحميل شهادة الشكر
+                          </Button>
+                        </a>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="rounded-lg border border-slate-200 bg-white/80 px-3 py-2 text-[11px] font-bold text-slate-600">
+                      ستتوفر شهادة الشكر والتقدير الرسمية للتحكيم (بتصميم الأكاديمية المعتمد) عبر هذا الرابط فور رفعها من الإدارة.
+                    </p>
                   )}
                 </CardContent>
               </Card>
             ) : (
               <Card className="border-[#0f2b46]/15 bg-white">
                 <CardContent className="p-6">
-                  <form onSubmit={handleSubmit} className="space-y-4">
+                  <form onSubmit={handleSubmit} className="space-y-5">
                     <h3 className="text-base font-black text-[#0f2b46]">تسجيل توصية التحكيم العلمي</h3>
                     {error && <p className="rounded-lg bg-red-50 p-3 text-xs font-bold text-red-700">{error}</p>}
+
+                    {/* 5-Criteria Structured Academic Rubric */}
+                    <div className="space-y-3 rounded-xl border border-[#0f2b46]/15 bg-slate-50/70 p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-black text-[#0f2b46]">بطاقة التحكيم العلمي المعيارية (5 معايير × 10 درجات)</p>
+                          <p className="text-[11px] font-bold text-slate-500">قيّم كل معيار من 1 إلى 10 لتوثيق الدرجة العلمية للبحث.</p>
+                        </div>
+                        <Badge className="bg-[#0f2b46] text-xs font-black text-white">المجموع: {currentRubricTotal} / 50</Badge>
+                      </div>
+                      <div className="space-y-2.5">
+                        {RUBRIC_CRITERIA.map((c) => {
+                          const val = rubricScores[c.key]
+                          return (
+                            <div key={c.key} className="flex flex-col gap-1.5 rounded-lg border bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
+                              <Label htmlFor={`rubric-${c.key}`} className="text-xs font-black text-[#0f2b46]">{c.labelAr}</Label>
+                              <div className="flex items-center gap-3">
+                                <input
+                                  id={`rubric-${c.key}`}
+                                  type="range"
+                                  min={1}
+                                  max={10}
+                                  step={1}
+                                  value={val}
+                                  onChange={(e) => setRubricScores((prev) => ({ ...prev, [c.key]: Number(e.target.value) }))}
+                                  className="w-32 accent-[#0f2b46] sm:w-40"
+                                />
+                                <span className="w-12 rounded-md bg-slate-100 py-0.5 text-center font-mono text-xs font-black text-[#0f2b46]">{val}/10</span>
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+
                     <div className="grid gap-2 sm:grid-cols-3">
                       {([
                         { value: 'APPROVED', label: 'قبول البحث للنشر', cls: 'border-emerald-500 bg-emerald-50 text-emerald-900' },

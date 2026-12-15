@@ -9,8 +9,11 @@ import {
   effectiveResearcherStatus,
   getAcademicResearchRules,
   isResearcherAccreditationActive,
+  sanitizeGoogleScholarUrl,
+  sanitizeOrcidId,
   validateAcademicResearchFile,
 } from '@/lib/academic-research'
+import { dollarsToCents } from '@/lib/money'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -29,7 +32,7 @@ export async function GET() {
     if (!user) return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
 
     const rules = await getAcademicResearchRules(db)
-    const [profile, applications] = await Promise.all([
+    const [profile, applications, openRenewalInvoice] = await Promise.all([
       db.academicResearcherProfile.findUnique({
         where: { userId: user.id },
         include: {
@@ -48,9 +51,12 @@ export async function GET() {
                   originalAmount: true, waivedAmount: true, waiverStatus: true, receiptNo: true, paidAt: true,
                 },
               },
+              journalIssue: {
+                select: { id: true, volumeNumber: true, issueNumber: true, year: true, titleAr: true },
+              },
               assignments: {
                 where: { status: 'SUBMITTED' },
-                select: { id: true, verdict: true, submittedAt: true },
+                select: { id: true, verdict: true, rubricTotal: true, submissionRevision: true, submittedAt: true },
               },
             },
             orderBy: { createdAt: 'desc' },
@@ -74,16 +80,30 @@ export async function GET() {
         orderBy: { createdAt: 'desc' },
         take: 10,
       }),
+      db.payment.findFirst({
+        where: { userId: user.id, purpose: 'RESEARCHER_RENEWAL', status: 'UNPAID' },
+        select: { id: true, invoiceNo: true, status: true, amount: true, waivedAmount: true, createdAt: true },
+        orderBy: { createdAt: 'desc' },
+      }),
     ])
 
+    const now = Date.now()
     const visibleProfile = profile && profile.status !== 'DELETED'
-      ? {
-          ...profile,
-          effectiveStatus: effectiveResearcherStatus(profile),
-          isAccreditationActive: isResearcherAccreditationActive(profile),
-          hasCertificatePdf: Boolean(profile.certificate?.stampedFileKey),
-          hasIdCard: Boolean(profile.idCardFileKey),
-        }
+      ? (() => {
+          const eff = effectiveResearcherStatus(profile)
+          const daysRemaining = Math.ceil((new Date(profile.expiresAt).getTime() - now) / (24 * 60 * 60 * 1000))
+          const canRequestRenewal = eff === 'EXPIRED' || (eff === 'ACTIVE' && daysRemaining <= 60)
+          return {
+            ...profile,
+            effectiveStatus: eff,
+            isAccreditationActive: isResearcherAccreditationActive(profile),
+            daysRemaining,
+            canRequestRenewal,
+            openRenewalInvoice: openRenewalInvoice || null,
+            hasCertificatePdf: Boolean(profile.certificate?.stampedFileKey),
+            hasIdCard: Boolean(profile.idCardFileKey),
+          }
+        })()
       : null
 
     return NextResponse.json({
@@ -93,6 +113,9 @@ export async function GET() {
         titleAr: rules.program.titleAr,
         accreditationFeeUsd: rules.accreditationFeeUsd,
         peerReviewFeeUsd: rules.peerReviewFeeUsd,
+        fastTrackReviewFeeUsd: rules.fastTrackReviewFeeUsd,
+        standardReviewDays: rules.standardReviewDays,
+        fastTrackReviewDays: rules.fastTrackReviewDays,
         annualValidityMonths: rules.annualValidityMonths,
       },
       profile: visibleProfile,
@@ -112,7 +135,7 @@ export async function POST(req: NextRequest) {
 
     const contentType = String(req.headers.get('content-type') || '').toLowerCase()
 
-    // JSON actions (UPDATE_PROFILE)
+    // JSON actions (UPDATE_PROFILE / REQUEST_RENEWAL)
     if (contentType.includes('application/json')) {
       const body = await req.json().catch(() => ({}))
       const action = cleanText(body.action, 40).toUpperCase()
@@ -120,6 +143,16 @@ export async function POST(req: NextRequest) {
         const profile = await db.academicResearcherProfile.findUnique({ where: { userId: user.id } })
         if (!profile || profile.status === 'DELETED') {
           return NextResponse.json({ error: 'ملف الباحث الأكاديمي غير متاح' }, { status: 404 })
+        }
+        const rawOrcid = String(body.orcidId ?? '').trim()
+        const cleanOrcid = rawOrcid ? sanitizeOrcidId(rawOrcid) : null
+        if (rawOrcid && !cleanOrcid) {
+          return NextResponse.json({ error: 'صيغة معرّف ORCID غير صحيحة (مثال: 0000-0002-1825-0097)' }, { status: 400 })
+        }
+        const rawScholar = String(body.googleScholarUrl ?? '').trim()
+        const cleanScholar = rawScholar ? sanitizeGoogleScholarUrl(rawScholar) : null
+        if (rawScholar && !cleanScholar) {
+          return NextResponse.json({ error: 'رابط Google Scholar غير صالح (يجب أن يبدأ بـ https://scholar.google.com/...)' }, { status: 400 })
         }
         const updated = await db.academicResearcherProfile.update({
           where: { id: profile.id },
@@ -129,11 +162,110 @@ export async function POST(req: NextRequest) {
             institution: cleanText(body.institution, 180) || null,
             bio: cleanLongText(body.bio, 2000) || null,
             fullNameEn: cleanText(body.fullNameEn, 140) || profile.fullNameEn,
+            orcidId: body.orcidId !== undefined ? cleanOrcid : profile.orcidId,
+            googleScholarUrl: body.googleScholarUrl !== undefined ? cleanScholar : profile.googleScholarUrl,
           },
         })
         await audit({ id: user.id, name: user.name }, 'RESEARCHER_PROFILE_UPDATED', 'AcademicResearcherProfile', profile.id, 'تحديث الملف التعريفي للباحث')
         return NextResponse.json({ ok: true, profile: updated })
       }
+
+      // طلب تجديد الاعتماد السنوي ذاتياً وإصدار فاتورة RESEARCHER_RENEWAL
+      if (action === 'REQUEST_RENEWAL') {
+        const rules = await getAcademicResearchRules(db)
+        const feeUsd = rules.accreditationFeeUsd
+        const feeCents = dollarsToCents(feeUsd)
+
+        const renewalResult = await db.$transaction(async (tx) => {
+          const profile = await tx.academicResearcherProfile.findUnique({ where: { userId: user.id } })
+          if (!profile || profile.status === 'DELETED') {
+            return { error: 'لا يوجد ملف باحث أكاديمي قابل للتجديد', status: 404 as const }
+          }
+          await tx.$queryRaw`SELECT id FROM "AcademicResearcherProfile" WHERE id = ${profile.id} FOR UPDATE`
+          const fresh = await tx.academicResearcherProfile.findUnique({ where: { id: profile.id } })
+          if (!fresh || fresh.status === 'DELETED') {
+            return { error: 'ملف الباحث غير متاح', status: 404 as const }
+          }
+          const eff = effectiveResearcherStatus(fresh)
+          if (eff === 'REVOKED') {
+            return { error: 'تم إلغاء اعتمادك من الإدارة ولا يمكن تجديده ذاتياً', status: 403 as const }
+          }
+          const daysRemaining = Math.ceil((new Date(fresh.expiresAt).getTime() - Date.now()) / (24 * 60 * 60 * 1000))
+          if (eff === 'ACTIVE' && daysRemaining > 60) {
+            return { error: `اعتمادك السنوي سارٍ لفترة طويلة (يتبقى ${daysRemaining} يوماً)؛ يتاح التجديد الذاتي خلال آخر 60 يوماً أو بعد انتهاء الصلاحية`, status: 409 as const }
+          }
+
+          // إعادة استخدام فاتورة التجديد المفتوحة لمنع التكرار
+          const existingInv = await tx.payment.findFirst({
+            where: { userId: user.id, purpose: 'RESEARCHER_RENEWAL', status: 'UNPAID' },
+            orderBy: { createdAt: 'desc' },
+          })
+          if (existingInv) {
+            return { ok: true as const, invoice: existingInv, reused: true, freeRenewed: false, profileId: fresh.id }
+          }
+
+          if (feeCents === 0) {
+            const createdFree = await createPaymentWithInvoiceNo({
+              userId: user.id,
+              admissionId: fresh.admissionId || null,
+              purpose: 'RESEARCHER_RENEWAL',
+              description: `تجديد اعتماد الباحث الأكاديمي السنوي (${rules.annualValidityMonths} شهراً)`,
+              amount: 0,
+              amountCents: 0,
+              originalAmount: 0,
+              originalAmountCents: 0,
+              status: 'WAIVED',
+              payerName: fresh.fullName,
+              payerEmail: user.email,
+              payerCountry: fresh.country || null,
+            }, tx, 1)
+            await tx.academicResearcherProfile.update({
+              where: { id: fresh.id },
+              data: { renewalPaymentId: createdFree.id },
+            })
+            return { ok: true as const, invoice: createdFree, reused: false, freeRenewed: true, profileId: fresh.id }
+          }
+
+          const createdInv = await createPaymentWithInvoiceNo({
+            userId: user.id,
+            admissionId: fresh.admissionId || null,
+            purpose: 'RESEARCHER_RENEWAL',
+            description: `تجديد اعتماد الباحث الأكاديمي السنوي (${rules.annualValidityMonths} شهراً)`,
+            amount: feeUsd,
+            amountCents: feeCents,
+            originalAmount: feeUsd,
+            originalAmountCents: feeCents,
+            status: 'UNPAID',
+            payerName: fresh.fullName,
+            payerEmail: user.email,
+            payerCountry: fresh.country || null,
+          }, tx, 1)
+          await tx.academicResearcherProfile.update({
+            where: { id: fresh.id },
+            data: { renewalPaymentId: createdInv.id },
+          })
+          return { ok: true as const, invoice: createdInv, reused: false, freeRenewed: false, profileId: fresh.id }
+        })
+
+        if ('error' in renewalResult) {
+          return NextResponse.json({ error: renewalResult.error }, { status: renewalResult.status })
+        }
+
+        if (renewalResult.freeRenewed) {
+          const { renewAcademicResearcherAfterPayment } = await import('@/lib/academic-research')
+          await renewAcademicResearcherAfterPayment(db, renewalResult.invoice.id, { id: user.id, name: user.name })
+        }
+        if (!renewalResult.reused) {
+          await audit({ id: user.id, name: user.name }, 'RESEARCHER_RENEWAL_REQUESTED', 'AcademicResearcherProfile', renewalResult.profileId, `فاتورة ${renewalResult.invoice.invoiceNo} (${renewalResult.invoice.amount}$)`)
+        }
+        return NextResponse.json({
+          ok: true,
+          invoice: renewalResult.invoice,
+          reused: renewalResult.reused,
+          freeRenewed: renewalResult.freeRenewed,
+        }, { status: renewalResult.reused ? 200 : 201 })
+      }
+
       return NextResponse.json({ error: 'إجراء غير معروف' }, { status: 400 })
     }
 
@@ -150,7 +282,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         error: eff === 'REVOKED'
           ? 'تم إلغاء اعتمادك كباحث أكاديمي — لا يمكن رفع بحوث جديدة'
-          : 'انتهت صلاحية اعتمادك السنوي كباحث أكاديمي — يرجى التواصل مع الإدارة للتجديد قبل رفع بحوث جديدة',
+          : 'انتهت صلاحية اعتمادك السنوي كباحث أكاديمي — يرجى تجديد الاعتماد السنوي قبل رفع بحوث جديدة',
       }, { status: 403 })
     }
 
@@ -309,10 +441,13 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ ok: true, submission: created }, { status: 201 })
       }
 
-      // track === 'PEER_REVIEW'
+      // track === 'PEER_REVIEW' (يدعم التحكيم العادي STANDARD والمستعجل FAST_TRACK)
+      const requestedSpeed = cleanText(form.get('reviewSpeed'), 20).toUpperCase()
+      const reviewSpeed = requestedSpeed === 'FAST_TRACK' ? 'FAST_TRACK' : 'STANDARD'
       const rules = await getAcademicResearchRules(db)
-      const feeUsd = rules.peerReviewFeeUsd
-      const feeCents = rules.peerReviewFeeCents
+      const feeUsd = reviewSpeed === 'FAST_TRACK' ? rules.fastTrackReviewFeeUsd : rules.peerReviewFeeUsd
+      const feeCents = reviewSpeed === 'FAST_TRACK' ? rules.fastTrackReviewFeeCents : rules.peerReviewFeeCents
+      const speedLabelAr = reviewSpeed === 'FAST_TRACK' ? 'التحكيم المستعجل (Fast-Track)' : 'التحكيم العلمي العادي'
 
       const { submission, invoice } = await db.$transaction(async (tx) => {
         let createdInvoice: { id: string; invoiceNo: string; amount: number } | null = null
@@ -321,7 +456,7 @@ export async function POST(req: NextRequest) {
             userId: user.id,
             admissionId: profile.admissionId || null,
             purpose: 'RESEARCH_PEER_REVIEW',
-            description: `رسوم التحكيم العلمي للبحث — ${title.slice(0, 120)}`,
+            description: `رسوم ${speedLabelAr} للبحث — ${title.slice(0, 110)}`,
             amount: feeUsd,
             amountCents: feeCents,
             originalAmount: feeUsd,
@@ -337,6 +472,7 @@ export async function POST(req: NextRequest) {
             researcherId: profile.id,
             userId: user.id,
             track: 'PEER_REVIEW',
+            reviewSpeed,
             title,
             titleEn,
             abstract,
@@ -358,10 +494,10 @@ export async function POST(req: NextRequest) {
       if (feeCents === 0) {
         const admins = await db.user.findMany({ where: { role: 'ADMIN' }, select: { id: true } })
         for (const admin of admins) {
-          await notify(admin.id, 'ACADEMIC_RESEARCH', 'طلب تحكيم بحث علمي جديد', `قدم الباحث ${profile.fullName} بحثاً جديداً للتحكيم: «${title}».`, 'admin').catch(() => {})
+          await notify(admin.id, 'ACADEMIC_RESEARCH', 'طلب تحكيم بحث علمي جديد', `قدم الباحث ${profile.fullName} بحثاً جديداً (${speedLabelAr}): «${title}».`, 'admin').catch(() => {})
         }
       }
-      await audit({ id: user.id, name: user.name }, 'RESEARCH_PEER_REVIEW_SUBMITTED', 'AcademicResearchSubmission', submission.id, `${title} — رسوم: ${feeUsd}$`)
+      await audit({ id: user.id, name: user.name }, 'RESEARCH_PEER_REVIEW_SUBMITTED', 'AcademicResearchSubmission', submission.id, `${title} — ${reviewSpeed} — رسوم: ${feeUsd}$`)
       return NextResponse.json({ ok: true, submission, invoice }, { status: 201 })
     }
 

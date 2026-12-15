@@ -286,10 +286,10 @@ export async function createPaymentWaiverCode(params: {
   if (params.waiverType === 'APPLICATION_FEE' && purpose !== 'APPLICATION_FEE' && purpose !== 'ACCREDITATION_FEE') {
     throw new Error('إعفاء رسوم التقديم مسموح لفاتورة رسوم التقديم فقط')
   }
-  if (params.waiverType === 'PARTIAL_TUITION' && !['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT', 'ACCREDITATION', 'SERVICE_FEE', 'RESEARCH_PEER_REVIEW'].includes(purpose)) {
+  if (params.waiverType === 'PARTIAL_TUITION' && !['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT', 'ACCREDITATION', 'SERVICE_FEE', 'RESEARCH_PEER_REVIEW', 'RESEARCHER_RENEWAL'].includes(purpose)) {
     throw new Error('الإعفاء الجزئي مسموح لفواتير رسوم التقديم أو الرسوم الدراسية أو رسوم فئة الاعتماد أو رسوم الباحث والتحكيم فقط')
   }
-  if (params.waiverType === 'FULL_SCHOLARSHIP' && !['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT', 'ACCREDITATION', 'SERVICE_FEE', 'RESEARCH_PEER_REVIEW'].includes(purpose)) {
+  if (params.waiverType === 'FULL_SCHOLARSHIP' && !['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT', 'ACCREDITATION', 'SERVICE_FEE', 'RESEARCH_PEER_REVIEW', 'RESEARCHER_RENEWAL'].includes(purpose)) {
     throw new Error('المنحة الكاملة مسموحة لفواتير التقديم أو الرسوم الدراسية أو رسوم فئة الاعتماد أو رسوم الباحث والتحكيم فقط')
   }
 
@@ -798,10 +798,10 @@ export async function approvePaymentWaiver(params: { waiverId: string; actor: { 
       },
     })
 
-    if (waiver.waiverType === 'FULL_SCHOLARSHIP' && payment.admissionId && !['SERVICE_FEE', 'RESEARCH_PEER_REVIEW'].includes(purpose)) {
+    if (waiver.waiverType === 'FULL_SCHOLARSHIP' && payment.admissionId && !['SERVICE_FEE', 'RESEARCH_PEER_REVIEW', 'RESEARCHER_RENEWAL'].includes(purpose)) {
       await waiveAllAdmissionTuitionPayments(payment.admissionId, waiver, params.actor, tx)
     }
-    const finalizeId = (isFull || waiver.waiverType === 'FULL_SCHOLARSHIP') && !['SERVICE_FEE', 'RESEARCH_PEER_REVIEW'].includes(purpose)
+    const finalizeId = (isFull || waiver.waiverType === 'FULL_SCHOLARSHIP') && !['SERVICE_FEE', 'RESEARCH_PEER_REVIEW', 'RESEARCHER_RENEWAL'].includes(purpose)
       ? updated.admissionId
       : null
     return recordApproval(updated, waiveCents, finalizeId)
@@ -834,6 +834,10 @@ export async function approvePaymentWaiver(params: { waiverId: string; actor: { 
   if (updatedPayment.status === 'WAIVED' && settledPurpose === 'RESEARCH_PEER_REVIEW') {
     const { activateResearchSubmissionAfterReviewPayment } = await import('@/lib/academic-research')
     await activateResearchSubmissionAfterReviewPayment(db, updatedPayment.id, params.actor)
+  }
+  if (updatedPayment.status === 'WAIVED' && settledPurpose === 'RESEARCHER_RENEWAL') {
+    const { renewAcademicResearcherAfterPayment } = await import('@/lib/academic-research')
+    await renewAcademicResearcherAfterPayment(db, updatedPayment.id, params.actor)
   }
   return updatedPayment
 }

@@ -10,8 +10,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import {
-  Award, BookOpenCheck, CheckCircle2, CreditCard, Download, ExternalLink, FileCheck2,
-  IdCard, Loader2, Save, ShieldCheck, Upload, AlertTriangle, FileUp,
+  Award, BookOpenCheck, CheckCircle2, CreditCard, Download, ExternalLink, Eye, FileCheck2,
+  IdCard, Loader2, RotateCcw, Save, ShieldCheck, Upload, AlertTriangle, FileUp, Zap,
 } from 'lucide-react'
 
 interface MyResearchPortalData {
@@ -21,6 +21,9 @@ interface MyResearchPortalData {
     titleAr: string
     accreditationFeeUsd: number
     peerReviewFeeUsd: number
+    fastTrackReviewFeeUsd?: number
+    standardReviewDays?: number
+    fastTrackReviewDays?: number
     annualValidityMonths: number
   }
   profile: {
@@ -33,9 +36,14 @@ interface MyResearchPortalData {
     institution?: string | null
     bio?: string | null
     country?: string | null
+    orcidId?: string | null
+    googleScholarUrl?: string | null
     status: string
     effectiveStatus: 'ACTIVE' | 'EXPIRED' | 'REVOKED' | 'DELETED'
     isAccreditationActive: boolean
+    daysRemaining?: number
+    canRequestRenewal?: boolean
+    openRenewalInvoice?: { id: string; invoiceNo: string; status: string; amount: number; waivedAmount?: number } | null
     accreditedAt: string
     expiresAt: string
     revokedReason?: string | null
@@ -51,6 +59,10 @@ interface MyResearchPortalData {
     submissions: Array<{
       id: string
       track: 'PUBLICATION' | 'PEER_REVIEW'
+      reviewSpeed?: 'STANDARD' | 'FAST_TRACK' | string
+      paperSerial?: string | null
+      viewsCount?: number
+      downloadsCount?: number
       title: string
       titleEn?: string | null
       abstract: string
@@ -68,8 +80,9 @@ interface MyResearchPortalData {
       publishedAt?: string | null
       pubCertFileName?: string | null
       createdAt: string
+      journalIssue?: { id: string; volumeNumber: number; issueNumber: number; year: number; titleAr: string } | null
       reviewPayment?: { id: string; invoiceNo: string; status: string; amount: number; waivedAmount?: number } | null
-      assignments: Array<{ id: string; verdict?: string | null; submittedAt?: string | null }>
+      assignments: Array<{ id: string; verdict?: string | null; rubricTotal?: number | null; submittedAt?: string | null }>
     }>
   } | null
   deletedNotice?: { deletedAt?: string | null; reason?: string | null } | null
@@ -98,11 +111,21 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
 
   // Profile editor state
   const [editingProfile, setEditingProfile] = useState(false)
-  const [profileForm, setProfileForm] = useState({ titleAr: '', specialization: '', institution: '', bio: '', fullNameEn: '' })
+  const [profileForm, setProfileForm] = useState({
+    titleAr: '',
+    specialization: '',
+    institution: '',
+    bio: '',
+    fullNameEn: '',
+    orcidId: '',
+    googleScholarUrl: '',
+  })
   const [savingProfile, setSavingProfile] = useState(false)
+  const [requestingRenewal, setRequestingRenewal] = useState(false)
 
   // Research submission form state
   const [track, setTrack] = useState<'PUBLICATION' | 'PEER_REVIEW'>('PUBLICATION')
+  const [reviewSpeed, setReviewSpeed] = useState<'STANDARD' | 'FAST_TRACK'>('STANDARD')
   const [title, setTitle] = useState('')
   const [titleEn, setTitleEn] = useState('')
   const [abstract, setAbstract] = useState('')
@@ -127,6 +150,8 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
           institution: res.profile.institution || '',
           bio: res.profile.bio || '',
           fullNameEn: res.profile.fullNameEn || '',
+          orcidId: res.profile.orcidId || '',
+          googleScholarUrl: res.profile.googleScholarUrl || '',
         })
         setSpecialization((prev) => prev || res.profile?.specialization || '')
       }
@@ -160,6 +185,39 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
     }
   }
 
+  const handleRequestRenewal = async () => {
+    if (data?.profile?.openRenewalInvoice?.invoiceNo) {
+      onOpenPayments?.(data.profile.openRenewalInvoice.invoiceNo)
+      return
+    }
+    setRequestingRenewal(true)
+    try {
+      const res = await api<{ ok: boolean; invoice?: { invoiceNo: string; amount: number }; freeRenewed?: boolean }>(
+        '/api/my/academic-research',
+        { method: 'POST', body: JSON.stringify({ action: 'REQUEST_RENEWAL' }) },
+      )
+      if (res.freeRenewed) {
+        toast({ title: 'تم تجديد اعتمادك السنوي بنجاح ✅' })
+        await loadData()
+      } else if (res.invoice?.invoiceNo) {
+        toast({
+          title: 'تم إصدار فاتورة تجديد الاعتماد السنوي',
+          description: `رقم الفاتورة ${res.invoice.invoiceNo} بمبلغ ${res.invoice.amount}$ (قابلة للمنح والإعفاءات).`,
+        })
+        await loadData()
+        onOpenPayments?.(res.invoice.invoiceNo)
+      }
+    } catch (err: any) {
+      toast({ title: 'تعذر طلب التجديد', description: err?.message, variant: 'destructive' })
+    } finally {
+      setRequestingRenewal(false)
+    }
+  }
+
+  const selectedReviewFeeUsd = reviewSpeed === 'FAST_TRACK'
+    ? (data?.program.fastTrackReviewFeeUsd ?? 180)
+    : (data?.program.peerReviewFeeUsd ?? 100)
+
   const handleSubmitResearch = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!paperFile) {
@@ -175,6 +233,7 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
       const fd = new FormData()
       fd.append('action', 'SUBMIT_RESEARCH')
       fd.append('track', track)
+      if (track === 'PEER_REVIEW') fd.append('reviewSpeed', reviewSpeed)
       fd.append('title', title.trim())
       if (titleEn.trim()) fd.append('titleEn', titleEn.trim())
       fd.append('abstract', abstract.trim())
@@ -307,7 +366,7 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge className={profile.isAccreditationActive ? 'bg-emerald-400/20 text-emerald-200 border border-emerald-300/30' : 'bg-red-500/20 text-red-200 border border-red-300/30'}>
+                <Badge className={profile.isAccreditationActive ? 'border border-emerald-300/30 bg-emerald-400/20 text-emerald-200' : 'border border-red-300/30 bg-red-500/20 text-red-200'}>
                   {profile.effectiveStatus === 'ACTIVE' ? 'باحث أكاديمي معتمد ✓' : profile.effectiveStatus === 'EXPIRED' ? 'انتهت صلاحية الاعتماد السنوي' : 'الاعتماد ملغى'}
                 </Badge>
                 {profile.certificate?.serial && (
@@ -323,6 +382,30 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
               <p className="text-[11px] text-slate-300">
                 تاريخ الاعتماد: {new Date(profile.accreditedAt).toLocaleDateString('ar-EG')} · صالح حتى: {new Date(profile.expiresAt).toLocaleDateString('ar-EG')}
               </p>
+              {(profile.orcidId || profile.googleScholarUrl) && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {profile.orcidId && (
+                    <a
+                      href={`https://orcid.org/${encodeURIComponent(profile.orcidId)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-full bg-emerald-400/15 px-2.5 py-0.5 font-mono text-[11px] font-bold text-emerald-200 hover:bg-emerald-400/25"
+                    >
+                      ORCID: {profile.orcidId} <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                  {profile.googleScholarUrl && (
+                    <a
+                      href={profile.googleScholarUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-full bg-sky-400/15 px-2.5 py-0.5 text-[11px] font-bold text-sky-200 hover:bg-sky-400/25"
+                    >
+                      Google Scholar <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                </div>
+              )}
             </div>
             <div className="flex flex-wrap gap-2">
               {profile.effectiveStatus !== 'REVOKED' && (
@@ -344,10 +427,26 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
               تم إلغاء اعتمادك كباحث أكاديمي{profile.revokedReason ? ` — السبب: ${profile.revokedReason}` : ''}.
             </div>
           )}
-          {profile.effectiveStatus === 'EXPIRED' && (
-            <div className="rounded-xl border border-amber-300/40 bg-amber-900/40 p-3 text-xs font-bold text-amber-100">
-              <AlertTriangle className="ml-1 inline h-4 w-4" />
-              انتهت صلاحية اعتمادك السنوي. يرجى التواصل مع الإدارة لتجديد الاعتماد السنوي وإعادة فتح رفع البحوث الجديدة.
+
+          {profile.canRequestRenewal && profile.effectiveStatus !== 'REVOKED' && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300/40 bg-amber-900/40 p-3 text-xs font-bold text-amber-100">
+              <div>
+                <AlertTriangle className="ml-1 inline h-4 w-4" />
+                {profile.effectiveStatus === 'EXPIRED'
+                  ? 'انتهت صلاحية اعتمادك السنوي. جدّد اعتمادك ذاتياً الآن لإعادة فتح رفع البحوث الجديدة.'
+                  : `تبقى على انتهاء اعتمادك السنوي ${Math.max(0, profile.daysRemaining ?? 0)} يوماً. يمكنك التجديد الذاتي الآن دون انقطاع.`}
+              </div>
+              <Button
+                size="sm"
+                disabled={requestingRenewal}
+                onClick={() => void handleRequestRenewal()}
+                className="bg-[#c9a227] text-xs font-black text-[#0f2b46] hover:bg-[#d8b136]"
+              >
+                {requestingRenewal ? <Loader2 className="ml-1.5 h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="ml-1.5 h-3.5 w-3.5" />}
+                {profile.openRenewalInvoice
+                  ? `سداد فاتورة التجديد (${profile.openRenewalInvoice.invoiceNo} — ${profile.openRenewalInvoice.amount}$)`
+                  : `تجديد الاعتماد السنوي (${data?.program.accreditationFeeUsd ?? 150}$)`}
+              </Button>
             </div>
           )}
         </CardContent>
@@ -374,6 +473,14 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
                 <Label className="text-xs font-black">المؤسسة / الجامعة</Label>
                 <Input value={profileForm.institution} onChange={(e) => setProfileForm((p) => ({ ...p, institution: e.target.value }))} className="bg-white text-xs" />
               </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-black">معرّف ORCID iD (اختياري)</Label>
+                <Input dir="ltr" placeholder="0000-0002-1825-0097" value={profileForm.orcidId} onChange={(e) => setProfileForm((p) => ({ ...p, orcidId: e.target.value }))} className="bg-white text-xs" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-black">رابط Google Scholar (اختياري)</Label>
+                <Input dir="ltr" placeholder="https://scholar.google.com/citations?user=..." value={profileForm.googleScholarUrl} onChange={(e) => setProfileForm((p) => ({ ...p, googleScholarUrl: e.target.value }))} className="bg-white text-xs" />
+              </div>
               <div className="space-y-1 sm:col-span-2">
                 <Label className="text-xs font-black">نبذة تعريفية عن الباحث (تظهر في الزاوية العامة)</Label>
                 <Textarea rows={3} value={profileForm.bio} onChange={(e) => setProfileForm((p) => ({ ...p, bio: e.target.value }))} className="bg-white text-xs" />
@@ -389,7 +496,7 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
         </Card>
       )}
 
-      {/* Credentials Row: Certificate + ID Card */}
+      {/* Credentials Row: Certificate + ID Card (Admin-Uploaded Design Only) */}
       <div className="grid gap-4 md:grid-cols-2">
         <Card className="border-[#0f2b46]/10">
           <CardContent className="space-y-3 p-4">
@@ -422,7 +529,7 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
               </div>
             ) : (
               <p className="rounded-lg bg-slate-50 p-3 text-xs font-bold text-slate-500">
-                شهادتك مسجلة بالنظام برقم ({profile.certificate?.serial || '—'}) وبانتظار رفع النسخة المختومة من الإدارة.
+                شهادتك مسجلة بالنظام برقم ({profile.certificate?.serial || '—'}) وبانتظار رفع النسخة الرسمية بتصميم الأكاديمية من الإدارة.
               </p>
             )}
           </CardContent>
@@ -486,10 +593,39 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
               >
                 <p className="text-sm font-black text-[#0f2b46]">2. طلب تحكيم علمي عبر الأكاديمية</p>
                 <p className="mt-1 text-xs text-slate-600">
-                  رسوم التحكيم الحالية: <strong className="text-[#0f2b46]">{data?.program.peerReviewFeeUsd ?? 100}$</strong> (قابلة للمنح والإعفاءات الجزئية). تُحال للجنة محكّمين مختصين ثم للنشر.
+                  تحكيم عادي ({data?.program.peerReviewFeeUsd ?? 100}$) أو سريع ({data?.program.fastTrackReviewFeeUsd ?? 180}$) — قابلة للمنح والإعفاءات الجزئية.
                 </p>
               </button>
             </div>
+
+            {track === 'PEER_REVIEW' && (
+              <div className="grid gap-2.5 rounded-xl border border-[#c9a227]/30 bg-[#fffdf7] p-3.5 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => setReviewSpeed('STANDARD')}
+                  className={`rounded-lg border-2 p-3 text-right transition ${reviewSpeed === 'STANDARD' ? 'border-[#0f2b46] bg-white shadow-xs' : 'border-slate-200 bg-white/60 hover:bg-white'}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-[#0f2b46]">التحكيم العلمي العادي</span>
+                    <Badge variant="secondary" className="text-[11px] font-black">{data?.program.peerReviewFeeUsd ?? 100}$</Badge>
+                  </div>
+                  <p className="mt-1 text-[11px] font-bold text-slate-500">مهلة التحكيم القياسية: {data?.program.standardReviewDays ?? 21} يوماً</p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReviewSpeed('FAST_TRACK')}
+                  className={`rounded-lg border-2 p-3 text-right transition ${reviewSpeed === 'FAST_TRACK' ? 'border-[#c9a227] bg-amber-50/70 shadow-xs' : 'border-slate-200 bg-white/60 hover:bg-white'}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1 text-xs font-black text-[#0f2b46]">
+                      <Zap className="h-3.5 w-3.5 text-[#c9a227]" /> التحكيم العلمي السريع (Fast-Track)
+                    </span>
+                    <Badge className="bg-[#c9a227] text-[11px] font-black text-[#0f2b46]">{data?.program.fastTrackReviewFeeUsd ?? 180}$</Badge>
+                  </div>
+                  <p className="mt-1 text-[11px] font-bold text-slate-600">أولوية في الإحالة ومهلة تحكيم مستعجلة: {data?.program.fastTrackReviewDays ?? 7} أيام</p>
+                </button>
+              </div>
+            )}
 
             <form onSubmit={handleSubmitResearch} className="space-y-3">
               <div className="grid gap-3 sm:grid-cols-2">
@@ -538,7 +674,9 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
 
               <Button type="submit" disabled={submitting} className="bg-[#0f2b46] text-xs font-black">
                 {submitting ? <Loader2 className="ml-1.5 h-4 w-4 animate-spin" /> : <Upload className="ml-1.5 h-4 w-4" />}
-                {track === 'PUBLICATION' ? 'إرسال طلب نشر البحث للإدارة' : `إرسال طلب التحكيم العلمي (${data?.program.peerReviewFeeUsd ?? 100}$)`}
+                {track === 'PUBLICATION'
+                  ? 'إرسال طلب نشر البحث للإدارة'
+                  : `إرسال طلب ${reviewSpeed === 'FAST_TRACK' ? 'التحكيم السريع' : 'التحكيم العلمي'} (${selectedReviewFeeUsd}$)`}
               </Button>
             </form>
           </CardContent>
@@ -562,11 +700,26 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
                     <div className="flex flex-wrap items-center gap-2">
                       <h4 className="text-sm font-black text-[#0f2b46]">{sub.title}</h4>
                       <Badge variant="outline" className="text-[10px] font-black">{sub.track === 'PEER_REVIEW' ? 'تحكيم علمي' : 'طلب نشر'}</Badge>
+                      {sub.reviewSpeed === 'FAST_TRACK' && (
+                        <Badge className="gap-1 bg-amber-100 text-[10px] font-black text-amber-900">
+                          <Zap className="h-3 w-3" /> سريع
+                        </Badge>
+                      )}
                       <Badge className={st.cls}>{st.label}</Badge>
+                      {sub.paperSerial && (
+                        <span className="rounded bg-[#0f2b46]/10 px-2 py-0.5 font-mono text-[10px] font-black text-[#0f2b46]">{sub.paperSerial}</span>
+                      )}
                     </div>
                     <p className="text-[11px] font-bold text-slate-500">
                       الملف: {sub.fileName} · النسخة #{sub.revisionNumber} · {new Date(sub.createdAt).toLocaleDateString('ar-EG')}
+                      {sub.journalIssue && ` · المجلد ${sub.journalIssue.volumeNumber} — العدد ${sub.journalIssue.issueNumber} (${sub.journalIssue.year})`}
                     </p>
+                    {sub.status === 'PUBLISHED' && (
+                      <div className="flex flex-wrap items-center gap-3 text-[11px] font-bold text-slate-500">
+                        <span className="inline-flex items-center gap-1"><Eye className="h-3.5 w-3.5" /> {sub.viewsCount ?? 0} مشاهدة</span>
+                        <span className="inline-flex items-center gap-1"><Download className="h-3.5 w-3.5" /> {sub.downloadsCount ?? 0} تحميل</span>
+                      </div>
+                    )}
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     <a href={`/api/my/academic-research/file?kind=SUBMISSION&id=${encodeURIComponent(sub.id)}`} download>
@@ -598,9 +751,9 @@ export function ResearcherPortalTab({ onOpenPayments }: { onOpenPayments?: (invo
                       </label>
                     )}
                     {sub.status === 'PUBLISHED' && (
-                      <a href={`/researchers/${encodeURIComponent(profile.slug)}`} target="_blank" rel="noopener noreferrer">
+                      <a href={`/research/${encodeURIComponent(sub.paperSerial || sub.id)}`} target="_blank" rel="noopener noreferrer">
                         <Button size="sm" variant="outline" className="h-8 gap-1 text-xs font-bold text-emerald-700">
-                          <CheckCircle2 className="h-3.5 w-3.5" /> عرض بالزاوية العامة
+                          <CheckCircle2 className="h-3.5 w-3.5" /> صفحة البحث الرسمية
                         </Button>
                       </a>
                     )}

@@ -55,6 +55,22 @@ mock.module('@/lib/mailer', () => ({
     sentEmails.push({ to: input.to, event: 'RESEARCH_SUBMISSION_UPDATE', subject: input.statusLabel })
     return true
   },
+  emailResearcherRenewalReminder: async (to: string, _n: string, _exp: Date, daysLeft: number) => {
+    sentEmails.push({ to, event: 'RESEARCHER_RENEWAL_REMINDER', subject: String(daysLeft) })
+    return true
+  },
+  emailResearcherRenewed: async (to: string) => {
+    sentEmails.push({ to, event: 'RESEARCHER_RENEWED', subject: 'renewed' })
+    return true
+  },
+  emailResearchReviewerReminder: async (input: { to: string; paperTitle: string }) => {
+    sentEmails.push({ to: input.to, event: 'RESEARCH_REVIEWER_REMINDER', subject: input.paperTitle })
+    return true
+  },
+  emailReviewerAppreciationUploaded: async (input: { to: string; paperTitle: string }) => {
+    sentEmails.push({ to: input.to, event: 'REVIEWER_APPRECIATION_UPLOADED', subject: input.paperTitle })
+    return true
+  },
 }))
 
 const {
@@ -66,17 +82,23 @@ const {
 const { markInvoicePaid } = await import('../../src/lib/settle-payment')
 const { createPaymentWaiverCode, verifyPaymentWaiverCode, approvePaymentWaiver } = await import('../../src/lib/payment-waivers')
 const adminResearchRoute = await import('../../src/app/api/admin/academic-research/route')
+const adminResearchFilesRoute = await import('../../src/app/api/admin/academic-research/files/route')
 const myResearchRoute = await import('../../src/app/api/my/academic-research/route')
 const reviewRoute = await import('../../src/app/api/research-review/[token]/route')
 const publicResearchRoute = await import('../../src/app/api/public/academic-research/route')
 const waiversRoute = await import('../../src/app/api/admin/payments/waivers/route')
 const programRulesRoute = await import('../../src/app/api/admin/program-rules/route')
 const verifyCertRoute = await import('../../src/app/api/certificates/verify/route')
+const remindersCronRoute = await import('../../src/app/api/cron/academic-research-reminders/route')
 
-function jsonReq(path: string, method = 'GET', body?: unknown) {
+function jsonReq(path: string, method = 'GET', body?: unknown, extraHeaders?: Record<string, string>) {
   return new NextRequest(`http://localhost${path}`, {
     method,
-    ...(body !== undefined ? { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } } : {}),
+    headers: {
+      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      ...(extraHeaders || {}),
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   })
 }
 
@@ -91,6 +113,7 @@ function makeFakeDocx() {
 
 const createdPolicyIds: string[] = []
 const createdReviewerIds: string[] = []
+const createdIssueIds: string[] = []
 let programId = ''
 
 beforeAll(async () => {
@@ -117,6 +140,9 @@ afterAll(async () => {
   await raw.academicResearchReviewAssignment.deleteMany({ where: { submission: { userId: { in: userIds } } } }).catch(() => {})
   await raw.academicResearchSubmission.deleteMany({ where: { userId: { in: userIds } } }).catch(() => {})
   await raw.academicResearcherProfile.deleteMany({ where: { userId: { in: userIds } } }).catch(() => {})
+  if (createdIssueIds.length) {
+    await raw.academicJournalIssue.deleteMany({ where: { id: { in: createdIssueIds } } }).catch(() => {})
+  }
   if (createdReviewerIds.length) {
     await raw.academicResearchReviewer.deleteMany({ where: { id: { in: createdReviewerIds } } }).catch(() => {})
   }
@@ -627,5 +653,296 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     // Financial payment records remain intact!
     const preservedPayment = await raw.payment.findUnique({ where: { id: peerJson.invoice.id } })
     expect(preservedPayment).not.toBeNull()
+  })
+
+  pgTest('enhancements wave: Fast-Track, 5-criteria rubric, Admin-uploaded reviewer appreciation cert, paperSerial, journal issues, citations, views/downloads, ORCID/Scholar, AI pre-screen, self-service renewal & reminders cron', async () => {
+    // 1. Configure Fast-Track fee & review days in Admission Rules
+    actor = adminUser
+    const rulesPut = await programRulesRoute.PUT(jsonReq('/api/admin/program-rules', 'PUT', {
+      programId,
+      rules: {
+        peerReviewFeeUsd: 110,
+        fastTrackReviewFeeUsd: 195,
+        standardReviewDays: 21,
+        fastTrackReviewDays: 5,
+        annualValidityMonths: 12,
+      },
+    }))
+    expect(rulesPut.status).toBe(200)
+    const rules = await getAcademicResearchRules(raw)
+    expect(rules.fastTrackReviewFeeUsd).toBe(195)
+    expect(rules.fastTrackReviewDays).toBe(5)
+
+    // 2. Researcher B updates ORCID & Google Scholar (validates invalid formats first)
+    actor = researcherB
+    const badOrcid = await myResearchRoute.POST(jsonReq('/api/my/academic-research', 'POST', {
+      action: 'UPDATE_PROFILE',
+      orcidId: 'not-an-orcid',
+    }))
+    expect(badOrcid.status).toBe(400)
+
+    const badScholar = await myResearchRoute.POST(jsonReq('/api/my/academic-research', 'POST', {
+      action: 'UPDATE_PROFILE',
+      googleScholarUrl: 'https://evil.example.com/profile',
+    }))
+    expect(badScholar.status).toBe(400)
+
+    const okProfile = await myResearchRoute.POST(jsonReq('/api/my/academic-research', 'POST', {
+      action: 'UPDATE_PROFILE',
+      titleAr: 'أ.د.',
+      specialization: 'القيادة التربوية',
+      institution: 'الجامعة الأكاديمية',
+      orcidId: 'https://orcid.org/0000-0002-1825-0097',
+      googleScholarUrl: 'https://scholar.google.com/citations?user=AACT1234',
+    }))
+    expect(okProfile.status).toBe(200)
+    const updatedProfileB = (await okProfile.json()).profile
+    expect(updatedProfileB.orcidId).toBe('0000-0002-1825-0097')
+    expect(updatedProfileB.googleScholarUrl).toBe('https://scholar.google.com/citations?user=AACT1234')
+
+    // 3. Researcher B submits a FAST_TRACK peer-review paper -> snaps 195$ fee
+    const fdFast = new FormData()
+    fdFast.append('action', 'SUBMIT_RESEARCH')
+    fdFast.append('track', 'PEER_REVIEW')
+    fdFast.append('reviewSpeed', 'FAST_TRACK')
+    fdFast.append('title', 'أثر القيادة الرقمية في جودة التعليم العالي')
+    fdFast.append('titleEn', 'Impact of Digital Leadership on Higher Education Quality')
+    fdFast.append('specialization', 'القيادة التربوية')
+    fdFast.append('keywords', 'القيادة الرقمية، التعليم العالي، الجودة')
+    fdFast.append('abstract', 'تهدف هذه الدراسة الميدانية إلى تحليل أثر القيادة الرقمية باستخدام منهجية وصفية تحليلية وعينة من 120 قائداً أكاديمياً مع عرض النتائج والتوصيات.')
+    fdFast.append('file', new File([makeFakePdf('Fast-Track Leadership Paper')], 'fast-leadership.pdf', { type: 'application/pdf' }))
+    const fastRes = await myResearchRoute.POST(new NextRequest('http://localhost/api/my/academic-research', { method: 'POST', body: fdFast }))
+    expect(fastRes.status).toBe(201)
+    const fastJson = await fastRes.json()
+    expect(fastJson.submission.reviewSpeed).toBe('FAST_TRACK')
+    expect(fastJson.submission.reviewFeeCents).toBe(19500)
+    expect(fastJson.invoice.amount).toBe(195)
+
+    // Settle Fast-Track invoice
+    const paidFast = await markInvoicePaid(fastJson.invoice.invoiceNo, 'STRIPE', { actor: adminUser })
+    expect(paidFast.ok).toBe(true)
+
+    // 4. Add a matching-specialty reviewer & run on-demand AI pre-screening
+    actor = adminUser
+    const revLeadRes = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'CREATE_REVIEWER',
+      name: 'أ.د. طارق التربوي',
+      email: `${tag}-lead-reviewer@example.test`,
+      specialty: 'القيادة التربوية',
+    }))
+    expect(revLeadRes.status).toBe(201)
+    const leadReviewer = (await revLeadRes.json()).reviewer
+    createdReviewerIds.push(leadReviewer.id)
+
+    const preScreenRes = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'AI_PRESCREEN_SUBMISSION',
+      submissionId: fastJson.submission.id,
+    }))
+    expect(preScreenRes.status).toBe(200)
+    const preScreenJson = await preScreenRes.json()
+    expect(preScreenJson.aiPreScreen.score).toBeGreaterThanOrEqual(80)
+    expect(preScreenJson.aiPreScreen.checklist.length).toBe(5)
+    expect(preScreenJson.aiPreScreen.recommendedReviewerIds).toContain(leadReviewer.id)
+
+    // 5. Assign reviewer to Fast-Track paper -> verify deadline ~5 days (not 21 days!)
+    const assignFast = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'ASSIGN_REVIEWERS',
+      submissionId: fastJson.submission.id,
+      reviewerIds: [leadReviewer.id],
+    }))
+    expect(assignFast.status).toBe(201)
+    const assignFastJson = await assignFast.json()
+    const fastExpiresMs = new Date(assignFastJson.expiresAt).getTime() - Date.now()
+    expect(fastExpiresMs).toBeGreaterThan(3 * 24 * 3600 * 1000)
+    expect(fastExpiresMs).toBeLessThan(7 * 24 * 3600 * 1000)
+    const fastToken = assignFastJson.assignments[0].reviewPath.split('/').pop()!
+    const fastAssignmentId = assignFastJson.assignments[0].id
+
+    // 6. Reviewer submits invalid rubric (400), then valid 5-criteria rubric (46/50)
+    const badRubricRes = await reviewRoute.POST(
+      jsonReq(`/api/research-review/${fastToken}`, 'POST', {
+        verdict: 'APPROVED',
+        notes: 'تقييم علمي كامل لكن بدرجات خارج النطاق المسموح.',
+        rubricScores: { originality: 15, methodology: 9, references: 9, resultsClarity: 9, language: 9 },
+      }),
+      { params: Promise.resolve({ token: fastToken }) },
+    )
+    expect(badRubricRes.status).toBe(400)
+
+    // Appreciation cert MUST return 404 before Admin uploads the Academy's external design (never auto-generated!)
+    const noAppreciationYet = await reviewRoute.GET(
+      jsonReq(`/api/research-review/${fastToken}?download=appreciation`),
+      { params: Promise.resolve({ token: fastToken }) },
+    )
+    expect(noAppreciationYet.status).toBe(404)
+
+    const goodRubricRes = await reviewRoute.POST(
+      jsonReq(`/api/research-review/${fastToken}`, 'POST', {
+        verdict: 'APPROVED',
+        notes: 'بحث أصيل ومنهجي ومستوفٍ لكافة معايير النشر الأكاديمي.',
+        rubricScores: { originality: 9, methodology: 9, references: 9, resultsClarity: 10, language: 9 },
+      }),
+      { params: Promise.resolve({ token: fastToken }) },
+    )
+    expect(goodRubricRes.status).toBe(200)
+    const goodRubricJson = await goodRubricRes.json()
+    expect(goodRubricJson.rubricTotal).toBe(46)
+
+    // Admin uploads externally designed Reviewer Appreciation Certificate (REVIEWER_CERT)
+    const fdAppreciation = new FormData()
+    fdAppreciation.append('kind', 'REVIEWER_CERT')
+    fdAppreciation.append('id', fastAssignmentId)
+    fdAppreciation.append('file', new File([makeFakePdf('AACT Official Reviewer Appreciation Design')], 'appreciation.pdf', { type: 'application/pdf' }))
+    const uploadAppreciationRes = await adminResearchFilesRoute.POST(
+      new NextRequest('http://localhost/api/admin/academic-research/files', { method: 'POST', body: fdAppreciation }),
+    )
+    expect(uploadAppreciationRes.status).toBe(200)
+    expect(sentEmails.some((e) => e.to === leadReviewer.email && e.event === 'REVIEWER_APPRECIATION_UPLOADED')).toBe(true)
+
+    // Now reviewer can download the Admin-uploaded appreciation certificate via their token link!
+    const dlAppreciation = await reviewRoute.GET(
+      jsonReq(`/api/research-review/${fastToken}?download=appreciation`),
+      { params: Promise.resolve({ token: fastToken }) },
+    )
+    expect(dlAppreciation.status).toBe(200)
+    expect(dlAppreciation.headers.get('content-type')).toBe('application/pdf')
+
+    // 7. Create a Journal Issue, publish the Fast-Track paper (generates paperSerial), assign to Issue
+    const volNum = Math.floor(Math.random() * 500) + 100
+    const issueRes = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'CREATE_JOURNAL_ISSUE',
+      volumeNumber: volNum,
+      issueNumber: 1,
+      year: 2026,
+      titleAr: `العدد الخاص للقيادة الرقمية ${tag}`,
+      titleEn: 'Special Issue on Digital Leadership',
+      publishNow: true,
+    }))
+    expect(issueRes.status).toBe(201)
+    const journalIssue = (await issueRes.json()).issue
+    createdIssueIds.push(journalIssue.id)
+
+    const pubFast = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'APPROVE_PUBLISH_SUBMISSION',
+      submissionId: fastJson.submission.id,
+    }))
+    expect(pubFast.status).toBe(200)
+    const pubFastSub = (await pubFast.json()).submission
+    expect(pubFastSub.paperSerial).toMatch(/^AACT-RES-\d{4}-\d{4}$/)
+
+    const assignIssueRes = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
+      action: 'ASSIGN_SUBMISSION_ISSUE',
+      submissionId: fastJson.submission.id,
+      journalIssueId: journalIssue.id,
+    }))
+    expect(assignIssueRes.status).toBe(200)
+
+    // Public paper lookup by paperSerial increments viewsCount & returns APA/MLA/Chicago citations + ORCID + Issue
+    const paperViewRes = await publicResearchRoute.GET(jsonReq(`/api/public/academic-research?paperId=${encodeURIComponent(pubFastSub.paperSerial)}`))
+    expect(paperViewRes.status).toBe(200)
+    const paperViewJson = await paperViewRes.json()
+    expect(paperViewJson.paper.paperSerial).toBe(pubFastSub.paperSerial)
+    expect(paperViewJson.paper.viewsCount).toBe(1)
+    expect(paperViewJson.paper.journalIssue.id).toBe(journalIssue.id)
+    expect(paperViewJson.paper.researcher.orcidId).toBe('0000-0002-1825-0097')
+    expect(paperViewJson.paper.citations.apa).toContain(pubFastSub.paperSerial)
+    expect(paperViewJson.paper.citations.mla).toContain(pubFastSub.paperSerial)
+    expect(paperViewJson.paper.citations.chicago).toContain(pubFastSub.paperSerial)
+
+    // Public download increments downloadsCount atomically
+    const paperDlRes = await publicResearchRoute.GET(jsonReq(`/api/public/academic-research?downloadSubmissionId=${encodeURIComponent(fastJson.submission.id)}`))
+    expect(paperDlRes.status).toBe(200)
+    const afterDl = await raw.academicResearchSubmission.findUnique({ where: { id: fastJson.submission.id } })
+    expect(afterDl!.downloadsCount).toBe(1)
+
+    // Public list filters by journalIssueId
+    const byIssueRes = await publicResearchRoute.GET(jsonReq(`/api/public/academic-research?journalIssueId=${encodeURIComponent(journalIssue.id)}`))
+    expect(byIssueRes.status).toBe(200)
+    const byIssueJson = await byIssueRes.json()
+    expect(byIssueJson.submissions.some((s: any) => s.id === fastJson.submission.id)).toBe(true)
+
+    // 8. Automated Reminders Cron + Self-Service Renewal
+    // Set Researcher B's expiresAt to +20 days (triggers 30d reminder & allows self-service renewal within 60d window)
+    const oldCronSecret = process.env.CRON_SECRET
+    process.env.CRON_SECRET = 'test-research-cron-secret'
+    try {
+      // 401 without CRON_SECRET
+      const unauthCron = await remindersCronRoute.GET(jsonReq('/api/cron/academic-research-reminders'))
+      expect(unauthCron.status).toBe(401)
+
+      const soonExpiry = new Date(Date.now() + 20 * 24 * 3600 * 1000)
+      await raw.academicResearcherProfile.update({
+        where: { userId: researcherB.id },
+        data: { expiresAt: soonExpiry, renewalReminder30dSentAt: null, renewalReminder7dSentAt: null },
+      })
+
+      // Also create a pending assignment expiring in 3 days to verify 5-day reviewer reminder
+      const reminderSub = await raw.academicResearchSubmission.create({
+        data: {
+          researcherId: updatedProfileB.id,
+          userId: researcherB.id,
+          track: 'PEER_REVIEW',
+          title: 'بحث اختبار تذكيرات التحكيم الآلية',
+          abstract: 'ملخص تجريبي لاختبار إرسال تذكير المحكّم قبل 5 أيام.',
+          fileKey: fastJson.submission.fileKey,
+          fileName: 'cron-test.pdf',
+          mimeType: 'application/pdf',
+          size: 100,
+          status: 'IN_REVIEW',
+        },
+      })
+      await raw.academicResearchReviewAssignment.create({
+        data: {
+          submissionId: reminderSub.id,
+          reviewerId: leadReviewer.id,
+          tokenHash: `cron-hash-${tag}`,
+          status: 'PENDING',
+          expiresAt: new Date(Date.now() + 3 * 24 * 3600 * 1000),
+          submissionRevision: 1,
+        },
+      })
+
+      const cronRun1 = await remindersCronRoute.GET(
+        jsonReq('/api/cron/academic-research-reminders', 'GET', undefined, { authorization: 'Bearer test-research-cron-secret' }),
+      )
+      expect(cronRun1.status).toBe(200)
+      const cronJson1 = await cronRun1.json()
+      expect(cronJson1.sentRenewal30d).toBeGreaterThanOrEqual(1)
+      expect(cronJson1.sentReviewerReminders).toBeGreaterThanOrEqual(1)
+
+      // Idempotent second run sends 0 duplicates for the same records!
+      const cronRun2 = await remindersCronRoute.GET(
+        jsonReq('/api/cron/academic-research-reminders', 'GET', undefined, { authorization: 'Bearer test-research-cron-secret' }),
+      )
+      expect(cronRun2.status).toBe(200)
+      const cronJson2 = await cronRun2.json()
+      expect(cronJson2.sentRenewal30d).toBe(0)
+      expect(cronJson2.sentReviewerReminders).toBe(0)
+    } finally {
+      if (oldCronSecret === undefined) delete process.env.CRON_SECRET
+      else process.env.CRON_SECRET = oldCronSecret
+    }
+
+    // 9. Self-service annual renewal (REQUEST_RENEWAL) + idempotent reuse + settlement extends +12 months
+    actor = researcherB
+    const renewReq1 = await myResearchRoute.POST(jsonReq('/api/my/academic-research', 'POST', { action: 'REQUEST_RENEWAL' }))
+    expect(renewReq1.status).toBe(201)
+    const renewJson1 = await renewReq1.json()
+    expect(renewJson1.invoice.purpose).toBe('RESEARCHER_RENEWAL')
+
+    // Calling REQUEST_RENEWAL again reuses the exact same UNPAID invoice (no duplicate!)
+    const renewReq2 = await myResearchRoute.POST(jsonReq('/api/my/academic-research', 'POST', { action: 'REQUEST_RENEWAL' }))
+    expect(renewReq2.status).toBe(200)
+    const renewJson2 = await renewReq2.json()
+    expect(renewJson2.reused).toBe(true)
+    expect(renewJson2.invoice.id).toBe(renewJson1.invoice.id)
+
+    // Settle renewal invoice -> automatically extends expiresAt by +12 months & clears reminder flags!
+    const paidRenewal = await markInvoicePaid(renewJson1.invoice.invoiceNo, 'STRIPE', { actor: adminUser })
+    expect(paidRenewal.ok).toBe(true)
+    const renewedProfileB = await raw.academicResearcherProfile.findUnique({ where: { userId: researcherB.id } })
+    expect(renewedProfileB!.expiresAt.getTime()).toBeGreaterThan(Date.now() + 330 * 24 * 3600 * 1000)
+    expect(renewedProfileB!.renewalReminder30dSentAt).toBeNull()
+    expect(sentEmails.some((e) => e.to === researcherB.email && e.event === 'RESEARCHER_RENEWED')).toBe(true)
   })
 })

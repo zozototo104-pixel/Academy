@@ -4271,40 +4271,63 @@ model DefenseOutcomeDecision {
 // ===== برنامج البحوث الأكاديمية وتحكيمها (اعتماد سنوي للباحث + نشر وتحكيم) =====
 
 model AcademicResearcherProfile {
-  id               String   @id @default(cuid())
-  userId           String   @unique
-  user             User     @relation(fields: [userId], references: [id], onDelete: Restrict)
-  admissionId      String?  @unique
-  admission        AdmissionApplication? @relation(fields: [admissionId], references: [id], onDelete: SetNull)
-  slug             String   @unique
-  fullName         String
-  fullNameEn       String?
-  titleAr          String?  // اللقب العلمي: د. / أ.د. / باحث أكاديمي
-  specialization   String?
-  institution      String?
-  bio              String?  @db.Text
-  country          String?
-  status           String   @default("ACTIVE") // ACTIVE | EXPIRED | REVOKED | DELETED
-  accreditedAt     DateTime @default(now())
-  expiresAt        DateTime // اعتماد سنوي (+12 شهراً)
-  revokedAt        DateTime?
-  revokedReason    String?  @db.Text
-  revokedById      String?
-  deletedAt        DateTime?
-  deletedReason    String?  @db.Text
-  deletedById      String?
-  certificateId    String?  @unique
-  certificate      Certificate? @relation("ResearcherAccreditationCert", fields: [certificateId], references: [id], onDelete: SetNull)
-  idCardFileKey    String?
-  idCardFileName   String?
-  idCardMime       String?
-  idCardProvider   String?
-  idCardUploadedAt DateTime?
-  submissions      AcademicResearchSubmission[]
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  id                       String   @id @default(cuid())
+  userId                   String   @unique
+  user                     User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  admissionId              String?  @unique
+  admission                AdmissionApplication? @relation(fields: [admissionId], references: [id], onDelete: SetNull)
+  slug                     String   @unique
+  fullName                 String
+  fullNameEn               String?
+  titleAr                  String?  // اللقب العلمي: د. / أ.د. / باحث أكاديمي
+  specialization           String?
+  institution              String?
+  bio                      String?  @db.Text
+  country                  String?
+  orcidId                  String?  // معرّف ORCID الدولي (اختياري)
+  googleScholarUrl         String?  // رابط صفحة Google Scholar (اختياري)
+  status                   String   @default("ACTIVE") // ACTIVE | EXPIRED | REVOKED | DELETED
+  accreditedAt             DateTime @default(now())
+  expiresAt                DateTime // اعتماد سنوي (+12 شهراً)
+  renewalReminder30dSentAt DateTime?
+  renewalReminder7dSentAt  DateTime?
+  renewalPaymentId         String?  // آخر فاتورة تجديد سنوي مفتوحة لمنع التكرار
+  revokedAt                DateTime?
+  revokedReason            String?  @db.Text
+  revokedById              String?
+  deletedAt                DateTime?
+  deletedReason            String?  @db.Text
+  deletedById              String?
+  certificateId            String?  @unique
+  certificate              Certificate? @relation("ResearcherAccreditationCert", fields: [certificateId], references: [id], onDelete: SetNull)
+  idCardFileKey            String?
+  idCardFileName           String?
+  idCardMime               String?
+  idCardProvider           String?
+  idCardUploadedAt         DateTime?
+  submissions              AcademicResearchSubmission[]
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
 
   @@index([status, expiresAt])
+}
+
+model AcademicJournalIssue {
+  id           String   @id @default(cuid())
+  volumeNumber Int
+  issueNumber  Int
+  year         Int
+  titleAr      String
+  titleEn      String?
+  description  String?  @db.Text
+  status       String   @default("DRAFT") // DRAFT | PUBLISHED
+  publishedAt  DateTime?
+  submissions  AcademicResearchSubmission[]
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([volumeNumber, issueNumber])
+  @@index([status, year])
 }
 
 model AcademicResearchReviewer {
@@ -4331,6 +4354,8 @@ model AcademicResearchSubmission {
   userId                 String
   user                   User     @relation(fields: [userId], references: [id], onDelete: Restrict)
   track                  String   // PUBLICATION | PEER_REVIEW
+  reviewSpeed            String   @default("STANDARD") // STANDARD | FAST_TRACK
+  paperSerial            String?  @unique // رقم بحثي موثّق يصدر عند النشر مثل AACT-RES-2026-0001
   title                  String
   titleEn                String?
   abstract               String   @db.Text
@@ -4351,7 +4376,13 @@ model AcademicResearchSubmission {
   reviewFeeCents         Int      @default(0) // لقطة رسوم التحكيم من قواعد القبول وقت التقديم
   reviewPaymentId        String?  @unique
   reviewPayment          Payment? @relation("ResearchReviewPayment", fields: [reviewPaymentId], references: [id], onDelete: SetNull)
+  journalIssueId         String?
+  journalIssue           AcademicJournalIssue? @relation(fields: [journalIssueId], references: [id], onDelete: SetNull)
   status                 String   @default("SUBMITTED") // SUBMITTED | AWAITING_REVIEW_FEE | IN_REVIEW | REVISIONS_REQUIRED | APPROVED | PUBLISHED | REJECTED | DELETED
+  viewsCount             Int      @default(0)
+  downloadsCount         Int      @default(0)
+  aiPreScreenJson        String?  @db.Text
+  aiPreScreenedAt        DateTime?
   adminNote              String?  @db.Text
   decisionReason         String?  @db.Text
   publishedAt            DateTime?
@@ -4369,27 +4400,36 @@ model AcademicResearchSubmission {
   @@index([researcherId, status])
   @@index([track, status])
   @@index([status, publishedAt])
+  @@index([journalIssueId, status])
 }
 
 model AcademicResearchReviewAssignment {
-  id                 String   @id @default(cuid())
-  submissionId       String
-  submission         AcademicResearchSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
-  reviewerId         String
-  reviewer           AcademicResearchReviewer   @relation(fields: [reviewerId], references: [id], onDelete: Restrict)
-  submissionRevision Int      @default(1) // رقم نسخة ملف البحث التي صدر عليها هذا التكليف والقرار
-  reviewedFileKey    String?  // مفتاح ملف البحث الفعلي المرتبط بقرار التحكيم
-  tokenHash          String   @unique
-  status             String   @default("PENDING") // PENDING | SUBMITTED | REVOKED | SUPERSEDED
-  verdict            String?  // APPROVED | REVISIONS_REQUIRED | REJECTED
-  notes              String?  @db.Text
-  reportFileKey      String?
-  reportFileName     String?
-  reportMime         String?
-  reportProvider     String?
-  invitedAt          DateTime @default(now())
-  submittedAt        DateTime?
-  expiresAt          DateTime
+  id                       String   @id @default(cuid())
+  submissionId             String
+  submission               AcademicResearchSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  reviewerId               String
+  reviewer                 AcademicResearchReviewer   @relation(fields: [reviewerId], references: [id], onDelete: Restrict)
+  submissionRevision       Int      @default(1) // رقم نسخة ملف البحث التي صدر عليها هذا التكليف والقرار
+  reviewedFileKey          String?  // مفتاح ملف البحث الفعلي المرتبط بقرار التحكيم
+  tokenHash                String   @unique
+  status                   String   @default("PENDING") // PENDING | SUBMITTED | REVOKED | SUPERSEDED
+  verdict                  String?  // APPROVED | REVISIONS_REQUIRED | REJECTED
+  notes                    String?  @db.Text
+  rubricScores             String?  @db.Text // JSON لدرجات المعايير الخمسة (1-10)
+  rubricTotal              Int?     // المجموع من 50
+  reportFileKey            String?
+  reportFileName           String?
+  reportMime               String?
+  reportProvider           String?
+  appreciationCertFileKey  String?  // شهادة شكر المحكّم المرفوعة بتصميم الأكاديمية الخارجي (لا تُولّد تلقائياً)
+  appreciationCertFileName String?
+  appreciationCertMime     String?
+  appreciationCertProvider String?
+  invitedAt                DateTime @default(now())
+  submittedAt              DateTime?
+  expiresAt                DateTime
+  reminderSentAt           DateTime?
+  overdueNotifiedAt        DateTime?
 
   @@index([submissionId, status])
   @@index([submissionId, submissionRevision, status])

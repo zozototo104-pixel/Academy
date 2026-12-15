@@ -51,6 +51,12 @@ export async function GET(req: NextRequest) {
       stored = await readStoredFile({ provider: assign.reportProvider || 'local', key: assign.reportFileKey, mimeType: assign.reportMime })
       fileName = assign.reportFileName || 'review-report'
       mimeType = assign.reportMime || 'application/octet-stream'
+    } else if (kind === 'REVIEWER_CERT') {
+      const assign = await db.academicResearchReviewAssignment.findUnique({ where: { id } })
+      if (!assign?.appreciationCertFileKey) return NextResponse.json({ error: 'شهادة شكر المحكّم غير مرفوعة بعد' }, { status: 404 })
+      stored = await readStoredFile({ provider: assign.appreciationCertProvider || 'local', key: assign.appreciationCertFileKey, mimeType: assign.appreciationCertMime })
+      fileName = assign.appreciationCertFileName || 'reviewer-appreciation-cert.pdf'
+      mimeType = assign.appreciationCertMime || 'application/pdf'
     } else if (kind === 'ID_CARD') {
       const profile = await db.academicResearcherProfile.findUnique({ where: { id } })
       if (!profile?.idCardFileKey) return NextResponse.json({ error: 'كارنيه الباحث غير مرفوع بعد' }, { status: 404 })
@@ -87,7 +93,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-// POST /api/admin/academic-research/files — رفع كارنيه الباحث (ID_CARD) أو شهادة النشر/التحكيم (PUB_CERT)
+// POST /api/admin/academic-research/files — رفع كارنيه الباحث (ID_CARD) أو شهادة النشر/التحكيم (PUB_CERT) أو شهادة شكر المحكّم (REVIEWER_CERT) بتصميم الأكاديمية الخارجي
 export async function POST(req: NextRequest) {
   try {
     const admin = await requireAdmin()
@@ -148,6 +154,46 @@ export async function POST(req: NextRequest) {
       await notify(submission.userId, 'ACADEMIC_RESEARCH', 'تم رفع شهادة نشر/تحكيم البحث', `أصبحت شهادة البحث «${submission.title}» متاحة للتحميل من صفحة الباحث الأكاديمي.`, 'dashboard').catch(() => {})
       await audit(actor, 'RESEARCH_PUB_CERT_UPLOADED', 'AcademicResearchSubmission', submission.id, `${submission.title} — ${validation.safeName}`)
       return NextResponse.json({ ok: true, submission: updated })
+    }
+
+    if (kind === 'REVIEWER_CERT') {
+      const assignment = await db.academicResearchReviewAssignment.findUnique({
+        where: { id: targetId },
+        include: {
+          reviewer: { select: { name: true, email: true } },
+          submission: { select: { title: true } },
+        },
+      })
+      if (!assignment) return NextResponse.json({ error: 'تكليف التحكيم غير موجود' }, { status: 404 })
+      if (assignment.status !== 'SUBMITTED') {
+        return NextResponse.json({ error: 'يمكن رفع شهادة شكر المحكّم بعد تسليمه لقرار التحكيم فقط' }, { status: 409 })
+      }
+      const stored = await storeFileBuffer({
+        buffer,
+        fileName: validation.safeName,
+        mimeType: validation.mimeType,
+        namespace: 'private/academic-research/reviewer-certs',
+      })
+      const updated = await db.academicResearchReviewAssignment.update({
+        where: { id: assignment.id },
+        data: {
+          appreciationCertFileKey: stored.key,
+          appreciationCertFileName: validation.safeName,
+          appreciationCertMime: validation.mimeType,
+          appreciationCertProvider: stored.provider,
+        },
+      })
+      if (assignment.reviewer.email) {
+        await import('@/lib/mailer')
+          .then((m) => m.emailReviewerAppreciationUploaded?.({
+            to: assignment.reviewer.email,
+            reviewerName: assignment.reviewer.name,
+            paperTitle: assignment.submission.title,
+          }))
+          .catch(() => {})
+      }
+      await audit(actor, 'RESEARCH_REVIEWER_CERT_UPLOADED', 'AcademicResearchReviewAssignment', assignment.id, `${assignment.reviewer.name} — ${assignment.submission.title}`)
+      return NextResponse.json({ ok: true, assignment: updated })
     }
 
     return NextResponse.json({ error: 'نوع الرفع غير مدعوم' }, { status: 400 })
