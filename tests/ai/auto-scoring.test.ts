@@ -237,3 +237,18 @@ describe('automatic reliability and reserve policy', () => {
     expect(autoMode.autoBatches(['ZAI'], pool, 'off', true, pin).flatMap(b => b.models)).not.toContain('paid')
   })
 })
+
+test('mixed-provider batches keep true tier metadata and paid priority rules', () => {
+  const pool = autoMode.parseAutoRanking([
+    { provider: 'CUSTOM_TEST', model: 'premium', costTier: 'paid' },
+    { provider: 'CUSTOM_TEST', model: 'fast' },
+    { provider: 'CUSTOM_TEST', model: 'other', costTier: 'free' },
+    { provider: 'CUSTOM_TEST', model: 'reserve' },
+  ])
+  const plan = autoMode.autoBatches(['CUSTOM_TEST'], pool, 'last_resort', false)
+  expect(plan.map(b => [b.tier, ...b.models])).toEqual([
+    ['unknown', 'fast'], ['free', 'other'], ['unknown', 'reserve'], ['paid', 'premium'],
+  ])
+  expect(autoMode.autoBatches(['CUSTOM_TEST'], pool, 'critical_first', true)[0].tier).toBe('paid')
+  expect(autoMode.autoBatches(['CUSTOM_TEST'], pool, 'off', false).flatMap(b => b.models)).not.toContain('premium')
+})

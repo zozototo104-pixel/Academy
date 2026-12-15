@@ -3,7 +3,7 @@ import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { request as httpsRequest } from 'node:https'
 import { db } from '@/lib/db'
-import { AUTO_LAST_SUCCESS_PREFIX, autoBatches, autoCostTier, AI_AUTO_MODE_CONFIG_KEY, AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_RANKING_ASR_KEY, AUTO_PURPOSES, autoRankingKey, AutoNoModelError, classifyAutoFailure, classifyAutoNoModel, emptyProviderDownState, filterVoiceModelsFromTextRanking, isAutoModeEnabled, isProviderDownLike, noModelPendingKey, parseAsrRanking, parseAutoModeConfig, parseAutoRanking, parseAutoRankingPayload, parseNoModelPendingEvent, recordNoModelPendingEvent, recordProviderDownHit, reconcileDiscoveryCatalog, resolveAutoCandidates, stickyOrderUnderAuto, TEXT_AI_RUN_TIMEOUT, type AsrRankingEntry, type AutoCandidate, type AutoNoModelBootstrapSummary, type ProviderDownState } from '@/lib/ai-auto-mode'
+import { AUTO_LAST_SUCCESS_PREFIX, readLastSuccess, autoBatches, autoCostTier, AI_AUTO_MODE_CONFIG_KEY, AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_RANKING_ASR_KEY, AUTO_PURPOSES, autoRankingKey, AutoNoModelError, classifyAutoFailure, classifyAutoNoModel, emptyProviderDownState, filterVoiceModelsFromTextRanking, isAutoModeEnabled, isProviderDownLike, noModelPendingKey, parseAsrRanking, parseAutoModeConfig, parseAutoRanking, parseAutoRankingPayload, parseNoModelPendingEvent, recordNoModelPendingEvent, recordProviderDownHit, reconcileDiscoveryCatalog, resolveAutoCandidates, stickyOrderUnderAuto, TEXT_AI_RUN_TIMEOUT, type AsrRankingEntry, type AutoCandidate, type AutoNoModelBootstrapSummary, type ProviderDownState } from '@/lib/ai-auto-mode'
 import { enforceAiUserDailyCostCap, estimateAiCostCents, estimatePromptTokens, recordAiUsage } from '@/lib/ai-usage-accounting'
 import { decryptSecret, isEncryptedSecret, isSecretKeyName, keyHashForRateLimit, redactSecrets, unsealSettingSecret } from '@/lib/secret-crypto'
 
@@ -2063,7 +2063,9 @@ async function fetchOpenAiCompatibleModelRows(provider: ConcreteProvider, baseUr
   }
 }
 
-async function fetchOpenAiCompatibleFreeModels(provider: ConcreteProvider, baseUrl: string, key?: string, allowPaid = false): Promise<{ models: string[]; discoveryOk: boolean; sourceCount: number; lastError?: string }> {
+type AutoCatalogObserver = (id: string, raw: Record<string, unknown>) => void
+
+async function fetchOpenAiCompatibleFreeModels(provider: ConcreteProvider, baseUrl: string, key?: string, allowPaid = false, observe?: AutoCatalogObserver): Promise<{ models: string[]; discoveryOk: boolean; sourceCount: number; lastError?: string }> {
   const normalizedBaseUrl = provider === 'OPENAI_COMPAT'
     ? normalizeOpenAiCompatibleBaseUrl(baseUrl)
     : (baseUrl || '').replace(/\/$/, '')
@@ -2076,6 +2078,9 @@ async function fetchOpenAiCompatibleFreeModels(provider: ConcreteProvider, baseU
     // Transient failure: do NOT touch the cache — liveFreeModels keeps the
     // last good catalog and records discoveryOk:false + lastError.
     if (!ok) return { models: [], discoveryOk: false, sourceCount, lastError: `DISCOVERY_HTTP_${status || 'ERROR'}` }
+    if (observe && !nvidiaCompat && (adapter?.freeFilter === 'generic' || provider === 'OPENAI_COMPAT')) {
+      for (const { raw, id } of sourceRows) observe(id, raw)
+    }
     const rows = sourceRows
       .filter(({ raw, id }) => (
         // A custom provider the admin explicitly marked as allowing paid
@@ -2218,7 +2223,7 @@ const APINEX_SUBSCRIPTION_ONLY_MODELS = new Set([
   'free/kimi-k2.8',
 ])
 
-async function fetchApinexTextModels(baseUrl: string, key?: string): Promise<string[]> {
+async function fetchApinexTextModels(baseUrl: string, key?: string, observe?: AutoCatalogObserver): Promise<string[]> {
   if (!baseUrl) return []
   try {
     const response = await fetchWithTimeout('APINEX', `${baseUrl.replace(/\/$/, '')}/models`, {
@@ -2232,7 +2237,11 @@ async function fetchApinexTextModels(baseUrl: string, key?: string): Promise<str
       .filter(isTextLikeModel)
       .map((m) => ({ raw: m, id: modelId(m) }))
       .filter(({ id }) => validModelName(id))
-      .filter(({ id }) => id.toLowerCase().startsWith('free/') && !APINEX_SUBSCRIPTION_ONLY_MODELS.has(id.toLowerCase()))
+      .filter(({ id }) => !APINEX_SUBSCRIPTION_ONLY_MODELS.has(id.toLowerCase()))
+      .filter(({ id, raw }) => {
+        observe?.(id, raw)
+        return id.toLowerCase().startsWith('free/')
+      })
     const models = rows.map(({ id }) => id)
     const capabilities = Object.fromEntries(rows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)]))
     freeModelsCache.set(cacheKeyForFreeModels('APINEX', baseUrl, key), { at: Date.now(), models, capabilities, discoveryOk: true })
@@ -2372,7 +2381,7 @@ async function discoveryKey(provider: ConcreteProvider, s: Settings): Promise<st
   return keys[0]
 }
 
-async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { forceRefresh?: boolean }): Promise<string[]> {
+async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { forceRefresh?: boolean; observe?: AutoCatalogObserver }): Promise<string[]> {
   const baseUrl = baseFor(s, provider)
   const key = await discoveryKey(provider, s)
   const cacheKey = cacheKeyForFreeModels(provider, baseUrl, key)
@@ -2422,11 +2431,14 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
       const response = await fetchWithTimeout(provider, `${root}/api/pricing/catalog`, { cache: 'no-store' }, aiDiscoveryTimeoutMs())
       const data: any = await response.json().catch(() => ({}))
       const rows = rowsFromModelPayload(data)
-        .filter((m) => m?.is_free === true)
         .filter((m) => m?.online !== false)
         .filter(isTextLikeModel)
         .map((m) => ({ raw: m, id: normalizeFreeModelName(provider, modelId(m)) }))
         .filter(({ id }) => validModelName(id))
+        .filter(({ id, raw }) => {
+          if (response.ok) opts?.observe?.(id, raw)
+          return raw?.is_free === true
+        })
       models = rows.map(({ id }) => id)
       freeModelsCache.set(cacheKey, { at: now, models, capabilities: Object.fromEntries(rows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)])) })
     } catch {
@@ -2443,7 +2455,7 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
   } else if (provider === 'MISTRAL') {
     models = await fetchMistralTextModels(baseUrl, key)
   } else if (provider === 'APINEX') {
-    models = await fetchApinexTextModels(baseUrl, key)
+    models = await fetchApinexTextModels(baseUrl, key, opts?.observe)
   } else if (isCustomTextAiProviderId(provider) || discoveryAdapterFor(provider)) {
     const adapter = discoveryAdapterFor(provider)
     if (adapter?.kind === 'static') {
@@ -2453,7 +2465,7 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
       freeModelsCache.set(cacheKey, { at: now, models, capabilities: {}, discoveryOk: true, sourceCount: 0 })
     } else {
       const allowPaid = isCustomTextAiProviderId(provider) && s.customProviders?.some((entry) => entry.id === provider && entry.allowPaid === true)
-      const result = await fetchOpenAiCompatibleFreeModels(provider, baseUrl, key, allowPaid)
+      const result = await fetchOpenAiCompatibleFreeModels(provider, baseUrl, key, allowPaid, opts?.observe)
       genericResult = result
       models = result.models
     }
@@ -2512,6 +2524,7 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
 // Never writes to manual keys (AI_PROVIDER_FALLBACK_ORDER,
 // {PROVIDER}_TEXT_MODEL, stage profiles) — discovery only reads them.
 export interface DiscoveryRefreshResult {
+  autoCapabilities?: Record<string, ModelCapability>
   provider: string
   models: string[]
   discoveryOk: boolean
@@ -2520,7 +2533,7 @@ export interface DiscoveryRefreshResult {
   retired?: string[]
   renamed?: Record<string, string>
 }
-export async function refreshDiscoveryForProvider(providerValue: unknown): Promise<DiscoveryRefreshResult> {
+export async function refreshDiscoveryForProvider(providerValue: unknown, forAutoRanking = false): Promise<DiscoveryRefreshResult> {
   const provider = normalizeProvider(providerValue)
   if (provider === 'AUTO') throw new Error('INVALID_DISCOVERY_PROVIDER')
   const concrete = provider as ConcreteProvider
@@ -2535,11 +2548,30 @@ export async function refreshDiscoveryForProvider(providerValue: unknown): Promi
   // The persistent row is NOT deleted: liveFreeModels reads it as the
   // reconciliation baseline (previous catalog) and overwrites it with the
   // fresh result. Deleting it would erase retirement history.
-  const models = await liveFreeModels(concrete, s, { forceRefresh: true })
+  // Supplemental catalog rows are private to automatic ranking. Never
+  // expand the manual catalog, custom free-only policy or trial allowlists.
+  const extra = new Map<string, ModelCapability>()
+  const observe: AutoCatalogObserver | undefined = forAutoRanking && s.autoMode ? (id, raw) => {
+    if (raw.is_free === false || raw.free === false || raw.active === false || raw.enabled === false) return
+    if (s.autoPaidModels.has(id.toLowerCase()) || s.providerTiers[concrete] === 'PAID' ||
+        (concrete === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID')) return
+    const prices = raw.pricing ?? raw.price ?? raw.cost
+    // No marker is needed for explicit zero prices or an administrator's
+    // FREE account. Missing prices alone never prove that a call is free.
+    if (prices != null && !strictlyFreeCustomModel(raw, id)) return
+    const capability = capabilityFromModelRow(raw)
+    if (capability.costTier === 'paid') return
+    const accountFree = s.providerTiers[concrete] === 'FREE' ||
+      (concrete === 'OPENAI_COMPAT' && s.autoCompatTier?.toUpperCase() === 'FREE')
+    if (accountFree || capability.costTier === 'free') extra.set(id, capability)
+  } : undefined
+  const models = await liveFreeModels(concrete, s, { forceRefresh: true, observe })
   const entry = freeModelsCache.get(cacheKey)
+  for (const model of models) extra.delete(model)
   return {
     provider: concrete,
-    models,
+    models: extra.size ? [...models, ...extra.keys()] : models,
+    ...(extra.size ? { autoCapabilities: Object.fromEntries(extra) } : {}),
     discoveryOk: entry?.discoveryOk === true,
     sourceCount: entry?.sourceCount,
     lastError: entry?.lastError,
@@ -4604,9 +4636,14 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           callModel: refresh.callFastAutoProbeModel, timeoutMs: 2000,
         })
       }
-      const saved = refresh.parseTaskPreflight((await settingStore().read([key]))[key] || '')
+      const lastKey = AUTO_LAST_SUCCESS_PREFIX + taskPurpose
+      const observations = await settingStore().read([key, lastKey])
+      const saved = refresh.parseTaskPreflight(observations[key] || '')
       const age = saved ? Date.now() - saved.at : Infinity
-      const candidates = refresh.orderByTaskPreflight(pool, age >= 0 && age < refresh.AI_AUTO_TASK_PREFLIGHT_VALID_MS ? saved : null)
+      const candidates = refresh.orderByTaskPreflight(
+        pool, age >= 0 && age < refresh.AI_AUTO_TASK_PREFLIGHT_VALID_MS ? saved : null,
+        readLastSuccess(observations[lastKey]),
+      )
       autoResolution.autoCandidates = candidates
       autoResolution.preferredModels = candidates.map(({ provider, model }) => ({ provider: provider as TextAiPreferredModel['provider'], model }))
       autoResolution.preferredProviders = [...new Set(candidates.map(({ provider }) => provider))]

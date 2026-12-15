@@ -609,3 +609,35 @@ test('background rotation excludes priced models and retains the catalog beyond 
   expect(ranking).toHaveLength(5)
   expect(ranking.find(c => c.model === 'paid')?.costTier).toBe('paid')
 })
+
+test('automatic discovery can use unmarked text models on a configured free account without broadening manual discovery', async () => {
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  values.set('AI_PROVIDER_TIERS', 'ZAI:FREE')
+  values.set('AI_PAID_MODELS', 'admin-paid')
+  zaiRows = [
+    { id: 'plain-model', context_length: 131072 },
+    { id: 'offline', online: false },
+    { id: 'admin-paid' },
+    { id: 'priced', pricing: { prompt: 0.1, completion: 1 } },
+    { id: 'denied', is_free: false },
+    freeRow('regular'),
+  ]
+  const result = await textAi.refreshDiscoveryForProvider('ZAI', true)
+  expect(result.models).toEqual(['regular', 'plain-model'])
+  expect(result.autoCapabilities?.['plain-model']?.contextLength).toBe(131072)
+  expect((await textAi.refreshDiscoveryForProvider('ZAI')).models).toEqual(['regular'])
+  values.set('AI_PROVIDER_TIERS', '')
+  expect((await textAi.refreshDiscoveryForProvider('ZAI', true)).models).toEqual(['regular'])
+})
+
+test('automatic APINEX discovery accepts zero pricing without a free prefix and retains subscription exclusions', async () => {
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  values.set('APINEX_API_KEY', 'test-apinex-key')
+  globalThis.fetch = mock(async () => jsonResponse({ data: [
+    freeRow('plain-text-model'), freeRow('free/claude-sonnet-4.6'),
+    { id: 'unknown' }, { id: 'priced', pricing: { prompt: 1, completion: 1 } },
+  ] })) as any
+  const result = await textAi.refreshDiscoveryForProvider('APINEX', true)
+  expect(result.models).toEqual(['plain-text-model'])
+  expect((await textAi.refreshDiscoveryForProvider('APINEX')).models).toEqual([])
+})

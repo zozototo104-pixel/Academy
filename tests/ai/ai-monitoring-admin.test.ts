@@ -423,3 +423,23 @@ test('last automatic success is separate from the candidate and contains no raw 
   expect(chat.top.provider).toBe('GROQ')
   expect(fetchCalls).toBe(0)
 })
+
+test('dashboard prefers actual purpose success with unknown cost, until a newer failed probe', async () => {
+  seedDashboard()
+  const now = Date.now()
+  const working = { provider: 'ZAI', model: 'glm-4.5' }
+  const other = { provider: 'GROQ', model: 'llama-3.3-70b-versatile' }
+  values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ ...other, score: 1 }, { ...working, score: 0.6 }]))
+  const getChat = async () => (await (await GET()).json()).rankings.find((r: any) => r.purpose === 'CHAT')
+  values.set('AI_AUTO_LAST_SUCCESS:REVIEW', JSON.stringify({ ...working, at: new Date(now).toISOString() }))
+  expect((await getChat()).top.model).toBe(other.model)
+  values.set('AI_AUTO_LAST_SUCCESS:CHAT', JSON.stringify({ ...working, at: new Date(now - 90_000_000).toISOString() }))
+  expect((await getChat()).top.model).toBe(other.model)
+  values.set('AI_AUTO_LAST_SUCCESS:CHAT', JSON.stringify({ ...working, at: new Date(now - 1000).toISOString() }))
+  expect((await getChat()).top).toMatchObject({ ...working, costTier: 'unknown' })
+  values.set('AI_AUTO_TASK_PREFLIGHT:CHAT', JSON.stringify({
+    at: now, kind: 'json', verdicts: [{ ...working, pass: false, available: false, latencyMs: 2000 }],
+  }))
+  expect((await getChat()).top.model).toBe(other.model)
+  expect(fetchCalls).toBe(0)
+})

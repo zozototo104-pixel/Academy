@@ -65,6 +65,7 @@ export interface AutoRefreshStore {
 }
 
 export interface DiscoveryResult {
+  autoCapabilities?: Record<string, ModelCapability>
   provider: string
   models: string[]
   discoveryOk: boolean
@@ -236,16 +237,22 @@ export function parseTaskPreflight(raw: string): PreflightSnapshot | null {
   } catch { return null }
 }
 
-export function orderByTaskPreflight(candidates: AutoCandidate[], snapshot: PreflightSnapshot | null): AutoCandidate[] {
-  if (!snapshot) return candidates
-  const verdicts = new Map(snapshot.verdicts.map((item) => [`${item.provider}:${item.model}`, item]))
-  const status = (item: AutoCandidate) => {
-    const v = verdicts.get(`${item.provider}:${item.model}`)
-    return !v ? 1 : v.pass ? 0 : 2
-  }
-  // A small timing difference must not overrule the persisted score.
-  return [...candidates].sort((a, b) => status(a) - status(b))
-    .map(c => status(c) === 2 ? { ...c, probeFailed: true } : c)
+export function orderByTaskPreflight(
+  candidates: AutoCandidate[], snapshot: PreflightSnapshot | null,
+  lastSuccess?: { provider: string; model: string; at: string } | null,
+): AutoCandidate[] {
+  if (!snapshot && !lastSuccess) return candidates
+  const now = Date.now()
+  const at = Date.parse(lastSuccess?.at || '')
+  const freshSuccess = at <= now && now - at < AI_AUTO_TASK_PREFLIGHT_VALID_MS
+  const verdicts = new Map((snapshot?.verdicts || []).map(item => [`${item.provider}:${item.model}`, item]))
+  const status = { worked: 0, passed: 1, untested: 2, failed: 3 }
+  return candidates.map((item): AutoCandidate => {
+    const verdict = verdicts.get(`${item.provider}:${item.model}`)
+    if (freshSuccess && lastSuccess?.provider === item.provider && lastSuccess.model === item.model &&
+        (!verdict || verdict.pass || at > (snapshot?.at || 0))) return { ...item, availability: 'worked' }
+    return verdict ? { ...item, availability: verdict.pass ? 'passed' : 'failed' } : item
+  }).sort((a, b) => status[a.availability || 'untested'] - status[b.availability || 'untested'])
 }
 
 export interface TaskPreflightInput {
@@ -474,7 +481,7 @@ async function computeAndPersistRankings(args: {
 
 async function defaultDiscover(provider: string): Promise<DiscoveryResult> {
   const textAi = await import('./text-ai')
-  return textAi.refreshDiscoveryForProvider(provider)
+  return textAi.refreshDiscoveryForProvider(provider, true)
 }
 
 export interface AutoTaskBootstrapInput {
@@ -534,7 +541,7 @@ export async function bootstrapAutoRankingsForTask(input: AutoTaskBootstrapInput
       // each provider merges with the previous one, without lost updates.
       const result = discovery
       const write = rankWrites.then(async () => {
-        const catalog = await input.capabilitiesForProvider?.(provider) || {}
+        const catalog = { ...await input.capabilitiesForProvider?.(provider), ...result.autoCapabilities }
         const probeKey = probeCapabilityKey(provider)
         const probes = parseRecord((await input.store.read([probeKey]))[probeKey])
         const capabilities = Object.fromEntries(result.models.map((model) => [
@@ -578,7 +585,8 @@ export async function runAutoRefresh(input: RunAutoRefreshInput): Promise<RunAut
   let probedModels: string[] = []
   let skippedProbeModels: string[] = []
   const probeOptIn = (input.probeProviders || []).map((p) => p.toUpperCase())
-  const catalogCapabilities = result.models.length ? await input.capabilitiesForProvider?.(provider) || {} : {}
+  const catalogCapabilities: Record<string, ModelCapability> = result.models.length
+    ? { ...await input.capabilitiesForProvider?.(provider), ...result.autoCapabilities } : {}
   if (input.callModel && probeOptIn.includes(provider.toUpperCase()) && result.models.length) {
     const policy = refreshCostPolicy(await store.read(AUTO_COST_KEYS), provider)
     const probePool = result.models.filter(model => policy(model, catalogCapabilities[model]) !== 'paid')
@@ -657,5 +665,7 @@ export async function refreshProviderNow(
   provider: string,
   deps: { store: AutoRefreshStore; discover?: (provider: string) => Promise<DiscoveryResult> },
 ): Promise<DiscoveryResult> {
-  return (deps.discover || defaultDiscover)(String(provider || '').toUpperCase())
+  const id = String(provider || '').toUpperCase()
+  if (deps.discover) return deps.discover(id)
+  return (await import('./text-ai')).refreshDiscoveryForProvider(id)
 }

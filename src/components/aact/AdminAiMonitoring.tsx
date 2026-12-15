@@ -329,7 +329,7 @@ export function AdminAiMonitoring() {
               </div>
               <p className="text-[11px] font-bold text-slate-500">
                 {ranking.taskPreflightCurrent && ranking.taskPreflightAt
-                  ? `آخر فحص للمهمة: ${fmtDate(ranking.taskPreflightAt)} — تُراعى نتيجة الفحص ضمن فئة التكلفة نفسها.`
+                  ? `آخر فحص للمهمة: ${fmtDate(ranking.taskPreflightAt)} — تُراعى نتيجة الفحص مع آخر نجاح فعلي للمهمة.`
                   : ranking.taskPreflightAt
                     ? `آخر فحص مهمة سابق: ${fmtDate(ranking.taskPreflightAt)} — انتهت صلاحيته، ويُجدَّد عندما تستدعي المهمة ذلك.`
                     : 'لا يوجد فحص حقيقي محفوظ لهذه المهمة بعد؛ الترتيب مبني على الاكتشاف والصحة المسجلة.'}
@@ -347,10 +347,10 @@ export function AdminAiMonitoring() {
                   <strong>آخر نجاح تلقائي </strong>
                   <bdi dir="ltr">{ranking.lastSuccess.provider}:{ranking.lastSuccess.model}</bdi>
                   <span> · {fmtDate(ranking.lastSuccess.at)} · {ranking.lastSuccess.tier === 'free' ? 'مجاني' : ranking.lastSuccess.tier === 'paid' ? 'مدفوع' : 'تكلفة غير معروفة'}</span>
-                  <p>{ranking.lastSuccess.reason === 'fallback' ? 'نجح البديل بعد تعثر محاولة سابقة' : ranking.lastSuccess.reason === 'sticky' ? 'استمر مع نموذج نجح سابقًا' : 'أول محاولة مؤهلة وفق سياسة التكلفة والتوفر'} · عدد المحاولات {ranking.lastSuccess.attempts}</p>
+                  <p>{ranking.lastSuccess.reason === 'fallback' ? 'نجح البديل بعد تعثر محاولة سابقة' : ranking.lastSuccess.reason === 'sticky' ? 'استمر مع نموذج نجح سابقًا' : 'نجح من المحاولة الأولى'} · عدد المحاولات {ranking.lastSuccess.attempts}</p>
                 </div>
               )}
-              <p className="text-[11px] text-slate-500">المؤهلون حسب الترتيب المحفوظ {ranking.candidates.filter(c => !c.excludedReason).length} من {ranking.candidates.length}. قد يتغير الاختيار حسب التوفر والميزانية وسياسة المهام الحرجة.</p>
+              <p className="text-[11px] text-slate-500">الأولوية للنموذج الذي نجح مؤخرًا في المهمة، حتى لو كانت تكلفته غير معروفة. تبقى سياسة المدفوع سارية. المؤهلون حسب الترتيب المحفوظ {ranking.candidates.filter(c => !c.excludedReason).length} من {ranking.candidates.length}. قد يتغير الاختيار حسب التوفر والميزانية وسياسة المهام الحرجة.</p>
               {ranking.candidates.length === 0 ? (
                 <p className="text-[11px] text-slate-400">لا توجد قائمة ترتيب محفوظة لهذه المهمة بعد.</p>
               ) : (

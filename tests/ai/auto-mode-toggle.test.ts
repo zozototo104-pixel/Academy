@@ -597,3 +597,38 @@ describe('automatic routing cost policy at the real call loop', () => {
     expect(values.get('AI_PROVIDER_FALLBACK_ORDER')).toBe('GEMINI,GROQ')
   })
 })
+
+describe('availability ahead of a free label across providers', () => {
+  const groq = { provider: 'GROQ', model: 'llama-3.3-70b-versatile' }
+  const gemini = { provider: 'GEMINI', model: 'gemini-3.5-flash-lite' }
+  const request = { system: 'test', history: [{ role: 'user' as const, text: 'hi' }], purpose: 'CHAT' as const }
+
+  for (const [working, other] of [[groq, gemini], [gemini, groq]]) {
+    test(working.provider + ' retains priority without a free label, including across fresh task scopes', async () => {
+      configureTwoProviders()
+      values.set('AI_AUTO_MODE_ENABLED', '1')
+      values.set('AI_PAID_USAGE_MODE', 'last_resort')
+      values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([working]))
+      const calls = installFetch()
+      await textAi.textAiCompleteJson(request)
+      values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ ...other, costTier: 'free', score: 1 }, { ...working, score: 0.7 }]))
+      await textAi.textAiCompleteJson(request)
+      await textAi.textAiCompleteJson({ ...request, stickyScope: 'fresh-task' })
+      expect(calls.map(c => c.model)).toEqual([working.model, working.model, working.model])
+      expect(JSON.parse(values.get('AI_AUTO_LAST_SUCCESS:CHAT') || '{}').tier).toBe('unknown')
+      expect([...values.keys()].some(k => k.startsWith('AI_PAID_SPEND:DAY:'))).toBe(false)
+    })
+  }
+
+  test('a live paid classification overrides yesterday’s unpriced success and sticky pin', async () => {
+    configureTwoProviders()
+    const calls = installFetch()
+    values.set('AI_AUTO_MODE_ENABLED', '1')
+    values.set('AI_PAID_USAGE_MODE', 'last_resort')
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([groq, gemini]))
+    await textAi.textAiCompleteJson(request)
+    values.set('AI_PROVIDER_TIERS', 'GROQ:PAID,GEMINI:FREE')
+    await textAi.textAiCompleteJson(request)
+    expect(calls.map(c => c.model)).toEqual([groq.model, gemini.model])
+  })
+})

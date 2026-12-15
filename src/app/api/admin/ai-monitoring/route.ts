@@ -5,7 +5,7 @@ import {
   AUTO_LAST_SUCCESS_PREFIX,
   autoCostTier,
   autoTierOrder,
-  isValidAutoCandidate,
+  readLastSuccess,
   autoPriority,
   AI_AUTO_NO_MODEL_PENDING_KEY_PREFIX,
   AUTO_PURPOSES,
@@ -136,21 +136,6 @@ export interface MonitoringRanking {
   candidates: MonitoringCandidate[]
 }
 
-function readLastSuccess(raw?: string) {
-  try {
-    const row = JSON.parse(raw || 'null')
-    if (!isValidAutoCandidate(row)) return null
-    const meta = row as unknown as Record<string, unknown>
-    if (typeof meta.at !== 'string' || !Number.isFinite(Date.parse(meta.at))) return null
-    return {
-      provider: row.provider, model: row.model, at: new Date(meta.at).toISOString(),
-      reason: meta.reason === 'fallback' || meta.reason === 'sticky' ? meta.reason : 'eligible',
-      attempts: Math.max(1, Number(meta.attempts) || 1),
-      tier: meta.tier === 'paid' || meta.tier === 'free' ? meta.tier : 'unknown',
-    }
-  } catch { return null }
-}
-
 // Last capability check, derived ONLY from stored probe rows. Each
 // AI_AUTO_CAPABILITY_PROBES:<provider> row written by the refresh job
 // carries a probedAt ISO timestamp; the newest one across providers is
@@ -248,13 +233,14 @@ export async function GET() {
       const payload = parseAutoRankingPayload(rankingByKey.get(autoRankingKey(purpose)) || '')
       const snapshot = parseTaskPreflight(preflightByKey.get(`${AI_AUTO_TASK_PREFLIGHT_KEY_PREFIX}${purpose}`) || '')
       const fresh = snapshot && Date.now() >= snapshot.at && Date.now() - snapshot.at < AI_AUTO_TASK_PREFLIGHT_VALID_MS ? snapshot : null
+      const lastSuccess = readLastSuccess(successes.get(AUTO_LAST_SUCCESS_PREFIX + purpose))
       const pool = payload.candidates.map(candidate => {
         const costTier = autoCostTier(candidate, tiers[candidate.provider], paid, setting('AI_PROVIDER_TIER_OPENAI_COMPAT'))
         const excludedReason = candidate.excludedReason || (!order.includes(costTier) ? 'PAID_BLOCKED' : undefined)
         return { ...candidate, costTier, excludedReason }
       })
       const ordered = [
-        ...orderByTaskPreflight(pool.filter(c => !c.excludedReason), fresh)
+        ...orderByTaskPreflight(pool.filter(c => !c.excludedReason), fresh, lastSuccess)
           .sort((a, b) => autoPriority(a, order) - autoPriority(b, order)),
         ...pool.filter(c => c.excludedReason),
       ]
@@ -274,7 +260,7 @@ export async function GET() {
       })
       return {
         purpose,
-        lastSuccess: readLastSuccess(successes.get(AUTO_LAST_SUCCESS_PREFIX + purpose)),
+        lastSuccess,
         computedAt: payload.computedAt,
         taskPreflightAt: snapshot ? new Date(snapshot.at).toISOString() : null,
         taskPreflightCurrent: !!fresh,

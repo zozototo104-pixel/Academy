@@ -50,7 +50,8 @@ export interface AutoCandidate {
   score?: number
   // Catalog metadata only. Admin policy is applied again at request time.
   costTier?: 'free' | 'paid' | 'unknown'
-  probeFailed?: boolean // transient only, never trusted from ranking storage
+  // Transient, derived from the current purpose's verified observations.
+  availability?: 'worked' | 'passed' | 'failed'
   // Score breakdown persisted by buildAutoRankingPayload (step 5) so the
   // dashboard can show WHY a model was chosen. Absent on rows written
   // before step 5 / hand-written rows — never invented by the reader.
@@ -65,6 +66,21 @@ export type AutoTier = NonNullable<AutoCandidate['costTier']>
 export type AutoPaidMode = 'off' | 'last_resort' | 'critical_first'
 export const AUTO_LAST_SUCCESS_PREFIX = 'AI_AUTO_LAST_SUCCESS:'
 
+export function readLastSuccess(raw?: string) {
+  try {
+    const row = JSON.parse(raw || 'null')
+    if (!isValidAutoCandidate(row)) return null
+    const meta = row as unknown as Record<string, unknown>
+    if (typeof meta.at !== 'string' || !Number.isFinite(Date.parse(meta.at))) return null
+    return {
+      provider: row.provider, model: row.model, at: new Date(meta.at).toISOString(),
+      reason: meta.reason === 'fallback' || meta.reason === 'sticky' ? meta.reason : 'eligible',
+      attempts: Math.max(1, Number(meta.attempts) || 1),
+      tier: meta.tier === 'paid' || meta.tier === 'free' ? meta.tier : 'unknown',
+    }
+  } catch { return null }
+}
+
 export function autoCostTier(candidate: AutoCandidate, providerTier: string | undefined, paidModels: ReadonlySet<string>, compatTier?: string): AutoTier {
   const tier = providerTier?.toLowerCase()
   const compat = candidate.provider === 'OPENAI_COMPAT' ? compatTier?.toLowerCase() : undefined
@@ -77,41 +93,56 @@ export function autoTierOrder(mode: AutoPaidMode, critical: boolean): AutoTier[]
   return mode === 'critical_first' && critical ? ['paid', 'free', 'unknown'] : ['free', 'unknown', 'paid']
 }
 
-export function autoPriority(candidate: AutoCandidate, order: AutoTier[]) {
-  const tier = candidate.costTier || 'unknown'
-  // A failed free probe can yield to an available unpriced model, but
-  // never moves behind paid fallback in last-resort mode.
-  if (tier === 'paid') return order[0] === 'paid' ? -1 : 4
-  return (tier === 'free' ? 0 : 1) + (candidate.probeFailed ? 2 : 0)
+export function autoPriority(candidate: AutoCandidate, order: AutoTier[], pinned = false) {
+  // Actual availability never authorizes a paid call or changes a cost label.
+  if (candidate.costTier === 'paid') return order[0] === 'paid' ? -1 : 5
+  if (candidate.availability === 'failed') return 4
+  if (pinned) return 0
+  if (candidate.availability === 'worked') return 1
+  if (candidate.availability === 'passed') return 2
+  return 3
 }
 
-// Keep a small first pass per provider. Exhaust reserves in the same cost
-// class before crossing to another tier, even for a mixed catalog or pin.
+// Across all providers, compare working routes before catalog labels.
+// Preserve the exact cost tier on each attempt, including mixed catalogs.
 export function autoBatches<P extends string>(
   providers: P[], candidates: AutoCandidate[], mode: AutoPaidMode, critical: boolean,
-  sticky?: { provider: string; model: string } | null,
+  sticky?: { provider: string; model: string; at?: number } | null,
 ) {
   const batches: { provider: P; tier: AutoTier; models: string[] }[] = []
   const order = autoTierOrder(mode, critical)
-  const groups = new Map<number, AutoCandidate[]>()
+  const allowed = new Set<string>(providers)
+  const groups = new Map<number, Map<P, AutoCandidate[]>>()
+  const now = Date.now()
   for (const c of candidates) {
-    if (c.excludedReason || !order.includes(c.costTier || 'unknown')) continue
-    const rank = autoPriority(c, order)
-    if (!groups.has(rank)) groups.set(rank, [])
-    groups.get(rank)?.push(c)
+    if (!allowed.has(c.provider) || c.excludedReason || !order.includes(c.costTier || 'unknown')) continue
+    const pinned = sticky?.provider === c.provider && sticky.model === c.model &&
+      (sticky.at == null || (sticky.at <= now && now - sticky.at < 86_400_000))
+    const rank = autoPriority(c, order, pinned)
+    if (!groups.has(rank)) groups.set(rank, new Map())
+    const group = groups.get(rank)!
+    const provider = c.provider as P
+    if (!group.has(provider)) group.set(provider, [])
+    const models = group.get(provider)!
+    if (pinned) models.unshift(c)
+    else models.push(c)
   }
   for (const [, group] of [...groups].sort(([a], [b]) => a - b)) {
-    const tier = group[0].costTier || 'unknown'
-    const reserves: typeof batches = []
-    for (const provider of providers) {
-      const models = group.filter(c => c.provider === provider).map(c => c.model)
-      if (!models.length) continue
-      const index = sticky?.provider === provider ? models.indexOf(sticky.model) : -1
-      if (index > 0) models.unshift(...models.splice(index, 1))
-      batches.push({ provider, tier, models: models.slice(0, 3) })
-      if (models.length > 3) reserves.push({ provider, tier, models: models.slice(3) })
+    // Up to three models per provider before trying the next provider.
+    for (const reserve of [false, true]) {
+      for (const [provider, models] of group) {
+        const pass = reserve ? models.slice(3) : models.slice(0, 3)
+        let batch: (typeof batches)[number] | undefined
+        for (const candidate of pass) {
+          const tier = candidate.costTier || 'unknown'
+          if (!batch || batch.tier !== tier) {
+            batch = { provider, tier, models: [] }
+            batches.push(batch)
+          }
+          batch.models.push(candidate.model)
+        }
+      }
     }
-    batches.push(...reserves)
   }
   return batches
 }
