@@ -52,6 +52,13 @@ pgTest('trainer invoices enforce portal ownership and open status through checko
       method: 'POST', body: JSON.stringify({ invoiceNo, method }),
     })
     const post = (invoiceNo: string, method?: string) => checkout.POST(request(invoiceNo, method))
+    const proof = (paymentId: string) => {
+      const form = new FormData()
+      form.set('paymentId', paymentId)
+      form.set('amount', '100')
+      form.set('file', new File(['test'], 'test.txt', { type: 'text/plain' }))
+      return proofs.POST(new NextRequest('http://localhost/proofs', { method: 'POST', body: form }))
+    }
     const setStatus = (status: string) => db.agentApplication.update({ where: { id: agent.id }, data: { status } })
     const read = (id: string) => db.payment.findUniqueOrThrow({ where: { id } })
     const legacy = await create('legacy', null)
@@ -76,6 +83,10 @@ pgTest('trainer invoices enforce portal ownership and open status through checko
     actor = owner
     const regular = await create('regular')
     expect((await post(regular.invoiceNo)).status).toBe(200)
+    actor = other
+    expect((await proof(regular.id)).status).toBe(404)
+    expect((await proof(tuition.id)).status).toBe(404)
+    actor = owner
     const blocked = await create('blocked')
     for (const status of ['REJECTED', 'REVOKED']) {
       await setStatus(status)
@@ -83,11 +94,7 @@ pgTest('trainer invoices enforce portal ownership and open status through checko
         expect((await post(blocked.invoiceNo, method)).status).toBe(409)
       }
       expect((await payments.POST(request(blocked.invoiceNo))).status).toBe(409)
-      const form = new FormData()
-      form.set('paymentId', regular.id)
-      form.set('amount', '100')
-      form.set('file', new File(['test'], 'test.txt', { type: 'text/plain' }))
-      expect((await proofs.POST(new NextRequest('http://localhost/proofs', { method: 'POST', body: form }))).status).toBe(409)
+      expect((await proof(regular.id)).status).toBe(409)
     }
     expect((await post(tuition.invoiceNo)).status).toBe(200)
     await setStatus('APPROVED')

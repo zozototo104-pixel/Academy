@@ -82,7 +82,10 @@ export async function POST(req: NextRequest) {
     const payment = await db.payment.findFirst({
       where: user.role === 'ADMIN' || user.role === 'SUPERVISOR'
         ? { id: paymentId }
-        : { id: paymentId, OR: [studentPaymentOwnershipWhere(user), trainerPaymentWhere(user)] },
+        : { AND: [
+          { id: paymentId },
+          { OR: [...studentPaymentOwnershipWhere(user).OR, trainerPaymentWhere(user)] },
+        ] },
       select: { id: true, invoiceNo: true, status: true, method: true, provider: true, description: true, amount: true, userId: true,
         amountCents: true, purpose: true, agentId: true, agent: { select: checkoutAgentSelect } },
     })
