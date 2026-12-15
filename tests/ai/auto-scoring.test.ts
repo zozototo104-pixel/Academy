@@ -213,3 +213,27 @@ describe('ranking persistence + OCR budget', () => {
     expect(fast.components.latency).toBeGreaterThan(slow.components.latency)
   })
 })
+
+describe('automatic reliability and reserve policy', () => {
+  test('timeouts provide no evidence of perfect output quality', () => {
+    const result = autoMode.scoreModelForTask(base({ stats: stats({ fail: { timeout: 10 } }) }))
+    expect(result.components.quality).toBe(0.5)
+    expect(result.components.recentSuccess).toBe(0)
+  })
+
+  test('only the last 32 attempts within a day affect recent reliability', () => {
+    const now = 200_000_000
+    expect(autoMode.recentAutoStats([1, -1, now, -now, now + 1], now)).toEqual({ recentSuccess: 1, recentFail: 1 })
+    expect(autoMode.recentAutoStats(Array(50).fill(now), now).recentSuccess).toBe(32)
+  })
+
+  test('all eligible reserves survive parsing and come before paid, across providers and sticky pins', () => {
+    const free = Array.from({ length: 80 }, (_, i) => ({ provider: 'ZAI', model: 'free-' + i, costTier: 'free' }))
+    const pin = { provider: 'ZAI', model: 'paid', costTier: 'paid' }
+    const pool = autoMode.parseAutoRanking([pin, ...free, { provider: 'GROQ', model: 'backup', costTier: 'free' }])
+    const plan = autoMode.autoBatches(['ZAI', 'GROQ'], pool, 'last_resort', false, pin)
+    expect(plan.map(b => b.models.length)).toEqual([3, 1, 77, 1])
+    expect(plan[3].models).toEqual(['paid'])
+    expect(autoMode.autoBatches(['ZAI'], pool, 'off', true, pin).flatMap(b => b.models)).not.toContain('paid')
+  })
+})

@@ -411,3 +411,15 @@ describe('ai-monitoring POST (decision 3 choices)', () => {
     expect((await (await GET()).json()).noQualifiedModel).toBeNull()
   })
 })
+
+test('last automatic success is separate from the candidate and contains no raw request data', async () => {
+  seedDashboard()
+  values.set('AI_AUTO_LAST_SUCCESS:CHAT', JSON.stringify({
+    provider: 'GEMINI', model: 'previous', at: '2026-11-24T12:00:00Z', reason: 'fallback', attempts: 2, tier: 'paid', prompt: 'private',
+  }))
+  const chat = (await (await GET()).json()).rankings.find((r: any) => r.purpose === 'CHAT')
+  expect(chat.lastSuccess).toMatchObject({ model: 'previous', reason: 'fallback', attempts: 2 })
+  expect(chat.lastSuccess.prompt).toBeUndefined()
+  expect(chat.top.provider).toBe('GROQ')
+  expect(fetchCalls).toBe(0)
+})

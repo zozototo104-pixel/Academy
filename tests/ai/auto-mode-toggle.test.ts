@@ -550,3 +550,50 @@ describe('stage-profile override telemetry', () => {
     expect(plan.profileStamp?.profileVersion).toBe('2')
   })
 })
+
+describe('automatic routing cost policy at the real call loop', () => {
+  const request = { system: 'test', history: [{ role: 'user' as const, text: 'hi' }], purpose: 'CHAT' as const }
+  const paid = { provider: 'GEMINI', model: 'gemini-3.5-flash-lite', score: 1, costTier: 'paid' }
+  const free = { provider: 'GROQ', model: 'llama-3.3-70b-versatile', score: 0.6, costTier: 'free' }
+
+  function setup(mode: string) {
+    configureTwoProviders()
+    values.set('AI_AUTO_MODE_ENABLED', '1')
+    values.set('AI_PAID_USAGE_MODE', mode)
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([paid, free]))
+    return installFetch()
+  }
+
+  test('a working paid pin cannot bypass free fallback priority on the next noncritical task', async () => {
+    const calls = setup('critical_first')
+    await textAi.textAiCompleteJson({ ...request, taskLevel: 'ACADEMIC_CRITICAL' })
+    await textAi.textAiCompleteJson(request)
+    expect(calls.map(c => c.model)).toEqual([paid.model, free.model])
+    expect(JSON.parse(values.get('AI_AUTO_LAST_SUCCESS:CHAT') || '{}')).toMatchObject({ model: free.model, tier: 'free', attempts: 1 })
+    expect([...values.keys()].some(key => key.startsWith('AI_PAID_SPEND:DAY:'))).toBe(true)
+  })
+
+  test('last resort respects a mixed catalog, validation failure and the daily cap', async () => {
+    const calls = setup('last_resort')
+    const second = { ...paid, model: 'gemini-3.8-flash', costTier: 'free' }
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([paid, second]))
+    await textAi.textAiCompleteJson({ ...request, validate: (_text, meta) => {
+      if (meta?.model === second.model) throw Object.assign(new Error('bad output'), { code: 'VALIDATION_REJECTED' })
+    } })
+    expect(calls.map(c => c.model)).toEqual([second.model, paid.model])
+    expect(JSON.parse(values.get('AI_AUTO_LAST_SUCCESS:CHAT') || '{}')).toMatchObject({ reason: 'fallback', attempts: 2 })
+    values.set('AI_PAID_DAILY_LIMIT_USD', '0.00001')
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([paid]))
+    await expect(textAi.textAiCompleteJson(request)).rejects.toThrow()
+    expect(calls).toHaveLength(2)
+  })
+
+  test('live paid provider exclusion applies to stale rankings without rewriting manual settings', async () => {
+    const calls = setup('off')
+    values.set('AI_PROVIDER_TIERS', 'GEMINI:PAID,GROQ:FREE')
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ ...paid, costTier: 'free' }, free]))
+    await textAi.textAiCompleteJson(request)
+    expect(calls.map(c => c.model)).toEqual([free.model])
+    expect(values.get('AI_PROVIDER_FALLBACK_ORDER')).toBe('GEMINI,GROQ')
+  })
+})

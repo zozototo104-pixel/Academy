@@ -593,3 +593,19 @@ describe('quota-bounded real preflight on the first task', () => {
     expect(calls).toBe(0)
   })
 })
+
+test('background rotation excludes priced models and retains the catalog beyond three', async () => {
+  const backing = new Map<string, string>([['AI_PAID_USAGE_MODE', 'last_resort']])
+  const models = ['paid', 'first', 'second', 'third', 'fourth']
+  const result = await autoRefresh.runAutoRefresh({
+    store: makeStore(backing), providers: ['ZAI'], probeProviders: ['ZAI'], probeModelsPerRun: 1,
+    discover: async () => ({ provider: 'ZAI', models, discoveryOk: true }),
+    capabilitiesForProvider: async () => ({ paid: { costTier: 'paid' as const } }),
+    callModel: async () => ({ ok: true, text: '{"probe":true,"value":42}' }),
+    probeKinds: ['json'], rankAfterRefresh: true,
+  })
+  expect(result.probedModels).toEqual(['first'])
+  const ranking = autoMode.parseAutoRanking(backing.get('AI_AUTO_RANKING:CHAT'))
+  expect(ranking).toHaveLength(5)
+  expect(ranking.find(c => c.model === 'paid')?.costTier).toBe('paid')
+})

@@ -3,7 +3,7 @@ import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { request as httpsRequest } from 'node:https'
 import { db } from '@/lib/db'
-import { AI_AUTO_MODE_CONFIG_KEY, AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_RANKING_ASR_KEY, AUTO_PURPOSES, autoRankingKey, AutoNoModelError, classifyAutoFailure, classifyAutoNoModel, emptyProviderDownState, filterVoiceModelsFromTextRanking, isAutoModeEnabled, isProviderDownLike, noModelPendingKey, parseAsrRanking, parseAutoModeConfig, parseAutoRanking, parseAutoRankingPayload, parseNoModelPendingEvent, recordNoModelPendingEvent, recordProviderDownHit, reconcileDiscoveryCatalog, resolveAutoCandidates, stickyOrderUnderAuto, TEXT_AI_RUN_TIMEOUT, type AsrRankingEntry, type AutoCandidate, type AutoNoModelBootstrapSummary, type ProviderDownState } from '@/lib/ai-auto-mode'
+import { AUTO_LAST_SUCCESS_PREFIX, autoBatches, autoCostTier, AI_AUTO_MODE_CONFIG_KEY, AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_RANKING_ASR_KEY, AUTO_PURPOSES, autoRankingKey, AutoNoModelError, classifyAutoFailure, classifyAutoNoModel, emptyProviderDownState, filterVoiceModelsFromTextRanking, isAutoModeEnabled, isProviderDownLike, noModelPendingKey, parseAsrRanking, parseAutoModeConfig, parseAutoRanking, parseAutoRankingPayload, parseNoModelPendingEvent, recordNoModelPendingEvent, recordProviderDownHit, reconcileDiscoveryCatalog, resolveAutoCandidates, stickyOrderUnderAuto, TEXT_AI_RUN_TIMEOUT, type AsrRankingEntry, type AutoCandidate, type AutoNoModelBootstrapSummary, type ProviderDownState } from '@/lib/ai-auto-mode'
 import { enforceAiUserDailyCostCap, estimateAiCostCents, estimatePromptTokens, recordAiUsage } from '@/lib/ai-usage-accounting'
 import { decryptSecret, isEncryptedSecret, isSecretKeyName, keyHashForRateLimit, redactSecrets, unsealSettingSecret } from '@/lib/secret-crypto'
 
@@ -1296,9 +1296,11 @@ async function settings() {
     stickyOnSuccess: booleanSetting(rows.AI_STICKY_ON_SUCCESS || env('AI_STICKY_ON_SUCCESS')),
     paidUsageMode: (['last_resort', 'critical_first'].includes(String(rows.AI_PAID_USAGE_MODE || env('AI_PAID_USAGE_MODE')).toLowerCase()) ? String(rows.AI_PAID_USAGE_MODE || env('AI_PAID_USAGE_MODE')).toLowerCase() : 'off') as TextAiPaidUsageMode,
     paidModels: parseKeys(rows.AI_PAID_MODELS || env('AI_PAID_MODELS')).filter((model) => validModelName(model) && academicModelAllowed('OPENAI_COMPAT', model)),
+    autoPaidModels: new Set(parseKeys(rows.AI_PAID_MODELS || env('AI_PAID_MODELS')).map(model => model.toLowerCase())),
     paidDailyLimitUsd: Math.max(0, Number(rows.AI_PAID_DAILY_LIMIT_USD || env('AI_PAID_DAILY_LIMIT_USD') || 0) || 0),
     paidMonthlyLimitUsd: Math.max(0, Number(rows.AI_PAID_MONTHLY_LIMIT_USD || env('AI_PAID_MONTHLY_LIMIT_USD') || 0) || 0),
     openaiCompatTier: String(rows.AI_PROVIDER_TIER_OPENAI_COMPAT || env('AI_PROVIDER_TIER_OPENAI_COMPAT') || 'FREE').toUpperCase() === 'PAID' ? 'PAID' as TextAiProviderTier : 'FREE' as TextAiProviderTier,
+    autoCompatTier: rows.AI_PROVIDER_TIER_OPENAI_COMPAT || env('AI_PROVIDER_TIER_OPENAI_COMPAT'),
     // Vision/text routing: env Gemini key first, then all configured DB keys with the existing key rotation/cooldown policy.
     geminiKeys: parseKeys(env('GEMINI_API_KEY'), env('GEMINI_API_KEYS'), rows.GEMINI_API_KEY, rows.GEMINI_API_KEYS),
     geminiModel: normalizeGeminiTextModel(rows.GEMINI_TEXT_MODEL || env('GEMINI_TEXT_MODEL')),
@@ -2652,7 +2654,7 @@ export function modelAllowedForPurpose(model: string, purpose?: TextAiPurpose, c
   return true
 }
 
-type ModelStats = { success: number; fail: Record<string, number>; avgMs: number; jsonOk: number; jsonTotal: number; evidenceOk: number; evidenceTotal: number }
+type ModelStats = { autoRecent?: number[]; success: number; fail: Record<string, number>; avgMs: number; jsonOk: number; jsonTotal: number; evidenceOk: number; evidenceTotal: number }
 
 function modelStatsKey(provider: string, model: string): string {
   return `AI_MODEL_STATS:${provider}:${model}`
@@ -2714,6 +2716,7 @@ function parseModelStats(raw: unknown): ModelStats {
   try {
     const parsed = JSON.parse(String(raw || '{}'))
     return {
+      ...(Array.isArray(parsed.autoRecent) ? { autoRecent: parsed.autoRecent.slice(-32) } : {}),
       success: Number(parsed.success || 0) || 0,
       fail: typeof parsed.fail === 'object' && parsed.fail ? parsed.fail : {},
       avgMs: Number(parsed.avgMs || 0) || 0,
@@ -2754,8 +2757,9 @@ async function readModelStats(provider: ConcreteProvider, models: readonly strin
   }
 }
 
-async function recordModelStats(provider: ConcreteProvider, model: string, result: { ok: boolean; reason?: string; ms: number; jsonOk?: boolean; evidenceOk?: boolean }, purpose?: TextAiPurpose): Promise<void> {
+async function recordModelStats(provider: ConcreteProvider, model: string, result: { ok: boolean; reason?: string; ms: number; jsonOk?: boolean; evidenceOk?: boolean }, purpose?: TextAiPurpose, auto = false): Promise<void> {
   const updateStats = (current: ModelStats) => {
+    if (auto) current.autoRecent = [...(current.autoRecent || []).slice(-31), result.ok ? Date.now() : -Date.now()]
     const fail = { ...(current.fail || {}) }
     if (result.ok) current.success += 1
     else fail[result.reason || 'other'] = (fail[result.reason || 'other'] || 0) + 1
@@ -4330,9 +4334,9 @@ function estimatedPaidCostUsd(opts: TextAiCallOpts): number {
   return Math.max(0.002, ((approxInput + approxOutput) / 1000) * 0.01)
 }
 
-async function paidBudgetAvailable(s: Settings, estimatedCost: number): Promise<boolean> {
+async function paidBudgetAvailable(s: Settings, estimatedCost: number, autoPaid = false): Promise<boolean> {
   if (s.paidUsageMode === 'off') return false
-  if (s.openaiCompatTier !== 'PAID') return true
+  if (!autoPaid && s.openaiCompatTier !== 'PAID') return true
   const dayKey = `AI_PAID_SPEND:DAY:${utcDateKey()}`
   const monthKey = `AI_PAID_SPEND:MONTH:${utcMonthKey()}`
   try {
@@ -4347,8 +4351,8 @@ async function paidBudgetAvailable(s: Settings, estimatedCost: number): Promise<
   }
 }
 
-async function recordPaidSpend(s: Settings, estimatedCost: number): Promise<void> {
-  if (s.openaiCompatTier !== 'PAID' || estimatedCost <= 0) return
+async function recordPaidSpend(s: Settings, estimatedCost: number, autoPaid = false): Promise<void> {
+  if ((!autoPaid && s.openaiCompatTier !== 'PAID') || estimatedCost <= 0) return
   try {
     await settingStore().increment?.(`AI_PAID_SPEND:DAY:${utcDateKey()}`, estimatedCost)
     await settingStore().increment?.(`AI_PAID_SPEND:MONTH:${utcMonthKey()}`, estimatedCost)
@@ -4555,6 +4559,13 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     // AUTO probes use CHAT under the hood. Apply verifier eligibility
     // here, before the empty-pool check or any such probe can run.
     ranking: (s.autoRankings[effectiveOpts.purpose || 'CHAT'] || [])
+      .map(candidate => {
+        if (!s.autoMode || effectiveOpts.skipAutoSelection) return candidate
+        const provider = candidate.provider as ConcreteProvider
+        const costTier = autoCostTier(candidate, s.providerTiers[provider], s.autoPaidModels, s.autoCompatTier)
+        return { ...candidate, costTier, excludedReason: candidate.excludedReason ||
+          (costTier === 'paid' && s.paidUsageMode === 'off' ? 'PAID_BLOCKED' : undefined) }
+      })
       .filter(candidate => !effectiveOpts.geminiResponseJsonSchema ||
         structuredReportCandidateAllowed(s, candidate.provider as ConcreteProvider, candidate.model))
       .map(candidate => verifierCall && !candidate.excludedReason && !strictCandidateModelsForRequest(
@@ -4581,15 +4592,21 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   }
   if (autoResolution.autoOverride && autoResolution.autoCandidates.length) {
     try {
-      const { preflightAutoCandidatesForTask, callFastAutoProbeModel } = await import('./ai-auto-refresh')
-      const candidates = await preflightAutoCandidatesForTask({
-        store: settingStore(),
-        purpose: taskPurpose,
-        candidates: autoResolution.autoCandidates,
-        callModel: callFastAutoProbeModel,
-      })
-      // Apply real test results before provider ordering. An already
-      // successful sticky model remains pinned until its health says otherwise.
+      const refresh = await import('./ai-auto-refresh')
+      const pool = autoResolution.autoCandidates
+      const key = refresh.taskPreflightKey(taskPurpose)
+      // Known rankings start immediately. Only a truly cold discovery may
+      // probe confirmed free models, never on a deadline or at paid rates.
+      const free = pool.filter(c => c.costTier === 'free')
+      if (bootstrapOutcome?.claimed && free.length && !effectiveOpts.deadlineMs) {
+        await refresh.preflightAutoCandidatesForTask({
+          store: settingStore(), purpose: taskPurpose, candidates: free,
+          callModel: refresh.callFastAutoProbeModel, timeoutMs: 2000,
+        })
+      }
+      const saved = refresh.parseTaskPreflight((await settingStore().read([key]))[key] || '')
+      const age = saved ? Date.now() - saved.at : Infinity
+      const candidates = refresh.orderByTaskPreflight(pool, age >= 0 && age < refresh.AI_AUTO_TASK_PREFLIGHT_VALID_MS ? saved : null)
       autoResolution.autoCandidates = candidates
       autoResolution.preferredModels = candidates.map(({ provider, model }) => ({ provider: provider as TextAiPreferredModel['provider'], model }))
       autoResolution.preferredProviders = [...new Set(candidates.map(({ provider }) => provider))]
@@ -4725,15 +4742,22 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     }
   }
 
-  for (const provider of providers) {
-    if (provider === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID') {
-      if (paidAvailable == null) paidAvailable = await paidBudgetAvailable(s, estimatedPaidCost)
+  const batches = autoResolution.autoOverride
+    ? autoBatches(providers, autoResolution.autoCandidates, s.paidUsageMode, taskLevel === 'ACADEMIC_CRITICAL', usableSticky)
+    : providers.map(provider => ({ provider, tier: undefined, models: undefined }))
+  const spentSlots = new Map<ConcreteProvider, number>()
+  for (const batch of batches) {
+    const { provider } = batch
+    const autoPaid = batch.tier === 'paid'
+    const paidCall = autoPaid || (provider === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID')
+    if (paidCall) {
+      if (paidAvailable == null) paidAvailable = await paidBudgetAvailable(s, estimatedPaidCost, autoPaid)
       if (!paidAvailable) {
         noteNoCandidate(provider, modelFor(s, provider), 'NO_BALANCE')
         continue
       }
     }
-    const providerPreferredModels = [
+    const providerPreferredModels = batch.models || [
       ...preferredModels.filter((item) => item.provider === provider).map((item) => item.model),
       ...probePinnedModels.filter((item) => item.provider === provider).map((item) => item.model),
     ]
@@ -4771,9 +4795,16 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     const healthFilteredModels = orderedModels.filter((model) => !recentFailedHealth(health.get(model) || null))
     const stickyEligibleModels = healthFilteredModels.length ? healthFilteredModels : orderedModels
     const routedModels = providerModelsForRequest(provider, s, stickyEligibleModels, routerRequestSeq, effectiveOpts.maxProviderModels)
-    const models = stickyFirst && usableSticky && usableSticky.provider === provider && stickyEligibleModels.includes(usableSticky.model)
+    let models = stickyFirst && usableSticky && usableSticky.provider === provider && stickyEligibleModels.includes(usableSticky.model)
       ? [usableSticky.model, ...routedModels.filter((model) => model !== usableSticky.model)].slice(0, routedModels.length)
       : routedModels
+    if (autoResolution.autoOverride) {
+      // A request cap applies to the whole provider, not once per reserve or tier.
+      const nvidia = provider === 'OPENAI_COMPAT' && isNvidiaOpenAiCompatibleBaseUrl(s.openaiCompatBaseUrl)
+      const limit = effectiveOpts.maxProviderModels?.[provider] ?? (nvidia ? NVIDIA_OPENAI_COMPAT_MODEL_LIMIT : 0)
+      const used = spentSlots.get(provider) || 0
+      if (limit > 0) models = models.slice(0, Math.max(0, limit - used))
+    }
     if (isVerifierCall(effectiveOpts) && candidateModels.length > 0 && models.length === 0) onlySameFamilyModelsExcluded = true
     if (!models.length) noteSkip(provider, '-', candidateModels.length ? 'ALL_MODELS_SKIPPED' : 'NO_MODELS')
     for (const model of models) {
@@ -4790,6 +4821,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           ? [usableSticky.key, ...routedKeys.filter((candidateKey) => candidateKey !== usableSticky.key)]
           : null
       }
+      let countedSlot = false
       for (const key of candidateKeys(provider, s)) {
         const currentKey = stickyKeyQueue ? (stickyKeyQueue.shift() || key) : key
         const keyIndex = Math.max(1, providerKeys(s, provider).indexOf(currentKey) + 1)
@@ -4822,6 +4854,10 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           continue
         }
         if (Number.isFinite(effectiveOpts.deadlineMs || NaN) && Date.now() >= Number(effectiveOpts.deadlineMs)) throw deadlineExceeded()
+        if (autoResolution.autoOverride && !countedSlot) {
+          spentSlots.set(provider, (spentSlots.get(provider) || 0) + 1)
+          countedSlot = true
+        }
         const started = Date.now()
         try {
           const providerResult = await callProviderWithJsonRepair(provider, s, currentKey, model, effectiveOpts)
@@ -4829,7 +4865,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           effectiveOpts.validate?.(text, { provider, model, ...(provider === 'ALBORIHI' && allowAlborihiCrossFamilyVerifier ? { family: alborihiModelFamily(s, model) } : {}) })
           const at = new Date().toISOString()
           const ms = Date.now() - started
-          if (!effectiveOpts.skipAutoSelection) await recordModelStats(provider, model, { ok: true, ms, jsonOk: providerResult.jsonOk, evidenceOk: true }, effectiveOpts.purpose)
+          if (!effectiveOpts.skipAutoSelection) await recordModelStats(provider, model, { ok: true, ms, jsonOk: providerResult.jsonOk, evidenceOk: true }, effectiveOpts.purpose, autoResolution.autoOverride)
           lastResult = { provider, model, ok: true, at }
           if (stickyScope) stickyModels.set(stickyScope, { provider, model, key: currentKey, at: Date.now() })
           if (autoStickyKey) {
@@ -4846,7 +4882,16 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             inputTokens: estimatedInputTokens,
             outputText: text,
           })
-          if (provider === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID') await recordPaidSpend(s, estimatedPaidCost)
+          if (paidCall) await recordPaidSpend(s, estimatedPaidCost, autoPaid)
+          if (autoResolution.autoOverride) {
+            const reason = attempts.length > 1 ? 'fallback' :
+              usableSticky?.provider === provider && usableSticky.model === model ? 'sticky' : 'eligible'
+            try {
+              await settingStore().write(AUTO_LAST_SUCCESS_PREFIX + taskPurpose, JSON.stringify({
+                provider, model, at, ms, reason, tier: batch.tier, attempts: attempts.length,
+              }))
+            } catch { /* diagnostic storage must never trigger another completion */ }
+          }
           if (provider === 'OPENAI' && taskLevel !== 'GENERAL') console.warn('paid fallback used: OPENAI academic router')
           logRouterSummary(attempts, true)
           return text
@@ -4872,7 +4917,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
               try { await settingStore().write(autoStickyKey, '') } catch { /* best effort */ }
             }
           }
-          if (!effectiveOpts.skipAutoSelection) await recordModelStats(provider, model, { ok: false, reason: routerReasonBucket(attempt), ms, jsonOk: effectiveOpts.json ? false : undefined, evidenceOk: e?.code === 'VALIDATION_REJECTED' ? false : undefined }, effectiveOpts.purpose)
+          if (!effectiveOpts.skipAutoSelection) await recordModelStats(provider, model, { ok: false, reason: routerReasonBucket(attempt), ms, jsonOk: effectiveOpts.json ? false : undefined, evidenceOk: e?.code === 'VALIDATION_REJECTED' ? false : undefined }, effectiveOpts.purpose, autoResolution.autoOverride)
           // Step 5 — OUTPUT_QUALITY: a validate() / OCR-gate rejection
           // or empty output skips THIS model for this purpose only. The
           // key is untouched (garbage output is not evidence about the
@@ -4976,7 +5021,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             } else {
               markModelCooldown(provider, currentKey, model, msg, minutes, status)
               await markPersistentCooldown(provider, keyIndex, model, msg, status, minutes)
-              if (shouldEscalateModelRateLimit(provider, currentKey, model, msg)) {
+              if (!autoResolution.autoOverride && shouldEscalateModelRateLimit(provider, currentKey, model, msg)) {
                 markCooldown(provider, currentKey, msg, minutes, status)
                 await markPersistentCooldown(provider, keyIndex, undefined, msg, status, minutes)
               }

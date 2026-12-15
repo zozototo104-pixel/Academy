@@ -19,6 +19,8 @@
 import { db } from '@/lib/db'
 import {
   AUTO_PURPOSES,
+  autoCostTier,
+  recentAutoStats,
   autoRankingKey,
   buildAutoRankingPayload,
   noModelPendingKey,
@@ -207,7 +209,7 @@ async function callPinnedProbe(input: ProbeCallInput & { provider: string; model
 
 // Preserve the hourly cron's existing allowance; keep first tasks faster.
 export const callPinnedAutoProbeModel: ProbeCallFn = (input) => callPinnedProbe(input, 8_000, 256)
-export const callFastAutoProbeModel: ProbeCallFn = (input) => callPinnedProbe(input, 6_000, 128)
+export const callFastAutoProbeModel: ProbeCallFn = (input) => callPinnedProbe(input, 2_000, 128)
 
 function taskProbe(purpose: string): ProbeCallInput {
   if (purpose === 'VISION') return buildOcrProbe(Math.random().toString(36).slice(2, 10).toUpperCase())
@@ -241,8 +243,9 @@ export function orderByTaskPreflight(candidates: AutoCandidate[], snapshot: Pref
     const v = verdicts.get(`${item.provider}:${item.model}`)
     return !v ? 1 : v.pass ? 0 : 2
   }
-  return [...candidates].sort((a, b) => status(a) - status(b)
-    || (status(a) === 0 ? (verdicts.get(`${a.provider}:${a.model}`)?.latencyMs || Infinity) - (verdicts.get(`${b.provider}:${b.model}`)?.latencyMs || Infinity) : 0))
+  // A small timing difference must not overrule the persisted score.
+  return [...candidates].sort((a, b) => status(a) - status(b))
+    .map(c => status(c) === 2 ? { ...c, probeFailed: true } : c)
 }
 
 export interface TaskPreflightInput {
@@ -282,8 +285,9 @@ export async function preflightAutoCandidatesForTask(input: TaskPreflightInput):
   const passedBefore = new Set((saved?.verdicts || []).filter((item) => item.pass).map((item) => `${item.provider}:${item.model}`))
   const failedBefore = new Set((saved?.verdicts || []).filter((item) => !item.pass).map((item) => `${item.provider}:${item.model}`))
   const candidatePool = [
-    ...input.candidates.filter((item) => passedBefore.has(`${item.provider}:${item.model}`)),
+    ...input.candidates.filter((item) => passedBefore.has(`${item.provider}:${item.model}`)).slice(0, 1),
     ...input.candidates.filter((item) => !passedBefore.has(`${item.provider}:${item.model}`) && !failedBefore.has(`${item.provider}:${item.model}`)),
+    ...input.candidates.filter((item) => passedBefore.has(`${item.provider}:${item.model}`)).slice(1),
     ...input.candidates.filter((item) => failedBefore.has(`${item.provider}:${item.model}`)),
   ]
   for (const item of candidatePool) {
@@ -375,18 +379,26 @@ function parseRecord(raw: unknown): Record<string, any> {
 
 // A changed provider replaces only its own entries. Other providers keep
 // their most recent known-good scores until their round-robin turn arrives.
-// At most three qualified candidates from each provider survive, so one
-// gateway with hundreds of models cannot hide every alternative provider.
+// First-pass limits belong to execution. Preserve every discovered reserve.
 export function mergeProviderRanking(previous: AutoCandidate[], provider: string, fresh: AutoCandidate[]): AutoCandidate[] {
   const retained = previous.filter((item) => item.provider !== provider)
-  const eligible = fresh.filter((item) => !item.excludedReason).slice(0, 3)
-  const rejected = fresh.filter((item) => item.excludedReason).slice(0, 3)
-  const combined = [...retained, ...eligible, ...rejected]
+  const combined = [...retained, ...fresh]
   combined.sort((a, b) => {
     if (!!a.excludedReason !== !!b.excludedReason) return a.excludedReason ? 1 : -1
     return (b.score ?? 0) - (a.score ?? 0) || a.provider.localeCompare(b.provider) || a.model.localeCompare(b.model)
   })
-  return combined.slice(0, 64)
+  return combined
+}
+
+const AUTO_COST_KEYS = ['AI_PAID_USAGE_MODE', 'AI_PROVIDER_TIERS', 'AI_PROVIDER_TIER_OPENAI_COMPAT', 'AI_PAID_MODELS']
+
+function refreshCostPolicy(rows: Record<string, string>, provider: string) {
+  const value = (key: string) => rows[key] || process.env[key] || ''
+  const tier = value('AI_PROVIDER_TIERS').split(',').map(item => item.split(':'))
+    .find(([id]) => id.trim().toUpperCase() === provider)?.[1]?.trim()
+  const paid = new Set(value('AI_PAID_MODELS').toLowerCase().split(/[\n,]+/).map(item => item.trim()))
+  return (model: string, capability?: ModelCapability | null) =>
+    autoCostTier({ provider, model, costTier: capability?.costTier }, tier, paid, value('AI_PROVIDER_TIER_OPENAI_COMPAT'))
 }
 
 async function computeAndPersistRankings(args: {
@@ -404,10 +416,9 @@ async function computeAndPersistRankings(args: {
     `AI_MODEL_HEALTH:${provider}:${model}`,
     ...AUTO_PURPOSES.map((purpose) => `AI_MODEL_STATS:${purpose}:${provider}:${model}`),
   ])
-  const rows = await store.read([...rankingKeys, ...statsKeys, 'AI_PAID_USAGE_MODE', 'AI_PROVIDER_TIERS'])
-  const tiers = String(rows.AI_PROVIDER_TIERS || '').split(',').map((item) => item.split(':'))
-  const providerTier = tiers.find(([id]) => id?.toUpperCase() === provider)?.[1]?.toLowerCase()
-  const allowPaid = ['last_resort', 'critical_first'].includes(String(rows.AI_PAID_USAGE_MODE || '').toLowerCase())
+  const rows = await store.read([...rankingKeys, ...statsKeys, ...AUTO_COST_KEYS])
+  const policy = refreshCostPolicy(rows, provider)
+  const allowPaid = ['last_resort', 'critical_first'].includes(String(rows.AI_PAID_USAGE_MODE || process.env.AI_PAID_USAGE_MODE || '').toLowerCase())
   for (const purpose of AUTO_PURPOSES) {
     const ranked = rankModelsForTask(models.map((model) => {
       const global = parseRecord(rows[`AI_MODEL_STATS:${provider}:${model}`])
@@ -415,6 +426,7 @@ async function computeAndPersistRankings(args: {
       const count = (Number(specific.success) || 0) + Object.values(specific.fail || {}).reduce((n: number, v) => n + (Number(v) || 0), 0)
       const rawStats = count >= 5 ? specific : global
       const stats = {
+        ...recentAutoStats(rawStats.autoRecent, nowMs),
         success: Number(rawStats.success) || 0,
         fail: parseRecord(rawStats.fail),
         avgMs: Number(rawStats.avgMs) || 0,
@@ -425,9 +437,7 @@ async function computeAndPersistRankings(args: {
       }
       const health = parseRecord(rows[`AI_MODEL_HEALTH:${provider}:${model}`])
       const capability = capabilities[model] || null
-      const costTier = capability?.costTier === 'paid' || providerTier === 'paid'
-        ? 'paid' as const
-        : capability?.costTier === 'free' || providerTier === 'free' ? 'free' as const : 'unknown' as const
+      const costTier = policy(model, capability)
       // A recent explicit provider 402 is useful negative evidence. An
       // unknown balance stays unknown; 429 only reduces the quota score.
       const noBalance = health.status === 402 && /balance|credit|quota|insufficient/i.test(String(health.error || ''))
@@ -568,11 +578,15 @@ export async function runAutoRefresh(input: RunAutoRefreshInput): Promise<RunAut
   let probedModels: string[] = []
   let skippedProbeModels: string[] = []
   const probeOptIn = (input.probeProviders || []).map((p) => p.toUpperCase())
+  const catalogCapabilities = result.models.length ? await input.capabilitiesForProvider?.(provider) || {} : {}
   if (input.callModel && probeOptIn.includes(provider.toUpperCase()) && result.models.length) {
+    const policy = refreshCostPolicy(await store.read(AUTO_COST_KEYS), provider)
+    const probePool = result.models.filter(model => policy(model, catalogCapabilities[model]) !== 'paid')
     const cursorKey = `${AI_AUTO_PROBE_CURSOR_KEY_PREFIX}${provider}`
     const oldCursor = Number((await store.read([cursorKey]))[cursorKey]) || 0
-    const start = ((oldCursor % result.models.length) + result.models.length) % result.models.length
-    const rotated = [...result.models.slice(start), ...result.models.slice(0, start)]
+    const size = probePool.length || 1
+    const start = ((oldCursor % size) + size) % size
+    const rotated = [...probePool.slice(start), ...probePool.slice(0, start)]
     const probeRun = await runCapabilityProbes({
       provider,
       models: rotated,
@@ -584,7 +598,7 @@ export async function runAutoRefresh(input: RunAutoRefreshInput): Promise<RunAut
     probes = probeRun.results
     probedModels = probeRun.probedModels
     skippedProbeModels = probeRun.skipped
-    await store.write(cursorKey, String((start + probeRun.probedModels.length) % result.models.length))
+    await store.write(cursorKey, String((start + probeRun.probedModels.length) % size))
     if (Object.keys(probeRun.capabilityUpdates).length) {
       const previousRaw = (await store.read([probeCapabilityKey(provider)]))[probeCapabilityKey(provider)] || ''
       let previous: Record<string, unknown> = {}
@@ -599,7 +613,6 @@ export async function runAutoRefresh(input: RunAutoRefreshInput): Promise<RunAut
   }
   let rankedPurposes: string[] = []
   if (input.rankAfterRefresh && result.discoveryOk && result.models.length) {
-    const catalogCapabilities = await input.capabilitiesForProvider?.(provider) || {}
     const probeRow = parseRecord((await store.read([probeCapabilityKey(provider)]))[probeCapabilityKey(provider)])
     const capabilities = Object.fromEntries(result.models.map((model) => [
       model,

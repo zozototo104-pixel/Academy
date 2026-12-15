@@ -36,6 +36,7 @@ type MonitoringCandidate = {
   probe: { pass: boolean; latencyMs: number } | null
 }
 type MonitoringRanking = {
+  lastSuccess?: { provider: string; model: string; at: string; tier: CostTier; attempts: number; reason: string } | null
   purpose: string
   computedAt: string | null
   taskPreflightAt: string | null
@@ -137,6 +138,7 @@ export function AdminAiMonitoring() {
   const [error, setError] = useState('')
   const [toggling, setToggling] = useState(false)
   const [acting, setActing] = useState(false)
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -274,7 +276,7 @@ export function AdminAiMonitoring() {
           <p className="mt-1 text-xs font-bold leading-relaxed">
             {data.noQualifiedModel.events[0]?.cause === 'NEVER_COMPUTED'
               ? 'ما في نموذج جاهز يشتغل هلأ، وما في ترتيب محفوظ أصلاً — أضف مزوداً ومفتاحاً من إعدادات الذكاء، وبعدين النظام بيبلّش يفحص.'
-              : 'الوضع التلقائي فحص كل المزودين، وما لقى ولا نموذج جاهز يشتغل هلأ. شغلك محفوظ وما ضاع شي، والنظام بيرجع يفحص كل ساعة لوحده.'}
+              : 'لا يوجد نموذج مؤهل حاليًا لهذه المهمة. يُحدّث النظام مزودًا بالتناوب كل ساعة. استئناف العمل يعتمد على نوع المهمة.'}
           </p>
           <p className="mt-1 text-[11px] font-bold leading-relaxed">
             المهام المتأثرة: {data.noQualifiedModel.purposes.map((purpose) => PURPOSE_LABELS[purpose] || purpose).join('، ')}
@@ -327,44 +329,60 @@ export function AdminAiMonitoring() {
               </div>
               <p className="text-[11px] font-bold text-slate-500">
                 {ranking.taskPreflightCurrent && ranking.taskPreflightAt
-                  ? `آخر فحص حقيقي عند بدء المهمة: ${fmtDate(ranking.taskPreflightAt)} — النماذج التي نجحت تُقدَّم على غير المختبرة.`
+                  ? `آخر فحص للمهمة: ${fmtDate(ranking.taskPreflightAt)} — تُراعى نتيجة الفحص ضمن فئة التكلفة نفسها.`
                   : ranking.taskPreflightAt
                     ? `آخر فحص مهمة سابق: ${fmtDate(ranking.taskPreflightAt)} — انتهت صلاحيته، ويُجدَّد عندما تستدعي المهمة ذلك.`
                     : 'لا يوجد فحص حقيقي محفوظ لهذه المهمة بعد؛ الترتيب مبني على الاكتشاف والصحة المسجلة.'}
               </p>
               {ranking.top ? (
                 <p className="text-xs font-bold text-emerald-700">
-                  الأفضل الآن: {ranking.top.provider}:{ranking.top.model}
+                  المرشح للطلب العادي: {ranking.top.provider}:{ranking.top.model}
                   {typeof ranking.top.score === 'number' ? ` — النتيجة ${ranking.top.score}` : ''}
                 </p>
               ) : (
                 <p className="text-xs font-bold text-slate-500">لا يوجد نموذج مؤهل بعد لهذه المهمة — ما في رجوع تلقائي لليدوي؛ القرار إلك من التنبيه فوق.</p>
               )}
+              {ranking.lastSuccess && (
+                <div className="rounded-lg bg-slate-50 p-2 text-xs leading-relaxed text-slate-700">
+                  <strong>آخر نجاح تلقائي </strong>
+                  <bdi dir="ltr">{ranking.lastSuccess.provider}:{ranking.lastSuccess.model}</bdi>
+                  <span> · {fmtDate(ranking.lastSuccess.at)} · {ranking.lastSuccess.tier === 'free' ? 'مجاني' : ranking.lastSuccess.tier === 'paid' ? 'مدفوع' : 'تكلفة غير معروفة'}</span>
+                  <p>{ranking.lastSuccess.reason === 'fallback' ? 'نجح البديل بعد تعثر محاولة سابقة' : ranking.lastSuccess.reason === 'sticky' ? 'استمر مع نموذج نجح سابقًا' : 'أول محاولة مؤهلة وفق سياسة التكلفة والتوفر'} · عدد المحاولات {ranking.lastSuccess.attempts}</p>
+                </div>
+              )}
+              <p className="text-[11px] text-slate-500">المؤهلون حسب الترتيب المحفوظ {ranking.candidates.filter(c => !c.excludedReason).length} من {ranking.candidates.length}. قد يتغير الاختيار حسب التوفر والميزانية وسياسة المهام الحرجة.</p>
               {ranking.candidates.length === 0 ? (
                 <p className="text-[11px] text-slate-400">لا توجد قائمة ترتيب محفوظة لهذه المهمة بعد.</p>
               ) : (
-                <ul className="space-y-1.5">
-                  {ranking.candidates.slice(0, 6).map((candidate) => (
-                    <li key={`${candidate.provider}:${candidate.model}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2">
-                      <span className="text-[11px] font-bold text-slate-800" dir="ltr">{candidate.provider}:{candidate.model}</span>
-                      <span className="flex flex-wrap items-center gap-1.5">
-                        {costBadge(candidate)}
-                        {typeof candidate.score === 'number' && <Badge className="bg-slate-100 text-slate-600">{candidate.score}</Badge>}
-                        {candidate.excludedReason
-                          ? <Badge className="bg-rose-50 text-rose-700">مستبعد: {candidate.excludedReason}</Badge>
-                          : <Badge className="bg-emerald-50 text-emerald-700">مؤهل</Badge>}
-                        {candidate.probe && <Badge className={candidate.probe.pass ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}>
-                          {candidate.probe.pass ? `نجح فحص المهمة · ${candidate.probe.latencyMs}ms` : 'لم ينجح فحص المهمة'}
-                        </Badge>}
-                      </span>
-                      {candidate.components && (
-                        <span className="w-full text-[10px] font-bold text-slate-500">
-                          جودة {candidate.components.quality} · نجاح أخير {candidate.components.recentSuccess} · التزام {candidate.components.adherence} · زمن {candidate.components.latency} · حصة {candidate.components.quota} · تكلفة {candidate.components.cost}
+                <>
+                  <ul className="max-h-96 space-y-1.5 overflow-y-auto">
+                    {ranking.candidates.slice(0, expanded[ranking.purpose] ? undefined : 6).map((candidate) => (
+                      <li key={`${candidate.provider}:${candidate.model}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2">
+                        <span className="text-[11px] font-bold text-slate-800" dir="ltr">{candidate.provider}:{candidate.model}</span>
+                        <span className="flex flex-wrap items-center gap-1.5">
+                          {costBadge(candidate)}
+                          {typeof candidate.score === 'number' && <Badge className="bg-slate-100 text-slate-600">{candidate.score}</Badge>}
+                          {candidate.excludedReason
+                            ? <Badge className="bg-rose-50 text-rose-700">مستبعد: {candidate.excludedReason}</Badge>
+                            : <Badge className="bg-emerald-50 text-emerald-700">مؤهل</Badge>}
+                          {candidate.probe && <Badge className={candidate.probe.pass ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}>
+                            {candidate.probe.pass ? `نجح فحص المهمة · ${candidate.probe.latencyMs}ms` : 'لم ينجح فحص المهمة'}
+                          </Badge>}
                         </span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
+                        {candidate.components && (
+                          <span className="w-full text-[10px] font-bold text-slate-500">
+                            جودة {candidate.components.quality} · نجاح مرجّح {candidate.components.recentSuccess} · التزام {candidate.components.adherence} · زمن {candidate.components.latency} · حصة {candidate.components.quota} · تكلفة {candidate.components.cost}
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                  {ranking.candidates.length > 6 && (
+                    <Button type="button" variant="outline" size="sm" onClick={() => setExpanded(prev => ({ ...prev, [ranking.purpose]: !prev[ranking.purpose] }))}>
+                      {expanded[ranking.purpose] ? 'عرض أقل' : 'عرض جميع النماذج'}
+                    </Button>
+                  )}
+                </>
               )}
               <p className="text-[10px] leading-relaxed text-slate-400">الرصيد: غير معروف لكل النماذج — لا توجد واجهة رصيد لدى أي مزود، والحصة تُستدل من أخطاء 402/429 والتبريد فقط.</p>
             </CardContent>
