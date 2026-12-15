@@ -41,17 +41,34 @@ export async function POST(req: NextRequest) {
     if (!geminiReady) {
       return NextResponse.json({ error: 'تعذر توليد الصوت حالياً. النص ظاهر ويمكنك الضغط على زر السماعة للمحاولة مرة أخرى.' }, { status: 502 })
     }
+    const diagnostics: { credentialSource: 'db' | 'env' | 'none' | 'unknown' } = { credentialSource: 'unknown' }
     try {
-      const wav = await geminiTTSWav(cleanText, { speed: Number(speed) || 1.0 })
+      const wav = await geminiTTSWav(cleanText, {
+        speed: Number(speed) || 1.0,
+        onCredentialSource: (source) => { diagnostics.credentialSource = source },
+      })
       return audioResponse(wav)
     } catch (e: any) {
       const msg = String(e?.message || e || '')
-      console.error('Gemini TTS error:', msg.slice(0, 500))
-      if (isQuotaError(e)) {
-        return NextResponse.json({ error: 'انتهت حصة Gemini الصوتية مؤقتاً. جرّب لاحقاً أو فعّل Billing.' }, { status: 429 })
+      const authRejected = isAuthError(e)
+      const quotaLimited = !authRejected && isQuotaError(e)
+      const reason = /\bACCESS_TOKEN_TYPE_UNSUPPORTED\b/.test(msg) ? 'ACCESS_TOKEN_TYPE_UNSUPPORTED'
+        : /\bAPI_KEY_INVALID\b/.test(msg) ? 'API_KEY_INVALID'
+        : authRejected ? 'CREDENTIAL_REJECTED'
+        : quotaLimited ? 'QUOTA_LIMIT'
+        : msg === 'GEMINI_TTS_EMPTY' ? 'EMPTY_AUDIO'
+        : 'PROVIDER_ERROR'
+      const upstreamStatus = Number(e?.status ?? e?.code)
+      console.error('Gemini TTS error:', {
+        ...diagnostics,
+        upstreamStatus: Number.isInteger(upstreamStatus) && upstreamStatus >= 400 && upstreamStatus <= 599 ? upstreamStatus : null,
+        reason,
+      })
+      if (authRejected) {
+        return NextResponse.json({ error: 'مفتاح Gemini غير صالح للصوت أو لا يملك الصلاحية المطلوبة.', code: 'GEMINI_TTS_CREDENTIAL_REJECTED' }, { status: 401 })
       }
-      if (isAuthError(e)) {
-        return NextResponse.json({ error: 'مفتاح Gemini غير صالح للصوت أو لا يملك الصلاحية المطلوبة.' }, { status: 401 })
+      if (quotaLimited) {
+        return NextResponse.json({ error: 'انتهت حصة Gemini الصوتية مؤقتاً. جرّب لاحقاً أو فعّل Billing.' }, { status: 429 })
       }
       return NextResponse.json({ error: 'تعذر توليد الصوت حالياً. النص ظاهر ويمكنك الضغط على زر السماعة للمحاولة مرة أخرى.' }, { status: 502 })
     }
