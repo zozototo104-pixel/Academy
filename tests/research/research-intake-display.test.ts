@@ -29,6 +29,15 @@ test('public researcher surfaces follow the intake approval gate', () => {
   expect(details.match(/disabled=\{researchIntakeClosed\}/g)?.length).toBe(2)
   expect(details).toContain("researchIntakeClosed ? 'تقديم طلبات اعتماد الباحث الأكاديمي مغلق حالياً")
 
+  // Home static card: closed until the loaded program proves the gate open,
+  // so loading, a stale cache, or a missing row never shows an active apply
+  // button; once researchIntakeOpen is true the card's own cta returns.
+  const home = read('src/components/aact/HomeView.tsx')
+  expect(home).toContain("s.slug === 'academic-researcher-accreditation'")
+  expect(home).toContain("programs.find((p) => p.slug === s.slug)?.researchIntakeOpen !== true")
+  expect(home).toContain('disabled={researchIntakeClosed}')
+  expect(home).toContain("researchIntakeClosed ? 'التقديم مغلق حتى اعتماد الإدارة' : s.cta")
+
   const publicApi = read('src/app/api/public/academic-research/route.ts')
   expect(publicApi).toContain('intakeOpen: researcherProgram ? isAcademicResearchIntakeOpen(researcherProgram) : false')
   const publicPage = read('src/app/research/page.tsx')
