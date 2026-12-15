@@ -67,6 +67,7 @@ interface ProgramLite {
   specialty?: string
   price?: number | null
   registrationStatus?: string | null
+  researchIntakeOpen?: boolean | null
   deferredStudy?: boolean
   humanTrackStatus?: ProgramHumanTrackStatus | null
   admissionRules?: {
@@ -666,6 +667,10 @@ export function ApplyView() {
       toast({ title: 'تنبيه', description: 'يرجى اختيار التخصص المطلوب للمعادلة', variant: 'destructive' })
       return
     }
+    if (selectedProgram?.researchIntakeOpen === false) {
+      toast({ title: 'التقديم مغلق', description: 'تقديم طلبات اعتماد الباحث الأكاديمي مغلق حالياً حتى اعتماد الإدارة للإعدادات وفتح التقديم.', variant: 'destructive' })
+      return
+    }
     if (selectedProgram?.registrationStatus && selectedProgram.registrationStatus !== 'OPEN') {
       toast({ title: 'التسجيل مغلق', description: 'التسجيل في هذا البرنامج غير مفتوح حالياً. يرجى اختيار برنامج آخر أو متابعة الإعلانات الرسمية عند إعادة فتح التسجيل.', variant: 'destructive' })
       return
@@ -1167,6 +1172,11 @@ export function ApplyView() {
           ) : (
             <Card className="mx-auto mt-6 max-w-3xl border-[#0f2b46]/15 shadow-xl">
               <CardContent className="p-6 sm:p-8">
+                {selectedProgram?.researchIntakeOpen === false && (
+                  <div className="mb-5 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm font-black leading-7 text-amber-900">
+                    تقديم طلبات اعتماد الباحث الأكاديمي مغلق حالياً حتى اعتماد الإدارة للإعدادات وفتح التقديم. لن يُقبل إرسال الطلب قبل ذلك.
+                  </div>
+                )}
                 {recentApplications.length > 0 && (
                   <div className="mb-5 rounded-2xl border border-[#c9a227]/30 bg-[#f7edd0]/40 p-4">
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">

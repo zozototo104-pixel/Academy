@@ -363,7 +363,10 @@ export function AdminRulesTab() {
     api<{ programs: ProgramRules[] }>('/api/admin/program-rules')
       .then((d) => {
         setPrograms(d.programs)
-        if (d.programs.length) selectProgram(d.programs[0])
+        if (d.programs.length) {
+          const requestedSlug = new URLSearchParams(window.location.search).get('program')
+          selectProgram(d.programs.find((p) => p.slug === requestedSlug) || d.programs[0])
+        }
       })
       .catch(() => toast({ title: 'تعذر تحميل البرامج', variant: 'destructive' }))
       .finally(() => setLoading(false))

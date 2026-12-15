@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 
 interface PublicResearchResponse {
+  intakeOpen?: boolean
   pagination?: {
     page: number
     pageSize: number
@@ -190,11 +191,17 @@ export default function AcademicResearchPublicPage() {
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Link href="/apply?program=academic-researcher-accreditation">
-              <Button size="sm" className="bg-[#c9a227] font-black text-[#0f2b46] hover:bg-[#d8b136]">
-                تقديم طلب باحث أكاديمي
+            {data.intakeOpen === true ? (
+              <Link href="/apply?program=academic-researcher-accreditation">
+                <Button size="sm" className="bg-[#c9a227] font-black text-[#0f2b46] hover:bg-[#d8b136]">
+                  تقديم طلب باحث أكاديمي
+                </Button>
+              </Link>
+            ) : (
+              <Button size="sm" disabled className="bg-slate-300 font-black text-slate-700">
+                التقديم مغلق حتى اعتماد الإدارة
               </Button>
-            </Link>
+            )}
             <Link href="/">
               <Button size="sm" variant="outline" className="border-white/30 bg-white/10 font-bold text-white hover:bg-white/20">
                 <ArrowRight className="ml-1 h-4 w-4" /> الرئيسية

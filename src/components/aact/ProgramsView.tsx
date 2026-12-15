@@ -69,6 +69,7 @@ interface Program {
   features: string[]
   unitsCount: number
   deferredStudy?: boolean
+  researchIntakeOpen?: boolean | null
   enrolled: boolean
 }
 
@@ -140,6 +141,7 @@ export function ProgramsView() {
   // الالتحاق بالبرنامج يتم عبر إجراءات الالتحاق الرسمية (دليل الإجراءات):
   // بيانات كاملة → رفع الوثائق → الإقرار → سداد رسوم التقديم 30$ → دراسة الإدارة → بعد القبول سداد الرسوم كاملة
   const startAdmission = (p: Program) => {
+    if (p.researchIntakeOpen === false) return
     if (p.enrolled) {
       openProgram(p.id)
       return
@@ -212,7 +214,8 @@ export function ProgramsView() {
             const serviceLike = flow ? !flow.isStudyProgram : p.category === 'SERVICE'
             const displayDescription = p.description || flow?.summary || ''
             const displayFeatures = p.features?.length ? p.features : (flow?.highlights || [])
-            const displayAction = flow?.cardAction || (serviceLike ? 'اطلب الخدمة الآن' : 'قدّم طلب الالتحاق بالبرنامج')
+            const researchIntakeClosed = p.researchIntakeOpen === false
+            const displayAction = researchIntakeClosed ? 'التقديم مغلق حتى اعتماد الإدارة' : flow?.cardAction || (serviceLike ? 'اطلب الخدمة الآن' : 'قدّم طلب الالتحاق بالبرنامج')
             return (
               <Card key={p.id} className="aact-card flex flex-col border-[#0f2b46]/10 bg-white">
                 <CardContent className="flex flex-1 flex-col p-6">
@@ -285,6 +288,7 @@ export function ProgramsView() {
                       <ChevronLeft className="mr-1 h-4 w-4" />
                     </Button>
                     <Button
+                      disabled={researchIntakeClosed && !p.enrolled}
                       onClick={() => startAdmission(p)}
                       className={`w-full font-extrabold ${
                         p.enrolled
@@ -301,7 +305,10 @@ export function ProgramsView() {
                         </>
                       )}
                     </Button>
-                    {!p.enrolled && (
+                    {researchIntakeClosed && !p.enrolled && (
+                      <p className="mt-2 text-center text-[11px] font-black leading-relaxed text-amber-700">تقديم طلبات اعتماد الباحث الأكاديمي مغلق حالياً حتى اعتماد الإدارة للإعدادات وفتح التقديم.</p>
+                    )}
+                    {!p.enrolled && !researchIntakeClosed && (
                       <p className="mt-2 text-center text-[10px] font-bold leading-relaxed text-slate-400">
                         {flow?.steps?.slice(0, 4).join(' ← ') || (serviceLike ? 'بيانات الطلب ← إرفاق ما يلزم ← دراسة الإدارة ← تحديد التسعير أو الموعد ← إشعار المتقدم' : 'بيانات كاملة ← رفع الوثائق ← الإقرار ← رسوم تقديم 30$ ← دراسة الإدارة ← بعد القبول سداد الرسوم الدراسية')}
                       </p>

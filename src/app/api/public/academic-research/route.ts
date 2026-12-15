@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { readStoredFile } from '@/lib/storage'
-import { buildAcademicCitations, effectiveResearcherStatus } from '@/lib/academic-research'
+import { ACADEMIC_RESEARCHER_SLUG, buildAcademicCitations, effectiveResearcherStatus, isAcademicResearchIntakeOpen } from '@/lib/academic-research'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -337,7 +337,12 @@ export async function GET(req: NextRequest) {
       db.academicJournalIssue.count({ where: issueWhere }),
     ])
 
+    const researcherProgram = await db.program.findUnique({
+      where: { slug: ACADEMIC_RESEARCHER_SLUG },
+      select: { active: true, registrationStatus: true, admissionRules: true },
+    })
     return NextResponse.json({
+      intakeOpen: researcherProgram ? isAcademicResearchIntakeOpen(researcherProgram) : false,
       pagination: {
         page,
         pageSize,

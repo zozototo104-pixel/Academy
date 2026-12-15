@@ -657,7 +657,7 @@ export function AdminAcademicResearchTab() {
                   <span className="rounded-lg bg-white/10 px-2.5 py-1">الحد الأدنى للمحكّمين: {data.program.minReviewersForPublish ?? 2}</span>
                   <span className="rounded-lg bg-white/10 px-2.5 py-1">تجديد الاعتماد: {data.program.renewalFeeUsd ?? data.program.accreditationFeeUsd}$</span>
                   <span className="rounded-lg bg-white/10 px-2.5 py-1">عتبة قبول التحكيم: {data.program.reviewAcceptanceThreshold ?? 30}/50</span>
-                  <a href="/?view=admin&tab=rules" className="rounded-lg bg-[#c9a227] px-2.5 py-1 font-black text-[#0f2b46] underline-offset-2 hover:underline">تُضبط كل المبالغ والمدد والعتبة من إعدادات قواعد القبول — افتحها هنا</a>
+                  <a href="/?view=admin&tab=rules&program=academic-researcher-accreditation" className="rounded-lg bg-[#c9a227] px-2.5 py-1 font-black text-[#0f2b46] underline-offset-2 hover:underline">تُضبط كل المبالغ والمدد والعتبة من إعدادات قواعد القبول — افتحها هنا</a>
                 </div>
               )}
             </div>
