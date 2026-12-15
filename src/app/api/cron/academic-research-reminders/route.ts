@@ -29,6 +29,7 @@ export async function GET(request: NextRequest) {
   let sentRenewal30d = 0
   let sentRenewal7d = 0
   let sentReviewerReminders = 0
+  let failedReviewerReminders = 0
   let sentOverdueAlerts = 0
 
   try {
@@ -49,21 +50,39 @@ export async function GET(request: NextRequest) {
 
     for (const profile of due30d) {
       if (isAactTestEmail(profile.user.email)) continue
+      const claimAt = new Date()
       const claimed = await db.academicResearcherProfile.updateMany({
         where: { id: profile.id, renewalReminder30dSentAt: null },
-        data: { renewalReminder30dSentAt: now },
+        data: { renewalReminder30dSentAt: claimAt },
       })
       if (claimed.count === 0) continue
       const daysLeft = Math.max(1, Math.ceil((profile.expiresAt.getTime() - now.getTime()) / DAY_MS))
-      await notify(
-        profile.userId,
-        'ACADEMIC_RESEARCH',
-        `تذكير بتجديد اعتماد الباحث الأكاديمي (${daysLeft} يوماً متبقية)`,
-        `ينتهي اعتمادك السنوي كباحث أكاديمي بتاريخ ${profile.expiresAt.toISOString().slice(0, 10)}. يمكنك طلب التجديد مباشرة من تبويب الباحث الأكاديمي.`,
-        '/?view=dashboard&tab=researcher',
-      ).catch(() => {})
+      let inAppDelivered = false
+      try {
+        inAppDelivered = (await notify(
+          profile.userId,
+          'ACADEMIC_RESEARCH',
+          `تذكير بتجديد اعتماد الباحث الأكاديمي (${daysLeft} يوماً متبقية)`,
+          `ينتهي اعتمادك السنوي كباحث أكاديمي بتاريخ ${profile.expiresAt.toISOString().slice(0, 10)}. يمكنك طلب التجديد مباشرة من تبويب الباحث الأكاديمي.`,
+          '/?view=dashboard&tab=researcher',
+        )) === true
+      } catch (err) {
+        console.warn('Researcher 30d renewal in-app notice failed:', err)
+      }
+      let emailDelivered = false
       if (profile.user.email) {
-        await mailer.emailResearcherRenewalReminder?.(profile.user.email, profile.fullName, profile.expiresAt, daysLeft).catch(() => {})
+        try {
+          emailDelivered = (await mailer.emailResearcherRenewalReminder?.(profile.user.email, profile.fullName, profile.expiresAt, daysLeft)) === true
+        } catch (err) {
+          console.warn('Researcher 30d renewal email failed:', err)
+        }
+      }
+      if (!inAppDelivered && !emailDelivered) {
+        await db.academicResearcherProfile.updateMany({
+          where: { id: profile.id, renewalReminder30dSentAt: claimAt },
+          data: { renewalReminder30dSentAt: null },
+        })
+        continue
       }
       sentRenewal30d += 1
     }
@@ -83,26 +102,44 @@ export async function GET(request: NextRequest) {
 
     for (const profile of due7d) {
       if (isAactTestEmail(profile.user.email)) continue
+      const claimAt = new Date()
       const claimed = await db.academicResearcherProfile.updateMany({
         where: { id: profile.id, renewalReminder7dSentAt: null },
-        data: { renewalReminder7dSentAt: now },
+        data: { renewalReminder7dSentAt: claimAt },
       })
       if (claimed.count === 0) continue
       const daysLeft = Math.max(1, Math.ceil((profile.expiresAt.getTime() - now.getTime()) / DAY_MS))
-      await notify(
-        profile.userId,
-        'ACADEMIC_RESEARCH',
-        `تنبيه أخير: ينتهي اعتماد الباحث الأكاديمي خلال ${daysLeft} أيام`,
-        `ينتهي اعتمادك السنوي بتاريخ ${profile.expiresAt.toISOString().slice(0, 10)}. جدّد الآن من تبويب الباحث الأكاديمي للاستمرار في رفع ونشر البحوث.`,
-        '/?view=dashboard&tab=researcher',
-      ).catch(() => {})
+      let inAppDelivered = false
+      try {
+        inAppDelivered = (await notify(
+          profile.userId,
+          'ACADEMIC_RESEARCH',
+          `تنبيه أخير: ينتهي اعتماد الباحث الأكاديمي خلال ${daysLeft} أيام`,
+          `ينتهي اعتمادك السنوي بتاريخ ${profile.expiresAt.toISOString().slice(0, 10)}. جدّد الآن من تبويب الباحث الأكاديمي للاستمرار في رفع ونشر البحوث.`,
+          '/?view=dashboard&tab=researcher',
+        )) === true
+      } catch (err) {
+        console.warn('Researcher 7d renewal in-app notice failed:', err)
+      }
+      let emailDelivered = false
       if (profile.user.email) {
-        await mailer.emailResearcherRenewalReminder?.(profile.user.email, profile.fullName, profile.expiresAt, daysLeft).catch(() => {})
+        try {
+          emailDelivered = (await mailer.emailResearcherRenewalReminder?.(profile.user.email, profile.fullName, profile.expiresAt, daysLeft)) === true
+        } catch (err) {
+          console.warn('Researcher 7d renewal email failed:', err)
+        }
+      }
+      if (!inAppDelivered && !emailDelivered) {
+        await db.academicResearcherProfile.updateMany({
+          where: { id: profile.id, renewalReminder7dSentAt: claimAt },
+          data: { renewalReminder7dSentAt: null },
+        })
+        continue
       }
       sentRenewal7d += 1
     }
 
-    // 2) تذكير المحكّمين قبل انتهاء مهلة التحكيم بـ 5 أيام
+    // 2) تذكير المحكّمين قبل انتهاء مهلة التحكيم بـ 5 أيام (إعادة المحاولة تظل ممكنة حتى ينجح الإرسال الفعلي)
     const dueReviewers = await db.academicResearchReviewAssignment.findMany({
       where: {
         status: 'PENDING',
@@ -119,19 +156,34 @@ export async function GET(request: NextRequest) {
 
     for (const assign of dueReviewers) {
       if (isAactTestEmail(assign.reviewer.email)) continue
+      const claimAt = new Date()
       const claimed = await db.academicResearchReviewAssignment.updateMany({
         where: { id: assign.id, status: 'PENDING', reminderSentAt: null },
-        data: { reminderSentAt: now },
+        data: { reminderSentAt: claimAt },
       })
       if (claimed.count === 0) continue
       const daysLeft = Math.max(1, Math.ceil((assign.expiresAt.getTime() - now.getTime()) / DAY_MS))
-      await mailer.emailResearchReviewerReminder?.({
-        to: assign.reviewer.email,
-        reviewerName: assign.reviewer.name,
-        paperTitle: assign.submission.title,
-        expiresAt: assign.expiresAt,
-        daysLeft,
-      }).catch(() => {})
+      let delivered = false
+      try {
+        delivered = (await mailer.emailResearchReviewerReminder?.({
+          to: assign.reviewer.email,
+          reviewerName: assign.reviewer.name,
+          paperTitle: assign.submission.title,
+          expiresAt: assign.expiresAt,
+          daysLeft,
+        })) === true
+      } catch (err) {
+        console.warn('Research reviewer reminder email failed:', err)
+        delivered = false
+      }
+      if (!delivered) {
+        await db.academicResearchReviewAssignment.updateMany({
+          where: { id: assign.id, reminderSentAt: claimAt },
+          data: { reminderSentAt: null },
+        })
+        failedReviewerReminders += 1
+        continue
+      }
       sentReviewerReminders += 1
     }
 
@@ -153,22 +205,38 @@ export async function GET(request: NextRequest) {
     if (overdueAssignments.length > 0) {
       const admins = await db.user.findMany({ where: { role: 'ADMIN', status: 'ACTIVE' }, select: { id: true, email: true } })
       const realAdmins = admins.filter((a) => !isAactTestEmail(a.email))
-      for (const assign of overdueAssignments) {
-        const claimed = await db.academicResearchReviewAssignment.updateMany({
-          where: { id: assign.id, status: 'PENDING', overdueNotifiedAt: null },
-          data: { overdueNotifiedAt: now },
-        })
-        if (claimed.count === 0) continue
-        for (const admin of realAdmins) {
-          await notify(
-            admin.id,
-            'ACADEMIC_RESEARCH',
-            'تنبيه: تأخر محكّم عن موعد تسليم التحكيم',
-            `انتهت مهلة تحكيم المحكّم ${assign.reviewer.name} للبحث «${assign.submission.title}» (النسخة #${assign.submissionRevision}). يمكنك سحب الدعوة أو تعيين محكّم بديل من تبويب البحوث الأكاديمية.`,
-            '/?view=admin&tab=academic-research',
-          ).catch(() => {})
+      if (realAdmins.length > 0) {
+        for (const assign of overdueAssignments) {
+          const claimAt = new Date()
+          const claimed = await db.academicResearchReviewAssignment.updateMany({
+            where: { id: assign.id, status: 'PENDING', overdueNotifiedAt: null },
+            data: { overdueNotifiedAt: claimAt },
+          })
+          if (claimed.count === 0) continue
+          let deliveredAdmins = 0
+          for (const admin of realAdmins) {
+            try {
+              const ok = await notify(
+                admin.id,
+                'ACADEMIC_RESEARCH',
+                'تنبيه: تأخر محكّم عن موعد تسليم التحكيم',
+                `انتهت مهلة تحكيم المحكّم ${assign.reviewer.name} للبحث «${assign.submission.title}» (النسخة #${assign.submissionRevision}). يمكنك سحب الدعوة أو تعيين محكّم بديل من تبويب البحوث الأكاديمية.`,
+                '/?view=admin&tab=academic-research',
+              )
+              if (ok === true) deliveredAdmins += 1
+            } catch (err) {
+              console.warn('Research overdue admin notice failed:', err)
+            }
+          }
+          if (deliveredAdmins === 0) {
+            await db.academicResearchReviewAssignment.updateMany({
+              where: { id: assign.id, overdueNotifiedAt: claimAt },
+              data: { overdueNotifiedAt: null },
+            })
+            continue
+          }
+          sentOverdueAlerts += 1
         }
-        sentOverdueAlerts += 1
       }
     }
 
@@ -177,6 +245,7 @@ export async function GET(request: NextRequest) {
       sentRenewal30d,
       sentRenewal7d,
       sentReviewerReminders,
+      failedReviewerReminders,
       sentOverdueAlerts,
     })
   } catch (error) {

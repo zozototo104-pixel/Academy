@@ -64,6 +64,8 @@ mock.module('@/lib/mailer', () => ({
     return true
   },
   emailResearchReviewerReminder: async (input: { to: string; paperTitle: string }) => {
+    if (reviewerReminderFailureMode === 'FALSE') return false
+    if (reviewerReminderFailureMode === 'THROW') throw new Error('SMTP_TEMPORARY_FAILURE')
     sentEmails.push({ to: input.to, event: 'RESEARCH_REVIEWER_REMINDER', subject: input.paperTitle })
     return true
   },
@@ -73,10 +75,13 @@ mock.module('@/lib/mailer', () => ({
   },
 }))
 
+let reviewerReminderFailureMode: 'OK' | 'FALSE' | 'THROW' = 'OK'
+
 const {
   ACADEMIC_RESEARCHER_SLUG,
   ensureAcademicResearcherProgram,
   getAcademicResearchRules,
+  renewAcademicResearcherAfterPayment,
   validateAcademicResearchFile,
 } = await import('../../src/lib/academic-research')
 const { markInvoicePaid } = await import('../../src/lib/settle-payment')
@@ -150,6 +155,10 @@ afterAll(async () => {
   await raw.scholarshipGrantOperation.deleteMany({ where: { definitionId: { in: createdPolicyIds } } }).catch(() => {})
   await raw.scholarshipDefinition.deleteMany({ where: { id: { in: createdPolicyIds } } }).catch(() => {})
   await raw.paymentWaiverCode.deleteMany({ where: { payment: { userId: { in: userIds } } } }).catch(() => {})
+  const userPayments = await raw.payment.findMany({ where: { userId: { in: userIds } }, select: { id: true } }).catch(() => [])
+  if (userPayments.length) {
+    await raw.setting.deleteMany({ where: { key: { in: userPayments.map((p) => `RESEARCHER_RENEWAL_CONSUMED:${p.id}`) } } }).catch(() => {})
+  }
   await raw.payment.deleteMany({ where: { userId: { in: userIds } } }).catch(() => {})
   await raw.certificate.deleteMany({ where: { userId: { in: userIds } } }).catch(() => {})
   await raw.admissionApplication.deleteMany({ where: { userId: { in: userIds } } }).catch(() => {})
@@ -891,7 +900,7 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
           status: 'IN_REVIEW',
         },
       })
-      await raw.academicResearchReviewAssignment.create({
+      const reminderAssign = await raw.academicResearchReviewAssignment.create({
         data: {
           submissionId: reminderSub.id,
           reviewerId: leadReviewer.id,
@@ -902,15 +911,44 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
         },
       })
 
+      // 8a. When reviewer email returns false, reminderSentAt MUST stay null & count MUST stay 0 (retryable!)
+      reviewerReminderFailureMode = 'FALSE'
+      const cronFailFalse = await remindersCronRoute.GET(
+        jsonReq('/api/cron/academic-research-reminders', 'GET', undefined, { authorization: 'Bearer test-research-cron-secret' }),
+      )
+      expect(cronFailFalse.status).toBe(200)
+      const cronFailFalseJson = await cronFailFalse.json()
+      expect(cronFailFalseJson.sentRenewal30d).toBeGreaterThanOrEqual(1)
+      expect(cronFailFalseJson.sentReviewerReminders).toBe(0)
+      expect(cronFailFalseJson.failedReviewerReminders).toBeGreaterThanOrEqual(1)
+      const afterFalseAssign = await raw.academicResearchReviewAssignment.findUnique({ where: { id: reminderAssign.id } })
+      expect(afterFalseAssign!.reminderSentAt).toBeNull()
+
+      // 8b. When reviewer email throws an SMTP error, reminderSentAt MUST STILL stay null & remain retryable!
+      reviewerReminderFailureMode = 'THROW'
+      const cronFailThrow = await remindersCronRoute.GET(
+        jsonReq('/api/cron/academic-research-reminders', 'GET', undefined, { authorization: 'Bearer test-research-cron-secret' }),
+      )
+      expect(cronFailThrow.status).toBe(200)
+      const cronFailThrowJson = await cronFailThrow.json()
+      expect(cronFailThrowJson.sentReviewerReminders).toBe(0)
+      expect(cronFailThrowJson.failedReviewerReminders).toBeGreaterThanOrEqual(1)
+      const afterThrowAssign = await raw.academicResearchReviewAssignment.findUnique({ where: { id: reminderAssign.id } })
+      expect(afterThrowAssign!.reminderSentAt).toBeNull()
+
+      // 8c. Once mail delivery recovers, the next cron run succeeds and persists reminderSentAt
+      reviewerReminderFailureMode = 'OK'
       const cronRun1 = await remindersCronRoute.GET(
         jsonReq('/api/cron/academic-research-reminders', 'GET', undefined, { authorization: 'Bearer test-research-cron-secret' }),
       )
       expect(cronRun1.status).toBe(200)
       const cronJson1 = await cronRun1.json()
-      expect(cronJson1.sentRenewal30d).toBeGreaterThanOrEqual(1)
       expect(cronJson1.sentReviewerReminders).toBeGreaterThanOrEqual(1)
+      expect(cronJson1.failedReviewerReminders).toBe(0)
+      const afterOkAssign = await raw.academicResearchReviewAssignment.findUnique({ where: { id: reminderAssign.id } })
+      expect(afterOkAssign!.reminderSentAt).not.toBeNull()
 
-      // Idempotent second run sends 0 duplicates for the same records!
+      // Idempotent subsequent run sends 0 duplicates for the same records!
       const cronRun2 = await remindersCronRoute.GET(
         jsonReq('/api/cron/academic-research-reminders', 'GET', undefined, { authorization: 'Bearer test-research-cron-secret' }),
       )
@@ -919,11 +957,12 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
       expect(cronJson2.sentRenewal30d).toBe(0)
       expect(cronJson2.sentReviewerReminders).toBe(0)
     } finally {
+      reviewerReminderFailureMode = 'OK'
       if (oldCronSecret === undefined) delete process.env.CRON_SECRET
       else process.env.CRON_SECRET = oldCronSecret
     }
 
-    // 9. Self-service annual renewal (REQUEST_RENEWAL) + idempotent reuse + settlement extends +12 months
+    // 9. Self-service annual renewal (REQUEST_RENEWAL) + idempotent reuse + atomic single-use concurrency guard
     actor = researcherB
     const renewReq1 = await myResearchRoute.POST(jsonReq('/api/my/academic-research', 'POST', { action: 'REQUEST_RENEWAL' }))
     expect(renewReq1.status).toBe(201)
@@ -937,12 +976,35 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     expect(renewJson2.reused).toBe(true)
     expect(renewJson2.invoice.id).toBe(renewJson1.invoice.id)
 
-    // Settle renewal invoice -> automatically extends expiresAt by +12 months & clears reminder flags!
-    const paidRenewal = await markInvoicePaid(renewJson1.invoice.invoiceNo, 'STRIPE', { actor: adminUser })
-    expect(paidRenewal.ok).toBe(true)
+    // Pre-mark PAID and fire TWO concurrent renewAcademicResearcherAfterPayment calls on the exact same invoice!
+    // Atomic DB claim inside tx MUST guarantee +12 months ONCE (never +24 months!).
+    const expiryBeforeRenewal = (await raw.academicResearcherProfile.findUnique({ where: { userId: researcherB.id } }))!.expiresAt
+    await raw.payment.update({
+      where: { id: renewJson1.invoice.id },
+      data: { status: 'PAID', paidAt: new Date(), method: 'STRIPE' },
+    })
+    await Promise.all([
+      renewAcademicResearcherAfterPayment(raw, renewJson1.invoice.id, adminUser),
+      renewAcademicResearcherAfterPayment(raw, renewJson1.invoice.id, adminUser),
+    ])
+
     const renewedProfileB = await raw.academicResearcherProfile.findUnique({ where: { userId: researcherB.id } })
-    expect(renewedProfileB!.expiresAt.getTime()).toBeGreaterThan(Date.now() + 330 * 24 * 3600 * 1000)
+    const extendedDays = (renewedProfileB!.expiresAt.getTime() - expiryBeforeRenewal.getTime()) / (24 * 3600 * 1000)
+    expect(extendedDays).toBeGreaterThanOrEqual(360)
+    expect(extendedDays).toBeLessThanOrEqual(370) // Strictly 1 year (+12 months), NEVER 2 years!
     expect(renewedProfileB!.renewalReminder30dSentAt).toBeNull()
     expect(sentEmails.some((e) => e.to === researcherB.email && e.event === 'RESEARCHER_RENEWED')).toBe(true)
+
+    // Even if audit logs were absent and markInvoicePaid / renewal is invoked again, Setting PK blocks a second extension!
+    const claimRow = await raw.setting.findUnique({ where: { key: `RESEARCHER_RENEWAL_CONSUMED:${renewJson1.invoice.id}` } })
+    expect(claimRow).not.toBeNull()
+    await renewAcademicResearcherAfterPayment(raw, renewJson1.invoice.id, adminUser)
+    const afterThirdCall = await raw.academicResearcherProfile.findUnique({ where: { userId: researcherB.id } })
+    expect(afterThirdCall!.expiresAt.getTime()).toBe(renewedProfileB!.expiresAt.getTime())
+
+    const paidRenewal = await markInvoicePaid(renewJson1.invoice.invoiceNo, 'STRIPE', { actor: adminUser })
+    expect(paidRenewal.ok).toBe(true)
+    const afterMarkPaid = await raw.academicResearcherProfile.findUnique({ where: { userId: researcherB.id } })
+    expect(afterMarkPaid!.expiresAt.getTime()).toBe(renewedProfileB!.expiresAt.getTime())
   })
 })

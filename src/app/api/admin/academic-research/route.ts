@@ -321,7 +321,15 @@ export async function POST(req: NextRequest) {
       const updated = await db.$transaction(async (tx) => {
         const res = await tx.academicResearcherProfile.update({
           where: { id: profile.id },
-          data: { status: 'ACTIVE', expiresAt: nextExpiry, revokedAt: null, revokedReason: null, revokedById: null },
+          data: {
+            status: 'ACTIVE',
+            expiresAt: nextExpiry,
+            renewalReminder30dSentAt: null,
+            renewalReminder7dSentAt: null,
+            revokedAt: null,
+            revokedReason: null,
+            revokedById: null,
+          },
         })
         if (profile.certificateId) {
           await tx.certificate.update({
