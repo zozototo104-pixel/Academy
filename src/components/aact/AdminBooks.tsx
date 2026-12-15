@@ -3092,6 +3092,11 @@ export function AdminBooksTab() {
         delete bookReadRetryRef.current[bookId]
         setBookReadRetryCounts((previous) => ({ ...previous, [bookId]: 0 }))
         toast({ title: 'تم طلب إيقاف المهمة', description: 'لن تبدأ خطوات جديدة بعد انتهاء الطلب الجاري. التقدم والمعرفة المحفوظان لن يُحذفا.' })
+      } else if (response.job.status === 'PAUSED') {
+        const retry = response.job.retryAt && new Date(response.job.retryAt)
+        toast(response.manuallyStopped || !retry
+          ? { title: 'المهمة ما زالت موقوفة', description: 'حدّث حالة الكتاب قبل الاستكمال.' }
+          : { title: 'لم يحن موعد الاستكمال بعد', description: `ستستأنف القراءة تلقائيًا من آخر موضع محفوظ بعد ${retry.toLocaleString('ar')}.` })
       } else {
         delete bookReadRetryRef.current[bookId]
         setBookReadRetryCounts((previous) => ({ ...previous, [bookId]: 0 }))
