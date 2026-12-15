@@ -29,6 +29,7 @@ mock.module('@/lib/book-outline', () => ({
 mock.module('@/lib/book-read-job-control', () => ({
   BOOK_READ_RETRY_MS: 60_000,
   BOOK_READ_TRANSIENT_RETRY_MS: 30_000,
+  bookModelRetryAt: () => null,
   canRunBookReadJob: () => true,
   claimBookReadLock: async () => true,
   releaseBookReadLock: async () => undefined,
