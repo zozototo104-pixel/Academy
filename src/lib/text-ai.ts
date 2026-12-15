@@ -4936,10 +4936,10 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         const autoKeyModel = (autoResolution.autoOverride || effectiveOpts.skipAutoSelection) && providerKeys(s, provider).length > 1
           ? `auto-subscription:${keyHashForRateLimit(currentKey)}:${model}` : undefined
         const persistedModelCooldown = persistentModelCooldown(persistentCooldowns, provider, keyIndex, model)
-          || (autoKeyModel && persistentModelCooldown(persistentCooldowns, provider, keyIndex, autoKeyModel))
+          || (autoKeyModel ? persistentModelCooldown(persistentCooldowns, provider, keyIndex, autoKeyModel) : undefined)
         const memoryKeyCooldown = activeMemoryCooldown(provider, currentKey)
         const memoryModelCooldown = activeMemoryModelCooldown(provider, currentKey, model)
-          || (autoKeyModel && activeMemoryModelCooldown(provider, currentKey, autoKeyModel))
+          || (autoKeyModel ? activeMemoryModelCooldown(provider, currentKey, autoKeyModel) : undefined)
         if (isPersistentNoBalance(persistentCooldowns, provider, keyIndex)) {
           noteNoCandidate(provider, model, 'NO_BALANCE')
           noteSkip(provider, model, 'NO_BALANCE')
