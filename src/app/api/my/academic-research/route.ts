@@ -558,6 +558,27 @@ export async function POST(req: NextRequest) {
       const validFile = validateAcademicResearchFile(file.name, file.type, buffer)
       if (!validFile.ok) return NextResponse.json({ error: validFile.error }, { status: 400 })
 
+      // Same server rule as a rejected paper's resubmission: a revision must
+      // be different bytes from the file currently on the submission, not
+      // the identical manuscript sent again under a new name. Checked
+      // before storing anything, so a refusal leaves no orphan file; the
+      // row lock below re-checks that this is still the current file.
+      const sha256 = (value: Buffer) => createHash('sha256').update(value).digest('hex')
+      const currentRead = await readStoredFile({
+        provider: existing.storageProvider,
+        key: existing.fileKey,
+        mimeType: existing.mimeType,
+      }).catch(() => null)
+      if (!currentRead) {
+        return NextResponse.json({ error: 'تعذر قراءة ملف البحث الحالي للتحقق من اختلاف النسخة المعدّلة؛ تواصل مع الإدارة.' }, { status: 409 })
+      }
+      if (sha256(currentRead.buffer) === sha256(buffer)) {
+        return NextResponse.json({
+          error: 'هذا هو ملف البحث الحالي نفسه حرفياً؛ طبّق التعديلات المطلوبة على الملف ثم ارفع النسخة المعدّلة.',
+          code: 'RESEARCH_REVISION_SAME_FILE',
+        }, { status: 400 })
+      }
+
       const stored = await storeFileBuffer({
         buffer,
         fileName: validFile.safeName,
@@ -568,7 +589,7 @@ export async function POST(req: NextRequest) {
       const updated = await db.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT id FROM "AcademicResearchSubmission" WHERE id = ${existing.id} FOR UPDATE`
         const fresh = await tx.academicResearchSubmission.findUnique({ where: { id: existing.id } })
-        if (!fresh || fresh.userId !== user.id || fresh.status !== 'REVISIONS_REQUIRED') {
+        if (!fresh || fresh.userId !== user.id || fresh.status !== 'REVISIONS_REQUIRED' || fresh.fileKey !== existing.fileKey) {
           return null
         }
         const nextRev = fresh.revisionNumber + 1
@@ -601,6 +622,7 @@ export async function POST(req: NextRequest) {
         })
       })
       if (!updated) {
+        await deleteStoredFile(stored.key).catch(() => false)
         return NextResponse.json({ error: 'تغيّرت حالة البحث قبل حفظ النسخة المعدّلة' }, { status: 409 })
       }
       const admins = await db.user.findMany({ where: { role: 'ADMIN' }, select: { id: true } })

@@ -88,10 +88,18 @@ export async function GET(req: NextRequest, ctx: RouteContext) {
     }
 
     if (downloadMode === '1') {
-      const targetFileKey = assignment.reviewedFileKey || assignment.submission.fileKey
+      // Only the version this assignment is bound to, and only while it is
+      // still the submission's current file: the assignment stores the old
+      // file key but no old name/type/provider, so serving that manuscript
+      // after a newer revision would label it with the new version's data
+      // (an old PDF as a new DOCX). A completed reviewer keeps the
+      // appreciation certificate above, not a mislabelled manuscript.
+      if (!matchesCurrentVersion) {
+        return NextResponse.json({ error: 'تم رفع نسخة أحدث من البحث؛ ملف النسخة التي حكّمتها لم يعد متاحاً للتنزيل عبر هذا الرابط، وشهادة الشكر تبقى متاحة إن رفعتها الإدارة' }, { status: 410 })
+      }
       const stored = await readStoredFile({
         provider: assignment.submission.storageProvider,
-        key: targetFileKey,
+        key: assignment.submission.fileKey,
         mimeType: assignment.submission.mimeType,
       })
       if (!stored) return NextResponse.json({ error: 'تعذر قراءة ملف البحث من التخزين' }, { status: 404 })

@@ -615,6 +615,19 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     expect((await pubAwaitingRev.json()).code).toBe('AWAITING_REVISION')
 
     actor = researcherA
+    // The identical current manuscript is not a revision, even renamed:
+    // refused by SHA-256 on the server and the paper stays awaiting revision.
+    const fdSameRevise = new FormData()
+    fdSameRevise.append('action', 'REVISE_SUBMISSION')
+    fdSameRevise.append('submissionId', peerJson.submission.id)
+    fdSameRevise.append('file', new File([makeFakePdf('AI Governance Paper')], 'renamed-same.pdf', { type: 'application/pdf' }))
+    const sameReviseRes = await myResearchRoute.POST(new NextRequest('http://localhost/api/my/academic-research', { method: 'POST', body: fdSameRevise }))
+    expect(sameReviseRes.status).toBe(400)
+    expect((await sameReviseRes.json()).code).toBe('RESEARCH_REVISION_SAME_FILE')
+    const stillAwaiting = await raw.academicResearchSubmission.findUnique({ where: { id: peerJson.submission.id } })
+    expect(stillAwaiting!.status).toBe('REVISIONS_REQUIRED')
+    expect(stillAwaiting!.revisionNumber).toBe(1)
+
     const fdRevise = new FormData()
     fdRevise.append('action', 'REVISE_SUBMISSION')
     fdRevise.append('submissionId', peerJson.submission.id)
@@ -636,6 +649,24 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     )
     expect(stalePost.status).toBe(410)
 
+    // Reviewer 1 COMPLETED v1: after v2 exists their link must not serve the
+    // old manuscript under the new version's name/type (the assignment keeps
+    // no old file metadata), while their appreciation certificate stays.
+    const completedOldDl = await reviewRoute.GET(jsonReq(`/api/research-review/${rawToken}?download=1`), { params: Promise.resolve({ token: rawToken }) })
+    expect(completedOldDl.status).toBe(410)
+    actor = adminUser
+    const fdOldCert = new FormData()
+    fdOldCert.append('kind', 'REVIEWER_CERT')
+    fdOldCert.append('id', assign1.id)
+    fdOldCert.append('file', new File([makeFakePdf('AACT Reviewer Appreciation v1')], 'appreciation-v1.pdf', { type: 'application/pdf' }))
+    const uploadOldCert = await adminResearchFilesRoute.POST(
+      new NextRequest('http://localhost/api/admin/academic-research/files', { method: 'POST', body: fdOldCert }),
+    )
+    expect(uploadOldCert.status).toBe(200)
+    const completedCertDl = await reviewRoute.GET(jsonReq(`/api/research-review/${rawToken}?download=appreciation`), { params: Promise.resolve({ token: rawToken }) })
+    expect(completedCertDl.status).toBe(200)
+    expect(completedCertDl.headers.get('content-type')).toBe('application/pdf')
+
     // Publishing v2 before assigning & completing review for v2 MUST fail (409)
     actor = adminUser
     const pubV2Unreviewed = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
@@ -655,6 +686,13 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     const assignV2Json = await assignV2Res.json()
     expect(assignV2Json.assignments[0].submissionRevision).toBe(2)
     const v2Token = assignV2Json.assignments[0].reviewPath.split('/').pop()!
+
+    // A PENDING assignment for the current version still downloads it, with
+    // that same version's own name and type.
+    const v2PendingDl = await reviewRoute.GET(jsonReq(`/api/research-review/${v2Token}?download=1`), { params: Promise.resolve({ token: v2Token }) })
+    expect(v2PendingDl.status).toBe(200)
+    expect(v2PendingDl.headers.get('content-type')).toBe('application/pdf')
+    expect(v2PendingDl.headers.get('content-disposition')).toContain('ai-gov-v2.pdf')
 
     const revV2Post = await reviewRoute.POST(
       jsonReq(`/api/research-review/${v2Token}`, 'POST', {
