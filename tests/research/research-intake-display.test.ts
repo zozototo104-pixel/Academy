@@ -34,6 +34,11 @@ test('public researcher surfaces follow the intake approval gate', () => {
   // button; once researchIntakeOpen is true the card's own cta returns.
   const home = read('src/components/aact/HomeView.tsx')
   expect(home).toContain("s.slug === 'academic-researcher-accreditation'")
+  expect(home).toContain('setPrograms(closeCachedResearchIntake)')
+  expect(home).toContain('setPrograms(closeCachedResearchIntake(cachedList))')
+  expect(home).toContain('{ ...program, researchIntakeOpen: false }')
+  expect(home).toContain('setPrograms(list)')
+  expect(home).not.toContain('setPrograms(cachedList)')
   expect(home).toContain("programs.find((p) => p.slug === s.slug)?.researchIntakeOpen !== true")
   expect(home).toContain('disabled={researchIntakeClosed}')
   expect(home).toContain("researchIntakeClosed ? 'التقديم مغلق حتى اعتماد الإدارة' : s.cta")
