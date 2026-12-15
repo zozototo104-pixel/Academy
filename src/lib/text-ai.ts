@@ -4037,8 +4037,9 @@ export function __testNvidiaCompatSmartFilterSmokeForTests(): { models: string[]
   return { models, firstWindow, secondWindow, repairedJson: repaired.text }
 }
 
-async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts): Promise<{ text: string; jsonOk?: boolean; retriedJson?: boolean }> {
-  const first = await callProvider(provider, s, key, model, opts)
+async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean): Promise<{ text: string; jsonOk?: boolean; retriedJson?: boolean } | null> {
+  const first = await callWithBudget(provider, s, key, model, opts, paid)
+  if (first === null) return null
   if (!opts.json) return { text: first }
   if (opts.geminiResponseJsonSchema) {
     // Do not extract objects from arrays, repair broken structure or rewrite
@@ -4055,7 +4056,7 @@ async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Setting
   const repaired = tryRepairJsonText(first)
   if (repaired.ok) return { text: repaired.text, jsonOk: true }
 
-  const retry = await callProvider(provider, s, key, model, {
+  const retry = await callWithBudget(provider, s, key, model, {
     ...opts,
     ...(provider === 'APINEX' && opts.taskType === 'BOOK_ENRICH' ? { apinexPromptOnlyJson: true } : {}),
     system: `${opts.system}\n\nإعادة إلزامية: الرد السابق لم يكن JSON صالحاً. أعد JSON فقط بدون أي نص تمهيدي أو Markdown أو شرح.`,
@@ -4064,7 +4065,8 @@ async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Setting
       { role: 'model', text: first.slice(0, 2000) },
       { role: 'user', text: 'أعد نفس المطلوب بصيغة JSON صالحة فقط، بدون أي نص خارج JSON.' },
     ],
-  })
+  }, paid)
+  if (retry === null) return null
   const repairedRetry = tryRepairJsonText(retry)
   if (repairedRetry.ok) return { text: repairedRetry.text, jsonOk: true, retriedJson: true }
   const error: any = new Error('INVALID_JSON_RESPONSE')
@@ -4384,13 +4386,71 @@ async function paidBudgetAvailable(s: Settings, estimatedCost: number, autoPaid 
   }
 }
 
-async function recordPaidSpend(s: Settings, estimatedCost: number, autoPaid = false): Promise<void> {
-  if ((!autoPaid && s.openaiCompatTier !== 'PAID') || estimatedCost <= 0) return
+// One transaction takes day then month in fixed order. PostgreSQL evaluates
+// the conflict predicate against the locked row, including concurrent commits.
+// Never hold a transaction open while waiting for the provider.
+async function adjustPaidSpend(s: Settings, date: string, amount: number): Promise<boolean> {
+  const counters: [string, number][] = [
+    [`AI_PAID_SPEND:DAY:${date}`, s.paidDailyLimitUsd],
+    [`AI_PAID_SPEND:MONTH:${date.slice(0, 7)}`, s.paidMonthlyLimitUsd],
+  ]
   try {
-    await settingStore().increment?.(`AI_PAID_SPEND:DAY:${utcDateKey()}`, estimatedCost)
-    await settingStore().increment?.(`AI_PAID_SPEND:MONTH:${utcMonthKey()}`, estimatedCost)
-  } catch {
-    // Paid spend accounting is best-effort and must not fail a successful AI response.
+    const store = injectedStore
+    if (store) {
+      // In-memory test stores expose atomic increments instead of SQL.
+      if (!store.increment) return false
+      const changed: string[] = []
+      for (const [key, limit] of counters) {
+        const total = await store.increment(key, amount)
+        changed.push(key)
+        if (amount > 0 && limit > 0 && total > limit) {
+          for (const item of changed) await store.increment(item, -amount)
+          return false
+        }
+      }
+      return true
+    }
+    if (!hasDatabaseUrl()) return false
+    await db.$transaction(async tx => {
+      for (const [key, limit] of counters) {
+        if (amount > 0 && limit > 0 && amount > limit) throw new Error('AI_PAID_LIMIT')
+        if (amount < 0) {
+          // Never recreate a missing counter as a negative credit.
+          const released = await tx.$executeRaw`
+            UPDATE "Setting" SET "value" = ("value"::numeric + ${String(amount)}::numeric)::text, "updatedAt" = NOW()
+            WHERE "key" = ${key} AND "value"::numeric >= ${String(-amount)}::numeric
+          `
+          if (released !== 1) throw new Error('AI_PAID_RELEASE')
+          continue
+        }
+        const changed = await tx.$executeRaw`
+          INSERT INTO "Setting" ("key", "value", "updatedAt")
+          VALUES (${key}, ${String(amount)}, NOW())
+          ON CONFLICT ("key") DO UPDATE SET
+            "value" = (COALESCE(NULLIF("Setting"."value", ''), '0')::numeric + EXCLUDED."value"::numeric)::text,
+            "updatedAt" = NOW()
+          WHERE ${String(limit)}::numeric = 0 OR
+            COALESCE(NULLIF("Setting"."value", ''), '0')::numeric + EXCLUDED."value"::numeric <= ${String(limit)}::numeric
+        `
+        if (changed !== 1) throw new Error('AI_PAID_LIMIT')
+      }
+    })
+    return true
+  } catch { return false }
+}
+
+async function callWithBudget(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean) {
+  if (!paid) return callProvider(provider, s, key, model, opts)
+  const date = utcDateKey()
+  const amount = estimatedPaidCostUsd(opts)
+  if (s.paidUsageMode === 'off' || !Number.isFinite(amount) || !(await adjustPaidSpend(s, date, amount))) return null
+  try {
+    return await callProvider(provider, s, key, model, opts)
+  } catch (error) {
+    // Explicit rejections did not generate output. Keep the reservation on
+    // ambiguous timeouts or lost responses, and on later validation errors.
+    if ([401, 402, 403, 429].includes(statusFromError(error) || 0)) await adjustPaidSpend(s, date, -amount)
+    throw error
   }
 }
 
@@ -4853,7 +4913,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     }
     if (isVerifierCall(effectiveOpts) && candidateModels.length > 0 && models.length === 0) onlySameFamilyModelsExcluded = true
     if (!models.length) noteSkip(provider, '-', candidateModels.length ? 'ALL_MODELS_SKIPPED' : 'NO_MODELS')
-    for (const model of models) {
+    modelLoop: for (const model of models) {
       if (skipModelsThisRequest.has(`${provider}:${model}`)) continue
       if (isPersistentModelDead(persistentCooldowns, provider, model)) {
         noteNoCandidate(provider, model, 'MODEL_DEAD')
@@ -4873,9 +4933,13 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         const currentKey = stickyKeyQueue ? (stickyKeyQueue.shift() || key) : key
         const keyIndex = Math.max(1, providerKeys(s, provider).indexOf(currentKey) + 1)
         const persistedKeyCooldown = persistentKeyCooldown(persistentCooldowns, provider, keyIndex)
+        const autoKeyModel = (autoResolution.autoOverride || effectiveOpts.skipAutoSelection) && providerKeys(s, provider).length > 1
+          ? `auto-subscription:${keyHashForRateLimit(currentKey)}:${model}` : undefined
         const persistedModelCooldown = persistentModelCooldown(persistentCooldowns, provider, keyIndex, model)
+          || (autoKeyModel && persistentModelCooldown(persistentCooldowns, provider, keyIndex, autoKeyModel))
         const memoryKeyCooldown = activeMemoryCooldown(provider, currentKey)
         const memoryModelCooldown = activeMemoryModelCooldown(provider, currentKey, model)
+          || (autoKeyModel && activeMemoryModelCooldown(provider, currentKey, autoKeyModel))
         if (isPersistentNoBalance(persistentCooldowns, provider, keyIndex)) {
           noteNoCandidate(provider, model, 'NO_BALANCE')
           noteSkip(provider, model, 'NO_BALANCE')
@@ -4907,7 +4971,12 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         }
         const started = Date.now()
         try {
-          const providerResult = await callProviderWithJsonRepair(provider, s, currentKey, model, effectiveOpts)
+          const providerResult = await callProviderWithJsonRepair(provider, s, currentKey, model, effectiveOpts, paidCall)
+          if (!providerResult) {
+            paidAvailable = false
+            noteNoCandidate(provider, model, 'NO_BALANCE')
+            break modelLoop
+          }
           const text = providerResult.text
           effectiveOpts.validate?.(text, { provider, model, ...(provider === 'ALBORIHI' && allowAlborihiCrossFamilyVerifier ? { family: alborihiModelFamily(s, model) } : {}) })
           const at = new Date().toISOString()
@@ -4929,7 +4998,6 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             inputTokens: estimatedInputTokens,
             outputText: text,
           })
-          if (paidCall) await recordPaidSpend(s, estimatedPaidCost, autoPaid)
           if (autoResolution.autoOverride) {
             await saveVerdict(settingStore(), { provider, model }, verdict('READY', 'task'))
             const reason = attempts.length > 1 ? 'fallback' :
@@ -4974,6 +5042,10 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           // below (a rejection message may mention "timeout" without the
           // failure being a timeout), so this runs before it.
           const autoFailure = classifyAutoFailure(e, status)
+          // Paid credit exhaustion does not imply a free sibling needs credit.
+          const autoState = autoResolution.autoOverride || effectiveOpts.skipAutoSelection
+            ? (status !== 401 && isExplicitKeyBalanceExhaustion(msg) ? 'PAYMENT_REQUIRED' : failureState(status, msg))
+            : undefined
           if (autoResolution.autoOverride) {
             // Record only classified failure metadata, never prompts or keys.
             // This best-effort insert must not delay the next candidate.
@@ -4983,7 +5055,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
                 purpose: effectiveOpts.purpose || 'CHAT',
                 taskType: effectiveOpts.taskType || null,
                 failureKind: autoFailure.failureKind,
-                cooldownScope: autoFailure.cooldownScope,
+                cooldownScope: autoState === 'PAYMENT_REQUIRED' ? 'MODEL' : autoFailure.cooldownScope,
                 detail: { status: status || null, errorCode: autoFailure.errorCode },
               } }).catch(() => {})
             } catch { /* optional telemetry must never block failover */ }
@@ -4993,16 +5065,19 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             break
           }
           if (autoResolution.autoOverride || effectiveOpts.skipAutoSelection) {
-            const state = failureState(status, msg)
+            const state = autoState
             if (state && autoResolution.autoOverride) {
               const retry = state === 'QUOTA' ? rateLimitCooldownMinutes(e, msg, model) * 60_000 : undefined
               failedReadiness = verdict(state, 'task', Date.now(), retry)
             }
             // A provider can return 403 for an upgrade. Never cool the whole
             // key for a model subscription; allow a sibling immediately.
-            if (state === 'PAYMENT_REQUIRED' && !isExplicitKeyBalanceExhaustion(msg)) {
-              skipModelsThisRequest.add(`${provider}:${model}`)
-              break
+            if (state === 'PAYMENT_REQUIRED') {
+              if (autoKeyModel) {
+                markModelCooldown(provider, currentKey, autoKeyModel, state, 360, status)
+                await markPersistentCooldown(provider, keyIndex, autoKeyModel, state, status, 360)
+              }
+              continue
             }
           }
           // Step 5 — PROVIDER_DOWN: repeated 5xx / network / DNS errors

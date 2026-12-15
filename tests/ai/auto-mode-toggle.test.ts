@@ -699,3 +699,98 @@ describe('automatic readiness is enforced before calling a provider', () => {
     expect(calls.map(c => c.model)).toEqual([first.model])
   })
 })
+
+describe('automatic multi-key and paid admission', () => {
+  const model = 'llama-3.3-70b-versatile'
+  const request = { system: 'test', history: [{ role: 'user' as const, text: 'hi' }], purpose: 'CHAT' as const, maxOutputTokens: 100 }
+  function setup() {
+    configureTwoProviders()
+    values.set('AI_AUTO_MODE_ENABLED', '1')
+    values.set('AI_PAID_USAGE_MODE', 'last_resort')
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider: 'GROQ', model, costTier: 'paid', score: 1 }]))
+    values.set('AI_PAID_DAILY_LIMIT_USD', '0.002')
+  }
+
+  for (const status of [402, 403]) test('subscription refusal tries another key on the same model ' + status, async () => {
+    setup()
+    process.env.GROQ_API_KEY = 'gsk-test-one,gsk-test-two'
+    const calls: string[] = []
+    globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
+      const key = new Headers(init?.headers).get('authorization') || ''
+      calls.push(key)
+      if (key.endsWith('one')) return jsonResponse({ error: { message: 'model requires a subscription' } }, status)
+      return jsonResponse({ choices: [{ message: { content: '{"ok":true}' } }] })
+    }) as any
+    await textAi.textAiCompleteJson(request)
+    expect(calls).toEqual(['Bearer gsk-test-one', 'Bearer gsk-test-two'])
+    expect(JSON.parse(values.get('AI_AUTO_READINESS:GROQ:' + model) || '{}').state).toBe('READY')
+    expect([...values].filter(([k]) => k.startsWith('AI_PAID_SPEND:')).map(([,v]) => Number(v))).toEqual([0.002, 0.002])
+  })
+
+  test('a rejected key is skipped on later tasks while a sibling key remains usable', async () => {
+    setup()
+    values.set('AI_PAID_DAILY_LIMIT_USD', '1')
+    process.env.GROQ_API_KEY = 'gsk-test-one,gsk-test-two'
+    const calls: string[] = []
+    globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
+      const key = new Headers(init?.headers).get('authorization') || ''
+      calls.push(key)
+      if (key.endsWith('one')) return jsonResponse({ error: { message: 'subscription required' } }, 402)
+      return jsonResponse({ choices: [{ message: { content: '{"ok":true}' } }] })
+    }) as any
+    await textAi.textAiCompleteJson(request)
+    textAi.__resetTextAiStateForTests()
+    textAi.__setTextAiSettingStoreForTests(store)
+    await textAi.textAiCompleteJson(request)
+    expect(calls).toEqual(['Bearer gsk-test-one', 'Bearer gsk-test-two', 'Bearer gsk-test-two'])
+  })
+
+  for (const limit of ['DAILY', 'MONTHLY']) test('two concurrent tasks share one remaining ' + limit + ' call', async () => {
+    setup()
+    values.set('AI_PAID_DAILY_LIMIT_USD', '1')
+    values.set('AI_PAID_' + limit + '_LIMIT_USD', '0.002')
+    const calls = installFetch()
+    const fetch = globalThis.fetch
+    globalThis.fetch = mock(async (...args: Parameters<typeof fetch>) => {
+      await new Promise(resolve => setTimeout(resolve, 15))
+      return fetch(...args)
+    }) as any
+    const results = await Promise.allSettled([textAi.textAiCompleteJson(request), textAi.textAiCompleteJson(request)])
+    expect(calls).toHaveLength(1)
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1)
+    expect([...values].filter(([k]) => k.startsWith('AI_PAID_SPEND:')).map(([,v]) => Number(v))).toEqual([0.002, 0.002])
+  })
+
+  test('invalid paid JSON cannot trigger an unreserved repair', async () => {
+    setup()
+    let calls = 0
+    globalThis.fetch = mock(async () => {
+      calls++
+      return jsonResponse({ choices: [{ message: { content: 'broken' } }] })
+    }) as any
+    await Promise.allSettled([textAi.textAiCompleteJson(request)])
+    expect(calls).toBe(1)
+  })
+})
+
+for (const status of [402, 403]) test('mixed catalog keeps free sibling on the same key after a paid refusal ' + status, async () => {
+  configureTwoProviders()
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  values.set('AI_PAID_USAGE_MODE', 'critical_first')
+  const paid = { provider: 'GROQ', model: 'llama-3.3-70b-versatile', score: 1, costTier: 'paid' }
+  const free = { provider: 'GROQ', model: 'openai/gpt-oss-120b', score: 0.6, costTier: 'free' }
+  values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([paid, free]))
+  const calls: string[] = []
+  globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
+    const model = JSON.parse(String(init?.body || '{}')).model
+    calls.push(model)
+    if (model === paid.model) return jsonResponse({ error: { message: 'Model requires a subscription. Insufficient credits, please top up.' } }, status)
+    return jsonResponse({ choices: [{ message: { content: '{"ok":true}' } }] })
+  }) as any
+  const request = { system: 'test', history: [{ role: 'user' as const, text: 'hi' }], purpose: 'CHAT' as const, taskLevel: 'ACADEMIC_CRITICAL' as const }
+  await textAi.textAiCompleteJson(request)
+  await textAi.textAiCompleteJson(request)
+  expect(calls).toEqual([paid.model, free.model, free.model])
+  expect([...values.keys()].some(k => k.startsWith('AI_NO_BALANCE:') || k === 'AI_COOLDOWN:GROQ:1')).toBe(false)
+  expect([...values].filter(([k]) => k.startsWith('AI_PAID_SPEND:')).map(([,v]) => Number(v))).toEqual([0, 0])
+})
