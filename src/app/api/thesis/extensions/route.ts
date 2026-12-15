@@ -37,7 +37,7 @@ export async function POST(req: NextRequest) {
         kind: 'THESIS', title: 'طلب تمديد مهلة بحث التخرج',
         body: `قدّم الطالب ${user.name} التماس تمديد بحث التخرج${programPart} (طلب ${admission.reference}) لمدة ${requestedDays} يومًا${reasonPart}.`,
       }
-      await enqueueThesisExtensionNotice(tx, { ...event, key: 'thesis-extension:' + request.id + ':admins', recipientRole: 'ADMINS', link: '/admin' })
+      await enqueueThesisExtensionNotice(tx, { ...event, key: 'thesis-extension:' + request.id + ':admins', recipientRole: 'ADMINS', link: '/admin?tab=thesis' })
       if (admission.supervisorId) await enqueueThesisExtensionNotice(tx, { ...event, key: 'thesis-extension:' + request.id + ':supervisor', recipientUserId: admission.supervisorId, link: '/supervisor' })
       return { request, created: true } as const
     })

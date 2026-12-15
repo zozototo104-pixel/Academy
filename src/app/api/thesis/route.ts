@@ -371,12 +371,12 @@ export async function POST(req: NextRequest) {
         }
         const supEvent = { kind: 'THESIS', title: 'تسليم بحث تخرج نهائي للمراجعة', body: 'سُلّمت نسخة بحث للمراجعة. راجع التعيينات والملفات النافذة داخل المنصة.' }
         if (current.supervisorId && !(await enqueueOutbox(tx, { ...supEvent, key: key + ':supervisor', recipientUserId: current.supervisorId, link: '/supervisor' }))) throw Error('THESIS_SUBMISSION_NOTICE_NOT_SAVED')
-        if (!(await enqueueOutbox(tx, { ...adminEvent, key: key + ':admins', recipientRole: 'ADMINS', link: '/admin' }))) throw Error('THESIS_SUBMISSION_NOTICE_NOT_SAVED')
+        if (!(await enqueueOutbox(tx, { ...adminEvent, key: key + ':admins', recipientRole: 'ADMINS', link: '/admin?tab=thesis' }))) throw Error('THESIS_SUBMISSION_NOTICE_NOT_SAVED')
       }
       const studentNotice = await enqueueOutbox(tx,{
         key:(requestedStage==='PLAN'?'thesis-plan-submitted:'+thesis.id+':'+thesis.planVersion:'thesis-final-submitted:'+thesis.id+':'+thesis.fileVersion)+':student',
         kind:'THESIS',recipientUserId:user.id,title:requestedStage==='PLAN'?'تم استلام خطة بحث التخرج':'تم استلام بحث التخرج النهائي',
-        body:'تم استلام تسليمك للمراجعة الأكاديمية. تابع حالة تسجيلك ونسختك عبر لوحة الطالب.',link:'/dashboard'})
+        body:'تم استلام تسليمك للمراجعة الأكاديمية. تابع حالة تسجيلك ونسختك عبر لوحة الطالب.',link:'/dashboard?tab=thesis'})
       if(!studentNotice) throw Error('THESIS_SUBMISSION_NOTICE_NOT_SAVED')
       return { thesis } as const
     })

@@ -53,8 +53,8 @@ export async function reconcileThesisEligibilityForEnrollment(client: Client, en
       body: 'اكتملت شروط فتح بحث التخرج في برنامج «' + enrollment.program.titleAr + '» (طلب ' + admission.reference + '). راجع مسار البحث في الأكاديمية.',
     }
     const adminBody = `تأهل ${studentLabel} لبدء مسار بحث التخرج في برنامج «${enrollment.program.titleAr}» (طلب ${admission.reference}).`
-    const student = await enqueueOutbox(tx, { ...notice, key: key + ':student', recipientUserId: enrollment.userId, link: '/dashboard' })
-    const admins = await enqueueOutbox(tx, { ...notice, body: adminBody, key: key + ':admins', recipientRole: 'ADMINS', title: 'طالب تأهل لبحث التخرج', link: '/admin' })
+    const student = await enqueueOutbox(tx, { ...notice, key: key + ':student', recipientUserId: enrollment.userId, link: '/dashboard?tab=thesis' })
+    const admins = await enqueueOutbox(tx, { ...notice, body: adminBody, key: key + ':admins', recipientRole: 'ADMINS', title: 'طالب تأهل لبحث التخرج', link: '/admin?tab=thesis' })
     if (!student || !admins) throw new Error('THESIS_ELIGIBILITY_NOTICE_NOT_SAVED')
     if (admission.supervisorId) {
       const supervisor = await enqueueOutbox(tx, { ...notice, key: key + ':supervisor', recipientUserId: admission.supervisorId,

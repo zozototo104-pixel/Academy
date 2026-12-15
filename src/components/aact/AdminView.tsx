@@ -507,8 +507,24 @@ export function AdminView() {
     const url = new URL(window.location.href)
     if (url.searchParams.get('tab') === tab) return
     url.searchParams.set('tab', tab)
+    url.searchParams.delete('section')
     window.history.pushState({ aact: true }, '', url.pathname + url.search + url.hash)
   }, [allowedAdminTabs])
+  const scrollToAdminSection = useCallback((section?: string | null) => {
+    if (!section || !['reopen-appeals', 'mercy', 'extensions'].includes(section)) return
+    const targetId = `admin-section-${section}`
+    let scrolled = false
+    ;[120, 400, 900, 1500].forEach((delay) => {
+      window.setTimeout(() => {
+        if (scrolled) return
+        const el = document.getElementById(targetId)
+        if (el) {
+          scrolled = true
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        }
+      }, delay)
+    })
+  }, [])
   const [admissionSearch, setAdmissionSearch] = useState('')
   const [admissionStatusFilter, setAdmissionStatusFilter] = useState('ACTIVE')
   const [admissionPage, setAdmissionPage] = useState(1)
@@ -576,6 +592,11 @@ export function AdminView() {
   const [revokeSubmitting, setRevokeSubmitting] = useState(false)
 
   useEffect(() => {
+    const initialSection = searchParams?.get('section')
+    if (initialSection) scrollToAdminSection(initialSection)
+  }, [searchParams, scrollToAdminSection])
+
+  useEffect(() => {
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<any>).detail
       if (!detail) return
@@ -584,6 +605,9 @@ export function AdminView() {
         return
       }
       if (detail.tab) setActiveTab(detail.tab)
+      if (typeof detail.section === 'string') {
+        scrollToAdminSection(detail.section)
+      }
       if (detail.tab === 'admin-messages' && typeof detail.admissionId === 'string') {
         setDirectMessagesAdmissionId(detail.admissionId)
       }
@@ -595,7 +619,7 @@ export function AdminView() {
     }
     window.addEventListener('aact-admin-tab', handler as EventListener)
     return () => window.removeEventListener('aact-admin-tab', handler as EventListener)
-  }, [setActiveTab])
+  }, [setActiveTab, scrollToAdminSection])
 
   const updateDeliverableForm = (admissionId: string, patch: Partial<DeliverableFormState>) => {
     setDeliverableForms((prev) => ({
@@ -2359,14 +2383,20 @@ export function AdminView() {
         {/* مراجعة التصحيح اليدوي للمحاولات المعلقة */}
         <TabsContent value="grading-review" className="w-full min-w-0 max-w-full overflow-x-hidden">
           <AdminGradingReviewTab />
-          <AdminReopenAppeals />
-          <AdminMercyQueue />
+          <div id="admin-section-reopen-appeals" className="scroll-mt-24">
+            <AdminReopenAppeals />
+          </div>
+          <div id="admin-section-mercy" className="scroll-mt-24">
+            <AdminMercyQueue />
+          </div>
         </TabsContent>
 
         {/* Students */}
         <TabsContent value="students">
           <div className="mt-4 space-y-3">
-            <AdminExtensionRequests />
+            <div id="admin-section-extensions" className="scroll-mt-24">
+              <AdminExtensionRequests />
+            </div>
             <AdminListToolbar
                 search={studentSearch}
                 onSearchChange={(v) => { setStudentSearch(v); setStudentPage(1) }}

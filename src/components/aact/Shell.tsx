@@ -2,6 +2,12 @@
 
 import { useAppStore, api, clearToken } from '@/lib/store'
 import { cleanAssistantReplyText } from '@/lib/utils'
+import {
+  resolveAdminSectionForNotification,
+  resolveAdminTabForNotification,
+  resolveDashboardTabForNotification,
+  resolveSupervisorSectionForNotification,
+} from '@/lib/notification-routing'
 import { UrgentMessageAlert } from '@/components/aact/UrgentMessageAlert'
 import AccountEmailDialog from '@/components/aact/AccountEmailDialog'
 import { useEffect, useRef, useState } from 'react'
@@ -486,28 +492,7 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
     }, 1200)
   }
 
-  const normalizeForRoute = (value: string) => value.toLowerCase().replace(/أ|إ|آ/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي')
-
-  const adminTabForNotification = (n: Notif, params?: URLSearchParams) => {
-    const explicit = params?.get('tab') || params?.get('adminTab') || params?.get('section')
-    if (explicit) return explicit
-    const text = normalizeForRoute(`${n.type || ''} ${n.title || ''} ${n.body || ''} ${n.link || ''}`)
-    // Historical graduation notifications used the generic 'admin' link.
-    // Route them to the actual certification/approval workspace as well.
-    if (text.includes('طلب تخرج') || text.includes('معامله تخرج') || text.includes('graduation request')) return 'certs'
-    if (n.type === 'ADMIN_MESSAGE' || text.includes('admin-messages:') || text.includes('مراسلة الإدارة')) return 'admin-messages'
-    if (text.includes('جودة') || text.includes('quality') || text.includes('مراجعة الجودة')) return 'quality'
-    if (text.includes('واجب') || text.includes('assignment')) return 'attempts'
-    if (text.includes('whatsapp') || text.includes('واتساب') || text.includes('محادث')) return 'whatsapp-inbox'
-    if (text.includes('رسائل التواصل') || text.includes('طلب تواصل') || text.includes('contact message')) return 'messages'
-    if (text.includes('دفع') || text.includes('مالي') || text.includes('فاتور') || n.type === 'PAYMENT') return 'finance'
-    if (text.includes('شهاد') || n.type === 'CERTIFICATE') return 'certs'
-    if (text.includes('بحث') || text.includes('مناقش') || n.type === 'THESIS' || n.type === 'DEFENSE') return 'thesis'
-    if (text.includes('وكال') || text.includes('اعتماد') || n.type === 'AGENT') return 'agents'
-    if (text.includes('اختبار') || text.includes('امتحان') || n.type === 'ASSIGNMENT') return 'attempts'
-    if (text.includes('قبول') || text.includes('التحاق') || n.type === 'ADMISSION') return 'admissions'
-    return null
-  }
+  const adminTabForNotification = (n: Notif, params?: URLSearchParams) => resolveAdminTabForNotification(n, params)
 
   const dispatchAdminTab = (tab: string | null, detail: Record<string, any> = {}) => {
     if (!tab) return
@@ -529,6 +514,14 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
     ;[80, 300, 700, 1200].forEach((delay) => {
       window.setTimeout(() => window.dispatchEvent(new CustomEvent('aact:dashboard-tab', { detail: { tab, admissionId: admissionId || null } })), delay)
     })
+  }
+
+  const dispatchSupervisorSection = (section: string) => {
+    // In-app navigation can keep SupervisorView mounted, so URL parsing
+    // on mount alone would not open the newly requested section.
+    ;[80, 250, 600].forEach((delay) => window.setTimeout(() => {
+      window.dispatchEvent(new CustomEvent('aact-supervisor-section', { detail: { section } }))
+    }, delay))
   }
 
   const routeNotificationLink = (n: Notif) => {
@@ -577,7 +570,9 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
         return true
       }
       if (first === 'dashboard' && second === 'program' && third) {
-        navigate('dashboard' as any, { ...routeParams, programId: third })
+        const dashTab = resolveDashboardTabForNotification(n, params)
+        navigate('dashboard' as any, { ...routeParams, programId: third, ...(dashTab ? { tab: dashTab } : {}) })
+        if (dashTab) dispatchDashboardTab(dashTab, routeParams.admissionId || null)
         return true
       }
       if (first === 'programs' && second) {
@@ -587,16 +582,26 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
 
       const view = viewLinks.has(legacyView) ? legacyView : viewLinks.has(first) ? first : rawLink.replace(/^\?view=/, '').replace(/^\//, '').split(/[?#&]/)[0]
       if (viewLinks.has(view)) {
+        if (view === 'admin' && user?.role === 'SUPERVISOR') {
+          const supSection = resolveSupervisorSectionForNotification(n, params)
+          navigate('supervisor' as any, supSection ? { section: supSection } : {})
+          if (supSection) dispatchSupervisorSection(supSection)
+          return true
+        }
         const adminTab = view === 'admin' ? adminTabForNotification(n, params) : null
+        const adminSection = view === 'admin' ? resolveAdminSectionForNotification(n, params) : null
         if (view === 'admin' && user?.role === 'ADMIN' && !adminTab) return false
         navigate(view as any, adminTab ? { ...routeParams, tab: adminTab } : routeParams)
-        if (adminTab) dispatchAdminTab(adminTab, routeParams)
-        if (view === 'supervisor' && routeParams.section === 'review') {
-          // In-app navigation can keep SupervisorView mounted, so URL parsing
-          // on mount alone would not open the newly requested section.
-          ;[80, 250, 600].forEach((delay) => window.setTimeout(() => {
-            window.dispatchEvent(new CustomEvent('aact-supervisor-section', { detail: { section: 'review' } }))
-          }, delay))
+        if (adminTab) {
+          dispatchAdminTab(adminTab, adminSection ? { ...routeParams, section: adminSection } : routeParams)
+        }
+        if (view === 'dashboard') {
+          const dashTab = resolveDashboardTabForNotification(n, params)
+          if (dashTab) dispatchDashboardTab(dashTab, routeParams.admissionId || null)
+        }
+        if (view === 'supervisor') {
+          const supSection = resolveSupervisorSectionForNotification(n, params)
+          if (supSection) dispatchSupervisorSection(supSection)
         }
         return true
       }
@@ -609,16 +614,25 @@ function NotificationBell({ mobile = false }: { mobile?: boolean } = {}) {
 
     const adminTab = user?.role === 'ADMIN' ? adminTabForNotification(n) : null
     if (adminTab) {
+      const adminSection = resolveAdminSectionForNotification(n)
       navigate('admin' as any, { tab: adminTab })
-      dispatchAdminTab(adminTab)
+      dispatchAdminTab(adminTab, adminSection ? { section: adminSection } : {})
       return true
     }
     if (user?.role === 'SUPERVISOR') {
-      navigate('supervisor' as any)
+      const supSection = resolveSupervisorSectionForNotification(n)
+      navigate('supervisor' as any, supSection ? { section: supSection } : {})
+      if (supSection) dispatchSupervisorSection(supSection)
       return true
     }
     if (user?.role === 'STUDENT') {
-      navigate('dashboard' as any)
+      const dashTab = resolveDashboardTabForNotification(n)
+      navigate('dashboard' as any, dashTab ? { tab: dashTab } : {})
+      if (dashTab) dispatchDashboardTab(dashTab)
+      return true
+    }
+    if (user?.role === 'AGENT') {
+      navigate('agent' as any)
       return true
     }
     return false

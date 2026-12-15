@@ -60,7 +60,7 @@ export async function GET(request: NextRequest) {
         'ACADEMIC_RESEARCH',
         `تذكير بتجديد اعتماد الباحث الأكاديمي (${daysLeft} يوماً متبقية)`,
         `ينتهي اعتمادك السنوي كباحث أكاديمي بتاريخ ${profile.expiresAt.toISOString().slice(0, 10)}. يمكنك طلب التجديد مباشرة من تبويب الباحث الأكاديمي.`,
-        'dashboard',
+        '/?view=dashboard&tab=researcher',
       ).catch(() => {})
       if (profile.user.email) {
         await mailer.emailResearcherRenewalReminder?.(profile.user.email, profile.fullName, profile.expiresAt, daysLeft).catch(() => {})
@@ -94,7 +94,7 @@ export async function GET(request: NextRequest) {
         'ACADEMIC_RESEARCH',
         `تنبيه أخير: ينتهي اعتماد الباحث الأكاديمي خلال ${daysLeft} أيام`,
         `ينتهي اعتمادك السنوي بتاريخ ${profile.expiresAt.toISOString().slice(0, 10)}. جدّد الآن من تبويب الباحث الأكاديمي للاستمرار في رفع ونشر البحوث.`,
-        'dashboard',
+        '/?view=dashboard&tab=researcher',
       ).catch(() => {})
       if (profile.user.email) {
         await mailer.emailResearcherRenewalReminder?.(profile.user.email, profile.fullName, profile.expiresAt, daysLeft).catch(() => {})
@@ -165,7 +165,7 @@ export async function GET(request: NextRequest) {
             'ACADEMIC_RESEARCH',
             'تنبيه: تأخر محكّم عن موعد تسليم التحكيم',
             `انتهت مهلة تحكيم المحكّم ${assign.reviewer.name} للبحث «${assign.submission.title}» (النسخة #${assign.submissionRevision}). يمكنك سحب الدعوة أو تعيين محكّم بديل من تبويب البحوث الأكاديمية.`,
-            'admin',
+            '/?view=admin&tab=academic-research',
           ).catch(() => {})
         }
         sentOverdueAlerts += 1

@@ -341,7 +341,7 @@ export async function POST(req: NextRequest) {
       }
       const admins = await db.user.findMany({ where: { role: 'ADMIN' }, select: { id: true } })
       for (const admin of admins) {
-        await notify(admin.id, 'ACADEMIC_RESEARCH', 'تم رفع نسخة معدّلة من بحث علمي', `رفع الباحث ${profile.fullName} النسخة المعدّلة (#${updated.revisionNumber}) للبحث «${existing.title}» — يلزم تعيين/إعادة التحكيم للنسخة الجديدة.`, 'admin').catch(() => {})
+        await notify(admin.id, 'ACADEMIC_RESEARCH', 'تم رفع نسخة معدّلة من بحث علمي', `رفع الباحث ${profile.fullName} النسخة المعدّلة (#${updated.revisionNumber}) للبحث «${existing.title}» — يلزم تعيين/إعادة التحكيم للنسخة الجديدة.`, '/?view=admin&tab=academic-research').catch(() => {})
       }
       await audit({ id: user.id, name: user.name }, 'RESEARCH_SUBMISSION_REVISED', 'AcademicResearchSubmission', existing.id, `النسخة #${updated.revisionNumber} — ${existing.title}`)
       return NextResponse.json({ ok: true, submission: updated })
@@ -435,7 +435,7 @@ export async function POST(req: NextRequest) {
         })
         const admins = await db.user.findMany({ where: { role: 'ADMIN' }, select: { id: true } })
         for (const admin of admins) {
-          await notify(admin.id, 'ACADEMIC_RESEARCH', 'طلب نشر بحث علمي محكّم جديد', `قدم الباحث ${profile.fullName} طلب نشر للبحث «${title}» مرفقاً بإقرار التحكيم وأسماء اللجنة.`, 'admin').catch(() => {})
+          await notify(admin.id, 'ACADEMIC_RESEARCH', 'طلب نشر بحث علمي محكّم جديد', `قدم الباحث ${profile.fullName} طلب نشر للبحث «${title}» مرفقاً بإقرار التحكيم وأسماء اللجنة.`, '/?view=admin&tab=academic-research').catch(() => {})
         }
         await audit({ id: user.id, name: user.name }, 'RESEARCH_PUBLICATION_SUBMITTED', 'AcademicResearchSubmission', created.id, `${title} — لجنة: ${committeeNames}`)
         return NextResponse.json({ ok: true, submission: created }, { status: 201 })
@@ -494,7 +494,7 @@ export async function POST(req: NextRequest) {
       if (feeCents === 0) {
         const admins = await db.user.findMany({ where: { role: 'ADMIN' }, select: { id: true } })
         for (const admin of admins) {
-          await notify(admin.id, 'ACADEMIC_RESEARCH', 'طلب تحكيم بحث علمي جديد', `قدم الباحث ${profile.fullName} بحثاً جديداً (${speedLabelAr}): «${title}».`, 'admin').catch(() => {})
+          await notify(admin.id, 'ACADEMIC_RESEARCH', 'طلب تحكيم بحث علمي جديد', `قدم الباحث ${profile.fullName} بحثاً جديداً (${speedLabelAr}): «${title}».`, '/?view=admin&tab=academic-research').catch(() => {})
         }
       }
       await audit({ id: user.id, name: user.name }, 'RESEARCH_PEER_REVIEW_SUBMITTED', 'AcademicResearchSubmission', submission.id, `${title} — ${reviewSpeed} — رسوم: ${feeUsd}$`)

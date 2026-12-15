@@ -51,7 +51,7 @@ export async function notifyAttemptNeedsReview(input: {
   }
   const humansBody = `محاولة ${input.studentName || 'طالب'} في «${input.examTitle}» بانتظار تأكيد التصحيح — الطالب لا يستطيع بدء محاولة جديدة حتى الاعتماد.`
   try {
-    await notifyAdmins('GENERAL', 'محاولة بانتظار تأكيد التصحيح', humansBody, 'admin')
+    await notifyAdmins('GENERAL', 'محاولة بانتظار تأكيد التصحيح', humansBody, '/?view=admin&tab=grading-review')
   } catch {
     // إشعار الإدارة لا تعطّل التصحيح ولا بقية الإشعارات أبدًا.
   }
@@ -67,7 +67,7 @@ export async function notifyAttemptGraded(input: {
 }) {
   const body = `اعتُمدت نتيجة ${input.studentName || 'طالب'} في «${input.examTitle}»: ${input.score}% — الدرجة معتمدة، ويمكن إعادة تصحيحها من مراجعة التصحيح إن لزم.`
   try {
-    await notifyAdmins('GENERAL', 'نتيجة امتحان معتمدة', body, 'admin')
+    await notifyAdmins('GENERAL', 'نتيجة امتحان معتمدة', body, '/?view=admin&tab=grading-review')
   } catch {
     // إشعار الإدارة لا تعطّل التصحيح ولا بقية الإشعارات أبدًا.
   }

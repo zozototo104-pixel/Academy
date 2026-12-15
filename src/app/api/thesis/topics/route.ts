@@ -163,7 +163,7 @@ export async function POST(req: NextRequest) {
         body: 'يوجد طلب عنوان بحث جديد. راجع لوحة المراجعة للتحقق من التسجيل والتعيين النافذين.',
       }
       const noticeKey = (postUploadChange ? 'thesis-title-change:' : 'thesis-title-request:') + request.id
-      if (!(await enqueueOutbox(tx, { ...adminNotice, key: noticeKey + ':admins', recipientRole: 'ADMINS', link: '/admin' }))) throw Error('THESIS_TITLE_NOTICE_NOT_SAVED')
+      if (!(await enqueueOutbox(tx, { ...adminNotice, key: noticeKey + ':admins', recipientRole: 'ADMINS', link: '/admin?tab=thesis' }))) throw Error('THESIS_TITLE_NOTICE_NOT_SAVED')
       if (current.supervisorId && !(await enqueueOutbox(tx, { ...supNotice, key: noticeKey + ':supervisor', recipientUserId: current.supervisorId, link: '/supervisor' }))) throw Error('THESIS_TITLE_NOTICE_NOT_SAVED')
       if (suggestion) {
         const accepted = await tx.thesisTitleSuggestion.updateMany({ where: { id: suggestion.id, status: 'OFFERED' }, data: { status: 'ACCEPTED', acceptedRequestId: request.id } })

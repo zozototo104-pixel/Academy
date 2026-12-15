@@ -128,7 +128,7 @@ export async function POST(req: NextRequest) {
           idCardUploadedAt: new Date(),
         },
       })
-      await notify(profile.userId, 'ACADEMIC_RESEARCH', 'تم رفع كارنيه الباحث الأكاديمي', 'أصبح كارنيه الباحث الأكاديمي جاهزاً للاطلاع والتحميل من صفحة الباحث الأكاديمي.', 'dashboard').catch(() => {})
+      await notify(profile.userId, 'ACADEMIC_RESEARCH', 'تم رفع كارنيه الباحث الأكاديمي', 'أصبح كارنيه الباحث الأكاديمي جاهزاً للاطلاع والتحميل من صفحة الباحث الأكاديمي.', '/?view=dashboard&tab=researcher').catch(() => {})
       await audit(actor, 'RESEARCHER_ID_CARD_UPLOADED', 'AcademicResearcherProfile', profile.id, `${profile.fullName} — ${validation.safeName}`)
       return NextResponse.json({ ok: true, researcher: updated })
     }
@@ -151,7 +151,7 @@ export async function POST(req: NextRequest) {
           pubCertProvider: stored.provider,
         },
       })
-      await notify(submission.userId, 'ACADEMIC_RESEARCH', 'تم رفع شهادة نشر/تحكيم البحث', `أصبحت شهادة البحث «${submission.title}» متاحة للتحميل من صفحة الباحث الأكاديمي.`, 'dashboard').catch(() => {})
+      await notify(submission.userId, 'ACADEMIC_RESEARCH', 'تم رفع شهادة نشر/تحكيم البحث', `أصبحت شهادة البحث «${submission.title}» متاحة للتحميل من صفحة الباحث الأكاديمي.`, '/?view=dashboard&tab=researcher').catch(() => {})
       await audit(actor, 'RESEARCH_PUB_CERT_UPLOADED', 'AcademicResearchSubmission', submission.id, `${submission.title} — ${validation.safeName}`)
       return NextResponse.json({ ok: true, submission: updated })
     }

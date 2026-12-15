@@ -417,7 +417,7 @@ export async function activateAcademicResearcherFromAdmission(
       'ACADEMIC_RESEARCH',
       'تم تفعيل اعتمادك السنوي كباحث أكاديمي',
       `مرحباً ${app.fullName}! أصبح ملفك كباحث أكاديمي مفعّلاً لمدة ${rules.annualValidityMonths} شهراً. يمكنك الآن فتح تبويب الباحث الأكاديمي للاطلاع على الشهادة والكارنيه ورفع بحوثك العلمية.`,
-      'dashboard',
+      '/?view=dashboard&tab=researcher',
     ).catch(() => {})
     if (app.email) {
       await import('@/lib/mailer')
@@ -463,7 +463,7 @@ export async function activateResearchSubmissionAfterReviewPayment(
       'ACADEMIC_RESEARCH',
       'بحث علمي جاهز لتعيين المحكّمين',
       `تمت تسوية رسوم تحكيم البحث «${submission.title}» للباحث ${submission.researcher.fullName}. يمكنك الآن تعيين المحكّمين وإرسال رابط التحكيم من تبويب البحوث الأكاديمية.`,
-      'admin',
+      '/?view=admin&tab=academic-research',
     ).catch(() => {})
   }
   await notify(
@@ -471,7 +471,7 @@ export async function activateResearchSubmissionAfterReviewPayment(
     'ACADEMIC_RESEARCH',
     'تم تفعيل طلب التحكيم العلمي لبحثك',
     `تمت تسوية رسوم تحكيم البحث «${submission.title}» وأُحيل للإدارة لتعيين لجنة التحكيم المختصة.`,
-    'dashboard',
+    '/?view=dashboard&tab=researcher',
   ).catch(() => {})
   await audit(
     actor || { name: 'System' },
@@ -821,7 +821,7 @@ export async function renewAcademicResearcherAfterPayment(
       'ACADEMIC_RESEARCH',
       'تم تجديد اعتمادك السنوي كباحث أكاديمي ✅',
       `تمت تسوية فاتورة التجديد (${payment.invoiceNo}) وتمديد صلاحية اعتمادك السنوي حتى ${nextStr}.`,
-      'dashboard',
+      '/?view=dashboard&tab=researcher',
     ).catch(() => {})
     if (renewed.email) {
       await import('@/lib/mailer')

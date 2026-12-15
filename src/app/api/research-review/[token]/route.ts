@@ -263,7 +263,7 @@ export async function POST(req: NextRequest, ctx: RouteContext) {
         'ACADEMIC_RESEARCH',
         'وصلت نتيجة تحكيم بحث علمي',
         `سلّم المحكّم ${assignment.reviewer.name} نتيجة تحكيم البحث «${assignment.submission.title}» (النسخة #${assignment.submissionRevision}): ${verdictAr}${parsedRubric ? ` — الدرجة: ${parsedRubric.total}/50` : ''}.`,
-        'admin',
+        '/?view=admin&tab=academic-research',
       ).catch(() => {})
     }
     await audit(

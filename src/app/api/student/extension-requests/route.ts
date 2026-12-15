@@ -53,7 +53,7 @@ export async function POST(req: NextRequest) {
         'GENERAL',
         'التماس تجديد جديد',
         `قدّم الطالب ${user.name} طلب تجديد ${scope}${programPart} لمدة ${requestedDays} يومًا${reasonPart}. راجع قائمة طلبات التمديد.`,
-        '/?view=admin&tab=students',
+        '/?view=admin&tab=students&section=extensions',
       )
     }
     return NextResponse.json({ ok: true, request: result.request })

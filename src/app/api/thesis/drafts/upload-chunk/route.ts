@@ -110,7 +110,7 @@ export async function POST(req: NextRequest) {
       await tx.thesisDraftChunk.deleteMany({ where })
       const studentPrefix = actor.name ? `رفع الطالب ${actor.name} ` : ''
       const notice = { kind: 'THESIS', title: 'مسودة بحث جديدة للمراجعة', body: `${studentPrefix}مسودة #${draft.version} لبحث «${draft.title}»؛ لا تُعدّ تسليمًا نهائيًا.` }
-      if (!(await enqueueOutbox(tx, { ...notice, key: 'thesis-draft:' + draft.id + ':admins', recipientRole: 'ADMINS', link: '/admin' }))) throw new Error('DRAFT_NOTICE_NOT_SAVED')
+      if (!(await enqueueOutbox(tx, { ...notice, key: 'thesis-draft:' + draft.id + ':admins', recipientRole: 'ADMINS', link: '/admin?tab=thesis' }))) throw new Error('DRAFT_NOTICE_NOT_SAVED')
       if (scope.admission.supervisorId && !(await enqueueOutbox(tx, { ...notice, key: 'thesis-draft:' + draft.id + ':supervisor', recipientUserId: scope.admission.supervisorId, link: '/supervisor' }))) throw new Error('DRAFT_NOTICE_NOT_SAVED')
       await tx.auditLog.create({ data: { actorId: actor.id, actorName: actor.name || actor.role, action: 'SUBMIT_THESIS_DRAFT',
         entity: 'ThesisDraft', entityId: draft.id, details: 'Draft ' + draft.version + ', plan ' + planVersion } })

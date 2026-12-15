@@ -3,6 +3,7 @@
 import { useAppStore, api, getToken } from '@/lib/store'
 import { buildAcademicProgramProfile } from '@/lib/program-tracks'
 import { cleanAcademicOutput, looksLikeBrokenGeneratedArabic, sanitizeAcademicList } from '@/lib/academic-output-quality'
+import { resolveDashboardTabForNotification } from '@/lib/notification-routing'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast, useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -495,7 +496,7 @@ function microSkillLabel(value?: string | null): string {
 }
 
 export function DashboardView() {
-  const { user, navigate, openUnit, openExam, openProgramDetails } = useAppStore()
+  const { user, navigate, openUnit, openExam, openProgram, openProgramDetails } = useAppStore()
   const { toast } = useToast()
   const [enrollments, setEnrollments] = useState<MyEnrollment[]>([])
   const [programs, setPrograms] = useState<any[]>([])
@@ -1110,19 +1111,43 @@ export function DashboardView() {
     selectDashboardTab('messages')
   }
 
-  const NOTIF_TAB_BY_TYPE: Record<string, string> = { PAYMENT: 'payments', CERTIFICATE: 'certs', THESIS: 'thesis', DEFENSE: 'thesis', SUPERVISION: 'supervision', ASSIGNMENT: 'programs', ADMISSION: 'programs' }
-
   // كبس أي إشعار في التبويب: رسائل الإدارة تفتح محادثتها (السلوك القائم)، وغيرها
-  // يُعلَّم مقروءاً وينقل لتبويبه إن عُرف — والنص الكامل ظاهر هنا أصلاً للقراءة.
+  // يُعلَّم مقروءاً وينقل مباشرة لتبويبه أو صفحته الفعلية.
   const openNotificationItem = (n: any) => {
-    if (n.type === 'ADMIN_MESSAGE') { openAdminMessageNotification(n); return }
+    if (n.type === 'ADMIN_MESSAGE' || String(n.link || '').trim().startsWith('admin-messages:')) {
+      openAdminMessageNotification(n)
+      return
+    }
     if (!n.read) {
       api('/api/notifications', { method: 'PATCH', body: JSON.stringify({ id: n.id }) }).catch(() => {})
       notifItemsRef.current = notifItemsRef.current.map((item) => item.id === n.id ? { ...item, read: true } : item)
       setNotifItems(notifItemsRef.current)
       setStudentSummary((prev) => prev ? { ...prev, unread: Math.max(0, (prev.unread || 0) - 1) } : prev)
     }
-    const target = NOTIF_TAB_BY_TYPE[String(n.type || '')]
+    const rawLink = String(n.link || '').trim()
+    let params: URLSearchParams | undefined
+    if (rawLink) {
+      try {
+        const url = new URL(rawLink, window.location.origin)
+        if (url.origin === window.location.origin) {
+          params = url.searchParams
+          const parts = url.pathname.split('/').filter(Boolean).map((p) => decodeURIComponent(p))
+          if (parts[0] === 'dashboard' && parts[1] === 'program' && parts[2]) {
+            openProgram(parts[2], params.get('section') === 'schedule' ? 'schedule' : undefined)
+            void open(parts[2])
+            selectDashboardTab(resolveDashboardTabForNotification(n, params) || 'programs')
+            return
+          }
+          if (parts[0] === 'apply' || params.get('view') === 'apply') {
+            navigate('apply', params.get('tab') === 'track' ? { tab: 'track' } : {})
+            return
+          }
+        }
+      } catch {
+        // fall back to tab resolution below
+      }
+    }
+    const target = resolveDashboardTabForNotification(n, params)
     if (target) selectDashboardTab(target)
   }
 

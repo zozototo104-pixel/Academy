@@ -616,7 +616,7 @@ export async function verifyPaymentWaiverCode(params: { paymentId: string; code:
       'PAYMENT',
       'كود إعفاء بانتظار الاعتماد',
       `أدخل ${studentLabel} كود إعفاء صحيحاً (${result.updated.codePreview}) للفاتورة ${result.payment.invoiceNo}${descPart}. راجع الفاتورة واعتمد الإعفاء إن كان القرار صحيحاً.`,
-      'admin',
+      '/?view=admin&tab=finance',
     )
   }
 

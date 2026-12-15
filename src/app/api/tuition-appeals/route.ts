@@ -74,7 +74,7 @@ export async function POST(req: NextRequest) {
         'PAYMENT',
         'التماس تقسيط رسوم دراسية بانتظار القرار',
         `الطالب ${app.fullName} قدّم التماس تقسيط${programPart} (طلب ${app.reference}): دفعة أولى ${requestedInitialAmount}$ من أصل ${plan.totalTuition}$${reasonPart}.`,
-        'admin'
+        '/?view=admin&tab=finance'
       ).catch(() => {})
     }
 

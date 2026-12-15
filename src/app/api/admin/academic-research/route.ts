@@ -267,7 +267,7 @@ export async function POST(req: NextRequest) {
             'ACADEMIC_RESEARCH',
             'تمت الموافقة على طلب الباحث الأكاديمي — يرجى إتمام السداد',
             `وافقت الإدارة على طلبك (${app.reference}). يرجى سداد فاتورة رسوم الاعتماد السنوي (${invoice.invoiceNo}) بمبلغ ${invoice.amount}$ لتفعيل صفحة الباحث الأكاديمي.`,
-            'dashboard',
+            '/?view=dashboard&tab=payments',
           ).catch(() => {})
         }
         if (app.email) {
@@ -331,7 +331,7 @@ export async function POST(req: NextRequest) {
         }
         return res
       })
-      await notify(profile.userId, 'ACADEMIC_RESEARCH', 'تم تجديد اعتمادك السنوي كباحث أكاديمي', `تم تجديد اعتمادك كباحث أكاديمي حتى تاريخ ${nextExpiry.toISOString().slice(0, 10)}.`, 'dashboard').catch(() => {})
+      await notify(profile.userId, 'ACADEMIC_RESEARCH', 'تم تجديد اعتمادك السنوي كباحث أكاديمي', `تم تجديد اعتمادك كباحث أكاديمي حتى تاريخ ${nextExpiry.toISOString().slice(0, 10)}.`, '/?view=dashboard&tab=researcher').catch(() => {})
       await audit(actor, 'RESEARCHER_ACCREDITATION_RENEWED', 'AcademicResearcherProfile', profile.id, `${profile.fullName} — تجديد حتى ${nextExpiry.toISOString().slice(0, 10)}`)
       return NextResponse.json({ ok: true, researcher: updated })
     }
@@ -360,7 +360,7 @@ export async function POST(req: NextRequest) {
         }
         return res
       })
-      await notify(profile.userId, 'ACADEMIC_RESEARCH', 'تم إلغاء اعتمادك كباحث أكاديمي', `قررت الإدارة إلغاء اعتمادك كباحث أكاديمي. السبب: ${reason}`, 'dashboard').catch(() => {})
+      await notify(profile.userId, 'ACADEMIC_RESEARCH', 'تم إلغاء اعتمادك كباحث أكاديمي', `قررت الإدارة إلغاء اعتمادك كباحث أكاديمي. السبب: ${reason}`, '/?view=dashboard&tab=researcher').catch(() => {})
       await audit(actor, 'RESEARCHER_ACCREDITATION_REVOKED', 'AcademicResearcherProfile', profile.id, `${profile.fullName} — السبب: ${reason}`)
       return NextResponse.json({ ok: true, researcher: updated })
     }
@@ -401,7 +401,7 @@ export async function POST(req: NextRequest) {
         })
         return res
       })
-      await notify(profile.userId, 'ACADEMIC_RESEARCH', 'تم حذف ملف الباحث الأكاديمي', `حذفت الإدارة ملف الباحث الأكاديمي وأوقفت الاعتماد. السبب: ${reason}`, 'dashboard').catch(() => {})
+      await notify(profile.userId, 'ACADEMIC_RESEARCH', 'تم حذف ملف الباحث الأكاديمي', `حذفت الإدارة ملف الباحث الأكاديمي وأوقفت الاعتماد. السبب: ${reason}`, '/?view=dashboard&tab=researcher').catch(() => {})
       await audit(actor, 'RESEARCHER_PROFILE_DELETED', 'AcademicResearcherProfile', profile.id, `${profile.fullName} — السبب: ${reason}`)
       return NextResponse.json({ ok: true, researcher: updated })
     }
@@ -485,7 +485,7 @@ export async function POST(req: NextRequest) {
 
       const { submission, updated } = publishResult
       const publicPath = `/research/${encodeURIComponent(updated.paperSerial || submission.id)}`
-      await notify(submission.userId, 'ACADEMIC_RESEARCH', 'تم اعتماد ونشر بحثك العلمي 🎉', `تم نشر بحثك «${submission.title}» برقم بحثي موثّق (${updated.paperSerial}) في قسم البحوث الأكاديمية وزاويتك البحثية العامة.`, 'dashboard').catch(() => {})
+      await notify(submission.userId, 'ACADEMIC_RESEARCH', 'تم اعتماد ونشر بحثك العلمي 🎉', `تم نشر بحثك «${submission.title}» برقم بحثي موثّق (${updated.paperSerial}) في قسم البحوث الأكاديمية وزاويتك البحثية العامة.`, '/?view=dashboard&tab=researcher').catch(() => {})
       if (submission.user.email) {
         await emailResearchSubmissionUpdate({
           to: submission.user.email,
@@ -518,7 +518,7 @@ export async function POST(req: NextRequest) {
         where: { id: submission.id },
         data: { status: nextStatus, decisionReason: reason, adminNote: reason },
       })
-      await notify(submission.userId, 'ACADEMIC_RESEARCH', statusLabel, `البحث «${submission.title}»: ${reason}`, 'dashboard').catch(() => {})
+      await notify(submission.userId, 'ACADEMIC_RESEARCH', statusLabel, `البحث «${submission.title}»: ${reason}`, '/?view=dashboard&tab=researcher').catch(() => {})
       if (submission.user.email) {
         await emailResearchSubmissionUpdate({
           to: submission.user.email,
