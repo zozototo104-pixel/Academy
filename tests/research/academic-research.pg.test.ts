@@ -1605,14 +1605,12 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
     const publishOneVoiceC = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
       action: 'APPROVE_PUBLISH_SUBMISSION', submissionId: storedSubC.id,
     }))
-    expect(publishOneVoiceC.status).toBe(409)
-    expect((await publishOneVoiceC.json()).code).toBe('INSUFFICIENT_APPROVED_REVIEWERS')
+    // With the default of one independent reviewer, use the real publication
+    // above rather than forcing PUBLISHED in the database for the next check.
+    expect(publishOneVoiceC.status).toBe(200)
+    expect((await publishOneVoiceC.json()).submission.status).toBe('PUBLISHED')
 
     // 7. Clean UNPUBLISH_SUBMISSION hides published paper from public API without deleting it
-    await raw.academicResearchSubmission.update({
-      where: { id: storedSubC.id },
-      data: { status: 'PUBLISHED', publishedAt: new Date(), paperSerial: `AACT-RES-2026-9${tag.slice(-3)}` },
-    })
     actor = adminUser
     const unpubNoReason = await adminResearchRoute.POST(jsonReq('/api/admin/academic-research', 'POST', {
       action: 'UNPUBLISH_SUBMISSION',
