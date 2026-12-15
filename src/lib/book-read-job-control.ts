@@ -129,7 +129,17 @@ export const BOOK_READ_LOCK_MS = 270_000 // 240s work budget + 30s grace; below 
 export const BOOK_READ_RETRY_MS = 5 * 60_000
 export const BOOK_READ_TRANSIENT_RETRY_MS = 60_000
 
+// A router wait is job-wide. It must not consume a page or chunk attempt.
+export function bookModelRetryAt(error: unknown, now = Date.now()): Date | null {
+  const wait = error as { code?: unknown; retryAt?: unknown } | null
+  if (wait?.code !== 'AI_AUTO_MODELS_COOLING_DOWN') return null
+  const time = typeof wait.retryAt === 'string' ? Date.parse(wait.retryAt) : NaN
+  // Router verdicts live at most one day. Never manufacture an admin STOP.
+  return new Date(time > now && time <= now + 86_400_000 ? time : now + BOOK_READ_TRANSIENT_RETRY_MS)
+}
+
 const BOOK_READ_TRANSIENT_TERMS = [
+  'ai_auto_models_cooling_down',
   // Step 5: a run timeout (TEXT_AI_RUN_TIMEOUT) is pausable/resumable —
   // the job keeps its progress and retryAt, never FAILED as exhausted.
   'text_ai_run_timeout',
@@ -196,6 +206,7 @@ export type BookReadFailureKind = 'TRANSIENT' | 'BILLING' | 'CONFIG' | 'FATAL'
  * verdict falls back to TRANSIENT instead of declaring a final billing stop.
  */
 export function classifyBookReadFailure(message: unknown): BookReadFailureKind {
+  if (bookModelRetryAt(message)) return 'TRANSIENT'
   const text = String(message || '').toLowerCase()
   if (!text.trim()) return 'FATAL'
   // All remaining enrichment chunks have a persisted provider backoff.

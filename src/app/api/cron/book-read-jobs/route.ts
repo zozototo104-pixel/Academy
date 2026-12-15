@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { claimAiHealthRun } from '@/lib/ai-health'
 import { runExtractStep } from '@/lib/book-reader'
 import { runAnalyzeStep, runEnrichStep } from '@/lib/book-chunk-analyzer'
-import { BOOK_READ_RETRY_MS, BOOK_READ_TRANSIENT_RETRY_MS, claimBookReadLock, releaseBookReadLock, classifyBookReadFailure, preserveBookPageReadIssues } from '@/lib/book-read-job-control'
+import { bookModelRetryAt, BOOK_READ_RETRY_MS, BOOK_READ_TRANSIENT_RETRY_MS, claimBookReadLock, releaseBookReadLock, classifyBookReadFailure, preserveBookPageReadIssues } from '@/lib/book-read-job-control'
 import { hasActiveBookRepairJob, runBookRepairScanStep } from '@/lib/book-repair-job'
 import { loadReadableBookPdfBuffer, resumePendingUnitRegenerations } from '@/lib/unit-regeneration-link'
 import { textAiCheckAllModelHealth } from '@/lib/text-ai'
@@ -82,7 +82,8 @@ export async function GET(request: NextRequest) {
       // billing exhaustion and missing configuration stop the job with
       // a clear operator message instead of futile retries; the rest
       // fails. The cron must not diverge from the button's behavior.
-      const kind = classifyBookReadFailure(message)
+      const waitUntil = bookModelRetryAt(error)
+      const kind = waitUntil ? 'TRANSIENT' : classifyBookReadFailure(message)
       const transient = kind === 'TRANSIENT'
       const adminMessage = kind === 'BILLING'
         ? `نفد رصيد جميع المزودين المتاحين — عبّئ الرصيد أو فعّل مزوّدًا بديلًا ثم أعد بدء القراءة. التفاصيل: ${message}`
@@ -92,11 +93,11 @@ export async function GET(request: NextRequest) {
       const previous = await db.bookReadJob.findUnique({ where: { id: job.id }, select: { lastError: true } })
       const saved = await db.bookReadJob.updateMany({ where: { id: job.id, status: 'RUNNING', startedAt: claimedAt }, data: {
         status: transient ? 'PAUSED' : 'FAILED',
-        retryAt: transient ? new Date(Date.now() + (providerUnavailable ? BOOK_READ_RETRY_MS : BOOK_READ_TRANSIENT_RETRY_MS)) : null,
+        retryAt: waitUntil ?? (transient ? new Date(Date.now() + (providerUnavailable ? BOOK_READ_RETRY_MS : BOOK_READ_TRANSIENT_RETRY_MS)) : null),
         lockedUntil: null,
         // Preserve a manual stop and its long-lived retry guard, even when
         // an in-flight provider call fails after the stop request.
-        lastError: preserveBookPageReadIssues(previous?.lastError, adminMessage),
+        lastError: waitUntil ? previous?.lastError : preserveBookPageReadIssues(previous?.lastError, adminMessage),
       } })
       if (!saved.count) await releaseBookReadLock(db, job.id, claimedAt, true)
       outcomes.push({ jobId: job.id, outcome: saved.count ? (transient ? 'PAUSED' : 'FAILED') : 'STOPPED_OR_COMPLETED' })

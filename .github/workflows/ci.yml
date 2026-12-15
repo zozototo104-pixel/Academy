@@ -116,6 +116,8 @@ jobs:
           count=$(awk '$2 == "pass" {print $1}' "$RUNNER_TEMP/research-tests.txt" | tail -1)
           test "${count:-0}" -ge 4
           bun test tests/academic/notification-details.test.ts
+          bun test --timeout 30000 tests/books/book-model-resume.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/book-resume.txt"
+          grep -Eq '^[[:space:]]*3 pass[[:space:]]*$' "$RUNNER_TEMP/book-resume.txt"
           bun test --timeout 30000 tests/ai/auto-spend.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/spend-tests.txt"
           grep -Eq '^[[:space:]]*1 pass[[:space:]]*$' "$RUNNER_TEMP/spend-tests.txt"
       - name: Verify full student journey and research lifecycle regressions

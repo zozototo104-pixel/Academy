@@ -9,7 +9,7 @@ import { autoRankingForPurpose, isTextAiAutoModeEnabled, textAiCompleteJsonWithM
 import { pickOcrModel, splitOcrBudget } from '@/lib/ai-auto-mode'
 import { buildStageRoutingOverrides, resolveEffectiveStageProfile, type StageRoutingOverrides } from '@/lib/ai-stage-profiles'
 import { withPipelineRun } from '@/lib/ai-pipeline-log'
-import { assertBookReadLease, mergeBookPageReadIssues, parseBookOcrSoloPages, withBookOcrSoloPages, type BookPageReadIssue } from '@/lib/book-read-job-control'
+import { bookModelRetryAt, assertBookReadLease, mergeBookPageReadIssues, parseBookOcrSoloPages, withBookOcrSoloPages, type BookPageReadIssue } from '@/lib/book-read-job-control'
 
 export type ExtractedBookPage = { page: number; text: string; textProvenance: 'NATIVE_TEXT' | 'VISION_OCR'; readError?: string }
 export type PlannedBookChunk = { index: number; pageStart: number; pageEnd: number; headingPath: string | null; text: string; charCount: number; textProvenance: 'NATIVE_TEXT' | 'VISION_OCR'; contentHash: string }
@@ -213,6 +213,7 @@ async function transcribeWithMeta(buffer: Buffer, pageNumbers: readonly number[]
     try {
       return { ...(await transcribeOnce(buffer, pageNumbers, deadlineMs, null)), fellBack: false }
     } catch (pdfError) {
+      if (bookModelRetryAt(pdfError)) throw pdfError
       if (deadlineMs - Date.now() < 25_000) throw pdfError
       // Global models may accept image_url but not PDF attachments.
       return { ...(await transcribeOnce(buffer, pageNumbers, deadlineMs, null, true)), fellBack: false }
@@ -221,6 +222,7 @@ async function transcribeWithMeta(buffer: Buffer, pageNumbers: readonly number[]
   try {
     return { ...(await transcribeOnce(buffer, pageNumbers, deadlineMs, overrides)), fellBack: false, autoSelected: auto.autoSelected || undefined }
   } catch (error) {
+    if (bookModelRetryAt(error)) throw error
     // Retry the same source pages as images through the configured stage.
     // The attachment router filters models by vision capability; do not
     // restrict this recovery to a particular provider or model name.
@@ -229,6 +231,7 @@ async function transcribeWithMeta(buffer: Buffer, pageNumbers: readonly number[]
         const imageRouting = overrides
         return { ...(await transcribeOnce(buffer, pageNumbers, deadlineMs, imageRouting, true)), fellBack: false, autoSelected: auto.autoSelected || undefined }
       } catch (imageError) {
+        if (bookModelRetryAt(imageError)) throw imageError
         if (!overrides.allowGlobalFallback) throw imageError
       }
     }
@@ -429,6 +432,11 @@ async function extractPdfBatchInner(input: { buffer: Buffer; bookId: string; pro
         else if (recovered) ocrFailures.set(page, 'OCR_TEXT_FAILED_VERIFICATION')
         else ocrFailures.set(page, 'OCR_RETURNED_NO_TEXT')
       } catch (error) {
+        if (bookModelRetryAt(error)) {
+          await recordUndecidedSoloPages(batch, ocrSealed)
+          await persistDecidedPrefix()
+          throw error
+        }
         ocrFailures.set(page, 'OCR_FAILED: ' + String(error instanceof Error ? error.message : error).slice(0, 120))
       }
       ocrSealed.add(page)
@@ -462,7 +470,11 @@ async function extractPdfBatchInner(input: { buffer: Buffer; bookId: string; pro
       }
       for (const page of batch) if (!ocr.some((item) => item.page === page && item.text.trim())) ocrFailures.set(page, 'OCR_RETURNED_NO_TEXT')
       for (const page of batch) ocrSealed.add(page)
-    } catch {
+    } catch (error) {
+      if (bookModelRetryAt(error)) {
+        await persistDecidedPrefix()
+        throw error
+      }
       // The group call failed. If it also consumed the remaining budget,
       // solo recovery cannot even start now — record the batch as
       // solo-retry state so the NEXT run goes straight to single pages

@@ -6,7 +6,7 @@ import { db } from '@/lib/db'
 import { normalizeArabic } from '@/lib/arabic-normalize'
 import { textContainsEvidenceAfterNormalization } from '@/lib/text-provenance'
 import { formatNumberedBookLines, resolveBookLineEvidence } from '@/lib/book-line-evidence'
-import { assertBookReadLease, preserveBookPageReadIssues } from '@/lib/book-read-job-control'
+import { bookModelRetryAt, assertBookReadLease, preserveBookPageReadIssues } from '@/lib/book-read-job-control'
 import { looksLikeBrokenBookPageText } from '@/lib/academic-output-quality'
 
 // Pure saturation decision, shared by the commit-time save below and its
@@ -202,13 +202,13 @@ async function callAnalysisAi(
   try {
     return await geminiCompleteJson(withStageRouting(withUsageCapture(baseOpts, usage), favoredRouting))
   } catch (error) {
-    if (!routing.allowGlobalFallback) throw error
+    if (!routing.allowGlobalFallback || bookModelRetryAt(error)) throw error
     usage.fallbackUsed = true
     usage.fallbackReason = 'all-stage-models-failed'
     try {
       return await geminiCompleteJson(withUsageCapture(baseOpts, usage))
     } catch (fallbackError) {
-      if (baseOpts.taskType !== 'BOOK_ENRICH') throw fallbackError
+      if (bookModelRetryAt(fallbackError) || baseOpts.taskType !== 'BOOK_ENRICH') throw fallbackError
       const summary = (value: unknown) => String((value as Error)?.message || value || 'unknown')
         .replace(/(?:sk-|AIza)[A-Za-z0-9_\-]{8,}/g, '[REDACTED]')
         .slice(0, 2200)
@@ -403,6 +403,7 @@ export async function enrichStepWithStore(jobId: string, deadlineMs: number, sto
     try {
       candidates = await analyze({ bookId: job.bookId, jobId, chunkText: chunk.text, deadlineMs, existing: existing.own })
     } catch (error: any) {
+      if (bookModelRetryAt(error)) throw error
       const message = String(error?.message || error)
       if (message.includes('BOOK_READ_TIME_BUDGET_EXHAUSTED') || (Date.now() >= deadlineMs - 10_000 && /timeout|deadline|abort|timed out/i.test(message))) return { completed: false, added: 0 }
       // Provider/model exhaustion never poisons the entire book: mark this
@@ -597,6 +598,7 @@ export async function analyzeStepWithStore(
       await store.saveAnalyzed(chunk, items, jobId)
       analyzed++
     } catch (error: any) {
+      if (bookModelRetryAt(error)) throw error
       const message = String(error?.message || error)
       // Losing the lease is a job-level fault. Provider/model exhaustion is
       // a chunk-level failure: record its attempt and continue other chunks.
