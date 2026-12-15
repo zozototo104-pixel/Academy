@@ -65,15 +65,20 @@ export async function POST(req: NextRequest) {
       })
       if (claimed.count !== 1) return false
 
+      const programId = attempt.exam?.unit?.programId
+      const prog = programId ? await tx.program?.findUnique?.({ where: { id: programId }, select: { titleAr: true } }).catch(() => null) : null
+      const programPart = prog?.titleAr ? ` في برنامج «${prog.titleAr}»` : ''
+      const unitPart = attempt.exam?.unit?.title ? ` — وحدة: «${attempt.exam.unit.title}»` : ''
+      const compactReason = String(reason).replace(/\s+/g, ' ').trim()
+      const reasonPart = compactReason ? ` — السبب: «${compactReason.length > 110 ? `${compactReason.slice(0, 110)}…` : compactReason}»` : ''
       const admins = await tx.user.findMany({ where: { role: 'ADMIN', status: 'ACTIVE' }, select: { id: true, email: true } })
       const notices = admins.filter(admin => !isAactTestEmail(admin.email)).map(admin => ({
         userId: admin.id,
         type: 'GENERAL',
         title: 'التماس مراجعة على امتحان وحدة',
-        body: `${user.name} التمس مراجعة تصحيح «${attempt.exam.title}» — بانتظار المراجعة اليدوية من الإدارة أو المشرف المختص.`,
+        body: `الطالب ${user.name} التمس مراجعة تصحيح «${attempt.exam.title}»${unitPart}${programPart}${reasonPart} — بانتظار المراجعة اليدوية.`,
         link: 'admin',
       }))
-      const programId = attempt.exam?.unit?.programId
       const assigned = programId ? await assignedHumanSupervisorForStudent(user.id, programId, tx) : null
       // An active administrator assigned as supervisor already has a notice
       // in their administration queue. Do not send the same appeal twice.
@@ -83,7 +88,7 @@ export async function POST(req: NextRequest) {
           userId: assigned.supervisorId,
           type: 'GENERAL',
           title: 'التماس مراجعة جديد من طالبك',
-          body: `${user.name} التمس مراجعة تصحيح «${attempt.exam.title}» (وحدة: ${attempt.exam.unit?.title || ''}) — الالتماس بانتظار بتّك في بوابتك.`,
+          body: `الطالب ${user.name} التمس مراجعة تصحيح «${attempt.exam.title}»${unitPart}${programPart}${reasonPart} — بانتظار بتّك في بوابتك.`,
           link: '/?view=supervisor',
         })
       }

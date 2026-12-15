@@ -77,6 +77,13 @@ export async function POST(req: NextRequest) {
           select: { supervisorId: true },
         })
         : null
+      const prog = attempt.exam?.programId
+        ? await tx.program?.findUnique?.({ where: { id: attempt.exam.programId }, select: { titleAr: true } }).catch(() => null)
+        : null
+      const programPart = prog?.titleAr ? ` في برنامج «${prog.titleAr}»` : ''
+      const semPart = attempt.exam?.semester ? ` (الفصل ${attempt.exam.semester})` : ''
+      const compactReason = String(reason).replace(/\s+/g, ' ').trim()
+      const reasonPart = compactReason ? ` — السبب: «${compactReason.length > 110 ? `${compactReason.slice(0, 110)}…` : compactReason}»` : ''
       const recipientIds = new Set(admins.map((r) => r.id))
       if (assigned?.supervisorId) recipientIds.add(assigned.supervisorId)
       if (recipientIds.size) await tx.notification.createMany({
@@ -84,7 +91,7 @@ export async function POST(req: NextRequest) {
           userId: recipientId,
           type: 'GENERAL',
           title: 'اعتراض جديد على نتيجة امتحان',
-          body: `الطالب ${user.name} اعترض على نتيجته في «${attempt.exam.title}» — يتطلب المراجعة اليدوية من المشرف/الإدارة.`,
+          body: `الطالب ${user.name} اعترض على نتيجته في «${attempt.exam.title}»${semPart}${programPart}${reasonPart} — يتطلب المراجعة اليدوية من المشرف/الإدارة.`,
           link: 'admin',
         })),
       })

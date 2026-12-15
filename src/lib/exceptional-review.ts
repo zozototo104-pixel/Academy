@@ -46,12 +46,21 @@ export async function openExceptionalReview(
       status: 'OPEN',
     },
   })
+  const [studentRow, programRow] = await Promise.all([
+    client.user?.findUnique?.({ where: { id: args.userId }, select: { name: true } }).catch(() => null),
+    client.program?.findUnique?.({ where: { id: args.programId }, select: { titleAr: true } }).catch(() => null),
+  ])
+  const studentLabel = studentRow?.name ? `الطالب ${studentRow.name}` : 'طالب'
+  const programPart = programRow?.titleAr ? ` في برنامج «${programRow.titleAr}»` : ''
+  const compactReason = reason.replace(/\s+/g, ' ').trim()
+  const reasonPart = compactReason ? ` — السبب: «${compactReason.length > 110 ? `${compactReason.slice(0, 110)}…` : compactReason}»` : ''
   await enqueueOutbox(client, {
     key: `exceptional-review-opened:${review.id}`,
     kind: 'EXCEPTIONAL_REVIEW_OPENED',
     recipientRole: 'ADMINS',
     title: 'طلب مراجعة أكاديمية استثنائية',
-    body: `فُتح طلب مراجعة استثنائية لفصل مغلق (الفصل ${args.semester}) — بانتظار قرار إداري موثّق.`,
+    body: `قدّم ${studentLabel} طلب مراجعة استثنائية لفصل مغلق (الفصل ${args.semester}${programPart})${reasonPart} — بانتظار قرار إداري موثّق.`,
+    link: '/admin?tab=grading-review',
   }).catch(() => {})
   return { ok: true, review }
 }

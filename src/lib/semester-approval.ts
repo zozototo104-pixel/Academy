@@ -609,12 +609,19 @@ export async function approveSemesterResult(input: {
       body: `اعتُمدت نتيجة الفصل ${input.semester} بمعدل ${entry.average} وأُغلق الفصل.`,
     })
     if (!passed) {
+      const [failedStudent, failedProgram] = await Promise.all([
+        tx.user?.findUnique?.({ where: { id: enrollment.userId }, select: { name: true } }).catch(() => null),
+        tx.program?.findUnique?.({ where: { id: enrollment.programId }, select: { titleAr: true } }).catch(() => null),
+      ])
+      const studentLabel = failedStudent?.name ? `الطالب ${failedStudent.name}` : 'طالب'
+      const programPart = failedProgram?.titleAr ? ` في برنامج «${failedProgram.titleAr}»` : ''
       await enqueueOutbox(tx, {
         key: `semester-failed:${input.enrollmentId}:${input.semester}:${entry.average}`,
         kind: 'SEMESTER_FAILED',
         recipientRole: 'ADMINS',
         title: 'توثيق رسوب فصل',
-        body: `أُغلق فصل طالب بنتيجة راسب (معدل ${entry.average}) — الفصل ${input.semester}. يمكن للطالب طلب استرحام لرفع المعدل.`,
+        body: `أُغلق الفصل ${input.semester} لـ${studentLabel}${programPart} بنتيجة راسب (معدل ${entry.average}). يمكن للطالب طلب استرحام لرفع المعدل.`,
+        link: '/admin?tab=grading-review',
       })
     }
     await audit(

@@ -608,8 +608,16 @@ export async function verifyPaymentWaiverCode(params: { paymentId: string; code:
   }
 
   const admins = await db.user.findMany({ where: { role: 'ADMIN' }, select: { id: true } })
+  const studentLabel = params.user.name || result.payment.payerName || 'الطالب'
+  const descPart = result.payment.description ? ` (${result.payment.description})` : ''
   for (const admin of admins) {
-    await notify(admin.id, 'PAYMENT', 'كود إعفاء بانتظار الاعتماد', `${result.payment.invoiceNo} — أدخل الطالب كود إعفاء صحيحاً (${result.updated.codePreview}). راجع الفاتورة واعتمد الإعفاء إن كان القرار صحيحاً.`, 'admin')
+    await notify(
+      admin.id,
+      'PAYMENT',
+      'كود إعفاء بانتظار الاعتماد',
+      `أدخل ${studentLabel} كود إعفاء صحيحاً (${result.updated.codePreview}) للفاتورة ${result.payment.invoiceNo}${descPart}. راجع الفاتورة واعتمد الإعفاء إن كان القرار صحيحاً.`,
+      'admin',
+    )
   }
 
   await audit({ id: params.user.id, name: params.user.name || params.user.email || 'Student' }, 'PAYMENT_WAIVER_CODE_VERIFIED', 'Payment', result.payment.id, `${result.payment.invoiceNo} — ${result.updated.codePreview}`)

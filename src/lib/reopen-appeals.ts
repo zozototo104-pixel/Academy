@@ -80,12 +80,26 @@ export async function createReopenAppeal(
     : await createOnce(client)
   if (!created.ok) return created
   const appeal = created.appeal
+  const [studentRow, programRow, unitRow] = await Promise.all([
+    client.user?.findUnique?.({ where: { id: args.userId }, select: { name: true } }).catch(() => null),
+    client.program?.findUnique?.({ where: { id: appeal.programId }, select: { titleAr: true } }).catch(() => null),
+    unitId
+      ? client.unit?.findUnique?.({ where: { id: unitId }, select: { title: true } }).catch(() => null)
+      : Promise.resolve(null),
+  ])
+  const studentLabel = studentRow?.name ? `الطالب ${studentRow.name}` : 'طالب'
+  const programPart = programRow?.titleAr ? ` في برنامج «${programRow.titleAr}»` : ''
+  const targetLabel = unitId
+    ? (unitRow?.title ? `الوحدة «${unitRow.title}» (الفصل ${semester})` : `وحدة في الفصل ${semester}`)
+    : `الفصل ${semester}`
+  const compactReason = reason.replace(/\s+/g, ' ').trim()
+  const reasonPart = compactReason ? ` — السبب: «${compactReason.length > 110 ? `${compactReason.slice(0, 110)}…` : compactReason}»` : ''
   await enqueueOutbox(client, {
     key: `reopen-appeal-created:${appeal.id}`,
     kind: 'REOPEN_APPEAL_CREATED',
     recipientRole: 'ADMINS',
     title: 'التماس إعادة فتح جديد',
-    body: `قدّم طالب التماس إعادة فتح تسليم (الفصل ${semester}) — البتّ مطلوب قبل ${appeal.decisionDeadline.toISOString().slice(0, 10)}.`,
+    body: `قدّم ${studentLabel} التماس إعادة فتح تسليم لـ${targetLabel}${programPart}${reasonPart} — البتّ مطلوب قبل ${appeal.decisionDeadline.toISOString().slice(0, 10)}.`,
     link: '/admin?tab=grading-review',
   }).catch(() => {})
   // The unit's canonical programId (not a client-supplied programme) is now
@@ -102,7 +116,7 @@ export async function createReopenAppeal(
       kind: 'REOPEN_APPEAL_CREATED',
       recipientUserId: assigned.supervisorId,
       title: 'التماس إعادة فتح من طالبك',
-      body: `قدّم أحد طلابك التماس إعادة فتح تسليم (الفصل ${semester}) — القرار للإدارة.`,
+      body: `قدّم ${studentLabel} التماس إعادة فتح تسليم لـ${targetLabel}${programPart}${reasonPart} — القرار للإدارة.`,
       link: '/supervisor?section=review',
     }).catch(() => {})
   }
@@ -138,6 +152,14 @@ export async function decideReopenAppeal(
   })
   if (!updated || updated.count !== 1) return { ok: false, code: 'APPEAL_ALREADY_DECIDED' }
   const decided = await store.findUnique({ where: { id: args.appealId } }).catch(() => null)
+  const [programRow, unitRow] = await Promise.all([
+    client.program?.findUnique?.({ where: { id: appeal.programId }, select: { titleAr: true } }).catch(() => null),
+    appeal.unitId
+      ? client.unit?.findUnique?.({ where: { id: appeal.unitId }, select: { title: true } }).catch(() => null)
+      : Promise.resolve(null),
+  ])
+  const progLabel = programRow?.titleAr ? ` (برنامج «${programRow.titleAr}»)` : ''
+  const unitLabel = unitRow?.title ? ` «${unitRow.title}»` : ''
   await enqueueOutbox(client, {
     key: `reopen-appeal-decided:${args.appealId}:${args.approve ? 'APPROVED' : 'REJECTED'}`,
     kind: 'REOPEN_APPEAL_DECIDED',
@@ -145,9 +167,9 @@ export async function decideReopenAppeal(
     title: args.approve ? 'قُبل التماس إعادة الفتح' : 'رُفض التماس إعادة الفتح',
     body: args.approve
       ? `${appeal.unitId == null
-          ? 'قُبل التماس الفصل: يمكنك تسليم الواجبات غير المرتبطة بوحدة ضمن فترة الفصل القائمة. الوحدات التي انتهت مدتها ما زالت مغلقة؛ يلزم تقديم التماس إعادة فتح مستقل لكل وحدة.'
-          : 'قُبل التماس إعادة فتح الوحدة: يمكنك تسليم واجبات هذه الوحدة وتقديم امتحانها ضمن فترة الفصل القائمة، مع مراعاة شروط المحاولات الأخرى.'}${args.note ? ` — ملاحظة الإدارة: ${String(args.note).slice(0, 300)}` : ''}`
-      : `رُفض التماس إعادة الفتح${args.note ? ` — السبب: ${String(args.note).slice(0, 300)}` : ''}.`,
+          ? `قُبل التماس الفصل ${appeal.semester}${progLabel}: يمكنك تسليم الواجبات غير المرتبطة بوحدة ضمن فترة الفصل القائمة. الوحدات التي انتهت مدتها ما زالت مغلقة؛ يلزم تقديم التماس إعادة فتح مستقل لكل وحدة.`
+          : `قُبل التماس إعادة فتح الوحدة${unitLabel}${progLabel}: يمكنك تسليم واجبات هذه الوحدة وتقديم امتحانها ضمن فترة الفصل القائمة، مع مراعاة شروط المحاولات الأخرى.`}${args.note ? ` — ملاحظة الإدارة: ${String(args.note).slice(0, 300)}` : ''}`
+      : `رُفض التماس إعادة الفتح (${appeal.unitId == null ? `الفصل ${appeal.semester}` : `الوحدة${unitLabel || ` في الفصل ${appeal.semester}`}`}${progLabel})${args.note ? ` — السبب: ${String(args.note).slice(0, 300)}` : ''}.`,
   }).catch(() => {})
   return { ok: true, appeal: decided || appeal }
 }
@@ -162,7 +184,7 @@ export async function escalateOverdueReopenAppeals(client: AnyClient, now = new 
     key: 'reopen-appeal-escalation', batchSize: 100, limit: 1_000, budgetMs: 8_000, ...options,
     load: (after, take) => store.findMany({
       where: { status: 'PENDING', decisionDeadline: { lt: now }, escalatedAt: null, ...(after ? { id: { gt: after } } : {}) },
-      select: { id: true, semester: true },
+      select: { id: true, userId: true, programId: true, unitId: true, semester: true },
       orderBy: { id: 'asc' }, take,
     }),
     process: async (appeal) => {
@@ -172,12 +194,21 @@ export async function escalateOverdueReopenAppeals(client: AnyClient, now = new 
           data: { escalatedAt: now },
         })
         if (marked?.count !== 1) return false
+        const [studentRow, programRow, unitRow] = await Promise.all([
+          appeal.userId ? tx.user?.findUnique?.({ where: { id: appeal.userId }, select: { name: true } }).catch(() => null) : Promise.resolve(null),
+          appeal.programId ? tx.program?.findUnique?.({ where: { id: appeal.programId }, select: { titleAr: true } }).catch(() => null) : Promise.resolve(null),
+          appeal.unitId ? tx.unit?.findUnique?.({ where: { id: appeal.unitId }, select: { title: true } }).catch(() => null) : Promise.resolve(null),
+        ])
+        const who = studentRow?.name ? ` للطالب ${studentRow.name}` : ''
+        const prog = programRow?.titleAr ? ` في برنامج «${programRow.titleAr}»` : ''
+        const target = unitRow?.title ? `الوحدة «${unitRow.title}» — الفصل ${appeal.semester}` : `الفصل ${appeal.semester}`
         const notice = await enqueueOutbox(tx, {
           key: `reopen-appeal-escalated:${appeal.id}`,
           kind: 'REOPEN_APPEAL_ESCALATED',
           recipientRole: 'ADMINS',
           title: 'تصعيد: التماس إعادة فتح بلا بتّ',
-          body: `تجاوز التماس إعادة فتح (الفصل ${appeal.semester}) مهلة البتّ دون قرار — يحتاج بتًّا إداريًا.`,
+          body: `تجاوز التماس إعادة فتح${who}${prog} (${target}) مهلة البتّ دون قرار — يحتاج بتًّا إداريًا.`,
+          link: '/admin?tab=grading-review',
         })
         if (!notice) throw new Error('REOPEN_APPEAL_NOTICE_NOT_SAVED')
         return true
