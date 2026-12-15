@@ -494,7 +494,10 @@ function testSecurityBatchA() {
   const page = file('src/app/page.tsx') + file('src/components/aact/AppShellClient.tsx') + file('src/app/[...path]/page.tsx')
   assert(!page.includes('saveToken(') && !page.includes('getToken()'), 'page bootstrap must not persist or read auth tokens')
   const authView = file('src/components/aact/AuthView.tsx')
-  assert(!authView.includes('saveToken') && authView.includes("api<{ user: any }>('/api/auth/login'"), 'auth view must rely on HttpOnly cookie login')
+  assert(loginRoute.includes('createSession(user.id)'), 'login must establish the server session')
+  assert(!authView.includes('saveToken') && !authView.includes('getToken()') &&
+    authView.includes("api<{ user: any; trainerPortalDefault?: boolean }>('/api/auth/login'"),
+    'auth view must rely on HttpOnly cookie login with only the user and trainer landing hint')
 
   const prismaDeploy = file('scripts/prisma-deploy.ts')
   assert(prismaDeploy.includes("process.env.VERCEL_ENV !== 'production'") && prismaDeploy.includes("console.log('skipped')"), 'prisma deploy build hook must skip outside production')
