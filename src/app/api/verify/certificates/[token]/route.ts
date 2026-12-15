@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { displayedCertificateSerial } from '@/lib/legacy-certificate-files'
 import { enforceApiRateLimit } from '@/lib/rate-limit'
 import { buildCertificateCredential, certificateSerialVerificationUrl, certificateVerificationUrl, resolveCertificateAccessMode, verifyCertificateCredential } from '@/lib/w3c/certificate-credential'
+import { researcherCertificateState } from '@/lib/academic-research'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -69,7 +70,18 @@ export async function GET(req: NextRequest, context: RouteContext) {
     }
 
     const revokedAt = cert.revokedAt ? new Date(cert.revokedAt).toISOString() : null
-    const effectiveValid = cert.valid && !revokedAt
+    // شهادة الباحث سنوية: الساعة في ملف الباحث هي الحقيقة، فلا تظهر سارية
+    // قبل مسح الكرون ولا ملغاة بعده، وتعود سارية فور التجديد. بقية الأنواع
+    // تبقى بقاعدتها القائمة حرفياً.
+    const researcherProfile = cert.type === 'ACADEMIC_RESEARCHER'
+      ? await db.academicResearcherProfile.findUnique({
+          where: { certificateId: cert.id },
+          select: { status: true, expiresAt: true, revokedAt: true, deletedAt: true },
+        }).catch(() => null)
+      : null
+    const researcherState = researcherCertificateState(cert, researcherProfile)
+    const effectiveValid = researcherState ? researcherState === 'VALID' : cert.valid && !revokedAt
+    const expiresAt = researcherProfile ? new Date(researcherProfile.expiresAt).toISOString() : null
     // البحث بالرقم التسلسلي/القديم (قابل للتخمين) لا يكشف qrToken ولا التقدير
     // داخل الاعتماد ولا في روابطه — نفس سياسة الإفصاح في صفحة التحقق وواجهة
     // /api/certificates/verify. من يقدّم الرمز نفسه يرى الاعتماد الكامل.
@@ -79,7 +91,12 @@ export async function GET(req: NextRequest, context: RouteContext) {
     return new NextResponse(
       JSON.stringify({
         valid: effectiveValid,
-        statusLabel: effectiveValid ? 'سارية' : `ملغاة${revokedAt ? ` بتاريخ ${revokedAt.slice(0, 10)}` : ''}`,
+        statusLabel: effectiveValid
+          ? 'سارية'
+          : researcherState === 'EXPIRED'
+            ? `منتهية الصلاحية (${expiresAt?.slice(0, 10) || ''})`
+            : `ملغاة${revokedAt ? ` بتاريخ ${revokedAt.slice(0, 10)}` : ''}`,
+        expiresAt,
         revokedAt,
         revokedReason: cert.revokedReason || null,
         proofVerified: verifyCertificateCredential(credential),

@@ -767,8 +767,14 @@ export async function geminiTestConnection(): Promise<{ ok: boolean; model?: str
   return { ok: false, error: errors.join(' | '), quotaExhausted: sawQuota }
 }
 
-async function generateAudio(text: string): Promise<Buffer> {
-  const keys = await nativeGeminiKeys()
+type TtsOptions = { speed?: number; onCredentialSource?: (source: ReturnType<typeof geminiKeySource>) => void }
+
+async function generateAudio(text: string, opts?: TtsOptions): Promise<Buffer> {
+  await refreshFromDb()
+  const keys = resolvedKeys()
+  // Capture the source of this request's key pool before any more async work.
+  // Only the source label leaves this module, never a key or its prefix.
+  opts?.onCredentialSource?.(geminiKeySource())
   if (!keys.length) throw new Error('GEMINI_NOT_CONFIGURED')
   const voice = await geminiTTSVoice()
   const models = await ttsModelChain()
@@ -812,8 +818,8 @@ async function generateAudio(text: string): Promise<Buffer> {
   throw lastErr
 }
 
-export async function geminiTTSWav(text: string, _opts?: { speed?: number }): Promise<Buffer> {
-  return generateAudio(text)
+export async function geminiTTSWav(text: string, opts?: TtsOptions): Promise<Buffer> {
+  return generateAudio(text, opts)
 }
 
 export async function* geminiTTSWavStream(text: string, _opts?: { speed?: number }): AsyncGenerator<Buffer> {

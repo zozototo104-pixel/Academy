@@ -57,7 +57,7 @@ export function AuthView({ initialTab = 'login' }: { initialTab?: 'login' | 'reg
     setLoading('login')
     const pendingInvite = peekPendingMeetingInvite()
     try {
-      const d = await api<{ user: any }>('/api/auth/login', {
+      const d = await api<{ user: any; trainerPortalDefault?: boolean }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({ ...loginData, ...(pendingInvite ? { inviteToken: pendingInvite } : {}) }),
       })
@@ -77,6 +77,11 @@ export function AuthView({ initialTab = 'login' }: { initialTab?: 'login' | 'reg
       if (pendingReturn) {
         clearPendingReturnView()
         navigate(pendingReturn)
+        return
+      }
+      if (d.trainerPortalDefault) {
+        // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- private trainer route is outside the app shell
+        window.location.assign('/trainer')
         return
       }
       navigate(d.user.role === 'ADMIN' ? 'admin' : d.user.role === 'SUPERVISOR' ? 'supervisor' : d.user.role === 'VISITOR' ? 'visitor' : 'dashboard')

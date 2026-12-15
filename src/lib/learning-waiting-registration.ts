@@ -169,7 +169,7 @@ export async function reserveDeferredAdmission(client: PrismaClient, admissionId
         if(!plan?.deferredEnrollmentEnabled)throw new Error('DEFERRED_ADMISSION_PLAN_DISABLED')
         const row=await tx.learningWaitingRegistration.create({data:{admissionId,userId,programId}})
         await tx.auditLog.create({data:{actorId:userId,actorName:app.fullName,action:'LEARNING_WAITING_REGISTERED',entity:'AdmissionApplication',entityId:admissionId,details:JSON.stringify({programId,reservedAt:row.reservedAt})}})
-        await notifyLearningStaff(tx,plan.supervisorId,'طالب مؤهل بانتظار الدفعة','برنامج «'+plan.program.titleAr+'» — اكتملت متطلبات التسجيل المالية لطالب جديد.')
+        await notifyLearningStaff(tx,plan.supervisorId,'طالب مؤهل بانتظار الدفعة','برنامج «'+plan.program.titleAr+'» — اكتملت متطلبات التسجيل المالية للطالب '+app.fullName+'.')
         if(!isAactTestEmail(app.email))await tx.notification.create({data:{userId,type:'ADMISSION',title:'تم تأكيد متطلبات تسجيلك المالية',body:'برنامج «'+plan.program.titleAr+'» — أنت بانتظار الدفعة، ولم تبدأ مدة الدراسة بعد.',link:'dashboard'}})
         return true
       },{isolationLevel:'Serializable'})

@@ -83,10 +83,17 @@ export function pathForView(view: View, params: Record<string, string | null | u
       return '/chat'
     case 'agent':
       return '/agent'
-    case 'admin':
-      return params.tab ? `/admin?tab=${enc(params.tab)}` : '/admin'
-    case 'supervisor':
-      return params.section === 'review' ? '/supervisor?section=review' : '/supervisor'
+    case 'admin': {
+      const qs = new URLSearchParams()
+      if (params.tab) qs.set('tab', params.tab)
+      if (params.section) qs.set('section', params.section)
+      const suffix = qs.toString() ? `?${qs.toString()}` : ''
+      return `/admin${suffix}`
+    }
+    case 'supervisor': {
+      const allowed = new Set(['students', 'lectures', 'content', 'review', 'learning-plans'])
+      return params.section && allowed.has(params.section) ? `/supervisor?section=${enc(params.section)}` : '/supervisor'
+    }
     case 'student-preview': {
       const id = params.studentId
       return id ? `/admin/students/${enc(id)}` : '/admin'

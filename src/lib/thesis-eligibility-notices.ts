@@ -17,6 +17,7 @@ export async function reconcileThesisEligibilityForEnrollment(client: Client, en
     const enrollment = await tx.enrollment.findUnique({
       where: { id: enrollmentId },
       select: { id: true, userId: true, programId: true, status: true,
+        user: { select: { name: true } },
         program: { select: { slug: true, titleAr: true, category: true, semestersCount: true } } },
     })
     if (!enrollment || enrollment.status !== 'ACTIVE' || !enrollment.program) return false
@@ -45,13 +46,15 @@ export async function reconcileThesisEligibilityForEnrollment(client: Client, en
     const current = await tx.enrollment.findUnique({ where: { id: enrollment.id }, select: { status: true } })
     if (current?.status !== 'ACTIVE') return false
     const key = 'thesis-eligible:' + enrollment.id
+    const studentLabel = enrollment.user?.name ? `الطالب ${enrollment.user.name}` : 'طالب'
     const notice = {
       kind: 'THESIS_ELIGIBLE',
       title: 'تأهل لبدء مسار بحث التخرج',
       body: 'اكتملت شروط فتح بحث التخرج في برنامج «' + enrollment.program.titleAr + '» (طلب ' + admission.reference + '). راجع مسار البحث في الأكاديمية.',
     }
-    const student = await enqueueOutbox(tx, { ...notice, key: key + ':student', recipientUserId: enrollment.userId, link: '/dashboard' })
-    const admins = await enqueueOutbox(tx, { ...notice, key: key + ':admins', recipientRole: 'ADMINS', title: 'طالب تأهل لبحث التخرج', link: '/admin' })
+    const adminBody = `تأهل ${studentLabel} لبدء مسار بحث التخرج في برنامج «${enrollment.program.titleAr}» (طلب ${admission.reference}).`
+    const student = await enqueueOutbox(tx, { ...notice, key: key + ':student', recipientUserId: enrollment.userId, link: '/dashboard?tab=thesis' })
+    const admins = await enqueueOutbox(tx, { ...notice, body: adminBody, key: key + ':admins', recipientRole: 'ADMINS', title: 'طالب تأهل لبحث التخرج', link: '/admin?tab=thesis' })
     if (!student || !admins) throw new Error('THESIS_ELIGIBILITY_NOTICE_NOT_SAVED')
     if (admission.supervisorId) {
       const supervisor = await enqueueOutbox(tx, { ...notice, key: key + ':supervisor', recipientUserId: admission.supervisorId,

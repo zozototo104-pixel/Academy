@@ -176,11 +176,17 @@ export function SupervisorView() {
   const [loading, setLoading] = useState(true)
   const [mainSection, setMainSection] = useState<'students' | 'lectures' | 'content' | 'review' | 'learning-plans'>('students')
   useEffect(() => {
-    // Direct URL and the in-app notification bell open the review workspace.
-    const directLink = new URLSearchParams(window.location.search).get('section') === 'review'
-    const timer = directLink ? window.setTimeout(() => setMainSection('review'), 0) : null
+    // Direct URL and the in-app notification bell open the requested supervisor section.
+    const validSections = new Set(['students', 'lectures', 'content', 'review', 'learning-plans'])
+    const initialSection = new URLSearchParams(window.location.search).get('section')
+    const timer = initialSection && validSections.has(initialSection)
+      ? window.setTimeout(() => setMainSection(initialSection as 'students' | 'lectures' | 'content' | 'review' | 'learning-plans'), 0)
+      : null
     const onNotification = (event: Event) => {
-      if ((event as CustomEvent<{ section?: string }>).detail?.section === 'review') setMainSection('review')
+      const next = (event as CustomEvent<{ section?: string }>).detail?.section
+      if (next && validSections.has(next)) {
+        setMainSection(next as 'students' | 'lectures' | 'content' | 'review' | 'learning-plans')
+      }
     }
     window.addEventListener('aact-supervisor-section', onNotification)
     return () => {

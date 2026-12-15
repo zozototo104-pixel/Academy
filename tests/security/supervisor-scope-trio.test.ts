@@ -52,7 +52,8 @@ const appFixture: any = {
 const paymentFixture: any = {
   id: 'pay-1',
   invoiceNo: 'INV-1001',
-  status: 'PENDING',
+  // حالة الفاتورة المفتوحة الحقيقية في السكيمة والكود هي UNPAID لا PENDING.
+  status: 'UNPAID',
   method: 'DIRECT_PAYMENT',
   provider: null,
   description: 'رسوم دراسية',

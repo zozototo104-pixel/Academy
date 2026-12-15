@@ -1,4 +1,5 @@
 import { db } from '@/lib/db'
+import { excludeTrainerPayments } from '@/lib/trainer-portal-scope'
 
 type StudentLike = {
   id: string
@@ -64,6 +65,9 @@ export async function repairVerifiedStudentRecordOwnership(user: StudentLike | n
       : Promise.resolve({ count: 0 }),
     db.payment.updateMany({
       where: {
+        // A trainer invoice follows the application owner, even for legacy
+        // invoices. Opening a study dashboard must not reassign it by email.
+        AND: [excludeTrainerPayments],
         payerEmail: email,
         OR: [{ userId: null }, { userId: { not: verifiedUser.id } }],
       },

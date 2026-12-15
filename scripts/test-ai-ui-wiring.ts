@@ -370,6 +370,13 @@ async function testStudentProgramNavigationInBrowser() {
       plugins: [{
         name: 'student-browser-unrelated-tabs',
         setup(build) {
+          // The standalone fixture has no Next app router. Render the actual
+          // link destination as an anchor and verify its visibility below.
+          build.onResolve({ filter: /^next\/link$/ }, () => ({ path: 'next/link', namespace: 'fixture-link' }))
+          build.onLoad({ filter: /.*/, namespace: 'fixture-link' }, () => ({
+            contents: "export default 'a'",
+            loader: 'js',
+          }))
           build.onResolve({ filter: /^@\/components\/aact\/(DashboardExtras|StudentSupervisionTab|StudentAdminMessages|StudentLectures|StudentGuideVideoTab)$/ }, args => ({ path: args.path, namespace: 'unrelated-tabs' }))
           build.onLoad({ filter: /.*/, namespace: 'unrelated-tabs' }, () => ({
             contents: 'export const PaymentsTab = () => null; export const ThesisTab = () => null; export const CertificatesTab = () => null; export const TranscriptTab = () => null; export const StudentSupervisionTab = () => null; export const StudentAdminMessages = () => null; export const StudentLectures = () => null; export const StudentGuideVideoTab = ({ introText }) => introText;',
@@ -441,6 +448,9 @@ async function testStudentProgramNavigationInBrowser() {
         const path = url.pathname
         const id = url.searchParams.get('programId') || 'active'
         const json = async (data: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) })
+        if (path === '/api/payments' && url.search === '?scope=trainer-access' && route.request().method() === 'GET') {
+          return json({ hasTrainerPortal: viewport.width === 1280 })
+        }
         if (path === '/api/programs') return json({ programs: programs.filter(p => p.id === 'active') })
         if (path === '/api/my/enrollments') return json({ enrollments: programs.map(p => ({ id: 'enr-' + p.id, programId: p.id, status: statuses[p.id], certificateNo: p.id === 'graduated' ? 'QA-CERT' : null, program: p })) })
         if (path === '/api/progress') {
@@ -550,6 +560,9 @@ async function testStudentProgramNavigationInBrowser() {
         await expect(programButton('active')).toHaveAttribute('aria-pressed', 'true')
         await expect(programButton('graduated')).toContainText('خريج')
         await expect(celebration).toHaveCount(0)
+        const trainerLink = page.getByRole('link', { name: 'بوابة المدرّب' })
+        if (viewport.width === 1280) await expect(trainerLink).toHaveAttribute('href', '/trainer')
+        else await expect(trainerLink).toHaveCount(0)
         await assertDashboardGeometry('active-' + viewport.width)
         await expect(page.getByText('رقم الشهادة سيصدر تلقائياً', { exact: false })).toHaveCount(0)
         const firstHistoryRequest = page.waitForRequest(r => r.url().includes('/api/program-exam/appeal?programId=active'))

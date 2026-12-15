@@ -1,0 +1,121 @@
+import { createHash } from 'crypto'
+
+// Automatic routing only. Store a bounded verdict per provider/model (scoped by
+// active key-set inside the JSON payload), never a prompt, response, API key,
+// balance or vendor error string.
+export const READINESS_PREFIX = 'AI_AUTO_READINESS:'
+const ttl = {
+  READY: 24 * 60 * 60_000,
+  PAYMENT_REQUIRED: 6 * 60 * 60_000,
+  QUOTA: 15 * 60_000,
+  UNAVAILABLE: 5 * 60_000,
+} as const
+export type ReadinessState = keyof typeof ttl
+// Fixed diagnostic codes only — never a vendor error string, which can echo
+// keys or account details. PERMISSION_DENIED means the provider explicitly
+// said this key/account may not use the model; a bare 403 (WAF, region,
+// unspecified) stays FORBIDDEN so the two are never confused.
+export const READINESS_REASONS = ['PERMISSION_DENIED', 'FORBIDDEN', 'AUTH_REJECTED', 'PAYMENT_REQUIRED', 'QUOTA', 'NOT_FOUND', 'TIMEOUT', 'PROVIDER_ERROR', 'UNAVAILABLE'] as const
+export type ReadinessReason = typeof READINESS_REASONS[number]
+export type Readiness = { state: ReadinessState; at: number; until: number; source: 'probe' | 'task'; keyScope?: string; httpStatus?: number; reason?: ReadinessReason }
+type Identity = { provider: string; model: string; keyScope?: string }
+type Store = {
+  read(keys: string[]): Promise<Record<string, string>>
+  write(key: string, value: string): Promise<void>
+}
+
+export function readinessKeyScope(keys: string[]): string | undefined {
+  const normalized = [...new Set(keys.map(k => String(k || '').trim()).filter(Boolean))].sort()
+  if (!normalized.length) return undefined
+  return createHash('sha256').update(normalized.join('\n')).digest('hex').slice(0, 8)
+}
+
+export function readinessKey(item: Identity) {
+  return READINESS_PREFIX + item.provider.toUpperCase() + ':' + item.model
+}
+
+export function failureReason(state: ReadinessState, status?: number, detail = ''): ReadinessReason {
+  if (state === 'PAYMENT_REQUIRED' || state === 'QUOTA') return state
+  if (status === 401) return 'AUTH_REJECTED'
+  if (status === 403) {
+    return /permission|access denied|not allowed|model_not_allowed|key_disabled|key_expired|key_pending_approval|account_suspended|does not have access|not authorized to|insufficient (?:scope|privilege)/i.test(detail)
+      ? 'PERMISSION_DENIED' : 'FORBIDDEN'
+  }
+  if (status === 404) return 'NOT_FOUND'
+  if (status === 408 || status === 504 || /timeout|timed out/i.test(detail)) return 'TIMEOUT'
+  if (status && status >= 500) return 'PROVIDER_ERROR'
+  return 'UNAVAILABLE'
+}
+
+export function verdict(state: ReadinessState, source: Readiness['source'], at = Date.now(), retryMs?: number, keyScope?: string, failure?: { status?: number; detail?: string }): Readiness {
+  const duration = state === 'QUOTA' && retryMs && Number.isFinite(retryMs)
+    ? Math.min(86_400_000, Math.max(60_000, retryMs)) : ttl[state]
+  const httpStatus = Number.isInteger(failure?.status) && Number(failure?.status) >= 100 && Number(failure?.status) <= 599
+    ? Number(failure?.status) : undefined
+  return {
+    state, source, at, until: at + duration, ...(keyScope ? { keyScope } : {}),
+    // Diagnostics only: state and blocking duration are unchanged.
+    ...(state !== 'READY' && failure ? { ...(httpStatus ? { httpStatus } : {}), reason: failureReason(state, httpStatus, failure.detail || '') } : {}),
+  }
+}
+
+export function readVerdict(raw?: string, now = Date.now(), expectedKeyScope?: string): Readiness | undefined {
+  try {
+    const row = JSON.parse(raw || 'null')
+    if (!row || typeof row.state !== 'string' || !Object.prototype.hasOwnProperty.call(ttl, row.state) ||
+        !['task', 'probe'].includes(row.source) || !Number.isFinite(row.at) || row.at <= 0 ||
+        row.at > now || !Number.isFinite(row.until) || row.until <= now || row.until - row.at > 86_400_000) return
+    const rowScope = typeof row.keyScope === 'string' && row.keyScope.trim() ? row.keyScope.trim() : undefined
+    if (rowScope && expectedKeyScope && rowScope !== expectedKeyScope) return
+    const httpStatus = Number.isInteger(row.httpStatus) && row.httpStatus >= 100 && row.httpStatus <= 599 ? row.httpStatus : undefined
+    const reason = (READINESS_REASONS as readonly string[]).includes(row.reason) ? row.reason as ReadinessReason : undefined
+    return { state: row.state, source: row.source, at: row.at, until: row.until, ...(rowScope ? { keyScope: rowScope } : {}), ...(httpStatus ? { httpStatus } : {}), ...(reason ? { reason } : {}) }
+  } catch { return }
+}
+
+export function failureState(status?: number, detail = ''): Exclude<ReadinessState, 'READY'> | undefined {
+  if (status === 402 || /payment.required|requires? (?:a )?(?:paid plan|subscription)|subscription.required|only with a subscription/i.test(detail)) return 'PAYMENT_REQUIRED'
+  if (status === 429 || /rate.?limit|too many requests|quota (?:exceeded|exhausted)|resource.exhausted/i.test(detail)) return 'QUOTA'
+  if (status === 401 || status === 403 || status === 404 || status === 408 || (status && status >= 500) ||
+      /timeout|timed out|temporarily unavailable|fetch failed|ECONNRESET|ENOTFOUND|ECONNREFUSED/i.test(detail)) return 'UNAVAILABLE'
+}
+
+export async function saveVerdict(store: Store, item: Identity, record: Readiness) {
+  try {
+    const key = readinessKey(item)
+    const scopedRecord: Readiness = item.keyScope && !record.keyScope ? { ...record, keyScope: item.keyScope } : record
+    // A delayed background result must not replace newer live evidence for the same key-set.
+    if (scopedRecord.source === 'probe') {
+      const current = readVerdict((await store.read([key]))[key], Date.now(), scopedRecord.keyScope)
+      if (current && current.at > scopedRecord.at) return
+    }
+    await store.write(key, JSON.stringify(scopedRecord))
+  } catch { /* A monitoring failure cannot turn a successful task into a retry. */ }
+}
+
+export async function loadVerdicts(store: Store, candidates: Identity[], now = Date.now()) {
+  const scopeByKey = new Map<string, string | undefined>()
+  for (const c of candidates) {
+    const k = readinessKey(c)
+    if (!scopeByKey.has(k) || c.keyScope) scopeByKey.set(k, c.keyScope)
+  }
+  const keys = [...scopeByKey.keys()]
+  const records = new Map<string, Readiness>()
+  if (!keys.length) return records
+  const rows = await store.read(keys)
+  for (const key of keys) {
+    const record = readVerdict(rows[key], now, scopeByKey.get(key))
+    if (record) records.set(key, record)
+  }
+  return records
+}
+
+export function readinessWaitError(records: Readiness[], now = Date.now()) {
+  const first = records.reduce((a, b) => a.until <= b.until ? a : b)
+  const retryAt = new Date(first.until).toISOString()
+  const reasons = [...new Set(records.map(record => record.state))]
+  const labels = { QUOTA: 'نفاد الحصة', PAYMENT_REQUIRED: 'اشتراط الدفع', UNAVAILABLE: 'تعذر الاتصال', READY: 'متاح' }
+  const minutes = Math.max(1, Math.ceil((first.until - now) / 60_000))
+  return Object.assign(new Error(`TEXT_AI_ROUTER: لا يوجد نموذج متاح الآن بسبب ${reasons.map(reason => labels[reason]).join(' أو ')}. أقرب فرصة لإعادة المحاولة بعد ${minutes} دقيقة.`),
+    { code: 'AI_AUTO_MODELS_COOLING_DOWN', retryAt, reasons })
+}

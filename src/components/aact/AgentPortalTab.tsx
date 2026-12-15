@@ -1,5 +1,7 @@
 'use client'
 
+import Link from 'next/link'
+
 import { useEffect, useState } from 'react'
 import { api } from '@/lib/store'
 import { useAppStore } from '@/lib/store'
@@ -214,19 +216,20 @@ export function AgentPortalTab() {
           </CardContent>
         </Card>
 
+        {contract.accreditationType === 'TRAINER' && <Link href="/trainer" className="inline-block font-bold underline">فتح بوابة المدرّب</Link>}
         {certificatesSection}
 
         {cards.length > 0 && (
           <Card className="border-[#c9a227]/40 bg-[#f7edd0]/40">
             <CardContent className="p-5">
               <h3 className="mb-3 flex items-center gap-2 text-sm font-black text-[#0f2b46]">
-                <IdCard className="h-5 w-5 text-[#a8841a]" /> كارنيه المستشار
+                <IdCard className="h-5 w-5 text-[#a8841a]" /> {contract.accreditationType === 'TRAINER' ? 'كارنيه المدرّب' : 'كارنيه المستشار'}
               </h3>
               <div className="grid gap-3 sm:grid-cols-2">
                 {cards.map((c) => (
                   <div key={c.serial} className="rounded-xl bg-white p-4">
                     <p className="text-xs font-black text-[#0f2b46]">
-                      {c.consultantCardFileName || 'كارنيه المستشار'}
+                      {c.consultantCardFileName || (contract.accreditationType === 'TRAINER' ? 'كارنيه المدرّب' : 'كارنيه المستشار')}
                     </p>
                     <p className="mt-0.5 font-mono text-[10px] text-slate-400" dir="ltr">{c.serial}</p>
                     {c.consultantCardUploadedAt && (

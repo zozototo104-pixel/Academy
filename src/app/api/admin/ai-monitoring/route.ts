@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { READINESS_PREFIX, readinessKey, readVerdict, type Readiness } from '@/lib/ai-auto-readiness'
 import { requireAdmin } from '@/lib/auth'
 import {
+  AUTO_LAST_SUCCESS_PREFIX,
+  autoCostTier,
+  autoTierOrder,
+  readLastSuccess,
+  autoPriority,
   AI_AUTO_NO_MODEL_PENDING_KEY_PREFIX,
   AUTO_PURPOSES,
   AUTO_VOICE_EXCLUSION_NOTE,
@@ -45,10 +51,8 @@ import {
 // AiPipelineOperationLog rows with fallbackUsed=true.
 //
 // Cost honesty: there is NO balance API anywhere, so every candidate
-// reports balance:'unknown'. costTier comes ONLY from the admin's own
-// AI_PROVIDER_TIERS list (FREE/PAID); an undocumented provider is
-// 'unknown' — NEVER labelled free. The UI renders unknown-cost models
-// visually distinct from FREE ones.
+// reports balance:'unknown'. Admin and explicit catalog pricing are
+// combined, with paid evidence always taking precedence.
 //
 // There is NO dedicated AI_AUTO_LAST_CAPABILITY_CHECK timestamp key
 // anywhere in the codebase (checked 2026-11-24): when no probe row
@@ -113,6 +117,7 @@ function noQualifiedModelFromPendingRows(
 }
 
 export interface MonitoringCandidate {
+  readiness?: Readiness
   provider: string
   model: string
   score: number | null
@@ -125,21 +130,13 @@ export interface MonitoringCandidate {
 
 export interface MonitoringRanking {
   purpose: string
+  retryAt: string | null
+  lastSuccess: ReturnType<typeof readLastSuccess>
   computedAt: string | null
   taskPreflightAt: string | null
   taskPreflightCurrent: boolean
   top: MonitoringCandidate | null
   candidates: MonitoringCandidate[]
-}
-
-function costTierForProvider(
-  provider: string,
-  tiers: Partial<Record<string, string>>,
-): MonitoringCostTier {
-  const tier = String(tiers[provider.toUpperCase()] || '').toUpperCase()
-  if (tier === 'FREE') return 'free'
-  if (tier === 'PAID') return 'paid'
-  return 'unknown'
 }
 
 // Last capability check, derived ONLY from stored probe rows. Each
@@ -176,6 +173,9 @@ export async function GET() {
       lastRefreshRow,
       transitionsRow,
       tiersRow,
+      policyRows,
+      successRows,
+      readinessRows,
       rankingRows,
       probeRows,
       preflightRows,
@@ -190,6 +190,9 @@ export async function GET() {
       db.setting.findUnique({ where: { key: AI_AUTO_LAST_REFRESH_KEY } }),
       db.setting.findUnique({ where: { key: AI_AUTO_MODE_TRANSITIONS_KEY } }),
       db.setting.findUnique({ where: { key: 'AI_PROVIDER_TIERS' } }),
+      db.setting.findMany({ where: { key: { in: ['AI_PAID_MODELS', 'AI_PAID_USAGE_MODE', 'AI_PROVIDER_TIER_OPENAI_COMPAT'] } } }),
+      db.setting.findMany({ where: { key: { startsWith: AUTO_LAST_SUCCESS_PREFIX } } }),
+      db.setting.findMany({ where: { key: { startsWith: READINESS_PREFIX } } }),
       db.setting.findMany({ where: { key: { startsWith: 'AI_AUTO_RANKING:' } } }),
       db.setting.findMany({ where: { key: { startsWith: AI_AUTO_CAPABILITY_PROBES_KEY_PREFIX } } }),
       db.setting.findMany({ where: { key: { startsWith: AI_AUTO_TASK_PREFLIGHT_KEY_PREFIX } } }),
@@ -222,16 +225,42 @@ export async function GET() {
       textAiDiagnostics(),
     ])
     const auto = isAutoModeEnabled(modeRow?.value || '')
-    const tiers = parseProviderTiers(tiersRow?.value || '') as Partial<Record<string, string>>
+    const tiers = parseProviderTiers(tiersRow?.value || process.env.AI_PROVIDER_TIERS || '') as Partial<Record<string, string>>
+    const policy = new Map(policyRows.map(row => [row.key, String(row.value || '')] as const))
+    const setting = (key: string) => policy.get(key) || process.env[key] || ''
+    const paid = new Set(setting('AI_PAID_MODELS').toLowerCase().split(/[\n,]+/).map(item => item.trim()))
+    const mode = setting('AI_PAID_USAGE_MODE').toLowerCase()
+    const order = autoTierOrder(mode === 'last_resort' || mode === 'critical_first' ? mode : 'off', false)
+    const successes = new Map(successRows.map(row => [row.key, String(row.value || '')] as const))
+    const readinessRawByKey = new Map(readinessRows.map(row => [row.key, row.value || ''] as const))
     const rankingByKey = new Map<string, string>(rankingRows.map((row) => [row.key, String(row.value || '')]))
     const preflightByKey = new Map<string, string>(preflightRows.map((row) => [row.key, String(row.value || '')]))
+    const { textAiProviderKeyScope } = await import('@/lib/text-ai')
+    const allProviders = [...new Set(
+      AUTO_PURPOSES.flatMap((purpose) => parseAutoRankingPayload(rankingByKey.get(autoRankingKey(purpose)) || '').candidates.map((c) => c.provider)),
+    )]
+    const keyScopeByProvider = new Map<string, string | undefined>(
+      await Promise.all(allProviders.map(async (provider) => [provider, await textAiProviderKeyScope(provider)] as const)),
+    )
     const rankings: MonitoringRanking[] = AUTO_PURPOSES.map((purpose) => {
       const payload = parseAutoRankingPayload(rankingByKey.get(autoRankingKey(purpose)) || '')
       const snapshot = parseTaskPreflight(preflightByKey.get(`${AI_AUTO_TASK_PREFLIGHT_KEY_PREFIX}${purpose}`) || '')
       const fresh = snapshot && Date.now() >= snapshot.at && Date.now() - snapshot.at < AI_AUTO_TASK_PREFLIGHT_VALID_MS ? snapshot : null
+      const lastSuccess = readLastSuccess(successes.get(AUTO_LAST_SUCCESS_PREFIX + purpose))
+      let nextRetry = Infinity
+      const pool = payload.candidates.map(candidate => {
+        const costTier = autoCostTier(candidate, tiers[candidate.provider], paid, setting('AI_PROVIDER_TIER_OPENAI_COMPAT'))
+        const excludedReason = candidate.excludedReason || (!order.includes(costTier) ? 'PAID_BLOCKED' : undefined)
+        const keyScope = keyScopeByProvider.get(candidate.provider)
+        const readiness = readVerdict(readinessRawByKey.get(readinessKey(candidate)), Date.now(), keyScope)
+        const blocked = readiness && readiness.state !== 'READY' ? readiness : undefined
+        if (blocked && !excludedReason) nextRetry = Math.min(nextRetry, blocked.until)
+        return { ...candidate, costTier, readiness, excludedReason: excludedReason || blocked?.state }
+      })
       const ordered = [
-        ...orderByTaskPreflight(payload.candidates.filter((candidate) => !candidate.excludedReason), fresh),
-        ...payload.candidates.filter((candidate) => candidate.excludedReason),
+        ...orderByTaskPreflight(pool.filter(c => !c.excludedReason), fresh, lastSuccess)
+          .sort((a, b) => autoPriority(a, order) - autoPriority(b, order)),
+        ...pool.filter(c => c.excludedReason),
       ]
       const candidates: MonitoringCandidate[] = ordered.map((candidate) => {
         const verified = fresh?.verdicts.find((item) => item.provider === candidate.provider && item.model === candidate.model)
@@ -241,7 +270,8 @@ export async function GET() {
           score: typeof candidate.score === 'number' ? candidate.score : null,
           components: candidate.components || null,
           excludedReason: candidate.excludedReason || null,
-          costTier: costTierForProvider(candidate.provider, tiers),
+          costTier: candidate.costTier || 'unknown',
+          ...(candidate.readiness ? { readiness: candidate.readiness } : {}),
           // No balance API: never claim remaining credit is known.
           balance: 'unknown' as const,
           probe: verified ? { pass: verified.pass, latencyMs: verified.latencyMs } : null,
@@ -249,6 +279,8 @@ export async function GET() {
       })
       return {
         purpose,
+        lastSuccess,
+        retryAt: Number.isFinite(nextRetry) && !candidates.some(c => !c.excludedReason) ? new Date(nextRetry).toISOString() : null,
         computedAt: payload.computedAt,
         taskPreflightAt: snapshot ? new Date(snapshot.at).toISOString() : null,
         taskPreflightCurrent: !!fresh,

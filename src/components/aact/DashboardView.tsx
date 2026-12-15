@@ -1,8 +1,11 @@
 'use client'
 
+import Link from 'next/link'
+
 import { useAppStore, api, getToken } from '@/lib/store'
 import { buildAcademicProgramProfile } from '@/lib/program-tracks'
 import { cleanAcademicOutput, looksLikeBrokenGeneratedArabic, sanitizeAcademicList } from '@/lib/academic-output-quality'
+import { resolveDashboardTabForNotification } from '@/lib/notification-routing'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast, useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -21,6 +24,7 @@ import { StudentLearningCohorts } from '@/components/aact/StudentLearningCohorts
 import { approvedTeachingModeLabel, type TeachingMode } from '@/lib/learning-plan-policy'
 import { StudentLectures } from '@/components/aact/StudentLectures'
 import { StudentGuideVideoTab } from '@/components/aact/StudentGuideVideoTab'
+import { ResearcherPortalTab } from '@/components/aact/ResearcherPortalTab'
 import { SemesterTrackingCard, type StudentTrackingView } from '@/components/aact/SemesterTrackingCard'
 import {
   SemesterDecisionDialog,
@@ -494,8 +498,16 @@ function microSkillLabel(value?: string | null): string {
 }
 
 export function DashboardView() {
-  const { user, navigate, openUnit, openExam, openProgramDetails } = useAppStore()
+  const { user, navigate, openUnit, openExam, openProgram, openProgramDetails } = useAppStore()
   const { toast } = useToast()
+  const [trainerPortalOwner, setTrainerPortalOwner] = useState<string | null>(null)
+  useEffect(() => {
+    let active = true
+    const id = user?.id
+    if (id) void api<{ hasTrainerPortal: boolean }>('/api/payments?scope=trainer-access')
+      .then((data) => { if (active) setTrainerPortalOwner(data.hasTrainerPortal ? id : null) }).catch(() => {})
+    return () => { active = false }
+  }, [user?.id])
   const [enrollments, setEnrollments] = useState<MyEnrollment[]>([])
   const [programs, setPrograms] = useState<any[]>([])
   const [enrollmentsLoadError, setEnrollmentsLoadError] = useState(false)
@@ -525,6 +537,7 @@ export function DashboardView() {
   const notifMarkTimerRef = useRef<number | null>(null)
   const [serviceDeliverables, setServiceDeliverables] = useState<ServiceDeliverableRow[]>([])
   const [serviceDeliverablesLoading, setServiceDeliverablesLoading] = useState(true)
+  const [researchInvoice, setResearchInvoice] = useState<string | undefined>()
   const [dashboardTab, setDashboardTab] = useState('programs')
   const [adminMessagesAdmissionId, setAdminMessagesAdmissionId] = useState<string | null>(null)
   const [lectureAvailability, setLectureAvailability] = useState<{ programId?: string; visible: boolean } | null>(null)
@@ -577,7 +590,7 @@ export function DashboardView() {
   useEffect(() => {
     const requestedTab = new URLSearchParams(window.location.search).get('tab')
     const allowedTabs = ['programs', 'supervision', 'lectures', 'guide', 'payments', 'deliverables', 'notifications', 'messages', 'thesis', 'transcript', 'certs']
-    if (requestedTab && allowedTabs.includes(requestedTab)) setDashboardTab(requestedTab)
+    if (requestedTab && (allowedTabs.includes(requestedTab) || requestedTab === 'researcher')) setDashboardTab(requestedTab)
   }, [])
 
   // قفزة تنبيه «الخبر العاجل» (Shell): فتح تبويب بعينه — رسائل الإدارة مع
@@ -587,7 +600,7 @@ export function DashboardView() {
     const onOpenTab = (event: Event) => {
       const detail = (event as CustomEvent<any>).detail || {}
       if (detail.tab === 'messages' && detail.admissionId) setAdminMessagesAdmissionId(String(detail.admissionId))
-      if (detail.tab && allowedTabs.includes(detail.tab)) {
+      if (detail.tab && (allowedTabs.includes(detail.tab) || detail.tab === 'researcher')) {
         setDashboardTab(detail.tab)
         window.dispatchEvent(new CustomEvent('aact:scroll-dashboard-content'))
       }
@@ -1094,6 +1107,7 @@ export function DashboardView() {
   }
 
   const selectDashboardTab = (tab: string) => {
+    if (tab !== 'payments') setResearchInvoice(undefined)
     setDashboardTab(tab === 'thesis' && !showResearchTab ? 'programs' : tab)
     scrollToDashboardContent()
   }
@@ -1101,27 +1115,51 @@ export function DashboardView() {
   // Clicking an admin-message notification opens that admin conversation and marks
   // the notification read. Other notification types keep their current behavior.
   const openAdminMessageNotification = (n: any) => {
-    if (n.type !== 'ADMIN_MESSAGE') return
-    const admissionId = String(n.link || '').replace('admin-messages:', '')
+    if (n.type !== 'ADMIN_MESSAGE' && !/^\/?admin-messages:/i.test(String(n.link || '').trim())) return
+    const admissionId = String(n.link || '').trim().replace(/^\/?admin-messages:/i, '')
     if (!admissionId) return
     api('/api/notifications', { method: 'PATCH', body: JSON.stringify({ id: n.id }) }).catch(() => {})
     setAdminMessagesAdmissionId(admissionId)
     selectDashboardTab('messages')
   }
 
-  const NOTIF_TAB_BY_TYPE: Record<string, string> = { PAYMENT: 'payments', CERTIFICATE: 'certs', THESIS: 'thesis', DEFENSE: 'thesis', SUPERVISION: 'supervision', ASSIGNMENT: 'programs', ADMISSION: 'programs' }
-
   // كبس أي إشعار في التبويب: رسائل الإدارة تفتح محادثتها (السلوك القائم)، وغيرها
-  // يُعلَّم مقروءاً وينقل لتبويبه إن عُرف — والنص الكامل ظاهر هنا أصلاً للقراءة.
+  // يُعلَّم مقروءاً وينقل مباشرة لتبويبه أو صفحته الفعلية.
   const openNotificationItem = (n: any) => {
-    if (n.type === 'ADMIN_MESSAGE') { openAdminMessageNotification(n); return }
+    if (n.type === 'ADMIN_MESSAGE' || /^\/?admin-messages:/i.test(String(n.link || '').trim())) {
+      openAdminMessageNotification(n)
+      return
+    }
     if (!n.read) {
       api('/api/notifications', { method: 'PATCH', body: JSON.stringify({ id: n.id }) }).catch(() => {})
       notifItemsRef.current = notifItemsRef.current.map((item) => item.id === n.id ? { ...item, read: true } : item)
       setNotifItems(notifItemsRef.current)
       setStudentSummary((prev) => prev ? { ...prev, unread: Math.max(0, (prev.unread || 0) - 1) } : prev)
     }
-    const target = NOTIF_TAB_BY_TYPE[String(n.type || '')]
+    const rawLink = String(n.link || '').trim()
+    let params: URLSearchParams | undefined
+    if (rawLink) {
+      try {
+        const url = new URL(rawLink, window.location.origin)
+        if (url.origin === window.location.origin) {
+          params = url.searchParams
+          const parts = url.pathname.split('/').filter(Boolean).map((p) => decodeURIComponent(p))
+          if (parts[0] === 'dashboard' && parts[1] === 'program' && parts[2]) {
+            openProgram(parts[2], params.get('section') === 'schedule' ? 'schedule' : undefined)
+            void open(parts[2])
+            selectDashboardTab(resolveDashboardTabForNotification(n, params) || 'programs')
+            return
+          }
+          if (parts[0] === 'apply' || params.get('view') === 'apply') {
+            navigate('apply', params.get('tab') === 'track' ? { tab: 'track' } : {})
+            return
+          }
+        }
+      } catch {
+        // fall back to tab resolution below
+      }
+    }
+    const target = resolveDashboardTabForNotification(n, params)
     if (target) selectDashboardTab(target)
   }
 
@@ -1236,6 +1274,7 @@ export function DashboardView() {
             <span className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-400">Ctrl + K</span>
           </div>
           <div className="flex flex-wrap justify-start gap-2 @min-[1050px]/dashboard:justify-end">
+            {trainerPortalOwner === user.id && <Button asChild variant="outline" className="h-11 rounded-2xl font-bold"><Link href="/trainer">بوابة المدرّب</Link></Button>}
             <Button type="button" variant="outline" onClick={() => selectDashboardTab('notifications')} className="relative h-11 rounded-2xl border-slate-200 bg-white px-3 text-[#0f2b46] hover:bg-slate-50">
               <Bell className="h-4 w-4" />
               {!!studentSummary?.unread && <span className="absolute -right-1 -top-1 rounded-full bg-red-500 px-1.5 py-0.5 text-[10px] font-black text-white">{studentSummary.unread}</span>}
@@ -1365,6 +1404,14 @@ export function DashboardView() {
                 <ChevronLeft className="h-3.5 w-3.5 opacity-70" />
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => selectDashboardTab('researcher')}
+              className={`flex w-full items-center justify-between rounded-2xl border border-[#c9a227]/30 px-3 py-2.5 text-right text-[11px] font-black transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c9a227] ${dashboardTab === 'researcher' ? 'bg-[#2f6df6] text-white shadow-sm' : 'bg-amber-50/60 text-[#0f2b46] hover:bg-amber-50'}`}
+            >
+              <span>الباحث الأكاديمي والبحوث</span>
+              <ChevronLeft className="h-3.5 w-3.5 opacity-70" />
+            </button>
           </div>
         </aside>
 
@@ -1521,6 +1568,7 @@ export function DashboardView() {
               {dashboardTabOptions.map((item) => (
                 <option key={item.value} value={item.value}>{item.label}</option>
               ))}
+              <option value="researcher">الباحث الأكاديمي والبحوث</option>
             </select>
           </div>
           {!active?.archiveMode && <div className="rounded-[2rem] border border-blue-100 bg-gradient-to-br from-blue-50 to-white p-4 shadow-sm">
@@ -1584,6 +1632,9 @@ export function DashboardView() {
                   <Award className="ml-1 hidden h-3.5 w-3.5 sm:inline" /> مخرجاتي {serviceDeliverables.length ? `(${serviceDeliverables.length})` : ''}
                 </TabsTrigger>
               )}
+              <TabsTrigger value="researcher" className="text-[11px] font-bold sm:text-sm">
+                <BookMarked className="ml-1 hidden h-3.5 w-3.5 sm:inline" /> الباحث الأكاديمي
+              </TabsTrigger>
               <TabsTrigger value="notifications" className="text-[11px] font-bold sm:text-sm">
                 <Bell className="ml-1 hidden h-3.5 w-3.5 sm:inline" /> الإشعارات {studentSummary?.unread ? `(${studentSummary.unread})` : ''}
               </TabsTrigger>
@@ -2475,7 +2526,7 @@ export function DashboardView() {
             </TabsContent>
 
             <TabsContent value="payments" className="mt-6">
-              {dashboardTab === 'payments' ? <PaymentsTab /> : null}
+              {dashboardTab === 'payments' ? <PaymentsTab requestedInvoice={researchInvoice} /> : null}
             </TabsContent>
 
             <TabsContent value="deliverables" className="mt-6">
@@ -2579,6 +2630,12 @@ export function DashboardView() {
 
             <TabsContent value="certs" className="mt-6">
               {dashboardTab === 'certs' ? <CertificatesTab /> : null}
+            </TabsContent>
+
+            <TabsContent value="researcher" className="mt-6">
+              {dashboardTab === 'researcher' ? (
+                <ResearcherPortalTab onOpenPayments={(invoice) => { setResearchInvoice(invoice); selectDashboardTab('payments') }} />
+              ) : null}
             </TabsContent>
           </Tabs>
         </div>

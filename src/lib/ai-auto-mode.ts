@@ -23,6 +23,7 @@
 // - Verifier safety is a hard invariant: excludeProviders /
 //   excludeModelFamilies are NEVER overridden — ranking candidates that
 //   match an exclusion are dropped with a reason, never attempted.
+import type { Readiness } from './ai-auto-readiness'
 import type { ModelCapability, TextAiPreferredModel, TextAiPurpose } from './text-ai'
 
 export const AI_AUTO_MODE_ENABLED_KEY = 'AI_AUTO_MODE_ENABLED'
@@ -48,6 +49,11 @@ export interface AutoCandidate {
   provider: string
   model: string
   score?: number
+  // Catalog metadata only. Admin policy is applied again at request time.
+  costTier?: 'free' | 'paid' | 'unknown'
+  // Transient, derived from the current purpose's verified observations.
+  availability?: 'worked' | 'passed' | 'failed'
+  readiness?: Readiness
   // Score breakdown persisted by buildAutoRankingPayload (step 5) so the
   // dashboard can show WHY a model was chosen. Absent on rows written
   // before step 5 / hand-written rows — never invented by the reader.
@@ -56,6 +62,101 @@ export interface AutoCandidate {
   // for quota/capability/paid reasons is stored WITH its reason so the
   // dashboard can show why — but it must never be attempted.
   excludedReason?: string
+}
+
+export type AutoTier = NonNullable<AutoCandidate['costTier']>
+export type AutoPaidMode = 'off' | 'last_resort' | 'critical_first'
+export const AUTO_LAST_SUCCESS_PREFIX = 'AI_AUTO_LAST_SUCCESS:'
+
+export function readLastSuccess(raw?: string) {
+  try {
+    const row = JSON.parse(raw || 'null')
+    if (!isValidAutoCandidate(row)) return null
+    const meta = row as unknown as Record<string, unknown>
+    if (typeof meta.at !== 'string' || !Number.isFinite(Date.parse(meta.at))) return null
+    return {
+      provider: row.provider, model: row.model, at: new Date(meta.at).toISOString(),
+      reason: meta.reason === 'fallback' || meta.reason === 'sticky' ? meta.reason : 'eligible',
+      attempts: Math.max(1, Number(meta.attempts) || 1),
+      tier: meta.tier === 'paid' || meta.tier === 'free' ? meta.tier : 'unknown',
+    }
+  } catch { return null }
+}
+
+export function autoCostTier(candidate: AutoCandidate, providerTier: string | undefined, paidModels: ReadonlySet<string>, compatTier?: string): AutoTier {
+  const tier = providerTier?.toLowerCase()
+  const compat = candidate.provider === 'OPENAI_COMPAT' ? compatTier?.toLowerCase() : undefined
+  if (tier === 'paid' || compat === 'paid' || candidate.costTier === 'paid' || paidModels.has(candidate.model.toLowerCase())) return 'paid'
+  return tier === 'free' || compat === 'free' || candidate.costTier === 'free' ? 'free' : 'unknown'
+}
+
+export function autoTierOrder(mode: AutoPaidMode, critical: boolean): AutoTier[] {
+  if (mode === 'off') return ['free', 'unknown']
+  return mode === 'critical_first' && critical ? ['paid', 'free', 'unknown'] : ['free', 'unknown', 'paid']
+}
+
+export function autoPriority(candidate: AutoCandidate, order: AutoTier[], pinned = false) {
+  // Actual availability never authorizes a paid call or changes a cost label.
+  if (candidate.costTier === 'paid') return order[0] === 'paid' ? -1 : 6
+  if (candidate.availability === 'failed') return 5
+  if (pinned) return 0
+  if (candidate.availability === 'worked') return 1
+  if (candidate.availability === 'passed') return 2
+  if (candidate.readiness?.state === 'READY') return 3
+  return 4
+}
+
+// Across all providers, compare working routes before catalog labels.
+// Preserve the exact cost tier on each attempt, including mixed catalogs.
+export function autoBatches<P extends string>(
+  providers: P[], candidates: AutoCandidate[], mode: AutoPaidMode, critical: boolean,
+  sticky?: { provider: string; model: string; at?: number } | null,
+) {
+  const batches: { provider: P; tier: AutoTier; models: string[] }[] = []
+  const order = autoTierOrder(mode, critical)
+  const allowed = new Set<string>(providers)
+  const groups = new Map<number, Map<P, AutoCandidate[]>>()
+  const now = Date.now()
+  for (const c of candidates) {
+    if (c.readiness && c.readiness.state !== 'READY') continue
+    if (!allowed.has(c.provider) || c.excludedReason || !order.includes(c.costTier || 'unknown')) continue
+    const pinned = sticky?.provider === c.provider && sticky.model === c.model &&
+      (sticky.at == null || (sticky.at <= now && now - sticky.at < 86_400_000))
+    const rank = autoPriority(c, order, pinned)
+    if (!groups.has(rank)) groups.set(rank, new Map())
+    const group = groups.get(rank)!
+    const provider = c.provider as P
+    if (!group.has(provider)) group.set(provider, [])
+    const models = group.get(provider)!
+    if (pinned) models.unshift(c)
+    else models.push(c)
+  }
+  for (const [, group] of [...groups].sort(([a], [b]) => a - b)) {
+    // Up to three models per provider before trying the next provider.
+    for (const reserve of [false, true]) {
+      for (const [provider, models] of group) {
+        const pass = reserve ? models.slice(3) : models.slice(0, 3)
+        let batch: (typeof batches)[number] | undefined
+        for (const candidate of pass) {
+          const tier = candidate.costTier || 'unknown'
+          if (!batch || batch.tier !== tier) {
+            batch = { provider, tier, models: [] }
+            batches.push(batch)
+          }
+          batch.models.push(candidate.model)
+        }
+      }
+    }
+  }
+  return batches
+}
+
+export function recentAutoStats(raw: unknown, now: number) {
+  const recent = Array.isArray(raw) ? raw.filter((v): v is number =>
+    typeof v === 'number' && Math.abs(v) <= now && Math.abs(v) > now - 86_400_000 && v !== 0
+  ).slice(-32) : []
+  const recentSuccess = recent.filter(value => value > 0).length
+  return { recentSuccess, recentFail: recent.length - recentSuccess }
 }
 
 export interface AutoModeConfig {
@@ -125,7 +226,7 @@ export function isValidAutoCandidate(candidate: unknown): candidate is AutoCandi
 // Parse a stored AI_AUTO_RANKING:<purpose> payload. Accepts
 // { candidates: [{ provider, model, score? }] } or a bare array.
 // Invalid rows are dropped (never invented); duplicates collapse;
-// at most 64 candidates are kept.
+// reserve models remain available across provider refreshes.
 export function parseAutoRanking(raw: unknown): AutoCandidate[] {
   let rows: unknown = null
   try {
@@ -144,6 +245,7 @@ export function parseAutoRanking(raw: unknown): AutoCandidate[] {
       provider: String(row.provider).toUpperCase(),
       model: String(row.model),
     }
+    if (row.costTier === 'paid' || row.costTier === 'free') candidate.costTier = row.costTier
     const score = Number((row as unknown as Record<string, unknown>).score)
     if (Number.isFinite(score)) candidate.score = score
     // Score breakdown, when the stored row carries one: six 0..1 numbers.
@@ -167,7 +269,6 @@ export function parseAutoRanking(raw: unknown): AutoCandidate[] {
     if (seen.has(key)) continue
     seen.add(key)
     out.push(candidate)
-    if (out.length >= 64) break
   }
   return out
 }
@@ -835,6 +936,7 @@ export interface ScoreComponents {
 }
 
 export interface ScoredModel {
+  costTier?: AutoTier
   provider: string
   model: string
   score: number
@@ -917,7 +1019,15 @@ export function scoreModelForTask(input: ScoreModelInput): ScoredModel {
   // recordModelStats on every attempt) derive the same rates, so a
   // model failing the OCR gate drops in VISION rank mid-run.
   if (Number(stats?.validateTotal) > 0) qualitySignals.push(rate(stats?.validateOk, stats?.validateTotal, 0.5))
-  else if (total > 0) qualitySignals.push(1 - Math.min(1, ((Number(fails.VALIDATION_REJECTED) || 0) + (Number(fails.schemaFail) || 0)) / total))
+  else {
+    // Transport failures reduce availability, but say nothing about content.
+    const accepted = Number(stats?.success) || 0
+    const rejected = Math.max(
+      (Number(fails.VALIDATION_REJECTED) || 0) + (Number(fails.schemaFail) || 0),
+      (Number(stats?.evidenceTotal) || 0) - (Number(stats?.evidenceOk) || 0),
+    )
+    if (accepted + rejected > 0) qualitySignals.push(accepted / (accepted + rejected))
+  }
   if (Number(stats?.verifierTotal) > 0) qualitySignals.push(rate(stats?.verifierOk, stats?.verifierTotal, 0.5))
   if (purpose === 'VISION') {
     if (Number(stats?.ocrGateTotal) > 0) qualitySignals.push(rate(stats?.ocrGateOk, stats?.ocrGateTotal, 0.5))
@@ -957,7 +1067,7 @@ export function scoreModelForTask(input: ScoreModelInput): ScoredModel {
   const score = Math.round((quality * weights.quality + recentRate * weights.recentSuccess
     + adherence * weights.adherence + latency * weights.latency
     + quota * weights.quota + cost * weights.cost) * 1000) / 1000
-  const base: ScoredModel = { provider, model, score, components, balance: 'unknown' }
+  const base: ScoredModel = { provider, model, score, components, balance: 'unknown', costTier: input.capability?.costTier }
   // Exclusions, in the order an admin reads them: safety first
   // (verifier exclusion), then capability, context, quota, paid, health.
   if ((input.excludeProviders || []).map((p) => String(p).toUpperCase()).includes(provider)) {
@@ -1026,6 +1136,7 @@ export function buildAutoRankingPayload(args: {
       model: m.model,
       score: m.score,
       components: m.components,
+      ...(m.costTier && m.costTier !== 'unknown' ? { costTier: m.costTier } : {}),
       ...(m.excludedReason ? { excludedReason: m.excludedReason } : {}),
     })),
   }

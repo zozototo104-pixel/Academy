@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { excludeTrainerPayments, trainerApplicationWhere, trainerPaymentWhere } from '@/lib/trainer-portal-scope'
+import { checkoutAgentSelect, checkTrainerCheckout } from '@/lib/trainer-checkout'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { markInvoicePaid } from '@/lib/settle-payment'
@@ -8,18 +10,37 @@ import { repairVerifiedStudentRecordOwnership, studentAdmissionOwnershipWhere, s
 import { getStorageDownloadPathForKey } from '@/lib/storage'
 
 // GET /api/payments — فواتير المستخدم (حسب حسابه أو بريده في طلبات الالتحاق)
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const user = await getCurrentUser()
     if (!user) return NextResponse.json({ payments: [] })
-    await repairVerifiedStudentRecordOwnership(user).catch(() => null)
-    const ownAdmissions = await db.admissionApplication.findMany({
+    const query = req?.nextUrl.searchParams
+    const scope = query?.get('scope')
+    if (scope === 'trainer-access') {
+      const row = await db.agentApplication.findFirst({ where: trainerApplicationWhere(user), select: { id: true } })
+      return NextResponse.json({ hasTrainerPortal: Boolean(row) }, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    const requestId = query?.get('request')?.trim()
+    const trainerScope = scope === 'trainer'
+    if (trainerScope && !requestId) return NextResponse.json({ payments: [], tuitionPlans: [] })
+    const legacyInvoice = query?.get('target')?.trim()
+    const trainerInvoice = !trainerScope && legacyInvoice
+      ? await db.payment.findFirst({
+          where: { ...trainerPaymentWhere(user), invoiceNo: legacyInvoice },
+          select: { agentId: true },
+        })
+      : null
+    if (trainerInvoice?.agentId) {
+      return NextResponse.json({ trainerRequestId: trainerInvoice.agentId, payments: [], tuitionPlans: [] }, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    if (!trainerScope) await repairVerifiedStudentRecordOwnership(user).catch(() => null)
+    const ownAdmissions = trainerScope ? [] : await db.admissionApplication.findMany({
       where: studentAdmissionOwnershipWhere(user),
       select: { id: true, reference: true, program: true, fullName: true },
     })
     const admissionIds = ownAdmissions.map((a) => a.id)
     const payments = await db.payment.findMany({
-      where: studentPaymentOwnershipWhere(user),
+      where: trainerScope ? trainerPaymentWhere(user, requestId) : { AND: [studentPaymentOwnershipWhere(user), excludeTrainerPayments] },
       orderBy: { createdAt: 'desc' },
       include: {
         proofs: {
@@ -72,7 +93,7 @@ export async function GET() {
         }),
       })),
       tuitionPlans,
-    })
+    }, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (e) {
     console.error('payments GET error:', e)
     return NextResponse.json({ error: 'تعذر تحميل المدفوعات' }, { status: 500 })
@@ -92,7 +113,7 @@ export async function POST(req: NextRequest) {
     if (!invoiceNo || !method) {
       return NextResponse.json({ error: 'رقم الفاتورة وطريقة الدفع مطلوبان' }, { status: 400 })
     }
-    const payment = await db.payment.findUnique({ where: { invoiceNo } })
+    const payment = await db.payment.findUnique({ where: { invoiceNo }, include: { agent: { select: checkoutAgentSelect } } })
     if (!payment) return NextResponse.json({ error: 'الفاتورة غير موجودة' }, { status: 404 })
     if (payment.status === 'PAID') {
       return NextResponse.json({ error: 'الفاتورة مسددة بالفعل' }, { status: 400 })
@@ -104,8 +125,12 @@ export async function POST(req: NextRequest) {
     // تحقق ملكية صارم: الطالب يملك الفاتورة فقط إذا كان بريد الطلب/الفاتورة يطابق بريده المؤكد.
     const email = user.email.toLowerCase()
     const isPrivileged = user.role === 'ADMIN'
+    const trainer = await checkTrainerCheckout(payment, user, isPrivileged)
+    if (trainer && !trainer.ok) return NextResponse.json({ error: trainer.error }, { status: trainer.status })
     let owns = isPrivileged
-    if (!owns && payment.admissionId) {
+    if (trainer) {
+      owns = trainer.ok
+    } else if (!owns && payment.admissionId) {
       const app = await db.admissionApplication.findUnique({
         where: { id: payment.admissionId },
         select: { id: true, userId: true, email: true },

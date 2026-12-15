@@ -103,10 +103,14 @@ async function resolveAdmissionTuitionCents(app: any, client: any = db) {
   if (program?.category === 'SERVICE') return 0
   let tuition = Number(program?.price || 0)
   if (!tuition) {
+    // Admin settings are the only fallback (getSettings already supplies
+    // their registered defaults); no second copy of the amounts lives
+    // here to outvote a cleared or changed setting. An empty setting
+    // means no price is known, so no invoice is invented.
     const settings = await getSettings()
-    if (String(app.program || '').includes('دكتوراة') || String(app.program || '').includes('دكتوراه')) tuition = parseFloat(settings.FEE_DOCTORATE || '1300')
-    else if (app.education === 'MASTER') tuition = parseFloat(settings.FEE_MASTERS || '700')
-    else tuition = parseFloat(settings.FEE_DIPLOMAS_MAX || '350')
+    if (String(app.program || '').includes('دكتوراة') || String(app.program || '').includes('دكتوراه')) tuition = parseFloat(settings.FEE_DOCTORATE || '0')
+    else if (app.education === 'MASTER') tuition = parseFloat(settings.FEE_MASTERS || '0')
+    else tuition = parseFloat(settings.FEE_DIPLOMAS_MAX || '0')
   }
   return dollarsToCents(tuition || 0)
 }
@@ -121,10 +125,12 @@ async function ensureTuitionInvoiceWithWaiverCredit(params: {
   client?: any
 }) {
   const client = params.client || db
-  const tuitionCents = await resolveAdmissionTuitionCents(params.app, client)
-  if (tuitionCents <= 0) return null
-
   const existing = await client.payment.findFirst({ where: { admissionId: params.app.id, purpose: 'TUITION' }, orderBy: { createdAt: 'asc' } })
+  // Today's program price / admin fee setting prices a NEW invoice only.
+  // An existing invoice is frozen on its own stored amounts below, even
+  // if the price has since risen, fallen, or been cleared.
+  const tuitionCents = existing ? 0 : await resolveAdmissionTuitionCents(params.app, client)
+  if (!existing && tuitionCents <= 0) return null
   // فاتورة دراسة مُسوّاة أصلًا (PAID نقدًا أو WAIVED باعتماد سابق) لا
   // تُعاد كتابتها من هذا المسار أبدًا: حساب «المتبقي» من amountCents
   // لفاتورة PAID يعطي كامل قيمتها، فكانت المنحة الكاملة تقلبها إلى
@@ -134,8 +140,10 @@ async function ensureTuitionInvoiceWithWaiverCredit(params: {
   if (existing && (existing.status === 'PAID' || existing.status === 'WAIVED')) {
     return existing
   }
-  const existingOriginalCents = existing?.originalAmountCents || existing?.amountCents || tuitionCents
-  const originalCents = Math.max(existingOriginalCents, tuitionCents)
+  const originalCents = existing
+    ? Number(existing.originalAmountCents || 0)
+      || paymentAmountCents(existing) + Number(existing.waivedAmountCents || 0)
+    : tuitionCents
   const alreadyWaivedCents = existing?.waivedAmountCents || 0
   const currentRemainingCents = existing ? paymentAmountCents(existing) : originalCents
   const creditCents = params.fullScholarship ? currentRemainingCents : Math.max(0, Math.min(params.creditCents, currentRemainingCents))
@@ -271,12 +279,20 @@ export async function createPaymentWaiverCode(params: {
   actor?: { id?: string | null; name: string } | null
   expiresDays?: number | null
 }) {
-  const payment = await db.payment.findUnique({ where: { id: params.paymentId } })
+  const payment = await db.payment.findUnique({
+    where: { id: params.paymentId },
+    include: { admission: { select: { programId: true, program: true } } },
+  })
   if (!payment) throw new Error('الفاتورة غير موجودة')
   if (payment.status === 'PAID') throw new Error('لا يمكن إصدار إعفاء لفاتورة مسددة فعلياً')
   if (payment.status === 'WAIVED') throw new Error('هذه الفاتورة معفاة مسبقاً')
 
   const purpose = String(payment.purpose || '').toUpperCase()
+  const isResearcherServiceFee = purpose === 'SERVICE_FEE' && Boolean(payment.admission) && await (await import('@/lib/academic-research')).isAcademicResearcherAdmission(db, payment.admission!)
+  if (purpose === 'SERVICE_FEE' && !isResearcherServiceFee) {
+    throw new Error('إعفاء رسوم الخدمة مخصص لبرنامج اعتماد الباحث الأكاديمي فقط ولا ينطبق على الخدمات الأخرى')
+  }
+  const isResearcherInvoice = isResearcherServiceFee || purpose === 'RESEARCH_PEER_REVIEW' || purpose === 'RESEARCHER_RENEWAL'
   // فاتورة رسوم تقديم الاعتماد تُعفى كاملة فقط: رصيد الإعفاء الجزئي أو
   // المنحة الكاملة الزائد عن رسوم التقديم لا وجهة له قبل القبول — فاتورة
   // الفئة لا توجد إلا بعد القبول، فتُعفى عندها من فاتورتها الخاصة.
@@ -286,11 +302,11 @@ export async function createPaymentWaiverCode(params: {
   if (params.waiverType === 'APPLICATION_FEE' && purpose !== 'APPLICATION_FEE' && purpose !== 'ACCREDITATION_FEE') {
     throw new Error('إعفاء رسوم التقديم مسموح لفاتورة رسوم التقديم فقط')
   }
-  if (params.waiverType === 'PARTIAL_TUITION' && !['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT', 'ACCREDITATION'].includes(purpose)) {
-    throw new Error('الإعفاء الجزئي مسموح لفواتير رسوم التقديم أو الرسوم الدراسية أو رسوم فئة الاعتماد فقط')
+  if (params.waiverType === 'PARTIAL_TUITION' && !['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT', 'ACCREDITATION', 'SERVICE_FEE', 'RESEARCH_PEER_REVIEW', 'RESEARCHER_RENEWAL'].includes(purpose)) {
+    throw new Error('الإعفاء الجزئي مسموح لفواتير رسوم التقديم أو الرسوم الدراسية أو رسوم فئة الاعتماد أو رسوم الباحث والتحكيم فقط')
   }
-  if (params.waiverType === 'FULL_SCHOLARSHIP' && !['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT', 'ACCREDITATION'].includes(purpose)) {
-    throw new Error('المنحة الكاملة مسموحة لفواتير التقديم أو الرسوم الدراسية أو رسوم فئة الاعتماد فقط')
+  if (params.waiverType === 'FULL_SCHOLARSHIP' && !['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT', 'ACCREDITATION', 'SERVICE_FEE', 'RESEARCH_PEER_REVIEW', 'RESEARCHER_RENEWAL'].includes(purpose)) {
+    throw new Error('المنحة الكاملة مسموحة لفواتير التقديم أو الرسوم الدراسية أو رسوم فئة الاعتماد أو رسوم الباحث والتحكيم فقط')
   }
 
   const reason = cleanReason(params.reason)
@@ -310,6 +326,20 @@ export async function createPaymentWaiverCode(params: {
 
   const waiver = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${params.paymentId} FOR UPDATE`
+    if (isResearcherInvoice) {
+      const freshPay = await tx.payment.findUnique({
+        where: { id: params.paymentId },
+        select: { waivedAmount: true, waivedAmountCents: true },
+      })
+      const alreadyWaived = Number(freshPay?.waivedAmountCents || 0) > 0 || Number(freshPay?.waivedAmount || 0) > 0
+      const priorApproved = await tx.paymentWaiverCode.findFirst({
+        where: { paymentId: params.paymentId, status: 'APPROVED' },
+        select: { id: true },
+      })
+      if (alreadyWaived || priorApproved) {
+        throw new Error('تم تطبيق منحة أو إعفاء مسبق على هذه الفاتورة؛ لا يُسمح بتكرار منحة أخرى فوق نفس الفاتورة')
+      }
+    }
     const activeWaiver = await tx.paymentWaiverCode.findFirst({
       where: { paymentId: params.paymentId, status: { in: ['ISSUED', 'VERIFIED'] } },
       orderBy: { createdAt: 'desc' },
@@ -608,8 +638,16 @@ export async function verifyPaymentWaiverCode(params: { paymentId: string; code:
   }
 
   const admins = await db.user.findMany({ where: { role: 'ADMIN' }, select: { id: true } })
+  const studentLabel = params.user.name || result.payment.payerName || 'الطالب'
+  const descPart = result.payment.description ? ` (${result.payment.description})` : ''
   for (const admin of admins) {
-    await notify(admin.id, 'PAYMENT', 'كود إعفاء بانتظار الاعتماد', `${result.payment.invoiceNo} — أدخل الطالب كود إعفاء صحيحاً (${result.updated.codePreview}). راجع الفاتورة واعتمد الإعفاء إن كان القرار صحيحاً.`, 'admin')
+    await notify(
+      admin.id,
+      'PAYMENT',
+      'كود إعفاء بانتظار الاعتماد',
+      `أدخل ${studentLabel} كود إعفاء صحيحاً (${result.updated.codePreview}) للفاتورة ${result.payment.invoiceNo}${descPart}. راجع الفاتورة واعتمد الإعفاء إن كان القرار صحيحاً.`,
+      '/?view=admin&tab=finance',
+    )
   }
 
   await audit({ id: params.user.id, name: params.user.name || params.user.email || 'Student' }, 'PAYMENT_WAIVER_CODE_VERIFIED', 'Payment', result.payment.id, `${result.payment.invoiceNo} — ${result.updated.codePreview}`)
@@ -798,10 +836,12 @@ export async function approvePaymentWaiver(params: { waiverId: string; actor: { 
       },
     })
 
-    if (waiver.waiverType === 'FULL_SCHOLARSHIP' && payment.admissionId) {
+    if (waiver.waiverType === 'FULL_SCHOLARSHIP' && payment.admissionId && !['SERVICE_FEE', 'RESEARCH_PEER_REVIEW', 'RESEARCHER_RENEWAL'].includes(purpose)) {
       await waiveAllAdmissionTuitionPayments(payment.admissionId, waiver, params.actor, tx)
     }
-    const finalizeId = isFull || waiver.waiverType === 'FULL_SCHOLARSHIP' ? updated.admissionId : null
+    const finalizeId = (isFull || waiver.waiverType === 'FULL_SCHOLARSHIP') && !['SERVICE_FEE', 'RESEARCH_PEER_REVIEW', 'RESEARCHER_RENEWAL'].includes(purpose)
+      ? updated.admissionId
+      : null
     return recordApproval(updated, waiveCents, finalizeId)
   })
 
@@ -823,6 +863,19 @@ export async function approvePaymentWaiver(params: { waiverId: string; actor: { 
   // settled invoice. A retry never reapplies the financial waiver.
   if (updatedPayment.agentId && String(updatedPayment.purpose || '').toUpperCase() === 'ACCREDITATION') {
     await issueAccreditationCertificateIfDue(db, updatedPayment, 'WAIVER')
+  }
+  const settledPurpose = String(updatedPayment.purpose || '').toUpperCase()
+  if (updatedPayment.status === 'WAIVED' && settledPurpose === 'SERVICE_FEE' && updatedPayment.admissionId) {
+    const { activateAcademicResearcherFromAdmission } = await import('@/lib/academic-research')
+    await activateAcademicResearcherFromAdmission(db, updatedPayment.admissionId, params.actor)
+  }
+  if (updatedPayment.status === 'WAIVED' && settledPurpose === 'RESEARCH_PEER_REVIEW') {
+    const { activateResearchSubmissionAfterReviewPayment } = await import('@/lib/academic-research')
+    await activateResearchSubmissionAfterReviewPayment(db, updatedPayment.id, params.actor)
+  }
+  if (updatedPayment.status === 'WAIVED' && settledPurpose === 'RESEARCHER_RENEWAL') {
+    const { renewAcademicResearcherAfterPayment } = await import('@/lib/academic-research')
+    await renewAcademicResearcherAfterPayment(db, updatedPayment.id, params.actor)
   }
   return updatedPayment
 }

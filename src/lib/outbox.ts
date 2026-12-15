@@ -60,6 +60,17 @@ function durableResearchEmail(row: { kind: string }) {
   return ['THESIS','THESIS_ELIGIBLE','DEFENSE','GRADUATION_READY_FOR_REVIEW'].includes(row.kind)
 }
 const LECTURE_REMINDER_KINDS = ['LECTURE_REMINDER_24H', 'LECTURE_REMINDER_15M'] as const
+// Old queued extension notices can contain the original free text. Never
+// use their stored body as external email content, even on a retry.
+function noticeEmailBody(row: { kind: string; idempotencyKey?: string; body: string }) {
+  if (row.kind === 'THESIS' && String(row.idempotencyKey || '').startsWith('thesis-extension:')) {
+    return 'يوجد تحديث بخصوص طلب تمديد مهلة بحث التخرج. سجّل الدخول إلى المنصة لمراجعة التفاصيل حسب صلاحياتك.'
+  }
+  if (row.kind === 'EXCEPTIONAL_REVIEW_OPENED' || row.kind === 'REOPEN_APPEAL_CREATED') {
+    return 'يوجد التماس أكاديمي يحتاج إلى المراجعة. سجّل الدخول إلى المنصة لقراءة التفاصيل حسب صلاحياتك.'
+  }
+  return durableNoticeEmail(row) ? plainNoticeHtml(row.body) : row.body
+}
 function isLectureReminder(row: { kind: string; idempotencyKey?: string }) {
   return (LECTURE_REMINDER_KINDS as readonly string[]).includes(row.kind) && String(row.idempotencyKey || '').startsWith('lecture-reminder:')
 }
@@ -510,7 +521,7 @@ export async function dispatchOutboxBatch(client: AnyClient = db, limit = 50, ev
         let sendError: string | null = null
         sendingStarted = true
         const input = { to: entry.email, subject: row.title, event: row.kind,
-          html: emailTemplate(row.title, durableNoticeEmail(row) ? plainNoticeHtml(row.body) : row.body) }
+          html: emailTemplate(row.title, noticeEmailBody(row)) }
         const status = await (durableNoticeEmail(row)
           ? sendEmailDetailed({ ...input, deliveryPolicy: 'DURABLE_EXACT' })
           : sendEmailDetailed(input)).catch((e: any) => {

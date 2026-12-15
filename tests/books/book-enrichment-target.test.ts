@@ -41,7 +41,10 @@ function latestFirst(rows: any[]) {
 const readJobDb: any = {
   book: { findUnique: async () => ({ id: 'book-1', programId: 'program-1' }) },
   bookReadJob: {
-    findFirst: async ({ where }: any) => latestFirst(jobs.filter((job) => matches(job, where)))[0] || null,
+    findFirst: async ({ where }: any) => {
+      const job = latestFirst(jobs.filter((item) => matches(item, where)))[0]
+      return job ? { ...job } : null
+    },
     findUnique: async ({ where }: any) => jobs.find((job) => job.id === where.id) || null,
     findUniqueOrThrow: async ({ where }: any) => {
       const job = jobs.find((item) => item.id === where.id)
@@ -49,7 +52,7 @@ const readJobDb: any = {
       return { ...job }
     },
     create: async ({ data }: any) => {
-      const job = { id: `job-${jobs.length + 1}`, createdAt: new Date(), totalPages: 0, chunksFailed: 0, retryAt: null, lockedUntil: null, finishedAt: null, lastError: null, ...data }
+      const job = { id: `job-${jobs.length + 1}`, createdAt: new Date(), updatedAt: new Date(), totalPages: 0, chunksFailed: 0, retryAt: null, lockedUntil: null, finishedAt: null, lastError: null, ...data }
       jobs.push(job)
       return { ...job }
     },
@@ -57,7 +60,7 @@ const readJobDb: any = {
       let count = 0
       for (const job of jobs) {
         if (!matches(job, where)) continue
-        Object.assign(job, data)
+        Object.assign(job, data, { updatedAt: new Date() })
         count++
       }
       return { count }
@@ -65,9 +68,14 @@ const readJobDb: any = {
     update: async ({ where, data }: any) => {
       const job = jobs.find((item) => item.id === where.id)
       if (!job) throw new Error('JOB_NOT_FOUND')
-      Object.assign(job, data)
+      Object.assign(job, data, { updatedAt: new Date() })
       return { ...job }
     },
+  },
+  $queryRaw: async (sql: TemplateStringsArray, id: string) => {
+    expect(sql.join('?')).toBe('SELECT "id" FROM "BookReadJob" WHERE "id" = ? FOR UPDATE')
+    expect(jobs.some(job => job.id === id)).toBe(true)
+    return [{ id }]
   },
   bookChunk: {
     count: async ({ where }: any) => chunks.filter((chunk) => matches(chunk, where)).length,
@@ -118,7 +126,7 @@ function seedJob(overrides: any) {
     id: `job-${jobs.length + 1}`, bookId: 'book-1', programId: 'program-1',
     phase: 'ENRICH', status: 'COMPLETED', totalPages: 0, chunksFailed: 0,
     retryAt: null, lockedUntil: null, finishedAt: new Date(), lastError: null,
-    enrichmentTarget: 10, createdAt: new Date(),
+    enrichmentTarget: 10, createdAt: new Date(), updatedAt: new Date(),
   }
   jobs.push({ ...job, ...overrides })
   return jobs[jobs.length - 1]

@@ -593,3 +593,109 @@ describe('quota-bounded real preflight on the first task', () => {
     expect(calls).toBe(0)
   })
 })
+
+test('background rotation excludes priced models and retains the catalog beyond three', async () => {
+  const backing = new Map<string, string>([['AI_PAID_USAGE_MODE', 'last_resort']])
+  const models = ['paid', 'first', 'second', 'third', 'fourth']
+  const result = await autoRefresh.runAutoRefresh({
+    store: makeStore(backing), providers: ['ZAI'], probeProviders: ['ZAI'], probeModelsPerRun: 1,
+    discover: async () => ({ provider: 'ZAI', models, discoveryOk: true }),
+    capabilitiesForProvider: async () => ({ paid: { costTier: 'paid' as const }, first: { costTier: 'free' as const } }),
+    callModel: async () => ({ ok: true, text: '{"probe":true,"value":42}' }),
+    probeKinds: ['json'], rankAfterRefresh: true,
+  })
+  expect(result.probedModels).toEqual(['first'])
+  const ranking = autoMode.parseAutoRanking(backing.get('AI_AUTO_RANKING:CHAT'))
+  expect(ranking).toHaveLength(5)
+  expect(ranking.find(c => c.model === 'paid')?.costTier).toBe('paid')
+})
+
+test('automatic discovery can use unmarked text models on a configured free account without broadening manual discovery', async () => {
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  values.set('AI_PROVIDER_TIERS', 'ZAI:FREE')
+  values.set('AI_PAID_MODELS', 'admin-paid')
+  zaiRows = [
+    { id: 'plain-model', context_length: 131072 },
+    { id: 'offline', online: false },
+    { id: 'admin-paid' },
+    { id: 'priced', pricing: { prompt: 0.1, completion: 1 } },
+    { id: 'denied', is_free: false },
+    freeRow('regular'),
+  ]
+  const result = await textAi.refreshDiscoveryForProvider('ZAI', true)
+  expect(result.models).toEqual(['regular', 'plain-model'])
+  expect(result.autoCapabilities?.['plain-model']?.contextLength).toBe(131072)
+  expect((await textAi.refreshDiscoveryForProvider('ZAI')).models).toEqual(['regular'])
+  values.set('AI_PROVIDER_TIERS', '')
+  expect((await textAi.refreshDiscoveryForProvider('ZAI', true)).models).toEqual(['regular'])
+})
+
+test('automatic APINEX discovery accepts zero pricing without a free prefix and retains subscription exclusions', async () => {
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  values.set('APINEX_API_KEY', 'test-apinex-key')
+  globalThis.fetch = mock(async () => jsonResponse({ data: [
+    freeRow('plain-text-model'), freeRow('free/claude-sonnet-4.6'),
+    { id: 'unknown' }, { id: 'priced', pricing: { prompt: 1, completion: 1 } },
+  ] })) as any
+  const result = await textAi.refreshDiscoveryForProvider('APINEX', true)
+  expect(result.models).toEqual(['plain-text-model'])
+  expect((await textAi.refreshDiscoveryForProvider('APINEX')).models).toEqual([])
+})
+
+test('readiness rotates across free models, respects TTL and skips paid or unpriced probes', async () => {
+  const backing = new Map<string, string>()
+  const calls: string[] = []
+  const models = ['charged', 'limited', 'down', 'working', 'paid', 'unknown']
+  const input = {
+    store: makeStore(backing), providers: ['ZAI'], probeProviders: ['ZAI'], probeModelsPerRun: 3,
+    discover: async () => ({ provider: 'ZAI', models, discoveryOk: true }),
+    capabilitiesForProvider: async () => Object.fromEntries(models.slice(0, 5).map(id => [id, { costTier: id === 'paid' ? 'paid' as const : 'free' as const }])),
+    callModel: async ({ model, kind, planted }: { model: string; kind: string; planted?: string }) => {
+      calls.push(model)
+      if (model === 'working') return { ok: true, text: kind === 'json' ? '{"probe":true,"value":42}' : String(planted) }
+      return { ok: false, status: model === 'charged' ? 402 : model === 'limited' ? 429 : 503, error: 'sensitive test error', text: '' }
+    },
+  }
+  const nowMs = Date.now()
+  const result = await autoRefresh.runAutoRefresh({ ...input, nowMs })
+  expect(calls).toEqual(['charged', 'limited', 'down'])
+  expect(JSON.stringify(result)).not.toContain('sensitive test error')
+  const state = (model: string) => JSON.parse(backing.get('AI_AUTO_READINESS:ZAI:' + model) || '{}').state
+  expect(models.slice(0, 3).map(state)).toEqual(['PAYMENT_REQUIRED', 'QUOTA', 'UNAVAILABLE'])
+  await autoRefresh.runAutoRefresh({ ...input, nowMs: nowMs + 1_000 })
+  expect(calls.slice(3)).toEqual(['working', 'working'])
+  expect(state('working')).toBe('READY')
+  await autoRefresh.runAutoRefresh({ ...input, nowMs: nowMs + 6 * 60_000 })
+  expect(calls.slice(5)).toEqual(['down'])
+  expect(state('unknown')).toBeUndefined()
+  expect(state('paid')).toBeUndefined()
+})
+
+test('a real pinned background 402 keeps the model out of the following task, then rechecks after expiry', async () => {
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  values.set('AI_PROVIDER_TIERS', 'ZAI:FREE')
+  const models = ['glm-4.5', 'glm-4.6']
+  const calls: string[] = []
+  let recovered = false
+  globalThis.fetch = mock(async (_url: string | URL | Request, init?: RequestInit) => {
+    const model = JSON.parse(String(init?.body || '{}')).model
+    calls.push(model)
+    if (model === models[0] && !recovered) return jsonResponse({ error: { message: 'payment required' } }, 402)
+    return jsonResponse({ choices: [{ message: { content: '{"probe":true,"value":42}' } }] })
+  }) as any
+  const input = {
+    store, providers: ['ZAI'], probeProviders: ['ZAI'], probeModelsPerRun: 2, probeKinds: ['json' as const],
+    discover: async () => ({ provider: 'ZAI', models, discoveryOk: true }),
+    callModel: autoRefresh.callPinnedAutoProbeModel, rankAfterRefresh: true,
+  }
+  const now = Date.now()
+  await autoRefresh.runAutoRefresh({ ...input, nowMs: now })
+  const key = 'AI_AUTO_READINESS:ZAI:glm-4.5'
+  expect(JSON.parse(values.get(key) || '{}')).toMatchObject({ state: 'PAYMENT_REQUIRED', source: 'probe' })
+  await textAi.textAiCompleteJson({ system: 'test', history: [{ role: 'user', text: 'hello' }], purpose: 'CHAT' })
+  expect(calls).toEqual([models[0], models[1], models[1]])
+  recovered = true
+  await autoRefresh.runAutoRefresh({ ...input, nowMs: now + 6 * 60 * 60_000 + 1 })
+  expect(calls).toEqual([models[0], models[1], models[1], models[0]])
+  expect(JSON.parse(values.get(key) || '{}').state).toBe('READY')
+})

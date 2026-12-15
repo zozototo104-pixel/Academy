@@ -69,7 +69,7 @@ function validateQuestionFields(body: any): { error?: string; data?: any } {
 
 async function notifyQuestionChange(actor: SupervisorActor, action: 'ADD' | 'EDIT' | 'DELETE', programTitle: string, where: string, text: string) {
   const verb = action === 'ADD' ? 'أضاف سؤالًا يدويًا' : action === 'EDIT' ? 'عدّل سؤالًا' : 'حذف سؤالًا'
-  await notifyAdmins('GENERAL', 'تعديل مشرف على الأسئلة', `${actor.name} ${verb} في ${where} — برنامج «${programTitle}»: «${snippet(text)}»`, 'admin')
+  await notifyAdmins('GENERAL', 'تعديل مشرف على الأسئلة', `${actor.name} ${verb} في ${where} — برنامج «${programTitle}»: «${snippet(text)}»`, '/?view=admin&tab=books')
   await audit(
     { id: actor.id, name: actor.name },
     action === 'ADD' ? 'SUPERVISOR_ADD_QUESTION' : action === 'EDIT' ? 'SUPERVISOR_EDIT_QUESTION' : 'SUPERVISOR_DELETE_QUESTION',

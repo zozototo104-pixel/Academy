@@ -32,6 +32,7 @@ interface Program {
   trademarkNotice?: string | null
   disclosureConsentText?: string | null
   deferredStudy?: boolean
+  researchIntakeOpen?: boolean | null
   updatedAt?: string | null
   unitsCount: number
   units?: { id?: string; order?: number; title?: string }[]
@@ -332,10 +333,11 @@ export function ProgramDetailsView() {
   const displayTitle = program?.titleAr || flow?.title || ''
   const displayDescription = program?.description || flow?.summary || ''
   const displayFeatures = program?.features?.length ? program.features : (flow?.highlights || [])
-  const displayPrimaryAction = flow?.primaryAction || (isService ? 'طلب هذه الخدمة' : 'قدّم طلب الالتحاق بهذا البرنامج')
+  const researchIntakeClosed = program?.researchIntakeOpen === false
+  const displayPrimaryAction = researchIntakeClosed ? 'التقديم مغلق حتى اعتماد الإدارة' : flow?.primaryAction || (isService ? 'طلب هذه الخدمة' : 'قدّم طلب الالتحاق بهذا البرنامج')
 
   const startAdmission = () => {
-    if (!program) return
+    if (!program || researchIntakeClosed) return
     if (program.enrolled && !isService) {
       openProgram(program.id)
       return
@@ -425,7 +427,7 @@ export function ProgramDetailsView() {
               )}
               {program.deferredStudy&&!program.enrolled&&<p className="mt-4 rounded-xl border border-[#d2ad5a]/40 bg-white/10 p-3 text-sm leading-7 text-white">التقديم متاح للتسجيل المؤجل. تبدأ الدراسة ومدتها عند إطلاق الدفعة المعتمدة، لا عند السداد؛ وقد تُقدّم المواد تدريجيًا.</p>}
               <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row lg:justify-start">
-                <Button onClick={startAdmission} className="rounded-[1.35rem] bg-[#a98a52] px-8 py-6 text-base font-black text-white shadow-xl shadow-black/20 hover:bg-[#b7975d]">
+                <Button disabled={researchIntakeClosed} onClick={startAdmission} className="rounded-[1.35rem] bg-[#a98a52] px-8 py-6 text-base font-black text-white shadow-xl shadow-black/20 hover:bg-[#b7975d]">
                   {program.enrolled && !isService ? 'الدخول إلى البرنامج' : displayPrimaryAction}
                   <ChevronLeft className="mr-2 h-5 w-5" />
                 </Button>
@@ -443,7 +445,7 @@ export function ProgramDetailsView() {
               <p className="mt-5 text-sm font-black text-[#d2ad5a]">{categoryLabel}</p>
               <p className="mt-2 text-2xl font-black text-white">{moneyLabel(program.price, isService)}</p>
               <p className="mt-3 text-xs font-bold leading-6 text-white/50">
-                {program.enrolled && !isService ? 'أنت مسجل في البرنامج' : isService ? 'الخدمة متاحة للطلب والمتابعة من الإدارة' : 'البرنامج متاح لتقديم طلب التحاق'}
+                {researchIntakeClosed ? 'تقديم طلبات اعتماد الباحث الأكاديمي مغلق حالياً حتى اعتماد الإدارة للإعدادات وفتح التقديم' : program.enrolled && !isService ? 'أنت مسجل في البرنامج' : isService ? 'الخدمة متاحة للطلب والمتابعة من الإدارة' : 'البرنامج متاح لتقديم طلب التحاق'}
               </p>
             </div>
           </div>
@@ -766,7 +768,7 @@ export function ProgramDetailsView() {
                 </div>
                 <div className="rounded-2xl border border-white/10 bg-white/[0.045] p-4">
                   <p className="text-xs font-bold text-white/45">الحالة</p>
-                  <p className="mt-1 font-black text-white">{program.enrolled && !isService ? 'أنت مسجل في البرنامج' : isService ? 'متاح لطلب الخدمة' : 'متاح لتقديم طلب التحاق'}</p>
+                  <p className="mt-1 font-black text-white">{researchIntakeClosed ? 'التقديم مغلق حتى اعتماد الإدارة' : program.enrolled && !isService ? 'أنت مسجل في البرنامج' : isService ? 'متاح لطلب الخدمة' : 'متاح لتقديم طلب التحاق'}</p>
                 </div>
               </div>
 
@@ -805,7 +807,7 @@ export function ProgramDetailsView() {
               )}
 
               <div className="mt-5 flex flex-col gap-3 sm:flex-row">
-                <Button onClick={startAdmission} className="flex-1 rounded-[1.35rem] bg-[#a98a52] py-6 text-base font-black text-white shadow-xl shadow-black/20 hover:bg-[#b7975d]">
+                <Button disabled={researchIntakeClosed} onClick={startAdmission} className="flex-1 rounded-[1.35rem] bg-[#a98a52] py-6 text-base font-black text-white shadow-xl shadow-black/20 hover:bg-[#b7975d]">
                   {program.enrolled && !isService ? 'الدخول إلى البرنامج' : displayPrimaryAction}
                   <ChevronLeft className="mr-1 h-5 w-5" />
                 </Button>

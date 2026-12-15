@@ -162,7 +162,11 @@ export async function POST(req: NextRequest) {
     }
 
     if (!isDocumentReplacement) {
-      if (isServiceRequest) {
+      if (app.programRef?.slug === 'academic-researcher-accreditation') {
+        import('@/lib/mailer')
+          .then((m) => m.emailResearcherApplicationReceived?.(app.email, app.fullName, app.reference, selectedTitle))
+          .catch(() => {})
+      } else if (isServiceRequest) {
         emailServiceRequestSubmitted(app.email, app.fullName, app.reference, selectedTitle).catch(() => {})
       } else {
         emailAdmissionSubmitted(app.email, app.fullName, app.reference, selectedTitle, appFee).catch(() => {})

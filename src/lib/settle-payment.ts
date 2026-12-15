@@ -263,6 +263,21 @@ export async function finalizeAdmissionAfterSettlement(tx: any, admissionId: str
     const receiptNo = opts.receiptNo || payment?.receiptNo || ''
     const amountDollars = opts.amountDollars ?? (payment ? paymentAmountDollars(payment) : 0)
     const amountLabel = amountDollars.toFixed(2)
+    if (payment && ['SERVICE_FEE', 'RESEARCHER_RENEWAL', 'RESEARCH_PEER_REVIEW'].includes(payment.purpose)) {
+      const research = await import('@/lib/academic-research')
+      if (await research.isAcademicResearcherAdmission(tx, app)) {
+        if (payment.purpose === 'SERVICE_FEE') {
+          await research.activateAcademicResearcherFromAdmission(db, app.id, opts.actor || null)
+        }
+        if (receiptNo && !opts.resume) {
+          await notify(linkedUserId, 'PAYMENT', 'تم استلام دفعتك بنجاح',
+            `سُددت فاتورة «${payment.description}» بمبلغ ${amountLabel}$ — رقم الإيصال ${receiptNo}.`,
+            '/?view=dashboard&tab=payments')
+          if (app.email) await emailPaymentReceipt(app.email, app.fullName, payment.invoiceNo, payment.description, amountDollars, receiptNo)
+        }
+        return { admissionId: app.id, userId: linkedUserId, allSettled, feeSettled, tuitionSettled, finalRegistration: false }
+      }
+    }
     const tuitionPlan = await getAdmissionTuitionPlan(app.id)
     const installmentActivationReady =
       tuitionPlan?.appealStatus === 'APPROVED' &&
@@ -496,6 +511,18 @@ async function applySettlementEffects(args: {
         await audit(actor, 'ACTIVATE_ENROLLMENT', 'Enrollment', enrollment.id, `${enrollment.program.titleAr} — ${receiptNo}`)
       }
     }
+  }
+
+  // آثار سداد رسوم تحكيم البحث العلمي: نقل البحث إلى طابور التحكيم وتنبيه الإدارة
+  if (payment.purpose === 'RESEARCH_PEER_REVIEW') {
+    const { activateResearchSubmissionAfterReviewPayment } = await import('@/lib/academic-research')
+    await activateResearchSubmissionAfterReviewPayment(db, updated.id, actor)
+  }
+
+  // آثار سداد تجديد اعتماد الباحث الأكاديمي السنوي: تمديد الصلاحية سنة جديدة تلقائياً
+  if (payment.purpose === 'RESEARCHER_RENEWAL') {
+    const { renewAcademicResearcherAfterPayment } = await import('@/lib/academic-research')
+    await renewAcademicResearcherAfterPayment(db, updated.id, actor)
   }
 
   // آثار سداد باقة دقائق الصوت: إضافة الرصيد تلقائياً لحساب المستخدم

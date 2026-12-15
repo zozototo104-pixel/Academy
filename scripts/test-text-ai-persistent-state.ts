@@ -170,6 +170,63 @@ async function failingStoreFallsBackWithoutThrowing() {
   }
 }
 
+async function replacementKeyDoesNotInheritCooldown() {
+  configureGemini()
+  const store = makeStore()
+  await withHarness(store, async (calls) => {
+    assert.equal(await textAiComplete({ system: 'test', history: [{ role: 'user', text: 'hello' }] }), 'verified')
+    const cooldown = [...store.values.entries()].find(([key]) => key.startsWith('AI_COOLDOWN:GEMINI:1'))
+    assert.ok(cooldown, 'the failed first key must earn a persisted cooldown')
+    const payload = JSON.parse(cooldown[1])
+    assert.match(String(payload.keyFp || ''), /^[0-9a-f]{10}$/, 'cooldown carries a key fingerprint')
+    assert.equal(cooldown[1].includes('limited-key'), false, 'cooldown payload must never contain the raw key')
+
+    // Same slot, different key: the old key's cooldown must not block it.
+    __resetTextAiStateForTests()
+    configureGemini('replacement-key,ok-key')
+    calls.length = 0
+    assert.equal(await textAiComplete({ system: 'test', history: [{ role: 'user', text: 'hello again' }] }), 'verified')
+    assert.ok(calls.some((url) => url.includes('replacement-key')), 'replacement key in the same slot must be tried')
+  })
+}
+
+async function manualPaidCallReservesSpend() {
+  process.env.AI_TEXT_PROVIDER = 'OPENAI_COMPAT'
+  process.env.AI_ROUTER_POLICY = 'fallback_only'
+  process.env.AI_PROVIDER_TIER_OPENAI_COMPAT = 'PAID'
+  process.env.AI_PAID_USAGE_MODE = 'critical_first'
+  process.env.AI_PAID_DAILY_LIMIT_USD = '1'
+  process.env.AI_PAID_MONTHLY_LIMIT_USD = '10'
+  process.env.AI_PAID_DEFAULT_CALL_COST_USD = '0.25'
+  process.env.OPENAI_COMPAT_API_KEY = 'paid-test-key'
+  process.env.OPENAI_COMPAT_BASE_URL = 'https://paid.example/v1'
+  process.env.OPENAI_COMPAT_TEXT_MODEL = 'gpt-5-paid'
+  const today = new Date().toISOString().slice(0, 10)
+  const store = makeStore()
+  __setTextAiSettingStoreForTests(store)
+  __resetTextAiStateForTests()
+  let chatCalls = 0
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/chat/completions')) {
+      chatCalls++
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'paid-ok' } }] }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response(JSON.stringify({ data: [{ id: 'gpt-5-paid' }] }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }) as unknown as typeof fetch
+  try {
+    assert.equal(await textAiComplete({ system: 'test', history: [{ role: 'user', text: 'paid' }], taskLevel: 'ACADEMIC_CRITICAL' }), 'paid-ok')
+    assert.equal(chatCalls, 1)
+    assert.equal(Number(store.values.get(`AI_PAID_SPEND:DAY:${today}`)), 0.25, 'manual known-paid call must reserve daily spend')
+    assert.equal(Number(store.values.get(`AI_PAID_SPEND:MONTH:${today.slice(0, 7)}`)), 0.25, 'manual known-paid call must reserve monthly spend')
+  } finally {
+    globalThis.fetch = originalFetch
+    __setTextAiSettingStoreForTests(null)
+    __resetTextAiStateForTests()
+    resetEnv()
+  }
+}
+
 async function main() {
   console.log('▶ persistent cooldown skips after reset')
   await persistentCooldownSkipsAfterReset()
@@ -177,6 +234,10 @@ async function main() {
   await validationRejectedDoesNotWriteCooldown()
   console.log('▶ paid budget exceeded skips paid provider')
   await paidBudgetExceededSkipsPaidProvider()
+  console.log('▶ replacement key does not inherit cooldown')
+  await replacementKeyDoesNotInheritCooldown()
+  console.log('▶ manual paid call reserves spend')
+  await manualPaidCallReservesSpend()
   console.log('▶ failing store falls back without throwing')
   await failingStoreFallsBackWithoutThrowing()
   console.log('text AI persistent state: ok')

@@ -10,6 +10,7 @@ import { normalizeAcademicProfileOverride } from '@/lib/program-tracks'
 import { clearPublicProgramsCache } from '@/lib/programs-public-cache'
 import { compactChangeSummary, pickChangedFields } from '@/lib/program-rules-audit'
 import { buildOfficialStudyAdmissionDefaults, buildServiceAdmissionDefaults, getServiceFlow } from '@/lib/service-flows'
+import { ACADEMIC_RESEARCHER_SLUG, ensureAcademicResearcherProgram } from '@/lib/academic-research'
 import { withTimedResponse, withTiming } from '@/lib/timing'
 
 function isInternalQaProgram(p: { slug?: string | null; titleAr?: string | null; titleEn?: string | null }) {
@@ -145,6 +146,7 @@ export async function GET() {
   if (!user || user.role !== 'ADMIN') {
     return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 403 })
   }
+  await ensureAcademicResearcherProgram(db).catch(() => null)
   const programs = await withTiming('db_program_rules_programs', () => db.program.findMany({
     orderBy: [{ category: 'asc' }, { order: 'asc' }],
     select: {
@@ -363,7 +365,7 @@ export async function PUT(req: NextRequest) {
 
     // reset=true يعيد القواعد الافتراضية (يمسح التخصيص)
     if (rules?.reset) {
-      await withTiming('db_program_rules_reset_update', () => db.program.update({ where: { id: programId }, data: { admissionRules: Prisma.DbNull } }))
+      await withTiming('db_program_rules_reset_update', () => db.program.update({ where: { id: programId }, data: { admissionRules: Prisma.DbNull, ...(program.slug === ACADEMIC_RESEARCHER_SLUG ? { registrationStatus: 'CLOSED' } : {}) } }))
       clearPublicProgramsCache()
       revalidatePublicProgramSurfaces([program.slug])
       const invalidated = await withTiming('db_program_rules_reset_cache_clear', () => clearAdmissionAiReviewCacheForProgram(programId))
@@ -398,6 +400,39 @@ export async function PUT(req: NextRequest) {
       if (Number.isFinite(Number(r.minAge))) clean.minAge = Math.max(12, Math.min(80, Math.round(Number(r.minAge))))
       if (typeof r.customRules === 'string') clean.customRules = r.customRules.slice(0, 3000)
       if (typeof r.displayNote === 'string') clean.displayNote = r.displayNote.slice(0, 600)
+      if (r.peerReviewFeeUsd !== undefined && r.peerReviewFeeUsd !== null && Number.isFinite(Number(r.peerReviewFeeUsd))) {
+        clean.peerReviewFeeUsd = Math.max(0, Math.min(100000, Math.round(Number(r.peerReviewFeeUsd) * 100) / 100))
+      }
+      if (r.fastTrackReviewFeeUsd !== undefined && r.fastTrackReviewFeeUsd !== null && Number.isFinite(Number(r.fastTrackReviewFeeUsd))) {
+        clean.fastTrackReviewFeeUsd = Math.max(0, Math.min(100000, Math.round(Number(r.fastTrackReviewFeeUsd) * 100) / 100))
+      }
+      if (r.standardReviewDays !== undefined && r.standardReviewDays !== null && Number.isFinite(Number(r.standardReviewDays))) {
+        clean.standardReviewDays = Math.max(2, Math.min(90, Math.round(Number(r.standardReviewDays))))
+      }
+      if (r.fastTrackReviewDays !== undefined && r.fastTrackReviewDays !== null && Number.isFinite(Number(r.fastTrackReviewDays))) {
+        clean.fastTrackReviewDays = Math.max(1, Math.min(30, Math.round(Number(r.fastTrackReviewDays))))
+      }
+      if (r.annualValidityMonths !== undefined && r.annualValidityMonths !== null && Number.isFinite(Number(r.annualValidityMonths))) {
+        clean.annualValidityMonths = Math.max(1, Math.min(60, Math.round(Number(r.annualValidityMonths))))
+      }
+      if (r.minReviewersForPublish !== undefined && r.minReviewersForPublish !== null && Number.isFinite(Number(r.minReviewersForPublish))) {
+        clean.minReviewersForPublish = Math.max(1, Math.min(5, Math.round(Number(r.minReviewersForPublish))))
+      }
+      if (r.renewalFeeUsd !== undefined && r.renewalFeeUsd !== null && Number.isFinite(Number(r.renewalFeeUsd))) {
+        clean.renewalFeeUsd = Math.max(0, Math.min(100000, Math.round(Number(r.renewalFeeUsd) * 100) / 100))
+      }
+      if (r.reviewAcceptanceThreshold !== undefined && r.reviewAcceptanceThreshold !== null && Number.isFinite(Number(r.reviewAcceptanceThreshold))) {
+        clean.reviewAcceptanceThreshold = Math.max(5, Math.min(50, Math.round(Number(r.reviewAcceptanceThreshold))))
+      }
+      if (program.slug === ACADEMIC_RESEARCHER_SLUG) {
+        const previous = resolveRules(program.category, program.admissionRules, false)
+        if (typeof r.researchIntakeApproved === 'boolean') {
+          clean.researchIntakeApproved = r.researchIntakeApproved
+          data.registrationStatus = r.researchIntakeApproved ? 'OPEN' : 'CLOSED'
+        } else if (previous.researchIntakeApproved === true) {
+          clean.researchIntakeApproved = true
+        }
+      }
       const academicProfile = normalizeAcademicProfileOverride(r.academicProfile)
       if (academicProfile) clean.academicProfile = academicProfile
       data.admissionRules = JSON.parse(JSON.stringify(clean))

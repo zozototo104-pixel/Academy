@@ -14,13 +14,18 @@ on:
         description: "QA/Preview URL to test (production academy-raqaba.vercel.app is intentionally not the default)"
         required: false
         default: ""
+      hosted_only:
+        description: "Only run the deployed preview QA job; do not repeat the already verified isolated suites"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   graduation-research-journey:
-    if: github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'workflow_dispatch' && !inputs.hosted_only) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'feat/academic-research-and-peer-review')
     name: Authenticated full student journey — registration to certificate
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -103,7 +108,7 @@ jobs:
           if-no-files-found: warn
 
   research-mechanisms:
-    if: github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'workflow_dispatch' && !inputs.hosted_only) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'feat/academic-research-and-peer-review')
     name: Research mechanisms — ${{ matrix.group }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -174,7 +179,7 @@ jobs:
         run: bunx playwright test --config=playwright.supervision.config.ts
 
   research-historical-rehearsal:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/feat/graduation-research-workflow') || (github.event_name == 'pull_request' && github.head_ref == 'feat/graduation-research-workflow')
+    if: (github.event_name == 'workflow_dispatch' && !inputs.hosted_only) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'feat/academic-research-and-peer-review') || (github.event_name == 'push' && github.ref == 'refs/heads/feat/graduation-research-workflow') || (github.event_name == 'pull_request' && github.head_ref == 'feat/graduation-research-workflow')
     name: Research historical awards and fee migration rehearsal
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -218,6 +223,7 @@ jobs:
   # camera/media acceptance require separate authorized staging evidence.
   # Do not present these isolated checks as those external release gates.
   continuous-browser-journey:
+    if: github.event_name != 'workflow_dispatch' || !inputs.hosted_only
     name: Continuous ${{ matrix.engine }} journey — registration to verified certificate
     strategy:
       fail-fast: false
@@ -372,16 +378,18 @@ jobs:
 
     env:
       CI: true
-      E2E_BASE_URL: ${{ inputs.base_url || vars.QA_PREVIEW_BASE_URL || vars.QA_ALLOWED_BASE_URLS }}
-      DATABASE_URL: ${{ secrets.QA_DATABASE_URL }}
-      DIRECT_URL: ${{ secrets.QA_DATABASE_URL }}
-      E2E_ADMIN_EMAIL: ${{ secrets.QA_ADMIN_EMAIL }}
-      E2E_ADMIN_PASSWORD: ${{ secrets.QA_ADMIN_PASSWORD }}
+      # Only select the names, not a fallback value. If a dedicated #245
+      # credential is missing, the required-secrets check aborts the run.
+      E2E_BASE_URL: ${{ inputs.base_url || vars[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_PREVIEW_ORIGIN' || 'QA_PREVIEW_BASE_URL'] || (github.ref != 'refs/heads/feat/academic-research-and-peer-review' && vars.QA_ALLOWED_BASE_URLS) || '' }}
+      DATABASE_URL: ${{ secrets[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_DATABASE_URL' || 'QA_DATABASE_URL'] }}
+      DIRECT_URL: ${{ secrets[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_DATABASE_URL' || 'QA_DATABASE_URL'] }}
+      E2E_ADMIN_EMAIL: ${{ secrets[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_ADMIN_EMAIL' || 'QA_ADMIN_EMAIL'] }}
+      E2E_ADMIN_PASSWORD: ${{ secrets[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_ADMIN_PASSWORD' || 'QA_ADMIN_PASSWORD'] }}
       VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.QA_VERCEL_BYPASS }}
-      E2E_ALLOWED_BASE_URLS: ${{ vars.QA_ALLOWED_BASE_URLS }}
+      E2E_ALLOWED_BASE_URLS: ${{ vars[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_PREVIEW_ORIGIN' || 'QA_ALLOWED_BASE_URLS'] }}
       E2E_QA_ONLY: "1"
       E2E_ENFORCE_COMMIT_MATCH: "1"
-      AACT_QA_DB_IDENTITY: ${{ vars.AACT_QA_DB_IDENTITY }}
+      AACT_QA_DB_IDENTITY: ${{ vars[github.ref == 'refs/heads/feat/academic-research-and-peer-review' && 'QA_245_DB_IDENTITY' || 'AACT_QA_DB_IDENTITY'] }}
 
     steps:
       - name: Checkout repository
@@ -406,7 +414,7 @@ jobs:
         run: |
           set -euo pipefail
           missing=0
-          for name in E2E_BASE_URL E2E_ADMIN_EMAIL E2E_ADMIN_PASSWORD DATABASE_URL AACT_QA_DB_IDENTITY; do
+          for name in E2E_BASE_URL E2E_ALLOWED_BASE_URLS E2E_ADMIN_EMAIL E2E_ADMIN_PASSWORD DATABASE_URL AACT_QA_DB_IDENTITY; do
             if [ -z "${!name:-}" ]; then
               echo "Missing required value: $name"
               missing=1
@@ -428,26 +436,31 @@ jobs:
             import { createHash } from "node:crypto";
             const db = new PrismaClient();
             const expected = process.env.AACT_QA_DB_IDENTITY?.trim();
+            let checkpoint = "configured QA identity";
             try {
               if (!expected || !/^[a-z0-9-]+:br-[a-z0-9-]+:[a-zA-Z0-9_-]+$/.test(expected)) throw new Error("Independent QA identity is required");
               const headers: Record<string, string> = {};
               if (process.env.VERCEL_AUTOMATION_BYPASS_SECRET) headers["x-vercel-protection-bypass"] = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
               const base = process.env.E2E_BASE_URL!.replace(/\/+$/, "");
+              checkpoint = "exact preview commit";
               const info = await fetch(base + "/api/deploy-info", { headers, redirect: "error" });
               const version = (await info.json()).version;
               if (!info.ok || version?.env !== "preview" || version?.commit !== process.env.GITHUB_SHA) throw new Error("Wrong preview deployment");
+              checkpoint = "preview database attestation";
               const runtime = await fetch(base + "/api/admin/full-journey?qaDbIdentity=1", { headers, redirect: "error" });
               const attestation = await runtime.json();
               if (!runtime.ok || attestation.qaDatabaseVerified !== true || !/^[a-f0-9]{64}$/.test(attestation.fingerprint ?? "")) throw new Error("Preview is not the verified Neon QA branch");
+              checkpoint = "runner database identity";
               const rows = await db.$queryRaw`SELECT current_setting(${"neon.project_id"}, true) AS project_id, current_setting(${"neon.branch_id"}, true) AS branch_id, current_database() AS database_name`;
               const identity = (rows as Array<{ project_id: string | null; branch_id: string | null; database_name: string }>)[0];
               if (!identity?.project_id || !identity.branch_id || !identity.database_name) throw new Error("Missing Neon identity");
               const actual = [identity.project_id, identity.branch_id, identity.database_name].join(":");
               if (actual !== expected) throw new Error("Runner differs from configured QA identity");
+              checkpoint = "runtime and runner identity match";
               if (createHash("sha256").update(actual).digest("hex") !== attestation.fingerprint) throw new Error("Runner differs from preview runtime QA identity");
               console.log("QA_DB_IDENTITY_VERIFIED: same Neon project, branch and database; preview matches workflow commit");
             } catch {
-              console.error("QA isolation or exact-commit attestation failed; refusing to authenticate or write.");
+              console.error("QA attestation failed at " + checkpoint + "; refusing to authenticate or write.");
               process.exitCode = 1;
             } finally { await db.$disconnect(); }
           '

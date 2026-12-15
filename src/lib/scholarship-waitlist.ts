@@ -208,6 +208,7 @@ export async function userHoldsScholarship(client: any, userId: string): Promise
     where: {
       userId,
       agentId: null,
+      accreditationType: null,
       status: { in: [...GRANT_OCCUPYING_STATUSES] },
       definition: { is: { coverage: { in: ['TUITION', 'BOTH'] } } },
     },
@@ -220,7 +221,13 @@ export async function userHoldsScholarship(client: any, userId: string): Promise
   const codes = await client.paymentWaiverCode.findMany({
     where: {
       waiverType: { in: ['PARTIAL_TUITION', 'FULL_SCHOLARSHIP'] },
-      payment: { is: { agentId: null, OR: [{ userId }, { admission: { is: { userId } } }] } },
+      payment: {
+        is: {
+          agentId: null,
+          purpose: { in: ['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT'] },
+          OR: [{ userId }, { admission: { is: { userId } } }],
+        },
+      },
     },
     select: { id: true, status: true, expiresAt: true },
   })

@@ -1,5 +1,7 @@
 'use client'
 
+import { AgentDocumentPreviewButton } from '@/components/aact/AgentDocumentPreviewButton'
+
 import { useAppStore, api } from '@/lib/store'
 import type { SiteAnnouncement } from '@/lib/site-announcements'
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -84,6 +86,7 @@ const AdminLectures = dynamic(() => import('@/components/aact/AdminLectures').th
 const AdminMeetings = dynamic(() => import('@/components/aact/AdminMeetings').then((m) => m.AdminMeetings), { ssr: false, loading: AdminTabLoader })
 const AdminAiStageProfiles = dynamic(() => import('@/components/aact/AdminAiStageProfiles').then((m) => m.AdminAiStageProfiles), { ssr: false, loading: AdminTabLoader })
 const AdminAiMonitoring = dynamic(() => import('@/components/aact/AdminAiMonitoring').then((m) => m.AdminAiMonitoring), { ssr: false, loading: AdminTabLoader })
+const AdminAcademicResearchTab = dynamic(() => import('@/components/aact/AdminAcademicResearchTab').then((m) => m.AdminAcademicResearchTab), { ssr: false, loading: AdminTabLoader })
 
 interface Stats {
   stats: {
@@ -494,7 +497,7 @@ export function AdminView() {
   const allowedAdminTabs = useMemo(() => new Set([
     'admissions', 'service-requests', 'rules', 'students', 'supervisors', 'agents',
     'representatives', 'books', 'knowledge-ai-repair', 'study-schedule', 'quality', 'learning-plans', 'attempts',
-    'grading-review', 'thesis', 'ai', 'comprehensive-exams', 'finance', 'certs', 'legacy-graduates',
+    'grading-review', 'thesis', 'ai', 'comprehensive-exams', 'academic-research', 'finance', 'certs', 'legacy-graduates',
     'system', 'announcements', 'lectures', 'meetings', 'ai-stage-profiles', 'ai-monitoring',
     'settings', 'admins', 'audit', 'messages', 'admin-messages',
     'student-follow-up', 'whatsapp-inbox',
@@ -506,8 +509,24 @@ export function AdminView() {
     const url = new URL(window.location.href)
     if (url.searchParams.get('tab') === tab) return
     url.searchParams.set('tab', tab)
+    url.searchParams.delete('section')
     window.history.pushState({ aact: true }, '', url.pathname + url.search + url.hash)
   }, [allowedAdminTabs])
+  const scrollToAdminSection = useCallback((section?: string | null) => {
+    if (!section || !['reopen-appeals', 'mercy', 'extensions'].includes(section)) return
+    const targetId = `admin-section-${section}`
+    let scrolled = false
+    ;[120, 400, 900, 1500].forEach((delay) => {
+      window.setTimeout(() => {
+        if (scrolled) return
+        const el = document.getElementById(targetId)
+        if (el) {
+          scrolled = true
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        }
+      }, delay)
+    })
+  }, [])
   const [admissionSearch, setAdmissionSearch] = useState('')
   const [admissionStatusFilter, setAdmissionStatusFilter] = useState('ACTIVE')
   const [admissionPage, setAdmissionPage] = useState(1)
@@ -575,6 +594,11 @@ export function AdminView() {
   const [revokeSubmitting, setRevokeSubmitting] = useState(false)
 
   useEffect(() => {
+    const initialSection = searchParams?.get('section')
+    if (initialSection) scrollToAdminSection(initialSection)
+  }, [searchParams, scrollToAdminSection])
+
+  useEffect(() => {
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<any>).detail
       if (!detail) return
@@ -583,6 +607,9 @@ export function AdminView() {
         return
       }
       if (detail.tab) setActiveTab(detail.tab)
+      if (typeof detail.section === 'string') {
+        scrollToAdminSection(detail.section)
+      }
       if (detail.tab === 'admin-messages' && typeof detail.admissionId === 'string') {
         setDirectMessagesAdmissionId(detail.admissionId)
       }
@@ -594,7 +621,7 @@ export function AdminView() {
     }
     window.addEventListener('aact-admin-tab', handler as EventListener)
     return () => window.removeEventListener('aact-admin-tab', handler as EventListener)
-  }, [setActiveTab])
+  }, [setActiveTab, scrollToAdminSection])
 
   const updateDeliverableForm = (admissionId: string, patch: Partial<DeliverableFormState>) => {
     setDeliverableForms((prev) => ({
@@ -1966,16 +1993,15 @@ export function AdminView() {
                             {!!a.documents?.length && (
                               <div className="mt-2 flex flex-wrap gap-1.5">
                                 {a.documents.map((doc) => (
-                                  <a
+                                  <AgentDocumentPreviewButton
                                     key={doc.id}
-                                    href={`/api/agent-docs/${doc.id}`}
-                                    target="_blank"
-                                    rel="noreferrer"
+                                    url={`/api/agent-docs/${encodeURIComponent(doc.id)}`}
+                                    name={doc.fileName}
                                     className="flex items-center gap-1 rounded-full border border-[#c9a227]/40 bg-white px-2.5 py-1 text-[10px] font-bold text-[#0f2b46] hover:bg-[#f7edd0]/60"
                                   >
                                     <Paperclip className="h-3 w-3 text-[#a8841a]" />
                                     {AGENT_DOC_AR[doc.docType] || doc.docType} — {doc.fileName.slice(0, 20)}
-                                  </a>
+                                  </AgentDocumentPreviewButton>
                                 ))}
                               </div>
                             )}
@@ -2110,6 +2136,7 @@ export function AdminView() {
               <TabsTrigger value="thesis" className="gap-1 text-[10px] font-bold sm:text-xs">أبحاث التخرج والمناقشات</TabsTrigger>
               <TabsTrigger value="ai" className="gap-1 text-[10px] font-bold sm:text-xs">سجل المشرف الذكي</TabsTrigger>
               <TabsTrigger value="comprehensive-exams" className="gap-1 text-[10px] font-bold sm:text-xs">تجهيز امتحان شامل</TabsTrigger>
+              <TabsTrigger value="academic-research" className="gap-1 text-[10px] font-bold sm:text-xs">البحوث الأكاديمية والتحكيم</TabsTrigger>
             </TabsList>
           </div>
           <div className="border-t border-dashed border-slate-100 pt-2.5">
@@ -2357,14 +2384,20 @@ export function AdminView() {
         {/* مراجعة التصحيح اليدوي للمحاولات المعلقة */}
         <TabsContent value="grading-review" className="w-full min-w-0 max-w-full overflow-x-hidden">
           <AdminGradingReviewTab />
-          <AdminReopenAppeals />
-          <AdminMercyQueue />
+          <div id="admin-section-reopen-appeals" className="scroll-mt-24">
+            <AdminReopenAppeals />
+          </div>
+          <div id="admin-section-mercy" className="scroll-mt-24">
+            <AdminMercyQueue />
+          </div>
         </TabsContent>
 
         {/* Students */}
         <TabsContent value="students">
           <div className="mt-4 space-y-3">
-            <AdminExtensionRequests />
+            <div id="admin-section-extensions" className="scroll-mt-24">
+              <AdminExtensionRequests />
+            </div>
             <AdminListToolbar
                 search={studentSearch}
                 onSearchChange={(v) => { setStudentSearch(v); setStudentPage(1) }}
@@ -2786,6 +2819,11 @@ export function AdminView() {
         {/* تجهيز امتحان شامل للخريجين الخارجيين */}
         <TabsContent value="comprehensive-exams">
           <AdminComprehensiveExamTab />
+        </TabsContent>
+
+        {/* البحوث الأكاديمية وتحكيمها */}
+        <TabsContent value="academic-research">
+          <AdminAcademicResearchTab />
         </TabsContent>
 
         {/* الرسوم والإعدادات */}

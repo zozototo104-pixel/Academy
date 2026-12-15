@@ -581,13 +581,20 @@ ${studentAcademicContext ? `سياق ملف الطالب للقياس العاد
   }
 }
 
-export async function generateOverallFeedback(programTitle: string, percentage: number, passed: boolean, weakPoints: string[], studentAcademicContext?: string): Promise<{ summary: string; strengths: string[]; improvements: string[] }> {
+// Optional commentary after an already-saved grade. The student must never
+// wait on a slow provider chain: one total budget covers router preparation
+// and every provider attempt, then the caller keeps its stored fallback.
+export const EXAM_FEEDBACK_BUDGET_MS = 15_000
+
+export async function generateOverallFeedback(programTitle: string, percentage: number, passed: boolean, weakPoints: string[], studentAcademicContext?: string, budgetMs = EXAM_FEEDBACK_BUDGET_MS): Promise<{ summary: string; strengths: string[]; improvements: string[] }> {
   const prompt = `${buildSupervisorPersonaBlock('EXAM')}
 ${studentAcademicContext ? `سياق ملف الطالب لتخصيص التغذية الراجعة:\n${studentAcademicContext.slice(0, 6000)}\n` : ''}
 طالب أنهى اختبار دورة "${programTitle}" بنتيجة ${percentage.toFixed(0)}% (${passed ? 'ناجح' : 'لم يجتز'}).
 نقاط الضعف: ${weakPoints.map((w) => `- ${w}`).join('\n') || 'لا توجد نقاط ضعف كبيرة'}
 أجب JSON فقط: {"summary":"...","strengths":["..."],"improvements":["..."]}`
-  const raw = await textAiCompleteJson({
+  const budget = Math.max(10, Math.min(60_000, Math.floor(budgetMs) || EXAM_FEEDBACK_BUDGET_MS))
+  const deadlineMs = Date.now() + budget
+  const call = textAiCompleteJson({
     system: 'أنت مشرف أكاديمي يرجع بـ JSON فقط.',
     history: [{ role: 'user', text: prompt }],
     purpose: 'ANALYSIS',
@@ -595,7 +602,18 @@ ${studentAcademicContext ? `سياق ملف الطالب لتخصيص التغذ
     taskType: 'EXAM_FEEDBACK',
     temperature: 0.1,
     maxOutputTokens: 1400,
+    // deadlineMs also skips the auto bootstrap probe and aborts the
+    // in-flight provider fetch at the same instant the race below gives up,
+    // so a timed-out commentary does not keep spending in the background.
+    deadlineMs,
+    timeoutMs: budget,
   })
+  void call.catch(() => {})
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const raw = await Promise.race([
+    call,
+    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('OVERALL_FEEDBACK_TIMEOUT')), budget) }),
+  ]).finally(() => { if (timer) clearTimeout(timer) })
   const jsonMatch = raw.match(/\{[\s\S]*\}/)
   if (!jsonMatch) throw new Error('OVERALL_FEEDBACK_NO_JSON')
   const parsed = JSON.parse(jsonMatch[0])

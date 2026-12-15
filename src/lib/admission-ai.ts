@@ -20,6 +20,24 @@ export interface AdmissionRules {
   displayNote?: string
   /** ملف أكاديمي مخصص للبرنامج محفوظ داخل نفس JSON لتجنب Migration إضافي. */
   academicProfile?: unknown
+  /** رسوم تحكيم البحث العلمي بالدولار (لبرنامج الباحث الأكاديمي — قابلة للتعديل من قواعد القبول). */
+  peerReviewFeeUsd?: number
+  /** رسوم التحكيم السريع (Fast-Track) بالدولار. */
+  fastTrackReviewFeeUsd?: number
+  /** مهلة التحكيم العادي بالأيام (افتراضي 21 يوماً). */
+  standardReviewDays?: number
+  /** مهلة التحكيم السريع بالأيام (افتراضي 7 أيام). */
+  fastTrackReviewDays?: number
+  /** مدة صلاحية الاعتماد السنوي للباحث بالأشهر (افتراضي 12 شهراً). */
+  annualValidityMonths?: number
+  /** موافقة إدارية صريحة على استقبال طلبات اعتماد وأبحاث جديدة. */
+  researchIntakeApproved?: boolean
+  /** الحد الأدنى لعدد المحكّمين الموافقين قبل السماح بنشر بحث مسار التحكيم (افتراضي 1). */
+  minReviewersForPublish?: number
+  /** رسوم تجديد اعتماد الباحث بالدولار؛ غيابها يعني اتباع رسم الاعتماد كما كان. */
+  renewalFeeUsd?: number
+  /** عتبة قبول التحكيم من 50 (قيمة أولية 30 عند غياب إعداد الإدارة). */
+  reviewAcceptanceThreshold?: number
 }
 
 export const DEFAULT_REQUIRED_DOCS = ['DEGREE', 'ID', 'PHOTO', 'CV']

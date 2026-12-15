@@ -83,12 +83,19 @@ export async function requestMercy(
     if (error?.code === 'P2002') return { ok: false, code: 'MERCY_ALREADY_EXISTS' }
     throw error
   }
+  const [studentRow, programRow] = await Promise.all([
+    client.user?.findUnique?.({ where: { id: args.userId }, select: { name: true } }).catch(() => null),
+    client.program?.findUnique?.({ where: { id: args.programId }, select: { titleAr: true } }).catch(() => null),
+  ])
+  const studentLabel = studentRow?.name ? `الطالب ${studentRow.name}` : 'طالب'
+  const programPart = programRow?.titleAr ? ` في برنامج «${programRow.titleAr}»` : ''
   await enqueueOutbox(client, {
     key: `mercy-requested:${mercy.id}`,
     kind: 'MERCY_REQUESTED',
     recipientRole: 'ADMINS',
     title: 'طلب استرحام لرفع المعدل',
-    body: `قدّم طالب طلب استرحام لفصل مغلق بنتيجة راسب (الفصل ${args.semester}) — بانتظار إسناد نشاط علاجي أو رفض الطلب.`,
+    body: `قدّم ${studentLabel} طلب استرحام لفصل مغلق بنتيجة راسب (الفصل ${args.semester}${programPart}) — بانتظار إسناد نشاط علاجي أو رفض الطلب.`,
+    link: '/admin?tab=grading-review',
   }).catch(() => {})
   if (args.supervisorUserId) {
     await enqueueOutbox(client, {
@@ -96,7 +103,8 @@ export async function requestMercy(
       kind: 'MERCY_REQUESTED',
       recipientUserId: args.supervisorUserId,
       title: 'طلب استرحام من طالبك',
-      body: `قدّم أحد طلابك طلب استرحام لفصل مغلق بنتيجة راسب (الفصل ${args.semester}).`,
+      body: `قدّم ${studentLabel} طلب استرحام لفصل مغلق بنتيجة راسب (الفصل ${args.semester}${programPart}).`,
+      link: '/supervisor?section=review',
     }).catch(() => {})
   }
   return { ok: true, mercy }
@@ -232,12 +240,20 @@ export async function gradeMercyActivity(
     title: 'صُحّح نشاطك العلاجي',
     body: `درجة النشاط العلاجي: ${score}. تُعاد مصادقة نتيجة الفصل رسميًا بالمعدل الجديد من الإدارة.`,
   }).catch(() => {})
+  const [gradedStudent, gradedProgram] = await Promise.all([
+    client.user?.findUnique?.({ where: { id: mercy.userId }, select: { name: true } }).catch(() => null),
+    client.program?.findUnique?.({ where: { id: mercy.programId }, select: { titleAr: true } }).catch(() => null),
+  ])
+  const gradedStudentPart = gradedStudent?.name ? ` للطالب ${gradedStudent.name}` : ''
+  const gradedProgramPart = gradedProgram?.titleAr ? ` في برنامج «${gradedProgram.titleAr}»` : ''
+  const activityPart = mercy.activityTitle ? ` «${String(mercy.activityTitle).slice(0, 90)}»` : ''
   await enqueueOutbox(client, {
     key: `mercy-graded-admins:${args.mercyId}:${score}`,
     kind: 'MERCY_ACTIVITY_GRADED',
     recipientRole: 'ADMINS',
     title: 'نشاط علاجي مصحَّح بانتظار إعادة المصادقة',
-    body: `صُحّح نشاط استرحام (الفصل ${mercy.semester}) بدرجة ${score} — إعادة مصادقة نتيجة الفصل مطلوبة ليصبح المعدل الجديد رسميًا.`,
+    body: `صُحّح نشاط الاسترحام${activityPart}${gradedStudentPart}${gradedProgramPart} (الفصل ${mercy.semester}) بدرجة ${score} — إعادة مصادقة نتيجة الفصل مطلوبة ليصبح المعدل الجديد رسميًا.`,
+    link: '/admin?tab=grading-review',
   }).catch(() => {})
   return { ok: true, mercy: fresh || mercy }
 }

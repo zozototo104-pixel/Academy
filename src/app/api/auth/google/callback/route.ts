@@ -46,8 +46,8 @@ function authRedirect(_req: NextRequest, params: Record<string, string>) {
 }
 
 function oauthLanding(_req: NextRequest, token: string, view: string) {
-  const target = new URL('/', appBaseUrl())
-  target.searchParams.set('view', view)
+  const target = new URL(view === 'trainer' ? '/trainer' : '/', appBaseUrl())
+  if (view !== 'trainer') target.searchParams.set('view', view)
   target.searchParams.set('oauth', 'google_ok')
   const targetJson = JSON.stringify(`${target.pathname}${target.search}`)
   const html = `<!doctype html>
@@ -181,7 +181,9 @@ export async function GET(_req: NextRequest) {
         })
 
     const token = await createSession(user.id)
-    return oauthLanding(req, token, user.role === 'ADMIN' ? 'admin' : user.role === 'SUPERVISOR' ? 'supervisor' : 'dashboard')
+    const trainerDefault = await import('@/lib/trainer-portal-access')
+      .then(({ trainerPortalIsDefault }) => trainerPortalIsDefault(user)).catch(() => false)
+    return oauthLanding(req, token, trainerDefault ? 'trainer' : user.role === 'ADMIN' ? 'admin' : user.role === 'SUPERVISOR' ? 'supervisor' : 'dashboard')
   } catch (e) {
     console.error('Google OAuth callback failed:', e)
     return authRedirect(req, { oauth_error: 'google_login_failed' })

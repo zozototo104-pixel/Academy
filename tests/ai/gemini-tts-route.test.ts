@@ -35,7 +35,7 @@ beforeAll(() => {
       return Response.json({ error: { code: 404, status: 'NOT_FOUND', message: 'Model not available.' } }, { status: 404 })
     }
     return googleStatus === 401
-      ? Response.json({ error: { code: 401, status: 'UNAUTHENTICATED', message: 'API key not valid.' } }, { status: 401 })
+      ? Response.json({ error: { code: 401, status: 'UNAUTHENTICATED', message: 'API key not valid. qa-log-redaction-fixture.', details: [{ reason: 'ACCESS_TOKEN_TYPE_UNSUPPORTED' }] } }, { status: 401 })
       : Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: fixtures.toString('base64'), mimeType: 'audio/wav' } }] } }] })
   }, { preconnect: fetchBefore.preconnect }) as typeof fetch
 })
@@ -67,10 +67,24 @@ test('a rejected key remains a credential failure, not a playable response', asy
   process.env.GEMINI_TTS_FALLBACK_MODEL = 'gemini-3.8-flash-tts'
   googleStatus = 401
   const { POST } = await import('../../src/app/api/ai/tts/route')
-  const response = await POST(request())
-  expect(response.status).toBe(401)
-  expect((await response.json()).error).toContain('مفتاح Gemini')
-  expect(modelPaths()).toEqual([primaryPath])
+  const savedError = console.error
+  const errors: unknown[][] = []
+  console.error = (...args: unknown[]) => { errors.push(args) }
+  try {
+    const response = await POST(request())
+    expect(response.status).toBe(401)
+    const body = await response.json()
+    expect(body.error).toContain('مفتاح Gemini')
+    expect(body.code).toBe('GEMINI_TTS_CREDENTIAL_REJECTED')
+    expect(modelPaths()).toEqual([primaryPath])
+    expect(errors).toContainEqual(['Gemini TTS error:', {
+      credentialSource: 'db', upstreamStatus: 401, reason: 'ACCESS_TOKEN_TYPE_UNSUPPORTED',
+    }])
+    expect(JSON.stringify(errors)).not.toContain('qa-log-redaction-fixture')
+    expect(JSON.stringify(errors)).not.toContain(text)
+  } finally {
+    console.error = savedError
+  }
 })
 
 

@@ -65,13 +65,16 @@ export async function POST(req: NextRequest) {
     })
 
     const admins = await db.user.findMany({ where: { role: 'ADMIN' }, select: { id: true } })
+    const programPart = app.program ? ` لبرنامج «${app.program}»` : ''
+    const compactReason = String(reason || '').replace(/\s+/g, ' ').trim()
+    const reasonPart = compactReason ? ` — السبب: «${compactReason.length > 100 ? `${compactReason.slice(0, 100)}…` : compactReason}»` : ''
     for (const admin of admins) {
       await notify(
         admin.id,
         'PAYMENT',
         'التماس تقسيط رسوم دراسية بانتظار القرار',
-        `${app.fullName} قدم التماساً لدفع ${requestedInitialAmount}$ الآن من أصل ${plan.totalTuition}$ لطلب ${app.reference}.`,
-        'admin'
+        `الطالب ${app.fullName} قدّم التماس تقسيط${programPart} (طلب ${app.reference}): دفعة أولى ${requestedInitialAmount}$ من أصل ${plan.totalTuition}$${reasonPart}.`,
+        '/?view=admin&tab=finance'
       ).catch(() => {})
     }
 

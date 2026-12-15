@@ -4,7 +4,7 @@ import { requireAdmin } from '@/lib/auth'
 import { runExtractStep } from '@/lib/book-reader'
 import { runAnalyzeStep, runEnrichStep } from '@/lib/book-chunk-analyzer'
 import { buildBookOutline } from '@/lib/book-outline'
-import { BOOK_READ_RETRY_MS, BOOK_READ_TRANSIENT_RETRY_MS, canRunBookReadJob, claimBookReadLock, releaseBookReadLock, classifyBookReadFailure, preserveBookPageReadIssues } from '@/lib/book-read-job-control'
+import { bookModelRetryAt, BOOK_READ_RETRY_MS, BOOK_READ_TRANSIENT_RETRY_MS, canRunBookReadJob, claimBookReadLock, releaseBookReadLock, classifyBookReadFailure, preserveBookPageReadIssues } from '@/lib/book-read-job-control'
 import { hasActiveBookRepairJob } from '@/lib/book-repair-job'
 
 export const runtime = 'nodejs'
@@ -124,7 +124,8 @@ export async function POST(_request: NextRequest, context: Context) {
     // Four-way handling (Haris's taxonomy): pressure pauses and auto-retries;
     // proven billing exhaustion and missing configuration stop the job with
     // a clear operator message instead of futile retries; the rest fails.
-    const kind = classifyBookReadFailure(message)
+    const waitUntil = bookModelRetryAt(error)
+    const kind = waitUntil ? 'TRANSIENT' : classifyBookReadFailure(message)
     const transient = kind === 'TRANSIENT'
     const adminMessage = kind === 'BILLING'
       ? `نفد رصيد جميع المزودين المتاحين — عبّئ الرصيد أو فعّل مزوّدًا بديلًا ثم أعد بدء القراءة. التفاصيل: ${message}`
@@ -136,14 +137,17 @@ export async function POST(_request: NextRequest, context: Context) {
       where: { id: job.id, status: 'RUNNING', startedAt: now },
       data: {
         status: transient ? 'PAUSED' : 'FAILED',
-        retryAt: transient ? new Date(Date.now() + (providerUnavailable ? BOOK_READ_RETRY_MS : BOOK_READ_TRANSIENT_RETRY_MS)) : null,
+        retryAt: waitUntil ?? (transient ? new Date(Date.now() + (providerUnavailable ? BOOK_READ_RETRY_MS : BOOK_READ_TRANSIENT_RETRY_MS)) : null),
         // Keep the per-page issue ledger; never overwrite an admin stop.
-        lastError: preserveBookPageReadIssues(previous?.lastError, adminMessage),
+        lastError: waitUntil ? previous?.lastError : preserveBookPageReadIssues(previous?.lastError, adminMessage),
         lockedUntil: null,
       },
     })
     if (!changed.count) await releaseBookReadLock(db, job.id, now, false)
     const updated = await db.bookReadJob.findUniqueOrThrow({ where: { id: job.id } })
+    if (changed.count && waitUntil) {
+      return NextResponse.json({ ok: true, skipped: 'AI_AUTO_MODELS_COOLING_DOWN', job: updated })
+    }
     return changed.count
       ? NextResponse.json({ ok: false, error: adminMessage, job: updated }, { status: transient ? 503 : 500 })
       : NextResponse.json({ ok: true, skipped: 'STOPPED_OR_COMPLETED', job: updated })

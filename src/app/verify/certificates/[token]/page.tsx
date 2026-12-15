@@ -5,6 +5,7 @@ import { db } from '@/lib/db'
 import { displayedCertificateSerial } from '@/lib/legacy-certificate-files'
 import { checkRateLimit, clientIpFromHeaders } from '@/lib/rate-limit'
 import { buildCertificateCredential, certificateVerificationUrl, resolveCertificateAccessMode, verifyCertificateCredential } from '@/lib/w3c/certificate-credential'
+import { researcherCertificateState } from '@/lib/academic-research'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -70,6 +71,7 @@ export default async function CertificateVerifyPage({ params }: PageProps) {
           country: true,
           issuedAt: true,
           valid: true,
+          revokedAt: true,
           userId: true,
           enrollmentId: true,
           admissionId: true,
@@ -97,7 +99,17 @@ export default async function CertificateVerifyPage({ params }: PageProps) {
   // رابطًا مبنيًا على الرمز.
   const accessMode = resolveCertificateAccessMode(cert, clean)
   const viaToken = accessMode === 'TOKEN'
-  const credential = buildCertificateCredential({ ...cert, serial: displayedCertificateSerial(cert) }, { accessMode })
+  // شهادة الباحث سنوية: ساعة ملف الباحث هي الحقيقة (منتهية قبل مسح الكرون
+  // وبعده، وسارية فور التجديد)؛ بقية الأنواع بقاعدتها القائمة.
+  const researcherProfile = cert.type === 'ACADEMIC_RESEARCHER'
+    ? await db.academicResearcherProfile.findUnique({
+        where: { certificateId: cert.id },
+        select: { status: true, expiresAt: true, revokedAt: true, deletedAt: true },
+      }).catch(() => null)
+    : null
+  const researcherState = researcherCertificateState(cert, researcherProfile)
+  const effectiveValid = researcherState ? researcherState === 'VALID' : cert.valid
+  const credential = buildCertificateCredential({ ...cert, serial: displayedCertificateSerial(cert), valid: effectiveValid }, { accessMode })
   const verificationUrl = viaToken ? certificateVerificationUrl(cert) : ''
   const qr = viaToken ? await QRCode.toDataURL(verificationUrl, { width: 180, margin: 1 }).catch(() => '') : ''
   const proofOk = verifyCertificateCredential(credential)
@@ -113,8 +125,8 @@ export default async function CertificateVerifyPage({ params }: PageProps) {
 
         <div className={`grid gap-6 p-6 sm:p-10 ${viaToken ? 'sm:grid-cols-[1fr_240px]' : ''}`}>
           <div className="space-y-4">
-            <div className={`rounded-2xl border p-4 ${cert.valid ? 'border-emerald-200 bg-emerald-50' : 'border-amber-200 bg-amber-50'}`}>
-              <p className={`text-lg font-black ${cert.valid ? 'text-emerald-700' : 'text-amber-700'}`}>{cert.valid ? 'الشهادة صالحة ومسجلة' : 'الشهادة موجودة لكنها غير فعالة'}</p>
+            <div className={`rounded-2xl border p-4 ${effectiveValid ? 'border-emerald-200 bg-emerald-50' : 'border-amber-200 bg-amber-50'}`}>
+              <p className={`text-lg font-black ${effectiveValid ? 'text-emerald-700' : 'text-amber-700'}`}>{effectiveValid ? 'الشهادة صالحة ومسجلة' : researcherState === 'EXPIRED' ? `انتهت صلاحية الاعتماد السنوي بتاريخ ${fmt(researcherProfile?.expiresAt)} — يتطلب التجديد لدى الإدارة` : 'الشهادة موجودة لكنها غير فعالة'}</p>
               <p className="mt-1 text-xs font-bold text-slate-600">حالة التوقيع الداخلي: {proofOk ? 'تم التحقق من سلامة JSON' : 'تعذر التحقق من سلامة JSON'}</p>
             </div>
 

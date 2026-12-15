@@ -78,6 +78,8 @@ export async function POST(req: NextRequest) {
       await withTiming('auth_login_createSession', () => createSession(user.id))
 
       return NextResponse.json({
+        trainerPortalDefault: await import('@/lib/trainer-portal-access')
+          .then(({ trainerPortalIsDefault }) => trainerPortalIsDefault(user)).catch(() => false),
         user: { id: user.id, name: user.name, email: user.email, role: user.role },
       })
     } catch (e: any) {

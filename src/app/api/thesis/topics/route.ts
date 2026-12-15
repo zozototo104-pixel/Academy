@@ -149,11 +149,22 @@ export async function POST(req: NextRequest) {
       const request = await tx.thesisTopicRequest.create({ data: { userId: user.id, programId, admissionId, topicId, proposedTitle, rationale, status: 'PENDING',
         ...(postUploadChange && thesis ? { changeFromThesisId: thesis.id, changeFromFileVersion: thesis.fileVersion, changeFromTitle: thesis.title } : {}),
       } })
-      const notice = { kind:'THESIS',title:postUploadChange?'طلب تغيير عنوان بعد رفع البحث':'طلب اعتماد عنوان بحث',
-        body:'يوجد طلب عنوان بحث جديد. راجع لوحة المراجعة للتحقق من التسجيل والتعيين النافذين.' }
-      const noticeKey=(postUploadChange?'thesis-title-change:':'thesis-title-request:')+request.id
-      if(!(await enqueueOutbox(tx,{...notice,key:noticeKey+':admins',recipientRole:'ADMINS',link:'/admin'}))) throw Error('THESIS_TITLE_NOTICE_NOT_SAVED')
-      if(current.supervisorId && !(await enqueueOutbox(tx,{...notice,key:noticeKey+':supervisor',recipientUserId:current.supervisorId,link:'/supervisor'}))) throw Error('THESIS_TITLE_NOTICE_NOT_SAVED')
+      const prog = await tx.program?.findUnique?.({ where: { id: programId }, select: { titleAr: true } }).catch(() => null)
+      const progPart = prog?.titleAr ? ` في برنامج «${prog.titleAr}»` : ''
+      const titleLabel = postUploadChange ? 'طلب تغيير عنوان بعد رفع البحث' : 'طلب اعتماد عنوان بحث'
+      const adminNotice = {
+        kind: 'THESIS',
+        title: titleLabel,
+        body: `قدّم الطالب ${user.name} ${postUploadChange ? 'طلب تغيير عنوان بحث التخرج' : 'طلب اعتماد عنوان بحث'}${progPart}: «${proposedTitle}».`,
+      }
+      const supNotice = {
+        kind: 'THESIS',
+        title: titleLabel,
+        body: 'يوجد طلب عنوان بحث جديد. راجع لوحة المراجعة للتحقق من التسجيل والتعيين النافذين.',
+      }
+      const noticeKey = (postUploadChange ? 'thesis-title-change:' : 'thesis-title-request:') + request.id
+      if (!(await enqueueOutbox(tx, { ...adminNotice, key: noticeKey + ':admins', recipientRole: 'ADMINS', link: '/admin?tab=thesis' }))) throw Error('THESIS_TITLE_NOTICE_NOT_SAVED')
+      if (current.supervisorId && !(await enqueueOutbox(tx, { ...supNotice, key: noticeKey + ':supervisor', recipientUserId: current.supervisorId, link: '/supervisor' }))) throw Error('THESIS_TITLE_NOTICE_NOT_SAVED')
       if (suggestion) {
         const accepted = await tx.thesisTitleSuggestion.updateMany({ where: { id: suggestion.id, status: 'OFFERED' }, data: { status: 'ACCEPTED', acceptedRequestId: request.id } })
         if (accepted.count !== 1) throw new Error('TITLE_SUGGESTION_CONFLICT')

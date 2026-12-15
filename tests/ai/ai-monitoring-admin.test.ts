@@ -411,3 +411,49 @@ describe('ai-monitoring POST (decision 3 choices)', () => {
     expect((await (await GET()).json()).noQualifiedModel).toBeNull()
   })
 })
+
+test('last automatic success is separate from the candidate and contains no raw request data', async () => {
+  seedDashboard()
+  values.set('AI_AUTO_LAST_SUCCESS:CHAT', JSON.stringify({
+    provider: 'GEMINI', model: 'previous', at: '2026-11-24T12:00:00Z', reason: 'fallback', attempts: 2, tier: 'paid', prompt: 'private',
+  }))
+  const chat = (await (await GET()).json()).rankings.find((r: any) => r.purpose === 'CHAT')
+  expect(chat.lastSuccess).toMatchObject({ model: 'previous', reason: 'fallback', attempts: 2 })
+  expect(chat.lastSuccess.prompt).toBeUndefined()
+  expect(chat.top.provider).toBe('GROQ')
+  expect(fetchCalls).toBe(0)
+})
+
+test('dashboard prefers actual purpose success with unknown cost, until a newer failed probe', async () => {
+  seedDashboard()
+  const now = Date.now()
+  const working = { provider: 'ZAI', model: 'glm-4.5' }
+  const other = { provider: 'GROQ', model: 'llama-3.3-70b-versatile' }
+  values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ ...other, score: 1 }, { ...working, score: 0.6 }]))
+  const getChat = async () => (await (await GET()).json()).rankings.find((r: any) => r.purpose === 'CHAT')
+  values.set('AI_AUTO_LAST_SUCCESS:REVIEW', JSON.stringify({ ...working, at: new Date(now).toISOString() }))
+  expect((await getChat()).top.model).toBe(other.model)
+  values.set('AI_AUTO_LAST_SUCCESS:CHAT', JSON.stringify({ ...working, at: new Date(now - 90_000_000).toISOString() }))
+  expect((await getChat()).top.model).toBe(other.model)
+  values.set('AI_AUTO_LAST_SUCCESS:CHAT', JSON.stringify({ ...working, at: new Date(now - 1000).toISOString() }))
+  expect((await getChat()).top).toMatchObject({ ...working, costTier: 'unknown' })
+  values.set('AI_AUTO_TASK_PREFLIGHT:CHAT', JSON.stringify({
+    at: now, kind: 'json', verdicts: [{ ...working, pass: false, available: false, latencyMs: 2000 }],
+  }))
+  expect((await getChat()).top.model).toBe(other.model)
+  expect(fetchCalls).toBe(0)
+})
+
+test('dashboard hides blocked winners, reports the next retry and makes no network call', async () => {
+  seedDashboard()
+  const at = Date.now() - 1000
+  const until = at + 300000
+  values.set('AI_AUTO_READINESS:GROQ:llama-3.3-70b-versatile', JSON.stringify({
+    state: 'PAYMENT_REQUIRED', at, until, source: 'task', raw: 'private error',
+  }))
+  const chat = (await (await GET()).json()).rankings.find((r: any) => r.purpose === 'CHAT')
+  expect(chat.top).toBeNull()
+  expect(chat.retryAt).toBe(new Date(until).toISOString())
+  expect(chat.candidates[0].readiness).toEqual({ state: 'PAYMENT_REQUIRED', at, until, source: 'task' })
+  expect(fetchCalls).toBe(0)
+})

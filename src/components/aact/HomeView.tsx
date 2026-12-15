@@ -28,6 +28,7 @@ interface ProgramLite {
   icon: string
   unitsCount: number
   enrolled: boolean
+  researchIntakeOpen?: boolean | null
 }
 
 interface HomeStats {
@@ -208,6 +209,13 @@ export function HomeView() {
     let alive = true
     setProgramsError(false)
     setLoading(true)
+    // Cached catalog rows can render immediately, but only the current
+    // response may enable researcher intake.
+    const closeCachedResearchIntake = (list: ProgramLite[]) =>
+      list.map((program) => program?.slug === 'academic-researcher-accreditation'
+        ? { ...program, researchIntakeOpen: false }
+        : program)
+    setPrograms(closeCachedResearchIntake)
     let hasCachedList = false
     let idleId: number | null = null
     let timeoutId: ReturnType<typeof setTimeout> | null = null
@@ -218,7 +226,7 @@ export function HomeView() {
       const cachedList = JSON.parse(localStorage.getItem(cacheKey) || '[]')
       if (Array.isArray(cachedList) && cachedList.length > 0) {
         hasCachedList = true
-        setPrograms(cachedList)
+        setPrograms(closeCachedResearchIntake(cachedList))
         setProgramCount(cachedList.length)
         setLoading(false)
       } else {
@@ -600,6 +608,10 @@ export function HomeView() {
           {SERVICE_OFFERINGS.map((s, i) => {
             const Icon = ICONS[s.icon] || Briefcase
             const image = i % 2 === 0 ? ACADEMY_IMAGES.heroGroup : ACADEMY_IMAGES.heroSolo
+            // Static card, same approval gate as every public surface: closed
+            // until the loaded researcher program proves researchIntakeOpen.
+            const researchIntakeClosed = s.slug === 'academic-researcher-accreditation'
+              && programs.find((p) => p.slug === s.slug)?.researchIntakeOpen !== true
             return (
               <Card key={s.slug} className="aact-card group overflow-hidden border-[#1d2947]/10 bg-white">
                 <div className="relative h-40 overflow-hidden bg-[#1d2947]">
@@ -620,8 +632,8 @@ export function HomeView() {
                       <p key={h} className="flex items-start gap-1.5 text-[10px] font-bold leading-relaxed text-slate-500"><CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" /> {h}</p>
                     ))}
                   </div>
-                  <Button variant="outline" className="mt-4 w-full border-[#0f2b46]/20 text-xs font-black text-[#0f2b46] hover:bg-[#0f2b46] hover:text-[#f5f0e1]" onClick={() => openProgramDetails(s.slug)}>
-                    {s.cta}
+                  <Button variant="outline" disabled={researchIntakeClosed} className="mt-4 w-full border-[#0f2b46]/20 text-xs font-black text-[#0f2b46] hover:bg-[#0f2b46] hover:text-[#f5f0e1]" onClick={() => openProgramDetails(s.slug)}>
+                    {researchIntakeClosed ? 'التقديم مغلق حتى اعتماد الإدارة' : s.cta}
                     <ChevronLeft className="mr-1 h-3.5 w-3.5" />
                   </Button>
                 </CardContent>

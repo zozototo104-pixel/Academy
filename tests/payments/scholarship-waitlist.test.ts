@@ -542,6 +542,30 @@ describe('scholarship waitlist', () => {
     expect(body.generalOffer?.percentBps).toBe(10000)
   })
 
+  test('a general academic-researcher or accreditation grant never shows as a study discount', async () => {
+    // Researcher TUITION coverage is the accreditation fee, not tuition:
+    // a full general researcher grant must not zero a study program price,
+    // and the smaller real student offer must win instead.
+    definitions.set('def-researcher-general', {
+      id: 'def-researcher-general', title: 'منحة باحث عامة كاملة', scope: 'GENERAL', coverage: 'TUITION',
+      valueMode: 'FULL', value: 0, accreditationTypes: ['ACADEMIC_RESEARCHER'],
+      active: true, startsAt: null, endsAt: null, programs: [],
+    })
+    definitions.set('def-accreditation-general', {
+      id: 'def-accreditation-general', title: 'منحة اعتماد عامة', scope: 'GENERAL', coverage: 'TUITION',
+      valueMode: 'FULL', value: 0, accreditationTypes: ['TRAINER'],
+      active: true, startsAt: null, endsAt: null, programs: [],
+    })
+    definitions.set('def-student-general', {
+      id: 'def-student-general', title: 'منحة دراسة عامة', scope: 'GENERAL', coverage: 'TUITION',
+      valueMode: 'PERCENT', value: 2500, accreditationTypes: [],
+      active: true, startsAt: null, endsAt: null, programs: [],
+    })
+    const body = await (await availabilityGET(new NextRequest('http://localhost/api/payments/scholarship-availability?programId=program-A'))).json()
+    expect(body.generalOffer?.definitionId).toBe('def-student-general')
+    expect(body.generalOffer?.discountedCents).toBe(15000)
+  })
+
   test('a resend gap cannot release the seat: a live unlinked replacement on the same invoice keeps the operation alive', async () => {
     seedCampaign(1)
     // The engine has just resent: the linked code is CANCELLED and the

@@ -808,6 +808,17 @@ export const SERVICE_OFFERINGS: AcademyServiceOffering[] = [
     cta: 'حجز استشارة مهنية',
   },
   {
+    slug: 'academic-researcher-accreditation',
+    titleAr: 'برنامج اعتماد الباحث الأكاديمي والبحوث المحكّمة',
+    titleEn: 'Academic Researcher Accreditation & Peer Review Program',
+    description: 'اعتماد سنوي للباحثين الأكاديميين مع شهادة اعتماد رسمية وكارنيه باحث وزاوية بحثية عامة، وإمكانية رفع البحوث العلمية للنشر أو التحكيم العلمي المتخصص.',
+    icon: 'book-open-check',
+    highlights: ['اعتماد سنوي وشهادة وكارنيه باحث', 'زاوية بحثية عامة لكل باحث', 'نشر البحوث المحكّمة وخدمة التحكيم العلمي'],
+    order: 67,
+    cta: 'تقديم طلب باحث أكاديمي',
+    price: 150,
+  },
+  {
     slug: 'professional-doctorate-masters',
     titleAr: 'برامج الدكتوراه والماجستير المهنية',
     titleEn: 'Professional Master & Doctorate Programs',

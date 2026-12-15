@@ -66,7 +66,7 @@ jobs:
       - name: Test Zoom rejoin, lecture lifecycle statuses, and admin-only deletion
         run: bun test --isolate tests/lectures/student-zoom-embed-hang.test.ts tests/lectures/lecture-admin-ui.test.ts tests/lectures/lecture-student.test.ts tests/admin/lecture-session-delete-dialog.test.ts
       - name: Test dynamic AI provider registration, routing and safe free-model filtering
-        run: bun test --isolate tests/ai/router-manual-provider-order.test.ts
+        run: bun test --isolate tests/ai/router-manual-provider-order.test.ts tests/ai/auto-mode-toggle.test.ts
       - name: Verify research eligibility, enrollment isolation, and defense permissions
         run: bun test tests/academic/progression-gates.test.ts && bun test tests/academic/academic-b2.test.ts && bun test tests/defense/defense-guests.test.ts && bun test tests/academic/academic-b1.test.ts && bun test tests/uploads/chunk-upload-bounds.test.ts && bun test tests/files/replaced-files-cleanup.test.ts
       - name: Check TypeScript
@@ -104,6 +104,24 @@ jobs:
       - run: bunx prisma generate
       - name: Apply committed migrations to disposable database
         run: bunx prisma migrate deploy
+      - name: Verify academic researcher settlement, concurrent renewal, publication and reminders
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE research_ci'
+          export DATABASE_URL="${DATABASE_URL%/*}/research_ci"
+          export DIRECT_URL="$DATABASE_URL" RESEARCH_TEST_DB="$DATABASE_URL"
+          bunx prisma migrate deploy
+          bun test --timeout 60000 tests/research/academic-research.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/research-tests.txt"
+          count=$(awk '$2 == "pass" {print $1}' "$RUNNER_TEMP/research-tests.txt" | tail -1)
+          test "${count:-0}" -ge 4
+          bun test tests/academic/notification-details.test.ts
+          bun test --timeout 30000 tests/trainer/trainer-checkout.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/trainer-checkout.txt"
+          grep -Eq '^[[:space:]]*1 pass[[:space:]]*$' "$RUNNER_TEMP/trainer-checkout.txt"
+          bun test --timeout 30000 tests/books/book-model-resume.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/book-resume.txt"
+          grep -Eq '^[[:space:]]*3 pass[[:space:]]*$' "$RUNNER_TEMP/book-resume.txt"
+          bun test --timeout 30000 tests/ai/auto-spend.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/spend-tests.txt"
+          grep -Eq '^[[:space:]]*1 pass[[:space:]]*$' "$RUNNER_TEMP/spend-tests.txt"
       - name: Verify full student journey and research lifecycle regressions
         shell: bash
         run: |

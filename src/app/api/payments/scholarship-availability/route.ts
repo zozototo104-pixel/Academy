@@ -24,6 +24,9 @@ async function campaignsForProgram(programId: string) {
   const now = Date.now()
   const campaigns: any[] = []
   for (const definition of definitions) {
+    // Non-empty accreditationTypes = accreditation or academic-researcher
+    // policy, never a study campaign for this program.
+    if (Array.isArray(definition.accreditationTypes) && definition.accreditationTypes.length) continue
     if (definition.startsAt && new Date(definition.startsAt).getTime() > now) continue
     if (definition.endsAt && new Date(definition.endsAt).getTime() < now) continue
     const program = (definition.programs || []).find((item: any) => item.programId === programId)
@@ -60,6 +63,10 @@ async function generalOfferForProgram(programId: string) {
   const now = Date.now()
   let best: any = null
   for (const definition of definitions) {
+    // A general ACADEMIC_RESEARCHER grant also carries TUITION coverage,
+    // and accreditation grants do too: neither is a study price offer.
+    // Showing one here promised students a discount issuance would refuse.
+    if (Array.isArray(definition.accreditationTypes) && definition.accreditationTypes.length) continue
     if (definition.startsAt && new Date(definition.startsAt).getTime() > now) continue
     if (definition.endsAt && new Date(definition.endsAt).getTime() < now) continue
     const coversTuition = definition.coverage === 'TUITION' || definition.coverage === 'BOTH'

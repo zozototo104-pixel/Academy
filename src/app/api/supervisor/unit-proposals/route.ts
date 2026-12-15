@@ -69,7 +69,7 @@ export async function POST(req: NextRequest) {
       'GENERAL',
       'اقتراح مشرف على الوحدات',
       `${actor.name} اقترح «${KIND_LABEL[kind] || kind}» في برنامج «${program?.titleAr || ''}»${unitTitle ? ` — الوحدة: ${unitTitle}` : ''}: ${title}`,
-      'admin',
+      '/?view=admin&tab=supervisors',
     )
     await audit({ id: actor.id, name: actor.name }, 'SUPERVISOR_UNIT_PROPOSAL', 'Program', programId, `${KIND_LABEL[kind] || kind}: ${title}`)
 

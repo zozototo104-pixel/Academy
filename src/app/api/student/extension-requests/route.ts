@@ -44,8 +44,17 @@ export async function POST(req: NextRequest) {
     if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
     if (result.created) {
       const scope = semester === null ? 'البرنامج' : `الفصل ${semester}`
-      await audit(user, 'EXTENSION_REQUEST_CREATED', 'ProgramExtensionRequest', result.request.id, `طلب تجديد ${scope}`)
-      await notifyAdmins('GENERAL', 'التماس تجديد جديد', `قدّم ${user.name} طلب تجديد ${scope} لمدة ${requestedDays} يومًا. راجع قائمة طلبات التمديد.`, '/?view=admin&tab=students')
+      const prog = await db.program?.findUnique?.({ where: { id: result.request.programId }, select: { titleAr: true } }).catch(() => null)
+      const programPart = prog?.titleAr ? ` في برنامج «${prog.titleAr}»` : ''
+      const compactReason = reason.replace(/\s+/g, ' ').trim()
+      const reasonPart = compactReason ? ` — السبب: «${compactReason.length > 110 ? `${compactReason.slice(0, 110)}…` : compactReason}»` : ''
+      await audit(user, 'EXTENSION_REQUEST_CREATED', 'ProgramExtensionRequest', result.request.id, `طلب تجديد ${scope}${programPart} (${requestedDays} يومًا)`)
+      await notifyAdmins(
+        'GENERAL',
+        'التماس تجديد جديد',
+        `قدّم الطالب ${user.name} طلب تجديد ${scope}${programPart} لمدة ${requestedDays} يومًا${reasonPart}. راجع قائمة طلبات التمديد.`,
+        '/?view=admin&tab=students&section=extensions',
+      )
     }
     return NextResponse.json({ ok: true, request: result.request })
   } catch (e) {

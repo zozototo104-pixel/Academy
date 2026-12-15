@@ -284,6 +284,13 @@ export interface CheckoutResult {
 }
 
 // ===== Stripe Checkout Session (REST مباشر) =====
+function checkoutReturnUrl(params: { origin: string; invoiceNo: string; trainerRequestId?: string | null }, state: 'paid' | 'canceled') {
+  const encoded = encodeURIComponent(params.invoiceNo)
+  return params.trainerRequestId
+    ? `${params.origin}/trainer?request=${encodeURIComponent(params.trainerRequestId)}&${state}=${encoded}`
+    : `${params.origin}/?view=dashboard&${state}=${encoded}`
+}
+
 export async function createStripeCheckout(params: {
   invoiceNo: string
   description: string
@@ -291,13 +298,14 @@ export async function createStripeCheckout(params: {
   amountCents?: number | null
   payerEmail?: string | null
   origin: string
+  trainerRequestId?: string | null
   cfg: PaymentGatewayConfig
 }): Promise<CheckoutResult> {
   try {
     const body = new URLSearchParams()
     body.set('mode', 'payment')
-    body.set('success_url', `${params.origin}/?view=dashboard&paid=${encodeURIComponent(params.invoiceNo)}`)
-    body.set('cancel_url', `${params.origin}/?view=dashboard&canceled=${encodeURIComponent(params.invoiceNo)}`)
+    body.set('success_url', checkoutReturnUrl(params, 'paid'))
+    body.set('cancel_url', checkoutReturnUrl(params, 'canceled'))
     body.set('client_reference_id', params.invoiceNo)
     body.set('customer_email', params.payerEmail || '')
     body.set('line_items[0][quantity]', '1')
@@ -346,6 +354,7 @@ export async function createPaypalOrder(params: {
   amountUsd: number
   amountCents?: number | null
   origin: string
+  trainerRequestId?: string | null
   cfg: PaymentGatewayConfig
 }): Promise<CheckoutResult> {
   try {
@@ -367,8 +376,8 @@ export async function createPaypalOrder(params: {
           brand_name: 'AACT — الأكاديمية الأمريكية',
           locale: 'ar-EG',
           user_action: 'PAY_NOW',
-          return_url: `${params.origin}/?view=dashboard&paid=${encodeURIComponent(params.invoiceNo)}`,
-          cancel_url: `${params.origin}/?view=dashboard&canceled=${encodeURIComponent(params.invoiceNo)}`,
+          return_url: checkoutReturnUrl(params, 'paid'),
+          cancel_url: checkoutReturnUrl(params, 'canceled'),
         },
       }),
     })
@@ -391,6 +400,7 @@ export async function createProviderCheckout(params: {
   amountCents?: number | null
   payerEmail?: string | null
   origin: string
+  trainerRequestId?: string | null
 }): Promise<CheckoutResult> {
   const cfg = await getGatewayConfig()
   const provider = providerForMethod(params.method, cfg)

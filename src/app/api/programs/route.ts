@@ -9,6 +9,7 @@ import { academicProfileFromRules, isGenericAllSpecializationsProgram, PROGRAM_C
 import { resolveRules } from '@/lib/admission-ai'
 import { parseAdmissionRules } from '@/lib/admission-required-documents'
 import { buildServiceAdmissionDefaults, getServiceFlow } from '@/lib/service-flows'
+import { ACADEMIC_RESEARCHER_SLUG, isAcademicResearchIntakeOpen } from '@/lib/academic-research'
 import { getPublicProgramsCountCache, getPublicProgramsSummaryCache, setPublicProgramsCountCache, setPublicProgramsSummaryCache } from '@/lib/programs-public-cache'
 
 function publicCacheHeaders() {
@@ -400,6 +401,7 @@ export async function GET(req: NextRequest) {
           trademarkNotice: row.trademarkNotice || null,
           disclosureConsentText: row.disclosureConsentText || null,
           registrationStatus: row.registrationStatus || 'OPEN',
+          researchIntakeOpen: row.slug === ACADEMIC_RESEARCHER_SLUG ? isAcademicResearchIntakeOpen(row) : null,
           ...(isStudyProgram && row.learningPlan?.deferredEnrollmentEnabled ? { deferredStudy: true } : {}),
           ...(isStudyProgram ? { humanTrackStatus } : {}),
           categoryLabel: PROGRAM_CATEGORY_AR[row.category] || row.category,
