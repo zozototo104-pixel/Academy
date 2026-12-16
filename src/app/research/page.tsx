@@ -127,9 +127,9 @@ export default function AcademicResearchPublicPage() {
   }, [requestTracker])
 
   const loadMoreIssues = useCallback(async () => {
-    setLoadingMore(true)
-    setLoadError(null)
     await runLatestRequest(requestTracker, async () => {
+      setLoadingMore(true)
+      setLoadError(null)
       const nextIssuesPage = Math.floor(data.journalIssues.length / 100) + 1
       const res = await fetch(`/api/public/academic-research?issuesOnly=1&page=${nextIssuesPage}&pageSize=100`, { cache: 'no-store' })
       const json = await res.json().catch(() => null)
@@ -140,13 +140,8 @@ export default function AcademicResearchPublicPage() {
       error: (err: any) => {
         setLoadError(err?.message || 'تعذر الاتصال بالخادم لتحميل أعداد المجلة')
       },
-      finally: () => {
-        // This request superseded any older page load, so clear its
-        // loading state too instead of leaving the page spinning.
-        setLoading(false)
-        setLoadingMore(false)
-      },
-    })
+      finally: () => setLoadingMore(false),
+    }, 'issues')
   }, [data.journalIssues.length, requestTracker])
 
   useEffect(() => {
@@ -402,7 +397,7 @@ export default function AcademicResearchPublicPage() {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={loadingMore}
+                  disabled={loading || loadingMore}
                   onClick={() => void loadMoreIssues()}
                   className="border-[#0f2b46]/25 font-black text-[#0f2b46]"
                 >

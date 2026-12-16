@@ -59,20 +59,30 @@ export function appendPublicJournalIssues<P, S extends { id: string }, R extends
   }
 }
 
-// One tracker is shared by every request that can write this page. Starting
-// a request makes it the only one allowed to settle into state; an older
-// success, error, or finally is ignored completely. This matters when a
-// slow response saying intake is open arrives after a newer closed answer.
+// A page response carries the authoritative intake state; issue pagination
+// does not. Page requests may supersede prior requests, but pagination can
+// only start when idle. Stale callbacks cannot release a newer request.
+type PublicResearchRequestKind = 'page' | 'issues'
+
 export interface LatestRequestTracker {
-  begin: () => number
+  begin: (kind: PublicResearchRequestKind) => number | null
   isLatest: (requestId: number) => boolean
+  finish: (requestId: number) => void
 }
 
 export function createLatestRequestTracker(): LatestRequestTracker {
   let latestRequestId = 0
+  let activeRequestId: number | null = null
   return {
-    begin: () => ++latestRequestId,
-    isLatest: (requestId) => requestId === latestRequestId,
+    begin: (kind) => {
+      if (kind === 'issues' && activeRequestId !== null) return null
+      activeRequestId = ++latestRequestId
+      return activeRequestId
+    },
+    isLatest: (requestId) => requestId === activeRequestId,
+    finish: (requestId) => {
+      if (requestId === activeRequestId) activeRequestId = null
+    },
   }
 }
 
@@ -84,14 +94,19 @@ export async function runLatestRequest<T>(
     error: (err: unknown) => void
     finally?: () => void
   },
+  kind: PublicResearchRequestKind = 'page',
 ): Promise<void> {
-  const requestId = tracker.begin()
+  const requestId = tracker.begin(kind)
+  if (requestId === null) return
   try {
     const result = await operation()
     if (tracker.isLatest(requestId)) handlers.success(result)
   } catch (err) {
     if (tracker.isLatest(requestId)) handlers.error(err)
   } finally {
-    if (tracker.isLatest(requestId)) handlers.finally?.()
+    if (tracker.isLatest(requestId)) {
+      tracker.finish(requestId)
+      handlers.finally?.()
+    }
   }
 }

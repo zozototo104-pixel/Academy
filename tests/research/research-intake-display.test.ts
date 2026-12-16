@@ -187,7 +187,7 @@ test('/research ignores older responses that settle after the latest request', a
     success: (json) => { data = appendPublicJournalIssues(data, json) },
     error: (err: any) => { error = err?.message || 'failed' },
     finally: () => { loading = false },
-  })
+  }, 'issues')
   const latestLoad = deferred<any>()
   const latestRun = startLoad(latestLoad.promise, 1)
   latestLoad.resolve(payload({ intakeOpen: false, journalIssues: [{ id: 'current-issue' }] }))
@@ -197,4 +197,50 @@ test('/research ignores older responses that settle after the latest request', a
   expect(data.intakeOpen).toBe(false)
   expect(data.journalIssues.map((row) => row.id)).toEqual(['current-issue'])
   expect(error).toBeNull()
+})
+
+
+test('/research journal pagination cannot displace a pending answer about intake', async () => {
+  const tracker = createLatestRequestTracker()
+  let data = applyPublicResearchResponse(empty, payload({ intakeOpen: true }))
+  const refresh = deferred<typeof data>()
+  const pageRun = runLatestRequest(tracker, () => refresh.promise, {
+    success: (json) => { data = applyPublicResearchResponse(data, json) },
+    error: () => { data = { ...data, intakeOpen: false } },
+  })
+  let requests = 0
+  const loadIssues = () => runLatestRequest(tracker, async () => {
+    requests++
+    return { journalIssues: [{ id: 'next-issue' }] }
+  }, {
+    success: (json) => { data = appendPublicJournalIssues(data, json) },
+    error: () => { throw new Error('Unexpected issues request failure') },
+  }, 'issues')
+
+  await loadIssues()
+  expect(requests).toBe(0)
+  refresh.resolve(applyPublicResearchResponse(empty, payload({ intakeOpen: false })))
+  await pageRun
+  expect(data.intakeOpen).toBe(false)
+
+  await loadIssues()
+  expect(requests).toBe(1)
+  expect(data.intakeOpen).toBe(false)
+  expect(data.journalIssues.map((row) => row.id)).toEqual(['j1', 'next-issue'])
+})
+
+test('/research permits journal pagination again after a page failure', async () => {
+  const tracker = createLatestRequestTracker()
+  let error = false
+  await runLatestRequest(tracker, async () => { throw new Error('failed') }, {
+    success: () => { throw new Error('Unexpected page success') },
+    error: () => { error = true },
+  })
+  let issued = false
+  await runLatestRequest(tracker, async () => { issued = true }, {
+    success: () => {},
+    error: () => { throw new Error('Unexpected issues request failure') },
+  }, 'issues')
+  expect(error).toBe(true)
+  expect(issued).toBe(true)
 })
