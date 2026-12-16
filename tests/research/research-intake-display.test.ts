@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'fs'
+import { appendPublicJournalIssues, applyPublicResearchResponse } from '../../src/app/research/public-research-state'
 
 const read = (path: string) => readFileSync(path, 'utf8')
 
@@ -55,4 +56,66 @@ test('server intake rejection stays enforced', () => {
   expect(admissions).toContain('!isAcademicResearchIntakeOpen(programRec)')
   expect(admissions).toContain("code: 'RESEARCH_INTAKE_CLOSED'")
   expect(admissions).toContain('{ status: 403 }')
+})
+
+// Behavioural gate for the /research apply button. The shipped bug was
+// that load() built state without json.intakeOpen, so the button stayed
+// closed even when the server said intake was open; source-text checks
+// above could not see that. These run the real state transitions.
+
+const empty = { submissions: [] as Array<{ id: string }>, researchers: [] as Array<{ id: string }>, journalIssues: [] as Array<{ id: string }> }
+const payload = (extra: Record<string, unknown>) => ({
+  pagination: { page: 1 },
+  submissions: [{ id: 's1' }],
+  researchers: [{ id: 'r1' }],
+  journalIssues: [{ id: 'j1' }],
+  ...extra,
+})
+
+test('/research state opens intake only on an explicit server true', () => {
+  expect(applyPublicResearchResponse(empty, payload({ intakeOpen: true })).intakeOpen).toBe(true)
+  expect(applyPublicResearchResponse(empty, payload({ intakeOpen: false })).intakeOpen).toBe(false)
+  expect(applyPublicResearchResponse(empty, payload({})).intakeOpen).toBe(false)
+  expect(applyPublicResearchResponse(empty, payload({ intakeOpen: 'true' })).intakeOpen).toBe(false)
+  // A previously open page closes again when the current answer says so
+  // or stops carrying the field.
+  const open = applyPublicResearchResponse(empty, payload({ intakeOpen: true }))
+  expect(applyPublicResearchResponse(open, payload({ intakeOpen: false })).intakeOpen).toBe(false)
+  expect(applyPublicResearchResponse(open, payload({})).intakeOpen).toBe(false)
+})
+
+test('/research append keeps the server intake state and de-duplicates', () => {
+  const first = applyPublicResearchResponse(empty, payload({ intakeOpen: true }))
+  const appended = applyPublicResearchResponse(first, {
+    intakeOpen: true,
+    pagination: { page: 2 },
+    submissions: [{ id: 's1' }, { id: 's2' }],
+    researchers: [{ id: 'r1' }, { id: 'r2' }],
+    journalIssues: [{ id: 'j1' }],
+  }, true)
+  expect(appended.intakeOpen).toBe(true)
+  expect(appended.submissions.map((s) => s.id)).toEqual(['s1', 's2'])
+  expect(appended.researchers.map((r) => r.id)).toEqual(['r1', 'r2'])
+  const closedAppend = applyPublicResearchResponse(first, { submissions: [], researchers: [], journalIssues: [] }, true)
+  expect(closedAppend.intakeOpen).toBe(false)
+})
+
+test('/research issues-only load preserves the proven intake state', () => {
+  const open = applyPublicResearchResponse(empty, payload({ intakeOpen: true }))
+  const more = appendPublicJournalIssues(open, { journalIssues: [{ id: 'j1' }, { id: 'j2' }] })
+  expect(more.intakeOpen).toBe(true)
+  expect(more.journalIssues.map((j) => j.id)).toEqual(['j1', 'j2'])
+  const closed = applyPublicResearchResponse(empty, payload({}))
+  expect(appendPublicJournalIssues(closed, { journalIssues: [] }).intakeOpen).toBe(false)
+})
+
+test('/research page routes every load through the tested transitions', () => {
+  const page = read('src/app/research/page.tsx')
+  expect(page).toContain('applyPublicResearchResponse(prev, json, opts?.append)')
+  expect(page).toContain('appendPublicJournalIssues(prev, json)')
+  expect(page).toContain("setData((prev) => ({ ...prev, intakeOpen: false }))")
+  expect(page).toContain('/apply?program=academic-researcher-accreditation')
+  const apply = read('src/components/aact/ApplyView.tsx')
+  expect(apply).toContain("new URLSearchParams(window.location.search).get('program')")
+  expect(apply).toContain('programs.find((x) => x.slug === requested || x.id === requested)')
 })

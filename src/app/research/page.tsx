@@ -8,6 +8,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ResearchCitationBox, type AcademicCitations } from '@/components/aact/ResearchCitationBox'
+import { appendPublicJournalIssues, applyPublicResearchResponse } from './public-research-state'
 import {
   ArrowRight, Award, BookMarked, BookOpenCheck, Download, ExternalLink, Eye, FileText, Globe, Loader2, Quote, Search, UserCheck, Users,
 } from 'lucide-react'
@@ -107,24 +108,10 @@ export default function AcademicResearchPublicPage() {
         throw new Error(json?.error || 'تعذر تحميل بيانات البحوث الأكاديمية حالياً')
       }
       setPage(nextPage)
-      setData((prev) => opts?.append ? {
-        pagination: json.pagination,
-        submissions: [
-          ...prev.submissions,
-          ...(json.submissions || []).filter((s: any) => !prev.submissions.some((x) => x.id === s.id)),
-        ],
-        researchers: [
-          ...prev.researchers,
-          ...(json.researchers || []).filter((r: any) => !prev.researchers.some((x) => x.id === r.id)),
-        ],
-        journalIssues: prev.journalIssues.length > (json.journalIssues?.length ?? 0) ? prev.journalIssues : (json.journalIssues || prev.journalIssues),
-      } : {
-        pagination: json.pagination,
-        submissions: json.submissions || [],
-        researchers: json.researchers || [],
-        journalIssues: json.journalIssues || [],
-      })
+      setData((prev) => applyPublicResearchResponse(prev, json, opts?.append))
     } catch (err: any) {
+      // No current server answer, no open apply button.
+      setData((prev) => ({ ...prev, intakeOpen: false }))
       setLoadError(err?.message || 'تعذر الاتصال بالخادم لتحميل البحوث الأكاديمية')
     } finally {
       setLoading(false)
@@ -140,13 +127,7 @@ export default function AcademicResearchPublicPage() {
       const res = await fetch(`/api/public/academic-research?issuesOnly=1&page=${nextIssuesPage}&pageSize=100`, { cache: 'no-store' })
       const json = await res.json().catch(() => null)
       if (!res.ok || !json) throw new Error(json?.error || 'تعذر تحميل المزيد من أعداد المجلة')
-      setData((prev) => ({
-        ...prev,
-        journalIssues: [
-          ...prev.journalIssues,
-          ...(json.journalIssues || []).filter((j: any) => !prev.journalIssues.some((x) => x.id === j.id)),
-        ],
-      }))
+      setData((prev) => appendPublicJournalIssues(prev, json))
     } catch (err: any) {
       setLoadError(err?.message || 'تعذر الاتصال بالخادم لتحميل أعداد المجلة')
     } finally {
