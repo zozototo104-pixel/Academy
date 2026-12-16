@@ -1244,7 +1244,7 @@ export function __testDecryptTextAiSettingValue(key: string, raw: string): strin
   return decryptSettingValue(key, raw)
 }
 
-function rethrowDbSettingsConnectionError(error: unknown, preserve: boolean) {
+function rethrowDbConnectionIfPreserved(error: unknown, preserve: boolean) {
   if (preserve && dbConnectionErrorCode(error)) throw error
 }
 
@@ -1255,7 +1255,7 @@ async function readSettings(keys: string[], preserveDbError = false): Promise<Re
     for (const key of keys) out[key] = decryptSettingValue(key, String(values[key] || ''))
     return out
   } catch (error) {
-    rethrowDbSettingsConnectionError(error, preserveDbError)
+    rethrowDbConnectionIfPreserved(error, preserveDbError)
     return Object.fromEntries(keys.map((k) => [k, '']))
   }
 }
@@ -4405,7 +4405,7 @@ async function paidBudgetAvailable(s: Settings, estimatedCost: number, autoPaid 
     if (s.paidMonthlyLimitUsd > 0 && month + estimatedCost > s.paidMonthlyLimitUsd) return false
     return true
   } catch (error) {
-    rethrowDbSettingsConnectionError(error, preserveDbError)
+    rethrowDbConnectionIfPreserved(error, preserveDbError)
     return false
   }
 }
@@ -4491,7 +4491,7 @@ async function keyRateRetryAt(provider: ConcreteProvider, key: string, preserveD
   try {
     raw = (await settingStore().read([settingKey]))[settingKey]
   } catch (error) {
-    rethrowDbSettingsConnectionError(error, preserveDbError)
+    rethrowDbConnectionIfPreserved(error, preserveDbError)
     return null
   }
   if (!raw) return null
@@ -4518,13 +4518,19 @@ async function keyRateRetryAt(provider: ConcreteProvider, key: string, preserveD
           const used = await db.keyRateWindow.findUnique({
             where: { keyHash_window_windowStart: { keyHash: hash, window: 'rpd', windowStart: day } },
             select: { count: true },
-          }).catch(() => null)
+          }).catch(error => {
+            rethrowDbConnectionIfPreserved(error, preserveDbError)
+            return null
+          })
           if ((used?.count || 0) >= daily) return day.getTime() + 86_400_000
         }
         return windowStart.getTime() + 60_000
       }
     }
-  } catch {
+  } catch (error) {
+    // Stop before contacting the provider. An increment may have committed
+    // before the disconnect; do not replay or compensate it in this request.
+    rethrowDbConnectionIfPreserved(error, preserveDbError)
     return null
   }
   return null
@@ -4660,7 +4666,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         autoRankings: { ...baseSettings.autoRankings, [taskPurpose]: ranked },
       }
     } catch (error) {
-      rethrowDbSettingsConnectionError(error, preserveDbError)
+      rethrowDbConnectionIfPreserved(error, preserveDbError)
       // Discovery or its DB claim is unavailable: the last stored
       // ranking stays in place and the choke point below classifies the
       // outcome from the stored evidence instead of silently falling

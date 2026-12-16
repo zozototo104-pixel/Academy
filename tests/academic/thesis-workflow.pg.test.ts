@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, mock, test } from 'bun:test'
 import { Prisma, PrismaClient } from '@prisma/client'
 import { NextRequest } from 'next/server'
 import { PDFDocument } from 'pdf-lib'
+import { keyHashForRateLimit } from '@/lib/secret-crypto'
 
 const url = process.env.ACADEMY_AUDIT_TEST_DB
 if (url && (new URL(url).hostname !== '127.0.0.1' || !new URL(url).pathname.startsWith('/academy_audit'))) {
@@ -24,6 +25,7 @@ let ocrOverride: ((pages: readonly number[]) => { page: number; text: string; te
 let injectThesisTransaction: ((timing: 'before' | 'after') => void) | undefined
 let injectThesisRelease: (() => void) | undefined
 let isolateScheduledThesisId: string | undefined
+let keyCounterFault: ((operation: 'upsert' | 'findUnique', window: string) => number | undefined) | undefined
 const workerDb = new Proxy(db, {
   get(target, key) {
     if (key === '$transaction' && injectThesisTransaction) return async (work: (tx: Prisma.TransactionClient) => Promise<unknown>) => {
@@ -33,6 +35,20 @@ const workerDb = new Proxy(db, {
       inject?.('after')
       return result
     }
+    if (key === 'keyRateWindow' && keyCounterFault) return new Proxy(target.keyRateWindow, {
+      get(model, operation) {
+        if (operation === 'upsert') return async (args: Prisma.KeyRateWindowUpsertArgs) => {
+          keyCounterFault?.(operation, args.where.keyHash_window_windowStart!.window)
+          return model.upsert(args)
+        }
+        if (operation === 'findUnique') return async (args: Prisma.KeyRateWindowFindUniqueArgs) => {
+          const fixtureCount = keyCounterFault?.(operation, args.where.keyHash_window_windowStart!.window)
+          return fixtureCount === undefined ? model.findUnique(args) : { count: fixtureCount }
+        }
+        const value = Reflect.get(model, operation, model)
+        return typeof value === 'function' ? value.bind(model) : value
+      },
+    })
     if (key === 'thesisSubmission' && (injectThesisRelease || isolateScheduledThesisId)) return new Proxy(target.thesisSubmission, {
       get(model, operation) {
         const value = Reflect.get(model, operation, model)
@@ -872,9 +888,22 @@ for (const commit of ['not applied', 'applied before disconnect'] as const) {
 }
 
 type SettingsReadFault = 'main' | 'custom' | 'ranking' | 'paidBudget' | 'keyLimit'
-async function interruptAiSettingsRead(id: string, readFault: SettingsReadFault, code: 'P1001' | 'P2024') {
+type KeyCounterFault = 'write' | 'readAfterWrite' | 'dailyRead'
+async function interruptAiSettingsRead(
+  id: string, readFault: SettingsReadFault, code: 'P1001' | 'P2024',
+  counter?: { stage: KeyCounterFault; key: string },
+) {
   const error = Object.assign(new Error('isolated AI settings read'), { code })
   const failedReads: string[][] = []
+  let failedCounterCalls = 0
+  if (counter) keyCounterFault = (operation, window) => {
+    const fail = counter.stage === 'write' ? operation === 'upsert'
+      : operation === 'findUnique' && window === (counter.stage === 'dailyRead' ? 'rpd' : 'rpm')
+    if (fail) { failedCounterCalls++; throw error }
+    // Simulate an already exhausted minute without a clock-bound seed; the
+    // real increment before the read still persists in PostgreSQL.
+    if (counter.stage === 'dailyRead' && operation === 'findUnique' && window === 'rpm') return 2
+  }
   const providerCalls: string[] = []
   const originalFetch = globalThis.fetch
   globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0]) => {
@@ -889,7 +918,8 @@ async function interruptAiSettingsRead(id: string, readFault: SettingsReadFault,
         : readFault === 'ranking' ? keys.length === 1 && keys[0] === 'AI_AUTO_RANKING:ANALYSIS'
         : readFault === 'paidBudget' ? keys.some(key => key.startsWith('AI_PAID_SPEND:'))
         : keys.includes('AI_KEY_LIMIT:GEMINI')
-      if (fail) { failedReads.push(keys); throw error }
+      if (fail && !counter) { failedReads.push(keys); throw error }
+      if (counter && keys.includes('AI_KEY_LIMIT:GEMINI')) return { 'AI_KEY_LIMIT:GEMINI': JSON.stringify({ rpm: 1, rpd: 5 }) }
       if (!keys.includes('AI_TEXT_PROVIDER')) return {}
       if (readFault === 'custom') return {
         AI_CUSTOM_PROVIDERS: JSON.stringify([{ id: 'CUSTOM_TEST', name: 'Fixture', baseUrl: 'https://fixture.example.org/v1', enabled: true, selectedModel: 'fixture-model' }]),
@@ -898,7 +928,7 @@ async function interruptAiSettingsRead(id: string, readFault: SettingsReadFault,
       if (readFault === 'paidBudget' || readFault === 'keyLimit') return {
         AI_AUTO_MODE_ENABLED: 'true',
         AI_PAID_USAGE_MODE: 'last_resort',
-        GEMINI_API_KEY: 'fixture-key-not-a-real-credential',
+        GEMINI_API_KEY: counter?.key ?? 'fixture-key-not-a-real-credential',
         'AI_AUTO_RANKING:ANALYSIS': JSON.stringify([{
           provider: 'GEMINI', model: 'gemini-2.5-flash', costTier: readFault === 'paidBudget' ? 'paid' : 'free', score: 100,
         }]),
@@ -909,9 +939,11 @@ async function interruptAiSettingsRead(id: string, readFault: SettingsReadFault,
   })
   try {
     await expect(processThesisStep(id)).rejects.toBe(error)
-    expect(failedReads).toHaveLength(1)
+    expect(failedReads).toHaveLength(counter ? 0 : 1)
+    expect(failedCounterCalls).toBe(counter ? 1 : 0)
     expect(providerCalls).toHaveLength(0)
   } finally {
+    keyCounterFault = undefined
     runRealSettingsFailure = false
     text_aiExports.__setTextAiSettingStoreForTests(null)
     globalThis.fetch = originalFetch
@@ -971,6 +1003,34 @@ for (const readFault of ['main', 'custom', 'ranking', 'paidBudget', 'keyLimit'] 
     expect(ready).toMatchObject({ fileVersion: 1, extractionStatus: 'READY', chunks: [{ attempts: 1, status: 'ANALYZED' }] })
     expect(summaryInputs.length - summaryCount).toBe(1)
     expect(await processThesisStep(thesis.id)).toEqual({ locked: true })
+  })
+}
+
+for (const stage of ['write', 'readAfterWrite', 'dailyRead'] as const) {
+  pgTest('key counter interruption stops before provider and remains resumable: ' + stage, async () => {
+    const thesis = await fixture('-rate-counter-' + stage)
+    const key = 'fixture-rate-key-not-a-real-credential-' + thesis.id
+    const keyHash = keyHashForRateLimit(key)
+    const coverage = { fileVersion: 1, cursor: 1, blankPages: [], failures: [], synthesis: [], scientificGroups: [], questionGroups: [], reportGeneration: 'rate-counter-fixture' }
+    await db.thesisSubmission.update({ where: { id: thesis.id }, data: { extractionCoverage: coverage } })
+    try {
+      await interruptAiSettingsRead(thesis.id, 'keyLimit', stage === 'write' ? 'P1001' : 'P2024', { stage, key })
+      const windows = await db.keyRateWindow.findMany({ where: { keyHash }, select: { window: true, count: true } })
+      // Never replay an increment after an ambiguous read failure. A
+      // committed reservation stays counted, not a failed AI attempt.
+      expect(windows).toEqual(stage === 'write' ? [] : [{ window: 'rpm', count: 1 }])
+      expect(await expectAiSettingsInterruption(thesis.id)).toMatchObject({
+        extractionStatus: 'ANALYZING', extractionCoverage: coverage,
+        chunks: [{ attempts: 0, status: 'EXTRACTED' }],
+      })
+      const ready = await runScheduledThesisToTerminal(thesis.id)
+      expect(ready).toMatchObject({
+        fileVersion: 1, extractionStatus: 'READY', chunks: [{ attempts: 1, status: 'ANALYZED' }],
+      })
+      expect(await processThesisStep(thesis.id)).toEqual({ locked: true })
+    } finally {
+      await db.keyRateWindow.deleteMany({ where: { keyHash } })
+    }
   })
 }
 
