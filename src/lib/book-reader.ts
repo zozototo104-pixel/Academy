@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { PDFDocument } from 'pdf-lib'
 import { db } from '@/lib/db'
+import { dbConnectionErrorCode } from '@/lib/db-connection-errors'
 import { getFileBufferFromStorageOrBase64 } from '@/lib/storage'
 import { fixArabicPdfText } from '@/lib/arabic-pdf-text'
 import { looksLikeBrokenBookPageText } from '@/lib/academic-output-quality'
@@ -102,7 +103,7 @@ export async function extractNumberedPdfPages(buffer: Buffer, pageNumbers: reado
   }
 }
 
-async function transcribeOnce(buffer: Buffer, pageNumbers: readonly number[], deadlineMs: number, overrides: { preferredModels: { provider: string; model: string }[]; preferredProviders: string[]; policy: string | null } | null, imageMode = false): Promise<{ pages: ExtractedBookPage[]; provider: string; model: string }> {
+async function transcribeOnce(buffer: Buffer, pageNumbers: readonly number[], deadlineMs: number, overrides: { preferredModels: { provider: string; model: string }[]; preferredProviders: string[]; policy: string | null } | null, imageMode = false, preserveDbSettingsConnectionError = false): Promise<{ pages: ExtractedBookPage[]; provider: string; model: string }> {
   if (!pageNumbers.length || pageNumbers.length > 8) throw new Error('OCR_PAGE_RANGE_INVALID')
   if (deadlineMs - Date.now() < 25_000) throw new Error('BOOK_READ_TIME_BUDGET_EXHAUSTED')
   const original = await PDFDocument.load(buffer)
@@ -145,6 +146,7 @@ async function transcribeOnce(buffer: Buffer, pageNumbers: readonly number[], de
     return pages
   }
   const meta = await textAiCompleteJsonWithMetadata({
+    ...(preserveDbSettingsConnectionError ? { preserveDbSettingsConnectionError: true } : {}),
     validate: (raw) => {
       const pages = parsePages(raw)
       if (pages.every((page) => !page.text.trim())) throw new Error('OCR_ALL_PAGES_EMPTY')
@@ -200,7 +202,7 @@ async function autoVisionOverrides(): Promise<{
 // D2.1b: مع بروفايل مرحلة، المحاولة الأولى محصورة بقائمته حصرًا صارمًا.
 // فشل الكل: رجوع واحد للعام إن سمح البروفايل (ويُعلَّم fellBack)،
 // وإلا يفشل النداء بوضوح كما فشل.
-async function transcribeWithMeta(buffer: Buffer, pageNumbers: readonly number[], deadlineMs: number, stageOverrides: { preferredModels: { provider: string; model: string }[]; preferredProviders: string[]; policy: string | null; allowGlobalFallback: boolean } | null, onFallbackAttempt?: () => void, allowAuto = true): Promise<{ pages: ExtractedBookPage[]; provider: string; model: string; fellBack: boolean; autoSelected?: boolean }> {
+async function transcribeWithMeta(buffer: Buffer, pageNumbers: readonly number[], deadlineMs: number, stageOverrides: { preferredModels: { provider: string; model: string }[]; preferredProviders: string[]; policy: string | null; allowGlobalFallback: boolean } | null, onFallbackAttempt?: () => void, allowAuto = true, preserveDbSettingsConnectionError = false): Promise<{ pages: ExtractedBookPage[]; provider: string; model: string; fellBack: boolean; autoSelected?: boolean }> {
   // The one global fallback below must NOT re-resolve auto overrides:
   // it retries with today's global order, otherwise the auto path
   // would recurse into itself forever when every ranked model fails.
@@ -211,27 +213,27 @@ async function transcribeWithMeta(buffer: Buffer, pageNumbers: readonly number[]
   const overrides = stageOverrides ?? auto.overrides
   if (!overrides) {
     try {
-      return { ...(await transcribeOnce(buffer, pageNumbers, deadlineMs, null)), fellBack: false }
+      return { ...(await transcribeOnce(buffer, pageNumbers, deadlineMs, null, false, preserveDbSettingsConnectionError)), fellBack: false }
     } catch (pdfError) {
-      if (bookModelRetryAt(pdfError)) throw pdfError
+      if ((preserveDbSettingsConnectionError && dbConnectionErrorCode(pdfError)) || bookModelRetryAt(pdfError)) throw pdfError
       if (deadlineMs - Date.now() < 25_000) throw pdfError
       // Global models may accept image_url but not PDF attachments.
-      return { ...(await transcribeOnce(buffer, pageNumbers, deadlineMs, null, true)), fellBack: false }
+      return { ...(await transcribeOnce(buffer, pageNumbers, deadlineMs, null, true, preserveDbSettingsConnectionError)), fellBack: false }
     }
   }
   try {
-    return { ...(await transcribeOnce(buffer, pageNumbers, deadlineMs, overrides)), fellBack: false, autoSelected: auto.autoSelected || undefined }
+    return { ...(await transcribeOnce(buffer, pageNumbers, deadlineMs, overrides, false, preserveDbSettingsConnectionError)), fellBack: false, autoSelected: auto.autoSelected || undefined }
   } catch (error) {
-    if (bookModelRetryAt(error)) throw error
+    if ((preserveDbSettingsConnectionError && dbConnectionErrorCode(error)) || bookModelRetryAt(error)) throw error
     // Retry the same source pages as images through the configured stage.
     // The attachment router filters models by vision capability; do not
     // restrict this recovery to a particular provider or model name.
     if (deadlineMs - Date.now() >= 25_000) {
       try {
         const imageRouting = overrides
-        return { ...(await transcribeOnce(buffer, pageNumbers, deadlineMs, imageRouting, true)), fellBack: false, autoSelected: auto.autoSelected || undefined }
+        return { ...(await transcribeOnce(buffer, pageNumbers, deadlineMs, imageRouting, true, preserveDbSettingsConnectionError)), fellBack: false, autoSelected: auto.autoSelected || undefined }
       } catch (imageError) {
-        if (bookModelRetryAt(imageError)) throw imageError
+        if ((preserveDbSettingsConnectionError && dbConnectionErrorCode(imageError)) || bookModelRetryAt(imageError)) throw imageError
         if (!overrides.allowGlobalFallback) throw imageError
       }
     }
@@ -240,29 +242,31 @@ async function transcribeWithMeta(buffer: Buffer, pageNumbers: readonly number[]
     onFallbackAttempt?.()
     // The global fallback retries with today's global order (auto
     // selection skipped here), and is not labelled an auto selection.
-    return { ...(await transcribeWithMeta(buffer, pageNumbers, deadlineMs, null, undefined, false)), fellBack: true, autoSelected: undefined }
+    return { ...(await transcribeWithMeta(buffer, pageNumbers, deadlineMs, null, undefined, false, preserveDbSettingsConnectionError)), fellBack: true, autoSelected: undefined }
   }
 }
 
 // Legacy outline OCR remains the first and unchanged attempt. Only after it
 // fails do we rescue the SAME original PDF pages through an enabled READING
 // profile; this does not restart indexing or relax source-page validation.
-export async function transcribeScannedDocumentWithVision(buffer: Buffer, pageNumbers: readonly number[], deadlineMs = Date.now() + 120_000): Promise<ExtractedBookPage[]> {
+export async function transcribeScannedDocumentWithVision(buffer: Buffer, pageNumbers: readonly number[], deadlineMs = Date.now() + 120_000, { preserveDbSettingsConnectionError = false }: { preserveDbSettingsConnectionError?: boolean } = {}): Promise<ExtractedBookPage[]> {
   try {
     // Preserve the legacy first PDF attempt before consulting READING.
-    const original = (await transcribeOnce(buffer, pageNumbers, deadlineMs, null)).pages
+    const original = (await transcribeOnce(buffer, pageNumbers, deadlineMs, null, false, preserveDbSettingsConnectionError)).pages
     if (original.every((page) => !page.text.trim())) throw new Error('BOOK_OUTLINE_OCR_EMPTY_RESPONSE')
     return original
   } catch (originalError) {
+    if (preserveDbSettingsConnectionError && dbConnectionErrorCode(originalError)) throw originalError
     let overrides: StageRoutingOverrides | null = null
     try {
       overrides = buildStageRoutingOverrides(await resolveEffectiveStageProfile('READING'))
-    } catch {
+    } catch (error) {
+      if (preserveDbSettingsConnectionError && dbConnectionErrorCode(error)) throw error
       // A missing/invalid profile must not replace the original failure.
     }
     if (overrides?.kind !== 'stage') {
       if (deadlineMs - Date.now() < 25_000) throw originalError
-      const imagePages = (await transcribeOnce(buffer, pageNumbers, deadlineMs, null, true)).pages
+      const imagePages = (await transcribeOnce(buffer, pageNumbers, deadlineMs, null, true, preserveDbSettingsConnectionError)).pages
       if (imagePages.every((page) => !page.text.trim())) throw originalError
       return imagePages
     }
@@ -271,7 +275,7 @@ export async function transcribeScannedDocumentWithVision(buffer: Buffer, pageNu
       preferredProviders: overrides.preferredProviders,
       policy: overrides.policy,
       allowGlobalFallback: overrides.allowGlobalFallback,
-    })).pages
+    }, undefined, true, preserveDbSettingsConnectionError)).pages
     if (rescued.every((page) => !page.text.trim())) throw originalError
     return rescued
   }

@@ -4,6 +4,7 @@ import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { request as httpsRequest } from 'node:https'
 import { db } from '@/lib/db'
+import { dbConnectionErrorCode } from '@/lib/db-connection-errors'
 import { AUTO_LAST_SUCCESS_PREFIX, readLastSuccess, autoBatches, autoCostTier, AI_AUTO_MODE_CONFIG_KEY, AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_RANKING_ASR_KEY, AUTO_PURPOSES, autoRankingKey, AutoNoModelError, classifyAutoFailure, classifyAutoNoModel, emptyProviderDownState, filterVoiceModelsFromTextRanking, isAutoModeEnabled, isProviderDownLike, noModelPendingKey, parseAsrRanking, parseAutoModeConfig, parseAutoRanking, parseAutoRankingPayload, parseNoModelPendingEvent, recordNoModelPendingEvent, recordProviderDownHit, reconcileDiscoveryCatalog, resolveAutoCandidates, stickyOrderUnderAuto, TEXT_AI_RUN_TIMEOUT, type AsrRankingEntry, type AutoCandidate, type AutoNoModelBootstrapSummary, type ProviderDownState } from '@/lib/ai-auto-mode'
 import { enforceAiUserDailyCostCap, estimateAiCostCents, estimatePromptTokens, recordAiUsage } from '@/lib/ai-usage-accounting'
 import { decryptSecret, isEncryptedSecret, isSecretKeyName, keyHashForRateLimit, redactSecrets, unsealSettingSecret } from '@/lib/secret-crypto'
@@ -204,6 +205,8 @@ export interface TextAiCallOpts {
   allowAlborihiCrossFamilyVerifier?: boolean
   deadlineMs?: number
   timeoutMs?: number
+  // Checkpointed jobs can let the scheduler resume after a database interruption.
+  preserveDbSettingsConnectionError?: boolean
   stickyScope?: string
   userId?: string | null
   taskType?: string
@@ -1241,18 +1244,23 @@ export function __testDecryptTextAiSettingValue(key: string, raw: string): strin
   return decryptSettingValue(key, raw)
 }
 
-async function readSettings(keys: string[]): Promise<Record<string, string>> {
+function rethrowDbSettingsConnectionError(error: unknown, preserve: boolean) {
+  if (preserve && dbConnectionErrorCode(error)) throw error
+}
+
+async function readSettings(keys: string[], preserveDbError = false): Promise<Record<string, string>> {
   try {
     const values = await settingStore().read(keys)
     const out: Record<string, string> = {}
     for (const key of keys) out[key] = decryptSettingValue(key, String(values[key] || ''))
     return out
-  } catch {
+  } catch (error) {
+    rethrowDbSettingsConnectionError(error, preserveDbError)
     return Object.fromEntries(keys.map((k) => [k, '']))
   }
 }
 
-async function settings() {
+async function settings(preserveDbError = false) {
   const rows = await readSettings([
     'AI_TEXT_PROVIDER', 'AI_ROUTER_POLICY', 'AI_ROUTER_POLICY_SOURCE', 'AI_POLICY_RANK_BY', 'AI_FAMILY_QUALITY_ORDER', 'AI_FAMILY_COST_ORDER', 'AI_PROVIDER_TIERS', 'AI_PAID_FIRST', 'AI_ROUTER_ALLOW_PUBLIC_GATEWAYS', 'AI_ACADEMIC_ALLOWLIST', 'AI_ACADEMIC_ALLOWLIST_STRICT', 'AI_VERIFIER_PREFERRED', 'AI_VERIFIER_STRICT', 'AI_STICKY_ON_SUCCESS', 'AI_ROUTER_COOLDOWN_MINUTES', 'AI_PROVIDER_FALLBACK_ORDER', 'AI_PROVIDER_FALLBACK_ORDER_ENABLED',
     AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_MODE_CONFIG_KEY, ...AUTO_PURPOSES.map((purpose) => autoRankingKey(purpose)), AI_AUTO_RANKING_ASR_KEY,
@@ -1274,9 +1282,9 @@ async function settings() {
     'CLOUDFLARE_API_KEY', 'CLOUDFLARE_API_KEYS', 'CLOUDFLARE_TEXT_MODEL', 'CLOUDFLARE_BASE_URL',
     'APINEX_API_KEY', 'APINEX_API_KEYS', 'APINEX_TEXT_MODEL', 'APINEX_BASE_URL',
     'OXION_API_KEY', 'OXION_API_KEYS', 'OXION_TEXT_MODEL', 'OXION_BASE_URL',
-  ])
+  ], preserveDbError)
   const customProviders = parseCustomTextAiProviders(rows[CUSTOM_AI_PROVIDERS_SETTING])
-  const customKeyRows = await readSettings(customProviders.map((entry) => customTextAiKeySetting(entry.id)))
+  const customKeyRows = await readSettings(customProviders.map((entry) => customTextAiKeySetting(entry.id)), preserveDbError)
   const customProviderKeys: Record<string, string[]> = Object.fromEntries(customProviders.map((entry) => [
     entry.id, parseKeys(customKeyRows[customTextAiKeySetting(entry.id)]),
   ]))
@@ -4330,7 +4338,7 @@ async function resolveUsableStickyModel(args: {
   if (isPersistentNoBalance(args.persistentCooldowns, sticky.provider, keyIndex, sticky.key)) return { sticky: null, deleteSticky: true }
   if (activeMemoryCooldown(sticky.provider, sticky.key) || activeMemoryModelCooldown(sticky.provider, sticky.key, sticky.model)) return { sticky: null, deleteSticky: false }
   if (persistentKeyCooldown(args.persistentCooldowns, sticky.provider, keyIndex, sticky.key) || persistentModelCooldown(args.persistentCooldowns, sticky.provider, keyIndex, sticky.model, sticky.key)) return { sticky: null, deleteSticky: false }
-  if (sticky.provider === 'OPENAI_COMPAT' && args.s.openaiCompatTier === 'PAID' && !(await paidBudgetAvailable(args.s, args.estimatedPaidCost))) return { sticky: null, deleteSticky: true }
+  if (sticky.provider === 'OPENAI_COMPAT' && args.s.openaiCompatTier === 'PAID' && !(await paidBudgetAvailable(args.s, args.estimatedPaidCost, false, args.opts.preserveDbSettingsConnectionError))) return { sticky: null, deleteSticky: true }
 
   const providerPreferredModels = args.preferredModels.filter((item) => item.provider === sticky.provider).map((item) => item.model)
   const fallbackModels = args.autoOverride || (args.verifierCall && args.s.verifierStrict) ? [] : await modelFallbacks(args.s, sticky.provider, args.taskLevel, args.exploreModels, args.opts.purpose)
@@ -4384,7 +4392,7 @@ function estimatedPaidCostUsd(opts: TextAiCallOpts): number {
   return Math.max(0.002, ((approxInput + approxOutput) / 1000) * 0.01)
 }
 
-async function paidBudgetAvailable(s: Settings, estimatedCost: number, autoPaid = false): Promise<boolean> {
+async function paidBudgetAvailable(s: Settings, estimatedCost: number, autoPaid = false, preserveDbError = false): Promise<boolean> {
   if (s.paidUsageMode === 'off') return false
   if (!autoPaid && s.openaiCompatTier !== 'PAID') return true
   const dayKey = `AI_PAID_SPEND:DAY:${utcDateKey()}`
@@ -4396,7 +4404,8 @@ async function paidBudgetAvailable(s: Settings, estimatedCost: number, autoPaid 
     if (s.paidDailyLimitUsd > 0 && day + estimatedCost > s.paidDailyLimitUsd) return false
     if (s.paidMonthlyLimitUsd > 0 && month + estimatedCost > s.paidMonthlyLimitUsd) return false
     return true
-  } catch {
+  } catch (error) {
+    rethrowDbSettingsConnectionError(error, preserveDbError)
     return false
   }
 }
@@ -4475,12 +4484,18 @@ function rateWindowStart(window: 'rpm' | 'rpd') {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
 }
 
-async function keyRateRetryAt(provider: ConcreteProvider, key: string): Promise<number | null> {
+async function keyRateRetryAt(provider: ConcreteProvider, key: string, preserveDbError = false): Promise<number | null> {
+  if (!hasDatabaseUrl()) return null
+  const settingKey = `AI_KEY_LIMIT:${provider}`
+  let raw: string
   try {
-    if (!hasDatabaseUrl()) return null
-    const settingKey = `AI_KEY_LIMIT:${provider}`
-    const raw = (await settingStore().read([settingKey]))[settingKey]
-    if (!raw) return null
+    raw = (await settingStore().read([settingKey]))[settingKey]
+  } catch (error) {
+    rethrowDbSettingsConnectionError(error, preserveDbError)
+    return null
+  }
+  if (!raw) return null
+  try {
     const limits = JSON.parse(raw)
     const hash = keyHashForRateLimit(key)
     for (const window of ['rpm', 'rpd'] as const) {
@@ -4612,7 +4627,8 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   const attachments = normalizedAttachments(opts)
   const visionCall = attachments.length > 0
   const effectiveOpts = visionCall ? { ...opts, attachments, purpose: opts.purpose || 'VISION', deadlineMs: opts.deadlineMs || Date.now() + VISION_ATTEMPT_TIMEOUT_MS } : opts
-  const baseSettings = await settings()
+  const preserveDbError = effectiveOpts.preserveDbSettingsConnectionError === true
+  const baseSettings = await settings(preserveDbError)
   let taskSettings = baseSettings
   const taskPurpose = effectiveOpts.purpose || 'CHAT'
   // Decision 3 (Haris 2026-11-24): the bootstrap result is evidence for
@@ -4643,7 +4659,8 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         ...baseSettings,
         autoRankings: { ...baseSettings.autoRankings, [taskPurpose]: ranked },
       }
-    } catch {
+    } catch (error) {
+      rethrowDbSettingsConnectionError(error, preserveDbError)
       // Discovery or its DB claim is unavailable: the last stored
       // ranking stays in place and the choke point below classifies the
       // outcome from the stored evidence instead of silently falling
@@ -4899,7 +4916,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     // must mean zero provider calls, and spend is reserved before calling.
     const paidCall = autoPaid || (provider === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID')
     if (paidCall) {
-      if (paidAvailable == null) paidAvailable = await paidBudgetAvailable(s, estimatedPaidCost, autoPaid)
+      if (paidAvailable == null) paidAvailable = await paidBudgetAvailable(s, estimatedPaidCost, autoPaid, preserveDbError)
       if (!paidAvailable) {
         noteNoCandidate(provider, modelFor(s, provider), 'NO_BALANCE')
         continue
@@ -5009,7 +5026,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           noteSkip(provider, model, 'COOLDOWN_MODEL')
           continue
         }
-        const retryAt = await keyRateRetryAt(provider, currentKey)
+        const retryAt = await keyRateRetryAt(provider, currentKey, preserveDbError)
         if (retryAt != null) {
           // This key has no slot until the next UTC window. Still try its
           // siblings before reporting a wait for the whole task.

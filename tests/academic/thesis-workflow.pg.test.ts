@@ -23,6 +23,7 @@ let nativeOverride: ((pages: readonly number[]) => { page: number; text: string;
 let ocrOverride: ((pages: readonly number[]) => { page: number; text: string; textProvenance: 'VISION_OCR' }[]) | null = null
 let injectThesisTransaction: ((timing: 'before' | 'after') => void) | undefined
 let injectThesisRelease: (() => void) | undefined
+let isolateScheduledThesisId: string | undefined
 const workerDb = new Proxy(db, {
   get(target, key) {
     if (key === '$transaction' && injectThesisTransaction) return async (work: (tx: Prisma.TransactionClient) => Promise<unknown>) => {
@@ -32,13 +33,15 @@ const workerDb = new Proxy(db, {
       inject?.('after')
       return result
     }
-    if (key === 'thesisSubmission' && injectThesisRelease) return new Proxy(target.thesisSubmission, {
+    if (key === 'thesisSubmission' && (injectThesisRelease || isolateScheduledThesisId)) return new Proxy(target.thesisSubmission, {
       get(model, operation) {
         const value = Reflect.get(model, operation, model)
         if (operation === 'updateMany') return (args: Prisma.ThesisSubmissionUpdateManyArgs) => {
           if (args.data.extractionLockToken === null) injectThesisRelease?.()
           return model.updateMany(args)
         }
+        if (operation === 'findMany' && isolateScheduledThesisId) return (args: Prisma.ThesisSubmissionFindManyArgs) =>
+          model.findMany({ ...args, where: { ...args.where, id: isolateScheduledThesisId } })
         return typeof value === 'function' ? value.bind(model) : value
       },
     })
@@ -88,9 +91,12 @@ function fixtureScientificOutput(index: number, quote: string) {
   }
 }
 const text_aiExports = { ...await import('@/lib/text-ai') }
-mock.module('@/lib/text-ai', () => ({ ...text_aiExports, textAiComplete: (input: { history: { text: string }[] }) => {
+let runRealSettingsFailure = false
+mock.module('@/lib/text-ai', () => ({ ...text_aiExports, textAiComplete: (input: Parameters<typeof text_aiExports.textAiComplete>[0]) => {
+  if (runRealSettingsFailure) return text_aiExports.textAiComplete(input)
   summaryInputs.push(input.history.map(item => item.text).join('\n')); return summarize()
 }, textAiCompleteJson: async (input: Parameters<typeof text_aiExports.textAiCompleteJson>[0]) => {
+  if (runRealSettingsFailure) return text_aiExports.textAiCompleteJson(input)
   const text = input.history.map(item => item.text).join('\n')
   if (legacyDefenseEvaluation && text.includes('<<<STUDENT_ANSWER>>>')) return legacyDefenseEvaluation()
   const match = text.match(/# (\d+)\n([^\n]+)/)
@@ -121,7 +127,8 @@ mock.module('@/lib/gemini', () => ({ ...geminiExports, geminiCompleteJson: async
 const bookReaderExports = { ...await import('@/lib/book-reader') }
 mock.module('@/lib/book-reader', () => ({ ...bookReaderExports,
   extractNumberedPdfPages: async (buffer: Buffer, pages: readonly number[], strict?: boolean) => nativeOverride ? nativeOverride(pages) : bookReaderExports.extractNumberedPdfPages(buffer, pages, strict),
-  transcribeScannedDocumentWithVision: async (buffer: Buffer, pages: readonly number[], deadline?: number) => ocrOverride ? ocrOverride(pages) : bookReaderExports.transcribeScannedDocumentWithVision(buffer, pages, deadline),
+  transcribeScannedDocumentWithVision: async (...args: Parameters<typeof bookReaderExports.transcribeScannedDocumentWithVision>) =>
+    ocrOverride ? ocrOverride(args[1]) : bookReaderExports.transcribeScannedDocumentWithVision(...args),
 }))
 const notifyExports = { ...await import('@/lib/notify') }
 mock.module('@/lib/notify', () => ({ ...notifyExports,
@@ -175,7 +182,7 @@ mock.module('@/lib/progression', () => ({ ...progressionExports, thesisGate: asy
   if (deadlineGateIds.has(args[1].id)) return { required: true, open: true, reasons: [], cumulative: 40 }
   return progressionExports.thesisGate(...args)
 } }))
-const { processThesisStep, groupThesisSummaries } = await import('@/lib/thesis-processor')
+const { processThesisStep, groupThesisSummaries, pendingExtraction } = await import('@/lib/thesis-processor')
 const { POST: review } = await import('@/app/api/supervisor/thesis-decision/route')
 const { PATCH: decide, GET: listTheses } = await import('@/app/api/admin/thesis/route')
 const { GET: defenseSessions, POST: configureDefenseCommittee } = await import('@/app/api/defense/sessions/route')
@@ -863,6 +870,150 @@ for (const commit of ['not applied', 'applied before disconnect'] as const) {
     expect(await db.notificationOutbox.count({ where: { idempotencyKey: { startsWith: 'thesis-report:' + thesis.id } } })).toBe(outboxCount)
   })
 }
+
+type SettingsReadFault = 'main' | 'custom' | 'ranking' | 'paidBudget' | 'keyLimit'
+async function interruptAiSettingsRead(id: string, readFault: SettingsReadFault, code: 'P1001' | 'P2024') {
+  const error = Object.assign(new Error('isolated AI settings read'), { code })
+  const failedReads: string[][] = []
+  const providerCalls: string[] = []
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0]) => {
+    providerCalls.push(String(input))
+    throw new Error('External network prohibited in this fixture')
+  }, { preconnect: originalFetch.preconnect })
+  runRealSettingsFailure = true
+  text_aiExports.__setTextAiSettingStoreForTests({
+    async read(keys) {
+      const fail = readFault === 'main' ? keys.includes('AI_TEXT_PROVIDER')
+        : readFault === 'custom' ? keys.includes('AI_CUSTOM_KEY_CUSTOM_TEST')
+        : readFault === 'ranking' ? keys.length === 1 && keys[0] === 'AI_AUTO_RANKING:ANALYSIS'
+        : readFault === 'paidBudget' ? keys.some(key => key.startsWith('AI_PAID_SPEND:'))
+        : keys.includes('AI_KEY_LIMIT:GEMINI')
+      if (fail) { failedReads.push(keys); throw error }
+      if (!keys.includes('AI_TEXT_PROVIDER')) return {}
+      if (readFault === 'custom') return {
+        AI_CUSTOM_PROVIDERS: JSON.stringify([{ id: 'CUSTOM_TEST', name: 'Fixture', baseUrl: 'https://fixture.example.org/v1', enabled: true, selectedModel: 'fixture-model' }]),
+      }
+      if (readFault === 'ranking') return { AI_AUTO_MODE_ENABLED: 'true' }
+      if (readFault === 'paidBudget' || readFault === 'keyLimit') return {
+        AI_AUTO_MODE_ENABLED: 'true',
+        AI_PAID_USAGE_MODE: 'last_resort',
+        GEMINI_API_KEY: 'fixture-key-not-a-real-credential',
+        'AI_AUTO_RANKING:ANALYSIS': JSON.stringify([{
+          provider: 'GEMINI', model: 'gemini-2.5-flash', costTier: readFault === 'paidBudget' ? 'paid' : 'free', score: 100,
+        }]),
+      }
+      return {}
+    },
+    async write() {},
+  })
+  try {
+    await expect(processThesisStep(id)).rejects.toBe(error)
+    expect(failedReads).toHaveLength(1)
+    expect(providerCalls).toHaveLength(0)
+  } finally {
+    runRealSettingsFailure = false
+    text_aiExports.__setTextAiSettingStoreForTests(null)
+    globalThis.fetch = originalFetch
+  }
+}
+
+async function expectAiSettingsInterruption(id: string) {
+  const current = await loadThesis(id)
+  expect(pendingExtraction).toContain(current.extractionStatus)
+  expect(current.extractionLockToken).toBeNull()
+  expect(current.extractionError).toBeNull()
+  const interrupted = await db.thesisAnalysisAttempt.findFirst({
+    where: { thesisId: id, state: 'INTERRUPTED', failureCode: 'DB_CONNECTION_INTERRUPTED' },
+  })
+  expect(interrupted).not.toBeNull()
+  return current
+}
+
+async function runScheduledThesisToTerminal(id: string) {
+  const { GET } = await import('@/app/api/cron/thesis-processing/route')
+  const previousSecret = process.env.CRON_SECRET
+  const secret = 'isolated-thesis-cron-' + prefix
+  process.env.CRON_SECRET = secret
+  // Preserve the scheduler's status/lease predicates but limit the isolated
+  // test query to this fixture, not the other cases' pending theses.
+  isolateScheduledThesisId = id
+  try {
+    for (let i = 0; i < 12; i++) {
+      const result = await GET(new NextRequest('http://localhost/api/cron/thesis-processing', {
+        headers: { authorization: `Bearer ${secret}` },
+      }))
+      expect(result.status).toBe(200)
+      expect(await result.json()).toMatchObject({ processed: 1, failed: 0 })
+      const current = await loadThesis(id)
+      if (current.extractionStatus === 'READY') return current
+    }
+    throw new Error('Scheduled thesis processing did not converge')
+  } finally {
+    isolateScheduledThesisId = undefined
+    if (previousSecret === undefined) delete process.env.CRON_SECRET
+    else process.env.CRON_SECRET = previousSecret
+  }
+}
+
+for (const readFault of ['main', 'custom', 'ranking', 'paidBudget', 'keyLimit'] as const) {
+  pgTest('real AI settings read interruption resumes the same thesis chunk: ' + readFault, async () => {
+    const thesis = await fixture('-ai-settings-' + readFault)
+    const coverage = { fileVersion: 1, cursor: 1, blankPages: [], failures: [], synthesis: [], scientificGroups: [], questionGroups: [], reportGeneration: 'settings-fixture' }
+    await db.thesisSubmission.update({ where: { id: thesis.id }, data: { extractionCoverage: coverage } })
+    const summaryCount = summaryInputs.length
+    await interruptAiSettingsRead(thesis.id, readFault, readFault === 'main' ? 'P2024' : 'P1001')
+    expect(await expectAiSettingsInterruption(thesis.id)).toMatchObject({
+      fileVersion: 1, extractionStatus: 'ANALYZING', extractionCoverage: coverage,
+      chunks: [{ attempts: 0, status: 'EXTRACTED' }],
+    })
+    const ready = readFault === 'main' ? await runScheduledThesisToTerminal(thesis.id) : await runToTerminal(thesis.id)
+    expect(ready).toMatchObject({ fileVersion: 1, extractionStatus: 'READY', chunks: [{ attempts: 1, status: 'ANALYZED' }] })
+    expect(summaryInputs.length - summaryCount).toBe(1)
+    expect(await processThesisStep(thesis.id)).toEqual({ locked: true })
+  })
+}
+
+pgTest('real AI settings read interruption does not spend a thesis OCR page attempt', async () => {
+  const thesis = await pdfFixture('-ocr-settings')
+  nativeOverride = emptyNative
+  try {
+    await interruptAiSettingsRead(thesis.id, 'main', 'P2024')
+    expect(await expectAiSettingsInterruption(thesis.id)).toMatchObject({
+      fileVersion: 1, extractionPagesDone: 0,
+      extractionCoverage: { cursor: 0, failures: [] }, chunks: [],
+    })
+    const calls: number[][] = []
+    ocrOverride = pages => { calls.push([...pages]); return pages.map(page => ocrText(page)) }
+    const ready = await runToTerminal(thesis.id)
+    expect(ready).toMatchObject({ fileVersion: 1, extractionPagesDone: 2, extractionStatus: 'READY' })
+    expect(calls).toEqual([[1, 2]])
+  } finally {
+    nativeOverride = null
+    ocrOverride = null
+  }
+})
+
+pgTest('real AI settings read interruption leaves the thesis question checkpoint unsealed', async () => {
+  const thesis = await fixture('-question-settings')
+  const startingPrivateCalls = privateInputs.length
+  await processThesisStep(thesis.id) // chunk
+  await processThesisStep(thesis.id) // synthesis
+  await processThesisStep(thesis.id) // scientific group
+  const before = await loadThesis(thesis.id)
+  expect(before.extractionCoverage).toMatchObject({ questionGroups: [], scientificGroups: [expect.any(Object)] })
+  await interruptAiSettingsRead(thesis.id, 'main', 'P1001')
+  const interrupted = await expectAiSettingsInterruption(thesis.id)
+  expect(interrupted.extractionCoverage).toEqual(before.extractionCoverage)
+  expect(privateInputs).toHaveLength(startingPrivateCalls)
+  const ready = await runToTerminal(thesis.id)
+  expect(ready).toMatchObject({
+    fileVersion: 1, extractionStatus: 'READY',
+    extractionCoverage: { questionGroups: [{ status: 'COMPLETE' }] },
+  })
+  expect(privateInputs.length - startingPrivateCalls).toBe(1)
+  expect(await db.thesisPreparationQuestion.count({ where: { thesisId: thesis.id } })).toBe(1)
+})
 
 pgTest('an unavailable database during cleanup leaves a recoverable lease', async () => {
   const thesis = await fixture('-cleanup-connection')
