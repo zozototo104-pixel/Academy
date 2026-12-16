@@ -2,7 +2,6 @@ import { renewalDeadlineFor } from './semester-lifecycle'
 import { audit } from '@/lib/notify'
 import { getSemesterWindows } from '@/lib/semester-lifecycle'
 import { enqueueOutbox } from '@/lib/outbox'
-import { assignedHumanSupervisorForStudent } from '@/lib/supervisor-scope'
 import { activatedCohortResultScope } from '@/lib/flexible-semester-recommendation'
 import { runCursorScan, type ScanOptions } from '@/lib/cron-scan'
 
@@ -735,9 +734,13 @@ async function notifyStudentSemesterRaised(tx: AnyClient, enrollmentId: string, 
   })
   if (!enrollment) return
   const cohort = await activatedCohortResultScope(tx, enrollment)
-  const supervisorId = cohort
-    ? cohort.supervisorId
-    : (await assignedHumanSupervisorForStudent(enrollment.userId, enrollment.programId, tx))?.supervisorId
+  // Match the assigned student's most recent supervisor for this program.
+  // The recipient query below separately enforces the current role and status.
+  const supervisorId = cohort ? cohort.supervisorId : (await tx.admissionApplication.findFirst({
+    where: { userId: enrollment.userId, programId: enrollment.programId, supervisorId: { not: null } },
+    orderBy: [{ supervisorAt: 'desc' }, { createdAt: 'desc' }],
+    select: { supervisorId: true },
+  }))?.supervisorId
   const recipients: Array<{ id: string; role: string }> = await tx.user.findMany({
     where: { status: 'ACTIVE', OR: [
       { role: 'ADMIN' },
