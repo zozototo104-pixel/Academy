@@ -883,7 +883,7 @@ async function interruptAiSettingsRead(id: string, readFault: SettingsReadFault,
   }, { preconnect: originalFetch.preconnect })
   runRealSettingsFailure = true
   text_aiExports.__setTextAiSettingStoreForTests({
-    async read(keys) {
+    async read(keys): Promise<Record<string, string>> {
       const fail = readFault === 'main' ? keys.includes('AI_TEXT_PROVIDER')
         : readFault === 'custom' ? keys.includes('AI_CUSTOM_KEY_CUSTOM_TEST')
         : readFault === 'ranking' ? keys.length === 1 && keys[0] === 'AI_AUTO_RANKING:ANALYSIS'
@@ -920,7 +920,7 @@ async function interruptAiSettingsRead(id: string, readFault: SettingsReadFault,
 
 async function expectAiSettingsInterruption(id: string) {
   const current = await loadThesis(id)
-  expect(pendingExtraction).toContain(current.extractionStatus)
+  expect(pendingExtraction).toContain(current.extractionStatus ?? '')
   expect(current.extractionLockToken).toBeNull()
   expect(current.extractionError).toBeNull()
   const interrupted = await db.thesisAnalysisAttempt.findFirst({
