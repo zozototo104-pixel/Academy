@@ -17,6 +17,7 @@
 // summary are pure functions of the injected store/discover/probe deps,
 // so tests run them with an in-memory store and stubbed fetch.
 import { db } from '@/lib/db'
+import { dbConnectionErrorCode } from '@/lib/db-connection-errors'
 import { failureState, loadVerdicts, readinessKey, saveVerdict, verdict } from './ai-auto-readiness'
 import {
   AUTO_PURPOSES,
@@ -489,9 +490,9 @@ async function computeAndPersistRankings(args: {
   return [...AUTO_PURPOSES]
 }
 
-async function defaultDiscover(provider: string): Promise<DiscoveryResult> {
+async function defaultDiscover(provider: string, preserveDbError = false): Promise<DiscoveryResult> {
   const textAi = await import('./text-ai')
-  return textAi.refreshDiscoveryForProvider(provider, true)
+  return textAi.refreshDiscoveryForProvider(provider, true, preserveDbError)
 }
 
 export interface AutoTaskBootstrapInput {
@@ -502,6 +503,10 @@ export interface AutoTaskBootstrapInput {
   capabilitiesForProvider?: (provider: string) => Promise<Record<string, ModelCapability>>
   nowMs?: number
   timeBudgetMs?: number
+  // Checkpointed jobs only: a classified database connection error is not
+  // a failed provider, an empty pool or a partial success. Other callers
+  // keep the historical best-effort summary.
+  preserveDbConnectionError?: boolean
 }
 
 export interface AutoTaskBootstrapResult {
@@ -521,14 +526,25 @@ export async function bootstrapAutoRankingsForTask(input: AutoTaskBootstrapInput
   const summary: AutoTaskBootstrapResult = { claimed: false, scanned: [], ranked: [], failed: [] }
   if (!providers.length || !(await (input.claim || claimAiAutoTaskBootstrapRun)())) return summary
   summary.claimed = true
-  const discover = input.discover || defaultDiscover
+  const preserveDbError = input.preserveDbConnectionError === true
+  const discover = input.discover || ((provider: string) => defaultDiscover(provider, preserveDbError))
   const timeBudgetMs = Math.max(1000, Math.min(15_000, input.timeBudgetMs ?? 10_000))
   const deadline = Date.now() + timeBudgetMs
   let index = 0
   let rankWrites: Promise<void> = Promise.resolve()
+  // First classified connection error wins. In-flight workers and the
+  // serialized write chain are still awaited below (no unhandled
+  // rejection, no write landing after this call returns), but nothing
+  // new is started or ranked once it is known.
+  let dbError: unknown
+  const captureDbError = (error: unknown) => {
+    if (!preserveDbError || !dbConnectionErrorCode(error)) return false
+    dbError ??= error
+    return true
+  }
 
   const worker = async () => {
-    while (index < providers.length && Date.now() < deadline) {
+    while (!dbError && index < providers.length && Date.now() < deadline) {
       const provider = providers[index++]
       summary.scanned.push(provider)
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -538,11 +554,13 @@ export async function bootstrapAutoRankingsForTask(input: AutoTaskBootstrapInput
           discover(provider),
           new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('CATALOG_TIMEOUT')), Math.min(4000, Math.max(1000, deadline - Date.now()))) }),
         ])
-      } catch {
-        summary.failed.push(provider)
+      } catch (error) {
+        // CATALOG_TIMEOUT and ordinary provider failures stay failures.
+        if (!captureDbError(error)) summary.failed.push(provider)
       } finally {
         if (timer) clearTimeout(timer)
       }
+      if (dbError) return
       if (!discovery?.discoveryOk || !discovery.models.length) {
         if (!summary.failed.includes(provider)) summary.failed.push(provider)
         continue
@@ -551,6 +569,7 @@ export async function bootstrapAutoRankingsForTask(input: AutoTaskBootstrapInput
       // each provider merges with the previous one, without lost updates.
       const result = discovery
       const write = rankWrites.then(async () => {
+        if (dbError) return
         const catalog = { ...await input.capabilitiesForProvider?.(provider), ...result.autoCapabilities }
         const probeKey = probeCapabilityKey(provider)
         const probes = parseRecord((await input.store.read([probeKey]))[probeKey])
@@ -559,12 +578,26 @@ export async function bootstrapAutoRankingsForTask(input: AutoTaskBootstrapInput
         ]))
         await computeAndPersistRankings({ store: input.store, provider, models: result.models, capabilities, nowMs: input.nowMs ?? Date.now() })
         summary.ranked.push(provider)
-      }).catch(() => { summary.failed.push(provider) })
+      }).catch((error) => { if (!captureDbError(error)) summary.failed.push(provider) })
       rankWrites = write
     }
   }
   await Promise.all(Array.from({ length: Math.min(3, providers.length) }, () => worker()))
   await rankWrites
+  if (dbError) {
+    // Our own production claim must not turn the interruption into ten
+    // minutes of BOOTSTRAP_IN_PROGRESS for the resuming checkpoint. No
+    // other worker could have claimed inside that window, so clearing it
+    // cannot steal a live claim. Best effort only: if the database is
+    // still unreachable the original error, not this cleanup, is thrown.
+    if (!input.claim) {
+      try {
+        if (input.store.delete) await input.store.delete(AI_AUTO_TASK_BOOTSTRAP_LAST_RUN_KEY)
+        else await input.store.write(AI_AUTO_TASK_BOOTSTRAP_LAST_RUN_KEY, '0')
+      } catch { /* original connection error below */ }
+    }
+    throw dbError
+  }
   return summary
 }
 

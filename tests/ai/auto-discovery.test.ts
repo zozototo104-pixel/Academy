@@ -699,3 +699,164 @@ test('a real pinned background 402 keeps the model out of the following task, th
   expect(calls).toEqual([models[0], models[1], models[1], models[0]])
   expect(JSON.parse(values.get(key) || '{}').state).toBe('READY')
 })
+
+describe('checkpointed database interruptions (PR 246 gaps)', () => {
+  const dbError = (code: string) => Object.assign(new Error('isolated connection failure'), { code })
+
+  test('the second paid reservation, for JSON repair, preserves a classified error only for checkpointed jobs', async () => {
+    for (const preserve of [true, false]) {
+      values.clear()
+      textAi.__resetTextAiStateForTests()
+      const error = dbError('P1017')
+      const increments: [string, number][] = []
+      const base = makeStore(values)
+      textAi.__setTextAiSettingStoreForTests({
+        ...base,
+        async increment(key: string, amount: number) {
+          increments.push([key, amount])
+          // Day + month of the first reservation succeed; the fault is
+          // inside the second reservation itself, after invalid JSON.
+          if (increments.length === 3) throw error
+          return base.increment(key, amount)
+        },
+      })
+      values.set('AI_AUTO_MODE_ENABLED', '1')
+      values.set('AI_PAID_USAGE_MODE', 'last_resort')
+      values.set('GEMINI_API_KEY', 'fixture-paid-key-not-a-real-credential')
+      values.set('AI_AUTO_RANKING:ANALYSIS', JSON.stringify([{ provider: 'GEMINI', model: 'gemini-2.5-flash', costTier: 'paid', score: 100 }]))
+      let completions = 0
+      globalThis.fetch = mock(async (url: string | URL | Request) => {
+        const urlText = String(url)
+        if (urlText.includes(':generateContent')) {
+          completions++
+          return jsonResponse({ candidates: [{ content: { parts: [{ text: 'not json at all' }] } }] })
+        }
+        if (urlText.includes('/v1beta/models')) return jsonResponse({ models: [{ name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }] })
+        throw new Error(`unexpected fetch: ${urlText}`)
+      }) as any
+      const request = {
+        system: 'test', history: [{ role: 'user' as const, text: 'hello' }],
+        purpose: 'ANALYSIS' as const, preserveDbSettingsConnectionError: preserve,
+      }
+      if (preserve) {
+        // Same object and code, never a NO_BALANCE router verdict, and
+        // no immediate repair call was issued.
+        await expect(textAi.textAiCompleteJson(request)).rejects.toBe(error)
+      } else {
+        const caught = await textAi.textAiCompleteJson(request).catch((e: unknown) => e)
+        expect(caught).not.toBe(error)
+        expect(String((caught as Error).message)).toContain('TEXT_AI_ROUTER_FAILED')
+      }
+      expect(completions).toBe(1) // the first call really happened
+      expect(increments).toHaveLength(3)
+      expect(increments[2][0]).toBe(increments[0][0])
+      // Only the completed first reservation is counted in this fixture,
+      // where the second increment is known not to have applied.
+      expect(Number(values.get(increments[0][0]))).toBe(increments[0][1])
+      expect(Number(values.get(increments[1][0]))).toBe(increments[1][1])
+    }
+  })
+
+  test('a concurrent discovery connection error settles in-flight workers and ranks nothing after it', async () => {
+    const backing = new Map<string, string>()
+    const error = dbError('P1017')
+    const finished: string[] = []
+    await expect(autoRefresh.bootstrapAutoRankingsForTask({
+      store: makeStore(backing), providers: ['DBDOWN', 'SLOWGOOD', 'ORDINARY'], claim: async () => true,
+      preserveDbConnectionError: true,
+      discover: async (provider) => {
+        if (provider === 'SLOWGOOD') await new Promise((resolve) => setTimeout(resolve, 25))
+        finished.push(provider)
+        if (provider === 'DBDOWN') throw error
+        if (provider === 'ORDINARY') throw new Error('provider 500')
+        return { provider, models: ['slow-model'], discoveryOk: true }
+      },
+    })).rejects.toBe(error)
+    expect(finished.sort()).toEqual(['DBDOWN', 'ORDINARY', 'SLOWGOOD'])
+    expect([...backing.keys()].filter((key) => key.startsWith('AI_AUTO_RANKING:'))).toEqual([])
+  })
+
+  test('probe, ranking/stats and ranking-write connection errors all escape the serialized write chain', async () => {
+    for (const stage of ['capabilities', 'probes', 'stats', 'write'] as const) {
+      const backing = new Map<string, string>()
+      const base = makeStore(backing)
+      const error = dbError(stage === 'write' ? 'P2024' : 'P1017')
+      let faults = 0
+      const store = {
+        ...base,
+        async read(keys: string[]) {
+          const hit = stage === 'probes' ? keys.includes('AI_AUTO_CAPABILITY_PROBES:GEMINI')
+            : stage === 'stats' && keys.some((key) => key.startsWith('AI_MODEL_STATS:'))
+          if (hit) { faults++; throw error }
+          return base.read(keys)
+        },
+        async write(key: string, value: string) {
+          if (stage === 'write' && key.startsWith('AI_AUTO_RANKING:')) { faults++; throw error }
+          return base.write(key, value)
+        },
+      }
+      await expect(autoRefresh.bootstrapAutoRankingsForTask({
+        store, providers: ['GEMINI'], claim: async () => true, preserveDbConnectionError: true,
+        discover: async (provider) => ({ provider, models: ['gemini-model'], discoveryOk: true }),
+        capabilitiesForProvider: async () => { if (stage === 'capabilities') { faults++; throw error } return {} },
+      })).rejects.toBe(error)
+      expect(faults).toBe(1)
+    }
+  })
+
+  test('a queued ranking write never runs after an earlier connection error', async () => {
+    const backing = new Map<string, string>()
+    const base = makeStore(backing)
+    const error = dbError('P1017')
+    const probeReads: string[] = []
+    await expect(autoRefresh.bootstrapAutoRankingsForTask({
+      store: {
+        ...base,
+        async read(keys: string[]) {
+          const probe = keys.find((key) => key.startsWith('AI_AUTO_CAPABILITY_PROBES:'))
+          if (probe) { probeReads.push(probe); throw error }
+          return base.read(keys)
+        },
+      },
+      providers: ['FIRST', 'SECOND'], claim: async () => true, preserveDbConnectionError: true,
+      discover: async (provider) => ({ provider, models: [`${provider.toLowerCase()}-model`], discoveryOk: true }),
+    })).rejects.toBe(error)
+    expect(probeReads).toHaveLength(1)
+  })
+
+  test('unprotected callers, ordinary failures and catalog timeouts keep the best-effort summary', async () => {
+    const backing = new Map<string, string>()
+    const base = makeStore(backing)
+    const unprotected = await autoRefresh.bootstrapAutoRankingsForTask({
+      store: { ...base, async write(key: string, value: string) {
+        if (key.startsWith('AI_AUTO_RANKING:')) throw dbError('P1017')
+        return base.write(key, value)
+      } },
+      providers: ['GEMINI'], claim: async () => true,
+      discover: async (provider) => ({ provider, models: ['gemini-model'], discoveryOk: true }),
+    })
+    expect(unprotected).toMatchObject({ claimed: true, ranked: [], failed: ['GEMINI'] })
+
+    const ordinaryBacking = new Map<string, string>()
+    const ordinary = await autoRefresh.bootstrapAutoRankingsForTask({
+      store: makeStore(ordinaryBacking), providers: ['BROKEN', 'GOOD'], claim: async () => true,
+      preserveDbConnectionError: true, timeBudgetMs: 1000,
+      discover: async (provider) => {
+        if (provider === 'BROKEN') throw new Error('provider 500')
+        return { provider, models: ['good-model'], discoveryOk: true }
+      },
+    })
+    expect(ordinary.failed).toEqual(['BROKEN'])
+    expect(ordinary.ranked).toEqual(['GOOD'])
+
+    const timedOut = await autoRefresh.bootstrapAutoRankingsForTask({
+      store: makeStore(new Map()), providers: ['SLOW'], claim: async () => true,
+      preserveDbConnectionError: true, timeBudgetMs: 1000,
+      discover: async (provider) => {
+        await new Promise((resolve) => setTimeout(resolve, 1100))
+        return { provider, models: ['late-model'], discoveryOk: true }
+      },
+    })
+    expect(timedOut).toMatchObject({ claimed: true, ranked: [], failed: ['SLOW'] })
+  })
+})

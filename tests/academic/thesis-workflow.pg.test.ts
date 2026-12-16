@@ -27,6 +27,7 @@ let injectThesisRelease: (() => void) | undefined
 let isolateScheduledThesisId: string | undefined
 let keyCounterFault: ((operation: 'upsert' | 'findUnique', window: string) => number | undefined) | undefined
 let injectPaidReservation: ((timing: 'beforeWrite' | 'afterCommit') => void) | undefined
+let injectSetting: ((operation: 'findMany' | 'upsert', keys: string[]) => void) | undefined
 const workerDb = new Proxy(db, {
   get(target, key) {
     if (key === '$transaction' && injectPaidReservation) return async (work: (tx: Prisma.TransactionClient) => Promise<unknown>) => {
@@ -63,6 +64,24 @@ const workerDb = new Proxy(db, {
         if (operation === 'findUnique') return async (args: Prisma.KeyRateWindowFindUniqueArgs) => {
           const fixtureCount = keyCounterFault?.(operation, args.where.keyHash_window_windowStart!.window)
           return fixtureCount === undefined ? model.findUnique(args) : { count: fixtureCount }
+        }
+        const value = Reflect.get(model, operation, model)
+        return typeof value === 'function' ? value.bind(model) : value
+      },
+    })
+    if (key === 'setting' && injectSetting) return new Proxy(target.setting, {
+      get(model, operation) {
+        if (operation === 'findMany') return (args: Prisma.SettingFindManyArgs) => {
+          const filter = args.where?.key
+          const keys = typeof filter === 'string' ? [filter]
+            : Array.isArray(filter?.in) ? filter.in.map(String)
+            : typeof filter?.startsWith === 'string' ? [filter.startsWith] : []
+          injectSetting?.('findMany', keys)
+          return model.findMany(args)
+        }
+        if (operation === 'upsert') return (args: Prisma.SettingUpsertArgs) => {
+          injectSetting?.('upsert', [String(args.where.key)])
+          return model.upsert(args)
         }
         const value = Reflect.get(model, operation, model)
         return typeof value === 'function' ? value.bind(model) : value
@@ -1107,6 +1126,145 @@ for (const stage of ['beforeWrite', 'afterCommit'] as const) {
       runRealSettingsFailure = false
       globalThis.fetch = originalFetch
       await db.setting.deleteMany({ where: { OR: [{ key: { in: Object.keys(settings) } }, { key: { startsWith: 'AI_PAID_SPEND:' } }] } })
+    }
+  })
+}
+
+
+const aiSettingPrefixes = ['AI_AUTO_RANKING:', 'AI_AUTO_CAPABILITY_PROBES:', 'AI_AUTO_READINESS:', 'AI_AUTO_TASK_PREFLIGHT:', 'AI_MODELS_AVAILABLE:', 'AI_MODEL_STATS:', 'AI_MODEL_HEALTH:', 'AI_PAID_SPEND:', 'AI_AUTO_LAST_SUCCESS:']
+const clearAiFixtureSettings = (extra: string[] = []) => db.setting.deleteMany({ where: { OR: [
+  { key: { in: ['AI_AUTO_MODE_ENABLED', 'AI_PAID_USAGE_MODE', 'GEMINI_API_KEY', 'AI_AUTO_TASK_BOOTSTRAP_LAST_RUN', ...extra] } },
+  ...aiSettingPrefixes.map(prefix => ({ key: { startsWith: prefix } })),
+] } })
+
+for (const stage of ['beforeWrite', 'afterCommit'] as const) {
+  pgTest('second paid JSON-repair reservation disconnect preserves the thesis checkpoint: ' + stage, async () => {
+    const thesis = await fixture('-paid-repair-reservation-' + stage)
+    const coverage = { fileVersion: 1, cursor: 1, blankPages: [], failures: [], synthesis: [], scientificGroups: [], questionGroups: [], reportGeneration: 'repair-budget-fixture' }
+    await db.thesisSubmission.update({ where: { id: thesis.id }, data: { extractionCoverage: coverage } })
+    await processThesisStep(thesis.id) // mocked chunk summary; synthesis below is the real JSON call
+    const before = await loadThesis(thesis.id)
+    expect(before.chunks).toMatchObject([{ attempts: 1, status: 'ANALYZED' }])
+    const settings = {
+      AI_AUTO_MODE_ENABLED: 'true',
+      AI_PAID_USAGE_MODE: 'last_resort',
+      GEMINI_API_KEY: 'fixture-paid-key-not-a-real-credential',
+      'AI_AUTO_RANKING:ANALYSIS': JSON.stringify([{ provider: 'GEMINI', model: 'gemini-2.5-flash', costTier: 'paid', score: 100 }]),
+    }
+    const spend = () => db.setting.findMany({ where: { key: { startsWith: 'AI_PAID_SPEND:' } }, orderBy: { key: 'asc' } })
+    await clearAiFixtureSettings()
+    const originalFetch = globalThis.fetch
+    const error = Object.assign(new Error('isolated repair reservation connection failure'), { code: 'P1017' })
+    let writes = 0, commits = 0, completions = 0
+    let firstSpend: Awaited<ReturnType<typeof spend>> = []
+    try {
+      for (const [key, value] of Object.entries(settings)) {
+        await db.setting.upsert({ where: { key }, update: { value }, create: { key, value } })
+      }
+      runRealSettingsFailure = true
+      globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0]) => {
+        const url = String(input)
+        if (url.includes(':generateContent')) {
+          completions++
+          firstSpend = await spend()
+          return Response.json({ candidates: [{ content: { parts: [{ text: 'not json at all' }] } }] })
+        }
+        if (url.includes('/v1beta/models')) return Response.json({ models: [{ name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }] })
+        throw new Error('External network prohibited in this fixture')
+      }, { preconnect: originalFetch.preconnect })
+      injectPaidReservation = timing => {
+        if (timing === 'beforeWrite') writes++
+        else commits++
+        // Writes 1-2 / commit 1 are the completed first call. The fault
+        // is inside the JSON-repair reservation itself.
+        if (stage === 'beforeWrite' ? writes === 3 : commits === 2) throw error
+      }
+      await expect(processThesisStep(thesis.id)).rejects.toBe(error)
+      expect(completions).toBe(1) // first call happened; no immediate repair call
+      expect([writes, commits]).toEqual(stage === 'beforeWrite' ? [3, 1] : [4, 2])
+      expect(firstSpend).toHaveLength(2)
+      const reserved = await spend()
+      if (stage === 'beforeWrite') {
+        expect(reserved).toEqual(firstSpend) // rolled back: only the first call counts
+      } else {
+        // Ambiguous acknowledgement, proven here to have committed: both
+        // reservations stay counted exactly once, never compensated away
+        // and never replayed inside the interrupted request.
+        expect(reserved).toHaveLength(2)
+        expect(reserved.map((row, i) => Number(row.value) > Number(firstSpend[i].value))).toEqual([true, true])
+        expect(Number(reserved[0].value)).toBe(Number(reserved[1].value))
+      }
+      const interrupted = await expectAiSettingsInterruption(thesis.id)
+      expect(interrupted).toMatchObject({ extractionStatus: 'ANALYZING', chunks: [{ attempts: 1, status: 'ANALYZED' }] })
+      expect(interrupted.extractionCoverage).toEqual(before.extractionCoverage) // no UNAVAILABLE, no sealed group
+      injectPaidReservation = undefined
+      runRealSettingsFailure = false
+      expect(await runScheduledThesisToTerminal(thesis.id)).toMatchObject({ extractionStatus: 'READY' })
+      expect(await spend()).toEqual(reserved)
+    } finally {
+      injectPaidReservation = undefined
+      runRealSettingsFailure = false
+      globalThis.fetch = originalFetch
+      await clearAiFixtureSettings()
+    }
+  })
+}
+
+for (const stage of ['probes', 'stats', 'write'] as const) {
+  pgTest('internal auto bootstrap connection error preserves and really resumes the thesis checkpoint: ' + stage, async () => {
+    const thesis = await fixture('-auto-bootstrap-' + stage)
+    const coverage = { fileVersion: 1, cursor: 1, blankPages: [], failures: [], synthesis: [], scientificGroups: [], questionGroups: [], reportGeneration: 'bootstrap-fixture' }
+    await db.thesisSubmission.update({ where: { id: thesis.id }, data: { extractionCoverage: coverage } })
+    await clearAiFixtureSettings()
+    const originalFetch = globalThis.fetch
+    const error = Object.assign(new Error('isolated bootstrap connection failure'), { code: stage === 'write' ? 'P2024' : 'P1017' })
+    let faults = 0, discoveries = 0, completions = 0
+    try {
+      for (const [key, value] of Object.entries({ AI_AUTO_MODE_ENABLED: 'true', GEMINI_API_KEY: 'fixture-key-not-a-real-credential' })) {
+        await db.setting.upsert({ where: { key }, update: { value }, create: { key, value } })
+      }
+      runRealSettingsFailure = true
+      globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0]) => {
+        const url = String(input)
+        if (url.includes(':generateContent')) {
+          completions++
+          return Response.json({ candidates: [{ content: { parts: [{ text: 'ملخص المقطع بعد استئناف حقيقي' }] } }] })
+        }
+        if (url.includes('/v1beta/models')) {
+          discoveries++
+          return Response.json({ models: [{ name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }] })
+        }
+        throw new Error('External network prohibited in this fixture')
+      }, { preconnect: originalFetch.preconnect })
+      injectSetting = (operation, keys) => {
+        const hit = stage === 'probes' ? operation === 'findMany' && keys.includes('AI_AUTO_CAPABILITY_PROBES:GEMINI')
+          : stage === 'stats' ? operation === 'findMany' && keys.some(key => key.startsWith('AI_MODEL_STATS:'))
+          : operation === 'upsert' && keys.some(key => key.startsWith('AI_AUTO_RANKING:'))
+        if (hit && faults++ === 0) throw error
+      }
+      // Empty ranking, configured provider, successful catalog discovery,
+      // then the fault inside bootstrap itself: the database error must
+      // escape, not become AutoNoModel.
+      await expect(processThesisStep(thesis.id)).rejects.toBe(error)
+      expect([faults, discoveries, completions]).toEqual([1, 1, 0])
+      expect(await expectAiSettingsInterruption(thesis.id)).toMatchObject({
+        extractionStatus: 'ANALYZING', extractionCoverage: coverage,
+        chunks: [{ attempts: 0, status: 'EXTRACTED' }],
+      })
+      // The interrupted worker released its own bootstrap claim, so the
+      // next real run is not parked in BOOTSTRAP_IN_PROGRESS.
+      expect(await db.setting.findUnique({ where: { key: 'AI_AUTO_TASK_BOOTSTRAP_LAST_RUN' } })).toBeNull()
+      injectSetting = undefined
+      await processThesisStep(thesis.id) // real re-bootstrap + real completion
+      expect([discoveries, completions]).toEqual([2, 1])
+      expect(await loadThesis(thesis.id)).toMatchObject({ chunks: [{ attempts: 1, status: 'ANALYZED' }] })
+      runRealSettingsFailure = false
+      expect(await runScheduledThesisToTerminal(thesis.id)).toMatchObject({ extractionStatus: 'READY' })
+    } finally {
+      injectSetting = undefined
+      runRealSettingsFailure = false
+      globalThis.fetch = originalFetch
+      await clearAiFixtureSettings()
     }
   })
 }
