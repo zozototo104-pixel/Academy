@@ -19,8 +19,11 @@ change the connection limit, pool timeout, or database URL to use this feature.
   Vercel region when available. They never include the connection URL,
   credentials, SQL, the raw log message, or student data. Samples are logged after
   responses where supported; outside a Next.js request context only the
-  classified event is logged. Each event class is limited to one sample per
-  minute **per Prisma client**, not globally.
+  classified event is logged. Every classified engine event is logged, but
+  successfully scheduled samples are limited to one per class per minute
+  **per Prisma client**, not globally. A rejected callback registration does not
+  consume the sample slot. Count the records without a `sample` field as engine
+  events, not unique requests or jobs.
 - Prisma 6 native metrics are used for pool sampling and are deprecated upstream;
   reassess the instrumentation before upgrading Prisma. There is no database
   migration for this generator feature.

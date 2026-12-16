@@ -83,18 +83,19 @@ type Dependencies = {
 }
 
 export function makeDbConnectionDiagnostics({ metrics, probe, defer, log, now = Date.now }: Dependencies) {
-  const last = new Map<string, number>()
+  const lastScheduledSample = new Map<string, number>()
   return (message: string) => {
     const event = classifyEngineLog(message)
     if (!event) return
     const at = now()
-    const previous = last.get(event.kind)
-    if (previous !== undefined && at - previous < 60_000) return
-    last.set(event.kind, at)
     const observedAt = new Date(at).toISOString()
     const region = process.env.VERCEL_REGION || null
     const context = { ...event, observedAt, region }
+    // Keep every classified engine event visible, independently of sampling.
     log(context)
+    const previous = lastScheduledSample.get(event.kind)
+    if (previous !== undefined && at - previous < 60_000) return
+    if (event.kind === 'connection_error' && !probe) return
     try {
       if (event.kind === 'pool_wait_timeout') {
         // Never create a probe connection while the application pool times out.
@@ -113,6 +114,8 @@ export function makeDbConnectionDiagnostics({ metrics, probe, defer, log, now = 
           catch { log({ ...context, sample: 'db_tcp_open', outcome: 'unavailable' }) }
         })
       }
+      // A rejected after() registration must not suppress a later eligible sample.
+      lastScheduledSample.set(event.kind, at)
     } catch {
       // No Next.js request context (for example a build script). Don't block
       // the application or run diagnostics outside its request lifecycle.
