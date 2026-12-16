@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, mock, test } from 'bun:test'
 import { Prisma, PrismaClient } from '@prisma/client'
 import { NextRequest } from 'next/server'
 import { PDFDocument } from 'pdf-lib'
+import { keyHashForRateLimit } from '@/lib/secret-crypto'
 
 const url = process.env.ACADEMY_AUDIT_TEST_DB
 if (url && (new URL(url).hostname !== '127.0.0.1' || !new URL(url).pathname.startsWith('/academy_audit'))) {
@@ -21,7 +22,88 @@ const summaryInputs: string[] = []
 const fileBuffers = new Map<string, Buffer>()
 let nativeOverride: ((pages: readonly number[]) => { page: number; text: string; textProvenance: 'NATIVE_TEXT' }[]) | null = null
 let ocrOverride: ((pages: readonly number[]) => { page: number; text: string; textProvenance: 'VISION_OCR' }[]) | null = null
-mock.module('@/lib/db', () => ({ db }))
+let injectThesisTransaction: ((timing: 'before' | 'after') => void) | undefined
+let injectThesisRelease: (() => void) | undefined
+let isolateScheduledThesisId: string | undefined
+let keyCounterFault: ((operation: 'upsert' | 'findUnique', window: string) => number | undefined) | undefined
+let injectPaidReservation: ((timing: 'beforeWrite' | 'afterCommit') => void) | undefined
+let injectSetting: ((operation: 'findMany' | 'upsert', keys: string[]) => void) | undefined
+const workerDb = new Proxy(db, {
+  get(target, key) {
+    if (key === '$transaction' && injectPaidReservation) return async (work: (tx: Prisma.TransactionClient) => Promise<unknown>) => {
+      let reservation = false
+      const result = await target.$transaction(tx => work(new Proxy(tx, {
+        get(transaction, operation) {
+          if (operation === '$executeRaw') return (sql: TemplateStringsArray, ...values: unknown[]) => {
+            if (String(values[0]).startsWith('AI_PAID_SPEND:')) {
+              reservation = true
+              injectPaidReservation?.('beforeWrite')
+            }
+            return transaction.$executeRaw(sql, ...values)
+          }
+          const value = Reflect.get(transaction, operation, transaction)
+          return typeof value === 'function' ? value.bind(transaction) : value
+        },
+      })))
+      if (reservation) injectPaidReservation?.('afterCommit')
+      return result
+    }
+    if (key === '$transaction' && injectThesisTransaction) return async (work: (tx: Prisma.TransactionClient) => Promise<unknown>) => {
+      const inject = injectThesisTransaction
+      inject?.('before')
+      const result = await target.$transaction(work)
+      inject?.('after')
+      return result
+    }
+    if (key === 'keyRateWindow' && keyCounterFault) return new Proxy(target.keyRateWindow, {
+      get(model, operation) {
+        if (operation === 'upsert') return async (args: Prisma.KeyRateWindowUpsertArgs) => {
+          keyCounterFault?.(operation, args.where.keyHash_window_windowStart!.window)
+          return model.upsert(args)
+        }
+        if (operation === 'findUnique') return async (args: Prisma.KeyRateWindowFindUniqueArgs) => {
+          const fixtureCount = keyCounterFault?.(operation, args.where.keyHash_window_windowStart!.window)
+          return fixtureCount === undefined ? model.findUnique(args) : { count: fixtureCount }
+        }
+        const value = Reflect.get(model, operation, model)
+        return typeof value === 'function' ? value.bind(model) : value
+      },
+    })
+    if (key === 'setting' && injectSetting) return new Proxy(target.setting, {
+      get(model, operation) {
+        if (operation === 'findMany') return (args: Prisma.SettingFindManyArgs) => {
+          const filter = args.where?.key
+          const keys = typeof filter === 'string' ? [filter]
+            : Array.isArray(filter?.in) ? filter.in.map(String)
+            : typeof filter?.startsWith === 'string' ? [filter.startsWith] : []
+          injectSetting?.('findMany', keys)
+          return model.findMany(args)
+        }
+        if (operation === 'upsert') return (args: Prisma.SettingUpsertArgs) => {
+          injectSetting?.('upsert', [String(args.where.key)])
+          return model.upsert(args)
+        }
+        const value = Reflect.get(model, operation, model)
+        return typeof value === 'function' ? value.bind(model) : value
+      },
+    })
+    if (key === 'thesisSubmission' && (injectThesisRelease || isolateScheduledThesisId)) return new Proxy(target.thesisSubmission, {
+      get(model, operation) {
+        const value = Reflect.get(model, operation, model)
+        if (operation === 'updateMany') return (args: Prisma.ThesisSubmissionUpdateManyArgs) => {
+          if (args.data.extractionLockToken === null) injectThesisRelease?.()
+          return model.updateMany(args)
+        }
+        if (operation === 'findMany' && isolateScheduledThesisId) return (args: Prisma.ThesisSubmissionFindManyArgs) =>
+          model.findMany({ ...args, where: { ...args.where, id: isolateScheduledThesisId } })
+        return typeof value === 'function' ? value.bind(model) : value
+      },
+    })
+    const value = Reflect.get(target, key, target)
+    return typeof value === 'function' ? value.bind(target) : value
+  },
+})
+mock.module('@/lib/db', () => ({ db: workerDb }))
 // Route-handler integration has no Next.js request-local cookie context.
 // The full journey uses real persisted session tokens and the actual auth
 // resolver; only the transport of cookies between requests is simulated.
@@ -63,9 +145,12 @@ function fixtureScientificOutput(index: number, quote: string) {
   }
 }
 const text_aiExports = { ...await import('@/lib/text-ai') }
-mock.module('@/lib/text-ai', () => ({ ...text_aiExports, textAiComplete: (input: { history: { text: string }[] }) => {
+let runRealSettingsFailure = false
+mock.module('@/lib/text-ai', () => ({ ...text_aiExports, textAiComplete: (input: Parameters<typeof text_aiExports.textAiComplete>[0]) => {
+  if (runRealSettingsFailure) return text_aiExports.textAiComplete(input)
   summaryInputs.push(input.history.map(item => item.text).join('\n')); return summarize()
 }, textAiCompleteJson: async (input: Parameters<typeof text_aiExports.textAiCompleteJson>[0]) => {
+  if (runRealSettingsFailure) return text_aiExports.textAiCompleteJson(input)
   const text = input.history.map(item => item.text).join('\n')
   if (legacyDefenseEvaluation && text.includes('<<<STUDENT_ANSWER>>>')) return legacyDefenseEvaluation()
   const match = text.match(/# (\d+)\n([^\n]+)/)
@@ -96,7 +181,8 @@ mock.module('@/lib/gemini', () => ({ ...geminiExports, geminiCompleteJson: async
 const bookReaderExports = { ...await import('@/lib/book-reader') }
 mock.module('@/lib/book-reader', () => ({ ...bookReaderExports,
   extractNumberedPdfPages: async (buffer: Buffer, pages: readonly number[], strict?: boolean) => nativeOverride ? nativeOverride(pages) : bookReaderExports.extractNumberedPdfPages(buffer, pages, strict),
-  transcribeScannedDocumentWithVision: async (buffer: Buffer, pages: readonly number[], deadline?: number) => ocrOverride ? ocrOverride(pages) : bookReaderExports.transcribeScannedDocumentWithVision(buffer, pages, deadline),
+  transcribeScannedDocumentWithVision: async (...args: Parameters<typeof bookReaderExports.transcribeScannedDocumentWithVision>) =>
+    ocrOverride ? ocrOverride(args[1]) : bookReaderExports.transcribeScannedDocumentWithVision(...args),
 }))
 const notifyExports = { ...await import('@/lib/notify') }
 mock.module('@/lib/notify', () => ({ ...notifyExports,
@@ -150,7 +236,7 @@ mock.module('@/lib/progression', () => ({ ...progressionExports, thesisGate: asy
   if (deadlineGateIds.has(args[1].id)) return { required: true, open: true, reasons: [], cumulative: 40 }
   return progressionExports.thesisGate(...args)
 } }))
-const { processThesisStep, groupThesisSummaries } = await import('@/lib/thesis-processor')
+const { processThesisStep, groupThesisSummaries, pendingExtraction } = await import('@/lib/thesis-processor')
 const { POST: review } = await import('@/app/api/supervisor/thesis-decision/route')
 const { PATCH: decide, GET: listTheses } = await import('@/app/api/admin/thesis/route')
 const { GET: defenseSessions, POST: configureDefenseCommittee } = await import('@/app/api/defense/sessions/route')
@@ -806,6 +892,449 @@ async function runToTerminal(id: string, retry = false) {
   }
   throw new Error('Thesis processing did not converge')
 }
+
+for (const commit of ['not applied', 'applied before disconnect'] as const) {
+  pgTest('database interruption resumes a checkpoint, with commit ' + commit, async () => {
+    const thesis = await fixture('-connect-' + commit.replaceAll(' ', '-'))
+    const coverage = { fileVersion: 1, cursor: 1, blankPages: [], failures: [], synthesis: [], reportGeneration: 'report-fixture' }
+    await db.thesisSubmission.update({ where: { id: thesis.id }, data: { extractionCoverage: coverage } })
+    const summaryCount = summaryInputs.length
+    const error = Object.assign(new Error('private fixture connection address'), { code: 'P1017' })
+    let transaction = 0
+    injectThesisTransaction = timing => {
+      if (timing === 'before') transaction++
+      if (transaction === 2 && timing === (commit === 'not applied' ? 'before' : 'after')) throw error
+    }
+    try {
+      await expect(processThesisStep(thesis.id)).rejects.toBe(error)
+    } finally { injectThesisTransaction = undefined }
+    const interrupted = await loadThesis(thesis.id)
+    expect(interrupted).toMatchObject({ fileVersion: 1, extractionStatus: 'ANALYZING', extractionCoverage: coverage, extractionError: null, extractionLockToken: null })
+    const saved = commit === 'applied before disconnect'
+    expect(interrupted.chunks).toMatchObject([{ attempts: saved ? 1 : 0, status: saved ? 'ANALYZED' : 'EXTRACTED' }])
+    expect(await db.thesisAnalysisAttempt.findFirst({ where: { thesisId: thesis.id } })).toMatchObject({
+      state: 'INTERRUPTED', failureCode: 'DB_CONNECTION_INTERRUPTED', afterPhase: 'ANALYZING',
+    })
+    const ready = await runToTerminal(thesis.id)
+    expect(ready).toMatchObject({ fileVersion: 1, extractionStatus: 'READY', chunks: [{ attempts: 1, status: 'ANALYZED' }] })
+    expect(summaryInputs.length - summaryCount).toBe(saved ? 1 : 2)
+    expect(await db.notificationOutbox.count({ where: { idempotencyKey: { startsWith: 'thesis-report:' + thesis.id } } })).toBeGreaterThan(0)
+    const outboxCount = await db.notificationOutbox.count({ where: { idempotencyKey: { startsWith: 'thesis-report:' + thesis.id } } })
+    expect(await processThesisStep(thesis.id)).toEqual({ locked: true })
+    expect(await db.notificationOutbox.count({ where: { idempotencyKey: { startsWith: 'thesis-report:' + thesis.id } } })).toBe(outboxCount)
+  })
+}
+
+type SettingsReadFault = 'main' | 'custom' | 'ranking' | 'paidBudget' | 'keyLimit'
+type KeyCounterFault = 'write' | 'readAfterWrite' | 'dailyRead'
+async function interruptAiSettingsRead(
+  id: string, readFault: SettingsReadFault, code: 'P1001' | 'P2024',
+  counter?: { stage: KeyCounterFault; key: string },
+) {
+  const error = Object.assign(new Error('isolated AI settings read'), { code })
+  const failedReads: string[][] = []
+  let failedCounterCalls = 0
+  if (counter) keyCounterFault = (operation, window) => {
+    const fail = counter.stage === 'write' ? operation === 'upsert'
+      : operation === 'findUnique' && window === (counter.stage === 'dailyRead' ? 'rpd' : 'rpm')
+    if (fail) { failedCounterCalls++; throw error }
+    // Simulate an already exhausted minute without a clock-bound seed; the
+    // real increment before the read still persists in PostgreSQL.
+    if (counter.stage === 'dailyRead' && operation === 'findUnique' && window === 'rpm') return 2
+  }
+  const providerCalls: string[] = []
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0]) => {
+    providerCalls.push(String(input))
+    throw new Error('External network prohibited in this fixture')
+  }, { preconnect: originalFetch.preconnect })
+  runRealSettingsFailure = true
+  text_aiExports.__setTextAiSettingStoreForTests({
+    async read(keys): Promise<Record<string, string>> {
+      const fail = readFault === 'main' ? keys.includes('AI_TEXT_PROVIDER')
+        : readFault === 'custom' ? keys.includes('AI_CUSTOM_KEY_CUSTOM_TEST')
+        : readFault === 'ranking' ? keys.length === 1 && keys[0] === 'AI_AUTO_RANKING:ANALYSIS'
+        : readFault === 'paidBudget' ? keys.some(key => key.startsWith('AI_PAID_SPEND:'))
+        : keys.includes('AI_KEY_LIMIT:GEMINI')
+      if (fail && !counter) { failedReads.push(keys); throw error }
+      if (counter && keys.includes('AI_KEY_LIMIT:GEMINI')) return { 'AI_KEY_LIMIT:GEMINI': JSON.stringify({ rpm: 1, rpd: 5 }) }
+      if (!keys.includes('AI_TEXT_PROVIDER')) return {}
+      if (readFault === 'custom') return {
+        AI_CUSTOM_PROVIDERS: JSON.stringify([{ id: 'CUSTOM_TEST', name: 'Fixture', baseUrl: 'https://fixture.example.org/v1', enabled: true, selectedModel: 'fixture-model' }]),
+      }
+      if (readFault === 'ranking') return { AI_AUTO_MODE_ENABLED: 'true' }
+      if (readFault === 'paidBudget' || readFault === 'keyLimit') return {
+        AI_AUTO_MODE_ENABLED: 'true',
+        AI_PAID_USAGE_MODE: 'last_resort',
+        GEMINI_API_KEY: counter?.key ?? 'fixture-key-not-a-real-credential',
+        'AI_AUTO_RANKING:ANALYSIS': JSON.stringify([{
+          provider: 'GEMINI', model: 'gemini-2.5-flash', costTier: readFault === 'paidBudget' ? 'paid' : 'free', score: 100,
+        }]),
+      }
+      return {}
+    },
+    async write() {},
+  })
+  try {
+    await expect(processThesisStep(id)).rejects.toBe(error)
+    expect(failedReads).toHaveLength(counter ? 0 : 1)
+    expect(failedCounterCalls).toBe(counter ? 1 : 0)
+    expect(providerCalls).toHaveLength(0)
+  } finally {
+    keyCounterFault = undefined
+    runRealSettingsFailure = false
+    text_aiExports.__setTextAiSettingStoreForTests(null)
+    globalThis.fetch = originalFetch
+  }
+}
+
+async function expectAiSettingsInterruption(id: string) {
+  const current = await loadThesis(id)
+  expect(pendingExtraction).toContain(current.extractionStatus ?? '')
+  expect(current.extractionLockToken).toBeNull()
+  expect(current.extractionError).toBeNull()
+  const interrupted = await db.thesisAnalysisAttempt.findFirst({
+    where: { thesisId: id, state: 'INTERRUPTED', failureCode: 'DB_CONNECTION_INTERRUPTED' },
+  })
+  expect(interrupted).not.toBeNull()
+  return current
+}
+
+async function runScheduledThesisToTerminal(id: string) {
+  const { GET } = await import('@/app/api/cron/thesis-processing/route')
+  const previousSecret = process.env.CRON_SECRET
+  const secret = 'isolated-thesis-cron-' + prefix
+  process.env.CRON_SECRET = secret
+  // Preserve the scheduler's status/lease predicates but limit the isolated
+  // test query to this fixture, not the other cases' pending theses.
+  isolateScheduledThesisId = id
+  try {
+    for (let i = 0; i < 12; i++) {
+      const result = await GET(new NextRequest('http://localhost/api/cron/thesis-processing', {
+        headers: { authorization: `Bearer ${secret}` },
+      }))
+      expect(result.status).toBe(200)
+      expect(await result.json()).toMatchObject({ processed: 1, failed: 0 })
+      const current = await loadThesis(id)
+      if (current.extractionStatus === 'READY') return current
+    }
+    throw new Error('Scheduled thesis processing did not converge')
+  } finally {
+    isolateScheduledThesisId = undefined
+    if (previousSecret === undefined) delete process.env.CRON_SECRET
+    else process.env.CRON_SECRET = previousSecret
+  }
+}
+
+for (const readFault of ['main', 'custom', 'ranking', 'paidBudget', 'keyLimit'] as const) {
+  pgTest('real AI settings read interruption resumes the same thesis chunk: ' + readFault, async () => {
+    const thesis = await fixture('-ai-settings-' + readFault)
+    const coverage = { fileVersion: 1, cursor: 1, blankPages: [], failures: [], synthesis: [], scientificGroups: [], questionGroups: [], reportGeneration: 'settings-fixture' }
+    await db.thesisSubmission.update({ where: { id: thesis.id }, data: { extractionCoverage: coverage } })
+    const summaryCount = summaryInputs.length
+    await interruptAiSettingsRead(thesis.id, readFault, readFault === 'main' ? 'P2024' : 'P1001')
+    expect(await expectAiSettingsInterruption(thesis.id)).toMatchObject({
+      fileVersion: 1, extractionStatus: 'ANALYZING', extractionCoverage: coverage,
+      chunks: [{ attempts: 0, status: 'EXTRACTED' }],
+    })
+    const ready = readFault === 'main' ? await runScheduledThesisToTerminal(thesis.id) : await runToTerminal(thesis.id)
+    expect(ready).toMatchObject({ fileVersion: 1, extractionStatus: 'READY', chunks: [{ attempts: 1, status: 'ANALYZED' }] })
+    expect(summaryInputs.length - summaryCount).toBe(1)
+    expect(await processThesisStep(thesis.id)).toEqual({ locked: true })
+  })
+}
+
+for (const stage of ['write', 'readAfterWrite', 'dailyRead'] as const) {
+  pgTest('key counter interruption stops before provider and remains resumable: ' + stage, async () => {
+    const thesis = await fixture('-rate-counter-' + stage)
+    const key = 'fixture-rate-key-not-a-real-credential-' + thesis.id
+    const keyHash = keyHashForRateLimit(key)
+    const coverage = { fileVersion: 1, cursor: 1, blankPages: [], failures: [], synthesis: [], scientificGroups: [], questionGroups: [], reportGeneration: 'rate-counter-fixture' }
+    await db.thesisSubmission.update({ where: { id: thesis.id }, data: { extractionCoverage: coverage } })
+    try {
+      await interruptAiSettingsRead(thesis.id, 'keyLimit', stage === 'write' ? 'P1001' : 'P2024', { stage, key })
+      const windows = await db.keyRateWindow.findMany({ where: { keyHash }, select: { window: true, count: true } })
+      // Never replay an increment after an ambiguous read failure. A
+      // committed reservation stays counted, not a failed AI attempt.
+      expect(windows).toEqual(stage === 'write' ? [] : [{ window: 'rpm', count: 1 }])
+      expect(await expectAiSettingsInterruption(thesis.id)).toMatchObject({
+        extractionStatus: 'ANALYZING', extractionCoverage: coverage,
+        chunks: [{ attempts: 0, status: 'EXTRACTED' }],
+      })
+      const ready = await runScheduledThesisToTerminal(thesis.id)
+      expect(ready).toMatchObject({
+        fileVersion: 1, extractionStatus: 'READY', chunks: [{ attempts: 1, status: 'ANALYZED' }],
+      })
+      expect(await processThesisStep(thesis.id)).toEqual({ locked: true })
+    } finally {
+      await db.keyRateWindow.deleteMany({ where: { keyHash } })
+    }
+  })
+}
+
+for (const stage of ['beforeWrite', 'afterCommit'] as const) {
+  pgTest('paid reservation disconnect preserves the thesis checkpoint: ' + stage, async () => {
+    const thesis = await fixture('-paid-reservation-' + stage)
+    const coverage = { fileVersion: 1, cursor: 1, blankPages: [], failures: [], synthesis: [], scientificGroups: [], questionGroups: [], reportGeneration: 'budget-fixture' }
+    await db.thesisSubmission.update({ where: { id: thesis.id }, data: { extractionCoverage: coverage } })
+    const settings = {
+      AI_AUTO_MODE_ENABLED: 'true',
+      AI_PAID_USAGE_MODE: 'last_resort',
+      GEMINI_API_KEY: 'fixture-paid-key-not-a-real-credential',
+      'AI_AUTO_RANKING:ANALYSIS': JSON.stringify([{ provider: 'GEMINI', model: 'gemini-2.5-flash', costTier: 'paid', score: 100 }]),
+    }
+    const spend = () => db.setting.findMany({ where: { key: { startsWith: 'AI_PAID_SPEND:' } }, orderBy: { key: 'asc' } })
+    const before = await spend()
+    expect(before).toEqual([])
+    const originalFetch = globalThis.fetch
+    const providerCalls: string[] = []
+    const error = Object.assign(new Error('isolated paid reservation connection failure'), { code: 'P1017' })
+    let writes = 0
+    let commits = 0
+    try {
+      for (const [key, value] of Object.entries(settings)) {
+        await db.setting.upsert({ where: { key }, update: { value }, create: { key, value } })
+      }
+      runRealSettingsFailure = true
+      globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0]) => {
+        providerCalls.push(String(input))
+        throw new Error('External network prohibited in this fixture')
+      }, { preconnect: originalFetch.preconnect })
+      injectPaidReservation = timing => {
+        if (timing === 'beforeWrite') writes++
+        else commits++
+        if (timing === stage) throw error
+      }
+      await expect(processThesisStep(thesis.id)).rejects.toBe(error)
+      expect(providerCalls).toEqual([])
+      expect([writes, commits]).toEqual(stage === 'beforeWrite' ? [1, 0] : [2, 1])
+      const reserved = await spend()
+      expect(reserved).toHaveLength(stage === 'beforeWrite' ? 0 : 2)
+      expect(reserved.every(row => Number(row.value) > 0)).toBeTrue()
+      expect(await expectAiSettingsInterruption(thesis.id)).toMatchObject({
+        extractionStatus: 'ANALYZING', extractionCoverage: coverage,
+        chunks: [{ attempts: 0, status: 'EXTRACTED' }],
+      })
+      injectPaidReservation = undefined
+      runRealSettingsFailure = false
+      expect(await runScheduledThesisToTerminal(thesis.id)).toMatchObject({
+        extractionStatus: 'READY', chunks: [{ attempts: 1, status: 'ANALYZED' }],
+      })
+      expect(await spend()).toEqual(reserved)
+    } finally {
+      injectPaidReservation = undefined
+      runRealSettingsFailure = false
+      globalThis.fetch = originalFetch
+      await db.setting.deleteMany({ where: { OR: [{ key: { in: Object.keys(settings) } }, { key: { startsWith: 'AI_PAID_SPEND:' } }] } })
+    }
+  })
+}
+
+
+const aiSettingPrefixes = ['AI_AUTO_RANKING:', 'AI_AUTO_CAPABILITY_PROBES:', 'AI_AUTO_READINESS:', 'AI_AUTO_TASK_PREFLIGHT:', 'AI_MODELS_AVAILABLE:', 'AI_MODEL_STATS:', 'AI_MODEL_HEALTH:', 'AI_PAID_SPEND:', 'AI_AUTO_LAST_SUCCESS:']
+const clearAiFixtureSettings = (extra: string[] = []) => db.setting.deleteMany({ where: { OR: [
+  { key: { in: ['AI_AUTO_MODE_ENABLED', 'AI_PAID_USAGE_MODE', 'GEMINI_API_KEY', 'AI_AUTO_TASK_BOOTSTRAP_LAST_RUN', ...extra] } },
+  ...aiSettingPrefixes.map(prefix => ({ key: { startsWith: prefix } })),
+] } })
+
+for (const stage of ['beforeWrite', 'afterCommit'] as const) {
+  pgTest('second paid JSON-repair reservation disconnect preserves the thesis checkpoint: ' + stage, async () => {
+    const thesis = await fixture('-paid-repair-reservation-' + stage)
+    const coverage = { fileVersion: 1, cursor: 1, blankPages: [], failures: [], synthesis: [], scientificGroups: [], questionGroups: [], reportGeneration: 'repair-budget-fixture' }
+    await db.thesisSubmission.update({ where: { id: thesis.id }, data: { extractionCoverage: coverage } })
+    await processThesisStep(thesis.id) // mocked chunk summary; synthesis below is the real JSON call
+    const before = await loadThesis(thesis.id)
+    expect(before.chunks).toMatchObject([{ attempts: 1, status: 'ANALYZED' }])
+    const settings = {
+      AI_AUTO_MODE_ENABLED: 'true',
+      AI_PAID_USAGE_MODE: 'last_resort',
+      GEMINI_API_KEY: 'fixture-paid-key-not-a-real-credential',
+      'AI_AUTO_RANKING:ANALYSIS': JSON.stringify([{ provider: 'GEMINI', model: 'gemini-2.5-flash', costTier: 'paid', score: 100 }]),
+    }
+    const spend = () => db.setting.findMany({ where: { key: { startsWith: 'AI_PAID_SPEND:' } }, orderBy: { key: 'asc' } })
+    await clearAiFixtureSettings()
+    const originalFetch = globalThis.fetch
+    const error = Object.assign(new Error('isolated repair reservation connection failure'), { code: 'P1017' })
+    let writes = 0, commits = 0, completions = 0
+    let firstSpend: Awaited<ReturnType<typeof spend>> = []
+    try {
+      for (const [key, value] of Object.entries(settings)) {
+        await db.setting.upsert({ where: { key }, update: { value }, create: { key, value } })
+      }
+      runRealSettingsFailure = true
+      globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0]) => {
+        const url = String(input)
+        if (url.includes(':generateContent')) {
+          completions++
+          firstSpend = await spend()
+          return Response.json({ candidates: [{ content: { parts: [{ text: 'not json at all' }] } }] })
+        }
+        if (url.includes('/v1beta/models')) return Response.json({ models: [{ name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }] })
+        throw new Error('External network prohibited in this fixture')
+      }, { preconnect: originalFetch.preconnect })
+      injectPaidReservation = timing => {
+        if (timing === 'beforeWrite') writes++
+        else commits++
+        // Writes 1-2 / commit 1 are the completed first call. The fault
+        // is inside the JSON-repair reservation itself.
+        if (stage === 'beforeWrite' ? writes === 3 : commits === 2) throw error
+      }
+      await expect(processThesisStep(thesis.id)).rejects.toBe(error)
+      expect(completions).toBe(1) // first call happened; no immediate repair call
+      expect([writes, commits]).toEqual(stage === 'beforeWrite' ? [3, 1] : [4, 2])
+      expect(firstSpend).toHaveLength(2)
+      const reserved = await spend()
+      if (stage === 'beforeWrite') {
+        expect(reserved).toEqual(firstSpend) // rolled back: only the first call counts
+      } else {
+        // Ambiguous acknowledgement, proven here to have committed: both
+        // reservations stay counted exactly once, never compensated away
+        // and never replayed inside the interrupted request.
+        expect(reserved).toHaveLength(2)
+        expect(reserved.map((row, i) => Number(row.value) > Number(firstSpend[i].value))).toEqual([true, true])
+        expect(Number(reserved[0].value)).toBe(Number(reserved[1].value))
+      }
+      const interrupted = await expectAiSettingsInterruption(thesis.id)
+      expect(interrupted).toMatchObject({ extractionStatus: 'ANALYZING', chunks: [{ attempts: 1, status: 'ANALYZED' }] })
+      expect(interrupted.extractionCoverage).toEqual(before.extractionCoverage) // no UNAVAILABLE, no sealed group
+      injectPaidReservation = undefined
+      runRealSettingsFailure = false
+      expect(await runScheduledThesisToTerminal(thesis.id)).toMatchObject({ extractionStatus: 'READY' })
+      expect(await spend()).toEqual(reserved)
+    } finally {
+      injectPaidReservation = undefined
+      runRealSettingsFailure = false
+      globalThis.fetch = originalFetch
+      await clearAiFixtureSettings()
+    }
+  })
+}
+
+for (const stage of ['probes', 'stats', 'write'] as const) {
+  pgTest('internal auto bootstrap connection error preserves and really resumes the thesis checkpoint: ' + stage, async () => {
+    const thesis = await fixture('-auto-bootstrap-' + stage)
+    const coverage = { fileVersion: 1, cursor: 1, blankPages: [], failures: [], synthesis: [], scientificGroups: [], questionGroups: [], reportGeneration: 'bootstrap-fixture' }
+    await db.thesisSubmission.update({ where: { id: thesis.id }, data: { extractionCoverage: coverage } })
+    await clearAiFixtureSettings()
+    const originalFetch = globalThis.fetch
+    const error = Object.assign(new Error('isolated bootstrap connection failure'), { code: stage === 'write' ? 'P2024' : 'P1017' })
+    let faults = 0, discoveries = 0, completions = 0
+    try {
+      for (const [key, value] of Object.entries({ AI_AUTO_MODE_ENABLED: 'true', GEMINI_API_KEY: 'fixture-key-not-a-real-credential' })) {
+        await db.setting.upsert({ where: { key }, update: { value }, create: { key, value } })
+      }
+      runRealSettingsFailure = true
+      globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0]) => {
+        const url = String(input)
+        if (url.includes(':generateContent')) {
+          completions++
+          return Response.json({ candidates: [{ content: { parts: [{ text: 'ملخص المقطع بعد استئناف حقيقي' }] } }] })
+        }
+        if (url.includes('/v1beta/models')) {
+          discoveries++
+          return Response.json({ models: [{ name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }] })
+        }
+        throw new Error('External network prohibited in this fixture')
+      }, { preconnect: originalFetch.preconnect })
+      injectSetting = (operation, keys) => {
+        const hit = stage === 'probes' ? operation === 'findMany' && keys.includes('AI_AUTO_CAPABILITY_PROBES:GEMINI')
+          : stage === 'stats' ? operation === 'findMany' && keys.some(key => key.startsWith('AI_MODEL_STATS:'))
+          : operation === 'upsert' && keys.some(key => key.startsWith('AI_AUTO_RANKING:'))
+        if (hit && faults++ === 0) throw error
+      }
+      // Empty ranking, configured provider, successful catalog discovery,
+      // then the fault inside bootstrap itself: the database error must
+      // escape, not become AutoNoModel.
+      await expect(processThesisStep(thesis.id)).rejects.toBe(error)
+      expect([faults, discoveries, completions]).toEqual([1, 1, 0])
+      expect(await expectAiSettingsInterruption(thesis.id)).toMatchObject({
+        extractionStatus: 'ANALYZING', extractionCoverage: coverage,
+        chunks: [{ attempts: 0, status: 'EXTRACTED' }],
+      })
+      // The interrupted worker released its own bootstrap claim, so the
+      // next real run is not parked in BOOTSTRAP_IN_PROGRESS.
+      expect(await db.setting.findUnique({ where: { key: 'AI_AUTO_TASK_BOOTSTRAP_LAST_RUN' } })).toBeNull()
+      injectSetting = undefined
+      await processThesisStep(thesis.id) // real re-bootstrap + real completion
+      expect([discoveries, completions]).toEqual([2, 1])
+      expect(await loadThesis(thesis.id)).toMatchObject({ chunks: [{ attempts: 1, status: 'ANALYZED' }] })
+      runRealSettingsFailure = false
+      expect(await runScheduledThesisToTerminal(thesis.id)).toMatchObject({ extractionStatus: 'READY' })
+    } finally {
+      injectSetting = undefined
+      runRealSettingsFailure = false
+      globalThis.fetch = originalFetch
+      await clearAiFixtureSettings()
+    }
+  })
+}
+
+pgTest('real AI settings read interruption does not spend a thesis OCR page attempt', async () => {
+  const thesis = await pdfFixture('-ocr-settings')
+  nativeOverride = emptyNative
+  try {
+    await interruptAiSettingsRead(thesis.id, 'main', 'P2024')
+    expect(await expectAiSettingsInterruption(thesis.id)).toMatchObject({
+      fileVersion: 1, extractionPagesDone: 0,
+      extractionCoverage: { cursor: 0, failures: [] }, chunks: [],
+    })
+    const calls: number[][] = []
+    ocrOverride = pages => { calls.push([...pages]); return pages.map(page => ocrText(page)) }
+    const ready = await runToTerminal(thesis.id)
+    expect(ready).toMatchObject({ fileVersion: 1, extractionPagesDone: 2, extractionStatus: 'READY' })
+    expect(calls).toEqual([[1, 2]])
+  } finally {
+    nativeOverride = null
+    ocrOverride = null
+  }
+})
+
+pgTest('real AI settings read interruption leaves the thesis question checkpoint unsealed', async () => {
+  const thesis = await fixture('-question-settings')
+  const startingPrivateCalls = privateInputs.length
+  await processThesisStep(thesis.id) // chunk
+  await processThesisStep(thesis.id) // synthesis
+  await processThesisStep(thesis.id) // scientific group
+  const before = await loadThesis(thesis.id)
+  expect(before.extractionCoverage).toMatchObject({ questionGroups: [], scientificGroups: [expect.any(Object)] })
+  await interruptAiSettingsRead(thesis.id, 'main', 'P1001')
+  const interrupted = await expectAiSettingsInterruption(thesis.id)
+  expect(interrupted.extractionCoverage).toEqual(before.extractionCoverage)
+  expect(privateInputs).toHaveLength(startingPrivateCalls)
+  const ready = await runToTerminal(thesis.id)
+  expect(ready).toMatchObject({
+    fileVersion: 1, extractionStatus: 'READY',
+    extractionCoverage: { questionGroups: [{ status: 'COMPLETE' }] },
+  })
+  expect(privateInputs.length - startingPrivateCalls).toBe(1)
+  expect(await db.thesisPreparationQuestion.count({ where: { thesisId: thesis.id } })).toBe(1)
+})
+
+pgTest('an unavailable database during cleanup leaves a recoverable lease', async () => {
+  const thesis = await fixture('-cleanup-connection')
+  const coverage = { fileVersion: 1, cursor: 1, blankPages: [], failures: [], synthesis: [], reportGeneration: 'cleanup-fixture' }
+  await db.thesisSubmission.update({ where: { id: thesis.id }, data: { extractionCoverage: coverage } })
+  let transactions = 0
+  const primary = Object.assign(new Error('interrupted mutation'), { code: 'P1017' })
+  const duringCleanup = Object.assign(new Error('connection still unavailable'), { code: 'P1001' })
+  injectThesisTransaction = timing => {
+    if (timing === 'before' && ++transactions >= 2) throw transactions === 2 ? primary : duringCleanup
+  }
+  injectThesisRelease = () => { throw duringCleanup }
+  try {
+    await expect(processThesisStep(thesis.id)).rejects.toBe(primary)
+  } finally {
+    injectThesisTransaction = undefined
+    injectThesisRelease = undefined
+  }
+  const interrupted = await loadThesis(thesis.id)
+  expect(interrupted).toMatchObject({ extractionStatus: 'ANALYZING', extractionCoverage: coverage, chunks: [{ status: 'EXTRACTED', attempts: 0 }] })
+  expect(interrupted.extractionLockToken).toBeTruthy()
+  expect(await processThesisStep(thesis.id)).toEqual({ locked: true })
+  await db.thesisSubmission.update({ where: { id: thesis.id }, data: { extractionLockedUntil: new Date(Date.now() - 1000) } })
+  expect(await runToTerminal(thesis.id)).toMatchObject({ extractionStatus: 'READY', chunks: [{ status: 'ANALYZED', attempts: 1 }] })
+  expect(await db.thesisAnalysisAttempt.findUnique({ where: { token: interrupted.extractionLockToken! } })).toMatchObject({ state: 'INTERRUPTED', failureCode: 'LEASE_REPLACED' })
+})
 
 pgTest('partial OCR never counts a missing page as read or labels the partial report READY', async () => {
   const thesis = await pdfFixture('-partial-ocr')
@@ -3107,6 +3636,13 @@ pgTest('continuous full student research journey through certificate issuance', 
       const first = await check(await submitProgramExam(request({ examId: exam.id, answers: [{ questionId: examQ, selectedOption: 1 }] })), 'submit failing semester exam')
       expect(first.passed).toBe(false)
       await check(await examAppeal(request({ attemptId: first.attemptId, reason: 'أطلب مراجعة تصحيح إجابتي قبل المحاولة التالية.' })), 'student submits result appeal')
+      const raiseInput = { programId: id, semester, action: 'SEMESTER_DECISION', intent: 'EARLY_FINISH', consentToZeros: true }
+      const noticeQuery = { type: 'SEMESTER_RESULT_RAISED', body: { contains: learner.name + ' نتيجة الفصل ' + semester + ' ' } }
+      if (semester === 2) {
+        const pending = await check(await progress(request(raiseInput)), 'student records intent while the result is unsettled')
+        expect(pending.decision.status).toBe('INTENT')
+        expect(await db.notification.count({ where: noticeQuery })).toBe(0)
+      }
       actor = outsider
       await check(await reviewExamAppeal(request({ attemptId: first.attemptId, action: 'REJECT', response: 'غير مخول' })), 'unassigned reviewer refused', 403)
       actor = admin
@@ -3119,11 +3655,34 @@ pgTest('continuous full student research journey through certificate issuance', 
       const passedExam = await check(await submitProgramExam(request({ examId: exam.id, answers: [{ questionId: examQ, selectedOption: 0 }] })), 'pass semester exam after appeal')
       expect(passedExam.passed).toBe(true)
       await approve(passedExam.attemptId, 'PROGRAM_EXAM')
-      actor = admin
-      await check(await approveSemester(request({ enrollmentId, semester })), 'admin cannot close without student raise', 409)
+      if (semester === 1) {
+        actor = admin
+        await check(await approveSemester(request({ enrollmentId, semester })), 'admin cannot close without student raise', 409)
+        actor = learner
+        const decision = await check(await progress(request(raiseInput)), 'student raises semester')
+        expect(decision.decision.status).toBe('RAISED')
+      } else {
+        const decision = await db.semesterDecision.findUniqueOrThrow({ where: { enrollmentId_semester: { enrollmentId, semester } } })
+        expect(decision).toMatchObject({ status: 'RAISED', raiseSource: 'STUDENT' })
+      }
+      // Read the same bell endpoint as each authenticated recipient. A
+      // repeat click may not generate a second notice or leak to a peer.
+      const { GET: readNotifications } = await import('@/app/api/notifications/route')
+      const raiseNotices = async () => (await check(await readNotifications(
+        new NextRequest('https://academy.test/api/notifications?take=100'),
+      ), 'read notification bell')).notifications.filter((n: { type: string; body: string }) =>
+        n.type === 'SEMESTER_RESULT_RAISED' && n.body.includes(learner.name)
+        && n.body.includes('الفصل ' + semester + ' '))
       actor = learner
-      const decision = await check(await progress(request({ programId: id, semester, action: 'SEMESTER_DECISION', intent: 'EARLY_FINISH', consentToZeros: true })), 'student raises semester')
-      expect(decision.decision.status).toBe('RAISED')
+      await check(await progress(request(raiseInput)), 'repeat semester raise')
+      actor = admin
+      expect(await raiseNotices()).toMatchObject([{
+        link: '/?view=admin&tab=certs&semesterReview=' + enrollmentId + ':' + semester, read: false,
+      }])
+      actor = supervisor
+      expect(await raiseNotices()).toMatchObject([{ link: 'supervisor', read: false }])
+      actor = outsider
+      expect(await raiseNotices()).toEqual([])
       actor = admin
       await check(await approveSemester(request({ enrollmentId, semester, note: 'اعتماد المعدل المحتسب من درجات فعلية' })), 'admin approves computed semester result')
       const state = await db.enrollmentSemesterState.findUniqueOrThrow({ where: { enrollmentId_semester: { enrollmentId, semester } } })

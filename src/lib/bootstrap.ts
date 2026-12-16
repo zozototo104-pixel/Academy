@@ -9,8 +9,10 @@ let inflight: Promise<void> | null = null
 let lastCheckedAt = 0
 
 async function seedProgramsIfEmpty(): Promise<void> {
-  const count = await db.program.count().catch(() => 0)
-  if (count > 0) return
+  // An unavailable database is not evidence that the catalog needs seeding.
+  // Abort bootstrap before any writes unless a read establishes the state.
+  const count = await db.program.count()
+  if (count !== 0) return
 
   console.log('🌱 Runtime bootstrap: programs table is empty, seeding default programs...')
 
@@ -126,33 +128,29 @@ async function ensureDegreeSpecializationPrograms(): Promise<void> {
 }
 
 async function seedAdminIfMissing(): Promise<void> {
+  if (process.env.NODE_ENV === 'production' && process.env.AACT_BOOTSTRAP_DEFAULT_ADMIN !== '1') return
+
   const adminEmail = 'admin@aact.academy'
-  const admin = await db.user.findUnique({ where: { email: adminEmail } }).catch(() => null)
+  // Bootstrap is create-only: leave any existing account untouched.
+  const existing = await db.user.findUnique({ where: { email: adminEmail }, select: { id: true } })
+  if (existing) return
 
-  if (process.env.NODE_ENV === 'production' && process.env.AACT_BOOTSTRAP_DEFAULT_ADMIN !== '1') {
-    if (!admin) console.log('Runtime bootstrap: default admin creation skipped in production. Use bun run admin:create.')
+  const password = process.env.AACT_BOOTSTRAP_ADMIN_PASSWORD
+  if (!password || password.trim().length < 12) {
+    console.log('Runtime bootstrap: default admin creation skipped without AACT_BOOTSTRAP_ADMIN_PASSWORD (minimum 12 characters).')
     return
   }
 
-  const password = hashPassword('Admin@2026')
-
-  if (!admin) {
-    await db.user.create({
-      data: {
-        email: adminEmail,
-        password,
-        name: 'إدارة الأكاديمية',
-        role: 'ADMIN',
-        country: 'USA',
-      },
-    })
-    console.log('✅ Runtime bootstrap: default admin created')
-    return
-  }
-
-  if (admin.role !== 'ADMIN') {
-    await db.user.update({ where: { email: adminEmail }, data: { role: 'ADMIN' } })
-  }
+  await db.user.create({
+    data: {
+      email: adminEmail,
+      password: hashPassword(password),
+      name: 'إدارة الأكاديمية',
+      role: 'ADMIN',
+      country: 'USA',
+    },
+  })
+  console.log('✅ Runtime bootstrap: default admin created')
 }
 
 async function seedSettingsIfEmpty(): Promise<void> {

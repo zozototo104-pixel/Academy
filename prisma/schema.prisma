@@ -1,7 +1,8 @@
 // منصة الأكاديمية الأمريكية للاستشارات والتدريب - AACT Platform Schema
 
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["metrics"]
 }
 
 datasource db {

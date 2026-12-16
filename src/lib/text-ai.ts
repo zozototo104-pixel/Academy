@@ -4,6 +4,7 @@ import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { request as httpsRequest } from 'node:https'
 import { db } from '@/lib/db'
+import { dbConnectionErrorCode } from '@/lib/db-connection-errors'
 import { AUTO_LAST_SUCCESS_PREFIX, readLastSuccess, autoBatches, autoCostTier, AI_AUTO_MODE_CONFIG_KEY, AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_RANKING_ASR_KEY, AUTO_PURPOSES, autoRankingKey, AutoNoModelError, classifyAutoFailure, classifyAutoNoModel, emptyProviderDownState, filterVoiceModelsFromTextRanking, isAutoModeEnabled, isProviderDownLike, noModelPendingKey, parseAsrRanking, parseAutoModeConfig, parseAutoRanking, parseAutoRankingPayload, parseNoModelPendingEvent, recordNoModelPendingEvent, recordProviderDownHit, reconcileDiscoveryCatalog, resolveAutoCandidates, stickyOrderUnderAuto, TEXT_AI_RUN_TIMEOUT, type AsrRankingEntry, type AutoCandidate, type AutoNoModelBootstrapSummary, type ProviderDownState } from '@/lib/ai-auto-mode'
 import { enforceAiUserDailyCostCap, estimateAiCostCents, estimatePromptTokens, recordAiUsage } from '@/lib/ai-usage-accounting'
 import { decryptSecret, isEncryptedSecret, isSecretKeyName, keyHashForRateLimit, redactSecrets, unsealSettingSecret } from '@/lib/secret-crypto'
@@ -204,6 +205,8 @@ export interface TextAiCallOpts {
   allowAlborihiCrossFamilyVerifier?: boolean
   deadlineMs?: number
   timeoutMs?: number
+  // Checkpointed jobs can let the scheduler resume after a database interruption.
+  preserveDbSettingsConnectionError?: boolean
   stickyScope?: string
   userId?: string | null
   taskType?: string
@@ -771,7 +774,7 @@ function cooldownForKey(value: unknown, keyValue?: string): PersistedCooldown | 
   return parsed
 }
 
-async function loadPersistentCooldowns(): Promise<Record<string, string>> {
+async function loadPersistentCooldowns(preserveDbError = false): Promise<Record<string, string>> {
   if (persistentCooldownCache && Date.now() - persistentCooldownCache.at < 30_000) return persistentCooldownCache.values
   try {
     const store = settingStore()
@@ -785,7 +788,8 @@ async function loadPersistentCooldowns(): Promise<Record<string, string>> {
       if (!parseCooldown(value)) settingStore().delete?.(key).catch(() => {})
     }
     return values
-  } catch {
+  } catch (error) {
+    rethrowDbConnectionIfPreserved(error, preserveDbError)
     return {}
   }
 }
@@ -1241,18 +1245,23 @@ export function __testDecryptTextAiSettingValue(key: string, raw: string): strin
   return decryptSettingValue(key, raw)
 }
 
-async function readSettings(keys: string[]): Promise<Record<string, string>> {
+function rethrowDbConnectionIfPreserved(error: unknown, preserve: boolean) {
+  if (preserve && dbConnectionErrorCode(error)) throw error
+}
+
+async function readSettings(keys: string[], preserveDbError = false): Promise<Record<string, string>> {
   try {
     const values = await settingStore().read(keys)
     const out: Record<string, string> = {}
     for (const key of keys) out[key] = decryptSettingValue(key, String(values[key] || ''))
     return out
-  } catch {
+  } catch (error) {
+    rethrowDbConnectionIfPreserved(error, preserveDbError)
     return Object.fromEntries(keys.map((k) => [k, '']))
   }
 }
 
-async function settings() {
+async function settings(preserveDbError = false) {
   const rows = await readSettings([
     'AI_TEXT_PROVIDER', 'AI_ROUTER_POLICY', 'AI_ROUTER_POLICY_SOURCE', 'AI_POLICY_RANK_BY', 'AI_FAMILY_QUALITY_ORDER', 'AI_FAMILY_COST_ORDER', 'AI_PROVIDER_TIERS', 'AI_PAID_FIRST', 'AI_ROUTER_ALLOW_PUBLIC_GATEWAYS', 'AI_ACADEMIC_ALLOWLIST', 'AI_ACADEMIC_ALLOWLIST_STRICT', 'AI_VERIFIER_PREFERRED', 'AI_VERIFIER_STRICT', 'AI_STICKY_ON_SUCCESS', 'AI_ROUTER_COOLDOWN_MINUTES', 'AI_PROVIDER_FALLBACK_ORDER', 'AI_PROVIDER_FALLBACK_ORDER_ENABLED',
     AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_MODE_CONFIG_KEY, ...AUTO_PURPOSES.map((purpose) => autoRankingKey(purpose)), AI_AUTO_RANKING_ASR_KEY,
@@ -1274,9 +1283,9 @@ async function settings() {
     'CLOUDFLARE_API_KEY', 'CLOUDFLARE_API_KEYS', 'CLOUDFLARE_TEXT_MODEL', 'CLOUDFLARE_BASE_URL',
     'APINEX_API_KEY', 'APINEX_API_KEYS', 'APINEX_TEXT_MODEL', 'APINEX_BASE_URL',
     'OXION_API_KEY', 'OXION_API_KEYS', 'OXION_TEXT_MODEL', 'OXION_BASE_URL',
-  ])
+  ], preserveDbError)
   const customProviders = parseCustomTextAiProviders(rows[CUSTOM_AI_PROVIDERS_SETTING])
-  const customKeyRows = await readSettings(customProviders.map((entry) => customTextAiKeySetting(entry.id)))
+  const customKeyRows = await readSettings(customProviders.map((entry) => customTextAiKeySetting(entry.id)), preserveDbError)
   const customProviderKeys: Record<string, string[]> = Object.fromEntries(customProviders.map((entry) => [
     entry.id, parseKeys(customKeyRows[customTextAiKeySetting(entry.id)]),
   ]))
@@ -2375,10 +2384,10 @@ function freeModelsPersistentCacheMs(provider: ConcreteProvider): number {
 // no-balance. When every key is cooling, the first key is used anyway
 // (discovery is best-effort and the static list covers a failure), mirroring
 // candidateKeys' fallback.
-async function discoveryKey(provider: ConcreteProvider, s: Settings): Promise<string> {
+async function discoveryKey(provider: ConcreteProvider, s: Settings, preserveDbError = false): Promise<string> {
   const keys = providerKeys(s, provider)
   if (keys.length <= 1) return keys[0] || ''
-  const persistent = await loadPersistentCooldowns()
+  const persistent = await loadPersistentCooldowns(preserveDbError)
   for (let index = 0; index < keys.length; index++) {
     const key = keys[index]
     if (activeMemoryCooldown(provider, key)) continue
@@ -2397,9 +2406,9 @@ async function discoveryKey(provider: ConcreteProvider, s: Settings): Promise<st
   return keys[0]
 }
 
-async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { forceRefresh?: boolean; observe?: AutoCatalogObserver }): Promise<string[]> {
+async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { forceRefresh?: boolean; observe?: AutoCatalogObserver; preserveDbError?: boolean }): Promise<string[]> {
   const baseUrl = baseFor(s, provider)
-  const key = await discoveryKey(provider, s)
+  const key = await discoveryKey(provider, s, opts?.preserveDbError)
   const cacheKey = cacheKeyForFreeModels(provider, baseUrl, key)
   const now = Date.now()
   const cached = freeModelsCache.get(cacheKey)
@@ -2430,8 +2439,11 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
         return models
       }
     }
-  } catch {
-    // Persistent model discovery cache is best-effort.
+  } catch (error) {
+    // A checkpointed job must not lose its reconciliation baseline to a
+    // classified connection error and call that a failed discovery.
+    rethrowDbConnectionIfPreserved(error, opts?.preserveDbError === true)
+    // Otherwise the persistent model discovery cache is best-effort.
   }
 
   let models: string[] = []
@@ -2549,16 +2561,16 @@ export interface DiscoveryRefreshResult {
   retired?: string[]
   renamed?: Record<string, string>
 }
-export async function refreshDiscoveryForProvider(providerValue: unknown, forAutoRanking = false): Promise<DiscoveryRefreshResult> {
+export async function refreshDiscoveryForProvider(providerValue: unknown, forAutoRanking = false, preserveDbError = false): Promise<DiscoveryRefreshResult> {
   const provider = normalizeProvider(providerValue)
   if (provider === 'AUTO') throw new Error('INVALID_DISCOVERY_PROVIDER')
   const concrete = provider as ConcreteProvider
   if (isCustomTextAiProviderId(concrete)) {
-    const catalog = await refreshCustomTextAiFreeModels(concrete)
+    const catalog = await refreshCustomTextAiFreeModels(concrete, preserveDbError)
     return { provider: concrete, models: catalog.models, discoveryOk: catalog.discoveredCount > 0, sourceCount: catalog.discoveredCount }
   }
-  const s = await settings()
-  const key = await discoveryKey(concrete, s)
+  const s = await settings(preserveDbError)
+  const key = await discoveryKey(concrete, s, preserveDbError)
   const cacheKey = cacheKeyForFreeModels(concrete, baseFor(s, concrete), key)
   freeModelsCache.delete(cacheKey)
   // The persistent row is NOT deleted: liveFreeModels reads it as the
@@ -2581,7 +2593,7 @@ export async function refreshDiscoveryForProvider(providerValue: unknown, forAut
       (concrete === 'OPENAI_COMPAT' && s.autoCompatTier?.toUpperCase() === 'FREE')
     if (accountFree || capability.costTier === 'free') extra.set(id, capability)
   } : undefined
-  const models = await liveFreeModels(concrete, s, { forceRefresh: true, observe })
+  const models = await liveFreeModels(concrete, s, { forceRefresh: true, observe, preserveDbError })
   const entry = freeModelsCache.get(cacheKey)
   for (const model of models) extra.delete(model)
   return {
@@ -2645,8 +2657,8 @@ function modelCapabilitiesFor(provider: ConcreteProvider, s: Settings, model: st
 
 // Called immediately after background discovery, on the same worker.
 // Exposes only catalog metadata, never keys or user-selected model values.
-export async function textAiAutoCapabilitiesForProvider(providerValue: string): Promise<Record<string, ModelCapability>> {
-  const s = await settings()
+export async function textAiAutoCapabilitiesForProvider(providerValue: string, preserveDbError = false): Promise<Record<string, ModelCapability>> {
+  const s = await settings(preserveDbError)
   const provider = normalizeProvider(providerValue)
   if (provider === 'AUTO') return {}
   return { ...(freeModelDiscoveryEntry(provider, s)?.capabilities || {}) }
@@ -3167,23 +3179,23 @@ export function forgetCustomTextAiProviderRuntimeState(providerId: string): void
   recentAttempts = recentAttempts.filter((entry) => entry.provider !== providerId)
 }
 
-export async function refreshCustomTextAiFreeModels(providerId: string): Promise<{ provider: string; models: string[]; discoveredCount: number; staticCount: number; message: string }> {
+export async function refreshCustomTextAiFreeModels(providerId: string, preserveDbError = false): Promise<{ provider: string; models: string[]; discoveredCount: number; staticCount: number; message: string }> {
   if (!isCustomTextAiProviderId(providerId)) throw new Error('INVALID_CUSTOM_PROVIDER_ID')
-  const s = await settings()
+  const s = await settings(preserveDbError)
   const config = s.customProviders.find((entry) => entry.id === providerId)
   if (!config) throw new Error('CUSTOM_PROVIDER_NOT_FOUND')
   if (!config.enabled) throw new Error('CUSTOM_PROVIDER_DISABLED')
-  const key = await discoveryKey(providerId, s)
+  const key = await discoveryKey(providerId, s, preserveDbError)
   const cacheKey = cacheKeyForFreeModels(providerId, config.baseUrl, key)
   freeModelsCache.delete(cacheKey)
   // The persistent row stays: it is the reconciliation baseline. Only the
   // in-memory entry is evicted; the force flag below skips the fresh
   // persistent early return so the fetch below is a real refresh.
-  return textAiFreeModelsForProvider(providerId, { forceRefresh: true })
+  return textAiFreeModelsForProvider(providerId, { forceRefresh: true, preserveDbError })
 }
 
-export async function textAiFreeModelsForProvider(providerValue: unknown, opts?: { forceRefresh?: boolean }): Promise<{ provider: string; models: string[]; discoveredCount: number; staticCount: number; message: string }> {
-  const s = await settings()
+export async function textAiFreeModelsForProvider(providerValue: unknown, opts?: { forceRefresh?: boolean; preserveDbError?: boolean }): Promise<{ provider: string; models: string[]; discoveredCount: number; staticCount: number; message: string }> {
+  const s = await settings(opts?.preserveDbError)
   const provider = normalizeProvider(providerValue)
   if (provider === 'AUTO') {
     const providers = providerOrder(s)
@@ -3203,7 +3215,7 @@ export async function textAiFreeModelsForProvider(providerValue: unknown, opts?:
     return { provider: concrete, models: [], discoveredCount: 0, staticCount: 0, message: 'المزوّد غير مفعل أو غير موجود.' }
   }
   const staticDefaults = staticTextModelsForProvider(concrete, s)
-  const discoveredRaw = discoveryAdapterFor(concrete)?.kind === 'static' ? [] : await liveFreeModels(concrete, s, opts?.forceRefresh ? { forceRefresh: true } : undefined)
+  const discoveredRaw = discoveryAdapterFor(concrete)?.kind === 'static' ? [] : await liveFreeModels(concrete, s, { ...(opts?.forceRefresh ? { forceRefresh: true } : {}), preserveDbError: opts?.preserveDbError })
   const nvidiaCompat = concrete === 'OPENAI_COMPAT' && isNvidiaOpenAiCompatibleBaseUrl(s.openaiCompatBaseUrl)
   const nvidiaDiscovered = nvidiaCompat && nvidiaDiscoverySucceeded(s)
   const alborihiDiscovered = concrete === 'ALBORIHI' && freeModelDiscoveryEntry(concrete, s)?.discoveryOk === true && discoveredRaw.length > 0
@@ -4330,7 +4342,7 @@ async function resolveUsableStickyModel(args: {
   if (isPersistentNoBalance(args.persistentCooldowns, sticky.provider, keyIndex, sticky.key)) return { sticky: null, deleteSticky: true }
   if (activeMemoryCooldown(sticky.provider, sticky.key) || activeMemoryModelCooldown(sticky.provider, sticky.key, sticky.model)) return { sticky: null, deleteSticky: false }
   if (persistentKeyCooldown(args.persistentCooldowns, sticky.provider, keyIndex, sticky.key) || persistentModelCooldown(args.persistentCooldowns, sticky.provider, keyIndex, sticky.model, sticky.key)) return { sticky: null, deleteSticky: false }
-  if (sticky.provider === 'OPENAI_COMPAT' && args.s.openaiCompatTier === 'PAID' && !(await paidBudgetAvailable(args.s, args.estimatedPaidCost))) return { sticky: null, deleteSticky: true }
+  if (sticky.provider === 'OPENAI_COMPAT' && args.s.openaiCompatTier === 'PAID' && !(await paidBudgetAvailable(args.s, args.estimatedPaidCost, false, args.opts.preserveDbSettingsConnectionError))) return { sticky: null, deleteSticky: true }
 
   const providerPreferredModels = args.preferredModels.filter((item) => item.provider === sticky.provider).map((item) => item.model)
   const fallbackModels = args.autoOverride || (args.verifierCall && args.s.verifierStrict) ? [] : await modelFallbacks(args.s, sticky.provider, args.taskLevel, args.exploreModels, args.opts.purpose)
@@ -4384,7 +4396,7 @@ function estimatedPaidCostUsd(opts: TextAiCallOpts): number {
   return Math.max(0.002, ((approxInput + approxOutput) / 1000) * 0.01)
 }
 
-async function paidBudgetAvailable(s: Settings, estimatedCost: number, autoPaid = false): Promise<boolean> {
+async function paidBudgetAvailable(s: Settings, estimatedCost: number, autoPaid = false, preserveDbError = false): Promise<boolean> {
   if (s.paidUsageMode === 'off') return false
   if (!autoPaid && s.openaiCompatTier !== 'PAID') return true
   const dayKey = `AI_PAID_SPEND:DAY:${utcDateKey()}`
@@ -4396,15 +4408,22 @@ async function paidBudgetAvailable(s: Settings, estimatedCost: number, autoPaid 
     if (s.paidDailyLimitUsd > 0 && day + estimatedCost > s.paidDailyLimitUsd) return false
     if (s.paidMonthlyLimitUsd > 0 && month + estimatedCost > s.paidMonthlyLimitUsd) return false
     return true
-  } catch {
+  } catch (error) {
+    rethrowDbConnectionIfPreserved(error, preserveDbError)
     return false
+  }
+}
+
+class PaidReservationInterrupted extends Error {
+  constructor(readonly dbError: unknown) {
+    super('AI_PAID_RESERVATION_INTERRUPTED')
   }
 }
 
 // One transaction takes day then month in fixed order. PostgreSQL evaluates
 // the conflict predicate against the locked row, including concurrent commits.
 // Never hold a transaction open while waiting for the provider.
-async function adjustPaidSpend(s: Settings, date: string, amount: number): Promise<boolean> {
+async function adjustPaidSpend(s: Settings, date: string, amount: number, preserveDbError = false): Promise<boolean> {
   const counters: [string, number][] = [
     [`AI_PAID_SPEND:DAY:${date}`, s.paidDailyLimitUsd],
     [`AI_PAID_SPEND:MONTH:${date.slice(0, 7)}`, s.paidMonthlyLimitUsd],
@@ -4451,14 +4470,22 @@ async function adjustPaidSpend(s: Settings, date: string, amount: number): Promi
       }
     })
     return true
-  } catch { return false }
+  } catch (error) {
+    // No provider request has been issued for THIS reservation, although
+    // a JSON-repair caller already completed (and was charged for) its
+    // first call. A lost commit acknowledgement is not evidence that the
+    // counters are zero, so never compensate or replay it here: the
+    // checkpoint resumes later and may repeat the work from its save point.
+    if (preserveDbError && dbConnectionErrorCode(error)) throw new PaidReservationInterrupted(error)
+    return false
+  }
 }
 
 async function callWithBudget(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean) {
   if (!paid) return callProvider(provider, s, key, model, opts)
   const date = utcDateKey()
   const amount = estimatedPaidCostUsd(opts)
-  if (s.paidUsageMode === 'off' || !Number.isFinite(amount) || !(await adjustPaidSpend(s, date, amount))) return null
+  if (s.paidUsageMode === 'off' || !Number.isFinite(amount) || !(await adjustPaidSpend(s, date, amount, opts.preserveDbSettingsConnectionError === true))) return null
   try {
     return await callProvider(provider, s, key, model, opts)
   } catch (error) {
@@ -4475,12 +4502,18 @@ function rateWindowStart(window: 'rpm' | 'rpd') {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
 }
 
-async function keyRateRetryAt(provider: ConcreteProvider, key: string): Promise<number | null> {
+async function keyRateRetryAt(provider: ConcreteProvider, key: string, preserveDbError = false): Promise<number | null> {
+  if (!hasDatabaseUrl()) return null
+  const settingKey = `AI_KEY_LIMIT:${provider}`
+  let raw: string
   try {
-    if (!hasDatabaseUrl()) return null
-    const settingKey = `AI_KEY_LIMIT:${provider}`
-    const raw = (await settingStore().read([settingKey]))[settingKey]
-    if (!raw) return null
+    raw = (await settingStore().read([settingKey]))[settingKey]
+  } catch (error) {
+    rethrowDbConnectionIfPreserved(error, preserveDbError)
+    return null
+  }
+  if (!raw) return null
+  try {
     const limits = JSON.parse(raw)
     const hash = keyHashForRateLimit(key)
     for (const window of ['rpm', 'rpd'] as const) {
@@ -4503,13 +4536,19 @@ async function keyRateRetryAt(provider: ConcreteProvider, key: string): Promise<
           const used = await db.keyRateWindow.findUnique({
             where: { keyHash_window_windowStart: { keyHash: hash, window: 'rpd', windowStart: day } },
             select: { count: true },
-          }).catch(() => null)
+          }).catch(error => {
+            rethrowDbConnectionIfPreserved(error, preserveDbError)
+            return null
+          })
           if ((used?.count || 0) >= daily) return day.getTime() + 86_400_000
         }
         return windowStart.getTime() + 60_000
       }
     }
-  } catch {
+  } catch (error) {
+    // Stop before contacting the provider. An increment may have committed
+    // before the disconnect; do not replay or compensate it in this request.
+    rethrowDbConnectionIfPreserved(error, preserveDbError)
     return null
   }
   return null
@@ -4526,6 +4565,7 @@ async function buildAutoNoModelError(args: {
   bootstrap: AutoNoModelBootstrapSummary | null
   configuredProviders: string[]
   rankingUsed: AutoCandidate[]
+  preserveDbError?: boolean
 }): Promise<AutoNoModelError> {
   const purpose = String(args.purpose || 'CHAT').toUpperCase()
   const pendingKey = noModelPendingKey(purpose)
@@ -4547,9 +4587,11 @@ async function buildAutoNoModelError(args: {
     const results = Object.values(lastRefresh.results || {})
     lastRefreshAllFailed = results.length > 0 && results.every((result) => result.discoveryOk === false)
     previousEvent = parseNoModelPendingEvent(rows[pendingKey] || '')
-  } catch {
-    // Reads are best-effort: classification falls back to the bootstrap
-    // + ranking evidence already in hand.
+  } catch (error) {
+    // A classified connection error is not evidence that no model exists.
+    rethrowDbConnectionIfPreserved(error, args.preserveDbError === true)
+    // Other reads are best-effort: classification falls back to the
+    // bootstrap + ranking evidence already in hand.
   }
   const classification = classifyAutoNoModel({
     bootstrap: args.bootstrap,
@@ -4612,7 +4654,8 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   const attachments = normalizedAttachments(opts)
   const visionCall = attachments.length > 0
   const effectiveOpts = visionCall ? { ...opts, attachments, purpose: opts.purpose || 'VISION', deadlineMs: opts.deadlineMs || Date.now() + VISION_ATTEMPT_TIMEOUT_MS } : opts
-  const baseSettings = await settings()
+  const preserveDbError = effectiveOpts.preserveDbSettingsConnectionError === true
+  const baseSettings = await settings(preserveDbError)
   let taskSettings = baseSettings
   const taskPurpose = effectiveOpts.purpose || 'CHAT'
   // Decision 3 (Haris 2026-11-24): the bootstrap result is evidence for
@@ -4633,7 +4676,8 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       bootstrapOutcome = await autoRefresh.bootstrapAutoRankingsForTask({
         store: settingStore(),
         providers,
-        capabilitiesForProvider: textAiAutoCapabilitiesForProvider,
+        capabilitiesForProvider: (provider: string) => textAiAutoCapabilitiesForProvider(provider, preserveDbError),
+        preserveDbConnectionError: preserveDbError,
         timeBudgetMs: 10_000,
       })
       const key = autoRankingKey(taskPurpose)
@@ -4643,7 +4687,8 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         ...baseSettings,
         autoRankings: { ...baseSettings.autoRankings, [taskPurpose]: ranked },
       }
-    } catch {
+    } catch (error) {
+      rethrowDbConnectionIfPreserved(error, preserveDbError)
       // Discovery or its DB claim is unavailable: the last stored
       // ranking stays in place and the choke point below classifies the
       // outcome from the stored evidence instead of silently falling
@@ -4710,6 +4755,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       bootstrap: bootstrapOutcome,
       configuredProviders: bootstrapConfiguredProviders,
       rankingUsed: s.autoRankings[effectiveOpts.purpose || 'CHAT'] || [],
+      preserveDbError,
     })
   }
   const waiting: Readiness[] = []
@@ -4899,7 +4945,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     // must mean zero provider calls, and spend is reserved before calling.
     const paidCall = autoPaid || (provider === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID')
     if (paidCall) {
-      if (paidAvailable == null) paidAvailable = await paidBudgetAvailable(s, estimatedPaidCost, autoPaid)
+      if (paidAvailable == null) paidAvailable = await paidBudgetAvailable(s, estimatedPaidCost, autoPaid, preserveDbError)
       if (!paidAvailable) {
         noteNoCandidate(provider, modelFor(s, provider), 'NO_BALANCE')
         continue
@@ -5009,7 +5055,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           noteSkip(provider, model, 'COOLDOWN_MODEL')
           continue
         }
-        const retryAt = await keyRateRetryAt(provider, currentKey)
+        const retryAt = await keyRateRetryAt(provider, currentKey, preserveDbError)
         if (retryAt != null) {
           // This key has no slot until the next UTC window. Still try its
           // siblings before reporting a wait for the whole task.
@@ -5069,6 +5115,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           logRouterSummary(attempts, true)
           return text
         } catch (e: any) {
+          if (e instanceof PaidReservationInterrupted) throw e.dbError
           const at = new Date().toISOString()
           const ms = Date.now() - started
           const rawError = String(e?.message || e)
