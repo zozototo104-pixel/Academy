@@ -7,8 +7,10 @@ import {
   CAMPUS_STAFF,
   DOOR_CENTRES,
   PLAYER_SPAWN,
+  hasLineOfSight,
   isBlocked,
   nearestStaff,
+  resolveCamera,
   roomAt,
   stepPosition,
   type Vec2,
@@ -84,12 +86,12 @@ describe("campus rooms and interaction", () => {
     // A standing point in front of each desk/office, inside talk range.
     const standingPoints: Record<string, Vec2> = {
       reception: { x: 0, z: 6.2 },
-      "admissions-officer": { x: 13.4, z: -8.4 },
-      "finance-scholarships": { x: 16.6, z: -8.4 },
-      "academic-supervisor": { x: 2.2, z: -3.4 },
-      "exams-appeals": { x: 7.8, z: -3.4 },
-      administration: { x: -5, z: -8.7 },
-      support: { x: -15, z: -3.4 },
+      "admissions-officer": { x: 12.6, z: -9.8 },
+      "finance-scholarships": { x: 17.4, z: -9.8 },
+      "academic-supervisor": { x: 3.5, z: -5.8 },
+      "exams-appeals": { x: 6.5, z: -5.8 },
+      administration: { x: -5, z: -9.9 },
+      support: { x: -13.2, z: -6.8 },
     };
     for (const person of CAMPUS_STAFF) {
       const point = standingPoints[person.id];
@@ -118,6 +120,45 @@ describe("campus rooms and interaction", () => {
     const supervisor = CAMPUS_STAFF.find((p) => p.id === "academic-supervisor")!;
     const semester = supervisor.topics.find((t) => t.id === "semester-two")!;
     expect(semester.answer).toContain("غير مرفوعة أو غير معتمدة");
+  });
+});
+
+describe("campus camera and talk boundaries", () => {
+  test("quick access puts the camera inside the same room, not behind a wall", () => {
+    for (const room of CAMPUS_ROOMS) {
+      const distance = room.id === "lobby" ? 4.15 : 3.65;
+      const eye = resolveCamera(room.arrival, { x: room.arrival.x + 0.45, z: room.arrival.z + distance });
+      expect(roomAt(eye)).toBe(room.id);
+      expect(hasLineOfSight(room.arrival, eye)).toBe(true);
+    }
+  });
+
+  test("the camera collides with partitions, room walls, feature wall and outer walls", () => {
+    // North of the z=-2 partition, eye wanted in the lobby: pulled inside.
+    expect(resolveCamera({ x: 0, z: -3 }, { x: 0, z: 3 }).z).toBeLessThan(-2.16);
+    // A real door gap stays passable.
+    expect(resolveCamera({ x: 5, z: -3 }, { x: 5.2, z: 1 }).z).toBe(1);
+    // Vertical room wall at x=10, feature wall, and the outer glass.
+    expect(resolveCamera({ x: 8, z: -7 }, { x: 14, z: -7 }).x).toBeLessThan(9.84);
+    expect(resolveCamera({ x: 0, z: 2.2 }, { x: 0, z: -2 }).z).toBeGreaterThan(1.2);
+    expect(resolveCamera({ x: 0, z: 10 }, { x: 0, z: 20 }).z).toBeLessThanOrEqual(12.8);
+    expect(resolveCamera({ x: -18, z: -7 }, { x: -26, z: -7 }).x).toBeGreaterThanOrEqual(-19.7);
+  });
+
+  test("no desk talks through a wall or from another room", () => {
+    // Corridor, in range of the exams desk through the partition.
+    expect(nearestStaff({ x: 6.5, z: -1.2 })).toBeNull();
+    // Admissions side of the x=10 wall, supervisor on the other side.
+    expect(nearestStaff({ x: 10.6, z: -7.3 })).toBeNull();
+    expect(hasLineOfSight({ x: 6.5, z: -1.2 }, { x: 6.5, z: -7.1 })).toBe(false);
+    expect(hasLineOfSight({ x: 5, z: -1.2 }, { x: 5, z: -4 })).toBe(true);
+  });
+
+  test("visible centre furniture is solid", () => {
+    for (const point of [
+      { x: 15, z: -8.5 }, { x: -5, z: -8.6 }, { x: -15.4, z: -9.6 },
+      { x: 2.45, z: 7.7 }, { x: 12.6, z: -11.2 }, { x: 18.9, z: -4.9 },
+    ]) expect(isBlocked(point)).toBe(true);
   });
 });
 
@@ -153,6 +194,34 @@ describe("campus assets", () => {
     // Rigged people with a real walk clip, and a fallback if a file fails.
     expect(scene).toContain('"Walk"');
     expect(scene).toContain("fallbackPerson");
+  });
+
+  test("every character GLB really carries idle, walk and talk clips", () => {
+    for (const name of ["man-suit", "woman-suit", "man-casual", "man-elder"]) {
+      const file = readFileSync(join(root, "public/campus/models", `${name}.glb`));
+      const jsonLength = file.readUInt32LE(12);
+      const gltf = JSON.parse(file.subarray(20, 20 + jsonLength).toString("utf8"));
+      const clips = (gltf.animations ?? []).map((a: { name: string }) => a.name);
+      expect(clips).toContain("Idle");
+      expect(clips).toContain("Walk");
+      expect(clips).toContain("Talk with gestures");
+      expect(gltf.skins?.length).toBeGreaterThan(0);
+    }
+  });
+
+  test("campus tests are wired into the CI regression script", () => {
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    expect(pkg.scripts["test:campus"]).toContain("tests/campus/campus.test.ts");
+    expect(pkg.scripts["test:audit-regressions"]).toContain("test:campus");
+  });
+
+  test("screens cannot imply live state and the garden is a documented photograph", () => {
+    expect(scene).toContain("معاينة تجريبية");
+    expect(scene).toContain("غير متصل ببيانات المنصة بعد");
+    const assets = readFileSync(join(root, "public/campus/ASSETS.md"), "utf8");
+    expect(assets).toContain("Ninomaru Teien");
+    expect(assets).toContain("CMU Graphics Lab");
+    expect(assets).toContain("may not be resold");
   });
 
   test("the colonnade columns are solid and the doors stay walkable", () => {

@@ -16,6 +16,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
   CAMPUS_ROOMS,
   CAMPUS_STAFF,
@@ -23,6 +24,7 @@ import {
   PLAYER_SPAWN,
   WALL_COLLIDERS,
   nearestStaff,
+  resolveCamera,
   roomAt,
   stepPosition,
   type CampusRoomId,
@@ -35,7 +37,9 @@ export interface CampusSceneApi {
   setOverview(overview: boolean): void;
   setNight(night: boolean): void;
   teleport(room: CampusRoomId): void;
-  /** Resolves when every model has loaded or fallen back. */
+  /** Resolves after every texture and model is in and the first
+   * real frame has been rendered. The page keeps its loading screen
+   * up until then, so no placeholder figure is ever shown. */
   whenReady: Promise<void>;
   dispose(): void;
 }
@@ -43,6 +47,8 @@ export interface CampusSceneApi {
 interface Callbacks {
   onNear(staffId: string | null): void;
   onRoom(room: CampusRoomId | "corridor"): void;
+  /** 0..1 across every texture and model the first frame needs. */
+  onProgress?(fraction: number): void;
 }
 
 export interface CampusSceneOptions {
@@ -137,7 +143,7 @@ function slatTexture(): THREE.CanvasTexture {
 
 /** Small engraved brass-on-navy plaque, the size a real office would hang. */
 function plaqueTexture(text: string): THREE.CanvasTexture {
-  return canvasTexture(640, 128, (ctx, w, h) => {
+  return canvasTexture(1024, 176, (ctx, w, h) => {
     const g = ctx.createLinearGradient(0, 0, 0, h);
     g.addColorStop(0, "#243354");
     g.addColorStop(0.5, "#18243f");
@@ -150,75 +156,55 @@ function plaqueTexture(text: string): THREE.CanvasTexture {
     ctx.strokeStyle = "rgba(195,160,97,.45)";
     ctx.lineWidth = 1;
     ctx.strokeRect(14, 14, w - 28, h - 28);
-    ctx.fillStyle = "#e3c98f";
-    ctx.font = "700 52px Cairo, Tajawal, sans-serif";
+    ctx.fillStyle = "#ecd7a4";
+    let size = 92;
+    ctx.font = `800 ${size}px Cairo, Tajawal, sans-serif`;
+    while (ctx.measureText(text).width > w - 90 && size > 34) {
+      size -= 4;
+      ctx.font = `800 ${size}px Cairo, Tajawal, sans-serif`;
+    }
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(text, w / 2, h / 2 + 3);
   });
 }
 
-/** A believable desk screen: window chrome, sidebar, rows and a chart. */
+/**
+ * A desk screen that cannot be mistaken for live platform state: the desk's
+ * name, neutral placeholder rows and a plain "معاينة تجريبية" label. No
+ * chart, no numbers, no status colours implying a real system is running.
+ */
 function screenTexture(title: string, accent = "#2e7fa8"): THREE.CanvasTexture {
   return canvasTexture(640, 400, (ctx, w, h) => {
     ctx.fillStyle = "#0e1728";
     ctx.fillRect(0, 0, w, h);
     ctx.fillStyle = "#16233c";
     ctx.fillRect(0, 0, w, 44);
-    for (const [i, c] of ["#e0655a", "#e0b45a", "#5ab87a"].entries()) {
-      ctx.fillStyle = c;
-      ctx.beginPath(); ctx.arc(24 + i * 22, 22, 6, 0, Math.PI * 2); ctx.fill();
-    }
-    ctx.fillStyle = "#101c30";
-    ctx.fillRect(w - 132, 44, 132, h - 44);
+    ctx.fillStyle = accent;
+    ctx.beginPath(); ctx.roundRect(w - 210, 10, 186, 26, 13); ctx.fill();
+    ctx.fillStyle = "#f2f7fc";
+    ctx.font = "800 19px Cairo, Tajawal, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("معاينة تجريبية", w - 117, 24);
+    ctx.fillStyle = "#eef4fb";
+    ctx.font = "800 40px Cairo, Tajawal, sans-serif";
+    ctx.textAlign = "right";
+    ctx.fillText(title, w - 36, 102);
+    ctx.fillStyle = "rgba(180,205,235,.55)";
+    ctx.font = "600 21px Cairo, Tajawal, sans-serif";
+    ctx.fillText("غير متصل ببيانات المنصة بعد", w - 36, 142);
     let seed = title.length * 131 + 7;
     const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    for (let i = 0; i < 7; i++) {
-      ctx.fillStyle = i === 1 ? accent : "rgba(180,205,235,.28)";
-      ctx.beginPath();
-      ctx.roundRect(w - 112, 76 + i * 42, 78 - rnd() * 22, 12, 6);
-      ctx.fill();
-      ctx.fillStyle = i === 1 ? "#cfe8f5" : "rgba(180,205,235,.4)";
-      ctx.beginPath(); ctx.arc(w - 22, 82 + i * 42, 6, 0, Math.PI * 2); ctx.fill();
-    }
-    ctx.fillStyle = "#eef4fb";
-    ctx.font = "800 34px Cairo, Tajawal, sans-serif";
-    ctx.textAlign = "right";
-    ctx.fillText(title, w - 156, 92);
-    for (let i = 0; i < 3; i++) {
-      const x = 28 + i * 158;
-      ctx.fillStyle = "#182842";
-      ctx.beginPath(); ctx.roundRect(x, 116, 142, 84, 10); ctx.fill();
+    for (let i = 0; i < 4; i++) {
+      const y = 182 + i * 50;
+      ctx.fillStyle = "#16233c";
+      ctx.beginPath(); ctx.roundRect(32, y, w - 64, 38, 9); ctx.fill();
       ctx.fillStyle = accent;
-      ctx.beginPath(); ctx.roundRect(x + 88, 132, 38, 10, 5); ctx.fill();
-      ctx.fillStyle = "rgba(210,230,250,.85)";
-      ctx.beginPath(); ctx.roundRect(x + 62, 156, 64, 18, 6); ctx.fill();
-      ctx.fillStyle = "rgba(160,190,225,.35)";
-      ctx.beginPath(); ctx.roundRect(x + 18, 182, 108, 8, 4); ctx.fill();
+      ctx.beginPath(); ctx.arc(w - 62, y + 19, 8, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "rgba(190,214,240,.4)";
+      ctx.beginPath(); ctx.roundRect(w - 92 - (240 + rnd() * 180), y + 13, 240 + rnd() * 180, 12, 6); ctx.fill();
     }
-    ctx.fillStyle = "#142238";
-    ctx.beginPath(); ctx.roundRect(28, 220, 458, 150, 10); ctx.fill();
-    ctx.strokeStyle = "rgba(140,175,220,.16)";
-    for (let i = 1; i < 4; i++) {
-      ctx.beginPath(); ctx.moveTo(44, 220 + i * 37); ctx.lineTo(470, 220 + i * 37); ctx.stroke();
-    }
-    const grad = ctx.createLinearGradient(0, 240, 0, 370);
-    grad.addColorStop(0, "rgba(64,160,205,.55)");
-    grad.addColorStop(1, "rgba(64,160,205,.02)");
-    ctx.beginPath();
-    const pts: Array<[number, number]> = [];
-    for (let i = 0; i <= 10; i++) pts.push([48 + i * 42, 348 - rnd() * 74 - i * 4]);
-    ctx.moveTo(pts[0][0], 368);
-    pts.forEach(([x, y]) => ctx.lineTo(x, y));
-    ctx.lineTo(468, 368);
-    ctx.closePath();
-    ctx.fillStyle = grad;
-    ctx.fill();
-    ctx.strokeStyle = "#5fc3e8";
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    pts.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
-    ctx.stroke();
   });
 }
 
@@ -435,7 +421,8 @@ export function createCampusScene(
   const base = options.assetBase ?? "/campus";
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
   const small = Math.min(window.innerWidth, window.innerHeight) < 640;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, small ? 1.75 : 2));
+  let pixelRatio = Math.min(window.devicePixelRatio || 1, small ? 1.5 : 1.75);
+  renderer.setPixelRatio(pixelRatio);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -462,18 +449,42 @@ export function createCampusScene(
   sun.shadow.bias = -0.00035;
   sun.shadow.normalBias = 0.02;
   scene.add(sun);
-  const warmLights: THREE.PointLight[] = [];
-  for (const [x, z, i] of [[0, 6.5, 34], [15, -7.5, 20], [5, -7.5, 20], [-5, -7.5, 20], [-15, -7.5, 16]] as const) {
-    const p = new THREE.PointLight("#ffdfae", i, 13, 1.9);
-    p.position.set(x, 3.1, z);
-    scene.add(p);
-    warmLights.push(p);
-  }
+  // Two warm interior lights, not five: the lobby chandelier and one room
+  // light that moves to the room the visitor is in. Every extra point light
+  // is paid per fragment on a phone.
+  const lobbyLight = new THREE.PointLight("#ffdfae", 30, 14, 1.9);
+  lobbyLight.position.set(0, 3.1, 6.5);
+  const roomLight = new THREE.PointLight("#ffdfae", 22, 13, 1.9);
+  roomLight.position.set(0, 3.1, -0.5);
+  scene.add(lobbyLight, roomLight);
+  const warmLights = [lobbyLight, roomLight];
+  const ROOM_LIGHT_AT: Record<string, [number, number]> = {
+    lobby: [0, -0.5], corridor: [0, -0.5], admissions: [15, -8.5],
+    supervisors: [5, -8.5], administration: [-5, -8.5], support: [-15, -8.5],
+  };
 
   /* Scanned CC0 materials (public/campus/ASSETS.md) */
   const texLoader = new THREE.TextureLoader();
+  /* Every file the first frame needs is tracked, so the loading screen is
+     real: it lifts only when textures, people and furniture are all in. */
+  const assetPromises: Promise<void>[] = [];
+  let assetsDone = 0;
+  const trackAsset = (promise: Promise<unknown>) => {
+    assetPromises.push(promise.then(() => {
+      assetsDone += 1;
+      callbacks.onProgress?.(Math.min(1, assetsDone / Math.max(1, assetPromises.length)));
+    }, () => {
+      assetsDone += 1;
+      callbacks.onProgress?.(Math.min(1, assetsDone / Math.max(1, assetPromises.length)));
+    }));
+  };
+  const loadTextureFile = (url: string) => {
+    let done!: () => void;
+    trackAsset(new Promise<void>((resolve) => { done = resolve; }));
+    return texLoader.load(url, () => done(), undefined, () => done());
+  };
   const rawTex = (name: string, srgb = true) => {
-    const t = texLoader.load(`${base}/tex/${name}.webp`);
+    const t = loadTextureFile(`${base}/tex/${name}.webp`);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.anisotropy = 8;
     if (srgb) t.colorSpace = THREE.SRGBColorSpace;
@@ -493,7 +504,7 @@ export function createCampusScene(
     // textures are loaded again per repeat (the browser cache serves it);
     // canvas textures already have their image and clone safely.
     const c = t.userData.url
-      ? texLoader.load(t.userData.url as string)
+      ? loadTextureFile(t.userData.url as string)
       : t.clone();
     c.wrapS = c.wrapT = THREE.RepeatWrapping;
     c.anisotropy = 8;
@@ -531,16 +542,43 @@ export function createCampusScene(
     navy: mat(NAVY, 0.85),
     ivory: mat(IVORY, 0.8),
   };
+  /* Shared, never per-piece: one material is what lets the static merge
+     below turn hundreds of lamps, curtains and bulbs into single draws. */
+  const SHARED = {
+    sconceShade: new THREE.MeshStandardMaterial({ color: "#f3e3c2", emissive: "#ffca7a", emissiveIntensity: 0.85, side: THREE.DoubleSide, roughness: 0.9 }),
+    floorShade: new THREE.MeshStandardMaterial({ color: "#f0dfbc", emissive: "#ffca7a", emissiveIntensity: 0.75, side: THREE.DoubleSide, roughness: 0.9 }),
+    deskShade: new THREE.MeshStandardMaterial({ color: "#24382e", emissive: "#ffca7a", emissiveIntensity: 0.35, side: THREE.DoubleSide, roughness: 0.5, metalness: 0.3 }),
+    bulb: new THREE.MeshBasicMaterial({ color: "#ffe2b0", toneMapped: false }),
+    cove: new THREE.MeshBasicMaterial({ color: "#ffd9a0", toneMapped: false }),
+    curtain: new THREE.MeshStandardMaterial({ map: scaled(sources.velvet, 2, 2), roughness: 0.97, side: THREE.DoubleSide }),
+    vase: new THREE.MeshStandardMaterial({ color: "#2c4a63", roughness: 0.18, metalness: 0.1, envMapIntensity: 1.2 }),
+    column: pbr(sources.marble, sources.marbleNor, 2.5, 1.6, 0.18),
+    deskInset: pbr(sources.leather, sources.leatherNor, 2, 1, 0.6, { color: "#5a6a5e" }),
+    stairRunner: pbr(sources.carpet, null, 1.5, 0.4, 0.98),
+  };
   const rugMat = (name: string) =>
     new THREE.MeshStandardMaterial({ map: rawTex(name), roughness: 0.98 });
-  const gardenDay = rawTex("garden");
-  const gardenNight = rawTex("garden-night");
-  const gardenMats: THREE.MeshBasicMaterial[] = [];
-  const gardenMat = () => {
-    const m = new THREE.MeshBasicMaterial({ map: gardenDay, toneMapped: false });
-    gardenMats.push(m);
+  /* One CC0 photograph (Poly Haven "Ninomaru Teien", Greg Zaal), cropped
+     differently per window; real terrace planters and balustrade stand in
+     front of the facade copy, so the garden has depth, not a painted board. */
+  const gardenMats: Array<{ mat: THREE.MeshBasicMaterial; day: THREE.Texture; night: THREE.Texture }> = [];
+  const gardenMat = (offset = 0, repeat = 1) => {
+    const make = (name: string) => {
+      const t = loadTextureFile(`${base}/tex/${name}.webp`);
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.anisotropy = 8;
+      t.colorSpace = THREE.SRGBColorSpace;
+      t.offset.x = offset;
+      t.repeat.x = repeat;
+      return t;
+    };
+    const day = make("garden");
+    const night = make("garden-night");
+    const m = new THREE.MeshBasicMaterial({ map: day, toneMapped: false });
+    gardenMats.push({ mat: m, day, night });
     return m;
   };
+  let gardenVariant = 0;
 
   const root = new THREE.Group();
   scene.add(root);
@@ -575,9 +613,10 @@ export function createCampusScene(
   floor(0, 7.7, 5.4, 3.4, rugMat("rug-navy"), 0.024);
   floor(12.6, 7.4, 7.4, 5.4, rugMat("rug-burgundy"), 0.024);
   floor(-11.4, 7.4, 6.6, 5.4, rugMat("rug-teal"), 0.024);
-  floor(15, -6.6, 5.2, 3.2, rugMat("rug-navy"), 0.03);
-  floor(5, -8.2, 7.0, 4.4, rugMat("rug-teal"), 0.03);
-  floor(-5, -8.6, 6.2, 4.2, rugMat("rug-burgundy"), 0.03);
+  floor(15, -8.6, 6.4, 5.6, rugMat("rug-teal"), 0.03);
+  floor(5, -9.0, 7.4, 5.2, rugMat("rug-navy"), 0.03);
+  floor(-5, -9.0, 6.6, 5.4, rugMat("rug-burgundy"), 0.03);
+  floor(-15, -8.4, 7.0, 5.6, rugMat("rug-navy"), 0.03);
 
   /* Wall dressing: skirting, chair rail, panel moulding, cornice */
   const dressWall = (
@@ -642,7 +681,7 @@ export function createCampusScene(
     cyl(g, 0, 0.1, 0.21, 0.055, 0.028, 0.07, brass(), 14);
     const shade = new THREE.Mesh(
       new THREE.CylinderGeometry(0.085, 0.125, 0.17, 20, 1, true),
-      new THREE.MeshStandardMaterial({ color: "#f3e3c2", emissive: "#ffca7a", emissiveIntensity: 0.85, side: THREE.DoubleSide, roughness: 0.9 }),
+      SHARED.sconceShade,
     );
     shade.position.set(0, 0.2, 0.21);
     g.add(shade);
@@ -676,9 +715,10 @@ export function createCampusScene(
     box(partitionGroup, x, 3.1, -2, 3.02, 0.1, 0.66, M.trim, 0, false);
     // Walnut transom panel above the opening, plaque centred on it
     box(partitionGroup, x, 2.7, -2, 2.24, 0.22, 0.1, M.walnutDark, 0, false);
-    const plaque = box(partitionGroup, x, 2.7, -1.92, 1.14, 0.21, 0.025, brass(), 0, false);
+    const plaque = box(partitionGroup, x, 2.7, -1.92, 1.86, 0.34, 0.025, brass(), 0, false);
     plaque.castShadow = false;
-    plane(partitionGroup, x, 2.7, -1.9, 1.09, 0.19, texMat(plaqueTexture(doorNames[i]), 0.4));
+    plane(partitionGroup, x, 2.7, -1.9, 1.8, 0.31, texMat(plaqueTexture(doorNames[i]), 0.4));
+    plane(partitionGroup, x, 2.7, -2.1, 1.8, 0.31, texMat(plaqueTexture(doorNames[i]), 0.4), Math.PI);
     doorLeaf(partitionGroup, x - 1.68, -2.42, 0.06);
     doorLeaf(partitionGroup, x + 1.68, -2.42, -0.06);
     sconce(partitionGroup, x - 1.72, 2.15, -1.8);
@@ -697,9 +737,7 @@ export function createCampusScene(
       pos.setX(i, px * (0.82 + 0.18 * ((h / 2 - py) / h)));
     }
     geo.computeVertexNormals();
-    const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
-      map: scaled(sources.velvet, 2, 2), roughness: 0.97, side: THREE.DoubleSide,
-    }));
+    const m = new THREE.Mesh(geo, SHARED.curtain);
     m.position.set(x, y, z);
     m.rotation.y = ry;
     m.castShadow = true;
@@ -717,7 +755,7 @@ export function createCampusScene(
     root.add(g);
     const cy = 0.42 + h / 2;
     box(g, 0, cy, -0.1, w + 0.24, h + 0.24, 0.1, M.stone, 0, false);
-    plane(g, 0, cy, -0.035, w, h, gardenMat());
+    plane(g, 0, cy, -0.035, w, h, gardenMat((gardenVariant++ * 0.17) % 0.8, 0.2));
     plane(g, 0, cy, 0.02, w, h, glassMat);
     for (const sx of [-w / 2, -w / 6, w / 6, w / 2]) box(g, sx, cy, 0.03, 0.055, h, 0.07, M.walnutDark, 0, false);
     for (const fy of [0.42, 0.42 + h * 0.38, 0.42 + h * 0.72, 0.42 + h]) box(g, 0, fy, 0.03, w + 0.06, 0.055, 0.07, M.walnutDark, 0, false);
@@ -744,12 +782,34 @@ export function createCampusScene(
 
   /* Entrance facade: stone piers, brass glazing, garden beyond */
   {
-    const backdrop = plane(facadeGroup, 0, 3.1, 23, 34, 10, gardenMat(), Math.PI);
-    backdrop.receiveShadow = false;
-    const lawn = new THREE.Mesh(new THREE.PlaneGeometry(64, 9), mat("#5d7550", 1));
+    // The photograph sits far back on a shallow curve; between it and the
+    // glass are a stone terrace, a balustrade, lawn and planted urns, so
+    // parallax is real geometry rather than a flat board behind the doors.
+    const backdrop = new THREE.Mesh(
+      new THREE.CylinderGeometry(30, 30, 11, 40, 1, true, -0.62, 1.24),
+      gardenMat(),
+    );
+    (backdrop.material as THREE.MeshBasicMaterial).side = THREE.BackSide;
+    backdrop.position.set(0, 3.4, -2);
+    facadeGroup.add(backdrop);
+    const lawn = new THREE.Mesh(new THREE.PlaneGeometry(64, 10),
+      new THREE.MeshStandardMaterial({ map: scaled(sources.carpet, 14, 3), color: "#5f7350", roughness: 1 }));
     lawn.rotation.x = -Math.PI / 2;
-    lawn.position.set(0, -0.02, 17.4);
+    lawn.position.set(0, -0.04, 19.5);
     facadeGroup.add(lawn);
+    box(facadeGroup, 0, 0.02, 14.6, 42, 0.09, 3.0, M.stone, 0, false);
+    for (let x = -19; x <= 19.01; x += 2.375) {
+      if (Math.abs(x) < 2.4) continue;
+      box(facadeGroup, x, 0.45, 16.05, 0.16, 0.9, 0.16, M.stone, 0, false);
+    }
+    for (const sx of [-11.2, 11.2]) {
+      box(facadeGroup, sx, 0.94, 16.05, 17.4, 0.09, 0.24, M.marble, 0, false);
+      box(facadeGroup, sx, 0.16, 16.05, 17.4, 0.08, 0.2, M.stone, 0, false);
+    }
+    for (const x of [-15, -9.5, -4.2, 4.2, 9.5, 15]) {
+      cyl(facadeGroup, x, 0.42, 14.9, 0.52, 0.36, 0.84, M.stone, 20);
+      cyl(facadeGroup, x, 0.88, 14.9, 0.58, 0.52, 0.1, M.marble, 20);
+    }
     box(facadeGroup, 0, 0.03, 14.1, 9, 0.07, 2.2, M.stone, 0, false);
     box(facadeGroup, 0, WALL_H - 0.22, 13.1, 40.7, 0.44, 0.4, M.stone, 0, false);
     box(facadeGroup, 0, WALL_H - 0.5, 13.1, 40.7, 0.07, 0.3, brass(), 0, false);
@@ -793,7 +853,7 @@ export function createCampusScene(
     rim.castShadow = false;
     const bulb = new THREE.Mesh(
       new THREE.CircleGeometry(0.068, 18),
-      new THREE.MeshBasicMaterial({ color: "#ffe2b0", toneMapped: false }),
+      SHARED.bulb,
     );
     bulb.rotation.x = Math.PI / 2;
     bulb.position.set(x, y - 0.014, z);
@@ -804,22 +864,17 @@ export function createCampusScene(
     slab.rotation.x = Math.PI / 2;
     slab.position.y = WALL_H;
     ceilingGroup.add(slab);
-    // Lobby coffers between walnut beams
-    for (const z of [1.2, 4.2, 7.2, 10.2, 12.9]) {
-      box(ceilingGroup, 0, WALL_H - 0.13, z, 40, 0.26, 0.34, M.walnutDark, 0, false);
-      box(ceilingGroup, 0, WALL_H - 0.28, z, 40, 0.035, 0.4, brass(), 0, false);
+    // A pale coffered ceiling: ivory ribs and a hairline of brass. The dark
+    // walnut beams of the last round swallowed a third of a phone frame.
+    for (const z of [1.2, 4.6, 8.0, 11.4]) {
+      box(ceilingGroup, 0, WALL_H - 0.055, z, 40, 0.11, 0.2, M.trim, 0, false);
+      box(ceilingGroup, 0, WALL_H - 0.12, z, 40, 0.02, 0.26, brass(), 0, false);
     }
-    for (const x of [-16, -10.5, -5, 0, 5, 10.5, 16]) {
-      box(ceilingGroup, x, WALL_H - 0.13, 7, 0.34, 0.26, 12.2, M.walnutDark, 0, false);
+    for (const x of [-13.5, -6.75, 0, 6.75, 13.5]) {
+      box(ceilingGroup, x, WALL_H - 0.055, 7, 0.2, 0.11, 12.2, M.trim, 0, false);
     }
-    for (const cx of [-13.2, -7.75, -2.5, 2.5, 7.75, 13.2, 18]) {
-      for (const cz of [2.7, 5.7, 8.7, 11.55]) {
-        const panel = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 2.3), mat("#e2d6bd", 0.95));
-        panel.rotation.x = Math.PI / 2;
-        panel.position.set(cx, WALL_H - 0.015, cz);
-        ceilingGroup.add(panel);
-        downlight(cx, cz, WALL_H - 0.03);
-      }
+    for (const cx of [-10.1, -3.4, 3.4, 10.1, 16.8, -16.8]) {
+      for (const cz of [2.9, 6.3, 9.7, 12.4]) downlight(cx, cz, WALL_H - 0.03);
     }
     // Corridor and room trays
     const tray = (cx: number, cz: number, w: number, d: number) => {
@@ -827,7 +882,7 @@ export function createCampusScene(
       box(ceilingGroup, cx, WALL_H - 0.09, cz + d / 2, w, 0.18, 0.28, M.trim, 0, false);
       box(ceilingGroup, cx - w / 2, WALL_H - 0.09, cz, 0.28, 0.18, d, M.trim, 0, false);
       box(ceilingGroup, cx + w / 2, WALL_H - 0.09, cz, 0.28, 0.18, d, M.trim, 0, false);
-      const cove = new THREE.MeshBasicMaterial({ color: "#ffd9a0", toneMapped: false });
+      const cove = SHARED.cove;
       box(ceilingGroup, cx, WALL_H - 0.05, cz - d / 2 + 0.2, w - 0.3, 0.03, 0.05, cove, 0, false);
       box(ceilingGroup, cx, WALL_H - 0.05, cz + d / 2 - 0.2, w - 0.3, 0.03, 0.05, cove, 0, false);
       box(ceilingGroup, cx - w / 2 + 0.2, WALL_H - 0.05, cz, 0.05, 0.03, d - 0.3, cove, 0, false);
@@ -842,21 +897,6 @@ export function createCampusScene(
       }
     }
     for (let x = -17.5; x <= 17.5; x += 3.5) downlight(x, -0.5);
-    for (const cx of [-15, -5, 5, 15]) {
-      for (const cz of [-4.2, -7.5, -10.8]) {
-        box(ceilingGroup, cx, WALL_H - 0.11, cz, 9.6, 0.22, 0.3, M.walnutDark, 0, false);
-        box(ceilingGroup, cx, WALL_H - 0.24, cz, 9.6, 0.03, 0.36, brass(), 0, false);
-      }
-      for (const dx of [-2.6, 2.6]) {
-        box(ceilingGroup, cx + dx, WALL_H - 0.11, -7.5, 0.3, 0.22, 10.6, M.walnutDark, 0, false);
-      }
-      for (const dx of [-3.9, 0, 3.9]) for (const cz of [-5.85, -9.15, -12.1]) {
-        const panel = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 2.6), mat("#e4d8bf", 0.95));
-        panel.rotation.x = Math.PI / 2;
-        panel.position.set(cx + dx, WALL_H - 0.015, cz);
-        ceilingGroup.add(panel);
-      }
-    }
   }
 
   /* Marble columns and pilasters */
@@ -864,7 +904,7 @@ export function createCampusScene(
     box(root, x, 0.11, z, 0.92, 0.22, 0.92, M.stone);
     cyl(root, x, 0.3, z, 0.4, 0.46, 0.18, M.stone);
     cyl(root, x, 0.43, z, 0.35, 0.38, 0.09, brass());
-    cyl(root, x, (WALL_H + 0.45) / 2, z, 0.29, 0.33, WALL_H - 0.95, pbr(sources.marble, sources.marbleNor, 2.5, 1.6, 0.18), 36);
+    cyl(root, x, (WALL_H + 0.45) / 2, z, 0.29, 0.33, WALL_H - 0.95, SHARED.column, 36);
     cyl(root, x, WALL_H - 0.52, z, 0.37, 0.3, 0.1, brass());
     cyl(root, x, WALL_H - 0.38, z, 0.44, 0.36, 0.2, M.stone);
     box(root, x, WALL_H - 0.2, z, 0.94, 0.16, 0.94, M.trim, 0, false);
@@ -1032,7 +1072,7 @@ export function createCampusScene(
     box(g, 0, 0.76, 0, w, 0.07, d, M.walnut);
     box(g, 0, 0.715, 0, w - 0.1, 0.03, d - 0.1, brass(), 0, false);
     const inset = box(g, 0, 0.8, 0, w * 0.62, 0.012, d * 0.66,
-      pbr(sources.leather, sources.leatherNor, 2, 1, 0.6, { color: "#5a6a5e" }), 0, false);
+      SHARED.deskInset, 0, false);
     inset.receiveShadow = true;
     for (const sx of [-w / 2 + 0.42, w / 2 - 0.42]) {
       box(g, sx, 0.36, 0, 0.76, 0.7, d - 0.14, M.walnutDark);
@@ -1076,7 +1116,7 @@ export function createCampusScene(
     cyl(g, 0, 0.22, 0, 0.013, 0.013, 0.42, brass(), 10);
     const shade = new THREE.Mesh(
       new THREE.CylinderGeometry(0.11, 0.16, 0.18, 22, 1, true),
-      new THREE.MeshStandardMaterial({ color: "#24382e", emissive: "#ffca7a", emissiveIntensity: 0.35, side: THREE.DoubleSide, roughness: 0.5, metalness: 0.3 }),
+      SHARED.deskShade,
     );
     shade.position.y = 0.48;
     shade.castShadow = true;
@@ -1124,7 +1164,7 @@ export function createCampusScene(
     med.rotation.x = Math.PI / 2;
     plane(root, 0, 2.52, 1.255, 1.38, 1.38,
       new THREE.MeshStandardMaterial({ map: logoTexture(), transparent: true, roughness: 0.32, metalness: 0.25 }));
-    plane(root, 0, 1.42, 1.21, 2.3, 0.34,
+    plane(root, 0, 1.38, 1.21, 2.75, 0.46,
       texMat(plaqueTexture("أهلًا بكم في مقر الأكاديمية"), 0.4));
     for (const sx of [-4.28, 4.28]) {
       box(root, sx, WALL_H / 2, 1.08, 0.34, WALL_H, 0.4, M.stone, 0, false);
@@ -1180,7 +1220,7 @@ export function createCampusScene(
       const h = 0.19 * (i + 1);
       box(root, -18.15, h / 2, z, 3.3, h, 0.54, M.marble);
       box(root, -18.15, h + 0.012, z, 1.7, 0.024, 0.5,
-        pbr(sources.carpet, null, 1.5, 0.4, 0.98), 0, false);
+        SHARED.stairRunner, 0, false);
       box(root, -18.15, h - 0.02, z + 0.27, 3.3, 0.035, 0.03, brass(), 0, false);
       cyl(root, -16.62, h + 0.44, z, 0.016, 0.022, 0.88, brass(), 8);
       cyl(root, -16.62, h + 0.44, z - 0.25, 0.016, 0.022, 0.88, brass(), 8);
@@ -1204,105 +1244,167 @@ export function createCampusScene(
     sconce(root, -19.9, 2.5, 9.4, Math.PI / 2);
   }
 
-  /* Admissions */
+  /* Shared villa pieces for the rooms below */
+  const roundTable = (x: number, z: number, r = 0.82) => {
+    cyl(root, x, 0.74, z, r, r, 0.05, M.marble, 36);
+    cyl(root, x, 0.7, z, r - 0.04, r - 0.04, 0.035, brass(), 36);
+    cyl(root, x, 0.36, z, 0.07, 0.11, 0.68, M.walnutDark, 16);
+    cyl(root, x, 0.035, z, 0.42, 0.48, 0.07, M.stone, 28);
+  };
+  const bench = (x: number, z: number, ry: number) => {
+    const g = new THREE.Group();
+    g.position.set(x, 0, z);
+    g.rotation.y = ry;
+    root.add(g);
+    const seat = box(g, 0, 0.47, 0, 2.0, 0.18, 0.68, M.velvet);
+    seat.castShadow = true;
+    box(g, 0, 0.36, 0, 2.06, 0.05, 0.72, M.walnutDark, 0, false);
+    for (const sx of [-0.92, 0.92]) for (const sz of [-0.27, 0.27]) {
+      cyl(g, sx, 0.17, sz, 0.025, 0.04, 0.34, brass(), 10);
+    }
+    for (let i = -3; i <= 3; i++) box(g, i * 0.27, 0.565, 0, 0.018, 0.012, 0.62, brass(), 0, false);
+  };
+  const planter = (x: number, z: number) => {
+    cyl(root, x, 0.3, z, 0.42, 0.32, 0.6, M.stone, 22);
+    cyl(root, x, 0.62, z, 0.46, 0.42, 0.08, M.marble, 22);
+  };
+  /** A framed, readable office board — a name, never invented live data. */
+  const board = (x: number, y: number, z: number, ry: number, text: string, w = 2.2) => {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    g.rotation.y = ry;
+    root.add(g);
+    box(g, 0, 0, -0.03, w + 0.1, w * 0.19 + 0.1, 0.05, M.walnutDark, 0, false);
+    plane(g, 0, 0, 0.005, w, w * 0.19, texMat(plaqueTexture(text), 0.4));
+  };
+  // Lobby centre: benches and planters flank the rug, urns on the terrace
+  bench(2.45, 7.7, Math.PI / 2);
+  bench(-2.45, 7.7, Math.PI / 2);
+  planter(2.45, 9.9); planter(-2.45, 9.9);
+  place("plant", 2.45, 9.9, 0.7, 1.05, 0.5);
+  place("plant", -2.45, 9.9, 2.4, 1.05, 0.5);
+  for (const x of [-15, -9.5, -4.2, 4.2, 9.5, 15]) place("plant", x, 14.9, x, 1.5, 0.72);
+
+  /* Admissions: its own room, not a second reception. Two consultation
+     desks under a teal wall, a round centre table, waiting salon and
+     boards naming what each desk does. */
   {
-    box(root, 15, WALL_H / 2, -12.94, 9.8, WALL_H, 0.1, M.navyWall, 0, false);
-    plane(root, 15, WALL_H / 2, -12.88, 9.8, WALL_H,
-      new THREE.MeshStandardMaterial({ map: scaled(slatTexture(), 6, 1.2), roughness: 0.55, transparent: true, opacity: 0.55 }));
-    box(root, 15, 2.1, -12.84, 3.4, 3.2, 0.06, M.navyWall, 0, false);
-    for (const sx of [-1.74, 1.74]) box(root, 15 + sx, 2.1, -12.8, 0.04, 3.24, 0.03, brass(), 0, false);
-    const med = cyl(root, 15, 2.62, -12.79, 0.58, 0.58, 0.045, brass(), 44);
+    const teal = new THREE.MeshStandardMaterial({ map: scaled(plasterTexture("#1d4250"), 5, 1.4), roughness: 0.92 });
+    box(root, 15, WALL_H / 2, -12.94, 9.8, WALL_H, 0.1, teal, 0, false);
+    for (let i = 0; i < 5; i++) box(root, 11.4 + i * 1.8, 1.95, -12.86, 0.05, 3.3, 0.04, brass(), 0, false);
+    board(15, 3.05, -12.82, 0, "القبول والتسجيل", 3.4);
+    const med = cyl(root, 15, 2.15, -12.82, 0.42, 0.42, 0.045, brass(), 40);
     med.rotation.x = Math.PI / 2;
-    plane(root, 15, 2.62, -12.76, 1.11, 1.11,
+    plane(root, 15, 2.15, -12.79, 0.8, 0.8,
       new THREE.MeshStandardMaterial({ map: logoTexture(), transparent: true, roughness: 0.32, metalness: 0.25 }));
-    plane(root, 15, 1.66, -12.8, 1.9, 0.3, texMat(plaqueTexture("القبول والتسجيل"), 0.4));
-    curvedCounter(15, -12.75, 3.15, 1.72);
-    monitor(14.25, 1.11, -10.1, Math.PI + 0.28, "القبول");
-    monitor(15.75, 1.11, -10.1, Math.PI - 0.28, "الدفع والمنح", "#b08d4f");
-    paperStack(15, 1.11, -9.85, -0.15);
-    place("armchair", 11.9, -8.7, 2.6);
-    place("armchair", 18.1, -8.7, -2.6);
-    place("sofa", 18.55, -4.7, -Math.PI / 2, 1.02);
-    place("coffee-table", 17.2, -4.7, Math.PI / 2, 1.1);
-    place("lounge", 11.6, -4.4, 1.15, 0.96);
-    place("plant", 10.9, -12.2, 1.1, 1.2);
-    place("plant", 19.1, -12.2, 2.6, 1.2);
-    place("pendant", 13.2, -9.4, 0, 1.15, WALL_H - 1.35);
-    place("pendant", 16.8, -9.4, 0, 1.15, WALL_H - 1.35);
-    wallScreen(10.28, 2.1, -7.6, 3.3, 1.85, Math.PI / 2, "البرامج المتاحة");
-    framedArt(10.24, 2.0, -3.4, Math.PI / 2, 1, 0.85, 1.08);
+    executiveDesk(12.6, -11.2, 2.6, 1.1);
+    executiveDesk(17.4, -11.2, 2.6, 1.1);
+    monitor(12.15, 0.8, -11.45, Math.PI + 0.25, "القبول", "#2c7a8c");
+    monitor(17.85, 0.8, -11.45, Math.PI - 0.25, "الدفع والمنح", "#b08d4f");
+    deskLamp(13.6, 0.8, -11.5); deskLamp(16.4, 0.8, -11.5);
+    paperStack(12.7, 0.81, -11.0, 0.15); paperStack(17.3, 0.81, -11.0, -0.2);
+    place("armchair", 12.6, -10.05, Math.PI + 0.12, 0.96);
+    place("armchair", 17.4, -10.05, Math.PI - 0.12, 0.96);
+    roundTable(15, -8.5);
+    place("lounge", 13.35, -8.5, Math.PI / 2 + 0.25, 0.96);
+    place("lounge", 16.65, -8.5, -Math.PI / 2 - 0.25, 0.96);
+    place("lounge", 13.8, -7.15, 2.5, 0.96);
+    place("lounge", 16.2, -7.15, -2.5, 0.96);
+    place("sofa", 18.9, -4.9, -Math.PI / 2, 1.0);
+    place("coffee-table", 17.7, -4.9, Math.PI / 2, 1.0);
+    board(10.22, 2.55, -7.4, Math.PI / 2, "البرامج", 1.9);
+    board(10.22, 1.95, -7.4, Math.PI / 2, "خطوات التسجيل", 1.9);
+    board(19.78, 2.55, -10.6, -Math.PI / 2, "الدفع والمنح", 1.9);
+    planter(11.2, -12.2); planter(18.8, -12.2);
+    place("plant", 11.2, -12.2, 1.1, 1.1, 0.5);
+    place("plant", 18.8, -12.2, 2.6, 1.1, 0.5);
+    place("pendant", 12.6, -10.6, 0, 1.1, WALL_H - 1.3);
+    place("pendant", 17.4, -10.6, 0, 1.1, WALL_H - 1.3);
+    place("chandelier", 15, -8.5, 0.3, 1.0, WALL_H - 0.1);
   }
 
   /* Supervisors: the library */
   {
     bookshelf(5, -12.62, 9.2);
     bookshelf(0.42, -9.6, 5.4, Math.PI / 2);
-    workTable(5, -8.2, 5.3, 2.0);
-    const runner = box(root, 5, 0.79, -8.2, 4.6, 0.012, 0.62, M.velvet, 0, false);
+    board(5, 3.5, -12.3, 0, "المشرفون والدكاترة", 3.0);
+    workTable(5, -9.3, 5.3, 2.0);
+    const runner = box(root, 5, 0.79, -9.3, 4.6, 0.012, 0.62, M.velvet, 0, false);
     runner.receiveShadow = true;
     for (let i = 0; i < 4; i++) {
       const x = 3.05 + i * 1.3;
-      place("chair", x, -9.75, 0.05 * (i % 2 ? 1 : -1));
-      place("chair", x, -6.65, Math.PI + 0.05 * (i % 2 ? -1 : 1));
-      paperStack(x, 0.79, -8.2 + (i % 2 ? 0.62 : -0.62), i * 0.35);
+      place("chair", x, -10.85, 0.05 * (i % 2 ? 1 : -1));
+      place("chair", x, -7.75, Math.PI + 0.05 * (i % 2 ? -1 : 1));
+      paperStack(x, 0.79, -9.3 + (i % 2 ? 0.62 : -0.62), i * 0.35);
     }
-    place("chair", 1.95, -8.2, Math.PI / 2);
-    place("chair", 8.05, -8.2, -Math.PI / 2);
-    deskLamp(3.4, 0.79, -8.2);
-    deskLamp(6.6, 0.79, -8.2);
-    place("chandelier", 5, -8.2, 0.4, 1.18, WALL_H - 0.1);
-    wallScreen(9.74, 2.15, -7.6, 3.1, 1.75, -Math.PI / 2, "خطة الفصل", "#2c6e63");
-    place("lounge", 8.9, -3.6, -2.4, 0.96);
-    place("plant", 1.0, -3.1, 0.7, 1.15);
-    framedArt(9.78, 2.0, -11.6, -Math.PI / 2, 0, 0.85, 1.08);
+    place("chair", 1.95, -9.3, Math.PI / 2);
+    place("chair", 8.05, -9.3, -Math.PI / 2);
+    deskLamp(3.4, 0.79, -9.3);
+    deskLamp(6.6, 0.79, -9.3);
+    place("chandelier", 5, -9.3, 0.4, 1.12, WALL_H - 0.1);
+    wallScreen(9.74, 2.15, -8.2, 2.7, 1.55, -Math.PI / 2, "المشرفون", "#2c6e63");
+    place("lounge", 8.8, -4.2, -2.4, 0.96);
+    place("lounge", 1.3, -4.2, 2.4, 0.96);
+    framedArt(9.78, 2.0, -11.8, -Math.PI / 2, 0, 0.85, 1.08);
   }
 
-  /* Administration */
+  /* Administration: walnut, books and a meeting cluster, no screens */
   {
     box(root, -5, WALL_H / 2, -12.96, 9.8, WALL_H, 0.08,
       new THREE.MeshStandardMaterial({ map: scaled(slatTexture(), 6, 1.2), roughness: 0.55 }), 0, false);
-    bookshelf(-7.6, -12.6, 4.4);
-    bookshelf(-2.4, -12.6, 4.4);
-    executiveDesk(-5, -10.1, 3.5, 1.55);
-    monitor(-6.15, 0.8, -10.35, Math.PI + 0.35, "الإدارة", "#b08d4f");
-    deskLamp(-3.55, 0.8, -10.55);
-    paperStack(-4.7, 0.81, -10.0, 0.1);
-    place("armchair", -6.3, -8.35, Math.PI + 0.18);
-    place("armchair", -3.7, -8.35, Math.PI - 0.18);
-    place("sofa", -8.75, -4.7, Math.PI / 2, 1.02);
-    place("coffee-table", -7.4, -4.7, Math.PI / 2, 1.1);
-    place("lounge", -1.6, -4.2, -1.0, 0.96);
-    place("chandelier", -5, -8.6, 0.9, 1.18, WALL_H - 0.1);
-    place("plant", -0.9, -12.2, 1.8, 1.25);
+    bookshelf(-7.7, -12.6, 4.2);
+    bookshelf(-2.3, -12.6, 4.2);
+    board(-5, 3.32, -12.28, 0, "الإدارة", 2.2);
+    executiveDesk(-5, -11.3, 3.5, 1.55);
+    monitor(-6.15, 0.8, -11.6, Math.PI + 0.35, "الإدارة", "#b08d4f");
+    deskLamp(-3.6, 0.8, -11.7);
+    paperStack(-4.7, 0.81, -11.15, 0.1);
+    place("armchair", -6.2, -9.95, Math.PI + 0.15);
+    place("armchair", -3.8, -9.95, Math.PI - 0.15);
+    roundTable(-5, -8.6, 0.78);
+    place("lounge", -6.7, -8.6, Math.PI / 2 + 0.2, 0.96);
+    place("lounge", -3.3, -8.6, -Math.PI / 2 - 0.2, 0.96);
+    place("sofa", -8.9, -4.9, Math.PI / 2, 1.0);
+    place("coffee-table", -7.7, -4.9, Math.PI / 2, 1.0);
+    place("chandelier", -5, -9.4, 0.9, 1.12, WALL_H - 0.1);
     framedArt(-0.24, 2.1, -8.6, -Math.PI / 2, 2, 1.1, 1.38);
-    framedArt(-9.78, 2.1, -8.6, Math.PI / 2, 1, 1.1, 1.38);
-    plane(root, -5, 3.42, -12.86, 1.5, 0.27, texMat(plaqueTexture("الإدارة"), 0.4));
+    framedArt(-9.78, 2.1, -6.8, Math.PI / 2, 1, 1.1, 1.38);
   }
 
-  /* Support: a quiet operations room, not a neon cave */
+  /* Support: a staffed help island and acoustic slats, screens labelled
+     preview, warm seating — an operations room, not a neon cave */
   {
     box(root, -15, WALL_H / 2, -12.94, 9.8, WALL_H, 0.1, M.navyWall, 0, false);
-    for (let i = 0; i < 3; i++) {
-      wallScreen(-17.9 + i * 2.9, 2.25, -12.82, 2.55, 1.5, 0,
-        ["حالة المنصة", "طلبات الدعم", "التنبيهات"][i], "#35a3b8");
+    for (const x of [-19.2, -10.8]) {
+      plane(root, x, 1.95, -12.86, 1.4, 3.5,
+        new THREE.MeshStandardMaterial({ map: scaled(slatTexture(), 1.4, 1.2), roughness: 0.55 }));
     }
-    workTable(-16.4, -8.2, 4.8, 1.35, 0, true);
-    workTable(-12.1, -10.6, 3.6, 1.3, Math.PI / 2, true);
+    board(-15, 3.3, -12.84, 0, "الدعم الفني", 2.6);
     for (let i = 0; i < 3; i++) {
-      monitor(-18.1 + i * 1.7, 0.79, -8.45, 0.06 * (i - 1), ["الدعم", "الحسابات", "الأعطال"][i], "#35a3b8");
-      place("armchair", -18.1 + i * 1.7, -7.35, Math.PI + 0.1 * (i - 1), 0.94);
+      wallScreen(-17.7 + i * 2.7, 2.2, -12.82, 2.35, 1.35, 0,
+        ["مساعدة الحساب", "الدعم الفني", "الأعطال"][i], "#35a3b8");
     }
-    monitor(-12.35, 0.79, -11.6, -Math.PI / 2, "الشبكة", "#35a3b8");
-    monitor(-12.35, 0.79, -9.7, -Math.PI / 2, "النسخ الاحتياطي", "#35a3b8");
-    place("armchair", -13.3, -10.6, Math.PI / 2, 0.94);
-    place("lounge", -18.6, -4.6, 1.2, 0.96);
-    place("lounge", -11.4, -4.6, -1.2, 0.96);
-    place("pendant", -17.6, -8.2, 0, 1.1, WALL_H - 1.3);
-    place("pendant", -15, -8.2, 0, 1.1, WALL_H - 1.3);
-    place("pendant", -12.4, -8.2, 0, 1.1, WALL_H - 1.3);
-    place("plant", -19.1, -3.2, 0.3, 1.15);
-    place("plant", -10.9, -3.2, 2.0, 1.15);
-    framedArt(-10.24, 2.0, -5.6, Math.PI / 2, 0, 0.85, 1.08);
+    workTable(-15.4, -9.6, 5.2, 1.5, 0, true);
+    for (let i = 0; i < 3; i++) {
+      const x = -17.2 + i * 1.8;
+      monitor(x, 0.79, -9.95, 0.05 * (i - 1), ["الدعم", "الحسابات", "الأعطال"][i], "#35a3b8");
+      monitor(x + 0.9, 0.79, -9.25, Math.PI + 0.05 * (1 - i), "الدعم الفني", "#35a3b8");
+      place("armchair", x, -8.35, Math.PI + 0.08 * (i - 1), 0.92);
+    }
+    workTable(-19.1, -6.2, 3.2, 0.85, Math.PI / 2, true);
+    monitor(-19.15, 0.79, -7.0, Math.PI / 2, "الدعم", "#35a3b8");
+    monitor(-19.15, 0.79, -5.5, Math.PI / 2, "الحسابات", "#35a3b8");
+    place("sofa", -11.0, -4.6, -Math.PI / 2, 0.92);
+    place("coffee-table", -12.1, -4.6, Math.PI / 2, 0.95);
+    roundTable(-15, -7.3, 0.5);
+    place("lounge", -16.6, -6.9, 2.2, 0.96);
+    place("lounge", -13.4, -6.9, -2.2, 0.96);
+    place("pendant", -17.2, -9.6, 0, 1.05, WALL_H - 1.25);
+    place("pendant", -15.4, -9.6, 0, 1.05, WALL_H - 1.25);
+    place("pendant", -13.6, -9.6, 0, 1.05, WALL_H - 1.25);
+    planter(-19.1, -12.2); planter(-10.9, -12.2);
+    place("plant", -19.1, -12.2, 0.3, 1.1, 0.5);
+    place("plant", -10.9, -12.2, 2.0, 1.1, 0.5);
   }
 
   // Corridor dressing between the doors
@@ -1325,7 +1427,7 @@ export function createCampusScene(
     cyl(g, 0, 0.8, 0, 0.016, 0.016, 1.56, brass(), 10);
     const shade = new THREE.Mesh(
       new THREE.CylinderGeometry(0.19, 0.26, 0.3, 24, 1, true),
-      new THREE.MeshStandardMaterial({ color: "#f0dfbc", emissive: "#ffca7a", emissiveIntensity: 0.75, side: THREE.DoubleSide, roughness: 0.9 }),
+      SHARED.floorShade,
     );
     shade.position.y = 1.68;
     shade.castShadow = true;
@@ -1337,7 +1439,7 @@ export function createCampusScene(
       pts.push(new THREE.Vector2(r * s, h * s));
     }
     const m = new THREE.Mesh(new THREE.LatheGeometry(pts, 24),
-      new THREE.MeshStandardMaterial({ color: "#2c4a63", roughness: 0.18, metalness: 0.1, envMapIntensity: 1.2 }));
+      SHARED.vase);
     m.position.set(x, y, z);
     m.castShadow = true;
     root.add(m);
@@ -1371,53 +1473,159 @@ export function createCampusScene(
   place("armchair", 4.4, 11.2, -2.7, 0.96);
   consoleTable(0, 12.55, 0); vase(-0.5, 0.89, 12.55); vase(0.55, 0.89, 12.55, 0.8);
   vase(12.5, 0.5, 7.5, 0.85); vase(-11.6, 0.5, 7.5, 0.85);
-  // Admissions: a waiting salon either side of the counter
-  place("lounge", 12.0, -6.0, 1.9, 0.96);
-  place("lounge", 18.0, -6.0, -1.9, 0.96);
-  place("coffee-table", 12.0, -7.3, 0.3, 0.95);
-  place("coffee-table", 18.0, -7.3, -0.3, 0.95);
-  vase(12.0, 0.38, -7.3, 0.8); paperStack(18.0, 0.38, -7.3, 0.3);
-  floorLamp(10.8, -8.6); floorLamp(19.2, -8.6);
-  framedArt(12.2, 2.15, -12.8, 0, 0, 0.9, 1.14);
-  framedArt(17.8, 2.15, -12.8, 0, 2, 0.9, 1.14);
-  sconce(root, 10.9, 2.3, -12.82); sconce(root, 19.1, 2.3, -12.82);
-  consoleTable(18.6, -2.7, 0); vase(18.2, 0.89, -2.7, 0.9); paperStack(19.0, 0.89, -2.7, -0.2);
-  // Supervisors: reading chairs and light by the library
-  place("lounge", 1.7, -4.3, 2.2, 0.96);
-  floorLamp(0.9, -5.6); floorLamp(9.1, -11.9);
+  // Admissions dressing
+  vase(15, 0.77, -8.5, 0.95);
+  floorLamp(10.8, -10.2); floorLamp(19.2, -7.6);
+  sconce(root, 11.0, 2.3, -12.82); sconce(root, 19.0, 2.3, -12.82);
+  consoleTable(10.65, -5.2, Math.PI / 2); vase(10.65, 0.89, -5.2, 0.9);
+  // Supervisors dressing
+  floorLamp(0.9, -5.8); floorLamp(9.1, -11.9);
   consoleTable(9.55, -4.6, -Math.PI / 2); vase(9.55, 0.89, -4.6, 0.9);
-  vase(5, 0.79, -8.2, 0.8);
-  // Administration: salon, consoles and art in frame
-  place("lounge", -8.3, -7.2, 1.2, 0.96);
-  place("lounge", -1.7, -7.2, -1.2, 0.96);
-  floorLamp(-9.2, -11.8); floorLamp(-0.8, -6.2);
+  vase(5, 0.79, -9.3, 0.8);
+  // Administration dressing
+  vase(-5, 0.77, -8.6, 0.95);
+  floorLamp(-9.2, -12.0); floorLamp(-0.8, -6.2);
   consoleTable(-9.55, -10.4, Math.PI / 2); vase(-9.55, 0.89, -10.4);
-  consoleTable(-1.6, -2.7, 0); vase(-2.0, 0.89, -2.7, 0.9); paperStack(-1.2, 0.89, -2.7, 0.2);
-  vase(-7.4, 0.44, -4.7, 0.8);
-  // Support: seating, plants and warm light against the screens
-  place("sofa", -18.4, -5.2, Math.PI / 2, 0.92);
-  place("coffee-table", -17.1, -5.2, Math.PI / 2, 0.95);
-  floorLamp(-19.2, -7.4); floorLamp(-10.8, -7.6);
-  
-  framedArt(-10.24, 2.0, -9.2, Math.PI / 2, 2, 0.85, 1.08);
-  place("plant", -11.0, -12.1, 0.9, 1.1);
-  vase(-17.1, 0.38, -5.2, 0.75);
+  // Support dressing
+  floorLamp(-10.8, -7.2);
+  consoleTable(-10.65, -10.8, Math.PI / 2); vase(-10.65, 0.89, -10.8, 0.85);
+  framedArt(-10.24, 2.0, -8.4, Math.PI / 2, 2, 0.85, 1.08);
+  vase(-15, 0.77, -7.3, 0.75);
 
-  // One instanced draw for every book in the building
+  /* ---------------------------------------------------------------- */
+  /* Measured phone budget: zones, one static merge per material,     */
+  /* hidden rooms, culled furniture, adaptive resolution below.       */
+  /* The audited round drew the whole building every frame — 2,994    */
+  /* draw calls and 2.68M triangles including shadows.                */
+  /* ---------------------------------------------------------------- */
+  type Zone = CampusRoomId | "corridor";
+  const zoneAt = (x: number, z: number): Zone =>
+    z >= 1 ? "lobby" : z > -2.35 ? "corridor"
+      : x < -10 ? "support" : x < 0 ? "administration" : x < 10 ? "supervisors" : "admissions";
+  const ZONES: Zone[] = ["lobby", "corridor", "admissions", "supervisors", "administration", "support"];
+  const zoneGroups = new Map<Zone, THREE.Group[]>(ZONES.map((z) => [z, []]));
+  const makeZones = (parent: THREE.Object3D) => {
+    const groups = {} as Record<Zone, THREE.Group>;
+    for (const zone of ZONES) {
+      groups[zone] = new THREE.Group();
+      parent.add(groups[zone]);
+      zoneGroups.get(zone)!.push(groups[zone]);
+    }
+    return groups;
+  };
+  const rootZones = makeZones(root);
+  const ceilingZones = makeZones(ceilingGroup);
+  zoneGroups.get("lobby")!.push(facadeGroup);
+
+  // Books: one instanced draw per room that has shelves, hidden with it.
   {
-    const books = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(1, 1, 1),
-      new THREE.MeshStandardMaterial({ roughness: 0.82 }),
-      bookTransforms.length,
-    );
-    bookTransforms.forEach((b, i) => {
-      books.setMatrixAt(i, b.m);
-      books.setColorAt(i, b.c);
-    });
-    books.castShadow = false;
-    books.receiveShadow = true;
-    root.add(books);
+    const byZone = new Map<Zone, typeof bookTransforms>();
+    const at = new THREE.Vector3();
+    for (const b of bookTransforms) {
+      at.setFromMatrixPosition(b.m);
+      const zone = zoneAt(at.x, at.z);
+      byZone.set(zone, [...(byZone.get(zone) ?? []), b]);
+    }
+    for (const [zone, list] of byZone) {
+      const books = new THREE.InstancedMesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshStandardMaterial({ roughness: 0.82 }),
+        list.length,
+      );
+      list.forEach((b, i) => {
+        books.setMatrixAt(i, b.m);
+        books.setColorAt(i, b.c);
+      });
+      books.castShadow = false;
+      books.receiveShadow = true;
+      rootZones[zone].add(books);
+    }
   }
+
+  /**
+   * Bake every opaque static mesh into one geometry per zone, material and
+   * shadow role. Walls and slabs that span the building stay global;
+   * transparent glass and logos keep their own mesh but move into their
+   * zone, so a hidden room costs nothing at all.
+   */
+  const mergeStatic = (
+    parent: THREE.Group,
+    zones: Record<Zone, THREE.Group> | null,
+    skip: THREE.Object3D[],
+  ) => {
+    scene.updateMatrixWorld(true);
+    const meshes: THREE.Mesh[] = [];
+    const walk = (obj: THREE.Object3D) => {
+      if (skip.includes(obj)) return;
+      if ((obj as THREE.Mesh).isMesh && !(obj as THREE.InstancedMesh).isInstancedMesh) {
+        meshes.push(obj as THREE.Mesh);
+      }
+      obj.children.forEach(walk);
+    };
+    parent.children.forEach(walk);
+    const buckets = new Map<string, { zone: Zone | null; material: THREE.Material; cast: boolean; receive: boolean; geometries: THREE.BufferGeometry[] }>();
+    const world = new THREE.Vector3();
+    const size = new THREE.Vector3();
+    for (const mesh of meshes) {
+      mesh.getWorldPosition(world);
+      mesh.geometry.computeBoundingBox();
+      mesh.geometry.boundingBox!.getSize(size);
+      const span = Math.max(size.x * Math.abs(mesh.getWorldScale(new THREE.Vector3()).x),
+        size.z * Math.abs(mesh.getWorldScale(new THREE.Vector3()).z),
+        size.y * 0);
+      const zoned = zones !== null && span < 13;
+      const zone = zoned ? zoneAt(world.x, world.z) : null;
+      const material = mesh.material as THREE.Material;
+      if (Array.isArray(mesh.material) || material.transparent) {
+        if (zone && zones) zones[zone].attach(mesh);
+        continue;
+      }
+      const key = `${zone ?? "global"}|${material.uuid}|${mesh.castShadow}|${mesh.receiveShadow}`;
+      let bucket = buckets.get(key);
+      if (!bucket) {
+        bucket = { zone, material, cast: mesh.castShadow, receive: mesh.receiveShadow, geometries: [] };
+        buckets.set(key, bucket);
+      }
+      const geometry = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+      for (const name of Object.keys(geometry.attributes)) {
+        if (!["position", "normal", "uv"].includes(name)) geometry.deleteAttribute(name);
+      }
+      if (!geometry.attributes.uv) {
+        geometry.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(geometry.attributes.position.count * 2), 2));
+      }
+      geometry.applyMatrix4(mesh.matrixWorld);
+      bucket.geometries.push(geometry);
+      mesh.removeFromParent();
+    }
+    for (const bucket of buckets.values()) {
+      const merged = bucket.geometries.length === 1
+        ? bucket.geometries[0]
+        : mergeGeometries(bucket.geometries, false);
+      if (!merged) continue;
+      const mesh = new THREE.Mesh(merged, bucket.material);
+      mesh.castShadow = bucket.cast;
+      mesh.receiveShadow = bucket.receive;
+      (bucket.zone && zones ? zones[bucket.zone] : parent).add(mesh);
+    }
+  };
+  mergeStatic(root, rootZones, [partitionGroup, facadeGroup, ceilingGroup, ...Object.values(rootZones)]);
+  mergeStatic(ceilingGroup, ceilingZones, Object.values(ceilingZones));
+  mergeStatic(partitionGroup, null, []);
+  mergeStatic(facadeGroup, null, []);
+
+  /** Only the visitor's room, the corridor and what a doorway can show. */
+  const showZones = (room: Zone, x: number, overviewOn: boolean) => {
+    const visible = new Set<Zone>();
+    if (overviewOn) ZONES.forEach((z) => visible.add(z));
+    else if (room === "lobby") { visible.add("lobby"); visible.add("corridor"); }
+    else if (room === "corridor") {
+      visible.add("corridor"); visible.add("lobby");
+      visible.add(zoneAt(x, -7));
+    } else { visible.add(room); visible.add("corridor"); }
+    for (const zone of ZONES) {
+      zoneGroups.get(zone)!.forEach((g) => { g.visible = visible.has(zone); });
+    }
+  };
 
   /* ---------------------------------------------------------------- */
   /* People and hero furniture: rigged GLBs, cloned, with fallbacks    */
@@ -1427,16 +1635,14 @@ export function createCampusScene(
   const mixers: THREE.AnimationMixer[] = [];
   let disposed = false;
 
-  const makeFigure = (fallback: THREE.Group): Figure => {
-    const group = new THREE.Group();
-    group.add(fallback);
-    return { group, mixer: null, actions: new Map(), current: "" };
-  };
+  // Empty until the real character is in: the loading screen covers the
+  // wait, so a capsule placeholder is never part of the normal page.
+  const makeFigure = (): Figure => ({ group: new THREE.Group(), mixer: null, actions: new Map(), current: "" });
   const staffFigures = CAMPUS_STAFF.map((person) => {
-    const figure = makeFigure(fallbackPerson(person.female, person.suit, person.skin));
+    const figure = makeFigure();
     figure.group.position.set(person.position.x, 0, person.position.z);
     figure.group.rotation.y = person.facing;
-    root.add(figure.group);
+    rootZones[person.room].add(figure.group);
     // A brass floor inlay, not a game ring, marks a staffed desk.
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(0.56, 0.6, 44),
@@ -1445,10 +1651,10 @@ export function createCampusScene(
     ring.rotation.x = -Math.PI / 2;
     ring.position.set(person.position.x, 0.038, person.position.z);
     ring.receiveShadow = true;
-    root.add(ring);
+    rootZones[person.room].add(ring);
     return { person, figure };
   });
-  const player = makeFigure(fallbackPerson(false, "#31597e", "#c68863"));
+  const player = makeFigure();
   player.group.rotation.y = Math.PI;
   root.add(player.group);
 
@@ -1462,26 +1668,31 @@ export function createCampusScene(
     }
     return p;
   };
-  const dress = (obj: THREE.Object3D, shadow = true) => {
+  const dress = (obj: THREE.Object3D, shadow = true, skinned = false) => {
     obj.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (mesh.isMesh) {
         mesh.castShadow = shadow;
         mesh.receiveShadow = true;
-        mesh.frustumCulled = false;
+        // Furniture culls normally; only skinned people opt out, because
+        // their bind-pose bounds do not follow the animation.
+        mesh.frustumCulled = !skinned;
       }
     });
   };
 
-  /** Swap a procedural fallback for the rigged character when it arrives. */
+  /** Attach the rigged character; a procedural figure only if its file failed. */
   const attachCharacter = async (
-    figure: Figure, model: string, opts: { scale?: number; tint?: string; hair?: string } = {},
+    figure: Figure, model: string,
+    opts: { scale?: number; tint?: string; hair?: string } = {},
+    fallback?: () => THREE.Group,
   ) => {
     const gltf = await loadModel(model);
-    if (!gltf || disposed) return;
+    if (disposed) return;
+    if (!gltf) { if (fallback) figure.group.add(fallback()); return; }
     const obj = cloneSkinned(gltf.scene);
     obj.scale.setScalar(opts.scale ?? 1);
-    dress(obj);
+    dress(obj, true, true);
     if (opts.tint || opts.hair) {
       obj.traverse((o) => {
         const mesh = o as THREE.Mesh;
@@ -1512,9 +1723,7 @@ export function createCampusScene(
     mixer.update(Math.random() * 2);
   };
 
-  // Four committed characters, cloned with different suits and stature:
-  // the visitor first, then staff, then furniture — the room is walkable
-  // from the first frame and fills in around the visitor.
+  // Four committed characters, cloned with different suits and stature.
   const characterPlan: Record<string, { model: string; scale: number; tint?: string; hair?: string }> = {
     reception: { model: "man-suit", scale: 0.97 },
     "admissions-officer": { model: "man-suit", scale: 1.0, tint: "#b9c4de", hair: "#2a1c12" },
@@ -1525,11 +1734,35 @@ export function createCampusScene(
     support: { model: "man-suit", scale: 0.98, tint: "#aebfd4", hair: "#14100c" },
   };
   const whenReady = (async () => {
-    await attachCharacter(player, "man-casual", { scale: 1.0 });
+    // Bounded parallel loading: four model files at a time alongside the
+    // textures, instead of the audited one-after-another chain.
+    const names = [...new Set([
+      "man-casual", ...Object.values(characterPlan).map((c) => c.model),
+      ...placements.map((p) => p.model),
+    ])];
+    const finishers = new Map<string, () => void>();
+    for (const name of names) {
+      trackAsset(new Promise<void>((resolve) => { finishers.set(name, resolve); }));
+    }
+    let next = 0;
+    const worker = async () => {
+      while (next < names.length && !disposed) {
+        const name = names[next++];
+        await loadModel(name);
+        finishers.get(name)?.();
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    await Promise.all(assetPromises);
+    if (disposed) return;
+    await attachCharacter(player, "man-casual", { scale: 1.0 },
+      () => fallbackPerson(false, "#31597e", "#c68863"));
     for (const { person, figure } of staffFigures) {
       const plan = characterPlan[person.id];
-      if (plan) await attachCharacter(figure, plan.model, plan);
-      if (disposed) return;
+      if (plan) {
+        await attachCharacter(figure, plan.model, plan,
+          () => fallbackPerson(person.female, person.suit, person.skin));
+      }
     }
     const byModel = new Map<string, Placement[]>();
     for (const p of placements) byModel.set(p.model, [...(byModel.get(p.model) ?? []), p]);
@@ -1541,50 +1774,24 @@ export function createCampusScene(
         obj.position.set(p.x, p.y ?? 0, p.z);
         obj.rotation.y = p.ry ?? 0;
         obj.scale.setScalar(p.s ?? 1);
-        dress(obj, model !== "chandelier" && model !== "pendant");
-        (model === "chandelier" || model === "pendant" ? ceilingGroup : root).add(obj);
+        // Plants and ceiling lights do not pay for a shadow pass.
+        dress(obj, !["chandelier", "pendant", "plant"].includes(model));
+        const zone = zoneAt(p.x, p.z);
+        (model === "chandelier" || model === "pendant" ? ceilingZones[zone] : rootZones[zone]).add(obj);
       }
     }
+    // The loading screen lifts only after this real first frame.
+    renderer.compile(scene, camera);
+    renderer.render(scene, camera);
   })();
-
-  /* Walls between the camera and the visitor fade, so a doorway or the
-     glass facade never swallows the view at eye level. */
-  const fadeGroups = [partitionGroup, facadeGroup].map((group) => {
-    const materials: THREE.Material[] = [];
-    group.traverse((obj) => {
-      const mesh = obj as THREE.Mesh;
-      if (!mesh.material) return;
-      const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      const clones = list.map((m) => {
-        const clone = m.clone();
-        clone.transparent = true;
-        clone.userData.baseOpacity = clone.opacity;
-        materials.push(clone);
-        return clone;
-      });
-      mesh.material = Array.isArray(mesh.material) ? clones : clones[0];
-    });
-    return { group, materials, opacity: 1 };
-  });
-  const applyFade = (index: number, target: number, dt: number) => {
-    const g = fadeGroups[index];
-    g.opacity += (target - g.opacity) * Math.min(1, dt * 9);
-    const solid = g.opacity > 0.985;
-    g.group.visible = g.opacity > 0.22;
-    g.materials.forEach((m) => {
-      m.opacity = (m.userData.baseOpacity as number) * g.opacity;
-      m.depthWrite = g.opacity > 0.6;
-      m.transparent = !solid || (m.userData.baseOpacity as number) < 1;
-    });
-  };
 
   /* ---------------------------------------------------------------- */
   /* Movement and the eye-level camera                                 */
   /* ---------------------------------------------------------------- */
   let pos: Vec2 = { ...(options.startAt ?? PLAYER_SPAWN) };
   let yaw = options.startYaw ?? 0;
-  let pitch = options.startPitch ?? 0.17;
-  let distance = options.startDistance ?? 4.9;
+  let pitch = options.startPitch ?? 0.09;
+  let distance = options.startDistance ?? 4.15;
   let overview = false;
   let paused = false;
   let joystick = { x: 0, y: 0 };
@@ -1606,19 +1813,19 @@ export function createCampusScene(
   let dragging: { id: number; x: number; y: number } | null = null;
   const onPointerDown = (e: PointerEvent) => {
     dragging = { id: e.pointerId, x: e.clientX, y: e.clientY };
-    canvas.setPointerCapture(e.pointerId);
+    try { canvas.setPointerCapture(e.pointerId); } catch { /* synthetic or lost pointer */ }
   };
   const onPointerMove = (e: PointerEvent) => {
     if (!dragging || dragging.id !== e.pointerId) return;
     yaw -= (e.clientX - dragging.x) * 0.006;
     // Eye level is the point: the camera may rise a little, never to the
     // dollhouse view that made the first preview read as a model.
-    pitch = Math.min(0.52, Math.max(-0.06, pitch + (e.clientY - dragging.y) * 0.0035));
+    pitch = Math.min(0.42, Math.max(-0.05, pitch + (e.clientY - dragging.y) * 0.0035));
     dragging = { id: e.pointerId, x: e.clientX, y: e.clientY };
   };
   const onPointerUp = () => { dragging = null; };
   const onWheel = (e: WheelEvent) => {
-    distance = Math.min(8, Math.max(3.2, distance + e.deltaY * 0.008));
+    distance = Math.min(6.5, Math.max(2.8, distance + e.deltaY * 0.008));
   };
   canvas.addEventListener("pointerdown", onPointerDown);
   canvas.addEventListener("pointermove", onPointerMove);
@@ -1631,7 +1838,7 @@ export function createCampusScene(
     const h = canvas.clientHeight || window.innerHeight;
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
-    camera.fov = camera.aspect < 0.7 ? 74 : camera.aspect < 1.1 ? 64 : 55;
+    camera.fov = camera.aspect < 0.7 ? 72 : camera.aspect < 1.1 ? 63 : 55;
     camera.updateProjectionMatrix();
   };
   resize();
@@ -1646,11 +1853,33 @@ export function createCampusScene(
   );
   let raf = 0;
   let idleAfter = 0;
+  let frameCount = 0;
 
+  let frameMs = 16;
+  let adaptAt = 0;
   const animate = () => {
     if (disposed) return;
     raf = requestAnimationFrame(animate);
-    const dt = Math.min(clock.getDelta(), 0.12);
+    const rawDt = clock.getDelta();
+    if (document.hidden) return; // a background tab renders nothing
+    const dt = Math.min(rawDt, 0.12);
+    // Adaptive resolution: a phone that cannot hold the frame drops pixel
+    // ratio in steps and earns it back only with real headroom.
+    frameMs = frameMs * 0.92 + Math.min(rawDt * 1000, 250) * 0.08;
+    if (clock.elapsedTime > adaptAt && rawDt > 0) {
+      const ceiling = Math.min(window.devicePixelRatio || 1, small ? 1.5 : 1.75);
+      if (frameMs > 26 && pixelRatio > 1) {
+        pixelRatio = Math.max(1, pixelRatio - 0.25);
+        renderer.setPixelRatio(pixelRatio);
+        resize();
+        adaptAt = clock.elapsedTime + 2.5;
+      } else if (frameMs < 12 && pixelRatio < ceiling) {
+        pixelRatio = Math.min(ceiling, pixelRatio + 0.25);
+        renderer.setPixelRatio(pixelRatio);
+        resize();
+        adaptAt = clock.elapsedTime + 4;
+      }
+    }
     const t = clock.elapsedTime;
 
     let inputX = joystick.x;
@@ -1692,8 +1921,9 @@ export function createCampusScene(
 
     staffFigures.forEach(({ person, figure }) => {
       const d = Math.hypot(pos.x - person.position.x, pos.z - person.position.z);
-      playClip(figure, d < 3.4 ? "Talk with gestures" : "Idle", 0.45);
-      if (d < 5) {
+      const sameRoom = person.room === roomAt(pos);
+      playClip(figure, sameRoom && d < 3.4 ? "Talk with gestures" : "Idle", 0.45);
+      if (sameRoom && d < 5) {
         const target = Math.atan2(pos.x - person.position.x, pos.z - person.position.z);
         let diff = target - figure.group.rotation.y;
         while (diff > Math.PI) diff -= Math.PI * 2;
@@ -1709,21 +1939,34 @@ export function createCampusScene(
     if (room !== lastRoom) { lastRoom = room; callbacks.onRoom(room); }
 
     ceilingGroup.visible = !overview;
+    showZones(room, pos.x, overview);
+    const [lightX, lightZ] = ROOM_LIGHT_AT[room];
+    roomLight.position.x += (lightX - roomLight.position.x) * Math.min(1, dt * 3);
+    roomLight.position.z += (lightZ - roomLight.position.z) * Math.min(1, dt * 3);
     const overviewScale = camera.aspect >= 1.2 ? 1 : camera.aspect >= 0.8 ? 1.35 : 1.9;
-    const shoulder = 0.85;
+    const shoulder = 0.45;
+    const wanted = {
+      x: pos.x - Math.sin(yaw) * Math.cos(pitch) * distance + Math.cos(yaw) * shoulder,
+      z: pos.z + Math.cos(yaw) * Math.cos(pitch) * distance + Math.sin(yaw) * shoulder,
+    };
+    // Collision against every wall, not a fade: the eye is pulled in along
+    // its ray before the first partition, feature wall or outer wall.
+    const clear = resolveCamera(pos, wanted);
     const eye = new THREE.Vector3(
-      pos.x - Math.sin(yaw) * Math.cos(pitch) * distance + Math.cos(yaw) * shoulder,
+      clear.x,
       Math.min(WALL_H - 0.35, 1.62 + Math.sin(pitch) * distance),
-      pos.z + Math.cos(yaw) * Math.cos(pitch) * distance + Math.sin(yaw) * shoulder,
+      clear.z,
     );
-    // The camera stays inside the building, pulling in at the walls
-    // instead of stepping out through the glass.
-    eye.x = Math.min(19.4, Math.max(-19.4, eye.x));
-    eye.z = Math.min(12.45, Math.max(-12.45, eye.z));
     const desired = overview
       ? new THREE.Vector3(0, 36 * overviewScale, 28 * overviewScale)
       : eye;
     camera.position.lerp(desired, 1 - Math.exp(-dt * (overview ? 2.6 : 9)));
+    if (!overview) {
+      // The smoothing path itself may not clip a corner either.
+      const settled = resolveCamera(pos, { x: camera.position.x, z: camera.position.z });
+      camera.position.x = settled.x;
+      camera.position.z = settled.z;
+    }
     // Look past the visitor's shoulder, so the room has depth in frame.
     const look = overview
       ? new THREE.Vector3(0, 0, -1)
@@ -1732,11 +1975,14 @@ export function createCampusScene(
         );
     cameraTarget.lerp(look, 1 - Math.exp(-dt * 9));
     camera.lookAt(cameraTarget);
-    const partitionBetween =
-      (camera.position.z > -2 && pos.z < -2.3) || (camera.position.z < -2 && pos.z > -1.7);
-    applyFade(0, overview || !partitionBetween ? 1 : 0.08, dt);
-    applyFade(1, overview || camera.position.z < 12.6 ? 1 : 0.05, dt);
     renderer.render(scene, camera);
+    // Measured budget, readable by tests and by anyone inspecting the page:
+    // draw calls and triangles include the shadow pass.
+    if (++frameCount % 5 === 0) {
+      canvas.dataset.drawCalls = String(renderer.info.render.calls);
+      canvas.dataset.triangles = String(renderer.info.render.triangles);
+      canvas.dataset.pixelRatio = String(renderer.getPixelRatio());
+    }
   };
   animate();
 
@@ -1751,7 +1997,7 @@ export function createCampusScene(
       sun.intensity = night ? 0.35 : 2.15;
       sun.color = new THREE.Color(night ? "#8fb4e0" : "#ffedd0");
       warmLights.forEach((p) => { p.intensity *= night ? 1.7 : 1 / 1.7; });
-      gardenMats.forEach((m) => { m.map = night ? gardenNight : gardenDay; m.needsUpdate = true; });
+      gardenMats.forEach((g) => { g.mat.map = night ? g.night : g.day; g.mat.needsUpdate = true; });
       renderer.toneMappingExposure = night ? 1.18 : 1.12;
     },
     teleport(room) {
@@ -1759,11 +2005,15 @@ export function createCampusScene(
       if (!target) return;
       pos = { ...target.arrival };
       yaw = 0;
-      pitch = 0.17;
+      pitch = 0.09;
+      // Rooms are entered from inside, camera included; the lobby keeps
+      // its longer view.
+      distance = room === "lobby" ? 4.15 : 3.65;
       overview = false;
       player.group.rotation.y = Math.PI;
-      camera.position.set(pos.x, 2.35, pos.z + distance);
-      cameraTarget.set(pos.x, 1.52, pos.z - 1.6);
+      const clear = resolveCamera(pos, { x: pos.x + 0.45, z: pos.z + distance });
+      camera.position.set(clear.x, 1.95, clear.z);
+      cameraTarget.set(pos.x + 0.25, 1.45, pos.z - 1.9);
     },
     whenReady,
     dispose() {

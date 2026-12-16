@@ -33,7 +33,8 @@ export interface CampusRoom {
   id: CampusRoomId;
   name: string;
   tagline: string;
-  /** Safe, unblocked arrival point for quick access. */
+  /** Quick-access arrival, deep enough inside the room that the
+   * third-person camera (3.65m) is inside the same room too. */
   arrival: Vec2;
 }
 
@@ -67,10 +68,10 @@ export const TALK_RADIUS = 2.9;
 
 export const CAMPUS_ROOMS: CampusRoom[] = [
   { id: "lobby", name: "البهو والاستقبال", tagline: "نقطة الوصول والإرشاد", arrival: { x: 0, z: 8.7 } },
-  { id: "admissions", name: "القبول والتسجيل", tagline: "البرامج والتسجيل والدفع والمنح", arrival: { x: 15, z: -3.8 } },
-  { id: "supervisors", name: "المشرفون والدكاترة", tagline: "الدراسة والامتحانات والالتماسات", arrival: { x: 5, z: -3.8 } },
-  { id: "administration", name: "الإدارة", tagline: "القرارات والتصعيد والمتابعة", arrival: { x: -5, z: -3.8 } },
-  { id: "support", name: "الدعم الفني", tagline: "الحساب والأعطال والوصول", arrival: { x: -15, z: -3.8 } },
+  { id: "admissions", name: "القبول والتسجيل", tagline: "البرامج والتسجيل والدفع والمنح", arrival: { x: 15, z: -6 } },
+  { id: "supervisors", name: "المشرفون والدكاترة", tagline: "الدراسة والامتحانات والالتماسات", arrival: { x: 5, z: -6 } },
+  { id: "administration", name: "الإدارة", tagline: "القرارات والتصعيد والمتابعة", arrival: { x: -5, z: -6 } },
+  { id: "support", name: "الدعم الفني", tagline: "الحساب والأعطال والوصول", arrival: { x: -15, z: -6 } },
 ];
 
 /** Door centres in the z = -2 partition; each gap is 2.2m wide. */
@@ -95,31 +96,54 @@ export const WALL_COLLIDERS: Collider[] = [
   ...[-10, 0, 10].map((x) => ({ id: `wall-vertical-${x}`, x, z: -7.5, w: 0.32, d: 11 })),
 ];
 
-/** Furniture the player must walk around. The scene draws these same pieces. */
+/**
+ * Furniture the player must walk around. This list is kept in sync with the
+ * visible pieces in campus-scene.ts: every desk, counter, sofa, table,
+ * bench, planter, console and library the visitor can see at walking height
+ * is solid here. Small chairs tucked under tables are inside their table's
+ * collider; wall art, lamps and screens are above or against walls.
+ */
 export const FURNITURE_COLLIDERS: Collider[] = [
-  { id: "lobby-feature-wall", x: 0, z: 1.05, w: 7.6, d: 0.24 },
-  { id: "lobby-sofa-east-side", x: 17.6, z: 5.6, w: 1.4, d: 3.4 },
-  { id: "grand-staircase", x: -18.1, z: 6.4, w: 3.2, d: 9.6 },
-  { id: "column-east", x: 6, z: 7.6, w: 0.85, d: 0.85 },
-  { id: "column-west", x: -6, z: 7.6, w: 0.85, d: 0.85 },
-  // Colonnade between the lobby and the corridor, and the library's side wall
-  ...[-16, -8, 8, 16].map((x) => ({ id: `colonnade-${x}`, x, z: 1.2, w: 0.85, d: 0.85 })),
-  { id: "supervisors-library-side", x: 0.42, z: -9.6, w: 0.7, d: 5.4 },
-  { id: "reception-desk", x: 0, z: 5, w: 6.4, d: 1.3 },
-  { id: "lobby-sofa-east", x: 12.5, z: 8.6, w: 4.4, d: 1.4 },
-  { id: "lobby-sofa-west", x: -12.5, z: 8.6, w: 4.4, d: 1.4 },
-  { id: "lobby-table-east", x: 12.5, z: 6.4, w: 2.2, d: 1.1 },
-  { id: "lobby-table-west", x: -12.5, z: 6.4, w: 2.2, d: 1.1 },
-  { id: "admissions-desk", x: 15, z: -9.6, w: 5.6, d: 1.3 },
-  { id: "admissions-sofa", x: 18.4, z: -4.6, w: 1.4, d: 3.6 },
-  { id: "supervisors-table", x: 5, z: -8.2, w: 5.4, d: 2.2 },
-  { id: "supervisors-library", x: 5, z: -12.5, w: 8.6, d: 0.7 },
-  { id: "administration-desk", x: -5, z: -10, w: 4.6, d: 1.7 },
-  { id: "administration-library", x: -5, z: -12.5, w: 8.6, d: 0.7 },
-  { id: "administration-sofa", x: -8.6, z: -4.6, w: 1.4, d: 3.6 },
-  { id: "support-desk-a", x: -16.4, z: -8, w: 4.6, d: 1.3 },
-  { id: "support-desk-b", x: -12.2, z: -11, w: 1.3, d: 3.6 },
-  { id: "support-screens", x: -15, z: -12.6, w: 8.4, d: 0.5 },
+  { id: "lobby-feature-wall", x: 0, z: 1.05, w: 8.2, d: 0.3 },
+  { id: "grand-staircase", x: -18.1, z: 6.4, w: 3.4, d: 9.8 },
+  { id: "column-east", x: 6, z: 7.6, w: 0.92, d: 0.92 },
+  { id: "column-west", x: -6, z: 7.6, w: 0.92, d: 0.92 },
+  ...[-16, -8, 8, 16].map((x) => ({ id: `colonnade-${x}`, x, z: 1.2, w: 0.92, d: 0.92 })),
+  { id: "reception-desk", x: 0, z: 4.6, w: 6.2, d: 2.2 },
+  { id: "lobby-bench-east", x: 2.45, z: 7.7, w: 0.75, d: 2.1 },
+  { id: "lobby-bench-west", x: -2.45, z: 7.7, w: 0.75, d: 2.1 },
+  { id: "lobby-planter-east", x: 2.45, z: 9.9, w: 0.85, d: 0.85 },
+  { id: "lobby-planter-west", x: -2.45, z: 9.9, w: 0.85, d: 0.85 },
+  { id: "lobby-sofa-east", x: 12.5, z: 9.35, w: 3.6, d: 1.3 },
+  { id: "lobby-sofa-west", x: -11.6, z: 9.35, w: 3.6, d: 1.3 },
+  { id: "lobby-table-east", x: 12.5, z: 7.5, w: 1.9, d: 1.0 },
+  { id: "lobby-table-west", x: -11.6, z: 7.5, w: 1.9, d: 1.0 },
+  { id: "lobby-console", x: 0, z: 12.55, w: 1.8, d: 0.55 },
+  // Admissions: two consultation desks, a centre table, waiting salon
+  { id: "admissions-desk-a", x: 12.6, z: -11.2, w: 2.7, d: 1.15 },
+  { id: "admissions-desk-b", x: 17.4, z: -11.2, w: 2.7, d: 1.15 },
+  { id: "admissions-centre-table", x: 15, z: -8.5, w: 1.7, d: 1.7 },
+  { id: "admissions-sofa", x: 18.9, z: -4.9, w: 1.25, d: 3.2 },
+  { id: "admissions-console", x: 10.65, z: -5.2, w: 0.6, d: 1.9 },
+  { id: "admissions-planter-a", x: 11.2, z: -12.2, w: 0.85, d: 0.85 },
+  { id: "admissions-planter-b", x: 18.8, z: -12.2, w: 0.85, d: 0.85 },
+  // Supervisors: library table and shelves
+  { id: "supervisors-table", x: 5, z: -9.3, w: 5.6, d: 2.5 },
+  { id: "supervisors-library", x: 5, z: -12.62, w: 9.2, d: 0.65 },
+  { id: "supervisors-library-side", x: 0.42, z: -9.6, w: 0.65, d: 5.4 },
+  { id: "supervisors-console", x: 9.55, z: -4.6, w: 0.6, d: 1.9 },
+  // Administration: executive desk, meeting cluster, shelves
+  { id: "administration-desk", x: -5, z: -11.3, w: 3.6, d: 1.6 },
+  { id: "administration-library", x: -5, z: -12.6, w: 9.0, d: 0.65 },
+  { id: "administration-centre-table", x: -5, z: -8.6, w: 1.7, d: 1.7 },
+  { id: "administration-sofa", x: -8.9, z: -4.9, w: 1.25, d: 3.2 },
+  { id: "administration-console", x: -9.55, z: -10.4, w: 0.6, d: 1.9 },
+  // Support: centre work island, side bench, salon
+  { id: "support-island", x: -15.4, z: -9.6, w: 5.4, d: 1.7 },
+  { id: "support-bench", x: -19.1, z: -6.2, w: 0.9, d: 3.4 },
+  { id: "support-sofa", x: -11.0, z: -4.6, w: 1.2, d: 2.8 },
+  { id: "support-centre-table", x: -15, z: -7.3, w: 1.05, d: 1.05 },
+  { id: "support-console", x: -10.65, z: -10.8, w: 0.6, d: 1.9 },
 ];
 
 export const CAMPUS_COLLIDERS: Collider[] = [...WALL_COLLIDERS, ...FURNITURE_COLLIDERS];
@@ -150,7 +174,7 @@ export const CAMPUS_STAFF: CampusStaff[] = [
     room: "admissions",
     role: "مسؤول القبول والتسجيل",
     specialty: "البرامج والشروط والوثائق ونمط الدراسة وخطوات التسجيل",
-    position: { x: 13.4, z: -11 },
+    position: { x: 12.6, z: -12.15 },
     facing: 0,
     female: false,
     suit: "#14324f",
@@ -168,7 +192,7 @@ export const CAMPUS_STAFF: CampusStaff[] = [
     room: "admissions",
     role: "مسؤولة الدفع والمنح",
     specialty: "طرق الدفع والأقساط والمنح والإعفاءات والفواتير",
-    position: { x: 16.6, z: -11 },
+    position: { x: 17.4, z: -12.15 },
     facing: 0,
     female: true,
     suit: "#233a5e",
@@ -186,7 +210,7 @@ export const CAMPUS_STAFF: CampusStaff[] = [
     room: "supervisors",
     role: "المشرف الأكاديمي",
     specialty: "وحداتك وواجباتك ومواعيدك ومحاضراتك وتقدمك",
-    position: { x: 2.2, z: -4.6 },
+    position: { x: 3.5, z: -7.1 },
     facing: 0.4,
     female: false,
     suit: "#2c3e57",
@@ -204,7 +228,7 @@ export const CAMPUS_STAFF: CampusStaff[] = [
     room: "supervisors",
     role: "مسؤولة الامتحانات والالتماسات",
     specialty: "الامتحانات والمحاولات والالتماسات وتجديد الفصل",
-    position: { x: 7.8, z: -4.6 },
+    position: { x: 6.5, z: -7.1 },
     facing: -0.4,
     female: true,
     suit: "#1f4d5a",
@@ -222,7 +246,7 @@ export const CAMPUS_STAFF: CampusStaff[] = [
     room: "administration",
     role: "مسؤول الإدارة",
     specialty: "التصعيد والقرارات وما تعذر على المكاتب الأخرى",
-    position: { x: -5, z: -11.4 },
+    position: { x: -5, z: -12.15 },
     facing: 0,
     female: false,
     suit: "#171d2e",
@@ -239,7 +263,7 @@ export const CAMPUS_STAFF: CampusStaff[] = [
     room: "support",
     role: "مسؤول الدعم الفني",
     specialty: "الحساب والدخول والأعطال والوصول إلى المنصة",
-    position: { x: -15, z: -4.8 },
+    position: { x: -13.2, z: -8 },
     facing: 0,
     female: false,
     suit: "#14283c",
@@ -306,12 +330,83 @@ export function roomLabel(id: CampusRoomId | "corridor"): string {
   return CAMPUS_ROOMS.find((r) => r.id === id)?.name ?? id;
 }
 
+/** Every wall the camera must never cross: partitions and the feature wall. */
+export const CAMERA_COLLIDERS: Collider[] = [
+  ...WALL_COLLIDERS,
+  { id: "lobby-feature-wall", x: 0, z: 1.05, w: 8.2, d: 0.3 },
+];
+
+/** Interior faces of the outer walls, for the camera only. */
+export const CAMERA_BOUNDS = { minX: -19.7, maxX: 19.7, minZ: -12.75, maxZ: 12.8 };
+
+/**
+ * Earliest t in [0, 1] where segment a->b enters a collider expanded by
+ * `margin`, or null. Slab method, exact for axis-aligned walls, so a door
+ * gap is a real gap and a wall corner is a real corner.
+ */
+export function segmentEntry(a: Vec2, b: Vec2, c: Collider, margin = 0): number | null {
+  let tMin = 0;
+  let tMax = 1;
+  const axes: Array<[number, number, number, number]> = [
+    [a.x, b.x - a.x, c.x - c.w / 2 - margin, c.x + c.w / 2 + margin],
+    [a.z, b.z - a.z, c.z - c.d / 2 - margin, c.z + c.d / 2 + margin],
+  ];
+  for (const [start, delta, lo, hi] of axes) {
+    if (Math.abs(delta) < 1e-9) {
+      if (start < lo || start > hi) return null;
+      continue;
+    }
+    let t1 = (lo - start) / delta;
+    let t2 = (hi - start) / delta;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return null;
+  }
+  return tMin;
+}
+
+export function hasLineOfSight(a: Vec2, b: Vec2, colliders: Collider[] = CAMERA_COLLIDERS): boolean {
+  return colliders.every((c) => {
+    const t = segmentEntry(a, b, c);
+    return t === null || t >= 1;
+  });
+}
+
+/**
+ * Camera collision against every wall: the eye is pulled in along the ray
+ * from the visitor to the desired eye until it is `margin` clear of the
+ * first wall it would cross, then kept inside the outer walls. No wall is
+ * ever faded or stepped through; a doorway the ray truly passes through
+ * stays passable.
+ */
+export function resolveCamera(visitor: Vec2, desired: Vec2, margin = 0.18): Vec2 {
+  let t = 1;
+  for (const c of CAMERA_COLLIDERS) {
+    const entry = segmentEntry(visitor, desired, c, margin);
+    if (entry !== null) t = Math.min(t, entry);
+  }
+  // Never collapse onto the visitor's head even in a corner.
+  const length = Math.hypot(desired.x - visitor.x, desired.z - visitor.z);
+  if (length > 0) t = Math.max(t, Math.min(1, 0.55 / length));
+  return {
+    x: Math.min(CAMERA_BOUNDS.maxX, Math.max(CAMERA_BOUNDS.minX, visitor.x + (desired.x - visitor.x) * t)),
+    z: Math.min(CAMERA_BOUNDS.maxZ, Math.max(CAMERA_BOUNDS.minZ, visitor.z + (desired.z - visitor.z) * t)),
+  };
+}
+
+/**
+ * A desk can be talked to only from its own room, in range, with a clear
+ * line of sight — never through a partition or from the corridor.
+ */
 export function nearestStaff(pos: Vec2, staff: CampusStaff[] = CAMPUS_STAFF): CampusStaff | null {
+  const room = roomAt(pos);
   let best: CampusStaff | null = null;
   let bestDistance = TALK_RADIUS;
   for (const person of staff) {
+    if (person.room !== room) continue;
     const distance = Math.hypot(pos.x - person.position.x, pos.z - person.position.z);
-    if (distance <= bestDistance) {
+    if (distance <= bestDistance && hasLineOfSight(pos, person.position)) {
       best = person;
       bestDistance = distance;
     }

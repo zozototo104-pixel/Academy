@@ -16,6 +16,7 @@ export default function CampusPreview() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const apiRef = useRef<CampusSceneApi | null>(null);
   const [status, setStatus] = useState<Status>("loading");
+  const [progress, setProgress] = useState(0);
   const [nearId, setNearId] = useState<string | null>(null);
   const [room, setRoom] = useState<CampusRoomId | "corridor">("lobby");
   const [talkingTo, setTalkingTo] = useState<CampusStaff | null>(null);
@@ -31,16 +32,29 @@ export default function CampusPreview() {
     let api: CampusSceneApi | null = null;
     // three.js is fetched here and nowhere else, so /campus is the only
     // route that ever pays for the 3D bundle.
-    import("./campus-scene")
-      .then(({ createCampusScene }) => {
-        if (cancelled || !canvasRef.current) return;
-        api = createCampusScene(canvasRef.current, {
-          onNear: setNearId,
-          onRoom: setRoom,
-        });
-        apiRef.current = api;
-        setStatus("ready");
-      })
+    (async () => {
+      // Signage is drawn on canvas, so Cairo must be in before the scene
+      // is built or every plaque falls back to a system font.
+      await Promise.race([
+        Promise.all([
+          document.fonts.load("800 92px Cairo"),
+          document.fonts.load("700 52px Cairo"),
+        ]).catch(() => []),
+        new Promise((resolve) => setTimeout(resolve, 2500)),
+      ]);
+      const { createCampusScene } = await import("./campus-scene");
+      if (cancelled || !canvasRef.current) return;
+      api = createCampusScene(canvasRef.current, {
+        onNear: setNearId,
+        onRoom: setRoom,
+        onProgress: (fraction) => { if (!cancelled) setProgress(fraction); },
+      });
+      apiRef.current = api;
+      // The loading screen is real: it stays until every texture, person
+      // and piece of furniture is in and the first frame has rendered.
+      await api.whenReady;
+      if (!cancelled) setStatus("ready");
+    })()
       .catch(() => {
         if (!cancelled) setStatus("error");
       });
@@ -102,6 +116,10 @@ export default function CampusPreview() {
 
   return (
     <main dir="rtl" className="fixed inset-0 overflow-hidden bg-[#0c1424] font-cairo text-white">
+      {/* Site announcements belong to the platform shell, not to a
+          full-screen 3D room: hidden here, in campus code only. The root
+          layout itself is untouched — see docs/campus-preview.md. */}
+      <style>{`.site-announcements-shell { display: none !important; }`}</style>
       <canvas
         ref={canvasRef}
         className="absolute inset-0 h-full w-full touch-none"
@@ -109,39 +127,39 @@ export default function CampusPreview() {
       />
 
       {/* Header */}
-      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 p-3 sm:p-4">
-        <div className="pointer-events-auto rounded-2xl border border-white/15 bg-[#0d1628]/90 px-4 py-2.5 shadow-xl backdrop-blur">
-          <h1 className="text-base font-black leading-tight sm:text-xl">مقر الأكاديمية الافتراضي</h1>
-          <p className="text-[11px] text-sky-200/90 sm:text-xs">
+      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 p-2 sm:p-4">
+        <div className="pointer-events-auto rounded-2xl border border-white/15 bg-[#0d1628]/90 px-3 py-2 sm:px-4 sm:py-2.5 shadow-xl">
+          <h1 className="whitespace-nowrap text-[13px] font-black leading-tight sm:text-xl">مقر الأكاديمية الافتراضي</h1>
+          <p className="text-[10px] leading-4 text-sky-200/90 sm:text-xs">
             {roomLabel(room)} · معاينة تجريبية غير متصلة ببياناتك
           </p>
         </div>
         <div className="pointer-events-auto flex flex-wrap justify-end gap-1.5">
-          <button type="button" onClick={() => setShowMap((v) => !v)} className="rounded-full border border-white/15 bg-[#0d1628]/90 px-3.5 py-2 text-xs font-bold shadow-lg backdrop-blur hover:bg-[#16233d]">
+          <button type="button" onClick={() => setShowMap((v) => !v)} className="rounded-full border border-white/15 bg-[#0d1628]/90 px-2.5 py-1.5 text-[11px] font-bold sm:px-3.5 sm:py-2 sm:text-xs shadow-lg hover:bg-[#16233d]">
             الخريطة والوصول السريع
           </button>
           <button
             type="button"
             onClick={() => { const next = !overview; setOverview(next); apiRef.current?.setOverview(next); }}
-            className="rounded-full border border-white/15 bg-[#0d1628]/90 px-3.5 py-2 text-xs font-bold shadow-lg backdrop-blur hover:bg-[#16233d]"
+            className="rounded-full border border-white/15 bg-[#0d1628]/90 px-2.5 py-1.5 text-[11px] font-bold sm:px-3.5 sm:py-2 sm:text-xs shadow-lg hover:bg-[#16233d]"
           >
             {overview ? "خلف الشخصية" : "منظر علوي"}
           </button>
           <button
             type="button"
             onClick={() => { const next = !night; setNight(next); apiRef.current?.setNight(next); }}
-            className="rounded-full border border-white/15 bg-[#0d1628]/90 px-3.5 py-2 text-xs font-bold shadow-lg backdrop-blur hover:bg-[#16233d]"
+            className="rounded-full border border-white/15 bg-[#0d1628]/90 px-2.5 py-1.5 text-[11px] font-bold sm:px-3.5 sm:py-2 sm:text-xs shadow-lg hover:bg-[#16233d]"
           >
             {night ? "نهاري" : "ليلي"}
           </button>
-          <a href="/" className="rounded-full border border-[#c9a45c]/50 bg-[#0d1628]/90 px-3.5 py-2 text-xs font-bold text-[#e8cd96] shadow-lg backdrop-blur hover:bg-[#16233d]">
+          <a href="/" className="rounded-full border border-[#c9a45c]/50 bg-[#0d1628]/90 px-2.5 py-1.5 text-[11px] font-bold sm:px-3.5 sm:py-2 sm:text-xs text-[#e8cd96] shadow-lg hover:bg-[#16233d]">
             خروج
           </a>
         </div>
       </header>
 
       {showMap && (
-        <section className="absolute inset-x-3 top-24 z-30 mx-auto max-w-xl rounded-3xl border border-white/15 bg-[#0d1628]/96 p-4 shadow-2xl backdrop-blur sm:top-28" aria-label="خريطة المقر">
+        <section className="absolute inset-x-3 top-24 z-30 mx-auto max-w-xl rounded-3xl border border-white/15 bg-[#0d1628]/96 p-4 shadow-2xl sm:top-28" aria-label="خريطة المقر">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="font-black">أقسام المقر</h2>
             <button type="button" onClick={() => setShowMap(false)} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold">إغلاق</button>
@@ -171,10 +189,26 @@ export default function CampusPreview() {
 
       {status === "loading" && (
         <div className="absolute inset-0 z-40 grid place-items-center bg-[#0c1424]">
-          <div className="text-center">
-            <div className="mx-auto mb-4 h-14 w-14 animate-spin rounded-full border-4 border-white/15 border-t-[#c9a45c]" />
-            <p className="font-black">جارٍ تجهيز مقر الأكاديمية…</p>
-            <p className="mt-1 text-sm text-white/60">يُحمَّل المشهد ثلاثي الأبعاد عند فتح هذه الصفحة فقط</p>
+          <div className="w-[min(320px,84vw)] text-center">
+            <div className="mx-auto mb-5 grid h-20 w-20 place-items-center rounded-full border-2 border-[#c9a45c]/70 bg-[#13203c] text-sm font-black tracking-widest text-[#e8cd96] shadow-2xl">
+              AACT
+            </div>
+            <p className="text-lg font-black">جارٍ تجهيز مقر الأكاديمية…</p>
+            <p className="mt-1 text-sm text-white/60">الخامات والأشخاص والأثاث، ثم يفتح الباب</p>
+            <div
+              className="mt-5 h-2 overflow-hidden rounded-full bg-white/10"
+              role="progressbar"
+              aria-valuenow={Math.round(progress * 100)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="تقدم تحميل المقر"
+            >
+              <div
+                className="h-full rounded-full bg-[#c9a45c] transition-[width] duration-300"
+                style={{ width: `${Math.round(progress * 100)}%` }}
+              />
+            </div>
+            <p className="mt-2 text-xs font-bold text-[#e8cd96]">{Math.round(progress * 100)}%</p>
           </div>
         </div>
       )}
@@ -204,10 +238,10 @@ export default function CampusPreview() {
 
       {status === "ready" && !talkingTo && (
         <>
-          <p className="pointer-events-none absolute bottom-3 right-3 z-10 hidden max-w-[240px] rounded-xl bg-[#0d1628]/80 px-3 py-2 text-[11px] leading-5 text-white/75 backdrop-blur sm:block">
+          <p className="pointer-events-none absolute bottom-3 right-3 z-10 hidden max-w-[240px] rounded-xl bg-[#0d1628]/80 px-3 py-2 text-[11px] leading-5 text-white/75 sm:block">
             المشي: WASD أو الأسهم · تدوير الكاميرا: اسحب المشهد أو Q وE · التحدث: اقترب ثم F
           </p>
-          <p className="pointer-events-none absolute bottom-3 right-3 z-10 rounded-xl bg-[#0d1628]/80 px-3 py-2 text-[11px] text-white/75 backdrop-blur sm:hidden">
+          <p className="pointer-events-none absolute bottom-3 right-3 z-10 rounded-xl bg-[#0d1628]/80 px-3 py-2 text-[11px] text-white/75 sm:hidden">
             عصا التحكم للمشي، واسحب المشهد لتدوير الكاميرا
           </p>
 
@@ -225,7 +259,7 @@ export default function CampusPreview() {
           <div
             role="application"
             aria-label="عصا تحكم المشي"
-            className="absolute bottom-6 left-5 z-20 h-32 w-32 touch-none rounded-full border border-white/25 bg-[#0d1628]/55 shadow-2xl backdrop-blur sm:h-28 sm:w-28"
+            className="absolute bottom-6 left-5 z-20 h-32 w-32 touch-none rounded-full border border-white/25 bg-[#0d1628]/55 shadow-2xl sm:h-28 sm:w-28"
             onPointerDown={(e) => { joystickId.current = e.pointerId; e.currentTarget.setPointerCapture(e.pointerId); moveJoystick(e); }}
             onPointerMove={(e) => { if (joystickId.current === e.pointerId) moveJoystick(e); }}
             onPointerUp={endJoystick}
@@ -242,7 +276,7 @@ export default function CampusPreview() {
 
       {talkingTo && (
         <section
-          className="absolute inset-x-0 bottom-0 z-50 max-h-[82dvh] overflow-y-auto rounded-t-3xl border-t border-[#c9a45c]/50 bg-[#0d1628]/98 p-4 shadow-2xl backdrop-blur sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[460px] sm:rounded-3xl sm:border"
+          className="absolute inset-x-0 bottom-0 z-50 max-h-[82dvh] overflow-y-auto rounded-t-3xl border-t border-[#c9a45c]/50 bg-[#0d1628]/98 p-4 shadow-2xl sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[460px] sm:rounded-3xl sm:border"
           aria-label={`حوار ${talkingTo.role}`}
         >
           <div className="mb-2 flex items-start justify-between gap-3">

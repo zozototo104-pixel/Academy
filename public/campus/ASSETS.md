@@ -3,8 +3,9 @@
 Everything here is free and committed on purpose, so `/campus` never depends
 on a third-party host at runtime. Nothing is from the owner's reference
 screenshot, and no asset of unknown origin is used. Total committed:
-about 6.1 MB, loaded lazily and only on `/campus` (the visitor first, then
-staff, then furniture; the room is walkable from the first frame).
+about 6.4 MB, loaded lazily and only on `/campus`, four model files at a
+time alongside the textures, behind a real loading screen that lifts only
+after the first complete frame has rendered.
 
 ## People — Ara 3D Gen (MIT tool), MakeHuman data (CC0)
 
@@ -59,13 +60,36 @@ deliberately low-poly toy furniture, which is the look the owner refused.
 | `tex/velvet-navy.webp` | velour_velvet | colormass / Rico Cilliers | magenta pile dyed navy |
 | `tex/carpet-navy.webp` | dirty_carpet | Rohit Seervi | pile dyed navy |
 
-`tex/rug-*.webp` and `tex/garden*.webp` are generated for this project
-(woven-look rugs with borders and medallions; the out-of-focus garden seen
-through glass). Signage, screens, plaster, slats and wall art are drawn on
-canvas in `campus-scene.ts`. Counters, library, desks, staircase, columns,
+`tex/rug-*.webp` are generated for this project (woven-look rugs with
+borders and medallions). Signage, screens, plaster, slats and wall art are
+drawn on canvas in `campus-scene.ts`; screens are labelled preview and
+carry no chart or numbers.
+
+## Garden photograph — Poly Haven (CC0)
+
+`tex/garden.webp` and `tex/garden-night.webp` are a crop of the tonemapped
+JPG of Poly Haven's "Ninomaru Teien" HDRI by Greg Zaal (CC0 1.0, a real
+Japanese garden photographed in 2018), tree band only, lightly softened;
+the night copy is the same crop darkened and cooled. Each window shows a
+different crop, and the facade copy sits far behind a real stone terrace,
+balustrade, lawn and planted urns, so the depth is geometry. The painted
+garden board of the earlier rounds is gone. Counters, library, desks, staircase, columns,
 coffered ceiling and windows are architectural geometry built for this
 building, because no free asset matches its plan or its colliders.
 
+## Motion capture — CMU Graphics Lab
+
+The captured animation clips baked into the character GLBs (`Idle`, `Walk`,
+`Talk with gestures`, retargeted by Ara 3D Gen) come from the CMU Graphics
+Lab Motion Capture Database (mocap.cs.cmu.edu). The data used in this
+project was obtained from mocap.cs.cmu.edu; the database was created with
+funding from NSF EIA-0196217. CMU's terms: free to use, including in
+commercial products, but the data may not be resold on its own. Nothing
+here resells or redistributes the motion data separately; the clips exist
+only inside this building's characters. This note was missing in the
+earlier rounds and the independent audit was right to flag it.
+
 Licences: CC0 1.0 (Poly Haven, MakeHuman data) — commercial use and
 redistribution allowed, attribution not required and given here anyway.
-Ara 3D Gen itself is MIT; only its CC0 output is committed.
+Ara 3D Gen itself is MIT; only its CC0 character output and the CMU clips
+above are committed.
