@@ -2,6 +2,8 @@ import { renewalDeadlineFor } from './semester-lifecycle'
 import { audit } from '@/lib/notify'
 import { getSemesterWindows } from '@/lib/semester-lifecycle'
 import { enqueueOutbox } from '@/lib/outbox'
+import { assignedHumanSupervisorForStudent } from '@/lib/supervisor-scope'
+import { activatedCohortResultScope } from '@/lib/flexible-semester-recommendation'
 import { runCursorScan, type ScanOptions } from '@/lib/cron-scan'
 
 // ===== قرار الطالب بشأن إنهاء الفصل — سجل القرار الوحيد وحق الإغلاق =====
@@ -718,6 +720,46 @@ export type RecordIntentResult =
  * handler may pass it — routes call the semester-raise orchestrators. */
 export type RaiseMaturity = { mature: boolean; score: number | null }
 
+// Save the bell alert in the same transaction as the new student raise.
+// Retries of an already raised decision never enter this helper.
+async function notifyStudentSemesterRaised(tx: AnyClient, enrollmentId: string, semester: number) {
+  // In-memory decision adapters need not implement the notification tables.
+  if (!tx.notification?.createMany) return
+  const enrollment = await tx.enrollment.findUnique({
+    where: { id: enrollmentId },
+    select: {
+      id: true, userId: true, programId: true,
+      user: { select: { name: true } },
+      program: { select: { titleAr: true, titleEn: true } },
+    },
+  })
+  if (!enrollment) return
+  const cohort = await activatedCohortResultScope(tx, enrollment)
+  const supervisorId = cohort
+    ? cohort.supervisorId
+    : (await assignedHumanSupervisorForStudent(enrollment.userId, enrollment.programId, tx))?.supervisorId
+  const recipients: Array<{ id: string; role: string }> = await tx.user.findMany({
+    where: { status: 'ACTIVE', OR: [
+      { role: 'ADMIN' },
+      ...(supervisorId ? [{ id: supervisorId, role: 'SUPERVISOR' }] : []),
+    ] },
+    select: { id: true, role: true },
+  })
+  if (!recipients.length) return
+  const studentName = enrollment.user?.name || 'طالب'
+  const programTitle = enrollment.program?.titleAr || enrollment.program?.titleEn
+  const body = `رفع الطالب ${studentName} نتيجة الفصل ${semester} للاعتماد${programTitle ? ` في برنامج «${programTitle}»` : ''}.`
+  await tx.notification.createMany({ data: recipients.map(({ id, role }) => ({
+    userId: id,
+    type: 'SEMESTER_RESULT_RAISED',
+    title: 'نتيجة فصل مرفوعة للاعتماد',
+    body,
+    link: role === 'ADMIN'
+      ? `/?view=admin&tab=certs&semesterReview=${encodeURIComponent(enrollmentId)}:${semester}`
+      : 'supervisor',
+  })) })
+}
+
 async function recordSemesterIntentTx(
   tx: AnyClient,
   input: {
@@ -817,18 +859,11 @@ async function recordSemesterIntentTx(
     scoreAtRaise: matures ? maturity.score ?? input.scoreSnapshot ?? null : null,
   }
   if (!existing) {
+    let row: SemesterDecisionRecord
     try {
-      const row = await store.create({
+      row = await store.create({
         data: { enrollmentId: input.enrollmentId, semester: input.semester, ...data },
       })
-      await audit(
-        { id: input.userId, name: 'طالب' },
-        matures ? 'SEMESTER_RAISED' : 'SEMESTER_INTENT_EARLY_FINISH',
-        'Enrollment',
-        input.enrollmentId,
-        `semester ${input.semester}`,
-      ).catch(() => {})
-      return { ok: true, decision: row as SemesterDecisionRecord }
     } catch (error) {
       if (!isUniqueViolation(error)) throw error
       const current = await getSemesterDecision(tx, input.enrollmentId, input.semester)
@@ -838,6 +873,15 @@ async function recordSemesterIntentTx(
       if (current?.status === 'DECIDED') return { ok: false, code: 'SEMESTER_ALREADY_DECIDED' }
       return { ok: true, decision: current }
     }
+    if (matures) await notifyStudentSemesterRaised(tx, input.enrollmentId, input.semester)
+    await audit(
+      { id: input.userId, name: 'طالب' },
+      matures ? 'SEMESTER_RAISED' : 'SEMESTER_INTENT_EARLY_FINISH',
+      'Enrollment',
+      input.enrollmentId,
+      `semester ${input.semester}`,
+    ).catch(() => {})
+    return { ok: true, decision: row }
   }
   // If a newly granted extension reopened a previously expired semester,
   // its system-created DEADLINE raise is NOT the student's consent.
@@ -861,6 +905,7 @@ async function recordSemesterIntentTx(
       return { ok: true, decision: current }
     }
   }
+  if (count === 1 && matures) await notifyStudentSemesterRaised(tx, input.enrollmentId, input.semester)
   await audit(
     { id: input.userId, name: 'طالب' },
     matures ? 'SEMESTER_RAISED' : 'SEMESTER_INTENT_EARLY_FINISH',
@@ -921,6 +966,7 @@ export async function tryMatureSemesterRaise(
     })
     const current = await getSemesterDecision(tx, input.enrollmentId, input.semester)
     if (count > 0) {
+      await notifyStudentSemesterRaised(tx, input.enrollmentId, input.semester)
       await audit(
         null,
         'SEMESTER_RAISED',

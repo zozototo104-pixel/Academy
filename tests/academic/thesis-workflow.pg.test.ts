@@ -3478,6 +3478,13 @@ pgTest('continuous full student research journey through certificate issuance', 
       const first = await check(await submitProgramExam(request({ examId: exam.id, answers: [{ questionId: examQ, selectedOption: 1 }] })), 'submit failing semester exam')
       expect(first.passed).toBe(false)
       await check(await examAppeal(request({ attemptId: first.attemptId, reason: 'أطلب مراجعة تصحيح إجابتي قبل المحاولة التالية.' })), 'student submits result appeal')
+      const raiseInput = { programId: id, semester, action: 'SEMESTER_DECISION', intent: 'EARLY_FINISH', consentToZeros: true }
+      const noticeQuery = { type: 'SEMESTER_RESULT_RAISED', body: { contains: learner.name + ' نتيجة الفصل ' + semester + ' ' } }
+      if (semester === 2) {
+        const pending = await check(await progress(request(raiseInput)), 'student records intent while the result is unsettled')
+        expect(pending.decision.status).toBe('INTENT')
+        expect(await db.notification.count({ where: noticeQuery })).toBe(0)
+      }
       actor = outsider
       await check(await reviewExamAppeal(request({ attemptId: first.attemptId, action: 'REJECT', response: 'غير مخول' })), 'unassigned reviewer refused', 403)
       actor = admin
@@ -3490,11 +3497,34 @@ pgTest('continuous full student research journey through certificate issuance', 
       const passedExam = await check(await submitProgramExam(request({ examId: exam.id, answers: [{ questionId: examQ, selectedOption: 0 }] })), 'pass semester exam after appeal')
       expect(passedExam.passed).toBe(true)
       await approve(passedExam.attemptId, 'PROGRAM_EXAM')
-      actor = admin
-      await check(await approveSemester(request({ enrollmentId, semester })), 'admin cannot close without student raise', 409)
+      if (semester === 1) {
+        actor = admin
+        await check(await approveSemester(request({ enrollmentId, semester })), 'admin cannot close without student raise', 409)
+        actor = learner
+        const decision = await check(await progress(request(raiseInput)), 'student raises semester')
+        expect(decision.decision.status).toBe('RAISED')
+      } else {
+        const decision = await db.semesterDecision.findUniqueOrThrow({ where: { enrollmentId_semester: { enrollmentId, semester } } })
+        expect(decision).toMatchObject({ status: 'RAISED', raiseSource: 'STUDENT' })
+      }
+      // Read the same bell endpoint as each authenticated recipient. A
+      // repeat click may not generate a second notice or leak to a peer.
+      const { GET: readNotifications } = await import('@/app/api/notifications/route')
+      const raiseNotices = async () => (await check(await readNotifications(
+        new NextRequest('https://academy.test/api/notifications?take=100'),
+      ), 'read notification bell')).notifications.filter((n: { type: string; body: string }) =>
+        n.type === 'SEMESTER_RESULT_RAISED' && n.body.includes(learner.name)
+        && n.body.includes('الفصل ' + semester + ' '))
       actor = learner
-      const decision = await check(await progress(request({ programId: id, semester, action: 'SEMESTER_DECISION', intent: 'EARLY_FINISH', consentToZeros: true })), 'student raises semester')
-      expect(decision.decision.status).toBe('RAISED')
+      await check(await progress(request(raiseInput)), 'repeat semester raise')
+      actor = admin
+      expect(await raiseNotices()).toMatchObject([{
+        link: '/?view=admin&tab=certs&semesterReview=' + enrollmentId + ':' + semester, read: false,
+      }])
+      actor = supervisor
+      expect(await raiseNotices()).toMatchObject([{ link: 'supervisor', read: false }])
+      actor = outsider
+      expect(await raiseNotices()).toEqual([])
       actor = admin
       await check(await approveSemester(request({ enrollmentId, semester, note: 'اعتماد المعدل المحتسب من درجات فعلية' })), 'admin approves computed semester result')
       const state = await db.enrollmentSemesterState.findUniqueOrThrow({ where: { enrollmentId_semester: { enrollmentId, semester } } })
