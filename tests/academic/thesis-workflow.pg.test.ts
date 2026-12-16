@@ -26,8 +26,27 @@ let injectThesisTransaction: ((timing: 'before' | 'after') => void) | undefined
 let injectThesisRelease: (() => void) | undefined
 let isolateScheduledThesisId: string | undefined
 let keyCounterFault: ((operation: 'upsert' | 'findUnique', window: string) => number | undefined) | undefined
+let injectPaidReservation: ((timing: 'beforeWrite' | 'afterCommit') => void) | undefined
 const workerDb = new Proxy(db, {
   get(target, key) {
+    if (key === '$transaction' && injectPaidReservation) return async (work: (tx: Prisma.TransactionClient) => Promise<unknown>) => {
+      let reservation = false
+      const result = await target.$transaction(tx => work(new Proxy(tx, {
+        get(transaction, operation) {
+          if (operation === '$executeRaw') return (sql: TemplateStringsArray, ...values: unknown[]) => {
+            if (String(values[0]).startsWith('AI_PAID_SPEND:')) {
+              reservation = true
+              injectPaidReservation?.('beforeWrite')
+            }
+            return transaction.$executeRaw(sql, ...values)
+          }
+          const value = Reflect.get(transaction, operation, transaction)
+          return typeof value === 'function' ? value.bind(transaction) : value
+        },
+      })))
+      if (reservation) injectPaidReservation?.('afterCommit')
+      return result
+    }
     if (key === '$transaction' && injectThesisTransaction) return async (work: (tx: Prisma.TransactionClient) => Promise<unknown>) => {
       const inject = injectThesisTransaction
       inject?.('before')
@@ -1030,6 +1049,64 @@ for (const stage of ['write', 'readAfterWrite', 'dailyRead'] as const) {
       expect(await processThesisStep(thesis.id)).toEqual({ locked: true })
     } finally {
       await db.keyRateWindow.deleteMany({ where: { keyHash } })
+    }
+  })
+}
+
+for (const stage of ['beforeWrite', 'afterCommit'] as const) {
+  pgTest('paid reservation disconnect preserves the thesis checkpoint: ' + stage, async () => {
+    const thesis = await fixture('-paid-reservation-' + stage)
+    const coverage = { fileVersion: 1, cursor: 1, blankPages: [], failures: [], synthesis: [], scientificGroups: [], questionGroups: [], reportGeneration: 'budget-fixture' }
+    await db.thesisSubmission.update({ where: { id: thesis.id }, data: { extractionCoverage: coverage } })
+    const settings = {
+      AI_AUTO_MODE_ENABLED: 'true',
+      AI_PAID_USAGE_MODE: 'last_resort',
+      GEMINI_API_KEY: 'fixture-paid-key-not-a-real-credential',
+      'AI_AUTO_RANKING:ANALYSIS': JSON.stringify([{ provider: 'GEMINI', model: 'gemini-2.5-flash', costTier: 'paid', score: 100 }]),
+    }
+    const spend = () => db.setting.findMany({ where: { key: { startsWith: 'AI_PAID_SPEND:' } }, orderBy: { key: 'asc' } })
+    const before = await spend()
+    expect(before).toEqual([])
+    const originalFetch = globalThis.fetch
+    const providerCalls: string[] = []
+    const error = Object.assign(new Error('isolated paid reservation connection failure'), { code: 'P1017' })
+    let writes = 0
+    let commits = 0
+    try {
+      for (const [key, value] of Object.entries(settings)) {
+        await db.setting.upsert({ where: { key }, update: { value }, create: { key, value } })
+      }
+      runRealSettingsFailure = true
+      globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0]) => {
+        providerCalls.push(String(input))
+        throw new Error('External network prohibited in this fixture')
+      }, { preconnect: originalFetch.preconnect })
+      injectPaidReservation = timing => {
+        if (timing === 'beforeWrite') writes++
+        else commits++
+        if (timing === stage) throw error
+      }
+      await expect(processThesisStep(thesis.id)).rejects.toBe(error)
+      expect(providerCalls).toEqual([])
+      expect([writes, commits]).toEqual(stage === 'beforeWrite' ? [1, 0] : [2, 1])
+      const reserved = await spend()
+      expect(reserved).toHaveLength(stage === 'beforeWrite' ? 0 : 2)
+      expect(reserved.every(row => Number(row.value) > 0)).toBeTrue()
+      expect(await expectAiSettingsInterruption(thesis.id)).toMatchObject({
+        extractionStatus: 'ANALYZING', extractionCoverage: coverage,
+        chunks: [{ attempts: 0, status: 'EXTRACTED' }],
+      })
+      injectPaidReservation = undefined
+      runRealSettingsFailure = false
+      expect(await runScheduledThesisToTerminal(thesis.id)).toMatchObject({
+        extractionStatus: 'READY', chunks: [{ attempts: 1, status: 'ANALYZED' }],
+      })
+      expect(await spend()).toEqual(reserved)
+    } finally {
+      injectPaidReservation = undefined
+      runRealSettingsFailure = false
+      globalThis.fetch = originalFetch
+      await db.setting.deleteMany({ where: { OR: [{ key: { in: Object.keys(settings) } }, { key: { startsWith: 'AI_PAID_SPEND:' } }] } })
     }
   })
 }

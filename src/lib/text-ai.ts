@@ -4061,7 +4061,7 @@ export function __testNvidiaCompatSmartFilterSmokeForTests(): { models: string[]
 }
 
 async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean): Promise<{ text: string; jsonOk?: boolean; retriedJson?: boolean } | null> {
-  const first = await callWithBudget(provider, s, key, model, opts, paid)
+  const first = await callWithBudget(provider, s, key, model, opts, paid, true)
   if (first === null) return null
   if (!opts.json) return { text: first }
   if (opts.geminiResponseJsonSchema) {
@@ -4410,10 +4410,16 @@ async function paidBudgetAvailable(s: Settings, estimatedCost: number, autoPaid 
   }
 }
 
+class PaidReservationInterrupted extends Error {
+  constructor(readonly dbError: unknown) {
+    super('AI_PAID_RESERVATION_INTERRUPTED')
+  }
+}
+
 // One transaction takes day then month in fixed order. PostgreSQL evaluates
 // the conflict predicate against the locked row, including concurrent commits.
 // Never hold a transaction open while waiting for the provider.
-async function adjustPaidSpend(s: Settings, date: string, amount: number): Promise<boolean> {
+async function adjustPaidSpend(s: Settings, date: string, amount: number, preserveDbError = false): Promise<boolean> {
   const counters: [string, number][] = [
     [`AI_PAID_SPEND:DAY:${date}`, s.paidDailyLimitUsd],
     [`AI_PAID_SPEND:MONTH:${date.slice(0, 7)}`, s.paidMonthlyLimitUsd],
@@ -4460,14 +4466,19 @@ async function adjustPaidSpend(s: Settings, date: string, amount: number): Promi
       }
     })
     return true
-  } catch { return false }
+  } catch (error) {
+    // No provider request has been issued for this reservation. A lost
+    // commit acknowledgement is not evidence that the counters are zero.
+    if (preserveDbError && dbConnectionErrorCode(error)) throw new PaidReservationInterrupted(error)
+    return false
+  }
 }
 
-async function callWithBudget(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean) {
+async function callWithBudget(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean, beforeFirstCall = false) {
   if (!paid) return callProvider(provider, s, key, model, opts)
   const date = utcDateKey()
   const amount = estimatedPaidCostUsd(opts)
-  if (s.paidUsageMode === 'off' || !Number.isFinite(amount) || !(await adjustPaidSpend(s, date, amount))) return null
+  if (s.paidUsageMode === 'off' || !Number.isFinite(amount) || !(await adjustPaidSpend(s, date, amount, beforeFirstCall && opts.preserveDbSettingsConnectionError === true))) return null
   try {
     return await callProvider(provider, s, key, model, opts)
   } catch (error) {
@@ -5092,6 +5103,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           logRouterSummary(attempts, true)
           return text
         } catch (e: any) {
+          if (e instanceof PaidReservationInterrupted) throw e.dbError
           const at = new Date().toISOString()
           const ms = Date.now() - started
           const rawError = String(e?.message || e)
