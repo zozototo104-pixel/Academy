@@ -1,0 +1,283 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  CAMPUS_ROOMS,
+  CAMPUS_STAFF,
+  roomLabel,
+  type CampusRoomId,
+  type CampusStaff,
+} from "./campus-data";
+import type { CampusSceneApi } from "./campus-scene";
+
+type Status = "loading" | "ready" | "error";
+
+export default function CampusPreview() {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const apiRef = useRef<CampusSceneApi | null>(null);
+  const [status, setStatus] = useState<Status>("loading");
+  const [nearId, setNearId] = useState<string | null>(null);
+  const [room, setRoom] = useState<CampusRoomId | "corridor">("lobby");
+  const [talkingTo, setTalkingTo] = useState<CampusStaff | null>(null);
+  const [topicId, setTopicId] = useState<string | null>(null);
+  const [night, setNight] = useState(false);
+  const [overview, setOverview] = useState(false);
+  const [showMap, setShowMap] = useState(false);
+  const [knob, setKnob] = useState({ x: 0, y: 0 });
+  const joystickId = useRef<number | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let api: CampusSceneApi | null = null;
+    // three.js is fetched here and nowhere else, so /campus is the only
+    // route that ever pays for the 3D bundle.
+    import("./campus-scene")
+      .then(({ createCampusScene }) => {
+        if (cancelled || !canvasRef.current) return;
+        api = createCampusScene(canvasRef.current, {
+          onNear: setNearId,
+          onRoom: setRoom,
+        });
+        apiRef.current = api;
+        setStatus("ready");
+      })
+      .catch(() => {
+        if (!cancelled) setStatus("error");
+      });
+    return () => {
+      cancelled = true;
+      api?.dispose();
+      apiRef.current = null;
+    };
+  }, []);
+
+  const openDialogue = useCallback((person: CampusStaff) => {
+    setTalkingTo(person);
+    setTopicId(null);
+    setShowMap(false);
+    apiRef.current?.setPaused(true);
+  }, []);
+
+  const closeDialogue = useCallback(() => {
+    setTalkingTo(null);
+    setTopicId(null);
+    apiRef.current?.setPaused(false);
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeDialogue();
+      if ((e.key === "Enter" || e.key.toLowerCase() === "f") && !talkingTo && nearId) {
+        const person = CAMPUS_STAFF.find((p) => p.id === nearId);
+        if (person) openDialogue(person);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [closeDialogue, nearId, openDialogue, talkingTo]);
+
+  const near = CAMPUS_STAFF.find((p) => p.id === nearId) ?? null;
+  const topic = talkingTo?.topics.find((t) => t.id === topicId) ?? null;
+
+  const moveJoystick = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    let x = (e.clientX - (rect.left + rect.width / 2)) / (rect.width / 2);
+    let y = (e.clientY - (rect.top + rect.height / 2)) / (rect.height / 2);
+    const length = Math.hypot(x, y);
+    if (length > 1) { x /= length; y /= length; }
+    setKnob({ x, y });
+    apiRef.current?.setJoystick(x, y);
+  };
+  const endJoystick = () => {
+    joystickId.current = null;
+    setKnob({ x: 0, y: 0 });
+    apiRef.current?.setJoystick(0, 0);
+  };
+
+  const goTo = (id: CampusRoomId) => {
+    setShowMap(false);
+    setOverview(false);
+    apiRef.current?.teleport(id);
+  };
+
+  return (
+    <main dir="rtl" className="fixed inset-0 overflow-hidden bg-[#0c1424] font-cairo text-white">
+      <canvas
+        ref={canvasRef}
+        className="absolute inset-0 h-full w-full touch-none"
+        aria-label="مقر الأكاديمية ثلاثي الأبعاد القابل للتجول"
+      />
+
+      {/* Header */}
+      <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 p-3 sm:p-4">
+        <div className="pointer-events-auto rounded-2xl border border-white/15 bg-[#0d1628]/90 px-4 py-2.5 shadow-xl backdrop-blur">
+          <h1 className="text-base font-black leading-tight sm:text-xl">مقر الأكاديمية الافتراضي</h1>
+          <p className="text-[11px] text-sky-200/90 sm:text-xs">
+            {roomLabel(room)} · معاينة تجريبية غير متصلة ببياناتك
+          </p>
+        </div>
+        <div className="pointer-events-auto flex flex-wrap justify-end gap-1.5">
+          <button type="button" onClick={() => setShowMap((v) => !v)} className="rounded-full border border-white/15 bg-[#0d1628]/90 px-3.5 py-2 text-xs font-bold shadow-lg backdrop-blur hover:bg-[#16233d]">
+            الخريطة والوصول السريع
+          </button>
+          <button
+            type="button"
+            onClick={() => { const next = !overview; setOverview(next); apiRef.current?.setOverview(next); }}
+            className="rounded-full border border-white/15 bg-[#0d1628]/90 px-3.5 py-2 text-xs font-bold shadow-lg backdrop-blur hover:bg-[#16233d]"
+          >
+            {overview ? "خلف الشخصية" : "منظر علوي"}
+          </button>
+          <button
+            type="button"
+            onClick={() => { const next = !night; setNight(next); apiRef.current?.setNight(next); }}
+            className="rounded-full border border-white/15 bg-[#0d1628]/90 px-3.5 py-2 text-xs font-bold shadow-lg backdrop-blur hover:bg-[#16233d]"
+          >
+            {night ? "نهاري" : "ليلي"}
+          </button>
+          <a href="/" className="rounded-full border border-[#c9a45c]/50 bg-[#0d1628]/90 px-3.5 py-2 text-xs font-bold text-[#e8cd96] shadow-lg backdrop-blur hover:bg-[#16233d]">
+            خروج
+          </a>
+        </div>
+      </header>
+
+      {showMap && (
+        <section className="absolute inset-x-3 top-24 z-30 mx-auto max-w-xl rounded-3xl border border-white/15 bg-[#0d1628]/96 p-4 shadow-2xl backdrop-blur sm:top-28" aria-label="خريطة المقر">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="font-black">أقسام المقر</h2>
+            <button type="button" onClick={() => setShowMap(false)} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold">إغلاق</button>
+          </div>
+          {/* Plan, north rooms above the lobby, admissions on the right */}
+          <div dir="ltr" className="mb-3 grid grid-cols-4 gap-1.5 text-center text-[11px] font-bold">
+            {(["support", "administration", "supervisors", "admissions"] as CampusRoomId[]).map((id) => (
+              <button key={id} type="button" onClick={() => goTo(id)} className={`min-h-16 rounded-xl border p-2 ${room === id ? "border-[#c9a45c] bg-[#24365c]" : "border-white/15 bg-white/5 hover:bg-white/10"}`}>
+                {CAMPUS_ROOMS.find((r) => r.id === id)?.name}
+              </button>
+            ))}
+            <div className="col-span-4 rounded-lg bg-white/5 py-1 text-white/60">الممر الرئيسي</div>
+            <button type="button" onClick={() => goTo("lobby")} className={`col-span-4 min-h-12 rounded-xl border p-2 ${room === "lobby" ? "border-[#c9a45c] bg-[#24365c]" : "border-white/15 bg-white/5 hover:bg-white/10"}`}>
+              البهو والاستقبال
+            </button>
+          </div>
+          <ul className="space-y-1.5">
+            {CAMPUS_ROOMS.map((r) => (
+              <li key={r.id} className="flex items-center justify-between gap-2 rounded-xl bg-white/5 px-3 py-2">
+                <span className="text-sm"><b>{r.name}</b> <span className="text-white/60">— {r.tagline}</span></span>
+                <button type="button" onClick={() => goTo(r.id)} className="shrink-0 rounded-full bg-[#1f6f8b] px-3 py-1.5 text-xs font-bold hover:bg-[#2787a8]">اذهب</button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {status === "loading" && (
+        <div className="absolute inset-0 z-40 grid place-items-center bg-[#0c1424]">
+          <div className="text-center">
+            <div className="mx-auto mb-4 h-14 w-14 animate-spin rounded-full border-4 border-white/15 border-t-[#c9a45c]" />
+            <p className="font-black">جارٍ تجهيز مقر الأكاديمية…</p>
+            <p className="mt-1 text-sm text-white/60">يُحمَّل المشهد ثلاثي الأبعاد عند فتح هذه الصفحة فقط</p>
+          </div>
+        </div>
+      )}
+
+      {status === "error" && !talkingTo && (
+        <section className="absolute inset-0 z-40 overflow-y-auto bg-[#0c1424] p-4 pt-24">
+          <div className="mx-auto max-w-xl">
+            <h2 className="mb-1 text-lg font-black">تعذّر تشغيل العرض ثلاثي الأبعاد على هذا الجهاز</h2>
+            <p className="mb-4 text-sm text-white/70">
+              لم تنهَر الصفحة: هذه أقسام المقر ومكاتبها المتخصصة، واختر أي مكتب لعرض مسارات معاينته.
+              جرّب متصفحًا أحدث أو فعّل تسريع الرسوميات للتجول نفسه.
+            </p>
+            {CAMPUS_ROOMS.map((r) => (
+              <div key={r.id} className="mb-3 rounded-2xl border border-white/12 bg-white/5 p-3">
+                <h3 className="font-black">{r.name}</h3>
+                <p className="mb-2 text-xs text-white/60">{r.tagline}</p>
+                {CAMPUS_STAFF.filter((p) => p.room === r.id).map((p) => (
+                  <button key={p.id} type="button" onClick={() => openDialogue(p)} className="mb-1.5 block w-full rounded-xl bg-[#16233d] px-3 py-2.5 text-right text-sm hover:bg-[#1d2f52]">
+                    <b>{p.role}</b> <span className="text-white/60">— {p.specialty}</span>
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {status === "ready" && !talkingTo && (
+        <>
+          <p className="pointer-events-none absolute bottom-3 right-3 z-10 hidden max-w-[240px] rounded-xl bg-[#0d1628]/80 px-3 py-2 text-[11px] leading-5 text-white/75 backdrop-blur sm:block">
+            المشي: WASD أو الأسهم · تدوير الكاميرا: اسحب المشهد أو Q وE · التحدث: اقترب ثم F
+          </p>
+          <p className="pointer-events-none absolute bottom-3 right-3 z-10 rounded-xl bg-[#0d1628]/80 px-3 py-2 text-[11px] text-white/75 backdrop-blur sm:hidden">
+            عصا التحكم للمشي، واسحب المشهد لتدوير الكاميرا
+          </p>
+
+          {near && (
+            <button
+              type="button"
+              onClick={() => openDialogue(near)}
+              className="absolute bottom-36 left-1/2 z-20 -translate-x-1/2 rounded-full border border-[#e8cd96] bg-[#1f6f8b] px-6 py-3.5 text-sm font-black shadow-2xl hover:bg-[#2787a8] sm:bottom-24"
+            >
+              تحدث مع {near.role}
+            </button>
+          )}
+
+          {/* Touch joystick, physically bottom-left in both directions */}
+          <div
+            role="application"
+            aria-label="عصا تحكم المشي"
+            className="absolute bottom-6 left-5 z-20 h-32 w-32 touch-none rounded-full border border-white/25 bg-[#0d1628]/55 shadow-2xl backdrop-blur sm:h-28 sm:w-28"
+            onPointerDown={(e) => { joystickId.current = e.pointerId; e.currentTarget.setPointerCapture(e.pointerId); moveJoystick(e); }}
+            onPointerMove={(e) => { if (joystickId.current === e.pointerId) moveJoystick(e); }}
+            onPointerUp={endJoystick}
+            onPointerCancel={endJoystick}
+          >
+            <div className="absolute inset-0 grid place-items-center text-[10px] font-bold text-white/45">امشِ</div>
+            <div
+              className="absolute left-1/2 top-1/2 h-14 w-14 rounded-full border border-[#e8cd96]/80 bg-[#24365c]/95 shadow-xl"
+              style={{ transform: `translate(calc(-50% + ${knob.x * 34}px), calc(-50% + ${knob.y * 34}px))` }}
+            />
+          </div>
+        </>
+      )}
+
+      {talkingTo && (
+        <section
+          className="absolute inset-x-0 bottom-0 z-50 max-h-[82dvh] overflow-y-auto rounded-t-3xl border-t border-[#c9a45c]/50 bg-[#0d1628]/98 p-4 shadow-2xl backdrop-blur sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[460px] sm:rounded-3xl sm:border"
+          aria-label={`حوار ${talkingTo.role}`}
+        >
+          <div className="mb-2 flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-black">{talkingTo.role}</h2>
+              <p className="text-xs text-sky-200/85">{talkingTo.specialty}</p>
+            </div>
+            <button type="button" onClick={closeDialogue} className="shrink-0 rounded-full bg-white/10 px-3.5 py-1.5 text-xs font-bold hover:bg-white/20">
+              إغلاق والعودة للمشي
+            </button>
+          </div>
+          <p className="mb-3 rounded-xl border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-[12px] leading-5 text-amber-100">
+            معاينة تجريبية: هذا المكتب غير متصل بحسابك أو بيانات المنصة بعد، فلا يعرض سعرًا أو حالة أو جوابًا شخصيًا.
+            بعد الربط سيقرأ الحقائق الحية أولًا ثم يشرحها، لا قواعد منسوخة ولا تخمين.
+          </p>
+          <p className="mb-3 leading-7 text-white/92">{topic ? topic.answer : talkingTo.greeting}</p>
+          <div className="flex flex-wrap gap-2">
+            {talkingTo.topics.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTopicId(t.id)}
+                className={`rounded-full px-3.5 py-2 text-[13px] font-bold ${topicId === t.id ? "bg-[#c9a45c] text-[#141c2e]" : "bg-[#1b2c4d] hover:bg-[#24365c]"}`}
+              >
+                {t.question}
+              </button>
+            ))}
+            {topic && (
+              <button type="button" onClick={() => setTopicId(null)} className="rounded-full bg-white/10 px-3.5 py-2 text-[13px] font-bold">
+                سؤال آخر
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+    </main>
+  );
+}
