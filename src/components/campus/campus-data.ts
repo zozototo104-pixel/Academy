@@ -60,13 +60,13 @@ export interface CampusStaff {
 }
 
 export const CAMPUS_BOUNDS = { minX: -19.4, maxX: 19.4, minZ: -12.4, maxZ: 12.4 };
-export const PLAYER_SPAWN: Vec2 = { x: 0, z: 9.4 };
+export const PLAYER_SPAWN: Vec2 = { x: 0, z: 8.7 };
 export const PLAYER_RADIUS = 0.35;
 export const PLAYER_SPEED = 4.4;
 export const TALK_RADIUS = 2.9;
 
 export const CAMPUS_ROOMS: CampusRoom[] = [
-  { id: "lobby", name: "البهو والاستقبال", tagline: "نقطة الوصول والإرشاد", arrival: { x: 0, z: 9.4 } },
+  { id: "lobby", name: "البهو والاستقبال", tagline: "نقطة الوصول والإرشاد", arrival: { x: 0, z: 8.7 } },
   { id: "admissions", name: "القبول والتسجيل", tagline: "البرامج والتسجيل والدفع والمنح", arrival: { x: 15, z: -0.4 } },
   { id: "supervisors", name: "المشرفون والدكاترة", tagline: "الدراسة والامتحانات والالتماسات", arrival: { x: 5, z: -0.4 } },
   { id: "administration", name: "الإدارة", tagline: "القرارات والتصعيد والمتابعة", arrival: { x: -5, z: -0.4 } },
@@ -102,6 +102,9 @@ export const FURNITURE_COLLIDERS: Collider[] = [
   { id: "grand-staircase", x: -18.1, z: 6.4, w: 3.2, d: 9.6 },
   { id: "column-east", x: 6, z: 7.6, w: 0.85, d: 0.85 },
   { id: "column-west", x: -6, z: 7.6, w: 0.85, d: 0.85 },
+  // Colonnade between the lobby and the corridor, and the library's side wall
+  ...[-16, -8, 8, 16].map((x) => ({ id: `colonnade-${x}`, x, z: 1.2, w: 0.85, d: 0.85 })),
+  { id: "supervisors-library-side", x: 0.42, z: -9.6, w: 0.7, d: 5.4 },
   { id: "reception-desk", x: 0, z: 5, w: 6.4, d: 1.3 },
   { id: "lobby-sofa-east", x: 12.5, z: 8.6, w: 4.4, d: 1.4 },
   { id: "lobby-sofa-west", x: -12.5, z: 8.6, w: 4.4, d: 1.4 },

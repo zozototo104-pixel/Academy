@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import {
   CAMPUS_BOUNDS,
   CAMPUS_ROOMS,
@@ -27,7 +29,7 @@ describe("campus movement and collision", () => {
 
   test("the player walks north from the lobby and is stopped by the reception desk", () => {
     const pos = walk(PLAYER_SPAWN, { x: 0, z: -1 }, 4);
-    expect(pos.z).toBeLessThan(PLAYER_SPAWN.z - 3);
+    expect(pos.z).toBeLessThan(PLAYER_SPAWN.z - 2.5);
     // Desk front edge is z=5.65; the player radius keeps them in front of it.
     expect(pos.z).toBeGreaterThan(5.6);
     expect(isBlocked(pos)).toBe(false);
@@ -116,5 +118,47 @@ describe("campus rooms and interaction", () => {
     const supervisor = CAMPUS_STAFF.find((p) => p.id === "academic-supervisor")!;
     const semester = supervisor.topics.find((t) => t.id === "semester-two")!;
     expect(semester.answer).toContain("غير مرفوعة أو غير معتمدة");
+  });
+});
+
+describe("campus assets", () => {
+  const root = join(import.meta.dir, "..", "..");
+  const scene = readFileSync(join(root, "src/components/campus/campus-scene.ts"), "utf8");
+
+  test("every model and texture the scene loads is committed, documented and phone-sized", () => {
+    const models = ["man-suit", "woman-suit", "man-casual", "man-elder", "sofa", "armchair",
+      "lounge", "chair", "chandelier", "coffee-table", "plant", "pendant"];
+    let total = 0;
+    for (const name of models) {
+      const file = join(root, "public/campus/models", `${name}.glb`);
+      expect(existsSync(file)).toBe(true);
+      const size = statSync(file).size;
+      // The unoptimised characters were 8-11MB each; nothing may creep back.
+      expect(size).toBeLessThan(1_300_000);
+      total += size;
+      expect(readFileSync(file).subarray(0, 4).toString()).toBe("glTF");
+    }
+    expect(total).toBeLessThan(6_500_000);
+    for (const name of ["marble", "parquet", "walnut", "leather", "velvet-navy", "carpet-navy",
+      "rug-navy", "rug-burgundy", "rug-teal", "garden", "garden-night"]) {
+      expect(existsSync(join(root, "public/campus/tex", `${name}.webp`))).toBe(true);
+    }
+    const assets = readFileSync(join(root, "public/campus/ASSETS.md"), "utf8");
+    for (const name of models) expect(assets).toContain(`${name}.glb`);
+    expect(assets).toContain("CC0");
+  });
+
+  test("the scene stays a preview: no data, auth, AI or money paths", () => {
+    expect(scene).not.toMatch(/fetch\(|\/api\/|prisma|getSession|openai|gemini/i);
+    // Rigged people with a real walk clip, and a fallback if a file fails.
+    expect(scene).toContain('"Walk"');
+    expect(scene).toContain("fallbackPerson");
+  });
+
+  test("the colonnade columns are solid and the doors stay walkable", () => {
+    expect(isBlocked({ x: 8, z: 1.2 })).toBe(true);
+    for (const x of DOOR_CENTRES) {
+      expect(walk({ x, z: 0.5 }, { x: 0, z: -1 }, 1.2).z).toBeLessThan(-2.4);
+    }
   });
 });
