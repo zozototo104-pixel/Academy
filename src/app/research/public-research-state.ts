@@ -58,3 +58,40 @@ export function appendPublicJournalIssues<P, S extends { id: string }, R extends
     ],
   }
 }
+
+// One tracker is shared by every request that can write this page. Starting
+// a request makes it the only one allowed to settle into state; an older
+// success, error, or finally is ignored completely. This matters when a
+// slow response saying intake is open arrives after a newer closed answer.
+export interface LatestRequestTracker {
+  begin: () => number
+  isLatest: (requestId: number) => boolean
+}
+
+export function createLatestRequestTracker(): LatestRequestTracker {
+  let latestRequestId = 0
+  return {
+    begin: () => ++latestRequestId,
+    isLatest: (requestId) => requestId === latestRequestId,
+  }
+}
+
+export async function runLatestRequest<T>(
+  tracker: LatestRequestTracker,
+  operation: () => Promise<T>,
+  handlers: {
+    success: (result: T) => void
+    error: (err: unknown) => void
+    finally?: () => void
+  },
+): Promise<void> {
+  const requestId = tracker.begin()
+  try {
+    const result = await operation()
+    if (tracker.isLatest(requestId)) handlers.success(result)
+  } catch (err) {
+    if (tracker.isLatest(requestId)) handlers.error(err)
+  } finally {
+    if (tracker.isLatest(requestId)) handlers.finally?.()
+  }
+}

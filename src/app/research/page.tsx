@@ -8,7 +8,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ResearchCitationBox, type AcademicCitations } from '@/components/aact/ResearchCitationBox'
-import { appendPublicJournalIssues, applyPublicResearchResponse } from './public-research-state'
+import { appendPublicJournalIssues, applyPublicResearchResponse, createLatestRequestTracker, runLatestRequest } from './public-research-state'
 import {
   ArrowRight, Award, BookMarked, BookOpenCheck, Download, ExternalLink, Eye, FileText, Globe, Loader2, Quote, Search, UserCheck, Users,
 } from 'lucide-react'
@@ -89,13 +89,14 @@ export default function AcademicResearchPublicPage() {
   const [selectedYear, setSelectedYear] = useState('')
   const [tab, setTab] = useState('papers')
   const [openCiteId, setOpenCiteId] = useState<string | null>(null)
+  const [requestTracker] = useState(createLatestRequestTracker)
 
   const load = useCallback(async (opts?: { q?: string; issueId?: string; year?: string; page?: number; append?: boolean }) => {
     const nextPage = opts?.page ?? 1
     if (opts?.append) setLoadingMore(true)
     else setLoading(true)
     setLoadError(null)
-    try {
+    await runLatestRequest(requestTracker, async () => {
       const params = new URLSearchParams()
       if (opts?.q?.trim()) params.set('q', opts.q.trim())
       if (opts?.issueId) params.set('journalIssueId', opts.issueId)
@@ -107,33 +108,46 @@ export default function AcademicResearchPublicPage() {
       if (!res.ok || !json) {
         throw new Error(json?.error || 'تعذر تحميل بيانات البحوث الأكاديمية حالياً')
       }
-      setPage(nextPage)
-      setData((prev) => applyPublicResearchResponse(prev, json, opts?.append))
-    } catch (err: any) {
-      // No current server answer, no open apply button.
-      setData((prev) => ({ ...prev, intakeOpen: false }))
-      setLoadError(err?.message || 'تعذر الاتصال بالخادم لتحميل البحوث الأكاديمية')
-    } finally {
-      setLoading(false)
-      setLoadingMore(false)
-    }
-  }, [])
+      return json
+    }, {
+      success: (json) => {
+        setPage(nextPage)
+        setData((prev) => applyPublicResearchResponse(prev, json, opts?.append))
+      },
+      error: (err: any) => {
+        // No current server answer, no open apply button.
+        setData((prev) => ({ ...prev, intakeOpen: false }))
+        setLoadError(err?.message || 'تعذر الاتصال بالخادم لتحميل البحوث الأكاديمية')
+      },
+      finally: () => {
+        setLoading(false)
+        setLoadingMore(false)
+      },
+    })
+  }, [requestTracker])
 
   const loadMoreIssues = useCallback(async () => {
     setLoadingMore(true)
     setLoadError(null)
-    try {
+    await runLatestRequest(requestTracker, async () => {
       const nextIssuesPage = Math.floor(data.journalIssues.length / 100) + 1
       const res = await fetch(`/api/public/academic-research?issuesOnly=1&page=${nextIssuesPage}&pageSize=100`, { cache: 'no-store' })
       const json = await res.json().catch(() => null)
       if (!res.ok || !json) throw new Error(json?.error || 'تعذر تحميل المزيد من أعداد المجلة')
-      setData((prev) => appendPublicJournalIssues(prev, json))
-    } catch (err: any) {
-      setLoadError(err?.message || 'تعذر الاتصال بالخادم لتحميل أعداد المجلة')
-    } finally {
-      setLoadingMore(false)
-    }
-  }, [data.journalIssues.length])
+      return json
+    }, {
+      success: (json) => setData((prev) => appendPublicJournalIssues(prev, json)),
+      error: (err: any) => {
+        setLoadError(err?.message || 'تعذر الاتصال بالخادم لتحميل أعداد المجلة')
+      },
+      finally: () => {
+        // This request superseded any older page load, so clear its
+        // loading state too instead of leaving the page spinning.
+        setLoading(false)
+        setLoadingMore(false)
+      },
+    })
+  }, [data.journalIssues.length, requestTracker])
 
   useEffect(() => {
     const timer = window.setTimeout(() => { void load({ page: 1 }) }, 0)

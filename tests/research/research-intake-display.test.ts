@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'fs'
-import { appendPublicJournalIssues, applyPublicResearchResponse } from '../../src/app/research/public-research-state'
+import { appendPublicJournalIssues, applyPublicResearchResponse, createLatestRequestTracker, runLatestRequest } from '../../src/app/research/public-research-state'
 
 const read = (path: string) => readFileSync(path, 'utf8')
 
@@ -118,4 +118,83 @@ test('/research page routes every load through the tested transitions', () => {
   const apply = read('src/components/aact/ApplyView.tsx')
   expect(apply).toContain("new URLSearchParams(window.location.search).get('program')")
   expect(apply).toContain('programs.find((x) => x.slug === requested || x.id === requested)')
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (err: unknown) => void
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
+
+test('/research ignores older responses that settle after the latest request', async () => {
+  const tracker = createLatestRequestTracker()
+  let data = applyPublicResearchResponse(empty, payload({ intakeOpen: true }))
+  let page = 1
+  let error: string | null = null
+  let loading = false
+
+  const startLoad = (response: Promise<any>, nextPage: number) => {
+    loading = true
+    error = null
+    return runLatestRequest(tracker, () => response, {
+      success: (json) => {
+        page = nextPage
+        data = applyPublicResearchResponse(data, json)
+      },
+      error: (err: any) => {
+        data = { ...data, intakeOpen: false }
+        error = err?.message || 'failed'
+      },
+      finally: () => { loading = false },
+    })
+  }
+
+  // The newer closed answer arrives first; the slow older open answer
+  // must not restore the apply button, page, or rows.
+  const olderOpen = deferred<any>()
+  const newerClosed = deferred<any>()
+  const olderRun = startLoad(olderOpen.promise, 2)
+  const newerRun = startLoad(newerClosed.promise, 1)
+  newerClosed.resolve(payload({ intakeOpen: false, submissions: [{ id: 'new' }] }))
+  await newerRun
+  olderOpen.resolve(payload({ intakeOpen: true, submissions: [{ id: 'old' }] }))
+  await olderRun
+  expect(data.intakeOpen).toBe(false)
+  expect(data.submissions.map((row) => row.id)).toEqual(['new'])
+  expect(page).toBe(1)
+  expect(error).toBeNull()
+  expect(loading).toBe(false)
+
+  // An older failure likewise cannot close or stain a newer success.
+  const olderFailure = deferred<any>()
+  const newerSuccess = deferred<any>()
+  const failureRun = startLoad(olderFailure.promise, 3)
+  const successRun = startLoad(newerSuccess.promise, 1)
+  newerSuccess.resolve(payload({ intakeOpen: true, submissions: [{ id: 'current' }] }))
+  await successRun
+  olderFailure.reject(new Error('stale failure'))
+  await failureRun
+  expect(data.intakeOpen).toBe(true)
+  expect(data.submissions.map((row) => row.id)).toEqual(['current'])
+  expect(error).toBeNull()
+  expect(loading).toBe(false)
+
+  // Issues-only shares the tracker: an issues response started before a
+  // newer page load cannot append stale rows over that load afterwards.
+  const olderIssues = deferred<any>()
+  const issuesRun = runLatestRequest(tracker, () => olderIssues.promise, {
+    success: (json) => { data = appendPublicJournalIssues(data, json) },
+    error: (err: any) => { error = err?.message || 'failed' },
+    finally: () => { loading = false },
+  })
+  const latestLoad = deferred<any>()
+  const latestRun = startLoad(latestLoad.promise, 1)
+  latestLoad.resolve(payload({ intakeOpen: false, journalIssues: [{ id: 'current-issue' }] }))
+  await latestRun
+  olderIssues.resolve({ journalIssues: [{ id: 'stale-issue' }] })
+  await issuesRun
+  expect(data.intakeOpen).toBe(false)
+  expect(data.journalIssues.map((row) => row.id)).toEqual(['current-issue'])
+  expect(error).toBeNull()
 })
