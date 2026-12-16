@@ -2,6 +2,7 @@ import { renewalDeadlineFor } from './semester-lifecycle'
 import { audit } from '@/lib/notify'
 import { getSemesterWindows } from '@/lib/semester-lifecycle'
 import { enqueueOutbox } from '@/lib/outbox'
+import { isAactTestEmail } from '@/lib/prod-safety'
 import { activatedCohortResultScope } from '@/lib/flexible-semester-recommendation'
 import { runCursorScan, type ScanOptions } from '@/lib/cron-scan'
 
@@ -719,9 +720,30 @@ export type RecordIntentResult =
  * handler may pass it — routes call the semester-raise orchestrators. */
 export type RaiseMaturity = { mature: boolean; score: number | null }
 
-// Save the bell alert in the same transaction as the new student raise.
-// Retries of an already raised decision never enter this helper.
+// Save the bell alert in the same transaction as the new student raise,
+// behind a savepoint: a notification or recipient-lookup failure must
+// never roll back the student's academic decision (the audit call beside
+// it is already best-effort). Retries of an already raised decision never
+// enter this helper, so a lost bell is not duplicated on retry either.
 async function notifyStudentSemesterRaised(tx: AnyClient, enrollmentId: string, semester: number) {
+  const savepoint = typeof tx.$executeRaw === 'function'
+  try {
+    if (savepoint) await tx.$executeRaw`SAVEPOINT semester_raise_notice`
+    await writeStudentSemesterRaisedNotice(tx, enrollmentId, semester)
+    if (savepoint) await tx.$executeRaw`RELEASE SAVEPOINT semester_raise_notice`
+  } catch (error) {
+    if (savepoint) {
+      // A failed statement poisons a PostgreSQL transaction until it is
+      // rolled back to the savepoint. If even that fails (connection
+      // lost), the outer transaction is doomed anyway: surface that.
+      await tx.$executeRaw`ROLLBACK TO SAVEPOINT semester_raise_notice`
+      await tx.$executeRaw`RELEASE SAVEPOINT semester_raise_notice`
+    }
+    console.error('semester raise notice failed', error)
+  }
+}
+
+async function writeStudentSemesterRaisedNotice(tx: AnyClient, enrollmentId: string, semester: number) {
   // In-memory decision adapters need not implement the notification tables.
   if (!tx.notification?.createMany) return
   const enrollment = await tx.enrollment.findUnique({
@@ -741,13 +763,19 @@ async function notifyStudentSemesterRaised(tx: AnyClient, enrollmentId: string, 
     orderBy: [{ supervisorAt: 'desc' }, { createdAt: 'desc' }],
     select: { supervisorId: true },
   }))?.supervisorId
-  const recipients: Array<{ id: string; role: string }> = await tx.user.findMany({
+  const found: Array<{ id: string; role: string; email?: string | null }> = await tx.user.findMany({
     where: { status: 'ACTIVE', OR: [
       { role: 'ADMIN' },
-      ...(supervisorId ? [{ id: supervisorId, role: 'SUPERVISOR' }] : []),
+      // The assigned human may hold ADMIN instead of SUPERVISOR; the
+      // cohort supervisor is already verified SUPERVISOR. Either way the
+      // OR collapses to one row, so nobody is notified twice.
+      ...(supervisorId ? [{ id: supervisorId, role: { in: ['SUPERVISOR', 'ADMIN'] } }] : []),
     ] },
-    select: { id: true, role: true },
+    select: { id: true, role: true, email: true },
   })
+  // Same test-account exclusion as notify()/notifyAdmins(): a demo or
+  // test staff account never receives a real student's name.
+  const recipients = found.filter((recipient) => !isAactTestEmail(recipient.email))
   if (!recipients.length) return
   const studentName = enrollment.user?.name || 'طالب'
   const programTitle = enrollment.program?.titleAr || enrollment.program?.titleEn

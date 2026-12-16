@@ -508,3 +508,74 @@ describe('renewal supersedes only unapproved closure consent', () => {
     expect(rows[4].scoreAtRaise).toBe(88)
   })
 })
+
+describe('semester raise bell notice', () => {
+  function noticeClient(failNotice = false) {
+    const { client, decisions } = makeClient()
+    const notices: any[] = []
+    const recipientQueries: any[] = []
+    client.admissionApplication = {
+      findFirst: async () => ({ supervisorId: 'sup-1', supervisionMode: 'HUMAN' }),
+    }
+    client.user = {
+      findUnique: async () => ({ role: 'SUPERVISOR', status: 'ACTIVE' }),
+      findMany: async ({ where }: any) => {
+        recipientQueries.push(where)
+        return [
+          { id: 'admin-1', role: 'ADMIN', email: 'admin@academy.example' },
+          { id: 'admin-test', role: 'ADMIN', email: 'qa@aact.test' },
+          { id: 'sup-1', role: 'SUPERVISOR', email: 'sup@academy.example' },
+        ]
+      },
+    }
+    client.notification = {
+      createMany: async ({ data }: any) => {
+        if (failNotice) throw new Error('notice store unavailable')
+        notices.push(...data)
+        return { count: data.length }
+      },
+    }
+    return { client, decisions, notices, recipientQueries }
+  }
+  const raise = (client: any) => recordSemesterIntent(client, {
+    enrollmentId: 'enr-1', userId: 'user-1', semester: 1,
+    intent: 'EARLY_FINISH', maturity: { mature: true, score: 63 }, now: OPEN_NOW,
+  })
+
+  test('notifies active admins and the assigned supervisor once, never a test account, never on retry', async () => {
+    const { client, notices, recipientQueries } = noticeClient()
+    expect((await raise(client)).ok).toBe(true)
+    expect(recipientQueries).toEqual([{ status: 'ACTIVE', OR: [
+      { role: 'ADMIN' },
+      { id: 'sup-1', role: { in: ['SUPERVISOR', 'ADMIN'] } },
+    ] }])
+    expect(notices.map((notice) => notice.userId).sort()).toEqual(['admin-1', 'sup-1'])
+    expect(notices.find((notice) => notice.userId === 'admin-1').link)
+      .toBe('/?view=admin&tab=certs&semesterReview=enr-1:1')
+    expect(notices.find((notice) => notice.userId === 'sup-1').link).toBe('supervisor')
+    expect((await raise(client)).ok).toBe(true)
+    expect(notices).toHaveLength(2)
+  })
+
+  test('a notice failure never rolls back the student raise', async () => {
+    const { client, decisions, notices } = noticeClient(true)
+    const result = await raise(client)
+    expect(result.ok).toBe(true)
+    if (result.ok) expect(result.decision?.status).toBe('RAISED')
+    expect(decisions.get('enr-1:1')?.status).toBe('RAISED')
+    expect(notices).toEqual([])
+  })
+
+  test('an unmatured intent sends no notice; maturing it sends exactly one', async () => {
+    const { client, notices } = noticeClient()
+    await recordSemesterIntent(client, {
+      enrollmentId: 'enr-1', userId: 'user-1', semester: 1,
+      intent: 'EARLY_FINISH', maturity: { mature: false, score: null }, now: OPEN_NOW,
+    })
+    expect(notices).toEqual([])
+    await tryMatureSemesterRaise(client, { enrollmentId: 'enr-1', semester: 1, maturity: { mature: true, score: 63 }, now: OPEN_NOW })
+    expect(notices).toHaveLength(2)
+    await tryMatureSemesterRaise(client, { enrollmentId: 'enr-1', semester: 1, maturity: { mature: true, score: 63 }, now: OPEN_NOW })
+    expect(notices).toHaveLength(2)
+  })
+})

@@ -524,7 +524,8 @@ export interface AutoTaskBootstrapResult {
 export async function bootstrapAutoRankingsForTask(input: AutoTaskBootstrapInput): Promise<AutoTaskBootstrapResult> {
   const providers = [...new Set(input.providers.map((item) => String(item || '').toUpperCase()).filter(Boolean))]
   const summary: AutoTaskBootstrapResult = { claimed: false, scanned: [], ranked: [], failed: [] }
-  if (!providers.length || !(await (input.claim || claimAiAutoTaskBootstrapRun)())) return summary
+  const claimNowMs = Date.now()
+  if (!providers.length || !(await (input.claim || (() => claimAiAutoTaskBootstrapRun(db, claimNowMs)))())) return summary
   summary.claimed = true
   const preserveDbError = input.preserveDbConnectionError === true
   const discover = input.discover || ((provider: string) => defaultDiscover(provider, preserveDbError))
@@ -592,8 +593,12 @@ export async function bootstrapAutoRankingsForTask(input: AutoTaskBootstrapInput
     // still unreachable the original error, not this cleanup, is thrown.
     if (!input.claim) {
       try {
-        if (input.store.delete) await input.store.delete(AI_AUTO_TASK_BOOTSTRAP_LAST_RUN_KEY)
-        else await input.store.write(AI_AUTO_TASK_BOOTSTRAP_LAST_RUN_KEY, '0')
+        // Conditional on our own claim value: even a bootstrap that ran
+        // past the cooldown can never delete a successor's claim.
+        await db.$executeRawUnsafe(
+          'DELETE FROM "Setting" WHERE "key" = $1 AND "value" = $2',
+          AI_AUTO_TASK_BOOTSTRAP_LAST_RUN_KEY, String(claimNowMs),
+        )
       } catch { /* original connection error below */ }
     }
     throw dbError
