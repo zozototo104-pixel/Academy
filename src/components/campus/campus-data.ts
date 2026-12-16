@@ -67,10 +67,10 @@ export const TALK_RADIUS = 2.9;
 
 export const CAMPUS_ROOMS: CampusRoom[] = [
   { id: "lobby", name: "البهو والاستقبال", tagline: "نقطة الوصول والإرشاد", arrival: { x: 0, z: 8.7 } },
-  { id: "admissions", name: "القبول والتسجيل", tagline: "البرامج والتسجيل والدفع والمنح", arrival: { x: 15, z: -0.4 } },
-  { id: "supervisors", name: "المشرفون والدكاترة", tagline: "الدراسة والامتحانات والالتماسات", arrival: { x: 5, z: -0.4 } },
-  { id: "administration", name: "الإدارة", tagline: "القرارات والتصعيد والمتابعة", arrival: { x: -5, z: -0.4 } },
-  { id: "support", name: "الدعم الفني", tagline: "الحساب والأعطال والوصول", arrival: { x: -15, z: -0.4 } },
+  { id: "admissions", name: "القبول والتسجيل", tagline: "البرامج والتسجيل والدفع والمنح", arrival: { x: 15, z: -3.8 } },
+  { id: "supervisors", name: "المشرفون والدكاترة", tagline: "الدراسة والامتحانات والالتماسات", arrival: { x: 5, z: -3.8 } },
+  { id: "administration", name: "الإدارة", tagline: "القرارات والتصعيد والمتابعة", arrival: { x: -5, z: -3.8 } },
+  { id: "support", name: "الدعم الفني", tagline: "الحساب والأعطال والوصول", arrival: { x: -15, z: -3.8 } },
 ];
 
 /** Door centres in the z = -2 partition; each gap is 2.2m wide. */

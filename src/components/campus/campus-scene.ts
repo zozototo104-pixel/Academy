@@ -572,12 +572,12 @@ export function createCampusScene(
   floor(-15, -7.5, 10, 11, pbr(sources.carpet, null, 5, 5.5, 0.98), 0.02);
   floor(0, -0.5, 38.5, 1.9, M.carpet, 0.022);
   for (const z of [-1.48, 0.48]) floor(0, z, 38.5, 0.07, brass(), 0.026);
-  floor(0, 8.4, 7.6, 5.2, rugMat("rug-navy"), 0.024);
+  floor(0, 7.7, 5.4, 3.4, rugMat("rug-navy"), 0.024);
   floor(12.6, 7.4, 7.4, 5.4, rugMat("rug-burgundy"), 0.024);
   floor(-11.4, 7.4, 6.6, 5.4, rugMat("rug-teal"), 0.024);
-  floor(15, -6.2, 6.8, 4.6, rugMat("rug-navy"), 0.03);
-  floor(5, -8.2, 7.8, 5.2, rugMat("rug-teal"), 0.03);
-  floor(-5, -8.4, 7.6, 5.6, rugMat("rug-burgundy"), 0.03);
+  floor(15, -6.6, 5.2, 3.2, rugMat("rug-navy"), 0.03);
+  floor(5, -8.2, 7.0, 4.4, rugMat("rug-teal"), 0.03);
+  floor(-5, -8.6, 6.2, 4.2, rugMat("rug-burgundy"), 0.03);
 
   /* Wall dressing: skirting, chair rail, panel moulding, cornice */
   const dressWall = (
@@ -675,10 +675,10 @@ export function createCampusScene(
     box(partitionGroup, x, 2.92, -2, 2.86, 0.26, 0.56, M.stone, 0, false);
     box(partitionGroup, x, 3.1, -2, 3.02, 0.1, 0.66, M.trim, 0, false);
     // Walnut transom panel above the opening, plaque centred on it
-    box(partitionGroup, x, 2.66, -2, 2.24, 0.3, 0.1, M.walnutDark, 0, false);
-    const plaque = box(partitionGroup, x, 2.66, -1.92, 1.5, 0.3, 0.025, brass(), 0, false);
+    box(partitionGroup, x, 2.7, -2, 2.24, 0.22, 0.1, M.walnutDark, 0, false);
+    const plaque = box(partitionGroup, x, 2.7, -1.92, 1.14, 0.21, 0.025, brass(), 0, false);
     plaque.castShadow = false;
-    plane(partitionGroup, x, 2.66, -1.9, 1.44, 0.27, texMat(plaqueTexture(doorNames[i]), 0.4));
+    plane(partitionGroup, x, 2.7, -1.9, 1.09, 0.19, texMat(plaqueTexture(doorNames[i]), 0.4));
     doorLeaf(partitionGroup, x - 1.68, -2.42, 0.06);
     doorLeaf(partitionGroup, x + 1.68, -2.42, -0.06);
     sconce(partitionGroup, x - 1.72, 2.15, -1.8);
@@ -744,7 +744,7 @@ export function createCampusScene(
 
   /* Entrance facade: stone piers, brass glazing, garden beyond */
   {
-    const backdrop = plane(facadeGroup, 0, 2.4, 21, 64, 5.6, gardenMat(), Math.PI);
+    const backdrop = plane(facadeGroup, 0, 3.1, 23, 34, 10, gardenMat(), Math.PI);
     backdrop.receiveShadow = false;
     const lawn = new THREE.Mesh(new THREE.PlaneGeometry(64, 9), mat("#5d7550", 1));
     lawn.rotation.x = -Math.PI / 2;
@@ -842,6 +842,21 @@ export function createCampusScene(
       }
     }
     for (let x = -17.5; x <= 17.5; x += 3.5) downlight(x, -0.5);
+    for (const cx of [-15, -5, 5, 15]) {
+      for (const cz of [-4.2, -7.5, -10.8]) {
+        box(ceilingGroup, cx, WALL_H - 0.11, cz, 9.6, 0.22, 0.3, M.walnutDark, 0, false);
+        box(ceilingGroup, cx, WALL_H - 0.24, cz, 9.6, 0.03, 0.36, brass(), 0, false);
+      }
+      for (const dx of [-2.6, 2.6]) {
+        box(ceilingGroup, cx + dx, WALL_H - 0.11, -7.5, 0.3, 0.22, 10.6, M.walnutDark, 0, false);
+      }
+      for (const dx of [-3.9, 0, 3.9]) for (const cz of [-5.85, -9.15, -12.1]) {
+        const panel = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 2.6), mat("#e4d8bf", 0.95));
+        panel.rotation.x = Math.PI / 2;
+        panel.position.set(cx + dx, WALL_H - 0.015, cz);
+        ceilingGroup.add(panel);
+      }
+    }
   }
 
   /* Marble columns and pilasters */
@@ -923,8 +938,8 @@ export function createCampusScene(
     box(g, 0, 0.012, 0, 0.24, 0.024, 0.19, blackMetal());
     const neck = box(g, 0, 0.17, -0.045, 0.055, 0.32, 0.035, blackMetal());
     neck.rotation.x = 0.08;
-    box(g, 0, 0.42, 0, 0.64, 0.4, 0.028, mat("#101319", 0.35, 0.4));
-    const screen = plane(g, 0, 0.42, 0.017, 0.6, 0.365,
+    box(g, 0, 0.36, 0, 0.58, 0.35, 0.028, mat("#101319", 0.35, 0.4));
+    const screen = plane(g, 0, 0.36, 0.017, 0.545, 0.32,
       new THREE.MeshBasicMaterial({ map: screenTexture(title, accent), toneMapped: false }));
     screen.receiveShadow = false;
     box(g, 0, 0.012, 0.27, 0.46, 0.018, 0.15, mat("#232833", 0.55));
@@ -1299,6 +1314,95 @@ export function createCampusScene(
   place("plant", -19.1, 0.2, 1.4, 1.2);
   place("plant", 19.1, 0.2, 2.8, 1.2);
 
+
+  /* Dressing: floor lamps, consoles, vases and seating in every room,
+     so no office is a desk alone in an empty field of carpet. */
+  const floorLamp = (x: number, z: number) => {
+    const g = new THREE.Group();
+    g.position.set(x, 0, z);
+    root.add(g);
+    cyl(g, 0, 0.02, 0, 0.17, 0.2, 0.04, brass(), 22);
+    cyl(g, 0, 0.8, 0, 0.016, 0.016, 1.56, brass(), 10);
+    const shade = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.19, 0.26, 0.3, 24, 1, true),
+      new THREE.MeshStandardMaterial({ color: "#f0dfbc", emissive: "#ffca7a", emissiveIntensity: 0.75, side: THREE.DoubleSide, roughness: 0.9 }),
+    );
+    shade.position.y = 1.68;
+    shade.castShadow = true;
+    g.add(shade);
+  };
+  const vase = (x: number, y: number, z: number, s = 1) => {
+    const pts: THREE.Vector2[] = [];
+    for (const [r, h] of [[0.001, 0], [0.09, 0.01], [0.13, 0.12], [0.11, 0.26], [0.055, 0.38], [0.07, 0.46]] as const) {
+      pts.push(new THREE.Vector2(r * s, h * s));
+    }
+    const m = new THREE.Mesh(new THREE.LatheGeometry(pts, 24),
+      new THREE.MeshStandardMaterial({ color: "#2c4a63", roughness: 0.18, metalness: 0.1, envMapIntensity: 1.2 }));
+    m.position.set(x, y, z);
+    m.castShadow = true;
+    root.add(m);
+    for (let i = 0; i < 7; i++) {
+      const stem = cyl(root, x + Math.sin(i * 2.4) * 0.07 * s, y + 0.62 * s, z + Math.cos(i * 2.4) * 0.07 * s,
+        0.006, 0.008, 0.42 * s, mat("#3d5a40", 0.9), 6);
+      stem.rotation.set(Math.cos(i * 2.4) * 0.35, 0, Math.sin(i * 2.4) * 0.35);
+      const bloom = new THREE.Mesh(new THREE.SphereGeometry(0.055 * s, 12, 10),
+        mat(i % 3 ? "#e8dcc4" : "#b97a7a", 0.9));
+      bloom.position.set(x + Math.sin(i * 2.4) * 0.16 * s, y + 0.84 * s, z + Math.cos(i * 2.4) * 0.16 * s);
+      bloom.scale.y = 0.82;
+      root.add(bloom);
+    }
+  };
+  const consoleTable = (x: number, z: number, ry: number) => {
+    const g = new THREE.Group();
+    g.position.set(x, 0, z);
+    g.rotation.y = ry;
+    root.add(g);
+    box(g, 0, 0.86, 0, 1.7, 0.05, 0.42, M.marble);
+    box(g, 0, 0.8, 0, 1.6, 0.08, 0.36, M.walnutDark, 0, false);
+    for (const sx of [-0.76, 0.76]) {
+      cyl(g, sx, 0.4, 0.13, 0.028, 0.04, 0.8, brass(), 12);
+      cyl(g, sx, 0.4, -0.13, 0.028, 0.04, 0.8, brass(), 12);
+    }
+    box(g, 0, 0.16, 0, 1.5, 0.035, 0.34, M.walnut, 0, false);
+  };
+  // Lobby: seating and light at the edges of the first frame
+  floorLamp(-5.2, 10.6); floorLamp(5.2, 10.6);
+  place("armchair", -4.4, 11.2, 2.7, 0.96);
+  place("armchair", 4.4, 11.2, -2.7, 0.96);
+  consoleTable(0, 12.55, 0); vase(-0.5, 0.89, 12.55); vase(0.55, 0.89, 12.55, 0.8);
+  vase(12.5, 0.5, 7.5, 0.85); vase(-11.6, 0.5, 7.5, 0.85);
+  // Admissions: a waiting salon either side of the counter
+  place("lounge", 12.0, -6.0, 1.9, 0.96);
+  place("lounge", 18.0, -6.0, -1.9, 0.96);
+  place("coffee-table", 12.0, -7.3, 0.3, 0.95);
+  place("coffee-table", 18.0, -7.3, -0.3, 0.95);
+  vase(12.0, 0.38, -7.3, 0.8); paperStack(18.0, 0.38, -7.3, 0.3);
+  floorLamp(10.8, -8.6); floorLamp(19.2, -8.6);
+  framedArt(12.2, 2.15, -12.8, 0, 0, 0.9, 1.14);
+  framedArt(17.8, 2.15, -12.8, 0, 2, 0.9, 1.14);
+  sconce(root, 10.9, 2.3, -12.82); sconce(root, 19.1, 2.3, -12.82);
+  consoleTable(18.6, -2.7, 0); vase(18.2, 0.89, -2.7, 0.9); paperStack(19.0, 0.89, -2.7, -0.2);
+  // Supervisors: reading chairs and light by the library
+  place("lounge", 1.7, -4.3, 2.2, 0.96);
+  floorLamp(0.9, -5.6); floorLamp(9.1, -11.9);
+  consoleTable(9.55, -4.6, -Math.PI / 2); vase(9.55, 0.89, -4.6, 0.9);
+  vase(5, 0.79, -8.2, 0.8);
+  // Administration: salon, consoles and art in frame
+  place("lounge", -8.3, -7.2, 1.2, 0.96);
+  place("lounge", -1.7, -7.2, -1.2, 0.96);
+  floorLamp(-9.2, -11.8); floorLamp(-0.8, -6.2);
+  consoleTable(-9.55, -10.4, Math.PI / 2); vase(-9.55, 0.89, -10.4);
+  consoleTable(-1.6, -2.7, 0); vase(-2.0, 0.89, -2.7, 0.9); paperStack(-1.2, 0.89, -2.7, 0.2);
+  vase(-7.4, 0.44, -4.7, 0.8);
+  // Support: seating, plants and warm light against the screens
+  place("sofa", -18.4, -5.2, Math.PI / 2, 0.92);
+  place("coffee-table", -17.1, -5.2, Math.PI / 2, 0.95);
+  floorLamp(-19.2, -7.4); floorLamp(-10.8, -7.6);
+  
+  framedArt(-10.24, 2.0, -9.2, Math.PI / 2, 2, 0.85, 1.08);
+  place("plant", -11.0, -12.1, 0.9, 1.1);
+  vase(-17.1, 0.38, -5.2, 0.75);
+
   // One instanced draw for every book in the building
   {
     const books = new THREE.InstancedMesh(
@@ -1460,12 +1564,13 @@ export function createCampusScene(
       });
       mesh.material = Array.isArray(mesh.material) ? clones : clones[0];
     });
-    return { materials, opacity: 1 };
+    return { group, materials, opacity: 1 };
   });
   const applyFade = (index: number, target: number, dt: number) => {
     const g = fadeGroups[index];
     g.opacity += (target - g.opacity) * Math.min(1, dt * 9);
     const solid = g.opacity > 0.985;
+    g.group.visible = g.opacity > 0.22;
     g.materials.forEach((m) => {
       m.opacity = (m.userData.baseOpacity as number) * g.opacity;
       m.depthWrite = g.opacity > 0.6;
@@ -1478,8 +1583,8 @@ export function createCampusScene(
   /* ---------------------------------------------------------------- */
   let pos: Vec2 = { ...(options.startAt ?? PLAYER_SPAWN) };
   let yaw = options.startYaw ?? 0;
-  let pitch = options.startPitch ?? 0.11;
-  let distance = options.startDistance ?? 4.5;
+  let pitch = options.startPitch ?? 0.17;
+  let distance = options.startDistance ?? 4.9;
   let overview = false;
   let paused = false;
   let joystick = { x: 0, y: 0 };
@@ -1526,7 +1631,7 @@ export function createCampusScene(
     const h = canvas.clientHeight || window.innerHeight;
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
-    camera.fov = camera.aspect < 0.7 ? 66 : camera.aspect < 1.1 ? 60 : 52;
+    camera.fov = camera.aspect < 0.7 ? 74 : camera.aspect < 1.1 ? 64 : 55;
     camera.updateProjectionMatrix();
   };
   resize();
@@ -1605,7 +1710,7 @@ export function createCampusScene(
 
     ceilingGroup.visible = !overview;
     const overviewScale = camera.aspect >= 1.2 ? 1 : camera.aspect >= 0.8 ? 1.35 : 1.9;
-    const shoulder = 0.72;
+    const shoulder = 0.85;
     const eye = new THREE.Vector3(
       pos.x - Math.sin(yaw) * Math.cos(pitch) * distance + Math.cos(yaw) * shoulder,
       Math.min(WALL_H - 0.35, 1.62 + Math.sin(pitch) * distance),
@@ -1623,7 +1728,7 @@ export function createCampusScene(
     const look = overview
       ? new THREE.Vector3(0, 0, -1)
       : new THREE.Vector3(
-          pos.x + Math.sin(yaw) * 1.9 + Math.cos(yaw) * 0.25, 1.5, pos.z - Math.cos(yaw) * 1.9 + Math.sin(yaw) * 0.25,
+          pos.x + Math.sin(yaw) * 1.9 + Math.cos(yaw) * 0.25, 1.42, pos.z - Math.cos(yaw) * 1.9 + Math.sin(yaw) * 0.25,
         );
     cameraTarget.lerp(look, 1 - Math.exp(-dt * 9));
     camera.lookAt(cameraTarget);
@@ -1654,7 +1759,7 @@ export function createCampusScene(
       if (!target) return;
       pos = { ...target.arrival };
       yaw = 0;
-      pitch = 0.11;
+      pitch = 0.17;
       overview = false;
       player.group.rotation.y = Math.PI;
       camera.position.set(pos.x, 2.35, pos.z + distance);
