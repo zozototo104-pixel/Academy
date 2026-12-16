@@ -21,7 +21,32 @@ const summaryInputs: string[] = []
 const fileBuffers = new Map<string, Buffer>()
 let nativeOverride: ((pages: readonly number[]) => { page: number; text: string; textProvenance: 'NATIVE_TEXT' }[]) | null = null
 let ocrOverride: ((pages: readonly number[]) => { page: number; text: string; textProvenance: 'VISION_OCR' }[]) | null = null
-mock.module('@/lib/db', () => ({ db }))
+let injectThesisTransaction: ((timing: 'before' | 'after') => void) | undefined
+let injectThesisRelease: (() => void) | undefined
+const workerDb = new Proxy(db, {
+  get(target, key) {
+    if (key === '$transaction' && injectThesisTransaction) return async (work: (tx: Prisma.TransactionClient) => Promise<unknown>) => {
+      const inject = injectThesisTransaction
+      inject?.('before')
+      const result = await target.$transaction(work)
+      inject?.('after')
+      return result
+    }
+    if (key === 'thesisSubmission' && injectThesisRelease) return new Proxy(target.thesisSubmission, {
+      get(model, operation) {
+        const value = Reflect.get(model, operation, model)
+        if (operation === 'updateMany') return (args: Prisma.ThesisSubmissionUpdateManyArgs) => {
+          if (args.data.extractionLockToken === null) injectThesisRelease?.()
+          return model.updateMany(args)
+        }
+        return typeof value === 'function' ? value.bind(model) : value
+      },
+    })
+    const value = Reflect.get(target, key, target)
+    return typeof value === 'function' ? value.bind(target) : value
+  },
+})
+mock.module('@/lib/db', () => ({ db: workerDb }))
 // Route-handler integration has no Next.js request-local cookie context.
 // The full journey uses real persisted session tokens and the actual auth
 // resolver; only the transport of cookies between requests is simulated.
@@ -806,6 +831,64 @@ async function runToTerminal(id: string, retry = false) {
   }
   throw new Error('Thesis processing did not converge')
 }
+
+for (const commit of ['not applied', 'applied before disconnect'] as const) {
+  pgTest('database interruption resumes a checkpoint, with commit ' + commit, async () => {
+    const thesis = await fixture('-connect-' + commit.replaceAll(' ', '-'))
+    const coverage = { fileVersion: 1, cursor: 1, blankPages: [], failures: [], synthesis: [], reportGeneration: 'report-fixture' }
+    await db.thesisSubmission.update({ where: { id: thesis.id }, data: { extractionCoverage: coverage } })
+    const summaryCount = summaryInputs.length
+    const error = Object.assign(new Error('private fixture connection address'), { code: 'P1017' })
+    let transaction = 0
+    injectThesisTransaction = timing => {
+      if (timing === 'before') transaction++
+      if (transaction === 2 && timing === (commit === 'not applied' ? 'before' : 'after')) throw error
+    }
+    try {
+      await expect(processThesisStep(thesis.id)).rejects.toBe(error)
+    } finally { injectThesisTransaction = undefined }
+    const interrupted = await loadThesis(thesis.id)
+    expect(interrupted).toMatchObject({ fileVersion: 1, extractionStatus: 'ANALYZING', extractionCoverage: coverage, extractionError: null, extractionLockToken: null })
+    const saved = commit === 'applied before disconnect'
+    expect(interrupted.chunks).toMatchObject([{ attempts: saved ? 1 : 0, status: saved ? 'ANALYZED' : 'EXTRACTED' }])
+    expect(await db.thesisAnalysisAttempt.findFirst({ where: { thesisId: thesis.id } })).toMatchObject({
+      state: 'INTERRUPTED', failureCode: 'DB_CONNECTION_INTERRUPTED', afterPhase: 'ANALYZING',
+    })
+    const ready = await runToTerminal(thesis.id)
+    expect(ready).toMatchObject({ fileVersion: 1, extractionStatus: 'READY', chunks: [{ attempts: 1, status: 'ANALYZED' }] })
+    expect(summaryInputs.length - summaryCount).toBe(saved ? 1 : 2)
+    expect(await db.notificationOutbox.count({ where: { idempotencyKey: { startsWith: 'thesis-report:' + thesis.id } } })).toBeGreaterThan(0)
+    const outboxCount = await db.notificationOutbox.count({ where: { idempotencyKey: { startsWith: 'thesis-report:' + thesis.id } } })
+    expect(await processThesisStep(thesis.id)).toEqual({ locked: true })
+    expect(await db.notificationOutbox.count({ where: { idempotencyKey: { startsWith: 'thesis-report:' + thesis.id } } })).toBe(outboxCount)
+  })
+}
+
+pgTest('an unavailable database during cleanup leaves a recoverable lease', async () => {
+  const thesis = await fixture('-cleanup-connection')
+  const coverage = { fileVersion: 1, cursor: 1, blankPages: [], failures: [], synthesis: [], reportGeneration: 'cleanup-fixture' }
+  await db.thesisSubmission.update({ where: { id: thesis.id }, data: { extractionCoverage: coverage } })
+  let transactions = 0
+  const primary = Object.assign(new Error('interrupted mutation'), { code: 'P1017' })
+  const duringCleanup = Object.assign(new Error('connection still unavailable'), { code: 'P1001' })
+  injectThesisTransaction = timing => {
+    if (timing === 'before' && ++transactions >= 2) throw transactions === 2 ? primary : duringCleanup
+  }
+  injectThesisRelease = () => { throw duringCleanup }
+  try {
+    await expect(processThesisStep(thesis.id)).rejects.toBe(primary)
+  } finally {
+    injectThesisTransaction = undefined
+    injectThesisRelease = undefined
+  }
+  const interrupted = await loadThesis(thesis.id)
+  expect(interrupted).toMatchObject({ extractionStatus: 'ANALYZING', extractionCoverage: coverage, chunks: [{ status: 'EXTRACTED', attempts: 0 }] })
+  expect(interrupted.extractionLockToken).toBeTruthy()
+  expect(await processThesisStep(thesis.id)).toEqual({ locked: true })
+  await db.thesisSubmission.update({ where: { id: thesis.id }, data: { extractionLockedUntil: new Date(Date.now() - 1000) } })
+  expect(await runToTerminal(thesis.id)).toMatchObject({ extractionStatus: 'READY', chunks: [{ status: 'ANALYZED', attempts: 1 }] })
+  expect(await db.thesisAnalysisAttempt.findUnique({ where: { token: interrupted.extractionLockToken! } })).toMatchObject({ state: 'INTERRUPTED', failureCode: 'LEASE_REPLACED' })
+})
 
 pgTest('partial OCR never counts a missing page as read or labels the partial report READY', async () => {
   const thesis = await pdfFixture('-partial-ocr')

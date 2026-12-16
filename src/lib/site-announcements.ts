@@ -1,5 +1,6 @@
 import { unstable_cache, revalidateTag } from 'next/cache'
 import { db } from '@/lib/db'
+import { retryDbReadOnce } from '@/lib/db-connection-errors'
 import { filterActiveSiteAnnouncements, parseSiteAnnouncementsValue } from '@/lib/site-announcements-core'
 import type { SiteAnnouncement } from '@/lib/site-announcements-core'
 export * from '@/lib/site-announcements-core'
@@ -22,13 +23,9 @@ export async function writeSiteAnnouncements(items: SiteAnnouncement[]): Promise
 }
 
 export const getActiveSiteAnnouncementsCached = unstable_cache(
-  async () => {
-    try {
-      return filterActiveSiteAnnouncements(await readSiteAnnouncements())
-    } catch {
-      return []
-    }
-  },
+  // The layout handles a failed read. Don't cache an outage as a successful
+  // empty list; a later request should be able to recover real announcements.
+  async () => filterActiveSiteAnnouncements(await retryDbReadOnce(readSiteAnnouncements)),
   ['site-announcements-active'],
   { revalidate: 60, tags: [SITE_ANNOUNCEMENTS_CACHE_TAG] }
 )

@@ -3,6 +3,7 @@ import { Prisma, type ThesisSubmission } from '@prisma/client'
 import { PDFDocument } from 'pdf-lib'
 import { z } from 'zod'
 import { db } from '@/lib/db'
+import { dbConnectionErrorCode } from '@/lib/db-connection-errors'
 import { enqueueOutbox } from '@/lib/outbox'
 import { getFileBufferFromStorageOrBase64 } from '@/lib/storage'
 import { extractNumberedPdfPages, pageNeedsOcrText, transcribeScannedDocumentWithVision, type ExtractedBookPage } from '@/lib/book-reader'
@@ -108,7 +109,9 @@ async function claim(thesisId: string, retry: boolean, actorId?: string, expecte
   })
 }
 
-async function recordAttemptEnd(thesisId: string, token: string, failed: boolean) {
+type AttemptOutcome = 'COMPLETED' | 'FAILED' | 'DB_CONNECTION_INTERRUPTED'
+
+async function recordAttemptEnd(thesisId: string, token: string, outcome: AttemptOutcome) {
   await db.$transaction(async tx => {
     const attempt = await tx.thesisAnalysisAttempt.findUnique({ where: { token }, select: { fileVersion: true } })
     if (!attempt) return
@@ -117,9 +120,9 @@ async function recordAttemptEnd(thesisId: string, token: string, failed: boolean
       select: { extractionStatus: true, extractionCoverage: true, extractionPagesDone: true, extractionTotalPages: true, fileVersion: true } })
     const coverage = current ? readCoverage(current) : null
     await tx.thesisAnalysisAttempt.updateMany({ where: { token, state: 'STARTED' }, data: {
-      state: !current ? 'INTERRUPTED' : failed || current.extractionStatus === 'FAILED' ? 'FAILED' : 'COMPLETED',
+      state: !current || outcome === 'DB_CONNECTION_INTERRUPTED' ? 'INTERRUPTED' : outcome === 'FAILED' || current.extractionStatus === 'FAILED' ? 'FAILED' : 'COMPLETED',
       afterPhase: current?.extractionStatus ?? null, finishedAt: new Date(),
-      failureCode: !current ? 'LEASE_OR_VERSION_LOST' : failed ? 'STEP_FAILED' : current.extractionStatus === 'FAILED' ? 'PARTIAL_SOURCE' : null,
+      failureCode: !current ? 'LEASE_OR_VERSION_LOST' : outcome === 'DB_CONNECTION_INTERRUPTED' ? outcome : outcome === 'FAILED' ? 'STEP_FAILED' : current.extractionStatus === 'FAILED' ? 'PARTIAL_SOURCE' : null,
       ...(current ? { progress: json({ read: current.extractionPagesDone, total: current.extractionTotalPages,
         missingPages: coverage?.failures.map(item => item.page) ?? [], synthesisDone: coverage?.synthesis.length ?? 0,
         scientificGroupsDone: coverage?.scientificGroups.length ?? 0, questionGroupsDone: coverage?.questionGroups.length ?? 0 }) } : {}),
@@ -136,7 +139,7 @@ async function failWithToken(thesisId: string, token: string, error: string) {
   if (!current) return
   const coverage = readCoverage(current)
   const partial = coverage ? coverageError(coverage) : null
-  await db.thesisSubmission.updateMany({ where: { id: thesisId, extractionLockToken: token, fileVersion: current.fileVersion, extractionLockedUntil: { gt: new Date() } }, data: {
+  await db.thesisSubmission.updateMany({ where: { id: thesisId, extractionLockToken: token, fileVersion: current.fileVersion, extractionStatus: { in: pendingExtraction }, extractionLockedUntil: { gt: new Date() } }, data: {
     extractionStatus: 'FAILED', extractionError: [partial, error.slice(0, 500)].filter(Boolean).join(' '),
   } })
 }
@@ -194,7 +197,10 @@ async function extractPdf(thesis: ThesisSubmission, coverage: Coverage, token: s
   const blank = new Set<number>()
   const failures = new Map(coverage.failures.map(item => [item.page, item.attempts]))
   let native: ExtractedBookPage[] = []
-  try { native = await extractNumberedPdfPages(buffer, nums, true) } catch { /* OCR independently checks every requested page. */ }
+  try { native = await extractNumberedPdfPages(buffer, nums, true) } catch (error) {
+    if (dbConnectionErrorCode(error)) throw error
+    // OCR independently checks every requested page.
+  }
   const needsOcr: number[] = []
   for (const page of nums) {
     const found = exactPage(native, page)
@@ -207,7 +213,10 @@ async function extractPdf(thesis: ThesisSubmission, coverage: Coverage, token: s
     // The shared OCR implementation requires at least 25s to start.
     if (!enoughTime(deadlineMs, 25_000)) return { phase: thesis.extractionStatus || 'EXTRACTING', deferred: true }
     let ocr: ExtractedBookPage[] = []
-    try { ocr = await transcribeScannedDocumentWithVision(buffer, needsOcr, deadlineMs) } catch { /* retry pages individually */ }
+    try { ocr = await transcribeScannedDocumentWithVision(buffer, needsOcr, deadlineMs) } catch (error) {
+      if (dbConnectionErrorCode(error)) throw error
+      // Retry unresolved pages individually.
+    }
     for (const page of needsOcr) {
       const found = exactPage(ocr, page)
       const text = found && !found.readError ? stripPostgresForbiddenChars(found.text) : ''
@@ -276,9 +285,10 @@ async function analyze(thesis: ThesisSubmission, token: string, deadlineMs: numb
   let analyzed = 0
   for (const chunk of chunks) {
     if (!enoughTime(deadlineMs, 20_000)) break
+    let summary: string
     try {
       if (chunk.text.length > MAX_CHARS) throw new Error('THESIS_CHUNK_EXCEEDS_INPUT_LIMIT')
-      const summary = await textAiComplete({
+      summary = await textAiComplete({
         taskLevel: 'ACADEMIC_DRAFT',
         temperature: 0.2,
         maxOutputTokens: 900,
@@ -289,14 +299,17 @@ async function analyze(thesis: ThesisSubmission, token: string, deadlineMs: numb
         history: [{ role: 'user', text: 'لخص هذا المقطع في 150-250 كلمة، مع ذكر: الفكرة، المنهج، النتائج، والادعاءات إن وجدت.\n\n' + chunk.text }],
       })
       if (!summary.trim()) throw new Error('لم يرجع تحليل المقطع نصاً')
-      await ownedWrite(thesisId, token, thesis.fileVersion, tx => tx.thesisChunk.update({ where: { id: chunk.id }, data: { summary: stripPostgresForbiddenChars(summary.trim()), status: 'ANALYZED', attempts: { increment: 1 } } }))
-      analyzed += 1
     } catch (error) {
-      if (error instanceof Error && error.message === 'THESIS_LEASE_LOST') throw error
+      if (dbConnectionErrorCode(error)) throw error
       const attempts = chunk.attempts + 1
       await ownedWrite(thesisId, token, thesis.fileVersion, tx => tx.thesisChunk.update({ where: { id: chunk.id }, data: { attempts, status: attempts >= 3 ? 'FAILED' : 'EXTRACTED' } }))
       if (attempts >= 3) throw new Error('فشل تلخيص المقطع ' + chunk.index)
+      continue
     }
+    // Persistence errors aren't failed AI attempts. If a commit was ambiguous,
+    // the next claimed step reads the stored status before doing work again.
+    await ownedWrite(thesisId, token, thesis.fileVersion, tx => tx.thesisChunk.update({ where: { id: chunk.id }, data: { summary: stripPostgresForbiddenChars(summary.trim()), status: 'ANALYZED', attempts: { increment: 1 } } }))
+    analyzed += 1
   }
   return { phase: 'ANALYZING', analyzed, deferred: analyzed === 0 }
 }
@@ -447,7 +460,8 @@ async function digest(thesis: ThesisSubmission, coverage: Coverage, token: strin
           validate: text => { parsePreparationQuestions(text) },
         })
         verified = verifyPreparationQuestions(parsePreparationQuestions(raw), sources)
-      } catch {
+      } catch (error) {
+        if (dbConnectionErrorCode(error)) throw error
         // Optional AI questions never prevent human preparation or readiness.
         // The failed group is visible to staff; manual questions remain available.
       }
@@ -486,7 +500,7 @@ async function digest(thesis: ThesisSubmission, coverage: Coverage, token: strin
 export async function processThesisStep(id: string, retry = false, actorId?: string, expectedVersion?: number) {
   const token = await claim(id, retry, actorId, expectedVersion)
   if (!token) return { locked: true }
-  let failed = false
+  let outcome: AttemptOutcome = 'COMPLETED'
   try {
     const deadlineMs = Date.now() + 50_000
     let current = await db.thesisSubmission.findUniqueOrThrow({ where: { id, extractionLockToken: token } })
@@ -533,13 +547,26 @@ export async function processThesisStep(id: string, retry = false, actorId?: str
     if (current.fileMime?.includes('pdf') || stored.buffer.subarray(0, 4).toString() === '%PDF') return await extractPdf(current, coverage, token, stored.buffer, deadlineMs)
     return await extractDocx(current, token, stored.buffer, deadlineMs)
   } catch (error) {
-    failed = true
-    // Provider errors can include secrets or source text. The student-facing
-    // error is stable and generic; missing-page coverage remains explicit.
-    await failWithToken(id, token, 'تعذر إكمال إحدى مراحل المعالجة. يمكن استئناف التحليل.')
+    const connectionCode = dbConnectionErrorCode(error)
+    outcome = connectionCode ? 'DB_CONNECTION_INTERRUPTED' : 'FAILED'
+    if (connectionCode) {
+      // Leave the version and checkpoint intact. Never replay a mutation
+      // inside this handler: the next scheduler claim re-reads committed state.
+      console.warn('thesis-processing: connection interrupted', connectionCode)
+    } else {
+      // Provider errors can contain source text or secrets.
+      await failWithToken(id, token, 'تعذر إكمال إحدى مراحل المعالجة. يمكن استئناف التحليل.')
+        .catch(() => console.error('thesis-processing: could not record step failure'))
+    }
     throw error
   } finally {
-    try { await recordAttemptEnd(id, token, failed) }
-    finally { await release(id, token) }
+    // Always try both. If the database is still unreachable, the existing
+    // lease timeout lets the scheduler reclaim the same persisted version.
+    const cleanup = async () => {
+      try { await recordAttemptEnd(id, token, outcome) }
+      finally { await release(id, token) }
+    }
+    if (outcome === 'COMPLETED') await cleanup()
+    else await cleanup().catch(() => console.error('thesis-processing: could not finalize interrupted or failed step'))
   }
 }
