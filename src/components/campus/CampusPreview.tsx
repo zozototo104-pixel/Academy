@@ -13,9 +13,10 @@ import CampusAcademic from "./CampusAcademic";
 import { hasNativeKeyChord, isCampusTalkKey } from "./campus-controls";
 import { CampusDesk, useVisitData } from "./CampusDesk";
 import { deskFor, visits } from "./campus-services";
+import { campusDeskFromHash, campusDeskLink } from "./campus-desk-links";
 import type { CampusSceneApi } from "./campus-scene";
 
-type Status = "loading" | "ready" | "error";
+type Status = "loading" | "ready" | "simple" | "error";
 
 export default function CampusPreview() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -29,8 +30,12 @@ export default function CampusPreview() {
   const restoreFocusRef = useRef(false);
   const apiRef = useRef<CampusSceneApi | null>(null);
   const [status, setStatus] = useState<Status>("loading");
+  const simpleView = status === "simple" || status === "error";
   const [progress, setProgress] = useState(0);
   const [sceneAttempt, setSceneAttempt] = useState(0);
+  const [collapsed, setCollapsed] = useState(false);
+  const [shareLink, setShareLink] = useState("");
+  const lastDeskHash = useRef<string | null>(null);
   const [degraded, setDegraded] = useState<string[]>([]);
   const [nearId, setNearId] = useState<string | null>(null);
   const [room, setRoom] = useState<CampusRoomId | "corridor">("lobby");
@@ -92,6 +97,13 @@ export default function CampusPreview() {
     // three.js is fetched here and nowhere else, so /campus is the only
     // route that ever pays for the 3D bundle.
     (async () => {
+      // Shared desk links open the lightweight directory; the visitor can
+      // explicitly start the 3D scene afterwards.
+      if (sceneAttempt === 0 && campusDeskFromHash(window.location.hash)) {
+        await Promise.resolve();
+        if (!cancelled) setStatus("simple");
+        return;
+      }
       // Signage is drawn on canvas, so Cairo must be in before the scene
       // is built or every plaque falls back to a system font.
       await Promise.race([
@@ -125,8 +137,8 @@ export default function CampusPreview() {
   }, [sceneAttempt]);
 
   useEffect(() => {
-    if (status === "error" && !talkingTo) fallbackTitleRef.current?.focus({ preventScroll: true });
-  }, [status, talkingTo]);
+    if (simpleView && !talkingTo) fallbackTitleRef.current?.focus({ preventScroll: true });
+  }, [simpleView, talkingTo]);
 
   function retryScene() {
     joystickId.current = null;
@@ -154,10 +166,28 @@ export default function CampusPreview() {
     setOverview(false);
     apiRef.current?.setOverview(false);
     setTalkingTo(person);
+    setCollapsed(false);
+    setShareLink("");
     setTopicId(null);
     setShowMap(false);
     apiRef.current?.setPaused(true, person.id);
   }, []);
+
+  useEffect(() => {
+    if (status === "loading") return;
+    const applyDeskLink = () => {
+      const hash = window.location.hash;
+      if (lastDeskHash.current === hash) return;
+      lastDeskHash.current = hash;
+      const person = campusDeskFromHash(hash);
+      if (!person) return;
+      apiRef.current?.visit(person.id);
+      openDialogue(person);
+    };
+    applyDeskLink();
+    window.addEventListener("hashchange", applyDeskLink);
+    return () => window.removeEventListener("hashchange", applyDeskLink);
+  }, [openDialogue, status]);
 
   const closeDialogue = useCallback((focusScene = false) => {
     if (focusScene) returnFocusRef.current = canvasRef.current;
@@ -259,6 +289,10 @@ export default function CampusPreview() {
           <p className="text-[10px] leading-4 text-sky-200/90 sm:text-xs">
             {up ? "الأول · الشؤون الأكاديمية" : roomLabel(room)} · معاينة تجريبية
           </p>
+          <details className="mt-1 max-w-[11rem] text-[11px] leading-5 text-sky-100">
+            <summary className="cursor-pointer">كيف أتجوّل؟</summary>
+            <p>الخريطة تنقلك للمكاتب. على الجوال استخدم عصا المشي؛ وعلى الكمبيوتر ركّز على المشهد واستعمل الأسهم، ثم Enter للحديث.</p>
+          </details>
         </div>
         <div className="pointer-events-auto flex flex-wrap justify-end gap-1.5">
           <button ref={mapButtonRef} type="button" aria-expanded={showMap} aria-controls={showMap ? "campus-map" : undefined} onClick={() => showMap ? closeMap() : setShowMap(true)} className="rounded-full border border-white/15 bg-[#0d1628]/90 px-2 py-1 text-[10px] font-bold sm:px-3.5 sm:py-2 sm:text-xs shadow-lg hover:bg-[#16233d]">
@@ -376,16 +410,16 @@ export default function CampusPreview() {
         </div>
       )}
 
-      {status === "error" && !talkingTo && (
+      {simpleView && !talkingTo && (
         <section className="absolute inset-0 z-40 overflow-y-auto bg-[#0c1424] p-4 pt-24">
           <div className="mx-auto max-w-xl">
             <a href="/" className="mb-3 inline-block rounded-full bg-white/10 px-4 py-2">خروج</a>
-            <h2 ref={fallbackTitleRef} tabIndex={-1} className="mb-1 text-lg font-black">تعذّر تشغيل العرض ثلاثي الأبعاد على هذا الجهاز</h2>
+            <h2 ref={fallbackTitleRef} tabIndex={-1} className="mb-1 text-lg font-black">{status === "simple" ? "دليل مكاتب الأكاديمية" : "تعذّر تشغيل العرض ثلاثي الأبعاد على هذا الجهاز"}</h2>
             <p className="mb-4 text-sm text-white/70">
               يمكنك استخدام الخدمات والحوار من دليل المكاتب.
-              إذا عاد دعم الرسوميات، يمكنك إعادة تشغيل التجوّل الثلاثي الأبعاد.
+              {status === "simple" ? "هذا العرض لا يحمّل الرسوميات الثلاثية. يمكنك تشغيل التجوّل إذا أردت." : "إذا عاد دعم الرسوميات، يمكنك إعادة تشغيل التجوّل الثلاثي الأبعاد."}
             </p>
-            <button type="button" onClick={retryScene} className="mb-4 rounded-full bg-teal-800 px-4 py-2 font-bold">إعادة تشغيل التجوّل</button>
+            <button type="button" onClick={retryScene} className="mb-4 rounded-full bg-teal-800 px-4 py-2 font-bold">{status === "simple" ? "تشغيل التجوّل الثلاثي الأبعاد" : "إعادة تشغيل التجوّل"}</button>
             {[...CAMPUS_ROOMS, {id:"faculty", name:"الطابق الأول", tagline:"المشرفون والمحاضرون والامتحانات والبحوث"}].map((r) => (
               <div key={r.id} className="mb-3 rounded-2xl border border-white/12 bg-white/5 p-3">
                 <h3 className="font-black">{r.name}</h3>
@@ -457,9 +491,22 @@ export default function CampusPreview() {
               <p className="text-xs text-sky-200/85">{talkingTo.specialty}</p>
             </div>
             <button ref={closeButtonRef} type="button" onClick={() => closeDialogue()} className="shrink-0 rounded-full bg-white/10 px-3.5 py-1.5 text-xs font-bold hover:bg-white/20">
-              {status === "error" ? "العودة إلى الدليل" : "إغلاق والعودة للمشي"}
+              {simpleView ? "العودة إلى الدليل" : "إغلاق والعودة للمشي"}
             </button>
           </div>
+          <div className="mb-2 flex flex-wrap gap-2">
+            <button type="button" aria-controls="campus-dialogue-content" aria-expanded={!collapsed}
+              className="rounded-full bg-white/10 px-3 py-1.5 text-xs"
+              onClick={() => setCollapsed(value => !value)}>{collapsed ? "إظهار بطاقة الحوار" : "طيّ بطاقة الحوار"}</button>
+            <button type="button" className="rounded-full bg-white/10 px-3 py-1.5 text-xs" onClick={() => {
+              const link = campusDeskLink(talkingTo.id);
+              if (link) setShareLink(new URL(link, window.location.origin).href);
+            }}>رابط المكتب</button>
+          </div>
+          {shareLink && <input aria-label="رابط المكتب للمشاركة" dir="ltr" readOnly value={shareLink}
+            onFocus={event => event.currentTarget.select()}
+            className="mb-2 w-full min-w-0 rounded-xl bg-white/10 p-2 text-sm" />}
+          <div id="campus-dialogue-content" hidden={collapsed}>
           <p className="mb-2 text-xs leading-5 text-amber-200">
             {data?.name ? "أهلًا " + data.name + " · " : ""}{talkingTo.id === "advisor" && program?.supervisor ? "الرمز لا يمثّل هيئة مشرفك الحقيقي" : "دليل افتراضي"} · تفتح الخدمات في صفحة منفصلة.
           </p>
@@ -493,6 +540,7 @@ export default function CampusPreview() {
             )}
             {talkingTo.id === "admissions-officer" && <button type="button" onClick={() => visit("pay")} className="rounded-full bg-teal-800 px-3 py-2 text-sm">انتقل إلى مسؤولة الدفع</button>}
             {talkingTo.id === "academic-supervisor" && <button type="button" onClick={() => visit("contact")} className="rounded-full bg-teal-800 px-3 py-2 text-sm">اصعد إلى مكتب المشرف</button>}
+          </div>
           </div>
         </section>
       )}
