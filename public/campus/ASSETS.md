@@ -3,7 +3,7 @@
 Everything here is free and committed on purpose, so `/campus` never depends
 on a third-party host at runtime. Nothing is from the owner's reference
 screenshot, and no asset of unknown origin is used. Total committed:
-about 6.4 MB, loaded lazily and only on `/campus`, four model files at a
+5,416,083 B in total, loaded lazily and only on `/campus`, four model files at a
 time alongside the textures, behind a real loading screen that lifts only
 after the first complete frame has rendered.
 
@@ -22,11 +22,11 @@ meshopt-compressed.
 |---|---|---|---|---|
 | `models/man-suit.glb` | Ara preset "The Corporate High-Flier" | 9.0 MB | 1,040,204 B | 33,785 |
 | `models/woman-suit.glb` | Ara custom, full trouser suit, navy | 8.2 MB | 1,003,012 B | 32,804 |
-| `models/man-casual.glb` | Ara preset "Detective", hat removed | 9.3 MB | 1,159,016 B | 22,740 |
 | `models/man-elder.glb` | Ara preset "Elder", hat removed | 10.7 MB | 1,054,400 B | 30,190 |
 
-Four characters are cloned for the visitor and seven desks, with different
-suit tints, hair and stature. Checked and not used: the Ara businesswoman
+Three characters are cloned for the suited visitor and seven desks, with
+different suit tints, hair and stature. The earlier casual visitor
+(1,159,016 B puffer jacket) was removed in the v5 repair round. Checked and not used: the Ara businesswoman
 (skirt suit, bare legs at phone size), the unclothed vsim base meshes, and
 Mixamo (account wall). No free hijab-wearing rigged model exists in these
 sources — the same limitation recorded for the Virtual Office.

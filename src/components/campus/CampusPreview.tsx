@@ -17,6 +17,7 @@ export default function CampusPreview() {
   const apiRef = useRef<CampusSceneApi | null>(null);
   const [status, setStatus] = useState<Status>("loading");
   const [progress, setProgress] = useState(0);
+  const [degraded, setDegraded] = useState<string[]>([]);
   const [nearId, setNearId] = useState<string | null>(null);
   const [room, setRoom] = useState<CampusRoomId | "corridor">("lobby");
   const [talkingTo, setTalkingTo] = useState<CampusStaff | null>(null);
@@ -48,6 +49,7 @@ export default function CampusPreview() {
         onNear: setNearId,
         onRoom: setRoom,
         onProgress: (fraction) => { if (!cancelled) setProgress(fraction); },
+        onDegraded: (files) => { if (!cancelled) setDegraded(files); },
       });
       apiRef.current = api;
       // The loading screen is real: it stays until every texture, person
@@ -128,35 +130,42 @@ export default function CampusPreview() {
 
       {/* Header */}
       <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 p-2 sm:p-4">
-        <div className="pointer-events-auto rounded-2xl border border-white/15 bg-[#0d1628]/90 px-3 py-2 sm:px-4 sm:py-2.5 shadow-xl">
-          <h1 className="whitespace-nowrap text-[13px] font-black leading-tight sm:text-xl">مقر الأكاديمية الافتراضي</h1>
+        <div className="pointer-events-auto rounded-2xl border border-white/15 bg-[#0d1628]/90 px-2.5 py-1.5 sm:px-4 sm:py-2.5 shadow-xl">
+          <h1 className="whitespace-nowrap text-[12px] font-black leading-tight sm:text-xl">مقر الأكاديمية الافتراضي</h1>
           <p className="text-[10px] leading-4 text-sky-200/90 sm:text-xs">
-            {roomLabel(room)} · معاينة تجريبية غير متصلة ببياناتك
+            {roomLabel(room)} · معاينة تجريبية
           </p>
         </div>
         <div className="pointer-events-auto flex flex-wrap justify-end gap-1.5">
-          <button type="button" onClick={() => setShowMap((v) => !v)} className="rounded-full border border-white/15 bg-[#0d1628]/90 px-2.5 py-1.5 text-[11px] font-bold sm:px-3.5 sm:py-2 sm:text-xs shadow-lg hover:bg-[#16233d]">
-            الخريطة والوصول السريع
+          <button type="button" onClick={() => setShowMap((v) => !v)} className="rounded-full border border-white/15 bg-[#0d1628]/90 px-2 py-1 text-[10px] font-bold sm:px-3.5 sm:py-2 sm:text-xs shadow-lg hover:bg-[#16233d]">
+            الخريطة
           </button>
           <button
             type="button"
             onClick={() => { const next = !overview; setOverview(next); apiRef.current?.setOverview(next); }}
-            className="rounded-full border border-white/15 bg-[#0d1628]/90 px-2.5 py-1.5 text-[11px] font-bold sm:px-3.5 sm:py-2 sm:text-xs shadow-lg hover:bg-[#16233d]"
+            className="rounded-full border border-white/15 bg-[#0d1628]/90 px-2 py-1 text-[10px] font-bold sm:px-3.5 sm:py-2 sm:text-xs shadow-lg hover:bg-[#16233d]"
           >
-            {overview ? "خلف الشخصية" : "منظر علوي"}
+            {overview ? "خلف الشخصية" : "علوي"}
           </button>
           <button
             type="button"
             onClick={() => { const next = !night; setNight(next); apiRef.current?.setNight(next); }}
-            className="rounded-full border border-white/15 bg-[#0d1628]/90 px-2.5 py-1.5 text-[11px] font-bold sm:px-3.5 sm:py-2 sm:text-xs shadow-lg hover:bg-[#16233d]"
+            className="rounded-full border border-white/15 bg-[#0d1628]/90 px-2 py-1 text-[10px] font-bold sm:px-3.5 sm:py-2 sm:text-xs shadow-lg hover:bg-[#16233d]"
           >
             {night ? "نهاري" : "ليلي"}
           </button>
-          <a href="/" className="rounded-full border border-[#c9a45c]/50 bg-[#0d1628]/90 px-2.5 py-1.5 text-[11px] font-bold sm:px-3.5 sm:py-2 sm:text-xs text-[#e8cd96] shadow-lg hover:bg-[#16233d]">
+          <a href="/" className="rounded-full border border-[#c9a45c]/50 bg-[#0d1628]/90 px-2 py-1 text-[10px] font-bold sm:px-3.5 sm:py-2 sm:text-xs text-[#e8cd96] shadow-lg hover:bg-[#16233d]">
             خروج
           </a>
         </div>
       </header>
+
+      {degraded.length > 0 && status === "ready" && (
+        <div role="alert" className="absolute inset-x-3 top-16 z-30 mx-auto flex max-w-xl items-center justify-between gap-2 rounded-2xl border border-amber-300/50 bg-[#2a1f08]/95 px-3 py-2 text-[12px] leading-5 text-amber-100 shadow-2xl sm:top-20">
+          <span>تعذّر تحميل بعض عناصر المشهد ({degraded.length})، فقد ترى بديلًا بسيطًا أو قطعة ناقصة. هذا ليس الشكل الطبيعي.</span>
+          <button type="button" onClick={() => window.location.reload()} className="shrink-0 rounded-full bg-amber-300 px-3 py-1.5 font-black text-[#241a05]">إعادة المحاولة</button>
+        </div>
+      )}
 
       {showMap && (
         <section className="absolute inset-x-3 top-24 z-30 mx-auto max-w-xl rounded-3xl border border-white/15 bg-[#0d1628]/96 p-4 shadow-2xl sm:top-28" aria-label="خريطة المقر">
@@ -242,14 +251,14 @@ export default function CampusPreview() {
             المشي: WASD أو الأسهم · تدوير الكاميرا: اسحب المشهد أو Q وE · التحدث: اقترب ثم F
           </p>
           <p className="pointer-events-none absolute bottom-3 right-3 z-10 rounded-xl bg-[#0d1628]/80 px-3 py-2 text-[11px] text-white/75 sm:hidden">
-            عصا التحكم للمشي، واسحب المشهد لتدوير الكاميرا
+            العصا للمشي · اسحب للكاميرا
           </p>
 
           {near && (
             <button
               type="button"
               onClick={() => openDialogue(near)}
-              className="absolute bottom-36 left-1/2 z-20 -translate-x-1/2 rounded-full border border-[#e8cd96] bg-[#1f6f8b] px-6 py-3.5 text-sm font-black shadow-2xl hover:bg-[#2787a8] sm:bottom-24"
+              className="absolute bottom-28 left-1/2 z-20 -translate-x-1/2 rounded-full border border-[#e8cd96] bg-[#1f6f8b] px-4 py-2.5 text-[13px] font-black shadow-2xl hover:bg-[#2787a8] sm:bottom-24"
             >
               تحدث مع {near.role}
             </button>
@@ -259,7 +268,7 @@ export default function CampusPreview() {
           <div
             role="application"
             aria-label="عصا تحكم المشي"
-            className="absolute bottom-6 left-5 z-20 h-32 w-32 touch-none rounded-full border border-white/25 bg-[#0d1628]/55 shadow-2xl sm:h-28 sm:w-28"
+            className="absolute bottom-4 left-4 z-20 h-24 w-24 touch-none rounded-full border border-white/25 bg-[#0d1628]/55 shadow-2xl sm:h-28 sm:w-28"
             onPointerDown={(e) => { joystickId.current = e.pointerId; e.currentTarget.setPointerCapture(e.pointerId); moveJoystick(e); }}
             onPointerMove={(e) => { if (joystickId.current === e.pointerId) moveJoystick(e); }}
             onPointerUp={endJoystick}
@@ -267,8 +276,8 @@ export default function CampusPreview() {
           >
             <div className="absolute inset-0 grid place-items-center text-[10px] font-bold text-white/45">امشِ</div>
             <div
-              className="absolute left-1/2 top-1/2 h-14 w-14 rounded-full border border-[#e8cd96]/80 bg-[#24365c]/95 shadow-xl"
-              style={{ transform: `translate(calc(-50% + ${knob.x * 34}px), calc(-50% + ${knob.y * 34}px))` }}
+              className="absolute left-1/2 top-1/2 h-11 w-11 rounded-full border border-[#e8cd96]/80 bg-[#24365c]/95 shadow-xl"
+              style={{ transform: `translate(calc(-50% + ${knob.x * 26}px), calc(-50% + ${knob.y * 26}px))` }}
             />
           </div>
         </>

@@ -23,8 +23,13 @@ import {
   DOOR_CENTRES,
   PLAYER_SPAWN,
   WALL_COLLIDERS,
+  bestCamera,
+  isCloseCamera,
   nearestStaff,
+  recordAssetFailure,
   resolveCamera,
+  visibleZones,
+  type CampusZone,
   roomAt,
   stepPosition,
   type CampusRoomId,
@@ -49,6 +54,8 @@ interface Callbacks {
   onRoom(room: CampusRoomId | "corridor"): void;
   /** 0..1 across every texture and model the first frame needs. */
   onProgress?(fraction: number): void;
+  /** Files that failed to load; the page must say so, never vanish silently. */
+  onDegraded?(failedFiles: string[]): void;
 }
 
 export interface CampusSceneOptions {
@@ -179,25 +186,25 @@ function screenTexture(title: string, accent = "#2e7fa8"): THREE.CanvasTexture {
     ctx.fillStyle = "#0e1728";
     ctx.fillRect(0, 0, w, h);
     ctx.fillStyle = "#16233c";
-    ctx.fillRect(0, 0, w, 44);
+    ctx.fillRect(0, 0, w, 56);
     ctx.fillStyle = accent;
-    ctx.beginPath(); ctx.roundRect(w - 210, 10, 186, 26, 13); ctx.fill();
+    ctx.beginPath(); ctx.roundRect(w - 300, 8, 276, 40, 20); ctx.fill();
     ctx.fillStyle = "#f2f7fc";
-    ctx.font = "800 19px Cairo, Tajawal, sans-serif";
+    ctx.font = "800 29px Cairo, Tajawal, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("معاينة تجريبية", w - 117, 24);
+    ctx.fillText("معاينة تجريبية", w - 162, 29);
     ctx.fillStyle = "#eef4fb";
-    ctx.font = "800 40px Cairo, Tajawal, sans-serif";
+    ctx.font = "800 56px Cairo, Tajawal, sans-serif";
     ctx.textAlign = "right";
-    ctx.fillText(title, w - 36, 102);
+    ctx.fillText(title, w - 36, 122);
     ctx.fillStyle = "rgba(180,205,235,.55)";
-    ctx.font = "600 21px Cairo, Tajawal, sans-serif";
-    ctx.fillText("غير متصل ببيانات المنصة بعد", w - 36, 142);
+    ctx.font = "700 29px Cairo, Tajawal, sans-serif";
+    ctx.fillText("غير متصل ببيانات المنصة بعد", w - 36, 172);
     let seed = title.length * 131 + 7;
     const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    for (let i = 0; i < 4; i++) {
-      const y = 182 + i * 50;
+    for (let i = 0; i < 3; i++) {
+      const y = 214 + i * 56;
       ctx.fillStyle = "#16233c";
       ctx.beginPath(); ctx.roundRect(32, y, w - 64, 38, 9); ctx.fill();
       ctx.fillStyle = accent;
@@ -443,12 +450,13 @@ export function createCampusScene(
   sun.position.set(14, 17, 24);
   sun.castShadow = true;
   sun.shadow.mapSize.set(small ? 1024 : 2048, small ? 1024 : 2048);
-  sun.shadow.camera.left = -26; sun.shadow.camera.right = 26;
-  sun.shadow.camera.top = 20; sun.shadow.camera.bottom = -20;
+  sun.shadow.camera.left = -9; sun.shadow.camera.right = 9;
+  sun.shadow.camera.top = 9; sun.shadow.camera.bottom = -9;
   sun.shadow.camera.far = 75;
   sun.shadow.bias = -0.00035;
   sun.shadow.normalBias = 0.02;
   scene.add(sun);
+  scene.add(sun.target);
   // Two warm interior lights, not five: the lobby chandelier and one room
   // light that moves to the room the visitor is in. Every extra point light
   // is paid per fragment on a phone.
@@ -469,6 +477,7 @@ export function createCampusScene(
      real: it lifts only when textures, people and furniture are all in. */
   const assetPromises: Promise<void>[] = [];
   let assetsDone = 0;
+  let assetFailures: string[] = [];
   const trackAsset = (promise: Promise<unknown>) => {
     assetPromises.push(promise.then(() => {
       assetsDone += 1;
@@ -481,7 +490,7 @@ export function createCampusScene(
   const loadTextureFile = (url: string) => {
     let done!: () => void;
     trackAsset(new Promise<void>((resolve) => { done = resolve; }));
-    return texLoader.load(url, () => done(), undefined, () => done());
+    return texLoader.load(url, () => done(), undefined, () => { assetFailures = recordAssetFailure(assetFailures, url); done(); });
   };
   const rawTex = (name: string, srgb = true) => {
     const t = loadTextureFile(`${base}/tex/${name}.webp`);
@@ -585,6 +594,7 @@ export function createCampusScene(
   const partitionGroup = new THREE.Group();
   const facadeGroup = new THREE.Group();
   const ceilingGroup = new THREE.Group();
+  const exteriorObjects: THREE.Object3D[] = [];
   root.add(partitionGroup, facadeGroup, ceilingGroup);
 
   const floor = (x: number, z: number, w: number, d: number, material: THREE.Material, y = 0.012) => {
@@ -792,11 +802,13 @@ export function createCampusScene(
     (backdrop.material as THREE.MeshBasicMaterial).side = THREE.BackSide;
     backdrop.position.set(0, 3.4, -2);
     facadeGroup.add(backdrop);
+    exteriorObjects.push(backdrop);
     const lawn = new THREE.Mesh(new THREE.PlaneGeometry(64, 10),
       new THREE.MeshStandardMaterial({ map: scaled(sources.carpet, 14, 3), color: "#5f7350", roughness: 1 }));
     lawn.rotation.x = -Math.PI / 2;
     lawn.position.set(0, -0.04, 19.5);
     facadeGroup.add(lawn);
+    exteriorObjects.push(lawn);
     box(facadeGroup, 0, 0.02, 14.6, 42, 0.09, 3.0, M.stone, 0, false);
     for (let x = -19; x <= 19.01; x += 2.375) {
       if (Math.abs(x) < 2.4) continue;
@@ -1155,16 +1167,16 @@ export function createCampusScene(
     box(root, 0, 3.66, 1.2, 3.02, 0.045, 0.03, brass(), 0, false);
     for (const sx of [-1.49, 1.49]) box(root, sx, 1.98, 1.2, 0.045, 3.36, 0.03, brass(), 0, false);
     const halo = new THREE.Mesh(
-      new THREE.CircleGeometry(0.86, 40),
+      new THREE.CircleGeometry(0.68, 40),
       new THREE.MeshBasicMaterial({ color: "#ffdfae", transparent: true, opacity: 0.16, toneMapped: false }),
     );
-    halo.position.set(0, 2.52, 1.205);
+    halo.position.set(0, 2.12, 1.205);
     root.add(halo);
-    const med = cyl(root, 0, 2.52, 1.22, 0.72, 0.72, 0.05, brass(), 48);
+    const med = cyl(root, 0, 2.12, 1.22, 0.56, 0.56, 0.05, brass(), 48);
     med.rotation.x = Math.PI / 2;
-    plane(root, 0, 2.52, 1.255, 1.38, 1.38,
+    plane(root, 0, 2.12, 1.255, 1.08, 1.08,
       new THREE.MeshStandardMaterial({ map: logoTexture(), transparent: true, roughness: 0.32, metalness: 0.25 }));
-    plane(root, 0, 1.38, 1.21, 2.75, 0.46,
+    plane(root, 0, 2.96, 1.21, 2.75, 0.4,
       texMat(plaqueTexture("أهلًا بكم في مقر الأكاديمية"), 0.4));
     for (const sx of [-4.28, 4.28]) {
       box(root, sx, WALL_H / 2, 1.08, 0.34, WALL_H, 0.4, M.stone, 0, false);
@@ -1190,9 +1202,9 @@ export function createCampusScene(
   paperStack(0.2, 1.11, 4.75, 0.2);
   place("plant", -4.9, 2.6, 0.4, 1.25);
   place("plant", 4.9, 2.6, 2.2, 1.25);
-  place("chandelier", 0, 7.4, 0, 1.28, WALL_H - 0.05);
-  place("chandelier", -12.5, 7.0, 0.6, 1.0, WALL_H - 0.05);
-  place("chandelier", 12.5, 7.0, 1.2, 1.0, WALL_H - 0.05);
+  place("chandelier", 0, 7.4, 0, 0.95, WALL_H + 0.18);
+  place("chandelier", -12.5, 7.0, 0.6, 0.82, WALL_H + 0.18);
+  place("chandelier", 12.5, 7.0, 1.2, 0.82, WALL_H + 0.18);
 
   // Lobby salons: real sofas and armchairs around stone-topped tables
   const salon = (cx: number, flip: number) => {
@@ -1320,14 +1332,14 @@ export function createCampusScene(
     place("plant", 18.8, -12.2, 2.6, 1.1, 0.5);
     place("pendant", 12.6, -10.6, 0, 1.1, WALL_H - 1.3);
     place("pendant", 17.4, -10.6, 0, 1.1, WALL_H - 1.3);
-    place("chandelier", 15, -8.5, 0.3, 1.0, WALL_H - 0.1);
+    place("chandelier", 15, -7.2, 0.3, 0.72, WALL_H + 0.22);
   }
 
   /* Supervisors: the library */
   {
     bookshelf(5, -12.62, 9.2);
     bookshelf(0.42, -9.6, 5.4, Math.PI / 2);
-    board(5, 3.5, -12.3, 0, "المشرفون والدكاترة", 3.0);
+    board(5, 3.45, -12.3, 0, "المشرفون والدكاترة", 3.6);
     workTable(5, -9.3, 5.3, 2.0);
     const runner = box(root, 5, 0.79, -9.3, 4.6, 0.012, 0.62, M.velvet, 0, false);
     runner.receiveShadow = true;
@@ -1341,8 +1353,8 @@ export function createCampusScene(
     place("chair", 8.05, -9.3, -Math.PI / 2);
     deskLamp(3.4, 0.79, -9.3);
     deskLamp(6.6, 0.79, -9.3);
-    place("chandelier", 5, -9.3, 0.4, 1.12, WALL_H - 0.1);
-    wallScreen(9.74, 2.15, -8.2, 2.7, 1.55, -Math.PI / 2, "المشرفون", "#2c6e63");
+    place("chandelier", 5, -7.0, 0.4, 0.72, WALL_H + 0.22);
+    wallScreen(9.74, 2.15, -8.2, 1.9, 1.12, -Math.PI / 2, "المشرفون", "#2c6e63");
     place("lounge", 8.8, -4.2, -2.4, 0.96);
     place("lounge", 1.3, -4.2, 2.4, 0.96);
     framedArt(9.78, 2.0, -11.8, -Math.PI / 2, 0, 0.85, 1.08);
@@ -1354,19 +1366,19 @@ export function createCampusScene(
       new THREE.MeshStandardMaterial({ map: scaled(slatTexture(), 6, 1.2), roughness: 0.55 }), 0, false);
     bookshelf(-7.7, -12.6, 4.2);
     bookshelf(-2.3, -12.6, 4.2);
-    board(-5, 3.32, -12.28, 0, "الإدارة", 2.2);
+    board(-5, 3.38, -12.28, 0, "الإدارة", 2.9);
     executiveDesk(-5, -11.3, 3.5, 1.55);
     monitor(-6.15, 0.8, -11.6, Math.PI + 0.35, "الإدارة", "#b08d4f");
     deskLamp(-3.6, 0.8, -11.7);
     paperStack(-4.7, 0.81, -11.15, 0.1);
     place("armchair", -6.2, -9.95, Math.PI + 0.15);
     place("armchair", -3.8, -9.95, Math.PI - 0.15);
-    roundTable(-5, -8.6, 0.78);
-    place("lounge", -6.7, -8.6, Math.PI / 2 + 0.2, 0.96);
-    place("lounge", -3.3, -8.6, -Math.PI / 2 - 0.2, 0.96);
+    roundTable(-5, -7.7, 0.78);
+    place("lounge", -6.7, -7.7, Math.PI / 2 + 0.2, 0.96);
+    place("lounge", -3.3, -7.7, -Math.PI / 2 - 0.2, 0.96);
     place("sofa", -8.9, -4.9, Math.PI / 2, 1.0);
     place("coffee-table", -7.7, -4.9, Math.PI / 2, 1.0);
-    place("chandelier", -5, -9.4, 0.9, 1.12, WALL_H - 0.1);
+    place("chandelier", -5, -7.0, 0.9, 0.72, WALL_H + 0.22);
     framedArt(-0.24, 2.1, -8.6, -Math.PI / 2, 2, 1.1, 1.38);
     framedArt(-9.78, 2.1, -6.8, Math.PI / 2, 1, 1.1, 1.38);
   }
@@ -1381,7 +1393,7 @@ export function createCampusScene(
     }
     board(-15, 3.3, -12.84, 0, "الدعم الفني", 2.6);
     for (let i = 0; i < 3; i++) {
-      wallScreen(-17.7 + i * 2.7, 2.2, -12.82, 2.35, 1.35, 0,
+      wallScreen(-17.7 + i * 2.7, 2.18, -12.82, 1.7, 1.0, 0,
         ["مساعدة الحساب", "الدعم الفني", "الأعطال"][i], "#35a3b8");
     }
     workTable(-15.4, -9.6, 5.2, 1.5, 0, true);
@@ -1471,7 +1483,7 @@ export function createCampusScene(
   floorLamp(-5.2, 10.6); floorLamp(5.2, 10.6);
   place("armchair", -4.4, 11.2, 2.7, 0.96);
   place("armchair", 4.4, 11.2, -2.7, 0.96);
-  consoleTable(0, 12.55, 0); vase(-0.5, 0.89, 12.55); vase(0.55, 0.89, 12.55, 0.8);
+  // No centre console at the spawn camera: its blooms filled the frame.
   vase(12.5, 0.5, 7.5, 0.85); vase(-11.6, 0.5, 7.5, 0.85);
   // Admissions dressing
   vase(15, 0.77, -8.5, 0.95);
@@ -1483,7 +1495,7 @@ export function createCampusScene(
   consoleTable(9.55, -4.6, -Math.PI / 2); vase(9.55, 0.89, -4.6, 0.9);
   vase(5, 0.79, -9.3, 0.8);
   // Administration dressing
-  vase(-5, 0.77, -8.6, 0.95);
+  vase(-5, 0.77, -7.7, 0.95);
   floorLamp(-9.2, -12.0); floorLamp(-0.8, -6.2);
   consoleTable(-9.55, -10.4, Math.PI / 2); vase(-9.55, 0.89, -10.4);
   // Support dressing
@@ -1611,21 +1623,24 @@ export function createCampusScene(
   mergeStatic(root, rootZones, [partitionGroup, facadeGroup, ceilingGroup, ...Object.values(rootZones)]);
   mergeStatic(ceilingGroup, ceilingZones, Object.values(ceilingZones));
   mergeStatic(partitionGroup, null, []);
-  mergeStatic(facadeGroup, null, []);
+  mergeStatic(facadeGroup, null, exteriorObjects); // backdrop/lawn stay hideable in overview
 
-  /** Only the visitor's room, the corridor and what a doorway can show. */
-  const showZones = (room: Zone, x: number, overviewOn: boolean) => {
-    const visible = new Set<Zone>();
-    if (overviewOn) ZONES.forEach((z) => visible.add(z));
-    else if (room === "lobby") { visible.add("lobby"); visible.add("corridor"); }
-    else if (room === "corridor") {
-      visible.add("corridor"); visible.add("lobby");
-      visible.add(zoneAt(x, -7));
-    } else { visible.add(room); visible.add("corridor"); }
+  /** Doorway/frustum visibility with hysteresis (campus-data.visibleZones):
+      every door in frame opens onto a real room, no x-band pop-in. Overview
+      is explicit and simplified below (no shadow pass, no plants). */
+  let shownZones: ReadonlySet<CampusZone> = new Set();
+  let currentZones: ReadonlySet<CampusZone> = new Set();
+  const showZones = (pos2: Vec2, yaw2: number, overviewOn: boolean, eye2: Vec2 = pos2) => {
+    const visible: ReadonlySet<CampusZone> = overviewOn ? new Set(ZONES) : visibleZones(pos2, yaw2, shownZones, eye2, Math.atan(Math.tan((camera.fov * Math.PI) / 360) * camera.aspect));
+    if (!overviewOn) shownZones = visible;
+    currentZones = visible;
     for (const zone of ZONES) {
       zoneGroups.get(zone)!.forEach((g) => { g.visible = visible.has(zone); });
     }
+    sun.castShadow = !overviewOn;
+    detailObjects.forEach((o) => { o.visible = !overviewOn && Math.hypot(o.position.x - pos2.x, o.position.z - pos2.z) < 16; });
   };
+  const detailObjects: THREE.Object3D[] = [];
 
   /* ---------------------------------------------------------------- */
   /* People and hero furniture: rigged GLBs, cloned, with fallbacks    */
@@ -1663,7 +1678,7 @@ export function createCampusScene(
   const loadModel = (name: string): Promise<Gltf | null> => {
     let p = cache.get(name);
     if (!p) {
-      p = loader.loadAsync(`${base}/models/${name}.glb`).catch(() => null);
+      p = loader.loadAsync(`${base}/models/${name}.glb`).catch(() => { assetFailures = recordAssetFailure(assetFailures, `${name}.glb`); return null; });
       cache.set(name, p);
     }
     return p;
@@ -1737,7 +1752,7 @@ export function createCampusScene(
     // Bounded parallel loading: four model files at a time alongside the
     // textures, instead of the audited one-after-another chain.
     const names = [...new Set([
-      "man-casual", ...Object.values(characterPlan).map((c) => c.model),
+      ...Object.values(characterPlan).map((c) => c.model),
       ...placements.map((p) => p.model),
     ])];
     const finishers = new Map<string, () => void>();
@@ -1755,8 +1770,9 @@ export function createCampusScene(
     await Promise.all([worker(), worker(), worker(), worker()]);
     await Promise.all(assetPromises);
     if (disposed) return;
-    await attachCharacter(player, "man-casual", { scale: 1.0 },
-      () => fallbackPerson(false, "#31597e", "#c68863"));
+    // A suited visitor from the same licensed cast, not the puffer jacket.
+    await attachCharacter(player, "man-suit", { scale: 0.96, tint: "#7e8fb5", hair: "#191008" },
+      () => fallbackPerson(false, "#22314f", "#c68863"));
     for (const { person, figure } of staffFigures) {
       const plan = characterPlan[person.id];
       if (plan) {
@@ -1778,8 +1794,10 @@ export function createCampusScene(
         dress(obj, !["chandelier", "pendant", "plant"].includes(model));
         const zone = zoneAt(p.x, p.z);
         (model === "chandelier" || model === "pendant" ? ceilingZones[zone] : rootZones[zone]).add(obj);
+        if (model === "plant") detailObjects.push(obj);
       }
     }
+    if (assetFailures.length) callbacks.onDegraded?.(assetFailures);
     // The loading screen lifts only after this real first frame.
     renderer.compile(scene, camera);
     renderer.render(scene, camera);
@@ -1790,8 +1808,8 @@ export function createCampusScene(
   /* ---------------------------------------------------------------- */
   let pos: Vec2 = { ...(options.startAt ?? PLAYER_SPAWN) };
   let yaw = options.startYaw ?? 0;
-  let pitch = options.startPitch ?? 0.09;
-  let distance = options.startDistance ?? 4.15;
+  let pitch = options.startPitch ?? 0.13;
+  let distance = options.startDistance ?? 4.4;
   let overview = false;
   let paused = false;
   let joystick = { x: 0, y: 0 };
@@ -1838,7 +1856,7 @@ export function createCampusScene(
     const h = canvas.clientHeight || window.innerHeight;
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
-    camera.fov = camera.aspect < 0.7 ? 72 : camera.aspect < 1.1 ? 63 : 55;
+    camera.fov = camera.aspect < 0.7 ? 62 : camera.aspect < 1.1 ? 61 : 55;
     camera.updateProjectionMatrix();
   };
   resize();
@@ -1921,6 +1939,9 @@ export function createCampusScene(
 
     staffFigures.forEach(({ person, figure }) => {
       const d = Math.hypot(pos.x - person.position.x, pos.z - person.position.z);
+      // Distant shown rooms keep architecture/furniture; skinned people
+      // (30k triangles each, unculled) appear well before they are readable.
+      figure.group.visible = overview || d < 15;
       const sameRoom = person.room === roomAt(pos);
       playClip(figure, sameRoom && d < 3.4 ? "Talk with gestures" : "Idle", 0.45);
       if (sameRoom && d < 5) {
@@ -1939,22 +1960,26 @@ export function createCampusScene(
     if (room !== lastRoom) { lastRoom = room; callbacks.onRoom(room); }
 
     ceilingGroup.visible = !overview;
-    showZones(room, pos.x, overview);
+    exteriorObjects.forEach((o) => { o.visible = !overview; }); // no black band from above
     const [lightX, lightZ] = ROOM_LIGHT_AT[room];
     roomLight.position.x += (lightX - roomLight.position.x) * Math.min(1, dt * 3);
     roomLight.position.z += (lightZ - roomLight.position.z) * Math.min(1, dt * 3);
     const overviewScale = camera.aspect >= 1.2 ? 1 : camera.aspect >= 0.8 ? 1.35 : 1.9;
-    const shoulder = 0.45;
-    const wanted = {
-      x: pos.x - Math.sin(yaw) * Math.cos(pitch) * distance + Math.cos(yaw) * shoulder,
-      z: pos.z + Math.cos(yaw) * Math.cos(pitch) * distance + Math.sin(yaw) * shoulder,
-    };
+    const shoulder = 0.78;
+    const eyeAt = (offset: number) => ({
+      x: pos.x - Math.sin(yaw) * Math.cos(pitch) * distance + Math.cos(yaw) * offset,
+      z: pos.z + Math.cos(yaw) * Math.cos(pitch) * distance + Math.sin(yaw) * offset,
+    });
+    const wanted = eyeAt(shoulder);
     // Collision against every wall, not a fade: the eye is pulled in along
     // its ray before the first partition, feature wall or outer wall.
-    const clear = resolveCamera(pos, wanted);
+    const clear = bestCamera(pos, wanted, [eyeAt(-shoulder), eyeAt(0)]);
+    showZones(pos, yaw, overview, clear);
     const eye = new THREE.Vector3(
       clear.x,
-      Math.min(WALL_H - 0.35, 1.62 + Math.sin(pitch) * distance),
+      // First-person fallback sits at eye level, not floating at the
+      // height the blocked third-person ray wanted.
+      isCloseCamera(pos, clear) ? 1.62 : Math.min(WALL_H - 0.35, 1.58 + Math.sin(pitch) * distance),
       clear.z,
     );
     const desired = overview
@@ -1971,17 +1996,23 @@ export function createCampusScene(
     const look = overview
       ? new THREE.Vector3(0, 0, -1)
       : new THREE.Vector3(
-          pos.x + Math.sin(yaw) * 1.9 + Math.cos(yaw) * 0.25, 1.42, pos.z - Math.cos(yaw) * 1.9 + Math.sin(yaw) * 0.25,
+          pos.x + Math.sin(yaw) * 2.8 + Math.cos(yaw) * 0.35, 1.12, pos.z - Math.cos(yaw) * 2.8 + Math.sin(yaw) * 0.35,
         );
     cameraTarget.lerp(look, 1 - Math.exp(-dt * 9));
     camera.lookAt(cameraTarget);
+    player.group.visible = overview || !isCloseCamera(pos, { x: camera.position.x, z: camera.position.z });
+    sun.position.set(pos.x + 14, 17, pos.z + 24);
+    sun.target.position.set(pos.x, 0, pos.z);
     renderer.render(scene, camera);
     // Measured budget, readable by tests and by anyone inspecting the page:
     // draw calls and triangles include the shadow pass.
-    if (++frameCount % 5 === 0) {
+    if (++frameCount % 2 === 0) {
       canvas.dataset.drawCalls = String(renderer.info.render.calls);
       canvas.dataset.triangles = String(renderer.info.render.triangles);
       canvas.dataset.pixelRatio = String(renderer.getPixelRatio());
+      canvas.dataset.room = room;
+      canvas.dataset.zones = [...currentZones].join(",");
+      canvas.dataset.position = `${pos.x.toFixed(2)},${pos.z.toFixed(2)}`;
     }
   };
   animate();
@@ -2005,15 +2036,15 @@ export function createCampusScene(
       if (!target) return;
       pos = { ...target.arrival };
       yaw = 0;
-      pitch = 0.09;
+      pitch = 0.13;
       // Rooms are entered from inside, camera included; the lobby keeps
       // its longer view.
-      distance = room === "lobby" ? 4.15 : 3.65;
+      distance = room === "lobby" ? 4.4 : 3.8;
       overview = false;
       player.group.rotation.y = Math.PI;
-      const clear = resolveCamera(pos, { x: pos.x + 0.45, z: pos.z + distance });
-      camera.position.set(clear.x, 1.95, clear.z);
-      cameraTarget.set(pos.x + 0.25, 1.45, pos.z - 1.9);
+      const clear = resolveCamera(pos, { x: pos.x + 0.78, z: pos.z + distance });
+      camera.position.set(clear.x, 2.1, clear.z);
+      cameraTarget.set(pos.x + 0.35, 1.12, pos.z - 2.8);
     },
     whenReady,
     dispose() {

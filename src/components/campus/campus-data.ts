@@ -34,7 +34,7 @@ export interface CampusRoom {
   name: string;
   tagline: string;
   /** Quick-access arrival, deep enough inside the room that the
-   * third-person camera (3.65m) is inside the same room too. */
+   * third-person camera (3.8m) is inside the same room too. */
   arrival: Vec2;
 }
 
@@ -64,7 +64,7 @@ export const CAMPUS_BOUNDS = { minX: -19.4, maxX: 19.4, minZ: -12.4, maxZ: 12.4 
 export const PLAYER_SPAWN: Vec2 = { x: 0, z: 8.7 };
 export const PLAYER_RADIUS = 0.35;
 export const PLAYER_SPEED = 4.4;
-export const TALK_RADIUS = 2.9;
+export const TALK_RADIUS = 3.3;
 
 export const CAMPUS_ROOMS: CampusRoom[] = [
   { id: "lobby", name: "البهو والاستقبال", tagline: "نقطة الوصول والإرشاد", arrival: { x: 0, z: 8.7 } },
@@ -118,7 +118,6 @@ export const FURNITURE_COLLIDERS: Collider[] = [
   { id: "lobby-sofa-west", x: -11.6, z: 9.35, w: 3.6, d: 1.3 },
   { id: "lobby-table-east", x: 12.5, z: 7.5, w: 1.9, d: 1.0 },
   { id: "lobby-table-west", x: -11.6, z: 7.5, w: 1.9, d: 1.0 },
-  { id: "lobby-console", x: 0, z: 12.55, w: 1.8, d: 0.55 },
   // Admissions: two consultation desks, a centre table, waiting salon
   { id: "admissions-desk-a", x: 12.6, z: -11.2, w: 2.7, d: 1.15 },
   { id: "admissions-desk-b", x: 17.4, z: -11.2, w: 2.7, d: 1.15 },
@@ -135,7 +134,7 @@ export const FURNITURE_COLLIDERS: Collider[] = [
   // Administration: executive desk, meeting cluster, shelves
   { id: "administration-desk", x: -5, z: -11.3, w: 3.6, d: 1.6 },
   { id: "administration-library", x: -5, z: -12.6, w: 9.0, d: 0.65 },
-  { id: "administration-centre-table", x: -5, z: -8.6, w: 1.7, d: 1.7 },
+  { id: "administration-centre-table", x: -5, z: -7.7, w: 1.7, d: 1.7 },
   { id: "administration-sofa", x: -8.9, z: -4.9, w: 1.25, d: 3.2 },
   { id: "administration-console", x: -9.55, z: -10.4, w: 0.6, d: 1.9 },
   // Support: centre work island, side bench, salon
@@ -144,9 +143,48 @@ export const FURNITURE_COLLIDERS: Collider[] = [
   { id: "support-sofa", x: -11.0, z: -4.6, w: 1.2, d: 2.8 },
   { id: "support-centre-table", x: -15, z: -7.3, w: 1.05, d: 1.05 },
   { id: "support-console", x: -10.65, z: -10.8, w: 0.6, d: 1.9 },
+  // Prominent seating and walking-height pieces (v4 audit: these were
+  // walk-through). Boxes are a little smaller than the GLB footprint so
+  // a desk stays reachable for dialogue, never an invisible wall.
+  ...([
+    // lobby salons, armchairs, plants, lamps, side tables
+    ["lobby-lounge-e1",10,6.2],["lobby-lounge-e2",15,6.2],["lobby-lounge-w1",-9.1,6.2],["lobby-lounge-w2",-14.1,6.2],
+    ["lobby-armchair-e",4.4,11.2],["lobby-armchair-w",-4.4,11.2],
+    ["admissions-armchair-a",12.6,-10.05],["admissions-armchair-b",17.4,-10.05],
+    ["admissions-lounge-a",13.35,-8.5],["admissions-lounge-b",16.65,-8.5],
+    ["admissions-lounge-c",13.8,-7.15],["admissions-lounge-d",16.2,-7.15],
+    ["supervisors-lounge-a",8.8,-4.2],["supervisors-lounge-b",1.3,-4.2],
+    ["administration-armchair-a",-6.2,-9.95],["administration-armchair-b",-3.8,-9.95],
+    ["administration-lounge-a",-6.7,-7.7],["administration-lounge-b",-3.3,-7.7],
+    ["support-armchair-a",-17.2,-8.35],["support-armchair-b",-15.4,-8.35],["support-armchair-c",-13.6,-8.35],
+    ["support-lounge-a",-16.6,-6.9],["support-lounge-b",-13.4,-6.9],
+  ] as const).map(([id,x,z])=>({id,x,z,w:0.8,d:0.8})),
+  // library dining chairs around (not under) the supervisors table
+  ...[3.05,4.35,5.65,6.95].flatMap((x,i)=>[
+    {id:`supervisors-chair-n${i}`,x,z:-10.85,w:0.55,d:0.55},
+    {id:`supervisors-chair-s${i}`,x,z:-7.75,w:0.55,d:0.55},
+  ]),
+  { id: "supervisors-chair-w", x: 1.95, z: -9.3, w: 0.55, d: 0.55 },
+  { id: "supervisors-chair-e", x: 8.05, z: -9.3, w: 0.55, d: 0.55 },
+  { id: "admissions-coffee-table", x: 17.7, z: -4.9, w: 0.75, d: 1.4 },
+  { id: "administration-coffee-table", x: -7.7, z: -4.9, w: 0.75, d: 1.4 },
+  { id: "support-coffee-table", x: -12.1, z: -4.6, w: 0.75, d: 1.3 },
+  { id: "support-planter-a", x: -19.1, z: -12.2, w: 0.85, d: 0.85 },
+  { id: "support-planter-b", x: -10.9, z: -12.2, w: 0.85, d: 0.85 },
+  ...([
+    ["lobby-plant-e",4.9,2.6],["lobby-plant-w",-4.9,2.6],
+    ["lobby-plant-salon-e",16.1,10.4],["lobby-plant-salon-w",-15.2,10.4],
+    ["corridor-plant-e",19.1,0.2],["corridor-plant-w",-19.1,0.2],
+  ] as const).map(([id,x,z])=>({id,x,z,w:0.7,d:0.7})),
+  ...([
+    ["lobby-lamp-e",5.2,10.6],["lobby-lamp-w",-5.2,10.6],
+    ["admissions-lamp-a",10.8,-10.2],["admissions-lamp-b",19.2,-7.6],
+    ["supervisors-lamp-a",0.9,-5.8],["supervisors-lamp-b",9.1,-11.9],
+    ["administration-lamp-a",-9.2,-12.0],["administration-lamp-b",-0.8,-6.2],
+    ["support-lamp",-10.8,-7.2],
+    ["lobby-side-e",10.2,9.5],["lobby-side-w",-13.9,9.5],
+  ] as const).map(([id,x,z])=>({id,x,z,w:0.42,d:0.42})),
 ];
-
-export const CAMPUS_COLLIDERS: Collider[] = [...WALL_COLLIDERS, ...FURNITURE_COLLIDERS];
 
 const preview = (text: string) => `مسار معاينة — ${text}`;
 
@@ -277,6 +315,18 @@ export const CAMPUS_STAFF: CampusStaff[] = [
   },
 ];
 
+/** People are solid too, derived from the staff list so they cannot drift. */
+export const STAFF_COLLIDERS: Collider[] = CAMPUS_STAFF.map((p) => ({
+  id: `staff-${p.id}`, x: p.position.x, z: p.position.z, w: 0.5, d: 0.5,
+}));
+export const CAMPUS_COLLIDERS: Collider[] = [...WALL_COLLIDERS, ...FURNITURE_COLLIDERS, ...STAFF_COLLIDERS];
+
+/** Deduplicated asset-failure list (one entry per file, however many repeats). */
+export function recordAssetFailure(failures: string[], name: string): string[] {
+  const clean = name.split("/").pop() ?? name;
+  return failures.includes(clean) ? failures : [...failures, clean];
+}
+
 export function isBlocked(pos: Vec2, colliders: Collider[] = CAMPUS_COLLIDERS, radius = PLAYER_RADIUS): boolean {
   return colliders.some(
     (c) =>
@@ -386,13 +436,81 @@ export function resolveCamera(visitor: Vec2, desired: Vec2, margin = 0.18): Vec2
     const entry = segmentEntry(visitor, desired, c, margin);
     if (entry !== null) t = Math.min(t, entry);
   }
-  // Never collapse onto the visitor's head even in a corner.
-  const length = Math.hypot(desired.x - visitor.x, desired.z - visitor.z);
-  if (length > 0) t = Math.max(t, Math.min(1, 0.55 / length));
-  return {
-    x: Math.min(CAMERA_BOUNDS.maxX, Math.max(CAMERA_BOUNDS.minX, visitor.x + (desired.x - visitor.x) * t)),
-    z: Math.min(CAMERA_BOUNDS.maxZ, Math.max(CAMERA_BOUNDS.minZ, visitor.z + (desired.z - visitor.z) * t)),
-  };
+  // Outer walls limit the same ray parameter (never an independent clamp,
+  // which could swing the eye sideways across a partition).
+  const dx = desired.x - visitor.x;
+  const dz = desired.z - visitor.z;
+  if (dx > 1e-9) t = Math.min(t, (CAMERA_BOUNDS.maxX - visitor.x) / dx);
+  if (dx < -1e-9) t = Math.min(t, (CAMERA_BOUNDS.minX - visitor.x) / dx);
+  if (dz > 1e-9) t = Math.min(t, (CAMERA_BOUNDS.maxZ - visitor.z) / dz);
+  if (dz < -1e-9) t = Math.min(t, (CAMERA_BOUNDS.minZ - visitor.z) / dz);
+  // No minimum-distance override: the v4 audit proved raising t to keep
+  // 0.55m pushed the eye through nearby walls. Very close to a wall the
+  // eye honestly sits at the visitor and the scene hides the avatar
+  // (first-person fallback, see isCloseCamera).
+  t = Math.min(1, Math.max(0, t));
+  return { x: visitor.x + dx * t, z: visitor.z + dz * t };
+}
+
+/**
+ * Shoulder camera with a lateral fallback: the preferred shoulder wins
+ * whenever it has real room; when a wall cuts it short (looking west along
+ * the corridor, the shoulder points into the partition) the longest clear
+ * candidate wins instead. Every candidate is wall-resolved, so none of
+ * them can cross a wall either.
+ */
+export function bestCamera(visitor: Vec2, preferred: Vec2, fallbacks: Vec2[]): Vec2 {
+  const clear = resolveCamera(visitor, preferred);
+  const length = (e: Vec2) => Math.hypot(e.x - visitor.x, e.z - visitor.z);
+  if (length(clear) >= 1.7) return clear;
+  return [clear, ...fallbacks.map((f) => resolveCamera(visitor, f))]
+    .reduce((a, b) => (length(b) > length(a) ? b : a));
+}
+
+/** True when wall collision pulled the eye so close the avatar must hide. */
+export function isCloseCamera(visitor: Vec2, eye: Vec2): boolean {
+  return Math.hypot(eye.x - visitor.x, eye.z - visitor.z) < 0.85;
+}
+
+export type CampusZone = CampusRoomId | "corridor";
+const DOOR_ROOMS: CampusRoomId[] = ["support", "administration", "supervisors", "admissions"];
+
+/**
+ * Doorway-based zone visibility with hysteresis. From the lobby or corridor
+ * every room whose doorway (centre or either edge) lies inside a generous
+ * view cone is shown, so no door in frame opens onto a void; a room already
+ * shown stays until its door is well outside the cone, so rooms do not pop
+ * at a boundary. The same rule runs inside a room, so looking back out
+ * at a neighbouring doorway never frames a void either.
+ * Angles are measured from the camera eye, not the visitor.
+ * Yaw convention matches the scene: forward = (sin yaw, -cos yaw).
+ */
+export function visibleZones(
+  pos: Vec2, yaw: number, previous: ReadonlySet<CampusZone> = new Set(), eye: Vec2 = pos, halfAngle = 0.65,
+): Set<CampusZone> {
+  const room = roomAt(pos);
+  const visible = new Set<CampusZone>();
+  const forward = { x: Math.sin(yaw), z: -Math.cos(yaw) };
+  const doorAngle = (cx: number) => Math.min(...[cx - 1.1, cx, cx + 1.1].map((x) => {
+    const vx = x - eye.x; const vz = -2 - eye.z;
+    const len = Math.hypot(vx, vz);
+    if (len < 1e-6) return 0;
+    return Math.acos(Math.min(1, Math.max(-1, (vx * forward.x + vz * forward.z) / len)));
+  }));
+  const doorDistance = (cx: number) => Math.hypot(cx - pos.x, -2 - pos.z); // visitor, not eye: arrivals sit near their door
+  // Same door rule everywhere: from inside a room, looking back out can
+  // frame a neighbouring doorway too, and it must not open onto a void.
+  visible.add(room); visible.add("corridor");
+  if (room === "lobby" || room === "corridor") visible.add("lobby");
+  DOOR_CENTRES.forEach((cx, i) => {
+    const id = DOOR_ROOMS[i];
+    const limit = halfAngle + (previous.has(id) ? 0.62 : 0.18);
+    if (doorAngle(cx) <= limit || doorDistance(cx) < 2.4) {
+      visible.add(id);
+      if (room !== "lobby" && room !== "corridor") visible.add("lobby");
+    }
+  });
+  return visible;
 }
 
 /**
