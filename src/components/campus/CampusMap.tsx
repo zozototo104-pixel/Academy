@@ -11,10 +11,12 @@ export function findStops(query:string) {
   const normalize=(s:string)=>s.replace(/[إأآ]/g,"ا").replace(/[ً-ْـ]/g,"").replace(/ة/g,"ه").replace(/ى/g,"ي").toLowerCase();
   const words=normalize(query).split(/\s+/).filter(Boolean);
   const service=suggest(query)[0];
-  const first=service && deskFor(service.id)?.id;
+  const phrase=normalize(query.trim());
+  const named=stops.find(s=>phrase.includes(normalize(s.role)));
+  const first=named?.id || (service && deskFor(service.id)?.id);
   return stops.filter(s=>{
     const text=normalize([s.role,s.specialty,...("topics" in s?s.topics.map(t=>t.question):[])].join(" "));
-    return s.id===first || words.some(w=>text.includes(w.replace(/^ال/,"")));
+    return s.id===first || words.some(w=>w.length>1&&text.includes(w.replace(/^ال(?=.)/,"")));
   }).sort((a,b)=>Number(b.id===first)-Number(a.id===first));
 }
 function pathFor(point:Point,stop?:Stop){

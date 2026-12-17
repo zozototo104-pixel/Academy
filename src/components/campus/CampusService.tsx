@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import {track} from "./CampusHub";
 import { paymentInstructions } from "../../lib/campus-procedures";
 
 export type Service = { href: string; label: string };
@@ -24,6 +25,17 @@ export function ServiceFallback({ open }: { open: (service: Service) => void }) 
 
 export function CampusService({ service, close }: { service: Service; close: () => void }) {
   const modal = useRef<HTMLDialogElement>(null);
+  const frame=useRef<HTMLIFrameElement>(null);
+  const [submitted,confirmReceipt]=useState(false);
+  useEffect(()=>{
+    const completed=(e:MessageEvent)=>{
+      if(e.origin!==window.location.origin||e.source!==frame.current?.contentWindow||e.data!=="campus:application-finalized"||!service.href.startsWith("/apply"))return;
+      confirmReceipt(true);
+      track("admissions-officer","submitted");
+    };
+    window.addEventListener("message",completed);
+    return ()=>window.removeEventListener("message",completed);
+  },[service.href]);
   const [loading, setLoading] = useState(true);
   const [delayed, setDelayed] = useState(false);
   useEffect(() => {
@@ -43,7 +55,8 @@ export function CampusService({ service, close }: { service: Service; close: () 
       </header>
       {service.href.startsWith("/apply?program=") && <p className="bg-amber-50 px-3 py-2 text-xs">راجع البرنامج والوثائق. إن طُلب الدخول، أكمله بحساب طالب في هذه النافذة ثم ارجع لإرسال الطلب. احفظ كود التتبّع قبل الإغلاق.</p>}
       {loading && <p role="status" className="p-3 text-sm">{delayed ? "تأخر تحميل الخدمة. يمكنك فتحها بصفحة مستقلة." : "جارٍ فتح الخدمة الرسمية…"}</p>}
-      <iframe src={service.href} title={service.label} onLoad={() => setLoading(false)} className="min-h-0 w-full flex-1 border-0" />
+      {submitted&&<p role="status" className="bg-teal-100 p-2">استلمت المنصة الطلب. احتفظ برمز التتبّع وراجع الفاتورة إن ظهرت. القبول يخضع للمراجعة.</p>}
+      <iframe name="academy-campus-service" ref={frame} allow={service.href.includes("tab=lectures")?"camera 'self'; microphone 'self'; fullscreen 'self'":undefined} src={service.href} title={service.label} onLoad={() => setLoading(false)} className="min-h-0 w-full flex-1 border-0" />
     </div>
   </dialog>;
 }

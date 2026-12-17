@@ -751,6 +751,9 @@ export function ApplyView() {
         body: JSON.stringify({ applicationId: staged.applicationId, reference: staged.reference, uploadToken: staged.uploadToken }),
       })
       setDone({ reference: d.reference, invoice: d.invoice || null })
+      if (window.parent !== window && window.name === 'academy-campus-service') {
+        window.parent.postMessage('campus:application-finalized', window.location.origin)
+      }
       clearApplyDraft()
       try {
         window.scrollTo({ top: 0, left: 0, behavior: 'auto' })

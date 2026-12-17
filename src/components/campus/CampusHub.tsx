@@ -1,6 +1,7 @@
 "use client";
 import {useEffect,useState} from "react";
 import type {Profile} from "../../lib/campus-hub";
+import {visits} from "../../lib/campus-intents";
 import {directory,halls} from "./campus-data";
 
 type State={profiles:Record<string,Profile>;tickets:{id:string;subject:string;email?:string;message?:string;status:string}[];news:Record<string,string>;totals:Record<string,string>;month:string};
@@ -24,8 +25,9 @@ export function useHub(data:unknown){
   },[data]);
   return data && state?.owner===data ? state?.state : undefined;
 }
-export function Review({desk,rate=false,tickets}:{desk:string;rate?:boolean;tickets?:State["tickets"]}){
+export function Review({desk,intent,rate=false,tickets}:{intent?:string;desk:string;rate?:boolean;tickets?:State["tickets"]}){
   const [message,set]=useState("");
+  const [why,reason]=useState("");
   const [busy,wait]=useState(false);
   const [done,finish]=useState(false);
   async function send(body:object){
@@ -34,7 +36,13 @@ export function Review({desk,rate=false,tickets}:{desk:string;rate?:boolean;tick
     catch(e){set(e instanceof Error?e.message:"تعذّر الإرسال");}
     finally{wait(false);}
   }
-  if(rate)return <div className="my-2 flex flex-wrap gap-2 text-xs">{!done&&<>هل أفادك الرد؟{["positive","negative"].map((event,i)=><button key={event} disabled={busy} className="underline" onClick={()=>void send({action:"event",event})}>{i?"أحتاج توضيحًا":"نعم"}</button>)}</>}{message}</div>;
+  if(rate)return <div className="my-2 flex flex-wrap items-center gap-2 text-xs">{!done&&<>هل أفادك الرد؟
+    <button disabled={busy} className="underline" onClick={()=>void send({action:"event",event:"positive"})}>نعم</button>
+    <select aria-label="سبب عدم الاستفادة" className="rounded bg-white p-1 text-slate-900" value={why} onChange={e=>reason(e.target.value)}>
+      <option value="">أحتاج توضيحًا</option><option value="incomplete">خطوة ناقصة</option><option value="accuracy">معلومة غير دقيقة</option><option value="broken">الخدمة لم تفتح</option>
+    </select>
+    <button className="underline" disabled={busy} onClick={()=>void send({action:"event",event:"negative",reason:why,intent})}>تقييم سلبي بلا نص السؤال</button>
+    </>}{message}</div>;
   return <details className="my-2 text-sm"><summary className="cursor-pointer text-amber-200">طلب مراجعة بشرية أو شكوى · متابعة طلباتي</summary>
     {tickets?.map(t=><p key={t.id}>{t.subject} · {statuses[t.status]} · <bdi>{t.id}</bdi></p>)}
     {!done&&<form className="my-2 space-y-2" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);void send({action:"ticket",message:f.get("message"),complaint:f.has("complaint")});}}>
@@ -44,7 +52,7 @@ export function Review({desk,rate=false,tickets}:{desk:string;rate?:boolean;tick
     </form>}<p role="status">{message}</p>
   </details>;
 }
-const events:Record<string,string>={visit:"دخول المقر",apply:"فتح طلب التحاق",service:"فتح خدمة",payment:"فتح مركز الدفع",ai:"ردود بالذكاء",records:"ردود من السجلات",positive:"مفيد",negative:"يحتاج توضيحًا"};
+const events:Record<string,string>={visit:"دخول المقر",submitted:"إشارات إتمام الطلب داخل المقر",apply:"فتح طلب التحاق",service:"فتح خدمة",payment:"فتح مركز الدفع",ai:"ردود بالذكاء",records:"ردود من السجلات",positive:"مفيد",negative:"يحتاج توضيحًا",incomplete:"خطوات ناقصة",accuracy:"دقة المعلومة",broken:"تعذّر الفتح"};
 export function ManageHub(){
   const [desk,pick]=useState("reception");
   const [state,show]=useState<State>();
@@ -81,7 +89,7 @@ export function ManageHub(){
         </>}
       </form>
       <details><summary>نشاط المقر · {state.month}</summary><p>الزيارات والفتحات والتقييمات مؤشرات من المتصفح. فتح الطلب لا يؤكد تسجيلًا أو سدادًا.</p>
-        {Object.entries(state.totals).map(([key,n])=>{const [id,event]=key.split("_");return <p key={key}>{directory.find(d=>d.id===id)?.role} · {events[event]} · {n}</p>;})}</details>
+        {Object.entries(state.totals).map(([key,n])=>{const [id,event,topic]=key.split("_");return <p key={key}>{directory.find(d=>d.id===id)?.role} · {events[event]} {visits.find(v=>v.id===topic)?.label} · {n}</p>;})}</details>
       <b>طلبات المقر المفتوحة · {state.tickets.length}</b>
       {state.tickets.map(t=><article key={t.id} className="rounded-lg border p-2"><b>{t.subject} · {statuses[t.status]}</b><p>{t.email} · {t.id}</p><p className="whitespace-pre-wrap break-words">{t.message}</p>
         {["IN_PROGRESS","CONTACTED","CLOSED"].map(status=><button type="button" className={btn+" m-1"} key={status} onClick={()=>{if(status!=="CLOSED"||window.confirm("إغلاق الطلب؟"))void load({action:"status",status,id:t.id});}}>{statuses[status]}</button>)}</article>)}

@@ -37,6 +37,7 @@ export function CampusPass({ plan, children, update }: {plan:"voice"|"library";c
       const res=await fetch(path,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action:"buy",plan,annual,...offer})});
       const data=await res.json();
       if(!res.ok) throw Error(data.error || "تعذّر إصدار الفاتورة");
+      if(data.days!==offer.days||data.cents!==offer.cents)warn("لديك فاتورة سابقة بشروط مختلفة. راجع المدة والسعر قبل السداد، وتواصل مع الإدارة لتغيير العرض.");
       setBill(data);
     } catch(e) {warn(e instanceof Error ? e.message : "تعذّر الاتصال");} finally {lock(false);}
   }
@@ -50,6 +51,7 @@ export function CampusPass({ plan, children, update }: {plan:"voice"|"library";c
           : state.price ? <><p>{state.price.cents/100} دولار لمدة {state.price.days} يوم · بدون تجديد تلقائي</p>
           {state.canBuy ? <button className={button} disabled={busy} type="button" onClick={()=>buy()}>إنشاء أو عرض فاتورة الاشتراك</button>
           : <a href="/login" target="_blank" rel="noopener noreferrer" className="underline">الدفع بحساب طالب مؤكّد ↗</a>}</> : !state.annual && <p>البيع غير مفعّل حاليًا.</p>}
+        {!bill && !state.canBuy && !state.price && state.annual && <a href="/login" target="_blank" rel="noopener noreferrer" className="underline">الدفع بحساب طالب مؤكّد ↗</a>}
         {!bill && state.annual && <button className={button} type="button" disabled={busy||!state.canBuy} onClick={()=>buy(true)}>فاتورة سنة · {state.annual.cents/100}$ · 365 يومًا</button>}
       </>}
     {error && <p role="alert">{error}</p>}

@@ -9,6 +9,7 @@ test("each destination can be reached from the lift and all floors have a route 
     expect(campusRoute(path[path.length-1],f>0,f===0?"practice":"reception",f===2).length,s.id).toBeGreaterThan(1);
   }
   for(const h of halls){
+    expect(findStops("وين "+h.role+"؟")[0]?.id).toBe(h.id);
     expect(hallAt(h.position)?.id).toBe(h.id);
     expect(isBlocked(h.position,hallSolid)).toBe(false);
   }

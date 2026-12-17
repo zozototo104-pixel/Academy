@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { canOpenService, PaymentGuide, ServiceFallback, type Service } from "./CampusService";
-import { services } from "./campus-services";
+import { services, visits } from "./campus-services";
 import { pathForView } from "../../lib/app-routes";
 import { directory } from "./campus-data";
 import type { Shelf } from "./CampusLibrary";
@@ -182,7 +182,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
     try {
       const res = await fetch("/api/campus/talk", {
         method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ desk, voice, question: asked, programId: program?.id, previous: reply ? submitted : prior || interest }), signal: controller.signal,
+        body: JSON.stringify({ desk, voice, question: asked, programId: program?.id, previous: [reply?submitted:prior,interest].filter(Boolean).join(" ").slice(0,500) || undefined }), signal: controller.signal,
       });
       const result = await res.json();
       if (request.current !== controller) return;
@@ -190,9 +190,12 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
         setReply(result);
         setQuestion("");
         const matches = offers.filter(card => normalize(asked).includes(normalize(card.title)));
+        if(!matches.length && result.intent==="register" && interest && /عليه|فيه|لهذا البرنامج|بهذا البرنامج/.test(asked)){
+          matches.push(...offers.filter(c=>c.title===interest));
+        }
         const selected=matches.length===1?matches[0]:undefined;
         if(selected?.programId) onInterest?.(selected.programId);
-        remember?.([directory.find(p=>p.id===(result.desk||desk))?.role,selected?.title||interest].filter(Boolean).join(" "));
+        remember?.(visits.find(v=>v.id===result.intent)?.label || directory.find(p=>p.id===(result.desk||desk))?.role || "");
         if (!voice && result.intent === "register" && matches.length === 1 &&
             /^(?:بدي|اريد|سجلني|قدملي|قدم لي|افتح لي)/.test(normalize(asked)) &&
             /التحاق|اسجل|سجلني|اقدم|قدملي|قدم لي|طلب تسجيل/.test(normalize(asked)) &&
@@ -247,7 +250,7 @@ export function CampusDesk({ profile,interest,prior,remember,onInterest,desk, da
       <div className="mb-2 text-xs text-sky-100">{submitted}</div>
       {reply.source && <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : "من دليل المقر والبيانات المتاحة"}</div>}
       {reply.answer}
-      <Review desk={desk} rate key={submitted}/>
+      <Review desk={desk} intent={reply.intent} rate key={submitted}/>
       {openLibrary && (["research","lesson","progress","library"].includes(reply.intent ?? "") || /كتب|كتاب|مكتبة|أبحاث|بحوث/.test(submitted)) &&
         <div className="my-2 flex flex-wrap gap-2">
           <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={() => openLibrary("book")}>كتب المكتبة العامة</button>

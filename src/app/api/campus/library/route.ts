@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { excerpts } from '@/lib/campus-reader'
 import { accessUser,hash,allowed, edition, sourceSelect, value } from '@/lib/campus-access'
-import { materialKey, rights, textEdition, guideFields, unitFields } from '@/lib/campus-materials'
+import { materialKey, modeOf, rights, textEdition, guideFields, unitFields } from '@/lib/campus-materials'
 import { db } from '@/lib/db'
 import { active, books, units, guides, sections } from '@/lib/campus-publications'
 import { historicLocalBookKey } from '@/lib/legacy-local-book'
@@ -27,7 +27,17 @@ export async function GET(request: NextRequest) {
     const programId = params.get('program')?.slice(0, 128)
     const semester = Number(params.get('semester'))
     const keyword = { contains: q, mode: 'insensitive' as const }
-    const filter = { ...(programId ? { programId } : {}), ...(Number.isInteger(semester) && semester > 0 ? { semester } : {}) }
+    if(!['book','unit','guide'].includes(kind))return unavailable()
+    const keyPrefix=kind==='book'?'CAMPUS_READ_':'CAMPUS_'+kind.toUpperCase()+'_'
+    const flags=await db.setting.findMany({where:{key:{startsWith:keyPrefix},value:{not:''}},select:{key:true,value:true}})
+    const permissions=new Map<string,string>()
+    for(const row of flags)if(modeOf(row.value)!=='private')permissions.set(row.key,row.value)
+    // The original book keys are hashed. Resolve IDs only, before paginating.
+    const fields={id:true,programId:true}
+    const candidates=!permissions.size?[]:kind==='book'?await db.book.findMany({where:books,select:fields}):
+      kind==='unit'?await db.unit.findMany({where:units,select:fields}):await db.programStudyGuide.findMany({where:guides,select:fields})
+    const permitted=candidates.filter(r=>permissions.has(materialKey(kind,r.id)))
+    const filter = { id:{in:permitted.map(r=>r.id)}, ...(programId ? { programId } : {}), ...(Number.isInteger(semester) && semester > 0 ? { semester } : {}) }
     const paging = { skip: (page - 1) * 18, take: 19 }
     const search = [{ title: keyword }, { program: { titleAr: keyword } }]
     const orderBy = [{ createdAt: 'desc' as const }, { id: 'asc' as const }]
@@ -42,15 +52,15 @@ export async function GET(request: NextRequest) {
     }) : null
     if (!items) return unavailable()
     const programs = await db.program.findMany({
-      where: { ...active, OR: [{ books: { some: books } }, { units: { some: units } }, { studyGuides: { some: guides } }] },
+      where: { ...active, id:{in:[...new Set(permitted.map(r=>r.programId))]} },
       select: { id: true, titleAr: true }, orderBy: { titleAr: 'asc' },
     })
     const pageItems = items.slice(0,18)
     const paid = await allowed('library')
-    const flags = await db.setting.findMany({where:{key:{in:pageItems.map(b=>materialKey(kind,b.id))}},select:{key:true,value:true}})
+    const user=await accessUser()
     return NextResponse.json({programs,items:pageItems.flatMap(b=>{
-      const flag=flags.find(f=>f.key===materialKey(kind,b.id))?.value
-      return flag?[{...b,...rights(flag,paid)}]:[]
+      const flag=permissions.get(materialKey(kind,b.id))
+      return flag?[{...b,...rights(flag,paid),readerKey:user?hash('reader:'+user.id+':'+b.id+':'+flag):undefined}]:[]
     }),more:items.length>18},{headers})
   } catch { return failure() }
 }

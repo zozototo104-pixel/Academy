@@ -1,6 +1,6 @@
 import { officeIntent } from './campus-specialties'
 import { emailSteps, examSteps, retrySteps, raiseSteps, grantSteps, registrationSteps, trackingSteps, paymentSteps } from './campus-procedures'
-import { directory, faculty } from '../components/campus/campus-data'
+import { directory, faculty, halls } from '../components/campus/campus-data'
 import { suggest, type CampusIntent } from './campus-intents'
 import type { CampusContext } from './campus-context'
 
@@ -125,6 +125,9 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
   if (programId && !selected && !context.cards.some(card => card.programId === programId)) return null
 
   const text = normalize(query.question)
+  const hall=halls.find(h=>text.includes(normalize(h.role)))
+  if(hall && /وين|مكان|كيف اصل|كيف اروح|كيف ادخل|دلني|اين|فين/.test(text))
+    return {desk:'reception',intent:'where',answer:hall.role+' في طابق الأنشطة الثاني. افتح الخريطة واختر «الثاني · الأنشطة» ثم «'+hall.role+'». اختر «انتقل الآن» أو «دلّني مشيًا» واتبع المسار إلى المصعد. الخدمات المتاحة هنا تشمل '+hall.specialty+'.'}
   if (/صوت حي|صوتي[ةه]|اشتراك الصوت|اتكلم صوت|احكي صوت|الميكروفون/.test(text))
     return { desk:query.desk, intent:'voice', answer:'من بطاقة المحادثة الصوتية في هذا المكتب راجع السعر والمدة. اختر إنشاء فاتورة بحساب طالب مؤكّد ثم اسددها من المدفوعات. حتى بعد السداد يلزم تفعيل الإدارة للحساب. بعد التفعيل حدّث الصلاحية ووافق على معالجة الصوت واسمح بالميكروفون ثم ابدأ المحادثة. يمكنك إيقافها في أي وقت.' }
   if (/مكتب[ةه]|تحميل كتاب|كتب عام|ابحاث منشور|بحث منشور|محاضرات ورقي|شروح الوحد|المحاضره الورقيه/.test(text))
@@ -139,14 +142,14 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       const offers = context.cards.filter(c => c.href.startsWith('/apply?program=') && c.label === 'فتح طلب الالتحاق')
       return guide('register', emailSteps + '\n' + info + (offers.length ? '\nمن البرامج المفتوحة: ' + offers.slice(0, 3).map(c => c.title).join('، ') : ''))
     }
-    if (shortcut.id === 'tour') return guide('tour', info + '\n' + directory.map(p =>
+    if (shortcut.id === 'tour') return guide('tour', info + '\nالطابق الثاني · '+halls.map(h=>h.role).join('، ')+'\n' + directory.map(p =>
       (faculty.includes(p) ? 'الأول' : 'الأرضي') + ' · ' + p.role).join('\n'))
     return guide(shortcut.id, info)
   }
   if (/^(?:وين|اين|فين|كيف (?:اصل|اروح)|دلني علي) (?:مكتب )?(?:ال)?(?:مالي[ةه]|محاسب[ةه]|دفع)[؟? ]*$/.test(text))
     return guide('where', 'مكتب المالية والمنح في الطابق الأرضي. اختر زيارة المكتب مباشرة أو اتبع الإرشاد للمشي إليه. هناك يمكنك مراجعة الفواتير والمنح والتقسيط.', 'finance-scholarships')
   if (/اقسام المقر|المكاتب المتاح|^(?:مين بساعدني|وين اروح)[؟? ]*$/.test(text))
-    return guide('tour', ['اختر مكتبًا حسب سؤالك:', ...directory.map(p => (faculty.includes(p) ? 'الأول' : 'الأرضي') + ' · ' + p.role + ' — ' + p.specialty)].join('\n'), 'reception')
+    return guide('tour', ['اختر مكتبًا حسب سؤالك:', 'الثاني · '+halls.map(h=>h.role).join('، '), ...directory.map(p => (faculty.includes(p) ? 'الأول' : 'الأرضي') + ' · ' + p.role + ' — ' + p.specialty)].join('\n'), 'reception')
   if (/^(?:وين|اين|فين|كيف اصل) (?:مكتب )?(?:ال)?(?:قبول|تسجيل|الدعم|دعم|ادار[ةه]|امتحانات|شهادات|بحوث|اشراف|محاضرات)[؟? ]*$/.test(text)) {
     const target: Desk = /دعم/.test(text) ? 'support' : /ادار/.test(text) ? 'administration'
       : /امتحان/.test(text) ? 'exams-appeals' : /شهاد|بحوث/.test(text) ? 'research'
@@ -160,7 +163,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
 
   const offers = context.cards.filter(c => c.href.startsWith('/apply?program=') && c.label === 'فتح طلب الالتحاق')
   const named = offers.filter(c => c.title && text.includes(normalize(c.title)))
-  if (!named.length && previous && previous.length <= 500 && /^(?:المنح|منح|بدي منحة|كم الرسوم|كم تكلف|كيف اسجل|وبعدين|وكيف|كم سعره|شو رسومه|بدي اقدم عليه|شو وثائقه|كيف اقدم عليها|كيف اتحقق)/.test(text)) {
+  if (!named.length && previous && previous.length <= 500 && /^(?:شو المنح|في منحة|هل في منح|هل يوجد منح|بدي اقدم طلب التحاق عليه|بدي اسجل فيه|المنح|منح|بدي منحة|كم الرسوم|كم تكلف|كيف اسجل|وبعدين|وكيف|كم سعره|شو رسومه|بدي اقدم عليه|شو وثائقه|كيف اقدم عليها|كيف اتحقق)/.test(text)) {
     const priorOffers = offers.filter(c => c.title && normalize(previous).includes(normalize(c.title)))
     if (priorOffers.length === 1) named.push(priorOffers[0])
   }

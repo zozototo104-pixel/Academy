@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "react";
 export type Shelf = "research" | "book" | "unit" | "guide";
 const labels = { research: "الأبحاث العلمية", book: "الكتب", unit: "المحاضرات الورقية", guide: "الأدلة الدراسية" };
 type Publication = {
-  readable?:boolean; downloadable?:boolean; id: string; title: string; author?: string; year?: string; semester?: number; program?: { titleAr: string };
+  readerKey?:string; readable?:boolean; downloadable?:boolean; id: string; title: string; author?: string; year?: string; semester?: number; program?: { titleAr: string };
   paperSerial?: string; abstract?: string; specialization?: string; publishedAt?: string; researcher?: { fullName: string };
 };
 type Catalogue = { items: Publication[]; more: boolean; programs: { id: string; titleAr: string }[] };
@@ -19,6 +19,11 @@ function Results({ kind, query, related, next }: {
   kind: Shelf; query: string; related: (book: Publication) => void; next: () => void;
 }) {
   const [data, setData] = useState<Catalogue | null>();
+  const [stars,saveStars]=useState<string[]>([]);
+  const syncStars=(rows:Publication[])=>{
+    try{saveStars(rows.filter(r=>r.readerKey&&JSON.parse(localStorage.getItem("campus.reader."+r.readerKey)||"null")?.star).map(r=>r.id));}
+    catch{saveStars([]);}
+  };
   const [reading,read]=useState<Publication>();
   const [retry, refresh] = useState(0);
   useEffect(() => {
@@ -31,6 +36,7 @@ function Results({ kind, query, related, next }: {
       if (!current) return;
       const rows = kind === "research" ? result.submissions : result.items;
       if (!Array.isArray(rows)) throw Error();
+      syncStars(rows);
       setData({ items: rows, more: kind === "research" ? result.pagination?.hasMoreSubmissions : result.more, programs: result.programs ?? [] });
     }).catch(() => { if (current) setData(null); }).finally(() => window.clearTimeout(timer));
     return () => { current = false; window.clearTimeout(timer); controller.abort(); };
@@ -38,11 +44,11 @@ function Results({ kind, query, related, next }: {
   if (!data) return <p role="status" className="py-8 text-center">{data === undefined ? "جارٍ تحميل الفهرس…" :
     <button className={button} onClick={() => { setData(undefined); refresh(n => n + 1); }}>تعذّر تحميل الفهرس · أعد المحاولة</button>}</p>;
   return <>
-    {reading&&<Reader id={reading.id} title={reading.title} kind={kind} close={()=>read(undefined)}/>}
+    {reading&&<Reader id={reading.id} title={reading.title} kind={kind} close={()=>{read(undefined);syncStars(data.items);}}/>}
     <datalist id="library-programs">{data.programs.map(p => <option key={p.id} value={p.titleAr} />)}</datalist>
     {!data.items.length && <p role="status" className="py-8 text-center">لا توجد مواد منشورة مطابقة. جرّب كلمة أخرى أو امسح التصفية.</p>}
     <div className="grid gap-4 md:grid-cols-2">
-      {data.items.map((row, i) => <article key={row.id} className="flex min-w-0 flex-col rounded-xl border border-[#ddd4bf] bg-white p-4 shadow-sm">
+      {[...data.items].sort((a,b)=>Number(stars.includes(b.id))-Number(stars.includes(a.id))).map((row, i) => <article key={row.id} className="flex min-w-0 flex-col rounded-xl border border-[#ddd4bf] bg-white p-4 shadow-sm">
         <div className="flex items-start gap-3">
           <div aria-hidden="true" className="flex h-20 w-14 shrink-0 flex-col justify-between rounded-s-md border-r-4 border-black/20 py-3 text-center text-xs text-amber-100 shadow-md"
             style={{ background: ["#145852", "#233b58", "#794439", "#49365b"][i % 4] }}>
@@ -50,7 +56,7 @@ function Results({ kind, query, related, next }: {
           </div>
           <div className="min-w-0 break-words">
             <p className="text-xs font-bold text-teal-800">{row.specialization || row.program?.titleAr || labels[kind]}</p>
-            <h3 className="my-1 text-lg font-black leading-7">{row.title}</h3>
+            <h3 className="my-1 text-lg font-black leading-7">{stars.includes(row.id)?"★ ":""}{row.title}</h3>
             <p className="text-xs text-slate-600">{[row.researcher?.fullName || row.author, row.year || row.publishedAt?.slice(0,4), row.semester && "الفصل " + row.semester].filter(Boolean).join(" · ")}</p>
           </div>
         </div>

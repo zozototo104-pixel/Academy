@@ -16,9 +16,9 @@ test('anonymous library reads recheck publication and never unlock the program r
     import {NextRequest} from 'next/server'
     let published=true, criteria, list, flag='', paid=false
     mock.module('@/lib/db',()=>({db:{
-      setting:{findMany:async()=>[], findUnique:async()=>({value:flag})},
+      setting:{findMany:async()=>flag?[{key:bookKey('a'),value:flag}]:[], findUnique:async()=>({value:flag})},
       payment:{findFirst:async()=>({invoiceNo:invoicePrefix('student','library')+'30-id',paidAt:new Date()})},
-      book:{findMany:async opts=>{list=opts;return [{id:'a',title:'Test'}]},
+      book:{findMany:async opts=>{list=opts;return opts.take?[{id:'a',title:'Test'}]:[...Array.from({length:27},(_,i)=>({id:'private'+i})),{id:'a'}]},
         findFirst:async ({where})=>{criteria=where;return published ? {title:'Test',data:'pdf'} : null}},
       program:{findMany:async()=>[]},
       unit:{findFirst:async ({where})=>{criteria=where;return {title:'Unit',content:'[{"body":"Body"}]'}}},
@@ -37,11 +37,15 @@ test('anonymous library reads recheck publication and never unlock the program r
     assert.equal((await GET(new NextRequest(url))).status,200)
     assert(!list.select.data && !list.select.storageKey && !list.select.link)
     assert.equal((await send('book','read','cross-site')).status,403)
-    const {edition,invoicePrefix}=await import('./src/lib/campus-access')
+    const {bookKey,edition,invoicePrefix}=await import('./src/lib/campus-access')
     assert.equal((await send('book')).status,403)
     flag=edition({data:'old'})
     assert.equal((await send('book')).status,403)
     flag=edition({data:'pdf'})
+    const visible=await (await GET(new NextRequest(url))).json()
+    assert.deepEqual(list.where.id.in,['a'])
+    assert.equal(visible.items[0].readable,true)
+    assert.equal(visible.items[0].downloadable,false)
     assert.equal((await send('book','download')).status,403)
     const read=await send('book')
     assert.equal(read.status,200)

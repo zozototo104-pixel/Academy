@@ -83,6 +83,34 @@ export function Slides({text}:{text:string}){
   </section>;
 }
 
+function Appointment({programId,title}:{programId:string;title:string}){
+  const [status,notify]=useState("");
+  const [pending,lock]=useState(false);
+  const [sent,finish]=useState(false);
+  async function submit(content:string){
+    if(!content.trim()||pending||sent)return;
+    lock(true);
+    try{
+      const res=await fetch("/api/my/supervision",{cache:"no-store"});
+      if(!res.ok)throw Error();
+      const {meetingSelection}=await import("../../lib/campus-meeting");
+      const {supervision}=await res.json() as {supervision:{admission:{programId:string;id:string;status:string;supervisionMode:string;supervisor?:{id:string;name:string}}}[]};
+      const selected=meetingSelection(supervision,{pathname:"/dashboard/program/"+encodeURIComponent(programId),search:"?tab=supervision&campusMeeting=1"});
+      const target=selected?.[0]?.admission;
+      if(!target?.supervisor){notify("لم أتحقق من مشرف بشري وحيد لهذا البرنامج. راجع الإشراف.");return;}
+      if(!window.confirm("إرسال طلب لقاء إلى "+target.supervisor.name+" بخصوص "+title+"؟"))return;
+      const answer=await fetch("/api/supervisor/messages",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({admissionId:target.id,content:"طلب لقاء إشرافي · "+content.trim(),mode:"TEXT",audience:"HUMAN"})});
+      if(!answer.ok || (await answer.json()).ok!==true)throw Error();
+      finish(true);notify("أُرسل الطلب. تابع رد المشرف في الإشراف لتأكيد الموعد.");
+    }catch{notify("تعذّر تأكيد الإرسال. راجع رسائل الإشراف قبل تكرار الطلب.");}
+    finally{lock(false);}
+  }
+  return <details><summary>طلب لقاء مع المشرف · {title}</summary><form onSubmit={e=>{e.preventDefault();void submit(String(new FormData(e.currentTarget).get("content")));}}>
+    <textarea required name="content" className={input+" w-full border"} maxLength={850} disabled={pending||sent} placeholder="موضوع اللقاء والوقت المناسب والمنطقة الزمنية"/>
+    <button disabled={pending||sent} className={btn}>مراجعة المستلم وإرسال الطلب</button><p role="status">{status}</p>
+  </form></details>;
+}
+
 const lessons=[["الامتحانات",examSteps],["الالتماس",retrySteps],["المنح",grantSteps],["التسجيل",registrationSteps]];
 const destinations:Record<string,[string,string,string,string]>={
  "research-centre":["research","مناقشة خطة البحث","/dashboard?tab=thesis","بحث التخرج"],
@@ -103,12 +131,14 @@ export function Hall(props:Actions&{news?:string;id:string;close:()=>void;librar
     <header className="flex justify-between"><h2 className="text-xl font-bold">{halls.find(h=>h.id===id)?.role}</h2><button onClick={close}>عودة للمقر ×</button></header>
     {props.news&&<p className="whitespace-pre-line rounded-xl bg-amber-100 p-3">{props.news}</p>}
     {data?.cards.filter(c=>c.label===labels[id]&&canOpenService(c.href)).map((c,i)=><button key={i} className={btn} onClick={()=>openService(c)}>{c.label} · {c.title} · {c.detail}</button>)}
+    {id==="meetings"&&data?.programs.filter(p=>!p.applicantOnly&&p.supervisor).map(p=><Appointment key={p.id} programId={p.id} title={p.title}/>)}
     {id==="career"&&<Reception {...props}/>}
     {target&&<div className="flex flex-wrap gap-3"><button className={btn} onClick={()=>choose(target[0])}>{target[1]}</button><a className={btn} target="_blank" rel="noopener noreferrer" href={target[2]}>{target[3]} ↗</a></div>}
     {id==="research-centre"&&<button className={btn} onClick={()=>library("research")}>تصفّح الأبحاث المنشورة</button>}
     {(id==="practice"||id==="lecture-hall")&&<>
       <div className="flex flex-wrap gap-2"><a className={btn} href="/dashboard?tab=lectures" target="_blank" rel="noopener noreferrer">دخول المحاضرات الرسمية ↗</a>
       <button className={btn} onClick={()=>choose("lecturer")}>ارفع يدك · اسأل المحاضر الافتراضي</button><button className={btn} onClick={()=>library("unit")}>شرائح من المحاضرات المنشورة</button></div>
+      <p className="text-sm">للمشاركة مع المحاضر البشري اختر محاضرتك ثم «انضم إلى المحاضرة». داخل لقاء Zoom افتح «التفاعلات» ثم «رفع اليد» وانتظر السماح بالكلام. للتراجع اختر «خفض اليد». السبورة هنا للتدريب الشخصي.</p>
       <label>دروس التعريف بالأكاديمية <select className={input} value={lesson} onChange={e=>select(Number(e.target.value))}>{lessons.map(([name],i)=><option key={name} value={i}>{name}</option>)}</select></label>
       <Slides key={lesson} text={lessons[lesson][1]}/>
     </>}

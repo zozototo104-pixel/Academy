@@ -1,5 +1,6 @@
 import {NextRequest,NextResponse} from 'next/server'
 import {db} from '@/lib/db'
+import {visits} from '@/lib/campus-intents'
 import {directory,halls} from '@/components/campus/campus-data'
 import {accessUser,save} from '@/lib/campus-access'
 import {countCampus,month,prefix,type Profile} from '@/lib/campus-hub'
@@ -44,8 +45,10 @@ export async function POST(req:NextRequest){
     if(!body)return deny()
     const desk=directory.find(d=>d.id===body.desk)
     const {action}=body
-    if(action==='event'&&desk&&['visit','positive','negative','apply','service','payment'].includes(body.event)){
-      await countCampus(desk.id,body.event)
+    if(action==='event'&&desk&&['submitted','visit','positive','negative','apply','service','payment'].includes(body.event)){
+      const topic=visits.find(v=>v.id===body.intent)?.id||'other'
+      const reason=['incomplete','accuracy','broken'].includes(body.reason)?body.reason:'negative'
+      await countCampus(desk.id,body.event==='negative'?reason+'_'+topic:body.event)
       return result({ok:true})
     }
     const user=await accessUser()
