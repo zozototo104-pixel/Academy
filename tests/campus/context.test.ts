@@ -12,7 +12,7 @@ describe('campus context isolation', () => {
       const student = { id:'s1', name:'Student', role:'STUDENT', status:'ACTIVE', email:'s1@test', emailVerifiedAt:new Date() }
       let actor = null
       let grants = false
-      const app = { id:'a1', program:'Course', programId:'p1', status:'SUPERVISOR_ASSIGNED', supervisionMode:'HUMAN',
+      const app = { id:'a1',programRef:{slug:'course',category:'DIPLOMA'}, program:'Course', programId:'p1', status:'SUPERVISOR_ASSIGNED', supervisionMode:'HUMAN',
         supervisor:{name:'Advisor',status:'ACTIVE',role:'SUPERVISOR'} }
       let applications = [app]
       const fields = {id:'p1',titleAr:'Course',slug:'course',admissionRules:{secret:'hidden'}}
@@ -31,6 +31,12 @@ describe('campus context isolation', () => {
         enrollmentSemesterState:{findMany:async q=>{
           assert.deepEqual(q.where,{semester:2,enrollmentId:{in:['en1']}})
           return [{enrollmentId:'en1',status:'OPEN'},{enrollmentId:'other',status:'OPEN'}]
+        }},
+        thesisSubmission:{findMany:async q=>{
+          assert.equal(q.where.userId,'s1')
+          assert.deepEqual(q.where.admissionId.in,['a1'])
+          assert.equal(q.select.defenseMeetingUrl,undefined)
+          return [{admissionId:'a1',status:'NEEDS_REVISION',defenseMeetingUrl:'hidden'},{admissionId:'a8',status:'other'}]
         }},
         certificate:{findFirst:async q=>{assert.equal(q.where.userId,'s1'); return null}},
         payment:{findMany:async q=>{
@@ -67,6 +73,8 @@ describe('campus context isolation', () => {
       mock.module('@/lib/lectures/cohort-audience',()=>({studentLectureAudience:(userId,ids)=>({userId,ids})}))
       mock.module('@/lib/assessment-attempt-policy',()=>({getAssessmentMaxAttempts:()=>3,buildAssessmentPolicy:()=>({})}))
       mock.module('@/lib/scholarship-waitlist',()=>({scholarshipOrganizationEnabled:()=>grants}))
+      mock.module('@/lib/rules-snapshot',()=>({readEnrollmentSnapshot:async()=>({}),graduationResearchRequirement:()=>true}))
+      mock.module('@/lib/service-flows',()=>({getServiceFlow:()=>null}))
       mock.module('@/lib/progression',()=>({progressionGate:async (_,e)=>{assert.equal(e.id,'en1'); return {open:false,reasons:['approval pending']}}}))
       const {readCampusContext} = await import('./src/lib/campus-context.ts')
       for(const visitor of [null,{...student,role:'SUPERVISOR'},{...student,emailVerifiedAt:null},{...student,status:'DISABLED'}]){
@@ -82,6 +90,7 @@ describe('campus context isolation', () => {
       grants=true
       const personal=await readCampusContext()
       assert.deepEqual(personal.programs,[{id:'p1',title:'Course',supervisor:'Advisor'}])
+      assert.ok(personal.cards.some(c=>c.href==='/dashboard/program/p1?tab=thesis' && c.detail==='مطلوب تعديل البحث'))
       assert.deepEqual(personal.cards.filter(c=>c.desk==='academic-supervisor').map(c=>c.detail),['approval pending'])
       assert.equal(personal.cards.filter(c=>c.title==='Grant').length,1)
       assert.ok(personal.cards.some(c=>c.href.endsWith('invoice=I%261') && c.detail.includes('2.35 USD')))
@@ -97,7 +106,7 @@ describe('campus context isolation', () => {
       assert.equal((await readCampusContext()).programs[0].admissionId,undefined)
       applications=[{...app,supervisionMode:'AI'}]
       assert.equal((await readCampusContext()).programs[0].admissionId,undefined)
-      applications=[app,{...app,id:'a4',programId:'p3',status:'UNDER_REVIEW'}]
+      applications=[app,{...app,id:'a4',programRef:null,programId:'p3',status:'UNDER_REVIEW'}]
       const applicant=(await readCampusContext()).programs.find(p=>p.id==='p3')
       assert.equal(applicant.applicantOnly,true)
       assert.equal(applicant.admissionId,undefined)

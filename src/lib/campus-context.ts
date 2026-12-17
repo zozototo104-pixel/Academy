@@ -82,6 +82,7 @@ export async function readCampusContext(): Promise<CampusContext> {
       where: studentAdmissionOwnershipWhere(user),
       select: {
         id: true, programId: true, program: true, status: true, supervisionMode: true,
+        programRef: { select: { slug: true, category: true } },
         supervisor: { select: { name: true, status: true, role: true } },
         learningWaitingRegistration: { select: { userId: true, programId: true, activatedAt: true, releasedAt: true } },
       },
@@ -235,6 +236,37 @@ export async function readCampusContext(): Promise<CampusContext> {
     cards.push({ desk: 'admissions-officer', programId: app.programId ?? undefined, title: app.program,
       detail: reserved ? 'مقعد انتظار بانتظار إطلاق الدفعة' : applicationLabels[app.status] ?? 'راجع حالة الطلب',
       href: '/apply?tab=track', label: 'تتبّع الطلب' })
+  }
+  // Never adopt an unlinked legacy thesis or choose between registrations here.
+  const candidates = applications.filter(a => a.status !== 'REJECTED' && a.programId && a.programRef &&
+    applications.filter(b => b.status !== 'REJECTED' && b.programId === a.programId).length === 1)
+  if (candidates.length) {
+    const submissions = await db.thesisSubmission.findMany({
+      where: { userId: user.id, admissionId: { in: candidates.map(a => a.id) } },
+      select: { admissionId: true, status: true, defenseDate: true },
+    })
+    if (submissions.length) {
+      const { graduationResearchRequirement, readEnrollmentSnapshot } = await import('@/lib/rules-snapshot')
+      const { getServiceFlow } = await import('@/lib/service-flows')
+      const labels: Record<string, string> = {
+        SUBMITTED: 'تم تسليم البحث', NEEDS_REVISION: 'مطلوب تعديل البحث',
+        SCHEDULED: 'حُدّدت المناقشة', RESULT_APPROVED: 'اعتُمدت النتيجة',
+      }
+      for (const submission of submissions) {
+        const app = candidates.find(a => a.id === submission.admissionId)
+        if (!app?.programId || !app.programRef ||
+            submissions.filter(t => t.admissionId === submission.admissionId).length !== 1) continue
+        const flow = getServiceFlow(app.programRef.slug)
+        if (flow ? !flow.isStudyProgram : app.programRef.category === 'SERVICE') continue
+        const registration = enrollments.find(e => e.programId === app.programId && ['ACTIVE','COMPLETED'].includes(e.status))
+        if (!registration || graduationResearchRequirement(await readEnrollmentSnapshot(db, registration.id)) === false) continue
+        const date = submission.status === 'SCHEDULED' && submission.defenseDate
+          ? ' · ' + submission.defenseDate.toLocaleString('ar', { timeZone: 'Asia/Gaza' }) + ' بتوقيت غزة' : ''
+        cards.push({ desk: 'research', title: app.program, programId: app.programId,
+          detail: (labels[submission.status] ?? 'راجع حالة بحثك') + date, label: 'بحث التخرج',
+          href: programLink(app.programId) + '?tab=thesis' })
+      }
+    }
   }
   if (certificate) cards.push({ desk: 'research', title: certificate.program, programId: certificate.enrollment?.userId === user.id ? certificate.enrollment.programId : undefined, detail: 'شهادة صادرة', href: '/dashboard?tab=certs', label: 'فتح الشهادات' })
   return { name: user.name, programs, cards: [...cards, ...offers] }

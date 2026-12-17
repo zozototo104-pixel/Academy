@@ -52,14 +52,14 @@ function resolveTopic(intent: CampusIntent, text: string): Topic {
       personal: true, cards: card => card.label === 'مراجعة الفاتورة' }
     case 'appeal':
       if (/التماس|اعتراض/.test(text)) return { desk: 'exams-appeals', personal: true, cards: card => card.label.includes('التماس'),
-      advice: 'استخدم «تحقّق من الفصول والامتحانات والاعتراضات» في مكتب الامتحانات لمراجعة أهلية الالتماس.' }
+      advice: 'استخدم «تحقّق من الفصول والامتحانات والاعتراضات» في مكتب الامتحانات لمراجعة أهلية الاعتراض وسجل الالتماسات. راجع أهلية إعادة التسليم في بطاقة الواجب.' }
       return { desk: 'exams-appeals',
-      advice: 'راجع «تحقّق من الفصول والامتحانات والاعتراضات» في مكتب الامتحانات للمواعيد والمحاولات، وقسم الإشراف لتقييمات المشرف.',
+      advice: 'راجع متطلبات الامتحان وأهلية الاعتراض من زر التحقق، وراجع مواعيدك ومحاولاتك في البرنامج نفسه.',
       personal: true, cards: card => card.label === 'فتح التقييمات' }
     case 'renew': return { desk: 'exams-appeals', personal: true, cards: card => card.label === 'فتح البرنامج' || card.label.includes('تجديد'),
         advice: 'راجع خيارات التجديد في صفحة البرنامج. يتوقف التجديد على حالة الفصل والمدة المتاحة.' }
     case 'attempts': return { desk: 'exams-appeals',
-      advice: 'راجع «تحقّق من الفصول والامتحانات والاعتراضات» في مكتب الامتحانات للمواعيد والمحاولات، وقسم الإشراف لتقييمات المشرف.',
+      advice: 'راجع متطلبات الامتحان وأهلية الاعتراض من زر التحقق، وراجع مواعيدك ومحاولاتك في البرنامج نفسه.',
       personal: true, cards: card => card.label === 'فتح التقييمات' }
     case 'certificates': return { desk: 'research', personal: true,
       advice: 'راجع قسم الشهادات في لوحة الطالب للتحقق من حالة الإصدار وتنزيل الشهادة المتاحة.',

@@ -21,7 +21,7 @@ export function academicSummary(programId: string, progress?: Progress, reviews?
     }
   }
   for (const exam of progress?.semesterExams ?? []) {
-    const reasons = [];
+    const reasons: string[] = [];
     if (exam.tuitionGate?.allowed === false) reasons.push(exam.tuitionGate.message || "راجع متطلبات السداد");
     if (exam.activityWindow?.open === false && !exam.activityWindow.canResume) reasons.push(exam.activityWindow.message || "النافذة مغلقة");
     const missing = exam.readiness;
