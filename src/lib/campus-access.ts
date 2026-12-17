@@ -43,7 +43,16 @@ export async function entitlement(id:string, plan:Plan) {
   return {enabled:manual || (!suspended && !!until && until > Date.now()), until, manual, suspended,
     waiting: suspended || !!receipt && plan === 'voice' && !approved && !manual, receipt:receipt?.invoiceNo }
 }
+export function automaticVoice(user?:{role:string;status:string}|null) {
+  return user?.role==='ADMIN' && user.status==='ACTIVE'
+}
+export async function voicePermission() {
+  const user=await getCurrentUser()
+  if(automaticVoice(user))return 'admin'
+  return user && (await entitlement(user.id,'voice')).enabled ? 'member' : null
+}
 export async function allowed(plan:Plan) {
+  if(plan==='voice')return !!await voicePermission()
   const user = await getCurrentUser()
   return !!user && (await entitlement(user.id,plan)).enabled
 }

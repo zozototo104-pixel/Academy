@@ -6,7 +6,7 @@ test('campus plans: admin controls, invoice ownership, expiration, paid voice ap
     import assert from 'node:assert/strict'
     import {NextRequest} from 'next/server'
     const student={id:'a',email:'test@example.org',role:'STUDENT',emailVerifiedAt:new Date()}
-    const admin={id:'m',role:'ADMIN'}
+    const admin={id:'m',role:'ADMIN',status:'ACTIVE'}
     let user=student,mode='LIVE'
     const settings=new Map(), bills=new Map()
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>user}))
@@ -35,6 +35,18 @@ test('campus plans: admin controls, invoice ownership, expiration, paid voice ap
     const grant={action:'voice',id:'a',enabled:true}
     assert.equal((await post(offer)).status,403)
     assert.equal((await post(grant)).status,403)
+    user=admin
+    const {voicePermission,allowed}=await import('./src/lib/campus-access')
+    assert.equal((await state('voice')).automatic,true)
+    assert.equal(await voicePermission(),'admin')
+    assert.equal(await allowed('voice'),true)
+    assert.equal(await allowed('library'),false)
+    assert.equal(bills.size,0)
+    assert.equal(settings.size,0)
+    user={...admin,role:'STAFF'}
+    assert.equal(await voicePermission(),null)
+    user=null
+    assert.equal(await voicePermission(),null)
     user=admin
     assert.equal((await post(offer,'cross-site')).status,403)
     await post(offer)

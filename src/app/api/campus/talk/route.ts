@@ -24,9 +24,9 @@ export async function POST(request: NextRequest) {
   if (limited) return limited
 
   try {
+    const voice=body.voice===true?await import('@/lib/campus-access').then(m=>m.voicePermission()):null
     if (body.voice === true) {
-      const {allowed} = await import('@/lib/campus-access')
-      if (!await allowed('voice')) return NextResponse.json({error:'الصوت الحي غير مفعّل لحسابك.'},{status:403,headers})
+      if (!voice) return NextResponse.json({error:'الصوت الحي غير مفعّل لحسابك.'},{status:403,headers})
     }
     // Re-read only what the current cookie can see. Never accept client-supplied
     // context, transcripts, identity, supervisor, balances or links as evidence.
@@ -40,7 +40,10 @@ export async function POST(request: NextRequest) {
     const restricted=()=>({voice:false,ai:false,faq:[],instructions:''})
     const profile=await deskProfile(office).catch(restricted)
     const target=query.desk===reply.desk?profile:await deskProfile(reply.desk).catch(restricted)
-    if(body.voice===true && (profile?.voice===false||target?.voice===false)) return NextResponse.json({error:'الصوت متوقف لهذا المكتب.'},{status:403,headers})
+    if(voice==="member" && (profile?.voice===false||target?.voice===false)) return NextResponse.json({error:'الصوت متوقف لهذا المكتب.'},{status:403,headers})
+    if(reply.intent==='voice' && (voice==='admin'||(!voice&&await import('@/lib/campus-access').then(async m=>m.automaticVoice(await m.accessUser()))))){
+      return NextResponse.json({...reply,source:'records',answer:'الصوت مجاني ومفعّل تلقائيًا لحساب الإدارة مع جميع الموظفين. وافق على استخدام الصوت، اضغط «بدء المحادثة الصوتية» واسمح للمتصفح باستخدام الميكروفون.'},{headers})
+    }
     const approved=profile?.faq.find(pair=>pair.q===query.question)
     const result=approved?{...reply,answer:approved.a+'\n\n'+reply.answer,source:'records'}:
       profile?.ai===false||target?.ai===false?{...reply,source:'records'}:await explainCampusReply(query, reply, previous,target?.instructions)

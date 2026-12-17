@@ -34,9 +34,10 @@ test('guest and student use platform AI with public context, isolated actions an
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
     mock.module('next/server', () => ({ NextResponse:Response, NextRequest:Request }))
-    mock.module("@/lib/campus-hub",()=>({deskProfile:async()=>undefined,countCampus:async()=>null}))
+    let permission=null
+    mock.module("@/lib/campus-hub",()=>({deskProfile:async()=>permission?{voice:false,ai:false,faq:[]}:undefined,countCampus:async()=>null}))
     mock.module('@/lib/campus-rate-limit', () => ({ campusRateLimitResponse: async () => null }))
-    mock.module('@/lib/campus-access',()=>({allowed:async()=>false}))
+    mock.module('@/lib/campus-access',()=>({voicePermission:async()=>permission}))
     let student = false
     mock.module('@/lib/campus-context', () => ({readCampusContext: async () => student ?
       {name:'PRIVATE_NAME',programs:[{id:'account',title:'Course',supervisor:'PRIVATE_SUPERVISOR'}],
@@ -78,6 +79,13 @@ test('guest and student use platform AI with public context, isolated actions an
       body:JSON.stringify({desk:'reception',question:'كيف أسجل؟',voice:true,active:true})
     }))
     assert.equal(blocked.status,403)
+    const call=desk=>POST(new Request('https://campus.invalid/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk,question:'كيف أسجل؟',voice:true})}))
+    permission='member'
+    assert.equal((await call('reception')).status,403)
+    permission='admin'
+    const {directory}=await import('./src/components/campus/campus-data')
+    for(const office of directory)assert.equal((await call(office.id)).status,200)
+    permission=null
     student = true
     const q = 'شو معنى فاتورتي وكيف أسددها؟'
     const good = await ask(q)

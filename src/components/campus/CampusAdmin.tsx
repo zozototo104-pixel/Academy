@@ -5,7 +5,7 @@ import { useState } from "react";
 
 type Offer = { cents:number; days:number } | null;
 type Catalog = { items:{id:string;title:string;program:{titleAr:string};mode:string}[]; more:boolean; kind:string; annual:Offer; library:Offer; voice:Offer };
-type Lookup = {account:{id:string;email:string;name:string};voice:{enabled:boolean;manual:boolean;waiting:boolean;receipt?:string;until?:number}};
+type Lookup = {account:{id:string;email:string;name:string};voice:{automatic?:boolean;enabled:boolean;manual:boolean;waiting:boolean;receipt?:string;until?:number}};
 const input = "min-w-0 rounded-lg border border-slate-300 bg-white p-2 text-sm";
 const button = "rounded-lg bg-teal-800 px-3 py-2 text-white disabled:opacity-50";
 const path = "/api/campus/access";
@@ -63,6 +63,7 @@ export default function CampusAdmin() {
       </form>
       {account && <div className="space-y-2 rounded-xl bg-white p-3">
         <p>{account.account.name} · <bdi>{account.account.email}</bdi></p>
+        {account.voice.automatic?<p>الصوت مجاني وتلقائي لجميع حسابات الإدارة النشطة.</p>:<>
         <p>{account.voice.manual?"مفعّل يدويًا":account.voice.waiting?"مدفوع بانتظار التفعيل":account.voice.enabled?"مفعّل حتى "+new Date(account.voice.until!).toLocaleDateString("ar"):"غير مفعّل"}</p>
         {account.voice.receipt && <p>آخر فاتورة مسدّدة <bdi>{account.voice.receipt}</bdi></p>}
         <button type="button" className={button} onClick={()=>{
@@ -70,7 +71,7 @@ export default function CampusAdmin() {
           const manual=enabled && !account.voice.waiting;
           if (window.confirm((manual?"منح صوت مجاني حتى الإلغاء":enabled?"تفعيل الصوت المدفوع":"إيقاف الصوت")+" للحساب "+account.account.email+"؟"))
             save({action:"voice",id:account.account.id,enabled,manual,receipt:account.voice.receipt},true);
-        }}>{account.voice.enabled?"إيقاف الصوت":account.voice.waiting?"تفعيل الاشتراك المدفوع":"تفعيل يدوي مجاني حتى الإلغاء"}</button>
+        }}>{account.voice.enabled?"إيقاف الصوت":account.voice.waiting?"تفعيل الاشتراك المدفوع":"تفعيل يدوي مجاني حتى الإلغاء"}</button></> }
       </div>}
       <p>الخيار الافتراضي خاص. المشترك يحمّل كل ما أتحته للمكتبة. حتى القراءة فقط قد تسمح بحفظ الملف في المتصفح. بعد تغيير المحتوى أعد تأكيد الإذن.</p>
       <select className={input} value={catalog?.kind||"book"} onChange={e=>void run(()=>load("",0,e.target.value))}><option value="book">الكتب</option><option value="unit">المحاضرات الورقية</option><option value="guide">الأدلة</option></select>

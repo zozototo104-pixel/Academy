@@ -2,10 +2,10 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 
-type Pass = { annual?:{days:number;cents:number}; signedIn:boolean; canBuy:boolean; active:boolean; waiting:boolean; until:number|null; price:{cents:number;days:number}|null };
+type Pass = { automatic?:boolean; annual?:{days:number;cents:number}; signedIn:boolean; canBuy:boolean; active:boolean; waiting:boolean; until:number|null; price:{cents:number;days:number}|null };
 const path = "/api/campus/access";
 const button = "rounded-lg bg-teal-800 px-3 py-2 text-white disabled:opacity-60";
-export function CampusPass({ plan, children, update }: {plan:"voice"|"library";children?:ReactNode;update?:()=>void}) {
+export function CampusPass({ plan, children, update, disabledOffice }: {disabledOffice?:boolean;plan:"voice"|"library";children?:ReactNode;update?:()=>void}) {
   const [state,show] = useState<Pass|null>();
   const [refresh,reload] = useState(0);
   const [error,warn] = useState("");
@@ -41,10 +41,11 @@ export function CampusPass({ plan, children, update }: {plan:"voice"|"library";c
       setBill(data);
     } catch(e) {warn(e instanceof Error ? e.message : "تعذّر الاتصال");} finally {lock(false);}
   }
+  if(voice && disabledOffice && !state?.automatic)return null;
   return <section className="my-3 space-y-2 rounded-xl border border-teal-300/40 bg-[#153349] p-3 text-sm leading-6 text-white">
     <b>{voice?"المحادثة الصوتية الحيّة":"اشتراك قراءة وتحميل جميع الكتب المنشورة"}</b>
     {state===undefined ? <p>جارٍ التحقق…</p> : !state ? <p>تعذّر التحقق من الاشتراك.</p> :
-      state.active ? <><p>مفعّل {state.until && "حتى "+new Date(state.until).toLocaleString("ar")}</p>{children}</> :
+      state.active ? <><p>{state.automatic?"مفعّل تلقائيًا ومجانًا للإدارة مع كل الموظفين":"مفعّل"} {state.until && "حتى "+new Date(state.until).toLocaleString("ar")}</p>{children}</> :
       state.waiting ? <p>تم السداد. يبدأ اشتراك الصوت عند تفعيل الإدارة لحسابك.</p> : <>
         <p>{voice?"الصوت يحتاج تفعيل الإدارة لحسابك حتى بعد السداد. الكتابة متاحة دائمًا.":"يمكنك قراءة الكتب التي اختارتها الإدارة مجانًا. الاشتراك يفتح بقية كتب المكتبة والتحميل ضمن حسابك."}</p>
         {bill ? <a className={button+" inline-block"} target="_blank" rel="noopener noreferrer" href={"/dashboard?tab=payments&invoice="+encodeURIComponent(bill.invoice)}>مراجعة الفاتورة وسدادها · {bill.cents/100}$ لمدة {bill.days} يوم ↗</a>

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { accessUser, bookKey, edition, entitlement, hash, invoicePrefix, plans, price, save, sourceSelect, value, voiceKey, type Plan } from '@/lib/campus-access'
+import { automaticVoice, accessUser, bookKey, edition, entitlement, hash, invoicePrefix, plans, price, save, sourceSelect, value, voiceKey, type Plan } from '@/lib/campus-access'
 import { fingerprint, materialKey, modeOf } from '@/lib/campus-materials'
 import { books, units, guides } from '@/lib/campus-publications'
 import { campusRateLimitResponse } from '@/lib/campus-rate-limit'
@@ -21,6 +21,7 @@ export async function GET(req:NextRequest) {
     const p = req.nextUrl.searchParams
     const plan = p.get('plan')
     if (isPlan(plan)) {
+      if(plan==='voice' && automaticVoice(user))return reply({signedIn:true,canBuy:false,price:null,active:true,automatic:true,until:null,waiting:false})
       const state = user ? await entitlement(user.id,plan) : null
       return reply({ signedIn:!!user, canBuy:user?.role === 'STUDENT' && !!user.emailVerifiedAt,
         price:await price(plan), annual:plan==="library"?await price(plan,true):null, active:!!state?.enabled, until:state?.until, waiting:!!state?.waiting })
@@ -28,9 +29,9 @@ export async function GET(req:NextRequest) {
     if (user?.role !== 'ADMIN') return deny()
     const q = (p.get('q') || '').trim().slice(0,100)
     if (p.has('email')) {
-      const account = await db.user.findUnique({where:{email:p.get('email')!.trim().toLowerCase()},select:{id:true,name:true,email:true}})
+      const account = await db.user.findUnique({where:{email:p.get('email')!.trim().toLowerCase()},select:{id:true,name:true,email:true,role:true,status:true}})
       if (!account) return deny('لم نجد حسابًا بهذا البريد.',404)
-      return reply({account,voice:await entitlement(account.id,'voice')})
+      return reply({account,voice:automaticVoice(account)?{enabled:true,automatic:true}:await entitlement(account.id,'voice')})
     }
     const skip = Math.min(100000,Math.max(0,parseInt(p.get('skip') || '0',10)||0))
     const kind=p.get('kind')||'book'
@@ -89,7 +90,8 @@ export async function POST(req:NextRequest) {
       if (!book) return deny()
       await save(bookKey(id), enabled ? edition(book) : '')
     } else if (action === 'voice' && typeof id==='string' && typeof enabled==='boolean') {
-      if (!await db.user.findUnique({where:{id},select:{id:true}})) return deny()
+      const account=await db.user.findUnique({where:{id},select:{role:true,status:true}})
+      if(!account || automaticVoice(account))return deny()
       const state = await entitlement(id,'voice')
       if (enabled && state.enabled) return deny('الصوت مفعّل بالفعل.',409)
       const stored = await value(voiceKey(id))
