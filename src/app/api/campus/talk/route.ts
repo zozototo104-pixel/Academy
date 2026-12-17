@@ -1,4 +1,3 @@
-import { explainCampusReply } from '@/lib/campus-agent'
 import { NextRequest, NextResponse } from 'next/server'
 import { readCampusContext } from '@/lib/campus-context'
 import { answerCampusQuestion, parseCampusQuestion } from '@/lib/campus-talk'
@@ -29,9 +28,9 @@ export async function POST(request: NextRequest) {
     if (!reply) {
       return NextResponse.json({ error: 'هذا البرنامج غير متاح في جلستك. حدّث المقر واختر برنامجًا من القائمة.' }, { status: 403, headers })
     }
-    const previous = typeof body.previous === 'string' ? body.previous : undefined
-    const result = await explainCampusReply(query, reply, previous)
-    return NextResponse.json(result, { headers })
+    // Until provider eligibility and public-only inputs are verified, keep
+    // questions, earlier messages, and personal facts inside the Academy.
+    return NextResponse.json({ ...reply, source: 'records' }, { headers })
   } catch {
     return NextResponse.json({ error: 'تعذّر قراءة بيانات المقر حاليًا. أعد المحاولة أو افتح الخدمة مباشرة.' }, { status: 503, headers })
   }
