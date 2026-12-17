@@ -453,7 +453,19 @@ export function createCampusScene(
   const camera = new THREE.PerspectiveCamera(58, 1, 0.08, 160);
   // Image-based light is what makes polished stone and brass read as real.
   const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  const roomEnvironment = new RoomEnvironment();
+  const environmentTarget = (() => {
+    try {
+      return pmrem.fromScene(roomEnvironment, 0.04);
+    } catch (error) {
+      pmrem.dispose();
+      renderer.dispose();
+      throw error;
+    } finally {
+      roomEnvironment.dispose();
+    }
+  })();
+  scene.environment = environmentTarget.texture;
   scene.environmentIntensity = 0.38;
 
   const hemi = new THREE.HemisphereLight("#fff4e0", "#4d5866", 0.38);
@@ -477,7 +489,7 @@ export function createCampusScene(
   const roomLight = new THREE.PointLight("#ffdfae", 22, 13, 1.9);
   roomLight.position.set(0, 3.1, -0.5);
   scene.add(lobbyLight, roomLight);
-  const warmLights = [lobbyLight, roomLight];
+  const warmLights = [lobbyLight, roomLight].map(light => ({ light, dayIntensity: light.intensity }));
   const ROOM_LIGHT_AT: Record<string, [number, number]> = {
     lobby: [0, -0.5], corridor: [0, -0.5], admissions: [15, -8.5],
     supervisors: [5, -8.5], administration: [-5, -8.5], support: [-15, -8.5],
@@ -1664,6 +1676,22 @@ export function createCampusScene(
   loader.setMeshoptDecoder(MeshoptDecoder);
   const mixers: THREE.AnimationMixer[] = [];
   let disposed = false;
+  const released = new WeakSet<object>();
+  const release = (resource: { dispose(): void } | undefined) => {
+    if (!resource || released.has(resource)) return;
+    released.add(resource);
+    resource.dispose();
+  };
+  const releaseMeshes = (root: THREE.Object3D) => root.traverse(obj => {
+    const mesh = obj as THREE.Mesh;
+    release(mesh.geometry);
+    if (obj instanceof THREE.SkinnedMesh) release(obj.skeleton);
+    const materials = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
+    materials.forEach(material => {
+      Object.values(material).forEach(value => { if (value instanceof THREE.Texture) release(value); });
+      release(material);
+    });
+  });
 
   // Empty until the real character is in: the loading screen covers the
   // wait, so a capsule placeholder is never part of the normal page.
@@ -1755,7 +1783,11 @@ export function createCampusScene(
   const loadModel = (name: string): Promise<Gltf | null> => {
     let p = cache.get(name);
     if (!p) {
-      p = loader.loadAsync(`${base}/models/${name}.glb`).catch(() => { assetFailures = recordAssetFailure(assetFailures, `${name}.glb`); return null; });
+      p = loader.loadAsync(`${base}/models/${name}.glb`).then(gltf => {
+        if (!disposed) return gltf;
+        gltf.scenes.forEach(releaseMeshes);
+        return null;
+      }).catch(() => { assetFailures = recordAssetFailure(assetFailures, `${name}.glb`); return null; });
       cache.set(name, p);
     }
     return p;
@@ -1850,6 +1882,7 @@ export function createCampusScene(
       }
     };
     await Promise.all([worker(), worker(), worker(), worker()]);
+    if (disposed) return;
     await Promise.all(assetPromises);
     if (disposed) return;
     // A suited visitor from the same licensed cast, not the puffer jacket.
@@ -1879,6 +1912,7 @@ export function createCampusScene(
         if (model === "plant") detailObjects.push(obj);
       }
     }
+    if (disposed) return;
     if (assetFailures.length) callbacks.onDegraded?.(assetFailures);
     // The loading screen lifts only after this real first frame.
     renderer.compile(scene, camera);
@@ -2228,9 +2262,9 @@ export function createCampusScene(
       hemi.intensity = night ? 0.18 : 0.38;
       sun.intensity = night ? 0.35 : 2.15;
       sun.color = new THREE.Color(night ? "#8fb4e0" : "#ffedd0");
-      warmLights.forEach((p) => { p.intensity *= night ? 1.7 : 1 / 1.7; });
+      warmLights.forEach(({ light, dayIntensity }) => { light.intensity = dayIntensity * (night ? 1.7 : 1); });
       gardenMats.forEach((g) => { g.mat.map = night ? g.night : g.day; g.mat.needsUpdate = true; });
-      renderer.toneMappingExposure = night ? 1.18 : 1.12;
+      renderer.toneMappingExposure = night ? 1.18 : 1.06;
     },
     teleport(room) {
       destination = null;
@@ -2240,6 +2274,7 @@ export function createCampusScene(
     },
     whenReady,
     dispose() {
+      if (disposed) return;
       disposed = true;
       cancelAnimationFrame(raf);
       observer.disconnect();
@@ -2253,19 +2288,21 @@ export function createCampusScene(
       canvas.removeEventListener("pointercancel", onPointerUp);
       canvas.removeEventListener("wheel", onWheel);
       ribbon.dispose();
-      scene.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        mesh.geometry?.dispose?.();
-        const materials = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
-        materials.forEach((m) => {
-          Object.values(m).forEach((v) => { if (v instanceof THREE.Texture) v.dispose(); });
-          m.dispose();
-        });
+      mixers.forEach(mixer => {
+        mixer.stopAllAction();
+        mixer.uncacheRoot(mixer.getRoot());
       });
+      releaseMeshes(scene);
+      for (const asset of cache.values()) {
+        void asset.then(gltf => { gltf?.scenes.forEach(releaseMeshes); });
+      }
+      cache.clear();
+      scene.environment = null;
+      environmentTarget.dispose();
       materialCache.clear();
       pmrem.dispose();
       renderer.dispose();
-      renderer.forceContextLoss();
+      if (!renderer.getContext().isContextLost()) renderer.forceContextLoss();
     },
   };
 }

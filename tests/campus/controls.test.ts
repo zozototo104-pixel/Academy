@@ -43,3 +43,21 @@ test("global typing is not intercepted and keyboard input is cleared when the sc
   expect(view).toContain("apiRef.current?.guide(person.id)");
   expect(view).toContain("apiRef.current?.visit(person.id)");
 });
+
+test("graphics context loss releases the old scene and the retry mounts a fresh canvas", () => {
+  const scene = readFileSync(new URL("../../src/components/campus/campus-scene.ts", import.meta.url), "utf8");
+  const view = readFileSync(new URL("../../src/components/campus/CampusPreview.tsx", import.meta.url), "utf8");
+  expect(view).toContain('canvas.addEventListener("webglcontextlost", onContextLost)');
+  expect(view).toContain('canvas.removeEventListener("webglcontextlost", onContextLost)');
+  expect(view).toContain('queueMicrotask(useFallback)');
+  expect(view).toContain('key={sceneAttempt}');
+  expect(scene).toContain('roomEnvironment.dispose()');
+  expect(scene).toContain('environmentTarget.dispose()');
+});
+
+test("night mode recomputes warm lights from their original intensities", () => {
+  const scene = readFileSync(new URL("../../src/components/campus/campus-scene.ts", import.meta.url), "utf8");
+  const formula = scene.match(/light\.intensity = (dayIntensity \* \(night \? 1\.7 : 1\))/)?.[1];
+  expect(formula).toBe('dayIntensity * (night ? 1.7 : 1)');
+  expect(scene).not.toContain('intensity *=');
+});

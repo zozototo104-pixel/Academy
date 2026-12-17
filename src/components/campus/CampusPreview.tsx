@@ -30,6 +30,7 @@ export default function CampusPreview() {
   const apiRef = useRef<CampusSceneApi | null>(null);
   const [status, setStatus] = useState<Status>("loading");
   const [progress, setProgress] = useState(0);
+  const [sceneAttempt, setSceneAttempt] = useState(0);
   const [degraded, setDegraded] = useState<string[]>([]);
   const [nearId, setNearId] = useState<string | null>(null);
   const [room, setRoom] = useState<CampusRoomId | "corridor">("lobby");
@@ -66,6 +67,28 @@ export default function CampusPreview() {
   useEffect(() => {
     let cancelled = false;
     let api: CampusSceneApi | null = null;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const releaseScene = () => {
+      const previous = api;
+      api = null;
+      apiRef.current = null;
+      previous?.dispose();
+    };
+    const useFallback = () => {
+      if (cancelled) return;
+      cancelled = true;
+      canvas.removeEventListener("webglcontextlost", onContextLost);
+      setShowMap(false);
+      setStatus("error");
+      releaseScene();
+    };
+    const onContextLost = (event: Event) => {
+      event.preventDefault();
+      // Give the renderer its own context-loss callback before releasing it.
+      queueMicrotask(useFallback);
+    };
+    canvas.addEventListener("webglcontextlost", onContextLost);
     // three.js is fetched here and nowhere else, so /campus is the only
     // route that ever pays for the 3D bundle.
     (async () => {
@@ -79,8 +102,8 @@ export default function CampusPreview() {
         new Promise((resolve) => setTimeout(resolve, 2500)),
       ]);
       const { createCampusScene } = await import("./campus-scene");
-      if (cancelled || !canvasRef.current) return;
-      api = createCampusScene(canvasRef.current, {
+      if (cancelled) return;
+      api = createCampusScene(canvas, {
         onFloor: setUp,
         onStairs: setStairs,
         onNear: setNearId,
@@ -93,16 +116,33 @@ export default function CampusPreview() {
       // and piece of furniture is in and the first frame has rendered.
       await api.whenReady;
       if (!cancelled) setStatus("ready");
-    })()
-      .catch(() => {
-        if (!cancelled) setStatus("error");
-      });
+    })().catch(useFallback);
     return () => {
       cancelled = true;
-      api?.dispose();
-      apiRef.current = null;
+      canvas.removeEventListener("webglcontextlost", onContextLost);
+      releaseScene();
     };
-  }, []);
+  }, [sceneAttempt]);
+
+  useEffect(() => {
+    if (status === "error" && !talkingTo) fallbackTitleRef.current?.focus({ preventScroll: true });
+  }, [status, talkingTo]);
+
+  function retryScene() {
+    joystickId.current = null;
+    setKnob({ x: 0, y: 0 });
+    setNearId(null);
+    setDestination(null);
+    setStairs(false);
+    setUp(false);
+    setRoom("lobby");
+    setNight(false);
+    setOverview(false);
+    setDegraded([]);
+    setProgress(0);
+    setStatus("loading");
+    setSceneAttempt(attempt => attempt + 1);
+  }
 
   const openDialogue = useCallback((person: CampusStaff) => {
     const current = document.activeElement;
@@ -199,6 +239,7 @@ export default function CampusPreview() {
           layout itself is untouched — see docs/campus-preview.md. */}
       <style>{`.site-announcements-shell { display: none !important; }`}</style>
       <canvas
+        key={sceneAttempt}
         ref={canvasRef}
         className="absolute inset-0 h-full w-full touch-none focus-visible:outline focus-visible:-outline-offset-4 focus-visible:outline-sky-200"
         aria-label="مقر الأكاديمية ثلاثي الأبعاد القابل للتجول"
@@ -342,8 +383,9 @@ export default function CampusPreview() {
             <h2 ref={fallbackTitleRef} tabIndex={-1} className="mb-1 text-lg font-black">تعذّر تشغيل العرض ثلاثي الأبعاد على هذا الجهاز</h2>
             <p className="mb-4 text-sm text-white/70">
               يمكنك استخدام الخدمات والحوار من دليل المكاتب.
-              جرّب متصفحًا أحدث أو فعّل تسريع الرسوميات للتجول نفسه.
+              إذا عاد دعم الرسوميات، يمكنك إعادة تشغيل التجوّل الثلاثي الأبعاد.
             </p>
+            <button type="button" onClick={retryScene} className="mb-4 rounded-full bg-teal-800 px-4 py-2 font-bold">إعادة تشغيل التجوّل</button>
             {[...CAMPUS_ROOMS, {id:"faculty", name:"الطابق الأول", tagline:"المشرفون والمحاضرون والامتحانات والبحوث"}].map((r) => (
               <div key={r.id} className="mb-3 rounded-2xl border border-white/12 bg-white/5 p-3">
                 <h3 className="font-black">{r.name}</h3>
