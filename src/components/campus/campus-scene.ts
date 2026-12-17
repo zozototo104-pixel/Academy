@@ -1768,20 +1768,43 @@ export function createCampusScene(
   const annex = new THREE.Group();
   annex.visible = false;
   scene.add(annex);
+  // Sliding doors are mounted eagerly. Only the structural group signals a built floor.
+  const shell = new THREE.Group();
+  const annexCeiling = new THREE.Group();
+  let floorDrawn=false, wallsDrawn=false;
   const buildAnnex = () => {
-    if (annex.children.length) return;
-    const shell = new THREE.Group();
-    annex.add(shell);
-    box(shell,0,-.1,0,32,.2,18,M.parquet);
+    if (shell.parent === annex) return;
+    annex.add(shell,annexCeiling);
+    const slab=box(annex,0,-.1,0,32,.2,18,M.parquet);
+    slab.onAfterRender=()=>{floorDrawn=true;};
+    box(annexCeiling,0,4.1,0,32.16,.2,18.16,M.ceiling,0,false);
+    for(const z of [-1.76,1.76]){
+      box(annexCeiling,0,3.94,z,32,.12,.24,M.trim,0,false);
+      box(annexCeiling,0,3.87,z,32,.03,.09,SHARED.cove,0,false);
+      box(shell,0,.035,z,32,.015,.06,brass(),0,false);
+    }
+    for(const x of [-14,-10,-6,-2,2,6,10,14]){
+      box(annexCeiling,x,3.93,0,.32,.09,2.7,M.walnutDark,0,false);
+      box(annexCeiling,x,3.87,0,.2,.04,2.5,SHARED.bulb,0,false);
+    }
     box(shell,0,.015,0,32,.03,3.9,M.marbleFloor);
     for(const w of hallWalls) {
-      box(shell,w.x,2,w.z,w.w,4,w.d,Math.abs(w.z)===9?M.navyWall:M.plasterWarm);
-      box(shell,w.x,.1,w.z,w.w+.05,.2,w.d+.05,M.walnutDark);
-      box(shell,w.x,3.7,w.z,w.w+.06,.055,w.d+.06,SHARED.cove,0,false);
+      if(w.id==="east")continue; // glazed garden end, with a solid collision rail
+      const end=Math.abs(w.z)===9;
+      box(shell,end?0:w.x,2,w.z,end?32:w.w,4,w.d,end?M.navyWall:M.plasterWarm);
+      box(shell,end?0:w.x,.1,w.z,(end?32:w.w)+.05,.2,w.d+.05,M.walnutDark);
+      box(shell,end?0:w.x,3.7,w.z,(end?32:w.w)+.06,.055,w.d+.06,SHARED.cove,0,false);
     }
     for (const [i,h] of halls.slice(0,8).entries()) {
       const {x,z}=h.position, s=Math.sign(z), angle=s<0?0:Math.PI;
-      box(shell,x,3.5,2*s,2.45,1,.2,M.walnutDark);
+      box(shell,x,3.39,2*s,2.52,1.22,.24,M.walnutDark);
+      for(const edge of [-1,1]){
+        box(shell,x+edge*1.16,1.4,2*s,.13,2.8,.25,M.walnutDark);
+        box(shell,x+edge*1.16,1.4,1.86*s,.04,2.8,.025,brass(),0,false);
+        box(annexCeiling,x+edge*1.8,3.92,z,3,.12,.38,M.trim,0,false);
+        box(annexCeiling,x+edge*1.8,3.84,z,2.75,.045,.19,SHARED.bulb,0,false);
+      }
+      box(shell,x,.04,2*s,2.25,.025,.28,brass(),0,false);
       board(x,3.41,1.84*s,angle,h.role,2.2,annex);
       box(shell,x,.02,z,6.9,.04,5.5,M.carpet,0,false);
       box(shell,x,.49,s*7.55,3.9,.98,1,M.walnut);
@@ -1791,6 +1814,20 @@ export function createCampusScene(
       board(x,2.5,s*8.66,angle,h.role,3.8,annex);
       for (const side of [-1,1]) {
         const a=x+side*2.7;
+        if(i<2){
+          // Three separate workstations on each side, within the seat colliders.
+          for(let n=-1;n<=1;n++){
+            const row=z+n*1.03;
+            box(shell,a,.4,row-.31*s,1.25,.07,.34,M.walnut);
+            box(shell,a,.69,row-.31*s,1.25,.55,.08,M.velvet);
+            box(shell,a,.35,row,1.24,.17,.51,M.velvet);
+            box(shell,a,.18,row,1.08,.34,.43,M.walnutDark);
+            box(shell,a,.81,row+.38*s,1.32,.065,.32,M.walnut);
+            for(const leg of [-.54,.54])box(shell,a+leg,.4,row+.38*s,.055,.8,.07,M.walnutDark);
+            box(shell,a,.853,row+.38*s,.34,.018,.24,M.ivory,0,false);
+          }
+          continue;
+        }
         box(shell,a,.32,z,1.28,.64,3,M.walnutDark);
         box(shell,a,.7,z,1.31,.15,3,i%2?M.velvet:M.leather);
         box(shell,a+.57*side,1,z,.19,.8,3,M.velvet);
@@ -1822,7 +1859,13 @@ export function createCampusScene(
         f.rotation.z=Math.sin(j)*.5;
       }
     }
+    mergeStatic(annexCeiling,null,[]);
     mergeStatic(shell,null,[]);
+    for(const part of shell.children){
+      if(part instanceof THREE.Mesh && (part.material===M.plasterWarm || part.material===M.navyWall)){
+        part.onAfterRender=()=>{wallsDrawn=true;};
+      }
+    }
   };
   const sliding = [...DOOR_CENTRES.map(x=>({x,z:-2,parent:root})),...[-12,-4,4,12].map(x=>({x,z:0,parent:upper})),...halls.slice(0,8).map(h=>({x:h.position.x,z:Math.sign(h.position.z)*2,parent:annex}))].flatMap(({x,z,parent})=>
     [-1,1].map(sign=>{
@@ -2373,6 +2416,7 @@ export function createCampusScene(
     const room = upstairs ? (pos.z >= 0 ? "lobby" : "supervisors") : roomAt(pos);
     if (room !== lastRoom) { lastRoom = room; callbacks.onRoom(room); }
 
+    annexCeiling.visible = !overview;
     roof.visible = !overview;
     ceilingGroup.visible = !overview;
     exteriorObjects.forEach((o) => { o.visible = !overview; }); // no black band from above
@@ -2434,7 +2478,11 @@ export function createCampusScene(
     }
     sun.position.set(pos.x + 14, 17, pos.z + 24);
     sun.target.position.set(pos.x, 0, pos.z);
+    floorDrawn=false;
+    wallsDrawn=false;
     renderer.render(scene, camera);
+    const structure=wing && floorDrawn && wallsDrawn ? "rendered" : "hidden";
+    if(canvas.dataset.activityBuilding!==structure)canvas.dataset.activityBuilding=structure;
     // Measured budget, readable by tests and by anyone inspecting the page:
     // draw calls and triangles include the shadow pass.
     if (++frameCount % 2 === 0) {

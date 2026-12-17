@@ -352,7 +352,7 @@ export default function CampusPreview() {
     }
     setLibrary(shelf);
   };
-  const openStop = (stop:Stop,walk=false) => {
+  const openStop = (stop:Stop,walk=false,explore=false) => {
     if ("room" in stop) return move(stop.id,walk,undefined,true);
     if (talkingTo) closeDialogue();
     setShowMap(false);setOverview(false);apiRef.current?.setOverview(false);
@@ -371,7 +371,10 @@ export default function CampusPreview() {
       setLibrary("research");
     } else {
       if(hall!==stop.id) apiRef.current?.wing(stop.id);
-      setActivity(stop.id);
+      if(explore && status==="ready"){
+        apiRef.current?.setPaused(false);
+        canvasRef.current?.focus({preventScroll:true});
+      }else setActivity(stop.id);
     }
   };
   const leaveHall = () => {setActivity(null);apiRef.current?.setPaused(false);};

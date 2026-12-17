@@ -286,3 +286,31 @@ test('iPhone gate: characters attach and map research frames desk and person', a
   const ids = (await canvas.getAttribute('data-characters'))?.split(',') ?? []
   expect(ids).toContain('research')
 })
+
+test('phone renders the activity building, walks in the lecture room and returns by lift', async ({ page }) => {
+  test.skip(!local && !process.env.E2E_BASE_URL, 'Choose an explicit preview URL or the isolated browser runner')
+  test.setTimeout(300_000)
+  await page.goto('/campus', {waitUntil:'domcontentloaded'})
+  const canvas = await expectCampusSceneReady(page)
+  const button = (name:string) => page.getByRole('button',{name,exact:true})
+  await tapScene(button('الخريطة'))
+  await tapScene(button('الثاني · الأنشطة'))
+  await tapScene(button('حدّد على الخريطة · قاعة المحاضرات'))
+  await tapScene(button('تجوّل داخل القاعة'))
+  await expect(canvas).toHaveAttribute('data-floor','2',{timeout:30000})
+  // Both the floor slab and merged structural walls must reach the renderer.
+  await expect(canvas).toHaveAttribute('data-activity-building','rendered',{timeout:30000})
+  await expect(canvas).toHaveAttribute('data-position','-12.00,-5.00')
+  await canvas.focus()
+  await page.keyboard.down('s')
+  try {
+    await expect(canvas).not.toHaveAttribute('data-position','-12.00,-5.00',{timeout:30000})
+  } finally {
+    await page.keyboard.up('s')
+  }
+  await tapScene(button('المصعد ↓ البهو'))
+  await expect(canvas).toHaveAttribute('data-floor','0',{timeout:30000})
+  await tapScene(button('الأنشطة ↑'))
+  await expect(canvas).toHaveAttribute('data-floor','2',{timeout:30000})
+  await expect(canvas).toHaveAttribute('data-activity-building','rendered',{timeout:30000})
+})

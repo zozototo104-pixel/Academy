@@ -57,7 +57,7 @@ function Plan({floor,point,selected,select,small=false}:{floor:number;point?:Poi
 }
 const chip="rounded-xl px-3 py-2 text-xs font-bold";
 type SceneRef={current:CampusSceneApi|null};
-export function CampusMap({api,close,choose,current,canWalk}:{api:SceneRef;close:()=>void;choose:(s:Stop,walk:boolean)=>void;current?:Stop|null;canWalk:boolean}) {
+export function CampusMap({api,close,choose,current,canWalk}:{api:SceneRef;close:()=>void;choose:(s:Stop,walk:boolean,explore?:boolean)=>void;current?:Stop|null;canWalk:boolean}) {
   const dialog=useRef<HTMLDialogElement>(null);
   const [point,setPoint]=useState<Point>();
   const [floor,show]=useState(0);
@@ -97,6 +97,7 @@ export function CampusMap({api,close,choose,current,canWalk}:{api:SceneRef;close
             <p className="my-1 text-sky-100">{selected.specialty}</p>
             {changing && <p className="mb-2 text-amber-200">المكتب في طابق آخر. اتبع المسار إلى {floorOf(selected.id)===2 || point.floor===2?"المصعد":"الدرج"} أو انتقل مباشرة.</p>}
             <div className="flex flex-wrap gap-2"><button className={chip+" bg-teal-700"} onClick={()=>choose(selected,false)}>انتقل الآن</button>
+              {canWalk && floorOf(selected.id)===2 && <button type="button" className={chip+" bg-amber-200 text-slate-950"} onClick={()=>choose(selected,false,true)}>تجوّل داخل القاعة</button>}
               {canWalk && <button className={chip+" bg-white/10"} onClick={()=>choose(selected,true)}>دلّني مشيًا</button>}</div>
           </div>}
         </div>
