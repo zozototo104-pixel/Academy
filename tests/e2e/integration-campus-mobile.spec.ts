@@ -235,3 +235,47 @@ test('shared desk link opens research in the light directory, card folds, hash f
   await expect(page).toHaveURL(/#desk=research$/)
   expect(sceneAssetRequests).toEqual([])
 })
+
+// Haris iPhone acceptance blockers, 2026-12-17, preview 0d15d9d: reception
+// rendered with no visitor and no receptionist behind a visitor-only alert,
+// and map -> research opened its card over a close blue surface with no
+// desk or person. CI green did not catch either. This gate therefore needs
+// scene-owned, non-sensitive canvas markers (Hammoud): data-characters is
+// the comma-separated ids actually attached and visible-ready (visitor plus
+// every staff desk), data-speaker is the framed desk id, and data-camera /
+// data-camera-target are "x,y,z" for the dialogue frame. Until the scene
+// publishes them and the people really attach, this test stays red by
+// design; do not weaken it to dialogue text or floor/position alone.
+test('iPhone gate: characters attach and map research frames desk and person', async ({ page }) => {
+  test.skip(!local && !process.env.E2E_BASE_URL, 'Choose an explicit preview URL or the isolated browser runner')
+  test.setTimeout(240_000)
+  await page.goto('/campus', { waitUntil: 'domcontentloaded' })
+  const canvas = await expectCampusSceneReady(page)
+  await expect.poll(async () => {
+    const ids = (await canvas.getAttribute('data-characters'))?.split(',') ?? []
+    return ['visitor', 'reception', 'research'].every(id => ids.includes(id))
+  }, { timeout: 30_000 }).toBe(true)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+
+  await tapScene(page.getByRole('button', { name: 'الخريطة', exact: true }))
+  await tapScene(page.getByRole('button', { name: 'البحوث والشهادات', exact: true }))
+  const dialogue = page.getByRole('region', { name: 'حوار مسؤولة البحوث والشهادات' })
+  await expect(dialogue.getByRole('heading', { name: 'مسؤولة البحوث والشهادات' })).toBeVisible()
+  await expect(canvas).toHaveAttribute('data-floor', '1')
+  await expect(canvas).toHaveAttribute('data-position', '-12.00,-2.90')
+  await expect(canvas).toHaveAttribute('data-speaker', 'research')
+  await expect.poll(async () => {
+    const parse = (value: string | null) => value?.split(',').map(Number) ?? []
+    const camera = parse(await canvas.getAttribute('data-camera'))
+    const target = parse(await canvas.getAttribute('data-camera-target'))
+    if (camera.length !== 3 || target.length !== 3 || [...camera, ...target].some(Number.isNaN)) return false
+    const distance = Math.hypot(camera[0] - target[0], camera[1] - target[1], camera[2] - target[2])
+    // Framed on the research speaker (-12,-5.4), from the visitor side of
+    // her desk, far enough that desk + person fit above the dialogue card
+    // in portrait; not inside the desk/floor surface Haris photographed.
+    return Math.abs(target[0] + 12) < .6 && Math.abs(target[2] + 5.4) < .6 &&
+      camera[2] > -4.2 && camera[1] >= 1.45 && distance >= 1.9 && distance <= 3.4
+  }, { timeout: 30_000 }).toBe(true)
+  const ids = (await canvas.getAttribute('data-characters'))?.split(',') ?? []
+  expect(ids).toContain('research')
+})

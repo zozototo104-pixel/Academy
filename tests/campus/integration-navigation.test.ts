@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import {
-  deskStop, directory, faculty, facultyNear, hasLineOfSight, isBlocked, nearestStaff,
-  resolveCamera, stepPosition, upperSolid, upperWalls,
+  CAMERA_COLLIDERS, CAMPUS_COLLIDERS, deskStop, FURNITURE_COLLIDERS, directory, faculty, facultyNear,
+  hasLineOfSight, isBlocked, nearestStaff, resolveCamera, stepPosition,
+  upperDesks, upperSolid, upperWalls,
 } from "../../src/components/campus/campus-data";
 import { deskFor, services, suggest, visits } from "../../src/components/campus/campus-services";
 import { isKnownAppPath, routeStateFromLocation } from "../../src/lib/app-routes";
@@ -58,5 +59,32 @@ test("stalled frames against a desk cannot push a visitor through to staff", () 
       const eye = resolveCamera(pos, { x: -pos.x, z: -10 }, .18, upperWalls);
       expect(hasLineOfSight(pos, eye, upperWalls)).toBe(true);
     }
+  }
+});
+
+test("every map desk stop frames its speaker without entering a wall or desk", () => {
+  // Haris iPhone 2026-12-17: map -> research opened the card over a close
+  // blue surface with no desk/person. Geometry alone cannot prove the
+  // rendered frame (the e2e dataset gate covers that), but every desk must
+  // at least satisfy the speaker-camera contract the scene implements:
+  // stop in talk range, clear sightline, camera 2m from the speaker on the
+  // visitor side, outside walls and the desk itself.
+  for (const person of directory) {
+    const up = faculty.includes(person);
+    const stop = deskStop(person);
+    const walls = up ? upperWalls : CAMERA_COLLIDERS;
+    expect(isBlocked(stop, up ? upperSolid : CAMPUS_COLLIDERS)).toBe(false);
+    expect(hasLineOfSight(stop, person.position, walls)).toBe(true);
+    const d = Math.hypot(stop.x - person.position.x, stop.z - person.position.z);
+    const k = Math.min(1, 2 / Math.max(.01, d));
+    const camera = {
+      x: person.position.x + (stop.x - person.position.x) * k,
+      z: person.position.z + (stop.z - person.position.z) * k,
+    };
+    expect(Math.hypot(camera.x - person.position.x, camera.z - person.position.z))
+      .toBeCloseTo(Math.min(d, 2), 5);
+    expect(hasLineOfSight(camera, person.position, walls)).toBe(true);
+    const desks = up ? upperDesks : FURNITURE_COLLIDERS.filter(c => /desk|island|table/.test(c.id));
+    expect(isBlocked(camera, desks, 0)).toBe(false);
   }
 });
