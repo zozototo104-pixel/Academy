@@ -41,3 +41,25 @@ test('spoken menu labels use the same destinations', () => {
   for (const visit of visits) expect(suggest(visit.label)[0]?.id).toBe(visit.id)
   expect(suggest('معادلة شهادتي')[0]?.id).toBe('register')
 })
+
+// Haris iPhone acceptance 2026-12-17: characters appeared, but the
+// reception/finance suggested questions answered generically. Every chip
+// on those desks must answer from live context, never the fallbacks.
+test('reception and finance suggested questions never answer generically for a guest', async () => {
+  const { directory } = await import('../../src/components/campus/campus-data')
+  const guest: CampusContext = {
+    name: null, programs: [], grantStatus: 'verified',
+    cards: [
+      { desk: 'admissions-officer', programId: 'p1', title: 'برنامج مفتوح', detail: 'التقديم مفتوح', label: 'فتح طلب الالتحاق', href: '/apply?program=p1' },
+      { desk: 'finance-scholarships', programId: 'p1', title: 'منحة مفتوحة', detail: 'خصم ٢٥٪', label: 'مراجعة المنحة', href: '/apply?program=p1' },
+    ],
+  }
+  for (const staff of directory.filter(s => ['reception', 'finance-scholarships'].includes(s.id))) {
+    for (const topic of staff.topics) {
+      const reply = answerCampusQuestion(
+        { desk: staff.id as 'reception', question: topic.question }, guest)!
+      expect(reply.answer, staff.id + '/' + topic.id).not.toContain('لم أتمكن من تحديد الخدمة')
+      expect(reply.answer, staff.id + '/' + topic.id).not.toContain('لا تظهر لي بيانات مؤكدة')
+    }
+  }
+})
