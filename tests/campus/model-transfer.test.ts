@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
 import { loadCampusCharacterAsset } from "../../src/components/campus/campus-visitor-asset";
 
-async function withFetch<T>(fn: typeof fetch, body: () => Promise<T>) {
+type SimulatedAssetFetch = (url: URL, options: RequestInit) => Promise<Response>;
+
+async function withFetch<T>(fn: SimulatedAssetFetch, body: () => Promise<T>) {
   const old = globalThis.fetch;
   const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
   Object.defineProperty(globalThis, "window", { configurable: true, value: { location: { origin: "https://campus.example" } } });
-  globalThis.fetch = fn;
+  globalThis.fetch = fn as unknown as typeof fetch;
   try { return await body(); }
   finally {
     globalThis.fetch = old;
@@ -28,7 +30,7 @@ test("a progressing protected same-origin transfer and slow decode do not trigge
         controller.close();
       },
     }));
-  }) as typeof fetch;
+  });
   const bytes = await withFetch(f, () =>
     loadCampusCharacterAsset("/campus", "man-suit", 0, async binary => {
       await wait(85);
@@ -43,14 +45,16 @@ test("no-response idle is bounded and an aborted scene ignores late decode", asy
   const stalled = ((_url: URL, request: RequestInit) => {
     requestSignal = request.signal;
     return new Promise<Response>(() => {});
-  }) as typeof fetch;
-  await withFetch(stalled, () => expect(loadCampusCharacterAsset("/campus", "man-suit", 0, async () => [], () => {},
-    { idleMs: 20, transferMs: 150 })).rejects.toHaveProperty("name", "TimeoutError"));
+  });
+  await withFetch(stalled, async () => {
+    await expect(loadCampusCharacterAsset("/campus", "man-suit", 0, async () => [], () => {},
+      { idleMs: 20, transferMs: 150 })).rejects.toHaveProperty("name", "TimeoutError");
+  });
   expect(requestSignal?.aborted).toBe(true);
 
   const abort = new AbortController();
   const released: number[] = [];
-  const ready = (async () => new Response(Uint8Array.of(1))) as typeof fetch;
+  const ready: SimulatedAssetFetch = async () => new Response(Uint8Array.of(1));
   await withFetch(ready, async () => {
     let started!: () => void;
     let finishDecode!: () => void;
