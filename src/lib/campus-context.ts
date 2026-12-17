@@ -1,3 +1,4 @@
+import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
 import { isVerifiedStudent, studentAdmissionOwnershipWhere, studentPaymentOwnershipWhere } from '@/lib/student-record-ownership'
@@ -77,7 +78,7 @@ export async function readCampusContext(): Promise<CampusContext> {
   }
 
   // Ownership predicates are shared with the student portal. No record repair or writes on this path.
-  const [applications, invoices, enrollments, certificate] = await Promise.all([
+  const [applications, invoices, enrollments, certificates] = await Promise.all([
     db.admissionApplication.findMany({
       where: studentAdmissionOwnershipWhere(user),
       select: {
@@ -93,7 +94,8 @@ export async function readCampusContext(): Promise<CampusContext> {
         AND: [studentPaymentOwnershipWhere(user), excludeTrainerPayments, { OR: [{ userId: null }, { userId: user.id }] }],
         status: 'UNPAID', refundClaim: null,
       },
-      select: { invoiceNo: true, amount: true, amountCents: true, currency: true, admissionId: true },
+      select: { invoiceNo: true, amount: true, amountCents: true, currency: true, admissionId: true,
+        enrollmentId: true, enrollment: { select: { userId: true, programId: true, program: { select: { titleAr: true } } } } },
       orderBy: { createdAt: 'desc' }, take: 20,
     }),
     db.enrollment.findMany({
@@ -108,7 +110,18 @@ export async function readCampusContext(): Promise<CampusContext> {
       },
       orderBy: { createdAt: 'desc' },
     }),
-    db.certificate.findFirst({ where: { userId: user.id, valid: true, revokedAt: null }, select: { program: true, enrollment: { select: { userId: true, programId: true } } }, orderBy: { issuedAt: 'desc' } }),
+    db.certificate.findMany({
+      where: {
+        valid: true, revokedAt: null,
+        OR: [{ userId: user.id }, { userId: null, admission: { is: { userId: user.id } } }],
+      },
+      select: {
+        id: true, type: true, userId: true, admissionId: true, enrollmentId: true, serial: true,
+        program: true, grade: true, legacy: true,
+        enrollment: { select: { userId: true, programId: true } },
+      },
+      orderBy: [{ issuedAt: 'desc' }, { id: 'desc' }],
+    }),
   ])
 
   const cards: CampusCard[] = []
@@ -117,12 +130,15 @@ export async function readCampusContext(): Promise<CampusContext> {
   for (const invoice of invoices) {
     const application = invoice.admissionId ? byAdmission.get(invoice.admissionId) : null
     if (invoice.admissionId && !application) continue
+    const registered = invoice.enrollment
+    if (invoice.enrollmentId && registered?.userId !== user.id) continue
+    if (application?.programId && registered?.programId && application.programId !== registered.programId) continue
     const amount = invoice.amountCents == null ? invoice.amount : invoice.amountCents / 100
     cards.push({
       desk: 'finance-scholarships', title: 'فاتورة ' + invoice.invoiceNo,
-      detail: [application?.program, amount.toFixed(2) + ' ' + invoice.currency].filter(Boolean).join(' · '),
+      detail: [application?.program || registered?.program.titleAr, amount.toFixed(2) + ' ' + invoice.currency].filter(Boolean).join(' · '),
       href: '/dashboard?tab=payments&invoice=' + encodeURIComponent(invoice.invoiceNo), label: 'مراجعة الفاتورة',
-      programId: application?.programId ?? undefined,
+      programId: application?.programId ?? registered?.programId ?? undefined,
     })
   }
 
@@ -269,6 +285,22 @@ export async function readCampusContext(): Promise<CampusContext> {
       }
     }
   }
-  if (certificate) cards.push({ desk: 'research', title: certificate.program, programId: certificate.enrollment?.userId === user.id ? certificate.enrollment.programId : undefined, detail: 'شهادة صادرة', href: '/dashboard?tab=certs', label: 'فتح الشهادات' })
+  // Keep the latest displayable award for each verified programme. A
+  // standalone award never borrows the selected programme's identity.
+  const presentedCertificates = new Set<string | null>()
+  for (const certificate of certificates) {
+    const application = certificate.admissionId ? byAdmission.get(certificate.admissionId) : null
+    if (certificate.userId !== user.id && (certificate.userId !== null || !application)) continue
+    if (certificate.admissionId && !application) continue
+    const registered = certificate.enrollment
+    if (certificate.enrollmentId && registered?.userId !== user.id) continue
+    if (application?.programId && registered?.programId && application.programId !== registered.programId) continue
+    const programId = application?.programId ?? registered?.programId ?? null
+    if (presentedCertificates.has(programId)) continue
+    if (!(await evaluateCertificateRecordEligibility(certificate)).ok) continue
+    presentedCertificates.add(programId)
+    cards.push({ desk: 'research', title: certificate.program, programId: programId ?? undefined,
+      detail: 'شهادة صادرة', href: '/dashboard?tab=certs', label: 'فتح الشهادات' })
+  }
   return { name: user.name, programs, cards: [...cards, ...offers] }
 }

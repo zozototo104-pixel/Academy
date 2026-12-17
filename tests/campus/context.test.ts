@@ -14,6 +14,7 @@ describe('campus context isolation', () => {
       let grants = false
       let researchRequired = true
       let archive = null
+      let includeFinanceFixtures = false
       const app = { id:'a1',programRef:{slug:'course',category:'DIPLOMA'}, program:'Course', programId:'p1', status:'SUPERVISOR_ASSIGNED', supervisionMode:'HUMAN',
         supervisor:{name:'Advisor',status:'ACTIVE',role:'SUPERVISOR'} }
       let applications = [app]
@@ -40,12 +41,29 @@ describe('campus context isolation', () => {
           assert.equal(q.select.defenseMeetingUrl,undefined)
           return [{admissionId:'a1',status:'NEEDS_REVISION',defenseMeetingUrl:'hidden'},{admissionId:'a8',status:'other'}]
         }},
-        certificate:{findFirst:async q=>{assert.equal(q.where.userId,'s1'); return null}},
+        certificate:{findMany:async q=>{
+          assert.deepEqual(q.where.OR, [{userId:'s1'},{userId:null,admission:{is:{userId:'s1'}}}])
+          assert.equal(q.where.revokedAt,null)
+          assert.equal(q.select.qrToken,undefined)
+          return includeFinanceFixtures ? [
+            {id:'pending',userId:'s1',program:'Blocked award',enrollmentId:'en1',enrollment:{userId:'s1',programId:'p1'}},
+            {id:'p2',userId:'s1',program:'Award B',enrollmentId:'en2',enrollment:{userId:'s1',programId:'p2'}},
+            {id:'p1',userId:'s1',program:'Award A',enrollmentId:'en1',enrollment:{userId:'s1',programId:'p1'}},
+            {id:'foreign',userId:'other',program:'Foreign award',enrollmentId:'en1',enrollment:{userId:'s1',programId:'p1'}},
+            {id:'conflict',userId:'s1',program:'Conflict award',admissionId:'a1',enrollmentId:'en2',enrollment:{userId:'s1',programId:'p2'}},
+            {id:'ambiguous',userId:'s1',program:'Standalone award'},
+          ] : []
+        }},
         payment:{findMany:async q=>{
           assert.equal(q.where.status,'UNPAID')
           assert.equal(q.where.AND[0].userId,'s1')
           return [{invoiceNo:'I&1',amountCents:235,currency:'USD',admissionId:'a1',privateNote:'hidden'},
-            {invoiceNo:'other',admissionId:'a3'}]
+            {invoiceNo:'other',admissionId:'a3'},
+            ...(includeFinanceFixtures ? [
+              {invoiceNo:'direct',amountCents:3900,currency:'USD',enrollmentId:'en2',enrollment:{userId:'s1',programId:'p2',program:{titleAr:'Course B'}}},
+              {invoiceNo:'foreign',amountCents:5500,currency:'USD',enrollmentId:'en3',enrollment:{userId:'other',programId:'p1'}},
+              {invoiceNo:'conflict',amountCents:4500,currency:'USD',admissionId:'a1',enrollmentId:'en2',enrollment:{userId:'s1',programId:'p2'}},
+            ] : [])]
         }},
         lectureSession:{findMany:async q=>{
           assert.deepEqual(q.where.series,{userId:'s1',ids:['p1']})
@@ -60,6 +78,7 @@ describe('campus context isolation', () => {
           return []
         }},
       }
+      mock.module('@/lib/certificate-eligibility',()=>({evaluateCertificateRecordEligibility:async cert=>({ok:cert.id!=='pending'})}))
       mock.module('@/lib/auth',()=>({getCurrentUser:async()=>actor}))
       mock.module('@/lib/db',()=>({db}))
       mock.module('@/lib/student-record-ownership',()=>({
@@ -89,6 +108,15 @@ describe('campus context isolation', () => {
         assert.ok(!JSON.stringify(view).includes('hidden'))
       }
       actor=student
+      includeFinanceFixtures = true
+      const scoped = await readCampusContext()
+      const awards = scoped.cards.filter(c=>c.label==='فتح الشهادات')
+      assert.deepEqual(awards.map(c=>[c.title,c.programId]),[['Award B','p2'],['Award A','p1'],['Standalone award',undefined]])
+      const bill = scoped.cards.find(c=>c.title==='فاتورة direct')
+      assert.equal(bill?.programId,'p2')
+      assert.equal(bill?.detail,'Course B · 39.00 USD')
+      assert.ok(!scoped.cards.some(c=>c.title==='فاتورة foreign'||c.title==='فاتورة conflict'))
+      includeFinanceFixtures = false
       grants=true
       const personal=await readCampusContext()
       assert.deepEqual(personal.programs,[{id:'p1',title:'Course',supervisor:'Advisor'}])
