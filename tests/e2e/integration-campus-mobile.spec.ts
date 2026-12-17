@@ -177,3 +177,61 @@ for (const failures of [1, 3]) {
     }
   })
 }
+
+// Muse integration acceptance (Haris 2026-12-17 «حط الملاحظات وابدا عدل»):
+// shared desk links and card collapse are provable without the 3D scene, so
+// this stays in the lightweight directory and never loads campus assets.
+test('shared desk link opens research in the light directory, card folds, hash follows the desk', async ({ page }) => {
+  test.skip(!local && !process.env.E2E_BASE_URL, 'Choose an explicit preview URL or the isolated browser runner')
+  const sceneAssetRequests: string[] = []
+  let logoRequests = 0
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (path.startsWith('/campus/')) sceneAssetRequests.push(path)
+    if (path === '/aact-logo.png') logoRequests++
+  })
+
+  await page.goto('/campus#desk=research', { waitUntil: 'domcontentloaded' })
+  const research = page.getByRole('region', { name: 'حوار مسؤولة البحوث والشهادات' })
+  await expect(research.getByRole('heading', { name: 'مسؤولة البحوث والشهادات' })).toBeVisible()
+  await expect(page).toHaveURL(/#desk=research$/)
+  await expect(page.locator('main canvas')).toHaveCount(0)
+  expect(sceneAssetRequests).toEqual([])
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
+
+  // The share button must hand back this desk's own link, not another desk's.
+  await research.getByRole('button', { name: 'رابط المكتب', exact: true }).tap()
+  await expect(research.getByLabel('رابط المكتب للمشاركة')).toHaveValue(/\/campus#desk=research$/)
+
+  // Folding the card hides its content but keeps the desk and its controls.
+  const fold = research.getByRole('button', { name: 'طيّ بطاقة الحوار', exact: true })
+  await expect(fold).toHaveAttribute('aria-expanded', 'true')
+  await fold.tap()
+  const unfold = research.getByRole('button', { name: 'إظهار بطاقة الحوار', exact: true })
+  await expect(unfold).toHaveAttribute('aria-expanded', 'false')
+  await expect(research.locator('#campus-dialogue-content')).toBeHidden()
+  await expect(research.getByRole('heading', { name: 'مسؤولة البحوث والشهادات' })).toBeVisible()
+  await unfold.tap()
+  await expect(research.locator('#campus-dialogue-content')).toBeVisible()
+
+  // A second shared link switches desks in place and the address follows.
+  await page.evaluate(() => { window.location.hash = '#desk=finance-scholarships' })
+  const finance = page.getByRole('region', { name: 'حوار مسؤولة الدفع والمنح' })
+  await expect(finance.getByRole('heading', { name: 'مسؤولة الدفع والمنح' })).toBeVisible()
+  await expect(page).toHaveURL(/#desk=finance-scholarships$/)
+  await expect(research).toHaveCount(0)
+
+  // Closing returns to the directory (logo shown, still no 3D assets), and
+  // reopening research from the directory restores its desk link.
+  await finance.getByRole('button', { name: 'العودة إلى الدليل', exact: true }).tap()
+  await expect(page.getByRole('heading', { name: 'دليل مكاتب الأكاديمية' })).toBeVisible()
+  await expect(page).toHaveURL(/#directory$/)
+  await expect.poll(() => logoRequests).toBeGreaterThanOrEqual(1)
+  expect(sceneAssetRequests).toEqual([])
+  const researchButton = page.getByRole('button', { name: /^مسؤولة البحوث والشهادات/ })
+  await reachable(researchButton)
+  await researchButton.tap()
+  await expect(research.getByRole('heading', { name: 'مسؤولة البحوث والشهادات' })).toBeVisible()
+  await expect(page).toHaveURL(/#desk=research$/)
+  expect(sceneAssetRequests).toEqual([])
+})
