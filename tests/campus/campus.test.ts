@@ -308,7 +308,7 @@ describe("campus assets", () => {
 
   test("campus tests are wired into the CI regression script", () => {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-    expect(pkg.scripts["test:campus"]).toContain("tests/campus/campus.test.ts");
+    expect(pkg.scripts["test:campus"]).toMatch(/tests\/campus(?:\/campus\.test\.ts)?(?:\s|$)/);
     expect(pkg.scripts["test:audit-regressions"]).toContain("test:campus");
   });
 
@@ -342,10 +342,10 @@ describe("campus visits", () => {
     }
   });
 
-  test("both upstairs offices are walkable from the lift, with a solid divider", () => {
+  test("all upstairs offices are walkable from the lift, with a solid divider", () => {
     for (const person of faculty) {
       let pos = { x: 0, z: 3.4 };
-      for (let i=0; i<55; i++) pos = stepPosition(pos, { x: Math.sign(person.position.x), z: 0 }, 1/60, upperSolid);
+      for (let i=0; i<Math.round(Math.abs(person.position.x)*60/4.4); i++) pos = stepPosition(pos, { x: Math.sign(person.position.x), z: 0 }, 1/60, upperSolid);
       for (let i=0; i<90; i++) pos = stepPosition(pos, { x: 0, z: -1 }, 1/60, upperSolid);
       expect(facultyNear(pos)?.id).toBe(person.id);
       expect(hasLineOfSight(pos, { x: -pos.x, z: pos.z }, upperWalls)).toBe(false);

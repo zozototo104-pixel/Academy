@@ -4,11 +4,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CAMPUS_ROOMS,
   directory,
+  faculty,
   roomLabel,
   type CampusRoomId,
   type CampusStaff,
 } from "./campus-data";
-import { deskFor, services, suggest, visits } from "./campus-services";
+import { CampusDesk, useVisitData } from "./CampusDesk";
+import { deskFor, services, visits } from "./campus-services";
 import type { CampusSceneApi } from "./campus-scene";
 
 type Status = "loading" | "ready" | "error";
@@ -24,8 +26,19 @@ export default function CampusPreview() {
   const [talkingTo, setTalkingTo] = useState<CampusStaff | null>(null);
   const [topicId, setTopicId] = useState<string | null>(null);
   const [up, setUp] = useState(false);
-  const [query, setQuery] = useState("");
-  const suggestions = suggest(query);
+  const [stairs, setStairs] = useState(false);
+  const [destination, setDestination] = useState<CampusStaff | null>(null);
+  const { data, retry } = useVisitData();
+  const [programId, selectProgram] = useState("");
+  const program = data?.programs.length === 1 && !["reception", "admissions-officer", "finance-scholarships"].includes(talkingTo?.id ?? "") ? data.programs[0] : data?.programs.find(p => p.id === programId);
+  useEffect(() => {
+    if (status !== "ready") return;
+    apiRef.current?.setAdvisor(program?.supervisor ?? null);
+    const markers = data?.cards.filter(c => (!program || !c.programId || c.programId === program.id)
+      && ["مراجعة الفاتورة", "فتح المحاضرات", "فتح التقييمات", "تتبّع الطلب"].includes(c.label))
+      .map(c => c.desk === "exams-appeals" ? "faculty-exams" : c.desk) ?? [];
+    apiRef.current?.setTasks(markers);
+  }, [data, program, status]);
   const [night, setNight] = useState(false);
   const [overview, setOverview] = useState(false);
   const [showMap, setShowMap] = useState(false);
@@ -51,6 +64,7 @@ export default function CampusPreview() {
       if (cancelled || !canvasRef.current) return;
       api = createCampusScene(canvasRef.current, {
         onFloor: setUp,
+        onStairs: setStairs,
         onNear: setNearId,
         onRoom: setRoom,
         onProgress: (fraction) => { if (!cancelled) setProgress(fraction); },
@@ -73,7 +87,8 @@ export default function CampusPreview() {
   }, []);
 
   const openDialogue = useCallback((person: CampusStaff) => {
-    setQuery("");
+    setDestination(null);
+    apiRef.current?.guide(null);
     setOverview(false);
     apiRef.current?.setOverview(false);
     setTalkingTo(person);
@@ -120,14 +135,31 @@ export default function CampusPreview() {
   };
 
   const visit = (id: string) => {
-    const person = id === "reception" ? directory[0] : deskFor(id);
+    const person = id === "reception" ? directory[0] : id === "appeal" ? directory.find(p => p.id === "faculty-exams") : deskFor(id);
     if (!person) return;
     if (status === "ready") apiRef.current?.visit(person.id);
     openDialogue(person);
     setTopicId(id === "reception" ? null : id);
   };
 
+  const move = (id: string, walk: boolean) => {
+    const person = directory.find(p => p.id === (id === "exams-appeals" ? "faculty-exams" : id));
+    if (!person) return;
+    setShowMap(false);
+    setOverview(false);
+    if (walk && status === "ready") {
+      closeDialogue();
+      setDestination(person);
+      apiRef.current?.setOverview(false);
+      apiRef.current?.guide(id);
+    } else {
+      if (status === "ready") apiRef.current?.visit(id);
+      openDialogue(person);
+    }
+  };
+
   const goTo = (id: CampusRoomId) => {
+    setDestination(null);
     setShowMap(false);
     setOverview(false);
     apiRef.current?.teleport(id);
@@ -186,7 +218,11 @@ export default function CampusPreview() {
 
       {status === "ready" && !talkingTo && !showMap && (
         <nav aria-label="دليل الزيارة" className="absolute top-20 inset-x-0 z-20 flex justify-center gap-2 text-xs font-bold sm:top-24">
-          {up && room === "lobby" && (
+          {(stairs || destination) && <div className="absolute top-12 flex max-w-full gap-2">
+            {stairs && <button type="button" onClick={() => {setOverview(false); apiRef.current?.stairs(!up);}} className="rounded-xl bg-teal-800 p-3">{up ? "انزل الدرج" : "اصعد الدرج"}</button>}
+            {destination && <button type="button" className="rounded-xl bg-[#182940] p-3 text-amber-100" onClick={() => {apiRef.current?.guide(null);setDestination(null);}}>إلغاء المسار إلى {destination.role} ×</button>}
+          </div>}
+          {!stairs && !destination && up && room === "lobby" && (
             <div className="absolute top-12 flex gap-2">
               <button type="button" onClick={() => visit("contact")} className="rounded-xl bg-teal-900 px-4 py-2">المشرف</button>
               <button type="button" onClick={() => visit("lecture")} className="rounded-xl bg-teal-900 px-4 py-2">المحاضِرة</button>
@@ -221,6 +257,8 @@ export default function CampusPreview() {
             <h3 className="col-span-2 font-bold text-amber-200">الطابق الأول</h3>
             <button type="button" className="rounded-xl bg-teal-800 p-3" onClick={() => visit("contact")}>مكتب مشرف البرنامج</button>
             <button type="button" className="rounded-xl bg-teal-800 p-3" onClick={() => visit("lecture")}>مكتب المحاضِرة</button>
+            <button type="button" className="rounded-xl bg-teal-800 p-3" onClick={() => move("faculty-exams",false)}>الامتحانات والالتماسات</button>
+            <button type="button" className="rounded-xl bg-teal-800 p-3" onClick={() => move("research",false)}>البحوث والشهادات</button>
           </div>
           <ul className="space-y-1.5">
             {CAMPUS_ROOMS.map((r) => (
@@ -262,16 +300,17 @@ export default function CampusPreview() {
       {status === "error" && !talkingTo && (
         <section className="absolute inset-0 z-40 overflow-y-auto bg-[#0c1424] p-4 pt-24">
           <div className="mx-auto max-w-xl">
+            <a href="/" className="mb-3 inline-block rounded-full bg-white/10 px-4 py-2">خروج</a>
             <h2 className="mb-1 text-lg font-black">تعذّر تشغيل العرض ثلاثي الأبعاد على هذا الجهاز</h2>
             <p className="mb-4 text-sm text-white/70">
-              لم تنهَر الصفحة: هذه أقسام المقر ومكاتبها المتخصصة، واختر أي مكتب لعرض مسارات معاينته.
+              يمكنك استخدام الخدمات والحوار من دليل المكاتب.
               جرّب متصفحًا أحدث أو فعّل تسريع الرسوميات للتجول نفسه.
             </p>
-            {CAMPUS_ROOMS.map((r) => (
+            {[...CAMPUS_ROOMS, {id:"faculty", name:"الطابق الأول", tagline:"المشرفون والمحاضرون والامتحانات والبحوث"}].map((r) => (
               <div key={r.id} className="mb-3 rounded-2xl border border-white/12 bg-white/5 p-3">
                 <h3 className="font-black">{r.name}</h3>
                 <p className="mb-2 text-xs text-white/60">{r.tagline}</p>
-                {directory.filter((p) => p.room === r.id).map((p) => (
+                {directory.filter((p) => faculty.includes(p) ? r.id === "faculty" : p.room === r.id).map((p) => (
                   <button key={p.id} type="button" onClick={() => openDialogue(p)} className="mb-1.5 block w-full rounded-xl bg-[#16233d] px-3 py-2.5 text-right text-sm hover:bg-[#1d2f52]">
                     <b>{p.role}</b> <span className="text-white/60">— {p.specialty}</span>
                   </button>
@@ -322,23 +361,31 @@ export default function CampusPreview() {
 
       {talkingTo && (
         <section
-          className="absolute inset-x-0 bottom-0 z-50 max-h-[54dvh] sm:max-h-[85dvh] overflow-y-auto rounded-t-3xl border-t border-[#c9a45c]/50 bg-[#0d1628]/98 p-4 shadow-2xl sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[460px] sm:rounded-3xl sm:border"
+          className="absolute inset-x-0 bottom-0 z-50 max-h-[60dvh] sm:max-h-[85dvh] overflow-y-auto rounded-t-3xl border-t border-[#c9a45c]/50 bg-[#0d1628]/98 p-4 shadow-2xl sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[460px] sm:rounded-3xl sm:border"
           key={talkingTo.id}
           aria-label={`حوار ${talkingTo.role}`}
         >
           <div className="mb-2 flex items-start justify-between gap-3">
             <div>
-              <h2 className="text-lg font-black">{talkingTo.role}</h2>
+              <h2 className="text-lg font-black">{talkingTo.id === "advisor" && program?.supervisor ? program.supervisor : talkingTo.role}</h2>
               <p className="text-xs text-sky-200/85">{talkingTo.specialty}</p>
             </div>
             <button type="button" onClick={closeDialogue} className="shrink-0 rounded-full bg-white/10 px-3.5 py-1.5 text-xs font-bold hover:bg-white/20">
-              إغلاق والعودة للمشي
+              {status === "error" ? "العودة إلى الدليل" : "إغلاق والعودة للمشي"}
             </button>
           </div>
           <p className="mb-2 text-xs leading-5 text-amber-200">
-            دليل افتراضي · لا يطّلع على حسابك. تفتح الخدمات في صفحة منفصلة.
+            {data?.name ? "أهلًا " + data.name + " · " : ""}دليل افتراضي · تفتح الخدمات في صفحة منفصلة.
           </p>
+          {data === undefined && <p role="status" className="mb-2 text-xs">جارٍ قراءة الخدمات…</p>}
+          {data === null && <button type="button" onClick={retry} className="mb-2 text-sm text-amber-100">تعذّر تحديث الخدمات · أعد المحاولة</button>}
+          {data && data.programs.length > 1 && <select aria-label="اختر البرنامج" className="mb-2 w-full rounded-xl bg-[#24365c] p-2" value={program?.id ?? ""} onChange={e => selectProgram(e.target.value)}>
+            <option value="">اختر برنامجك</option>
+            {data.programs.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+          </select>}
           <p aria-live="polite" className="mb-3 text-sm leading-6">{topic ? topic.answer.replace(/^مسار معاينة — /, "") : talkingTo.greeting}</p>
+          {data && <CampusDesk key={JSON.stringify([talkingTo.id, program?.id, program?.admissionId, topicId])} desk={talkingTo.id} data={data} program={program}
+            answer={topic?.answer.replace(/^مسار معاينة — /, "") ?? talkingTo.greeting} move={move} canWalk={status === "ready"} />}
           {topic && (
             <div className="mb-3 flex flex-wrap gap-2">
               {services[topic.id]?.map(([label, href]) => (
@@ -348,13 +395,12 @@ export default function CampusPreview() {
           )}
           {talkingTo.id === "reception" && (
             <div className="mb-3">
-              <input aria-label="موضوع الزيارة" placeholder="مثلاً، كيف أدفع؟ أو أين مشرفي؟" autoComplete="off" maxLength={100}
-                value={query} onChange={e => setQuery(e.target.value)}
-                className="mb-2 w-full rounded-xl border border-white/30 bg-white/10 px-3 py-2 text-base" />
-              {query.trim() && !suggestions.length && <p className="mb-2 text-sm">لم أتعرّف على الموضوع. اختر من الخدمات التالية.</p>}
-              <div className="grid grid-cols-2 gap-2">
-                {(suggestions.length ? suggestions : visits).map(v => (
-                  <button type="button" key={v.id} onClick={() => visit(v.id)} className="rounded-xl border border-teal-300/25 bg-teal-900 px-2 py-2 text-sm font-bold hover:bg-teal-700">{v.label}</button>
+              <div className="grid gap-2">
+                {visits.map(v => (
+                  <div className="flex gap-1.5" key={v.id}>
+                    <button type="button" onClick={() => visit(v.id)} className="flex-1 rounded-xl border border-teal-300/25 bg-teal-900 px-2 py-2 text-sm font-bold hover:bg-teal-700">{v.label}</button>
+                    {status === "ready" && <button type="button" onClick={() => move(deskFor(v.id)?.id ?? "reception",true)} className="rounded-xl bg-white/10 px-3 text-xs text-amber-100">دلّني مشيًا</button>}
+                  </div>
                 ))}
               </div>
             </div>

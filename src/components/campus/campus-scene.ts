@@ -19,7 +19,7 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
   directory, faculty, facultyNear, upperWalls, upperSolid, upperDesks, deskStop, CAMERA_COLLIDERS, CAMPUS_COLLIDERS,
-  CAMPUS_ROOMS,
+  CAMPUS_ROOMS, campusRoute, stairLanding, atStairs,
 
   DOOR_CENTRES,
   PLAYER_SPAWN,
@@ -41,6 +41,10 @@ export interface CampusSceneApi {
   setJoystick(x: number, y: number): void;
   setPaused(paused: boolean, staffId?: string): void;
   lift(up: boolean): void;
+  stairs(up: boolean): void;
+  guide(id: string | null): void;
+  setAdvisor(name: string | null): void;
+  setTasks(ids: string[]): void;
   visit(id: string): void;
   setOverview(overview: boolean): void;
   setNight(night: boolean): void;
@@ -54,6 +58,7 @@ export interface CampusSceneApi {
 
 interface Callbacks {
   onFloor?(up: boolean): void;
+  onStairs?(near: boolean): void;
   onNear(staffId: string | null): void;
   onRoom(room: CampusRoomId | "corridor"): void;
   /** 0..1 across every texture and model the first frame needs. */
@@ -1291,8 +1296,11 @@ export function createCampusScene(
     g.rotation.y = ry;
     parent.add(g);
     box(g, 0, 0, -0.03, w + 0.1, w * 0.19 + 0.1, 0.05, M.walnutDark, 0, false);
-    plane(g, 0, 0, 0.005, w, w * 0.19, texMat(plaqueTexture(text), 0.4));
+    const material = texMat(plaqueTexture(text), 0.4);
+    plane(g, 0, 0, 0.005, w, w * 0.19, material);
+    return material;
   };
+  board(-18.1, 3.56, 2.65, 0, "الدرج · الطابق الأول", 2.45);
   // Lobby centre: benches and planters flank the rug, urns on the terrace
   bench(2.45, 7.7, Math.PI / 2);
   bench(-2.45, 7.7, Math.PI / 2);
@@ -1660,8 +1668,8 @@ export function createCampusScene(
   const upper = new THREE.Group();
   scene.add(upper);
   upper.visible = false;
-  box(upper, 0, -.1, -.5, 16, .2, 13, M.parquet);
-  const roof = box(upper, 0, 4.1, -.5, 16, .2, 13, M.ceiling, 0, false);
+  box(upper, 0, -.1, -.5, 32, .2, 13, M.parquet);
+  const roof = box(upper, 0, 4.1, -.5, 32, .2, 13, M.ceiling, 0, false);
   for (const wall of upperWalls) {
     const { x, z, w, d } = wall;
     box(upper, x, 2, z, w, 4, d, wall.id === "north" ? M.navyWall : M.plasterWarm);
@@ -1669,16 +1677,22 @@ export function createCampusScene(
     box(upper, x, 3.84, z, w+.08, .06, d+.08, SHARED.cove, 0, false);
   }
   box(upper, 0, 2, .12, 5.75, 4, .04, M.slats);
-  board(.42, 2.25, .22, 0, "الطابق الأول", 2.15, upper);
+  board(.42, 2.92, .22, 0, "الطابق الأول", 2.15, upper);
+  board(.42, 2.28, .22, 0, "الامتحانات  ⟶", 2.15, upper);
   board(.42, 1.65, .22, 0, "مكتب المشرف  ⟶", 2.15, upper);
   board(.42, 1.05, .22, 0, "⟵  مكتب المحاضِرة", 2.15, upper);
+  board(.42, .45, .22, 0, "⟵  البحوث والشهادات", 2.15, upper);
+  board(-13, 2.15, 5.84, Math.PI, "الدرج · الطابق الأرضي", 3.2, upper);
   board(0, 2, 5.84, Math.PI, "المصعد  ·  العودة إلى البهو", 3.8, upper);
+  const advisorSigns: THREE.MeshStandardMaterial[] = [];
+  let advisorLabel = "مكتب مشرف البرنامج";
   for (const { x, z, w, d, id } of upperDesks) {
-    windowUnit(Math.sign(x)*7.79, -3.5, -Math.sign(x)*Math.PI/2, 2.6, 2.65, upper);
+    windowUnit(x + Math.sign(x)*3.79, -3.5, -Math.sign(x)*Math.PI/2, 2.6, 2.65, upper);
     const name = faculty.find(p => p.id === id)!.role;
     box(upper, x, 3.4, 0, 2, 1.2, .2, M.walnut);
-    board(x, 3.25, .16, 0, name, 2.35, upper);
-    board(x, 2.45, -6.8, 0, name, 3.5, upper);
+    const door = board(x, 3.25, .16, 0, name, 2.35, upper);
+    const back = board(x, 2.45, -6.8, 0, name, 3.5, upper);
+    if (id === "advisor") advisorSigns.push(door, back);
     for (const side of [-1, 1]) {
       box(upper, x + side, 1.4, 0, .12, 2.8, .32, M.walnut);
       box(upper, x + side*2.8, 2, -6.84, 1.7, 4, .12, M.slats);
@@ -1691,6 +1705,20 @@ export function createCampusScene(
     box(upper, x-.95, 1.18, z, .68, .44, .05, M.navy);
     box(upper, x+.8, .99, z, .32, .08, .45, M.leather);
   }
+  // Generic points of light identify offices with tasks without exposing details.
+  const taskLight = new THREE.MeshBasicMaterial({ color: "#63ffcf", toneMapped: false });
+  const taskMarkers = directory.map(person => {
+    const up = faculty.includes(person);
+    const entry = CAMPUS_ROOMS.find(r => r.id === person.room)!.arrival;
+    const marker = new THREE.Mesh(new THREE.SphereGeometry(.105, 12, 8), taskLight);
+    marker.visible = false;
+    const x = up ? person.position.x : entry.x;
+    if (up) marker.position.set(x + 1.48, 3.25, .27);
+    else if (person.room === "lobby") marker.position.set(0, 2.18, 3.7);
+    else marker.position.set(x + (person.position.x < x ? -1.18 : 1.18), 2.7, -1.72);
+    (up ? upper : root).add(marker);
+    return { id: person.id, marker };
+  });
   const staffFigures = directory.map((person) => {
     const parent = faculty.includes(person) ? upper : rootZones[person.room];
     const figure = makeFigure();
@@ -1782,6 +1810,8 @@ export function createCampusScene(
     reception: { model: "man-suit", scale: 0.97 },
     advisor: { model: "man-elder", scale: 1.04 },
     lecturer: { model: "woman-suit", scale: 1 },
+    "faculty-exams": { model: "woman-suit", scale: 1.03, tint: "#c2d4d2" },
+    research: { model: "man-suit", scale: 1, tint: "#c2bdaa" },
     "admissions-officer": { model: "woman-suit", scale: 1.0, tint: "#b9c4de", hair: "#2a1c12" },
     "finance-scholarships": { model: "woman-suit", scale: 1.0 },
     "academic-supervisor": { model: "man-elder", scale: 1.04 },
@@ -1854,10 +1884,49 @@ export function createCampusScene(
   let overview = false;
   let paused = false;
   let upstairs = false;
+  let stairsNear = false;
+  let destination: string | null = null;
+  let pathStart: Vec2 | null = null;
+  const ribbonTexture = canvasTexture(64, 8, (ctx, w, h) => {
+    const glow = ctx.createLinearGradient(0, 0, w, 0);
+    glow.addColorStop(0, "rgba(0,133,118,0)");
+    glow.addColorStop(.37, "#009c8a");
+    glow.addColorStop(.5, "#d7fff0");
+    glow.addColorStop(.63, "#009c8a");
+    glow.addColorStop(1, "rgba(0,133,118,0)");
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, w, h);
+  });
+  const ribbon = new THREE.InstancedMesh(
+    new THREE.PlaneGeometry(.38, 1).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ map: ribbonTexture, transparent: true, depthWrite: false, toneMapped: false }),
+    96,
+  );
+  ribbon.count = 0;
+  ribbon.frustumCulled = false;
+  scene.add(ribbon);
+  const updateGuide = () => {
+    if (!destination) { ribbon.count = 0; return; }
+    if (pathStart && Math.hypot(pos.x-pathStart.x, pos.z-pathStart.z) < .55) return;
+    pathStart = { ...pos };
+    const path = campusRoute(pos, upstairs, destination);
+    const transform = new THREE.Object3D();
+    ribbon.count = Math.max(0, Math.min(path.length - 1, ribbon.instanceMatrix.count));
+    for (let i = 0; i < ribbon.count; i++) {
+      const a = path[i], b = path[i+1];
+      transform.position.set((a.x+b.x)/2, .055, (a.z+b.z)/2);
+      transform.rotation.y = Math.atan2(b.x-a.x, b.z-a.z);
+      transform.scale.z = Math.hypot(b.x-a.x, b.z-a.z) + .03;
+      transform.updateMatrix();
+      ribbon.setMatrixAt(i, transform.matrix);
+    }
+    ribbon.instanceMatrix.needsUpdate = true;
+  };
   let speaker: typeof directory[number] | undefined;
   const walls = () => upstairs ? upperWalls : CAMERA_COLLIDERS;
   const arrive = (up: boolean, point: Vec2) => {
     upstairs = up;
+    pathStart = null;
     root.visible = !up;
     upper.visible = up;
     overview = false;
@@ -1993,6 +2062,13 @@ export function createCampusScene(
       }
     }
     player.group.position.set(pos.x, 0, pos.z);
+    const onLanding = atStairs(pos, upstairs);
+    if (onLanding !== stairsNear) {
+      stairsNear = onLanding;
+      callbacks.onStairs?.(onLanding);
+    }
+    ribbon.visible = !paused && !!destination;
+    if (ribbon.visible) updateGuide();
     const walk = player.actions.get("Walk");
     if (walk) walk.timeScale = 1.85;
     playClip(player, t < idleAfter ? "Walk" : "Idle");
@@ -2002,7 +2078,7 @@ export function createCampusScene(
       // Distant shown rooms keep architecture/furniture; skinned people
       // (30k triangles each, unculled) appear well before they are readable.
       figure.group.visible = overview || d < 15;
-      const sameRoom = upstairs ? faculty.includes(person) && Math.sign(pos.x) === Math.sign(person.position.x) && pos.z < 0 : !faculty.includes(person) && person.room === roomAt(pos);
+      const sameRoom = upstairs ? faculty.includes(person) && Math.abs(pos.x - person.position.x) < 4 && pos.z < 0 : !faculty.includes(person) && person.room === roomAt(pos);
       playClip(figure, sameRoom && d < 3.4 ? "Talk with gestures" : "Idle", 0.45);
       if (sameRoom && d < 5) {
         const target = Math.atan2(pos.x - person.position.x, pos.z - person.position.z);
@@ -2016,7 +2092,7 @@ export function createCampusScene(
 
     const near = (upstairs ? facultyNear(pos) : nearestStaff(pos))?.id ?? null;
     if (near !== lastNear) { lastNear = near; callbacks.onNear(near); }
-    const room = roomAt(pos);
+    const room = upstairs ? (pos.z >= 0 ? "lobby" : "supervisors") : roomAt(pos);
     if (room !== lastRoom) { lastRoom = room; callbacks.onRoom(room); }
 
     roof.visible = !overview;
@@ -2045,7 +2121,7 @@ export function createCampusScene(
       clear.z,
     );
     const desired = overview
-      ? new THREE.Vector3(0, (upstairs ? 17 : 36) * overviewScale, (upstairs ? 9 : 28) * overviewScale)
+      ? new THREE.Vector3(0, (upstairs ? 28 : 36) * overviewScale, (upstairs ? 9 : 28) * overviewScale)
       : eye;
     camera.position.lerp(desired, 1 - Math.exp(-dt * (overview ? 2.6 : 9)));
     if (!overview) {
@@ -2081,6 +2157,8 @@ export function createCampusScene(
       canvas.dataset.triangles = String(renderer.info.render.triangles);
       canvas.dataset.pixelRatio = String(renderer.getPixelRatio());
       canvas.dataset.room = room;
+      canvas.dataset.floor = upstairs ? "1" : "0";
+      canvas.dataset.guideSegments = String(ribbon.visible ? ribbon.count : 0);
       canvas.dataset.zones = [...currentZones].join(",");
       canvas.dataset.position = `${pos.x.toFixed(2)},${pos.z.toFixed(2)}`;
     }
@@ -2090,7 +2168,28 @@ export function createCampusScene(
   return {
     setJoystick(x, y) { joystick = { x, y }; },
     lift(up) { arrive(up, up ? { x: 0, z: 3.4 } : PLAYER_SPAWN); },
+    stairs(up) {
+      if (up !== upstairs && atStairs(pos, upstairs)) arrive(up, stairLanding(up));
+    },
+    guide(id) {
+      destination = id;
+      pathStart = null;
+    },
+    setAdvisor(name) {
+      const label = name?.trim().slice(0, 48) || "مكتب مشرف البرنامج";
+      if (advisorLabel === label) return;
+      advisorLabel = label;
+      for (const sign of advisorSigns) {
+        sign.map?.dispose();
+        sign.map = plaqueTexture(label);
+        sign.needsUpdate = true;
+      }
+    },
+    setTasks(ids) {
+      for (const { id, marker } of taskMarkers) marker.visible = ids.includes(id) || (id === "faculty-exams" && ids.includes("exams-appeals"));
+    },
     visit(id) {
+      destination = null;
       const person = directory.find(p => p.id === id);
       if (person) arrive(faculty.includes(person), deskStop(person));
     },
@@ -2112,6 +2211,7 @@ export function createCampusScene(
       renderer.toneMappingExposure = night ? 1.18 : 1.12;
     },
     teleport(room) {
+      destination = null;
       const target = CAMPUS_ROOMS.find((r) => r.id === room);
       if (!target) return;
       arrive(false, target.arrival);
@@ -2128,6 +2228,7 @@ export function createCampusScene(
       canvas.removeEventListener("pointerup", onPointerUp);
       canvas.removeEventListener("pointercancel", onPointerUp);
       canvas.removeEventListener("wheel", onWheel);
+      ribbon.dispose();
       scene.traverse((obj) => {
         const mesh = obj as THREE.Mesh;
         mesh.geometry?.dispose?.();

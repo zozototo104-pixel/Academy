@@ -1,11 +1,8 @@
 /**
  * AACT Academy 3D campus — PREVIEW data and pure movement logic.
  *
- * Preview boundary (deliberate): no student data, no database, no auth,
- * no AI, no money and no copied academic rules. The dialogue topics below
- * are labelled preview paths that describe WHAT the connected version will
- * check live; they never state prices, dates, eligibility or a personal
- * status. See docs/campus-preview.md for the connection contract.
+ * Scene metadata and general guidance only. CampusDesk handles session
+ * cards and questions separately. No personal data is stored in this module.
  */
 
 export type CampusRoomId =
@@ -546,7 +543,7 @@ export const faculty: CampusStaff[] = [
   },
   {
     ...CAMPUS_STAFF.find(p => p.id === "admissions-officer")!,
-    id: "lecturer", position: { x: -4, z: -5.4 },
+    id: "lecturer", room: "supervisors", position: { x: -4, z: -5.4 },
     role: "مكتب المحاضِرة", specialty: "المحاضرات والجدول الدراسي",
     greeting: "أهلًا بك. هل تبحث عن محاضرة أم تريد طرح سؤال عن المادة؟",
     topics: [
@@ -554,14 +551,29 @@ export const faculty: CampusStaff[] = [
       { id: "lesson", question: "عندي سؤال عن الدرس", answer: preview("حدّد اسم المحاضرة والجزء الذي لم يتضح لك. يمكنك متابعة السؤال مع مشرف البرنامج عند توفر المراسلة البشرية.") },
     ],
   },
+  {
+    ...CAMPUS_STAFF.find(p => p.id === "exams-appeals")!,
+    id: "faculty-exams", position: { x: 12, z: -5.4 },
+    role: "الامتحانات والالتماسات",
+  },
+  {
+    ...CAMPUS_STAFF.find(p => p.id === "administration")!,
+    id: "research", room: "supervisors", position: { x: -12, z: -5.4 },
+    role: "البحوث والشهادات", specialty: "الرسالة والمناقشة ووثائق التخرج",
+    greeting: "أهلًا بك. هل تريد متابعة بحثك أو الاطّلاع على شهاداتك؟",
+    topics: [
+      { id: "research", question: "كيف أتابع رسالتي؟", answer: preview("اختر برنامجك في لوحة الطالب وراجع قسم الرسالة لمعرفة حالة التقديم أو المناقشة عند إتاحته.") },
+      { id: "certificates", question: "أين أجد شهاداتي؟", answer: preview("افتح شهاداتك من لوحة الطالب. إذا لم تظهر شهادة تتوقعها فتواصل مع الإدارة للتحقق من حالة إصدارها.") },
+    ],
+  },
 ];
 export const directory = [...CAMPUS_STAFF, ...faculty];
 export const upperWalls: Collider[] = [
-  { id: "north", x: 0, z: -7, w: 16, d: .2 },
-  { id: "south", x: 0, z: 6, w: 16, d: .2 },
-  ...[-8, 8].map(x => ({ id: "side"+x, x, z: -.5, w: .2, d: 13 })),
-  { id: "divider", x: 0, z: -3.5, w: .2, d: 7 },
-  ...[-6.5, 0, 6.5].map(x => ({ id: "hall"+x, x, z: 0, w: x ? 3 : 6, d: .2 })),
+  { id: "north", x: 0, z: -7, w: 32, d: .2 },
+  { id: "south", x: 0, z: 6, w: 32, d: .2 },
+  ...[-16, 16].map(x => ({ id: "side"+x, x, z: -.5, w: .2, d: 13 })),
+  ...[-8, 0, 8].map(x => ({ id: "divider"+x, x, z: -3.5, w: .2, d: 7 })),
+  ...[-14.5, -8, 0, 8, 14.5].map(x => ({ id: "hall"+x, x, z: 0, w: Math.abs(x) > 8 ? 3 : 6, d: .2 })),
 ];
 export const upperDesks = faculty.map(p => ({ id: p.id, x: p.position.x, z: -4.35, w: 3, d: 1 }));
 export const upperSolid = [...upperWalls, ...upperDesks,
@@ -575,4 +587,88 @@ export function deskStop(p: CampusStaff): Vec2 {
     "admissions-officer": 3.12, "finance-scholarships": 3.12,
     "academic-supervisor": 1.7, "exams-appeals": 1.7 };
   return { x: p.position.x, z: p.position.z + (offset[p.id] ?? 2.5) };
+}
+
+// These are the walkable landings immediately in front of the staircases.
+export function stairLanding(up: boolean): Vec2 {
+  return up ? { x: -13, z: 4.5 } : { x: -17.5, z: 12 };
+}
+
+export function atStairs(pos: Vec2, up: boolean) {
+  const landing = stairLanding(up);
+  return Math.hypot(pos.x - landing.x, pos.z - landing.z) < 1.7;
+}
+
+// Subdivide at every obstacle edge, including narrow gaps between chairs.
+// Each cell has uniform occupancy. Open neighbours share a walkable edge.
+function gridFor(colliders: Collider[]) {
+  function axis(min: number, max: number, key: "x" | "z", dimension: "w" | "d") {
+    const edges = new Set([min, max]);
+    for (const c of colliders) {
+      const extent = c[dimension] / 2 + PLAYER_RADIUS;
+      for (const value of [c[key] - extent, c[key] + extent]) {
+        if (value > min && value < max) edges.add(Math.round(value * 1e6) / 1e6);
+      }
+    }
+    const sorted = [...edges].sort((a, b) => a - b);
+    return sorted.slice(1).map((value, i) => (sorted[i] + value) / 2);
+  }
+  const xs = axis(CAMPUS_BOUNDS.minX, CAMPUS_BOUNDS.maxX, "x", "w");
+  const zs = axis(CAMPUS_BOUNDS.minZ, CAMPUS_BOUNDS.maxZ, "z", "d");
+  const stride = xs.length;
+  const at = (i: number): Vec2 => ({ x: xs[i % stride], z: zs[Math.floor(i / stride)] });
+  const open = Uint8Array.from({ length: zs.length * stride }, (_, i) => isBlocked(at(i), colliders) ? 0 : 1);
+  return { stride, xs, zs, at, open };
+}
+let groundGrid: ReturnType<typeof gridFor> | undefined;
+let upperGrid: ReturnType<typeof gridFor> | undefined;
+
+/** A route to a desk or the landing for a cross-floor journey, in local metres. */
+export function campusRoute(start: Vec2, up: boolean, id: string): Vec2[] {
+  const person = directory.find(p => p.id === id);
+  if (!person) return [];
+  const goal = faculty.includes(person) === up ? deskStop(person) : stairLanding(up);
+  const solids = up ? upperSolid : CAMPUS_COLLIDERS;
+  const clear = (a: Vec2, b: Vec2) =>
+    solids.every(c => segmentEntry(a, b, c, PLAYER_RADIUS - 1e-6) === null);
+  if (clear(start, goal)) return [start, goal];
+  const { open, stride, xs, zs, at } = up ? (upperGrid ??= gridFor(upperSolid)) : (groundGrid ??= gridFor(CAMPUS_COLLIDERS));
+  const parent = new Int32Array(open.length).fill(-1);
+  const queue: number[] = [];
+  const x = xs.filter(v => v <= start.x).length;
+  const z = zs.filter(v => v <= start.z).length;
+  const goalX = xs.filter(v => v <= goal.x).length;
+  const goalZ = zs.filter(v => v <= goal.z).length;
+  for (let i = Math.max(0, x-2); i <= Math.min(stride-1, x+2); i++) {
+    for (let j = Math.max(0, z-2); j <= Math.min(zs.length-1, z+2); j++) {
+      const cell = j * stride + i;
+      if (open[cell] && clear(start, at(cell))) {
+        queue.push(cell);
+        parent[cell] = cell;
+      }
+    }
+  }
+  for (let n = 0; n < queue.length; n++) {
+    const cell = queue[n];
+    const p = at(cell);
+    if (Math.abs(cell % stride - goalX) <= 2 && Math.abs(Math.floor(cell / stride) - goalZ) <= 2 && clear(p, goal)) {
+      // Collapse straight runs and smooth unnecessary turns, retaining clearance.
+      const path = [goal];
+      let prev = p;
+      for (let k = cell; ; k = parent[k]) {
+        const next = at(k);
+        if (!clear(path[path.length - 1], next)) path.push(prev);
+        prev = next;
+        if (parent[k] === k) break;
+      }
+      if (!clear(path[path.length - 1], start)) path.push(prev);
+      return [...path, start].reverse();
+    }
+    for (const k of [cell - stride, cell + stride, cell - 1, cell + 1]) {
+      if (!open[k] || parent[k] !== -1 || Math.abs(k % stride - cell % stride) > 1) continue;
+      parent[k] = cell;
+      queue.push(k);
+    }
+  }
+  return []; // Never draw a shortcut through a wall.
 }

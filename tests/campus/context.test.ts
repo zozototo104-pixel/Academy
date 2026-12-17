@@ -1,0 +1,101 @@
+import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+// Run mocks in a separate runtime. A mocked session or client must not
+// outlive this suite and influence another route's security assertions.
+describe('campus context isolation', () => {
+  test('public catalogue, verified ownership and supervisor projection', () => {
+    const result = Bun.spawnSync([process.execPath, '-e', `
+      import { mock } from 'bun:test'
+      import assert from 'node:assert/strict'
+      const student = { id:'s1', name:'Student', role:'STUDENT', status:'ACTIVE', email:'s1@test', emailVerifiedAt:new Date() }
+      let actor = null
+      let grants = false
+      const app = { id:'a1', program:'Course', programId:'p1', status:'SUPERVISOR_ASSIGNED', supervisionMode:'HUMAN',
+        supervisor:{name:'Advisor',status:'ACTIVE',role:'SUPERVISOR'} }
+      let applications = [app]
+      const fields = {id:'p1',titleAr:'Course',slug:'course',admissionRules:{secret:'hidden'}}
+      const db = {
+        program:{ findMany:async q => {
+          assert.deepEqual(q.where,{active:true,registrationStatus:'OPEN'})
+          return [fields,{...fields,slug:'qa-full-journey-test'},{...fields,slug:'research'}]
+        }},
+        scholarshipDefinition:{findMany: async q => {
+          assert.equal(q.where.active,true)
+          assert.equal(q.where.accreditationTypes.isEmpty,true)
+          return [{title:'Grant',scope:'SPECIFIC',programs:[{programId:'p1'},{programId:'other'}]}]
+        }},
+        admissionApplication:{findMany:async q=>{assert.deepEqual(q.where,{userId:'s1',email:'s1@test'}); return applications}},
+        enrollment:{findMany:async q=>{assert.equal(q.where.userId,'s1'); return [{programId:'p1',program:{titleAr:'Course'},status:'ACTIVE',cohortMemberships:[]}]}},
+        certificate:{findFirst:async q=>{assert.equal(q.where.userId,'s1'); return null}},
+        payment:{findMany:async q=>{
+          assert.equal(q.where.status,'UNPAID')
+          assert.equal(q.where.AND[0].userId,'s1')
+          return [{invoiceNo:'I&1',amountCents:235,currency:'USD',admissionId:'a1',privateNote:'hidden'},
+            {invoiceNo:'other',admissionId:'a3'}]
+        }},
+        lectureSession:{findMany:async q=>{
+          assert.deepEqual(q.where.series,{userId:'s1',ids:['p1']})
+          assert.equal(q.select.meetingUrl,undefined)
+          assert.equal(q.select.meetingPasscode,undefined)
+          return []
+        }},
+        supervisorAssessment:{findMany:async q=>{
+          assert.equal(q.where.studentId,'s1')
+          assert.equal(q.select.attempts.where.studentId,'s1')
+          assert.equal(q.select.questions,undefined)
+          return []
+        }},
+      }
+      mock.module('@/lib/auth',()=>({getCurrentUser:async()=>actor}))
+      mock.module('@/lib/db',()=>({db}))
+      mock.module('@/lib/student-record-ownership',()=>({
+        isVerifiedStudent:u=>u.role==='STUDENT' && !!u.emailVerifiedAt,
+        studentAdmissionOwnershipWhere:u=>({userId:u.id,email:u.email}),
+        studentPaymentOwnershipWhere:u=>({userId:u.id})
+      }))
+      mock.module('@/lib/trainer-portal-scope',()=>({excludeTrainerPayments:{}}))
+      mock.module('@/lib/program-tracks',()=>({isGenericAllSpecializationsProgram:()=>false}))
+      mock.module('@/lib/academic-research',()=>({ACADEMIC_RESEARCHER_SLUG:'research',isAcademicResearchIntakeOpen:()=>false}))
+      mock.module('@/lib/enrollment-status',()=>({enrollmentArchiveMode:()=>null,studyPeriodFields:{},OPEN_ENROLLMENT_STATUSES:['ACTIVE']}))
+      mock.module('@/lib/lectures/config',()=>({isLecturesEnabledForProgram:()=>true}))
+      mock.module('@/lib/lectures/cohort-audience',()=>({studentLectureAudience:(userId,ids)=>({userId,ids})}))
+      mock.module('@/lib/assessment-attempt-policy',()=>({getAssessmentMaxAttempts:()=>3,buildAssessmentPolicy:()=>({})}))
+      mock.module('@/lib/scholarship-waitlist',()=>({scholarshipOrganizationEnabled:()=>grants}))
+      const {readCampusContext} = await import('./src/lib/campus-context.ts')
+      for(const visitor of [null,{...student,role:'SUPERVISOR'},{...student,emailVerifiedAt:null},{...student,status:'DISABLED'}]){
+        actor=visitor
+        const view=await readCampusContext()
+        assert.equal(view.name,null)
+        assert.equal(view.programs.length,0)
+        assert.equal(view.cards.length,1)
+        assert.equal(view.cards[0].href,'/apply?program=p1')
+        assert.ok(!JSON.stringify(view).includes('hidden'))
+      }
+      actor=student
+      grants=true
+      const personal=await readCampusContext()
+      assert.deepEqual(personal.programs,[{id:'p1',title:'Course',supervisor:'Advisor',admissionId:'a1'}])
+      assert.equal(personal.cards.filter(c=>c.title==='Grant').length,1)
+      assert.ok(personal.cards.some(c=>c.href.endsWith('invoice=I%261') && c.detail.includes('2.35 USD')))
+      assert.ok(!/hidden|other|s1@test/.test(JSON.stringify(personal)))
+      applications=[app,{...app,id:'a2'}]
+      assert.equal((await readCampusContext()).programs[0].admissionId,undefined)
+      applications=[{...app,supervisionMode:'AI'}]
+      assert.equal((await readCampusContext()).programs[0].admissionId,undefined)
+      actor=null
+      assert.ok(!/Student|Advisor|I%261/.test(JSON.stringify(await readCampusContext())))
+    `], { cwd: join(import.meta.dir, '../..') })
+    expect(result.stderr.toString()).toBe('')
+    expect(result.exitCode).toBe(0)
+  })
+
+  test('private GET accepts no account override and never caches the response', () => {
+    const route = readFileSync(join(import.meta.dir, '../../src/app/api/campus/context/route.ts'), 'utf8')
+    expect(route).toContain('private, no-store')
+    expect(route).toContain('Cookie, Authorization')
+    expect(route).toContain('async function GET()')
+    expect(route).not.toContain('searchParams')
+  })
+})

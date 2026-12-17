@@ -1,0 +1,209 @@
+import { db } from '@/lib/db'
+import { getCurrentUser } from '@/lib/auth'
+import { isVerifiedStudent, studentAdmissionOwnershipWhere, studentPaymentOwnershipWhere } from '@/lib/student-record-ownership'
+import { excludeTrainerPayments } from '@/lib/trainer-portal-scope'
+import { isGenericAllSpecializationsProgram } from '@/lib/program-tracks'
+import { ACADEMIC_RESEARCHER_SLUG, isAcademicResearchIntakeOpen } from '@/lib/academic-research'
+import { enrollmentArchiveMode, studyPeriodFields, OPEN_ENROLLMENT_STATUSES } from '@/lib/enrollment-status'
+import { isLecturesEnabledForProgram } from '@/lib/lectures/config'
+import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
+import { scholarshipOrganizationEnabled } from '@/lib/scholarship-waitlist'
+import { buildAssessmentPolicy, getAssessmentMaxAttempts } from '@/lib/assessment-attempt-policy'
+
+type CampusProgram = { id: string; title: string; supervisor: string | null; admissionId?: string }
+type CampusCard = { desk: string; title: string; detail: string; label: string; href: string; programId?: string }
+export type CampusContext = { name: string | null; programs: CampusProgram[]; cards: CampusCard[] }
+
+const applicationLabels: Record<string, string> = {
+  UPLOADING_DOCUMENTS: 'رفع المستندات', AWAITING_FEE: 'بانتظار رسوم التقديم', UNDER_REVIEW: 'قيد الدراسة',
+  DOCUMENTS_NEED_REPLACEMENT: 'مطلوب استبدال مستندات', AWAITING_TUITION: 'راجع تفاصيل القبول والرسوم',
+  SUPERVISOR_ASSIGNED: 'تم تعيين مشرف', THESIS: 'إعداد بحث التخرج', SCHEDULED: 'مجدول للمناقشة',
+  RESULT_APPROVED: 'تم اعتماد النتيجة', CERTIFIED: 'تم إصدار الشهادة', REJECTED: 'غير مقبول', PENDING: 'تم التقديم',
+}
+
+async function publicCards(): Promise<CampusCard[]> {
+  const programs = await db.program.findMany({
+    where: { active: true, registrationStatus: 'OPEN' },
+    select: { id: true, slug: true, titleAr: true, titleEn: true, active: true, registrationStatus: true, admissionRules: true },
+    orderBy: [{ order: 'asc' }, { titleAr: 'asc' }],
+  })
+  // Mirror public catalogue exclusions. Only project the title and an internal, pre-selected application link.
+  const offers = programs.filter(p =>
+    !isGenericAllSpecializationsProgram(p) && !p.slug.startsWith('qa-full-journey-') &&
+    p.slug !== 'launch-quality-diagnostic-program' && !p.titleAr.startsWith('برنامج جودة رحلة كاملة QA') &&
+    !p.titleEn?.startsWith('QA Full Journey Program') &&
+    (p.slug !== ACADEMIC_RESEARCHER_SLUG || isAcademicResearchIntakeOpen(p))
+  ).map(p => ({
+    desk: p.slug === ACADEMIC_RESEARCHER_SLUG ? 'research' : 'admissions-officer',
+    title: p.titleAr, programId: p.id, detail: 'التقديم مفتوح. راجع الشروط والوثائق في نموذج الطلب.',
+    href: '/apply?program=' + encodeURIComponent(p.id), label: 'فتح طلب الالتحاق',
+  }))
+  if (!scholarshipOrganizationEnabled() || !offers.length) return offers
+  // Match the official public scholarship feed. Keep prices, eligibility and
+  // reservations in the application flow. Do not claim a seat is available.
+  const now = new Date()
+  const campaigns = await db.scholarshipDefinition.findMany({
+    where: {
+      active: true, accreditationTypes: { isEmpty: true },
+      AND: [{ OR: [{ startsAt: null }, { startsAt: { lte: now } }] }, { OR: [{ endsAt: null }, { endsAt: { gte: now } }] }],
+      OR: [{ scope: 'GENERAL' }, { programs: { some: { programId: { in: offers.map(o => o.programId) } } } }],
+    },
+    select: { id: true, title: true, scope: true, programs: { select: { programId: true, seats: true } } },
+    orderBy: { createdAt: 'desc' },
+  })
+  const grants: CampusCard[] = []
+  for (const campaign of campaigns) {
+    if (campaign.scope === 'GENERAL') {
+      grants.push({ desk: 'finance-scholarships', title: campaign.title, detail: 'منحة عامة. تحقّق من انطباقها على طلبك قبل السداد.',
+        href: '/apply', label: 'مراجعة المنحة' })
+      continue
+    }
+    for (const target of campaign.programs) {
+      const offer = offers.find(o => o.programId === target.programId)
+      if (!offer) continue
+      grants.push({ ...offer, desk: 'finance-scholarships', title: campaign.title, label: 'مراجعة المنحة',
+        detail: offer.title + ' · راجع توافر المقاعد في الطلب. عرض المنحة لا يحجز مقعدًا.' })
+    }
+  }
+  return [...offers, ...grants]
+}
+
+const programLink = (id: string) => '/dashboard/program/' + encodeURIComponent(id)
+
+export async function readCampusContext(): Promise<CampusContext> {
+  const [user, offers] = await Promise.all([getCurrentUser(), publicCards()])
+  if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) {
+    return { name: null, programs: [], cards: offers }
+  }
+
+  // Ownership predicates are shared with the student portal. No record repair or writes on this path.
+  const [applications, invoices, enrollments, certificate] = await Promise.all([
+    db.admissionApplication.findMany({
+      where: studentAdmissionOwnershipWhere(user),
+      select: {
+        id: true, programId: true, program: true, status: true, supervisionMode: true,
+        supervisor: { select: { name: true, status: true, role: true } },
+        learningWaitingRegistration: { select: { userId: true, programId: true, activatedAt: true, releasedAt: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    }),
+    db.payment.findMany({
+      where: {
+        AND: [studentPaymentOwnershipWhere(user), excludeTrainerPayments, { OR: [{ userId: null }, { userId: user.id }] }],
+        status: 'UNPAID', refundClaim: null,
+      },
+      select: { invoiceNo: true, amount: true, amountCents: true, currency: true, admissionId: true },
+      orderBy: { createdAt: 'desc' }, take: 20,
+    }),
+    db.enrollment.findMany({
+      where: { userId: user.id, status: { in: [...OPEN_ENROLLMENT_STATUSES, 'EXPIRED'] } },
+      select: {
+        programId: true, status: true, createdAt: true, renewedUntil: true, extensionDays: true, certificateNo: true,
+        program: { select: { titleAr: true, ...studyPeriodFields } },
+        cohortMemberships: {
+          where: { releasedAt: null, cohort: { status: 'SCHEDULE_APPROVED', activatedAt: { not: null } } },
+          select: { cohort: { select: { programId: true, title: true } } },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    }),
+    db.certificate.findFirst({ where: { userId: user.id, valid: true, revokedAt: null }, select: { program: true, enrollment: { select: { userId: true, programId: true } } }, orderBy: { issuedAt: 'desc' } }),
+  ])
+
+  const cards: CampusCard[] = []
+  const programs: CampusProgram[] = []
+  const byAdmission = new Map(applications.map(a => [a.id, a]))
+  for (const invoice of invoices) {
+    const application = invoice.admissionId ? byAdmission.get(invoice.admissionId) : null
+    if (invoice.admissionId && !application) continue
+    const amount = invoice.amountCents == null ? invoice.amount : invoice.amountCents / 100
+    cards.push({
+      desk: 'finance-scholarships', title: 'فاتورة ' + invoice.invoiceNo,
+      detail: [application?.program, amount.toFixed(2) + ' ' + invoice.currency].filter(Boolean).join(' · '),
+      href: '/dashboard?tab=payments&invoice=' + encodeURIComponent(invoice.invoiceNo), label: 'مراجعة الفاتورة',
+      programId: application?.programId ?? undefined,
+    })
+  }
+
+  const now = new Date()
+  const lectureIds: string[] = []
+  const assessmentAdmissions: string[] = []
+  for (const enrollment of enrollments) {
+    const id = enrollment.programId
+    const title = enrollment.program.titleAr
+    const archive = enrollmentArchiveMode(enrollment, now)
+    const entry: CampusProgram = { id, title, supervisor: null }
+    programs.push(entry)
+    if (archive) {
+      cards.push({ desk: archive === 'EXPIRED' ? 'exams-appeals' : 'research', programId: id, title,
+        detail: archive === 'EXPIRED' ? 'انتهت مدة الدراسة. راجع الخيارات المتاحة في البرنامج.' : 'برنامج مكتمل',
+        label: 'فتح البرنامج', href: programLink(id) })
+      continue
+    }
+    const assigned = applications.filter(a => a.programId === id && ['SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED'].includes(a.status))
+    // An ambiguous historical match must never pick a human message recipient.
+    const app = assigned.length === 1 ? assigned[0] : null
+    if (app) {
+      assessmentAdmissions.push(app.id)
+      if (['HUMAN', 'HYBRID'].includes(app.supervisionMode) && app.supervisor?.status === 'ACTIVE' && app.supervisor.role === 'SUPERVISOR') {
+        entry.supervisor = app.supervisor.name
+        entry.admissionId = app.id
+      } else if (app.supervisionMode === 'AI') {
+        entry.supervisor = 'المشرف الأكاديمي الذكي'
+      }
+    }
+    cards.push({ desk: 'advisor', programId: id, title, detail: entry.supervisor ?? 'راجع تعيين المشرف في صفحة الإشراف.',
+      label: 'فتح الإشراف', href: programLink(id) + '?tab=supervision' })
+    if (enrollment.status !== 'ACTIVE') continue
+    if (isLecturesEnabledForProgram(id)) lectureIds.push(id)
+    for (const { cohort } of enrollment.cohortMemberships) {
+      if (cohort.programId === id) cards.push({ desk: 'lecturer', programId: id, title, detail: 'دفعتك · ' + cohort.title,
+        href: programLink(id) + '?section=schedule', label: 'جدول الدراسة' })
+    }
+  }
+
+  if (lectureIds.length) {
+    const sessions = await db.lectureSession.findMany({
+      where: { series: studentLectureAudience(user.id, lectureIds), status: { in: ['SCHEDULED', 'LIVE'] }, endsAt: { gt: now } },
+      select: { title: true, startsAt: true, series: { select: { programId: true } }, lecturer: { select: { name: true } } },
+      orderBy: { startsAt: 'asc' }, take: 12,
+    })
+    const date = new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Gaza' })
+    for (const session of sessions) {
+      const id = session.series.programId
+      cards.push({ desk: 'lecturer', programId: id, title: session.title,
+        detail: [session.lecturer?.name, date.format(session.startsAt) + ' بتوقيت غزة'].filter(Boolean).join(' · '),
+        href: programLink(id) + '?tab=lectures', label: 'فتح المحاضرات' })
+    }
+  }
+
+  if (assessmentAdmissions.length) {
+    const [assessments, maxAttempts] = await Promise.all([
+      db.supervisorAssessment.findMany({
+        where: { studentId: user.id, admissionId: { in: assessmentAdmissions }, status: 'PUBLISHED' },
+        select: { title: true, admissionId: true, attempts: { where: { studentId: user.id }, select: { passed: true } } },
+        orderBy: { createdAt: 'desc' }, take: 12,
+      }),
+      getAssessmentMaxAttempts(),
+    ])
+    for (const assessment of assessments) {
+      const id = byAdmission.get(assessment.admissionId)?.programId
+      if (!id) continue
+      const policy = buildAssessmentPolicy({ maxAttempts, completedAttempts: assessment.attempts.length, passed: assessment.attempts.some(a => a.passed === true) })
+      cards.push({ desk: 'exams-appeals', programId: id, title: 'تقييم المشرف · ' + assessment.title,
+        detail: policy.passed ? 'اجتزت التقييم' : 'المحاولات المتبقية حسب حد التقييم · ' + policy.attemptsLeft,
+        label: 'فتح التقييمات', href: programLink(id) + '?tab=supervision' })
+    }
+  }
+
+  for (const app of applications) {
+    const waiting = app.learningWaitingRegistration
+    const reserved = waiting && waiting.userId === user.id && waiting.programId === app.programId &&
+      !waiting.activatedAt && !waiting.releasedAt && app.status === 'AWAITING_TUITION'
+    cards.push({ desk: 'admissions-officer', programId: app.programId ?? undefined, title: app.program,
+      detail: reserved ? 'مقعد انتظار بانتظار إطلاق الدفعة' : applicationLabels[app.status] ?? 'راجع حالة الطلب',
+      href: '/apply?tab=track', label: 'تتبّع الطلب' })
+  }
+  if (certificate) cards.push({ desk: 'research', title: certificate.program, programId: certificate.enrollment?.userId === user.id ? certificate.enrollment.programId : undefined, detail: 'شهادة صادرة', href: '/dashboard?tab=certs', label: 'فتح الشهادات' })
+  return { name: user.name, programs, cards: [...cards, ...offers] }
+}
