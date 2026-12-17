@@ -195,9 +195,9 @@ test('shared desk link opens research in the light directory, card folds, hash f
   const research = page.getByRole('region', { name: 'حوار مسؤولة البحوث والشهادات' })
   await expect(research.getByRole('heading', { name: 'مسؤولة البحوث والشهادات' })).toBeVisible()
   await expect(page).toHaveURL(/#desk=research$/)
-  // The empty canvas element mounts, but no scene is built for a desk link:
-  // it never reports a ready visitor and no campus asset is requested.
-  await expect(page.locator('main canvas')).not.toHaveAttribute('data-visitor', 'ready')
+  // A desk link opens the light directory only: no empty canvas may remain
+  // behind it and no campus asset is requested before explicit walk start.
+  await expect(page.locator('main canvas')).toHaveCount(0)
   expect(sceneAssetRequests).toEqual([])
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
 
