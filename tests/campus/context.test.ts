@@ -132,7 +132,7 @@ describe('campus context isolation', () => {
     const route = readFileSync(join(import.meta.dir, '../../src/app/api/campus/context/route.ts'), 'utf8')
     expect(route).toContain('private, no-store')
     expect(route).toContain('Cookie, Authorization')
-    expect(route).toContain('async function GET()')
+    expect(route).toContain('await readCampusContext()')
     expect(route).not.toContain('searchParams')
   })
 })

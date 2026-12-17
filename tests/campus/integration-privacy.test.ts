@@ -1,12 +1,15 @@
 import { expect, test } from 'bun:test'
 
-// Exercise actual HTTP handlers and question policy. Only the session reader
-// is replaced, in a child runtime, so no mock persists in other tests.
+// Exercise real handlers and question policy with isolated context/rate storage,
+// in a child runtime so no mock persists in other tests.
 test('campus endpoints ignore identity hints, isolate consecutive sessions and fail closed', () => {
   const result = Bun.spawnSync([process.execPath, '-e', `
     import { mock } from 'bun:test'
     import assert from 'node:assert/strict'
     import { NextRequest } from 'next/server'
+    mock.module('@/lib/db', () => ({ db: { keyRateWindow: {
+      upsert: async () => ({ count: 1 }), deleteMany: async () => ({ count: 0 }),
+    } } }))
     let actor = ''
     let reads = 0
     mock.module('@/lib/campus-context', () => ({
@@ -27,6 +30,9 @@ test('campus endpoints ignore identity hints, isolate consecutive sessions and f
       assert.match(response.headers.get('vary'), /Authorization/i)
       return response.json()
     }
+    const get = () => GET(new NextRequest('https://campus.invalid/api/campus/context?userId=alpha&programId=alpha', {
+      headers: {'x-user-id':'alpha'},
+    }))
     const ask = (programId, site = 'same-origin', question = 'من مشرفي؟') => POST(new NextRequest('https://campus.invalid/api/campus/talk?userId=alpha', {
       method:'POST', headers:{'content-type':'application/json','sec-fetch-site':site,'x-user-id':'alpha'},
       body:JSON.stringify({desk:'advisor', question, userId:'alpha', programId,
@@ -35,7 +41,7 @@ test('campus endpoints ignore identity hints, isolate consecutive sessions and f
     await check(await ask('alpha','cross-site'),400)
     assert.equal(reads,0)
     for (actor of ['alpha','beta','']) {
-      const context = await check(await GET(),200)
+      const context = await check(await get(),200)
       assert.equal(context.name, actor || null)
       const reply = await check(await ask(undefined),200)
       assert.ok(!reply.answer.includes('injected'))
@@ -57,7 +63,7 @@ test('campus endpoints ignore identity hints, isolate consecutive sessions and f
       assert.equal(reply.intent,intent,q)
     }
     actor = 'error'
-    for (const response of [await GET(), await ask('alpha')]) {
+    for (const response of [await get(), await ask('alpha')]) {
       const body = await check(response,503)
       assert.ok(!JSON.stringify(body).includes('private connection error'))
     }
