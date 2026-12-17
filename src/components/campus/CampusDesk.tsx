@@ -103,7 +103,7 @@ function MessageDraft({ program, office, question, meeting }: {
   </details>;
 }
 
-type Reply = { answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
+type Reply = { source?: "ai" | "records"; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
 
 function answerActions(reply: Reply, program?: Program) {
   const actions = new Map<string, string>();
@@ -129,7 +129,7 @@ function answerActions(reply: Reply, program?: Program) {
 
 type Props = {
   desk: string; data: VisitData; program?: Program; initialQuestion?: string; questions?: string[];
-  move: (id: string, walk: boolean) => void; canWalk: boolean;
+  move: (id: string, walk: boolean, question?: string) => void; canWalk: boolean;
 };
 export function CampusDesk({ desk, data, program, initialQuestion = "", questions = [], move, canWalk }: Props) {
   const [question, setQuestion] = useState(initialQuestion);
@@ -155,11 +155,11 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
     try {
       const res = await fetch("/api/campus/talk", {
         method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ desk, question: asked, programId: program?.id }), signal: controller.signal,
+        body: JSON.stringify({ desk, question: asked, programId: program?.id, previous: reply ? submitted : undefined }), signal: controller.signal,
       });
       const result = await res.json();
       if (request.current !== controller) return;
-      if (res.ok && typeof result?.answer === "string") setReply(result);
+      if (res.ok && typeof result?.answer === "string") { setReply(result); setQuestion(""); }
       else setReply({ desk, answer: typeof result?.error === "string" ? result.error : "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
     } catch {
       if (request.current === controller) setReply({ desk, answer: "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
@@ -187,10 +187,11 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
       : data.grantStatus === "unverified" ? "تعذّر التحقق من كل المنح الآن. القائمة الظاهرة قد لا تكون كاملة." : null
     : null;
   return <>
+    <p className="mb-2 text-xs text-sky-100">قد يستعين المكتب بذكاء المنصة لشرح سؤالك والسؤال السابق. لا تكتب كلمات مرور أو بيانات شخصية.</p>
     <form className="mb-2 flex gap-2" onSubmit={e => { e.preventDefault(); void ask(question); }}>
       <input value={question} onChange={e => setQuestion(e.target.value)} disabled={pending} maxLength={500}
         className="min-w-0 flex-1 rounded-xl border border-white/30 bg-white/10 px-3 py-2 text-base" autoComplete="off"
-        aria-label="سؤال للدليل" placeholder="اكتب سؤالك للدليل…" />
+        aria-label="سؤال للدليل" placeholder={reply ? "تابع بسؤال آخر…" : "اكتب سؤالك للموظف…"} />
       <button disabled={!question.trim() || pending} className="rounded-xl bg-teal-700 px-4 disabled:opacity-50">{pending ? "لحظة…" : "اسأل"}</button>
     </form>
     {questions.length > 0 && <div aria-label="أسئلة مقترحة" className="mb-2 flex flex-wrap gap-2">
@@ -200,6 +201,8 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
     </div>}
     {data.name && <CampusVoice disabled={pending} onText={s => setQuestion(s.slice(0,500))} answer={reply?.answer ?? ""} />}
     {reply && <div aria-live="polite" className="my-2 whitespace-pre-line rounded-xl bg-sky-900/50 p-3 text-sm leading-6">
+      <div className="mb-2 text-xs text-sky-100">{submitted}</div>
+      {reply.source && <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : "من دليل المقر والبيانات المتاحة"}</div>}
       {reply.answer}
       <div className="mt-2 flex flex-wrap gap-2">
         {answerActions(reply, program).map(([href, label]) =>
@@ -207,8 +210,8 @@ export function CampusDesk({ desk, data, program, initialQuestion = "", question
             className="rounded-lg bg-teal-800 px-3 py-2">{label} ↗</a>)}
       </div>
       {target && <div className="mt-2 flex flex-wrap gap-2">
-        <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={() => move(target.id,false)}>زيارة {target.role}</button>
-        {canWalk && <button type="button" className="p-2 text-amber-200" onClick={() => move(target.id,true)}>أرشدني مشيًا</button>}
+        <button type="button" className="rounded-lg bg-teal-700 p-2" onClick={() => move(target.id,false,submitted)}>زيارة {target.role}</button>
+        {canWalk && <button type="button" className="p-2 text-amber-200" onClick={() => move(target.id,true,submitted)}>أرشدني مشيًا</button>}
       </div>}
     </div>}
     {desk === "advisor" && program?.supervisor && !program.applicantOnly && program.supervisor !== "المشرف الأكاديمي الذكي" &&

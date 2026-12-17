@@ -174,6 +174,8 @@ export interface TextAiAttachment {
 }
 
 export interface TextAiCallOpts {
+  /** Exclude paid and unclassified requests before provider execution. */
+  confirmedFreeOnly?: boolean
   system: string
   history: TextAiTurn[]
   temperature?: number
@@ -4944,6 +4946,8 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     // chosen order stands, but a full daily/monthly cap (or paid OFF)
     // must mean zero provider calls, and spend is reserved before calling.
     const paidCall = autoPaid || (provider === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID')
+    if (effectiveOpts.confirmedFreeOnly && (paidCall || s.providerTiers[provider] === 'PAID' ||
+        (autoResolution.autoOverride && batch.tier !== 'free'))) continue
     if (paidCall) {
       if (paidAvailable == null) paidAvailable = await paidBudgetAvailable(s, estimatedPaidCost, autoPaid, preserveDbError)
       if (!paidAvailable) {
@@ -4963,6 +4967,13 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     const sameProviderAlborihiReview = allowAlborihiCrossFamilyVerifier && provider === 'ALBORIHI'
     const discoveredAlborihiModels = sameProviderAlborihiReview ? freeModelDiscoveryEntry('ALBORIHI', s) : null
     const candidateModels = applyModelRestriction(strictCandidateModelsForRequest(s, provider, [...new Set([...providerPreferredModels, ...fallbackModels])], taskLevel, verifierCall, autoResolution.autoOverride), provider, effectiveRestrictToModels)
+      .filter(model => {
+        if (!effectiveOpts.confirmedFreeOnly) return true
+        const tier = modelCapabilitiesFor(provider, s, model)?.costTier
+        if (tier === 'paid' || s.autoPaidModels.has(model.toLowerCase())) return false
+        if (autoResolution.autoOverride) return batch.tier === 'free' && batch.models?.includes(model)
+        return tier === 'free' || s.providerTiers[provider] === 'FREE'
+      })
       .filter((model) => !discoveredAlborihiModels?.discoveryOk || discoveredAlborihiModels.models.some((id) => id.toLowerCase() === model.toLowerCase()))
     const eligibleFamily = (model: string) => {
       if (!sameProviderAlborihiReview) return modelFamilyAllowed(model, excludedFamilies)

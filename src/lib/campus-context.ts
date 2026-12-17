@@ -38,7 +38,12 @@ async function publicCards(): Promise<{ cards: CampusCard[]; grantStatus: 'verif
     (p.slug !== ACADEMIC_RESEARCHER_SLUG || isAcademicResearchIntakeOpen(p))
   ).map(p => ({
     desk: p.slug === ACADEMIC_RESEARCHER_SLUG ? 'research' : 'admissions-officer',
-    title: p.titleAr, programId: p.id, detail: 'التقديم مفتوح. راجع الشروط والوثائق في نموذج الطلب.',
+    title: p.titleAr, programId: p.id, detail: [
+      'التقديم مفتوح.',
+      typeof p.price === 'number' && Number.isFinite(p.price) && p.price > 0
+        ? 'الرسوم الدراسية الأساسية قبل الخصومات: ' + p.price.toFixed(2) + ' دولار.' : '',
+      'راجع الشروط والوثائق والتكلفة النهائية في نموذج الطلب.',
+    ].filter(Boolean).join(' '),
     href: '/apply?program=' + encodeURIComponent(p.id), label: 'فتح طلب الالتحاق',
   }))
   const eligible = new Map(programs.filter(p =>

@@ -1,3 +1,4 @@
+import { directory, faculty } from '../components/campus/campus-data'
 import { suggest, type CampusIntent } from './campus-intents'
 import type { CampusContext } from './campus-context'
 
@@ -6,7 +7,7 @@ const desks = [
   'advisor', 'lecturer', 'exams-appeals', 'research', 'administration', 'support',
 ] as const
 type Desk = typeof desks[number]
-type Question = { desk: Desk; question: string; programId?: string }
+export type Question = { desk: Desk; question: string; programId?: string }
 type Card = CampusContext['cards'][number]
 
 function isDesk(value: unknown): value is Desk {
@@ -40,9 +41,9 @@ function resolveTopic(intent: CampusIntent, text: string): Topic {
   switch (intent) {
     case 'bug':
     case 'login': return { desk: 'support',
-      advice: 'استخدم استعادة كلمة المرور عند تعذّر الدخول. عند إبلاغ الدعم بالعطل اذكر الصفحة ورسالة الخطأ، واحتفظ بكلمة المرور ورمز التحقق لنفسك.' }
+      advice: 'افتح صفحة الدخول ثم اختر استعادة كلمة المرور. راجع البريد غير المرغوب فيه إذا تأخّر الرابط. عند إبلاغ الدعم بالعطل اذكر الصفحة ورسالة الخطأ، واحتفظ بكلمة المرور ورمز التحقق لنفسك.' }
     case 'escalate': return { desk: 'administration',
-      advice: 'افتح التواصل مع الأكاديمية واذكر المكتب الذي راجعته وما بقي دون حل. لم تُرسل شكوى من هذا الحوار.' }
+      advice: 'افتح التواصل مع الأكاديمية ثم اذكر المكتب الذي راجعته وما بقي دون حل. لم تُرسل شكوى من هذا الحوار.' }
     case 'scholarship': return { desk: 'finance-scholarships', cards: card => ['مراجعة المنحة', 'منحة ممتلئة'].includes(card.label),
         advice: 'تحقّق من انطباق المنحة وتوافر المقاعد في نموذج الطلب. عرض المنحة لا يحجز مقعدًا.' }
     case 'installments': return { desk: 'finance-scholarships',
@@ -95,13 +96,65 @@ function resolveTopic(intent: CampusIntent, text: string): Topic {
   }
 }
 
-export function answerCampusQuestion(query: Question, context: CampusContext) {
+type CampusReply = {
+  desk: Desk
+  intent?: string
+  answer: string
+  actions?: { label: string; href: string }[]
+  researcher?: boolean
+}
+
+export function answerCampusQuestion(query: Question, context: CampusContext): CampusReply | null {
   const { programId } = query
   const selected = context.programs.find(p => p.id === programId)
   if (programId && !selected && !context.cards.some(card => card.programId === programId)) return null
 
   const text = normalize(query.question)
+  const staff = directory.find(person => person.id === query.desk)
+  const shortcut = staff?.topics.find(t => normalize(t.question) === text)
+  const guide = (intent: string, answer: string, desk: Desk = query.desk) =>
+    ({ desk, intent, answer, actions: [] as { label: string; href: string }[], researcher: false })
+  if (shortcut && ['where', 'tour', 'visitor', 'lesson', 'thesis', 'unknown'].includes(shortcut.id)) {
+    const info = shortcut.answer.replace(/^مسار معاينة — /, '')
+    if (shortcut.id === 'visitor') {
+      const offers = context.cards.filter(c => c.href.startsWith('/apply?program=') && c.label === 'فتح طلب الالتحاق')
+      return guide('register', info + (offers.length ? '\nمن البرامج المفتوحة: ' + offers.slice(0, 3).map(c => c.title).join('، ') : ''))
+    }
+    if (shortcut.id === 'tour') return guide('tour', info + '\n' + directory.map(p =>
+      (faculty.includes(p) ? 'الأول' : 'الأرضي') + ' · ' + p.role).join('\n'))
+    return guide(shortcut.id, info)
+  }
+  if (/^(?:وين|اين|فين|كيف (?:اصل|اروح)|دلني علي) (?:مكتب )?(?:ال)?(?:مالي[ةه]|محاسب[ةه]|دفع)[؟? ]*$/.test(text))
+    return guide('where', 'مكتب المالية والمنح في الطابق الأرضي. اختر زيارة المكتب مباشرة أو اتبع الإرشاد للمشي إليه. هناك يمكنك مراجعة الفواتير والمنح والتقسيط.', 'finance-scholarships')
+  if (/اقسام المقر|المكاتب المتاح|^(?:مين بساعدني|وين اروح)[؟? ]*$/.test(text))
+    return guide('tour', ['اختر مكتبًا حسب سؤالك:', ...directory.map(p => (faculty.includes(p) ? 'الأول' : 'الأرضي') + ' · ' + p.role + ' — ' + p.specialty)].join('\n'), 'reception')
+  if (/^(?:وين|اين|فين|كيف اصل) (?:مكتب )?(?:ال)?(?:قبول|تسجيل|الدعم|دعم|ادار[ةه]|امتحانات|شهادات|بحوث|اشراف|محاضرات)[؟? ]*$/.test(text)) {
+    const target: Desk = /دعم/.test(text) ? 'support' : /ادار/.test(text) ? 'administration'
+      : /امتحان/.test(text) ? 'exams-appeals' : /شهاد|بحوث/.test(text) ? 'research'
+      : /اشراف/.test(text) ? 'advisor' : /محاضرات/.test(text) ? 'lecturer' : 'admissions-officer'
+    const office = directory.find(p => p.id === (target === 'exams-appeals' ? 'faculty-exams' : target))
+    if (office) return guide('where', office.role + ' في الطابق ' + (faculty.includes(office) ? 'الأول' : 'الأرضي') +
+      '. اختصاص المكتب هو ' + office.specialty + '. اختر الزيارة المباشرة أو الإرشاد مشيًا.', target)
+  }
+  if (/دوام|ساعات العمل/.test(text))
+    return guide('unknown', 'لا يعرض دليل المقر ساعات دوام مؤكدة. افتح التواصل مع الأكاديمية وحدّد المكتب واليوم الذي ترغب بمراجعته.', 'reception')
+
   const intent = suggest(query.question)[0]?.id
+  // Published tuition and the student's outstanding invoices are separate records.
+  if (!['scholarship','installments'].includes(intent) &&
+      /سعر|تكلف[ةه]|بكم|رسوم|كم حق|قديش حق/.test(text) && !/فاتور|فواتير|ذمتي|علي دفع/.test(text)) {
+    const offers = context.cards.filter(c => c.href.startsWith('/apply?program=') && c.label === 'فتح طلب الالتحاق')
+    const named = offers.filter(c => c.title && text.includes(normalize(c.title)))
+    const exact = named.filter(c => !named.some(other => other.title.length > c.title.length && normalize(other.title).includes(normalize(c.title))))
+    if (exact.length !== 1) return guide('register', 'اكتب اسم البرنامج كاملًا لأحدّد رسومه المنشورة. افتح قائمة البرامج لاختيار الاسم، ثم راجع التكلفة النهائية في نموذج الالتحاق.', 'admissions-officer')
+    const [offer] = exact
+    return { ...guide('register', offer.title + ' — ' + offer.detail, 'admissions-officer'),
+      actions: [{ label: offer.label, href: offer.href }] }
+  }
+  if (!intent && staff && !/مرحبا|السلام عليكم|اهلا|صباح الخير|مساء الخير/.test(text)) {
+    return guide('unknown', 'لم أتمكن من تحديد طلبك بدقة. اختصاص هذا المكتب هو ' + staff.specialty + '. هل تقصد أحد هذه المواضيع؟\n' +
+      staff.topics.map(t => '• ' + t.question).join('\n') + '\nيمكنك أيضًا فتح التواصل مع الأكاديمية لطلب مساعدة بشرية.')
+  }
   if (!intent) {
     const answer = /مرحبا|السلام عليكم|اهلا|صباح الخير|مساء الخير/.test(text)
       ? 'أهلًا بك في الأكاديمية! كيف أساعدك في زيارتك اليوم؟'
@@ -111,6 +164,11 @@ export function answerCampusQuestion(query: Question, context: CampusContext) {
 
   const topic = resolveTopic(intent, text)
   const { desk, advice } = topic
+  if (topic.personal && selected && context.programs.some(p =>
+    p.id !== selected.id && p.title.length > 2 && text.includes(normalize(p.title)) &&
+    !normalize(selected.title).includes(normalize(p.title)))) {
+    return guide(intent, 'اسم البرنامج في سؤالك يختلف عن الاختيار الحالي. اختر البرنامج المقصود ثم أعد السؤال.', desk)
+  }
   if (topic.personal && !programId && context.programs.length > 1) {
     return { desk, intent, answer: 'اختر البرنامج الذي تقصده ثم أعد السؤال حتى لا تختلط بيانات برامجك.' }
   }
@@ -182,7 +240,10 @@ export function answerCampusQuestion(query: Question, context: CampusContext) {
     if (candidates.length > relevant.length) facts.push('لمراجعة بقية العروض افتح صفحة طلب الالتحاق.')
   }
   if (topic.personal && !facts.length) {
-    facts.push('لا تظهر لي بيانات مؤكدة لهذا السؤال في الجلسة الحالية.')
+    facts.push(intent === 'pay'
+      ? context.name ? 'لا تظهر فاتورة غير مسددة ضمن السجلات المعروضة. راجع سجل المدفوعات للتحقق من الحالة الكاملة.'
+        : 'سجّل الدخول أولًا بحساب الطالب ثم افتح المدفوعات لعرض فواتيرك ومبالغها. لا يمكن الاطلاع على فاتورة شخصية كزائر.'
+      : 'لا تظهر لي بيانات مؤكدة لهذا السؤال في الجلسة الحالية.')
   }
   const actions = relevant.map(({ href, label, title }) => ({
     href, label: relevant.length > 1 ? label + ' · ' + title : label,

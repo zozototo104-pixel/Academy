@@ -53,11 +53,19 @@ export default function CampusPreview() {
   const [nearId, setNearId] = useState<string | null>(null);
   const [room, setRoom] = useState<CampusRoomId | "corridor">("lobby");
   const [talkingTo, setTalkingTo] = useState<CampusStaff | null>(null);
+  const transfer = useRef<{ desk: string; question: string } | null>(null);
+  const [forwarded, setForwarded] = useState("");
   const [topicId, setTopicId] = useState<string | null>(null);
   const [up, setUp] = useState(false);
   const [stairs, setStairs] = useState(false);
   const [destination, setDestination] = useState<CampusStaff | null>(null);
   const { data, retry } = useVisitData();
+  useEffect(() => {
+    if (!data) {
+      transfer.current = null;
+      setForwarded("");
+    }
+  }, [data]);
   const [programId, selectProgram] = useState("");
   const program = data?.programs.length === 1 && !["reception", "admissions-officer", "finance-scholarships"].includes(talkingTo?.id ?? "") ? data.programs[0] : data?.programs.find(p => p.id === programId);
   useEffect(() => {
@@ -206,6 +214,8 @@ export default function CampusPreview() {
     setOverview(false);
     apiRef.current?.setOverview(false);
     syncDirectory(person);
+    setForwarded(transfer.current?.desk === person.id ? transfer.current.question : "");
+    transfer.current = null;
     setTalkingTo(person);
     setCollapsed(false);
     setShareLink("");
@@ -285,11 +295,12 @@ export default function CampusPreview() {
     setTopicId(id === "reception" ? null : id);
   };
 
-  const move = (id: string, walk: boolean) => {
+  const move = (id: string, walk: boolean, question?: string) => {
     const person = directory.find(p => p.id === (id === "exams-appeals" ? "faculty-exams" : id));
     if (!person) return;
     setShowMap(false);
     setOverview(false);
+    transfer.current = question ? { desk: person.id, question } : null;
     if (walk && status === "ready") {
       closeDialogue(true);
       setDestination(person);
@@ -589,7 +600,7 @@ export default function CampusPreview() {
             ["academic-supervisor", "advisor", "exams-appeals", "faculty-exams"].includes(talkingTo.id) &&
             <CampusAcademic key={program.id} programId={program.id} />}
           {data && <CampusDesk key={JSON.stringify([talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program}
-            initialQuestion={topic?.question} questions={talkingTo.topics.map(t => t.question)} move={move} canWalk={status === "ready"} />}
+            initialQuestion={topic?.question ?? forwarded} questions={talkingTo.topics.map(t => t.question)} move={move} canWalk={status === "ready"} />}
           {talkingTo.id === "reception" && (
             <div className="mb-3">
               <div className="grid gap-2">
